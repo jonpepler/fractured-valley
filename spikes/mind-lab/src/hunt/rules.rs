@@ -65,3 +65,25 @@ pub const FROZEN: u64 = 0xaa8e4852d4ca79f7;
 
 /// Put the rules on a valley's world.
 pub fn apply(w: &mut world::World) { w.cover = true; w.los = LINE_OF_SIGHT; }
+
+/// Round 2, stage 5: **the mind's mechanisms a hunting comparison rests on, frozen** (stage 4's
+/// review finding 1 and open question 8: freeze role strength before comparing). How strongly a
+/// role holds (the margin a running choice keeps, the context a running procedure injects, how an
+/// intent is held and focuses thought), how a plan is joined, how breaches become beliefs, what
+/// gives a villager the idea of a hunt, and the stage-5 settings that feed choice (questions,
+/// time of day, theory of mind). `the_mind_mechanisms_are_frozen` fails on any change. Frozen on
+/// 29 Nov, before the stage-5 comparisons were run.
+pub fn mind_fingerprint() -> u64 {
+    use crate::hunt::{hunter as h, procs as p};
+    use crate::mind as m;
+    use crate::people::{api, stage5 as s5, tom};
+    use crate::village::life as l;
+    let vals: [i64; 30] = [m::SWITCH_MARGIN as i64, m::PLACE_CONTEXT as i64, m::INTENT_HOLD as i64, m::INTENT_LAPSE as i64, m::FOCUS_GAIN as i64, m::OPTION_AT as i64, m::WALK_COST as i64,
+        h::ACCEPT_AT as i64, h::JOIN_SPAN as i64, h::LOYAL as i64, h::LOYAL_SPAN as i64, h::PLAN_MEMBER as i64, h::PLAN_TARGET as i64, h::PLAN_PLACE as i64, h::REACT_WINDOW as i64,
+        p::CLOSE_IN as i64, p::REPLAN_MOVED as i64, p::BREACH_BELIEF as i64, p::REPORT_CUE as i64,
+        l::HUNT_HUNGER as i64, l::HUNT_GAP as i64, l::PLAN_OVER as i64,
+        s5::Q_GAP as i64, s5::Q_GAIN as i64, s5::RETELL as i64, tom::MIN_VOTES as i64, tom::VOTE_GAP as i64, tom::EV_PREDICT as i64, tom::SURPRISE_CUE as i64, api::TOD_CUE as i64];
+    let mut x: u64 = 0xcbf29ce484222325;
+    for v in vals { for b in v.to_le_bytes() { x ^= b as u64; x = x.wrapping_mul(0x100000001b3); } }
+    x
+}

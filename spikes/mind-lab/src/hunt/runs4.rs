@@ -35,16 +35,18 @@ pub struct Case4 {
     /// (Review sensitivity) the deer is food to hunters (also with round 1's layer when on); a
     /// running procedure is context.
     pub food: bool, pub context: bool,
+    /// Round 2, stage 5: the waiting ambusher's prediction (`Stage4::principled`).
+    pub principled: bool,
 }
 impl Case4 {
-    pub fn new(seed: u64, set: usize, arm: Arm, routes: bool) -> Case4 { Case4 { seed, set, arm, routes, steer: 0, rules: true, every: 1, procs: true, food: true, context: true } }
+    pub fn new(seed: u64, set: usize, arm: Arm, routes: bool) -> Case4 { Case4 { seed, set, arm, routes, steer: 0, rules: true, every: 1, procs: true, food: true, context: true, principled: false } }
 }
 
 /// The valley for a case.
 pub fn build4(c: &Case4) -> Valley {
     let mut v = build(&Case { seed: c.seed, set: c.set, mode: match c.arm { Arm::Planned => Mode::Planned, Arm::Alone => Mode::Solo } });
     if c.rules { super::rules::apply(&mut v.w); }
-    if c.procs { for p in v.folk.iter_mut() { p.stage4_with(c.routes, c.steer, c.food, c.context); } }
+    if c.procs { for p in v.folk.iter_mut() { p.stage4_with(c.routes, c.steer, c.food, c.context); if c.principled { p.hunt.as_mut().unwrap().s4.as_mut().unwrap().principled = true; } } }
     else if c.food { for p in v.folk.iter_mut() { let k = p.hunt.as_ref().unwrap().k; for n in [k.deer, k.deer_kind] { crate::store::Store::add_tags(&mut p.m.store, n, crate::graph::tag::FOOD); } } }
     let _ = (start_solo, ASH, PEOPLE);
     v

@@ -48,8 +48,16 @@ pub struct Life {
     pub no_gossip: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-pub struct Stats { pub thinks: u32, pub skipped: u32, pub woken: u32, pub gossip_said: u32, pub gossip_heard: u32, pub hunts_led: u32, pub surprised: u32 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats { pub thinks: u32, pub skipped: u32, pub woken: u32, pub gossip_said: u32, pub gossip_heard: u32, pub hunts_led: u32, pub surprised: u32,
+    /// Round 2, stage 5: hunts of one's own (not hashed: added after the pins; zero before stage 5).
+    pub solo: u32 }
+impl std::hash::Hash for Stats {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        (self.thinks, self.skipped, self.woken, self.gossip_said, self.gossip_heard, self.hunts_led, self.surprised).hash(h);
+        if self.solo > 0 { self.solo.hash(h); }
+    }
+}
 
 /// Gossip: a feeling about someone at least this strong is worth passing on.
 pub const GOSSIP_AT: i32 = 350;
@@ -179,6 +187,17 @@ fn hunt_life(p: &mut Person, w: &World) {
     let deer_seen = p.m.last.percepts.iter().any(|q| q.kind == Kind::Deer.k() && p.m.last.now(q));
     let on_mind = p.m.last.ws.contains(&k.deer) || p.m.last.ws.contains(&k.deer_kind);
     let company = p.m.last.percepts.iter().any(|q| p.m.last.now(q) && who(p, q.node).is_some() && crate::mind::dist(q.x, q.y, w.people[p.i].x, w.people[p.i].y) <= TALK + 4);
+    // Round 2, stage 5 (decliners and lone hunters do what their own needs suggest): with no one
+    // in company, or in the arm where ideas are never proposed (`S5Config::alone`), the idea is a
+    // hunt of one's own (a plan of its own, offered in choice like any role).
+    if let Some(alone) = p.s5().map(|x| x.cfg.alone) {
+        if hungry && deer_seen && on_mind && (!company || alone) {
+            crate::hunt::hunter::start_solo(p, tick);
+            let life = p.village.as_mut().unwrap();
+            life.led_at = Some(tick); life.plan_seen = tick; life.stats.solo += 1;
+            return;
+        }
+    }
     if hungry && deer_seen && on_mind && company {
         let h = p.hunt.as_mut().unwrap();
         h.lead = Some(Target::Deer);

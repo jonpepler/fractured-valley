@@ -974,7 +974,7 @@ impl<S: Store> Mind<S> {
             if let Some(x) = self.plan_expect(s.tick, node) {
                 let off = (dist(e.x, e.y, x.x, x.y) - x.tol).max(0);
                 let mut ex = x.w * (1000 - (off * 150).min(1000)) / 1000;
-                if moved > x.pace { ex = ex.min(x.w / 3); }
+                if x.pace >= 0 && moved > x.pace { ex = ex.min(x.w / 3); }
                 expected = ex;
             }
             Percept { entity: e.id, kind: e.kind, x: e.x, y: e.y, place, approaching: e.approaching, node, expected, error: 1000 - expected, moved }
@@ -985,7 +985,7 @@ impl<S: Store> Mind<S> {
     pub fn plan_expect(&self, tick: u32, node: u32) -> Option<Expect> {
         if self.plan.expects.is_empty() { return None; }
         let i = self.held.intent?;
-        self.plan.expects.iter().find(|x| x.intent == i && x.node == node && tick >= x.from && tick <= x.until).copied()
+        self.plan.expects.iter().find(|x| x.intent == i && x.node == node && tick >= x.from && tick <= x.until && x.pace >= 0).copied()
     }
     /// Stage 4: which predictions are broken by absence: expected here, in clear view (within half
     /// of sight; within `SPOT` if expected hidden), precise enough to check (`tol` at most half of
@@ -1317,7 +1317,7 @@ impl<S: Store> Mind<S> {
                 let Some(x) = self.plan_expect(s.tick, p.node) else { continue };
                 if p.error >= IGNORE_BELOW {
                     if let Some(b) = self.plan.broken { inject.push((b, p.error / 2)); }
-                    self.plan.breaches.push((s.tick, p.node, p.error, if p.moved > x.pace { BREACH_PACE } else { BREACH_PLACE }));
+                    self.plan.breaches.push((s.tick, p.node, p.error, if x.pace >= 0 && p.moved > x.pace { BREACH_PACE } else { BREACH_PLACE }));
                     done.push(p.node);
                 } else if x.until != u32::MAX { done.push(p.node); }
             }
@@ -1330,7 +1330,9 @@ impl<S: Store> Mind<S> {
                 self.plan.breaches.push((s.tick, n, e, BREACH_MISSING));
                 done.push(n);
             }
-            if let Some(i) = self.held.intent { self.plan.expects.retain(|x| !(x.intent == i && done.contains(&x.node))); }
+            // (Round 2, stage 5: an expectation with a negative pace is held until the plan changes,
+            // so its absence is felt again on every think: mounting prediction error.)
+            if let Some(i) = self.held.intent { self.plan.expects.retain(|x| !(x.intent == i && done.contains(&x.node)) || x.pace < 0); }
             if self.plan.breaches.len() > 64 { self.plan.breaches.remove(0); }
         }
         // A newly learnt place: the thing seen there is linked to it (a first, fast trace).

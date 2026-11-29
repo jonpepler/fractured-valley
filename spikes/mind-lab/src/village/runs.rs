@@ -102,17 +102,7 @@ impl Setup {
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<i32>().ok();
             match part {
-                "cheap" => self.every = 4,
-                "prune" => self.prune = true,
-                "oldvoice" => self.voice = false,
-                "nofix" => self.fixes = false,
-                "noint" => self.integrate = false,
-                "g" => self.engaged = true,
-                _ if part.starts_with('e') && num(part).is_some() => self.think_every = num(part).unwrap() as u32,
-                _ if part.starts_with('s') && num(part).is_some() => self.depth_cut = num(part).unwrap(),
-                _ if part.starts_with('b') && num(part).is_some() => { let k = num(part).unwrap() as u32; self.think_every = k; self.small = Some((k, false)); }
-                _ if part.starts_with('w') && num(part).is_some() => self.small = Some((num(part).unwrap() as u32, true)),
-                // Round 2, stage 5: s5 (the stage-5 village), habits, stranger, local (a newcomer),
+                // Round 2, stage 5 (matched first: "s5" is not a depth cut): s5 (the stage-5 village), habits, stranger, local (a newcomer),
                 // away<d> (Ash away on day d), nofluency, nomodel (no model of who knows what),
                 // noq (no "where is X?" questions), notom (no theory of mind), noprocs.
                 "s5" => { if self.stage5.is_none() { self.stage5 = Some(S5Setup::new(false)); } }
@@ -124,7 +114,18 @@ impl Setup {
                 "noq" => self.s5().cfg.questions = false,
                 "notom" => self.s5().cfg.tom = false,
                 "noprocs" => self.s5().procs = false,
+                "alone" => self.s5().cfg.alone = true,
                 _ if part.starts_with("away") => self.s5().ash_away = part[4..].parse().ok(),
+                "cheap" => self.every = 4,
+                "prune" => self.prune = true,
+                "oldvoice" => self.voice = false,
+                "nofix" => self.fixes = false,
+                "noint" => self.integrate = false,
+                "g" => self.engaged = true,
+                _ if part.starts_with('e') && num(part).is_some() => self.think_every = num(part).unwrap() as u32,
+                _ if part.starts_with('s') && num(part).is_some() => self.depth_cut = num(part).unwrap(),
+                _ if part.starts_with('b') && num(part).is_some() => { let k = num(part).unwrap() as u32; self.think_every = k; self.small = Some((k, false)); }
+                _ if part.starts_with('w') && num(part).is_some() => self.small = Some((num(part).unwrap() as u32, true)),
                 _ => {}
             }
         }
@@ -267,7 +268,7 @@ pub fn build(s: &Setup) -> Valley {
         p.village = Some(Box::new(Life { every: 1, base_every: s.think_every.max(1), no_gossip: !s.gossip, ..Life::default() }));
         if let Some(x) = s5 {
             // (The deer is already food here, by a link: no tag.)
-            if x.procs { p.stage4_with(true, 0, false, true); }
+            if x.procs { p.stage4_with(true, 0, false, true); p.hunt.as_mut().unwrap().s4.as_mut().unwrap().principled = true; }
             p.model_on = x.model;
             let st = crate::people::stage5::Stage5::new(&p, x.cfg);
             p.s5 = Some(Box::new(st));
@@ -346,6 +347,9 @@ pub struct Record {
     /// Round 2: per night, after sleep, over every ordered pair: (mean trust, mean warmth, share of
     /// warmth at or above 900, share at or below −900, dormant nodes went cold / came back in all).
     pub feel: Vec<Feel>,
+    /// Round 2, stage 5: link reads in people's thinks (summed), and a hook called after every
+    /// tick (for studies that measure along the way; never seen by a mind).
+    pub visits: u64,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Feel { pub trust: f64, pub warmth: f64, pub hot: f64, pub cold: f64, pub went_cold: u32, pub revived: u32 }
@@ -438,7 +442,9 @@ pub fn storage(p: &Person, sharers: usize) -> Storage {
     s.layer = p.told.len() * std::mem::size_of::<crate::people::person::Told>() + p.notes.len() * 12 + p.lex.len() * 8 + p.pnode.len() * 8
         + p.hunt.as_ref().map_or(0, |_| std::mem::size_of::<hunter::Hunter>()) + p.village.as_ref().map_or(0, |_| std::mem::size_of::<Life>()) + p.heard_buf.len() * 64
         // Round 2: the evidence behind feelings about people.
-        + p.rel.len() * std::mem::size_of::<crate::people::person::Rel>();
+        + p.rel.len() * std::mem::size_of::<crate::people::person::Rel>()
+        // Round 2, stage 5: entities, models of others and the habit belt.
+        + p.s5.as_ref().map_or(0, |x| x.bytes());
     s.cold = m.cold_bytes(); s.cold_nodes = m.cold.len();
     s.nodes = st.len(); s.links = st.link_count(); s.told = p.told.len();
     s.place_count = (0..m.place_nodes.len()).filter(|&pi| m.place_learnt(pi)).count();
@@ -446,7 +452,9 @@ pub fn storage(p: &Person, sharers: usize) -> Storage {
 }
 
 /// Run a village for its days (on `threads` threads, minds in `order`, or in index order), recording.
-pub fn run(s: &Setup, threads: usize, order: Option<&[usize]>) -> (Record, Valley) {
+pub fn run(s: &Setup, threads: usize, order: Option<&[usize]>) -> (Record, Valley) { run_with(s, threads, order, &mut |_, _| {}) }
+/// `run`, calling `after(valley, night)` after every tick (measures only).
+pub fn run_with(s: &Setup, threads: usize, order: Option<&[usize]>, after: &mut dyn FnMut(&Valley, bool)) -> (Record, Valley) {
     let mut v = build(s);
     let l = layout(s.seed);
     let n = s.people;
@@ -466,12 +474,14 @@ pub fn run(s: &Setup, threads: usize, order: Option<&[usize]>) -> (Record, Valle
         let caught0 = v.w.deer.iter().filter(|d| d.caught.is_some()).count();
         match &pool { Some(pl) => v.step_pooled(pl, &ord), None => v.step(1, &ord) }
         if night { rec.after.push(v.folk.iter().map(|p| storage(p, n)).collect()); rec.feel.push(feel(&v)); }
+        after(&v, night);
         // Measures (the world as it is after the tick, and each mind's last report).
         for i in 0..n {
             let q = &v.w.people[i];
             rec.at[i][place_class(&v.w, &l, q.x, q.y)] += 1;
             rec.walked[i] += (q.x - q.px).unsigned_abs().max((q.y - q.py).unsigned_abs());
             let p = &v.folk[i];
+            if p.village.as_ref().is_some_and(|l| l.thought) { rec.visits += p.m.last.visits as u64; }
             if p.m.held.response.is_some() { rec.danger[i] += 1; if p.village.as_ref().is_some_and(|l| l.thought) { rec.danger_thought[i] += 1; } }
             if p.village.as_ref().is_some_and(|l| l.thought) && (p.m.last.percepts.iter().any(|x| x.error >= IGNORE_BELOW) || !p.m.last.absent.is_empty()) { rec.surprised[i] += 1; day.surprised += 1; }
             if !q.asleep { for j in i + 1..n { let o = &v.w.people[j]; if pw::d2(q.x, q.y, o.x, o.y) <= 9 { rec.close[i * n + j] += 1; rec.close[j * n + i] += 1; } } }

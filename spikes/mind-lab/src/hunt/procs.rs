@@ -81,7 +81,7 @@ pub struct Log4 {
     pub blamed_breach: Vec<(u32, u8)>,
 }
 
-#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stage4 {
     /// Plan approaches (`approach`), within reach.
     pub plan_routes: bool,
@@ -93,6 +93,16 @@ pub struct Stage4 {
     /// Reports for the next think: (node, cue).
     pub cues: Vec<(u32, i32)>,
     pub log: Log4,
+    /// Round 2, stage 5: the hunting decisions stage 4 left open, settled by principles (hashed
+    /// only when on): a waiter expects the driven deer at its post (a plan is a prediction), and a
+    /// deer that never comes is a mounting prediction error that makes the plan feel worse.
+    pub principled: bool,
+}
+impl std::hash::Hash for Stage4 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.plan_routes.hash(h); self.steer.hash(h); self.proc.hash(h); self.cues.hash(h); self.log.hash(h);
+        if self.principled { true.hash(h); }
+    }
 }
 
 /// The quarry within this many cells: a waiter closes in.
@@ -165,6 +175,12 @@ impl Person {
         let k = self.hunter().k;
         let Some(hp) = self.hunter().plan.clone() else { return };
         for b in new {
+            // (Stage 5) The deer missing from where the plan said it would be: the plan itself is
+            // believed to be failing (its node linked to "a broken plan", so it feels worse).
+            if self.s4().principled && b.1 == k.deer && b.3 == crate::mind::BREACH_MISSING {
+                crate::people::person::strengthen(&mut self.m, hp.node, k.broken, crate::graph::lt::ASSOC, BREACH_BELIEF, None);
+                continue;
+            }
             let Some(j) = hp.members.iter().map(|m| m.0).chain([hp.by]).find(|&j| j != self.i && self.pnode[j] == b.1) else { continue };
             crate::people::person::strengthen(&mut self.m, self.pnode[j], k.broken, crate::graph::lt::ASSOC, BREACH_BELIEF, None);
             self.s4m().log.blamed_breach.push((b.0, j as u8));

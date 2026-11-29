@@ -306,8 +306,10 @@ impl Person {
         let mut ex: Vec<Expect> = vec![];
         let speed = 1;
         let (tx, ty, ttol) = hp.tgt;
+        let mut drive_eta = tick.max(hp.formed);
         for &(j, role, x, y, tol) in &hp.members {
             if j == self.i { continue; }
+            if role == Role::Drive { let n = self.pnode[j]; let (bx, by) = self.believed(n).unwrap_or((x, y)); drive_eta = drive_eta.max(tick.max(hp.formed) + (dist(bx, by, x, y) / speed) as u32 + 4); }
             let n = self.pnode[j];
             let (bx, by) = self.believed(n).unwrap_or((x, y));
             let eta = tick.max(hp.formed) + (dist(bx, by, x, y) / speed) as u32 + 4;
@@ -328,6 +330,15 @@ impl Person {
                 let eta = self.hunter().habit.unwrap_or(hp.formed).max(hp.formed) + dist(bx, by, tx, ty) as u32;
                 let open = hp.signal.unwrap_or(eta.saturating_sub(PASS_WINDOW / 2));
                 ex.push(Expect { intent: hp.node, node: n, x: tx, y: ty, tol: ttol, pace: 1, hidden: false, from: open.min(eta), until: eta + PASS_WINDOW, w: 900 });
+            }
+        }
+        // Round 2, stage 5 (a plan is a prediction): a waiter expects the driven deer at its own
+        // post once the drive should have reached it, and goes on expecting it (negative pace: held,
+        // felt again each think it is missing).
+        if self.hunter().s4.as_ref().is_some_and(|s| s.principled) && hp.target == Target::Deer && !hp.solo {
+            if let Some(&(_, Role::Wait, x, y, tol)) = hp.members.iter().find(|m| m.0 == self.i) {
+                let from = hp.signal.unwrap_or(drive_eta).max(drive_eta) + dist(tx, ty, x, y) as u32;
+                ex.push(Expect { intent: hp.node, node: k.deer, x, y, tol: tol + 2, pace: -1, hidden: false, from, until: u32::MAX, w: 900 });
             }
         }
         self.m.plan.expects = ex;

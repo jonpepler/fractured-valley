@@ -60,8 +60,11 @@ pub struct S5Config {
     pub questions: bool,
     /// A belt of habits and a habit-maker.
     pub habits: bool,
+    /// The hunting arm: a hungry villager's idea of a hunt is always a hunt of its own (never
+    /// proposed), against the default, where it is proposed when someone is with it.
+    pub alone: bool,
 }
-impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false } } }
+impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false } } }
 
 /// Measures (never read by the mind).
 #[derive(Clone, Copy, Debug, Default)]

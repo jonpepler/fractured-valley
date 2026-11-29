@@ -149,3 +149,22 @@ pub fn village_runs() -> Vec<(&'static str, u64)> {
         ("village: 30 people, 2 days, every tick, a told water merged into a known one (seed 2)", run(&merge, 1, None).0.hash),
     ]
 }
+
+/// Round 2, stage 5: the village through the world API (strict senses, a sense of time, theory of
+/// mind, "where is X?" questions, stage 4's procedures with the principled waiter): with habits,
+/// with a stranger arriving, and with Ash away a day; and the hunt valley with the principled
+/// waiter. Every run on one thread (`tests/stage5.rs` checks threads and orders).
+pub fn stage5_runs() -> Vec<(&'static str, u64)> {
+    use crate::hunt::runs::HUNT_TICKS;
+    use crate::hunt::runs4::{drive4, Arm, Case4};
+    use crate::village::runs::{run, Setup};
+    let mode = |seed: u64, n: usize, days: u32, m: &str| { let mut s = Setup::new(seed, n, days); s.apply_mode(m); run(&s, 1, None).0.hash };
+    let mut planned = Case4::new(2, 1, Arm::Planned, true); planned.principled = true;
+    let order: Vec<usize> = (0..4).collect();
+    vec![
+        ("stage 5: 12 people, 5 days, with habits (seed 1)", mode(1, 12, 5, "s5+habits")),
+        ("stage 5: 12 people, 5 days, a stranger arrives on day 3 (seed 2)", mode(2, 12, 5, "s5+stranger")),
+        ("stage 5: 12 people, 3 days, Ash away on day 1, hunting alone (seed 3)", mode(3, 12, 3, "s5+away1+alone")),
+        ("stage 5: a planned hunt, the waiter expecting the driven deer (seed 2)", drive4(&planned, 1, &order, HUNT_TICKS)),
+    ]
+}
