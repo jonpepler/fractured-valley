@@ -59,14 +59,50 @@ pub struct Sim {
     /// When set, the heat each cell's flame released last tick, µJ (for
     /// probes and tests that measure where flames are; not part of the state).
     pub flames: Option<Vec<i64>>,
+    /// Wall-clock time spent in each phase (`phase-timing` only).
+    #[cfg(feature = "phase-timing")]
+    pub clock: PhaseClock,
 }
+
+/// Wall-clock nanoseconds per phase, summed over the ticks stepped: commands,
+/// diffuse, flow, advect, react, radiate, structure and bodies.
+#[cfg(feature = "phase-timing")]
+#[derive(Default, Clone, Debug)]
+pub struct PhaseClock { pub ns: [u128; 7], pub ticks: u64, pub cells: usize }
+
+#[cfg(feature = "phase-timing")]
+impl PhaseClock {
+    pub const NAMES: [&'static str; 7] = ["diffuse", "flow", "advect", "react", "radiate", "structure+bodies", "other"];
+    /// Mean ms per tick, by phase, and the total.
+    pub fn report(&self) -> String {
+        let n = self.ticks.max(1) as f64;
+        let total: u128 = self.ns.iter().sum();
+        let parts: Vec<String> = Self::NAMES.iter().zip(self.ns).map(|(k, v)| format!("{k} {:.2}", v as f64 / n / 1e6)).collect();
+        format!("phase-timing: {} ticks, {} cells, FR {}, {:.2} ms/tick | {}", self.ticks, self.cells, crate::flow::FR, total as f64 / n / 1e6, parts.join(" | "))
+    }
+}
+
+#[cfg(feature = "phase-timing")]
+impl Drop for Sim {
+    fn drop(&mut self) { if self.clock.ticks > 0 { eprintln!("{}", self.clock.report()) } }
+}
+
+#[cfg(feature = "phase-timing")]
+macro_rules! timed { ($s:expr, $k:expr, $e:expr) => {{ let t0 = std::time::Instant::now(); let r = $e; $s.clock.ns[$k] += t0.elapsed().as_nanos(); r }} }
+#[cfg(not(feature = "phase-timing"))]
+macro_rules! timed { ($s:expr, $k:expr, $e:expr) => {{ let _ = $k; $e }} }
 
 impl Sim {
     pub fn new(world: World, sky: Sky) -> Sim {
         let flow = Flow::new(&world);
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
-        Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None }
+        #[allow(unused_mut)]
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default() };
+        // Experiment: two-resolution wind, when the run asks for it.
+        #[cfg(feature = "wind-two-res")]
+        if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
+        sim
     }
 
     pub fn schedule(&mut self, s: Scheduled) {
@@ -76,13 +112,15 @@ impl Sim {
     }
 
     pub fn step(&mut self) {
-        self.step_before_diffuse();
+        timed!(self, 6, self.step_before_diffuse());
         let w = &mut self.world;
-        match self.diffuse_hook.as_mut() {
+        timed!(self, 0, match self.diffuse_hook.as_mut() {
             Some(hook) => hook(w, &self.flow),
             None => diffuse(w, &self.flow),
-        }
+        });
         self.step_after_diffuse();
+        #[cfg(feature = "phase-timing")]
+        { self.clock.ticks += 1; self.clock.cells = self.world.cells.len() }
     }
 
     /// The first part of `step`, up to the diffusion phase (this tick's
@@ -107,33 +145,37 @@ impl Sim {
         // Heat crosses faces (diffusion) before the air moves: a flame's
         // heat, released into its gas at the end of the last tick, reaches
         // the fuel beside it before the plume carries that gas away.
-        match self.flow_hook.as_mut() {
+        timed!(self, 1, match self.flow_hook.as_mut() {
             Some(h) => h(w, &mut self.flow),
             None => self.flow.step(w),
-        }
+        });
         // As few carrying sub-steps as the flow allows this tick (CFL).
-        let steps = advect_steps(w, &self.flow, self.advect_steps);
-        match self.advect_hook.as_mut() {
-            Some(h) => h(w, &self.flow, steps),
-            None => advect(w, &self.flow, steps),
-        }
-        match self.react_hook.as_mut() {
+        timed!(self, 2, {
+            let steps = advect_steps(w, &self.flow, self.advect_steps);
+            match self.advect_hook.as_mut() {
+                Some(h) => h(w, &self.flow, steps),
+                None => advect(w, &self.flow, steps),
+            }
+        });
+        timed!(self, 3, match self.react_hook.as_mut() {
             Some(h) => h(w, &self.flow),
             None => chem::react_in(w, &self.flow),
-        }
+        });
         if let Some(f) = self.flames.as_mut() {
             f.resize(w.cells.len(), 0);
             for (o, c) in f.iter_mut().zip(&w.cells) { *o = c.flame.0 }
         }
-        rad::radiate_by(self.radiation, w, &self.sky, &mut self.light);
-        // What holds things up; whatever came loose starts to fall.
-        if w.tick % self.structure_every == 0 {
-            let report = structure::settle(w);
-            let mut tally = Default::default();
-            for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
-            self.books.record(&tally);
-        }
-        self.bodies.step(w, &mut self.books);
+        timed!(self, 4, rad::radiate_by(self.radiation, w, &self.sky, &mut self.light));
+        timed!(self, 5, {
+            // What holds things up; whatever came loose starts to fall.
+            if w.tick % self.structure_every == 0 {
+                let report = structure::settle(w);
+                let mut tally = Default::default();
+                for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
+                self.books.record(&tally);
+            }
+            self.bodies.step(w, &mut self.books);
+        });
         for t in &w.tallies { self.books.record(t) }
         w.tick += 1;
     }

@@ -16,7 +16,20 @@ use crate::rng::hash;
 use crate::transport::FaceVelocity;
 use crate::world::{World, TICK};
 
-pub const FR: usize = 2;
+/// Cells along a block's edge: 2 (20 cm blocks at 10 cm cells). Experiments
+/// can set it at build time to 4 or 8 (`FV_WIND_FR=4`): the flow's
+/// resolution only steers where gas goes, so the books hold at any value
+/// (research/fluid-audit-2026-11-29). fv-gpu's kernels assume 2.
+pub const FR: usize = parse_fr(option_env!("FV_WIND_FR"));
+/// Cells in a block.
+const FR3: i64 = (FR * FR * FR) as i64;
+
+const fn parse_fr(v: Option<&str>) -> usize {
+    let Some(v) = v else { return 2 };
+    let b = v.as_bytes();
+    assert!(b.len() == 1 && (b[0] == b'2' || b[0] == b'4' || b[0] == b'8'), "FV_WIND_FR must be 2, 4 or 8 (a divisor of the 8-cell brick)");
+    (b[0] - b'0') as usize
+}
 /// A block's face, mm².
 const BLOCK_FACE_MM2: i64 = (FR * FR) as i64 * crate::substance::FACE_MM2;
 /// Gravity, mm/s².
@@ -112,8 +125,8 @@ impl Flow {
         let fresh: i64 = crate::substance::FRESH_AIR.iter().map(|m| m.0).sum();
         let gathered = self.per_block(&xyz, |_, x, y, z| {
             let (mut sum, mut cnt, mut over, mut dr) = (0i64, 0i64, 0i64, 0i64);
-            for d in 0..8 {
-                let c = w.get(x * FR + (d & 1), y * FR + (d >> 1 & 1), z * FR + (d >> 2));
+            for d in 0..FR3 as usize {
+                let c = w.get(x * FR + d % FR, y * FR + d / FR % FR, z * FR + d / (FR * FR));
                 if !c.permeable(&w.subs) { continue }
                 dr += bed_drag(c, &w.subs);
                 let t = c.gas_temperature().0.max(1);
@@ -124,7 +137,7 @@ impl Flow {
                 let fits = crate::units::div_i128(fresh as i128 * ml as i128 * w.ambient.0 as i128, crate::substance::CELL_VOLUME_ML as i128 * t as i128) as i64;
                 over += (c.gas_mass().0 - fits) * crate::substance::CELL_VOLUME_ML / fresh.max(1);
             }
-            (if cnt > 0 { sum / cnt } else { w.ambient.0 }, cnt >= 4, over, dr / 8)
+            (if cnt > 0 { sum / cnt } else { w.ambient.0 }, cnt >= FR3 / 2, over, dr / FR3)
         });
         let temp: Vec<i64> = gathered.iter().map(|g| g.0).collect();
         let open: Vec<bool> = gathered.iter().map(|g| g.1).collect();
@@ -296,7 +309,7 @@ impl Flow {
         // (9.6 g in a 10 cm-cell block of 8 L).
         let mut e: i128 = 0;
         for v in &self.vel { for a in v { e += (*a as i128) * (*a as i128) } }
-        let block_mg = 1_200 * 8 * crate::substance::CELL_VOLUME_ML as i128 / 1_000;
+        let block_mg = 1_200 * FR3 as i128 * crate::substance::CELL_VOLUME_ML as i128 / 1_000;
         (e * block_mg / 2 / 1_000_000) as i64 // mg·(mm/s)² = 10⁻¹² J → µJ
     }
 }
@@ -329,14 +342,17 @@ fn give(c_milli2: i64, u: i64) -> i64 {
 
 impl FaceVelocity for Flow {
     /// A cell's + face along `axis`: on a block face, that face's velocity;
-    /// in the middle of a block, the average of the block's two faces.
+    /// inside a block, linear between the block's two faces.
     fn face(&self, x: i64, y: i64, z: i64, axis: usize) -> i64 {
         let p = [x, y, z];
         let b = [x.div_euclid(FR as i64), y.div_euclid(FR as i64), z.div_euclid(FR as i64)];
-        let on_block_face = (p[axis] + 1).rem_euclid(FR as i64) == 0;
-        if on_block_face { return self.block_face(b[0], b[1], b[2], axis) }
+        // How far this face is into its block, in cells (0: on a block face).
+        let k = (p[axis] + 1).rem_euclid(FR as i64);
+        if k == 0 { return self.block_face(b[0], b[1], b[2], axis) }
         let mut lo = b;
         lo[axis] -= 1;
-        (self.block_face(b[0], b[1], b[2], axis) + self.block_face(lo[0], lo[1], lo[2], axis)) / 2
+        // Linear between the block's two faces (the mean of them at FR = 2).
+        let fr = FR as i64;
+        (self.block_face(b[0], b[1], b[2], axis) * k + self.block_face(lo[0], lo[1], lo[2], axis) * (fr - k)) / fr
     }
 }

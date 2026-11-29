@@ -21,3 +21,5 @@ pub mod transport;
 pub mod units;
 pub mod view;
 pub mod world;
+#[cfg(feature = "wind-two-res")]
+pub mod wind2;
