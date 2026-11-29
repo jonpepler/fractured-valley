@@ -61,6 +61,8 @@ pub trait Store: Form + Clone + Send + Sync {
     /// A new node, with a stable key from the mind's `origin` (it is the mind's, not the species').
     fn add_node(&mut self, name: &str, val: i32, tags: u8, anchor: Option<Anchor>, origin: u64) -> u32;
     fn add_link(&mut self, u: u32, v: u32, ty: u8, w: i32, lval: i32) -> LinkKey;
+    /// Round 2, stage 4: add tags to a node of the mind's own (never a shared base node).
+    fn add_tags(&mut self, n: u32, tags: u8);
     fn bytes(&self) -> Bytes;
     fn link_count(&self) -> usize;
     /// How many of `u`'s links came from the species base (the rest are the mind's own).
@@ -435,6 +437,7 @@ impl Store for Runtime {
         }
     }
     fn fast_total(&self) -> i64 { self.fast.vals.iter().map(|&f| (f as i64).abs()).sum() }
+    fn add_tags(&mut self, n: u32, tags: u8) { let b = self.base.len(); assert!(n as usize >= b, "a base node's tags are the species'"); self.ov.new_tags[n as usize - b] |= tags; }
     fn add_node(&mut self, name: &str, val: i32, tags: u8, anchor: Option<Anchor>, origin: u64) -> u32 {
         let id = self.len() as u32;
         self.cache.bump();
@@ -577,6 +580,7 @@ impl Store for Expanded {
     }
     fn map_fast(&mut self, f: &mut dyn FnMut(i16) -> i16) { for x in self.fast.iter_mut().filter(|x| **x != 0) { *x = f(*x); } }
     fn fast_total(&self) -> i64 { self.fast.iter().map(|&f| (f as i64).abs()).sum() }
+    fn add_tags(&mut self, n: u32, tags: u8) { self.tags[n as usize] |= tags; }
     fn add_node(&mut self, name: &str, val: i32, tags: u8, anchor: Option<Anchor>, origin: u64) -> u32 {
         let id = self.len() as u32;
         self.val.push(val.clamp(-1000, 1000) as i16);

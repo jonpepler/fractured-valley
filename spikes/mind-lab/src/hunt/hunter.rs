@@ -101,7 +101,7 @@ pub struct Log {
     pub replan_at: Vec<u32>,
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hunter {
     pub k: Know,
     /// Staging: this person has the idea of the hunt (it will propose a plan for this target).
@@ -133,6 +133,18 @@ pub struct Hunter {
     pub struck: Option<u32>,
     /// Who (my nodes) was in my sight last tick (to notice someone arriving).
     pub in_sight: Vec<u32>,
+    /// Round 2, stage 4: procedures and planning (`hunt::procs`), when on. Hashed only when on.
+    pub s4: Option<Box<super::procs::Stage4>>,
+}
+
+impl std::hash::Hash for Hunter {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        // (The fields in the order `derive(Hash)` hashed them, so earlier pins don't move.)
+        self.k.hash(h); self.lead.hash(h); self.solo.hash(h); self.plan.hash(h); self.against_me.hash(h); self.book.hash(h); self.warn.hash(h); self.caution.hash(h);
+        self.heard.hash(h); self.out.hash(h); self.log.hash(h); self.seen_breaches.hash(h); self.verdict.hash(h); self.blamed.hash(h); self.last_xy.hash(h); self.habit.hash(h);
+        self.struck.hash(h); self.in_sight.hash(h);
+        if let Some(x) = &self.s4 { 0x54_u8.hash(h); x.hash(h); }
+    }
 }
 
 /// A plan is joined if it feels at least this good, after what the body needs.
@@ -161,7 +173,7 @@ pub const EFFORT: [i32; 2] = [400, 150];
 impl Hunter {
     pub fn new(k: Know) -> Hunter {
         Hunter { k, lead: None, solo: false, plan: None, against_me: None, book: Lead::default(), warn: None, caution: crate::people::world::SIGHT, heard: vec![], out: vec![],
-            log: Log::default(), seen_breaches: 0, verdict: None, blamed: false, last_xy: (-1, -1), habit: None, struck: None, in_sight: vec![] }
+            log: Log::default(), seen_breaches: 0, verdict: None, blamed: false, last_xy: (-1, -1), habit: None, struck: None, in_sight: vec![], s4: None }
     }
 }
 
@@ -212,7 +224,7 @@ fn unit(dx: i32, dy: i32, len: i32) -> (i32, i32) { let d = dist(0, 0, dx, dy).m
 fn clampxy(x: i32, y: i32) -> (i32, i32) { (x.clamp(1, GRID_W - 2), y.clamp(1, GRID_H - 2)) }
 
 impl Person {
-    fn hunter(&self) -> &Hunter { self.hunt.as_ref().unwrap() }
+    pub(crate) fn hunter(&self) -> &Hunter { self.hunt.as_ref().unwrap() }
 
     /// Where my own map puts a place described by references (as `ground` does for a told
     /// claim): the mean of each known landmark's reading, and the uncertainty.
@@ -232,15 +244,15 @@ impl Person {
         lm.iter().take(2).map(|&(_, wd, lx, ly)| { let (band, dir) = band_dir(x - lx, y - ly); Ref { landmark: wd, dir, band } }).collect()
     }
     /// The node this mind holds for a plan's target.
-    fn target_node(&self, t: Target) -> u32 { match t { Target::Deer => self.hunter().k.deer, Target::Person(j) => self.pnode[j as usize] } }
-    fn target_entity(t: Target) -> u32 { match t { Target::Deer => DEER_ID, Target::Person(j) => person_id(j as usize) } }
+    pub(crate) fn target_node(&self, t: Target) -> u32 { match t { Target::Deer => self.hunter().k.deer, Target::Person(j) => self.pnode[j as usize] } }
+    pub(crate) fn target_entity(t: Target) -> u32 { match t { Target::Deer => DEER_ID, Target::Person(j) => person_id(j as usize) } }
     /// Where this mind sees the target now, if in sight.
     fn target_seen(&self, t: Target) -> Option<(i32, i32, bool)> {
         let n = self.target_node(t);
         self.m.last.percepts.iter().find(|p| p.node == n).map(|p| (p.x, p.y, p.approaching))
     }
     /// Where I believe someone (by my node for them) is: last seen.
-    fn believed(&self, n: u32) -> Option<(i32, i32)> { self.m.store.anchor(n).map(|a| a.xy()) }
+    pub(crate) fn believed(&self, n: u32) -> Option<(i32, i32)> { self.m.store.anchor(n).map(|a| a.xy()) }
 
     // ------------------------------------------------------------------------- plan nodes
 
@@ -654,6 +666,7 @@ impl Person {
     /// danger response has it.
     pub fn hunt_act(&mut self, s: &Sense, a: Action) -> Action {
         if self.hunt.is_none() { return a; }
+        if self.hunter().s4.is_some() { return self.act4(s, a); }
         self.hunt.as_mut().unwrap().last_xy = (s.body.x, s.body.y);
         if self.m.held.response.is_some() || s.body.asleep { return a; }
         let intent = self.m.held.intent;
@@ -707,6 +720,9 @@ impl Person {
         let nb = self.m.plan.breaches.len();
         let intent = self.m.held.intent;
         let hp_node = self.hunter().plan.as_ref().map(|h| h.node);
+        // Round 2, stage 4 (9.9): a breach is belief: a member who broke my prediction of them is
+        // linked in my mind to the broken plan, innocent or not, with nothing verified.
+        if self.hunter().s4.is_some() { self.breach_beliefs(&new); }
         let h = self.hunt.as_mut().unwrap();
         h.seen_breaches = nb;
         for b in new { h.log.reactions.push((b.0, b.1, b.2, b.3, u8::MAX)); }

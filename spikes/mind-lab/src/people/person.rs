@@ -478,7 +478,17 @@ impl Person {
 
     /// One tick: hear, read, check, think, speak. Reads the world as it was at the start of the
     /// tick; writes only this person (and returns what it does to the world).
-    pub fn think(&mut self, w: &World) -> Deed { let heard = w.heard(self.i); match self.gate(w, heard) { Ok(all) => self.think_heard(w, all), Err(d) => d } }
+    pub fn think(&mut self, w: &World) -> Deed {
+        let heard = w.heard(self.i);
+        match self.gate(w, heard) {
+            Ok(all) => self.think_heard(w, all),
+            Err(mut d) => {
+                // Round 2, stage 4: a procedure runs on the ticks between thinks, from the senses.
+                if self.hunt.as_ref().is_some_and(|h| h.s4.is_some()) { if let Some(a) = self.proc_idle(&w.sense(self.i, false)) { d.action = Some(a); } }
+                d
+            }
+        }
+    }
     /// Round 2 (9.5): does this person think this tick? Thinking every `m.every` ticks, it thinks
     /// when its turn comes, when a reflex interrupts (`Mind::reflex`), or when it is spoken to or
     /// hears a shout. Otherwise the tick is idle: what it hears is kept for its next think, the
@@ -574,6 +584,8 @@ impl Person {
         // (Stage 3 of round 2: dusk lasts, so its cue is integrated over a slow think's window.)
         if w.dusk { let g = self.m.window_gain(w.tick, w.dusk_at); cues.push((self.ids.rest, (600 * g / 1000) as i32)); cues.push((self.ids.fatigue, (300 * g / 1000) as i32)); }
         if self.hunt.is_some() { self.hunt_hear(w, &s, &heard, &mut cues); }
+        // Round 2, stage 4: what the procedure reported since the last think; the role on offer.
+        if self.hunt.as_ref().is_some_and(|h| h.s4.is_some()) { self.take_reports(&mut cues); self.offer4(&s); }
         s.cues = cues;
         s.alarms = alarms;
         // (Stage 3 of round 2: what was seen between thinks, for the model of who knows what.)

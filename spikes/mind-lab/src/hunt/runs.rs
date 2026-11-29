@@ -153,7 +153,7 @@ pub fn hunt_with(c: &Case, rec: Option<usize>, evs: &[(u32, Event)], cover: bool
     (o, v)
 }
 
-fn finish(o: &mut Outcome, v: &Valley) {
+pub fn finish(o: &mut Outcome, v: &Valley) {
     let d = &v.w.deer[0];
     o.caught = d.caught; o.escaped = d.escaped; o.deer_ran = d.ran; o.missed = d.missed;
     if let Some(h) = v.folk[ASH].hunt.as_ref() { o.proposed = h.book.said_at.filter(|_| h.lead.is_some()); o.signal = h.book.signalled; o.replans = h.book.replans; }

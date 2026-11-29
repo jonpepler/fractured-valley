@@ -181,6 +181,10 @@ pub struct World {
     pub cover: bool,
     pub still: Vec<u32>,
     pub blows: Vec<(u32, usize, usize)>,
+    /// Round 2, stage 4 (the agreed hunting rules, `hunt::rules`): sight needs a clear line. A
+    /// thing that can hide someone (rock, windmill, oak, hut) between viewer and viewed blocks
+    /// the view of people and deer (never of landmarks). Hashed only when on.
+    pub los: bool,
     /// Stage 5: the village's state (hunger and food, berry bushes, foxes, the voice model), hashed
     /// only when present, so no earlier stage's world hash moves.
     pub village: Option<Box<VillageState>>,
@@ -277,6 +281,21 @@ pub fn blocks(ax: i32, ay: i32, bx: i32, by: i32, tx: i32, ty: i32) -> bool {
     cross * cross <= len2
 }
 
+/// Round 2, stage 4 (line of sight): does a solid thing at `t` block the view from `a` to `b`? It
+/// must lie between them (strictly, along the line), within a cell of the line, and not on either
+/// end's own cell. Unlike `blocks` (sound), a thing right beside the viewed blocks it: someone
+/// crouched behind a rock is behind it.
+pub fn occludes(ax: i32, ay: i32, bx: i32, by: i32, tx: i32, ty: i32) -> bool {
+    if (tx, ty) == (ax, ay) || (tx, ty) == (bx, by) { return false; }
+    let (vx, vy, wx, wy) = ((bx - ax) as i64, (by - ay) as i64, (tx - ax) as i64, (ty - ay) as i64);
+    let len2 = vx * vx + vy * vy;
+    if len2 == 0 { return false; }
+    let t = wx * vx + wy * vy;
+    if t <= 0 || t >= len2 { return false; }
+    let cross = wx * vy - wy * vx;
+    cross * cross <= len2
+}
+
 pub const CAMP: u32 = 9;
 pub const STREAM: u32 = 10;
 pub const ROCK: u32 = 11;
@@ -354,7 +373,7 @@ impl World {
             t(SPRING, Kind::Water, "the spring", 40 + j(9), 6 + j(10)),
         ];
         let people = (0..PEOPLE).map(|_| Person { x: 10, y: 23, px: 10, py: 23, thirst: 200, asleep: false, drinks: 0, pain: 0, gored: 0, first_drink: None, away: false }).collect();
-        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], village: None }
+        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None }
     }
     /// Evening sleepiness (stage 3): from dusk it rises from 400 by 10 a tick, to 900.
     pub fn drowsy(&self) -> i32 { if self.dusk { (400 + 10 * (self.tick - self.dusk_at) as i32).min(900) } else { 0 } }
@@ -371,6 +390,12 @@ impl World {
         self.things.iter().any(|t| t.alive && t.kind.cover() && (t.x - p.x).abs().max((t.y - p.y).abs()) <= COVER_R)
     }
 
+    /// Round 2, stage 4: with `los` on, is the line from a viewer at `a` to something at `b` blocked
+    /// by a thing that can hide someone (`occludes`)? Always false with `los` off.
+    pub fn occluded(&self, ax: i32, ay: i32, bx: i32, by: i32) -> bool {
+        self.los && self.things.iter().any(|t| t.alive && t.kind.cover() && occludes(ax, ay, bx, by, t.x, t.y))
+    }
+
     /// What person `i` senses: things, other people and notes on the ground in sight (a circle,
     /// no line of sight), its body. Hearing is read separately (`heard`).
     pub fn sense(&self, i: usize, awake: bool) -> Sense {
@@ -383,10 +408,10 @@ impl World {
                 seen.push(Seen { id: t.id, kind: t.kind.k(), x: t.x, y: t.y, approaching: false, available });
             }
             for (j, q) in self.people.iter().enumerate() {
-                if j == i || q.away || !near(q.x, q.y) || self.hidden(j, p.x, p.y) { continue; }
+                if j == i || q.away || !near(q.x, q.y) || self.hidden(j, p.x, p.y) || self.occluded(p.x, p.y, q.x, q.y) { continue; }
                 seen.push(Seen { id: person_id(j), kind: person_kind(j), x: q.x, y: q.y, approaching: d2(q.x, q.y, p.x, p.y) < d2(q.px, q.py, p.x, p.y), available: false });
             }
-            for (k, q) in self.deer.iter().enumerate().filter(|(_, q)| q.caught.is_none() && q.escaped.is_none() && near(q.x, q.y)) {
+            for (k, q) in self.deer.iter().enumerate().filter(|(_, q)| q.caught.is_none() && q.escaped.is_none() && near(q.x, q.y) && !self.occluded(p.x, p.y, q.x, q.y)) {
                 seen.push(Seen { id: DEER_ID + k as u32, kind: Kind::Deer.k(), x: q.x, y: q.y, approaching: d2(q.x, q.y, p.x, p.y) < d2(q.px, q.py, p.x, p.y), available: false });
             }
             for (b, q) in self.boars.iter().enumerate().filter(|(_, q)| near(q.x, q.y)) {
@@ -431,7 +456,7 @@ impl World {
         let mut seen = vec![];
         if !q.asleep && q.caught.is_none() && q.escaped.is_none() {
             for t in self.things.iter().filter(|t| t.alive && near(t.x, t.y)) { seen.push(Seen { id: t.id, kind: t.kind.k(), x: t.x, y: t.y, approaching: false, available: false }); }
-            for (j, p) in self.people.iter().enumerate().filter(|&(j, p)| !p.away && near(p.x, p.y) && !self.hidden(j, q.x, q.y)) {
+            for (j, p) in self.people.iter().enumerate().filter(|&(j, p)| !p.away && near(p.x, p.y) && !self.hidden(j, q.x, q.y) && !self.occluded(q.x, q.y, p.x, p.y)) {
                 seen.push(Seen { id: person_id(j), kind: person_kind(j), x: p.x, y: p.y, approaching: d2(p.x, p.y, q.x, q.y) < d2(p.px, p.py, q.x, q.y), available: false });
             }
             for (c, o) in self.deer.iter().enumerate().filter(|&(c, o)| c != k && o.caught.is_none() && o.escaped.is_none() && near(o.x, o.y)) {
@@ -752,6 +777,7 @@ impl World {
             self.still.len().hash(h); for &x in &self.still { x.hash(h); }
             self.blows.len().hash(h); for &(t, a, b) in &self.blows { t.hash(h); (a as u64).hash(h); (b as u64).hash(h); }
         }
+        if self.los { 0x105_u16.hash(h); }
         if let Some(v) = &self.village { v.hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }

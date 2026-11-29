@@ -3,6 +3,10 @@
 //! predicts what the others will do), and the scenarios (`runs`): a planned hunt against the same
 //! people hunting each on its own, and an ambush of a person that one of the group gives away.
 
+pub mod approach;
 pub mod deer;
 pub mod hunter;
+pub mod procs;
+pub mod rules;
 pub mod runs;
+pub mod runs4;

@@ -532,6 +532,10 @@ pub struct Report {
     /// (the percepts also hold things merged in from the buffer, where last seen). Empty: every
     /// percept is in sight now.
     pub in_sight: Vec<u32>,
+    /// Round 2, stage 4: the offered procedure that won choice (its node), and the contest: the
+    /// best offer's score against the best place's (with their margins), when anything was offered.
+    pub option: Option<u32>,
+    pub contest: Option<(i32, i32)>,
 }
 impl Report {
     /// Is this percept of something in sight now (not merged in from the ticks between thinks)?
@@ -639,6 +643,26 @@ pub struct Mind<S: Store = Runtime> {
     /// (a plan, a pursuit) thinks every tick whatever its `every`. Read only from the mind's own
     /// state, so peers agree. Hashed only when on.
     pub full_when_engaged: bool,
+    /// Round 2, stage 4 (9.1): the procedures a layer offers to choice, the one running, and
+    /// whether a procedure has reported back (which makes a think due). Hashed only when in use.
+    pub procs: ProcState,
+}
+
+/// Round 2, stage 4 (9.1): **a procedure is an option in choice.** A layer around the mind (the
+/// hunting layer) offers each procedure it could enter or continue as an `Offer`: the node it is
+/// about (a held plan) and where it leads. `choose` scores it as it scores a place, by how active
+/// the node is (lifted by the held intent's focus) times how it feels, discounted by distance, and
+/// the one running keeps the same margin a goal on the way does (commitment). It wins only if it
+/// beats the best place; thirst, food, rest or fear can beat it, and then the mind leaves it.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct Offer { pub node: u32, pub x: i32, pub y: i32 }
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct ProcState {
+    pub offers: Vec<Offer>,
+    /// The offer chosen last (its node): it keeps the margin.
+    pub running: Option<u32>,
+    /// A procedure reported back (arrived, lost its target, its plan broke): think now.
+    pub wake: bool,
 }
 
 /// Round 2 (9.8): a node in cold storage: everything that tied it into the graph, kept so a cue
@@ -680,6 +704,7 @@ impl<S: Store> Hash for Mind<S> {
         if self.depth_cut != 0 { 0xdc_u8.hash(h); self.depth_cut.hash(h); }
         if let Some(sm) = &self.small { 0x5b_u8.hash(h); sm.hash(h); }
         if self.full_when_engaged { 0x6e_u8.hash(h); }
+        if self.procs != ProcState::default() { 0x9c_u8.hash(h); self.procs.hash(h); }
         if !self.buffered.is_empty() { self.buffered.hash(h); }
         if self.cfg.novelty_keep { self.day_novelty.hash(h); }
         if !self.social.is_empty() { self.social.hash(h); self.rel_to.hash(h); }
@@ -688,6 +713,9 @@ impl<S: Store> Hash for Mind<S> {
         if self.cfg.dormancy && self.place_seen.len() > 0 && !self.cfg.prune_places { self.place_seen.hash(h); }
     }
 }
+
+/// The goal on the way, unless it is underfoot.
+fn goal_of(goal: Option<u32>, here: Option<u32>) -> Option<u32> { match goal { Some(g) if Some(g) == here => None, g => g } }
 
 /// Expectation key: kind × (approaching or not).
 #[inline] pub fn key(kind: u8, approaching: bool) -> usize { kind as usize * 2 + approaching as usize }
@@ -725,7 +753,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], depth_cut: 0, small: None, full_when_engaged: false,
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(),
         };
         m.young_from = m.store.len() as u32;
         for &(pi, k) in &sp.expect { m.expect[pi][key(k, false)] = 900; }
@@ -753,7 +781,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone() }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -1073,6 +1101,8 @@ impl<S: Store> Mind<S> {
             || (self.full_when_engaged && self.held.intent.is_some())
             // (With a small brain, an ended procedure is the small brain's to answer.)
             || (self.small.as_ref().is_none_or(|sm| sm.shadow) && self.ended(s))
+            // (Stage 4: a procedure reported back.)
+            || self.procs.wake
     }
     /// Stage 3 of round 2 (9.1's "a procedure reports back"): what the body was doing between
     /// thinks has ended, so the mind thinks now rather than standing idle until its turn: a walk
@@ -1154,6 +1184,7 @@ impl<S: Store> Mind<S> {
         // every tick), and takes in what was sensed meanwhile.
         let dt = if self.every > 1 { self.last_think.map_or(1, |t| s0.tick.saturating_sub(t)).clamp(1, MAX_DT) } else { 1 };
         self.dt = dt; self.last_think = Some(s0.tick);
+        self.procs.wake = false;
         let buffered = std::mem::take(&mut self.buffered);
         let merged;
         let s: &Sense = if buffered.is_empty() || s0.body.asleep { s0 } else {
@@ -1346,6 +1377,9 @@ impl<S: Store> Mind<S> {
         if fx.pain > 0 { inject.push((self.roles.pain, w_of(fx.pain, g))); }
         let here = self.place_index_at(fx.x, fx.y);
         if let Some(pl) = here { inject.push((self.place_nodes[pl], w_of(PLACE_CONTEXT, g))); }
+        // Round 2, stage 4: what I am doing is context, as where I am is: a running procedure's
+        // node is injected as the place underfoot is (that is its commitment, besides the margin).
+        if let Some(r) = self.procs.running { inject.push((r, w_of(PLACE_CONTEXT, g))); }
         inject.extend_from_slice(&s.cues);
         let pain_rise = (fx.pain - self.prev_pain).max(0);
         self.prev_pain = fx.pain;
@@ -1478,7 +1512,11 @@ impl<S: Store> Mind<S> {
         // node is past `OPTION_AT` (certain at twice it, never at 0), not a switch at the bar.
         self.held.calling = resp.is_some() && self.roles.resp.is_some_and(|rs| rs.call != u32::MAX && self.roll(s.tick, 0xca11) < graded(st.act[rs.call as usize] - OPTION_AT, OPTION_AT));
         self.held.last_scores = resp.as_ref().map(|r| r.3.clone()).unwrap_or_default();
-        let (action, why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised) };
+        let mut offer_won: (Option<u32>, Option<(i32, i32)>) = (None, None);
+        let (action, why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won) };
+        // Round 2, stage 4: the procedure that won (if any) runs; one that lost is left.
+        if !self.procs.offers.is_empty() || self.procs.running.is_some() { self.procs.running = offer_won.0; }
+        rep.option = offer_won.0; rep.contest = offer_won.1;
         if let Action::Flee { from_x, from_y, .. } = action { if self.flee_left == 0 && self.roles.resp.is_none() { self.flee_left = 4; } self.flee_from = (from_x, from_y); }
         if !matches!(action, Action::Flee { .. }) {
             for &(p, a, felt) in &scores {
@@ -1673,7 +1711,7 @@ impl<S: Store> Mind<S> {
         edges.iter().filter(|e| self.store.tags(e.to) & tag::PLACE != 0).max_by_key(|e| (e.w, std::cmp::Reverse(self.tk(e.to)))).map(|e| e.to)
     }
 
-    fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)]) -> (Action, String, Vec<(u32, i32, i32)>) {
+    fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)], offer_won: &mut (Option<u32>, Option<(i32, i32)>)) -> (Action, String, Vec<(u32, i32, i32)>) {
         let f = &self.store;
         let fx = s.body;
         let act = |n: u32| st.act[n as usize];
@@ -1753,6 +1791,33 @@ impl<S: Store> Mind<S> {
         let far = |p: u32| -> i64 { if wc <= 0 { return 1000; } let (x, y) = f.anchor(p).map(|a| a.xy()).unwrap_or((fx.x, fx.y)); wc * 1000 / (wc + dist(x, y, fx.x, fx.y) as i64) };
         let total = |s: &(u32, i32, i32)| (((s.1 as i64 * s.2.max(0) as i64 / 1000) as i32 + if s.2 >= 0 { nov(s.0) } else { 0 }) as i64 * far(s.0) / 1000) as i32;
         let best = scores.iter().max_by_key(|s| (total(s), std::cmp::Reverse(self.tk(s.0)))).copied();
+        // Round 2, stage 4 (9.1): offered procedures compete with the best place (and with a goal
+        // on the way, at its margin). An offer's score is its node's activation, lifted by the
+        // held intent's focus if it is the intent, times how it feels, discounted by distance as a
+        // place is; the procedure running keeps `SWITCH_MARGIN`.
+        if !self.procs.offers.is_empty() {
+            let focus = self.mods.focus as i64;
+            let mut opt: Option<(u32, i32)> = None;
+            for o in &self.procs.offers {
+                let a = act(o.node) as i64;
+                if a <= 0 { continue; }
+                let a = if Some(o.node) == self.held.intent { a * (1000 + focus) / 1000 } else { a };
+                let felt = self.felt_in(f, o.node, &self.mods, &|n| act(n), top).max(0) as i64;
+                let farv = if wc <= 0 { 1000 } else { wc * 1000 / (wc + dist(o.x, o.y, fx.x, fx.y) as i64) };
+                let mut t = (a * felt / 1000 * farv / 1000).min(i32::MAX as i64) as i32;
+                if self.procs.running == Some(o.node) { t = (t as i64 * (1000 + SWITCH_MARGIN) as i64 / 1000) as i32; }
+                if opt.is_none_or(|b| t > b.1) { opt = Some((o.node, t)); }
+            }
+            let gs_kept = match (goal_of(self.goal, here), self.cfg.hold_goal) { (Some(g), true) => scores.iter().find(|s| s.0 == g).map(|s| (total(s) as i64 * (1000 + SWITCH_MARGIN) as i64 / 1000) as i32).filter(|&x| x >= WALK_AT).unwrap_or(0), _ => 0 };
+            let place_t = best.map_or(0, |b| total(&b)).max(gs_kept);
+            if let Some((n, t)) = opt {
+                offer_won.1 = Some((t, place_t));
+                if t >= WALK_AT && t > place_t {
+                    offer_won.0 = Some(n);
+                    return (Action::Stay, format!("procedure: {} (score {t} against the best place {place_t})", name(n)), scores);
+                }
+            }
+        }
         if let Some(pz) = self.puzzle {
             let pp = self.place_nodes[pz.place];
             let best_ok = best.filter(|b| total(b) >= WALK_AT);
@@ -1764,7 +1829,7 @@ impl<S: Store> Mind<S> {
                 return (Action::WalkTo { x: wp.0, y: wp.1 }, format!("search for the missing {} (puzzle {})", self.kinds[pz.kind as usize].name, pz.strength), scores);
             }
         }
-        let goal = match self.goal { Some(g) if Some(g) == here => None, g => g };
+        let goal = goal_of(self.goal, here);
         let goal_score = goal.and_then(|g| scores.iter().find(|s| s.0 == g)).map(total);
         // Commitment (stage 3): a goal on the way is kept while nothing beats it by the margin,
         // the place underfoot included.
