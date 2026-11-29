@@ -8,6 +8,8 @@ cargo run --release --bin reflux     # heat across a coarse–fine boundary, exa
 cargo run --release --bin genedits   # a 1 km² valley as generator(seed) + edits
 cargo run --release --bin spikeb     # spike B: moving gas and fire across a level edge (the Appendix C matrix)
 cargo test --release                 # spike B's matrix as assertions (~40 s)
+cargo run --release --bin walk       # spike C: walk a 1 km² valley of seed + edits + coarse fields past a fire
+cargo test --release --bin walk      # its checks: books, sleep/wake, determinism, quiet world
 ```
 
 Each run's output, as committed, is in `results/`. Machine: 4-core Xeon @ 2.1 GHz cloud VM, one thread unless said otherwise.
@@ -41,3 +43,11 @@ Each run's output, as committed, is in `results/`. Machine: 4-core Xeon @ 2.1 GH
 - Integers throughout: heat (µJ), oxygen, soot, exhaust and fuel (µg). The air moves in a prescribed roll from an integer stream function, so it is divergence-free exactly at both levels.
 - Transport is upwind flux form like fv-core's `advect`, plus diffusion. Grass on the floor burns above 600 K, using oxygen and making heat, soot and exhaust.
 - Every scene is compared with a uniform 10 cm run of the same scene. The flux register keeps mass and energy exact at every step, and nothing goes negative.
+
+## walk (spike C)
+
+- A 1 km² valley from a seed: terrain, soil, green grass, a 20 m dry meadow and trees. A 6.4 m coarse field everywhere holds the air's deviation (heat, O₂, combustion products) from a steady background climate.
+- 8³ bricks of 10 cm cells are materialised (materials only) within 32 m of an observer on a scripted walk. They are awake (full state, simulated) only where something deviates from ambient.
+- A fire is lit in the meadow as the observer passes. When the observer walks off it folds into a far-field sweep on the 6.4 m columns, and it returns to 10 cm when they come back. Fuel and heat stay booked throughout: the energy and mass gaps are 0, checked every 10 ticks on the walk and every tick in the tests.
+- The fine physics is a stand-in for fv-core: integer conduction with a buoyant term, gas diffusion, and one combustion reaction. Its costs are scaled to fv-core and to the M4 Pro GPU in the output.
+- It runs three times: the walk, a rerun (hashes must match), and a reference that keeps the fire at 10 cm all along (the far field's declared error).
