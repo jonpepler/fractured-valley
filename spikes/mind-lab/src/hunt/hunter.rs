@@ -31,7 +31,7 @@ use crate::graph::{lt, tag, Anchor};
 use crate::mind::{key, Action, Expect, Sense, BREACH_MISSING, IGNORE_BELOW};
 use crate::people::person::{strengthen, weight, Person};
 use crate::people::talk::{band_dir, from_ref, Plan, Ref, Role, Say, Target};
-use crate::people::world::{d2, dist, name, person_id, Kind, Utterance, World, DEER_ID, GRID_H, GRID_W, LOW, SHOUT, SPEAK, TALK, WHISPER};
+use crate::people::world::{d2, dist, name, person_id, Kind, Utterance, World, DEER_ID, LOW, SHOUT, SPEAK, TALK, WHISPER};
 use crate::store::Store;
 use crate::think::Form;
 
@@ -135,6 +135,13 @@ pub struct Hunter {
     pub in_sight: Vec<u32>,
     /// Round 2, stage 4: procedures and planning (`hunt::procs`), when on. Hashed only when on.
     pub s4: Option<Box<super::procs::Stage4>>,
+    /// Round 2, stage 6: this hunter's village's deer, by world id (`None`: `DEER_ID`). Hashed
+    /// only when set.
+    pub deer_id: Option<u32>,
+}
+impl Hunter {
+    /// The world id of the deer this hunter knows.
+    pub fn deer(&self) -> u32 { self.deer_id.unwrap_or(DEER_ID) }
 }
 
 impl std::hash::Hash for Hunter {
@@ -144,6 +151,7 @@ impl std::hash::Hash for Hunter {
         self.heard.hash(h); self.out.hash(h); self.log.hash(h); self.seen_breaches.hash(h); self.verdict.hash(h); self.blamed.hash(h); self.last_xy.hash(h); self.habit.hash(h);
         self.struck.hash(h); self.in_sight.hash(h);
         if let Some(x) = &self.s4 { 0x54_u8.hash(h); x.hash(h); }
+        if let Some(d) = self.deer_id { 0xd1_u8.hash(h); d.hash(h); }
     }
 }
 
@@ -173,13 +181,16 @@ pub const EFFORT: [i32; 2] = [400, 150];
 impl Hunter {
     pub fn new(k: Know) -> Hunter {
         Hunter { k, lead: None, solo: false, plan: None, against_me: None, book: Lead::default(), warn: None, caution: crate::people::world::SIGHT, heard: vec![], out: vec![],
-            log: Log::default(), seen_breaches: 0, verdict: None, blamed: false, last_xy: (-1, -1), habit: None, struck: None, in_sight: vec![], s4: None }
+            log: Log::default(), seen_breaches: 0, verdict: None, blamed: false, last_xy: (-1, -1), habit: None, struck: None, in_sight: vec![], s4: None, deer_id: None }
     }
 }
 
 /// Found a person as a hunter: its own hunting concepts and, if it knows where the deer grazes
 /// (`deer_at`, the truth, put off by its own pacing), a node for the deer and its meadow.
-pub fn found(p: &mut Person, w: &World, deer_at: Option<(i32, i32)>, pacing: i32) {
+pub fn found(p: &mut Person, w: &World, deer_at: Option<(i32, i32)>, pacing: i32) { found_for(p, w, deer_at, pacing, None) }
+/// Round 2, stage 6: `found` for a world with a deer per village: this person's village's deer
+/// (`deer_id`, its world id; `None`: `DEER_ID`, the only deer of every earlier stage).
+pub fn found_for(p: &mut Person, w: &World, deer_at: Option<(i32, i32)>, pacing: i32, deer_id: Option<u32>) {
     let ids = p.ids;
     let who = p.m.who;
     let st = &mut p.m.store;
@@ -192,10 +203,12 @@ pub fn found(p: &mut Person, w: &World, deer_at: Option<(i32, i32)>, pacing: i32
     for (u, v, wt) in [(broken, ids.danger, 400), (broken, ids.anger, 200), (betrayal, ids.anger, 400), (betrayal, ids.danger, 300), (signal, drive, 500), (deer_kind, drive, 200), (deer_kind, wait, 200)] { st.add_link(u, v, lt::ASSOC, wt, 0); }
     let (dx, dy) = deer_at.unwrap_or((-1, -1));
     let err = |k: u64| if pacing == 0 { 0 } else { (crate::rng::hash(w.seed, p.i as u64, 0xdee + k, 0xbace) % (2 * pacing as u64 + 1)) as i32 - pacing };
-    let (ex, ey) = ((dx + err(0)).clamp(0, GRID_W - 1), (dy + err(1)).clamp(0, GRID_H - 1));
-    let deer = p.m.store.add_node("the deer", 400, tag::CREATURE, Some(Anchor::Entity { id: DEER_ID, x: ex as i16, y: ey as i16 }), who);
+    let (gw, gh) = (p.m.geo.grid_w, p.m.geo.grid_h);
+    let (ex, ey) = ((dx + err(0)).clamp(0, gw - 1), (dy + err(1)).clamp(0, gh - 1));
+    let did = deer_id.unwrap_or(DEER_ID);
+    let deer = p.m.store.add_node("the deer", 400, tag::CREATURE, Some(Anchor::Entity { id: did, x: ex as i16, y: ey as i16 }), who);
     p.m.store.add_link(deer, deer_kind, lt::KIND, 700, 0);
-    p.m.entity_nodes.push((DEER_ID, deer)); p.m.entity_kinds.push(Kind::Deer.k());
+    p.m.entity_nodes.push((did, deer)); p.m.entity_kinds.push(Kind::Deer.k());
     if deer_at.is_some() {
         let pi = p.m.add_place("the deer's meadow", ex, ey, None);
         let pn = p.m.place_nodes[pi];
@@ -203,7 +216,9 @@ pub fn found(p: &mut Person, w: &World, deer_at: Option<(i32, i32)>, pacing: i32
     }
     p.m.plan.broken = Some(broken);
     p.m.young_from = p.m.store.len() as u32;
-    p.hunt = Some(Box::new(Hunter::new(Know { deer_kind, deer, drive, wait, signal, broken, betrayal })));
+    let mut h = Hunter::new(Know { deer_kind, deer, drive, wait, signal, broken, betrayal });
+    h.deer_id = deer_id;
+    p.hunt = Some(Box::new(h));
 }
 
 /// The uncoordinated condition: a hunter with a plan of its own (hunt the deer where I believe it
@@ -221,7 +236,7 @@ pub fn start_solo(p: &mut Person, tick: u32) {
 }
 
 fn unit(dx: i32, dy: i32, len: i32) -> (i32, i32) { let d = dist(0, 0, dx, dy).max(1); (dx * len / d, dy * len / d) }
-fn clampxy(x: i32, y: i32) -> (i32, i32) { (x.clamp(1, GRID_W - 2), y.clamp(1, GRID_H - 2)) }
+fn clampxy_in(x: i32, y: i32, g: (i32, i32)) -> (i32, i32) { (x.clamp(1, g.0 - 2), y.clamp(1, g.1 - 2)) }
 
 impl Person {
     pub(crate) fn hunter(&self) -> &Hunter { self.hunt.as_ref().unwrap() }
@@ -235,7 +250,7 @@ impl Person {
         let k = ests.len() as i32;
         let est = (ests.iter().map(|e| e.0).sum::<i32>() / k, ests.iter().map(|e| e.1).sum::<i32>() / k);
         let spread = ests.iter().map(|e| dist(e.0, e.1, est.0, est.1)).max().unwrap_or(0);
-        Some((est.0.clamp(0, GRID_W - 1), est.1.clamp(0, GRID_H - 1), ests.iter().map(|e| e.2).sum::<i32>() / k + spread / 2))
+        Some((est.0.clamp(0, self.m.geo.grid_w - 1), est.1.clamp(0, self.m.geo.grid_h - 1), ests.iter().map(|e| e.2).sum::<i32>() / k + spread / 2))
     }
     /// Describe a point the way this mind holds its map: the two landmarks it knows nearest to it.
     pub fn describe_xy(&self, x: i32, y: i32) -> Vec<Ref> {
@@ -245,7 +260,7 @@ impl Person {
     }
     /// The node this mind holds for a plan's target.
     pub(crate) fn target_node(&self, t: Target) -> u32 { match t { Target::Deer => self.hunter().k.deer, Target::Person(j) => self.pnode[j as usize] } }
-    pub(crate) fn target_entity(t: Target) -> u32 { match t { Target::Deer => DEER_ID, Target::Person(j) => person_id(j as usize) } }
+    pub(crate) fn target_entity(&self, t: Target) -> u32 { match t { Target::Deer => self.hunter().deer(), Target::Person(j) => person_id(j as usize) } }
     /// Where this mind sees the target now, if in sight.
     fn target_seen(&self, t: Target) -> Option<(i32, i32, bool)> {
         let n = self.target_node(t);
@@ -351,7 +366,7 @@ impl Person {
     pub fn hunt_hear(&mut self, w: &World, s: &Sense, heard: &[(Utterance, i32, bool)], cues: &mut Vec<(u32, i32)>) {
         let tick = w.tick;
         // I struck at the deer last tick and it is gone from sight: I caught it.
-        if self.hunter().struck == Some(tick.wrapping_sub(1)) && !s.seen.iter().any(|e| e.id == DEER_ID) {
+        if self.hunter().struck == Some(tick.wrapping_sub(1)) && !s.seen.iter().any(|e| e.id == self.hunter().deer()) {
             let h = self.hunt.as_mut().unwrap(); h.out.push((Say::Caught, None, SHOUT)); h.log.events.push((tick, "caught the deer".into()));
         }
         for (u, _loud, to_me) in heard {
@@ -506,7 +521,7 @@ impl Person {
         let me = self.believed_me();
         // Behind them: on the far side of their spot from where they expect me to come.
         let (ux, uy) = unit(wx - tgt.0, wy - tgt.1, 5);
-        let (bx, by2) = clampxy(wx + ux, wy + uy);
+        let (bx, by2) = clampxy_in(wx + ux, wy + uy, (self.m.geo.grid_w, self.m.geo.grid_h));
         let _ = me;
         let roles = vec![(self.i as u8, Role::Drive, self.describe_xy(bx, by2)), (a as u8, Role::Drive, self.describe_xy(bx + uy.signum(), by2 - ux.signum()))];
         let plan = Plan { rev: 1, by: self.i as u8, target: Target::Person(lead as u8), at: self.describe_xy(wx, wy), roles, via: None };
@@ -570,14 +585,14 @@ impl Person {
         };
         // Spots: waiters right by the cover on its far side; drivers beyond the quarry.
         let (ux, uy) = match route_from { None => unit(cx - qx, cy - qy, 1), Some((rx, ry)) => unit(cx - (rx + qx) / 2, cy - (ry + qy) / 2, 1) };
-        let w1 = clampxy(cx + ux, cy + uy);
-        let w2 = clampxy(cx + ux + uy, cy + uy - ux);
+        let w1 = clampxy_in(cx + ux, cy + uy, (self.m.geo.grid_w, self.m.geo.grid_h));
+        let w2 = clampxy_in(cx + ux + uy, cy + uy - ux, (self.m.geo.grid_w, self.m.geo.grid_h));
         let (tx, ty) = match route_from {
             None => (qx, qy),
             // The person is expected to pass the point of its route nearest the cover.
             Some((rx, ry)) => nearest_on_seg(cx, cy, rx, ry, qx, qy),
         };
-        let (dx, dy) = match route_from { None => { let (vx, vy) = unit(qx - cx, qy - cy, DRIVE_D); clampxy(qx + vx, qy + vy) } Some((rx, ry)) => clampxy(rx, ry) };
+        let (dx, dy) = match route_from { None => { let (vx, vy) = unit(qx - cx, qy - cy, DRIVE_D); clampxy_in(qx + vx, qy + vy, (self.m.geo.grid_w, self.m.geo.grid_h)) } Some((rx, ry)) => clampxy_in(rx, ry, (self.m.geo.grid_w, self.m.geo.grid_h)) };
         let mut members = vec![(self.i, Role::Wait, w1.0, w1.1, 1)];
         for (k, &(_, j)) in with.iter().enumerate() {
             if k == 0 && with.len() >= 2 { members.push((j, Role::Wait, w2.0, w2.1, 1)); } else { members.push((j, Role::Drive, dx + k as i32 - 1, dy, 2)); }
@@ -701,7 +716,7 @@ impl Person {
         let Some(hp) = self.hunter().plan.clone() else { return self.improvise(s, a) };
         if intent != Some(hp.node) { return self.improvise(s, a); }
         let seen = self.target_seen(hp.target);
-        let ent = Self::target_entity(hp.target);
+        let ent = self.target_entity(hp.target);
         let reach = |x: i32, y: i32| (x - bx).abs().max((y - by).abs());
         if let Some((x, y, _)) = seen { if reach(x, y) <= 2 { if hp.target == Target::Deer { self.hunt.as_mut().unwrap().struck = Some(s.tick); } return Action::Snap { entity: ent }; } }
         let (px, py) = (hp.at.0, hp.at.1);
@@ -726,7 +741,7 @@ impl Person {
         if !self.m.last.ws.contains(&k.deer) && !self.m.last.ws.contains(&k.deer_kind) { return a; }
         let Some((x, y, _)) = self.target_seen(Target::Deer) else { return a };
         if self.hunter().plan.is_some() { let h = self.hunt.as_mut().unwrap(); h.log.improvised += 1; h.log.improvised_at.push(s.tick); }
-        if (x - s.body.x).abs().max((y - s.body.y).abs()) <= 2 { self.hunt.as_mut().unwrap().struck = Some(s.tick); return Action::Snap { entity: DEER_ID }; }
+        if (x - s.body.x).abs().max((y - s.body.y).abs()) <= 2 { self.hunt.as_mut().unwrap().struck = Some(s.tick); let entity = self.hunter().deer(); return Action::Snap { entity }; }
         Action::WalkTo { x, y }
     }
 

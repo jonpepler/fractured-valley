@@ -149,6 +149,10 @@ pub enum Event {
     PutBoar { b: usize, x: i32, y: i32 },
     /// Stage 4: someone away comes back, at a place (staging).
     Back { who: usize, x: i32, y: i32 },
+    /// Round 2, stage 6 (the seasons): a water source dries for the summer (a freshly dry hollow
+    /// is left), and fills again.
+    DryWater { id: u32 },
+    Refill { id: u32 },
 }
 
 /// What the world receives from one person in a tick.
@@ -190,7 +194,23 @@ pub struct World {
     /// Stage 5: the village's state (hunger and food, berry bushes, foxes, the voice model), hashed
     /// only when present, so no earlier stage's world hash moves.
     pub village: Option<Box<VillageState>>,
+    /// Round 2, stage 6: the world's size in cells (stage 6's three villages share one larger
+    /// world). Hashed only when not the default `GRID_W` × `GRID_H`.
+    pub size: (i32, i32),
+    /// Round 2, stage 6: the seasons (`seasons::Seasons`): the light's length, and fruit and water
+    /// that vary through the year. Hashed only when present.
+    pub seasons: Option<Box<super::seasons::Seasons>>,
+    /// Round 2, stage 6 (stage 5's review finding 5): the body's evening sleepiness comes from the
+    /// light it senses, not from the clock's dusk flag. `dim_at`: the tick the light last fell
+    /// below `DIM` in the west (`None` while it is brighter, or in the east). Hashed only when on.
+    pub light_drowsy: bool,
+    pub dim_at: Option<u32>,
 }
+
+/// Round 2, stage 6: the light at which evening sleepiness sets in (the sun low in the west). At
+/// stage 5's light it first falls below this on tick 240 of the day, the old dusk, so the
+/// sleepiness is the same tick for tick there.
+pub const DIM: i32 = 285;
 
 /// Stage 5: a berry bush's fruit (world truth): servings left, at most `max`, one more every
 /// `regrow` ticks.
@@ -271,13 +291,17 @@ pub fn step_toward(x: i32, y: i32, tx: i32, ty: i32) -> (i32, i32) {
 
 /// The valley is walled by ridges with rounded corners: a fleeing deer never runs into a cell
 /// this close to two walls at once (so it cannot be pinned in a corner, only between hunters).
-pub fn corner(x: i32, y: i32) -> bool { x.min(GRID_W - 1 - x) + y.min(GRID_H - 1 - y) < 4 }
+pub fn corner(x: i32, y: i32) -> bool { corner_in(x, y, (GRID_W, GRID_H)) }
+/// Round 2, stage 6: `corner` in a world of any size (`World::size`).
+pub fn corner_in(x: i32, y: i32, size: (i32, i32)) -> bool { x.min(size.0 - 1 - x) + y.min(size.1 - 1 - y) < 4 }
 /// Stage 4: one step of flight on the grid. A deer runs for open ground: of the 8 directions (and
 /// straight away), it takes the one whose run of `FLEE_LOOK` cells (stopping at the walls) ends
 /// furthest from what it flees; ties go to straight away, then a fixed order.
-pub fn flee_step(x: i32, y: i32, fx: i32, fy: i32) -> (i32, i32) {
+pub fn flee_step(x: i32, y: i32, fx: i32, fy: i32) -> (i32, i32) { flee_step_in(x, y, fx, fy, (GRID_W, GRID_H)) }
+/// Round 2, stage 6: `flee_step` in a world of any size.
+pub fn flee_step_in(x: i32, y: i32, fx: i32, fy: i32, size: (i32, i32)) -> (i32, i32) {
     let (ax, ay) = step_toward(x, y, 2 * x - fx, 2 * y - fy);
-    let ok = |nx: i32, ny: i32| nx >= 0 && ny >= 0 && nx < GRID_W && ny < GRID_H && !corner(nx, ny);
+    let ok = |nx: i32, ny: i32| nx >= 0 && ny >= 0 && nx < size.0 && ny < size.1 && !corner_in(nx, ny, size);
     let mut best = (d2(x, y, fx, fy), 0, x, y);
     for (k, (dx, dy)) in [(ax - x, ay - y), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)].into_iter().enumerate() {
         if (dx, dy) == (0, 0) || !ok(x + dx, y + dy) { continue; }
@@ -306,10 +330,17 @@ impl World {
             t(SPRING, Kind::Water, "the spring", 40 + j(9), 6 + j(10)),
         ];
         let people = (0..PEOPLE).map(|_| Person { x: 10, y: 23, px: 10, py: 23, thirst: 200, asleep: false, drinks: 0, pain: 0, gored: 0, first_drink: None, away: false }).collect();
-        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None }
+        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None }
     }
     /// Evening sleepiness (stage 3): from dusk it rises from 400 by 10 a tick, to 900.
     pub fn drowsy(&self) -> i32 { if self.dusk { (400 + 10 * (self.tick - self.dusk_at) as i32).min(900) } else { 0 } }
+    /// Person `i`'s evening sleepiness. With `light_drowsy` (stage 6): from the light it senses,
+    /// rising from 400 by 10 a tick from when the light fell below `DIM` in the west, to 900, and
+    /// gone once it has slept; otherwise the clock's (`drowsy`).
+    pub fn drowsy_of(&self, i: usize) -> i32 {
+        if !self.light_drowsy { return self.drowsy(); }
+        match self.dim_at { Some(t) if !self.people[i].asleep => (400 + 10 * (self.tick - t) as i32).min(900), _ => 0 }
+    }
     pub fn thing(&self, id: u32) -> &Thing { self.things.iter().find(|t| t.id == id).expect("thing") }
     pub fn spring(&self) -> (i32, i32) { let s = self.thing(SPRING); (s.x, s.y) }
 
@@ -360,7 +391,7 @@ impl World {
             }
         }
         let hunger2 = self.village.as_ref().map_or(0, |v| v.hunger[i]);
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: p.x, y: p.y, hunger: p.thirst, pain: p.pain, asleep: p.asleep && !awake, drowsy: self.drowsy(), hunger2 }, seen, cues: vec![], alarms: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: p.x, y: p.y, hunger: p.thirst, pain: p.pain, asleep: p.asleep && !awake, drowsy: self.drowsy_of(i), hunger2 }, seen, cues: vec![], alarms: vec![] }
     }
 
     /// What boar `b` senses: people, landmarks and other boars in sight.
@@ -438,6 +469,8 @@ impl World {
         for q in self.boars.iter_mut() { q.px = q.x; q.py = q.y; }
         for q in self.deer.iter_mut() { q.px = q.x; q.py = q.y; }
         if let Some(v) = &mut self.village { for q in v.foxes.iter_mut() { q.px = q.x; q.py = q.y; } }
+        if self.light_drowsy { let l = self.light(); if l.level < DIM && !l.east { if self.dim_at.is_none() { self.dim_at = Some(self.tick); } } else { self.dim_at = None; } }
+        if self.seasons.is_some() { super::seasons::pre_step(self); }
         let evs: Vec<Event> = self.script.iter().filter(|(t, _)| *t == self.tick).map(|(_, e)| e.clone()).collect();
         for ev in evs {
             match ev {
@@ -473,6 +506,19 @@ impl World {
                 Event::Away { who } => { let p = &mut self.people[who]; p.away = true; p.x = 63; p.y = 39; p.px = 63; p.py = 39; }
                 Event::Back { who, x, y } => { let p = &mut self.people[who]; p.away = false; p.x = x; p.y = y; p.px = x; p.py = y; }
                 Event::PutBoar { b, x, y } => { let q = &mut self.boars[b]; q.x = x; q.y = y; q.px = x; q.py = y; }
+                Event::DryWater { id } => {
+                    let Some(k) = self.things.iter().position(|t| t.id == id && t.alive) else { continue };
+                    self.things[k].alive = false;
+                    let (x, y) = (self.things[k].x, self.things[k].y);
+                    let hid = self.next_id; self.next_id += 1;
+                    self.things.push(Thing { id: hid, kind: Kind::DryFresh, name: "a dry hollow".into(), x, y, alive: true });
+                }
+                Event::Refill { id } => {
+                    let Some(k) = self.things.iter().position(|t| t.id == id && !t.alive) else { continue };
+                    self.things[k].alive = true;
+                    let (x, y) = (self.things[k].x, self.things[k].y);
+                    for t in self.things.iter_mut().filter(|t| t.alive && matches!(t.kind, Kind::DryFresh | Kind::DryOld) && (t.x, t.y) == (x, y)) { t.alive = false; }
+                }
                 Event::MoveNote { id, x, y } => { if let Some(n) = self.notes.iter_mut().find(|n| n.id == id) { n.holder = None; n.x = x; n.y = y; } }
             }
         }
@@ -490,17 +536,18 @@ impl World {
     pub fn post_step_full(&mut self, deeds: &[Deed], boar_acts: &[Action], deer_acts: &[Action], fox_acts: &[Action]) {
         let tick = self.tick;
         let n = self.people.len();
+        let (sw, sh) = self.size;
         let mut air = vec![];
         for (i, d) in deeds.iter().enumerate() {
             if let Some(a) = d.action.filter(|_| self.people[i].gored < DOWN_AFTER) {
                 let p = &mut self.people[i];
                 match a {
-                    Action::WalkTo { x, y } => { let (nx, ny) = step_toward(p.x, p.y, x, y); p.x = nx.clamp(0, GRID_W - 1); p.y = ny.clamp(0, GRID_H - 1); }
+                    Action::WalkTo { x, y } => { let (nx, ny) = step_toward(p.x, p.y, x, y); p.x = nx.clamp(0, sw - 1); p.y = ny.clamp(0, sh - 1); }
                     Action::Flee { from_x, from_y, speed } => {
                         // Stage 3: a frightened person runs (2 cells a tick at full speed).
-                        for _ in 0..if speed >= 3 { 2 } else { 1 } { let (nx, ny) = step_toward(p.x, p.y, 2 * p.x - from_x, 2 * p.y - from_y); p.x = nx.clamp(0, GRID_W - 1); p.y = ny.clamp(0, GRID_H - 1); }
+                        for _ in 0..if speed >= 3 { 2 } else { 1 } { let (nx, ny) = step_toward(p.x, p.y, 2 * p.x - from_x, 2 * p.y - from_y); p.x = nx.clamp(0, sw - 1); p.y = ny.clamp(0, sh - 1); }
                     }
-                    Action::Charge { x, y, .. } => { let (nx, ny) = step_toward(p.x, p.y, x, y); p.x = nx.clamp(0, GRID_W - 1); p.y = ny.clamp(0, GRID_H - 1); }
+                    Action::Charge { x, y, .. } => { let (nx, ny) = step_toward(p.x, p.y, x, y); p.x = nx.clamp(0, sw - 1); p.y = ny.clamp(0, sh - 1); }
                     Action::Snap { entity } if entity >= BOAR_ID && ((entity - BOAR_ID) as usize) < self.boars.len() => {
                         let (px, py) = (p.x, p.y);
                         let q = &mut self.boars[(entity - BOAR_ID) as usize];
@@ -574,9 +621,9 @@ impl World {
             if q.routed.is_none() && q.struck + q.braced >= ROUT_AFTER { q.routed = Some((q.x, q.y)); self.log.push((tick, "the boar, badly hurt, breaks off".into())); }
             let a = match q.routed { Some((fx, fy)) => &Action::Flee { from_x: fx, from_y: fy, speed: 3 }, None => a };
             match *a {
-                Action::WalkTo { x, y } => { let (nx, ny) = step_toward(q.x, q.y, x, y); q.x = nx.clamp(0, GRID_W - 1); q.y = ny.clamp(0, GRID_H - 1); }
-                Action::Charge { x, y, .. } => { for _ in 0..2 { if (q.x - x).abs().max((q.y - y).abs()) <= 1 { break; } let (nx, ny) = step_toward(q.x, q.y, x, y); q.x = nx.clamp(0, GRID_W - 1); q.y = ny.clamp(0, GRID_H - 1); } }
-                Action::Flee { from_x, from_y, .. } => { for _ in 0..2 { let (nx, ny) = step_toward(q.x, q.y, 2 * q.x - from_x, 2 * q.y - from_y); q.x = nx.clamp(0, GRID_W - 1); q.y = ny.clamp(0, GRID_H - 1); } }
+                Action::WalkTo { x, y } => { let (nx, ny) = step_toward(q.x, q.y, x, y); q.x = nx.clamp(0, sw - 1); q.y = ny.clamp(0, sh - 1); }
+                Action::Charge { x, y, .. } => { for _ in 0..2 { if (q.x - x).abs().max((q.y - y).abs()) <= 1 { break; } let (nx, ny) = step_toward(q.x, q.y, x, y); q.x = nx.clamp(0, sw - 1); q.y = ny.clamp(0, sh - 1); } }
+                Action::Flee { from_x, from_y, .. } => { for _ in 0..2 { let (nx, ny) = step_toward(q.x, q.y, 2 * q.x - from_x, 2 * q.y - from_y); q.x = nx.clamp(0, sw - 1); q.y = ny.clamp(0, sh - 1); } }
                 Action::Eat { entity } => {
                     // Stage 5: a village boar eats from a bush within a cell.
                     let (bx, by) = (q.x, q.y);
@@ -608,10 +655,10 @@ impl World {
             if q.caught.is_some() || q.escaped.is_some() { continue; }
             let (x0, y0) = (q.x, q.y);
             match *a {
-                Action::WalkTo { x, y } => { let (nx, ny) = step_toward(q.x, q.y, x, y); q.x = nx.clamp(0, GRID_W - 1); q.y = ny.clamp(0, GRID_H - 1); }
+                Action::WalkTo { x, y } => { let (nx, ny) = step_toward(q.x, q.y, x, y); q.x = nx.clamp(0, sw - 1); q.y = ny.clamp(0, sh - 1); }
                 // A fleeing deer takes, twice, the neighbouring cell furthest from what it flees
                 // (so at a wall it runs along it instead of stopping).
-                Action::Flee { from_x, from_y, .. } => { for _ in 0..2 { let (nx, ny) = flee_step(q.x, q.y, from_x, from_y); q.x = nx; q.y = ny; } }
+                Action::Flee { from_x, from_y, .. } => { for _ in 0..2 { let (nx, ny) = flee_step_in(q.x, q.y, from_x, from_y, (sw, sh)); q.x = nx; q.y = ny; } }
                 _ => {}
             }
             if (q.x - x0).abs().max((q.y - y0).abs()) >= 2 { q.ran += 1; }
@@ -625,8 +672,8 @@ impl World {
             for (k, a) in fox_acts.iter().enumerate() {
                 let q = &mut v.foxes[k];
                 match *a {
-                    Action::WalkTo { x, y } => { let (nx, ny) = step_toward(q.x, q.y, x, y); q.x = nx.clamp(0, GRID_W - 1); q.y = ny.clamp(0, GRID_H - 1); }
-                    Action::Flee { from_x, from_y, .. } => { for _ in 0..2 { let (nx, ny) = flee_step(q.x, q.y, from_x, from_y); q.x = nx; q.y = ny; } }
+                    Action::WalkTo { x, y } => { let (nx, ny) = step_toward(q.x, q.y, x, y); q.x = nx.clamp(0, sw - 1); q.y = ny.clamp(0, sh - 1); }
+                    Action::Flee { from_x, from_y, .. } => { for _ in 0..2 { let (nx, ny) = flee_step_in(q.x, q.y, from_x, from_y, (sw, sh)); q.x = nx; q.y = ny; } }
                     Action::Eat { entity } => {
                         let (fx, fy) = (q.x, q.y);
                         let near = self.things.iter().any(|t| t.id == entity && t.alive && t.kind == Kind::Berry && (t.x - fx).abs().max((t.y - fy).abs()) <= 1);
@@ -674,6 +721,10 @@ impl World {
         }
         if self.los { 0x105_u16.hash(h); }
         if let Some(v) = &self.village { v.hash(h); }
+        // Round 2, stage 6: only when in use.
+        if self.size != (GRID_W, GRID_H) { 0x51_u8.hash(h); self.size.hash(h); }
+        if let Some(x) = &self.seasons { 0x5e_u8.hash(h); x.hash(h); }
+        if self.light_drowsy { 0x1d_u8.hash(h); self.dim_at.hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
 }

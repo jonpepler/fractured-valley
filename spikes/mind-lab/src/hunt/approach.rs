@@ -22,7 +22,7 @@
 //! (`habits::cost::ceiling`, the toolkit's own ceilings and cut): a stressed mind can't plan, and
 //! falls back to going straight. The fuel actually used is counted.
 
-use crate::people::world::{occludes, GRID_H, GRID_W, SIGHT};
+use crate::people::world::{occludes, SIGHT};
 use crate::habits::cost::{ceiling, Brain, Ceilings};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -44,7 +44,9 @@ pub const EXPAND: i64 = 12;
 
 /// What the mind believes, for planning.
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
-pub struct Belief { pub watchers: Vec<(i32, i32, i32)>, pub blockers: Vec<(i32, i32)> }
+pub struct Belief { pub watchers: Vec<(i32, i32, i32)>, pub blockers: Vec<(i32, i32)>,
+    /// Round 2, stage 6: the world's size as the planner's mind holds it (`Geometry`).
+    pub grid: (i32, i32) }
 
 /// Which method gave the plan.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -55,17 +57,17 @@ pub struct Planned { pub method: Method, pub route: Vec<(i32, i32)>, pub fuel: i
     /// Coarse steps of the route in a watcher's believed view; the grid used (0: none).
     pub exposed: u32, pub cell: i32 }
 
-fn bbox(from: (i32, i32), to: (i32, i32)) -> (i32, i32, i32, i32) {
+fn bbox(from: (i32, i32), to: (i32, i32), g: (i32, i32)) -> (i32, i32, i32, i32) {
     let (x0, x1) = (from.0.min(to.0) - PAD, from.0.max(to.0) + PAD);
     let (y0, y1) = (from.1.min(to.1) - PAD, from.1.max(to.1) + PAD);
-    (x0.max(0), y0.max(0), x1.min(GRID_W - 1), y1.min(GRID_H - 1))
+    (x0.max(0), y0.max(0), x1.min(g.0 - 1), y1.min(g.1 - 1))
 }
 fn dims(b: (i32, i32, i32, i32), cell: i32) -> (i32, i32) { ((b.2 - b.0) / cell + 1, (b.3 - b.1) / cell + 1) }
 
 /// The worst-case fuel of planning from `from` to `to` with this belief at a grid of `cell`
 /// (before running).
 pub fn bound(from: (i32, i32), to: (i32, i32), b: &Belief, cell: i32) -> i64 {
-    let (w, h) = dims(bbox(from, to), cell);
+    let (w, h) = dims(bbox(from, to, b.grid), cell);
     let n = (w * h) as i64;
     let per = 1 + b.watchers.len() as i64 * (2 + b.blockers.len() as i64);
     n * per + n * EXPAND + direct_bound(from, to, b)
@@ -107,10 +109,10 @@ pub fn plan(from: (i32, i32), to: (i32, i32), b: &Belief, stress: i32, cut: i32)
     }
     if clear { return Planned { method: Method::Direct, route: vec![to], fuel, bound: bd, ceiling: ceil, exposed: 0, cell }; }
     // Method 2: around. Dijkstra on the coarse grid of the box (cell centres), 8 neighbours.
-    let bx = bbox(from, to);
+    let bx = bbox(from, to, b.grid);
     let (w, h) = dims(bx, cell);
     let n = (w * h) as usize;
-    let centre = |i: usize| -> (i32, i32) { ((bx.0 + (i as i32 % w) * cell + cell / 2).min(GRID_W - 1), (bx.1 + (i as i32 / w) * cell + cell / 2).min(GRID_H - 1)) };
+    let centre = |i: usize| -> (i32, i32) { ((bx.0 + (i as i32 % w) * cell + cell / 2).min(b.grid.0 - 1), (bx.1 + (i as i32 / w) * cell + cell / 2).min(b.grid.1 - 1)) };
     let cell_of = |x: i32, y: i32| -> usize { (((y - bx.1) / cell).clamp(0, h - 1) * w + ((x - bx.0) / cell).clamp(0, w - 1)) as usize };
     let mut exp = vec![false; n];
     for (i, e) in exp.iter_mut().enumerate() { let (x, y) = centre(i); *e = exposed(x, y, b, &mut fuel); }

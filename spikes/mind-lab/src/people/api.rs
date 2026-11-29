@@ -33,7 +33,7 @@
 //! | `w.people.len()` at founding (everyone in the valley gets a node) | `species::found_in` | kept: who exists is founding knowledge; a stranger's node starts unanchored in meaning (no feeling, no history) |
 //! | founding positions of the others (`w.people[j]` at tick 0) | `species::found_in` | kept: founding |
 //! | the measures (`village::runs::place_class`, hunts' outcomes) | runs | not minds: never read by a mind |
-//! | (review) the body's evening sleepiness (`Body::drowsy`), computed by the world from its dusk flag | the mind's fatigue | **kept, and not yet replaced**: it is the body's circadian clock, but it is set by the world's clock, not the light. To move to the light in stage 6 |
+//! | (review) the body's evening sleepiness (`Body::drowsy`), computed by the world from its dusk flag | the mind's fatigue | **replaced in stage 6** (`World::light_drowsy`): it rises from when the light the body senses fell low in the west, not from the clock's dusk |
 //! | (review) things are seen through rocks and huts (only people and deer are occluded), and a bush's fruit is seen as available or not | `World::sense` | kept: the world's sight rules (stage 4 agreed line of sight for people and deer only) |
 //! | (review) a voice is located exactly where it was spoken (`Utterance::x, y`) | hearing, asking by ear | kept: hearing gives the place exactly; a coarser ear is a world-sim change |
 
@@ -64,7 +64,8 @@ pub fn light_at(tick: u32) -> Light {
 }
 impl World {
     /// Round 2, stage 5: the light now (`light_at`).
-    pub fn light(&self) -> Light { light_at(self.tick) }
+    /// Round 2, stage 6: with seasons, the day's light follows them (`seasons::Seasons::light`).
+    pub fn light(&self) -> Light { match &self.seasons { Some(s) => s.light(self.tick), None => light_at(self.tick) } }
 }
 
 /// The species' sense of time: which time-of-day node the light points to. Hand-written, as the

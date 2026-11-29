@@ -168,3 +168,18 @@ pub fn stage5_runs() -> Vec<(&'static str, u64)> {
         ("stage 5: a planned hunt, the waiter expecting the driven deer (seed 2)", drive4(&planned, 1, &order, HUNT_TICKS)),
     ]
 }
+
+/// Round 2, stage 6: stage 5's leak fixes (the light's sleepiness, newcomers founded not knowing
+/// where anyone is), and a short year in three villages (seasons, three villages of four, far
+/// places known). Every run on one thread (`tests/year.rs` checks threads and orders).
+pub fn year_runs() -> Vec<(&'static str, u64)> {
+    use crate::village::runs::{run, Setup};
+    use crate::village::year::{run_measured, YearSetup};
+    let mode = |seed: u64, n: usize, days: u32, m: &str| { let mut s = Setup::new(seed, n, days); s.apply_mode(m); run(&s, 1, None).0.hash };
+    let year = |seed: u64, days: u32, m: &str| { let mut s = YearSetup::new(seed, days); s.apply_mode(m); run_measured(&s, 1, None, false).0.hash };
+    vec![
+        ("stage 6: stage 5's stranger with the leaks fixed, 12 people, 5 days (seed 2)", mode(2, 12, 5, "s5+stranger+fix")),
+        ("stage 6: a year's first 3 days, three villages of 5 (seed 1)", year(1, 3, "s5+n5")),
+        ("stage 6: 3 days, three villages of 4, fluency off (seed 2)", year(2, 3, "s5+n4+nofluency")),
+    ]
+}

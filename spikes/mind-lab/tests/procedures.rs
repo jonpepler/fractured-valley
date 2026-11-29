@@ -31,14 +31,14 @@ fn the_world_rules_are_frozen() {
 #[test]
 fn planning_reads_only_beliefs_and_has_a_cost_ceiling() {
     // A watcher between start and goal, a believed rock beside the way: the plan goes round.
-    let b = Belief { watchers: vec![(30, 20, 2)], blockers: vec![(30, 26)] };
+    let b = Belief { watchers: vec![(30, 20, 2)], blockers: vec![(30, 26)], grid: (64, 40) };
     let calm = approach::plan((10, 20), (50, 20), &b, 0, 355);
     println!("calm: {:?} route {:?} fuel {} of bound {} (ceiling {})", calm.method, calm.route, calm.fuel, calm.bound, calm.ceiling);
     assert_eq!(calm.method, Method::Around);
     assert!(calm.fuel <= calm.bound, "the bound covers the cost");
     assert!(calm.route.iter().all(|&(x, y)| (x - 30) * (x - 30) + (y - 20) * (y - 20) > 13 * 13 || occludes(30, 20, x, y, 30, 26)), "the route keeps out of the believed view");
     // The same problem with no watcher in the way: straight there.
-    assert_eq!(approach::plan((10, 20), (50, 20), &Belief { watchers: vec![(30, 38, 0)], blockers: vec![] }, 0, 355).method, Method::Direct);
+    assert_eq!(approach::plan((10, 20), (50, 20), &Belief { watchers: vec![(30, 38, 0)], blockers: vec![], grid: (64, 40) }, 0, 355).method, Method::Direct);
     // A stressed, reactive mind can't afford it, and goes straight.
     let r = approach::plan((10, 20), (50, 20), &b, 1000, 880);
     println!("stressed: {:?} bound {} ceiling {}", r.method, r.bound, r.ceiling);

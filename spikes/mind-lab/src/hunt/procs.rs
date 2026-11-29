@@ -152,7 +152,7 @@ impl Person {
             let hides = [Kind::Rock, Kind::Windmill, Kind::Oak].iter().any(|k| self.m.expect[pi][key(k.k(), false)] as i32 >= IGNORE_BELOW);
             hides.then(|| self.place_xy(pi))
         }).collect();
-        Belief { watchers, blockers }
+        Belief { watchers, blockers, grid: (self.m.geo.grid_w, self.m.geo.grid_h) }
     }
 
     fn quarry_believed(&self, hp: &Held) -> (i32, i32) { self.believed(self.target_node(hp.target)).unwrap_or((hp.tgt.0, hp.tgt.1)) }
@@ -272,7 +272,7 @@ impl Person {
     /// One tick of the procedure: from the senses (what is in sight now) and my mind's beliefs.
     fn proc_step(&mut self, s: &Sense, hp: &Held, thought: bool) -> Action {
         let (bx, by) = (s.body.x, s.body.y);
-        let ent = Self::target_entity(hp.target);
+        let ent = self.target_entity(hp.target);
         let q = s.seen.iter().find(|e| e.id == ent).map(|e| (e.x, e.y));
         let tick = s.tick;
         let steer = self.s4().steer;

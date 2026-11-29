@@ -6,6 +6,7 @@ pub mod fox_demo;
 pub mod person;
 pub mod runs;
 pub mod scenarios;
+pub mod seasons;
 pub mod sim;
 pub mod sound;
 pub mod species;

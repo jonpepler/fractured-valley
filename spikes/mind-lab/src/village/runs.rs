@@ -74,6 +74,19 @@ pub struct S5Setup {
     pub ash_away: Option<u32>,
     /// The model of who knows what (`Person::model_on`; off: an ablation).
     pub model: bool,
+    /// Round 2, stage 6: stage 5's two open leaks fixed (review findings 5 and 6): the body's
+    /// evening sleepiness comes from the light it senses (`World::light_drowsy`), and a newcomer
+    /// and the villagers are founded knowing nothing of where each other are (`UNSEEN`).
+    pub fix: bool,
+}
+/// Round 2, stage 6: where a mind is founded believing someone it has never met is: nowhere it
+/// could see (so no sighting is "where I expected them").
+pub const UNSEEN: i16 = -999;
+/// Round 2, stage 6: forget where `j` is (founding: someone this mind has never met).
+pub fn unseen(p: &mut Person, j: usize) {
+    let n = p.pnode[j];
+    if n == u32::MAX { return; }
+    p.m.store.set_anchor(n, crate::graph::Anchor::Entity { id: pw::person_id(j), x: UNSEEN, y: UNSEEN });
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Newcomer { Stranger, Local }
@@ -85,7 +98,7 @@ pub const ARRIVE_XY: (i32, i32) = (GRID_W - 2, GRID_H / 2);
 pub const OTHER_VALLEY: u64 = 0x5_7a1e;
 pub const OTHER_IDS: u32 = 5000;
 impl S5Setup {
-    pub fn new(habits: bool) -> S5Setup { S5Setup { cfg: crate::people::stage5::S5Config { habits, ..Default::default() }, procs: true, newcomer: None, ash_away: None, model: true } }
+    pub fn new(habits: bool) -> S5Setup { S5Setup { cfg: crate::people::stage5::S5Config { habits, ..Default::default() }, procs: true, newcomer: None, ash_away: None, model: true, fix: false } }
 }
 impl Setup {
     fn s5(&mut self) -> &mut S5Setup { self.stage5.get_or_insert(S5Setup::new(false)) }
@@ -115,6 +128,7 @@ impl Setup {
                 "notom" => self.s5().cfg.tom = false,
                 "noprocs" => self.s5().procs = false,
                 "alone" => self.s5().cfg.alone = true,
+                "fix" => self.s5().fix = true,
                 _ if part.starts_with("away") => self.s5().ash_away = part[4..].parse().ok(),
                 "cheap" => self.every = 4,
                 "prune" => self.prune = true,
@@ -143,7 +157,9 @@ pub struct Layout {
 pub const BUSH0: u32 = 20;
 pub const BUSHES: usize = 6;
 
-pub fn layout(seed: u64) -> Layout {
+pub fn layout(seed: u64) -> Layout { layout_with(seed, BUSHES) }
+/// Round 2, stage 6: `layout` with `nb` bushes (the same valley for `BUSHES`).
+pub fn layout_with(seed: u64, nb: usize) -> Layout {
     let r = |k: u64, lo: i32, hi: i32| lo + (hash(seed, k, 0, 0x7111) % (hi - lo + 1) as u64) as i32;
     let camp = (r(1, 7, 15), r(2, 14, 26));
     let stream = (r(3, 52, 60), r(4, 30, 37));
@@ -154,10 +170,12 @@ pub fn layout(seed: u64) -> Layout {
     let fixed = [camp, stream, spring, rock, windmill, oak];
     let mut bushes: Vec<(i32, i32)> = vec![];
     let mut k = 100;
-    while bushes.len() < BUSHES {
+    while bushes.len() < nb {
         let b = (r(k, 4, GRID_W - 5), r(k + 1, 3, GRID_H - 4));
         k += 2;
-        if fixed.iter().chain(bushes.iter()).all(|&(x, y)| pw::dist(x, y, b.0, b.1) >= 6) { bushes.push(b); }
+        // (Stage 6: a crowded valley eases the spacing after many tries; never for 6 bushes.)
+        let gap = if k < 2100 { 6 } else { 4 };
+        if fixed.iter().chain(bushes.iter()).all(|&(x, y)| pw::dist(x, y, b.0, b.1) >= gap) { bushes.push(b); }
     }
     let mc = (r(20, 40, 56), r(21, 26, 35));
     let meadows = vec![(mc.0 - 2, mc.1), (mc.0 + 2, mc.1 - 1)];
@@ -194,6 +212,7 @@ pub fn build(s: &Setup) -> Valley {
     assert!((1..=200).contains(&n), "a village holds 1 to 200 people");
     let mut w = World::valley(s.seed);
     place_things(&mut w, &l);
+    if s.stage5.is_some_and(|x| x.fix) { w.light_drowsy = true; }
     let r = |k: u64, m: u64| hash(s.seed, k, 7, 0x7112) % m;
     w.people = (0..n).map(|i| {
         let (x, y) = ((l.camp.0 + r(i as u64 * 2, 9) as i32 - 4).clamp(0, GRID_W - 1), (l.camp.1 + r(i as u64 * 2 + 1, 9) as i32 - 4).clamp(0, GRID_H - 1));
@@ -272,6 +291,8 @@ pub fn build(s: &Setup) -> Valley {
             p.model_on = x.model;
             let st = crate::people::stage5::Stage5::new(&p, x.cfg);
             p.s5 = Some(Box::new(st));
+            // Round 2, stage 6 (the leak fix): a newcomer and the villagers never met.
+            if x.fix { if let Some((k, _)) = newcomer { if i == k { for j in 0..n { if j != k { unseen(&mut p, j); } } } else { unseen(&mut p, k); } } }
         }
         p
     }).collect();
