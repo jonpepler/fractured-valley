@@ -199,3 +199,27 @@ for (a_mode, b_mode) in [('s5+stranger', 's5+local'), ('s5+stranger+nofluency', 
         for a_ in ax: a_.spines[['top', 'right']].set_visible(False)
         fig.suptitle(f"{a_mode} against {b_mode}", fontsize=10); fig.tight_layout()
         fig.savefig(f"{figs}/outsider{'-nofluency' if 'nofluency' in a_mode else ''}.png", dpi=130)
+
+# ------------------------------------------------------------------ figures: habits and Bryn
+if figs and 's5' in by and 's5+habits' in by:
+    import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
+    H = by['s5+habits']; O = by['s5']; seeds = sorted(set(H) & set(O))
+    fig, ax = plt.subplots(1, 3, figsize=(12, 3.6))
+    t = lambda R, k: sum(int(R[s][k]) for s in seeds)
+    acc = [t(O, 'right_think') / max(1, t(O, 'scored_think')), t(H, 'right_think') / max(1, t(H, 'scored_think')), t(H, 'right_habit') / max(1, t(H, 'scored_habit'))]
+    ax[0].bar(['thinking\n(habits off)', 'thinking\n(habits on)', 'a habit'], [100 * a for a in acc], color=['#7f8c8d', '#7f8c8d', '#c0392b'])
+    ax[0].set_ylabel("answers right (%)"); ax[0].set_title('"Where is X?": top answer within\na place of where X really was', fontsize=9)
+    mt = lambda R, s: int(R[s]['n']) * int(R[s]['days']) * 301
+    parts = lambda R: [sum(float(R[s]['visits_per_mind_tick']) for s in seeds) / len(seeds), sum(int(R[s]['think_visits']) / mt(R, s) for s in seeds) / len(seeds),
+                       sum((int(R[s]['habit_ask_fuel']) + int(R[s]['habit_tell_fuel'])) / mt(R, s) for s in seeds) / len(seeds), sum(int(R[s]['habit_sleep_fuel']) / mt(R, s) for s in seeds) / len(seeds)]
+    po, ph = parts(O), parts(H)
+    labels = ['thinking (link reads)', 'questions thought through', 'habits asked and told', 'habit-making in sleep']
+    cols = ['#7f8c8d', '#2471a3', '#e67e22', '#c0392b']
+    for k in range(4):
+        ax[1].bar([0, 1], [po[k], ph[k]], bottom=[sum(po[:k]), sum(ph[:k])], color=cols[k], label=labels[k])
+    ax[1].set_xticks([0, 1], ['habits off', 'habits on']); ax[1].set_yscale('log'); ax[1].set_ylabel('link reads + fuel per mind-tick (log)'); ax[1].legend(frameon=False, fontsize=7)
+    ax[1].set_title('Cost', fontsize=9)
+    sb = lambda R: sum(float(R[s]['total_b']) for s in seeds) / len(seeds) / 1024
+    ax[2].bar(['habits off', 'habits on'], [sb(O), sb(H)], color=['#7f8c8d', '#c0392b']); ax[2].set_ylabel('KB per person after 30 days'); ax[2].set_title('Storage', fontsize=9)
+    for a_ in ax: a_.spines[['top', 'right']].set_visible(False)
+    fig.tight_layout(); fig.savefig(f"{figs}/habits.png", dpi=130)
