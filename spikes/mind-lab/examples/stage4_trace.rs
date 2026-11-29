@@ -8,7 +8,7 @@ fn main() {
     let arm = if a.get(2).map(|x| x == "1").unwrap_or(false) { Arm::Alone } else { Arm::Planned };
     let who: usize = a.get(3).and_then(|x| x.parse().ok()).unwrap_or(0);
     let ticks: u32 = a.get(4).and_then(|x| x.parse().ok()).unwrap_or(40);
-    let c = Case4::new(seed, 1, arm, true);
+    let set: usize = std::env::var("FV_SET").ok().and_then(|x| x.parse().ok()).unwrap_or(1); let c = Case4::new(seed, set, arm, true);
     let mut v = build4(&c);
     let order: Vec<usize> = (0..4).collect();
     for _ in 0..ticks {

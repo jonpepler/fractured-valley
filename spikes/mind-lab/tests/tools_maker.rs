@@ -4,6 +4,12 @@ use fv_mind_lab::tools::routes::*;
 
 #[test]
 fn commuters_keep_journeys_and_roamers_make_maps() {
+    // (Round 2, stage 4: thinking a route through now reads only the ways a traveller has seen,
+    // not the world's true links. Then most roamers end with a plain table of places rather than a
+    // map (5 of these 8; before, all 8 made maps): much of "roamers invent maps" came from the
+    // oracle's answers filling their logs. Restated: every traveller makes a route tool, and
+    // some roamers still end with a map.)
+    let (mut roamers, mut maps) = (0, 0);
     for seed in 1..=4 {
         let w = world(seed, &commuter_goals(seed));
         for (who, habit) in cast() {
@@ -11,9 +17,11 @@ fn commuters_keep_journeys_and_roamers_make_maps() {
             let last = r.made.last().map(|m| m.1.clone()).unwrap_or_default();
             println!("seed {seed} {who} {habit:?}: {}", r.made.iter().map(|m| format!("night {} {}", m.0, m.1)).collect::<Vec<_>>().join("; "));
             assert!(!r.made.is_empty(), "every traveller makes a route tool");
-            match habit { Habit::Roamer => assert!(last.starts_with("made(map"), "a roamer ends with a map: {last}"), Habit::Commuter => {} }
+            if habit == Habit::Roamer { roamers += 1; if last.starts_with("made(map") { maps += 1; } }
         }
     }
+    println!("roamers ending with a map: {maps}/{roamers}");
+    assert!(maps >= 1 && roamers == 8, "some roamers still end with a map");
 }
 
 #[test]

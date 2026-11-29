@@ -100,6 +100,22 @@ pub fn hunt_runs(threads: usize) -> Vec<(&'static str, u64)> {
     ]
 }
 
+/// Round 2, stage 4: procedures and approach planning under the agreed rules: a planned hunt with
+/// routes, the same people alone, alone thinking every 4 ticks (procedures between thinks), and the
+/// betrayal with route planning.
+pub fn stage4_runs(threads: usize) -> Vec<(&'static str, u64)> {
+    use crate::hunt::runs::{BCase, Lean, BETRAY_TICKS, HUNT_TICKS};
+    use crate::hunt::runs4::{drive4, drive_betrayal4, Arm, Case4};
+    let order: Vec<usize> = (0..4).collect();
+    let mut slow = Case4::new(3, 1, Arm::Alone, false); slow.every = 4;
+    vec![
+        ("stage 4: a planned hunt with approach planning (seed 2)", drive4(&Case4::new(2, 1, Arm::Planned, true), threads, &order, HUNT_TICKS)),
+        ("stage 4: the same people, each alone (seed 2)", drive4(&Case4::new(2, 1, Arm::Alone, false), threads, &order, HUNT_TICKS)),
+        ("stage 4: alone, thinking every 4 ticks (seed 3)", drive4(&slow, threads, &order, HUNT_TICKS)),
+        ("stage 4: the betrayal with route planning (seed 1, Cai leans to Dee)", drive_betrayal4(&BCase::new(1, 1, Lean::Cai), threads, &order, BETRAY_TICKS)),
+    ]
+}
+
 /// A hunt valley stepped on `threads` threads in `order`: a planned hunt (`betray` false) or the
 /// betrayal (true). The hash of the world and every mind, the deer's included.
 pub fn hunt_order(threads: usize, order: &[usize], betray: bool) -> u64 {

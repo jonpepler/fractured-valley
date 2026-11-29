@@ -277,6 +277,13 @@ impl Person {
         let role_c = match me.1 { Role::Drive => k.drive, Role::Wait => k.wait };
         let st = &mut self.m.store;
         for (u, v, wt) in [(node, pn, PLAN_PLACE), (pn, node, 200), (node, tn, PLAN_TARGET), (tn, node, 300), (node, role_c, 600), (node, ids.fatigue, EFFORT[me.1.i()]), (k.signal, node, 300)] { st.add_link(u, v, lt::ASSOC, wt, 0); }
+        // Round 2, stage 4: a plan *against* someone turns their worth round (their loss is my
+        // gain: a rival's fall feels good, a friend's bad). Round 1 felt a plan against a rival as
+        // going towards the rival, so it felt bad, which only mattered once roles had to win choice.
+        if self.hunter().s4.is_some() { if let Target::Person(_) = target {
+            let v = self.m.store.val(tn) as i32;
+            if let Some(k) = self.m.store.find(node, tn, lt::ASSOC) { self.m.store.set_lval(k, (-2 * v).clamp(-1000, 1000) as i16); }
+        } }
         for m in &members { if m.0 != self.i { let mn = self.pnode[m.0]; self.m.store.add_link(node, mn, lt::ASSOC, PLAN_MEMBER, 0); self.m.store.add_link(mn, node, lt::ASSOC, PLAN_MEMBER / 2, 0); } }
         if by != self.i {
             let (an, lv) = (self.pnode[by], self.trust(by) - 500);

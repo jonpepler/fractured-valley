@@ -10,8 +10,12 @@
 //!   (a `surprise` record at that place) and frightened (stress 900, calming 20 a tick).
 //!
 //! **Thinking a route through** (no tool, or no answer) is a stand-in, hand-written: breadth-first
-//! search over the true links, avoiding where the dog was seen in the last 60 ticks; its cost is
-//! the links it examines (as link reads). It is an optimistic oracle: it always finds the best way.
+//! search over **the links this traveller knows**, avoiding where the dog was seen in the last 60
+//! ticks; its cost is the links it examines (as link reads). A traveller knows a link when it has
+//! stood at either end and seen the way open (the doorways of where it stands are in sight); a way
+//! seen shut is forgotten. If what it knows holds no way to the goal, it takes the open way from
+//! here that heads most nearly towards the goal (exploring). (Round 2, stage 4: before, thinking
+//! searched the world's true links, an oracle that knew of ways nobody had seen: tk review R9.)
 //! Each step thought through is told to the tool-maker as a question ("which place next, given
 //! here and the goal"). A traveller with a tool also thinks a journey through anyway with chance
 //! 1 in 20 (curiosity, hand-written), which is how a shortcut is ever found.
@@ -129,6 +133,8 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
     let mut day = Day::default();
     let mut h = StateHasher::new(0x6007);
     let mut journey_best = 0u32;
+    // What this traveller knows of the ways (stage 4: thinking reads only this).
+    let mut known: Vec<Vec<usize>> = vec![vec![]; NP];
     for t in 0..days * DAY {
         let d = t / DAY;
         if t % DAY == 0 {
@@ -137,6 +143,9 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
             w.dog = if (DOG..DOG + 3).contains(&d) { Some(w.blocked.1) } else { None };
         }
         stress = (stress - 20).max(0);
+        // Senses: the ways open from here (a way seen shut is no longer known; a new one is).
+        for &n in &known[here].clone() { if !linked(&w.links, here, n) { known[here].retain(|&x| x != n); known[n].retain(|&x| x != here); } }
+        for &n in &w.links[here] { if !known[here].contains(&n) { known[here].push(n); known[here].sort_unstable(); } if !known[n].contains(&here) { known[n].push(here); known[n].sort_unstable(); } }
         // The dog, seen from here or next door.
         if let Some(dp) = w.dog { if dp == here || linked(&w.links, here, dp) {
             if dog_seen.is_none_or(|s| t >= s + 30) { belt.tell(rec_of(&[(F::Kind, kind::SURPRISE), (F::Place, dp as i32), (F::Val, 800)]), t); }
@@ -177,10 +186,20 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
             // Going back where it just came from is noticed (going in circles), and thought through.
             if next.is_some() && path_taken.len() >= 2 && next == Some(path_taken[path_taken.len() - 2]) { day.circles += 1; next = None; }
             if next.is_none() {
-                let (p, looked) = bfs(&w.links, here, goal, avoid);
+                let (p, mut looked) = bfs(&known, here, goal, avoid);
+                next = p.and_then(|p| p.get(1).copied());
+                if next.is_none() {
+                    // Nothing known leads there: the open way from here heading most nearly
+                    // towards the goal (not back where it came from, if there is another).
+                    let (gx, gy) = xy(goal);
+                    let back = if path_taken.len() >= 2 { Some(path_taken[path_taken.len() - 2]) } else { None };
+                    let opts: Vec<usize> = known[here].iter().copied().filter(|&n| Some(n) != avoid || n == goal).collect();
+                    looked += opts.len() as u32;
+                    let pick = |v: &[usize]| v.iter().copied().min_by_key(|&n| { let (x, y) = xy(n); ((x - gx).abs() + (y - gy).abs(), n) });
+                    next = pick(&opts.iter().copied().filter(|&n| Some(n) != back).collect::<Vec<_>>()).or(pick(&opts));
+                }
                 day.think_cost += looked as u64; day.thought_steps += 1;
                 belt.thought(question, &[ON_THE_WAY], looked as i32, t);
-                next = p.and_then(|p| p.get(1).copied());
             }
             if let Some(n) = next {
                 day.steps += 1;

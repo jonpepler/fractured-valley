@@ -5,7 +5,9 @@ use fv_mind_lab::tools::{data, kit, study};
 use std::hash::{Hash, Hasher};
 
 /// Pinned: generated worlds only (the village rows move with the village's own code).
-const PINS: [u64; 4] = [0x7bd9db872f317c22, 0x274e96956d3b91be, 0x7c1682010a2bcff5, 0xb55497f1d35647c8];
+// (Round 2, stage 4: the roamer's row re-pinned: thinking a route through reads only the ways the
+// traveller has seen, no longer the world's true links.)
+const PINS: [u64; 4] = [0x7bd9db872f317c22, 0x274e96956d3b91be, 0x1ab0ebfe1f1d771c, 0xb55497f1d35647c8];
 
 #[test]
 fn pinned_and_repeatable() {

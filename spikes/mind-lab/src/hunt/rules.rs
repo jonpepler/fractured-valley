@@ -52,7 +52,7 @@ pub fn fingerprint() -> u64 {
 }
 
 /// Frozen on 29 Nov, before the comparison was run.
-pub const FROZEN: u64 = 0;
+pub const FROZEN: u64 = 0xbb518caa5c7c4da2;
 
 /// Put the rules on a valley's world.
 pub fn apply(w: &mut world::World) { w.cover = true; w.los = LINE_OF_SIGHT; }

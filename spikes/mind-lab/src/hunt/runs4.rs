@@ -23,8 +23,9 @@ pub struct Case4 {
     pub seed: u64, pub set: usize, pub arm: Arm,
     /// Hunters plan their approach.
     pub routes: bool,
-    /// Steer every step (re-plan the route every tick) instead of following it.
-    pub steer: bool,
+    /// Steer every step (re-plan the route every tick) instead of following it: 0 off, 1 as a
+    /// shadow (paid, not followed), 2 followed.
+    pub steer: u8,
     /// The agreed rules (`rules`); false: round 1's world (no line of sight).
     pub rules: bool,
     /// Every mind thinks every this many ticks (1: every tick).
@@ -33,7 +34,7 @@ pub struct Case4 {
     pub procs: bool,
 }
 impl Case4 {
-    pub fn new(seed: u64, set: usize, arm: Arm, routes: bool) -> Case4 { Case4 { seed, set, arm, routes, steer: false, rules: true, every: 1, procs: true } }
+    pub fn new(seed: u64, set: usize, arm: Arm, routes: bool) -> Case4 { Case4 { seed, set, arm, routes, steer: 0, rules: true, every: 1, procs: true } }
 }
 
 /// The valley for a case.
@@ -62,6 +63,8 @@ pub struct Extra {
     pub brain_ns: u64,
     /// Body positions of every person, every tick (for "equal behaviour").
     pub trace_hash: u64,
+    /// People's stress summed over person-ticks, its maximum, and person-ticks counted.
+    pub stress_sum: u64, pub stress_max: i32, pub person_ticks: u32,
 }
 
 pub fn hunt4(c: &Case4) -> (Outcome, Extra, Valley) { hunt4_ev(c, &[]) }
@@ -86,6 +89,7 @@ pub fn hunt4_ev(c: &Case4, evs: &[(u32, Event)]) -> (Outcome, Extra, Valley) {
         for (i, p) in v.folk.iter().enumerate() {
             let thought = c.every <= 1 || p.m.last_think != lt[i];
             if thought { x.thinks += 1; x.visits += p.m.last.visits as u64; }
+            x.stress_sum += p.m.mods.stress.max(0) as u64; x.stress_max = x.stress_max.max(p.m.mods.stress); x.person_ticks += 1;
             if p.m.held.intent.is_some() && p.hunt.as_ref().unwrap().plan.as_ref().is_some_and(|hp| Some(hp.node) == p.m.held.intent) { o.held_ticks += 1; }
         }
         if v.w.deer[0].caught.is_some() || v.w.deer[0].escaped.is_some() { break; }
@@ -122,7 +126,7 @@ pub fn sign_test(a_only: u32, b_only: u32) -> f64 {
 pub fn build_betrayal4(c: &super::runs::BCase, routes: bool) -> Valley {
     let mut v = super::runs::build_betrayal(c);
     super::rules::apply(&mut v.w);
-    for p in v.folk.iter_mut() { p.stage4(routes, false); }
+    for p in v.folk.iter_mut() { p.stage4(routes, 0); }
     v
 }
 
@@ -153,4 +157,20 @@ pub fn betrayal4(c: &super::runs::BCase, routes: bool) -> (super::runs::BOutcome
     let side = |i: usize| i == crate::people::scenarios::DEE || Some(i) == o.teller;
     x.first_blow_by_dee_side = v.w.blows.first().map(|b| side(b.1));
     (o, x, v)
+}
+
+/// Determinism: a case's valley stepped `ticks` on `threads` threads with people in `order`; the
+/// hash of the world and every mind (the deer's included).
+pub fn drive4(c: &Case4, threads: usize, order: &[usize], ticks: u32) -> u64 {
+    let prev = STUDY_EVERY.with(|x| x.replace(if c.every > 1 { c.every } else { 0 }));
+    let mut v = build4(c);
+    for _ in 0..ticks { v.step(threads, order); }
+    STUDY_EVERY.with(|y| y.set(prev));
+    v.state_hash()
+}
+/// The same for the betrayal with procedures and route planning.
+pub fn drive_betrayal4(c: &super::runs::BCase, threads: usize, order: &[usize], ticks: u32) -> u64 {
+    let mut v = build_betrayal4(c, true);
+    for _ in 0..ticks { v.step(threads, order); }
+    v.state_hash()
 }

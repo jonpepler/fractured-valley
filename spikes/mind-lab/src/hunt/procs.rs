@@ -85,8 +85,10 @@ pub struct Log4 {
 pub struct Stage4 {
     /// Plan approaches (`approach`), within reach.
     pub plan_routes: bool,
-    /// The comparison: re-plan the route every tick (the mind steering every step).
-    pub steer: bool,
+    /// The comparison, the mind steering every step: re-plan the route every tick. 1: as a shadow
+    /// (the cost is paid and counted, the route followed is the procedure's: equal behaviour by
+    /// construction); 2: the re-planned route is taken (behaviour may differ). 0: off.
+    pub steer: u8,
     pub proc: Option<Proc>,
     /// Reports for the next think: (node, cue).
     pub cues: Vec<(u32, i32)>,
@@ -111,7 +113,7 @@ impl Person {
     /// Turn stage 4 on for this hunter.
     /// The deer is food to a hunter (round 1 valued it as any good thing, so a role weighed little
     /// against the camp: found in the first trace, both arms alike).
-    pub fn stage4(&mut self, plan_routes: bool, steer: bool) {
+    pub fn stage4(&mut self, plan_routes: bool, steer: u8) {
         let k = self.hunter().k;
         for n in [k.deer, k.deer_kind] { crate::store::Store::add_tags(&mut self.m.store, n, crate::graph::tag::FOOD); }
         self.hunt.as_mut().unwrap().s4 = Some(Box::new(Stage4 { plan_routes, steer, ..Stage4::default() }));
@@ -125,8 +127,9 @@ impl Person {
         match hp.target {
             Target::Deer => { if let Some((x, y)) = self.believed(self.hunter().k.deer) { watchers.push((x, y, 2)); } }
             Target::Person(j) => {
-                // The counter-plan: the members of the plan against me, as told.
-                if let Some(am) = self.hunter().against_me.as_ref() { for m in am.members.iter().filter(|m| m.0 != self.i && m.0 != hp.by) { watchers.push((m.2, m.3, m.4)); } }
+                // The counter-plan: the members of the plan against me, as told, less those in my
+                // own plan (the one who warned me).
+                if let Some(am) = self.hunter().against_me.as_ref() { for m in am.members.iter().filter(|m| m.0 != self.i && m.0 != hp.by && !hp.members.iter().any(|x| x.0 == m.0)) { watchers.push((m.2, m.3, m.4)); } }
                 else if let Some((x, y)) = self.believed(self.pnode[j as usize]) { watchers.push((x, y, 2)); }
             }
         }
@@ -247,7 +250,7 @@ impl Person {
         let tick = s.tick;
         let steer = self.s4().steer;
         // Steering every step: the route is planned again every tick.
-        if steer {
+        if steer > 0 {
             let goal = self.role_goal(hp);
             let f0: i64 = self.s4().log.plans.iter().map(|p| p.2).sum();
             let route = self.plan_route(hp, (bx, by), goal, tick);
@@ -255,7 +258,7 @@ impl Person {
             let f1: i64 = st.log.plans.iter().map(|p| p.2).sum();
             st.log.steer_fuel += (f1 - f0) as u64;
             st.log.plans.pop();
-            if let Some(p) = st.proc.as_mut() { p.route = route; p.goal = goal; }
+            if steer == 2 { if let Some(p) = st.proc.as_mut() { p.route = route; p.goal = goal; } }
         }
         let n_seen = s.seen.len() as u64;
         let st = self.s4m();

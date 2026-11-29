@@ -30,8 +30,12 @@ use std::collections::BinaryHeap;
 /// The coarse grid's cell (cells of the world per side): the finest that fits under the mind's
 /// ceiling is used (a rougher plan is cheaper), and none if even the roughest doesn't fit.
 pub const CELLS: [i32; 2] = [4, 8];
-/// The search box: the start and goal's bounding box, widened by this many cells each side.
-pub const PAD: i32 = 12;
+/// The search box: the start and goal's bounding box, widened by this many cells each side: a
+/// watcher's view (`SIGHT`) and a few cells more, so a way round a watcher beside the straight
+/// way can lie inside it. (A first version padded 12, less than a view and its uncertainty, so
+/// "round" was often impossible by construction: found tracing the betrayal, fixed before the
+/// main comparison was run.)
+pub const PAD: i32 = SIGHT + 4;
 /// A coarse step in a watcher's believed view costs this many ordinary ones.
 pub const EXPOSED: i64 = 12;
 /// Fuel: a cell's exposure check costs 1 + per watcher (2 + one per blocker); expanding a cell
