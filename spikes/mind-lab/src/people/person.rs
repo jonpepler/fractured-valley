@@ -351,7 +351,7 @@ impl Person {
         for a in 0..known.len() { for b in a + 1..known.len() { if dist(known[a].1, known[a].2, known[b].1, known[b].2) <= 3 { agree += 1 } else { disagree += 1 } } }
         // Landmarks on a map I didn't know become places of my own, where the map puts them.
         for d in unknown {
-            let (x, y) = ((est.0 + d.dx as i32 * 2).clamp(0, 63), (est.1 + d.dy as i32 * 2).clamp(0, 39));
+            let (x, y) = ((est.0 + d.dx as i32 * 2).clamp(0, self.m.geo.grid_w - 1), (est.1 + d.dy as i32 * 2).clamp(0, self.m.geo.grid_h - 1));
             let pi = self.m.add_place(&format!("landmark {} (from a map)", d.landmark), x, y, None);
             let pn = self.m.place_nodes[pi];
             self.lex.push((d.landmark, pn));

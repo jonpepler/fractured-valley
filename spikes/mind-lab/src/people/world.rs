@@ -153,6 +153,9 @@ pub enum Event {
     /// is left), and fills again.
     DryWater { id: u32 },
     Refill { id: u32 },
+    /// Round 2, stage 6: the freshly dry hollow where this water was cracks and looks long dry
+    /// (`AgeHollow` ages every one in the world).
+    AgeAt { id: u32 },
 }
 
 /// What the world receives from one person in a tick.
@@ -512,6 +515,11 @@ impl World {
                     let (x, y) = (self.things[k].x, self.things[k].y);
                     let hid = self.next_id; self.next_id += 1;
                     self.things.push(Thing { id: hid, kind: Kind::DryFresh, name: "a dry hollow".into(), x, y, alive: true });
+                }
+                Event::AgeAt { id } => {
+                    let Some(k) = self.things.iter().position(|t| t.id == id) else { continue };
+                    let (x, y) = (self.things[k].x, self.things[k].y);
+                    for t in self.things.iter_mut().filter(|t| t.alive && t.kind == Kind::DryFresh && (t.x, t.y) == (x, y)) { t.kind = Kind::DryOld; }
                 }
                 Event::Refill { id } => {
                     let Some(k) = self.things.iter().position(|t| t.id == id && !t.alive) else { continue };

@@ -11,7 +11,9 @@ use fv_mind_lab::people::world::{Event, Kind, World, SPRING, STREAM};
 use fv_mind_lab::village::runs::{self, Setup, UNSEEN};
 use fv_mind_lab::village::year::{self, region_of, run_measured, YearSetup, VID, VILLAGES};
 
-const PINNED: [u64; 3] = [0x6950b0662d761baa, 0xfd1816cf7011fa30, 0x8cbca8a39bea9602];
+// (The two year pins moved once, deliberately, after review: the villages now sit in a row so each
+// lives nearest its own water, and villagers know stage 5's share of their bushes.)
+const PINNED: [u64; 3] = [0x6950b0662d761baa, 0x97315bf3e5e3d750, 0x005bbba67f675ce3];
 
 #[test]
 fn year_runs_give_identical_pinned_hashes() {
@@ -136,7 +138,7 @@ fn springs_dry_and_fill_again() {
 fn the_year_scripts_only_the_world() {
     let mut s = YearSetup::new(9, 600); s.apply_mode("s5+n4");
     let (v, info) = year::build(&s);
-    for (_, e) in &v.w.script { assert!(matches!(e, Event::Night | Event::DryWater { .. } | Event::Refill { .. } | Event::AgeHollow), "{e:?}"); }
+    for (_, e) in &v.w.script { assert!(matches!(e, Event::Night | Event::DryWater { .. } | Event::Refill { .. } | Event::AgeAt { .. }), "{e:?}"); }
     // Two years: each spring dries and fills twice.
     assert_eq!(v.w.script.iter().filter(|x| matches!(x.1, Event::DryWater { .. })).count(), 2 * VILLAGES);
     assert_eq!(v.w.script.iter().filter(|x| matches!(x.1, Event::Refill { .. })).count(), 2 * VILLAGES);
@@ -172,3 +174,39 @@ fn habits_still_run_in_the_year() {
     let (_, v, _) = run_measured(&s, 1, None, false);
     assert!(v.folk.iter().all(|p| p.s5().unwrap().belt.is_some()));
 }
+
+/// (Review) Each village's own stream, spring and camp are nearer its camp than any other
+/// village's, in every seed (a first layout, a mirrored triangle, put a neighbour's stream nearer
+/// for two villages).
+#[test]
+fn each_village_lives_nearest_its_own_water() {
+    use fv_mind_lab::people::world::{d2, CAMP};
+    for seed in 1..=60u64 {
+        let mut s = YearSetup::new(seed, 1); s.apply_mode("s5+n4");
+        let (v, info) = year::build(&s);
+        for k in 0..VILLAGES {
+            let c = info.camps[k];
+            for base in [STREAM, SPRING, CAMP] {
+                let own = v.w.things.iter().find(|t| t.id == base + k as u32 * VID).unwrap();
+                for g in (0..VILLAGES).filter(|&g| g != k) {
+                    let other = v.w.things.iter().find(|t| t.id == base + g as u32 * VID).unwrap();
+                    assert!(d2(c.0, c.1, own.x, own.y) < d2(c.0, c.1, other.x, other.y), "seed {seed}: village {k}'s {} is nearer village {g}'s", own.name);
+                }
+            }
+        }
+    }
+}
+
+/// (Review) Determinism past the springs drying and filling: 9 people for 240 days, one hash on
+/// 1 and 4 threads, minds in order and reversed.
+#[test]
+fn a_long_year_is_deterministic() {
+    let mut s = YearSetup::new(4, 240); s.apply_mode("s5+n3");
+    let rev: Vec<usize> = (0..9).rev().collect();
+    let a = run_measured(&s, 1, None, false).0.hash;
+    let b = run_measured(&s, 4, Some(&rev), false).0.hash;
+    println!("240 days: {a:#018x}");
+    assert_eq!(a, b);
+    assert_eq!(a, LONG_PIN, "the long year's pinned hash moved");
+}
+const LONG_PIN: u64 = 0xd26cd51774b671ce;

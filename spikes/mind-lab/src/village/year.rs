@@ -1,11 +1,14 @@
 //! Round 2, stage 6: **a year in three villages.** Three neighbouring villages of 30 to 50 people
-//! each, with their animals, in one world of 128 × 80 cells, for a year of seasons.
+//! each, with their animals, in one world of 192 × 40 cells, for a year of seasons.
 //!
 //! **The world** (everything here that is not a mind's own, listed in the stage note):
-//! - Three valleys of stage 5's shape (`runs::layout_with`, one seed each), placed as a triangle:
-//!   village 0 top left as laid out, village 1 top right mirrored east to west, village 2 below
-//!   them mirrored north to south. So each village's camp is on the world's edge and its stream,
-//!   windmill and meadow face the middle, where the three meet. Nothing walls them apart.
+//! - Three valleys of stage 5's shape (`runs::layout_with`, one seed each), side by side in a row
+//!   (192 × 40 cells): village 0 as laid out, village 1 mirrored east to west, village 2 as laid
+//!   out. So villages 0 and 1 have their streams and meadows facing each other across their
+//!   border, and villages 1 and 2 have their camps facing each other across theirs. Each
+//!   village's own stream, spring and camp are nearer its camp than any other village's (checked
+//!   in `tests/year.rs`). Nothing walls them apart. (A first layout, a mirrored triangle, put a
+//!   neighbour's stream nearer than its own for two of the villages; the review found it.)
 //! - Each village has its own camp, stream, spring, rock, windmill and oak, `bushes_for(n)` berry
 //!   bushes, a deer and its meadows, a boar and three foxes. Village `k`'s things have world ids
 //!   `id + k·VID`; the **words** for them are the same in every village (the stream is "the
@@ -47,8 +50,8 @@ use crate::think::Form;
 
 pub const VILLAGES: usize = 3;
 pub const REGION: (i32, i32) = (GRID_W, GRID_H);
-pub const WORLD: (i32, i32) = (128, 80);
-pub const ORIGIN: [(i32, i32); VILLAGES] = [(0, 0), (64, 0), (32, 40)];
+pub const WORLD: (i32, i32) = (3 * GRID_W, GRID_H);
+pub const ORIGIN: [(i32, i32); VILLAGES] = [(0, 0), (GRID_W, 0), (2 * GRID_W, 0)];
 /// Village `k`'s things have world ids `id + k·VID` (village 0 keeps stage 5's ids).
 pub const VID: u32 = 10_000;
 /// The landmarks every village has, and the chance a villager is founded knowing each (stage 5's).
@@ -68,7 +71,7 @@ pub const FILL_DAYS: (u32, u32) = (190, 230);
 /// A point of village `k`'s own layout, in the world.
 pub fn to_world(k: usize, (x, y): (i32, i32)) -> (i32, i32) {
     let (ox, oy) = ORIGIN[k];
-    match k { 1 => (ox + REGION.0 - 1 - x, oy + y), 2 => (ox + x, oy + REGION.1 - 1 - y), _ => (ox + x, oy + y) }
+    if k % 2 == 1 { (ox + REGION.0 - 1 - x, oy + y) } else { (ox + x, oy + y) }
 }
 /// Which village's valley a cell is in (`None`: the empty corners between).
 pub fn region_of(x: i32, y: i32) -> Option<usize> {
@@ -139,6 +142,8 @@ pub struct Info {
     pub founded: Vec<Vec<u32>>,
     /// Each village's spring: (world id, day it dries, day it fills), with seasons.
     pub springs: Vec<(u32, Option<(u32, u32)>)>,
+    /// Each village's camp, water and bushes: (x, y, village), for the away measure.
+    pub spots: Vec<(i32, i32, usize)>,
 }
 
 /// Village `k`'s things in the world (ids with `k·VID`).
@@ -213,7 +218,7 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
         let dry = DRY_DAYS.0 + (hash(s.seed, k as u64, 2, 0x5127) % (DRY_DAYS.1 - DRY_DAYS.0 + 1) as u64) as u32;
         let fill = FILL_DAYS.0 + (hash(s.seed, k as u64, 3, 0x5127) % (FILL_DAYS.1 - FILL_DAYS.0 + 1) as u64) as u32;
         for y0 in (0..s.days).step_by(seasons::YEAR as usize) {
-            if y0 + dry < s.days { w.script.push(((y0 + dry) * DAY + 30, Event::DryWater { id })); w.script.push(((y0 + dry + 3) * DAY + 30, Event::AgeHollow)); }
+            if y0 + dry < s.days { w.script.push(((y0 + dry) * DAY + 30, Event::DryWater { id })); w.script.push(((y0 + dry + 3) * DAY + 30, Event::AgeAt { id })); }
             if y0 + fill < s.days { w.script.push(((y0 + fill) * DAY + 30, Event::Refill { id })); }
         }
         springs.push((id, Some((dry, fill))));
@@ -237,7 +242,8 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
         let h = |q: u64, m: u64| hash(s.seed, i as u64, q, 0x7113) % m;
         let mut knows: Vec<u32> = LANDMARKS.iter().zip(CHANCE).enumerate().filter(|(q, (_, c))| h(*q as u64, 1000) < *c).map(|(_, (&wd, _))| wd).collect();
         let nbu = layouts[k].bushes.len();
-        let nb = 2 + h(10, 3) as usize;
+        // Stage 5's share of the village's bushes: 2-4 of 6 (scaled to this village's bushes).
+        let nb = ((2 + h(10, 3) as usize) * nbu / 6).max(1);
         let mut bs: Vec<u32> = (0..nbu as u32).collect();
         bs.sort_by_key(|&b| h(20 + b as u64, 1 << 30));
         knows.extend(bs.into_iter().take(nb).map(|b| BUSH0 + b));
@@ -313,7 +319,8 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
     for m in v.deer_minds.iter_mut().chain(v.beasts.iter_mut()).chain(v.fox_minds.iter_mut()).chain(v.folk.iter_mut().map(|p| &mut p.m)) { m.cfg.integrate_window = true; }
     let mut res = vec![];
     for t in &v.w.things { if matches!(t.kind, Kind::Water | Kind::Berry) { res.push(Res { id: t.id, kind: t.kind, x: t.x, y: t.y, village: (t.id / VID) as usize }); } }
-    (v, Info { village, starts, camps, layouts, res, founded, springs })
+    let spots = v.w.things.iter().filter(|t| matches!(t.kind, Kind::Hut | Kind::Water | Kind::Berry)).map(|t| (t.x, t.y, (t.id / VID) as usize)).collect();
+    (v, Info { village, starts, camps, layouts, res, founded, springs, spots })
 }
 
 // ------------------------------------------------------------------------------------ measures
@@ -353,19 +360,25 @@ pub struct DayV {
     pub kn: u32, pub kn_learnt: u32, pub kn_lost: u32, pub outlived: u32, pub kn_outsiders: u32,
     /// Written notes in the world (all villages).
     pub notes: u32,
+    /// (Review) the theory-of-mind models of people this mind has met (seen or checked), of
+    /// `s5`: the rest are slots kept for everyone in the world.
+    pub s5_met: f64,
+    /// (Review, every 10 ticks) people hungry (≥ 800); of them with a bush bearing fruit in
+    /// sight; of those, within a cell of one (where a body can eat).
+    pub hungry: u32, pub hungry_fruit: u32, pub hungry_fruit_near: u32,
 }
 
 pub const DAY_HEADER: &str = "seed,mode,day,village,people,sunrise,sunset,fruit,spring_wet,meals,drinks,gossip,gossip_out,help,proposals,caught,feasts,tells,reminds,said,thinks,reads,\
 bytes,bytes_max,own_b,state_b,layer_b,s5_b,cold_b,told,places,sources,trust_in,warm_in,hot_in,cold_in,trust_out,warm_out,warm_seen,n_seen,warm_f1,warm_f10,warm_f100,n_f1,n_f10,n_f100,\
-odd_in,odd_out,check_in,miss_in,check_out,miss_out,away,trips,travellers,visitors,meets,went_cold,revived,cold_nodes,tom_tod,tom_notod,tom_last,tom_n,kn,kn_learnt,kn_lost,outlived,kn_outsiders,notes";
+odd_in,odd_out,check_in,miss_in,check_out,miss_out,away,trips,travellers,visitors,meets,went_cold,revived,cold_nodes,tom_tod,tom_notod,tom_last,tom_n,kn,kn_learnt,kn_lost,outlived,kn_outsiders,notes,s5_met,hungry,hungry_fruit,hungry_fruit_near";
 impl DayV {
     pub fn csv(&self, seed: u64, mode: &str, day: u32, k: usize) -> String {
-        format!("{seed},{mode},{day},{k},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.0},{},{:.0},{:.0},{:.0},{:.0},{:.0},{:.2},{:.2},{:.1},{:.1},{:.1},{:.4},{:.4},{:.1},{:.1},{:.1},{},{:.1},{:.1},{:.1},{},{},{},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        format!("{seed},{mode},{day},{k},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.0},{},{:.0},{:.0},{:.0},{:.0},{:.0},{:.2},{:.2},{:.1},{:.1},{:.1},{:.4},{:.4},{:.1},{:.1},{:.1},{},{:.1},{:.1},{:.1},{},{},{},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.0},{},{},{}",
             self.people, self.sunrise, self.sunset, self.fruit, self.spring_wet as u8, self.meals, self.drinks, self.gossip, self.gossip_out, self.help, self.proposals, self.caught, self.feasts,
             self.tells, self.reminds, self.said, self.thinks, self.reads, self.bytes, self.bytes_max, self.own, self.state, self.layer, self.s5, self.cold, self.told, self.places, self.sources,
             self.trust_in, self.warm_in, self.hot_in, self.cold_in, self.trust_out, self.warm_out, self.warm_seen, self.n_seen, self.warm_f[0], self.warm_f[1], self.warm_f[2], self.n_f[0], self.n_f[1], self.n_f[2],
             self.odd_in, self.odd_out, self.check_in, self.miss_in, self.check_out, self.miss_out, self.away, self.trips, self.travellers, self.visitors, self.meets,
-            self.went_cold, self.revived, self.cold_nodes, self.tom_tod, self.tom_notod, self.tom_last, self.tom_n, self.kn, self.kn_learnt, self.kn_lost, self.outlived, self.kn_outsiders, self.notes)
+            self.went_cold, self.revived, self.cold_nodes, self.tom_tod, self.tom_notod, self.tom_last, self.tom_n, self.kn, self.kn_learnt, self.kn_lost, self.outlived, self.kn_outsiders, self.notes, self.s5_met, self.hungry, self.hungry_fruit, self.hungry_fruit_near)
     }
 }
 
@@ -382,9 +395,12 @@ pub struct Culture {
     /// Per village, then a mixed group of the same size drawn round-robin from all three: minds,
     /// overlay bytes, bytes if each distinct item were stored once (exact), and the same with
     /// weights to 1/16 and places to 4 cells ("nearly alike").
-    pub groups: Vec<(String, usize, usize, usize, usize)>,
+    pub groups: Vec<(String, usize, usize, usize, usize, usize, usize)>,
     /// Mean Jaccard similarity of two minds' item sets: within a village, between villages.
     pub jac_in: f64, pub jac_out: f64,
+    /// (Review) the same over learnt items only (not in that mind's own overlay on day 0): in
+    /// `groups`, the last two are learnt bytes and learnt bytes stored once.
+    pub jac_in_l: f64, pub jac_out_l: f64,
 }
 
 /// A mind's overlay as items: (key hash exact, key hash coarse, bytes). Own nodes are keyed by
@@ -431,19 +447,21 @@ pub fn overlay_items(p: &Person) -> Vec<(u64, u64, u32)> {
     out
 }
 
-fn culture(v: &Valley, info: &Info, day: u32, seed: u64) -> Culture {
+fn culture(v: &Valley, info: &Info, day: u32, seed: u64, day0: &mut Vec<std::collections::HashSet<u64>>) -> Culture {
     let items: Vec<Vec<(u64, u64, u32)>> = v.folk.iter().map(overlay_items).collect();
-    let group = |who: &[usize]| -> (usize, usize, usize, usize) {
+    if day0.is_empty() { *day0 = items.iter().map(|x| x.iter().map(|y| y.0).collect()).collect(); }
+    let group = |who: &[usize]| -> (usize, usize, usize, usize, usize, usize) {
         let mut ex: std::collections::HashMap<u64, u32> = Default::default();
         let mut co: std::collections::HashMap<u64, u32> = Default::default();
-        let mut total = 0usize;
-        for &i in who { for &(e, c, b) in &items[i] { total += b as usize; ex.insert(e, b); co.insert(c, b); } }
-        (who.len(), total, ex.values().map(|&b| b as usize).sum(), co.values().map(|&b| b as usize).sum())
+        let mut le: std::collections::HashMap<u64, u32> = Default::default();
+        let (mut total, mut lt_) = (0usize, 0usize);
+        for &i in who { for &(e, c, b) in &items[i] { total += b as usize; ex.insert(e, b); co.insert(c, b); if !day0[i].contains(&e) { lt_ += b as usize; le.insert(e, b); } } }
+        (who.len(), total, ex.values().map(|&b| b as usize).sum(), co.values().map(|&b| b as usize).sum(), lt_, le.values().map(|&b| b as usize).sum())
     };
     let mut groups = vec![];
     for k in 0..VILLAGES {
         let who: Vec<usize> = (info.starts[k]..info.starts[k + 1]).collect();
-        let g = group(&who); groups.push((format!("village{k}"), g.0, g.1, g.2, g.3));
+        let g = group(&who); groups.push((format!("village{k}"), g.0, g.1, g.2, g.3, g.4, g.5));
         // A mixed group of the same size, round-robin over the three villages (offset by k).
         let mut mixed = vec![]; let mut idx = [0usize; VILLAGES]; let mut t = k;
         while mixed.len() < who.len() {
@@ -451,18 +469,19 @@ fn culture(v: &Valley, info: &Info, day: u32, seed: u64) -> Culture {
             let i = info.starts[vv] + idx[vv]; if i < info.starts[vv + 1] { mixed.push(i); idx[vv] += 1; }
             if idx.iter().enumerate().all(|(q, &x)| info.starts[q] + x >= info.starts[q + 1]) { break; }
         }
-        let g = group(&mixed); groups.push((format!("mixed{k}"), g.0, g.1, g.2, g.3));
+        let g = group(&mixed); groups.push((format!("mixed{k}"), g.0, g.1, g.2, g.3, g.4, g.5));
     }
     let sets: Vec<std::collections::HashSet<u64>> = items.iter().map(|x| x.iter().map(|y| y.0).collect()).collect();
-    let jac = |a: usize, b: usize| { let i = sets[a].intersection(&sets[b]).count() as f64; let u = (sets[a].len() + sets[b].len()) as f64 - i; if u > 0.0 { i / u } else { 0.0 } };
+    let lsets: Vec<std::collections::HashSet<u64>> = sets.iter().enumerate().map(|(i, x)| x.difference(&day0[i]).copied().collect()).collect();
+    let jac = |s: &[std::collections::HashSet<u64>], a: usize, b: usize| { let i = s[a].intersection(&s[b]).count() as f64; let u = (s[a].len() + s[b].len()) as f64 - i; if u > 0.0 { i / u } else { 0.0 } };
     let n = v.folk.len();
-    let (mut ji, mut jo, mut ni, mut no) = (0.0, 0.0, 0, 0);
+    let (mut ji, mut jo, mut ni, mut no, mut li, mut lo) = (0.0, 0.0, 0, 0, 0.0, 0.0);
     for q in 0..400u64 {
         let a = (hash(seed, day as u64, q, 0xc017) % n as u64) as usize; let b = (hash(seed, day as u64, q, 0xc018) % n as u64) as usize;
         if a == b { continue; }
-        if info.village[a] == info.village[b] { if ni < 100 { ji += jac(a, b); ni += 1; } } else if no < 100 { jo += jac(a, b); no += 1; }
+        if info.village[a] == info.village[b] { if ni < 100 { ji += jac(&sets, a, b); li += jac(&lsets, a, b); ni += 1; } } else if no < 100 { jo += jac(&sets, a, b); lo += jac(&lsets, a, b); no += 1; }
     }
-    Culture { day, groups, jac_in: ji / ni.max(1) as f64, jac_out: jo / no.max(1) as f64 }
+    Culture { day, groups, jac_in: ji / ni.max(1) as f64, jac_out: jo / no.max(1) as f64, jac_in_l: li / ni.max(1) as f64, jac_out_l: lo / no.max(1) as f64 }
 }
 
 /// Does person `p` know resource `r` now (a live node for it, or a learnt place by it whose map
@@ -481,12 +500,25 @@ pub struct YearRec {
     pub days: Vec<[DayV; VILLAGES]>,
     pub people: Vec<PersonRec>,
     pub culture: Vec<Culture>,
+    /// (Review) feelings followed pair by pair from day `PAIRS_FROM` to the last night: for own
+    /// villagers and for people of other villages, by how many more times they were seen: (scope,
+    /// bin, pairs, mean warmth then, mean warmth at the end).
+    pub pairs: Vec<(&'static str, usize, u32, f64, f64)>,
     pub hash: u64,
     pub brain_ns: u64, pub ticks: u32, pub n: usize,
     pub wall_s: f64,
 }
 /// Checkpoints for the culture measure (days after whose night it is taken).
 pub const CULTURE_DAYS: [u32; 7] = [0, 30, 91, 182, 273, 364, 729];
+/// The day pairs are first noted for following (`YearRec::pairs`), and the bins of how many more
+/// times they were seen after it (lower bounds: 0, 1, 10, 100, 1000).
+pub const PAIRS_FROM: u32 = 91;
+pub const SEEN_BINS: [u32; 5] = [0, 1, 10, 100, 1000];
+fn seen_bin(d: u32) -> usize { SEEN_BINS.iter().rposition(|&b| d >= b).unwrap_or(0) }
+/// Per person: (who, times seen, warmth) of each other person, for following pairs.
+fn pair_snapshot(v: &Valley) -> Vec<Vec<(u32, i32)>> {
+    v.folk.iter().map(|p| (0..v.folk.len()).map(|j| if j == p.i { (0, 0) } else { (p.s5().and_then(|x| x.ents.get(p.pnode[j])).map_or(0, |e| e.seen), p.warmth(j)) }).collect()).collect()
+}
 
 /// Run a year (on `threads` threads, minds in `order` or in index order), measuring along the way.
 pub fn run(s: &YearSetup, threads: usize, order: Option<&[usize]>) -> (YearRec, Valley, Info) { run_measured(s, threads, order, true) }
@@ -505,6 +537,8 @@ pub fn run_measured(s: &YearSetup, threads: usize, order: Option<&[usize]>, meas
     let (mut drinks0, mut meals0) = (vec![0u32; n], vec![0u32; n]);
     let mut said0 = vec![[0u32; 6]; n];
     let mut prev_checks = [(0u32, 0u32, 0u32, 0u32); VILLAGES];
+    let mut day0: Vec<std::collections::HashSet<u64>> = vec![];
+    let mut pairs0: Vec<Vec<(u32, i32)>> = vec![];
     let ticks = s.days * DAY;
     for _ in 0..ticks {
         let t = v.w.tick;
@@ -529,7 +563,10 @@ pub fn run_measured(s: &YearSetup, threads: usize, order: Option<&[usize]>, meas
             if pw::d2(q.x, q.y, c.0, c.1) <= 25 { r.at_camp += 1; }
             // Away: in another village's valley. A trip: going at least `DEEP` cells into one, from
             // having been as deep in one's own (so walking along a border is not a trip).
-            let rg = region_of(q.x, q.y).filter(|_| depth(q.x, q.y) >= DEEP);
+            // (Review: or within a place's radius of another village's camp, water or bush, so a
+            // visit to a stream near a valley's edge counts.)
+            let rg = info.spots.iter().filter(|s| pw::d2(q.x, q.y, s.0, s.1) <= PLACE_RADIUS * PLACE_RADIUS).min_by_key(|s| (pw::d2(q.x, q.y, s.0, s.1), s.2)).map(|s| s.2)
+                .or_else(|| region_of(q.x, q.y).filter(|_| depth(q.x, q.y) >= DEEP));
             if let Some(g) = rg.filter(|&g| g != k) { r.away += 1; day[k].away += 1; day[g].visitors += 1; }
             if let Some(g) = rg {
                 if g != k && region[i] != Some(g) { r.trips += 1; day[k].trips += 1; if !went_today[i] { went_today[i] = true; day[k].travellers += 1; } }
@@ -551,9 +588,16 @@ pub fn run_measured(s: &YearSetup, threads: usize, order: Option<&[usize]>, meas
         for &(_, j) in &fe[feasts0..] { day[vil[j as usize]].feasts += 1; }
         if t % 10 == 5 {
             // Pairs from different villages in sight of each other; and "where is X?" from the model.
+            let fruit: Vec<(i32, i32)> = v.w.things.iter().filter(|th| th.alive && th.kind == Kind::Berry && v.w.servings(th.id) > 0).map(|th| (th.x, th.y)).collect();
             for i in 0..n {
                 let q = &v.w.people[i];
                 if q.asleep || q.away { continue; }
+                if v.w.village.as_ref().unwrap().hunger[i] >= 800 {
+                    let d = &mut day[vil[i]];
+                    d.hungry += 1;
+                    let near = fruit.iter().map(|&(x, y)| (x - q.x).abs().max((y - q.y).abs())).min();
+                    if let Some(dd) = near.filter(|_| fruit.iter().any(|&(x, y)| pw::d2(x, y, q.x, q.y) <= SIGHT * SIGHT)) { d.hungry_fruit += 1; if dd <= 1 { d.hungry_fruit_near += 1; } }
+                }
                 for j in i + 1..n { if vil[j] != vil[i] { let o = &v.w.people[j]; if !o.asleep && pw::d2(q.x, q.y, o.x, o.y) <= SIGHT * SIGHT { day[vil[i]].meets += 1; day[vil[j]].meets += 1; } } }
                 let p = &v.folk[i];
                 let k = vil[i];
@@ -579,7 +623,22 @@ pub fn run_measured(s: &YearSetup, threads: usize, order: Option<&[usize]>, meas
         if night {
             night_measures(&v, &info, &mut day, &mut prev_checks);
             let dn = t / DAY;
-            if CULTURE_DAYS.contains(&dn) { rec.culture.push(culture(&v, &info, dn, s.seed)); }
+            if CULTURE_DAYS.contains(&dn) { rec.culture.push(culture(&v, &info, dn, s.seed, &mut day0)); }
+            if dn == PAIRS_FROM { pairs0 = pair_snapshot(&v); }
+            if dn + 1 == s.days && !pairs0.is_empty() {
+                let now = pair_snapshot(&v);
+                let mut acc: Vec<(&'static str, usize, u32, i64, i64)> = vec![];
+                for i in 0..n { for j in 0..n {
+                    if i == j { continue; }
+                    let scope = if vil[i] == vil[j] { "own" } else { "other" };
+                    let (s0, w0) = pairs0[i][j]; let (s1, w1) = now[i][j];
+                    if scope == "other" && s0 == 0 && s1 == 0 { continue; }
+                    let b = seen_bin(s1 - s0);
+                    match acc.iter_mut().find(|x| x.0 == scope && x.1 == b) { Some(x) => { x.2 += 1; x.3 += w0 as i64; x.4 += w1 as i64; } None => acc.push((scope, b, 1, w0 as i64, w1 as i64)) }
+                } }
+                acc.sort_by_key(|x| (x.0, x.1));
+                rec.pairs = acc.into_iter().map(|x| (x.0, x.1, x.2, x.3 as f64 / x.2 as f64, x.4 as f64 / x.2 as f64)).collect();
+            }
         }
         if (t + 1) % DAY == 0 {
             let vs = v.w.village.as_ref().unwrap();
@@ -624,6 +683,7 @@ fn night_measures(v: &Valley, info: &Info, day: &mut [DayV; VILLAGES], prev: &mu
         let who = info.starts[k]..info.starts[k + 1];
         let nk = who.len().max(1) as f64;
         let d = &mut day[k];
+        let mut met = 0usize;
         let (mut tb, mut own, mut state, mut layer, mut s5b, mut cold, mut told, mut places, mut sources) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         let (mut ti, mut wi, mut hi, mut ci, mut ki) = (0i64, 0i64, 0, 0, 0);
         let (mut to, mut wo, mut ko) = (0i64, 0i64, 0);
@@ -634,6 +694,7 @@ fn night_measures(v: &Valley, info: &Info, day: &mut [DayV; VILLAGES], prev: &mu
             let p = &v.folk[i];
             let (_, o, f, st) = p.m.bytes();
             let s5 = p.s5().map_or(0, |x| x.bytes());
+            met += p.s5().map_or(0, |x| x.models.iter().filter(|m| m.seen || m.checks() > 0).map(|m| m.bytes()).sum::<usize>());
             let lay = p.told.len() * std::mem::size_of::<crate::people::person::Told>() + p.notes.len() * 12 + p.lex.len() * 8 + p.pnode.len() * 8
                 + p.hunt.as_ref().map_or(0, |_| std::mem::size_of::<hunter::Hunter>()) + p.village.as_ref().map_or(0, |_| std::mem::size_of::<Life>()) + p.heard_buf.len() * 64
                 + p.rel.len() * std::mem::size_of::<crate::people::person::Rel>() + s5;
@@ -657,7 +718,7 @@ fn night_measures(v: &Valley, info: &Info, day: &mut [DayV; VILLAGES], prev: &mu
                 }
             }
         }
-        d.bytes = tb as f64 / nk; d.own = own as f64 / nk; d.state = state as f64 / nk; d.layer = layer as f64 / nk; d.s5 = s5b as f64 / nk; d.cold = cold as f64 / nk;
+        d.bytes = tb as f64 / nk; d.own = own as f64 / nk; d.state = state as f64 / nk; d.layer = layer as f64 / nk; d.s5 = s5b as f64 / nk; d.s5_met = met as f64 / nk; d.cold = cold as f64 / nk;
         d.told = told as f64 / nk; d.places = places as f64 / nk; d.sources = sources as f64 / nk;
         d.trust_in = ti as f64 / ki.max(1) as f64; d.warm_in = wi as f64 / ki.max(1) as f64; d.hot_in = hi as f64 / ki.max(1) as f64; d.cold_in = ci as f64 / ki.max(1) as f64;
         d.trust_out = to as f64 / ko.max(1) as f64; d.warm_out = wo as f64 / ko.max(1) as f64; d.warm_seen = ws as f64 / ks.max(1) as f64; d.n_seen = ks;

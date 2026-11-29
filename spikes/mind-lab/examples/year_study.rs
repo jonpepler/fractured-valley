@@ -32,7 +32,8 @@ fn main() {
     let runs = open("runs", "seed,mode,days,people,sizes,hash,wall_s,brain_us_per_mind_tick,reads_per_mind_tick,thinks,meals,drinks,gossip,trips,away_ticks,notes,bytes_end,s5_b_end,cold_b_end");
     let daysf = open("days", DAY_HEADER);
     let peoplef = open("people", "seed,mode,village,person,reactivity,aggression,honesty,helpful,walked,surprised,danger,at_camp,awake,away,trips,meals,drinks,gossip_said,gossip_heard,warm_in_end,warm_out_end,warm_from_in,bytes_end,places_end,told_end,thinks");
-    let culturef = open("culture", "seed,mode,day,group,minds,bytes,distinct,distinct_coarse,jac_in,jac_out");
+    let culturef = open("culture", "seed,mode,day,group,minds,bytes,distinct,distinct_coarse,learnt,learnt_distinct,jac_in,jac_out,jac_in_learnt,jac_out_learnt");
+    let pairsf = open("pairs", "seed,mode,scope,seen_more_from,pairs,warm_then,warm_end");
     let from: u64 = std::env::var("FV_SEED_FROM").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
     let jobs: Vec<(u64, String)> = (from..from + seeds as u64).flat_map(|s| modes.iter().map(move |m| (s, m.clone()))).filter(|j| !done.contains(j)).collect();
     let next = AtomicUsize::new(0);
@@ -64,8 +65,11 @@ fn main() {
                 }
                 peoplef.lock().unwrap().write_all(pl.as_bytes()).unwrap();
                 let mut cl = String::new();
-                for c in &rec.culture { for g in &c.groups { cl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{:.4},{:.4}\n", c.day, g.0, g.1, g.2, g.3, g.4, c.jac_in, c.jac_out)); } }
+                for c in &rec.culture { for g in &c.groups { cl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.4}\n", c.day, g.0, g.1, g.2, g.3, g.4, g.5, g.6, c.jac_in, c.jac_out, c.jac_in_l, c.jac_out_l)); } }
                 culturef.lock().unwrap().write_all(cl.as_bytes()).unwrap();
+                let mut prl = String::new();
+                for x in &rec.pairs { prl.push_str(&format!("{seed},{mode},{},{},{},{:.1},{:.1}\n", x.0, fv_mind_lab::village::year::SEEN_BINS[x.1], x.2, x.3, x.4)); }
+                pairsf.lock().unwrap().write_all(prl.as_bytes()).unwrap();
                 let sum = |f: &dyn Fn(&fv_mind_lab::village::year::DayV) -> u64| rec.days.iter().flat_map(|r| r.iter()).map(f).sum::<u64>();
                 let thinks = sum(&|d| d.thinks); let reads = sum(&|d| d.reads);
                 let last = rec.days.last().map(|r| r.clone()).unwrap_or_default();

@@ -42,7 +42,7 @@ args = sys.argv[1:]
 d, tag = args[0], args[1]
 figs = args[args.index('--figs') + 1] if '--figs' in args else None
 store = args[args.index('--store') + 1] if '--store' in args else None
-runs = load(f'{d}/runs{tag}.csv'); days = load(f'{d}/days{tag}.csv'); people = load(f'{d}/people{tag}.csv'); cult = load(f'{d}/culture{tag}.csv')
+runs = load(f'{d}/runs{tag}.csv'); days = load(f'{d}/days{tag}.csv'); people = load(f'{d}/people{tag}.csv'); cult = load(f'{d}/culture{tag}.csv'); pairs = load(f'{d}/pairs{tag}.csv')
 modes = sorted(set(r['mode'] for r in runs), key=lambda m: (m != 's5', m))
 for r in days:
     for k in r:
@@ -84,6 +84,13 @@ P('| | ' + ' | '.join(SEASONS) + ' |'); P('|---|' + '---|' * 4)
 for col, name in [('meals', 'meals'), ('drinks', 'drinks'), ('gossip', 'gossip said'), ('said', 'everything said'), ('away', 'ticks in another village'), ('trips', 'trips to another village'), ('travellers', 'share who went that day'), ('meets', 'sightings across villages (every 10 ticks)')]:
     v = by_season(D, col)
     P(f'| {name} | ' + ' | '.join(f'{x:.3f}' for x in v) + ' |')
+hs_ = [sum(r['hungry'] for r in D if season(r['day']) == s_) for s_ in range(4)]
+hf_ = [sum(r['hungry_fruit'] for r in D if season(r['day']) == s_) for s_ in range(4)]
+hn_ = [sum(r['hungry_fruit_near'] for r in D if season(r['day']) == s_) for s_ in range(4)]
+aw_ = [sum(r['people'] for r in D if season(r['day']) == s_) for s_ in range(4)]
+P('| share of waking samples hungry (≥ 800) | ' + ' | '.join(f'{h/max(1,a*30):.2f}' for h, a in zip(hs_, aw_)) + ' |')
+P('| of the hungry, fruit in sight | ' + ' | '.join(f'{f/max(1,h):.2f}' for f, h in zip(hf_, hs_)) + ' |')
+P('| of those, within a cell of it | ' + ' | '.join(f'{n_/max(1,f):.2f}' for n_, f in zip(hn_, hf_)) + ' |')
 v = by_season(D, 'fruit', False); P('| fruit on the bushes at day end (a village) | ' + ' | '.join(f'{x:.1f}' for x in v) + ' |')
 v = by_season(D, 'spring_wet', False); P('| spring wet (share of days) | ' + ' | '.join(f'{x:.2f}' for x in v) + ' |')
 sr = by_day(D, 'sunrise', weight=False); ss = by_day(D, 'sunset', weight=False)
@@ -93,6 +100,11 @@ for r in D: tot_trips[r['seed']] += r['trips']
 P(f"Trips a valley-year: mean {mean(tot_trips.values()):.0f}, median {sorted(tot_trips.values())[len(tot_trips)//2]:.0f}, seeds with none {sum(1 for x in tot_trips.values() if x == 0)} of {len(tot_trips)}.")
 pp = [r for r in people if r['mode'] == main]
 tr = [int(r['trips']) for r in pp]
+fa = [int(r['away']) / max(1, int(r['awake'])) for r in pp]
+P(f"People who spent most of their waking year in another village's valley: {sum(1 for x in fa if x > 0.5)} of {len(fa)} ({100*sum(1 for x in fa if x > 0.5)/len(fa):.1f}%); some of it: {sum(1 for x in fa if x > 0)}. Share of waking time within 5 cells of one's own camp: {sum(int(r['at_camp']) for r in pp)/sum(int(r['awake']) for r in pp)*100:.1f}%.")
+for k in range(3):
+    fk = [int(r['away']) / max(1, int(r['awake'])) for r in pp if int(float(r['village'])) == k]
+    P(f"  village {k}: most of the year away {sum(1 for x in fk if x > 0.5)} of {len(fk)}; mean share of waking time away {100*mean(fk):.1f}%; at own camp {100*sum(int(r['at_camp']) for r in pp if int(float(r['village']))==k)/sum(int(r['awake']) for r in pp if int(float(r['village']))==k):.1f}%")
 P(f"People who made at least one trip: {sum(1 for x in tr if x > 0)} of {len(tr)} ({100*sum(1 for x in tr if x > 0)/len(tr):.0f}%); the top 10% made {sum(sorted(tr)[-len(tr)//10:])/max(1,sum(tr))*100:.0f}% of trips.")
 
 # ------------------------------------------------------------------ storage
@@ -109,6 +121,8 @@ for s in seeds:
     gr.append((m_(0, 30), m_(152, 182), m_(273, 304), m_(334, 365)))
 P(f"\nPer seed, mean bytes a person over month 1 / 6 / 10 / 12: {mean(g[0] for g in gr):,.0f} / {mean(g[1] for g in gr):,.0f} / {mean(g[2] for g in gr):,.0f} / {mean(g[3] for g in gr):,.0f}.")
 up, dn, p = sign([(g[1], g[3]) for g in gr]); P(f"Month 12 against month 6: higher in {up}, lower in {dn} seeds (p {fmtp(p)}).")
+met = by_day(D, 's5_met'); s5d = series['s5_b']
+P(f"Theory-of-mind models of people met (seen or checked): day 30 {met[30]:,.0f}, day 182 {met[182]:,.0f}, day 364 {met[364]:,.0f} B of {s5d[364]:,.0f} B; the rest are slots for everyone in the world.")
 mx = by_day(D, 'bytes_max'); P(f"Largest mind: day 182 {mx[182]:,.0f}, day 364 {mx[364]:,.0f} (mean over seeds of each village's largest).")
 
 # ------------------------------------------------------------------ feelings
@@ -150,6 +164,16 @@ oi = per_seed(D, 'odd_in', 334, 365); oo = per_seed(D, 'odd_out', 334, 365)
 up, dn, p = sign([(oi[s], oo[s]) for s in seeds]); P(f"Broken share of predictions, month 12: own {mean(oi.values()):.0f}‰, others {mean(oo.values()):.0f}‰; others higher in {up}, lower in {dn} (p {fmtp(p)}).")
 ci = sum(r['check_in'] for r in D); mi = sum(r['miss_in'] for r in D); co = sum(r['check_out'] for r in D); mo = sum(r['miss_out'] for r in D)
 P(f"All checks over the year: own villagers {ci/len(seeds):,.0f} a valley ({100*mi/max(1,ci):.1f}% broken), other villagers {co/len(seeds):,.0f} ({100*mo/max(1,co):.1f}% broken).")
+if pairs:
+    PR = [r for r in pairs if r['mode'] == main]
+    P(f"\nPairs followed from day 91 to the end, by how many more ticks one had the other in sight (warmth then → at the end):\n")
+    P('| | in sight 0 more | 1–9 | 10–99 | 100–999 | 1000+ |'); P('|---|---|---|---|---|---|')
+    for sc in ['own', 'other']:
+        cells = []
+        for b in ['0', '1', '10', '100', '1000']:
+            g = [r for r in PR if r['scope'] == sc and r['seen_more_from'] == b]; n_ = sum(float(r['pairs']) for r in g)
+            cells.append(f"{sum(float(r['warm_then'])*float(r['pairs']) for r in g)/n_:.0f} → {sum(float(r['warm_end'])*float(r['pairs']) for r in g)/n_:.0f} ({n_/len(set(r['seed'] for r in PR)):,.0f})" if n_ else '–')
+        P(f"| {'own villagers' if sc == 'own' else 'other villages'} | " + ' | '.join(cells) + ' |')
 go = sum(r['gossip_out'] for r in D); ga = sum(r['gossip'] for r in D); P(f"Gossip about people of other villages: {go/len(seeds):.0f} of {ga/len(seeds):.0f} pieces a valley-year ({100*go/max(1,ga):.1f}%).")
 
 # ------------------------------------------------------------------ gossip over seasons
@@ -182,12 +206,15 @@ for x in CHK:
 # ------------------------------------------------------------------ culture
 P('\n## How alike overlays are (culture as a storage question; main runs)\n')
 C = [r for r in cult if r['mode'] == main]
-P('| Day | stored once, a village (exact) | a mixed group of the same size | nearly alike, a village | nearly alike, mixed | Jaccard within | between |'); P('|---|---|---|---|---|---|---|')
+P('| Day | stored once, a village (exact) | a mixed group of the same size | nearly alike, a village | nearly alike, mixed | Jaccard within | between | learnt bytes a mind | learnt, stored once: village | mixed | learnt Jaccard within | between |'); P('|---|---|---|---|---|---|---|---|---|---|---|---|')
 for x in sorted(set(int(r['day']) for r in C)):
     rs = [r for r in C if int(r['day']) == x]
     def sav(pref, col): g = [r for r in rs if r['group'].startswith(pref)]; return 1 - sum(float(r[col]) for r in g) / sum(float(r['bytes']) for r in g)
     ji = mean(float(r['jac_in']) for r in rs if r['group'] == 'village0'); jo = mean(float(r['jac_out']) for r in rs if r['group'] == 'village0')
-    P(f"| {x} | {100*sav('village','distinct'):.1f}% saved | {100*sav('mixed','distinct'):.1f}% | {100*sav('village','distinct_coarse'):.1f}% | {100*sav('mixed','distinct_coarse'):.1f}% | {ji:.3f} | {jo:.3f} |")
+    def lsav(pref): g = [r for r in rs if r['group'].startswith(pref)]; t = sum(float(r['learnt']) for r in g); return (1 - sum(float(r['learnt_distinct']) for r in g) / t) if t else float('nan')
+    jil = mean(float(r['jac_in_learnt']) for r in rs if r['group'] == 'village0'); jol = mean(float(r['jac_out_learnt']) for r in rs if r['group'] == 'village0')
+    lb = mean(float(r['learnt']) / float(r['minds']) for r in rs if r['group'].startswith('village'))
+    P(f"| {x} | {100*sav('village','distinct'):.1f}% saved | {100*sav('mixed','distinct'):.1f}% | {100*sav('village','distinct_coarse'):.1f}% | {100*sav('mixed','distinct_coarse'):.1f}% | {ji:.3f} | {jo:.3f} | {lb:,.0f} | {100*lsav('village'):.1f}% | {100*lsav('mixed'):.1f}% | {jil:.3f} | {jol:.3f} |")
 
 # ------------------------------------------------------------------ temperament
 P('\n## Temperament in calm life (main runs, Spearman over people)\n')
@@ -216,7 +243,21 @@ for o in outs:
 P(f"\nLargest |ρ| within a village: {mxw:.3f}.")
 # within-village ranks (removing the village's own level)
 P(f"\nLargest |ρ|: {mx:.3f} over {len(pp):,} villagers (round 1: ≤ 0.08). Honesty and warmth others feel: {spearman([r['honesty'] for r in pp], [r['warm_from_in'] for r in pp]):+.3f}.")
-sd = math.sqrt(1 / (len(pp) - 1)); P(f"(With no relation, |ρ| exceeds {2*sd:.3f} about 5% of the time.)")
+import random
+rnd = random.Random(6)
+# (Review) the largest |ρ| when temperaments are shuffled among the people of each village: how
+# large the largest of these 26 correlations gets by chance.
+mxs = []
+wcache = {o: within(o) for o in outs}
+for _ in range(200):
+    idx = {}
+    for g in grp.values():
+        ts = [(r['reactivity'], r['aggression']) for r in g]; rnd.shuffle(ts)
+        for r, t_ in zip(g, ts): idx[id(r)] = t_
+    re_ = [idx[id(r)][0] for r in pp]; ag_ = [idx[id(r)][1] for r in pp]
+    mxs.append(max(max(abs(spearman(re_, wcache[o])), abs(spearman(ag_, wcache[o]))) for o in outs))
+mxs.sort()
+P(f"Shuffled within villages (200 times), the largest within-village |ρ| has median {mxs[100]:.3f} and 95th percentile {mxs[189]:.3f}; observed {mxw:.3f}.")
 
 # ------------------------------------------------------------------ cost
 P('\n## Cost\n')
