@@ -1,6 +1,6 @@
-//! The schedule alternatives compared, and the tool-maker on the same streams.
+//! The schedule alternatives compared, and the habit-maker on the same streams.
 //! `cargo run --release --example tools_schedules -- [routine|village] [seeds] [days]`
-use fv_mind_lab::tools::{data, kit, study};
+use fv_mind_lab::habits::{data, kit, study};
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -26,21 +26,21 @@ fn main() {
             let hw = study::schedules(&st, &descs, Some(0), Some(r.observer), false);
             let (n, h) = r.score.tail(from);
             let others: Vec<String> = hw.iter().map(|s| { let (n, h) = s.tail(from); format!("{} {}", s.name, if n == 0 { 0 } else { h * 1000 / n }) }).collect();
-            println!("seed {seed} observer {}: last third, made tool {} ({} questions) | {}", r.observer, if n == 0 { 0 } else { h * 1000 / n }, n, others.join(", "));
+            println!("seed {seed} observer {}: last third, made habit {} ({} questions) | {}", r.observer, if n == 0 { 0 } else { h * 1000 / n }, n, others.join(", "));
         }
         makers.push((seed, runs));
     }
     println!("\n{which}: {seeds} seeds × {days} days; questions every {} ticks about everyone", data::ASK_EVERY);
-    println!("{:>18} {:>6} {:>6} {:>8} {:>8} {:>8} {:>7} {:>7} {:>6}  day 0,1,2,4,8,16,last", "tool", "top1", "top3", "state B", "desc B", "fuel/ask", "ns/ask", "bound", "learnt");
+    println!("{:>18} {:>6} {:>6} {:>8} {:>8} {:>8} {:>7} {:>7} {:>6}  day 0,1,2,4,8,16,last", "habit", "top1", "top3", "state B", "desc B", "fuel/ask", "ns/ask", "bound", "learnt");
     for t in &tot {
         let curve: Vec<String> = [0usize, 1, 2, 4, 8, 16, t.per_day.len() - 1].iter().map(|&d| format!("{}", t.day_acc(d))).collect();
         println!("{:>18} {:>6} {:>6} {:>8} {:>8} {:>8} {:>7} {:>7} {:>6}  {}", t.name, t.acc1(), t.acc3(), t.bytes / seeds as usize, t.desc_bytes, t.ask_fuel / t.asks.max(1), t.ask_ns / t.asks.max(1), t.bound, t.learnt_by(900), curve.join(","));
     }
-    println!("\ntool-maker, asking where person 0 is (thinking cost 400 link reads a question):");
+    println!("\nhabit-maker, asking where person 0 is (thinking cost 400 link reads a question):");
     for (seed, runs) in &makers {
         for r in runs {
             let first = r.made.first();
-            println!("  seed {seed} observer {}: thought {} questions; made {} tools; top1 {} when answered; {}", r.observer, r.thought, r.made.len(), r.score.acc1(),
+            println!("  seed {seed} observer {}: thought {} questions; made {} habits; top1 {} when answered; {}", r.observer, r.thought, r.made.len(), r.score.acc1(),
                 first.map_or("nothing".to_string(), |m| format!("night {} → {} (acc {} on its history, {} B, {} fuel/ask, tried {}/{})", m.0 / data::DAY, m.2, m.1.acc, m.1.bytes, m.1.fuel_per_ask, m.1.tried, m.1.of)));
             if let Some(m) = first { if !m.3.is_empty() { println!("      cheap version for the fast brain: {}", m.3); } }
             for m in r.made.iter().skip(1) { println!("      later, night {} → {} (acc {})", m.0 / data::DAY, m.2, m.1.acc); }

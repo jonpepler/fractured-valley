@@ -1,18 +1,18 @@
-//! Scoring tools against the truth, on a stream (`data`).
+//! Scoring habits against the truth, on a stream (`data`).
 //!
-//! - `schedules`: each observer gets its own copy of each tool, told what it saw, asked every
+//! - `schedules`: each observer gets its own copy of each habit, told what it saw, asked every
 //!   `data::ASK_EVERY` ticks where each subject is; top-1 and top-3 hits against the truth, per
 //!   day (how fast it learns), storage, fuel and time per ask.
-//! - `with_maker`: each observer has a belt with a tool-maker. A question about `subject` that no
-//!   tool answers is "thought through" (logged with a cost); each night the maker may make a tool,
+//! - `with_maker`: each observer has a belt with a habit-maker. A question about `subject` that no
+//!   habit answers is "thought through" (logged with a cost); each night the maker may make a habit,
 //!   which answers from then on. Scored the same way.
 
-use super::belt::{self, Belt, Reach, ToolConfig};
+use super::belt::{self, Belt, Reach, HabitConfig};
 use super::cost::Brain;
 use super::data::{Ev, Stream, DAY};
 use super::lang::*;
 use super::maker::{mask, Made};
-use super::run::Tool;
+use super::run::Habit;
 use crate::rng::StateHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -60,26 +60,26 @@ pub fn schedules(st: &Stream, descs: &[Desc], subject: Option<i32>, observer: Op
     descs.iter().map(|d| {
         let d = Arc::new(d.clone());
         let mut sc = Score { name: d.name.clone(), desc_bytes: d.size(), bound: super::cost::bound(&d, &[]).ask, ..Score::default() };
-        let mut tools: Vec<Tool> = st.observers.iter().map(|_| Tool::new(d.clone())).collect();
+        let mut habits: Vec<Habit> = st.observers.iter().map(|_| Habit::new(d.clone())).collect();
         let oi = |o: usize| st.observers.iter().position(|&x| x == o).unwrap();
         let mut h = StateHasher::new(0x5c0e);
         for ev in &st.evs {
             match ev {
-                Ev::Obs(o, t, r) => { let mut r = *r; belt::stamp(&mut r, *t, DAY); let u = tools[oi(*o)].observe(&r, 100_000).unwrap_or(100_000); sc.observe_fuel += u as u64; sc.observes += 1; }
+                Ev::Obs(o, t, r) => { let mut r = *r; belt::stamp(&mut r, *t, DAY); let u = habits[oi(*o)].observe(&r, 100_000).unwrap_or(100_000); sc.observe_fuel += u as u64; sc.observes += 1; }
                 Ev::Query(o, t, q, truth) => {
                     if subject.is_some_and(|s| q[F::Who as usize] != s) || observer.is_some_and(|x| x != *o) { continue; }
                     let mut q = *q; belt::stamp(&mut q, *t, DAY);
                     let t0 = timed.then(std::time::Instant::now);
-                    let (a, used) = tools[oi(*o)].query("", &q, 100_000, &[]);
+                    let (a, used) = habits[oi(*o)].query("", &q, 100_000, &[]);
                     if let Some(t0) = t0 { sc.ask_ns += t0.elapsed().as_nanos() as u64; }
                     sc.asks += 1; sc.ask_fuel += used as u64;
                     record(&mut sc, (*t / DAY) as usize, *truth, &a.unwrap_or_default(), &mut h);
                 }
-                Ev::Night(t) => { for x in tools.iter_mut() { let _ = x.forget(*t as i32, 1_000_000); } }
+                Ev::Night(t) => { for x in habits.iter_mut() { let _ = x.forget(*t as i32, 1_000_000); } }
             }
         }
-        sc.bytes = tools.iter().map(|t| t.bytes()).sum::<usize>() / tools.len().max(1);
-        for t in &tools { h.write_u64(t.state_hash()); }
+        sc.bytes = habits.iter().map(|t| t.bytes()).sum::<usize>() / habits.len().max(1);
+        for t in &habits { h.write_u64(t.state_hash()); }
         sc.hash = h.finish();
         sc
     }).collect()
@@ -92,12 +92,12 @@ pub struct MakerRun { pub observer: usize, pub made: Vec<(u32, Made, String, Str
 /// The question "where is `subject`" (a place, answered by sightings, given who and the time).
 pub fn where_is(subject: i32) -> belt::Question { (F::Place as i32, kind::SEEN, mask(&[F::Who]), subject) }
 
-/// Each observer with its own belt and tool-maker (`maker_src`), asking where `subject` is.
-/// Questions answered by no tool are thought through at `think_cost` link reads each; scored as
+/// Each observer with its own belt and habit-maker (`maker_src`), asking where `subject` is.
+/// Questions answered by no habit are thought through at `think_cost` link reads each; scored as
 /// misses (the comparison with thinking is the village demo's job). Returns one run per observer.
 pub fn with_maker(st: &Stream, maker_src: &str, subject: i32, think_cost: i32) -> Vec<MakerRun> {
     st.observers.iter().map(|&o| {
-        let mut b = Belt::with_maker(ToolConfig { on: true, ..ToolConfig::default() }, maker_src);
+        let mut b = Belt::with_maker(HabitConfig { on: true, ..HabitConfig::default() }, maker_src);
         let mut sc = Score { name: format!("observer {o}"), ..Score::default() };
         let mut h = StateHasher::new(0x5c0f);
         let mut thought = 0;
@@ -106,9 +106,9 @@ pub fn with_maker(st: &Stream, maker_src: &str, subject: i32, think_cost: i32) -
             match ev {
                 Ev::Obs(x, t, r) if *x == o => b.tell(*r, *t),
                 Ev::Query(x, t, q, truth) if *x == o && q[F::Who as usize] == subject => {
-                    // Scored only when a tool answered; otherwise thought through (counted).
+                    // Scored only when a habit answered; otherwise thought through (counted).
                     match b.bound(&pattern).and_then(|bi| b.pick(bi, Reach::calm(Brain::Slow))) {
-                        Some(tool) => { let ans = b.ask(tool, *q, *t, Reach::calm(Brain::Slow)).map(|x| x.0).unwrap_or_default(); record(&mut sc, (*t / DAY) as usize, *truth, &ans, &mut h); }
+                        Some(habit) => { let ans = b.ask(habit, *q, *t, Reach::calm(Brain::Slow)).map(|x| x.0).unwrap_or_default(); record(&mut sc, (*t / DAY) as usize, *truth, &ans, &mut h); }
                         None => { b.thought(where_is(subject), &pattern, think_cost, *t); thought += 1; }
                     }
                 }

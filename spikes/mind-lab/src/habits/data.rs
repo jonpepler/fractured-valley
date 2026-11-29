@@ -1,4 +1,4 @@
-//! Observation streams for scoring tools: what a mind saw, the questions it could ask and the
+//! Observation streams for scoring habits: what a mind saw, the questions it could ask and the
 //! truth, in tick order.
 //!
 //! - `routine`: a generated valley (hand-written, to have a known structure): people follow a
@@ -7,8 +7,8 @@
 //! - `village`: a real stage-5 village run (`village::runs`), unchanged; each observer's
 //!   sightings are read from its own senses and placed in its own learnt places.
 //!
-//! Both tell a tool about someone only when the place they are seen at changes or every
-//! `RETELL` ticks while in sight (a hand-written input filter, so a tool is not told the same
+//! Both tell a habit about someone only when the place they are seen at changes or every
+//! `RETELL` ticks while in sight (a hand-written input filter, so a habit is not told the same
 //! thing every tick).
 
 use super::lang::*;

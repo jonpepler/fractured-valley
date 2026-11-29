@@ -213,7 +213,7 @@ pub fn build(s: &Setup) -> Valley {
     // Round 2 (9.5): every mind at the setup's thinking rate, staggered.
     for (k, m) in v.deer_minds.iter_mut().chain(v.beasts.iter_mut()).chain(v.fox_minds.iter_mut()).enumerate() { m.every = s.think_every.max(1); m.phase = k as u32; }
     for m in v.deer_minds.iter_mut().chain(v.beasts.iter_mut()).chain(v.fox_minds.iter_mut()).chain(v.folk.iter_mut().map(|p| &mut p.m)) { m.cfg.integrate_window = s.integrate; m.depth_cut = s.depth_cut; m.full_when_engaged = s.engaged;
-        if let Some((stride, shadow)) = s.small { m.small = Some(Box::new(crate::habit::Small::new(stride, shadow))); } }
+        if let Some((stride, shadow)) = s.small { m.small = Some(Box::new(crate::small::Small::new(stride, shadow))); } }
     v
 }
 

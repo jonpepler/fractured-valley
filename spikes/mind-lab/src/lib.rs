@@ -18,7 +18,7 @@
 pub mod danger;
 pub mod fox;
 pub mod graph;
-pub mod habit;
+pub mod small;
 pub mod hashes;
 pub mod hunt;
 pub mod mind;
@@ -28,5 +28,5 @@ pub mod scale;
 pub mod store;
 pub mod think;
 pub mod think2;
-pub mod tools;
+pub mod habits;
 pub mod village;

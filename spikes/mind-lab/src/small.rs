@@ -4,10 +4,10 @@
 //! - **The big brain** is the mind's full think (spreading, feeling, choosing), run every `every`
 //!   ticks (`Mind::every`) or when a reflex interrupts.
 //! - **The small brain** runs on the ticks between: the reflexes (unchanged), the body's procedures
-//!   (a walk, a meal: `Mind::idle`), and a **habit table**, a tool written in the toolkit's
-//!   language (`tools::lang`) and run by its interpreter, within the fast brain's reach (its
+//!   (a walk, a meal: `Mind::idle`), and a **habit table**, a habit written in the toolkit's
+//!   language (`habits::lang`) and run by its interpreter, within the fast brain's reach (its
 //!   worst-case cost, worked out from the description, must be under `Ceilings::fast`, 64, cut by
-//!   stress as for any tool).
+//!   stress as for any habit).
 //! - **Alignment (distillation).** After every big think, what it chose is told to the habit table
 //!   as a `did` record keyed by the situation it chose in (where the body is, and the need
 //!   uppermost in the body). The table keeps the two commonest choices per situation, fading at
@@ -27,15 +27,16 @@
 use crate::mind::{Action, Body, Mind, Sense};
 use crate::rng::StateHasher;
 use crate::store::Store;
-use crate::tools::cost::{self, Brain, Ceilings};
-use crate::tools::lang::{kind, parse, rec_of, Desc, F, NONE};
-use crate::tools::run::{Out, Tool};
+use crate::habits::cost::{self, Brain, Ceilings};
+use crate::habits::lang::{kind, parse, rec_of, Desc, F, NONE};
+use crate::habits::run::{Out, Habit};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// The habit table, in the toolkit's language.
-pub const HABIT: &str = r#"
-(tool "habit"
+/// The small brain's habit table, in the habit language. (Its name, "habit", is part of its
+/// digest and is kept.)
+pub const TABLE: &str = r#"
+(habit "habit"
   (slot did (key place node) (votes 2) act 512)
   (observe (if (= kind did) (put did (place what) act 1)))
   (ask (top did (place what) 1))
@@ -66,7 +67,7 @@ pub struct SmallStats {
 
 #[derive(Clone, Debug)]
 pub struct Small {
-    pub tool: Tool,
+    pub table: Habit,
     /// The table's worst-case ask cost (from its description).
     pub bound: i64,
     pub ceilings: Ceilings,
@@ -81,14 +82,14 @@ pub struct Small {
 }
 
 impl Hash for Small {
-    fn hash<H: Hasher>(&self, h: &mut H) { self.tool.state_hash().hash(h); self.stride.hash(h); self.shadow.hash(h); self.key.hash(h); self.last_code.hash(h); }
+    fn hash<H: Hasher>(&self, h: &mut H) { self.table.state_hash().hash(h); self.stride.hash(h); self.shadow.hash(h); self.key.hash(h); self.last_code.hash(h); }
 }
 
 impl Small {
     pub fn new(stride: u32, shadow: bool) -> Small {
-        let d: Desc = parse(HABIT).expect("the habit table parses");
+        let d: Desc = parse(TABLE).expect("the small brain's table parses");
         let bound = cost::bound(&d, &[]).ask;
-        Small { tool: Tool::new(Arc::new(d)), bound, ceilings: Ceilings::default(), stride: stride.max(1), shadow, key: (NONE, NONE), last_code: NONE, stats: SmallStats::default() }
+        Small { table: Habit::new(Arc::new(d)), bound, ceilings: Ceilings::default(), stride: stride.max(1), shadow, key: (NONE, NONE), last_code: NONE, stats: SmallStats::default() }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(0x5a11); self.hash(&mut h); h.finish() }
 }
@@ -124,17 +125,17 @@ impl<S: Store> Mind<S> {
         let r = |c: i32| rec_of(&[(F::Kind, kind::DID), (F::Place, key.0), (F::What, key.1), (F::Act, c)]);
         if sm.shadow {
             if (s.tick + self.phase) % sm.stride == 0 {
-                if let Some(c) = code { let _ = sm.tool.observe(&r(c), 64); sm.stats.trained += 1; }
+                if let Some(c) = code { let _ = sm.table.observe(&r(c), 64); sm.stats.trained += 1; }
                 sm.last_code = code.unwrap_or(NONE);
             } else if let Some(c) = code {
                 if sm.last_code == c { sm.stats.carry_agree += 1 } else { sm.stats.carry_disagree += 1 }
-                let (out, fuel) = sm.tool.ask(&r(NONE), sm.bound.max(1));
+                let (out, fuel) = sm.table.ask(&r(NONE), sm.bound.max(1));
                 sm.stats.fuel += fuel as u64;
                 match out.ok().map(|o| o.top()) { Some(x) if x != NONE => if x == c { sm.stats.agree += 1 } else { sm.stats.disagree += 1 }, _ => sm.stats.no_answer += 1 }
             }
             return;
         }
-        if let Some(c) = code { let _ = sm.tool.observe(&r(c), 64); sm.stats.trained += 1; }
+        if let Some(c) = code { let _ = sm.table.observe(&r(c), 64); sm.stats.trained += 1; }
         sm.key = key;
     }
 
@@ -152,7 +153,7 @@ impl<S: Store> Mind<S> {
         sm.stats.asked += 1;
         if sm.bound > cost::ceiling(&sm.ceilings, Brain::Fast, stress, cut) { sm.stats.unreachable += 1; return None; }
         let q = rec_of(&[(F::Kind, kind::DID), (F::Place, key.0), (F::What, key.1)]);
-        let (out, fuel) = sm.tool.ask(&q, sm.bound.max(1));
+        let (out, fuel) = sm.table.ask(&q, sm.bound.max(1));
         sm.stats.fuel += fuel as u64;
         let top = out.ok().map(|o: Out| o.top()).unwrap_or(NONE);
         if top == NONE { sm.stats.empty += 1; return None; }
@@ -170,6 +171,6 @@ impl<S: Store> Mind<S> {
     /// A night: the table fades.
     pub fn small_night(&mut self) {
         let n = self.nights as i32;
-        if let Some(sm) = self.small.as_mut() { let _ = sm.tool.forget(n, i64::MAX / 4); }
+        if let Some(sm) = self.small.as_mut() { let _ = sm.table.forget(n, i64::MAX / 4); }
     }
 }

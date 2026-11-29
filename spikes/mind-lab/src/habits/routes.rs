@@ -1,4 +1,4 @@
-//! Journeys, and the maps minds make of them (the owner's priority example for the tool-maker).
+//! Journeys, and the maps minds make of them (the owner's priority example for the habit-maker).
 //!
 //! A generated world (hand-written): 30 places on a 6 × 5 lattice, joined to their neighbours
 //! except where a hashed fifth of the links are missing (walls). Travellers walk journeys, one
@@ -9,25 +9,25 @@
 //! - days `DOG..DOG+3`: a dog sits at a place on that way. A traveller next to it is surprised
 //!   (a `surprise` record at that place) and frightened (stress 900, calming 20 a tick).
 //!
-//! **Thinking a route through** (no tool, or no answer) is a stand-in, hand-written: breadth-first
+//! **Thinking a route through** (no habit, or no answer) is a stand-in, hand-written: breadth-first
 //! search over **the links this traveller knows**, avoiding where the dog was seen in the last 60
 //! ticks; its cost is the links it examines (as link reads). A traveller knows a link when it has
 //! stood at either end and seen the way open (the doorways of where it stands are in sight); a way
 //! seen shut is forgotten. If what it knows holds no way to the goal, it takes the open way from
 //! here that heads most nearly towards the goal (exploring). (Round 2, stage 4: before, thinking
 //! searched the world's true links, an oracle that knew of ways nobody had seen: tk review R9.)
-//! Each step thought through is told to the tool-maker as a question ("which place next, given
-//! here and the goal"). A traveller with a tool also thinks a journey through anyway with chance
+//! Each step thought through is told to the habit-maker as a question ("which place next, given
+//! here and the goal"). A traveller with a habit also thinks a journey through anyway with chance
 //! 1 in 20 (curiosity, hand-written), which is how a shortcut is ever found.
 //!
-//! **Stepping**: the traveller tries the step its tool (or thought) gives. A missing link is a
-//! blocked step: a `moved` record with `val` −1000 (a prediction error the tool learns from),
+//! **Stepping**: the traveller tries the step its habit (or thought) gives. A missing link is a
+//! blocked step: a `moved` record with `val` −1000 (a prediction error the habit learns from),
 //! and it stays put. Every step taken is a `moved` record (place, next, goal).
 //!
-//! Variants: `Think` (always think), `Kit` (the hand-written `routes` tool, bound by hand),
-//! `Maker` (the tool-maker builds a tool in sleep, and its cheap version for when frightened).
+//! Variants: `Think` (always think), `Kit` (the hand-written `routes` habit, bound by hand),
+//! `Maker` (the habit-maker builds a habit in sleep, and its cheap version for when frightened).
 
-use super::belt::{Belt, Reach, ToolConfig};
+use super::belt::{Belt, Reach, HabitConfig};
 use super::cost::Brain;
 use super::kit;
 use super::lang::*;
@@ -42,14 +42,14 @@ pub const DAY: u32 = 301;
 pub const SHORTCUT: u32 = 6;
 pub const BLOCK: u32 = 10;
 pub const DOG: u32 = 13;
-/// "On the way somewhere": the pattern a route tool is bound to (no mind here, so a stand-in node).
+/// "On the way somewhere": the pattern a route habit is bound to (no mind here, so a stand-in node).
 pub const ON_THE_WAY: u32 = 1 << 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Variant { Think, Kit, Maker }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Habit { Commuter, Roamer }
+pub enum Style { Commuter, Roamer }
 
 #[derive(Clone, Debug)]
 pub struct World { pub links: Vec<Vec<usize>>, pub dog: Option<usize>, pub shortcut: (usize, usize), pub blocked: (usize, usize) }
@@ -76,8 +76,8 @@ pub fn bfs(l: &[Vec<usize>], a: usize, b: usize, avoid: Option<usize>) -> (Optio
     (Some(path), looked)
 }
 
-fn goals(seed: u64, who: usize, habit: Habit) -> Vec<usize> {
-    match habit { Habit::Commuter => (0..3).map(|k| (hash(seed, who as u64, k, 0x60a1) % NP as u64) as usize).collect(), Habit::Roamer => (0..NP).collect() }
+fn goals(seed: u64, who: usize, style: Style) -> Vec<usize> {
+    match style { Style::Commuter => (0..3).map(|k| (hash(seed, who as u64, k, 0x60a1) % NP as u64) as usize).collect(), Style::Roamer => (0..NP).collect() }
 }
 
 /// The world for a seed, and the commuters' goals (to place the changes on their ways).
@@ -108,16 +108,16 @@ pub fn world(seed: u64, commuters: &[Vec<usize>]) -> World {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Day { pub circles: u32, pub journeys: u32, pub steps: u32, pub best: u32, pub bumps: u32, pub thought_steps: u32, pub tool_steps: u32, pub think_cost: u64, pub tool_fuel: u64, pub fell_back: u32, pub used_shortcut: u32, pub could_shortcut: u32 }
+pub struct Day { pub circles: u32, pub journeys: u32, pub steps: u32, pub best: u32, pub bumps: u32, pub thought_steps: u32, pub habit_steps: u32, pub think_cost: u64, pub habit_fuel: u64, pub fell_back: u32, pub used_shortcut: u32, pub could_shortcut: u32 }
 
 #[derive(Clone, Debug)]
-pub struct Run { pub variant: Variant, pub habit: Habit, pub days: Vec<Day>, pub made: Vec<(u32, String, i32, i32, Option<String>)>, pub final_tools: Vec<String>, pub hash: u64, pub bytes: usize, pub bound: Vec<(String, i64)> }
+pub struct Run { pub variant: Variant, pub style: Style, pub days: Vec<Day>, pub made: Vec<(u32, String, i32, i32, Option<String>)>, pub final_habits: Vec<String>, pub hash: u64, pub bytes: usize, pub bound: Vec<(String, i64)> }
 
-/// One traveller of `habit` (person `who`) for `days`, alone in the world, with a variant.
-pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, world0: &World) -> Run {
+/// One traveller of `style` (person `who`) for `days`, alone in the world, with a variant.
+pub fn travel(seed: u64, who: usize, style: Style, days: u32, variant: Variant, world0: &World) -> Run {
     let mut w = world0.clone();
-    let gs = goals(seed, who, habit);
-    let cfg = ToolConfig { on: true, day_len: DAY, ..ToolConfig::default() };
+    let gs = goals(seed, who, style);
+    let cfg = HabitConfig { on: true, day_len: DAY, ..HabitConfig::default() };
     let mut belt = match variant { Variant::Maker => Belt::with_maker(cfg, kit::MAKER), _ => Belt::new(cfg) };
     if variant == Variant::Kit { let t = belt.add(kit::load(kit::ROUTES)); belt.bind(vec![ON_THE_WAY], vec![t], rec()); }
     let question = (F::Next as i32, kind::MOVED, mask(&[F::Place, F::Goal]), NONE);
@@ -131,7 +131,7 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
     let mut dog_at: Option<usize> = None;
     let mut curious = false;
     let mut path_taken: Vec<usize> = vec![here];
-    let mut out = Run { variant, habit, days: vec![], made: vec![], final_tools: vec![], hash: 0, bytes: 0, bound: vec![] };
+    let mut out = Run { variant, style, days: vec![], made: vec![], final_habits: vec![], hash: 0, bytes: 0, bound: vec![] };
     let mut day = Day::default();
     let mut h = StateHasher::new(0x6007);
     let mut journey_best = 0u32;
@@ -159,7 +159,7 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
             if w.shortcut.0 != w.shortcut.1 && d >= SHORTCUT && journey_best > 0 { let (a, b) = w.shortcut; let used = path_taken.windows(2).any(|p| (p[0] == a && p[1] == b) || (p[0] == b && p[1] == a)); let could = bfs(&w.links, path_taken[0], goal, None).0.is_some_and(|p| p.windows(2).any(|p| (p[0] == a && p[1] == b) || (p[0] == b && p[1] == a))); if could { day.could_shortcut += 1; if used { day.used_shortcut += 1; } } }
             rest = 10;
             gi += 1;
-            goal = match habit { Habit::Commuter => gs[(gi + 1) % gs.len()], Habit::Roamer => (hash(seed, who as u64, gi as u64, 0x60a2) % NP as u64) as usize };
+            goal = match style { Style::Commuter => gs[(gi + 1) % gs.len()], Style::Roamer => (hash(seed, who as u64, gi as u64, 0x60a2) % NP as u64) as usize };
             if goal == here { goal = (goal + 1) % NP; }
             path_taken = vec![here];
             journey_best = bfs(&w.links, here, goal, None).0.map_or(0, |p| p.len() as u32 - 1);
@@ -172,15 +172,15 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
             let ctx = rec_of(&[(F::Place, here as i32), (F::Goal, goal as i32)]);
             let mut next = None;
             if !curious {
-                // The bound tool, the first of its tools within reach (the full map when calm, the
+                // The bound habit, the first of its habits within reach (the full map when calm, the
                 // cheap version when frightened).
                 if let Some(bi) = belt.bound(&[ON_THE_WAY]) {
-                    if let Some(tool) = belt.pick(bi, reach) {
-                        if Some(&tool) != belt.binds[bi].tools.first() { day.fell_back += 1; }
-                        if let Some((ans, fuel)) = belt.ask(tool, ctx, t, reach) {
-                            day.tool_fuel += fuel as u64;
+                    if let Some(habit) = belt.pick(bi, reach) {
+                        if Some(&habit) != belt.binds[bi].habits.first() { day.fell_back += 1; }
+                        if let Some((ans, fuel)) = belt.ask(habit, ctx, t, reach) {
+                            day.habit_fuel += fuel as u64;
                             next = ans.first().map(|a| a.0 as usize);
-                            if next.is_some() { day.tool_steps += 1; }
+                            if next.is_some() { day.habit_steps += 1; }
                         }
                     }
                 }
@@ -220,8 +220,8 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
             out.days.push(std::mem::take(&mut day));
         }
     }
-    out.final_tools = belt.tools.iter().map(|t| t.desc.to_string()).collect();
-    out.bound = belt.tools.iter().zip(&belt.bounds).map(|(t, b)| (t.desc.name.clone(), b.ask)).collect();
+    out.final_habits = belt.habits.iter().map(|t| t.desc.to_string()).collect();
+    out.bound = belt.habits.iter().zip(&belt.bounds).map(|(t, b)| (t.desc.name.clone(), b.ask)).collect();
     out.bytes = belt.bytes();
     h.write_u64(belt.state_hash());
     out.hash = h.finish();
@@ -229,5 +229,5 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
 }
 
 /// The commuters' goals for a seed (travellers 0 and 1 commute; 2 and 3 roam).
-pub fn cast() -> Vec<(usize, Habit)> { vec![(0, Habit::Commuter), (1, Habit::Commuter), (2, Habit::Roamer), (3, Habit::Roamer)] }
-pub fn commuter_goals(seed: u64) -> Vec<Vec<usize>> { cast().iter().filter(|c| c.1 == Habit::Commuter).map(|c| goals(seed, c.0, c.1)).collect() }
+pub fn cast() -> Vec<(usize, Style)> { vec![(0, Style::Commuter), (1, Style::Commuter), (2, Style::Roamer), (3, Style::Roamer)] }
+pub fn commuter_goals(seed: u64) -> Vec<Vec<usize>> { cast().iter().filter(|c| c.1 == Style::Commuter).map(|c| goals(seed, c.0, c.1)).collect() }

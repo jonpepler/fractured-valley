@@ -638,7 +638,7 @@ pub struct Mind<S: Store = Runtime> {
     /// mille; 0: full depth). Hashed only when set.
     pub depth_cut: i32,
     /// Round 2, stage 3: the small brain (`habit`), when on. Hashed only when on.
-    pub small: Option<Box<crate::habit::Small>>,
+    pub small: Option<Box<crate::small::Small>>,
     /// Round 2, stage 3: a candidate rate rule, "every tick while engaged": a mind holding an intent
     /// (a plan, a pursuit) thinks every tick whatever its `every`. Read only from the mind's own
     /// state, so peers agree. Hashed only when on.

@@ -1,5 +1,5 @@
-//! The brain-tick demo: Bryn learns where Ash goes, builds a tool for it in sleep, and from then
-//! on finds Ash by asking the tool rather than thinking it through or wandering.
+//! The brain-tick demo: Bryn learns where Ash goes, builds a habit for it in sleep, and from then
+//! on finds Ash by asking the habit rather than thinking it through or wandering.
 //!
 //! A real stage-5 village (`village::runs::build`, unchanged; nothing here writes to it). Bryn
 //! (person 1) has a belt, on. Every tick Bryn's own sightings of Ash go to the belt, placed in
@@ -8,21 +8,21 @@
 //! - **Thinking it through** (always computed, for comparison): Bryn's real mind imagines Ash
 //!   (`Mind::imagine`, Ash's node cued, three thinks); its learnt places ranked by activation are
 //!   where it would look, in order. Cost: the links it read.
-//! - **The brain-tick hook**, once a tool is bound: a clone of Bryn's mind takes a real step with
+//! - **The brain-tick hook**, once a habit is bound: a clone of Bryn's mind takes a real step with
 //!   Ash cued (as wanting Ash would bring Ash to mind); if Ash's node is in its workspace, the
 //!   belt's binding fires (`Belt::tick`), and the answer comes back as cues on Bryn's place
 //!   nodes; a second step on the clone takes them in, and we check the answer came to mind (is
 //!   in the workspace). The clone is thrown away: the village is untouched.
-//! - Until a tool exists, each question is logged as thought through (`Belt::thought`), with
-//!   its cost; each night the tool-maker may build one.
+//! - Until a habit exists, each question is logged as thought through (`Belt::thought`), with
+//!   its cost; each night the habit-maker may build one.
 //!
 //! **Time to find Ash**, worked out afterwards against the recorded run: from where Bryn stood,
 //! walk one cell a tick to each place in the strategy's order, then to the rest of Bryn's places
 //! nearest first; found when Ash (where Ash really was that tick) is within sight. Strategies:
-//! wander (nearest first), think, tool. The walk is hand-written; the orders are the mind's or
-//! the tool's.
+//! wander (nearest first), think, habit. The walk is hand-written; the orders are the mind's or
+//! the habit's.
 
-use super::belt::{Belt, Reach, ToolConfig};
+use super::belt::{Belt, Reach, HabitConfig};
 use super::cost::Brain;
 use super::data::Teller;
 use super::kit;
@@ -46,12 +46,12 @@ pub struct Question {
     /// Bryn's learnt places then: (index, x, y).
     pub places: Vec<(usize, i32, i32)>,
     pub think: Vec<usize>, pub think_cost: u32, pub think_ns: u64,
-    pub tool: Option<Vec<usize>>, pub tool_fuel: i64, pub tool_ns: u64,
-    /// Did the tool's answer come to mind on the clone's next step (in its workspace)?
+    pub habit: Option<Vec<usize>>, pub habit_fuel: i64, pub habit_ns: u64,
+    /// Did the habit's answer come to mind on the clone's next step (in its workspace)?
     pub came_to_mind: Option<bool>,
     /// Was Ash's node in the clone's workspace, so the binding fired?
     pub fired: bool,
-    /// The clone's two steps, in link reads (what the hook costs the mind beyond the tool).
+    /// The clone's two steps, in link reads (what the hook costs the mind beyond the habit).
     pub step_visits: u32,
 }
 
@@ -75,7 +75,7 @@ pub fn run_with(seed: u64, people: usize, days: u32, maker: &str, routine: bool)
     let s = Setup::new(seed, people, days);
     let mut v = build(&s);
     let ord: Vec<usize> = (0..people).collect();
-    let mut belt = Belt::with_maker(ToolConfig { on: true, day_len: DAY, ..ToolConfig::default() }, maker);
+    let mut belt = Belt::with_maker(HabitConfig { on: true, day_len: DAY, ..HabitConfig::default() }, maker);
     let mut teller = Teller::default();
     let mut d = Demo { days, ..Demo::default() };
     let ash_node = v.folk[BRYN].pnode[ASH];
@@ -109,10 +109,10 @@ pub fn run_with(seed: u64, people: usize, days: u32, maker: &str, routine: bool)
                 let places = m.place_nodes.clone();
                 let t1 = std::time::Instant::now();
                 let (cues, fuel, _) = belt.tick(&ws, t, &ctx, Reach::calm(Brain::Slow), &|v| places.get(v.max(0) as usize).copied());
-                q.tool_ns = t1.elapsed().as_nanos() as u64;
-                q.tool_fuel = fuel;
+                q.habit_ns = t1.elapsed().as_nanos() as u64;
+                q.habit_fuel = fuel;
                 if q.fired {
-                    q.tool = Some(cues.iter().filter_map(|c| places.iter().position(|&n| n == c.0)).collect());
+                    q.habit = Some(cues.iter().filter_map(|c| places.iter().position(|&n| n == c.0)).collect());
                     let mut s2 = v.w.sense(BRYN, false);
                     s2.tick += 1;
                     s2.cues = cues.clone();
@@ -123,7 +123,7 @@ pub fn run_with(seed: u64, people: usize, days: u32, maker: &str, routine: bool)
                 // Reset the quiet time: questions here are hours apart anyway.
                 belt.binds.iter_mut().for_each(|b| b.last = None);
             }
-            if q.tool.is_none() { belt.thought(where_is(ASH as i32), &pattern, visits as i32, t); }
+            if q.habit.is_none() { belt.thought(where_is(ASH as i32), &pattern, visits as i32, t); }
             d.qs.push(q);
         }
         let (ax, ay) = (v.w.people[ASH].x, v.w.people[ASH].y);
@@ -137,7 +137,7 @@ pub fn run_with(seed: u64, people: usize, days: u32, maker: &str, routine: bool)
             if teller.tell(BRYN, ASH as i32, pl, t) { d.sightings += 1; belt.tell(rec_of(&[(F::Kind, kind::SEEN), (F::Who, ASH as i32), (F::Place, pl), (F::X, e.x), (F::Y, e.y)]), t); }
         }
         d.ash.push((v.w.people[ASH].x, v.w.people[ASH].y));
-        if night { if belt.sleep(t).is_some() { let m = belt.made.last().unwrap(); d.made.push((t / DAY, m.4.clone(), belt.tools[m.2].desc.to_string())); } }
+        if night { if belt.sleep(t).is_some() { let m = belt.made.last().unwrap(); d.made.push((t / DAY, m.4.clone(), belt.habits[m.2].desc.to_string())); } }
     }
     d.belt_hash = belt.state_hash();
     d.belt_bytes = belt.bytes();

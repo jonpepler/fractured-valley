@@ -1,12 +1,12 @@
 //! Static cost: the most fuel one call can use, worked out from the description alone, without
 //! running it. It is possible by construction: every table has a known cap, every loop a fixed
-//! bound (`chain` 16 steps, `path` 64 places, answers 8 values), and a sub-tool is costed from
+//! bound (`chain` 16 steps, `path` 64 places, answers 8 values), and a sub-habit is costed from
 //! its own description, depth-limited as the interpreter is.
 //!
-//! The bounds mirror the interpreter's fuel charges one for one (`run.rs`); `tests/tools_cost.rs`
+//! The bounds mirror the interpreter's fuel charges one for one (`run.rs`); `tests/habits_cost.rs`
 //! checks that the bound always covers the measured cost.
 //!
-//! **Reach** (the owner, after 8.4): which tools a mind may use at a moment depends on its
+//! **Reach** (the owner, after 8.4): which habits a mind may use at a moment depends on its
 //! state. The fast brain that runs every tick has a small ceiling, the slow brain a larger one,
 //! idle time and sleep none; stress cuts the ceiling as it cuts how far thought spreads.
 
@@ -19,7 +19,7 @@ const MAX_ANS: i64 = 8;
 /// Most places a path search holds.
 const PATH_PLACES: i64 = 64;
 
-/// The descriptions a sub-tool call may resolve to (the mind's other tools), by name.
+/// The descriptions a sub-habit call may resolve to (the mind's other habits), by name.
 pub type Env<'a> = &'a [&'a Desc];
 
 fn cap(d: &Desc, i: u8) -> usize { d.slots.get(i as usize).map_or(0, |s| s.cap as usize) }
@@ -74,11 +74,11 @@ fn s_cost(d: &Desc, s: &S) -> i64 {
     }
 }
 
-/// The static bounds of a tool's calls.
+/// The static bounds of a habit's calls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Bound { pub ask: i64, pub observe: i64, pub forget: i64 }
 
-/// The bound of a description's ask (its main answer), observe and forget, with sub-tools
+/// The bound of a description's ask (its main answer), observe and forget, with sub-habits
 /// resolved in `env`.
 pub fn bound(d: &Desc, env: Env) -> Bound {
     Bound { ask: a_cost(d, &d.ask, env, 0), observe: d.observe.iter().map(|s| s_cost(d, s)).sum(), forget: d.forget.iter().map(|s| s_cost(d, s)).sum() }

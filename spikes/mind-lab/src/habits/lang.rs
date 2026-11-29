@@ -1,4 +1,4 @@
-//! The tool description language: a tool is **data**, not Rust code.
+//! The habit description language: a habit is **data**, not Rust code.
 //!
 //! A description (`Desc`) has
 //! - **slots**: its state, each a keyed table of one kind of **cell** (`Cell`: top-k votes, last
@@ -70,7 +70,7 @@ pub mod kind {
     pub const NAMES: [&str; 7] = ["none", "seen", "did", "told", "surprise", "asked", "moved"];
 }
 
-/// A record: what a tool observes, and what it is asked.
+/// A record: what a habit observes, and what it is asked.
 pub type Rec = [i32; NF];
 pub fn rec() -> Rec { [NONE; NF] }
 /// Build a record from (field, value) pairs.
@@ -98,7 +98,7 @@ pub enum Rd {
     Has,
 }
 
-/// An expression: an integer from the record at hand, constants and the tool's own state.
+/// An expression: an integer from the record at hand, constants and the habit's own state.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub enum E {
     C(i32),
@@ -109,7 +109,7 @@ pub enum E {
     If(Box<E>, Box<E>, Box<E>),
     /// Read a cell of a slot by key.
     Get(u8, Vec<E>, Rd),
-    /// Round-2 revision (composition): ask another of the mind's tools (by its place in `uses`),
+    /// Round-2 revision (composition): ask another of the mind's habits (by its place in `uses`),
     /// through one of its views ("" for its main answer), with a query built here; the value
     /// ranked `n`. Its cost comes out of this call's fuel.
     Sub(u8, String, Vec<(F, E)>, u8),
@@ -173,14 +173,14 @@ pub enum A {
     /// slot, places whose count there is at least the threshold are not passed through. Score
     /// 1000 less 10 per step.
     Path(u8, E, E, u8, Option<(u8, i32)>),
-    /// Round-2 revision (composition): another tool's whole answer (see `E::Sub`).
+    /// Round-2 revision (composition): another habit's whole answer (see `E::Sub`).
     Sub(u8, String, Vec<(F, E)>),
-    /// The tool-maker's search (see `maker`): from the slot of questions asked, the ring of
+    /// The habit-maker's search (see `maker`): from the slot of questions asked, the ring of
     /// records, and the library slot, under the grammar.
     Make(u8, u8, u8, Box<Grammar>),
 }
 
-/// A feature a tool-maker may key a table on.
+/// A feature a habit-maker may key a table on.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Feat {
     Field(F),
@@ -194,7 +194,7 @@ pub enum Feat {
     Since(i32),
 }
 
-/// What a tool-maker may build: its search space, its scoring and its budget. Data, so two makers
+/// What a habit-maker may build: its search space, its scoring and its budget. Data, so two makers
 /// can search differently (character).
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Grammar {
@@ -223,11 +223,11 @@ pub struct Grammar {
     pub min: i32,
 }
 
-/// A tool description.
+/// A habit description.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Desc { pub name: String, pub slots: Vec<Slot>, pub observe: Vec<S>, pub ask: A, pub forget: Vec<S>,
-    /// Round-2 revision (composition): the other tools (by name) this one may ask, and further
-    /// named answers ("views") other tools may ask this one for.
+    /// Round-2 revision (composition): the other habits (by name) this one may ask, and further
+    /// named answers ("views") other habits may ask this one for.
     pub uses: Vec<String>, pub views: Vec<(String, A)> }
 
 // ------------------------------------------------------------------------------- checking
@@ -250,7 +250,7 @@ impl Desc {
                 Cell::Ring(n) if n == 0 || !s.key.is_empty() => return err(format!("slot {}: a ring has no key and a length", s.name)), _ => {} }
             if s.cap == 0 { return err(format!("slot {} has cap 0", s.name)); }
         }
-        for st in self.observe.iter().chain(&self.forget) { self.check_s(st)?; if s_has_sub(st) { return err("a sub-tool can only be asked from an answer".into()); } }
+        for st in self.observe.iter().chain(&self.forget) { self.check_s(st)?; if s_has_sub(st) { return err("a sub-habit can only be asked from an answer".into()); } }
         if self.uses.len() > 8 || self.views.len() > 8 { return err("at most 8 uses and 8 views".into()); }
         for (_, v) in &self.views { self.check_a(v)?; }
         self.check_a(&self.ask)
@@ -277,7 +277,7 @@ impl Desc {
             E::Sub(u, _, q, _) => { self.check_use(*u)?; for (_, e) in q { self.ty_e(e)?; } Ty::Int }
         })
     }
-    fn check_use(&self, u: u8) -> Result<(), CheckError> { if (u as usize) < self.uses.len() { Ok(()) } else { Err(CheckError(format!("{}: no sub-tool {u}", self.name))) } }
+    fn check_use(&self, u: u8) -> Result<(), CheckError> { if (u as usize) < self.uses.len() { Ok(()) } else { Err(CheckError(format!("{}: no sub-habit {u}", self.name))) } }
     fn check_s(&self, st: &S) -> Result<(), CheckError> {
         match st {
             S::If(c, b) => { self.ty_e(c)?; for s in b { self.check_s(s)?; } Ok(()) }
@@ -452,7 +452,7 @@ impl Desc {
     pub fn decode(b: &[u8]) -> Result<Desc, CheckError> { let d = Dec::new(b).desc()?; d.check()?; Ok(d) }
     /// Hash of the binary form, names included.
     pub fn digest(&self) -> u64 { let mut h = StateHasher::new(0x7001); h.write(&self.encode()); h.finish() }
-    /// Hash of the shape alone (names left out): two tools that work the same have the same shape.
+    /// Hash of the shape alone (names left out): two habits that work the same have the same shape.
     pub fn shape(&self) -> u64 { let mut e = Enc::default(); e.desc(self, false); let mut h = StateHasher::new(0x7002); h.write(&e.b); h.finish() }
     /// Bytes of the binary form, without names (what a mind would have to hold or tell).
     pub fn size(&self) -> usize { let mut e = Enc::default(); e.desc(self, false); e.b.len() }
@@ -527,7 +527,7 @@ impl fmt::Display for Desc {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let p = P { d: self };
         let mut o = String::new();
-        let _ = write!(o, "(tool \"{}\"", self.name);
+        let _ = write!(o, "(habit \"{}\"", self.name);
         if !self.uses.is_empty() { o.push_str("\n  (uses"); for u in &self.uses { let _ = write!(o, " {u}"); } o.push(')'); }
         for s in &self.slots {
             let _ = write!(o, "\n  (slot {} (key", s.name);
@@ -575,7 +575,7 @@ struct Ps { slots: Vec<String>, uses: Vec<String> }
 impl Ps {
     fn err<T>(&self, w: String) -> R<T> { Err(CheckError(format!("parse: {w}"))) }
     fn slot(&self, x: &X) -> R<u8> { match x { X::Sym(s) => self.slots.iter().position(|n| n == s).map(|p| p as u8).map_or_else(|| self.err(format!("no slot {s}")), Ok), _ => self.err(format!("slot name expected, got {x:?}")) } }
-    fn use_(&self, x: &X) -> R<u8> { match x { X::Sym(s) => self.uses.iter().position(|n| n == s).map(|p| p as u8).map_or_else(|| self.err(format!("no sub-tool {s} in (uses ...)")), Ok), _ => self.err("sub-tool name expected".into()) } }
+    fn use_(&self, x: &X) -> R<u8> { match x { X::Sym(s) => self.uses.iter().position(|n| n == s).map(|p| p as u8).map_or_else(|| self.err(format!("no sub-habit {s} in (uses ...)")), Ok), _ => self.err("sub-habit name expected".into()) } }
     fn fq(&self, x: &X) -> R<Vec<(F, E)>> {
         let X::L(l) = x else { return self.err("((field expr) ...) expected".into()) };
         l.iter().map(|p| match p { X::L(v) => match v.as_slice() { [X::Sym(f), e] => { let fi = FIELD_NAMES.iter().position(|n| n == f).map_or_else(|| self.err(format!("no field {f}")), Ok)?; Ok((FIELDS[fi], self.e(e)?)) } _ => self.err("(field expr) expected".into()) }, _ => self.err("(field expr) expected".into()) }).collect()
@@ -675,8 +675,8 @@ impl Ps {
 /// Parse a description from its text form, and check it.
 pub fn parse(src: &str) -> Result<Desc, CheckError> {
     let top = tokens(src)?;
-    let [X::L(l)] = top.as_slice() else { return Err(CheckError("parse: one (tool ...) expected".into())); };
-    let (name, items) = match l.as_slice() { [X::Sym(h), X::Str(n), rest @ ..] if h == "tool" => (n.clone(), rest), _ => return Err(CheckError("parse: (tool \"name\" ...) expected".into())) };
+    let [X::L(l)] = top.as_slice() else { return Err(CheckError("parse: one (habit ...) expected".into())); };
+    let (name, items) = match l.as_slice() { [X::Sym(h), X::Str(n), rest @ ..] if h == "habit" || h == "tool" => (n.clone(), rest), _ => return Err(CheckError("parse: (habit \"name\" ...) expected (the old keyword `tool` is still read)".into())) };
     let mut slots = vec![];
     let mut names = vec![];
     for it in items {
@@ -720,7 +720,7 @@ fn e_words(d: &Desc, e: &E) -> String {
         E::Op(Op::Sub, a, b) => format!("{} less {}", e_words(d, a), e_words(d, b)),
         E::Op(op, a, b) => format!("{} {} {}", e_words(d, a), OP_NAMES[*op as usize], e_words(d, b)),
         E::If(c, a, b) => format!("{} if {}, else {}", e_words(d, a), e_words(d, c), e_words(d, b)),
-        E::Sub(u, v, _, n) => format!("what my {} tool{} says (choice {n})", d.uses[*u as usize], if v.is_empty() { String::new() } else { format!("'s {v}") }),
+        E::Sub(u, v, _, n) => format!("what my {} habit{} says (choice {n})", d.uses[*u as usize], if v.is_empty() { String::new() } else { format!("'s {v}") }),
         E::Get(i, k, rd) => { let s = &d.slots[*i as usize].name; let ks: Vec<String> = k.iter().map(|x| e_words(d, x)).collect();
             match rd { Rd::Top(0) => format!("the {s} for {}", ks.join(" and ")), Rd::At => format!("when {s} was last noted for {}", ks.join(" and ")), _ => format!("{s}[{}].{}", ks.join(", "), rd_name(*rd)) } }
     }
@@ -736,8 +736,8 @@ fn a_words(d: &Desc, a: &A) -> String {
         A::If(c, x, y) => format!("if {}: {}; otherwise {}", e_words(d, c), a_words(d, x), a_words(d, y)),
         A::Chain(i, _, s, n) => format!("start from {} and follow {} forward {} times", e_words(d, s), d.slots[*i as usize].name, e_words(d, n)),
         A::Path(i, a, b, n, av) => format!("the first step of the shortest way from {} to {} over my map {} (at most {n} steps{})", e_words(d, a), e_words(d, b), d.slots[*i as usize].name, av.map_or(String::new(), |(j, t)| format!(", keeping away from places where {} is {t} or more", d.slots[j as usize].name))),
-        A::Sub(u, v, _) => format!("what my {} tool{} says", d.uses[*u as usize], if v.is_empty() { String::new() } else { format!("'s {v}") }),
-        A::Make(..) => "a new tool, built from the questions I keep asking and what I have seen".into(),
+        A::Sub(u, v, _) => format!("what my {} habit{} says", d.uses[*u as usize], if v.is_empty() { String::new() } else { format!("'s {v}") }),
+        A::Make(..) => "a new habit, built from the questions I keep asking and what I have seen".into(),
     }
 }
 impl Desc {

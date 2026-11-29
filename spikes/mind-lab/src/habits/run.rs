@@ -1,4 +1,4 @@
-//! The interpreter: a tool is a description plus its state. Integer only, deterministic, and every
+//! The interpreter: a habit is a description plus its state. Integer only, deterministic, and every
 //! call is bounded by **fuel**: each expression node costs 1, each table lookup 1 plus its binary
 //! search steps, a new entry a little more, a fade one per entry. A call that runs out stops and
 //! says so (`Spent`); its cost never depends on anything but the description, the state and the
@@ -33,15 +33,15 @@ pub enum St { T(Table), R(Ring) }
 pub struct Spent;
 pub type Res<T> = Result<T, Spent>;
 
-/// A call's fuel tank, and the other tools of the same mind it may ask (sub-tools, read only:
+/// A call's fuel tank, and the other habits of the same mind it may ask (sub-habits, read only:
 /// their cost comes out of this tank).
 #[derive(Clone, Copy, Debug)]
-pub struct Fuel<'a> { pub left: i64, pub used: i64, pub env: &'a [Tool], pub depth: u8 }
-/// Sub-tools may call sub-tools this deep.
+pub struct Fuel<'a> { pub left: i64, pub used: i64, pub env: &'a [Habit], pub depth: u8 }
+/// Sub-habits may call sub-habits this deep.
 pub const MAX_DEPTH: u8 = 4;
 impl<'a> Fuel<'a> {
     pub fn new(n: i64) -> Fuel<'static> { Fuel { left: n, used: 0, env: &[], depth: 0 } }
-    pub fn with(n: i64, env: &'a [Tool]) -> Fuel<'a> { Fuel { left: n, used: 0, env, depth: 0 } }
+    pub fn with(n: i64, env: &'a [Habit]) -> Fuel<'a> { Fuel { left: n, used: 0, env, depth: 0 } }
     #[inline] pub fn spend(&mut self, n: i64) -> Res<()> { if self.left < n { self.used += self.left; self.left = 0; return Err(Spent); } self.left -= n; self.used += n; Ok(()) }
 }
 
@@ -50,7 +50,7 @@ pub type Ans = Vec<(i32, i32)>;
 
 /// What an ask gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Out { Vals(Ans), /// A made tool, and a cheap version of it (for the fast brain) if the grammar asks.
+pub enum Out { Vals(Ans), /// A made habit, and a cheap version of it (for the fast brain) if the grammar asks.
     Made(Box<Desc>, super::maker::Made, Option<Box<(Desc, super::maker::Made)>>) }
 impl Out {
     pub fn vals(&self) -> &[(i32, i32)] { match self { Out::Vals(v) => v, _ => &[] } }
@@ -61,11 +61,11 @@ impl Out {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Use { pub observes: u64, pub asks: u64, pub observe_fuel: u64, pub ask_fuel: u64, pub spent: u64 }
 
-/// A tool: its description and state.
+/// A habit: its description and state.
 #[derive(Clone, Debug)]
-pub struct Tool { pub desc: Arc<Desc>, pub slots: Vec<St>, pub uses: Use }
+pub struct Habit { pub desc: Arc<Desc>, pub slots: Vec<St>, pub uses: Use }
 
-impl Hash for Tool { fn hash<H: Hasher>(&self, h: &mut H) { h.write_u64(self.desc.digest()); self.slots.hash(h); } }
+impl Hash for Habit { fn hash<H: Hasher>(&self, h: &mut H) { h.write_u64(self.desc.digest()); self.slots.hash(h); } }
 
 #[inline] fn probes(n: usize) -> i64 { 1 + (usize::BITS - n.leading_zeros()) as i64 }
 #[inline] fn none(x: i32) -> bool { x == NONE }
@@ -92,12 +92,12 @@ fn strength(c: Cell, x: &Cells) -> i64 {
 }
 fn fade_w(w: i32, sh: u8) -> i32 { let n = w - (w >> sh); if n == w && w != 0 { w - w.signum() } else { n } }
 
-impl Tool {
-    pub fn new(desc: Arc<Desc>) -> Tool {
+impl Habit {
+    pub fn new(desc: Arc<Desc>) -> Habit {
         let slots = desc.slots.iter().map(|s| match s.cell { Cell::Ring(_) => St::R(Ring::default()), _ => St::T(Table::default()) }).collect();
-        Tool { desc, slots, uses: Use::default() }
+        Habit { desc, slots, uses: Use::default() }
     }
-    pub fn from(d: Desc) -> Tool { Tool::new(Arc::new(d)) }
+    pub fn from(d: Desc) -> Habit { Habit::new(Arc::new(d)) }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(0x7003); self.hash(&mut h); h.finish() }
 
     /// Packed bytes of state: per entry, its key and the cell's real size; per ring record, the 14 fields.
@@ -140,7 +140,7 @@ impl Tool {
         })
     }
 
-    /// Ask a sub-tool (found by name among the tools in the fuel's environment).
+    /// Ask a sub-habit (found by name among the habits in the fuel's environment).
     fn sub(&self, u: u8, view: &str, q: &[(F, E)], r: &Rec, it: i32, f: &mut Fuel) -> Res<Ans> {
         f.spend(2)?;
         let Some(name) = self.desc.uses.get(u as usize) else { return Ok(vec![]) };
@@ -156,8 +156,8 @@ impl Tool {
         f.depth -= 1;
         out
     }
-    /// Ask through a named view ("" for the main answer), read only, with sub-tools from `env`.
-    pub fn query(&self, view: &str, q: &Rec, limit: i64, env: &[Tool]) -> (Res<Ans>, i64) {
+    /// Ask through a named view ("" for the main answer), read only, with sub-habits from `env`.
+    pub fn query(&self, view: &str, q: &Rec, limit: i64, env: &[Habit]) -> (Res<Ans>, i64) {
         let mut f = Fuel::with(limit, env);
         let a = if view.is_empty() { Some(&self.desc.ask) } else { self.desc.views.iter().find(|x| x.0 == view).map(|x| &x.1) };
         let r = match a { Some(A::Make(..)) | None => Ok(vec![]), Some(a) => self.answer(a, q, &mut f) };
@@ -230,7 +230,7 @@ impl Tool {
         Ok(())
     }
 
-    /// Tell the tool a record. At most `limit` fuel.
+    /// Tell the habit a record. At most `limit` fuel.
     pub fn observe(&mut self, r: &Rec, limit: i64) -> Res<i64> {
         let mut f = Fuel::new(limit);
         let d = self.desc.clone();
@@ -248,7 +248,7 @@ impl Tool {
         for s in &d.forget { self.run(s, &r, &mut f)?; }
         Ok(f.used)
     }
-    /// Ask the tool. At most `limit` fuel.
+    /// Ask the habit. At most `limit` fuel.
     pub fn ask(&mut self, q: &Rec, limit: i64) -> (Res<Out>, i64) {
         let mut f = Fuel::new(limit);
         let d = self.desc.clone();

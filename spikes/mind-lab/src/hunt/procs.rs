@@ -1,4 +1,4 @@
-//! Round 2, stage 4 (9.1): **procedures**, the owner's "brains with tools".
+//! Round 2, stage 4 (9.1): **procedures**, the owner's "brains with habits".
 //!
 //! The mind doesn't steer every step. Real thought **chooses** to enter a procedure; the procedure
 //! then runs part of the body cheaply every tick, from the senses, and reports back as senses and

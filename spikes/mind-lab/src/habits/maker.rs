@@ -1,6 +1,6 @@
-//! The tool-maker's search: the one primitive (`make`) behind the language's `(make ...)` answer.
+//! The habit-maker's search: the one primitive (`make`) behind the language's `(make ...)` answer.
 //!
-//! The maker is itself a tool (`kit::MAKER`): its slots are the questions the mind keeps
+//! The maker is itself a habit (`kit::MAKER`): its slots are the questions the mind keeps
 //! asking (a count of thinking cost per question: the field wanted, the kind of record that
 //! answers it, the fields given, the subject), a ring of what it has seen and done, and a
 //! library of the shapes that won before. Its grammar (which features it may key on, which
@@ -28,7 +28,7 @@
 //! night, maps by 1/16, the surprise slot by 1/2.
 
 use super::lang::*;
-use super::run::{Fuel, Res, Spent, St, Tool};
+use super::run::{Fuel, Res, Spent, St, Habit};
 
 /// What the maker made, and how it scored.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -108,7 +108,7 @@ pub fn build(want: F, from: i32, shape: &Shape, cap: u16) -> Desc {
             } else { path };
             observe.insert(0, S::If(is_kind(from), body));
             let name = format!("made(map{}{}{})", if *both { " both-ways" } else { " one-way" }, if *avoid { " avoid" } else { "" }, if *journeys { " journeys-first" } else { "" });
-            // Views, so other tools can build on the map (9.10, the owner: a map is a building block):
+            // Views, so other habits can build on the map (9.10, the owner: a map is a building block):
             // the way to a goal, and a place's neighbours.
             let views = vec![("route".to_string(), A::Path(0, E::F(F::Place), E::F(F::Goal), 16, av)), ("near".to_string(), A::Top(0, vec![E::F(F::Place)], 4))];
             Desc { name, slots, observe, ask, forget, uses: vec![], views }
@@ -145,30 +145,30 @@ impl Target {
     }
 }
 
-/// Score a candidate on a log of records, prequentially. Returns (hits, asked, ask fuel, tool).
-pub fn replay(d: &Desc, log: &[Rec], t: &Target, fuel: &mut Fuel) -> Res<(i32, i32, i64, Tool)> {
-    let mut tool = Tool::from(d.clone());
+/// Score a candidate on a log of records, prequentially. Returns (hits, asked, ask fuel, habit).
+pub fn replay(d: &Desc, log: &[Rec], t: &Target, fuel: &mut Fuel) -> Res<(i32, i32, i64, Habit)> {
+    let mut habit = Habit::from(d.clone());
     let (mut hits, mut asked, mut ask_fuel) = (0, 0, 0i64);
     let mut last_seen: Vec<(i32, i32)> = vec![];
     let mut day = NONE;
     for r in log {
         fuel.spend(1)?;
-        if r[F::Day as usize] != day { if day != NONE { let used = tool.forget(r[F::Tick as usize], fuel.left).map_err(|_| Spent)?; fuel.spend(used)?; } day = r[F::Day as usize]; }
+        if r[F::Day as usize] != day { if day != NONE { let used = habit.forget(r[F::Tick as usize], fuel.left).map_err(|_| Spent)?; fuel.spend(used)?; } day = r[F::Day as usize]; }
         let w = r[F::Who as usize];
         let fresh = w == NONE || match last_seen.iter_mut().find(|p| p.0 == w) { Some(p) => { let f = r[F::Tick as usize] - p.1 >= t.gap; p.1 = r[F::Tick as usize]; f } None => { last_seen.push((w, r[F::Tick as usize])); true } };
         if fresh && t.answers(r) {
             let q = as_question(r, t.want, t.given);
             let mut f = Fuel::new(fuel.left.min(10_000));
-            let a = tool.answer_only(&q, &mut f);
+            let a = habit.answer_only(&q, &mut f);
             fuel.spend(f.used)?;
             let a = a?;
             asked += 1; ask_fuel += f.used;
             if a.first().is_some_and(|x| x.0 == r[t.want as usize]) { hits += 1; }
         }
-        let used = tool.observe(r, fuel.left.min(10_000)).map_err(|_| Spent)?;
+        let used = habit.observe(r, fuel.left.min(10_000)).map_err(|_| Spent)?;
         fuel.spend(used)?;
     }
-    Ok((hits, asked, ask_fuel, tool))
+    Ok((hits, asked, ask_fuel, habit))
 }
 
 /// All sets of up to `k` of `n` items, as index lists, smallest first, then in order.
@@ -207,7 +207,7 @@ pub fn candidates(g: &Grammar, want: F, given: i32, lib: &[i32]) -> Vec<Shape> {
 
 /// The search. `qs`: the questions slot (count, keyed (want, from, given, who)); `log`: the ring;
 /// `lib`: the library slot (votes over shape codes, no key).
-pub fn make(t: &mut Tool, qs: u8, log: u8, lib: u8, g: &Grammar, fuel: &mut Fuel) -> Res<Option<(Desc, Made, Option<(Desc, Made)>)>> {
+pub fn make(t: &mut Habit, qs: u8, log: u8, lib: u8, g: &Grammar, fuel: &mut Fuel) -> Res<Option<(Desc, Made, Option<(Desc, Made)>)>> {
     let Some(St::T(q)) = t.slots.get(qs as usize) else { return Ok(None) };
     fuel.spend(q.keys.len() as i64 + 1)?;
     let Some((key, _)) = q.keys.iter().zip(&q.cells).map(|(k, c)| (*k, c[0])).filter(|x| x.1 > 0).max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))) else { return Ok(None) };
@@ -224,11 +224,11 @@ pub fn make(t: &mut Tool, qs: u8, log: u8, lib: u8, g: &Grammar, fuel: &mut Fuel
     let mut tried = 0;
     for s in cands {
         let d = build(want, target.from, &s, g.cap);
-        let Ok((hits, asked, af, tool)) = replay(&d, &recs, &target, fuel) else { break };
+        let Ok((hits, asked, af, habit)) = replay(&d, &recs, &target, fuel) else { break };
         tried += 1;
         if asked == 0 || asked < g.min { continue; }
         let acc = hits * 1000 / asked;
-        let bytes = (tool.bytes() + d.size()) as i32;
+        let bytes = (habit.bytes() + d.size()) as i32;
         let fpa = (af / asked as i64) as i32;
         let score = acc - g.per_kb * bytes / 1024 - g.per_fuel * fpa / 10;
         let code = shape_code(&s);
@@ -254,7 +254,7 @@ pub fn make(t: &mut Tool, qs: u8, log: u8, lib: u8, g: &Grammar, fuel: &mut Fuel
 
 /// Parse a `(grammar ...)` on its own.
 pub fn parse_grammar(src: &str) -> Result<Grammar, CheckError> {
-    let d = parse(&format!("(tool \"g\" (slot q (key) count int 1) (slot l (key) (ring 1) int 1) (ask (make q l q {src})))"))?;
+    let d = parse(&format!("(habit \"g\" (slot q (key) count int 1) (slot l (key) (ring 1) int 1) (ask (make q l q {src})))"))?;
     match d.ask { A::Make(_, _, _, g) => Ok(*g), _ => Err(CheckError("not a grammar".into())) }
 }
 

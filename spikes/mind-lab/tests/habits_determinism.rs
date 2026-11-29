@@ -1,7 +1,7 @@
 //! The toolkit's determinism: one hash across runs, 1/2/4/8 threads and mind order, pinned for
 //! the generated worlds, and the native and wasm32 builds agree (failing loudly if it can't run).
 use fv_mind_lab::rng::StateHasher;
-use fv_mind_lab::tools::{data, kit, study};
+use fv_mind_lab::habits::{data, kit, study};
 use std::hash::{Hash, Hasher};
 
 /// Pinned: generated worlds only (the village rows move with the village's own code).
@@ -11,8 +11,8 @@ const PINS: [u64; 4] = [0x7bd9db872f317c22, 0x274e96956d3b91be, 0x1ab0ebfe1f1d77
 
 #[test]
 fn pinned_and_repeatable() {
-    let a = fv_mind_lab::tools::hashes();
-    let b = fv_mind_lab::tools::hashes();
+    let a = fv_mind_lab::habits::hashes();
+    let b = fv_mind_lab::habits::hashes();
     for ((n, x), (_, y)) in a.iter().zip(&b) { println!("{x:#018x}  {n}"); assert_eq!(x, y, "{n} repeats"); }
     for (k, p) in PINS.iter().enumerate() { assert_eq!(a[k].1, *p, "pin moved: {}", a[k].0); }
 }
@@ -44,7 +44,7 @@ fn threads_and_order_do_not_matter() {
     assert_ne!(makers(&st2, 1, &fwd), h0, "the hash reacts to the seed");
     // A one-character change to a description changes its hash and shape.
     let a = kit::load(kit::TIMETABLE);
-    let b = fv_mind_lab::tools::lang::parse(&kit::TIMETABLE.replace("(fade when 3)", "(fade when 2)")).unwrap();
+    let b = fv_mind_lab::habits::lang::parse(&kit::TIMETABLE.replace("(fade when 3)", "(fade when 2)")).unwrap();
     assert_ne!(a.digest(), b.digest()); assert_ne!(a.shape(), b.shape());
 }
 
@@ -57,12 +57,12 @@ fn native_and_wasm32_builds_agree() {
         panic!("cannot compare native and wasm32: missing the wasm32-wasip1 target or node. Install them, or set FV_SKIP_WASM=1 to skip on purpose.");
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let b = std::process::Command::new("cargo").current_dir(dir).args(["build", "--release", "--bin", "tool_hashes", "--target", "wasm32-wasip1", "--target-dir", "target/wasm-tools", "-q"]).status().unwrap();
+    let b = std::process::Command::new("cargo").current_dir(dir).args(["build", "--release", "--bin", "habit_hashes", "--target", "wasm32-wasip1", "--target-dir", "target/wasm-tools", "-q"]).status().unwrap();
     assert!(b.success(), "wasm32 build failed");
-    let out = std::process::Command::new("node").current_dir(dir).args(["--no-warnings", "tools/wasi.mjs", "target/wasm-tools/wasm32-wasip1/release/tool_hashes.wasm"]).output().unwrap();
+    let out = std::process::Command::new("node").current_dir(dir).args(["--no-warnings", "tools/wasi.mjs", "target/wasm-tools/wasm32-wasip1/release/habit_hashes.wasm"]).output().unwrap();
     assert!(out.status.success(), "node run failed: {}", String::from_utf8_lossy(&out.stderr));
     let wasm: Vec<u64> = String::from_utf8_lossy(&out.stdout).lines().map(|l| u64::from_str_radix(l.split_whitespace().next().unwrap().trim_start_matches("0x"), 16).unwrap()).collect();
-    let native: Vec<u64> = fv_mind_lab::tools::hashes().iter().map(|x| x.1).collect();
+    let native: Vec<u64> = fv_mind_lab::habits::hashes().iter().map(|x| x.1).collect();
     println!("native {native:x?}\nwasm32 {wasm:x?}");
     assert_eq!(native, wasm);
 }

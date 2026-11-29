@@ -19,11 +19,11 @@
 //! **Cost and reach** (9.10). A call's worst-case fuel is worked out before running from the size
 //! of the problem: the cells in the search box and, per cell, the watchers and blockers to check
 //! (`bound`). It is checked against the slow brain's ceiling under this mind's stress
-//! (`tools::cost::ceiling`, the toolkit's own ceilings and cut): a stressed mind can't plan, and
+//! (`habits::cost::ceiling`, the toolkit's own ceilings and cut): a stressed mind can't plan, and
 //! falls back to going straight. The fuel actually used is counted.
 
 use crate::people::world::{occludes, GRID_H, GRID_W, SIGHT};
-use crate::tools::cost::{ceiling, Brain, Ceilings};
+use crate::habits::cost::{ceiling, Brain, Ceilings};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 

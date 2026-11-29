@@ -56,7 +56,7 @@ fn main() {
                     v.folk.iter().map(|p| p.told.len()).sum::<usize>() as f64 / n as f64,
                     v.folk.iter().map(|p| { let mut ids: Vec<u32> = p.m.entity_nodes.iter().map(|x| x.0).collect(); ids.sort_unstable(); let k = ids.len(); ids.dedup(); k - ids.len() }).sum::<usize>(),
                     v.folk.iter().map(|p| p.merged_told).sum::<u32>(),
-                    { let ss: Vec<fv_mind_lab::habit::SmallStats> = v.folk.iter().filter_map(|p| p.m.small.as_ref().map(|x| x.stats)).collect();
+                    { let ss: Vec<fv_mind_lab::small::SmallStats> = v.folk.iter().filter_map(|p| p.m.small.as_ref().map(|x| x.stats)).collect();
                       format!("{},{},{},{},{},{},{},{},{},{},{}", ss.iter().map(|x| x.trained).sum::<u32>(), ss.iter().map(|x| x.asked).sum::<u32>(), ss.iter().map(|x| x.acted).sum::<u32>(), ss.iter().map(|x| x.empty).sum::<u32>(), ss.iter().map(|x| x.unreachable).sum::<u32>(), ss.iter().map(|x| x.agree).sum::<u32>(), ss.iter().map(|x| x.disagree).sum::<u32>(), ss.iter().map(|x| x.no_answer).sum::<u32>(), ss.iter().map(|x| x.fuel).sum::<u64>(), ss.iter().map(|x| x.carry_agree).sum::<u32>(), ss.iter().map(|x| x.carry_disagree).sum::<u32>()) });
                 writeln!(runs.lock().unwrap(), "{line}").unwrap();
                 {
