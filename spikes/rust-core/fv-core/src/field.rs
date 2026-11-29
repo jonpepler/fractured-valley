@@ -716,6 +716,10 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
     let mut to_gas = vec![0i64; cells];
     for v in light.incident.iter_mut() { *v = [0; 3] }
     for v in light.dose.iter_mut() { *v = 0 }
+    // View only: absorbed light by band (see `Light::absorbed`).
+    let record = light.record_bands;
+    if record { light.absorbed.clear(); light.absorbed.resize(w.cells.len(), [0; 2]) } else { light.absorbed.clear() }
+    let group = |b: usize| if b == IR { 0 } else { 1 };
     let nd = dirs().d.len();
     for pass in 0..PASSES {
         // Infrared bounces once (surfaces reflect little of it); light, BOUNCES times.
@@ -775,6 +779,7 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
                         let rd = if last { 0 } else { Fraction(drop_albedo(b)).of(vd) };
                         to_solid[i] += vs - rs;
                         to_gas[i] += vso + vd - rd;
+                        if record { light.absorbed[i][group(b)] += vs - rs + vso + vd - rd }
                         next.add_vol(b, l, rs + rd);
                     }
                 }
@@ -784,6 +789,7 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
                     if b != IR && b != IONISING { light.incident[i][b - 1] += h }
                     let r = if last { 0 } else { Fraction(band_albedo(sub, b)).of(h) };
                     to_solid[i] += h - r;
+                    if record && b != IONISING { light.absorbed[i][group(b)] += h - r }
                     match g.across(l, f) {
                         Some(nl) => next.add_face(b, nl, f, r),
                         None => out_total += r, // reflected off the box's edge, back to the sky

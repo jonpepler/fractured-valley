@@ -134,6 +134,15 @@ pub struct Light {
     pub glow: Vec<[i64; 3]>,
     /// Ionising energy absorbed by each cell this tick (dose), µJ.
     pub dose: Vec<i64>,
+    /// View only, kept when [`Light::record_bands`] is set: what each cell
+    /// absorbed this tick, µJ, per band group [infrared, visible] (its
+    /// solid and gas together, after what it reflected). Never read by the
+    /// simulation.
+    pub absorbed: Vec<[i64; 2]>,
+    /// Tally [`Light::absorbed`] (off by default: it costs a little per packet).
+    pub record_bands: bool,
+    /// The steady sources' share of `absorbed`, as last traced (view only).
+    pub(crate) steady_bands: Vec<[i64; 2]>,
     /// Working space for the field method, kept between ticks.
     pub(crate) field: Option<Box<crate::field::Scratch>>,
     /// The light from steady sources, traced every [`STEADY_EVERY`] ticks
@@ -173,7 +182,7 @@ pub struct Steady {
 }
 
 impl Light {
-    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], field: None, steady: None } }
+    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Vec::new(), field: None, steady: None } }
 }
 
 /// How radiation travels. Both keep the same books and give the same kind
@@ -562,7 +571,17 @@ fn push_split(out: &mut Vec<Packet>, energy: i64, band: u8, s: &mut Stream, mut 
     }
 }
 
-struct Deposits { gas: Vec<AtomicI64>, solid: Vec<AtomicI64>, light: Vec<[AtomicI64; 3]>, dose: Vec<AtomicI64> }
+struct Deposits { gas: Vec<AtomicI64>, solid: Vec<AtomicI64>, light: Vec<[AtomicI64; 3]>, dose: Vec<AtomicI64>, bands: Option<Vec<[AtomicI64; 2]>> }
+
+impl Deposits {
+    /// View only: book `e` µJ absorbed in cell `i` from band `b` (see [`Light::absorbed`]).
+    #[inline]
+    fn band(&self, i: usize, b: usize, e: i64) {
+        if let Some(bands) = &self.bands {
+            if b == IR { bands[i][0].fetch_add(e, Relaxed); } else if b < IONISING { bands[i][1].fetch_add(e, Relaxed); }
+        }
+    }
+}
 
 /// What a packet meets in a permeable cell.
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -770,6 +789,7 @@ fn trace_beam(w: &World, optic: &[u8], beam: &Beam, dep: &Deposits, tally: &mut 
                 let (r_water, r_solid, r_drop) = (Fraction(water_albedo(b)).of(m_water), Fraction(band_albedo(sub, b)).of(m_solid), Fraction(drop_albedo(b)).of(m_drop));
                 dep.solid[i].fetch_add(m_water - r_water + m_solid - r_solid, Relaxed);
                 dep.gas[i].fetch_add(m_soot + m_drop - r_drop, Relaxed);
+                dep.band(i, b, m_water - r_water + m_solid - r_solid + m_soot + m_drop - r_drop);
                 let at = centre(cell[0] as usize, cell[1] as usize, cell[2] as usize, &mut stream);
                 let d = isotropic(&mut stream);
                 scatter(&mut stream, at, d, b, r_water + r_solid + r_drop, tally);
@@ -793,6 +813,7 @@ fn trace_beam(w: &World, optic: &[u8], beam: &Beam, dep: &Deposits, tally: &mut 
                     if (1..=3).contains(&b) { dep.light[j][b - 1].fetch_add(e[b], Relaxed); }
                     let r = Fraction(band_albedo(sub, b)).of(e[b]);
                     dep.solid[j].fetch_add(e[b] - r, Relaxed);
+                    dep.band(j, b, e[b] - r);
                     let d = lambert(&mut stream, exit_axis, -step);
                     scatter(&mut stream, from, d, b, r, tally);
                 }
@@ -806,6 +827,7 @@ fn trace_beam(w: &World, optic: &[u8], beam: &Beam, dep: &Deposits, tally: &mut 
         let i = w.idx(cell[0] as usize, cell[1] as usize, cell[2] as usize);
         let store = if optic[i] & OPTIC_OPAQUE != 0 { &dep.solid[i] } else { &dep.gas[i] };
         store.fetch_add(e.iter().sum::<i64>(), Relaxed);
+        for b in 0..4 { dep.band(i, b, e[b]) }
         return;
     }
     tally.radiation_out += e.iter().sum::<i64>();
@@ -816,6 +838,7 @@ fn absorb(dep: &Deposits, i: usize, p: &Packet, meets: Meets) {
     let store = if meets == Meets::Solid { &dep.solid[i] } else { &dep.gas[i] };
     store.fetch_add(p.energy, Relaxed);
     if p.band as usize == IONISING { dep.dose[i].fetch_add(p.energy, Relaxed); }
+    dep.band(i, p.band as usize, p.energy);
 }
 
 /// Sunlight and skylight entering at the top: one packet per band per column
@@ -1010,11 +1033,13 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
             .zip(light.glow.chunks_mut(BRICK_CELLS)).zip(sky_in.iter_mut()).enumerate() { work(b, list, (sl, bl, sa), em, dh, g, s) }
     }
     // 2. Trace every packet; deposits are integer sums, so any order gives the same totals.
+    let record_bands = light.record_bands;
     let deposits = || Deposits {
         gas: (0..n).map(|_| AtomicI64::new(0)).collect(),
         solid: (0..n).map(|_| AtomicI64::new(0)).collect(),
         light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(),
         dose: (0..n).map(|_| AtomicI64::new(0)).collect(),
+        bands: record_bands.then(|| (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0)]).collect()),
     };
     let dep = deposits();
     let mut traced = vec![Tally::default(); bricks];
@@ -1056,6 +1081,12 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
             light: sdep.light.iter().map(|l| [l[0].load(Relaxed), l[1].load(Relaxed), l[2].load(Relaxed)]).collect(),
             edge: (0..bricks).map(|b| (sky_in[b], straced[b].radiation_out)).collect(),
         }));
+        // View only: the steady sources' absorbed light by band (the
+        // surroundings' heat absorbed at the box's sides is infrared).
+        light.steady_bands = match &sdep.bands {
+            Some(b) => (0..n).map(|i| [b[i][0].load(Relaxed) + steady_absorbed[i], b[i][1].load(Relaxed)]).collect(),
+            None => Vec::new(),
+        };
     }
     let st = light.steady.as_deref().expect("traced above");
     // 3. Each cell gives up what it emitted and keeps what it absorbed.
@@ -1063,6 +1094,13 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         let l = &st.light[i];
         light.incident[i] = [dep.light[i][0].load(Relaxed) + l[0], dep.light[i][1].load(Relaxed) + l[1], dep.light[i][2].load(Relaxed) + l[2]];
         light.dose[i] = dep.dose[i].load(Relaxed);
+    }
+    match &dep.bands {
+        Some(b) => {
+            light.absorbed = (0..n).map(|i| [b[i][0].load(Relaxed), b[i][1].load(Relaxed)]).collect();
+            if light.steady_bands.len() == n { for i in 0..n { for k in 0..2 { light.absorbed[i][k] += light.steady_bands[i][k] } } }
+        }
+        None => light.absorbed.clear(),
     }
     let to_gas: Vec<i64> = (0..n).map(|i| dep.gas[i].load(Relaxed) + st.to_gas[i]).collect();
     let to_solid: Vec<i64> = (0..n).map(|i| dep.solid[i].load(Relaxed) + st.to_solid[i]).collect();

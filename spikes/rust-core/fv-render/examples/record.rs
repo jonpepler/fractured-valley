@@ -22,9 +22,32 @@
 //!   --light-ticks N average packet light over about N ticks (view only), default 10;
 //!                   more for time-lapses and dim light, where few packets land.
 //!                   Frames start once the light has averaged over that long.
+//!   --layers L,...  draw the run as these layers, each its own video, plus
+//!                   all of them tiled: normal (the picture), heat, wind,
+//!                   light, gas, fire, water. One run, stepped once: every
+//!                   video shows the exact same ticks.
+//!   --compare K=A,B run the same scene once per value of K, in lockstep,
+//!                   and tile them (one row per value, a column per layer;
+//!                   side by side for one layer). K is radiation (packets
+//!                   or field). Settings chosen at build time, such as the
+//!                   wind's block size (FV_WIND_FR), can't share a process:
+//!                   fv-render/compare-builds.sh builds and runs each and
+//!                   tiles them.
+//!   --overlay S     several quantities in false colour on one picture, e.g.
+//!                   heat:#f00:0.5,wind:#0ff:0.7,o2:#3af:0.4 (name:colour:opacity;
+//!                   names: heat, wind, fire, light, water, or a gas). Adds the
+//!                   layer "overlay" (its own video, and a tile with --layers).
+//!   --gas S         the gas filter: each named gas in its colour, the rest
+//!                   hidden, e.g. o2=#3af,fuel=#f80,soot=#ddd (gases: o2, n2,
+//!                   co2, vapour, fuel, soot, drops, and o2-deficit: oxygen used
+//!                   up; =colour:opacity also works).
+//!                   Joins --overlay's list.
+//!   --overlay-base B normal (the picture underneath, default) or none
 //!   --out DIR       output directory
-//! Writes DIR/<scene>.mp4 and DIR/<scene>-tNNNN.png (with -crib after the
-//! scene name for the close-up).
+//! Writes DIR/<scene>-<sky>-<focus>.mp4 and stills; with --layers also
+//! DIR/<…>_<layer>.mp4 per layer and DIR/<…>_layers.mp4 (tiled); with
+//! --compare DIR/<…>_compare-<K>.mp4. Prints each run's final hash
+//! (recording never changes it).
 
 use fv_core::rad::{Radiation, Sky};
 use fv_core::scene::valley;
@@ -32,7 +55,8 @@ use fv_core::cell::Cell;
 use fv_core::sim::{Command, Scheduled, Sim};
 use fv_core::substance::*;
 use fv_core::units::joules;
-use fv_core::view::Viewer;
+use fv_core::view::{probe, Viewer};
+use fv_render::layers::{tile, Layer, LayerViewer};
 use fv_render::{Camera, Renderer};
 use std::io::Write;
 use std::process::{Command as Process, Stdio};
@@ -56,11 +80,15 @@ struct Args {
     focus: String,
     radiation: Option<Radiation>,
     light_ticks: u64,
+    layers: Vec<String>,
+    compare: Option<(String, Vec<String>)>,
+    overlays: Vec<fv_render::overlay::Overlay>,
+    overlay_base: bool,
     out: String,
 }
 
 fn args() -> Args {
-    let mut a = Args { scene: "tree".into(), sky: "day".into(), size: 64, height: 64, seed: 7, ticks: 600, step: 4, scale: 3, stills: 4, fps: 20, torch_j: 250, torch_ticks: 80, focus: "close".into(), radiation: None, light_ticks: 10, out: DEFAULT_OUT.into() };
+    let mut a = Args { scene: "tree".into(), sky: "day".into(), size: 64, height: 64, seed: 7, ticks: 600, step: 4, scale: 3, stills: 4, fps: 20, torch_j: 250, torch_ticks: 80, focus: "close".into(), radiation: None, light_ticks: 10, layers: Vec::new(), compare: None, overlays: Vec::new(), overlay_base: true, out: DEFAULT_OUT.into() };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     for pair in raw.chunks(2) {
         let (key, value) = (pair[0].as_str(), pair.get(1).map(String::as_str).unwrap_or(""));
@@ -81,6 +109,17 @@ fn args() -> Args {
             "--focus" => a.focus = value.into(),
             "--out" => a.out = value.into(),
             "--light-ticks" => a.light_ticks = num().max(1),
+            "--layers" => {
+                a.layers = value.split(',').map(str::to_string).collect();
+                for l in &a.layers { assert!(l == "normal" || l == "overlay" || Layer::parse(l).is_some(), "unknown layer {l:?}: normal, overlay, heat, wind, light, gas, fire, water") }
+            }
+            "--overlay" => a.overlays.extend(fv_render::overlay::parse_overlays(value).unwrap_or_else(|e| panic!("--overlay: {e}"))),
+            "--gas" => a.overlays.extend(fv_render::overlay::parse_gas_filter(value).unwrap_or_else(|e| panic!("--gas: {e}"))),
+            "--overlay-base" => a.overlay_base = match value { "normal" => true, "none" => false, _ => panic!("--overlay-base is normal or none") },
+            "--compare" => {
+                let (k, v) = value.split_once('=').expect("--compare KEY=A,B");
+                a.compare = Some((k.into(), v.split(',').map(str::to_string).collect()));
+            }
             "--radiation" => a.radiation = Some(match value { "field" => Radiation::Field, "packets" => Radiation::Packets, _ => panic!("--radiation is packets or field") }),
             _ => panic!("unknown option {key}"),
         }
@@ -196,92 +235,191 @@ fn build_scene(a: &Args) -> Scene {
     }
 }
 
+/// One configuration of the run. With `--compare` there are several,
+/// stepped in lockstep; each has its own camera state (exposure) and view
+/// smoothing, so none sees another.
+struct Run {
+    label: String,
+    sim: Sim,
+    char_post: Option<(usize, usize, usize)>,
+    renderer: Renderer,
+    viewer: Viewer,
+    layers: LayerViewer,
+}
+
+/// Set one `--compare` knob on a fresh simulation.
+fn configure(sim: &mut Sim, key: &str, value: &str) {
+    match key {
+        "radiation" => sim.radiation = match value { "field" => Radiation::Field, "packets" => Radiation::Packets, _ => panic!("radiation is packets or field") },
+        _ => panic!("--compare knows radiation, not {key:?} (build-time settings such as FV_WIND_FR: fv-render/compare-builds.sh)"),
+    }
+}
+
+/// Start ffmpeg encoding raw RGBA frames to `path`.
+fn encoder(path: &str, width: u32, height: u32, fps: u32) -> std::process::Child {
+    Process::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{width}x{height}"), "-r", &fps.to_string(), "-i", "-",
+               "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "veryfast", path])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start ffmpeg")
+}
+
 fn main() {
     let a = args();
     let sky = match a.sky.as_str() { "night" => Sky::NIGHT, "moon" => Sky::moon(), _ => Sky::afternoon() };
     std::fs::create_dir_all(&a.out).expect("make output directory");
+    let mut layers: Vec<String> = if a.layers.is_empty() { vec![if a.overlays.is_empty() { "normal" } else { "overlay" }.into()] } else { a.layers.clone() };
+    if !a.overlays.is_empty() && !layers.iter().any(|l| l == "overlay") { layers.push("overlay".into()) }
+    assert!(a.overlays.is_empty() == !layers.iter().any(|l| l == "overlay"), "the overlay layer needs --overlay or --gas");
+    let want_overlay = !a.overlays.is_empty();
+    let want_light = layers.iter().any(|l| l == "light") || a.overlays.iter().any(|o| o.what == fv_render::overlay::What::Light);
+    let configs: Vec<(String, Option<(String, String)>)> = match &a.compare {
+        Some((k, vs)) => vs.iter().map(|v| (format!("{k}={v}"), Some((k.clone(), v.clone())))).collect(),
+        None => vec![(String::new(), None)],
+    };
+    // The scene's geometry (camera, torch) from one build; each run builds
+    // its own world the same way.
     let scene = build_scene(&a);
     let base = scene.world.cells.len();
-    let mut sim = Sim::new(scene.world, sky);
-    if let Some(r) = a.radiation { sim.radiation = r }
-    let mut seq = 0;
-    for tick in 0..a.torch_ticks {
-        for &(x, y, z) in &scene.torch {
-            sim.schedule(Scheduled { tick, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(a.torch_j) } });
-            seq += 1;
-        }
-    }
     let (native_w, native_h, centre) = match a.focus.as_str() {
         "close" => (scene.frame.0, scene.frame.1, scene.centre),
-        _ => { let (nx, ny, nz) = (sim.world.nx, sim.world.ny, sim.world.nz); (2 * (nx + ny) + 16, nx + ny + nz + 24, [nx as i32 / 2, ny as i32 / 2, nz as i32 / 4]) }
+        _ => { let (nx, ny, nz) = (scene.world.nx, scene.world.ny, scene.world.nz); (2 * (nx + ny) + 16, nx + ny + nz + 24, [nx as i32 / 2, ny as i32 / 2, nz as i32 / 4]) }
     };
     let width = (native_w as u32 * a.scale).next_multiple_of(2);
     let height = (native_h as u32 * a.scale).next_multiple_of(2);
     let camera = Camera { centre, scale: a.scale };
+    let slice_at = [centre[0].max(0) as usize, centre[1].max(0) as usize, centre[2].max(0) as usize];
+    let mut runs: Vec<Run> = configs.iter().map(|(label, cfg)| {
+        let s = build_scene(&a);
+        let mut sim = Sim::new(s.world, sky);
+        if let Some(r) = a.radiation { sim.radiation = r }
+        if let Some((k, v)) = cfg { configure(&mut sim, k, v) }
+        let mut seq = 0;
+        for tick in 0..a.torch_ticks {
+            for &(x, y, z) in &scene.torch {
+                sim.schedule(Scheduled { tick, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(a.torch_j) } });
+                seq += 1;
+            }
+        }
+        // View only: tally absorbed light by band for the light layer.
+        sim.light.record_bands = want_light;
+        let mut renderer = Renderer::new_headless(width, height).expect("GPU");
+        // Tell the camera how bright the sky is, so it knows day from night.
+        renderer.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
+        renderer.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
+        let mut viewer = Viewer::new();
+        viewer.blend = 1.0 / a.light_ticks as f32;
+        let mut lv = LayerViewer::new();
+        lv.blend = 1.0 / a.light_ticks as f32;
+        Run { label: label.clone(), sim, char_post: s.char_post, renderer, viewer, layers: lv }
+    }).collect();
     let tag = match a.radiation { Some(r) => format!("{}-{}-{}-{}", a.scene, a.sky, a.focus, format!("{r:?}").to_lowercase()), None => format!("{}-{}-{}", a.scene, a.sky, a.focus) };
-    let mut renderer = Renderer::new_headless(width, height).expect("GPU");
-    // Tell the camera how bright the sky is, so it knows day from night.
-    renderer.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
-    renderer.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
-    let info = renderer.device().adapter_info();
+    let info = runs[0].renderer.device().adapter_info();
     println!("{} cells, image {width}×{height}, GPU: {} ({:?})", base, info.name, info.backend);
 
-    let video = format!("{}/{tag}.mp4", a.out);
-    let mut ffmpeg = Process::new("ffmpeg")
-        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{width}x{height}"), "-r", &a.fps.to_string(), "-i", "-",
-               "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "veryfast", &video])
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("start ffmpeg");
-    let pipe = ffmpeg.stdin.as_mut().unwrap();
+    // Videos: one per layer (a single run), and the tiled one.
+    let compare = a.compare.is_some();
+    let tiles = runs.len() * layers.len();
+    let cols = if compare { if layers.len() == 1 { runs.len() } else { layers.len() } } else { tiles.div_ceil((tiles as f64).sqrt().floor().max(1.0) as usize) };
+    let mut videos: Vec<(String, std::process::Child)> = Vec::new();
+    if !compare {
+        for l in &layers {
+            let path = if layers.len() == 1 && l == "normal" { format!("{}/{tag}.mp4", a.out) } else { format!("{}/{tag}_{l}.mp4", a.out) };
+            videos.push((path.clone(), encoder(&path, width, height, a.fps)));
+        }
+    }
+    let tiled = tiles > 1;
+    // The tiled image's size, as `tile` makes it (2-pixel gaps, even).
+    let (tile_w, tile_h) = (((width + 2) * cols as u32 - 2).next_multiple_of(2), ((height + 2) * tiles.div_ceil(cols) as u32 - 2).next_multiple_of(2));
+    let tiled_path = match &a.compare { Some((k, _)) => format!("{}/{tag}_compare-{k}.mp4", a.out), None => format!("{}/{tag}_layers.mp4", a.out) };
+    let mut tiled_video = tiled.then(|| encoder(&tiled_path, tile_w, tile_h, a.fps));
 
     let open_water = |sim: &Sim| -> i64 { sim.world.cells.iter().filter(|c| c.open_water()).map(|c| c.water.0).sum() };
-    let water_at_start = open_water(&sim);
+    let water_at_start = open_water(&runs[0].sim);
     let still_every = if a.stills > 0 { (a.ticks / a.stills).max(1) } else { u64::MAX };
-    let mut viewer = Viewer::new();
-    viewer.blend = 1.0 / a.light_ticks as f32;
+    let want_normal = layers.iter().any(|l| l == "normal") || (want_overlay && a.overlay_base);
     let (mut sim_time, mut render_time, mut frames) = (0.0, 0.0, 0);
     for tick in 0..=a.ticks {
         let t = Instant::now();
-        // Stand-in for half an hour of fire at the post's foot (one side
-        // first), shown in seconds: the burnt matter and its energy are
-        // booked as leaving, so the books still balance.
-        if let Some((px, py, pz)) = scene.char_post { if tick < 300 {
-            for z in pz..pz + 2 { for y in py..py + 2 { for (x, rate) in [(px, 40i64), (px + 1, 20)] {
-                let c = sim.world.get_mut(x, y, z);
-                let gone = c.solid[0].0 * rate / 1000;
-                let char_gone = c.solid[1].0 * rate / 2000;
-                c.solid[0].0 -= gone;
-                c.solid[1].0 -= char_gone;
-                sim.books.commands -= (gone * 15_600 + char_gone * 32_800) as i128;
-                sim.books.commands_mass -= (gone + char_gone) as i128;
-            }}}
-        }}
-        sim.step();
-        let view = viewer.view_sim(&sim);
-        sim_time += t.elapsed().as_secs_f64();
         let still = tick > 0 && tick % still_every == 0;
-        if (tick % a.step != 0 && !still) || tick < a.light_ticks { continue }
+        let frame = !((tick % a.step != 0 && !still) || tick < a.light_ticks);
+        let mut views = Vec::new();
+        for run in runs.iter_mut() {
+            // Stand-in for half an hour of fire at the post's foot (one side
+            // first), shown in seconds: the burnt matter and its energy are
+            // booked as leaving, so the books still balance.
+            if let Some((px, py, pz)) = run.char_post { if tick < 300 {
+                let sim = &mut run.sim;
+                for z in pz..pz + 2 { for y in py..py + 2 { for (x, rate) in [(px, 40i64), (px + 1, 20)] {
+                    let c = sim.world.get_mut(x, y, z);
+                    let gone = c.solid[0].0 * rate / 1000;
+                    let char_gone = c.solid[1].0 * rate / 2000;
+                    c.solid[0].0 -= gone;
+                    c.solid[1].0 -= char_gone;
+                    sim.books.commands -= (gone * 15_600 + char_gone * 32_800) as i128;
+                    sim.books.commands_mass -= (gone + char_gone) as i128;
+                }}}
+            }}
+            run.sim.step();
+            // The picture's light is smoothed every tick; so is the light layer's.
+            let view = if want_normal { Some(run.viewer.view_sim(&run.sim)) } else { None };
+            let probe = if want_light || (frame && layers.iter().any(|l| l != "normal")) { Some(probe(&run.sim)) } else { None };
+            if let Some(p) = &probe { run.layers.observe(p) }
+            views.push((view, probe));
+        }
+        sim_time += t.elapsed().as_secs_f64();
+        if !frame { continue }
         let t = Instant::now();
-        let pixels = renderer.render(&view, &camera);
+        // Every tile of this tick: run by run, layer by layer.
+        let mut images: Vec<(Vec<u8>, String)> = Vec::new();
+        for (run, (view, probe)) in runs.iter_mut().zip(&views) {
+            // The picture, drawn once, if any tile shows it.
+            let picture = view.as_ref().map(|v| run.renderer.render(v, &camera));
+            for l in &layers {
+                let px = match l.as_str() {
+                    "normal" => picture.clone().unwrap(),
+                    "overlay" => fv_render::overlay::draw(probe.as_ref().unwrap(), &a.overlays, if a.overlay_base { picture.as_deref() } else { None }, &camera, width, height, run.layers.absorbed()),
+                    name => run.layers.render(probe.as_ref().unwrap(), Layer::parse(name).unwrap(), slice_at, width, height),
+                };
+                // Tiles are labelled with their run; layers carry their own header.
+                let label = match (run.label.is_empty(), l.as_str()) { (true, "normal") if tiled => "normal".into(), (true, _) => String::new(), (false, l) => format!("{} {l}", run.label) };
+                images.push((px, label));
+            }
+        }
         render_time += t.elapsed().as_secs_f64();
         frames += 1;
-        if tick % a.step == 0 { pipe.write_all(&pixels).expect("write to ffmpeg") }
+        let tiled_px = tiled.then(|| {
+            let refs: Vec<(&[u8], &str)> = images.iter().map(|(p, l)| (&p[..], l.as_str())).collect();
+            tile(&refs, width, height, cols).0
+        });
+        if tick % a.step == 0 {
+            for ((_, v), (px, _)) in videos.iter_mut().zip(&images) { v.stdin.as_mut().unwrap().write_all(px).expect("write to ffmpeg") }
+            if let (Some(v), Some(px)) = (tiled_video.as_mut(), &tiled_px) { v.stdin.as_mut().unwrap().write_all(px).expect("write to ffmpeg") }
+        }
         if still {
-            let path = format!("{}/{tag}-t{tick:04}.png", a.out);
-            write_png(&path, width, height, &pixels);
-            println!("tick {tick}: {:?} → {path}", renderer.stats);
+            let (path, px, w, h) = match &tiled_px {
+                Some(px) => (format!("{}/{tag}_{}-t{tick:04}.png", a.out, if compare { "compare" } else { "layers" }), px, tile_w, tile_h),
+                None => (format!("{}/{tag}-t{tick:04}.png", a.out), &images[0].0, width, height),
+            };
+            write_png(&path, w, h, px);
+            println!("tick {tick}: {:?} → {path}", runs[0].renderer.stats);
         }
     }
     if water_at_start > 0 {
-        let left = open_water(&sim);
+        let left = open_water(&runs[0].sim);
         println!("open water: {:.2} g → {:.2} g ({:.0} % evaporated) over {:.0} simulated minutes",
                  water_at_start as f64 / 1e6, left as f64 / 1e6, 100.0 * (water_at_start - left) as f64 / water_at_start as f64, a.ticks as f64 * 0.05 / 60.0);
     }
-    drop(ffmpeg.stdin.take());
-    ffmpeg.wait().expect("ffmpeg");
-    println!("{video}: {} ticks, sim {:.0} ms/tick, render {:.0} ms/frame over {frames} frames",
-             a.ticks, sim_time * 1000.0 / (a.ticks + 1) as f64, render_time * 1000.0 / frames.max(1) as f64);
+    for (path, mut v) in videos {
+        drop(v.stdin.take());
+        v.wait().expect("ffmpeg");
+        println!("{path}");
+    }
+    if let Some(mut v) = tiled_video { drop(v.stdin.take()); v.wait().expect("ffmpeg"); println!("{tiled_path}") }
+    for run in &runs { println!("{}hash {:016x} after {} ticks", if run.label.is_empty() { String::new() } else { format!("{}: ", run.label) }, run.sim.hash(), a.ticks + 1) }
+    println!("sim {:.0} ms/tick, render {:.0} ms/frame over {frames} frames",
+             sim_time * 1000.0 / (a.ticks + 1) as f64, render_time * 1000.0 / frames.max(1) as f64);
 }
 
 fn write_png(path: &str, width: u32, height: u32, rgba: &[u8]) {

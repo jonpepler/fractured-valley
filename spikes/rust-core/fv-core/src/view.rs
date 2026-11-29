@@ -135,3 +135,168 @@ fn view_cell(c: &Cell, subs: &[Substance], light: [f32; 3], glow: [f32; 3]) -> V
         water_mm: if c.open_water() { c.water.0 as f32 / 1_000.0 / crate::substance::FACE_MM2 as f32 } else { 0.0 },
     }
 }
+
+/// One cell's numbers for the renderer's layer views (heat, wind, light,
+/// gas, fire, water). Read straight from the simulation's state: a
+/// [`probe`] takes `&Sim`, so drawing a layer can't change the run.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct ProbeCell {
+    /// [`AIR`], [`SOLID`] or [`POROUS`], as in [`ViewCell`].
+    pub kind: u8,
+    pub substance: u8,
+    /// The gas's temperature, °C (NaN where there is no gas space).
+    pub gas_c: f32,
+    /// The solid's surface temperature, °C (NaN where there is no solid).
+    pub solid_c: f32,
+    /// Oxygen, % of the gas's mass (fresh air: 23 %).
+    pub oxygen_pct: f32,
+    /// Burnable gas (wood gas), soot and water drops, mg per litre of gas.
+    pub fuel: f32,
+    pub soot: f32,
+    pub mist: f32,
+    /// Water vapour, mg/L, and as relative humidity, % of saturation at the gas's temperature.
+    pub vapour: f32,
+    pub rh_pct: f32,
+    /// Open water lying in the cell (a puddle), mm deep.
+    pub puddle_mm: f32,
+    /// Liquid water held in the cell's solid (moisture, dew), g.
+    pub held_g: f32,
+    /// A flame burnt in this cell's gas last tick.
+    pub lit: bool,
+    /// How far the flame front has worked into the cell's fine fuel, 0…1.
+    pub front: f32,
+    /// Light and heat the cell gave off this tick as visible glow, W.
+    pub glow_w: f32,
+    /// What the cell absorbed this tick, W, [infrared, visible] (zero unless
+    /// the light's `record_bands` was on for that tick).
+    pub absorbed_w: [f32; 2],
+    /// Every gas, mg per litre of gas space, indexed by [`Gas`].
+    pub gas_mg_l: [f32; crate::substance::GASES],
+}
+
+/// A snapshot of the simulation for the layer views.
+pub struct Probe {
+    pub nx: usize,
+    pub ny: usize,
+    pub nz: usize,
+    /// Cells in x-fastest order, as [`View::cells`].
+    pub cells: Vec<ProbeCell>,
+    /// The flow's blocks: `fr` cells on a side, `bx × by × bz` of them.
+    pub fr: usize,
+    pub bx: usize,
+    pub by: usize,
+    pub bz: usize,
+    /// Air velocity at each block's centre, m/s [x, y, z] (the mean of its
+    /// two faces on each axis), blocks in x-fastest order.
+    pub vel: Vec<[f32; 3]>,
+    /// The wind at the box's sides this tick, m/s [x, y].
+    pub wind: [f32; 2],
+    /// Whether `absorbed_w` was recorded this tick.
+    pub bands: bool,
+    pub tick: u64,
+}
+
+impl Probe {
+    pub fn at(&self, x: usize, y: usize, z: usize) -> &ProbeCell { &self.cells[(z * self.ny + y) * self.nx + x] }
+    /// The velocity of the block holding cell (x, y, z), m/s.
+    pub fn vel_at_cell(&self, x: usize, y: usize, z: usize) -> [f32; 3] {
+        let (bx, by, bz) = ((x / self.fr).min(self.bx - 1), (y / self.fr).min(self.by - 1), (z / self.fr).min(self.bz - 1));
+        self.vel[(bz * self.by + by) * self.bx + bx]
+    }
+}
+
+/// Read the simulation into a [`Probe`]. Only reads.
+pub fn probe(sim: &crate::sim::Sim) -> Probe {
+    let w = &sim.world;
+    let subs = &w.subs;
+    let n = w.nx * w.ny * w.nz;
+    // µJ per tick → W.
+    const TO_W: f32 = 2e-5;
+    let bands = sim.light.absorbed.len() == w.cells.len();
+    let mut cells = vec![ProbeCell::default(); n];
+    for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+        let i = w.idx(x, y, z);
+        let c = &w.cells[i];
+        let o = (z * w.ny + y) * w.nx + x;
+        let kind = if c.substance == NONE || c.solid_mass().0 == 0 { AIR } else if c.opaque(subs) { SOLID } else { POROUS };
+        let ml = c.gas_volume_ml(subs);
+        let per_l = |m: i64| if ml > 0 { m as f32 / ml as f32 } else { 0.0 }; // µg/mL = mg/L
+        let gas_c = if ml > 0 && c.gas_capacity().0 > 0 { c.gas_temperature().celsius_f64() as f32 } else { f32::NAN };
+        let solid_c = if kind != AIR { c.surface_temperature(subs).celsius_f64() as f32 } else { f32::NAN };
+        let gases: i64 = [Gas::Oxygen, Gas::Nitrogen, Gas::CarbonDioxide, Gas::Vapour, Gas::Fuel].iter().map(|g| c.gas[*g as usize].0).sum();
+        let vapour = c.gas[Gas::Vapour as usize].0;
+        let rh_pct = if ml > 0 && gas_c.is_finite() {
+            let sat = crate::tables::tables().saturated_at(c.gas_temperature()) as f64 * ml as f64 / crate::substance::CELL_VOLUME_ML as f64;
+            if sat > 0.0 { (vapour as f64 / sat * 100.0) as f32 } else { 0.0 }
+        } else { f32::NAN };
+        let absorbed_w = if bands { sim.light.absorbed[i].map(|v| v as f32 * TO_W) } else { [0.0; 2] };
+        cells[o] = ProbeCell {
+            kind, substance: c.substance, gas_c, solid_c,
+            oxygen_pct: if gases > 0 { c.gas[Gas::Oxygen as usize].0 as f32 / gases as f32 * 100.0 } else { 0.0 },
+            fuel: per_l(c.gas[Gas::Fuel as usize].0),
+            soot: per_l(c.gas[Gas::Soot as usize].0),
+            mist: per_l(c.gas[Gas::Droplets as usize].0),
+            vapour: per_l(vapour), rh_pct,
+            puddle_mm: if c.open_water() { c.water.0 as f32 / 1_000.0 / crate::substance::FACE_MM2 as f32 } else { 0.0 },
+            held_g: if c.open_water() { 0.0 } else { c.water.0 as f32 / 1e6 },
+            lit: c.lit,
+            front: c.front as f32 / crate::cell::FRONT_FULL as f32,
+            glow_w: sim.light.glow[i].iter().sum::<i64>() as f32 * TO_W,
+            absorbed_w,
+            gas_mg_l: core::array::from_fn(|k| per_l(c.gas[k].0)),
+        };
+    }}}
+    let f = &sim.flow;
+    let fr = (w.nx / f.cx.max(1)).max(1);
+    let mut vel = vec![[0.0f32; 3]; f.cx * f.cy * f.cz];
+    for z in 0..f.cz { for y in 0..f.cy { for x in 0..f.cx {
+        let (xi, yi, zi) = (x as i64, y as i64, z as i64);
+        let v: [f32; 3] = core::array::from_fn(|a| {
+            let lo = match a { 0 => f.block_face(xi - 1, yi, zi, 0), 1 => f.block_face(xi, yi - 1, zi, 1), _ => f.block_face(xi, yi, zi - 1, 2) };
+            let hi = f.block_face(xi, yi, zi, a);
+            (lo + hi) as f32 / 2.0 / 1000.0
+        });
+        vel[(z * f.cy + y) * f.cx + x] = v;
+    }}}
+    Probe { nx: w.nx, ny: w.ny, nz: w.nz, cells, fr, bx: f.cx, by: f.cy, bz: f.cz, vel, wind: [f.wind[0] as f32 / 1000.0, f.wind[1] as f32 / 1000.0], bands, tick: w.tick }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rad::{Radiation, Sky};
+    use crate::sim::{Command, Scheduled, Sim};
+
+    fn lit_campfire(radiation: Radiation) -> Sim {
+        let f = crate::scene::campfire(24, 16);
+        let mut sim = Sim::new(f.world, Sky::NIGHT);
+        sim.radiation = radiation;
+        let mut seq = 0;
+        for tick in 0..40 { for &(x, y, z) in &f.torch {
+            sim.schedule(Scheduled { tick, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: crate::units::joules(500) } });
+            seq += 1;
+        }}
+        sim
+    }
+
+    /// Tallying absorbed light by band and probing every tick leave the run
+    /// exactly as it would be: same hash, books still exact.
+    #[test]
+    fn probing_and_band_tally_do_not_change_the_run() {
+        for radiation in [Radiation::Packets, Radiation::Field] {
+            let (mut plain, mut watched) = (lit_campfire(radiation), lit_campfire(radiation));
+            watched.light.record_bands = true;
+            let mut absorbed = [0.0f64; 2];
+            for _ in 0..50 {
+                plain.step();
+                watched.step();
+                let p = probe(&watched);
+                assert!(p.bands);
+                for c in &p.cells { for k in 0..2 { absorbed[k] += c.absorbed_w[k] as f64 } }
+                assert_eq!(plain.hash(), watched.hash(), "{radiation:?}: tick {}", plain.world.tick);
+            }
+            assert_eq!(watched.energy_gap(), 0);
+            assert!(absorbed[0] > 0.0 && absorbed[1] > 0.0, "{radiation:?}: absorbed {absorbed:?}");
+        }
+    }
+}

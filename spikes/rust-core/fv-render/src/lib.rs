@@ -22,6 +22,9 @@
 //! says reached it, plus any light it gives off, divided by the exposure.
 //! Everything here is view only; nothing flows back into the simulation.
 
+pub mod layers;
+pub mod overlay;
+
 use bytemuck::{Pod, Zeroable};
 use fv_core::view::{View, ViewCell, AIR, POROUS, SOLID};
 
