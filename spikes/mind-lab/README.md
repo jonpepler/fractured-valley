@@ -151,3 +151,32 @@ cd gpu && cargo test --release                             # GPU = CPU: random g
 cd gpu && cargo run --release --bin village-check -- 40    # every think of a 40-day village on the GPU
 cd gpu && cargo run --release --bin gpu-bench -- 1000,10000 20   # GPU matches CPU, steps per second
 ```
+
+## Round 2, stage 5: a world API, theory of mind, habits in the full mind, outsiders
+
+Everything is switched on only by a stage-5 village (`Setup::stage5`, modes `s5`, `s5+habits`,
+`s5+stranger`, `s5+local`, `s5+alone`, `s5+away<d>`, `s5+nomodel`, `s5+nofluency`), so every
+earlier pin holds.
+
+- **Habits** (round 2's "tools", renamed by the owner): `src/habits/` (`Habit`, `HabitConfig`,
+  the language writes `(habit ...)` and still reads `(tool ...)`). The small brain is `src/small.rs`.
+- **The world API** (`people::api`): places, entities (`Entities`: what this mind has seen of each
+  creature and person) and sound (`people::sound`: the loudness model, moved out of `world.rs`).
+  The audit of every remaining world read by a mind is at the top of `api.rs`.
+- **The time of day** from the light (`World::light`, `api::tod_of`), as six species-level nodes.
+- **Theory of mind** (`people::tom`): each person's model of each other (where when, where next,
+  what they are after, what they know, what they say); broken predictions are surprises.
+- **Habits in the full mind** (`people::stage5`): "where is X?" questions, thought through or
+  answered by a habit the mind made in sleep from what it saw.
+- **Outsiders**: a newcomer from another valley, or a local with no history (`village::runs::Newcomer`).
+- **Hunting**: the waiting ambusher's prediction (`Stage4::principled`), lone hunts from need,
+  and the frozen mechanisms (`hunt::rules::mind_fingerprint`).
+
+```bash
+cargo test --release --test stage5 -- --nocapture                    # pins, threads × orders, the freeze, the light
+cargo run --release --example stage5_study -- 200 20 30 s5,s5+habits,s5+alone,s5+stranger,s5+local main
+cargo run --release --example stage5_hunt -- 300                     # the hunt valley, stage 4 against stage 5
+python3 tools/stage5_report.py out/stage5/runsmain.csv out/stage5/daysmain.csv out/stage5/habitsmain.csv out/stage5/hunt.csv
+```
+
+Findings: `research/mind-lab/round-2/05-world-minds.md` in the private store.

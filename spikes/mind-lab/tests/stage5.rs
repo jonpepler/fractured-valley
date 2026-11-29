@@ -60,3 +60,43 @@ fn the_light_tells_the_time_of_day() {
     // (Dark at the first tick of a day: the sun is on the horizon.)
     assert_eq!(seen, vec![5, 0, 1, 2, 3, 4, 5]);
 }
+
+fn misses_about_ash_by_day(seed: u64, days: u32, mode: &str) -> Vec<u32> {
+    use fv_mind_lab::people::tom::CH_WHERE;
+    let mut s = Setup::new(seed, 12, days); s.apply_mode(mode);
+    let mut out = vec![]; let mut prev = 0u32;
+    fv_mind_lab::village::runs::run_with(&s, 1, None, &mut |v, night| {
+        if !night { return; }
+        let m: u32 = v.folk.iter().filter_map(|p| p.s5()).map(|x| x.models[0].misses[CH_WHERE]).sum();
+        out.push(m - prev); prev = m;
+    });
+    out
+}
+
+/// (9.7) Ash's whereabouts are learnt from watching (Ash's day comes from its own needs; nothing
+/// is scripted), and when Ash is away for a day, the others' predictions of where Ash will be
+/// break: more broken predictions about Ash that day than on the same day without the absence.
+#[test]
+fn ash_away_breaks_the_others_predictions() {
+    let (mut away, mut home) = (0, 0);
+    for seed in 1..=3 {
+        let a = misses_about_ash_by_day(seed, 6, "s5+away4");
+        let h = misses_about_ash_by_day(seed, 6, "s5");
+        println!("seed {seed}: broken predictions about Ash by day, away on day 4 {a:?}, not away {h:?}");
+        assert_eq!(a[..4], h[..4], "the same valley until Ash goes");
+        away += a[4]; home += h[4];
+    }
+    assert!(away > home, "Ash's absence must break more predictions ({away} against {home})");
+}
+
+/// (9.7) Knowing who knows what changes what is said: with the model, some answers are reminders
+/// ("you know the one…"); without it, everything is told as news.
+#[test]
+fn knowing_who_knows_changes_what_is_said() {
+    use fv_mind_lab::people::person::{SAID_REMIND, SAID_TELL};
+    let said = |mode: &str| { let (mut t, mut r) = (0, 0); for seed in 1..=3 { let mut s = Setup::new(seed, 12, 8); s.apply_mode(mode); let v = run(&s, 1, None).1; for p in &v.folk { t += p.said[SAID_TELL]; r += p.said[SAID_REMIND]; } } (t, r) };
+    let (on, off) = (said("s5"), said("s5+nomodel"));
+    println!("tells / reminds: with the model {on:?}, without {off:?}");
+    assert!(on.1 > 0 && off.1 == 0);
+    assert!(off.0 > on.0);
+}
