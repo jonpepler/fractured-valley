@@ -115,6 +115,9 @@ pub struct Person {
     pub rel: Vec<Rel>,
     /// Round 2 (9.5): what was heard on the ticks since the last think (taken in at the next).
     pub heard_buf: Vec<(super::world::Utterance, i32, bool)>,
+    /// Round 2, stage 5: the world API, the sense of time, theory of mind and habits (`stage5`).
+    /// `None` in every earlier stage (and not hashed then).
+    pub s5: Option<Box<super::stage5::Stage5>>,
 }
 
 /// Round 2 (9.4): **beta reputation with forgetting** (A. Jøsang and R. Ismail, "The Beta
@@ -175,6 +178,7 @@ impl Hash for Person {
         self.rel.hash(h); self.heard_buf.hash(h);
         if let Some(x) = &self.hunt { x.hash(h); }
         if let Some(x) = &self.village { x.hash(h); }
+        if let Some(x) = &self.s5 { x.hash(h); }
     }
 }
 
@@ -204,7 +208,7 @@ impl Person {
         let rel = (0..n).map(|j| if j == i { Rel::default() } else { Rel { base_t: f.trust[j], base_w: f.warmth[j], ..Rel::default() } }).collect();
         let mut p = Person { i, m, ids: sp.ids, traits: Traits::default(), medium: Medium::Speak, lex, pnode, told: vec![], notes: vec![], owe_thanks: vec![], corrected_to: vec![],
             model_on: true, merged_told: 0, offload: true, last_ask: None, said: [0; 6], reads: vec![], groundings_failed: 0, pending: vec![], curious: vec![], away: false, seen_d: vec![-1; n], hunt: None, village: None,
-            rel, heard_buf: vec![] };
+            rel, heard_buf: vec![], s5: None };
         // Round 2: who the others are to this mind (their feelings are the people layer's), the
         // landmarks it has words for (they don't go dormant), and its turn when thinking less often.
         p.m.social = p.pnode.iter().copied().filter(|&x| x != u32::MAX).collect(); p.m.social.sort_unstable();
@@ -242,6 +246,7 @@ impl Person {
     /// decay towards their baselines), and told records whose claim has gone dormant are let go.
     pub fn night(&mut self, s: &Sense) {
         self.m.night(s);
+        if self.s5.is_some() { self.s5_night(s.tick); }
         for j in 0..self.rel.len() {
             if j == self.i || self.pnode[j] == u32::MAX { continue; }
             let r = &mut self.rel[j];
@@ -522,11 +527,14 @@ impl Person {
         // Hearing.
         let mut asked_water: Vec<usize> = vec![];
         let mut asked_other: Vec<(usize, u32)> = vec![];
+        // (Stage 5, strict: where an asker is, by ear: where its voice came from.)
+        let mut asked_xy: Vec<(i32, i32)> = vec![];
         for (u, loud, to_me) in &heard {
             let a = u.speaker;
+            if self.s5.is_some() && !matches!(u.say, Say::Tell(_) | Say::Remind(_) | Say::Correct(_)) { self.s5_heard(u, None); }
             cues.push((self.pnode[a], (*loud / 2).min(400)));
             match &u.say {
-                Say::AskWater => { if *to_me { asked_water.push(a); } }
+                Say::AskWater => { if *to_me { asked_water.push(a); asked_xy.push((u.x, u.y)); } }
                 // Stage 3: a cry for help. Who cried is known by voice and where by ear; what it
                 // means (come, flee, ignore it) is up to this mind.
                 Say::Help => {
@@ -540,7 +548,14 @@ impl Person {
                     if *to_me { self.feel_evidence(a, 0, 0, EV_THANKS, 0); }
                 }
                 Say::Tell(c) | Say::Remind(c) | Say::Correct(c) => {
+                    let nw = if self.s5.is_some() { self.water_things().len() } else { 0 };
                     let idx = self.ground(c, Some(a), !*to_me, None, w.tick, &mut cues);
+                    if self.s5.is_some() {
+                        // Stage 5: did what they said match my own map? (failed: no; against my own
+                        // belief: no; onto water I knew: yes; news to me: no prediction.)
+                        let g = idx.map(|t| if self.told[t].conflict.is_some() { Some(true) } else if self.water_things().len() > nw { None } else { Some(false) });
+                        self.s5_heard(u, g);
+                    }
                     if let (Say::Correct(_), Some(t)) = (&u.say, idx) {
                         // The teller warns that the water it told of is gone: an honest mistake.
                         let s = self.told[t].thing;
@@ -582,10 +597,11 @@ impl Person {
         self.check(&s, w.tick);
         self.correct_map(&s);
         // (Stage 3 of round 2: dusk lasts, so its cue is integrated over a slow think's window.)
-        if w.dusk { let g = self.m.window_gain(w.tick, w.dusk_at); cues.push((self.ids.rest, (600 * g / 1000) as i32)); cues.push((self.ids.fatigue, (300 * g / 1000) as i32)); }
+        if w.dusk && !self.strict() { let g = self.m.window_gain(w.tick, w.dusk_at); cues.push((self.ids.rest, (600 * g / 1000) as i32)); cues.push((self.ids.fatigue, (300 * g / 1000) as i32)); }
         if self.hunt.is_some() { self.hunt_hear(w, &s, &heard, &mut cues); }
         // Round 2, stage 4: what the procedure reported since the last think; the role on offer.
         if self.hunt.as_ref().is_some_and(|h| h.s4.is_some()) { self.take_reports(&mut cues); self.offer4(&s); }
+        if self.s5.is_some() { self.s5_before(w, &mut cues); }
         s.cues = cues;
         s.alarms = alarms;
         // (Stage 3 of round 2: what was seen between thinks, for the model of who knows what.)
@@ -594,6 +610,7 @@ impl Person {
         let a = if self.hunt.is_some() { self.hunt_act(&s, a) } else { a };
         self.m.commit(&s, a);
         deed.action = Some(a);
+        if self.s5.is_some() { self.s5_after(w); }
         self.learn_allies(&s);
         if a == Action::Call || self.m.held.calling { deed.say = Some((Say::Help, None, super::world::SHOUT)); return deed; }
         if self.hunt.is_some() {
@@ -624,7 +641,7 @@ impl Person {
             }
             for (j, thing, k) in seen_at { strengthen(&mut self.m, self.pnode[j], thing, lt::ASSOC, crate::mind::per_ticks(700, k), None); }
         }
-        deed.say = self.speak(w, &s, &asked_water, &asked_other, &mut deed);
+        deed.say = self.speak(w, &s, &asked_water, &asked_xy, &asked_other, &mut deed);
         deed
     }
 
@@ -763,8 +780,13 @@ impl Person {
         v.sort(); v.into_iter().map(|x| x.1).collect()
     }
 
-    fn speak(&mut self, w: &World, s: &Sense, asked: &[usize], asked_other: &[(usize, u32)], deed: &mut Deed) -> Option<(Say, Option<usize>, i32)> {
-        let near = self.near_people(w, TALK);
+    /// Who is within `r`: strict (stage 5), the people in sight now by my own percepts; otherwise
+    /// the world's true positions (round 1's read, kept for every earlier stage).
+    fn near(&self, w: &World, s: &Sense, r: i32) -> Vec<usize> {
+        if self.strict() { let pn = &self.pnode; let me = self.i; super::api::seen_near(&self.m, &|n| (0..pn.len()).find(|&j| j != me && pn[j] == n), s.body.x, s.body.y, r) } else { self.near_people(w, r) }
+    }
+    fn speak(&mut self, w: &World, s: &Sense, asked: &[usize], asked_xy: &[(i32, i32)], asked_other: &[(usize, u32)], deed: &mut Deed) -> Option<(Say, Option<usize>, i32)> {
+        let near = self.near(w, s, TALK);
         if let Some(k) = self.pending.iter().position(|p| near.contains(&p.1)) { let (say, j) = self.pending.remove(k); return Some((say, Some(j), SPEAK)); }
         // Thanks first.
         if let Some(k) = self.owe_thanks.iter().position(|a| near.contains(a)) {
@@ -791,7 +813,7 @@ impl Person {
             // The question is "where?": rank by the place that comes to mind (then its water).
             let mut cands: Vec<(i32, u32, usize)> = self.water_things().into_iter().map(|(n, pi)| (act[self.m.place_nodes[pi] as usize] * 4 + act[n as usize] / 256, n, pi)).collect();
             cands.sort_by_key(|x| (std::cmp::Reverse(x.0), x.1));
-            let (ax, ay) = (w.people[a].x, w.people[a].y);
+            let (ax, ay) = if self.strict() { asked_xy[0] } else { (w.people[a].x, w.people[a].y) };
             let lying = self.traits.honesty < 500 && self.warmth(a) < 300;
             // Honest, and I know of water nearer the asker that has gone dry: say so first.
             let pick = if lying { cands.iter().find(|x| !self.believes_wet(x.2)) } else { cands.iter().find(|x| self.believes_wet(x.2) && { let (px, py) = self.place_xy(x.2); d2(px, py, ax, ay) > PLACE_RADIUS * PLACE_RADIUS }) };
@@ -805,7 +827,7 @@ impl Person {
                     if self.model_on {
                         strengthen(&mut self.m, self.pnode[a], thing, lt::ASSOC, 800, None);
                         // Anyone else in earshot may have heard.
-                        for j in self.near_people(w, 14) { if j != a { strengthen(&mut self.m, self.pnode[j], thing, lt::ASSOC, 300, None); } }
+                        for j in self.near(w, s, 14) { if j != a { strengthen(&mut self.m, self.pnode[j], thing, lt::ASSOC, 300, None); } }
                     }
                     let c = self.describe(pi, self.medium == Medium::Map, false, a, thing);
                     let (px, py) = self.place_xy(pi);

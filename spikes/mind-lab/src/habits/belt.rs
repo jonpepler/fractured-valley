@@ -106,14 +106,22 @@ pub struct Belt {
     /// version's index, the habit's name and the cheap one's, as made).
     pub made: Vec<(u32, Made, usize, Option<usize>, String, Option<String>)>,
     pub stats: BeltStats,
+    /// Round 2, stage 5: the mind's own sense of time, (day, time of day), set by the mind before
+    /// each call. When set, records are stamped with it instead of the tick's day and time of day
+    /// (which a mind cannot read). `None` (every earlier study): stamped from the tick. Hashed only
+    /// when set.
+    pub clock: Option<(i32, i32)>,
 }
 
 impl Belt {
-    pub fn new(cfg: HabitConfig) -> Belt { Belt { cfg, habits: vec![], bounds: vec![], binds: vec![], maker: None, questions: vec![], made: vec![], stats: BeltStats::default() } }
+    pub fn new(cfg: HabitConfig) -> Belt { Belt { cfg, habits: vec![], bounds: vec![], binds: vec![], maker: None, questions: vec![], made: vec![], stats: BeltStats::default(), clock: None } }
     /// A belt with a habit-maker.
     pub fn with_maker(cfg: HabitConfig, maker_src: &str) -> Belt { let mut b = Belt::new(cfg); b.maker = Some(Habit::from(kit::load(maker_src))); b }
 
-    pub fn stamp(&self, r: &mut Rec, tick: u32) { stamp(r, tick, self.cfg.day_len) }
+    pub fn stamp(&self, r: &mut Rec, tick: u32) {
+        stamp(r, tick, self.cfg.day_len);
+        if let Some((d, t)) = self.clock { r[F::Day as usize] = d; r[F::Tod as usize] = t; }
+    }
     /// Every habit's bound again, over the habits the mind has now. (Review: bounds were worked out
     /// once, over the habits added before, so a habit asking a map made later kept a bound of 3
     /// against 16 measured, and its calls ran out of fuel.)
@@ -257,6 +265,7 @@ impl Belt {
         if let Some(m) = &self.maker { m.hash(&mut h); }
         h.write_u64(self.made.len() as u64);
         for (t, m, i, c, _, _) in &self.made { h.write_u32(*t); m.hash(&mut h); h.write_u64(*i as u64); h.write_u64(c.map_or(u64::MAX, |x| x as u64)); }
+        if let Some(c) = self.clock { c.hash(&mut h); }
         h.finish()
     }
     /// Packed bytes: each habit's description and state, the maker's too.

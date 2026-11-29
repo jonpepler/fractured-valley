@@ -56,10 +56,43 @@ pub struct Setup {
     pub small: Option<(u32, bool)>,
     /// Round 2, stage 3: every mind thinks every tick while it holds an intent (`Mind::full_when_engaged`).
     pub engaged: bool,
+    /// Round 2, stage 5: people live through the world API with a sense of time, theory of mind
+    /// and (optionally) habits; stage 4's procedures for hunting; a newcomer; Ash away a day.
+    pub stage5: Option<S5Setup>,
+}
+
+/// Round 2, stage 5's village.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct S5Setup {
+    pub cfg: crate::people::stage5::S5Config,
+    /// Stage 4's procedures for hunting roles, with approach planning.
+    pub procs: bool,
+    /// The last person is a newcomer, away until `ARRIVE`: a stranger from another valley, or (a
+    /// control) someone of this valley with no history with anyone.
+    pub newcomer: Option<Newcomer>,
+    /// Person 0 (Ash) is away for this whole day (staging: Ash breaks its own pattern).
+    pub ash_away: Option<u32>,
+    /// The model of who knows what (`Person::model_on`; off: an ablation).
+    pub model: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Newcomer { Stranger, Local }
+/// The newcomer arrives on this tick, at the valley's east edge.
+pub const ARRIVE: u32 = 3 * DAY + 20;
+pub const ARRIVE_XY: (i32, i32) = (GRID_W - 2, GRID_H / 2);
+/// The stranger's own valley is the layout of this seed plus this; its things are other things
+/// (their ids are offset by `OTHER_IDS`), though their words for landmarks are the same.
+pub const OTHER_VALLEY: u64 = 0x5_7a1e;
+pub const OTHER_IDS: u32 = 5000;
+impl S5Setup {
+    pub fn new(habits: bool) -> S5Setup { S5Setup { cfg: crate::people::stage5::S5Config { habits, ..Default::default() }, procs: true, newcomer: None, ash_away: None, model: true } }
+}
+impl Setup {
+    fn s5(&mut self) -> &mut S5Setup { self.stage5.get_or_insert(S5Setup::new(false)) }
 }
 impl Setup {
     pub fn new(seed: u64, people: usize, days: u32) -> Setup {
-        Setup { seed, people, days, every: 1, far: 16, observer: None, foxes: 3, boar: true, deer: true, gossip: true, prune: false, voice: true, fixes: true, think_every: 1, integrate: true, depth_cut: 0, small: None, engaged: false }
+        Setup { seed, people, days, every: 1, far: 16, observer: None, foxes: 3, boar: true, deer: true, gossip: true, prune: false, voice: true, fixes: true, think_every: 1, integrate: true, depth_cut: 0, small: None, engaged: false, stage5: None }
     }
     /// A study mode, parts joined by "+": full, cheap, prune, oldvoice, nofix; round 2's stage 3:
     /// e<N> (every mind thinks every N ticks), noint (`integrate` off), s<cut> (every mind thinks
@@ -79,6 +112,19 @@ impl Setup {
                 _ if part.starts_with('s') && num(part).is_some() => self.depth_cut = num(part).unwrap(),
                 _ if part.starts_with('b') && num(part).is_some() => { let k = num(part).unwrap() as u32; self.think_every = k; self.small = Some((k, false)); }
                 _ if part.starts_with('w') && num(part).is_some() => self.small = Some((num(part).unwrap() as u32, true)),
+                // Round 2, stage 5: s5 (the stage-5 village), habits, stranger, local (a newcomer),
+                // away<d> (Ash away on day d), nofluency, nomodel (no model of who knows what),
+                // noq (no "where is X?" questions), notom (no theory of mind), noprocs.
+                "s5" => { if self.stage5.is_none() { self.stage5 = Some(S5Setup::new(false)); } }
+                "habits" => self.s5().cfg.habits = true,
+                "stranger" => self.s5().newcomer = Some(Newcomer::Stranger),
+                "local" => self.s5().newcomer = Some(Newcomer::Local),
+                "nofluency" => self.s5().cfg.fluency = false,
+                "nomodel" => self.s5().model = false,
+                "noq" => self.s5().cfg.questions = false,
+                "notom" => self.s5().cfg.tom = false,
+                "noprocs" => self.s5().procs = false,
+                _ if part.starts_with("away") => self.s5().ash_away = part[4..].parse().ok(),
                 _ => {}
             }
         }
@@ -131,17 +177,22 @@ pub fn feelings(seed: u64, n: usize) -> (Vec<Vec<i32>>, Vec<Vec<i32>>) {
 }
 
 /// Build the village for a setup.
+/// The valley's landmarks and bushes for a layout.
+fn place_things(w: &mut World, l: &Layout) {
+    for t in w.things.iter_mut() {
+        let p = match t.id { CAMP => l.camp, STREAM => l.stream, SPRING => l.spring, ROCK => l.rock, WINDMILL => l.windmill, OAK => l.oak, _ => (t.x, t.y) };
+        t.x = p.0; t.y = p.1;
+    }
+    for (b, &(x, y)) in l.bushes.iter().enumerate() { w.things.push(Thing { id: BUSH0 + b as u32, kind: Kind::Berry, name: format!("bush {}", b + 1), x, y, alive: true }); }
+}
+
 pub fn build(s: &Setup) -> Valley {
     let l = layout(s.seed);
     let n = s.people;
     // (Review: a person's look and gossip's "about" are bytes; keep well inside them.)
     assert!((1..=200).contains(&n), "a village holds 1 to 200 people");
     let mut w = World::valley(s.seed);
-    for t in w.things.iter_mut() {
-        let p = match t.id { CAMP => l.camp, STREAM => l.stream, SPRING => l.spring, ROCK => l.rock, WINDMILL => l.windmill, OAK => l.oak, _ => (t.x, t.y) };
-        t.x = p.0; t.y = p.1;
-    }
-    for (b, &(x, y)) in l.bushes.iter().enumerate() { w.things.push(Thing { id: BUSH0 + b as u32, kind: Kind::Berry, name: format!("bush {}", b + 1), x, y, alive: true }); }
+    place_things(&mut w, &l);
     let r = |k: u64, m: u64| hash(s.seed, k, 7, 0x7112) % m;
     w.people = (0..n).map(|i| {
         let (x, y) = ((l.camp.0 + r(i as u64 * 2, 9) as i32 - 4).clamp(0, GRID_W - 1), (l.camp.1 + r(i as u64 * 2 + 1, 9) as i32 - 4).clamp(0, GRID_H - 1));
@@ -160,8 +211,20 @@ pub fn build(s: &Setup) -> Valley {
     if let Some(d) = l.dries { w.script.push((d * DAY + 30, Event::DrySpring)); w.script.push((d * DAY + 31 + 3 * DAY, Event::AgeHollow)); }
     for d in 0..s.days { w.script.push((d * DAY + DUSK, Event::Dusk)); w.script.push((d * DAY + NIGHT, Event::Night)); }
 
-    let sp = village_people(n);
-    let (warmth, trust) = feelings(s.seed, n);
+    let s5 = s.stage5;
+    let sp = if s5.is_some() { crate::people::species::village_people_with(n, true) } else { village_people(n) };
+    let (mut warmth, mut trust) = feelings(s.seed, n);
+    // Stage 5: a newcomer has no history with anyone, either way (no warmth, middling trust).
+    let newcomer = s5.and_then(|x| x.newcomer).map(|k| (n - 1, k));
+    if let Some((k, _)) = newcomer { for i in 0..n { if i != k { warmth[i][k] = 0; trust[i][k] = 500; warmth[k][i] = 0; trust[k][i] = 500; } } }
+    // The stranger's own valley (founding only: it knows that valley's landmarks where they are there).
+    let other = newcomer.filter(|x| x.1 == Newcomer::Stranger).map(|_| {
+        let lo = layout(s.seed ^ OTHER_VALLEY);
+        let mut wo = World::valley(s.seed ^ OTHER_VALLEY);
+        place_things(&mut wo, &lo);
+        wo.people = w.people.clone();
+        wo
+    });
     let landmarks = [STREAM, SPRING, ROCK, WINDMILL, OAK];
     let chance = [850u64, 400, 600, 600, 600];
     let folk: Vec<Person> = (0..n).map(|i| {
@@ -176,7 +239,19 @@ pub fn build(s: &Setup) -> Valley {
         let calls = if h(50, 4) == 0 { 700 } else { CALL_HABIT };
         let f = Founding { knows, pacing: 2, trust: trust[i].clone(), warmth: warmth[i].clone(), spring_dry: false, dry_conf: 900, ally, calls };
         let t = Temperament::seeded(s.seed ^ 0x5e7, i as u32);
-        let mut p = Person::new_in(&sp, &w, i, t, &f);
+        let stranger = newcomer.is_some_and(|x| x.0 == i && x.1 == Newcomer::Stranger);
+        let mut p = Person::new_in(&sp, if stranger { other.as_ref().unwrap() } else { &w }, i, t, &f);
+        if stranger {
+            // Its water and bushes are other things than these (the same words, other individuals).
+            for k in 0..p.m.entity_nodes.len() {
+                let (id, node) = p.m.entity_nodes[k];
+                if p.m.entity_kinds[k] == Kind::Water.k() || p.m.entity_kinds[k] == Kind::Berry.k() {
+                    let nid = id + OTHER_IDS;
+                    p.m.entity_nodes[k].0 = nid;
+                    if let Some(crate::graph::Anchor::Entity { x, y, .. }) = p.m.store.anchor(node) { p.m.store.set_anchor(node, crate::graph::Anchor::Entity { id: nid, x, y }); }
+                }
+            }
+        }
         p.traits = Traits { honesty: if h(30, 10) == 0 { 300 } else { 900 }, helpful: 500 + h(31, 501) as i32 };
         p.m.cfg.prune_places = s.prune;
         p.m.cfg.expect_at_edge = s.fixes;
@@ -190,8 +265,17 @@ pub fn build(s: &Setup) -> Valley {
         p.m.store.add_link(dk, sp.ids.food, crate::graph::lt::ASSOC, 500, 0);
         p.m.young_from = p.m.store.len() as u32;
         p.village = Some(Box::new(Life { every: 1, base_every: s.think_every.max(1), no_gossip: !s.gossip, ..Life::default() }));
+        if let Some(x) = s5 {
+            // (The deer is already food here, by a link: no tag.)
+            if x.procs { p.stage4_with(true, 0, false, true); }
+            p.model_on = x.model;
+            let st = crate::people::stage5::Stage5::new(&p, x.cfg);
+            p.s5 = Some(Box::new(st));
+        }
         p
     }).collect();
+    if let Some((k, _)) = newcomer { w.script.push((0, Event::Away { who: k })); w.script.push((ARRIVE, Event::Back { who: k, x: ARRIVE_XY.0, y: ARRIVE_XY.1 })); }
+    if let Some(d) = s5.and_then(|x| x.ash_away) { w.script.push((d * DAY, Event::Away { who: 0 })); w.script.push(((d + 1) * DAY, Event::Back { who: 0, x: l.camp.0, y: l.camp.1 })); }
     let mut v = Valley::new(w, folk);
     if s.deer { v.deer_minds = vec![deer::mind_in(&deer::deer_for(n), &v.w, 0)]; }
     if s.boar {

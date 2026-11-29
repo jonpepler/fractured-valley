@@ -1,0 +1,292 @@
+//! Round 2, stage 5: what a person adds when it lives through the world API (`api`), with a sense
+//! of time, a theory of mind (`tom`) and, optionally, habits of its own (`habits::belt`).
+//!
+//! - **Strict senses** (`S5Config::strict`): the reads of the world the audit in `api` lists as
+//!   replaceable go through the senses instead.
+//! - **Time of day**: each think, the light (`World::light`) cues the species' time-of-day node.
+//! - **Entities** (`api::Entities`): every creature and person in sight now is noted on its node.
+//! - **Theory of mind**: each other person's model is fed from the sightings, and its predictions
+//!   are checked; a broken one is a surprise (`tom`).
+//! - **"Where is X?"** (`S5Config::questions`): a mind that has someone on its mind who is not in
+//!   sight wonders where they are, at most once every `Q_GAP` ticks. It answers either by
+//!   **thinking it through** (imagining that person at this time of day, three thinks, and taking
+//!   the places that come to mind) or, with habits on, from **a habit** its own habit-maker made
+//!   for that question in sleep. The answer comes to mind (cues on those places, `Q_GAIN`), and
+//!   what it does about it is the mind's own choice.
+//! - **Habits** (`S5Config::habits`): one belt per person, with the village habit-maker (its log
+//!   shrunk to 1,024 records). Sightings in sight now are told to it (on a change of place or
+//!   every `RETELL` ticks), stamped with the mind's own day count and sensed time of day; each question
+//!   thought through is logged with its cost; the maker runs each night. Reach comes from the
+//!   mind's own stress and temperament (`Reach`, the slow brain: a question is asked in a think).
+
+use super::api::{self, Entities, TOD_CUE, TOD_N};
+use super::person::Person;
+use super::talk::Say;
+use super::tom::{self, Model};
+use super::world::{Kind, Utterance, World, PLACE_RADIUS};
+use crate::habits::belt::{Belt, HabitConfig, Reach};
+use crate::habits::cost::Brain;
+use crate::habits::lang::{kind, rec_of, F, NONE};
+use crate::mind::key;
+use crate::store::Store;
+use std::hash::{Hash, Hasher};
+
+/// A question is asked at most once in this many ticks.
+pub const Q_GAP: u32 = 20;
+/// An answer's best place comes to mind this strongly (the others in proportion): the habit
+/// belt's own gain.
+pub const Q_GAIN: i32 = 800;
+/// A sighting of someone at the same place is told to the belt again after this many ticks: the
+/// maker's own freshness gap (`(gap 15)` in its grammar), so every record it is told can count.
+/// (Set before any comparison; with the toolkit's 10, a villager seen continuously was never
+/// "fresh" and no habit was ever made.)
+pub const RETELL: u32 = 15;
+/// The ticks in a day (for the habit belt's fuel settings only; it is stamped with sensed time).
+pub const DAY_LEN: u32 = 301;
+
+/// The village habit-maker: the toolkit's default maker with its log shrunk from 4,096 records
+/// to 1,024 (stage 5's "shrink the maker's log").
+pub fn village_maker() -> String { crate::habits::kit::MAKER.replace("(ring 4096)", "(ring 1024)") }
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct S5Config {
+    /// Replaceable world reads go through the senses (`api`'s audit).
+    pub strict: bool,
+    /// Theory of mind: models of others, checked.
+    pub tom: bool,
+    /// Checks are evidence about the person (warmth), as episodes are.
+    pub fluency: bool,
+    /// "Where is X?" questions.
+    pub questions: bool,
+    /// A belt of habits and a habit-maker.
+    pub habits: bool,
+}
+impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false } } }
+
+/// Measures (never read by the mind).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct S5Stats {
+    /// Questions asked; answered by a habit; thought through; refused a habit (out of reach).
+    pub questions: u32, pub by_habit: u32, pub thought: u32, pub refused: u32,
+    /// Link reads spent thinking questions through; fuel spent by habits (asks, tells, sleep).
+    pub think_visits: u64, pub habit_fuel: u64, pub tell_fuel: u64, pub sleep_fuel: u64,
+    /// Answers scored against where the person really was (measures only: the world is read here
+    /// for scoring, never by the mind): top answer within a place's radius, by thinking / habit.
+    pub right_think: u32, pub scored_think: u32, pub right_habit: u32, pub scored_habit: u32,
+    /// Answers that came to mind (in the next think's workspace).
+    pub came: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Stage5 {
+    pub cfg: S5Config,
+    pub tod: [u32; TOD_N],
+    pub ents: Entities,
+    pub models: Vec<Model>,
+    pub belt: Option<Box<Belt>>,
+    /// Per person: the place and tick of the last sighting told to the belt.
+    pub told: Vec<(i32, u32)>,
+    pub asked_at: Option<u32>,
+    /// Cues for the next think (surprises, answers).
+    pub cues: Vec<(u32, i32)>,
+    /// The places the last answer cued (to see whether it came to mind).
+    pub answer: Vec<u32>,
+    /// Per person: have I wondered where they are? Only sightings of those go to the habit belt
+    /// (what a mind attends to; it keeps the maker's shrunk log about the people it asks about).
+    pub wondered: Vec<bool>,
+    pub stats: S5Stats,
+}
+impl Hash for Stage5 {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.cfg.hash(h); self.tod.hash(h); self.ents.hash(h); h.write_u64(self.models.len() as u64); for m in &self.models { m.hash(h); }
+        if let Some(b) = &self.belt { h.write_u64(b.state_hash()); }
+        self.told.hash(h); self.wondered.hash(h); self.asked_at.hash(h); self.cues.hash(h); self.answer.hash(h);
+    }
+}
+impl Stage5 {
+    pub fn new(p: &Person, cfg: S5Config) -> Stage5 {
+        let n = p.pnode.len();
+        let belt = cfg.habits.then(|| Box::new(Belt::with_maker(HabitConfig { on: true, day_len: DAY_LEN, ..HabitConfig::default() }, &village_maker())));
+        Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default() }
+    }
+    pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.iter().map(|m| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) }
+}
+
+impl Person {
+    pub fn s5(&self) -> Option<&Stage5> { self.s5.as_deref() }
+    pub fn strict(&self) -> bool { self.s5.as_ref().is_some_and(|s| s.cfg.strict) }
+    /// The time of day as this mind senses it (from the light).
+    pub fn sensed_tod(&self, w: &World) -> usize { api::tod_of(w.light()) }
+    /// Is it evening or night? Strict: sensed from the light; otherwise the world's dusk flag.
+    pub fn evening(&self, w: &World) -> bool { if self.strict() { matches!(self.sensed_tod(w), api::EVENING | api::NIGHT_TOD) } else { w.dusk } }
+    fn person_of_node(&self, n: u32) -> Option<usize> { (0..self.pnode.len()).find(|&j| j != self.i && self.pnode[j] == n) }
+    fn day(&self) -> i32 { self.m.nights as i32 }
+
+    /// A prediction about `j` checked on `ch`: kept or broken.
+    pub fn s5_check(&mut self, j: usize, ch: usize, kept: bool) {
+        let Some(s5) = self.s5.as_mut() else { return };
+        if !s5.cfg.tom || j == self.i || j >= s5.models.len() { return; }
+        s5.models[j].check(ch, kept);
+        if !kept { s5.cues.push((self.pnode[j], tom::SURPRISE_CUE)); }
+        if s5.cfg.fluency { if kept { self.feel_evidence(j, 0, 0, tom::EV_PREDICT, 0); } else { self.feel_evidence(j, 0, 0, 0, tom::EV_PREDICT); } }
+    }
+
+    /// Before a think: the time of day, pending cues, and a question if one is on the mind.
+    pub fn s5_before(&mut self, w: &World, cues: &mut Vec<(u32, i32)>) {
+        let tick = w.tick;
+        let t = self.sensed_tod(w);
+        let Some(s5) = self.s5.as_mut() else { return };
+        if s5.tod[t] != u32::MAX { cues.push((s5.tod[t], TOD_CUE)); }
+        cues.append(&mut s5.cues);
+        // Did the last answer come to mind?
+        if !s5.answer.is_empty() { if s5.answer.iter().any(|n| self.m.last.ws.contains(n)) { s5.stats.came += 1; } s5.answer.clear(); }
+        if !s5.cfg.questions || s5.asked_at.is_some_and(|a| tick < a + Q_GAP) { return; }
+        // Someone on my mind, not in sight: where are they?
+        let insight: Vec<u32> = self.m.last.percepts.iter().filter(|p| self.m.last.now(p)).map(|p| p.node).collect();
+        // (On the mind: in the workspace, or active past `OPTION_AT`, the level at which a node is
+        // an option for a danger response.)
+        let Some(j) = (0..self.pnode.len()).filter(|&j| j != self.i && !insight.contains(&self.pnode[j])).filter(|&j| self.m.last.ws.contains(&self.pnode[j]) || self.m.act(self.pnode[j]) >= crate::mind::OPTION_AT)
+            .max_by_key(|&j| (self.m.act(self.pnode[j]), std::cmp::Reverse(j))) else { return };
+        let day = self.day();
+        let s5 = self.s5.as_mut().unwrap();
+        s5.asked_at = Some(tick);
+        s5.wondered[j] = true;
+        s5.stats.questions += 1;
+        let pn = self.pnode[j];
+        let reach = Reach { brain: Brain::Slow, stress: self.m.mods.stress, cut: self.m.temperament.stress_cut() };
+        let mut answer: Vec<(u32, i32)> = vec![];
+        let mut by_habit = false;
+        if let Some(b) = s5.belt.as_mut() {
+            b.clock = Some((day, t as i32));
+            if let Some(bi) = b.bound(&[pn]) {
+                match b.pick(bi, reach) {
+                    Some(tool) => {
+                        if let Some((ans, fuel)) = b.ask(tool, rec_of(&[(F::Who, j as i32)]), tick, reach) {
+                            s5.stats.habit_fuel += fuel as u64;
+                            let top = ans.first().map_or(1, |x| x.1.max(1)) as i64;
+                            for (v, sc) in ans { if let Some(&n) = self.m.place_nodes.get(v.max(0) as usize).filter(|_| v >= 0) { answer.push((n, (Q_GAIN as i64 * sc.max(0) as i64 / top) as i32)); } }
+                            by_habit = true;
+                        }
+                    }
+                    None => s5.stats.refused += 1,
+                }
+            }
+        }
+        if !by_habit {
+            let mut cue = vec![(pn, 1000)];
+            if s5.tod[t] != u32::MAX { cue.push((s5.tod[t], 600)); }
+            let (_, act, visits) = self.m.imagine(&cue, &self.m.mods, 3);
+            let mut ranked: Vec<(i32, usize)> = self.m.learnt_places().iter().map(|&(pi, _, _)| (act[self.m.place_nodes[pi] as usize], pi)).filter(|x| x.0 > 0).collect();
+            ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let top = ranked.first().map_or(1, |x| x.0.max(1)) as i64;
+            for &(a, pi) in ranked.iter().take(3) { answer.push((self.m.place_nodes[pi], (Q_GAIN as i64 * a as i64 / top) as i32)); }
+            let s5 = self.s5.as_mut().unwrap();
+            s5.stats.thought += 1; s5.stats.think_visits += visits as u64;
+            if let Some(b) = s5.belt.as_mut() { b.thought(crate::habits::study::where_is(j as i32), &[pn], visits as i32, tick); }
+        } else { self.s5.as_mut().unwrap().stats.by_habit += 1; }
+        // Scored (measures only: where `j` really is).
+        let truth = (w.people[j].x, w.people[j].y);
+        let right = answer.first().map(|&(n, _)| { let (x, y) = self.m.store.anchor(n).map(|a| a.xy()).unwrap_or((-999, -999)); crate::mind::d2(x, y, truth.0, truth.1) <= PLACE_RADIUS * PLACE_RADIUS });
+        let s5 = self.s5.as_mut().unwrap();
+        if let Some(r) = right { if by_habit { s5.stats.scored_habit += 1; s5.stats.right_habit += r as u32; } else { s5.stats.scored_think += 1; s5.stats.right_think += r as u32; } }
+        s5.answer = answer.iter().map(|x| x.0).collect();
+        cues.extend(answer);
+    }
+
+    /// The kind of thing my map holds at a place: water, berries or the hut (−1 none).
+    fn held_kind(&self, pi: usize) -> i16 {
+        let ex = &self.m.expect[pi];
+        [Kind::Water, Kind::Berry, Kind::Hut].iter().map(|k| (ex.get(key(k.k(), false)).copied().unwrap_or(0), k.k() as i16)).filter(|x| x.0 as i32 >= crate::mind::IGNORE_BELOW).max().map_or(-1, |x| x.1)
+    }
+
+    /// After a think: entities, the models of others and their checks, the belt's sightings.
+    pub fn s5_after(&mut self, w: &World) {
+        if self.s5.is_none() || w.people[self.i].asleep { return; }
+        let tick = w.tick;
+        let t = self.sensed_tod(w);
+        let day = self.day();
+        let stamp = day as u32 + 1;
+        { let m = &self.m; self.s5.as_mut().unwrap().ents.observe(m, tick); }
+        let seen: Vec<(usize, i16, i32, i32)> = self.m.last.percepts.iter().filter(|p| self.m.last.now(p)).filter_map(|p| self.person_of_node(p.node).map(|j| (j, p.place.map_or(-1, |x| x as i16), p.x, p.y))).collect();
+        let tom_on = self.s5.as_ref().unwrap().cfg.tom;
+        let mut checks: Vec<(usize, usize, bool)> = vec![];
+        for &(j, pi, x, y) in &seen {
+            let kind = if pi >= 0 { self.held_kind(pi as usize) } else { -1 };
+            if tom_on {
+                let s5 = self.s5.as_ref().unwrap();
+                if s5.models[j].checked[t] != stamp {
+                    if let Some((pp, _)) = tom::predict_where(&s5.models, j, t) { checks.push((j, tom::CH_WHERE, pp == pi)); self.s5.as_mut().unwrap().models[j].checked[t] = stamp; }
+                }
+                if let Some(k) = self.s5.as_mut().unwrap().models[j].sighting(pi, t, kind, tick) { checks.push((j, tom::CH_NEXT, k)); }
+            }
+            let s5 = self.s5.as_mut().unwrap();
+            if let Some(b) = s5.belt.as_mut().filter(|_| s5.wondered[j]) {
+                let p = if pi >= 0 { pi as i32 } else { NONE };
+                if s5.told[j].0 != p || tick >= s5.told[j].1 + RETELL {
+                    s5.told[j] = (p, tick);
+                    b.clock = Some((day, t as i32));
+                    let f0 = b.stats.tell_fuel;
+                    b.tell(rec_of(&[(F::Kind, kind::SEEN), (F::Who, j as i32), (F::Place, p), (F::X, x), (F::Y, y)]), tick);
+                    s5.stats.tell_fuel += b.stats.tell_fuel - f0;
+                }
+            }
+        }
+        // Absence: I am at the place I expect someone at, now, and they are not in sight.
+        if tom_on {
+            let (bx, by) = (w.people[self.i].x, w.people[self.i].y);
+            if let Some(here) = self.m.place_index_at(bx, by) {
+                let (hx, hy) = self.place_xy(here);
+                if crate::mind::d2(bx, by, hx, hy) <= (PLACE_RADIUS / 2) * (PLACE_RADIUS / 2) {
+                    for j in 0..self.pnode.len() {
+                        if j == self.i || seen.iter().any(|x| x.0 == j) { continue; }
+                        let s5 = self.s5.as_ref().unwrap();
+                        if s5.models[j].checked[t] == stamp || tom::total(&s5.models[j].sched[t]) < tom::MIN_VOTES { continue; }
+                        if tom::confident(&s5.models[j].sched[t]) == Some(here as i16) { checks.push((j, tom::CH_WHERE, false)); self.s5.as_mut().unwrap().models[j].checked[t] = stamp; }
+                    }
+                }
+            }
+        }
+        for (j, ch, k) in checks { self.s5_check(j, ch, k); }
+    }
+
+    /// Hearing, for the model of what others know and say. `grounded`: for a claim, whether it
+    /// grounded in my map (Some(conflicting with my own belief?)), or failed (None).
+    pub fn s5_heard(&mut self, u: &Utterance, grounded: Option<Option<bool>>) {
+        let Some(s5) = self.s5.as_ref() else { return };
+        if !s5.cfg.tom { return; }
+        let a = u.speaker;
+        if a == self.i || a >= s5.models.len() { return; }
+        match &u.say {
+            Say::AskWater | Say::AskOther(_) => {
+                // I expect others to know what I know (false consensus), until I've heard them ask.
+                let thing = match &u.say { Say::AskOther(wd) => *wd, _ => tom::WATER };
+                let i_know = if thing == tom::WATER { !self.water_things().is_empty() } else { self.lex_place(thing).is_some() };
+                let asked_before = s5.models[a].asked.contains(&thing);
+                self.s5_check(a, tom::CH_KNOWS, !(i_know && !asked_before));
+                let s5 = self.s5.as_mut().unwrap();
+                if !asked_before && s5.models[a].asked.len() < 16 { s5.models[a].asked.push(thing); }
+            }
+            Say::Tell(_) | Say::Remind(_) | Say::Correct(_) => {
+                match grounded { None => self.s5_check(a, tom::CH_SAYS, false), Some(Some(true)) => self.s5_check(a, tom::CH_SAYS, false), Some(Some(false)) => self.s5_check(a, tom::CH_SAYS, true), Some(None) => {} }
+            }
+            Say::Gossip { about, good } => {
+                let j = *about as usize;
+                if j < self.pnode.len() && j != self.i { let wm = self.warmth(j); if wm.abs() >= 200 { self.s5_check(a, tom::CH_SAYS, (wm > 0) == *good); } }
+            }
+            _ => {}
+        }
+    }
+
+    /// A night: the models fade; the habit-maker runs.
+    pub fn s5_night(&mut self, tick: u32) {
+        let day = self.day();
+        let Some(s5) = self.s5.as_mut() else { return };
+        for m in s5.models.iter_mut() { m.night(); }
+        if let Some(b) = s5.belt.as_mut() {
+            b.clock = Some((day, api::NIGHT_TOD as i32));
+            let f0 = b.stats.sleep_fuel;
+            b.sleep(tick);
+            s5.stats.sleep_fuel += b.stats.sleep_fuel - f0;
+        }
+    }
+}

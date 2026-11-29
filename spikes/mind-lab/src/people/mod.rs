@@ -1,12 +1,16 @@
 //! People: the teaching scenarios' species (stage 2). Four people in a valley, talking through
 //! in-world sound, writing notes and drawing maps; each grounds what it hears in its own nodes.
 
+pub mod api;
 pub mod fox_demo;
 pub mod person;
 pub mod runs;
 pub mod scenarios;
 pub mod sim;
+pub mod sound;
 pub mod species;
+pub mod stage5;
 pub mod talk;
+pub mod tom;
 pub mod viewer;
 pub mod world;

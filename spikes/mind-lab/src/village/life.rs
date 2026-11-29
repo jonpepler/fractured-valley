@@ -138,7 +138,7 @@ pub fn hear_gossip(p: &mut Person, heard: &[(Utterance, i32, bool)]) {
 /// Gossip told: someone I feel strongly about is on my mind, and a companion I like is near.
 fn gossip(p: &mut Person, w: &World) -> Option<(Say, Option<usize>, i32)> {
     let tick = w.tick;
-    if w.dusk || p.village.as_ref().unwrap().no_gossip { return None; }
+    if p.evening(w) || p.village.as_ref().unwrap().no_gossip { return None; }
     let me = (w.people[p.i].x, w.people[p.i].y);
     // A companion in sight and in talking distance (my percepts), that I don't dislike.
     // (Stage 3 of round 2: someone in sight now, not merged in from the ticks between thinks.)
@@ -168,10 +168,11 @@ fn hunt_life(p: &mut Person, w: &World) {
     let holding = h.plan.as_ref().is_some_and(|hp| p.m.held.intent == Some(hp.node));
     if holding { p.village.as_mut().unwrap().plan_seen = tick; }
     // Over: a plan (or the idea) not held for a while, or the day ending.
-    let stale = (h.plan.is_some() || h.lead.is_some()) && (w.dusk || tick > p.village.as_ref().unwrap().plan_seen + PLAN_OVER);
+    let evening = p.evening(w);
+    let stale = (h.plan.is_some() || h.lead.is_some()) && (evening || tick > p.village.as_ref().unwrap().plan_seen + PLAN_OVER);
     if stale { reset_hunt(p); return; }
     let h = p.hunt.as_ref().unwrap();
-    if h.plan.is_some() || h.lead.is_some() || w.dusk { return; }
+    if h.plan.is_some() || h.lead.is_some() || evening { return; }
     let life = p.village.as_ref().unwrap();
     if life.led_at.is_some_and(|t| tick < t + HUNT_GAP) { return; }
     let hungry = w.village.as_ref().map_or(0, |v| v.hunger[p.i]) >= HUNT_HUNGER;

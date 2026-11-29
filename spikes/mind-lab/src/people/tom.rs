@@ -1,0 +1,141 @@
+//! Round 2, stage 5 (9.7): **theory of mind.** A person models each other person on that
+//! person's entity node: where they will be when (a schedule by time of day), where they go next
+//! from where they are (a sequence of places), what they are after there (the kind of thing the
+//! place holds, in the observer's own map), what they know (from what they ask and say), and what
+//! they will say (what I believe myself). Every part is a prediction learnt from this mind's own
+//! watching and hearing: sightings in sight now (`Report::now`), placed in its own learnt places,
+//! at its own sensed time of day (`api::tod_of`), and utterances that reached it.
+//!
+//! **A broken prediction about a person is a surprise** (`Check`): the person comes to mind, and
+//! (with `fluency` on) it is evidence about them, as an episode is: a broken prediction cools the
+//! feeling a little, a kept one warms it a little (familiarity breeds liking: Zajonc 1968; a
+//! mismatch is "not like us": the Culture section of decisions 09). The same rule for everyone;
+//! there is no label for anyone. `Model::odd` is the running share of broken predictions about a
+//! person: what "not like us" is, as a number, for measures only.
+//!
+//! Hand-written (listed in the stage note): the schedule's shape (3 places per time of day, votes
+//! of 1 a sighting, a vote on a change of place or every `VOTE_GAP` ticks, fading by 1/8 a night),
+//! when a prediction is confident enough to be checked (`MIN_VOTES`, half the votes), checking
+//! each person's whereabouts at most once per time of day per day, the back-off to "people in
+//! general" (the sum of my models) for someone I have no schedule for, false consensus for
+//! knowledge (I expect others to know what I know, until I have heard them ask), and the evidence
+//! per check (`EV_PREDICT`).
+
+use super::api::TOD_N;
+use std::hash::{Hash, Hasher};
+
+pub const CH_WHERE: usize = 0;
+pub const CH_NEXT: usize = 1;
+pub const CH_KNOWS: usize = 2;
+pub const CH_SAYS: usize = 3;
+pub const CHANNELS: usize = 4;
+pub const CH_NAMES: [&str; CHANNELS] = ["where", "next", "knows", "says"];
+
+/// A prediction is checked when the schedule holds at least this many votes for that time, and
+/// the top place has at least half of them.
+pub const MIN_VOTES: i32 = 3;
+/// A sighting votes when the person is at a new place, or every this many ticks at the same one.
+pub const VOTE_GAP: u32 = 10;
+/// Evidence about a person (thousandths of an event, as `person::EV_*`) for each prediction kept
+/// (warmth up) or broken (warmth down): a tenth of an event, a seventh of a piece of gossip.
+pub const EV_PREDICT: i32 = 100;
+/// A broken prediction brings the person to mind this strongly.
+pub const SURPRISE_CUE: i32 = 300;
+
+/// Votes for up to 3 values: (value, weight), strongest first after each vote.
+pub type Votes = [(i16, i16); 3];
+pub fn vote(v: &mut Votes, x: i16) {
+    if let Some(e) = v.iter_mut().find(|e| e.1 > 0 && e.0 == x) { e.1 = e.1.saturating_add(1); }
+    else { let k = (0..3).min_by_key(|&k| (v[k].1, k)).unwrap(); let w = v[k].1; v[k] = (x, w + 1); }
+    v.sort_by_key(|e| (std::cmp::Reverse(e.1), e.0));
+}
+pub fn total(v: &Votes) -> i32 { v.iter().map(|e| e.1 as i32).sum() }
+/// The top value if confident (`MIN_VOTES`, at least half).
+pub fn confident(v: &Votes) -> Option<i16> { let t = total(v); (t >= MIN_VOTES && v[0].1 as i32 * 2 >= t).then_some(v[0].0) }
+fn fade(v: &mut Votes) { for e in v.iter_mut() { e.1 -= e.1 / 8 + (e.1 == 1) as i16; } }
+
+/// One mind's model of one other person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    /// Where, by time of day: my place index, or −1 (seen away from any place of mine).
+    pub sched: [Votes; TOD_N],
+    /// Where next, from a place: (from, votes over the next place).
+    pub next: Vec<(i16, Votes)>,
+    /// What they are after, by time of day: the kind of thing the place holds in my map (−1 none).
+    pub want: [Votes; TOD_N],
+    /// Where I last saw them (my place index, −1 none) and when I last voted.
+    pub place: i16, pub voted: u32, pub seen: bool,
+    /// The day (+1) each time of day's whereabouts was last checked.
+    pub checked: [u32; TOD_N],
+    /// Things (landmark words, or `WATER`) I have heard them ask about: they don't know these.
+    pub asked: Vec<u32>,
+    /// Predictions kept and broken, by channel; and the running share broken (per mille).
+    pub hits: [u32; CHANNELS], pub misses: [u32; CHANNELS], pub odd: i32,
+}
+pub const WATER: u32 = u32::MAX - 1;
+impl Default for Model {
+    fn default() -> Self { Model { sched: [[(-1, 0); 3]; TOD_N], next: vec![], want: [[(-1, 0); 3]; TOD_N], place: -1, voted: 0, seen: false, checked: [0; TOD_N], asked: vec![], hits: [0; CHANNELS], misses: [0; CHANNELS], odd: 0 } }
+}
+impl Hash for Model {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.sched.hash(h); h.write_u64(self.next.len() as u64); for x in &self.next { x.hash(h); } self.want.hash(h);
+        self.place.hash(h); self.voted.hash(h); self.seen.hash(h); self.checked.hash(h); self.asked.hash(h); self.hits.hash(h); self.misses.hash(h); self.odd.hash(h);
+    }
+}
+impl Model {
+    pub fn checks(&self) -> u32 { self.hits.iter().sum::<u32>() + self.misses.iter().sum::<u32>() }
+    /// Record a kept (`true`) or broken prediction on a channel.
+    pub fn check(&mut self, ch: usize, kept: bool) {
+        if kept { self.hits[ch] += 1; } else { self.misses[ch] += 1; }
+        self.odd += ((if kept { 0 } else { 1000 }) - self.odd) / 8;
+    }
+    pub fn next_votes(&self, from: i16) -> Option<&Votes> { self.next.iter().find(|x| x.0 == from).map(|x| &x.1) }
+    /// A sighting at place `p` (−1 none) at time of day `t`, the thing held there `kind` (−1 none).
+    /// Returns the next-place prediction it tested, if any: Some(kept).
+    pub fn sighting(&mut self, p: i16, t: usize, kind: i16, tick: u32) -> Option<bool> {
+        let mut tested = None;
+        if p != self.place && self.place >= 0 && p >= 0 {
+            if let Some(n) = self.next_votes(self.place).and_then(confident) { tested = Some(n == p); }
+            let from = self.place;
+            match self.next.iter_mut().find(|x| x.0 == from) { Some(x) => vote(&mut x.1, p), None => { if self.next.len() < 24 { let mut v = [(-1, 0); 3]; vote(&mut v, p); self.next.push((from, v)); self.next.sort_by_key(|x| x.0); } } }
+        }
+        if !self.seen || p != self.place || tick >= self.voted + VOTE_GAP {
+            vote(&mut self.sched[t], p); vote(&mut self.want[t], kind);
+            self.voted = tick;
+        }
+        if p >= 0 { self.place = p; }
+        self.seen = true;
+        tested
+    }
+    pub fn night(&mut self) {
+        for v in self.sched.iter_mut().chain(self.want.iter_mut()) { fade(v); }
+        for x in self.next.iter_mut() { fade(&mut x.1); }
+        self.next.retain(|x| total(&x.1) > 0);
+    }
+    pub fn bytes(&self) -> usize { std::mem::size_of::<Model>() + self.next.len() * 14 + self.asked.len() * 4 }
+}
+
+/// "People in general" at a time of day: the sum of my schedules for everyone (the back-off for
+/// someone I have no schedule for yet).
+pub fn pooled(models: &[Model], t: usize, skip: usize) -> Votes {
+    let mut acc: Vec<(i16, i32)> = vec![];
+    for (j, m) in models.iter().enumerate() {
+        if j == skip { continue; }
+        for &(p, w) in &m.sched[t] { if w > 0 { match acc.iter_mut().find(|x| x.0 == p) { Some(x) => x.1 += w as i32, None => acc.push((p, w as i32)) } } }
+    }
+    acc.sort_by_key(|x| (std::cmp::Reverse(x.1), x.0));
+    let mut v: Votes = [(-1, 0); 3];
+    let rest: i32 = acc.iter().skip(2).map(|x| x.1).sum();
+    for (k, x) in acc.iter().take(2).enumerate() { v[k] = (x.0, x.1.min(i16::MAX as i32) as i16); }
+    // The rest, lumped, so a scattered "people in general" is not confident.
+    if rest > 0 { v[2] = (i16::MIN, rest.min(i16::MAX as i32) as i16); }
+    v
+}
+
+/// Where I predict person `j` to be at time of day `t`: their own schedule if I have one for that
+/// time, else people in general. (place, from their own schedule?)
+pub fn predict_where(models: &[Model], j: usize, t: usize) -> Option<(i16, bool)> {
+    let own = &models[j].sched[t];
+    if total(own) >= MIN_VOTES { return confident(own).map(|p| (p, true)); }
+    confident(&pooled(models, t, j)).filter(|&p| p != i16::MIN).map(|p| (p, false))
+}
