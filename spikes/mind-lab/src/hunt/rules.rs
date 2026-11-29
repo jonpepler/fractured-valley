@@ -84,6 +84,15 @@ pub fn mind_fingerprint() -> u64 {
         l::HUNT_HUNGER as i64, l::HUNT_GAP as i64, l::PLAN_OVER as i64,
         s5::Q_GAP as i64, s5::Q_GAIN as i64, s5::RETELL as i64, tom::MIN_VOTES as i64, tom::VOTE_GAP as i64, tom::EV_PREDICT as i64, tom::SURPRISE_CUE as i64, api::TOD_CUE as i64];
     let mut x: u64 = 0xcbf29ce484222325;
-    for v in vals { for b in v.to_le_bytes() { x ^= b as u64; x = x.wrapping_mul(0x100000001b3); } }
+    let mut put = |v: i64| { for b in v.to_le_bytes() { x ^= b as u64; x = x.wrapping_mul(0x100000001b3); } };
+    for v in vals { put(v); }
+    // (Review: constants alone miss rules written as code.) Fixed cases of the code: the light and
+    // the time of day it gives, the thresholds a check uses, and the waiter's held expectation.
+    for t in (0..301).step_by(7) { let l = api::light_at(t); put(l.level as i64); put(l.east as i64); put(api::tod_of(l) as i64); }
+    for v in [m::IGNORE_BELOW as i64, crate::people::person::KNOWS_AT as i64, api::SUNSET as i64, api::EVENING as i64, api::NIGHT_TOD as i64, tom::CHANNELS as i64] { put(v); }
+    let mut votes: tom::Votes = [(-1, 0); 3];
+    for p in [3i16, 3, 5, 3, 7, 5, 3] { tom::vote(&mut votes, p); put(tom::confident(&votes).unwrap_or(-9) as i64); }
+    let d = s5::S5Config::default();
+    for b in [d.strict, d.tom, d.fluency, d.questions, d.habits, d.alone] { put(b as i64); }
     x
 }

@@ -33,6 +33,9 @@
 //! | `w.people.len()` at founding (everyone in the valley gets a node) | `species::found_in` | kept: who exists is founding knowledge; a stranger's node starts unanchored in meaning (no feeling, no history) |
 //! | founding positions of the others (`w.people[j]` at tick 0) | `species::found_in` | kept: founding |
 //! | the measures (`village::runs::place_class`, hunts' outcomes) | runs | not minds: never read by a mind |
+//! | (review) the body's evening sleepiness (`Body::drowsy`), computed by the world from its dusk flag | the mind's fatigue | **kept, and not yet replaced**: it is the body's circadian clock, but it is set by the world's clock, not the light. To move to the light in stage 6 |
+//! | (review) things are seen through rocks and huts (only people and deer are occluded), and a bush's fruit is seen as available or not | `World::sense` | kept: the world's sight rules (stage 4 agreed line of sight for people and deer only) |
+//! | (review) a voice is located exactly where it was spoken (`Utterance::x, y`) | hearing, asking by ear | kept: hearing gives the place exactly; a coarser ear is a world-sim change |
 
 use super::scenarios::DAY;
 use super::world::World;

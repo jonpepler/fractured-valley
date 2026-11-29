@@ -82,6 +82,9 @@ pub struct S5Stats {
     /// answered, scored the same way: the same questions, so habits and thinking are paired.
     /// Computed read-only (`Mind::imagine` changes nothing); its cost is not counted anywhere.
     pub right_shadow: u32, pub scored_shadow: u32,
+    /// (Measures only, review) the mind's own theory-of-mind model as an answer: where I last saw
+    /// them (`Model::place`), scored the same way on every question, in both arms.
+    pub right_last: u32, pub scored_last: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -206,6 +209,8 @@ impl Person {
         } else { self.s5.as_mut().unwrap().stats.by_habit += 1; }
         // Scored (measures only: where `j` really is).
         let right = right_of(self, &answer);
+        let last = self.s5.as_ref().unwrap().models[j].place;
+        if last >= 0 { if let Some(r) = right_of(self, &[(self.m.place_nodes[last as usize], 0)]) { let s5 = self.s5.as_mut().unwrap(); s5.stats.scored_last += 1; s5.stats.right_last += r as u32; } }
         let s5 = self.s5.as_mut().unwrap();
         if let Some(r) = right { if by_habit { s5.stats.scored_habit += 1; s5.stats.right_habit += r as u32; } else { s5.stats.scored_think += 1; s5.stats.right_think += r as u32; } }
         s5.answer = answer.iter().map(|x| x.0).collect();

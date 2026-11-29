@@ -19,7 +19,9 @@ const BRYN: usize = 1;
 /// One night's stage-5 measures.
 #[derive(Default, Clone)]
 struct Night { warm_in: f64, warm_out: f64, odd_new: f64, odd_local: f64, miss_new: u32, check_new: u32, miss_local: u32, check_local: u32,
-    ash_miss: u32, ash_check: u32, bryn_ash_miss: u32, ash_right: u32, ash_right_notod: u32, ash_right_last: u32, ash_scored: u32 }
+    ash_miss: u32, ash_check: u32, bryn_ash_miss: u32, ash_right: u32, ash_right_notod: u32, ash_right_last: u32, ash_scored: u32,
+    /// (Review) the same, only on ticks when Ash is out of Bryn's sight.
+    o_right: u32, o_notod: u32, o_last: u32, o_scored: u32 }
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -33,8 +35,8 @@ fn main() {
     let (runs, daysf, habitsf) = (f("runs"), f("days"), f("habits"));
     writeln!(runs.lock().unwrap(), "seed,mode,n,days,hash,brain_us_per_mind_tick,visits_per_mind_tick,thinks,meals,drinks,gossip,help,proposals,caught,gored,surprised,said,heard_per_tick,trust1,warmth1,warm_sat,total_b,places,danger_ticks,surprised_per_1000_thinks,\
 questions,by_habit,thought,refused,think_visits,habit_ask_fuel,habit_tell_fuel,habit_sleep_fuel,right_think,scored_think,right_habit,scored_habit,came,habits_made,habit_shapes,people_with_habits,belt_b,s5_b,\
-tom_hits_where,tom_miss_where,tom_hits_next,tom_miss_next,tom_hits_knows,tom_miss_knows,tom_hits_says,tom_miss_says,tells,reminds,joiners,breach_beliefs,breach_pairs,hunts_led,solo_hunts,strikes,right_shadow,scored_shadow").unwrap();
-    writeln!(daysf.lock().unwrap(), "seed,mode,day,warmth_to_newcomer,newcomer_warmth_out,odd_newcomer,odd_locals,miss_newcomer,checks_newcomer,miss_locals,checks_locals,ash_miss,ash_checks,bryn_ash_miss,ash_right,ash_right_notod,ash_right_last,ash_scored,meals,drinks,gossip").unwrap();
+tom_hits_where,tom_miss_where,tom_hits_next,tom_miss_next,tom_hits_knows,tom_miss_knows,tom_hits_says,tom_miss_says,tells,reminds,joiners,breach_beliefs,breach_pairs,hunts_led,solo_hunts,strikes,right_shadow,scored_shadow,right_last,scored_last,run_s").unwrap();
+    writeln!(daysf.lock().unwrap(), "seed,mode,day,warmth_to_newcomer,newcomer_warmth_out,odd_newcomer,odd_locals,miss_newcomer,checks_newcomer,miss_locals,checks_locals,ash_miss,ash_checks,bryn_ash_miss,ash_right,ash_right_notod,ash_right_last,ash_scored,meals,drinks,gossip,out_right,out_right_notod,out_right_last,out_scored").unwrap();
     writeln!(habitsf.lock().unwrap(), "seed,mode,person,night,role,shape,asked_after,score,acc,bytes,fuel_per_ask").unwrap();
     let from: u64 = std::env::var("FV_SEED_FROM").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
     let jobs: Vec<(u64, String)> = (from..from + seeds as u64).flat_map(|s| modes.iter().map(move |m| (s, m.clone()))).collect();
@@ -73,6 +75,9 @@ tom_hits_where,tom_miss_where,tom_hits_next,tom_miss_next,tom_hits_knows,tom_mis
                                 cur.ash_right += (p == truth as i16) as u32;
                                 cur.ash_right_notod += (all[0].0 == truth as i16) as u32;
                                 cur.ash_right_last += (m.place == truth as i16) as u32;
+                                if !b.m.last.percepts.iter().any(|p| p.node == b.pnode[ASH] && b.m.last.now(p)) {
+                                    cur.o_scored += 1; cur.o_right += (p == truth as i16) as u32; cur.o_notod += (all[0].0 == truth as i16) as u32; cur.o_last += (m.place == truth as i16) as u32;
+                                }
                             } }
                         }
                     } }
@@ -102,7 +107,10 @@ tom_hits_where,tom_miss_where,tom_hits_next,tom_miss_next,tom_hits_knows,tom_mis
                     cur.bryn_ash_miss = cb - prev_bryn; prev_bryn = cb;
                     nights.push(std::mem::take(&mut cur));
                 };
+                let t_run = std::time::Instant::now();
                 let (rec, v) = run_with(&s, 1, None, &mut after);
+                // (Review) the whole run, nights (and the habit-maker) included: wall time, rough.
+                let run_s = t_run.elapsed().as_secs_f64();
                 let st = stats(&v);
                 let mut trust1 = 0i64; let mut warm1 = 0i64; let mut hot = 0;
                 for p in &v.folk { for j in 0..n { if j == p.i { continue; } trust1 += p.trust(j) as i64; let w = p.warmth(j); warm1 += w as i64; if w >= 900 { hot += 1 } } }
@@ -132,21 +140,21 @@ tom_hits_where,tom_miss_where,tom_hits_next,tom_miss_next,tom_hits_knows,tom_mis
                     joiners += h.log.decisions.iter().filter(|d| d.2).count() as u32;
                     if let Some(s4) = h.s4.as_ref() { breaches += s4.log.blamed_breach.len() as u32; for b in &s4.log.blamed_breach { if !bpairs.contains(&(p.i, b.1)) { bpairs.push((p.i, b.1)); } } }
                 } }
-                let line = format!("{seed},{mode},{n},{days},{:016x},{:.2},{:.2},{},{},{},{},{},{},{},{},{},{},{:.3},{:.1},{:.1},{:.4},{:.0},{:.2},{},{:.2},{},{},{},{},{},{},{},{},{},{},{},{},{},{made},{},{with},{belt_b},{s5_b},{},{},{},{},{},{},{},{},{tells},{reminds},{joiners},{breaches},{},{},{},{},{},{}",
+                let line = format!("{seed},{mode},{n},{days},{:016x},{:.2},{:.2},{},{},{},{},{},{},{},{},{},{},{:.3},{:.1},{:.1},{:.4},{:.0},{:.2},{},{:.2},{},{},{},{},{},{},{},{},{},{},{},{},{},{made},{},{with},{belt_b},{s5_b},{},{},{},{},{},{},{},{},{tells},{reminds},{joiners},{breaches},{},{},{},{},{},{},{},{},{:.2}",
                     rec.hash, rec.brain_ns as f64 / 1e3 / (rec.ticks as f64 * n as f64), rec.visits as f64 / (rec.ticks as f64 * n as f64), tot(&|s| s.thinks),
                     sum_day(&|d| d.meals), sum_day(&|d| d.drinks), sum_day(&|d| d.gossip), sum_day(&|d| d.help), sum_day(&|d| d.proposals), sum_day(&|d| d.caught), sum_day(&|d| d.gored), sum_day(&|d| d.surprised), sum_day(&|d| d.said),
                     rec.heard as f64 / (rec.ticks as f64 * n as f64), trust1 as f64 / pairs, warm1 as f64 / pairs, hot as f64 / pairs, mean(&|s| s.total()), mean(&|s| s.place_count), rec.danger.iter().sum::<u32>(),
                     sum_day(&|d| d.surprised) as f64 * 1000.0 / tot(&|s| s.thinks).max(1) as f64,
                     ss(&|x| x.questions as u64), ss(&|x| x.by_habit as u64), ss(&|x| x.thought as u64), ss(&|x| x.refused as u64), ss(&|x| x.think_visits), ss(&|x| x.habit_fuel), ss(&|x| x.tell_fuel), ss(&|x| x.sleep_fuel),
                     ss(&|x| x.right_think as u64), ss(&|x| x.scored_think as u64), ss(&|x| x.right_habit as u64), ss(&|x| x.scored_habit as u64), ss(&|x| x.came as u64), shapes.len(),
-                    th[0], tm[0], th[1], tm[1], th[2], tm[2], th[3], tm[3], bpairs.len(), tot(&|s| s.hunts_led), tot(&|s| s.solo), v.w.deer.iter().map(|d| d.missed).sum::<u32>(), ss(&|x| x.right_shadow as u64), ss(&|x| x.scored_shadow as u64));
+                    th[0], tm[0], th[1], tm[1], th[2], tm[2], th[3], tm[3], bpairs.len(), tot(&|s| s.hunts_led), tot(&|s| s.solo), v.w.deer.iter().map(|d| d.missed).sum::<u32>(), ss(&|x| x.right_shadow as u64), ss(&|x| x.scored_shadow as u64), ss(&|x| x.right_last as u64), ss(&|x| x.scored_last as u64), run_s);
                 writeln!(runs.lock().unwrap(), "{line}").unwrap();
                 {
                     let mut df = daysf.lock().unwrap();
                     for (d, x) in nights.iter().enumerate() {
                         let dr = rec.day.get(d).copied().unwrap_or_default();
-                        writeln!(df, "{seed},{mode},{d},{:.1},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{}", x.warm_in, x.warm_out, x.odd_new, x.odd_local, x.miss_new, x.check_new, x.miss_local, x.check_local,
-                            x.ash_miss, x.ash_check, x.bryn_ash_miss, x.ash_right, x.ash_right_notod, x.ash_right_last, x.ash_scored, dr.meals, dr.drinks, dr.gossip).unwrap();
+                        writeln!(df, "{seed},{mode},{d},{:.1},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}", x.warm_in, x.warm_out, x.odd_new, x.odd_local, x.miss_new, x.check_new, x.miss_local, x.check_local,
+                            x.ash_miss, x.ash_check, x.bryn_ash_miss, x.ash_right, x.ash_right_notod, x.ash_right_last, x.ash_scored, dr.meals, dr.drinks, dr.gossip, x.o_right, x.o_notod, x.o_last, x.o_scored).unwrap();
                     }
                 }
                 let _ = ARRIVE;
