@@ -127,6 +127,8 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
     let mut rest = 0u32;
     let mut stress = 0i32;
     let mut dog_seen: Option<u32> = None;
+    // (Review: where the dog was seen, not where it is now.)
+    let mut dog_at: Option<usize> = None;
     let mut curious = false;
     let mut path_taken: Vec<usize> = vec![here];
     let mut out = Run { variant, habit, days: vec![], made: vec![], final_tools: vec![], hash: 0, bytes: 0, bound: vec![] };
@@ -149,7 +151,7 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
         // The dog, seen from here or next door.
         if let Some(dp) = w.dog { if dp == here || linked(&w.links, here, dp) {
             if dog_seen.is_none_or(|s| t >= s + 30) { belt.tell(rec_of(&[(F::Kind, kind::SURPRISE), (F::Place, dp as i32), (F::Val, 800)]), t); }
-            dog_seen = Some(t); stress = 900;
+            dog_seen = Some(t); dog_at = Some(dp); stress = 900;
         } }
         if rest > 0 { rest -= 1; } else if here == goal {
             // Arrived: rest, then the next goal.
@@ -165,7 +167,7 @@ pub fn travel(seed: u64, who: usize, habit: Habit, days: u32, variant: Variant, 
             curious = variant != Variant::Think && hash(seed, who as u64, gi as u64, 0xc0de) % 20 == 0;
         } else {
             if journey_best == 0 { journey_best = bfs(&w.links, here, goal, None).0.map_or(0, |p| p.len() as u32 - 1); day.best += journey_best; }
-            let avoid = dog_seen.filter(|&s| t < s + 60).and(w.dog);
+            let avoid = dog_seen.filter(|&s| t < s + 60).and(dog_at);
             let reach = Reach { brain: Brain::Slow, stress, cut: 880 };
             let ctx = rec_of(&[(F::Place, here as i32), (F::Goal, goal as i32)]);
             let mut next = None;

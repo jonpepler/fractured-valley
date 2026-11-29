@@ -30,6 +30,8 @@ pub fn temperaments(seed: u64, set: usize) -> [Temperament; PEOPLE] {
         _ => std::array::from_fn(|i| Temperament::seeded(seed ^ 0x4e7, i as u32)),
     }
 }
+/// How far off (cells) each hunter's belief of the deer's meadow may be (round 1's staging).
+pub const DEER_PACING: i32 = 2;
 /// How long a hunt lasts (ticks) if the deer isn't caught.
 pub const HUNT_TICKS: u32 = 220;
 
@@ -102,7 +104,7 @@ pub fn build(c: &Case) -> Valley {
     }).collect();
     let mut v = Valley::new(w, folk);
     v.deer_minds = vec![deer::mind(&v.w, 0)];
-    for i in 0..PEOPLE { hunter::found(&mut v.folk[i], &v.w, Some(m0), 2); }
+    for i in 0..PEOPLE { hunter::found(&mut v.folk[i], &v.w, Some(m0), DEER_PACING); }
     match c.mode {
         Mode::Planned => { v.folk[ASH].hunt.as_mut().unwrap().lead = Some(Target::Deer); }
         Mode::Solo => { for i in 0..PEOPLE { start_solo(&mut v.folk[i], 0); } }
@@ -122,6 +124,8 @@ pub struct Outcome {
     /// 1 agree, 2 decline), and role.
     pub proposed: Option<u32>, pub signal: Option<u32>, pub replans: u32,
     pub joined: u32, pub declined: u32, pub silent: u32,
+    /// (Review) People who accepted any plan (`joined` counts decisions, re-plans included).
+    pub joiners: u32,
     /// Breaches noticed in all minds, by kind (out of place, too fast, missing), and what followed
     /// (kept, re-planned, abandoned, improvised).
     pub breaches: [u32; 3], pub reactions: [u32; 4],
@@ -160,6 +164,7 @@ pub fn finish(o: &mut Outcome, v: &Valley) {
     for p in &v.folk {
         let h = p.hunt.as_ref().unwrap();
         for dcs in &h.log.decisions { if dcs.2 { o.joined += 1 } else if dcs.4 == 2 { o.declined += 1 } else { o.silent += 1 } }
+        if h.log.decisions.iter().any(|d| d.2) { o.joiners += 1; }
         for r in &h.log.reactions {
             o.breaches[(r.3 as usize).min(2)] += 1;
             if r.4 != u8::MAX { o.reactions[r.4 as usize] += 1; }

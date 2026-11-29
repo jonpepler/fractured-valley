@@ -663,6 +663,8 @@ pub struct ProcState {
     pub running: Option<u32>,
     /// A procedure reported back (arrived, lost its target, its plan broke): think now.
     pub wake: bool,
+    /// (Review sensitivity) no context injection for the running procedure.
+    pub no_context: bool,
 }
 
 /// Round 2 (9.8): a node in cold storage: everything that tied it into the graph, kept so a cue
@@ -1379,7 +1381,7 @@ impl<S: Store> Mind<S> {
         if let Some(pl) = here { inject.push((self.place_nodes[pl], w_of(PLACE_CONTEXT, g))); }
         // Round 2, stage 4: what I am doing is context, as where I am is: a running procedure's
         // node is injected as the place underfoot is (that is its commitment, besides the margin).
-        if let Some(r) = self.procs.running { inject.push((r, w_of(PLACE_CONTEXT, g))); }
+        if let Some(r) = self.procs.running.filter(|_| !self.procs.no_context) { inject.push((r, w_of(PLACE_CONTEXT, g))); }
         inject.extend_from_slice(&s.cues);
         let pain_rise = (fx.pain - self.prev_pain).max(0);
         self.prev_pain = fx.pain;

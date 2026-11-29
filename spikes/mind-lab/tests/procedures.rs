@@ -44,13 +44,18 @@ fn planning_reads_only_beliefs_and_has_a_cost_ceiling() {
     println!("stressed: {:?} bound {} ceiling {}", r.method, r.bound, r.ceiling);
     assert_eq!(r.method, Method::Refused);
     assert_eq!(r.route, vec![(50, 20)]);
-    // A hunter's belief is its own mind's: moving the world's rock (unseen) and the deer leaves it.
+    // (Review: the first version never stepped the world.) A hunter's belief is its own mind's:
+    // move the deer out of everyone's sight and run the valley; the belief of where the deer is
+    // stays where the hunter last saw it, not where the deer is.
     let mut v = build4(&Case4::new(4, 1, Arm::Alone, true));
     let hp = v.folk[1].hunt.as_ref().unwrap().plan.clone().unwrap();
     let before = v.folk[1].belief(&hp);
-    for t in v.w.things.iter_mut() { t.x = (t.x + 7) % 60; }
-    v.w.deer[0].x = 5; v.w.deer[0].y = 5;
-    assert_eq!(v.folk[1].belief(&hp), before, "planning knows only what the mind believes");
+    v.w.deer[0].x = 62; v.w.deer[0].y = 38; v.w.deer[0].px = 62; v.w.deer[0].py = 38;
+    let order: Vec<usize> = (0..4).collect();
+    for _ in 0..3 { v.step(1, &order); }
+    let seen = v.w.people.iter().any(|p| (p.x - 62).abs().max((p.y - 38).abs()) <= 10);
+    assert!(!seen);
+    assert_eq!(v.folk[1].belief(&hp).watchers, before.watchers, "planning knows only what the mind believes");
 }
 
 #[test]
@@ -152,5 +157,6 @@ fn stage4_is_deterministic() {
     let _ = BETRAY_TICKS;
 }
 
-/// Pinned when stage 4 was written (native and wasm32 agree: `tests/determinism.rs`).
-const PINNED: [u64; 4] = [0xa480e6bd84457bac, 0xf2bd0d45a14925b2, 0xb40c945132c902cc, 0x96e13df69c23a788];
+/// Pinned when stage 4 was written; re-pinned after review (the stalker goal fix). Native and
+/// wasm32 agree (`tests/determinism.rs`).
+const PINNED: [u64; 4] = [0x7f0ca8f390d382cf, 0xa361bd7f54515e3b, 0x1f2e385cf79796e7, 0xd78b4d86710980e1];

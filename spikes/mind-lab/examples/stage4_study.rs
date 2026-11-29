@@ -19,11 +19,11 @@ fn par<T: Send>(n: u64, f: impl Fn(u64) -> T + Sync) -> Vec<T> {
 }
 
 fn row(o: &Outcome, x: &Extra) -> String {
-    format!("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}", x.stress_sum / x.person_ticks.max(1) as u64, x.stress_max,
+    format!("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}", x.stress_sum / x.person_ticks.max(1) as u64, x.stress_max, o.joiners,
         o.caught.is_some() as u8, o.caught.map_or(-1, |c| c.0 as i64), o.caught.map_or(-1, |c| c.1 as i64), o.effort, o.deer_ran, o.joined, o.declined, o.silent,
         x.entered, x.re_entered, x.left[0], x.left[1], x.left[2], x.left[3], x.left[4], x.plans[0], x.plans[1], x.plans[2], x.plans[3], x.plan_fuel, x.won, x.lost, x.ops, x.proc_ticks, x.idle_ticks)
 }
-const HEAD: &str = "mean_stress,peak_stress,caught,tick,catcher,effort,deer_ran,joined,declined,silent,entered,re_entered,left_thirst,left_fear,left_place,left_intent,left_asleep,plans_direct,plans_around,plans_refused,plans_failed,plan_fuel,won,lost,ops,proc_ticks,idle_proc_ticks";
+const HEAD: &str = "mean_stress,peak_stress,joiners,caught,tick,catcher,effort,deer_ran,joined,declined,silent,entered,re_entered,left_thirst,left_fear,left_place,left_intent,left_asleep,plans_direct,plans_around,plans_refused,plans_failed,plan_fuel,won,lost,ops,proc_ticks,idle_proc_ticks";
 
 fn sign(name: &str, a: &[bool], b: &[bool]) {
     let (mut ao, mut bo, mut both) = (0, 0, 0);
@@ -40,11 +40,15 @@ fn main() {
 
     // ---------------------------------------------------------------- 1. the main comparison
     // Arms: (name, arm, routes, procedures). The first two are the pass.
-    let arms: [(&str, Arm, bool, bool); 6] = [("planned", Arm::Planned, true, true), ("alone", Arm::Alone, false, true), ("planned_no_routes", Arm::Planned, false, true),
-        ("alone_routes", Arm::Alone, true, true), ("round1_layer_planned", Arm::Planned, false, false), ("round1_layer_alone", Arm::Alone, false, false)];
+    // (name, arm, routes, procedures, deer as food, procedure as context). The first two are the pass;
+    // the last six are the sensitivity runs the review asked for.
+    let arms: [(&str, Arm, bool, bool, bool, bool); 12] = [("planned", Arm::Planned, true, true, true, true), ("alone", Arm::Alone, false, true, true, true), ("planned_no_routes", Arm::Planned, false, true, true, true),
+        ("alone_routes", Arm::Alone, true, true, true, true), ("round1_layer_planned", Arm::Planned, false, false, true, true), ("round1_layer_alone", Arm::Alone, false, false, true, true),
+        ("planned_not_food", Arm::Planned, true, true, false, true), ("alone_not_food", Arm::Alone, false, true, false, true), ("planned_no_context", Arm::Planned, true, true, true, false), ("alone_no_context", Arm::Alone, false, true, true, false),
+        ("round1_layer_planned_not_food", Arm::Planned, false, false, false, true), ("round1_layer_alone_not_food", Arm::Alone, false, false, false, true)];
     let mut csv = format!("seed,arm,{HEAD}\n");
     let mut caught: Vec<Vec<bool>> = vec![vec![]; arms.len()];
-    let res = par(n, |seed| arms.iter().map(|&(_, arm, routes, procs)| { let mut c = Case4::new(seed, 1, arm, routes); c.procs = procs; let (o, x, _) = hunt4(&c); (o, x) }).collect::<Vec<_>>());
+    let res = par(n, |seed| arms.iter().map(|&(_, arm, routes, procs, food, context)| { let mut c = Case4::new(seed, 1, arm, routes); c.procs = procs; c.food = food; c.context = context; let (o, x, _) = hunt4(&c); (o, x) }).collect::<Vec<_>>());
     let mut tot: Vec<(u64, u64, u64, u64, Extra)> = vec![(0, 0, 0, 0, Extra::default()); arms.len()];
     for (k, r) in res.iter().enumerate() { for (j, (o, x)) in r.iter().enumerate() {
         writeln!(csv, "{},{},{}", k + 1, arms[j].0, row(o, x)).unwrap();
@@ -65,6 +69,13 @@ fn main() {
     sign("planned with routes against without", &caught[0], &caught[2]);
     sign("alone with routes against alone", &caught[3], &caught[1]);
     sign("round 1's layer, planned against alone", &caught[4], &caught[5]);
+    sign("deer not food: planned against alone", &caught[6], &caught[7]);
+    sign("no context injection: planned against alone", &caught[8], &caught[9]);
+    sign("round 1's layer, deer not food: planned against alone", &caught[10], &caught[11]);
+    // (Review) Only valleys where someone joined Ash's plan.
+    let some: Vec<usize> = (0..n as usize).filter(|&i| res[i][0].0.joiners > 0).collect();
+    sign(&format!("planned against alone, only the {} valleys where someone joined", some.len()), &some.iter().map(|&i| caught[0][i]).collect::<Vec<_>>(), &some.iter().map(|&i| caught[1][i]).collect::<Vec<_>>());
+    for k in 0..4 { let v: Vec<usize> = (0..n as usize).filter(|&i| res[i][0].0.joiners as usize == k).collect(); println!("  people who joined {k}: {} valleys, planned caught {}, alone caught {}", v.len(), v.iter().filter(|&&i| caught[0][i]).count(), v.iter().filter(|&&i| caught[1][i]).count()); }
 
     // ---------------------------------------------------------------- 2. temperament
     let mut csv = format!("seed,set,arm,{HEAD}\n");
@@ -112,7 +123,7 @@ fn main() {
     println!("4. Lone hunting by thinking rate, {n} valleys (stage 3, round 1's rules and layer: 74% every tick, 54% every 4):");
     let mut keep: Vec<(String, Vec<bool>)> = vec![];
     for rules in [false, true] { for procs in [false, true] { for every in [1u32, 4] {
-        let res = par(n, |seed| { let mut c = Case4::new(seed, 1, Arm::Alone, false); c.rules = rules; c.procs = procs; c.every = every; let (o, x, _) = hunt4(&c); (o, x) });
+        let res = par(n, |seed| { let mut c = Case4::new(seed, 1, Arm::Alone, false); c.rules = rules; c.procs = procs; c.food = procs; c.every = every; let (o, x, _) = hunt4(&c); (o, x) });
         let mut th = 0u64; let mut vi = 0u64; let mut it = 0u64; let mut pt = 0u64;
         for (k, (o, x)) in res.iter().enumerate() {
             writeln!(csv, "{},{},{every},{},{},{},{},{},{},{},{}", k + 1, if rules { "agreed" } else { "round1" }, procs as u8, o.caught.is_some() as u8, o.caught.map_or(-1, |c| c.0 as i64), o.effort, x.thinks, x.visits, x.proc_ticks, x.idle_ticks).unwrap();
@@ -120,7 +131,7 @@ fn main() {
         }
         let c: Vec<bool> = res.iter().map(|r| r.0.caught.is_some()).collect();
         println!("  {} rules, {}, every {every}: caught {} ({}‰); thinks a hunt {}, link visits a hunt {}; procedure ticks {} of which between thinks {}",
-            if rules { "agreed" } else { "round 1" }, if procs { "procedures" } else { "round 1's layer" }, c.iter().filter(|&&x| x).count(), c.iter().filter(|&&x| x).count() as u64 * 1000 / n, th / n, vi / n, pt / n, it / n);
+            if rules { "agreed" } else { "round 1" }, if procs { "procedures" } else { "round 1's layer (deer not food)" }, c.iter().filter(|&&x| x).count(), c.iter().filter(|&&x| x).count() as u64 * 1000 / n, th / n, vi / n, pt / n, it / n);
         keep.push((format!("{rules}/{procs}/{every}"), c));
     } } }
     let g = |k: &str| keep.iter().find(|x| x.0 == k).unwrap().1.clone();

@@ -113,9 +113,13 @@ impl Person {
     /// Turn stage 4 on for this hunter.
     /// The deer is food to a hunter (round 1 valued it as any good thing, so a role weighed little
     /// against the camp: found in the first trace, both arms alike).
-    pub fn stage4(&mut self, plan_routes: bool, steer: u8) {
+    pub fn stage4(&mut self, plan_routes: bool, steer: u8) { self.stage4_with(plan_routes, steer, true, true) }
+    /// (Review: the sensitivity runs) `food`: the deer is food; `context`: a running procedure is
+    /// injected as context. Both on in every reported arm unless said otherwise.
+    pub fn stage4_with(&mut self, plan_routes: bool, steer: u8, food: bool, context: bool) {
         let k = self.hunter().k;
-        for n in [k.deer, k.deer_kind] { crate::store::Store::add_tags(&mut self.m.store, n, crate::graph::tag::FOOD); }
+        if food { for n in [k.deer, k.deer_kind] { crate::store::Store::add_tags(&mut self.m.store, n, crate::graph::tag::FOOD); } }
+        self.m.procs.no_context = !context;
         self.hunt.as_mut().unwrap().s4 = Some(Box::new(Stage4 { plan_routes, steer, ..Stage4::default() }));
     }
 
@@ -222,6 +226,13 @@ impl Person {
             None => true,
             Some(p) => p.node != hp.node || p.doing != doing || (goal != p.goal && dist(goal.0, goal.1, p.planned_on.0, p.planned_on.1) >= REPLAN_MOVED),
         };
+        // (Review: a stalker or a driver after the signal whose quarry moved less than
+        // `REPLAN_MOVED` kept its old goal, and stood still at it believing the deer 1-4 cells
+        // away. The goal always follows the belief; only the costly re-plan waits for a big move.)
+        if !fresh {
+            let st = self.s4m();
+            if let Some(p) = st.proc.as_mut() { if p.goal != goal { p.goal = goal; p.arrived = false; if p.route.len() <= 1 { p.route = vec![goal]; } else { *p.route.last_mut().unwrap() = goal; } } }
+        }
         if fresh {
             let had = self.s4().log.left.len() as u32 + self.s4().log.entered;
             let route = self.plan_route(&hp, (s.body.x, s.body.y), goal, tick);

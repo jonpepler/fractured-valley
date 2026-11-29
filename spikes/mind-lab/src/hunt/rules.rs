@@ -35,24 +35,33 @@ pub const LINE_OF_SIGHT: bool = true;
 pub const COVER_R: i32 = world::COVER_R;
 pub const SPOT_R: i32 = world::SPOT_R;
 /// A strike reaches this far (cells, the larger of the two axes) and lands this often (per mille).
-pub const STRIKE_R: i32 = 2;
+pub const STRIKE_R: i32 = world::STRIKE_R;
 pub const HIT: i32 = world::HIT;
 pub const FLEE_LOOK: i32 = world::FLEE_LOOK;
 pub const HUNT_TICKS: u32 = super::runs::HUNT_TICKS;
 /// The deer's knowledge given to every hunter: its meadow, off by up to this many cells.
-pub const DEER_PACING: i32 = 2;
+pub const DEER_PACING: i32 = super::runs::DEER_PACING;
 
 /// Every rule above as one number.
 pub fn fingerprint() -> u64 {
     let vals: [i64; 14] = [PERSON_WALK as i64, PERSON_RUN as i64, DEER_WALK as i64, DEER_RUN as i64, SIGHT as i64, LINE_OF_SIGHT as i64, COVER_R as i64, SPOT_R as i64,
         STRIKE_R as i64, HIT as i64, FLEE_LOOK as i64, HUNT_TICKS as i64, DEER_PACING as i64, world::corner(3, 0) as i64];
     let mut h: u64 = 0xcbf29ce484222325;
-    for v in vals { for b in v.to_le_bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); } }
+    let mut put = |v: i64| { for b in v.to_le_bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); } };
+    for v in vals { put(v); }
+    // (Review: the constants alone missed rules written as code.) What blocks a view, and line of
+    // sight and flight on a fixed set of cases.
+    for k in world::Kind::ALL { put(k.cover() as i64); }
+    for (a, b, t) in [((0, 0), (10, 0), (5, 0)), ((0, 0), (10, 0), (9, 1)), ((0, 0), (10, 0), (5, 2)), ((3, 4), (12, 9), (8, 6)), ((0, 0), (10, 0), (10, 0))] { put(world::occludes(a.0, a.1, b.0, b.1, t.0, t.1) as i64); }
+    for (x, y, fx, fy) in [(30, 20, 28, 20), (2, 2, 6, 6), (60, 5, 55, 5), (32, 38, 32, 30)] { let (a, b) = world::flee_step(x, y, fx, fy); put(a as i64); put(b as i64); }
     h
 }
 
-/// Frozen on 29 Nov, before the comparison was run.
-pub const FROZEN: u64 = 0xbb518caa5c7c4da2;
+/// Frozen on 29 Nov, before the comparison was run (0xbb518caa5c7c4da2). Re-frozen after review
+/// with the same rules, when the fingerprint was widened to cover rules written as code (what
+/// blocks a view, line of sight, flight) and the world was made to read the strike reach and
+/// pacing from these constants. No rule's value changed.
+pub const FROZEN: u64 = 0xaa8e4852d4ca79f7;
 
 /// Put the rules on a valley's world.
 pub fn apply(w: &mut world::World) { w.cover = true; w.los = LINE_OF_SIGHT; }

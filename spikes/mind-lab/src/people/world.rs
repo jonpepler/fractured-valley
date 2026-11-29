@@ -109,6 +109,8 @@ pub const DEER_ID: u32 = 60;
 /// A strike at a deer within 2 cells lands this often (per mille, a hashed roll); a landed strike
 /// catches it. (A world rule, like the boar's wounds.)
 pub const HIT: i32 = 700;
+/// A strike reaches this far (cells, the larger of the two axes): a spear's reach.
+pub const STRIKE_R: i32 = 2;
 /// Grazing: a deer keeping still within this many cells of a meadow eats this much a tick.
 pub const GRAZE_R: i32 = 2;
 pub const GRAZE: i32 = 12;
@@ -617,7 +619,7 @@ impl World {
                         let k = (entity - DEER_ID) as usize;
                         let roll = (hash(self.seed, tick as u64, i as u64, 0xdee7) % 1000) as i32;
                         let q = &mut self.deer[k];
-                        if q.caught.is_none() && q.escaped.is_none() && (q.x - px).abs().max((q.y - py).abs()) <= 2 {
+                        if q.caught.is_none() && q.escaped.is_none() && (q.x - px).abs().max((q.y - py).abs()) <= STRIKE_R {
                             if roll < HIT {
                                 q.caught = Some((tick, i)); self.log.push((tick, format!("{} catches the deer", name(i))));
                                 // Stage 5: a caught deer feeds everyone near it (a world rule).
