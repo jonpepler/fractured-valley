@@ -78,6 +78,10 @@ pub struct S5Stats {
     pub right_think: u32, pub scored_think: u32, pub right_habit: u32, pub scored_habit: u32,
     /// Answers that came to mind (in the next think's workspace).
     pub came: u32,
+    /// (Measures only) on questions a habit answered, what thinking it through would have
+    /// answered, scored the same way: the same questions, so habits and thinking are paired.
+    /// Computed read-only (`Mind::imagine` changes nothing); its cost is not counted anywhere.
+    pub right_shadow: u32, pub scored_shadow: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -175,21 +179,33 @@ impl Person {
                 }
             }
         }
-        if !by_habit {
+        // Thinking it through: imagine them now, and take the places that come to mind.
+        let think = |me: &Person| -> (Vec<(u32, i32)>, u32) {
             let mut cue = vec![(pn, 1000)];
-            if s5.tod[t] != u32::MAX { cue.push((s5.tod[t], 600)); }
-            let (_, act, visits) = self.m.imagine(&cue, &self.m.mods, 3);
-            let mut ranked: Vec<(i32, usize)> = self.m.learnt_places().iter().map(|&(pi, _, _)| (act[self.m.place_nodes[pi] as usize], pi)).filter(|x| x.0 > 0).collect();
+            if me.ids.tod[t] != u32::MAX { cue.push((me.ids.tod[t], 600)); }
+            let (_, act, visits) = me.m.imagine(&cue, &me.m.mods, 3);
+            let mut ranked: Vec<(i32, usize)> = me.m.learnt_places().iter().map(|&(pi, _, _)| (act[me.m.place_nodes[pi] as usize], pi)).filter(|x| x.0 > 0).collect();
             ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             let top = ranked.first().map_or(1, |x| x.0.max(1)) as i64;
-            for &(a, pi) in ranked.iter().take(3) { answer.push((self.m.place_nodes[pi], (Q_GAIN as i64 * a as i64 / top) as i32)); }
+            (ranked.iter().take(3).map(|&(a, pi)| (me.m.place_nodes[pi], (Q_GAIN as i64 * a as i64 / top) as i32)).collect(), visits)
+        };
+        let truth = (w.people[j].x, w.people[j].y);
+        let right_of = |me: &Person, ans: &[(u32, i32)]| ans.first().map(|&(n, _)| { let (x, y) = me.m.store.anchor(n).map(|a| a.xy()).unwrap_or((-999, -999)); crate::mind::d2(x, y, truth.0, truth.1) <= PLACE_RADIUS * PLACE_RADIUS });
+        if by_habit {
+            let (shadow, _) = think(self);
+            let r = right_of(self, &shadow);
+            let s5 = self.s5.as_mut().unwrap();
+            if let Some(r) = r { s5.stats.scored_shadow += 1; s5.stats.right_shadow += r as u32; }
+        }
+        if !by_habit {
+            let (a, visits) = think(self);
+            answer = a;
             let s5 = self.s5.as_mut().unwrap();
             s5.stats.thought += 1; s5.stats.think_visits += visits as u64;
             if let Some(b) = s5.belt.as_mut() { b.thought(crate::habits::study::where_is(j as i32), &[pn], visits as i32, tick); }
         } else { self.s5.as_mut().unwrap().stats.by_habit += 1; }
         // Scored (measures only: where `j` really is).
-        let truth = (w.people[j].x, w.people[j].y);
-        let right = answer.first().map(|&(n, _)| { let (x, y) = self.m.store.anchor(n).map(|a| a.xy()).unwrap_or((-999, -999)); crate::mind::d2(x, y, truth.0, truth.1) <= PLACE_RADIUS * PLACE_RADIUS });
+        let right = right_of(self, &answer);
         let s5 = self.s5.as_mut().unwrap();
         if let Some(r) = right { if by_habit { s5.stats.scored_habit += 1; s5.stats.right_habit += r as u32; } else { s5.stats.scored_think += 1; s5.stats.right_think += r as u32; } }
         s5.answer = answer.iter().map(|x| x.0).collect();

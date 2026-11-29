@@ -33,7 +33,7 @@ fn main() {
     let (runs, daysf, habitsf) = (f("runs"), f("days"), f("habits"));
     writeln!(runs.lock().unwrap(), "seed,mode,n,days,hash,brain_us_per_mind_tick,visits_per_mind_tick,thinks,meals,drinks,gossip,help,proposals,caught,gored,surprised,said,heard_per_tick,trust1,warmth1,warm_sat,total_b,places,danger_ticks,surprised_per_1000_thinks,\
 questions,by_habit,thought,refused,think_visits,habit_ask_fuel,habit_tell_fuel,habit_sleep_fuel,right_think,scored_think,right_habit,scored_habit,came,habits_made,habit_shapes,people_with_habits,belt_b,s5_b,\
-tom_hits_where,tom_miss_where,tom_hits_next,tom_miss_next,tom_hits_knows,tom_miss_knows,tom_hits_says,tom_miss_says,tells,reminds,joiners,breach_beliefs,breach_pairs,hunts_led,solo_hunts,strikes").unwrap();
+tom_hits_where,tom_miss_where,tom_hits_next,tom_miss_next,tom_hits_knows,tom_miss_knows,tom_hits_says,tom_miss_says,tells,reminds,joiners,breach_beliefs,breach_pairs,hunts_led,solo_hunts,strikes,right_shadow,scored_shadow").unwrap();
     writeln!(daysf.lock().unwrap(), "seed,mode,day,warmth_to_newcomer,newcomer_warmth_out,odd_newcomer,odd_locals,miss_newcomer,checks_newcomer,miss_locals,checks_locals,ash_miss,ash_checks,bryn_ash_miss,ash_right,ash_right_notod,ash_right_last,ash_scored,meals,drinks,gossip").unwrap();
     writeln!(habitsf.lock().unwrap(), "seed,mode,person,night,role,shape,asked_after,score,acc,bytes,fuel_per_ask").unwrap();
     let from: u64 = std::env::var("FV_SEED_FROM").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
@@ -132,14 +132,14 @@ tom_hits_where,tom_miss_where,tom_hits_next,tom_miss_next,tom_hits_knows,tom_mis
                     joiners += h.log.decisions.iter().filter(|d| d.2).count() as u32;
                     if let Some(s4) = h.s4.as_ref() { breaches += s4.log.blamed_breach.len() as u32; for b in &s4.log.blamed_breach { if !bpairs.contains(&(p.i, b.1)) { bpairs.push((p.i, b.1)); } } }
                 } }
-                let line = format!("{seed},{mode},{n},{days},{:016x},{:.2},{:.2},{},{},{},{},{},{},{},{},{},{},{:.3},{:.1},{:.1},{:.4},{:.0},{:.2},{},{:.2},{},{},{},{},{},{},{},{},{},{},{},{},{},{made},{},{with},{belt_b},{s5_b},{},{},{},{},{},{},{},{},{tells},{reminds},{joiners},{breaches},{},{},{},{}",
+                let line = format!("{seed},{mode},{n},{days},{:016x},{:.2},{:.2},{},{},{},{},{},{},{},{},{},{},{:.3},{:.1},{:.1},{:.4},{:.0},{:.2},{},{:.2},{},{},{},{},{},{},{},{},{},{},{},{},{},{made},{},{with},{belt_b},{s5_b},{},{},{},{},{},{},{},{},{tells},{reminds},{joiners},{breaches},{},{},{},{},{},{}",
                     rec.hash, rec.brain_ns as f64 / 1e3 / (rec.ticks as f64 * n as f64), rec.visits as f64 / (rec.ticks as f64 * n as f64), tot(&|s| s.thinks),
                     sum_day(&|d| d.meals), sum_day(&|d| d.drinks), sum_day(&|d| d.gossip), sum_day(&|d| d.help), sum_day(&|d| d.proposals), sum_day(&|d| d.caught), sum_day(&|d| d.gored), sum_day(&|d| d.surprised), sum_day(&|d| d.said),
                     rec.heard as f64 / (rec.ticks as f64 * n as f64), trust1 as f64 / pairs, warm1 as f64 / pairs, hot as f64 / pairs, mean(&|s| s.total()), mean(&|s| s.place_count), rec.danger.iter().sum::<u32>(),
                     sum_day(&|d| d.surprised) as f64 * 1000.0 / tot(&|s| s.thinks).max(1) as f64,
                     ss(&|x| x.questions as u64), ss(&|x| x.by_habit as u64), ss(&|x| x.thought as u64), ss(&|x| x.refused as u64), ss(&|x| x.think_visits), ss(&|x| x.habit_fuel), ss(&|x| x.tell_fuel), ss(&|x| x.sleep_fuel),
                     ss(&|x| x.right_think as u64), ss(&|x| x.scored_think as u64), ss(&|x| x.right_habit as u64), ss(&|x| x.scored_habit as u64), ss(&|x| x.came as u64), shapes.len(),
-                    th[0], tm[0], th[1], tm[1], th[2], tm[2], th[3], tm[3], bpairs.len(), tot(&|s| s.hunts_led), tot(&|s| s.solo), v.w.deer.iter().map(|d| d.missed).sum::<u32>());
+                    th[0], tm[0], th[1], tm[1], th[2], tm[2], th[3], tm[3], bpairs.len(), tot(&|s| s.hunts_led), tot(&|s| s.solo), v.w.deer.iter().map(|d| d.missed).sum::<u32>(), ss(&|x| x.right_shadow as u64), ss(&|x| x.scored_shadow as u64));
                 writeln!(runs.lock().unwrap(), "{line}").unwrap();
                 {
                     let mut df = daysf.lock().unwrap();
