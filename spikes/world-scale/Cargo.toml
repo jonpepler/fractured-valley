@@ -17,3 +17,7 @@ miniz_oxide = "0.8"
 opt-level = 3
 codegen-units = 1
 lto = "thin"
+
+# The spike B tests step ~10⁸ cells; run them optimised.
+[profile.test]
+opt-level = 3

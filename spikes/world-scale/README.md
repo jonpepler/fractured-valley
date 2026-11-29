@@ -6,6 +6,8 @@ Small, measured spikes behind the world-scale brief (the brief itself lives in t
 cargo run --release --bin cells      # bytes per cell: fv-core today, and compact brick layouts
 cargo run --release --bin reflux     # heat across a coarse–fine boundary, exact books (Berger–Colella)
 cargo run --release --bin genedits   # a 1 km² valley as generator(seed) + edits
+cargo run --release --bin spikeb     # spike B: moving gas and fire across a level edge (the Appendix C matrix)
+cargo test --release                 # spike B's matrix as assertions (~40 s)
 ```
 
 Each run's output, as committed, is in `results/`. Machine: 4-core Xeon @ 2.1 GHz cloud VM, one thread unless said otherwise.
@@ -31,3 +33,11 @@ Each run's output, as committed, is in `results/`. Machine: 4-core Xeon @ 2.1 GH
 - Times materialisation per cell, and what streaming costs a player who moves through the valley.
 - Builds a canonical (sorted) edit log for a long game: digs, buildings, a 10 ha fire and logs. It reports the log raw and deflated.
 - Only materials are edited. The live state of a quiet region goes back to the coarse level, not into the log.
+
+## spikeb
+
+- Code: `src/levels.rs` (the two levels, flux register, prolong/restrict, reaction) and `src/spikeb.rs` (the scenes). The tests in `tests/spike_b.rs` assert the matrix; the binary prints it.
+- A 9.6 × 3.2 × 3.2 m box of air: 40 cm coarse cells and 10 cm fine cells in 8³ bricks (ratio 4, 4 substeps of 50 ms per 200 ms coarse step).
+- Integers throughout: heat (µJ), oxygen, soot, exhaust and fuel (µg). The air moves in a prescribed roll from an integer stream function, so it is divergence-free exactly at both levels.
+- Transport is upwind flux form like fv-core's `advect`, plus diffusion. Grass on the floor burns above 600 K, using oxygen and making heat, soot and exhaust.
+- Every scene is compared with a uniform 10 cm run of the same scene. The flux register keeps mass and energy exact at every step, and nothing goes negative.
