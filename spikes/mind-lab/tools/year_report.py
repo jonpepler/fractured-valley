@@ -348,7 +348,7 @@ if store:
     os.makedirs(store, exist_ok=True)
     # Compact datasets: per seed, mode and day, the three villages combined (people-weighted means
     # for levels, sums for counts); per person; culture; runs.
-    sums = ['people', 'meals', 'drinks', 'gossip', 'gossip_out', 'help', 'proposals', 'caught', 'feasts', 'tells', 'reminds', 'said', 'thinks', 'reads', 'check_in', 'miss_in', 'check_out', 'miss_out', 'away', 'trips', 'travellers', 'visitors', 'meets', 'went_cold', 'revived', 'cold_nodes', 'tom_tod', 'tom_notod', 'tom_last', 'tom_n', 'kn', 'kn_learnt', 'kn_lost', 'outlived', 'kn_outsiders', 'fruit', 'spring_wet', 'n_seen', 'n_f1', 'n_f10', 'n_f100']
+    sums = ['people', 'meals', 'drinks', 'gossip', 'gossip_out', 'help', 'proposals', 'caught', 'feasts', 'tells', 'reminds', 'said', 'thinks', 'reads', 'check_in', 'miss_in', 'check_out', 'miss_out', 'away', 'trips', 'travellers', 'visitors', 'meets', 'went_cold', 'revived', 'cold_nodes', 'tom_tod', 'tom_notod', 'tom_last', 'tom_n', 'kn', 'kn_learnt', 'kn_lost', 'outlived', 'kn_outsiders', 'fruit', 'spring_wet', 'n_seen', 'n_f1', 'n_f10', 'n_f100', 'hungry', 'hungry_fruit', 'hungry_fruit_near']
     levels = ['bytes', 'own_b', 'state_b', 'layer_b', 's5_b', 'cold_b', 'told', 'places', 'sources', 'trust_in', 'warm_in', 'hot_in', 'cold_in', 'trust_out', 'warm_out', 'odd_in', 'odd_out']
     g = collections.defaultdict(list)
     for r in days: g[(r['seed'], r['mode'], r['day'])].append(r)
