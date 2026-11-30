@@ -121,6 +121,21 @@ for s in seeds:
     gr.append((m_(0, 30), m_(152, 182), m_(273, 304), m_(334, 365)))
 P(f"\nPer seed, mean bytes a person over month 1 / 6 / 10 / 12: {mean(g[0] for g in gr):,.0f} / {mean(g[1] for g in gr):,.0f} / {mean(g[2] for g in gr):,.0f} / {mean(g[3] for g in gr):,.0f}.")
 up, dn, p = sign([(g[1], g[3]) for g in gr]); P(f"Month 12 against month 6: higher in {up}, lower in {dn} seeds (p {fmtp(p)}).")
+runaway = set((r['seed'], r['village']) for r in D if r['bytes_max'] > 300_000)
+Dc = [r for r in D if (r['seed'], r['village']) not in runaway]
+sclean = by_day(Dc, 'bytes'); oc = by_day(Dc, 'own_b')
+P(f"\nWithout the {len(runaway)} of {3*len(seeds)} villages where some mind passed 300 KB: bytes a person " + ', '.join(f"day {x} {sclean[x]:,.0f}" for x in [0, 30, 91, 182, 273, 364]) + f"; overlay day 182 {oc[182]:,.0f}, day 364 {oc[364]:,.0f}.")
+grc = []
+for s_ in seeds:
+    for k in range(3):
+        rs = [r for r in Dc if r['seed'] == s_ and r['village'] == k]
+        if rs: grc.append((mean(r['bytes'] for r in rs if 152 <= r['day'] < 182), mean(r['bytes'] for r in rs if 334 <= r['day'] < 365)))
+up, dn, p = sign(grc); P(f"  Those villages, month 12 against month 6: higher in {up}, lower in {dn} (p {fmtp(p)}).")
+be = sorted(int(float(r['bytes_end'])) for r in people if r['mode'] == main)
+if be:
+    big = [r for r in people if r['mode'] == main and float(r['bytes_end']) > 200_000]
+    P(f"Minds at the year's end: median {be[len(be)//2]:,} B, 95th percentile {be[len(be)*95//100]:,} B, largest {be[-1]:,} B; {len(big)} of {len(be)} over 200 KB, in {len(set(r['seed'] for r in big))} of {len(seeds)} seeds.")
+    P("By mode, villages whose largest mind passed 1 MB at some night: " + ', '.join(f"{m}: {len(set((r['seed'], r['village']) for r in days if r['mode'] == m and r['bytes_max'] > 1_000_000))} of {3*len(set(r['seed'] for r in days if r['mode'] == m))}" for m in modes))
 met = by_day(D, 's5_met'); s5d = series['s5_b']
 P(f"Theory-of-mind models of people met (seen or checked): day 30 {met[30]:,.0f}, day 182 {met[182]:,.0f}, day 364 {met[364]:,.0f} B of {s5d[364]:,.0f} B; the rest are slots for everyone in the world.")
 mx = by_day(D, 'bytes_max'); P(f"Largest mind: day 182 {mx[182]:,.0f}, day 364 {mx[364]:,.0f} (mean over seeds of each village's largest).")
@@ -205,7 +220,9 @@ for x in CHK:
 
 # ------------------------------------------------------------------ culture
 P('\n## How alike overlays are (culture as a storage question; main runs)\n')
-C = [r for r in cult if r['mode'] == main]
+rseeds = set(x[0] for x in runaway)
+C = [r for r in cult if r['mode'] == main and int(r['seed']) not in rseeds]
+P(f"(Over the {len(set(r['seed'] for r in C))} seeds where no mind passed 300 KB: a runaway mind's duplicated places would count as sharing.)\n")
 P('| Day | stored once, a village (exact) | a mixed group of the same size | nearly alike, a village | nearly alike, mixed | Jaccard within | between | learnt bytes a mind | learnt, stored once: village | mixed | learnt Jaccard within | between |'); P('|---|---|---|---|---|---|---|---|---|---|---|---|')
 for x in sorted(set(int(r['day']) for r in C)):
     rs = [r for r in C if int(r['day']) == x]
@@ -266,22 +283,20 @@ for m in modes:
     P(f"- {m}: {mean(float(r['brain_us_per_mind_tick']) for r in rr):.1f} µs a mind-tick (the brains' pass), {mean(float(r['reads_per_mind_tick']) for r in rr):.0f} link reads a mind's think, {mean(float(r['wall_s']) for r in rr)/60:.1f} min a valley-year (range {min(float(r['wall_s']) for r in rr)/60:.1f}–{max(float(r['wall_s']) for r in rr)/60:.1f}); four runs at once on a shared 4-core VM, rough.")
 
 # ------------------------------------------------------------------ fluency ablation
-abl = [m for m in modes if 'nofluency' in m]
-if abl:
-    m2 = abl[0]
-    A = [r for r in days if r['mode'] == m2]; sa = sorted(set(r['seed'] for r in A))
-    P(f'\n## Fluency ablation ({m2}, {len(sa)} paired seeds)\n')
-    P('| Month 12 | fluency on | off | off higher / lower | p |'); P('|---|---|---|---|---|')
+for m2 in [m for m in modes if m != main]:
+    A = [r for r in days if r['mode'] == m2]; sa = sorted(set(r['seed'] for r in A) & set(seeds)); A = [r for r in A if r['seed'] in sa]
+    P(f'\n## Paired arm: {m2} against {main} ({len(sa)} paired seeds)\n')
+    P(f'| Month 12 (year totals below) | {main} | {m2} | {m2} higher / lower | p |'); P('|---|---|---|---|---|')
     for col, name in [('warm_in', 'warmth, own'), ('trust_in', 'trust, own'), ('hot_in', 'warmth ≥ 900, own'), ('warm_out', 'warmth, other villages'), ('warm_seen', 'warmth, others seen'), ('odd_out', 'broken share, others'), ('bytes', 'bytes a person')]:
         a = per_seed([r for r in D if r['seed'] in sa], col, 334, 365); b = per_seed(A, col, 334, 365)
         up, dn, p = sign([(a[s], b[s]) for s in sa])
         f = (lambda v: f'{v:.4f}') if col == 'hot_in' else (lambda v: f'{v:,.1f}')
         P(f"| {name} | {f(mean(a[s] for s in sa))} | {f(mean(b.values()))} | {up} / {dn} | {fmtp(p)} |")
-    for col, name in [('gossip', 'gossip a valley-year'), ('meals', 'meals'), ('drinks', 'drinks'), ('trips', 'trips')]:
+    for col, name in [('gossip', 'gossip a valley-year'), ('said', 'everything said'), ('meals', 'meals'), ('drinks', 'drinks'), ('trips', 'trips'), ('away', 'ticks away'), ('hungry', 'hungry samples')]:
         a = {s: sum(r[col] for r in D if r['seed'] == s) for s in sa}; b = {s: sum(r[col] for r in A if r['seed'] == s) for s in sa}
         up, dn, p = sign([(a[s], b[s]) for s in sa])
         P(f"| {name} | {mean(a.values()):,.0f} | {mean(b.values()):,.0f} | {up} / {dn} | {fmtp(p)} |")
-    P('\nBy month, warmth to own (on / off) and to others seen (on / off): ')
+    P(f'\nBy month, warmth to own ({main} / {m2}) and to others seen ({main} / {m2}): ')
     P(', '.join(f"{m_+1}: {mean(per_seed([r for r in D if r['seed'] in sa], 'warm_in', m_*365//12, (m_+1)*365//12).values()):.0f}/{mean(per_seed(A, 'warm_in', m_*365//12, (m_+1)*365//12).values()):.0f}, {mean(per_seed([r for r in D if r['seed'] in sa], 'warm_seen', m_*365//12, (m_+1)*365//12).values()):.0f}/{mean(per_seed(A, 'warm_seen', m_*365//12, (m_+1)*365//12).values()):.0f}" for m_ in range(12)))
 
 # ------------------------------------------------------------------ the leak fixes (stage 5's village)
@@ -319,7 +334,7 @@ if figs:
     os.makedirs(figs, exist_ok=True)
     dd = sorted(series['bytes'])
     fig, ax = plt.subplots(2, 2, figsize=(11, 7))
-    ax[0][0].plot(dd, [series['bytes'][x] / 1000 for x in dd], label='total'); ax[0][0].plot(dd, [series['own_b'][x] / 1000 for x in dd], label='overlay'); ax[0][0].plot(dd, [series['s5_b'][x] / 1000 for x in dd], label='theory of mind'); ax[0][0].plot(dd, [series['cold_b'][x] / 1000 for x in dd], label='cold'); ax[0][0].set_title('Storage, KB a person'); ax[0][0].legend(); ax[0][0].set_xlabel('day')
+    ax[0][0].plot(dd, [series['bytes'][x] / 1000 for x in dd], label='total'); ax[0][0].plot(dd, [sclean[x] / 1000 for x in dd], label='total, villages without a runaway mind'); ax[0][0].plot(dd, [series['own_b'][x] / 1000 for x in dd], label='overlay'); ax[0][0].plot(dd, [series['s5_b'][x] / 1000 for x in dd], label='theory of mind'); ax[0][0].plot(dd, [series['cold_b'][x] / 1000 for x in dd], label='cold'); ax[0][0].set_title('Storage, KB a person'); ax[0][0].legend(); ax[0][0].set_xlabel('day')
     for c, nm in [('warm_in', 'own village'), ('warm_seen', 'others, seen'), ('warm_out', 'others, all')]: ax[0][1].plot(dd, [fs[c][x] for x in dd], label=nm)
     ax[0][1].axhline(0, color='grey', lw=0.5); ax[0][1].set_title('Warmth'); ax[0][1].legend(); ax[0][1].set_xlabel('day')
     for c, nm in [('meals', 'meals'), ('drinks', 'drinks'), ('gossip', 'gossip')]:
@@ -327,7 +342,7 @@ if figs:
     ax[1][0].set_title('A person a day'); ax[1][0].legend(); ax[1][0].set_xlabel('day')
     for c, nm in [('away', 'ticks away'), ('meets', 'cross-village sightings')]:
         s_ = by_day(D, c, per_person=True); ax[1][1].plot(dd, [s_[x] for x in dd], label=nm)
-    ax[1][1].set_title('Between villages, a person a day'); ax[1][1].legend(); ax[1][1].set_xlabel('day')
+    ax[1][1].set_title('Between villages, a person a day (sightings: every 10 ticks)'); ax[1][1].legend(); ax[1][1].set_xlabel('day')
     fig.tight_layout(); fig.savefig(f'{figs}/year.png', dpi=110)
 if store:
     os.makedirs(store, exist_ok=True)
@@ -351,4 +366,4 @@ if store:
         for r in days:
             if r['day'] % 7 == 0 or r['day'] == 364: f.write(','.join(str(int(r[k])) if isinstance(r[k], float) and r[k] == int(r[k]) else (f'{r[k]:.2f}' if isinstance(r[k], float) else str(r[k])) for k in keys) + '\n')
     import shutil
-    for nm in ['runs', 'people', 'culture']: shutil.copy(f'{d}/{nm}{tag}.csv', f'{store}/06-year-{nm}.csv')
+    for nm in ['runs', 'people', 'culture', 'pairs']: shutil.copy(f'{d}/{nm}{tag}.csv', f'{store}/06-year-{nm}.csv')
