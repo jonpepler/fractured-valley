@@ -50,7 +50,7 @@ M = [
     ('share of waking samples hungry', hungry),
     ('fruit on the bushes at day end (a village)', lambda rs: mean(r['fruit'] for r in rs)),
     ('gossip a person a day', lambda rs: ppd(rs, 'gossip')), ('everything said a person a day', lambda rs: ppd(rs, 'said')),
-    ('trips a valley-year', lambda rs: total(rs, 'trips')), ('ticks away a person a day', lambda rs: ppd(rs, 'away')),
+    ('trips a valley-year', lambda rs: total(rs, 'trips')), ('people-days with a trip, a valley-year', lambda rs: total(rs, 'travellers')), ('ticks away a person a day', lambda rs: ppd(rs, 'away')),
     ('warmth to own, month 12', lambda rs: level(rs, 'warm_in', 334, 365)), ('trust to own, month 12', lambda rs: level(rs, 'trust_in', 334, 365)),
     ('own pairs at ≥ 900, month 12', lambda rs: level(rs, 'hot_in', 334, 365)),
     ('warmth to other villages, month 12', lambda rs: level(rs, 'warm_out', 334, 365)),
