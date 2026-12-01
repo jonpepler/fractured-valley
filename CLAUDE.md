@@ -9,3 +9,8 @@
 - Planning, briefs, decisions and recordings: the private `fractured-valley-store` repo (recordings in `videos/`, named after the command that made them).
 - The Rust engine spike: `spikes/rust-core`. Keep the energy books exact (`energy_gap() == 0`, `mass_gap() == 0`), nothing negative (`world.first_impossible() == None`), and every test green: `cargo test --release -p fv-core -p fv-wasm`.
 - The GPU path (`spikes/rust-core/fv-gpu`) must equal fv-core bit for bit: `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fv-gpu` (needs `mesa-vulkan-drivers`). If a change to fv-core makes it fail, port the change to fv-gpu's WGSL in the same push. No floating point in a per-tick phase.
+
+## Helper sessions and reviewers
+- Run reviewers and helpers as subagents of the working session. Don't start a separate cloud session with only this repo attached.
+- Why: the owner's "git access" environment stops at start-up unless `jonpepler/code-mods` is attached, so a session with only this repo dies at once ("Setup script failed"). The owner then sees a failed session, and other environments lack the mods.
+- If a separate cloud session is essential, give it `jonpepler/code-mods` as its source and have it clone this repo inside.
