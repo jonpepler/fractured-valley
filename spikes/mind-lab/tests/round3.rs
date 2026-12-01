@@ -34,7 +34,8 @@ fn round3_same_hash_on_any_thread_count_and_any_order() {
         println!("{t} thread(s), minds {name}: {h:#018x}");
         assert_eq!(h, reference);
     } }
-    // And each switch alone is a different run (each is hashed when on).
+    // Each switch is in the hash (each hashes a tag of its own when on). That alone can't show it
+    // changes behaviour (review finding 4); the tests below check what each one does.
     let base = { let mut s = YearSetup::new(5, 3); s.apply_mode("s5+n5"); run_measured(&s, 1, None, false).0.hash };
     for m in ["once", "sight", "bounded"] {
         let mut s = YearSetup::new(5, 3); s.apply_mode(&format!("s5+n5+{m}"));
@@ -69,11 +70,13 @@ fn a_thing_in_sight_is_an_option() {
         let meals = |mode: &str| {
             let mut s = Setup::new(seed, 20, 8); s.apply_mode(mode);
             let mut went = 0u32;
-            let (rec, _) = run_with(&s, 1, None, &mut |v, _| { for p in &v.folk { if p.m.last.why.starts_with("go to what I see") { went += 1; } } });
+            // (Review: walks to fruit only; water in sight is an option too.)
+            let fruit = |w: &str| w.strip_prefix("go to what I see, ").and_then(|r| r.split(' ').next()).and_then(|x| x.parse::<u32>().ok()).is_some_and(|id| id >= fv_mind_lab::village::runs::BUSH0);
+            let (rec, _) = run_with(&s, 1, None, &mut |v, _| { for p in &v.folk { if fruit(&p.m.last.why) { went += 1; } } });
             (rec.day.iter().map(|d| d.meals).sum::<u32>(), went)
         };
         let ((m0, w0), (m1, w1)) = (meals("s5"), meals("s5+sight"));
-        println!("seed {seed}: meals {m0} → {m1}; walks to what was seen {w0} → {w1}");
+        println!("seed {seed}: meals {m0} → {m1}; walks to fruit seen {w0} → {w1}");
         assert_eq!(w0, 0);
         assert!(w1 > 0);
         assert!(m1 > m0, "meals should rise with food in sight an option");

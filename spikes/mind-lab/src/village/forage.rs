@@ -26,7 +26,7 @@ pub const WINDOW: u32 = 60;
 pub const THIRSTY: i32 = 800;
 
 /// What a mind chose on the episode's first tick.
-pub const CHOICES: [&str; 13] = ["eat", "walk: water", "walk: bush", "walk: hut", "walk: other place", "stay: water", "stay: bush", "stay: hut", "stay: other / none", "sleep", "danger", "procedure / other", "walk: to what I see"];
+pub const CHOICES: [&str; 14] = ["eat", "walk: water", "walk: bush", "walk: hut", "walk: other place", "stay: water", "stay: bush", "stay: hut", "stay: other / none", "sleep", "danger", "procedure / other", "walk: to fruit I see", "walk: to water I see"];
 
 #[derive(Clone, Debug)]
 struct Open { here: bool, start: u32, meals0: u32, d0: i32, dmin: i32, reached: bool, choice: usize, at_place: bool, food_on_mind: bool, thirsty: bool }
@@ -36,7 +36,7 @@ struct Open { here: bool, start: u32, meals0: u32, d0: i32, dmin: i32, reached: 
 /// ate). Plus the distance at the start (sum, for a mean).
 #[derive(Clone, Debug, Default)]
 pub struct Forage {
-    pub by_choice: [[u64; 5]; 13],
+    pub by_choice: [[u64; 5]; 14],
     /// The bush in sight is near (within the place radius of) the very place the person stands at,
     /// so a sight of it pulls that place: yes / no, (episodes, ate).
     pub here: [[u64; 2]; 2],
@@ -53,6 +53,10 @@ pub struct Forage {
     fruit: Vec<(i32, i32)>,
     at: Vec<(i32, i32)>,
     meals: Vec<u32>,
+    /// (Review) hunger and sleep at the start of the tick too: read after it, whoever ate on the
+    /// first tick had already dropped below `HUNGRY` and never started an episode.
+    hunger: Vec<i32>,
+    awake: Vec<bool>,
 }
 
 fn held(p: &Person, pi: usize) -> usize {
@@ -67,7 +71,12 @@ pub fn choice(p: &Person, x: i32, y: i32) -> usize {
     let why = &m.last.why;
     if m.held.response.is_some() || why.starts_with("danger") || why.starts_with("still fleeing") || why.starts_with("anger") { return 10; }
     if why.starts_with("procedure") { return 11; }
-    if why.starts_with("go to what I see") { return 12; }
+    if let Some(rest) = why.strip_prefix("go to what I see, ") {
+        // (Review: a sight option can be water too, which is edible and always available.)
+        let id: u32 = rest.split(' ').next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        let k = id % super::year::VID;
+        return if k == crate::people::world::STREAM || k == crate::people::world::SPRING { 13 } else { 12 };
+    }
     match m.last.action {
         Some(Action::Eat { .. }) => 0,
         Some(Action::Sleep) => 9,
@@ -91,6 +100,8 @@ impl Forage {
         self.fruit = w.things.iter().filter(|t| t.alive && t.kind == Kind::Berry && w.servings(t.id) > 0).map(|t| (t.x, t.y)).collect();
         self.at = w.people.iter().map(|q| (q.x, q.y)).collect();
         self.meals = w.village.as_ref().map_or(vec![], |v| v.meals.clone());
+        self.hunger = w.village.as_ref().map_or(vec![], |v| v.hunger.clone());
+        self.awake = w.people.iter().map(|q| !q.asleep && !q.away).collect();
     }
     /// After a tick of the valley (`before` was called before it): episodes start from what was
     /// sensed, and the mind's choice is the one it made on that tick.
@@ -107,7 +118,7 @@ impl Forage {
             if let Some(o) = self.open[i].as_mut() {
                 o.dmin = o.dmin.min(near);
                 if near <= 1 { o.reached = true; }
-                if w.tick >= o.start + WINDOW {
+                if w.tick + 1 >= o.start + WINDOW {
                     let o = self.open[i].take().unwrap();
                     let ate = vs.meals[i] > o.meals0;
                     let closer = o.dmin < o.d0;
@@ -116,8 +127,8 @@ impl Forage {
                     for (t, on) in [(&mut self.at_place, o.at_place), (&mut self.on_mind, o.food_on_mind), (&mut self.thirsty, o.thirsty), (&mut self.here, o.here)] { t[on as usize][0] += 1; t[on as usize][1] += ate as u64; }
                 }
             }
-            let awake = !q.asleep && !q.away;
-            let hungry = awake && vs.hunger[i] >= HUNGRY;
+            let awake = self.awake.get(i).copied().unwrap_or(!q.asleep && !q.away);
+            let hungry = awake && self.hunger.get(i).copied().unwrap_or(vs.hunger[i]) >= HUNGRY;
             let in_sight = fruit.iter().any(|&(x, y)| d2(x, y, qx, qy) <= SIGHT * SIGHT);
             let now = hungry && in_sight;
             let food_on_mind = p.m.last.ws.iter().any(|&n| n == p.ids.food || (p.m.store.tags(n) & tag::FOOD != 0 && p.m.entity_nodes.iter().zip(&p.m.entity_kinds).any(|(e, &k)| e.1 == n && k == Kind::Berry.k())));

@@ -52,13 +52,14 @@ fn main() {
                 } else {
                     let mut s = runs::Setup::new(seed, 20, days);
                     s.apply_mode(&mode);
-                    let mut f = Forage::new(20);
+                    let mut f = Forage::new(s.people);
                     let mut v = runs::build(&s);
                     let ord: Vec<usize> = (0..v.folk.len()).collect();
                     // (As `runs::run_with` steps it, with `before` ahead of each tick.)
-                    for _ in 0..days * DAY { runs::set_tiers(&mut v, &s); f.before(&v); v.step(1, &ord); if v.w.tick >= from_day * DAY { f.tick(&v); } v.w.log.clear(); v.w.said.clear(); }
-                    let meals: u64 = v.w.village.as_ref().unwrap().meals.iter().map(|&x| x as u64).sum();
-                    (f, meals, 20 * days as u64)
+                    let mut meals0 = 0u64;
+                    for _ in 0..days * DAY { runs::set_tiers(&mut v, &s); f.before(&v); v.step(1, &ord); if v.w.tick == from_day * DAY { meals0 = v.w.village.as_ref().unwrap().meals.iter().map(|&x| x as u64).sum(); } if v.w.tick >= from_day * DAY { f.tick(&v); } v.w.log.clear(); v.w.said.clear(); }
+                    let meals: u64 = v.w.village.as_ref().unwrap().meals.iter().map(|&x| x as u64).sum::<u64>() - meals0;
+                    (f, meals, 20 * (days - from_day) as u64)
                 };
                 let mut g = all.lock().unwrap();
                 add(&mut g.0, &f);
