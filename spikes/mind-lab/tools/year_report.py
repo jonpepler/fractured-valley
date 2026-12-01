@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Round 2, stage 6: the tables in the findings note, from year_study's CSVs (and, for the leak
 fixes, stage5_study's).
-python3 tools/year_report.py <dir with runs/days/people/culture CSVs> <tag> [--fix <stage5 runs.csv,...> <stage5 days.csv,...>] [--figs dir] [--store dir]
+python3 tools/year_report.py <dir with runs/days/people/culture CSVs> <tag> [--main mode] [--fix <stage5 runs.csv,...> <stage5 days.csv,...>] [--figs dir] [--store dir] [--prefix name]
 Paired comparisons are by seed: sign test (two-sided, exact binomial on the discordant pairs).
 Spearman correlations are computed here (ranks with ties averaged). --store writes the compact
 datasets kept in the store."""
@@ -42,6 +42,7 @@ args = sys.argv[1:]
 d, tag = args[0], args[1]
 figs = args[args.index('--figs') + 1] if '--figs' in args else None
 store = args[args.index('--store') + 1] if '--store' in args else None
+prefix = args[args.index('--prefix') + 1] if '--prefix' in args else '06-year'
 runs = load(f'{d}/runs{tag}.csv'); days = load(f'{d}/days{tag}.csv'); people = load(f'{d}/people{tag}.csv'); cult = load(f'{d}/culture{tag}.csv'); pairs = load(f'{d}/pairs{tag}.csv')
 modes = sorted(set(r['mode'] for r in runs), key=lambda m: (m != 's5', m))
 for r in days:
@@ -352,7 +353,7 @@ if store:
     levels = ['bytes', 'own_b', 'state_b', 'layer_b', 's5_b', 'cold_b', 'told', 'places', 'sources', 'trust_in', 'warm_in', 'hot_in', 'cold_in', 'trust_out', 'warm_out', 'odd_in', 'odd_out']
     g = collections.defaultdict(list)
     for r in days: g[(r['seed'], r['mode'], r['day'])].append(r)
-    with open(f'{store}/06-year-days.csv', 'w') as f:
+    with open(f'{store}/{prefix}-days.csv', 'w') as f:
         f.write('seed,mode,day,sunrise,sunset,notes,' + ','.join(sums) + ',' + ','.join(levels) + ',bytes_max,warm_seen,warm_f1,warm_f10,warm_f100\n')
         for (s, m, x), rs in sorted(g.items(), key=lambda k: (k[0][1], k[0][0], k[0][2])):
             n = sum(r['people'] for r in rs)
@@ -360,10 +361,10 @@ if store:
             f.write(f"{s},{m},{x},{rs[0]['sunrise']:.0f},{rs[0]['sunset']:.0f},{rs[0]['notes']:.0f}," + ','.join(f"{sum(r[c] for r in rs):.0f}" for c in sums) + ',' + ','.join(f"{sum(r[c]*r['people'] for r in rs)/n:.{4 if c in ('hot_in','cold_in') else 1}f}" for c in levels)
                     + f",{max(r['bytes_max'] for r in rs):.0f},{wm('warm_seen','n_seen'):.1f},{wm('warm_f1','n_f1'):.1f},{wm('warm_f10','n_f10'):.1f},{wm('warm_f100','n_f100'):.1f}\n")
     # Per village, weekly (every 7th day).
-    with open(f'{store}/06-year-villages-weekly.csv', 'w') as f:
+    with open(f'{store}/{prefix}-villages-weekly.csv', 'w') as f:
         keys = [k for k in days[0].keys()]
         f.write(','.join(keys) + '\n')
         for r in days:
             if r['day'] % 7 == 0 or r['day'] == 364: f.write(','.join(str(int(r[k])) if isinstance(r[k], float) and r[k] == int(r[k]) else (f'{r[k]:.2f}' if isinstance(r[k], float) else str(r[k])) for k in keys) + '\n')
     import shutil
-    for nm in ['runs', 'people', 'culture', 'pairs']: shutil.copy(f'{d}/{nm}{tag}.csv', f'{store}/06-year-{nm}.csv')
+    for nm in ['runs', 'people', 'culture', 'pairs']: shutil.copy(f'{d}/{nm}{tag}.csv', f'{store}/{prefix}-{nm}.csv')
