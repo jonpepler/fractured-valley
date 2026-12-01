@@ -634,12 +634,17 @@ impl Person {
             let mut ticks: Vec<Vec<Percept>> = window.iter().map(|b| self.m.perceive(b)).collect();
             ticks.push(self.m.last.percepts.iter().filter(|p| window.is_empty() || s.seen.iter().any(|e| e.id == p.entity)).cloned().collect());
             let mut seen_at: Vec<(usize, u32, u32)> = vec![];
+            // (Round 3, cost only: who a node stands for, and where each water is, read once; the
+            // lowest such person, as the scan found.)
+            let mut who: Vec<(u32, usize)> = (0..self.pnode.len()).filter(|&j| j != i).map(|j| (self.pnode[j], j)).collect();
+            who.sort_unstable();
+            let wxy: Vec<(u32, i32, i32)> = waters.iter().map(|&(thing, pi)| { let (px, py) = self.place_xy(pi); (thing, px, py) }).collect();
             for ps in &ticks {
                 let mut this: Vec<(usize, u32)> = vec![];
                 for p in ps {
-                    if let Some(j) = (0..self.pnode.len()).find(|&j| j != i && self.pnode[j] == p.node) {
-                        for &(thing, pi) in &waters {
-                            let (px, py) = self.place_xy(pi);
+                    let k = who.partition_point(|x| x.0 < p.node);
+                    if let Some(&(_, j)) = who.get(k).filter(|x| x.0 == p.node) {
+                        for &(thing, px, py) in &wxy {
                             if d2(p.x, p.y, px, py) <= 2 * 2 && !this.contains(&(j, thing)) { this.push((j, thing)); }
                         }
                     }

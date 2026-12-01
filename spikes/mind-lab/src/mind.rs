@@ -843,7 +843,20 @@ impl<S: Store> Mind<S> {
 
     /// The place a point is at, by the mind's own map: the nearest learnt place within the
     /// species' place radius, ties to the lower index.
-    pub fn place_index_at(&self, x: i32, y: i32) -> Option<usize> { Self::place_in(&self.learnt_places(), self.geo.place_radius, x, y) }
+    pub fn place_index_at(&self, x: i32, y: i32) -> Option<usize> {
+        // (Round 3, cost only: `place_in` over `learnt_places` without building the list; the same
+        // answer, ties to the lower index.)
+        let r = self.geo.place_radius;
+        let mut best: Option<(i32, usize)> = None;
+        for pi in 0..self.place_nodes.len() {
+            let Some(a) = self.store.anchor(self.place_nodes[pi]) else { continue };
+            let (px, py) = a.xy();
+            if px == self.unlearnt as i32 { continue; }
+            let d = d2(x, y, px, py);
+            if d <= r * r && best.is_none_or(|(bd, _)| d < bd) { best = Some((d, pi)); }
+        }
+        best.map(|b| b.1)
+    }
     /// Stage 5: the learnt places and where they are (read once, for a tick's many lookups).
     pub fn learnt_places(&self) -> Vec<(usize, i32, i32)> {
         (0..self.place_nodes.len()).filter(|&pi| self.place_learnt(pi)).map(|pi| { let (x, y) = self.place_xy(pi); (pi, x, y) }).collect()
@@ -1692,7 +1705,7 @@ impl<S: Store> Mind<S> {
         f.edges(p, &mut edges);
         let own = f.val(p) as i64;
         let mut v = if own < 0 { own * (1000 + 2 * a + neg_mood) / 1000 } else { good(own, f.tags(p), p) };
-        for e in edges {
+        for &e in &edges {
             // Stage 5 (`felt_without_sources`): who told me of a place is no reason to be there
             // (found in the village: friends' tellings kept hungry people by the stream). Trust
             // still sets how strongly a told fact is held.
@@ -1706,13 +1719,14 @@ impl<S: Store> Mind<S> {
         // node's valence, negative) counts against the place, by the salience of what it wants.
         if !old && f.tags(p) & tag::PLACE != 0 {
             let r = &self.roles;
+            // (Round 3, cost only: what the place holds is `edges`, read once above, and one
+            // scratch list serves every held thing's kinds; the same answers as before.)
+            let mut k: Vec<Edge> = vec![];
             for (body, want) in [(r.hunger, r.food), (r.hunger2, r.food2), (r.fatigue, r.rest)] {
                 if body == u32::MAX || want == u32::MAX || f.val(body) >= 0 { continue; }
                 let s = Self::salience(act(want), top);
                 if s == 0 { continue; }
-                let mut held = vec![];
-                f.edges(p, &mut held);
-                let answers = held.iter().any(|e| e.to == want || { let mut k = vec![]; f.edges(e.to, &mut k); k.iter().any(|x| x.ty == lt::KIND && x.to == want) });
+                let answers = edges.iter().any(|e| e.to == want || { k.clear(); f.edges(e.to, &mut k); k.iter().any(|x| x.ty == lt::KIND && x.to == want) });
                 if !answers { v += f.val(body) as i64 * s / 1000; }
             }
         }

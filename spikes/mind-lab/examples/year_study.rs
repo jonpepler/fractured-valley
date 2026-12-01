@@ -29,7 +29,7 @@ fn main() {
         if fresh { writeln!(f, "{header}").unwrap(); }
         Mutex::new(f)
     };
-    let runs = open("runs", "seed,mode,days,people,sizes,hash,wall_s,brain_us_per_mind_tick,reads_per_mind_tick,thinks,meals,drinks,gossip,trips,away_ticks,notes,bytes_end,s5_b_end,cold_b_end");
+    let runs = open("runs", "seed,mode,days,people,sizes,hash,wall_s,brain_us_per_mind_tick,reads_per_mind_tick,thinks,meals,drinks,gossip,trips,away_ticks,notes,bytes_end,s5_b_end,cold_b_end,flu_counted,flu_could_not_fail,flu_capped,flu_ev,bytes_max_end");
     let daysf = open("days", DAY_HEADER);
     let peoplef = open("people", "seed,mode,village,person,reactivity,aggression,honesty,helpful,walked,surprised,danger,at_camp,awake,away,trips,meals,drinks,gossip_said,gossip_heard,warm_in_end,warm_out_end,warm_from_in,bytes_end,places_end,told_end,thinks");
     let culturef = open("culture", "seed,mode,day,group,minds,bytes,distinct,distinct_coarse,learnt,learnt_distinct,jac_in,jac_out,jac_in_learnt,jac_out_learnt");
@@ -78,6 +78,8 @@ fn main() {
                     rec.brain_ns as f64 / 1e3 / (rec.ticks as f64 * n as f64), reads as f64 / thinks.max(1) as f64,
                     sum(&|d| d.meals as u64), sum(&|d| d.drinks as u64), sum(&|d| d.gossip as u64), sum(&|d| d.trips as u64), sum(&|d| d.away as u64), v.w.notes.len(),
                     mean_last(&|d| d.bytes), mean_last(&|d| d.s5), mean_last(&|d| d.cold));
+                let fl = v.folk.iter().fold([0u64; 4], |mut a, p| { if let Some(x) = p.s5() { for k in 0..4 { a[k] += x.flu_stats[k]; } } a });
+                let line = format!("{line},{},{},{},{},{}", fl[0], fl[1], fl[2], fl[3], last.iter().map(|d| d.bytes_max).max().unwrap_or(0));
                 writeln!(runs.lock().unwrap(), "{line}").unwrap();
                 eprintln!("seed {seed} {mode} done in {:.0} s", rec.wall_s);
             });
