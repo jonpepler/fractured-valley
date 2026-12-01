@@ -302,6 +302,15 @@ pub struct Config {
     /// window weighted as persistence would have carried it (see `step_with`). Off: each input
     /// once, at full weight, as stage 1 did. Only matters for a mind thinking less than every tick.
     pub integrate_window: bool,
+    /// Round 3 (11.2 C): **a thing in sight is an option in choice** (affordance competition:
+    /// P. Cisek, "Cortical mechanisms of action selection: the affordance competition hypothesis",
+    /// *Phil. Trans. R. Soc. B* 362, 2007). Something in sight that answers a need, under the same
+    /// conditions as eating it (its kind is edible, it is available, the need for it is at least
+    /// `EAT_AT`, and it or what it is is on the mind), competes with places and procedures, scored
+    /// as a place is: how strongly it is on the mind × how it feels (`felt_in`) × the cost of the
+    /// distance to it. If it wins, the body walks to the thing itself. Nothing is stored for it.
+    /// Off: only places (and procedures) compete, and a thing seen near a place pulls that place.
+    pub sight_options: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -319,12 +328,14 @@ impl std::hash::Hash for Config {
         for (on, tag) in [(self.needs_in_choice, 0x61u8), (!self.courage_spread, 0x62), (!self.novelty_keep, 0x63), (!self.dormancy, 0x64), (!self.protect_social, 0x65), (self.think_v2, 0x66), (!self.integrate_window, 0x67)] {
             if on { tag.hash(h); }
         }
+        // Round 3's, only when on.
+        if self.sight_options { 0x71u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1795,6 +1806,24 @@ impl<S: Store> Mind<S> {
         let far = |p: u32| -> i64 { if wc <= 0 { return 1000; } let (x, y) = f.anchor(p).map(|a| a.xy()).unwrap_or((fx.x, fx.y)); wc * 1000 / (wc + dist(x, y, fx.x, fx.y) as i64) };
         let total = |s: &(u32, i32, i32)| (((s.1 as i64 * s.2.max(0) as i64 / 1000) as i32 + if s.2 >= 0 { nov(s.0) } else { 0 }) as i64 * far(s.0) / 1000) as i32;
         let best = scores.iter().max_by_key(|s| (total(s), std::cmp::Reverse(self.tk(s.0)))).copied();
+        // Round 3 (`Config::sight_options`): a thing in sight that answers a need is an option, as
+        // a place is. (node, x, y, score); the best one.
+        let sight: Option<(u32, i32, i32, i32)> = if !self.cfg.sight_options || self.appetite(&fx) < EAT_AT { None } else {
+            let mut b: Option<(u32, i32, i32, i32)> = None;
+            for p in percepts {
+                // (In sight now and available: `s.seen` is this tick's sight.)
+                if !self.kinds[p.kind as usize].edible || self.need_for(&fx, p.kind) < EAT_AT || !s.seen.iter().any(|e| e.id == p.entity && e.available) { continue; }
+                // On the mind: the thing's own node, or what it is (as the eat branch asks).
+                let n = if ws.contains(&p.node) { p.node } else if ws.contains(&self.concept(p.kind)) { self.concept(p.kind) } else { continue };
+                let a = act(n) as i64;
+                let felt = self.felt_in(f, n, &self.mods, &|q| act(q), top).max(0) as i64;
+                let farv = if wc <= 0 { 1000 } else { wc * 1000 / (wc + dist(p.x, p.y, fx.x, fx.y) as i64) };
+                let t = (a * felt / 1000 * farv / 1000).min(i32::MAX as i64) as i32;
+                if b.is_none_or(|x| (t, std::cmp::Reverse(p.entity)) > (x.3, std::cmp::Reverse(x.0))) { b = Some((p.entity, p.x, p.y, t)); }
+            }
+            b
+        };
+        let best_t = best.map_or(0, |b| total(&b));
         // Round 2, stage 4 (9.1): offered procedures compete with the best place (and with a goal
         // on the way, at its margin). An offer's score is its node's activation, lifted by the
         // held intent's focus if it is the intent, times how it feels, discounted by distance as a
@@ -1813,7 +1842,7 @@ impl<S: Store> Mind<S> {
                 if opt.is_none_or(|b| t > b.1) { opt = Some((o.node, t)); }
             }
             let gs_kept = match (goal_of(self.goal, here), self.cfg.hold_goal) { (Some(g), true) => scores.iter().find(|s| s.0 == g).map(|s| (total(s) as i64 * (1000 + SWITCH_MARGIN) as i64 / 1000) as i32).filter(|&x| x >= WALK_AT).unwrap_or(0), _ => 0 };
-            let place_t = best.map_or(0, |b| total(&b)).max(gs_kept);
+            let place_t = best.map_or(0, |b| total(&b)).max(gs_kept).max(sight.map_or(0, |x| x.3));
             if let Some((n, t)) = opt {
                 offer_won.1 = Some((t, place_t));
                 if t >= WALK_AT && t > place_t {
@@ -1835,6 +1864,14 @@ impl<S: Store> Mind<S> {
         }
         let goal = goal_of(self.goal, here);
         let goal_score = goal.and_then(|g| scores.iter().find(|s| s.0 == g)).map(total);
+        // A thing in sight that beats the best place (and a goal on the way, by the margin a goal
+        // keeps): walk to it.
+        if let Some((e, x, y, t)) = sight {
+            let goal_holds = self.cfg.hold_goal && goal_score.is_some_and(|gs| gs >= WALK_AT && (t as i64) * 1000 < gs as i64 * (1000 + SWITCH_MARGIN) as i64);
+            if t >= WALK_AT && t > best_t && !goal_holds {
+                return (Action::WalkTo { x, y }, format!("go to what I see, {} (score {t} against the best place {best_t})", e), scores);
+            }
+        }
         // Commitment (stage 3): a goal on the way is kept while nothing beats it by the margin,
         // the place underfoot included.
         let keep_goal = self.cfg.hold_goal && matches!((best, goal, goal_score), (Some(b), Some(g), Some(gs)) if b.0 != g && total(&b) * 1000 < gs * (1000 + SWITCH_MARGIN) && gs >= WALK_AT);

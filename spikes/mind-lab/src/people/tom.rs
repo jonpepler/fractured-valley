@@ -39,6 +39,33 @@ pub const VOTE_GAP: u32 = 10;
 /// Evidence about a person (thousandths of an event, as `person::EV_*`) for each prediction kept
 /// (warmth up) or broken (warmth down): a tenth of an event, a seventh of a piece of gossip.
 pub const EV_PREDICT: i32 = 100;
+/// Round 3 (11.3 B, provisional; `S5Config::fluency_bound`): the bounded fluency rule. Each pair's
+/// fluency evidence (kept, and broken, kept apart) **saturates**: a check adds
+/// `EV_PREDICT × (FLU_MAX − so far) / FLU_MAX`, and what is held fades each night as all evidence
+/// about a person does (`person::REP_KEEP`). `FLU_MAX` is half the baseline's weight
+/// (`person::REP_W`), so fluency alone can carry a feeling at most a third of the way from its
+/// baseline (r / (r + W) = 1/3). At most `FLU_DAY` checks a pair count a day (half an event's
+/// worth at most), and only a check that could have failed counts (not seeing again someone who
+/// has stood in view all along). Hand-written, set before any run (listed in the stage note).
+pub const FLU_MAX: i32 = 5_000;
+pub const FLU_DAY: u8 = 5;
+/// The bounded rule's bookkeeping for one other person: fluency evidence held (kept, broken), and
+/// the day (+1) and count of checks counted that day.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Flu { pub r: i32, pub s: i32, pub day: u32, pub n: u8 }
+impl Flu {
+    /// The evidence one check adds (thousandths of an event), and record it; 0 past today's cap.
+    pub fn take(&mut self, kept: bool, day: u32) -> i32 {
+        if self.day != day { self.day = day; self.n = 0; }
+        if self.n >= FLU_DAY { return 0; }
+        self.n += 1;
+        let held = if kept { &mut self.r } else { &mut self.s };
+        let ev = EV_PREDICT * (FLU_MAX - *held).max(0) / FLU_MAX;
+        *held += ev;
+        ev
+    }
+    pub fn night(&mut self, keep: i64) { self.r = (self.r as i64 * keep / 1000) as i32; self.s = (self.s as i64 * keep / 1000) as i32; }
+}
 /// A broken prediction brings the person to mind this strongly.
 pub const SURPRISE_CUE: i32 = 300;
 

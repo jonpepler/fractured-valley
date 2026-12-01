@@ -359,9 +359,16 @@ impl Person {
         }
         // Which place: water I already know (or a place I was told of) within the description's
         // uncertainty, or a new place of my own.
-        let r2 = tol.max(PLACE_RADIUS).pow(2);
+        // (Round 3, `S5Config::ground_once`: within the claim's own uncertainty, its tolerance plus
+        // a place's radius, which is how near the water must be seen for the check to confirm it;
+        // and an earlier telling of the same spot goes where that one went, even after the check
+        // moved it onto water already known. Round 2 took the larger of the two, and a teller
+        // whose map put the stream 11 cells off made a new place, and a new water node, each time.)
+        let once = self.s5.as_ref().is_some_and(|s| s.cfg.ground_once);
+        let r2 = if once { (tol + PLACE_RADIUS).pow(2) } else { tol.max(PLACE_RADIUS).pow(2) };
         let known_water = self.water_things().into_iter().map(|(_, pi)| { let (x, y) = self.place_xy(pi); (d2(x, y, est.0, est.1), pi) })
             .chain(self.told.iter().map(|t| { let (x, y) = self.place_xy(t.place); (d2(x, y, est.0, est.1), t.place) }))
+            .chain(self.told.iter().filter(|_| once).map(|t| (d2(t.est.0, t.est.1, est.0, est.1), t.place)))
             .filter(|x| x.0 <= r2).min().map(|x| x.1);
         // (Never a landmark's place: the water would then be moved onto the spring when found,
         // and the landmark's place with it.)

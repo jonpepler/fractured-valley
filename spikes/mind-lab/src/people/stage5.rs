@@ -48,7 +48,7 @@ pub const DAY_LEN: u32 = 301;
 /// to 1,024 (stage 5's "shrink the maker's log").
 pub fn village_maker() -> String { crate::habits::kit::MAKER.replace("(ring 4096)", "(ring 1024)") }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct S5Config {
     /// Replaceable world reads go through the senses (`api`'s audit).
     pub strict: bool,
@@ -63,8 +63,25 @@ pub struct S5Config {
     /// The hunting arm: a hungry villager's idea of a hunt is always a hunt of its own (never
     /// proposed), against the default, where it is proposed when someone is with it.
     pub alone: bool,
+    /// Round 3 (11.1): **a repeated telling grounds once.** A told place is grounded onto water
+    /// this mind holds within the claim's own uncertainty (its tolerance plus a place's radius, as
+    /// the check that confirms it uses), or onto the place an earlier telling of the same spot
+    /// went to, instead of a new place each time (`Person::ground`). Off: round 2's rule.
+    pub ground_once: bool,
+    /// Round 3 (11.3 B, provisional): **the bounded fluency rule** (`Person::s5_check`): only a
+    /// check that could have failed counts, its evidence saturates per pair, and at most
+    /// `tom::FLU_DAY` checks a pair count a day. Off: round 2's rule (every check counts, in full).
+    pub fluency_bound: bool,
 }
-impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false } } }
+impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false } } }
+// Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
+// earlier pins stand.
+impl Hash for S5Config {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.strict.hash(h); self.tom.hash(h); self.fluency.hash(h); self.questions.hash(h); self.habits.hash(h); self.alone.hash(h);
+        for (on, tag) in [(self.ground_once, 0x31u8), (self.fluency_bound, 0x32)] { if on { tag.hash(h); } }
+    }
+}
 
 /// Measures (never read by the mind).
 #[derive(Clone, Copy, Debug, Default)]
@@ -105,19 +122,27 @@ pub struct Stage5 {
     /// (what a mind attends to; it keeps the maker's shrunk log about the people it asks about).
     pub wondered: Vec<bool>,
     pub stats: S5Stats,
+    /// Round 3 (`S5Config::fluency_bound`): per person, the bounded fluency rule's bookkeeping
+    /// (empty with the rule off).
+    pub flu: Vec<tom::Flu>,
+    /// (Measures only, not hashed) fluency checks: counted, not counted (could not fail), past
+    /// the day's cap; and the evidence they gave (thousandths of an event).
+    pub flu_stats: [u64; 4],
 }
 impl Hash for Stage5 {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.cfg.hash(h); self.tod.hash(h); self.ents.hash(h); h.write_u64(self.models.len() as u64); for m in &self.models { m.hash(h); }
         if let Some(b) = &self.belt { h.write_u64(b.state_hash()); }
         self.told.hash(h); self.wondered.hash(h); self.asked_at.hash(h); self.cues.hash(h); self.answer.hash(h);
+        if self.cfg.fluency_bound { self.flu.hash(h); }
     }
 }
 impl Stage5 {
     pub fn new(p: &Person, cfg: S5Config) -> Stage5 {
         let n = p.pnode.len();
         let belt = cfg.habits.then(|| Box::new(Belt::with_maker(HabitConfig { on: true, day_len: DAY_LEN, ..HabitConfig::default() }, &village_maker())));
-        Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default() }
+        Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(),
+            flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4] }
     }
     pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.iter().map(|m| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) }
 }
@@ -132,13 +157,23 @@ impl Person {
     fn person_of_node(&self, n: u32) -> Option<usize> { (0..self.pnode.len()).find(|&j| j != self.i && self.pnode[j] == n) }
     fn day(&self) -> i32 { self.m.nights as i32 }
 
-    /// A prediction about `j` checked on `ch`: kept or broken.
-    pub fn s5_check(&mut self, j: usize, ch: usize, kept: bool) {
+    /// A prediction about `j` checked on `ch`: kept or broken. `could_fail`: whether this check
+    /// could have gone the other way (round 3's bounded rule counts only those).
+    pub fn s5_check(&mut self, j: usize, ch: usize, kept: bool, could_fail: bool) {
+        let day = self.m.nights + 1;
         let Some(s5) = self.s5.as_mut() else { return };
         if !s5.cfg.tom || j == self.i || j >= s5.models.len() { return; }
         s5.models[j].check(ch, kept);
         if !kept { s5.cues.push((self.pnode[j], tom::SURPRISE_CUE)); }
-        if s5.cfg.fluency { if kept { self.feel_evidence(j, 0, 0, tom::EV_PREDICT, 0); } else { self.feel_evidence(j, 0, 0, 0, tom::EV_PREDICT); } }
+        if !s5.cfg.fluency { return; }
+        let ev = if s5.cfg.fluency_bound {
+            if !could_fail { s5.flu_stats[1] += 1; return; }
+            let ev = s5.flu[j].take(kept, day);
+            if ev == 0 { s5.flu_stats[2] += 1; return; }
+            s5.flu_stats[0] += 1; s5.flu_stats[3] += ev as u64;
+            ev
+        } else { tom::EV_PREDICT };
+        if kept { self.feel_evidence(j, 0, 0, ev, 0); } else { self.feel_evidence(j, 0, 0, 0, ev); }
     }
 
     /// Before a think: the time of day, pending cues, and a question if one is on the mind.
@@ -230,18 +265,23 @@ impl Person {
         let t = self.sensed_tod(w);
         let day = self.day();
         let stamp = day as u32 + 1;
+        // (Round 3: when each person in sight now was last seen before this tick, for the bounded
+        // fluency rule: someone in view on the tick before was never out of sight to be predicted.)
+        let last_seen: Vec<(u32, u32)> = { let s5 = self.s5.as_ref().unwrap(); if s5.cfg.fluency_bound { s5.ents.list.iter().map(|e| (e.node, e.last)).collect() } else { vec![] } };
         { let m = &self.m; self.s5.as_mut().unwrap().ents.observe(m, tick); }
         let seen: Vec<(usize, i16, i32, i32)> = self.m.last.percepts.iter().filter(|p| self.m.last.now(p)).filter_map(|p| self.person_of_node(p.node).map(|j| (j, p.place.map_or(-1, |x| x as i16), p.x, p.y))).collect();
         let tom_on = self.s5.as_ref().unwrap().cfg.tom;
-        let mut checks: Vec<(usize, usize, bool)> = vec![];
+        let mut checks: Vec<(usize, usize, bool, bool)> = vec![];
         for &(j, pi, x, y) in &seen {
             let kind = if pi >= 0 { self.held_kind(pi as usize) } else { -1 };
             if tom_on {
                 let s5 = self.s5.as_ref().unwrap();
                 if s5.models[j].checked[t] != stamp {
-                    if let Some((pp, _)) = tom::predict_where(&s5.models, j, t) { checks.push((j, tom::CH_WHERE, pp == pi)); self.s5.as_mut().unwrap().models[j].checked[t] = stamp; }
+                    let pn = self.pnode[j];
+                    let fresh = last_seen.iter().find(|e| e.0 == pn).is_none_or(|e| e.1 + 1 < tick);
+                    if let Some((pp, _)) = tom::predict_where(&s5.models, j, t) { checks.push((j, tom::CH_WHERE, pp == pi, fresh)); self.s5.as_mut().unwrap().models[j].checked[t] = stamp; }
                 }
-                if let Some(k) = self.s5.as_mut().unwrap().models[j].sighting(pi, t, kind, tick) { checks.push((j, tom::CH_NEXT, k)); }
+                if let Some(k) = self.s5.as_mut().unwrap().models[j].sighting(pi, t, kind, tick) { checks.push((j, tom::CH_NEXT, k, true)); }
             }
             let s5 = self.s5.as_mut().unwrap();
             if let Some(b) = s5.belt.as_mut().filter(|_| s5.wondered[j]) {
@@ -265,12 +305,12 @@ impl Person {
                         if j == self.i || seen.iter().any(|x| x.0 == j) { continue; }
                         let s5 = self.s5.as_ref().unwrap();
                         if s5.models[j].checked[t] == stamp || tom::total(&s5.models[j].sched[t]) < tom::MIN_VOTES { continue; }
-                        if tom::confident(&s5.models[j].sched[t]) == Some(here as i16) { checks.push((j, tom::CH_WHERE, false)); self.s5.as_mut().unwrap().models[j].checked[t] = stamp; }
+                        if tom::confident(&s5.models[j].sched[t]) == Some(here as i16) { checks.push((j, tom::CH_WHERE, false, true)); self.s5.as_mut().unwrap().models[j].checked[t] = stamp; }
                     }
                 }
             }
         }
-        for (j, ch, k) in checks { self.s5_check(j, ch, k); }
+        for (j, ch, k, f) in checks { self.s5_check(j, ch, k, f); }
     }
 
     /// Hearing, for the model of what others know and say. `grounded`: for a claim, whether it
@@ -286,16 +326,16 @@ impl Person {
                 let thing = match &u.say { Say::AskOther(wd) => *wd, _ => tom::WATER };
                 let i_know = if thing == tom::WATER { !self.water_things().is_empty() } else { self.lex_place(thing).is_some() };
                 let asked_before = s5.models[a].asked.contains(&thing);
-                self.s5_check(a, tom::CH_KNOWS, !(i_know && !asked_before));
+                self.s5_check(a, tom::CH_KNOWS, !(i_know && !asked_before), true);
                 let s5 = self.s5.as_mut().unwrap();
                 if !asked_before && s5.models[a].asked.len() < 16 { s5.models[a].asked.push(thing); }
             }
             Say::Tell(_) | Say::Remind(_) | Say::Correct(_) => {
-                match grounded { None => self.s5_check(a, tom::CH_SAYS, false), Some(Some(true)) => self.s5_check(a, tom::CH_SAYS, false), Some(Some(false)) => self.s5_check(a, tom::CH_SAYS, true), Some(None) => {} }
+                match grounded { None => self.s5_check(a, tom::CH_SAYS, false, true), Some(Some(true)) => self.s5_check(a, tom::CH_SAYS, false, true), Some(Some(false)) => self.s5_check(a, tom::CH_SAYS, true, true), Some(None) => {} }
             }
             Say::Gossip { about, good } => {
                 let j = *about as usize;
-                if j < self.pnode.len() && j != self.i { let wm = self.warmth(j); if wm.abs() >= 200 { self.s5_check(a, tom::CH_SAYS, (wm > 0) == *good); } }
+                if j < self.pnode.len() && j != self.i { let wm = self.warmth(j); if wm.abs() >= 200 { self.s5_check(a, tom::CH_SAYS, (wm > 0) == *good, true); } }
             }
             _ => {}
         }
@@ -306,6 +346,7 @@ impl Person {
         let day = self.day();
         let Some(s5) = self.s5.as_mut() else { return };
         for m in s5.models.iter_mut() { m.night(); }
+        for f in s5.flu.iter_mut() { f.night(super::person::REP_KEEP); }
         if let Some(b) = s5.belt.as_mut() {
             b.clock = Some((day, api::NIGHT_TOD as i32));
             let f0 = b.stats.sleep_fuel;

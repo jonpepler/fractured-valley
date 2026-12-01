@@ -78,6 +78,8 @@ pub struct S5Setup {
     /// evening sleepiness comes from the light it senses (`World::light_drowsy`), and a newcomer
     /// and the villagers are founded knowing nothing of where each other are (`UNSEEN`).
     pub fix: bool,
+    /// Round 3 (11.2 C): a thing in sight is an option in choice (`mind::Config::sight_options`).
+    pub sight: bool,
 }
 /// Round 2, stage 6: where a mind is founded believing someone it has never met is: nowhere it
 /// could see (so no sighting is "where I expected them").
@@ -98,7 +100,7 @@ pub const ARRIVE_XY: (i32, i32) = (GRID_W - 2, GRID_H / 2);
 pub const OTHER_VALLEY: u64 = 0x5_7a1e;
 pub const OTHER_IDS: u32 = 5000;
 impl S5Setup {
-    pub fn new(habits: bool) -> S5Setup { S5Setup { cfg: crate::people::stage5::S5Config { habits, ..Default::default() }, procs: true, newcomer: None, ash_away: None, model: true, fix: false } }
+    pub fn new(habits: bool) -> S5Setup { S5Setup { cfg: crate::people::stage5::S5Config { habits, ..Default::default() }, procs: true, newcomer: None, ash_away: None, model: true, fix: false, sight: false } }
 }
 impl Setup {
     fn s5(&mut self) -> &mut S5Setup { self.stage5.get_or_insert(S5Setup::new(false)) }
@@ -129,6 +131,12 @@ impl Setup {
                 "noprocs" => self.s5().procs = false,
                 "alone" => self.s5().cfg.alone = true,
                 "fix" => self.s5().fix = true,
+                // Round 3: a repeated telling grounds once (11.1).
+                "once" => self.s5().cfg.ground_once = true,
+                // Round 3: a thing in sight is an option (11.2 C); the bounded fluency rule (11.3 B).
+                "sight" => self.s5().sight = true,
+                "bounded" => self.s5().cfg.fluency_bound = true,
+                "r3" => { let x = self.s5(); x.cfg.ground_once = true; x.sight = true; x.cfg.fluency_bound = true; }
                 _ if part.starts_with("away") => self.s5().ash_away = part[4..].parse().ok(),
                 "cheap" => self.every = 4,
                 "prune" => self.prune = true,
@@ -289,6 +297,7 @@ pub fn build(s: &Setup) -> Valley {
             // (The deer is already food here, by a link: no tag.)
             if x.procs { p.stage4_with(true, 0, false, true); p.hunt.as_mut().unwrap().s4.as_mut().unwrap().principled = true; }
             p.model_on = x.model;
+            p.m.cfg.sight_options = x.sight;
             let st = crate::people::stage5::Stage5::new(&p, x.cfg);
             p.s5 = Some(Box::new(st));
             // Round 2, stage 6 (the leak fix): a newcomer and the villagers never met.

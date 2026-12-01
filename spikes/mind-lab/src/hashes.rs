@@ -183,3 +183,19 @@ pub fn year_runs() -> Vec<(&'static str, u64)> {
         ("stage 6: 3 days, three villages of 4, fluency off (seed 2)", year(2, 3, "s5+n4+nofluency")),
     ]
 }
+
+/// Round 3: a repeated telling grounds once (11.1), a thing in sight is an option (11.2 C), and
+/// the bounded fluency rule (11.3 B), together (`r3`): stage 5's village, and a short year in
+/// three villages with fluency bounded and off. Every run on one thread (`tests/round3.rs` checks
+/// threads and orders).
+pub fn round3_runs() -> Vec<(&'static str, u64)> {
+    use crate::village::runs::{run, Setup};
+    use crate::village::year::{run_measured, YearSetup};
+    let mode = |seed: u64, n: usize, days: u32, m: &str| { let mut s = Setup::new(seed, n, days); s.apply_mode(m); run(&s, 1, None).0.hash };
+    let year = |seed: u64, days: u32, m: &str| { let mut s = YearSetup::new(seed, days); s.apply_mode(m); run_measured(&s, 1, None, false).0.hash };
+    vec![
+        ("round 3: stage 5's village of 12, 5 days, r3 (seed 1)", mode(1, 12, 5, "s5+r3")),
+        ("round 3: a year's first 3 days, three villages of 5, r3 (seed 1)", year(1, 3, "s5+r3+n5")),
+        ("round 3: 3 days, three villages of 4, r3, fluency off (seed 2)", year(2, 3, "s5+r3+n4+nofluency")),
+    ]
+}

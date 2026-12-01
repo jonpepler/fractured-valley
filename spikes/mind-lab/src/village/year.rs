@@ -103,11 +103,14 @@ pub struct YearSetup {
     /// The model of who knows what (stage 5's default, on).
     pub model: bool,
     pub foxes: usize,
+    /// Round 3 (11.2 C): a thing in sight is an option in choice (`mind::Config::sight_options`).
+    pub sight: bool,
 }
 impl YearSetup {
-    pub fn new(seed: u64, days: u32) -> YearSetup { YearSetup { seed, days, sizes: None, seasons: true, far: true, cfg: S5Config::default(), model: true, foxes: 3 } }
+    pub fn new(seed: u64, days: u32) -> YearSetup { YearSetup { seed, days, sizes: None, seasons: true, far: true, cfg: S5Config::default(), model: true, foxes: 3, sight: false } }
     /// A study mode, parts joined by "+": `s5` (the base, always), `habits`, `nofluency`,
-    /// `nomodel`, `notom`, `noq`, `noseasons`, `nofar`, `n<N>` (N people in every village).
+    /// `nomodel`, `notom`, `noq`, `noseasons`, `nofar`, `n<N>` (N people in every village); round
+    /// 3's `once`, `sight`, `bounded`, and `r3` (all three).
     pub fn apply_mode(&mut self, mode: &str) {
         for part in mode.split('+') {
             match part {
@@ -118,6 +121,11 @@ impl YearSetup {
                 "noq" => self.cfg.questions = false,
                 "noseasons" => self.seasons = false,
                 "nofar" => self.far = false,
+                // Round 3: a repeated telling grounds once (11.1); the bounded fluency rule (11.3 B).
+                "once" => self.cfg.ground_once = true,
+                "bounded" => self.cfg.fluency_bound = true,
+                "sight" => self.sight = true,
+                "r3" => { self.cfg.ground_once = true; self.cfg.fluency_bound = true; self.sight = true; }
                 _ if part.starts_with('n') && part[1..].parse::<usize>().is_ok() => { let k = part[1..].parse().unwrap(); self.sizes = Some(vec![k; VILLAGES]); }
                 _ => {}
             }
@@ -283,6 +291,7 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
         p.m.cfg.food_contingent = true;
         p.m.cfg.felt_without_sources = true;
         p.m.cfg.habituate = true;
+        p.m.cfg.sight_options = s.sight;
         let knows_meadow = h(40, 3) == 0;
         hunter::found_for(&mut p, &w, knows_meadow.then(|| meadows_of(k)[0]), 2, Some(DEER_ID + k as u32));
         let dk = p.hunt.as_ref().unwrap().k.deer_kind;
