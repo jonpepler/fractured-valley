@@ -213,5 +213,8 @@ pub fn habits_s1_runs() -> Vec<(&'static str, u64)> {
         ("habits S1: stage 5's village of 12, 5 days, once, sight, habits as nodes (seed 1)", mode(1, 12, 5, "s5+once+sight+hb")),
         ("habits S2: stage 5's village of 12, 5 days, once, sight, chains recorded (seed 2)", mode(2, 12, 5, "s5+once+sight+chains")),
         ("habits S1+S2: a year's first 3 days, three villages of 5, once, sight, both (seed 1)", year(1, 3, "s5+once+sight+hb+chains+n5")),
+        // (Review finding 11) the reversed links, and the food habit alone with nothing given to the mind.
+        ("habits S1: stage 5's village of 12, 5 days, links out of the habit (seed 3)", mode(3, 12, 5, "s5+once+sight+hbout")),
+        ("habits S1: 12, 5 days, the food habit alone, no push, no cue (seed 4)", mode(4, 12, 5, "s5+once+sight+hb-fed+nopush+nocue")),
     ]
 }

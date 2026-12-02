@@ -142,6 +142,9 @@ impl Setup {
                 // (An ablation) only one of S1's habits: hb-fed, hb-where, hb-home, hb-water.
                 // (A variant after the first look) strength links out of the habit node.
                 "hbout" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.big_out = true; }
+                // (Review) shadows and ablations: pushes not given (nopush), the habit's node not cued (nocue).
+                "nopush" => self.s5().cfg.big_quiet |= 1,
+                "nocue" => self.s5().cfg.big_quiet |= 2,
                 "hb-fed" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.big_only = 1; }
                 "hb-where" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.big_only = 2; }
                 "hb-home" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.big_only = 4; }

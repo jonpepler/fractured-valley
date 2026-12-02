@@ -619,7 +619,7 @@ impl Person {
         let a = if self.hunt.is_some() { self.hunt_act(&s, a) } else { a };
         self.m.commit(&s, a);
         deed.action = Some(a);
-        if self.s5.is_some() { self.s5_after(w); }
+        if self.s5.is_some() { self.s5_after(w, &s.body); }
         self.learn_allies(&s);
         if a == Action::Call || self.m.held.calling { deed.say = Some((Say::Help, None, super::world::SHOUT)); return deed; }
         if self.hunt.is_some() {

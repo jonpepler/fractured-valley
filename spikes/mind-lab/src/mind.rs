@@ -657,6 +657,11 @@ pub struct Mind<S: Store = Runtime> {
     /// Round 2, stage 4 (9.1): the procedures a layer offers to choice, the one running, and
     /// whether a procedure has reported back (which makes a think due). Hashed only when in use.
     pub procs: ProcState,
+    /// Habits S1 (review finding 4): work a layer around the mind did for it since its last think
+    /// (habit fuel, one fuel about one link read), charged to the think's budget so idle
+    /// consolidation gets that much less; at night, to sleep's budget. 0 for every mind without
+    /// such a layer. Hashed only when non-zero.
+    pub charged: i64,
 }
 
 /// Round 2, stage 4 (9.1): **a procedure is an option in choice.** A layer around the mind (the
@@ -718,6 +723,7 @@ impl<S: Store> Hash for Mind<S> {
         if let Some(sm) = &self.small { 0x5b_u8.hash(h); sm.hash(h); }
         if self.full_when_engaged { 0x6e_u8.hash(h); }
         if self.procs != ProcState::default() { 0x9c_u8.hash(h); self.procs.hash(h); }
+        if self.charged != 0 { 0x9d_u8.hash(h); self.charged.hash(h); }
         if !self.buffered.is_empty() { self.buffered.hash(h); }
         if self.cfg.novelty_keep { self.day_novelty.hash(h); }
         if !self.social.is_empty() { self.social.hash(h); self.rel_to.hash(h); }
@@ -766,7 +772,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(),
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0,
         };
         m.young_from = m.store.len() as u32;
         for &(pi, k) in &sp.expect { m.expect[pi][key(k, false)] = 900; }
@@ -794,7 +800,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone() }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -1564,9 +1570,10 @@ impl<S: Store> Mind<S> {
         let settled = max_error < IGNORE_BELOW && pain_rise == 0 && self.flee_left == 0 && self.mods.stress < 400
             && !matches!(action, Action::Flee { .. } | Action::Snap { .. } | Action::Hold { .. } | Action::Freeze | Action::Call | Action::Charge { .. });
         if self.learn && self.idle_consolidation && settled {
-            let units = THINK_BUDGET * dt as i64 - st.visits as i64 - self.consol.forced;
+            let units = THINK_BUDGET * dt as i64 - st.visits as i64 - self.consol.forced - self.charged;
             if units > 0 { self.consolidate(units, false); self.consol.idle_ticks += 1; }
         }
+        self.charged = 0;
         rep.searching = why.starts_with("search");
         if !buffered.is_empty() { rep.in_sight = s0.seen.iter().map(|e| e.id).collect(); if rep.in_sight.is_empty() { rep.in_sight.push(u32::MAX); } }
         rep.ws = ws; rep.hops = hops; rep.percepts = percepts; rep.inject = inject; rep.scores = scores;
@@ -2090,7 +2097,8 @@ impl<S: Store> Mind<S> {
     /// Sleep: a night's consolidation budget spent on the backlog, then a rested mind.
     pub fn sleep(&mut self) {
         self.consol.last_units = 0;
-        self.consolidate(NIGHT_TICKS as i64 * SLEEP_BUDGET, true);
+        let charged = std::mem::take(&mut self.charged);
+        self.consolidate(NIGHT_TICKS as i64 * SLEEP_BUDGET - charged, true);
         self.day_novelty = 0;
         self.fade_own();
         if !self.spent.is_empty() { self.fade_spent(); }

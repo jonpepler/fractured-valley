@@ -31,11 +31,14 @@ fn fraction(sh: u8) -> String { match sh { 1 => "a half".into(), 2 => "a quarter
 
 /// The event a condition stands for, if it is one ("I eat", "I see someone"), with its past ("ate").
 fn event(e: &E) -> Option<(&'static str, &'static str)> {
-    let is = |x: &E, f: F| -> Option<i32> { if let E::Op(Op::Eq, a, b) = x { if let (E::F(g), E::C(k)) = (&**a, &**b) { if *g == f { return Some(*k); } } } None };
+    // (Review finding 7) the field and the constant may be written either way round, and the
+    // two halves of an `and` in either order.
+    let is = |x: &E, f: F| -> Option<i32> { if let E::Op(Op::Eq, a, b) = x { match (&**a, &**b) { (E::F(g), E::C(k)) | (E::C(k), E::F(g)) if *g == f => return Some(*k), _ => {} } } None };
     let kind_is = |x: &E| is(x, F::Kind);
     let act_is = |x: &E| is(x, F::Act);
     if let E::Op(Op::And, a, b) = e {
-        if let (Some(kind::DID), Some(ac)) = (kind_is(a), act_is(b)) {
+        let pair = match (kind_is(a), act_is(b), kind_is(b), act_is(a)) { (Some(k), Some(ac), _, _) | (_, _, Some(k), Some(ac)) => Some((k, ac)), _ => None };
+        if let Some((kind::DID, ac)) = pair {
             return Some(match ac { act::EAT => ("I eat", "ate"), act::DRINK => ("I drink", "drank"), act::SLEEP => ("I sleep", "slept"), _ => ("I do something", "did it") });
         }
     }
@@ -134,8 +137,16 @@ impl W<'_> {
                 format!("{} is less than {}", self.e(a, c), self.e(b, c))
             }
             E::Op(Op::Le, a, b) => format!("{} is at most {}", self.e(a, c), self.e(b, c)),
-            E::Op(Op::Eq, a, b) => format!("{} is {}", self.e(a, c), self.e(b, c)),
-            E::Op(Op::Ne, a, b) => format!("{} is not {}", self.e(a, c), self.e(b, c)),
+            E::Op(op @ (Op::Eq | Op::Ne), a, b) => {
+                let not = if *op == Op::Ne { " not" } else { "" };
+                // (Review finding 7) a constant compared with the kind of record or what I did is named.
+                let named = |f: &E, k: &E| -> Option<String> { match (f, k) {
+                    (E::F(F::Kind), E::C(v)) => kind::NAMES.get(*v as usize).filter(|_| *v > 0).map(|n| format!("the record is{not} a {n} one")),
+                    (E::F(F::Act), E::C(v)) => act::NAMES.get(*v as usize).filter(|_| *v > 0).map(|n| format!("what I did is{not} to {n}")),
+                    (E::F(F::Who), E::C(v)) if *v != NONE => Some(format!("it is{not} about person {v}")),
+                    _ => None } };
+                named(a, b).or_else(|| named(b, a)).unwrap_or_else(|| format!("{} is{not} {}", self.e(a, c), self.e(b, c)))
+            }
             _ => format!("{} is not zero", self.e(e, c)),
         }
     }

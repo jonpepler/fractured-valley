@@ -23,6 +23,10 @@ pub struct Live {
     /// Minds that hold it, and its strength in each at the end (0..1000).
     pub strengths: Vec<i32>,
     pub fired: u64, pub pushed: u64, pub followed: u64, pub overridden: u64, pub refused: u64,
+    /// (Review finding 1) pushes to somewhere other than where the mind is, and of those, the
+    /// times the mind went there; and the same share in a shadow run (pushes worked out but not
+    /// given), the baseline the uplift is measured against.
+    pub pushed_away: u64, pub followed_away: u64, pub base_away: Option<f64>,
     pub kept: u64, pub broken: u64, pub lapsed: u64,
     /// Fuel spent asking it, per firing; and told records, per mind-day.
     pub fuel_per_fire: f64, pub observe_fuel: u64, pub asks: u64,
@@ -44,36 +48,51 @@ fn esc(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace
 /// A decision found in a description: where it is, the condition, and the two ways.
 pub struct Decision { pub part: &'static str, pub cond: String, pub then: String, pub otherwise: String }
 
-/// Every decision, in reading order.
+/// Every decision, in reading order: every `if` (in a statement, an expression anywhere, a key,
+/// a value, an answer) and every back-off. (Review finding 7: the first version missed `if`s
+/// inside values, keys and answers' keys.)
 pub fn decisions(d: &Desc) -> Vec<Decision> {
     let mut out = vec![];
-    fn st(d: &Desc, s: &S, part: &'static str, out: &mut Vec<Decision>) {
-        if let S::If(c, b) = s {
-            let then: Vec<String> = b.iter().filter(|x| !matches!(x, S::If(..))).map(|x| english::stmt_words(d, x)).collect();
-            let nested = b.iter().any(|x| matches!(x, S::If(..)));
-            out.push(Decision { part, cond: english::cond_words(d, c, false), then: if then.is_empty() { "(the decisions below)".into() } else { then.join("; ") + if nested { "; and the decisions below" } else { "" } }, otherwise: "do nothing".into() });
-            for x in b { st(d, x, part, out); }
+    fn ex(d: &Desc, e: &E, part: &'static str, asked: bool, out: &mut Vec<Decision>) {
+        match e {
+            E::If(c, a, b) => { out.push(Decision { part, cond: english::cond_words(d, c, asked), then: english::expr_words(d, a, asked), otherwise: english::expr_words(d, b, asked) }); ex(d, c, part, asked, out); ex(d, a, part, asked, out); ex(d, b, part, asked, out); }
+            E::Op(_, a, b) | E::Dist(a, b) => { ex(d, a, part, asked, out); ex(d, b, part, asked, out); }
+            E::Get(_, k, _) => { for x in k { ex(d, x, part, asked, out); } }
+            E::Sub(_, _, q, _) => { for (_, x) in q { ex(d, x, part, asked, out); } }
+            _ => {}
         }
     }
-    fn ex(d: &Desc, e: &E, part: &'static str, out: &mut Vec<Decision>) {
-        match e {
-            E::If(c, a, b) => { out.push(Decision { part, cond: english::cond_words(d, c, true), then: english::expr_words(d, a, true), otherwise: english::expr_words(d, b, true) }); ex(d, a, part, out); ex(d, b, part, out); }
-            E::Op(_, a, b) | E::Dist(a, b) => { ex(d, a, part, out); ex(d, b, part, out); }
+    fn st(d: &Desc, s: &S, part: &'static str, out: &mut Vec<Decision>) {
+        match s {
+            S::If(c, b) => {
+                let then: Vec<String> = b.iter().filter(|x| !matches!(x, S::If(..))).map(|x| english::stmt_words(d, x)).collect();
+                let nested = b.iter().any(|x| matches!(x, S::If(..)));
+                out.push(Decision { part, cond: english::cond_words(d, c, false), then: if then.is_empty() { "(the decisions below)".into() } else { then.join("; ") + if nested { "; and the decisions below" } else { "" } }, otherwise: "do nothing".into() });
+                ex(d, c, part, false, out);
+                for x in b { st(d, x, part, out); }
+            }
+            S::Put(_, k, v, w) => { for x in k { ex(d, x, part, false, out); } ex(d, v, part, false, out); ex(d, w, part, false, out); }
+            S::Drop(_, k, v) => { for x in k { ex(d, x, part, false, out); } ex(d, v, part, false, out); }
             _ => {}
         }
     }
     fn an(d: &Desc, a: &A, part: &'static str, out: &mut Vec<Decision>) {
         match a {
-            A::If(c, x, y) => { out.push(Decision { part, cond: english::cond_words(d, c, true), then: english::answer_words(d, x), otherwise: english::answer_words(d, y) }); ex(d, c, part, out); an(d, x, part, out); an(d, y, part, out); }
+            A::If(c, x, y) => { out.push(Decision { part, cond: english::cond_words(d, c, true), then: english::answer_words(d, x), otherwise: english::answer_words(d, y) }); ex(d, c, part, true, out); an(d, x, part, out); an(d, y, part, out); }
             A::First(v) => {
                 for k in 0..v.len().saturating_sub(1) {
-                    out.push(Decision { part, cond: format!("I know {}", english::answer_words(d, &v[k])), then: format!("give it"), otherwise: format!("try {}", english::answer_words(d, &v[k + 1])) });
+                    out.push(Decision { part, cond: format!("I know {}", english::answer_words(d, &v[k])), then: "give it".to_string(), otherwise: format!("try {}", english::answer_words(d, &v[k + 1])) });
                 }
                 for x in v { an(d, x, part, out); }
             }
             A::Blend(v) => { for (_, x) in v { an(d, x, part, out); } }
-            A::Val(e) => ex(d, e, part, out),
-            _ => {}
+            A::Val(e) => ex(d, e, part, true, out),
+            A::Top(_, k, _) => { for x in k { ex(d, x, part, true, out); } }
+            A::Chain(_, k, s, n) => { for x in k { ex(d, x, part, true, out); } ex(d, s, part, true, out); ex(d, n, part, true, out); }
+            A::Path(_, a, b, _, _) => { ex(d, a, part, true, out); ex(d, b, part, true, out); }
+            A::Near(_, c, _, _) => ex(d, c, part, true, out),
+            A::Sub(_, _, q) => { for (_, x) in q { ex(d, x, part, true, out); } }
+            A::Make(..) => {}
         }
     }
     for s in &d.observe { st(d, s, "when told something", &mut out); }
@@ -167,9 +186,11 @@ pub fn card(d: &Desc, env: &[&Desc], live: Option<&Live>) -> String {
             for (k, &n) in bins.iter().enumerate() { let _ = write!(o, "<span style=\"height:{}%\" title=\"{}–{}: {n}\"></span>", n * 100 / mx, k * 100, k * 100 + 99); }
             o.push_str("</div>");
             let tested = l.kept + l.broken;
-            let _ = write!(o, "<table class=\"nums\"><tr><td>fired</td><td>{}</td></tr><tr><td>pushed a node</td><td>{}</td></tr><tr><td>mind followed / overrode</td><td>{} / {}{}</td></tr><tr><td>predictions kept / broken</td><td>{} / {}{}</td></tr><tr><td>untested (never got there)</td><td>{}</td></tr>{}<tr><td>out of reach (stress)</td><td>{}</td></tr></table>",
-                th(l.fired), th(l.pushed), th(l.followed), th(l.overridden), if l.followed + l.overridden > 0 { format!(" ({:.0}% followed)", 100.0 * l.followed as f64 / (l.followed + l.overridden) as f64) } else { String::new() },
-                th(l.kept), th(l.broken), if tested > 0 { format!(" ({:.0}% kept)", 100.0 * l.kept as f64 / tested as f64) } else { String::new() }, th(l.lapsed),
+            let away = if l.pushed_away > 0 { l.followed_away as f64 / l.pushed_away as f64 } else { 0.0 };
+            let uplift = match l.base_away { Some(b) => format!("<tr><td>… when the push is withheld (a shadow run)</td><td>{:.1}%</td></tr><tr><td><b>uplift from the push</b></td><td><b>{:+.1} points</b></td></tr>", 100.0 * b, 100.0 * (away - b)), None => String::new() };
+            let _ = write!(o, "<table class=\"nums\"><tr><td>fired</td><td>{}</td></tr><tr><td>pushed a place</td><td>{}</td></tr><tr><td>… somewhere other than here</td><td>{}</td></tr><tr><td>… and the mind went there</td><td>{:.1}%</td></tr>{uplift}<tr><td>prediction accuracy (kept / broken)</td><td>{} / {}{}</td></tr><tr><td>untested (never got there)</td><td>{}</td></tr>{}<tr><td>out of reach (stress)</td><td>{}</td></tr></table><p class=\"hint\">Staying where the mind already is doesn't count as following: the push has to be somewhere else. Accuracy barely depends on the push.</p>",
+                th(l.fired), th(l.pushed), th(l.pushed_away), 100.0 * away,
+                th(l.kept), th(l.broken), if tested > 0 { format!(" ({:.0}%)", 100.0 * l.kept as f64 / tested as f64) } else { String::new() }, th(l.lapsed),
                 if l.answered > 0 { format!("<tr><td>questions answered instead of thinking</td><td>{}</td></tr>", th(l.answered)) } else { String::new() }, th(l.refused));
         }
         _ => o.push_str("<p class=\"hint\">No run given: strength starts at 300 of 1000, grows with each prediction kept and fades each night.</p>"),

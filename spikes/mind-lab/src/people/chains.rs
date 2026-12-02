@@ -71,9 +71,12 @@ pub struct Ep {
     pub saw: Vec<u16>,
     pub surprised: bool,
     pub end: u32,
+    /// (Review finding 3) people on the mind and out of sight whose last-seen place (in my own
+    /// model of them) is the target: a walk towards them.
+    pub toward: Vec<u16>,
 }
 impl Ep {
-    pub fn bytes(&self) -> usize { 4 + 4 * self.ctx.len() + self.chain.iter().map(|c| 4 * c.len()).sum::<usize>() + 2 * DRIVES + 2 * (self.absent.len() + self.saw.len()) + 4 + 1 + 1 + 4 + 5 + 4 }
+    pub fn bytes(&self) -> usize { 2 * self.toward.len() + 4 + 4 * self.ctx.len() + self.chain.iter().map(|c| 4 * c.len()).sum::<usize>() + 2 * DRIVES + 2 * (self.absent.len() + self.saw.len()) + 4 + 1 + 1 + 4 + 5 + 4 }
     pub fn good(&self) -> bool { self.ate || self.drank || self.slept || !self.saw.is_empty() }
 }
 
@@ -92,6 +95,77 @@ pub struct ChainStats {
     pub months: Vec<((u8, i32, i32), u16, u32)>,
     /// The generic key's recurrence: choices whose key had already come up at least 4 times before.
     pub generic_rep5: u64,
+    /// (Review finding 2) exact counts, never capped, for the null model: per key, (choices, good).
+    /// Keys: (pattern, target, who) in its context, for patterns 0–4; (T_ALL, target, −1) every
+    /// choice of the target and how many met any need; (T_ATE / T_SLEPT / T_DRANK, target, −1)
+    /// choices of the target that ate / slept / drank, in any context; (T_KEY, −1, generic key)
+    /// choices with that context key; (T_N, −1, −1) choices tallied for patterns 1–4.
+    pub full: std::collections::BTreeMap<(u8, i32, i32), (u32, u32)>,
+    /// (Review finding 3) walks towards someone's last-seen place: (towards, pairs) for people on
+    /// the mind and out of sight, and for people not on the mind and out of sight.
+    pub toward_in: u64, pub pairs_in: u64, pub toward_out: u64, pub pairs_out: u64,
+}
+pub const T_ALL: u8 = 9;
+pub const T_ATE: u8 = 10;
+pub const T_SLEPT: u8 = 11;
+pub const T_DRANK: u8 = 12;
+pub const T_KEY: u8 = 13;
+pub const T_N: u8 = 14;
+
+/// One mind's recurrence for one pattern, against a null model (review finding 2): its best
+/// target in the pattern's context (by good repeats), how many good outcomes that target had in
+/// any context, and the share of the mind's choices that were in the context. Under the null
+/// (context labels shuffled over the mind's choices), the good repeats in context are binomial
+/// over the target's good outcomes, at that share.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Recur { pub good_in: u32, pub n_in: u32, pub good_all: u32, pub share: f64, pub expected: f64, pub p: f64, pub targets: u32, pub top_share: f64 }
+
+/// P(X ≥ k) for X ~ Binomial(n, p).
+pub fn binom_tail(n: u32, k: u32, p: f64) -> f64 {
+    if k == 0 { return 1.0; }
+    if p <= 0.0 { return 0.0; }
+    if p >= 1.0 { return 1.0; }
+    let (mut lt, mut sum) = (0.0f64, 0.0f64);
+    // log C(n, i) p^i (1-p)^(n-i), summed for i ≥ k.
+    let lp = p.ln(); let lq = (1.0 - p).ln();
+    let mut lc = 0.0f64; // log C(n, 0)
+    for i in 0..=n {
+        if i > 0 { lc += ((n - i + 1) as f64).ln() - (i as f64).ln(); }
+        if i >= k { lt = lc + i as f64 * lp + (n - i) as f64 * lq; sum += lt.exp(); }
+    }
+    let _ = lt;
+    sum.min(1.0)
+}
+
+impl ChainStats {
+    fn get(&self, k: (u8, i32, i32)) -> (u32, u32) { self.full.get(&k).copied().unwrap_or((0, 0)) }
+    /// The recurrence of pattern `p` (1–4, or 0 generic) in this mind, against the null.
+    pub fn recur(&self, p: u8) -> Recur {
+        let n_all = if p == 0 { self.full.iter().filter(|(k, _)| k.0 == T_ALL).map(|(_, v)| v.0).sum::<u32>() } else { self.get((T_N, -1, -1)).0 };
+        if n_all == 0 { return Recur::default(); }
+        let outcome = |t: i32| -> u32 { match p { 0 => self.get((T_ALL, t, -1)).1, 1 => self.get((T_ATE, t, -1)).0, 3 => self.get((T_SLEPT, t, -1)).0, 4 => self.get((T_DRANK, t, -1)).0, _ => 0 } };
+        let mut best = Recur::default();
+        let mut best_key: Option<(u32, u32, i32, i32)> = None;
+        let mut best_k = (0i32, 0i32);
+        let mut goods: Vec<u32> = vec![];
+        for (k, v) in self.full.range((p, i32::MIN, i32::MIN)..=(p, i32::MAX, i32::MAX)) {
+            if p != 0 && k.1 < 0 { continue; }
+            goods.push(v.1);
+            let key = (v.1, v.0, -k.1, -k.2);
+            if best_key.is_none_or(|b| key > b) { best_key = Some(key); best_k = (k.1, k.2); best.good_in = v.1; best.n_in = v.0; }
+        }
+        if best_key.is_none() { return best; }
+        best.good_all = outcome(best_k.0).max(best.good_in);
+        // The share of the mind's choices in this context: the generic key's own count, or the
+        // pattern's choices in context.
+        best.share = if p == 0 { self.get((T_KEY, -1, best_k.1)).0 as f64 / n_all as f64 } else { self.get((p, -1, -1)).0 as f64 / n_all as f64 };
+        best.expected = best.good_all as f64 * best.share;
+        best.p = binom_tail(best.good_all, best.good_in, best.share.min(1.0));
+        best.targets = goods.iter().filter(|&&g| g > 0).count() as u32;
+        let tot: u32 = goods.iter().sum();
+        best.top_share = if tot > 0 { best.good_in as f64 / tot as f64 } else { 0.0 };
+        best
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -152,6 +226,25 @@ impl Chains {
             if [D_EVENING, D_NIGHT, D_FATIGUE].iter().any(|&d| e.drives[d] as i32 >= DRIVE_AT) { self.stats.ctx[3] += 1; self.stats.ctx_good[3] += e.slept as u64; self.bump(P_HOME, e.target, -1, e.slept, night); }
             if e.drives[D_THIRST] as i32 >= DRIVE_AT && !e.from_water && e.target != e.from { self.stats.ctx[4] += 1; self.stats.ctx_good[4] += e.drank as u64; self.bump(P_WATER, e.target, -1, e.drank, night); }
         }
+        // (Measures only) exact counts for the null model.
+        let f = &mut self.stats.full;
+        let mut add = |k: (u8, i32, i32), good: bool| { let v = f.entry(k).or_insert((0, 0)); v.0 += 1; v.1 += good as u32; };
+        for e in &done {
+            let gk = Self::generic_key(&e.ctx);
+            add((P_GENERIC, e.target, gk), e.good());
+            add((T_ALL, e.target, -1), e.good());
+            add((T_KEY, -1, gk), false);
+            if e.kind == 4 || e.target < 0 { continue; }
+            add((T_N, -1, -1), false);
+            if e.ate { add((T_ATE, e.target, -1), true); }
+            if e.slept { add((T_SLEPT, e.target, -1), true); }
+            if e.drank { add((T_DRANK, e.target, -1), true); }
+            if e.drives[D_HUNGER] as i32 >= DRIVE_AT { add((P_FED, e.target, -1), e.ate); add((P_FED, -1, -1), false); }
+            for &j in &e.absent { add((P_WHERE, e.target, j as i32), e.saw.contains(&j)); }
+            if !e.absent.is_empty() { add((P_WHERE, -1, -1), false); }
+            if [D_EVENING, D_NIGHT, D_FATIGUE].iter().any(|&d| e.drives[d] as i32 >= DRIVE_AT) { add((P_HOME, e.target, -1), e.slept); add((P_HOME, -1, -1), false); }
+            if e.drives[D_THIRST] as i32 >= DRIVE_AT && !e.from_water && e.target != e.from { add((P_WATER, e.target, -1), e.drank); add((P_WATER, -1, -1), false); }
+        }
         self.back.clear();
         self.body = (-1, -1);
     }
@@ -159,7 +252,7 @@ impl Chains {
 
 impl Person {
     /// After a think: the chain so far, a new choice if the target changed, and the outcome.
-    pub fn chain_after(&mut self, w: &World) {
+    pub fn chain_after(&mut self, w: &World, body: &crate::mind::Body) {
         if self.s5.as_ref().is_none_or(|s| s.chains.is_none()) { return; }
         let tick = w.tick;
         let (bx, by) = (w.people[self.i].x, w.people[self.i].y);
@@ -174,12 +267,20 @@ impl Person {
         let ids = self.ids;
         let drive = |n: u32| if n == u32::MAX { 0 } else { self.m.act(n).clamp(0, 1000) as i16 };
         let drives = [drive(ids.hunger), drive(ids.thirst), drive(ids.fatigue), drive(ids.tod[super::api::EVENING]), drive(ids.tod[super::api::NIGHT_TOD])];
-        let absent: Vec<u16> = (0..self.pnode.len()).filter(|&j| j != self.i && ws.iter().take(CTX_N).any(|&n| n == self.pnode[j]) && !insight.contains(&self.pnode[j])).map(|j| j as u16).collect();
+        // (Review finding 3) people on the mind and out of sight, by stage 5's question's own rule
+        // (in the workspace, or active past `OPTION_AT`), strongest first, at most `CTX_N`. The
+        // first version needed them in the six strongest nodes, which caught about 1% of the
+        // questions.
+        let mut on_mind: Vec<(i32, usize)> = (0..self.pnode.len()).filter(|&j| j != self.i && !insight.contains(&self.pnode[j]) && (ws.contains(&self.pnode[j]) || self.m.act(self.pnode[j]) >= OPTION_AT)).map(|j| (self.m.act(self.pnode[j]), j)).collect();
+        on_mind.sort_by_key(|&(a, j)| (std::cmp::Reverse(a), j));
+        let absent: Vec<u16> = on_mind.iter().take(CTX_N).map(|x| x.1 as u16).collect();
+        let last_seen: Vec<i16> = self.s5.as_ref().unwrap().models.iter().map(|m| m.place).collect();
         let seen_people: Vec<u16> = (0..self.pnode.len()).filter(|&j| j != self.i && insight.contains(&self.pnode[j])).map(|j| j as u16).collect();
         let from_water = here >= 0 && self.m.expect[here as usize][crate::mind::key(super::world::Kind::Water.k(), false)] as i32 >= IGNORE_BELOW;
         let surprised = self.m.last.percepts.iter().any(|p| p.error >= IGNORE_BELOW) || !self.m.last.absent.is_empty();
-        let hunger = w.village.as_ref().map_or(0, |v| v.hunger[self.i]);
-        let thirst = w.people[self.i].thirst;
+        let (hunger, thirst) = (body.hunger2, body.hunger);
+        let me = self.i;
+        let pn = self.pnode.clone();
         let c = self.s5.as_mut().unwrap().chains.as_mut().unwrap();
         let snap: Vec<u32> = ws.iter().take(SNAP_N).copied().collect();
         c.stats.units += snap.len() as u64;
@@ -188,7 +289,17 @@ impl Person {
         let new = c.cur.as_ref().is_none_or(|e| e.target != target || (e.kind == 4) != (kind == 4));
         if new {
             if let Some(e) = c.cur.take() { if c.done.len() < EP_DAY { c.done.push(e); } else { c.stats.dropped += 1; } }
-            let e = Ep { start: tick, ctx: ws.iter().take(CTX_N).copied().collect(), chain: c.back.clone(), drives, absent, from: here, from_water, kind, target, arrived: false, ate: false, drank: false, slept: false, saw: vec![], surprised: false, end: tick };
+            let toward: Vec<u16> = absent.iter().copied().filter(|&j| target >= 0 && last_seen.get(j as usize).is_some_and(|&p| p as i32 == target)).collect();
+            // (Measures only) a walk to someone's last-seen place: for people on the mind, and for
+            // people out of sight and not on it.
+            if kind == 0 && target >= 0 {
+                for (j, &lp) in last_seen.iter().enumerate() {
+                    if j == me || lp < 0 || lp as i32 == here || insight.contains(&pn[j]) { continue; }
+                    let to = lp as i32 == target;
+                    if absent.contains(&(j as u16)) { c.stats.pairs_in += 1; c.stats.toward_in += to as u64; } else if !on_mind.iter().any(|x| x.1 == j) { c.stats.pairs_out += 1; c.stats.toward_out += to as u64; }
+                }
+            }
+            let e = Ep { start: tick, ctx: ws.iter().take(CTX_N).copied().collect(), chain: c.back.clone(), drives, absent, from: here, from_water, kind, target, arrived: false, ate: false, drank: false, slept: false, saw: vec![], surprised: false, end: tick, toward };
             c.stats.units += (e.ctx.len() + e.chain.iter().map(|x| x.len()).sum::<usize>() + e.absent.len()) as u64;
             c.stats.eps += 1;
             c.cur = Some(e);
@@ -216,4 +327,28 @@ impl Person {
         if let Some(e) = c.cur.as_mut() { if here >= 0 && e.target == here { e.slept = true; e.arrived = true; } }
         c.night(night);
     }
+}
+
+/// (Measures) the header and rows the studies write: per pattern over a run's minds, and per mind.
+pub const CHAINS_HEADER: &str = "seed,mode,pattern,minds,ctx_choices,ctx_good,minds_good5,minds_good5_sig,minds_sig,median_best,median_expected,median_targets,median_top_share,toward_in,pairs_in,toward_out,pairs_out,generic_rep5";
+pub const MINDS_HEADER: &str = "seed,mode,person,reactivity,pattern,good_in,n_in,good_all,share,expected,p,targets,top_share,best_month";
+pub fn csv_rows(seed: u64, mode: &str, minds: &[(usize, i32, &Chains)]) -> (String, String) {
+    let (mut cl, mut ml) = (String::new(), String::new());
+    for (pk, pname) in P_NAMES.iter().enumerate() {
+        let pk = pk as u8;
+        let rs: Vec<Recur> = minds.iter().map(|m| m.2.stats.recur(pk)).collect();
+        for ((i, r, c), x) in minds.iter().zip(&rs) {
+            let bm = c.stats.months.iter().filter(|m| (m.0).0 == pk).map(|m| m.2).max().unwrap_or(0);
+            ml.push_str(&format!("{seed},{mode},{i},{r},{pname},{},{},{},{:.4},{:.2},{:.4},{},{:.3},{bm}\n", x.good_in, x.n_in, x.good_all, x.share, x.expected, x.p, x.targets, x.top_share));
+        }
+        let med = |mut v: Vec<f64>| { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v.get(v.len() / 2).copied().unwrap_or(0.0) };
+        let s = |f: &dyn Fn(&ChainStats) -> u64| minds.iter().map(|m| f(&m.2.stats)).sum::<u64>();
+        let g5 = rs.iter().filter(|x| x.good_in >= 5).count();
+        let g5s = rs.iter().filter(|x| x.good_in >= 5 && x.p < 0.05).count();
+        let sig = rs.iter().filter(|x| x.good_in > 0 && x.p < 0.05).count();
+        cl.push_str(&format!("{seed},{mode},{pname},{},{},{},{g5},{g5s},{sig},{},{:.2},{},{:.3},{},{},{},{},{}\n", minds.len(), s(&|c| c.ctx[pk as usize]), s(&|c| c.ctx_good[pk as usize]),
+            med(rs.iter().map(|x| x.good_in as f64).collect()), med(rs.iter().map(|x| x.expected).collect()), med(rs.iter().map(|x| x.targets as f64).collect()), med(rs.iter().map(|x| x.top_share).collect()),
+            s(&|c| c.toward_in), s(&|c| c.pairs_in), s(&|c| c.toward_out), s(&|c| c.pairs_out), if pk == 0 { s(&|c| c.generic_rep5) } else { 0 }));
+    }
+    (cl, ml)
 }

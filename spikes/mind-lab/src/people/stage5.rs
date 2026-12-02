@@ -84,8 +84,12 @@ pub struct S5Config {
     /// links run out of the habit node to what it listens to, so a habit no longer draws spreading
     /// away from its inputs. Off: into the habit node.
     pub big_out: bool,
+    /// Habits S1 (review findings 1 and 5, ablations): bit 1, the pushes are worked out but not
+    /// given to the mind (a shadow, for a baseline of "followed"); bit 2, a firing habit's own node
+    /// is not cued. Hashed only when non-zero.
+    pub big_quiet: u8,
 }
-impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false } } }
+impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false, big_quiet: 0 } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
@@ -94,6 +98,7 @@ impl Hash for S5Config {
         for (on, tag) in [(self.ground_once, 0x31u8), (self.fluency_bound, 0x32), (self.big_habits, 0x33), (self.chains, 0x34)] { if on { tag.hash(h); } }
         if self.big_only != 0 { 0x35u8.hash(h); self.big_only.hash(h); }
         if self.big_out { 0x36u8.hash(h); }
+        if self.big_quiet != 0 { 0x37u8.hash(h); self.big_quiet.hash(h); }
     }
 }
 
@@ -289,11 +294,11 @@ impl Person {
     }
 
     /// After a think: entities, the models of others and their checks, the belt's sightings.
-    pub fn s5_after(&mut self, w: &World) {
+    pub fn s5_after(&mut self, w: &World, body: &crate::mind::Body) {
         if self.s5.is_none() || w.people[self.i].asleep { return; }
         // Habits S1 and S2 (only when on).
-        self.hb_after(w);
-        self.chain_after(w);
+        self.hb_after(w, body);
+        self.chain_after(w, body);
         let tick = w.tick;
         let t = self.sensed_tod(w);
         let day = self.day();

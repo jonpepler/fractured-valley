@@ -12,7 +12,11 @@ use fv_mind_lab::hashes::habits_s1_runs;
 use fv_mind_lab::village::runs::{run, run_with, Setup};
 use fv_mind_lab::village::year::{run_measured, YearSetup};
 
-const PINNED: [u64; 3] = [0x302d8f5d746b00e3, 0x1aec84fc3108576a, 0x102bffe7b6bb46eb];
+// Moved deliberately after the review (findings 4 and 9): habit work is charged to the mind's
+// budget, meals are felt from any drop, and records go only to habits that watch them; and S2's
+// "someone on my mind" follows the question's rule (finding 3). Was 0x302d8f5d746b00e3,
+// 0x1aec84fc3108576a, 0x102bffe7b6bb46eb.
+const PINNED: [u64; 5] = [0xf0d810ffbc4cbfe3, 0xb3e66006213a8d4a, 0x4b295a23e93fe375, 0x58a97a3ee508d733, 0xe40e16990e914d1b];
 
 fn s1() -> Vec<Desc> { kit::S1.iter().map(|s| kit::load(s)).collect() }
 fn every_kit_habit() -> Vec<Desc> { kit::S1.iter().chain(kit::FOUNDATION.iter()).chain(kit::SCHEDULES.iter()).chain(kit::PLAY.iter()).chain([kit::GO_FIND, kit::MAKER, kit::FRUGAL_MAKER].iter()).map(|s| kit::load(s)).collect() }
@@ -169,4 +173,58 @@ fn s1_habits_fire_push_and_learn() {
     // Strength moved away from where it was founded, both ways, for fed-nearby.
     let st: Vec<i32> = v.folk.iter().map(|p| p.hb_strength(0)).collect();
     assert!(st.iter().any(|&x| x > 300) && st.iter().any(|&x| x < 300), "{st:?}");
+}
+
+/// (Review finding 7) odd and generated habits: every `if`, wherever it is, is a decision on the
+/// card; the English names the kind of record and what was done, in either order, and never shows
+/// a raw code.
+#[test]
+fn odd_and_generated_habits_read_and_draw() {
+    let odd = [
+        r#"(habit "odd1" (when any hunger thirst) (slot a (key place) last tick 8) (slot b (key) (votes 2) place 1)
+          (observe (if (and (= act eat) (= kind did)) (put a (place) (if (< tick 100) tick 0) 1)) (if (= kind seen) (if (= who 3) (put b () place 5))))
+          (ask (if (< (- tick (get a (place) at)) 30) (top b () 1) (if (= tod 2) (top a (place) 1) (val none)))) (push 500) (expect did eat 50))"#,
+        r#"(habit "odd2" (when all evening) (slot c (key place) (votes 2) place 8)
+          (observe (if (= kind did) (put c ((if (= act 1) place 0)) place 1))) (ask (top c ((if (< tod 2) place 0)) 1)) (push 300))"#,
+        r#"(habit "odd3" (slot c (key place) last tick 8) (observe (if (and (= 2 kind) (= 2 act)) (put c (place) tick 1)))
+          (ask (first (near c place 10 1) (top c ((if (= 1 kind) place 0)) 1) (val place))))"#,
+    ];
+    let ifs = |t: &str| t.matches("(if ").count();
+    for src in odd {
+        let d = lang::parse(src).unwrap();
+        let st = english::statements(&d);
+        for x in &st { println!("{x}"); assert!(!x.contains("what I did is 1") && !x.contains("kind of record is"), "{x}"); }
+        let firsts = d.to_string().matches("(first").count();
+        let ds = card::decisions(&d);
+        assert_eq!(ds.len(), ifs(&d.to_string()) + if firsts > 0 { 2 } else { 0 }, "{}: every if is a decision", d.name);
+    }
+    // Either order of an event reads the same.
+    assert!(english::statements(&lang::parse(odd[0]).unwrap())[3].starts_with("Whenever I eat"));
+    assert!(english::statements(&lang::parse(odd[2]).unwrap()).iter().any(|x| x.starts_with("Whenever I drink")));
+    // Generated habits: ifs nested at random in values, keys and answers.
+    let r = |k: u64, s: u64, m: u64| fv_mind_lab::rng::hash(21, k, s, 3) % m;
+    let field = ["tick", "place", "tod", "who"];
+    for k in 0..300u64 {
+        let e = |s: u64| -> String { let (a, b) = (field[r(k, s, 4) as usize], r(k, s + 1, 50)); if r(k, s + 2, 2) == 0 { format!("(if (< {a} {b}) place 0)") } else { "place".into() } };
+        let kind = ["seen", "did", "moved"][r(k, 9, 3) as usize];
+        let cond = if r(k, 10, 2) == 0 { format!("(= kind {kind})") } else { format!("(and (= act {}) (= {} kind))", 1 + r(k, 11, 3), 1 + r(k, 12, 3)) };
+        let ask = if r(k, 13, 2) == 0 { format!("(if (= tod {}) (top s ({}) 1) (val none))", r(k, 14, 6), e(20)) } else { format!("(top s ({}) 2)", e(30)) };
+        let src = format!("(habit \"g{k}\" (when all hunger) (slot s (key place) (votes 2) place 16) (observe (if {cond} (put s ({}) {} 1))) (ask {ask}) (push 400))", e(40), e(50));
+        let d = lang::parse(&src).unwrap_or_else(|x| panic!("{x}\n{src}"));
+        assert_eq!(card::decisions(&d).len(), ifs(&d.to_string()), "{src}");
+        for x in english::statements(&d) { assert!(x.ends_with('.') || x.ends_with(':'), "{x}"); assert!(!x.contains("what I did is 1") && !x.contains("kind of record is 1"), "{x}"); }
+    }
+}
+
+/// (Review finding 11) recording chains changes no choice with habits on either.
+#[test]
+fn recording_chains_changes_nothing_with_habits_on() {
+    let lives = |mode: &str| {
+        let mut s = Setup::new(5, 14, 4); s.apply_mode(mode);
+        let mut where_: Vec<(i32, i32)> = vec![];
+        let (rec, v) = run_with(&s, 1, None, &mut |v, _| { for q in &v.w.people { where_.push((q.x, q.y)); } });
+        (where_, rec.day.iter().map(|d| (d.meals, d.drinks, d.gossip, d.said)).collect::<Vec<_>>(), v.folk.iter().map(|p| p.m.state_hash()).collect::<Vec<_>>())
+    };
+    let (a, b) = (lives("s5+once+sight+hb"), lives("s5+once+sight+hb+chains"));
+    assert_eq!(a.0, b.0); assert_eq!(a.1, b.1); assert_eq!(a.2, b.2);
 }
