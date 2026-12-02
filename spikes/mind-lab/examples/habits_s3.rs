@@ -193,7 +193,7 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                         hl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{},{},{rt:.3},{ro:.3},{},{},{},{strength},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", p.i, p.m.temperament.reactivity, b.habits[h].desc.name, o.grown as u8, if o.grown { NEED_NAMES[o.drive as usize] } else { "-" }, if o.grown { lang::TOD_WORDS[o.tod as usize] } else { "-" }, o.target,
                             if class == 99 { "-" } else { PLACE_NAMES[class] }, o.night, o.good, o.n, dormant as u8, x.fired, x.pushed, x.pushed_away, x.followed_away, x.kept, x.broken, x.lapsed, x.told, x.observe_fuel, x.ask_fuel, x.stood, x.stood_cut, ok, bel.replace(',', ";"), truth.replace(',', ";")));
                         // The gallery: grown habits from the first seeds of the first grow mode.
-                        if o.grown && seed < from + 6 && mode.contains("grow") && !mode.contains("nopush") {
+                        if o.grown && seed < from + 6 && mode.contains("grow") && !mode.contains("nopush") && !mode.contains("grownull") {
                             let live = card::Live { strengths: vec![strength], fired: x.fired, pushed: x.pushed, followed: x.followed, overridden: x.overridden, refused: x.refused, pushed_away: x.pushed_away, followed_away: x.followed_away, base_away: None,
                                 kept: x.kept, broken: x.broken, lapsed: x.lapsed, fuel_per_fire: if x.fired > 0 { x.ask_fuel as f64 / x.fired as f64 } else { 0.0 }, observe_fuel: x.observe_fuel, asks: x.asks, slots: vec![], answered: x.answered, dormant: dormant as usize, revived: x.revived, belief: bel.clone(), truth: truth.clone(),
                                 note: format!("Valley {seed}, person {} (reactivity {}), grown on night {} from {} good repeats in {} choices; its place is at the {} (world truth, not the mind's). Numbers at the end of {days} days.", p.i, p.m.temperament.reactivity, o.night, o.good, o.n, PLACE_NAMES[class.min(7)]) };
@@ -261,6 +261,8 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
         tbl.push_str("</table>");
         let judged = ss.iter().filter(|x| x.ok >= 0).count();
         let falsely = ss.iter().filter(|x| x.ok == 0).count();
+        let (nc_j, nc_f) = (ss.iter().filter(|x| x.ok >= 0 && x.need != 3).count(), ss.iter().filter(|x| x.ok == 0 && x.need != 3).count());
+        tbl.push_str(&format!("<p><b>Outside cold, {nc_f} of {nc_j} judged beliefs are false.</b> Cold habits are almost all one superstition: the sun warms everyone at dawn, and the warmth is credited to wherever the person was.</p>"));
         tbl.push_str(&format!("<p><b>Superstitions</b> (12.10): of {judged} grown habits whose belief can be judged by world truth (which no mind reads), {falsely} ({:.0}%) believe something false. Sleep habits are not judged. Each card's first line is the person's belief, and in brackets whether it is true. The six strongest superstitions are shown after the others.</p>", if judged > 0 { falsely as f64 * 100.0 / judged as f64 } else { 0.0 }));
         for need in 0..NEEDS {
             let j = ss.iter().filter(|x| x.need == need && x.ok >= 0).count();
