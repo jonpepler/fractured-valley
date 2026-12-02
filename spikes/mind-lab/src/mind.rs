@@ -440,13 +440,22 @@ pub struct Sense {
     /// Stage 3: alarms heard this tick, located by ear: (the node of who cried, x, y).
     pub alarms: Vec<(u32, i32, i32)>,
 }
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Body { pub x: i32, pub y: i32, pub hunger: i32, pub pain: i32, pub asleep: bool,
     /// Time-of-day sleepiness (0..1000), the circadian half of the two-process model of sleep
     /// (Borbély 1982): fatigue is the larger of this and sleep pressure (the backlog). 0 for the fox.
     pub drowsy: i32,
     /// Stage 5: the second appetite (see `Roles::hunger2`); 0 for every earlier species.
-    pub hunger2: i32 }
+    pub hunger2: i32 ,
+    /// Habits S3 (12.8, review L1): the body's own rhythm levels (cold, lonely, dirty), sensed as
+    /// hunger is; 0 without rhythms. Hashed only when not all 0, so earlier hashes stand.
+    pub rh: [i32; 3] }
+impl std::hash::Hash for Body {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.x.hash(h); self.y.hash(h); self.hunger.hash(h); self.pain.hash(h); self.asleep.hash(h); self.drowsy.hash(h); self.hunger2.hash(h);
+        if self.rh != [0; 3] { self.rh.hash(h); }
+    }
+}
 /// A thing in sight: its kind (an index into the species' kinds), where, whether it came closer.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct Seen { pub id: u32, pub kind: u8, pub x: i32, pub y: i32, pub approaching: bool, pub available: bool }

@@ -26,7 +26,9 @@ fn felt_forms_round_trip() {
         r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place (cells 5) 1)))"#,
         r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (val (walk who place))))"#,
         r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (val (since who))))"#,
-        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place 5 1)) (expect did eat (hours 2)))"#,
+        // (Review L5: one error a case.)
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place (walk 20) 1)) (expect did eat (hours 2)))"#,
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place (walk 20) 1)) (expect did eat (minutes)))"#,
     ] { assert!(lang::parse(bad).is_err(), "should refuse: {bad}"); }
 }
 
@@ -42,9 +44,9 @@ fn felt_english_has_no_cells_or_ticks() {
             println!("{}: {s}", d.name);
             for w in ["cell", "tick"] { assert!(!s.contains(w), "{}: '{w}' in {s}", d.name); }
         }
+        // (Review L5: the whole card, the description included.)
         let c = card::card(d, &env, None);
-        let text: String = c.split("<details>").next().unwrap().to_string();
-        for w in [" cells", " ticks"] { assert!(!text.contains(w), "{}: '{w}' on the card", d.name); }
+        for w in [" cells", " ticks", "cell ", "ticks "] { assert!(!c.contains(w), "{}: '{w}' on the card", d.name); }
     }
     assert_eq!(felt::walk_min(20, felt::PACE_ONE), 80);
     assert_eq!(felt::cells(80, felt::PACE_ONE), 20);
@@ -102,7 +104,12 @@ use fv_mind_lab::hashes::habits_s3_runs;
 use fv_mind_lab::village::runs::{run, run_with, Setup};
 use fv_mind_lab::village::year::{run_measured, YearSetup};
 
-const PINNED: [u64; 5] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x43881b908d71f677, 0x3c3d7466a341d15a, 0x9c96a48bddb22a82];
+// Moved deliberately after the independent review: the grower's first test is z ≥ 4 (H1), a faded
+// link out gives no strength (L2), warmth is credited from the sensed part of the day (L1), and a
+// grown habit's replay carries the night's time (L5). The third run is now 14 days of seed 2 (with
+// z ≥ 4 nothing grows in 8 days of seed 5). Was 0x43881b908d71f677 (seed 5, 8 days),
+// 0x3c3d7466a341d15a, 0x9c96a48bddb22a82; the first two did not move.
+const PINNED: [u64; 5] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894];
 
 #[test]
 fn habits_s3_runs_give_identical_pinned_hashes() {
@@ -119,7 +126,8 @@ fn habits_s3_same_hash_on_any_thread_count_and_any_order() {
     let rev: Vec<usize> = (0..n).rev().collect();
     let mut shuf = fwd.clone();
     for i in (1..n).rev() { let j = (fv_mind_lab::rng::hash(19, i as u64, 0, 0x5f) % (i as u64 + 1)) as usize; shuf.swap(i, j); }
-    let mut s = Setup::new(5, n, 8); s.apply_mode("s5+once+sight+rh+grow+hb2+skip");
+    // (Review H1: with z ≥ 4 little grows in a short run; this one grows one habit in 14 days.)
+    let mut s = Setup::new(2, n, 14); s.apply_mode("s5+once+sight+rh+grow+hb2+skip");
     let (r0, v0) = run(&s, 1, None);
     let grown: usize = v0.folk.iter().filter_map(|p| p.s5().and_then(|x| x.big.as_ref())).map(|b| b.origin.iter().filter(|o| o.grown).count()).sum();
     println!("grown habits in 8 days: {grown}");
@@ -137,7 +145,7 @@ fn habits_s3_same_hash_on_any_thread_count_and_any_order() {
     let h = |m: &str| { let mut s = Setup::new(5, n, 3); s.apply_mode(m); run(&s, 1, None).0.hash };
     let base = h("s5+once+sight");
     let mut seen = vec![base];
-    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
+    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
 }
 
 /// With rhythms on, recording chains still changes no choice (the lives are tick for tick the same).
@@ -159,7 +167,7 @@ fn recording_chains_with_rhythms_changes_no_choice() {
 /// one the mind knows.
 #[test]
 fn grown_habits_are_ordinary_habit_nodes() {
-    let mut s = Setup::new(5, 12, 8); s.apply_mode("s5+once+sight+rh+grow");
+    let mut s = Setup::new(2, 12, 14); s.apply_mode("s5+once+sight+rh+grow");
     let (_, v) = run(&s, 1, None);
     let mut k = 0;
     for p in &v.folk {

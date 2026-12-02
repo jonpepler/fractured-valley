@@ -65,10 +65,11 @@ pub struct EpExt { pub tod: u8, pub rd: [i16; 3], pub warmed: bool, pub met: boo
 /// this many ticks of getting there (temporal contiguity). Without it, the sun's warmth at dawn was
 /// credited to wherever a mind stood (found on the first look: superstitious habits).
 pub const CONTIG: u32 = 12;
-/// Habits S3: warmth is credited to a place only while it is dark (the light below
-/// `rhythms::DIM`): in daylight the sun warms everyone, wherever they are. A species-level sense,
-/// hand-written (contiguity alone still credited sunrise to wherever a mind arrived at dawn).
-pub fn warmth_is_the_place(w: &World) -> bool { w.light().level < super::rhythms::DIM }
+/// Habits S3: warmth is credited to a place only when the mind senses it is evening or night: by
+/// day the sun warms everyone, wherever they are. A species-level sense, hand-written (contiguity
+/// alone still credited sunrise to wherever a mind arrived at dawn). (Review L1: from the sensed
+/// part of the day; the first version read the world's light level.)
+pub fn warmth_is_the_place(tod: usize) -> bool { tod == super::api::EVENING || tod == super::api::NIGHT_TOD }
 
 /// The drives a grown habit can be keyed on, and the outcome that meets each: hunger (ate),
 /// thirst (drank), fatigue (slept), cold (warmed up), lonely (found company), dirty (got clean).
@@ -337,8 +338,8 @@ impl Person {
         // Habits S3: the part of the day, the rhythm drives, and the body's rhythm levels.
         let tod = self.sensed_tod(w) as u8;
         let rd = [drive(ids.cold), drive(ids.lonely), drive(ids.dirty)];
-        let lv = w.rhythms.as_ref().map_or([-1; 3], |r| r.body(self.i));
-        let dark = warmth_is_the_place(w);
+        let lv = if self.s5.as_ref().unwrap().cfg.rhythms { body.rh } else { [-1; 3] };
+        let dark = warmth_is_the_place(tod as usize);
         let me = self.i;
         let pn = self.pnode.clone();
         let c = self.s5.as_mut().unwrap().chains.as_mut().unwrap();
@@ -390,7 +391,7 @@ impl Person {
     }
 
     /// A night: sleep where I lie counts for the choice under way; then the day is tallied.
-    pub fn chain_night(&mut self, x: i32, y: i32) {
+    pub fn chain_night(&mut self, x: i32, y: i32, tick: u32) {
         if self.s5.as_ref().is_none_or(|s| s.chains.is_none()) { return; }
         let here = self.m.place_index_at(x, y).map_or(-1, |p| p as i32);
         let night = self.m.nights;
@@ -398,7 +399,7 @@ impl Person {
         if let Some(e) = c.cur.as_mut() { if here >= 0 && e.target == here { if !e.good3() { e.ext.good_at = e.end; } e.slept = true; e.arrived = true; } }
         c.night(night);
         // Habits S3: habits grown in sleep from what recurs (with growing on).
-        self.grow_night();
+        self.grow_night(tick);
     }
 }
 

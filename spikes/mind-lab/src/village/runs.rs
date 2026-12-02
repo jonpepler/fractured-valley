@@ -156,8 +156,12 @@ impl Setup {
                 // strong habit stands in for part of a think).
                 "hb2" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.listen = true; }
                 "rh" => self.s5().cfg.rhythms = true,
+                // (Review M5) rhythms whose drives have no founded links.
+                "rh0" => { let x = self.s5(); x.cfg.rhythms = true; x.cfg.rh_bare = true; }
                 "grow" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.listen = true; x.cfg.grow = true; x.cfg.chains = true; x.cfg.cheap_tell = true; }
                 "ctell" => self.s5().cfg.cheap_tell = true,
+                // (Review H1) the grower's control: a random part of the day.
+                "grownull" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.listen = true; x.cfg.grow = true; x.cfg.chains = true; x.cfg.cheap_tell = true; x.cfg.grow_null = true; }
                 "skip" => self.s5().cfg.stand_in = true,
                 _ if part.starts_with("away") => self.s5().ash_away = part[4..].parse().ok(),
                 "cheap" => self.every = 4,
@@ -264,7 +268,7 @@ pub fn build(s: &Setup) -> Valley {
     for d in 0..s.days { w.script.push((d * DAY + DUSK, Event::Dusk)); w.script.push((d * DAY + NIGHT, Event::Night)); }
 
     let s5 = s.stage5;
-    let sp = if s5.is_some() { crate::people::species::village_people_rh(n, true, s5.is_some_and(|x| x.cfg.rhythms)) } else { village_people(n) };
+    let sp = if s5.is_some() { crate::people::species::village_people_rh2(n, true, s5.is_some_and(|x| x.cfg.rhythms), !s5.is_some_and(|x| x.cfg.rh_bare)) } else { village_people(n) };
     // Habits S3 (12.8): the passive rhythms in the world.
     if s5.is_some_and(|x| x.cfg.rhythms) { let ids: Vec<u32> = w.village.as_ref().unwrap().bushes.iter().map(|b| b.id).collect(); w.rhythms = Some(Box::new(crate::people::rhythms::Rhythms::new(s.seed, n, &ids))); }
     let (mut warmth, mut trust) = feelings(s.seed, n);

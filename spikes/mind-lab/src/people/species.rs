@@ -65,7 +65,7 @@ pub struct People { pub species: Species, pub ids: Ids,
 /// The people species (built once per process).
 pub fn people() -> Arc<People> {
     static P: OnceLock<Arc<People>> = OnceLock::new();
-    P.get_or_init(|| Arc::new(build(false, super::world::PEOPLE, false, false))).clone()
+    P.get_or_init(|| Arc::new(build(false, super::world::PEOPLE, false, false, true))).clone()
 }
 
 /// Stage 5: the village's people species for a valley of `n` people (built once per `n`, so every
@@ -77,16 +77,18 @@ pub fn village_people(n: usize) -> Arc<People> { village_people_with(n, false) }
 pub fn village_people_with(n: usize, tod: bool) -> Arc<People> { village_people_rh(n, tod, false) }
 /// Habits S3 (12.8): the village's species, with the rhythm drives appended at the end of the base
 /// when `rhythms` (so every earlier concept id is the same, and without it the base is as before).
-pub fn village_people_rh(n: usize, tod: bool, rhythms: bool) -> Arc<People> {
-    static V: std::sync::Mutex<Vec<(usize, bool, bool, Arc<People>)>> = std::sync::Mutex::new(Vec::new());
+pub fn village_people_rh(n: usize, tod: bool, rhythms: bool) -> Arc<People> { village_people_rh2(n, tod, rhythms, true) }
+/// (Review M5) `links` off: the rhythm drives without their founded links (a bare sense).
+pub fn village_people_rh2(n: usize, tod: bool, rhythms: bool, links: bool) -> Arc<People> {
+    static V: std::sync::Mutex<Vec<(usize, bool, bool, bool, Arc<People>)>> = std::sync::Mutex::new(Vec::new());
     let mut v = V.lock().unwrap();
-    if let Some(p) = v.iter().find(|x| x.0 == n && x.1 == tod && x.2 == rhythms) { return p.3.clone(); }
-    let p = Arc::new(build(true, n, tod, rhythms));
-    v.push((n, tod, rhythms, p.clone()));
+    if let Some(p) = v.iter().find(|x| x.0 == n && x.1 == tod && x.2 == rhythms && x.3 == links) { return p.4.clone(); }
+    let p = Arc::new(build(true, n, tod, rhythms, links));
+    v.push((n, tod, rhythms, links, p.clone()));
     p
 }
 
-fn build(village: bool, n: usize, with_tod: bool, with_rhythms: bool) -> People {
+fn build(village: bool, n: usize, with_tod: bool, with_rhythms: bool, rh_links: bool) -> People {
     let t = Temperament::MEDIUM;
     let mut b = Builder::new(PEOPLE_SPECIES);
     let thirst = b.node("thirst", -200, tag::BODY, None);
@@ -163,9 +165,11 @@ fn build(village: bool, n: usize, with_tod: bool, with_rhythms: bool) -> People 
         cold = b.node("cold", -200, tag::BODY, None);
         lonely = b.node("lonely", -150, tag::BODY, None);
         dirty = b.node("dirty", -100, tag::BODY, None);
-        b.link(cold, comfort, lt::WANTS, 600);
-        b.link(lonely, person, lt::WANTS, 500);
-        b.link(dirty, water, lt::ASSOC, 300);
+        if rh_links {
+            b.link(cold, comfort, lt::WANTS, 600);
+            b.link(lonely, person, lt::WANTS, 500);
+            b.link(dirty, water, lt::ASSOC, 300);
+        }
     }
     b.canonical();
     let ids = Ids { thirst, fatigue, pain, water, danger, rest, anger, loss, comfort, person, truth, lie, mistake, debt, note, landmark, dry, boar, flee, fight, call, freeze, hold, aid, ally, cry, hunger, food, animal, tod, cold, lonely, dirty };

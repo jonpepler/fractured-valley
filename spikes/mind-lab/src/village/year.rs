@@ -132,8 +132,10 @@ impl YearSetup {
                 // Habits S3 (as in `runs::Setup::apply_mode`).
                 "hb2" => { self.cfg.big_habits = true; self.cfg.listen = true; }
                 "rh" => self.cfg.rhythms = true,
+                "rh0" => { self.cfg.rhythms = true; self.cfg.rh_bare = true; }
                 "grow" => { self.cfg.big_habits = true; self.cfg.listen = true; self.cfg.grow = true; self.cfg.chains = true; self.cfg.cheap_tell = true; }
                 "ctell" => self.cfg.cheap_tell = true,
+                "grownull" => { self.cfg.big_habits = true; self.cfg.listen = true; self.cfg.grow = true; self.cfg.chains = true; self.cfg.cheap_tell = true; self.cfg.grow_null = true; }
                 "skip" => self.cfg.stand_in = true,
                 _ if part.starts_with('n') && part[1..].parse::<usize>().is_ok() => { let k = part[1..].parse().unwrap(); self.sizes = Some(vec![k; VILLAGES]); }
                 _ => {}
@@ -243,7 +245,7 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
     }
     for d in 0..s.days { w.script.push((d * DAY + NIGHT, Event::Night)); }
 
-    let sp = crate::people::species::village_people_rh(n, true, s.cfg.rhythms);
+    let sp = crate::people::species::village_people_rh2(n, true, s.cfg.rhythms, !s.cfg.rh_bare);
     if s.cfg.rhythms { let ids: Vec<u32> = w.village.as_ref().unwrap().bushes.iter().map(|b| b.id).collect(); w.rhythms = Some(Box::new(crate::people::rhythms::Rhythms::new(s.seed, n, &ids))); }
     // Feelings: stage 5's seeded feelings within a village; none either way between villages.
     let fv: Vec<(Vec<Vec<i32>>, Vec<Vec<i32>>)> = (0..VILLAGES).map(|k| feelings(village_seed(s.seed, k), sizes[k])).collect();

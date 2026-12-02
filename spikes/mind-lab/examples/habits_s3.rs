@@ -18,6 +18,22 @@ use std::sync::Mutex;
 /// One grown habit kept for the gallery: its description, its numbers, and where it came from.
 struct Sample { key: (u64, usize, String), desc: lang::Desc, live: card::Live, need: usize, tod: usize, class: usize }
 
+/// (Review H1/M4) for a food habit: the share of its part of the day's ticks in which its place's
+/// bush is ripening, and the same averaged over the other bushes the mind knows (−1: none).
+fn ripe_shares(v: &fv_mind_lab::people::sim::Valley, p: &fv_mind_lab::people::person::Person, target: usize, tod: usize) -> (f64, f64) {
+    use fv_mind_lab::people::{api, world::{Kind, PLACE_RADIUS}};
+    let Some(r) = v.w.rhythms.as_ref() else { return (-1.0, -1.0) };
+    let ticks: Vec<u32> = (0..fv_mind_lab::people::scenarios::DAY).filter(|&t| api::tod_of(api::light_at(t)) == tod).collect();
+    if ticks.is_empty() { return (-1.0, -1.0); }
+    let bush_at = |pi: usize| -> Option<u32> { if !p.m.place_learnt(pi) { return None; } let (x, y) = p.m.place_xy(pi); v.w.things.iter().filter(|t| t.kind == Kind::Berry && fv_mind_lab::people::world::d2(t.x, t.y, x, y) <= PLACE_RADIUS * PLACE_RADIUS).min_by_key(|t| (fv_mind_lab::people::world::d2(t.x, t.y, x, y), t.id)).map(|t| t.id) };
+    let share = |id: u32| ticks.iter().filter(|&&t| r.ripening(id, t)).count() as f64 / ticks.len() as f64;
+    let Some(tb) = bush_at(target) else { return (-1.0, -1.0) };
+    let held = |pi: usize| p.m.expect[pi].get(fv_mind_lab::mind::key(Kind::Berry.k(), false)).copied().unwrap_or(0) as i32 >= fv_mind_lab::mind::IGNORE_BELOW;
+    let mut others: Vec<u32> = (0..p.m.place_nodes.len()).filter(|&pi| pi != target && held(pi)).filter_map(bush_at).filter(|&b| b != tb).collect();
+    others.sort_unstable(); others.dedup();
+    (share(tb), if others.is_empty() { -1.0 } else { others.iter().map(|&b| share(b)).sum::<f64>() / others.len() as f64 })
+}
+
 /// The part-of-day null model for one mind and need (measures only: binomial, f64).
 fn tod_row(g: &Grow, d: usize) -> String {
     // Need alone (S2's null): the best place by good outcomes with the need active.
@@ -55,7 +71,7 @@ fn main() {
     let (runs, habitsf, todf, chainsf, mindsf) = (f("runs"), f("habits"), f("tod"), f("chains"), f("minds"));
     writeln!(runs.lock().unwrap(), "seed,mode,n,days,hash,run_s,thinks,meals,drinks,gossip,help,proposals,caught,gored,surprised,said,heard_per_tick,trust,warmth,bytes_per_person,places,danger_ticks,slept_at_camp,\
 think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units,consol_units,comparable,questions,by_habit,habits_hand,habits_grown,grown_dormant,stood,stood_cut,told,cold_mean,lonely_mean,dirty_mean,habit_b,chain_b,grow_b").unwrap();
-    writeln!(habitsf.lock().unwrap(), "seed,mode,person,reactivity,habit,grown,need,tod,target,target_class,born,good,n,strength,dormant,fired,pushed,pushed_away,followed_away,kept,broken,lapsed,told,observe_fuel,ask_fuel,stood,stood_cut").unwrap();
+    writeln!(habitsf.lock().unwrap(), "seed,mode,person,reactivity,habit,grown,need,tod,target,target_class,ripe_target,ripe_others,born,good,n,strength,dormant,fired,pushed,pushed_away,followed_away,kept,broken,lapsed,told,observe_fuel,ask_fuel,stood,stood_cut").unwrap();
     writeln!(todf.lock().unwrap(), "seed,mode,person,need,need_choices,choices,need_good,need_good_all,need_share,need_p,tod_contexts,tod_sig,tod_sig_int,tod_sig_place,best_tod,best_good,best_good_all,best_share,best_p").unwrap();
     writeln!(chainsf.lock().unwrap(), "{}", fv_mind_lab::people::chains::CHAINS_HEADER).unwrap();
     writeln!(mindsf.lock().unwrap(), "{}", fv_mind_lab::people::chains::MINDS_HEADER).unwrap();
@@ -108,7 +124,8 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                         let x = b.stats[h];
                         let class = if o.grown { usize::try_from(o.target).ok().filter(|&t| p.m.place_learnt(t)).map_or(7, |t| { let (px, py) = p.m.place_xy(t); place_class(&v.w, &lay, px, py) }) } else { 99 };
                         let strength = p.hb_strength(h);
-                        hl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{},{},{},{},{},{strength},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", p.i, p.m.temperament.reactivity, b.habits[h].desc.name, o.grown as u8, if o.grown { NEED_NAMES[o.drive as usize] } else { "-" }, if o.grown { lang::TOD_WORDS[o.tod as usize] } else { "-" }, o.target,
+                        let (rt, ro) = if o.grown && o.drive == 0 && o.target >= 0 { ripe_shares(&v, p, o.target as usize, o.tod as usize) } else { (-1.0, -1.0) };
+                        hl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{},{},{rt:.3},{ro:.3},{},{},{},{strength},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", p.i, p.m.temperament.reactivity, b.habits[h].desc.name, o.grown as u8, if o.grown { NEED_NAMES[o.drive as usize] } else { "-" }, if o.grown { lang::TOD_WORDS[o.tod as usize] } else { "-" }, o.target,
                             if class == 99 { "-" } else { PLACE_NAMES[class] }, o.night, o.good, o.n, dormant as u8, x.fired, x.pushed, x.pushed_away, x.followed_away, x.kept, x.broken, x.lapsed, x.told, x.observe_fuel, x.ask_fuel, x.stood, x.stood_cut));
                         // The gallery: grown habits from the first seeds of the first grow mode.
                         if o.grown && seed < from + 6 && mode.contains("grow") && !mode.contains("nopush") {

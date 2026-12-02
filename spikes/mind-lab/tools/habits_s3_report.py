@@ -73,6 +73,37 @@ elif what == 'habits':
         tested = a['kept'] + a['broken']
         up = f"{(rate - brate) * 100:+.1f} points" if brate is not None else "–"
         print(f"| {k} | {a['count'] / max(minds, 1):.2f} | {st.mean(strengths[(m, k)]):.0f} | {a['dormant'] / a['count'] * 100:.0f}% | {a['fired']:,.0f} | {a['pushed_away']:,.0f} | {rate * 100:.1f}% | {('%.1f%%' % (brate * 100)) if brate is not None else '–'} | {up} | {a['kept'] / tested * 100 if tested else 0:.0f}% ({tested:,.0f}) |")
+    # (Review M1, M2) uplift with a 95% CI, valleys resampled (paired by seed); minds pushing; and
+    # pushes followed beyond the shadow per valley-month.
+    if shadow:
+        import random
+        random.seed(1)
+        pv = defaultdict(lambda: [0, 0]); pm = defaultdict(set)
+        for r in hs:
+            k = (r['mode'], key(r), r['seed']); pv[k][0] += int(r['pushed_away']); pv[k][1] += int(r['followed_away'])
+            if int(r['pushed_away']) > 0: pm[(r['mode'], key(r))].add((r['seed'], r['person']))
+        seeds = sorted({r['seed'] for r in runs}, key=int); nv = len(seeds)
+        print(f"\n| Habit | uplift | 95% CI (valleys resampled) | minds pushing (on / shadow) | followed beyond the shadow, per valley-month |\n|---|---|---|---|---|")
+        for (m, k) in sorted(x for x in agg if x[0] == mode):
+            def rate(mm, ss):
+                p_ = sum(pv[(mm, k, x)][0] for x in ss); q_ = sum(pv[(mm, k, x)][1] for x in ss)
+                return (q_ / p_ if p_ else float('nan')), p_
+            (a0, pa), (b0, _) = rate(mode, seeds), rate(shadow, seeds)
+            if a0 != a0 or b0 != b0: continue
+            bs = []
+            for _ in range(2000):
+                ss = [random.choice(seeds) for _ in seeds]
+                x, _ = rate(mode, ss); y, _ = rate(shadow, ss)
+                if x == x and y == y: bs.append(x - y)
+            bs.sort()
+            lo, hi = bs[int(.025 * len(bs))], bs[int(.975 * len(bs))]
+            print(f"| {k} | {(a0 - b0) * 100:+.1f} | [{lo * 100:+.1f}, {hi * 100:+.1f}]{'' if lo > 0 or hi < 0 else ' (n.s.)'} | {len(pm[(mode, k)])} / {len(pm[(shadow, k)])} | {(a0 - b0) * pa / nv:.1f} |")
+    # (Review H1, M4) does a food habit's bush ripen in its own part of the day, more than the
+    # mind's other known bushes do?
+    rp = [r for r in hs if r['mode'] == mode and r['grown'] == '1' and r['need'] == 'hunger' and float(r.get('ripe_target', -1)) >= 0 and float(r.get('ripe_others', -1)) >= 0]
+    if rp:
+        t = [float(r['ripe_target']) for r in rp]; o = [float(r['ripe_others']) for r in rp]
+        print(f"\nfood habits with other known bushes: {len(rp)}; share of their part of the day their bush is ripening: {st.mean(t) * 100:.0f}% (other known bushes {st.mean(o) * 100:.0f}%); their bush the riper in {sum(1 for x, y in zip(t, o) if x > y) * 100 / len(rp):.0f}%, as ripe {sum(1 for x, y in zip(t, o) if x == y) * 100 / len(rp):.0f}%, less ripe {sum(1 for x, y in zip(t, o) if x < y) * 100 / len(rp):.0f}%")
     if classes:
         print("\n| Grown, by need | habits | where their place is (world truth) | parts of the day |\n|---|---|---|---|")
         for (m, k) in sorted(c for c in classes if c[0] == mode):
@@ -97,6 +128,14 @@ elif what == 'habits':
                         u = ps[i] | ps[j]
                         if u: js.append(len(ps[i] & ps[j]) / len(u))
             if js: print(f"two minds of a valley share, of their grown contexts (need, part of day): {st.mean(js) * 100:.0f}% (Jaccard, mean over pairs); identical sets {sum(1 for j in js if j == 1) * 100 / len(js):.0f}% of pairs")
+            # (Review L4) the same for minds of different valleys (person p of one valley against person p of the next): how much is sparsity alone.
+            xs = []
+            ss = sorted({r['seed'] for r in runs}, key=int)
+            for a_, b_ in zip(ss, ss[1:]):
+                for p in range(20):
+                    u = sets.get((a_, str(p)), set()); w = sets.get((b_, str(p)), set())
+                    if u | w: xs.append(len(u & w) / len(u | w))
+            if xs: print(f"… minds of different valleys share {st.mean(xs) * 100:.0f}%; identical sets {sum(1 for j in xs if j == 1) * 100 / len(xs):.0f}%")
 
 elif what == 'tod':
     modes = sys.argv[3:]

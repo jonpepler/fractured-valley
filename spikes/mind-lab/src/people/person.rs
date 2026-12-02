@@ -246,7 +246,7 @@ impl Person {
     /// decay towards their baselines), and told records whose claim has gone dormant are let go.
     pub fn night(&mut self, s: &Sense) {
         // Habits S1 and S2 (only when on): where I lie down to sleep, before the mind sleeps.
-        if self.s5.is_some() { self.hb_night(s.body.x, s.body.y, s.tick); self.chain_night(s.body.x, s.body.y); }
+        if self.s5.is_some() { self.hb_night(s.body.x, s.body.y, s.tick); self.chain_night(s.body.x, s.body.y, s.tick); }
         self.m.night(s);
         if self.s5.is_some() { self.s5_night(s.tick); }
         for j in 0..self.rel.len() {
@@ -623,7 +623,7 @@ impl Person {
         if self.hunt.is_some() { self.hunt_hear(w, &s, &heard, &mut cues); }
         // Round 2, stage 4: what the procedure reported since the last think; the role on offer.
         if self.hunt.as_ref().is_some_and(|h| h.s4.is_some()) { self.take_reports(&mut cues); self.offer4(&s); }
-        if self.s5.is_some() { self.s5_before(w, &mut cues); }
+        if self.s5.is_some() { self.s5_before(w, &s.body, &mut cues); }
         s.cues = cues;
         s.alarms = alarms;
         // (Stage 3 of round 2: what was seen between thinks, for the model of who knows what.)

@@ -10,7 +10,8 @@
 //! **above a null model**: given the need was active, does the part of the day predict that the
 //! place meets it, beyond how often the place meets the need at any time? (the S2 review's
 //! lesson: "hungry" alone barely narrows anything, so compile only what context decides). The
-//! test is integer: z ≥ 2 on the binomial (`significant`), with at least `MIN_GOOD` good repeats.
+//! test is integer: z ≥ 4 on the binomial (`significant`, `Z2_CTX`; z ≥ 2 before the review), with
+//! at least `MIN_GOOD` good repeats.
 //! And **the place must matter** (`place_matters`): in that context it meets the need more often
 //! than the other places the mind went to then, or relief that comes with the time itself (the
 //! sun warms everyone at dawn) would be compiled as a superstition (found on the first look).
@@ -37,6 +38,12 @@ pub const CAP: u32 = 384;
 pub const MIN_GOOD: u32 = 5;
 /// z² at which a context is above its null (z ≥ 2).
 pub const Z2: i128 = 4;
+/// (Review H1) z² for the first test (context matters): 16, z ≥ 4. A mind tests up to 36 contexts
+/// every night, about a thousand tests a month; z ≥ 4 spends a one-sided 5% over them
+/// (Bonferroni). Measured on smoke seeds 901–924 against the random-label control
+/// (`S5Config::grow_null`): at z ≥ 2 (the first version) chance grew 0.17 habits a mind against
+/// 0.92 real; at z ≥ 3, 0.02 against 0.39; at z ≥ 4, none against 0.17.
+pub const Z2_CTX: i128 = 16;
 /// At most this many habits grow in a night, and a mind holds at most this many grown habits.
 pub const PER_NIGHT: usize = 2;
 pub const MAX_GROWN: usize = 12;
@@ -71,6 +78,10 @@ pub struct Grow {
     /// Work done (one unit about one table probe), for the cost; and how much of it, and of the
     /// chain record's own work, has been charged to sleep.
     pub units: u64, pub billed: u64, pub billed_rec: u64,
+    /// (Review H1, a control: `S5Config::grow_null`) the part of the day each choice is tallied
+    /// under is replaced by a hash of (this key, the choice's tick and target): the floor of what
+    /// grows by chance. `None`: the real part of the day.
+    pub null_key: Option<u64>,
 }
 
 fn probes(n: usize) -> u64 { 1 + (usize::BITS - n.leading_zeros()) as u64 }
@@ -80,7 +91,7 @@ impl Grow {
     /// Tally one choice (a non-danger choice of a place). `cap`: most `hit` entries kept.
     pub fn tally(&mut self, e: &Ep, cap: u32) {
         let t = e.target;
-        let k = e.ext.tod;
+        let k = match self.null_key { Some(w) => (crate::rng::hash(w, e.start as u64, e.target as u64 + 7, 0x77) % 6) as u8, None => e.ext.tod };
         self.all += 1;
         self.units += 1;
         for d in 0..NEEDS {
@@ -119,7 +130,7 @@ pub fn significant(good: u32, g_all: u32, n_ctx: u32, n_need: u32) -> Option<i12
     if diff <= 0 { return None; }
     let var = g * c * (n - c);
     if var == 0 { return Some(i128::MAX / 4); }
-    if diff * diff >= Z2 * var { Some(diff * diff * 1000 / var) } else { None }
+    if diff * diff >= Z2_CTX * var { Some(diff * diff * 1000 / var) } else { None }
 }
 
 /// The part of the day the need is met in, for a choice made in part `k`: sleep comes only at
@@ -155,7 +166,7 @@ pub fn desc_text(d: usize, k: usize, minutes: i32) -> String {
 
 impl Person {
     /// Sleep: compile the contexts whose repeats depend on them (with growing on).
-    pub fn grow_night(&mut self) {
+    pub fn grow_night(&mut self, tick: u32) {
         let Some(s5) = self.s5.as_ref() else { return };
         if !s5.cfg.grow || s5.big.is_none() { return; }
         let Some(g) = s5.chains.as_ref().and_then(|c| c.grow.as_ref()) else { return };
@@ -186,7 +197,7 @@ impl Person {
             let h = self.hb_add(desc, Some(t), GROWN_START, Origin { grown: true, night, drive: d, tod: k, target: t, good, n });
             // Replay the chain into its memory: it met the need there, at that part of the day.
             let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
-            let r = rec_of(&[(F::Kind, kind::DID), (F::Act, ACT[d as usize]), (F::Place, t), (F::Tod, met_in(d as usize, k as usize) as i32), (F::Tick, 0), (F::Day, night as i32)]);
+            let r = rec_of(&[(F::Kind, kind::DID), (F::Act, ACT[d as usize]), (F::Place, t), (F::Tod, met_in(d as usize, k as usize) as i32), (F::Tick, tick as i32), (F::Day, night as i32)]);
             let lim = b.bounds[h].observe.max(super::bighabit::TELL_FUEL);
             fuel += b.habits[h].observe(&r, lim).unwrap_or(lim);
             self.s5.as_mut().unwrap().chains.as_mut().unwrap().grow.as_mut().unwrap().made.push((d, k));

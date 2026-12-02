@@ -104,9 +104,14 @@ pub struct S5Config {
     pub stand_in: bool,
     /// Habits S3: with `big_habits`, no hand-written habits (only grown ones).
     pub hand_off: bool,
+    /// Habits S3 (review H1, a control): with `grow`, the grower tallies choices under a random
+    /// part of the day (`grow::Grow::null_key`). Off: the real one.
+    pub grow_null: bool,
+    /// Habits S3 (review M5, an ablation): with `rhythms`, the three drives have no founded links.
+    pub rh_bare: bool,
 }
 impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false, big_quiet: 0,
-    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false } } }
+    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
@@ -116,7 +121,7 @@ impl Hash for S5Config {
         if self.big_only != 0 { 0x35u8.hash(h); self.big_only.hash(h); }
         if self.big_out { 0x36u8.hash(h); }
         if self.big_quiet != 0 { 0x37u8.hash(h); self.big_quiet.hash(h); }
-        for (on, tag) in [(self.rhythms, 0x38u8), (self.listen, 0x39), (self.grow, 0x3a), (self.cheap_tell, 0x3b), (self.stand_in, 0x3c), (self.hand_off, 0x3d)] { if on { tag.hash(h); } }
+        for (on, tag) in [(self.rhythms, 0x38u8), (self.listen, 0x39), (self.grow, 0x3a), (self.cheap_tell, 0x3b), (self.stand_in, 0x3c), (self.hand_off, 0x3d), (self.grow_null, 0x3e), (self.rh_bare, 0x3f)] { if on { tag.hash(h); } }
     }
 }
 
@@ -190,7 +195,7 @@ impl Stage5 {
         let n = p.pnode.len();
         let belt = cfg.habits.then(|| Box::new(Belt::with_maker(HabitConfig { on: true, day_len: DAY_LEN, ..HabitConfig::default() }, &village_maker())));
         Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(),
-            flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4], big: None, chains: cfg.chains.then(|| { let mut c = super::chains::Chains::new(); c.ext_on = cfg.rhythms || cfg.grow; if cfg.grow { c.grow = Some(Box::default()); } Box::new(c) }),
+            flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4], big: None, chains: cfg.chains.then(|| { let mut c = super::chains::Chains::new(); c.ext_on = cfg.rhythms || cfg.grow; if cfg.grow { c.grow = Some(Box::new(super::grow::Grow { null_key: cfg.grow_null.then_some(p.m.who), ..Default::default() })); } Box::new(c) }),
             rh_floor: if cfg.rhythms { p.rel.iter().map(|r| if r.base_w > 0 { r.base_w / 2 } else { r.base_w }).collect() } else { vec![] }, met_today: if cfg.rhythms { vec![false; n] } else { vec![] } }
     }
     pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.iter().map(|m| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) + self.big.as_ref().map_or(0, |b| b.bytes()) + self.chains.as_ref().map_or(0, |c| c.bytes()) }
@@ -226,15 +231,16 @@ impl Person {
     }
 
     /// Before a think: the time of day, pending cues, and a question if one is on the mind.
-    pub fn s5_before(&mut self, w: &World, cues: &mut Vec<(u32, i32)>) {
+    pub fn s5_before(&mut self, w: &World, body: &crate::mind::Body, cues: &mut Vec<(u32, i32)>) {
         let tick = w.tick;
         // Habits S1: the habits whose inputs are active fire, pushing their answers (with them on).
         let big = self.hb_fire(w, cues);
         let t = self.sensed_tod(w);
         // Habits S3 (12.8): the body's rhythm levels, sensed as drives are (half the level, over 100).
-        if self.s5.as_ref().is_some_and(|s| s.cfg.rhythms) { if let Some(r) = w.rhythms.as_ref() {
-            for (node, lv) in [self.ids.cold, self.ids.lonely, self.ids.dirty].into_iter().zip(r.body(self.i)) { if node != u32::MAX && lv > 100 { cues.push((node, lv / 2)); } }
-        } }
+        // (Review L1: read from the body's own sense, not the world.)
+        if self.s5.as_ref().is_some_and(|s| s.cfg.rhythms) {
+            for (node, lv) in [self.ids.cold, self.ids.lonely, self.ids.dirty].into_iter().zip(body.rh) { if node != u32::MAX && lv > 100 { cues.push((node, lv / 2)); } }
+        }
         let Some(s5) = self.s5.as_mut() else { return };
         if s5.tod[t] != u32::MAX { cues.push((s5.tod[t], TOD_CUE)); }
         cues.append(&mut s5.cues);

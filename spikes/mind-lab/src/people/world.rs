@@ -397,7 +397,7 @@ impl World {
             }
         }
         let hunger2 = self.village.as_ref().map_or(0, |v| v.hunger[i]);
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: p.x, y: p.y, hunger: p.thirst, pain: p.pain, asleep: p.asleep && !awake, drowsy: self.drowsy_of(i), hunger2 }, seen, cues: vec![], alarms: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: p.x, y: p.y, hunger: p.thirst, pain: p.pain, asleep: p.asleep && !awake, drowsy: self.drowsy_of(i), hunger2, rh: self.rhythms.as_ref().map_or([0; 3], |r| r.body(i)) }, seen, cues: vec![], alarms: vec![] }
     }
 
     /// What boar `b` senses: people, landmarks and other boars in sight.
@@ -416,7 +416,7 @@ impl World {
         }
         let hunger = self.village.as_ref().and_then(|v| v.boar_hunger.get(b).copied()).unwrap_or(0);
         if self.village.is_some() { for s in seen.iter_mut() { if s.kind == Kind::Berry.k() { s.available = self.servings(s.id) > 0; } } }
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger, pain: q.pain, asleep: q.asleep, drowsy: 0, hunger2: 0 }, seen, cues: vec![], alarms: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger, pain: q.pain, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![] }
     }
 
     /// What deer `k` senses: people (not those hidden from it), landmarks and other deer in sight.
@@ -433,7 +433,7 @@ impl World {
                 seen.push(Seen { id: DEER_ID + c as u32, kind: Kind::Deer.k(), x: o.x, y: o.y, approaching: false, available: false });
             }
         }
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0 }, seen, cues: vec![], alarms: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![] }
     }
 
     /// Stage 5: what fox `k` senses: landmarks and bushes (with fruit or not), people, boars and
@@ -457,7 +457,7 @@ impl World {
                 seen.push(Seen { id: FOX_ID + c as u32, kind: Kind::Fox.k(), x: o.x, y: o.y, approaching: false, available: false });
             }
         }
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0 }, seen, cues: vec![], alarms: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![] }
     }
 
     /// The utterances in the air that person `i` catches this tick: (utterance, loudness,

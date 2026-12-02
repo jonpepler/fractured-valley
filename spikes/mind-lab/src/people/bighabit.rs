@@ -273,10 +273,12 @@ impl Person {
         b.last_fire.push(u32::MAX); b.pending.push(None); b.stats.push(HStat::default()); b.origin.push(origin);
         b.habits.len() - 1
     }
-    /// Habits S3 (listening): the strength of habit `h`'s link out to a node (`START` if it has none yet).
+    /// Habits S3 (listening): the strength of habit `h`'s link out to a node: `START` if it has never
+    /// pushed there, 0 if its link there has faded away (review L2: the first version gave `START`
+    /// for a pruned link too, and never made it again, so a faded place was pushed at 300 forever).
     fn hb_strength_to(&self, h: usize, to: u32) -> i32 {
         let b = self.s5.as_ref().unwrap().big.as_ref().unwrap();
-        self.m.store.find(b.node[h], to, lt::ASSOC).map_or(START, |k| self.m.store.slow(k) as i32)
+        match self.m.store.find(b.node[h], to, lt::ASSOC) { Some(k) => self.m.store.slow(k) as i32, None => if b.from[h].contains(&to) { 0 } else { START } }
     }
 
     /// A habit's strength: its strongest link in (0 if dormant).
@@ -286,7 +288,9 @@ impl Person {
         if self.m.is_cold(n) { return 0; }
         // (Habits S3, listening: its strongest link out; a habit that has pushed nothing yet holds
         // its founding strength.)
-        if b.listen { return b.from[h].iter().filter_map(|&u| self.m.store.find(n, u, lt::ASSOC)).map(|k| self.m.store.slow(k) as i32).max().unwrap_or(START); }
+        // (Review L2: a habit whose links have all gone has no strength; only one that has never
+        // pushed holds its founding strength.)
+        if b.listen { if b.from[h].is_empty() { return START; } return b.from[h].iter().filter_map(|&u| self.m.store.find(n, u, lt::ASSOC)).map(|k| self.m.store.slow(k) as i32).max().unwrap_or(0); }
         b.from[h].iter().filter_map(|&u| { let (x, y) = if b.out { (n, u) } else { (u, n) }; self.m.store.find(x, y, lt::ASSOC) }).map(|k| self.m.store.slow(k) as i32).max().unwrap_or(0)
     }
     fn hb_kept(&mut self, h: usize, place: i32) {
@@ -304,7 +308,7 @@ impl Person {
         self.s5.as_mut().unwrap().big.as_mut().unwrap().stats[h].kept += 1;
     }
     fn hb_broken(&mut self, h: usize, place: i32) {
-        let (n, from, out, listen) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.node[h], b.from[h].clone(), b.out, b.listen) };
+        let (n, from, out, listen, quiet) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.node[h], b.from[h].clone(), b.out, b.listen, b.quiet) };
         // (Habits S3, 12.7) the link out to the place it predicted weakens.
         let from = if listen { usize::try_from(place).ok().and_then(|p| self.m.place_nodes.get(p).copied()).into_iter().collect() } else { from };
         if !self.m.is_cold(n) {
@@ -312,8 +316,10 @@ impl Person {
         }
         let pn = usize::try_from(place).ok().and_then(|p| self.m.place_nodes.get(p).copied());
         let s5 = self.s5.as_mut().unwrap();
-        if let Some(pn) = pn { s5.cues.push((pn, SURPRISE_CUE)); }
-        s5.cues.push((n, SURPRISE_CUE));
+        // (Review M3: with links out, a shadow's surprise would reach the places through the habit
+        // node; listening shadows give neither cue. S1's arms are as they were, for their pins.)
+        if let Some(pn) = pn { if !(listen && quiet & 1 != 0) { s5.cues.push((pn, SURPRISE_CUE)); } }
+        if !(listen && quiet & 2 != 0) { s5.cues.push((n, SURPRISE_CUE)); }
         s5.big.as_mut().unwrap().stats[h].broken += 1;
     }
 
@@ -508,13 +514,13 @@ impl Person {
         }
         // Habits S3 (rhythms on): warming up, finding company and getting clean, felt as drops.
         if self.s5.as_ref().unwrap().big.as_ref().unwrap().rh {
-            let lv = w.rhythms.as_ref().map_or([-1; 3], |r| r.body(self.i));
+            let lv = body.rh;
             let (r0, hs) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.rbody, b.here_since) };
             let hs = if hs.0 == pl { hs } else { (pl, tick) };
             self.s5.as_mut().unwrap().big.as_mut().unwrap().here_since = hs;
             // (Relief counts for this place only soon after getting here: temporal contiguity.)
             let soon = pl != NONE && tick <= hs.1 + super::chains::CONTIG;
-            let dark = super::chains::warmth_is_the_place(w);
+            let dark = super::chains::warmth_is_the_place(tod as usize);
             for (k, a) in [act::WARM, act::MEET, act::WASH].into_iter().enumerate() { if soon && (k != 0 || dark) && r0[k] >= 0 && r0[k] - lv[k] >= RH_FELT { self.hb_tell(rec_of(&[(F::Kind, kind::DID), (F::Act, a), (F::Place, pl)]), tick, day, tod); } }
             self.s5.as_mut().unwrap().big.as_mut().unwrap().rbody = lv;
         }
