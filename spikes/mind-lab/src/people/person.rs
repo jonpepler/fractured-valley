@@ -256,6 +256,8 @@ impl Person {
             for x in [&mut r.rt, &mut r.st, &mut r.rw, &mut r.sw] { *x = (*x as i64 * REP_KEEP / 1000) as i32; }
             self.write_rel(j);
         }
+        // Habits stage C (12.14): who was missed at the fire tonight.
+        if self.s5.as_ref().is_some_and(|x| x.cons.is_some()) { self.rh_cons_night(); }
         // Habits S3 (12.8, rhythms on): warmth for someone I didn't see today fades towards a floor.
         if self.s5.as_ref().is_some_and(|x| x.cfg.rhythms) {
             for j in 0..self.rel.len() {
@@ -633,6 +635,8 @@ impl Person {
         self.m.commit(&s, a);
         deed.action = Some(a);
         if self.s5.is_some() { self.s5_after(w, &s.body); }
+        // Habits stage C (12.14): what others' dirt and presence at the fire tell me.
+        if self.s5.as_ref().is_some_and(|x| x.cons.is_some()) { self.rh_consequences(&s, w); }
         self.learn_allies(&s);
         if a == Action::Call || self.m.held.calling { deed.say = Some((Say::Help, None, super::world::SHOUT)); return deed; }
         if self.hunt.is_some() {

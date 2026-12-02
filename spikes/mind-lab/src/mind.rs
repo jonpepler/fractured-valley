@@ -428,7 +428,7 @@ pub struct KindInfo {
 pub const TRACK_NEAR: i32 = 3;
 
 /// What a mind's senses and body give it each tick.
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sense {
     pub tick: u32,
     pub seed: u64,
@@ -439,6 +439,15 @@ pub struct Sense {
     pub cues: Vec<(u32, i32)>,
     /// Stage 3: alarms heard this tick, located by ear: (the node of who cried, x, y).
     pub alarms: Vec<(u32, i32, i32)>,
+    /// Habits stage C (12.14): people close enough to smell, and how dirty they smell (world id,
+    /// level). Empty unless the world's smell is on; hashed only when not empty.
+    pub smell: Vec<(u32, i32)>,
+}
+impl Hash for Sense {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.tick.hash(h); self.seed.hash(h); self.body.hash(h); self.seen.hash(h); self.cues.hash(h); self.alarms.hash(h);
+        if !self.smell.is_empty() { self.smell.hash(h); }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Body { pub x: i32, pub y: i32, pub hunger: i32, pub pain: i32, pub asleep: bool,

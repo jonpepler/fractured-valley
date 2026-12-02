@@ -19,7 +19,7 @@ def load(tag, name):
 
 tag, what = sys.argv[1], sys.argv[2]
 LIVES = ['meals', 'drinks', 'gossip', 'help', 'proposals', 'caught', 'gored', 'surprised', 'said', 'heard_per_tick', 'trust', 'warmth', 'bytes_per_person', 'places', 'danger_ticks', 'slept_at_camp']
-COST = ['think_reads', 'question_reads', 'fire_fuel', 'tell_fuel', 'night_fuel', 'grow_units', 'chain_units', 'comparable', 'consol_units', 'questions', 'by_habit', 'stood', 'cold_mean', 'lonely_mean', 'dirty_mean', 'run_s']
+COST = ['evening_awake', 'evening_at_hut', 'dirty_at_water', 'smelt', 'met_at_fire', 'missed', 'think_reads', 'question_reads', 'fire_fuel', 'tell_fuel', 'night_fuel', 'grow_units', 'chain_units', 'comparable', 'consol_units', 'questions', 'by_habit', 'stood', 'cold_mean', 'lonely_mean', 'dirty_mean', 'run_s']
 
 def paired(rows, off, on, measures, holm=True):
     by = defaultdict(dict)
@@ -27,7 +27,7 @@ def paired(rows, off, on, measures, holm=True):
     seeds = sorted(set(by[off]) & set(by[on]), key=int)
     out = []
     for m in measures:
-        a = [float(by[off][s][m]) for s in seeds]; b = [float(by[on][s][m]) for s in seeds]
+        a = [float(by[off][s].get(m) or 0) for s in seeds]; b = [float(by[on][s].get(m) or 0) for s in seeds]
         d = [y - x for x, y in zip(a, b)]
         up = sum(1 for x in d if x > 0); dn = sum(1 for x in d if x < 0)
         sd = st.pstdev(d) if len(d) > 1 else 0
@@ -104,6 +104,19 @@ elif what == 'habits':
     if rp:
         t = [float(r['ripe_target']) for r in rp]; o = [float(r['ripe_others']) for r in rp]
         print(f"\nfood habits with other known bushes: {len(rp)}; share of their part of the day their bush is ripening: {st.mean(t) * 100:.0f}% (other known bushes {st.mean(o) * 100:.0f}%); their bush the riper in {sum(1 for x, y in zip(t, o) if x > y) * 100 / len(rp):.0f}%, as ripe {sum(1 for x, y in zip(t, o) if x == y) * 100 / len(rp):.0f}%, less ripe {sum(1 for x, y in zip(t, o) if x < y) * 100 / len(rp):.0f}%")
+    # (Stage C, 12.10) superstitions: grown habits whose belief is false by world truth; and (12.11) how strong habits get.
+    jb = [r for r in hs if r['mode'] == mode and r['grown'] == '1' and r.get('true_belief', '-1') in ('0', '1')]
+    if jb:
+        print("\n| Grown, by need | judged | false beliefs (superstitions) | example |\n|---|---|---|---|")
+        for need in ['hunger', 'thirst', 'cold', 'lonely', 'dirty']:
+            x = [r for r in jb if r['need'] == need]
+            if not x: continue
+            f = [r for r in x if r['true_belief'] == '0']
+            ex = max(f, key=lambda r: int(r['strength']))['belief'] + ' (' + max(f, key=lambda r: int(r['strength']))['truth'] + ')' if f else '–'
+            print(f"| {need} | {len(x)} | {len(f)} ({len(f) * 100 / len(x):.0f}%) | {ex} |")
+    for grown in ['1', '0']:
+        sv = sorted(int(r['strength']) for r in hs if r['mode'] == mode and r['grown'] == grown and not (r['grown'] == '0' and r['habit'] == 'drink-spots'))
+        if sv: print(f"strength ({'grown' if grown == '1' else 'hand-written'}): median {sv[len(sv) // 2]}, 90th {sv[len(sv) * 9 // 10]}, max {sv[-1]}; at 700 or more {sum(1 for x in sv if x >= 700) * 100 / len(sv):.0f}%, at 0 {sum(1 for x in sv if x == 0) * 100 / len(sv):.0f}%")
     if classes:
         print("\n| Grown, by need | habits | where their place is (world truth) | parts of the day |\n|---|---|---|---|")
         for (m, k) in sorted(c for c in classes if c[0] == mode):

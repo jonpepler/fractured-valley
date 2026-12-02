@@ -519,8 +519,9 @@ impl Person {
             let hs = if hs.0 == pl { hs } else { (pl, tick) };
             self.s5.as_mut().unwrap().big.as_mut().unwrap().here_since = hs;
             // (Relief counts for this place only soon after getting here: temporal contiguity.)
-            let soon = pl != NONE && tick <= hs.1 + super::chains::CONTIG;
-            let dark = super::chains::warmth_is_the_place(tod as usize);
+            let free = self.s5.as_ref().unwrap().cfg.credit_free;
+            let soon = pl != NONE && (free || tick <= hs.1 + super::chains::CONTIG);
+            let dark = free || super::chains::warmth_is_the_place(tod as usize);
             for (k, a) in [act::WARM, act::MEET, act::WASH].into_iter().enumerate() { if soon && (k != 0 || dark) && r0[k] >= 0 && r0[k] - lv[k] >= RH_FELT { self.hb_tell(rec_of(&[(F::Kind, kind::DID), (F::Act, a), (F::Place, pl)]), tick, day, tod); } }
             self.s5.as_mut().unwrap().big.as_mut().unwrap().rbody = lv;
         }

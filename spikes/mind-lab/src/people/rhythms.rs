@@ -25,6 +25,7 @@
 //! Every number here is hand-written and listed in the stage note.
 
 use super::world::{d2, Kind, World};
+use crate::store::Store;
 use crate::rng::hash;
 
 pub const DIM: i32 = super::world::DIM;
@@ -111,4 +112,76 @@ pub fn step(w: &mut World, meals0: &[u32]) {
         }
     }
     w.rhythms = Some(r);
+}
+
+// ------------------------------------------------- stage C (12.14): consequences others perceive
+
+/// Others smell a body this dirty within this many cells (a sense, `World::smell_of`).
+pub const SMELL_AT: i32 = 300;
+pub const SMELL_R: i32 = 2;
+/// Evidence about a person's warmth (thousandths of an event, as `person::EV_*`): smelling them
+/// (bad, at most once a day a pair); sitting at the evening fire together (good, once an evening a
+/// pair); missing from the fire when they have usually been there (bad, once a night).
+pub const EV_SMELL: i32 = 300;
+pub const EV_FIRE: i32 = 300;
+pub const EV_MISSED: i32 = 300;
+/// "At the fire": within this many cells of my own camp place, in the evening or after dark.
+pub const FIRE_R: i32 = SHELTER_R;
+/// Someone seen at the fire with me on at least this many evenings is missed when absent.
+pub const USUAL_AT: u16 = 2;
+
+/// Stage C: what this person has noticed of others' dirt and presence (`S5Config::consequences`).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Cons {
+    pub smelt_today: Vec<bool>,
+    pub fire_tonight: Vec<bool>,
+    pub fire_evenings: Vec<u16>,
+    pub at_fire_tonight: bool,
+    /// Measures (hashed with the rest: they are counts of what happened to this mind).
+    pub smelt: u32, pub met_at_fire: u32, pub missed: u32,
+}
+
+impl super::person::Person {
+    /// After a think (stage C): what my senses tell me of others' dirt and of who is at the fire.
+    pub fn rh_consequences(&mut self, s: &crate::mind::Sense, w: &World) {
+        let n = self.pnode.len();
+        let Some(c) = self.s5.as_mut().and_then(|x| x.cons.as_mut()) else { return };
+        if c.smelt_today.len() < n { c.smelt_today.resize(n, false); c.fire_tonight.resize(n, false); c.fire_evenings.resize(n, 0); }
+        // Smell: someone dirty close by; warmth towards them falls a little (once a day).
+        let mut bad: Vec<(usize, i32)> = vec![];
+        for &(id, _) in &s.smell {
+            let Some(j) = super::world::person_of(id, n).filter(|&j| j != self.i) else { continue };
+            if !c.smelt_today[j] { c.smelt_today[j] = true; c.smelt += 1; bad.push((j, EV_SMELL)); }
+        }
+        // The evening fire: I am at my camp in the evening or after dark, and so are they.
+        let tod = self.sensed_tod(w);
+        let mut good: Vec<usize> = vec![];
+        if tod == super::api::EVENING || tod == super::api::NIGHT_TOD {
+            let camp = self.lex.iter().find(|l| l.0 == super::world::CAMP).and_then(|l| self.m.store.anchor(l.1)).map(|a| a.xy());
+            if let Some((cx, cy)) = camp {
+                if d2(s.body.x, s.body.y, cx, cy) <= FIRE_R * FIRE_R {
+                    let c = self.s5.as_mut().unwrap().cons.as_mut().unwrap();
+                    c.at_fire_tonight = true;
+                    for p in self.m.last.percepts.iter().filter(|p| self.m.last.now(p)) {
+                        let Some(j) = (0..n).find(|&j| j != self.i && self.pnode[j] == p.node) else { continue };
+                        if d2(p.x, p.y, cx, cy) <= FIRE_R * FIRE_R && !c.fire_tonight[j] { c.fire_tonight[j] = true; c.met_at_fire += 1; good.push(j); }
+                    }
+                }
+            }
+        }
+        for (j, ev) in bad { self.feel_evidence(j, 0, 0, 0, ev); }
+        for j in good { self.feel_evidence(j, 0, 0, EV_FIRE, 0); }
+    }
+    /// A night (stage C): if I was at the fire, those who usually are and weren't are missed.
+    pub fn rh_cons_night(&mut self) {
+        let Some(c) = self.s5.as_mut().and_then(|x| x.cons.as_mut()) else { return };
+        let mut missed = vec![];
+        for j in 0..c.fire_tonight.len() {
+            if c.fire_tonight[j] { c.fire_evenings[j] = c.fire_evenings[j].saturating_add(1); }
+            else if c.at_fire_tonight && c.fire_evenings[j] >= USUAL_AT { missed.push(j); c.missed += 1; }
+            c.fire_tonight[j] = false; c.smelt_today[j] = false;
+        }
+        c.at_fire_tonight = false;
+        for j in missed { if j != self.i { self.feel_evidence(j, 0, 0, 0, EV_MISSED); } }
+    }
 }

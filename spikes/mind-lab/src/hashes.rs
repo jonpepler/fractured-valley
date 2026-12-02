@@ -218,6 +218,8 @@ pub fn habits_s3_runs() -> Vec<(&'static str, u64)> {
         ("habits S3: village of 12, 14 days, rhythms, habits grown in sleep (seed 2)", mode(2, 12, 14, "s5+once+sight+rh+grow")),
         ("habits S3: village of 12, 10 days, rhythms, grown and S1's, standing in for thinks (seed 4)", mode(4, 12, 10, "s5+once+sight+rh+grow+hb2+skip")),
         ("habits S3: a year's first 3 days, three villages of 5, rhythms, grown and S1's (seed 1)", year(1, 3, "s5+once+sight+rh+grow+hb2+n5")),
+        // Stage C (12.10, 12.14): bare rhythms, consequences others perceive, no credit rules, grown habits.
+        ("habits stage C: village of 12, 14 days, bare rhythms, consequences, no credit rules, grown (seed 2)", mode(2, 12, 14, "s5+once+sight+rh0+cons+free+grow")),
     ]
 }
 

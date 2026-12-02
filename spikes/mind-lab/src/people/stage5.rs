@@ -109,9 +109,15 @@ pub struct S5Config {
     pub grow_null: bool,
     /// Habits S3 (review M5, an ablation): with `rhythms`, the three drives have no founded links.
     pub rh_bare: bool,
+    /// Habits stage C (12.10): no hand-written credit rules (relief soon after arriving; warmth only
+    /// in the dark): superstitions may grow.
+    pub credit_free: bool,
+    /// Habits stage C (12.14): consequences others perceive: dirt is smelt and cools warmth; being
+    /// at the evening fire together warms it; missing it is noticed (`rhythms::Cons`).
+    pub consequences: bool,
 }
 impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false, big_quiet: 0,
-    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false } } }
+    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, credit_free: false, consequences: false } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
@@ -121,7 +127,7 @@ impl Hash for S5Config {
         if self.big_only != 0 { 0x35u8.hash(h); self.big_only.hash(h); }
         if self.big_out { 0x36u8.hash(h); }
         if self.big_quiet != 0 { 0x37u8.hash(h); self.big_quiet.hash(h); }
-        for (on, tag) in [(self.rhythms, 0x38u8), (self.listen, 0x39), (self.grow, 0x3a), (self.cheap_tell, 0x3b), (self.stand_in, 0x3c), (self.hand_off, 0x3d), (self.grow_null, 0x3e), (self.rh_bare, 0x3f)] { if on { tag.hash(h); } }
+        for (on, tag) in [(self.rhythms, 0x38u8), (self.listen, 0x39), (self.grow, 0x3a), (self.cheap_tell, 0x3b), (self.stand_in, 0x3c), (self.hand_off, 0x3d), (self.grow_null, 0x3e), (self.rh_bare, 0x3f), (self.credit_free, 0x40), (self.consequences, 0x41)] { if on { tag.hash(h); } }
     }
 }
 
@@ -178,6 +184,8 @@ pub struct Stage5 {
     /// whether I saw them today. Empty with rhythms off.
     pub rh_floor: Vec<i32>,
     pub met_today: Vec<bool>,
+    /// Habits stage C: what I noticed of others' dirt and presence at the fire (`consequences`).
+    pub cons: Option<Box<super::rhythms::Cons>>,
 }
 impl Hash for Stage5 {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -188,6 +196,7 @@ impl Hash for Stage5 {
         if let Some(b) = &self.big { b.hash(h); }
         if let Some(c) = &self.chains { c.hash(h); }
         if self.cfg.rhythms { self.rh_floor.hash(h); self.met_today.hash(h); }
+        if let Some(c) = &self.cons { c.hash(h); }
     }
 }
 impl Stage5 {
@@ -196,7 +205,7 @@ impl Stage5 {
         let belt = cfg.habits.then(|| Box::new(Belt::with_maker(HabitConfig { on: true, day_len: DAY_LEN, ..HabitConfig::default() }, &village_maker())));
         Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(),
             flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4], big: None, chains: cfg.chains.then(|| { let mut c = super::chains::Chains::new(); c.ext_on = cfg.rhythms || cfg.grow; if cfg.grow { c.grow = Some(Box::new(super::grow::Grow { null_key: cfg.grow_null.then_some(p.m.who), ..Default::default() })); } Box::new(c) }),
-            rh_floor: if cfg.rhythms { p.rel.iter().map(|r| if r.base_w > 0 { r.base_w / 2 } else { r.base_w }).collect() } else { vec![] }, met_today: if cfg.rhythms { vec![false; n] } else { vec![] } }
+            rh_floor: if cfg.rhythms { p.rel.iter().map(|r| if r.base_w > 0 { r.base_w / 2 } else { r.base_w }).collect() } else { vec![] }, met_today: if cfg.rhythms { vec![false; n] } else { vec![] }, cons: cfg.consequences.then(|| Box::new(super::rhythms::Cons { smelt_today: vec![false; n], fire_tonight: vec![false; n], fire_evenings: vec![0; n], ..Default::default() })) }
     }
     pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.iter().map(|m| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) + self.big.as_ref().map_or(0, |b| b.bytes()) + self.chains.as_ref().map_or(0, |c| c.bytes()) }
 }

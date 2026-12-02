@@ -307,9 +307,22 @@ pub fn statements(d: &Desc) -> Vec<String> {
         let at = if x.at.is_empty() { "there".to_string() } else { let a = &d.views.iter().find(|v| v.0 == x.at).unwrap().1; format!("at {}", w.ans(a)) };
         let within = if x.felt { felt::span_words(x.within).to_string() } else { format!("{} ticks", x.within) };
         out.push(format!("I expect {what} {at} within {within}. If I get there and it doesn't happen, I'm surprised, and this habit weakens."));
+        // Stage C (12.10): what the habit amounts to, as the person's own belief.
+        if let (Some(n), Some(p)) = (d.node.as_ref().filter(|n| !n.inputs.is_empty()), pushes.first()) {
+            let a = if p.view.is_empty() { &d.ask } else { &d.views.iter().find(|v| v.0 == p.view).unwrap().1 };
+            let a = match a { A::If(_, x, _) => &**x, a => a };
+            let cond: Vec<String> = n.inputs.iter().map(input_words).collect();
+            out.push(format!("So I believe that when {}, {} {}.", cond.join(if n.all { " and " } else { " or " }), w.ans(a), belief_verb(x.kind, x.act)));
+        }
     }
     for s in &d.forget { out.push(format!("Each night, {}.", w.stmt(s, false))); }
     out
+}
+
+/// What a place is believed to do, by the kind of thing a habit expects there (stage C, 12.10).
+pub fn belief_verb(k: i32, a: i32) -> &'static str {
+    match (k, a) { (kind::DID, act::EAT) => "will feed me", (kind::DID, act::DRINK) => "will give me water", (kind::DID, act::SLEEP) => "is where I'll sleep", (kind::DID, act::WARM) => "will warm me",
+        (kind::DID, act::MEET) => "is where I'll find company", (kind::DID, act::WASH) => "will get me clean", (kind::SEEN, _) => "is where I'll find them", _ => "is where it will happen" }
 }
 
 /// A condition in words (`asked`: in an answer, where `place` is here; else in what it is told).

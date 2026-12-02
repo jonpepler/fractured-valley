@@ -133,6 +133,8 @@ impl YearSetup {
                 "hb2" => { self.cfg.big_habits = true; self.cfg.listen = true; }
                 "rh" => self.cfg.rhythms = true,
                 "rh0" => { self.cfg.rhythms = true; self.cfg.rh_bare = true; }
+                "free" => self.cfg.credit_free = true,
+                "cons" => self.cfg.consequences = true,
                 "grow" => { self.cfg.big_habits = true; self.cfg.listen = true; self.cfg.grow = true; self.cfg.chains = true; self.cfg.cheap_tell = true; }
                 "ctell" => self.cfg.cheap_tell = true,
                 "grownull" => { self.cfg.big_habits = true; self.cfg.listen = true; self.cfg.grow = true; self.cfg.chains = true; self.cfg.cheap_tell = true; self.cfg.grow_null = true; }
@@ -246,6 +248,7 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
     for d in 0..s.days { w.script.push((d * DAY + NIGHT, Event::Night)); }
 
     let sp = crate::people::species::village_people_rh2(n, true, s.cfg.rhythms, !s.cfg.rh_bare);
+    w.smell = s.cfg.consequences;
     if s.cfg.rhythms { let ids: Vec<u32> = w.village.as_ref().unwrap().bushes.iter().map(|b| b.id).collect(); w.rhythms = Some(Box::new(crate::people::rhythms::Rhythms::new(s.seed, n, &ids))); }
     // Feelings: stage 5's seeded feelings within a village; none either way between villages.
     let fv: Vec<(Vec<Vec<i32>>, Vec<Vec<i32>>)> = (0..VILLAGES).map(|k| feelings(village_seed(s.seed, k), sizes[k])).collect();

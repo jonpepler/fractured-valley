@@ -19,7 +19,7 @@ fn main() {
     let f = |name: &str| Mutex::new(std::fs::File::create(format!("out/habits/s3y-{name}{tag}.csv")).unwrap());
     let (runs, habitsf, todf) = (f("runs"), f("habits"), f("tod"));
     writeln!(runs.lock().unwrap(), "seed,mode,days,people,hash,run_s,meals,drinks,gossip,thinks,reads,bytes_end,warm_in_end,fire_fuel,tell_fuel,grow_units,chain_units,grown,grown_dormant,grown_by_quarter").unwrap();
-    writeln!(habitsf.lock().unwrap(), "seed,mode,person,habit,need,tod,born,good,n,strength,dormant,fired,pushed_away,followed_away,kept,broken").unwrap();
+    writeln!(habitsf.lock().unwrap(), "seed,mode,person,habit,need,tod,born,good,n,strength,dormant,fired,pushed_away,followed_away,kept,broken,revived,last_fire_day").unwrap();
     writeln!(todf.lock().unwrap(), "seed,mode,person,need,need_choices,contexts,contexts_above_null_int,contexts_place_matters").unwrap();
     let from: u64 = std::env::var("FV_SEED_FROM").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
     let jobs: Vec<(u64, String)> = (from..from + seeds as u64).flat_map(|s| modes.iter().map(move |m| (s, m.clone()))).collect();
@@ -72,7 +72,7 @@ fn main() {
                         grown += 1; if dormant { dorm += 1; }
                         quarters[((o.night * 4) / days.max(1)).min(3) as usize] += 1;
                         let x = b.stats[h];
-                        hl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", p.i, b.habits[h].desc.name, NEED_NAMES[o.drive as usize], fv_mind_lab::habits::lang::TOD_WORDS[o.tod as usize], o.night, o.good, o.n, p.hb_strength(h), dormant as u8, x.fired, x.pushed_away, x.followed_away, x.kept, x.broken));
+                        hl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", p.i, b.habits[h].desc.name, NEED_NAMES[o.drive as usize], fv_mind_lab::habits::lang::TOD_WORDS[o.tod as usize], o.night, o.good, o.n, p.hb_strength(h), dormant as u8, x.fired, x.pushed_away, x.followed_away, x.kept, x.broken, x.revived, if b.last_fire[h] == u32::MAX { -1 } else { (b.last_fire[h] / fv_mind_lab::people::scenarios::DAY) as i64 }));
                     }
                 }
                 writeln!(runs.lock().unwrap(), "{seed},{mode},{days},{},{:016x},{run_s:.0},{},{},{},{},{},{bytes_end:.0},{warm_end:.1},{},{},{grow_u},{chain_u},{grown},{dorm},{}", v.folk.len(), rec.hash, sum(&|d| d.meals as u64), sum(&|d| d.drinks as u64), sum(&|d| d.gossip as u64), sum(&|d| d.thinks), sum(&|d| d.reads),

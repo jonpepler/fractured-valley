@@ -61,6 +61,8 @@ fn felt_english_has_no_cells_or_ticks() {
     assert_eq!(g[2], "Whenever I eat in the morning, I note the place in \u{201c}ate\u{201d}.");
     assert_eq!(g[3], "Then I think of where I last ate in the morning (as strongly as 800 at most).");
     assert_eq!(g[4], "I expect to eat there within a couple of hours. If I get there and it doesn't happen, I'm surprised, and this habit weakens.");
+    // Stage C (12.10): what the habit amounts to, as the person's belief.
+    assert_eq!(g[5], "So I believe that when I'm hungry and it's morning, where I last ate in the morning will feed me.");
 }
 
 /// The felt habits answer exactly as S1's own, on random records and a random map (one cell a
@@ -109,7 +111,7 @@ use fv_mind_lab::village::year::{run_measured, YearSetup};
 // grown habit's replay carries the night's time (L5). The third run is now 14 days of seed 2 (with
 // z ≥ 4 nothing grows in 8 days of seed 5). Was 0x43881b908d71f677 (seed 5, 8 days),
 // 0x3c3d7466a341d15a, 0x9c96a48bddb22a82; the first two did not move.
-const PINNED: [u64; 5] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894];
+const PINNED: [u64; 6] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x47afd87e4354fd8a];
 
 #[test]
 fn habits_s3_runs_give_identical_pinned_hashes() {
@@ -145,7 +147,7 @@ fn habits_s3_same_hash_on_any_thread_count_and_any_order() {
     let h = |m: &str| { let mut s = Setup::new(5, n, 3); s.apply_mode(m); run(&s, 1, None).0.hash };
     let base = h("s5+once+sight");
     let mut seen = vec![base];
-    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
+    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0", "rh0+free+grow", "rh0+cons", "rh0+cons+free+grow"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
 }
 
 /// With rhythms on, recording chains still changes no choice (the lives are tick for tick the same).
@@ -187,4 +189,17 @@ fn grown_habits_are_ordinary_habit_nodes() {
         }
     }
     assert!(k > 0);
+}
+
+/// Stage C (12.14): consequences others perceive. Smelling someone dirty cools warmth towards
+/// them; sitting at the evening fire together warms it; both happen in a short village, and the
+/// stage-C switches leave the run deterministic across threads.
+#[test]
+fn stage_c_consequences_happen_and_are_deterministic() {
+    let mut s = Setup::new(3, 12, 6); s.apply_mode("s5+once+sight+rh0+cons+free+grow");
+    let (r1, v) = run(&s, 1, None);
+    let (smelt, fire): (u32, u32) = v.folk.iter().filter_map(|p| p.s5().and_then(|x| x.cons.as_ref())).fold((0, 0), |a, c| (a.0 + c.smelt, a.1 + c.met_at_fire));
+    println!("smelt {smelt}, met at the fire {fire}");
+    assert!(smelt > 0 && fire > 0);
+    for t in [2, 4] { let rev: Vec<usize> = (0..12).rev().collect(); assert_eq!(run(&s, t, Some(&rev)).0.hash, r1.hash); }
 }

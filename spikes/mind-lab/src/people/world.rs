@@ -211,6 +211,8 @@ pub struct World {
     /// Habits S3 (12.8): the passive rhythms (cold after dark, social need, dirt, fruit ripening on
     /// a cycle; `rhythms`). Hashed only when present.
     pub rhythms: Option<Box<super::rhythms::Rhythms>>,
+    /// Habits stage C (12.14): people can smell each other's dirt (`rhythms::SMELL_R`). Hashed only when on.
+    pub smell: bool,
 }
 
 /// Round 2, stage 6: the light at which evening sleepiness sets in (the sun low in the west). At
@@ -336,7 +338,7 @@ impl World {
             t(SPRING, Kind::Water, "the spring", 40 + j(9), 6 + j(10)),
         ];
         let people = (0..PEOPLE).map(|_| Person { x: 10, y: 23, px: 10, py: 23, thirst: 200, asleep: false, drinks: 0, pain: 0, gored: 0, first_drink: None, away: false }).collect();
-        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None }
+        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None, smell: false }
     }
     /// Evening sleepiness (stage 3): from dusk it rises from 400 by 10 a tick, to 900.
     pub fn drowsy(&self) -> i32 { if self.dusk { (400 + 10 * (self.tick - self.dusk_at) as i32).min(900) } else { 0 } }
@@ -364,6 +366,16 @@ impl World {
     /// by a thing that can hide someone (`occludes`)? Always false with `los` off.
     pub fn occluded(&self, ax: i32, ay: i32, bx: i32, by: i32) -> bool {
         self.los && self.things.iter().any(|t| t.alive && t.kind.cover() && occludes(ax, ay, bx, by, t.x, t.y))
+    }
+
+    /// Habits stage C (12.14): the people awake within `rhythms::SMELL_R` cells of person `i` whose
+    /// dirt is at least `rhythms::SMELL_AT`, as (world id, level). A sense, like sight.
+    pub fn smell_of(&self, i: usize) -> Vec<(u32, i32)> {
+        let Some(r) = self.rhythms.as_ref().filter(|_| self.smell) else { return vec![] };
+        let p = &self.people[i];
+        if p.asleep || p.away { return vec![]; }
+        (0..self.people.len()).filter(|&j| j != i && !self.people[j].away && d2(self.people[j].x, self.people[j].y, p.x, p.y) <= super::rhythms::SMELL_R * super::rhythms::SMELL_R)
+            .map(|j| (person_id(j), r.body(j)[2])).filter(|x| x.1 >= super::rhythms::SMELL_AT).collect()
     }
 
     /// What person `i` senses: things, other people and notes on the ground in sight (a circle,
@@ -397,7 +409,7 @@ impl World {
             }
         }
         let hunger2 = self.village.as_ref().map_or(0, |v| v.hunger[i]);
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: p.x, y: p.y, hunger: p.thirst, pain: p.pain, asleep: p.asleep && !awake, drowsy: self.drowsy_of(i), hunger2, rh: self.rhythms.as_ref().map_or([0; 3], |r| r.body(i)) }, seen, cues: vec![], alarms: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: p.x, y: p.y, hunger: p.thirst, pain: p.pain, asleep: p.asleep && !awake, drowsy: self.drowsy_of(i), hunger2, rh: self.rhythms.as_ref().map_or([0; 3], |r| r.body(i)) }, seen, cues: vec![], alarms: vec![], smell: self.smell_of(i) }
     }
 
     /// What boar `b` senses: people, landmarks and other boars in sight.
@@ -416,7 +428,7 @@ impl World {
         }
         let hunger = self.village.as_ref().and_then(|v| v.boar_hunger.get(b).copied()).unwrap_or(0);
         if self.village.is_some() { for s in seen.iter_mut() { if s.kind == Kind::Berry.k() { s.available = self.servings(s.id) > 0; } } }
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger, pain: q.pain, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger, pain: q.pain, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![], smell: vec![] }
     }
 
     /// What deer `k` senses: people (not those hidden from it), landmarks and other deer in sight.
@@ -433,7 +445,7 @@ impl World {
                 seen.push(Seen { id: DEER_ID + c as u32, kind: Kind::Deer.k(), x: o.x, y: o.y, approaching: false, available: false });
             }
         }
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![], smell: vec![] }
     }
 
     /// Stage 5: what fox `k` senses: landmarks and bushes (with fruit or not), people, boars and
@@ -457,7 +469,7 @@ impl World {
                 seen.push(Seen { id: FOX_ID + c as u32, kind: Kind::Fox.k(), x: o.x, y: o.y, approaching: false, available: false });
             }
         }
-        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![] }
+        Sense { tick: self.tick, seed: self.seed, body: Body { x: q.x, y: q.y, hunger: q.hunger, pain: 0, asleep: q.asleep, drowsy: 0, hunger2: 0, rh: [0; 3] }, seen, cues: vec![], alarms: vec![], smell: vec![] }
     }
 
     /// The utterances in the air that person `i` catches this tick: (utterance, loudness,
@@ -746,6 +758,7 @@ impl World {
         if let Some(x) = &self.seasons { 0x5e_u8.hash(h); x.hash(h); }
         if self.light_drowsy { 0x1d_u8.hash(h); self.dim_at.hash(h); }
         if let Some(r) = &self.rhythms { 0x87_u8.hash(h); r.hash(h); }
+        if self.smell { 0x88_u8.hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
 }

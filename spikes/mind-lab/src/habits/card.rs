@@ -38,6 +38,9 @@ pub struct Live {
     pub dormant: usize, pub revived: u64,
     /// A line of context ("200 valleys × 30 days").
     pub note: String,
+    /// Stage C (12.10): what this person believes, with its own place names, and whether it is
+    /// true by the world's truth (which no mind reads). Empty: not shown.
+    pub belief: String, pub truth: String,
 }
 
 /// A count with thousands separated (12,345).
@@ -114,6 +117,7 @@ pub fn card(d: &Desc, env: &[&Desc], live: Option<&Live>) -> String {
     let _ = write!(o, "<section class=\"hcard\" id=\"h-{id}\">");
     let kind = if d.node.as_ref().is_some_and(|n| !n.inputs.is_empty()) { "habit node" } else if d.node.is_some() { "habit node (never fires itself)" } else { "helper habit (asked by others)" };
     let _ = write!(o, "<header><h2>{}</h2><span class=\"kind\">{kind}</span><span class=\"size\">{} bytes</span></header>", esc(&d.name), d.size());
+    if let Some(l) = live.filter(|l| !l.belief.is_empty()) { let _ = write!(o, "<p class=\"belief\"><b>{}</b>{}</p>", esc(&l.belief), if l.truth.is_empty() { String::new() } else { format!(" <span class=\"hint\">({})</span>", esc(&l.truth)) }); }
     // English first: the plain statement of what it does.
     o.push_str("<ol class=\"english\">");
     for s in english::statements(d) { let _ = write!(o, "<li>{}</li>", esc(&s)); }
@@ -240,5 +244,5 @@ pre{overflow-x:auto;background:var(--chip);padding:10px;border-radius:6px}
 @media (max-width:560px){.ways{grid-template-columns:1fr}}
 .push{margin:6px 0}.bar,.meter{height:8px;background:var(--chip);border-radius:4px;overflow:hidden;margin:3px 0}.bar span,.meter span{display:block;height:100%;background:var(--accent)}
 .hist{display:flex;align-items:flex-end;gap:2px;height:40px;margin:6px 0;border-bottom:1px solid var(--line)}.hist span{flex:1;background:var(--bar);min-height:1px}
-details{margin-top:10px}summary{cursor:pointer;color:var(--accent)}
+.belief{margin:10px 0 0;font-size:1.05rem}details{margin-top:10px}summary{cursor:pointer;color:var(--accent)}
 "#;

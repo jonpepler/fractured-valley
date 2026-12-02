@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// One grown habit kept for the gallery: its description, its numbers, and where it came from.
-struct Sample { key: (u64, usize, String), desc: lang::Desc, live: card::Live, need: usize, tod: usize, class: usize }
+struct Sample { key: (u64, usize, String), desc: lang::Desc, live: card::Live, need: usize, tod: usize, class: usize, ok: i32 }
 
 /// (Review H1/M4) for a food habit: the share of its part of the day's ticks in which its place's
 /// bush is ripening, and the same averaged over the other bushes the mind knows (−1: none).
@@ -32,6 +32,42 @@ fn ripe_shares(v: &fv_mind_lab::people::sim::Valley, p: &fv_mind_lab::people::pe
     let mut others: Vec<u32> = (0..p.m.place_nodes.len()).filter(|&pi| pi != target && held(pi)).filter_map(bush_at).filter(|&b| b != tb).collect();
     others.sort_unstable(); others.dedup();
     (share(tb), if others.is_empty() { -1.0 } else { others.iter().map(|&b| share(b)).sum::<f64>() / others.len() as f64 })
+}
+
+/// Stage C (12.10): what a grown habit's person believes (with its own place name) and whether it
+/// is true by world truth, which no mind reads: (belief, truth words, 1 true / 0 false / −1 not judged).
+fn belief(v: &fv_mind_lab::people::sim::Valley, p: &fv_mind_lab::people::person::Person, need: usize, tod: usize, place: usize, occ: &[Vec<u32>], occ_n: &[u64], fruit: &std::collections::BTreeMap<(u32, usize), u64>) -> (String, String, i32) {
+    use fv_mind_lab::people::{rhythms, world::{d2, Kind, PLACE_RADIUS}};
+    use fv_mind_lab::store::Store;
+    const VERB: [&str; 6] = ["feeds me", "has water for me", "is where I sleep", "warms me", "is where I find company", "gets me clean"];
+    let name = p.m.store.name(p.m.place_nodes[place]).to_string();
+    let the = if name.contains(' ') { "" } else { "the " };
+    let b = format!("I believe {the}{name} {} {}.", VERB[need], fv_mind_lab::habits::english::tod_phrase(tod as i32));
+    if !p.m.place_learnt(place) { return (b, "a place it has forgotten".into(), -1); }
+    let (x, y) = p.m.place_xy(place);
+    let near = |k: Kind, r: i32| v.w.things.iter().any(|t| t.alive && t.kind == k && d2(t.x, t.y, x, y) <= r * r);
+    let (ok, why) = match need {
+        0 => {
+            let bush = v.w.things.iter().filter(|t| t.kind == Kind::Berry && d2(t.x, t.y, x, y) <= PLACE_RADIUS * PLACE_RADIUS).map(|t| t.id).next();
+            // (Judged by fruit actually there at that time of day over the run, not by the ripening window.)
+            match bush {
+                None => (false, "false: there is no bush there".to_string()),
+                Some(id) => { let sh = fruit.get(&(id, tod)).copied().unwrap_or(0) * 100 / occ_n[tod].max(1);
+                    if sh >= 10 { (true, format!("true: its bush has fruit {sh}% of that time")) } else { (false, format!("false: its bush has fruit {sh}% of that time")) } }
+            }
+        }
+        1 | 5 => if near(Kind::Water, PLACE_RADIUS) { (true, "true: there is water there".into()) } else { (false, "false: there is no water there".into()) },
+        2 => return (b, "not judged: a body sleeps wherever night finds it".into(), -1),
+        3 => if near(Kind::Hut, rhythms::SHELTER_R + 2) { (true, "true: the hut shelters it".into()) } else { (false, "false: nothing there warms anyone; the sun, or nothing, did".into()) },
+        _ => {
+            let (w, _) = v.w.size;
+            let c = occ_n[tod].max(1) as f64;
+            let mut sum = 0u64; for dx in -3..=3 { for dy in -3..=3 { let (xx, yy) = (x + dx, y + dy); if xx >= 0 && yy >= 0 && xx < w && yy < v.w.size.1 { sum += occ[tod][(yy * w + xx) as usize] as u64; } } }
+            let m = sum as f64 / c;
+            if m >= 0.5 { (true, format!("true: about {m:.1} people are near it then")) } else { (false, format!("false: about {m:.1} people are near it then")) }
+        }
+    };
+    (b, why, ok as i32)
 }
 
 /// The part-of-day null model for one mind and need (measures only: binomial, f64).
@@ -70,8 +106,8 @@ fn main() {
     let f = |name: &str| Mutex::new(std::fs::File::create(format!("out/habits/s3-{name}{tag}.csv")).unwrap());
     let (runs, habitsf, todf, chainsf, mindsf) = (f("runs"), f("habits"), f("tod"), f("chains"), f("minds"));
     writeln!(runs.lock().unwrap(), "seed,mode,n,days,hash,run_s,thinks,meals,drinks,gossip,help,proposals,caught,gored,surprised,said,heard_per_tick,trust,warmth,bytes_per_person,places,danger_ticks,slept_at_camp,\
-think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units,consol_units,comparable,questions,by_habit,habits_hand,habits_grown,grown_dormant,stood,stood_cut,told,cold_mean,lonely_mean,dirty_mean,habit_b,chain_b,grow_b").unwrap();
-    writeln!(habitsf.lock().unwrap(), "seed,mode,person,reactivity,habit,grown,need,tod,target,target_class,ripe_target,ripe_others,born,good,n,strength,dormant,fired,pushed,pushed_away,followed_away,kept,broken,lapsed,told,observe_fuel,ask_fuel,stood,stood_cut").unwrap();
+think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units,consol_units,comparable,questions,by_habit,habits_hand,habits_grown,grown_dormant,stood,stood_cut,told,cold_mean,lonely_mean,dirty_mean,habit_b,chain_b,grow_b,evening_awake,evening_at_hut,dirty_at_water,smelt,met_at_fire,missed").unwrap();
+    writeln!(habitsf.lock().unwrap(), "seed,mode,person,reactivity,habit,grown,need,tod,target,target_class,ripe_target,ripe_others,born,good,n,strength,dormant,fired,pushed,pushed_away,followed_away,kept,broken,lapsed,told,observe_fuel,ask_fuel,stood,stood_cut,true_belief,belief,truth").unwrap();
     writeln!(todf.lock().unwrap(), "seed,mode,person,need,need_choices,choices,need_good,need_good_all,need_share,need_p,tod_contexts,tod_sig,tod_sig_int,tod_sig_place,best_tod,best_good,best_good_all,best_share,best_p").unwrap();
     writeln!(chainsf.lock().unwrap(), "{}", fv_mind_lab::people::chains::CHAINS_HEADER).unwrap();
     writeln!(mindsf.lock().unwrap(), "{}", fv_mind_lab::people::chains::MINDS_HEADER).unwrap();
@@ -90,8 +126,31 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                 let lay = layout(seed);
                 let t_run = std::time::Instant::now();
                 let mut rh = [0u64; 4];
+                // (Stage C) gathering and washing: awake person-ticks in the evening or after dark,
+                // and of them by the hut; person-ticks within a cell of water while dirty (≥ 100);
+                // and where people are by part of the day (for judging lonely habits).
+                let mut gw = [0u64; 3];
+                let (gw_x, gw_y) = (fv_mind_lab::people::world::GRID_W, fv_mind_lab::people::world::GRID_H);
+                let mut occ: Vec<Vec<u32>> = vec![vec![0; (gw_x * gw_y) as usize]; 6];
+                let mut occ_n = vec![0u64; 6];
+                let mut fruit: std::collections::BTreeMap<(u32, usize), u64> = Default::default();
                 let (rec, v) = run_with(&s, 1, None, &mut |v, _| {
-                    if let Some(r) = v.w.rhythms.as_ref() { for i in 0..v.w.people.len() { if v.w.people[i].asleep { continue; } let b = r.body(i); rh[0] += 1; rh[1] += b[0] as u64; rh[2] += b[1] as u64; rh[3] += b[2] as u64; } }
+                    if let Some(r) = v.w.rhythms.as_ref() {
+                        use fv_mind_lab::people::world::{d2, Kind};
+                        let tod = fv_mind_lab::people::api::tod_of(v.w.light());
+                        occ_n[tod] += 1;
+                        if let Some(vs) = v.w.village.as_ref() { for b in &vs.bushes { if b.servings > 0 { *fruit.entry((b.id, tod)).or_insert(0) += 1; } } }
+                        let huts: Vec<(i32, i32)> = v.w.things.iter().filter(|t| t.alive && t.kind == Kind::Hut).map(|t| (t.x, t.y)).collect();
+                        let waters: Vec<(i32, i32)> = v.w.things.iter().filter(|t| t.alive && t.kind == Kind::Water).map(|t| (t.x, t.y)).collect();
+                        for i in 0..v.w.people.len() {
+                            let q = &v.w.people[i];
+                            if q.asleep || q.away { continue; }
+                            if q.x >= 0 && q.y >= 0 && q.x < gw_x && q.y < gw_y { occ[tod][(q.y * gw_x + q.x) as usize] += 1; }
+                            let b = r.body(i); rh[0] += 1; rh[1] += b[0] as u64; rh[2] += b[1] as u64; rh[3] += b[2] as u64;
+                            if tod == fv_mind_lab::people::api::EVENING || tod == fv_mind_lab::people::api::NIGHT_TOD { gw[0] += 1; if huts.iter().any(|&(x, y)| d2(x, y, q.x, q.y) <= fv_mind_lab::people::rhythms::FIRE_R * fv_mind_lab::people::rhythms::FIRE_R) { gw[1] += 1; } }
+                            if b[2] >= 100 && waters.iter().any(|&(x, y)| (x - q.x).abs().max((y - q.y).abs()) <= 1) { gw[2] += 1; }
+                        }
+                    }
                 });
                 let run_s = t_run.elapsed().as_secs_f64();
                 let st = stats(&v);
@@ -125,14 +184,17 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                         let class = if o.grown { usize::try_from(o.target).ok().filter(|&t| p.m.place_learnt(t)).map_or(7, |t| { let (px, py) = p.m.place_xy(t); place_class(&v.w, &lay, px, py) }) } else { 99 };
                         let strength = p.hb_strength(h);
                         let (rt, ro) = if o.grown && o.drive == 0 && o.target >= 0 { ripe_shares(&v, p, o.target as usize, o.tod as usize) } else { (-1.0, -1.0) };
-                        hl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{},{},{rt:.3},{ro:.3},{},{},{},{strength},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", p.i, p.m.temperament.reactivity, b.habits[h].desc.name, o.grown as u8, if o.grown { NEED_NAMES[o.drive as usize] } else { "-" }, if o.grown { lang::TOD_WORDS[o.tod as usize] } else { "-" }, o.target,
-                            if class == 99 { "-" } else { PLACE_NAMES[class] }, o.night, o.good, o.n, dormant as u8, x.fired, x.pushed, x.pushed_away, x.followed_away, x.kept, x.broken, x.lapsed, x.told, x.observe_fuel, x.ask_fuel, x.stood, x.stood_cut));
+                        // (Stage C) the place it believes in now: its memory, else where it grew.
+                        let held = b.habits[h].table(0).and_then(|t| t.cells.first()).map(|c| c[0]).filter(|&x| x >= 0).unwrap_or(o.target);
+                        let (bel, truth, ok) = if o.grown && held >= 0 && (held as usize) < p.m.place_nodes.len() { belief(&v, p, o.drive as usize, o.tod as usize, held as usize, &occ, &occ_n, &fruit) } else { (String::new(), String::new(), -1) };
+                        hl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{},{},{rt:.3},{ro:.3},{},{},{},{strength},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", p.i, p.m.temperament.reactivity, b.habits[h].desc.name, o.grown as u8, if o.grown { NEED_NAMES[o.drive as usize] } else { "-" }, if o.grown { lang::TOD_WORDS[o.tod as usize] } else { "-" }, o.target,
+                            if class == 99 { "-" } else { PLACE_NAMES[class] }, o.night, o.good, o.n, dormant as u8, x.fired, x.pushed, x.pushed_away, x.followed_away, x.kept, x.broken, x.lapsed, x.told, x.observe_fuel, x.ask_fuel, x.stood, x.stood_cut, ok, bel.replace(',', ";"), truth.replace(',', ";")));
                         // The gallery: grown habits from the first seeds of the first grow mode.
                         if o.grown && seed < from + 6 && mode.contains("grow") && !mode.contains("nopush") {
                             let live = card::Live { strengths: vec![strength], fired: x.fired, pushed: x.pushed, followed: x.followed, overridden: x.overridden, refused: x.refused, pushed_away: x.pushed_away, followed_away: x.followed_away, base_away: None,
-                                kept: x.kept, broken: x.broken, lapsed: x.lapsed, fuel_per_fire: if x.fired > 0 { x.ask_fuel as f64 / x.fired as f64 } else { 0.0 }, observe_fuel: x.observe_fuel, asks: x.asks, slots: vec![], answered: x.answered, dormant: dormant as usize, revived: x.revived,
+                                kept: x.kept, broken: x.broken, lapsed: x.lapsed, fuel_per_fire: if x.fired > 0 { x.ask_fuel as f64 / x.fired as f64 } else { 0.0 }, observe_fuel: x.observe_fuel, asks: x.asks, slots: vec![], answered: x.answered, dormant: dormant as usize, revived: x.revived, belief: bel.clone(), truth: truth.clone(),
                                 note: format!("Valley {seed}, person {} (reactivity {}), grown on night {} from {} good repeats in {} choices; its place is at the {} (world truth, not the mind's). Numbers at the end of {days} days.", p.i, p.m.temperament.reactivity, o.night, o.good, o.n, PLACE_NAMES[class.min(7)]) };
-                            samples.lock().unwrap().push(Sample { key: (seed, p.i, b.habits[h].desc.name.clone()), desc: (*b.habits[h].desc).clone(), live, need: o.drive as usize, tod: o.tod as usize, class });
+                            samples.lock().unwrap().push(Sample { key: (seed, p.i, b.habits[h].desc.name.clone()), desc: (*b.habits[h].desc).clone(), live, need: o.drive as usize, tod: o.tod as usize, class, ok });
                         }
                     }
                 }
@@ -142,10 +204,10 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                 let chain_b: usize = s5s.iter().map(|x| x.chains.as_ref().map_or(0, |c| c.bytes())).sum();
                 let grow_b: usize = s5s.iter().filter_map(|x| x.chains.as_ref().and_then(|c| c.grow.as_ref())).map(|g| g.bytes()).sum();
                 let rm = |k: usize| if rh[0] > 0 { rh[k] as f64 / rh[0] as f64 } else { 0.0 };
-                let line = format!("{seed},{mode},{n},{days},{:016x},{run_s:.2},{},{},{},{},{},{},{},{},{},{},{:.4},{:.1},{:.1},{:.0},{:.2},{},{:.4},{},{qreads},{fire},{tell},{night},{grow_u},{chain_u},{consol},{comparable},{},{},{hand},{grown},{gdorm},{stood},{stood_cut},{told},{:.1},{:.1},{:.1},{habit_b},{chain_b},{grow_b}",
+                let line = format!("{seed},{mode},{n},{days},{:016x},{run_s:.2},{},{},{},{},{},{},{},{},{},{},{:.4},{:.1},{:.1},{:.0},{:.2},{},{:.4},{},{qreads},{fire},{tell},{night},{grow_u},{chain_u},{consol},{comparable},{},{},{hand},{grown},{gdorm},{stood},{stood_cut},{told},{:.1},{:.1},{:.1},{habit_b},{chain_b},{grow_b},{},{},{},{},{},{}",
                     rec.hash, tot(&|s| s.thinks), sum_day(&|d| d.meals), sum_day(&|d| d.drinks), sum_day(&|d| d.gossip), sum_day(&|d| d.help), sum_day(&|d| d.proposals), sum_day(&|d| d.caught), sum_day(&|d| d.gored), sum_day(&|d| d.surprised), sum_day(&|d| d.said),
                     rec.heard as f64 / (rec.ticks as f64 * n as f64), trust1 as f64 / pairs, warm1 as f64 / pairs, mean(&|s| s.total()), mean(&|s| s.place_count), rec.danger.iter().sum::<u32>(), slept as f64 / slept_n.max(1) as f64,
-                    rec.visits, ss(&|x| x.questions as u64), ss(&|x| x.by_habit as u64), rm(1), rm(2), rm(3));
+                    rec.visits, ss(&|x| x.questions as u64), ss(&|x| x.by_habit as u64), rm(1), rm(2), rm(3), gw[0], gw[1], gw[2], s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.smelt).sum::<u32>(), s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.met_at_fire).sum::<u32>(), s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.missed).sum::<u32>());
                 writeln!(runs.lock().unwrap(), "{line}").unwrap();
                 // The part-of-day null model, and S2's patterns, from the chain record (when on).
                 let ms: Vec<(usize, i32, &fv_mind_lab::people::chains::Chains)> = v.folk.iter().filter_map(|p| p.s5().and_then(|s| s.chains.as_deref()).map(|c| (p.i, p.m.temperament.reactivity, c))).collect();
@@ -173,6 +235,10 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
         } }
         let weak: Vec<usize> = (0..ss.len()).filter(|k| !picked.contains(k)).filter(|&k| ss[k].live.dormant > 0 || ss[k].live.strengths[0] < 200).take(3).collect();
         picked.extend(weak);
+        // (Stage C, 12.10) superstitions: beliefs false by world truth; examples, strongest first.
+        let mut sup: Vec<usize> = (0..ss.len()).filter(|&k| ss[k].ok == 0 && !picked.contains(&k)).collect();
+        sup.sort_by_key(|&k| (std::cmp::Reverse(ss[k].live.strengths[0]), k));
+        picked.extend(sup.into_iter().take(6));
         let cards: Vec<String> = picked.iter().map(|&k| {
             let x = &ss[k];
             let mut d = x.desc.clone();
@@ -190,6 +256,13 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
             tbl.push_str(&format!("<tr><td>{}</td><td>{all}</td><td>{}</td></tr>", NEED_NAMES[need], parts.join(", ")));
         }
         tbl.push_str("</table>");
+        let judged = ss.iter().filter(|x| x.ok >= 0).count();
+        let falsely = ss.iter().filter(|x| x.ok == 0).count();
+        tbl.push_str(&format!("<p><b>Superstitions</b> (12.10): of {judged} grown habits whose belief can be judged by world truth (which no mind reads), {falsely} ({:.0}%) believe something false. Sleep habits are not judged. Each card's first line is the person's belief, and in brackets whether it is true. The six strongest superstitions are shown after the others.</p>", if judged > 0 { falsely as f64 * 100.0 / judged as f64 } else { 0.0 }));
+        for need in 0..NEEDS {
+            let j = ss.iter().filter(|x| x.need == need && x.ok >= 0).count();
+            if j > 0 { tbl.push_str(&format!("<p class=\"hint\">{}: {} of {} false.</p>", NEED_NAMES[need], ss.iter().filter(|x| x.need == need && x.ok == 0).count(), j)); }
+        }
         let intro = format!("<p>Habits S3: habits grown in sleep from each mind's own thought chains. Each night, a mind tallies its choices by need and part of the day; a context whose best place meets the need more often than the place does at other times (above a null model) becomes a habit. Nobody wrote these: the program, the words and the card are generated.</p><p>{total} grown habits in the first {} valleys of the run; shown: the strongest for each need and part of the day, then a few weak or dormant ones. Each card's numbers are that one habit's in that one mind.</p>{tbl}", 6.min(seeds));
         std::fs::write(format!("out/habits/s3-gallery{tag}.html"), card::page("Habits S3: grown in sleep", &intro, &cards)).unwrap();
     }
