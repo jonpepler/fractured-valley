@@ -84,15 +84,21 @@ slept_at_camp,think_reads,question_reads,habit_fuel,consol_units,total_cost,ques
                 // Per habit.
                 if s5s.iter().any(|x| x.big.is_some()) {
                     let mut hl = String::new();
-                    let mut g = agg.lock().unwrap();
-                    gallery_runs.fetch_add(1, Ordering::Relaxed);
-                    for (h, d) in descs.iter().enumerate() {
+                    let mut g0 = agg.lock().unwrap();
+                    // The gallery shows the full set only (mode ending in "+hb"), not the ablations.
+                    let full = mode.ends_with("+hb");
+                    if full { gallery_runs.fetch_add(1, Ordering::Relaxed); }
+                    let mut scratch = vec![Agg::default(); descs.len()];
+                    let g: &mut Vec<Agg> = if full { &mut g0 } else { &mut scratch };
+                    for (hk, d) in descs.iter().enumerate() {
                         let mut x = fv_mind_lab::people::bighabit::HStat::default();
                         let mut str_: Vec<i32> = vec![];
                         let (mut dormant, mut minds) = (0, 0);
                         let (mut se, mut sb) = (vec![0f64; d.slots.len()], vec![0f64; d.slots.len()]);
                         for p in &v.folk {
                             let Some(b) = p.s5().and_then(|s| s.big.as_ref()) else { continue };
+                            // (Ablations hold only some habits: matched by name.)
+                            let Some(h) = b.habits.iter().position(|x| x.desc.name == d.name) else { continue };
                             minds += 1;
                             let y = b.stats[h];
                             x.fired += y.fired; x.fire_sum += y.fire_sum; x.pushed += y.pushed; x.followed += y.followed; x.overridden += y.overridden; x.kept += y.kept; x.broken += y.broken; x.lapsed += y.lapsed; x.refused += y.refused;
@@ -107,7 +113,8 @@ slept_at_camp,think_reads,question_reads,habit_fuel,consol_units,total_cost,ques
                         let sm = str_.iter().map(|&s| s as f64).sum::<f64>() / str_.len().max(1) as f64;
                         hl.push_str(&format!("{seed},{mode},{},{minds},{},{:.0},{},{},{},{},{},{},{},{},{},{},{},{},{sm:.1},{},{},{dormant},{}\n", d.name, x.fired, x.fire_sum as f64 / x.fired.max(1) as f64, x.pushed, x.followed, x.overridden, x.kept, x.broken, x.lapsed, x.refused, x.answered, x.asks, x.ask_fuel, x.observe_fuel, x.forget_fuel,
                             str_.iter().min().unwrap_or(&0), str_.iter().max().unwrap_or(&0), x.revived));
-                        let a = &mut g[h];
+                        if minds == 0 { continue; }
+                        let a = &mut g[hk];
                         let l = &mut a.live;
                         l.strengths.extend(&str_); l.fired += x.fired; l.pushed += x.pushed; l.followed += x.followed; l.overridden += x.overridden; l.refused += x.refused; l.kept += x.kept; l.broken += x.broken; l.lapsed += x.lapsed;
                         l.asks += x.asks; l.observe_fuel += x.observe_fuel; l.answered += x.answered; l.dormant += dormant; l.revived += x.revived;

@@ -77,14 +77,23 @@ pub struct S5Config {
     pub big_habits: bool,
     /// Habits S2: thought chains recorded and tallied each night (`chains`); it changes no choice.
     pub chains: bool,
+    /// Habits S1 (an ablation): with `big_habits`, install only the habits whose bit is set (by
+    /// their place in `kit::S1`; a helper comes with any habit that asks it). 0: all.
+    pub big_only: u8,
+    /// Habits S1 (a variant added after the first comparison, disclosed): a habit's strength
+    /// links run out of the habit node to what it listens to, so a habit no longer draws spreading
+    /// away from its inputs. Off: into the habit node.
+    pub big_out: bool,
 }
-impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false } } }
+impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.strict.hash(h); self.tom.hash(h); self.fluency.hash(h); self.questions.hash(h); self.habits.hash(h); self.alone.hash(h);
         for (on, tag) in [(self.ground_once, 0x31u8), (self.fluency_bound, 0x32), (self.big_habits, 0x33), (self.chains, 0x34)] { if on { tag.hash(h); } }
+        if self.big_only != 0 { 0x35u8.hash(h); self.big_only.hash(h); }
+        if self.big_out { 0x36u8.hash(h); }
     }
 }
 

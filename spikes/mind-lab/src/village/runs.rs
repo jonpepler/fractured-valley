@@ -139,6 +139,13 @@ impl Setup {
                 "r3" => { let x = self.s5(); x.cfg.ground_once = true; x.sight = true; x.cfg.fluency_bound = true; }
                 // Habits S1: hand-written habits as big nodes; habits S2: thought chains recorded.
                 "hb" => self.s5().cfg.big_habits = true,
+                // (An ablation) only one of S1's habits: hb-fed, hb-where, hb-home, hb-water.
+                // (A variant after the first look) strength links out of the habit node.
+                "hbout" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.big_out = true; }
+                "hb-fed" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.big_only = 1; }
+                "hb-where" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.big_only = 2; }
+                "hb-home" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.big_only = 4; }
+                "hb-water" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.big_only = 8 | 16; }
                 "chains" => self.s5().cfg.chains = true,
                 _ if part.starts_with("away") => self.s5().ash_away = part[4..].parse().ok(),
                 "cheap" => self.every = 4,

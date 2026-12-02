@@ -124,6 +124,8 @@ fn habits_s1_same_hash_on_any_thread_count_and_any_order() {
     // Each switch is in the hash.
     let base = { let mut s = Setup::new(4, n, 3); s.apply_mode("s5+once+sight"); run(&s, 1, None).0.hash };
     for m in ["hb", "chains"] { let mut s = Setup::new(4, n, 3); s.apply_mode(&format!("s5+once+sight+{m}")); assert_ne!(run(&s, 1, None).0.hash, base, "{m} is not in the hash"); }
+    let hb = { let mut s = Setup::new(4, n, 3); s.apply_mode("s5+once+sight+hb"); run(&s, 1, None).0.hash };
+    for m in ["hbout", "hb-fed", "hb-water"] { let mut s = Setup::new(4, n, 3); s.apply_mode(&format!("s5+once+sight+{m}")); let h = run(&s, 1, None).0.hash; assert_ne!(h, hb, "{m}"); assert_ne!(h, base, "{m}"); }
 }
 
 /// S2's record reads the mind and changes no choice: the same lives, tick for tick.

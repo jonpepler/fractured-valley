@@ -36,6 +36,9 @@ pub struct Live {
     pub note: String,
 }
 
+/// A count with thousands separated (12,345).
+fn th(n: u64) -> String { let d = n.to_string(); let mut o = String::new(); for (k, c) in d.chars().enumerate() { if k > 0 && (d.len() - k) % 3 == 0 { o.push(','); } o.push(c); } o }
+
 fn esc(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
 
 /// A decision found in a description: where it is, the condition, and the two ways.
@@ -165,9 +168,9 @@ pub fn card(d: &Desc, env: &[&Desc], live: Option<&Live>) -> String {
             o.push_str("</div>");
             let tested = l.kept + l.broken;
             let _ = write!(o, "<table class=\"nums\"><tr><td>fired</td><td>{}</td></tr><tr><td>pushed a node</td><td>{}</td></tr><tr><td>mind followed / overrode</td><td>{} / {}{}</td></tr><tr><td>predictions kept / broken</td><td>{} / {}{}</td></tr><tr><td>untested (never got there)</td><td>{}</td></tr>{}<tr><td>out of reach (stress)</td><td>{}</td></tr></table>",
-                l.fired, l.pushed, l.followed, l.overridden, if l.followed + l.overridden > 0 { format!(" ({:.0}% followed)", 100.0 * l.followed as f64 / (l.followed + l.overridden) as f64) } else { String::new() },
-                l.kept, l.broken, if tested > 0 { format!(" ({:.0}% kept)", 100.0 * l.kept as f64 / tested as f64) } else { String::new() }, l.lapsed,
-                if l.answered > 0 { format!("<tr><td>questions answered instead of thinking</td><td>{}</td></tr>", l.answered) } else { String::new() }, l.refused);
+                th(l.fired), th(l.pushed), th(l.followed), th(l.overridden), if l.followed + l.overridden > 0 { format!(" ({:.0}% followed)", 100.0 * l.followed as f64 / (l.followed + l.overridden) as f64) } else { String::new() },
+                th(l.kept), th(l.broken), if tested > 0 { format!(" ({:.0}% kept)", 100.0 * l.kept as f64 / tested as f64) } else { String::new() }, th(l.lapsed),
+                if l.answered > 0 { format!("<tr><td>questions answered instead of thinking</td><td>{}</td></tr>", th(l.answered)) } else { String::new() }, th(l.refused));
         }
         _ => o.push_str("<p class=\"hint\">No run given: strength starts at 300 of 1000, grows with each prediction kept and fades each night.</p>"),
     }

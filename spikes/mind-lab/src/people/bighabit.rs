@@ -98,6 +98,9 @@ pub struct BigHabits {
     /// Places walked since the last drink.
     pub path: Vec<i32>,
     pub stats: Vec<HStat>,
+    /// (A variant, after the first comparison) the strength links run from the habit to what it
+    /// listens to, not into the habit (`S5Config::big_out`).
+    pub out: bool,
 }
 impl Hash for BigHabits {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -105,6 +108,7 @@ impl Hash for BigHabits {
         for x in &self.habits { x.hash(h); }
         self.bounds.hash(h); self.node.hash(h); self.from.hash(h); self.ins.hash(h); self.last_fire.hash(h); self.pending.hash(h);
         self.fired_now.hash(h); self.seen_told.hash(h); self.body.hash(h); self.path.hash(h);
+        if self.out { 0x0du8.hash(h); }
     }
 }
 impl BigHabits {
@@ -121,7 +125,9 @@ fn cut_by_stress(x: i32, stress: i32, cut: i32) -> i32 { (x as i64 * (1000 - str
 impl Person {
     /// Found this mind with S1's hand-written habits: each a node, linked from what it listens to.
     pub fn hb_install(&mut self) {
-        let descs: Vec<Desc> = kit::S1.iter().map(|s| kit::load(s)).collect();
+        let only = self.s5.as_ref().map_or(0, |s| s.cfg.big_only);
+        let out = self.s5.as_ref().is_some_and(|s| s.cfg.big_out);
+        let descs: Vec<Desc> = kit::S1.iter().enumerate().filter(|(k, _)| only == 0 || only & (1 << k) != 0).map(|(_, s)| kit::load(s)).collect();
         let env: Vec<&Desc> = descs.iter().collect();
         let bounds: Vec<Bound> = descs.iter().map(|d| cost::bound(d, &env)).collect();
         let push_bound = descs.iter().map(|d| d.node.as_ref().map_or(vec![], |n| n.push.iter().map(|p| cost::view_bound(d, &p.view, &env)).collect())).collect();
@@ -136,14 +142,14 @@ impl Person {
             for (k, e) in descs.iter().enumerate() { if k != h && e.uses.contains(&d.name) { f.push(node[k]); } }
             let mut seen = vec![];
             f.retain(|x| { let new = !seen.contains(x); seen.push(*x); new });
-            for &u in &f { self.m.store.add_link(u, node[h], lt::ASSOC, START, 0); }
+            for &u in &f { let (a, b) = if out { (node[h], u) } else { (u, node[h]) }; self.m.store.add_link(a, b, lt::ASSOC, START, 0); }
             from.push(f); ins.push(iv);
         }
         let n = descs.len();
         let np = self.pnode.len();
         let s5 = self.s5.as_mut().expect("habits S1 live in a stage-5 person");
         s5.big = Some(Box::new(BigHabits { habits: descs.into_iter().map(|d| Habit::new(Arc::new(d))).collect(), bounds, push_bound, at_bound, node, from, ins,
-            last_fire: vec![u32::MAX; n], pending: vec![None; n], fired_now: vec![], seen_told: vec![(i32::MIN, 0); np], body: (-1, -1), path: vec![], stats: vec![HStat::default(); n] }));
+            last_fire: vec![u32::MAX; n], pending: vec![None; n], fired_now: vec![], seen_told: vec![(i32::MIN, 0); np], body: (-1, -1), path: vec![], stats: vec![HStat::default(); n], out }));
     }
 
     /// A habit's strength: its strongest link in (0 if dormant).
@@ -151,20 +157,20 @@ impl Person {
         let Some(b) = self.s5.as_ref().and_then(|s| s.big.as_ref()) else { return 0 };
         let n = b.node[h];
         if self.m.is_cold(n) { return 0; }
-        b.from[h].iter().filter_map(|&u| self.m.store.find(u, n, lt::ASSOC)).map(|k| self.m.store.slow(k) as i32).max().unwrap_or(0)
+        b.from[h].iter().filter_map(|&u| { let (x, y) = if b.out { (n, u) } else { (u, n) }; self.m.store.find(x, y, lt::ASSOC) }).map(|k| self.m.store.slow(k) as i32).max().unwrap_or(0)
     }
     fn hb_kept(&mut self, h: usize) {
-        let (n, from) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.node[h], b.from[h].clone()) };
+        let (n, from, out) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.node[h], b.from[h].clone(), b.out) };
         if self.m.is_cold(n) { return; }
         // Temperament sets how quickly a habit forms (12.5): a reactive mind, quicker.
         let rate = 150 + self.m.temperament.reactivity / 5;
-        for u in from { if self.m.store.find(u, n, lt::ASSOC).is_some() { strengthen(&mut self.m, u, n, lt::ASSOC, rate, None); } }
+        for u in from { let (x, y) = if out { (n, u) } else { (u, n) }; if self.m.store.find(x, y, lt::ASSOC).is_some() { strengthen(&mut self.m, x, y, lt::ASSOC, rate, None); } }
         self.s5.as_mut().unwrap().big.as_mut().unwrap().stats[h].kept += 1;
     }
     fn hb_broken(&mut self, h: usize, place: i32) {
-        let (n, from) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.node[h], b.from[h].clone()) };
+        let (n, from, out) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.node[h], b.from[h].clone(), b.out) };
         if !self.m.is_cold(n) {
-            for u in from { if let Some(k) = self.m.store.find(u, n, lt::ASSOC) { let w = self.m.store.slow(k) as i32; self.m.store.set_slow(k, (w * BROKEN_KEEP / 1000) as i16); } }
+            for u in from { let (x, y) = if out { (n, u) } else { (u, n) }; if let Some(k) = self.m.store.find(x, y, lt::ASSOC) { let w = self.m.store.slow(k) as i32; self.m.store.set_slow(k, (w * BROKEN_KEEP / 1000) as i16); } }
         }
         let pn = usize::try_from(place).ok().and_then(|p| self.m.place_nodes.get(p).copied());
         let s5 = self.s5.as_mut().unwrap();
