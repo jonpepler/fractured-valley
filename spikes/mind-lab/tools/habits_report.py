@@ -52,22 +52,35 @@ for m in ['think_reads','question_reads','habit_fuel','consol_units','total_cost
 for mode in [off, on]:
     R = lambda c: sum(int(by[mode][s][c]) for s in seeds)
     print(f"{mode}: questions {R('questions')}, by habit {R('by_habit')}; right think {R('right_think')}/{R('scored_think')}, habit {R('right_habit')}/{R('scored_habit')}, shadow {R('right_shadow')}/{R('scored_shadow')}, last seen {R('right_last')}/{R('scored_last')}")
+# Comparable work (review finding 4): link reads of thinking and questions, and habit fuel.
+w = lambda r: float(r['think_reads']) + float(r['question_reads']) + float(r['habit_fuel'])
+a = [w(by[off][s_]) for s_ in seeds]; b = [w(by[on][s_]) for s_ in seeds]
+up = sum(y > x for x, y in zip(a, b)); dn = sum(y < x for x, y in zip(a, b))
+print(f"comparable work (think + question reads + habit fuel): {st.mean(a)/1e6:.2f}M -> {st.mean(b)/1e6:.2f}M ({(sum(b)/sum(a)-1)*100:+.1f}%), higher/lower {up}/{dn}, p {sign_p(up, dn):.3g}")
+shadow = sys.argv[6] if len(sys.argv) > 6 else None
 if habits:
-    print("\n| Habit | fired | pushed | followed | overridden | followed % | kept | broken | kept % | untested | answered | strength (mean of valley means) | dormant | fuel a firing |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
-    H = defaultdict(lambda: defaultdict(float)); S = defaultdict(list)
+    H = defaultdict(lambda: defaultdict(lambda: defaultdict(float))); S = defaultdict(lambda: defaultdict(list))
     for r in habits:
-        if r['mode'] != on: continue
-        for c in ['fired','pushed','followed','overridden','kept','broken','lapsed','answered','dormant','ask_fuel','refused']: H[r['habit']][c] += float(r[c])
-        S[r['habit']].append(float(r['strength_mean']))
-    for h, x in H.items():
-        f = x['followed'] / max(1, x['followed'] + x['overridden']) * 100; k = x['kept'] / max(1, x['kept'] + x['broken']) * 100
-        print(f"| {h} | {x['fired']:,.0f} | {x['pushed']:,.0f} | {x['followed']:,.0f} | {x['overridden']:,.0f} | {f:.0f}% | {x['kept']:,.0f} | {x['broken']:,.0f} | {k:.0f}% | {x['lapsed']:,.0f} | {x['answered']:,.0f} | {st.mean(S[h]):.0f} | {x['dormant']:.0f} | {x['ask_fuel']/max(1,x['fired']):.1f} |")
+        for c in ['fired','pushed','followed','overridden','kept','broken','lapsed','answered','dormant','ask_fuel','observe_fuel','forget_fuel','refused','pushed_away','followed_away','told']:
+            if c in r: H[r['mode']][r['habit']][c] += float(r[c])
+        S[r['mode']][r['habit']].append(float(r['strength_mean']))
+    print("\n| Habit | fired | pushed elsewhere | went there | shadow: went there | uplift (points) | prediction accuracy | untested | answered | strength | firing fuel | told fuel | night fuel |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for h, x in H[on].items():
+        aw = x['followed_away'] / max(1, x['pushed_away']) * 100
+        sh = H[shadow][h] if shadow else None
+        bw = sh['followed_away'] / max(1, sh['pushed_away']) * 100 if sh else float('nan')
+        k = x['kept'] / max(1, x['kept'] + x['broken']) * 100
+        print(f"| {h} | {x['fired']:,.0f} | {x['pushed_away']:,.0f} | {aw:.1f}% | {bw:.1f}% | {aw - bw:+.1f} | {k:.0f}% | {x['lapsed']:,.0f} | {x['answered']:,.0f} | {st.mean(S[on][h]):.0f} | {x['ask_fuel']:,.0f} | {x['observe_fuel']:,.0f} | {x['forget_fuel']:,.0f} |")
 if chains:
-    print("\n| Pattern | choices in its context | good | keys | keys ≥3 good | ≥5 | ≥10 | minds with a key ≥5 good | median best |\n|---|---|---|---|---|---|---|---|---|")
-    C = defaultdict(lambda: defaultdict(float)); B = defaultdict(list); V = defaultdict(int)
+    print("\n| Pattern | minds | choices in context | good | minds ≥5 good | … and above the null (p<0.05) | median best | median null expectation | median good targets | median top share |\n|---|---|---|---|---|---|---|---|---|---|")
+    C = defaultdict(lambda: defaultdict(float)); M = defaultdict(list)
     for r in chains:
-        p = r['pattern']; V[p] += 1
-        for c in ['ctx_choices','ctx_good','keys','keys_good3','keys_good5','keys_good10','minds_good5']: C[p][c] += float(r[c])
-        B[p].append(float(r['best_good_median']))
+        if r['mode'] != sys.argv[7] if len(sys.argv) > 7 else False: continue
+        p = r['pattern']
+        for c in ['minds','ctx_choices','ctx_good','minds_good5','minds_good5_sig','toward_in','pairs_in','toward_out','pairs_out']: C[p][c] += float(r[c])
+        for c in ['median_best','median_expected','median_targets','median_top_share']: M[(p, c)].append(float(r[c]))
     for p, x in C.items():
-        print(f"| {p} | {x['ctx_choices']:,.0f} | {x['ctx_good']:,.0f} | {x['keys']:,.0f} | {x['keys_good3']:,.0f} | {x['keys_good5']:,.0f} | {x['keys_good10']:,.0f} | {x['minds_good5']:,.0f} | {st.median(B[p]):.0f} |")
+        md = lambda c: st.median(M[(p, c)])
+        print(f"| {p} | {x['minds']:,.0f} | {x['ctx_choices']:,.0f} | {x['ctx_good']:,.0f} | {x['minds_good5']/x['minds']*100:.0f}% | {x['minds_good5_sig']/x['minds']*100:.0f}% | {md('median_best'):.0f} | {md('median_expected'):.1f} | {md('median_targets'):.0f} | {md('median_top_share'):.2f} |")
+    x = next(iter(C.values()))
+    print(f"walks to the last-seen place of someone on my mind: {x['toward_in']:,.0f}/{x['pairs_in']:,.0f} = {x['toward_in']/max(1,x['pairs_in'])*100:.1f}%; of someone not on it: {x['toward_out']:,.0f}/{x['pairs_out']:,.0f} = {x['toward_out']/max(1,x['pairs_out'])*100:.1f}%")
