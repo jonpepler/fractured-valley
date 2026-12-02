@@ -256,6 +256,19 @@ impl Person {
             for x in [&mut r.rt, &mut r.st, &mut r.rw, &mut r.sw] { *x = (*x as i64 * REP_KEEP / 1000) as i32; }
             self.write_rel(j);
         }
+        // Habits S3 (12.8, rhythms on): warmth for someone I didn't see today fades towards a floor.
+        if self.s5.as_ref().is_some_and(|x| x.cfg.rhythms) {
+            for j in 0..self.rel.len() {
+                if j == self.i || self.pnode[j] == u32::MAX { continue; }
+                let s5 = self.s5.as_mut().unwrap();
+                let met = std::mem::replace(&mut s5.met_today[j], false);
+                let floor = s5.rh_floor[j];
+                let b = self.rel[j].base_w;
+                if met || b <= floor { continue; }
+                self.rel[j].base_w = b - ((b - floor) * super::rhythms::WARMTH_FADE / 1000).max(1);
+                self.write_rel(j);
+            }
+        }
         // (Review: a verdict's evidence fades with the evidence it sits in, so a later verdict
         // replaces only what is left of it.)
         for t in self.told.iter_mut() { t.verdict_ev = (t.verdict_ev as i64 * REP_KEEP / 1000) as i32; }

@@ -88,8 +88,25 @@ pub struct S5Config {
     /// given to the mind (a shadow, for a baseline of "followed"); bit 2, a firing habit's own node
     /// is not cued. Hashed only when non-zero.
     pub big_quiet: u8,
+    /// Habits S3, stage A (12.8): the passive rhythms (cold after dark, social need, dirt, fruit on
+    /// a cycle, warmth fading without contact), sensed as drive nodes (`rhythms`). Off: none.
+    pub rhythms: bool,
+    /// Habits S3, stage A (12.7, 12.9): **a habit listens.** Its inputs are read like gauges and
+    /// draw nothing; its strength links run out of the habit node to the places it pushes; and the
+    /// hand-written habits are in felt units (`kit::S1F`). Off: S1's wiring and units.
+    pub listen: bool,
+    /// Habits S3, stage B: habits grown in sleep from the mind's own chains (`grow`).
+    pub grow: bool,
+    /// Habits S3: cheap telling: a record goes only to habits that watch its kind and act, and a
+    /// sighting only on a change of place.
+    pub cheap_tell: bool,
+    /// Habits S3: a strong habit stands in for part of a think (the think is cut shallower).
+    pub stand_in: bool,
+    /// Habits S3: with `big_habits`, no hand-written habits (only grown ones).
+    pub hand_off: bool,
 }
-impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false, big_quiet: 0 } } }
+impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false, big_quiet: 0,
+    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
@@ -99,6 +116,7 @@ impl Hash for S5Config {
         if self.big_only != 0 { 0x35u8.hash(h); self.big_only.hash(h); }
         if self.big_out { 0x36u8.hash(h); }
         if self.big_quiet != 0 { 0x37u8.hash(h); self.big_quiet.hash(h); }
+        for (on, tag) in [(self.rhythms, 0x38u8), (self.listen, 0x39), (self.grow, 0x3a), (self.cheap_tell, 0x3b), (self.stand_in, 0x3c), (self.hand_off, 0x3d)] { if on { tag.hash(h); } }
     }
 }
 
@@ -151,6 +169,10 @@ pub struct Stage5 {
     pub big: Option<Box<super::bighabit::BigHabits>>,
     /// Habits S2: the thought-chain record (`S5Config::chains`; hashed only when on).
     pub chains: Option<Box<super::chains::Chains>>,
+    /// Habits S3 (12.8, rhythms on): per person, the floor warmth fades to without contact, and
+    /// whether I saw them today. Empty with rhythms off.
+    pub rh_floor: Vec<i32>,
+    pub met_today: Vec<bool>,
 }
 impl Hash for Stage5 {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -160,6 +182,7 @@ impl Hash for Stage5 {
         if self.cfg.fluency_bound { self.flu.hash(h); }
         if let Some(b) = &self.big { b.hash(h); }
         if let Some(c) = &self.chains { c.hash(h); }
+        if self.cfg.rhythms { self.rh_floor.hash(h); self.met_today.hash(h); }
     }
 }
 impl Stage5 {
@@ -167,7 +190,8 @@ impl Stage5 {
         let n = p.pnode.len();
         let belt = cfg.habits.then(|| Box::new(Belt::with_maker(HabitConfig { on: true, day_len: DAY_LEN, ..HabitConfig::default() }, &village_maker())));
         Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(),
-            flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4], big: None, chains: cfg.chains.then(|| Box::new(super::chains::Chains::new())) }
+            flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4], big: None, chains: cfg.chains.then(|| { let mut c = super::chains::Chains::new(); c.ext_on = cfg.rhythms || cfg.grow; if cfg.grow { c.grow = Some(Box::default()); } Box::new(c) }),
+            rh_floor: if cfg.rhythms { p.rel.iter().map(|r| if r.base_w > 0 { r.base_w / 2 } else { r.base_w }).collect() } else { vec![] }, met_today: if cfg.rhythms { vec![false; n] } else { vec![] } }
     }
     pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.iter().map(|m| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) + self.big.as_ref().map_or(0, |b| b.bytes()) + self.chains.as_ref().map_or(0, |c| c.bytes()) }
 }
@@ -207,6 +231,10 @@ impl Person {
         // Habits S1: the habits whose inputs are active fire, pushing their answers (with them on).
         let big = self.hb_fire(w, cues);
         let t = self.sensed_tod(w);
+        // Habits S3 (12.8): the body's rhythm levels, sensed as drives are (half the level, over 100).
+        if self.s5.as_ref().is_some_and(|s| s.cfg.rhythms) { if let Some(r) = w.rhythms.as_ref() {
+            for (node, lv) in [self.ids.cold, self.ids.lonely, self.ids.dirty].into_iter().zip(r.body(self.i)) { if node != u32::MAX && lv > 100 { cues.push((node, lv / 2)); } }
+        } }
         let Some(s5) = self.s5.as_mut() else { return };
         if s5.tod[t] != u32::MAX { cues.push((s5.tod[t], TOD_CUE)); }
         cues.append(&mut s5.cues);
@@ -308,6 +336,7 @@ impl Person {
         let last_seen: Vec<(u32, u32)> = { let s5 = self.s5.as_ref().unwrap(); if s5.cfg.fluency_bound { s5.ents.list.iter().map(|e| (e.node, e.last)).collect() } else { vec![] } };
         { let m = &self.m; self.s5.as_mut().unwrap().ents.observe(m, tick); }
         let seen: Vec<(usize, i16, i32, i32)> = self.m.last.percepts.iter().filter(|p| self.m.last.now(p)).filter_map(|p| self.person_of_node(p.node).map(|j| (j, p.place.map_or(-1, |x| x as i16), p.x, p.y))).collect();
+        { let s5 = self.s5.as_mut().unwrap(); if s5.cfg.rhythms { for &(j, ..) in &seen { if let Some(x) = s5.met_today.get_mut(j) { *x = true; } } } }
         let tom_on = self.s5.as_ref().unwrap().cfg.tom;
         let mut checks: Vec<(usize, usize, bool, bool)> = vec![];
         for &(j, pi, x, y) in &seen {

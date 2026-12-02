@@ -39,14 +39,17 @@ pub type Res<T> = Result<T, Spent>;
 pub struct Fuel<'a> { pub left: i64, pub used: i64, pub env: &'a [Habit], pub depth: u8,
     /// Habits S1: the asking mind's own map, by place index (x, y); empty for every earlier habit.
     /// `dist` and `near` read it; nothing else does.
-    pub geo: &'a [(i32, i32)] }
+    pub geo: &'a [(i32, i32)],
+    /// Habits S3 (12.9): the asking mind's own walking pace, thousandths of a cell a tick
+    /// (`felt::PACE_ONE` unless given); `walk` and `near … (walk m)` convert with it.
+    pub pace: i32 }
 /// Sub-habits may call sub-habits this deep.
 pub const MAX_DEPTH: u8 = 4;
 impl<'a> Fuel<'a> {
-    pub fn new(n: i64) -> Fuel<'static> { Fuel { left: n, used: 0, env: &[], depth: 0, geo: &[] } }
-    pub fn with(n: i64, env: &'a [Habit]) -> Fuel<'a> { Fuel { left: n, used: 0, env, depth: 0, geo: &[] } }
+    pub fn new(n: i64) -> Fuel<'static> { Fuel { left: n, used: 0, env: &[], depth: 0, geo: &[], pace: felt::PACE_ONE } }
+    pub fn with(n: i64, env: &'a [Habit]) -> Fuel<'a> { Fuel { left: n, used: 0, env, depth: 0, geo: &[], pace: felt::PACE_ONE } }
     /// Habits S1: with the mind's map too.
-    pub fn mapped(n: i64, env: &'a [Habit], geo: &'a [(i32, i32)]) -> Fuel<'a> { Fuel { left: n, used: 0, env, depth: 0, geo } }
+    pub fn mapped(n: i64, env: &'a [Habit], geo: &'a [(i32, i32)]) -> Fuel<'a> { Fuel { left: n, used: 0, env, depth: 0, geo, pace: felt::PACE_ONE } }
     #[inline] pub fn spend(&mut self, n: i64) -> Res<()> { if self.left < n { self.used += self.left; self.left = 0; return Err(Spent); } self.left -= n; self.used += n; Ok(()) }
 }
 
@@ -135,6 +138,8 @@ impl Habit {
             E::If(c, a, b) => { let c = self.eval(c, r, it, f)?; if !none(c) && c != 0 { self.eval(a, r, it, f)? } else { self.eval(b, r, it, f)? } }
             E::Sub(u, v, q, n) => { let a = self.sub(*u, v, q, r, it, f)?; a.get(*n as usize).map_or(NONE, |x| x.0) }
             E::Dist(a, b) => { let (a, b) = (self.eval(a, r, it, f)?, self.eval(b, r, it, f)?); f.spend(1)?; place_dist(f.geo, a, b) }
+            E::Walk(a, b) => { let (a, b) = (self.eval(a, r, it, f)?, self.eval(b, r, it, f)?); f.spend(1)?; let d = place_dist(f.geo, a, b); if none(d) { NONE } else { felt::walk_min(d, f.pace) } }
+            E::Since(a) => { let a = self.eval(a, r, it, f)?; let t = r[F::Tick as usize]; if none(a) || none(t) { NONE } else { ((t as i64 - a as i64) * felt::TICK_MIN as i64).clamp(i32::MIN as i64 + 1, i32::MAX as i64) as i32 } }
             E::Get(i, k, rd) => {
                 let Some(key) = self.key(k, r, it, f)? else { return Ok(if *rd == Rd::Has { 0 } else { NONE }) };
                 let cell = self.desc.slots[*i as usize].cell;
@@ -165,8 +170,11 @@ impl Habit {
     /// Ask through a named view ("" for the main answer), read only, with sub-habits from `env`.
     pub fn query(&self, view: &str, q: &Rec, limit: i64, env: &[Habit]) -> (Res<Ans>, i64) { self.query_mapped(view, q, limit, env, &[]) }
     /// `query`, with the mind's map (habits S1: `dist` and `near` read it).
-    pub fn query_mapped(&self, view: &str, q: &Rec, limit: i64, env: &[Habit], geo: &[(i32, i32)]) -> (Res<Ans>, i64) {
+    pub fn query_mapped(&self, view: &str, q: &Rec, limit: i64, env: &[Habit], geo: &[(i32, i32)]) -> (Res<Ans>, i64) { self.query_paced(view, q, limit, env, geo, felt::PACE_ONE) }
+    /// `query_mapped`, at the mind's own pace (habits S3: felt units).
+    pub fn query_paced(&self, view: &str, q: &Rec, limit: i64, env: &[Habit], geo: &[(i32, i32)], pace: i32) -> (Res<Ans>, i64) {
         let mut f = Fuel::mapped(limit, env, geo);
+        f.pace = pace;
         let a = if view.is_empty() { Some(&self.desc.ask) } else { self.desc.views.iter().find(|x| x.0 == view).map(|x| &x.1) };
         let r = match a { Some(A::Make(..)) | None => Ok(vec![]), Some(a) => self.answer(a, q, &mut f) };
         (r, f.used)
@@ -330,7 +338,9 @@ impl Habit {
             }
             A::Sub(u, v, qq) => self.sub(*u, v, qq, q, NONE, f)?,
             A::Make(..) => vec![],
-            A::Near(i, c, r, n) => {
+            A::Near(i, c, r, n) | A::NearWalk(i, c, r, n) => {
+                // (Habits S3: a radius in minutes' walk is converted at the mind's pace.)
+                let r = &if matches!(a, A::NearWalk(..)) { felt::cells(*r, f.pace) } else { *r };
                 let c = self.eval(c, q, NONE, f)?;
                 let Some(&(cx, cy)) = usize::try_from(c).ok().and_then(|c| f.geo.get(c)).filter(|q| q.0 > -900) else { return Ok(vec![]) };
                 let St::T(t) = &self.slots[*i as usize] else { return Ok(vec![]) };

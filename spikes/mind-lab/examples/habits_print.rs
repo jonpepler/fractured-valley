@@ -2,6 +2,8 @@
 //! cards from the descriptions alone (`out/habits/cards.html`).
 use fv_mind_lab::habits::{card, cost, english, kit, lang};
 fn main() {
+    // (Habits S3) S1's habits in felt units first.
+    for src in kit::S1F { let d = kit::load(src); let e: Vec<lang::Desc> = kit::S1F.iter().map(|s| kit::load(s)).collect(); let env: Vec<&lang::Desc> = e.iter().collect(); assert_eq!(&lang::parse(&d.to_string()).unwrap(), &d); assert_eq!(&lang::Desc::decode(&d.encode()).unwrap(), &d); println!("== {} (felt; {} bytes; ask bound {})", d.name, d.size(), cost::bound(&d, &env).ask); for s in english::statements(&d) { println!("  {s}"); } }
     let all: Vec<lang::Desc> = kit::S1.iter().chain(kit::FOUNDATION.iter()).chain(kit::SCHEDULES.iter()).chain(kit::PLAY.iter()).chain([kit::GO_FIND, kit::MAKER].iter()).map(|s| kit::load(s)).collect();
     let env: Vec<&lang::Desc> = all.iter().collect();
     for d in &all {

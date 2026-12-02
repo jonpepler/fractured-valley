@@ -204,6 +204,23 @@ pub fn round3_runs() -> Vec<(&'static str, u64)> {
 /// the hand-written habits as big nodes (`hb`), with thought chains recorded (`chains`), and a
 /// short year in three villages with both. Every run on one thread (`tests/habits_s1.rs` checks
 /// threads and orders).
+/// Habits S3: listening and felt units (12.7, 12.9), passive rhythms (12.8), habits grown in
+/// sleep, and a habit standing in for part of a think. (Run hashes: pinned in `tests/habits_s3.rs`,
+/// compared native against wasm32 in `tests/determinism.rs`.)
+pub fn habits_s3_runs() -> Vec<(&'static str, u64)> {
+    use crate::village::runs::{run, Setup};
+    use crate::village::year::{run_measured, YearSetup};
+    let mode = |seed: u64, n: usize, days: u32, m: &str| { let mut s = Setup::new(seed, n, days); s.apply_mode(m); run(&s, 1, None).0.hash };
+    let year = |seed: u64, days: u32, m: &str| { let mut s = YearSetup::new(seed, days); s.apply_mode(m); run_measured(&s, 1, None, false).0.hash };
+    vec![
+        ("habits S3: village of 12, 5 days, S1's habits in felt units, listening (seed 1)", mode(1, 12, 5, "s5+once+sight+hb2")),
+        ("habits S3: village of 12, 5 days, passive rhythms, chains recorded (seed 2)", mode(2, 12, 5, "s5+once+sight+rh+chains")),
+        ("habits S3: village of 12, 8 days, rhythms, habits grown in sleep (seed 5)", mode(5, 12, 8, "s5+once+sight+rh+grow")),
+        ("habits S3: village of 12, 10 days, rhythms, grown and S1's, standing in for thinks (seed 4)", mode(4, 12, 10, "s5+once+sight+rh+grow+hb2+skip")),
+        ("habits S3: a year's first 3 days, three villages of 5, rhythms, grown and S1's (seed 1)", year(1, 3, "s5+once+sight+rh+grow+hb2+n5")),
+    ]
+}
+
 pub fn habits_s1_runs() -> Vec<(&'static str, u64)> {
     use crate::village::runs::{run, Setup};
     use crate::village::year::{run_measured, YearSetup};

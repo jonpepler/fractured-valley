@@ -30,30 +30,42 @@ fn q(s: &str) -> String { format!("\u{201c}{s}\u{201d}") }
 fn fraction(sh: u8) -> String { match sh { 1 => "a half".into(), 2 => "a quarter".into(), 3 => "an eighth".into(), 4 => "a sixteenth".into(), 5 => "a thirty-second".into(), n => format!("1/{}", 1u64 << n) } }
 
 /// The event a condition stands for, if it is one ("I eat", "I see someone"), with its past ("ate").
-fn event(e: &E) -> Option<(&'static str, &'static str)> {
+/// (Habits S3) a part of the day may qualify it: `(and (and (= kind did) (= act eat)) (= tod 1))`
+/// is "I eat in the morning", past "ate in the morning".
+fn event(e: &E) -> Option<(String, String)> {
     // (Review finding 7) the field and the constant may be written either way round, and the
-    // two halves of an `and` in either order.
+    // parts of an `and` in any order.
     let is = |x: &E, f: F| -> Option<i32> { if let E::Op(Op::Eq, a, b) = x { match (&**a, &**b) { (E::F(g), E::C(k)) | (E::C(k), E::F(g)) if *g == f => return Some(*k), _ => {} } } None };
-    let kind_is = |x: &E| is(x, F::Kind);
-    let act_is = |x: &E| is(x, F::Act);
-    if let E::Op(Op::And, a, b) = e {
-        let pair = match (kind_is(a), act_is(b), kind_is(b), act_is(a)) { (Some(k), Some(ac), _, _) | (_, _, Some(k), Some(ac)) => Some((k, ac)), _ => None };
-        if let Some((kind::DID, ac)) = pair {
-            return Some(match ac { act::EAT => ("I eat", "ate"), act::DRINK => ("I drink", "drank"), act::SLEEP => ("I sleep", "slept"), _ => ("I do something", "did it") });
-        }
-    }
-    Some(match kind_is(e)? { kind::SEEN => ("I see someone", "saw them"), kind::DID => ("I do something", "did it"), kind::TOLD => ("someone tells something", "was told"), kind::SURPRISE => ("something surprises me", "was surprised"),
-        kind::ASKED => ("I wonder about something", "wondered"), kind::MOVED => ("I walk from one place to the next", "walked"), _ => return None })
+    // The leaves of an `and` tree: each must be a kind, an act or a part of the day.
+    fn leaves<'a>(e: &'a E, out: &mut Vec<&'a E>) { if let E::Op(Op::And, a, b) = e { leaves(a, out); leaves(b, out); } else { out.push(e); } }
+    let mut ls = vec![]; leaves(e, &mut ls);
+    let (mut k, mut ac, mut tod) = (None, None, None);
+    for l in ls { if let Some(v) = is(l, F::Kind) { if k.replace(v).is_some() { return None; } } else if let Some(v) = is(l, F::Act) { if ac.replace(v).is_some() { return None; } } else if let Some(v) = is(l, F::Tod) { if tod.replace(v).is_some() { return None; } } else { return None; } }
+    let k = k?;
+    let (now, past): (&str, &str) = match (k, ac) {
+        (kind::DID, Some(act::EAT)) => ("I eat", "ate"), (kind::DID, Some(act::DRINK)) => ("I drink", "drank"), (kind::DID, Some(act::SLEEP)) => ("I sleep", "slept"),
+        (kind::DID, Some(act::WARM)) => ("I warm up", "warmed up"), (kind::DID, Some(act::MEET)) => ("I find company", "found company"), (kind::DID, Some(act::WASH)) => ("I get clean", "got clean"),
+        (kind::DID, _) => ("I do something", "did it"),
+        (_, Some(_)) => return None,
+        (kind::SEEN, None) => ("I see someone", "saw them"), (kind::TOLD, None) => ("someone tells something", "was told"), (kind::SURPRISE, None) => ("something surprises me", "was surprised"),
+        (kind::ASKED, None) => ("I wonder about something", "wondered"), (kind::MOVED, None) => ("I walk from one place to the next", "walked"), _ => return None,
+    };
+    let when = match tod { None => String::new(), Some(t) => format!(" {}", tod_phrase(t)) };
+    Some((format!("{now}{when}"), format!("{past}{when}")))
+}
+/// A part of the day as a phrase ("in the morning", "at midday", "after dark").
+pub fn tod_phrase(t: i32) -> String {
+    match t { 0 => "at dawn".into(), 1 => "in the morning".into(), 2 => "around midday".into(), 3 => "in the afternoon".into(), 4 => "in the evening".into(), 5 => "after dark".into(), x => format!("at time of day {x}") }
 }
 
 /// The verb of each slot: the event under which the habit writes to it (`None` if it is written
 /// under no recognisable event, or several).
-fn slot_verbs(d: &Desc) -> Vec<Option<&'static str>> {
-    let mut v: Vec<Option<Option<&'static str>>> = vec![None; d.slots.len()];
-    fn walk(s: &S, ev: Option<&'static str>, v: &mut Vec<Option<Option<&'static str>>>) {
+fn slot_verbs(d: &Desc) -> Vec<Option<String>> {
+    let mut v: Vec<Option<Option<String>>> = vec![None; d.slots.len()];
+    fn walk(s: &S, ev: Option<String>, v: &mut Vec<Option<Option<String>>>) {
         match s {
-            S::If(c, b) => { let e = event(c).map(|x| x.1).or(ev); for x in b { walk(x, e, v); } }
-            S::Put(i, ..) | S::Push(i) => { let i = *i as usize; if i < v.len() { v[i] = Some(match v[i] { None => ev, Some(p) if p == ev => p, _ => None }); } }
+            S::If(c, b) => { let e = event(c).map(|x| x.1).or(ev); for x in b { walk(x, e.clone(), v); } }
+            S::Put(i, ..) | S::Push(i) => { let i = *i as usize; if i < v.len() { v[i] = Some(match v[i].take() { None => ev, Some(p) if p == ev => p, _ => None }); } }
             _ => {}
         }
     }
@@ -82,7 +94,7 @@ fn slot_fields(d: &Desc) -> Vec<Option<(Vec<F>, Option<F>)>> {
     v
 }
 
-struct W<'a> { d: &'a Desc, verbs: Vec<Option<&'static str>> }
+struct W<'a> { d: &'a Desc, verbs: Vec<Option<String>> }
 impl W<'_> {
     fn slot(&self, i: u8) -> String { self.d.slots.get(i as usize).map_or(format!("slot {i}"), |s| q(&s.name)) }
     fn e(&self, e: &E, c: Ctx) -> String {
@@ -109,6 +121,8 @@ impl W<'_> {
             }
             E::Sub(u, v, qq, n) => if *n == 0 { format!("{}{}", self.sub(*u, v).replacen(" gives", " gives first", 1), self.about(qq, c)) } else { format!("{}{} (its choice {})", self.sub(*u, v), self.about(qq, c), n + 1) },
             E::Dist(a, b) => format!("the distance from {} to {}", self.e(a, c), self.e(b, c)),
+            E::Walk(a, b) => format!("how long a walk it is from {} to {}", self.e(a, c), self.e(b, c)),
+            E::Since(a) => format!("how long ago {} was", self.e(a, c)),
         }
     }
     fn sub(&self, u: u8, v: &str) -> String { let n = self.d.uses.get(u as usize).map_or(format!("habit {u}"), |s| q(s)); if v.is_empty() { format!("what my {n} habit gives") } else { format!("what my {n} habit gives as {}", q(v)) } }
@@ -122,7 +136,7 @@ impl W<'_> {
         parts.join(" and ")
     }
     fn cond(&self, e: &E, c: Ctx) -> String {
-        if let Some((now, _)) = event(e) { return now.into(); }
+        if let Some((now, _)) = event(e) { return now; }
         match e {
             E::Op(Op::And, a, b) => format!("{} and {}", self.cond(a, c), self.cond(b, c)),
             E::Op(Op::Or, a, b) => format!("{} or {}", self.cond(a, c), self.cond(b, c)),
@@ -130,10 +144,18 @@ impl W<'_> {
             E::Op(Op::Lt, a, b) => {
                 if let (E::Op(Op::Sub, t, g), E::C(n)) = (&**a, &**b) { if let (E::F(F::Tick), E::Get(i, k, Rd::At)) = (&**t, &**g) {
                     let key = self.key(k, c);
-                    let what = match self.verbs.get(*i as usize).copied().flatten() { Some(v) => format!("I last {v}"), None => format!("{} was last noted{}", self.slot(*i), if key.is_empty() { String::new() } else { format!(" for {key}") }) };
+                    let what = match self.verbs.get(*i as usize).cloned().flatten() { Some(v) => format!("I last {v}"), None => format!("{} was last noted{}", self.slot(*i), if key.is_empty() { String::new() } else { format!(" for {key}") }) };
                     return format!("{what} less than {n} ticks ago");
                 } }
+                // (Habits S3, felt units) "I last saw them less than a few hours ago".
+                if let (E::Since(g), E::C(n)) = (&**a, &**b) { if let E::Get(i, k, Rd::At) = &**g {
+                    let key = self.key(k, c);
+                    let what = match self.verbs.get(*i as usize).cloned().flatten() { Some(v) => format!("I last {v}"), None => format!("{} was last noted{}", self.slot(*i), if key.is_empty() { String::new() } else { format!(" for {key}") }) };
+                    return format!("{what} less than {} ago", felt::span_words(*n));
+                } }
                 if let (E::C(n), E::Dist(x, y)) = (&**a, &**b) { return format!("{} is more than {n} cells from {}", self.e(y, c), self.e(x, c)); }
+                if let (E::C(n), E::Walk(x, y)) = (&**a, &**b) { return format!("{} is more than {} from {}", self.e(y, c), felt::walk_words(*n), self.e(x, c)); }
+                if let (E::Walk(x, y), E::C(n)) = (&**a, &**b) { return format!("{} is less than {} from {}", self.e(y, c), felt::walk_words(*n), self.e(x, c)); }
                 format!("{} is less than {}", self.e(a, c), self.e(b, c))
             }
             E::Op(Op::Le, a, b) => format!("{} is at most {}", self.e(a, c), self.e(b, c)),
@@ -144,6 +166,7 @@ impl W<'_> {
                     (E::F(F::Kind), E::C(v)) => kind::NAMES.get(*v as usize).filter(|_| *v > 0).map(|n| format!("the record is{not} a {n} one")),
                     (E::F(F::Act), E::C(v)) => act::NAMES.get(*v as usize).filter(|_| *v > 0).map(|n| format!("what I did is{not} to {n}")),
                     (E::F(F::Who), E::C(v)) if *v != NONE => Some(format!("it is{not} about person {v}")),
+                    (E::F(F::Tod), E::C(v)) if (0..6).contains(v) => Some(format!("it is{not} {}", TOD_WORDS[*v as usize])),
                     _ => None } };
                 named(a, b).or_else(|| named(b, a)).unwrap_or_else(|| format!("{} is{not} {}", self.e(a, c), self.e(b, c)))
             }
@@ -183,7 +206,7 @@ impl W<'_> {
             A::Top(i, k, n) => {
                 let s = &self.d.slots[*i as usize];
                 let key = self.key(k, c);
-                let verb = self.verbs.get(*i as usize).copied().flatten();
+                let verb = self.verbs.get(*i as usize).cloned().flatten();
                 let noun = ty_noun(s.val);
                 let many = if *n == 1 { format!("the {noun}") } else { format!("the {n} {}", plural(noun)) };
                 let of = if key.is_empty() { String::new() } else { format!(" for {key}") };
@@ -211,16 +234,17 @@ impl W<'_> {
             A::Path(i, a, b, n, av) => format!("the first step of the shortest way from {} to {} over my map {} (at most {n} steps{})", self.e(a, c), self.e(b, c), self.slot(*i), av.map_or(String::new(), |(j, t)| format!(", keeping away from places where {} is {t} or more", self.slot(j)))),
             A::Sub(u, v, qq) => format!("{}{}", self.sub(*u, v), self.about(qq, c)),
             A::Make(..) => "a new habit, built from the questions I keep asking and what I have seen".into(),
-            A::Near(i, ce, r, n) => {
+            A::Near(i, ce, r, n) | A::NearWalk(i, ce, r, n) => {
                 let s = &self.d.slots[*i as usize];
                 let many = if *n == 1 { "the place".to_string() } else { format!("the {n} places") };
-                let which = match (s.cell, self.verbs.get(*i as usize).copied().flatten()) {
+                let which = match (s.cell, self.verbs.get(*i as usize).cloned().flatten()) {
                     (Cell::Last, Some(v)) if s.val == Ty::Tick => format!("where I last {v}"),
                     (Cell::Last, _) => format!("with the latest {}", self.slot(*i)),
                     (_, Some(v)) => format!("where I {v} most"),
                     _ => format!("with the most in {}", self.slot(*i)),
                 };
-                format!("{many} within {r} cells of {} {which}", self.e(ce, c))
+                let within = if matches!(a, A::NearWalk(..)) { felt::walk_words(*r) } else { format!("{r} cells") };
+                format!("{many} within {within} of {} {which}", self.e(ce, c))
             }
         }
     }
@@ -228,13 +252,14 @@ impl W<'_> {
 
 fn concept_words(c: &str) -> String {
     match c { "hunger" => "I'm hungry".into(), "thirst" => "I'm thirsty".into(), "fatigue" => "I'm tired".into(), "pain" => "I'm in pain".into(), "danger" => "I sense danger".into(),
-        "dawn" | "morning" | "midday" | "afternoon" | "evening" | "night" => format!("it's {c}"), x => format!("{} is on my mind", if x.starts_with("a ") { x.to_string() } else { x.to_string() }) }
+        "cold" => "I'm cold".into(), "lonely" => "I'm lonely".into(), "dirty" => "I'm dirty".into(),
+        "dawn" | "morning" | "midday" | "afternoon" | "evening" => format!("it's {c}"), "night" => "it's dark".into(), x => format!("{} is on my mind", if x.starts_with("a ") { x.to_string() } else { x.to_string() }) }
 }
 
 fn memory(d: &Desc, w: &W, s: &Slot, i: usize) -> String {
     let keys: Vec<&str> = s.key.iter().map(|t| ty_noun(*t)).collect();
     let each = if keys.is_empty() { String::new() } else { format!("for each {}, ", keys.join(" and ")) };
-    let verb = w.verbs.get(i).copied().flatten();
+    let verb = w.verbs.get(i).cloned().flatten();
     let holds = match (s.cell, verb) {
         (Cell::Last, Some(v)) if s.val == Ty::Tick => format!("when I last {v} there"),
         (Cell::Last, Some(v)) if s.val == Ty::Place => format!("the place where I last {v}, and when"),
@@ -278,9 +303,10 @@ pub fn statements(d: &Desc) -> Vec<String> {
         }
     }
     if let Some(x) = d.node.as_ref().and_then(|n| n.expect.as_ref()) {
-        let what = match (x.kind, x.act) { (kind::DID, act::EAT) => "to eat", (kind::DID, act::DRINK) => "to drink", (kind::DID, act::SLEEP) => "to sleep", (kind::SEEN, _) => "to see them", (kind::MOVED, _) => "to walk on from", _ => "something to happen" };
+        let what = match (x.kind, x.act) { (kind::DID, act::EAT) => "to eat", (kind::DID, act::DRINK) => "to drink", (kind::DID, act::SLEEP) => "to sleep", (kind::DID, act::WARM) => "to warm up", (kind::DID, act::MEET) => "to find company", (kind::DID, act::WASH) => "to get clean", (kind::SEEN, _) => "to see them", (kind::MOVED, _) => "to walk on from", _ => "something to happen" };
         let at = if x.at.is_empty() { "there".to_string() } else { let a = &d.views.iter().find(|v| v.0 == x.at).unwrap().1; format!("at {}", w.ans(a)) };
-        out.push(format!("I expect {what} {at} within {} ticks. If I get there and it doesn't happen, I'm surprised, and this habit weakens.", x.within));
+        let within = if x.felt { felt::span_words(x.within).to_string() } else { format!("{} ticks", x.within) };
+        out.push(format!("I expect {what} {at} within {within}. If I get there and it doesn't happen, I'm surprised, and this habit weakens."));
     }
     for s in &d.forget { out.push(format!("Each night, {}.", w.stmt(s, false))); }
     out

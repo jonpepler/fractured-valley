@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Habits S3: the tables of the note, from `examples/habits_s3` CSVs.
+python3 tools/habits_s3_report.py <tag> lives <off_mode> <on_mode>          paired lives and cost (sign tests, Holm)
+python3 tools/habits_s3_report.py <tag> habits <mode> [shadow_mode]          per habit (hand) or per need (grown)
+python3 tools/habits_s3_report.py <tag> tod <mode> [<mode> ...]              the part-of-day null model, and S2's patterns
+Paired by seed; ties dropped; two-sided sign tests; Holm over the lives measures."""
+import csv, sys, math, statistics as st
+from collections import defaultdict
+
+def sign_p(up, down):
+    n = up + down
+    if n == 0: return 1.0
+    k = min(up, down)
+    return min(1.0, sum(math.comb(n, i) for i in range(k + 1)) / 2 ** n * 2)
+
+def load(tag, name):
+    try: return list(csv.DictReader(open(f"out/habits/s3-{name}{tag}.csv")))
+    except FileNotFoundError: return []
+
+tag, what = sys.argv[1], sys.argv[2]
+LIVES = ['meals', 'drinks', 'gossip', 'help', 'proposals', 'caught', 'gored', 'surprised', 'said', 'heard_per_tick', 'trust', 'warmth', 'bytes_per_person', 'places', 'danger_ticks', 'slept_at_camp']
+COST = ['think_reads', 'question_reads', 'fire_fuel', 'tell_fuel', 'night_fuel', 'grow_units', 'chain_units', 'comparable', 'consol_units', 'questions', 'by_habit', 'stood', 'cold_mean', 'lonely_mean', 'dirty_mean', 'run_s']
+
+def paired(rows, off, on, measures, holm=True):
+    by = defaultdict(dict)
+    for r in rows: by[r['mode']][r['seed']] = r
+    seeds = sorted(set(by[off]) & set(by[on]), key=int)
+    out = []
+    for m in measures:
+        a = [float(by[off][s][m]) for s in seeds]; b = [float(by[on][s][m]) for s in seeds]
+        d = [y - x for x, y in zip(a, b)]
+        up = sum(1 for x in d if x > 0); dn = sum(1 for x in d if x < 0)
+        sd = st.pstdev(d) if len(d) > 1 else 0
+        out.append([m, st.mean(a), st.mean(b), up, dn, sign_p(up, dn), (st.mean(d) / sd) if sd > 0 else 0.0])
+    if holm:
+        order = sorted(range(len(out)), key=lambda i: out[i][5]); prev = 0
+        for rank, i in enumerate(order): prev = max(prev, min(1.0, out[i][5] * (len(out) - rank))); out[i][5] = prev
+    return len(seeds), out
+
+def table(title, rows, pname):
+    print(f"\n| {title} | off | on | change | higher / lower | {pname} | d_z |\n|---|---|---|---|---|---|---|")
+    for m, a, b, up, dn, p, dz in rows:
+        ch = f"{(b - a) / a * 100:+.1f}%" if a else "–"
+        print(f"| {m} | {a:,.4g} | {b:,.4g} | {ch} | {up} / {dn} | {p:.3g} | {dz:+.2f} |")
+
+if what == 'lives':
+    off, on = sys.argv[3], sys.argv[4]
+    runs = load(tag, 'runs')
+    n, rows = paired(runs, off, on, LIVES)
+    print(f"paired valleys: {n} ({off} against {on})")
+    table('Measure', rows, 'p (Holm)')
+    n, rows = paired(runs, off, on, COST, holm=False)
+    table('Cost and other', rows, 'p')
+
+elif what == 'habits':
+    mode = sys.argv[3]; shadow = sys.argv[4] if len(sys.argv) > 4 else None
+    hs = [r for r in load(tag, 'habits') if r['mode'] in (mode, shadow)]
+    runs = [r for r in load(tag, 'runs') if r['mode'] == mode]
+    minds = sum(int(r['n']) for r in runs)
+    def key(r): return f"grown: {r['need']}" if r['grown'] == '1' else r['habit']
+    agg = defaultdict(lambda: defaultdict(float)); strengths = defaultdict(list); classes = defaultdict(lambda: defaultdict(int)); tods = defaultdict(lambda: defaultdict(int))
+    for r in hs:
+        k = (r['mode'], key(r))
+        for f in ['fired', 'pushed', 'pushed_away', 'followed_away', 'kept', 'broken', 'lapsed', 'told', 'observe_fuel', 'ask_fuel', 'stood', 'dormant']: agg[k][f] += float(r[f])
+        agg[k]['count'] += 1
+        strengths[k].append(int(r['strength']))
+        if r['grown'] == '1': classes[k][r['target_class']] += 1; tods[k][r['tod']] += 1
+    print(f"{len(runs)} valleys, {minds} minds ({mode}{', shadow ' + shadow if shadow else ''})")
+    print("\n| Habit | per mind | strength (mean) | dormant | fired | pushed elsewhere | went there | shadow: went there | uplift | accuracy (kept / tested) |\n|---|---|---|---|---|---|---|---|---|---|")
+    for (m, k) in sorted(k for k in agg if k[0] == mode):
+        a = agg[(m, k)]; rate = a['followed_away'] / a['pushed_away'] if a['pushed_away'] else 0
+        b = agg.get((shadow, k)); brate = (b['followed_away'] / b['pushed_away']) if b and b['pushed_away'] else None
+        tested = a['kept'] + a['broken']
+        up = f"{(rate - brate) * 100:+.1f} points" if brate is not None else "–"
+        print(f"| {k} | {a['count'] / max(minds, 1):.2f} | {st.mean(strengths[(m, k)]):.0f} | {a['dormant'] / a['count'] * 100:.0f}% | {a['fired']:,.0f} | {a['pushed_away']:,.0f} | {rate * 100:.1f}% | {('%.1f%%' % (brate * 100)) if brate is not None else '–'} | {up} | {a['kept'] / tested * 100 if tested else 0:.0f}% ({tested:,.0f}) |")
+    if classes:
+        print("\n| Grown, by need | habits | where their place is (world truth) | parts of the day |\n|---|---|---|---|")
+        for (m, k) in sorted(c for c in classes if c[0] == mode):
+            c = classes[(m, k)]; t = tods[(m, k)]; tot = sum(c.values())
+            print(f"| {k} | {tot} | {', '.join(f'{v * 100 // tot}% {n}' for n, v in sorted(c.items(), key=lambda x: -x[1]))} | {', '.join(f'{n} {v}' for n, v in sorted(t.items(), key=lambda x: -x[1]))} |")
+        per = defaultdict(int)
+        for r in hs:
+            if r['mode'] == mode and r['grown'] == '1': per[(r['seed'], r['person'])] += 1
+        counts = [per.get((r['seed'], str(p)), 0) for r in runs for p in range(int(r['n']))]
+        if counts:
+            q = sorted(counts)
+            print(f"\ngrown habits per mind: mean {st.mean(counts):.2f}, median {q[len(q) // 2]}, 10th–90th {q[len(q) // 10]}–{q[len(q) * 9 // 10]}, none {sum(1 for x in counts if x == 0) * 100 / len(counts):.0f}%")
+            # How alike are two minds' sets? (Jaccard over (need, part of day), pairs within a valley.)
+            sets = defaultdict(set)
+            for r in hs:
+                if r['mode'] == mode and r['grown'] == '1': sets[(r['seed'], r['person'])].add((r['need'], r['tod']))
+            js = []
+            for r in runs:
+                ps = [sets.get((r['seed'], str(p)), set()) for p in range(int(r['n']))]
+                for i in range(len(ps)):
+                    for j in range(i + 1, len(ps)):
+                        u = ps[i] | ps[j]
+                        if u: js.append(len(ps[i] & ps[j]) / len(u))
+            if js: print(f"two minds of a valley share, of their grown contexts (need, part of day): {st.mean(js) * 100:.0f}% (Jaccard, mean over pairs); identical sets {sum(1 for j in js if j == 1) * 100 / len(js):.0f}% of pairs")
+
+elif what == 'tod':
+    modes = sys.argv[3:]
+    tod = load(tag, 'tod'); chains = load(tag, 'chains')
+    print("\n| Mode | Need | minds | need alone: above null | need and part of day: ≥ 1 context above null (binomial) | (integer test) | … and the place matters | best part, Bonferroni (p < 0.05/6) | contexts above null per mind |\n|---|---|---|---|---|---|---|---|---|")
+    for m in modes:
+        rows = [r for r in tod if r['mode'] == m]
+        for need in ['hunger', 'thirst', 'fatigue', 'cold', 'lonely', 'dirty']:
+            rs = [r for r in rows if r['need'] == need]
+            if not rs: continue
+            alone = sum(1 for r in rs if int(r['need_good']) >= 5 and float(r['need_p']) < 0.05)
+            tsig = sum(1 for r in rs if int(r['tod_sig']) > 0); tint = sum(1 for r in rs if int(r['tod_sig_int']) > 0); tpl = sum(1 for r in rs if int(r['tod_sig_place']) > 0)
+            print(f"| {m} | {need} | {len(rs)} | {alone * 100 / len(rs):.0f}% | {tsig * 100 / len(rs):.0f}% | {tint * 100 / len(rs):.0f}% | {tpl * 100 / len(rs):.0f}% | {sum(1 for r in rs if int(r['best_good']) >= 5 and float(r['best_p']) < 0.05 / 6) * 100 / len(rs):.0f}% | {st.mean(int(r['tod_sig']) for r in rs):.2f} |")
+    if chains:
+        print("\n| Mode | Pattern (S2) | minds | repeat ≥ 5, good | … above the null | median best / expected |\n|---|---|---|---|---|---|")
+        for m in modes:
+            for p in ['generic', 'fed', 'where', 'home', 'water']:
+                rs = [r for r in chains if r['mode'] == m and r['pattern'] == p]
+                if not rs: continue
+                mi = sum(int(r['minds']) for r in rs)
+                g5 = sum(int(r['minds_good5']) for r in rs); g5s = sum(int(r['minds_good5_sig']) for r in rs)
+                print(f"| {m} | {p} | {mi} | {g5 * 100 / mi:.0f}% | {g5s * 100 / mi:.0f}% | {st.mean(float(r['median_best']) for r in rs):.1f} / {st.mean(float(r['median_expected']) for r in rs):.1f} |")

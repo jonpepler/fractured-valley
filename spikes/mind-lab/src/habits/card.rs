@@ -56,7 +56,8 @@ pub fn decisions(d: &Desc) -> Vec<Decision> {
     fn ex(d: &Desc, e: &E, part: &'static str, asked: bool, out: &mut Vec<Decision>) {
         match e {
             E::If(c, a, b) => { out.push(Decision { part, cond: english::cond_words(d, c, asked), then: english::expr_words(d, a, asked), otherwise: english::expr_words(d, b, asked) }); ex(d, c, part, asked, out); ex(d, a, part, asked, out); ex(d, b, part, asked, out); }
-            E::Op(_, a, b) | E::Dist(a, b) => { ex(d, a, part, asked, out); ex(d, b, part, asked, out); }
+            E::Op(_, a, b) | E::Dist(a, b) | E::Walk(a, b) => { ex(d, a, part, asked, out); ex(d, b, part, asked, out); }
+            E::Since(a) => ex(d, a, part, asked, out),
             E::Get(_, k, _) => { for x in k { ex(d, x, part, asked, out); } }
             E::Sub(_, _, q, _) => { for (_, x) in q { ex(d, x, part, asked, out); } }
             _ => {}
@@ -90,7 +91,7 @@ pub fn decisions(d: &Desc) -> Vec<Decision> {
             A::Top(_, k, _) => { for x in k { ex(d, x, part, true, out); } }
             A::Chain(_, k, s, n) => { for x in k { ex(d, x, part, true, out); } ex(d, s, part, true, out); ex(d, n, part, true, out); }
             A::Path(_, a, b, _, _) => { ex(d, a, part, true, out); ex(d, b, part, true, out); }
-            A::Near(_, c, _, _) => ex(d, c, part, true, out),
+            A::Near(_, c, _, _) | A::NearWalk(_, c, _, _) => ex(d, c, part, true, out),
             A::Sub(_, _, q) => { for (_, x) in q { ex(d, x, part, true, out); } }
             A::Make(..) => {}
         }
@@ -165,7 +166,7 @@ pub fn card(d: &Desc, env: &[&Desc], live: Option<&Live>) -> String {
                 let _ = write!(o, "<div class=\"push\"><div>{} <span class=\"hint\">({}{})</span></div><div class=\"bar\"><span style=\"width:{}%\"></span></div><div class=\"hint\">up to {} × how strongly it fires × its strength</div></div>", esc(&english::answer_words(d, a)), ty_target(t), if p.view.is_empty() { String::new() } else { format!(", view {}", p.view) }, p.gain / 10, p.gain);
             }
             let _ = write!(o, "<p class=\"hint\">Also brings itself to mind: its own node, {}.</p>", esc(&format!("habit: {}", d.name)));
-            if let Some(x) = &n.expect { let _ = write!(o, "<p><b>Predicts:</b> a <code>{}</code>{} record {} within {} ticks.</p>", kind::NAMES.get(x.kind as usize).unwrap_or(&"?"), if x.act == NONE { String::new() } else { format!(" <code>{}</code>", act::NAMES.get(x.act as usize).unwrap_or(&"?")) }, if x.at.is_empty() { "at the place it pushed".to_string() } else { format!("at its <code>{}</code> place", esc(&x.at)) }, x.within); }
+            if let Some(x) = &n.expect { let _ = write!(o, "<p><b>Predicts:</b> a <code>{}</code>{} record {} within {}.</p>", kind::NAMES.get(x.kind as usize).unwrap_or(&"?"), if x.act == NONE { String::new() } else { format!(" <code>{}</code>", act::NAMES.get(x.act as usize).unwrap_or(&"?")) }, if x.at.is_empty() { "at the place it pushed".to_string() } else { format!("at its <code>{}</code> place", esc(&x.at)) }, if x.felt { format!("{} ({} felt minutes)", felt::span_words(x.within), x.within) } else { format!("{} ticks", x.within) }); }
         }
         _ => { let _ = write!(o, "<p class=\"hint\">Pushes nothing itself. Asked, it gives {} ({}).</p>", esc(&english::answer_words(d, &d.ask)), ty_target(d.answer_ty())); }
     }

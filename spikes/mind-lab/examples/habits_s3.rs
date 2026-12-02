@@ -1,0 +1,179 @@
+//! Habits S3: listening (12.7), felt units (12.9), passive rhythms (12.8) and habits grown in
+//! sleep, in stage 5's village (round 3's `once` and `sight`), many valleys, each mode.
+//! `cargo run --release --example habits_s3 -- <seeds> <people> <days> <modes> [tag]`
+//! e.g. modes `s5+once+sight,s5+once+sight+hb2,s5+once+sight+rh,s5+once+sight+rh+grow`.
+//! Writes `out/habits/s3-{runs,habits,tod,chains,minds}<tag>.csv` and, when habits grew, the
+//! gallery `out/habits/s3-gallery<tag>.html` (a sample of grown habits, each with its card).
+//! `FV_SEED_FROM` starts at another seed; `FV_THREADS` sets how many runs at once.
+//!
+//! Everything here reads the world and the minds from outside, after the fact; no mind reads it.
+use fv_mind_lab::habits::{card, lang};
+use fv_mind_lab::people::chains::{binom_tail, NEED_NAMES, NEEDS};
+use fv_mind_lab::people::grow::{self, Grow};
+use fv_mind_lab::village::runs::{layout, place_class, run_with, stats, Setup, PLACE_NAMES};
+use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+/// One grown habit kept for the gallery: its description, its numbers, and where it came from.
+struct Sample { key: (u64, usize, String), desc: lang::Desc, live: card::Live, need: usize, tod: usize, class: usize }
+
+/// The part-of-day null model for one mind and need (measures only: binomial, f64).
+fn tod_row(g: &Grow, d: usize) -> String {
+    // Need alone (S2's null): the best place by good outcomes with the need active.
+    let best = g.out.iter().filter(|(k, _)| k.0 as usize == d).max_by_key(|(k, v)| (**v, std::cmp::Reverse(k.1))).map(|(k, v)| (k.1, *v));
+    let (dg, dgall, dshare, dp) = match best {
+        Some((t, good)) => { let gall = g.out_any.get(&(d as u8, t)).copied().unwrap_or(0).max(good); let share = g.dn[d] as f64 / g.all.max(1) as f64; (good, gall, share, binom_tail(gall, good, share.min(1.0))) }
+        None => (0, 0, 0.0, 1.0),
+    };
+    // Need and part of day: each part's best place, against the need-conditional null.
+    let (mut ctxs, mut sig, mut sig_int, mut sig_both) = (0, 0, 0, 0);
+    let mut bestk: (f64, usize, u32, u32, f64) = (1.0, 0, 0, 0, 0.0);
+    for k in 0..6u8 {
+        let Some(&n_ctx) = g.ctx.get(&(d as u8, k)) else { continue };
+        let Some((t, _, good, _)) = g.best(d as u8, k) else { continue };
+        ctxs += 1;
+        let gall = g.out.get(&(d as u8, t)).copied().unwrap_or(0).max(good);
+        let share = n_ctx as f64 / g.dn[d].max(1) as f64;
+        let p = binom_tail(gall, good, share.min(1.0));
+        if good >= grow::MIN_GOOD && p < 0.05 { sig += 1; }
+        if grow::significant(good, gall, n_ctx, g.dn[d]).is_some() { sig_int += 1; if grow::place_matters(good, g.hit[&(d as u8, k, t)].0, grow::ctx_good(g, d as u8, k), n_ctx) { sig_both += 1; } }
+        if good > 0 && p < bestk.0 { bestk = (p, k as usize, good, gall, share); }
+    }
+    format!("{},{},{},{dg},{dgall},{dshare:.4},{dp:.5},{ctxs},{sig},{sig_int},{sig_both},{},{},{},{:.4},{:.5}", NEED_NAMES[d], g.dn[d], g.all, fv_mind_lab::habits::lang::TOD_WORDS[bestk.1], bestk.2, bestk.3, bestk.4, bestk.0)
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let seeds: usize = a.get(1).and_then(|x| x.parse().ok()).unwrap_or(8);
+    let n: usize = a.get(2).and_then(|x| x.parse().ok()).unwrap_or(20);
+    let days: u32 = a.get(3).and_then(|x| x.parse().ok()).unwrap_or(30);
+    let modes: Vec<String> = a.get(4).map(|m| m.split(',').map(String::from).collect()).unwrap_or(vec!["s5+once+sight+rh".into(), "s5+once+sight+rh+grow".into()]);
+    let tag = a.get(5).cloned().unwrap_or_default();
+    std::fs::create_dir_all("out/habits").unwrap();
+    let f = |name: &str| Mutex::new(std::fs::File::create(format!("out/habits/s3-{name}{tag}.csv")).unwrap());
+    let (runs, habitsf, todf, chainsf, mindsf) = (f("runs"), f("habits"), f("tod"), f("chains"), f("minds"));
+    writeln!(runs.lock().unwrap(), "seed,mode,n,days,hash,run_s,thinks,meals,drinks,gossip,help,proposals,caught,gored,surprised,said,heard_per_tick,trust,warmth,bytes_per_person,places,danger_ticks,slept_at_camp,\
+think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units,consol_units,comparable,questions,by_habit,habits_hand,habits_grown,grown_dormant,stood,stood_cut,told,cold_mean,lonely_mean,dirty_mean,habit_b,chain_b,grow_b").unwrap();
+    writeln!(habitsf.lock().unwrap(), "seed,mode,person,reactivity,habit,grown,need,tod,target,target_class,born,good,n,strength,dormant,fired,pushed,pushed_away,followed_away,kept,broken,lapsed,told,observe_fuel,ask_fuel,stood,stood_cut").unwrap();
+    writeln!(todf.lock().unwrap(), "seed,mode,person,need,need_choices,choices,need_good,need_good_all,need_share,need_p,tod_contexts,tod_sig,tod_sig_int,tod_sig_place,best_tod,best_good,best_good_all,best_share,best_p").unwrap();
+    writeln!(chainsf.lock().unwrap(), "{}", fv_mind_lab::people::chains::CHAINS_HEADER).unwrap();
+    writeln!(mindsf.lock().unwrap(), "{}", fv_mind_lab::people::chains::MINDS_HEADER).unwrap();
+    let from: u64 = std::env::var("FV_SEED_FROM").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
+    let jobs: Vec<(u64, String)> = (from..from + seeds as u64).flat_map(|s| modes.iter().map(move |m| (s, m.clone()))).collect();
+    let next = AtomicUsize::new(0);
+    let threads = std::env::var("FV_THREADS").ok().and_then(|x| x.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4));
+    let samples: Mutex<Vec<Sample>> = Mutex::new(vec![]);
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| loop {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                let Some((seed, mode)) = jobs.get(k).cloned() else { break };
+                let mut s = Setup::new(seed, n, days);
+                s.apply_mode(&mode);
+                let lay = layout(seed);
+                let t_run = std::time::Instant::now();
+                let mut rh = [0u64; 4];
+                let (rec, v) = run_with(&s, 1, None, &mut |v, _| {
+                    if let Some(r) = v.w.rhythms.as_ref() { for i in 0..v.w.people.len() { if v.w.people[i].asleep { continue; } let b = r.body(i); rh[0] += 1; rh[1] += b[0] as u64; rh[2] += b[1] as u64; rh[3] += b[2] as u64; } }
+                });
+                let run_s = t_run.elapsed().as_secs_f64();
+                let st = stats(&v);
+                let (mut trust1, mut warm1) = (0i64, 0i64);
+                for p in &v.folk { for j in 0..n { if j == p.i { continue; } trust1 += p.trust(j) as i64; warm1 += p.warmth(j) as i64; } }
+                let pairs = (n * (n - 1)) as f64;
+                let last = rec.after.last().unwrap();
+                let mean = |f: &dyn Fn(&fv_mind_lab::village::runs::Storage) -> usize| last.iter().map(f).sum::<usize>() as f64 / n as f64;
+                let tot = |f: &dyn Fn(&fv_mind_lab::village::life::Stats) -> u32| st.iter().map(f).sum::<u32>();
+                let sum_day = |f: &dyn Fn(&fv_mind_lab::village::runs::DayRec) -> u32| rec.day.iter().map(f).sum::<u32>();
+                let s5s: Vec<&fv_mind_lab::people::stage5::Stage5> = v.folk.iter().filter_map(|p| p.s5()).collect();
+                let ss = |f: &dyn Fn(&fv_mind_lab::people::stage5::S5Stats) -> u64| s5s.iter().map(|x| f(&x.stats)).sum::<u64>();
+                let slept: usize = rec.slept.iter().map(|x| x.iter().filter(|&&c| c == 0).count()).sum();
+                let slept_n: usize = rec.slept.iter().map(|x| x.len()).sum();
+                let hs = |f: &dyn Fn(&fv_mind_lab::people::bighabit::HStat) -> u64| s5s.iter().filter_map(|x| x.big.as_ref()).map(|b| b.stats.iter().map(f).sum::<u64>()).sum::<u64>();
+                let (fire, tell, night) = (hs(&|h| h.ask_fuel), hs(&|h| h.observe_fuel), hs(&|h| h.forget_fuel));
+                let grow_u: u64 = s5s.iter().filter_map(|x| x.chains.as_ref().and_then(|c| c.grow.as_ref())).map(|g| g.units).sum();
+                let chain_u: u64 = s5s.iter().filter_map(|x| x.chains.as_ref()).map(|c| c.stats.units).sum();
+                let consol: i64 = v.folk.iter().map(|p| p.m.consol.total_units).sum();
+                let qreads = ss(&|x| x.think_visits);
+                let comparable = rec.visits + qreads + fire + tell + night + grow_u + chain_u;
+                let (mut hand, mut grown, mut gdorm) = (0usize, 0usize, 0usize);
+                let mut hl = String::new();
+                for p in &v.folk {
+                    let Some(b) = p.s5().and_then(|s| s.big.as_ref()) else { continue };
+                    for h in 0..b.habits.len() {
+                        let o = b.origin[h];
+                        let dormant = p.m.is_cold(b.node[h]);
+                        if o.grown { grown += 1; if dormant { gdorm += 1; } } else { hand += 1; }
+                        let x = b.stats[h];
+                        let class = if o.grown { usize::try_from(o.target).ok().filter(|&t| p.m.place_learnt(t)).map_or(7, |t| { let (px, py) = p.m.place_xy(t); place_class(&v.w, &lay, px, py) }) } else { 99 };
+                        let strength = p.hb_strength(h);
+                        hl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{},{},{},{},{},{strength},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", p.i, p.m.temperament.reactivity, b.habits[h].desc.name, o.grown as u8, if o.grown { NEED_NAMES[o.drive as usize] } else { "-" }, if o.grown { lang::TOD_WORDS[o.tod as usize] } else { "-" }, o.target,
+                            if class == 99 { "-" } else { PLACE_NAMES[class] }, o.night, o.good, o.n, dormant as u8, x.fired, x.pushed, x.pushed_away, x.followed_away, x.kept, x.broken, x.lapsed, x.told, x.observe_fuel, x.ask_fuel, x.stood, x.stood_cut));
+                        // The gallery: grown habits from the first seeds of the first grow mode.
+                        if o.grown && seed < from + 6 && mode.contains("grow") && !mode.contains("nopush") {
+                            let live = card::Live { strengths: vec![strength], fired: x.fired, pushed: x.pushed, followed: x.followed, overridden: x.overridden, refused: x.refused, pushed_away: x.pushed_away, followed_away: x.followed_away, base_away: None,
+                                kept: x.kept, broken: x.broken, lapsed: x.lapsed, fuel_per_fire: if x.fired > 0 { x.ask_fuel as f64 / x.fired as f64 } else { 0.0 }, observe_fuel: x.observe_fuel, asks: x.asks, slots: vec![], answered: x.answered, dormant: dormant as usize, revived: x.revived,
+                                note: format!("Valley {seed}, person {} (reactivity {}), grown on night {} from {} good repeats in {} choices; its place is at the {} (world truth, not the mind's). Numbers at the end of {days} days.", p.i, p.m.temperament.reactivity, o.night, o.good, o.n, PLACE_NAMES[class.min(7)]) };
+                            samples.lock().unwrap().push(Sample { key: (seed, p.i, b.habits[h].desc.name.clone()), desc: (*b.habits[h].desc).clone(), live, need: o.drive as usize, tod: o.tod as usize, class });
+                        }
+                    }
+                }
+                habitsf.lock().unwrap().write_all(hl.as_bytes()).unwrap();
+                let stood = hs(&|h| h.stood); let stood_cut = hs(&|h| h.stood_cut); let told = hs(&|h| h.told);
+                let habit_b: usize = s5s.iter().map(|x| x.big.as_ref().map_or(0, |b| b.bytes())).sum();
+                let chain_b: usize = s5s.iter().map(|x| x.chains.as_ref().map_or(0, |c| c.bytes())).sum();
+                let grow_b: usize = s5s.iter().filter_map(|x| x.chains.as_ref().and_then(|c| c.grow.as_ref())).map(|g| g.bytes()).sum();
+                let rm = |k: usize| if rh[0] > 0 { rh[k] as f64 / rh[0] as f64 } else { 0.0 };
+                let line = format!("{seed},{mode},{n},{days},{:016x},{run_s:.2},{},{},{},{},{},{},{},{},{},{},{:.4},{:.1},{:.1},{:.0},{:.2},{},{:.4},{},{qreads},{fire},{tell},{night},{grow_u},{chain_u},{consol},{comparable},{},{},{hand},{grown},{gdorm},{stood},{stood_cut},{told},{:.1},{:.1},{:.1},{habit_b},{chain_b},{grow_b}",
+                    rec.hash, tot(&|s| s.thinks), sum_day(&|d| d.meals), sum_day(&|d| d.drinks), sum_day(&|d| d.gossip), sum_day(&|d| d.help), sum_day(&|d| d.proposals), sum_day(&|d| d.caught), sum_day(&|d| d.gored), sum_day(&|d| d.surprised), sum_day(&|d| d.said),
+                    rec.heard as f64 / (rec.ticks as f64 * n as f64), trust1 as f64 / pairs, warm1 as f64 / pairs, mean(&|s| s.total()), mean(&|s| s.place_count), rec.danger.iter().sum::<u32>(), slept as f64 / slept_n.max(1) as f64,
+                    rec.visits, ss(&|x| x.questions as u64), ss(&|x| x.by_habit as u64), rm(1), rm(2), rm(3));
+                writeln!(runs.lock().unwrap(), "{line}").unwrap();
+                // The part-of-day null model, and S2's patterns, from the chain record (when on).
+                let ms: Vec<(usize, i32, &fv_mind_lab::people::chains::Chains)> = v.folk.iter().filter_map(|p| p.s5().and_then(|s| s.chains.as_deref()).map(|c| (p.i, p.m.temperament.reactivity, c))).collect();
+                if !ms.is_empty() {
+                    let mut tl = String::new();
+                    for (i, _, c) in &ms { for d in 0..NEEDS { if c.tod_full.dn[d] > 0 { tl.push_str(&format!("{seed},{mode},{i},{}\n", tod_row(&c.tod_full, d))); } } }
+                    todf.lock().unwrap().write_all(tl.as_bytes()).unwrap();
+                    let (cl, ml) = fv_mind_lab::people::chains::csv_rows(seed, &mode, &ms);
+                    chainsf.lock().unwrap().write_all(cl.as_bytes()).unwrap();
+                    mindsf.lock().unwrap().write_all(ml.as_bytes()).unwrap();
+                }
+                eprintln!("seed {seed} {mode} done ({run_s:.1} s)");
+            });
+        }
+    });
+    // The gallery: a sample of grown habits, one per (need, part of day) where there is one, the
+    // strongest of each, then some weak ones too.
+    let mut ss = samples.into_inner().unwrap();
+    if !ss.is_empty() {
+        ss.sort_by(|a, b| a.key.cmp(&b.key));
+        let total = ss.len();
+        let mut picked: Vec<usize> = vec![];
+        for need in 0..NEEDS { for tod in 0..6 {
+            if let Some(k) = (0..ss.len()).filter(|&k| ss[k].need == need && ss[k].tod == tod).max_by_key(|&k| (ss[k].live.strengths[0], std::cmp::Reverse(k))) { picked.push(k); }
+        } }
+        let weak: Vec<usize> = (0..ss.len()).filter(|k| !picked.contains(k)).filter(|&k| ss[k].live.dormant > 0 || ss[k].live.strengths[0] < 200).take(3).collect();
+        picked.extend(weak);
+        let cards: Vec<String> = picked.iter().map(|&k| {
+            let x = &ss[k];
+            let mut d = x.desc.clone();
+            // (Names repeat between minds: the card's anchor gets the valley and person.)
+            d.name = format!("{} (valley {}, person {})", d.name, x.key.0, x.key.1);
+            card::card(&d, &[&d], Some(&x.live))
+        }).collect();
+        let mut counts = std::collections::BTreeMap::new();
+        for x in &ss { *counts.entry((x.need, x.class)).or_insert(0usize) += 1; }
+        let mut tbl = String::from("<table><tr><th>need</th><th>habits</th><th>where their place is (world truth)</th></tr>");
+        for need in 0..NEEDS {
+            let all: usize = counts.iter().filter(|(k, _)| k.0 == need).map(|(_, v)| *v).sum();
+            if all == 0 { continue; }
+            let parts: Vec<String> = counts.iter().filter(|(k, _)| k.0 == need).map(|(k, v)| format!("{} {}", v, PLACE_NAMES[k.1.min(7)])).collect();
+            tbl.push_str(&format!("<tr><td>{}</td><td>{all}</td><td>{}</td></tr>", NEED_NAMES[need], parts.join(", ")));
+        }
+        tbl.push_str("</table>");
+        let intro = format!("<p>Habits S3: habits grown in sleep from each mind's own thought chains. Each night, a mind tallies its choices by need and part of the day; a context whose best place meets the need more often than the place does at other times (above a null model) becomes a habit. Nobody wrote these: the program, the words and the card are generated.</p><p>{total} grown habits in the first {} valleys of the run; shown: the strongest for each need and part of the day, then a few weak or dormant ones. Each card's numbers are that one habit's in that one mind.</p>{tbl}", 6.min(seeds));
+        std::fs::write(format!("out/habits/s3-gallery{tag}.html"), card::page("Habits S3: grown in sleep", &intro, &cards)).unwrap();
+    }
+}

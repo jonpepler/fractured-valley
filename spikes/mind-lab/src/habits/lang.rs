@@ -75,7 +75,50 @@ pub mod act {
     pub const EAT: i32 = 1;
     pub const DRINK: i32 = 2;
     pub const SLEEP: i32 = 3;
-    pub const NAMES: [&str; 4] = ["none", "eat", "drink", "sleep"];
+    /// Habits S3 (passive rhythms, 12.8): the body felt warmer, met company, got clean.
+    pub const WARM: i32 = 4;
+    pub const MEET: i32 = 5;
+    pub const WASH: i32 = 6;
+    pub const NAMES: [&str; 7] = ["none", "eat", "drink", "sleep", "warm", "meet", "wash"];
+}
+
+/// Habits S3 (12.9): the parts of the day a mind feels (the `tod` field's values, as the people
+/// species names them from the light; `people::api::TOD_NAMES` is the same list).
+pub const TOD_WORDS: [&str; 6] = ["dawn", "morning", "midday", "afternoon", "evening", "night"];
+
+/// Habits S3 (decision 12.9, provisional): **felt units.** Minds never see cells or ticks. A habit
+/// in the felt form speaks of distance as walking time and of time as felt minutes, and the
+/// interpreter converts with the asking mind's own pace. Integers underneath.
+pub mod felt {
+    /// Felt minutes in one tick of the world. (A day of 301 ticks is about 20 felt hours; the
+    /// parts of the day are read from the light, not from minutes.)
+    pub const TICK_MIN: i32 = 4;
+    /// A pace of one cell a tick, in thousandths of a cell a tick (every person walks at it today).
+    pub const PACE_ONE: i32 = 1000;
+    /// Minutes' walk for a distance in cells, at a pace (thousandths of a cell a tick).
+    pub fn walk_min(cells: i32, pace: i32) -> i32 { (cells as i64 * TICK_MIN as i64 * 1000 / pace.max(1) as i64).clamp(0, i32::MAX as i64) as i32 }
+    /// Cells covered in a walk of this many minutes, at a pace.
+    pub fn cells(minutes: i32, pace: i32) -> i32 { (minutes as i64 * pace.max(1) as i64 / (TICK_MIN as i64 * 1000)) as i32 }
+    /// Ticks in a felt span of minutes (at least 1).
+    pub fn ticks(minutes: i32) -> i32 { (minutes / TICK_MIN).max(1) }
+    /// A walking time in words ("a short walk", "about half an hour's walk").
+    pub fn walk_words(m: i32) -> String {
+        match m {
+            i32::MIN..=3 => "a couple of minutes' walk".into(),
+            4..=15 => "a short walk".into(),
+            16..=22 => "about twenty minutes' walk".into(),
+            23..=40 => "about half an hour's walk".into(),
+            41..=52 => "about three quarters of an hour's walk".into(),
+            53..=75 => "about an hour's walk".into(),
+            76..=105 => "about an hour and a half's walk".into(),
+            106..=150 => "about two hours' walk".into(),
+            _ => format!("about {} hours' walk", (m + 30) / 60),
+        }
+    }
+    /// A felt span in words ("a little while", "a couple of hours").
+    pub fn span_words(m: i32) -> &'static str {
+        match m { i32::MIN..=9 => "a moment", 10..=45 => "a little while", 46..=90 => "about an hour", 91..=180 => "a couple of hours", 181..=360 => "a few hours", 361..=720 => "half a day", _ => "a day or more" }
+    }
 }
 
 /// A record: what a habit observes, and what it is asked.
@@ -124,6 +167,12 @@ pub enum E {
     /// Habits S1: how far apart two of the mind's places are, in cells (missing if either is not a
     /// place the mind knows). Reads the mind's own map, passed in with the call.
     Dist(Box<E>, Box<E>),
+    /// Habits S3 (12.9, felt units): how long a walk it is between two of the mind's places, in felt
+    /// minutes at the mind's own pace (missing if either is unknown).
+    Walk(Box<E>, Box<E>),
+    /// Habits S3 (12.9): how long ago a time noted by the habit was, in felt minutes (from the
+    /// record's own time).
+    Since(Box<E>),
 }
 
 /// What a slot's entries hold.
@@ -193,6 +242,8 @@ pub enum A {
     /// ranked by what their cells hold (highest first: for a `last` cell of ticks, the latest).
     /// Score 1000 for the first, then 100 less for each. Scans the slot (at most its cap).
     Near(u8, E, i32, u8),
+    /// Habits S3 (12.9): `Near` with the radius in felt minutes' walk, converted at the mind's pace.
+    NearWalk(u8, E, i32, u8),
 }
 
 /// Habits S1 (decisions 12.1, 12.3): **a habit as a big node.** What it listens to (nodes of the
@@ -218,7 +269,13 @@ pub struct Push { pub view: String, pub gain: i32 }
 /// first (or the best place of the view `at`, if named), about the same `who` if one is bound,
 /// within this many ticks.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct Expect { pub kind: i32, pub act: i32, pub within: i32, pub at: String }
+pub struct Expect { pub kind: i32, pub act: i32, pub within: i32, pub at: String,
+    /// Habits S3 (12.9): `within` is in felt minutes, not ticks.
+    pub felt: bool }
+impl Expect {
+    /// The window in ticks (felt minutes converted).
+    pub fn ticks(&self) -> i32 { if self.felt { felt::ticks(self.within) } else { self.within } }
+}
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct NodeSpec {
     /// All the inputs together (the weakest sets how strongly it fires), or any of them (the strongest).
@@ -332,7 +389,8 @@ impl Desc {
             E::If(c, a, b) => { self.ty_e(c)?; let (ta, tb) = (self.ty_e(a)?, self.ty_e(b)?); if compat(ta, tb) { if ta == Ty::Int { tb } else { ta } } else { return Err(CheckError(format!("{}: if branches differ", self.name))); } }
             E::Get(i, key, rd) => { let s = self.check_key(*i, key)?; match rd { Rd::Top(_) => s.val, Rd::At => Ty::Tick, _ => Ty::Int } }
             E::Sub(u, _, q, _) => { self.check_use(*u)?; for (_, e) in q { self.ty_e(e)?; } Ty::Int }
-            E::Dist(a, b) => { for x in [a, b] { let t = self.ty_e(x)?; if !compat(t, Ty::Place) { return Err(CheckError(format!("{}: dist takes places, given {}", self.name, TY_NAMES[t as usize]))); } } Ty::Int }
+            E::Dist(a, b) | E::Walk(a, b) => { for x in [a, b] { let t = self.ty_e(x)?; if !compat(t, Ty::Place) { return Err(CheckError(format!("{}: dist and walk take places, given {}", self.name, TY_NAMES[t as usize]))); } } Ty::Int }
+            E::Since(a) => { let t = self.ty_e(a)?; if !compat(t, Ty::Tick) { return Err(CheckError(format!("{}: since takes a time, given {}", self.name, TY_NAMES[t as usize]))); } Ty::Int }
         })
     }
     fn check_use(&self, u: u8) -> Result<(), CheckError> { if (u as usize) < self.uses.len() { Ok(()) } else { Err(CheckError(format!("{}: no sub-habit {u}", self.name))) } }
@@ -357,7 +415,7 @@ impl Desc {
             A::Path(i, a, b, n, av) => { let s = self.check_key(*i, &[E::C(0)])?; if s.val != Ty::Place && s.val != Ty::Int { return Err(CheckError(format!("{}: path needs a map of places", self.name))); } self.ty_e(a)?; self.ty_e(b)?; if *n == 0 || *n > 32 { return Err(CheckError(format!("{}: path length 1..32", self.name))); } if let Some((j, _)) = av { self.check_key(*j, &[E::C(0)])?; } Ok(()) }
             A::Sub(u, _, q) => { self.check_use(*u)?; for (_, e) in q { self.ty_e(e)?; } Ok(()) }
             A::Make(q, l, b, _) => { self.slot(*q)?; let ls = self.slot(*l)?; self.slot(*b)?; if !matches!(ls.cell, Cell::Ring(_)) { return Err(CheckError(format!("{}: make's log must be a ring", self.name))); } Ok(()) }
-            A::Near(i, c, r, n) => { let s = self.slot(*i)?; if s.key.len() != 1 || s.key[0] != Ty::Place || matches!(s.cell, Cell::Ring(_)) { return Err(CheckError(format!("{}: near needs a slot keyed by one place", self.name))); }
+            A::Near(i, c, r, n) | A::NearWalk(i, c, r, n) => { let s = self.slot(*i)?; if s.key.len() != 1 || s.key[0] != Ty::Place || matches!(s.cell, Cell::Ring(_)) { return Err(CheckError(format!("{}: near needs a slot keyed by one place", self.name))); }
                 let t = self.ty_e(c)?; if !compat(t, Ty::Place) { return Err(CheckError(format!("{}: near's centre is a place", self.name))); }
                 if *r <= 0 || *n == 0 || *n > 8 { return Err(CheckError(format!("{}: near: a positive radius, 1..8 places", self.name))); } Ok(()) }
         }
@@ -369,11 +427,11 @@ impl Desc {
     fn ty_a(&self, a: &A) -> Option<Ty> {
         match a { A::Top(i, _, _) | A::Chain(i, _, _, _) => self.slots.get(*i as usize).map(|s| s.val), A::Val(e) => self.ty_e(e).ok(),
             A::First(v) => v.first().and_then(|x| self.ty_a(x)), A::Blend(v) => v.first().and_then(|x| self.ty_a(&x.1)), A::If(_, x, _) => self.ty_a(x), A::Path(i, ..) => self.slots.get(*i as usize).map(|s| s.val), A::Sub(..) | A::Make(..) => Some(Ty::Int),
-            A::Near(i, ..) => self.slots.get(*i as usize).and_then(|s| s.key.first().copied()) }
+            A::Near(i, ..) | A::NearWalk(i, ..) => self.slots.get(*i as usize).and_then(|s| s.key.first().copied()) }
     }
 }
 
-fn e_has_sub(e: &E) -> bool { match e { E::Sub(..) => true, E::Op(_, a, b) | E::Dist(a, b) => e_has_sub(a) || e_has_sub(b), E::If(c, a, b) => e_has_sub(c) || e_has_sub(a) || e_has_sub(b), E::Get(_, k, _) => k.iter().any(e_has_sub), _ => false } }
+fn e_has_sub(e: &E) -> bool { match e { E::Sub(..) => true, E::Op(_, a, b) | E::Dist(a, b) | E::Walk(a, b) => e_has_sub(a) || e_has_sub(b), E::Since(a) => e_has_sub(a), E::If(c, a, b) => e_has_sub(c) || e_has_sub(a) || e_has_sub(b), E::Get(_, k, _) => k.iter().any(e_has_sub), _ => false } }
 fn s_has_sub(s: &S) -> bool { match s { S::If(c, b) => e_has_sub(c) || b.iter().any(s_has_sub), S::Put(_, k, v, w) => k.iter().any(e_has_sub) || e_has_sub(v) || e_has_sub(w), S::Drop(_, k, v) => k.iter().any(e_has_sub) || e_has_sub(v), _ => false } }
 
 // --------------------------------------------------------------------------- binary form
@@ -395,6 +453,8 @@ impl Enc {
             E::Get(i, k, rd) => { self.u8(5); self.u8(*i); self.es(k); self.rd(*rd); }
             E::Sub(u, v, q, n) => { self.u8(6); self.u8(*u); self.str(v); self.fq(q); self.u8(*n); }
             E::Dist(a, b) => { self.u8(7); self.e(a); self.e(b); }
+            E::Walk(a, b) => { self.u8(8); self.e(a); self.e(b); }
+            E::Since(a) => { self.u8(9); self.e(a); }
         }
     }
     fn fq(&mut self, q: &[(F, E)]) { self.u8(q.len() as u8); for (f, e) in q { self.u8(*f as u8); self.e(e); } }
@@ -423,6 +483,7 @@ impl Enc {
             A::Path(i, a, b, n, av) => { self.u8(7); self.u8(*i); self.e(a); self.e(b); self.u8(*n); match av { None => self.u8(0), Some((j, t)) => { self.u8(1); self.u8(*j); self.int(*t as i64); } } }
             A::Sub(u, v, q) => { self.u8(8); self.u8(*u); self.str(v); self.fq(q); }
             A::Near(i, c, r, n) => { self.u8(9); self.u8(*i); self.e(c); self.int(*r as i64); self.u8(*n); }
+            A::NearWalk(i, c, r, n) => { self.u8(10); self.u8(*i); self.e(c); self.int(*r as i64); self.u8(*n); }
             A::Make(q, l, b, g) => { self.u8(6); self.u8(*q); self.u8(*l); self.u8(*b);
                 self.u8(g.feats.len() as u8); for &f in &g.feats { self.feat(f); }
                 self.u8(g.cells.len() as u8); for &c in &g.cells { self.cell(c); }
@@ -445,7 +506,8 @@ impl Enc {
             for i in &n.inputs { match i { In::Concept(c) => { self.u8(0); self.str(c); } In::Someone => self.u8(1), In::Here => self.u8(2) } }
             self.u8(n.push.len() as u8);
             for p in &n.push { self.str(&p.view); self.int(p.gain as i64); }
-            match &n.expect { None => self.u8(0), Some(x) => { self.u8(1); self.int(x.kind as i64); self.int(x.act as i64); self.int(x.within as i64); self.str(&x.at); } }
+            // (Habits S3: a felt window is tagged 2; an old one is written as before.)
+            match &n.expect { None => self.u8(0), Some(x) => { self.u8(if x.felt { 2 } else { 1 }); self.int(x.kind as i64); self.int(x.act as i64); self.int(x.within as i64); self.str(&x.at); } }
         }
     }
 }
@@ -469,6 +531,8 @@ impl<'a> Dec<'a> {
             5 => { let i = self.u8()?; let k = self.es(depth + 1)?; E::Get(i, k, self.rd()?) }
             6 => { let u = self.u8()?; let v = self.str()?; let q = self.fq(depth + 1)?; E::Sub(u, v, q, self.u8()?) }
             7 => E::Dist(Box::new(self.e(depth + 1)?), Box::new(self.e(depth + 1)?)),
+            8 => E::Walk(Box::new(self.e(depth + 1)?), Box::new(self.e(depth + 1)?)),
+            9 => E::Since(Box::new(self.e(depth + 1)?)),
             _ => return bad("expr"),
         })
     }
@@ -507,6 +571,7 @@ impl<'a> Dec<'a> {
             8 => { let u = self.u8()?; let v = self.str()?; A::Sub(u, v, self.fq(depth + 1)?) }
             7 => { let i = self.u8()?; let a = self.e(depth)?; let b = self.e(depth)?; let n = self.u8()?; let av = match self.u8()? { 0 => None, _ => { let j = self.u8()?; Some((j, self.i32()?)) } }; A::Path(i, a, b, n, av) }
             9 => { let i = self.u8()?; let c = self.e(depth)?; let r = self.i32()?; A::Near(i, c, r, self.u8()?) }
+            10 => { let i = self.u8()?; let c = self.e(depth)?; let r = self.i32()?; A::NearWalk(i, c, r, self.u8()?) }
             _ => return bad("answer"),
         })
     }
@@ -526,7 +591,7 @@ impl<'a> Dec<'a> {
             let inputs = (0..ni).map(|_| Ok(match self.u8()? { 0 => In::Concept(self.str()?), 1 => In::Someone, 2 => In::Here, _ => return bad("input") })).collect::<R<_>>()?;
             let np = self.u8()?;
             let push = (0..np).map(|_| { let view = self.str()?; Ok(Push { view, gain: self.i32()? }) }).collect::<R<_>>()?;
-            let expect = match self.u8()? { 0 => None, _ => { let (kind, act, within) = (self.i32()?, self.i32()?, self.i32()?); Some(Expect { kind, act, within, at: self.str()? }) } };
+            let expect = match self.u8()? { 0 => None, t => { let (kind, act, within) = (self.i32()?, self.i32()?, self.i32()?); Some(Expect { kind, act, within, at: self.str()?, felt: t == 2 }) } };
             Some(Box::new(NodeSpec { all, inputs, push, expect }))
         } else { None };
         if self.i != self.b.len() { return bad("trailing bytes"); }
@@ -549,8 +614,10 @@ impl Desc {
 // ----------------------------------------------------------------------------- text form
 
 /// Symbolic constants in the text form.
-const CONSTS: [(&str, i32); 10] = [("none", NONE), ("seen", kind::SEEN), ("did", kind::DID), ("told", kind::TOLD), ("surprise", kind::SURPRISE), ("asked", kind::ASKED), ("moved", kind::MOVED),
-    ("eat", act::EAT), ("drink", act::DRINK), ("sleep", act::SLEEP)];
+const CONSTS: [(&str, i32); 19] = [("none", NONE), ("seen", kind::SEEN), ("did", kind::DID), ("told", kind::TOLD), ("surprise", kind::SURPRISE), ("asked", kind::ASKED), ("moved", kind::MOVED),
+    ("eat", act::EAT), ("drink", act::DRINK), ("sleep", act::SLEEP), ("warm", act::WARM), ("meet", act::MEET), ("wash", act::WASH),
+    // Habits S3: the parts of the day, for `(= tod morning)`.
+    ("dawn", 0), ("morning", 1), ("midday", 2), ("afternoon", 3), ("evening", 4), ("night", 5)];
 
 struct P<'a> { d: &'a Desc }
 impl P<'_> {
@@ -567,6 +634,8 @@ impl P<'_> {
             E::Get(i, k, rd) => { let _ = write!(o, "(get {} ", self.slot(*i)); self.key(k, o); o.push(' '); o.push_str(&rd_name(*rd)); o.push(')'); }
             E::Sub(u, v, q, n) => { let _ = write!(o, "(sub {} \"{v}\" ", self.use_(*u)); self.fq(q, o); let _ = write!(o, " {n})"); }
             E::Dist(a, b) => { o.push_str("(dist "); self.e(a, o); o.push(' '); self.e(b, o); o.push(')'); }
+            E::Walk(a, b) => { o.push_str("(walk "); self.e(a, o); o.push(' '); self.e(b, o); o.push(')'); }
+            E::Since(a) => { o.push_str("(since "); self.e(a, o); o.push(')'); }
         }
     }
     fn kind_or(&self, e: &E, o: &mut String) { if let E::C(c) = e { if let Some(n) = kind::NAMES.get(*c as usize).filter(|_| *c > 0) { o.push_str(n); return; } } self.e(e, o) }
@@ -574,6 +643,7 @@ impl P<'_> {
         // `(= kind seen)` reads better than `(= kind 1)`.
         if let E::Op(op @ (Op::Eq | Op::Ne), a, b) = e { if **a == E::F(F::Kind) { let _ = write!(o, "({} kind ", OP_NAMES[*op as usize]); self.kind_or(b, o); o.push(')'); return; } }
         if let E::Op(op @ (Op::Eq | Op::Ne), a, b) = e { if let (E::F(F::Act), E::C(c)) = (&**a, &**b) { if let Some(n) = act::NAMES.get(*c as usize).filter(|_| *c > 0) { let _ = write!(o, "({} act {n})", OP_NAMES[*op as usize]); return; } } }
+        if let E::Op(op @ (Op::Eq | Op::Ne), a, b) = e { if let (E::F(F::Tod), E::C(c)) = (&**a, &**b) { if let Some(n) = TOD_WORDS.get(*c as usize).filter(|_| *c >= 0) { let _ = write!(o, "({} tod {n})", OP_NAMES[*op as usize]); return; } } }
         if let E::Op(op @ (Op::And | Op::Or), a, b) = e { let _ = write!(o, "({} ", OP_NAMES[*op as usize]); self.cond(a, o); o.push(' '); self.cond(b, o); o.push(')'); return; }
         self.e(e, o)
     }
@@ -601,6 +671,7 @@ impl P<'_> {
             A::Sub(u, v, q) => { let _ = write!(o, "{pad}(sub {} \"{v}\" ", self.use_(*u)); self.fq(q, o); o.push(')'); }
             A::Make(q, l, b, g) => { let _ = write!(o, "{pad}(make {} {} {}\n{pad}  ", self.slot(*q), self.slot(*l), self.slot(*b)); grammar_text(g, o); o.push(')'); }
             A::Near(i, c, r, n) => { let _ = write!(o, "{pad}(near {} ", self.slot(*i)); self.e(c, o); let _ = write!(o, " {r} {n})"); }
+            A::NearWalk(i, c, r, n) => { let _ = write!(o, "{pad}(near {} ", self.slot(*i)); self.e(c, o); let _ = write!(o, " (walk {r}) {n})"); }
         }
     }
 }
@@ -642,7 +713,8 @@ impl fmt::Display for Desc {
             if let Some(x) = &n.expect {
                 let k = kind::NAMES.get(x.kind as usize).copied().unwrap_or("?");
                 let at = if x.at.is_empty() { String::new() } else { format!(" at {}", x.at) };
-                if x.act == NONE { let _ = write!(o, "\n  (expect {k} {}{at})", x.within); } else { let a = act::NAMES.get(x.act as usize).copied().unwrap_or("?"); let _ = write!(o, "\n  (expect {k} {a} {}{at})", x.within); }
+                let w = if x.felt { format!("(minutes {})", x.within) } else { x.within.to_string() };
+                if x.act == NONE { let _ = write!(o, "\n  (expect {k} {w}{at})"); } else { let a = act::NAMES.get(x.act as usize).copied().unwrap_or("?"); let _ = write!(o, "\n  (expect {k} {a} {w}{at})"); }
             }
         }
         if !self.forget.is_empty() { o.push_str("\n  (forget"); for s in &self.forget { o.push('\n'); p.s(s, 2, &mut o); } o.push(')'); }
@@ -701,6 +773,8 @@ impl Ps {
                 [X::Sym(h), s, k, X::Sym(r)] if h == "get" => E::Get(self.slot(s)?, self.key(k)?, self.rd(r)?),
                 [X::Sym(h), u, X::Str(v), q, n] if h == "sub" => E::Sub(self.use_(u)?, v.clone(), self.fq(q)?, self.int(n)? as u8),
                 [X::Sym(h), a, b] if h == "dist" => E::Dist(Box::new(self.e(a)?), Box::new(self.e(b)?)),
+                [X::Sym(h), a, b] if h == "walk" => E::Walk(Box::new(self.e(a)?), Box::new(self.e(b)?)),
+                [X::Sym(h), a] if h == "since" => E::Since(Box::new(self.e(a)?)),
                 _ => return self.err(format!("bad expression {x:?}")),
             },
             X::Str(_) => return self.err("a string is not an expression".into()),
@@ -773,6 +847,7 @@ impl Ps {
             [X::Sym(h), s, a, b, n, X::L(av)] if h == "path" => match av.as_slice() { [X::Sym(k), j, t] if k == "avoid" => A::Path(self.slot(s)?, self.e(a)?, self.e(b)?, self.int(n)? as u8, Some((self.slot(j)?, self.int(t)? as i32))), _ => return self.err("(avoid slot threshold) expected".into()) },
             [X::Sym(h), u, X::Str(v), q] if h == "sub" => A::Sub(self.use_(u)?, v.clone(), self.fq(q)?),
             [X::Sym(h), q, lg, lb, g] if h == "make" => A::Make(self.slot(q)?, self.slot(lg)?, self.slot(lb)?, Box::new(self.grammar(g)?)),
+            [X::Sym(h), s, c, X::L(r), n] if h == "near" => match r.as_slice() { [X::Sym(w), m] if w == "walk" => A::NearWalk(self.slot(s)?, self.e(c)?, self.int(m)? as i32, self.int(n)? as u8), _ => return self.err("(walk minutes) expected".into()) },
             [X::Sym(h), s, c, r, n] if h == "near" => A::Near(self.slot(s)?, self.e(c)?, self.int(r)? as i32, self.int(n)? as u8),
             _ => return self.err(format!("bad answer {x:?}")),
         })
@@ -821,7 +896,9 @@ pub fn parse(src: &str) -> Result<Desc, CheckError> {
                 if rest.is_empty() || rest.len() > 2 { return ps.err("(expect kind [act] within [at view]) expected".into()); }
                 let kind = kind::NAMES.iter().position(|n| n == k).filter(|&p| p > 0).map_or_else(|| ps.err(format!("no kind {k}")), |p| Ok(p as i32))?;
                 let act = if rest.len() == 2 { match &rest[0] { X::Sym(a) => act::NAMES.iter().position(|n| n == a).filter(|&p| p > 0).map_or_else(|| ps.err(format!("no act {a}")), |p| Ok(p as i32))?, _ => return ps.err("an act expected".into()) } } else { NONE };
-                node.get_or_insert(NodeSpec { all: true, inputs: vec![], push: vec![], expect: None }).expect = Some(Expect { kind, act, within: ps.int(rest.last().unwrap())? as i32, at });
+                // (Habits S3: `(minutes N)` is a felt window.)
+                let (within, felt) = match rest.last().unwrap() { X::L(v) => match v.as_slice() { [X::Sym(m), n] if m == "minutes" => (ps.int(n)? as i32, true), _ => return ps.err("(minutes N) expected".into()) }, x => (ps.int(x)? as i32, false) };
+                node.get_or_insert(NodeSpec { all: true, inputs: vec![], push: vec![], expect: None }).expect = Some(Expect { kind, act, within, at, felt });
             }
             [X::Sym(h), X::Sym(n), a] if h == "view" => views.push((n.clone(), ps.a(a)?)),
             [X::Sym(h), rest @ ..] if h == "observe" => observe = rest.iter().map(|s| ps.s(s)).collect::<R<_>>()?,
@@ -848,6 +925,8 @@ fn e_words(d: &Desc, e: &E) -> String {
         E::If(c, a, b) => format!("{} if {}, else {}", e_words(d, a), e_words(d, c), e_words(d, b)),
         E::Sub(u, v, _, n) => format!("what my {} habit{} says (choice {n})", d.uses[*u as usize], if v.is_empty() { String::new() } else { format!("'s {v}") }),
         E::Dist(a, b) => format!("the distance from {} to {}", e_words(d, a), e_words(d, b)),
+        E::Walk(a, b) => format!("the walk from {} to {}", e_words(d, a), e_words(d, b)),
+        E::Since(a) => format!("how long ago {} was", e_words(d, a)),
         E::Get(i, k, rd) => { let s = &d.slots[*i as usize].name; let ks: Vec<String> = k.iter().map(|x| e_words(d, x)).collect();
             match rd { Rd::Top(0) => format!("the {s} for {}", ks.join(" and ")), Rd::At => format!("when {s} was last noted for {}", ks.join(" and ")), _ => format!("{s}[{}].{}", ks.join(", "), rd_name(*rd)) } }
     }
@@ -866,6 +945,7 @@ fn a_words(d: &Desc, a: &A) -> String {
         A::Sub(u, v, _) => format!("what my {} habit{} says", d.uses[*u as usize], if v.is_empty() { String::new() } else { format!("'s {v}") }),
         A::Make(..) => "a new habit, built from the questions I keep asking and what I have seen".into(),
         A::Near(i, c, r, n) => format!("the {n} place{} within {r} cells of {} with the highest {}", if *n == 1 { "" } else { "s" }, e_words(d, c), d.slots[*i as usize].name),
+        A::NearWalk(i, c, r, n) => format!("the {n} place{} within {} of {} with the highest {}", if *n == 1 { "" } else { "s" }, felt::walk_words(*r), e_words(d, c), d.slots[*i as usize].name),
     }
 }
 impl Desc {

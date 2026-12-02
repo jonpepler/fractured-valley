@@ -298,3 +298,65 @@ pub const WAY_TO_WATER: &str = r#"
 
 /// S1's habits, in the order a mind holds them (a helper before the habits that ask it).
 pub const S1: [&str; 5] = [FED_NEARBY, WHERE_IS, HOME_AT_DUSK, DRINK_SPOTS, WAY_TO_WATER];
+
+// ------------------------------------------------- habits S3 (12.9): S1's habits in felt units
+//
+// The same five habits, regenerated in felt units: no cells or ticks. At a pace of one cell a
+// tick and 4 felt minutes a tick (`lang::felt`), each converts to exactly the number it replaces
+// (20 cells = 80 minutes' walk; 8 cells = 32; 60 ticks = 240 minutes; 120 ticks = 480; 150 = 600),
+// so a mind with the felt form does what one with the old form does.
+
+pub const FED_NEARBY_F: &str = r#"
+(habit "fed-nearby"
+  (when all hunger here)
+  (slot ate (key place) last tick 64)
+  (observe (if (and (= kind did) (= act eat)) (put ate (place) tick 1)))
+  (ask (near ate place (walk 80) 1))
+  (push 1000)
+  (expect did eat (minutes 480)))"#;
+
+pub const WHERE_IS_F: &str = r#"
+(habit "where-is"
+  (when all someone)
+  (slot last (key entity) last place 64)
+  (slot usual (key entity) (votes 3) place 64)
+  (observe (if (= kind seen) (put last (who) place 1) (put usual (who) place 10)))
+  (ask (if (< (since (get last (who) at)) 240) (top last (who) 1) (top usual (who) 3)))
+  (push 800)
+  (expect seen (minutes 240))
+  (forget (fade usual 3)))"#;
+
+pub const HOME_AT_DUSK_F: &str = r#"
+(habit "home-at-dusk"
+  (when any evening fatigue)
+  (slot slept (key) (votes 2) place 1)
+  (observe (if (and (= kind did) (= act sleep)) (put slept () place 100)))
+  (ask (top slept () 1))
+  (push 800)
+  (expect did sleep (minutes 480))
+  (forget (fade slept 4)))"#;
+
+pub const DRINK_SPOTS_F: &str = r#"
+(habit "drink-spots"
+  (slot drank (key place) last tick 64)
+  (observe (if (and (= kind did) (= act drink)) (put drank (place) tick 1)))
+  (ask (near drank place (walk 240) 1)))"#;
+
+pub const WAY_TO_WATER_F: &str = r#"
+(habit "way-to-water"
+  (when all thirst here)
+  (uses drink-spots)
+  (slot next (key place place) (votes 2) place 256)
+  (observe (if (= kind moved) (put next (goal place) next 1)))
+  (ask (if (< 32 (walk place (sub drink-spots "" ((place place)) 0)))
+    (first
+      (top next ((sub drink-spots "" ((place place)) 0) place) 1)
+      (sub drink-spots "" ((place place))))
+    (val none)))
+  (view goal (sub drink-spots "" ((place place))))
+  (push 1000)
+  (expect did drink (minutes 600) at goal)
+  (forget (fade next 4)))"#;
+
+/// S1's habits in felt units (12.9), in the same order.
+pub const S1F: [&str; 5] = [FED_NEARBY_F, WHERE_IS_F, HOME_AT_DUSK_F, DRINK_SPOTS_F, WAY_TO_WATER_F];

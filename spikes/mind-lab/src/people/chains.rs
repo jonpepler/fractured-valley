@@ -54,7 +54,28 @@ pub const P_HOME: u8 = 3;
 pub const P_WATER: u8 = 4;
 pub const P_NAMES: [&str; 5] = ["generic", "fed", "where", "home", "water"];
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+/// Habits S3: what a choice adds to S2's record: the part of the day it was made in, the rhythm
+/// drives (cold, lonely, dirty), whether it warmed, met company or got clean there, and when the
+/// first good outcome came. Hashed only when `hashed` (rhythms or growing on), so S2's pins stand.
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct EpExt { pub tod: u8, pub rd: [i16; 3], pub warmed: bool, pub met: bool, pub washed: bool, pub good_at: u32, pub hashed: bool,
+    /// When the body got to the target (relief from the rhythms counts only soon after, `CONTIG`).
+    pub arr_at: u32 }
+/// Habits S3: relief from cold, loneliness or dirt is credited to a place only if it is felt within
+/// this many ticks of getting there (temporal contiguity). Without it, the sun's warmth at dawn was
+/// credited to wherever a mind stood (found on the first look: superstitious habits).
+pub const CONTIG: u32 = 12;
+/// Habits S3: warmth is credited to a place only while it is dark (the light below
+/// `rhythms::DIM`): in daylight the sun warms everyone, wherever they are. A species-level sense,
+/// hand-written (contiguity alone still credited sunrise to wherever a mind arrived at dawn).
+pub fn warmth_is_the_place(w: &World) -> bool { w.light().level < super::rhythms::DIM }
+
+/// The drives a grown habit can be keyed on, and the outcome that meets each: hunger (ate),
+/// thirst (drank), fatigue (slept), cold (warmed up), lonely (found company), dirty (got clean).
+pub const NEEDS: usize = 6;
+pub const NEED_NAMES: [&str; NEEDS] = ["hunger", "thirst", "fatigue", "cold", "lonely", "dirty"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ep {
     pub start: u32,
     pub ctx: Vec<u32>,
@@ -74,10 +95,26 @@ pub struct Ep {
     /// (Review finding 3) people on the mind and out of sight whose last-seen place (in my own
     /// model of them) is the target: a walk towards them.
     pub toward: Vec<u16>,
+    /// Habits S3: see `EpExt`.
+    pub ext: EpExt,
+}
+impl Hash for Ep {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.start.hash(h); self.ctx.hash(h); self.chain.hash(h); self.drives.hash(h); self.absent.hash(h); self.from.hash(h); self.from_water.hash(h); self.kind.hash(h); self.target.hash(h);
+        self.arrived.hash(h); self.ate.hash(h); self.drank.hash(h); self.slept.hash(h); self.saw.hash(h); self.surprised.hash(h); self.end.hash(h); self.toward.hash(h);
+        if self.ext.hashed { self.ext.hash(h); }
+    }
 }
 impl Ep {
+    /// Habits S3: how active need `d` (`NEED_NAMES`) was at the choice, and whether it was met there.
+    pub fn need(&self, d: usize) -> (i32, bool) {
+        match d { 0 => (self.drives[D_HUNGER] as i32, self.ate), 1 => (self.drives[D_THIRST] as i32, self.drank), 2 => (self.drives[D_FATIGUE] as i32, self.slept),
+            3 => (self.ext.rd[0] as i32, self.ext.warmed), 4 => (self.ext.rd[1] as i32, self.ext.met), _ => (self.ext.rd[2] as i32, self.ext.washed) }
+    }
     pub fn bytes(&self) -> usize { 2 * self.toward.len() + 4 + 4 * self.ctx.len() + self.chain.iter().map(|c| 4 * c.len()).sum::<usize>() + 2 * DRIVES + 2 * (self.absent.len() + self.saw.len()) + 4 + 1 + 1 + 4 + 5 + 4 }
     pub fn good(&self) -> bool { self.ate || self.drank || self.slept || !self.saw.is_empty() }
+    /// Habits S3: any need met, the rhythms' included.
+    pub fn good3(&self) -> bool { self.good() || self.ext.warmed || self.ext.met || self.ext.washed }
 }
 
 /// A pattern and target, and what came of it: times its context came up with this choice, times
@@ -177,13 +214,25 @@ pub struct Chains {
     /// Body at the last think (hunger, thirst; −1 none), as habits S1 reads it.
     pub body: (i32, i32),
     pub stats: ChainStats,
+    /// Habits S3: the rhythm levels at the last think (cold, lonely, dirty; −1 none), and whether
+    /// the extension is part of the mind's state (rhythms or growing on).
+    pub rbody: [i32; 3], pub ext_on: bool,
+    /// Habits S3: the grower's tallies (`grow`), with growing on.
+    pub grow: Option<Box<super::grow::Grow>>,
+    /// (Measures only, never hashed) S3's tallies by need and part of day, for the null models
+    /// with rhythms on and off (`grow::Grow`, uncapped).
+    pub tod_full: super::grow::Grow,
 }
 impl Hash for Chains {
-    fn hash<H: Hasher>(&self, h: &mut H) { self.cur.hash(h); self.done.hash(h); self.back.hash(h); self.table.hash(h); self.body.hash(h); }
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.cur.hash(h); self.done.hash(h); self.back.hash(h); self.table.hash(h); self.body.hash(h);
+        if self.ext_on { self.rbody.hash(h); }
+        if let Some(g) = &self.grow { g.hash(h); }
+    }
 }
 impl Chains {
-    pub fn new() -> Chains { Chains { body: (-1, -1), ..Chains::default() } }
-    pub fn bytes(&self) -> usize { self.cur.as_ref().map_or(0, |e| e.bytes()) + self.done.iter().map(|e| e.bytes()).sum::<usize>() + self.back.iter().map(|b| 4 * b.len()).sum::<usize>() + self.table.len() * 21 + 8 }
+    pub fn new() -> Chains { Chains { body: (-1, -1), rbody: [-1; 3], ..Chains::default() } }
+    pub fn bytes(&self) -> usize { self.grow.as_ref().map_or(0, |g| g.bytes()) + self.cur.as_ref().map_or(0, |e| e.bytes()) + self.done.iter().map(|e| e.bytes()).sum::<usize>() + self.back.iter().map(|b| 4 * b.len()).sum::<usize>() + self.table.len() * 21 + 8 }
     fn generic_key(ctx: &[u32]) -> i32 {
         let mut t: Vec<u32> = ctx.iter().take(3).copied().collect();
         t.sort_unstable();
@@ -215,7 +264,9 @@ impl Chains {
         let day_b: usize = self.done.iter().map(|e| e.bytes()).sum();
         self.stats.max_day_bytes = self.stats.max_day_bytes.max(day_b); self.stats.day_bytes_sum += day_b as u64; self.stats.days += 1;
         let done = std::mem::take(&mut self.done);
-        for e in &done {
+        // (Habits S3: with growing on, its own tallies replace S2's table.)
+        let s2 = self.grow.is_none();
+        for e in done.iter().filter(|_| s2) {
             let g = e.good();
             let gk = Self::generic_key(&e.ctx);
             if self.table.iter().any(|t| t.p == P_GENERIC && t.target == e.target && t.who == gk && t.n >= 4) { self.stats.generic_rep5 += 1; }
@@ -245,8 +296,12 @@ impl Chains {
             if [D_EVENING, D_NIGHT, D_FATIGUE].iter().any(|&d| e.drives[d] as i32 >= DRIVE_AT) { add((P_HOME, e.target, -1), e.slept); add((P_HOME, -1, -1), false); }
             if e.drives[D_THIRST] as i32 >= DRIVE_AT && !e.from_water && e.target != e.from { add((P_WATER, e.target, -1), e.drank); add((P_WATER, -1, -1), false); }
         }
+        // Habits S3: the tallies by need and part of day (measures; and the grower's own, if on).
+        for e in &done { if e.kind != 4 && e.target >= 0 { self.tod_full.tally(e, u32::MAX); } }
+        if let Some(g) = self.grow.as_mut() { for e in &done { if e.kind != 4 && e.target >= 0 { g.tally(e, super::grow::CAP); } } }
         self.back.clear();
         self.body = (-1, -1);
+        self.rbody = [-1; 3];
     }
 }
 
@@ -279,6 +334,11 @@ impl Person {
         let from_water = here >= 0 && self.m.expect[here as usize][crate::mind::key(super::world::Kind::Water.k(), false)] as i32 >= IGNORE_BELOW;
         let surprised = self.m.last.percepts.iter().any(|p| p.error >= IGNORE_BELOW) || !self.m.last.absent.is_empty();
         let (hunger, thirst) = (body.hunger2, body.hunger);
+        // Habits S3: the part of the day, the rhythm drives, and the body's rhythm levels.
+        let tod = self.sensed_tod(w) as u8;
+        let rd = [drive(ids.cold), drive(ids.lonely), drive(ids.dirty)];
+        let lv = w.rhythms.as_ref().map_or([-1; 3], |r| r.body(self.i));
+        let dark = warmth_is_the_place(w);
         let me = self.i;
         let pn = self.pnode.clone();
         let c = self.s5.as_mut().unwrap().chains.as_mut().unwrap();
@@ -299,7 +359,8 @@ impl Person {
                     if absent.contains(&(j as u16)) { c.stats.pairs_in += 1; c.stats.toward_in += to as u64; } else if !on_mind.iter().any(|x| x.1 == j) { c.stats.pairs_out += 1; c.stats.toward_out += to as u64; }
                 }
             }
-            let e = Ep { start: tick, ctx: ws.iter().take(CTX_N).copied().collect(), chain: c.back.clone(), drives, absent, from: here, from_water, kind, target, arrived: false, ate: false, drank: false, slept: false, saw: vec![], surprised: false, end: tick, toward };
+            let ext = EpExt { tod, rd, hashed: c.ext_on, ..EpExt::default() };
+            let e = Ep { start: tick, ctx: ws.iter().take(CTX_N).copied().collect(), chain: c.back.clone(), drives, absent, from: here, from_water, kind, target, arrived: false, ate: false, drank: false, slept: false, saw: vec![], surprised: false, end: tick, toward, ext };
             c.stats.units += (e.ctx.len() + e.chain.iter().map(|x| x.len()).sum::<usize>() + e.absent.len()) as u64;
             c.stats.eps += 1;
             c.cur = Some(e);
@@ -308,12 +369,22 @@ impl Person {
         let ate = h0 >= 0 && h0 - hunger >= super::bighabit::FELT_DROP;
         let drank = t0 >= 0 && t0 - thirst >= super::bighabit::FELT_DROP;
         c.body = (hunger, thirst);
+        let r0 = c.rbody;
+        let felt = |k: usize| r0[k] >= 0 && lv[k] >= 0 && r0[k] - lv[k] >= super::bighabit::RH_FELT;
+        let (warmed, met, washed) = (felt(0), felt(1), felt(2));
+        c.rbody = lv;
         let e = c.cur.as_mut().unwrap();
         e.end = tick;
         if here >= 0 && here == e.target {
-            if !e.arrived { e.arrived = true; e.surprised = surprised; }
+            if !e.arrived { e.arrived = true; e.surprised = surprised; e.ext.arr_at = tick; }
+            let good0 = e.good3();
             if ate { e.ate = true; }
             if drank { e.drank = true; }
+            let soon = tick <= e.ext.arr_at + CONTIG;
+            if warmed && soon && dark { e.ext.warmed = true; }
+            if met && soon { e.ext.met = true; }
+            if washed && soon { e.ext.washed = true; }
+            if !good0 && e.good3() { e.ext.good_at = tick; }
             for &j in &e.absent.clone() { if seen_people.contains(&j) && !e.saw.contains(&j) { e.saw.push(j); } }
         }
     }
@@ -324,8 +395,10 @@ impl Person {
         let here = self.m.place_index_at(x, y).map_or(-1, |p| p as i32);
         let night = self.m.nights;
         let c = self.s5.as_mut().unwrap().chains.as_mut().unwrap();
-        if let Some(e) = c.cur.as_mut() { if here >= 0 && e.target == here { e.slept = true; e.arrived = true; } }
+        if let Some(e) = c.cur.as_mut() { if here >= 0 && e.target == here { if !e.good3() { e.ext.good_at = e.end; } e.slept = true; e.arrived = true; } }
         c.night(night);
+        // Habits S3: habits grown in sleep from what recurs (with growing on).
+        self.grow_night();
     }
 }
 

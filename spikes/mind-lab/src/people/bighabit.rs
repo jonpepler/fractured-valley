@@ -64,6 +64,21 @@ pub const REVIVE_AT: i32 = 500;
 pub const TELL_FUEL: i64 = 400;
 /// A broken prediction brings the place and the habit to mind this strongly (`tom::SURPRISE_CUE`).
 pub const SURPRISE_CUE: i32 = super::tom::SURPRISE_CUE;
+/// Habits S3 (`S5Config::stand_in`): a habit that fired and pushed something, at least this strong
+/// (its record of predictions kept), stands in for part of the think, which is cut (as stress of
+/// that cut would cut it) by 950 per mille times its strength past this point over the rest of
+/// the way to 1000, at most `STAND_MAX`. (A first version keyed it on firing × strength from
+/// 300: it bit on 140 thinks a valley-month, with cuts too small to change a think.)
+pub const STAND_AT: i32 = 400;
+pub const STAND_MAX: i32 = 700;
+/// Habits S3: a drop of at least this much in cold, loneliness or dirt is felt (warmed up, found
+/// company, got clean). Each rises or falls by more than this in a tick when it changes.
+pub const RH_FELT: i32 = 5;
+
+/// Habits S3: where a habit came from (hand-written, or grown in sleep from the mind's chains),
+/// and for a grown one the context it was compiled from.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Origin { pub grown: bool, pub night: u32, pub drive: u8, pub tod: u8, pub target: i32, pub good: u32, pub n: u32 }
 
 /// A prediction outstanding: where, about whom, until when, and whether the body got there.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -79,6 +94,8 @@ pub struct HStat {
     pub pushed_away: u64, pub followed_away: u64,
     /// Records told to this habit (only the kinds it watches).
     pub told: u64,
+    /// Habits S3: thinks this habit stood in for (cut shallower), and the cut summed (per mille).
+    pub stood: u64, pub stood_cut: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -113,6 +130,24 @@ pub struct BigHabits {
     /// (Review findings 1 and 5) bit 1: pushes worked out but not given to the mind (a shadow);
     /// bit 2: the habit's own node not cued. 0: both given (`S5Config::big_quiet`).
     pub quiet: u8,
+    /// Habits S3 (12.7, `S5Config::listen`): strength links run out of the habit node to the
+    /// places it pushes (`from` holds those places' nodes); inputs are read and nothing more.
+    pub listen: bool,
+    /// Habits S3 (12.9): this mind's walking pace (thousandths of a cell a tick).
+    pub pace: i32,
+    /// Habits S3: cheap telling (`S5Config::cheap_tell`): per habit, the (kind, act) pairs its
+    /// observe can use (`NONE` act: any), and sightings told only on a change of place.
+    pub cheap: bool,
+    pub acts: Vec<Option<Vec<(i32, i32)>>>,
+    /// Habits S3 (rhythms on): cold, loneliness and dirt at the last think (−1: none yet).
+    pub rh: bool, pub rbody: [i32; 3],
+    /// Habits S3 (rhythms on): the place I am at and since when (relief is told only soon after
+    /// getting somewhere: `chains::CONTIG`).
+    pub here_since: (i32, u32),
+    /// Habits S3: where each habit came from.
+    pub origin: Vec<Origin>,
+    /// Habits S3 (`S5Config::stand_in`): a strong firing cuts the think; the cut it replaced.
+    pub stand: bool, pub saved_cut: Option<i32>,
 }
 impl Hash for BigHabits {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -122,6 +157,10 @@ impl Hash for BigHabits {
         self.fired_now.hash(h); self.seen_told.hash(h); self.body.hash(h); self.path.hash(h);
         if self.out { 0x0du8.hash(h); }
         if self.quiet != 0 { 0x0eu8.hash(h); self.quiet.hash(h); }
+        if self.listen { 0x0fu8.hash(h); self.pace.hash(h); self.origin.hash(h); }
+        if self.cheap { 0x10u8.hash(h); }
+        if self.rh { 0x11u8.hash(h); self.rbody.hash(h); self.here_since.hash(h); }
+        if self.stand { 0x12u8.hash(h); self.saved_cut.hash(h); }
     }
 }
 impl BigHabits {
@@ -149,6 +188,23 @@ pub fn watched_kinds(d: &Desc) -> Option<Vec<i32>> {
     Some(all)
 }
 
+/// Habits S3 (cheap telling): the (kind, act) pairs a description's observe can use, read as
+/// `watched_kinds` reads kinds (`NONE` act: any act of that kind); `None`: any record.
+pub fn watched_acts(d: &Desc) -> Option<Vec<(i32, i32)>> {
+    fn leaves<'a>(e: &'a E, out: &mut Vec<&'a E>) { if let E::Op(Op::And, a, b) = e { leaves(a, out); leaves(b, out); } else { out.push(e); } }
+    let is = |x: &E, f: F| -> Option<i32> { if let E::Op(Op::Eq, a, b) = x { match (&**a, &**b) { (E::F(g), E::C(k)) | (E::C(k), E::F(g)) if *g == f => return Some(*k), _ => {} } } None };
+    let mut all = vec![];
+    for st in &d.observe {
+        let S::If(c, _) = st else { return None };
+        let mut ls = vec![]; leaves(c, &mut ls);
+        let k = ls.iter().find_map(|l| is(l, F::Kind))?;
+        let a = ls.iter().find_map(|l| is(l, F::Act)).unwrap_or(NONE);
+        all.push((k, a));
+    }
+    all.sort_unstable(); all.dedup();
+    Some(all)
+}
+
 /// How far the mind's ceiling for a think is cut by stress, as a threshold is: `x` kept at
 /// `1000 − stress × cut / 1000` per mille.
 fn cut_by_stress(x: i32, stress: i32, cut: i32) -> i32 { (x as i64 * (1000 - stress.clamp(0, 1000) as i64 * cut.clamp(0, 1000) as i64 / 1000) / 1000) as i32 }
@@ -159,6 +215,16 @@ impl Person {
         let only = self.s5.as_ref().map_or(0, |s| s.cfg.big_only);
         let out = self.s5.as_ref().is_some_and(|s| s.cfg.big_out);
         let quiet = self.s5.as_ref().map_or(0, |s| s.cfg.big_quiet);
+        let cfg = self.s5.as_ref().expect("habits live in a stage-5 person").cfg;
+        if cfg.listen {
+            // Habits S3 (12.7, 12.9): S1's habits in felt units, listening; or none (grown only).
+            let np = self.pnode.len();
+            self.s5.as_mut().unwrap().big = Some(Box::new(BigHabits { habits: vec![], bounds: vec![], push_bound: vec![], at_bound: vec![], node: vec![], from: vec![], ins: vec![], last_fire: vec![], pending: vec![], fired_now: vec![],
+                seen_told: vec![(i32::MIN, 0); np], body: (-1, -1), path: vec![], stats: vec![], out: false, watch: vec![], quiet, listen: true, pace: crate::habits::lang::felt::PACE_ONE, cheap: cfg.cheap_tell, acts: vec![],
+                rh: cfg.rhythms, rbody: [-1; 3], here_since: (NONE, 0), origin: vec![], stand: cfg.stand_in, saved_cut: None }));
+            if !cfg.hand_off { for (k, src) in kit::S1F.iter().enumerate() { if only == 0 || only & (1 << k) != 0 { self.hb_add(kit::load(src), None, START, Origin::default()); } } }
+            return;
+        }
         let descs: Vec<Desc> = kit::S1.iter().enumerate().filter(|(k, _)| only == 0 || only & (1 << k) != 0).map(|(_, s)| kit::load(s)).collect();
         let env: Vec<&Desc> = descs.iter().collect();
         let bounds: Vec<Bound> = descs.iter().map(|d| cost::bound(d, &env)).collect();
@@ -182,7 +248,35 @@ impl Person {
         let np = self.pnode.len();
         let s5 = self.s5.as_mut().expect("habits S1 live in a stage-5 person");
         s5.big = Some(Box::new(BigHabits { habits: descs.into_iter().map(|d| Habit::new(Arc::new(d))).collect(), bounds, push_bound, at_bound, node, from, ins,
-            last_fire: vec![u32::MAX; n], pending: vec![None; n], fired_now: vec![], seen_told: vec![(i32::MIN, 0); np], body: (-1, -1), path: vec![], stats: vec![HStat::default(); n], out, watch, quiet }));
+            last_fire: vec![u32::MAX; n], pending: vec![None; n], fired_now: vec![], seen_told: vec![(i32::MIN, 0); np], body: (-1, -1), path: vec![], stats: vec![HStat::default(); n], out, watch, quiet,
+            listen: false, pace: crate::habits::lang::felt::PACE_ONE, cheap: false, acts: vec![None; n], rh: false, rbody: [-1; 3], here_since: (NONE, 0), origin: vec![Origin::default(); n], stand: false, saved_cut: None }));
+    }
+
+    /// Habits S3 (listening): add a habit to this mind, as a node of its own. With a target place
+    /// (a grown habit's, from its chains), its first strength link runs to that place's node at
+    /// `start`; otherwise links are made as it pushes. Bounds are worked out against all its habits.
+    pub fn hb_add(&mut self, d: Desc, target: Option<i32>, start: i32, origin: Origin) -> usize {
+        let node = self.m.store.add_node(&format!("habit: {}", d.name), 0, 0, None, self.m.who);
+        let iv: Vec<u32> = d.node.as_ref().map_or(vec![], |n| n.inputs.iter().map(|i| match i { In::Concept(c) => self.m.store.id(c), _ => u32::MAX }).collect());
+        let mut from = vec![];
+        if let Some(pn) = target.and_then(|t| usize::try_from(t).ok()).and_then(|t| self.m.place_nodes.get(t).copied()) { self.m.store.add_link(node, pn, lt::ASSOC, start, 0); from.push(pn); }
+        let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
+        b.habits.push(Habit::new(Arc::new(d)));
+        let descs: Vec<Desc> = b.habits.iter().map(|x| (*x.desc).clone()).collect();
+        let env: Vec<&Desc> = descs.iter().collect();
+        b.bounds = descs.iter().map(|d| cost::bound(d, &env)).collect();
+        b.push_bound = descs.iter().map(|d| d.node.as_ref().map_or(vec![], |n| n.push.iter().map(|p| cost::view_bound(d, &p.view, &env)).collect())).collect();
+        b.at_bound = descs.iter().map(|d| d.node.as_ref().and_then(|n| n.expect.as_ref()).map_or(0, |x| cost::view_bound(d, &x.at, &env))).collect();
+        let d = descs.last().unwrap();
+        b.watch.push(watched_kinds(d)); b.acts.push(watched_acts(d));
+        b.node.push(node); b.from.push(from); b.ins.push(iv);
+        b.last_fire.push(u32::MAX); b.pending.push(None); b.stats.push(HStat::default()); b.origin.push(origin);
+        b.habits.len() - 1
+    }
+    /// Habits S3 (listening): the strength of habit `h`'s link out to a node (`START` if it has none yet).
+    fn hb_strength_to(&self, h: usize, to: u32) -> i32 {
+        let b = self.s5.as_ref().unwrap().big.as_ref().unwrap();
+        self.m.store.find(b.node[h], to, lt::ASSOC).map_or(START, |k| self.m.store.slow(k) as i32)
     }
 
     /// A habit's strength: its strongest link in (0 if dormant).
@@ -190,20 +284,31 @@ impl Person {
         let Some(b) = self.s5.as_ref().and_then(|s| s.big.as_ref()) else { return 0 };
         let n = b.node[h];
         if self.m.is_cold(n) { return 0; }
+        // (Habits S3, listening: its strongest link out; a habit that has pushed nothing yet holds
+        // its founding strength.)
+        if b.listen { return b.from[h].iter().filter_map(|&u| self.m.store.find(n, u, lt::ASSOC)).map(|k| self.m.store.slow(k) as i32).max().unwrap_or(START); }
         b.from[h].iter().filter_map(|&u| { let (x, y) = if b.out { (n, u) } else { (u, n) }; self.m.store.find(x, y, lt::ASSOC) }).map(|k| self.m.store.slow(k) as i32).max().unwrap_or(0)
     }
-    fn hb_kept(&mut self, h: usize) {
-        let (n, from, out) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.node[h], b.from[h].clone(), b.out) };
+    fn hb_kept(&mut self, h: usize, place: i32) {
+        let (n, from, out, listen) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.node[h], b.from[h].clone(), b.out, b.listen) };
         if self.m.is_cold(n) { return; }
         // Temperament sets how quickly a habit forms (12.5): a reactive mind, quicker.
         let rate = 150 + self.m.temperament.reactivity / 5;
+        if listen {
+            // (Habits S3, 12.7) the link out to the place it predicted grows.
+            if let Some(pn) = usize::try_from(place).ok().and_then(|p| self.m.place_nodes.get(p).copied()) { if self.m.store.find(n, pn, lt::ASSOC).is_some() { strengthen(&mut self.m, n, pn, lt::ASSOC, rate, None); } }
+            self.s5.as_mut().unwrap().big.as_mut().unwrap().stats[h].kept += 1;
+            return;
+        }
         for u in from { let (x, y) = if out { (n, u) } else { (u, n) }; if self.m.store.find(x, y, lt::ASSOC).is_some() { strengthen(&mut self.m, x, y, lt::ASSOC, rate, None); } }
         self.s5.as_mut().unwrap().big.as_mut().unwrap().stats[h].kept += 1;
     }
     fn hb_broken(&mut self, h: usize, place: i32) {
-        let (n, from, out) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.node[h], b.from[h].clone(), b.out) };
+        let (n, from, out, listen) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.node[h], b.from[h].clone(), b.out, b.listen) };
+        // (Habits S3, 12.7) the link out to the place it predicted weakens.
+        let from = if listen { usize::try_from(place).ok().and_then(|p| self.m.place_nodes.get(p).copied()).into_iter().collect() } else { from };
         if !self.m.is_cold(n) {
-            for u in from { let (x, y) = if out { (n, u) } else { (u, n) }; if let Some(k) = self.m.store.find(x, y, lt::ASSOC) { let w = self.m.store.slow(k) as i32; self.m.store.set_slow(k, (w * BROKEN_KEEP / 1000) as i16); } }
+            for u in from { let (x, y) = if out || listen { (n, u) } else { (u, n) }; if let Some(k) = self.m.store.find(x, y, lt::ASSOC) { let w = self.m.store.slow(k) as i32; self.m.store.set_slow(k, (w * BROKEN_KEEP / 1000) as i16); } }
         }
         let pn = usize::try_from(place).ok().and_then(|p| self.m.place_nodes.get(p).copied());
         let s5 = self.s5.as_mut().unwrap();
@@ -231,6 +336,10 @@ impl Person {
         let n = self.s5.as_ref().unwrap().big.as_ref().unwrap().habits.len();
         let mut out = None;
         let mut fuel = 0u64;
+        let pace = self.s5.as_ref().unwrap().big.as_ref().unwrap().pace;
+        // (Habits S3, stand-in) the most confident firing that pushed something.
+        let mut conf = 0i32;
+        let mut conf_h = usize::MAX;
         for h in 0..n {
             let (spec, node, ins) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.habits[h].desc.node.clone(), b.node[h], b.ins[h].clone()) };
             let Some(spec) = spec else { continue };
@@ -261,9 +370,12 @@ impl Person {
             let d = b.habits[h].desc.clone();
             let mut mine: Vec<(u32, i32)> = vec![];
             let mut top: Option<i32> = None;
+            // (Pushes are worked out before the strength scales them: with links out, the strength
+            // is the link to the place pushed first.)
+            let mut raw: Vec<(u32, i64)> = vec![];
             for (k, p) in spec.push.iter().enumerate() {
                 let a = if p.view.is_empty() { &d.ask } else { &d.views.iter().find(|v| v.0 == p.view).unwrap().1 };
-                let (r, used) = b.habits[h].query_mapped(&p.view, &q, b.push_bound[h][k], &b.habits, &geo);
+                let (r, used) = b.habits[h].query_paced(&p.view, &q, b.push_bound[h][k], &b.habits, &geo, pace);
                 b.stats[h].asks += 1; b.stats[h].ask_fuel += used as u64;
                 let ans = r.unwrap_or_default();
                 if k == 0 { top = ans.first().map(|x| x.0); }
@@ -271,17 +383,28 @@ impl Person {
                 let tops = ans.first().map_or(1, |x| x.1.max(1)) as i64;
                 for (v, sc) in ans {
                     let nn = match ty { Ty::Place => usize::try_from(v).ok().filter(|&p| geo.get(p).is_some_and(|g| g.0 > -900)).map(|p| self.m.place_nodes[p]), Ty::Entity => usize::try_from(v).ok().and_then(|j| self.pnode.get(j).copied()).filter(|&x| x != u32::MAX), _ => None };
-                    if let Some(nn) = nn { mine.push((nn, (p.gain as i64 * sc.max(0) as i64 / tops * f as i64 / 1000 * s as i64 / 1000) as i32)); }
+                    if let Some(nn) = nn { raw.push((nn, p.gain as i64 * sc.max(0) as i64 / tops * f as i64 / 1000)); }
                 }
             }
+            let listen = b.listen;
+            let top_node = top.and_then(|t| usize::try_from(t).ok()).filter(|&t| geo.get(t).is_some_and(|g| g.0 > -900)).map(|t| self.m.place_nodes[t]);
+            let s = match (listen, top_node) { (true, Some(tn)) => self.hb_strength_to(h, tn), _ => s };
+            let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
+            for (nn, r) in raw { mine.push((nn, (r * s as i64 / 1000) as i32)); }
+            if let (true, Some(tn)) = (listen, top_node) {
+                // (12.7) the habit's real link runs out to what it pushes: made on the first push.
+                if !b.from[h].contains(&tn) { b.from[h].push(tn); self.m.store.add_link(node, tn, lt::ASSOC, START, 0); }
+            }
+            let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
+            if top.is_some() && s > conf { conf = s; conf_h = h; }
             let mut pend = None;
             if let (Some(x), Some(tp)) = (&spec.expect, top) {
                 let place = if x.at.is_empty() { Some(tp) } else {
-                    let (r, used) = b.habits[h].query_mapped(&x.at, &q, b.at_bound[h], &b.habits, &geo);
+                    let (r, used) = b.habits[h].query_paced(&x.at, &q, b.at_bound[h], &b.habits, &geo, pace);
                     b.stats[h].asks += 1; b.stats[h].ask_fuel += used as u64;
                     r.ok().and_then(|a| a.first().map(|y| y.0))
                 };
-                if let Some(pl) = place { pend = Some(Pending { place: pl, who, until: tick + x.within as u32, arrived: false }); }
+                if let Some(pl) = place { pend = Some(Pending { place: pl, who, until: tick + x.ticks() as u32, arrived: false }); }
             }
             if let Some(tp) = top { b.stats[h].pushed += 1; if here != Some(tp) { b.stats[h].pushed_away += 1; } b.fired_now.push((h as u8, tp)); }
             let mut settle = None;
@@ -304,6 +427,14 @@ impl Person {
         }
         // (Review finding 4) habit work is charged to the think's budget.
         self.m.charged += fuel as i64;
+        // Habits S3 (stand-in): a confident habit stands in for part of this think.
+        let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
+        if b.stand && conf >= STAND_AT && conf_h != usize::MAX && b.quiet & 1 == 0 {
+            let cut = (((conf - STAND_AT) as i64 * 950 / (1000 - STAND_AT) as i64) as i32).min(STAND_MAX);
+            b.saved_cut = Some(self.m.depth_cut);
+            b.stats[conf_h].stood += 1; b.stats[conf_h].stood_cut += cut as u64;
+            self.m.depth_cut = self.m.depth_cut.max(cut);
+        }
         out
     }
 
@@ -315,7 +446,8 @@ impl Person {
             let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
             let mut fuel = 0i64;
             for h in 0..b.habits.len() {
-                if b.watch[h].as_ref().is_none_or(|k| k.contains(&r[F::Kind as usize])) {
+                let routed = if b.cheap { b.acts[h].as_ref().is_none_or(|v| v.iter().any(|&(k, a)| k == r[F::Kind as usize] && (a == NONE || a == r[F::Act as usize]))) } else { b.watch[h].as_ref().is_none_or(|k| k.contains(&r[F::Kind as usize])) };
+                if routed {
                     let lim = b.bounds[h].observe.max(TELL_FUEL);
                     let used = b.habits[h].observe(&r, lim).unwrap_or(lim);
                     b.stats[h].observe_fuel += used as u64; b.stats[h].told += 1;
@@ -325,18 +457,20 @@ impl Person {
                 let Some(x) = b.habits[h].desc.node.as_ref().and_then(|n| n.expect.clone()) else { continue };
                 if r[F::Kind as usize] == x.kind && (x.act == NONE || r[F::Act as usize] == x.act) && r[F::Place as usize] == p.place && (p.who == NONE || r[F::Who as usize] == p.who) && tick <= p.until {
                     b.pending[h] = None;
-                    kept.push(h);
+                    kept.push((h, p.place));
                 }
             }
             self.m.charged += fuel;
         }
-        for h in kept { self.hb_kept(h); }
+        for (h, pl) in kept { self.hb_kept(h, pl); }
     }
 
     /// After a think: whether the mind followed what was pushed, what the senses and body tell the
     /// habits, and open predictions (arrived, or past their window).
     pub fn hb_after(&mut self, w: &World, body: &crate::mind::Body) {
         if self.s5.as_ref().is_none_or(|s| s.big.is_none()) { return; }
+        // (Habits S3, stand-in) the think is over: its depth is as it was.
+        if let Some(c) = self.s5.as_mut().unwrap().big.as_mut().unwrap().saved_cut.take() { self.m.depth_cut = c; }
         let tick = w.tick;
         let tod = self.sensed_tod(w) as i32;
         let day = self.m.nights as i32;
@@ -355,7 +489,7 @@ impl Person {
         let seen: Vec<(usize, i32)> = self.m.last.percepts.iter().filter(|p| self.m.last.now(p)).filter_map(|p| (0..self.pnode.len()).find(|&j| j != self.i && self.pnode[j] == p.node).map(|j| (j, p.place.map_or(NONE, |x| x as i32)))).collect();
         for (j, pl) in seen {
             let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
-            if b.seen_told[j].0 == pl && tick < b.seen_told[j].1 + RETELL { continue; }
+            if b.seen_told[j].0 == pl && (b.cheap || tick < b.seen_told[j].1 + RETELL) { continue; }
             b.seen_told[j] = (pl, tick);
             self.hb_tell(rec_of(&[(F::Kind, kind::SEEN), (F::Who, j as i32), (F::Place, pl)]), tick, day, tod);
         }
@@ -371,6 +505,18 @@ impl Person {
                 let path = std::mem::take(&mut self.s5.as_mut().unwrap().big.as_mut().unwrap().path);
                 for k in 1..path.len() { if path[k - 1] != path[k] { self.hb_tell(rec_of(&[(F::Kind, kind::MOVED), (F::Place, path[k - 1]), (F::Next, path[k]), (F::Goal, pl)]), tick, day, tod); } }
             }
+        }
+        // Habits S3 (rhythms on): warming up, finding company and getting clean, felt as drops.
+        if self.s5.as_ref().unwrap().big.as_ref().unwrap().rh {
+            let lv = w.rhythms.as_ref().map_or([-1; 3], |r| r.body(self.i));
+            let (r0, hs) = { let b = self.s5.as_ref().unwrap().big.as_ref().unwrap(); (b.rbody, b.here_since) };
+            let hs = if hs.0 == pl { hs } else { (pl, tick) };
+            self.s5.as_mut().unwrap().big.as_mut().unwrap().here_since = hs;
+            // (Relief counts for this place only soon after getting here: temporal contiguity.)
+            let soon = pl != NONE && tick <= hs.1 + super::chains::CONTIG;
+            let dark = super::chains::warmth_is_the_place(w);
+            for (k, a) in [act::WARM, act::MEET, act::WASH].into_iter().enumerate() { if soon && (k != 0 || dark) && r0[k] >= 0 && r0[k] - lv[k] >= RH_FELT { self.hb_tell(rec_of(&[(F::Kind, kind::DID), (F::Act, a), (F::Place, pl)]), tick, day, tod); } }
+            self.s5.as_mut().unwrap().big.as_mut().unwrap().rbody = lv;
         }
         let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
         b.body = (hunger, thirst);
@@ -407,6 +553,8 @@ impl Person {
             b.fired_now.clear();
             b.path.clear();
             b.body = (-1, -1);
+            if b.rh { b.rbody = [-1; 3]; }
+            if let Some(c) = b.saved_cut.take() { self.m.depth_cut = c; }
         }
         for (h, p) in broken { self.hb_broken(h, p); }
     }

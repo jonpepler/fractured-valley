@@ -1,0 +1,182 @@
+//! Habits S3: listening (12.7), felt units (12.9), passive rhythms (12.8) and habits grown in
+//! sleep. The language's felt forms, the English and the card, the bound, determinism (pinned;
+//! threads and orders; native against wasm32 runs `hashes::habits_s3_runs` in determinism.rs),
+//! and that the new switches leave everything earlier as it was. The many-valley numbers are made
+//! by `--example habits_s1` (modes `hb2`, `rh`, `grow`, `skip`) and `--example habits_s3`.
+//! `cargo test --release --test habits_s3 -- --nocapture`
+use fv_mind_lab::habits::cost;
+use fv_mind_lab::habits::lang::{self, felt, rec_of, Desc, F, NONE};
+use fv_mind_lab::habits::run::Habit;
+use fv_mind_lab::habits::{card, english, kit};
+use fv_mind_lab::people::grow;
+
+fn s1f() -> Vec<Desc> { kit::S1F.iter().map(|s| kit::load(s)).collect() }
+fn grown_examples() -> Vec<Desc> { (0..grow::CONCEPT.len()).flat_map(|d| (0..6).map(move |k| lang::parse(&grow::desc_text(d, k, 120 + 15 * k as i32)).unwrap())).collect() }
+
+/// The felt forms parse, round-trip and check; an old habit's bytes are as before.
+#[test]
+fn felt_forms_round_trip() {
+    for d in s1f().into_iter().chain(grown_examples()) {
+        assert_eq!(lang::parse(&d.to_string()).unwrap(), d, "text round trip: {}", d.name);
+        assert_eq!(Desc::decode(&d.encode()).unwrap(), d, "binary round trip: {}", d.name);
+    }
+    for (a, b) in kit::S1.iter().zip(kit::S1F.iter()) { let (a, b) = (kit::load(a), kit::load(b)); assert_eq!(a.name, b.name); assert_ne!(a.digest(), b.digest()); }
+    for bad in [
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place (walk 0) 1)))"#,
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place (cells 5) 1)))"#,
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (val (walk who place))))"#,
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (val (since who))))"#,
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place 5 1)) (expect did eat (hours 2)))"#,
+    ] { assert!(lang::parse(bad).is_err(), "should refuse: {bad}"); }
+}
+
+/// 12.9: no felt habit's English or card speaks of cells or ticks; the conversions are exact at
+/// one cell a tick, so S1's felt habits answer as the old ones do.
+#[test]
+fn felt_english_has_no_cells_or_ticks() {
+    let all: Vec<Desc> = s1f().into_iter().chain(grown_examples()).collect();
+    let env: Vec<&Desc> = all.iter().collect();
+    for d in &all {
+        let st = english::statements(d);
+        for s in &st {
+            println!("{}: {s}", d.name);
+            for w in ["cell", "tick"] { assert!(!s.contains(w), "{}: '{w}' in {s}", d.name); }
+        }
+        let c = card::card(d, &env, None);
+        let text: String = c.split("<details>").next().unwrap().to_string();
+        for w in [" cells", " ticks"] { assert!(!text.contains(w), "{}: '{w}' on the card", d.name); }
+    }
+    assert_eq!(felt::walk_min(20, felt::PACE_ONE), 80);
+    assert_eq!(felt::cells(80, felt::PACE_ONE), 20);
+    assert_eq!(felt::ticks(480), 120);
+    let fed = english::statements(&kit::load(kit::FED_NEARBY_F));
+    assert_eq!(fed[3], "Then I think of the place within about an hour and a half's walk of here where I last ate (as strongly as 1000 at most).");
+    assert_eq!(fed[4], "I expect to eat there within half a day. If I get there and it doesn't happen, I'm surprised, and this habit weakens.");
+    let g = english::statements(&lang::parse(&grow::desc_text(0, 1, 120)).unwrap());
+    for s in &g { println!("{s}"); }
+    assert_eq!(g[0], "When I'm hungry and it's morning:");
+    assert_eq!(g[1], "I remember \u{201c}ate\u{201d}: the place where I last ate in the morning, and when.");
+    assert_eq!(g[2], "Whenever I eat in the morning, I note the place in \u{201c}ate\u{201d}.");
+    assert_eq!(g[3], "Then I think of where I last ate in the morning (as strongly as 800 at most).");
+    assert_eq!(g[4], "I expect to eat there within a couple of hours. If I get there and it doesn't happen, I'm surprised, and this habit weakens.");
+}
+
+/// The felt habits answer exactly as S1's own, on random records and a random map (one cell a
+/// tick), and stay within their static bounds.
+#[test]
+fn felt_s1_answers_as_s1() {
+    let (old, new): (Vec<Desc>, Vec<Desc>) = (kit::S1.iter().map(|s| kit::load(s)).collect(), s1f());
+    let (eo, en): (Vec<&Desc>, Vec<&Desc>) = (old.iter().collect(), new.iter().collect());
+    let mut ho: Vec<Habit> = old.iter().map(|d| Habit::from(d.clone())).collect();
+    let mut hn: Vec<Habit> = new.iter().map(|d| Habit::from(d.clone())).collect();
+    let geo: Vec<(i32, i32)> = (0..80).map(|k| (fv_mind_lab::rng::hash(3, k, 0, 1) % 64, fv_mind_lab::rng::hash(3, k, 1, 1) % 40)).map(|(x, y)| (x as i32, y as i32)).collect();
+    let r = |k: u64, s: u64, m: u64| (fv_mind_lab::rng::hash(11, k, s, 2) % m) as i32;
+    for k in 0..4000u64 {
+        let rec = rec_of(&[(F::Kind, 1 + r(k, 0, 6)), (F::Act, 1 + r(k, 1, 3)), (F::Who, r(k, 2, 30)), (F::Place, r(k, 3, 80)), (F::Next, r(k, 4, 80)), (F::Goal, r(k, 5, 80)), (F::Tick, k as i32)]);
+        for h in 0..ho.len() { ho[h].observe(&rec, 10_000).unwrap(); hn[h].observe(&rec, 10_000).unwrap(); }
+        let q = rec_of(&[(F::Who, r(k, 6, 30)), (F::Place, if k % 7 == 0 { NONE } else { r(k, 7, 80) }), (F::Tick, k as i32 + r(k, 8, 120))]);
+        for h in 0..ho.len() {
+            let bn = cost::bound(&new[h], &en);
+            let (a, _) = ho[h].query_mapped("", &q, cost::bound(&old[h], &eo).ask, &ho, &geo);
+            let (b, used) = hn[h].query_paced("", &q, bn.ask, &hn, &geo, felt::PACE_ONE);
+            assert_eq!(a, b, "{} answers differently", new[h].name);
+            assert!(used <= bn.ask);
+        }
+    }
+}
+
+/// The grower's integer test: above the null only with enough repeats, and only when the
+/// context predicts the place beyond its base rate.
+#[test]
+fn grower_test_is_above_the_null_only_when_context_decides() {
+    // All of the place's 20 good outcomes fell in a context holding a sixth of the choices.
+    assert!(grow::significant(20, 20, 100, 600).is_some());
+    // Spread as the context is: not above the null.
+    assert!(grow::significant(4, 24, 100, 600).is_none());
+    assert!(grow::significant(5, 30, 100, 600).is_none());
+    // Too few repeats, however concentrated.
+    assert!(grow::significant(4, 4, 10, 600).is_none());
+}
+
+use fv_mind_lab::hashes::habits_s3_runs;
+use fv_mind_lab::village::runs::{run, run_with, Setup};
+use fv_mind_lab::village::year::{run_measured, YearSetup};
+
+const PINNED: [u64; 5] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x43881b908d71f677, 0x3c3d7466a341d15a, 0x9c96a48bddb22a82];
+
+#[test]
+fn habits_s3_runs_give_identical_pinned_hashes() {
+    let (a, b) = (habits_s3_runs(), habits_s3_runs());
+    for (n, x) in &a { println!("{x:#018x}  {n}"); }
+    assert_eq!(a, b);
+    assert_eq!(a.iter().map(|x| x.1).collect::<Vec<_>>(), PINNED, "a pinned hash moved: behaviour changed");
+}
+
+#[test]
+fn habits_s3_same_hash_on_any_thread_count_and_any_order() {
+    let n = 12;
+    let fwd: Vec<usize> = (0..n).collect();
+    let rev: Vec<usize> = (0..n).rev().collect();
+    let mut shuf = fwd.clone();
+    for i in (1..n).rev() { let j = (fv_mind_lab::rng::hash(19, i as u64, 0, 0x5f) % (i as u64 + 1)) as usize; shuf.swap(i, j); }
+    let mut s = Setup::new(5, n, 8); s.apply_mode("s5+once+sight+rh+grow+hb2+skip");
+    let (r0, v0) = run(&s, 1, None);
+    let grown: usize = v0.folk.iter().filter_map(|p| p.s5().and_then(|x| x.big.as_ref())).map(|b| b.origin.iter().filter(|o| o.grown).count()).sum();
+    println!("grown habits in 8 days: {grown}");
+    assert!(grown > 0, "nothing grew: the run doesn't test growing");
+    for t in [1, 2, 4, 8] { for (name, o) in [("in order", &fwd), ("reversed", &rev), ("shuffled", &shuf)] {
+        let h = run(&s, t, Some(o)).0.hash;
+        println!("{t} thread(s), minds {name}: {h:#018x}");
+        assert_eq!(h, r0.hash);
+    } }
+    let mut y = YearSetup::new(6, 3); y.apply_mode("s5+once+sight+rh+grow+hb2+n4");
+    let yr = run_measured(&y, 1, None, false).0.hash;
+    let yrev: Vec<usize> = (0..12).rev().collect();
+    for t in [2, 4] { assert_eq!(run_measured(&y, t, Some(&yrev), false).0.hash, yr); }
+    // Each new switch is in the hash.
+    let h = |m: &str| { let mut s = Setup::new(5, n, 3); s.apply_mode(m); run(&s, 1, None).0.hash };
+    let base = h("s5+once+sight");
+    let mut seen = vec![base];
+    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
+}
+
+/// With rhythms on, recording chains still changes no choice (the lives are tick for tick the same).
+#[test]
+fn recording_chains_with_rhythms_changes_no_choice() {
+    for seed in 1..=2 {
+        let lives = |mode: &str| {
+            let mut s = Setup::new(seed, 14, 4); s.apply_mode(mode);
+            let mut where_: Vec<(i32, i32)> = vec![];
+            let (_, v) = run_with(&s, 1, None, &mut |v, _| { for q in &v.w.people { where_.push((q.x, q.y)); } });
+            (where_, v.folk.iter().map(|p| p.m.state_hash()).fold(0u64, |a, x| a.rotate_left(7) ^ x))
+        };
+        assert_eq!(lives("s5+once+sight+rh"), lives("s5+once+sight+rh+chains"), "seed {seed}");
+    }
+}
+
+/// A grown habit is an ordinary habit node: its English, card and bound come from the language,
+/// its strength is its link out to the place it pushes, and every grown place in a short run is
+/// one the mind knows.
+#[test]
+fn grown_habits_are_ordinary_habit_nodes() {
+    let mut s = Setup::new(5, 12, 8); s.apply_mode("s5+once+sight+rh+grow");
+    let (_, v) = run(&s, 1, None);
+    let mut k = 0;
+    for p in &v.folk {
+        let Some(b) = p.s5().and_then(|x| x.big.as_ref()) else { continue };
+        let env: Vec<&Desc> = b.habits.iter().map(|h| &*h.desc).collect();
+        for h in 0..b.habits.len() {
+            let o = b.origin[h];
+            assert!(o.grown);
+            let d = &b.habits[h].desc;
+            assert_eq!(lang::parse(&d.to_string()).unwrap(), **d);
+            assert!(english::statements(d).iter().all(|s| !s.contains("tick") && !s.contains("cell")));
+            assert!(card::card(d, &env, None).contains("Decisions"));
+            assert!(p.m.place_learnt(o.target as usize));
+            assert!(cost::bound(d, &env).ask <= 16, "{}: ask bound {}", d.name, cost::bound(d, &env).ask);
+            println!("person {}: {} ({} good of {}; strength {})", p.i, d.name, o.good, o.n, p.hb_strength(h));
+            k += 1;
+        }
+    }
+    assert!(k > 0);
+}

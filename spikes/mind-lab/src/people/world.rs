@@ -208,6 +208,9 @@ pub struct World {
     /// below `DIM` in the west (`None` while it is brighter, or in the east). Hashed only when on.
     pub light_drowsy: bool,
     pub dim_at: Option<u32>,
+    /// Habits S3 (12.8): the passive rhythms (cold after dark, social need, dirt, fruit ripening on
+    /// a cycle; `rhythms`). Hashed only when present.
+    pub rhythms: Option<Box<super::rhythms::Rhythms>>,
 }
 
 /// Round 2, stage 6: the light at which evening sleepiness sets in (the sun low in the west). At
@@ -333,7 +336,7 @@ impl World {
             t(SPRING, Kind::Water, "the spring", 40 + j(9), 6 + j(10)),
         ];
         let people = (0..PEOPLE).map(|_| Person { x: 10, y: 23, px: 10, py: 23, thirst: 200, asleep: false, drinks: 0, pain: 0, gored: 0, first_drink: None, away: false }).collect();
-        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None }
+        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None }
     }
     /// Evening sleepiness (stage 3): from dusk it rises from 400 by 10 a tick, to 900.
     pub fn drowsy(&self) -> i32 { if self.dusk { (400 + 10 * (self.tick - self.dusk_at) as i32).min(900) } else { 0 } }
@@ -546,6 +549,8 @@ impl World {
         let n = self.people.len();
         let (sw, sh) = self.size;
         let mut air = vec![];
+        // (Habits S3: meals before the tick, for the rhythms' dirt.)
+        let meals0: Vec<u32> = if self.rhythms.is_some() { self.village.as_ref().map_or(vec![], |v| v.meals.clone()) } else { vec![] };
         for (i, d) in deeds.iter().enumerate() {
             if let Some(a) = d.action.filter(|_| self.people[i].gored < DOWN_AFTER) {
                 let p = &mut self.people[i];
@@ -706,8 +711,15 @@ impl World {
         if let Some(v) = &mut self.village {
             for h in v.hunger.iter_mut() { *h = (*h + HUNGER_RATE).min(1000); }
             for h in v.boar_hunger.iter_mut() { *h = (*h + 2).min(1000); }
-            for b in v.bushes.iter_mut() { if b.regrow > 0 && tick % b.regrow == 0 { b.servings = (b.servings + 1).min(b.max); } }
+            let rh = self.rhythms.as_deref();
+            for b in v.bushes.iter_mut() {
+                // (Habits S3, rhythms: a bush regrows only in its ripening window, `RIPE_SPEED` times as fast.)
+                let every = match rh { None => b.regrow, Some(_) => (b.regrow / super::rhythms::RIPE_SPEED).max(1) };
+                if b.regrow > 0 && tick % every == 0 && rh.is_none_or(|r| r.ripening(b.id, tick)) { b.servings = (b.servings + 1).min(b.max); }
+            }
         }
+        // Habits S3 (12.8): the passive rhythms, when on.
+        if self.rhythms.is_some() { super::rhythms::step(self, &meals0); }
         for (i, p) in self.people.iter_mut().enumerate() {
             if p.asleep { p.asleep = false; }
             p.thirst = (p.thirst + 2).min(1000);
@@ -733,6 +745,7 @@ impl World {
         if self.size != (GRID_W, GRID_H) { 0x51_u8.hash(h); self.size.hash(h); }
         if let Some(x) = &self.seasons { 0x5e_u8.hash(h); x.hash(h); }
         if self.light_drowsy { 0x1d_u8.hash(h); self.dim_at.hash(h); }
+        if let Some(r) = &self.rhythms { 0x87_u8.hash(h); r.hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
 }

@@ -42,7 +42,10 @@ pub struct Ids { pub thirst: u32, pub fatigue: u32, pub pain: u32, pub water: u3
     pub hunger: u32, pub food: u32, pub animal: u32,
     /// Round 2, stage 5: the time-of-day nodes (`api::TOD_NAMES`), sensed from the light (the
     /// stage-5 village's species only; `u32::MAX` otherwise).
-    pub tod: [u32; super::api::TOD_N] }
+    pub tod: [u32; super::api::TOD_N],
+    /// Habits S3 (12.8): the rhythm drives a body senses: cold, lonely, dirty (`u32::MAX` unless the
+    /// species is built with rhythms).
+    pub cold: u32, pub lonely: u32, pub dirty: u32 }
 
 /// The founding links a person's temperament sets: the fox's three (aggression to anger), and
 /// (stage 3) reactivity to keeping still: a reactive person's thought of danger runs more to
@@ -62,7 +65,7 @@ pub struct People { pub species: Species, pub ids: Ids,
 /// The people species (built once per process).
 pub fn people() -> Arc<People> {
     static P: OnceLock<Arc<People>> = OnceLock::new();
-    P.get_or_init(|| Arc::new(build(false, super::world::PEOPLE, false))).clone()
+    P.get_or_init(|| Arc::new(build(false, super::world::PEOPLE, false, false))).clone()
 }
 
 /// Stage 5: the village's people species for a valley of `n` people (built once per `n`, so every
@@ -71,16 +74,19 @@ pub fn people() -> Arc<People> {
 pub fn village_people(n: usize) -> Arc<People> { village_people_with(n, false) }
 /// Round 2, stage 5: the village's species with a sense of the time of day (`tod`): six
 /// time-of-day nodes appended at the end of the base, so every earlier concept id is the same.
-pub fn village_people_with(n: usize, tod: bool) -> Arc<People> {
-    static V: std::sync::Mutex<Vec<(usize, bool, Arc<People>)>> = std::sync::Mutex::new(Vec::new());
+pub fn village_people_with(n: usize, tod: bool) -> Arc<People> { village_people_rh(n, tod, false) }
+/// Habits S3 (12.8): the village's species, with the rhythm drives appended at the end of the base
+/// when `rhythms` (so every earlier concept id is the same, and without it the base is as before).
+pub fn village_people_rh(n: usize, tod: bool, rhythms: bool) -> Arc<People> {
+    static V: std::sync::Mutex<Vec<(usize, bool, bool, Arc<People>)>> = std::sync::Mutex::new(Vec::new());
     let mut v = V.lock().unwrap();
-    if let Some(p) = v.iter().find(|x| x.0 == n && x.1 == tod) { return p.2.clone(); }
-    let p = Arc::new(build(true, n, tod));
-    v.push((n, tod, p.clone()));
+    if let Some(p) = v.iter().find(|x| x.0 == n && x.1 == tod && x.2 == rhythms) { return p.3.clone(); }
+    let p = Arc::new(build(true, n, tod, rhythms));
+    v.push((n, tod, rhythms, p.clone()));
     p
 }
 
-fn build(village: bool, n: usize, with_tod: bool) -> People {
+fn build(village: bool, n: usize, with_tod: bool, with_rhythms: bool) -> People {
     let t = Temperament::MEDIUM;
     let mut b = Builder::new(PEOPLE_SPECIES);
     let thirst = b.node("thirst", -200, tag::BODY, None);
@@ -149,8 +155,20 @@ fn build(village: bool, n: usize, with_tod: bool) -> People {
         b.link(tod[super::api::NIGHT_TOD], rest, lt::ASSOC, 800);
         b.link(tod[super::api::NIGHT_TOD], fatigue, lt::ASSOC, 400);
     }
+    // Habits S3 (12.8): the rhythm drives, as concepts every body senses (appended last). Founded,
+    // as hunger wants food: cold wants comfort (which a person's camp is linked with), loneliness
+    // brings people to mind, and dirt brings water to mind (weakly). No habit is written for them.
+    let (mut cold, mut lonely, mut dirty) = (u32::MAX, u32::MAX, u32::MAX);
+    if with_rhythms {
+        cold = b.node("cold", -200, tag::BODY, None);
+        lonely = b.node("lonely", -150, tag::BODY, None);
+        dirty = b.node("dirty", -100, tag::BODY, None);
+        b.link(cold, comfort, lt::WANTS, 600);
+        b.link(lonely, person, lt::WANTS, 500);
+        b.link(dirty, water, lt::ASSOC, 300);
+    }
     b.canonical();
-    let ids = Ids { thirst, fatigue, pain, water, danger, rest, anger, loss, comfort, person, truth, lie, mistake, debt, note, landmark, dry, boar, flee, fight, call, freeze, hold, aid, ally, cry, hunger, food, animal, tod };
+    let ids = Ids { thirst, fatigue, pain, water, danger, rest, anger, loss, comfort, person, truth, lie, mistake, debt, note, landmark, dry, boar, flee, fight, call, freeze, hold, aid, ally, cry, hunger, food, animal, tod, cold, lonely, dirty };
     let resp = crate::mind::Responses { flee, fight, call, freeze, hold, aid, ally, cry };
     let roles = Roles { hunger: thirst, fatigue, pain, food: water, danger, rest, anger, loss, comfort, resp: Some(resp), hunger2: hunger, food2: food };
     let concept = |k: Kind| match k {

@@ -32,7 +32,8 @@ pub fn e_cost(d: &Desc, e: &E, env: Env, depth: u8) -> i64 {
         E::If(c, a, b) => e_cost(d, c, env, depth) + e_cost(d, a, env, depth).max(e_cost(d, b, env, depth)),
         E::Get(i, k, _) => k.iter().map(|x| e_cost(d, x, env, depth)).sum::<i64>() + probes(cap(d, *i)),
         E::Sub(u, v, q, _) => sub_cost(d, *u, v, q, env, depth),
-        E::Dist(a, b) => e_cost(d, a, env, depth) + e_cost(d, b, env, depth) + 1,
+        E::Dist(a, b) | E::Walk(a, b) => e_cost(d, a, env, depth) + e_cost(d, b, env, depth) + 1,
+        E::Since(a) => e_cost(d, a, env, depth),
     }
 }
 
@@ -62,7 +63,7 @@ pub fn a_cost(d: &Desc, a: &A, env: Env, depth: u8) -> i64 {
         A::Sub(u, v, q) => sub_cost(d, *u, v, q, env, depth),
         A::Make(_, _, _, g) => g.budget as i64,
         // Every entry scanned (at most the cap), then at most `n` given.
-        A::Near(i, c, _, n) => e_cost(d, c, env, depth) + cap(d, *i) as i64 + *n as i64,
+        A::Near(i, c, _, n) | A::NearWalk(i, c, _, n) => e_cost(d, c, env, depth) + cap(d, *i) as i64 + *n as i64,
     }
 }
 

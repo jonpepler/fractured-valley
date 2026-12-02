@@ -40,7 +40,7 @@ use crate::people::person::{Person, Traits};
 use crate::people::scenarios::{DAY, NIGHT};
 use crate::people::seasons::{self, Seasons};
 use crate::people::sim::{Pool, Valley};
-use crate::people::species::{village_people_with, Founding, CALL_HABIT};
+use crate::people::species::{Founding, CALL_HABIT};
 use crate::people::stage5::{S5Config, Stage5};
 use crate::people::tom;
 use crate::people::world::{self as pw, Beast, Bush, Deer, Event, FoxBody, Kind, Thing, VillageState, World, CAMP, DEER_ID, GRID_H, GRID_W, OAK, PLACE_RADIUS, ROCK, SIGHT, SPRING, STREAM, WINDMILL};
@@ -129,10 +129,17 @@ impl YearSetup {
                 // Habits S1 and S2.
                 "hb" => self.cfg.big_habits = true,
                 "chains" => self.cfg.chains = true,
+                // Habits S3 (as in `runs::Setup::apply_mode`).
+                "hb2" => { self.cfg.big_habits = true; self.cfg.listen = true; }
+                "rh" => self.cfg.rhythms = true,
+                "grow" => { self.cfg.big_habits = true; self.cfg.listen = true; self.cfg.grow = true; self.cfg.chains = true; self.cfg.cheap_tell = true; }
+                "ctell" => self.cfg.cheap_tell = true,
+                "skip" => self.cfg.stand_in = true,
                 _ if part.starts_with('n') && part[1..].parse::<usize>().is_ok() => { let k = part[1..].parse().unwrap(); self.sizes = Some(vec![k; VILLAGES]); }
                 _ => {}
             }
         }
+        if self.cfg.grow && !mode.split('+').any(|p| p == "hb2") { self.cfg.hand_off = true; }
     }
     pub fn sizes(&self) -> Vec<usize> { self.sizes.clone().unwrap_or_else(|| sizes_for(self.seed)) }
 }
@@ -236,7 +243,8 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
     }
     for d in 0..s.days { w.script.push((d * DAY + NIGHT, Event::Night)); }
 
-    let sp = village_people_with(n, true);
+    let sp = crate::people::species::village_people_rh(n, true, s.cfg.rhythms);
+    if s.cfg.rhythms { let ids: Vec<u32> = w.village.as_ref().unwrap().bushes.iter().map(|b| b.id).collect(); w.rhythms = Some(Box::new(crate::people::rhythms::Rhythms::new(s.seed, n, &ids))); }
     // Feelings: stage 5's seeded feelings within a village; none either way between villages.
     let fv: Vec<(Vec<Vec<i32>>, Vec<Vec<i32>>)> = (0..VILLAGES).map(|k| feelings(village_seed(s.seed, k), sizes[k])).collect();
     // A founding view of the world for each village: its own things under their words (the ids
