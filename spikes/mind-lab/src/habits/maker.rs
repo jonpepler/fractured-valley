@@ -83,7 +83,7 @@ pub fn build(want: F, from: i32, shape: &Shape, cap: u16) -> Desc {
             let mut forget = vec![];
             if matches!(cell, Cell::Votes(_) | Cell::Hist(_)) { forget.push(S::Fade(0, 3)); if back { forget.push(S::Fade(1, 3)); } }
             let name = format!("made({}{})", feats.iter().map(|&f| feat_text(f)).collect::<Vec<_>>().join(" "), if back { " backoff" } else { "" });
-            Desc { name, slots, observe: vec![S::If(is_kind(from), body)], ask, forget, uses: vec![], views: vec![] }
+            Desc { name, slots, observe: vec![S::If(is_kind(from), body)], ask, forget, uses: vec![], views: vec![], node: None }
         }
         Shape::Map { both, avoid, journeys } => {
             let mut slots = vec![Slot { name: "map".into(), key: vec![Ty::Place], cell: Cell::Votes(4), cap, val: Ty::Place }];
@@ -111,7 +111,7 @@ pub fn build(want: F, from: i32, shape: &Shape, cap: u16) -> Desc {
             // Views, so other habits can build on the map (9.10, the owner: a map is a building block):
             // the way to a goal, and a place's neighbours.
             let views = vec![("route".to_string(), A::Path(0, E::F(F::Place), E::F(F::Goal), 16, av)), ("near".to_string(), A::Top(0, vec![E::F(F::Place)], 4))];
-            Desc { name, slots, observe, ask, forget, uses: vec![], views }
+            Desc { name, slots, observe, ask, forget, uses: vec![], views, node: None }
         }
     }
 }

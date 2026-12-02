@@ -70,6 +70,14 @@ pub mod kind {
     pub const NAMES: [&str; 7] = ["none", "seen", "did", "told", "surprise", "asked", "moved"];
 }
 
+/// Habits S1: what a `did` record says was done (the `act` field), as a body senses it.
+pub mod act {
+    pub const EAT: i32 = 1;
+    pub const DRINK: i32 = 2;
+    pub const SLEEP: i32 = 3;
+    pub const NAMES: [&str; 4] = ["none", "eat", "drink", "sleep"];
+}
+
 /// A record: what a habit observes, and what it is asked.
 pub type Rec = [i32; NF];
 pub fn rec() -> Rec { [NONE; NF] }
@@ -113,6 +121,9 @@ pub enum E {
     /// through one of its views ("" for its main answer), with a query built here; the value
     /// ranked `n`. Its cost comes out of this call's fuel.
     Sub(u8, String, Vec<(F, E)>, u8),
+    /// Habits S1: how far apart two of the mind's places are, in cells (missing if either is not a
+    /// place the mind knows). Reads the mind's own map, passed in with the call.
+    Dist(Box<E>, Box<E>),
 }
 
 /// What a slot's entries hold.
@@ -178,6 +189,43 @@ pub enum A {
     /// The habit-maker's search (see `maker`): from the slot of questions asked, the ring of
     /// records, and the library slot, under the grammar.
     Make(u8, u8, u8, Box<Grammar>),
+    /// Habits S1: of a slot keyed by one place, the `n` places within `radius` cells of a place,
+    /// ranked by what their cells hold (highest first: for a `last` cell of ticks, the latest).
+    /// Score 1000 for the first, then 100 less for each. Scans the slot (at most its cap).
+    Near(u8, E, i32, u8),
+}
+
+/// Habits S1 (decisions 12.1, 12.3): **a habit as a big node.** What it listens to (nodes of the
+/// mind), what it pushes back (more activation on the mind's nodes: the mind still chooses), and
+/// what it predicts will follow. A description without one is a habit of the old kind, and its
+/// binary form (and digest) is unchanged.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum In {
+    /// A concept every mind of the species has, by name ("hunger", "evening").
+    Concept(String),
+    /// Someone on my mind who is not in sight: binds `who`.
+    Someone,
+    /// The place I am at: binds `place`.
+    Here,
+}
+/// What a firing pushes: the answer of a view ("" for the main answer), grounded onto the mind's
+/// own nodes by the answer's type (a place onto its place node, an entity onto its node), at most
+/// `gain` for the best value (the others in proportion), times how strongly the habit fires and
+/// how strong it is.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct Push { pub view: String, pub gain: i32 }
+/// What a firing predicts: a record of this kind (and act, if not `NONE`) at the place it pushed
+/// first (or the best place of the view `at`, if named), about the same `who` if one is bound,
+/// within this many ticks.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct Expect { pub kind: i32, pub act: i32, pub within: i32, pub at: String }
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct NodeSpec {
+    /// All the inputs together (the weakest sets how strongly it fires), or any of them (the strongest).
+    pub all: bool,
+    pub inputs: Vec<In>,
+    pub push: Vec<Push>,
+    pub expect: Option<Expect>,
 }
 
 /// A feature a habit-maker may key a table on.
@@ -228,7 +276,10 @@ pub struct Grammar {
 pub struct Desc { pub name: String, pub slots: Vec<Slot>, pub observe: Vec<S>, pub ask: A, pub forget: Vec<S>,
     /// Round-2 revision (composition): the other habits (by name) this one may ask, and further
     /// named answers ("views") other habits may ask this one for.
-    pub uses: Vec<String>, pub views: Vec<(String, A)> }
+    pub uses: Vec<String>, pub views: Vec<(String, A)>,
+    /// Habits S1: the habit as a node of the mind (inputs, pushes, a prediction); `None`: a habit of
+    /// the old kind, asked by code.
+    pub node: Option<Box<NodeSpec>> }
 
 // ------------------------------------------------------------------------------- checking
 
@@ -253,6 +304,12 @@ impl Desc {
         for st in self.observe.iter().chain(&self.forget) { self.check_s(st)?; if s_has_sub(st) { return err("a sub-habit can only be asked from an answer".into()); } }
         if self.uses.len() > 8 || self.views.len() > 8 { return err("at most 8 uses and 8 views".into()); }
         for (_, v) in &self.views { self.check_a(v)?; }
+        if let Some(n) = &self.node {
+            if n.inputs.len() > 8 || n.push.len() > 4 { return err("at most 8 inputs and 4 pushes".into()); }
+            for p in &n.push { if !p.view.is_empty() && !self.views.iter().any(|v| v.0 == p.view) { return err(format!("push of a view it doesn't have: {}", p.view)); } if !(0..=1000).contains(&p.gain) { return err("a push's gain is 0..1000".into()); } }
+            if let Some(x) = &n.expect { if !(1..=6).contains(&x.kind) || x.within <= 0 { return err("expect: a kind of record and a positive window".into()); }
+                if !x.at.is_empty() && !self.views.iter().any(|v| v.0 == x.at) { return err(format!("expect at a view it doesn't have: {}", x.at)); } }
+        }
         self.check_a(&self.ask)
     }
     fn slot(&self, i: u8) -> Result<&Slot, CheckError> { self.slots.get(i as usize).ok_or_else(|| CheckError(format!("{}: no slot {i}", self.name))) }
@@ -275,6 +332,7 @@ impl Desc {
             E::If(c, a, b) => { self.ty_e(c)?; let (ta, tb) = (self.ty_e(a)?, self.ty_e(b)?); if compat(ta, tb) { if ta == Ty::Int { tb } else { ta } } else { return Err(CheckError(format!("{}: if branches differ", self.name))); } }
             E::Get(i, key, rd) => { let s = self.check_key(*i, key)?; match rd { Rd::Top(_) => s.val, Rd::At => Ty::Tick, _ => Ty::Int } }
             E::Sub(u, _, q, _) => { self.check_use(*u)?; for (_, e) in q { self.ty_e(e)?; } Ty::Int }
+            E::Dist(a, b) => { for x in [a, b] { let t = self.ty_e(x)?; if !compat(t, Ty::Place) { return Err(CheckError(format!("{}: dist takes places, given {}", self.name, TY_NAMES[t as usize]))); } } Ty::Int }
         })
     }
     fn check_use(&self, u: u8) -> Result<(), CheckError> { if (u as usize) < self.uses.len() { Ok(()) } else { Err(CheckError(format!("{}: no sub-habit {u}", self.name))) } }
@@ -299,17 +357,23 @@ impl Desc {
             A::Path(i, a, b, n, av) => { let s = self.check_key(*i, &[E::C(0)])?; if s.val != Ty::Place && s.val != Ty::Int { return Err(CheckError(format!("{}: path needs a map of places", self.name))); } self.ty_e(a)?; self.ty_e(b)?; if *n == 0 || *n > 32 { return Err(CheckError(format!("{}: path length 1..32", self.name))); } if let Some((j, _)) = av { self.check_key(*j, &[E::C(0)])?; } Ok(()) }
             A::Sub(u, _, q) => { self.check_use(*u)?; for (_, e) in q { self.ty_e(e)?; } Ok(()) }
             A::Make(q, l, b, _) => { self.slot(*q)?; let ls = self.slot(*l)?; self.slot(*b)?; if !matches!(ls.cell, Cell::Ring(_)) { return Err(CheckError(format!("{}: make's log must be a ring", self.name))); } Ok(()) }
+            A::Near(i, c, r, n) => { let s = self.slot(*i)?; if s.key.len() != 1 || s.key[0] != Ty::Place || matches!(s.cell, Cell::Ring(_)) { return Err(CheckError(format!("{}: near needs a slot keyed by one place", self.name))); }
+                let t = self.ty_e(c)?; if !compat(t, Ty::Place) { return Err(CheckError(format!("{}: near's centre is a place", self.name))); }
+                if *r <= 0 || *n == 0 || *n > 8 { return Err(CheckError(format!("{}: near: a positive radius, 1..8 places", self.name))); } Ok(()) }
         }
     }
     /// The type of the answer's values.
     pub fn answer_ty(&self) -> Ty { self.ty_a(&self.ask).unwrap_or(Ty::Int) }
+    /// The type of any answer's values (habits S1: what a push grounds onto).
+    pub fn ty_answer(&self, a: &A) -> Ty { self.ty_a(a).unwrap_or(Ty::Int) }
     fn ty_a(&self, a: &A) -> Option<Ty> {
         match a { A::Top(i, _, _) | A::Chain(i, _, _, _) => self.slots.get(*i as usize).map(|s| s.val), A::Val(e) => self.ty_e(e).ok(),
-            A::First(v) => v.first().and_then(|x| self.ty_a(x)), A::Blend(v) => v.first().and_then(|x| self.ty_a(&x.1)), A::If(_, x, _) => self.ty_a(x), A::Path(i, ..) => self.slots.get(*i as usize).map(|s| s.val), A::Sub(..) | A::Make(..) => Some(Ty::Int) }
+            A::First(v) => v.first().and_then(|x| self.ty_a(x)), A::Blend(v) => v.first().and_then(|x| self.ty_a(&x.1)), A::If(_, x, _) => self.ty_a(x), A::Path(i, ..) => self.slots.get(*i as usize).map(|s| s.val), A::Sub(..) | A::Make(..) => Some(Ty::Int),
+            A::Near(i, ..) => self.slots.get(*i as usize).and_then(|s| s.key.first().copied()) }
     }
 }
 
-fn e_has_sub(e: &E) -> bool { match e { E::Sub(..) => true, E::Op(_, a, b) => e_has_sub(a) || e_has_sub(b), E::If(c, a, b) => e_has_sub(c) || e_has_sub(a) || e_has_sub(b), E::Get(_, k, _) => k.iter().any(e_has_sub), _ => false } }
+fn e_has_sub(e: &E) -> bool { match e { E::Sub(..) => true, E::Op(_, a, b) | E::Dist(a, b) => e_has_sub(a) || e_has_sub(b), E::If(c, a, b) => e_has_sub(c) || e_has_sub(a) || e_has_sub(b), E::Get(_, k, _) => k.iter().any(e_has_sub), _ => false } }
 fn s_has_sub(s: &S) -> bool { match s { S::If(c, b) => e_has_sub(c) || b.iter().any(s_has_sub), S::Put(_, k, v, w) => k.iter().any(e_has_sub) || e_has_sub(v) || e_has_sub(w), S::Drop(_, k, v) => k.iter().any(e_has_sub) || e_has_sub(v), _ => false } }
 
 // --------------------------------------------------------------------------- binary form
@@ -330,6 +394,7 @@ impl Enc {
             E::If(c, a, b) => { self.u8(4); self.e(c); self.e(a); self.e(b); }
             E::Get(i, k, rd) => { self.u8(5); self.u8(*i); self.es(k); self.rd(*rd); }
             E::Sub(u, v, q, n) => { self.u8(6); self.u8(*u); self.str(v); self.fq(q); self.u8(*n); }
+            E::Dist(a, b) => { self.u8(7); self.e(a); self.e(b); }
         }
     }
     fn fq(&mut self, q: &[(F, E)]) { self.u8(q.len() as u8); for (f, e) in q { self.u8(*f as u8); self.e(e); } }
@@ -357,6 +422,7 @@ impl Enc {
             A::Chain(i, k, s, n) => { self.u8(5); self.u8(*i); self.es(k); self.e(s); self.e(n); }
             A::Path(i, a, b, n, av) => { self.u8(7); self.u8(*i); self.e(a); self.e(b); self.u8(*n); match av { None => self.u8(0), Some((j, t)) => { self.u8(1); self.u8(*j); self.int(*t as i64); } } }
             A::Sub(u, v, q) => { self.u8(8); self.u8(*u); self.str(v); self.fq(q); }
+            A::Near(i, c, r, n) => { self.u8(9); self.u8(*i); self.e(c); self.int(*r as i64); self.u8(*n); }
             A::Make(q, l, b, g) => { self.u8(6); self.u8(*q); self.u8(*l); self.u8(*b);
                 self.u8(g.feats.len() as u8); for &f in &g.feats { self.feat(f); }
                 self.u8(g.cells.len() as u8); for &c in &g.cells { self.cell(c); }
@@ -364,13 +430,23 @@ impl Enc {
         }
     }
     pub fn desc(&mut self, d: &Desc, names: bool) {
-        self.u8(2); // version (2: uses and views)
+        // Version 2: uses and views. Version 3 (habits S1): a node section at the end. A habit
+        // without one is written as version 2, byte for byte as before.
+        self.u8(if d.node.is_some() { 3 } else { 2 });
         self.str(if names { &d.name } else { "" });
         self.u8(d.slots.len() as u8);
         for s in &d.slots { self.str(if names { &s.name } else { "" }); self.u8(s.key.len() as u8); for &t in &s.key { self.u8(t as u8); } self.cell(s.cell); self.int(s.cap as i64); self.u8(s.val as u8); }
         self.ss(&d.observe); self.a(&d.ask); self.ss(&d.forget);
         self.u8(d.uses.len() as u8); for u in &d.uses { self.str(u); }
         self.u8(d.views.len() as u8); for (n, a) in &d.views { self.str(if names { n } else { n }); self.a(a); }
+        if let Some(n) = &d.node {
+            self.u8(n.all as u8);
+            self.u8(n.inputs.len() as u8);
+            for i in &n.inputs { match i { In::Concept(c) => { self.u8(0); self.str(c); } In::Someone => self.u8(1), In::Here => self.u8(2) } }
+            self.u8(n.push.len() as u8);
+            for p in &n.push { self.str(&p.view); self.int(p.gain as i64); }
+            match &n.expect { None => self.u8(0), Some(x) => { self.u8(1); self.int(x.kind as i64); self.int(x.act as i64); self.int(x.within as i64); self.str(&x.at); } }
+        }
     }
 }
 
@@ -392,6 +468,7 @@ impl<'a> Dec<'a> {
             4 => E::If(Box::new(self.e(depth + 1)?), Box::new(self.e(depth + 1)?), Box::new(self.e(depth + 1)?)),
             5 => { let i = self.u8()?; let k = self.es(depth + 1)?; E::Get(i, k, self.rd()?) }
             6 => { let u = self.u8()?; let v = self.str()?; let q = self.fq(depth + 1)?; E::Sub(u, v, q, self.u8()?) }
+            7 => E::Dist(Box::new(self.e(depth + 1)?), Box::new(self.e(depth + 1)?)),
             _ => return bad("expr"),
         })
     }
@@ -429,11 +506,13 @@ impl<'a> Dec<'a> {
                 A::Make(q, l, b, Box::new(Grammar { feats, cells, max_key, backoff, cap, per_kb, per_fuel, budget, gap, paths, fast, min })) }
             8 => { let u = self.u8()?; let v = self.str()?; A::Sub(u, v, self.fq(depth + 1)?) }
             7 => { let i = self.u8()?; let a = self.e(depth)?; let b = self.e(depth)?; let n = self.u8()?; let av = match self.u8()? { 0 => None, _ => { let j = self.u8()?; Some((j, self.i32()?)) } }; A::Path(i, a, b, n, av) }
+            9 => { let i = self.u8()?; let c = self.e(depth)?; let r = self.i32()?; A::Near(i, c, r, self.u8()?) }
             _ => return bad("answer"),
         })
     }
     pub fn desc(&mut self) -> R<Desc> {
-        if self.u8()? != 2 { return bad("version"); }
+        let version = self.u8()?;
+        if version != 2 && version != 3 { return bad("version"); }
         let name = self.str()?;
         let n = self.u8()?;
         let mut slots = vec![];
@@ -441,8 +520,17 @@ impl<'a> Dec<'a> {
         let observe = self.ss(0)?; let ask = self.a(0)?; let forget = self.ss(0)?;
         let nu = self.u8()?; let uses = (0..nu).map(|_| self.str()).collect::<R<_>>()?;
         let nv = self.u8()?; let views = (0..nv).map(|_| { let n = self.str()?; Ok((n, self.a(0)?)) }).collect::<R<_>>()?;
+        let node = if version == 3 {
+            let all = self.u8()? != 0;
+            let ni = self.u8()?;
+            let inputs = (0..ni).map(|_| Ok(match self.u8()? { 0 => In::Concept(self.str()?), 1 => In::Someone, 2 => In::Here, _ => return bad("input") })).collect::<R<_>>()?;
+            let np = self.u8()?;
+            let push = (0..np).map(|_| { let view = self.str()?; Ok(Push { view, gain: self.i32()? }) }).collect::<R<_>>()?;
+            let expect = match self.u8()? { 0 => None, _ => { let (kind, act, within) = (self.i32()?, self.i32()?, self.i32()?); Some(Expect { kind, act, within, at: self.str()? }) } };
+            Some(Box::new(NodeSpec { all, inputs, push, expect }))
+        } else { None };
         if self.i != self.b.len() { return bad("trailing bytes"); }
-        Ok(Desc { name, slots, observe, ask, forget, uses, views })
+        Ok(Desc { name, slots, observe, ask, forget, uses, views, node })
     }
 }
 
@@ -461,7 +549,8 @@ impl Desc {
 // ----------------------------------------------------------------------------- text form
 
 /// Symbolic constants in the text form.
-const CONSTS: [(&str, i32); 7] = [("none", NONE), ("seen", kind::SEEN), ("did", kind::DID), ("told", kind::TOLD), ("surprise", kind::SURPRISE), ("asked", kind::ASKED), ("moved", kind::MOVED)];
+const CONSTS: [(&str, i32); 10] = [("none", NONE), ("seen", kind::SEEN), ("did", kind::DID), ("told", kind::TOLD), ("surprise", kind::SURPRISE), ("asked", kind::ASKED), ("moved", kind::MOVED),
+    ("eat", act::EAT), ("drink", act::DRINK), ("sleep", act::SLEEP)];
 
 struct P<'a> { d: &'a Desc }
 impl P<'_> {
@@ -477,12 +566,14 @@ impl P<'_> {
             E::If(c, a, b) => { o.push_str("(if "); self.e(c, o); o.push(' '); self.e(a, o); o.push(' '); self.e(b, o); o.push(')'); }
             E::Get(i, k, rd) => { let _ = write!(o, "(get {} ", self.slot(*i)); self.key(k, o); o.push(' '); o.push_str(&rd_name(*rd)); o.push(')'); }
             E::Sub(u, v, q, n) => { let _ = write!(o, "(sub {} \"{v}\" ", self.use_(*u)); self.fq(q, o); let _ = write!(o, " {n})"); }
+            E::Dist(a, b) => { o.push_str("(dist "); self.e(a, o); o.push(' '); self.e(b, o); o.push(')'); }
         }
     }
     fn kind_or(&self, e: &E, o: &mut String) { if let E::C(c) = e { if let Some(n) = kind::NAMES.get(*c as usize).filter(|_| *c > 0) { o.push_str(n); return; } } self.e(e, o) }
     fn cond(&self, e: &E, o: &mut String) {
         // `(= kind seen)` reads better than `(= kind 1)`.
         if let E::Op(op @ (Op::Eq | Op::Ne), a, b) = e { if **a == E::F(F::Kind) { let _ = write!(o, "({} kind ", OP_NAMES[*op as usize]); self.kind_or(b, o); o.push(')'); return; } }
+        if let E::Op(op @ (Op::Eq | Op::Ne), a, b) = e { if let (E::F(F::Act), E::C(c)) = (&**a, &**b) { if let Some(n) = act::NAMES.get(*c as usize).filter(|_| *c > 0) { let _ = write!(o, "({} act {n})", OP_NAMES[*op as usize]); return; } } }
         if let E::Op(op @ (Op::And | Op::Or), a, b) = e { let _ = write!(o, "({} ", OP_NAMES[*op as usize]); self.cond(a, o); o.push(' '); self.cond(b, o); o.push(')'); return; }
         self.e(e, o)
     }
@@ -509,6 +600,7 @@ impl P<'_> {
             A::Path(i, a, b, n, av) => { let _ = write!(o, "{pad}(path {} ", self.slot(*i)); self.e(a, o); o.push(' '); self.e(b, o); let _ = write!(o, " {n}"); if let Some((j, t)) = av { let _ = write!(o, " (avoid {} {t})", self.slot(*j)); } o.push(')'); }
             A::Sub(u, v, q) => { let _ = write!(o, "{pad}(sub {} \"{v}\" ", self.use_(*u)); self.fq(q, o); o.push(')'); }
             A::Make(q, l, b, g) => { let _ = write!(o, "{pad}(make {} {} {}\n{pad}  ", self.slot(*q), self.slot(*l), self.slot(*b)); grammar_text(g, o); o.push(')'); }
+            A::Near(i, c, r, n) => { let _ = write!(o, "{pad}(near {} ", self.slot(*i)); self.e(c, o); let _ = write!(o, " {r} {n})"); }
         }
     }
 }
@@ -528,6 +620,11 @@ impl fmt::Display for Desc {
         let p = P { d: self };
         let mut o = String::new();
         let _ = write!(o, "(habit \"{}\"", self.name);
+        if let Some(n) = &self.node {
+            o.push_str(if n.all { "\n  (when all" } else { "\n  (when any" });
+            for i in &n.inputs { match i { In::Concept(c) if c.contains(' ') => { let _ = write!(o, " \"{c}\""); } In::Concept(c) => { let _ = write!(o, " {c}"); } In::Someone => o.push_str(" someone"), In::Here => o.push_str(" here") } }
+            o.push(')');
+        }
         if !self.uses.is_empty() { o.push_str("\n  (uses"); for u in &self.uses { let _ = write!(o, " {u}"); } o.push(')'); }
         for s in &self.slots {
             let _ = write!(o, "\n  (slot {} (key", s.name);
@@ -540,6 +637,14 @@ impl fmt::Display for Desc {
         p.a(&self.ask, 2, &mut o);
         o.push(')');
         for (n, a) in &self.views { let _ = write!(o, "\n  (view {n}\n"); p.a(a, 2, &mut o); o.push(')'); }
+        if let Some(n) = &self.node {
+            for x in &n.push { if x.view.is_empty() { let _ = write!(o, "\n  (push {})", x.gain); } else { let _ = write!(o, "\n  (push {} {})", x.gain, x.view); } }
+            if let Some(x) = &n.expect {
+                let k = kind::NAMES.get(x.kind as usize).copied().unwrap_or("?");
+                let at = if x.at.is_empty() { String::new() } else { format!(" at {}", x.at) };
+                if x.act == NONE { let _ = write!(o, "\n  (expect {k} {}{at})", x.within); } else { let a = act::NAMES.get(x.act as usize).copied().unwrap_or("?"); let _ = write!(o, "\n  (expect {k} {a} {}{at})", x.within); }
+            }
+        }
         if !self.forget.is_empty() { o.push_str("\n  (forget"); for s in &self.forget { o.push('\n'); p.s(s, 2, &mut o); } o.push(')'); }
         o.push(')');
         f.write_str(&o)
@@ -595,6 +700,7 @@ impl Ps {
                 [X::Sym(h), c, a, b] if h == "if" => E::If(Box::new(self.e(c)?), Box::new(self.e(a)?), Box::new(self.e(b)?)),
                 [X::Sym(h), s, k, X::Sym(r)] if h == "get" => E::Get(self.slot(s)?, self.key(k)?, self.rd(r)?),
                 [X::Sym(h), u, X::Str(v), q, n] if h == "sub" => E::Sub(self.use_(u)?, v.clone(), self.fq(q)?, self.int(n)? as u8),
+                [X::Sym(h), a, b] if h == "dist" => E::Dist(Box::new(self.e(a)?), Box::new(self.e(b)?)),
                 _ => return self.err(format!("bad expression {x:?}")),
             },
             X::Str(_) => return self.err("a string is not an expression".into()),
@@ -667,6 +773,7 @@ impl Ps {
             [X::Sym(h), s, a, b, n, X::L(av)] if h == "path" => match av.as_slice() { [X::Sym(k), j, t] if k == "avoid" => A::Path(self.slot(s)?, self.e(a)?, self.e(b)?, self.int(n)? as u8, Some((self.slot(j)?, self.int(t)? as i32))), _ => return self.err("(avoid slot threshold) expected".into()) },
             [X::Sym(h), u, X::Str(v), q] if h == "sub" => A::Sub(self.use_(u)?, v.clone(), self.fq(q)?),
             [X::Sym(h), q, lg, lb, g] if h == "make" => A::Make(self.slot(q)?, self.slot(lg)?, self.slot(lb)?, Box::new(self.grammar(g)?)),
+            [X::Sym(h), s, c, r, n] if h == "near" => A::Near(self.slot(s)?, self.e(c)?, self.int(r)? as i32, self.int(n)? as u8),
             _ => return self.err(format!("bad answer {x:?}")),
         })
     }
@@ -693,10 +800,29 @@ pub fn parse(src: &str) -> Result<Desc, CheckError> {
     let uses: Vec<String> = items.iter().filter_map(|it| match it { X::L(v) if matches!(v.first(), Some(X::Sym(h)) if h == "uses") => Some(v[1..].iter().filter_map(|u| match u { X::Sym(n) => Some(n.clone()), _ => None }).collect::<Vec<_>>()), _ => None }).flatten().collect();
     let ps = Ps { slots: names, uses: uses.clone() };
     let (mut observe, mut ask, mut forget, mut views) = (vec![], None, vec![], vec![]);
+    let mut node: Option<NodeSpec> = None;
+    let sym = |x: &X| match x { X::Sym(s) => Some(s.clone()), _ => None };
     for it in items {
         let X::L(v) = it else { return ps.err(format!("bad item {it:?}")); };
         match v.as_slice() {
             [X::Sym(h), ..] if h == "slot" || h == "uses" => {}
+            [X::Sym(h), X::Sym(m), rest @ ..] if h == "when" && (m == "all" || m == "any") => {
+                let n = node.get_or_insert(NodeSpec { all: true, inputs: vec![], push: vec![], expect: None });
+                n.all = m == "all";
+                for x in rest { n.inputs.push(match x { X::Sym(s) if s == "someone" => In::Someone, X::Sym(s) if s == "here" => In::Here, X::Sym(s) | X::Str(s) => In::Concept(s.clone()), _ => return ps.err(format!("bad input {x:?}")) }); }
+            }
+            [X::Sym(h), g, rest @ ..] if h == "push" && rest.len() <= 1 => {
+                let view = match rest.first() { None => String::new(), Some(x) => sym(x).map_or_else(|| ps.err("a view's name expected".into()), Ok)? };
+                node.get_or_insert(NodeSpec { all: true, inputs: vec![], push: vec![], expect: None }).push.push(Push { view, gain: ps.int(g)? as i32 });
+            }
+            [X::Sym(h), X::Sym(k), rest @ ..] if h == "expect" => {
+                // (expect kind [act] within [at view])
+                let (rest, at) = match rest { [r @ .., X::Sym(a), X::Sym(v)] if a == "at" => (r, v.clone()), r => (r, String::new()) };
+                if rest.is_empty() || rest.len() > 2 { return ps.err("(expect kind [act] within [at view]) expected".into()); }
+                let kind = kind::NAMES.iter().position(|n| n == k).filter(|&p| p > 0).map_or_else(|| ps.err(format!("no kind {k}")), |p| Ok(p as i32))?;
+                let act = if rest.len() == 2 { match &rest[0] { X::Sym(a) => act::NAMES.iter().position(|n| n == a).filter(|&p| p > 0).map_or_else(|| ps.err(format!("no act {a}")), |p| Ok(p as i32))?, _ => return ps.err("an act expected".into()) } } else { NONE };
+                node.get_or_insert(NodeSpec { all: true, inputs: vec![], push: vec![], expect: None }).expect = Some(Expect { kind, act, within: ps.int(rest.last().unwrap())? as i32, at });
+            }
             [X::Sym(h), X::Sym(n), a] if h == "view" => views.push((n.clone(), ps.a(a)?)),
             [X::Sym(h), rest @ ..] if h == "observe" => observe = rest.iter().map(|s| ps.s(s)).collect::<R<_>>()?,
             [X::Sym(h), rest @ ..] if h == "forget" => forget = rest.iter().map(|s| ps.s(s)).collect::<R<_>>()?,
@@ -704,7 +830,7 @@ pub fn parse(src: &str) -> Result<Desc, CheckError> {
             _ => return ps.err(format!("bad item {it:?}")),
         }
     }
-    let d = Desc { name, slots, observe, ask: ask.ok_or_else(|| CheckError("parse: no (ask ...)".into()))?, forget, uses, views };
+    let d = Desc { name, slots, observe, ask: ask.ok_or_else(|| CheckError("parse: no (ask ...)".into()))?, forget, uses, views, node: node.map(Box::new) };
     d.check()?;
     Ok(d)
 }
@@ -721,6 +847,7 @@ fn e_words(d: &Desc, e: &E) -> String {
         E::Op(op, a, b) => format!("{} {} {}", e_words(d, a), OP_NAMES[*op as usize], e_words(d, b)),
         E::If(c, a, b) => format!("{} if {}, else {}", e_words(d, a), e_words(d, c), e_words(d, b)),
         E::Sub(u, v, _, n) => format!("what my {} habit{} says (choice {n})", d.uses[*u as usize], if v.is_empty() { String::new() } else { format!("'s {v}") }),
+        E::Dist(a, b) => format!("the distance from {} to {}", e_words(d, a), e_words(d, b)),
         E::Get(i, k, rd) => { let s = &d.slots[*i as usize].name; let ks: Vec<String> = k.iter().map(|x| e_words(d, x)).collect();
             match rd { Rd::Top(0) => format!("the {s} for {}", ks.join(" and ")), Rd::At => format!("when {s} was last noted for {}", ks.join(" and ")), _ => format!("{s}[{}].{}", ks.join(", "), rd_name(*rd)) } }
     }
@@ -738,6 +865,7 @@ fn a_words(d: &Desc, a: &A) -> String {
         A::Path(i, a, b, n, av) => format!("the first step of the shortest way from {} to {} over my map {} (at most {n} steps{})", e_words(d, a), e_words(d, b), d.slots[*i as usize].name, av.map_or(String::new(), |(j, t)| format!(", keeping away from places where {} is {t} or more", d.slots[j as usize].name))),
         A::Sub(u, v, _) => format!("what my {} habit{} says", d.uses[*u as usize], if v.is_empty() { String::new() } else { format!("'s {v}") }),
         A::Make(..) => "a new habit, built from the questions I keep asking and what I have seen".into(),
+        A::Near(i, c, r, n) => format!("the {n} place{} within {r} cells of {} with the highest {}", if *n == 1 { "" } else { "s" }, e_words(d, c), d.slots[*i as usize].name),
     }
 }
 impl Desc {

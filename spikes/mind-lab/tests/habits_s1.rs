@@ -1,0 +1,170 @@
+//! Habits S1 (hand-written habits as big nodes) and S2 (thought chains): the language's new
+//! parts, the English and the card, the static bound, determinism (pinned; threads and orders;
+//! native against wasm32 is in determinism.rs, which runs `hashes::habits_s1_runs`), and that
+//! recording chains changes no choice. The many-valley numbers are made by
+//! `--example habits_s1`.
+//! `cargo test --release --test habits_s1 -- --nocapture`
+use fv_mind_lab::habits::cost;
+use fv_mind_lab::habits::lang::{self, rec_of, Desc, F, NONE};
+use fv_mind_lab::habits::run::Habit;
+use fv_mind_lab::habits::{card, english, kit};
+use fv_mind_lab::hashes::habits_s1_runs;
+use fv_mind_lab::village::runs::{run, run_with, Setup};
+use fv_mind_lab::village::year::{run_measured, YearSetup};
+
+const PINNED: [u64; 3] = [0x302d8f5d746b00e3, 0x1aec84fc3108576a, 0x102bffe7b6bb46eb];
+
+fn s1() -> Vec<Desc> { kit::S1.iter().map(|s| kit::load(s)).collect() }
+fn every_kit_habit() -> Vec<Desc> { kit::S1.iter().chain(kit::FOUNDATION.iter()).chain(kit::SCHEDULES.iter()).chain(kit::PLAY.iter()).chain([kit::GO_FIND, kit::MAKER, kit::FRUGAL_MAKER].iter()).map(|s| kit::load(s)).collect() }
+
+#[test]
+fn s1_habits_parse_round_trip_and_are_checked() {
+    for d in s1() {
+        assert_eq!(lang::parse(&d.to_string()).unwrap(), d, "text round trip: {}", d.name);
+        assert_eq!(Desc::decode(&d.encode()).unwrap(), d, "binary round trip: {}", d.name);
+        println!("{}: {} bytes", d.name, d.size());
+    }
+    // A habit of the old kind is written byte for byte as before (version 2): its digest can't move.
+    let t = kit::load(kit::TIMETABLE);
+    assert_eq!(t.encode()[0], 2);
+    assert_eq!(s1()[0].encode()[0], 3);
+    // Bad node parts are refused.
+    for bad in [
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place 0 1)))"#,
+        r#"(habit "x" (when all hunger) (slot a (key entity) last tick 4) (ask (near a place 5 1)))"#,
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place 5 1)) (push 2000))"#,
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place 5 1)) (push 500 nope))"#,
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (near a place 5 1)) (expect did eat 0))"#,
+        r#"(habit "x" (when all hunger) (slot a (key place) last tick 4) (ask (val (dist who place))))"#,
+    ] { assert!(lang::parse(bad).is_err(), "should refuse: {bad}"); }
+}
+
+/// Every statement of the English, for every habit in the kit (odd ones included), and the exact
+/// words for fed-nearby (the owner's example).
+#[test]
+fn every_habit_has_english_and_a_card() {
+    let all = every_kit_habit();
+    let env: Vec<&Desc> = all.iter().collect();
+    for d in &all {
+        let st = english::statements(d);
+        assert!(st.len() >= 2, "{}", d.name);
+        for s in &st { assert!(s.ends_with('.') || s.ends_with(':'), "{}: {s}", d.name); assert!(!s.contains("slot "), "{}: unnamed slot in {s}", d.name); }
+        let c = card::card(d, &env, None);
+        for part in ["Inputs", "Memory", "Decisions", "Outputs", "Strength and record", "Worst-case cost"] { assert!(c.contains(part), "{}: no {part}", d.name); }
+    }
+    let fed = english::statements(&kit::load(kit::FED_NEARBY));
+    for s in &fed { println!("{s}"); }
+    assert_eq!(fed[0], "When I'm hungry and I'm at a place I know:");
+    assert_eq!(fed[1], "I remember \u{201c}ate\u{201d}: for each place, when I last ate there (up to 64 places).");
+    assert_eq!(fed[2], "Whenever I eat, I note the time against the place in \u{201c}ate\u{201d}.");
+    assert_eq!(fed[3], "Then I think of the place within 20 cells of here where I last ate (as strongly as 1000 at most).");
+    // Decisions are found wherever they are: where-is decides between last seen and usual.
+    let w = card::decisions(&kit::load(kit::WHERE_IS));
+    assert!(w.iter().any(|x| x.part == "when asked" && x.cond.contains("less than 60 ticks ago")), "{:?}", w.iter().map(|x| &x.cond).collect::<Vec<_>>());
+}
+
+/// The static bound covers every call of S1's habits, `near` and `dist` included, on random
+/// records and a random map, with tables full.
+#[test]
+fn the_bound_covers_s1s_habits() {
+    let ds = s1();
+    let env: Vec<&Desc> = ds.iter().collect();
+    let mut hs: Vec<Habit> = ds.iter().map(|d| Habit::from(d.clone())).collect();
+    let geo: Vec<(i32, i32)> = (0..80).map(|k| (fv_mind_lab::rng::hash(3, k, 0, 1) % 64, fv_mind_lab::rng::hash(3, k, 1, 1) % 40)).map(|(x, y)| (x as i32, y as i32)).collect();
+    let r = |k: u64, s: u64, m: u64| (fv_mind_lab::rng::hash(9, k, s, 2) % m) as i32;
+    let mut worst = vec![0i64; ds.len()];
+    for k in 0..6000u64 {
+        let kind = 1 + r(k, 0, 6);
+        let rec = rec_of(&[(F::Kind, kind), (F::Act, 1 + r(k, 1, 3)), (F::Who, r(k, 2, 30)), (F::Place, r(k, 3, 80)), (F::Next, r(k, 4, 80)), (F::Goal, r(k, 5, 80)), (F::Tick, k as i32)]);
+        for (h, x) in hs.iter_mut().enumerate() {
+            let b = cost::bound(&ds[h], &env);
+            let used = x.observe(&rec, b.observe).expect("an observe within its bound");
+            assert!(used <= b.observe);
+        }
+        let q = rec_of(&[(F::Who, r(k, 6, 30)), (F::Place, if k % 7 == 0 { NONE } else { r(k, 7, 80) }), (F::Tick, k as i32)]);
+        for h in 0..hs.len() {
+            let b = cost::bound(&ds[h], &env);
+            let (res, used) = hs[h].query_mapped("", &q, b.ask, &hs, &geo);
+            assert!(res.is_ok(), "{} ran out within its bound", ds[h].name);
+            worst[h] = worst[h].max(used);
+            for (v, _) in &ds[h].views { let vb = cost::view_bound(&ds[h], v, &env); let (res, used) = hs[h].query_mapped(v, &q, vb, &hs, &geo); assert!(res.is_ok() && used <= vb); }
+        }
+        if k % 300 == 299 { for (h, x) in hs.iter_mut().enumerate() { let b = cost::bound(&ds[h], &env); let used = x.forget(k as i32, b.forget.max(1)).unwrap(); assert!(used <= b.forget.max(1)); } }
+    }
+    for (h, d) in ds.iter().enumerate() { println!("{}: worst ask {} against bound {}", d.name, worst[h], cost::bound(d, &env).ask); }
+}
+
+#[test]
+fn habits_s1_runs_give_identical_pinned_hashes() {
+    let (a, b) = (habits_s1_runs(), habits_s1_runs());
+    for (n, x) in &a { println!("{x:#018x}  {n}"); }
+    assert_eq!(a, b);
+    assert_eq!(a.iter().map(|x| x.1).collect::<Vec<_>>(), PINNED, "a pinned hash moved: behaviour changed");
+}
+
+#[test]
+fn habits_s1_same_hash_on_any_thread_count_and_any_order() {
+    let n = 12;
+    let fwd: Vec<usize> = (0..n).collect();
+    let rev: Vec<usize> = (0..n).rev().collect();
+    let mut shuf = fwd.clone();
+    for i in (1..n).rev() { let j = (fv_mind_lab::rng::hash(17, i as u64, 0, 0x5f) % (i as u64 + 1)) as usize; shuf.swap(i, j); }
+    let mut s = Setup::new(4, n, 3); s.apply_mode("s5+once+sight+hb+chains");
+    let reference = run(&s, 1, None).0.hash;
+    for t in [1, 2, 4, 8] { for (name, o) in [("in order", &fwd), ("reversed", &rev), ("shuffled", &shuf)] {
+        let h = run(&s, t, Some(o)).0.hash;
+        println!("{t} thread(s), minds {name}: {h:#018x}");
+        assert_eq!(h, reference);
+    } }
+    let mut y = YearSetup::new(5, 2); y.apply_mode("s5+once+sight+hb+chains+n4");
+    let yr = run_measured(&y, 1, None, false).0.hash;
+    let m = 12;
+    let yrev: Vec<usize> = (0..m).rev().collect();
+    for t in [2, 4] { assert_eq!(run_measured(&y, t, Some(&yrev), false).0.hash, yr); }
+    // Each switch is in the hash.
+    let base = { let mut s = Setup::new(4, n, 3); s.apply_mode("s5+once+sight"); run(&s, 1, None).0.hash };
+    for m in ["hb", "chains"] { let mut s = Setup::new(4, n, 3); s.apply_mode(&format!("s5+once+sight+{m}")); assert_ne!(run(&s, 1, None).0.hash, base, "{m} is not in the hash"); }
+}
+
+/// S2's record reads the mind and changes no choice: the same lives, tick for tick.
+#[test]
+fn recording_chains_changes_no_choice() {
+    for seed in 1..=3 {
+        let lives = |mode: &str| {
+            let mut s = Setup::new(seed, 16, 4); s.apply_mode(mode);
+            let mut where_: Vec<(i32, i32)> = vec![];
+            let (rec, v) = run_with(&s, 1, None, &mut |v, _| { for q in &v.w.people { where_.push((q.x, q.y)); } });
+            let chosen: u64 = v.folk.iter().map(|p| p.m.state_hash()).fold(0, |a, x| a.rotate_left(7) ^ x);
+            (where_, rec.day.iter().map(|d| (d.meals, d.drinks, d.gossip, d.said)).collect::<Vec<_>>(), chosen)
+        };
+        let (a, b) = (lives("s5+once+sight"), lives("s5+once+sight+chains"));
+        assert_eq!(a.0, b.0, "seed {seed}: someone moved differently");
+        assert_eq!(a.1, b.1);
+        assert_eq!(a.2, b.2, "seed {seed}: a mind differs");
+        let mut s = Setup::new(seed, 16, 4); s.apply_mode("s5+once+sight+chains");
+        let v = run(&s, 1, None).1;
+        let c = v.folk.iter().filter_map(|p| p.s5().and_then(|x| x.chains.as_ref())).fold((0u64, 0usize), |a, c| (a.0 + c.stats.eps, a.1 + c.table.len()));
+        println!("seed {seed}: identical lives; {} choices recorded, {} patterns kept", c.0, c.1);
+        assert!(c.0 > 0 && c.1 > 0);
+    }
+}
+
+/// S1's habits work as machinery: they fire, push, are followed sometimes, predict, and their
+/// strength moves both ways; nothing takes the body.
+#[test]
+fn s1_habits_fire_push_and_learn() {
+    let mut s = Setup::new(2, 16, 6); s.apply_mode("s5+once+sight+hb");
+    let v = run(&s, 1, None).1;
+    let ds = s1();
+    for (h, d) in ds.iter().enumerate() {
+        let (mut fired, mut followed, mut kept, mut broken) = (0, 0, 0, 0);
+        let mut strengths = vec![];
+        for p in &v.folk { let b = p.s5().unwrap().big.as_ref().unwrap(); fired += b.stats[h].fired; followed += b.stats[h].followed; kept += b.stats[h].kept; broken += b.stats[h].broken; strengths.push(p.hb_strength(h)); }
+        println!("{}: fired {fired}, followed {followed}, kept {kept}, broken {broken}, strengths {:?}", d.name, strengths);
+        if d.node.as_ref().is_some_and(|n| !n.inputs.is_empty()) { assert!(fired > 0, "{} never fired", d.name); }
+        if d.name != "drink-spots" { assert!(kept + broken > 0, "{} never tested a prediction", d.name); }
+    }
+    // Strength moved away from where it was founded, both ways, for fed-nearby.
+    let st: Vec<i32> = v.folk.iter().map(|p| p.hb_strength(0)).collect();
+    assert!(st.iter().any(|&x| x > 300) && st.iter().any(|&x| x < 300), "{st:?}");
+}

@@ -19,6 +19,8 @@ pub mod ash;
 pub mod belt;
 pub mod cost;
 pub mod data;
+pub mod english;
+pub mod card;
 pub mod kit;
 pub mod lang;
 pub mod maker;

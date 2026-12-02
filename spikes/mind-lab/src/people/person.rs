@@ -245,6 +245,8 @@ impl Person {
     /// A night: the mind sleeps; then evidence about people is forgotten a little (so feelings
     /// decay towards their baselines), and told records whose claim has gone dormant are let go.
     pub fn night(&mut self, s: &Sense) {
+        // Habits S1 and S2 (only when on): where I lie down to sleep, before the mind sleeps.
+        if self.s5.is_some() { self.hb_night(s.body.x, s.body.y, s.tick); self.chain_night(s.body.x, s.body.y); }
         self.m.night(s);
         if self.s5.is_some() { self.s5_night(s.tick); }
         for j in 0..self.rel.len() {

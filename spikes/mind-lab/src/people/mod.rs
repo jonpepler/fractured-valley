@@ -2,6 +2,8 @@
 //! in-world sound, writing notes and drawing maps; each grounds what it hears in its own nodes.
 
 pub mod api;
+pub mod bighabit;
+pub mod chains;
 pub mod fox_demo;
 pub mod person;
 pub mod runs;

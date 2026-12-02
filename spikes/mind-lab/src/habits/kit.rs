@@ -234,3 +234,67 @@ pub const FRUGAL_MAKER: &str = r#"
   (forget (fade questions 1)))"#;
 
 pub fn load(src: &str) -> Desc { parse(src).unwrap_or_else(|e| panic!("{e}\n{src}")) }
+
+// ------------------------------------------------------------------ habits S1: big nodes
+
+/// Habits S1 (decision 12.1): hungry, at a place → the place nearby where I last ate. Hand-written.
+pub const FED_NEARBY: &str = r#"
+(habit "fed-nearby"
+  (when all hunger here)
+  (slot ate (key place) last tick 64)
+  (observe (if (and (= kind did) (= act eat)) (put ate (place) tick 1)))
+  (ask (near ate place 20 1))
+  (push 1000)
+  (expect did eat 120))"#;
+
+/// Habits S1: someone on my mind and out of sight → where I last saw them if that was lately,
+/// else where they usually are. Hand-written.
+pub const WHERE_IS: &str = r#"
+(habit "where-is"
+  (when all someone)
+  (slot last (key entity) last place 64)
+  (slot usual (key entity) (votes 3) place 64)
+  (observe (if (= kind seen) (put last (who) place 1) (put usual (who) place 10)))
+  (ask (if (< (- tick (get last (who) at)) 60) (top last (who) 1) (top usual (who) 3)))
+  (push 800)
+  (expect seen 60)
+  (forget (fade usual 3)))"#;
+
+/// Habits S1: evening or tiredness → where I most often sleep. Hand-written.
+pub const HOME_AT_DUSK: &str = r#"
+(habit "home-at-dusk"
+  (when any evening fatigue)
+  (slot slept (key) (votes 2) place 1)
+  (observe (if (and (= kind did) (= act sleep)) (put slept () place 100)))
+  (ask (top slept () 1))
+  (push 800)
+  (expect did sleep 120)
+  (forget (fade slept 4)))"#;
+
+/// Habits S1: where I drank, and when (a helper: other habits ask it; it never fires itself).
+pub const DRINK_SPOTS: &str = r#"
+(habit "drink-spots"
+  (slot drank (key place) last tick 64)
+  (observe (if (and (= kind did) (= act drink)) (put drank (place) tick 1)))
+  (ask (near drank place 60 1)))"#;
+
+/// Habits S1: thirsty, at a place, and far from where I last drank → the next place on the way I
+/// walked there before (else that water itself). Asks `drink-spots`. Hand-written.
+pub const WAY_TO_WATER: &str = r#"
+(habit "way-to-water"
+  (when all thirst here)
+  (uses drink-spots)
+  (slot next (key place place) (votes 2) place 256)
+  (observe (if (= kind moved) (put next (goal place) next 1)))
+  (ask (if (< 8 (dist place (sub drink-spots "" ((place place)) 0)))
+    (first
+      (top next ((sub drink-spots "" ((place place)) 0) place) 1)
+      (sub drink-spots "" ((place place))))
+    (val none)))
+  (view goal (sub drink-spots "" ((place place))))
+  (push 1000)
+  (expect did drink 150 at goal)
+  (forget (fade next 4)))"#;
+
+/// S1's habits, in the order a mind holds them (a helper before the habits that ask it).
+pub const S1: [&str; 5] = [FED_NEARBY, WHERE_IS, HOME_AT_DUSK, DRINK_SPOTS, WAY_TO_WATER];

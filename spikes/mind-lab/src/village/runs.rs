@@ -137,6 +137,9 @@ impl Setup {
                 "sight" => self.s5().sight = true,
                 "bounded" => self.s5().cfg.fluency_bound = true,
                 "r3" => { let x = self.s5(); x.cfg.ground_once = true; x.sight = true; x.cfg.fluency_bound = true; }
+                // Habits S1: hand-written habits as big nodes; habits S2: thought chains recorded.
+                "hb" => self.s5().cfg.big_habits = true,
+                "chains" => self.s5().cfg.chains = true,
                 _ if part.starts_with("away") => self.s5().ash_away = part[4..].parse().ok(),
                 "cheap" => self.every = 4,
                 "prune" => self.prune = true,
@@ -300,6 +303,8 @@ pub fn build(s: &Setup) -> Valley {
             p.m.cfg.sight_options = x.sight;
             let st = crate::people::stage5::Stage5::new(&p, x.cfg);
             p.s5 = Some(Box::new(st));
+            // Habits S1: the hand-written habits as nodes of the mind (only with `hb`).
+            if x.cfg.big_habits { p.hb_install(); }
             // Round 2, stage 6 (the leak fix): a newcomer and the villagers never met.
             if x.fix { if let Some((k, _)) = newcomer { if i == k { for j in 0..n { if j != k { unseen(&mut p, j); } } } else { unseen(&mut p, k); } } }
         }

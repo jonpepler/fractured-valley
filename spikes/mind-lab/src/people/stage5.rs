@@ -72,14 +72,19 @@ pub struct S5Config {
     /// check that could have failed counts, its evidence saturates per pair, and at most
     /// `tom::FLU_DAY` checks a pair count a day. Off: round 2's rule (every check counts, in full).
     pub fluency_bound: bool,
+    /// Habits S1 (decisions 12.1–12.5): the hand-written habits as big nodes of the mind
+    /// (`bighabit`). Off: none.
+    pub big_habits: bool,
+    /// Habits S2: thought chains recorded and tallied each night (`chains`); it changes no choice.
+    pub chains: bool,
 }
-impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false } } }
+impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.strict.hash(h); self.tom.hash(h); self.fluency.hash(h); self.questions.hash(h); self.habits.hash(h); self.alone.hash(h);
-        for (on, tag) in [(self.ground_once, 0x31u8), (self.fluency_bound, 0x32)] { if on { tag.hash(h); } }
+        for (on, tag) in [(self.ground_once, 0x31u8), (self.fluency_bound, 0x32), (self.big_habits, 0x33), (self.chains, 0x34)] { if on { tag.hash(h); } }
     }
 }
 
@@ -128,6 +133,10 @@ pub struct Stage5 {
     /// (Measures only, not hashed) fluency checks: counted, not counted (could not fail), past
     /// the day's cap; and the evidence they gave (thousandths of an event).
     pub flu_stats: [u64; 4],
+    /// Habits S1: the hand-written habits as nodes (`S5Config::big_habits`; hashed only when on).
+    pub big: Option<Box<super::bighabit::BigHabits>>,
+    /// Habits S2: the thought-chain record (`S5Config::chains`; hashed only when on).
+    pub chains: Option<Box<super::chains::Chains>>,
 }
 impl Hash for Stage5 {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -135,6 +144,8 @@ impl Hash for Stage5 {
         if let Some(b) = &self.belt { h.write_u64(b.state_hash()); }
         self.told.hash(h); self.wondered.hash(h); self.asked_at.hash(h); self.cues.hash(h); self.answer.hash(h);
         if self.cfg.fluency_bound { self.flu.hash(h); }
+        if let Some(b) = &self.big { b.hash(h); }
+        if let Some(c) = &self.chains { c.hash(h); }
     }
 }
 impl Stage5 {
@@ -142,9 +153,9 @@ impl Stage5 {
         let n = p.pnode.len();
         let belt = cfg.habits.then(|| Box::new(Belt::with_maker(HabitConfig { on: true, day_len: DAY_LEN, ..HabitConfig::default() }, &village_maker())));
         Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(),
-            flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4] }
+            flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4], big: None, chains: cfg.chains.then(|| Box::new(super::chains::Chains::new())) }
     }
-    pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.iter().map(|m| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) }
+    pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.iter().map(|m| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) + self.big.as_ref().map_or(0, |b| b.bytes()) + self.chains.as_ref().map_or(0, |c| c.bytes()) }
 }
 
 impl Person {
@@ -179,6 +190,8 @@ impl Person {
     /// Before a think: the time of day, pending cues, and a question if one is on the mind.
     pub fn s5_before(&mut self, w: &World, cues: &mut Vec<(u32, i32)>) {
         let tick = w.tick;
+        // Habits S1: the habits whose inputs are active fire, pushing their answers (with them on).
+        let big = self.hb_fire(w, cues);
         let t = self.sensed_tod(w);
         let Some(s5) = self.s5.as_mut() else { return };
         if s5.tod[t] != u32::MAX { cues.push((s5.tod[t], TOD_CUE)); }
@@ -201,7 +214,15 @@ impl Person {
         let reach = Reach { brain: Brain::Slow, stress: self.m.mods.stress, cut: self.m.temperament.stress_cut() };
         let mut answer: Vec<(u32, i32)> = vec![];
         let mut by_habit = false;
-        if let Some(b) = s5.belt.as_mut() {
+        // Habits S1: a `someone` habit that fired for this person this think, and is strong enough
+        // under this stress, answers instead (what it pushed is already in the cues).
+        let trust_at = { let x = &*self; x.hb_trust_at() };
+        let s5 = self.s5.as_mut().unwrap();
+        let big_answer = big.filter(|x| x.0 == j && x.2 >= trust_at);
+        if let Some((_, a, _)) = &big_answer {
+            answer = a.clone(); by_habit = true;
+            if let Some(b) = s5.big.as_mut() { if let Some(h) = b.habits.iter().position(|x| x.desc.node.as_ref().is_some_and(|n| n.inputs.contains(&crate::habits::lang::In::Someone))) { b.stats[h].answered += 1; } }
+        } else if let Some(b) = s5.belt.as_mut() {
             b.clock = Some((day, t as i32));
             if let Some(bi) = b.bound(&[pn]) {
                 match b.pick(bi, reach) {
@@ -249,7 +270,7 @@ impl Person {
         let s5 = self.s5.as_mut().unwrap();
         if let Some(r) = right { if by_habit { s5.stats.scored_habit += 1; s5.stats.right_habit += r as u32; } else { s5.stats.scored_think += 1; s5.stats.right_think += r as u32; } }
         s5.answer = answer.iter().map(|x| x.0).collect();
-        cues.extend(answer);
+        if big_answer.is_none() { cues.extend(answer); }
     }
 
     /// The kind of thing my map holds at a place: water, berries or the hut (−1 none).
@@ -261,6 +282,9 @@ impl Person {
     /// After a think: entities, the models of others and their checks, the belt's sightings.
     pub fn s5_after(&mut self, w: &World) {
         if self.s5.is_none() || w.people[self.i].asleep { return; }
+        // Habits S1 and S2 (only when on).
+        self.hb_after(w);
+        self.chain_after(w);
         let tick = w.tick;
         let t = self.sensed_tod(w);
         let day = self.day();

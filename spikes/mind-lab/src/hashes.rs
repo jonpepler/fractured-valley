@@ -199,3 +199,19 @@ pub fn round3_runs() -> Vec<(&'static str, u64)> {
         ("round 3: 3 days, three villages of 4, r3, fluency off (seed 2)", year(2, 3, "s5+r3+n4+nofluency")),
     ]
 }
+
+/// Habits S1 and S2: stage 5's village with round 3's `once` and `sight` (fluency as it was), with
+/// the hand-written habits as big nodes (`hb`), with thought chains recorded (`chains`), and a
+/// short year in three villages with both. Every run on one thread (`tests/habits_s1.rs` checks
+/// threads and orders).
+pub fn habits_s1_runs() -> Vec<(&'static str, u64)> {
+    use crate::village::runs::{run, Setup};
+    use crate::village::year::{run_measured, YearSetup};
+    let mode = |seed: u64, n: usize, days: u32, m: &str| { let mut s = Setup::new(seed, n, days); s.apply_mode(m); run(&s, 1, None).0.hash };
+    let year = |seed: u64, days: u32, m: &str| { let mut s = YearSetup::new(seed, days); s.apply_mode(m); run_measured(&s, 1, None, false).0.hash };
+    vec![
+        ("habits S1: stage 5's village of 12, 5 days, once, sight, habits as nodes (seed 1)", mode(1, 12, 5, "s5+once+sight+hb")),
+        ("habits S2: stage 5's village of 12, 5 days, once, sight, chains recorded (seed 2)", mode(2, 12, 5, "s5+once+sight+chains")),
+        ("habits S1+S2: a year's first 3 days, three villages of 5, once, sight, both (seed 1)", year(1, 3, "s5+once+sight+hb+chains+n5")),
+    ]
+}

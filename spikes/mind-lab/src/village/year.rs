@@ -126,6 +126,9 @@ impl YearSetup {
                 "bounded" => self.cfg.fluency_bound = true,
                 "sight" => self.sight = true,
                 "r3" => { self.cfg.ground_once = true; self.cfg.fluency_bound = true; self.sight = true; }
+                // Habits S1 and S2.
+                "hb" => self.cfg.big_habits = true,
+                "chains" => self.cfg.chains = true,
                 _ if part.starts_with('n') && part[1..].parse::<usize>().is_ok() => { let k = part[1..].parse().unwrap(); self.sizes = Some(vec![k; VILLAGES]); }
                 _ => {}
             }
@@ -302,6 +305,7 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
         p.model_on = s.model;
         let st = Stage5::new(&p, s.cfg);
         p.s5 = Some(Box::new(st));
+        if s.cfg.big_habits { p.hb_install(); }
         p
     }).collect();
     let mut v = Valley::new(w, folk);

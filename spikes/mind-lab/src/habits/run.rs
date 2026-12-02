@@ -36,12 +36,17 @@ pub type Res<T> = Result<T, Spent>;
 /// A call's fuel tank, and the other habits of the same mind it may ask (sub-habits, read only:
 /// their cost comes out of this tank).
 #[derive(Clone, Copy, Debug)]
-pub struct Fuel<'a> { pub left: i64, pub used: i64, pub env: &'a [Habit], pub depth: u8 }
+pub struct Fuel<'a> { pub left: i64, pub used: i64, pub env: &'a [Habit], pub depth: u8,
+    /// Habits S1: the asking mind's own map, by place index (x, y); empty for every earlier habit.
+    /// `dist` and `near` read it; nothing else does.
+    pub geo: &'a [(i32, i32)] }
 /// Sub-habits may call sub-habits this deep.
 pub const MAX_DEPTH: u8 = 4;
 impl<'a> Fuel<'a> {
-    pub fn new(n: i64) -> Fuel<'static> { Fuel { left: n, used: 0, env: &[], depth: 0 } }
-    pub fn with(n: i64, env: &'a [Habit]) -> Fuel<'a> { Fuel { left: n, used: 0, env, depth: 0 } }
+    pub fn new(n: i64) -> Fuel<'static> { Fuel { left: n, used: 0, env: &[], depth: 0, geo: &[] } }
+    pub fn with(n: i64, env: &'a [Habit]) -> Fuel<'a> { Fuel { left: n, used: 0, env, depth: 0, geo: &[] } }
+    /// Habits S1: with the mind's map too.
+    pub fn mapped(n: i64, env: &'a [Habit], geo: &'a [(i32, i32)]) -> Fuel<'a> { Fuel { left: n, used: 0, env, depth: 0, geo } }
     #[inline] pub fn spend(&mut self, n: i64) -> Res<()> { if self.left < n { self.used += self.left; self.left = 0; return Err(Spent); } self.left -= n; self.used += n; Ok(()) }
 }
 
@@ -129,6 +134,7 @@ impl Habit {
             E::Op(op, a, b) => { let x = self.eval(a, r, it, f)?; if *op == Op::And && x == 0 { return Ok(0); } arith(*op, x, self.eval(b, r, it, f)?) }
             E::If(c, a, b) => { let c = self.eval(c, r, it, f)?; if !none(c) && c != 0 { self.eval(a, r, it, f)? } else { self.eval(b, r, it, f)? } }
             E::Sub(u, v, q, n) => { let a = self.sub(*u, v, q, r, it, f)?; a.get(*n as usize).map_or(NONE, |x| x.0) }
+            E::Dist(a, b) => { let (a, b) = (self.eval(a, r, it, f)?, self.eval(b, r, it, f)?); f.spend(1)?; place_dist(f.geo, a, b) }
             E::Get(i, k, rd) => {
                 let Some(key) = self.key(k, r, it, f)? else { return Ok(if *rd == Rd::Has { 0 } else { NONE }) };
                 let cell = self.desc.slots[*i as usize].cell;
@@ -157,8 +163,10 @@ impl Habit {
         out
     }
     /// Ask through a named view ("" for the main answer), read only, with sub-habits from `env`.
-    pub fn query(&self, view: &str, q: &Rec, limit: i64, env: &[Habit]) -> (Res<Ans>, i64) {
-        let mut f = Fuel::with(limit, env);
+    pub fn query(&self, view: &str, q: &Rec, limit: i64, env: &[Habit]) -> (Res<Ans>, i64) { self.query_mapped(view, q, limit, env, &[]) }
+    /// `query`, with the mind's map (habits S1: `dist` and `near` read it).
+    pub fn query_mapped(&self, view: &str, q: &Rec, limit: i64, env: &[Habit], geo: &[(i32, i32)]) -> (Res<Ans>, i64) {
+        let mut f = Fuel::mapped(limit, env, geo);
         let a = if view.is_empty() { Some(&self.desc.ask) } else { self.desc.views.iter().find(|x| x.0 == view).map(|x| &x.1) };
         let r = match a { Some(A::Make(..)) | None => Ok(vec![]), Some(a) => self.answer(a, q, &mut f) };
         (r, f.used)
@@ -322,8 +330,36 @@ impl Habit {
             }
             A::Sub(u, v, qq) => self.sub(*u, v, qq, q, NONE, f)?,
             A::Make(..) => vec![],
+            A::Near(i, c, r, n) => {
+                let c = self.eval(c, q, NONE, f)?;
+                let Some(&(cx, cy)) = usize::try_from(c).ok().and_then(|c| f.geo.get(c)).filter(|q| q.0 > -900) else { return Ok(vec![]) };
+                let St::T(t) = &self.slots[*i as usize] else { return Ok(vec![]) };
+                let cell = self.desc.slots[*i as usize].cell;
+                // One fuel per entry scanned (at most the slot's cap), then one per place given.
+                f.spend(t.keys.len() as i64)?;
+                let r2 = *r as i64 * *r as i64;
+                let mut best: Vec<(i32, i32)> = vec![];
+                for (k, x) in t.keys.iter().zip(&t.cells) {
+                    let Some(&(px, py)) = usize::try_from(k[0]).ok().and_then(|p| f.geo.get(p)).filter(|q| q.0 > -900) else { continue };
+                    let (dx, dy) = ((px - cx) as i64, (py - cy) as i64);
+                    if dx * dx + dy * dy > r2 { continue; }
+                    let v = read(cell, x, Rd::Top(0));
+                    if none(v) { continue; }
+                    best.push((k[0], v));
+                }
+                best.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                best.truncate(*n as usize);
+                f.spend(best.len() as i64)?;
+                best.into_iter().enumerate().map(|(j, (p, _))| (p, 1000 - 100 * j as i32)).collect()
+            }
         })
     }
+}
+
+/// Habits S1: cells between two places of the mind's map (`NONE` if either is not on it).
+fn place_dist(geo: &[(i32, i32)], a: i32, b: i32) -> i32 {
+    let g = |p: i32| usize::try_from(p).ok().and_then(|p| geo.get(p)).copied().filter(|q| q.0 > -900);
+    match (g(a), g(b)) { (Some((ax, ay)), Some((bx, by))) => (((ax - bx) as i64 * (ax - bx) as i64 + (ay - by) as i64 * (ay - by) as i64) as u64).isqrt() as i32, _ => NONE }
 }
 
 fn read(c: Cell, x: &Cells, rd: Rd) -> i32 {
