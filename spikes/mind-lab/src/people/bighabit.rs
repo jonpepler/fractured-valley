@@ -70,6 +70,11 @@ pub const SURPRISE_CUE: i32 = super::tom::SURPRISE_CUE;
 /// the way to 1000, at most `STAND_MAX`. (A first version keyed it on firing × strength from
 /// 300: it bit on 140 thinks a valley-month, with cuts too small to change a think.)
 pub const STAND_AT: i32 = 400;
+/// (Review C, H1) a listening habit whose link out to a place has faded away and been forgotten
+/// remakes it at this weight when it pushes there again: weak, so it must relearn (kept predictions
+/// strengthen it, nightly fading takes it again if not). Above `mind::PRUNE_BELOW` and `FADED_AT`.
+/// (Before: a faded link gave strength 0 for good, so a woken habit went straight back to sleep.)
+pub const RELEARN: i32 = 60;
 pub const STAND_MAX: i32 = 700;
 /// Habits S3: a drop of at least this much in cold, loneliness or dirt is felt (warmed up, found
 /// company, got clean). Each rises or falls by more than this in a tick when it changes.
@@ -96,6 +101,8 @@ pub struct HStat {
     pub told: u64,
     /// Habits S3: thinks this habit stood in for (cut shallower), and the cut summed (per mille).
     pub stood: u64, pub stood_cut: u64,
+    /// (Review C, H1) wakings followed by a push in the same firing; links remade to relearn.
+    pub woke_pushed: u64, pub relearned: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -278,7 +285,7 @@ impl Person {
     /// for a pruned link too, and never made it again, so a faded place was pushed at 300 forever).
     fn hb_strength_to(&self, h: usize, to: u32) -> i32 {
         let b = self.s5.as_ref().unwrap().big.as_ref().unwrap();
-        match self.m.store.find(b.node[h], to, lt::ASSOC) { Some(k) => self.m.store.slow(k) as i32, None => if b.from[h].contains(&to) { 0 } else { START } }
+        match self.m.store.find(b.node[h], to, lt::ASSOC) { Some(k) => self.m.store.slow(k) as i32, None => if b.from[h].contains(&to) { RELEARN } else { START } }
     }
 
     /// A habit's strength: its strongest link in (0 if dormant).
@@ -290,7 +297,8 @@ impl Person {
         // its founding strength.)
         // (Review L2: a habit whose links have all gone has no strength; only one that has never
         // pushed holds its founding strength.)
-        if b.listen { if b.from[h].is_empty() { return START; } return b.from[h].iter().filter_map(|&u| self.m.store.find(n, u, lt::ASSOC)).map(|k| self.m.store.slow(k) as i32).max().unwrap_or(0); }
+        // (Review C, H1: a habit whose links have all gone may still try again, at `RELEARN`.)
+        if b.listen { if b.from[h].is_empty() { return START; } return b.from[h].iter().filter_map(|&u| self.m.store.find(n, u, lt::ASSOC)).map(|k| self.m.store.slow(k) as i32).max().unwrap_or(RELEARN); }
         b.from[h].iter().filter_map(|&u| { let (x, y) = if b.out { (n, u) } else { (u, n) }; self.m.store.find(x, y, lt::ASSOC) }).map(|k| self.m.store.slow(k) as i32).max().unwrap_or(0)
     }
     fn hb_kept(&mut self, h: usize, place: i32) {
@@ -359,10 +367,12 @@ impl Person {
             if f < FIRE_FLOOR { continue; }
             let last = self.s5.as_ref().unwrap().big.as_ref().unwrap().last_fire[h];
             if last != u32::MAX && tick < last + FIRE_GAP { continue; }
+            let mut woke = false;
             if self.m.is_cold(node) {
                 if f < REVIVE_AT { continue; }
                 self.m.revive(node);
                 self.s5.as_mut().unwrap().big.as_mut().unwrap().stats[h].revived += 1;
+                woke = true;
             }
             let s = self.hb_strength(h);
             if s <= 0 { continue; }
@@ -400,7 +410,10 @@ impl Person {
             if let (true, Some(tn)) = (listen, top_node) {
                 // (12.7) the habit's real link runs out to what it pushes: made on the first push.
                 if !b.from[h].contains(&tn) { b.from[h].push(tn); self.m.store.add_link(node, tn, lt::ASSOC, START, 0); }
+                // (Review C, H1) a link that faded away is remade weak, to relearn.
+                else if self.m.store.find(node, tn, lt::ASSOC).is_none() { self.m.store.add_link(node, tn, lt::ASSOC, RELEARN, 0); b.stats[h].relearned += 1; }
             }
+            if woke && top.is_some() { b.stats[h].woke_pushed += 1; }
             let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
             if top.is_some() && s > conf { conf = s; conf_h = h; }
             let mut pend = None;

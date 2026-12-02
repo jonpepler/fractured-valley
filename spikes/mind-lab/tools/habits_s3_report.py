@@ -114,6 +114,14 @@ elif what == 'habits':
             f = [r for r in x if r['true_belief'] == '0']
             ex = max(f, key=lambda r: int(r['strength']))['belief'] + ' (' + max(f, key=lambda r: int(r['strength']))['truth'] + ')' if f else '–'
             print(f"| {need} | {len(x)} | {len(f)} ({len(f) * 100 / len(x):.0f}%) | {ex} |")
+    if jb:
+        nc = [r for r in jb if r['need'] != 'cold']; fc = [r for r in jb if r['need'] == 'cold' and r['true_belief'] == '0']
+        fa = [r for r in jb if r['true_belief'] == '0']
+        print(f"false outside cold: {sum(1 for r in nc if r['true_belief'] == '0')} of {len(nc)}; cold: {len(fc)} of all {len(fa)} false beliefs")
+    gs = [r for r in hs if r['mode'] == mode and r['grown'] == '1']
+    if gs:
+        nc = [int(r['strength']) for r in gs if r['need'] != 'cold']
+        if nc: print(f"strength at 700 or more: all grown {sum(1 for r in gs if int(r['strength']) >= 700) * 100 / len(gs):.1f}%, outside cold {sum(1 for x in nc if x >= 700) * 100 / len(nc):.1f}%")
     for grown in ['1', '0']:
         sv = sorted(int(r['strength']) for r in hs if r['mode'] == mode and r['grown'] == grown and not (r['grown'] == '0' and r['habit'] == 'drink-spots'))
         if sv: print(f"strength ({'grown' if grown == '1' else 'hand-written'}): median {sv[len(sv) // 2]}, 90th {sv[len(sv) * 9 // 10]}, max {sv[-1]}; at 700 or more {sum(1 for x in sv if x >= 700) * 100 / len(sv):.0f}%, at 0 {sum(1 for x in sv if x == 0) * 100 / len(sv):.0f}%")

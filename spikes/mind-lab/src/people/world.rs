@@ -213,6 +213,9 @@ pub struct World {
     pub rhythms: Option<Box<super::rhythms::Rhythms>>,
     /// Habits stage C (12.14): people can smell each other's dirt (`rhythms::SMELL_R`). Hashed only when on.
     pub smell: bool,
+    /// (Review C, L7; with `smell`) who lay down to sleep or doze on the last tick: visible to anyone
+    /// who sees them, so a dozer at the fire isn't met there.
+    pub dozing: Vec<bool>,
 }
 
 /// Round 2, stage 6: the light at which evening sleepiness sets in (the sun low in the west). At
@@ -338,7 +341,7 @@ impl World {
             t(SPRING, Kind::Water, "the spring", 40 + j(9), 6 + j(10)),
         ];
         let people = (0..PEOPLE).map(|_| Person { x: 10, y: 23, px: 10, py: 23, thirst: 200, asleep: false, drinks: 0, pain: 0, gored: 0, first_drink: None, away: false }).collect();
-        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None, smell: false }
+        World { seed, tick: 0, things, notes: vec![], people, air: vec![], script: vec![], log: vec![], next_id: 100, night_now: false, dusk: false, dusk_at: 0, leads: vec![], said: vec![], boars: vec![], deer: vec![], meadows: vec![], cover: false, still: vec![], blows: vec![], los: false, village: None, size: (GRID_W, GRID_H), seasons: None, light_drowsy: false, dim_at: None, rhythms: None, smell: false, dozing: vec![] }
     }
     /// Evening sleepiness (stage 3): from dusk it rises from 400 by 10 a tick, to 900.
     pub fn drowsy(&self) -> i32 { if self.dusk { (400 + 10 * (self.tick - self.dusk_at) as i32).min(900) } else { 0 } }
@@ -562,6 +565,7 @@ impl World {
         let (sw, sh) = self.size;
         let mut air = vec![];
         // (Habits S3: meals before the tick, for the rhythms' dirt.)
+        if self.smell { self.dozing = deeds.iter().map(|d| matches!(d.action, Some(Action::Sleep))).collect(); self.dozing.resize(n, false); }
         let meals0: Vec<u32> = if self.rhythms.is_some() { self.village.as_ref().map_or(vec![], |v| v.meals.clone()) } else { vec![] };
         for (i, d) in deeds.iter().enumerate() {
             if let Some(a) = d.action.filter(|_| self.people[i].gored < DOWN_AFTER) {
@@ -758,7 +762,7 @@ impl World {
         if let Some(x) = &self.seasons { 0x5e_u8.hash(h); x.hash(h); }
         if self.light_drowsy { 0x1d_u8.hash(h); self.dim_at.hash(h); }
         if let Some(r) = &self.rhythms { 0x87_u8.hash(h); r.hash(h); }
-        if self.smell { 0x88_u8.hash(h); }
+        if self.smell { 0x88_u8.hash(h); self.dozing.hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
 }

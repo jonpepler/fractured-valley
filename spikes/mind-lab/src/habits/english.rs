@@ -310,9 +310,15 @@ pub fn statements(d: &Desc) -> Vec<String> {
         // Stage C (12.10): what the habit amounts to, as the person's own belief.
         if let (Some(n), Some(p)) = (d.node.as_ref().filter(|n| !n.inputs.is_empty()), pushes.first()) {
             let a = if p.view.is_empty() { &d.ask } else { &d.views.iter().find(|v| v.0 == p.view).unwrap().1 };
-            let a = match a { A::If(_, x, _) => &**x, a => a };
             let cond: Vec<String> = n.inputs.iter().map(input_words).collect();
-            out.push(format!("So I believe that when {}, {} {}.", cond.join(if n.all { " and " } else { " or " }), w.ans(a), belief_verb(x.kind, x.act)));
+            let when = cond.join(if n.all { " and " } else { " or " });
+            let v = belief_verb(x.kind, x.act);
+            // (Review C, L3: a decision in the answer stays in the belief.)
+            out.push(match a {
+                A::If(c, y, z) if matches!(&**z, A::Val(E::C(k)) if *k == NONE) => format!("So I believe that when {when}, if {}, {} {v}.", w.cond(c, Ctx::Asked), w.ans(y)),
+                A::If(c, y, z) => format!("So I believe that when {when}, if {}, {} {v}; otherwise {} {v}.", w.cond(c, Ctx::Asked), w.ans(y), w.ans(z)),
+                a => format!("So I believe that when {when}, {} {v}.", w.ans(a)),
+            });
         }
     }
     for s in &d.forget { out.push(format!("Each night, {}.", w.stmt(s, false))); }

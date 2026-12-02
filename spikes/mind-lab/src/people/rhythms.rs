@@ -156,7 +156,9 @@ impl super::person::Person {
         // The evening fire: I am at my camp in the evening or after dark, and so are they.
         let tod = self.sensed_tod(w);
         let mut good: Vec<usize> = vec![];
-        if tod == super::api::EVENING || tod == super::api::NIGHT_TOD {
+        // (Review C, L7: a dozer meets no one, and isn't met.)
+        let dozing = |j: usize| w.dozing.get(j).copied().unwrap_or(false);
+        if (tod == super::api::EVENING || tod == super::api::NIGHT_TOD) && !dozing(self.i) && !matches!(self.m.last.action, Some(crate::mind::Action::Sleep)) {
             let camp = self.lex.iter().find(|l| l.0 == super::world::CAMP).and_then(|l| self.m.store.anchor(l.1)).map(|a| a.xy());
             if let Some((cx, cy)) = camp {
                 if d2(s.body.x, s.body.y, cx, cy) <= FIRE_R * FIRE_R {
@@ -164,7 +166,7 @@ impl super::person::Person {
                     c.at_fire_tonight = true;
                     for p in self.m.last.percepts.iter().filter(|p| self.m.last.now(p)) {
                         let Some(j) = (0..n).find(|&j| j != self.i && self.pnode[j] == p.node) else { continue };
-                        if d2(p.x, p.y, cx, cy) <= FIRE_R * FIRE_R && !c.fire_tonight[j] { c.fire_tonight[j] = true; c.met_at_fire += 1; good.push(j); }
+                        if d2(p.x, p.y, cx, cy) <= FIRE_R * FIRE_R && !dozing(j) && !c.fire_tonight[j] { c.fire_tonight[j] = true; c.met_at_fire += 1; good.push(j); }
                     }
                 }
             }

@@ -36,7 +36,7 @@ fn ripe_shares(v: &fv_mind_lab::people::sim::Valley, p: &fv_mind_lab::people::pe
 
 /// Stage C (12.10): what a grown habit's person believes (with its own place name) and whether it
 /// is true by world truth, which no mind reads: (belief, truth words, 1 true / 0 false / −1 not judged).
-fn belief(v: &fv_mind_lab::people::sim::Valley, p: &fv_mind_lab::people::person::Person, need: usize, tod: usize, place: usize, occ: &[Vec<u32>], occ_n: &[u64], fruit: &std::collections::BTreeMap<(u32, usize), u64>) -> (String, String, i32) {
+fn belief(v: &fv_mind_lab::people::sim::Valley, p: &fv_mind_lab::people::person::Person, need: usize, tod: usize, place: usize, occ: &[Vec<u32>], occ_self: &[Vec<Vec<u32>>], occ_n: &[u64], fruit: &std::collections::BTreeMap<(u32, usize), u64>) -> (String, String, i32) {
     use fv_mind_lab::people::{rhythms, world::{d2, Kind, PLACE_RADIUS}};
     use fv_mind_lab::store::Store;
     const VERB: [&str; 6] = ["feeds me", "has water for me", "is where I sleep", "warms me", "is where I find company", "gets me clean"];
@@ -48,7 +48,8 @@ fn belief(v: &fv_mind_lab::people::sim::Valley, p: &fv_mind_lab::people::person:
     let near = |k: Kind, r: i32| v.w.things.iter().any(|t| t.alive && t.kind == k && d2(t.x, t.y, x, y) <= r * r);
     let (ok, why) = match need {
         0 => {
-            let bush = v.w.things.iter().filter(|t| t.kind == Kind::Berry && d2(t.x, t.y, x, y) <= PLACE_RADIUS * PLACE_RADIUS).map(|t| t.id).next();
+            // (Review C, L2: the nearest bush, as `ripe_shares` takes it.)
+            let bush = v.w.things.iter().filter(|t| t.kind == Kind::Berry && d2(t.x, t.y, x, y) <= PLACE_RADIUS * PLACE_RADIUS).min_by_key(|t| (d2(t.x, t.y, x, y), t.id)).map(|t| t.id);
             // (Judged by fruit actually there at that time of day over the run, not by the ripening window.)
             match bush {
                 None => (false, "false: there is no bush there".to_string()),
@@ -62,7 +63,8 @@ fn belief(v: &fv_mind_lab::people::sim::Valley, p: &fv_mind_lab::people::person:
         _ => {
             let (w, _) = v.w.size;
             let c = occ_n[tod].max(1) as f64;
-            let mut sum = 0u64; for dx in -3..=3 { for dy in -3..=3 { let (xx, yy) = (x + dx, y + dy); if xx >= 0 && yy >= 0 && xx < w && yy < v.w.size.1 { sum += occ[tod][(yy * w + xx) as usize] as u64; } } }
+            // (Review C, L1: others only, not the person itself.)
+            let mut sum = 0u64; for dx in -3..=3 { for dy in -3..=3 { let (xx, yy) = (x + dx, y + dy); if xx >= 0 && yy >= 0 && xx < w && yy < v.w.size.1 { let c = (yy * w + xx) as usize; sum += (occ[tod][c] - occ_self[p.i][tod][c]) as u64; } } }
             let m = sum as f64 / c;
             if m >= 0.5 { (true, format!("true: about {m:.1} people are near it then")) } else { (false, format!("false: about {m:.1} people are near it then")) }
         }
@@ -133,6 +135,7 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                 let (gw_x, gw_y) = (fv_mind_lab::people::world::GRID_W, fv_mind_lab::people::world::GRID_H);
                 let mut occ: Vec<Vec<u32>> = vec![vec![0; (gw_x * gw_y) as usize]; 6];
                 let mut occ_n = vec![0u64; 6];
+                let mut occ_self: Vec<Vec<Vec<u32>>> = vec![vec![vec![0; (gw_x * gw_y) as usize]; 6]; n];
                 let mut fruit: std::collections::BTreeMap<(u32, usize), u64> = Default::default();
                 let (rec, v) = run_with(&s, 1, None, &mut |v, _| {
                     if let Some(r) = v.w.rhythms.as_ref() {
@@ -145,7 +148,7 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                         for i in 0..v.w.people.len() {
                             let q = &v.w.people[i];
                             if q.asleep || q.away { continue; }
-                            if q.x >= 0 && q.y >= 0 && q.x < gw_x && q.y < gw_y { occ[tod][(q.y * gw_x + q.x) as usize] += 1; }
+                            if q.x >= 0 && q.y >= 0 && q.x < gw_x && q.y < gw_y { occ[tod][(q.y * gw_x + q.x) as usize] += 1; occ_self[i][tod][(q.y * gw_x + q.x) as usize] += 1; }
                             let b = r.body(i); rh[0] += 1; rh[1] += b[0] as u64; rh[2] += b[1] as u64; rh[3] += b[2] as u64;
                             if tod == fv_mind_lab::people::api::EVENING || tod == fv_mind_lab::people::api::NIGHT_TOD { gw[0] += 1; if huts.iter().any(|&(x, y)| d2(x, y, q.x, q.y) <= fv_mind_lab::people::rhythms::FIRE_R * fv_mind_lab::people::rhythms::FIRE_R) { gw[1] += 1; } }
                             if b[2] >= 100 && waters.iter().any(|&(x, y)| (x - q.x).abs().max((y - q.y).abs()) <= 1) { gw[2] += 1; }
@@ -181,12 +184,12 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                         let dormant = p.m.is_cold(b.node[h]);
                         if o.grown { grown += 1; if dormant { gdorm += 1; } } else { hand += 1; }
                         let x = b.stats[h];
-                        let class = if o.grown { usize::try_from(o.target).ok().filter(|&t| p.m.place_learnt(t)).map_or(7, |t| { let (px, py) = p.m.place_xy(t); place_class(&v.w, &lay, px, py) }) } else { 99 };
-                        let strength = p.hb_strength(h);
-                        let (rt, ro) = if o.grown && o.drive == 0 && o.target >= 0 { ripe_shares(&v, p, o.target as usize, o.tod as usize) } else { (-1.0, -1.0) };
-                        // (Stage C) the place it believes in now: its memory, else where it grew.
+                        // (Review C, L2: everything judged on the place it holds now: its memory, else where it grew.)
                         let held = b.habits[h].table(0).and_then(|t| t.cells.first()).map(|c| c[0]).filter(|&x| x >= 0).unwrap_or(o.target);
-                        let (bel, truth, ok) = if o.grown && held >= 0 && (held as usize) < p.m.place_nodes.len() { belief(&v, p, o.drive as usize, o.tod as usize, held as usize, &occ, &occ_n, &fruit) } else { (String::new(), String::new(), -1) };
+                        let class = if o.grown { usize::try_from(held).ok().filter(|&t| t < p.m.place_nodes.len() && p.m.place_learnt(t)).map_or(7, |t| { let (px, py) = p.m.place_xy(t); place_class(&v.w, &lay, px, py) }) } else { 99 };
+                        let strength = p.hb_strength(h);
+                        let (rt, ro) = if o.grown && o.drive == 0 && held >= 0 && (held as usize) < p.m.place_nodes.len() { ripe_shares(&v, p, held as usize, o.tod as usize) } else { (-1.0, -1.0) };
+                        let (bel, truth, ok) = if o.grown && held >= 0 && (held as usize) < p.m.place_nodes.len() { belief(&v, p, o.drive as usize, o.tod as usize, held as usize, &occ, &occ_self, &occ_n, &fruit) } else { (String::new(), String::new(), -1) };
                         hl.push_str(&format!("{seed},{mode},{},{},{},{},{},{},{},{},{rt:.3},{ro:.3},{},{},{},{strength},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", p.i, p.m.temperament.reactivity, b.habits[h].desc.name, o.grown as u8, if o.grown { NEED_NAMES[o.drive as usize] } else { "-" }, if o.grown { lang::TOD_WORDS[o.tod as usize] } else { "-" }, o.target,
                             if class == 99 { "-" } else { PLACE_NAMES[class] }, o.night, o.good, o.n, dormant as u8, x.fired, x.pushed, x.pushed_away, x.followed_away, x.kept, x.broken, x.lapsed, x.told, x.observe_fuel, x.ask_fuel, x.stood, x.stood_cut, ok, bel.replace(',', ";"), truth.replace(',', ";")));
                         // The gallery: grown habits from the first seeds of the first grow mode.

@@ -61,6 +61,9 @@ fn felt_english_has_no_cells_or_ticks() {
     assert_eq!(g[2], "Whenever I eat in the morning, I note the place in \u{201c}ate\u{201d}.");
     assert_eq!(g[3], "Then I think of where I last ate in the morning (as strongly as 800 at most).");
     assert_eq!(g[4], "I expect to eat there within a couple of hours. If I get there and it doesn't happen, I'm surprised, and this habit weakens.");
+    // (Review C, L3) a decision stays in the belief.
+    let wi = english::statements(&kit::load(kit::WHERE_IS_F));
+    assert!(wi.iter().any(|x| x.starts_with("So I believe") && x.contains("if I last saw them less than a few hours ago")), "{wi:?}");
     // Stage C (12.10): what the habit amounts to, as the person's belief.
     assert_eq!(g[5], "So I believe that when I'm hungry and it's morning, where I last ate in the morning will feed me.");
 }
@@ -111,7 +114,13 @@ use fv_mind_lab::village::year::{run_measured, YearSetup};
 // grown habit's replay carries the night's time (L5). The third run is now 14 days of seed 2 (with
 // z ≥ 4 nothing grows in 8 days of seed 5). Was 0x43881b908d71f677 (seed 5, 8 days),
 // 0x3c3d7466a341d15a, 0x9c96a48bddb22a82; the first two did not move.
-const PINNED: [u64; 6] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x47afd87e4354fd8a];
+// (Review C, L6: which change moved which.) Third (rhythms, grown, seed 2, 14 days; was seed 5, 8
+// days): z ≥ 4, the sensed-darkness credit and the replay's tick; the run changed too, as nothing
+// grows in 8 days at z ≥ 4. Fourth (grown and S1's, standing in) and fifth (the year's start): z ≥ 4,
+// L2's strength for a faded link, and L1's sensed darkness. The first two did not move.
+// The sixth (stage C) moved once after review C: dozers aren't met at the fire (L7), and a faded
+// link is remade weak to relearn (H1). Was 0x47afd87e4354fd8a.
+const PINNED: [u64; 6] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x90fd1c003fc27f1d];
 
 #[test]
 fn habits_s3_runs_give_identical_pinned_hashes() {
@@ -132,7 +141,7 @@ fn habits_s3_same_hash_on_any_thread_count_and_any_order() {
     let mut s = Setup::new(2, n, 14); s.apply_mode("s5+once+sight+rh+grow+hb2+skip");
     let (r0, v0) = run(&s, 1, None);
     let grown: usize = v0.folk.iter().filter_map(|p| p.s5().and_then(|x| x.big.as_ref())).map(|b| b.origin.iter().filter(|o| o.grown).count()).sum();
-    println!("grown habits in 8 days: {grown}");
+    println!("grown habits in 14 days: {grown}");
     assert!(grown > 0, "nothing grew: the run doesn't test growing");
     for t in [1, 2, 4, 8] { for (name, o) in [("in order", &fwd), ("reversed", &rev), ("shuffled", &shuf)] {
         let h = run(&s, t, Some(o)).0.hash;
@@ -196,10 +205,22 @@ fn grown_habits_are_ordinary_habit_nodes() {
 /// stage-C switches leave the run deterministic across threads.
 #[test]
 fn stage_c_consequences_happen_and_are_deterministic() {
-    let mut s = Setup::new(3, 12, 6); s.apply_mode("s5+once+sight+rh0+cons+free+grow");
+    let mut s = Setup::new(2, 12, 14); s.apply_mode("s5+once+sight+rh0+cons+free+grow");
     let (r1, v) = run(&s, 1, None);
     let (smelt, fire): (u32, u32) = v.folk.iter().filter_map(|p| p.s5().and_then(|x| x.cons.as_ref())).fold((0, 0), |a, c| (a.0 + c.smelt, a.1 + c.met_at_fire));
-    println!("smelt {smelt}, met at the fire {fire}");
-    assert!(smelt > 0 && fire > 0);
+    let missed: u32 = v.folk.iter().filter_map(|p| p.s5().and_then(|x| x.cons.as_ref())).map(|c| c.missed).sum();
+    println!("smelt {smelt}, met at the fire {fire}, missed {missed}");
+    assert!(smelt > 0 && fire > 0 && missed > 0);
+    // (Review C, L6) the direction: smelling someone dirty lowers my warmth towards them.
+    let mut s2 = Setup::new(3, 12, 1); s2.apply_mode("s5+once+sight+rh0+cons");
+    let mut v2 = fv_mind_lab::village::runs::build(&s2);
+    let mut sense = v2.w.sense(0, false);
+    sense.smell = vec![(fv_mind_lab::people::world::person_id(1), 600)];
+    let before = v2.folk[0].warmth(1);
+    let w = v2.w.clone();
+    v2.folk[0].rh_consequences(&sense, &w);
+    let after = v2.folk[0].warmth(1);
+    println!("warmth towards a dirty neighbour: {before} → {after}");
+    assert!(after < before);
     for t in [2, 4] { let rev: Vec<usize> = (0..12).rev().collect(); assert_eq!(run(&s, t, Some(&rev)).0.hash, r1.hash); }
 }
