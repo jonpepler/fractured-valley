@@ -255,7 +255,7 @@ pub struct Flux {
 
 /// Energy carried by an amount of gas leaving a cell at temperature `t`.
 #[inline]
-fn carried(k: usize, m: Mass, t: Temperature) -> Energy {
+pub fn carried(k: usize, m: Mass, t: Temperature) -> Energy {
     let latent = if k == Gas::Vapour as usize { m * LATENT_HEAT_VAPOUR } else { Energy::ZERO };
     (m * GAS_SPECIFIC_HEAT[k]) * t + latent
 }
@@ -383,7 +383,7 @@ pub fn sides(world: &World) -> Vec<Side> {
 pub const FULL: i64 = 1_000_000;
 
 /// Scales a face's gas flow (and the heat it carries) by `ppm` per million.
-fn scale_gas(f: &mut Flux, ppm: i64) {
+pub fn scale_gas(f: &mut Flux, ppm: i64) {
     if ppm >= FULL { return }
     for k in 0..GASES { f.gas[k] = Mass(mul_div(f.gas[k].0, ppm, FULL) as i64) }
     f.carried = Energy(mul_div(f.carried.0, ppm, FULL) as i64);
@@ -430,7 +430,7 @@ impl Faces {
     /// on the other side (`usize::MAX` outside the box); `None` where
     /// nothing crosses.
     #[inline]
-    fn get(&self, w: &World, i: usize, x: usize, y: usize, z: usize, axis: usize, dir: i64) -> Option<(Flux, usize)> {
+    pub fn get(&self, w: &World, i: usize, x: usize, y: usize, z: usize, axis: usize, dir: i64) -> Option<(Flux, usize)> {
         let p = [x, y, z];
         if dir > 0 {
             let f = self.plus[i][axis]?;
@@ -645,7 +645,7 @@ impl FaceVelocity for CellVelocity<'_> {
 /// What carrying needs of a cell: its gas's temperature (what leaving gas
 /// takes with it) and whether air passes through it.
 #[derive(Copy, Clone, Default)]
-struct Air { t: Temperature, permeable: bool }
+pub struct Air { pub t: Temperature, pub permeable: bool }
 
 /// Air carried by the flow, as `steps` sub-steps (each moves at most one
 /// cell's worth). A cell sends `speed·dt/dx` of its gas out through each face
@@ -665,53 +665,77 @@ pub fn advect_steps(world: &World, vel: &dyn FaceVelocity, max_steps: i64) -> i6
 
 fn advect_with(world: &mut World, vel: &CellVelocity, steps: i64) {
     // Each cell's total outflow share: the flow is the same for every sub-step.
-    let total = world.map_cells(|x, y, z, _| outflow_share(vel, steps, x, y, z));
+    let total = advect_totals(world, vel, steps);
     for _ in 0..steps {
-        let air = { let w: &World = world; w.map_cells(|_, _, _, i| { let c = &w.cells[i]; Air { t: c.gas_temperature(), permeable: c.permeable(&w.subs) } }) };
-        let outside_t = world.outside_air.gas_temperature();
-        world.run_phase(|w, b, out, tally| {
-            let (ox, oy, oz) = w.brick_origin(b);
-            let base = b * BRICK_CELLS;
-            for l in 0..BRICK_CELLS {
-                let (lx, ly, lz) = World::local_xyz(l);
-                let (x, y, z) = (ox + lx, oy + ly, oz + lz);
-                let i = base + l;
-                let me = &w.cells[i];
-                let my = air[i];
-                let mut next = *me;
-                // Nothing is carried into or out of a cell air can't pass through.
-                if my.permeable {
-                    for axis in 0..3 {
-                        for dir in [-1i64, 1] {
-                            let u = signed_face_velocity(w, vel, x, y, z, axis, dir);
-                            if u == 0 { continue }
-                            match w.neighbour(x, y, z, axis, dir) {
-                                Neighbour::Inside(n) => {
-                                    let ni = neighbour_index(w, x, y, z, axis, dir);
-                                    if !air[ni].permeable { continue }
-                                    // Lower and upper cell along the axis; u > 0 flows lower → upper.
-                                    let ((lo, lo_i), (hi, hi_i)) = if dir > 0 { ((me, i), (n, ni)) } else { ((n, ni), (me, i)) };
-                                    let flux = if u > 0 { carry_from(lo, air[lo_i].t, face_share(total[lo_i], steps, u), 1) }
-                                        else { carry_from(hi, air[hi_i].t, face_share(total[hi_i], steps, u), -1) };
-                                    carry_apply(&mut next, &flux, -dir);
-                                }
-                                Neighbour::Outside(o) => {
-                                    // Outside air coming in: the outside is a large reservoir, so its share is
-                                    // simply speed·dt/dx of a fresh cell.
-                                    let leaving = (u > 0) == (dir > 0);
-                                    let flux = if leaving { carry_from(me, my.t, face_share(total[i], steps, u), if dir > 0 { 1 } else { -1 }) }
-                                        else { carry_from(o, outside_t, Fraction(share_of_speed(u.abs(), steps).min(Fraction::ONE.0)), if dir > 0 { -1 } else { 1 }) };
-                                    carry_apply(&mut next, &flux, -dir);
-                                    tally_edge(tally, &flux, -dir);
-                                }
-                                Neighbour::Mirror => {}
-                            }
-                        }
+        let air = advect_air(world);
+        advect_substep(world, vel, steps, &total, &air);
+    }
+}
+
+/// Each cell's total outflow share for one carrying sub-step (see
+/// [`advect`]); the flow is the same for every sub-step of a tick.
+pub fn advect_totals(world: &World, vel: &dyn FaceVelocity, steps: i64) -> Vec<u64> {
+    world.map_cells(|x, y, z, _| outflow_share(vel, steps, x, y, z))
+}
+
+/// What carrying needs of every cell this sub-step.
+pub fn advect_air(world: &World) -> Vec<Air> {
+    world.map_cells(|_, _, _, i| { let c = &world.cells[i]; Air { t: c.gas_temperature(), permeable: c.permeable(&world.subs) } })
+}
+
+/// One sub-step of carrying, given every cell's outflow share and air.
+pub fn advect_substep(world: &mut World, vel: &dyn FaceVelocity, steps: i64, total: &[u64], air: &[Air]) {
+    let outside_t = world.outside_air.gas_temperature();
+    world.run_phase(|w, b, out, tally| {
+        let (ox, oy, oz) = w.brick_origin(b);
+        let base = b * BRICK_CELLS;
+        for l in 0..BRICK_CELLS {
+            let (lx, ly, lz) = World::local_xyz(l);
+            let (x, y, z) = (ox + lx, oy + ly, oz + lz);
+            let i = base + l;
+            let mut next = w.cells[i];
+            // Nothing is carried into or out of a cell air can't pass through.
+            if air[i].permeable {
+                for axis in 0..3 {
+                    for dir in [-1i64, 1] {
+                        let Some((flux, edge)) = advect_face(w, vel, total, air, steps, outside_t, i, x, y, z, axis, dir) else { continue };
+                        carry_apply(&mut next, &flux, -dir);
+                        if edge { tally_edge(tally, &flux, -dir) }
                     }
                 }
-                out[l] = next;
             }
-        });
+            out[l] = next;
+        }
+    });
+}
+
+/// What the air carries across one face of permeable cell `i` at (x, y, z)
+/// in a sub-step (lower cell first, as every flux), and whether the face is
+/// on the box's edge; `None` where nothing crosses. A pure function of the
+/// sub-step's starting state, so both sides of a face get the same.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn advect_face(w: &World, vel: &dyn FaceVelocity, total: &[u64], air: &[Air], steps: i64, outside_t: Temperature, i: usize, x: usize, y: usize, z: usize, axis: usize, dir: i64) -> Option<(Flux, bool)> {
+    let u = signed_face_velocity(w, vel, x, y, z, axis, dir);
+    if u == 0 { return None }
+    let me = &w.cells[i];
+    match w.neighbour(x, y, z, axis, dir) {
+        Neighbour::Inside(n) => {
+            let ni = neighbour_index(w, x, y, z, axis, dir);
+            if !air[ni].permeable { return None }
+            // Lower and upper cell along the axis; u > 0 flows lower → upper.
+            let ((lo, lo_i), (hi, hi_i)) = if dir > 0 { ((me, i), (n, ni)) } else { ((n, ni), (me, i)) };
+            Some((if u > 0 { carry_from(lo, air[lo_i].t, face_share(total[lo_i], steps, u), 1) }
+                else { carry_from(hi, air[hi_i].t, face_share(total[hi_i], steps, u), -1) }, false))
+        }
+        Neighbour::Outside(o) => {
+            // Outside air coming in: the outside is a large reservoir, so its share is
+            // simply speed·dt/dx of a fresh cell.
+            let leaving = (u > 0) == (dir > 0);
+            Some((if leaving { carry_from(me, air[i].t, face_share(total[i], steps, u), if dir > 0 { 1 } else { -1 }) }
+                else { carry_from(o, outside_t, Fraction(share_of_speed(u.abs(), steps).min(Fraction::ONE.0)), if dir > 0 { -1 } else { 1 }) }, true))
+        }
+        Neighbour::Mirror => None,
     }
 }
 
@@ -723,14 +747,14 @@ fn step_xyz(x: usize, y: usize, z: usize, axis: usize, dir: i64) -> (usize, usiz
 }
 
 #[inline]
-fn neighbour_index(w: &World, x: usize, y: usize, z: usize, axis: usize, dir: i64) -> usize {
+pub fn neighbour_index(w: &World, x: usize, y: usize, z: usize, axis: usize, dir: i64) -> usize {
     let (a, b, c) = step_xyz(x, y, z, axis, dir);
     w.idx(a, b, c)
 }
 
 /// Velocity across the face on `dir` side of the cell, positive in +axis.
 #[inline]
-fn signed_face_velocity(_w: &World, vel: &dyn FaceVelocity, x: usize, y: usize, z: usize, axis: usize, dir: i64) -> i64 {
+pub fn signed_face_velocity(_w: &World, vel: &dyn FaceVelocity, x: usize, y: usize, z: usize, axis: usize, dir: i64) -> i64 {
     let mut p = [x as i64, y as i64, z as i64];
     if dir < 0 { p[axis] -= 1 }
     vel.face(p[0], p[1], p[2], axis)
@@ -771,14 +795,14 @@ fn outflow_share(vel: &dyn FaceVelocity, steps: i64, x: usize, y: usize, z: usiz
 
 /// |u|·dt/dx as a share of 2³²: dx = 100 mm, dt = 50 ms / steps.
 #[inline]
-fn share_of_speed(u: i64, steps: i64) -> u64 {
+pub fn share_of_speed(u: i64, steps: i64) -> u64 {
     div_u128(u as u128 * TICK.0 as u128 * (1u128 << 32), 100u128 * 1_000 * steps as u128) as u64
 }
 
 /// The share actually sent through one face, after scaling so the donor
 /// (whose outflow shares add up to `total`) never sends more than it has.
 #[inline]
-fn face_share(total: u64, steps: i64, u: i64) -> Fraction {
+pub fn face_share(total: u64, steps: i64, u: i64) -> Fraction {
     let s = share_of_speed(u.abs(), steps);
     if total <= Fraction::ONE.0 { return Fraction(s) }
     Fraction(div_u128(s as u128 * Fraction::ONE.0 as u128, total as u128) as u64)
@@ -786,7 +810,7 @@ fn face_share(total: u64, steps: i64, u: i64) -> Fraction {
 
 /// What air carries across a face: `share` of the donor's gas at its
 /// temperature `t`, with `sign` +1 from the lower cell to the upper.
-fn carry_from(donor: &Cell, t: Temperature, share: Fraction, sign: i64) -> Flux {
+pub fn carry_from(donor: &Cell, t: Temperature, share: Fraction, sign: i64) -> Flux {
     let mut f = Flux::default();
     for k in 0..GASES {
         let m = share.of_mass(donor.gas[k]);
@@ -798,7 +822,7 @@ fn carry_from(donor: &Cell, t: Temperature, share: Fraction, sign: i64) -> Flux 
 
 /// [`apply`] for a carried flux (gas and the heat it holds, nothing conducted).
 #[inline]
-fn carry_apply(out: &mut Cell, f: &Flux, sign: i64) {
+pub fn carry_apply(out: &mut Cell, f: &Flux, sign: i64) {
     out.energy += Energy(f.carried.0 * sign);
     for k in 0..GASES { out.gas[k] += Mass(f.gas[k].0 * sign) }
 }

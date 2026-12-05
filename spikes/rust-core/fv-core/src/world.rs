@@ -195,6 +195,14 @@ pub struct World {
     /// Which bricks are stepped (derived state, not part of the hash or a
     /// checkpoint: see [`crate::sleep`]).
     pub sleep: crate::sleep::Sleep,
+    /// Bricks held on the coarse level ([`crate::levels`]): while
+    /// `any_skip` is set, [`World::run_phase`] leaves them alone (their
+    /// `next` holds their cells) and [`World::map_cells`] works out values
+    /// only for bricks in `skip_needed` (stepped, or beside a stepped one).
+    /// Off (the default) nothing is skipped.
+    pub skip: Vec<bool>,
+    pub skip_needed: Vec<bool>,
+    pub any_skip: bool,
 }
 
 impl World {
@@ -223,7 +231,8 @@ impl World {
         World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs,
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
-            seed, tick: 0, ambient, outside_air, index, sleep,
+            seed, tick: 0, ambient, outside_air, sleep,
+            skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, index,
         }
     }
 
@@ -303,16 +312,18 @@ impl World {
             f(ox + lx, oy + ly, oz + lz, i)
         };
         let s = &self.sleep;
-        let some = |i: usize| if s.active[i / BRICK_CELLS] { at(i) } else { T::default() };
+        let (lv, needed) = (self.any_skip, &self.skip_needed);
+        let some = |i: usize| { let b = i / BRICK_CELLS; if s.active[b] && (!lv || needed[b]) { at(i) } else { T::default() } };
+        let every = s.all_active && !lv;
         #[cfg(feature = "parallel")]
         {
             use rayon::prelude::*;
             if THREADS.load(core::sync::atomic::Ordering::Relaxed) != 1 {
                 let all = (0..self.cells.len()).into_par_iter().with_min_len(BRICK_CELLS);
-                return if s.all_active { all.map(at).collect() } else { all.map(some).collect() };
+                return if every { all.map(at).collect() } else { all.map(some).collect() };
             }
         }
-        if s.all_active { (0..self.cells.len()).map(at).collect() } else { (0..self.cells.len()).map(some).collect() }
+        if every { (0..self.cells.len()).map(at).collect() } else { (0..self.cells.len()).map(some).collect() }
     }
 
     /// Run a phase: `f(world, brick, out)` fills one brick of `next` (and its
@@ -334,6 +345,7 @@ impl World {
             let s = &world.sleep;
             let g = |b: usize, out: &mut [Cell], t: &mut Tally, ch: &mut [u64; 8]| {
                 if !s.all_awake && !s.awake[b] { return }
+                if world.any_skip && world.skip[b] { return }
                 f(world, b, out, t);
                 if s.any_watched && s.watched[b] { crate::sleep::note_changes(&world.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS], out, ch) }
             };

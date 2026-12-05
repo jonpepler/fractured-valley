@@ -10,6 +10,7 @@ pub mod chem;
 pub mod field;
 pub mod flow;
 pub mod ledger;
+pub mod levels;
 pub mod rad;
 pub mod rng;
 pub mod scene;

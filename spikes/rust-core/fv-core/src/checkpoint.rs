@@ -105,6 +105,12 @@ pub fn export(sim: &Sim) -> Vec<u8> {
             for &(a, b) in &st.edge { w.i64(a); w.i64(b) }
         }
     }
+    // The coarse level, if the world has one (after everything else, so a
+    // checkpoint without levels is as it always was).
+    if let Some(l) = sim.levels.as_deref() {
+        w.0.extend_from_slice(b"LVL1");
+        l.export(&mut w.0);
+    }
     w.0
 }
 
@@ -172,5 +178,9 @@ pub fn import(bytes: &[u8]) -> Sim {
     sim.light = light;
     sim.queue = queue;
     sim.advect_steps = advect_steps;
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"LVL1" {
+        sim.world.sleep.enabled = false;
+        sim.levels = Some(Box::new(crate::levels::Levels::import(&bytes[r.1 + 4..], &mut sim.world)));
+    }
     sim
 }

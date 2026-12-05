@@ -96,6 +96,9 @@ pub struct Sim {
     /// Wall-clock time spent in each phase (`phase-timing` only).
     #[cfg(feature = "phase-timing")]
     pub clock: PhaseClock,
+    /// The coarse level, when the world runs on two levels (see
+    /// [`crate::levels`]); `None`: every brick at 10 cm, as always.
+    pub levels: Option<Box<crate::levels::Levels>>,
 }
 
 /// Wall-clock nanoseconds per phase, summed over the ticks stepped: commands,
@@ -132,7 +135,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -152,7 +155,19 @@ impl Sim {
         if let Some(h) = self.cells_hook.as_mut() { h(&mut self.world, &mut self.light, Need::All) }
     }
 
+    /// Runs the world on two levels from now on, with the bricks in
+    /// `coarse` (by brick index) held at 40 cm (see [`crate::levels`]).
+    /// Bricks don't sleep while there are levels (the coarse level is
+    /// where quiet regions save their cost).
+    pub fn enable_levels(&mut self, p: crate::levels::Params, coarse: &[bool]) {
+        assert!(self.diffuse_hook.is_none() && self.advect_hook.is_none() && self.react_hook.is_none() && self.flow_hook.is_none() && self.tick_hook.is_none() && self.radiate_hook.is_none() && self.tick_all_hook.is_none() && self.cells_hook.is_none(), "levels run on the CPU's own phases");
+        self.world.sleep.enabled = false;
+        self.world.wake_all();
+        self.levels = Some(Box::new(crate::levels::Levels::new(&self.world, p, coarse)));
+    }
+
     pub fn step(&mut self) {
+        if self.levels.is_some() { self.step_levels(); return }
         timed!(self, 6, self.step_before_diffuse());
         if let Some(h) = self.tick_all_hook.as_mut() {
             assert!(self.flames.is_none(), "tick_all_hook doesn't record flames");
@@ -274,9 +289,50 @@ impl Sim {
         w.tick += 1;
     }
 
+    /// One tick on two levels: the same phases in the same order, with the
+    /// coarse level's step around every fourth (see [`crate::levels`]).
+    fn step_levels(&mut self) {
+        let mut lv = self.levels.take().expect("levels");
+        let w = &mut self.world;
+        lv.begin_tick(w, &self.flow);
+        for t in w.tallies.iter_mut() { *t = Default::default() }
+        let now = w.tick;
+        let (due, later): (Vec<_>, Vec<_>) = self.queue.drain(..).partition(|s| s.tick == now);
+        self.queue = later;
+        w.sleep_begin(false);
+        for s in due { if !lv.command(w, &mut self.books, s.command) { apply(w, &mut self.books, s.command) } }
+        w.sleep_after_commands();
+        lv.diffuse(w, &self.flow);
+        self.flow.step(w);
+        let steps = advect_steps(w, &self.flow, self.advect_steps);
+        lv.advect(w, &self.flow, steps);
+        chem::react_in(w, &self.flow);
+        if let Some(f) = self.flames.as_mut() {
+            f.resize(w.cells.len(), 0);
+            for (o, c) in f.iter_mut().zip(&w.cells) { *o = c.flame.0 }
+        }
+        // Radiation runs over every brick, a coarse brick's ghosts as cells.
+        w.any_skip = false;
+        rad::radiate_by(self.radiation, w, &self.sky, &mut self.light);
+        lv.after_radiation(w);
+        if w.tick % self.structure_every == 0 {
+            let report = structure::settle(w);
+            let mut tally = Default::default();
+            for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
+            self.books.record(&tally);
+        }
+        self.bodies.step(w, &mut self.books);
+        for t in &w.tallies { self.books.record(t) }
+        lv.end_tick(w, &mut self.books);
+        w.sleep_end(|_, _| false);
+        w.tick += 1;
+        self.levels = Some(lv);
+    }
+
     /// Every store, in the grid and riding falling pieces.
     pub fn totals(&self) -> Totals {
         let mut t = Totals::of(&self.world);
+        if let Some(l) = self.levels.as_deref() { l.adjust_totals(&self.world, &mut t) }
         for (_, _, c) in self.bodies.cells() { t.add(c, &self.world.subs) }
         t.bodies += self.bodies.kinetic() as i128;
         t
@@ -302,6 +358,9 @@ impl Sim {
                 h.u64(st.to_gas[i] as u64);
             }
         }
+        // The coarse level, while any brick is on it (a world with none
+        // keeps the hash it always had).
+        if let Some(l) = self.levels.as_deref() { if l.any_coarse() { h.u64(l.hash()) } }
         h.finish()
     }
 }

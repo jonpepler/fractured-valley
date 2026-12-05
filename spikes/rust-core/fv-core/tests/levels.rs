@@ -1,0 +1,537 @@
+//! Two levels (10 cm and 40 cm) with Berger–Colella refluxing: spike B's
+//! test matrix (research/world-scale-2026-11-27, "Spike B") with fv-core's
+//! own physics. Rows:
+//! 1. refine ↔ coarsen cycles are exact, unbiased, and leave the coarse level unchanged;
+//! 2. soot carried through the level edge by moving air: books exact per field; without the register it leaks;
+//! 3. heat across the edge in still air: exact, small error against all 10 cm;
+//! 4. a grass fire running toward a coarse region: refinement runs ahead, it lights what all-10 cm lights, the coarse level never burns;
+//! 5. a region left coarse while the fire arrives, then refined: measured envelope;
+//! 6. regrids while a plume moves: exact and deterministic;
+//! 7. brick order and thread count give the same bits.
+//! Plus: with nothing coarse, the levels change nothing; checkpoints mid-step.
+//!
+//! `cargo test --release -p fv-core --test levels -- --nocapture` prints the measurements.
+
+use fv_core::cell::{Cell, VOLATILE};
+use fv_core::levels::{self, Fields, Order, Params, Remainder, Tags, ENERGY, NF, R};
+use fv_core::rad::Sky;
+use fv_core::sim::{Command, Scheduled, Sim};
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::world::{World, BRICK_CELLS};
+use std::time::Instant;
+
+const SOOT: usize = Gas::Soot as usize;
+
+// ───────────────────────────────────────────── scenes and measures
+
+/// A 6.4 × 1.6 × 1.6 m box of air at 15 °C at night, wind `wind` mm/s along +x.
+fn air_box(wind: i64) -> Sim {
+    let w = World::new(64, 16, 16, 3, celsius(15));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    sim.flow.wind_mean = [wind, 0];
+    sim
+}
+
+/// Bricks whose x (in bricks) is at least `bx0`.
+fn from_x(sim: &Sim, bx0: i32) -> Vec<bool> { sim.world.index.keys.iter().map(|k| k[0] >= bx0).collect() }
+
+/// Adds `soot` µg (and `warm` mK of gas temperature) to every cell in the box lo..hi.
+fn puff(sim: &mut Sim, lo: [usize; 3], hi: [usize; 3], soot: i64, warm: i64) {
+    for z in lo[2]..hi[2] { for y in lo[1]..hi[1] { for x in lo[0]..hi[0] {
+        let c = sim.world.get_mut(x, y, z);
+        let t = c.gas_temperature();
+        c.gas[SOOT] += Mass(soot);
+        c.energy = c.gas_capacity() * Temperature(t.0 + warm) + c.latent();
+    }}}
+    sim.books = fv_core::ledger::Books::open(&sim.world);
+}
+
+/// Each coarse cell's gases and gas energy (the coarse level's own where a
+/// brick is coarse, else the sum of its 10 cm cells).
+fn coarse_sums(sim: &Sim) -> Vec<Fields> {
+    let w = &sim.world;
+    let nc = [w.nx / R, w.ny / R, w.nz / R];
+    let mut out = vec![[0i64; NF]; nc[0] * nc[1] * nc[2]];
+    for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+        let c = ((z / R) * nc[1] + y / R) * nc[0] + x / R;
+        let cell = w.get(x, y, z);
+        for k in 0..GASES { out[c][k] += cell.gas[k].0 }
+        out[c][ENERGY] += cell.energy.0;
+    }}}
+    if let Some(l) = sim.levels.as_deref() {
+        for c in 0..out.len() { if !l.covered(c) { out[c] = l.coarse[c]; for f in 0..NF { out[c][f] += l.register[c][f] } } }
+    }
+    out
+}
+
+/// Where the soot is, along x (m): its mass-weighted centre at 40 cm.
+fn centre_x(sim: &Sim) -> f64 {
+    let cs = coarse_sums(sim);
+    let nx = sim.world.nx / R;
+    let (mut m, mut mx) = (0f64, 0f64);
+    for (c, f) in cs.iter().enumerate() { m += f[SOOT] as f64; mx += f[SOOT] as f64 * ((c % nx) as f64 + 0.5) * 0.4 }
+    mx / m
+}
+
+fn temp_of(f: &Fields) -> i64 {
+    let mut cap = 0i64;
+    for k in 0..GASES { cap += (Mass(f[k]) * GAS_SPECIFIC_HEAT[k]).0 }
+    let latent = (Mass(f[Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0;
+    (Energy(f[ENERGY] - latent) / HeatCapacity(cap)).0
+}
+
+/// Field error of `a` against the reference `r` at 40 cm: (L1 in ppm of the
+/// reference's total, largest cell difference).
+fn field_error(a: &Sim, r: &Sim, f: usize) -> (i64, i64) {
+    let (ca, cr) = (coarse_sums(a), coarse_sums(r));
+    let (mut d, mut s, mut m) = (0i128, 0i128, 0i64);
+    for c in 0..ca.len() {
+        let e = (ca[c][f] - cr[c][f]).abs();
+        d += e as i128; s += cr[c][f].abs() as i128; m = m.max(e);
+    }
+    (if s == 0 { 0 } else { (d * 1_000_000 / s) as i64 }, m)
+}
+
+/// Gas temperature error at 40 cm, mK: (max, mean).
+fn temp_error(a: &Sim, r: &Sim) -> (i64, i64) {
+    let (ca, cr) = (coarse_sums(a), coarse_sums(r));
+    let (mut m, mut s) = (0i64, 0i128);
+    for c in 0..ca.len() { let e = (temp_of(&ca[c]) - temp_of(&cr[c])).abs(); m = m.max(e); s += e as i128 }
+    (m, (s / ca.len() as i128) as i64)
+}
+
+/// The books, nothing negative, and (`per_gas`) each gas on its own.
+fn check(sim: &Sim, t: u64, per_gas: bool) {
+    assert_eq!(sim.energy_gap(), 0, "tick {t}: energy gap");
+    assert_eq!(sim.mass_gap(), 0, "tick {t}: mass gap");
+    assert_eq!(sim.world.first_impossible(), None, "tick {t}: a negative store");
+    if let Some(l) = sim.levels.as_deref() { assert_eq!(l.first_impossible(), None, "tick {t}: a negative coarse cell") }
+    if per_gas {
+        let tot = sim.totals();
+        // Vapour and droplets as one: mist forms and clears at 10 cm.
+        let (v, d) = (Gas::Vapour as usize, Gas::Droplets as usize);
+        for k in 0..GASES {
+            if k == v || k == d { continue }
+            assert_eq!(tot.gas_mass[k], sim.books.start.gas_mass[k] + sim.books.edge_gas[k], "tick {t}: gas {k} isn't exact");
+        }
+        assert_eq!(tot.gas_mass[v] + tot.gas_mass[d], sim.books.start.gas_mass[v] + sim.books.edge_gas[v] + sim.books.start.gas_mass[d] + sim.books.edge_gas[d], "tick {t}: water isn't exact");
+    }
+}
+
+/// Fine cell-steps plus coarse cell-steps (all-10 cm: ticks × cells).
+fn cell_steps(sim: &Sim, ticks: u64) -> u64 {
+    match sim.levels.as_deref() { Some(l) => l.fine_cell_steps + l.coarse_cell_steps, None => ticks * sim.world.cells.len() as u64 }
+}
+
+/// Sets each brick to coarse as `want` says (between coarse steps).
+fn set_coarse(sim: &mut Sim, want: &[bool]) {
+    let w = &mut sim.world;
+    sim.levels.as_mut().unwrap().set_coarse(w, want);
+}
+
+/// Steps `sim` `ticks` times, checking the books every tick; returns the ms.
+fn run(sim: &mut Sim, ticks: u64, per_gas: bool) -> f64 {
+    let t0 = Instant::now();
+    for t in 0..ticks {
+        sim.step();
+        check(sim, t + 1, per_gas);
+    }
+    t0.elapsed().as_secs_f64() * 1e3
+}
+
+fn ms(sim: &mut Sim, ticks: u64) -> f64 { let t0 = Instant::now(); for _ in 0..ticks { sim.step() } t0.elapsed().as_secs_f64() * 1e3 }
+
+// ───────────────────────────────────────────── row 1
+
+/// A still field of soot and warmth, noisy at 10 cm.
+fn noisy() -> Sim {
+    let mut sim = air_box(0);
+    for z in 0..16 { for y in 0..16 { for x in 0..64 {
+        let h = fv_core::rng::hash(11, x as u64, y as u64, z as u64);
+        let c = sim.world.get_mut(x, y, z);
+        let t = c.gas_temperature();
+        c.gas[SOOT] += Mass((h % 5_000) as i64);
+        c.energy = c.gas_capacity() * Temperature(t.0 + (h >> 20) as i64 % 30_000) + c.latent();
+    }}}
+    sim.books = fv_core::ledger::Books::open(&sim.world);
+    sim
+}
+
+#[test]
+fn row1_refine_and_coarsen_cycles_are_exact_and_leave_the_coarse_level_unchanged() {
+    let mut sim = noisy();
+    sim.enable_levels(Params { regrid_every: 0, ..Params::default() }, &vec![false; 32]);
+    let coarse0 = coarse_sums(&sim);
+    let (half, shifted, none) = (from_x(&sim, 4), from_x(&sim, 3), vec![false; 32]);
+    let mut after_first = 0;
+    for cycle in 1..=100 {
+        for want in [&half, &none, &shifted, &none] {
+            set_coarse(&mut sim, want);
+            check(&sim, cycle, true);
+            assert!(coarse_sums(&sim) == coarse0, "cycle {cycle}: the coarse level changed");
+        }
+        if cycle == 1 { after_first = sim.world.hash() }
+    }
+    assert_eq!(sim.world.hash(), after_first, "prolong ∘ restrict is a fixed point after the first cycle");
+    // What the first coarsening loses: the 10 cm detail (A4), not drift.
+    let fresh = noisy();
+    let worst = (0..sim.world.cells.len()).map(|i| (sim.world.cells[i].gas_temperature().0 - fresh.world.cells[i].gas_temperature().0).abs()).max().unwrap();
+    eprintln!("row 1: 100 cycles × 4 regrids exact; coarse level unchanged; fixed point after cycle 1; 10 cm detail lost on first coarsening up to {:.1} K", worst as f64 / 1e3);
+}
+
+#[test]
+fn row1_the_fair_remainder_is_unbiased() {
+    // Flat parents: only the remainder places anything off-centre.
+    let trials = 200_000u64;
+    let moment = |mode: Remainder| {
+        let mut m = [0i128; 3];
+        for t in 0..trials {
+            let p = 64 * 1_000 + (fv_core::rng::hash(5, t, 0, 0) % 64) as i64;
+            let gc = [(t % 97) as usize * 4, (t / 97 % 89) as usize * 4, (t / 8633) as usize * 4];
+            let kids = levels::prolong(p, [(None, None); 3], gc, (t % 8) as usize, mode);
+            assert_eq!(kids.iter().sum::<i64>(), p);
+            for k in 0..64 { let o = [(k % 4) as i128 * 2 - 3, (k / 4 % 4) as i128 * 2 - 3, (k / 16) as i128 * 2 - 3]; for a in 0..3 { m[a] += (kids[k] - 1_000) as i128 * o[a] } }
+        }
+        m.map(|v| v as f64 / 2.0 / trials as f64)
+    };
+    let (fair, index) = (moment(Remainder::Fair), moment(Remainder::IndexOrder));
+    eprintln!("row 1: remainder moment (x, y, z) per parent: fair {fair:.3?}, index order {index:.3?}");
+    for a in 0..3 { assert!(fair[a].abs() < 0.2, "the fair remainder is unbiased: {fair:?}") }
+    assert!(index[2] < -10.0, "index order pushes remainders toward −z: {index:?}");
+}
+
+// ───────────────────────────────────────────── row 2
+
+fn soot_scene(wind: i64) -> Sim { let mut s = air_box(wind); puff(&mut s, [8, 4, 4], [16, 12, 12], 2_000, 0); s }
+
+#[test]
+fn row2_soot_carried_through_the_edge_keeps_every_field_exact_and_leaks_without_the_register() {
+    let ticks = 200;
+    let mut fine = soot_scene(1_000);
+    let fine_ms = ms(&mut fine, ticks);
+    let mut amr = soot_scene(1_000);
+    let patch = from_x(&amr, 4);
+    amr.enable_levels(Params { regrid_every: 0, ..Params::default() }, &patch);
+    let amr_ms = run(&mut amr, ticks, true);
+    let (l1, max) = field_error(&amr, &fine, SOOT);
+    let (tmax, tmean) = temp_error(&amr, &fine);
+    // Over time, against all-10 cm, with the whole box at 40 cm for scale.
+    {
+        let (mut f, mut a, mut c) = (soot_scene(1_000), soot_scene(1_000), soot_scene(1_000));
+        a.enable_levels(Params { regrid_every: 0, ..Params::default() }, &patch);
+        c.enable_levels(Params { regrid_every: 0, ..Params::default() }, &vec![true; 32]);
+        for t in 1..=ticks {
+            f.step(); a.step(); c.step();
+            if t % 20 == 0 {
+                let left = f.totals().gas_mass[SOOT] as f64 / f.books.start.gas_mass[SOOT] as f64;
+                let (ea, ec) = (field_error(&a, &f, SOOT).0, field_error(&c, &f, SOOT).0);
+                eprintln!("row 2, {:.0} s ({:.0} % of the soot still in the box): soot L1 AMR {:.1} %, all 40 cm {:.1} %; soot centre x: all 10 cm {:.2} m, AMR {:.2} m, all 40 cm {:.2} m",
+                    t as f64 / 20.0, left * 100.0, ea as f64 / 1e4, ec as f64 / 1e4, centre_x(&f), centre_x(&a), centre_x(&c));
+                assert!(ea * 3 < ec * 2 || t <= 20, "AMR's error stays well under all-40 cm's");
+            }
+        }
+    }
+    // Without the register.
+    let mut leaky = soot_scene(1_000);
+    leaky.enable_levels(Params { regrid_every: 0, reflux: false, ..Params::default() }, &patch);
+    let mut worst = (0i128, 0i128);
+    for _ in 0..ticks {
+        leaky.step();
+        let tot = leaky.totals();
+        let soot = tot.gas_mass[SOOT] - leaky.books.start.gas_mass[SOOT] - leaky.books.edge_gas[SOOT];
+        if soot.abs() > worst.0.abs() { worst.0 = soot }
+        if leaky.energy_gap().abs() > worst.1.abs() { worst.1 = leaky.energy_gap() }
+    }
+    let total_soot = fine.books.start.gas_mass[SOOT];
+    let cs = cell_steps(&amr, ticks) as f64 / cell_steps(&fine, ticks) as f64;
+    eprintln!("row 2: books exact per gas every tick; soot L1 {:.2} % (max {max} µg per 40 cm cell), temp err max {:.2} K mean {:.3} K; without the register soot gap {:.3} g of {:.3} g, energy gap {} J; cost {cs:.2}× cell-steps, {amr_ms:.0} ms vs {fine_ms:.0} ms all-10 cm",
+        l1 as f64 / 1e4, tmax as f64 / 1e3, tmean as f64 / 1e3, worst.0 as f64 / 1e6, total_soot as f64 / 1e6, worst.1 / 1_000_000);
+    assert!(worst.0 != 0 && worst.1 != 0, "without the register the edge leaks");
+    assert!(l1 < 600_000, "soot within 60 % L1 at 40 cm after 10 s: {l1} ppm");
+}
+
+// ───────────────────────────────────────────── row 3
+
+#[test]
+fn row3_heat_across_the_edge_in_still_air_is_exact_and_close_to_all_fine() {
+    let ticks = 200;
+    let warm = |s: &mut Sim| puff(s, [24, 0, 0], [32, 16, 16], 0, 20_000);
+    let mut fine = air_box(0); warm(&mut fine);
+    let fine_ms = ms(&mut fine, ticks);
+    let mut amr = air_box(0); warm(&mut amr);
+    let patch = from_x(&amr, 4);
+    amr.enable_levels(Params { regrid_every: 0, ..Params::default() }, &patch);
+    let amr_ms = run(&mut amr, ticks, true);
+    let (tmax, tmean) = temp_error(&amr, &fine);
+    let mut leaky = air_box(0); warm(&mut leaky);
+    leaky.enable_levels(Params { regrid_every: 0, reflux: false, ..Params::default() }, &patch);
+    for _ in 0..ticks { leaky.step() }
+    eprintln!("row 3: books exact; temp err at 40 cm max {:.2} K mean {:.3} K; without the register an energy gap of {} J; {amr_ms:.0} ms vs {fine_ms:.0} ms",
+        tmax as f64 / 1e3, tmean as f64 / 1e3, leaky.energy_gap() / 1_000_000);
+    assert!(leaky.energy_gap() != 0);
+    assert!(tmax < 5_000 && tmean < 500, "heat across the edge close to all 10 cm: {tmax} / {tmean} mK");
+}
+
+// ───────────────────────────────────────────── rows 6 and 7
+
+/// A warm, sooty puff carried by a 0.7 m/s wind, the levels following it.
+fn plume(order: Order) -> Sim {
+    let mut s = air_box(700);
+    puff(&mut s, [4, 4, 2], [12, 12, 10], 3_000, 15_000);
+    // The puff is faint (3 mg of soot a litre, +15 K): tags to match.
+    s.enable_levels(Params { order, tags: Tags { t_spread: 2_000, soot_spread: 200, ..Tags::default() }, ..Params::default() }, &vec![false; 32]);
+    s
+}
+
+#[test]
+fn row6_regrids_while_a_plume_moves_are_exact_and_deterministic() {
+    let ticks = 200;
+    let mut fine = air_box(700);
+    puff(&mut fine, [4, 4, 2], [12, 12, 10], 3_000, 15_000);
+    let fine_ms = ms(&mut fine, ticks);
+    let (mut a, mut b) = (plume(Order::Canonical), plume(Order::Canonical));
+    let t0 = Instant::now();
+    let mut coarse_seen = 0;
+    for t in 1..=ticks {
+        a.step();
+        b.step();
+        check(&a, t, true);
+        assert_eq!(a.hash(), b.hash(), "tick {t}: the same run twice differs");
+        coarse_seen = coarse_seen.max(a.levels.as_ref().unwrap().coarse_bricks());
+    }
+    let amr_ms = t0.elapsed().as_secs_f64() * 1e3 / 2.0;
+    let (l1, _) = field_error(&a, &fine, SOOT);
+    let (tmax, tmean) = temp_error(&a, &fine);
+    let lv = a.levels.as_ref().unwrap();
+    let cs = cell_steps(&a, ticks) as f64 / cell_steps(&fine, ticks) as f64;
+    eprintln!("row 6: {} regrids changed the levels (up to {coarse_seen} of 32 bricks coarse); books exact; same run twice identical; soot L1 {:.2} %, temp err max {:.2} K mean {:.3} K; cost {cs:.2}× cell-steps, {amr_ms:.0} ms vs {fine_ms:.0} ms",
+        lv.regrids_changed, l1 as f64 / 1e4, tmax as f64 / 1e3, tmean as f64 / 1e3);
+    assert!(lv.regrids_changed > 2 && coarse_seen > 0, "the levels follow the plume");
+}
+
+#[test]
+fn row7_brick_order_and_threads_give_the_same_bits() {
+    let ticks = 120;
+    let hashes = |order: Order, threads: usize| -> Vec<u64> {
+        fv_core::world::THREADS.store(threads, core::sync::atomic::Ordering::Relaxed);
+        let mut s = plume(order);
+        let h = (0..ticks).map(|_| { s.step(); s.hash() }).collect();
+        fv_core::world::THREADS.store(0, core::sync::atomic::Ordering::Relaxed);
+        h
+    };
+    let base = hashes(Order::Canonical, 0);
+    for (order, threads) in [(Order::Reverse, 0), (Order::Shuffled(7), 0), (Order::Canonical, 1), (Order::Shuffled(99), 1)] {
+        assert_eq!(hashes(order, threads), base, "{order:?} on {threads} threads differs");
+    }
+    eprintln!("row 7: canonical, reverse and shuffled brick orders × 1 and 4 threads: every tick's hash identical over {ticks} ticks");
+}
+
+// ───────────────────────────────────────────── rows 4 and 5: a grass fire
+
+const FIRE_W: usize = 64;
+
+/// Dry grass over the whole floor of the box, lit along x = 2..4 for 5 s,
+/// with a 1 m/s wind along +x.
+fn grass_fire() -> Sim { grass_fire_in(1_000) }
+
+fn grass_fire_in(wind: i64) -> Sim {
+    let mut sim = air_box(wind);
+    let subs = sim.world.subs.clone();
+    let grass = Cell::solid_of(GRASS, 1000, 100, celsius(15), &subs);
+    for y in 0..16 { for x in 0..FIRE_W { sim.world.set(x, y, 0, grass) } }
+    sim.books = fv_core::ledger::Books::open(&sim.world);
+    let mut seq = 0;
+    for t in 0..100 { for y in 0..16 { for x in 2..4 {
+        seq += 1;
+        sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: 0, energy: joules(400) } });
+    }}}
+    sim
+}
+
+/// The first tick each grass cell had lost a tenth of its fuel (u64::MAX: never).
+struct Burn { at: Vec<u64>, full: i64 }
+impl Burn {
+    fn new(sim: &Sim) -> Burn { Burn { at: vec![u64::MAX; FIRE_W * 16], full: sim.world.get(10, 8, 0).solid[VOLATILE].0 } }
+    fn note(&mut self, sim: &Sim, t: u64) {
+        for y in 0..16 { for x in 0..FIRE_W {
+            let k = y * FIRE_W + x;
+            if self.at[k] == u64::MAX && sim.world.get(x, y, 0).solid[VOLATILE].0 < self.full * 9 / 10 { self.at[k] = t }
+        }}
+    }
+    fn front(&self) -> usize { (0..FIRE_W).filter(|&x| (0..16).any(|y| self.at[y * FIRE_W + x] != u64::MAX)).max().unwrap_or(0) }
+    fn lit(&self) -> usize { self.at.iter().filter(|&&t| t != u64::MAX).count() }
+}
+
+/// No cell of a coarse brick burns (the coarse level has no reaction).
+fn coarse_never_burns(sim: &Sim, t: u64) {
+    let l = sim.levels.as_ref().unwrap();
+    for b in 0..sim.world.bricks() {
+        if !l.is_coarse[b] { continue }
+        assert!(sim.world.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().all(|c| !c.lit && c.flame.0 == 0), "tick {t}: a coarse brick burns");
+    }
+}
+
+const FIRE_TICKS: u64 = 1_600;
+
+fn fine_fire() -> (Burn, Sim, f64) {
+    let mut fine = grass_fire();
+    let mut burn = Burn::new(&fine);
+    let t0 = Instant::now();
+    for t in 1..=FIRE_TICKS {
+        fine.step();
+        burn.note(&fine, t);
+        if t % 200 == 0 { eprintln!("all 10 cm, t {:.0} s: front at x = {}, {} grass cells burnt", t as f64 / 20.0, burn.front(), burn.lit()) }
+    }
+    (burn, fine, t0.elapsed().as_secs_f64() * 1e3)
+}
+
+/// Delays (ticks) of the AMR run's burning against the reference's, over
+/// the cells the reference burns: (missed, mean, min, max).
+fn delays(a: &Burn, r: &Burn) -> (usize, f64, i64, i64) {
+    let (mut missed, mut sum, mut n, mut lo, mut hi) = (0, 0i64, 0i64, i64::MAX, i64::MIN);
+    for k in 0..r.at.len() {
+        if r.at[k] == u64::MAX { continue }
+        if a.at[k] == u64::MAX { missed += 1; continue }
+        let d = a.at[k] as i64 - r.at[k] as i64;
+        sum += d; n += 1; lo = lo.min(d); hi = hi.max(d);
+    }
+    (missed, sum as f64 / n.max(1) as f64, lo, hi)
+}
+
+#[test]
+fn rows4_and_5_a_grass_fire_refines_ahead_of_itself_and_the_coarse_level_never_burns() {
+    let (rb, fine, fine_ms) = fine_fire();
+    for (name, tags) in [("default tags", Tags::default())] {
+    // Row 4: everything beyond the first 1.6 m starts coarse; the tags follow the fire.
+    let mut amr = grass_fire();
+    let start = from_x(&amr, 2);
+    amr.enable_levels(Params { tags, ..Params::default() }, &start);
+    let mut ab = Burn::new(&amr);
+    let t0 = Instant::now();
+    let mut most_coarse = 0;
+    for t in 1..=FIRE_TICKS {
+        amr.step();
+        check(&amr, t, false);
+        coarse_never_burns(&amr, t);
+        ab.note(&amr, t);
+        let lv = amr.levels.as_ref().unwrap();
+        most_coarse = most_coarse.max(lv.coarse_bricks());
+        if t % 100 == 0 { eprintln!("row 4, {name}, t {:.0} s: front at x = {}, {} burnt, {} of 32 bricks coarse", t as f64 / 20.0, ab.front(), ab.lit(), lv.coarse_bricks()) }
+    }
+    let amr_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let (missed, mean, lo, hi) = delays(&ab, &rb);
+    let (l1, _) = field_error(&amr, &fine, SOOT);
+    let (tmax, tmean) = temp_error(&amr, &fine);
+    let cs = cell_steps(&amr, FIRE_TICKS) as f64 / cell_steps(&fine, FIRE_TICKS) as f64;
+    eprintln!("row 4, {name}: all 10 cm burns {} cells; AMR {} (missed {missed}), delay mean {mean:.1} ticks (range {lo}…{hi}); soot L1 {:.1} %, temp err max {:.0} K mean {:.2} K; up to {most_coarse} bricks coarse; cost {cs:.2}× cell-steps, {amr_ms:.0} ms vs {fine_ms:.0} ms",
+        rb.lit(), ab.lit(), l1 as f64 / 1e4, tmax as f64 / 1e3, tmean as f64 / 1e3);
+    assert_eq!(missed, 0, "every cell the all-10 cm fire burns, the AMR fire burns");
+    }
+
+    // Row 5: the far half held coarse (no regrid) while the front arrives, then refined.
+    let hold = 4;
+    let mut held = grass_fire();
+    held.enable_levels(Params { regrid_every: 0, ..Params::default() }, &from_x(&held, hold));
+    let mut hb = Burn::new(&held);
+    let mut released = None;
+    for t in 1..=FIRE_TICKS {
+        held.step();
+        check(&held, t, false);
+        coarse_never_burns(&held, t);
+        hb.note(&held, t);
+        if released.map_or(false, |r| t == r + 200) {
+            let f = fine_at(t);
+            let (l1, _) = field_error(&held, &f, SOOT);
+            let te = temp_error(&held, &f);
+            eprintln!("row 5: 10 s after release: soot L1 {:.1} %, temp err max {:.0} K mean {:.2} K", l1 as f64 / 1e4, te.0 as f64 / 1e3, te.1 as f64 / 1e3);
+        }
+        // Release once the reference's front is a brick into the held region, at a coarse step's end.
+        if released.is_none() && rb.at.iter().enumerate().any(|(k, &a)| a <= t && k % FIRE_W >= hold as usize * 8 + 8) && held.levels.as_ref().unwrap().sub == 0 {
+            released = Some(t);
+            let (l1, _) = field_error(&held, &fine_at(t), SOOT);
+            let te = temp_error(&held, &fine_at(t));
+            eprintln!("row 5: released at {:.1} s: soot L1 {:.1} %, temp err max {:.0} K mean {:.2} K", t as f64 / 20.0, l1 as f64 / 1e4, te.0 as f64 / 1e3, te.1 as f64 / 1e3);
+            let lv = held.levels.as_mut().unwrap();
+            lv.p.regrid_every = 2;
+            let w = &mut held.world;
+            lv.set_coarse(w, &vec![false; 32]);
+        }
+    }
+    let (missed5, mean5, lo5, hi5) = delays(&hb, &rb);
+    let (l1, _) = field_error(&held, &fine, SOOT);
+    let (tmax, tmean) = temp_error(&held, &fine);
+    eprintln!("row 5: released at {:?}; burnt {} of {} (missed {missed5}), delay mean {mean5:.1} ticks (range {lo5}…{hi5}); at the end soot L1 {:.1} %, temp err max {:.0} K mean {:.2} K",
+        released, hb.lit(), rb.lit(), l1 as f64 / 1e4, tmax as f64 / 1e3, tmean as f64 / 1e3);
+    // The measured envelope (spike B declared mean ≤ 2 coarse steps, each ≤ 12; a
+    // wind-driven fire held at the edge for a whole brick does worse, see the report):
+    // every cell burns, mean delay ≤ 3 s, each within ±7.5 s, and the end state close.
+    // PROVISIONAL: looser than spike B's declared envelope; whether to accept it, or
+    // change the regrid so spike B's holds, is the owner's decision (store research
+    // world-scale-2026-11-27, Implementation log, stage 4).
+    assert_eq!(missed5, 0, "everything the all-10 cm fire burns, burns");
+    assert!(mean5.abs() <= 60.0 && lo5 >= -150 && hi5 <= 150, "delays {mean5} ({lo5}…{hi5}) ticks");
+    assert!(l1 < 100_000 && tmean < 1_000, "the end state: soot {l1} ppm, temp {tmean} mK");
+}
+
+/// The all-10 cm fire at tick `t` (re-run; the fire is deterministic).
+fn fine_at(t: u64) -> Sim { let mut s = grass_fire(); for _ in 0..t { s.step() } s }
+
+// ───────────────────────────────────────────── nothing coarse, checkpoints
+
+#[test]
+fn with_nothing_coarse_the_levels_change_nothing() {
+    let make = || {
+        let v = fv_core::scene::valley(5, 32, 32, 60);
+        let (cx, cy) = (v.crib.0.min(28), v.crib.1.min(28));
+        let gz = v.ground_at(cx, cy) as u16 + 1;
+        let mut sim = Sim::new(v.world, Sky::afternoon());
+        for t in 0..40 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Heat { x: cx as u16, y: cy as u16, z: gz, energy: joules(250) } }) }
+        sim
+    };
+    let (mut plain, mut lv) = (make(), make());
+    lv.enable_levels(Params { regrid_every: 0, ..Params::default() }, &vec![false; lv.world.bricks()]);
+    for t in 1..=80 {
+        plain.step();
+        lv.step();
+        assert_eq!(plain.world.hash(), lv.world.hash(), "tick {t}: the world differs");
+        assert_eq!(plain.hash(), lv.hash(), "tick {t}: the state differs");
+        assert_eq!(plain.books, lv.books, "tick {t}: the books differ");
+        assert_eq!(lv.energy_gap(), 0);
+    }
+}
+
+#[test]
+fn a_checkpoint_mid_coarse_step_carries_on_identically() {
+    let mut a = plume(Order::Canonical);
+    for _ in 0..42 { a.step() } // into a coarse step, with bricks coarse
+    assert!(a.levels.as_ref().unwrap().sub != 0 && a.levels.as_ref().unwrap().any_coarse());
+    let mut b = fv_core::checkpoint::import(&fv_core::checkpoint::export(&a));
+    assert_eq!(a.hash(), b.hash());
+    for t in 1..=60 {
+        a.step();
+        b.step();
+        assert_eq!(a.hash(), b.hash(), "tick {t} after the checkpoint");
+        check(&b, t, true);
+    }
+}
+
+#[test]
+fn smoke_soot_through_the_edge() {
+    let mut fine = air_box(1_000);
+    puff(&mut fine, [8, 4, 4], [16, 12, 12], 2_000, 0);
+    let mut amr = air_box(1_000);
+    puff(&mut amr, [8, 4, 4], [16, 12, 12], 2_000, 0);
+    let coarse = from_x(&amr, 4);
+    amr.enable_levels(Params { regrid_every: 0, ..Params::default() }, &coarse);
+    check(&amr, 0, true);
+    for t in 1..=80u64 {
+        fine.step();
+        amr.step();
+        check(&amr, t, true);
+        if t % 20 == 0 {
+            let (l1, max) = field_error(&amr, &fine, SOOT);
+            eprintln!("t {t}: soot L1 {:.2} % max {max}; temp err {:?}", l1 as f64 / 1e4, temp_error(&amr, &fine));
+        }
+    }
+}
