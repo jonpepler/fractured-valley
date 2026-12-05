@@ -204,7 +204,7 @@ pub fn flame_reach(world: &World) -> Vec<u32> {
     let mut queue = Vec::new();
     for i in 0..n {
         let c = &world.cells[i];
-        if burnable(c) && lights(c, &world.subs) { lit[i] = true; queue.push(i) }
+        if flame_seed(c, &world.subs) { lit[i] = true; queue.push(i) }
     }
     let xyz = |i: usize| {
         let ((ox, oy, oz), (lx, ly, lz)) = (world.brick_origin(i / BRICK_CELLS), World::local_xyz(i % BRICK_CELLS));
@@ -291,6 +291,12 @@ pub fn flame_reach(world: &World) -> Vec<u32> {
         }
     }
     scale
+}
+
+/// Whether the flame's reach starts at this cell ([`flame_reach`]): its gas
+/// holds fuel and oxygen, and something in it lights them.
+pub fn flame_seed(c: &Cell, subs: &[Substance]) -> bool {
+    c.gas[Gas::Fuel as usize].0 > 0 && c.gas[Gas::Oxygen as usize].0 > 0 && lights(c, subs)
 }
 
 /// Share of a flammable mix that burns per tick with eddies of `scale` mm

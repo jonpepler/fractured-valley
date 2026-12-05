@@ -152,7 +152,13 @@ impl Sim {
         let now = w.tick;
         let (due, later): (Vec<_>, Vec<_>) = self.queue.drain(..).partition(|s| s.tick == now);
         self.queue = later;
+        // Which bricks sleep through this tick (see `sleep`): none while a
+        // hook replaces a phase that writes cells.
+        let allowed = self.diffuse_hook.is_none() && self.advect_hook.is_none() && self.react_hook.is_none() && self.tick_hook.is_none() && self.radiate_hook.is_none();
+        w.sleep_begin(allowed);
         for s in due { apply(w, &mut self.books, s.command) }
+        // Whatever the commands (or edits since the last tick) touched wakes.
+        w.sleep_after_commands();
     }
 
     /// The rest of `step`, after the diffusion phase.
@@ -187,6 +193,7 @@ impl Sim {
             f.resize(w.cells.len(), 0);
             for (o, c) in f.iter_mut().zip(&w.cells) { *o = c.flame.0 }
         }
+        w.sleep_before_radiation();
         timed!(self, 4, match self.radiate_hook.as_mut() {
             Some(h) => h(w, &self.sky, &mut self.light),
             None => rad::radiate_by(self.radiation, w, &self.sky, &mut self.light),
@@ -202,6 +209,9 @@ impl Sim {
             self.bodies.step(w, &mut self.books);
         });
         for t in &w.tallies { self.books.record(t) }
+        // Which bricks may sleep through the next tick.
+        let flow = &self.flow;
+        timed!(self, 6, w.sleep_end(|lo, hi| flow.still_in(lo, hi)));
         w.tick += 1;
     }
 

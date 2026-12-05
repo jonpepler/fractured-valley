@@ -14,6 +14,7 @@ pub mod rad;
 pub mod rng;
 pub mod scene;
 pub mod sim;
+pub mod sleep;
 pub mod structure;
 pub mod substance;
 pub mod tables;

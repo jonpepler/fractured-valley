@@ -996,6 +996,8 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         let wr: &World = w;
         let work = |b: usize, list: &mut Vec<Packet>, (sl, bl, sabs): (&mut Vec<Packet>, &mut Vec<Beam>, &mut [i64]), em: &mut [[i64; 2]], dh: &mut [i64], glow: &mut [[i64; 3]], skyin: &mut i64| {
             let (ox, oy, oz) = wr.brick_origin(b);
+            // A sleeping brick emits nothing and has no edge or top cells (see `sleep`).
+            if !wr.sleep.is_awake(b) { glow.fill([0; 3]); return }
             for l in 0..BRICK_CELLS {
                 let (lx, ly, lz) = World::local_xyz(l);
                 let (x, y, z) = (ox + lx, oy + ly, oz + lz);

@@ -300,6 +300,25 @@ impl Flow {
         })
     }
 
+    /// Whether no air crosses any face of the cells in the box `lo..hi`
+    /// (cell coordinates inside the box): every block face that
+    /// [`FaceVelocity::face`] reads for those faces is zero (see
+    /// [`crate::sleep`]).
+    pub fn still_in(&self, lo: [usize; 3], hi: [usize; 3]) -> bool {
+        let fr = FR as i64;
+        for a in 0..3 {
+            let mut b_lo: [i64; 3] = core::array::from_fn(|k| (lo[k] as i64).div_euclid(fr));
+            let b_hi: [i64; 3] = core::array::from_fn(|k| (hi[k] as i64 - 1).div_euclid(fr));
+            // A cell's − face is its lower neighbour's + face, which may read
+            // the block below that one too.
+            b_lo[a] = (lo[a] as i64 - 1).div_euclid(fr) - 1;
+            for z in b_lo[2]..=b_hi[2] { for y in b_lo[1]..=b_hi[1] { for x in b_lo[0]..=b_hi[0] {
+                if self.block_face(x, y, z, a) != 0 { return false }
+            }}}
+        }
+        true
+    }
+
     /// Largest speed anywhere, mm/s.
     pub fn max_speed(&self) -> i64 { self.vel.iter().flat_map(|v| v.iter()).map(|v| (*v as i64).abs()).max().unwrap_or(0) }
 

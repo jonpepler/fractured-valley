@@ -58,12 +58,14 @@ fn a_lit_valley_is_the_same_on_the_gpu() {
     }, 60, false);
 }
 
-/// The same on the brick pool, with the bricks in a shuffled slot order.
-fn compare_pool(make: impl Fn() -> Sim, ticks: usize, mode: fv_gpu::pool::Mode, compact: bool) {
+/// The same on the brick pool, with the bricks in a shuffled slot order
+/// (or, with `own_slots`, in the slots fv-core's own pool keeps them in).
+fn compare_pool(make: impl Fn() -> Sim, ticks: usize, mode: fv_gpu::pool::Mode, compact: bool, own_slots: bool) {
     let mut cpu = make();
     let mut gpu = make();
     let n = gpu.world.bricks();
-    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, fv_gpu::pool::shuffled(n, 99), mode, compact) {
+    let slot_of = if own_slots { gpu.world.index.keys.iter().map(|&k| gpu.world.index.slot(k).unwrap()).collect() } else { fv_gpu::pool::shuffled(n, 99) };
+    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&gpu.world, slot_of, mode, compact) {
         Ok(g) => Arc::new(Mutex::new(g)),
         Err(e) => { no_gpu(e); return }
     };
@@ -86,10 +88,13 @@ fn burning_campfire() -> Sim {
 }
 
 #[test]
-fn a_campfire_burns_the_same_on_a_shuffled_brick_pool() { compare_pool(burning_campfire, 60, fv_gpu::pool::Mode::Workgroup, false) }
+fn a_campfire_burns_the_same_on_a_shuffled_brick_pool() { compare_pool(burning_campfire, 60, fv_gpu::pool::Mode::Workgroup, false, false) }
 
 #[test]
-fn a_campfire_burns_the_same_on_a_pool_with_a_face_scratch_and_compact_cells() { compare_pool(burning_campfire, 60, fv_gpu::pool::Mode::Scratch, true) }
+fn a_campfire_burns_the_same_on_a_pool_in_the_worlds_own_slots() { compare_pool(burning_campfire, 60, fv_gpu::pool::Mode::Workgroup, false, true) }
+
+#[test]
+fn a_campfire_burns_the_same_on_a_pool_with_a_face_scratch_and_compact_cells() { compare_pool(burning_campfire, 60, fv_gpu::pool::Mode::Scratch, true, false) }
 
 /// Diffusion and carrying both on the GPU, the state staying there between
 /// the two: every tick the same as the CPU's.

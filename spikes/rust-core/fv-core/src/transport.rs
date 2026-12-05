@@ -565,6 +565,9 @@ pub struct BrickResult { pub brick: usize, pub cells: Vec<Cell>, pub tally: Tall
 pub fn diffuse_part(w: &World, vel: &dyn FaceVelocity, bricks: &[usize]) -> Vec<BrickResult> {
     let p = prepare(w, vel);
     bricks.iter().map(|&b| {
+        let range = b * BRICK_CELLS..(b + 1) * BRICK_CELLS;
+        // A sleeping brick's diffusion leaves it as it is (see `sleep`).
+        if !w.sleep.is_awake(b) { return BrickResult { brick: b, cells: w.cells[range].to_vec(), tally: Tally::default() } }
         let mut cells = vec![Cell::default(); BRICK_CELLS];
         let mut tally = Tally::default();
         diffuse_brick(w, &p, b, &mut cells, &mut tally);
@@ -577,7 +580,9 @@ pub fn diffuse_part(w: &World, vel: &dyn FaceVelocity, bricks: &[usize]) -> Vec<
 pub fn apply_parts(w: &mut World, parts: &[BrickResult]) {
     let mut next = core::mem::take(&mut w.next);
     for p in parts {
-        next[p.brick * BRICK_CELLS..(p.brick + 1) * BRICK_CELLS].copy_from_slice(&p.cells);
+        let range = p.brick * BRICK_CELLS..(p.brick + 1) * BRICK_CELLS;
+        if w.sleep.any_watched && w.sleep.watched[p.brick] { crate::sleep::note_changes(&w.cells[range.clone()], &p.cells, &mut w.sleep.changed[p.brick]) }
+        next[range].copy_from_slice(&p.cells);
         w.tallies[p.brick].add(&p.tally);
     }
     core::mem::swap(&mut w.cells, &mut next);
@@ -592,6 +597,9 @@ pub fn apply_parts(w: &mut World, parts: &[BrickResult]) {
 pub struct CellVelocity<'a> {
     src: &'a dyn FaceVelocity,
     n: [usize; 3],
+    /// The world's brick slots, by brick coordinates (its index's lookup;
+    /// empty for a full box, whose slots are its brick order).
+    slots: Vec<u32>,
     bricks: [usize; 2],
     /// The + face of each cell (in cell index order).
     plus: Vec<[i64; 3]>,
@@ -609,7 +617,8 @@ impl<'a> CellVelocity<'a> {
             (0..nx * nz).map(|k| src.face((k % nx) as i64, -1, (k / nx) as i64, 1)).collect(),
             (0..nx * ny).map(|k| src.face((k % nx) as i64, (k / nx) as i64, -1, 2)).collect(),
         ];
-        CellVelocity { src, n: [nx, ny, nz], bricks: [w.bx, w.by], plus, lower }
+        let slots = if w.index.full { Vec::new() } else { (0..w.bz).flat_map(|z| (0..w.by).flat_map(move |y| (0..w.bx).map(move |x| (x, y, z)))).map(|(x, y, z)| w.index.slot_from_corner(x, y, z)).collect() };
+        CellVelocity { src, n: [nx, ny, nz], slots, bricks: [w.bx, w.by], plus, lower }
     }
 }
 
@@ -621,6 +630,7 @@ impl FaceVelocity for CellVelocity<'_> {
         if inside(0) && inside(1) && inside(2) {
             let (x, y, z) = (x as usize, y as usize, z as usize);
             let b = ((z / B) * self.bricks[1] + y / B) * self.bricks[0] + x / B;
+            let b = if self.slots.is_empty() { b } else { self.slots[b] as usize };
             return self.plus[b * BRICK_CELLS + ((z % B) * B + y % B) * B + x % B][axis];
         }
         if p[axis] == -1 && (0..3).all(|k| k == axis || inside(k)) {
