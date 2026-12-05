@@ -39,11 +39,15 @@ pub const CRITICAL_FLAME: Temperature = Temperature(1_700_000);
 /// a surface at about 350 °C (Babrauskas, Ignition Handbook, 2003). The
 /// gas or the surface it leaves must be this hot.
 pub const IGNITION: Temperature = Temperature(623_000);
-/// Share of a flame's heat it gives off as light, mostly from glowing soot
-/// (FDS's RADIATIVE_FRACTION, 0.35 for wood; Tewarson, SFPE Handbook). A
-/// 10 cm cell can't resolve the thin sheet that glows, so its light is set
-/// from the heat the flame releases, not from the cell's average temperature.
-pub const RADIATIVE_FRACTION: Fraction = Fraction(1_503_238_554); // 0.35
+/// Soot a well-ventilated flame forms per mass of fuel it burns, per mille
+/// (more when short of oxygen). Inside a flame, soot forms on the fuel side
+/// and burns out as it crosses the flame sheet, glowing at flame temperature
+/// in between: a flame's light is that soot's (de Ris, "The role of
+/// smoke-point in material flammability testing"; Lautenberger et al. 2005).
+/// Wood gives off 3.1 % of its carbon as particulates, ~1.5 % of its mass
+/// (Tewarson, "Smoke emissions in fires", FSS 9): that is what escapes the
+/// flame, not what it formed.
+pub const SOOT_FORMED_PERMILLE: i64 = 20;
 /// Temperature a flame's soot glows at, for the colour of its light: about
 /// 1 400 K in wood and other sooty flames. Its light is split between bands
 /// by soot's own spectrum (`Tables::soot_bands`), not a grey body's.
@@ -698,6 +702,7 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     // Not inside a dense solid: gas given off in wood's pores escapes through
     // its char and burns outside it, as flame, in the open air around it
     // (the pore gas is pushed out by its own pressure).
+    let mut flame_heat = Energy::ZERO;
     if c.gas[fuel].0 > 0 && c.gas[o2].0 > 0 && c.permeable(subs) {
         let (holds, could, anchored) = flame_holds(&c, subs, pilot);
         let kinetic = t.gas_burn[k_index(anchored.0)].of_mass(c.gas[fuel]).0;
@@ -706,9 +711,8 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         let mixable = at_front(&c, subs, mixing_at(reach).of_mass(Mass(could)).0);
         let mixed = if holds { mixable } else { 0 };
         let want = if holds { mixed } else { kinetic.min(mixable) };
-        // Short of oxygen, it burns dirty: up to a tenth of it becomes soot.
-        let starved = 1_000 - (c.gas[o2].0 * 1_000 / fresh).min(1_000);
-        let soot_pm = 10 + 90 * starved / 1_000;
+        // Part of the fuel a flame burns forms soot first.
+        let soot_pm = SOOT_FORMED_PERMILLE;
         // Oxygen limits how much can burn this tick.
         let by_o2 = c.gas[o2].0 * 1_000 / O2_PER_FUEL * 1_000 / (1_000 - soot_pm).max(1);
         let dm = want.min(by_o2);
@@ -735,8 +739,17 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
             let to_solid = if c.has_solid() { share.of_energy(heat) } else { Energy::ZERO };
             *c.surface_store(subs) += to_solid;
             c.energy += heat - to_solid;
-            // A flame (not slow oxidation) glows: part of its heat leaves as light.
-            if mixed > 0 { c.flame += RADIATIVE_FRACTION.of_energy(heat).min(heat - to_solid); c.lit = true }
+            // A flame (not slow oxidation) glows: the soot it forms glows at
+            // flame temperature, 4κσT⁴ a µg (κ = 1 per m per mg/L), for an
+            // eddy's turnover before the flame sheet burns it.
+            if mixed > 0 {
+                let per_ug = t.sigma_t4[k_index(FLAME_GLOW.0)] * 4 / 1_000_000; // µW per µg
+                let life = t.eddy_us_by_cm[((reach.max(CELL_MM as u32) / 10) as usize).min(crate::tables::MAX_EDDY_CM)];
+                let light = Energy((soot as i128 * per_ug as i128 * life as i128 / 1_000_000).min(i64::MAX as i128) as i64);
+                c.flame += light.min(heat - to_solid);
+                c.lit = true;
+                flame_heat = heat;
+            }
         }
     }
 
@@ -744,7 +757,19 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     let soot = Gas::Soot as usize;
     if c.gas[soot].0 > 0 && c.gas[o2].0 > 0 {
         let k = k_index(c.gas_temperature().0);
-        let want = t.soot_burn[k].of_mass(c.gas[soot]).0 * c.gas[o2].0.min(fresh) / fresh;
+        // Where a flame burns, the share of the cell it fills (its heat
+        // release at a flame's heat per volume) burns soot at flame
+        // temperature (~250 /s at 1 400 K); the rest at the gas's average.
+        let ml = c.gas_volume_ml(subs).max(1) as i128;
+        let fill = (flame_heat.0 as i128 * 1_000 / (crate::transport::FLAME_UJ_PER_ML as i128 * ml)).clamp(0, 1_000) as i64;
+        let cool = t.soot_burn[k].of_mass(c.gas[soot]).0;
+        // At flame temperature soot burns as fast as it meets oxygen: it forms
+        // on the flame's fuel side and burns only once the eddies carry it
+        // across the sheet, at the pace they mix fuel and air (FDS treats soot
+        // so; McGrattan et al., Technical Reference Guide).
+        let hot = t.soot_burn[k_index(FLAME_GLOW.0)].of_mass(c.gas[soot]).0.min(mixing_at(reach).of_mass(c.gas[soot]).0).max(cool);
+        let rate = (hot as i128 * fill as i128 + cool as i128 * (1_000 - fill) as i128) / 1_000;
+        let want = (rate * c.gas[o2].0.min(fresh) as i128 / fresh as i128) as i64;
         let dm = want.min(c.gas[o2].0 * O2_PER_CARBON_DEN / O2_PER_CARBON_NUM);
         if dm > 0 {
             let ox = dm * O2_PER_CARBON_NUM / O2_PER_CARBON_DEN;

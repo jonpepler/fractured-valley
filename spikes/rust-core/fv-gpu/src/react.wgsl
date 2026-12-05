@@ -258,6 +258,11 @@ fn flame_holds(x: C, s: S, pilot: bool) -> Holds {
     return h;
 }
 
+// tables::eddy_us_by_cm at `scale` mm (stored right after the D* table).
+fn eddy_us(scale: u32) -> I {
+    return tw(RP.dstar + 2u * (C_MAX_EDDY_CM + 1u) + 2u * min(scale / 10u, C_MAX_EDDY_CM));
+}
+
 // chem::mixing_at: the share of a flammable mix that burns per tick with
 // eddies of `scale` mm (a cell's own mixing up to a cell).
 fn mixing_at(scale: u32) -> I {
@@ -423,14 +428,14 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
     }
 
     // Flame.
+    var flame_heat = I(0u, 0u);
     if (gt0((*x).gas[FUEL]) && gt0((*x).gas[O2]) && permeable(*x, s)) {
         let fh = flame_holds(*x, s, pilot);
         let kinetic = of_f(rate(RP.gas_b, k_index(fh.anchored)), (*x).gas[FUEL]);
         let mixable = at_front(*x, s, of_f(mixing_at(reach), fh.could));
         let mixed = select(I(0u, 0u), mixable, fh.holds);
         let want = select(mn(kinetic, mixable), mixed, fh.holds);
-        let starved = sub(i_(1000), mn(div(muli((*x).gas[O2], 1000), fresh), i_(1000)));
-        let soot_pm = add(i_(10), divi(muli(starved, 90), 1000));
+        let soot_pm = i_(C_SOOT_FORMED_PERMILLE);
         let by_o2 = div(muli(divi(muli((*x).gas[O2], 1000), C_O2_PER_FUEL), 1000), mx(sub(i_(1000), soot_pm), i_(1)));
         let dm = mn(want, by_o2);
         if (gt0(dm)) {
@@ -451,14 +456,29 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
             if (has_solid(*x)) { to_solid = of_f(share, heat_r); }
             add_surface(x, s, to_solid);
             (*x).energy = add((*x).energy, sub(heat_r, to_solid));
-            if (gt0(mixed)) { (*x).flame = add((*x).flame, mn(of_f(I(C_RADIATIVE, 0u), heat_r), sub(heat_r, to_solid))); (*x).lit = true; }
+            // A flame glows by the soot it forms: 4κσT⁴ a µg at flame
+            // temperature, for an eddy's turnover.
+            if (gt0(mixed)) {
+                let life = eddy_us(max(reach, u32(C_CELL_MM)));
+                let light = narrow(wdiv(mulw(muli(soot, C_SOOT_LIGHT_PER_UG), life), widen(i_(1000000))));
+                (*x).flame = add((*x).flame, mn(light, sub(heat_r, to_solid)));
+                (*x).lit = true;
+                flame_heat = heat_r;
+            }
         }
     }
 
     // Soot.
     if (gt0((*x).gas[SOOT]) && gt0((*x).gas[O2])) {
         let k = k_index(gas_temp(*x));
-        let want = div(mul(of_f(rate(RP.soot_b, k), (*x).gas[SOOT]), mn((*x).gas[O2], fresh)), fresh);
+        // The share of the cell a flame fills burns soot at flame
+        // temperature, no faster than the eddies mix; the rest at the gas's.
+        let gml = mx(gas_volume_ml(*x, s), i_(1));
+        let fill = mx(mn(narrow(wdiv(mulw(flame_heat, i_(1000)), mulw(i_(C_FLAME_UJ_PER_ML), gml))), i_(1000)), I(0u, 0u));
+        let cool = of_f(rate(RP.soot_b, k), (*x).gas[SOOT]);
+        let hot = mx(mn(of_f(rate(RP.soot_b, k_index(i_(C_FLAME_GLOW))), (*x).gas[SOOT]), of_f(mixing_at(reach), (*x).gas[SOOT])), cool);
+        let rate_s = narrow(wdiv(wadd(mulw(hot, fill), mulw(cool, sub(i_(1000), fill))), widen(i_(1000))));
+        let want = narrow(wdiv(mulw(rate_s, mn((*x).gas[O2], fresh)), widen(fresh)));
         let dm = mn(want, divi(muli((*x).gas[O2], C_O2_PER_C_DEN), C_O2_PER_C_NUM));
         if (gt0(dm)) {
             let ox = divi(muli(dm, C_O2_PER_C_NUM), C_O2_PER_C_DEN);

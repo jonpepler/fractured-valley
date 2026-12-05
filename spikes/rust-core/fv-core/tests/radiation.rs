@@ -168,15 +168,16 @@ fn a_bigger_fire_burns_hotter() {
 }
 
 #[test]
-#[ignore = "open: per twig cell alight the bigger fire gives off 16 % less light. Its middle is short of air (O2 29 % of fresh, against 46 % for the lone fire), so each cell releases 17 % less heat, and a flame's light is a fixed 35 % of its heat. Real sooty flames give off a larger share as they thicken; that is missing (research 27 Nov, section 24)"]
 fn a_bigger_fire_is_brighter_for_the_same_area_alight() {
     // A bigger fire's light comes from its whole flame, not from one bed
     // cell, so this counts all the visible light the scene sends out, per
     // twig cell alight (after the torch). Chosen before measuring: a
-    // flame's light is a fixed share of the heat it releases (35 %), so per
-    // area alight the bigger fire can only be brighter by burning hotter
-    // or faster; the physics gives the sign, not a size, so the check is
-    // strictly brighter.
+    // flame's light is its soot's, glowing for an eddy's turnover, and a
+    // bigger fire's eddies are bigger and slower (its D*), so its soot glows
+    // longer: per area alight it is brighter even where its middle, short
+    // of air, burns a little less. The physics gives the sign, not a size,
+    // so the check is strictly brighter. (With a fixed 35 % of the heat as
+    // light it was 16 % dimmer: research 27 Nov, section 24.)
     let (_, _, _, small) = kindling_fire(&[(8, 8)]);
     let all: Vec<(u16, u16)> = (7..10).flat_map(|y| (7..10).map(move |x| (x, y))).collect();
     let (_, _, _, big) = kindling_fire(&all);

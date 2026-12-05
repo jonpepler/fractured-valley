@@ -84,6 +84,10 @@ pub struct Tables {
     /// is the size of a fire plume's largest eddies (McCaffrey 1979;
     /// FDS User's Guide §10.2).
     pub dstar_q_uw: Vec<i64>,
+    /// The time an eddy of a given size takes to turn over, τ = √(2l/g), µs,
+    /// per centimetre (the same τ as `mixing_by_cm`): how long soot formed in
+    /// a flame glows at flame temperature before the flame sheet burns it.
+    pub eddy_us_by_cm: Vec<i64>,
 }
 
 /// Largest eddy the mixing tables cover, cm.
@@ -249,6 +253,7 @@ fn build() -> Tables {
             let l = (cm.max(1) as f64) / 100.0;
             per_tick(1.0 / libm::sqrt(2.0 * l / 9.81))
         }).collect(),
+        eddy_us_by_cm: (0..=MAX_EDDY_CM).map(|cm| (libm::sqrt(2.0 * (cm.max(1) as f64 / 100.0) / 9.81) * 1e6).round() as i64).collect(),
         dstar_q_uw: (0..=MAX_EDDY_CM).map(|cm| {
             let d = cm as f64 / 100.0;
             (1.204 * 1005.0 * 293.15 * libm::sqrt(9.81) * libm::pow(d, 2.5) * 1e6).round() as i64

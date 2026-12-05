@@ -342,7 +342,7 @@ fn mccaffrey_rise(z: f64, q: f64, t0: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "open: the plume is ~7x too cool (+99 K at 0.45 m over 53 kW, McCaffrey +727 K). Measured: only ~19 % of the heat rises in the plume; 46 % is released in the bed's own 10 cm cell and goes to fuel, ground and wet grass, and latent heat takes ~25 %. No wrong mechanism found: the flame base is unresolved at 10 cm (research 27 Nov, section 20)"]
+#[ignore = "open: the plume is ~4x too cool (+176 K at 0.45 m, McCaffrey +774 K; +99 K before flame light came from soot and mixing from the fire's size). Measured before: 46 % of the heat is released in the bed's own 10 cm cell and goes to fuel, ground and wet grass, and latent heat takes ~25 %. No wrong mechanism found: the flame base is unresolved at 10 cm (research 27 Nov, sections 20 and 24)"]
 fn the_plume_over_a_campfire_is_as_hot_as_mccaffrey_measured() {
     // Through the flickering flame and the plume above it (z/Q^⅖ from 0.08
     // to 0.3), the centreline's mean temperature rise within ×2 of
@@ -533,6 +533,12 @@ fn a_gas_burner_holds_its_flame_and_its_plume_is_as_hot_as_mccaffrey_measured() 
     // - in the plume above the flames (z/Q^⅖ 0.2–0.3), the centreline rise
     //   within ×2 of McCaffrey's (a 10 cm cell averages a plume a few cells
     //   wide, so it reads low).
+    // And its light: the flames' light comes from the soot they form, so
+    // - they radiate 20–28 % of the heat they release (cellulosic flames
+    //   measured 0.20 to 0.28: corrugated cardboard, IAFSS FSS 11, 2014),
+    // - and what soot leaves the flames unburnt is 0.1–3 % of the fuel
+    //   (cellulose flames gave off 0.1–0.3 %, ibid.; wood ~1.5 %, Tewarson,
+    //   FSS 9).
     use fv_core::transport::FaceVelocity;
     let net = 16.0 - 0.58 * 2.257; // MJ/kg
     let (w, cells) = fv_core::scene::burner(32, 32);
@@ -549,17 +555,22 @@ fn a_gas_burner_holds_its_flame_and_its_plume_is_as_hot_as_mccaffrey_measured() 
         if t < 40 { seq += 1; sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(200) } }) }
     }}
     let (cx, cy) = (cells[4].0, cells[4].1);
-    let (mut released, mut plume, mut temps, mut last_100) = (0.0f64, 0.0f64, vec![0.0f64; 32], 0.0f64);
+    let (mut plume, mut temps, mut light) = (0.0f64, vec![0.0f64; 32], 0.0f64);
+    // Fuel burnt so far, µg: fed, less what is still in the box or left it.
+    let burnt = |sim: &Sim| (sim.books.commands_mass as i128 + sim.books.edge_gas[Gas::Fuel as usize] as i128
+        - sim.world.cells.iter().map(|c| c.gas[Gas::Fuel as usize].0 as i128).sum::<i128>()) as f64;
+    let soot = |sim: &Sim| (sim.world.cells.iter().map(|c| c.gas[Gas::Soot as usize].0 as i128).sum::<i128>() - sim.books.edge_gas[Gas::Soot as usize] as i128) as f64;
+    let (mut burnt_warm, mut burnt_late) = (0.0, 0.0);
     for tick in 1..=ticks {
         sim.step();
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
         assert_eq!(sim.world.first_impossible(), None, "a store went negative");
+        if tick == warm { burnt_warm = burnt(&sim) }
+        if tick == ticks - 100 { burnt_late = burnt(&sim) }
         if tick <= warm { continue }
         let w = &sim.world;
-        let heat = sim.flames.as_ref().unwrap().iter().sum::<i64>() as f64 / 0.35 * 1e-6;
-        released += heat;
-        if tick > ticks - 100 { last_100 += heat }
+        light += sim.flames.as_ref().unwrap().iter().sum::<i64>() as f64 * 1e-6;
         for z in base..w.nz { temps[z] += w.get(cx, cy, z).gas_temperature().celsius_f64() }
         let z = base + 9;
         for y in 0..w.ny { for x in 0..w.nx {
@@ -571,11 +582,17 @@ fn a_gas_burner_holds_its_flame_and_its_plume_is_as_hot_as_mccaffrey_measured() 
         }}
     }
     let n = (ticks - warm) as f64;
+    // µg × 16 000 µJ/µg gross, as J
+    let released = (burnt(&sim) - burnt_warm) * 16_000.0 * 1e-6;
     let q_net = released / (n * 0.05) / 1e3 * net / 16.0;
     let fed = 50.0 * 16.0 / net;
-    let late = last_100 / (100.0 * 0.05) / 1e3;
+    let late = (burnt(&sim) - burnt_late) * 16_000.0 * 1e-6 / (100.0 * 0.05) / 1e3;
     let share = plume / n / 1e3 / q_net;
-    eprintln!("burner: {q_net:.1} kW net, last 5 s {late:.1} kW gross of {fed:.1} fed, plume share {:.0} %", share * 100.0);
+    let radiant = light / released;
+    let soot_yield = soot(&sim) / sim.books.commands_mass as f64;
+    eprintln!("burner: {q_net:.1} kW net, last 5 s {late:.1} kW gross of {fed:.1} fed, plume share {:.0} %, radiant fraction {radiant:.3}, soot out of the flames {:.2} % of the fuel", share * 100.0, soot_yield * 100.0);
+    assert!((0.20..=0.28).contains(&radiant), "the flames radiate {radiant:.3} of their heat");
+    assert!((0.001..=0.03).contains(&soot_yield), "{:.3} % of the fuel leaves as soot", soot_yield * 100.0);
     assert!(late > 0.8 * fed, "the flame went out or burns low: {late:.1} kW of {fed:.1}");
     assert!((0.55..=0.80).contains(&share), "plume carries {:.0} % of the net heat", share * 100.0);
     let mut checked = 0;

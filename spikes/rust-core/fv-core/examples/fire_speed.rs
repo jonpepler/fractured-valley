@@ -153,6 +153,15 @@ fn main() {
             let vel: Vec<_> = (0..3).map(|a| { use fv_core::transport::FaceVelocity; (flow.face(x as i64, y as i64, z as i64, a), flow.face(x as i64 - [1,0,0][a], y as i64 - [0,1,0][a], z as i64 - [0,0,1][a], a)) }).collect();
             eprintln!("      faces (+,−) per axis {vel:?}");
         }
+        if std::env::var("REACH").is_ok() && tick % 40 == 0 {
+            let r = fv_core::chem::flame_reach(&sim.world);
+            let mut bed = std::collections::BTreeMap::new();
+            let mut all = 0;
+            for (i, &v) in r.iter().enumerate() { if v == 0 { continue } all += 1;
+                let z = { let w = &sim.world; let b = i / fv_core::world::BRICK_CELLS; let (_, _, oz) = w.brick_origin(b); oz + fv_core::world::World::local_xyz(i % fv_core::world::BRICK_CELLS).2 };
+                if z >= z0 && z < z1 { *bed.entry(v).or_insert(0) += 1 } }
+            eprintln!("REACH tick {tick}: reached {all}, in the bed by eddy mm {bed:?}");
+        }
         sim.step();
         if let Some(c0) = before { released += (c0 - (sim.totals().chemical - sim.books.edge_chemical())) as f64 * 1e-6 }
         if let Some((x, y, z)) = sim.world.first_impossible() {
