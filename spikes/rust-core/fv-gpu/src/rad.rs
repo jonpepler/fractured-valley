@@ -222,6 +222,15 @@ pub struct GpuRadiation {
     /// Scatter slots per beam (`set_scatter_slots`).
     scatter_slots: usize,
     /// The ticks the steady cache's parts on the GPU were traced on.
+    ///
+    /// `prepare` re-uploads the CPU's cache only when these differ from its
+    /// `traced`. That is enough because a cache with the same four ticks is
+    /// the same cache: within one `Sim` the parts are traced in tick order
+    /// and each tick's part is traced once, and a checkpoint import builds a
+    /// fresh `Sim` (and so a fresh `GpuRadiation`, starting at `None`). Code
+    /// that swaps `light.steady` under a live `GpuRadiation` must call
+    /// [`GpuRadiation::forget_steady`] first, or it keeps depositing the old
+    /// cache.
     steady_on_gpu: Option<[u64; STEADY_PARTS]>,
     /// Packets and beams of the last tick: emitted, steady, beams.
     pub counts: [usize; 3],
@@ -326,6 +335,9 @@ impl GpuRadiation {
         self.grow([0; 3]);
     }
     pub fn scatter_slots(&self) -> usize { self.scatter_slots }
+    /// Forget the steady cache held on the GPU, so the next tick uploads the
+    /// CPU's (call it after replacing `light.steady` under this object).
+    pub fn forget_steady(&mut self) { self.steady_on_gpu = None }
 
     fn grow(&mut self, need: [usize; 3]) {
         for k in 0..3 { if need[k] > self.capacity[k] { self.capacity[k] = need[k] + need[k] / 4 + 1024 } }
