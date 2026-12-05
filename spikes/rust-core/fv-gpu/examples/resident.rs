@@ -101,16 +101,17 @@ fn one_submit(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     b.radiate_hook = Some(Box::new(move |w, sky, light| { let t0 = Instant::now(); rad.radiate(w, sky, light); r1.lock().unwrap().push(t0.elapsed().as_secs_f64() * 1e3) }));
     let g = Arc::new(Mutex::new(pool));
     let g1 = g.clone();
-    let log: Arc<Mutex<Vec<(f64, bool, u32)>>> = Arc::new(Mutex::new(Vec::new()));
+    let log: Arc<Mutex<Vec<(f64, bool, u32, fv_gpu::Timings)>>> = Arc::new(Mutex::new(Vec::new()));
     let l1 = log.clone();
     b.tick_hook = Some(Box::new(move |w, flow, max| {
         let mut p = g1.lock().unwrap();
         let t0 = Instant::now();
         let held = p.tick(w, flow, max);
-        l1.lock().unwrap().push((t0.elapsed().as_secs_f64() * 1e3, held, p.last_steps));
+        l1.lock().unwrap().push((t0.elapsed().as_secs_f64() * 1e3, held, p.last_steps, p.last));
     }));
     let (mut same, mut gpu_tick, mut cpu_tick) = (0, Vec::new(), Vec::new());
     let mut cpu4 = Vec::new();
+    let mut flow_gpu = Vec::new();
     // The CPU's radiation, timed where it runs (the same call Sim makes).
     let clog: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
     let (c1, mode) = (clog.clone(), a.radiation);
@@ -132,6 +133,13 @@ fn one_submit(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
         b.step();
         gpu_tick.push(t0.elapsed().as_secs_f64() * 1e3);
         if a.hash() == b.hash() && a.flow == b.flow { same += 1 }
+        // The flow's kernels alone, in their own submit, from the state just
+        // reached (a copy of the flow; the next tick uploads afresh), for its
+        // share of the GPU tick (decision 10.7: wind A, B or C).
+        let mut f = b.flow.clone();
+        let mut p = g.lock().unwrap();
+        p.flow_step(&b.world, &mut f);
+        flow_gpu.push(p.last.compute);
     }
     let log = log.lock().unwrap();
     let best = |v: &[f64]| v.iter().copied().fold(f64::MAX, f64::min);
@@ -139,11 +147,14 @@ fn one_submit(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     let held = log.iter().filter(|r| r.1).count();
     let gpu_rad = rlog.lock().unwrap().clone();
     let cpu_rad = clog.lock().unwrap().clone();
-    let p = g.lock().unwrap();
+    let tl = log.iter().min_by(|x, y| x.0.partial_cmp(&y.0).unwrap()).unwrap().3;
     println!("{ticks} ticks: {same} hashes and flows equal; {held} in one submit; gaps {} {}; most carrying sub-steps {}", b.energy_gap(), b.mass_gap(), log.iter().map(|r| r.2).max().unwrap_or(0));
-    println!("GPU tick breakdown (best): upload/pack {:.1} ms | submit + kernels + read-back {:.1} ms | unpack {:.1} ms", p.last.prepare + p.last.upload, p.last.compute, p.last.unpack);
+    println!("GPU tick breakdown (best): upload/pack {:.1} ms | submit + kernels + read-back {:.1} ms | unpack {:.1} ms", tl.prepare + tl.upload, tl.compute, tl.unpack);
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    let tick_gpu: Vec<f64> = log.iter().map(|r| r.0).collect();
+    println!("flow (wind): its kernels in their own submit {:.1} ms, {:.0} % of the four phases' one-submit tick ({:.1} ms; best of {ticks})",
+        best(&flow_gpu), 100.0 * best(&flow_gpu) / best(&tick_gpu), best(&tick_gpu));
     println!("radiation (mean over steady and deposit-again ticks): GPU {:.1} ms, CPU {:.1} ms", mean(&gpu_rad), mean(&cpu_rad));
-    println!("TICK: the four phases {:.1} ms on the GPU (one submit) against {:.1} ms on the CPU ({:.1}x); whole tick, radiation on the GPU too, {:.1} ms against {:.1} ms (mean of {ticks}; {:.1}x); exact: {}",
-        best(&gpu4), best(&cpu4), best(&cpu4) / best(&gpu4), mean(&gpu_tick), mean(&cpu_tick), mean(&cpu_tick) / mean(&gpu_tick), same == ticks as usize && held == ticks as usize);
+    println!("TICK: the four phases {:.1} ms on the GPU (one submit; flow {:.0} %) against {:.1} ms on the CPU ({:.1}x); whole tick, radiation on the GPU too, {:.1} ms against {:.1} ms (mean of {ticks}; {:.1}x); exact: {}",
+        best(&gpu4), 100.0 * best(&flow_gpu) / best(&gpu4), best(&cpu4), best(&cpu4) / best(&gpu4), mean(&gpu_tick), mean(&cpu_tick), mean(&cpu_tick) / mean(&gpu_tick), same == ticks as usize && held == ticks as usize);
 }
