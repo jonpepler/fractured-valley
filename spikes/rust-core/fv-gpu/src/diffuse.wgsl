@@ -93,34 +93,31 @@ fn gid(id: vec3<u32>) -> u32 { return id.x + id.y * 65535u * 64u; }
 @compute @workgroup_size(64)
 fn faces_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let t = gid(id);
+    // Pick the face's two sides first, then work it out in one place (one
+    // copy of diffuse_face in the compiled kernel, not three).
+    var lo = 0u; var hi = 0u; var axis = 0u; var ok = false;
     if (t < P.n * 3u) {
-        let i = t / 3u; let axis = t % 3u;
+        let i = t / 3u; axis = t % 3u;
         let p = xyz(i);
-        let me = side(i);
-        let speed = abs_(i_(vel[t]));
         var q = p; q[axis] += 1u;
-        if (q[axis] < dims()[axis]) {
-            let n = idx(q.x, q.y, q.z);
-            store_flux(t, diffuse_face(i, me, n, side(n), speed, axis), true);
-        } else if (axis == 2u || me.permeable) {
-            store_flux(t, diffuse_face(i, me, P.n, side(P.n), speed, axis), true);
-        } else {
-            store_flux(t, zero_flux(), false);
-        }
-        return;
+        lo = i;
+        if (q[axis] < dims()[axis]) { hi = idx(q.x, q.y, q.z); ok = true; }
+        else if (axis == 2u || side(i).permeable) { hi = P.n; ok = true; }
+    } else {
+        let k = t - P.n * 3u;
+        if (k >= P.nlower) { return; }
+        var p = vec3<u32>(0u);
+        if (k < P.lower1 - P.n * 3u) { axis = 0u; let j = k; p = vec3<u32>(0u, j % P.ny, j / P.ny); }
+        else if (k < P.lower2 - P.n * 3u) { axis = 1u; let j = k - (P.lower1 - P.n * 3u); p = vec3<u32>(j % P.nx, 0u, j / P.nx); }
+        else { axis = 2u; let j = k - (P.lower2 - P.n * 3u); p = vec3<u32>(j % P.nx, j / P.nx, 0u); }
+        let i = idx(p.x, p.y, p.z);
+        lo = P.n; hi = i;
+        // Below the floor, and beside a solid edge, is a mirror: nothing crosses.
+        ok = axis != 2u && side(i).permeable;
     }
-    let k = t - P.n * 3u;
-    if (k >= P.nlower) { return; }
-    var axis = 0u; var p = vec3<u32>(0u);
-    if (k < P.lower1 - P.n * 3u) { axis = 0u; let j = k; p = vec3<u32>(0u, j % P.ny, j / P.ny); }
-    else if (k < P.lower2 - P.n * 3u) { axis = 1u; let j = k - (P.lower1 - P.n * 3u); p = vec3<u32>(j % P.nx, 0u, j / P.nx); }
-    else { axis = 2u; let j = k - (P.lower2 - P.n * 3u); p = vec3<u32>(j % P.nx, j / P.nx, 0u); }
-    let i = idx(p.x, p.y, p.z);
-    let me = side(i);
+    if (!ok) { store_flux(t, zero_flux(), false); return; }
     let speed = abs_(i_(vel[t]));
-    // Below the floor, and beside a solid edge, is a mirror: nothing crosses.
-    if (axis != 2u && me.permeable) { store_flux(t, diffuse_face(P.n, side(P.n), i, me, speed, axis), true); }
-    else { store_flux(t, zero_flux(), false); }
+    store_flux(t, diffuse_face(lo, side(lo), hi, side(hi), speed, axis), true);
 }
 
 // Faces::get: the face of cell i on side dir of axis: its slot and the cell
