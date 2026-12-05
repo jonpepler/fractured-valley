@@ -26,7 +26,7 @@ struct Params {
 @group(0) @binding(2) var<storage, read_write> sides_rw: array<u32>;
 // Face velocities: each cell's three + faces (per slot, per axis), then each
 // slot's lower boundary faces (3 × 64).
-@group(0) @binding(3) var<storage, read> vel: array<i32>;
+@group(0) @binding(3) var<storage, read_write> vel: array<i32>;
 // Per slot, 26 neighbour slots (0xffffffff: none), then the outside cell
 // (20 words: gas, energy, solid_energy, skin) and its side (25).
 @group(0) @binding(4) var<storage, read> table: array<u32>;
@@ -513,7 +513,28 @@ fn gas_temperature(c: u32) -> I {
 // the divisor as 400 × 250 × steps (all below 2¹⁶; nested floors are exact).
 fn share_of_speed(u: u32) -> I {
     let n = I(0u, u * u32(C_TICK));
-    return udiv64_small(udiv64_small(udiv64_small(n, 400u), 250u), P.steps);
+    return udiv64_small(udiv64_small(udiv64_small(n, 400u), 250u), carry_steps());
+}
+// P.steps: the sub-steps, or (top bit set) "as worked out on the GPU this
+// tick" with this sub-step's index in the low bits. A sub-step past the
+// tick's count copies the state through unchanged (the copy parity after
+// the most sub-steps is then fixed).
+const DYNAMIC: u32 = 0x80000000u;
+fn carry_steps() -> u32 {
+    if ((P.steps & DYNAMIC) != 0u) { return max(atomicLoad(&acc[ctl_steps()]), 1u); }
+    return P.steps;
+}
+fn carry_skip() -> bool { return (P.steps & DYNAMIC) != 0u && (P.steps & 0xffffu) >= carry_steps(); }
+
+// transport::advect_steps: as few sub-steps as the flow allows (CFL), the
+// most of every cell air passes through; P.accumulate is the most allowed.
+@compute @workgroup_size(64)
+fn cfl_steps(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = cell_of(id);
+    if (c >= P.slots * 512u || !permeable_of(c)) { return; }
+    let tot = outflow_total(c);
+    let n = tot.y + select(0u, 1u, tot.x != 0u);
+    atomicMax(&acc[ctl_steps()], min(n, P.accumulate));
 }
 fn outflow_total(c: u32) -> I {
     var t = I(0u, 0u);
@@ -633,7 +654,7 @@ fn total2(c: u32) -> I { let o = total_slot(c); return I(faces[o], faces[o + 1u]
 @compute @workgroup_size(64)
 fn carry_prepare2(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
-    if (c >= P.slots * 512u) { return; }
+    if (c >= P.slots * 512u || carry_skip()) { return; }
     let t = gas_temperature(c);
     limits[2u * c] = t.x; limits[2u * c + 1u] = t.y;
     let tot = outflow_total(c);
@@ -674,7 +695,7 @@ fn carry_face(lo: u32, hi: u32, u: i32, s: u32) {
 @compute @workgroup_size(64)
 fn carry_faces(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
-    if (c >= P.slots * 512u) { return; }
+    if (c >= P.slots * 512u || carry_skip()) { return; }
     let p = lxyz(c % 512u);
     for (var axis = 0u; axis < 3u; axis++) {
         let up = step(c, axis, true, true);
@@ -697,7 +718,7 @@ fn carry_apply2(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
         var g: array<I, 7>;
         for (var k = 0u; k < 7u; k++) { g[k] = gas(c, k); }
         var energy = heat_at(P.in_copy, c, 0u);
-        if (permeable_of(c)) {
+        if (permeable_of(c) && !carry_skip()) {
             for (var axis = 0u; axis < 3u; axis++) {
                 for (var d = 0u; d < 2u; d++) {
                     let up = d == 1u;

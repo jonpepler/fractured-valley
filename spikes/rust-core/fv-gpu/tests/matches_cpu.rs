@@ -306,3 +306,68 @@ fn a_burners_flame_eddies_are_the_same_on_the_gpu() {
 
 #[test]
 fn a_burner_is_the_same_with_four_phases_on_the_gpu() { compare_phases_lazy(burner_50kw, 80, true, true, true) }
+
+/// Runs `ticks` whole ticks of `scene` with diffusion, the flow, carrying and
+/// the reaction on the GPU in one submit a tick, against the CPU: world
+/// hash, flow, sim hash and books every tick. Every tick must hold in one
+/// submit (no fill needing more than TICK_ROUNDS rounds). Returns the most
+/// carrying sub-steps any tick used.
+fn compare_ticks(scene: fn() -> Sim, ticks: u64) -> u32 { compare_ticks_with(scene, ticks, fv_gpu::pool::TICK_ROUNDS) }
+
+fn compare_ticks_with(scene: fn() -> Sim, ticks: u64, rounds: u32) -> u32 {
+    let (mut a, mut b) = (scene(), scene());
+    let n = b.world.bricks();
+    let g = match fv_gpu::pool::PoolDiffusion::with_mode(&b.world, fv_gpu::pool::shuffled(n, 23), fv_gpu::pool::Mode::Scratch, true) {
+        Ok(mut g) => { g.tick_rounds = rounds; Arc::new(Mutex::new(g)) }
+        Err(e) => { no_gpu(e); return 0 }
+    };
+    let log = Arc::new(Mutex::new((0u64, 0u32)));
+    let (g2, l2) = (g.clone(), log.clone());
+    b.tick_hook = Some(Box::new(move |w, flow, max| {
+        let mut p = g2.lock().unwrap();
+        let held = p.tick(w, flow, max);
+        let mut l = l2.lock().unwrap();
+        if held { l.0 += 1 }
+        l.1 = l.1.max(p.last_steps);
+    }));
+    for t in 0..ticks {
+        a.step();
+        b.step();
+        assert_eq!(a.world.hash(), b.world.hash(), "tick {t}: world differs");
+        assert!(a.flow == b.flow, "tick {t}: flow differs");
+        assert_eq!(a.hash(), b.hash(), "tick {t}: sim hash differs");
+        assert_eq!((b.energy_gap(), b.mass_gap()), (0, 0), "tick {t}: books");
+    }
+    let (held, steps) = *log.lock().unwrap();
+    if rounds == fv_gpu::pool::TICK_ROUNDS { assert_eq!(held, ticks, "ticks that held in one submit") }
+    else if std::env::var("FV_GPU_REQUIRED").is_ok() { assert!(held < ticks, "with {rounds} round(s) a fill should overrun") }
+    steps
+}
+
+/// With a single round per fill, a spreading flame overruns it: those ticks
+/// are run again phase by phase, and the results are still exact.
+#[test]
+fn a_tick_whose_flame_reach_overruns_is_run_again_exactly() { compare_ticks_with(burning_campfire, 30, 1); }
+
+#[test]
+fn a_campfire_burns_the_same_with_one_submit_a_tick() { compare_ticks(burning_campfire, 60); }
+
+#[test]
+fn a_burner_is_the_same_with_one_submit_a_tick() { compare_ticks(burner_50kw, 80); }
+
+#[test]
+fn a_lit_valley_in_wind_is_the_same_with_one_submit_a_tick() {
+    let steps = compare_ticks(lit_valley_in_wind, 40);
+    if std::env::var("FV_GPU_REQUIRED").is_ok() { assert_eq!(steps, 2, "the wind should need two carrying sub-steps") }
+}
+
+/// The lit valley in a strong wind (wind_mean, so the flow keeps it).
+fn lit_valley_in_wind() -> Sim {
+    let v = valley(7, 32, 32, 60);
+    let (cx, cy) = (v.crib.0.min(28), v.crib.1.min(28));
+    let gz = v.ground_at(cx, cy) as u16 + 1;
+    let mut sim = Sim::new(v.world, Sky::afternoon());
+    sim.flow.wind_mean = [1600, -700];
+    for t in 0..40 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Heat { x: cx as u16, y: cy as u16, z: gz, energy: joules(250) } }) }
+    sim
+}

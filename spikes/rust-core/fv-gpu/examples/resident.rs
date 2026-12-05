@@ -1,6 +1,7 @@
 //! Diffusion, the flow, carrying and reaction on the GPU for whole ticks of the dead
-//! tree, the state staying on the GPU from one phase to the next: hashes
-//! against the CPU every tick, and where the time goes.
+//! tree, in one submit a tick (PHASES=1: phase by phase, the state staying on
+//! the GPU from one phase to the next): hashes against the CPU every tick,
+//! and where the time goes.
 //!
 //!     cargo run --release -p fv-gpu --example resident
 //! (no GPU: VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json)
@@ -26,6 +27,7 @@ fn main() {
     for _ in 0..at { a.step(); b.step() }
     let n = b.world.bricks();
     let mut pool = PoolDiffusion::with_mode(&b.world, shuffled(n, 3), Mode::Scratch, true).expect("GPU");
+    if std::env::var("PHASES").is_err() { return one_submit(a, b, pool, ticks) }
     pool.carry_once = std::env::var("CARRY_TWICE").is_err();
     // The state comes back once a tick, after the reaction (EAGER=1: after every phase).
     pool.lazy = std::env::var("EAGER").is_err();
@@ -86,4 +88,49 @@ fn main() {
     println!("TICK: the four phases {gpu4:.1} ms on the GPU against {cpu4:.1} ms on the CPU ({:.1}x); whole tick {:.1} ms against {:.1} ms (best of {ticks}); exact: {}",
         cpu4 / gpu4, best(&gpu_tick), best(&cpu_tick), same == ticks);
     println!("CPU, 4 threads (copying the world included): flow {cpu_flow:.1} ms, advect {cpu_adv:.1} ms, react {cpu_react:.1} ms");
+}
+
+/// The four phases in one submit a tick (`PoolDiffusion::tick`), against the
+/// CPU: one line for the whole tick.
+fn one_submit(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
+    println!("adapter: {} ({:?})", pool.adapter_info.name, pool.adapter_info.device_type);
+    let g = Arc::new(Mutex::new(pool));
+    let g1 = g.clone();
+    let log: Arc<Mutex<Vec<(f64, bool, u32)>>> = Arc::new(Mutex::new(Vec::new()));
+    let l1 = log.clone();
+    b.tick_hook = Some(Box::new(move |w, flow, max| {
+        let mut p = g1.lock().unwrap();
+        let t0 = Instant::now();
+        let held = p.tick(w, flow, max);
+        l1.lock().unwrap().push((t0.elapsed().as_secs_f64() * 1e3, held, p.last_steps));
+    }));
+    let (mut same, mut gpu_tick, mut cpu_tick) = (0, Vec::new(), Vec::new());
+    let mut cpu4 = Vec::new();
+    for _ in 0..ticks {
+        // The CPU's four phases alone, on a copy of the state it starts from.
+        let (mut w, mut f) = (a.world.clone(), a.flow.clone());
+        let t0 = Instant::now();
+        fv_core::transport::diffuse(&mut w, &f);
+        f.step(&w);
+        let steps = fv_core::transport::advect_steps(&w, &f, a.advect_steps);
+        fv_core::transport::advect(&mut w, &f, steps);
+        fv_core::chem::react_in(&mut w, &f);
+        cpu4.push(t0.elapsed().as_secs_f64() * 1e3);
+        let t0 = Instant::now();
+        a.step();
+        cpu_tick.push(t0.elapsed().as_secs_f64() * 1e3);
+        let t0 = Instant::now();
+        b.step();
+        gpu_tick.push(t0.elapsed().as_secs_f64() * 1e3);
+        if a.hash() == b.hash() && a.flow == b.flow { same += 1 }
+    }
+    let log = log.lock().unwrap();
+    let best = |v: &[f64]| v.iter().copied().fold(f64::MAX, f64::min);
+    let gpu4: Vec<f64> = log.iter().map(|r| r.0).collect();
+    let held = log.iter().filter(|r| r.1).count();
+    let p = g.lock().unwrap();
+    println!("{ticks} ticks: {same} hashes and flows equal; {held} in one submit; gaps {} {}; most carrying sub-steps {}", b.energy_gap(), b.mass_gap(), log.iter().map(|r| r.2).max().unwrap_or(0));
+    println!("GPU tick breakdown (best): upload/pack {:.1} ms | submit + kernels + read-back {:.1} ms | unpack {:.1} ms", p.last.prepare + p.last.upload, p.last.compute, p.last.unpack);
+    println!("TICK: the four phases {:.1} ms on the GPU (one submit) against {:.1} ms on the CPU ({:.1}x); whole tick {:.1} ms against {:.1} ms (best of {ticks}); exact: {}",
+        best(&gpu4), best(&cpu4), best(&cpu4) / best(&gpu4), best(&gpu_tick), best(&cpu_tick), same == ticks as usize && held == ticks as usize);
 }

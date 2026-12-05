@@ -50,6 +50,11 @@ pub struct Sim {
     /// Replaces the flow's step (`Flow::step`, given the world as diffusion
     /// left it). It must leave the flow exactly as `step` would.
     pub flow_hook: Option<Box<dyn FnMut(&World, &mut Flow) + Send>>,
+    /// Replaces diffusion, the flow, carrying and the reaction together
+    /// (given the flow and the most carrying sub-steps allowed), for a GPU
+    /// that runs them in one go. It must leave the world and the flow
+    /// exactly as those four phases would.
+    pub tick_hook: Option<Box<dyn FnMut(&mut World, &mut Flow, i64) + Send>>,
     /// Pieces that came loose and are falling.
     pub bodies: Bodies,
     /// Look at what holds things up every this many ticks.
@@ -98,7 +103,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, tick_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -113,6 +118,13 @@ impl Sim {
 
     pub fn step(&mut self) {
         timed!(self, 6, self.step_before_diffuse());
+        if let Some(h) = self.tick_hook.as_mut() {
+            timed!(self, 0, h(&mut self.world, &mut self.flow, self.advect_steps));
+            self.step_after_react();
+            #[cfg(feature = "phase-timing")]
+            { self.clock.ticks += 1; self.clock.cells = self.world.cells.len() }
+            return;
+        }
         let w = &mut self.world;
         timed!(self, 0, match self.diffuse_hook.as_mut() {
             Some(hook) => hook(w, &self.flow),
@@ -161,6 +173,12 @@ impl Sim {
             Some(h) => h(w, &self.flow),
             None => chem::react_in(w, &self.flow),
         });
+        self.step_after_react();
+    }
+
+    /// The rest of a tick after the reaction: radiation, structure and bodies, the books.
+    fn step_after_react(&mut self) {
+        let w = &mut self.world;
         if let Some(f) = self.flames.as_mut() {
             f.resize(w.cells.len(), 0);
             for (o, c) in f.iter_mut().zip(&w.cells) { *o = c.flame.0 }

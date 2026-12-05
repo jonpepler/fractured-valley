@@ -41,8 +41,7 @@ fn main() {
     let warm = 200u64;
     let (mut temps, mut temps9, mut tops, mut heat_z, mut up) = (vec![0.0f64; nz], vec![0.0f64; nz], Vec::new(), vec![0.0f64; nz], vec![0.0f64; nz]);
     let mut released = 0.0f64;
-    let (mut light, mut soot_out) = (0.0f64, 0.0f64);
-    let soot_out0 = std::cell::Cell::new(None::<f64>);
+    let mut light = 0.0f64;
     let last = 0i128;
     let mut plume1m = 0.0f64;
     // Gas flowing up out of the burner's own cells and the ring around them,
@@ -63,7 +62,6 @@ fn main() {
         if tick > warm {
             light += sim.flames.as_ref().unwrap().iter().sum::<i64>() as f64;
             released += (per * cells.len() as i64 * 16_000) as f64; // µg × 16 000 µJ/µg, gross (all of it burns)
-            soot_out += sim.books.edge_gas[Gas::Soot as usize] as f64;
         }
         if std::env::var("DBG").is_ok() && (tick % 50 == 0 || (tick > 195 && tick < 240)) {
             let fl = sim.flames.as_ref().unwrap();
@@ -134,7 +132,6 @@ fn main() {
         }}
     }
     let n = (ticks - warm) as f64;
-    let _ = soot_out0;
     let soot_in_box: f64 = sim.world.cells.iter().map(|c| c.gas[Gas::Soot as usize].0 as f64).sum();
     println!("flame light {:.1} kW: radiant fraction {:.3} of gross heat (cellulosic flames 0.20–0.28); soot in the box at the end {:.2} g, out of the box so far {:.2} g, against {:.1} g of fuel ({:.2} %; wood ~1.5 %)",
         light / n * 20.0 * 1e-9, light / released, soot_in_box * 1e-6, -sim.books.edge_gas[Gas::Soot as usize] as f64 * 1e-6, sim.books.commands_mass as f64 * 1e-6,

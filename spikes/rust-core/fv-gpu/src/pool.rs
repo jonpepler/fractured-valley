@@ -76,14 +76,46 @@ pub fn neighbour_steps() -> Vec<[i64; 3]> {
     v
 }
 
+/// One kernel's run: its pipeline, its three parameter blocks (the pool's,
+/// the reaction's, the flow's) and its workgroups.
+#[derive(Copy, Clone)]
+struct Job { k: usize, p: [u32; 16], rp: [u32; 16], fp: [u32; 16], groups: (u32, u32) }
+
+/// What goes into one command buffer, in order.
+enum Item {
+    Run(Job),
+    /// Copy words: (from, its word offset, to, its word offset, words).
+    Copy(Buf, usize, Buf, usize, usize),
+    /// Zero words of a buffer: (buffer, word offset, words).
+    Clear(Buf, usize, usize),
+}
+#[derive(Copy, Clone)]
+enum Buf { State, Tallies, Faces, Limits, Acc, Read, FlowIn }
+
+/// Jobs a submit can hold: each job's three parameter blocks sit 256 bytes
+/// apart (the uniform offset alignment) in `jobs`, read at dynamic offsets.
+const MAX_JOBS: usize = 2048;
+const JOB_BYTES: u64 = 768;
+/// Fixed-point rounds recorded per fill in a one-submit tick, by default
+/// (rounds past the fill's standstill cost a gate check and a copy).
+pub const TICK_ROUNDS: u32 = 32;
+/// Rounds per submit when a fill is run on its own and checked between submits.
+const ROUND_BATCH: u32 = 16;
+/// Round flags in the control words (react.wgsl's CTL_FLAGS).
+const CTL_FLAGS: usize = 1024;
+
 /// The pool as the GPU holds it, built from the dense world.
 pub struct PoolDiffusion {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_info: wgpu::AdapterInfo,
-    pipelines: [wgpu::ComputePipeline; 26],
+    pipelines: [wgpu::ComputePipeline; 29],
     bind_group: wgpu::BindGroup,
-    params: wgpu::Buffer,
+    /// Every job's parameter blocks (bindings 0, 9 and 10, dynamic offsets).
+    jobs: wgpu::Buffer,
+    /// The flow's block velocities and pressure as uploaded (copied into
+    /// the face scratch when the flow runs: 5 words a block).
+    flow_in: wgpu::Buffer,
     state: wgpu::Buffer,
     sides: wgpu::Buffer,
     vel: wgpu::Buffer,
@@ -113,8 +145,8 @@ pub struct PoolDiffusion {
     /// The flame patches' atomic scratch (held by the bind group).
     #[allow(dead_code)]
     aux: wgpu::Buffer,
-    rparams: wgpu::Buffer,
-    fparams: wgpu::Buffer,
+    /// The flow's parameters for the next flow kernels.
+    fp: [u32; 16],
     /// Work out each cell's side on the GPU (else the CPU's are uploaded).
     pub gpu_sides: bool,
     rp: [u32; 16],
@@ -127,6 +159,10 @@ pub struct PoolDiffusion {
     pub lazy: bool,
     /// The copy holding the state the last phase left.
     newest: Option<u32>,
+    /// Carrying sub-steps the last `tick` worked out (transport::advect_steps).
+    pub last_steps: u32,
+    /// Rounds recorded per fill in `tick` (at most a quarter of the flags).
+    pub tick_rounds: u32,
 }
 
 impl PoolDiffusion {
@@ -152,42 +188,46 @@ impl PoolDiffusion {
         let copy_words = cells * if compact { COMPACT_STATE_WORDS } else { STATE_WORDS };
         use wgpu::BufferUsages as U;
         let buf = |label: &str, words: usize, usage: wgpu::BufferUsages| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (words * 4) as u64, usage, mapped_at_creation: false });
-        let params = buf("params", 16, U::UNIFORM | U::COPY_DST);
+        let jobs = device.create_buffer(&wgpu::BufferDescriptor { label: Some("jobs"), size: MAX_JOBS as u64 * JOB_BYTES, usage: U::UNIFORM | U::COPY_DST, mapped_at_creation: false });
         // Two copies of the gas and heat groups, then the solid group.
         let state = buf("state", 2 * copy_words + cells * SOLID_WORDS, U::STORAGE | U::COPY_DST | U::COPY_SRC);
         let sides_b = buf("sides", cells * SIDE_WORDS, U::STORAGE | U::COPY_DST);
         let vel = buf("vel", slots * 3 * (BRICK_CELLS + 64), U::STORAGE | U::COPY_DST);
         let table = buf("table", Self::table_words(w, slots, &slot_of).0.len(), U::STORAGE | U::COPY_DST);
         // Atomic scratch for the flame patches: 6 words a cell.
-        let aux = buf("acc", cells * 6, U::STORAGE | U::COPY_DST);
-        let fparams = buf("flow params", 16, U::UNIFORM | U::COPY_DST);
-        let rparams = buf("react params", 16, U::UNIFORM | U::COPY_DST);
+        // Then the control words: round flags and the carrying sub-steps.
+        let aux = buf("acc", cells * 6 + CTL_FLAGS + 1, U::STORAGE | U::COPY_DST | U::COPY_SRC);
         let lim = buf("limits", cells * 2, U::STORAGE | U::COPY_SRC);
         // The face scratch also holds the flow's block arrays (25 words per block).
         let flow_words = w.cells.len() / 8 * 25;
         // The tallies, then one word flagging a gas mass out of the compact range.
         let tallies = buf("tallies", slots * 8 * 16 + 1, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let faces = buf("faces", (if mode == Mode::Scratch { slots * FACES_PER_SLOT * crate::FLUX_WORDS } else { crate::FLUX_WORDS }).max(flow_words), U::STORAGE | U::COPY_DST | U::COPY_SRC);
-        let read = buf("read", copy_words + cells * SOLID_WORDS + slots * 8 * 16 + 1, U::MAP_READ | U::COPY_DST);
-        let all = [&params, &state, &sides_b, &vel, &table, &lim, &tallies, &faces, &aux, &rparams, &fparams];
+        // The read-back: a state copy, the solid group, the tallies, then the
+        // flow's block velocities and pressure (5 words a block).
+        let flow_in = buf("flow in", 5 * (cells / 8), U::COPY_SRC | U::COPY_DST);
+        let read = buf("read", copy_words + cells * SOLID_WORDS + slots * 8 * 16 + 1 + 5 * (cells / 8) + 8, U::MAP_READ | U::COPY_DST);
+        let all = [&jobs, &state, &sides_b, &vel, &table, &lim, &tallies, &faces, &aux, &jobs, &jobs];
         // One layout for every kernel: binding 0 uniform, the rest storage
         // (read-only: sides, velocities, table).
         let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..11u32).map(|b| wgpu::BindGroupLayoutEntry {
             binding: b, visibility: wgpu::ShaderStages::COMPUTE, count: None,
             ty: wgpu::BindingType::Buffer {
-                ty: if b == 0 || b >= 9 { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: matches!(b, 3 | 4) } },
-                has_dynamic_offset: false, min_binding_size: None,
+                ty: if b == 0 || b >= 9 { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: b == 4 } },
+                has_dynamic_offset: b == 0 || b >= 9, min_binding_size: if b == 0 || b >= 9 { std::num::NonZeroU64::new(64) } else { None },
             },
         }).collect();
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pool"), entries: &entries });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pool"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
         let names = ["limits_pass", "apply_pass", "faces_scratch", "limits_scratch", "apply_scratch", "carry_prepare", "carry_apply", "carry_prepare2", "carry_faces", "carry_apply2", "react_main",
             "flow_gather", "flow_carried", "flow_forced", "flow_div", "flow_pressure", "flow_project", "sides_main", "reach_init", "reach_round", "brick_hash_main",
-            "label_init", "label_round", "release_sum", "dstar_root", "eddy_scale"];
+            "label_init", "label_round", "release_sum", "dstar_root", "eddy_scale", "flow_vel", "cfl_steps", "fill_settle"];
         let pipelines = names.map(|e| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&layout), module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: None }));
-        let bge: Vec<wgpu::BindGroupEntry> = (0..11).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: all[b].as_entire_binding() }).collect();
+        let bge: Vec<wgpu::BindGroupEntry> = (0..11).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: if b == 0 || b >= 9 {
+            wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: all[b], offset: 0, size: std::num::NonZeroU64::new(64) })
+        } else { all[b].as_entire_binding() } }).collect();
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pool"), layout: &bgl, entries: &bge });
-        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, params, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, rparams, fparams, gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None };
+        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, jobs, flow_in, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS };
         p.write_table(w);
         Ok(p)
     }
@@ -199,7 +239,6 @@ impl PoolDiffusion {
         let (words, mut rp) = Self::table_words(w, self.slots, &self.slot_of);
         rp[9] = (2 * self.copy_words) as u32;
         self.queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&words));
-        self.queue.write_buffer(&self.rparams, 0, bytemuck::cast_slice(&rp));
         self.rp = rp;
     }
 
@@ -342,26 +381,80 @@ impl PoolDiffusion {
             steps as u32, ot as u32, (ot as u64 >> 32) as u32, accumulate as u32]
     }
 
-    /// Runs kernels in order, each with its own parameters, timing each.
-    fn run(&mut self, jobs: &[(usize, [u32; 16])]) {
+    fn pool_groups(&self) -> (u32, u32) {
         let tiles = (self.slots * 8) as u32;
         let tiles_x = tiles.min(65_535);
-        let groups = (tiles_x, tiles.div_ceil(tiles_x));
-        for (k, params) in jobs {
-            let t0 = Instant::now();
-            self.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(params));
-            let mut enc = self.device.create_command_encoder(&Default::default());
-            {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pool"), timestamp_writes: None });
-                pass.set_pipeline(&self.pipelines[*k]);
-                pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.dispatch_workgroups(groups.0, groups.1, 1);
-            }
-            self.queue.submit([enc.finish()]);
-            self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
-            self.kernel_ms.push(ms(t0));
-        }
+        (tiles_x, tiles.div_ceil(tiles_x))
     }
+
+    /// A pool kernel with this pool's workgroups and the current reaction and flow parameters.
+    fn job(&self, k: usize, p: [u32; 16]) -> Job { Job { k, p, rp: self.rp, fp: self.fp, groups: self.pool_groups() } }
+
+    fn buf(&self, b: Buf) -> &wgpu::Buffer {
+        match b { Buf::State => &self.state, Buf::Tallies => &self.tallies, Buf::Faces => &self.faces, Buf::Limits => &self.limits, Buf::Acc => &self.aux, Buf::Read => &self.read, Buf::FlowIn => &self.flow_in }
+    }
+
+    /// Records the items into one command buffer and submits it (not waited for).
+    fn submit(&mut self, items: &[Item]) {
+        let n = items.iter().filter(|i| matches!(i, Item::Run(_))).count();
+        assert!(n <= MAX_JOBS, "{n} jobs in one submit (at most {MAX_JOBS})");
+        let mut blocks = vec![0u32; n * JOB_BYTES as usize / 4];
+        let mut at = 0;
+        for it in items { if let Item::Run(j) = it {
+            let o = at * JOB_BYTES as usize / 4;
+            blocks[o..o + 16].copy_from_slice(&j.p);
+            blocks[o + 64..o + 80].copy_from_slice(&j.rp);
+            blocks[o + 128..o + 144].copy_from_slice(&j.fp);
+            at += 1;
+        }}
+        if n > 0 { self.queue.write_buffer(&self.jobs, 0, bytemuck::cast_slice(&blocks)); }
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let mut k = 0usize;
+        let mut i = 0;
+        while i < items.len() {
+            match &items[i] {
+                Item::Run(_) => {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pool"), timestamp_writes: None });
+                    pass.set_bind_group(0, &self.bind_group, &[0, 256, 512]);
+                    while let Some(Item::Run(j)) = items.get(i) {
+                        let o = (k as u64 * JOB_BYTES) as u32;
+                        pass.set_pipeline(&self.pipelines[j.k]);
+                        pass.set_bind_group(0, &self.bind_group, &[o, o + 256, o + 512]);
+                        pass.dispatch_workgroups(j.groups.0, j.groups.1, 1);
+                        k += 1;
+                        i += 1;
+                    }
+                    continue;
+                }
+                Item::Copy(a, ao, b, bo, words) => enc.copy_buffer_to_buffer(self.buf(*a), (*ao * 4) as u64, self.buf(*b), (*bo * 4) as u64, (*words * 4) as u64),
+                Item::Clear(b, o, words) => enc.clear_buffer(self.buf(*b), (*o * 4) as u64, Some((*words * 4) as u64)),
+            }
+            i += 1;
+        }
+        self.queue.submit([enc.finish()]);
+    }
+
+    /// Runs kernels in order, each with its own parameters, in one submit,
+    /// waited for (its time is one entry of `kernel_ms`).
+    fn run(&mut self, jobs: &[(usize, [u32; 16])]) {
+        let t0 = Instant::now();
+        let items: Vec<Item> = jobs.iter().map(|&(k, p)| Item::Run(self.job(k, p))).collect();
+        self.submit(&items);
+        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
+        self.kernel_ms.push(ms(t0));
+    }
+
+    /// Maps the first `words` of the read-back buffer and copies them out.
+    fn read_words(&self, words: usize) -> Vec<u32> {
+        let slice = self.read.slice(..(words * 4) as u64);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
+        let data: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
+        self.read.unmap();
+        data
+    }
+
+    fn ctl(&self) -> usize { self.slots * BRICK_CELLS * 6 }
 
     fn wait(&self) {
         self.queue.submit([]);
@@ -419,7 +512,13 @@ impl PoolDiffusion {
         let data: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
         self.read.unmap();
         t.readback += ms(t0);
+        self.unpack_state(w, &data, t, tallies, solid);
+    }
 
+    /// The state as read back (a copy, the solid group, the tallies, laid
+    /// out as `read_back` copies them) into the world.
+    fn unpack_state(&mut self, w: &mut World, data: &[u32], t: &mut Timings, tallies: bool, solid: bool) {
+        let tb = self.copy_words + self.slots * BRICK_CELLS * SOLID_WORDS;
         let t0 = Instant::now();
         let (gw, heat_base) = (self.gas_words(), self.heat_base());
         let get = |o: usize| (data[o] as u64 | (data[o + 1] as u64) << 32) as i64;
@@ -488,50 +587,87 @@ impl PoolDiffusion {
     }
 
     /// `chem::flame_reach` on the GPU, from copy `copy`: seeds, then rounds of
-    /// propagation (each tile to a standstill) until no tile changes. Leaves
-    /// each cell's flag where sides_main and react_main read it.
+    /// propagation (each tile to a standstill) until no tile changes, then
+    /// each flame patch's eddy size. Leaves each cell's eddy size where
+    /// sides_main and react_main read it. Rounds go in batches, the flag
+    /// checked once a batch.
     fn reach(&mut self, w: &World, copy: u32, t: &mut Timings) {
         let t0 = Instant::now();
         let p = self.params(w, copy, 1, false);
         self.run(&[(18, p)]);
-        let rounds = self.rounds_until_still(19, p);
-        // The last round wrote word 1 − its input, unchanged from it.
+        let rounds = self.rounds_until_still(w, copy, 19, p, false);
+        // The last round wrote word 1 − its input.
         self.rp[11] = 1 - (rounds - 1) % 2;
         self.reach_rounds = rounds;
         // Each flame patch's eddy size: labels, the release forecast at a
         // cell's mixing and at its first D*, then each cell's scale.
-        self.queue.write_buffer(&self.rparams, 0, bytemuck::cast_slice(&self.rp));
         let p1 = self.params(w, copy, 1, true);
         self.run(&[(21, p)]);
-        let lr = self.rounds_until_still(22, p);
+        let lr = self.rounds_until_still(w, copy, 22, p, true);
         self.rp[15] = 1 - (lr - 1) % 2;
-        self.queue.write_buffer(&self.rparams, 0, bytemuck::cast_slice(&self.rp));
         self.run(&[(23, p), (24, p), (23, p1), (24, p1), (25, p)]);
         // The scale went into the other word.
         self.rp[11] = 1 - self.rp[11];
-        self.queue.write_buffer(&self.rparams, 0, bytemuck::cast_slice(&self.rp));
         t.compute += ms(t0);
     }
 
-    /// Runs a round kernel (parity in rp[10]) until no tile changes; the rounds it took.
-    fn rounds_until_still(&mut self, k: usize, p: [u32; 16]) -> u32 {
-        let flags = self.slots * 8 * 16;
+    /// Round `round` of a fill (kernel `k`), its flag in slot `slot`.
+    fn round_job(&self, k: usize, p: [u32; 16], round: u32, slot: usize) -> Item {
+        let mut p = p;
+        p[12] = slot as u32;
+        let mut j = self.job(k, p);
+        j.rp[10] = round;
+        Item::Run(j)
+    }
+
+    /// The settle after a fill of `rounds` rounds with flags from `slot` (see react.wgsl's fill_settle).
+    fn settle_job(&self, w: &World, copy: u32, rounds: u32, slot: usize, labels: bool) -> Item {
+        let mut p = self.params(w, copy, 1, labels);
+        p[12] = slot as u32;
+        let mut j = self.job(28, p);
+        j.rp[10] = rounds;
+        Item::Run(j)
+    }
+
+    /// Runs a fill's rounds in batches until a round changes nothing; the
+    /// rounds recorded (the settle leaves the result where that count's
+    /// parity says).
+    fn rounds_until_still(&mut self, w: &World, copy: u32, k: usize, p: [u32; 16], labels: bool) -> u32 {
+        let ctl = self.ctl();
         let mut round = 0u32;
         loop {
-            self.rp[10] = round % 2;
-            self.queue.write_buffer(&self.rparams, 0, bytemuck::cast_slice(&self.rp));
-            self.run(&[(k, p)]);
-            round += 1;
-            let mut enc = self.device.create_command_encoder(&Default::default());
-            enc.copy_buffer_to_buffer(&self.tallies, 0, &self.read, 0, (flags * 4) as u64);
-            self.queue.submit([enc.finish()]);
-            let slice = self.read.slice(..(flags * 4) as u64);
-            slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
-            self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
-            let changed = bytemuck::cast_slice::<u8, u32>(&slice.get_mapped_range().expect("mapped")).iter().step_by(16).any(|&v| v != 0);
-            self.read.unmap();
-            if !changed { return round }
+            let mut items = Vec::new();
+            if round == 0 { items.push(Item::Clear(Buf::Acc, ctl, CTL_FLAGS)) }
+            for _ in 0..ROUND_BATCH {
+                assert!((round as usize) < CTL_FLAGS, "a fill took more than {CTL_FLAGS} rounds");
+                items.push(self.round_job(k, p, round, round as usize));
+                round += 1;
+            }
+            items.push(self.settle_job(w, copy, round, 0, labels));
+            items.push(Item::Copy(Buf::Acc, ctl + round as usize - 1, Buf::Read, 0, 1));
+            self.submit(&items);
+            if self.read_words(1)[0] == 0 { return round }
         }
+    }
+
+    /// The whole flame reach for one submit: `TICK_ROUNDS` rounds for each of
+    /// its two fills, flags from `slot` on (the two fills' last flags, which
+    /// must be clear, are slots `slot + TICK_ROUNDS − 1` and `slot + 2·TICK_ROUNDS − 1`).
+    /// Sets rp as `reach` leaves it.
+    fn reach_items(&mut self, w: &World, copy: u32, slot: usize, items: &mut Vec<Item>) {
+        let p = self.params(w, copy, 1, false);
+        let p1 = self.params(w, copy, 1, true);
+        let r = self.tick_rounds;
+        items.push(Item::Run(self.job(18, p)));
+        for i in 0..r { items.push(self.round_job(19, p, i, slot + i as usize)) }
+        items.push(self.settle_job(w, copy, r, slot, false));
+        self.rp[11] = 1 - (r - 1) % 2;
+        items.push(Item::Run(self.job(21, p)));
+        for i in 0..r { items.push(self.round_job(22, p, i, slot + (r + i) as usize)) }
+        items.push(self.settle_job(w, copy, r, slot + r as usize, true));
+        self.rp[15] = 1 - (r - 1) % 2;
+        for (k, q) in [(23, p), (24, p), (23, p1), (24, p1), (25, p)] { items.push(Item::Run(self.job(k, q))) }
+        self.rp[11] = 1 - self.rp[11];
     }
 
     /// `chem::flame_reach` worked out on the GPU from `w` (uploaded), as one
@@ -542,14 +678,8 @@ impl PoolDiffusion {
         self.resident = None;
         self.reach(w, 0, &mut t);
         let words = self.slots * BRICK_CELLS * 2;
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(&self.limits, 0, &self.read, 0, (words * 4) as u64);
-        self.queue.submit([enc.finish()]);
-        let slice = self.read.slice(..(words * 4) as u64);
-        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
-        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
-        let data: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
-        self.read.unmap();
+        self.submit(&[Item::Copy(Buf::Limits, 0, Buf::Read, 0, words)]);
+        let data = self.read_words(words);
         let word = self.rp[11] as usize;
         (0..w.cells.len()).map(|i| {
             let c = self.slot_of[i / BRICK_CELLS] * BRICK_CELLS + i % BRICK_CELLS;
@@ -562,22 +692,11 @@ impl PoolDiffusion {
     pub fn brick_hashes(&mut self, w: &World) -> Vec<u64> {
         let copy = self.newest.expect("a phase has run");
         let p = self.params(w, copy, 1, false);
-        self.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&p));
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hash"), timestamp_writes: None });
-            pass.set_pipeline(&self.pipelines[20]);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.dispatch_workgroups((self.slots as u32).div_ceil(64), 1, 1);
-        }
-        let bytes = (self.slots * 8) as u64;
-        enc.copy_buffer_to_buffer(&self.tallies, 0, &self.read, 0, bytes);
-        self.queue.submit([enc.finish()]);
-        let slice = self.read.slice(..bytes);
-        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
-        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
-        let data: Vec<u64> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
-        self.read.unmap();
+        let mut job = self.job(20, p);
+        job.groups = ((self.slots as u32).div_ceil(64), 1);
+        self.submit(&[Item::Run(job), Item::Copy(Buf::Tallies, 0, Buf::Read, 0, self.slots * 2)]);
+        let words = self.read_words(self.slots * 2);
+        let data: Vec<u64> = bytemuck::cast_slice(&words).to_vec();
         data
     }
 
@@ -640,67 +759,70 @@ impl PoolDiffusion {
             Some((tick, copy)) if tick == w.tick => copy,
             _ => { self.upload(w, &mut t); self.resident = Some((w.tick, 0)); 0 }
         };
-        // The wind and its gusts, exactly as Flow::step works them out.
+        let t0 = Instant::now();
+        let mut items = Vec::new();
+        self.flow_items(w, flow, cur, &mut items);
+        let nb = flow.vel.len();
+        items.push(Item::Copy(Buf::Faces, 3 * nb, Buf::Read, 0, 3 * nb));
+        items.push(Item::Copy(Buf::Faces, 21 * nb, Buf::Read, 3 * nb, 2 * nb));
+        t.upload = ms(t0);
+        let t0 = Instant::now();
+        self.submit(&items);
+        self.wait();
+        t.compute = ms(t0);
+        self.kernel_ms.push(t.compute);
+        let t0 = Instant::now();
+        let raw = self.read_words(5 * nb);
+        Self::unpack_flow(&raw, flow);
+        t.readback = ms(t0);
+        self.last = t;
+    }
+
+    /// The flow parameters for this tick (`p_in`: the pressure word read).
+    fn flow_params(w: &World, flow: &fv_core::flow::Flow, p_in: u32) -> [u32; 16] {
+        let tick3 = w.tick / 3;
+        [flow.cx as u32, flow.cy as u32, flow.cz as u32, flow.vel.len() as u32, flow.wind[0] as i32 as u32, flow.wind[1] as i32 as u32, w.bx as u32, w.by as u32,
+         w.seed as u32, (w.seed >> 32) as u32, tick3 as u32, (tick3 >> 32) as u32, 0, p_in, 0, 0]
+    }
+
+    /// `flow`'s block velocities and last pressure, into `flow_in` (written
+    /// at the next submit's start; copied into the face scratch by the items).
+    fn upload_flow(&mut self, flow: &mut fv_core::flow::Flow) {
+        let nb = flow.vel.len();
+        if flow.pressure.len() != nb { flow.pressure = vec![0; nb] }
+        let vel: Vec<i32> = flow.vel.iter().flat_map(|v| v.iter().copied()).collect();
+        self.queue.write_buffer(&self.flow_in, 0, bytemuck::cast_slice(&vel));
+        self.queue.write_buffer(&self.flow_in, (3 * nb * 4) as u64, bytemuck::cast_slice(&flow.pressure));
+    }
+
+    /// One tick of the flow as items, reading state copy `cur`: the wind and
+    /// its gusts (set in `flow`, as Flow::step does), the block arrays into
+    /// the face scratch, then gather, carried, forced, div, the pressure
+    /// rounds and project. The result is velocities B (3 words a block from
+    /// 3·nb) and the pressure (2 words a block from 21·nb).
+    fn flow_items(&mut self, w: &World, flow: &mut fv_core::flow::Flow, cur: u32, items: &mut Vec<Item>) {
         let g = (fv_core::rng::hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
         flow.wind = [flow.wind_mean[0] + flow.wind_mean[0] * g / 1000, flow.wind_mean[1] + flow.wind_mean[1] * g / 1000];
+        self.upload_flow(flow);
         let nb = flow.vel.len();
-        let t0 = Instant::now();
-        let vel: Vec<i32> = flow.vel.iter().flat_map(|v| v.iter().copied()).collect();
-        let map_at = 0usize;
-        self.queue.write_buffer(&self.faces, 0, bytemuck::cast_slice(&vel));
-        // Last tick's pressure, where this tick's solve starts (Flow::step).
-        if flow.pressure.len() != nb { flow.pressure = vec![0; nb] }
-        self.queue.write_buffer(&self.faces, (21 * nb * 4) as u64, bytemuck::cast_slice(&flow.pressure));
+        items.push(Item::Copy(Buf::FlowIn, 0, Buf::Faces, 0, 3 * nb));
+        items.push(Item::Copy(Buf::FlowIn, 3 * nb, Buf::Faces, 21 * nb, 2 * nb));
         let p = self.params(w, cur, 1, false);
-        self.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&p));
-        let tick3 = w.tick / 3;
-        let fp = |p_in: u32| -> [u32; 16] {
-            [flow.cx as u32, flow.cy as u32, flow.cz as u32, nb as u32, flow.wind[0] as i32 as u32, flow.wind[1] as i32 as u32, w.bx as u32, w.by as u32,
-             w.seed as u32, (w.seed >> 32) as u32, tick3 as u32, (tick3 >> 32) as u32, map_at as u32, p_in, 0, 0]
-        };
-        t.upload = ms(t0);
-        // gather, carried, forced, div, the pressure rounds, project.
         let rounds = fv_core::flow::PRESSURE_ROUNDS as u32;
         assert!(rounds % 2 == 0, "the pressure ping-pong must end in o_p(0)");
         let mut jobs: Vec<(usize, u32)> = vec![(11, 0), (12, 0), (13, 0), (14, 0)];
         for r in 0..rounds { jobs.push((15, r % 2)) }
         jobs.push((16, 0));
-        let t0 = Instant::now();
-        let groups = (nb as u32).div_ceil(64);
-        for (k, p_in) in jobs {
-            self.queue.write_buffer(&self.fparams, 0, bytemuck::cast_slice(&fp(p_in)));
-            let mut enc = self.device.create_command_encoder(&Default::default());
-            {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("flow"), timestamp_writes: None });
-                pass.set_pipeline(&self.pipelines[k]);
-                pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.dispatch_workgroups(groups, 1, 1);
-            }
-            self.queue.submit([enc.finish()]);
-        }
-        self.wait();
-        t.compute = ms(t0);
-        self.kernel_ms.push(t.compute);
-        // The project step read the pressure from p_in = 0 (an even number of
-        // rounds ends there) and wrote velocities B; both come back.
-        let t0 = Instant::now();
-        let bytes = (3 * nb * 4) as u64;
-        let pbytes = (2 * nb * 4) as u64;
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(&self.faces, bytes, &self.read, 0, bytes);
-        enc.copy_buffer_to_buffer(&self.faces, (21 * nb * 4) as u64, &self.read, bytes, pbytes);
-        self.queue.submit([enc.finish()]);
-        let slice = self.read.slice(..bytes + pbytes);
-        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
-        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
-        let raw = slice.get_mapped_range().expect("mapped").to_vec();
-        self.read.unmap();
-        let data: Vec<i32> = bytemuck::cast_slice(&raw[..bytes as usize]).to_vec();
-        let pressure: Vec<i64> = bytemuck::pod_collect_to_vec(&raw[bytes as usize..]);
-        for (i, v) in flow.vel.iter_mut().enumerate() { *v = [data[3 * i], data[3 * i + 1], data[3 * i + 2]] }
-        flow.pressure = pressure;
-        t.readback = ms(t0);
-        self.last = t;
+        let groups = ((nb as u32).div_ceil(64), 1);
+        for (k, p_in) in jobs { items.push(Item::Run(Job { k, p, rp: self.rp, fp: Self::flow_params(w, flow, p_in), groups })) }
+        self.fp = Self::flow_params(w, flow, 0);
+    }
+
+    /// Velocities B then the pressure (as `flow_items` leaves them, read back) into `flow`.
+    fn unpack_flow(raw: &[u32], flow: &mut fv_core::flow::Flow) {
+        let nb = flow.vel.len();
+        for (i, v) in flow.vel.iter_mut().enumerate() { *v = [raw[3 * i] as i32, raw[3 * i + 1] as i32, raw[3 * i + 2] as i32] }
+        flow.pressure = (0..nb).map(|i| (raw[3 * nb + 2 * i] as u64 | (raw[3 * nb + 2 * i + 1] as u64) << 32) as i64).collect();
     }
 
     /// The reaction phase (`chem::react_in`): leaves `w` exactly as it
@@ -723,5 +845,95 @@ impl PoolDiffusion {
         self.read_back(w, 1 - cur, &mut t, false, true);
         self.newest = Some(1 - cur);
         self.last = t;
+    }
+
+    /// Diffusion, the flow, carrying (as many CFL sub-steps as the flow
+    /// allows, up to `max_steps`) and the reaction for one tick, recorded
+    /// into one command buffer: one submit and one read-back a tick. Leaves
+    /// `w` and `flow` exactly as those four phases on the CPU would. The
+    /// state goes up from `w` (radiation, commands and bodies still change
+    /// it on the CPU between ticks).
+    ///
+    /// Each flame-reach fill runs `tick_rounds` rounds; if one hadn't stood
+    /// still by then (a flag says so), the tick is run again phase by phase
+    /// from `w`, which the GPU's tick hasn't touched. Returns whether the one
+    /// submit held.
+    pub fn tick(&mut self, w: &mut World, flow: &mut fv_core::flow::Flow, max_steps: i64) -> bool {
+        assert_eq!(self.mode, Mode::Scratch, "the tick runs on the face-scratch pool");
+        assert!(self.carry_once && self.gpu_sides, "the tick carries each face once and works out the sides here");
+        assert!(max_steps >= 1 && max_steps < 0x8000, "carrying sub-steps");
+        let mut t = Timings::default();
+        self.kernel_ms.clear();
+        self.resident = None;
+        self.upload(w, &mut t);
+        let t0 = Instant::now();
+        let (ctl, nb) = (self.ctl(), flow.vel.len());
+        let r = self.tick_rounds as usize;
+        assert!(4 * r <= CTL_FLAGS, "tick_rounds");
+        let mut items = vec![
+            Item::Clear(Buf::Acc, ctl, CTL_FLAGS + 1),
+            Item::Clear(Buf::Tallies, self.slots * 8 * 16, 1),
+        ];
+        // The face velocities diffusion reads: last tick's flow, as it stands.
+        self.upload_flow(flow);
+        self.fp = Self::flow_params(w, flow, 0);
+        items.push(Item::Copy(Buf::FlowIn, 0, Buf::Faces, 3 * nb, 3 * nb));
+        items.push(Item::Run(self.job(26, self.params(w, 0, 1, false))));
+        // Diffusion: the flame reach, each cell's side, then faces, limiters, apply (copy 0 → 1).
+        self.reach_items(w, 0, 0, &mut items);
+        let p = self.params(w, 0, 1, false);
+        for k in [17, 2, 3, 4] { items.push(Item::Run(self.job(k, p))) }
+        // The flow, from the state diffusion left; its result goes to the read-back.
+        let mut cur = 1u32;
+        self.flow_items(w, flow, cur, &mut items);
+        let tb = self.copy_words + self.slots * BRICK_CELLS * SOLID_WORDS;
+        let fl = tb + self.slots * 8 * 16 + 1;
+        items.push(Item::Copy(Buf::Faces, 3 * nb, Buf::Read, fl, 3 * nb));
+        items.push(Item::Copy(Buf::Faces, 21 * nb, Buf::Read, fl + 3 * nb, 2 * nb));
+        // This tick's face velocities, then the CFL sub-steps.
+        items.push(Item::Run(self.job(26, self.params(w, cur, 1, false))));
+        let mut p = self.params(w, cur, 1, false);
+        p[15] = max_steps as u32;
+        items.push(Item::Run(self.job(27, p)));
+        // Carrying, each sub-step adding to diffusion's tallies; sub-steps
+        // past the tick's count copy the state through.
+        for i in 0..max_steps {
+            let p = self.params(w, cur, 0x8000_0000 | i, true);
+            for k in [7, 8, 9] { items.push(Item::Run(self.job(k, p))) }
+            cur = 1 - cur;
+        }
+        // The reaction: the flame reach again, then react (cur → 1 − cur).
+        self.reach_items(w, cur, 2 * r, &mut items);
+        items.push(Item::Run(self.job(10, self.params(w, cur, 1, false))));
+        let out = 1 - cur;
+        // Read back: the state, the solid group, the tallies, the flow, then each fill's last flag.
+        items.push(Item::Copy(Buf::State, out as usize * self.copy_words, Buf::Read, 0, self.copy_words));
+        items.push(Item::Copy(Buf::State, 2 * self.copy_words, Buf::Read, self.copy_words, tb - self.copy_words));
+        items.push(Item::Copy(Buf::Tallies, 0, Buf::Read, tb, self.slots * 8 * 16 + 1));
+        let fg = fl + 5 * nb;
+        for (f, slot) in [r - 1, 2 * r - 1, 3 * r - 1, 4 * r - 1].into_iter().enumerate() { items.push(Item::Copy(Buf::Acc, ctl + slot, Buf::Read, fg + f, 1)) }
+        items.push(Item::Copy(Buf::Acc, ctl + CTL_FLAGS, Buf::Read, fg + 4, 1));
+        t.prepare += ms(t0);
+        let t0 = Instant::now();
+        self.submit(&items);
+        let data = self.read_words(fg + 5);
+        t.compute = ms(t0);
+        self.kernel_ms.push(t.compute);
+        self.reach_rounds = self.tick_rounds;
+        if data[fg..fg + 4].iter().any(|&f| f != 0) {
+            // A fill hadn't stood still: the tick again, phase by phase.
+            self.diffuse(w, flow);
+            self.flow_step(w, flow);
+            let steps = fv_core::transport::advect_steps(w, flow, max_steps);
+            self.advect(w, flow, steps);
+            self.react(w, flow);
+            return false;
+        }
+        self.last_steps = data[fg + 4].max(1);
+        Self::unpack_flow(&data[fl..fg], flow);
+        self.unpack_state(w, &data, &mut t, true, true);
+        self.newest = Some(out);
+        self.last = t;
+        true
     }
 }

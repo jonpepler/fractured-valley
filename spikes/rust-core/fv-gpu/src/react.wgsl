@@ -12,6 +12,22 @@
 // ping-ponged, the patch's release sum at its root, its D* twice).
 @group(0) @binding(8) var<storage, read_write> acc: array<atomic<u32>>;
 
+// After the 6 words a cell: control words. CTL_FLAGS flags, one per round
+// of a fixed-point fill (reach, labels): set when some tile changed in that
+// round. Then the carrying sub-steps this tick (transport::advect_steps).
+const CTL_FLAGS: u32 = 1024u;
+fn ctl(k: u32) -> u32 { return P.slots * 512u * 6u + k; }
+fn ctl_steps() -> u32 { return ctl(CTL_FLAGS); }
+// Round kernels: RP.pad0 is the round within its fill (its parity picks the
+// word read), P.steps the flag slot of this round. A round after one that
+// changed nothing does nothing; fill_settle then moves the result into the
+// word the fill's round count implies.
+var<workgroup> wgate: u32;
+fn round_gate(t: u32) -> bool {
+    if (t == 0u) { wgate = 1u; if (RP.pad0 > 0u) { wgate = atomicLoad(&acc[ctl(P.steps - 1u)]); } }
+    return workgroupUniformLoad(&wgate) != 0u;
+}
+
 // Where things are in `table` (set by the host).
 struct ReactParams {
     subs: u32, heating: u32, pyro: u32, char_b: u32,
@@ -648,10 +664,11 @@ var<workgroup> wany: atomic<u32>;
 fn reach_round(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let w = wg.x + wg.y * P.tiles_x;
     let live = w < P.slots * 8u;
-    let pin = RP.pad0;           // the word read this round; the other is written
+    let pin = RP.pad0 % 2u;      // the word read this round; the other is written
     var c = 0u;
     var v = 0u;
     if (live) { c = my_cell(wg, t); v = limits[2u * c + pin]; }
+    if (!round_gate(t)) { return; }
     let start = v & 1u;
     wlit[t] = v & 1u;
     if (t == 0u) { atomicStore(&wany, 0u); }
@@ -690,7 +707,7 @@ fn reach_round(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
         if ((v & 1u) != start) { atomicStore(&wany, 1u); }
     }
     workgroupBarrier();
-    if (t == 0u && live) { tallies[w * 16u] = atomicLoad(&wany); }
+    if (t == 0u && live && atomicLoad(&wany) != 0u) { atomicStore(&acc[ctl(P.steps)], 1u); }
 }
 
 // ── brick hashes (World::brick_hash), one thread per brick ──────────────────
@@ -751,11 +768,12 @@ var<workgroup> wlab: array<u32, 64>;
 fn label_round(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
     let w = wg.x + wg.y * P.tiles_x;
     let live = w < P.slots * 8u;
-    let pin = RP.pad0;
+    let pin = RP.pad0 % 2u;
     var c = 0u;
     var v = 0xffffffffu;
     var me_lit = false;
     if (live) { c = my_cell(wg, t); v = lab(c, pin); me_lit = reached(c); }
+    if (!round_gate(t)) { return; }
     let start = v;
     wlab[t] = v;
     if (t == 0u) { atomicStore(&wany, 0u); }
@@ -792,7 +810,7 @@ fn label_round(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
         if (v != start) { atomicStore(&wany, 1u); }
     }
     workgroupBarrier();
-    if (t == 0u && live) { tallies[w * 16u] = atomicLoad(&wany); }
+    if (t == 0u && live && atomicLoad(&wany) != 0u) { atomicStore(&acc[ctl(P.steps)], 1u); }
 }
 
 fn add64_at(i: u32, v: I) {
@@ -889,4 +907,23 @@ fn eddy_scale(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     limits[2u * c + 1u - RP.pad1] = scale;
+}
+
+// After a fill of RP.pad0 rounds with flags from slot P.steps: the first
+// round that changed nothing wrote the result into word 1 − its parity, and
+// later rounds did nothing; the host reads word 1 − (rounds − 1) % 2. Copy
+// across where those differ. P.accumulate: 0 the reach (limits), 1 the
+// labels (acc). If no round stood still, nothing (the host sees the flag).
+@compute @workgroup_size(64)
+fn fill_settle(@builtin(global_invocation_id) id: vec3<u32>) {
+    let c = cell_of(id);
+    if (c >= P.slots * 512u) { return; }
+    var r0 = RP.pad0;
+    for (var i = 0u; i < RP.pad0; i++) { if (atomicLoad(&acc[ctl(P.steps + i)]) == 0u) { r0 = i; break; } }
+    if (r0 == RP.pad0) { return; }
+    let src = 1u - r0 % 2u;
+    let dst = 1u - (RP.pad0 - 1u) % 2u;
+    if (src == dst) { return; }
+    if (P.accumulate == 0u) { limits[2u * c + dst] = limits[2u * c + src]; }
+    else { atomicStore(&acc[6u * c + dst], atomicLoad(&acc[6u * c + src])); }
 }

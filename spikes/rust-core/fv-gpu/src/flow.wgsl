@@ -277,3 +277,37 @@ fn flow_project(@builtin(global_invocation_id) id: vec3<u32>) {
         faces[o_vel_b() + 3u * i + axis] = bitcast<u32>(v);
     }
 }
+
+// ── the face velocities carrying reads, from this tick's blocks ─────────────
+// Flow::face for every cell's three + faces and each slot's lower boundary
+// faces, into `vel` in pack_vel's layout, from the velocities flow_project
+// left (B). One thread per world cell (brick b, cell l), as pool groups.
+fn floor_fr(p: i32) -> i32 { return select((p - i32(FR) + 1) / i32(FR), p / i32(FR), p >= 0); }
+fn flow_face(p: vec3<i32>, axis: u32) -> i32 {
+    let b = vec3<i32>(floor_fr(p.x), floor_fr(p.y), floor_fr(p.z));
+    let k = (p[axis] + 1) % i32(FR);
+    if (k == 0) { return block_face(o_vel_b(), b, axis); }
+    var lo = b;
+    lo[axis] -= 1;
+    return (block_face(o_vel_b(), b, axis) * k + block_face(o_vel_b(), lo, axis) * (i32(FR) - k)) / i32(FR);
+}
+
+@compute @workgroup_size(64)
+fn flow_vel(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = cell_of(id);
+    if (i >= P.slots * 512u) { return; }
+    let b = i / 512u; let l = i % 512u;
+    let slot = table[RP.map + b];
+    let bb = vec3<u32>(b % FP.bx, b / FP.bx % FP.by, b / (FP.bx * FP.by));
+    let lp = lxyz(l);
+    let p = vec3<i32>(bb * 8u + lp);
+    for (var a = 0u; a < 3u; a++) {
+        vel[(slot * 3u + a) * 512u + l] = flow_face(p, a);
+        if (lp[a] != 0u) { continue; }
+        var j = 0u;
+        if (a == 0u) { j = lp.y + 8u * lp.z; } else if (a == 1u) { j = lp.x + 8u * lp.z; } else { j = lp.x + 8u * lp.y; }
+        var q = p;
+        q[a] -= 1;
+        vel[P.vlow + (slot * 3u + a) * 64u + j] = flow_face(q, a);
+    }
+}
