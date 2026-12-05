@@ -5,7 +5,7 @@
 //! 2. soot carried through the level edge by moving air: books exact per field; without the register it leaks;
 //! 3. heat across the edge in still air: exact, small error against all 10 cm;
 //! 4. a grass fire running toward a coarse region: refinement runs ahead, it lights what all-10 cm lights, the coarse level never burns;
-//! 5. a region left coarse while the fire arrives, then refined: measured envelope;
+//! 5. a hold on a coarse region that a fire approaches is broken (decision 10.2), within spike B's envelope;
 //! 6. regrids while a plume moves: exact and deterministic;
 //! 7. brick order and thread count give the same bits.
 //! Plus: with nothing coarse, the levels change nothing; checkpoints mid-step.
@@ -414,6 +414,7 @@ fn rows4_and_5_a_grass_fire_refines_ahead_of_itself_and_the_coarse_level_never_b
         amr.step();
         check(&amr, t, false);
         coarse_never_burns(&amr, t);
+        never_coarse_near_fire(&amr, t);
         ab.note(&amr, t);
         let lv = amr.levels.as_ref().unwrap();
         most_coarse = most_coarse.max(lv.coarse_bricks());
@@ -429,49 +430,35 @@ fn rows4_and_5_a_grass_fire_refines_ahead_of_itself_and_the_coarse_level_never_b
     assert_eq!(missed, 0, "every cell the all-10 cm fire burns, the AMR fire burns");
     }
 
-    // Row 5: the far half held coarse (no regrid) while the front arrives, then refined.
+    // Row 5: trying to hold the far half coarse (no regrid at all) while the
+    // front arrives. Decision 10.2 forbids it in the near field: every coarse
+    // step's end refines whatever lies within a fire's reach, so the hold is
+    // broken as the fire comes, and the burn meets spike B's own envelope
+    // (mean delay within 2 coarse steps, each within 12). A region left
+    // coarse while a fire arrives exists only as 10.4's far-field fire (stage 5b).
     let hold = 4;
     let mut held = grass_fire();
     held.enable_levels(Params { regrid_every: 0, ..Params::default() }, &from_x(&held, hold));
     let mut hb = Burn::new(&held);
-    let mut released = None;
     for t in 1..=FIRE_TICKS {
         held.step();
         check(&held, t, false);
         coarse_never_burns(&held, t);
+        never_coarse_near_fire(&held, t);
         hb.note(&held, t);
-        if released.map_or(false, |r| t == r + 200) {
-            let f = fine_at(t);
-            let (l1, _) = field_error(&held, &f, SOOT);
-            let te = temp_error(&held, &f);
-            eprintln!("row 5: 10 s after release: soot L1 {:.1} %, temp err max {:.0} K mean {:.2} K", l1 as f64 / 1e4, te.0 as f64 / 1e3, te.1 as f64 / 1e3);
-        }
-        // Release once the reference's front is a brick into the held region, at a coarse step's end.
-        if released.is_none() && rb.at.iter().enumerate().any(|(k, &a)| a <= t && k % FIRE_W >= hold as usize * 8 + 8) && held.levels.as_ref().unwrap().sub == 0 {
-            released = Some(t);
-            let (l1, _) = field_error(&held, &fine_at(t), SOOT);
-            let te = temp_error(&held, &fine_at(t));
-            eprintln!("row 5: released at {:.1} s: soot L1 {:.1} %, temp err max {:.0} K mean {:.2} K", t as f64 / 20.0, l1 as f64 / 1e4, te.0 as f64 / 1e3, te.1 as f64 / 1e3);
-            let lv = held.levels.as_mut().unwrap();
-            lv.p.regrid_every = 2;
-            let w = &mut held.world;
-            lv.set_coarse(w, &vec![false; 32]);
-        }
     }
     let (missed5, mean5, lo5, hi5) = delays(&hb, &rb);
-    let (l1, _) = field_error(&held, &fine, SOOT);
-    let (tmax, tmean) = temp_error(&held, &fine);
-    eprintln!("row 5: released at {:?}; burnt {} of {} (missed {missed5}), delay mean {mean5:.1} ticks (range {lo5}…{hi5}); at the end soot L1 {:.1} %, temp err max {:.0} K mean {:.2} K",
-        released, hb.lit(), rb.lit(), l1 as f64 / 1e4, tmax as f64 / 1e3, tmean as f64 / 1e3);
-    // The measured envelope (spike B declared mean ≤ 2 coarse steps, each ≤ 12; a
-    // wind-driven fire held at the edge for a whole brick does worse, see the report):
-    // every cell burns, mean delay ≤ 3 s, each within ±7.5 s, and the end state close.
-    // PROVISIONAL: looser than spike B's declared envelope; whether to accept it, or
-    // change the regrid so spike B's holds, is the owner's decision (store research
-    // world-scale-2026-11-27, Implementation log, stage 4).
+    eprintln!("row 5: a hold the fire breaks: burnt {} of {} (missed {missed5}), delay mean {mean5:.1} ticks (range {lo5}…{hi5})", hb.lit(), rb.lit());
     assert_eq!(missed5, 0, "everything the all-10 cm fire burns, burns");
-    assert!(mean5.abs() <= 60.0 && lo5 >= -150 && hi5 <= 150, "delays {mean5} ({lo5}…{hi5}) ticks");
-    assert!(l1 < 100_000 && tmean < 1_000, "the end state: soot {l1} ppm, temp {tmean} mK");
+    assert!(mean5.abs() <= 8.0 && lo5 >= -48 && hi5 <= 48, "spike B's envelope: delays {mean5} ({lo5}…{hi5}) ticks");
+}
+
+/// At every coarse step's end, no coarse brick lies within a fire's reach.
+fn never_coarse_near_fire(sim: &Sim, t: u64) {
+    let l = sim.levels.as_ref().unwrap();
+    if l.sub != 0 { return }
+    let near = l.near_fire(&sim.world);
+    for b in 0..sim.world.bricks() { assert!(!(near[b] && l.is_coarse[b]), "tick {t}: brick {b} is coarse within a fire's reach") }
 }
 
 /// The all-10 cm fire at tick `t` (re-run; the fire is deterministic).

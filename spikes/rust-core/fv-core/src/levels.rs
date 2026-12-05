@@ -156,6 +156,12 @@ impl Default for Tags {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order { Canonical, Reverse, Shuffled(u64) }
 
+/// How far ahead of a fire, in bricks (0.8 m each), the world is always at
+/// 10 cm: a fire is never held coarse within its reach (decision 10.2, "fire
+/// refines ahead of itself"). fv-core's flames burn fuel gas aloft in a
+/// leaning plume 2–3 bricks ahead of the ground front (stage 4, row 4).
+pub const FIRE_REACH_BRICKS: i32 = 3;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Params {
     /// Apply the register at the end of a coarse step (refluxing). Off is a
@@ -722,6 +728,38 @@ impl Levels {
     }
 
     /// Whether brick `b` may be held coarse: no bonded solid, no fire.
+    /// Bricks with fire: a lit cell, a flame, or fuel at or above the hot-solid tag.
+    pub fn fire_bricks(&self, w: &World) -> Vec<bool> {
+        let subs = &w.subs;
+        let hot = self.p.tags.hot_solid;
+        (0..w.bricks()).map(|b| w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().any(|c| c.lit || c.flame.0 != 0
+            || ((c.solid[VOLATILE].0 > 0 || c.solid[CHAR].0 > 0) && (c.surface_temperature(subs) >= hot || c.solid_temperature(subs) >= hot)))).collect()
+    }
+
+    /// Bricks within [`FIRE_REACH_BRICKS`] of a brick with fire (Chebyshev
+    /// distance, in brick keys): these are always at 10 cm.
+    pub fn near_fire(&self, w: &World) -> Vec<bool> {
+        let fire = self.fire_bricks(w);
+        let r = FIRE_REACH_BRICKS;
+        let mut near = vec![false; w.bricks()];
+        for b in 0..w.bricks() {
+            if !fire[b] { continue }
+            let k = w.index.keys[b];
+            for dz in -r..=r { for dy in -r..=r { for dx in -r..=r {
+                if let Some(s) = w.index.slot([k[0] + dx, k[1] + dy, k[2] + dz]) { near[s] = true }
+            }}}
+        }
+        near
+    }
+
+    /// Refines every coarse brick within reach of a fire (at a coarse step's end).
+    pub fn refine_near_fire(&mut self, w: &mut World) {
+        let near = self.near_fire(w);
+        if !(0..w.bricks()).any(|b| near[b] && self.is_coarse[b]) { return }
+        let want: Vec<bool> = (0..w.bricks()).map(|b| self.is_coarse[b] && !near[b]).collect();
+        self.set_coarse(w, &want);
+    }
+
     pub fn may_coarsen(&self, w: &World, b: usize) -> bool {
         w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().all(|c| c.bonds == 0 && !c.lit && c.flame.0 == 0)
     }
@@ -1124,6 +1162,9 @@ impl Levels {
         self.restrict_cells(w, false);
         self.steps += 1;
         if self.p.regrid_every > 0 && self.steps % self.p.regrid_every == 0 { self.regrid(w) }
+        // Decision 10.2: fire refines ahead of itself, whatever the regrid
+        // settings (a fixed patch, or no regrid) say.
+        self.refine_near_fire(w);
     }
 
     // ───────────────────────────────────────────── regrid
@@ -1223,7 +1264,9 @@ impl Levels {
     /// refined ones are prolonged from the coarse level.
     pub fn set_coarse(&mut self, w: &mut World, want: &[bool]) {
         assert_eq!(self.sub, 0, "the levels change between coarse steps");
-        let want: Vec<bool> = (0..w.bricks()).map(|b| want[b] && (self.is_coarse[b] || self.may_coarsen(w, b))).collect();
+        // Never coarse within reach of a fire (decision 10.2), whatever is asked.
+        let near = self.near_fire(w);
+        let want: Vec<bool> = (0..w.bricks()).map(|b| want[b] && !near[b] && (self.is_coarse[b] || self.may_coarsen(w, b))).collect();
         if want == self.is_coarse { return }
         self.regrids_changed += 1;
         let refine: Vec<usize> = self.order(w.bricks()).into_iter().filter(|&b| self.is_coarse[b] && !want[b]).collect();
