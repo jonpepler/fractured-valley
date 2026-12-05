@@ -44,13 +44,13 @@ pub const IONISING: usize = 4;
 /// Smallest infrared packet, µJ (1.5 J in a 10 cm cell; scaled with the
 /// cell's volume, so it stays the same share of what a cell holds). Hot
 /// cells send many; warm cells send one now and then.
-const QUANTUM: i64 = 1_500 * CELL_VOLUME_ML;
+pub const QUANTUM: i64 = 1_500 * CELL_VOLUME_ML;
 /// Smallest visible-light packet, µJ (0.5 mJ in a 10 cm cell).
-const VISIBLE_QUANTUM: i64 = CELL_VOLUME_ML / 2;
+pub const VISIBLE_QUANTUM: i64 = CELL_VOLUME_ML / 2;
 /// Most packets one cell sends per tick (larger packets beyond this).
-const MAX_PER_CELL: i64 = 48;
-const MAX_STEPS: usize = 200;
-const MAX_BOUNCES: u8 = 4;
+pub const MAX_PER_CELL: i64 = 48;
+pub const MAX_STEPS: usize = 200;
+pub const MAX_BOUNCES: u8 = 4;
 pub(crate) const ONE: i64 = 1 << 16;
 
 /// Light from the sky, per tick.
@@ -162,7 +162,7 @@ pub const STEADY_EVERY: u64 = 4;
 /// A steady random source's energy for one tick, as [`STEADY_EVERY`]
 /// packets (the rest in the last): traced once and deposited on each of
 /// those ticks, they make the same total as one packet a tick would.
-fn split_steady(e: i64) -> [i64; STEADY_EVERY as usize] {
+pub fn split_steady(e: i64) -> [i64; STEADY_EVERY as usize] {
     let n = STEADY_EVERY as i64;
     core::array::from_fn(|k| if k as i64 == n - 1 { e - e / n * (n - 1) } else { e / n })
 }
@@ -220,8 +220,12 @@ fn trig() -> &'static Trig {
     })
 }
 
+/// The direction table (1024 angles, Q16): cos and sin, as the packets
+/// draw them (for the GPU's copy).
+pub fn trig_q16() -> (&'static [i64], &'static [i64]) { let t = trig(); (&t.cos, &t.sin) }
+
 /// 1 − e^(−τ) for τ = i/256, i < 4096, out of 2³².
-pub(crate) fn absorb_table() -> &'static Vec<u64> {
+pub fn absorb_table() -> &'static Vec<u64> {
     static T: OnceLock<Vec<u64>> = OnceLock::new();
     T.get_or_init(|| (0..4096).map(|i| Fraction::from_f64(-libm::expm1(-(i as f64) / 256.0)).0).collect())
 }
@@ -295,7 +299,7 @@ pub fn band_albedo(s: &Substance, band: usize) -> u64 {
 
 /// Albedo of water drops: they scatter light almost entirely and absorb
 /// about 60 % of infrared.
-pub(crate) fn drop_albedo(band: usize) -> u64 { if band == IR { Fraction::ONE.0 * 2 / 5 } else { Fraction::ONE.0 * 99 / 100 } }
+pub fn drop_albedo(band: usize) -> u64 { if band == IR { Fraction::ONE.0 * 2 / 5 } else { Fraction::ONE.0 * 99 / 100 } }
 
 /// One part of a cell that radiates: its area (in cell faces, Q16), its
 /// temperature, its albedo per band, and which store it draws from.
@@ -313,7 +317,7 @@ pub(crate) struct Emitter { pub area_q16: i128, pub t: Temperature, pub albedo: 
 pub fn water_albedo(band: usize) -> u64 { if band == IR { Fraction::ONE.0 - WATER_EMISSIVITY.0 } else { 0 } }
 
 /// Absorption of open water, Q16 per metre of water, per band.
-pub(crate) fn water_kappa(band: usize) -> i64 { WATER_KAPPA_MILLI_PER_M[band] * ONE / 1_000 }
+pub fn water_kappa(band: usize) -> i64 { WATER_KAPPA_MILLI_PER_M[band] * ONE / 1_000 }
 
 /// Optical depth (Q16) of the open water lying in a cell's bottom, along a
 /// ray that starts at height `z0` in the cell (Q16 of its height), rises
@@ -361,7 +365,7 @@ pub(crate) fn soot_kappa(band: usize, kelvin: usize) -> i64 {
 #[inline]
 fn kelvin(t: Temperature) -> u16 { k_index(t.0) as u16 }
 /// The sun's surface, for sunlight and skylight.
-const SUN_K: u16 = 5_778;
+pub const SUN_K: u16 = 5_778;
 
 /// Planck's split between bands for a grey body at `t`.
 pub(crate) fn grey_shares(t: Temperature) -> [u64; 4] { tables().bands[k_index(t.0)] }
@@ -937,7 +941,7 @@ fn surroundings(w: &World, sky: &Sky, i: usize, x: usize, y: usize, z: usize, ou
 /// between bands as sunlight × the moon's reflectance: whole µJ per band,
 /// the fraction rounded by chance with `roll(band)` in 0..1000 (fair on
 /// average).
-pub(crate) fn moon_split(sky: &Sky, cos: i64, mut roll: impl FnMut(usize) -> u64) -> [i64; 4] {
+pub fn moon_split(sky: &Sky, cos: i64, mut roll: impl FnMut(usize) -> u64) -> [i64; 4] {
     let nj = sky.moon_uw_m2 as i128 * FACE_MM2 as i128 * cos.max(0) as i128 / ONE as i128 * TICK.0 as i128 / 1_000_000;
     let weight: [i128; 4] = core::array::from_fn(|b| Fraction(tables().bands[5_778][b]).of(1_000_000) as i128 * MOON_REFLECTANCE[b] as i128);
     let sum: i128 = weight.iter().sum();

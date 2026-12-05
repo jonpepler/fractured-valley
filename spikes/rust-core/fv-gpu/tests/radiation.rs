@@ -1,0 +1,205 @@
+//! The radiation phase on the GPU (`fv_gpu::rad::GpuRadiation`), put in the
+//! sim in place of fv-core's (`rad::radiate`, the packet method), gives the
+//! same world and the same light every tick: the same hash (the steady
+//! sources' cache included), the same `Light` (incident light, glow, dose,
+//! the steady cache), the same edge tallies, and exact books. The scenes
+//! run past several of the steady sources' ticks (every
+//! `rad::STEADY_EVERY`), so both the ticks they are traced afresh and the
+//! ticks they are deposited again are checked.
+//!
+//! `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fv-gpu --test radiation`
+use fv_core::cell::Cell;
+use fv_core::rad::{Light, Sky, STEADY_EVERY};
+use fv_core::scene::{campfire, valley};
+use fv_core::sim::{Command, Scheduled, Sim};
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::world::World;
+use fv_gpu::rad::GpuRadiation;
+use std::sync::{Arc, Mutex};
+
+fn no_gpu(e: String) {
+    if std::env::var_os("FV_GPU_REQUIRED").is_some() { panic!("FV_GPU_REQUIRED, but {e}") }
+    eprintln!("skipped: {e}");
+}
+
+fn same_light(t: usize, cpu: &Light, gpu: &Light) {
+    let first = |a: &[[i64; 3]], b: &[[i64; 3]]| (0..a.len()).find(|&i| a[i] != b[i]);
+    if let Some(i) = first(&cpu.incident, &gpu.incident) { panic!("tick {t}: incident light differs at cell {i}: cpu {:?} gpu {:?}", cpu.incident[i], gpu.incident[i]) }
+    if let Some(i) = first(&cpu.glow, &gpu.glow) { panic!("tick {t}: glow differs at cell {i}: cpu {:?} gpu {:?}", cpu.glow[i], gpu.glow[i]) }
+    if let Some(i) = (0..cpu.dose.len()).find(|&i| cpu.dose[i] != gpu.dose[i]) { panic!("tick {t}: dose differs at cell {i}: cpu {} gpu {}", cpu.dose[i], gpu.dose[i]) }
+    assert_eq!(cpu.absorbed, gpu.absorbed, "tick {t}: absorbed");
+    let (a, b) = (cpu.steady.as_deref().expect("cpu steady"), gpu.steady.as_deref().expect("gpu steady"));
+    assert_eq!(a.traced, b.traced, "tick {t}: the steady cache's tick");
+    if let Some(i) = (0..a.to_solid.len()).find(|&i| (a.to_solid[i], a.to_gas[i], a.light[i]) != (b.to_solid[i], b.to_gas[i], b.light[i])) {
+        panic!("tick {t}: the steady cache differs at cell {i}: cpu {:?} gpu {:?}", (a.to_solid[i], a.to_gas[i], a.light[i]), (b.to_solid[i], b.to_gas[i], b.light[i]))
+    }
+    assert_eq!(a.edge, b.edge, "tick {t}: the steady cache's edge");
+}
+
+/// Runs both sims `ticks` ticks, the GPU's radiating on the GPU from tick
+/// `from` on (before it, both on the CPU: the GPU then starts from the
+/// CPU's steady cache). Returns the GPU sim.
+fn compare_from(make: impl Fn() -> Sim, ticks: usize, from: usize) -> Option<Sim> {
+    let mut cpu = make();
+    let mut gpu = make();
+    let g = match GpuRadiation::new(&gpu.world) {
+        Ok(g) => Arc::new(Mutex::new(g)),
+        Err(e) => { no_gpu(e); return None }
+    };
+    let mut stats = (0, 0, 0usize);
+    for t in 0..ticks {
+        if t == from {
+            let g = g.clone();
+            gpu.radiate_hook = Some(Box::new(move |w, sky, light| g.lock().unwrap().radiate(w, sky, light)));
+        }
+        let refresh = cpu.world.tick % STEADY_EVERY == 0;
+        cpu.step();
+        gpu.step();
+        if t >= from { if refresh { stats.0 += 1 } else { stats.1 += 1 } stats.2 += g.lock().unwrap().counts[0] }
+        if let Some(i) = (0..cpu.world.cells.len()).find(|&i| cpu.world.cells[i] != gpu.world.cells[i]) {
+            panic!("tick {t}: cell {i} differs\n cpu {:?}\n gpu {:?}", cpu.world.cells[i], gpu.world.cells[i]);
+        }
+        same_light(t, &cpu.light, &gpu.light);
+        assert_eq!(cpu.world.tallies, gpu.world.tallies, "tick {t}: the edge tallies differ");
+        assert_eq!(cpu.hash(), gpu.hash(), "tick {t}: the GPU's world differs");
+        assert_eq!((gpu.energy_gap(), gpu.mass_gap()), (0, 0), "tick {t}: books");
+        assert_eq!(gpu.world.first_impossible(), None, "tick {t}: a store went negative");
+    }
+    eprintln!("{} ticks traced the steady sources afresh, {} deposited them again; {} packets emitted", stats.0, stats.1, stats.2);
+    assert!(stats.0 >= 2 && stats.1 >= 2, "both kinds of tick were checked");
+    Some(gpu)
+}
+
+fn compare(make: impl Fn() -> Sim, ticks: usize) -> Option<Sim> { compare_from(make, ticks, 0) }
+
+fn torch(sim: &mut Sim, cells: &[(usize, usize, usize)], ticks: u64, energy: Energy) {
+    for t in 0..ticks { for (i, &(x, y, z)) in cells.iter().enumerate() { sim.schedule(Scheduled { tick: t, peer: 0, seq: i as u32, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy } }) } }
+}
+
+/// A campfire at night: lit only by its own flames and embers.
+fn campfire_at_night() -> Sim {
+    let f = campfire(24, 16);
+    let mut sim = Sim::new(f.world, Sky::NIGHT);
+    torch(&mut sim, &f.torch, 30, joules(2_000));
+    sim
+}
+
+#[test]
+fn a_campfire_at_night_radiates_the_same_on_the_gpu() {
+    if let Some(sim) = compare(campfire_at_night, 60) {
+        assert!(sim.world.cells.iter().any(|c| c.lit), "nothing burnt");
+        assert!(sim.light.glow.iter().any(|g| g[0] > 0), "no flame light");
+    }
+}
+
+#[test]
+fn the_gpu_radiation_takes_over_from_the_cpus_steady_cache() {
+    // From tick 6 (the cache traced on tick 4, to be deposited again).
+    compare_from(campfire_at_night, 20, 6);
+}
+
+#[test]
+fn a_lit_valley_by_day_is_the_same_on_the_gpu() {
+    compare(|| {
+        let v = valley(7, 32, 32, 60);
+        let (cx, cy) = (v.crib.0.min(28), v.crib.1.min(28));
+        let gz = v.ground_at(cx, cy) + 1;
+        let mut sim = Sim::new(v.world, Sky::afternoon());
+        torch(&mut sim, &[(cx, cy, gz)], 40, joules(250));
+        sim
+    }, 40);
+}
+
+/// Grass on soil under a clear night sky, the air humid: the sky's cold
+/// chills the blades below the air.
+#[test]
+fn dew_under_a_clear_night_sky_is_the_same_on_the_gpu() {
+    compare(|| {
+        let air = celsius(15);
+        let mut w = World::new(16, 16, 16, 9, air);
+        let subs = w.subs.clone();
+        let sat = fv_core::tables::tables().saturated_at(air);
+        let humid = |c: &mut Cell| {
+            let ml = c.gas_volume_ml(&subs);
+            if ml <= 0 || c.gas_mass().0 == 0 { return }
+            c.gas[Gas::Vapour as usize] = Mass(sat * 95 / 100 * ml / 1_000);
+            c.set_temperature(air, &subs);
+        };
+        let soil = Cell::solid_of(SOIL, 1000, 150, air, &subs);
+        let mut grass = Cell::solid_of(GRASS, 1000, 0, air, &subs);
+        humid(&mut grass);
+        for y in 0..16 { for x in 0..16 { for z in 0..4 { w.set(x, y, z, soil) } w.set(x, y, 4, grass) } }
+        for c in w.cells.iter_mut() { if c.substance == NONE { humid(c) } }
+        let mut outside = w.outside_air;
+        humid(&mut outside);
+        w.outside_air = outside;
+        let mut sim = Sim::new(w, Sky { clear: true, ..Sky::NIGHT });
+        sim.flow.wind_mean = [0, 0];
+        sim
+    }, 40);
+}
+
+/// A radioactive rock on stone: ionising packets, decay heat, dose.
+#[test]
+fn a_radioactive_rock_is_the_same_on_the_gpu() {
+    if let Some(sim) = compare(|| {
+        let mut w = World::new(16, 16, 16, 9, celsius(15));
+        let subs = w.subs.clone();
+        let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+        for z in 0..6 { for y in 0..16 { for x in 0..16 { w.set(x, y, z, stone) } } }
+        let ore = Cell::solid_of(ORE, 1000, 0, celsius(15), &subs);
+        for z in 5..8 { for y in 6..9 { for x in 6..9 { w.set(x, y, z, ore) } } }
+        Sim::new(w, Sky::NIGHT)
+    }, 30) {
+        assert!(sim.light.dose.iter().any(|&d| d > 0), "no dose");
+    }
+}
+
+/// Puddles, mist and smoke under a full moon: open water's two emitters and
+/// its optical depth, drops and soot in the air, moonlight through the top
+/// and the moonward sides.
+#[test]
+fn puddles_in_mist_under_the_moon_are_the_same_on_the_gpu() {
+    compare(|| {
+        let air = celsius(12);
+        let mut w = World::new(16, 16, 16, 21, air);
+        let subs = w.subs.clone();
+        let soil = Cell::solid_of(SOIL, 1000, 150, air, &subs);
+        let warm = celsius(30);
+        for y in 0..16 { for x in 0..16 {
+            for z in 0..3 { w.set(x, y, z, soil) }
+            if (x + 2 * y) % 5 < 2 { w.set(x, y, 3, Cell::puddle(((x + y) % 4) as i64 * 20 + 5, warm, &subs)) }
+        } }
+        for z in 4..12 { for y in 0..16 { for x in 0..16 {
+            let c = w.get_mut(x, y, z);
+            if (x * 7 + y * 3 + z) % 4 == 0 { c.gas[Gas::Droplets as usize] = Mass(2_000 + 300 * z as i64) }
+            if (x + y + z) % 6 == 0 { c.gas[Gas::Soot as usize] = Mass(40 + 5 * x as i64) }
+            let t = Temperature(air.0 + 400 * z as i64);
+            c.set_temperature(t, &subs);
+        } } }
+        Sim::new(w, Sky::moon())
+    }, 32);
+}
+
+/// Too few packet slots: the GPU finds out from the prefix sum's totals,
+/// makes more and runs the tick again, with the same result.
+#[test]
+fn too_few_packet_slots_grow_and_give_the_same_result() {
+    let mut cpu = campfire_at_night();
+    let mut gpu = campfire_at_night();
+    let mut g = match GpuRadiation::new(&gpu.world) { Ok(g) => g, Err(e) => return no_gpu(e) };
+    g.capacity = [8, 8, 2];
+    let g = Arc::new(Mutex::new(g));
+    let g2 = g.clone();
+    gpu.radiate_hook = Some(Box::new(move |w, sky, light| g2.lock().unwrap().radiate(w, sky, light)));
+    for t in 0..12 {
+        cpu.step();
+        gpu.step();
+        same_light(t, &cpu.light, &gpu.light);
+        assert_eq!(cpu.hash(), gpu.hash(), "tick {t}");
+        assert_eq!(cpu.world.tallies, gpu.world.tallies, "tick {t}");
+    }
+    let cap = g.lock().unwrap().capacity;
+    assert!(cap[0] > 8 && cap[1] > 8, "the slots grew: {cap:?}");
+}

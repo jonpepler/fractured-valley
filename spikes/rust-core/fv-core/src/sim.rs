@@ -55,6 +55,10 @@ pub struct Sim {
     /// that runs them in one go. It must leave the world and the flow
     /// exactly as those four phases would.
     pub tick_hook: Option<Box<dyn FnMut(&mut World, &mut Flow, i64) + Send>>,
+    /// Replaces the radiation phase (`rad::radiate_by` with `radiation`,
+    /// given the sky and the light kept between ticks), e.g. with the
+    /// GPU's. It must leave the world and the light exactly as it would.
+    pub radiate_hook: Option<Box<dyn FnMut(&mut World, &Sky, &mut Light) + Send>>,
     /// Pieces that came loose and are falling.
     pub bodies: Bodies,
     /// Look at what holds things up every this many ticks.
@@ -103,7 +107,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, tick_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -183,7 +187,10 @@ impl Sim {
             f.resize(w.cells.len(), 0);
             for (o, c) in f.iter_mut().zip(&w.cells) { *o = c.flame.0 }
         }
-        timed!(self, 4, rad::radiate_by(self.radiation, w, &self.sky, &mut self.light));
+        timed!(self, 4, match self.radiate_hook.as_mut() {
+            Some(h) => h(w, &self.sky, &mut self.light),
+            None => rad::radiate_by(self.radiation, w, &self.sky, &mut self.light),
+        });
         timed!(self, 5, {
             // What holds things up; whatever came loose starts to fall.
             if w.tick % self.structure_every == 0 {

@@ -90,10 +90,15 @@ fn main() {
     println!("CPU, 4 threads (copying the world included): flow {cpu_flow:.1} ms, advect {cpu_adv:.1} ms, react {cpu_react:.1} ms");
 }
 
-/// The four phases in one submit a tick (`PoolDiffusion::tick`), against the
-/// CPU: one line for the whole tick.
+/// The four phases in one submit a tick (`PoolDiffusion::tick`), then
+/// radiation (`GpuRadiation`, on the same device), against the CPU: one line
+/// for the whole tick. (Structure and falling bodies stay on the CPU.)
 fn one_submit(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     println!("adapter: {} ({:?})", pool.adapter_info.name, pool.adapter_info.device_type);
+    let mut rad = pool.radiation(&b.world);
+    let rlog: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
+    let r1 = rlog.clone();
+    b.radiate_hook = Some(Box::new(move |w, sky, light| { let t0 = Instant::now(); rad.radiate(w, sky, light); r1.lock().unwrap().push(t0.elapsed().as_secs_f64() * 1e3) }));
     let g = Arc::new(Mutex::new(pool));
     let g1 = g.clone();
     let log: Arc<Mutex<Vec<(f64, bool, u32)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -106,6 +111,10 @@ fn one_submit(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     }));
     let (mut same, mut gpu_tick, mut cpu_tick) = (0, Vec::new(), Vec::new());
     let mut cpu4 = Vec::new();
+    // The CPU's radiation, timed where it runs (the same call Sim makes).
+    let clog: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
+    let (c1, mode) = (clog.clone(), a.radiation);
+    a.radiate_hook = Some(Box::new(move |w, sky, light| { let t0 = Instant::now(); fv_core::rad::radiate_by(mode, w, sky, light); c1.lock().unwrap().push(t0.elapsed().as_secs_f64() * 1e3) }));
     for _ in 0..ticks {
         // The CPU's four phases alone, on a copy of the state it starts from.
         let (mut w, mut f) = (a.world.clone(), a.flow.clone());
@@ -128,9 +137,13 @@ fn one_submit(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     let best = |v: &[f64]| v.iter().copied().fold(f64::MAX, f64::min);
     let gpu4: Vec<f64> = log.iter().map(|r| r.0).collect();
     let held = log.iter().filter(|r| r.1).count();
+    let gpu_rad = rlog.lock().unwrap().clone();
+    let cpu_rad = clog.lock().unwrap().clone();
     let p = g.lock().unwrap();
     println!("{ticks} ticks: {same} hashes and flows equal; {held} in one submit; gaps {} {}; most carrying sub-steps {}", b.energy_gap(), b.mass_gap(), log.iter().map(|r| r.2).max().unwrap_or(0));
     println!("GPU tick breakdown (best): upload/pack {:.1} ms | submit + kernels + read-back {:.1} ms | unpack {:.1} ms", p.last.prepare + p.last.upload, p.last.compute, p.last.unpack);
-    println!("TICK: the four phases {:.1} ms on the GPU (one submit) against {:.1} ms on the CPU ({:.1}x); whole tick {:.1} ms against {:.1} ms (best of {ticks}); exact: {}",
-        best(&gpu4), best(&cpu4), best(&cpu4) / best(&gpu4), best(&gpu_tick), best(&cpu_tick), same == ticks as usize && held == ticks as usize);
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    println!("radiation (mean over steady and deposit-again ticks): GPU {:.1} ms, CPU {:.1} ms", mean(&gpu_rad), mean(&cpu_rad));
+    println!("TICK: the four phases {:.1} ms on the GPU (one submit) against {:.1} ms on the CPU ({:.1}x); whole tick, radiation on the GPU too, {:.1} ms against {:.1} ms (mean of {ticks}; {:.1}x); exact: {}",
+        best(&gpu4), best(&cpu4), best(&cpu4) / best(&gpu4), mean(&gpu_tick), mean(&cpu_tick), mean(&cpu_tick) / mean(&gpu_tick), same == ticks as usize && held == ticks as usize);
 }

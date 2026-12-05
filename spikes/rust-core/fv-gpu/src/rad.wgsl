@@ -1,0 +1,1015 @@
+// The radiation phase of fv-core (rad.rs: emit, send, push_split, the sky,
+// the surroundings and the sunward sides, trace, trace_beam, settle) as
+// integer compute shaders, bit for bit, with the Monte Carlo packets method.
+//
+//   1. rad_optics: each cell's optics byte (clear, opaque).
+//   2. rad_count: each cell's emission (and, on the ticks the steady sources
+//      are traced, their packets and beams), counted only.
+//   3. rad_scan_local, rad_scan_bricks: an exclusive prefix sum of those
+//      counts over cells in cell order, so each cell's packets have fixed
+//      slots (never an atomic counter).
+//   4. rad_emit: the same emission again, written into those slots. Every
+//      packet carries its own random stream, seeded as on the CPU.
+//   5. rad_trace, rad_trace_steady, rad_trace_beams: one thread per packet
+//      or beam. Deposits are commutative 64-bit integer adds (u32 atomics,
+//      the carry by hand), so the totals don't depend on the order.
+//   6. rad_settle: each cell gives up what it emitted and keeps what it
+//      absorbed; the steady sources' deposits are cached for the ticks until
+//      they are next traced.
+//
+// The world's cells are uploaded in fv-core's own cell order (brick by
+// brick), so a cell's index is the one the CPU seeds its streams with.
+
+struct RadParams {
+    n: u32, nx: u32, ny: u32, nz: u32,
+    bx: u32, by: u32, bricks: u32, refresh: u32,
+    cap_p: u32, cap_s: u32, cap_b: u32, pad0: u32,
+    pad1: u32, pad2: u32, pad3: u32, pad4: u32,
+}
+@group(0) @binding(0) var<uniform> U: RadParams;
+// Each cell's stores (CW words, see `load`).
+@group(0) @binding(1) var<storage, read> cells: array<u32>;
+// The per-tick world constants (first 256 words), then the substances and
+// fv-core's tables (offsets R_* set by the host).
+@group(0) @binding(2) var<storage, read> tab: array<u32>;
+// Per cell 3 counts (then their offsets within the brick), the optics
+// bytes, per brick 3 sums (then offsets), the 3 totals, 9 indirect words.
+@group(0) @binding(3) var<storage, read_write> scr: array<u32>;
+// The packets (PW words each): the emitted, then the steady ones, then the
+// beams (BW words each).
+@group(0) @binding(4) var<storage, read_write> pk: array<u32>;
+// Per cell EW words from the emission, then per cell RW words of results.
+@group(0) @binding(5) var<storage, read_write> outb: array<u32>;
+// Deposits: per cell 12 words (gas, solid, light ×3, dose), then the steady
+// sources' per cell 10 (gas, solid, light ×3), then per brick 6 (escaped,
+// escaped from the steady sources, came in from the sky and surroundings).
+@group(0) @binding(6) var<storage, read_write> acc: array<atomic<u32>>;
+// The steady sources' cache, per cell 10 words: to_solid, to_gas, light ×3.
+@group(0) @binding(7) var<storage, read_write> stc: array<u32>;
+
+// common.wgsl's diffuse_face reads these; radiation doesn't use them.
+fn gas(c: u32, k: u32) -> I { return I(0u, 0u); }
+fn ambient() -> I { return I(0u, 0u); }
+
+const ONEQ: i32 = 65536;
+const ONE_F: I = I(0u, 1u); // Fraction::ONE
+const ZERO: I = I(0u, 0u);
+const GOLD: I = I(0x7f4a7c15u, 0x9e3779b9u);
+const OPT_CLEAR: u32 = 1u;
+const OPT_OPAQUE: u32 = 2u;
+const CW: u32 = 33u;
+const SW: u32 = 24u;
+const PW: u32 = 12u;
+const BW: u32 = 18u;
+const EW: u32 = 14u;
+const RW: u32 = 16u;
+const MAX_K: u32 = 6000u;
+const SOOT: u32 = 5u;
+const DROPS: u32 = 6u;
+const VAP: u32 = 3u;
+
+// World constants (i64 each, at word 2k of `tab`).
+const W_SEED: u32 = 0u;
+const W_TICK: u32 = 1u;
+const W_KAMB: u32 = 2u;
+const W_KSKY: u32 = 3u;
+const W_SUNW: u32 = 4u;
+const W_SUNDIR: u32 = 5u;
+const W_MOONUW: u32 = 8u;
+const W_MOONDIR: u32 = 9u;
+const W_SUNTOP: u32 = 12u;
+const W_SKYMJ: u32 = 16u;
+const W_SKYSPLIT: u32 = 17u;
+const W_IR: u32 = 21u;
+const W_IRSPLIT: u32 = 22u;
+const W_MOONTOP_W: u32 = 26u;
+const W_MOONTOP_F: u32 = 30u;
+const W_SIDESUN: u32 = 34u;
+const W_SIDEMOON_W: u32 = 42u;
+const W_SIDEMOON_F: u32 = 50u;
+const W_FACESPLIT: u32 = 58u;
+const W_SKYESPLIT: u32 = 62u;
+const W_EFACE: u32 = 66u;
+
+fn t64(o: u32) -> I { return I(tab[o], tab[o + 1u]); }
+fn wc(k: u32) -> I { return t64(2u * k); }
+fn wci(k: u32) -> i32 { return bitcast<i32>(tab[2u * k]); }
+
+// ── 64-bit helpers ────────────────────────────────────────────────────────
+fn shr64(a: I, s: u32) -> I { return I((a.x >> s) | (a.y << (32u - s)), a.y >> s); }
+fn xor64(a: I, b: I) -> I { return I(a.x ^ b.x, a.y ^ b.y); }
+// Fraction::of: (v × f) >> 32, through 128 bits, as i64.
+fn of_f(f: I, m: I) -> I { let w = mulw(m, f); return I(w.y, w.z); }
+// A 128-bit value times a u32 (exact, wrapping at 2¹²⁸).
+fn wmulu(a: W, b: u32) -> W {
+    let p0 = mul32w(a.x, b); let p1 = mul32w(a.y, b); let p2 = mul32w(a.z, b);
+    let s1 = add(I(p1.x, 0u), I(p0.y, 0u));
+    let s2 = add(add(I(p2.x, 0u), I(p1.y, 0u)), I(s1.y, 0u));
+    return W(p0.x, s1.x, s2.x, a.w * b + p2.y + s2.y);
+}
+// i64::saturating_add.
+fn sat_add(a: I, b: I) -> I {
+    let r = add(a, b);
+    if (isneg(a) == isneg(b) && isneg(r) != isneg(a)) { return select(I(0xffffffffu, 0x7fffffffu), I(0u, 0x80000000u), isneg(a)); }
+    return r;
+}
+// v / ONE (Q16), truncating toward zero, for results that fit in i32.
+fn q16t(v: I) -> i32 {
+    let q = shr64(abs_(v), 16u);
+    return select(i32(q.x), -i32(q.x), isneg(v));
+}
+
+// ── rng: splitmix64, as fv-core's rng.rs ──────────────────────────────────
+fn mix64(z0: I) -> I {
+    var z = mul(xor64(z0, shr64(z0, 30u)), I(0x1ce4e5b9u, 0xbf58476du));
+    z = mul(xor64(z, shr64(z, 27u)), I(0x133111ebu, 0x94d049bbu));
+    return xor64(z, shr64(z, 31u));
+}
+fn hash4(a: I, b: I, c: I, d: I) -> I {
+    return mix64(add(mix64(add(mix64(add(mix64(xor64(a, GOLD)), b)), c)), d));
+}
+fn nxt(s: ptr<function, I>) -> I { *s = add(*s, GOLD); return mix64(*s); }
+// Stream::below: (next × n) >> 64.
+fn below(s: ptr<function, I>, n: I) -> I { return umulw(nxt(s), n).zw; }
+fn belowu(s: ptr<function, I>, n: u32) -> u32 { return below(s, I(n, 0u)).x; }
+// Stream::chance: (next >> 32) < p.
+fn chance(s: ptr<function, I>, p: I) -> bool { return ult(I(nxt(s).y, 0u), p); }
+
+// ── the world ─────────────────────────────────────────────────────────────
+fn inside(p: vec3<i32>) -> bool {
+    return p.x >= 0 && p.y >= 0 && p.z >= 0 && u32(p.x) < U.nx && u32(p.y) < U.ny && u32(p.z) < U.nz;
+}
+fn idx(p: vec3<i32>) -> u32 {
+    let x = u32(p.x); let y = u32(p.y); let z = u32(p.z);
+    let b = ((z / 8u) * U.by + y / 8u) * U.bx + x / 8u;
+    return b * 512u + ((z % 8u) * 8u + y % 8u) * 8u + x % 8u;
+}
+fn coords(i: u32) -> vec3<i32> {
+    let b = i / 512u; let l = i % 512u;
+    let o = vec3<u32>(b % U.bx * 8u, b / U.bx % U.by * 8u, b / (U.bx * U.by) * 8u);
+    return vec3<i32>(o + vec3<u32>(l % 8u, l / 8u % 8u, l / 64u));
+}
+fn opt_at(i: u32) -> u32 { return scr[3u * U.n + i]; }
+fn opaque_at(p: vec3<i32>) -> bool { return (opt_at(idx(p)) & OPT_OPAQUE) != 0u; }
+
+struct C {
+    sub: u32, solid: array<I, 3>, water: I, gas: array<I, 7>,
+    energy: I, solid_energy: I, skin: I, nuclear: I, flame: I,
+}
+fn cw(o: u32) -> I { return I(cells[o], cells[o + 1u]); }
+fn load(i: u32) -> C {
+    let o = i * CW;
+    var x: C;
+    x.sub = cells[o];
+    for (var j = 0u; j < 3u; j++) { x.solid[j] = cw(o + 1u + 2u * j); }
+    x.water = cw(o + 7u);
+    for (var k = 0u; k < 7u; k++) { x.gas[k] = cw(o + 9u + 2u * k); }
+    x.energy = cw(o + 23u); x.solid_energy = cw(o + 25u); x.skin = cw(o + 27u); x.nuclear = cw(o + 29u); x.flame = cw(o + 31u);
+    return x;
+}
+// A substance's fields that radiation reads; `alb` is band_albedo per band.
+struct S { full_mass: I, porosity: I, permeable: bool, spv: I, sh: I, alb: array<I, 4>, ion: I, decay: I, pen: I }
+fn subst(id: u32) -> S {
+    let o = R_SUBS + id * SW;
+    var s: S;
+    s.full_mass = t64(o); s.porosity = t64(o + 2u); s.permeable = tab[o + 4u] != 0u; s.spv = t64(o + 5u); s.sh = t64(o + 7u);
+    for (var b = 0u; b < 4u; b++) { s.alb[b] = t64(o + 9u + 2u * b); }
+    s.ion = t64(o + 17u); s.decay = t64(o + 19u); s.pen = t64(o + 21u);
+    return s;
+}
+
+// ── a cell's derived quantities (cell.rs), as in react.wgsl ──────────────
+fn solid_mass(x: C) -> I { return add(add(x.solid[0], x.solid[1]), x.solid[2]); }
+fn cgas_mass(x: C) -> I { var m = ZERO; for (var k = 0u; k < 7u; k++) { m = add(m, x.gas[k]); } return m; }
+fn has_solid(x: C) -> bool { return gt0(solid_mass(x)) || gt0(x.water); }
+fn open_water(x: C) -> bool { return x.sub == 0u && gt0(x.water); }
+fn gas_capacity(x: C) -> I { var c = ZERO; for (var k = 0u; k < 7u; k++) { c = add(c, muli(x.gas[k], C_GAS_SH[k])); } return c; }
+fn solid_capacity(x: C, s: S) -> I {
+    return add(add(mul(add(x.solid[0], x.solid[2]), s.sh), muli(x.solid[1], R_CHAR_SH)), muli(x.water, R_WATER_SH));
+}
+fn latent(x: C) -> I { return muli(x.gas[VAP], C_LATENT); }
+fn solid_share(x: C, s: S) -> I {
+    if (iszero(s.full_mass)) { return ZERO; }
+    let filled = sub(ONE_F, s.porosity);
+    let share = wdiv(mulw(filled, mx(solid_mass(x), ZERO)), widen(s.full_mass));
+    if (wisneg(share)) { return ZERO; }
+    if (share.z != 0u || share.w != 0u || ult(ONE_F, share.xy)) { return ONE_F; }
+    return share.xy;
+}
+fn opaque(x: C, s: S) -> bool { return !(s.permeable || ult(solid_share(x, s), I(0x0cccccccu, 0u))); }
+fn skin_capacity(x: C, s: S) -> I {
+    if (opaque(x, s)) { return divi(muli(solid_capacity(x, s), R_SKIN_PERMILLE), 1000); }
+    if (!gt0(s.spv) || iszero(solid_mass(x))) { return ZERO; }
+    let k = min(s.spv.x, R_MAX_SIGMA);
+    return divi(mul(solid_capacity(x, s), I(tab[R_HEAT + k], 0u)), 1000);
+}
+fn e_over_c(e: I, c: I) -> I { if (!gt0(c)) { return ZERO; } return mul_div(e, i_(1000000), c); }
+fn gas_temp(x: C) -> I { let c = gas_capacity(x); if (!gt0(c)) { return ZERO; } return e_over_c(sub(x.energy, latent(x)), c); }
+fn solid_temperature(x: C, s: S) -> I { let c = sub(solid_capacity(x, s), skin_capacity(x, s)); if (!gt0(c)) { return gas_temp(x); } return e_over_c(x.solid_energy, c); }
+fn surface_temperature(x: C, s: S) -> I { let c = skin_capacity(x, s); if (!gt0(c)) { return solid_temperature(x, s); } return e_over_c(x.skin, c); }
+fn water_depth_q16(x: C) -> i32 {
+    if (!open_water(x)) { return 0; }
+    return i32(mn(div(mul(x.water, i_(65536)), i_(R_WATER_PER_CELL)), i_(65536)).x);
+}
+fn k_index(t: I) -> u32 {
+    if (isneg(t)) { return 0u; }
+    let k = div(t, i_(1000));
+    if (k.y != 0u || k.x > MAX_K) { return MAX_K; }
+    return k.x;
+}
+
+// ── optics ───────────────────────────────────────────────────────────────
+fn water_albedo(band: u32) -> I { if (band == 0u) { return I(R_WATER_ALB_IR, 0u); } return ZERO; }
+fn drop_albedo(band: u32) -> I { if (band == 0u) { return I(R_DROP_ALB_IR, 0u); } return I(R_DROP_ALB_VIS, 0u); }
+fn soot_kappa(band: u32, kelvin: u32) -> I {
+    if (band == 0u) { return t64(R_KIR + 2u * min(kelvin, MAX_K)); }
+    return t64(R_KVIS + 2u * (band - 1u));
+}
+fn k_solid_of(x: C, s: S) -> I { return divi(muli(div(mul(s.spv, solid_share(x, s)), ONE_F), ONEQ), 4); }
+fn k_drop_of(x: C) -> I { return divi(muli(muli(x.gas[DROPS], ONEQ), 15), 100 * R_VOL); }
+struct K3 { s: I, soot: I, drop: I }
+fn band_kappa(x: C, s: S, band: u32, kelvin: u32) -> K3 {
+    var k: K3;
+    k.s = k_solid_of(x, s);
+    k.soot = ZERO;
+    if (!iszero(x.gas[SOOT])) { k.soot = divi(mul(x.gas[SOOT], soot_kappa(band, kelvin)), R_VOL); }
+    k.drop = k_drop_of(x);
+    return k;
+}
+// rad::water_tau.
+fn water_tau(x: C, band: u32, z0: i32, dz: i32, len: I) -> I {
+    let h = water_depth_q16(x);
+    if (h == 0 || band >= 4u) { return ZERO; }
+    let lo = min(z0, z0 + dz); let hi = max(z0, z0 + dz);
+    if (lo >= h) { return ZERO; }
+    var in_water = len;
+    if (hi > h) { in_water = narrow(wdiv(mulw(len, i_(h - lo)), widen(i_(max(hi - lo, 1))))); }
+    let v = wdiv(wmulu(wdiv(mulw(i_(R_WATER_KAPPA[band]), in_water), widen(i_(ONEQ))), u32(C_CELL_MM)), widen(i_(1000)));
+    let cap = widen(I(0xffffffffu, 0x3fffffffu)); // i64::MAX / 2
+    if (wult(cap, v) && !wisneg(v)) { return cap.xy; }
+    return narrow(v);
+}
+fn absorb_p(tau: I) -> I {
+    let q = shr64(tau, 8u);
+    var k = 4095u;
+    if (q.y == 0u && q.x < 4095u) { k = q.x; }
+    return t64(R_ABS + 2u * k);
+}
+// κ (Q16 per metre) × length (Q16 cell lengths) → τ (Q16).
+fn tau_of(k: I, t_exit: I) -> I {
+    return narrow(wdiv(wmulu(wdiv(mulw(k, t_exit), widen(i_(ONEQ))), u32(C_CELL_MM)), widen(i_(1000))));
+}
+
+@compute @workgroup_size(64)
+fn rad_optics(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = (wg.x + wg.y * nwg.x) * 64u + t;
+    if (i >= U.n) { return; }
+    let x = load(i); let s = subst(x.sub);
+    var f = 0u;
+    if (opaque(x, s)) { f = OPT_OPAQUE; }
+    else if (iszero(k_solid_of(x, s)) && iszero(k_drop_of(x)) && iszero(x.gas[SOOT]) && !open_water(x)) { f = OPT_CLEAR; }
+    scr[3u * U.n + i] = f;
+}
+
+// ── directions ───────────────────────────────────────────────────────────
+fn q16mul(r: i32, c: i32) -> i32 { return q16t(mul(i_(r), i_(c))); }
+fn isotropic(s: ptr<function, I>) -> vec3<i32> {
+    let z = i32(belowu(s, 2u * 65536u + 1u)) - ONEQ;
+    let r = i32(isqrt(mx(sub(I(0u, 1u), mul(i_(z), i_(z))), ZERO)).x);
+    let a = belowu(s, 1024u);
+    return vec3<i32>(q16mul(r, bitcast<i32>(tab[R_COS + a])), q16mul(r, bitcast<i32>(tab[R_SIN + a])), z);
+}
+fn lambert(s: ptr<function, I>, axis: u32, sign: i32) -> vec3<i32> {
+    let u = belowu(s, 65536u);
+    let r = i32(isqrt(I(u << 16u, u >> 16u)).x);
+    let v = 65536u - u;
+    let n = i32(isqrt(I(v << 16u, v >> 16u)).x);
+    let a = belowu(s, 1024u);
+    let p = q16mul(r, bitcast<i32>(tab[R_COS + a]));
+    let q = q16mul(r, bitcast<i32>(tab[R_SIN + a]));
+    var d = vec3<i32>(0);
+    d[axis] = max(n, 1) * sign;
+    d[(axis + 1u) % 3u] = p;
+    d[(axis + 2u) % 3u] = q;
+    return d;
+}
+fn centre(p: vec3<i32>, s: ptr<function, I>) -> vec3<i32> {
+    let a = i32(belowu(s, 65536u)); let b = i32(belowu(s, 65536u)); let c = i32(belowu(s, 65536u));
+    return p * ONEQ + vec3<i32>(a, b, c);
+}
+
+// ── emission ─────────────────────────────────────────────────────────────
+// Where the packets of the cell being emitted go: a cursor per list (the
+// emitted, the steady, the beams); written only by rad_emit.
+var<private> wr_on: bool;
+var<private> cur: array<u32, 3>;
+var<private> cbrick: u32;
+
+fn push_pk(list: u32, pos: vec3<i32>, dir: vec3<i32>, e: I, band: u32, kelvin: u32, st: I) {
+    let k = cur[list];
+    cur[list] = k + 1u;
+    if (!wr_on) { return; }
+    var cap = U.cap_p; var base = 0u;
+    if (list == 1u) { cap = U.cap_s; base = U.cap_p * PW; }
+    if (k >= cap) { return; }
+    let o = base + k * PW;
+    pk[o] = bitcast<u32>(pos.x); pk[o + 1u] = bitcast<u32>(pos.y); pk[o + 2u] = bitcast<u32>(pos.z);
+    pk[o + 3u] = bitcast<u32>(dir.x); pk[o + 4u] = bitcast<u32>(dir.y); pk[o + 5u] = bitcast<u32>(dir.z);
+    pk[o + 6u] = e.x; pk[o + 7u] = e.y; pk[o + 8u] = band | (kelvin << 16u);
+    pk[o + 9u] = st.x; pk[o + 10u] = st.y; pk[o + 11u] = cbrick;
+}
+fn push_beam(pos: vec3<i32>, dir: vec3<i32>, e: array<I, 4>, kelvin: u32, seed: I) {
+    let k = cur[2];
+    cur[2] = k + 1u;
+    if (!wr_on || k >= U.cap_b) { return; }
+    let o = (U.cap_p + U.cap_s) * PW + k * BW;
+    pk[o] = bitcast<u32>(pos.x); pk[o + 1u] = bitcast<u32>(pos.y); pk[o + 2u] = bitcast<u32>(pos.z);
+    pk[o + 3u] = bitcast<u32>(dir.x); pk[o + 4u] = bitcast<u32>(dir.y); pk[o + 5u] = bitcast<u32>(dir.z);
+    for (var b = 0u; b < 4u; b++) { pk[o + 6u + 2u * b] = e[b].x; pk[o + 7u + 2u * b] = e[b].y; }
+    pk[o + 14u] = kelvin; pk[o + 15u] = seed.x; pk[o + 16u] = seed.y; pk[o + 17u] = cbrick;
+}
+
+// rad::exposed (and face_start's options): whether the face along `axis`
+// in direction `dir` looks onto something light passes through.
+fn face_open(p: vec3<i32>, axis: u32, dir: i32) -> bool {
+    var q = p;
+    q[axis] = q[axis] + dir;
+    if (!inside(q)) { return !(axis == 2u && dir < 0); }
+    return !opaque_at(q);
+}
+fn exposed(p: vec3<i32>) -> u32 {
+    var n = 0u;
+    for (var a = 0u; a < 3u; a++) {
+        if (face_open(p, a, -1)) { n++; }
+        if (face_open(p, a, 1)) { n++; }
+    }
+    return n;
+}
+struct Ray { pos: vec3<i32>, dir: vec3<i32> }
+fn face_start(p: vec3<i32>, s: ptr<function, I>) -> Ray {
+    var axes = array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u);
+    var dirs = array<i32, 6>(0, 0, 0, 0, 0, 0);
+    var n = 0u;
+    for (var a = 0u; a < 3u; a++) {
+        for (var k = 0; k < 2; k++) {
+            let d = select(-1, 1, k == 1);
+            if (face_open(p, a, d)) { axes[n] = a; dirs[n] = d; n++; }
+        }
+    }
+    let pick = belowu(s, max(n, 1u));
+    let axis = axes[pick]; let dir = dirs[pick];
+    var r: Ray;
+    r.pos = centre(p, s);
+    if (dir > 0) { r.pos[axis] = (p[axis] + 1) * ONEQ + 1; } else { r.pos[axis] = p[axis] * ONEQ - 1; }
+    r.dir = lambert(s, axis, dir);
+    return r;
+}
+
+fn shares_of(t: I, soot: bool) -> array<I, 4> {
+    let k = k_index(t);
+    let base = select(R_BANDS, R_SOOTB, soot) + 8u * k;
+    return array<I, 4>(t64(base), t64(base + 2u), t64(base + 4u), t64(base + 6u));
+}
+
+// rad::send. start: 0 volume, 1 face, 2 the top of open water `h` deep, 3 its bottom.
+fn send(p: vec3<i32>, start: u32, h: i32, energy: I, budget: I, shares: array<I, 4>, albedo: array<I, 4>, kelvin: u32,
+        s: ptr<function, I>, glow: ptr<function, array<I, 3>>) -> I {
+    if (!gt0(energy)) { return ZERO; }
+    var sent_total = ZERO;
+    for (var band = 0u; band < 4u; band++) {
+        let e_band = of_f(sub(ONE_F, albedo[band]), of_f(shares[band], energy));
+        if (!gt0(e_band)) { continue; }
+        let q = select(R_VQUANTUM, R_QUANTUM, band == 0u);
+        var count = 0u; var size = ZERO; var sent = ZERO;
+        if (!lt(e_band, I(q * R_MAXPER, 0u))) {
+            count = R_MAXPER; size = div(e_band, I(R_MAXPER, 0u)); sent = e_band;
+        } else {
+            let eb = e_band.x;
+            let whole = eb / q;
+            let roll = belowu(s, q) < eb % q;
+            let affordable = le(add(sent_total, I((whole + 1u) * q, 0u)), budget);
+            count = whole + select(0u, 1u, roll && affordable);
+            size = I(q, 0u); sent = I(count * q, 0u);
+        }
+        var left = sent;
+        for (var n = 0u; n < count; n++) {
+            var e = size;
+            if (n == count - 1u) { e = left; }
+            left = sub(left, e);
+            if (band >= 1u) { (*glow)[band - 1u] = add((*glow)[band - 1u], e); }
+            var pos: vec3<i32>; var dir: vec3<i32>;
+            if (start == 1u) { let r = face_start(p, s); pos = r.pos; dir = r.dir; }
+            else if (start == 0u) { pos = centre(p, s); dir = isotropic(s); }
+            else if (start == 2u) { pos = centre(p, s); pos.z = p.z * ONEQ + clamp(h, 0, ONEQ - 1); dir = lambert(s, 2u, 1); }
+            else { pos = centre(p, s); pos.z = p.z * ONEQ; dir = lambert(s, 2u, -1); }
+            push_pk(0u, pos, dir, e, band, kelvin, nxt(s));
+        }
+        sent_total = add(sent_total, sent);
+    }
+    return sent_total;
+}
+
+// Emitter::energy: σT⁴ over its area for a tick (soot by its Planck-mean κ), at most `most`.
+fn em_energy(t: I, area: I, soot: bool, most: I) -> I {
+    let k = k_index(t);
+    let full = t64(R_SIGMA + 2u * k);
+    if (!gt0(full)) { return ZERO; }
+    var power = narrow(wdiv(mulw(full, area), widen(i_(ONEQ))));
+    power = narrow(wdiv(mulw(power, i_(R_FACE_MM2)), widen(i_(1000000))));
+    if (soot) { power = of_f(t64(R_SOOTPM + 2u * k), power); }
+    return mn(mul_div(power, i_(C_TICK), i_(1000)), most);
+}
+// One emitter: energy, then send. Returns what it sent.
+fn emitter(p: vec3<i32>, area: I, t: I, albedo: array<I, 4>, most: I, soot: bool, start: u32, h: i32,
+           s: ptr<function, I>, glow: ptr<function, array<I, 3>>) -> I {
+    let energy = em_energy(t, area, soot, most);
+    if (!gt0(energy)) { return ZERO; }
+    return send(p, start, h, energy, most, shares_of(t, soot), albedo, k_index(t), s, glow);
+}
+
+// rad::push_split: ionising decay energy as packets.
+fn push_split(energy: I, p: vec3<i32>, s: ptr<function, I>) {
+    if (!gt0(energy)) { return; }
+    let c = mx(mn(div(energy, i_(i32(R_QUANTUM))), i_(i32(R_MAXPER))), i_(1));
+    let count = c.x;
+    let each = div(energy, c);
+    var left = energy;
+    for (var n = 0u; n < count; n++) {
+        var e = each;
+        if (n == count - 1u) { e = left; }
+        left = sub(left, e);
+        let pos = centre(p, s);
+        let dir = isotropic(s);
+        push_pk(0u, pos, dir, e, 4u, 0u, nxt(s));
+    }
+}
+
+// rad::emit for cell i: its packets, and (written) what it sent and kept.
+fn emit_cell(i: u32, p: vec3<i32>, x: C, s: S, opq: bool) {
+    var faces = 6u;
+    if (opq) { faces = exposed(p); }
+    var st = hash4(wc(W_SEED), wc(W_TICK), I(i, 0u), I(0x5adu, 0u));
+    var glow = array<I, 3>(ZERO, ZERO, ZERO);
+    var local_decay = ZERO;
+    if (gt0(x.nuclear)) {
+        let decayed = umulw(x.nuclear, s.decay).zw;
+        let pen = of_f(s.pen, decayed);
+        local_decay = sub(decayed, pen);
+        push_split(pen, p, &st);
+    }
+    var from_solid = ZERO; var from_gas = ZERO;
+    if (faces != 0u) {
+        let skin = gt0(skin_capacity(x, s));
+        let solid_most = mx(div(select(x.solid_energy, x.skin, skin), i_(2)), ZERO);
+        let gas_heat = sub(x.energy, latent(x));
+        let gas_most = mx(div(gas_heat, i_(4)), ZERO);
+        let nil4 = array<I, 4>(ZERO, ZERO, ZERO, ZERO);
+        if (opq) {
+            from_solid = emitter(p, i_(i32(faces) * ONEQ), surface_temperature(x, s), s.alb, solid_most, false, 1u, 0, &st, &glow);
+        } else {
+            let cap = i_(6 * ONEQ);
+            if (open_water(x)) {
+                let walb = array<I, 4>(water_albedo(0u), ZERO, ZERO, ZERO);
+                let t = surface_temperature(x, s);
+                let halfm = div(solid_most, i_(2));
+                from_solid = add(from_solid, emitter(p, i_(ONEQ), t, walb, halfm, false, 2u, water_depth_q16(x), &st, &glow));
+                from_solid = add(from_solid, emitter(p, i_(ONEQ), t, walb, halfm, false, 3u, 0, &st, &glow));
+            } else if (has_solid(x)) {
+                let area = mn(divi(mul(div(mul(s.spv, solid_share(x, s)), ONE_F), i_(ONEQ * C_CELL_MM)), 1000), cap);
+                from_solid = add(from_solid, emitter(p, area, surface_temperature(x, s), s.alb, solid_most, false, 0u, 0, &st, &glow));
+            }
+            let tg = gas_temp(x);
+            let soot = div(muli(x.gas[SOOT], ONEQ), i_(R_SOOT_DIV));
+            if (gt0(soot)) { from_gas = add(from_gas, emitter(p, mn(soot, cap), tg, nil4, gas_most, true, 0u, 0, &st, &glow)); }
+            let drops = div(muli(x.gas[DROPS], ONEQ), i_(R_DROP_DIV));
+            if (gt0(drops)) {
+                let dalb = array<I, 4>(drop_albedo(0u), drop_albedo(1u), drop_albedo(2u), drop_albedo(3u));
+                from_gas = add(from_gas, emitter(p, mn(drops, cap), tg, dalb, gas_most, false, 0u, 0, &st, &glow));
+            }
+        }
+        // A flame's own light.
+        if (gt0(x.flame)) {
+            let flame = mn(x.flame, mx(sub(gas_heat, from_gas), ZERO));
+            from_gas = add(from_gas, send(p, 0u, 0, flame, div(mx(gas_heat, ZERO), i_(2)), shares_of(i_(R_FLAME_GLOW), true), nil4, R_FLAME_K, &st, &glow));
+        }
+    }
+    if (wr_on) {
+        let o = i * EW;
+        outb[o] = from_solid.x; outb[o + 1u] = from_solid.y; outb[o + 2u] = from_gas.x; outb[o + 3u] = from_gas.y;
+        outb[o + 4u] = local_decay.x; outb[o + 5u] = local_decay.y;
+        for (var b = 0u; b < 3u; b++) { outb[o + 6u + 2u * b] = glow[b].x; outb[o + 7u + 2u * b] = glow[b].y; }
+    }
+}
+
+// ── the steady sources ───────────────────────────────────────────────────
+fn any4(e: array<I, 4>) -> bool { return gt0(e[0]) || gt0(e[1]) || gt0(e[2]) || gt0(e[3]); }
+fn sum4(e: array<I, 4>) -> I { return add(add(e[0], e[1]), add(e[2], e[3])); }
+fn wc4(k: u32) -> array<I, 4> { return array<I, 4>(wc(k), wc(k + 1u), wc(k + 2u), wc(k + 3u)); }
+fn wdir(k: u32) -> vec3<i32> { return vec3<i32>(wci(k), wci(k + 1u), wci(k + 2u)); }
+// Moonlight through a face: each band's whole µJ, plus one by chance.
+fn moon_rolled(kw: u32, kf: u32, s: ptr<function, I>) -> array<I, 4> {
+    var e: array<I, 4>;
+    for (var b = 0u; b < 4u; b++) {
+        let roll = belowu(s, 1000u);
+        e[b] = add(wc(kw + b), i_(select(0, 1, ult(I(roll, 0u), wc(kf + b)))));
+    }
+    return e;
+}
+
+// rad::surroundings: returns (sent in as packets, absorbed at faces).
+// Results in sur_sent and sur_abs.
+var<private> sur_sent: I;
+var<private> sur_abs: I;
+fn surroundings(i: u32, p: vec3<i32>, opq: bool, s: S) {
+    var st = hash4(wc(W_SEED), wc(W_TICK), I(i, 0u), I(0x5d6u, 0u));
+    var sent = ZERO; var absorbed = ZERO;
+    let nxy = vec2<i32>(i32(U.nx), i32(U.ny));
+    for (var f = 0u; f < 4u; f++) {
+        let axis = f / 2u;
+        let dir = select(-1, 1, f % 2u == 1u);
+        let q = p[axis] + dir;
+        if (q >= 0 && q < nxy[axis]) { continue; }
+        if (opq) {
+            absorbed = add(absorbed, of_f(sub(ONE_F, s.alb[0]), wc(W_EFACE)));
+        } else {
+            for (var part = 0u; part < 4u; part++) {
+                var pos = centre(p, &st);
+                if (dir < 0) { pos[axis] = p[axis] * ONEQ; } else { pos[axis] = (p[axis] + 1) * ONEQ - 1; }
+                let d = lambert(&st, axis, -dir);
+                var e = wc(W_FACESPLIT + part); var k = u32(wci(W_KAMB));
+                if (d.z < 0) { e = wc(W_SKYESPLIT + part); k = u32(wci(W_KSKY)); }
+                if (gt0(e)) { push_pk(1u, pos, d, e, 0u, k, nxt(&st)); }
+                sent = add(sent, e);
+            }
+        }
+    }
+    sur_sent = sent; sur_abs = absorbed;
+}
+
+// rad::sky_packets for column (x, y): returns what came in.
+fn sky_packets(x: i32, y: i32) -> I {
+    var st = hash4(wc(W_SEED), wc(W_TICK), I(u32(y) * U.nx + u32(x), 0u), I(0x5cau, 0u));
+    let top = i32(U.nz) * ONEQ - 1;
+    let px = x * ONEQ + i32(belowu(&st, 65536u));
+    let py = y * ONEQ + i32(belowu(&st, 65536u));
+    let pos = vec3<i32>(px, py, top);
+    let centre_top = vec3<i32>(x * ONEQ + ONEQ / 2, y * ONEQ + ONEQ / 2, top);
+    var total = ZERO;
+    let sun = wc4(W_SUNTOP);
+    if (any4(sun)) {
+        push_beam(centre_top, wdir(W_SUNDIR), sun, R_SUN_K, nxt(&st));
+        total = add(total, sum4(sun));
+    }
+    let sky_mj = wc(W_SKYMJ);
+    if (gt0(sky_mj)) {
+        for (var k = 0u; k < 4u; k++) {
+            let e = wc(W_SKYSPLIT + k);
+            var at = pos;
+            if (k != 0u) { let ax = x * ONEQ + i32(belowu(&st, 65536u)); let ay = y * ONEQ + i32(belowu(&st, 65536u)); at = vec3<i32>(ax, ay, top); }
+            let r = belowu(&st, 100u);
+            var band = 3u;
+            if (r < 45u) { band = 0u; } else if (r < 60u) { band = 1u; } else if (r < 77u) { band = 2u; }
+            let d = lambert(&st, 2u, -1);
+            if (gt0(e)) { push_pk(1u, at, d, e, band, R_SUN_K, nxt(&st)); }
+        }
+        total = add(total, sky_mj);
+    }
+    if (gt0(wc(W_MOONUW))) {
+        let e = moon_rolled(W_MOONTOP_W, W_MOONTOP_F, &st);
+        if (any4(e)) {
+            push_beam(centre_top, wdir(W_MOONDIR), e, R_SUN_K, nxt(&st));
+            total = add(total, sum4(e));
+        }
+    }
+    let ir = wc(W_IR);
+    if (gt0(ir)) {
+        for (var k = 0u; k < 4u; k++) {
+            let e = wc(W_IRSPLIT + k);
+            var at = pos;
+            if (k != 0u) { let ax = x * ONEQ + i32(belowu(&st, 65536u)); let ay = y * ONEQ + i32(belowu(&st, 65536u)); at = vec3<i32>(ax, ay, top); }
+            let d = lambert(&st, 2u, -1);
+            if (gt0(e)) { push_pk(1u, at, d, e, 0u, u32(wci(W_KSKY)), nxt(&st)); }
+        }
+        total = add(total, ir);
+    }
+    return total;
+}
+
+fn side_pos(p: vec3<i32>, axis: u32, toward: i32) -> vec3<i32> {
+    var pos = p * ONEQ + vec3<i32>(ONEQ / 2);
+    let nxy = vec2<i32>(i32(U.nx), i32(U.ny));
+    if (toward > 0) { pos[axis] = 1; } else { pos[axis] = nxy[axis] * ONEQ - 2; }
+    return pos;
+}
+// rad::side_sun.
+fn side_sun(i: u32, p: vec3<i32>, axis: u32) -> I {
+    if (iszero(wc(W_SUNW))) { return ZERO; }
+    let st = hash4(wc(W_SEED), wc(W_TICK), I(i, 0u), I(0x5ceu + axis, 0u));
+    let e = wc4(W_SIDESUN + 4u * axis);
+    let sd = wdir(W_SUNDIR);
+    if (iszero(e[0]) && iszero(e[1]) && iszero(e[2]) && iszero(e[3])) { return ZERO; }
+    push_beam(side_pos(p, axis, sd[axis]), sd, e, R_SUN_K, st);
+    return sum4(e);
+}
+// rad::side_moon.
+fn side_moon(i: u32, p: vec3<i32>, axis: u32) -> I {
+    var st = hash4(wc(W_SEED), wc(W_TICK), I(i, 0u), I(0x5cfu + axis, 0u));
+    let e = moon_rolled(W_SIDEMOON_W + 4u * axis, W_SIDEMOON_F + 4u * axis, &st);
+    let md = wdir(W_MOONDIR);
+    if (iszero(e[0]) && iszero(e[1]) && iszero(e[2]) && iszero(e[3])) { return ZERO; }
+    push_beam(side_pos(p, axis, md[axis]), md, e, R_SUN_K, nxt(&st));
+    return sum4(e);
+}
+
+// rad::radiate's per-cell work: emission, then the steady sources on their ticks.
+fn emit_all(i: u32) {
+    let p = coords(i);
+    let x = load(i); let s = subst(x.sub);
+    let opq = (opt_at(i) & OPT_OPAQUE) != 0u;
+    cbrick = i / 512u;
+    emit_cell(i, p, x, s, opq);
+    if (U.refresh == 0u) {
+        if (wr_on) { outb[i * EW + 12u] = 0u; outb[i * EW + 13u] = 0u; }
+        return;
+    }
+    var sky_in = ZERO; var sabs = ZERO;
+    if (p.x == 0 || p.y == 0 || p.x == i32(U.nx) - 1 || p.y == i32(U.ny) - 1) {
+        surroundings(i, p, opq, s);
+        sky_in = add(sur_sent, sur_abs);
+        sabs = sur_abs;
+    }
+    if (p.z == i32(U.nz) - 1) { sky_in = add(sky_in, sky_packets(p.x, p.y)); }
+    if (!opq) {
+        let sd = wdir(W_SUNDIR); let md = wdir(W_MOONDIR);
+        let nxy = vec2<i32>(i32(U.nx), i32(U.ny));
+        for (var axis = 0u; axis < 2u; axis++) {
+            var toward = sd[axis];
+            var edge = select(nxy[axis] - 1, 0, toward > 0);
+            if (toward != 0 && p[axis] == edge) { sky_in = add(sky_in, side_sun(i, p, axis)); }
+            toward = md[axis];
+            edge = select(nxy[axis] - 1, 0, toward > 0);
+            if (gt0(wc(W_MOONUW)) && toward != 0 && p[axis] == edge) { sky_in = add(sky_in, side_moon(i, p, axis)); }
+        }
+    }
+    if (wr_on) {
+        outb[i * EW + 12u] = sabs.x; outb[i * EW + 13u] = sabs.y;
+        add64_at(22u * U.n + 6u * cbrick + 4u, sky_in);
+    }
+}
+
+fn lin(wg: vec3<u32>, nwg: vec3<u32>, t: u32) -> u32 { return (wg.x + wg.y * nwg.x) * 64u + t; }
+
+@compute @workgroup_size(64)
+fn rad_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = lin(wg, nwg, t);
+    if (i >= U.n) { return; }
+    wr_on = false;
+    cur = array<u32, 3>(0u, 0u, 0u);
+    emit_all(i);
+    for (var k = 0u; k < 3u; k++) { scr[3u * i + k] = cur[k]; }
+}
+
+@compute @workgroup_size(64)
+fn rad_emit(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = lin(wg, nwg, t);
+    if (i >= U.n) { return; }
+    wr_on = true;
+    let bs = 4u * U.n + 3u * (i / 512u);
+    for (var k = 0u; k < 3u; k++) { cur[k] = scr[bs + k] + scr[3u * i + k]; }
+    emit_all(i);
+}
+
+// ── the prefix sum (in cell order) ───────────────────────────────────────
+var<workgroup> wsum: array<vec3<u32>, 64>;
+
+// One workgroup per brick: each cell's counts become its offsets within the brick.
+@compute @workgroup_size(64)
+fn rad_scan_local(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let b = wg.x + wg.y * nwg.x;
+    let live = b < U.bricks;
+    var run = vec3<u32>(0u);
+    if (live) {
+        for (var j = 0u; j < 8u; j++) {
+            let c = b * 512u + 8u * t + j;
+            for (var k = 0u; k < 3u; k++) { let v = scr[3u * c + k]; scr[3u * c + k] = run[k]; run[k] += v; }
+        }
+    }
+    wsum[t] = run;
+    workgroupBarrier();
+    if (t == 0u) {
+        var a = vec3<u32>(0u);
+        for (var q = 0u; q < 64u; q++) { let v = wsum[q]; wsum[q] = a; a += v; }
+        if (live) { for (var k = 0u; k < 3u; k++) { scr[4u * U.n + 3u * b + k] = a[k]; } }
+    }
+    workgroupBarrier();
+    if (live) {
+        let base = wsum[t];
+        for (var j = 0u; j < 8u; j++) {
+            let c = b * 512u + 8u * t + j;
+            for (var k = 0u; k < 3u; k++) { scr[3u * c + k] += base[k]; }
+        }
+    }
+}
+
+// One workgroup: the bricks' sums become their offsets; the totals and the
+// tracing kernels' indirect dispatch sizes.
+@compute @workgroup_size(64)
+fn rad_scan_bricks(@builtin(local_invocation_index) t: u32) {
+    let nb = U.bricks;
+    let chunk = (nb + 63u) / 64u;
+    let base = 4u * U.n;
+    var run = vec3<u32>(0u);
+    for (var j = 0u; j < chunk; j++) {
+        let b = t * chunk + j;
+        if (b < nb) { for (var k = 0u; k < 3u; k++) { let v = scr[base + 3u * b + k]; scr[base + 3u * b + k] = run[k]; run[k] += v; } }
+    }
+    wsum[t] = run;
+    workgroupBarrier();
+    if (t == 0u) {
+        var a = vec3<u32>(0u);
+        for (var q = 0u; q < 64u; q++) { let v = wsum[q]; wsum[q] = a; a += v; }
+        let tot = base + 3u * nb;
+        let caps = vec3<u32>(U.cap_p, U.cap_s, U.cap_b);
+        for (var k = 0u; k < 3u; k++) {
+            scr[tot + k] = a[k];
+            let groups = (min(a[k], caps[k]) + 63u) / 64u;
+            let gx = min(groups, 65535u);
+            scr[tot + 3u + 3u * k] = gx;
+            scr[tot + 4u + 3u * k] = select((groups + gx - 1u) / max(gx, 1u), 1u, groups == 0u);
+            scr[tot + 5u + 3u * k] = 1u;
+        }
+    }
+    workgroupBarrier();
+    let off = wsum[t];
+    for (var j = 0u; j < chunk; j++) {
+        let b = t * chunk + j;
+        if (b < nb) { for (var k = 0u; k < 3u; k++) { scr[base + 3u * b + k] += off[k]; } }
+    }
+}
+
+// ── tracing ──────────────────────────────────────────────────────────────
+fn add64_at(i: u32, v: I) {
+    let old = atomicAdd(&acc[i], v.x);
+    let carry = select(0u, 1u, old + v.x < old);
+    atomicAdd(&acc[i + 1u], v.y + carry);
+}
+// Deposit set 0 (this tick's packets) or 1 (the steady sources), field f.
+fn dep_add(dset: u32, i: u32, f: u32, v: I) {
+    if (dset == 0u) { add64_at(12u * i + f, v); } else { add64_at(12u * U.n + 10u * i + f, v); }
+}
+fn absorb(dset: u32, i: u32, e: I, band: u32, solid: bool) {
+    dep_add(dset, i, select(0u, 2u, solid), e);
+    if (band == 4u) { dep_add(dset, i, 10u, e); }
+}
+fn escaped(dset: u32, brick: u32, e: I) { add64_at(22u * U.n + 6u * brick + 2u * dset, e); }
+
+struct Exit { t: I, axis: u32 }
+fn exit_of(cell: vec3<i32>, pos: vec3<i32>, dir: vec3<i32>) -> Exit {
+    var r: Exit;
+    r.t = I(0xffffffffu, 0x7fffffffu); r.axis = 0u;
+    for (var a = 0u; a < 3u; a++) {
+        if (dir[a] == 0) { continue; }
+        var edge: i32;
+        if (dir[a] > 0) { edge = (cell[a] + 1) * ONEQ - pos[a]; } else { edge = pos[a] - cell[a] * ONEQ + 1; }
+        let t = div(mul(i_(edge), i_(ONEQ)), i_(abs(dir[a])));
+        if (lt(t, r.t)) { r.t = t; r.axis = a; }
+    }
+    r.t = mx(r.t, i_(1));
+    return r;
+}
+
+// rad::trace.
+fn trace(dset: u32, brick: u32, pos0: vec3<i32>, dir0: vec3<i32>, energy: I, band: u32, bounces0: u32, kelvin: u32, seed: I) {
+    var pos = pos0; var dir = dir0; var bounces = bounces0; var st = seed;
+    var cell = vec3<i32>(pos.x >> 16u, pos.y >> 16u, pos.z >> 16u);
+    for (var n = 0u; n < R_STEPS; n++) {
+        if (!inside(cell)) { escaped(dset, brick, energy); return; }
+        let i = idx(cell);
+        let ex = exit_of(cell, pos, dir);
+        let t_exit = ex.t; let exit_axis = ex.axis;
+        if ((opt_at(i) & OPT_CLEAR) == 0u || band == 4u) {
+            let c = load(i); let s = subst(c.sub);
+            var k = ZERO; var solid = false; var albedo = ZERO;
+            if (band == 4u) {
+                let mass = div(add(add(solid_mass(c), c.water), cgas_mass(c)), i_(R_VOL));
+                var mu = s.ion;
+                if (c.sub == 0u) { mu = i_(60); }
+                k = div(muli(div(mul(mu, mass), i_(1000)), ONEQ), i_(10000));
+                solid = has_solid(c);
+            } else {
+                let ks = band_kappa(c, s, band, kelvin);
+                let total = add(add(ks.s, ks.soot), ks.drop);
+                if (!iszero(total)) {
+                    k = total;
+                    let r = below(&st, total);
+                    if (lt(r, ks.s)) { solid = true; albedo = s.alb[band]; }
+                    else if (lt(r, add(ks.s, ks.soot))) { albedo = ZERO; }
+                    else { albedo = drop_albedo(band); }
+                }
+            }
+            var tau_water = ZERO;
+            if (open_water(c) && band < 4u) { tau_water = water_tau(c, band, pos.z - cell.z * ONEQ, q16t(mul(i_(dir.z), t_exit)), t_exit); }
+            if (gt0(k) || gt0(tau_water)) {
+                let tau = sat_add(tau_of(k, t_exit), tau_water);
+                let prob = absorb_p(tau);
+                if (gt0(tau_water) && ult(below(&st, tau), tau_water)) { solid = true; albedo = water_albedo(band); }
+                if (chance(&st, prob)) {
+                    if (band >= 1u && band <= 3u) { dep_add(dset, i, 2u + 2u * band, energy); }
+                    if (bounces < R_BOUNCES && chance(&st, albedo)) {
+                        bounces++;
+                        dir = isotropic(&st);
+                        continue;
+                    }
+                    absorb(dset, i, energy, band, solid);
+                    return;
+                }
+            }
+        }
+        // Move to the next cell.
+        var next = cell;
+        let stepd = select(-1, 1, dir[exit_axis] > 0);
+        next[exit_axis] = next[exit_axis] + stepd;
+        for (var a = 0u; a < 3u; a++) { pos[a] = pos[a] + q16t(mul(i_(dir[a]), t_exit)); }
+        pos[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ - 1, next[exit_axis] * ONEQ, stepd > 0);
+        // An opaque cell ahead stops light at its surface (ionising passes into it).
+        if (band != 4u && inside(next)) {
+            let j = idx(next);
+            if ((opt_at(j) & OPT_OPAQUE) != 0u) {
+                let sj = subst(cells[j * CW]);
+                if (band >= 1u && band <= 3u) { dep_add(dset, j, 2u + 2u * band, energy); }
+                if (bounces < R_BOUNCES && chance(&st, sj.alb[band])) {
+                    bounces++;
+                    dir = lambert(&st, exit_axis, -stepd);
+                    pos[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ, next[exit_axis] * ONEQ - 1, stepd > 0);
+                    continue;
+                }
+                absorb(dset, j, energy, band, true);
+                return;
+            }
+        }
+        cell = next;
+    }
+    // Still travelling after its longest path: it stops where it is.
+    if (inside(cell)) {
+        let i = idx(cell);
+        absorb(dset, i, energy, band, (opt_at(i) & OPT_OPAQUE) != 0u);
+        return;
+    }
+    escaped(dset, brick, energy);
+}
+
+// A scattered or reflected share of a beam sets off as an ordinary packet.
+fn scatter(brick: u32, s: ptr<function, I>, pos: vec3<i32>, dir: vec3<i32>, band: u32, energy: I, kelvin: u32) {
+    if (gt0(energy)) { let seed = nxt(s); trace(1u, brick, pos, dir, energy, band, 1u, kelvin, seed); }
+}
+
+// rad::trace_beam (the steady sources only).
+fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelvin: u32, seed: I) {
+    var pos = pos0; var e = e0; var st = seed;
+    var cell = vec3<i32>(pos.x >> 16u, pos.y >> 16u, pos.z >> 16u);
+    for (var n = 0u; n < R_STEPS; n++) {
+        if (iszero(e[0]) && iszero(e[1]) && iszero(e[2]) && iszero(e[3])) { return; }
+        if (!inside(cell)) { escaped(1u, brick, sum4(e)); return; }
+        let i = idx(cell);
+        let ex = exit_of(cell, pos, dir);
+        let t_exit = ex.t; let exit_axis = ex.axis;
+        if ((opt_at(i) & OPT_CLEAR) == 0u) {
+            let c = load(i); let s = subst(c.sub);
+            let ow = open_water(c);
+            for (var b = 0u; b < 4u; b++) {
+                if (iszero(e[b])) { continue; }
+                let ks = band_kappa(c, s, b, kelvin);
+                let k = add(add(ks.s, ks.soot), ks.drop);
+                var tau_water = ZERO;
+                if (ow) { tau_water = water_tau(c, b, pos.z - cell.z * ONEQ, q16t(mul(i_(dir.z), t_exit)), t_exit); }
+                if (iszero(k) && iszero(tau_water)) { continue; }
+                let tau = sat_add(tau_of(k, t_exit), tau_water);
+                let met = of_f(absorb_p(tau), e[b]);
+                if (!gt0(met)) { continue; }
+                e[b] = sub(e[b], met);
+                if (b >= 1u) { dep_add(1u, i, 2u + 2u * b, met); }
+                let m_water = narrow(wdiv(mulw(met, tau_water), widen(mx(tau, i_(1)))));
+                let m_volume = sub(met, m_water);
+                var m_solid = ZERO; var m_soot = ZERO;
+                if (gt0(k)) {
+                    m_solid = narrow(wdiv(mulw(m_volume, ks.s), widen(k)));
+                    m_soot = narrow(wdiv(mulw(m_volume, ks.soot), widen(k)));
+                }
+                let m_drop = sub(sub(m_volume, m_solid), m_soot);
+                let r_water = of_f(water_albedo(b), m_water);
+                let r_solid = of_f(s.alb[b], m_solid);
+                let r_drop = of_f(drop_albedo(b), m_drop);
+                dep_add(1u, i, 2u, add(sub(m_water, r_water), sub(m_solid, r_solid)));
+                dep_add(1u, i, 0u, sub(add(m_soot, m_drop), r_drop));
+                let at = centre(cell, &st);
+                let d = isotropic(&st);
+                scatter(brick, &st, at, d, b, add(add(r_water, r_solid), r_drop), kelvin);
+            }
+        }
+        // Move to the next cell.
+        var next = cell;
+        let stepd = select(-1, 1, dir[exit_axis] > 0);
+        next[exit_axis] = next[exit_axis] + stepd;
+        for (var a = 0u; a < 3u; a++) { pos[a] = pos[a] + q16t(mul(i_(dir[a]), t_exit)); }
+        pos[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ - 1, next[exit_axis] * ONEQ, stepd > 0);
+        // An opaque cell ahead takes what is left at its surface.
+        if (inside(next)) {
+            let j = idx(next);
+            if ((opt_at(j) & OPT_OPAQUE) != 0u) {
+                let sj = subst(cells[j * CW]);
+                var frm = pos;
+                frm[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ, next[exit_axis] * ONEQ - 1, stepd > 0);
+                for (var b = 0u; b < 4u; b++) {
+                    if (iszero(e[b])) { continue; }
+                    if (b >= 1u) { dep_add(1u, j, 2u + 2u * b, e[b]); }
+                    let r = of_f(sj.alb[b], e[b]);
+                    dep_add(1u, j, 2u, sub(e[b], r));
+                    let d = lambert(&st, exit_axis, -stepd);
+                    scatter(brick, &st, frm, d, b, r, kelvin);
+                }
+                return;
+            }
+        }
+        cell = next;
+    }
+    if (inside(cell)) {
+        let i = idx(cell);
+        dep_add(1u, i, select(0u, 2u, (opt_at(i) & OPT_OPAQUE) != 0u), sum4(e));
+        return;
+    }
+    escaped(1u, brick, sum4(e));
+}
+
+fn pki(o: u32) -> i32 { return bitcast<i32>(pk[o]); }
+fn tot(k: u32) -> u32 { return scr[4u * U.n + 3u * U.bricks + k]; }
+
+fn trace_list(list: u32, k: u32) {
+    let o = select(0u, U.cap_p * PW, list == 1u) + k * PW;
+    let mt = pk[o + 8u];
+    trace(list, pk[o + 11u], vec3<i32>(pki(o), pki(o + 1u), pki(o + 2u)), vec3<i32>(pki(o + 3u), pki(o + 4u), pki(o + 5u)),
+          I(pk[o + 6u], pk[o + 7u]), mt & 0xffu, (mt >> 8u) & 0xffu, mt >> 16u, I(pk[o + 9u], pk[o + 10u]));
+}
+
+@compute @workgroup_size(64)
+fn rad_trace(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let k = lin(wg, nwg, t);
+    if (k >= min(tot(0u), U.cap_p)) { return; }
+    trace_list(0u, k);
+}
+
+@compute @workgroup_size(64)
+fn rad_trace_steady(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let k = lin(wg, nwg, t);
+    if (k >= min(tot(1u), U.cap_s)) { return; }
+    trace_list(1u, k);
+}
+
+@compute @workgroup_size(64)
+fn rad_trace_beams(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let k = lin(wg, nwg, t);
+    if (k >= min(tot(2u), U.cap_b)) { return; }
+    let o = (U.cap_p + U.cap_s) * PW + k * BW;
+    let e = array<I, 4>(I(pk[o + 6u], pk[o + 7u]), I(pk[o + 8u], pk[o + 9u]), I(pk[o + 10u], pk[o + 11u]), I(pk[o + 12u], pk[o + 13u]));
+    trace_beam(pk[o + 17u], vec3<i32>(pki(o), pki(o + 1u), pki(o + 2u)), vec3<i32>(pki(o + 3u), pki(o + 4u), pki(o + 5u)), e, pk[o + 14u], I(pk[o + 15u], pk[o + 16u]));
+}
+
+// ── settle ───────────────────────────────────────────────────────────────
+fn accw(o: u32) -> I { return I(atomicLoad(&acc[o]), atomicLoad(&acc[o + 1u])); }
+fn ow(o: u32) -> I { return I(outb[o], outb[o + 1u]); }
+fn put_out(o: u32, v: I) { outb[o] = v.x; outb[o + 1u] = v.y; }
+
+@compute @workgroup_size(64)
+fn rad_settle(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = lin(wg, nwg, t);
+    if (i >= U.n) { return; }
+    var x = load(i); let s = subst(x.sub);
+    let d = 12u * i;
+    var st_solid: I; var st_gas: I; var st_light: array<I, 3>;
+    if (U.refresh != 0u) {
+        let sd = 12u * U.n + 10u * i;
+        st_solid = add(accw(sd + 2u), ow(i * EW + 12u));
+        st_gas = accw(sd);
+        for (var b = 0u; b < 3u; b++) { st_light[b] = accw(sd + 4u + 2u * b); }
+        let o = 10u * i;
+        stc[o] = st_solid.x; stc[o + 1u] = st_solid.y; stc[o + 2u] = st_gas.x; stc[o + 3u] = st_gas.y;
+        for (var b = 0u; b < 3u; b++) { stc[o + 4u + 2u * b] = st_light[b].x; stc[o + 5u + 2u * b] = st_light[b].y; }
+    } else {
+        let o = 10u * i;
+        st_solid = I(stc[o], stc[o + 1u]); st_gas = I(stc[o + 2u], stc[o + 3u]);
+        for (var b = 0u; b < 3u; b++) { st_light[b] = I(stc[o + 4u + 2u * b], stc[o + 5u + 2u * b]); }
+    }
+    let to_solid = add(accw(d + 2u), st_solid);
+    let to_gas = add(accw(d), st_gas);
+    if (gt0(x.nuclear)) { x.nuclear = sub(x.nuclear, umulw(x.nuclear, s.decay).zw); }
+    let e = i * EW;
+    let into_surface = sub(to_solid, ow(e));
+    if (gt0(skin_capacity(x, s))) { x.skin = add(x.skin, into_surface); }
+    else if (has_solid(x)) { x.solid_energy = add(x.solid_energy, into_surface); }
+    else { x.energy = add(x.energy, into_surface); }
+    if (has_solid(x)) { x.solid_energy = add(x.solid_energy, ow(e + 4u)); } else { x.energy = add(x.energy, ow(e + 4u)); }
+    x.energy = add(x.energy, sub(to_gas, ow(e + 2u)));
+    let r = U.n * EW + i * RW;
+    put_out(r, x.energy); put_out(r + 2u, x.solid_energy); put_out(r + 4u, x.skin); put_out(r + 6u, x.nuclear);
+    for (var b = 0u; b < 3u; b++) { put_out(r + 8u + 2u * b, add(accw(d + 4u + 2u * b), st_light[b])); }
+    put_out(r + 14u, accw(d + 10u));
+}

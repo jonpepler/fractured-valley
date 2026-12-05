@@ -9,6 +9,7 @@
 //! is 64/128-bit integer, emulated with 32-bit words in `diffuse.wgsl`.
 
 pub mod pool;
+pub mod rad;
 
 use fv_core::cell::Cell;
 use fv_core::substance::*;
