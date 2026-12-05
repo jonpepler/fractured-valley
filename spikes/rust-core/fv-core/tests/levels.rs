@@ -522,3 +522,161 @@ fn smoke_soot_through_the_edge() {
         }
     }
 }
+
+// ───────────────────────────────────────────── row 4 at scale
+
+/// A long box for row 4: `nx` × 16 × `nz` cells of 10 cm, dry grass along
+/// the whole floor, lit along x = 2..4 for 5 s, wind `wind` mm/s along +x;
+/// bricks at x ≥ `coarse_from` (in bricks) start coarse.
+#[derive(Clone, Copy, Debug)]
+struct Strip { nx: usize, nz: usize, wind: i64, ticks: u64, coarse_from: i32 }
+
+impl Strip {
+    const NY: usize = 16;
+
+    fn sim(&self) -> Sim {
+        let w = World::new(self.nx, Self::NY, self.nz, 3, celsius(15));
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        sim.flow.wind_mean = [self.wind, 0];
+        let subs = sim.world.subs.clone();
+        let grass = Cell::solid_of(GRASS, 1000, 100, celsius(15), &subs);
+        for y in 0..Self::NY { for x in 0..self.nx { sim.world.set(x, y, 0, grass) } }
+        sim.books = fv_core::ledger::Books::open(&sim.world);
+        let mut seq = 0;
+        for t in 0..100 { for y in 0..Self::NY { for x in 2..4 {
+            seq += 1;
+            sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: 0, energy: joules(400) } });
+        }}}
+        sim
+    }
+
+    fn bricks(&self) -> usize { self.nx / 8 * (Self::NY / 8) * self.nz.div_ceil(8) }
+}
+
+/// The first tick each grass cell of a strip had lost a tenth of its fuel.
+struct StripBurn { nx: usize, at: Vec<u64>, full: i64 }
+impl StripBurn {
+    fn new(sim: &Sim) -> StripBurn { StripBurn { nx: sim.world.nx, at: vec![u64::MAX; sim.world.nx * Strip::NY], full: sim.world.get(10, 8, 0).solid[VOLATILE].0 } }
+    fn note(&mut self, sim: &Sim, t: u64) {
+        for y in 0..Strip::NY { for x in 0..self.nx {
+            let k = y * self.nx + x;
+            if self.at[k] == u64::MAX && sim.world.get(x, y, 0).solid[VOLATILE].0 < self.full * 9 / 10 { self.at[k] = t }
+        }}
+    }
+    /// The furthest x with a burnt cell.
+    fn front(&self) -> usize { (0..self.nx).filter(|&x| (0..Strip::NY).any(|y| self.at[y * self.nx + x] != u64::MAX)).max().unwrap_or(0) }
+    fn lit(&self) -> usize { self.at.iter().filter(|&&t| t != u64::MAX).count() }
+    /// Delays (ticks) of `self` against the reference `r` over the cells `r`
+    /// burns: (missed, mean, min, max).
+    fn delays(&self, r: &StripBurn) -> (usize, f64, i64, i64) {
+        let (mut missed, mut sum, mut n, mut lo, mut hi) = (0, 0i64, 0i64, i64::MAX, i64::MIN);
+        for k in 0..r.at.len() {
+            if r.at[k] == u64::MAX { continue }
+            if self.at[k] == u64::MAX { missed += 1; continue }
+            let d = self.at[k] as i64 - r.at[k] as i64;
+            sum += d; n += 1; lo = lo.min(d); hi = hi.max(d);
+        }
+        (missed, sum as f64 / n.max(1) as f64, lo, hi)
+    }
+}
+
+/// The furthest brick column (x, in bricks) that is coarse anywhere, and the
+/// nearest: where the coarse region starts.
+fn coarse_starts_at(sim: &Sim) -> Option<i32> {
+    let l = sim.levels.as_ref().unwrap();
+    (0..sim.world.bricks()).filter(|&b| l.is_coarse[b]).map(|b| sim.world.index.keys[b][0]).min()
+}
+
+/// Runs the strip all at 10 cm and with levels side by side, and asserts
+/// row 4 at scale: the books exact every tick; the coarse level never burns;
+/// no coarse brick within a fire's reach at any coarse step's end; every
+/// cell the all-10 cm fire burns, burns, within spike B's envelope (delay =
+/// AMR tick − all-10 cm tick: mean within ±2 coarse steps = 8 ticks, each
+/// within ±12 = 48 ticks, as row 5); and a real coarse share all along
+/// (`min_share`: the least share of bricks coarse at any coarse step's end).
+fn strip_row4(s: Strip, name: &str, min_share: f64) {
+    let mut fine = s.sim();
+    let mut amr = s.sim();
+    let nb = s.bricks();
+    let start: Vec<bool> = amr.world.index.keys.iter().map(|k| k[0] >= s.coarse_from).collect();
+    amr.enable_levels(Params::default(), &start);
+    let (mut fb, mut ab) = (StripBurn::new(&fine), StripBurn::new(&amr));
+    let (mut fine_ms, mut amr_ms) = (0f64, 0f64);
+    let (mut coarse_sum, mut coarse_min, mut coarse_steps) = (0u64, usize::MAX, 0u64);
+    let mut errs = Vec::new();
+    let mut timeline = Vec::new();
+    for t in 1..=s.ticks {
+        let t0 = Instant::now();
+        fine.step();
+        fine_ms += t0.elapsed().as_secs_f64() * 1e3;
+        let t0 = Instant::now();
+        amr.step();
+        amr_ms += t0.elapsed().as_secs_f64() * 1e3;
+        check(&amr, t, false);
+        coarse_never_burns(&amr, t);
+        never_coarse_near_fire(&amr, t);
+        fb.note(&fine, t);
+        ab.note(&amr, t);
+        let lv = amr.levels.as_ref().unwrap();
+        if lv.sub == 0 {
+            let n = lv.coarse_bricks();
+            coarse_sum += n as u64; coarse_min = coarse_min.min(n); coarse_steps += 1;
+        }
+        if t % 40 == 0 {
+            let fire = lv.fire_bricks(&amr.world);
+            let fire_x = (0..amr.world.bricks()).filter(|&b| fire[b]).map(|b| amr.world.index.keys[b][0]).max();
+            timeline.push((t, fb.front(), ab.front(), fire_x, lv.coarse_bricks(), coarse_starts_at(&amr)));
+        }
+        if t % 100 == 0 {
+            let (l1, _) = field_error(&amr, &fine, SOOT);
+            let (tmax, tmean) = temp_error(&amr, &fine);
+            errs.push((t, l1, tmax, tmean));
+        }
+    }
+    let (missed, mean, lo, hi) = ab.delays(&fb);
+    let cs_a = cell_steps(&amr, s.ticks);
+    let cs_f = cell_steps(&fine, s.ticks);
+    let coarse_mean = coarse_sum as f64 / coarse_steps as f64;
+    eprintln!("{name}: {} × 1.6 × {} m, {nb} bricks, wind {} m/s, {} s, coarse from brick x = {} at the start", s.nx as f64 / 10.0, s.nz as f64 / 10.0, s.wind as f64 / 1e3, s.ticks / 20, s.coarse_from);
+    for (t, ff, af, fx, n, from) in &timeline {
+        eprintln!("{name}, t {:>2} s: ground front x = {ff} (10 cm) / {af} (AMR) cells; fire up to brick x = {fx:?}; coarse {n:>3} of {nb} ({:>2.0} %), from brick x = {from:?}", t / 20, *n as f64 / nb as f64 * 100.0);
+    }
+    for (t, l1, tmax, tmean) in &errs { eprintln!("{name}, t {:>2} s: soot L1 {:.1} %, gas temperature error at 40 cm max {:.1} K mean {:.2} K", t / 20, *l1 as f64 / 1e4, *tmax as f64 / 1e3, *tmean as f64 / 1e3) }
+    eprintln!("{name}: all 10 cm burns {} grass cells (front x = {}), AMR {} (missed {missed}); delay mean {mean:.2} ticks (range {lo}…{hi}); coarse share mean {:.0} %, least {:.0} % ({coarse_min} of {nb}); cost {:.3}× cell-steps ({cs_a} vs {cs_f}), {amr_ms:.0} ms vs {fine_ms:.0} ms all-10 cm",
+        fb.lit(), fb.front(), ab.lit(), coarse_mean / nb as f64 * 100.0, coarse_min as f64 / nb as f64 * 100.0, cs_a as f64 / cs_f as f64);
+    assert!(fb.lit() >= Strip::NY * 16, "the reference fire runs well along the strip: {} cells", fb.lit());
+    assert_eq!(missed, 0, "every cell the all-10 cm fire burns, the AMR fire burns");
+    assert!(mean.abs() <= 8.0 && lo >= -48 && hi <= 48, "spike B's envelope: delays {mean} ({lo}…{hi}) ticks");
+    assert!(coarse_min as f64 >= min_share * nb as f64, "a coarse share all along: least {coarse_min} of {nb} bricks");
+    // Refinement ran ahead: the coarse region retreated before the fire.
+    let (from0, from1) = (timeline[0].5.unwrap(), timeline.last().unwrap().5.unwrap());
+    assert!(from1 >= from0 + 4, "refinement runs ahead of the fire: coarse from brick {from0} to {from1}");
+    assert!(cs_a < cs_f, "the levels save cell-steps");
+}
+
+/// Row 4 at scale: a 12.8 m strip, 1.6 m wide and high, the fire's first
+/// 20 s. In the 6.4 m box the fire's reach (3 bricks) plus the flames aloft
+/// 2–3 bricks ahead of the ground front cover the whole box within 5 s; here
+/// the far 4–6 m stay coarse throughout. Headroom doesn't help: at 2.4 m
+/// the plume's flames run further ahead and only 6 of 96 bricks stay coarse.
+#[test]
+fn row4_at_scale_refinement_runs_ahead_of_a_grass_fire_with_coarse_left_over() {
+    strip_row4(Strip { nx: 128, nz: 16, wind: 1_000, ticks: 400, coarse_from: 2 }, "row 4, 12.8 m", 0.2);
+}
+
+/// The same on a 25.6 m strip for 50 s (about 3.5 min in release): bricks
+/// behind the fire go coarse again, about 60 % coarse on average.
+#[test]
+#[ignore]
+fn row4_at_scale_long_strip() {
+    strip_row4(Strip { nx: 256, nz: 16, wind: 1_000, ticks: 1_000, coarse_from: 2 }, "row 4, 25.6 m", 0.2);
+}
+
+/// Any strip: NX, NZ (cells), WIND (mm/s), TICKS, FROM (brick x).
+#[test]
+#[ignore]
+fn explore_strip() {
+    let v = |k: &str, d: i64| std::env::var(k).ok().map(|s| s.parse().unwrap()).unwrap_or(d);
+    let s = Strip { nx: v("NX", 128) as usize, nz: v("NZ", 16) as usize, wind: v("WIND", 1_000), ticks: v("TICKS", 400) as u64, coarse_from: v("FROM", 2) as i32 };
+    strip_row4(s, "explore", 0.0);
+}
