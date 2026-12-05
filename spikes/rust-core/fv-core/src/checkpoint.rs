@@ -88,21 +88,22 @@ pub fn export(sim: &Sim) -> Vec<u8> {
         w.i64(c.skin.0);
         w.i64(c.nuclear.0);
     }
-    // The steady sources' light, as last traced (sparse: most cells get none).
+    // The steady sources' light, each part as last traced (sparse: most
+    // cells get none). Tag 2: by part (tag 1, the whole cache traced at
+    // once, is no longer written).
     match sim.light.steady.as_deref() {
         None => w.u8(0),
         Some(st) => {
-            w.u8(1);
-            w.u64(st.traced);
-            let lit: Vec<usize> = (0..st.to_solid.len()).filter(|&i| st.to_solid[i] != 0 || st.to_gas[i] != 0 || st.light[i] != [0; 3]).collect();
-            w.u64(lit.len() as u64);
-            for i in lit {
-                w.u64(i as u64);
-                w.i64(st.to_solid[i]);
-                w.i64(st.to_gas[i]);
-                for v in st.light[i] { w.i64(v) }
+            w.u8(2);
+            for (k, part) in st.parts.iter().enumerate() {
+                w.u64(st.traced[k]);
+                w.u64(part.cells.len() as u64);
+                for (i, d) in part.iter() {
+                    w.u64(i as u64);
+                    for v in d { w.i64(v) }
+                }
+                for &(a, b) in &part.edge { w.i64(a); w.i64(b) }
             }
-            for &(a, b) in &st.edge { w.i64(a); w.i64(b) }
         }
     }
     // The coarse level, if the world has one (after everything else, so a
@@ -160,17 +161,33 @@ pub fn import(bytes: &[u8]) -> Sim {
         *c = n;
     }
     let mut light = Light::new(world.cells.len());
-    if r.u8() != 0 {
-        let n = world.cells.len();
-        let mut st = crate::rad::Steady { traced: r.u64(), to_solid: vec![0; n], to_gas: vec![0; n], light: vec![[0; 3]; n], edge: Vec::new() };
-        for _ in 0..r.u64() {
-            let i = r.u64() as usize;
-            st.to_solid[i] = r.i64();
-            st.to_gas[i] = r.i64();
-            st.light[i] = [r.i64(), r.i64(), r.i64()];
+    match r.u8() {
+        0 => {}
+        // The whole cache traced at once (before the parts): read past it;
+        // the next tick traces every part afresh.
+        1 => {
+            r.u64();
+            for _ in 0..r.u64() { for _ in 0..6 { r.u64(); } }
+            for _ in 0..2 * world.bricks() { r.u64(); }
         }
-        st.edge = (0..world.bricks()).map(|_| (r.i64(), r.i64())).collect();
-        light.steady = Some(Box::new(st));
+        2 => {
+            let (n, bricks) = (world.cells.len(), world.bricks());
+            let mut st = crate::rad::Steady::empty(n, bricks, 0);
+            for k in 0..crate::rad::STEADY_PARTS {
+                st.traced[k] = r.u64();
+                let mut part = crate::rad::SteadyPart::empty(bricks);
+                for _ in 0..r.u64() {
+                    let i = r.u64() as u32;
+                    assert!((i as usize) < n && part.cells.last().map_or(true, |&l| l < i), "steady cache: cells out of order");
+                    part.cells.push(i);
+                    part.deposits.push(core::array::from_fn(|_| r.i64()));
+                }
+                part.edge = (0..bricks).map(|_| (r.i64(), r.i64())).collect();
+                st.parts[k] = part;
+            }
+            light.steady = Some(Box::new(st));
+        }
+        t => panic!("unknown steady cache tag {t}"),
     }
     let mut sim = Sim::new(world, sky);
     sim.flow = flow;

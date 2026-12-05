@@ -141,48 +141,117 @@ pub struct Light {
     pub absorbed: Vec<[i64; 2]>,
     /// Tally [`Light::absorbed`] (off by default: it costs a little per packet).
     pub record_bands: bool,
-    /// The steady sources' share of `absorbed`, as last traced (view only).
-    pub(crate) steady_bands: Vec<[i64; 2]>,
+    /// The steady sources' share of `absorbed`, per part as last traced
+    /// (view only).
+    pub(crate) steady_bands: [Vec<[i64; 2]>; STEADY_PARTS],
     /// Working space for the field method, kept between ticks.
     pub(crate) field: Option<Box<crate::field::Scratch>>,
-    /// The light from steady sources, traced every [`STEADY_EVERY`] ticks
-    /// and applied on each of them (packet method). Part of the state.
+    /// The light from steady sources, a part traced each tick and all
+    /// parts deposited every tick (packet method; see [`STEADY_EVERY`]).
+    /// Part of the state.
     pub steady: Option<Box<Steady>>,
 }
 
 /// Sunlight, moonlight, skylight, the sky's heat and the surroundings' heat
-/// through the box's sides change over minutes, not ticks. So they are
-/// traced once every this many ticks, and what they deposit then is
-/// deposited again, unchanged, on each tick until the next trace. Every tick
-/// books exactly what it deposits (what came in is what was absorbed plus
-/// what left), so the books stay exact. What it costs: their light follows
-/// changes in the world (a leaf burning away) up to 0.15 s late.
+/// through the box's sides change over minutes, not ticks. So each of them
+/// is traced once every this many ticks, and what it deposits then is
+/// deposited again, unchanged, on each tick until it is next traced. The
+/// sources are split into this many parts by where they enter the box
+/// ([`steady_part`]: 2×2 tiles on every face of the box), and on tick t
+/// only part t % STEADY_EVERY is traced afresh, replacing that part's
+/// last result: every tick does about the same work, and every tick
+/// deposits the sum of the parts' latest results, one tick's worth of
+/// every steady source. Every tick books exactly what it deposits (what
+/// came in is what was absorbed plus what left), so the books stay exact.
+/// When there is no cache yet (or the world changed size) every part is
+/// traced on that tick. What it costs: their light follows changes in the
+/// world (a leaf burning away) up to 0.15 s late.
 pub const STEADY_EVERY: u64 = 4;
+/// The parts the steady sources are split into (one traced each tick).
+pub const STEADY_PARTS: usize = STEADY_EVERY as usize;
+
+/// Which part of the steady sources the cell at (x, y, z) belongs to (its
+/// surroundings, its sky column if it is on top, its sunward sides): on
+/// each face of the box the four parts tile it in 2×2 squares.
+#[inline]
+pub fn steady_part(x: usize, y: usize, z: usize) -> usize { ((x & 1) | (y & 1) << 1) ^ (3 * (z & 1)) }
 
 /// A steady random source's energy for one tick, as [`STEADY_EVERY`]
-/// packets (the rest in the last): traced once and deposited on each of
-/// those ticks, they make the same total as one packet a tick would.
+/// packets (the rest in the last): traced together and deposited on each
+/// tick until traced again, they make the same total as one packet a tick
+/// would.
 pub fn split_steady(e: i64) -> [i64; STEADY_EVERY as usize] {
     let n = STEADY_EVERY as i64;
     core::array::from_fn(|k| if k as i64 == n - 1 { e - e / n * (n - 1) } else { e / n })
 }
 
-/// What the steady sources deposit each tick (see [`STEADY_EVERY`]).
+/// What one part of the steady sources deposits each tick, as it was last
+/// traced. Sparse: a part reaches only cells at surfaces lit from outside
+/// (about 3–7 % of the cells in the test scenes), so it keeps just those,
+/// 44 bytes each, instead of 40 bytes for every cell.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Steady {
-    /// The tick it was traced on.
-    pub traced: u64,
-    /// Per cell, µJ: into its surface (or solid), into its gas, and the
+pub struct SteadyPart {
+    /// The cells it deposits in, ascending; a cell where every one of the
+    /// five is 0 is left out.
+    pub cells: Vec<u32>,
+    /// Per such cell, µJ: into its surface (or solid), into its gas, and the
     /// visible light (red, green, blue) that reached it.
-    pub to_solid: Vec<i64>,
-    pub to_gas: Vec<i64>,
-    pub light: Vec<[i64; 3]>,
+    pub deposits: Vec<[i64; 5]>,
     /// Per brick, µJ: what came in through the box's edge, what went out.
     pub edge: Vec<(i64, i64)>,
 }
 
+impl SteadyPart {
+    /// Deposits nothing (its edge: `bricks` zeros).
+    pub fn empty(bricks: usize) -> SteadyPart { SteadyPart { cells: Vec::new(), deposits: Vec::new(), edge: vec![(0, 0); bricks] } }
+    /// From each of `n` cells' deposits (cells with nothing are left out).
+    pub fn gather(n: usize, f: impl Fn(usize) -> [i64; 5], edge: Vec<(i64, i64)>) -> SteadyPart {
+        let mut p = SteadyPart { cells: Vec::new(), deposits: Vec::new(), edge };
+        for i in 0..n {
+            let d = f(i);
+            if d != [0; 5] { p.cells.push(i as u32); p.deposits.push(d) }
+        }
+        p
+    }
+    /// The cells it deposits in and what: (cell, [to_solid, to_gas, light ×3]), in cell order.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, [i64; 5])> + '_ { self.cells.iter().zip(&self.deposits).map(|(&i, &d)| (i as usize, d)) }
+    /// What it deposits in cell `i`.
+    pub fn get(&self, i: usize) -> [i64; 5] { self.cells.binary_search(&(i as u32)).map_or([0; 5], |k| self.deposits[k]) }
+}
+
+/// What the steady sources deposit each tick: the sum of the parts (see
+/// [`STEADY_EVERY`]).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Steady {
+    /// Cells it was made for.
+    pub n: usize,
+    /// The tick each part was last traced on.
+    pub traced: [u64; STEADY_PARTS],
+    pub parts: [SteadyPart; STEADY_PARTS],
+}
+
+impl Steady {
+    /// Cells it was made for.
+    pub fn cells(&self) -> usize { self.n }
+    /// A cache for `n` cells and `bricks` bricks that deposits nothing, each part traced on `tick`.
+    pub fn empty(n: usize, bricks: usize, tick: u64) -> Steady { Steady { n, traced: [tick; STEADY_PARTS], parts: core::array::from_fn(|_| SteadyPart::empty(bricks)) } }
+    /// What all the parts deposit in cell `i`: (to_solid, to_gas, light).
+    pub fn cell(&self, i: usize) -> (i64, i64, [i64; 3]) {
+        let mut out = (0, 0, [0; 3]);
+        for p in &self.parts {
+            let d = p.get(i);
+            out.0 += d[0];
+            out.1 += d[1];
+            for b in 0..3 { out.2[b] += d[2 + b] }
+        }
+        out
+    }
+    /// What came in and went out at brick `b`'s edge, all parts together.
+    pub fn edge(&self, b: usize) -> (i64, i64) { self.parts.iter().fold((0, 0), |a, p| (a.0 + p.edge[b].0, a.1 + p.edge[b].1)) }
+}
+
 impl Light {
-    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Vec::new(), field: None, steady: None } }
+    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Default::default(), field: None, steady: None } }
 }
 
 /// How radiation travels. Both keep the same books and give the same kind
@@ -977,24 +1046,33 @@ fn side_sun(w: &World, sky: &Sky, x: usize, y: usize, z: usize, axis: usize, bea
     e.iter().sum()
 }
 
+/// The steady sources one brick found this tick, by part (only the parts
+/// traced this tick).
+#[derive(Default)]
+struct SteadyWork { packets: [Vec<Packet>; STEADY_PARTS], beams: [Vec<Beam>; STEADY_PARTS], sky_in: [i64; STEADY_PARTS] }
+
+/// Which parts of the steady sources tick `w.tick` traces: the one whose
+/// turn it is, or all of them if `light` has no cache for this world yet.
+pub fn steady_parts(w: &World, light: &Light) -> u8 {
+    let valid = light.steady.as_ref().is_some_and(|s| s.cells() == w.cells.len() && s.parts.iter().all(|p| p.edge.len() == w.bricks()));
+    if valid { 1 << (w.tick % STEADY_EVERY) } else { (1 << STEADY_PARTS) - 1 }
+}
+
 /// One tick of radiation: emit, travel, absorb, and record the light.
 pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
     let n = w.cells.len();
     let bricks = w.bricks();
     // 1. Every brick works out its cells' emission and packets.
     let mut packets: Vec<Vec<Packet>> = (0..bricks).map(|_| Vec::new()).collect();
-    let mut beams: Vec<Vec<Beam>> = (0..bricks).map(|_| Vec::new()).collect();
-    let mut steady_packets: Vec<Vec<Packet>> = (0..bricks).map(|_| Vec::new()).collect();
+    let mut steady_work: Vec<SteadyWork> = (0..bricks).map(|_| SteadyWork::default()).collect();
     let mut steady_absorbed = vec![0i64; n];
-    // Trace the steady sources afresh every STEADY_EVERY ticks (and when
-    // there is no field yet, or the world changed size).
-    let refresh = w.tick % STEADY_EVERY == 0 || light.steady.as_ref().map_or(true, |s| s.to_solid.len() != n);
+    // The parts of the steady sources traced afresh this tick (see STEADY_EVERY).
+    let mask = steady_parts(w, light);
     let mut emitted = vec![[0i64; 2]; n]; // [from solid, from gas]
     let mut decay_heat = vec![0i64; n];
-    let mut sky_in = vec![0i64; bricks];
     {
         let wr: &World = w;
-        let work = |b: usize, list: &mut Vec<Packet>, (sl, bl, sabs): (&mut Vec<Packet>, &mut Vec<Beam>, &mut [i64]), em: &mut [[i64; 2]], dh: &mut [i64], glow: &mut [[i64; 3]], skyin: &mut i64| {
+        let work = |b: usize, list: &mut Vec<Packet>, sw: &mut SteadyWork, sabs: &mut [i64], em: &mut [[i64; 2]], dh: &mut [i64], glow: &mut [[i64; 3]]| {
             let (ox, oy, oz) = wr.brick_origin(b);
             // A sleeping brick emits nothing and has no edge or top cells (see `sleep`).
             if !wr.sleep.is_awake(b) { glow.fill([0; 3]); return }
@@ -1006,8 +1084,10 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
                 em[l] = [from_solid, from_gas];
                 dh[l] = local;
                 glow[l] = g;
-                // The steady sources, on the ticks they are traced.
-                if !refresh { continue }
+                // The steady sources, of the parts traced this tick.
+                let part = steady_part(x, y, z);
+                if mask & 1 << part == 0 { continue }
+                let (sl, bl, skyin) = (&mut sw.packets[part], &mut sw.beams[part], &mut sw.sky_in[part]);
                 // The surroundings' heat radiation through the box's sides.
                 let (sent_in, absorbed) = if x == 0 || y == 0 || x == wr.nx - 1 || y == wr.ny - 1 { surroundings(wr, sky, i, x, y, z, sl) } else { (0, 0) };
                 *skyin += sent_in + absorbed;
@@ -1030,13 +1110,13 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         #[cfg(feature = "parallel")]
         {
             use rayon::prelude::*;
-            packets.par_iter_mut().zip(steady_packets.par_iter_mut().zip(beams.par_iter_mut()).zip(steady_absorbed.par_chunks_mut(BRICK_CELLS))).zip(emitted.par_chunks_mut(BRICK_CELLS)).zip(decay_heat.par_chunks_mut(BRICK_CELLS))
-                .zip(light.glow.par_chunks_mut(BRICK_CELLS)).zip(sky_in.par_iter_mut()).enumerate()
-                .for_each(|(b, (((((list, ((sl, bl), sa)), em), dh), g), s))| work(b, list, (sl, bl, sa), em, dh, g, s));
+            packets.par_iter_mut().zip(steady_work.par_iter_mut()).zip(steady_absorbed.par_chunks_mut(BRICK_CELLS)).zip(emitted.par_chunks_mut(BRICK_CELLS)).zip(decay_heat.par_chunks_mut(BRICK_CELLS))
+                .zip(light.glow.par_chunks_mut(BRICK_CELLS)).enumerate()
+                .for_each(|(b, (((((list, sw), sa), em), dh), g))| work(b, list, sw, sa, em, dh, g));
         }
         #[cfg(not(feature = "parallel"))]
-        for (b, (((((list, ((sl, bl), sa)), em), dh), g), s)) in packets.iter_mut().zip(steady_packets.iter_mut().zip(beams.iter_mut()).zip(steady_absorbed.chunks_mut(BRICK_CELLS))).zip(emitted.chunks_mut(BRICK_CELLS)).zip(decay_heat.chunks_mut(BRICK_CELLS))
-            .zip(light.glow.chunks_mut(BRICK_CELLS)).zip(sky_in.iter_mut()).enumerate() { work(b, list, (sl, bl, sa), em, dh, g, s) }
+        for (b, (((((list, sw), sa), em), dh), g)) in packets.iter_mut().zip(steady_work.iter_mut()).zip(steady_absorbed.chunks_mut(BRICK_CELLS)).zip(emitted.chunks_mut(BRICK_CELLS)).zip(decay_heat.chunks_mut(BRICK_CELLS))
+            .zip(light.glow.chunks_mut(BRICK_CELLS)).enumerate() { work(b, list, sw, sa, em, dh, g) }
     }
     // 2. Trace every packet; deposits are integer sums, so any order gives the same totals.
     let record_bands = light.record_bands;
@@ -1060,8 +1140,14 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         #[cfg(not(feature = "parallel"))]
         for (list, t) in packets.iter().zip(traced.iter_mut()) { for p in list { trace(wr, &optic, *p, &dep, t) } }
     }
-    // The steady sources: traced afresh on their ticks, else as last traced.
-    if refresh {
+    // The steady sources: this tick's parts traced afresh, each replacing
+    // that part's last result; the others as last traced.
+    let mut st = match light.steady.take() {
+        Some(s) if mask.count_ones() == 1 => s,
+        _ => Box::new(Steady::empty(n, bricks, w.tick)),
+    };
+    for part in 0..STEADY_PARTS {
+        if mask & 1 << part == 0 { continue }
         let sdep = deposits();
         let mut straced = vec![Tally::default(); bricks];
         {
@@ -1069,48 +1155,61 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
             #[cfg(feature = "parallel")]
             {
                 use rayon::prelude::*;
-                steady_packets.par_iter().zip(beams.par_iter()).zip(straced.par_iter_mut()).for_each(|((list, bl), t)| {
-                    for p in list { trace(wr, &optic, *p, &sdep, t) }
-                    for b in bl { trace_beam(wr, &optic, b, &sdep, t) }
+                steady_work.par_iter().zip(straced.par_iter_mut()).for_each(|(sw, t)| {
+                    for p in &sw.packets[part] { trace(wr, &optic, *p, &sdep, t) }
+                    for b in &sw.beams[part] { trace_beam(wr, &optic, b, &sdep, t) }
                 });
             }
             #[cfg(not(feature = "parallel"))]
-            for ((list, bl), t) in steady_packets.iter().zip(beams.iter()).zip(straced.iter_mut()) {
-                for p in list { trace(wr, &optic, *p, &sdep, t) }
-                for b in bl { trace_beam(wr, &optic, b, &sdep, t) }
+            for (sw, t) in steady_work.iter().zip(straced.iter_mut()) {
+                for p in &sw.packets[part] { trace(wr, &optic, *p, &sdep, t) }
+                for b in &sw.beams[part] { trace_beam(wr, &optic, b, &sdep, t) }
             }
         }
-        light.steady = Some(Box::new(Steady {
-            traced: w.tick,
-            to_solid: (0..n).map(|i| sdep.solid[i].load(Relaxed) + steady_absorbed[i]).collect(),
-            to_gas: sdep.gas.iter().map(|a| a.load(Relaxed)).collect(),
-            light: sdep.light.iter().map(|l| [l[0].load(Relaxed), l[1].load(Relaxed), l[2].load(Relaxed)]).collect(),
-            edge: (0..bricks).map(|b| (sky_in[b], straced[b].radiation_out)).collect(),
-        }));
-        // View only: the steady sources' absorbed light by band (the
-        // surroundings' heat absorbed at the box's sides is infrared).
-        light.steady_bands = match &sdep.bands {
-            Some(b) => (0..n).map(|i| [b[i][0].load(Relaxed) + steady_absorbed[i], b[i][1].load(Relaxed)]).collect(),
+        // What the surroundings gave at the box's sides belongs to the
+        // part of the cell it fell on; the other parts' cells hold 0 here.
+        let own = |i: usize| -> i64 {
+            if steady_absorbed[i] == 0 { return 0 }
+            let (ox, oy, oz) = w.brick_origin(i / BRICK_CELLS);
+            let (lx, ly, lz) = World::local_xyz(i % BRICK_CELLS);
+            if steady_part(ox + lx, oy + ly, oz + lz) == part { steady_absorbed[i] } else { 0 }
+        };
+        st.traced[part] = w.tick;
+        st.parts[part] = SteadyPart::gather(n, |i| {
+            let l = &sdep.light[i];
+            [sdep.solid[i].load(Relaxed) + own(i), sdep.gas[i].load(Relaxed), l[0].load(Relaxed), l[1].load(Relaxed), l[2].load(Relaxed)]
+        }, (0..bricks).map(|b| (steady_work[b].sky_in[part], straced[b].radiation_out)).collect());
+        // View only: this part's absorbed light by band (the surroundings'
+        // heat absorbed at the box's sides is infrared).
+        light.steady_bands[part] = match &sdep.bands {
+            Some(b) => (0..n).map(|i| [b[i][0].load(Relaxed) + own(i), b[i][1].load(Relaxed)]).collect(),
             None => Vec::new(),
         };
     }
-    let st = light.steady.as_deref().expect("traced above");
-    // 3. Each cell gives up what it emitted and keeps what it absorbed.
+    // 3. Each cell gives up what it emitted and keeps what it absorbed:
+    // this tick's packets and every part of the steady sources.
+    let mut to_gas: Vec<i64> = dep.gas.iter().map(|a| a.load(Relaxed)).collect();
+    let mut to_solid: Vec<i64> = dep.solid.iter().map(|a| a.load(Relaxed)).collect();
     for i in 0..n {
-        let l = &st.light[i];
-        light.incident[i] = [dep.light[i][0].load(Relaxed) + l[0], dep.light[i][1].load(Relaxed) + l[1], dep.light[i][2].load(Relaxed) + l[2]];
+        light.incident[i] = [dep.light[i][0].load(Relaxed), dep.light[i][1].load(Relaxed), dep.light[i][2].load(Relaxed)];
         light.dose[i] = dep.dose[i].load(Relaxed);
+    }
+    for p in &st.parts {
+        for (i, d) in p.iter() {
+            to_solid[i] += d[0];
+            to_gas[i] += d[1];
+            for b in 0..3 { light.incident[i][b] += d[2 + b] }
+        }
     }
     match &dep.bands {
         Some(b) => {
             light.absorbed = (0..n).map(|i| [b[i][0].load(Relaxed), b[i][1].load(Relaxed)]).collect();
-            if light.steady_bands.len() == n { for i in 0..n { for k in 0..2 { light.absorbed[i][k] += light.steady_bands[i][k] } } }
+            for sb in &light.steady_bands { if sb.len() == n { for i in 0..n { for k in 0..2 { light.absorbed[i][k] += sb[i][k] } } } }
         }
         None => light.absorbed.clear(),
     }
-    let to_gas: Vec<i64> = (0..n).map(|i| dep.gas[i].load(Relaxed) + st.to_gas[i]).collect();
-    let to_solid: Vec<i64> = (0..n).map(|i| dep.solid[i].load(Relaxed) + st.to_solid[i]).collect();
-    let edge: Vec<(i64, i64)> = (0..bricks).map(|b| (st.edge[b].0, traced[b].radiation_out + st.edge[b].1)).collect();
+    let edge: Vec<(i64, i64)> = (0..bricks).map(|b| { let (i, o) = st.edge(b); (i, traced[b].radiation_out + o) }).collect();
+    light.steady = Some(st);
     settle(w, &to_solid, &to_gas, &emitted, &decay_heat, &edge);
 }
 

@@ -2,14 +2,16 @@
 //! sim in place of fv-core's (`rad::radiate`, the packet method), gives the
 //! same world and the same light every tick: the same hash (the steady
 //! sources' cache included), the same `Light` (incident light, glow, dose,
-//! the steady cache), the same edge tallies, and exact books. The scenes
-//! run past several of the steady sources' ticks (every
-//! `rad::STEADY_EVERY`), so both the ticks they are traced afresh and the
-//! ticks they are deposited again are checked.
+//! the steady cache, every part of it), the same edge tallies, and exact
+//! books. Each tick traces one part of the steady sources afresh
+//! (`rad::steady_part`, part `tick % rad::STEADY_EVERY`) and deposits all
+//! four; the scenes run at least two rounds of the parts, so every part is
+//! replaced at least twice, and the first tick (no cache yet: every part
+//! traced, three in passes of their own) is checked too.
 //!
 //! `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fv-gpu --test radiation`
 use fv_core::cell::Cell;
-use fv_core::rad::{Light, Sky, STEADY_EVERY};
+use fv_core::rad::{Light, Sky, STEADY_EVERY, STEADY_PARTS};
 use fv_core::scene::{campfire, valley};
 use fv_core::sim::{Command, Scheduled, Sim};
 use fv_core::substance::*;
@@ -30,11 +32,15 @@ fn same_light(t: usize, cpu: &Light, gpu: &Light) {
     if let Some(i) = (0..cpu.dose.len()).find(|&i| cpu.dose[i] != gpu.dose[i]) { panic!("tick {t}: dose differs at cell {i}: cpu {} gpu {}", cpu.dose[i], gpu.dose[i]) }
     assert_eq!(cpu.absorbed, gpu.absorbed, "tick {t}: absorbed");
     let (a, b) = (cpu.steady.as_deref().expect("cpu steady"), gpu.steady.as_deref().expect("gpu steady"));
-    assert_eq!(a.traced, b.traced, "tick {t}: the steady cache's tick");
-    if let Some(i) = (0..a.to_solid.len()).find(|&i| (a.to_solid[i], a.to_gas[i], a.light[i]) != (b.to_solid[i], b.to_gas[i], b.light[i])) {
-        panic!("tick {t}: the steady cache differs at cell {i}: cpu {:?} gpu {:?}", (a.to_solid[i], a.to_gas[i], a.light[i]), (b.to_solid[i], b.to_gas[i], b.light[i]))
+    assert_eq!(a.traced, b.traced, "tick {t}: the steady cache's ticks");
+    for k in 0..STEADY_PARTS {
+        let (a, b) = (&a.parts[k], &b.parts[k]);
+        if let Some(i) = (0..cpu.dose.len()).find(|&i| a.get(i) != b.get(i)) {
+            panic!("tick {t}: part {k} of the steady cache differs at cell {i}: cpu {:?} gpu {:?}", a.get(i), b.get(i))
+        }
+        assert_eq!(a, b, "tick {t}: part {k} of the steady cache");
+        assert_eq!(a.edge, b.edge, "tick {t}: part {k} of the steady cache's edge");
     }
-    assert_eq!(a.edge, b.edge, "tick {t}: the steady cache's edge");
 }
 
 /// Runs both sims `ticks` ticks, the GPU's radiating on the GPU from tick
@@ -47,16 +53,17 @@ fn compare_from(make: impl Fn() -> Sim, ticks: usize, from: usize) -> Option<Sim
         Ok(g) => Arc::new(Mutex::new(g)),
         Err(e) => { no_gpu(e); return None }
     };
-    let mut stats = (0, 0, 0usize);
+    // Ticks that traced every part (no cache yet), ticks per part traced, packets emitted.
+    let mut stats = (0, [0; STEADY_PARTS], 0usize);
     for t in 0..ticks {
         if t == from {
             let g = g.clone();
             gpu.radiate_hook = Some(Box::new(move |w, sky, light| g.lock().unwrap().radiate(w, sky, light)));
         }
-        let refresh = cpu.world.tick % STEADY_EVERY == 0;
+        let (all, part) = (cpu.light.steady.is_none(), (cpu.world.tick % STEADY_EVERY) as usize);
         cpu.step();
         gpu.step();
-        if t >= from { if refresh { stats.0 += 1 } else { stats.1 += 1 } stats.2 += g.lock().unwrap().counts[0] }
+        if t >= from { if all { stats.0 += 1 } else { stats.1[part] += 1 } stats.2 += g.lock().unwrap().counts[0] }
         if let Some(i) = (0..cpu.world.cells.len()).find(|&i| cpu.world.cells[i] != gpu.world.cells[i]) {
             panic!("tick {t}: cell {i} differs\n cpu {:?}\n gpu {:?}", cpu.world.cells[i], gpu.world.cells[i]);
         }
@@ -66,8 +73,9 @@ fn compare_from(make: impl Fn() -> Sim, ticks: usize, from: usize) -> Option<Sim
         assert_eq!((gpu.energy_gap(), gpu.mass_gap()), (0, 0), "tick {t}: books");
         assert_eq!(gpu.world.first_impossible(), None, "tick {t}: a store went negative");
     }
-    eprintln!("{} ticks traced the steady sources afresh, {} deposited them again; {} packets emitted", stats.0, stats.1, stats.2);
-    assert!(stats.0 >= 2 && stats.1 >= 2, "both kinds of tick were checked");
+    eprintln!("{} ticks traced every part of the steady sources, {:?} each part; {} packets emitted", stats.0, stats.1, stats.2);
+    assert!(stats.1.iter().all(|&k| k >= 2), "every part was replaced at least twice: {:?}", stats.1);
+    if from == 0 { assert_eq!(stats.0, 1, "the first tick traces every part") }
     Some(gpu)
 }
 
@@ -95,8 +103,38 @@ fn a_campfire_at_night_radiates_the_same_on_the_gpu() {
 
 #[test]
 fn the_gpu_radiation_takes_over_from_the_cpus_steady_cache() {
-    // From tick 6 (the cache traced on tick 4, to be deposited again).
+    // From tick 6, mid-round (parts 0 and 1 traced on ticks 4 and 5, parts
+    // 2 and 3 on ticks 2 and 3).
     compare_from(campfire_at_night, 20, 6);
+}
+
+/// A checkpoint taken mid-round (part 2's turn next) and resumed, on the
+/// CPU and on the GPU: the cache comes back exactly (its four parts, traced
+/// on different ticks), and the resumed runs equal the run that went on.
+#[test]
+fn a_checkpoint_taken_mid_round_resumes_exactly_on_the_gpu() {
+    let mut first = campfire_at_night();
+    for _ in 0..10 { first.step() }
+    assert_eq!(first.world.tick % STEADY_EVERY, 2);
+    let bytes = fv_core::checkpoint::export(&first);
+    let mut cpu = fv_core::checkpoint::import(&bytes);
+    assert_eq!(cpu.light.steady, first.light.steady, "the cache comes back from the checkpoint");
+    assert_eq!(cpu.hash(), first.hash(), "the same state");
+    let mut gpu = fv_core::checkpoint::import(&bytes);
+    let g = match GpuRadiation::new(&gpu.world) { Ok(g) => g, Err(e) => return no_gpu(e) };
+    let g = Arc::new(Mutex::new(g));
+    let g2 = g.clone();
+    gpu.radiate_hook = Some(Box::new(move |w, sky, light| g2.lock().unwrap().radiate(w, sky, light)));
+    for t in 10..22 {
+        first.step();
+        cpu.step();
+        gpu.step();
+        assert_eq!(cpu.hash(), first.hash(), "tick {t}: resumed on the CPU");
+        same_light(t, &first.light, &gpu.light);
+        assert_eq!(first.world.tallies, gpu.world.tallies, "tick {t}: tallies");
+        assert_eq!(first.hash(), gpu.hash(), "tick {t}: resumed on the GPU");
+        assert_eq!((gpu.energy_gap(), gpu.mass_gap()), (0, 0), "tick {t}: books");
+    }
 }
 
 #[test]
@@ -190,6 +228,8 @@ fn too_few_packet_slots_grow_and_give_the_same_result() {
     let mut gpu = campfire_at_night();
     let mut g = match GpuRadiation::new(&gpu.world) { Ok(g) => g, Err(e) => return no_gpu(e) };
     g.capacity = [8, 8, 2];
+    // (The first tick traces every part, three in passes of their own, each
+    // checked against the slots.)
     let g = Arc::new(Mutex::new(g));
     let g2 = g.clone();
     gpu.radiate_hook = Some(Box::new(move |w, sky, light| g2.lock().unwrap().radiate(w, sky, light)));

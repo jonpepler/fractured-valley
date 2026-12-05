@@ -3,8 +3,8 @@
 // integer compute shaders, bit for bit, with the Monte Carlo packets method.
 //
 //   1. rad_optics: each cell's optics byte (clear, opaque).
-//   2. rad_count: each cell's emission (and, on the ticks the steady sources
-//      are traced, their packets and beams), counted only.
+//   2. rad_count: each cell's emission (and the steady sources of the part
+//      traced in this pass: their packets and beams), counted only.
 //   3. rad_scan_local, rad_scan_bricks: an exclusive prefix sum of those
 //      counts over cells in cell order, so each cell's packets have fixed
 //      slots (never an atomic counter).
@@ -13,22 +13,31 @@
 //   5. rad_trace, rad_trace_steady, rad_trace_beams: one thread per packet
 //      or beam. Deposits are commutative 64-bit integer adds (u32 atomics,
 //      the carry by hand), so the totals don't depend on the order.
-//   6. rad_settle: each cell gives up what it emitted and keeps what it
-//      absorbed; the steady sources' deposits are cached for the ticks until
-//      they are next traced.
+//   6. rad_settle: the traced part's deposits replace that part in the
+//      steady cache; each cell gives up what it emitted and keeps what it
+//      absorbed, the sum of the cache's parts included.
+//
+// A tick traces one part of the steady sources (U.part, rad::steady_part),
+// in the same pass as the emission. With no cache yet it traces all four:
+// first the other three, each in a pass of its own that only stores its
+// part (U.emit == 0), then the tick's own pass.
 //
 // The world's cells are uploaded in fv-core's own cell order (brick by
 // brick), so a cell's index is the one the CPU seeds its streams with.
 
 struct RadParams {
     n: u32, nx: u32, ny: u32, nz: u32,
-    bx: u32, by: u32, bricks: u32, refresh: u32,
+    // The part of the steady sources this pass traces (0..4).
+    bx: u32, by: u32, bricks: u32, part: u32,
     cap_p: u32, cap_s: u32, cap_b: u32,
     // Nonzero: the cells come from (rad_gather) and the results go to the
     // brick pool's state (binding 8), its copy at word `pool_copy`.
     pool: u32, pool_copy: u32,
     // Scatter slots per beam (see rad_trace_scatter).
-    scat_k: u32, pad3: u32, pad4: u32,
+    scat_k: u32,
+    // 1: the tick's pass (emission, tracing, settling the cells); 0: a pass
+    // that only traces a part of the steady sources and stores it.
+    emit: u32, pad4: u32,
 }
 @group(0) @binding(0) var<uniform> U: RadParams;
 // Each cell's stores (CW words, see `load`).
@@ -37,7 +46,8 @@ struct RadParams {
 // fv-core's tables (offsets R_* set by the host).
 @group(0) @binding(2) var<storage, read> tab: array<u32>;
 // Per cell 3 counts (then their offsets within the brick), the optics
-// bytes, per brick 3 sums (then offsets), the 3 totals, 9 indirect words.
+// bytes, per brick 3 sums (then offsets), the 3 totals, 12 indirect words,
+// then the 3 totals' highest over this tick's passes (for the host).
 @group(0) @binding(3) var<storage, read_write> scr: array<u32>;
 // The packets (PW words each): the emitted, then the steady ones, then the
 // beams (BW words each), then each beam's scatter slots (U.scat_k packets a
@@ -49,7 +59,9 @@ struct RadParams {
 // sources' per cell 10 (gas, solid, light ×3), then per brick 6 (escaped,
 // escaped from the steady sources, came in from the sky and surroundings).
 @group(0) @binding(6) var<storage, read_write> acc: array<atomic<u32>>;
-// The steady sources' cache, per cell 10 words: to_solid, to_gas, light ×3.
+// The steady sources' cache, part by part: per cell 10 words (to_solid,
+// to_gas, light ×3), 10·n a part; then per part and brick 4 words (came
+// in, went out), written by the pass that traced the part, for the host.
 @group(0) @binding(7) var<storage, read_write> stc: array<u32>;
 // The brick pool's state (pool.rs's layout: P_* set by the host), when
 // radiation runs on the state the other phases left on the GPU.
@@ -646,14 +658,17 @@ fn side_moon(i: u32, p: vec3<i32>, axis: u32) -> I {
     return sum4(e);
 }
 
-// rad::radiate's per-cell work: emission, then the steady sources on their ticks.
+// rad::steady_part: 2×2 tiles of the four parts on every face of the box.
+fn steady_part(p: vec3<i32>) -> u32 { let q = vec3<u32>(p) & vec3<u32>(1u); return (q.x | (q.y << 1u)) ^ (3u * q.z); }
+
+// rad::radiate's per-cell work: emission, then the steady sources of this pass's part.
 fn emit_all(i: u32) {
     let p = coords(i);
     let x = load(i); let s = subst(x.sub);
     let opq = (opt_at(i) & OPT_OPAQUE) != 0u;
     cbrick = i / 512u;
-    emit_cell(i, p, x, s, opq);
-    if (U.refresh == 0u) {
+    if (U.emit != 0u) { emit_cell(i, p, x, s, opq); }
+    if (steady_part(p) != U.part) {
         if (wr_on) { outb[i * EW + 12u] = 0u; outb[i * EW + 13u] = 0u; }
         return;
     }
@@ -758,7 +773,7 @@ fn rad_scan_bricks(@builtin(local_invocation_index) t: u32) {
         for (var k = 0u; k < 4u; k++) {
             // The fourth: the beams' scatter slots.
             let kk = min(k, 2u);
-            if (k < 3u) { scr[tot + k] = a[k]; }
+            if (k < 3u) { scr[tot + k] = a[k]; scr[tot + 15u + k] = max(scr[tot + 15u + k], a[k]); }
             var groups = (min(a[kk], caps[kk]) + 63u) / 64u;
             if (k == 3u) { groups = (min(a[2], caps[2]) * U.scat_k + 63u) / 64u; }
             let gx = min(groups, 65535u);
@@ -1052,19 +1067,29 @@ fn rad_settle(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg
     if (i >= U.n) { return; }
     var x = load(i); let s = subst(x.sub);
     let d = 12u * i;
-    var st_solid: I; var st_gas: I; var st_light: array<I, 3>;
-    if (U.refresh != 0u) {
-        let sd = 12u * U.n + 10u * i;
-        st_solid = add(accw(sd + 2u), ow(i * EW + 12u));
-        st_gas = accw(sd);
-        for (var b = 0u; b < 3u; b++) { st_light[b] = accw(sd + 4u + 2u * b); }
-        let o = 10u * i;
-        stc[o] = st_solid.x; stc[o + 1u] = st_solid.y; stc[o + 2u] = st_gas.x; stc[o + 3u] = st_gas.y;
-        for (var b = 0u; b < 3u; b++) { stc[o + 4u + 2u * b] = st_light[b].x; stc[o + 5u + 2u * b] = st_light[b].y; }
-    } else {
-        let o = 10u * i;
-        st_solid = I(stc[o], stc[o + 1u]); st_gas = I(stc[o + 2u], stc[o + 3u]);
-        for (var b = 0u; b < 3u; b++) { st_light[b] = I(stc[o + 4u + 2u * b], stc[o + 5u + 2u * b]); }
+    // This pass's part of the steady sources, into the cache.
+    let sd = 12u * U.n + 10u * i;
+    var st_solid = add(accw(sd + 2u), ow(i * EW + 12u));
+    var st_gas = accw(sd);
+    var st_light: array<I, 3>;
+    for (var b = 0u; b < 3u; b++) { st_light[b] = accw(sd + 4u + 2u * b); }
+    let o = 10u * U.n * U.part + 10u * i;
+    stc[o] = st_solid.x; stc[o + 1u] = st_solid.y; stc[o + 2u] = st_gas.x; stc[o + 3u] = st_gas.y;
+    for (var b = 0u; b < 3u; b++) { stc[o + 4u + 2u * b] = st_light[b].x; stc[o + 5u + 2u * b] = st_light[b].y; }
+    if (i % 512u == 0u) {
+        // Its brick's edge: came in, went out.
+        let b = i / 512u;
+        let eo = 40u * U.n + 4u * (U.bricks * U.part + b);
+        let came = accw(22u * U.n + 6u * b + 4u); let went = accw(22u * U.n + 6u * b + 2u);
+        stc[eo] = came.x; stc[eo + 1u] = came.y; stc[eo + 2u] = went.x; stc[eo + 3u] = went.y;
+    }
+    if (U.emit == 0u) { return; }
+    // And the other parts, as last traced.
+    for (var q = 0u; q < 4u; q++) {
+        if (q == U.part) { continue; }
+        let o = 10u * U.n * q + 10u * i;
+        st_solid = add(st_solid, I(stc[o], stc[o + 1u])); st_gas = add(st_gas, I(stc[o + 2u], stc[o + 3u]));
+        for (var b = 0u; b < 3u; b++) { st_light[b] = add(st_light[b], I(stc[o + 4u + 2u * b], stc[o + 5u + 2u * b])); }
     }
     let to_solid = add(accw(d + 2u), st_solid);
     let to_gas = add(accw(d), st_gas);

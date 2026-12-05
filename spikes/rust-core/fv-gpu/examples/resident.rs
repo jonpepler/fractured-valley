@@ -158,7 +158,7 @@ fn one_submit(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     let tick_gpu: Vec<f64> = log.iter().map(|r| r.0).collect();
     println!("flow (wind): its kernels in their own submit {:.1} ms, {:.0} % of the four phases' one-submit tick ({:.1} ms; best of {ticks})",
         best(&flow_gpu), 100.0 * best(&flow_gpu) / best(&tick_gpu), best(&tick_gpu));
-    println!("radiation (mean over steady and deposit-again ticks): GPU {:.1} ms, CPU {:.1} ms", mean(&gpu_rad), mean(&cpu_rad));
+    println!("radiation (mean over the ticks): GPU {:.1} ms, CPU {:.1} ms", mean(&gpu_rad), mean(&cpu_rad));
     println!("TICK: the four phases {:.1} ms on the GPU (one submit; flow {:.0} %) against {:.1} ms on the CPU ({:.1}x); whole tick, radiation on the GPU too, {:.1} ms against {:.1} ms (mean of {ticks}; {:.1}x); exact: {}",
         best(&gpu4), 100.0 * best(&flow_gpu) / best(&gpu4), best(&cpu4), best(&cpu4) / best(&gpu4), mean(&gpu_tick), mean(&cpu_tick), mean(&cpu_tick) / mean(&gpu_tick), same == ticks as usize && held == ticks as usize);
 }
@@ -176,30 +176,43 @@ fn whole(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     g.profile = std::env::var("PROFILE").is_ok();
     let g = g.install(&mut b);
     let (mut same, mut gpu_tick, mut cpu_tick, mut rows) = (0, Vec::new(), Vec::new(), Vec::new());
+    // When the GPU last finished work (the read-backs of the last `sync`):
+    // with PROFILE, each tick's line says how long it then sat idle (the
+    // CPU's reference tick and the checks run in between). A GPU that
+    // lowers its clock when idle runs the next submit (the four phases)
+    // slower after a long gap, which is not the kernels' own cost.
+    let mut gpu_done = Instant::now();
     for _ in 0..ticks {
-        let refresh = a.world.tick % fv_core::rad::STEADY_EVERY == 0;
+        let part = a.world.tick % fv_core::rad::STEADY_EVERY;
         let t0 = Instant::now();
         a.step();
         cpu_tick.push(t0.elapsed().as_secs_f64() * 1e3);
         let t0 = Instant::now();
+        let idle = (t0 - gpu_done).as_secs_f64() * 1e3;
         b.step();
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         gpu_tick.push(ms);
-        { let mut p = g.lock().unwrap(); let mut t = p.last; t.readback = p.sync_ms; p.sync_ms = 0.0; rows.push((refresh, ms, t, p.last_words));
-          if p.profile { println!("  tick {}: four phases {:.1} ms, radiation {:.1} ms, read-back {:.1} ms; packet slots {:?}", b.world.tick - 1, p.stage_ms[0], p.stage_ms[1], p.stage_ms[2], p.rad.capacity) } }
+        { let mut p = g.lock().unwrap(); let mut t = p.last; t.readback = p.sync_ms; p.sync_ms = 0.0; rows.push((part, ms, t, p.last_words, p.stage_ms));
+          if p.profile { println!("  tick {} (steady part {part}): four phases {:.1} ms, radiation {:.1} ms, read-back {:.1} ms; GPU idle {idle:.1} ms before; packet slots {:?}", b.world.tick - 1, p.stage_ms[0], p.stage_ms[1], p.stage_ms[2], p.rad.capacity) } }
         b.sync();
+        gpu_done = Instant::now();
         g.lock().unwrap().sync_ms = 0.0;
         if a.hash() == b.hash() && a.flow == b.flow && a.light.incident == b.light.incident && a.light.glow == b.light.glow { same += 1 }
     }
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
     let reruns = g.lock().unwrap().reruns;
     println!("{ticks} ticks ({}): {same} hashes, flows and light equal; reruns {reruns:?}; gaps {} {}", if resident { "state resident on the GPU" } else { "state up and back each tick" }, b.energy_gap(), b.mass_gap());
-    for refresh in [true, false] {
-        let rs: Vec<_> = rows.iter().filter(|r| r.0 == refresh).collect();
+    // By the part of the steady sources each tick traced. The columns: the
+    // CPU packing uploads and recording commands; writing uploads; the
+    // GPU's work waited for (with PROFILE, each stage's submit waited for in
+    // turn) and the read-back; unpacking; bringing the CPU's copy up to date.
+    for part in 0..fv_core::rad::STEADY_EVERY {
+        let rs: Vec<_> = rows.iter().filter(|r| r.0 == part).collect();
         if rs.is_empty() { continue }
         let m = |f: &dyn Fn(&fv_gpu::Timings) -> f64| rs.iter().map(|r| f(&r.2)).sum::<f64>() / rs.len() as f64;
-        println!("  {} ({} ticks): GPU tick {:.1} ms (mean) | pack {:.1}, upload {:.1}, submit + kernels + read-back {:.1}, unpack {:.1}, sync for the CPU {:.1} | {:.1} MB read back",
-            if refresh { "steady sources traced" } else { "steady sources deposited again" }, rs.len(), rs.iter().map(|r| r.1).sum::<f64>() / rs.len() as f64,
+        let stages = if g.lock().unwrap().profile { let s = |k: usize| rs.iter().map(|r| r.4[k]).sum::<f64>() / rs.len() as f64; format!(" (four phases {:.1}, radiation {:.1}, read-back {:.1})", s(0), s(1), s(2)) } else { String::new() };
+        println!("  steady part {part} traced ({} ticks): GPU tick {:.1} ms (mean) | CPU prep {:.1}, upload {:.1}, GPU wait + read-back {:.1}{stages}, unpack {:.1}, sync for the CPU {:.1} | {:.1} MB read back",
+            rs.len(), rs.iter().map(|r| r.1).sum::<f64>() / rs.len() as f64,
             m(&|t| t.prepare), m(&|t| t.upload), m(&|t| t.compute), m(&|t| t.unpack), m(&|t| t.readback), rs.iter().map(|r| r.3 as f64 * 4e-6).sum::<f64>() / rs.len() as f64);
     }
     println!("TICK: whole tick, the five phases in one submit on the GPU, {:.1} ms against {:.1} ms on the CPU (mean of {ticks}; {:.1}x); exact: {}",

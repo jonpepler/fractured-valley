@@ -10,6 +10,10 @@ libm = "0.2"
 rapier3d = { version = "0.36", features = ["enhanced-determinism"] }
 rayon = { version = "1.10", optional = true }
 
+[dev-dependencies]
+# Running the same scene on thread pools of different sizes (tests).
+rayon = "1.10"
+
 [features]
 default = ["parallel"]
 parallel = ["dep:rayon"]

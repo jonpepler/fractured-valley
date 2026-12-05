@@ -42,8 +42,9 @@ pub struct GpuTick {
     fresh: Vec<bool>,
     /// The CPU's light (glow, incident, dose) is up to date.
     light_fresh: bool,
-    /// The CPU's steady cache's per-cell arrays are up to date.
-    steady_fresh: bool,
+    /// The parts of the CPU's steady cache whose per-cell arrays are not
+    /// up to date (a bit each).
+    steady_stale: u8,
     /// The state a tick started from (one copy and the solid group), for
     /// running it again (resident).
     backup: Option<wgpu::Buffer>,
@@ -67,7 +68,7 @@ impl GpuTick {
     pub fn new(w: &World, pool: PoolDiffusion) -> GpuTick {
         let layout = PoolLayout { copy_words: pool.copy_words, heat_base: pool.heat_base(), compact: pool.compact };
         let rad = GpuRadiation::on_pool(pool.device.clone(), pool.queue.clone(), w, &pool.state, &pool.slot_of, layout);
-        GpuTick { rad, on_gpu: None, fresh: vec![true; w.bricks()], light_fresh: true, steady_fresh: true, backup: None, resident: false, last: Timings::default(), reruns: [0; 2], last_words: 0, sync_ms: 0.0, profile: false, stage_ms: [0.0; 3], pool }
+        GpuTick { rad, on_gpu: None, fresh: vec![true; w.bricks()], light_fresh: true, steady_stale: 0, backup: None, resident: false, last: Timings::default(), reruns: [0; 2], last_words: 0, sync_ms: 0.0, profile: false, stage_ms: [0.0; 3], pool }
     }
 
     /// Puts it in `sim`: the whole-tick hook, and (resident) the cells hook.
@@ -108,7 +109,7 @@ impl GpuTick {
             }
             None => { self.pool.upload(w, &mut t); 0 }
         };
-        let refresh = self.rad.prepare(w, sky, light, &mut t);
+        let mask = self.rad.prepare(w, sky, light, &mut t);
         let t0 = Instant::now();
         let nb = flow.vel.len();
         let (tw, sw) = (self.pool.tally_words(), self.pool.copy_words + self.pool.solid_words());
@@ -118,7 +119,7 @@ impl GpuTick {
         let fl = tb + tw;
         let fg = fl + 5 * nb;
         let (items, out) = self.pool.tick_items(w, flow, max_steps, start, fl);
-        self.rad.write_params(w, refresh, Some(out));
+        self.rad.write_params(w, mask, Some(out));
         let mut back = Vec::new();
         if !self.resident {
             back.push(Item::Copy(Buf::State, out as usize * self.pool.copy_words, Buf::Read, 0, self.pool.copy_words));
@@ -137,26 +138,33 @@ impl GpuTick {
             enc.copy_buffer_to_buffer(&self.pool.state, 2 * cw, bk, cw, (self.pool.solid_words() * 4) as u64);
         }
         self.pool.encode(&mut enc, &items);
+        // With `profile`, the time waited for each stage's submit goes to
+        // `compute` (and `stage_ms`), not to `prepare`, which is the CPU's
+        // own work: packing the uploads and recording the commands.
+        let mut waited = 0.0;
         let t1 = Instant::now();
         if self.profile {
             // Each part in its own submit, waited for.
             self.pool.queue.submit([enc.finish()]);
             self.pool.wait();
             self.stage_ms[0] = ms(t1);
+            waited += self.stage_ms[0];
             enc = self.pool.device.create_command_encoder(&Default::default());
         }
         let t1 = Instant::now();
-        self.rad.encode(&mut enc, refresh, true);
+        self.rad.encode(&mut enc, mask, true);
         if self.profile {
             self.pool.queue.submit([enc.finish()]);
             self.pool.wait();
             self.stage_ms[1] = ms(t1);
+            waited += self.stage_ms[1];
             enc = self.pool.device.create_command_encoder(&Default::default());
         }
         let t1 = Instant::now();
         self.pool.encode(&mut enc, &back);
-        let rwords = self.rad.encode_read(&mut enc, refresh, what, !self.resident);
-        t.prepare += ms(t0);
+        let rwords = self.rad.encode_read(&mut enc, mask, what, !self.resident);
+        t.prepare += ms(t0) - waited;
+        t.compute += waited;
         let t0 = Instant::now();
         self.pool.queue.submit([enc.finish()]);
         let mut data = self.pool.read_words(fg + 5);
@@ -186,7 +194,8 @@ impl GpuTick {
             self.pool.set_newest(None);
             self.fresh.fill(true);
             self.light_fresh = true;
-            if refresh { self.steady_fresh = true }
+            // (The parts traced this tick were read back.)
+            self.steady_stale &= !mask;
             self.last = t;
             return;
         }
@@ -195,11 +204,11 @@ impl GpuTick {
             // gathered, which the pool's state no longer is), with more.
             self.reruns[1] += 1;
             let t0 = Instant::now();
-            self.rad.write_params(w, refresh, Some(out));
+            self.rad.write_params(w, mask, Some(out));
             let mut enc = self.pool.device.create_command_encoder(&Default::default());
-            self.rad.encode(&mut enc, refresh, false);
+            self.rad.encode(&mut enc, mask, false);
             self.pool.encode(&mut enc, &back);
-            let again = self.rad.encode_read(&mut enc, refresh, what, !self.resident);
+            let again = self.rad.encode_read(&mut enc, mask, what, !self.resident);
             assert_eq!(again, rwords);
             self.pool.queue.submit([enc.finish()]);
             data = self.pool.read_words(fg + 5);
@@ -211,13 +220,14 @@ impl GpuTick {
         PoolDiffusion::unpack_flow(&data[fl..fg], flow);
         self.pool.add_tallies(w, &data[tb..tb + tw]);
         if !self.resident { self.unpack_cells(w, &data, 0) }
-        self.rad.unpack(w, light, &rdata, refresh, what, !self.resident);
+        self.rad.unpack(w, light, &rdata, mask, what, !self.resident);
         self.pool.set_newest(Some(out));
         if self.resident {
             self.on_gpu = Some(out);
             self.fresh.fill(false);
             self.light_fresh = false;
-            if refresh { self.steady_fresh = false }
+            // The parts traced this tick are on the GPU only.
+            self.steady_stale |= mask;
         }
         t.unpack += ms(t0);
         self.last = t;
@@ -280,7 +290,7 @@ impl GpuTick {
         }
         if need == Need::All {
             if !self.light_fresh { self.rad.read_light(light); self.light_fresh = true }
-            if !self.steady_fresh { self.rad.fill_steady(light); self.steady_fresh = true }
+            if self.steady_stale != 0 { self.rad.fill_steady(light, self.steady_stale); self.steady_stale = 0 }
         }
         self.sync_ms += ms(t0);
     }

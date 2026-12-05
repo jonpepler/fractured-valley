@@ -4,6 +4,9 @@
 //! light as the CPU every tick: with the state going up and coming back
 //! each tick, and with it kept on the GPU between ticks (resident), where
 //! commands, structure and a falling body change cells on the CPU mid-run.
+//! Each tick traces one part of the steady sources and deposits all four;
+//! every run here is long enough to replace each part at least twice, and
+//! the steady cache (every part) is compared whenever the light is.
 //!
 //! `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fv-gpu --test whole`
 use fv_core::cell::{Cell, CHAR, VOLATILE};
@@ -251,4 +254,37 @@ fn a_falling_post_is_the_same_with_the_state_kept_on_the_gpu() {
     b.sync();
     assert_eq!(a.hash(), b.hash(), "the end: sim hash differs");
     assert!(flew > 0, "the post fell while the GPU kept the state");
+}
+
+// ── the steady sources' cache across a checkpoint ───────────────────────
+
+/// A checkpoint taken mid-round of the steady sources' parts (part 3's turn
+/// next: parts 0–2 traced this round, part 3 last round) and resumed with
+/// the whole tick on the GPU, state resident: the GPU takes the cache's
+/// four parts from the checkpoint and goes on exactly as the run that was
+/// never stopped, every part replaced twice more.
+#[test]
+fn a_checkpoint_taken_mid_round_resumes_exactly_with_the_state_kept_on_the_gpu() {
+    let mut a = campfire_by_day();
+    for _ in 0..11 { a.step() }
+    assert_eq!(a.world.tick % fv_core::rad::STEADY_EVERY, 3);
+    let mut b = fv_core::checkpoint::import(&fv_core::checkpoint::export(&a));
+    assert_eq!(a.hash(), b.hash(), "the checkpoint holds the whole state");
+    let n = b.world.bricks();
+    let pool = match PoolDiffusion::with_mode(&b.world, shuffled(n, 23), Mode::Scratch, true) { Ok(p) => p, Err(e) => return no_gpu(e) };
+    let mut g = GpuTick::new(&b.world, pool);
+    g.resident = true;
+    let _g = g.install(&mut b);
+    for t in 11..21 {
+        a.step();
+        b.step();
+        assert_eq!(a.world.tallies, b.world.tallies, "tick {t}: tallies differ");
+        assert_eq!(a.books, b.books, "tick {t}: books differ");
+        if t % 3 == 0 || t == 20 {
+            b.sync();
+            same_light(t, &a.light, &b.light);
+            assert_eq!(a.hash(), b.hash(), "tick {t}: sim hash differs");
+            assert_eq!((b.energy_gap(), b.mass_gap()), (0, 0), "tick {t}: books");
+        }
+    }
 }

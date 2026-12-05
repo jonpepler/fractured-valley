@@ -291,3 +291,127 @@ fn soot_in_a_closed_box_at_one_temperature_neither_gains_nor_loses_in_any_band()
         assert!(gain.abs() < 0.05, "field, band {b}: soot gains {gain:+.4} of what it emits");
     }
 }
+
+/// The steady sources (sky, sun, the surroundings through the box's sides)
+/// are split into parts by where they enter the box; each tick traces one
+/// part afresh and deposits all of them. The first tick has no cache and
+/// traces every part; from then on each tick replaces only its own part,
+/// and a checkpoint taken mid-round brings back every part exactly.
+#[test]
+fn the_steady_sources_are_traced_a_part_a_tick_and_resume_exactly_from_a_checkpoint() {
+    use fv_core::rad::{steady_part, STEADY_EVERY, STEADY_PARTS};
+    let make = || {
+        let mut w = ground(16, 16, 4);
+        campfire(&mut w, 6, 6, 4);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        light_torch(&mut sim, 7, 7, 4, 20);
+        sim
+    };
+    // Every face of the box is tiled by all four parts.
+    for z in [0, 1] { let mut seen = [false; STEADY_PARTS]; for y in 0..2 { for x in 0..2 { seen[steady_part(x, y, z)] = true } } assert!(seen.iter().all(|&s| s)) }
+    let mut sim = make();
+    sim.step();
+    let st = sim.light.steady.as_deref().expect("the cache").clone();
+    assert_eq!(st.traced, [0; STEADY_PARTS], "the first tick traces every part");
+    assert!(st.parts.iter().all(|p| p.edge.iter().any(|e| e.0 > 0)), "every part brings light in");
+    for t in 1..10u64 {
+        let before = sim.light.steady.as_deref().unwrap().clone();
+        sim.step();
+        let after = sim.light.steady.as_deref().unwrap();
+        let k = (t % STEADY_EVERY) as usize;
+        for p in 0..STEADY_PARTS {
+            if p == k { assert_eq!(after.traced[p], t, "tick {t}: part {p} traced") } else { assert_eq!(after.parts[p], before.parts[p], "tick {t}: part {p} kept") }
+        }
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "tick {t}: books");
+        assert_eq!(sim.world.first_impossible(), None);
+    }
+    // Mid-round (part 2 next), out and back in: the same from then on.
+    let mut b = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
+    assert_eq!(sim.world.tick % STEADY_EVERY, 2);
+    assert_eq!(b.light.steady, sim.light.steady);
+    for t in 0..9 {
+        sim.step();
+        b.step();
+        assert_eq!(sim.hash(), b.hash(), "tick {t} after the checkpoint");
+    }
+}
+
+/// The parts are traced brick by brick on the thread pool, with deposits as
+/// integer sums: one thread or several give the same bits on every tick,
+/// over the first tick (every part at once) and two rounds of the parts.
+#[test]
+fn the_steady_parts_give_the_same_bits_on_any_number_of_threads() {
+    let run = |threads: usize| rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("pool").install(|| {
+        let mut w = ground(16, 8, 4);
+        campfire(&mut w, 6, 6, 4);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        light_torch(&mut sim, 7, 7, 4, 20);
+        (0..10).map(|_| { sim.step(); (sim.hash(), sim.light.steady.as_deref().expect("the cache").clone()) }).collect::<Vec<_>>()
+    });
+    let base = run(4);
+    for threads in [1, 2, 3] { assert!(run(threads) == base, "{threads} threads differ from 4") }
+}
+
+/// Every part of the cache is in the sim's hash: its tick, its deposits and
+/// its edge (a change to any one part, even where the others hold nothing,
+/// changes the hash).
+#[test]
+fn every_part_of_the_steady_cache_is_in_the_hash() {
+    let mut sim = Sim::new(ground(16, 8, 4), Sky::afternoon());
+    for _ in 0..6 { sim.step() }
+    let bytes = fv_core::checkpoint::export(&sim);
+    let h = sim.hash();
+    let changed = |f: &dyn Fn(&mut fv_core::rad::Steady)| {
+        let mut b = fv_core::checkpoint::import(&bytes);
+        assert_eq!(b.hash(), h);
+        f(b.light.steady.as_deref_mut().expect("the cache"));
+        b.hash() != h
+    };
+    for k in 0..fv_core::rad::STEADY_PARTS {
+        assert!(changed(&|s| s.traced[k] += 1), "part {k}: its tick");
+        assert!(changed(&|s| s.parts[k].deposits[0][0] += 1), "part {k}: to_solid");
+        assert!(changed(&|s| { let d = s.parts[k].deposits.last_mut().unwrap(); d[1] += 1 }), "part {k}: to_gas");
+        assert!(changed(&|s| s.parts[k].edge[0].0 += 1), "part {k}: came in");
+        assert!(changed(&|s| s.parts[k].edge[0].1 += 1), "part {k}: went out");
+    }
+}
+
+/// An edit mid-round (a roof over the whole box, through `World::set`): each
+/// part keeps depositing what it last traced until its turn, then follows
+/// the edit, so within one round the ground under the roof is in shade; the
+/// books stay exact on every tick (the edit itself is off the books).
+#[test]
+fn after_an_edit_each_part_follows_it_on_its_turn_with_exact_books() {
+    use fv_core::rad::{STEADY_EVERY, STEADY_PARTS};
+    let mut sim = Sim::new(ground(16, 8, 4), Sky::afternoon());
+    for _ in 0..6 { sim.step() }
+    // The ground's surface in the middle of the box, 4 × 4 cells.
+    let at: Vec<usize> = (6..10).flat_map(|y| (6..10).map(move |x| (x, y))).map(|(x, y)| sim.world.idx(x, y, 3)).collect();
+    let part_on = |p: &fv_core::rad::SteadyPart| at.iter().map(|&i| p.get(i)[0]).sum::<i64>();
+    let on_ground = |sim: &Sim| sim.light.steady.as_deref().unwrap().parts.iter().map(|p| part_on(p)).sum::<i64>();
+    let before = on_ground(&sim);
+    assert!(before > 0, "the afternoon sun and sky reach the ground");
+    let subs = sim.world.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+    for y in 0..16 { for x in 0..16 { sim.world.set(x, y, 6, stone) } }
+    // An edit is outside the books (it makes matter): from here on they
+    // stay exactly where the edit left them.
+    let gaps = (sim.energy_gap(), sim.mass_gap());
+    assert!(gaps != (0, 0), "the edit is off the books");
+    let mut kept = sim.light.steady.as_deref().unwrap().clone();
+    for t in 0..STEADY_EVERY {
+        let k = (sim.world.tick % STEADY_EVERY) as usize;
+        sim.step();
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), gaps, "tick {t} after the edit: books");
+        assert_eq!(sim.world.first_impossible(), None);
+        let st = sim.light.steady.as_deref().unwrap();
+        for p in 0..STEADY_PARTS {
+            if p == k { assert!(part_on(&st.parts[p]) < part_on(&kept.parts[p]), "tick {t}: part {p}, traced, is shaded by the roof") }
+            else { assert_eq!(st.parts[p], kept.parts[p], "tick {t}: part {p} as last traced") }
+        }
+        if t + 1 < STEADY_EVERY { assert!(on_ground(&sim) > before / 8, "tick {t}: the parts not yet traced still light it") }
+        kept = st.clone();
+    }
+    let after = on_ground(&sim);
+    assert!(after * 8 < before, "a round after the edit the ground is in shade: {after} µJ against {before} µJ");
+}

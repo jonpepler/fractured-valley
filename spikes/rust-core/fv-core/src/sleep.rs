@@ -56,10 +56,16 @@
 //!    as they were, and no hook replaces a phase that writes cells (the GPU's
 //!    or a peer's: those step every brick and don't report changes).
 //!
-//! The steady sources' light (`rad::Steady`), traced every few ticks and
-//! deposited on the ticks between, needs no rule of its own: it lands only
-//! on cells beside open air or at the box's edges, and B's cells were left
-//! unchanged by last tick's radiation, so what they received was nothing.
+//! The steady sources' light (`rad::Steady`), each part traced every few
+//! ticks and deposited on the ticks between, needs no rule of its own. B's
+//! cells were unchanged last tick (rule 2), and every part's deposits are
+//! non-negative, so every part deposited last tick held 0 for B's cells. The
+//! one part retraced this tick enters only at the box's sides and top
+//! (never B's cells, rule 1) and stops at the first opaque surface, so with
+//! opaque cells all around B (rule 2) it holds 0 for them too. (Opacity
+//! alone isn't enough: a part traced a few ticks before a nearby cell
+//! turned opaque can still hold light for B's cells; rule 2's "unchanged
+//! last tick" is what keeps B from sleeping while it does.)
 //!
 //! Waking:
 //! - a command or an edit ([`World::set`], [`World::get_mut`]) to a cell
