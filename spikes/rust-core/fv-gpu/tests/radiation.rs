@@ -203,3 +203,25 @@ fn too_few_packet_slots_grow_and_give_the_same_result() {
     let cap = g.lock().unwrap().capacity;
     assert!(cap[0] > 8 && cap[1] > 8, "the slots grew: {cap:?}");
 }
+
+/// The beams' scatters traced by the beams themselves (no scatter slots)
+/// and with one slot a beam (most traced by rad_trace_scatter, the rest by
+/// the beam): the same, sunlight on the valley. (The moonlit mist above,
+/// with the default slots, has beams with more scatters than slots.)
+#[test]
+fn beam_scatters_are_the_same_wherever_they_are_traced() {
+    for k in [0, 1] {
+        let mut cpu = Sim::new(valley(7, 32, 32, 60).world, Sky::afternoon());
+        let mut gpu = Sim::new(valley(7, 32, 32, 60).world, Sky::afternoon());
+        let mut g = match GpuRadiation::new(&gpu.world) { Ok(g) => g, Err(e) => return no_gpu(e) };
+        g.set_scatter_slots(k);
+        gpu.radiate_hook = Some(Box::new(move |w, sky, light| g.radiate(w, sky, light)));
+        for t in 0..9 {
+            cpu.step();
+            gpu.step();
+            same_light(t, &cpu.light, &gpu.light);
+            assert_eq!(cpu.hash(), gpu.hash(), "{k} slots, tick {t}");
+            assert_eq!(cpu.world.tallies, gpu.world.tallies, "{k} slots, tick {t}");
+        }
+    }
+}

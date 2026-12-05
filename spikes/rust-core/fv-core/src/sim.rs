@@ -25,6 +25,19 @@ pub enum Command {
     Gas { x: u16, y: u16, z: u16, mass: Mass },
 }
 
+/// What a [`Sim::cells_hook`] must bring up to date in the CPU's copy of
+/// the world before the CPU reads it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Need<'a> {
+    /// These bricks' cells (this tick's commands are about to change them).
+    Bricks(&'a [usize]),
+    /// Every cell (structure or falling bodies are about to read them).
+    Cells,
+    /// Every cell and the light (the steady cache included): a caller
+    /// (a test, the renderer, a peer) is about to read the whole state.
+    All,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Scheduled { pub tick: u64, pub peer: u16, pub seq: u32, pub command: Command }
 
@@ -59,6 +72,18 @@ pub struct Sim {
     /// given the sky and the light kept between ticks), e.g. with the
     /// GPU's. It must leave the world and the light exactly as it would.
     pub radiate_hook: Option<Box<dyn FnMut(&mut World, &Sky, &mut Light) + Send>>,
+    /// Replaces diffusion, the flow, carrying, the reaction and radiation
+    /// together (given the flow, the most carrying sub-steps allowed, the
+    /// sky and the light), for a GPU that runs all five in one go. It must
+    /// leave the world, the flow and the light exactly as those phases
+    /// would (or, with a `cells_hook`, leave them so once that hook has
+    /// brought the CPU's copy up to date). Not with `flames`.
+    pub tick_all_hook: Option<Box<dyn FnMut(&mut World, &mut Flow, i64, &Sky, &mut Light) + Send>>,
+    /// For a GPU that keeps the state between ticks: called before the CPU
+    /// reads cells (this tick's commands, structure, falling bodies, and
+    /// [`Sim::sync`]) to bring its copy up to date. The CPU's edits are
+    /// found with `World::sleep.take_edited`.
+    pub cells_hook: Option<Box<dyn FnMut(&mut World, &mut Light, Need) + Send>>,
     /// Pieces that came loose and are falling.
     pub bodies: Bodies,
     /// Look at what holds things up every this many ticks.
@@ -107,7 +132,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -120,8 +145,23 @@ impl Sim {
         self.queue.sort_by_key(|s| (s.tick, s.peer, s.seq));
     }
 
+    /// Brings the world and the light up to date when a `cells_hook` keeps
+    /// them elsewhere between ticks (no-op otherwise): call it before
+    /// reading or editing the world, or the hash, between ticks.
+    pub fn sync(&mut self) {
+        if let Some(h) = self.cells_hook.as_mut() { h(&mut self.world, &mut self.light, Need::All) }
+    }
+
     pub fn step(&mut self) {
         timed!(self, 6, self.step_before_diffuse());
+        if let Some(h) = self.tick_all_hook.as_mut() {
+            assert!(self.flames.is_none(), "tick_all_hook doesn't record flames");
+            timed!(self, 0, h(&mut self.world, &mut self.flow, self.advect_steps, &self.sky, &mut self.light));
+            self.step_after_radiate();
+            #[cfg(feature = "phase-timing")]
+            { self.clock.ticks += 1; self.clock.cells = self.world.cells.len() }
+            return;
+        }
         if let Some(h) = self.tick_hook.as_mut() {
             timed!(self, 0, h(&mut self.world, &mut self.flow, self.advect_steps));
             self.step_after_react();
@@ -154,8 +194,19 @@ impl Sim {
         self.queue = later;
         // Which bricks sleep through this tick (see `sleep`): none while a
         // hook replaces a phase that writes cells.
-        let allowed = self.diffuse_hook.is_none() && self.advect_hook.is_none() && self.react_hook.is_none() && self.tick_hook.is_none() && self.radiate_hook.is_none();
+        let allowed = self.diffuse_hook.is_none() && self.advect_hook.is_none() && self.react_hook.is_none() && self.tick_hook.is_none() && self.radiate_hook.is_none() && self.tick_all_hook.is_none();
         w.sleep_begin(allowed);
+        // The cells the commands change, brought up to date first.
+        if let Some(h) = self.cells_hook.as_mut() {
+            let mut bricks: Vec<usize> = due.iter().filter_map(|s| {
+                let (Command::Heat { x, y, z, .. } | Command::Gas { x, y, z, .. }) = s.command;
+                let (x, y, z) = (x as usize, y as usize, z as usize);
+                (x < w.nx && y < w.ny && z < w.nz).then(|| w.idx(x, y, z) / crate::world::BRICK_CELLS)
+            }).collect();
+            bricks.sort_unstable();
+            bricks.dedup();
+            if !bricks.is_empty() { h(w, &mut self.light, Need::Bricks(&bricks)) }
+        }
         for s in due { apply(w, &mut self.books, s.command) }
         // Whatever the commands (or edits since the last tick) touched wakes.
         w.sleep_after_commands();
@@ -198,14 +249,22 @@ impl Sim {
             Some(h) => h(w, &self.sky, &mut self.light),
             None => rad::radiate_by(self.radiation, w, &self.sky, &mut self.light),
         });
+        self.step_after_radiate();
+    }
+
+    /// The rest of a tick after radiation: structure and bodies, the books.
+    fn step_after_radiate(&mut self) {
+        let w = &mut self.world;
         timed!(self, 5, {
             // What holds things up; whatever came loose starts to fall.
             if w.tick % self.structure_every == 0 {
+                if let Some(h) = self.cells_hook.as_mut() { h(w, &mut self.light, Need::Cells) }
                 let report = structure::settle(w);
                 let mut tally = Default::default();
                 for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
                 self.books.record(&tally);
             }
+            if self.bodies.in_flight() { if let Some(h) = self.cells_hook.as_mut() { h(w, &mut self.light, Need::Cells) } }
             self.bodies.step(w, &mut self.books);
         });
         for t in &w.tallies { self.books.record(t) }

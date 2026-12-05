@@ -1,7 +1,10 @@
-//! Diffusion, the flow, carrying and reaction on the GPU for whole ticks of the dead
-//! tree, in one submit a tick (PHASES=1: phase by phase, the state staying on
-//! the GPU from one phase to the next): hashes against the CPU every tick,
-//! and where the time goes.
+//! The dead tree's whole ticks on the GPU: diffusion, the flow, carrying,
+//! the reaction and radiation in one submit a tick (`GpuTick`; RESIDENT=1:
+//! the state kept on the GPU between ticks), hashes against the CPU every
+//! tick, and where the time goes. FOUR=1: the four phases in one submit
+//! and radiation in its own (`PoolDiffusion::tick` + `GpuRadiation`), as
+//! before `GpuTick`; PHASES=1: phase by phase, the state staying on the GPU
+//! from one phase to the next.
 //!
 //!     cargo run --release -p fv-gpu --example resident
 //! (no GPU: VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json)
@@ -27,7 +30,8 @@ fn main() {
     for _ in 0..at { a.step(); b.step() }
     let n = b.world.bricks();
     let mut pool = PoolDiffusion::with_mode(&b.world, shuffled(n, 3), Mode::Scratch, true).expect("GPU");
-    if std::env::var("PHASES").is_err() { return one_submit(a, b, pool, ticks) }
+    if std::env::var("FOUR").is_ok() { return one_submit(a, b, pool, ticks) }
+    if std::env::var("PHASES").is_err() { return whole(a, b, pool, ticks) }
     pool.carry_once = std::env::var("CARRY_TWICE").is_err();
     // The state comes back once a tick, after the reaction (EAGER=1: after every phase).
     pool.lazy = std::env::var("EAGER").is_err();
@@ -157,4 +161,47 @@ fn one_submit(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     println!("radiation (mean over steady and deposit-again ticks): GPU {:.1} ms, CPU {:.1} ms", mean(&gpu_rad), mean(&cpu_rad));
     println!("TICK: the four phases {:.1} ms on the GPU (one submit; flow {:.0} %) against {:.1} ms on the CPU ({:.1}x); whole tick, radiation on the GPU too, {:.1} ms against {:.1} ms (mean of {ticks}; {:.1}x); exact: {}",
         best(&gpu4), 100.0 * best(&flow_gpu) / best(&gpu4), best(&cpu4), best(&cpu4) / best(&gpu4), mean(&gpu_tick), mean(&cpu_tick), mean(&cpu_tick) / mean(&gpu_tick), same == ticks as usize && held == ticks as usize);
+}
+
+/// The whole tick's physics in one submit (`GpuTick`), against the CPU:
+/// one line for the whole tick. (Structure and falling bodies stay on the
+/// CPU.) With RESIDENT=1 the state stays on the GPU between ticks; the
+/// check against the CPU (a full read-back, `Sim::sync`) is outside the
+/// timed tick.
+fn whole(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
+    println!("adapter: {} ({:?})", pool.adapter_info.name, pool.adapter_info.device_type);
+    let resident = std::env::var("RESIDENT").is_ok();
+    let mut g = fv_gpu::whole::GpuTick::new(&b.world, pool);
+    g.resident = resident;
+    g.profile = std::env::var("PROFILE").is_ok();
+    let g = g.install(&mut b);
+    let (mut same, mut gpu_tick, mut cpu_tick, mut rows) = (0, Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..ticks {
+        let refresh = a.world.tick % fv_core::rad::STEADY_EVERY == 0;
+        let t0 = Instant::now();
+        a.step();
+        cpu_tick.push(t0.elapsed().as_secs_f64() * 1e3);
+        let t0 = Instant::now();
+        b.step();
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        gpu_tick.push(ms);
+        { let mut p = g.lock().unwrap(); let mut t = p.last; t.readback = p.sync_ms; p.sync_ms = 0.0; rows.push((refresh, ms, t, p.last_words));
+          if p.profile { println!("  tick {}: four phases {:.1} ms, radiation {:.1} ms, read-back {:.1} ms; packet slots {:?}", b.world.tick - 1, p.stage_ms[0], p.stage_ms[1], p.stage_ms[2], p.rad.capacity) } }
+        b.sync();
+        g.lock().unwrap().sync_ms = 0.0;
+        if a.hash() == b.hash() && a.flow == b.flow && a.light.incident == b.light.incident && a.light.glow == b.light.glow { same += 1 }
+    }
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    let reruns = g.lock().unwrap().reruns;
+    println!("{ticks} ticks ({}): {same} hashes, flows and light equal; reruns {reruns:?}; gaps {} {}", if resident { "state resident on the GPU" } else { "state up and back each tick" }, b.energy_gap(), b.mass_gap());
+    for refresh in [true, false] {
+        let rs: Vec<_> = rows.iter().filter(|r| r.0 == refresh).collect();
+        if rs.is_empty() { continue }
+        let m = |f: &dyn Fn(&fv_gpu::Timings) -> f64| rs.iter().map(|r| f(&r.2)).sum::<f64>() / rs.len() as f64;
+        println!("  {} ({} ticks): GPU tick {:.1} ms (mean) | pack {:.1}, upload {:.1}, submit + kernels + read-back {:.1}, unpack {:.1}, sync for the CPU {:.1} | {:.1} MB read back",
+            if refresh { "steady sources traced" } else { "steady sources deposited again" }, rs.len(), rs.iter().map(|r| r.1).sum::<f64>() / rs.len() as f64,
+            m(&|t| t.prepare), m(&|t| t.upload), m(&|t| t.compute), m(&|t| t.unpack), m(&|t| t.readback), rs.iter().map(|r| r.3 as f64 * 4e-6).sum::<f64>() / rs.len() as f64);
+    }
+    println!("TICK: whole tick, the five phases in one submit on the GPU, {:.1} ms against {:.1} ms on the CPU (mean of {ticks}; {:.1}x); exact: {}",
+        mean(&gpu_tick), mean(&cpu_tick), mean(&cpu_tick) / mean(&gpu_tick), same == ticks as usize && reruns[0] == 0);
 }

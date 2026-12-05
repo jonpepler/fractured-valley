@@ -13,8 +13,11 @@
 //! a float function of the air's, and the sunlight and skylight per column
 //! face) and uploads it as integers.
 //!
-//! The world's state is uploaded each call (the other phases' resident pool
-//! layout is not read yet), and the results are read back.
+//! [`GpuRadiation::radiate`] uploads the world's state each call and reads
+//! the results back. Made with [`GpuRadiation::on_pool`] it can instead run
+//! on the state a [`crate::pool::PoolDiffusion`] left on the GPU (see
+//! [`crate::whole`]): `rad_gather` copies the pool's cells into its own
+//! layout and `rad_settle` writes the results back into the pool.
 
 use crate::{constants, ms, Timings};
 use fv_core::rad::{self, Light, Sky, Steady};
@@ -35,12 +38,19 @@ const SUB_WORDS: usize = 24;
 const WC_WORDS: usize = 256;
 
 /// The kernels, in the order a tick runs them.
-const KERNELS: [&str; 9] = ["rad_optics", "rad_count", "rad_scan_local", "rad_scan_bricks", "rad_emit", "rad_trace", "rad_trace_steady", "rad_trace_beams", "rad_settle"];
+const KERNELS: [&str; 10] = ["rad_optics", "rad_count", "rad_scan_local", "rad_scan_bricks", "rad_emit", "rad_trace", "rad_trace_steady", "rad_trace_beams", "rad_settle", "rad_trace_scatter"];
+/// Scatter slots per beam (a beam with more traces the rest itself).
+const SCATTER_SLOTS: usize = 8;
+
+/// Where a brick pool keeps its state (pool.rs's layout), for `rad_gather`
+/// and `rad_settle` on the pool.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct PoolLayout { pub copy_words: usize, pub heat_base: usize, pub compact: bool }
 
 /// Where the tables are in the table buffer (word offsets), as WGSL constants.
-struct Layout { subs: usize, sigma: usize, bands: usize, sootb: usize, sootpm: usize, kir: usize, kvis: usize, heat: usize, cos: usize, sin: usize, abs: usize }
+struct Layout { subs: usize, sigma: usize, bands: usize, sootb: usize, sootpm: usize, kir: usize, kvis: usize, heat: usize, cos: usize, sin: usize, abs: usize, slots: usize }
 
-fn table_words(subs: &[Substance]) -> (Vec<u32>, Layout) {
+fn table_words(subs: &[Substance], slot_of: &[usize]) -> (Vec<u32>, Layout) {
     let t = tables();
     let mut v = vec![0u32; WC_WORDS];
     let p64 = |v: &mut Vec<u32>, x: i64| { v.push(x as u32); v.push((x as u64 >> 32) as u32) };
@@ -75,11 +85,13 @@ fn table_words(subs: &[Substance]) -> (Vec<u32>, Layout) {
     v.extend(s.iter().map(|&x| i32::try_from(x).expect("trig fits i32") as u32));
     let abs = v.len();
     for &x in rad::absorb_table() { p64(&mut v, x as i64) }
-    (v, Layout { subs: subs_at, sigma, bands, sootb, sootpm, kir, kvis, heat, cos, sin, abs })
+    let slots = v.len();
+    v.extend(slot_of.iter().map(|&s| s as u32));
+    (v, Layout { subs: subs_at, sigma, bands, sootb, sootpm, kir, kvis, heat, cos, sin, abs, slots })
 }
 
 /// fv-core's radiation constants and the table layout, as WGSL.
-fn rad_constants(l: &Layout) -> String {
+fn rad_constants(l: &Layout, pl: PoolLayout) -> String {
     let i = |v: i64| i32::try_from(v).expect("constant fits in i32");
     let u = |v: u64| u32::try_from(v).expect("constant fits in u32");
     let kappa: Vec<String> = (0..4).map(|b| i(rad::water_kappa(b)).to_string()).collect();
@@ -88,20 +100,22 @@ fn rad_constants(l: &Layout) -> String {
          const R_QUANTUM: u32 = {}u;\nconst R_VQUANTUM: u32 = {}u;\nconst R_MAXPER: u32 = {}u;\nconst R_STEPS: u32 = {}u;\nconst R_BOUNCES: u32 = {}u;\n\
          const R_WATER_KAPPA = array<i32, 4>({});\nconst R_WATER_ALB_IR: u32 = {}u;\nconst R_DROP_ALB_IR: u32 = {}u;\nconst R_DROP_ALB_VIS: u32 = {}u;\nconst R_WATER_PER_CELL: i32 = {};\n\
          const R_SOOT_DIV: i32 = {};\nconst R_DROP_DIV: i32 = {};\nconst R_VOL: i32 = {};\nconst R_FACE_MM2: i32 = {};\nconst R_SKIN_PERMILLE: i32 = {};\nconst R_CHAR_SH: i32 = {};\nconst R_WATER_SH: i32 = {};\nconst R_MAX_SIGMA: u32 = {}u;\n\
-         const R_FLAME_GLOW: i32 = {};\nconst R_FLAME_K: u32 = {}u;\nconst R_SUN_K: u32 = {}u;\n",
+         const R_FLAME_GLOW: i32 = {};\nconst R_FLAME_K: u32 = {}u;\nconst R_SUN_K: u32 = {}u;\n\
+         const P_SLOTS: u32 = {}u;\nconst P_COPY_WORDS: u32 = {}u;\nconst P_HEAT_BASE: u32 = {}u;\nconst P_COMPACT: u32 = {}u;\n",
         l.subs, l.sigma, l.bands, l.sootb, l.sootpm, l.kir, l.kvis, l.heat, l.cos, l.sin, l.abs,
         u(rad::QUANTUM as u64), u(rad::VISIBLE_QUANTUM as u64), u(rad::MAX_PER_CELL as u64), rad::MAX_STEPS, rad::MAX_BOUNCES,
         kappa.join(", "), u(rad::water_albedo(rad::IR)), u(rad::drop_albedo(rad::IR)), u(rad::drop_albedo(rad::RED)), i(WATER_PER_CELL.0),
         i(2_500 * FACE_MM2 / 10_000), i(16_667 * FACE_MM2 / 10_000), i(CELL_VOLUME_ML), i(FACE_MM2), i(fv_core::cell::SKIN_PERMILLE),
         i(CHAR_SPECIFIC_HEAT.0), i(WATER_SPECIFIC_HEAT.0), fv_core::tables::MAX_SIGMA,
         i(fv_core::chem::FLAME_GLOW.0), k_index(fv_core::chem::FLAME_GLOW.0), rad::SUN_K,
+        l.slots, pl.copy_words, pl.heat_base, pl.compact as u32,
     )
 }
 
 /// The radiation shader with fv-core's constants in front of it.
 pub fn rad_shader_source() -> String {
-    let (_, l) = table_words(&table());
-    constants() + &rad_constants(&l) + include_str!("common.wgsl") + include_str!("rad.wgsl")
+    let (_, l) = table_words(&table(), &[]);
+    constants() + &rad_constants(&l, PoolLayout::default()) + include_str!("common.wgsl") + include_str!("rad.wgsl")
 }
 
 /// What is the same for every cell this tick (rad.wgsl's W_* indices).
@@ -178,6 +192,12 @@ pub struct GpuRadiation {
     pipelines: Vec<wgpu::ComputePipeline>,
     bgl: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
+    /// rad_gather and its bind group (on a pool only).
+    gather: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
+    /// The pool's state (binding 8; a stand-in when not on a pool).
+    pool_state: wgpu::Buffer,
+    /// Words in one copy of the pool's state.
+    pool_copy_words: usize,
     params: wgpu::Buffer,
     cells: wgpu::Buffer,
     table: wgpu::Buffer,
@@ -192,6 +212,8 @@ pub struct GpuRadiation {
     bricks: usize,
     /// Packet slots: the emitted, the steady sources', the beams.
     pub capacity: [usize; 3],
+    /// Scatter slots per beam (`set_scatter_slots`).
+    scatter_slots: usize,
     /// The tick the steady cache on the GPU was traced on.
     steady_on_gpu: Option<u64>,
     /// Packets and beams of the last tick: emitted, steady, beams.
@@ -217,27 +239,39 @@ impl GpuRadiation {
 
     /// On a device shared with the other phases (e.g. [`crate::pool::PoolDiffusion`]'s).
     pub fn with_device(device: wgpu::Device, queue: wgpu::Queue, w: &World) -> GpuRadiation {
+        let ident: Vec<usize> = (0..w.bricks()).collect();
+        Self::build(device, queue, w, None, &ident, PoolLayout::default())
+    }
+
+    /// On a pool's device, able to run on the state it keeps (its buffer
+    /// `state`, laid out as `layout`, brick b in slot `slot_of[b]`).
+    pub fn on_pool(device: wgpu::Device, queue: wgpu::Queue, w: &World, state: &wgpu::Buffer, slot_of: &[usize], layout: PoolLayout) -> GpuRadiation {
+        Self::build(device, queue, w, Some(state), slot_of, layout)
+    }
+
+    fn build(device: wgpu::Device, queue: wgpu::Queue, w: &World, pool: Option<&wgpu::Buffer>, slot_of: &[usize], pl: PoolLayout) -> GpuRadiation {
         assert!(w.nx.max(w.ny).max(w.nz) < 1 << 14, "positions are kept in i32 (Q16 cells)");
         let n = w.cells.len();
         let bricks = w.bricks();
-        let (words, layout) = table_words(&w.subs);
-        let src = constants() + &rad_constants(&layout) + include_str!("common.wgsl") + include_str!("rad.wgsl");
+        let (words, layout) = table_words(&w.subs, slot_of);
+        let src = constants() + &rad_constants(&layout, pl) + include_str!("common.wgsl") + include_str!("rad.wgsl");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rad"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         use wgpu::BufferUsages as U;
         let buf = |label: &str, words: usize, usage: wgpu::BufferUsages| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (words.max(4) * 4) as u64, usage, mapped_at_creation: false });
         let params = buf("rad params", 16, U::UNIFORM | U::COPY_DST);
         let cells = buf("rad cells", n * CW, U::STORAGE | U::COPY_DST);
+        let pool_state = match pool { Some(b) => b.clone(), None => buf("rad no pool", 4, U::STORAGE) };
         let table = buf("rad table", words.len(), U::STORAGE | U::COPY_DST);
         queue.write_buffer(&table, 0, bytemuck::cast_slice(&words));
-        let scratch = buf("rad scratch", 4 * n + 3 * bricks + 12, U::STORAGE | U::COPY_SRC);
+        let scratch = buf("rad scratch", 4 * n + 3 * bricks + 15, U::STORAGE | U::COPY_SRC);
         let out = buf("rad out", n * (EW + RW), U::STORAGE | U::COPY_SRC);
         let acc = buf("rad deposits", 22 * n + 6 * bricks, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let steady = buf("rad steady", 10 * n, U::STORAGE | U::COPY_SRC | U::COPY_DST);
-        let indirect = buf("rad indirect", 9, U::INDIRECT | U::COPY_DST);
+        let indirect = buf("rad indirect", 12, U::INDIRECT | U::COPY_DST);
         let read = buf("rad read", n * (EW + RW) + 10 * n + 6 * bricks + 3, U::MAP_READ | U::COPY_DST);
         let capacity = [4 * n, 2 * n, 64 + n / 16];
-        let packets = Self::packet_buffer(&device, capacity);
-        let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..8u32).map(|b| wgpu::BindGroupLayoutEntry {
+        let packets = Self::packet_buffer(&device, capacity, SCATTER_SLOTS);
+        let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..9u32).map(|b| wgpu::BindGroupLayoutEntry {
             binding: b, visibility: wgpu::ShaderStages::COMPUTE, count: None,
             ty: wgpu::BindingType::Buffer {
                 ty: if b == 0 { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: b <= 2 } },
@@ -249,24 +283,44 @@ impl GpuRadiation {
         let pipelines = KERNELS.iter().map(|e| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(e), layout: Some(&layout), module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: None,
         })).collect();
-        let bind_group = Self::bind(&device, &bgl, [&params, &cells, &table, &scratch, &packets, &out, &acc, &steady]);
-        GpuRadiation { device, queue, pipelines, bgl, bind_group, params, cells, table, scratch, packets, out, acc, steady, indirect, read, n, bricks, capacity,
-            steady_on_gpu: None, counts: [0; 3], last: Timings::default(), profile: false, kernel_ms: Vec::new() }
+        let bind_group = Self::bind(&device, &bgl, [&params, &cells, &table, &scratch, &packets, &out, &acc, &steady, &pool_state]);
+        // rad_gather's own layout: the parameters, the table, the pool, the cells (written).
+        let gather = pool.map(|_| {
+            let e = |b: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry { binding: b, visibility: wgpu::ShaderStages::COMPUTE, count: None, ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None } };
+            let st = |ro| wgpu::BufferBindingType::Storage { read_only: ro };
+            let gl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rad gather"), entries: &[e(0, wgpu::BufferBindingType::Uniform), e(2, st(true)), e(8, st(false)), e(9, st(false))] });
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("rad gather"), bind_group_layouts: &[Some(&gl)], immediate_size: 0 });
+            let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("rad_gather"), layout: Some(&pl), module: &module, entry_point: Some("rad_gather"), compilation_options: Default::default(), cache: None });
+            let ent = [(0, &params), (2, &table), (8, &pool_state), (9, &cells)].map(|(b, x)| wgpu::BindGroupEntry { binding: b, resource: x.as_entire_binding() });
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rad gather"), layout: &gl, entries: &ent });
+            (pipe, bg)
+        });
+        GpuRadiation { device, queue, pipelines, bgl, bind_group, gather, pool_state, pool_copy_words: pl.copy_words, params, cells, table, scratch, packets, out, acc, steady, indirect, read, n, bricks, capacity,
+            scatter_slots: SCATTER_SLOTS, steady_on_gpu: None, counts: [0; 3], last: Timings::default(), profile: false, kernel_ms: Vec::new() }
     }
 
-    fn packet_buffer(device: &wgpu::Device, cap: [usize; 3]) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor { label: Some("rad packets"), size: (((cap[0] + cap[1]) * PW + cap[2] * BW) * 4) as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })
+    fn packet_buffer(device: &wgpu::Device, cap: [usize; 3], k: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor { label: Some("rad packets"), size: (((cap[0] + cap[1]) * PW + cap[2] * BW + cap[2] * k * PW + cap[2]) * 4) as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })
     }
 
-    fn bind(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, bufs: [&wgpu::Buffer; 8]) -> wgpu::BindGroup {
-        let entries: Vec<wgpu::BindGroupEntry> = (0..8).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: bufs[b].as_entire_binding() }).collect();
+    fn bind(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, bufs: [&wgpu::Buffer; 9]) -> wgpu::BindGroup {
+        let entries: Vec<wgpu::BindGroupEntry> = (0..9).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: bufs[b].as_entire_binding() }).collect();
         device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rad"), layout: bgl, entries: &entries })
     }
 
+    /// Scatter slots per beam: those a beam doesn't have, it traces
+    /// itself (none: every beam traces all its scatters itself). The
+    /// results are the same whatever the number.
+    pub fn set_scatter_slots(&mut self, k: usize) {
+        self.scatter_slots = k;
+        self.grow([0; 3]);
+    }
+    pub fn scatter_slots(&self) -> usize { self.scatter_slots }
+
     fn grow(&mut self, need: [usize; 3]) {
         for k in 0..3 { if need[k] > self.capacity[k] { self.capacity[k] = need[k] + need[k] / 4 + 1024 } }
-        self.packets = Self::packet_buffer(&self.device, self.capacity);
-        self.bind_group = Self::bind(&self.device, &self.bgl, [&self.params, &self.cells, &self.table, &self.scratch, &self.packets, &self.out, &self.acc, &self.steady]);
+        self.packets = Self::packet_buffer(&self.device, self.capacity, self.scatter_slots);
+        self.bind_group = Self::bind(&self.device, &self.bgl, [&self.params, &self.cells, &self.table, &self.scratch, &self.packets, &self.out, &self.acc, &self.steady, &self.pool_state]);
     }
 
     fn pack_cells(w: &World) -> Vec<u32> {
@@ -287,8 +341,41 @@ impl GpuRadiation {
     pub fn radiate(&mut self, w: &mut World, sky: &Sky, light: &mut Light) {
         let n = self.n;
         assert_eq!(w.cells.len(), n, "GpuRadiation was made for another world size");
-        assert!(!light.record_bands, "the GPU radiation doesn't keep the per-band view (Light::record_bands)");
         let mut t = Timings::default();
+        let t0 = Instant::now();
+        let cells = Self::pack_cells(w);
+        t.prepare = ms(t0);
+        let t0 = Instant::now();
+        self.queue.write_buffer(&self.cells, 0, bytemuck::cast_slice(&cells));
+        t.upload = ms(t0);
+        let refresh = self.prepare(w, sky, light, &mut t);
+        self.kernel_ms.clear();
+        let data = loop {
+            self.write_params(w, refresh, None);
+            let t0 = Instant::now();
+            self.run(refresh);
+            t.compute += ms(t0);
+            let t0 = Instant::now();
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            let words = self.encode_read(&mut enc, refresh, Back::Full, true);
+            self.queue.submit([enc.finish()]);
+            let data = map_words(&self.device, &self.read, words);
+            t.readback += ms(t0);
+            if self.fits(&data, words) { break data }
+            self.kernel_ms.clear();
+        };
+        let t0 = Instant::now();
+        self.unpack(w, light, &data, refresh, Back::Full, true);
+        t.unpack = ms(t0);
+        self.last = t;
+    }
+
+    /// Whether the steady sources are traced afresh this tick; uploads the
+    /// steady cache in `light` if the GPU doesn't hold it, and this tick's
+    /// world constants.
+    pub(crate) fn prepare(&mut self, w: &World, sky: &Sky, light: &Light, t: &mut Timings) -> bool {
+        let n = self.n;
+        assert!(!light.record_bands, "the GPU radiation doesn't keep the per-band view (Light::record_bands)");
         let t0 = Instant::now();
         let refresh = w.tick % rad::STEADY_EVERY == 0 || light.steady.as_ref().map_or(true, |s| s.to_solid.len() != n);
         // The steady cache the GPU deposits again must be the one in `light`.
@@ -302,65 +389,41 @@ impl GpuRadiation {
                 v
             })
         };
-        let cells = Self::pack_cells(w);
         let consts = world_constants(w, sky);
-        t.prepare = ms(t0);
+        t.prepare += ms(t0);
         let t0 = Instant::now();
-        self.queue.write_buffer(&self.cells, 0, bytemuck::cast_slice(&cells));
         self.queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&consts));
         if let Some(v) = &upload_steady { self.queue.write_buffer(&self.steady, 0, bytemuck::cast_slice(v)) }
-        t.upload = ms(t0);
-        self.kernel_ms.clear();
-        let data = loop {
-            let params: [u32; 16] = [n as u32, w.nx as u32, w.ny as u32, w.nz as u32, w.bx as u32, w.by as u32, self.bricks as u32, refresh as u32,
-                self.capacity[0] as u32, self.capacity[1] as u32, self.capacity[2] as u32, 0, 0, 0, 0, 0];
-            self.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
-            let t0 = Instant::now();
-            self.run(refresh);
-            t.compute += ms(t0);
-            let t0 = Instant::now();
-            let data = self.read_back(refresh);
-            t.readback += ms(t0);
-            let tot = n * (EW + RW) + 10 * n + 6 * self.bricks;
-            let need = [data[tot] as usize, data[tot + 1] as usize, data[tot + 2] as usize];
-            self.counts = need;
-            if (0..3).all(|k| need[k] <= self.capacity[k]) { break data }
-            // Too many packets for the slots: more slots, and the tick again.
-            self.grow(need);
-            self.kernel_ms.clear();
-        };
-        let t0 = Instant::now();
-        self.unpack(w, light, &data, refresh);
-        if refresh { self.steady_on_gpu = Some(w.tick) } else if upload_steady.is_some() { self.steady_on_gpu = light.steady.as_ref().map(|s| s.traced) }
-        t.unpack = ms(t0);
-        self.last = t;
+        if !refresh { self.steady_on_gpu = light.steady.as_ref().map(|s| s.traced) }
+        t.upload += ms(t0);
+        refresh
+    }
+
+    /// This tick's parameters; `pool`: the pool's state copy to run on.
+    pub(crate) fn write_params(&mut self, w: &World, refresh: bool, pool: Option<u32>) {
+        let n = self.n;
+        let pc = pool.map_or(0, |c| c as usize * self.pool_copy_words);
+        let params: [u32; 16] = [n as u32, w.nx as u32, w.ny as u32, w.nz as u32, w.bx as u32, w.by as u32, self.bricks as u32, refresh as u32,
+            self.capacity[0] as u32, self.capacity[1] as u32, self.capacity[2] as u32, pool.is_some() as u32, pc as u32, self.scatter_slots as u32, 0, 0];
+        self.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
+    }
+
+    /// Whether the last run's packets fitted their slots (`data`: a
+    /// read-back of `words` words, the totals last); if not, more slots.
+    pub(crate) fn fits(&mut self, data: &[u32], words: usize) -> bool {
+        let tot = words - 3;
+        let need = [data[tot] as usize, data[tot + 1] as usize, data[tot + 2] as usize];
+        self.counts = need;
+        if (0..3).all(|k| need[k] <= self.capacity[k]) { return true }
+        // Too many packets for the slots: more slots, and the tick again.
+        self.grow(need);
+        false
     }
 
     fn run(&mut self, refresh: bool) {
-        let n = self.n;
-        let cell_groups = dispatch_2d(n.div_ceil(64));
-        let brick_groups = dispatch_2d(self.bricks);
-        // (kernel, direct groups or indirect offset)
-        enum D { Direct((u32, u32)), Indirect(u64) }
-        let mut first: Vec<(usize, D)> = vec![(0, D::Direct(cell_groups)), (1, D::Direct(cell_groups)), (2, D::Direct(brick_groups)), (3, D::Direct((1, 1))), (4, D::Direct(cell_groups))];
-        let mut second: Vec<(usize, D)> = vec![(5, D::Indirect(0))];
-        if refresh { second.push((6, D::Indirect(12))); second.push((7, D::Indirect(24))) }
-        second.push((8, D::Direct(cell_groups)));
-        let ind_at = ((4 * n + 3 * self.bricks + 3) * 4) as u64;
-        let record = |enc: &mut wgpu::CommandEncoder, jobs: &[(usize, D)], pipelines: &[wgpu::ComputePipeline], bg: &wgpu::BindGroup, ind: &wgpu::Buffer| {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rad"), timestamp_writes: None });
-            pass.set_bind_group(0, bg, &[]);
-            for (k, d) in jobs {
-                pass.set_pipeline(&pipelines[*k]);
-                match d { D::Direct((x, y)) => pass.dispatch_workgroups(*x, *y, 1), D::Indirect(o) => pass.dispatch_workgroups_indirect(ind, *o) }
-            }
-        };
         if !self.profile {
             let mut enc = self.device.create_command_encoder(&Default::default());
-            enc.clear_buffer(&self.acc, 0, None);
-            record(&mut enc, &first, &self.pipelines, &self.bind_group, &self.indirect);
-            enc.copy_buffer_to_buffer(&self.scratch, ind_at, &self.indirect, 0, 36);
-            record(&mut enc, &second, &self.pipelines, &self.bind_group, &self.indirect);
+            self.encode(&mut enc, refresh, false);
             self.queue.submit([enc.finish()]);
             self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
             return;
@@ -370,70 +433,160 @@ impl GpuRadiation {
         enc.clear_buffer(&self.acc, 0, None);
         self.queue.submit([enc.finish()]);
         self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
-        let jobs: Vec<(usize, D)> = first.drain(..).chain(second.drain(..)).collect();
-        for (k, d) in jobs {
+        let ind_at = self.indirect_at();
+        for (k, d) in self.jobs(refresh) {
             let t0 = Instant::now();
             let mut enc = self.device.create_command_encoder(&Default::default());
-            record(&mut enc, &[(k, d)], &self.pipelines, &self.bind_group, &self.indirect);
-            if k == 4 { enc.copy_buffer_to_buffer(&self.scratch, ind_at, &self.indirect, 0, 36) }
+            self.record(&mut enc, &[(k, d)]);
+            if k == 4 { enc.copy_buffer_to_buffer(&self.scratch, ind_at, &self.indirect, 0, 48) }
             self.queue.submit([enc.finish()]);
             self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
             self.kernel_ms.push((KERNELS[k], ms(t0)));
         }
     }
 
-    /// The emission and results per cell, the steady cache (on its ticks),
-    /// the per-brick tallies, then the three packet totals.
-    fn read_back(&mut self, refresh: bool) -> Vec<u32> {
+    fn indirect_at(&self) -> u64 { ((4 * self.n + 3 * self.bricks + 3) * 4) as u64 }
+
+    /// The kernels of a tick, in order: (kernel, its dispatch).
+    fn jobs(&self, refresh: bool) -> Vec<(usize, D)> {
         let n = self.n;
-        let out_w = n * (EW + RW);
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(&self.out, 0, &self.read, 0, (out_w * 4) as u64);
-        if refresh { enc.copy_buffer_to_buffer(&self.steady, 0, &self.read, (out_w * 4) as u64, (10 * n * 4) as u64) }
-        let tw = out_w + 10 * n;
-        enc.copy_buffer_to_buffer(&self.acc, (22 * n * 4) as u64, &self.read, (tw * 4) as u64, (6 * self.bricks * 4) as u64);
-        enc.copy_buffer_to_buffer(&self.scratch, ((4 * n + 3 * self.bricks) * 4) as u64, &self.read, ((tw + 6 * self.bricks) * 4) as u64, 12);
-        self.queue.submit([enc.finish()]);
-        let slice = self.read.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
-        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
-        let data: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
-        self.read.unmap();
-        data
+        let cell_groups = dispatch_2d(n.div_ceil(64));
+        let brick_groups = dispatch_2d(self.bricks);
+        let mut v: Vec<(usize, D)> = vec![(0, D::Direct(cell_groups)), (1, D::Direct(cell_groups)), (2, D::Direct(brick_groups)), (3, D::Direct((1, 1))), (4, D::Direct(cell_groups)), (5, D::Indirect(0))];
+        if refresh { v.push((6, D::Indirect(12))); v.push((7, D::Indirect(24))); v.push((9, D::Indirect(36))) }
+        v.push((8, D::Direct(cell_groups)));
+        v
     }
 
-    fn unpack(&self, w: &mut World, light: &mut Light, data: &[u32], refresh: bool) {
+    fn record(&self, enc: &mut wgpu::CommandEncoder, jobs: &[(usize, D)]) {
+        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rad"), timestamp_writes: None });
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        for (k, d) in jobs {
+            pass.set_pipeline(&self.pipelines[*k]);
+            match d { D::Direct((x, y)) => pass.dispatch_workgroups(*x, *y, 1), D::Indirect(o) => pass.dispatch_workgroups_indirect(&self.indirect, *o) }
+        }
+    }
+
+    /// Records a tick's kernels (after `rad_gather` when `gather`: the
+    /// cells from the pool's state).
+    pub(crate) fn encode(&self, enc: &mut wgpu::CommandEncoder, refresh: bool, gather: bool) {
+        enc.clear_buffer(&self.acc, 0, None);
+        if gather {
+            let (pipe, bg) = self.gather.as_ref().expect("made on a pool");
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rad gather"), timestamp_writes: None });
+            pass.set_bind_group(0, bg, &[]);
+            pass.set_pipeline(pipe);
+            let (x, y) = dispatch_2d(self.n.div_ceil(64));
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        let jobs = self.jobs(refresh);
+        // Up to rad_emit, then the tracing kernels' sizes, then the rest.
+        self.record(enc, &jobs[..5]);
+        enc.copy_buffer_to_buffer(&self.scratch, self.indirect_at(), &self.indirect, 0, 48);
+        self.record(enc, &jobs[5..]);
+    }
+
+    /// Records the read-back into `read`: per cell the emission and results
+    /// (`full`; else only the RW words, which on a pool hold the light),
+    /// the steady cache (on its ticks, when `steady`), the per-brick
+    /// tallies, then the three packet totals. Returns the words.
+    pub(crate) fn encode_read(&self, enc: &mut wgpu::CommandEncoder, refresh: bool, what: Back, steady: bool) -> usize {
         let n = self.n;
+        let (from, out_w) = what.out(n);
+        let mut at = 0;
+        let mut copy = |enc: &mut wgpu::CommandEncoder, b: &wgpu::Buffer, o: usize, words: usize| {
+            enc.copy_buffer_to_buffer(b, (o * 4) as u64, &self.read, (at * 4) as u64, (words * 4) as u64);
+            at += words;
+        };
+        if out_w > 0 { copy(enc, &self.out, from, out_w) }
+        if refresh && steady { copy(enc, &self.steady, 0, 10 * n) }
+        copy(enc, &self.acc, 22 * n, 6 * self.bricks);
+        copy(enc, &self.scratch, 4 * n + 3 * self.bricks, 3);
+        at
+    }
+
+    pub(crate) fn read_buffer(&self) -> &wgpu::Buffer { &self.read }
+
+    /// The steady cache on the GPU (per cell to_solid, to_gas, light ×3),
+    /// read back.
+    pub(crate) fn read_steady(&self) -> Vec<u32> {
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(&self.steady, 0, &self.read, 0, (10 * self.n * 4) as u64);
+        self.queue.submit([enc.finish()]);
+        map_words(&self.device, &self.read, 10 * self.n)
+    }
+
+    /// The light of the last tick on a pool (glow, incident, dose), read back.
+    pub(crate) fn read_light(&self, light: &mut Light) {
+        let n = self.n;
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(&self.out, (n * EW * 4) as u64, &self.read, 0, (n * RW * 4) as u64);
+        self.queue.submit([enc.finish()]);
+        let data = map_words(&self.device, &self.read, n * RW);
+        Self::unpack_light(light, &data, n);
+    }
+
+    fn unpack_light(light: &mut Light, data: &[u32], n: usize) {
         let get = |o: usize| (data[o] as u64 | (data[o + 1] as u64) << 32) as i64;
-        let res = n * EW;
-        let mut next = core::mem::take(&mut w.next);
         for i in 0..n {
-            let mut c = w.cells[i];
-            let r = res + i * RW;
-            c.energy.0 = get(r);
-            c.solid_energy.0 = get(r + 2);
-            c.skin.0 = get(r + 4);
-            c.nuclear.0 = get(r + 6);
-            c.flame = Energy::ZERO;
-            next[i] = c;
+            let r = i * RW;
+            light.glow[i] = [get(r), get(r + 2), get(r + 4)];
             light.incident[i] = [get(r + 8), get(r + 10), get(r + 12)];
             light.dose[i] = get(r + 14);
-            let e = i * EW;
-            light.glow[i] = [get(e + 6), get(e + 8), get(e + 10)];
         }
-        core::mem::swap(&mut w.cells, &mut next);
-        w.next = next;
-        let tw = n * (EW + RW) + 10 * n;
+    }
+
+    /// Writes a read-back (laid out as `encode_read` with `light_only`,
+    /// `steady`) into the world and light: the cells' energies (unless on a
+    /// pool, where they went into its state), the light (when `light`;
+    /// always for a full read-back), the steady cache on its ticks, and the
+    /// edge tallies.
+    pub(crate) fn unpack(&mut self, w: &mut World, light: &mut Light, data: &[u32], refresh: bool, what: Back, steady: bool) {
+        let n = self.n;
+        let get = |o: usize| (data[o] as u64 | (data[o + 1] as u64) << 32) as i64;
+        let out_w = what.out(n).1;
+        if what == Back::Light {
+            Self::unpack_light(light, &data[..out_w], n);
+        } else if what == Back::Full {
+            let res = n * EW;
+            let mut next = core::mem::take(&mut w.next);
+            for i in 0..n {
+                let mut c = w.cells[i];
+                let r = res + i * RW;
+                c.energy.0 = get(r);
+                c.solid_energy.0 = get(r + 2);
+                c.skin.0 = get(r + 4);
+                c.nuclear.0 = get(r + 6);
+                c.flame = Energy::ZERO;
+                next[i] = c;
+                light.incident[i] = [get(r + 8), get(r + 10), get(r + 12)];
+                light.dose[i] = get(r + 14);
+                let e = i * EW;
+                light.glow[i] = [get(e + 6), get(e + 8), get(e + 10)];
+            }
+            core::mem::swap(&mut w.cells, &mut next);
+            w.next = next;
+        }
+        let sw = if refresh && steady { 10 * n } else { 0 };
+        let tw = out_w + sw;
         let tally = |b: usize, f: usize| get(tw + 6 * b + f);
         if refresh {
-            let s = n * (EW + RW);
-            light.steady = Some(Box::new(Steady {
-                traced: w.tick,
-                to_solid: (0..n).map(|i| get(s + 10 * i)).collect(),
-                to_gas: (0..n).map(|i| get(s + 10 * i + 2)).collect(),
-                light: (0..n).map(|i| [get(s + 10 * i + 4), get(s + 10 * i + 6), get(s + 10 * i + 8)]).collect(),
-                edge: (0..self.bricks).map(|b| (tally(b, 4), tally(b, 2))).collect(),
+            let edge = (0..self.bricks).map(|b| (tally(b, 4), tally(b, 2))).collect();
+            light.steady = Some(Box::new(if steady {
+                let s = out_w;
+                Steady {
+                    traced: w.tick,
+                    to_solid: (0..n).map(|i| get(s + 10 * i)).collect(),
+                    to_gas: (0..n).map(|i| get(s + 10 * i + 2)).collect(),
+                    light: (0..n).map(|i| [get(s + 10 * i + 4), get(s + 10 * i + 6), get(s + 10 * i + 8)]).collect(),
+                    edge,
+                }
+            } else {
+                // The cache itself stays on the GPU until it is read
+                // (`fill_steady`): zeros here till then.
+                Steady { traced: w.tick, to_solid: vec![0; n], to_gas: vec![0; n], light: vec![[0; 3]; n], edge }
             }));
+            self.steady_on_gpu = Some(w.tick);
         }
         light.absorbed.clear();
         let st = light.steady.as_deref().expect("traced above");
@@ -442,6 +595,42 @@ impl GpuRadiation {
             w.tallies[b].radiation_in += st.edge[b].0;
         }
     }
+
+    /// Fills in the per-cell arrays of a steady cache left on the GPU.
+    pub(crate) fn fill_steady(&self, light: &mut Light) {
+        let n = self.n;
+        let Some(st) = light.steady.as_deref_mut() else { return };
+        assert_eq!(self.steady_on_gpu, Some(st.traced), "the GPU holds this steady cache");
+        let data = self.read_steady();
+        let get = |o: usize| (data[o] as u64 | (data[o + 1] as u64) << 32) as i64;
+        st.to_solid = (0..n).map(|i| get(10 * i)).collect();
+        st.to_gas = (0..n).map(|i| get(10 * i + 2)).collect();
+        st.light = (0..n).map(|i| [get(10 * i + 4), get(10 * i + 6), get(10 * i + 8)]).collect();
+    }
+}
+
+/// What a read-back holds per cell: the emission and results (`Full`),
+/// the light only (`Light`, on a pool), or nothing (`Tallies`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Back { Full, Light, Tallies }
+impl Back {
+    /// (first word in `out`, words).
+    fn out(self, n: usize) -> (usize, usize) {
+        match self { Back::Full => (0, n * (EW + RW)), Back::Light => (n * EW, n * RW), Back::Tallies => (0, 0) }
+    }
+}
+
+/// A kernel's dispatch: direct (groups) or indirect (offset).
+enum D { Direct((u32, u32)), Indirect(u64) }
+
+/// Maps the first `words` of a read-back buffer and copies them out.
+pub(crate) fn map_words(device: &wgpu::Device, read: &wgpu::Buffer, words: usize) -> Vec<u32> {
+    let slice = read.slice(..(words * 4) as u64);
+    slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU poll");
+    let data: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
+    read.unmap();
+    data
 }
 
 impl crate::pool::PoolDiffusion {

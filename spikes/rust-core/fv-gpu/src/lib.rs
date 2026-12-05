@@ -10,6 +10,7 @@
 
 pub mod pool;
 pub mod rad;
+pub mod whole;
 
 use fv_core::cell::Cell;
 use fv_core::substance::*;

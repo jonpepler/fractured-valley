@@ -1,0 +1,254 @@
+//! The whole tick's physics in one submit (`fv_gpu::whole::GpuTick`:
+//! diffusion, the flow, carrying, the reaction and radiation), put in the
+//! sim in place of fv-core's five phases, gives the same world, flow and
+//! light as the CPU every tick: with the state going up and coming back
+//! each tick, and with it kept on the GPU between ticks (resident), where
+//! commands, structure and a falling body change cells on the CPU mid-run.
+//!
+//! `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fv-gpu --test whole`
+use fv_core::cell::{Cell, CHAR, VOLATILE};
+use fv_core::rad::{Light, Sky};
+use fv_core::scene::{bond_all, campfire, natural_bonds, valley};
+use fv_core::sim::{Command, Scheduled, Sim};
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::world::World;
+use fv_gpu::pool::{shuffled, Mode, PoolDiffusion};
+use fv_gpu::whole::GpuTick;
+
+fn no_gpu(e: String) {
+    if std::env::var_os("FV_GPU_REQUIRED").is_some() { panic!("FV_GPU_REQUIRED, but {e}") }
+    eprintln!("skipped: {e}");
+}
+
+fn same_light(t: u64, cpu: &Light, gpu: &Light) {
+    let first = |a: &[[i64; 3]], b: &[[i64; 3]]| (0..a.len()).find(|&i| a[i] != b[i]);
+    if let Some(i) = first(&cpu.incident, &gpu.incident) { panic!("tick {t}: incident light differs at cell {i}: cpu {:?} gpu {:?}", cpu.incident[i], gpu.incident[i]) }
+    if let Some(i) = first(&cpu.glow, &gpu.glow) { panic!("tick {t}: glow differs at cell {i}: cpu {:?} gpu {:?}", cpu.glow[i], gpu.glow[i]) }
+    if let Some(i) = (0..cpu.dose.len()).find(|&i| cpu.dose[i] != gpu.dose[i]) { panic!("tick {t}: dose differs at cell {i}: cpu {} gpu {}", cpu.dose[i], gpu.dose[i]) }
+    assert_eq!(cpu.steady, gpu.steady, "tick {t}: the steady cache");
+}
+
+#[derive(Clone, Copy)]
+struct Run { ticks: u64, resident: bool, sync_every: u64, rounds: Option<u32>, capacity: Option<[usize; 3]> }
+const RUN: Run = Run { ticks: 40, resident: false, sync_every: 1, rounds: None, capacity: None };
+
+/// Steps a CPU sim and a GPU one (`GpuTick` installed) side by side: the
+/// flow, the edge tallies and the books every tick; the whole state (cells,
+/// light, the sim's hash) every `sync_every` ticks, after `Sim::sync`.
+/// Returns the GPU sim and its reruns.
+fn compare(make: impl Fn() -> Sim, r: Run) -> Option<(Sim, [u64; 2])> {
+    let (mut a, mut b) = (make(), make());
+    let n = b.world.bricks();
+    let pool = match PoolDiffusion::with_mode(&b.world, shuffled(n, 23), Mode::Scratch, true) { Ok(p) => p, Err(e) => { no_gpu(e); return None } };
+    let mut g = GpuTick::new(&b.world, pool);
+    g.resident = r.resident;
+    if let Some(k) = r.rounds { g.pool.tick_rounds = k }
+    if let Some(c) = r.capacity { g.rad.capacity = c }
+    let g = g.install(&mut b);
+    for t in 0..r.ticks {
+        a.step();
+        b.step();
+        assert!(a.flow == b.flow, "tick {t}: flow differs");
+        assert_eq!(a.world.tallies, b.world.tallies, "tick {t}: tallies differ");
+        assert_eq!(a.books, b.books, "tick {t}: books differ");
+        if (t + 1) % r.sync_every == 0 || t + 1 == r.ticks {
+            b.sync();
+            if let Some(i) = (0..a.world.cells.len()).find(|&i| a.world.cells[i] != b.world.cells[i]) {
+                panic!("tick {t}: cell {i} differs\n cpu {:?}\n gpu {:?}", a.world.cells[i], b.world.cells[i]);
+            }
+            same_light(t, &a.light, &b.light);
+            assert_eq!(a.hash(), b.hash(), "tick {t}: sim hash differs");
+            assert_eq!((b.energy_gap(), b.mass_gap()), (0, 0), "tick {t}: books");
+            assert_eq!(b.world.first_impossible(), None, "tick {t}: a store went negative");
+        }
+    }
+    let reruns = g.lock().unwrap().reruns;
+    Some((b, reruns))
+}
+
+fn torch(sim: &mut Sim, cells: &[(usize, usize, usize)], ticks: u64, energy: Energy) {
+    for t in 0..ticks { for (i, &(x, y, z)) in cells.iter().enumerate() { sim.schedule(Scheduled { tick: t, peer: 0, seq: i as u32, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy } }) } }
+}
+
+fn campfire_by_day() -> Sim {
+    let f = campfire(24, 16);
+    let mut sim = Sim::new(f.world, Sky::afternoon());
+    torch(&mut sim, &f.torch, 30, joules(2_000));
+    sim
+}
+
+fn campfire_at_night() -> Sim {
+    let f = campfire(24, 16);
+    let mut sim = Sim::new(f.world, Sky::NIGHT);
+    torch(&mut sim, &f.torch, 30, joules(2_000));
+    sim
+}
+
+/// The lit valley in a strong wind, by day (two carrying sub-steps, sunlight on its sides).
+fn lit_valley_in_wind() -> Sim {
+    let v = valley(7, 32, 32, 60);
+    let (cx, cy) = (v.crib.0.min(28), v.crib.1.min(28));
+    let gz = v.ground_at(cx, cy) as u16 + 1;
+    let mut sim = Sim::new(v.world, Sky::afternoon());
+    sim.flow.wind_mean = [1600, -700];
+    for t in 0..40 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Heat { x: cx as u16, y: cy as u16, z: gz, energy: joules(250) } }) }
+    sim
+}
+
+#[test]
+fn a_campfire_by_day_is_the_same_with_the_whole_tick_in_one_submit() {
+    if let Some((sim, reruns)) = compare(campfire_by_day, Run { ticks: 50, ..RUN }) {
+        assert!(sim.world.cells.iter().any(|c| c.lit), "nothing burnt");
+        assert_eq!(reruns[0], 0, "every tick in one submit");
+    }
+}
+
+#[test]
+fn a_campfire_at_night_is_the_same_with_the_whole_tick_in_one_submit() {
+    if let Some((sim, _)) = compare(campfire_at_night, Run { ticks: 40, ..RUN }) {
+        assert!(sim.light.glow.iter().any(|g| g[0] > 0), "no flame light");
+    }
+}
+
+#[test]
+fn a_lit_valley_in_wind_is_the_same_with_the_whole_tick_in_one_submit() { compare(lit_valley_in_wind, Run { ticks: 30, ..RUN }); }
+
+/// One round per fill: spreading flames overrun it, and those ticks run
+/// again phase by phase, exactly.
+#[test]
+fn a_whole_tick_whose_flame_reach_overruns_is_run_again_exactly() {
+    if let Some((_, reruns)) = compare(campfire_by_day, Run { ticks: 30, rounds: Some(1), ..RUN }) {
+        if std::env::var("FV_GPU_REQUIRED").is_ok() { assert!(reruns[0] > 0, "with one round a fill should overrun") }
+    }
+}
+
+/// Too few packet slots: radiation runs again with more, exactly.
+#[test]
+fn a_whole_tick_with_too_few_packet_slots_is_the_same() {
+    if let Some((_, reruns)) = compare(campfire_at_night, Run { ticks: 12, capacity: Some([8, 8, 2]), ..RUN }) {
+        assert!(reruns[1] > 0, "the slots should have grown");
+    }
+}
+
+// ── resident ───────────────────────────────────────────────────────────
+
+#[test]
+fn a_campfire_by_day_is_the_same_with_the_state_kept_on_the_gpu() {
+    // The whole state compared every 7th tick: in between, the torch's
+    // commands bring their bricks back and send them up again, and the
+    // structure check (every 10th tick) brings every cell back.
+    if let Some((sim, _)) = compare(campfire_by_day, Run { ticks: 50, resident: true, sync_every: 7, ..RUN }) {
+        assert!(sim.world.cells.iter().any(|c| c.lit), "nothing burnt");
+    }
+}
+
+#[test]
+fn a_lit_valley_in_wind_is_the_same_with_the_state_kept_on_the_gpu() { compare(lit_valley_in_wind, Run { ticks: 30, resident: true, sync_every: 9, ..RUN }); }
+
+#[test]
+fn a_resident_tick_whose_flame_reach_overruns_is_run_again_exactly() {
+    if let Some((_, reruns)) = compare(campfire_by_day, Run { ticks: 30, resident: true, sync_every: 6, rounds: Some(1), ..RUN }) {
+        if std::env::var("FV_GPU_REQUIRED").is_ok() { assert!(reruns[0] > 0, "with one round a fill should overrun") }
+    }
+}
+
+#[test]
+fn a_resident_tick_with_too_few_packet_slots_is_the_same() {
+    if let Some((_, reruns)) = compare(campfire_at_night, Run { ticks: 12, resident: true, sync_every: 5, capacity: Some([8, 8, 2]), ..RUN }) {
+        assert!(reruns[1] > 0, "the slots should have grown");
+    }
+}
+
+// ── a falling body, with the state on the GPU ───────────────────────────
+
+/// fv-core's falls test: a post (iron block on top) burnt through at its
+/// foot by edits between ticks, on stone, at night.
+fn post() -> Sim {
+    let mut w = World::new(40, 40, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    let wood = Cell::solid_of(WOOD, 1000, 120, celsius(18), &subs);
+    let iron = Cell::solid_of(IRON, 1000, 0, celsius(18), &subs);
+    for z in 0..4 { for y in 0..40 { for x in 0..40 { w.set(x, y, z, stone) } } }
+    for z in 4..14 { for y in 19..21 { for x in 19..21 { w.set(x, y, z, wood) } } }
+    for z in 14..17 { for y in 18..21 { for x in 19..22 { w.set(x, y, z, iron) } } }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    // And a torch on the ground beside it, through the fall.
+    torch(&mut sim, &[(24, 24, 4)], 2_000, joules(500));
+    sim
+}
+
+/// The falls test's stand-in for a fire at the post's foot, for tick `tick`.
+fn burn_foot(sim: &mut Sim, tick: u64) {
+    if tick >= 200 { return }
+    for z in 4..6 { for y in 19..21 { for (x, rate) in [(19usize, 120i64), (20, 60)] {
+        let c = sim.world.get_mut(x, y, z);
+        let gone = c.solid[VOLATILE].0 * rate / 1000;
+        let char_gone = c.solid[CHAR].0 * rate / 2000;
+        let solid = c.solid[0].0 + c.solid[1].0 + c.solid[2].0;
+        let share = |e: i64| (e as i128 * (gone + char_gone) as i128 / solid.max(1) as i128) as i64;
+        let heat = share(c.skin.0) + share(c.solid_energy.0);
+        c.skin.0 -= share(c.skin.0);
+        c.solid_energy.0 -= share(c.solid_energy.0);
+        c.solid[VOLATILE].0 -= gone;
+        c.solid[CHAR].0 -= char_gone;
+        sim.books.commands -= heat as i128;
+        sim.books.commands -= (gone * 15_600 + char_gone * 32_800) as i128;
+        sim.books.commands_mass -= (gone + char_gone) as i128;
+    }}}
+}
+
+/// The state stays on the GPU while the CPU edits cells between ticks,
+/// commands heat the ground, the structure check runs, the post breaks off,
+/// falls as a rigid body (its cells leave the grid and come back where it
+/// lands) and the torch keeps burning: the same as the CPU throughout.
+#[test]
+fn a_falling_post_is_the_same_with_the_state_kept_on_the_gpu() {
+    // Where the fall happens, found on the CPU alone.
+    let mut probe = post();
+    let (mut fell, mut landed) = (None, None);
+    for t in 0..800u64 {
+        burn_foot(&mut probe, t);
+        probe.step();
+        if fell.is_none() && probe.bodies.in_flight() { fell = Some(t) }
+        if fell.is_some() && !probe.bodies.in_flight() { landed = Some(t); break }
+    }
+    let (fell, landed) = (fell.expect("the post fell"), landed.expect("and landed"));
+    eprintln!("falls at tick {fell}, lands at tick {landed}");
+    // Both on the CPU until a little before the fall, then one on the GPU.
+    let start = fell.saturating_sub(12);
+    let (mut a, mut b) = (post(), post());
+    for t in 0..start { burn_foot(&mut a, t); a.step(); burn_foot(&mut b, t); b.step() }
+    let n = b.world.bricks();
+    let pool = match PoolDiffusion::with_mode(&b.world, shuffled(n, 5), Mode::Scratch, true) { Ok(p) => p, Err(e) => return no_gpu(e) };
+    let mut g = GpuTick::new(&b.world, pool);
+    g.resident = true;
+    let _g = g.install(&mut b);
+    let mut flew = 0;
+    for t in start..(landed + 6).min(start + 120) {
+        burn_foot(&mut a, t);
+        // Editing the world between ticks: bring it up to date first.
+        if t < 200 { b.sync() }
+        burn_foot(&mut b, t);
+        a.step();
+        b.step();
+        if b.bodies.in_flight() { flew += 1 }
+        assert!(a.flow == b.flow, "tick {t}: flow differs");
+        assert_eq!(a.world.tallies, b.world.tallies, "tick {t}: tallies differ");
+        assert_eq!(a.books, b.books, "tick {t}: books differ");
+        if t % 5 == 0 || a.bodies.in_flight() != b.bodies.in_flight() {
+            b.sync();
+            if let Some(i) = (0..a.world.cells.len()).find(|&i| a.world.cells[i] != b.world.cells[i]) {
+                panic!("tick {t}: cell {i} differs\n cpu {:?}\n gpu {:?}", a.world.cells[i], b.world.cells[i]);
+            }
+            same_light(t, &a.light, &b.light);
+            assert_eq!(a.hash(), b.hash(), "tick {t}: sim hash differs");
+            assert_eq!((b.energy_gap(), b.mass_gap()), (0, 0), "tick {t}: books");
+        }
+    }
+    b.sync();
+    assert_eq!(a.hash(), b.hash(), "the end: sim hash differs");
+    assert!(flew > 0, "the post fell while the GPU kept the state");
+}

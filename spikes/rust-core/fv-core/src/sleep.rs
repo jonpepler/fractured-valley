@@ -107,6 +107,10 @@ pub struct Sleep {
     pub changed: Vec<[u64; 8]>,
     touched: Vec<bool>,
     any_touched: bool,
+    /// Bricks changed from outside the phases since [`Sleep::take_edited`]
+    /// was last called (for a GPU that keeps the state between ticks;
+    /// never read by the simulation).
+    edited: Vec<bool>,
     /// Per brick: no air moved at it in the flow checked at the end of the last tick.
     still: Vec<bool>,
     /// The surroundings when the rule was last checked.
@@ -123,14 +127,22 @@ impl Sleep {
     pub fn new(bricks: usize) -> Sleep {
         Sleep {
             enabled: true, awake: vec![true; bricks], active: vec![true; bricks], all_awake: true, all_active: true,
-            watched: vec![false; bricks], any_watched: false, changed: vec![ALL; bricks], touched: vec![false; bricks], any_touched: false,
+            watched: vec![false; bricks], any_watched: false, changed: vec![ALL; bricks], touched: vec![false; bricks], any_touched: false, edited: vec![false; bricks],
             still: vec![false; bricks], seen: None, allowed: true, idle: true, asleep: 0,
         }
     }
 
     /// Notes that a cell of brick `b` was changed from outside the phases.
     #[inline]
-    pub fn touch(&mut self, b: usize) { self.touched[b] = true; self.any_touched = true }
+    pub fn touch(&mut self, b: usize) { self.touched[b] = true; self.any_touched = true; self.edited[b] = true }
+
+    /// The bricks changed from outside the phases (`World::set`,
+    /// `World::get_mut`) since the last call, in brick order; clears them.
+    pub fn take_edited(&mut self) -> Vec<usize> {
+        let v = (0..self.edited.len()).filter(|&b| self.edited[b]).collect();
+        self.edited.fill(false);
+        v
+    }
 
     #[inline]
     pub fn is_awake(&self, b: usize) -> bool { self.all_awake || self.awake[b] }

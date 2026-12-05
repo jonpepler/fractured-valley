@@ -23,8 +23,12 @@
 struct RadParams {
     n: u32, nx: u32, ny: u32, nz: u32,
     bx: u32, by: u32, bricks: u32, refresh: u32,
-    cap_p: u32, cap_s: u32, cap_b: u32, pad0: u32,
-    pad1: u32, pad2: u32, pad3: u32, pad4: u32,
+    cap_p: u32, cap_s: u32, cap_b: u32,
+    // Nonzero: the cells come from (rad_gather) and the results go to the
+    // brick pool's state (binding 8), its copy at word `pool_copy`.
+    pool: u32, pool_copy: u32,
+    // Scatter slots per beam (see rad_trace_scatter).
+    scat_k: u32, pad3: u32, pad4: u32,
 }
 @group(0) @binding(0) var<uniform> U: RadParams;
 // Each cell's stores (CW words, see `load`).
@@ -36,7 +40,8 @@ struct RadParams {
 // bytes, per brick 3 sums (then offsets), the 3 totals, 9 indirect words.
 @group(0) @binding(3) var<storage, read_write> scr: array<u32>;
 // The packets (PW words each): the emitted, then the steady ones, then the
-// beams (BW words each).
+// beams (BW words each), then each beam's scatter slots (U.scat_k packets a
+// beam), then how many of its slots each beam filled.
 @group(0) @binding(4) var<storage, read_write> pk: array<u32>;
 // Per cell EW words from the emission, then per cell RW words of results.
 @group(0) @binding(5) var<storage, read_write> outb: array<u32>;
@@ -46,6 +51,9 @@ struct RadParams {
 @group(0) @binding(6) var<storage, read_write> acc: array<atomic<u32>>;
 // The steady sources' cache, per cell 10 words: to_solid, to_gas, light ×3.
 @group(0) @binding(7) var<storage, read_write> stc: array<u32>;
+// The brick pool's state (pool.rs's layout: P_* set by the host), when
+// radiation runs on the state the other phases left on the GPU.
+@group(0) @binding(8) var<storage, read_write> pst: array<u32>;
 
 // common.wgsl's diffuse_face reads these; radiation doesn't use them.
 fn gas(c: u32, k: u32) -> I { return I(0u, 0u); }
@@ -117,6 +125,16 @@ fn sat_add(a: I, b: I) -> I {
 fn q16t(v: I) -> i32 {
     let q = shr64(abs_(v), 16u);
     return select(i32(q.x), -i32(q.x), isneg(v));
+}
+// q16t(mul(i_(d), t)) for t ≥ 0: one 32 × 32 → 64 multiply when t fits in
+// 32 bits (it does, along a ray: t is under two cell lengths in Q16).
+fn q16mul_t(d: i32, t: I) -> i32 {
+    if (t.y == 0u && d != i32(SIGN)) {
+        let p = mul32w(u32(abs(d)), t.x);
+        let q = (p.x >> 16u) | (p.y << 16u);
+        return select(i32(q), -i32(q), d < 0);
+    }
+    return q16t(mul(i_(d), t));
 }
 
 // ── rng: splitmix64, as fv-core's rng.rs ──────────────────────────────────
@@ -257,6 +275,13 @@ fn absorb_p(tau: I) -> I {
 }
 // κ (Q16 per metre) × length (Q16 cell lengths) → τ (Q16).
 fn tau_of(k: I, t_exit: I) -> I {
+    // Both in 32 bits (and ≥ 0): k·t < 2⁶⁴, so ⌊k·t / 2¹⁶⌋ is a shift and
+    // that × CELL_MM < 2⁶³; the same as the 128-bit path below.
+    if (k.y == 0u && t_exit.y == 0u) {
+        let p = mul32w(k.x, t_exit.x);
+        let q = mul(I((p.x >> 16u) | (p.y << 16u), p.y >> 16u), I(u32(C_CELL_MM), 0u));
+        return udiv64_small(q, 1000u);
+    }
     return narrow(wdiv(wmulu(wdiv(mulw(k, t_exit), widen(i_(ONEQ))), u32(C_CELL_MM)), widen(i_(1000))));
 }
 
@@ -730,9 +755,12 @@ fn rad_scan_bricks(@builtin(local_invocation_index) t: u32) {
         for (var q = 0u; q < 64u; q++) { let v = wsum[q]; wsum[q] = a; a += v; }
         let tot = base + 3u * nb;
         let caps = vec3<u32>(U.cap_p, U.cap_s, U.cap_b);
-        for (var k = 0u; k < 3u; k++) {
-            scr[tot + k] = a[k];
-            let groups = (min(a[k], caps[k]) + 63u) / 64u;
+        for (var k = 0u; k < 4u; k++) {
+            // The fourth: the beams' scatter slots.
+            let kk = min(k, 2u);
+            if (k < 3u) { scr[tot + k] = a[k]; }
+            var groups = (min(a[kk], caps[kk]) + 63u) / 64u;
+            if (k == 3u) { groups = (min(a[2], caps[2]) * U.scat_k + 63u) / 64u; }
             let gx = min(groups, 65535u);
             scr[tot + 3u + 3u * k] = gx;
             scr[tot + 4u + 3u * k] = select((groups + gx - 1u) / max(gx, 1u), 1u, groups == 0u);
@@ -771,7 +799,10 @@ fn exit_of(cell: vec3<i32>, pos: vec3<i32>, dir: vec3<i32>) -> Exit {
         if (dir[a] == 0) { continue; }
         var edge: i32;
         if (dir[a] > 0) { edge = (cell[a] + 1) * ONEQ - pos[a]; } else { edge = pos[a] - cell[a] * ONEQ + 1; }
-        let t = div(mul(i_(edge), i_(ONEQ)), i_(abs(dir[a])));
+        var t: I;
+        // edge·2¹⁶ in 32 bits: one native divide (as div's own fast path).
+        if (edge > 0 && edge < ONEQ) { t = I((u32(edge) << 16u) / u32(abs(dir[a])), 0u); }
+        else { t = div(mul(i_(edge), i_(ONEQ)), i_(abs(dir[a]))); }
         if (lt(t, r.t)) { r.t = t; r.axis = a; }
     }
     r.t = mx(r.t, i_(1));
@@ -808,7 +839,7 @@ fn trace(dset: u32, brick: u32, pos0: vec3<i32>, dir0: vec3<i32>, energy: I, ban
                 }
             }
             var tau_water = ZERO;
-            if (open_water(c) && band < 4u) { tau_water = water_tau(c, band, pos.z - cell.z * ONEQ, q16t(mul(i_(dir.z), t_exit)), t_exit); }
+            if (open_water(c) && band < 4u) { tau_water = water_tau(c, band, pos.z - cell.z * ONEQ, q16mul_t(dir.z, t_exit), t_exit); }
             if (gt0(k) || gt0(tau_water)) {
                 let tau = sat_add(tau_of(k, t_exit), tau_water);
                 let prob = absorb_p(tau);
@@ -829,7 +860,7 @@ fn trace(dset: u32, brick: u32, pos0: vec3<i32>, dir0: vec3<i32>, energy: I, ban
         var next = cell;
         let stepd = select(-1, 1, dir[exit_axis] > 0);
         next[exit_axis] = next[exit_axis] + stepd;
-        for (var a = 0u; a < 3u; a++) { pos[a] = pos[a] + q16t(mul(i_(dir[a]), t_exit)); }
+        for (var a = 0u; a < 3u; a++) { pos[a] = pos[a] + q16mul_t(dir[a], t_exit); }
         pos[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ - 1, next[exit_axis] * ONEQ, stepd > 0);
         // An opaque cell ahead stops light at its surface (ionising passes into it).
         if (band != 4u && inside(next)) {
@@ -858,9 +889,28 @@ fn trace(dset: u32, brick: u32, pos0: vec3<i32>, dir0: vec3<i32>, energy: I, ban
     escaped(dset, brick, energy);
 }
 
-// A scattered or reflected share of a beam sets off as an ordinary packet.
+// A scattered or reflected share of a beam sets off as an ordinary packet:
+// into the beam's next scatter slot, traced by rad_trace_scatter (so a
+// beam's thread doesn't trace its scatters one after another itself; the
+// packets, their streams and so every deposit are the same). A beam with
+// more scatters than slots (through mist or a canopy) traces the rest
+// itself.
+var<private> sc_beam: u32;
+var<private> sc_n: u32;
+fn scat_base() -> u32 { return (U.cap_p + U.cap_s) * PW + U.cap_b * BW; }
 fn scatter(brick: u32, s: ptr<function, I>, pos: vec3<i32>, dir: vec3<i32>, band: u32, energy: I, kelvin: u32) {
-    if (gt0(energy)) { let seed = nxt(s); trace(1u, brick, pos, dir, energy, band, 1u, kelvin, seed); }
+    if (!gt0(energy)) { return; }
+    let seed = nxt(s);
+    if (sc_n < U.scat_k) {
+        let o = scat_base() + (sc_beam * U.scat_k + sc_n) * PW;
+        pk[o] = bitcast<u32>(pos.x); pk[o + 1u] = bitcast<u32>(pos.y); pk[o + 2u] = bitcast<u32>(pos.z);
+        pk[o + 3u] = bitcast<u32>(dir.x); pk[o + 4u] = bitcast<u32>(dir.y); pk[o + 5u] = bitcast<u32>(dir.z);
+        pk[o + 6u] = energy.x; pk[o + 7u] = energy.y; pk[o + 8u] = band | (1u << 8u) | (kelvin << 16u);
+        pk[o + 9u] = seed.x; pk[o + 10u] = seed.y; pk[o + 11u] = brick;
+    } else {
+        trace(1u, brick, pos, dir, energy, band, 1u, kelvin, seed);
+    }
+    sc_n++;
 }
 
 // rad::trace_beam (the steady sources only).
@@ -881,7 +931,7 @@ fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelv
                 let ks = band_kappa(c, s, b, kelvin);
                 let k = add(add(ks.s, ks.soot), ks.drop);
                 var tau_water = ZERO;
-                if (ow) { tau_water = water_tau(c, b, pos.z - cell.z * ONEQ, q16t(mul(i_(dir.z), t_exit)), t_exit); }
+                if (ow) { tau_water = water_tau(c, b, pos.z - cell.z * ONEQ, q16mul_t(dir.z, t_exit), t_exit); }
                 if (iszero(k) && iszero(tau_water)) { continue; }
                 let tau = sat_add(tau_of(k, t_exit), tau_water);
                 let met = of_f(absorb_p(tau), e[b]);
@@ -910,7 +960,7 @@ fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelv
         var next = cell;
         let stepd = select(-1, 1, dir[exit_axis] > 0);
         next[exit_axis] = next[exit_axis] + stepd;
-        for (var a = 0u; a < 3u; a++) { pos[a] = pos[a] + q16t(mul(i_(dir[a]), t_exit)); }
+        for (var a = 0u; a < 3u; a++) { pos[a] = pos[a] + q16mul_t(dir[a], t_exit); }
         pos[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ - 1, next[exit_axis] * ONEQ, stepd > 0);
         // An opaque cell ahead takes what is left at its surface.
         if (inside(next)) {
@@ -970,7 +1020,25 @@ fn rad_trace_beams(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups
     if (k >= min(tot(2u), U.cap_b)) { return; }
     let o = (U.cap_p + U.cap_s) * PW + k * BW;
     let e = array<I, 4>(I(pk[o + 6u], pk[o + 7u]), I(pk[o + 8u], pk[o + 9u]), I(pk[o + 10u], pk[o + 11u]), I(pk[o + 12u], pk[o + 13u]));
+    sc_beam = k; sc_n = 0u;
     trace_beam(pk[o + 17u], vec3<i32>(pki(o), pki(o + 1u), pki(o + 2u)), vec3<i32>(pki(o + 3u), pki(o + 4u), pki(o + 5u)), e, pk[o + 14u], I(pk[o + 15u], pk[o + 16u]));
+    pk[scat_base() + U.cap_b * U.scat_k * PW + k] = min(sc_n, U.scat_k);
+}
+
+// One thread per beam scatter slot: the scattered and reflected shares of
+// the beams, traced as ordinary packets.
+@compute @workgroup_size(64)
+fn rad_trace_scatter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let j = lin(wg, nwg, t);
+    let beams = min(tot(2u), U.cap_b);
+    if (j >= beams * U.scat_k) { return; }
+    let beam = j / U.scat_k;
+    let base = scat_base();
+    if (j % U.scat_k >= pk[base + U.cap_b * U.scat_k * PW + beam]) { return; }
+    let o = base + j * PW;
+    let mt = pk[o + 8u];
+    trace(1u, pk[o + 11u], vec3<i32>(pki(o), pki(o + 1u), pki(o + 2u)), vec3<i32>(pki(o + 3u), pki(o + 4u), pki(o + 5u)),
+          I(pk[o + 6u], pk[o + 7u]), mt & 0xffu, (mt >> 8u) & 0xffu, mt >> 16u, I(pk[o + 9u], pk[o + 10u]));
 }
 
 // ── settle ───────────────────────────────────────────────────────────────
@@ -1009,7 +1077,49 @@ fn rad_settle(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg
     if (has_solid(x)) { x.solid_energy = add(x.solid_energy, ow(e + 4u)); } else { x.energy = add(x.energy, ow(e + 4u)); }
     x.energy = add(x.energy, sub(to_gas, ow(e + 2u)));
     let r = U.n * EW + i * RW;
-    put_out(r, x.energy); put_out(r + 2u, x.solid_energy); put_out(r + 4u, x.skin); put_out(r + 6u, x.nuclear);
+    if (U.pool != 0u) {
+        // Into the pool's state; only the light comes back (glow where the
+        // energies were).
+        let l = i % 512u; let sl = tab[P_SLOTS + i / 512u];
+        let hb = U.pool_copy + P_HEAT_BASE;
+        let hv = array<I, 3>(x.energy, x.solid_energy, x.skin);
+        for (var f = 0u; f < 3u; f++) { let o = hb + 2u * ((sl * 3u + f) * 512u + l); pst[o] = hv[f].x; pst[o + 1u] = hv[f].y; }
+        let so = 2u * P_COPY_WORDS + sl * 14u * 512u + l;
+        pst[so + 10u * 512u] = x.nuclear.x; pst[so + 11u * 512u] = x.nuclear.y;
+        pst[so + 12u * 512u] = 0u; pst[so + 13u * 512u] = 0u;
+        for (var b = 0u; b < 3u; b++) { put_out(r + 2u * b, ow(e + 6u + 2u * b)); }
+    } else {
+        put_out(r, x.energy); put_out(r + 2u, x.solid_energy); put_out(r + 4u, x.skin); put_out(r + 6u, x.nuclear);
+    }
     for (var b = 0u; b < 3u; b++) { put_out(r + 8u + 2u * b, add(accw(d + 4u + 2u * b), st_light[b])); }
     put_out(r + 14u, accw(d + 10u));
+}
+
+// ── on the brick pool's state ────────────────────────────────────────────
+// Each cell's stores from the pool's state (copy U.pool_copy and the solid
+// group) into `cells`, in fv-core's cell order (writes binding 1, which the
+// other kernels only read: this kernel has a layout of its own).
+@group(0) @binding(9) var<storage, read_write> cells_w: array<u32>;
+@compute @workgroup_size(64)
+fn rad_gather(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let i = lin(wg, nwg, t);
+    if (i >= U.n) { return; }
+    let l = i % 512u; let sl = tab[P_SLOTS + i / 512u];
+    let o = i * CW;
+    let so = 2u * P_COPY_WORDS + sl * 14u * 512u + l;
+    cells_w[o] = pst[so] & 0xffu;
+    for (var j = 0u; j < 3u; j++) { cells_w[o + 1u + 2u * j] = pst[so + (2u + 2u * j) * 512u]; cells_w[o + 2u + 2u * j] = pst[so + (3u + 2u * j) * 512u]; }
+    cells_w[o + 7u] = pst[so + 8u * 512u]; cells_w[o + 8u] = pst[so + 9u * 512u];
+    for (var k = 0u; k < 7u; k++) {
+        if (P_COMPACT != 0u) {
+            cells_w[o + 9u + 2u * k] = pst[U.pool_copy + (sl * 7u + k) * 512u + l]; cells_w[o + 10u + 2u * k] = 0u;
+        } else {
+            let g = U.pool_copy + 2u * ((sl * 7u + k) * 512u + l);
+            cells_w[o + 9u + 2u * k] = pst[g]; cells_w[o + 10u + 2u * k] = pst[g + 1u];
+        }
+    }
+    let hb = U.pool_copy + P_HEAT_BASE;
+    for (var f = 0u; f < 3u; f++) { let h = hb + 2u * ((sl * 3u + f) * 512u + l); cells_w[o + 23u + 2u * f] = pst[h]; cells_w[o + 24u + 2u * f] = pst[h + 1u]; }
+    cells_w[o + 29u] = pst[so + 10u * 512u]; cells_w[o + 30u] = pst[so + 11u * 512u];
+    cells_w[o + 31u] = pst[so + 12u * 512u]; cells_w[o + 32u] = pst[so + 13u * 512u];
 }
