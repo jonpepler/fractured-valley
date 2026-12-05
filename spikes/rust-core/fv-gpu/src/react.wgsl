@@ -265,6 +265,15 @@ fn mixing_at(scale: u32) -> I {
     return tw(RP.mixing + 2u * min(scale / 10u, C_MAX_EDDY_CM));
 }
 
+// chem::at_front: in fine fuel the flame burns at its front; in a tuft the
+// front hasn't reached, gas burns only in the share it has.
+fn at_front(x: C, s: S, mixable: I) -> I {
+    if (fine_fuel(x, s) && gt0(x.solid[VOLATILE]) && x.front < 65535u && lt(surface_temperature(x, s), i_(C_IGNITION))) {
+        return narrow(wdiv(mulw(mixable, i_(i32(x.front))), widen(i_(65535))));
+    }
+    return mixable;
+}
+
 fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
     let pilot = reach > 0u;
     (*x).lit = false;
@@ -417,10 +426,7 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
     if (gt0((*x).gas[FUEL]) && gt0((*x).gas[O2]) && permeable(*x, s)) {
         let fh = flame_holds(*x, s, pilot);
         let kinetic = of_f(rate(RP.gas_b, k_index(fh.anchored)), (*x).gas[FUEL]);
-        var mixable = of_f(mixing_at(reach), fh.could);
-        if (fine_fuel(*x, s) && gt0((*x).solid[VOLATILE]) && (*x).front < 65535u && lt(surface_temperature(*x, s), i_(C_IGNITION))) {
-            mixable = narrow(wdiv(mulw(mixable, i_(i32((*x).front))), widen(i_(65535))));
-        }
+        let mixable = at_front(*x, s, of_f(mixing_at(reach), fh.could));
         let mixed = select(I(0u, 0u), mixable, fh.holds);
         let want = select(mn(kinetic, mixable), mixed, fh.holds);
         let starved = sub(i_(1000), mn(div(muli((*x).gas[O2], 1000), fresh), i_(1000)));
@@ -522,7 +528,7 @@ fn flame_release_gpu(x: C, s: S, reach: u32) -> I {
     if (!gt0(x.gas[FUEL]) || !gt0(x.gas[O2]) || !permeable(x, s) || !gt0(gas_volume_ml(x, s))) { return I(0u, 0u); }
     let fh = flame_holds(x, s, reach > 0u);
     if (!fh.holds) { return I(0u, 0u); }
-    return muli(of_f(mixing_at(reach), fh.could), C_GAS_CHEM_FUEL);
+    return muli(at_front(x, s, of_f(mixing_at(reach), fh.could)), C_GAS_CHEM_FUEL);
 }
 
 fn put_side(c: u32, v: array<I, 14>, flags: u32) {
@@ -788,7 +794,16 @@ fn release_sum(@builtin(global_invocation_id) id: vec3<u32>) {
         if (i32(mix) <= C_CELL_MM) { return; }
     }
     let x = load(c);
-    add64_at(6u * root + 2u, flame_release_gpu(x, subst(x.substance), mix));
+    let s = subst(x.substance);
+    let release = flame_release_gpu(x, s, mix);
+    add64_at(6u * root + 2u, release);
+    // At a cell's mixing, also the share of the cell the flame fills, per
+    // mille, into the label word no longer read (for eddy_scale's thickness).
+    if (P.accumulate == 0u) {
+        let ml = mx(gas_volume_ml(x, s), i_(1));
+        let fill = mn(narrow(wdiv(mulw(release, i_(1000)), mulw(i_(C_FLAME_UJ_PER_ML), ml))), i_(1000));
+        atomicStore(&acc[6u * c + 1u - RP.label_final], fill.x);
+    }
 }
 
 // D* in mm for a heat release of `release` µJ a tick (the table's partition point).
@@ -821,32 +836,37 @@ fn dstar_root(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // Each cell's eddy size, into the other limits word (the one the readers
-// will read): the patch's D*, capped by its narrower horizontal run here.
+// will read): the patch's D*, capped by the flame's thickness through the
+// cell, the narrower horizontal way: the shares of the reached cells the
+// flame fills (per mille, from release_sum), added up along the axis.
+fn fill_of(c: u32) -> i32 { return i32(atomicLoad(&acc[6u * c + 1u - RP.label_final])); }
+
 @compute @workgroup_size(64)
 fn eddy_scale(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
     if (c >= P.slots * 512u) { return; }
     var scale = 0u;
-    // Without fire-size mixing (P.accumulate set), a reached cell stirs at a cell's own size.
-    if (reached(c) && P.accumulate != 0u) { scale = u32(C_CELL_MM); }
-    else if (reached(c)) {
+    if (reached(c)) {
         let d = i32(atomicLoad(&acc[6u * lab(c, RP.label_final) + 5u]));
-        var width = 0x7fffffff;
-        for (var axis = 0u; axis < 2u; axis++) {
-            var run = 1;
-            for (var dir = 0u; dir < 2u; dir++) {
-                var q = c;
-                loop {
-                    let n = step(q, axis, dir == 1u, false);
-                    if (n == OUT || n == NONE) { break; }
-                    if (!reached(n) || run * C_CELL_MM >= d) { break; }
-                    run += 1;
-                    q = n;
+        if (d <= C_CELL_MM) { scale = u32(C_CELL_MM); }
+        else {
+            var width = 0x7fffffff;
+            for (var axis = 0u; axis < 2u; axis++) {
+                var thick = fill_of(c);
+                for (var dir = 0u; dir < 2u; dir++) {
+                    var q = c;
+                    loop {
+                        let n = step(q, axis, dir == 1u, false);
+                        if (n == OUT || n == NONE) { break; }
+                        if (!reached(n) || thick * C_CELL_MM / 1000 >= d) { break; }
+                        thick += fill_of(n);
+                        q = n;
+                    }
                 }
+                width = min(width, thick * C_CELL_MM / 1000);
             }
-            width = min(width, run * C_CELL_MM);
+            scale = u32(max(min(d, width), C_CELL_MM));
         }
-        scale = u32(max(min(d, width), C_CELL_MM));
     }
     limits[2u * c + 1u - RP.pad1] = scale;
 }

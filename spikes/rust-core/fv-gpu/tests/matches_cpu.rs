@@ -234,8 +234,8 @@ fn the_flame_reach_fill_is_the_same_on_the_gpu() {
     for t in 0..60 {
         sim.step();
         let cpu = fv_core::chem::flame_reach(&sim.world);
-        assert_eq!(g.flame_reach(&sim.world).iter().map(|&r| r > 0).collect::<Vec<_>>(), cpu, "tick {t}: flame reach differs");
-        reached += cpu.iter().filter(|&&r| r).count();
+        assert_eq!(g.flame_reach(&sim.world), cpu, "tick {t}: flame reach differs");
+        reached += cpu.iter().filter(|&&r| r > 0).count();
     }
     assert!(reached > 0, "no flame reached any gas");
 }
@@ -282,6 +282,26 @@ fn burner_50kw() -> Sim {
         if t < 40 { seq += 1; sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(200) } }) }
     }}
     sim
+}
+
+/// The burner's eddy sizes (per cell, from its patch's D* and the flame's
+/// thickness) are the same on the GPU, and some are bigger than a cell.
+#[test]
+fn a_burners_flame_eddies_are_the_same_on_the_gpu() {
+    let mut sim = burner_50kw();
+    let n = sim.world.bricks();
+    let mut g = match fv_gpu::pool::PoolDiffusion::with_mode(&sim.world, fv_gpu::pool::shuffled(n, 19), fv_gpu::pool::Mode::Scratch, true) {
+        Ok(g) => g,
+        Err(e) => { no_gpu(e); return }
+    };
+    let mut big = 0;
+    for t in 0..80 {
+        sim.step();
+        let cpu = fv_core::chem::flame_reach(&sim.world);
+        assert_eq!(g.flame_reach(&sim.world), cpu, "tick {t}: eddy sizes differ");
+        big += cpu.iter().filter(|&&r| r as i64 > fv_core::substance::CELL_MM).count();
+    }
+    assert!(big > 0, "no patch's eddies were bigger than a cell");
 }
 
 #[test]

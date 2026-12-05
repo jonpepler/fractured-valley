@@ -35,9 +35,8 @@ const C_FRESH_TOTAL: i32 = {};\nconst C_MAX_EDDY_CM: u32 = {}u;\nconst C_AIR_CON
         c(fv_core::transport::FLAME_UJ_PER_ML), c(fv_core::transport::FLAME_ON_FACE), c(ch::CO2_SHARE), u(ch::FEEDBACK_MAX.0), c(ch::FEEDBACK_HALF_MM2 as i64), u(ch::RADIATIVE_FRACTION.0), c(ch::SURFACE_H_PER_SIGMA))
 }
 
-/// Largest flame eddy the fire-size mixing tables cover, cm (as the D* patch's
-/// `tables::MAX_EDDY_CM`).
-const MAX_EDDY_CM: usize = 1_000;
+/// Largest flame eddy the fire-size mixing tables cover, cm.
+const MAX_EDDY_CM: usize = fv_core::tables::MAX_EDDY_CM;
 
 /// Words per substance in the table buffer (see react.wgsl's `subst`).
 const SUB_WORDS: usize = 16;
@@ -126,10 +125,6 @@ pub struct PoolDiffusion {
     /// between those phases, so set it only when all four (diffusion, the
     /// flow, carrying, reaction) run here, every tick.
     pub lazy: bool,
-    /// Fire-size mixing (the fire session's D* patch, on hold): each flame
-    /// patch stirs with eddies of its own D*. Off, as fv-core is now, every
-    /// reached cell mixes at a cell's size. Must match fv-core.
-    pub fire_size_mixing: bool,
     /// The copy holding the state the last phase left.
     newest: Option<u32>,
 }
@@ -192,7 +187,7 @@ impl PoolDiffusion {
         let pipelines = names.map(|e| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&layout), module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: None }));
         let bge: Vec<wgpu::BindGroupEntry> = (0..11).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: all[b].as_entire_binding() }).collect();
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pool"), layout: &bgl, entries: &bge });
-        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, params, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, rparams, fparams, gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, fire_size_mixing: false, newest: None };
+        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, params, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, rparams, fparams, gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None };
         p.write_table(w);
         Ok(p)
     }
@@ -250,12 +245,10 @@ impl PoolDiffusion {
         // the flame patches' mixing and D* tables.
         rp[12] = words.len() as u32;
         words.extend(slot_of.iter().map(|&s| s as u32));
-        // (Placeholders until fv-core has fire-size mixing: read only with
-        // `fire_size_mixing` on.)
         rp[13] = words.len() as u32;
-        words.extend(std::iter::repeat_n(0u32, 2 * (MAX_EDDY_CM + 1)));
+        for f in &t.mixing_by_cm { p64(&mut words, f.0 as i64) }
         rp[14] = words.len() as u32;
-        words.extend(std::iter::repeat_n(0u32, 2 * (MAX_EDDY_CM + 1)));
+        for &q in &t.dstar_q_uw { p64(&mut words, q) }
         (words, rp)
     }
 
@@ -504,19 +497,14 @@ impl PoolDiffusion {
         self.rp[11] = 1 - (rounds - 1) % 2;
         self.reach_rounds = rounds;
         // Each flame patch's eddy size: labels, the release forecast at a
-        // cell's mixing and at its first D*, then each cell's scale. Without
-        // fire-size mixing, every reached cell stirs at a cell's size.
+        // cell's mixing and at its first D*, then each cell's scale.
         self.queue.write_buffer(&self.rparams, 0, bytemuck::cast_slice(&self.rp));
         let p1 = self.params(w, copy, 1, true);
-        if self.fire_size_mixing {
-            self.run(&[(21, p)]);
-            let lr = self.rounds_until_still(22, p);
-            self.rp[15] = 1 - (lr - 1) % 2;
-            self.queue.write_buffer(&self.rparams, 0, bytemuck::cast_slice(&self.rp));
-            self.run(&[(23, p), (24, p), (23, p1), (24, p1), (25, p)]);
-        } else {
-            self.run(&[(25, p1)]);
-        }
+        self.run(&[(21, p)]);
+        let lr = self.rounds_until_still(22, p);
+        self.rp[15] = 1 - (lr - 1) % 2;
+        self.queue.write_buffer(&self.rparams, 0, bytemuck::cast_slice(&self.rp));
+        self.run(&[(23, p), (24, p), (23, p1), (24, p1), (25, p)]);
         // The scale went into the other word.
         self.rp[11] = 1 - self.rp[11];
         self.queue.write_buffer(&self.rparams, 0, bytemuck::cast_slice(&self.rp));
@@ -715,8 +703,8 @@ impl PoolDiffusion {
 
     /// The reaction phase (`chem::react_in`): leaves `w` exactly as it
     /// would. Starts from the state carrying left on the GPU this tick when
-    /// there is one; only the pilot flags (`chem::flame_reach`, still on
-    /// the CPU) go up.
+    /// there is one. The flame reach and each flame's eddy size are worked
+    /// out here too.
     pub fn react(&mut self, w: &mut World, vel: &dyn FaceVelocity) {
         assert_eq!(self.mode, Mode::Scratch, "reaction runs on the face-scratch pool");
         let mut t = Timings::default();
