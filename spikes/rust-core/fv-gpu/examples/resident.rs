@@ -7,7 +7,7 @@
 //! from one phase to the next.
 //!
 //!     cargo run --release -p fv-gpu --example resident
-//! (no GPU: VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json)
+//! (no GPU: VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json; STATS=1: tracing statistics)
 use fv_core::rad::Sky;
 use fv_core::scene::crib_and_tree;
 use fv_core::sim::{Command, Scheduled, Sim};
@@ -175,6 +175,11 @@ fn whole(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     g.resident = resident;
     g.profile = std::env::var("PROFILE").is_ok();
     let g = g.install(&mut b);
+    // STATS=1: each tick's tracing statistics (beams, packets, the longest
+    // thread), worked out in the CPU's reference tick (so its time includes them).
+    if std::env::var("STATS").is_ok() {
+        a.radiate_hook = Some(Box::new(|w, sky, light| { println!("  tick {}: {}", w.tick, fv_gpu::rad::walk_stats(w, sky, light)); fv_core::rad::radiate(w, sky, light) }));
+    }
     let (mut same, mut gpu_tick, mut cpu_tick, mut rows) = (0, Vec::new(), Vec::new(), Vec::new());
     // When the GPU last finished work (the read-backs of the last `sync`):
     // with PROFILE, each tick's line says how long it then sat idle (the
@@ -193,7 +198,7 @@ fn whole(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         gpu_tick.push(ms);
         { let mut p = g.lock().unwrap(); let mut t = p.last; t.readback = p.sync_ms; p.sync_ms = 0.0; rows.push((part, ms, t, p.last_words, p.stage_ms));
-          if p.profile { println!("  tick {} (steady part {part}): four phases {:.1} ms, radiation {:.1} ms, read-back {:.1} ms; GPU idle {idle:.1} ms before; packet slots {:?}", b.world.tick - 1, p.stage_ms[0], p.stage_ms[1], p.stage_ms[2], p.rad.capacity) } }
+          if p.profile { println!("  tick {} (steady part {part}): four phases {:.1} ms, radiation {:.1} ms, read-back {:.1} ms; GPU idle {idle:.1} ms before; packets {:?} in slots {:?}, beam scatters {} in {}", b.world.tick - 1, p.stage_ms[0], p.stage_ms[1], p.stage_ms[2], p.rad.counts, p.rad.capacity, p.rad.scatters, p.rad.scatter_capacity) } }
         b.sync();
         gpu_done = Instant::now();
         g.lock().unwrap().sync_ms = 0.0;

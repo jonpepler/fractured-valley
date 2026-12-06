@@ -67,7 +67,8 @@ impl GpuTick {
     /// The pool and radiation on its device and state.
     pub fn new(w: &World, pool: PoolDiffusion) -> GpuTick {
         let layout = PoolLayout { copy_words: pool.copy_words, heat_base: pool.heat_base(), compact: pool.compact };
-        let rad = GpuRadiation::on_pool(pool.device.clone(), pool.queue.clone(), w, &pool.state, &pool.slot_of, layout);
+        let mut rad = GpuRadiation::on_pool(pool.device.clone(), pool.queue.clone(), w, &pool.state, &pool.slot_of, layout);
+        rad.trace_threads = crate::rad::trace_threads_for(&pool.adapter_info);
         GpuTick { rad, on_gpu: None, fresh: vec![true; w.bricks()], light_fresh: true, steady_stale: 0, backup: None, resident: false, last: Timings::default(), reruns: [0; 2], last_words: 0, sync_ms: 0.0, profile: false, stage_ms: [0.0; 3], pool }
     }
 

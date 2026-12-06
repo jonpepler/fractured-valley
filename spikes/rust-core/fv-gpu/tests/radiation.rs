@@ -244,18 +244,19 @@ fn too_few_packet_slots_grow_and_give_the_same_result() {
     assert!(cap[0] > 8 && cap[1] > 8, "the slots grew: {cap:?}");
 }
 
-/// The beams' scatters traced by the beams themselves (no scatter slots)
-/// and with one slot a beam (most traced by rad_trace_scatter, the rest by
-/// the beam): the same, sunlight on the valley. (The moonlit mist above,
-/// with the default slots, has beams with more scatters than slots.)
+/// The beams' scatter pool too small (none, then 100 packets): the tick
+/// runs again with a bigger pool and comes out the same, sunlight on the
+/// valley. (Which slot a scatter lands in never matters.)
 #[test]
-fn beam_scatters_are_the_same_wherever_they_are_traced() {
-    for k in [0, 1] {
+fn beam_scatters_are_the_same_whatever_the_pool() {
+    for k in [0, 100] {
         let mut cpu = Sim::new(valley(7, 32, 32, 60).world, Sky::afternoon());
         let mut gpu = Sim::new(valley(7, 32, 32, 60).world, Sky::afternoon());
         let mut g = match GpuRadiation::new(&gpu.world) { Ok(g) => g, Err(e) => return no_gpu(e) };
-        g.set_scatter_slots(k);
-        gpu.radiate_hook = Some(Box::new(move |w, sky, light| g.radiate(w, sky, light)));
+        g.set_scatter_capacity(k);
+        let g = Arc::new(Mutex::new(g));
+        let g2 = g.clone();
+        gpu.radiate_hook = Some(Box::new(move |w, sky, light| g2.lock().unwrap().radiate(w, sky, light)));
         for t in 0..9 {
             cpu.step();
             gpu.step();
@@ -263,5 +264,27 @@ fn beam_scatters_are_the_same_wherever_they_are_traced() {
             assert_eq!(cpu.hash(), gpu.hash(), "{k} slots, tick {t}");
             assert_eq!(cpu.world.tallies, gpu.world.tallies, "{k} slots, tick {t}");
         }
+        let g = g.lock().unwrap();
+        assert!(g.scatters > k && g.scatter_capacity >= g.scatters, "the pool grew: {} for {} scatters", g.scatter_capacity, g.scatters);
     }
+}
+
+/// Hot stone facing a stone wall 21 clear bricks away, at night: packets
+/// cross the bricks a step each and reach the wall with the step cap
+/// (rad::MAX_STEPS cells) near, so after the wall reflects them they walk
+/// on cell by cell from the cell before it, or stop where the cap finds them.
+#[test]
+fn light_reflected_by_a_wall_beyond_clear_bricks_is_the_same_on_the_gpu() {
+    let make = || {
+        let mut w = World::new(184, 48, 32, 9, celsius(18));
+        let subs = w.subs.clone();
+        let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+        for z in 0..32 { for y in 0..48 { w.set(176, y, z, stone) } }
+        let hot: Vec<(usize, usize, usize)> = (13..19).flat_map(|z| (21..27).map(move |y| (6, y, z))).collect();
+        for &(x, y, z) in &hot { w.set(x, y, z, stone) }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        torch(&mut sim, &hot, 9, joules(20_000));
+        sim
+    };
+    compare(make, 9);
 }

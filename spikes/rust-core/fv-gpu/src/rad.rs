@@ -42,9 +42,10 @@ const STEADY_WORDS: usize = 10 * STEADY_PARTS;
 const WC_WORDS: usize = 256;
 
 /// The kernels, in the order a tick runs them.
-const KERNELS: [&str; 10] = ["rad_optics", "rad_count", "rad_scan_local", "rad_scan_bricks", "rad_emit", "rad_trace", "rad_trace_steady", "rad_trace_beams", "rad_settle", "rad_trace_scatter"];
-/// Scatter slots per beam (a beam with more traces the rest itself).
-const SCATTER_SLOTS: usize = 8;
+const KERNELS: [&str; 11] = ["rad_optics", "rad_count", "rad_scan_local", "rad_scan_bricks", "rad_emit", "rad_trace", "rad_trace_steady", "rad_trace_beams", "rad_settle", "rad_trace_scatter", "rad_clear_bricks"];
+/// The beams' scatter pool, in packet slots per beam slot (the pool grows
+/// if a tick's beams scatter more; see `scatter` in rad.wgsl).
+pub const SCATTER_SLOTS: usize = 16;
 
 /// Where a brick pool keeps its state (pool.rs's layout), for `rad_gather`
 /// and `rad_settle` on the pool.
@@ -173,6 +174,17 @@ fn world_constants(w: &World, sky: &Sky) -> Vec<u32> {
     k.iter().flat_map(|&x| [x as u32, (x as u64 >> 32) as u32]).collect()
 }
 
+/// How many threads the packet-tracing kernels run on this adapter. A GPU:
+/// one a packet (it has more lanes than there are packets, and each
+/// thread's walk is then as short as it can be). A CPU adapter (lavapipe,
+/// SwiftShader): 256, each taking the next packet when its own is spent,
+/// so its few SIMD lanes aren't left idle by long packets. `FV_TRACE_THREADS`
+/// overrides it (for profiling; at least 64).
+pub fn trace_threads_for(info: &wgpu::AdapterInfo) -> u32 {
+    if let Some(v) = std::env::var("FV_TRACE_THREADS").ok().and_then(|v| v.parse::<u32>().ok()) { return v.max(64) }
+    if info.device_type == wgpu::DeviceType::Cpu { 256 } else { u32::MAX }
+}
+
 /// A device for the radiation alone (a real GPU if there is one, else a software one).
 pub(crate) fn device() -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -219,8 +231,8 @@ pub struct GpuRadiation {
     bricks: usize,
     /// Packet slots: the emitted, the steady sources', the beams.
     pub capacity: [usize; 3],
-    /// Scatter slots per beam (`set_scatter_slots`).
-    scatter_slots: usize,
+    /// Packet slots in the beams' scatter pool.
+    pub scatter_capacity: usize,
     /// The ticks the steady cache's parts on the GPU were traced on.
     ///
     /// `prepare` re-uploads the CPU's cache only when these differ from its
@@ -232,8 +244,15 @@ pub struct GpuRadiation {
     /// [`GpuRadiation::forget_steady`] first, or it keeps depositing the old
     /// cache.
     steady_on_gpu: Option<[u64; STEADY_PARTS]>,
-    /// Packets and beams of the last tick: emitted, steady, beams.
+    /// Packets and beams of the last tick: emitted, steady, beams (the
+    /// most in any of its passes).
     pub counts: [usize; 3],
+    /// The beams' scatters in the last tick (the most in any of its passes).
+    pub scatters: usize,
+    /// The most threads a packet-tracing kernel runs; each takes the next
+    /// packet when its own is spent (`walk_list` in rad.wgsl). Results are
+    /// the same whatever it is. See [`trace_threads_for`].
+    pub trace_threads: u32,
     pub last: Timings,
     /// When set, each kernel is its own submit, timed (`kernel_ms`).
     pub profile: bool,
@@ -249,8 +268,10 @@ fn dispatch_2d(groups: usize) -> (u32, u32) {
 impl GpuRadiation {
     /// On a device of its own.
     pub fn new(w: &World) -> Result<GpuRadiation, String> {
-        let (device, queue, _) = device()?;
-        Ok(Self::with_device(device, queue, w))
+        let (device, queue, info) = device()?;
+        let mut g = Self::with_device(device, queue, w);
+        g.trace_threads = trace_threads_for(&info);
+        Ok(g)
     }
 
     /// On a device shared with the other phases (e.g. [`crate::pool::PoolDiffusion`]'s).
@@ -280,16 +301,17 @@ impl GpuRadiation {
         let pool_state = match pool { Some(b) => b.clone(), None => buf("rad no pool", 4, U::STORAGE) };
         let table = buf("rad table", words.len(), U::STORAGE | U::COPY_DST);
         queue.write_buffer(&table, 0, bytemuck::cast_slice(&words));
-        let scratch = buf("rad scratch", 4 * n + 3 * bricks + 18, U::STORAGE | U::COPY_SRC | U::COPY_DST);
+        let scratch = buf("rad scratch", 4 * n + 3 * bricks + 19 + bricks, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let out = buf("rad out", n * (EW + RW), U::STORAGE | U::COPY_SRC);
-        let acc = buf("rad deposits", 22 * n + 6 * bricks, U::STORAGE | U::COPY_SRC | U::COPY_DST);
+        let acc = buf("rad deposits", 22 * n + 6 * bricks + 4, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let steady = buf("rad steady", STEADY_WORDS * n + 4 * STEADY_PARTS * bricks, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let indirect = buf("rad indirect", 12, U::INDIRECT | U::COPY_DST);
-        let read = buf("rad read", n * (EW + RW) + STEADY_WORDS * n + 4 * STEADY_PARTS * bricks + 6 * bricks + 3, U::MAP_READ | U::COPY_DST);
+        let read = buf("rad read", n * (EW + RW) + STEADY_WORDS * n + 4 * STEADY_PARTS * bricks + 6 * bricks + 4, U::MAP_READ | U::COPY_DST);
         // One part of the steady sources a pass: about a quarter of them
         // (more slots are made if they don't fit).
         let capacity = [4 * n, n / 2, 64 + n / 32];
-        let packets = Self::packet_buffer(&device, capacity, SCATTER_SLOTS);
+        let scatter_capacity = SCATTER_SLOTS * capacity[2];
+        let packets = Self::packet_buffer(&device, capacity, scatter_capacity);
         let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..9u32).map(|b| wgpu::BindGroupLayoutEntry {
             binding: b, visibility: wgpu::ShaderStages::COMPUTE, count: None,
             ty: wgpu::BindingType::Buffer {
@@ -315,11 +337,11 @@ impl GpuRadiation {
             (pipe, bg)
         });
         GpuRadiation { device, queue, pipelines, bgl, bind_group, gather, pool_state, pool_copy_words: pl.copy_words, params, params_all, cells, table, scratch, packets, out, acc, steady, indirect, read, n, bricks, capacity,
-            scatter_slots: SCATTER_SLOTS, steady_on_gpu: None, counts: [0; 3], last: Timings::default(), profile: false, kernel_ms: Vec::new() }
+            scatter_capacity, steady_on_gpu: None, counts: [0; 3], scatters: 0, trace_threads: u32::MAX, last: Timings::default(), profile: false, kernel_ms: Vec::new() }
     }
 
-    fn packet_buffer(device: &wgpu::Device, cap: [usize; 3], k: usize) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor { label: Some("rad packets"), size: (((cap[0] + cap[1]) * PW + cap[2] * BW + cap[2] * k * PW + cap[2]) * 4) as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })
+    fn packet_buffer(device: &wgpu::Device, cap: [usize; 3], scatters: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor { label: Some("rad packets"), size: (((cap[0] + cap[1] + scatters) * PW + cap[2] * BW).max(4) * 4) as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false })
     }
 
     fn bind(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, bufs: [&wgpu::Buffer; 9]) -> wgpu::BindGroup {
@@ -327,21 +349,21 @@ impl GpuRadiation {
         device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rad"), layout: bgl, entries: &entries })
     }
 
-    /// Scatter slots per beam: those a beam doesn't have, it traces
-    /// itself (none: every beam traces all its scatters itself). The
-    /// results are the same whatever the number.
-    pub fn set_scatter_slots(&mut self, k: usize) {
-        self.scatter_slots = k;
-        self.grow([0; 3]);
+    /// The beams' scatter pool's size in packets (it grows when a tick
+    /// needs more, and the tick runs again). The results are the same
+    /// whatever the size.
+    pub fn set_scatter_capacity(&mut self, k: usize) {
+        self.scatter_capacity = k;
+        self.grow([0; 4]);
     }
-    pub fn scatter_slots(&self) -> usize { self.scatter_slots }
     /// Forget the steady cache held on the GPU, so the next tick uploads the
     /// CPU's (call it after replacing `light.steady` under this object).
     pub fn forget_steady(&mut self) { self.steady_on_gpu = None }
 
-    fn grow(&mut self, need: [usize; 3]) {
+    fn grow(&mut self, need: [usize; 4]) {
         for k in 0..3 { if need[k] > self.capacity[k] { self.capacity[k] = need[k] + need[k] / 4 + 1024 } }
-        self.packets = Self::packet_buffer(&self.device, self.capacity, self.scatter_slots);
+        if need[3] > self.scatter_capacity { self.scatter_capacity = need[3] + need[3] / 4 + 1024 }
+        self.packets = Self::packet_buffer(&self.device, self.capacity, self.scatter_capacity);
         self.bind_group = Self::bind(&self.device, &self.bgl, [&self.params, &self.cells, &self.table, &self.scratch, &self.packets, &self.out, &self.acc, &self.steady, &self.pool_state]);
     }
 
@@ -432,7 +454,7 @@ impl GpuRadiation {
         let mut all = Vec::with_capacity(16 * STEADY_PARTS);
         for (part, emit) in Self::passes(w.tick, mask) {
             all.extend_from_slice(&[n as u32, w.nx as u32, w.ny as u32, w.nz as u32, w.bx as u32, w.by as u32, self.bricks as u32, part as u32,
-                self.capacity[0] as u32, self.capacity[1] as u32, self.capacity[2] as u32, pool.is_some() as u32, pc as u32, self.scatter_slots as u32, emit as u32, 0]);
+                self.capacity[0] as u32, self.capacity[1] as u32, self.capacity[2] as u32, pool.is_some() as u32, pc as u32, self.scatter_capacity as u32, emit as u32, self.trace_threads]);
         }
         self.queue.write_buffer(&self.params_all, 0, bytemuck::cast_slice(&all));
     }
@@ -450,11 +472,12 @@ impl GpuRadiation {
     /// Whether the last run's packets fitted their slots (`data`: a
     /// read-back of `words` words, the totals last); if not, more slots.
     pub(crate) fn fits(&mut self, data: &[u32], words: usize) -> bool {
-        // The most each list needed in any of the tick's passes.
-        let tot = words - 3;
-        let need = [data[tot] as usize, data[tot + 1] as usize, data[tot + 2] as usize];
-        self.counts = need;
-        if (0..3).all(|k| need[k] <= self.capacity[k]) { return true }
+        // The most each list needed in any of the tick's passes, and the beams' scatters.
+        let tot = words - 4;
+        let need: [usize; 4] = core::array::from_fn(|k| data[tot + k] as usize);
+        self.counts = [need[0], need[1], need[2]];
+        self.scatters = need[3];
+        if (0..3).all(|k| need[k] <= self.capacity[k]) && need[3] <= self.scatter_capacity { return true }
         // Too many packets for the slots: more slots, and the tick again.
         self.grow(need);
         false
@@ -488,7 +511,8 @@ impl GpuRadiation {
     }
 
     fn indirect_at(&self) -> u64 { ((4 * self.n + 3 * self.bricks + 3) * 4) as u64 }
-    /// Where the totals' highest over the tick's passes are in `scratch` (words).
+    /// Where the totals' highest over the tick's passes are in `scratch`
+    /// (words; then the beams' scatters' highest).
     fn most_at(&self) -> usize { 4 * self.n + 3 * self.bricks + 15 }
 
     /// A tick's steps, in order (after `rad_gather` when `gather`): for each
@@ -504,7 +528,7 @@ impl GpuRadiation {
         if gather { v.extend([Step::Params(0), Step::Gather]) }
         for (slot, own) in self.pass_kinds(mask).into_iter().enumerate() {
             v.extend([Step::Params(slot), Step::ClearAcc]);
-            if slot == 0 { v.push(Step::Job(0, D::Direct(cell_groups))) }
+            if slot == 0 { v.extend([Step::Job(0, D::Direct(cell_groups)), Step::Job(10, D::Direct(brick_groups))]) }
             v.extend([Step::Job(1, D::Direct(cell_groups)), Step::Job(2, D::Direct(brick_groups)), Step::Job(3, D::Direct((1, 1))), Step::Job(4, D::Direct(cell_groups)), Step::Indirect]);
             if own { v.push(Step::Job(5, D::Indirect(0))) }
             v.extend([Step::Job(6, D::Indirect(12)), Step::Job(7, D::Indirect(24)), Step::Job(9, D::Indirect(36)), Step::Job(8, D::Direct(cell_groups))]);
@@ -522,7 +546,7 @@ impl GpuRadiation {
         let mut at = 0;
         while at < steps.len() {
             match steps[at] {
-                Step::ClearMost => enc.clear_buffer(&self.scratch, (self.most_at() * 4) as u64, Some(12)),
+                Step::ClearMost => enc.clear_buffer(&self.scratch, (self.most_at() * 4) as u64, Some(16)),
                 Step::ClearAcc => enc.clear_buffer(&self.acc, 0, None),
                 Step::Params(slot) => enc.copy_buffer_to_buffer(&self.params_all, (slot * 64) as u64, &self.params, 0, 64),
                 Step::Indirect => enc.copy_buffer_to_buffer(&self.scratch, self.indirect_at(), &self.indirect, 0, 48),
@@ -561,7 +585,8 @@ impl GpuRadiation {
     /// (`full`; else only the RW words, which on a pool hold the light),
     /// the parts of the steady cache traced this tick (per cell, when
     /// `steady`; their per-brick edges always), the per-brick tallies, then
-    /// the three packet totals (the most of the tick's passes). Returns the
+    /// the three packet totals and the beams' scatters (the most of the
+    /// tick's passes). Returns the
     /// words.
     pub(crate) fn encode_read(&self, enc: &mut wgpu::CommandEncoder, mask: u8, what: Back, steady: bool) -> usize {
         let n = self.n;
@@ -576,7 +601,7 @@ impl GpuRadiation {
         if steady { for p in traced.clone() { copy(enc, &self.steady, 10 * n * p, 10 * n) } }
         for p in traced { copy(enc, &self.steady, STEADY_WORDS * n + 4 * self.bricks * p, 4 * self.bricks) }
         copy(enc, &self.acc, 22 * n, 6 * self.bricks);
-        copy(enc, &self.scratch, self.most_at(), 3);
+        copy(enc, &self.scratch, self.most_at(), 4);
         at
     }
 
@@ -737,5 +762,42 @@ pub(crate) fn map_words(device: &wgpu::Device, read: &wgpu::Buffer, words: usize
 
 impl crate::pool::PoolDiffusion {
     /// The radiation phase on this pool's device.
-    pub fn radiation(&self, w: &World) -> GpuRadiation { GpuRadiation::with_device(self.device.clone(), self.queue.clone(), w) }
+    pub fn radiation(&self, w: &World) -> GpuRadiation {
+        let mut g = GpuRadiation::with_device(self.device.clone(), self.queue.clone(), w);
+        g.trace_threads = trace_threads_for(&self.adapter_info);
+        g
+    }
+}
+
+/// Tracing statistics for tick `w.tick` (`rad::walks`, on the CPU;
+/// fv-gpu's walks are the same, bit for bit), in cell steps: the beams
+/// (their steps, those in cells that aren't clear, their scatters and the
+/// scatters' steps), the packets, and the longest serial chain a GPU
+/// thread runs in each tracing kernel, now and as before the scatter pool
+/// (when a beam traced its scatters past 8 slots itself). Also, for a SIMD
+/// unit of 8 lanes (lavapipe's 256 bits) with one packet a thread, the
+/// steps it runs (each group of 8 costs its longest), against the total
+/// over 8 (with `walk_list`'s refill, about what it costs now).
+pub fn walk_stats(w: &World, sky: &Sky, light: &Light) -> String {
+    let wk = rad::walks(w, sky, light, 8);
+    let st = |v: &mut Vec<u64>| -> String {
+        if v.is_empty() { return "-".into() }
+        v.sort_unstable();
+        let sum: u64 = v.iter().sum();
+        let q = |f: usize| v[(v.len() - 1) * f / 100];
+        format!("mean {:.1} p50 {} p90 {} p99 {} max {} (sum {sum})", sum as f64 / v.len() as f64, q(50), q(90), q(99), v[v.len() - 1])
+    };
+    let b = &wk.beams;
+    let col = |f: &dyn Fn(&rad::Walk) -> u32| -> Vec<u64> { b.iter().map(|x| f(x) as u64).collect() };
+    let max = |v: Vec<u64>| v.into_iter().max().unwrap_or(0);
+    let lock = |v: &[u64]| -> u64 { v.chunks(8).map(|g| *g.iter().max().unwrap()).sum() };
+    let (pk, sp): (Vec<u64>, Vec<u64>) = (wk.packets.iter().map(|&k| k as u64).collect(), wk.steady.iter().map(|&k| k as u64).collect());
+    let total = |v: &[u64]| v.iter().sum::<u64>();
+    format!("beams {}: steps {} | not clear {} | scatters {} | their steps {}\n  packets {}: steps {} | steady packets {}: steps {}\n  longest thread (steps): beams {} (before: {}), scatters {}, steady {}, packets {}\n  8-lane lockstep, one packet a thread / total over 8 (steps): beams {} / {} (before, with their scatters: {} / {}), steady {} / {}, packets {} / {}",
+        b.len(), st(&mut col(&|x| x.steps)), st(&mut col(&|x| x.busy)), st(&mut col(&|x| x.scatters)), st(&mut col(&|x| x.scatter_steps)),
+        pk.len(), st(&mut pk.clone()), sp.len(), st(&mut sp.clone()),
+        max(col(&|x| x.steps)), max(col(&|x| x.steps + x.overflow_steps)), max(col(&|x| x.longest_scatter)), sp.iter().max().unwrap_or(&0), pk.iter().max().unwrap_or(&0),
+        lock(&col(&|x| x.steps)), total(&col(&|x| x.steps)) / 8,
+        lock(&col(&|x| x.steps + x.overflow_steps)) + b.iter().map(|x| x.slots_longest as u64).sum::<u64>(), (total(&col(&|x| x.steps)) + total(&col(&|x| x.scatter_steps))) / 8,
+        lock(&sp), total(&sp) / 8, lock(&pk), total(&pk) / 8)
 }

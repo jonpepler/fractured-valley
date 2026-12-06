@@ -2,7 +2,9 @@
 // the surroundings and the sunward sides, trace, trace_beam, settle) as
 // integer compute shaders, bit for bit, with the Monte Carlo packets method.
 //
-//   1. rad_optics: each cell's optics byte (clear, opaque).
+//   1. rad_optics: each cell's optics byte (clear, opaque); rad_clear_bricks:
+//      per brick, whether all its cells are clear (a walk crosses such a
+//      brick in one step, as rad::step_box).
 //   2. rad_count: each cell's emission (and the steady sources of the part
 //      traced in this pass: their packets and beams), counted only.
 //   3. rad_scan_local, rad_scan_bricks: an exclusive prefix sum of those
@@ -10,9 +12,13 @@
 //      slots (never an atomic counter).
 //   4. rad_emit: the same emission again, written into those slots. Every
 //      packet carries its own random stream, seeded as on the CPU.
-//   5. rad_trace, rad_trace_steady, rad_trace_beams: one thread per packet
-//      or beam. Deposits are commutative 64-bit integer adds (u32 atomics,
-//      the carry by hand), so the totals don't depend on the order.
+//   5. rad_trace, rad_trace_steady: packets, a thread each (fewer on a CPU
+//      adapter, each taking the next packet when its own is spent:
+//      `walk_list`); rad_trace_beams: one thread per beam, its scatters
+//      into a pool that rad_trace_scatter traces the same way. A walk
+//      crosses an all-clear brick in one step (rad::step_box). Deposits
+//      are commutative 64-bit integer adds (u32 atomics, the carry by
+//      hand), so the totals don't depend on the order.
 //   6. rad_settle: the traced part's deposits replace that part in the
 //      steady cache; each cell gives up what it emitted and keeps what it
 //      absorbed, the sum of the cache's parts included.
@@ -33,11 +39,13 @@ struct RadParams {
     // Nonzero: the cells come from (rad_gather) and the results go to the
     // brick pool's state (binding 8), its copy at word `pool_copy`.
     pool: u32, pool_copy: u32,
-    // Scatter slots per beam (see rad_trace_scatter).
-    scat_k: u32,
+    // The beams' scatter pool's packet slots (see `scatter`).
+    cap_sc: u32,
     // 1: the tick's pass (emission, tracing, settling the cells); 0: a pass
     // that only traces a part of the steady sources and stores it.
-    emit: u32, pad4: u32,
+    emit: u32,
+    // The most threads a packet-tracing kernel runs (`walk_list`).
+    lanes: u32,
 }
 @group(0) @binding(0) var<uniform> U: RadParams;
 // Each cell's stores (CW words, see `load`).
@@ -47,17 +55,18 @@ struct RadParams {
 @group(0) @binding(2) var<storage, read> tab: array<u32>;
 // Per cell 3 counts (then their offsets within the brick), the optics
 // bytes, per brick 3 sums (then offsets), the 3 totals, 12 indirect words,
-// then the 3 totals' highest over this tick's passes (for the host).
+// then the 3 totals' highest over this tick's passes and the beams'
+// scatters' highest (for the host), then per brick whether it is all clear.
 @group(0) @binding(3) var<storage, read_write> scr: array<u32>;
 // The packets (PW words each): the emitted, then the steady ones, then the
-// beams (BW words each), then each beam's scatter slots (U.scat_k packets a
-// beam), then how many of its slots each beam filled.
+// beams (BW words each), then the beams' scatter pool (U.cap_sc packets).
 @group(0) @binding(4) var<storage, read_write> pk: array<u32>;
 // Per cell EW words from the emission, then per cell RW words of results.
 @group(0) @binding(5) var<storage, read_write> outb: array<u32>;
 // Deposits: per cell 12 words (gas, solid, light ×3, dose), then the steady
 // sources' per cell 10 (gas, solid, light ×3), then per brick 6 (escaped,
-// escaped from the steady sources, came in from the sky and surroundings).
+// escaped from the steady sources, came in from the sky and surroundings),
+// then the count of the beams' scatters (`scatter`).
 @group(0) @binding(6) var<storage, read_write> acc: array<atomic<u32>>;
 // The steady sources' cache, part by part: per cell 10 words (to_solid,
 // to_gas, light ×3), 10·n a part; then per part and brick 4 words (came
@@ -306,6 +315,25 @@ fn rad_optics(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg
     if (opaque(x, s)) { f = OPT_OPAQUE; }
     else if (iszero(k_solid_of(x, s)) && iszero(k_drop_of(x)) && iszero(x.gas[SOOT]) && !open_water(x)) { f = OPT_CLEAR; }
     scr[3u * U.n + i] = f;
+}
+
+// Per brick: 1 if every cell in it is clear (rad::optics), after the totals.
+fn clear_at() -> u32 { return 4u * U.n + 3u * U.bricks + 19u; }
+fn clear_brick(i: u32) -> bool { return scr[clear_at() + i / 512u] != 0u; }
+var<workgroup> wdirty: atomic<u32>;
+// One workgroup a brick (its cells are 512 in a row).
+@compute @workgroup_size(64)
+fn rad_clear_bricks(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
+    let b = wg.x + wg.y * nwg.x;
+    if (t == 0u) { atomicStore(&wdirty, 0u); }
+    workgroupBarrier();
+    if (b < U.bricks) {
+        var dirty = 0u;
+        for (var k = 0u; k < 8u; k++) { if (opt_at(b * 512u + t * 8u + k) != OPT_CLEAR) { dirty = 1u; } }
+        if (dirty != 0u) { atomicOr(&wdirty, 1u); }
+    }
+    workgroupBarrier();
+    if (t == 0u && b < U.bricks) { scr[clear_at() + b] = select(0u, 1u, atomicLoad(&wdirty) == 0u); }
 }
 
 // ── directions ───────────────────────────────────────────────────────────
@@ -775,7 +803,10 @@ fn rad_scan_bricks(@builtin(local_invocation_index) t: u32) {
             let kk = min(k, 2u);
             if (k < 3u) { scr[tot + k] = a[k]; scr[tot + 15u + k] = max(scr[tot + 15u + k], a[k]); }
             var groups = (min(a[kk], caps[kk]) + 63u) / 64u;
-            if (k == 3u) { groups = (min(a[2], caps[2]) * U.scat_k + 63u) / 64u; }
+            if (k < 2u) { groups = (min(min(a[kk], caps[kk]), U.lanes) + 63u) / 64u; }
+            // (The pool's size: how many scatters there are is known only
+            // once the beams are traced; the threads past it return at once.)
+            if (k == 3u) { groups = select(0u, (min(U.cap_sc, U.lanes) + 63u) / 64u, a[2] > 0u); }
             let gx = min(groups, 65535u);
             scr[tot + 3u + 3u * k] = gx;
             scr[tot + 4u + 3u * k] = select((groups + gx - 1u) / max(gx, 1u), 1u, groups == 0u);
@@ -817,6 +848,13 @@ fn exit_of(cell: vec3<i32>, pos: vec3<i32>, dir: vec3<i32>) -> Exit {
         var t: I;
         // edge·2¹⁶ in 32 bits: one native divide (as div's own fast path).
         if (edge > 0 && edge < ONEQ) { t = I((u32(edge) << 16u) / u32(abs(dir[a])), 0u); }
+        else if (edge == ONEQ) {
+            // A whole cell (the axis it came in by, every step): ⌊2³²/d⌋
+            // = ⌊(2³² − 1)/d⌋, plus one when d divides 2³² (|dir| ≤ 2¹⁶).
+            let d = u32(abs(dir[a]));
+            if (d == 1u) { t = I(0u, 1u); }
+            else { let q = 0xffffffffu / d; t = I(q + select(0u, 1u, 0xffffffffu - q * d == d - 1u), 0u); }
+        }
         else { t = div(mul(i_(edge), i_(ONEQ)), i_(abs(dir[a]))); }
         if (lt(t, r.t)) { r.t = t; r.axis = a; }
     }
@@ -824,121 +862,202 @@ fn exit_of(cell: vec3<i32>, pos: vec3<i32>, dir: vec3<i32>) -> Exit {
     return r;
 }
 
-// rad::trace.
-fn trace(dset: u32, brick: u32, pos0: vec3<i32>, dir0: vec3<i32>, energy: I, band: u32, bounces0: u32, kelvin: u32, seed: I) {
-    var pos = pos0; var dir = dir0; var bounces = bounces0; var st = seed;
-    var cell = vec3<i32>(pos.x >> 16u, pos.y >> 16u, pos.z >> 16u);
-    for (var n = 0u; n < R_STEPS; n++) {
-        if (!inside(cell)) { escaped(dset, brick, energy); return; }
-        let i = idx(cell);
+// rad::step_box: one step of a walk across the cell, or, when `may` and
+// its brick is all clear, across the whole brick (8 cells a side).
+const BRICK_STEP_MOST: u32 = 24u;
+struct Box { t: I, axis: u32, lo: vec3<i32>, hi: vec3<i32> }
+fn step_box(i: u32, cell: vec3<i32>, pos: vec3<i32>, dir: vec3<i32>, may: bool) -> Box {
+    var b: Box;
+    if (!(may && clear_brick(i))) {
         let ex = exit_of(cell, pos, dir);
-        let t_exit = ex.t; let exit_axis = ex.axis;
-        if ((opt_at(i) & OPT_CLEAR) == 0u || band == 4u) {
-            let c = load(i); let s = subst(c.sub);
-            var k = ZERO; var solid = false; var albedo = ZERO;
-            if (band == 4u) {
-                let mass = div(add(add(solid_mass(c), c.water), cgas_mass(c)), i_(R_VOL));
-                var mu = s.ion;
-                if (c.sub == 0u) { mu = i_(60); }
-                k = div(muli(div(mul(mu, mass), i_(1000)), ONEQ), i_(10000));
-                solid = has_solid(c);
-            } else {
-                let ks = band_kappa(c, s, band, kelvin);
-                let total = add(add(ks.s, ks.soot), ks.drop);
-                if (!iszero(total)) {
-                    k = total;
-                    let r = below(&st, total);
-                    if (lt(r, ks.s)) { solid = true; albedo = s.alb[band]; }
-                    else if (lt(r, add(ks.s, ks.soot))) { albedo = ZERO; }
-                    else { albedo = drop_albedo(band); }
-                }
-            }
-            var tau_water = ZERO;
-            if (open_water(c) && band < 4u) { tau_water = water_tau(c, band, pos.z - cell.z * ONEQ, q16mul_t(dir.z, t_exit), t_exit); }
-            if (gt0(k) || gt0(tau_water)) {
-                let tau = sat_add(tau_of(k, t_exit), tau_water);
-                let prob = absorb_p(tau);
-                if (gt0(tau_water) && ult(below(&st, tau), tau_water)) { solid = true; albedo = water_albedo(band); }
-                if (chance(&st, prob)) {
-                    if (band >= 1u && band <= 3u) { dep_add(dset, i, 2u + 2u * band, energy); }
-                    if (bounces < R_BOUNCES && chance(&st, albedo)) {
-                        bounces++;
-                        dir = isotropic(&st);
-                        continue;
-                    }
-                    absorb(dset, i, energy, band, solid);
-                    return;
-                }
-            }
-        }
-        // Move to the next cell.
-        var next = cell;
-        let stepd = select(-1, 1, dir[exit_axis] > 0);
-        next[exit_axis] = next[exit_axis] + stepd;
-        for (var a = 0u; a < 3u; a++) { pos[a] = pos[a] + q16mul_t(dir[a], t_exit); }
-        pos[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ - 1, next[exit_axis] * ONEQ, stepd > 0);
-        // An opaque cell ahead stops light at its surface (ionising passes into it).
-        if (band != 4u && inside(next)) {
-            let j = idx(next);
-            if ((opt_at(j) & OPT_OPAQUE) != 0u) {
-                let sj = subst(cells[j * CW]);
-                if (band >= 1u && band <= 3u) { dep_add(dset, j, 2u + 2u * band, energy); }
-                if (bounces < R_BOUNCES && chance(&st, sj.alb[band])) {
-                    bounces++;
-                    dir = lambert(&st, exit_axis, -stepd);
-                    pos[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ, next[exit_axis] * ONEQ - 1, stepd > 0);
-                    continue;
-                }
-                absorb(dset, j, energy, band, true);
-                return;
-            }
-        }
-        cell = next;
+        b.t = ex.t; b.axis = ex.axis; b.lo = cell; b.hi = cell;
+        return b;
     }
-    // Still travelling after its longest path: it stops where it is.
-    if (inside(cell)) {
-        let i = idx(cell);
-        absorb(dset, i, energy, band, (opt_at(i) & OPT_OPAQUE) != 0u);
-        return;
+    b.lo = (cell >> vec3<u32>(3u)) << vec3<u32>(3u);
+    b.hi = b.lo + vec3<i32>(7);
+    b.t = I(0xffffffffu, 0x7fffffffu); b.axis = 0u;
+    for (var a = 0u; a < 3u; a++) {
+        if (dir[a] == 0) { continue; }
+        var edge: i32;
+        if (dir[a] > 0) { edge = (b.hi[a] + 1) * ONEQ - pos[a]; } else { edge = pos[a] - b.lo[a] * ONEQ + 1; }
+        let d = u32(abs(dir[a]));
+        var t: I;
+        // edge·2¹⁶ (under 2³⁶) over d ≤ 2¹⁶.
+        if (edge > 0 && d < 65536u) { t = udiv64_small(I(u32(edge) << 16u, u32(edge) >> 16u), d); }
+        else if (edge > 0) { t = I(u32(edge), 0u); }
+        else { t = div(mul(i_(edge), i_(ONEQ)), i_(abs(dir[a]))); }
+        if (lt(t, b.t)) { b.t = t; b.axis = a; }
     }
-    escaped(dset, brick, energy);
+    b.t = mx(b.t, i_(1));
+    return b;
+}
+// rad::step_on: the position after the step, the cell it enters and the
+// cells crossed.
+struct Mv { pos: vec3<i32>, next: vec3<i32>, crossed: u32 }
+fn step_on(pos0: vec3<i32>, dir: vec3<i32>, cell: vec3<i32>, b: Box) -> Mv {
+    var m: Mv;
+    var pos = pos0;
+    for (var a = 0u; a < 3u; a++) { pos[a] = pos[a] + q16mul_t(dir[a], b.t); }
+    var next = cell;
+    if (any(b.lo != b.hi)) { next = clamp(pos >> vec3<u32>(16u), b.lo, b.hi); }
+    let ax = b.axis;
+    let up = dir[ax] > 0;
+    next[ax] = select(b.lo[ax] - 1, b.hi[ax] + 1, up);
+    pos[ax] = select(next[ax] * ONEQ + ONEQ - 1, next[ax] * ONEQ, up);
+    let dd = abs(next - cell);
+    m.pos = pos; m.next = next; m.crossed = u32(dd.x + dd.y + dd.z);
+    return m;
 }
 
-// A scattered or reflected share of a beam sets off as an ordinary packet:
-// into the beam's next scatter slot, traced by rad_trace_scatter (so a
-// beam's thread doesn't trace its scatters one after another itself; the
-// packets, their streams and so every deposit are the same). A beam with
-// more scatters than slots (through mist or a canopy) traces the rest
-// itself.
-var<private> sc_beam: u32;
-var<private> sc_n: u32;
+// rad::trace, one cell step at a time: a packet's walk is a `Pk`, and
+// `pk_step` takes one turn of rad::trace's loop (so a thread can take up
+// another packet the moment its own is spent; see `walk_list`).
+struct Pk { pos: vec3<i32>, dir: vec3<i32>, cell: vec3<i32>, energy: I, st: I, band: u32, bounces: u32, kelvin: u32, opt: u32, n: u32, dset: u32, brick: u32 }
+fn pk_new(dset: u32, brick: u32, pos: vec3<i32>, dir: vec3<i32>, energy: I, band: u32, bounces: u32, kelvin: u32, seed: I) -> Pk {
+    var p: Pk;
+    p.pos = pos; p.dir = dir; p.energy = energy; p.st = seed; p.band = band; p.bounces = bounces; p.kelvin = kelvin; p.dset = dset; p.brick = brick; p.n = 0u;
+    p.cell = vec3<i32>(pos.x >> 16u, pos.y >> 16u, pos.z >> 16u);
+    // The current cell's optics word (read once a cell: the next cell's,
+    // read for its opaque test, becomes it).
+    p.opt = 0u;
+    if (inside(p.cell)) { p.opt = opt_at(idx(p.cell)); }
+    return p;
+}
+// One turn of rad::trace's loop (or, after R_STEPS, its end): false once
+// the packet is spent.
+fn pk_step(pp: ptr<function, Pk>) -> bool {
+    let q = *pp;
+    let dset = q.dset; let brick = q.brick; let energy = q.energy; let band = q.band; let kelvin = q.kelvin;
+    var pos = q.pos; var dir = q.dir; var st = q.st; var bounces = q.bounces;
+    if (q.n >= R_STEPS) {
+        // Still travelling after its longest path: it stops where it is.
+        if (inside(q.cell)) {
+            let i = idx(q.cell);
+            absorb(dset, i, energy, band, (opt_at(i) & OPT_OPAQUE) != 0u);
+            return false;
+        }
+        escaped(dset, brick, energy);
+        return false;
+    }
+    let cell = q.cell;
+    if (!inside(cell)) { escaped(dset, brick, energy); return false; }
+    let i = idx(cell);
+    // Ionising light interacts in clear cells too: it never skips a brick.
+    let bx = step_box(i, cell, pos, dir, band != 4u && q.n + 1u + BRICK_STEP_MOST <= R_STEPS);
+    let t_exit = bx.t; let exit_axis = bx.axis;
+    if ((q.opt & OPT_CLEAR) == 0u || band == 4u) {
+        let c = load(i); let s = subst(c.sub);
+        var k = ZERO; var solid = false; var albedo = ZERO;
+        if (band == 4u) {
+            let mass = div(add(add(solid_mass(c), c.water), cgas_mass(c)), i_(R_VOL));
+            var mu = s.ion;
+            if (c.sub == 0u) { mu = i_(60); }
+            k = div(muli(div(mul(mu, mass), i_(1000)), ONEQ), i_(10000));
+            solid = has_solid(c);
+        } else {
+            let ks = band_kappa(c, s, band, kelvin);
+            let total = add(add(ks.s, ks.soot), ks.drop);
+            if (!iszero(total)) {
+                k = total;
+                let r = below(&st, total);
+                if (lt(r, ks.s)) { solid = true; albedo = s.alb[band]; }
+                else if (lt(r, add(ks.s, ks.soot))) { albedo = ZERO; }
+                else { albedo = drop_albedo(band); }
+            }
+        }
+        var tau_water = ZERO;
+        if (open_water(c) && band < 4u) { tau_water = water_tau(c, band, pos.z - cell.z * ONEQ, q16mul_t(dir.z, t_exit), t_exit); }
+        if (gt0(k) || gt0(tau_water)) {
+            let tau = sat_add(tau_of(k, t_exit), tau_water);
+            let prob = absorb_p(tau);
+            if (gt0(tau_water) && ult(below(&st, tau), tau_water)) { solid = true; albedo = water_albedo(band); }
+            if (chance(&st, prob)) {
+                if (band >= 1u && band <= 3u) { dep_add(dset, i, 2u + 2u * band, energy); }
+                if (bounces < R_BOUNCES && chance(&st, albedo)) {
+                    bounces++;
+                    dir = isotropic(&st);
+                    *pp = Pk(pos, dir, cell, energy, st, band, bounces, kelvin, q.opt, q.n + 1u, dset, brick);
+                    return true;
+                }
+                absorb(dset, i, energy, band, solid);
+                return false;
+            }
+        }
+    }
+    // Move to the next cell.
+    let mv = step_on(pos, dir, cell, bx);
+    pos = mv.pos;
+    let next = mv.next;
+    let n_now = q.n + mv.crossed;
+    let stepd = select(-1, 1, dir[exit_axis] > 0);
+    // An opaque cell ahead stops light at its surface (ionising passes into it).
+    var opt_next = 0u;
+    if (inside(next)) { opt_next = opt_at(idx(next)); }
+    if (band != 4u && (opt_next & OPT_OPAQUE) != 0u) {
+        let j = idx(next);
+        let sj = subst(cells[j * CW]);
+        if (band >= 1u && band <= 3u) { dep_add(dset, j, 2u + 2u * band, energy); }
+        if (bounces < R_BOUNCES && chance(&st, sj.alb[band])) {
+            bounces++;
+            dir = lambert(&st, exit_axis, -stepd);
+            pos[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ, next[exit_axis] * ONEQ - 1, stepd > 0);
+            // Back in the last cell before the wall (after a brick-wide
+            // step, not the cell the step began in; that one is clear).
+            var back = next;
+            back[exit_axis] = back[exit_axis] - stepd;
+            let back_opt = select(q.opt, OPT_CLEAR, any(bx.lo != bx.hi));
+            *pp = Pk(pos, dir, back, energy, st, band, bounces, kelvin, back_opt, n_now, dset, brick);
+            return true;
+        }
+        absorb(dset, j, energy, band, true);
+        return false;
+    }
+    *pp = Pk(pos, dir, next, energy, st, band, bounces, kelvin, opt_next, n_now, dset, brick);
+    return true;
+}
+
+// A scattered or reflected share of a beam sets off as an ordinary packet,
+// into the next free slot of the beams' scatter pool, traced by
+// rad_trace_scatter: a beam's thread never traces packets itself, so the
+// longest thread is one beam's own walk, not a beam and its scatters one
+// after another. The slot comes from an atomic counter, so which slot a
+// packet lands in depends on timing, but nothing else does: the packet
+// (position, direction, energy, its own random stream) is fixed by the
+// beam, and every deposit is a commutative integer add. If the pool is
+// full, the packet is only counted: the host sees the count (rad_settle
+// keeps the highest), makes the pool bigger and runs the tick again.
+fn sc_count() -> u32 { return 22u * U.n + 6u * U.bricks; }
 fn scat_base() -> u32 { return (U.cap_p + U.cap_s) * PW + U.cap_b * BW; }
+const SC_CHUNK: u32 = 8u;
+var<private> sc_at: u32;
+var<private> sc_end: u32;
 fn scatter(brick: u32, s: ptr<function, I>, pos: vec3<i32>, dir: vec3<i32>, band: u32, energy: I, kelvin: u32) {
     if (!gt0(energy)) { return; }
     let seed = nxt(s);
-    if (sc_n < U.scat_k) {
-        let o = scat_base() + (sc_beam * U.scat_k + sc_n) * PW;
-        pk[o] = bitcast<u32>(pos.x); pk[o + 1u] = bitcast<u32>(pos.y); pk[o + 2u] = bitcast<u32>(pos.z);
-        pk[o + 3u] = bitcast<u32>(dir.x); pk[o + 4u] = bitcast<u32>(dir.y); pk[o + 5u] = bitcast<u32>(dir.z);
-        pk[o + 6u] = energy.x; pk[o + 7u] = energy.y; pk[o + 8u] = band | (1u << 8u) | (kelvin << 16u);
-        pk[o + 9u] = seed.x; pk[o + 10u] = seed.y; pk[o + 11u] = brick;
-    } else {
-        trace(1u, brick, pos, dir, energy, band, 1u, kelvin, seed);
-    }
-    sc_n++;
+    if (sc_at == sc_end) { sc_at = atomicAdd(&acc[sc_count()], SC_CHUNK); sc_end = sc_at + SC_CHUNK; }
+    let slot = sc_at;
+    sc_at++;
+    if (slot >= U.cap_sc) { return; }
+    let o = scat_base() + slot * PW;
+    pk[o] = bitcast<u32>(pos.x); pk[o + 1u] = bitcast<u32>(pos.y); pk[o + 2u] = bitcast<u32>(pos.z);
+    pk[o + 3u] = bitcast<u32>(dir.x); pk[o + 4u] = bitcast<u32>(dir.y); pk[o + 5u] = bitcast<u32>(dir.z);
+    pk[o + 6u] = energy.x; pk[o + 7u] = energy.y; pk[o + 8u] = band | (1u << 8u) | (kelvin << 16u);
+    pk[o + 9u] = seed.x; pk[o + 10u] = seed.y; pk[o + 11u] = brick;
 }
 
 // rad::trace_beam (the steady sources only).
 fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelvin: u32, seed: I) {
     var pos = pos0; var e = e0; var st = seed;
     var cell = vec3<i32>(pos.x >> 16u, pos.y >> 16u, pos.z >> 16u);
+    var opt = 0u;
+    if (inside(cell)) { opt = opt_at(idx(cell)); }
     for (var n = 0u; n < R_STEPS; n++) {
         if (iszero(e[0]) && iszero(e[1]) && iszero(e[2]) && iszero(e[3])) { return; }
         if (!inside(cell)) { escaped(1u, brick, sum4(e)); return; }
         let i = idx(cell);
-        let ex = exit_of(cell, pos, dir);
-        let t_exit = ex.t; let exit_axis = ex.axis;
-        if ((opt_at(i) & OPT_CLEAR) == 0u) {
+        let bx = step_box(i, cell, pos, dir, n + 1u + BRICK_STEP_MOST <= R_STEPS);
+        let t_exit = bx.t; let exit_axis = bx.axis;
+        if ((opt & OPT_CLEAR) == 0u) {
             let c = load(i); let s = subst(c.sub);
             let ow = open_water(c);
             for (var b = 0u; b < 4u; b++) {
@@ -972,15 +1091,17 @@ fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelv
             }
         }
         // Move to the next cell.
-        var next = cell;
+        let mv = step_on(pos, dir, cell, bx);
+        pos = mv.pos;
+        let next = mv.next;
+        n += mv.crossed - 1u;
         let stepd = select(-1, 1, dir[exit_axis] > 0);
-        next[exit_axis] = next[exit_axis] + stepd;
-        for (var a = 0u; a < 3u; a++) { pos[a] = pos[a] + q16mul_t(dir[a], t_exit); }
-        pos[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ - 1, next[exit_axis] * ONEQ, stepd > 0);
         // An opaque cell ahead takes what is left at its surface.
+        var opt_next = 0u;
         if (inside(next)) {
             let j = idx(next);
-            if ((opt_at(j) & OPT_OPAQUE) != 0u) {
+            opt_next = opt_at(j);
+            if ((opt_next & OPT_OPAQUE) != 0u) {
                 let sj = subst(cells[j * CW]);
                 var frm = pos;
                 frm[exit_axis] = select(next[exit_axis] * ONEQ + ONEQ, next[exit_axis] * ONEQ - 1, stepd > 0);
@@ -996,6 +1117,7 @@ fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelv
             }
         }
         cell = next;
+        opt = opt_next;
     }
     if (inside(cell)) {
         let i = idx(cell);
@@ -1008,25 +1130,49 @@ fn trace_beam(brick: u32, pos0: vec3<i32>, dir: vec3<i32>, e0: array<I, 4>, kelv
 fn pki(o: u32) -> i32 { return bitcast<i32>(pk[o]); }
 fn tot(k: u32) -> u32 { return scr[4u * U.n + 3u * U.bricks + k]; }
 
-fn trace_list(list: u32, k: u32) {
-    let o = select(0u, U.cap_p * PW, list == 1u) + k * PW;
+fn pk_load(o: u32, dset: u32) -> Pk {
     let mt = pk[o + 8u];
-    trace(list, pk[o + 11u], vec3<i32>(pki(o), pki(o + 1u), pki(o + 2u)), vec3<i32>(pki(o + 3u), pki(o + 4u), pki(o + 5u)),
-          I(pk[o + 6u], pk[o + 7u]), mt & 0xffu, (mt >> 8u) & 0xffu, mt >> 16u, I(pk[o + 9u], pk[o + 10u]));
+    return pk_new(dset, pk[o + 11u], vec3<i32>(pki(o), pki(o + 1u), pki(o + 2u)), vec3<i32>(pki(o + 3u), pki(o + 4u), pki(o + 5u)),
+                  I(pk[o + 6u], pk[o + 7u]), mt & 0xffu, (mt >> 8u) & 0xffu, mt >> 16u, I(pk[o + 9u], pk[o + 10u]));
+}
+// The counters `walk_list` hands out packets with (list 0, 1, 2: the
+// emitted, the steady, the beams' scatters), after the scatter count.
+fn walk_ctr(list: u32) -> u32 { return 22u * U.n + 6u * U.bricks + 1u + list; }
+
+// Packets `base` + PW·j, j < `count`, traced by the dispatch's threads:
+// thread j takes packet j, then, if there are more packets than threads,
+// the next not yet taken (a counter), as soon as its own is spent. A
+// packet's walk doesn't depend on the thread or the order (its stream is
+// its own, deposits are commutative integer adds), so neither do results.
+// With fewer threads than packets (U.lanes, set for a CPU adapter) a SIMD
+// group's lanes stay busy instead of idling till the group's longest
+// packet ends. Empty slots (energy 0, in the scatter pool) are skipped.
+fn walk_list(lid: u32, nwg: vec3<u32>, base: u32, count: u32, list: u32, dset: u32) {
+    let threads = nwg.x * nwg.y * 64u;
+    var j = lid;
+    var live = false;
+    var p: Pk;
+    loop {
+        if (!live) {
+            if (j >= count) { break; }
+            let o = base + j * PW;
+            j = count;
+            if (threads < count) { j = threads + atomicAdd(&acc[walk_ctr(list)], 1u); }
+            if (pk[o + 6u] != 0u || pk[o + 7u] != 0u) { p = pk_load(o, dset); live = true; }
+        } else {
+            live = pk_step(&p);
+        }
+    }
 }
 
 @compute @workgroup_size(64)
 fn rad_trace(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
-    let k = lin(wg, nwg, t);
-    if (k >= min(tot(0u), U.cap_p)) { return; }
-    trace_list(0u, k);
+    walk_list(lin(wg, nwg, t), nwg, 0u, min(tot(0u), U.cap_p), 0u, 0u);
 }
 
 @compute @workgroup_size(64)
 fn rad_trace_steady(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
-    let k = lin(wg, nwg, t);
-    if (k >= min(tot(1u), U.cap_s)) { return; }
-    trace_list(1u, k);
+    walk_list(lin(wg, nwg, t), nwg, U.cap_p * PW, min(tot(1u), U.cap_s), 1u, 1u);
 }
 
 @compute @workgroup_size(64)
@@ -1035,25 +1181,16 @@ fn rad_trace_beams(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups
     if (k >= min(tot(2u), U.cap_b)) { return; }
     let o = (U.cap_p + U.cap_s) * PW + k * BW;
     let e = array<I, 4>(I(pk[o + 6u], pk[o + 7u]), I(pk[o + 8u], pk[o + 9u]), I(pk[o + 10u], pk[o + 11u]), I(pk[o + 12u], pk[o + 13u]));
-    sc_beam = k; sc_n = 0u;
+    sc_at = 0u; sc_end = 0u;
     trace_beam(pk[o + 17u], vec3<i32>(pki(o), pki(o + 1u), pki(o + 2u)), vec3<i32>(pki(o + 3u), pki(o + 4u), pki(o + 5u)), e, pk[o + 14u], I(pk[o + 15u], pk[o + 16u]));
-    pk[scat_base() + U.cap_b * U.scat_k * PW + k] = min(sc_n, U.scat_k);
+    // The rest of its last chunk: empty slots.
+    for (; sc_at < min(sc_end, U.cap_sc); sc_at++) { let q = scat_base() + sc_at * PW; pk[q + 6u] = 0u; pk[q + 7u] = 0u; }
 }
 
-// One thread per beam scatter slot: the scattered and reflected shares of
-// the beams, traced as ordinary packets.
+// The beams' scatters, traced as ordinary packets (see `walk_list`).
 @compute @workgroup_size(64)
 fn rad_trace_scatter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
-    let j = lin(wg, nwg, t);
-    let beams = min(tot(2u), U.cap_b);
-    if (j >= beams * U.scat_k) { return; }
-    let beam = j / U.scat_k;
-    let base = scat_base();
-    if (j % U.scat_k >= pk[base + U.cap_b * U.scat_k * PW + beam]) { return; }
-    let o = base + j * PW;
-    let mt = pk[o + 8u];
-    trace(1u, pk[o + 11u], vec3<i32>(pki(o), pki(o + 1u), pki(o + 2u)), vec3<i32>(pki(o + 3u), pki(o + 4u), pki(o + 5u)),
-          I(pk[o + 6u], pk[o + 7u]), mt & 0xffu, (mt >> 8u) & 0xffu, mt >> 16u, I(pk[o + 9u], pk[o + 10u]));
+    walk_list(lin(wg, nwg, t), nwg, scat_base(), min(atomicLoad(&acc[sc_count()]), U.cap_sc), 2u, 1u);
 }
 
 // ── settle ───────────────────────────────────────────────────────────────
@@ -1083,6 +1220,9 @@ fn rad_settle(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nwg
         let came = accw(22u * U.n + 6u * b + 4u); let went = accw(22u * U.n + 6u * b + 2u);
         stc[eo] = came.x; stc[eo + 1u] = came.y; stc[eo + 2u] = went.x; stc[eo + 3u] = went.y;
     }
+    // The beams' scatters this pass, for the host (more than the pool holds:
+    // a bigger pool and the tick again).
+    if (i == 0u) { let m = 4u * U.n + 3u * U.bricks + 18u; scr[m] = max(scr[m], atomicLoad(&acc[sc_count()])); }
     if (U.emit == 0u) { return; }
     // And the other parts, as last traced.
     for (var q = 0u; q < 4u; q++) {

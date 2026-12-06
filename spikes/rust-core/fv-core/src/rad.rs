@@ -31,7 +31,7 @@ use crate::rng::{hash, Stream};
 use crate::substance::*;
 use crate::tables::{k_index, tables};
 use crate::units::*;
-use crate::world::{Tally, World, BRICK_CELLS, TICK};
+use crate::world::{Tally, World, B, BRICK_CELLS, TICK};
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::sync::OnceLock;
 
@@ -702,7 +702,56 @@ const OPTIC_OPAQUE: u8 = 2;
 /// finds nothing to meet in any band but ionising (no solid share, soot or
 /// drops) and no open water lies: a packet crosses it without drawing a
 /// random number, so `trace` can step over it without reading the cell.
-fn optics(w: &World) -> Vec<u8> {
+///
+/// And per brick, whether every cell in it is clear: light that isn't
+/// ionising crosses such a brick in a straight line, meeting nothing, so a
+/// walk crosses it in one step (see [`step_box`]).
+struct Optics { cell: Vec<u8>, clear_brick: Vec<bool> }
+fn optics(w: &World) -> Optics {
+    let cell = cell_optics(w);
+    let clear_brick = cell.chunks(BRICK_CELLS).map(|b| b.iter().all(|&o| o == OPTIC_CLEAR)).collect();
+    Optics { cell, clear_brick }
+}
+
+/// The most cells a walk crosses in one brick-wide step.
+const BRICK_STEP_MOST: usize = 3 * B;
+
+/// One step of a walk from `pos` (in `cell`, index `i`) along `dir`: across
+/// the cell, or, when `may_cross_brick` and the cell's brick is all clear,
+/// across the whole brick. Returns the step's length (Q16 cell lengths, at
+/// least 1), the axis it leaves by, and the box crossed (first and last
+/// cell, inclusive). The ray is the same straight line either way; a brick
+/// crossed in one step rounds its position once instead of once a cell.
+fn step_box(optic: &Optics, i: usize, cell: [i64; 3], pos: [i64; 3], dir: [i64; 3], may_cross_brick: bool) -> (i64, usize, [i64; 3], [i64; 3]) {
+    let (lo, hi) = if may_cross_brick && optic.clear_brick[i / BRICK_CELLS] {
+        let lo = cell.map(|c| c.div_euclid(B as i64) * B as i64);
+        (lo, lo.map(|c| c + B as i64 - 1))
+    } else { (cell, cell) };
+    // Distance to the box's exit along the ray, in Q16 cell lengths.
+    let mut t_exit = i64::MAX;
+    let mut exit_axis = 0;
+    for a in 0..3 {
+        if dir[a] == 0 { continue }
+        let edge = if dir[a] > 0 { (hi[a] + 1) * ONE - pos[a] } else { pos[a] - lo[a] * ONE + 1 };
+        let t = quotient(edge * ONE, dir[a].abs());
+        if t < t_exit { t_exit = t; exit_axis = a }
+    }
+    (t_exit.max(1), exit_axis, lo, hi)
+}
+
+/// Moves `pos` by a step from `step_box` and returns the cell it enters
+/// (just past the box on the exit axis, where `pos` is put on its face;
+/// still in the box on the others) and how many cells that crossed.
+fn step_on(pos: &mut [i64; 3], dir: [i64; 3], cell: [i64; 3], t_exit: i64, exit_axis: usize, lo: [i64; 3], hi: [i64; 3]) -> ([i64; 3], usize) {
+    for a in 0..3 { pos[a] += dir[a] * t_exit / ONE }
+    let mut next = if lo == hi { cell } else { core::array::from_fn(|a| pos[a].div_euclid(ONE).clamp(lo[a], hi[a])) };
+    let step = if dir[exit_axis] > 0 { 1 } else { -1 };
+    next[exit_axis] = if step > 0 { hi[exit_axis] + 1 } else { lo[exit_axis] - 1 };
+    pos[exit_axis] = if step > 0 { next[exit_axis] * ONE } else { next[exit_axis] * ONE + ONE - 1 };
+    (next, (0..3).map(|a| (next[a] - cell[a]).unsigned_abs() as usize).sum())
+}
+
+fn cell_optics(w: &World) -> Vec<u8> {
     let subs = &w.subs;
     let flag = |c: &Cell| -> u8 {
         if c.opaque(subs) { return OPTIC_OPAQUE }
@@ -721,25 +770,31 @@ fn optics(w: &World) -> Vec<u8> {
     w.cells.iter().map(flag).collect()
 }
 
-fn trace(w: &World, optic: &[u8], mut p: Packet, dep: &Deposits, tally: &mut Tally) {
+fn trace(w: &World, optic: &Optics, p: Packet, dep: &Deposits, tally: &mut Tally, steps: &mut u32) { trace_capped(w, optic, p, dep, tally, steps, MAX_STEPS) }
+
+/// A walk's position must lie in its cell (or on the cell's faces).
+#[cfg(test)]
+fn walk_check(cell: [i64; 3], pos: [i64; 3]) {
+    for a in 0..3 { assert!(pos[a] >= cell[a] * ONE - 1 && pos[a] <= (cell[a] + 1) * ONE, "position {pos:?} is outside cell {cell:?}") }
+}
+
+/// [`trace`] with at most `max_steps` cells crossed (tests set it low).
+#[allow(clippy::too_many_arguments)]
+fn trace_capped(w: &World, optic: &Optics, mut p: Packet, dep: &Deposits, tally: &mut Tally, steps: &mut u32, max_steps: usize) {
     let subs = &w.subs;
     let tab = absorb_table();
     let mut cell = p.pos.map(|v| v.div_euclid(ONE));
-    for _ in 0..MAX_STEPS {
+    // Cells crossed so far (a brick-wide step counts every cell it crosses).
+    let mut n = 0;
+    while n < max_steps {
+        n += 1;
+        *steps += 1;
         if !w.inside(cell[0], cell[1], cell[2]) { tally.radiation_out += p.energy; return }
         let i = w.idx(cell[0] as usize, cell[1] as usize, cell[2] as usize);
-        // Distance to this cell's exit along the ray, in Q16 cell lengths.
-        let mut t_exit = i64::MAX;
-        let mut exit_axis = 0;
-        for a in 0..3 {
-            if p.dir[a] == 0 { continue }
-            let edge = if p.dir[a] > 0 { (cell[a] + 1) * ONE - p.pos[a] } else { p.pos[a] - cell[a] * ONE + 1 };
-            let t = quotient(edge * ONE, p.dir[a].abs());
-            if t < t_exit { t_exit = t; exit_axis = a }
-        }
-        let t_exit = t_exit.max(1);
+        // Ionising light interacts in clear cells too: it never skips a brick.
+        let (t_exit, exit_axis, lo, hi) = step_box(optic, i, cell, p.pos, p.dir, p.band as usize != IONISING && n + BRICK_STEP_MOST <= max_steps);
         // Does it interact inside this cell? (Not in clear air.)
-        if optic[i] & OPTIC_CLEAR == 0 || p.band as usize == IONISING {
+        if optic.cell[i] & OPTIC_CLEAR == 0 || p.band as usize == IONISING {
         let c = &w.cells[i];
         let (k, mut meets, mut albedo) = volume_optics(c, subs, p.band as usize, p.kelvin as usize, &mut p.stream);
         // Open water lying in the cell's bottom: only the path below its surface.
@@ -768,15 +823,14 @@ fn trace(w: &World, optic: &[u8], mut p: Packet, dep: &Deposits, tally: &mut Tal
         }
         }
         // Move to the next cell.
-        let mut next = cell;
+        let (next, crossed) = step_on(&mut p.pos, p.dir, cell, t_exit, exit_axis, lo, hi);
+        n += crossed - 1;
+        #[cfg(test)] walk_check(next, p.pos);
         let step = if p.dir[exit_axis] > 0 { 1 } else { -1 };
-        next[exit_axis] += step;
-        for a in 0..3 { p.pos[a] += p.dir[a] * t_exit / ONE }
-        p.pos[exit_axis] = if step > 0 { next[exit_axis] * ONE } else { next[exit_axis] * ONE + ONE - 1 };
         // An opaque cell ahead stops light at its surface (ionising passes into it).
         if p.band as usize != IONISING && w.inside(next[0], next[1], next[2]) {
             let j = w.idx(next[0] as usize, next[1] as usize, next[2] as usize);
-            if optic[j] & OPTIC_OPAQUE != 0 {
+            if optic.cell[j] & OPTIC_OPAQUE != 0 {
                 let n = &w.cells[j];
                 let sub = &subs[n.substance as usize];
                 if (1..=3).contains(&(p.band as usize)) { dep.light[j][p.band as usize - 1].fetch_add(p.energy, Relaxed); }
@@ -784,6 +838,11 @@ fn trace(w: &World, optic: &[u8], mut p: Packet, dep: &Deposits, tally: &mut Tal
                     p.bounces += 1;
                     p.dir = lambert(&mut p.stream, exit_axis, -step);
                     p.pos[exit_axis] = if step > 0 { next[exit_axis] * ONE - 1 } else { next[exit_axis] * ONE + ONE };
+                    // Back in the last cell before the wall (after a
+                    // brick-wide step, not the cell the step began in).
+                    cell = next;
+                    cell[exit_axis] -= step;
+                    #[cfg(test)] walk_check(cell, p.pos);
                     continue;
                 }
                 absorb(dep, j, &p, Meets::Solid);
@@ -795,12 +854,20 @@ fn trace(w: &World, optic: &[u8], mut p: Packet, dep: &Deposits, tally: &mut Tal
     // Still travelling after its longest path: it stops where it is.
     if w.inside(cell[0], cell[1], cell[2]) {
         let i = w.idx(cell[0] as usize, cell[1] as usize, cell[2] as usize);
-        let meets = if optic[i] & OPTIC_OPAQUE != 0 { Meets::Solid } else { Meets::Gas };
+        let meets = if optic.cell[i] & OPTIC_OPAQUE != 0 { Meets::Solid } else { Meets::Gas };
         absorb(dep, i, &p, meets);
         return;
     }
     tally.radiation_out += p.energy;
 }
+
+/// What tracing one beam cost, counted in cell steps (for profiling; see
+/// [`walks`]): its own steps, those in cells that aren't clear (`busy`),
+/// its scatters and their steps (all, and the longest one's). `slots`: how
+/// many of its first scatters a caller would hand to other threads; the
+/// longest of those, and the steps of the rest (`overflow_steps`).
+#[derive(Copy, Clone, Default, Debug)]
+pub struct Walk { pub slots: u32, pub steps: u32, pub busy: u32, pub scatters: u32, pub scatter_steps: u32, pub longest_scatter: u32, pub slots_longest: u32, pub overflow_steps: u32 }
 
 /// Light from a directional source (the sun or moon): every band together,
 /// along one straight path. It isn't a random packet: in each cell it
@@ -814,31 +881,34 @@ fn trace(w: &World, optic: &[u8], mut p: Packet, dep: &Deposits, tally: &mut Tal
 #[derive(Copy, Clone)]
 struct Beam { pos: [i64; 3], dir: [i64; 3], energy: [i64; 4], kelvin: u16, seed: u64 }
 
-fn trace_beam(w: &World, optic: &[u8], beam: &Beam, dep: &Deposits, tally: &mut Tally) {
+fn trace_beam(w: &World, optic: &Optics, beam: &Beam, dep: &Deposits, tally: &mut Tally, walk: &mut Walk) {
     let subs = &w.subs;
     let tab = absorb_table();
     let (mut pos, dir, mut e) = (beam.pos, beam.dir, beam.energy);
     let mut stream = Stream(beam.seed);
     let mut cell = pos.map(|v| v.div_euclid(ONE));
     // A scattered or reflected share sets off as an ordinary packet.
-    let scatter = |stream: &mut Stream, pos: [i64; 3], dir: [i64; 3], band: usize, energy: i64, tally: &mut Tally| {
-        if energy > 0 { trace(w, optic, Packet { pos, dir, energy, band: band as u8, bounces: 1, kelvin: beam.kelvin, stream: Stream(stream.next()) }, dep, tally) }
+    let scatter = |stream: &mut Stream, pos: [i64; 3], dir: [i64; 3], band: usize, energy: i64, tally: &mut Tally, walk: &mut Walk| {
+        if energy > 0 {
+            let mut steps = 0;
+            trace(w, optic, Packet { pos, dir, energy, band: band as u8, bounces: 1, kelvin: beam.kelvin, stream: Stream(stream.next()) }, dep, tally, &mut steps);
+            if walk.scatters >= walk.slots { walk.overflow_steps += steps } else { walk.slots_longest = walk.slots_longest.max(steps) }
+            walk.scatters += 1;
+            walk.scatter_steps += steps;
+            walk.longest_scatter = walk.longest_scatter.max(steps);
+        }
     };
-    for _ in 0..MAX_STEPS {
+    // Cells crossed so far (a brick-wide step counts every cell it crosses).
+    let mut n = 0;
+    while n < MAX_STEPS {
+        n += 1;
         if e.iter().all(|&v| v == 0) { return }
+        walk.steps += 1;
         if !w.inside(cell[0], cell[1], cell[2]) { tally.radiation_out += e.iter().sum::<i64>(); return }
         let i = w.idx(cell[0] as usize, cell[1] as usize, cell[2] as usize);
-        // Distance to this cell's exit along the ray, in Q16 cell lengths.
-        let mut t_exit = i64::MAX;
-        let mut exit_axis = 0;
-        for a in 0..3 {
-            if dir[a] == 0 { continue }
-            let edge = if dir[a] > 0 { (cell[a] + 1) * ONE - pos[a] } else { pos[a] - cell[a] * ONE + 1 };
-            let t = quotient(edge * ONE, dir[a].abs());
-            if t < t_exit { t_exit = t; exit_axis = a }
-        }
-        let t_exit = t_exit.max(1);
-        if optic[i] & OPTIC_CLEAR == 0 {
+        let (t_exit, exit_axis, lo, hi) = step_box(optic, i, cell, pos, dir, n + BRICK_STEP_MOST <= MAX_STEPS);
+        if optic.cell[i] & OPTIC_CLEAR == 0 {
+            walk.busy += 1;
             let c = &w.cells[i];
             let sub = &subs[c.substance as usize];
             for b in 0..4 {
@@ -865,19 +935,17 @@ fn trace_beam(w: &World, optic: &[u8], beam: &Beam, dep: &Deposits, tally: &mut 
                 dep.band(i, b, m_water - r_water + m_solid - r_solid + m_soot + m_drop - r_drop);
                 let at = centre(cell[0] as usize, cell[1] as usize, cell[2] as usize, &mut stream);
                 let d = isotropic(&mut stream);
-                scatter(&mut stream, at, d, b, r_water + r_solid + r_drop, tally);
+                scatter(&mut stream, at, d, b, r_water + r_solid + r_drop, tally, walk);
             }
         }
         // Move to the next cell.
-        let mut next = cell;
+        let (next, crossed) = step_on(&mut pos, dir, cell, t_exit, exit_axis, lo, hi);
+        n += crossed - 1;
         let step = if dir[exit_axis] > 0 { 1 } else { -1 };
-        next[exit_axis] += step;
-        for a in 0..3 { pos[a] += dir[a] * t_exit / ONE }
-        pos[exit_axis] = if step > 0 { next[exit_axis] * ONE } else { next[exit_axis] * ONE + ONE - 1 };
         // An opaque cell ahead takes what is left at its surface.
         if w.inside(next[0], next[1], next[2]) {
             let j = w.idx(next[0] as usize, next[1] as usize, next[2] as usize);
-            if optic[j] & OPTIC_OPAQUE != 0 {
+            if optic.cell[j] & OPTIC_OPAQUE != 0 {
                 let sub = &subs[w.cells[j].substance as usize];
                 let mut from = pos;
                 from[exit_axis] = if step > 0 { next[exit_axis] * ONE - 1 } else { next[exit_axis] * ONE + ONE };
@@ -888,7 +956,7 @@ fn trace_beam(w: &World, optic: &[u8], beam: &Beam, dep: &Deposits, tally: &mut 
                     dep.solid[j].fetch_add(e[b] - r, Relaxed);
                     dep.band(j, b, e[b] - r);
                     let d = lambert(&mut stream, exit_axis, -step);
-                    scatter(&mut stream, from, d, b, r, tally);
+                    scatter(&mut stream, from, d, b, r, tally, walk);
                 }
                 return;
             }
@@ -898,7 +966,7 @@ fn trace_beam(w: &World, optic: &[u8], beam: &Beam, dep: &Deposits, tally: &mut 
     // Still travelling after its longest path: it stops where it is.
     if w.inside(cell[0], cell[1], cell[2]) {
         let i = w.idx(cell[0] as usize, cell[1] as usize, cell[2] as usize);
-        let store = if optic[i] & OPTIC_OPAQUE != 0 { &dep.solid[i] } else { &dep.gas[i] };
+        let store = if optic.cell[i] & OPTIC_OPAQUE != 0 { &dep.solid[i] } else { &dep.gas[i] };
         store.fetch_add(e.iter().sum::<i64>(), Relaxed);
         for b in 0..4 { dep.band(i, b, e[b]) }
         return;
@@ -1135,10 +1203,10 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         #[cfg(feature = "parallel")]
         {
             use rayon::prelude::*;
-            packets.par_iter().zip(traced.par_iter_mut()).for_each(|(list, t)| for p in list { trace(wr, &optic, *p, &dep, t) });
+            packets.par_iter().zip(traced.par_iter_mut()).for_each(|(list, t)| for p in list { trace(wr, &optic, *p, &dep, t, &mut 0) });
         }
         #[cfg(not(feature = "parallel"))]
-        for (list, t) in packets.iter().zip(traced.iter_mut()) { for p in list { trace(wr, &optic, *p, &dep, t) } }
+        for (list, t) in packets.iter().zip(traced.iter_mut()) { for p in list { trace(wr, &optic, *p, &dep, t, &mut 0) } }
     }
     // The steady sources: this tick's parts traced afresh, each replacing
     // that part's last result; the others as last traced.
@@ -1156,14 +1224,14 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
             {
                 use rayon::prelude::*;
                 steady_work.par_iter().zip(straced.par_iter_mut()).for_each(|(sw, t)| {
-                    for p in &sw.packets[part] { trace(wr, &optic, *p, &sdep, t) }
-                    for b in &sw.beams[part] { trace_beam(wr, &optic, b, &sdep, t) }
+                    for p in &sw.packets[part] { trace(wr, &optic, *p, &sdep, t, &mut 0) }
+                    for b in &sw.beams[part] { trace_beam(wr, &optic, b, &sdep, t, &mut Walk::default()) }
                 });
             }
             #[cfg(not(feature = "parallel"))]
             for (sw, t) in steady_work.iter().zip(straced.iter_mut()) {
-                for p in &sw.packets[part] { trace(wr, &optic, *p, &sdep, t) }
-                for b in &sw.beams[part] { trace_beam(wr, &optic, b, &sdep, t) }
+                for p in &sw.packets[part] { trace(wr, &optic, *p, &sdep, t, &mut 0) }
+                for b in &sw.beams[part] { trace_beam(wr, &optic, b, &sdep, t, &mut Walk::default()) }
             }
         }
         // What the surroundings gave at the box's sides belongs to the
@@ -1213,6 +1281,51 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
     settle(w, &to_solid, &to_gas, &emitted, &decay_heat, &edge);
 }
 
+/// The cost of tracing tick `w.tick`'s radiation, for profiling (nothing
+/// in the world changes): each beam's [`Walk`] (`slots` scatters handed to
+/// other threads, as fv-gpu does) and each packet's cell steps, this tick's
+/// emission and the steady parts traced this tick, as [`radiate`] would.
+pub struct Walks { pub beams: Vec<Walk>, pub steady: Vec<u32>, pub packets: Vec<u32> }
+
+pub fn walks(w: &World, sky: &Sky, light: &Light, slots: u32) -> Walks {
+    let n = w.cells.len();
+    let mask = steady_parts(w, light);
+    let (mut packets, mut steady, mut beams) = (Vec::new(), Vec::new(), Vec::new());
+    for b in 0..w.bricks() {
+        if !w.sleep.is_awake(b) { continue }
+        let (ox, oy, oz) = w.brick_origin(b);
+        for l in 0..BRICK_CELLS {
+            let (lx, ly, lz) = World::local_xyz(l);
+            let (x, y, z) = (ox + lx, oy + ly, oz + lz);
+            let i = b * BRICK_CELLS + l;
+            emit(w, i, x, y, z, &mut packets);
+            if mask & 1 << steady_part(x, y, z) == 0 { continue }
+            if x == 0 || y == 0 || x == w.nx - 1 || y == w.ny - 1 { surroundings(w, sky, i, x, y, z, &mut steady); }
+            if z == w.nz - 1 { sky_packets(w, sky, x, y, &mut steady, &mut beams); }
+            if !w.cells[i].opaque(&w.subs) {
+                for axis in 0..2 {
+                    let toward = sky.sun_dir[axis];
+                    if toward != 0 && [x, y][axis] == if toward > 0 { 0 } else { [w.nx, w.ny][axis] - 1 } { side_sun(w, sky, x, y, z, axis, &mut beams); }
+                    let toward = sky.moon_dir[axis];
+                    if sky.moon_uw_m2 > 0 && toward != 0 && [x, y][axis] == if toward > 0 { 0 } else { [w.nx, w.ny][axis] - 1 } { side_moon(w, sky, x, y, z, axis, &mut beams); }
+                }
+            }
+        }
+    }
+    let dep = Deposits {
+        gas: (0..n).map(|_| AtomicI64::new(0)).collect(), solid: (0..n).map(|_| AtomicI64::new(0)).collect(),
+        light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: (0..n).map(|_| AtomicI64::new(0)).collect(), bands: None,
+    };
+    let optic = optics(w);
+    let mut t = Tally::default();
+    let steps = |list: &[Packet], t: &mut Tally| list.iter().map(|p| { let mut k = 0; trace(w, &optic, *p, &dep, t, &mut k); k }).collect();
+    Walks {
+        packets: steps(&packets, &mut t),
+        steady: steps(&steady, &mut t),
+        beams: beams.iter().map(|b| { let mut k = Walk { slots, ..Default::default() }; trace_beam(w, &optic, b, &dep, &mut t, &mut k); k }).collect(),
+    }
+}
+
 /// The end of a tick's radiation, whichever way it travelled: each cell
 /// gives up what it emitted and keeps what it absorbed (indices are cell
 /// indices), decay is taken from the nuclear store, the flame is spent, and
@@ -1241,4 +1354,44 @@ pub(crate) fn settle(w: &mut World, to_solid: &[i64], to_gas: &[i64], emitted: &
             tally.radiation_in += i;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A packet that crosses a clear brick in one step and is reflected by
+    /// a wall just beyond it walks on from the cell before the wall (not
+    /// the cell the step began in), with the step cap near (so its next
+    /// steps are cell by cell) or far; its energy all lands somewhere.
+    #[test]
+    fn a_packet_reflected_after_a_brick_wide_step_walks_on_from_beside_the_wall() {
+        let mut w = World::new(32, 16, 16, 3, celsius(18));
+        let subs = w.subs.clone();
+        let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+        for z in 0..16 { for y in 0..16 { w.set(16, y, z, stone) } }
+        let optic = optics(&w);
+        assert!(optic.clear_brick[w.idx(8, 0, 0) / BRICK_CELLS] && optic.clear_brick[w.idx(8, 8, 8) / BRICK_CELLS]);
+        assert!(optic.cell[w.idx(16, 4, 4)] & OPTIC_OPAQUE != 0);
+        let n = w.cells.len();
+        let mut reflected = 0;
+        for cap in [26, 30, 40, MAX_STEPS] {
+            for seed in 0..300u64 {
+                let mut s = Stream(hash(seed, cap as u64, 0, 0x7e5));
+                let pos = [8 * ONE + s.below(ONE as u64) as i64, 4 * ONE + s.below(8 * ONE as u64) as i64, 4 * ONE + s.below(8 * ONE as u64) as i64];
+                let p = Packet { pos, dir: lambert(&mut s, 0, 1), energy: 1_000_000, band: IR as u8, bounces: 0, kelvin: 1_000, stream: Stream(s.next()) };
+                let dep = Deposits {
+                    gas: (0..n).map(|_| AtomicI64::new(0)).collect(), solid: (0..n).map(|_| AtomicI64::new(0)).collect(),
+                    light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: (0..n).map(|_| AtomicI64::new(0)).collect(), bands: None,
+                };
+                let (mut t, mut k) = (Tally::default(), 0);
+                trace_capped(&w, &optic, p, &dep, &mut t, &mut k, cap);
+                let wall: i64 = (0..16).flat_map(|z| (0..16).map(move |y| (y, z))).map(|(y, z)| dep.solid[w.idx(16, y, z)].load(Relaxed)).sum();
+                if wall == 0 { reflected += 1 }
+                let landed: i64 = dep.solid.iter().chain(dep.gas.iter()).map(|a| a.load(Relaxed)).sum::<i64>() + t.radiation_out;
+                assert_eq!(landed, 1_000_000, "cap {cap}, seed {seed}");
+            }
+        }
+        assert!(reflected > 0, "no packet was reflected");
+    }
 }
