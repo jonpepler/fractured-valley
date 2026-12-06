@@ -173,7 +173,10 @@ impl Setup {
                 "clear" => self.s5().cfg.clear = true,
                 "distance" => self.s5().cfg.distance = true,
                 "clock" => self.s5().cfg.clock = true,
-                "mimic" => self.s5().cfg.mimic = true,
+                // (Review E, L1) social drift needs seeds; mimicnull is its fixed-target null; clockall the clock's like-for-like arm.
+                "mimic" => { let x = self.s5(); x.cfg.mimic = true; x.cfg.seeds = true; }
+                "mimicnull" => { let x = self.s5(); x.cfg.mimic = true; x.cfg.seeds = true; x.cfg.mimic_null = true; }
+                "clockall" => self.s5().cfg.clock_all = true,
                 "stored" => self.s5().cfg.stored = true,
                 "judged" => self.s5().cfg.judged = true,
                 "seeds" => self.s5().cfg.seeds = true,
@@ -439,6 +442,12 @@ pub struct Record {
     /// (Review D, H1; with `think::LEAD_PROBE` on) thinks by the hop their leading place settled
     /// at (`Report::lead_at`, 0..9), split the same way.
     pub lead: [[u64; 10]; 2],
+    /// (Review E, H1) glances due; held back by any gate, by a perceived error, pain, a creature's
+    /// surprise, a risen need, a risen need alone; glances run; and glances run that passed.
+    pub glance: [u64; 8],
+    /// (Review E, H1) of glances run, the lead after hop 1 over the next place (per mille of it):
+    /// under 1250, 1250–1618, 1619–1999, 2000–3999, 4000 or more, no other place, no place.
+    pub glance_ratio: [u64; 7],
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Feel { pub trust: f64, pub warmth: f64, pub hot: f64, pub cold: f64, pub went_cold: u32, pub revived: u32 }
@@ -570,7 +579,10 @@ pub fn run_with(s: &Setup, threads: usize, order: Option<&[usize]>, after: &mut 
             rec.at[i][place_class(&v.w, &l, q.x, q.y)] += 1;
             rec.walked[i] += (q.x - q.px).unsigned_abs().max((q.y - q.py).unsigned_abs());
             let p = &v.folk[i];
-            if p.village.as_ref().is_some_and(|l| l.thought) { rec.visits += p.m.last.visits as u64; rec.pvisits[i] += p.m.last.visits as u64; rec.pthinks[i] += 1; let hp = p.s5().and_then(|x| x.big.as_ref()).is_some_and(|b| b.pushed_now) as usize; let k = (p.m.last.hops_run as usize).min(9); rec.hops[hp][k] += 1; rec.hop_reads[hp][k] += p.m.last.visits as u64; rec.lead[hp][(p.m.last.lead_at as usize).min(9)] += 1; }
+            if p.village.as_ref().is_some_and(|l| l.thought) { rec.visits += p.m.last.visits as u64; rec.pvisits[i] += p.m.last.visits as u64; rec.pthinks[i] += 1; let hp = p.s5().and_then(|x| x.big.as_ref()).is_some_and(|b| b.pushed_now) as usize; let k = (p.m.last.hops_run as usize).min(9); rec.hops[hp][k] += 1; rec.hop_reads[hp][k] += p.m.last.visits as u64; rec.lead[hp][(p.m.last.lead_at as usize).min(9)] += 1;
+                let l = &p.m.last;
+                if l.glance_on { rec.glance[0] += 1; let g = l.gate; if g != 0 { rec.glance[1] += 1; } for b in 0..4 { if g & (1 << b) != 0 { rec.glance[2 + b] += 1; } } if g == 8 { rec.glance[6] += 1; }
+                    if g == 0 { rec.glance[7] += l.skipped as u64; let r = l.glance_ratio; rec.glance_ratio[match r { -1 => 6, i32::MAX => 5, x if x < 1250 => 0, x if x < 1619 => 1, x if x < 2000 => 2, x if x < 4000 => 3, _ => 4 }] += 1; } } }
             if p.m.held.response.is_some() { rec.danger[i] += 1; if p.village.as_ref().is_some_and(|l| l.thought) { rec.danger_thought[i] += 1; } }
             if p.village.as_ref().is_some_and(|l| l.thought) && (p.m.last.percepts.iter().any(|x| x.error >= IGNORE_BELOW) || !p.m.last.absent.is_empty()) { rec.surprised[i] += 1; day.surprised += 1; }
             if !q.asleep { for j in i + 1..n { let o = &v.w.people[j]; if pw::d2(q.x, q.y, o.x, o.y) <= 9 { rec.close[i * n + j] += 1; rec.close[j * n + i] += 1; } } }

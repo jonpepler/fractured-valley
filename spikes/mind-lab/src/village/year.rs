@@ -144,7 +144,9 @@ impl YearSetup {
                 "clear" => self.cfg.clear = true,
                 "distance" => self.cfg.distance = true,
                 "clock" => self.cfg.clock = true,
-                "mimic" => self.cfg.mimic = true,
+                "mimic" => { self.cfg.mimic = true; self.cfg.seeds = true; }
+                "mimicnull" => { self.cfg.mimic = true; self.cfg.seeds = true; self.cfg.mimic_null = true; }
+                "clockall" => self.cfg.clock_all = true,
                 "stored" => self.cfg.stored = true,
                 "judged" => self.cfg.judged = true,
                 "seeds" => self.cfg.seeds = true,

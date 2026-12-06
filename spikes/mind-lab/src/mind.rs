@@ -555,6 +555,8 @@ pub struct Report {
     pub why: String,
     /// (Review D, H1; a measure) `think::Activation::lead_at` of the last think.
     /// Stage E (12.21; a measure) the last think acted on what was already active (no hops).
+    /// (Review E, H1; measures) the glance's gates (bits, see `step`), whether a glance was due, and the leading place's lead over the next after hop 1 (per mille of the next; `i32::MAX` with no other place; −1 none).
+    pub gate: u8, pub glance_on: bool, pub glance_ratio: i32,
     pub skipped: bool,
     pub lead_at: u32,
     pub hops_run: u32,
@@ -1524,11 +1526,14 @@ impl<S: Store> Mind<S> {
             out
         } else { vec![] };
         let risen = body.iter().any(|&(u, a)| a >= self.glance_body.binary_search_by_key(&u, |x| x.0).map_or(0, |k| self.glance_body[k].1) + BODY_STEP);
-        if p.skip_margin > 0 && (surprise > 0 || pain_rise > 0 || !surprised.is_empty() || risen) { p.skip_margin = 0; }
+        // (Review E, H1; a measure) which gates held the glance back: bit 1 a perceived error, 2 pain, 4 a creature's surprise, 8 a need risen.
+        rep.gate = if p.skip_margin > 0 { (surprise > 0) as u8 | ((pain_rise > 0) as u8) << 1 | ((!surprised.is_empty()) as u8) << 2 | (risen as u8) << 3 } else { 0 };
+        rep.glance_on = p.skip_margin > 0;
+        if p.skip_margin > 0 && rep.gate != 0 { p.skip_margin = 0; }
         let mut hops = vec![];
         let tr = if self.trace { Some(&mut hops) } else { None };
         let ws = if self.cfg.think_v2 { crate::think2::think(&self.store, st, &self.mods, &inject, &p, tr) } else { think::think(&self.store, st, &self.mods, &inject, &p, tr) };
-        rep.hops_run = st.hops_run; rep.lead_at = st.lead_at; rep.skipped = st.skipped;
+        rep.hops_run = st.hops_run; rep.lead_at = st.lead_at; rep.skipped = st.skipped; rep.glance_ratio = st.glance_ratio;
         if self.params.skip_margin > 0 && !st.skipped { self.glance_body = body; } rep.frontier_cap = p.frontier; rep.visits = st.visits;
         self.mods.stress -= self.mods.stress / 40 + (self.mods.stress > 0) as i32;
         if let Some(x) = self.held.pin_stress { self.mods.stress = x; }
@@ -2378,7 +2383,10 @@ impl<S: Store> Mind<S> {
         let mut a = Activation::new(self.store.len());
         let mut ws = vec![];
         let mut visits = 0;
-        for _ in 0..thinks { ws = if self.cfg.think_v2 { crate::think2::think(&self.store, &mut a, mods, cue, &self.params, None) } else { think::think(&self.store, &mut a, mods, cue, &self.params, None) }; visits += a.visits; }
+        // (Review E, M1) imagining (a question, the water question, the way home) is thought through:
+        // acting on a glance (12.21) is for choices.
+        let p = Params { skip_margin: 0, ..self.params };
+        for _ in 0..thinks { ws = if self.cfg.think_v2 { crate::think2::think(&self.store, &mut a, mods, cue, &p, None) } else { think::think(&self.store, &mut a, mods, cue, &p, None) }; visits += a.visits; }
         (ws, a.act, visits)
     }
 }

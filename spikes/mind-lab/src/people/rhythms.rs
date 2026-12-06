@@ -185,8 +185,8 @@ impl super::person::Person {
                 }
             }
         }
-        for (j, ev) in bad { self.feel_evidence(j, 0, 0, 0, ev); }
-        for j in good { self.feel_evidence(j, 0, 0, ev_fire, 0); }
+        for (j, ev) in bad { if let Some(e) = self.s5.as_mut().and_then(|x| x.ev_about.get_mut(j)) { e[2] += ev as i64; } self.feel_evidence(j, 0, 0, 0, ev); }
+        for j in good { if let Some(e) = self.s5.as_mut().and_then(|x| x.ev_about.get_mut(j)) { e[0] += ev_fire as i64; } self.feel_evidence(j, 0, 0, ev_fire, 0); }
     }
     /// A night (stage C): if I was at the fire, those who usually are and weren't are missed.
     pub fn rh_cons_night(&mut self) {
@@ -202,6 +202,6 @@ impl super::person::Person {
             c.fire_tonight[j] = false; c.smelt_today[j] = false;
         }
         c.at_fire_tonight = false;
-        for j in missed { if j != self.i { self.feel_evidence(j, 0, 0, 0, EV_MISSED); } }
+        for j in missed { if j != self.i { if let Some(e) = self.s5.as_mut().and_then(|x| x.ev_about.get_mut(j)) { e[1] += EV_MISSED as i64; } self.feel_evidence(j, 0, 0, 0, EV_MISSED); } }
     }
 }

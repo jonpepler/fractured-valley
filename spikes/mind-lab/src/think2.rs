@@ -346,7 +346,7 @@ pub fn think_in<F: Form + ?Sized>(f: &F, view: Option<&View>, st: &mut Activatio
     st.touched.clear();
     keep_top(f, &mut frontier, p.frontier);
     // Stage E (12.21): see after the first hop.
-    st.skipped = false;
+    st.skipped = false; st.glance_ratio = -1;
     // 3. Hops.
     let mut visits = 0u32;
     let mut hops_run = 0u32;
@@ -417,6 +417,7 @@ pub fn think_in<F: Form + ?Sized>(f: &F, view: Option<&View>, st: &mut Activatio
                 let (a, t) = (st.act[u as usize], crate::think::tie(f, p, u));
                 if a > lead.0 || (a == lead.0 && t < lead.1) { second = second.max(lead.0); lead = (a, t, u); } else { second = second.max(a); }
             }
+            st.glance_ratio = if lead.0 <= 0 { -1 } else if second <= 0 { i32::MAX } else { (lead.0 as i64 * 1000 / second as i64).min(i32::MAX as i64 - 1) as i32 };
             if lead.0 > 0 && lead.0 as i64 * 1000 >= second as i64 * (1000 + p.skip_margin as i64) { st.skipped = true; break; }
         }
         if probe {

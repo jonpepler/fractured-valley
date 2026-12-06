@@ -126,8 +126,11 @@ use fv_mind_lab::village::year::{run_measured, YearSetup};
 // links are kept at the source and a waking counts only when the habit fires (M4); the seeds'
 // drift paces are seeded (M5). Were 0xc9fc4ee6d47fd230, 0x71763a405d80df60 (and before the
 // seeded starting levels, 0x49929a622836ae8a, 0xe5a46f5845124bac).
-// Stage E added the last two (its switches off by default: the first eight did not move).
-const PINNED: [u64; 10] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x90fd1c003fc27f1d, 0x7419d44010b49de3, 0x2079afe8697db13a, 0x1b36a4855aafdab7, 0x68ca03f882c902ad];
+// Stage E added the last two (its switches off by default: the first eight did not move). Both
+// moved after review E: imagining no longer stops at a glance (M1), social drift forgets where it
+// last saw people each night (H2), and the distance check keeps its log (M4). Were
+// 0x1b36a4855aafdab7, 0x68ca03f882c902ad.
+const PINNED: [u64; 10] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x90fd1c003fc27f1d, 0x7419d44010b49de3, 0x2079afe8697db13a, 0xb9ad0083fe10d765, 0x7731fcb8d9443c5b];
 
 #[test]
 fn habits_s3_runs_give_identical_pinned_hashes() {
@@ -171,7 +174,7 @@ fn habits_s3_same_hash_on_any_thread_count_and_any_order() {
     let h = |m: &str| { let mut s = Setup::new(5, n, 3); s.apply_mode(m); run(&s, 1, None).0.hash };
     let base = h("s5+once+sight");
     let mut seen = vec![base];
-    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0", "rh0+free+grow", "rh0+cons", "rh0+cons+free+grow", "rh0+cons+free+grow+settle", "rh0+cons+free+grow+settle2", "rh0+cons+free+grow+stored", "rh0+cons+free+grow+judged", "rh0+cons+free+grow+seeds", "rh0+cons+free+grow+clear", "rh0+cons+free+grow+distance", "rh0+cons+free+grow+clock", "rh0+cons+free+grow+seeds+mimic"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
+    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0", "rh0+free+grow", "rh0+cons", "rh0+cons+free+grow", "rh0+cons+free+grow+settle", "rh0+cons+free+grow+settle2", "rh0+cons+free+grow+stored", "rh0+cons+free+grow+judged", "rh0+cons+free+grow+seeds", "rh0+cons+free+grow+clear", "rh0+cons+free+grow+distance", "rh0+cons+free+grow+clock", "rh0+cons+free+grow+seeds+mimic", "rh0+cons+free+grow+clockall", "rh0+cons+free+grow+mimicnull"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
 }
 
 /// With rhythms on, recording chains still changes no choice (the lives are tick for tick the same).

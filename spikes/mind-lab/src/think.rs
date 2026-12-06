@@ -271,6 +271,8 @@ pub struct Activation {
     pub lead_at: u32,
     /// Stage E (12.21): the last think acted on what was already active, running no hops.
     pub skipped: bool,
+    /// (Review E, H1; a measure) the lead after hop 1, per mille of the next place (see `Report`).
+    pub glance_ratio: i32,
 }
 
 thread_local! {

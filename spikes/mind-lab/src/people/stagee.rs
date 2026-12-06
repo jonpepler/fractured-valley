@@ -62,6 +62,8 @@ pub struct Distance {
     pub slow: Vec<i32>, pub fast: Vec<i32>, pub days: Vec<u16>, pub away: Vec<bool>,
     /// Someone came to me since the last think (an outcome for the chains and habits).
     pub welcomed: bool,
+    /// (Review E, M4; measures) per person, each day I saw them: (night, came to me).
+    pub log: Vec<Vec<(u16, bool)>>,
     /// Measures: tonight's new "kept at a distance" (who), and counts.
     pub flagged_tonight: Vec<u16>, pub flags: u32, pub checks: u32,
 }
@@ -80,6 +82,9 @@ pub struct Clock {
     pub napped: Option<u8>,
     /// Measures: ticks slept in daylight.
     pub nap_ticks: u32,
+    /// (Review E, H3) like for like (`clockall`): everyone gets the cue at their own peak, the
+    /// evening included.
+    pub all: bool,
 }
 impl Clock {
     pub fn new(seed: u64, i: usize) -> Clock {
@@ -97,8 +102,13 @@ impl Clock {
 
 // ------------------------------------------------------------------ 12.24 values drift with people
 
+/// (Review E, H2) the null's fixed share moving off (per mille): about the share seen across stage E's runs.
+pub const NULL_SHARE: i32 = 7;
+
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct Mimic {
+    /// (Review E, H2) the fixed-target null (`S5Config::mimic_null`).
+    pub null: bool,
     pub last_xy: Vec<(i32, i32)>,
     /// Today: others I saw move away from someone dirty I could smell, or stay by them; evenings:
     /// others I saw at the fire, or away from it.
@@ -173,12 +183,15 @@ impl Person {
     pub fn stage_e_night(&mut self) {
         let Some(s5) = self.s5.as_ref() else { return };
         if s5.distance.is_some() {
+            let night = self.m.nights.min(u16::MAX as u32) as u16;
             let mut surprise = vec![];
             let x = self.s5.as_mut().unwrap().distance.as_mut().unwrap();
             x.flagged_tonight.clear();
             for j in 0..x.seen.len() {
                 if !x.seen[j] || j == self.i { continue; }
                 let c = if x.came[j] { 1000 } else { 0 };
+                if x.log.len() < x.seen.len() { x.log.resize(x.seen.len(), vec![]); }
+                x.log[j].push((night, x.came[j]));
                 x.slow[j] += (c - x.slow[j]) / SLOW; x.fast[j] += (c - x.fast[j]) / FAST;
                 if x.days[j] == 0 { x.slow[j] = c; x.fast[j] = c; }
                 x.days[j] = x.days[j].saturating_add(1);
@@ -202,15 +215,20 @@ impl Person {
         if let (Some(x), Some(sd)) = (s5.mimic.as_mut(), s5.seeds.as_mut()) {
             use super::seeds::{HI, LO};
             let to = |v: i32, t: i32, k: i32| v + (t - v) / k;
-            if x.averse + x.tolerant > 0 { let t = LO + (HI - LO) * x.averse as i32 / (x.averse + x.tolerant) as i32; sd.smell = to(sd.smell, t, 2 * sd.pace[1]); }
+            // (Review E, H2) the null (`mimicnull`): the same drift, at the same moments, towards a fixed
+            // share (`NULL_SHARE`, about the share seen moving off across the runs), carrying no
+            // information from anyone.
+            if x.averse + x.tolerant > 0 { let t = if x.null { LO + (HI - LO) * NULL_SHARE / 1000 } else { LO + (HI - LO) * x.averse as i32 / (x.averse + x.tolerant) as i32 }; sd.smell = to(sd.smell, t, 2 * sd.pace[1]); }
             if x.at_fire + x.away > 0 { let t = LO + (HI - LO) * x.at_fire as i32 / (x.at_fire + x.away) as i32; sd.fire = to(sd.fire, t, 2 * sd.pace[0]); }
             x.averse = 0; x.tolerant = 0; x.at_fire = 0; x.away = 0;
+            // (Review E, H2) a new day: where I last saw people is forgotten (no move across a night).
+            x.last_xy.iter_mut().for_each(|v| *v = (-1, -1));
         }
     }
 
     /// Stage E (12.23) before a think: my body clock's sleep pressure, in the part of the day it peaks.
     pub fn clock_cues(&self, tod: usize, cues: &mut Vec<(u32, i32)>) {
-        if let Some(c) = self.s5.as_ref().and_then(|x| x.clock.as_ref()) { if c.peak() == Some(tod) { cues.push((self.ids.fatigue, CLOCK_CUE)); cues.push((self.ids.rest, CLOCK_CUE)); } }
+        if let Some(c) = self.s5.as_ref().and_then(|x| x.clock.as_ref()) { if c.peak() == Some(tod) || (c.all && c.peak().is_none() && tod == super::api::EVENING) { cues.push((self.ids.fatigue, CLOCK_CUE)); cues.push((self.ids.rest, CLOCK_CUE)); } }
     }
     /// Stage E (12.22): someone came to me since the last think (taken once).
     pub fn take_welcomed(&mut self) -> bool {
@@ -226,6 +244,26 @@ impl Person {
 
 /// Stage E: a person's stage E parts, by the switches on (seeded by valley and person).
 pub fn found(p: &mut Person, st: &mut super::stage5::Stage5, seed: u64, i: usize) {
+    // (Review E, L1) social drift moves seeds: without them it would silently do nothing.
+    assert!(!st.cfg.mimic || st.cfg.seeds, "mimic needs seeds");
     if st.cfg.clear { let c = Clear::new(seed, i); p.m.params.skip_margin = c.margin; st.clear = Some(Box::new(c)); }
-    if st.cfg.clock { st.clock = Some(Box::new(Clock::new(seed, i))); }
+    if st.cfg.clock || st.cfg.clock_all { st.clock = Some(Box::new(Clock { all: st.cfg.clock_all, ..Clock::new(seed, i) })); }
+    if let Some(m) = st.mimic.as_mut() { m.null = st.cfg.mimic_null; }
+}
+
+/// (Review E, M4) the "less than they used to" rule replayed over one person's days seen (came or
+/// not), in the order given: for each day, (checked, raised). The same arithmetic as the night's.
+pub fn replay(seq: &[bool]) -> Vec<(bool, bool)> {
+    let (mut slow, mut fast, mut days, mut away) = (0i32, 0i32, 0u16, false);
+    seq.iter().map(|&came| {
+        let c = if came { 1000 } else { 0 };
+        slow += (c - slow) / SLOW; fast += (c - fast) / FAST;
+        if days == 0 { slow = c; fast = c; }
+        days = days.saturating_add(1);
+        if days < DIST_DAYS || slow < USED_TO { away = false; return (false, false); }
+        let less = (fast as i64) * 1000 < slow as i64 * LESS as i64;
+        let raised = less && !away;
+        away = less;
+        (true, raised)
+    }).collect()
 }

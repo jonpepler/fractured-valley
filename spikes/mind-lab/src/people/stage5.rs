@@ -130,6 +130,8 @@ pub struct S5Config {
     /// Habits stage E (12.21–12.24): act without thinking when the choice is clear; being kept at
     /// a distance; body clocks; values drifting with the people around (`stagee`).
     pub clear: bool, pub distance: bool, pub clock: bool, pub mimic: bool,
+    /// (Review E) the body clock's like-for-like arm (`clockall`), and social drift's fixed-target null (`mimicnull`).
+    pub clock_all: bool, pub mimic_null: bool,
 }
 /// 12.16: the same clear leader for this many hops running ends a think (`settle`: the first
 /// setting, 20% ahead; it stops nearly every think at hop 2, the earliest it allows).
@@ -146,7 +148,7 @@ pub fn apply_settle(p: &mut Person, cfg: &S5Config) {
     else if cfg.settle { p.m.params.settle = SETTLE_HOPS; }
 }
 impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false, big_quiet: 0,
-    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, credit_free: false, consequences: false, settle: false, settle2: false, stored: false, judged: false, seeds: false, clear: false, distance: false, clock: false, mimic: false } } }
+    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, credit_free: false, consequences: false, settle: false, settle2: false, stored: false, judged: false, seeds: false, clear: false, distance: false, clock: false, mimic: false, clock_all: false, mimic_null: false } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
@@ -157,7 +159,7 @@ impl Hash for S5Config {
         if self.big_out { 0x36u8.hash(h); }
         if self.big_quiet != 0 { 0x37u8.hash(h); self.big_quiet.hash(h); }
         for (on, tag) in [(self.rhythms, 0x38u8), (self.listen, 0x39), (self.grow, 0x3a), (self.cheap_tell, 0x3b), (self.stand_in, 0x3c), (self.hand_off, 0x3d), (self.grow_null, 0x3e), (self.rh_bare, 0x3f), (self.credit_free, 0x40), (self.consequences, 0x41)] { if on { tag.hash(h); } }
-        for (on, tag) in [(self.settle, 0x42u8), (self.stored, 0x43), (self.judged, 0x44), (self.seeds, 0x45), (self.settle2, 0x46), (self.clear, 0x47), (self.distance, 0x48), (self.clock, 0x49), (self.mimic, 0x4a)] { if on { tag.hash(h); } }
+        for (on, tag) in [(self.settle, 0x42u8), (self.stored, 0x43), (self.judged, 0x44), (self.seeds, 0x45), (self.settle2, 0x46), (self.clear, 0x47), (self.distance, 0x48), (self.clock, 0x49), (self.mimic, 0x4a), (self.clock_all, 0x4b), (self.mimic_null, 0x4c)] { if on { tag.hash(h); } }
     }
 }
 
@@ -200,6 +202,10 @@ pub struct Stage5 {
     /// (what a mind attends to; it keeps the maker's shrunk log about the people it asks about).
     pub wondered: Vec<bool>,
     pub stats: S5Stats,
+    /// (Review E, H3; a measure, not hashed) evidence I gave myself about each person, thousandths
+    /// of an event: [the fire together (good), missed at the fire (bad), their smell (bad),
+    /// predictions about them kept (good), broken (bad)].
+    pub ev_about: Vec<[i64; 5]>,
     /// Round 3 (`S5Config::fluency_bound`): per person, the bounded fluency rule's bookkeeping
     /// (empty with the rule off).
     pub flu: Vec<tom::Flu>,
@@ -245,7 +251,7 @@ impl Stage5 {
     pub fn new(p: &Person, cfg: S5Config) -> Stage5 {
         let n = p.pnode.len();
         let belt = cfg.habits.then(|| Box::new(Belt::with_maker(HabitConfig { on: true, day_len: DAY_LEN, ..HabitConfig::default() }, &village_maker())));
-        Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(),
+        Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(), ev_about: vec![[0; 5]; n],
             flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4], big: None, chains: cfg.chains.then(|| { let mut c = super::chains::Chains::new(); c.ext_on = cfg.rhythms || cfg.grow; if cfg.grow { c.grow = Some(Box::new(super::grow::Grow { null_key: cfg.grow_null.then_some(p.m.who), ..Default::default() })); } Box::new(c) }),
             rh_floor: if cfg.rhythms { p.rel.iter().map(|r| if r.base_w > 0 { r.base_w / 2 } else { r.base_w }).collect() } else { vec![] }, met_today: if cfg.rhythms { vec![false; n] } else { vec![] }, cons: cfg.consequences.then(|| Box::new(super::rhythms::Cons { smelt_today: vec![false; n], fire_tonight: vec![false; n], fire_evenings: vec![0; n], ..Default::default() })),
             judged: cfg.judged.then(|| Box::new(super::judged::Judged { seen: vec![false; n], came: vec![false; n], ..Default::default() })), seeds: None,
@@ -280,6 +286,7 @@ impl Person {
             s5.flu_stats[0] += 1; s5.flu_stats[3] += ev as u64;
             ev
         } else { tom::EV_PREDICT };
+        if let Some(e) = self.s5.as_mut().and_then(|x| x.ev_about.get_mut(j)) { e[if kept { 3 } else { 4 }] += ev as i64; }
         if kept { self.feel_evidence(j, 0, 0, ev, 0); } else { self.feel_evidence(j, 0, 0, 0, ev); }
     }
 
