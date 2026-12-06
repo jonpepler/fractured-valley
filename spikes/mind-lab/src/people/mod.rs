@@ -18,4 +18,5 @@ pub mod stage5;
 pub mod talk;
 pub mod tom;
 pub mod viewer;
+pub mod words;
 pub mod world;

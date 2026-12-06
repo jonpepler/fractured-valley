@@ -224,3 +224,33 @@ fn stage_c_consequences_happen_and_are_deterministic() {
     assert!(after < before);
     for t in [2, 4] { let rev: Vec<usize> = (0..12).rev().collect(); assert_eq!(run(&s, t, Some(&rev)).0.hash, r1.hash); }
 }
+
+/// Stage D (12.15): every place a mind knows is said in words, never by a number, and every grown
+/// habit's belief and card say no raw place number.
+#[test]
+fn places_are_said_in_words() {
+    let mut s = Setup::new(2, 12, 14); s.apply_mode("s5+once+sight+rh0+cons+free+grow");
+    let (_, v) = run(&s, 1, None);
+    let mut said = std::collections::BTreeSet::new();
+    for p in &v.folk {
+        for pi in 0..p.m.place_nodes.len() {
+            let w = p.place_words(pi);
+            assert!(!w.chars().any(|c| c.is_ascii_digit()), "person {}: {w}", p.i);
+            said.insert(w);
+        }
+        let Some(b) = p.s5().and_then(|x| x.big.as_ref()) else { continue };
+        for h in 0..b.habits.len() {
+            let o = b.origin[h];
+            if !o.grown || o.target < 0 { continue; }
+            let belief = p.belief_words(o.drive as usize, o.tod as usize, o.target as usize);
+            let live = card::Live { belief: belief.clone(), ..Default::default() };
+            let c = card::card(&b.habits[h].desc, &[&*b.habits[h].desc], Some(&live));
+            let text = c.split("<details>").next().unwrap();
+            // No raw place number anywhere on the card: "place 8", "bush 3".
+            for w in ["place ", "bush "] { for (i, _) in text.match_indices(w) { assert!(!text[i + w.len()..].starts_with(|c: char| c.is_ascii_digit()), "a raw place number on the card: {belief}"); } }
+            assert!(!belief.chars().any(|ch| ch.is_ascii_digit()), "{belief}");
+            println!("{belief}");
+        }
+    }
+    println!("{} different place phrases, e.g. {:?}", said.len(), said.iter().take(8).collect::<Vec<_>>());
+}

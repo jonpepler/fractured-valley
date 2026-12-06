@@ -38,11 +38,8 @@ fn ripe_shares(v: &fv_mind_lab::people::sim::Valley, p: &fv_mind_lab::people::pe
 /// is true by world truth, which no mind reads: (belief, truth words, 1 true / 0 false / −1 not judged).
 fn belief(v: &fv_mind_lab::people::sim::Valley, p: &fv_mind_lab::people::person::Person, need: usize, tod: usize, place: usize, occ: &[Vec<u32>], occ_self: &[Vec<Vec<u32>>], occ_n: &[u64], fruit: &std::collections::BTreeMap<(u32, usize), u64>) -> (String, String, i32) {
     use fv_mind_lab::people::{rhythms, world::{d2, Kind, PLACE_RADIUS}};
-    use fv_mind_lab::store::Store;
-    const VERB: [&str; 6] = ["feeds me", "has water for me", "is where I sleep", "warms me", "is where I find company", "gets me clean"];
-    let name = p.m.store.name(p.m.place_nodes[place]).to_string();
-    let the = if name.contains(' ') { "" } else { "the " };
-    let b = format!("I believe {the}{name} {} {}.", VERB[need], fv_mind_lab::habits::english::tod_phrase(tod as i32));
+    // (Stage D, 12.15: the place in the person's own words.)
+    let b = p.belief_words(need, tod, place);
     if !p.m.place_learnt(place) { return (b, "a place it has forgotten".into(), -1); }
     let (x, y) = p.m.place_xy(place);
     let near = |k: Kind, r: i32| v.w.things.iter().any(|t| t.alive && t.kind == k && d2(t.x, t.y, x, y) <= r * r);
