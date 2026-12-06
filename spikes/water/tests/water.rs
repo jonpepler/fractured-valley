@@ -228,3 +228,38 @@ fn river_reaches_steady_flow_over_filled_hollows() {
     assert!((out / 0.5 - 1.0).abs() < 0.01);
     assert!(moved < 0.001);
 }
+
+/// Rain on hollows already full to their spill height: the new water is
+/// live, runs off over the spills, and the land comes back to rest (only
+/// films below the minimum flow depth stay). Unlike the test above, here the
+/// limiter is not what holds the water still.
+#[test]
+fn rain_on_full_hollows_runs_off_and_settles() {
+    use water::terrain::fill_to_spill;
+    let n = 64;
+    let z = hollows(n);
+    let fill = fill_to_spill(&z, n);
+    let (s, area) = (4usize, 100 * 100);
+    let nc = n / s;
+    let mut g = Grid::from_samples(nc, nc, s, &z, 100 * s as i64, 16, 4).with_dead_below_spill(&fill, &z, s, area);
+    g.open = Open { x0: true, x1: true, y0: true, y1: true };
+    for c in 0..nc * nc { g.m[c] = g.dead[c] }
+    let dead: i64 = g.dead.iter().sum();
+    let l0 = g.ledger();
+    let mut t = 0;
+    while t < 600_000 { let dt = g.cfl_ms().min(600_000 - t); g.rain(30_000, dt); g.step(dt); t += dt } // 5 mm in 10 min
+    let live_after_rain: i64 = g.m.iter().zip(&g.dead).map(|(m, d)| (m - d).max(0)).sum();
+    g.advance(3 * 3_600_000, 0);
+    let m0 = g.m.clone();
+    g.advance(600_000, 0);
+    assert_eq!(g.ledger(), l0);
+    assert_eq!(g.stats.negative, 0);
+    let live: i64 = g.m.iter().zip(&g.dead).map(|(m, d)| (m - d).max(0)).sum();
+    let moved = g.m.iter().zip(&m0).map(|(a, b)| (a - b).abs()).sum::<i64>() as f64 / 2.0 / g.total() as f64;
+    eprintln!("rain on full hollows: live water {:.1} L after the rain, {:.1} L 3 h later ({:.1} L ran off); {:.4} % moved in the last 10 min",
+        live_after_rain as f64 / 1e9, live as f64 / 1e9, g.books.outflow as f64 / 1e9, 100.0 * moved);
+    assert!(g.books.outflow * 100 > g.books.rain * 95, "the rain ran off over the spills (the hollows were full)");
+    assert!(live * 50 < g.books.rain as i64, "only films below the minimum flow depth stay");
+    assert!(moved < 0.001, "and the land came back to rest");
+    assert!(g.total() >= dead as i128, "the hollows stayed full");
+}

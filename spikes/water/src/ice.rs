@@ -182,11 +182,23 @@ impl Frost {
                 }
             }
             if self.snow[c] > 0 {
-                // The snowpack's surface exchanges with the air; it shades what's under it.
+                // The snowpack's surface exchanges with the air; it shades what's
+                // under it. The step never carries the pack past T_eq (a thin
+                // pack would otherwise overshoot and swing): q is clamped at the
+                // enthalpy the pack would hold at T_eq.
                 let (ts, _) = state(self.snow[c], self.snow_e[c]);
-                let q = joules(h * (t_eq(self.albedo[2]) - ts) / 1_000);
+                let teq = t_eq(self.albedo[2]);
+                let q = joules(h * (teq - ts) / 1_000);
+                let at_eq = if teq <= T_M { e_ice(self.snow[c], teq) } else { e_water(self.snow[c], teq) };
+                let q = if q > 0 { q.min((at_eq - self.snow_e[c]).max(0)) } else { q.max((at_eq - self.snow_e[c]).min(0)) };
                 self.snow_e[c] += q;
                 self.books.from_air += q as i128;
+                // Snow lying on liquid water warmer than the melting point takes
+                // that warmth, as much as melting it needs.
+                let spare = (self.water_e[c] - e_lm(grid.m[c])).max(0);
+                let need = (e_lm(self.snow[c]) - self.snow_e[c]).max(0);
+                let give = spare.min(need);
+                if give > 0 { self.water_e[c] -= give; self.snow_e[c] += give }
                 // Liquid beyond what the pack holds drains, at the melting point.
                 let liquid_e = self.snow_e[c] - e_im(self.snow[c]);
                 if liquid_e > 0 {

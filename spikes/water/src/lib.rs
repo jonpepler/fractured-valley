@@ -4,26 +4,28 @@
 //! stores **water mass** (µg, the only conserved quantity). Its surface level
 //! is *derived* from that mass through the column's stage–volume curve: `k`
 //! quantile heights of the ground inside it (sub-grid hypsometry, as in
-//! CaMa-Flood). Each face carries a discharge per unit width `q` (mm²/s,
-//! state, not booked) updated with the local-inertial form of the shallow
-//! water equations (Bates, Horritt & Fewtrell 2010):
+//! CaMa-Flood). Each face carries a **velocity** (µm/s, state, not booked),
+//! updated in the velocity form of the shallow-water equations (Stelling &
+//! Duinmeijer 2003):
 //!
 //! ```text
-//! q' = (q + g·h·dt·(η_L − η_R)/dx) / (1 + g·dt·n²·|q| / h^(7/3))
+//! u' = (u + adv + g·dt·(η_L − η_R)/dx) / (1 + g·dt·n²·|u| / h^(4/3))
+//! adv = −dt·[Δ(q̄·u*) − u·Δq̄] / (h̄·dx)      (momentum conservative)
+//! mass = u'·(upwind depth over the face's wet strips)·(wet width)·dt
 //! ```
 //!
-//! where `h` is the flow depth over the face's wet part, taken from the face's
-//! own profile of `kf` quantile sill heights, and the face's width is its wet
-//! share of `dx` (a sub-grid channel, as in Neal et al. 2012). At `k = kf = 1`
-//! this is plain LISFLOOD-FP.
+//! The face's flow depth and wet width come from its own profile of `kf`
+//! quantile sill heights (a sub-grid channel, as in Neal et al. 2012).
+//! With `advect` off it is the local-inertial form (Bates et al. 2010).
 //!
 //! Books: mass moves only as one integer per face per step, taken from one
 //! column and given to the other, so the total is exact. A column never sends
-//! more than it holds: if a column's outflows exceed its mass, each is scaled
-//! by mass/outflow (rounded down), decided by the sending column alone, so the
-//! result doesn't depend on order or threads. Nothing goes negative.
+//! more than it holds (above its dead storage): if a column's outflows exceed
+//! it, each is scaled by what it has / outflow (rounded down), decided by the
+//! sending column alone, so the result doesn't depend on order or threads.
+//! Nothing goes negative.
 //!
-//! Units: mass µg, heights µm, lengths mm, time ms, q mm²/s.
+//! Units: mass µg, heights µm, lengths mm, time ms, velocity µm/s.
 //! 1 mm² × 1 µm of water = 1 µg.
 
 use rayon::prelude::*;
@@ -43,7 +45,10 @@ pub const H_MIN: i64 = 100;
 /// Integer cube root (floor).
 pub fn icbrt(v: i64) -> i64 {
     if v <= 0 { return 0 }
-    let mut x = (v as f64).cbrt() as i64; // a start only; corrected exactly below
+    // Integer bisection on the bit length: no floating point anywhere.
+    let (mut lo, mut hi) = (0i64, 1i64 << ((64 - v.leading_zeros() + 2) / 3));
+    while lo < hi { let mid = (lo + hi + 1) / 2; if (mid as i128).pow(3) <= v as i128 { lo = mid } else { hi = mid - 1 } }
+    let mut x = lo;
     while x > 0 && (x as i128).pow(3) > v as i128 { x -= 1 }
     while ((x + 1) as i128).pow(3) <= v as i128 { x += 1 }
     x
@@ -52,7 +57,9 @@ pub fn icbrt(v: i64) -> i64 {
 /// Integer square root (floor).
 pub fn isqrt(v: i64) -> i64 {
     if v <= 0 { return 0 }
-    let mut x = (v as f64).sqrt() as i64;
+    // Integer Newton from above: no floating point anywhere.
+    let mut x = 1i64 << ((64 - v.leading_zeros() + 1) / 2);
+    loop { let y = (x + v / x) / 2; if y >= x { break } x = y }
     while x > 0 && (x as i128) * (x as i128) > v as i128 { x -= 1 }
     while ((x + 1) as i128) * ((x + 1) as i128) <= v as i128 { x += 1 }
     x

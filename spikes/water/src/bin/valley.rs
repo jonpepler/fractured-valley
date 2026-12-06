@@ -52,6 +52,9 @@ fn main() {
     if args.iter().any(|a| a == "--settle-walls") { settle_walls(build("6.4m, walls", 16, 16, 16, false)); return }
     let mut runs = vec![build("1.6m", 4, 16, 4, false), build("6.4m", 16, 16, 16, false), build("25.6m", 64, 16, 16, false), build("25.6m naive", 64, 1, 1, false)];
     if !frames_only { runs.push(build("6.4m + dead storage", 16, 16, 16, true)); runs.push(build("25.6m + dead storage", 64, 16, 16, true)) }
+    // `--coarse-local-inertial`: the coarse grids without momentum advection
+    // (the plain local-inertial law, valid where the Froude number is low).
+    if args.iter().any(|a| a == "--coarse-local-inertial") { for r in runs.iter_mut().skip(1) { r.g.advect = false } }
     for r in &runs { eprintln!("{:12} {}² columns, {} B per column as stored, water {:.0} m³", r.name, r.g.nx, r.g.bytes_per_cell(), r.g.total() as f64 / 1e12) }
 
     let minutes = settle + storm + drain;

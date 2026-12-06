@@ -38,7 +38,7 @@ fn main() {
     let wall = t.elapsed().as_secs_f64();
     let cells = (nx * nz) as f64;
     println!("## Moist air over a ridge: cloud and rain from conservation laws\n");
-    println!("40 km × 10 km slice, 400 m × 250 m cells ({} × {}), ridge 1.2 km, wind 10 m/s, 15 °C and 85 % humidity at sea level; {} h in {} steps of {} s.\n", nx, nz, hours, steps, dt / 1000);
+    println!("40 km × 10 km slice, 400 m × 250 m cells ({} × {}), ridge 1.2 km, wind 10 m/s, 15 °C and 85 % humidity at sea level; {} h in {} steps of {:.1} s.\n", nx, nz, hours, steps, dt as f64 / 1000.0);
     println!("Books: water and energy exact at every step (change in the slice = inflow − outflow − rain on the ground), and no store ever negative.\n");
     let area = dx as f64; // m² of ground per column (1 m deep slice)
     let mm = |m: i64| m as f64 / 1e9 / area; // µg of water over dx·1 m → mm

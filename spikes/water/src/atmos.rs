@@ -23,7 +23,7 @@
 //!    subsaturated air evaporates.
 //! 4. **Kessler warm rain** (Kessler 1969; Klemp & Wilhelmson 1978):
 //!    autoconversion k₁·(q_c − a), accretion k₂·q_c·q_r^0.875, and rain
-//!    evaporating into subsaturated air.
+//!    evaporating into subsaturated air (never past saturation).
 //!
 //! Air enters on the left with a set profile (booked as inflow of water and
 //! energy from outside) and leaves on the right (booked as outflow).
@@ -59,6 +59,9 @@ pub struct Slice {
     /// Pressure per layer, Pa.
     pub p: Vec<i64>,
     pub books: AtmosBooks,
+    /// q^0.875 for q in millionths (0..=100 000), as millionths: Kessler's
+    /// accretion exponent, as an integer table (baked constants in the engine).
+    pow78: Vec<i64>,
     /// Rain that reached the ground, per column, µg.
     pub ground_rain: Vec<i64>,
 }
@@ -86,7 +89,7 @@ impl Slice {
         let p: Vec<i64> = (0..nz).map(|k| (101_325.0 * (-((k as f64 + 0.5) * dz as f64) / 8_000.0).exp()) as i64).collect();
         let t0k = t0 as f64 / 1e3; // t0 is in mK
         let rho = |k: usize| p[k] as f64 / (287.0 * (t0k - 0.0065 * (k as f64 + 0.5) * dz as f64));
-        let mut s = Slice { nx, nz, dx, dz, ground: ground.clone(), solid, air: vec![0; n], vap: vec![0; n], cld: vec![0; n], rain: vec![0; n], e: vec![0; n], psi: vec![0; (nx + 1) * (nz + 1)], inflow: vec![], es, p: p.clone(), books: AtmosBooks::default(), ground_rain: vec![0; nx] };
+        let mut s = Slice { nx, nz, dx, dz, ground: ground.clone(), solid, air: vec![0; n], vap: vec![0; n], cld: vec![0; n], rain: vec![0; n], e: vec![0; n], psi: vec![0; (nx + 1) * (nz + 1)], inflow: vec![], es, p: p.clone(), books: AtmosBooks::default(), ground_rain: vec![0; nx], pow78: (0..=100_000).map(|x| (1e6 * (x as f64 / 1e6).powf(0.875)) as i64).collect() };
         // Air, vapour and energy per cell from the profile.
         for c in 0..n {
             if s.solid[c] { continue }
@@ -174,7 +177,10 @@ impl Slice {
     pub fn step(&mut self, dt: i64, vt: i64) {
         let (nx, nz) = (self.nx, self.nz);
         let n = nx * nz;
-        // 1. Advection.
+        // 1. Advection. Each face's air is a difference of the stream function
+        //    over the step, truncated at the corners first, so every cell's
+        //    faces sum to exactly zero (its air never changes).
+        let pdt: Vec<i64> = self.psi.iter().map(|&p| (p as i128 * dt as i128 / 1_000) as i64).collect();
         let mut dv = vec![0i64; n]; let mut dc = vec![0i64; n]; let mut dr = vec![0i64; n]; let mut de = vec![0i64; n];
         let share = |s: &Slice, c: usize, f: i64| -> (i64, i64, i64, i64) {
             let a = s.air[c] as i128;
@@ -182,8 +188,7 @@ impl Slice {
         };
         // x faces (i = 0..=nx), between (i−1, k) and (i, k).
         for k in 0..nz { for i in 0..=nx {
-            let f = (self.psi[(k + 1) * (nx + 1) + i] - self.psi[k * (nx + 1) + i]) as i128 * dt as i128 / 1_000; // µg of air this step
-            let f = f as i64;
+            let f = pdt[(k + 1) * (nx + 1) + i] - pdt[k * (nx + 1) + i]; // µg of air this step
             if f == 0 { continue }
             let (from, to) = if f > 0 { (if i > 0 { Some(k * nx + i - 1) } else { None }, if i < nx { Some(k * nx + i) } else { None }) } else { (if i < nx { Some(k * nx + i) } else { None }, if i > 0 { Some(k * nx + i - 1) } else { None }) };
             let fa = f.abs();
@@ -206,8 +211,7 @@ impl Slice {
         }}
         // z faces (k = 0..=nz), between (i, k−1) and (i, k): + upward.
         for k in 1..nz { for i in 0..nx {
-            let f = (-(self.psi[k * (nx + 1) + i + 1] - self.psi[k * (nx + 1) + i])) as i128 * dt as i128 / 1_000;
-            let f = f as i64;
+            let f = -(pdt[k * (nx + 1) + i + 1] - pdt[k * (nx + 1) + i]);
             if f == 0 { continue }
             let (from, to) = if f > 0 { ((k - 1) * nx + i, k * nx + i) } else { (k * nx + i, (k - 1) * nx + i) };
             if self.air[from] == 0 || self.air[to] == 0 { continue }
@@ -246,14 +250,17 @@ impl Slice {
             let qc = self.cld[c] as i128 * 1_000_000 / a; // millionths
             let qr = self.rain[c] as i128 * 1_000_000 / a;
             let auto = if qc > 500 { (qc - 500) * a / 1_000_000 * dts / 1_000_000 } else { 0 };
-            // Accretion k₂·q_c·q_r^0.875, with the exponent rounded to 1 (integer).
-            let accr = self.cld[c] as i128 * 22 / 10 * qr / 1_000_000 * dts / 1_000;
+            // Accretion k₂·q_c·q_r^0.875 (the exponent from an integer table).
+            let qr78 = self.pow78[(qr as usize).min(100_000)] as i128;
+            let accr = self.cld[c] as i128 * 22 / 10 * qr78 / 1_000_000 * dts / 1_000;
             let to_rain = (auto + accr).min(self.cld[c] as i128);
             self.cld[c] -= to_rain as i64; self.rain[c] += to_rain as i64;
-            // Rain evaporates into subsaturated air: (1 − RH)·q_r over ~600 s.
-            if excess < 0 && self.rain[c] > 0 {
-                let rh_def = (-excess * 1_000 / sat.max(1)).min(1_000); // thousandths below saturation
-                let ev = (self.rain[c] as i128 * rh_def / 1_000 * dts / 600_000).min(-excess).min(self.rain[c] as i128);
+            // Rain evaporates into subsaturated air: (1 − RH)·q_r over ~600 s,
+            // never past saturation (the deficit after the adjustment above).
+            let deficit = sat - self.vap[c] as i128;
+            if deficit > 0 && self.rain[c] > 0 {
+                let rh_def = (deficit * 1_000 / sat.max(1)).min(1_000); // thousandths below saturation
+                let ev = (self.rain[c] as i128 * rh_def / 1_000 * dts / 600_000).min(deficit).min(self.rain[c] as i128);
                 self.rain[c] -= ev as i64; self.vap[c] += ev as i64;
             }
         }

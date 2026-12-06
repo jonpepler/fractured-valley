@@ -19,15 +19,26 @@ Water as painted by the generator: 13495 m³. Every hollow filled to its spill h
 
 ## The river's discharge (2 m³/s) carried to steady flow over the filled valley, 6.4 m (walls at the sides and upstream, outfall downstream)
 
+Ground falling 2000 mm per km along the river.
+
 | minute | outflow, m³/s | storage change in the minute, m³ |
 |---|---|---|
 | 1 | 0.000 | +120.0 |
-| 2 | 0.000 | +120.0 |
-| 3 | 0.000 | +120.0 |
-| 5 | 0.000 | +120.0 |
-| 10 | 0.016 | +119.0 |
-| 15 | 0.039 | +117.6 |
-| 20 | 0.073 | +115.6 |
-| 30 | 0.153 | +110.8 |
+| 15 | 0.064 | +116.2 |
+| 30 | 0.237 | +105.8 |
+| 45 | 0.446 | +93.2 |
+| 60 | 0.650 | +81.0 |
+| 75 | 0.843 | +69.4 |
+| 90 | 1.023 | +58.6 |
+| 105 | 1.191 | +48.5 |
+| 120 | 1.326 | +40.4 |
+| 135 | 1.442 | +33.5 |
+| 150 | 1.552 | +26.9 |
+| 165 | 1.634 | +21.9 |
+| 180 | 1.708 | +17.5 |
+| 195 | 1.767 | +14.0 |
+| 210 | 1.816 | +11.0 |
+| 225 | 1.850 | +9.0 |
+| 240 | 1.870 | +7.8 |
 
-After 30 minutes of spin-up (5.2 s of CPU at 6.4 m for 0.26 km²), the next 10 minutes move 1.1626 % of the water between columns.
+After 240 minutes of spin-up (111.8 s of CPU at 6.4 m for 0.26 km²), the next 10 minutes move 0.0900 % of the water between columns.

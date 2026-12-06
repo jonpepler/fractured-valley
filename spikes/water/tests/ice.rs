@@ -89,3 +89,40 @@ fn ice_stays_put_and_flowing_water_carries_its_heat() {
     assert!(g.books.outflow > 0, "liquid drained");
     assert_eq!(fr.energy_total(), e0 + fr.books.from_air - left);
 }
+
+/// A thin snowpack (10 µm of water) at −2 °C under a cold clear sky never
+/// overshoots its equilibrium: its temperature stays between where it
+/// started and T_eq, step after step (30 s steps, as the day run uses).
+#[test]
+fn a_thin_snowpack_does_not_swing() {
+    let mut g = pond(0);
+    let mut fr = Frost::new(&g, T_M);
+    let a = 1_000_000i64;
+    for m in [1i64, 10, 100] {
+        for c in 0..9 { fr.snow[c] = m * a; fr.snow_e[c] = e_ice(fr.snow[c], T_M - 2_000) }
+        let sigma = 5.670374e-8f64;
+        let t_air = T_M - 8_000;
+        let sky = Sky { t_air, sun: 0, sky_lw: (0.75 * sigma * (t_air as f64 / 1e3).powi(4) * 1e3) as i64, h_conv: 8_000, precip_um_per_h: 0 };
+        for _ in 0..200 {
+            fr.step(&mut g, sky, 30_000);
+            let (t, _) = state(fr.snow[4], fr.snow_e[4]);
+            assert!(t <= T_M - 2_000 + 1 && t > T_M - 20_000, "{m} µm pack at {} mK", t);
+        }
+    }
+}
+
+/// Snow falling on a pond at +4 °C melts into it, cooling the water.
+#[test]
+fn snow_on_warm_water_melts_into_it() {
+    let mut g = pond(500_000);
+    let mut fr = Frost::new(&g, T_M + 4_000);
+    let (w0, e0) = (fr.water_total(&g), fr.energy_total());
+    let sky = Sky { t_air: T_M - 2_000, sun: 0, sky_lw: 300_000, h_conv: 0, precip_um_per_h: 10_000 };
+    for _ in 0..120 { fr.step(&mut g, sky, 30_000) } // an hour of 10 mm/h snow
+    let (tw, _) = state(g.m[4], fr.water_e[4]);
+    eprintln!("snow on a +4 °C pond: snow left {:.2} mm, water at {:.2} °C", fr.snow[4] as f64 / 1e9, (tw - T_M) as f64 / 1e3);
+    assert!(fr.snow[4] < 1_000_000_000, "almost all the snow melted into the water");
+    assert!(tw < T_M + 4_000, "and cooled it");
+    assert_eq!(fr.water_total(&g), w0 + fr.books.precip_m);
+    assert_eq!(fr.energy_total(), e0 + fr.books.from_air + fr.books.precip_e);
+}
