@@ -370,7 +370,7 @@ impl World {
     // ------------------------------------------------------------------ fire
 
     pub fn burning_at(&self, p: u32) -> Option<usize> { self.burning.binary_search_by_key(&p, |b| b.patch).ok() }
-    fn ignite(&mut self, p: u32) -> bool {
+    pub fn ignite(&mut self, p: u32) -> bool {
         let tr = &self.terrain;
         if (p as usize) >= self.fuel.len() || tr.water[p as usize] != 0 || self.fuel[p as usize] < 20 { return false; }
         match self.burning.binary_search_by_key(&p, |b| b.patch) {
@@ -407,7 +407,7 @@ impl World {
             }
             // Embers on a gust.
             if b.heat > 500 && wind > 60 {
-                let c = 30 * (wind as i64 - 40) / 20 * dry as i64 / 1000;
+                let c = 3 * (wind as i64 - 40) / 20 * dry as i64 / 1000;
                 if (roll(self.seed, st, p as u64, 0xf5f, 100_000) as i64) < c {
                     let far = 2 + roll(self.seed, st, p as u64, 0xf60, 7) as i64;
                     let a = wto + roll(self.seed, st, p as u64, 0xf61, 601) as i32 - 300;
