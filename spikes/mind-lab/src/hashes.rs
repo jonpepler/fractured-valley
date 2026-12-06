@@ -245,3 +245,24 @@ pub fn habits_s1_runs() -> Vec<(&'static str, u64)> {
         ("habits S1: 12, 5 days, the food habit alone, no push, no cue (seed 4)", mode(4, 12, 5, "s5+once+sight+hb-fed+nopush+nocue")),
     ]
 }
+
+/// Long sims' checkpoints: the bytes of a checkpoint, and a run resumed from it. Native and wasm32
+/// must agree on both (the file is the same on every machine).
+pub fn checkpoint_runs() -> Vec<(&'static str, u64)> {
+    use crate::long::checkpoint::{advance, load, save, RunSpec};
+    use crate::people::scenarios::DAY;
+    let spec = RunSpec::new("s5+once+sight+rh0+cons+free+grow+clear+distance+clock+seeds+mimic", 2, 12, 5);
+    let s = spec.setup();
+    let mut v = spec.build();
+    advance(&mut v, &s, 3 * DAY, 1);
+    let b = save(&spec, &mut v, &[7, -7]);
+    let mut h = crate::rng::StateHasher::new(0xc4);
+    std::hash::Hasher::write(&mut h, &b);
+    let bytes = std::hash::Hasher::finish(&h);
+    let mut l = load(&b).expect("the checkpoint loads");
+    advance(&mut l.valley, &s, 2 * DAY, 1);
+    vec![
+        ("checkpoint: the file of stage E's village of 12 after 3 days (seed 2)", bytes),
+        ("checkpoint: that file loaded and run 2 more days", l.valley.state_hash()),
+    ]
+}
