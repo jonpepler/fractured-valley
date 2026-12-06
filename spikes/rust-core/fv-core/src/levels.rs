@@ -202,25 +202,22 @@ pub struct Params {
 /// [`Params::tol`]'s default, measured, not tuned, in intensive terms (µg
 /// per litre of gas room for each gas, then mK): what quiet 10 cm ground
 /// does to the coarse air round it on its own. In the generated valley
-/// (`examples/gen_valley.rs` with `NOISE=1 HEAT=0 TOL=0`), bricks of
+/// (`examples/gen_valley.rs` with `NOISE=1 HEAT=0 TOL=0`), 2 × 2 bricks of
 /// grass, soil and air by the river are refined and go coarse again with
 /// nothing happening; their 10 cm physics (moist soil breathing vapour and
-/// its latent heat, pressure settling) leaves the coarse cells round them
-/// off the background. Over ~3.6–3.9 M samples per run (every uncovered
-/// coarse cell, every coarse step from tick 40 to 240), the 99.9th
-/// percentile of each field's deviation ([`Levels::deviation`]), for
-/// seeds 7 and 23 in three climates (15 °C afternoon at ~50 % humidity,
-/// a dry 25 °C afternoon at 26 %, a humid 5 °C night at 88 %), was at most:
-/// O₂ 725 µg/L (0.26 % of air's), N₂ 2 360 µg/L, CO₂ 1 µg/L, vapour
-/// 468 µg/L, temperature 30 mK. Those maxima are the tolerance. Quiet
-/// ground gave no fuel gas, smoke or soot: theirs is the smallest step
-/// the measure resolves, 1 µg/L. (Seed 11 is left out: there the refined
-/// patch flaps between refined and coarse every ~40 ticks and pumps the
-/// ring's coarse air by ±40 % of its mass, which is a fault to fix, not
-/// noise.) Without a tolerance the remainder never reaches zero and
-/// spreads: the exact record covered 24 k bricks of a 64 m box after 12 s
-/// with nothing happening, and kept growing.
-pub const DEFAULT_TOL: Fields = [725, 2_360, 1, 468, 1, 1, 1, 30];
+/// its latent heat, pressure settling, the 10 cm air at one ambient) leaves
+/// the coarse cells round them off the background. Over 3.2–3.7 M samples
+/// per run (every uncovered coarse cell, every coarse step from tick 40 to
+/// 240), the 99.9th percentile of each field's deviation
+/// ([`Levels::deviation`]) for seeds 7, 11 and 23, each in three climates
+/// (15 °C afternoon at ~50 % humidity, a dry 25 °C afternoon at 26 %, a
+/// humid 5 °C night at 88 % under a night sky), was at most: O₂ 25 µg/L
+/// (0.009 % of air's), N₂ 82 µg/L, CO₂ 0, vapour 1 µg/L, temperature 1 mK.
+/// Those maxima are the tolerance, with 1 (the measure's smallest step)
+/// where none was measured. Without a tolerance the remainder never reaches
+/// zero and spreads: the exact record covered 16–21 k bricks after 10 s with
+/// nothing happening, and kept growing.
+pub const DEFAULT_TOL: Fields = [25, 82, 1, 1, 1, 1, 1, 1];
 
 impl Default for Params {
     fn default() -> Params { Params { reflux: true, regrid_every: 2, keep: 3, buffer: 1, tags: Tags::default(), fixed: None, order: Order::Canonical, sparse: false, ring: 1, tol: DEFAULT_TOL } }
@@ -1156,8 +1153,41 @@ impl Levels {
         self.find_edges(w);
         if !self.any_coarse() { self.flow.zero(); self.saved.clear(); self.coarse_list.clear(); return }
         self.refresh_refined(w);
-        let sides = self.sides(w);
-        let bg_sides = self.bg_sides(w);
+        let mut sides = self.sides(w);
+        let mut bg_sides = self.bg_sides(w);
+        // A generated world: overpressure is air beyond what the background
+        // air would hold at this temperature (the background's own is none).
+        // Against one ambient, background air below its layer is "over" and
+        // above it "under"; subtracting that steady push unclamped made the
+        // push restore both ways at once, over 2× a step, and the coarse air
+        // round a refined patch rang (seed 11, ±40 % a coarse step).
+        if let Some(g) = self.gen.as_ref() {
+            for c in 0..sides.len() {
+                let mass: i64 = self.coarse[c][..GASES].iter().sum();
+                let bg_mass: i64 = g.bg[c][..GASES].iter().sum();
+                let (t, tb) = (sides[c].t, bg_sides[c].t);
+                let fits = if t > 0 { div_i128(bg_mass as i128 * tb as i128, t as i128) as i64 } else { i64::MAX };
+                sides[c].excess = (mass - fits).max(0);
+                bg_sides[c].excess = 0;
+            }
+            // Each face pushes 1695/4096 of the excess it is shown: shared
+            // among the cell's open faces, the whole push stays under half
+            // the excess (shown whole to each of up to 6 faces it pushed up
+            // to 2.5× it, and the air rang: seed 11, ±40 % every coarse step).
+            let nc = self.nc;
+            for c in 0..sides.len() {
+                if sides[c].excess == 0 || self.covered(c) { continue }
+                let c3 = self.cxyz(c);
+                let mut open = 0i64;
+                for axis in 0..3 { for dir in [-1i64, 1] {
+                    let mut q = [c3[0] as i64, c3[1] as i64, c3[2] as i64];
+                    q[axis] += dir;
+                    if !q.iter().zip(nc).all(|(&v, m)| v >= 0 && (v as usize) < m) { open += 1; continue }
+                    if let Some(nn) = self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize) { if !self.covered(nn) && sides[nn].room > 0 { open += 1 } }
+                }}
+                sides[c].excess /= open.max(1);
+            }
+        }
         let bg = self.gen.as_ref().map(|g| (&bg_sides[..], &g.bg[..]));
         self.flow.step(&sides, &self.coarse, bg, w.ambient, w.seed, w.tick, fine.wind_mean);
         self.coarse_fluxes(w, &sides, &bg_sides);
@@ -1478,6 +1508,10 @@ impl Levels {
         let (x, y, z) = match cmd { Command::Heat { x, y, z, .. } | Command::Gas { x, y, z, .. } => (x as usize, y as usize, z as usize) };
         if x >= w.nx || y >= w.ny || z >= w.nz { return false }
         let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
+        // A generated world: a command that changes nothing (no heat, no
+        // gas) is no event, and refines nothing.
+        let noop = match cmd { Command::Heat { energy, .. } => energy.0 == 0, Command::Gas { mass, .. } => mass.0 <= 0 };
+        if self.gen.is_some() && noop && self.slot_of(k).is_none_or(|b| self.is_coarse[b]) { return true }
         let b = match self.slot_of(k) { Some(b) => b, None => self.track(w, k) };
         if !self.is_coarse[b] { return false }
         self.touched[b] = true;

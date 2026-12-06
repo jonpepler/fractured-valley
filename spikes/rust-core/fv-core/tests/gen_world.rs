@@ -177,10 +177,10 @@ fn the_tolerance_lets_quiet_air_go_to_the_climate_store() {
         let l = sim.levels.as_mut().unwrap();
         let a = l.track(&sim.world, quiet);
         let b = l.track(&sim.world, warm);
-        // More of the same air (same temperature): 0.1 % in one (each gas
+        // More of the same air (same temperature): 0.001 % in one (each gas
         // well within the tolerance's density), 5 % in the other.
         let mut added = 0i64;
-        for c in a * 8..a * 8 + 8 { for f in 0..NF { let d = l.coarse[c][f] / 1_000; if f == 0 { added += d } l.coarse[c][f] += d } }
+        for c in a * 8..a * 8 + 8 { for f in 0..NF { let d = l.coarse[c][f] / 100_000; if f == 0 { added += d } l.coarse[c][f] += d } }
         for c in b * 8..b * 8 + 8 { for f in 0..NF { l.coarse[c][f] += l.coarse[c][f] / 20 } }
         sim.books = fv_core::ledger::Books { start: sim.totals(), ..Default::default() };
         for t in 0..8 {
@@ -302,4 +302,59 @@ fn a_wider_ring_is_always_resident() {
             }}}
         }
     }
+}
+
+/// Seed 11 (review): a refined patch of quiet ground beside the river,
+/// left alone. The coarse air round it must settle, not ring: before the
+/// fix, each coarse cell's overpressure was pushed out whole through each
+/// of its open faces (up to 2.5× it a coarse step), and the air rang by
+/// ±40 % of its mass every coarse step (95 % here). Every uncovered coarse
+/// cell of open air must stay within 25 % of its background mass (it
+/// reaches 16.5 % in the ring: the 10 cm air, at one ambient, isn't at the
+/// lapse-rate background, and pushes into it).
+#[test]
+fn quiet_ground_s_coarse_air_settles_on_seed_11() {
+    let g = Generator::new(11, GenParams::default());
+    let n = 80i32;
+    let x0 = (g.params.valley_x as i32) / 8 - n / 2;
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for by in 0..n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
+    let corner = [x0, 0, lo];
+    // The grass nearest the example's place (30 cells beside the valley's course, 32 m along it).
+    let mut f = None;
+    'find: for r in 0..400i64 { for dx in -r..=r { for dy in [-r, r] {
+        let (x, y) = (g.params.valley_x + 30 + dx, 320 + dy);
+        let z = g.height(x, y) + 1;
+        let key = [x.div_euclid(8) as i32, y.div_euclid(8) as i32, z.div_euclid(8) as i32];
+        let l = ((z.rem_euclid(8) * 8 + y.rem_euclid(8)) * 8 + x.rem_euclid(8)) as usize;
+        if g.brick(key).cell(l).substance == GRASS { f = Some([x, y, z]); break 'find }
+    }}}
+    let f = f.unwrap();
+    let w = g.pool(Edits::new(), corner, [n as usize, n as usize, (hi - lo + 3) as usize], (g.params.floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let k = [(f[0] / 8) as i32 - corner[0], (f[1] / 8) as i32 - corner[1], (f[2] / 8) as i32 - corner[2]];
+    let fine: Vec<[i32; 3]> = (0..2).flat_map(|dy| (0..2).map(move |dx| [k[0] + dx, k[1] + dy, k[2]])).collect();
+    // A little heat on 4 × 4 grass cells for 100 ticks: the patch refines
+    // when touched and goes coarse again between touches.
+    let p = [f[0] - corner[0] as i64 * 8, f[1] - corner[1] as i64 * 8, f[2] - corner[2] as i64 * 8].map(|v| v as usize);
+    let mut seq = 0;
+    for t in 0..100 { for dy in 0..4 { for dx in 0..4 {
+        seq += 1;
+        sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: (p[0] + dx) as u16, y: (p[1] + dy) as u16, z: p[2] as u16, energy: joules(1) } });
+    }}}
+    sim.enable_levels_gen(Params { tol: [0; NF], ..Params::default() }, &fine);
+    let mut worst = 0f64;
+    for t in 0..120 {
+        sim.step();
+        check(&sim, t);
+        let l = sim.levels.as_ref().unwrap();
+        let bg = &l.gen.as_ref().unwrap().bg;
+        for c in 0..l.coarse.len() {
+            if l.covered(c) || bg[c][1] < 50_000_000 { continue } // open air only
+            let d = (l.coarse[c][1] - bg[c][1]).abs() as f64 / bg[c][1] as f64;
+            worst = worst.max(d);
+        }
+    }
+    eprintln!("seed 11: worst N₂ off the background {:.1} %", worst * 100.0);
+    assert!(worst < 0.25, "the coarse air rings: {:.1} % off", worst * 100.0);
 }
