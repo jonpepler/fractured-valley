@@ -60,7 +60,7 @@ fn burning_twigs_and_their_embers_stay_at_real_temperatures() {
 }
 
 #[test]
-#[ignore = "open: spreads ~29 cm/min, 3.4x Rothermel (8.5 cm/min); grass now 0.33 m/min against 0.5. Fine fuel catches a few cm at a time (a front per cell); suspected: a reached share of twigs feeds 30 % of its flame back into the rest of its cell and finishes it quickly (research 27 Nov, section 24)"]
+#[ignore = "cause known, fix waits on a decision: ~25 cm/min, 3x Rothermel (8.5 cm/min). Flame contact (FLAME_ON_FACE, 80 W/m2K) includes the flame's radiation, which the rays also deliver (~90 % of the radiation reaching the twigs ahead is flame light): counted twice. Convection only (25 W/m2K) gives 15 cm/min and this test passes, but grass at 10 cm then goes out, so grass relies on the double count (research 6 Dec, fire-calibration)"]
 fn a_line_of_fire_creeps_through_twigs_at_rothermels_rate() {
     // Rothermel's spread model (1972, with Albini's 1976 forms) for a line
     // of fire, no wind or slope, in this bed: σ = 700/m (213/ft), 50 kg/m³
@@ -342,7 +342,7 @@ fn mccaffrey_rise(z: f64, q: f64, t0: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "open: the plume is ~4x too cool (+176 K at 0.45 m, McCaffrey +774 K; +99 K before flame light came from soot and mixing from the fire's size). Measured before: 46 % of the heat is released in the bed's own 10 cm cell and goes to fuel, ground and wet grass, and latent heat takes ~25 %. No wrong mechanism found: the flame base is unresolved at 10 cm (research 27 Nov, sections 20 and 24)"]
+#[ignore = "no wrong mechanism; the miss is how this test reads the fire (research 6 Dec, fire-calibration): it averages a 2x2 block (the burner test reads the axis) over 10-35 s while the fire still grows and wet grass burns outside it. Like for like the campfire matches the burner within ~5 %, and over a steady window (85-120 s) it passes as written (0.80 / 1.35 of McCaffrey). Changing the window waits on a decision"]
 fn the_plume_over_a_campfire_is_as_hot_as_mccaffrey_measured() {
     // Through the flickering flame and the plume above it (z/Q^⅖ from 0.08
     // to 0.3), the centreline's mean temperature rise within ×2 of
