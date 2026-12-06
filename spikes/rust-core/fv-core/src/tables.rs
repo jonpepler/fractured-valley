@@ -301,10 +301,14 @@ impl Tables {
 /// ⌊√v⌋, exactly.
 pub fn isqrt(v: u64) -> u64 {
     if v == 0 { return 0 }
-    let mut x = (v as f64).sqrt() as u64; // a starting guess only; corrected exactly below
-    while x as u128 * x as u128 > v as u128 { x -= 1 }
-    while (x as u128 + 1) * (x as u128 + 1) <= v as u128 { x += 1 }
-    x
+    // Integer only (no float in a tick): Newton from a power of two at or
+    // above the root, which falls monotonically to ⌊√v⌋.
+    let mut x = 1u64 << ((64 - v.leading_zeros() + 1) / 2);
+    loop {
+        let y = (x + v / x) / 2;
+        if y >= x { return x }
+        x = y;
+    }
 }
 
 /// Table index for a temperature in millikelvin.

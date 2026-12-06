@@ -233,7 +233,8 @@ pub fn buoyant_churn(t: Temperature, ambient: Temperature) -> i64 {
     if dt == 0 { return 0 }
     // g·l = 9 807 mm/s² × l [mm] (980 700 mm²/s² at 10 cm) ... ×ΔT/T
     let v2 = div_i128(9_807i128 * CELL_MM as i128 * dt, ambient.0.max(1) as i128);
-    (v2 as f64).sqrt() as i64
+    // Integer root, as on the GPU (`common.wgsl` isqrt): no float in a tick.
+    crate::tables::isqrt(v2 as u64) as i64
 }
 
 /// What flows from the lower cell to the upper across one face.

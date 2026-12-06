@@ -109,8 +109,12 @@ pub const MOON_REFLECTANCE: [i64; 4] = [160, 120, 100, 80];
 /// temperature.
 pub fn sky_temperature(sky: &Sky, air: Temperature) -> Temperature {
     if !sky.clear { return air }
-    let t = air.kelvin_f64();
-    Temperature((0.0552 * t * t.sqrt() * 1_000.0).round() as i64)
+    // Integer only: in mK, 0.0552·T^1.5 = 552·t·√(1000·t) / 10⁷, with the
+    // root in 16.16 fixed point, rounded to the nearest mK.
+    let t = air.0.clamp(0, 4_000_000);
+    let q = crate::tables::isqrt(((1_000 * t) as u64) << 32) as i128;
+    let d = 10_000_000i128 << 16;
+    Temperature(((552 * t as i128 * q + d / 2) / d) as i64)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -299,27 +303,24 @@ pub fn absorb_table() -> &'static Vec<u64> {
     T.get_or_init(|| (0..4096).map(|i| Fraction::from_f64(-libm::expm1(-(i as f64) / 256.0)).0).collect())
 }
 
-/// `n / d`, exactly as integer division gives it. For the usual case (both
-/// positive, well inside 2⁵²) a floating-point quotient is a guess, put right
-/// exactly by integer arithmetic: much cheaper than a 64-bit division, and
-/// the same integer on every machine.
+/// `n / d`, integer division (no float in a tick; it used to guess with a
+/// float quotient and correct it, which gave the same integer).
 #[inline]
 fn quotient(n: i64, d: i64) -> i64 {
-    const LIMIT: i64 = 1 << 52;
-    if n < 0 || d <= 0 || n >= LIMIT || d >= LIMIT { return n / d }
-    let mut q = (n as f64 / d as f64) as i64;
-    while q * d > n { q -= 1 }
-    while (q + 1) * d <= n { q += 1 }
-    q
+    n / d
 }
 
 #[inline]
 fn isqrt(v: u64) -> u64 {
     if v == 0 { return 0 }
-    let mut x = (v as f64).sqrt() as u64; // a starting guess only; corrected exactly below
-    while x * x > v { x -= 1 }
-    while (x + 1) * (x + 1) <= v { x += 1 }
-    x
+    // Integer only (no float in a tick): Newton from a power of two at or
+    // above the root, which falls monotonically to ⌊√v⌋.
+    let mut x = 1u64 << ((64 - v.leading_zeros() + 1) / 2);
+    loop {
+        let y = (x + v / x) / 2;
+        if y >= x { return x }
+        x = y;
+    }
 }
 
 fn isotropic(s: &mut Stream) -> [i64; 3] {
