@@ -175,6 +175,18 @@ impl Sim {
         self.levels = Some(lv);
     }
 
+    /// Turns on the levels of a generated world (`world.gen`, a sparse pool
+    /// with no brick resident yet): see `levels`, "Generated world". `fine`
+    /// are the bricks refined at the start; the books open here.
+    pub fn enable_levels_gen(&mut self, p: crate::levels::Params, fine: &[[i32; 3]]) {
+        self.world.sleep.enabled = false;
+        let mut lv = Box::new(crate::levels::Levels::new_gen(&self.world, p));
+        if !fine.is_empty() { lv.refine_keys(&mut self.world, &mut self.books, fine) }
+        lv.update_window(&self.world, &mut self.flow, &mut self.light, &mut self.lights, self.bodies.in_flight());
+        self.levels = Some(lv);
+        self.books = Books { start: self.totals(), ..Books::default() };
+    }
+
     pub fn step(&mut self) {
         if self.levels.is_some() { self.step_levels(); return }
         timed!(self, 6, self.step_before_diffuse());
@@ -345,7 +357,7 @@ impl Sim {
                     let ww = &mut wb.world;
                     if ww.tick % self.structure_every == 0 {
                         let o = lv.windows[i][0].map(|v| v as usize * crate::world::B);
-                        let fixed = |x: usize, y: usize, z: usize| lv.is_coarse[lv.gidx([(x / crate::world::B + o[0] / crate::world::B) as i32, (y / crate::world::B + o[1] / crate::world::B) as i32, (z / crate::world::B + o[2] / crate::world::B) as i32])];
+                        let fixed = |x: usize, y: usize, z: usize| lv.is_coarse_key([(x / crate::world::B + o[0] / crate::world::B) as i32, (y / crate::world::B + o[1] / crate::world::B) as i32, (z / crate::world::B + o[2] / crate::world::B) as i32]);
                         // Bulk at the window's bottom is held only if it stands
                         // on bonded ground down to the bottom of the world.
                         let wr: &World = w;
@@ -361,9 +373,9 @@ impl Sim {
                 // A loose piece holding cells of coarse bricks waits until
                 // those bricks are refined (at the next coarse step's end).
                 let b = crate::world::B;
-                let coarse_of = |p: &[usize; 3]| lv.gidx([(p[0] / b) as i32, (p[1] / b) as i32, (p[2] / b) as i32]);
-                let (wait, loose): (Vec<_>, Vec<_>) = loose.into_iter().partition(|piece| piece.iter().any(|p| lv.is_coarse[coarse_of(p)]));
-                let soon: Vec<usize> = wait.iter().flatten().map(coarse_of).filter(|&g| lv.is_coarse[g]).collect();
+                let coarse_of = |p: &[usize; 3]| [(p[0] / b) as i32, (p[1] / b) as i32, (p[2] / b) as i32];
+                let (wait, loose): (Vec<_>, Vec<_>) = loose.into_iter().partition(|piece| piece.iter().any(|p| lv.is_coarse_key(coarse_of(p))));
+                let soon: Vec<[i32; 3]> = wait.iter().flatten().map(coarse_of).filter(|&k| lv.is_coarse_key(k)).collect();
                 lv.refine_soon.extend(soon);
                 lv.deferred += wait.len() as u64;
                 let mut tally = Default::default();

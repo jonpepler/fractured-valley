@@ -100,7 +100,8 @@ impl FlowEdge {
 
 impl Flow {
     pub fn new(w: &World) -> Flow {
-        let (cx, cy, cz) = (w.nx / FR, w.ny / FR, w.nz / FR);
+        // A pool's flow covers its windows, set by the levels (none yet).
+        let (cx, cy, cz) = if w.index.full { (w.nx / FR, w.ny / FR, w.nz / FR) } else { (0, 0, 0) };
         Flow { cx, cy, cz, vel: vec![[0; 3]; cx * cy * cz], wind: [0, 0], wind_mean: [500, 120], pressure: vec![0; cx * cy * cz], edge: None }
     }
 

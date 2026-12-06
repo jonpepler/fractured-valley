@@ -60,7 +60,11 @@ fn coarse_sums(sim: &Sim) -> Vec<Fields> {
         out[c][ENERGY] += cell.energy.0;
     }}}
     if let Some(l) = sim.levels.as_deref() {
-        for c in 0..out.len() { if !l.covered(c) { out[c] = l.coarse[c]; for f in 0..NF { out[c][f] += l.register[c][f] } } }
+        // (The levels number coarse cells brick by brick: `cidx`.)
+        for c in 0..out.len() {
+            let lc = l.cidx(c % nc[0], c / nc[0] % nc[1], c / (nc[0] * nc[1]));
+            if !l.covered(lc) { out[c] = l.coarse[lc]; for f in 0..NF { out[c][f] += l.register[lc][f] } }
+        }
     }
     out
 }

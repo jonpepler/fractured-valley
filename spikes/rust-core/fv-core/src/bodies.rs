@@ -122,6 +122,18 @@ impl Bodies {
             };
             for (s, k) in w.index.keys.iter().enumerate() { add(*k, &|l| w.cells[s * crate::world::BRICK_CELLS + l]) }
             for (k, kept) in &w.kept { add(*k, &|l| *kept.cell(l)) }
+            // A generated world: the generated (and edited) bricks round the
+            // pool, which pieces fall onto (the levels refine the bricks
+            // below a falling piece as it falls).
+            if w.gen.is_some() {
+                let mut near = std::collections::BTreeSet::new();
+                for k in &w.index.keys { for d in crate::world::NEIGHBOUR_STEPS {
+                    let q = [k[0] + d[0], k[1] + d[1], k[2] + d[2]];
+                    if q.iter().all(|&v| v >= 0) && w.index.slot(q).is_none() && (q[0] as usize) < w.bx && (q[1] as usize) < w.by && (q[2] as usize) < w.bz { near.insert((q[2], q[1], q[0])); }
+                }}
+                let b = crate::world::B;
+                for (z, y, x) in near { add([x, y, z], &|l| { let (lx, ly, lz) = World::local_xyz(l); *w.get(x as usize * b + lx, y as usize * b + ly, z as usize * b + lz) }) }
+            }
             voxels.sort_unstable_by_key(|v| (v.z, v.y, v.x));
         }
         if voxels.is_empty() { return }

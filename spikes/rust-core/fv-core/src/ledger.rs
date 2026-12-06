@@ -84,6 +84,12 @@ pub struct Books {
     /// falling pieces, and every kind of energy it took with it.
     pub edge_matter_mass: i128,
     pub edge_matter_energy: i128,
+    /// A generated world's climate store ([`crate::levels`], generated
+    /// mode): coarse air within the tolerance of the background climate
+    /// that relaxed into it (its sensible and latent heat, and each gas;
+    /// a gas's chemical energy goes with it). Positive: the world lost it.
+    pub climate_thermal: i128,
+    pub climate_gas: [i128; GASES],
 }
 
 impl Books {
@@ -104,9 +110,9 @@ impl Books {
     /// What the energy should be now.
     pub fn expected_energy(&self) -> i128 {
         self.start.energy() + self.edge_energy + self.edge_chemical() + self.radiation_in - self.radiation_out + self.commands + self.gravity_work
-            - self.edge_matter_energy
+            - self.edge_matter_energy - self.climate_thermal - (0..GASES).map(|k| self.climate_gas[k] * GAS_CHEMICAL[k].0 as i128).sum::<i128>()
     }
-    pub fn expected_mass(&self) -> i128 { self.start.mass() + self.edge_gas.iter().sum::<i128>() + self.commands_mass - self.edge_matter_mass }
+    pub fn expected_mass(&self) -> i128 { self.start.mass() + self.edge_gas.iter().sum::<i128>() + self.commands_mass - self.edge_matter_mass - self.climate_gas.iter().sum::<i128>() }
 
     /// The gap between what the stores hold and what the books say: zero, or
     /// something made or lost energy.

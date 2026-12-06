@@ -15,7 +15,9 @@ use crate::world::World;
 const MAGIC: &[u8; 4] = b"FVR6";
 /// A world on the sparse pool ([`crate::levels`]): the same, plus the fine
 /// flow's window, the resident bricks' keys and the kept solids of the rest.
-const MAGIC_SPARSE: &[u8; 4] = b"FVS1";
+/// The sparse pool's checkpoint, version 2 (a generated world's save and
+/// the level bricks; FVS1, before them, is refused).
+const MAGIC_SPARSE: &[u8; 4] = b"FVS2";
 
 fn put_cell(w: &mut W, c: &Cell) {
     w.u8(c.substance);
@@ -153,7 +155,8 @@ pub fn export(sim: &Sim) -> Vec<u8> {
     totals(&mut w, &b.start);
     w.i128(b.edge_energy);
     for v in b.edge_gas { w.i128(v) }
-    for v in [b.radiation_in, b.radiation_out, b.commands, b.commands_mass, b.gravity_work, b.edge_matter_mass, b.edge_matter_energy] { w.i128(v) }
+    for v in [b.radiation_in, b.radiation_out, b.commands, b.commands_mass, b.gravity_work, b.edge_matter_mass, b.edge_matter_energy, b.climate_thermal] { w.i128(v) }
+    for v in b.climate_gas { w.i128(v) }
     w.u64(sim.queue.len() as u64);
     for s in &sim.queue {
         w.u64(s.tick);
@@ -171,9 +174,29 @@ pub fn export(sim: &Sim) -> Vec<u8> {
         w.u64(bricks as u64);
         w.u64(wd.index.len() as u64);
         for k in &wd.index.keys { for v in k { w.i64(*v as i64) } }
+        // A generated world: the save (seed and parameters, the edit log,
+        // the coarse record), then the resident cells as edits against the
+        // generator (what they hold beyond it).
+        w.u8(wd.gen.is_some() as u8);
+        if let Some(g) = wd.gen.as_deref() {
+            for v in g.corner { w.i64(v as i64) }
+            let record = sim.levels.as_deref().expect("levels").coarse_record(wd);
+            let save = crate::gen::Save { gen: g.gen.clone(), edits: g.edits.clone(), coarse: record }.export();
+            w.u64(save.len() as u64);
+            w.0.extend_from_slice(&save);
+            let mut res = crate::gen::Edits::new();
+            for (s, k) in wd.index.keys.iter().enumerate() {
+                let gk = g.gkey(*k);
+                let gb = g.gen.brick(gk);
+                for l in 0..crate::world::BRICK_CELLS { res.set_against(&gb, gk, l, wd.cells[s * crate::world::BRICK_CELLS + l]) }
+            }
+            let bytes = res.export(&g.gen);
+            w.u64(bytes.len() as u64);
+            w.0.extend_from_slice(&bytes);
+        }
     }
-    for c in &wd.cells { put_cell(&mut w, c) }
-    if sparse {
+    if wd.gen.is_none() { for c in &wd.cells { put_cell(&mut w, c) } }
+    if sparse && wd.gen.is_none() {
         use crate::world::Kept;
         w.u64(wd.kept.len() as u64);
         for (k, kept) in &wd.kept {
@@ -214,6 +237,7 @@ pub fn export(sim: &Sim) -> Vec<u8> {
 }
 
 pub fn import(bytes: &[u8]) -> Sim {
+    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS2 only");
     let sparse = &bytes[..4] == MAGIC_SPARSE;
     assert!(sparse || &bytes[..4] == MAGIC, "not a checkpoint");
     let mut r = R(bytes, 4);
@@ -247,6 +271,8 @@ pub fn import(bytes: &[u8]) -> Sim {
     books.gravity_work = r.i128();
     books.edge_matter_mass = r.i128();
     books.edge_matter_energy = r.i128();
+    books.climate_thermal = r.i128();
+    for k in 0..GASES { books.climate_gas[k] = r.i128() }
     let mut queue = Vec::new();
     for _ in 0..r.u64() {
         let (t, peer, seq) = (r.u64(), r.u64() as u16, r.u64() as u32);
@@ -259,10 +285,29 @@ pub fn import(bytes: &[u8]) -> Sim {
     // The light's size: the whole box, or a sparse pool's window (the
     // bricks its keys span).
     let (light_cells, light_bricks);
+    let mut record = None;
     if sparse {
         light_bricks = r.u64() as usize;
         light_cells = light_bricks * crate::world::BRICK_CELLS;
         let keys: Vec<[i32; 3]> = (0..r.u64()).map(|_| [r.i64() as i32, r.i64() as i32, r.i64() as i32]).collect();
+        if r.u8() == 1 {
+            let corner = [r.i64() as i32, r.i64() as i32, r.i64() as i32];
+            let n = r.u64() as usize;
+            let save = crate::gen::Save::import(&bytes[r.1..r.1 + n]);
+            r.1 += n;
+            let n = r.u64() as usize;
+            let res = crate::gen::Edits::import(&save.gen, &bytes[r.1..r.1 + n]);
+            r.1 += n;
+            world = save.gen.pool(save.edits, corner, [world.bx, world.by, world.bz], 0);
+            world.ambient = ambient;
+            world.outside_air = Cell::air(ambient, &world.subs);
+            world.seed = seed;
+            world.tick = tick;
+            let g = world.gen.take().expect("generated");
+            world.repool(keys, |_, k| res.apply(&g.gen, g.gkey(k)).to_cells().to_vec());
+            world.gen = Some(g);
+            record = Some(save.coarse);
+        } else {
         let cells: Vec<Cell> = (0..keys.len() * crate::world::BRICK_CELLS).map(|_| get_cell(&mut r)).collect();
         let mut chunks = cells.chunks(crate::world::BRICK_CELLS);
         world.repool(keys, |_, _| chunks.next().expect("a resident brick's cells").to_vec());
@@ -285,6 +330,7 @@ pub fn import(bytes: &[u8]) -> Sim {
                 t => panic!("unknown kept tag {t}"),
             };
             world.kept.insert(k, kept);
+        }
         }
     } else {
         for c in world.cells.iter_mut() { *c = get_cell(&mut r) }
@@ -318,7 +364,8 @@ pub fn import(bytes: &[u8]) -> Sim {
     sim.advect_steps = advect_steps;
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"LVL1" {
         sim.world.sleep.enabled = false;
-        let lv = crate::levels::Levels::import_with(&bytes[r.1 + 4..], &mut sim.world, sparse);
+        let mut lv = crate::levels::Levels::import_with(&bytes[r.1 + 4..], &mut sim.world, sparse);
+        if let Some(rec) = record.as_ref() { lv.finish_import_gen(&mut sim.world, rec) }
         if let Some(e) = sim.flow.edge.as_mut() {
             e.coarse = lv.flow.clone();
             for o in e.others.iter_mut() { if let Some(oe) = o.edge.as_mut() { oe.coarse = lv.flow.clone() } }

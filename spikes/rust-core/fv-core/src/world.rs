@@ -360,6 +360,83 @@ pub struct World {
     /// whole box (the default). Such a brick has no slot: [`World::get`]
     /// gives its kept solid (no gas), and phases see it as a closed face.
     pub kept: std::collections::BTreeMap<[i32; 3], Kept>,
+    /// A generated world ([`crate::gen`]): a brick that isn't resident and
+    /// has no entry in `kept` is the generator's, with the edit log on top
+    /// (`kept` stays empty). None: a box built cell by cell.
+    pub gen: Option<Box<GenSource>>,
+}
+
+/// Where a generated world's bricks come from when they aren't resident:
+/// the generator and the edit log ([`crate::gen::Edits`]). A brick that
+/// matches its generated content is not stored at all; an edited one is
+/// stored as its edited cells, each the kept solid with the generated
+/// cell's gas (so a cell whose kept solid is as generated is no edit).
+/// The kept solids of the bricks read are cached (derived, never saved).
+pub struct GenSource {
+    pub gen: crate::gen::Generator,
+    /// The generator's key of the box's brick (0, 0, 0).
+    pub corner: [i32; 3],
+    pub edits: crate::gen::Edits,
+    cache: std::sync::RwLock<std::collections::HashMap<[i32; 3], Box<Kept>>>,
+}
+
+impl Clone for GenSource {
+    fn clone(&self) -> GenSource { GenSource::new(self.gen.clone(), self.corner, self.edits.clone()) }
+}
+
+impl GenSource {
+    pub fn new(gen: crate::gen::Generator, corner: [i32; 3], edits: crate::gen::Edits) -> GenSource {
+        GenSource { gen, corner, edits, cache: Default::default() }
+    }
+
+    /// The generator's key of box brick `k`.
+    #[inline]
+    pub fn gkey(&self, k: [i32; 3]) -> [i32; 3] { [k[0] + self.corner[0], k[1] + self.corner[1], k[2] + self.corner[2]] }
+
+    /// Box brick `k` as generated, with its edits: whole cells (the gas
+    /// as generated).
+    pub fn cells(&self, k: [i32; 3]) -> crate::gen::GenBrick { self.edits.apply(&self.gen, self.gkey(k)) }
+
+    /// Box brick `k`'s kept solids (generated, with its edits), cached.
+    pub fn kept(&self, k: [i32; 3]) -> &Kept {
+        if let Some(b) = self.cache.read().expect("cache").get(&k) {
+            // Safety: entries are boxed and only removed through `&mut self`,
+            // so the box outlives this shared borrow.
+            return unsafe { &*(b.as_ref() as *const Kept) };
+        }
+        let kept = match self.cells(k) {
+            crate::gen::GenBrick::Uniform(c) => Kept::Uniform(kept_of(&c)),
+            crate::gen::GenBrick::Cells(v) => Kept::of(&v[..]),
+        };
+        let mut m = self.cache.write().expect("cache");
+        let b = m.entry(k).or_insert_with(|| Box::new(kept));
+        unsafe { &*(b.as_ref() as *const Kept) }
+    }
+
+    /// Whether box brick `k` has an edit.
+    pub fn edited(&self, k: [i32; 3]) -> bool { self.edits.has(self.gkey(k)) }
+
+    /// Records box brick `k`'s cells as its kept solids (leaving the pool):
+    /// only the cells whose kept solid differs from the generated one.
+    pub fn record(&mut self, k: [i32; 3], cells: &[Cell]) {
+        let gk = self.gkey(k);
+        let g = self.gen.brick(gk);
+        for (l, c) in cells.iter().enumerate() {
+            let gc = g.cell(l);
+            let e = Cell { gas: gc.gas, energy: gc.energy, flame: Energy::ZERO, ..kept_of(c) };
+            self.edits.set_against(&g, gk, l, e);
+        }
+        self.forget(k);
+    }
+
+    /// Drops brick `k` from the cache (its edits changed).
+    pub fn forget(&mut self, k: [i32; 3]) { self.cache.get_mut().expect("cache").remove(&k); }
+    /// Drops the whole cache.
+    pub fn forget_all(&mut self) { self.cache.get_mut().expect("cache").clear() }
+    /// Bricks cached.
+    pub fn cached(&self) -> usize { self.cache.read().expect("cache").len() }
+    /// Bytes the cache holds (estimated).
+    pub fn cache_bytes(&self) -> usize { self.cache.read().expect("cache").values().map(|k| k.bytes() + 48).sum() }
 }
 
 impl World {
@@ -399,7 +476,7 @@ impl World {
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
             seed, tick: 0, ambient, outside_air, sleep,
             skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, index,
-            kept: Default::default(), needed_cells: Vec::new(),
+            kept: Default::default(), needed_cells: Vec::new(), gen: None,
         }
     }
 
@@ -413,7 +490,7 @@ impl World {
         World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs, cells: Vec::new(), next: Vec::new(), tallies: Vec::new(),
             seed, tick: 0, ambient, outside_air, sleep: crate::sleep::Sleep::new(0),
-            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, index, kept: Default::default(), needed_cells: Vec::new(),
+            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, index, kept: Default::default(), needed_cells: Vec::new(), gen: None,
         }
     }
 
@@ -473,9 +550,11 @@ impl World {
     /// air if there is no record: never, in a consistent world).
     #[cold]
     fn kept_at(&self, x: usize, y: usize, z: usize) -> &Cell {
-        match self.kept.get(&[(x / B) as i32, (y / B) as i32, (z / B) as i32]) {
-            Some(k) => k.cell(((z % B) * B + y % B) * B + x % B),
-            None => &self.outside_air,
+        let key = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
+        let l = ((z % B) * B + y % B) * B + x % B;
+        match self.kept.get(&key) {
+            Some(k) => k.cell(l),
+            None => match &self.gen { Some(g) => g.kept(key).cell(l), None => &self.outside_air },
         }
     }
 
@@ -623,6 +702,7 @@ impl World {
         if !self.index.full {
             for k in &self.index.keys { h.u64(key_bits(*k)) }
             for (k, kept) in &self.kept { h.u64(key_bits(*k)); h.u64(kept.hash()) }
+            if let Some(g) = &self.gen { h.u64(g.edits.hash()) }
         }
         h.finish()
     }

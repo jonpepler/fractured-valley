@@ -509,6 +509,17 @@ impl Generator {
         GenBrick::of(cells)
     }
 
+    /// A box of the world, `bricks` bricks from brick `corner`, as a sparse
+    /// pool with no brick resident: every brick is this generator's, with
+    /// `edits` on top, until the levels refine it (`Sim::enable_levels_gen`).
+    /// The air beyond the box, and the levels' one ambient, is at the
+    /// background temperature of brick layer `ambient_layer` (a key).
+    pub fn pool(&self, edits: Edits, corner: [i32; 3], bricks: [usize; 3], ambient_layer: i32) -> World {
+        let mut w = World::new_pool(bricks[0] * B, bricks[1] * B, bricks[2] * B, self.seed, self.background(ambient_layer as i64 * BI));
+        w.gen = Some(Box::new(crate::world::GenSource::new(self.clone(), corner, edits)));
+        w
+    }
+
     /// A box of the world, `bricks` bricks from brick `corner`, as an
     /// fv-core [`World`]: generated, with `edits` on top. Bonds across the
     /// box's faces are cut (as `scene::bond_all` leaves them), and the air
@@ -605,6 +616,11 @@ impl Edits {
     /// Bricks with an edited cell.
     pub fn bricks(&self) -> usize { self.bricks.len() }
     pub fn is_empty(&self) -> bool { self.bricks.is_empty() }
+
+    /// Whether brick `key` has an edited cell.
+    pub fn has(&self, key: [i32; 3]) -> bool { self.bricks.contains_key(&Ord3::of(key)) }
+    /// The keys of the bricks with an edited cell, in key order.
+    pub fn keys(&self) -> impl Iterator<Item = [i32; 3]> + '_ { self.bricks.keys().map(|k| k.key()) }
 
     /// The edited cell at local index `l` of brick `key`, if any.
     pub fn get(&self, key: [i32; 3], l: usize) -> Option<&Cell> { self.bricks.get(&Ord3::of(key))?.get(&(l as u16)) }

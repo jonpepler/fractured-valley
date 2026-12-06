@@ -191,10 +191,39 @@ pub struct Params {
     /// bricks (1: the ghosts the fine phases read; more widens the window
     /// and what the fine flow and radiation see at 10 cm).
     pub ring: i32,
+    /// Generated world: how far a coarse cell's air may be off the
+    /// background climate and still relax into the climate store when its
+    /// brick is let go (see "Generated world" below), in intensive terms
+    /// ([`Levels::deviation`]): each gas in µg per litre of gas room, then
+    /// the gas temperature in mK. Zero: exact.
+    pub tol: Fields,
 }
 
+/// [`Params::tol`]'s default, measured, not tuned, in intensive terms (µg
+/// per litre of gas room for each gas, then mK): what quiet 10 cm ground
+/// does to the coarse air round it on its own. In the generated valley
+/// (`examples/gen_valley.rs` with `NOISE=1 HEAT=0 TOL=0`), bricks of
+/// grass, soil and air by the river are refined and go coarse again with
+/// nothing happening; their 10 cm physics (moist soil breathing vapour and
+/// its latent heat, pressure settling) leaves the coarse cells round them
+/// off the background. Over ~3.6–3.9 M samples per run (every uncovered
+/// coarse cell, every coarse step from tick 40 to 240), the 99.9th
+/// percentile of each field's deviation ([`Levels::deviation`]), for
+/// seeds 7 and 23 in three climates (15 °C afternoon at ~50 % humidity,
+/// a dry 25 °C afternoon at 26 %, a humid 5 °C night at 88 %), was at most:
+/// O₂ 725 µg/L (0.26 % of air's), N₂ 2 360 µg/L, CO₂ 1 µg/L, vapour
+/// 468 µg/L, temperature 30 mK. Those maxima are the tolerance. Quiet
+/// ground gave no fuel gas, smoke or soot: theirs is the smallest step
+/// the measure resolves, 1 µg/L. (Seed 11 is left out: there the refined
+/// patch flaps between refined and coarse every ~40 ticks and pumps the
+/// ring's coarse air by ±40 % of its mass, which is a fault to fix, not
+/// noise.) Without a tolerance the remainder never reaches zero and
+/// spreads: the exact record covered 24 k bricks of a 64 m box after 12 s
+/// with nothing happening, and kept growing.
+pub const DEFAULT_TOL: Fields = [725, 2_360, 1, 468, 1, 1, 1, 30];
+
 impl Default for Params {
-    fn default() -> Params { Params { reflux: true, regrid_every: 2, keep: 3, buffer: 1, tags: Tags::default(), fixed: None, order: Order::Canonical, sparse: false, ring: 1 } }
+    fn default() -> Params { Params { reflux: true, regrid_every: 2, keep: 3, buffer: 1, tags: Tags::default(), fixed: None, order: Order::Canonical, sparse: false, ring: 1, tol: DEFAULT_TOL } }
 }
 
 /// One face between a refined cell and a ghost, seen from the refined cell.
@@ -218,14 +247,74 @@ pub struct CSide {
     pub drag: i64,
 }
 
+/// Coarse cells per brick.
+pub const CC: usize = CPB * CPB * CPB;
+
+/// The bricks the level state covers (the *level bricks*), each by its
+/// slot: coarse cell `c` is the `c % 8`th (x fastest) of slot `c / 8`'s
+/// 2³ coarse cells, and the coarse flow's block of 2³ coarse cells (80 cm)
+/// is the brick. A whole box covers every brick, its slot its place in the
+/// box (x fastest); a generated world covers only some (see "Generated
+/// world" below), in the order they were added, sorted by key at every
+/// coarse step's end.
+#[derive(Clone, Debug, Default)]
+pub struct Slots {
+    pub keys: Vec<[i32; 3]>,
+    /// The box, in bricks.
+    pub nb: [usize; 3],
+    /// Some: only some bricks (slot by key). None: every brick of the box.
+    map: Option<std::collections::HashMap<[i32; 3], u32>>,
+}
+
+impl PartialEq for Slots { fn eq(&self, o: &Slots) -> bool { self.nb == o.nb && self.keys == o.keys } }
+impl Eq for Slots {}
+impl core::hash::Hash for Slots { fn hash<H: core::hash::Hasher>(&self, h: &mut H) { self.nb.hash(h); self.keys.hash(h) } }
+
+impl Slots {
+    /// Every brick of a box `nb` bricks.
+    pub fn dense(nb: [usize; 3]) -> Slots {
+        let keys = (0..nb[2] as i32).flat_map(|z| (0..nb[1] as i32).flat_map(move |y| (0..nb[0] as i32).map(move |x| [x, y, z]))).collect();
+        Slots { keys, nb, map: None }
+    }
+    /// No brick yet, of a box `nb` bricks.
+    pub fn sparse(nb: [usize; 3]) -> Slots { Slots { keys: Vec::new(), nb, map: Some(Default::default()) } }
+    /// From keys (sparse), in this order.
+    fn of(nb: [usize; 3], keys: Vec<[i32; 3]>) -> Slots {
+        let map = keys.iter().enumerate().map(|(s, k)| (*k, s as u32)).collect();
+        Slots { keys, nb, map: Some(map) }
+    }
+    #[inline]
+    pub fn len(&self) -> usize { self.keys.len() }
+    pub fn is_empty(&self) -> bool { self.keys.is_empty() }
+    pub fn is_dense(&self) -> bool { self.map.is_none() }
+    /// The slot of brick `k`, if the box holds it and the levels cover it.
+    #[inline]
+    pub fn get(&self, k: [i32; 3]) -> Option<usize> {
+        if !(0..3).all(|a| k[a] >= 0 && (k[a] as usize) < self.nb[a]) { return None }
+        match &self.map {
+            None => Some((k[2] as usize * self.nb[1] + k[1] as usize) * self.nb[0] + k[0] as usize),
+            Some(m) => m.get(&k).map(|&s| s as usize),
+        }
+    }
+    fn push(&mut self, k: [i32; 3]) -> usize {
+        let s = self.keys.len();
+        self.keys.push(k);
+        self.map.as_mut().expect("a sparse set of slots").insert(k, s as u32);
+        s
+    }
+}
+
 /// The coarse level's flow: `Flow::step`'s rules on blocks of 2³ coarse
-/// cells (80 cm), one step per coarse step (200 ms).
+/// cells (80 cm), one step per coarse step (200 ms). A block is a brick,
+/// numbered by its slot ([`Slots`]); a brick the levels don't cover is
+/// still air, closed to its neighbours.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CoarseFlow {
     pub n: [usize; 3],
     pub vel: Vec<[i32; 3]>,
     pub pressure: Vec<i64>,
     pub wind: [i64; 2],
+    pub slots: std::sync::Arc<Slots>,
 }
 
 /// Coarse cells along a coarse-flow block's edge.
@@ -240,11 +329,11 @@ impl CoarseFlow {
     pub fn new(nc: [usize; 3]) -> CoarseFlow {
         let n = [nc[0] / CR, nc[1] / CR, nc[2] / CR];
         let len = n[0] * n[1] * n[2];
-        CoarseFlow { n, vel: vec![[0; 3]; len], pressure: vec![0; len], wind: [0, 0] }
+        CoarseFlow { n, vel: vec![[0; 3]; len], pressure: vec![0; len], wind: [0, 0], slots: std::sync::Arc::new(Slots::dense(n)) }
     }
     fn zero(&mut self) { self.vel.fill([0; 3]); self.pressure.fill(0); self.wind = [0, 0] }
     #[inline]
-    fn ci(&self, x: usize, y: usize, z: usize) -> usize { (z * self.n[1] + y) * self.n[0] + x }
+    fn ci(&self, x: usize, y: usize, z: usize) -> Option<usize> { self.slots.get([x as i32, y as i32, z as i32]) }
 
     /// Velocity across the + face of block (x, y, z) (−1 or the last block:
     /// the box's edge: wind at the sides, closed floor, free top).
@@ -254,11 +343,11 @@ impl CoarseFlow {
         if p[axis] < 0 || p[axis] >= n[axis] - 1 {
             if axis == 2 {
                 if p[axis] < 0 { return 0 }
-                return self.vel[self.ci(x as usize, y as usize, z as usize)][2] as i64;
+                return self.ci(x as usize, y as usize, z as usize).map_or(0, |i| self.vel[i][2] as i64);
             }
             return self.wind[axis];
         }
-        self.vel[self.ci(x as usize, y as usize, z as usize)][axis] as i64
+        self.ci(x as usize, y as usize, z as usize).map_or(0, |i| self.vel[i][axis] as i64)
     }
 
     /// The + face of coarse cell (x, y, z) along `axis`, mm/s (as `Flow::face`).
@@ -274,20 +363,23 @@ impl CoarseFlow {
     }
 
     /// One coarse step from the coarse cells (`Flow::step` at 80 cm and 200 ms).
-    fn step(&mut self, sides: &[CSide], fields: &[Fields], nc: [usize; 3], ambient: Temperature, seed: u64, tick: u64, wind_mean: [i64; 2]) {
+    /// `bg`: a generated world's background (its coarse cells' sides and
+    /// fields): buoyancy and overpressure are then counted from it, so still
+    /// background air stays still.
+    fn step(&mut self, sides: &[CSide], fields: &[Fields], bg: Option<(&[CSide], &[Fields])>, ambient: Temperature, seed: u64, tick: u64, wind_mean: [i64; 2]) {
         let [cx, cy, cz] = self.n;
-        let len = cx * cy * cz;
+        let len = self.slots.len();
         let g = (crate::rng::hash(seed, tick / 40, 0, 0x91) % 801) as i64 - 400;
         self.wind = [wind_mean[0] + wind_mean[0] * g / 1000, wind_mean[1] + wind_mean[1] * g / 1000];
         let fresh: i64 = FRESH_AIR.iter().map(|m| m.0).sum();
         let amb = ambient.0;
         let dt = COARSE_DT.0;
-        let xyz: Vec<[usize; 3]> = (0..len).map(|i| [i % cx, i / cx % cy, i / (cx * cy)]).collect();
-        let cidx = |x: usize, y: usize, z: usize| (z * nc[1] + y) * nc[0] + x;
-        let gathered: Vec<(i64, bool, i64, i64)> = xyz.iter().map(|&[x, y, z]| {
+        let xyz: Vec<[usize; 3]> = self.slots.keys.iter().map(|k| k.map(|v| v as usize)).collect();
+        let gather = |sides: &[CSide], fields: &[Fields]| -> Vec<(i64, bool, i64, i64)> { (0..len).map(|i| {
             let (mut sum, mut cnt, mut over, mut dr) = (0i64, 0i64, 0i64, 0i64);
             for d in 0..CR * CR * CR {
-                let c = cidx(x * CR + d % CR, y * CR + d / CR % CR, z * CR + d / (CR * CR));
+                // The block's coarse cells are its slot's, in the same order.
+                let c = i * CC + d;
                 let s = &sides[c];
                 if !s.permeable { continue }
                 dr += s.drag;
@@ -300,7 +392,13 @@ impl CoarseFlow {
             }
             let r3 = (CR * CR * CR) as i64;
             (if cnt > 0 { sum / cnt } else { amb }, cnt >= r3 / 2, over, dr / r3)
-        }).collect();
+        }).collect() };
+        let mut gathered = gather(sides, fields);
+        // A generated world: temperature against the background's (as if the
+        // background were at the ambient), overpressure beyond the background's.
+        if let Some((bs, bf)) = bg {
+            for (g, b) in gathered.iter_mut().zip(gather(bs, bf)) { g.0 = g.0 - b.0 + amb; g.2 -= b.2 }
+        }
         let temp: Vec<i64> = gathered.iter().map(|g| g.0).collect();
         let open: Vec<bool> = gathered.iter().map(|g| g.1).collect();
         self.vel = self.carried(&xyz);
@@ -313,8 +411,8 @@ impl CoarseFlow {
                 let mut q = [x, y, z];
                 q[axis] += 1;
                 let up_ok = q[axis] < self.n[axis];
-                let j = if up_ok { self.ci(q[0], q[1], q[2]) } else { i };
-                if !(open[i] && up_ok && open[j]) { vel[axis] = 0; continue }
+                let j = if up_ok { self.ci(q[0], q[1], q[2]) } else { Some(i) };
+                let Some(j) = j.filter(|&j| open[i] && up_ok && open[j]) else { vel[axis] = 0; continue };
                 let t = (temp[i] + temp[j]) / 2;
                 if axis == 2 { v += G * (t - amb) / amb * dt / 1_000 }
                 let hot = (t - amb).max(0) / 1_000;
@@ -355,7 +453,7 @@ impl CoarseFlow {
                         cnt += 1_000;
                         continue;
                     }
-                    let j = self.ci(a as usize, b as usize, c as usize);
+                    let Some(j) = self.ci(a as usize, b as usize, c as usize) else { continue };
                     if !open[j] { continue }
                     let k = if dx + dy + dz > 0 { give_face[i][axis] } else { give_face[j][axis] };
                     sum += p[j] * k;
@@ -374,8 +472,7 @@ impl CoarseFlow {
                     if axis == 2 && open[i] { vel[2] = (vel[2] as i64 + p[i]).clamp(-crate::flow::MAX_SPEED, crate::flow::MAX_SPEED) as i32 }
                     continue;
                 }
-                let j = self.ci(r[0], r[1], r[2]);
-                if !(open[i] && open[j]) { vel[axis] = 0; continue }
+                let Some(j) = self.ci(r[0], r[1], r[2]).filter(|&j| open[i] && open[j]) else { vel[axis] = 0; continue };
                 let v = vel[axis] as i64 - (p[j] - p[i]) * give_face[i][axis] / 1_000;
                 vel[axis] = v.clamp(-crate::flow::MAX_SPEED, crate::flow::MAX_SPEED) as i32;
             }
@@ -502,7 +599,7 @@ pub fn coarse_side(f: &Fields, room: i64, permeable: bool, drag: i64, ambient: T
 /// marks the box's surroundings on the upper or lower side (−1 / +1, 0: none),
 /// which gives as a large reservoir does.
 #[allow(clippy::too_many_arguments)]
-pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis: usize, total_lo: u64, total_hi: u64, outside: i64, ambient: Temperature) -> Flux {
+pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis: usize, total_lo: u64, total_hi: u64, outside: i64, ambient: Temperature, gen: bool) -> Flux {
     let mut f = Flux::default();
     // Conduction through the gas: two half-cells of 2·k·L in series is k·L.
     let g = AIR_CONDUCTIVITY * COARSE_MM;
@@ -544,7 +641,9 @@ pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis:
         }
     }
     // Carrying, upwind from the old state.
-    if u != 0 && a.permeable && b.permeable {
+    // (`gen`, a generated world: open water lets air over it but has no
+    // room for any, so nothing is carried into it.)
+    if u != 0 && a.permeable && b.permeable && (!gen || (a.room > 0 && b.room > 0)) {
         let c = if u > 0 {
             // The outside below gives speed·dt/dx of itself; a cell its scaled share.
             let s = if outside < 0 { Fraction(share_c(u).min(Fraction::ONE.0)) } else { face_share_c(total_lo, u) };
@@ -618,7 +717,9 @@ pub fn prolong(p: i64, nb: [(Option<i64>, Option<i64>); 3], gc: [usize; 3], fiel
 fn share_by_room(p: i64, rooms: &[i64; KIDS], gc: [usize; 3], field: usize) -> [i64; KIDS] {
     let total: i128 = rooms.iter().map(|&r| r as i128).sum();
     let mut out = [0i64; KIDS];
-    if total <= 0 { return out }
+    // No room at all (water filled the pores round the gas): shared evenly,
+    // so nothing is lost (the fine level then pushes it out).
+    if total <= 0 { return share_by_room(p, &[1; KIDS], gc, field) }
     let mut frac = [0i128; KIDS];
     let mut given = 0i64;
     for k in 0..KIDS {
@@ -693,10 +794,17 @@ pub struct Levels {
     pub hold: Vec<[usize; 3]>,
     /// Sparse pool: bricks to refine at the next coarse step's end (coarse
     /// cells the structure check found in a loose piece).
-    pub refine_soon: Vec<usize>,
+    pub refine_soon: Vec<[i32; 3]>,
     /// Loose pieces the structure check found holding coarse cells, waiting
     /// for their bricks to refine (a count, for tests; not state).
     pub deferred: u64,
+    /// The level bricks ([`Slots`]): every brick of a whole box.
+    pub slots: Slots,
+    /// A generated world: heat this tick that coarse air without room
+    /// couldn't take, booked to the climate store at the tick's end.
+    pub to_climate: i128,
+    /// A generated world's extra state (see "Generated world" below).
+    pub gen: Option<Box<GenLevels>>,
 }
 
 /// A coarse cell's kept solids, as its faces and the regrid see them.
@@ -718,6 +826,7 @@ impl Levels {
         let bricks = nb[0] * nb[1] * nb[2];
         assert_eq!(coarse.len(), bricks);
         let mut lv = Levels {
+            slots: Slots::dense(nb), gen: None, to_climate: 0,
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: coarse.to_vec(), age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
@@ -739,6 +848,7 @@ impl Levels {
         let n = nc[0] * nc[1] * nc[2];
         let bricks = nb[0] * nb[1] * nb[2];
         Levels {
+            slots: Slots::dense(nb), gen: None, to_climate: 0,
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: vec![false; bricks], age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
@@ -751,8 +861,10 @@ impl Levels {
     fn geo_of(&self, w: &World, c: usize) -> Geo {
         let subs = &w.subs;
         let (mut room, mut permeable, mut drag, mut fuel) = (0i64, true, 0i64, false);
-        for i in self.kids(w, c) {
-            let cell = &w.cells[i];
+        let c3 = self.cxyz(c);
+        for k in 0..KIDS {
+            let g = kid_xyz(c3, k);
+            let cell = w.get(g[0], g[1], g[2]);
             room += cell.gas_volume_ml(subs);
             permeable &= cell.permeable(subs);
             drag += crate::flow::bed_drag(cell, subs);
@@ -761,23 +873,40 @@ impl Levels {
         Geo { room, permeable, drag: drag / KIDS as i64, fuel }
     }
 
-    /// Brick `g`'s key (bricks are numbered over the box, x fastest).
+    /// Level brick `g`'s key (a whole box's are numbered over the box, x fastest).
     #[inline]
-    pub fn gkey(&self, g: usize) -> [i32; 3] { [(g % self.nb[0]) as i32, (g / self.nb[0] % self.nb[1]) as i32, (g / (self.nb[0] * self.nb[1])) as i32] }
+    pub fn gkey(&self, g: usize) -> [i32; 3] { self.slots.keys[g] }
+    /// The level brick at key `k` (one the levels cover).
     #[inline]
-    pub fn gidx(&self, k: [i32; 3]) -> usize { (k[2] as usize * self.nb[1] + k[1] as usize) * self.nb[0] + k[0] as usize }
-    /// Every brick of the box.
-    pub fn box_bricks(&self) -> usize { self.nb[0] * self.nb[1] * self.nb[2] }
+    pub fn gidx(&self, k: [i32; 3]) -> usize { self.slots.get(k).expect("a brick the levels cover") }
+    /// The level brick at key `k`, if the levels cover it.
+    #[inline]
+    pub fn slot_of(&self, k: [i32; 3]) -> Option<usize> { self.slots.get(k) }
+    /// Whether brick `k` is coarse (a brick the levels don't cover is).
+    #[inline]
+    pub fn is_coarse_key(&self, k: [i32; 3]) -> bool { self.slots.get(k).map_or(true, |g| self.is_coarse[g]) }
+    /// Every level brick: every brick of a whole box.
+    pub fn box_bricks(&self) -> usize { self.slots.len() }
     /// The box brick held in world slot `s` (the same number in a whole box).
     #[inline]
     fn g_of(&self, w: &World, s: usize) -> usize { if w.index.full { s } else { self.gidx(w.index.keys[s]) } }
 
+    /// Coarse cell (x, y, z) (coarse coordinates), if the levels cover its brick.
     #[inline]
-    pub fn cidx(&self, x: usize, y: usize, z: usize) -> usize { (z * self.nc[1] + y) * self.nc[0] + x }
+    pub fn cidx_opt(&self, x: usize, y: usize, z: usize) -> Option<usize> {
+        let s = self.slots.get([(x / CPB) as i32, (y / CPB) as i32, (z / CPB) as i32])?;
+        Some(s * CC + ((z % CPB) * CPB + y % CPB) * CPB + x % CPB)
+    }
     #[inline]
-    pub fn cxyz(&self, c: usize) -> [usize; 3] { [c % self.nc[0], c / self.nc[0] % self.nc[1], c / (self.nc[0] * self.nc[1])] }
+    pub fn cidx(&self, x: usize, y: usize, z: usize) -> usize { self.cidx_opt(x, y, z).expect("a coarse cell the levels cover") }
     #[inline]
-    pub fn brick_of_coarse(&self, c: usize) -> usize { let [x, y, z] = self.cxyz(c); ((z / CPB) * self.nb[1] + y / CPB) * self.nb[0] + x / CPB }
+    pub fn cxyz(&self, c: usize) -> [usize; 3] {
+        let k = self.slots.keys[c / CC];
+        let j = c % CC;
+        [k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB)]
+    }
+    #[inline]
+    pub fn brick_of_coarse(&self, c: usize) -> usize { c / CC }
     #[inline]
     pub fn covered(&self, c: usize) -> bool { !self.is_coarse[self.brick_of_coarse(c)] }
     pub fn any_coarse(&self) -> bool { self.is_coarse.iter().any(|&c| c) }
@@ -829,9 +958,7 @@ impl Levels {
 
     /// The box brick at key `k`, if it is inside the box.
     #[inline]
-    fn in_box(&self, k: [i32; 3]) -> Option<usize> {
-        (0..3).all(|a| k[a] >= 0 && (k[a] as usize) < self.nb[a]).then(|| self.gidx(k))
-    }
+    fn in_box(&self, k: [i32; 3]) -> Option<usize> { self.slots.get(k) }
 
     /// Refines every coarse brick within reach of a fire (at a coarse step's end).
     pub fn refine_near_fire(&mut self, w: &mut World) {
@@ -886,9 +1013,12 @@ impl Levels {
         while z > 0 {
             if !bonded_ground_below(w, x, y, z) { return false }
             z -= 1;
-            if let Some(v) = valid {
-                if z % B == B - 1 {
-                    let g = self.gidx([(x / B) as i32, (y / B) as i32, (z / B) as i32]);
+            if z % B == B - 1 {
+                let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
+                // A generated world's ground, as generated, stands to the
+                // bottom of the world (the terrain is a height field).
+                if w.gen.as_ref().is_some_and(|g| w.index.slot(k).is_none() && !g.edited(k)) { return true }
+                if let (Some(v), Some(g)) = (valid, self.slot_of(k)) {
                     if self.is_coarse[g] && v[g] == 1 { return true }
                 }
             }
@@ -905,12 +1035,22 @@ impl Levels {
         let mut valid = vec![0u8; n];
         let mut out = Vec::new();
         let mut gs: Vec<usize> = (0..n).filter(|&g| self.is_coarse[g]).collect();
+        // Generated world: bricks found fallen in this pass (bottom up).
+        let mut fell: std::collections::HashSet<[i32; 3]> = Default::default();
         gs.sort_by_key(|&g| { let k = self.gkey(g); (k[2], k[1], k[0]) });
         for g in gs {
             let k = self.gkey(g);
             let (ox, oy, oz) = (k[0] as usize * B, k[1] as usize * B, k[2] as usize * B);
             let mut bonded = false;
             let mut ok = true;
+            // A generated world's brick under a brick, both as generated:
+            // whatever stands on its top is as generated (a tree on the ground).
+            let as_generated = |k: [i32; 3]| w.gen.as_ref().is_some_and(|g| w.index.slot(k).is_none() && !g.edited(k));
+            let top_generated = as_generated(k) && as_generated([k[0], k[1], k[2] + 1]);
+            // ...and one standing on a brick as generated stands as it was
+            // generated (a tree's trunk on its trunk, its crown on the trunk).
+            let below = [k[0], k[1], k[2] - 1];
+            if as_generated(k) && (k[2] == 0 || (as_generated(below) && !fell.contains(&below))) && top_generated { continue }
             for j in 0..B * B {
                 let (x, y) = (ox + j % B, oy + j / B);
                 if has_bond(w, x, y, oz) {
@@ -918,11 +1058,11 @@ impl Levels {
                     if !self.floor_below(w, x, y, oz, Some(&valid)) { ok = false; break }
                 }
                 let top = w.get(x, y, oz + B - 1);
-                if is_ground(top) && !loose_above(w, x, y, oz + B - 1) { ok = false; break }
+                if is_ground(top) && !top_generated && !loose_above(w, x, y, oz + B - 1) { ok = false; break }
             }
             if !bonded && ok { continue }
             valid[g] = if ok { 1 } else { 2 };
-            if !ok { out.push(g) }
+            if !ok { out.push(g); fell.insert(k); }
         }
         out
     }
@@ -1015,9 +1155,12 @@ impl Levels {
         self.edge_tally = Tally::default();
         self.find_edges(w);
         if !self.any_coarse() { self.flow.zero(); self.saved.clear(); self.coarse_list.clear(); return }
+        self.refresh_refined(w);
         let sides = self.sides(w);
-        self.flow.step(&sides, &self.coarse, self.nc, w.ambient, w.seed, w.tick, fine.wind_mean);
-        self.coarse_fluxes(w, &sides);
+        let bg_sides = self.bg_sides(w);
+        let bg = self.gen.as_ref().map(|g| (&bg_sides[..], &g.bg[..]));
+        self.flow.step(&sides, &self.coarse, bg, w.ambient, w.seed, w.tick, fine.wind_mean);
+        self.coarse_fluxes(w, &sides, &bg_sides);
         let _ = n;
         self.write_ghosts(w, &sides);
     }
@@ -1059,10 +1202,11 @@ impl Levels {
     /// two uncovered coarse cells and between an uncovered cell and the
     /// outside; limited so each cell keeps ≥ 1/8 of each gas (9/16 beside
     /// the fine level).
-    fn coarse_fluxes(&mut self, w: &World, sides: &[CSide]) {
+    fn coarse_fluxes(&mut self, w: &World, sides: &[CSide], bg_sides: &[CSide]) {
         let n = self.coarse.len();
         let nc = self.nc;
         let amb = w.ambient;
+        let gen = self.gen.is_some();
         let out_cell = w.outside_air;
         let mut outside: Fields = [0; NF];
         for k in 0..GASES { outside[k] = out_cell.gas[k].0 * KIDS as i64 }
@@ -1098,20 +1242,37 @@ impl Levels {
                     let u = face_u(c3, axis, dir);
                     if inside {
                         if dir < 0 { continue } // each inside face once, from its lower cell
-                        let nn = self.cidx(q[0] as usize, q[1] as usize, q[2] as usize);
+                        // A brick the levels don't cover: still background air, closed.
+                        let Some(nn) = self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize) else { continue };
                         if self.covered(nn) { continue } // the fine level's
-                        let f = coarse_face(&self.coarse[c], &sides[c], &self.coarse[nn], &sides[nn], u, axis, total[c], total[nn], 0, amb);
+                        let mut f = coarse_face(&self.coarse[c], &sides[c], &self.coarse[nn], &sides[nn], u, axis, total[c], total[nn], 0, amb, gen);
+                        // A generated world: what the face would move between
+                        // the two cells' background air is the climate's own
+                        // steady exchange (moist ground's vapour, the lapse
+                        // rate), not counted: background air stays background.
+                        if let Some(g) = self.gen.as_ref() {
+                            let b = coarse_face(&g.bg[c], &bg_sides[c], &g.bg[nn], &bg_sides[nn], u, axis, total[c], total[nn], 0, amb, gen);
+                            for k in 0..GASES { f.gas[k] -= b.gas[k] }
+                            f.energy -= b.energy;
+                            f.carried -= b.carried;
+                        }
                         faces.push((c, nn, f));
                     } else {
                         // The box's edge: outside the top, or a side next to open air; the floor is closed.
                         let floor = axis == 2 && dir < 0;
                         let top = axis == 2 && dir > 0;
                         if !(top || (!floor && sides[c].permeable)) { continue }
-                        if dir > 0 {
-                            faces.push((c, usize::MAX, coarse_face(&self.coarse[c], &sides[c], &outside, &out_side, u, axis, total[c], 0, 1, amb)));
-                        } else {
-                            faces.push((usize::MAX, c, coarse_face(&outside, &out_side, &self.coarse[c], &sides[c], u, axis, 0, total[c], -1, amb)));
+                        let mut f = if dir > 0 { coarse_face(&self.coarse[c], &sides[c], &outside, &out_side, u, axis, total[c], 0, 1, amb, gen) } else { coarse_face(&outside, &out_side, &self.coarse[c], &sides[c], u, axis, 0, total[c], -1, amb, gen) };
+                        // A generated world: beyond the box is more of the
+                        // world, at the background; its steady exchange with
+                        // the cell's background air isn't counted either.
+                        if let Some(g) = self.gen.as_ref() {
+                            let b = if dir > 0 { coarse_face(&g.bg[c], &bg_sides[c], &outside, &out_side, u, axis, total[c], 0, 1, amb, gen) } else { coarse_face(&outside, &out_side, &g.bg[c], &bg_sides[c], u, axis, 0, total[c], -1, amb, gen) };
+                            for k in 0..GASES { f.gas[k] -= b.gas[k] }
+                            f.energy -= b.energy;
+                            f.carried -= b.carried;
                         }
+                        if dir > 0 { faces.push((c, usize::MAX, f)) } else { faces.push((usize::MAX, c, f)) }
                     }
                 }
             }
@@ -1224,6 +1385,16 @@ impl Levels {
             scale_gas(&mut f, p.limits[e.fine as usize].min(p.limits[e.ghost as usize]));
             let mut d = Cell::default();
             transport::apply(&mut d, &p.sides[e.ghost as usize], &f, e.dir as i64);
+            if self.gen.is_some() && (d.solid_energy.0 != 0 || d.skin.0 != 0) {
+                // A generated world: heat conducted through a ghost's solid
+                // goes to the ring cell's own solid (its kept solid, which
+                // is resident), not to the coarse air: ground without pores
+                // has no air to take it from.
+                let g = e.ghost as usize;
+                for c in [&mut w.cells[g], &mut w.next[g]] { c.solid_energy += d.solid_energy; c.skin += d.skin }
+                d.solid_energy = Energy::ZERO;
+                d.skin = Energy::ZERO;
+            }
             self.book(e.c as usize, &d);
         }
     }
@@ -1306,7 +1477,8 @@ impl Levels {
     pub fn command(&mut self, w: &World, books: &mut Books, cmd: Command) -> bool {
         let (x, y, z) = match cmd { Command::Heat { x, y, z, .. } | Command::Gas { x, y, z, .. } => (x as usize, y as usize, z as usize) };
         if x >= w.nx || y >= w.ny || z >= w.nz { return false }
-        let b = self.gidx([(x / B) as i32, (y / B) as i32, (z / B) as i32]);
+        let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
+        let b = match self.slot_of(k) { Some(b) => b, None => self.track(w, k) };
         if !self.is_coarse[b] { return false }
         self.touched[b] = true;
         let c = self.coarse_of(x, y, z);
@@ -1335,6 +1507,7 @@ impl Levels {
     /// Called after each fine tick (its tallies booked).
     pub fn end_tick(&mut self, w: &mut World, books: &mut Books) {
         self.fine_cell_steps += (self.box_bricks() - self.coarse_bricks()) as u64 * BRICK_CELLS as u64;
+        books.climate_thermal += core::mem::take(&mut self.to_climate);
         self.sub += 1;
         if self.sub < SUBCYCLE { return }
         self.sub = 0;
@@ -1355,11 +1528,18 @@ impl Levels {
         // Restrict.
         self.restrict_cells(w, false);
         self.steps += 1;
+        // A generated world: let go of quiet level bricks, cover what the margin wants.
+        self.gen_step_end(w, books, true);
         if self.p.regrid_every > 0 && self.steps % self.p.regrid_every == 0 { self.regrid(w) }
         // Decision 10.2: fire refines ahead of itself, whatever the regrid
         // settings (a fixed patch, or no regrid) say.
         self.refine_near_fire(w);
         if self.p.sparse { self.refine_held(w) }
+        self.gen_step_end(w, books, false);
+        // The generator's cache of kept solids is derived: bounded by what
+        // the levels cover (it is filled again as bricks are read).
+        let bound = 4 * self.slots.len() + 65_536;
+        if let Some(g) = w.gen.as_mut() { if g.cached() > bound { g.forget_all() } }
     }
 
     // ───────────────────────────────────────────── regrid
@@ -1422,7 +1602,7 @@ impl Levels {
                         let mut q = [c3[0] as i64, c3[1] as i64, c3[2] as i64];
                         q[axis] += dir;
                         if !q.iter().zip(self.nc).all(|(&v, m)| v >= 0 && (v as usize) < m) { continue }
-                        let nn = self.cidx(q[0] as usize, q[1] as usize, q[2] as usize);
+                        let Some(nn) = self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize) else { continue };
                         let o = &sides[nn];
                         if o.room < open_coarse { continue }
                         if (me.t - o.t).abs() > t.t_spread || (density(self.coarse[c][soot], me.room) - density(self.coarse[nn][soot], o.room)).abs() > t.soot_spread {
@@ -1471,8 +1651,25 @@ impl Levels {
         // Never coarse within reach of a fire (decision 10.2), whatever is asked.
         let near = self.near_fire(w);
         let n = self.box_bricks();
-        let want: Vec<bool> = (0..n).map(|b| want[b] && !near[b] && (self.is_coarse[b] || self.may_coarsen(w, b))).collect();
+        let mut want: Vec<bool> = (0..n).map(|b| want[b] && !near[b] && (self.is_coarse[b] || self.may_coarsen(w, b))).collect();
         if want == self.is_coarse { return }
+        // A generated world: the ring round every refined brick is covered
+        // (a brick the levels don't cover can't be resident).
+        let mut n = n;
+        if self.gen.is_some() {
+            let r = self.p.ring.max(1);
+            let mut add = std::collections::BTreeSet::new();
+            for b in 0..n {
+                if want[b] { continue }
+                let k = self.slots.keys[b];
+                for dz in -r..=r { for dy in -r..=r { for dx in -r..=r {
+                    let q = [k[0] + dx, k[1] + dy, k[2] + dz];
+                    if (0..3).all(|a| q[a] >= 0 && (q[a] as usize) < self.nb[a]) && self.slots.get(q).is_none() { add.insert((q[2], q[1], q[0])); }
+                }}}
+            }
+            for (z, y, x) in add { self.track(w, [x, y, z]); want.push(true); }
+            n = self.slots.len();
+        }
         self.regrids_changed += 1;
         let refine: Vec<usize> = self.order(n).into_iter().filter(|&b| self.is_coarse[b] && !want[b]).collect();
         // New coarse bricks' cells: the exact sums of their children.
@@ -1523,7 +1720,7 @@ impl Levels {
                             let mut q = [c3[0] as i64, c3[1] as i64, c3[2] as i64];
                             q[a] += dir;
                             if !q.iter().zip(self.nc).all(|(&v, m)| v >= 0 && (v as usize) < m) { return None }
-                            let nn = self.cidx(q[0] as usize, q[1] as usize, q[2] as usize);
+                            let nn = self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize)?;
                             (sides[nn].room == full_room && (f < GASES || sensible(&self.coarse[nn]) >= 0)).then(|| value(nn, f))
                         };
                         nb[a] = (get(-1), get(1));
@@ -1550,6 +1747,17 @@ impl Levels {
     pub fn adjust_totals(&self, w: &World, t: &mut Totals) {
         // A sparse pool's coarse bricks without cells: their kept solids.
         for kept in w.kept.values() { kept.each(|c, n| t.add_n(c, &w.subs, n)) }
+        // A generated world counts what differs from the generated world:
+        // each level brick's kept solids (resident ones are in the pool's
+        // cells) and coarse air, less its generated cells; the bricks the
+        // levels don't cover differ only by their edits.
+        if let Some(g) = &self.gen {
+            for (s, k) in self.slots.keys.iter().enumerate() {
+                if w.index.slot(*k).is_none() { add_totals(t, &g.kept_totals[s], 1) }
+                add_totals(t, &g.gen_totals[s], -1);
+            }
+            add_totals(t, &g.untracked, 1);
+        }
         if !self.any_coarse() { return }
         for b in 0..w.bricks() {
             if !self.is_coarse[self.g_of(w, b)] { continue }
@@ -1579,16 +1787,22 @@ impl Levels {
     /// A hash of the level state (folded into `Sim::hash` while any brick is coarse).
     pub fn hash(&self) -> u64 {
         let mut h = Hasher::new(self.steps ^ self.sub << 56);
-        for (b, &c) in self.is_coarse.iter().enumerate() { if c { h.u64(b as u64) } }
-        for a in &self.age { h.u64(*a as u64) }
-        for c in 0..self.coarse.len() {
+        let (bricks, cells) = (self.brick_order(), self.cell_order());
+        for (i, &b) in bricks.iter().enumerate() { if self.is_coarse[b] { h.u64(i as u64) } }
+        for &b in &bricks { h.u64(self.age[b] as u64) }
+        for &c in &cells {
             if self.covered(c) { continue }
             for f in 0..NF { h.u64(self.coarse[c][f] as u64); h.u64(self.register[c][f] as u64); h.u64(self.dc[c][f] as u64) }
             for k in 0..GASES { h.u64(self.pulled[c][k] as u64) }
         }
-        for t in &self.last_t { h.u64(*t as u64) }
-        for v in &self.flow.vel { for a in v { h.u64(*a as u64) } }
-        for v in &self.flow.pressure { h.u64(*v as u64) }
+        for &c in &cells { h.u64(self.last_t[c] as u64) }
+        for &b in &bricks { for a in self.flow.vel[b] { h.u64(a as u64) } }
+        for &b in &bricks { h.u64(self.flow.pressure[b] as u64) }
+        // A generated world: which bricks the levels cover.
+        if self.gen.is_some() {
+            h.u64(bricks.len() as u64);
+            for &b in &bricks { for v in self.slots.keys[b] { h.u64(v as u64) } h.u64(self.touched[b] as u64) }
+        }
         // A sparse pool's window (a whole box's is the whole box: no change).
         let whole = [[0; 3], [self.nb[0] as i32 - 1, self.nb[1] as i32 - 1, self.nb[2] as i32 - 1]];
         if self.p.sparse && self.windows != [whole] { h.u64(self.windows.len() as u64); for k in self.windows.iter().flatten().flatten() { h.u64(*k as u64) } }
@@ -1606,25 +1820,28 @@ impl Levels {
         match &p.fixed { None => put(-1), Some(f) => { put(f.len() as i64); for &v in f { put(v as i64) } } }
         match p.order { Order::Canonical => { put(0); put(0) } Order::Reverse => { put(1); put(0) } Order::Shuffled(s) => { put(2); put(s as i64) } }
         put(self.sub as i64); put(self.steps as i64);
-        for &c in &self.is_coarse { put(c as i64) }
-        for &a in &self.age { put(a as i64) }
-        for &t in &self.touched { put(t as i64) }
-        for c in 0..self.coarse.len() {
+        if self.gen.is_some() { self.export_gen(out); return }
+        let mut put = |v: i64| out.extend_from_slice(&v.to_le_bytes());
+        let (bricks, cells) = (self.brick_order(), self.cell_order());
+        for &b in &bricks { put(self.is_coarse[b] as i64) }
+        for &b in &bricks { put(self.age[b] as i64) }
+        for &b in &bricks { put(self.touched[b] as i64) }
+        for &c in &cells {
             for f in 0..NF { put(self.coarse[c][f]); put(self.register[c][f]); put(self.dc[c][f]) }
             for k in 0..GASES { put(self.pulled[c][k]) }
             put(self.last_t[c]);
         }
         let t = &self.edge_tally;
         put(t.energy_in); for v in t.gas_in { put(v) } put(t.radiation_in); put(t.radiation_out);
-        for v in &self.flow.vel { for a in v { put(*a as i64) } }
-        for v in &self.flow.pressure { put(*v) }
+        for &b in &bricks { for a in self.flow.vel[b] { put(a as i64) } }
+        for &b in &bricks { put(self.flow.pressure[b]) }
         put(self.flow.wind[0]); put(self.flow.wind[1]);
         // The sparse pool: its ring, window and coarse cells' kept solids.
         if self.p.sparse {
             put(1); put(self.p.ring as i64);
             put(self.windows.len() as i64);
             for k in self.windows.iter().flatten().flatten() { put(*k as i64) }
-            for g in &self.geo { put(g.room); put(g.permeable as i64); put(g.drag); put(g.fuel as i64) }
+            for &c in &cells { let g = &self.geo[c]; put(g.room); put(g.permeable as i64); put(g.drag); put(g.fuel as i64) }
         }
     }
 
@@ -1633,6 +1850,7 @@ impl Levels {
 
     /// [`Levels::import`], of a sparse pool's levels when `sparse`.
     pub fn import_with(bytes: &[u8], w: &mut World, sparse: bool) -> Levels {
+        if w.gen.is_some() { return Levels::import_gen(bytes, w) }
         let mut at = 0usize;
         let mut get = || { let v = i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()); at += 8; v };
         let reflux = get() != 0;
@@ -1642,15 +1860,17 @@ impl Levels {
         let tags = Tags { t_spread: get(), soot_spread: get(), fuel_gas: get(), rise: get(), hot_solid: Temperature(get()) };
         let fixed = match get() { -1 => None, n => Some((0..n).map(|_| get() != 0).collect()) };
         let order = match (get(), get()) { (0, _) => Order::Canonical, (1, _) => Order::Reverse, (_, s) => Order::Shuffled(s as u64) };
-        let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order, sparse: false, ring: 1 };
+        let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order, sparse: false, ring: 1, tol: DEFAULT_TOL };
         let bricks = w.bx * w.by * w.bz;
         let mut lv = if w.index.full { Levels::new(w, p, &vec![false; bricks]) } else { Levels::blank(w, p) };
         lv.sub = get() as u64;
         lv.steps = get() as u64;
-        for b in 0..bricks { lv.is_coarse[b] = get() != 0 }
-        for b in 0..bricks { lv.age[b] = get() as u32 }
-        for b in 0..bricks { lv.touched[b] = get() != 0 }
-        for c in 0..lv.coarse.len() {
+        let _ = bricks;
+        let (border, corder) = (lv.brick_order(), lv.cell_order());
+        for &b in &border { lv.is_coarse[b] = get() != 0 }
+        for &b in &border { lv.age[b] = get() as u32 }
+        for &b in &border { lv.touched[b] = get() != 0 }
+        for &c in &corder {
             for f in 0..NF { lv.coarse[c][f] = get(); lv.register[c][f] = get(); lv.dc[c][f] = get() }
             for k in 0..GASES { lv.pulled[c][k] = get() }
             lv.last_t[c] = get();
@@ -1659,8 +1879,8 @@ impl Levels {
         for k in 0..GASES { lv.edge_tally.gas_in[k] = get() }
         lv.edge_tally.radiation_in = get();
         lv.edge_tally.radiation_out = get();
-        for v in lv.flow.vel.iter_mut() { for a in v.iter_mut() { *a = get() as i32 } }
-        for v in lv.flow.pressure.iter_mut() { *v = get() }
+        for &b in &border { for a in lv.flow.vel[b].iter_mut() { *a = get() as i32 } }
+        for &b in &border { lv.flow.pressure[b] = get() }
         lv.flow.wind = [get(), get()];
         if sparse {
             assert_eq!(get(), 1, "a sparse pool's level state");
@@ -1668,7 +1888,8 @@ impl Levels {
             lv.p.ring = get() as i32;
             let n = get() as usize;
             lv.windows = (0..n).map(|_| { let mut win = [[0i32; 3]; 2]; for k in win.iter_mut().flatten() { *k = get() as i32 } win }).collect();
-            lv.geo = (0..lv.coarse.len()).map(|_| Geo { room: get(), permeable: get() != 0, drag: get(), fuel: get() != 0 }).collect();
+            lv.geo = vec![Geo::default(); lv.coarse.len()];
+            for &c in &corder { lv.geo[c] = Geo { room: get(), permeable: get() != 0, drag: get(), fuel: get() != 0 } }
         }
         // Derived: the edge, and (mid-step) the ghosts as the world holds them.
         lv.find_edges(w);
@@ -1749,7 +1970,7 @@ impl Levels {
         if self.hold.is_empty() && self.refine_soon.is_empty() { return }
         let n = self.box_bricks();
         let mut fine = vec![false; n];
-        for g in self.refine_soon.drain(..) { fine[g] = true }
+        for k in core::mem::take(&mut self.refine_soon) { if let Some(g) = self.slot_of(k) { fine[g] = true } }
         for p in &self.hold {
             let k = p.map(|v| (v / B) as i32);
             for dz in -1..=1 { for dy in -1..=1 { for dx in -1..=1 {
@@ -1767,6 +1988,8 @@ impl Levels {
         for j in 0..CPB * CPB * CPB {
             let c = self.cidx(k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB));
             self.geo[c] = self.geo_of(w, c);
+            // A generated world: the background air for its kept solids now.
+            if self.gen.is_some() { let f = self.bg_geo(w, self.cxyz(c)).0; self.gen.as_mut().unwrap().bg[c] = f }
         }
     }
 
@@ -1785,15 +2008,29 @@ impl Levels {
                 if let Some(h) = self.in_box([k[0] + dx, k[1] + dy, k[2] + dz]) { res[h] = true }
             }}}
         }
+        let mut leaving = Vec::new();
         for s in 0..w.bricks() {
             let k = w.index.keys[s];
             if !res[self.gidx(k)] {
-                let kept = crate::world::Kept::of(&w.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS]);
-                w.kept.insert(k, kept);
+                let cells = &w.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
+                match w.gen.as_mut() {
+                    // A generated world: only what differs from the generator, as edits.
+                    Some(g) => { g.record(k, cells); leaving.push(k) }
+                    None => { let kept = crate::world::Kept::of(cells); w.kept.insert(k, kept); }
+                }
             }
         }
-        let keys: Vec<[i32; 3]> = (0..n).filter(|&g| res[g]).map(|g| self.gkey(g)).collect();
+        let mut keys: Vec<[i32; 3]> = (0..n).filter(|&g| res[g]).map(|g| self.gkey(g)).collect();
+        keys.sort_unstable_by_key(|k| (k[2], k[1], k[0]));
         if keys == w.index.keys { return }
+        if w.gen.is_some() {
+            let g = w.gen.take().expect("generated");
+            w.repool(keys, |_, k| g.cells(k).to_cells().iter().map(crate::world::kept_of).collect());
+            w.gen = Some(g);
+            // The kept solids of the bricks that left (for the books).
+            for k in leaving { let s = self.gidx(k); self.note_kept_totals(w, s) }
+            return;
+        }
         let mut kept = core::mem::take(&mut w.kept);
         w.repool(keys, |_, k| kept.remove(&k).expect("a coarse brick without cells has kept solids").expand());
         w.kept = kept;
@@ -1812,11 +2049,14 @@ impl Levels {
     /// cell's gas and gas energy shared by gas room (as at a coarse step's start).
     pub fn ghost_cell(&self, w: &World, x: usize, y: usize, z: usize) -> Cell {
         let mut cell = crate::world::kept_of(w.get(x, y, z));
-        let c = self.coarse_of(x, y, z);
         let room = cell.gas_volume_ml(&w.subs) as i128;
-        let total = self.geo[c].room as i128;
-        for k in 0..GASES { cell.gas[k] = Mass(if total > 0 { (self.coarse[c][k] as i128 * room / total) as i64 } else { 0 }) }
-        cell.energy = Energy(if total > 0 { (self.coarse[c][ENERGY] as i128 * room / total) as i64 } else { 0 });
+        let (fields, total) = match self.cidx_opt(x / R, y / R, z / R) {
+            Some(c) => (self.coarse[c], self.geo[c].room as i128),
+            // A generated world's brick the levels don't cover: background air.
+            None => { let (f, g) = self.untracked_cell(w, [x / R, y / R, z / R]); (f, g.room as i128) }
+        };
+        for k in 0..GASES { cell.gas[k] = Mass(if total > 0 { (fields[k] as i128 * room / total) as i64 } else { 0 }) }
+        cell.energy = Energy(if total > 0 { (fields[ENERGY] as i128 * room / total) as i64 } else { 0 });
         cell
     }
 
@@ -2031,7 +2271,7 @@ impl Levels {
         for s in 0..ww.bricks() {
             let lk = ww.index.keys[s];
             let k = [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]];
-            let g = self.gidx(k);
+            let g = match self.slot_of(k) { Some(g) => g, None => self.track(w, k) };
             let now = &ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
             let ws = w.index.slot(k);
             if !self.is_coarse[g] {
@@ -2052,8 +2292,23 @@ impl Levels {
                     w.next[ws * BRICK_CELLS + l].bonds = c.bonds;
                     self.touched[g] = true;
                 }
-                let d = (c.thermal().0 + c.nuclear.0) - (was.thermal().0 + was.nuclear.0);
-                if d != 0 { let cc = self.coarse_of(x, y, z); self.register[cc][ENERGY] += d }
+                let mut d = (c.thermal().0 + c.nuclear.0) - (was.thermal().0 + was.nuclear.0);
+                if d == 0 { continue }
+                let cc = self.coarse_of(x, y, z);
+                if self.gen.is_some() {
+                    // A generated world: a resident ring cell's solid keeps
+                    // its own change; what the air of a brick without cells
+                    // can't take (ground without pores) goes to the climate
+                    // store (the deep ground).
+                    if let Some(ws) = ws {
+                        let (ds, dk) = (c.solid_energy.0 - was.solid_energy.0, c.skin.0 - was.skin.0);
+                        let i = ws * BRICK_CELLS + l;
+                        for cell in [&mut w.cells[i], &mut w.next[i]] { cell.solid_energy.0 += ds; cell.skin.0 += dk }
+                        d -= ds + dk;
+                    }
+                    if self.coarse[cc][ENERGY] + self.dc[cc][ENERGY] + self.register[cc][ENERGY] + d < 0 { self.to_climate += d as i128; continue }
+                }
+                self.register[cc][ENERGY] += d
             }
         }
     }
@@ -2061,8 +2316,10 @@ impl Levels {
     /// Bytes the level state holds (for memory reports): the coarse level's arrays.
     pub fn bytes(&self) -> usize {
         let n = self.coarse.len();
+        let gen = self.gen.as_ref().map_or(0, |g| g.bg.len() * core::mem::size_of::<Fields>() + (g.gen_totals.len() + g.kept_totals.len()) * core::mem::size_of::<Totals>() + g.margin.len() * 24);
         n * (3 * core::mem::size_of::<Fields>() + core::mem::size_of::<[i64; GASES]>() + 8 + core::mem::size_of::<Geo>() + 4 + 1)
             + self.flow.vel.len() * 12 + self.flow.pressure.len() * 8 + self.is_coarse.len() * 6
+            + if self.slots.is_dense() { 0 } else { self.slots.len() * (12 + 24) } + gen
     }
 }
 
@@ -2105,4 +2362,597 @@ fn has_bond(w: &World, x: usize, y: usize, z: usize) -> bool {
         || (x > 0 && w.get(x - 1, y, z).bonds & BOND_X != 0)
         || (y > 0 && w.get(x, y - 1, z).bonds & BOND_Y != 0)
         || (z > 0 && w.get(x, y, z - 1).bonds & BOND_Z != 0)
+}
+
+fn add_totals(t: &mut Totals, o: &Totals, sign: i128) {
+    t.thermal += sign * o.thermal;
+    t.chemical += sign * o.chemical;
+    t.nuclear += sign * o.nuclear;
+    t.bodies += sign * o.bodies;
+    t.solid_mass += sign * o.solid_mass;
+    t.water_mass += sign * o.water_mass;
+    for k in 0..GASES { t.gas_mass[k] += sign * o.gas_mass[k] }
+}
+
+/// A coarse cell's gas and gas energy as the books count them.
+fn fields_totals(f: &Fields, t: &mut Totals, sign: i128) {
+    t.thermal += sign * f[ENERGY] as i128;
+    for k in 0..GASES {
+        t.gas_mass[k] += sign * f[k] as i128;
+        t.chemical += sign * (Mass(f[k]) * GAS_CHEMICAL[k]).0 as i128;
+    }
+}
+
+// ───────────────────────────────────────────── a generated world
+
+/// # Generated world ([`Levels::new_gen`])
+///
+/// The world is [`crate::gen`]'s: a seed, an edit log and the coarse air's
+/// deviations from the background climate. The box may be kilometres
+/// across; what it costs follows what happens in it, not its size.
+///
+/// - **Matter.** A brick that isn't resident is the generator's, with its
+///   edits on top ([`crate::world::GenSource`]): nothing is stored for a
+///   brick as generated, and an edited one keeps only its edited cells.
+/// - **Coarse air.** The level state covers only the *level bricks*
+///   ([`Slots`]): the resident bricks, every brick within [`MARGIN`] of
+///   one and of the windows, and every brick whose coarse air is off the
+///   background (and its 26 neighbours). Every other brick's coarse air is
+///   the background climate for its kept solids
+///   ([`crate::gen::Generator::quiet`]), and isn't stored or stepped; a
+///   face between a level brick and one of those is closed, and the coarse
+///   flow there is still air.
+/// - **The background is still.** The background climate isn't a fixed
+///   point of the coarse physics (moist ground's saturated pores give
+///   vapour, and its latent heat, to the air; the lapse rate against one
+///   ambient drives buoyancy): left alone, a covered region's air drifts
+///   off it by kelvins and grams within seconds. So each coarse face moves
+///   what it would move between the two cells' air less what it would move
+///   between their background air (the climate's own steady exchange),
+///   and the coarse flow's buoyancy and overpressure are counted from the
+///   background's. Background air then stays exactly background; books
+///   are exact either way (a face's flux is still antisymmetric).
+/// - **The tolerance.** Quiet air on the coarse level never comes back to
+///   the background exactly (pressure, the lapse rate against one ambient,
+///   and the coarse flow keep it a little off), so exact storage would
+///   keep every brick it ever touched. At each coarse step's end, a level
+///   brick that holds no cells, isn't wanted for the margin, and whose 8
+///   coarse cells are all within [`Params::tol`] of the background (as
+///   are its covered neighbours') is let go: what its air held beyond the
+///   background goes to the climate store in the [`Books`]
+///   (`climate_thermal`, `climate_gas`), so the books stay exact and only
+///   the field is approximated.
+/// - **The books** count what differs from the generated world: per level
+///   brick, its cells or kept solids and coarse air, less the generated
+///   brick; and, for the bricks the levels don't cover, what their edits
+///   change (kept up to date as bricks come and go).
+/// - **Saves** hold the seed and parameters, the edit log, the coarse
+///   record (the level bricks' coarse air as deviations from the
+///   background, [`crate::gen::Coarse`]), and the resident state.
+#[derive(Clone, Debug, Default)]
+pub struct GenLevels {
+    /// Per coarse cell: the background air for its kept solids (gas, gas energy).
+    pub bg: Vec<Fields>,
+    /// Per level brick: the generated brick's totals.
+    pub gen_totals: Vec<Totals>,
+    /// Per level brick: its kept solids' totals, while it isn't resident.
+    pub kept_totals: Vec<Totals>,
+    /// The bricks the levels don't cover: what their kept solids and
+    /// background air differ from the generated bricks by (their edits).
+    pub untracked: Totals,
+    /// Bricks within [`MARGIN`] of a resident brick or inside a window
+    /// (derived from the pool; worked out when it changes).
+    pub margin: std::collections::HashSet<[i32; 3]>,
+    margin_for: Option<(u64, usize)>,
+    /// Counters (not state): level bricks let go and added.
+    pub released: u64,
+    pub added: u64,
+}
+
+/// Bricks around each resident brick the levels always cover: a fire's
+/// reach ([`FIRE_REACH_BRICKS`]) and the regrid's buffer beyond it.
+pub const MARGIN: i32 = FIRE_REACH_BRICKS + 1;
+
+impl Levels {
+    /// The levels of a generated world (`w.gen`): no brick refined, none
+    /// covered yet. Use [`Levels::refine_keys`] to refine bricks.
+    pub fn new_gen(w: &World, mut p: Params) -> Levels {
+        assert!(w.gen.is_some(), "a generated world");
+        p.sparse = true;
+        let nb = [w.bx, w.by, w.bz];
+        let nc = [w.nx / R, w.ny / R, w.nz / R];
+        assert!(w.nx <= 1 << 16 && w.ny <= 1 << 16 && w.nz <= 1 << 16, "a box at most 65 536 cells along each axis (commands and the level edge hold u16 coordinates)");
+        let slots = Slots::sparse(nb);
+        let flow = CoarseFlow { n: nb, vel: Vec::new(), pressure: Vec::new(), wind: [0, 0], slots: std::sync::Arc::new(slots.clone()) };
+        let mut lv = Levels {
+            slots, gen: Some(Box::default()), to_climate: 0,
+            p, nc, nb, coarse: Vec::new(), is_coarse: Vec::new(), age: Vec::new(), last_t: Vec::new(),
+            flow, sub: 0, steps: 0, register: Vec::new(), pulled: Vec::new(), dc: Vec::new(),
+            edge_tally: Tally::default(), touched: Vec::new(), edges: Vec::new(), ghosts_of: Vec::new(), beside: Vec::new(),
+            saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None,
+            geo: Vec::new(), windows: Vec::new(), hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
+        };
+        // Edits made before the levels started: counted as an import counts them.
+        let u = lv.untracked_edits(w);
+        lv.gen.as_mut().unwrap().untracked = u;
+        lv
+    }
+
+    /// A generated world, at a coarse step's start: the background air and
+    /// [`Geo`] of each refined level brick from its cells now (its solids
+    /// change while refined; the coarse flow reads both).
+    fn refresh_refined(&mut self, w: &World) {
+        if self.gen.is_none() { return }
+        for s in 0..self.slots.len() {
+            if self.is_coarse[s] { continue }
+            for c in s * CC..(s + 1) * CC {
+                let (f, geo) = self.bg_geo(w, self.cxyz(c));
+                self.gen.as_mut().unwrap().bg[c] = f;
+                self.geo[c] = geo;
+            }
+        }
+    }
+
+    /// The level bricks in their canonical order: a whole box's slots, a
+    /// generated world's sorted by key (z, y, x).
+    pub fn brick_order(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..self.slots.len()).collect();
+        if self.gen.is_some() { v.sort_unstable_by_key(|&s| { let k = self.slots.keys[s]; (k[2], k[1], k[0]) }) }
+        v
+    }
+
+    /// The coarse cells in their canonical order: a whole box's over the
+    /// box (x fastest), a generated world's brick by brick in key order.
+    pub fn cell_order(&self) -> Vec<usize> {
+        if self.gen.is_some() { return self.brick_order().into_iter().flat_map(|s| s * CC..(s + 1) * CC).collect() }
+        let nc = self.nc;
+        let mut v = Vec::with_capacity(self.coarse.len());
+        for z in 0..nc[2] { for y in 0..nc[1] { for x in 0..nc[0] { v.push(self.cidx(x, y, z)) } } }
+        v
+    }
+
+    /// Coarse cell `c3`'s background air for its kept solids, and its [`Geo`].
+    fn bg_geo(&self, w: &World, c3: [usize; 3]) -> (Fields, Geo) {
+        let g = w.gen.as_ref().expect("a generated world");
+        let subs = &w.subs;
+        let z0 = g.corner[2] as i64 * B as i64;
+        let (mut f, mut geo) = ([0i64; NF], Geo { room: 0, permeable: true, drag: 0, fuel: false });
+        for k in 0..KIDS {
+            let p = kid_xyz(c3, k);
+            let cell = crate::world::kept_of(w.get(p[0], p[1], p[2]));
+            let q = g.gen.quiet(&cell, z0 + p[2] as i64);
+            for j in 0..GASES { f[j] += q.gas[j].0 }
+            f[ENERGY] += q.energy.0;
+            geo.room += cell.gas_volume_ml(subs);
+            geo.permeable &= cell.permeable(subs);
+            geo.drag += crate::flow::bed_drag(&cell, subs);
+            geo.fuel |= cell.solid[VOLATILE].0 > 0 || cell.solid[CHAR].0 > 0;
+        }
+        geo.drag /= KIDS as i64;
+        (f, geo)
+    }
+
+    /// A coarse cell of a brick the levels don't cover: background air.
+    fn untracked_cell(&self, w: &World, c3: [usize; 3]) -> (Fields, Geo) { self.bg_geo(w, c3) }
+
+    /// Brick `k`'s kept solids' totals (as the world reads them).
+    fn kept_totals_of(w: &World, k: [i32; 3]) -> Totals {
+        let mut t = Totals::default();
+        let o = k.map(|v| v as usize * B);
+        for l in 0..BRICK_CELLS {
+            let (x, y, z) = World::local_xyz(l);
+            t.add(&crate::world::kept_of(w.get(o[0] + x, o[1] + y, o[2] + z)), &w.subs);
+        }
+        t
+    }
+
+    fn note_kept_totals(&mut self, w: &World, s: usize) {
+        let t = Levels::kept_totals_of(w, self.slots.keys[s]);
+        self.gen.as_mut().expect("generated").kept_totals[s] = t;
+    }
+
+    /// What brick `s` adds to the books beyond its generated cells when its
+    /// air is the background: its kept solids and background air, less the
+    /// generated brick (zero unless it is edited).
+    fn released_delta(&self, s: usize) -> Totals {
+        let g = self.gen.as_ref().expect("generated");
+        let mut t = g.kept_totals[s];
+        for j in 0..CC { fields_totals(&g.bg[s * CC + j], &mut t, 1) }
+        add_totals(&mut t, &g.gen_totals[s], -1);
+        t
+    }
+
+    /// Covers brick `k` (not resident): a new level brick, coarse, its air
+    /// the background. Returns its slot.
+    pub fn track(&mut self, w: &World, k: [i32; 3]) -> usize {
+        assert!(self.gen.is_some() && self.slots.get(k).is_none() && w.index.slot(k).is_none());
+        let s = self.slots.push(k);
+        self.is_coarse.push(true);
+        self.age.push(u32::MAX / 2);
+        self.touched.push(false);
+        let gw = w.gen.as_ref().expect("a generated world");
+        let gen_totals = gw.gen.brick(gw.gkey(k)).totals(&w.subs);
+        let kept = Levels::kept_totals_of(w, k);
+        for j in 0..CC {
+            let c3 = [k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB)];
+            let (f, geo) = self.bg_geo(w, c3);
+            self.coarse.push(f);
+            self.last_t.push(coarse_side(&f, geo.room, geo.permeable, geo.drag, w.ambient).t);
+            self.register.push([0; NF]);
+            self.pulled.push([0; GASES]);
+            self.dc.push([0; NF]);
+            self.geo.push(geo);
+            self.ghosts_of.push(0);
+            self.beside.push(false);
+            self.gen.as_mut().unwrap().bg.push(f);
+        }
+        self.flow.vel.push([0; 3]);
+        self.flow.pressure.push(0);
+        self.flow.slots = std::sync::Arc::new(self.slots.clone());
+        let g = self.gen.as_mut().unwrap();
+        g.gen_totals.push(gen_totals);
+        g.kept_totals.push(kept);
+        g.added += 1;
+        let d = self.released_delta(s);
+        add_totals(&mut self.gen.as_mut().unwrap().untracked, &d, -1);
+        s
+    }
+
+    /// Each level cell's background air's side (empty unless generated).
+    fn bg_sides(&self, w: &World) -> Vec<CSide> {
+        let Some(g) = self.gen.as_ref() else { return Vec::new() };
+        (0..self.coarse.len()).map(|c| { let o = &self.geo[c]; coarse_side(&g.bg[c], o.room, o.permeable, o.drag, w.ambient) }).collect()
+    }
+
+    /// Whether level brick `s` is coarse with its air all within the
+    /// tolerance of the background (a refined brick never is: its
+    /// background isn't kept up to date while its solids change).
+    fn quiet_brick(&self, s: usize, ambient: Temperature) -> bool {
+        let tol = &self.p.tol;
+        self.is_coarse[s] && (s * CC..(s + 1) * CC).all(|c| { let d = self.deviation(c, ambient); (0..NF).all(|f| d[f] <= tol[f]) })
+    }
+
+    /// How far coarse cell `c`'s air is off the background, in the
+    /// tolerance's terms ([`Params::tol`]): each gas as µg per litre of the
+    /// cell's gas room (at least a litre), and the gas temperature, mK. Air
+    /// with no heat capacity at all counts any energy as off (`i64::MAX`).
+    pub fn deviation(&self, c: usize, ambient: Temperature) -> Fields {
+        let g = self.gen.as_ref().expect("generated");
+        let (now, bg) = (&self.coarse[c], &g.bg[c]);
+        let room = self.geo[c].room.max(1_000) as i128;
+        let mut d = [0i64; NF];
+        for k in 0..GASES { d[k] = ((now[k] - bg[k]).unsigned_abs() as i128 * 1_000 / room) as i64 }
+        let geo = &self.geo[c];
+        let (a, b) = (coarse_side(now, geo.room, geo.permeable, geo.drag, ambient), coarse_side(bg, geo.room, geo.permeable, geo.drag, ambient));
+        d[ENERGY] = if a.cap > 0 && b.cap > 0 { (a.t - b.t).abs() } else if now[ENERGY] == bg[ENERGY] { 0 } else { i64::MAX };
+        d
+    }
+
+    /// The bricks within [`MARGIN`] of a resident brick, and inside a
+    /// window (worked out again only when the pool changed).
+    fn update_margin(&mut self, w: &World) {
+        let key = (self.regrids_changed, w.bricks());
+        if self.gen.as_ref().is_some_and(|g| g.margin_for == Some(key)) { return }
+        let mut m = std::collections::HashSet::new();
+        let r = MARGIN;
+        for k in &w.index.keys {
+            for dz in -r..=r { for dy in -r..=r { for dx in -r..=r {
+                let q = [k[0] + dx, k[1] + dy, k[2] + dz];
+                if (0..3).all(|a| q[a] >= 0 && (q[a] as usize) < self.nb[a]) { m.insert(q); }
+            }}}
+        }
+        for [lo, hi] in self.clusters(w) {
+            for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { for x in lo[0]..=hi[0] { m.insert([x, y, z]); } } }
+        }
+        let g = self.gen.as_mut().unwrap();
+        g.margin = m;
+        g.margin_for = Some(key);
+    }
+
+    /// A generated world at a coarse step's end: lets go of the level
+    /// bricks that are quiet (their air within the tolerance of the
+    /// background, booked to the climate store), and covers every brick
+    /// the margin wants and the neighbours of air that is off the
+    /// background. Slots are then sorted by key.
+    fn gen_step_end(&mut self, w: &World, books: &mut Books, release: bool) {
+        if self.gen.is_none() { return }
+        assert_eq!(self.sub, 0);
+        self.update_margin(w);
+        let n = self.slots.len();
+        let quiet: Vec<bool> = (0..n).map(|s| self.quiet_brick(s, w.ambient)).collect();
+        let mut add: std::collections::BTreeSet<(i32, i32, i32)> = Default::default();
+        let mut drop = vec![false; n];
+        let g = self.gen.as_ref().unwrap();
+        for s in 0..n {
+            let k = self.slots.keys[s];
+            if !quiet[s] {
+                // Air off the background: cover its neighbours.
+                for d in crate::world::NEIGHBOUR_STEPS {
+                    let q = [k[0] + d[0], k[1] + d[1], k[2] + d[2]];
+                    if (0..3).all(|a| q[a] >= 0 && (q[a] as usize) < self.nb[a]) && self.slots.get(q).is_none() { add.insert((q[2], q[1], q[0])); }
+                }
+                continue;
+            }
+            if !release || !self.is_coarse[s] || self.touched[s] || g.margin.contains(&k) || w.index.slot(k).is_some() { continue }
+            let calm = crate::world::NEIGHBOUR_STEPS.iter().all(|d| self.slots.get([k[0] + d[0], k[1] + d[1], k[2] + d[2]]).map_or(true, |t| quiet[t]));
+            if calm { drop[s] = true }
+        }
+        for k in &g.margin { if self.slots.get(*k).is_none() { add.insert((k[2], k[1], k[0])); } }
+        if add.is_empty() && !drop.iter().any(|&d| d) && self.sorted() { return }
+        // Let go: the air beyond the background to the climate store.
+        for s in 0..n {
+            if !drop[s] { continue }
+            let g = self.gen.as_ref().unwrap();
+            for c in s * CC..(s + 1) * CC {
+                for k in 0..GASES { books.climate_gas[k] += (self.coarse[c][k] - g.bg[c][k]) as i128 }
+                books.climate_thermal += (self.coarse[c][ENERGY] - g.bg[c][ENERGY]) as i128;
+            }
+            let d = self.released_delta(s);
+            let g = self.gen.as_mut().unwrap();
+            add_totals(&mut g.untracked, &d, 1);
+            g.released += 1;
+        }
+        for (z, y, x) in add { self.track(w, [x, y, z]); }
+        let keep: Vec<bool> = (0..self.slots.len()).map(|s| s >= n || !drop[s]).collect();
+        self.compact(&keep);
+    }
+
+    fn sorted(&self) -> bool { self.slots.keys.windows(2).all(|p| (p[0][2], p[0][1], p[0][0]) < (p[1][2], p[1][1], p[1][0])) }
+
+    /// Keeps the level bricks in `keep`, sorted by key (between coarse
+    /// steps: the registers are empty; the edge is found again at the next
+    /// step's start).
+    fn compact(&mut self, keep: &[bool]) {
+        let mut order: Vec<usize> = (0..self.slots.len()).filter(|&s| keep[s]).collect();
+        order.sort_unstable_by_key(|&s| { let k = self.slots.keys[s]; (k[2], k[1], k[0]) });
+        fn per<T: Clone>(v: &mut Vec<T>, order: &[usize]) { *v = order.iter().map(|&s| v[s].clone()).collect() }
+        fn per_c<T: Clone>(v: &mut Vec<T>, order: &[usize]) { *v = order.iter().flat_map(|&s| v[s * CC..(s + 1) * CC].to_vec()).collect() }
+        let keys: Vec<[i32; 3]> = order.iter().map(|&s| self.slots.keys[s]).collect();
+        // The first negative cell found keeps pointing at the same cell.
+        if let Some((step, c)) = self.first_negative {
+            let to = order.iter().position(|&s| s == c / CC).unwrap_or(0);
+            self.first_negative = Some((step, to * CC + c % CC));
+        }
+        self.slots = Slots::of(self.nb, keys);
+        per(&mut self.is_coarse, &order);
+        per(&mut self.age, &order);
+        per(&mut self.touched, &order);
+        per(&mut self.flow.vel, &order);
+        per(&mut self.flow.pressure, &order);
+        per_c(&mut self.coarse, &order);
+        per_c(&mut self.last_t, &order);
+        per_c(&mut self.register, &order);
+        per_c(&mut self.pulled, &order);
+        per_c(&mut self.dc, &order);
+        per_c(&mut self.geo, &order);
+        per_c(&mut self.ghosts_of, &order);
+        per_c(&mut self.beside, &order);
+        let g = self.gen.as_mut().unwrap();
+        per_c(&mut g.bg, &order);
+        per(&mut g.gen_totals, &order);
+        per(&mut g.kept_totals, &order);
+        self.flow.slots = std::sync::Arc::new(self.slots.clone());
+        self.edges.clear();
+    }
+
+    /// Refines the bricks `keys` of a generated world (between coarse
+    /// steps): covers them and the margin around them, then refines them.
+    pub fn refine_keys(&mut self, w: &mut World, books: &mut Books, keys: &[[i32; 3]]) {
+        assert_eq!(self.sub, 0);
+        let r = MARGIN + self.p.ring.max(1);
+        let mut add = std::collections::BTreeSet::new();
+        for k in keys {
+            for dz in -r..=r { for dy in -r..=r { for dx in -r..=r {
+                let q = [k[0] + dx, k[1] + dy, k[2] + dz];
+                if (0..3).all(|a| q[a] >= 0 && (q[a] as usize) < self.nb[a]) && self.slots.get(q).is_none() && w.index.slot(q).is_none() { add.insert((q[2], q[1], q[0])); }
+            }}}
+        }
+        for (z, y, x) in add { self.track(w, [x, y, z]); }
+        let keep = vec![true; self.slots.len()];
+        self.compact(&keep);
+        let want: Vec<bool> = (0..self.slots.len()).map(|s| self.is_coarse[s] && !keys.contains(&self.slots.keys[s])).collect();
+        self.set_coarse(w, &want);
+        self.gen_step_end(w, books, false);
+        self.find_edges(w);
+        self.set_skip(w);
+    }
+
+    /// Recomputes what's derived for a generated world's level bricks after
+    /// an import: background air, generated and kept totals, and what the
+    /// edits of the bricks not covered change.
+    fn regen_derived(&mut self, w: &World) {
+        let n = self.slots.len();
+        let mut g = GenLevels::default();
+        let gw = w.gen.as_ref().expect("generated");
+        for s in 0..n {
+            let k = self.slots.keys[s];
+            g.gen_totals.push(gw.gen.brick(gw.gkey(k)).totals(&w.subs));
+            g.kept_totals.push(if w.index.slot(k).is_none() { Levels::kept_totals_of(w, k) } else { Totals::default() });
+            for j in 0..CC {
+                let c3 = [k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB)];
+                g.bg.push(self.bg_geo(w, c3).0);
+            }
+        }
+        self.gen = Some(Box::new(g));
+        let untracked = self.untracked_edits(w);
+        self.gen.as_mut().unwrap().untracked = untracked;
+    }
+
+    /// What the edited bricks the levels don't cover add to the books:
+    /// their kept solids and background air, less their generated bricks.
+    fn untracked_edits(&self, w: &World) -> Totals {
+        let gw = w.gen.as_ref().expect("generated");
+        let corner = gw.corner;
+        let edited: Vec<[i32; 3]> = gw.edits.keys().map(|k| [k[0] - corner[0], k[1] - corner[1], k[2] - corner[2]]).collect();
+        let mut untracked = Totals::default();
+        for k in edited {
+            if !(0..3).all(|a| k[a] >= 0 && (k[a] as usize) < self.nb[a]) || self.slots.get(k).is_some() { continue }
+            let mut t = Levels::kept_totals_of(w, k);
+            for j in 0..CC {
+                let c3 = [k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB)];
+                fields_totals(&self.bg_geo(w, c3).0, &mut t, 1);
+            }
+            add_totals(&mut t, &gw.gen.brick(gw.gkey(k)).totals(&w.subs), -1);
+            add_totals(&mut untracked, &t, 1);
+        }
+        untracked
+    }
+
+    /// The coarse record: the uncovered level cells' air as deviations
+    /// from the background, keyed in the generator's coarse cells (40 cm).
+    pub fn coarse_record(&self, w: &World) -> crate::gen::Coarse {
+        let g = self.gen.as_ref().expect("generated");
+        let corner = w.gen.as_ref().expect("generated").corner;
+        let mut out = crate::gen::Coarse::new(R as i64);
+        for c in self.cell_order() {
+            if self.covered(c) { continue }
+            let mut d = crate::gen::Dev::default();
+            for k in 0..GASES { d.gas[k] = self.coarse[c][k] - g.bg[c][k] }
+            d.energy = self.coarse[c][ENERGY] - g.bg[c][ENERGY];
+            if d.is_zero() { continue }
+            let c3 = self.cxyz(c);
+            out.add(core::array::from_fn(|a| c3[a] as i32 + corner[a] * CPB as i32), d);
+        }
+        out
+    }
+
+    /// A generated world's level state (after `sub` and `steps`): the
+    /// level bricks and their flags and flow, the covered cells' sums (the
+    /// uncovered ones are the coarse record's, in the save), and the
+    /// registers mid-step. Zigzag varints.
+    fn export_gen(&self, out: &mut Vec<u8>) {
+        fn var(out: &mut Vec<u8>, mut v: u64) { while v >= 0x80 { out.push(v as u8 | 0x80); v >>= 7 } out.push(v as u8) }
+        fn zig(out: &mut Vec<u8>, v: i64) { var(out, ((v << 1) ^ (v >> 63)) as u64) }
+        let p = &self.p;
+        for v in p.tol { zig(out, v) }
+        zig(out, p.ring as i64);
+        let t = &self.edge_tally;
+        zig(out, t.energy_in); for v in t.gas_in { zig(out, v) } zig(out, t.radiation_in); zig(out, t.radiation_out);
+        zig(out, self.flow.wind[0]); zig(out, self.flow.wind[1]);
+        let bricks = self.brick_order();
+        var(out, bricks.len() as u64);
+        let mut last = [0i64; 3];
+        for &b in &bricks {
+            let k = self.slots.keys[b];
+            for a in 0..3 { zig(out, k[a] as i64 - last[a]); last[a] = k[a] as i64 }
+            var(out, self.is_coarse[b] as u64 | (self.touched[b] as u64) << 1);
+            var(out, self.age[b] as u64);
+            for v in self.flow.vel[b] { zig(out, v as i64) }
+            zig(out, self.flow.pressure[b]);
+            for c in b * CC..(b + 1) * CC {
+                zig(out, self.last_t[c]);
+                if self.covered(c) { for f in 0..NF { zig(out, self.coarse[c][f]) } }
+                if self.sub != 0 {
+                    for f in 0..NF { zig(out, self.register[c][f]); zig(out, self.dc[c][f]) }
+                    for k in 0..GASES { zig(out, self.pulled[c][k]) }
+                }
+            }
+        }
+        var(out, self.windows.len() as u64);
+        for k in self.windows.iter().flatten().flatten() { zig(out, *k as i64) }
+    }
+
+    /// [`Levels::export_gen`]'s bytes back, over the world they were saved
+    /// with (its pool, edits and the coarse record in `w`… see
+    /// `checkpoint`): the record is applied by the caller.
+    fn import_gen(bytes: &[u8], w: &mut World) -> Levels {
+        let mut at = 0usize;
+        let mut get = || { let v = i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()); at += 8; v };
+        let reflux = get() != 0;
+        let regrid_every = get() as u64;
+        let keep = get() as u32;
+        let buffer = get() as i32;
+        let tags = Tags { t_spread: get(), soot_spread: get(), fuel_gas: get(), rise: get(), hot_solid: Temperature(get()) };
+        let fixed = match get() { -1 => None, n => Some((0..n).map(|_| get() != 0).collect()) };
+        let order = match (get(), get()) { (0, _) => Order::Canonical, (1, _) => Order::Reverse, (_, s) => Order::Shuffled(s as u64) };
+        let sub = get() as u64;
+        let steps = get() as u64;
+        let mut r = (bytes, at);
+        let var = |r: &mut (&[u8], usize)| { let (mut v, mut s) = (0u64, 0); loop { let b = r.0[r.1]; r.1 += 1; v |= ((b & 0x7f) as u64) << s; if b < 0x80 { return v } s += 7 } };
+        let zig = |r: &mut (&[u8], usize)| { let v = var(r); ((v >> 1) as i64) ^ -((v & 1) as i64) };
+        let tol: Fields = core::array::from_fn(|_| zig(&mut r));
+        let ring = zig(&mut r) as i32;
+        let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order, sparse: true, ring, tol };
+        let mut lv = Levels::new_gen(w, p);
+        lv.sub = sub;
+        lv.steps = steps;
+        lv.edge_tally.energy_in = zig(&mut r);
+        for k in 0..GASES { lv.edge_tally.gas_in[k] = zig(&mut r) }
+        lv.edge_tally.radiation_in = zig(&mut r);
+        lv.edge_tally.radiation_out = zig(&mut r);
+        lv.flow.wind = [zig(&mut r), zig(&mut r)];
+        let n = var(&mut r) as usize;
+        let mut last = [0i64; 3];
+        let mut keys = Vec::with_capacity(n);
+        for _ in 0..n {
+            for a in 0..3 { last[a] += zig(&mut r) }
+            let k = last.map(|v| v as i32);
+            keys.push(k);
+            let flags = var(&mut r);
+            lv.is_coarse.push(flags & 1 != 0);
+            lv.touched.push(flags & 2 != 0);
+            lv.age.push(var(&mut r) as u32);
+            lv.flow.vel.push(core::array::from_fn(|_| zig(&mut r) as i32));
+            lv.flow.pressure.push(zig(&mut r));
+            for _ in 0..CC {
+                lv.last_t.push(zig(&mut r));
+                let covered = flags & 1 == 0;
+                lv.coarse.push(if covered { core::array::from_fn(|_| zig(&mut r)) } else { [0; NF] });
+                let (mut reg, mut dc, mut pulled) = ([0; NF], [0; NF], [0; GASES]);
+                if sub != 0 {
+                    for f in 0..NF { reg[f] = zig(&mut r); dc[f] = zig(&mut r) }
+                    for k in 0..GASES { pulled[k] = zig(&mut r) }
+                }
+                lv.register.push(reg);
+                lv.dc.push(dc);
+                lv.pulled.push(pulled);
+                lv.ghosts_of.push(0);
+                lv.beside.push(false);
+            }
+        }
+        let nw = var(&mut r) as usize;
+        lv.windows = (0..nw).map(|_| { let mut win = [[0i32; 3]; 2]; for k in win.iter_mut().flatten() { *k = zig(&mut r) as i32 } win }).collect();
+        assert_eq!(r.1, bytes.len(), "trailing bytes in the level state");
+        lv.slots = Slots::of(lv.nb, keys);
+        lv.flow.slots = std::sync::Arc::new(lv.slots.clone());
+        // Derived: background air, totals, each coarse cell's kept solids.
+        lv.regen_derived(w);
+        lv.geo = (0..lv.coarse.len()).map(|c| lv.bg_geo(w, lv.cxyz(c)).1).collect();
+        lv
+    }
+
+    /// After an import: the uncovered cells' air, from the coarse record
+    /// (the background plus each deviation), and the derived edge state.
+    pub fn finish_import_gen(&mut self, w: &mut World, record: &crate::gen::Coarse) {
+        let corner = w.gen.as_ref().expect("generated").corner;
+        let g = self.gen.as_ref().expect("generated");
+        for c in 0..self.coarse.len() {
+            if self.covered(c) { continue }
+            let c3 = self.cxyz(c);
+            let d = record.get(core::array::from_fn(|a| c3[a] as i32 + corner[a] * CPB as i32));
+            for k in 0..GASES { self.coarse[c][k] = g.bg[c][k] + d.gas[k] }
+            self.coarse[c][ENERGY] = g.bg[c][ENERGY] + d.energy;
+        }
+        self.find_edges(w);
+        self.coarse_list = (0..w.bricks()).filter(|&b| self.is_coarse[self.g_of(w, b)]).collect();
+        self.saved = self.coarse_list.iter().flat_map(|&b| w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].to_vec()).collect();
+        for &b in &self.coarse_list { let r = b * BRICK_CELLS..(b + 1) * BRICK_CELLS; let (c, n) = (&w.cells, &mut w.next); n[r.clone()].copy_from_slice(&c[r]) }
+        self.set_skip(w);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gas in a coarse cell whose children have no room at all (water
+    /// filled their pores) is shared evenly, not dropped (review finding 3:
+    /// before, `share_by_room` returned zeros and the gas left the books).
+    #[test]
+    fn gas_with_no_room_is_shared_not_lost() {
+        for p in [0i64, 1, 63, 64, 1_000_003, -5] {
+            let out = share_by_room(p, &[0; KIDS], [4, 8, 12], 0);
+            assert_eq!(out.iter().sum::<i64>(), p);
+        }
+    }
 }
