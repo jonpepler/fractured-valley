@@ -1,0 +1,17 @@
+# The single-model spike: one phase written once in Rust, run on the CPU and
+# (through rust-gpu → SPIR-V → naga → WGSL) on any WebGPU. Kept out of the
+# rust-core workspace: the shader crate (kernels/) needs a pinned nightly,
+# which cargo-gpu provides on its own.
+[workspace]
+resolver = "2"
+members = ["fvm", "phys", "host"]
+exclude = ["kernels", "audit"]
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 1
+lto = "thin"
+
+[profile.test]
+opt-level = 3

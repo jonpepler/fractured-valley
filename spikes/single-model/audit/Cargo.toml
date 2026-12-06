@@ -1,0 +1,15 @@
+[package]
+name = "fv-audit32"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+fv-core = { path = "../../rust-core/fv-core" }
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 16

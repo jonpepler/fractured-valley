@@ -1,0 +1,18 @@
+[package]
+name = "host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fv-core = { path = "../../rust-core/fv-core" }
+fv-gpu = { path = "../../rust-core/fv-gpu" }
+phys = { path = "../phys" }
+fvm = { path = "../fvm" }
+wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan", "metal", "std"] }
+naga = { version = "30", features = ["spv-in", "wgsl-out"] }
+pollster = "0.4"
+
+[features]
+# Run the shared physics on the CPU with the GPU's u32-word arithmetic.
+soft = ["phys/soft"]

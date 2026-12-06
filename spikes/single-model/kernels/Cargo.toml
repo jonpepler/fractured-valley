@@ -1,0 +1,17 @@
+[package]
+name = "kernels"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["dylib", "lib"]
+
+[dependencies]
+spirv-std = "0.11.0"
+phys = { path = "../phys" }
+fvm = { path = "../fvm" }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(target_arch, values("spirv"))'] }
+[workspace]

@@ -1,0 +1,12 @@
+[package]
+name = "fvm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+# Use the u32-word version on the CPU too (as the GPU does).
+soft = []
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(target_arch, values("spirv"))'] }
