@@ -9,3 +9,5 @@ fvm = { path = "../fvm" }
 
 [features]
 soft = ["fvm/soft"]
+fast-conducted = []
+unchecked = []

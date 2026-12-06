@@ -30,6 +30,9 @@ pub mod c {
 
 pub const GASES: usize = 7;
 
+/// `conducted`'s divides as shift + 64-bit divide (same bits; experiment).
+pub const FAST_CONDUCTED: bool = cfg!(feature = "fast-conducted");
+
 /// fv-core's `transport::Side`, every number as an `I`.
 #[derive(Copy, Clone, Default)]
 pub struct Side {
@@ -56,6 +59,10 @@ pub fn conducted(linear: I, g: I, ca: I, cb: I) -> I {
     if !gt0(ca) || !gt0(cb) { return I::ZERO }
     let one = I::from_words(0, 1); // 2³²
     let gdt = muli(g, 6 * c::TICK);
+    if FAST_CONDUCTED {
+        let x = add(shl32_div(gdt, ca), shl32_div(gdt, cb));
+        return shl32_div(linear, add(one, x));
+    }
     let x = add(mul_div(gdt, one, ca), mul_div(gdt, one, cb));
     mul_div(linear, one, add(one, x))
 }
@@ -165,7 +172,14 @@ pub const JOB_WORDS: usize = 4;
 pub const FLUX_WORDS: usize = 21;
 
 #[inline]
-fn ld(b: &[u32], o: usize) -> I { I::from_words(b[o], b[o + 1]) }
+fn ld(b: &[u32], o: usize) -> I {
+    // Experiment (feature `unchecked`, GPU only): no bounds check per read;
+    // WGSL keeps its own (clamped) access, as the hand-written kernel has.
+    #[cfg(all(target_arch = "spirv", feature = "unchecked"))]
+    unsafe { return I::from_words(*b.get_unchecked(o), *b.get_unchecked(o + 1)) }
+    #[allow(unreachable_code)]
+    I::from_words(b[o], b[o + 1])
+}
 
 pub fn load_side(s: &[u32], cell: usize) -> Side {
     let o = cell * SIDE_WORDS;

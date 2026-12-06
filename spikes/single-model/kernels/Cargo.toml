@@ -12,6 +12,10 @@ spirv-std = "0.11.0"
 phys = { path = "../phys" }
 fvm = { path = "../fvm" }
 
+[features]
+fast-conducted = ["phys/fast-conducted"]
+unchecked = ["phys/unchecked"]
+
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(target_arch, values("spirv"))'] }
 [workspace]

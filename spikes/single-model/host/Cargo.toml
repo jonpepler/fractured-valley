@@ -16,3 +16,4 @@ pollster = "0.4"
 [features]
 # Run the shared physics on the CPU with the GPU's u32-word arithmetic.
 soft = ["phys/soft"]
+fast-conducted = ["phys/fast-conducted"]

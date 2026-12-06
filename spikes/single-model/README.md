@@ -40,3 +40,10 @@ node web/test.cjs
 - **No panic paths in helpers.** rust-gpu force-inlines any function that can panic, even a u32 `/` (division-by-zero check). With every helper inlined, the WGSL was 2.4 MB and Chromium took 26 s to compile it; `checked_div` makes it 181 KB.
 - **No u64/i64/i128 in GPU code.** WebGPU has no 64-bit integers; `fvm`'s word types are the only place this shows.
 - **No floating point.** fv-core's `buoyant_churn` takes an f64 square root; here it is an exact integer one (same results at these sizes).
+
+## Experiments (off by default)
+
+- `--features fast-conducted` (kernels, host): `conducted`'s three divides as a shift plus a 64-bit divide instead of the 128-bit path. Same bits. On lavapipe it is within noise of the default.
+- `--features unchecked` (kernels): no bounds checks on buffer reads on the GPU. No measurable change.
+
+Build either with `cargo gpu build --auto-install-rust-toolchain --shader-crate kernels --features <name> --output-dir out-<name>`, then run it with `FV_SPV=out-<name>/kernels.spv`.

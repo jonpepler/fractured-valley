@@ -30,6 +30,7 @@ fn arithmetic_matches_native() {
             assert_eq!(wdiv(mulw(I_(a), I_(b)), widen(I_(d))).to_i128(), p / d as i128);
             if d > 0 && e > 0 { assert_eq!(mul_div2(I_(a), I_(b), I_(d), I_(e)).to_i64(), (p / d as i128 / e as i128) as i64) }
         }
+        if d != 0 { assert_eq!(shl32_div(I_(a), I_(d)).to_i64(), ((a as i128) << 32).checked_div(d as i128).unwrap() as i64, "{a}<<32/{d}") }
         if a >= 0 { assert_eq!(isqrt(I_(a)).to_i64(), (a as u64).isqrt() as i64, "√{a}") }
     }
 }

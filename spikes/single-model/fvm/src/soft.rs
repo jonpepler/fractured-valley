@@ -259,3 +259,14 @@ pub fn isqrt(v: I) -> I {
     }
     I { lo: r, hi: 0 }
 }
+
+/// a × 2³² / d, truncating: a shift and a 64-bit divide when |a| < 2³²
+/// (the usual case), else the 128-bit path. Same bits as `mul_div(a, 2³², d)`.
+#[inline(never)]
+pub fn shl32_div(a: I, d: I) -> I {
+    let (ua, ud) = (abs(a), abs(d));
+    if ua.hi == 0 {
+        return signed(udiv64(I { lo: 0, hi: ua.lo }, ud), isneg(a) != isneg(d));
+    }
+    narrow(wdiv(mulw(a, I { lo: 0, hi: 1 }), widen(d)))
+}

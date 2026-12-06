@@ -65,3 +65,6 @@ pub fn isqrt(v: I) -> I {
     while r * r > v.0 as u64 { r -= 1 }
     I(r as i64)
 }
+
+/// a × 2³² / d, truncating (as `mul_div(a, 2³², d)`).
+#[inline] pub fn shl32_div(a: I, d: I) -> I { I(div128((a.0 as i128) << 32, d.0 as i128) as i64) }
