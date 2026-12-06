@@ -105,7 +105,7 @@ inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell,
 fresh!(Known { h, id, dry_id, ti, tj, bi, x, y, kind, fixed, view, look, secs, slot });
 fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
-fresh!(MentalExt { job });
+fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
 inplace!(Villager { p, scene, mental } skip {});
 fresh!(Measures { uses, bites, meals, drinks, warm, ate_last, met, stranger_days, trips, visiting, fire_days, pred_days, cold_days, today, stranger_today, flee_mind, fed_g, lit, lit_failed, day });

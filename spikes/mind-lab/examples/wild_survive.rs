@@ -56,6 +56,13 @@ fn main() {
     println!("  thinks per person-day {:.0}; minds {:.1} s, wall {:.1} s; one core per person-year {:.2} s (minds only)", thinks as f64 / pd, hours, wall, hours / pyears);
     let (c1, c2) = s.w.carried_gaps();
     println!("  books: energy gap {eg} J, water gap {wg} ml, carried water gaps {c1} / {c2} ml, larder gap {} kJ; state {:016x}", s.w.larder_gap(), s.state_hash());
+    // The arousal schedule: background thinks per person-day spent in each situation, and interrupts.
+    let mut bs = [0u64; 6]; let mut ts = [0u64; 6];
+    for v in &s.folk { for k in 0..6 { bs[k] += v.mental.ext.by_sit[k]; ts[k] += v.mental.ext.time_sit[k]; } }
+    if ts.iter().sum::<u64>() > 0 {
+        let tot_days = ts.iter().sum::<u64>() as f64 / 86_400.0;
+        println!("  arousal schedule: {}; interrupts {:.0} per person-day", (0..5).map(|k| format!("{} {:.0}% of waking time, {:.0} thinks/day", fv_mind_lab::wild::bridge::SITS[k], ts[k] as f64 * 100.0 / ts.iter().sum::<u64>() as f64, if ts[k] > 0 { bs[k] as f64 / (ts[k] as f64 / 86_400.0) } else { 0.0 })).collect::<Vec<_>>().join("; "), bs[5] as f64 / tot_days);
+    }
     let al = |d: u32| alive_at.iter().find(|x| x.0 == d).map_or(-1, |x| x.1 as i64);
     println!("csv,{mode},{seed},{days},{n},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{:.2},{:.0},{:.3},{},{}", al(10), al(30), al(60), al(90), causes[0], causes[1], causes[2], causes[3], causes[4], pd as u64, drinks, drinks as f64 / pd, meals as f64 / pd, eaten_mj as f64 / pd, thinks as f64 / pd, hours / pyears, fed_kg, lit_hearths);
 }

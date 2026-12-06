@@ -56,7 +56,21 @@ pub const NIGHT_AFTER: u64 = 40 * CELL as u64;
 pub const SIGHT_DAY: i32 = 5;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Default)]
-pub enum Sched { #[default] Coarse, Events }
+pub enum Sched { #[default] Coarse, Events,
+    /// Note 03 (12.38): a background rate of thought that is always there and follows arousal
+    /// (`arousal_gap`); reflexes, the danger channel and surprises interrupt at once.
+    Arousal }
+
+/// 12.38: the gap between background thinks (coarse ticks of 4 felt minutes) at no arousal, and
+/// on a route walked often; the shortest gap is one tick.
+pub const CALM_GAP: u32 = 8;
+pub const ROUTE_GAP: u32 = 12;
+/// A place arrived at this many times is on a familiar route.
+pub const FAMILIAR_TRIPS: u16 = 8;
+/// Situations a think came in (measures, `MentalExt::by_sit`): calm, a pressing need, stressed or
+/// aroused, a predator in view, a familiar route, an interrupt.
+pub const SIT_CALM: usize = 0; pub const SIT_NEED: usize = 1; pub const SIT_STRESS: usize = 2; pub const SIT_PRED: usize = 3; pub const SIT_ROUTE: usize = 4; pub const SIT_INTERRUPT: usize = 5;
+pub const SITS: [&str; 6] = ["calm", "pressing need", "stress or arousal", "predator in view", "familiar route", "interrupt"];
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Default)]
 pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
@@ -79,12 +93,37 @@ pub const JOB_CARRIER: u8 = 4;
 /// Note 03: the mind side's added state (a job; the arousal schedule's state). An empty one
 /// hashes nothing, so earlier runs keep their hashes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MentalExt { pub job: u8 }
+pub struct MentalExt { pub job: u8,
+    /// 12.38: arrivals at each place (how often I walked there), sorted by handle; thinks and
+    /// felt time lived by situation (measures).
+    pub trips: Vec<(Handle, u16)>, pub by_sit: [u64; 6], pub time_sit: [u64; 6],
+    /// The act this mind last chose (the arousal schedule only).
+    pub last_act: Act }
 impl Hash for MentalExt {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         if *self == MentalExt::default() { return; }
-        0x3eu8.hash(h); self.job.hash(h);
+        0x3eu8.hash(h); self.job.hash(h); self.trips.hash(h); self.by_sit.hash(h); self.time_sit.hash(h); self.last_act.hash(h);
     }
+}
+
+/// 12.38: how aroused this mind is now (0..1000) and in what situation, from its own state and
+/// senses only: the mind's arousal and stress, how pressing its needs are, a creature with fangs
+/// in view, and, walking to a place it has often walked to, the calm of a familiar route.
+/// Returns the background gap (ticks) and the situation.
+pub fn arousal_gap(v: &Villager, needs: &[i32; 6], act: Act) -> (u32, usize) {
+    let m = &v.p.m;
+    let stress = m.mods.arousal.max(m.mods.stress).clamp(0, 1000);
+    let need = needs[..2].iter().copied().max().unwrap_or(0);
+    let need_a = ((need - 500) * 2).clamp(0, 1000);
+    let pred = v.mental.known.iter().any(|k| k.view && k.look.fangs);
+    let (mut a, mut sit) = if pred { (1000, SIT_PRED) } else if need_a >= stress { (need_a, SIT_NEED) } else { (stress, SIT_STRESS) };
+    if a < 200 { sit = SIT_CALM; }
+    let route = match act { Act::WalkTo(h) => v.mental.ext.trips.binary_search_by_key(&h, |x| x.0).ok().is_some_and(|k| v.mental.ext.trips[k].1 >= FAMILIAR_TRIPS), _ => false };
+    if route && sit != SIT_PRED { a /= 2; sit = SIT_ROUTE; }
+    let top = if route { ROUTE_GAP } else { CALM_GAP } as i32;
+    // The gap shrinks from `top` at no arousal to one tick at 700 or more.
+    let gap = (top - (a.min(700) * (top - 1) / 700)).max(1) as u32;
+    (gap, sit)
 }
 
 /// Something this mind has sensed: its handle, the scene's ids for it (wet and dry for water) and
@@ -185,6 +224,15 @@ pub const W_SEEN: usize = 0; pub const W_HEARD: usize = 1; pub const W_NEED: usi
 /// Take in a feed: update my map and my scene. Returns why I should think now (`None`: nothing
 /// calls for it), for the `Events` schedule.
 pub fn take_in(v: &mut Villager, f: &Feed) -> Option<usize> { take_in_with(v, f, false) }
+/// 12.38: count arrivals at places (familiar routes), for the arousal schedule.
+fn count_trips(v: &mut Villager, f: &Feed) {
+    for o in &f.outcomes {
+        if let Outcome::Arrived(h) = *o {
+            let t = &mut v.mental.ext.trips;
+            match t.binary_search_by_key(&h, |x| x.0) { Ok(k) => t[k].1 = t[k].1.saturating_add(1), Err(k) => t.insert(k, (h, 1)) }
+        }
+    }
+}
 pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool) -> Option<usize> {
     let i = v.p.i;
     let m = &mut v.mental;
@@ -395,6 +443,7 @@ pub fn reflex(v: &mut Villager, d: &Danger) -> Option<Act> {
 pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     if v.mental.dead { return None; }
     let why = take_in_with(v, f, cfg.touch);
+    if cfg.sched == Sched::Arousal { count_trips(v, f); }
     let light = light_of(f);
     let tick = v.mental.tick();
     // Asleep: wake at daylight after a night's sleep, when rested, or when something wakes me.
@@ -436,6 +485,29 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
             if let Some(k) = w { v.mental.stats.woken_by[k] += 1; }
             w.is_some()
         }
+        Sched::Arousal => {
+            // Interrupts (12.34): a reflex, being spoken or shouted to, an act's end, a need that
+            // jumped, a creature or a person appearing close, the mind's own reflexes.
+            let close = f.events.iter().any(|e| matches!(e, Sensed::Appeared { at, look, .. } if (look.stuff == Stuff::Fur || look.stuff == Stuff::Flame || (look.stuff == Stuff::Skin && (at.secs as i64) < CELL))));
+            let mut w = None;
+            if v.mental.wake { w = Some(W_REFLEX); }
+            if w.is_none() && (why == Some(W_HEARD) || why == Some(W_DONE)) { w = why; }
+            if w.is_none() && close { w = Some(W_SEEN); }
+            if w.is_none() && nd.iter().zip(v.mental.needs.iter()).any(|(a, b)| (a - b).abs() >= 2 * NEED_WAKE) { w = Some(W_NEED); }
+            if w.is_none() {
+                SENSED_LIGHT.with(|c| c.set(Some(light)));
+                let s = v.scene.sense(v.p.i, false);
+                SENSED_LIGHT.with(|c| c.set(None));
+                if v.p.m.reflex(&s) || v.p.m.ended(&s) { w = Some(W_MIND); }
+            }
+            // Otherwise the background rate: a gap that follows arousal.
+            let (gap, sit) = arousal_gap(v, &nd, v.mental.ext.last_act);
+            v.mental.ext.time_sit[sit] += f.felt_secs as u64;
+            let due = tick >= (v.mental.last_think / CELL as u64) as u32 + gap;
+            if w.is_none() && due { w = Some(W_GAP); }
+            if let Some(k) = w { v.mental.stats.woken_by[k] += 1; v.mental.ext.by_sit[if k == W_GAP { sit } else { SIT_INTERRUPT }] += 1; }
+            w.is_some()
+        }
     };
     v.mental.wake = false;
     if !think {
@@ -445,19 +517,21 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     }
     // Upkeep for the ticks the mind didn't think (what an idle tick would have done).
     let last = (v.mental.last_think / CELL as u64) as u32;
-    if cfg.sched == Sched::Events && tick > last + 1 { for t in last + 1..tick { v.p.m.upkeep(t); } }
+    if cfg.sched != Sched::Coarse && tick > last + 1 { for t in last + 1..tick { v.p.m.upkeep(t); } }
     v.mental.last_think = v.mental.clock;
     v.mental.needs = nd; v.mental.tod = tod;
     v.mental.stats.thinks += 1;
     // How far the mind expects to see now (cells): its daylight sight, shrinking in dim light, so
     // it isn't surprised by what darkness hides.
     v.p.m.geo.sight = (SIGHT_DAY * (light.level * 3).min(1000) / 1000).max(1);
-    if let Some(l) = v.p.village.as_mut() { l.every = 1; l.base_every = if cfg.sched == Sched::Events { MAX_GAP } else { 1 }; }
-    if cfg.sched == Sched::Events { let e = MAX_GAP; v.p.m.phase = (e - tick % e) % e; }
+    let e = match cfg.sched { Sched::Events => MAX_GAP, Sched::Arousal => CALM_GAP, Sched::Coarse => 1 };
+    if let Some(l) = v.p.village.as_mut() { l.every = 1; l.base_every = e; }
+    if cfg.sched != Sched::Coarse { v.p.m.phase = (e - tick % e) % e; }
     SENSED_LIGHT.with(|c| c.set(Some(light)));
     let deed = crate::village::life::think(&mut v.p, &v.scene);
     SENSED_LIGHT.with(|c| c.set(None));
     let d = translate(v, deed, f, cfg);
+    if cfg.sched == Sched::Arousal { v.mental.ext.last_act = d.act; }
     Some(d)
 }
 

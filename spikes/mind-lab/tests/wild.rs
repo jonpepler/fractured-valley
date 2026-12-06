@@ -3,7 +3,7 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec};
+use fv_mind_lab::wild::sim::{Sim, Spec, NOTE3};
 use fv_mind_lab::wild::world::TICK;
 
 /// A small world: two villages of 8 and a wanderer, the current minds, chores.
@@ -39,12 +39,18 @@ fn the_same_on_any_threads_and_orders() {
     let he = run_e(1, &id);
     assert_eq!(run_e(4, &shuf), he);
     assert_ne!(he, h);
+    // Note 03's mode, coarse and with the arousal schedule.
+    for m in [format!("{MODE}+{NOTE3}"), format!("{MODE}+{NOTE3}+arousal")] {
+        let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
+        let hn = run_n(1, &id);
+        for t in [2, 8] { for o in [&rev, &shuf] { assert_eq!(run_n(t, o), hn, "{m}: {t} threads"); } }
+    }
 }
 
 #[test]
 fn resumed_equals_unbroken_and_damage_is_refused() {
     let id: Vec<usize> = (0..small(MODE).people()).collect();
-    for mode in [MODE.to_string(), format!("{MODE}+events")] {
+    for mode in [MODE.to_string(), format!("{MODE}+events"), format!("{MODE}+{NOTE3}"), format!("{MODE}+{NOTE3}+arousal")] {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
         let mut b = small(&mode);
@@ -86,6 +92,12 @@ fn books_balance_and_the_world_moves() {
     let m = &s.meas;
     assert!(m.drinks.iter().sum::<u32>() > 0 && m.bites.iter().sum::<u32>() > 0, "people drink and eat");
     assert_eq!(s.w.t % TICK, 6 * 3600 % TICK);
+    // Note 03's mode: the energy and water books, the carried water and the larders.
+    let mut s = small(&format!("{MODE}+{NOTE3}"));
+    s.run_days(2, 2);
+    assert_eq!(s.w.gaps(), (0, 0), "note 03: energy and water books");
+    assert_eq!(s.w.carried_gaps(), (0, 0), "note 03: carried water");
+    assert_eq!(s.w.larder_gap(), 0, "note 03: larders");
 }
 
 #[test]
@@ -118,6 +130,10 @@ fn pinned() {
     for (name, h) in &p { println!("{h:#018x}  {name}"); }
     assert_eq!(p[0].1, PIN_COARSE, "coarse pin");
     assert_eq!(p[1].1, PIN_EVENTS, "events pin");
+    assert_eq!(p[2].1, PIN_NOTE3, "note 03 pin");
+    assert_eq!(p[3].1, PIN_NOTE3_AROUSAL, "note 03 arousal pin");
 }
+const PIN_NOTE3: u64 = 0x54aee23c232fa4f6;
+const PIN_NOTE3_AROUSAL: u64 = 0xf979ea02cfe3c6c2;
 const PIN_COARSE: u64 = 0xaddfbf361d31b98e;
 const PIN_EVENTS: u64 = 0x19199179d2e338bd;

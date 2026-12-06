@@ -5,7 +5,8 @@
 //! **A run's mode** is parts joined by "+":
 //! - the mind (as `village::year::YearSetup::apply_mode`): e.g. `once+sight+rh0+cons+free+grow`,
 //!   and stage E's `clear`, `distance`, `clock`, `seeds`, `mimic`;
-//! - the schedule: `events` (multi-rate, event-driven; the default is today's coarse tick);
+//! - the schedule: `events` (multi-rate, event-driven), `arousal` (note 03, 12.38: a background
+//!   rate that follows arousal, with interrupts); the default is today's coarse tick;
 //! - `chores` (the hand-written fire-and-wood layer);
 //! - the world: `small` (a 300 × 240-patch map), `v<N>` (at most N villages), `p<N>` (N people in
 //!   every village), `w<N>` (N wanderers), `nofire`, `nopred`, `nosnap`;
@@ -69,6 +70,7 @@ impl Setup {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
                 "events" => s.bridge.sched = Sched::Events,
+                "arousal" => s.bridge.sched = Sched::Arousal,
                 "chores" => s.bridge.chores = true,
                 "nonight" => s.bridge.no_night = true,
                 "nohut" => s.bridge.no_hut = true,
@@ -142,6 +144,10 @@ pub struct Sim {
     pub home: Vec<u8>,
     pub cost: Cost,
 }
+
+/// Note 03's parts together (the world corrections, 12.37 and the seeded know-how with a mix of
+/// wells and carried water): the pinned and tested mode.
+pub const NOTE3: &str = "lakes+touch+desperate+food2+fire2+know+wellfetch+larder";
 
 /// `seednight`: the weight of the seeded links from the evening and night to rest and the camp.
 pub const NIGHT_SEED: i32 = 600;

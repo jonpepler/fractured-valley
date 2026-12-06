@@ -275,5 +275,7 @@ pub fn wild_runs() -> Vec<(&'static str, u64)> {
     vec![
         ("stand-in world: two villages of 8 and a wanderer, a day, coarse (seed 3)", run("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1")),
         ("stand-in world: the same, event-driven (seed 3)", run("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+events")),
+        ("stand-in world, note 03: corrections and seeded know-how, coarse (seed 3)", run(&format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{}", crate::wild::sim::NOTE3))),
+        ("stand-in world, note 03: the same, the arousal schedule (seed 3)", run(&format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{}+arousal", crate::wild::sim::NOTE3))),
     ]
 }
