@@ -1,0 +1,174 @@
+//! Checkpoints of a stand-in run (`wild::sim::Sim`): the world's changing state, every mind (the
+//! people layer, as `long::ck` saves it), each mind's scene and the bookkeeping of its senses, and
+//! the measures, as integers. A run saved and resumed in a fresh process ends exactly where an
+//! unbroken one does; a damaged file is refused.
+//!
+//! **The file** (fixed-width numbers little-endian), as `long::checkpoint`'s with its own magic:
+//!
+//! | bytes | what |
+//! |---|---|
+//! | 8 | `FVWILDCK` |
+//! | 4 | format version (`VERSION`) |
+//! | 8 | body length |
+//! | body | varints: the spec (mode, seed, days), the world time, the state, the caller's numbers |
+//! | 8 | the run's state hash (`Sim::state_hash`) at the save |
+//! | 8 | a check over everything before it |
+//!
+//! **Loading** rebuilds the world and its people from the spec (the terrain, features and founding
+//! are fixed by the seed), reads every changing field into place, and refuses the file unless the
+//! rebuilt run gives the stored hash.
+
+use super::bridge::{Known, MStats, Mental, Round, Villager};
+use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
+use super::sim::{Measures, Sim, Spec};
+use super::world::{Body, Burn, Cause, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
+use crate::long::ck::{fresh, inplace, units, Ck, Cx};
+use crate::rng::mix;
+
+pub const MAGIC: &[u8; 8] = b"FVWILDCK";
+/// 1: the first format (6 Dec).
+pub const VERSION: u32 = 1;
+
+impl Ck for Handle {
+    fn ck(&mut self, c: &mut Cx) { self.0.ck(c); }
+    fn blank() -> Option<Self> { Some(Handle(0)) }
+}
+fresh!(Felt { secs, bearing });
+units!(Stuff [Earth, Water, Stone, Wood, Leaf, Ash, Fur, Skin, Flame, Built, Meat]);
+units!(Posture [Still, Walking, Running, Lying]);
+fresh!(Look { stuff, size, posture, face, legs, fangs, fruit, water, cracked, glow, smoke, carrying, odour, roof });
+fresh!(Danger { heat, heat_ahead, smoke, from, growing, chill });
+units!(Cause [Cold, Hunger, Thirst, Fire, Predator]);
+
+/// An enum with a tag and up to two numbers (or a handle) per variant.
+impl Ck for Act {
+    fn ck(&mut self, c: &mut Cx) {
+        let (tag, mut h, mut a, mut b): (i64, u64, i64, i64) = match *self {
+            Act::Stay => (0, 0, 0, 0), Act::Walk { bearing, secs } => (1, 0, bearing as i64, secs as i64), Act::WalkTo(h) => (2, h.0, 0, 0), Act::Flee { from, run } => (3, 0, from as i64, run as i64),
+            Act::Eat(h) => (4, h.0, 0, 0), Act::Drink(h) => (5, h.0, 0, 0), Act::Wash(h) => (6, h.0, 0, 0), Act::PickUp(h) => (7, h.0, 0, 0), Act::PutDown => (8, 0, 0, 0),
+            Act::LightFire(h) => (9, h.0, 0, 0), Act::Tend(h) => (10, h.0, 0, 0), Act::Strike(h) => (11, h.0, 0, 0), Act::Sleep => (12, 0, 0, 0), Act::Brace => (13, 0, 0, 0),
+        };
+        let tag = c.v(tag); h.ck(c); a.ck(c); b.ck(c);
+        if !c.reading || c.bad() { return; }
+        let hh = Handle(h);
+        let (a16, b32) = (u16::try_from(a).unwrap_or(0), u32::try_from(b).unwrap_or(0));
+        *self = match tag {
+            0 => Act::Stay, 1 => Act::Walk { bearing: a16, secs: b32 }, 2 => Act::WalkTo(hh), 3 => Act::Flee { from: a16, run: b != 0 }, 4 => Act::Eat(hh), 5 => Act::Drink(hh), 6 => Act::Wash(hh), 7 => Act::PickUp(hh),
+            8 => Act::PutDown, 9 => Act::LightFire(hh), 10 => Act::Tend(hh), 11 => Act::Strike(hh), 12 => Act::Sleep, 13 => Act::Brace, _ => { c.fail("an unknown act"); Act::Stay }
+        };
+    }
+    fn blank() -> Option<Self> { Some(Act::Stay) }
+}
+impl Ck for Outcome {
+    fn ck(&mut self, c: &mut Cx) {
+        let (tag, mut h, mut a): (i64, u64, i64) = match *self {
+            Outcome::Arrived(h) => (0, h.0, 0), Outcome::Ate { h, kj } => (1, h.0, kj as i64), Outcome::Drank { h, ml } => (2, h.0, ml as i64), Outcome::Washed(h) => (3, h.0, 0),
+            Outcome::Got { h, g } => (4, h.0, g as i64), Outcome::Fed { h, g } => (5, h.0, g as i64), Outcome::Lit { h, caught } => (6, h.0, caught as i64), Outcome::Struck { h, hit } => (7, h.0, hit as i64), Outcome::Failed(h) => (8, h.0, 0),
+        };
+        let tag = c.v(tag); h.ck(c); a.ck(c);
+        if !c.reading || c.bad() { return; }
+        let (h, a32) = (Handle(h), i32::try_from(a).unwrap_or(0));
+        *self = match tag {
+            0 => Outcome::Arrived(h), 1 => Outcome::Ate { h, kj: a32 }, 2 => Outcome::Drank { h, ml: a32 }, 3 => Outcome::Washed(h), 4 => Outcome::Got { h, g: a32 }, 5 => Outcome::Fed { h, g: a32 },
+            6 => Outcome::Lit { h, caught: a != 0 }, 7 => Outcome::Struck { h, hit: a != 0 }, 8 => Outcome::Failed(h), _ => { c.fail("an unknown outcome"); Outcome::Failed(h) }
+        };
+    }
+    fn blank() -> Option<Self> { Some(Outcome::Failed(Handle(0))) }
+}
+impl Ck for What {
+    fn ck(&mut self, c: &mut Cx) {
+        let (tag, mut a): (i64, i64) = match *self {
+            What::Lake(s) => (0, s as i64), What::Reach(f) => (1, f as i64), What::Spring => (2, 0), What::Rock => (3, 0), What::Tree => (4, 0), What::Plant(s) => (5, s as i64), What::Wood => (6, 0),
+            What::Hut(k) => (7, k as i64), What::Hearth(k) => (8, k as i64), What::Carcass => (9, 0),
+        };
+        let tag = c.v(tag); a.ck(c);
+        if !c.reading || c.bad() { return; }
+        *self = match tag {
+            0 => What::Lake(a as u16), 1 => What::Reach(a as u32), 2 => What::Spring, 3 => What::Rock, 4 => What::Tree, 5 => What::Plant(a as u8), 6 => What::Wood, 7 => What::Hut(a as u8), 8 => What::Hearth(a as u8), 9 => What::Carcass,
+            _ => { c.fail("an unknown place"); What::Rock }
+        };
+    }
+    fn blank() -> Option<Self> { Some(What::Rock) }
+}
+fresh!(Place { key, what, x, y, patch, amount, cap, on, lit, out_at, since, thr, burnt });
+fresh!(Body { x, y, alive, died, pace, village, face, wanderer, fed, fat, dry, core, wet, dirt, pain, wounds, burn, asleep, slept_at, carry, act, moved, posture, skin_w, danger, peak, outcomes, seen, smelt, fed_at,
+    eaten, burnt_j, drunk, lost, got_g, fed_g, e0, w0 });
+fresh!(Herd { x, y, n, winter, summer, face, ran });
+fresh!(Pack { x, y, den, hunger, face, calm_until, attacks });
+fresh!(Burn { patch, heat, left });
+fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
+fresh!(Sound { x, y, db10, voice, words, to, by });
+fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats } skip { seed, sw, terrain, made0, buckets, bw, huts, index });
+fresh!(Known { h, id, dry_id, ti, tj, bi, x, y, kind, fixed, view, look, secs, slot });
+fresh!(Round { camps, next, leave_day, going });
+fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
+fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since });
+inplace!(Villager { p, scene, mental } skip {});
+fresh!(Measures { uses, bites, meals, drinks, warm, ate_last, met, stranger_days, trips, visiting, fire_days, pred_days, cold_days, today, stranger_today, flee_mind, fed_g, lit, lit_failed, day });
+inplace!(Sim { w, folk, meas } skip { spec, setup, home, cost });
+
+fn spec_ck(s: &mut Spec, c: &mut Cx) { s.mode.ck(c); s.seed.ck(c); s.days.ck(c); }
+
+fn check(b: &[u8]) -> u64 {
+    let mut h = mix(0x3a1d_c4ec_0b17_f11e ^ b.len() as u64);
+    for ch in b.chunks(8) { let mut w = [0u8; 8]; w[..ch.len()].copy_from_slice(ch); h = mix(h ^ u64::from_le_bytes(w)); }
+    h
+}
+
+/// Save a run between ticks, with the caller's own numbers.
+pub fn save(s: &mut Sim, extra: &[i64]) -> Vec<u8> {
+    let mut c = Cx::writer();
+    let mut sp = s.spec.clone(); spec_ck(&mut sp, &mut c);
+    let mut t = s.w.t; t.ck(&mut c);
+    s.ck(&mut c);
+    let mut ex = extra.to_vec(); ex.ck(&mut c);
+    let body = c.buf;
+    let mut out = Vec::with_capacity(body.len() + 36);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&s.state_hash().to_le_bytes());
+    let ch = check(&out);
+    out.extend_from_slice(&ch.to_le_bytes());
+    out
+}
+
+/// A loaded checkpoint.
+pub struct Loaded { pub sim: Sim, pub extra: Vec<i64>, pub hash: u64 }
+/// Why a file was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused(pub String);
+impl std::fmt::Display for Refused { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "checkpoint refused: {}", self.0) } }
+
+pub fn load(b: &[u8]) -> Result<Loaded, Refused> {
+    let no = |s: &str| Err(Refused(s.to_string()));
+    if b.len() < 36 { return no("shorter than a header"); }
+    if &b[..8] != MAGIC { return no("not a stand-in world checkpoint"); }
+    let ver = u32::from_le_bytes(b[8..12].try_into().unwrap());
+    if ver != VERSION { return Err(Refused(format!("format version {ver}, this build reads {VERSION}"))); }
+    let n = u64::from_le_bytes(b[12..20].try_into().unwrap());
+    if n != (b.len() - 36) as u64 { return Err(Refused(format!("body of {} bytes where the header says {n} (truncated or padded)", b.len() as i64 - 36))); }
+    let end = b.len() - 8;
+    if check(&b[..end]) != u64::from_le_bytes(b[end..].try_into().unwrap()) { return no("its check doesn't match (corrupted)"); }
+    let hash = u64::from_le_bytes(b[end - 8..end].try_into().unwrap());
+    let mut c = Cx::reader(b[20..end - 8].to_vec());
+    let mut spec = Spec::new("", 0, 0);
+    spec_ck(&mut spec, &mut c);
+    if c.bad() { return Err(Refused(format!("the spec doesn't read: {}", c.error().unwrap_or("")))); }
+    let mut t = 0u64; t.ck(&mut c);
+    // (A spec that doesn't build is refused, not a panic.)
+    let built = std::panic::catch_unwind(|| Sim::build(&spec));
+    let Ok(mut sim) = built else { return no("its spec doesn't build") };
+    sim.ck(&mut c);
+    let mut extra: Vec<i64> = vec![]; extra.ck(&mut c);
+    if c.bad() { return Err(Refused(format!("the state doesn't read: {}", c.error().unwrap_or("")))); }
+    if !c.at_end() { return no("bytes left over after the state"); }
+    if sim.w.t != t { return no("its time disagrees with its world"); }
+    if sim.w.bodies.len() != sim.folk.len() { return no("its bodies and minds disagree"); }
+    sim.w.reindex();
+    let got = sim.state_hash();
+    if got != hash { return Err(Refused(format!("the loaded run's hash {got:#018x} isn't the saved {hash:#018x}"))); }
+    Ok(Loaded { sim, extra, hash })
+}

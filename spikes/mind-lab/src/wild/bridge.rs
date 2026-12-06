@@ -1,0 +1,530 @@
+//! **Today's minds, through the interface.** The mind side of the stand-in world: each villager's
+//! existing mind (the people layer, stage 5 to stage E, unchanged) is fed only from `sense::Feed`s
+//! and answers with `sense::Do`s. This file reads nothing else of the world (a test checks that it
+//! names no world module).
+//!
+//! **How the old minds are kept.** Today's minds read a `people::world::World`. Here that is no
+//! longer the world: each villager owns one, its **scene**, holding only what its own senses have
+//! delivered, placed in its own felt frame:
+//!
+//! - **Its own frame.** A mind's map is in felt walking time: one cell is one coarse tick's walk at
+//!   its own pace (4 felt minutes, about 290 m). Where it is comes from its own walking (the body's
+//!   sense of how far and which way it went) and is reset whenever a landmark it already knows is
+//!   in view (piloting). Things are placed where it felt them to be.
+//! - **What a thing is, is a belief.** The scene's kinds come from what is sensed of a thing
+//!   (`believe`): water is water, dry cracked mud a long-dry hollow, a leafy plant "a berry
+//!   bush", fur with fangs "a boar", a roofed building "a hut". People are known by face.
+//! - **Its own clock.** The scene's tick is felt time lived, in 4-minute steps; the light comes
+//!   from the light sensed (`api::SENSED_LIGHT`), not from a clock.
+//! - **Its body** in the scene is the sensed body: thirst from water short, hunger from the
+//!   short-term store, cold from the heat flow at the skin, dirt, pain, wounds.
+//!
+//! **Scheduling is a setting** (`Sched`): `Coarse` thinks every 4-minute tick (today's minds);
+//! `Events` thinks only when a sensed change, a need, the light's part of the day, an act's end, a
+//! reflex or the mind's own reflexes call for it, and at least every `MAX_GAP` ticks. Both keep the
+//! danger channel's reflex (`reflex`), read at every hazard sub-step.
+
+use super::fixed::{along, bearing, dist};
+use super::sense::*;
+use crate::mind::{Action, Sense};
+use crate::people::api::{tod_of, Light, SENSED_LIGHT};
+use crate::people::person::Person;
+use crate::people::sound::{LOW, SHOUT, SPEAK, WHISPER};
+use crate::people::world::{self as pw, Bush, Deer, Kind, Thing, Utterance, World as Scene, BOAR_ID, DEER_ID};
+use std::hash::Hash;
+
+/// Felt seconds in one cell of a mind's map (a coarse tick's walk).
+pub const CELL: i64 = 240;
+/// Where home is in every mind's map (cells), and the map's size.
+pub const ORIGIN: i64 = 2048;
+pub const GRID: i32 = 4096;
+/// In `Events`, a mind thinks at least this often (coarse ticks: an hour).
+pub const MAX_GAP: u32 = 15;
+/// A need that moved this much since the last think wakes the mind (stage E's interrupt).
+pub const NEED_WAKE: i32 = 50;
+/// Deer and boar slots in a scene.
+pub const SLOTS: usize = 10;
+/// Ids a mind gives things it finds itself.
+pub const OWN_IDS: u32 = 100_000;
+/// Felt thirst: per mille for every this many ml short (a day's loss, about 2.8 l, reads as
+/// today's lab's rise of about 600 a day).
+pub const THIRST_ML: i32 = 5;
+/// Felt seconds of darkness before a body lies down for the night (today's world: about 40 ticks
+/// after the light went).
+pub const NIGHT_AFTER: u64 = 40 * CELL as u64;
+/// How far (cells) a mind expects to see in full daylight (a belief, hand-written).
+pub const SIGHT_DAY: i32 = 5;
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Default)]
+pub enum Sched { #[default] Coarse, Events }
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Default)]
+pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
+    /// Ablations of two adaptations: no lying down after dark (`nonight`), no going into the hut
+    /// when staying in its cell (`nohut`).
+    pub no_night: bool, pub no_hut: bool }
+
+/// Something this mind has sensed: its handle, the scene's ids for it (wet and dry for water) and
+/// where they sit in the scene, where in my map, what I believe it is, whether it stays put,
+/// whether in view now, how it last looked and how far it felt.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct Known { pub h: Handle, pub id: u32, pub dry_id: u32, pub ti: u32, pub tj: u32, pub bi: u32, pub x: i64, pub y: i64, pub kind: u8, pub fixed: bool, pub view: bool, pub look: Look, pub secs: u32, pub slot: u8 }
+pub const NO_KIND: u8 = 255;
+const NONE: u32 = u32::MAX;
+impl Known {
+    fn new(h: Handle, x: i64, y: i64, kind: u8, fixed: bool) -> Known { Known { h, id: 0, dry_id: 0, ti: NONE, tj: NONE, bi: NONE, x, y, kind, fixed, view: false, look: Look::default(), secs: 0, slot: 0 } }
+}
+
+/// A wanderer's round (a hand-written travel layer): the camps it goes between (their places in
+/// its map), where it is heading, and the felt day it sets off next.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, Default)]
+pub struct Round { pub camps: Vec<(i64, i64)>, pub next: usize, pub leave_day: u32, pub going: bool }
+
+/// Counts of what the mind side did (measures).
+#[derive(Clone, Debug, Hash, PartialEq, Eq, Default)]
+pub struct MStats { pub thinks: u64, pub skipped: u64, pub reflexes: u64, pub nights: u32, pub chores: u64, pub woken_by: [u64; 8] }
+
+/// The mind side of one villager.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct Mental {
+    /// Where I am in my map (felt seconds).
+    pub me: (i64, i64),
+    pub known: Vec<Known>,
+    pub next_id: u32,
+    /// Faces I can tell apart, and who each is.
+    pub faces: Vec<(u32, u32)>,
+    pub deer_slots: Vec<Handle>, pub boar_slots: Vec<Handle>,
+    /// Felt seconds lived.
+    pub clock: u64,
+    pub last_think: u64,
+    pub needs: [i32; 6],
+    pub tod: u8,
+    pub asleep_since: u64,
+    pub cold: i32, pub lonely: i32,
+    pub wake: bool,
+    pub round: Option<Round>,
+    pub stats: MStats,
+    pub dead: bool,
+    /// Felt time it last got dark (0: it's light).
+    pub dark_since: u64,
+}
+
+/// A villager: its mind (the people layer), its scene and its senses' bookkeeping.
+#[derive(Clone, Debug)]
+pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental }
+
+pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
+fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
+
+/// What a sensed thing is believed to be (a kind index of the people species), or none.
+pub fn believe(l: &Look) -> u8 {
+    let k = match l.stuff {
+        Stuff::Water => Kind::Water,
+        Stuff::Earth if l.water.is_some() => if l.cracked { Kind::DryOld } else { Kind::DryFresh },
+        Stuff::Stone if l.size >= 3 => Kind::Rock,
+        Stuff::Wood => Kind::Oak,
+        Stuff::Ash if l.size >= 4 => Kind::Oak,
+        Stuff::Ash | Stuff::Leaf | Stuff::Meat => Kind::Berry,
+        Stuff::Built => Kind::Hut,
+        Stuff::Fur => if l.fangs { Kind::Boar } else { Kind::Deer },
+        _ => return NO_KIND,
+    };
+    k.k()
+}
+/// Does it stay put (a place, not a creature)?
+fn fixed(l: &Look) -> bool { !matches!(l.stuff, Stuff::Skin | Stuff::Fur | Stuff::Flame) }
+/// A hearth, as sensed: a small stone ring that glows or smokes, or once did.
+fn hearthlike(l: &Look) -> bool { l.stuff == Stuff::Stone && l.size <= 1 }
+
+impl Mental {
+    pub fn new(faces: Vec<(u32, u32)>) -> Mental {
+        let mut faces = faces; faces.sort_unstable();
+        Mental { me: (ORIGIN * CELL, ORIGIN * CELL), known: vec![], next_id: OWN_IDS, faces, deer_slots: vec![], boar_slots: vec![], clock: 0, last_think: 0, needs: [0; 6], tod: 0,
+            asleep_since: 0, cold: 0, lonely: 0, wake: false, round: None, stats: MStats::default(), dead: false, dark_since: 0 }
+    }
+    pub fn tick(&self) -> u32 { (self.clock / CELL as u64) as u32 }
+    fn find(&self, h: Handle) -> Option<usize> { self.known.binary_search_by_key(&h, |k| k.h).ok() }
+    fn by_id(&self, id: u32) -> Option<usize> { self.known.iter().position(|k| k.id == id || (k.dry_id == id && id != 0)) }
+    fn who(&self, face: u32) -> Option<usize> { self.faces.binary_search_by_key(&face, |f| f.0).ok().map(|k| self.faces[k].1 as usize) }
+    /// Add something known from founding (its handle, its scene id, where in my map, what it is).
+    pub fn found(&mut self, h: Handle, id: u32, x: i64, y: i64, kind: u8, ti: u32, bi: u32) {
+        match self.known.binary_search_by_key(&h, |k| k.h) {
+            Ok(_) => {}
+            Err(k) => { let mut kn = Known::new(h, x, y, kind, true); kn.id = id; kn.ti = ti; kn.bi = bi; self.known.insert(k, kn) }
+        }
+    }
+}
+
+/// Why a mind was woken (measures, `MStats::woken_by`).
+pub const W_SEEN: usize = 0; pub const W_HEARD: usize = 1; pub const W_NEED: usize = 2; pub const W_LIGHT: usize = 3; pub const W_DONE: usize = 4; pub const W_REFLEX: usize = 5; pub const W_GAP: usize = 6; pub const W_MIND: usize = 7;
+
+/// Take in a feed: update my map and my scene. Returns why I should think now (`None`: nothing
+/// calls for it), for the `Events` schedule.
+pub fn take_in(v: &mut Villager, f: &Feed) -> Option<usize> {
+    let i = v.p.i;
+    let m = &mut v.mental;
+    m.clock += f.felt_secs as u64;
+    let tick = m.tick();
+    // Dead reckoning, then piloting: the nearest landmark I already know, in view, says where I am.
+    let (wx, wy) = offset(f.body.walked);
+    m.me.0 += wx; m.me.1 += wy;
+    let mut best: Option<(u32, i64, i64)> = None;
+    for e in &f.events {
+        let (h, at) = match e { Sensed::Appeared { h, at, .. } | Sensed::Moved { h, at } => (*h, *at), _ => continue };
+        let Some(k) = m.find(h) else { continue };
+        let kn = &m.known[k];
+        if !kn.fixed || kn.kind == NO_KIND { continue; }
+        let (dx, dy) = offset(at);
+        if best.is_none_or(|b| at.secs < b.0) { best = Some((at.secs, kn.x - dx, kn.y - dy)); }
+    }
+    if let Some((_, x, y)) = best { m.me = (x, y); }
+    let me = m.me;
+    let mut why: Option<usize> = None;
+    let call = |w: usize, why: &mut Option<usize>| { if why.is_none() { *why = Some(w); } };
+    let mut heard: Vec<Utterance> = vec![];
+    let mut touched: Vec<Handle> = vec![];
+    for e in &f.events {
+        match e {
+            Sensed::Appeared { h, at, look } => {
+                let (dx, dy) = offset(*at);
+                let kind = believe(look);
+                let fx = fixed(look);
+                let k = match m.known.binary_search_by_key(h, |k| k.h) { Ok(k) => k, Err(k) => { m.known.insert(k, Known::new(*h, me.0 + dx, me.1 + dy, kind, fx)); k } };
+                let kn = &mut m.known[k];
+                if !fx { kn.x = me.0 + dx; kn.y = me.1 + dy; }
+                if kind != NO_KIND { kn.kind = kind; }
+                kn.look = *look; kn.view = true; kn.secs = at.secs; kn.fixed = fx;
+                if kn.kind != NO_KIND || look.stuff == Stuff::Skin { call(W_SEEN, &mut why); }
+                touched.push(*h);
+            }
+            Sensed::Moved { h, at } => {
+                let Some(k) = m.find(*h) else { continue };
+                let kn = &mut m.known[k];
+                if !kn.fixed {
+                    let (dx, dy) = offset(*at);
+                    kn.x = me.0 + dx; kn.y = me.1 + dy;
+                    if (at.secs as i64) < CELL && at.secs < kn.secs { call(W_SEEN, &mut why); }
+                    touched.push(*h);
+                }
+                kn.secs = at.secs;
+            }
+            Sensed::Changed { h, look } => {
+                let Some(k) = m.find(*h) else { continue };
+                let kn = &mut m.known[k];
+                let kind = believe(look);
+                let was = (kn.kind, kn.look.fruit.map(|x| x > 0), kn.look.glow > 0, kn.look.posture);
+                kn.look = *look;
+                if kind != NO_KIND { kn.kind = kind; }
+                if was != (kn.kind, look.fruit.map(|x| x > 0), look.glow > 0, look.posture) { call(W_SEEN, &mut why); }
+                touched.push(*h);
+            }
+            Sensed::Gone { h } => {
+                let Some(k) = m.find(*h) else { continue };
+                m.known[k].view = false;
+                if m.known[k].kind != NO_KIND || m.known[k].look.stuff == Stuff::Skin { call(W_SEEN, &mut why); }
+                touched.push(*h);
+            }
+            Sensed::Heard { at, effort, voice, words, to_me, .. } => {
+                let Some(say) = words else { if *effort >= 85 { call(W_HEARD, &mut why); } continue };
+                let Some(j) = m.who(*voice) else { continue };
+                let (dx, dy) = offset(*at);
+                let vol = if *effort >= 75 { SHOUT } else if *effort >= 58 { SPEAK } else if *effort >= 45 { LOW } else { WHISPER };
+                heard.push(Utterance { tick, speaker: j, x: cell(me.0 + dx), y: cell(me.1 + dy), vol, to: to_me.then_some(i), say: say.clone() });
+                call(W_HEARD, &mut why);
+            }
+            Sensed::Smelt { .. } => {}
+        }
+    }
+    if !f.outcomes.is_empty() { call(W_DONE, &mut why); }
+    touched.sort_unstable(); touched.dedup();
+    write_scene(v, f, heard, &touched);
+    why
+}
+
+fn kind_of(k: u8) -> Kind {
+    match k { 4 => Kind::Water, 5 => Kind::Rock, 6 => Kind::Windmill, 7 => Kind::Oak, 8 => Kind::Hut, 9 => Kind::Note, 10 => Kind::DryFresh, 11 => Kind::DryOld, 12 => Kind::Boar, 13 => Kind::Deer, 14 => Kind::Berry, 15 => Kind::Fox, _ => Kind::Rock }
+}
+
+/// The scene, from my map and body (only what this feed touched, and my body).
+fn write_scene(v: &mut Villager, f: &Feed, heard: Vec<Utterance>, touched: &[Handle]) {
+    let i = v.p.i;
+    let (m, s) = (&mut v.mental, &mut v.scene);
+    let tick = m.tick();
+    s.tick = tick;
+    let n = s.people.len();
+    for &h in touched {
+        let Ok(k) = m.known.binary_search_by_key(&h, |k| k.h) else { continue };
+        // Ids and slots for what is new.
+        if m.known[k].id == 0 && m.known[k].kind != NO_KIND {
+            let kind = m.known[k].kind;
+            if kind == Kind::Deer.k() || kind == Kind::Boar.k() {
+                let (slots, base) = if kind == Kind::Deer.k() { (&mut m.deer_slots, DEER_ID) } else { (&mut m.boar_slots, BOAR_ID) };
+                let sl = match slots.iter().position(|&x| x == h) { Some(sl) => sl, None => { if slots.len() >= SLOTS { continue; } slots.push(h); slots.len() - 1 } };
+                m.known[k].id = base + sl as u32; m.known[k].slot = sl as u8;
+            } else { m.known[k].id = m.next_id; m.next_id += 1; }
+        }
+        let kn = &mut m.known[k];
+        if kn.look.stuff == Stuff::Skin {
+            let Some(j) = m.faces.binary_search_by_key(&kn.look.face, |f| f.0).ok().map(|q| m.faces[q].1 as usize) else { continue };
+            if j == i || j >= n { continue; }
+            let q = &mut s.people[j];
+            q.px = q.x; q.py = q.y;
+            if kn.view { q.x = cell(kn.x); q.y = cell(kn.y); q.asleep = kn.look.posture == Posture::Lying; }
+            q.away = !kn.view;
+            if let Some(r) = s.rhythms.as_mut() { if j < r.dirty.len() { r.dirty[j] = if kn.view { kn.look.odour as i32 } else { 0 }; } }
+            if s.dozing.len() == n { s.dozing[j] = kn.view && kn.look.posture == Posture::Lying; }
+            continue;
+        }
+        if kn.kind == NO_KIND || kn.id == 0 { continue; }
+        let (x, y) = (cell(kn.x), cell(kn.y));
+        if kn.kind == Kind::Deer.k() {
+            let sl = kn.slot as usize;
+            while s.deer.len() <= sl { s.deer.push(Deer { x: -30_000, y: -30_000, px: -30_000, py: -30_000, hunger: 300, asleep: false, caught: None, ran: 0, missed: 0, escaped: Some(0) }); }
+            let d = &mut s.deer[sl];
+            d.px = d.x; d.py = d.y; d.x = x; d.y = y; d.escaped = if kn.view { None } else { Some(0) };
+            continue;
+        }
+        if kn.kind == Kind::Boar.k() {
+            let sl = kn.slot as usize;
+            while s.boars.len() <= sl { s.boars.push(pw::Beast { x: -30_000, y: -30_000, px: -30_000, py: -30_000, pain: 0, asleep: false, struck: 0, braced: 0, gored: 0, routed: None }); }
+            let b = &mut s.boars[sl];
+            b.px = b.x; b.py = b.y;
+            if kn.view { b.x = x; b.y = y; } else { b.x = -30_000; b.y = -30_000; }
+            continue;
+        }
+        // A place. Water and a dry hollow are two things at one spot, as when a spring dried.
+        let dry = kn.kind == Kind::DryFresh.k() || kn.kind == Kind::DryOld.k();
+        if dry && kn.dry_id == 0 { kn.dry_id = m.next_id; m.next_id += 1; }
+        let wet_kind = if dry { Kind::Water } else { kind_of(kn.kind) };
+        for (id, ti, kd, alive) in [(kn.id, &mut kn.ti, wet_kind, kn.view && !dry), (kn.dry_id, &mut kn.tj, kind_of(kn.kind), kn.view && dry)] {
+            if id == 0 { continue; }
+            if *ti == NONE { *ti = s.things.len() as u32; s.things.push(Thing { id, kind: kd, name: String::new(), x, y, alive }); continue; }
+            let t = &mut s.things[*ti as usize];
+            t.alive = alive;
+            if alive { t.kind = kd; }
+        }
+        if kn.kind == Kind::Berry.k() {
+            let vs = s.village.as_mut().unwrap();
+            if kn.bi == NONE { kn.bi = vs.bushes.len() as u32; vs.bushes.push(Bush { id: kn.id, servings: 0, max: 9, regrow: 0 }); }
+            let b = &mut vs.bushes[kn.bi as usize];
+            if let Some(fr) = kn.look.fruit { b.servings = (fr as i32).min(9); }
+            if kn.look.stuff == Stuff::Ash { b.servings = 0; }
+        }
+    }
+    // My body.
+    let me = (cell(m.me.0), cell(m.me.1));
+    let b = &f.body;
+    let q = &mut s.people[i];
+    q.px = q.x; q.py = q.y; q.x = me.0; q.y = me.1;
+    q.thirst = (b.dry_ml / THIRST_ML).clamp(0, 1000); q.asleep = false; q.pain = b.pain as i32; q.gored = b.wounds as u32; q.away = false;
+    let vs = s.village.as_mut().unwrap();
+    vs.hunger[i] = (1000 - b.fed as i32).clamp(0, 1000);
+    let steps = (f.felt_secs as i64 / CELL).max(1) as i32;
+    // Felt cold is the heat flow at the skin now (and a cooling core), followed with a lag: not a
+    // tally, so a long night by a fire isn't a long night in the cold.
+    let want = ((-b.skin_w - 40) * 5).clamp(0, 1000) + ((36_500 - b.core_mc) / 2).max(0);
+    let want = want.min(1000);
+    for _ in 0..steps.min(8) { m.cold += (want - m.cold) / 4; }
+    let cr = crate::people::rhythms::COMPANY_R;
+    let company = m.known.iter().any(|k| k.view && k.look.stuff == Stuff::Skin && k.look.posture != Posture::Lying && pw::d2(cell(k.x), cell(k.y), me.0, me.1) <= cr * cr);
+    if let Some(r) = s.rhythms.as_mut() {
+        let rate = r.rate.get(i).map_or(1000, |x| x[1]);
+        m.lonely = if company { m.lonely - crate::people::rhythms::COMPANY_EASE * steps } else { m.lonely + crate::people::rhythms::LONELY_RATE * rate / 1000 * steps }.clamp(0, 1000);
+        r.cold[i] = m.cold; r.lonely[i] = m.lonely; r.dirty[i] = b.dirt as i32;
+    }
+    if s.dozing.len() == n { s.dozing[i] = false; }
+    s.air = heard;
+    let l = light_of(f);
+    if l.level < pw::DIM && !l.east { if s.dim_at.is_none() { s.dim_at = Some(tick); } } else { s.dim_at = None; }
+}
+
+fn light_of(f: &Feed) -> Light { Light { level: f.light.level as i32, east: f.light.bright_from < 2048 } }
+
+/// The needs a think listens to (thirst, hunger, cold, loneliness, dirt, pain), as the scene holds them.
+fn needs(v: &Villager) -> [i32; 6] {
+    let (s, i) = (&v.scene, v.p.i);
+    let r = s.rhythms.as_ref().map_or([0; 3], |r| r.body(i));
+    [s.people[i].thirst, s.village.as_ref().map_or(0, |x| x.hunger[i]), r[0], r[1], r[2], s.people[i].pain]
+}
+
+/// The danger channel's reflex: get away from heat or thick, growing smoke. Read at every
+/// hazard sub-step; a reflex also makes the mind think at its next chance.
+pub fn reflex(v: &mut Villager, d: &Danger) -> Option<Act> {
+    if v.mental.dead { return None; }
+    if d.heat >= 1_000 || d.heat_ahead >= 1_500 || (d.smoke >= 500 && d.growing) {
+        v.mental.wake = true; v.mental.stats.reflexes += 1; v.mental.asleep_since = 0;
+        return Some(Act::Flee { from: d.from, run: d.heat >= 2_500 || d.heat_ahead >= 2_500 });
+    }
+    None
+}
+
+/// One perception update: take in the feed and, if the schedule calls for it, think. Returns the
+/// body's new act (`None`: carry on with what it is doing).
+pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
+    if v.mental.dead { return None; }
+    let why = take_in(v, f);
+    let light = light_of(f);
+    let tick = v.mental.tick();
+    // Asleep: wake at daylight after a night's sleep, when rested, or when something wakes me.
+    if f.body.asleep {
+        if v.mental.asleep_since == 0 { v.mental.asleep_since = v.mental.clock.saturating_sub(f.felt_secs as u64); }
+        let slept = v.mental.clock - v.mental.asleep_since;
+        let day = light.level >= 150;
+        let nap = slept <= CELL as u64 && day;
+        let woken = nap || (day && slept >= 4 * 3600) || slept >= 12 * 3600 || f.events.iter().any(|e| matches!(e, Sensed::Heard { .. })) || f.body.pain > 100 || f.body.core_mc < 35_500 || v.mental.wake;
+        if !woken { v.mental.stats.skipped += 1; return None; }
+        if slept >= 3 * 3600 {
+            SENSED_LIGHT.with(|c| c.set(Some(light)));
+            let s: Sense = v.scene.sense(v.p.i, true);
+            v.p.night(&s);
+            SENSED_LIGHT.with(|c| c.set(None));
+            v.mental.stats.nights += 1;
+        }
+        v.mental.asleep_since = 0;
+    } else { v.mental.asleep_since = 0; }
+    if light.level < 50 { if v.mental.dark_since == 0 { v.mental.dark_since = v.mental.clock.max(1); } } else { v.mental.dark_since = 0; }
+    let nd = needs(v);
+    let tod = tod_of(light) as u8;
+    let think = match cfg.sched {
+        Sched::Coarse => true,
+        Sched::Events => {
+            let mut w = why;
+            if w.is_none() && v.mental.wake { w = Some(W_REFLEX); }
+            if w.is_none() && nd.iter().zip(v.mental.needs.iter()).any(|(a, b)| (a - b).abs() >= NEED_WAKE) { w = Some(W_NEED); }
+            if w.is_none() && tod != v.mental.tod { w = Some(W_LIGHT); }
+            if w.is_none() && tick >= (v.mental.last_think / CELL as u64) as u32 + MAX_GAP { w = Some(W_GAP); }
+            if w.is_none() {
+                // The mind's own reflexes (stage 5's wake-up rules): a creature in sight, something
+                // coming at me, what my intent is about, a walk ended.
+                SENSED_LIGHT.with(|c| c.set(Some(light)));
+                let s = v.scene.sense(v.p.i, false);
+                SENSED_LIGHT.with(|c| c.set(None));
+                if v.p.m.reflex(&s) || v.p.m.ended(&s) { w = Some(W_MIND); }
+            }
+            if let Some(k) = w { v.mental.stats.woken_by[k] += 1; }
+            w.is_some()
+        }
+    };
+    v.mental.wake = false;
+    if !think {
+        v.mental.stats.skipped += 1;
+        // Carry on eating while hungry and there's food (stage 3's body rule between thinks).
+        return None;
+    }
+    // Upkeep for the ticks the mind didn't think (what an idle tick would have done).
+    let last = (v.mental.last_think / CELL as u64) as u32;
+    if cfg.sched == Sched::Events && tick > last + 1 { for t in last + 1..tick { v.p.m.upkeep(t); } }
+    v.mental.last_think = v.mental.clock;
+    v.mental.needs = nd; v.mental.tod = tod;
+    v.mental.stats.thinks += 1;
+    // How far the mind expects to see now (cells): its daylight sight, shrinking in dim light, so
+    // it isn't surprised by what darkness hides.
+    v.p.m.geo.sight = (SIGHT_DAY * (light.level * 3).min(1000) / 1000).max(1);
+    if let Some(l) = v.p.village.as_mut() { l.every = 1; l.base_every = if cfg.sched == Sched::Events { MAX_GAP } else { 1 }; }
+    if cfg.sched == Sched::Events { let e = MAX_GAP; v.p.m.phase = (e - tick % e) % e; }
+    SENSED_LIGHT.with(|c| c.set(Some(light)));
+    let deed = crate::village::life::think(&mut v.p, &v.scene);
+    SENSED_LIGHT.with(|c| c.set(None));
+    Some(translate(v, deed, f, cfg))
+}
+
+/// A deed of today's minds, as an act on the interface.
+fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
+    let m = &v.mental;
+    let say = d.say.map(|(words, to, vol)| {
+        let db = crate::people::sound::voice_db(vol) / 10;
+        let face = to.and_then(|j| m.faces.iter().find(|x| x.1 as usize == j).map(|x| x.0)).unwrap_or(0);
+        Speech { words, loud: db as i16, to: face }
+    });
+    let walk_to = |x: i32, y: i32| -> Act {
+        // A thing I know at that spot (in view, or a place, which stays put): walk to it.
+        let at = m.known.iter().filter(|k| k.kind != NO_KIND && cell(k.x) == x && cell(k.y) == y && (k.view || k.fixed)).min_by_key(|k| (!k.view, k.secs, k.h));
+        if let Some(k) = at { return Act::WalkTo(k.h); }
+        let (dx, dy) = (x as i64 * CELL - m.me.0, y as i64 * CELL - m.me.1);
+        Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 }
+    };
+    let thing = |id: u32| m.by_id(id).map(|k| &m.known[k]);
+    let person = |id: u32| { let j = pw::person_of(id, v.scene.people.len())?; let face = m.faces.iter().find(|x| x.1 as usize == j)?.0; m.known.iter().find(|k| k.look.stuff == Stuff::Skin && k.look.face == face && k.view).map(|k| k.h) };
+    let mut act = match d.action.unwrap_or(Action::Stay) {
+        Action::Stay | Action::Freeze => Act::Stay,
+        Action::WalkTo { x, y } => walk_to(x, y),
+        Action::Flee { from_x, from_y, speed } => Act::Flee { from: bearing(from_x as i64 * CELL - m.me.0, from_y as i64 * CELL - m.me.1) as u16, run: speed >= 3 },
+        Action::Eat { entity } => match thing(entity) { Some(k) if k.kind == Kind::Water.k() => Act::Drink(k.h), Some(k) => Act::Eat(k.h), None => Act::Stay },
+        Action::Snap { entity } => match thing(entity).map(|k| k.h).or_else(|| person(entity)) { Some(h) => Act::Strike(h), None => Act::Stay },
+        Action::Sleep => Act::Sleep,
+        Action::Hold { .. } => Act::Brace,
+        Action::Call => Act::Stay,
+        Action::Charge { entity, x, y } => match thing(entity).filter(|k| k.view) { Some(k) => Act::WalkTo(k.h), None => walk_to(x, y) },
+    };
+    let say = if matches!(d.action, Some(Action::Call)) && say.is_none() { Some(Speech { words: crate::people::talk::Say::Help, loud: 80, to: 0 }) } else { say };
+    // "At camp" is a cell; the hut is where shelter and the fire are. Staying or lying down in
+    // the hut's cell means going to the hut.
+    if matches!(act, Act::Stay | Act::Sleep) && !cfg.no_hut {
+        if let Some(k) = m.known.iter().filter(|k| k.view && k.look.roof && (k.secs as i64) <= CELL * 2 / 3).min_by_key(|k| (k.secs, k.h)) { if k.secs > 8 { act = Act::WalkTo(k.h); } }
+    }
+    // Standing at water washes (today's minds were cleaned by the world for standing there).
+    if act == Act::Stay {
+        if let Some(k) = m.known.iter().filter(|k| k.view && k.kind == Kind::Water.k() && (k.secs as i64) <= CELL).min_by_key(|k| (k.secs, k.h)) { if f.body.dirt >= 100 { act = Act::Wash(k.h); } }
+    }
+    if cfg.chores { act = chores(v, act, f); }
+    act = wander(v, act, f);
+    // Night falls on the body: some hours into the dark, a body not fleeing, eating or drinking
+    // lies down where it is (today's minds had a world that put everyone to sleep at night).
+    let m = &v.mental;
+    if !cfg.no_night && m.dark_since > 0 && m.clock >= m.dark_since + NIGHT_AFTER && !matches!(act, Act::Flee { .. } | Act::Eat(_) | Act::Drink(_) | Act::Strike(_) | Act::WalkTo(_)) { act = Act::Sleep; }
+    Do { act, say }
+}
+
+/// Chores (a hand-written layer, switch `chores`): today's minds have no idea of fire. Carrying
+/// wood past a hearth, feed it (light it if out); passing dead wood with empty hands, pick some up.
+fn chores(v: &mut Villager, act: Act, f: &Feed) -> Act {
+    if !matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_)) { return act; }
+    let m = &mut v.mental;
+    let near = |k: &&Known| k.view && (k.secs as i64) <= CELL / 2;
+    if f.body.carrying_g > 0 {
+        if let Some(k) = m.known.iter().filter(near).filter(|k| hearthlike(&k.look)).min_by_key(|k| (k.secs, k.h)) {
+            m.stats.chores += 1;
+            return if k.look.glow == 0 { Act::LightFire(k.h) } else { Act::Tend(k.h) };
+        }
+    } else if let Some(k) = m.known.iter().filter(near).filter(|k| hearthlike(&k.look) && k.look.glow == 0 && k.look.fruit.is_some_and(|x| x > 0)).min_by_key(|k| (k.secs, k.h)) {
+        // A cold hearth with wood stacked by it: light it.
+        m.stats.chores += 1;
+        return Act::LightFire(k.h);
+    } else if matches!(act, Act::Stay | Act::Walk { .. }) && f.light.level >= 300 {
+        if let Some(k) = m.known.iter().filter(near).filter(|k| k.look.stuff == Stuff::Wood && k.look.size >= 4).min_by_key(|k| (k.secs, k.h)) {
+            m.stats.chores += 1;
+            return Act::PickUp(k.h);
+        }
+    }
+    act
+}
+
+/// A wanderer's round (hand-written travel): after some days at a camp, set off by day for the
+/// next one, keeping to the mind's own choices only to eat, drink, flee or sleep on the way.
+fn wander(v: &mut Villager, act: Act, f: &Feed) -> Act {
+    let me = v.mental.me;
+    let day = (v.mental.clock / 86_400) as u32;
+    let Some(r) = v.mental.round.as_mut() else { return act };
+    if r.camps.is_empty() { return act; }
+    if !r.going && day >= r.leave_day && f.light.level >= 400 { r.going = true; r.next = (r.next + 1) % r.camps.len(); }
+    if !r.going { return act; }
+    let (tx, ty) = r.camps[r.next];
+    let (dx, dy) = (tx - me.0, ty - me.1);
+    if dist(dx, dy) <= CELL {
+        r.going = false;
+        r.leave_day = day + 3 + (crate::rng::hash(v.p.m.who, day as u64, r.next as u64, 0x3a4d) % 8) as u32;
+        return act;
+    }
+    if matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_) | Act::Wash(_)) && f.light.level >= 200 { return Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 }; }
+    act
+}
+
+impl Villager {
+    pub fn state_hash(&self) -> u64 {
+        let mut h = crate::rng::StateHasher::new(self.p.m.who);
+        std::hash::Hasher::write_u64(&mut h, self.p.state_hash());
+        self.scene.hash_into(&mut h);
+        self.mental.hash(&mut h);
+        std::hash::Hasher::finish(&h)
+    }
+}

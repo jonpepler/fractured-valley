@@ -1,0 +1,123 @@
+//! The stand-in world (`wild`): its interface boundary, determinism (threads, orders), exact
+//! resume from a checkpoint, damaged checkpoints refused, the body's books, the two schedules,
+//! the harness in fresh processes, and its pin.
+
+use fv_mind_lab::wild::save::{load, save};
+use fv_mind_lab::wild::sim::{Sim, Spec};
+use fv_mind_lab::wild::world::TICK;
+
+/// A small world: two villages of 8 and a wanderer, the current minds, chores.
+const MODE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
+fn small(mode: &str) -> Sim { Sim::build(&Spec::new(mode, 3, 2)) }
+fn ticks(s: &mut Sim, n: usize, threads: usize, order: &[usize]) { for _ in 0..n { s.step(threads, order); } }
+
+#[test]
+fn minds_read_only_the_interface() {
+    // The mind side names no world module: only `sense` (and the people layer it feeds).
+    let src = include_str!("../src/wild/bridge.rs");
+    for bad in ["super::world", "super::terrain", "super::feed", "super::sim", "wild::world", "wild::terrain", "World as Truth"] {
+        assert!(!src.contains(bad), "the bridge reads {bad}");
+    }
+    // Handles can't be read from outside the crate's interface (a private field).
+    let s = include_str!("../src/wild/sense.rs");
+    assert!(s.contains("pub struct Handle(pub(crate) u64)"));
+}
+
+#[test]
+fn the_same_on_any_threads_and_orders() {
+    let n = small(MODE).people();
+    let id: Vec<usize> = (0..n).collect();
+    let rev: Vec<usize> = (0..n).rev().collect();
+    let mut shuf = id.clone();
+    for k in 0..n { let j = (fv_mind_lab::rng::hash(9, k as u64, 0, 0x5) % n as u64) as usize; shuf.swap(k, j); }
+    let run = |threads: usize, order: &[usize]| { let mut s = small(MODE); ticks(&mut s, 150, threads, order); s.state_hash() };
+    let h = run(1, &id);
+    for t in [1, 2, 4, 8] { for o in [&id, &rev, &shuf] { assert_eq!(run(t, o), h, "{t} threads"); } }
+    // And the event-driven schedule.
+    let ev = format!("{MODE}+events");
+    let run_e = |threads: usize, order: &[usize]| { let mut s = small(&ev); ticks(&mut s, 150, threads, order); s.state_hash() };
+    let he = run_e(1, &id);
+    assert_eq!(run_e(4, &shuf), he);
+    assert_ne!(he, h);
+}
+
+#[test]
+fn resumed_equals_unbroken_and_damage_is_refused() {
+    let id: Vec<usize> = (0..small(MODE).people()).collect();
+    for mode in [MODE.to_string(), format!("{MODE}+events")] {
+        let mut a = small(&mode);
+        ticks(&mut a, 400, 1, &id);
+        let mut b = small(&mode);
+        ticks(&mut b, 180, 1, &id);
+        let bytes = save(&mut b, &[7, 8]);
+        let mut l = load(&bytes).expect("loads");
+        assert_eq!(l.extra, vec![7, 8]);
+        // Saving a loaded run gives the same file.
+        assert_eq!(save(&mut l.sim, &[7, 8]), bytes);
+        ticks(&mut l.sim, 220, 4, &id);
+        assert_eq!(l.sim.state_hash(), a.state_hash(), "{mode}: resumed against unbroken");
+        println!("{mode}: checkpoint {} bytes for {} people ({} a person)", bytes.len(), id.len(), bytes.len() / id.len());
+        if mode != MODE { continue; }
+        // Damage.
+        let refused = |b: &[u8]| load(b).is_err();
+        for cut in [0, 10, 36, bytes.len() / 3, bytes.len() / 2, bytes.len() - 1] { assert!(refused(&bytes[..cut]), "cut at {cut}"); }
+        let mut pad = bytes.clone(); pad.push(0); assert!(refused(&pad));
+        for at in [0, 9, 13, 40, bytes.len() / 2, bytes.len() - 12, bytes.len() - 3] { let mut f = bytes.clone(); f[at] ^= 4; assert!(refused(&f), "bit at {at}"); }
+        let mut v = bytes.clone(); v[8] = 9; assert!(refused(&v));
+        // A value changed with the check redone: the state doesn't read, or its hash isn't the stored one.
+        for at in [60, bytes.len() / 3, bytes.len() * 2 / 3] {
+            let mut f = bytes.clone(); f[at] = f[at].wrapping_add(1);
+            let end = f.len() - 8;
+            let mut h = fv_mind_lab::rng::mix(0x3a1d_c4ec_0b17_f11e ^ end as u64);
+            for ch in f[..end].chunks(8) { let mut w = [0u8; 8]; w[..ch.len()].copy_from_slice(ch); h = fv_mind_lab::rng::mix(h ^ u64::from_le_bytes(w)); }
+            f[end..].copy_from_slice(&h.to_le_bytes());
+            assert!(refused(&f), "value at {at}");
+        }
+    }
+}
+
+#[test]
+fn books_balance_and_the_world_moves() {
+    let mut s = small(MODE);
+    s.run_days(2, 2);
+    let (e, w) = s.w.gaps();
+    assert_eq!((e, w), (0, 0), "energy and water books");
+    assert!(s.w.bodies.iter().all(|b| b.core > 20_000 && b.dry >= 0));
+    let m = &s.meas;
+    assert!(m.drinks.iter().sum::<u32>() > 0 && m.bites.iter().sum::<u32>() > 0, "people drink and eat");
+    assert_eq!(s.w.t % TICK, 6 * 3600 % TICK);
+}
+
+#[test]
+fn harness_resumes_in_a_fresh_process() {
+    let exe = env!("CARGO_BIN_EXE_long_run");
+    let dir = std::env::temp_dir().join(format!("fv-wild-harness-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let d = dir.to_str().unwrap();
+    let out = |args: &[&str]| { let o = std::process::Command::new(exe).args(args).output().unwrap(); assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).to_string() };
+    let unbroken = out(&["--world", "wild", "--dir", &format!("{d}/a"), "--mode", MODE, "--seed", "3", "--days", "3", "--every", "1"]);
+    out(&["--world", "wild", "--dir", &format!("{d}/b"), "--mode", MODE, "--seed", "3", "--days", "3", "--every", "1", "--stop-at", "1"]);
+    let resumed = out(&["--dir", &format!("{d}/b"), "--every", "1"]);
+    let h = |s: &str| s.split_whitespace().skip_while(|w| *w != "hash").nth(1).unwrap().to_string();
+    assert_eq!(h(&unbroken), h(&resumed));
+    assert!(resumed.contains("resumed_from Some(1)"), "{resumed}");
+    let status = std::fs::read_to_string(format!("{d}/b/status.json")).unwrap();
+    assert!(status.contains("\"world\": \"wild\"") && status.contains("\"done\": true"));
+    // Damage the newest checkpoint: it is refused and named, and the next older one is used.
+    let ck = format!("{d}/b/ck-000003.bin");
+    let mut b = std::fs::read(&ck).unwrap(); let k = b.len() / 2; b[k] ^= 1; std::fs::write(&ck, &b).unwrap();
+    let again = out(&["--dir", &format!("{d}/b"), "--every", "1"]);
+    assert!(again.contains("resumed_from Some(2)"), "{again}");
+    assert_eq!(h(&again), h(&unbroken));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pinned() {
+    let p = fv_mind_lab::hashes::wild_runs();
+    for (name, h) in &p { println!("{h:#018x}  {name}"); }
+    assert_eq!(p[0].1, PIN_COARSE, "coarse pin");
+    assert_eq!(p[1].1, PIN_EVENTS, "events pin");
+}
+const PIN_COARSE: u64 = 0xaddfbf361d31b98e;
+const PIN_EVENTS: u64 = 0x19199179d2e338bd;

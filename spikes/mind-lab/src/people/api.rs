@@ -62,10 +62,20 @@ pub fn light_at(tick: u32) -> Light {
     if t >= s { return Light { level: 0, east: false }; }
     Light { level: (4000 * t * (s - t) / (s * s)) as i32, east: 2 * t < s }
 }
+thread_local! {
+    /// Long sims (the stand-in world, `wild::bridge`): while a mind's own scene is stepped on this
+    /// thread, the light it senses through the interface. `None` (always, outside the stand-in
+    /// world): the light comes from the scene's clock as before.
+    pub static SENSED_LIGHT: std::cell::Cell<Option<Light>> = const { std::cell::Cell::new(None) };
+}
 impl World {
     /// Round 2, stage 5: the light now (`light_at`).
     /// Round 2, stage 6: with seasons, the day's light follows them (`seasons::Seasons::light`).
-    pub fn light(&self) -> Light { match &self.seasons { Some(s) => s.light(self.tick), None => light_at(self.tick) } }
+    /// Long sims: the sensed light, while a stand-in world's scene is being stepped (`SENSED_LIGHT`).
+    pub fn light(&self) -> Light {
+        if let Some(l) = SENSED_LIGHT.with(|c| c.get()) { return l; }
+        match &self.seasons { Some(s) => s.light(self.tick), None => light_at(self.tick) }
+    }
 }
 
 /// The species' sense of time: which time-of-day node the light points to. Hand-written, as the

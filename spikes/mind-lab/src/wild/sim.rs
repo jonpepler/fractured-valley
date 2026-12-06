@@ -1,0 +1,416 @@
+//! A stand-in run: the world, its people's minds behind the interface, the measures, the state
+//! hash. Building it reads world truth once, to found each mind (what it knows at birth, as every
+//! earlier stage's founding did); after that, minds only ever get feeds.
+//!
+//! **A run's mode** is parts joined by "+":
+//! - the mind (as `village::year::YearSetup::apply_mode`): e.g. `once+sight+rh0+cons+free+grow`,
+//!   and stage E's `clear`, `distance`, `clock`, `seeds`, `mimic`;
+//! - the schedule: `events` (multi-rate, event-driven; the default is today's coarse tick);
+//! - `chores` (the hand-written fire-and-wood layer);
+//! - the world: `small` (a 300 × 240-patch map), `v<N>` (at most N villages), `p<N>` (N people in
+//!   every village), `w<N>` (N wanderers), `nofire`, `nopred`, `nosnap`.
+
+use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
+use super::feed;
+use super::fixed::{dist, roll};
+use super::sense::{Act, Do, Feed, Handle, Outcome, Stuff};
+use super::world::{self, What, World, DAY_S, HEARTH_M, SHELTER_M, TICK};
+use crate::graph::{lt, tag, Anchor};
+use crate::hunt::hunter;
+use crate::mind::{key, Temperament};
+use crate::people::person::{Person, Traits};
+use crate::people::species::{Founding, CALL_HABIT};
+use crate::people::stage5::{S5Config, Stage5};
+use crate::people::world::{self as pw, Bush, Kind, Thing, VillageState, World as Scene, CAMP, DEER_ID, OAK, ROCK, SPRING, STREAM};
+use crate::rng::{hash, StateHasher};
+use crate::store::Store;
+use crate::think::Form;
+use crate::village::life::Life;
+use crate::village::runs::{feelings, unseen, BUSH0};
+use crate::village::year::{bushes_for, village_seed, YearSetup};
+use std::hash::{Hash, Hasher};
+
+/// A run: its mode, seed and length in days.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spec { pub mode: String, pub seed: u64, pub days: u32 }
+impl Spec { pub fn new(mode: &str, seed: u64, days: u32) -> Spec { Spec { mode: mode.into(), seed, days } } }
+
+/// What a mode asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub bridge: BridgeCfg, pub map: (i32, i32), pub vcap: usize, pub per: Option<usize>, pub wanderers: Option<usize>, pub sw: world::Switches }
+impl Setup {
+    pub fn of(mode: &str) -> Setup {
+        let mut y = YearSetup::new(0, 1);
+        y.apply_mode(mode);
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default() };
+        for part in mode.split('+') {
+            let num = |p: &str| p[1..].parse::<usize>().ok();
+            match part {
+                "events" => s.bridge.sched = Sched::Events,
+                "chores" => s.bridge.chores = true,
+                "nonight" => s.bridge.no_night = true,
+                "nohut" => s.bridge.no_hut = true,
+                "small" => s.map = (300, 240),
+                "nofire" => s.sw.fire = false,
+                "nopred" => s.sw.predators = false,
+                "nosnap" => s.sw.snaps = false,
+                _ if part.starts_with('v') && num(part).is_some() => s.vcap = num(part).unwrap(),
+                _ if part.starts_with('p') && num(part).is_some() => s.per = num(part),
+                _ if part.starts_with('w') && num(part).is_some() => s.wanderers = num(part),
+                _ => {}
+            }
+        }
+        s
+    }
+}
+
+/// Needs a place can answer (for "places in play").
+pub const NEED_WATER: u8 = 0;
+pub const NEED_FOOD: u8 = 1;
+pub const NEED_WARMTH: u8 = 2;
+pub const NEED_SHELTER: u8 = 3;
+pub const NEEDS: [&str; 4] = ["water", "food", "warmth", "shelter"];
+
+/// The measures (world truth, never read by a mind).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Measures {
+    /// Per person: (need, place handle, uses), sorted.
+    pub uses: Vec<Vec<(u8, u64, u32)>>,
+    pub bites: Vec<u32>, pub meals: Vec<u32>, pub drinks: Vec<u32>, pub warm: Vec<u32>, pub ate_last: Vec<bool>,
+    /// Strangers: pairs first seen (sorted), and person-days with a stranger in view.
+    pub met: Vec<(u32, u32)>, pub stranger_days: Vec<u32>,
+    /// Trips into another village (entries), and which village each is visiting now (−1 none).
+    pub trips: Vec<u32>, pub visiting: Vec<i32>,
+    /// Person-days with fire heat felt (≥ 1 kW/m²), a predator in view, the core below 35.5 °C.
+    pub fire_days: Vec<u32>, pub pred_days: Vec<u32>, pub cold_days: Vec<u32>,
+    pub today: Vec<u8>, pub stranger_today: Vec<bool>,
+    /// Flights the mind chose; wood fed and fires lit (and failed).
+    pub flee_mind: Vec<u32>, pub fed_g: Vec<i64>, pub lit: Vec<u32>, pub lit_failed: Vec<u32>,
+    pub day: u32,
+}
+
+/// Wall-clock costs (never saved or hashed), nanoseconds.
+#[derive(Clone, Debug, Default)]
+pub struct Cost { pub feeds: u64, pub minds: u64, pub world: u64, pub measures: u64, pub ticks: u64 }
+
+#[derive(Clone, Debug)]
+pub struct Sim {
+    pub spec: Spec,
+    pub setup: Setup,
+    pub w: World,
+    pub folk: Vec<Villager>,
+    pub meas: Measures,
+    /// Each person's home village (`u8::MAX` for none), and each village's hut handle.
+    pub home: Vec<u8>,
+    pub cost: Cost,
+}
+
+/// The founding words of a village's things (the words every earlier stage used).
+const WORDS: [u32; 4] = [STREAM, SPRING, ROCK, OAK];
+
+impl Sim {
+    pub fn build(spec: &Spec) -> Sim {
+        let s = Setup::of(&spec.mode);
+        let seed = spec.seed;
+        let mut w = World::build(seed, s.sw, s.map);
+        let nv = w.terrain.villages.len().min(s.vcap).max(1);
+        let mut sizes: Vec<usize> = (0..nv).map(|k| s.per.unwrap_or(15 + roll(seed, k as u64, 0, 0x5126, 16) as usize)).collect();
+        let nw = s.wanderers.unwrap_or(nv / 2);
+        // A person's look and gossip's "about" are bytes: keep the whole world under 190 people.
+        while sizes.iter().sum::<usize>() + nw > 190 { let k = (0..nv).max_by_key(|&k| (sizes[k], k)).unwrap(); sizes[k] -= 1; }
+        let mut home = vec![];
+        for k in 0..nv {
+            let (hx, hy) = (w.places[w.huts[k].0].x, w.places[w.huts[k].0].y);
+            for j in 0..sizes[k] {
+                let (dx, dy) = (roll(seed, k as u64, j as u64, 0x5e1, 41) as i32 - 20, roll(seed, k as u64, j as u64, 0x5e2, 41) as i32 - 20);
+                w.add_body(hx + dx, hy + dy, k as u8, false);
+                home.push(k as u8);
+            }
+        }
+        for j in 0..nw {
+            let k = j % nv;
+            let (hx, hy) = (w.places[w.huts[k].0].x, w.places[w.huts[k].0].y);
+            w.add_body(hx + 15, hy - 15, k as u8, true);
+            home.push(u8::MAX);
+        }
+        let n = w.bodies.len();
+        let faces: Vec<(u32, u32)> = (0..n).map(|i| (w.bodies[i].face, i as u32)).collect();
+        let sp = crate::people::species::village_people_rh2(n, true, s.cfg.rhythms, !s.cfg.rh_bare);
+        let fv: Vec<(Vec<Vec<i32>>, Vec<Vec<i32>>)> = (0..nv).map(|k| feelings(village_seed(seed, k), sizes[k])).collect();
+        let starts: Vec<usize> = (0..nv).map(|k| sizes[..k].iter().sum()).collect();
+        let folk: Vec<Villager> = (0..n).map(|i| found(&w, &s, seed, i, &home, &starts, &sizes, &fv, &faces, &sp)).collect();
+        let meas = Measures { uses: vec![vec![]; n], bites: vec![0; n], meals: vec![0; n], drinks: vec![0; n], warm: vec![0; n], ate_last: vec![false; n], met: vec![], stranger_days: vec![0; n],
+            trips: vec![0; n], visiting: vec![-1; n], fire_days: vec![0; n], pred_days: vec![0; n], cold_days: vec![0; n], today: vec![0; n], stranger_today: vec![false; n],
+            flee_mind: vec![0; n], fed_g: vec![0; n], lit: vec![0; n], lit_failed: vec![0; n], day: w.day() };
+        Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default() }
+    }
+
+    pub fn day(&self) -> u32 { ((self.w.t - world::START) / DAY_S) as u32 }
+    pub fn people(&self) -> usize { self.folk.len() }
+
+    /// One tick on `threads` threads, visiting people in `order` (a permutation).
+    pub fn step(&mut self, threads: usize, order: &[usize]) {
+        let t0 = std::time::Instant::now();
+        let n = self.folk.len();
+        let w = &self.w;
+        let feeds: Vec<(Feed, Vec<(Handle, super::sense::Felt, super::sense::Look)>, [u16; 4])> = par_map(n, threads, order, |i| feed::build(w, i));
+        let mut fs: Vec<Feed> = Vec::with_capacity(n);
+        for (i, (f, view, smelt)) in feeds.into_iter().enumerate() { feed::delivered(&mut self.w, i, view, smelt); fs.push(f); }
+        let t1 = std::time::Instant::now();
+        let cfg = self.setup.bridge;
+        let alive: Vec<bool> = self.w.bodies.iter().map(|b| b.alive).collect();
+        let fsr = &fs;
+        let mut dos: Vec<Option<Do>> = par_mut(&mut self.folk, threads, order, |i, v| if alive[i] { bridge::step(v, &fsr[i], &cfg) } else { None });
+        let t2 = std::time::Instant::now();
+        for (i, d) in dos.iter().enumerate() { if let Some(Do { act: Act::Flee { .. }, .. }) = d { self.meas.flee_mind[i] += 1; } }
+        let folk = &mut self.folk;
+        self.w.step(&mut dos, &mut |i, d| bridge::reflex(&mut folk[i], d));
+        for (i, b) in self.w.bodies.iter().enumerate() { if !b.alive { self.folk[i].mental.dead = true; } }
+        let t3 = std::time::Instant::now();
+        self.measure(&fs);
+        let t4 = std::time::Instant::now();
+        self.cost.feeds += (t1 - t0).as_nanos() as u64; self.cost.minds += (t2 - t1).as_nanos() as u64; self.cost.world += (t3 - t2).as_nanos() as u64; self.cost.measures += (t4 - t3).as_nanos() as u64; self.cost.ticks += 1;
+    }
+    pub fn run_days(&mut self, days: u32, threads: usize) {
+        let order: Vec<usize> = (0..self.folk.len()).collect();
+        let ticks = days as u64 * DAY_S / TICK;
+        for _ in 0..ticks { self.step(threads, &order); }
+    }
+
+    fn measure(&mut self, fs: &[Feed]) {
+        let w = &self.w;
+        let m = &mut self.meas;
+        let day = w.day();
+        if day != m.day {
+            for i in 0..m.today.len() {
+                if m.today[i] & 1 != 0 { m.fire_days[i] += 1; }
+                if m.today[i] & 2 != 0 { m.pred_days[i] += 1; }
+                if m.today[i] & 4 != 0 { m.cold_days[i] += 1; }
+                if m.stranger_today[i] { m.stranger_days[i] += 1; }
+                m.today[i] = 0; m.stranger_today[i] = false;
+            }
+            m.day = day;
+        }
+        let mut new_met = vec![];
+        for (i, f) in fs.iter().enumerate() {
+            let b = &w.bodies[i];
+            if !b.alive && b.died.is_some_and(|d| d.0 < day) { continue; }
+            let use_ = |need: u8, h: u64, u: &mut Vec<(u8, u64, u32)>| match u.binary_search_by_key(&(need, h), |x| (x.0, x.1)) { Ok(k) => u[k].2 += 1, Err(k) => u.insert(k, (need, h, 1)) };
+            let mut ate = false;
+            for o in &f.outcomes {
+                match *o {
+                    Outcome::Ate { h, .. } => { m.bites[i] += 1; ate = true; use_(NEED_FOOD, h.0, &mut m.uses[i]); }
+                    Outcome::Drank { h, ml } if ml > 0 => { m.drinks[i] += 1; use_(NEED_WATER, h.0, &mut m.uses[i]); }
+                    Outcome::Fed { g, .. } => m.fed_g[i] += g as i64,
+                    Outcome::Lit { caught, .. } => if caught { m.lit[i] += 1 } else { m.lit_failed[i] += 1 },
+                    _ => {}
+                }
+            }
+            if ate && !m.ate_last[i] { m.meals[i] += 1; }
+            m.ate_last[i] = ate;
+            if f.danger_peak.heat >= 1_000 { m.today[i] |= 1; }
+            if f.body.core_mc < 35_500 { m.today[i] |= 4; }
+            for e in &f.events {
+                if let super::sense::Sensed::Appeared { look, .. } = e {
+                    if look.fangs { m.today[i] |= 2; }
+                    if look.stuff == Stuff::Skin {
+                        if let Ok(k) = self.folk[i].mental.faces.binary_search_by_key(&look.face, |x| x.0) {
+                            let j = self.folk[i].mental.faces[k].1 as usize;
+                            if self.home[j] != self.home[i] || self.home[i] == u8::MAX { m.stranger_today[i] = true; new_met.push((i as u32, j as u32)); }
+                        }
+                    }
+                }
+            }
+            if !b.alive { continue; }
+            // Warmth at a fire, shelter for the night.
+            for k in w.made0..w.places.len() {
+                let q = &w.places[k];
+                let d = dist((q.x - b.x) as i64, (q.y - b.y) as i64);
+                match q.what {
+                    What::Hearth(_) if q.lit && d < HEARTH_M as i64 => { m.warm[i] += 1; use_(NEED_WARMTH, q.key, &mut m.uses[i]); }
+                    What::Hut(v) => {
+                        if b.asleep && d <= SHELTER_M as i64 { use_(NEED_SHELTER, q.key, &mut m.uses[i]); }
+                        if self.home[i] != v && d <= 3_000 && m.visiting[i] != v as i32 { m.visiting[i] = v as i32; m.trips[i] += 1; }
+                        if m.visiting[i] == v as i32 && d > 6_000 { m.visiting[i] = -1; }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        new_met.sort_unstable(); new_met.dedup();
+        for p in new_met { if let Err(k) = m.met.binary_search(&p) { m.met.insert(k, p); } }
+    }
+
+    pub fn state_hash(&self) -> u64 {
+        let mut h = StateHasher::new(self.spec.seed);
+        self.w.hash_into(&mut h);
+        for v in &self.folk { v.state_hash().hash(&mut h); }
+        self.meas.hash(&mut h);
+        h.finish()
+    }
+}
+
+/// Map `f` over 0..n on `threads` threads in `order`; results in index order.
+pub fn par_map<T: Send + Default, F: Fn(usize) -> T + Sync>(n: usize, threads: usize, order: &[usize], f: F) -> Vec<T> {
+    let mut out: Vec<T> = (0..n).map(|_| T::default()).collect();
+    if threads <= 1 { for &i in order { out[i] = f(i); } return out; }
+    let chunk = n.div_ceil(threads).max(1);
+    let res: Vec<Vec<(usize, T)>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = order.chunks(chunk).map(|part| { let f = &f; sc.spawn(move || part.iter().map(|&i| (i, f(i))).collect::<Vec<_>>()) }).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (i, t) in res.into_iter().flatten() { out[i] = t; }
+    out
+}
+/// Step each villager with `f` on `threads` threads in `order`; results in index order.
+pub fn par_mut<F: Fn(usize, &mut Villager) -> Option<Do> + Sync>(folk: &mut [Villager], threads: usize, order: &[usize], f: F) -> Vec<Option<Do>> {
+    let n = folk.len();
+    let mut slots: Vec<Option<&mut Villager>> = folk.iter_mut().map(Some).collect();
+    let mut work: Vec<(usize, &mut Villager)> = order.iter().map(|&i| (i, slots[i].take().expect("order is a permutation"))).collect();
+    let mut out = vec![None; n];
+    if threads <= 1 { for (i, v) in work.iter_mut() { out[*i] = f(*i, v); } return out; }
+    let chunk = n.div_ceil(threads).max(1);
+    let res: Vec<Vec<(usize, Option<Do>)>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = work.chunks_mut(chunk).map(|part| { let f = &f; sc.spawn(move || part.iter_mut().map(|(i, v)| (*i, f(*i, v))).collect::<Vec<_>>()) }).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (i, d) in res.into_iter().flatten() { out[i] = d; }
+    out
+}
+
+/// A felt position (felt seconds, in a mind's frame with home at `ORIGIN`) of a world point, for
+/// a body of this pace whose home is at `o`: founding knowledge.
+fn mental(o: (i32, i32), pace: i32, x: i32, y: i32) -> (i64, i64) {
+    (ORIGIN * CELL + (x - o.0) as i64 * 1000 / pace as i64, ORIGIN * CELL + (y - o.1) as i64 * 1000 / pace as i64)
+}
+
+/// Found person `i`: its mind, its scene and what its senses start with.
+#[allow(clippy::too_many_arguments)]
+fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize], sizes: &[usize], fv: &[(Vec<Vec<i32>>, Vec<Vec<i32>>)], faces: &[(u32, u32)], sp: &std::sync::Arc<crate::people::species::People>) -> Villager {
+    let n = w.bodies.len();
+    let b = &w.bodies[i];
+    let k = b.village as usize;
+    let wanderer = home[i] == u8::MAX;
+    let (hut, _) = w.huts[k];
+    let o = (w.places[hut].x, w.places[hut].y);
+    let pace = b.pace;
+    let cellof = |x: i32, y: i32| { let (a, c) = mental(o, pace, x, y); (bridge::cell(a), bridge::cell(c)) };
+    let near = |pred: &dyn Fn(&world::Place) -> bool, r: i64| -> Option<usize> {
+        (0..w.made0).filter(|&q| pred(&w.places[q])).map(|q| (dist((w.places[q].x - o.0) as i64, (w.places[q].y - o.1) as i64), q)).filter(|x| x.0 <= r).min().map(|x| x.1)
+    };
+    // The village's words: its hut, lasting water, water that can fail, a rock, a tree, its bushes.
+    let mut words: Vec<(u32, usize, Kind)> = vec![(CAMP, hut, Kind::Hut)];
+    let picks = [near(&|p| p.what.lasting(), 15_000), near(&|p| p.what.water() && !p.what.lasting(), 10_000), near(&|p| p.what == What::Rock, 10_000), near(&|p| p.what.wood(), 8_000)];
+    for (q, &wd) in picks.iter().zip(WORDS.iter()) {
+        if let Some(q) = *q { if !words.iter().any(|x| x.1 == q) { words.push((wd, q, if wd == STREAM || wd == SPRING { Kind::Water } else if wd == ROCK { Kind::Rock } else { Kind::Oak })); } }
+    }
+    let nk = if wanderer { 6 } else { sizes[k] };
+    let nb = bushes_for(nk).min(25);
+    let mut plants: Vec<(i64, usize)> = (0..w.made0).filter(|&q| matches!(w.places[q].what, What::Plant(_))).map(|q| (dist((w.places[q].x - o.0) as i64, (w.places[q].y - o.1) as i64), q)).filter(|x| x.0 <= 12_000).collect();
+    plants.sort_unstable();
+    for (b2, &(_, q)) in plants.iter().take(nb).enumerate() { words.push((BUSH0 + b2 as u32, q, Kind::Berry)); }
+    // The founding scene: the village's things under their words, everyone in the world.
+    let mut fw = Scene::valley(seed);
+    fw.things = words.iter().map(|&(wd, q, kd)| { let (x, y) = cellof(w.places[q].x, w.places[q].y); Thing { id: wd, kind: kd, name: format!("word {wd}"), x, y, alive: true } }).collect();
+    fw.people = (0..n).map(|j| { let (x, y) = cellof(w.bodies[j].x, w.bodies[j].y); pw::Person { x, y, px: x, py: y, thirst: (w.bodies[j].dry / bridge::THIRST_ML).clamp(0, 1000), asleep: false, drinks: 0, pain: 0, gored: 0, first_drink: None, away: false } }).collect();
+    fw.size = (GRID, GRID);
+    fw.light_drowsy = true;
+    fw.smell = s.cfg.consequences;
+    fw.dozing = vec![false; n];
+    fw.village = Some(Box::new(VillageState { hunger: (0..n).map(|j| (1000 - (w.bodies[j].fed * 1000 / world::FED_CAP) as i32).clamp(0, 1000)).collect(), meals: vec![0; n],
+        bushes: words.iter().filter(|x| x.2 == Kind::Berry).map(|x| Bush { id: x.0, servings: 1, max: 9, regrow: 0 }).collect(), foxes: vec![], voice: false, heal: false, deer_home: vec![], feasts: vec![], boar_hunger: vec![], boar_meals: vec![] }));
+    if s.cfg.rhythms {
+        let mut r = crate::people::rhythms::Rhythms::new(seed, n, &[]);
+        if s.cfg.seeds { for j in 0..n { let sd = crate::people::seeds::Seeds::new(seed, j); r.rate.push(sd.rates); r.cold[j] = sd.levels[0]; r.lonely[j] = sd.levels[1]; r.dirty[j] = sd.levels[2]; } }
+        fw.rhythms = Some(Box::new(r));
+    }
+    // Who knows what (stage 5's chances), feelings (stage 5's within a village; none outside).
+    let h = |q: u64, m: u64| hash(seed, i as u64, q, 0x7113) % m;
+    const CHANCE: [u64; 4] = [850, 400, 600, 600];
+    let mut knows: Vec<u32> = words.iter().filter(|x| WORDS.contains(&x.0)).filter(|x| h(WORDS.iter().position(|&wd| wd == x.0).unwrap() as u64, 1000) < CHANCE[WORDS.iter().position(|&wd| wd == x.0).unwrap()]).map(|x| x.0).collect();
+    let bush_words: Vec<u32> = words.iter().filter(|x| x.2 == Kind::Berry).map(|x| x.0).collect();
+    let nbk = ((2 + h(10, 3) as usize) * bush_words.len() / 6).max(1).min(bush_words.len());
+    let mut bs = bush_words.clone();
+    bs.sort_by_key(|&b2| h(20 + b2 as u64, 1 << 30));
+    knows.extend(bs.into_iter().take(nbk));
+    let same = |j: usize| !wanderer && home[j] == home[i];
+    let (warm, trust): (Vec<i32>, Vec<i32>) = (0..n).map(|j| if j == i { (0, 0) } else if same(j) { (fv[k].0[i - starts[k]][j - starts[k]], fv[k].1[i - starts[k]][j - starts[k]]) } else { (0, 500) }).unzip();
+    let ally: Vec<i32> = warm.iter().map(|&x| if x >= 400 { 300 } else { 0 }).collect();
+    let calls = if h(50, 4) == 0 { 700 } else { CALL_HABIT };
+    let f = Founding { knows, pacing: 2, trust, warmth: warm, spring_dry: false, dry_conf: 900, ally, calls };
+    let t = Temperament::seeded(seed ^ 0x5e7, i as u32);
+    let mut p = Person::new_in(sp, &fw, i, t, &f);
+    p.m.geo.grid_w = GRID; p.m.geo.grid_h = GRID;
+    for j in 0..n { if j != i && !same(j) { unseen(&mut p, j); } }
+    let mut mental_st = Mental::new(faces.to_vec());
+    // Far knowledge: now and then a place in a neighbouring village (year runs' chances), and a
+    // wanderer's round of camps.
+    let mut others: Vec<(i64, usize)> = (0..w.huts.len()).filter(|&v| v != k).map(|v| { let q = &w.places[w.huts[v].0]; (dist((q.x - o.0) as i64, (q.y - o.1) as i64), v) }).collect();
+    others.sort_unstable();
+    let mut far: Vec<(usize, Kind)> = vec![];
+    for &(_, v) in others.iter().take(2) {
+        let vo = (w.places[w.huts[v].0].x, w.places[w.huts[v].0].y);
+        for q in 0..w.made0 {
+            let pl = &w.places[q];
+            if dist((pl.x - vo.0) as i64, (pl.y - vo.1) as i64) > 8_000 { continue; }
+            let chance = match pl.what { x if x.lasting() => 200, x if x.water() => 100, What::Plant(_) => 20, _ => continue };
+            if hash(seed, i as u64, pl.key, 0xfa1) % 1000 < chance { far.push((q, if pl.what.water() { Kind::Water } else { Kind::Berry })); }
+        }
+    }
+    if wanderer {
+        let mut camps = vec![(ORIGIN * CELL, ORIGIN * CELL)];
+        for &(_, v) in others.iter().take(2) { let q = w.huts[v].0; far.push((q, Kind::Hut)); camps.push(mental(o, pace, w.places[q].x, w.places[q].y)); }
+        mental_st.round = Some(Round { camps, next: 0, leave_day: 2 + (hash(seed, i as u64, 0, 0x3a4e) % 5) as u32, going: false });
+    }
+    for &(q, kd) in &far {
+        let pl = &w.places[q];
+        let id = mental_st.next_id; mental_st.next_id += 1;
+        let err = |kk: u64| (hash(seed, i as u64, pl.key ^ kk, 0xfa7) % 9) as i64 - 4;
+        let (mx, my) = mental(o, pace, pl.x, pl.y);
+        let (x, y) = (bridge::cell(mx) + err(1) as i32, bridge::cell(my) + err(2) as i32);
+        let m = &mut p.m;
+        let pi = m.add_place(if kd == Kind::Water { "water far off" } else if kd == Kind::Hut { "a camp far off" } else { "a bush far off" }, x, y, None);
+        if kd != Kind::Hut {
+            let ids = p.ids;
+            let m = &mut p.m;
+            let pn = m.place_nodes[pi];
+            let concept = if kd == Kind::Water { ids.water } else { ids.food };
+            let node = m.store.add_node("far off", 200, tag::FOOD, Some(Anchor::Entity { id, x: x as i16, y: y as i16 }), m.who);
+            for (a, b2, ty, wt) in [(node, concept, lt::KIND, 700), (concept, node, lt::ASSOC, 600), (node, pn, lt::AT, 800), (pn, node, lt::HOLDS, 700)] { m.store.add_link(a, b2, ty, wt, 0); }
+            m.entity_nodes.push((id, node)); m.entity_kinds.push(kd.k());
+        }
+        p.m.expect[pi][key(kd.k(), false)] = 900;
+        mental_st.found(w.handle_of_place(q), id, x as i64 * CELL, y as i64 * CELL, kd.k(), u32::MAX, u32::MAX);
+    }
+    p.traits = Traits { honesty: if h(30, 10) == 0 { 300 } else { 900 }, helpful: 500 + h(31, 501) as i32 };
+    p.m.cfg.prune_places = false; p.m.cfg.expect_at_edge = true; p.m.cfg.food_contingent = true; p.m.cfg.felt_without_sources = true; p.m.cfg.habituate = true;
+    p.m.cfg.sight_options = s.sight;
+    // A third know where the home herd winters.
+    let herd = (0..w.herds.len()).min_by_key(|&q| (dist((w.herds[q].winter.0 - o.0) as i64, (w.herds[q].winter.1 - o.1) as i64), q)).unwrap();
+    let meadow = (h(40, 3) == 0).then(|| cellof(w.herds[herd].winter.0, w.herds[herd].winter.1));
+    hunter::found_for(&mut p, &fw, meadow, 2, Some(DEER_ID));
+    let dk = p.hunt.as_ref().unwrap().k.deer_kind;
+    p.m.store.add_link(dk, sp.ids.food, lt::ASSOC, 500, 0);
+    p.m.young_from = p.m.store.len() as u32;
+    p.village = Some(Box::new(Life { every: 1, base_every: 1, ..Life::default() }));
+    p.stage4_with(true, 0, false, true); p.hunt.as_mut().unwrap().s4.as_mut().unwrap().principled = true;
+    p.model_on = s.model;
+    crate::people::stage5::apply_settle(&mut p, &s.cfg);
+    let mut st = Stage5::new(&p, s.cfg);
+    if s.cfg.seeds { st.seeds = Some(Box::new(crate::people::seeds::Seeds::new(seed, i))); }
+    crate::people::stagee::found(&mut p, &mut st, seed, i);
+    p.s5 = Some(Box::new(st));
+    if s.cfg.big_habits { p.hb_install(); }
+    p.m.cfg.integrate_window = true;
+    // The scene starts with nothing in view: founding things are remembered, not seen.
+    for t in fw.things.iter_mut() { t.alive = false; }
+    for (j, q) in fw.people.iter_mut().enumerate() { if j != i { q.away = true; } }
+    for (ti, &(wd, q, kd)) in words.iter().enumerate() {
+        let (mx, my) = mental(o, pace, w.places[q].x, w.places[q].y);
+        let bi = if kd == Kind::Berry { fw.village.as_ref().unwrap().bushes.iter().position(|b2| b2.id == wd).map_or(u32::MAX, |x| x as u32) } else { u32::MAX };
+        mental_st.found(w.handle_of_place(q), wd, mx, my, kd.k(), ti as u32, bi);
+    }
+    mental_st.me = mental(o, pace, b.x, b.y);
+    Villager { p, scene: fw, mental: mental_st }
+}
+

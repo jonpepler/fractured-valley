@@ -266,3 +266,14 @@ pub fn checkpoint_runs() -> Vec<(&'static str, u64)> {
         ("checkpoint: that file loaded and run 2 more days", l.valley.state_hash()),
     ]
 }
+
+/// The stand-in world (`wild`): a small world of two villages of 8 and a wanderer for a day, today's
+/// coarse tick and the event-driven schedule. One thread (`tests/wild.rs` checks threads and orders).
+pub fn wild_runs() -> Vec<(&'static str, u64)> {
+    use crate::wild::sim::{Sim, Spec};
+    let run = |mode: &str| { let mut s = Sim::build(&Spec::new(mode, 3, 1)); s.run_days(1, 1); s.state_hash() };
+    vec![
+        ("stand-in world: two villages of 8 and a wanderer, a day, coarse (seed 3)", run("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1")),
+        ("stand-in world: the same, event-driven (seed 3)", run("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+events")),
+    ]
+}

@@ -181,3 +181,24 @@ python3 tools/stage5_report.py out/stage5/runsmain.csv out/stage5/daysmain.csv o
 ```
 
 Findings: `research/mind-lab/round-2/05-world-minds.md` in the private store.
+
+## The stand-in world for the long trials (`wild`)
+
+A 2D world several days' walk across (156 × 126 km of 300 m patches, from a seed), fed to today's
+minds only through the mind-facing interface the engine will provide (`wild::sense`; the store's
+`research/mind-lab/world-api.md`). Notes: `research/mind-lab/long-sims/02-stand-in-world.md` in the store.
+
+| Module | What |
+|---|---|
+| `sense` | The interface: ordered sensed changes (appeared, moved, changed, gone, heard, smelt), a danger channel, the body, light and air; acts and their outcomes. No cells, ticks or kind tags. |
+| `terrain`, `world`, `feed` | Hills, ridges, hollows, rivers, lakes, villages; sun and moon light over a day and a year; wind everywhere; weather by terrain; smells carried downwind; seasonal plants, migrating game, predators, gusty wildfire that jumps, hearths that must be fed; bodies with energy and water books; sound. What each body's senses deliver. |
+| `bridge` | Today's minds behind the interface: each owns a scene in its own felt frame; scheduling is a setting (`Sched::Coarse`, `Sched::Events`). |
+| `sim`, `save`, `harness` | Building and stepping a run, measures, checkpoints (`FVWILDCK`), `long_run --world wild`. |
+
+```bash
+cargo test --release --test wild -- --nocapture                      # interface, threads × orders, resume, damage, books, harness, pins
+cargo run --release --bin long_run -- --world wild --dir runs/w1 --mode once+sight+rh0+cons+free+grow+chores --seed 1 --days 90
+cargo run --release --example wild_report -- runs/w1/ck-000090.bin   # the measures
+cargo run --release --example wild_look -- MODE SEED DAYS            # what was generated, day by day
+cargo run --release --example wild_trace -- MODE SEED PERSON TICKS   # one person's senses and choices
+```

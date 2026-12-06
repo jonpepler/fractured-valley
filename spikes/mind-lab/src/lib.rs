@@ -31,3 +31,4 @@ pub mod think2;
 pub mod habits;
 pub mod village;
 pub mod long;
+pub mod wild;

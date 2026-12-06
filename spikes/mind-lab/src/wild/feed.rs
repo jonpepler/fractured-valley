@@ -1,0 +1,176 @@
+//! Perception: what each body's senses deliver, as changes since its last delivery. Built from
+//! the world as it stands at the start of a tick, for every body independently (so any number of
+//! threads, in any order, gives the same feeds), then written back in body order.
+//!
+//! - **Sight** reaches by what a thing is and by the light: far for lakes and fires, less for
+//!   people and plants, and at night only as far as moonlight or firelight allows. Ridges block
+//!   it (a line of sight over the ground, sampled every patch).
+//! - **Hearing**: last tick's sounds, falling 6 dB a doubling of distance, 15 dB more behind a
+//!   ridge; heard from 20 dB (45 dB to wake a sleeper).
+//! - **Smell**: the trace fields at the body's block, with the wind's bearing.
+
+use super::fixed::{bearing, db20, dist};
+use super::sense::*;
+use super::terrain::PATCH;
+use super::world::*;
+
+/// Day sight (m) by what is seen.
+pub const SEE_WATER: i64 = 3_000;
+pub const SEE_MARK: i64 = 2_400;
+pub const SEE_PLANT: i64 = 1_500;
+pub const SEE_BODY: i64 = 1_500;
+pub const SEE_FRUIT: i64 = 600;
+pub const SEE_FLAME: i64 = 6_000;
+pub const SEE_HEARTH: i64 = 4_000;
+/// A sound is heard from this loudness (tenths of a dB); a sleeper wakes from the second.
+pub const HEAR_DB10: i32 = 200;
+pub const WAKE_DB10: i32 = 450;
+
+/// The feed for body `i`, with the new view and smells to write back (read-only on the world).
+pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4]) {
+    let b = &w.bodies[i];
+    let sky = w.sky();
+    let tr = &w.terrain;
+    let p = tr.patch_of(b.x, b.y);
+    let mut view: Vec<(Handle, Felt, Look)> = vec![];
+    if !b.asleep && b.alive {
+        let rain = w.rain_at(p);
+        let by_fire = w.places[w.made0..].iter().any(|q| matches!(q.what, What::Hearth(_)) && q.lit && dist((q.x - b.x) as i64, (q.y - b.y) as i64) < 40);
+        let night_r = (30 + 300 * sky.moon as i64 / 4096).max(if by_fire { 40 } else { 0 });
+        let range = |day: i64| { let r = (day * (sky.level as i64 * 3).min(1000) / 1000).max(night_r); if rain > 300 { r / 2 } else { r } };
+        let felt = |x: i32, y: i32| -> Felt {
+            let (dx, dy) = ((x - b.x) as i64, (y - b.y) as i64);
+            let d = dist(dx, dy);
+            let climb = (tr.ground(x, y) - tr.ground(b.x, b.y)).max(0) as i64;
+            Felt { secs: (d * 1000 / b.pace as i64 + climb * 6) as u32, bearing: (bearing(dx, dy) / 16 * 16) as u16 }
+        };
+        let sees = |x: i32, y: i32, r: i64, top: i32| -> bool {
+            let (dx, dy) = ((x - b.x) as i64, (y - b.y) as i64);
+            if dx.abs() > r || dy.abs() > r { return false; }
+            let d = dist(dx, dy);
+            if d > r { return false; }
+            if d <= 600 { return true; }
+            let eye = tr.ground(b.x, b.y) as i64 + 2;
+            let tgt = tr.ground(x, y) as i64 + top as i64;
+            let n = d / PATCH as i64;
+            (1..n).all(|k| { let (sx, sy) = (b.x as i64 + dx * k / n, b.y as i64 + dy * k / n); let line = eye + (tgt - eye) * k / n; (tr.ground(sx as i32, sy as i32) as i64) <= line + 3 })
+        };
+        let day = w.day();
+        let look_place = |q: &Place, d: i64| -> Look {
+            let mut l = Look::default();
+            match q.what {
+                What::Lake(s) => { l.stuff = Stuff::Water; l.size = if s >= 6 { 6 } else { 4 }; l.water = Some(q.amount as u16); }
+                What::Reach(f) => { l.stuff = Stuff::Water; l.size = if f >= 2_000 { 5 } else { 4 }; l.water = Some(q.amount as u16); }
+                What::Spring => { l.stuff = Stuff::Water; l.size = 2; l.water = Some(q.amount as u16); }
+                What::Rock => { l.stuff = Stuff::Stone; l.size = 4; }
+                What::Tree => { l.stuff = if w.fuel[q.patch as usize] == 0 { Stuff::Ash } else { Stuff::Wood }; l.size = 4; }
+                What::Wood => { l.stuff = if w.fuel[q.patch as usize] == 0 { Stuff::Ash } else { Stuff::Wood }; l.size = 5; }
+                What::Plant(_) => { l.stuff = if day < q.burnt { Stuff::Ash } else { Stuff::Leaf }; l.size = 2; if d <= SEE_FRUIT { l.fruit = Some(q.amount as u16); } }
+                What::Hut(_) => { l.stuff = Stuff::Built; l.size = 3; l.roof = true; }
+                What::Hearth(_) => { l.stuff = Stuff::Stone; l.size = 1; l.glow = if q.lit { 400 } else if w.t.saturating_sub(q.out_at) < HOUR && q.out_at > 0 { 40 } else { 0 }; l.smoke = if q.lit { 300 } else { 0 }; if d <= 300 { l.fruit = Some((q.amount / 1_000).min(u16::MAX as i32) as u16); } }
+                What::Carcass => { l.stuff = Stuff::Meat; l.size = 2; if d <= 300 { l.fruit = Some((q.amount / 1_500) as u16); } l.odour = if day > q.since + 1 { 600 } else { 100 }; }
+            }
+            if q.what.water() && q.amount == 0 { l.stuff = Stuff::Earth; l.cracked = day > q.since + 30; }
+            l
+        };
+        // Natural features near by.
+        let rmax = range(SEE_WATER);
+        let (bx0, by0) = (((b.x as i64 - rmax) / (PATCH * BUCKET) as i64).max(0) as i32, ((b.y as i64 - rmax) / (PATCH * BUCKET) as i64).max(0) as i32);
+        let (bx1, by1) = ((((b.x as i64 + rmax) / (PATCH * BUCKET) as i64) as i32).min(w.bw - 1), (((b.y as i64 + rmax) / (PATCH * BUCKET) as i64) as i32).min(w.buckets.len() as i32 / w.bw - 1));
+        for by in by0..=by1 { for bx in bx0..=bx1 {
+            for &k in &w.buckets[(by * w.bw + bx) as usize] {
+                let q = &w.places[k as usize];
+                let (r, top) = match q.what { What::Lake(_) | What::Reach(_) => (range(SEE_WATER), 0), What::Spring | What::Plant(_) => (range(SEE_PLANT), 3), What::Rock | What::Tree | What::Wood => (range(SEE_MARK), 15), _ => (range(SEE_MARK), 5) };
+                if !sees(q.x, q.y, r, top) { continue; }
+                let d = dist((q.x - b.x) as i64, (q.y - b.y) as i64);
+                view.push((w.handle_of_place(k as usize), felt(q.x, q.y), look_place(q, d)));
+            }
+        } }
+        // Made places.
+        for k in w.made0..w.places.len() {
+            let q = &w.places[k];
+            if !q.on { continue; }
+            let r = match q.what { What::Hearth(_) if q.lit => SEE_HEARTH.max(range(SEE_MARK)), What::Carcass => range(800), _ => range(SEE_MARK) };
+            if !sees(q.x, q.y, r, 4) { continue; }
+            let d = dist((q.x - b.x) as i64, (q.y - b.y) as i64);
+            view.push((w.handle_of_place(k), felt(q.x, q.y), look_place(q, d)));
+        }
+        // Other bodies.
+        for (j, o) in w.bodies.iter().enumerate() {
+            if j == i || !sees(o.x, o.y, range(SEE_BODY), 2) { continue; }
+            let d = dist((o.x - b.x) as i64, (o.y - b.y) as i64);
+            let odour = if d <= 40 { (o.dirt as i64 * (40 - d + 10) / 50).min(1000) as u16 } else { 0 };
+            let l = Look { stuff: Stuff::Skin, size: 2, posture: o.posture, face: o.face, legs: 2, carrying: o.carry > 0, odour, ..Look::default() };
+            view.push((w.handle_of_body(j), felt(o.x, o.y), l));
+        }
+        for (k, h) in w.herds.iter().enumerate() {
+            if h.n <= 0 || !sees(h.x, h.y, range(SEE_BODY), 2) { continue; }
+            let l = Look { stuff: Stuff::Fur, size: 3, posture: if h.ran { Posture::Running } else { Posture::Still }, face: h.face, legs: 4, ..Look::default() };
+            view.push((w.handle_of_herd(k), felt(h.x, h.y), l));
+        }
+        for (k, pk) in w.packs.iter().enumerate() {
+            if !sees(pk.x, pk.y, range(SEE_BODY) * 2 / 3, 1) { continue; }
+            let l = Look { stuff: Stuff::Fur, size: 2, posture: Posture::Walking, face: pk.face, legs: 4, fangs: true, ..Look::default() };
+            view.push((w.handle_of_pack(k), felt(pk.x, pk.y), l));
+        }
+        for f in &w.burning {
+            let (x, y) = tr.centre(f.patch as usize);
+            if !sees(x, y, SEE_FLAME, 60) { continue; }
+            let l = Look { stuff: Stuff::Flame, size: 6, glow: f.heat as u16, smoke: f.heat as u16, ..Look::default() };
+            view.push((w.handle_of_flame(f.patch), felt(x, y), l));
+        }
+    }
+    view.sort_by_key(|v| v.0);
+    view.dedup_by_key(|v| v.0);
+    // Changes against the last delivery.
+    let mut events = vec![];
+    let old = &b.seen;
+    for o in old { if view.binary_search_by_key(&o.0, |v| v.0).is_err() { events.push(Sensed::Gone { h: o.0 }); } }
+    for v in &view {
+        match old.binary_search_by_key(&v.0, |o| o.0) {
+            Err(_) => events.push(Sensed::Appeared { h: v.0, at: v.1, look: v.2 }),
+            Ok(k) => {
+                if old[k].1 != v.1 { events.push(Sensed::Moved { h: v.0, at: v.1 }); }
+                if old[k].2 != v.2 { events.push(Sensed::Changed { h: v.0, look: v.2 }); }
+            }
+        }
+    }
+    // Sounds.
+    for s in &w.heard_now {
+        if s.by == i as u32 + 1 || !b.alive { continue; }
+        let (dx, dy) = ((s.x - b.x) as i64, (s.y - b.y) as i64);
+        if dx.abs() > 12_000 || dy.abs() > 12_000 { continue; }
+        let d = dist(dx, dy).max(1);
+        let blocked = d > 600 && { let eye = tr.ground(b.x, b.y) as i64 + 2; let src = tr.ground(s.x, s.y) as i64 + 2; let n = d / PATCH as i64; (1..n).any(|k| (tr.ground((b.x as i64 + dx * k / n) as i32, (b.y as i64 + dy * k / n) as i32) as i64) > eye + (src - eye) * k / n + 10) };
+        let lv = s.db10 - db20(d as u64) - if blocked { 150 } else { 0 };
+        if lv < if b.asleep { WAKE_DB10 } else { HEAR_DB10 } { continue; }
+        events.push(Sensed::Heard { at: Felt { secs: (d * 1000 / b.pace as i64) as u32, bearing: (bearing(dx, dy) / 16 * 16) as u16 }, loud: (lv / 10) as i16, effort: (s.db10 / 10) as i16, voice: s.voice, words: s.words.clone(), to_me: s.to == b.face });
+    }
+    // Smells.
+    let blk = w.smell_block(p);
+    let mut smelt = [0u16; 4];
+    for (f, sc) in [Scent::Smoke, Scent::Ripe, Scent::People, Scent::Rot].into_iter().enumerate() {
+        let v = ((w.smell[f][blk] as i64 / 4).min(1000) / 100 * 100) as u16;
+        smelt[f] = v;
+        if v != b.smelt[f] && b.alive { events.push(Sensed::Smelt { what: sc, strength: v, from: (w.weather.wind_from / 16 * 16) as u16 }); }
+    }
+    let (mx, my) = b.moved;
+    let md = dist(mx, my);
+    let body = BodyState {
+        fed_kj: (b.fed / 1000) as i32, fed: (b.fed * 1000 / FED_CAP) as u16, fat_kj: (b.fat / 1000) as i32, dry_ml: b.dry, core_mc: b.core, skin_w: b.skin_w,
+        wet: b.wet as u16, dirt: b.dirt as u16, pain: b.pain as u16, wounds: b.wounds, asleep: b.asleep, carrying_g: b.carry as u32,
+        walked: Felt { secs: (md * 1000 / b.pace as i64) as u32, bearing: if md > 0 { bearing(mx, my) as u16 } else { 0 } },
+    };
+    let lit = w.places[w.made0..].iter().any(|q| matches!(q.what, What::Hearth(_)) && q.lit && dist((q.x - b.x) as i64, (q.y - b.y) as i64) < 30);
+    let light = LightSense { level: sky.level as u16, bright_from: sky.az as u16, firelit: lit };
+    let air = AirSense { wind: w.wind_at(p, 0) as u16, from: w.weather.wind_from as u16, rain: w.rain_at(p) as u16, temp_dc: w.temp_dc(p) as i16 };
+    let feed = Feed { felt_secs: (w.t - b.fed_at) as u32, events, body, light, air, danger: b.danger, danger_peak: b.peak, outcomes: b.outcomes.clone() };
+    (feed, view, smelt)
+}
+
+/// Write back what a feed delivered.
+pub fn delivered(w: &mut World, i: usize, view: Vec<(Handle, Felt, Look)>, smelt: [u16; 4]) {
+    let t = w.t;
+    let b = &mut w.bodies[i];
+    b.seen = view; b.smelt = smelt; b.outcomes.clear(); b.moved = (0, 0); b.peak = Danger::default(); b.fed_at = t;
+}

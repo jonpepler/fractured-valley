@@ -1,0 +1,98 @@
+//! `long_run` for the stand-in world (`long_run --world wild`): a run in its own directory, a
+//! checkpoint every in-game month (`ck-DDDDDD.bin`), resumed from the latest one that loads, and a
+//! small `status.json`. The same rules as `long::harness` (kill-safe writes, refused checkpoints
+//! named, a directory holding another run refused).
+
+use super::save::{load, save};
+use super::sim::{Sim, Spec};
+use super::world::Cause;
+use crate::long::harness::{checkpoints, write_atomic, MONTH};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct Opts { pub dir: PathBuf, pub spec: Option<Spec>, pub threads: usize, pub every: u32, pub keep: usize, pub stop_at: Option<u32> }
+impl Opts { pub fn new(dir: impl Into<PathBuf>) -> Opts { Opts { dir: dir.into(), spec: None, threads: 1, every: MONTH, keep: 3, stop_at: None } } }
+
+/// The live numbers the status file shows (cumulative).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Live { pub people: u32, pub alive: u32, pub deaths: [u32; 5], pub meals: u64, pub drinks: u64, pub warm_hours: u64, pub thinks: u64, pub trips: u64, pub strangers: u64, pub flights: u64 }
+pub fn live(s: &Sim) -> Live {
+    let m = &s.meas;
+    let mut deaths = [0u32; 5];
+    for b in &s.w.bodies { if let Some((_, c)) = b.died { deaths[match c { Cause::Cold => 0, Cause::Hunger => 1, Cause::Thirst => 2, Cause::Fire => 3, Cause::Predator => 4 }] += 1; } }
+    Live { people: s.folk.len() as u32, alive: s.w.bodies.iter().filter(|b| b.alive).count() as u32, deaths, meals: m.meals.iter().map(|&x| x as u64).sum(), drinks: m.drinks.iter().map(|&x| x as u64).sum(),
+        warm_hours: m.warm.iter().map(|&x| x as u64).sum::<u64>() / 15, thinks: s.folk.iter().map(|v| v.mental.stats.thinks).sum(), trips: m.trips.iter().map(|&x| x as u64).sum(), strangers: m.met.len() as u64,
+        flights: s.folk.iter().map(|v| v.mental.stats.reflexes).sum::<u64>() + m.flee_mind.iter().map(|&x| x as u64).sum::<u64>() }
+}
+
+fn ck_name(day: u32) -> String { format!("ck-{day:06}.bin") }
+fn spec_text(s: &Spec) -> String { format!("world wild\nmode {}\nseed {}\ndays {}\n", s.mode, s.seed, s.days) }
+fn parse_spec(t: &str) -> Option<Spec> {
+    let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix(' ')).map(|r| r.trim().to_string()));
+    if get("world")? != "wild" { return None; }
+    Some(Spec { mode: get("mode")?, seed: get("seed")?.parse().ok()?, days: get("days")?.parse().ok()? })
+}
+/// Is this directory a stand-in world run?
+pub fn is_wild(dir: &Path) -> bool { fs::read_to_string(dir.join("spec.txt")).is_ok_and(|t| t.lines().any(|l| l.trim() == "world wild")) }
+
+#[derive(Clone, Debug)]
+pub struct Outcome { pub spec: Spec, pub resumed_from: Option<u32>, pub refused: Vec<(u32, String)>, pub day: u32, pub hash: u64, pub done: bool, pub live: Live }
+
+pub fn run(o: &Opts) -> Result<Outcome, String> {
+    fs::create_dir_all(&o.dir).map_err(|e| format!("can't make {}: {e}", o.dir.display()))?;
+    let spec_path = o.dir.join("spec.txt");
+    let on_disk = fs::read_to_string(&spec_path).ok().map(|t| parse_spec(&t).ok_or_else(|| format!("{} doesn't read as a stand-in world run", spec_path.display()))).transpose()?;
+    let spec = match (&on_disk, &o.spec) {
+        (Some(a), Some(b)) if a != b => return Err(format!("{} holds another run ({a:?}, asked {b:?})", o.dir.display())),
+        (Some(a), _) => a.clone(),
+        (None, Some(b)) => { write_atomic(&spec_path, spec_text(b).as_bytes()).map_err(|e| e.to_string())?; b.clone() }
+        (None, None) => return Err(format!("no run in {} and no spec given", o.dir.display())),
+    };
+    let mut refused = vec![];
+    let mut start: Option<(u32, Sim, Vec<i64>)> = None;
+    for (day, path) in checkpoints(&o.dir) {
+        match fs::read(&path).map_err(|e| e.to_string()).and_then(|b| load(&b).map_err(|e| e.0)) {
+            Ok(l) if l.sim.spec == spec && l.sim.day() == day => { start = Some((day, l.sim, l.extra)); break; }
+            Ok(_) => refused.push((day, "another run's checkpoint, or the wrong day".to_string())),
+            Err(e) => refused.push((day, e)),
+        }
+    }
+    let resumed_from = start.as_ref().map(|s| s.0);
+    let (mut day, mut s, extra) = start.unwrap_or_else(|| (0, Sim::build(&spec), vec![]));
+    let mut month0 = if extra.len() >= 3 { (extra[0] as u64, extra[1] as u64, extra[2] as u32) } else { let l = live(&s); (l.meals, l.drinks, day) };
+    let end = o.stop_at.map_or(spec.days, |x| x.min(spec.days));
+    let t0 = std::time::Instant::now();
+    let day0 = day;
+    let mut last_ck = resumed_from.map(|d| (d, s.state_hash()));
+    let status = |s: &Sim, day: u32, last_ck: Option<(u32, u64)>, month0: (u64, u64, u32)| {
+        let l = live(s);
+        let secs = t0.elapsed().as_secs_f64();
+        let rate = if secs > 0.0 { (day - day0) as f64 / secs * 3600.0 } else { 0.0 };
+        let eta = if rate > 0.0 { (spec.days - day) as f64 / rate } else { -1.0 };
+        let pd = ((day - month0.2).max(1) * l.alive.max(1)) as f64;
+        let ck = last_ck.map_or("null".to_string(), |(d, h)| format!("{{\"day\": {d}, \"hash\": \"{h:#018x}\"}}"));
+        let rf: Vec<String> = refused.iter().map(|(d, e)| format!("{{\"day\": {d}, \"why\": \"{}\"}}", e.replace('"', "'"))).collect();
+        let txt = format!("{{\n  \"world\": \"wild\", \"mode\": \"{}\", \"seed\": {}, \"days\": {},\n  \"day\": {day}, \"date\": \"year {}, month {} ({} days done)\", \"done\": {},\n  \"hash\": \"{:#018x}\",\n  \"last_checkpoint\": {ck},\n  \"resumed_from\": {},\n  \"refused\": [{}],\n  \"game_days_per_hour\": {:.1}, \"hours_left\": {:.1},\n  \"people\": {}, \"alive\": {}, \"deaths\": {{\"cold\": {}, \"hunger\": {}, \"thirst\": {}, \"fire\": {}, \"predator\": {}}},\n  \"meals\": {}, \"drinks\": {}, \"warm_hours\": {}, \"thinks\": {}, \"trips\": {}, \"strangers_met\": {}, \"flights\": {},\n  \"since_last_checkpoint\": {{\"meals_per_person_day\": {:.2}, \"drinks_per_person_day\": {:.2}}}\n}}\n",
+            spec.mode, spec.seed, spec.days, day / 360 + 1, day % 360 / MONTH + 1, day, day >= spec.days, s.state_hash(), resumed_from.map_or("null".to_string(), |d| d.to_string()), rf.join(", "), rate, eta,
+            l.people, l.alive, l.deaths[0], l.deaths[1], l.deaths[2], l.deaths[3], l.deaths[4], l.meals, l.drinks, l.warm_hours, l.thinks, l.trips, l.strangers, l.flights,
+            (l.meals - month0.0) as f64 / pd, (l.drinks - month0.1) as f64 / pd);
+        let _ = write_atomic(&o.dir.join("status.json"), txt.as_bytes());
+    };
+    status(&s, day, last_ck, month0);
+    while day < end {
+        s.run_days(1, o.threads);
+        day += 1;
+        if day % o.every == 0 || day == spec.days {
+            let l = live(&s);
+            let b = save(&mut s, &[l.meals as i64, l.drinks as i64, day as i64]);
+            write_atomic(&o.dir.join(ck_name(day)), &b).map_err(|e| format!("checkpoint at day {day}: {e}"))?;
+            for (_, old) in checkpoints(&o.dir).into_iter().skip(o.keep.max(1)) { let _ = fs::remove_file(old); }
+            last_ck = Some((day, s.state_hash()));
+            status(&s, day, last_ck, month0);
+            month0 = (l.meals, l.drinks, day);
+        } else { status(&s, day, last_ck, month0); }
+    }
+    let l = live(&s);
+    Ok(Outcome { spec: spec.clone(), resumed_from, refused, day, hash: s.state_hash(), done: day >= spec.days, live: l })
+}

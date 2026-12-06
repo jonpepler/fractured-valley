@@ -452,3 +452,8 @@ inplace!(crate::people::person::Person {
     hunt, village, rel, heard_buf, s5,
 } skip { ids });
 inplace!(crate::people::sim::Valley { w, folk, beasts, deer_minds, fox_minds, every_applied } skip { record, frames, snapshots, brain_ns });
+
+// The macros, for other modules' types (the stand-in world's checkpoints, `wild::save`).
+pub(crate) use fresh;
+pub(crate) use inplace;
+pub(crate) use units;
