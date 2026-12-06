@@ -3,7 +3,10 @@
 //! drift with what happens to them or what the people near them do. Odd individuals (day
 //! nappers, homebodies) are welcome.
 //!
-//! Per person (per mille of the old value unless said; started at `hash(seed, person, salt)`):
+//! Per person (per mille of the old value unless said; started at `hash(seed, person, salt)`).
+//! (Review D, M5) how fast each drifts is seeded too (`pace`): below, "1/16" and the like are the
+//! first version's paces, now 1/8..1/32 per person (the way back: half as fast). The ends
+//! (`LO`, `HI`, 600, 1250), `NAP_AT` and each rule's direction are hand-written.
 //! - `fire`: how much sitting at the evening fire together warms me to them (`rhythms::EV_FIRE`),
 //!   750..1250. **Drifts with company there**: an evening at the fire with others moves it 1/16 of
 //!   the way to `HI`; an evening at the fire alone, 1/16 of the way to `LO`.
@@ -30,6 +33,9 @@ const SALT: u64 = 0x5eed;
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct Seeds {
     pub fire: i32, pub smell: i32, pub nap: i32, pub others_min: u32, pub rates: [i32; 3], pub levels: [i32; 3],
+    /// (Review D, M5) how quickly each of fire, smell and nap drifts: the share of the way moved a
+    /// step is 1/pace (8..32, seeded; the first version was 16, 32 and 32 for everyone).
+    pub pace: [i32; 3],
     /// Where fire, smell and nap started (for drifting back, and measures).
     pub start: [i32; 3],
     /// Today: napped.
@@ -44,15 +50,16 @@ impl Seeds {
         let (fire, smell) = (spread(seed, i, 1), spread(seed, i, 2));
         let nap = 600 + (hash(seed, i as u64, SALT, 3) % 501) as i32;
         let others_min = ((super::grow::OTHERS_MIN as i32 * spread(seed, i, 4) + 500) / 1000) as u32;
-        Seeds { fire, smell, nap, others_min, rates: [spread(seed, i, 5), spread(seed, i, 6), spread(seed, i, 7)], levels: [8, 9, 10].map(|k| (hash(seed, i as u64, SALT, k) % 301) as i32), start: [fire, smell, nap], napped: false }
+        Seeds { fire, smell, nap, others_min, rates: [spread(seed, i, 5), spread(seed, i, 6), spread(seed, i, 7)], levels: [8, 9, 10].map(|k| (hash(seed, i as u64, SALT, k) % 301) as i32), pace: [11, 12, 13].map(|k| 8 + (hash(seed, i as u64, SALT, k) % 25) as i32), start: [fire, smell, nap], napped: false }
     }
     pub fn naps(&self) -> bool { self.nap >= NAP_AT }
     /// A night: the drifts (see the module).
     pub fn night(&mut self, fire_with: Option<bool>, smelt: bool) {
         let to = |x: i32, t: i32, k: i32| x + (t - x) / k;
-        match fire_with { Some(true) => self.fire = to(self.fire, HI, 16), Some(false) => self.fire = to(self.fire, LO, 16), None => {} }
-        self.smell = if smelt { to(self.smell, LO, 32) } else { to(self.smell, self.start[1], 64) };
-        self.nap = if self.napped { to(self.nap, 1250, 32) } else { to(self.nap, 600, 64) };
+        let p = self.pace;
+        match fire_with { Some(true) => self.fire = to(self.fire, HI, p[0]), Some(false) => self.fire = to(self.fire, LO, p[0]), None => {} }
+        self.smell = if smelt { to(self.smell, LO, p[1]) } else { to(self.smell, self.start[1], 2 * p[1]) };
+        self.nap = if self.napped { to(self.nap, 1250, p[2]) } else { to(self.nap, 600, 2 * p[2]) };
         self.napped = false;
     }
 }

@@ -247,9 +247,7 @@ impl Person {
     pub fn night(&mut self, s: &Sense) {
         // Habits S1 and S2 (only when on): where I lie down to sleep, before the mind sleeps.
         if self.s5.is_some() { self.hb_night(s.body.x, s.body.y, s.tick); self.chain_night(s.body.x, s.body.y, s.tick); }
-        let keep = self.hb_links_before_night();
         self.m.night(s);
-        self.hb_links_after_night(&keep);
         if self.s5.is_some() { self.s5_night(s.tick); }
         for j in 0..self.rel.len() {
             if j == self.i || self.pnode[j] == u32::MAX { continue; }

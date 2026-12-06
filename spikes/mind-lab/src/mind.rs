@@ -549,6 +549,8 @@ pub struct Report {
     pub scores: Vec<(u32, i32, i32)>,
     pub action: Option<Action>,
     pub why: String,
+    /// (Review D, H1; a measure) `think::Activation::lead_at` of the last think.
+    pub lead_at: u32,
     pub hops_run: u32,
     pub frontier_cap: usize,
     pub visits: u32,
@@ -663,6 +665,10 @@ pub struct Mind<S: Store = Runtime> {
     /// Round 2 (9.8): nodes the mind has a word for (a person's landmarks), sorted: they never go
     /// dormant (the word keeps them).
     pub named: Vec<u32>,
+    /// Habits stage D (12.20; review D, M4): habit nodes stored, not weakened (sorted): the night
+    /// neither fades nor prunes their links out, and they never go dormant (their dormancy is their
+    /// access weight, `bighabit`). Empty unless `S5Config::stored`.
+    pub stored_nodes: Vec<u32>,
     /// Round 2, stage 3: think shallowly, every think cut as stress of this cut would cut it (per
     /// mille; 0: full depth). Hashed only when set.
     pub depth_cut: i32,
@@ -747,6 +753,7 @@ impl<S: Store> Hash for Mind<S> {
         if !self.social.is_empty() { self.social.hash(h); self.rel_to.hash(h); }
         if !self.cold.is_empty() || self.dormancy != (0, 0) { self.cold.hash(h); self.dormancy.hash(h); }
         if !self.named.is_empty() { self.named.hash(h); }
+        if !self.stored_nodes.is_empty() { 0x5du8.hash(h); self.stored_nodes.hash(h); }
         if self.cfg.dormancy && self.place_seen.len() > 0 && !self.cfg.prune_places { self.place_seen.hash(h); }
     }
 }
@@ -790,7 +797,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0,
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0,
         };
         m.young_from = m.store.len() as u32;
         for &(pi, k) in &sp.expect { m.expect[pi][key(k, false)] = 900; }
@@ -818,7 +825,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -1498,7 +1505,7 @@ impl<S: Store> Mind<S> {
         let mut hops = vec![];
         let tr = if self.trace { Some(&mut hops) } else { None };
         let ws = if self.cfg.think_v2 { crate::think2::think(&self.store, st, &self.mods, &inject, &p, tr) } else { think::think(&self.store, st, &self.mods, &inject, &p, tr) };
-        rep.hops_run = st.hops_run; rep.frontier_cap = p.frontier; rep.visits = st.visits;
+        rep.hops_run = st.hops_run; rep.lead_at = st.lead_at; rep.frontier_cap = p.frontier; rep.visits = st.visits;
         self.mods.stress -= self.mods.stress / 40 + (self.mods.stress > 0) as i32;
         if let Some(x) = self.held.pin_stress { self.mods.stress = x; }
         // Stage 3: an intent out of the workspace for long enough is dropped.
@@ -2221,7 +2228,7 @@ impl<S: Store> Mind<S> {
         }
         let mut cold_now = 0;
         for x in yf..n {
-            if live[(x - yf) as usize] || self.cold.iter().any(|d| d.node == x) || self.is_social(x) || self.named.binary_search(&x).is_ok() || self.held.intent == Some(x) { continue; }
+            if live[(x - yf) as usize] || self.cold.iter().any(|d| d.node == x) || self.is_social(x) || self.named.binary_search(&x).is_ok() || self.held.intent == Some(x) || self.stored_nodes.binary_search(&x).is_ok() { continue; }
             if self.last.ws.contains(&x) || self.last.percepts.iter().any(|p| p.node == x) || self.plan.expects.iter().any(|e| e.node == x || e.intent == x) { continue; }
             if let Some(pi) = self.place_nodes.iter().position(|&p| p == x) {
                 if !self.place_learnt(pi) || self.nights < self.place_seen[pi] + PRUNE_NIGHTS || self.expect[pi].iter().any(|&e| e as i32 >= IGNORE_BELOW) { continue; }
@@ -2312,6 +2319,8 @@ impl<S: Store> Mind<S> {
         if self.cfg.own_fade.iter().all(|&f| f == 0) { return (0, 0); }
         let (mut faded, mut gone) = (0, vec![]);
         for u in self.store.own_sources() {
+            // (Habits stage D, 12.20) a stored habit's links out keep their strength.
+            if !self.stored_nodes.is_empty() && self.stored_nodes.binary_search(&u).is_ok() { continue; }
             let bd = self.store.base_degree(u);
             for l in self.store.links_vec(u).into_iter().skip(bd) {
                 // (Round 2: a source or told link is never founding knowledge, even between two

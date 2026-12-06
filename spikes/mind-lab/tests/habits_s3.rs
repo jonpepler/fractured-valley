@@ -121,7 +121,12 @@ use fv_mind_lab::village::year::{run_measured, YearSetup};
 // The sixth (stage C) moved once after review C: dozers aren't met at the fire (L7), and a faded
 // link is remade weak to relearn (H1). Was 0x47afd87e4354fd8a.
 // Stage D added the last two (every stage D switch off by default: the first six did not move).
-const PINNED: [u64; 8] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x90fd1c003fc27f1d, 0xc9fc4ee6d47fd230, 0x71763a405d80df60];
+// Both moved after review D (they run with `stored`, `judged` and `seeds` on): judged checks are no
+// longer fluency evidence and "came to me" means their own move or speech to me (H2, M1); stored
+// links are kept at the source and a waking counts only when the habit fires (M4); the seeds'
+// drift paces are seeded (M5). Were 0xc9fc4ee6d47fd230, 0x71763a405d80df60 (and before the
+// seeded starting levels, 0x49929a622836ae8a, 0xe5a46f5845124bac).
+const PINNED: [u64; 8] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x90fd1c003fc27f1d, 0x7419d44010b49de3, 0x2079afe8697db13a];
 
 #[test]
 fn habits_s3_runs_give_identical_pinned_hashes() {
@@ -161,7 +166,7 @@ fn habits_s3_same_hash_on_any_thread_count_and_any_order() {
     let h = |m: &str| { let mut s = Setup::new(5, n, 3); s.apply_mode(m); run(&s, 1, None).0.hash };
     let base = h("s5+once+sight");
     let mut seen = vec![base];
-    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0", "rh0+free+grow", "rh0+cons", "rh0+cons+free+grow", "rh0+cons+free+grow+settle", "rh0+cons+free+grow+stored", "rh0+cons+free+grow+judged", "rh0+cons+free+grow+seeds"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
+    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0", "rh0+free+grow", "rh0+cons", "rh0+cons+free+grow", "rh0+cons+free+grow+settle", "rh0+cons+free+grow+settle2", "rh0+cons+free+grow+stored", "rh0+cons+free+grow+judged", "rh0+cons+free+grow+seeds"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
 }
 
 /// With rhythms on, recording chains still changes no choice (the lives are tick for tick the same).
@@ -237,12 +242,17 @@ fn places_are_said_in_words() {
     let mut s = Setup::new(2, 12, 14); s.apply_mode("s5+once+sight+rh0+cons+free+grow");
     let (_, v) = run(&s, 1, None);
     let mut said = std::collections::BTreeSet::new();
+    let (mut dup, mut learnt) = (0, 0);
     for p in &v.folk {
+        let mut mine = std::collections::BTreeMap::new();
         for pi in 0..p.m.place_nodes.len() {
             let w = p.place_words(pi);
             assert!(!w.chars().any(|c| c.is_ascii_digit()), "person {}: {w}", p.i);
+            if p.m.place_learnt(pi) { learnt += 1; *mine.entry(w.clone()).or_insert(0) += 1; }
             said.insert(w);
         }
+        // (Review D, L4) a mind's learnt places read apart.
+        dup += mine.values().filter(|&&k| k > 1).map(|k| k - 1).sum::<usize>();
         let Some(b) = p.s5().and_then(|x| x.big.as_ref()) else { continue };
         for h in 0..b.habits.len() {
             let o = b.origin[h];
@@ -257,7 +267,8 @@ fn places_are_said_in_words() {
             println!("{belief}");
         }
     }
-    println!("{} different place phrases, e.g. {:?}", said.len(), said.iter().take(8).collect::<Vec<_>>());
+    println!("{} different place phrases, e.g. {:?}; {dup} of {learnt} learnt places read as another of the same mind's", said.len(), said.iter().take(8).collect::<Vec<_>>());
+    assert!(dup * 50 <= learnt, "places not told apart: {dup} of {learnt}");
 }
 
 /// Stage D (12.16): a think ends once its choice has settled. With `settle` every person reads fewer

@@ -112,21 +112,25 @@ pub struct Params {
     /// hop runs). `k > 0`: think v2 stops early once the same place has led the places in thought,
     /// by at least `SETTLE_MARGIN` per mille over the next, for `k` hops running.
     pub settle: u8,
+    /// 12.16: how far (per mille) the leading place must be ahead of the next to count as clear.
+    /// (Review D, H1: a stricter margin and a longer window give a think room to settle sooner
+    /// or later; the first setting stopped 98.5% of thinks at the earliest hop allowed.)
+    pub settle_margin: i32,
 }
-/// 12.16: how far the leading place must be ahead of the next (per mille) to count as settled.
-pub const SETTLE_MARGIN: i64 = 200;
+/// 12.16: the first setting's margin (per mille).
+pub const SETTLE_MARGIN: i32 = 200;
 // Hashed field by field as the derive did; stage D's field only when on (so every earlier mind
 // keeps its pinned hash).
 impl std::hash::Hash for Params {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         self.hops.hash(h); self.frontier.hash(h); self.hop_decay.hash(h); self.persist.hash(h); self.carry_spread.hash(h); self.min_act.hash(h); self.max_act.hash(h);
         self.ws_k.hash(h); self.active_cap.hash(h); self.budget.hash(h); self.exact.hash(h); self.index_ties.hash(h);
-        if self.settle != 0 { 0xD1u8.hash(h); self.settle.hash(h); }
+        if self.settle != 0 { 0xD1u8.hash(h); self.settle.hash(h); if self.settle_margin != SETTLE_MARGIN { self.settle_margin.hash(h); } }
     }
 }
 impl Default for Params {
     fn default() -> Self {
-        Params { hops: 4, frontier: 48, hop_decay: 550, persist: 500, carry_spread: 300, min_act: 6, max_act: 4000, ws_k: 8, active_cap: 256, budget: 6000, exact: false, index_ties: false, settle: 0 }
+        Params { hops: 4, frontier: 48, hop_decay: 550, persist: 500, carry_spread: 300, min_act: 6, max_act: 4000, ws_k: 8, active_cap: 256, budget: 6000, exact: false, index_ties: false, settle: 0, settle_margin: SETTLE_MARGIN }
     }
 }
 
@@ -255,9 +259,15 @@ pub struct Activation {
     /// Links visited and hops run in the last think.
     pub visits: u32,
     pub hops_run: u32,
+    /// (Review D, H1; a measure, only with `LEAD_PROBE` on) the first hop end from which the
+    /// leading place stayed the same and clear (`SETTLE_MARGIN`) to the end of the think; one past
+    /// the hops run if it never did; 0 with no place in thought.
+    pub lead_at: u32,
 }
 
 thread_local! {
+    /// (Review D, H1) a measure only: work out `Activation::lead_at` in think v2 (off: no cost).
+    pub static LEAD_PROBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SCRATCH: std::cell::RefCell<Activation> = std::cell::RefCell::new(Activation::default());
 }
 
@@ -307,6 +317,8 @@ impl Activation {
 /// a capped frontier, and return the workspace (the top-k). If `trace` is given, each hop's
 /// frontier and largest flows are recorded.
 pub fn think<F: Form + ?Sized>(f: &F, st: &mut Activation, m: &Mods, inject: &[(u32, i32)], p: &Params, trace: Option<&mut Vec<Hop>>) -> Vec<u32> {
+    // (Review D, L6) the old think has no early stop on a settled choice (12.16): refuse it rather than ignore it.
+    assert_eq!(p.settle, 0, "think v1 has no early stop on a settled choice (12.16)");
     if !TIME_THINK.load(std::sync::atomic::Ordering::Relaxed) { return think_inner(f, st, m, inject, p, trace); }
     let t0 = std::time::Instant::now();
     let ws = think_inner(f, st, m, inject, p, trace);

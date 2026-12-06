@@ -349,6 +349,8 @@ pub fn think_in<F: Form + ?Sized>(f: &F, view: Option<&View>, st: &mut Activatio
     let mut visits = 0u32;
     let mut hops_run = 0u32;
     let (mut settle_lead, mut settled) = (u32::MAX, 0u32);
+    let probe = crate::think::LEAD_PROBE.with(|c| c.get());
+    let mut leads: Vec<(u32, bool)> = vec![];
     let mut buf: Vec<Edge> = vec![];
     let mut local: Patch;
     for _ in 0..p.hops {
@@ -404,6 +406,15 @@ pub fn think_in<F: Form + ?Sized>(f: &F, view: Option<&View>, st: &mut Activatio
             t.push(Hop { frontier: fr, flows });
         }
         frontier = next;
+        if probe {
+            let (mut lead, mut second) = ((-1i32, 0u64, u32::MAX), 0i32);
+            for &u in &st.active {
+                if f.tags(u) & crate::graph::tag::PLACE == 0 { continue; }
+                let (a, t) = (st.act[u as usize], crate::think::tie(f, p, u));
+                if a > lead.0 || (a == lead.0 && t < lead.1) { second = second.max(lead.0); lead = (a, t, u); } else { second = second.max(a); }
+            }
+            leads.push((lead.2, lead.0 > 0 && lead.0 as i64 * 1000 >= second as i64 * (1000 + crate::think::SETTLE_MARGIN as i64)));
+        }
         // 12.16: stop once the choice has settled (same leading place, clearly ahead, `settle` hops running).
         if p.settle > 0 {
             // The leading place (ties to the lower stable key) and the best of the rest.
@@ -413,7 +424,7 @@ pub fn think_in<F: Form + ?Sized>(f: &F, view: Option<&View>, st: &mut Activatio
                 let (a, t) = (st.act[u as usize], crate::think::tie(f, p, u));
                 if a > lead.0 || (a == lead.0 && t < lead.1) { second = second.max(lead.0); lead = (a, t, u); } else { second = second.max(a); }
             }
-            let clear = lead.0 > 0 && lead.0 as i64 * 1000 >= second as i64 * (1000 + crate::think::SETTLE_MARGIN);
+            let clear = lead.0 > 0 && lead.0 as i64 * 1000 >= second as i64 * (1000 + p.settle_margin as i64);
             settled = if clear && lead.2 == settle_lead { settled + 1 } else { 0 };
             settle_lead = if clear { lead.2 } else { u32::MAX };
             if settled >= p.settle as u32 { break; }
@@ -442,6 +453,14 @@ pub fn think_in<F: Form + ?Sized>(f: &F, view: Option<&View>, st: &mut Activatio
     keep_top(f, &mut ws, p.ws_k);
     ws.sort_unstable_by_key(|&(u, a)| rank_key(f, u, a));
     st.visits = visits; st.hops_run = hops_run;
+    if probe {
+        let last = leads.last().copied();
+        st.lead_at = match last { None | Some((u32::MAX, _)) => 0, Some((l, _)) => {
+            let mut k = leads.len();
+            while k > 0 && leads[k - 1].0 == l && leads[k - 1].1 { k -= 1; }
+            (k + 1) as u32
+        } };
+    }
     if flags & SAT_INJECT != 0 { s.sat_inject += 1; }
     if flags & SAT_FRONT != 0 { s.sat_front += 1; }
     if flags & SAT_INC != 0 { s.sat_inc += 1; }

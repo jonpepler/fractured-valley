@@ -140,6 +140,7 @@ impl YearSetup {
                 "grownull" => { self.cfg.big_habits = true; self.cfg.listen = true; self.cfg.grow = true; self.cfg.chains = true; self.cfg.cheap_tell = true; self.cfg.grow_null = true; }
                 "skip" => self.cfg.stand_in = true,
                 "settle" => self.cfg.settle = true,
+                "settle2" => self.cfg.settle2 = true,
                 "stored" => self.cfg.stored = true,
                 "judged" => self.cfg.judged = true,
                 "seeds" => self.cfg.seeds = true,
@@ -320,7 +321,7 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
         p.village = Some(Box::new(Life { every: 1, base_every: 1, ..Life::default() }));
         p.stage4_with(true, 0, false, true); p.hunt.as_mut().unwrap().s4.as_mut().unwrap().principled = true;
         p.model_on = s.model;
-        if s.cfg.settle { p.m.params.settle = crate::people::stage5::SETTLE_HOPS; }
+        crate::people::stage5::apply_settle(&mut p, &s.cfg);
         let mut st = Stage5::new(&p, s.cfg);
         if s.cfg.seeds { st.seeds = Some(Box::new(crate::people::seeds::Seeds::new(s.seed, i))); }
         p.s5 = Some(Box::new(st));

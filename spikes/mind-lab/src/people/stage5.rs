@@ -118,6 +118,8 @@ pub struct S5Config {
     /// Habits stage D (12.16): every person's think ends once its choice has settled
     /// (`think::Params::settle`, set to `SETTLE_HOPS`).
     pub settle: bool,
+    /// (Review D, H1) the second setting of `settle` (see `SETTLE2_HOPS`).
+    pub settle2: bool,
     /// Habits stage D (12.20): habits are stored, not weakened (`bighabit`'s access weight).
     pub stored: bool,
     /// Habits stage D (12.17): feeling judged, only through what the mind already has (its models
@@ -126,10 +128,22 @@ pub struct S5Config {
     /// Habits stage D (12.19): the hand-picked values are per-person seeds that drift.
     pub seeds: bool,
 }
-/// 12.16: the same clear leader for this many hops running ends a think.
+/// 12.16: the same clear leader for this many hops running ends a think (`settle`: the first
+/// setting, 20% ahead; it stops nearly every think at hop 2, the earliest it allows).
 pub const SETTLE_HOPS: u8 = 1;
+/// (Review D, H1) the second setting (`settle2`): the same leader, 50% ahead, at three hop ends
+/// running, checked from the first hop, in a think of up to `SETTLE2_MAX_HOPS` hops: room to
+/// settle at hop 3 or as late as hop 8.
+pub const SETTLE2_HOPS: u8 = 2;
+pub const SETTLE2_MARGIN: i32 = 500;
+pub const SETTLE2_MAX_HOPS: usize = 8;
+/// 12.16: set a person's think to end once settled, by the setting on (`settle`, `settle2`).
+pub fn apply_settle(p: &mut Person, cfg: &S5Config) {
+    if cfg.settle2 { p.m.params.settle = SETTLE2_HOPS; p.m.params.settle_margin = SETTLE2_MARGIN; p.m.params.hops = SETTLE2_MAX_HOPS; }
+    else if cfg.settle { p.m.params.settle = SETTLE_HOPS; }
+}
 impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false, big_quiet: 0,
-    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, credit_free: false, consequences: false, settle: false, stored: false, judged: false, seeds: false } } }
+    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, credit_free: false, consequences: false, settle: false, settle2: false, stored: false, judged: false, seeds: false } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
@@ -140,7 +154,7 @@ impl Hash for S5Config {
         if self.big_out { 0x36u8.hash(h); }
         if self.big_quiet != 0 { 0x37u8.hash(h); self.big_quiet.hash(h); }
         for (on, tag) in [(self.rhythms, 0x38u8), (self.listen, 0x39), (self.grow, 0x3a), (self.cheap_tell, 0x3b), (self.stand_in, 0x3c), (self.hand_off, 0x3d), (self.grow_null, 0x3e), (self.rh_bare, 0x3f), (self.credit_free, 0x40), (self.consequences, 0x41)] { if on { tag.hash(h); } }
-        for (on, tag) in [(self.settle, 0x42u8), (self.stored, 0x43), (self.judged, 0x44), (self.seeds, 0x45)] { if on { tag.hash(h); } }
+        for (on, tag) in [(self.settle, 0x42u8), (self.stored, 0x43), (self.judged, 0x44), (self.seeds, 0x45), (self.settle2, 0x46)] { if on { tag.hash(h); } }
     }
 }
 
@@ -257,6 +271,17 @@ impl Person {
             ev
         } else { tom::EV_PREDICT };
         if kept { self.feel_evidence(j, 0, 0, ev, 0); } else { self.feel_evidence(j, 0, 0, 0, ev); }
+    }
+
+    /// (Review D, H2 and M1) a prediction about `j` checked on `ch`, as `s5_check`, but not fed to
+    /// fluency: the model counts it and a broken one is a surprise (they come to mind); the
+    /// feeling is not moved. For the judged checks (12.17), whose kept ones would otherwise warm
+    /// every close pair every night.
+    pub fn s5_surprise(&mut self, j: usize, ch: usize, kept: bool) {
+        let Some(s5) = self.s5.as_mut() else { return };
+        if !s5.cfg.tom || j == self.i || j >= s5.models.len() { return; }
+        s5.models[j].check(ch, kept);
+        if !kept { s5.cues.push((self.pnode[j], tom::SURPRISE_CUE)); }
     }
 
     /// Before a think: the time of day, pending cues, and a question if one is on the mind.
@@ -419,7 +444,8 @@ impl Person {
     /// grounded in my map (Some(conflicting with my own belief?)), or failed (None).
     pub fn s5_heard(&mut self, u: &Utterance, grounded: Option<Option<bool>>) {
         // Stage D (12.17): someone I heard came to me (within earshot).
-        if u.speaker != self.i && self.s5.as_ref().is_some_and(|s| s.cfg.tom && s.judged.is_some()) { self.judged_heard(u.speaker); }
+        // (Review D, H2: only speech addressed to me, not a shout.)
+        if u.speaker != self.i && u.to == Some(self.i) && u.vol < super::sound::SHOUT && self.s5.as_ref().is_some_and(|s| s.cfg.tom && s.judged.is_some()) { self.judged_heard(u.speaker); }
         let Some(s5) = self.s5.as_ref() else { return };
         if !s5.cfg.tom { return; }
         let a = u.speaker;

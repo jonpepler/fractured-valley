@@ -120,6 +120,10 @@ pub struct HStat {
     /// (Stage D, 12.20) wakings: the strength each woke at (summed), and pushes and of those
     /// followed in the `WAKE_WINDOW` after; the tick of the last waking.
     pub woke_strength: u64, pub after_wake_pushed: u64, pub after_wake_followed: u64, pub woke_at: Option<u32>,
+    /// (Review D, M3) of those, pushes elsewhere than where the mind is, and of them followed.
+    pub after_wake_pushed_away: u64, pub after_wake_followed_away: u64,
+    /// (Review D, M3) the night this habit first went dormant with strength still in its links.
+    pub first_dormant: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +178,8 @@ pub struct BigHabits {
     pub stand: bool, pub saved_cut: Option<i32>,
     /// Habits stage D (12.20): stored, not weakened: per habit, its access weight (empty when off).
     pub stored: bool, pub access: Vec<i32>,
+    /// (Measure; not hashed) whether a habit pushed anything into this think.
+    pub pushed_now: bool,
 }
 impl Hash for BigHabits {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -248,7 +254,7 @@ impl Person {
             let np = self.pnode.len();
             self.s5.as_mut().unwrap().big = Some(Box::new(BigHabits { habits: vec![], bounds: vec![], push_bound: vec![], at_bound: vec![], node: vec![], from: vec![], ins: vec![], last_fire: vec![], pending: vec![], fired_now: vec![],
                 seen_told: vec![(i32::MIN, 0); np], body: (-1, -1), path: vec![], stats: vec![], out: false, watch: vec![], quiet, listen: true, pace: crate::habits::lang::felt::PACE_ONE, cheap: cfg.cheap_tell, acts: vec![],
-                rh: cfg.rhythms, rbody: [-1; 3], here_since: (NONE, 0), origin: vec![], stand: cfg.stand_in, saved_cut: None, stored: cfg.stored, access: vec![] }));
+                rh: cfg.rhythms, rbody: [-1; 3], here_since: (NONE, 0), origin: vec![], stand: cfg.stand_in, saved_cut: None, stored: cfg.stored, access: vec![], pushed_now: false }));
             if !cfg.hand_off { for (k, src) in kit::S1F.iter().enumerate() { if only == 0 || only & (1 << k) != 0 { self.hb_add(kit::load(src), None, START, Origin::default()); } } }
             return;
         }
@@ -276,7 +282,7 @@ impl Person {
         let s5 = self.s5.as_mut().expect("habits S1 live in a stage-5 person");
         s5.big = Some(Box::new(BigHabits { habits: descs.into_iter().map(|d| Habit::new(Arc::new(d))).collect(), bounds, push_bound, at_bound, node, from, ins,
             last_fire: vec![u32::MAX; n], pending: vec![None; n], fired_now: vec![], seen_told: vec![(i32::MIN, 0); np], body: (-1, -1), path: vec![], stats: vec![HStat::default(); n], out, watch, quiet,
-            listen: false, pace: crate::habits::lang::felt::PACE_ONE, cheap: false, acts: vec![None; n], rh: false, rbody: [-1; 3], here_since: (NONE, 0), origin: vec![Origin::default(); n], stand: false, saved_cut: None, stored: false, access: vec![] }));
+            listen: false, pace: crate::habits::lang::felt::PACE_ONE, cheap: false, acts: vec![None; n], rh: false, rbody: [-1; 3], here_since: (NONE, 0), origin: vec![Origin::default(); n], stand: false, saved_cut: None, stored: false, access: vec![], pushed_now: false }));
     }
 
     /// Habits S3 (listening): add a habit to this mind, as a node of its own. With a target place
@@ -284,6 +290,8 @@ impl Person {
     /// `start`; otherwise links are made as it pushes. Bounds are worked out against all its habits.
     pub fn hb_add(&mut self, d: Desc, target: Option<i32>, start: i32, origin: Origin) -> usize {
         let node = self.m.store.add_node(&format!("habit: {}", d.name), 0, 0, None, self.m.who);
+        // (12.20; review D, M4) a stored habit's links out don't fade at night, at the source.
+        if self.s5.as_ref().is_some_and(|x| x.cfg.stored) { if let Err(k) = self.m.stored_nodes.binary_search(&node) { self.m.stored_nodes.insert(k, node); } }
         let iv: Vec<u32> = d.node.as_ref().map_or(vec![], |n| n.inputs.iter().map(|i| match i { In::Concept(c) => self.m.store.id(c), _ => u32::MAX }).collect());
         let mut from = vec![];
         if let Some(pn) = target.and_then(|t| usize::try_from(t).ok()).and_then(|t| self.m.place_nodes.get(t).copied()) { self.m.store.add_link(node, pn, lt::ASSOC, start, 0); from.push(pn); }
@@ -379,6 +387,7 @@ impl Person {
         let (stress, cut) = (self.m.mods.stress, self.m.temperament.stress_cut());
         let ceiling = cost::ceiling(&Ceilings::default(), Brain::Slow, stress, cut);
         let n = self.s5.as_ref().unwrap().big.as_ref().unwrap().habits.len();
+        self.s5.as_mut().unwrap().big.as_mut().unwrap().pushed_now = false;
         let mut out = None;
         let mut fuel = 0u64;
         let pace = self.s5.as_ref().unwrap().big.as_ref().unwrap().pace;
@@ -402,17 +411,12 @@ impl Person {
                 // wakes, links as they were, when its inputs fire it strongly.
                 let last = self.s5.as_ref().unwrap().big.as_ref().unwrap().last_fire[h];
                 if last != u32::MAX && tick < last + FIRE_GAP { continue; }
-                let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
-                if b.access[h] < ACCESS_DORMANT {
-                    if f < REVIVE_AT { continue; }
-                    b.access[h] = ACCESS_WAKE;
-                    b.stats[h].revived += 1;
-                    b.stats[h].woke_at = Some(tick);
-                    woke = true;
-                }
-                f = (f as i64 * self.s5.as_ref().unwrap().big.as_ref().unwrap().access[h] as i64 / 1000) as i32;
+                // (Access scales the firing, and so the habit's pushes and its own cue too.)
+                let acc = self.s5.as_ref().unwrap().big.as_ref().unwrap().access[h];
+                let acc = if acc < ACCESS_DORMANT { if f < REVIVE_AT { continue; } woke = true; ACCESS_WAKE } else { acc };
+                f = (f as i64 * acc as i64 / 1000) as i32;
                 if f < FIRE_FLOOR { continue; }
-                if woke { let s = self.hb_stored_strength(h); self.s5.as_mut().unwrap().big.as_mut().unwrap().stats[h].woke_strength += s.max(0) as u64; }
+                // (Review D, M4: it wakes only if it then fires: set below, once it has.)
             }
             if f < FIRE_FLOOR { continue; }
             let last = self.s5.as_ref().unwrap().big.as_ref().unwrap().last_fire[h];
@@ -430,6 +434,7 @@ impl Person {
             let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
             if b.bounds[h].ask > ceiling { b.stats[h].refused += 1; continue; }
             b.last_fire[h] = tick;
+            if woke && b.stored { b.access[h] = ACCESS_WAKE; b.stats[h].revived += 1; b.stats[h].woke_at = Some(tick); b.stats[h].woke_strength += s.max(0) as u64; }
             let fuel0 = b.stats[h].ask_fuel;
             b.stats[h].fired += 1; b.stats[h].fire_sum += f as u64;
             if b.stored { b.access[h] += (1000 - b.access[h]) * ACCESS_USE / 1000; }
@@ -476,7 +481,7 @@ impl Person {
                 };
                 if let Some(pl) = place { pend = Some(Pending { place: pl, who, until: tick + x.ticks() as u32, arrived: false }); }
             }
-            if let Some(tp) = top { b.stats[h].pushed += 1; if here != Some(tp) { b.stats[h].pushed_away += 1; } b.fired_now.push((h as u8, tp)); if b.stats[h].woke_at.is_some_and(|t| tick <= t + WAKE_WINDOW) { b.stats[h].after_wake_pushed += 1; } }
+            if let Some(tp) = top { b.stats[h].pushed += 1; if here != Some(tp) { b.stats[h].pushed_away += 1; } b.fired_now.push((h as u8, tp)); if b.stats[h].woke_at.is_some_and(|t| tick <= t + WAKE_WINDOW) { b.stats[h].after_wake_pushed += 1; if here != Some(tp) { b.stats[h].after_wake_pushed_away += 1; } } }
             let mut settle = None;
             if let Some(p) = pend {
                 // A firing for the same place while its prediction is open keeps it open; another
@@ -490,7 +495,7 @@ impl Person {
             }
             let quiet = b.quiet;
             fuel += b.stats[h].ask_fuel - fuel0;
-            if quiet & 1 == 0 { cues.extend_from_slice(&mine); }
+            if quiet & 1 == 0 { cues.extend_from_slice(&mine); if !mine.is_empty() { self.s5.as_mut().unwrap().big.as_mut().unwrap().pushed_now = true; } }
             if quiet & 2 == 0 { cues.push((node, (f as i64 * s as i64 / 1000) as i32)); }
             if who != NONE && !mine.is_empty() && quiet & 1 == 0 { out = Some((who as usize, mine, s)); }
             if let Some(pl) = settle { self.hb_broken(h, pl); }
@@ -552,7 +557,7 @@ impl Person {
             let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
             for (h, p) in std::mem::take(&mut b.fired_now) {
                 let x = &mut b.stats[h as usize];
-                if target == Some(p) { x.followed += 1; if here != Some(p) { x.followed_away += 1; } if x.woke_at.is_some_and(|t| tick <= t + WAKE_WINDOW) { x.after_wake_followed += 1; } } else { x.overridden += 1; }
+                if target == Some(p) { x.followed += 1; if here != Some(p) { x.followed_away += 1; } if x.woke_at.is_some_and(|t| tick <= t + WAKE_WINDOW) { x.after_wake_followed += 1; if here != Some(p) { x.after_wake_followed_away += 1; } } } else { x.overridden += 1; }
             }
         }
         // What the senses say: people in sight now.
@@ -633,26 +638,14 @@ impl Person {
             // (12.20) disuse fades access, not the habit's links.
             for a in b.access.iter_mut() { *a -= *a * ACCESS_FADE / 1000; }
         }
-        for (h, p) in broken { self.hb_broken(h, p); }
-    }
-
-    /// 12.20 (stored): the weights of every habit's links out, before the mind's night, so that
-    /// disuse (the night's fading and pruning) leaves them as they were.
-    pub fn hb_links_before_night(&self) -> Vec<(u32, u32, i16)> {
-        let Some(b) = self.s5.as_ref().and_then(|s| s.big.as_ref()).filter(|b| b.stored) else { return vec![] };
-        let mut v = vec![];
-        for h in 0..b.node.len() { for &u in &b.from[h] { if let Some(k) = self.m.store.find(b.node[h], u, lt::ASSOC) { v.push((b.node[h], u, self.m.store.slow(k))); } } }
-        v
-    }
-    /// 12.20 (stored): after the mind's night, the habits' links out are put back as they were
-    /// (remade if pruned), and a habit node the night froze is woken (its dormancy is its access).
-    pub fn hb_links_after_night(&mut self, before: &[(u32, u32, i16)]) {
-        if before.is_empty() { return; }
-        let nodes: Vec<u32> = self.s5.as_ref().unwrap().big.as_ref().unwrap().node.clone();
-        for &n in &nodes { if self.m.is_cold(n) { self.m.revive(n); } }
-        for &(n, u, w) in before {
-            match self.m.store.find(n, u, lt::ASSOC) { Some(k) => self.m.store.set_slow(k, w), None => { self.m.store.add_link(n, u, lt::ASSOC, w as i32, 0); } }
+        // (Measure) habits going dormant with their links holding strength.
+        let nights = self.m.nights;
+        let n = self.s5.as_ref().unwrap().big.as_ref().unwrap().access.len();
+        for h in 0..n {
+            let b = self.s5.as_ref().unwrap().big.as_ref().unwrap();
+            if b.access[h] < ACCESS_DORMANT && b.stats[h].first_dormant.is_none() && self.hb_stored_strength(h) > 0 { self.s5.as_mut().unwrap().big.as_mut().unwrap().stats[h].first_dormant = Some(nights); }
         }
+        for (h, p) in broken { self.hb_broken(h, p); }
     }
 
     /// The question's threshold for a habit's answer, under this stress.
