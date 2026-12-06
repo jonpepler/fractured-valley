@@ -1,0 +1,22 @@
+[package]
+name = "water"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Spike: liquid water at world scale for brief 14. Reads fv-core (gen.rs terrain); changes nothing in it."
+
+# Standalone: not part of the rust-core workspace, so fv-core's builds and
+# results are untouched.
+[workspace]
+
+[dependencies]
+fv-core = { path = "../rust-core/fv-core" }
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+
+[profile.test]
+opt-level = 3
