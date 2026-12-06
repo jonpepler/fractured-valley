@@ -9,6 +9,7 @@ pub mod checkpoint;
 pub mod chem;
 pub mod field;
 pub mod flow;
+pub mod gen;
 pub mod ledger;
 pub mod levels;
 pub mod rad;
