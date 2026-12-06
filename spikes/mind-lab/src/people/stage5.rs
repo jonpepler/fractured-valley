@@ -115,9 +115,21 @@ pub struct S5Config {
     /// Habits stage C (12.14): consequences others perceive: dirt is smelt and cools warmth; being
     /// at the evening fire together warms it; missing it is noticed (`rhythms::Cons`).
     pub consequences: bool,
+    /// Habits stage D (12.16): every person's think ends once its choice has settled
+    /// (`think::Params::settle`, set to `SETTLE_HOPS`).
+    pub settle: bool,
+    /// Habits stage D (12.20): habits are stored, not weakened (`bighabit`'s access weight).
+    pub stored: bool,
+    /// Habits stage D (12.17): feeling judged, only through what the mind already has (its models
+    /// of others, their prediction errors, and what is said about it).
+    pub judged: bool,
+    /// Habits stage D (12.19): the hand-picked values are per-person seeds that drift.
+    pub seeds: bool,
 }
+/// 12.16: the same clear leader for this many hops running ends a think.
+pub const SETTLE_HOPS: u8 = 1;
 impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false, big_quiet: 0,
-    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, credit_free: false, consequences: false } } }
+    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, credit_free: false, consequences: false, settle: false, stored: false, judged: false, seeds: false } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
@@ -128,6 +140,7 @@ impl Hash for S5Config {
         if self.big_out { 0x36u8.hash(h); }
         if self.big_quiet != 0 { 0x37u8.hash(h); self.big_quiet.hash(h); }
         for (on, tag) in [(self.rhythms, 0x38u8), (self.listen, 0x39), (self.grow, 0x3a), (self.cheap_tell, 0x3b), (self.stand_in, 0x3c), (self.hand_off, 0x3d), (self.grow_null, 0x3e), (self.rh_bare, 0x3f), (self.credit_free, 0x40), (self.consequences, 0x41)] { if on { tag.hash(h); } }
+        for (on, tag) in [(self.settle, 0x42u8), (self.stored, 0x43), (self.judged, 0x44), (self.seeds, 0x45)] { if on { tag.hash(h); } }
     }
 }
 
@@ -186,6 +199,10 @@ pub struct Stage5 {
     pub met_today: Vec<bool>,
     /// Habits stage C: what I noticed of others' dirt and presence at the fire (`consequences`).
     pub cons: Option<Box<super::rhythms::Cons>>,
+    /// Habits stage D (12.17): who came to me today (`judged`).
+    pub judged: Option<Box<super::judged::Judged>>,
+    /// Habits stage D (12.19): this person's seeds (`seeds`; set by the village's builder).
+    pub seeds: Option<Box<super::seeds::Seeds>>,
 }
 impl Hash for Stage5 {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -197,6 +214,8 @@ impl Hash for Stage5 {
         if let Some(c) = &self.chains { c.hash(h); }
         if self.cfg.rhythms { self.rh_floor.hash(h); self.met_today.hash(h); }
         if let Some(c) = &self.cons { c.hash(h); }
+        if let Some(j) = &self.judged { 0x4au8.hash(h); j.hash(h); }
+        if let Some(x) = &self.seeds { 0x4bu8.hash(h); x.hash(h); }
     }
 }
 impl Stage5 {
@@ -205,7 +224,8 @@ impl Stage5 {
         let belt = cfg.habits.then(|| Box::new(Belt::with_maker(HabitConfig { on: true, day_len: DAY_LEN, ..HabitConfig::default() }, &village_maker())));
         Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(),
             flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4], big: None, chains: cfg.chains.then(|| { let mut c = super::chains::Chains::new(); c.ext_on = cfg.rhythms || cfg.grow; if cfg.grow { c.grow = Some(Box::new(super::grow::Grow { null_key: cfg.grow_null.then_some(p.m.who), ..Default::default() })); } Box::new(c) }),
-            rh_floor: if cfg.rhythms { p.rel.iter().map(|r| if r.base_w > 0 { r.base_w / 2 } else { r.base_w }).collect() } else { vec![] }, met_today: if cfg.rhythms { vec![false; n] } else { vec![] }, cons: cfg.consequences.then(|| Box::new(super::rhythms::Cons { smelt_today: vec![false; n], fire_tonight: vec![false; n], fire_evenings: vec![0; n], ..Default::default() })) }
+            rh_floor: if cfg.rhythms { p.rel.iter().map(|r| if r.base_w > 0 { r.base_w / 2 } else { r.base_w }).collect() } else { vec![] }, met_today: if cfg.rhythms { vec![false; n] } else { vec![] }, cons: cfg.consequences.then(|| Box::new(super::rhythms::Cons { smelt_today: vec![false; n], fire_tonight: vec![false; n], fire_evenings: vec![0; n], ..Default::default() })),
+            judged: cfg.judged.then(|| Box::new(super::judged::Judged { seen: vec![false; n], came: vec![false; n], ..Default::default() })), seeds: None }
     }
     pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.iter().map(|m| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) + self.big.as_ref().map_or(0, |b| b.bytes()) + self.chains.as_ref().map_or(0, |c| c.bytes()) }
 }
@@ -398,6 +418,8 @@ impl Person {
     /// Hearing, for the model of what others know and say. `grounded`: for a claim, whether it
     /// grounded in my map (Some(conflicting with my own belief?)), or failed (None).
     pub fn s5_heard(&mut self, u: &Utterance, grounded: Option<Option<bool>>) {
+        // Stage D (12.17): someone I heard came to me (within earshot).
+        if u.speaker != self.i && self.s5.as_ref().is_some_and(|s| s.cfg.tom && s.judged.is_some()) { self.judged_heard(u.speaker); }
         let Some(s5) = self.s5.as_ref() else { return };
         if !s5.cfg.tom { return; }
         let a = u.speaker;
@@ -417,6 +439,8 @@ impl Person {
             }
             Say::Gossip { about, good } => {
                 let j = *about as usize;
+                // Stage D (12.17): talk about me, checked against what I expect them to say of me.
+                if j == self.i && self.s5.as_ref().is_some_and(|s| s.judged.is_some()) { self.judged_talk(a, *good); }
                 if j < self.pnode.len() && j != self.i { let wm = self.warmth(j); if wm.abs() >= 200 { self.s5_check(a, tom::CH_SAYS, (wm > 0) == *good, true); } }
             }
             _ => {}

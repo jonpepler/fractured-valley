@@ -166,6 +166,11 @@ impl Setup {
                 // (Review H1) the grower's control: a random part of the day.
                 "grownull" => { let x = self.s5(); x.cfg.big_habits = true; x.cfg.listen = true; x.cfg.grow = true; x.cfg.chains = true; x.cfg.cheap_tell = true; x.cfg.grow_null = true; }
                 "skip" => self.s5().cfg.stand_in = true,
+                // Habits stage D: settle (12.16), stored (12.20), judged (12.17), seeds (12.19).
+                "settle" => self.s5().cfg.settle = true,
+                "stored" => self.s5().cfg.stored = true,
+                "judged" => self.s5().cfg.judged = true,
+                "seeds" => self.s5().cfg.seeds = true,
                 _ if part.starts_with("away") => self.s5().ash_away = part[4..].parse().ok(),
                 "cheap" => self.every = 4,
                 "prune" => self.prune = true,
@@ -274,7 +279,7 @@ pub fn build(s: &Setup) -> Valley {
     let sp = if s5.is_some() { crate::people::species::village_people_rh2(n, true, s5.is_some_and(|x| x.cfg.rhythms), !s5.is_some_and(|x| x.cfg.rh_bare)) } else { village_people(n) };
     // Habits S3 (12.8): the passive rhythms in the world.
     w.smell = s5.is_some_and(|x| x.cfg.consequences);
-    if s5.is_some_and(|x| x.cfg.rhythms) { let ids: Vec<u32> = w.village.as_ref().unwrap().bushes.iter().map(|b| b.id).collect(); w.rhythms = Some(Box::new(crate::people::rhythms::Rhythms::new(s.seed, n, &ids))); }
+    if s5.is_some_and(|x| x.cfg.rhythms) { let ids: Vec<u32> = w.village.as_ref().unwrap().bushes.iter().map(|b| b.id).collect(); let mut r = crate::people::rhythms::Rhythms::new(s.seed, n, &ids); if s5.is_some_and(|x| x.cfg.seeds) { for i in 0..n { let sd = crate::people::seeds::Seeds::new(s.seed, i); r.rate.push(sd.rates); r.cold[i] = sd.levels[0]; r.lonely[i] = sd.levels[1]; r.dirty[i] = sd.levels[2]; } } w.rhythms = Some(Box::new(r)); }
     let (mut warmth, mut trust) = feelings(s.seed, n);
     // Stage 5: a newcomer has no history with anyone, either way (no warmth, middling trust).
     let newcomer = s5.and_then(|x| x.newcomer).map(|k| (n - 1, k));
@@ -332,7 +337,9 @@ pub fn build(s: &Setup) -> Valley {
             if x.procs { p.stage4_with(true, 0, false, true); p.hunt.as_mut().unwrap().s4.as_mut().unwrap().principled = true; }
             p.model_on = x.model;
             p.m.cfg.sight_options = x.sight;
-            let st = crate::people::stage5::Stage5::new(&p, x.cfg);
+            if x.cfg.settle { p.m.params.settle = crate::people::stage5::SETTLE_HOPS; }
+            let mut st = crate::people::stage5::Stage5::new(&p, x.cfg);
+            if x.cfg.seeds { st.seeds = Some(Box::new(crate::people::seeds::Seeds::new(s.seed, i))); }
             p.s5 = Some(Box::new(st));
             // Habits S1: the hand-written habits as nodes of the mind (only with `hb`).
             if x.cfg.big_habits { p.hb_install(); }
@@ -416,6 +423,9 @@ pub struct Record {
     /// Round 2, stage 5: link reads in people's thinks (summed), and a hook called after every
     /// tick (for studies that measure along the way; never seen by a mind).
     pub visits: u64,
+    /// Habits stage D: link reads and thinks per person (measures, 12.16).
+    pub pvisits: Vec<u64>,
+    pub pthinks: Vec<u32>,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Feel { pub trust: f64, pub warmth: f64, pub hot: f64, pub cold: f64, pub went_cold: u32, pub revived: u32 }
@@ -525,7 +535,7 @@ pub fn run_with(s: &Setup, threads: usize, order: Option<&[usize]>, after: &mut 
     let l = layout(s.seed);
     let n = s.people;
     let ord: Vec<usize> = order.map(|o| o.to_vec()).unwrap_or_else(|| (0..n).collect());
-    let mut rec = Record { n, at: vec![[0; PLACE_CLASSES]; n], close: vec![0; n * n], walked: vec![0; n], said: vec![[0; SAY_KINDS]; n], danger: vec![0; n], surprised: vec![0; n], danger_thought: vec![0; n], ..Record::default() };
+    let mut rec = Record { n, at: vec![[0; PLACE_CLASSES]; n], close: vec![0; n * n], walked: vec![0; n], said: vec![[0; SAY_KINDS]; n], danger: vec![0; n], surprised: vec![0; n], danger_thought: vec![0; n], pvisits: vec![0; n], pthinks: vec![0; n], ..Record::default() };
     let ticks = s.days * DAY;
     // More than one thread: a pool that lives for the whole run (see `sim::Pool`).
     let pool = (threads > 1).then(|| crate::people::sim::Pool::new(threads));
@@ -547,7 +557,7 @@ pub fn run_with(s: &Setup, threads: usize, order: Option<&[usize]>, after: &mut 
             rec.at[i][place_class(&v.w, &l, q.x, q.y)] += 1;
             rec.walked[i] += (q.x - q.px).unsigned_abs().max((q.y - q.py).unsigned_abs());
             let p = &v.folk[i];
-            if p.village.as_ref().is_some_and(|l| l.thought) { rec.visits += p.m.last.visits as u64; }
+            if p.village.as_ref().is_some_and(|l| l.thought) { rec.visits += p.m.last.visits as u64; rec.pvisits[i] += p.m.last.visits as u64; rec.pthinks[i] += 1; }
             if p.m.held.response.is_some() { rec.danger[i] += 1; if p.village.as_ref().is_some_and(|l| l.thought) { rec.danger_thought[i] += 1; } }
             if p.village.as_ref().is_some_and(|l| l.thought) && (p.m.last.percepts.iter().any(|x| x.error >= IGNORE_BELOW) || !p.m.last.absent.is_empty()) { rec.surprised[i] += 1; day.surprised += 1; }
             if !q.asleep { for j in i + 1..n { let o = &v.w.people[j]; if pw::d2(q.x, q.y, o.x, o.y) <= 9 { rec.close[i * n + j] += 1; rec.close[j * n + i] += 1; } } }

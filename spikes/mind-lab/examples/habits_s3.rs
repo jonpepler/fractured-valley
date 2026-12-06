@@ -103,9 +103,10 @@ fn main() {
     let tag = a.get(5).cloned().unwrap_or_default();
     std::fs::create_dir_all("out/habits").unwrap();
     let f = |name: &str| Mutex::new(std::fs::File::create(format!("out/habits/s3-{name}{tag}.csv")).unwrap());
-    let (runs, habitsf, todf, chainsf, mindsf) = (f("runs"), f("habits"), f("tod"), f("chains"), f("minds"));
+    let (runs, habitsf, todf, chainsf, mindsf, peoplef) = (f("runs"), f("habits"), f("tod"), f("chains"), f("minds"), f("people"));
+    writeln!(peoplef.lock().unwrap(), "seed,mode,person,thinks,visits,at_camp,ticks,nap_ticks,fire0,fire,smell0,smell,nap0,nap,others_min,cold_rate,lonely_rate,dirt_rate").unwrap();
     writeln!(runs.lock().unwrap(), "seed,mode,n,days,hash,run_s,thinks,meals,drinks,gossip,help,proposals,caught,gored,surprised,said,heard_per_tick,trust,warmth,bytes_per_person,places,danger_ticks,slept_at_camp,\
-think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units,consol_units,comparable,questions,by_habit,habits_hand,habits_grown,grown_dormant,stood,stood_cut,told,cold_mean,lonely_mean,dirty_mean,habit_b,chain_b,grow_b,evening_awake,evening_at_hut,dirty_at_water,smelt,met_at_fire,missed").unwrap();
+think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units,consol_units,comparable,questions,by_habit,habits_hand,habits_grown,grown_dormant,stood,stood_cut,told,cold_mean,lonely_mean,dirty_mean,habit_b,chain_b,grow_b,evening_awake,evening_at_hut,dirty_at_water,smelt,met_at_fire,missed,close_kept,close_broken,talk_kept,talk_broken").unwrap();
     writeln!(habitsf.lock().unwrap(), "seed,mode,person,reactivity,habit,grown,need,tod,target,target_class,ripe_target,ripe_others,born,good,n,strength,dormant,fired,pushed,pushed_away,followed_away,kept,broken,lapsed,told,observe_fuel,ask_fuel,stood,stood_cut,true_belief,belief,truth").unwrap();
     writeln!(todf.lock().unwrap(), "seed,mode,person,need,need_choices,choices,need_good,need_good_all,need_share,need_p,tod_contexts,tod_sig,tod_sig_int,tod_sig_place,best_tod,best_good,best_good_all,best_share,best_p").unwrap();
     writeln!(chainsf.lock().unwrap(), "{}", fv_mind_lab::people::chains::CHAINS_HEADER).unwrap();
@@ -134,6 +135,7 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                 let mut occ_n = vec![0u64; 6];
                 let mut occ_self: Vec<Vec<Vec<u32>>> = vec![vec![vec![0; (gw_x * gw_y) as usize]; 6]; n];
                 let mut fruit: std::collections::BTreeMap<(u32, usize), u64> = Default::default();
+                let mut naps = vec![0u32; n];
                 let (rec, v) = run_with(&s, 1, None, &mut |v, _| {
                     if let Some(r) = v.w.rhythms.as_ref() {
                         use fv_mind_lab::people::world::{d2, Kind};
@@ -144,6 +146,7 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                         let waters: Vec<(i32, i32)> = v.w.things.iter().filter(|t| t.alive && t.kind == Kind::Water).map(|t| (t.x, t.y)).collect();
                         for i in 0..v.w.people.len() {
                             let q = &v.w.people[i];
+                            if v.w.dozing.get(i).copied().unwrap_or(false) && tod != fv_mind_lab::people::api::EVENING && tod != fv_mind_lab::people::api::NIGHT_TOD { naps[i] += 1; }
                             if q.asleep || q.away { continue; }
                             if q.x >= 0 && q.y >= 0 && q.x < gw_x && q.y < gw_y { occ[tod][(q.y * gw_x + q.x) as usize] += 1; occ_self[i][tod][(q.y * gw_x + q.x) as usize] += 1; }
                             let b = r.body(i); rh[0] += 1; rh[1] += b[0] as u64; rh[2] += b[1] as u64; rh[3] += b[2] as u64;
@@ -162,6 +165,7 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                 let tot = |f: &dyn Fn(&fv_mind_lab::village::life::Stats) -> u32| st.iter().map(f).sum::<u32>();
                 let sum_day = |f: &dyn Fn(&fv_mind_lab::village::runs::DayRec) -> u32| rec.day.iter().map(f).sum::<u32>();
                 let s5s: Vec<&fv_mind_lab::people::stage5::Stage5> = v.folk.iter().filter_map(|p| p.s5()).collect();
+                let jd = |f: &dyn Fn(&fv_mind_lab::people::judged::Judged) -> u32| s5s.iter().filter_map(|x| x.judged.as_ref()).map(|j| f(j)).sum::<u32>();
                 let ss = |f: &dyn Fn(&fv_mind_lab::people::stage5::S5Stats) -> u64| s5s.iter().map(|x| f(&x.stats)).sum::<u64>();
                 let slept: usize = rec.slept.iter().map(|x| x.iter().filter(|&&c| c == 0).count()).sum();
                 let slept_n: usize = rec.slept.iter().map(|x| x.len()).sum();
@@ -178,7 +182,7 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                     let Some(b) = p.s5().and_then(|s| s.big.as_ref()) else { continue };
                     for h in 0..b.habits.len() {
                         let o = b.origin[h];
-                        let dormant = p.m.is_cold(b.node[h]);
+                        let dormant = p.hb_dormant(h);
                         if o.grown { grown += 1; if dormant { gdorm += 1; } } else { hand += 1; }
                         let x = b.stats[h];
                         // (Review C, L2: everything judged on the place it holds now: its memory, else where it grew.)
@@ -204,10 +208,10 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                 let chain_b: usize = s5s.iter().map(|x| x.chains.as_ref().map_or(0, |c| c.bytes())).sum();
                 let grow_b: usize = s5s.iter().filter_map(|x| x.chains.as_ref().and_then(|c| c.grow.as_ref())).map(|g| g.bytes()).sum();
                 let rm = |k: usize| if rh[0] > 0 { rh[k] as f64 / rh[0] as f64 } else { 0.0 };
-                let line = format!("{seed},{mode},{n},{days},{:016x},{run_s:.2},{},{},{},{},{},{},{},{},{},{},{:.4},{:.1},{:.1},{:.0},{:.2},{},{:.4},{},{qreads},{fire},{tell},{night},{grow_u},{chain_u},{consol},{comparable},{},{},{hand},{grown},{gdorm},{stood},{stood_cut},{told},{:.1},{:.1},{:.1},{habit_b},{chain_b},{grow_b},{},{},{},{},{},{}",
+                let line = format!("{seed},{mode},{n},{days},{:016x},{run_s:.2},{},{},{},{},{},{},{},{},{},{},{:.4},{:.1},{:.1},{:.0},{:.2},{},{:.4},{},{qreads},{fire},{tell},{night},{grow_u},{chain_u},{consol},{comparable},{},{},{hand},{grown},{gdorm},{stood},{stood_cut},{told},{:.1},{:.1},{:.1},{habit_b},{chain_b},{grow_b},{},{},{},{},{},{},{},{},{},{}",
                     rec.hash, tot(&|s| s.thinks), sum_day(&|d| d.meals), sum_day(&|d| d.drinks), sum_day(&|d| d.gossip), sum_day(&|d| d.help), sum_day(&|d| d.proposals), sum_day(&|d| d.caught), sum_day(&|d| d.gored), sum_day(&|d| d.surprised), sum_day(&|d| d.said),
                     rec.heard as f64 / (rec.ticks as f64 * n as f64), trust1 as f64 / pairs, warm1 as f64 / pairs, mean(&|s| s.total()), mean(&|s| s.place_count), rec.danger.iter().sum::<u32>(), slept as f64 / slept_n.max(1) as f64,
-                    rec.visits, ss(&|x| x.questions as u64), ss(&|x| x.by_habit as u64), rm(1), rm(2), rm(3), gw[0], gw[1], gw[2], s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.smelt).sum::<u32>(), s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.met_at_fire).sum::<u32>(), s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.missed).sum::<u32>());
+                    rec.visits, ss(&|x| x.questions as u64), ss(&|x| x.by_habit as u64), rm(1), rm(2), rm(3), gw[0], gw[1], gw[2], s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.smelt).sum::<u32>(), s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.met_at_fire).sum::<u32>(), s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.missed).sum::<u32>(), jd(&|x| x.close_kept), jd(&|x| x.close_broken), jd(&|x| x.talk_kept), jd(&|x| x.talk_broken));
                 writeln!(runs.lock().unwrap(), "{line}").unwrap();
                 // The part-of-day null model, and S2's patterns, from the chain record (when on).
                 let ms: Vec<(usize, i32, &fv_mind_lab::people::chains::Chains)> = v.folk.iter().filter_map(|p| p.s5().and_then(|s| s.chains.as_deref()).map(|c| (p.i, p.m.temperament.reactivity, c))).collect();
@@ -219,6 +223,12 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                     chainsf.lock().unwrap().write_all(cl.as_bytes()).unwrap();
                     mindsf.lock().unwrap().write_all(ml.as_bytes()).unwrap();
                 }
+                // (Stage D, 12.16) thinking per person.
+                let pl: String = (0..n).map(|i| {
+                    let sd = v.folk[i].s5().and_then(|x| x.seeds.as_deref()).cloned().unwrap_or_default();
+                    format!("{seed},{mode},{i},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", rec.pthinks[i], rec.pvisits[i], rec.at[i][0], rec.at[i].iter().sum::<u32>(), naps[i], sd.start[0], sd.fire, sd.start[1], sd.smell, sd.start[2], sd.nap, sd.others_min, sd.rates[0], sd.rates[1], sd.rates[2])
+                }).collect();
+                peoplef.lock().unwrap().write_all(pl.as_bytes()).unwrap();
                 eprintln!("seed {seed} {mode} done ({run_s:.1} s)");
             });
         }

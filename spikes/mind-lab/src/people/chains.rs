@@ -341,6 +341,10 @@ impl Person {
         let lv = if self.s5.as_ref().unwrap().cfg.rhythms { body.rh } else { [-1; 3] };
         let dark = warmth_is_the_place(tod as usize);
         let credit_free = self.s5.as_ref().unwrap().cfg.credit_free;
+        // (Stage D, 12.19) a napper's sleep in the day counts where it happens, as night's does.
+        let napping = !dark && matches!(self.m.last.action, Some(crate::mind::Action::Sleep));
+        let nap = napping && self.s5.as_ref().unwrap().seeds.as_ref().is_some_and(|sd| sd.naps());
+        if napping { if let Some(sd) = self.s5.as_mut().unwrap().seeds.as_mut() { sd.napped = true; } }
         let me = self.i;
         let pn = self.pnode.clone();
         let c = self.s5.as_mut().unwrap().chains.as_mut().unwrap();
@@ -382,6 +386,7 @@ impl Person {
             let good0 = e.good3();
             if ate { e.ate = true; }
             if drank { e.drank = true; }
+            if nap { e.slept = true; }
             // (Stage C, 12.10: with `credit_free`, no credit rules: any relief there counts.)
             let soon = credit_free || tick <= e.ext.arr_at + CONTIG;
             let dark = credit_free || dark;

@@ -139,6 +139,10 @@ impl YearSetup {
                 "ctell" => self.cfg.cheap_tell = true,
                 "grownull" => { self.cfg.big_habits = true; self.cfg.listen = true; self.cfg.grow = true; self.cfg.chains = true; self.cfg.cheap_tell = true; self.cfg.grow_null = true; }
                 "skip" => self.cfg.stand_in = true,
+                "settle" => self.cfg.settle = true,
+                "stored" => self.cfg.stored = true,
+                "judged" => self.cfg.judged = true,
+                "seeds" => self.cfg.seeds = true,
                 _ if part.starts_with('n') && part[1..].parse::<usize>().is_ok() => { let k = part[1..].parse().unwrap(); self.sizes = Some(vec![k; VILLAGES]); }
                 _ => {}
             }
@@ -249,7 +253,7 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
 
     let sp = crate::people::species::village_people_rh2(n, true, s.cfg.rhythms, !s.cfg.rh_bare);
     w.smell = s.cfg.consequences;
-    if s.cfg.rhythms { let ids: Vec<u32> = w.village.as_ref().unwrap().bushes.iter().map(|b| b.id).collect(); w.rhythms = Some(Box::new(crate::people::rhythms::Rhythms::new(s.seed, n, &ids))); }
+    if s.cfg.rhythms { let ids: Vec<u32> = w.village.as_ref().unwrap().bushes.iter().map(|b| b.id).collect(); let mut r = crate::people::rhythms::Rhythms::new(s.seed, n, &ids); if s.cfg.seeds { for i in 0..n { let sd = crate::people::seeds::Seeds::new(s.seed, i); r.rate.push(sd.rates); r.cold[i] = sd.levels[0]; r.lonely[i] = sd.levels[1]; r.dirty[i] = sd.levels[2]; } } w.rhythms = Some(Box::new(r)); }
     // Feelings: stage 5's seeded feelings within a village; none either way between villages.
     let fv: Vec<(Vec<Vec<i32>>, Vec<Vec<i32>>)> = (0..VILLAGES).map(|k| feelings(village_seed(s.seed, k), sizes[k])).collect();
     // A founding view of the world for each village: its own things under their words (the ids
@@ -316,7 +320,9 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
         p.village = Some(Box::new(Life { every: 1, base_every: 1, ..Life::default() }));
         p.stage4_with(true, 0, false, true); p.hunt.as_mut().unwrap().s4.as_mut().unwrap().principled = true;
         p.model_on = s.model;
-        let st = Stage5::new(&p, s.cfg);
+        if s.cfg.settle { p.m.params.settle = crate::people::stage5::SETTLE_HOPS; }
+        let mut st = Stage5::new(&p, s.cfg);
+        if s.cfg.seeds { st.seeds = Some(Box::new(crate::people::seeds::Seeds::new(s.seed, i))); }
         p.s5 = Some(Box::new(st));
         if s.cfg.big_habits { p.hb_install(); }
         p

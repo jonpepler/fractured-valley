@@ -30,6 +30,9 @@ pub const CH_KNOWS: usize = 2;
 pub const CH_SAYS: usize = 3;
 pub const CHANNELS: usize = 4;
 pub const CH_NAMES: [&str; CHANNELS] = ["where", "next", "knows", "says"];
+/// Habits stage D (12.17, `S5Config::judged`): "they come to me", for someone I feel close to. Kept
+/// apart from the four channels (in `Model::close`) so that minds without it hash as before.
+pub const CH_CLOSE: usize = CHANNELS;
 
 /// A prediction is checked when the schedule holds at least this many votes for that time, and
 /// the top place has at least half of them.
@@ -98,22 +101,25 @@ pub struct Model {
     pub asked: Vec<u32>,
     /// Predictions kept and broken, by channel; and the running share broken (per mille).
     pub hits: [u32; CHANNELS], pub misses: [u32; CHANNELS], pub odd: i32,
+    /// Stage D (`CH_CLOSE`): kept and broken (hashed only once there is one).
+    pub close: [u32; 2],
 }
 pub const WATER: u32 = u32::MAX - 1;
 impl Default for Model {
-    fn default() -> Self { Model { sched: [[(-1, 0); 3]; TOD_N], next: vec![], want: [[(-1, 0); 3]; TOD_N], place: -1, voted: 0, seen: false, checked: [0; TOD_N], asked: vec![], hits: [0; CHANNELS], misses: [0; CHANNELS], odd: 0 } }
+    fn default() -> Self { Model { sched: [[(-1, 0); 3]; TOD_N], next: vec![], want: [[(-1, 0); 3]; TOD_N], place: -1, voted: 0, seen: false, checked: [0; TOD_N], asked: vec![], hits: [0; CHANNELS], misses: [0; CHANNELS], odd: 0, close: [0; 2] } }
 }
 impl Hash for Model {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.sched.hash(h); h.write_u64(self.next.len() as u64); for x in &self.next { x.hash(h); } self.want.hash(h);
         self.place.hash(h); self.voted.hash(h); self.seen.hash(h); self.checked.hash(h); self.asked.hash(h); self.hits.hash(h); self.misses.hash(h); self.odd.hash(h);
+        if self.close != [0; 2] { self.close.hash(h); }
     }
 }
 impl Model {
     pub fn checks(&self) -> u32 { self.hits.iter().sum::<u32>() + self.misses.iter().sum::<u32>() }
     /// Record a kept (`true`) or broken prediction on a channel.
     pub fn check(&mut self, ch: usize, kept: bool) {
-        if kept { self.hits[ch] += 1; } else { self.misses[ch] += 1; }
+        if ch == CH_CLOSE { self.close[!kept as usize] += 1; } else if kept { self.hits[ch] += 1; } else { self.misses[ch] += 1; }
         self.odd += ((if kept { 0 } else { 1000 }) - self.odd) / 8;
     }
     pub fn next_votes(&self, from: i16) -> Option<&Votes> { self.next.iter().find(|x| x.0 == from).map(|x| &x.1) }

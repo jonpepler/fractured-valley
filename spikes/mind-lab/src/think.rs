@@ -82,7 +82,7 @@ pub trait Form {
     fn sorted_view(&self) -> Option<crate::think2::View<'_>> { None }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Params {
     /// Hops per think.
     pub hops: usize,
@@ -108,10 +108,25 @@ pub struct Params {
     pub exact: bool,
     /// Ablation: break ties by array index (the old rule) instead of the stable node key.
     pub index_ties: bool,
+    /// Habits stage D (decision 12.16): **a think ends once its choice has settled.** 0: off (every
+    /// hop runs). `k > 0`: think v2 stops early once the same place has led the places in thought,
+    /// by at least `SETTLE_MARGIN` per mille over the next, for `k` hops running.
+    pub settle: u8,
+}
+/// 12.16: how far the leading place must be ahead of the next (per mille) to count as settled.
+pub const SETTLE_MARGIN: i64 = 200;
+// Hashed field by field as the derive did; stage D's field only when on (so every earlier mind
+// keeps its pinned hash).
+impl std::hash::Hash for Params {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.hops.hash(h); self.frontier.hash(h); self.hop_decay.hash(h); self.persist.hash(h); self.carry_spread.hash(h); self.min_act.hash(h); self.max_act.hash(h);
+        self.ws_k.hash(h); self.active_cap.hash(h); self.budget.hash(h); self.exact.hash(h); self.index_ties.hash(h);
+        if self.settle != 0 { 0xD1u8.hash(h); self.settle.hash(h); }
+    }
 }
 impl Default for Params {
     fn default() -> Self {
-        Params { hops: 4, frontier: 48, hop_decay: 550, persist: 500, carry_spread: 300, min_act: 6, max_act: 4000, ws_k: 8, active_cap: 256, budget: 6000, exact: false, index_ties: false }
+        Params { hops: 4, frontier: 48, hop_decay: 550, persist: 500, carry_spread: 300, min_act: 6, max_act: 4000, ws_k: 8, active_cap: 256, budget: 6000, exact: false, index_ties: false, settle: 0 }
     }
 }
 

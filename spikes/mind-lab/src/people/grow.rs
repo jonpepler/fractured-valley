@@ -145,9 +145,11 @@ pub fn met_in(d: usize, k: usize) -> usize { if d == 2 { lang::TOD_WORDS.len() -
 /// fewer than `OTHERS_MIN` other choices there is no evidence that the place matters, and it
 /// fails (a first version passed it, and the sunrise superstitions survived).
 pub const OTHERS_MIN: u32 = 5;
-pub fn place_matters(good: u32, n: u32, good_ctx: u32, n_ctx: u32) -> bool {
+pub fn place_matters(good: u32, n: u32, good_ctx: u32, n_ctx: u32) -> bool { place_matters_min(good, n, good_ctx, n_ctx, OTHERS_MIN) }
+/// `place_matters` with a person's own least evidence (stage D, 12.19: `seeds::Seeds::others_min`).
+pub fn place_matters_min(good: u32, n: u32, good_ctx: u32, n_ctx: u32, others_min: u32) -> bool {
     let (go, no) = (good_ctx.saturating_sub(good) as i128, n_ctx.saturating_sub(n) as i128);
-    if no < OTHERS_MIN as i128 { return false; }
+    if no < others_min as i128 { return false; }
     let diff = good as i128 * no - n as i128 * go;
     if diff <= 0 { return false; }
     let var = n as i128 * go * (no - go);
@@ -158,8 +160,10 @@ pub fn ctx_good(g: &Grow, d: u8, k: u8) -> u32 { g.hit.range((d, k, i32::MIN)..=
 
 /// A grown habit's description, in the language (felt units): need `d`, part of day `k`, a
 /// window of `minutes`.
-pub fn desc_text(d: usize, k: usize, minutes: i32) -> String {
-    let ko = met_in(d, k);
+pub fn desc_text(d: usize, k: usize, minutes: i32) -> String { desc_text_in(d, k, met_in(d, k), minutes) }
+/// `desc_text` with the part of the day the need is met in given (stage D, 12.19: a napper's
+/// tired habit is met in the part of the day it was set out for).
+pub fn desc_text_in(d: usize, k: usize, ko: usize, minutes: i32) -> String {
     format!("(habit \"{} {}\"\n  (when all {} {})\n  (slot {} (key) last place 1)\n  (observe (if (and (and (= kind did) (= act {})) (= tod {})) (put {} () place 1)))\n  (ask (top {} () 1))\n  (push {GAIN})\n  (expect did {} (minutes {minutes})))",
         ADJ[d], crate::habits::english::tod_phrase(k as i32), CONCEPT[d], TOD_WORDS[k], SLOT[d], lang::act::NAMES[ACT[d] as usize], TOD_WORDS[ko], SLOT[d], SLOT[d], lang::act::NAMES[ACT[d] as usize])
 }
@@ -171,6 +175,9 @@ impl Person {
         if !s5.cfg.grow || s5.big.is_none() { return; }
         let Some(g) = s5.chains.as_ref().and_then(|c| c.grow.as_ref()) else { return };
         let grown = s5.big.as_ref().unwrap().origin.iter().filter(|o| o.grown).count();
+        // (Stage D, 12.19) my own seeds: the least evidence that a place matters; napping.
+        let (others_min, naps) = s5.seeds.as_ref().map_or((OTHERS_MIN, false), |sd| (sd.others_min, sd.naps()));
+        let met = |d: usize, k: usize| if naps { k } else { met_in(d, k) };
         let mut work = 0u64;
         let mut cands: Vec<(i128, u8, u8, i32, u32, u32, u32)> = vec![];
         for (&(d, k), &n_ctx) in &g.ctx {
@@ -180,7 +187,7 @@ impl Person {
             work += probes(g.hit.len());
             let g_all = g.out.get(&(d, t)).copied().unwrap_or(0);
             if let Some(z) = significant(good, g_all, n_ctx, g.dn[d as usize]) {
-                if place_matters(good, n, ctx_good(g, d, k), n_ctx) { cands.push((z, d, k, t, n, good, waited)); }
+                if place_matters_min(good, n, ctx_good(g, d, k), n_ctx, others_min) { cands.push((z, d, k, t, n, good, waited)); }
             }
         }
         // Strongest first (then the lowest need, part of day and place: a fixed order).
@@ -193,11 +200,11 @@ impl Person {
             let ticks = (2 * wait).clamp(WINDOW_MIN, WINDOW_MAX);
             // Felt minutes, rounded to a quarter of an hour.
             let minutes = ((ticks * felt::TICK_MIN + 7) / 15 * 15).max(15);
-            let desc = lang::parse(&desc_text(d as usize, k as usize, minutes)).expect("a grown habit parses");
+            let desc = lang::parse(&desc_text_in(d as usize, k as usize, met(d as usize, k as usize), minutes)).expect("a grown habit parses");
             let h = self.hb_add(desc, Some(t), GROWN_START, Origin { grown: true, night, drive: d, tod: k, target: t, good, n });
             // Replay the chain into its memory: it met the need there, at that part of the day.
             let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();
-            let r = rec_of(&[(F::Kind, kind::DID), (F::Act, ACT[d as usize]), (F::Place, t), (F::Tod, met_in(d as usize, k as usize) as i32), (F::Tick, tick as i32), (F::Day, night as i32)]);
+            let r = rec_of(&[(F::Kind, kind::DID), (F::Act, ACT[d as usize]), (F::Place, t), (F::Tod, met(d as usize, k as usize) as i32), (F::Tick, tick as i32), (F::Day, night as i32)]);
             let lim = b.bounds[h].observe.max(super::bighabit::TELL_FUEL);
             fuel += b.habits[h].observe(&r, lim).unwrap_or(lim);
             self.s5.as_mut().unwrap().chains.as_mut().unwrap().grow.as_mut().unwrap().made.push((d, k));

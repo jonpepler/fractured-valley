@@ -18,5 +18,7 @@ pub mod stage5;
 pub mod talk;
 pub mod tom;
 pub mod viewer;
+pub mod judged;
+pub mod seeds;
 pub mod words;
 pub mod world;

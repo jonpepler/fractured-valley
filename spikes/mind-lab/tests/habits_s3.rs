@@ -120,7 +120,8 @@ use fv_mind_lab::village::year::{run_measured, YearSetup};
 // L2's strength for a faded link, and L1's sensed darkness. The first two did not move.
 // The sixth (stage C) moved once after review C: dozers aren't met at the fire (L7), and a faded
 // link is remade weak to relearn (H1). Was 0x47afd87e4354fd8a.
-const PINNED: [u64; 6] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x90fd1c003fc27f1d];
+// Stage D added the last two (every stage D switch off by default: the first six did not move).
+const PINNED: [u64; 8] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x90fd1c003fc27f1d, 0xc9fc4ee6d47fd230, 0x71763a405d80df60];
 
 #[test]
 fn habits_s3_runs_give_identical_pinned_hashes() {
@@ -152,11 +153,15 @@ fn habits_s3_same_hash_on_any_thread_count_and_any_order() {
     let yr = run_measured(&y, 1, None, false).0.hash;
     let yrev: Vec<usize> = (0..12).rev().collect();
     for t in [2, 4] { assert_eq!(run_measured(&y, t, Some(&yrev), false).0.hash, yr); }
+    // Stage D: all four switches, on any thread count and mind order.
+    let mut s = Setup::new(2, n, 6); s.apply_mode("s5+once+sight+rh0+cons+free+grow+settle+stored+judged+seeds");
+    let r0 = run(&s, 1, None).0.hash;
+    for t in [2, 4, 8] { for o in [&fwd, &rev, &shuf] { assert_eq!(run(&s, t, Some(o)).0.hash, r0, "stage D: {t} threads"); } }
     // Each new switch is in the hash.
     let h = |m: &str| { let mut s = Setup::new(5, n, 3); s.apply_mode(m); run(&s, 1, None).0.hash };
     let base = h("s5+once+sight");
     let mut seen = vec![base];
-    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0", "rh0+free+grow", "rh0+cons", "rh0+cons+free+grow"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
+    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0", "rh0+free+grow", "rh0+cons", "rh0+cons+free+grow", "rh0+cons+free+grow+settle", "rh0+cons+free+grow+stored", "rh0+cons+free+grow+judged", "rh0+cons+free+grow+seeds"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
 }
 
 /// With rhythms on, recording chains still changes no choice (the lives are tick for tick the same).
@@ -253,4 +258,61 @@ fn places_are_said_in_words() {
         }
     }
     println!("{} different place phrases, e.g. {:?}", said.len(), said.iter().take(8).collect::<Vec<_>>());
+}
+
+/// Stage D (12.16): a think ends once its choice has settled. With `settle` every person reads fewer
+/// links (the same number of thinks), and off, nothing moves (the pins above).
+#[test]
+fn settled_thinks_read_fewer_links() {
+    let reads = |m: &str| { let mut s = Setup::new(2, 12, 6); s.apply_mode(m); let (r, _) = run(&s, 1, None); (r.visits, r.pthinks.iter().sum::<u32>()) };
+    let (off, t0) = reads("s5+once+sight+rh0+cons+free");
+    let (on, t1) = reads("s5+once+sight+rh0+cons+free+settle");
+    println!("link reads: {off} every hop, {on} ending once settled ({} per mille); thinks {t0} and {t1}", on * 1000 / off.max(1));
+    assert_eq!(t0, t1, "settling changes how long a think is, not how often");
+    assert!(on < off * 9 / 10, "settling saved less than a tenth");
+}
+
+/// Stage D (12.20): habits stored, not weakened. Nights leave a habit's links out as they were
+/// (only kept and broken predictions move them); disuse fades its access; a dormant habit's links
+/// are still there.
+#[test]
+fn stored_habits_keep_their_links() {
+    use fv_mind_lab::store::Store;
+    let mut s = Setup::new(2, 12, 14); s.apply_mode("s5+once+sight+rh0+cons+free+grow+stored");
+    let (_, v) = run(&s, 1, None);
+    let mut k = 0;
+    for p in &v.folk {
+        let Some(b) = p.s5().and_then(|x| x.big.as_ref()) else { continue };
+        assert_eq!(b.access.len(), b.habits.len());
+        for h in 0..b.habits.len() {
+            let x = b.stats[h];
+            let a = b.access[h];
+            assert!((0..=1000).contains(&a));
+            // Never fired: only faded, from where it started.
+            if x.fired == 0 { assert!(a < fv_mind_lab::people::bighabit::ACCESS_START); }
+            // Its links out are all there; with nothing kept or broken, at the founding strength.
+            for &u in &b.from[h] { assert!(p.m.store.find(b.node[h], u, fv_mind_lab::graph::lt::ASSOC).is_some(), "a stored habit lost a link"); }
+            if x.kept == 0 && x.broken == 0 && b.from[h].len() == 1 { assert_eq!(p.hb_stored_strength(h), fv_mind_lab::people::grow::GROWN_START); }
+            assert_eq!(x.relearned, 0);
+            k += 1;
+        }
+    }
+    assert!(k > 0, "nothing grew");
+}
+
+/// Stage D (12.17, 12.19): feeling judged is checked as predictions about others, and each
+/// person's seeds start apart and drift.
+#[test]
+fn judged_and_seeds_happen() {
+    let mut s = Setup::new(2, 12, 10); s.apply_mode("s5+once+sight+rh0+cons+free+grow+judged+seeds");
+    let (_, v) = run(&s, 1, None);
+    let j: Vec<_> = v.folk.iter().filter_map(|p| p.s5().and_then(|x| x.judged.as_deref())).collect();
+    let (ck, cb) = (j.iter().map(|x| x.close_kept).sum::<u32>(), j.iter().map(|x| x.close_broken).sum::<u32>());
+    println!("closeness checks: {ck} kept, {cb} broken");
+    assert!(ck + cb > 0);
+    let sd: Vec<_> = v.folk.iter().filter_map(|p| p.s5().and_then(|x| x.seeds.as_deref())).collect();
+    assert_eq!(sd.len(), 12);
+    assert!(sd.iter().any(|x| x.start[0] != sd[0].start[0]), "seeds don't differ");
+    assert!(sd.iter().any(|x| x.fire != x.start[0] || x.smell != x.start[1]), "no seed drifted");
+    for x in &sd { assert!((250..=1750).contains(&x.fire) && (250..=1750).contains(&x.smell)); }
 }

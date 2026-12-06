@@ -247,7 +247,9 @@ impl Person {
     pub fn night(&mut self, s: &Sense) {
         // Habits S1 and S2 (only when on): where I lie down to sleep, before the mind sleeps.
         if self.s5.is_some() { self.hb_night(s.body.x, s.body.y, s.tick); self.chain_night(s.body.x, s.body.y, s.tick); }
+        let keep = self.hb_links_before_night();
         self.m.night(s);
+        self.hb_links_after_night(&keep);
         if self.s5.is_some() { self.s5_night(s.tick); }
         for j in 0..self.rel.len() {
             if j == self.i || self.pnode[j] == u32::MAX { continue; }
@@ -258,6 +260,9 @@ impl Person {
         }
         // Habits stage C (12.14): who was missed at the fire tonight.
         if self.s5.as_ref().is_some_and(|x| x.cons.is_some()) { self.rh_cons_night(); }
+        if self.s5.as_ref().is_some_and(|x| x.judged.is_some()) { self.judged_night(); }
+        // (Stage D, 12.19) seeds drift each night (with consequences on, by the fire and smells too).
+        if self.s5.as_ref().is_some_and(|x| x.cons.is_none()) { if let Some(sd) = self.s5.as_mut().unwrap().seeds.as_mut() { sd.night(None, false); } }
         // Habits S3 (12.8, rhythms on): warmth for someone I didn't see today fades towards a floor.
         if self.s5.as_ref().is_some_and(|x| x.cfg.rhythms) {
             for j in 0..self.rel.len() {
@@ -637,6 +642,7 @@ impl Person {
         if self.s5.is_some() { self.s5_after(w, &s.body); }
         // Habits stage C (12.14): what others' dirt and presence at the fire tell me.
         if self.s5.as_ref().is_some_and(|x| x.cons.is_some()) { self.rh_consequences(&s, w); }
+        if self.s5.as_ref().is_some_and(|x| x.judged.is_some()) { self.judged_after(&s); }
         self.learn_allies(&s);
         if a == Action::Call || self.m.held.calling { deed.say = Some((Say::Help, None, super::world::SHOUT)); return deed; }
         if self.hunt.is_some() {
