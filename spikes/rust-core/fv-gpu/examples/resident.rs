@@ -187,18 +187,24 @@ fn whole(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     // lowers its clock when idle runs the next submit (the four phases)
     // slower after a long gap, which is not the kernels' own cost.
     let mut gpu_done = Instant::now();
-    for _ in 0..ticks {
+    // WARMUP ticks (default 1) run first, checked but left out of the
+    // timings: the first GPU tick carries pipeline and buffer warm-up (on
+    // the M4 it was always "steady part 2", which made that part look slow).
+    let warm = std::env::var("WARMUP").ok().and_then(|v| v.parse().ok()).unwrap_or(1u64);
+    if warm > 0 { println!("{warm} warm-up tick(s) first, not timed") }
+    for i in 0..warm + ticks {
         let part = a.world.tick % fv_core::rad::STEADY_EVERY;
         let t0 = Instant::now();
         a.step();
-        cpu_tick.push(t0.elapsed().as_secs_f64() * 1e3);
+        let cpu_ms = t0.elapsed().as_secs_f64() * 1e3;
         let t0 = Instant::now();
         let idle = (t0 - gpu_done).as_secs_f64() * 1e3;
         b.step();
         let ms = t0.elapsed().as_secs_f64() * 1e3;
-        gpu_tick.push(ms);
-        { let mut p = g.lock().unwrap(); let mut t = p.last; t.readback = p.sync_ms; p.sync_ms = 0.0; rows.push((part, ms, t, p.last_words, p.stage_ms));
-          if p.profile { println!("  tick {} (steady part {part}): four phases {:.1} ms, radiation {:.1} ms, read-back {:.1} ms; GPU idle {idle:.1} ms before; packets {:?} in slots {:?}, beam scatters {} in {}", b.world.tick - 1, p.stage_ms[0], p.stage_ms[1], p.stage_ms[2], p.rad.counts, p.rad.capacity, p.rad.scatters, p.rad.scatter_capacity) } }
+        let timed = i >= warm;
+        if timed { cpu_tick.push(cpu_ms); gpu_tick.push(ms) }
+        { let mut p = g.lock().unwrap(); let mut t = p.last; t.readback = p.sync_ms; p.sync_ms = 0.0; if timed { rows.push((part, ms, t, p.last_words, p.stage_ms)) }
+          if p.profile { println!("  tick {}{} (steady part {part}): four phases {:.1} ms, radiation {:.1} ms, read-back {:.1} ms; GPU idle {idle:.1} ms before; packets {:?} in slots {:?}, beam scatters {} in {}", b.world.tick - 1, if timed { "" } else { " [warm-up]" }, p.stage_ms[0], p.stage_ms[1], p.stage_ms[2], p.rad.counts, p.rad.capacity, p.rad.scatters, p.rad.scatter_capacity) } }
         b.sync();
         gpu_done = Instant::now();
         g.lock().unwrap().sync_ms = 0.0;
@@ -206,7 +212,7 @@ fn whole(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
     }
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
     let reruns = g.lock().unwrap().reruns;
-    println!("{ticks} ticks ({}): {same} hashes, flows and light equal; reruns {reruns:?}; gaps {} {}", if resident { "state resident on the GPU" } else { "state up and back each tick" }, b.energy_gap(), b.mass_gap());
+    println!("{ticks} timed ticks after {warm} warm-up ({}): {same} of {} hashes, flows and light equal; reruns {reruns:?}; gaps {} {}", if resident { "state resident on the GPU" } else { "state up and back each tick" }, warm + ticks, b.energy_gap(), b.mass_gap());
     // By the part of the steady sources each tick traced. The columns: the
     // CPU packing uploads and recording commands; writing uploads; the
     // GPU's work waited for (with PROFILE, each stage's submit waited for in
@@ -221,5 +227,5 @@ fn whole(mut a: Sim, mut b: Sim, pool: PoolDiffusion, ticks: u64) {
             m(&|t| t.prepare), m(&|t| t.upload), m(&|t| t.compute), m(&|t| t.unpack), m(&|t| t.readback), rs.iter().map(|r| r.3 as f64 * 4e-6).sum::<f64>() / rs.len() as f64);
     }
     println!("TICK: whole tick, the five phases in one submit on the GPU, {:.1} ms against {:.1} ms on the CPU (mean of {ticks}; {:.1}x); exact: {}",
-        mean(&gpu_tick), mean(&cpu_tick), mean(&cpu_tick) / mean(&gpu_tick), same == ticks as usize && reruns[0] == 0);
+        mean(&gpu_tick), mean(&cpu_tick), mean(&cpu_tick) / mean(&gpu_tick), same == warm + ticks && reruns[0] == 0);
 }
