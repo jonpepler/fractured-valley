@@ -211,6 +211,30 @@ impl Terrain {
         }
         self.features = fs;
     }
+    /// World correction (switch `lakes`): a lake can be drunk from along its shore, not at one
+    /// spot. Every `REACH_EVERY`th land patch beside a lake (by hash, as river reaches are chosen)
+    /// becomes a place of that lake, after the village sites are chosen (so they don't move).
+    pub fn add_shores(&mut self, seed: u64) {
+        let n = self.water.len();
+        let mut lab = vec![u32::MAX; n];
+        let mut size = vec![0u16; n];
+        for s in 0..n {
+            if self.water[s] != 2 || lab[s] != u32::MAX { continue; }
+            let comp = self.component(s, &mut lab);
+            let k = comp.len().min(u16::MAX as usize) as u16;
+            for &c in &comp { size[c] = k; }
+        }
+        let taken: std::collections::BTreeSet<u32> = self.features.iter().map(|f| f.patch).collect();
+        for p in 0..n {
+            if self.water[p] == 2 || taken.contains(&(p as u32)) { continue; }
+            let (x, y) = (p as i32 % self.w, p as i32 / self.w);
+            let lake = [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().filter_map(|&(dx, dy)| { let (nx, ny) = (x + dx, y + dy); if self.inside(nx, ny) && self.water[self.idx(nx, ny)] == 2 { Some(size[self.idx(nx, ny)]) } else { None } }).max();
+            let Some(sz) = lake else { continue };
+            if roll(seed, p as u64, 0, 0x540e, REACH_EVERY) != 0 { continue; }
+            let (cx, cy) = self.centre(p);
+            self.features.push(Feature { key: crate::rng::hash(seed, p as u64, 9, 0xfea7), feat: Feat::Lake(sz), x: cx, y: cy, patch: p as u32 });
+        }
+    }
     /// Village sites: on dry ground near lasting water, spaced a day's walk or more apart, each
     /// within two days' walk of another.
     fn sites(&mut self, seed: u64) {

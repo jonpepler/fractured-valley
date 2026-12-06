@@ -315,6 +315,13 @@ pub struct Config {
     /// distance to it. If it wins, the body walks to the thing itself. Nothing is stored for it.
     /// Off: only places (and procedures) compete, and a thing seen near a place pulls that place.
     pub sight_options: bool,
+    /// Long sims (12.37): **a desperate need takes any source.** When a need that only a source
+    /// can meet (thirst, hunger: an appetite, `Roles::hunger`/`hunger2`) is at least
+    /// `DESPERATE_AT`, every place the mind expects its object at is a candidate, crowded out of
+    /// the workspace or not, and its score is at least a floor that grows with the need
+    /// (`desperate_floors`), which feels only half the usual cost of distance. A thing that answers it, within reach, is eaten whether or not it is on the mind. Off:
+    /// only what is in the workspace competes, so a known stream 3 km away can stay unconsidered.
+    pub desperate: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -334,12 +341,14 @@ impl std::hash::Hash for Config {
         }
         // Round 3's, only when on.
         if self.sight_options { 0x71u8.hash(h); }
+        // The long sims', only when on.
+        if self.desperate { 0x81u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -353,6 +362,11 @@ pub fn think_v2_default() -> bool {
     *D.get_or_init(|| match std::env::var("FV_THINK").as_deref() { Ok("v1") => false, Ok("v2") => true, _ => THINK_V2_DEFAULT })
 }
 pub const THINK_V2_DEFAULT: bool = true;
+
+/// 12.37: a need at or above this is desperate (`Config::desperate`); the floor of a source's
+/// score rises from 0 here to `DESPERATE_PULL` at a full need (above any place's ordinary score).
+pub const DESPERATE_AT: i32 = 600;
+pub const DESPERATE_PULL: i64 = 4000;
 
 /// Default `Config::walk_cost`: a place this many cells away counts half.
 pub const WALK_COST: i32 = 120;
@@ -1794,6 +1808,52 @@ impl<S: Store> Mind<S> {
         v as i32
     }
 
+    /// 12.37 (`Config::desperate`): for each appetite at or above `DESPERATE_AT`, every learnt
+    /// place where this mind expects (at least `IGNORE_BELOW`) a kind of thing that is the
+    /// appetite's object, with the floor under its score and where to go: the need's excess over
+    /// `DESPERATE_AT`, scaled to `DESPERATE_PULL` at a full need (not scaled by the object's
+    /// salience: tried, and a bush in sight then kept the object of a stronger need out of
+    /// reach); the nearest remembered thing of that kind at the place, or else the place itself
+    /// (a place is a region several cells across; what answers the need may be cells from its
+    /// centre). The place of the mind's puzzle is in doubt and gets no floor. A source seen to
+    /// have nothing to give now (a thing of the kind in sight there, none available; or no
+    /// available one in sight when I'm at it) isn't a way of meeting the need this tick.
+    /// Sorted by place node; one entry a place (the larger floor).
+    pub fn desperate_floors(&self, s: &Sense, act: &dyn Fn(u32) -> i32, top: i32) -> Vec<(u32, i64, (i32, i32))> {
+        let fx = &s.body;
+        let _ = (act, top);
+        let mut out: Vec<(u32, i64, (i32, i32))> = vec![];
+        let r = &self.roles;
+        let places = self.learnt_places();
+        for (need, want) in [(fx.hunger, r.food), (fx.hunger2, r.food2)] {
+            if want == u32::MAX || need < DESPERATE_AT { continue; }
+            let ramp = ((need.min(1000) - DESPERATE_AT) as i64 * 1000 / (1000 - DESPERATE_AT) as i64).max(1);
+            let fl = DESPERATE_PULL * ramp / 1000;
+            let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| self.kinds[k].concept == want && self.kinds[k].edible).collect();
+            // Things of the kind I remember, by place.
+            let mut things: Vec<(usize, i32, i32, i32)> = vec![];
+            for (k, &(_, n)) in self.entity_nodes.iter().enumerate() {
+                if !kinds.contains(&(self.entity_kinds[k] as usize)) { continue; }
+                let Some(a) = self.store.anchor(n) else { continue };
+                let (x, y) = a.xy();
+                if let Some(pi) = Self::place_in(&places, self.geo.place_radius, x, y) { things.push((pi, dist(x, y, fx.x, fx.y), x, y)); }
+            }
+            things.sort_unstable();
+            for &(pi, px, py) in &places {
+                if self.puzzle.is_some_and(|z| z.place == pi) { continue; }
+                if !kinds.iter().any(|&k| self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW)) { continue; }
+                let (tx, ty) = things.iter().find(|t| t.0 == pi).map_or((px, py), |t| (t.2, t.3));
+                let at = |e: &Seen| kinds.contains(&(e.kind as usize)) && (e.x - tx).abs().max((e.y - ty).abs()) <= 1;
+                let (seen_any, seen_ok) = s.seen.iter().filter(|e| at(e)).fold((false, false), |a, e| (true, a.1 || e.available));
+                let here = (tx - fx.x).abs().max((ty - fx.y).abs()) <= 1;
+                if (seen_any || here) && !seen_ok { continue; }
+                let p = self.place_nodes[pi];
+                match out.binary_search_by_key(&p, |x| x.0) { Ok(k) => if fl > out[k].1 { out[k] = (p, fl, (tx, ty)) }, Err(k) => out.insert(k, (p, fl, (tx, ty))) }
+            }
+        }
+        out
+    }
+
     /// The place an anchored thing is at: its strongest link to a place.
     fn place_of(&self, n: u32) -> Option<u32> {
         let mut edges: Vec<Edge> = vec![];
@@ -1842,19 +1902,21 @@ impl<S: Store> Mind<S> {
                 let wanted = if self.roles.hunger2 == u32::MAX { ws.contains(&self.roles.food) } else { ws.contains(&self.concept(p.kind)) };
                 // (And the need is this thing's: water for thirst, food for hunger.)
                 let need = self.need_for(&fx, p.kind);
+                // (12.37: a desperate need eats what answers it whether or not it is on the mind.)
+                let desperate = self.cfg.desperate && need >= DESPERATE_AT;
                 if need >= EAT_AT && self.kinds[p.kind as usize].edible && (p.x - fx.x).abs().max((p.y - fx.y).abs()) <= 1
-                    && (ws.contains(&p.node) || wanted) && seen(p.entity) {
+                    && (ws.contains(&p.node) || wanted || desperate) && seen(p.entity) {
                     return (Action::Eat { entity: p.entity }, format!("eat {}", name(p.node)), vec![]);
                 }
             }
         }
         let here = self.place_nodes.iter().copied().find(|&p| f.anchor(p).is_some_and(|a| { let (x, y) = a.xy(); (x - fx.x).abs().max((y - fx.y).abs()) <= 1 }));
+        let top = ws.first().map(|&n| act(n)).unwrap_or(1).max(1);
         let mut cands: Vec<u32> = vec![];
         for &n in ws {
             let t = f.tags(n);
             if t & tag::PLACE != 0 { cands.push(n) } else if t & tag::ANCHORED != 0 { if let Some(p) = self.place_of(n) { cands.push(p) } }
         }
-        let top = ws.first().map(|&n| act(n)).unwrap_or(1).max(1);
         let old = self.cfg.needs_in_choice;
         // (Round 2, 9.3: a seen thing that answers a need pulls by how much it is on the mind, not
         // by the drive; stage 3's rule is kept as `Config::needs_in_choice`.)
@@ -1866,6 +1928,10 @@ impl<S: Store> Mind<S> {
             let novelty = if p.error >= IGNORE_BELOW { p.error * NOVELTY_PULL / 1000 } else { 0 };
             if let Some(pi) = p.place { let pn = self.place_nodes[pi]; cands.push(pn); seen_pull.push((pn, act(p.node) * drive(p.node) / 1000)); novel_pull.push((pn, novelty)); }
         }
+        // 12.37 (`Config::desperate`): a desperate need makes every place the mind expects its
+        // object at a candidate, with a floor under its score.
+        let floors = if self.cfg.desperate { self.desperate_floors(s, &|n| act(n), top) } else { vec![] };
+        for &(p, _, _) in &floors { cands.push(p); }
         cands.sort_unstable(); cands.dedup();
         let mut scores = vec![];
         for &p in &cands {
@@ -1878,8 +1944,12 @@ impl<S: Store> Mind<S> {
         let nov = |p: u32| novel_pull.iter().filter(|x| x.0 == p).map(|x| x.1).max().unwrap_or(0);
         // The cost of distance (stage 3): a place's worth is discounted by how far it is to walk.
         let wc = self.cfg.walk_cost as i64;
-        let far = |p: u32| -> i64 { if wc <= 0 { return 1000; } let (x, y) = f.anchor(p).map(|a| a.xy()).unwrap_or((fx.x, fx.y)); wc * 1000 / (wc + dist(x, y, fx.x, fx.y) as i64) };
-        let total = |s: &(u32, i32, i32)| (((s.1 as i64 * s.2.max(0) as i64 / 1000) as i32 + if s.2 >= 0 { nov(s.0) } else { 0 }) as i64 * far(s.0) / 1000) as i32;
+        let target = |p: u32| -> (i32, i32) { floors.iter().find(|x| x.0 == p).map(|x| x.2).unwrap_or_else(|| f.anchor(p).map(|a| a.xy()).unwrap_or((fx.x, fx.y))) };
+        let far = |p: u32| -> i64 { if wc <= 0 { return 1000; } let (x, y) = target(p); wc * 1000 / (wc + dist(x, y, fx.x, fx.y) as i64) };
+        let floor = |p: u32| floors.iter().filter(|x| x.0 == p).map(|x| x.1).max().unwrap_or(0);
+        // (12.37: a desperate need's floor feels only half the cost of distance, so a far source
+        // still beats staying put; nearer sources still win among sources.)
+        let total = |s: &(u32, i32, i32)| ((((s.1 as i64 * s.2.max(0) as i64 / 1000) as i32 + if s.2 >= 0 { nov(s.0) } else { 0 }) as i64 * far(s.0) / 1000).max(floor(s.0) * (1000 + far(s.0)) / 2000)) as i32;
         let best = scores.iter().max_by_key(|s| (total(s), std::cmp::Reverse(self.tk(s.0)))).copied();
         // Round 3 (`Config::sight_options`): a thing in sight that answers a need is an option, as
         // a place is. (node, x, y, score); the best one.
@@ -1950,6 +2020,13 @@ impl<S: Store> Mind<S> {
         // Commitment (stage 3): a goal on the way is kept while nothing beats it by the margin,
         // the place underfoot included.
         let keep_goal = self.cfg.hold_goal && matches!((best, goal, goal_score), (Some(b), Some(g), Some(gs)) if b.0 != g && total(&b) * 1000 < gs * (1000 + SWITCH_MARGIN) && gs >= WALK_AT);
+        // 12.37: a desperate need's source wins at the place I'm at, but what answers it is cells
+        // away: go to it.
+        if let Some(b) = best { if let Some(&(_, _, (tx, ty))) = floors.iter().find(|x| x.0 == b.0) {
+            if (tx - fx.x).abs().max((ty - fx.y).abs()) > 1 && total(&b) >= WALK_AT && !keep_goal {
+                return (Action::WalkTo { x: tx, y: ty }, format!("desperate: walk to {} (score {})", name(b.0), total(&b)), scores);
+            }
+        } }
         if let (Some(b), Some(h), false) = (best, here, keep_goal) { if b.0 == h {
             let hi = self.place_nodes.iter().position(|&p| p == h);
             let rests_here = percepts.iter().any(|p| self.kinds[p.kind as usize].shelter && p.place.is_some() && p.place == hi);
@@ -1968,7 +2045,7 @@ impl<S: Store> Mind<S> {
         let scores_out = scores.clone();
         match pick {
             Some((p, sc)) => {
-                let (x, y) = f.anchor(p).map(|a| a.xy()).unwrap_or((fx.x, fx.y));
+                let (x, y) = target(p);
                 (Action::WalkTo { x, y }, format!("walk to {} (score {sc})", name(p)), scores_out)
             }
             None => (Action::Stay, "nothing pulls".into(), scores_out),

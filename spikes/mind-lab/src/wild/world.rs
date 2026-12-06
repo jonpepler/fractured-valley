@@ -139,9 +139,19 @@ pub struct Weather {
 pub struct Sound { pub x: i32, pub y: i32, pub db10: i32, pub voice: u32, pub words: Option<Say>, pub to: u32, pub by: u32 }
 
 /// The world's switches. The stand-in world is new; these let parts of it be studied apart.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true } } }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
+    /// World corrections (long-sims note 03), each off by default and hashed only when on:
+    /// `lakes`: lakes can be drunk from along their shores (`Terrain::add_shores`), and a walk
+    /// blocked by water follows the shore round it (`World::move_sub`).
+    pub lakes: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false } } }
+impl Hash for Switches {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
+        if self.lakes { 0x1au8.hash(h); }
+    }
+}
 
 /// World-side counts for measures (never read by a mind).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
@@ -149,6 +159,20 @@ pub struct WorldStats {
     pub fires_started: u32, pub lightning: u32, pub escaped_hearths: u32, pub spotting: u32, pub patches_burnt: u32,
     pub attacks: u32, pub kills_game: u32, pub hunts_hit: u32, pub lit_ok: u32, pub lit_failed: u32, pub snaps: u32,
     pub wood_burnt_g: i64, pub heat_kj: i64,
+}
+
+/// State the world corrections and seeded know-how add (long-sims note 03). Empty unless a mode
+/// uses it, and then hashed; an empty one hashes nothing, so earlier runs keep their hashes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ext {
+    /// Per body, the side a walk blocked by water is following the shore on (−1, 0 none, +1).
+    pub detour: Vec<i8>,
+}
+impl Hash for Ext {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        if *self == Ext::default() { return; }
+        0xe7u8.hash(h); self.detour.hash(h);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -178,6 +202,7 @@ pub struct World {
     pub stats: WorldStats,
     /// Handles to what they name, sorted (rebuilt, never saved).
     pub index: Vec<(u64, Target)>,
+    pub ext: Ext,
 }
 
 pub const BUCKET: i32 = 8;
@@ -185,7 +210,8 @@ pub const BUCKET: i32 = 8;
 impl World {
     /// The world for a seed, with people per village from the seed (15–30 each) and `wanderers`.
     pub fn build(seed: u64, sw: Switches, map: (i32, i32)) -> World {
-        let terrain = Terrain::build(seed, map.0, map.1);
+        let mut terrain = Terrain::build(seed, map.0, map.1);
+        if sw.lakes { terrain.add_shores(seed); }
         let mut places: Vec<Place> = terrain.features.iter().map(|f| {
             let what = What::from_feat(f.feat);
             let (amount, cap, thr) = match what {
@@ -237,7 +263,7 @@ impl World {
         let sb = ((map.0 / SMELL_B) * (map.1 / SMELL_B)) as usize;
         let weather = Weather { block: 0, wet: false, rain: 0, wind_from: 3072, wind: 40, cloud: 300, snap: 0, dry: 300, ground: 700 };
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
-            weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![] }
+            weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default() }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -259,6 +285,7 @@ impl World {
         self.bodies.push(Body { x, y, alive: true, died: None, pace, village, face: face(self.seed, 0xface, i as u64), wanderer, fed, fat, dry, core: 37_000, wet: 0, dirt: 0, pain: 0, wounds: 0, burn: 0,
             asleep: false, slept_at: 0, carry: 0, act: Act::Stay, moved: (0, 0), posture: super::sense::Posture::Still, skin_w: 0, danger: Danger::default(), peak: Danger::default(), outcomes: vec![], seen: vec![], smelt: [0; 4], fed_at: self.t,
             eaten: 0, burnt_j: 0, drunk: 0, lost: 0, got_g: 0, fed_g: 0, e0: fed + fat, w0: dry as i64 });
+        if self.sw.lakes { self.ext.detour.push(0); }
         self.reindex();
         i
     }
@@ -544,7 +571,7 @@ impl World {
             _ => (None, false),
         };
         let Some((gx, gy)) = goal else { return 0 };
-        let tr = &self.terrain;
+        let tr = self.terrain.clone();
         let pace = b.pace as i64 * if run { 25 } else { 10 } / 10;
         let carrying = b.carry > 0;
         let mut step = pace * SUB as i64 / 1000 * if carrying { 85 } else { 100 } / 100;
@@ -563,13 +590,43 @@ impl World {
         // either side until one is clear.
         let b0 = bearing(dx, dy);
         let mut to = None;
-        for turn in [0, 256, -256, 512, -512, 768, -768, 1024, -1024] {
+        let clear = |turn: i32| -> Option<(i32, i32)> {
             let (sx, sy) = fixed::along(b0 + turn, step);
             let (nx, ny) = ((bx as i64 + sx) as i32, (by as i64 + sy) as i32);
             let (nx, ny) = (nx.clamp(PATCH, (tr.w - 1) * PATCH - 1), ny.clamp(PATCH, (tr.h - 1) * PATCH - 1));
-            if tr.water[tr.patch_of(nx, ny)] != 2 || tr.water[p0] == 2 { to = Some((nx, ny)); break; }
+            (tr.water[tr.patch_of(nx, ny)] != 2 || tr.water[p0] == 2).then_some((nx, ny))
+        };
+        if self.sw.lakes {
+            // (World correction `lakes`.) Blocked by water: follow the shore on one side, turning
+            // up to right round (the other side if that one is closed), keeping that side until
+            // the way ahead is clear (a bug walk).
+            let side = self.ext.detour[i];
+            let side = if side != 0 { side } else if roll(self.seed, i as u64, self.t / HOUR, 0xde70, 2) == 0 { 1 } else { -1 };
+            if let Some(q) = clear(0) { to = Some(q); self.ext.detour[i] = 0; }
+            else {
+                for sd in [side, -side] {
+                    for k in 1..=8 { if let Some(q) = clear(sd as i32 * k * 256) { to = Some(q); break; } }
+                    if to.is_some() { self.ext.detour[i] = sd; break; }
+                }
+            }
+            let Some((nx, ny)) = to else {
+                // Hemmed in: the walk fails.
+                let h = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => Some(h), _ => None };
+                let b = &mut self.bodies[i];
+                if let Some(h) = h { b.outcomes.push(Outcome::Failed(h)); }
+                b.act = Act::Stay;
+                return 0;
+            };
+            return self.moved_to(i, bx, by, nx, ny);
+        }
+        for turn in [0, 256, -256, 512, -512, 768, -768, 1024, -1024] {
+            if let Some(q) = clear(turn) { to = Some(q); break; }
         }
         let Some((nx, ny)) = to else { return 0 };
+        self.moved_to(i, bx, by, nx, ny)
+    }
+    fn moved_to(&mut self, i: usize, bx: i32, by: i32, nx: i32, ny: i32) -> i64 {
+        let tr = &self.terrain;
         let b = &mut self.bodies[i];
         b.moved.0 += (nx - bx) as i64; b.moved.1 += (ny - by) as i64;
         b.x = nx; b.y = ny;
@@ -922,7 +979,7 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h);
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h);
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }

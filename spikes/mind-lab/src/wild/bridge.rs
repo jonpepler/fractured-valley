@@ -62,7 +62,10 @@ pub enum Sched { #[default] Coarse, Events }
 pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// Ablations of two adaptations: no lying down after dark (`nonight`), no going into the hut
     /// when staying in its cell (`nohut`).
-    pub no_night: bool, pub no_hut: bool }
+    pub no_night: bool, pub no_hut: bool,
+    /// Note 03: **piloting by touch** (`touch`): arriving at, or using, a known place says where
+    /// I am, as a landmark in view does (adaptation 2). Off: only landmarks seen arriving in view.
+    pub touch: bool }
 
 /// Something this mind has sensed: its handle, the scene's ids for it (wet and dry for water) and
 /// where they sit in the scene, where in my map, what I believe it is, whether it stays put,
@@ -160,7 +163,8 @@ pub const W_SEEN: usize = 0; pub const W_HEARD: usize = 1; pub const W_NEED: usi
 
 /// Take in a feed: update my map and my scene. Returns why I should think now (`None`: nothing
 /// calls for it), for the `Events` schedule.
-pub fn take_in(v: &mut Villager, f: &Feed) -> Option<usize> {
+pub fn take_in(v: &mut Villager, f: &Feed) -> Option<usize> { take_in_with(v, f, false) }
+pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool) -> Option<usize> {
     let i = v.p.i;
     let m = &mut v.mental;
     m.clock += f.felt_secs as u64;
@@ -178,6 +182,13 @@ pub fn take_in(v: &mut Villager, f: &Feed) -> Option<usize> {
         if best.is_none_or(|b| at.secs < b.0) { best = Some((at.secs, kn.x - dx, kn.y - dy)); }
     }
     if let Some((_, x, y)) = best { m.me = (x, y); }
+    if touch {
+        // Arriving at a known place, or eating, drinking or washing at it: I am there.
+        for o in &f.outcomes {
+            let h = match *o { Outcome::Arrived(h) | Outcome::Ate { h, .. } | Outcome::Drank { h, .. } | Outcome::Washed(h) | Outcome::Got { h, .. } | Outcome::Fed { h, .. } => h, _ => continue };
+            if let Some(k) = m.find(h) { let kn = &m.known[k]; if kn.fixed && kn.kind != NO_KIND { m.me = (kn.x, kn.y); } }
+        }
+    }
     let me = m.me;
     let mut why: Option<usize> = None;
     let call = |w: usize, why: &mut Option<usize>| { if why.is_none() { *why = Some(w); } };
@@ -362,7 +373,7 @@ pub fn reflex(v: &mut Villager, d: &Danger) -> Option<Act> {
 /// body's new act (`None`: carry on with what it is doing).
 pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     if v.mental.dead { return None; }
-    let why = take_in(v, f);
+    let why = take_in_with(v, f, cfg.touch);
     let light = light_of(f);
     let tick = v.mental.tick();
     // Asleep: wake at daylight after a night's sleep, when rested, or when something wakes me.
@@ -425,7 +436,8 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     SENSED_LIGHT.with(|c| c.set(Some(light)));
     let deed = crate::village::life::think(&mut v.p, &v.scene);
     SENSED_LIGHT.with(|c| c.set(None));
-    Some(translate(v, deed, f, cfg))
+    let d = translate(v, deed, f, cfg);
+    Some(d)
 }
 
 /// A deed of today's minds, as an act on the interface.

@@ -8,7 +8,10 @@
 //! - the schedule: `events` (multi-rate, event-driven; the default is today's coarse tick);
 //! - `chores` (the hand-written fire-and-wood layer);
 //! - the world: `small` (a 300 × 240-patch map), `v<N>` (at most N villages), `p<N>` (N people in
-//!   every village), `w<N>` (N wanderers), `nofire`, `nopred`, `nosnap`.
+//!   every village), `w<N>` (N wanderers), `nofire`, `nopred`, `nosnap`;
+//! - long-sims note 03: `desperate` (12.37, `mind::Config::desperate`); world corrections
+//!   `lakes` (drink along lake shores, walk round lakes); the bridge's `touch` (piloting by
+//!   arriving at a known place).
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -37,12 +40,14 @@ impl Spec { pub fn new(mode: &str, seed: u64, days: u32) -> Spec { Spec { mode: 
 
 /// What a mode asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub bridge: BridgeCfg, pub map: (i32, i32), pub vcap: usize, pub per: Option<usize>, pub wanderers: Option<usize>, pub sw: world::Switches }
+pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub bridge: BridgeCfg, pub map: (i32, i32), pub vcap: usize, pub per: Option<usize>, pub wanderers: Option<usize>, pub sw: world::Switches,
+    /// 12.37: a desperate need takes any source (`mind::Config::desperate`), mode part `desperate`.
+    pub desperate: bool }
 impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default() };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -54,6 +59,9 @@ impl Setup {
                 "nofire" => s.sw.fire = false,
                 "nopred" => s.sw.predators = false,
                 "nosnap" => s.sw.snaps = false,
+                "desperate" => s.desperate = true,
+                "lakes" => s.sw.lakes = true,
+                "touch" => s.bridge.touch = true,
                 _ if part.starts_with('v') && num(part).is_some() => s.vcap = num(part).unwrap(),
                 _ if part.starts_with('p') && num(part).is_some() => s.per = num(part),
                 _ if part.starts_with('w') && num(part).is_some() => s.wanderers = num(part),
@@ -385,6 +393,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
     p.traits = Traits { honesty: if h(30, 10) == 0 { 300 } else { 900 }, helpful: 500 + h(31, 501) as i32 };
     p.m.cfg.prune_places = false; p.m.cfg.expect_at_edge = true; p.m.cfg.food_contingent = true; p.m.cfg.felt_without_sources = true; p.m.cfg.habituate = true;
     p.m.cfg.sight_options = s.sight;
+    p.m.cfg.desperate = s.desperate;
     // A third know where the home herd winters.
     let herd = (0..w.herds.len()).min_by_key(|&q| (dist((w.herds[q].winter.0 - o.0) as i64, (w.herds[q].winter.1 - o.1) as i64), q)).unwrap();
     let meadow = (h(40, 3) == 0).then(|| cellof(w.herds[herd].winter.0, w.herds[herd].winter.1));

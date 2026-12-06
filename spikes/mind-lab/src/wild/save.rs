@@ -21,13 +21,14 @@
 use super::bridge::{Known, MStats, Mental, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Measures, Sim, Spec};
-use super::world::{Body, Burn, Cause, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
+use super::world::{Body, Burn, Cause, Ext, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
 use crate::long::ck::{fresh, inplace, units, Ck, Cx};
 use crate::rng::mix;
 
 pub const MAGIC: &[u8; 8] = b"FVWILDCK";
-/// 1: the first format (6 Dec).
-pub const VERSION: u32 = 1;
+/// 1: the first format (6 Dec). 2: the world's and minds' added state for long-sims note 03
+/// (`world::Ext`, `bridge::MentalExt`).
+pub const VERSION: u32 = 2;
 
 impl Ck for Handle {
     fn ck(&mut self, c: &mut Cx) { self.0.ck(c); }
@@ -99,7 +100,8 @@ fresh!(Burn { patch, heat, left });
 fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats } skip { seed, sw, terrain, made0, buckets, bw, huts, index });
+fresh!(Ext { detour });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index });
 fresh!(Known { h, id, dry_id, ti, tj, bi, x, y, kind, fixed, view, look, secs, slot });
 fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });

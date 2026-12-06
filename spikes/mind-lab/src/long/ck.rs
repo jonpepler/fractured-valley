@@ -300,7 +300,9 @@ fresh!(crate::think::Parked { act });
 fresh!(crate::think::Mods { hunger, arousal, mood, fatigue, stress, focus, intent, hunger2, courage, ally });
 fresh!(crate::think::Params { hops, frontier, hop_decay, persist, carry_spread, min_act, max_act, ws_k, active_cap, budget, exact, index_ties, settle, settle_margin, skip_margin });
 fresh!(crate::think::Hop { frontier, flows });
-fresh!(crate::mind::Config { sleep_keep, overlay_steps_of_4, stochastic_learning, own_fade, comfort_gate, walk_cost, hold_goal, focus, flee_from_all, prune_places, expect_at_edge, food_contingent, felt_without_sources, habituate, needs_in_choice, courage_spread, novelty_keep, dormancy, protect_social, think_v2, integrate_window, sight_options });
+// (`desperate` is a setting a run's spec gives, rebuilt before a load reads into place; it isn't
+// in the file, so the file format and its pinned hashes stand.)
+inplace!(crate::mind::Config { sleep_keep, overlay_steps_of_4, stochastic_learning, own_fade, comfort_gate, walk_cost, hold_goal, focus, flee_from_all, prune_places, expect_at_edge, food_contingent, felt_without_sources, habituate, needs_in_choice, courage_spread, novelty_keep, dormancy, protect_social, think_v2, integrate_window, sight_options } skip { desperate });
 fresh!(crate::mind::Geometry { sight, place_radius, grid_w, grid_h });
 fresh!(crate::mind::Temperament { reactivity, aggression });
 fresh!(crate::mind::Held { intent, lapse, dropped, boost, alarm, response, pin_stress, last_scores, calling });

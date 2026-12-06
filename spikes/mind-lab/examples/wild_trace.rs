@@ -20,7 +20,7 @@ fn main() {
         let sc = &v.scene;
         let me = (sc.people[who].x, sc.people[who].y);
         let wt: Vec<(i32, i32)> = sc.things.iter().filter(|t| t.alive && t.kind == fv_mind_lab::people::world::Kind::Water).map(|t| (t.x - me.0, t.y - me.1)).collect();
-        if t % 5 == 0 || !b.alive { println!("t{t} light {} pos ({},{}) water {} m | thirst {} hunger {} cold {} | act {:?} | why {} | water seen {:?} known {}", s.w.sky().level, b.x, b.y, water, sc.people[who].thirst, sc.village.as_ref().unwrap().hunger[who], sc.rhythms.as_ref().map_or(0, |r| r.cold[who]), b.act, v.p.m.last.why.chars().take(60).collect::<String>(), wt, v.p.water_things().len()); }
+        if t % 5 == 0 || !b.alive || std::env::var("EVERY").is_ok() { println!("t{t} light {} pos ({},{}) water {} m | thirst {} hunger {} cold {} | act {:?} | why {} | water seen {:?} known {}", s.w.sky().level, b.x, b.y, water, sc.people[who].thirst, sc.village.as_ref().unwrap().hunger[who], sc.rhythms.as_ref().map_or(0, |r| r.cold[who]), b.act, v.p.m.last.why.chars().take(60).collect::<String>(), wt, v.p.water_things().len()); }
         if t % 5 == 0 && v.p.m.last.why.contains("nothing pulls") && sc.people[who].thirst > 600 {
             let s2 = sc.sense(who, false);
             let wseen: Vec<_> = s2.seen.iter().filter(|e| e.kind == 4).map(|e| (e.id, e.x - s2.body.x, e.y - s2.body.y, e.available)).collect();
