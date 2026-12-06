@@ -126,7 +126,8 @@ use fv_mind_lab::village::year::{run_measured, YearSetup};
 // links are kept at the source and a waking counts only when the habit fires (M4); the seeds'
 // drift paces are seeded (M5). Were 0xc9fc4ee6d47fd230, 0x71763a405d80df60 (and before the
 // seeded starting levels, 0x49929a622836ae8a, 0xe5a46f5845124bac).
-const PINNED: [u64; 8] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x90fd1c003fc27f1d, 0x7419d44010b49de3, 0x2079afe8697db13a];
+// Stage E added the last two (its switches off by default: the first eight did not move).
+const PINNED: [u64; 10] = [0x26e24171d3bb6f1e, 0x90090eefa9b793f3, 0x61cbd8ea7fa00d36, 0xaff29848d693803e, 0xcde97a89b4cb5894, 0x90fd1c003fc27f1d, 0x7419d44010b49de3, 0x2079afe8697db13a, 0x1b36a4855aafdab7, 0x68ca03f882c902ad];
 
 #[test]
 fn habits_s3_runs_give_identical_pinned_hashes() {
@@ -158,6 +159,10 @@ fn habits_s3_same_hash_on_any_thread_count_and_any_order() {
     let yr = run_measured(&y, 1, None, false).0.hash;
     let yrev: Vec<usize> = (0..12).rev().collect();
     for t in [2, 4] { assert_eq!(run_measured(&y, t, Some(&yrev), false).0.hash, yr); }
+    // Stage E: its switches, on any thread count and mind order.
+    let mut s = Setup::new(2, n, 6); s.apply_mode("s5+once+sight+rh0+cons+free+grow+clear+distance+clock+seeds+mimic");
+    let r0 = run(&s, 1, None).0.hash;
+    for t in [2, 4, 8] { for o in [&fwd, &rev, &shuf] { assert_eq!(run(&s, t, Some(o)).0.hash, r0, "stage E: {t} threads"); } }
     // Stage D: all four switches, on any thread count and mind order.
     let mut s = Setup::new(2, n, 6); s.apply_mode("s5+once+sight+rh0+cons+free+grow+settle+stored+judged+seeds");
     let r0 = run(&s, 1, None).0.hash;
@@ -166,7 +171,7 @@ fn habits_s3_same_hash_on_any_thread_count_and_any_order() {
     let h = |m: &str| { let mut s = Setup::new(5, n, 3); s.apply_mode(m); run(&s, 1, None).0.hash };
     let base = h("s5+once+sight");
     let mut seen = vec![base];
-    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0", "rh0+free+grow", "rh0+cons", "rh0+cons+free+grow", "rh0+cons+free+grow+settle", "rh0+cons+free+grow+settle2", "rh0+cons+free+grow+stored", "rh0+cons+free+grow+judged", "rh0+cons+free+grow+seeds"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
+    for m in ["hb2", "rh", "rh+grow", "hb2+ctell", "hb2+skip", "rh+grow+hb2", "rh+grownull", "rh0", "rh0+free+grow", "rh0+cons", "rh0+cons+free+grow", "rh0+cons+free+grow+settle", "rh0+cons+free+grow+settle2", "rh0+cons+free+grow+stored", "rh0+cons+free+grow+judged", "rh0+cons+free+grow+seeds", "rh0+cons+free+grow+clear", "rh0+cons+free+grow+distance", "rh0+cons+free+grow+clock", "rh0+cons+free+grow+seeds+mimic"] { let x = h(&format!("s5+once+sight+{m}")); assert!(!seen.contains(&x), "{m} is not in the hash"); seen.push(x); }
 }
 
 /// With rhythms on, recording chains still changes no choice (the lives are tick for tick the same).
@@ -326,4 +331,33 @@ fn judged_and_seeds_happen() {
     assert!(sd.iter().any(|x| x.start[0] != sd[0].start[0]), "seeds don't differ");
     assert!(sd.iter().any(|x| x.fire != x.start[0] || x.smell != x.start[1]), "no seed drifted");
     for x in &sd { assert!((250..=1750).contains(&x.fire) && (250..=1750).contains(&x.smell)); }
+}
+
+/// Stage E (12.21): with `clear`, most choices are acted on after a glance (one hop), the rest
+/// thought through; thinking falls; and each person's threshold is their own and drifts.
+#[test]
+fn clear_choices_are_acted_on_without_thinking() {
+    let reads = |m: &str| { let mut s = Setup::new(2, 12, 6); s.apply_mode(m); run(&s, 1, None) };
+    let (off, _) = reads("s5+once+sight+rh0+cons+free+grow");
+    let (on, v) = reads("s5+once+sight+rh0+cons+free+grow+clear");
+    let c: Vec<_> = v.folk.iter().filter_map(|p| p.s5().and_then(|x| x.clear.as_deref())).collect();
+    let (t, k) = (c.iter().map(|x| x.thinks).sum::<u32>(), c.iter().map(|x| x.skips).sum::<u32>());
+    println!("acted on a glance: {k} of {t}; link reads {} against {}", on.visits, off.visits);
+    assert!(k * 2 > t && k < t, "the rule doesn't choose");
+    assert!(on.visits < off.visits * 8 / 10);
+    assert!(c.iter().any(|x| x.start != c[0].start) && c.iter().any(|x| x.margin != x.start));
+}
+
+/// Stage E (12.22, 12.23, 12.24): kept-at-a-distance checks run against each person's own history,
+/// body clocks shift some people's sleep pressure into the day, and observed reactions are seen.
+#[test]
+fn distance_clock_and_mimic_happen() {
+    let mut s = Setup::new(2, 12, 14); s.apply_mode("s5+once+sight+rh0+cons+free+grow+distance+clock+seeds+mimic");
+    let (_, v) = run(&s, 1, None);
+    let s5: Vec<_> = v.folk.iter().filter_map(|p| p.s5()).collect();
+    let checks: u32 = s5.iter().filter_map(|x| x.distance.as_ref()).map(|d| d.checks).sum();
+    let shifted = s5.iter().filter_map(|x| x.clock.as_ref()).filter(|c| c.start > 0).count();
+    let seen: u32 = s5.iter().filter_map(|x| x.mimic.as_ref()).map(|m| m.seen_averse + m.seen_tolerant).sum();
+    println!("distance checks {checks}; clocks shifted {shifted} of 12; reactions seen {seen}");
+    assert!(checks > 0 && shifted > 0 && seen > 0);
 }

@@ -105,9 +105,9 @@ fn main() {
     let f = |name: &str| Mutex::new(std::fs::File::create(format!("out/habits/s3-{name}{tag}.csv")).unwrap());
     let (runs, habitsf, todf, chainsf, mindsf, peoplef, hopsf) = (f("runs"), f("habits"), f("tod"), f("chains"), f("minds"), f("people"), f("hops"));
     writeln!(hopsf.lock().unwrap(), "seed,mode,habit_pushed,hops,thinks,reads,settled_at").unwrap();
-    writeln!(peoplef.lock().unwrap(), "seed,mode,person,thinks,visits,at_camp,ticks,nap_ticks,fire0,fire,smell0,smell,nap0,nap,others_min,cold_rate,lonely_rate,dirt_rate").unwrap();
+    writeln!(peoplef.lock().unwrap(), "seed,mode,person,thinks,visits,at_camp,ticks,nap_ticks,fire0,fire,smell0,smell,nap0,nap,others_min,cold_rate,lonely_rate,dirt_rate,skip_thinks,skips,skip_surprised,margin0,margin,clock0,clock,clock_nap_ticks,others_odd,others_warmth,dist_flags,dist_checks,seen_averse,seen_tolerant").unwrap();
     writeln!(runs.lock().unwrap(), "seed,mode,n,days,hash,run_s,thinks,meals,drinks,gossip,help,proposals,caught,gored,surprised,said,heard_per_tick,trust,warmth,bytes_per_person,places,danger_ticks,slept_at_camp,\
-think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units,consol_units,comparable,questions,by_habit,habits_hand,habits_grown,grown_dormant,stood,stood_cut,told,cold_mean,lonely_mean,dirty_mean,habit_b,chain_b,grow_b,evening_awake,evening_at_hut,dirty_at_water,smelt,met_at_fire,missed,close_kept,close_broken,talk_kept,talk_broken,null_kept,null_broken").unwrap();
+think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units,consol_units,comparable,questions,by_habit,habits_hand,habits_grown,grown_dormant,stood,stood_cut,told,cold_mean,lonely_mean,dirty_mean,habit_b,chain_b,grow_b,evening_awake,evening_at_hut,dirty_at_water,smelt,met_at_fire,missed,close_kept,close_broken,talk_kept,talk_broken,null_kept,null_broken,news_flag_n,news_flag_dw,news_null_n,news_null_dw").unwrap();
     writeln!(habitsf.lock().unwrap(), "seed,mode,person,reactivity,habit,grown,need,tod,target,target_class,ripe_target,ripe_others,born,good,n,strength,dormant,fired,pushed,pushed_away,followed_away,kept,broken,lapsed,told,observe_fuel,ask_fuel,stood,stood_cut,true_belief,belief,truth").unwrap();
     writeln!(todf.lock().unwrap(), "seed,mode,person,need,need_choices,choices,need_good,need_good_all,need_share,need_p,tod_contexts,tod_sig,tod_sig_int,tod_sig_place,best_tod,best_good,best_good_all,best_share,best_p").unwrap();
     writeln!(chainsf.lock().unwrap(), "{}", fv_mind_lab::people::chains::CHAINS_HEADER).unwrap();
@@ -139,7 +139,27 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                 let mut occ_self: Vec<Vec<Vec<u32>>> = vec![vec![vec![0; (gw_x * gw_y) as usize]; 6]; n];
                 let mut fruit: std::collections::BTreeMap<(u32, usize), u64> = Default::default();
                 let mut naps = vec![0u32; n];
-                let (rec, v) = run_with(&s, 1, None, &mut |v, _| {
+                // (Stage E, 12.22) warmth of each person for each other, by night; and for each
+                // "kept at a distance" raised, and each check that wasn't, the other's warmth for
+                // me now against five nights before (news, against a null).
+                let mut wh: Vec<Vec<i32>> = vec![];
+                let mut news = [(0i64, 0u64); 2];
+                let (rec, v) = run_with(&s, 1, None, &mut |v, night| {
+                    if night && v.folk.iter().any(|p| p.s5().is_some_and(|x| x.distance.is_some())) {
+                        let nn = v.folk.len();
+                        let m: Vec<i32> = (0..nn * nn).map(|k| { let (a, b) = (k / nn, k % nn); if a == b { 0 } else { v.folk[a].warmth(b) } }).collect();
+                        if wh.len() >= 5 {
+                            let old = &wh[wh.len() - 5];
+                            for p in &v.folk { if let Some(d) = p.s5().and_then(|x| x.distance.as_ref()) {
+                                for j in 0..d.days.len() {
+                                    if j == p.i || d.days[j] < fv_mind_lab::people::stagee::DIST_DAYS || d.slow[j] < fv_mind_lab::people::stagee::USED_TO { continue; }
+                                    let f = d.flagged_tonight.contains(&(j as u16)) as usize;
+                                    news[f].0 += (m[j * nn + p.i] - old[j * nn + p.i]) as i64; news[f].1 += 1;
+                                }
+                            } }
+                        }
+                        wh.push(m);
+                    }
                     if let Some(r) = v.w.rhythms.as_ref() {
                         use fv_mind_lab::people::world::{d2, Kind};
                         let tod = fv_mind_lab::people::api::tod_of(v.w.light());
@@ -211,10 +231,10 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                 let chain_b: usize = s5s.iter().map(|x| x.chains.as_ref().map_or(0, |c| c.bytes())).sum();
                 let grow_b: usize = s5s.iter().filter_map(|x| x.chains.as_ref().and_then(|c| c.grow.as_ref())).map(|g| g.bytes()).sum();
                 let rm = |k: usize| if rh[0] > 0 { rh[k] as f64 / rh[0] as f64 } else { 0.0 };
-                let line = format!("{seed},{mode},{n},{days},{:016x},{run_s:.2},{},{},{},{},{},{},{},{},{},{},{:.4},{:.1},{:.1},{:.0},{:.2},{},{:.4},{},{qreads},{fire},{tell},{night},{grow_u},{chain_u},{consol},{comparable},{},{},{hand},{grown},{gdorm},{stood},{stood_cut},{told},{:.1},{:.1},{:.1},{habit_b},{chain_b},{grow_b},{},{},{},{},{},{},{},{},{},{},{},{}",
+                let line = format!("{seed},{mode},{n},{days},{:016x},{run_s:.2},{},{},{},{},{},{},{},{},{},{},{:.4},{:.1},{:.1},{:.0},{:.2},{},{:.4},{},{qreads},{fire},{tell},{night},{grow_u},{chain_u},{consol},{comparable},{},{},{hand},{grown},{gdorm},{stood},{stood_cut},{told},{:.1},{:.1},{:.1},{habit_b},{chain_b},{grow_b},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                     rec.hash, tot(&|s| s.thinks), sum_day(&|d| d.meals), sum_day(&|d| d.drinks), sum_day(&|d| d.gossip), sum_day(&|d| d.help), sum_day(&|d| d.proposals), sum_day(&|d| d.caught), sum_day(&|d| d.gored), sum_day(&|d| d.surprised), sum_day(&|d| d.said),
                     rec.heard as f64 / (rec.ticks as f64 * n as f64), trust1 as f64 / pairs, warm1 as f64 / pairs, mean(&|s| s.total()), mean(&|s| s.place_count), rec.danger.iter().sum::<u32>(), slept as f64 / slept_n.max(1) as f64,
-                    rec.visits, ss(&|x| x.questions as u64), ss(&|x| x.by_habit as u64), rm(1), rm(2), rm(3), gw[0], gw[1], gw[2], s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.smelt).sum::<u32>(), s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.met_at_fire).sum::<u32>(), s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.missed).sum::<u32>(), jd(&|x| x.close_kept), jd(&|x| x.close_broken), jd(&|x| x.talk_kept), jd(&|x| x.talk_broken), jd(&|x| x.null_kept), jd(&|x| x.null_broken));
+                    rec.visits, ss(&|x| x.questions as u64), ss(&|x| x.by_habit as u64), rm(1), rm(2), rm(3), gw[0], gw[1], gw[2], s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.smelt).sum::<u32>(), s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.met_at_fire).sum::<u32>(), s5s.iter().filter_map(|x| x.cons.as_ref()).map(|c| c.missed).sum::<u32>(), jd(&|x| x.close_kept), jd(&|x| x.close_broken), jd(&|x| x.talk_kept), jd(&|x| x.talk_broken), jd(&|x| x.null_kept), jd(&|x| x.null_broken), news[1].1, news[1].0, news[0].1, news[0].0);
                 writeln!(runs.lock().unwrap(), "{line}").unwrap();
                 // The part-of-day null model, and S2's patterns, from the chain record (when on).
                 let ms: Vec<(usize, i32, &fv_mind_lab::people::chains::Chains)> = v.folk.iter().filter_map(|p| p.s5().and_then(|s| s.chains.as_deref()).map(|c| (p.i, p.m.temperament.reactivity, c))).collect();
@@ -229,7 +249,16 @@ think_reads,question_reads,fire_fuel,tell_fuel,night_fuel,grow_units,chain_units
                 // (Stage D, 12.16) thinking per person.
                 let pl: String = (0..n).map(|i| {
                     let sd = v.folk[i].s5().and_then(|x| x.seeds.as_deref()).cloned().unwrap_or_default();
-                    format!("{seed},{mode},{i},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", rec.pthinks[i], rec.pvisits[i], rec.at[i][0], rec.at[i].iter().sum::<u32>(), naps[i], sd.start[0], sd.fire, sd.start[1], sd.smell, sd.start[2], sd.nap, sd.others_min, sd.rates[0], sd.rates[1], sd.rates[2])
+                    let x5 = v.folk[i].s5();
+                    let cl = x5.and_then(|x| x.clear.as_deref()).cloned().unwrap_or_default();
+                    let ck = x5.and_then(|x| x.clock.as_deref()).cloned().unwrap_or_default();
+                    let ds = x5.and_then(|x| x.distance.as_deref()).cloned().unwrap_or_default();
+                    let mi = x5.and_then(|x| x.mimic.as_deref()).cloned().unwrap_or_default();
+                    // How odd the others find me: the share of their checked predictions about me that broke.
+                    let (mut hit, mut miss, mut wsum) = (0u64, 0u64, 0i64);
+                    for q in &v.folk { if q.i == i { continue; } wsum += q.warmth(i) as i64; if let Some(m) = q.s5().and_then(|x| x.models.get(i)) { hit += m.hits.iter().sum::<u32>() as u64; miss += m.misses.iter().sum::<u32>() as u64; } }
+                    format!("{seed},{mode},{i},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.4},{:.1},{},{},{},{}\n", rec.pthinks[i], rec.pvisits[i], rec.at[i][0], rec.at[i].iter().sum::<u32>(), naps[i], sd.start[0], sd.fire, sd.start[1], sd.smell, sd.start[2], sd.nap, sd.others_min, sd.rates[0], sd.rates[1], sd.rates[2],
+                        cl.thinks, cl.skips, cl.skip_surprised, cl.start, cl.margin, ck.start, ck.shift, ck.nap_ticks, miss as f64 / (hit + miss).max(1) as f64, wsum as f64 / (n - 1) as f64, ds.flags, ds.checks, mi.seen_averse, mi.seen_tolerant)
                 }).collect();
                 peoplef.lock().unwrap().write_all(pl.as_bytes()).unwrap();
                 let hl: String = (0..2).flat_map(|hp| (0..10).map(move |k| (hp, k))).filter(|&(hp, k)| rec.hops[hp][k] > 0 || rec.lead[hp][k] > 0).map(|(hp, k)| format!("{seed},{mode},{hp},{k},{},{},{}\n", rec.hops[hp][k], rec.hop_reads[hp][k], rec.lead[hp][k])).collect();

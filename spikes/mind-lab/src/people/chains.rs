@@ -343,7 +343,9 @@ impl Person {
         let credit_free = self.s5.as_ref().unwrap().cfg.credit_free;
         // (Stage D, 12.19) a napper's sleep in the day counts where it happens, as night's does.
         let napping = !dark && matches!(self.m.last.action, Some(crate::mind::Action::Sleep));
-        let nap = napping && self.s5.as_ref().unwrap().seeds.as_ref().is_some_and(|sd| sd.naps());
+        let nap = napping && self.day_sleep_counts();
+        // (Stage E, 12.22) someone came to me: found company, an ordinary outcome.
+        let welcomed = self.take_welcomed();
         if napping { if let Some(sd) = self.s5.as_mut().unwrap().seeds.as_mut() { sd.napped = true; } }
         let me = self.i;
         let pn = self.pnode.clone();
@@ -377,7 +379,7 @@ impl Person {
         c.body = (hunger, thirst);
         let r0 = c.rbody;
         let felt = |k: usize| r0[k] >= 0 && lv[k] >= 0 && r0[k] - lv[k] >= super::bighabit::RH_FELT;
-        let (warmed, met, washed) = (felt(0), felt(1), felt(2));
+        let (warmed, met, washed) = (felt(0), felt(1) || welcomed, felt(2));
         c.rbody = lv;
         let e = c.cur.as_mut().unwrap();
         e.end = tick;

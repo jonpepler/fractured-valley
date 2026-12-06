@@ -127,6 +127,9 @@ pub struct S5Config {
     pub judged: bool,
     /// Habits stage D (12.19): the hand-picked values are per-person seeds that drift.
     pub seeds: bool,
+    /// Habits stage E (12.21–12.24): act without thinking when the choice is clear; being kept at
+    /// a distance; body clocks; values drifting with the people around (`stagee`).
+    pub clear: bool, pub distance: bool, pub clock: bool, pub mimic: bool,
 }
 /// 12.16: the same clear leader for this many hops running ends a think (`settle`: the first
 /// setting, 20% ahead; it stops nearly every think at hop 2, the earliest it allows).
@@ -143,7 +146,7 @@ pub fn apply_settle(p: &mut Person, cfg: &S5Config) {
     else if cfg.settle { p.m.params.settle = SETTLE_HOPS; }
 }
 impl Default for S5Config { fn default() -> Self { S5Config { strict: true, tom: true, fluency: true, questions: true, habits: false, alone: false, ground_once: false, fluency_bound: false, big_habits: false, chains: false, big_only: 0, big_out: false, big_quiet: 0,
-    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, credit_free: false, consequences: false, settle: false, settle2: false, stored: false, judged: false, seeds: false } } }
+    rhythms: false, listen: false, grow: false, cheap_tell: false, stand_in: false, hand_off: false, grow_null: false, rh_bare: false, credit_free: false, consequences: false, settle: false, settle2: false, stored: false, judged: false, seeds: false, clear: false, distance: false, clock: false, mimic: false } } }
 // Hashed field by field, as the derive did; round 3's settings only when on (with a tag each), so
 // earlier pins stand.
 impl Hash for S5Config {
@@ -154,7 +157,7 @@ impl Hash for S5Config {
         if self.big_out { 0x36u8.hash(h); }
         if self.big_quiet != 0 { 0x37u8.hash(h); self.big_quiet.hash(h); }
         for (on, tag) in [(self.rhythms, 0x38u8), (self.listen, 0x39), (self.grow, 0x3a), (self.cheap_tell, 0x3b), (self.stand_in, 0x3c), (self.hand_off, 0x3d), (self.grow_null, 0x3e), (self.rh_bare, 0x3f), (self.credit_free, 0x40), (self.consequences, 0x41)] { if on { tag.hash(h); } }
-        for (on, tag) in [(self.settle, 0x42u8), (self.stored, 0x43), (self.judged, 0x44), (self.seeds, 0x45), (self.settle2, 0x46)] { if on { tag.hash(h); } }
+        for (on, tag) in [(self.settle, 0x42u8), (self.stored, 0x43), (self.judged, 0x44), (self.seeds, 0x45), (self.settle2, 0x46), (self.clear, 0x47), (self.distance, 0x48), (self.clock, 0x49), (self.mimic, 0x4a)] { if on { tag.hash(h); } }
     }
 }
 
@@ -217,6 +220,8 @@ pub struct Stage5 {
     pub judged: Option<Box<super::judged::Judged>>,
     /// Habits stage D (12.19): this person's seeds (`seeds`; set by the village's builder).
     pub seeds: Option<Box<super::seeds::Seeds>>,
+    /// Habits stage E (each only with its switch; set by the village's builder where seeded).
+    pub clear: Option<Box<super::stagee::Clear>>, pub distance: Option<Box<super::stagee::Distance>>, pub clock: Option<Box<super::stagee::Clock>>, pub mimic: Option<Box<super::stagee::Mimic>>,
 }
 impl Hash for Stage5 {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -230,6 +235,10 @@ impl Hash for Stage5 {
         if let Some(c) = &self.cons { c.hash(h); }
         if let Some(j) = &self.judged { 0x4au8.hash(h); j.hash(h); }
         if let Some(x) = &self.seeds { 0x4bu8.hash(h); x.hash(h); }
+        if let Some(x) = &self.clear { 0x4cu8.hash(h); x.hash(h); }
+        if let Some(x) = &self.distance { 0x4du8.hash(h); x.hash(h); }
+        if let Some(x) = &self.clock { 0x4eu8.hash(h); x.hash(h); }
+        if let Some(x) = &self.mimic { 0x4fu8.hash(h); x.hash(h); }
     }
 }
 impl Stage5 {
@@ -239,7 +248,8 @@ impl Stage5 {
         Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(),
             flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4], big: None, chains: cfg.chains.then(|| { let mut c = super::chains::Chains::new(); c.ext_on = cfg.rhythms || cfg.grow; if cfg.grow { c.grow = Some(Box::new(super::grow::Grow { null_key: cfg.grow_null.then_some(p.m.who), ..Default::default() })); } Box::new(c) }),
             rh_floor: if cfg.rhythms { p.rel.iter().map(|r| if r.base_w > 0 { r.base_w / 2 } else { r.base_w }).collect() } else { vec![] }, met_today: if cfg.rhythms { vec![false; n] } else { vec![] }, cons: cfg.consequences.then(|| Box::new(super::rhythms::Cons { smelt_today: vec![false; n], fire_tonight: vec![false; n], fire_evenings: vec![0; n], ..Default::default() })),
-            judged: cfg.judged.then(|| Box::new(super::judged::Judged { seen: vec![false; n], came: vec![false; n], ..Default::default() })), seeds: None }
+            judged: cfg.judged.then(|| Box::new(super::judged::Judged { seen: vec![false; n], came: vec![false; n], ..Default::default() })), seeds: None,
+            clear: None, distance: cfg.distance.then(|| Box::new(super::stagee::Distance::default())), clock: None, mimic: cfg.mimic.then(|| Box::new(super::stagee::Mimic::default())) }
     }
     pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.iter().map(|m| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) + self.big.as_ref().map_or(0, |b| b.bytes()) + self.chains.as_ref().map_or(0, |c| c.bytes()) }
 }
@@ -295,6 +305,8 @@ impl Person {
         if self.s5.as_ref().is_some_and(|s| s.cfg.rhythms) {
             for (node, lv) in [self.ids.cold, self.ids.lonely, self.ids.dirty].into_iter().zip(body.rh) { if node != u32::MAX && lv > 100 { cues.push((node, lv / 2)); } }
         }
+        // Stage E (12.23): my body clock's sleep pressure.
+        self.clock_cues(t, cues);
         let Some(s5) = self.s5.as_mut() else { return };
         if s5.tod[t] != u32::MAX { cues.push((s5.tod[t], TOD_CUE)); }
         cues.append(&mut s5.cues);
@@ -446,6 +458,8 @@ impl Person {
         // Stage D (12.17): someone I heard came to me (within earshot).
         // (Review D, H2: only speech addressed to me, not a shout.)
         if u.speaker != self.i && u.to == Some(self.i) && u.vol < super::sound::SHOUT && self.s5.as_ref().is_some_and(|s| s.cfg.tom && s.judged.is_some()) { self.judged_heard(u.speaker); }
+        // Stage E (12.22): spoken to: they came to me.
+        if u.speaker != self.i && u.to == Some(self.i) && u.vol < super::sound::SHOUT { if let Some(d) = self.s5.as_mut().and_then(|s| s.distance.as_mut()) { if u.speaker < d.came.len() { if !d.came[u.speaker] { d.welcomed = true; } d.came[u.speaker] = true; } } }
         let Some(s5) = self.s5.as_ref() else { return };
         if !s5.cfg.tom { return; }
         let a = u.speaker;
@@ -466,7 +480,7 @@ impl Person {
             Say::Gossip { about, good } => {
                 let j = *about as usize;
                 // Stage D (12.17): talk about me, checked against what I expect them to say of me.
-                if j == self.i && self.s5.as_ref().is_some_and(|s| s.judged.is_some()) { self.judged_talk(a, *good); }
+                if j == self.i && self.s5.as_ref().is_some_and(|s| s.judged.is_some() && s.cfg.judged) { self.judged_talk(a, *good); }
                 if j < self.pnode.len() && j != self.i { let wm = self.warmth(j); if wm.abs() >= 200 { self.s5_check(a, tom::CH_SAYS, (wm > 0) == *good, true); } }
             }
             _ => {}

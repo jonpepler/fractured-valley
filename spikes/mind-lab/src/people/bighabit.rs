@@ -574,7 +574,7 @@ impl Person {
         let pl = here.unwrap_or(NONE);
         if h0 >= 0 && h0 - hunger >= FELT_DROP { self.hb_tell(rec_of(&[(F::Kind, kind::DID), (F::Act, act::EAT), (F::Place, pl)]), tick, day, tod); }
         // (Stage D, 12.19) a napper's sleep in the day is told where and when it happens.
-        if self.s5.as_ref().unwrap().seeds.as_ref().is_some_and(|sd| sd.naps()) && !super::chains::warmth_is_the_place(tod as usize) && matches!(self.m.last.action, Some(Action::Sleep)) {
+        if self.day_sleep_counts() && !super::chains::warmth_is_the_place(tod as usize) && matches!(self.m.last.action, Some(Action::Sleep)) {
             self.hb_tell(rec_of(&[(F::Kind, kind::DID), (F::Act, act::SLEEP), (F::Place, pl)]), tick, day, tod);
         }
         if t0 >= 0 && t0 - thirst >= FELT_DROP {
@@ -595,7 +595,9 @@ impl Person {
             let free = self.s5.as_ref().unwrap().cfg.credit_free;
             let soon = pl != NONE && (free || tick <= hs.1 + super::chains::CONTIG);
             let dark = free || super::chains::warmth_is_the_place(tod as usize);
-            for (k, a) in [act::WARM, act::MEET, act::WASH].into_iter().enumerate() { if soon && (k != 0 || dark) && r0[k] >= 0 && r0[k] - lv[k] >= RH_FELT { self.hb_tell(rec_of(&[(F::Kind, kind::DID), (F::Act, a), (F::Place, pl)]), tick, day, tod); } }
+            // (Stage E, 12.22) someone coming to me is found company, an ordinary outcome.
+            let welcomed = self.welcomed();
+            for (k, a) in [act::WARM, act::MEET, act::WASH].into_iter().enumerate() { if (k == 1 && welcomed && pl != NONE) || soon && (k != 0 || dark) && r0[k] >= 0 && r0[k] - lv[k] >= RH_FELT { self.hb_tell(rec_of(&[(F::Kind, kind::DID), (F::Act, a), (F::Place, pl)]), tick, day, tod); } }
             self.s5.as_mut().unwrap().big.as_mut().unwrap().rbody = lv;
         }
         let b = self.s5.as_mut().unwrap().big.as_mut().unwrap();

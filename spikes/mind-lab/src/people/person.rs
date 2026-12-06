@@ -259,6 +259,7 @@ impl Person {
         // Habits stage C (12.14): who was missed at the fire tonight.
         if self.s5.as_ref().is_some_and(|x| x.cons.is_some()) { self.rh_cons_night(); }
         if self.s5.as_ref().is_some_and(|x| x.judged.is_some()) { self.judged_night(); }
+        if self.s5.is_some() { self.stage_e_night(); }
         // (Stage D, 12.19) seeds drift each night (with consequences on, by the fire and smells too).
         if self.s5.as_ref().is_some_and(|x| x.cons.is_none()) { if let Some(sd) = self.s5.as_mut().unwrap().seeds.as_mut() { sd.night(None, false); } }
         // Habits S3 (12.8, rhythms on): warmth for someone I didn't see today fades towards a floor.
@@ -641,6 +642,7 @@ impl Person {
         // Habits stage C (12.14): what others' dirt and presence at the fire tell me.
         if self.s5.as_ref().is_some_and(|x| x.cons.is_some()) { self.rh_consequences(&s, w); }
         if self.s5.as_ref().is_some_and(|x| x.judged.is_some()) { self.judged_after(&s); }
+        if self.s5.is_some() { self.stage_e_after(&s, w); }
         self.learn_allies(&s);
         if a == Action::Call || self.m.held.calling { deed.say = Some((Say::Help, None, super::world::SHOUT)); return deed; }
         if self.hunt.is_some() {

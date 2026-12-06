@@ -176,7 +176,7 @@ impl Person {
         let Some(g) = s5.chains.as_ref().and_then(|c| c.grow.as_ref()) else { return };
         let grown = s5.big.as_ref().unwrap().origin.iter().filter(|o| o.grown).count();
         // (Stage D, 12.19) my own seeds: the least evidence that a place matters; napping.
-        let (others_min, naps) = s5.seeds.as_ref().map_or((OTHERS_MIN, false), |sd| (sd.others_min, sd.naps()));
+        let (others_min, naps) = (s5.seeds.as_ref().map_or(OTHERS_MIN, |sd| sd.others_min), self.day_sleep_counts());
         let met = |d: usize, k: usize| if naps { k } else { met_in(d, k) };
         let mut work = 0u64;
         let mut cands: Vec<(i128, u8, u8, i32, u32, u32, u32)> = vec![];

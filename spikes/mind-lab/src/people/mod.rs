@@ -20,5 +20,6 @@ pub mod tom;
 pub mod viewer;
 pub mod judged;
 pub mod seeds;
+pub mod stagee;
 pub mod words;
 pub mod world;

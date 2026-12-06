@@ -345,6 +345,8 @@ pub fn think_in<F: Form + ?Sized>(f: &F, view: Option<&View>, st: &mut Activatio
     }
     st.touched.clear();
     keep_top(f, &mut frontier, p.frontier);
+    // Stage E (12.21): see after the first hop.
+    st.skipped = false;
     // 3. Hops.
     let mut visits = 0u32;
     let mut hops_run = 0u32;
@@ -406,6 +408,17 @@ pub fn think_in<F: Form + ?Sized>(f: &F, view: Option<&View>, st: &mut Activatio
             t.push(Hop { frontier: fr, flows });
         }
         frontier = next;
+        // Stage E (12.21): a glance (what is active and what it points to, one hop on): if one
+        // place clearly leads, act on it, and think no further.
+        if p.skip_margin > 0 && hops_run == 1 {
+            let (mut lead, mut second) = ((-1i32, 0u64, u32::MAX), 0i32);
+            for &u in &st.active {
+                if f.tags(u) & crate::graph::tag::PLACE == 0 { continue; }
+                let (a, t) = (st.act[u as usize], crate::think::tie(f, p, u));
+                if a > lead.0 || (a == lead.0 && t < lead.1) { second = second.max(lead.0); lead = (a, t, u); } else { second = second.max(a); }
+            }
+            if lead.0 > 0 && lead.0 as i64 * 1000 >= second as i64 * (1000 + p.skip_margin as i64) { st.skipped = true; break; }
+        }
         if probe {
             let (mut lead, mut second) = ((-1i32, 0u64, u32::MAX), 0i32);
             for &u in &st.active {
@@ -524,6 +537,7 @@ pub fn out_words(p: &Params) -> usize { 6 + p.ws_k + 2 * p.active_cap }
 #[allow(clippy::too_many_arguments)]
 pub fn pack_input(out: &mut Vec<u32>, mind_off: u32, base_off: u32, out_off: u32, m: &Mods, p: &Params, state: &[(u32, i32)], inject: &[(u32, i32)]) {
     assert_eq!(p.settle, 0, "the GPU think has no early stop on a settled choice (12.16) yet");
+    assert_eq!(p.skip_margin, 0, "the GPU think has no acting without thinking (12.21) yet");
     let at = out.len() as u32;
     let lists = at + IN_HEAD as u32;
     out.extend_from_slice(&[mind_off, base_off, out_off,

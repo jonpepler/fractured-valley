@@ -116,6 +116,11 @@ pub struct Params {
     /// (Review D, H1: a stricter margin and a longer window give a think room to settle sooner
     /// or later; the first setting stopped 98.5% of thinks at the earliest hop allowed.)
     pub settle_margin: i32,
+    /// Habits stage E (decision 12.21): **act without thinking when the choice is clear.** 0: off.
+    /// Otherwise, before any hop: if one place leads the places already active (carried over and
+    /// cued) by at least this much (per mille over the next), the think runs no hops: the mind
+    /// acts on what is already active. The mind turns it off for a tick with a surprise.
+    pub skip_margin: i32,
 }
 /// 12.16: the first setting's margin (per mille).
 pub const SETTLE_MARGIN: i32 = 200;
@@ -126,11 +131,12 @@ impl std::hash::Hash for Params {
         self.hops.hash(h); self.frontier.hash(h); self.hop_decay.hash(h); self.persist.hash(h); self.carry_spread.hash(h); self.min_act.hash(h); self.max_act.hash(h);
         self.ws_k.hash(h); self.active_cap.hash(h); self.budget.hash(h); self.exact.hash(h); self.index_ties.hash(h);
         if self.settle != 0 { 0xD1u8.hash(h); self.settle.hash(h); if self.settle_margin != SETTLE_MARGIN { self.settle_margin.hash(h); } }
+        if self.skip_margin != 0 { 0xE1u8.hash(h); self.skip_margin.hash(h); }
     }
 }
 impl Default for Params {
     fn default() -> Self {
-        Params { hops: 4, frontier: 48, hop_decay: 550, persist: 500, carry_spread: 300, min_act: 6, max_act: 4000, ws_k: 8, active_cap: 256, budget: 6000, exact: false, index_ties: false, settle: 0, settle_margin: SETTLE_MARGIN }
+        Params { hops: 4, frontier: 48, hop_decay: 550, persist: 500, carry_spread: 300, min_act: 6, max_act: 4000, ws_k: 8, active_cap: 256, budget: 6000, exact: false, index_ties: false, settle: 0, settle_margin: SETTLE_MARGIN, skip_margin: 0 }
     }
 }
 
@@ -263,6 +269,8 @@ pub struct Activation {
     /// leading place stayed the same and clear (`SETTLE_MARGIN`) to the end of the think; one past
     /// the hops run if it never did; 0 with no place in thought.
     pub lead_at: u32,
+    /// Stage E (12.21): the last think acted on what was already active, running no hops.
+    pub skipped: bool,
 }
 
 thread_local! {
@@ -319,6 +327,7 @@ impl Activation {
 pub fn think<F: Form + ?Sized>(f: &F, st: &mut Activation, m: &Mods, inject: &[(u32, i32)], p: &Params, trace: Option<&mut Vec<Hop>>) -> Vec<u32> {
     // (Review D, L6) the old think has no early stop on a settled choice (12.16): refuse it rather than ignore it.
     assert_eq!(p.settle, 0, "think v1 has no early stop on a settled choice (12.16)");
+    assert_eq!(p.skip_margin, 0, "think v1 has no acting without thinking (12.21)");
     if !TIME_THINK.load(std::sync::atomic::Ordering::Relaxed) { return think_inner(f, st, m, inject, p, trace); }
     let t0 = std::time::Instant::now();
     let ws = think_inner(f, st, m, inject, p, trace);

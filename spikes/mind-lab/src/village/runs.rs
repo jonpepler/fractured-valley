@@ -169,6 +169,11 @@ impl Setup {
                 // Habits stage D: settle (12.16), stored (12.20), judged (12.17), seeds (12.19).
                 "settle" => self.s5().cfg.settle = true,
                 "settle2" => self.s5().cfg.settle2 = true,
+                // Habits stage E: clear (12.21), distance (12.22), clock (12.23), mimic (12.24).
+                "clear" => self.s5().cfg.clear = true,
+                "distance" => self.s5().cfg.distance = true,
+                "clock" => self.s5().cfg.clock = true,
+                "mimic" => self.s5().cfg.mimic = true,
                 "stored" => self.s5().cfg.stored = true,
                 "judged" => self.s5().cfg.judged = true,
                 "seeds" => self.s5().cfg.seeds = true,
@@ -341,6 +346,7 @@ pub fn build(s: &Setup) -> Valley {
             crate::people::stage5::apply_settle(&mut p, &x.cfg);
             let mut st = crate::people::stage5::Stage5::new(&p, x.cfg);
             if x.cfg.seeds { st.seeds = Some(Box::new(crate::people::seeds::Seeds::new(s.seed, i))); }
+            crate::people::stagee::found(&mut p, &mut st, s.seed, i);
             p.s5 = Some(Box::new(st));
             // Habits S1: the hand-written habits as nodes of the mind (only with `hb`).
             if x.cfg.big_habits { p.hb_install(); }

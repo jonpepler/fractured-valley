@@ -141,6 +141,10 @@ impl YearSetup {
                 "skip" => self.cfg.stand_in = true,
                 "settle" => self.cfg.settle = true,
                 "settle2" => self.cfg.settle2 = true,
+                "clear" => self.cfg.clear = true,
+                "distance" => self.cfg.distance = true,
+                "clock" => self.cfg.clock = true,
+                "mimic" => self.cfg.mimic = true,
                 "stored" => self.cfg.stored = true,
                 "judged" => self.cfg.judged = true,
                 "seeds" => self.cfg.seeds = true,
@@ -324,6 +328,7 @@ pub fn build(s: &YearSetup) -> (Valley, Info) {
         crate::people::stage5::apply_settle(&mut p, &s.cfg);
         let mut st = Stage5::new(&p, s.cfg);
         if s.cfg.seeds { st.seeds = Some(Box::new(crate::people::seeds::Seeds::new(s.seed, i))); }
+        crate::people::stagee::found(&mut p, &mut st, s.seed, i);
         p.s5 = Some(Box::new(st));
         if s.cfg.big_habits { p.hb_install(); }
         p

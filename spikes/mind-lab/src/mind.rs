@@ -81,6 +81,10 @@ pub const WALK_AT: i32 = 60;
 pub const REJECT_DAMP: i32 = 500;
 /// A new goal must beat the current one by this per mille.
 pub const SWITCH_MARGIN: i32 = 250;
+/// Habits stage E (12.21): a need cued this much more than at the last think thought through is a
+/// change inside, and the mind thinks again.
+pub const BODY_STEP: i32 = 50;
+
 /// Work a waking tick can afford, in link visits.
 pub const THINK_BUDGET: i64 = 600;
 /// Work per tick of sleep.
@@ -550,6 +554,8 @@ pub struct Report {
     pub action: Option<Action>,
     pub why: String,
     /// (Review D, H1; a measure) `think::Activation::lead_at` of the last think.
+    /// Stage E (12.21; a measure) the last think acted on what was already active (no hops).
+    pub skipped: bool,
     pub lead_at: u32,
     pub hops_run: u32,
     pub frontier_cap: usize,
@@ -669,6 +675,9 @@ pub struct Mind<S: Store = Runtime> {
     /// neither fades nor prunes their links out, and they never go dormant (their dormancy is their
     /// access weight, `bighabit`). Empty unless `S5Config::stored`.
     pub stored_nodes: Vec<u32>,
+    /// Habits stage E (12.21): the body's needs as cued at the last think that was thought through
+    /// (node, cue), sorted. A need risen by `BODY_STEP` since is a change inside: think again.
+    pub glance_body: Vec<(u32, i32)>,
     /// Round 2, stage 3: think shallowly, every think cut as stress of this cut would cut it (per
     /// mille; 0: full depth). Hashed only when set.
     pub depth_cut: i32,
@@ -754,6 +763,7 @@ impl<S: Store> Hash for Mind<S> {
         if !self.cold.is_empty() || self.dormancy != (0, 0) { self.cold.hash(h); self.dormancy.hash(h); }
         if !self.named.is_empty() { self.named.hash(h); }
         if !self.stored_nodes.is_empty() { 0x5du8.hash(h); self.stored_nodes.hash(h); }
+        if !self.glance_body.is_empty() { 0x5eu8.hash(h); self.glance_body.hash(h); }
         if self.cfg.dormancy && self.place_seen.len() > 0 && !self.cfg.prune_places { self.place_seen.hash(h); }
     }
 }
@@ -797,7 +807,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0,
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0,
         };
         m.young_from = m.store.len() as u32;
         for &(pi, k) in &sp.expect { m.expect[pi][key(k, false)] = 900; }
@@ -825,7 +835,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -1502,10 +1512,24 @@ impl<S: Store> Mind<S> {
             let left = (THINK_BUDGET - self.consol.forced).max(THINK_BUDGET / 10);
             p.frontier = (p.frontier as i64 * left / THINK_BUDGET).max(6) as usize;
         }
+        // Stage E (12.21): after a surprise (an error in what was perceived, pain), think it through.
+        // And after a change inside: a need risen by `BODY_STEP` since the last think thought through.
+        let body: Vec<(u32, i32)> = if p.skip_margin > 0 {
+            let mut b: Vec<(u32, i32)> = inject.iter().copied().filter(|&(u, _)| self.store.tags(u) & crate::graph::tag::BODY != 0).collect();
+            b.sort_unstable_by_key(|x| x.0);
+            let mut out: Vec<(u32, i32)> = vec![];
+            for (u, a) in b { match out.last_mut() { Some(x) if x.0 == u => x.1 += a, _ => out.push((u, a)) } }
+            // (And the drives the mind feels as modulators: thirst, hunger, fatigue.)
+            out.extend([(u32::MAX - 3, self.mods.hunger), (u32::MAX - 2, self.mods.hunger2), (u32::MAX - 1, self.mods.fatigue)]);
+            out
+        } else { vec![] };
+        let risen = body.iter().any(|&(u, a)| a >= self.glance_body.binary_search_by_key(&u, |x| x.0).map_or(0, |k| self.glance_body[k].1) + BODY_STEP);
+        if p.skip_margin > 0 && (surprise > 0 || pain_rise > 0 || !surprised.is_empty() || risen) { p.skip_margin = 0; }
         let mut hops = vec![];
         let tr = if self.trace { Some(&mut hops) } else { None };
         let ws = if self.cfg.think_v2 { crate::think2::think(&self.store, st, &self.mods, &inject, &p, tr) } else { think::think(&self.store, st, &self.mods, &inject, &p, tr) };
-        rep.hops_run = st.hops_run; rep.lead_at = st.lead_at; rep.frontier_cap = p.frontier; rep.visits = st.visits;
+        rep.hops_run = st.hops_run; rep.lead_at = st.lead_at; rep.skipped = st.skipped;
+        if self.params.skip_margin > 0 && !st.skipped { self.glance_body = body; } rep.frontier_cap = p.frontier; rep.visits = st.visits;
         self.mods.stress -= self.mods.stress / 40 + (self.mods.stress > 0) as i32;
         if let Some(x) = self.held.pin_stress { self.mods.stress = x; }
         // Stage 3: an intent out of the workspace for long enough is dropped.
