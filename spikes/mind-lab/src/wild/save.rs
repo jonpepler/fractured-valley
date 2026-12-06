@@ -18,7 +18,7 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Measures, Sim, Spec};
 use super::world::{Body, Burn, Cause, Ext, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
@@ -80,12 +80,12 @@ impl Ck for What {
     fn ck(&mut self, c: &mut Cx) {
         let (tag, mut a): (i64, i64) = match *self {
             What::Lake(s) => (0, s as i64), What::Reach(f) => (1, f as i64), What::Spring => (2, 0), What::Rock => (3, 0), What::Tree => (4, 0), What::Plant(s) => (5, s as i64), What::Wood => (6, 0),
-            What::Hut(k) => (7, k as i64), What::Hearth(k) => (8, k as i64), What::Carcass => (9, 0),
+            What::Hut(k) => (7, k as i64), What::Hearth(k) => (8, k as i64), What::Carcass => (9, 0), What::Well(k) => (10, k as i64), What::Store(k) => (11, k as i64), What::Larder(k) => (12, k as i64),
         };
         let tag = c.v(tag); a.ck(c);
         if !c.reading || c.bad() { return; }
         *self = match tag {
-            0 => What::Lake(a as u16), 1 => What::Reach(a as u32), 2 => What::Spring, 3 => What::Rock, 4 => What::Tree, 5 => What::Plant(a as u8), 6 => What::Wood, 7 => What::Hut(a as u8), 8 => What::Hearth(a as u8), 9 => What::Carcass,
+            0 => What::Lake(a as u16), 1 => What::Reach(a as u32), 2 => What::Spring, 3 => What::Rock, 4 => What::Tree, 5 => What::Plant(a as u8), 6 => What::Wood, 7 => What::Hut(a as u8), 8 => What::Hearth(a as u8), 9 => What::Carcass, 10 => What::Well(a as u8), 11 => What::Store(a as u8), 12 => What::Larder(a as u8),
             _ => { c.fail("an unknown place"); What::Rock }
         };
     }
@@ -100,12 +100,13 @@ fresh!(Burn { patch, heat, left });
 fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
-fresh!(Ext { detour, front });
+fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
 inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index });
 fresh!(Known { h, id, dry_id, ti, tj, bi, x, y, kind, fixed, view, look, secs, slot });
 fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
-fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since });
+fresh!(MentalExt { job });
+fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
 inplace!(Villager { p, scene, mental } skip {});
 fresh!(Measures { uses, bites, meals, drinks, warm, ate_last, met, stranger_days, trips, visiting, fire_days, pred_days, cold_days, today, stranger_today, flee_mind, fed_g, lit, lit_failed, day });
 inplace!(Sim { w, folk, meas } skip { spec, setup, home, cost });

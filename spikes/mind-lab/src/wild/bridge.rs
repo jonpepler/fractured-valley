@@ -65,7 +65,27 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     pub no_night: bool, pub no_hut: bool,
     /// Note 03: **piloting by touch** (`touch`): arriving at, or using, a known place says where
     /// I am, as a landmark in view does (adaptation 2). Off: only landmarks seen arriving in view.
-    pub touch: bool }
+    pub touch: bool,
+    /// Note 03, `jobs`: the chores rule only for wood-gatherers and fire-tenders.
+    pub jobs: bool }
+
+/// Note 03: jobs (seeded per person with `jobs`).
+pub const JOB_NONE: u8 = 0;
+pub const JOB_HUNTER: u8 = 1;
+pub const JOB_WOOD: u8 = 2;
+pub const JOB_FIRE: u8 = 3;
+pub const JOB_CARRIER: u8 = 4;
+
+/// Note 03: the mind side's added state (a job; the arousal schedule's state). An empty one
+/// hashes nothing, so earlier runs keep their hashes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt { pub job: u8 }
+impl Hash for MentalExt {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt::default() { return; }
+        0x3eu8.hash(h); self.job.hash(h);
+    }
+}
 
 /// Something this mind has sensed: its handle, the scene's ids for it (wet and dry for water) and
 /// where they sit in the scene, where in my map, what I believe it is, whether it stays put,
@@ -110,6 +130,7 @@ pub struct Mental {
     pub dead: bool,
     /// Felt time it last got dark (0: it's light).
     pub dark_since: u64,
+    pub ext: MentalExt,
 }
 
 /// A villager: its mind (the people layer), its scene and its senses' bookkeeping.
@@ -143,7 +164,7 @@ impl Mental {
     pub fn new(faces: Vec<(u32, u32)>) -> Mental {
         let mut faces = faces; faces.sort_unstable();
         Mental { me: (ORIGIN * CELL, ORIGIN * CELL), known: vec![], next_id: OWN_IDS, faces, deer_slots: vec![], boar_slots: vec![], clock: 0, last_think: 0, needs: [0; 6], tod: 0,
-            asleep_since: 0, cold: 0, lonely: 0, wake: false, round: None, stats: MStats::default(), dead: false, dark_since: 0 }
+            asleep_since: 0, cold: 0, lonely: 0, wake: false, round: None, stats: MStats::default(), dead: false, dark_since: 0, ext: MentalExt::default() }
     }
     pub fn tick(&self) -> u32 { (self.clock / CELL as u64) as u32 }
     fn find(&self, h: Handle) -> Option<usize> { self.known.binary_search_by_key(&h, |k| k.h).ok() }
@@ -478,7 +499,8 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
     if act == Act::Stay {
         if let Some(k) = m.known.iter().filter(|k| k.view && k.kind == Kind::Water.k() && (k.secs as i64) <= CELL).min_by_key(|k| (k.secs, k.h)) { if f.body.dirt >= 100 { act = Act::Wash(k.h); } }
     }
-    if cfg.chores { act = chores(v, act, f); }
+    if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
+    if f.body.skin { act = carry_water(v, act, f); }
     act = wander(v, act, f);
     // Night falls on the body: some hours into the dark, a body not fleeing, eating or drinking
     // lies down where it is (today's minds had a world that put everyone to sleep at night).
@@ -507,6 +529,30 @@ fn chores(v: &mut Villager, act: Act, f: &Feed) -> Act {
             m.stats.chores += 1;
             return Act::PickUp(k.h);
         }
+    }
+    act
+}
+
+/// Carrying water home (a hand-written practice, note 03; today's minds have no idea of carrying):
+/// a water-carrier with an empty skin, by day, fills it at water within reach, or, when idle and
+/// the hut's store was last seen less than half full, walks to the nearest water it knows; with
+/// water in the skin, it walks to the store and pours it in. Fleeing, eating, drinking, striking
+/// and sleep come first.
+fn carry_water(v: &mut Villager, act: Act, f: &Feed) -> Act {
+    if !matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_) | Act::Wash(_)) { return act; }
+    let m = &mut v.mental;
+    let store = |k: &&Known| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0;
+    let source = |k: &&Known| k.fixed && k.kind == Kind::Water.k() && k.look.size > 0 && k.look.water.is_some_and(|x| x > 0);
+    if f.body.water_ml > 0 {
+        let Some(st) = m.known.iter().filter(store).min_by_key(|k| (k.secs, k.h)) else { return act };
+        m.stats.chores += 1;
+        return if st.view && (st.secs as i64) <= 20 { Act::PutDown } else { Act::WalkTo(st.h) };
+    }
+    if f.light.level < 300 { return act; }
+    if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= 20).filter(source).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return Act::PickUp(k.h); }
+    let low = m.known.iter().filter(store).all(|k| k.look.water.is_none_or(|x| x < 500));
+    if act == Act::Stay && low {
+        if let Some(k) = m.known.iter().filter(source).filter(|k| k.look.water.is_some_and(|x| x >= 300)).min_by_key(|k| (dist(k.x - m.me.0, k.y - m.me.1), k.h)) { m.stats.chores += 1; return Act::WalkTo(k.h); }
     }
     act
 }

@@ -11,7 +11,8 @@
 //!   every village), `w<N>` (N wanderers), `nofire`, `nopred`, `nosnap`;
 //! - long-sims note 03: `desperate` (12.37, `mind::Config::desperate`); world corrections
 //!   `lakes` (drink along lake shores, walk round lakes), `fire2` (wildfire fitted to field
-//!   rules); the bridge's `touch` (piloting by
+//!   rules), `food2` (gathering at published return rates), `wells`/`fetch`/`wellfetch`; seeded
+//!   know-how `knowwater`, `knowfood`, `jobs`, `seednight` (or `know` for all four; see `Know`); the bridge's `touch` (piloting by
 //!   arriving at a known place).
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
@@ -43,12 +44,27 @@ impl Spec { pub fn new(mode: &str, seed: u64, days: u32) -> Spec { Spec { mode: 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub bridge: BridgeCfg, pub map: (i32, i32), pub vcap: usize, pub per: Option<usize>, pub wanderers: Option<usize>, pub sw: world::Switches,
     /// 12.37: a desperate need takes any source (`mind::Config::desperate`), mode part `desperate`.
-    pub desperate: bool }
+    pub desperate: bool,
+    /// Note 03, seeded know-how (12.36), as ordinary beliefs that can drift and be lost:
+    pub know: Know }
+/// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
+/// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
+/// - `knowfood`: everyone knows all the village's food places (25 nearest plant patches);
+/// - `jobs`: a job each (hunter, wood-gatherer, fire-tender, water-carrier): hunters know where
+///   the home herd winters (mind content); the others' jobs gate the hand-written rules below;
+/// - `seednight`: "after dark is for rest at home" as links from the evening and night to rest
+///   and to the camp, instead of the night rule (adaptation 15).
+/// `know` is all four. **World rules that stay hand-written** (12.39): chores (18; with `jobs`,
+/// only wood-gatherers and fire-tenders do them), the carrying practice (with `wells` 2 or 3,
+/// water-carriers fill a skin at water and pour it into the hut's store), the flee reflex (17),
+/// wanderers' travel (19).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Know { pub water: bool, pub food: bool, pub jobs: bool, pub night: bool }
 impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, know: Know::default() };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -64,12 +80,24 @@ impl Setup {
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
                 "fire2" => s.sw.fire2 = true,
+                "food2" => s.sw.food2 = true,
+                "larder" => s.sw.larder = true,
+                "wells" => s.sw.wells = 1,
+                "fetch" => s.sw.wells = 2,
+                "wellfetch" => s.sw.wells = 3,
+                "knowwater" => s.know.water = true,
+                "knowfood" => s.know.food = true,
+                "jobs" => s.know.jobs = true,
+                "seednight" => s.know.night = true,
+                "know" => s.know = Know { water: true, food: true, jobs: true, night: true },
                 _ if part.starts_with('v') && num(part).is_some() => s.vcap = num(part).unwrap(),
                 _ if part.starts_with('p') && num(part).is_some() => s.per = num(part),
                 _ if part.starts_with('w') && num(part).is_some() => s.wanderers = num(part),
                 _ => {}
             }
         }
+        if s.know.night { s.bridge.no_night = true; }
+        s.bridge.jobs = s.know.jobs;
         s
     }
 }
@@ -115,6 +143,9 @@ pub struct Sim {
     pub cost: Cost,
 }
 
+/// `seednight`: the weight of the seeded links from the evening and night to rest and the camp.
+pub const NIGHT_SEED: i32 = 600;
+
 /// The founding words of a village's things (the words every earlier stage used).
 const WORDS: [u32; 4] = [STREAM, SPRING, ROCK, OAK];
 
@@ -143,12 +174,15 @@ impl Sim {
             w.add_body(hx + 15, hy - 15, k as u8, true);
             home.push(u8::MAX);
         }
+        w.fill_larders();
         let n = w.bodies.len();
         let faces: Vec<(u32, u32)> = (0..n).map(|i| (w.bodies[i].face, i as u32)).collect();
         let sp = crate::people::species::village_people_rh2(n, true, s.cfg.rhythms, !s.cfg.rh_bare);
         let fv: Vec<(Vec<Vec<i32>>, Vec<Vec<i32>>)> = (0..nv).map(|k| feelings(village_seed(seed, k), sizes[k])).collect();
         let starts: Vec<usize> = (0..nv).map(|k| sizes[..k].iter().sum()).collect();
         let folk: Vec<Villager> = (0..n).map(|i| found(&w, &s, seed, i, &home, &starts, &sizes, &fv, &faces, &sp)).collect();
+        // Water-carriers carry a skin (in a village that carries its water).
+        if s.sw.wells != 0 { for i in 0..n { w.ext.skin[i] = folk[i].mental.ext.job == bridge::JOB_CARRIER; } }
         let meas = Measures { uses: vec![vec![]; n], bites: vec![0; n], meals: vec![0; n], drinks: vec![0; n], warm: vec![0; n], ate_last: vec![false; n], met: vec![], stranger_days: vec![0; n],
             trips: vec![0; n], visiting: vec![-1; n], fire_days: vec![0; n], pred_days: vec![0; n], cold_days: vec![0; n], today: vec![0; n], stranger_today: vec![false; n],
             flee_mind: vec![0; n], fed_g: vec![0; n], lit: vec![0; n], lit_failed: vec![0; n], day: w.day() };
@@ -310,15 +344,21 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
     };
     // The village's words: its hut, lasting water, water that can fail, a rock, a tree, its bushes.
     let mut words: Vec<(u32, usize, Kind)> = vec![(CAMP, hut, Kind::Hut)];
-    let picks = [near(&|p| p.what.lasting(), 15_000), near(&|p| p.what.water() && !p.what.lasting(), 10_000), near(&|p| p.what == What::Rock, 10_000), near(&|p| p.what.wood(), 8_000)];
+    let mut picks = [near(&|p| p.what.lasting(), 15_000), near(&|p| p.what.water() && !p.what.lasting(), 10_000), near(&|p| p.what == What::Rock, 10_000), near(&|p| p.what.wood(), 8_000)];
+    // Note 03: the village's well or store is its "water that can fail" word.
+    if s.sw.wells != 0 && !wanderer { picks[1] = (w.made0..w.places.len()).find(|&q| matches!(w.places[q].what, What::Well(v) | What::Store(v) if v as usize == k)); }
     for (q, &wd) in picks.iter().zip(WORDS.iter()) {
         if let Some(q) = *q { if !words.iter().any(|x| x.1 == q) { words.push((wd, q, if wd == STREAM || wd == SPRING { Kind::Water } else if wd == ROCK { Kind::Rock } else { Kind::Oak })); } }
     }
     let nk = if wanderer { 6 } else { sizes[k] };
-    let nb = bushes_for(nk).min(25);
+    let nb = if s.know.food && !wanderer { 25 } else { bushes_for(nk).min(25) };
     let mut plants: Vec<(i64, usize)> = (0..w.made0).filter(|&q| matches!(w.places[q].what, What::Plant(_))).map(|q| (dist((w.places[q].x - o.0) as i64, (w.places[q].y - o.1) as i64), q)).filter(|x| x.0 <= 12_000).collect();
     plants.sort_unstable();
-    for (b2, &(_, q)) in plants.iter().take(nb).enumerate() { words.push((BUSH0 + b2 as u32, q, Kind::Berry)); }
+    // Note 03, `larder`: the hut's stored food is the village's first food word (all know it).
+    let larder = if s.sw.larder && !wanderer { (w.made0..w.places.len()).find(|&q| matches!(w.places[q].what, What::Larder(v) if v as usize == k)) } else { None };
+    if let Some(q) = larder { words.push((BUSH0, q, Kind::Berry)); }
+    let off = larder.is_some() as u32;
+    for (b2, &(_, q)) in plants.iter().take(nb - off as usize).enumerate() { words.push((BUSH0 + off + b2 as u32, q, Kind::Berry)); }
     // The founding scene: the village's things under their words, everyone in the world.
     let mut fw = Scene::valley(seed);
     fw.things = words.iter().map(|&(wd, q, kd)| { let (x, y) = cellof(w.places[q].x, w.places[q].y); Thing { id: wd, kind: kd, name: format!("word {wd}"), x, y, alive: true } }).collect();
@@ -337,12 +377,15 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
     // Who knows what (stage 5's chances), feelings (stage 5's within a village; none outside).
     let h = |q: u64, m: u64| hash(seed, i as u64, q, 0x7113) % m;
     const CHANCE: [u64; 4] = [850, 400, 600, 600];
-    let mut knows: Vec<u32> = words.iter().filter(|x| WORDS.contains(&x.0)).filter(|x| h(WORDS.iter().position(|&wd| wd == x.0).unwrap() as u64, 1000) < CHANCE[WORDS.iter().position(|&wd| wd == x.0).unwrap()]).map(|x| x.0).collect();
+    // (Note 03, `knowwater`: everyone knows the village's water words.)
+    let sure = |wd: u32| s.know.water && !wanderer && (wd == STREAM || wd == SPRING);
+    let mut knows: Vec<u32> = words.iter().filter(|x| WORDS.contains(&x.0)).filter(|x| sure(x.0) || h(WORDS.iter().position(|&wd| wd == x.0).unwrap() as u64, 1000) < CHANCE[WORDS.iter().position(|&wd| wd == x.0).unwrap()]).map(|x| x.0).collect();
     let bush_words: Vec<u32> = words.iter().filter(|x| x.2 == Kind::Berry).map(|x| x.0).collect();
-    let nbk = ((2 + h(10, 3) as usize) * bush_words.len() / 6).max(1).min(bush_words.len());
-    let mut bs = bush_words.clone();
+    let nbk = if s.know.food && !wanderer { bush_words.len() } else { ((2 + h(10, 3) as usize) * bush_words.len() / 6).max(1).min(bush_words.len()) };
+    let mut bs: Vec<u32> = bush_words.iter().copied().filter(|&b2| larder.is_none() || b2 != BUSH0).collect();
     bs.sort_by_key(|&b2| h(20 + b2 as u64, 1 << 30));
-    knows.extend(bs.into_iter().take(nbk));
+    knows.extend(bs.into_iter().take(nbk.saturating_sub(off as usize).max(1)));
+    if larder.is_some() { knows.push(BUSH0); }
     let same = |j: usize| !wanderer && home[j] == home[i];
     let (warm, trust): (Vec<i32>, Vec<i32>) = (0..n).map(|j| if j == i { (0, 0) } else if same(j) { (fv[k].0[i - starts[k]][j - starts[k]], fv[k].1[i - starts[k]][j - starts[k]]) } else { (0, 500) }).unzip();
     let ally: Vec<i32> = warm.iter().map(|&x| if x >= 400 { 300 } else { 0 }).collect();
@@ -396,9 +439,14 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
     p.m.cfg.prune_places = false; p.m.cfg.expect_at_edge = true; p.m.cfg.food_contingent = true; p.m.cfg.felt_without_sources = true; p.m.cfg.habituate = true;
     p.m.cfg.sight_options = s.sight;
     p.m.cfg.desperate = s.desperate;
-    // A third know where the home herd winters.
+    // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
+    let job = if !s.know.jobs || wanderer { bridge::JOB_NONE } else {
+        let carries = s.sw.wells != 0 && !world::village_well(seed, s.sw.wells, k);
+        match (i - starts[k]) % 5 { 0 => if carries { bridge::JOB_CARRIER } else { bridge::JOB_HUNTER }, 1 => bridge::JOB_WOOD, 2 => bridge::JOB_FIRE, 3 => bridge::JOB_HUNTER, _ => if carries { bridge::JOB_CARRIER } else { bridge::JOB_NONE } }
+    };
+    // A third know where the home herd winters (hunters, with `jobs`, all do).
     let herd = (0..w.herds.len()).min_by_key(|&q| (dist((w.herds[q].winter.0 - o.0) as i64, (w.herds[q].winter.1 - o.1) as i64), q)).unwrap();
-    let meadow = (h(40, 3) == 0).then(|| cellof(w.herds[herd].winter.0, w.herds[herd].winter.1));
+    let meadow = (h(40, 3) == 0 || job == bridge::JOB_HUNTER).then(|| cellof(w.herds[herd].winter.0, w.herds[herd].winter.1));
     hunter::found_for(&mut p, &fw, meadow, 2, Some(DEER_ID));
     let dk = p.hunt.as_ref().unwrap().k.deer_kind;
     p.m.store.add_link(dk, sp.ids.food, lt::ASSOC, 500, 0);
@@ -422,6 +470,19 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
         mental_st.found(w.handle_of_place(q), wd, mx, my, kd.k(), ti as u32, bi);
     }
     mental_st.me = mental(o, pace, b.x, b.y);
+    mental_st.ext.job = job;
+    // Note 03, `seednight`: the evening and the night call up rest and the camp (a belief, as
+    // links of the mind's own: it can fade or strengthen like any other).
+    if s.know.night && !wanderer {
+        let m = &mut p.m;
+        let camp = p.lex.iter().find(|l| l.0 == CAMP).map(|l| l.1);
+        for tn in ["evening", "night"] {
+            let t = m.store.id(tn);
+            if t == u32::MAX { continue; }
+            m.store.add_link(t, sp.ids.rest, lt::ASSOC, NIGHT_SEED, 0);
+            if let Some(c) = camp { m.store.add_link(t, c, lt::ASSOC, NIGHT_SEED, 0); }
+        }
+    }
     Villager { p, scene: fw, mental: mental_st }
 }
 

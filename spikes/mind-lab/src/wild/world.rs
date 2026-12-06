@@ -49,15 +49,21 @@ pub const DEAD_BURN: i32 = 40;
 
 /// What a place is (the world's own label).
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum What { Lake(u16), Reach(u32), Spring, Rock, Tree, Plant(u8), Wood, Hut(u8), Hearth(u8), Carcass }
+pub enum What { Lake(u16), Reach(u32), Spring, Rock, Tree, Plant(u8), Wood, Hut(u8), Hearth(u8), Carcass,
+    /// Note 03 (switch `wells`): a village's well, drawing on groundwater (per mille full), and a
+    /// village's water store at the hut (ml), filled by people carrying water home.
+    Well(u8), Store(u8),
+    /// Note 03 (switch `larder`): a village's stored food at the hut (kJ), what is left of the
+    /// winter's stores at the spring equinox.
+    Larder(u8) }
 impl What {
     pub fn from_feat(f: Feat) -> What {
         match f { Feat::Lake(s) => What::Lake(s), Feat::Reach(fl) => What::Reach(fl), Feat::Spring => What::Spring, Feat::Rock => What::Rock, Feat::Tree => What::Tree, Feat::Plant(s) => What::Plant(s), Feat::Wood => What::Wood }
     }
-    pub fn water(self) -> bool { matches!(self, What::Lake(_) | What::Reach(_) | What::Spring) }
+    pub fn water(self) -> bool { matches!(self, What::Lake(_) | What::Reach(_) | What::Spring | What::Well(_) | What::Store(_)) }
     /// Water that never fails: big lakes and rivers.
     pub fn lasting(self) -> bool { matches!(self, What::Lake(s) if s >= 6) || matches!(self, What::Reach(f) if f >= STREAM_DRY) }
-    pub fn food(self) -> bool { matches!(self, What::Plant(_) | What::Carcass) }
+    pub fn food(self) -> bool { matches!(self, What::Plant(_) | What::Carcass | What::Larder(_)) }
     pub fn wood(self) -> bool { matches!(self, What::Wood | What::Tree) }
 }
 
@@ -145,13 +151,21 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// `lakes`: lakes can be drunk from along their shores (`Terrain::add_shores`), and a walk
     /// blocked by water follows the shore round it (`World::move_sub`).
     /// `fire2`: wildfire spread fitted to published field rules (`World::fire_sub2`).
-    pub lakes: bool, pub fire2: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false } } }
+    /// `food2`: gathering at published return rates (Simms 1985), each patch keeping its energy;
+    /// a kill is a whole deer's energy.
+    /// `wells`: villages arrive with their water (12.36): 0 none, 1 a well each, 2 a store at the
+    /// hut filled by carrying water, 3 one or the other by village (by the seed's hash).
+    /// `larder`: each village starts with stored food at the hut (`LARDER_DAYS` of half rations).
+    pub lakes: bool, pub fire2: bool, pub food2: bool, pub wells: u8, pub larder: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
         if self.lakes { 0x1au8.hash(h); }
         if self.fire2 { 0x1bu8.hash(h); }
+        if self.food2 { 0x1cu8.hash(h); }
+        if self.wells != 0 { (0x1du8, self.wells).hash(h); }
+        if self.larder { 0x1eu8.hash(h); }
     }
 }
 
@@ -172,11 +186,17 @@ pub struct Ext {
     /// World correction `fire2`: how far (mm) the fire front has crept into each patch not yet
     /// alight, sorted by patch.
     pub front: Vec<(u32, i64)>,
+    /// Switch `wells`: who carries a water skin, the water each carries (ml), and the books of
+    /// carried water (ml): filled from sources, poured into stores, spilt, drunk from stores.
+    pub skin: Vec<bool>, pub water: Vec<i32>, pub filled: i64, pub poured: i64, pub spilt: i64, pub store_drunk: i64,
+    /// Switch `larder`: what was put in the larders at the start, and eaten from them (kJ).
+    pub larder0: i64, pub larder_eaten: i64,
 }
 impl Hash for Ext {
     fn hash<H: Hasher>(&self, h: &mut H) {
         if *self == Ext::default() { return; }
         0xe7u8.hash(h); self.detour.hash(h); self.front.hash(h);
+        (&self.skin, &self.water, self.filled, self.poured, self.spilt, self.store_drunk, self.larder0, self.larder_eaten).hash(h);
     }
 }
 
@@ -221,7 +241,7 @@ impl World {
             let what = What::from_feat(f.feat);
             let (amount, cap, thr) = match what {
                 What::Lake(_) | What::Reach(_) | What::Spring => (1000, 1000, if what.lasting() { -1 } else { 150 + roll(seed, f.key, 0, 0x7e1, 500) as i32 }),
-                What::Plant(s) => (if s == 3 { PLANT_CAP[3] } else { 0 }, PLANT_CAP[s as usize], roll(seed, f.key, 0, 0x7e2, 31) as i32 - 15),
+                What::Plant(s) => { let cap = if sw.food2 { PLANT_CAP[s as usize] * BITE_KJ[s as usize] / BITE_KJ2[s as usize] } else { PLANT_CAP[s as usize] }; (if s == 3 { cap } else { 0 }, cap, roll(seed, f.key, 0, 0x7e2, 31) as i32 - 15) }
                 What::Wood => (30_000, 60_000, 0),
                 What::Tree => (8_000, 12_000, 0),
                 _ => (0, 0, 0),
@@ -236,6 +256,23 @@ impl World {
             places.push(Place { key: hash(seed, k as u64, 1, 0x4a7), what: What::Hut(k as u8), x: cx, y: cy, patch: p, amount: 0, cap: 0, on: true, lit: false, out_at: 0, since: 0, thr: 0, burnt: 0 });
             places.push(Place { key: hash(seed, k as u64, 2, 0x4a7), what: What::Hearth(k as u8), x: cx + 6, y: cy, patch: p, amount: 40_000, cap: 40_000, on: true, lit: true, out_at: 0, since: 0, thr: 0, burnt: 0 });
             huts.push((hut, hut + 1));
+        }
+        // Note 03: each village's water know-how in the world: a well, or a store at the hut.
+        if sw.wells != 0 {
+            for (k, &p) in terrain.villages.iter().enumerate() {
+                let (cx, cy) = terrain.centre(p as usize);
+                if village_well(seed, sw.wells, k) {
+                    places.push(Place { key: hash(seed, k as u64, 3, 0x4a7), what: What::Well(k as u8), x: cx + 14, y: cy + 10, patch: p, amount: 1000, cap: 1000, on: true, lit: false, out_at: 0, since: 0, thr: WELL_THR, burnt: 0 });
+                } else {
+                    places.push(Place { key: hash(seed, k as u64, 4, 0x4a7), what: What::Store(k as u8), x: cx - 6, y: cy + 4, patch: p, amount: STORE_START, cap: STORE_CAP, on: true, lit: false, out_at: 0, since: 0, thr: 0, burnt: 0 });
+                }
+            }
+        }
+        if sw.larder {
+            for (k, &p) in terrain.villages.iter().enumerate() {
+                let (cx, cy) = terrain.centre(p as usize);
+                places.push(Place { key: hash(seed, k as u64, 5, 0x4a7), what: What::Larder(k as u8), x: cx + 4, y: cy - 8, patch: p, amount: 0, cap: 0, on: true, lit: false, out_at: 0, since: 0, thr: 0, burnt: 0 });
+            }
         }
         let bw = (map.0 + BUCKET - 1) / BUCKET;
         let bh = (map.1 + BUCKET - 1) / BUCKET;
@@ -291,6 +328,7 @@ impl World {
             asleep: false, slept_at: 0, carry: 0, act: Act::Stay, moved: (0, 0), posture: super::sense::Posture::Still, skin_w: 0, danger: Danger::default(), peak: Danger::default(), outcomes: vec![], seen: vec![], smelt: [0; 4], fed_at: self.t,
             eaten: 0, burnt_j: 0, drunk: 0, lost: 0, got_g: 0, fed_g: 0, e0: fed + fat, w0: dry as i64 });
         if self.sw.lakes { self.ext.detour.push(0); }
+        if self.sw.wells != 0 { self.ext.skin.push(false); self.ext.water.push(0); }
         self.reindex();
         i
     }
@@ -709,7 +747,7 @@ impl World {
         let Some((gx, gy)) = goal else { return 0 };
         let tr = self.terrain.clone();
         let pace = b.pace as i64 * if run { 25 } else { 10 } / 10;
-        let carrying = b.carry > 0;
+        let carrying = b.carry > 0 || self.ext.water.get(i).is_some_and(|&w| w > 0);
         let mut step = pace * SUB as i64 / 1000 * if carrying { 85 } else { 100 } / 100;
         let (dx, dy) = ((gx - bx) as i64, (gy - by) as i64);
         let d = dist(dx, dy).max(1);
@@ -784,7 +822,20 @@ impl World {
         let (h, kind) = match act {
             Act::Eat(h) => (h, 0), Act::Drink(h) => (h, 1), Act::Wash(h) => (h, 2), Act::PickUp(h) => (h, 3), Act::LightFire(h) => (h, 4), Act::Tend(h) => (h, 5), Act::Strike(h) => (h, 6),
             Act::WalkTo(h) => { if let Some(t) = self.resolve(h) { if self.within(i, t, ARRIVE + 2) { self.bodies[i].outcomes.push(Outcome::Arrived(h)); self.bodies[i].act = Act::Stay; } } return; }
-            Act::PutDown => { let b = &mut self.bodies[i]; b.carry = 0; b.act = Act::Stay; return; }
+            Act::PutDown => {
+                // Water carried is poured into a store within reach, else spilt.
+                if let Some(&w) = self.ext.water.get(i) { if w > 0 {
+                    let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
+                    let st = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Store(_)) && dist((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH as i64);
+                    let room = st.map_or(0, |k| (self.places[k].cap - self.places[k].amount).max(0));
+                    let into = w.min(room);
+                    if let Some(k) = st { self.places[k].amount += into; self.bodies[i].outcomes.push(Outcome::Fed { h: Handle(self.places[k].key), g: into }); }
+                    self.ext.poured += into as i64; self.ext.spilt += (w - into) as i64; self.ext.water[i] = 0;
+                    self.bodies[i].act = Act::Stay;
+                    return;
+                } }
+                let b = &mut self.bodies[i]; b.carry = 0; b.act = Act::Stay; return;
+            }
             _ => return,
         };
         let Some(t) = self.resolve(h) else { self.bodies[i].outcomes.push(Outcome::Failed(h)); self.bodies[i].act = Act::Stay; return };
@@ -795,12 +846,21 @@ impl World {
         match (kind, t) {
             (0, Target::Place(p)) if self.places[p].what.food() && self.places[p].on && self.places[p].amount > 0 => {
                 let pl = &mut self.places[p];
-                let kj = match pl.what { What::Plant(s) => { pl.amount -= 1; BITE_KJ[s as usize] } What::Carcass => { let k = pl.amount.min(1_500); pl.amount -= k; if pl.amount <= 0 { pl.on = false; } k } _ => 0 };
+                let kj = match pl.what { What::Plant(s) => { pl.amount -= 1; if self.sw.food2 { BITE_KJ2[s as usize] } else { BITE_KJ[s as usize] } } What::Carcass => { let k = pl.amount.min(1_500); pl.amount -= k; if pl.amount <= 0 { pl.on = false; } k }
+                    What::Larder(_) => { let k = pl.amount.min(1_500); pl.amount -= k; self.ext.larder_eaten += k as i64; k } _ => 0 };
                 let b = &mut self.bodies[i];
                 b.fed += kj as i64 * 1000; b.eaten += kj as i64 * 1000;
                 if b.fed > FED_CAP { b.fat += b.fed - FED_CAP; b.fed = FED_CAP; }
                 b.dirt = (b.dirt + 5).min(1000);
                 b.outcomes.push(Outcome::Ate { h, kj });
+            }
+            (1, Target::Place(p)) if matches!(self.places[p].what, What::Store(_)) && self.places[p].amount > 0 => {
+                // From the store at the hut: water carried there.
+                let b = &mut self.bodies[i];
+                let ml = b.dry.clamp(0, 2_500).min(self.places[p].amount);
+                b.dry -= ml; b.drunk += ml as i64;
+                b.outcomes.push(Outcome::Drank { h, ml });
+                self.places[p].amount -= ml; self.ext.store_drunk += ml as i64;
             }
             (1, Target::Place(p)) if self.places[p].what.water() && self.places[p].amount > 0 => {
                 let b = &mut self.bodies[i];
@@ -810,10 +870,19 @@ impl World {
                 let pl = &mut self.places[p];
                 if !pl.what.lasting() { pl.amount = (pl.amount - ml / 400).max(0); }
             }
-            (2, Target::Place(p)) if self.places[p].what.water() && self.places[p].amount > 0 => {
+            (2, Target::Place(p)) if self.places[p].what.water() && !matches!(self.places[p].what, What::Store(_)) && self.places[p].amount > 0 => {
                 let b = &mut self.bodies[i];
                 b.dirt = (b.dirt - 200).max(0); b.wet = (b.wet + 300).min(1000);
                 b.outcomes.push(Outcome::Washed(h)); b.act = Act::Stay;
+            }
+            (3, Target::Place(p)) if self.places[p].what.water() && !matches!(self.places[p].what, What::Store(_)) && self.places[p].amount > 0 && self.ext.skin.get(i) == Some(&true) && self.ext.water[i] == 0 => {
+                // Filling a water skin.
+                let ml = SKIN_ML;
+                let pl = &mut self.places[p];
+                if !pl.what.lasting() { pl.amount = (pl.amount - ml / 400).max(0); }
+                self.ext.water[i] = ml; self.ext.filled += ml as i64;
+                let b = &mut self.bodies[i];
+                b.outcomes.push(Outcome::Got { h, g: ml }); b.act = Act::Stay;
             }
             (3, Target::Place(p)) if self.places[p].what.wood() && self.places[p].amount > 0 && self.bodies[i].carry < 10_000 => {
                 let g = self.places[p].amount.min(5_000).min(10_000 - self.bodies[i].carry);
@@ -861,7 +930,8 @@ impl World {
         let n = self.places.len();
         let key = hash(self.seed, n as u64, self.t, 0xca2c);
         let patch = self.terrain.patch_of(x, y) as u32;
-        self.places.push(Place { key, what: What::Carcass, x, y, patch, amount: 60_000, cap: 60_000, on: true, lit: false, out_at: 0, since: day, thr: 0, burnt: 0 });
+        let meat = if self.sw.food2 { CARCASS_KJ2 } else { 60_000 };
+        self.places.push(Place { key, what: What::Carcass, x, y, patch, amount: meat, cap: meat, on: true, lit: false, out_at: 0, since: day, thr: 0, burnt: 0 });
         self.stats.kills_game += 1;
         let k = self.index.binary_search_by_key(&key, |x| x.0).unwrap_or_else(|e| e);
         self.index.insert(k, (key, Target::Place(n)));
@@ -967,8 +1037,9 @@ impl World {
                 let _ = dawn_t;
                 let pl = &mut self.places[k];
                 if day < pl.burnt { pl.amount = 0; continue; }
-                if inside { pl.amount = (pl.amount + PLANT_GROW[s]).min(pl.cap); if frost && s <= 1 { pl.amount /= 2; } }
-                else if s == 3 { pl.amount = (pl.amount + 1).min(pl.cap); }
+                let grow = if self.sw.food2 { PLANT_GROW[s] * BITE_KJ[s] / BITE_KJ2[s] } else { PLANT_GROW[s] };
+                if inside { pl.amount = (pl.amount + grow).min(pl.cap); if frost && s <= 1 { pl.amount /= 2; } }
+                else if s == 3 { pl.amount = (pl.amount + if self.sw.food2 { BITE_KJ[3] / BITE_KJ2[3] } else { 1 }).min(pl.cap); }
                 else { pl.amount = pl.amount * 7 / 10; }
             } else if self.places[k].what.wood() {
                 let pl = &mut self.places[k];
@@ -993,6 +1064,15 @@ impl World {
             let want = ((g - pl.thr) * 1000 / (1000 - pl.thr).max(1)).clamp(0, 1000) + if wet { 150 } else { 0 };
             let was = pl.amount > 0;
             pl.amount = (pl.amount + (want.min(1000) - pl.amount).clamp(-60, 200)).clamp(0, 1000);
+            if was != (pl.amount > 0) { pl.since = day; }
+        }
+        // Wells draw on the groundwater too, from deep down (they fail only in a drought).
+        for k in self.made0..self.places.len() {
+            let pl = &mut self.places[k];
+            if !matches!(pl.what, What::Well(_)) { continue; }
+            let want = ((g - pl.thr) * 1000 / (1000 - pl.thr).max(1)).clamp(0, 1000);
+            let was = pl.amount > 0;
+            pl.amount = (pl.amount + (want - pl.amount).clamp(-60, 200)).clamp(0, 1000);
             if was != (pl.amount > 0) { pl.since = day; }
         }
     }
@@ -1120,6 +1200,24 @@ impl World {
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
     /// Energy and water books summed over bodies (must be 0), and wood.
+    /// Note 03: the carried-water books (must both be 0): what was filled is poured, spilt or
+    /// still carried; what was poured is drunk or still in the stores.
+    /// Note 03, `larder`: fill each village's larder for its people (once, after bodies are added).
+    pub fn fill_larders(&mut self) {
+        for k in self.made0..self.places.len() {
+            let What::Larder(v) = self.places[k].what else { continue };
+            let n = self.bodies.iter().filter(|b| b.village == v && !b.wanderer).count() as i64;
+            let kj = n * LARDER_DAYS * 5_000;
+            self.places[k].amount = kj as i32; self.places[k].cap = kj as i32; self.ext.larder0 += kj;
+        }
+    }
+    /// The larders' book (must be 0): put in, less eaten, less what is left.
+    pub fn larder_gap(&self) -> i64 { self.ext.larder0 - self.ext.larder_eaten - self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Larder(_))).map(|q| q.amount as i64).sum::<i64>() }
+    pub fn carried_gaps(&self) -> (i64, i64) {
+        let carried: i64 = self.ext.water.iter().map(|&w| w as i64).sum();
+        let stores: i64 = self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Store(_))).map(|q| (q.amount - STORE_START) as i64).sum();
+        (self.ext.filled - self.ext.poured - self.ext.spilt - carried, self.ext.poured - self.ext.store_drunk - stores)
+    }
     pub fn gaps(&self) -> (i64, i64) { (self.bodies.iter().map(|b| b.energy_gap()).sum(), self.bodies.iter().map(|b| b.water_gap()).sum()) }
 }
 
@@ -1138,6 +1236,26 @@ pub const PLANT_GROW: [i32; 4] = [14, 20, 18, 6];
 pub const PLANT_SEASON: [(i32, i32); 4] = [(10, 95), (95, 185), (175, 265), (0, 365)];
 /// What a 4-minute tick of gathering and eating at a patch yields (kJ).
 pub const BITE_KJ: [i32; 4] = [1_000, 2_000, 3_000, 1_500];
+
+/// `food2` (note 03): what a 4-minute tick of gathering yields (kJ), at post-encounter return
+/// rates from Simms 1985 (J. Calif. Great Basin Anthrop. 7(1), tables 3 and 4): roots ~1,240
+/// kcal/h (bitterroot 1,237), nuts ~1,400 (pinyon 841–1,408, Gambel oak acorns 1,488); Simms has
+/// no greens or berries, so greens are set lower (~500) and berries at ~1,000, between seeds and
+/// roots (a judgment, not a measurement). A patch keeps its energy (more, smaller mouthfuls).
+pub const BITE_KJ2: [i32; 4] = [140, 280, 390, 345];
+/// `food2`: a kill is a deer's whole energy (Simms 1985 table 4: 42,900 kcal a deer or bighorn).
+pub const CARCASS_KJ2: i32 = 180_000;
+/// `wells`: a well fails when the groundwater falls below this (per mille; a spring's is 150–650).
+pub const WELL_THR: i32 = 60;
+/// `wells`: a hut's store (ml): what it holds at most, and at the start (a day's water for a
+/// village of 25 or so); a water skin holds `SKIN_ML`.
+pub const STORE_CAP: i32 = 300_000;
+pub const STORE_START: i32 = 60_000;
+pub const SKIN_ML: i32 = 10_000;
+/// `larder`: days of half rations (5 MJ a person-day) stored at the spring equinox.
+pub const LARDER_DAYS: i64 = 20;
+/// Does village `k` have a well (else a store filled by carrying), for `Switches::wells`?
+pub fn village_well(seed: u64, mode: u8, k: usize) -> bool { match mode { 1 => true, 2 => false, _ => hash(seed, k as u64, 0, 0x3e11) % 2 == 0 } }
 
 /// `fire2`'s tables (computed once from the cited formulas): Cheney's moisture factor φM per
 /// mille for dead fuel moisture 0..40 %, at winds up to 10 km/h and above; the length-to-breadth
