@@ -68,3 +68,37 @@ impl Lattice {
         Lattice { n, dx: self.dx * f as i64, ground, water }
     }
 }
+
+/// The ground with every closed hollow filled to the height where it
+/// spills (Priority-Flood, Barnes et al. 2014), with every sample on the
+/// lattice's edge an outlet. Water standing at this surface is at rest: no
+/// two connected wet samples differ in level, and nothing sits above a sill
+/// it could spill over. Deterministic: ties break by index.
+pub fn fill_to_spill(ground: &[i64], n: usize) -> Vec<i64> {
+    fill_to_spill_from(ground, n, |x, y| x == 0 || y == 0 || x == n - 1 || y == n - 1)
+}
+
+/// The same, with only the samples `outlet(x, y)` as outlets (e.g. a river's
+/// downstream edge).
+pub fn fill_to_spill_from(ground: &[i64], n: usize, outlet: impl Fn(usize, usize) -> bool) -> Vec<i64> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let mut fill = vec![i64::MAX; n * n];
+    let mut heap = BinaryHeap::new();
+    for k in 0..n * n {
+        let (x, y) = (k % n, k / n);
+        if outlet(x, y) { fill[k] = ground[k]; heap.push(Reverse((ground[k], k))) }
+    }
+    while let Some(Reverse((h, k))) = heap.pop() {
+        if h > fill[k] { continue }
+        let (x, y) = ((k % n) as i64, (k / n) as i64);
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < 0 || ny < 0 || nx >= n as i64 || ny >= n as i64 { continue }
+            let m = ny as usize * n + nx as usize;
+            let f = ground[m].max(h);
+            if f < fill[m] { fill[m] = f; heap.push(Reverse((f, m))) }
+        }
+    }
+    fill
+}

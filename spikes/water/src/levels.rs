@@ -68,10 +68,10 @@ impl TwoLevel {
         let old_eta: Vec<i64> = (0..self.coarse.m.len()).map(|c| self.coarse.stage(c)).collect();
         self.coarse.fluxes(dt);
         for j in j0..j0 + h { for i in i0..=i0 + w {
-            let k = j * (cnx + 1) + i; self.coarse.fx_m[k] = 0; self.coarse.qx[k] = 0;
+            let k = j * (cnx + 1) + i; self.coarse.fx_m[k] = 0; self.coarse.ux[k] = 0;
         }}
         for j in j0..=j0 + h { for i in i0..i0 + w {
-            let k = j * cnx + i; self.coarse.fy_m[k] = 0; self.coarse.qy[k] = 0;
+            let k = j * cnx + i; self.coarse.fy_m[k] = 0; self.coarse.uy[k] = 0;
         }}
         // Zeroing a limited face only lowers a sender's outflow, so the
         // coarse limiter's guarantee (nothing negative) still holds.
@@ -118,7 +118,7 @@ impl TwoLevel {
             }
             for &(low, is_x, k, c) in &edges {
                 if want[c] > allowance[c] {
-                    let (fm, q) = if is_x { (&mut self.fine.fx_m[k], &mut self.fine.qx[k]) } else { (&mut self.fine.fy_m[k], &mut self.fine.qy[k]) };
+                    let (fm, q) = if is_x { (&mut self.fine.fx_m[k], &mut self.fine.ux[k]) } else { (&mut self.fine.fy_m[k], &mut self.fine.uy[k]) };
                     if into(low, *fm) > 0 {
                         *fm = (*fm as i128 * allowance[c] as i128 / want[c] as i128) as i64;
                         *q = (*q as i128 * allowance[c] as i128 / want[c] as i128) as i64;

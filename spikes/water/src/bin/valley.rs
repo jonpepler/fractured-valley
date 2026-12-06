@@ -181,8 +181,8 @@ fn settle_walls(mut r: Run) {
     for minute in 1..=10 {
         r.g.advance(60_000, 0);
         let moved: i64 = r.g.m.iter().zip(&r.m0).map(|(a, b)| (a - b).abs()).sum::<i64>() / 2;
-        let qmax = r.g.qx.iter().chain(&r.g.qy).map(|q| q.abs()).max().unwrap();
-        println!("| {} | {:.0} | max q {:.2} m²/s |", minute, moved as f64 / 1e12, qmax as f64 / 1e6);
+        let qmax = r.g.ux.iter().chain(&r.g.uy).map(|q| q.abs()).max().unwrap();
+        println!("| {} | {:.0} | max u {:.2} m/s |", minute, moved as f64 / 1e12, qmax as f64 / 1e6);
     }
     assert_eq!(r.g.ledger(), r.m0.iter().map(|&m| m as i128).sum::<i128>());
 }

@@ -28,7 +28,11 @@
 
 use rayon::prelude::*;
 
+pub mod atmos;
+pub mod ice;
+pub mod layers;
 pub mod levels;
+pub mod soil;
 pub mod terrain;
 
 /// g in mm/s².
@@ -108,13 +112,13 @@ pub struct Grid {
     pub fy: Vec<Curve>,
     /// Water mass per column, µg (conserved).
     pub m: Vec<i64>,
-    /// Dead storage per column, µg: what the column's own closed hollows
-    /// hold before any of it can flow out (see `with_dead_storage`). Only
-    /// mass above this moves.
+    /// Dead storage per column, µg: what closed hollows hold before any of
+    /// it can flow out (`with_dead_storage`, `with_dead_below_spill`). The
+    /// level comes from all the mass; only mass above this may leave.
     pub dead: Vec<i64>,
-    /// Discharge per unit width on faces, mm²/s (+ along the axis).
-    pub qx: Vec<i64>,
-    pub qy: Vec<i64>,
+    /// Velocity on faces, µm/s (+ along the axis).
+    pub ux: Vec<i64>,
+    pub uy: Vec<i64>,
     pub open: Open,
     /// Ghost surface levels outside each edge face (a coarser level's water),
     /// `i64::MIN` for none: [x0 per row, x1 per row, y0 per column, y1 per column].
@@ -129,6 +133,18 @@ pub struct Grid {
     /// Per column: Some((live mass, outflow)) when its outflow must be scaled.
     scale: Vec<Option<(i64, i64)>>,
     pub stats: Stats,
+    /// Carry momentum with the flow (q·u flux, upwind, conservative on the
+    /// staggered grid, as in Stelling & Duinmeijer 2003). Off: plain local
+    /// inertial (Bates et al. 2010), which can't carry supercritical flow.
+    pub advect: bool,
+    /// Face discharges per unit of cell width (mm²/s) and advective
+    /// velocity changes, scratch.
+    qf_x: Vec<i64>,
+    qf_y: Vec<i64>,
+    adv_x: Vec<i64>,
+    adv_y: Vec<i64>,
+    /// Fastest face velocity last step, µm/s (sets the step with the wave speed).
+    pub umax: i64,
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -174,17 +190,18 @@ impl Grid {
         let n = nx * ny;
         Grid {
             nx, ny, dx, k, kf, n_milli: 35, cells, fx, fy,
-            m: vec![0; n], dead: vec![0; n], qx: vec![0; (nx + 1) * ny], qy: vec![0; nx * (ny + 1)],
+            m: vec![0; n], dead: vec![0; n], ux: vec![0; (nx + 1) * ny], uy: vec![0; nx * (ny + 1)],
             open: Open::default(), ghost: None, books: Books::default(), rain_owed: 0,
             eta: vec![0; n], fx_m: vec![0; (nx + 1) * ny], fy_m: vec![0; nx * (ny + 1)],
             scale: vec![None; n], stats: Stats::default(),
+            advect: true, qf_x: vec![0; (nx + 1) * ny], qf_y: vec![0; nx * (ny + 1)], adv_x: vec![0; (nx + 1) * ny], adv_y: vec![0; nx * (ny + 1)], umax: 0,
         }
     }
 
     /// Derives each column's depression storage from its own ground samples:
     /// a priority-flood (Barnes et al. 2014) fills every hollow to the height
     /// where it would spill over the column's edge. The volume filled becomes
-    /// dead storage, and the stage curve is rebuilt from the filled ground.
+    /// dead storage: only water above it may leave the column.
     /// `sample_area` is mm² per sample.
     pub fn with_dead_storage(mut self, samples: &[i64], s: usize, sample_area: i64) -> Grid {
         use std::cmp::Reverse;
@@ -211,7 +228,24 @@ impl Grid {
             }
             let c = j * self.nx + i;
             self.dead[c] = fill.iter().zip(&z).map(|(f, z)| f - z).sum::<i64>() * sample_area;
-            self.cells[c] = Curve::from_samples(fill, self.k);
+        }}
+        self
+    }
+
+    /// Counts the water held below the ground's spill surface
+    /// (`terrain::fill_to_spill`) as dead storage: water in a closed hollow
+    /// can't leave it by flowing, only by spilling once the hollow is full
+    /// (or by evaporating or soaking in). The stage curves stay on the real
+    /// ground, so a full lake keeps its whole depth for carrying what flows
+    /// into it, and passes on whatever arrives above its spill level.
+    /// `fill` and `ground` are the lattice the grid was built from;
+    /// `sample_area` is mm² per sample.
+    pub fn with_dead_below_spill(mut self, fill: &[i64], ground: &[i64], s: usize, sample_area: i64) -> Grid {
+        let w = self.nx * s;
+        for j in 0..self.ny { for i in 0..self.nx {
+            let mut d = 0;
+            for yy in 0..s { for xx in 0..s { let p = (j * s + yy) * w + i * s + xx; d += fill[p] - ground[p] } }
+            self.dead[j * self.nx + i] = d * sample_area;
         }}
         self
     }
@@ -227,7 +261,7 @@ impl Grid {
     }
 
     /// The surface level a mass gives (µm): the inverse of `mass_at`, rounded down.
-    pub fn stage(&self, c: usize) -> i64 { stage_of(&self.cells[c], self.strip_area(), (self.m[c] - self.dead[c]).max(0)) }
+    pub fn stage(&self, c: usize) -> i64 { stage_of(&self.cells[c], self.strip_area(), self.m[c]) }
 
     pub fn total(&self) -> i128 { self.m.iter().map(|&m| m as i128).sum() }
 
@@ -245,7 +279,7 @@ impl Grid {
     pub fn cfl_ms(&self) -> i64 {
         let h = self.max_depth().max(1_000);
         // √(g·h) in mm/s: g mm/s² · h µm / 1000 = mm²/s².
-        let c = isqrt(G_MM * h / 1_000).max(1);
+        let c = isqrt(G_MM * h / 1_000).max(1) + self.umax / 1_000;
         (700 * self.dx / c).max(1)
     }
 
@@ -274,7 +308,7 @@ impl Grid {
         let area = self.strip_area();
         let cells = &self.cells;
         let (m, dead) = (&self.m, &self.dead);
-        self.eta.par_iter_mut().enumerate().for_each(|(c, e)| *e = stage_of(&cells[c], area, (m[c] - dead[c]).max(0)));
+        self.eta.par_iter_mut().enumerate().for_each(|(c, e)| *e = stage_of(&cells[c], area, m[c]));
         let eta = &self.eta;
         let (dx, n2) = (self.dx, self.n_milli * self.n_milli);
         let wstrip = dx / self.kf as i64;
@@ -282,25 +316,71 @@ impl Grid {
         let none = [vec![], vec![], vec![], vec![]];
         let gh = self.ghost.as_ref().unwrap_or(&none);
         let g = |side: usize, k: usize| gh[side].get(k).copied().filter(|&v| v != i64::MIN);
+        let (fx, fy) = (&self.fx, &self.fy);
+        // Momentum advection (Stelling & Duinmeijer 2003, momentum
+        // conservative): each face's discharge per unit of cell width from
+        // its velocity and upwind depth; each column's q̄ and momentum flux
+        // q̄·u* (u* from the upwind face); then each interior face's velocity
+        // changes by −[Δ(q̄u*) − u·Δq̄]/(h̄·dx).
+        if self.advect {
+            let (ux, uy) = (&self.ux, &self.uy);
+            self.qf_x.par_chunks_mut(nx + 1).enumerate().for_each(|(j, q)| for i in 1..nx {
+                let k = j * (nx + 1) + i;
+                q[i] = face_q(&fx[k], eta[j * nx + i - 1], eta[j * nx + i], ux[k], wstrip, dx);
+            });
+            self.qf_y.par_chunks_mut(nx).enumerate().for_each(|(j, q)| if j > 0 && j < ny { for i in 0..nx {
+                let k = j * nx + i;
+                q[i] = face_q(&fy[k], eta[(j - 1) * nx + i], eta[j * nx + i], uy[k], wstrip, dx);
+            }});
+            let (qx, qy) = (&self.qf_x, &self.qf_y);
+            // A column's (q̄, q̄·u*) along x and along y.
+            let col_x = |c: usize| -> (i128, i128) {
+                let (i, j) = (c % nx, c / nx);
+                let (a, b) = (j * (nx + 1) + i, j * (nx + 1) + i + 1);
+                let qb = (qx[a] as i128 + qx[b] as i128) / 2;
+                (qb, qb * if qb > 0 { ux[a] } else { ux[b] } as i128)
+            };
+            let col_y = |c: usize| -> (i128, i128) {
+                let (i, j) = (c % nx, c / nx);
+                let (a, b) = (j * nx + i, (j + 1) * nx + i);
+                let qb = (qy[a] as i128 + qy[b] as i128) / 2;
+                (qb, qb * if qb > 0 { uy[a] } else { uy[b] } as i128)
+            };
+            let adv = |f: &Curve, el: i64, er: i64, u: i64, (ql, fl): (i128, i128), (qr, fr): (i128, i128)| -> i64 {
+                let (nw, _) = f.wet(el.max(er));
+                if nw == 0 { return 0 }
+                let hbar = (f.wet(el).1 + f.wet(er).1) / (2 * nw);
+                if hbar < H_MIN { return 0 }
+                (-(dt as i128) * ((fr - fl) - u as i128 * (qr - ql)) / (hbar as i128 * dx as i128)) as i64
+            };
+            self.adv_x.par_chunks_mut(nx + 1).enumerate().for_each(|(j, a)| for i in 1..nx {
+                let k = j * (nx + 1) + i;
+                a[i] = adv(&fx[k], eta[j * nx + i - 1], eta[j * nx + i], ux[k], col_x(j * nx + i - 1), col_x(j * nx + i));
+            });
+            self.adv_y.par_chunks_mut(nx).enumerate().for_each(|(j, a)| if j > 0 && j < ny { for i in 0..nx {
+                let k = j * nx + i;
+                a[i] = adv(&fy[k], eta[(j - 1) * nx + i], eta[j * nx + i], uy[k], col_y((j - 1) * nx + i), col_y(j * nx + i));
+            }});
+        }
+        let (adx, ady) = (&self.adv_x, &self.adv_y);
         // Faces normal to x.
-        let fx = &self.fx;
-        self.qx.par_chunks_mut(nx + 1).zip(self.fx_m.par_chunks_mut(nx + 1)).enumerate().for_each(|(j, (q, f))| {
+        self.ux.par_chunks_mut(nx + 1).zip(self.fx_m.par_chunks_mut(nx + 1)).enumerate().for_each(|(j, (u, f))| {
             for i in 0..=nx {
                 let l = if i > 0 { Some(eta[j * nx + i - 1]) } else { g(0, j) };
                 let r = if i < nx { Some(eta[j * nx + i]) } else { g(1, j) };
-                let (o, mm) = face(&fx[j * (nx + 1) + i], l, r, q[i], dt, dx, n2, wstrip, i == 0 && open.x0 || i == nx && open.x1);
-                q[i] = o; f[i] = mm;
+                let (o, mm) = face(&fx[j * (nx + 1) + i], l, r, u[i], adx[j * (nx + 1) + i], dt, dx, n2, wstrip, i == 0 && open.x0 || i == nx && open.x1);
+                u[i] = o; f[i] = mm;
             }
         });
-        let fy = &self.fy;
-        self.qy.par_chunks_mut(nx).zip(self.fy_m.par_chunks_mut(nx)).enumerate().for_each(|(j, (q, f))| {
+        self.uy.par_chunks_mut(nx).zip(self.fy_m.par_chunks_mut(nx)).enumerate().for_each(|(j, (u, f))| {
             for i in 0..nx {
                 let l = if j > 0 { Some(eta[(j - 1) * nx + i]) } else { g(2, i) };
                 let r = if j < ny { Some(eta[j * nx + i]) } else { g(3, i) };
-                let (o, mm) = face(&fy[j * nx + i], l, r, q[i], dt, dx, n2, wstrip, j == 0 && open.y0 || j == ny && open.y1);
-                q[i] = o; f[i] = mm;
+                let (o, mm) = face(&fy[j * nx + i], l, r, u[i], ady[j * nx + i], dt, dx, n2, wstrip, j == 0 && open.y0 || j == ny && open.y1);
+                u[i] = o; f[i] = mm;
             }
         });
+        self.umax = self.ux.par_iter().chain(self.uy.par_iter()).map(|u| u.abs()).max().unwrap_or(0);
         // Each column's outflow, and the scale if it exceeds its mass.
         let (fxm, fym) = (&self.fx_m, &self.fy_m);
         self.scale.par_iter_mut().enumerate().for_each(|(c, s)| {
@@ -319,13 +399,13 @@ impl Grid {
                 *q = (*q as i128 * a as i128 / b as i128) as i64;
             }}
         };
-        self.fx_m.par_chunks_mut(nx + 1).zip(self.qx.par_chunks_mut(nx + 1)).enumerate().for_each(|(j, (f, q))| {
+        self.fx_m.par_chunks_mut(nx + 1).zip(self.ux.par_chunks_mut(nx + 1)).enumerate().for_each(|(j, (f, q))| {
             for i in 0..=nx {
                 let from = if f[i] > 0 { if i > 0 { Some(j * nx + i - 1) } else { None } } else if f[i] < 0 { if i < nx { Some(j * nx + i) } else { None } } else { None };
                 lim(&mut f[i], &mut q[i], from);
             }
         });
-        self.fy_m.par_chunks_mut(nx).zip(self.qy.par_chunks_mut(nx)).enumerate().for_each(|(j, (f, q))| {
+        self.fy_m.par_chunks_mut(nx).zip(self.uy.par_chunks_mut(nx)).enumerate().for_each(|(j, (f, q))| {
             for i in 0..nx {
                 let from = if f[i] > 0 { if j > 0 { Some((j - 1) * nx + i) } else { None } } else if f[i] < 0 { if j < ny { Some(j * nx + i) } else { None } } else { None };
                 lim(&mut f[i], &mut q[i], from);
@@ -369,7 +449,7 @@ impl Grid {
     /// A hash of the state (mass and discharge).
     pub fn hash(&self) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
-        for v in self.m.iter().chain(&self.qx).chain(&self.qy) { h = (h ^ *v as u64).wrapping_mul(0x100_0000_01b3) }
+        for v in self.m.iter().chain(&self.ux).chain(&self.uy) { h = (h ^ *v as u64).wrapping_mul(0x100_0000_01b3) }
         h
     }
 
@@ -377,8 +457,15 @@ impl Grid {
     pub fn bytes_per_cell(&self) -> usize {
         let n = (self.nx * self.ny) as f64;
         let curves = self.cells.iter().chain(&self.fx).chain(&self.fy).map(|c| (c.z.len() + c.p.len()) * 8).sum::<usize>() as f64;
-        ((self.m.len() + self.qx.len() + self.qy.len()) as f64 * 8.0 + curves) as usize / n as usize
+        ((self.m.len() + self.ux.len() + self.uy.len()) as f64 * 8.0 + curves) as usize / n as usize
     }
+}
+
+/// Flow depth over a face's wet strips (µm), 0 if dry.
+#[inline]
+pub fn face_depth(f: &Curve, l: i64, r: i64) -> i64 {
+    let (nw, sum) = f.wet(l.max(r));
+    if nw == 0 { 0 } else { sum / nw }
 }
 
 #[inline]
@@ -396,26 +483,41 @@ pub fn stage_of(c: &Curve, area: i64, m: i64) -> i64 {
     ((m as i128 + area as i128 * c.p[lo] as i128).div_euclid(area as i128 * n)) as i64
 }
 
-/// One face: returns the new discharge and the mass sent (+ along the axis).
-/// `l`/`r` are the surface levels either side (None outside the grid).
+/// A face's discharge per unit of cell width (mm²/s): velocity × the
+/// upwind side's depth over the face's wet strips × wet share of the face.
+#[inline]
+fn face_q(f: &Curve, el: i64, er: i64, u: i64, wstrip: i64, dx: i64) -> i64 {
+    let up = if u > 0 { el } else if u < 0 { er } else { el.max(er) };
+    let (nw, sum) = f.wet(up);
+    if nw == 0 { return 0 }
+    (u as i128 * sum as i128 * wstrip as i128 / (1_000_000 * dx as i128)) as i64
+}
+
+/// One face: returns the new velocity (µm/s) and the mass sent (µg, + along
+/// the axis). `l`/`r` are the surface levels either side (None outside the
+/// grid). Velocity form (Stelling & Duinmeijer 2003):
+/// u' = (u + adv + g·dt·(η_L − η_R)/dx) / (1 + g·dt·n²·|u| / h^(4/3)),
+/// mass = u'·(upwind depth)·(wet width)·dt.
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn face(f: &Curve, l: Option<i64>, r: Option<i64>, q: i64, dt: i64, dx: i64, n2: i64, wstrip: i64, open: bool) -> (i64, i64) {
+fn face(f: &Curve, l: Option<i64>, r: Option<i64>, u: i64, adv: i64, dt: i64, dx: i64, n2: i64, wstrip: i64, open: bool) -> (i64, i64) {
     match (l, r) {
         (Some(el), Some(er)) => {
             let ef = el.max(er);
             let (nw, sum) = f.wet(ef);
             if nw == 0 || sum < H_MIN * nw { return (0, 0) }
             let h = sum / nw;
-            let w = nw * wstrip;
-            // Gravity: g·h·dt·Δη/dx, mm²/s.
-            let a = (G_MM as i128 * h as i128 * dt as i128 * (el - er) as i128 / (dx as i128 * 1_000_000_000)) as i128;
-            // Friction: ÷(1 + g·dt·n²·|q|/h^(7/3)), in units of µm^(7/3)/100
-            // (the cube root is taken to 1 % of a µm^⅓, so thin films aren't under-damped).
-            let hh = h as i128 * h as i128 * icbrt(h * 1_000_000) as i128;
-            let kk = 981 * dt as i128 * n2 as i128 * (q as i128).abs() / 10;
-            let q2 = ((q as i128 + a) * hh / (hh + kk)) as i64;
-            (q2, (q2 as i128 * w as i128 * dt as i128) as i64)
+            // Gravity, µm/s.
+            let a = G_MM as i128 * dt as i128 * (el - er) as i128 / (1_000 * dx as i128);
+            // Friction: ÷(1 + g·dt·n²·|u|/h^(4/3)), in units of µm^(4/3)/100.
+            let hh = h as i128 * icbrt(h * 1_000_000) as i128;
+            let kk = 981 * dt as i128 * n2 as i128 * (u as i128).abs() / 10_000_000;
+            let u2 = ((u as i128 + adv as i128 + a) * hh / (hh + kk)) as i64;
+            // Mass from the upwind side's depth over its wet strips.
+            let up = if u2 > 0 { el } else { er };
+            let (nu, su) = f.wet(up);
+            if nu == 0 { return (u2, 0) }
+            (u2, (u2 as i128 * su as i128 * wstrip as i128 * dt as i128 / 1_000_000) as i64)
         }
         // Edges: closed, or a free outfall at critical depth (outward only).
         (Some(e), None) | (None, Some(e)) => {
@@ -423,10 +525,9 @@ fn face(f: &Curve, l: Option<i64>, r: Option<i64>, q: i64, dt: i64, dx: i64, n2:
             let (nw, sum) = f.wet(e);
             if nw == 0 || sum < H_MIN * nw { return (0, 0) }
             let h = sum / nw;
-            let u = isqrt(G_MM * h / 1_000); // mm/s
-            let qv = h * u / 1_000; // mm²/s
+            let uc = 1_000 * isqrt(G_MM * h / 1_000); // µm/s
             let sign = if l.is_some() { 1 } else { -1 };
-            (sign * qv, sign * (qv as i128 * (nw * wstrip) as i128 * dt as i128) as i64)
+            (sign * uc, sign * (uc as i128 * sum as i128 * wstrip as i128 * dt as i128 / 1_000_000) as i64)
         }
         (None, None) => (0, 0),
     }
