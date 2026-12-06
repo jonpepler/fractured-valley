@@ -100,7 +100,7 @@ fresh!(Burn { patch, heat, left });
 fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
-fresh!(Ext { detour });
+fresh!(Ext { detour, front });
 inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index });
 fresh!(Known { h, id, dry_id, ti, tj, bi, x, y, kind, fixed, view, look, secs, slot });
 fresh!(Round { camps, next, leave_day, going });

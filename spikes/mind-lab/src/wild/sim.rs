@@ -10,7 +10,8 @@
 //! - the world: `small` (a 300 × 240-patch map), `v<N>` (at most N villages), `p<N>` (N people in
 //!   every village), `w<N>` (N wanderers), `nofire`, `nopred`, `nosnap`;
 //! - long-sims note 03: `desperate` (12.37, `mind::Config::desperate`); world corrections
-//!   `lakes` (drink along lake shores, walk round lakes); the bridge's `touch` (piloting by
+//!   `lakes` (drink along lake shores, walk round lakes), `fire2` (wildfire fitted to field
+//!   rules); the bridge's `touch` (piloting by
 //!   arriving at a known place).
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
@@ -62,6 +63,7 @@ impl Setup {
                 "desperate" => s.desperate = true,
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
+                "fire2" => s.sw.fire2 = true,
                 _ if part.starts_with('v') && num(part).is_some() => s.vcap = num(part).unwrap(),
                 _ if part.starts_with('p') && num(part).is_some() => s.per = num(part),
                 _ if part.starts_with('w') && num(part).is_some() => s.wanderers = num(part),

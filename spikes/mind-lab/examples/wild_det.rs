@@ -14,7 +14,15 @@ fn main() {
     let mut hs = vec![];
     for (t, o) in [(1, &id), (4, &id), (2, &rev), (8, &shuf)] {
         let mut s = Sim::build(&Spec::new(&mode, seed, 1));
-        for _ in 0..ticks { s.step(t, o); }
+        // `FIRE=1`: a fire lit 1.5 km upwind of village 0 in dry, windy weather (as wild_fire).
+        let fire = std::env::var("FIRE").is_ok();
+        if fire {
+            let hut = s.w.places[s.w.huts[0].0].clone();
+            let (dx, dy) = fv_mind_lab::wild::fixed::along(s.w.weather.wind_from, 1_500);
+            let p = s.w.terrain.patch_of(hut.x + dx as i32, hut.y + dy as i32) as u32;
+            s.w.ignite(p);
+        }
+        for _ in 0..ticks { if fire { s.w.weather.dry = 950; s.w.weather.wind = 90; s.w.weather.wet = false; } s.step(t, o); }
         hs.push(s.state_hash());
         println!("{t} threads: {:016x}", s.state_hash());
     }

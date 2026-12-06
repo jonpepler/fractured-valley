@@ -144,12 +144,14 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// World corrections (long-sims note 03), each off by default and hashed only when on:
     /// `lakes`: lakes can be drunk from along their shores (`Terrain::add_shores`), and a walk
     /// blocked by water follows the shore round it (`World::move_sub`).
-    pub lakes: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false } } }
+    /// `fire2`: wildfire spread fitted to published field rules (`World::fire_sub2`).
+    pub lakes: bool, pub fire2: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
         if self.lakes { 0x1au8.hash(h); }
+        if self.fire2 { 0x1bu8.hash(h); }
     }
 }
 
@@ -167,11 +169,14 @@ pub struct WorldStats {
 pub struct Ext {
     /// Per body, the side a walk blocked by water is following the shore on (−1, 0 none, +1).
     pub detour: Vec<i8>,
+    /// World correction `fire2`: how far (mm) the fire front has crept into each patch not yet
+    /// alight, sorted by patch.
+    pub front: Vec<(u32, i64)>,
 }
 impl Hash for Ext {
     fn hash<H: Hasher>(&self, h: &mut H) {
         if *self == Ext::default() { return; }
-        0xe7u8.hash(h); self.detour.hash(h);
+        0xe7u8.hash(h); self.detour.hash(h); self.front.hash(h);
     }
 }
 
@@ -397,18 +402,27 @@ impl World {
     // ------------------------------------------------------------------ fire
 
     pub fn burning_at(&self, p: u32) -> Option<usize> { self.burning.binary_search_by_key(&p, |b| b.patch).ok() }
-    pub fn ignite(&mut self, p: u32) -> bool {
+    /// Set a patch alight. (`fire2`: a new fire, or a spot fire, takes some minutes to establish:
+    /// its heat ramps up from nothing.)
+    pub fn ignite(&mut self, p: u32) -> bool { self.ignite_at(p, if self.sw.fire2 { 0 } else { 200 }) }
+    /// Set a patch alight with this heat (0..1000).
+    pub fn ignite_at(&mut self, p: u32, heat0: i32) -> bool {
         let tr = &self.terrain;
         if (p as usize) >= self.fuel.len() || tr.water[p as usize] != 0 || self.fuel[p as usize] < 20 { return false; }
         match self.burning.binary_search_by_key(&p, |b| b.patch) {
             Ok(_) => false,
-            Err(k) => { self.burning.insert(k, Burn { patch: p, heat: 200, left: self.fuel[p as usize] as i32 * 2 }); self.stats.fires_started += (self.burning.len() == 1) as u32; true }
+            Err(k) => {
+                self.burning.insert(k, Burn { patch: p, heat: heat0, left: self.fuel[p as usize] as i32 * 2 }); self.stats.fires_started += (self.burning.len() == 1) as u32;
+                if self.sw.fire2 { if let Ok(q) = self.ext.front.binary_search_by_key(&p, |x| x.0) { self.ext.front.remove(q); } }
+                true
+            }
         }
     }
     /// One hazard sub-step of wildfire: burning patches heat up, burn down, spread (faster
     /// downwind and uphill, slower in rain), and throw embers downwind in gusts.
     fn fire_sub(&mut self, sub: u64) {
-        if self.burning.is_empty() { return; }
+        if self.burning.is_empty() { if self.sw.fire2 { self.ext.front.clear(); } return; }
+        if self.sw.fire2 { return self.fire_sub2(sub); }
         let tr = self.terrain.clone();
         let dry = self.weather.dry;
         let wto = (self.weather.wind_from + 2048) % 4096;
@@ -463,6 +477,128 @@ impl World {
         }
         new.sort_unstable(); new.dedup();
         for p in new { self.ignite(p); }
+    }
+    /// Dead fine-fuel moisture (%) at a patch now (`fire2`): from the season's dryness (4 % at its
+    /// driest, 24 % at its wettest), wetter by night (humidity recovers: Cruz & Alexander 2019)
+    /// and in rain.
+    pub fn fuel_moisture(&self, p: usize) -> i64 {
+        let mut m = 4 + (1000 - self.weather.dry as i64) * 20 / 1000;
+        if self.sky().sun < 0 { m += 6; }
+        if self.rain_at(p) > 0 { m += 20; }
+        m.clamp(0, 40)
+    }
+    /// Head-fire rate of spread (m/h) at a patch for a wind of `u` km/h (`fire2`). Grass: Cheney et
+    /// al. 1998, R = (0.054 + 0.269 U) φM km/h (0.209 U below 5 km/h), scaled by curing (none
+    /// below half cured; here the season's dryness stands for curing). Forest and scrub: the
+    /// "10 % rule" (Cruz & Alexander 2019), 10 % of the wind, by the same moisture factor taken
+    /// relative to 5 %, at most 3 km/h. Thin fuel spreads slower.
+    pub fn head_rate(&self, p: usize, u: i64) -> i64 {
+        let m = self.fuel_moisture(p) as usize;
+        let phi = if u <= 10 { PHI_M_LO[m.min(40)] } else { PHI_M_HI[m.min(40)] } as i64;
+        let forest = self.terrain.veg[p] >= 150;
+        let r = if forest { (100 * u * phi / 583).min(3_000) } else {
+            let base = if u >= 5 { 54 + 269 * u } else { 209 * u };
+            let cure = ((self.weather.dry as i64 - 500) * 2).clamp(0, 1000);
+            base * phi / 1000 * cure / 1000
+        };
+        r * (self.fuel[p] as i64).min(128) / 128
+    }
+    /// One hazard sub-step of wildfire, fitted to field rules (`fire2`; store's world-api.md, "Fire
+    /// spread for the stand-in"). Each burning patch pushes the front into each neighbour at the
+    /// rate for that direction × the time, and the neighbour catches when the front has crossed
+    /// the distance between them (minimum travel time, as Phoenix and FARSITE do), not by a roll
+    /// that moves a front at least a patch a step. Direction: an ellipse of length-to-breadth
+    /// LB = 1 + 0.0012 U^2.154 (Alexander 1985), head at the downwind end, back rate = head / HB,
+    /// spread from the rear focus. Slope: ×exp(0.069 θ) upslope, ÷ the same downslope, never below
+    /// the back rate (McArthur). Spotting: none in grass; from forest only on severe days (head ≥
+    /// 1.5 km/h), about 3 spot fires per km of front per hour, landing 0.3–2 km downwind, each
+    /// establishing over some minutes.
+    fn fire_sub2(&mut self, sub: u64) {
+        let tr = self.terrain.clone();
+        let wto = (self.weather.wind_from + 2048) % 4096;
+        let st = self.t / SUB + sub;
+        let mut add: Vec<(u32, i64)> = vec![];
+        let mut spots: Vec<u32> = vec![];
+        for k in 0..self.burning.len() {
+            let b = self.burning[k];
+            let p = b.patch as usize;
+            let u = self.wind_at(p, sub) as i64 * 36 / 100;
+            let (x, y) = (p as i32 % tr.w, p as i32 / tr.w);
+            for (dx, dy) in [(0, -1), (1, 0), (0, 1), (-1, 0), (1, -1), (1, 1), (-1, 1), (-1, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if !tr.inside(nx, ny) { continue; }
+                let j = tr.idx(nx, ny);
+                if tr.water[j] != 0 || self.fuel[j] < 20 || self.burning_at(j as u32).is_some() { continue; }
+                let head = self.head_rate(j, u);
+                if head <= 0 { continue; }
+                let lb = LB_PM[u.clamp(0, 100) as usize] as i64;
+                let sq = ((lb * lb - 1_000_000).max(0) as u64).isqrt() as i64;
+                let hb = (lb + sq) * 1000 / (lb - sq).max(1);
+                let back = head * 1000 / hb.max(1000);
+                let (a, c) = ((head + back) / 2, (head - back) / 2);
+                let dir = bearing(dx as i64, dy as i64);
+                let cs = cos(dir - wto) as i64;
+                let mut r = (a * a - c * c) / (a - c * cs / 4096).max(1);
+                // Slope.
+                let d_m: i64 = if dx != 0 && dy != 0 { 424 } else { 300 };
+                let grade = (tr.height[j] as i64 - tr.height[p] as i64) * 1000 / d_m;
+                let sl = SLOPE_PM[(grade.unsigned_abs() as usize / 50).min(20)] as i64;
+                r = if grade >= 0 { r * sl / 1000 } else { (r * 1000 / sl).max(back) };
+                // An establishing fire spreads as it is: its heat per mille.
+                // (Progress counts in straight-patch metres: a diagonal neighbour is 424 m off.)
+                let mm = r * b.heat.clamp(0, 1000) as i64 / 1000 * SUB as i64 * 1000 / 3600 * 300 / d_m;
+                if mm > 0 { add.push((j as u32, mm)); }
+            }
+            // Embers: forest only, on severe days, from the head (the patch downwind is unburnt).
+            let (hx, hy) = fixed::along(wto, 1);
+            let (hx, hy) = (x + hx as i32, y + hy as i32);
+            let at_head = tr.inside(hx, hy) && { let q = tr.idx(hx, hy); self.fuel[q] >= 20 && self.burning_at(q as u32).is_none() };
+            if at_head && tr.veg[p] >= 150 && b.heat > 500 {
+                let head = self.head_rate(p, u);
+                if head >= 1_500 {
+                    // ~3 per km per hour from a 0.3 km patch, over one 15 s sub-step: 1 in 267 at 1.5 km/h.
+                    let c = 375 * head / 1_500;
+                    if (roll(self.seed, st, p as u64, 0xf62, 100_000) as i64) < c {
+                        let mut far = 1i64;
+                        while far < 7 && roll(self.seed, st, p as u64 * 8 + far as u64, 0xf63, 1000) < 500 { far += 1; }
+                        let a = wto + roll(self.seed, st, p as u64, 0xf64, 341) as i32 - 170;
+                        let (sx, sy) = fixed::along(a, far);
+                        let (nx, ny) = (x + sx as i32, y + sy as i32);
+                        if tr.inside(nx, ny) { spots.push(tr.idx(nx, ny) as u32); self.stats.spotting += 1; }
+                    }
+                }
+            }
+        }
+        add.sort_unstable();
+        let mut catch: Vec<u32> = vec![];
+        for (j, mm) in add {
+            let q = match self.ext.front.binary_search_by_key(&j, |x| x.0) { Ok(q) => q, Err(q) => { self.ext.front.insert(q, (j, 0)); q } };
+            self.ext.front[q].1 += mm;
+            // Caught once the front has crossed from a neighbour's centre (the shortest way, 300 m).
+            if self.ext.front[q].1 >= 300_000 { catch.push(j); }
+        }
+        for b in self.burning.iter_mut() {
+            b.left -= 1;
+            b.heat = if b.left > 40 { (b.heat + 40).min(1000) } else { (b.heat - 25).max(0) };
+        }
+        let raining = self.weather.wet;
+        let mut out = vec![];
+        for b in self.burning.iter_mut() { if raining { b.left -= 3; } if b.left <= 0 || (b.heat <= 0 && b.left <= 40) { out.push(b.patch); } }
+        for p in out {
+            if let Some(k) = self.burning_at(p) { self.burning.remove(k); }
+            self.fuel[p as usize] = 0;
+            self.stats.patches_burnt += 1;
+            let day = self.day();
+            for pl in self.places.iter_mut().filter(|q| q.patch == p) {
+                if matches!(pl.what, What::Plant(_)) { pl.amount = 0; pl.burnt = day + 60; }
+                if pl.what.wood() { pl.amount = pl.amount.min(2_000); }
+            }
+        }
+        // A patch the front reaches catches at once; a spot fire establishes over some minutes.
+        catch.sort_unstable(); catch.dedup();
+        for p in catch { self.ignite_at(p, 600); }
+        spots.sort_unstable(); spots.dedup();
+        for p in spots { self.ignite_at(p, 0); }
     }
     /// Radiant heat (W/m²) at a point from burning patches within 1.5 km, and the bearing of the
     /// strongest.
@@ -1002,6 +1138,16 @@ pub const PLANT_GROW: [i32; 4] = [14, 20, 18, 6];
 pub const PLANT_SEASON: [(i32, i32); 4] = [(10, 95), (95, 185), (175, 265), (0, 365)];
 /// What a 4-minute tick of gathering and eating at a patch yields (kJ).
 pub const BITE_KJ: [i32; 4] = [1_000, 2_000, 3_000, 1_500];
+
+/// `fire2`'s tables (computed once from the cited formulas): Cheney's moisture factor φM per
+/// mille for dead fuel moisture 0..40 %, at winds up to 10 km/h and above; the length-to-breadth
+/// ratio per mille for 0..100 km/h, capped at 8; McArthur's slope factor exp(0.069 θ) per mille
+/// for grades 0, 50, .. 1000 per mille.
+pub const PHI_M_LO: [i32; 41] = [1000, 898, 806, 723, 649, 583, 523, 470, 421, 378, 340, 305, 274, 239, 205, 171, 137, 103, 68, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+pub const PHI_M_HI: [i32; 41] = [1000, 898, 806, 723, 649, 583, 523, 470, 421, 378, 340, 305, 273, 251, 228, 205, 182, 159, 137, 114, 91, 68, 45, 23, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+pub const LB_PM: [i32; 101] = [1000, 1001, 1005, 1013, 1024, 1038, 1057, 1079, 1106, 1136, 1171, 1210, 1253, 1301, 1353, 1410, 1471, 1536, 1607, 1682, 1761, 1846, 1935, 2029, 2128, 2231, 2340, 2453, 2572, 2695, 2823, 2957, 3095, 3239, 3388, 3542, 3701, 3865, 4034, 4209, 4389, 4574, 4764, 4960, 5161, 5367, 5579, 5796, 6019, 6246, 6480, 6719, 6963, 7213, 7468, 7729, 7995,
+    8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000];
+pub const SLOPE_PM: [i32; 21] = [1000, 1218, 1483, 1802, 2182, 2634, 3165, 3785, 4501, 5321, 6253, 7301, 8470, 9763, 11184, 12731, 14404, 16202, 18122, 20159, 22309];
 
 pub fn face(seed: u64, salt: u64, i: u64) -> u32 { (hash(seed, i, 0, salt) as u32) | 1 }
 
