@@ -104,7 +104,18 @@ pub struct Report {
 }
 
 /// Find each bond's load, break what's overloaded, and gather what's loose.
-pub fn settle(w: &mut World) -> Report {
+pub fn settle(w: &mut World) -> Report { settle_with(w, None, None) }
+
+/// [`settle`] over a window of a sparse pool ([`crate::levels`]):
+/// - `fixed` marks the cells of coarse bricks (kept solids, which don't
+///   change). Their bonded cells count as rigid bulk, held only if joined
+///   to the bottom of the world through bulk like any other; their unbonded
+///   ones are held only when resting on a held cell. A fixed cell that
+///   isn't held can end up in a loose piece: the caller defers that piece
+///   until its bricks are refined.
+/// - `floor(x, y)` says whether bulk at the window's bottom at (x, y) is
+///   joined to the bottom of the world (always, if the window reaches it).
+pub fn settle_with(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> bool>, floor: Option<&dyn Fn(usize, usize) -> bool>) -> Report {
     let (nx, ny, nz) = (w.nx, w.ny, w.nz);
     let n = nx * ny * nz;
     let at = |p: [usize; 3]| (p[2] * ny + p[1]) * nx + p[0]; // dense index for scratch
@@ -115,17 +126,26 @@ pub fn settle(w: &mut World) -> Report {
         if w.get(x, y, z).substance == NONE { continue }
         bonded_neighbours(w, x, y, z, &mut nb);
         let all_faces = nb.len() == 6 - [x == 0 || x + 1 == nx, y == 0 || y + 1 == ny, z == 0 || z + 1 == nz].iter().filter(|e| **e).count();
-        bulk[at([x, y, z])] = all_faces && nb.len() >= 4;
+        bulk[at([x, y, z])] = (all_faces && nb.len() >= 4) || (!nb.is_empty() && fixed.is_some_and(|f| f(x, y, z)));
     }}}
     let mut grounded = vec![false; n];
     let mut stack: Vec<[usize; 3]> = Vec::new();
-    for y in 0..ny { for x in 0..nx { if bulk[at([x, y, 0])] { grounded[at([x, y, 0])] = true; stack.push([x, y, 0]) } } }
+    for y in 0..ny { for x in 0..nx { if bulk[at([x, y, 0])] && floor.is_none_or(|f| f(x, y)) { grounded[at([x, y, 0])] = true; stack.push([x, y, 0]) } } }
     while let Some([x, y, z]) = stack.pop() {
         bonded_neighbours(w, x, y, z, &mut nb);
         for &(_, _, _, q) in nb.iter() {
             let d = at(q);
             if bulk[d] && !grounded[d] { grounded[d] = true; stack.push(q) }
         }
+    }
+    // A coarse brick's unbonded solids (grass, litter): held when resting on held cells.
+    if let Some(fixed) = fixed {
+        for z in 0..nz { for y in 0..ny { for x in 0..nx {
+            let d = at([x, y, z]);
+            if grounded[d] || !fixed(x, y, z) || w.get(x, y, z).substance == NONE { continue }
+            let below = if z == 0 { floor.is_none_or(|f| f(x, y)) } else { grounded[at([x, y, z - 1])] };
+            if below { grounded[d] = true }
+        }}}
     }
     // 2. Stacks to solve: solid cells joined by bonds, or by resting on one
     // another (a block on a post, a post on rock). Each stack is solved as one

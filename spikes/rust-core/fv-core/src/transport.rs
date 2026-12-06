@@ -400,6 +400,9 @@ pub struct Faces {
     /// The − faces on the box's lower edges, per axis: x = 0 indexed by
     /// (y, z), y = 0 by (x, z), z = 0 by (x, y).
     lower: [Vec<Option<Flux>>; 3],
+    /// A sparse pool's lower-edge faces instead, by (axis, cell index), for
+    /// its resident cells only (so they cost what the pool does, not the box).
+    lower_sparse: Option<[Vec<Option<Flux>>; 3]>,
 }
 
 impl Faces {
@@ -417,13 +420,33 @@ impl Faces {
             }
         };
         let plus = w.map_cells(|x, y, z, i| [flux(i, x, y, z, 0, 1), flux(i, x, y, z, 1, 1), flux(i, x, y, z, 2, 1)]);
+        if !w.index.full {
+            // Per slot and face cell (64 a brick face), for slots on the box's lower edges.
+            let mut m: [Vec<Option<Flux>>; 3] = core::array::from_fn(|a| if (0..w.bricks()).any(|b| w.index.keys[b][a] == 0) { vec![None; w.bricks() * B * B] } else { Vec::new() });
+            for b in w.brick_ids() {
+                if w.any_skip && !w.skip_needed[b] { continue }
+                let k = w.index.keys[b];
+                let (ox, oy, oz) = w.brick_origin(b);
+                for axis in 0..3 {
+                    if k[axis] != 0 { continue }
+                    for j in 0..B * B {
+                        let (u, v) = (j % B, j / B);
+                        let l = match axis { 0 => [0, u, v], 1 => [u, 0, v], _ => [u, v, 0] };
+                        let (x, y, z) = (ox + l[0], oy + l[1], oz + l[2]);
+                        let i = w.idx(x, y, z);
+                        m[axis][b * B * B + j] = flux(i, x, y, z, axis, -1);
+                    }
+                }
+            }
+            return Faces { plus, lower: [Vec::new(), Vec::new(), Vec::new()], lower_sparse: Some(m) };
+        }
         let (nx, ny, nz) = (w.nx, w.ny, w.nz);
         let lower = [
             (0..ny * nz).map(|k| { let (y, z) = (k % ny, k / ny); flux(w.idx(0, y, z), 0, y, z, 0, -1) }).collect(),
             (0..nx * nz).map(|k| { let (x, z) = (k % nx, k / nx); flux(w.idx(x, 0, z), x, 0, z, 1, -1) }).collect(),
             (0..nx * ny).map(|k| { let (x, y) = (k % nx, k / nx); flux(w.idx(x, y, 0), x, y, 0, 2, -1) }).collect(),
         ];
-        Faces { plus, lower }
+        Faces { plus, lower, lower_sparse: None }
     }
 
     /// The raw flux across one face of cell `i` at (x, y, z), and the cell
@@ -438,8 +461,16 @@ impl Faces {
             return Some((f, if p[axis] + 1 < n[axis] { neighbour_index(w, x, y, z, axis, dir) } else { usize::MAX }));
         }
         if p[axis] > 0 {
-            let ni = neighbour_index(w, x, y, z, axis, dir);
+            let (a, b, c) = step_xyz(x, y, z, axis, dir);
+            // (A sparse pool's brick that isn't resident: nothing crosses.)
+            let ni = w.try_idx(a, b, c)?;
             return self.plus[ni][axis].map(|f| (f, ni));
+        }
+        if let Some(m) = &self.lower_sparse {
+            let (b, l) = (i / BRICK_CELLS, i % BRICK_CELLS);
+            let (lx, ly, lz) = World::local_xyz(l);
+            let j = match axis { 0 => lz * B + ly, 1 => lz * B + lx, _ => ly * B + lx };
+            return m[axis].get(b * B * B + j).copied().flatten().map(|f| (f, usize::MAX));
         }
         let k = match axis { 0 => z * w.ny + y, 1 => z * w.nx + x, _ => y * w.nx + x };
         self.lower[axis][k].map(|f| (f, usize::MAX))
@@ -600,6 +631,8 @@ pub struct CellVelocity<'a> {
     /// The world's brick slots, by brick coordinates (its index's lookup;
     /// empty for a full box, whose slots are its brick order).
     slots: Vec<u32>,
+    /// A sparse pool's index (instead of `slots`).
+    pool: Option<crate::world::BrickIndex>,
     bricks: [usize; 2],
     /// The + face of each cell (in cell index order).
     plus: Vec<[i64; 3]>,
@@ -612,13 +645,18 @@ impl<'a> CellVelocity<'a> {
     pub fn new(w: &World, src: &'a dyn FaceVelocity) -> CellVelocity<'a> {
         let plus = w.map_cells(|x, y, z, _| { let (x, y, z) = (x as i64, y as i64, z as i64); [src.face(x, y, z, 0), src.face(x, y, z, 1), src.face(x, y, z, 2)] });
         let (nx, ny, nz) = (w.nx, w.ny, w.nz);
+        // A sparse pool asks its source for the box's lower edges (the
+        // same values, without arrays the size of the box's sides).
+        if !w.kept.is_empty() || !w.index.full {
+            return CellVelocity { src, n: [nx, ny, nz], slots: Vec::new(), pool: Some(w.index.clone()), bricks: [w.bx, w.by], plus, lower: [Vec::new(), Vec::new(), Vec::new()] };
+        }
         let lower = [
             (0..ny * nz).map(|k| src.face(-1, (k % ny) as i64, (k / ny) as i64, 0)).collect(),
             (0..nx * nz).map(|k| src.face((k % nx) as i64, -1, (k / nx) as i64, 1)).collect(),
             (0..nx * ny).map(|k| src.face((k % nx) as i64, (k / nx) as i64, -1, 2)).collect(),
         ];
         let slots = if w.index.full { Vec::new() } else { (0..w.bz).flat_map(|z| (0..w.by).flat_map(move |y| (0..w.bx).map(move |x| (x, y, z)))).map(|(x, y, z)| w.index.slot_from_corner(x, y, z)).collect() };
-        CellVelocity { src, n: [nx, ny, nz], slots, bricks: [w.bx, w.by], plus, lower }
+        CellVelocity { src, n: [nx, ny, nz], slots, pool: None, bricks: [w.bx, w.by], plus, lower }
     }
 }
 
@@ -630,10 +668,17 @@ impl FaceVelocity for CellVelocity<'_> {
         if inside(0) && inside(1) && inside(2) {
             let (x, y, z) = (x as usize, y as usize, z as usize);
             let b = ((z / B) * self.bricks[1] + y / B) * self.bricks[0] + x / B;
-            let b = if self.slots.is_empty() { b } else { self.slots[b] as usize };
+            let b = if let Some(ix) = &self.pool {
+                match ix.slot([(x / B) as i32, (y / B) as i32, (z / B) as i32]) { Some(s) => s, None => return self.src.face(x as i64, y as i64, z as i64, axis) }
+            } else if self.slots.is_empty() { b } else {
+                let s = self.slots[b];
+                // A sparse pool's brick that isn't resident: the source's own.
+                if s == crate::world::NO_SLOT { return self.src.face(x as i64, y as i64, z as i64, axis) }
+                s as usize
+            };
             return self.plus[b * BRICK_CELLS + ((z % B) * B + y % B) * B + x % B][axis];
         }
-        if p[axis] == -1 && (0..3).all(|k| k == axis || inside(k)) {
+        if p[axis] == -1 && !self.lower[axis].is_empty() && (0..3).all(|k| k == axis || inside(k)) {
             let (x, y, z) = (x as usize, y as usize, z as usize);
             let k = match axis { 0 => z * self.n[1] + y, 1 => z * self.n[0] + x, _ => y * self.n[0] + x };
             return self.lower[axis][k];

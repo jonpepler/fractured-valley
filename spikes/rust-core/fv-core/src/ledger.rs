@@ -41,6 +41,16 @@ impl Totals {
         t
     }
 
+    /// Count `n` copies of a cell's stores (a sparse pool's kept solids).
+    pub fn add_n(&mut self, c: &crate::cell::Cell, subs: &[crate::substance::Substance], n: i128) {
+        self.thermal += c.thermal().0 as i128 * n;
+        self.chemical += c.chemical(subs).0 as i128 * n;
+        self.nuclear += c.nuclear.0 as i128 * n;
+        self.solid_mass += c.solid_mass().0 as i128 * n;
+        self.water_mass += c.water.0 as i128 * n;
+        for k in 0..GASES { self.gas_mass[k] += c.gas[k].0 as i128 * n }
+    }
+
     /// Count one cell's stores (in the grid, or riding a falling piece).
     pub fn add(&mut self, c: &crate::cell::Cell, subs: &[crate::substance::Substance]) {
         self.thermal += c.thermal().0 as i128;

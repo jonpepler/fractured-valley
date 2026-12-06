@@ -60,16 +60,61 @@ pub struct Flow {
     pub wind_mean: [i64; 2],
     /// Last tick's pressure per block, where this tick's solve starts.
     pub pressure: Vec<i64>,
+    /// A window of the world instead of the whole box (the sparse pool,
+    /// [`crate::levels`]): where it sits, and the coarse flow beyond it.
+    /// `None`: the whole box, as always.
+    pub edge: Option<Box<FlowEdge>>,
+}
+
+/// Where a windowed [`Flow`] sits and what is beyond its sides: the box's
+/// own edges (wind, closed floor, free top) where it reaches them, and
+/// elsewhere the coarse flow, as a boundary condition (its velocity across
+/// the window's faces, and open air at zero pressure).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FlowEdge {
+    /// The window's first cell in the box (whole bricks).
+    pub origin: [i64; 3],
+    /// Whether each side (−x, +x, −y, +y, −z, +z) is the box's own edge.
+    pub domain: [bool; 6],
+    /// The coarse level's flow (as of the current coarse step).
+    pub coarse: crate::levels::CoarseFlow,
+    /// The other windows' flows (the sparse pool's other clusters), each
+    /// with its own edge; held by the first window's.
+    pub others: Vec<Flow>,
+}
+
+impl FlowEdge {
+    /// The coarse flow's velocity across the + face of cell (x, y, z) of
+    /// the box along `axis` (linear inside a coarse cell, as `Flow::face`).
+    pub fn cell_face(&self, x: i64, y: i64, z: i64, axis: usize) -> i64 {
+        let r = crate::levels::R as i64;
+        let p = [x, y, z];
+        let c = p.map(|v| v.div_euclid(r));
+        let k = (p[axis] + 1).rem_euclid(r);
+        if k == 0 { return self.coarse.cell_face(c[0], c[1], c[2], axis) }
+        let mut lo = c;
+        lo[axis] -= 1;
+        (self.coarse.cell_face(c[0], c[1], c[2], axis) * k + self.coarse.cell_face(lo[0], lo[1], lo[2], axis) * (r - k)) / r
+    }
 }
 
 impl Flow {
     pub fn new(w: &World) -> Flow {
         let (cx, cy, cz) = (w.nx / FR, w.ny / FR, w.nz / FR);
-        Flow { cx, cy, cz, vel: vec![[0; 3]; cx * cy * cz], wind: [0, 0], wind_mean: [500, 120], pressure: vec![0; cx * cy * cz] }
+        Flow { cx, cy, cz, vel: vec![[0; 3]; cx * cy * cz], wind: [0, 0], wind_mean: [500, 120], pressure: vec![0; cx * cy * cz], edge: None }
     }
 
     #[inline]
     fn ci(&self, x: usize, y: usize, z: usize) -> usize { (z * self.cy + y) * self.cx + x }
+
+    /// The coarse flow across the + face of block `p` (window blocks) along `axis`.
+    #[cold]
+    fn window_bc(&self, e: &FlowEdge, p: [i64; 3], axis: usize) -> i64 {
+        let fr = FR as i64;
+        let mut c = [0i64; 3];
+        for k in 0..3 { c[k] = e.origin[k] + p[k] * fr + if k == axis { fr - 1 } else { 0 } }
+        e.cell_face(c[0], c[1], c[2], axis)
+    }
 
     /// Velocity across the + face of block (x, y, z) along `axis`, where the
     /// block may be −1 (the box's lower edge) or the last block (upper edge).
@@ -79,6 +124,10 @@ impl Flow {
         let p = [x, y, z];
         // Faces on the box's edge: the wind at the sides, closed at the floor, free at the top.
         if p[axis] < 0 || p[axis] >= n[axis] - 1 {
+            // A window's side inside the box: the coarse flow there.
+            if let Some(e) = &self.edge {
+                if !e.domain[axis * 2 + (p[axis] >= 0) as usize] { return self.window_bc(e, p, axis) }
+            }
             if axis == 2 {
                 if p[axis] < 0 { return 0 }
                 return self.vel[self.ci(x as usize, y as usize, z as usize)][2] as i64;
@@ -112,8 +161,22 @@ impl Flow {
     }
 
     /// One tick of air motion, from the cells' temperatures and solidity.
-    pub fn step(&mut self, w: &World) {
+    pub fn step(&mut self, w: &World) { self.step_with(w, |x, y, z| *w.get(x, y, z)) }
+
+    /// Every window's flow (a sparse pool's), each from `cell`.
+    pub fn step_windows<F: Fn(usize, usize, usize) -> crate::cell::Cell + Sync>(&mut self, w: &World, cell: F) {
+        self.step_with(w, &cell);
+        if let Some(e) = self.edge.as_mut() { for o in e.others.iter_mut() { o.step_with(w, &cell) } }
+    }
+
+    /// [`Flow::step`] with the cells given by `cell(x, y, z)` (cells of
+    /// the box; a window's are offset by its origin), for a sparse pool
+    /// whose window holds coarse bricks without 10 cm cells.
+    pub fn step_with<F: Fn(usize, usize, usize) -> crate::cell::Cell + Sync>(&mut self, w: &World, cell: F) {
         let (cx, cy, cz) = (self.cx, self.cy, self.cz);
+        let o = self.edge.as_ref().map_or([0; 3], |e| e.origin.map(|v| v as usize));
+        let open_floor = self.edge.as_ref().is_some_and(|e| !e.domain[4]);
+        let free_top = self.edge.as_ref().is_none_or(|e| e.domain[5]);
         // Each block's (x, y, z), so the loops below needn't divide for it.
         let xyz = self.coordinates();
         // Wind: the scene's breeze, with slow gusts of ±40 %.
@@ -126,7 +189,7 @@ impl Flow {
         let gathered = self.per_block(&xyz, |_, x, y, z| {
             let (mut sum, mut cnt, mut over, mut dr) = (0i64, 0i64, 0i64, 0i64);
             for d in 0..FR3 as usize {
-                let c = w.get(x * FR + d % FR, y * FR + d / FR % FR, z * FR + d / (FR * FR));
+                let c = &cell(o[0] + x * FR + d % FR, o[1] + y * FR + d / FR % FR, o[2] + z * FR + d / (FR * FR));
                 if !c.permeable(&w.subs) { continue }
                 dr += bed_drag(c, &w.subs);
                 let t = c.gas_temperature().0.max(1);
@@ -169,7 +232,10 @@ impl Flow {
                 }
                 let hot = (t - amb).max(0) / 1_000; // kelvin above ambient
                 if hot > 20 {
-                    let h = hash(w.seed, w.tick / 3, i as u64, axis as u64);
+                    // (Numbered by the block's place in the box, so a window's
+                    // turbulence is the whole box's.)
+                    let gi = match &self.edge { None => i, Some(_) => ((o[2] / FR + z) * (w.ny / FR) + o[1] / FR + y) * (w.nx / FR) + o[0] / FR + x };
+                    let h = hash(w.seed, w.tick / 3, gi as u64, axis as u64);
                     v += ((h % 201) as i64 - 100) * hot.min(600) / 100;
                 }
                 let v = v.clamp(-MAX_SPEED, MAX_SPEED);
@@ -209,8 +275,9 @@ impl Flow {
                     let (a, b, c) = (x as i64 + dx, y as i64 + dy, z as i64 + dz);
                     let inside = a >= 0 && b >= 0 && c >= 0 && (a as usize) < cx && (b as usize) < cy && (c as usize) < cz;
                     if !inside {
-                        // Sides and top: open air at zero pressure; floor: closed.
-                        if c < 0 { continue }
+                        // Sides and top: open air at zero pressure; floor: closed
+                        // (a window's sides inside the box: open, like the sides).
+                        if c < 0 && !open_floor { continue }
                         cnt += 1_000;
                         continue;
                     }
@@ -231,7 +298,7 @@ impl Flow {
                 r[axis] += 1;
                 if r[axis] >= [cx, cy, cz][axis] {
                     // The top face of the top block: free outflow.
-                    if axis == 2 && open[i] { vel[2] = (vel[2] as i64 + p[i]).clamp(-MAX_SPEED, MAX_SPEED) as i32 }
+                    if axis == 2 && open[i] && free_top { vel[2] = (vel[2] as i64 + p[i]).clamp(-MAX_SPEED, MAX_SPEED) as i32 }
                     continue;
                 }
                 let j = self.ci(r[0], r[1], r[2]);
@@ -363,6 +430,31 @@ impl FaceVelocity for Flow {
     /// A cell's + face along `axis`: on a block face, that face's velocity;
     /// inside a block, linear between the block's two faces.
     fn face(&self, x: i64, y: i64, z: i64, axis: usize) -> i64 {
+        if let Some(e) = &self.edge {
+            // A window: its own faces, another window's, or the coarse flow beyond them.
+            if let Some(v) = self.window_face(x, y, z, axis) { return v }
+            for o in &e.others { if let Some(v) = o.window_face(x, y, z, axis) { return v } }
+            return e.cell_face(x, y, z, axis);
+        }
+        self.face_local(x, y, z, axis)
+    }
+}
+
+impl Flow {
+    /// A window's face, if (x, y, z)'s + face along `axis` is one of its own.
+    #[inline]
+    fn window_face(&self, x: i64, y: i64, z: i64, axis: usize) -> Option<i64> {
+        let e = self.edge.as_ref()?;
+        let l = [x - e.origin[0], y - e.origin[1], z - e.origin[2]];
+        let n = [self.cx as i64 * FR as i64, self.cy as i64 * FR as i64, self.cz as i64 * FR as i64];
+        let ok = (0..3).all(|k| if k == axis { l[k] >= -1 && l[k] < n[k] } else { l[k] >= 0 && l[k] < n[k] });
+        ok.then(|| self.face_local(l[0], l[1], l[2], axis))
+    }
+}
+
+impl Flow {
+    #[inline]
+    fn face_local(&self, x: i64, y: i64, z: i64, axis: usize) -> i64 {
         let p = [x, y, z];
         let b = [x.div_euclid(FR as i64), y.div_euclid(FR as i64), z.div_euclid(FR as i64)];
         // How far this face is into its block, in cells (0: on a block face).

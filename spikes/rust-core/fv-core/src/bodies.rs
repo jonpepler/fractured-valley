@@ -105,10 +105,25 @@ impl Bodies {
     fn rebuild_ground(&mut self, w: &World) {
         if let Some(h) = self.ground.take() { self.physics.remove_collider(h); }
         let mut voxels = Vec::new();
-        for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
-            let c = w.get(x, y, z);
-            if c.substance != NONE && c.opaque(&w.subs) { voxels.push(IVector::new(x as i32, y as i32, z as i32)) }
-        }}}
+        if w.index.full {
+            for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+                let c = w.get(x, y, z);
+                if c.substance != NONE && c.opaque(&w.subs) { voxels.push(IVector::new(x as i32, y as i32, z as i32)) }
+            }}}
+        } else {
+            // A sparse pool: its resident bricks' cells and the kept solids of the rest.
+            let mut add = |k: [i32; 3], cell: &dyn Fn(usize) -> Cell| for l in 0..crate::world::BRICK_CELLS {
+                let c = cell(l);
+                if c.substance != NONE && c.opaque(&w.subs) {
+                    let (lx, ly, lz) = World::local_xyz(l);
+                    let b = crate::world::B as i32;
+                    voxels.push(IVector::new(k[0] * b + lx as i32, k[1] * b + ly as i32, k[2] * b + lz as i32));
+                }
+            };
+            for (s, k) in w.index.keys.iter().enumerate() { add(*k, &|l| w.cells[s * crate::world::BRICK_CELLS + l]) }
+            for (k, kept) in &w.kept { add(*k, &|l| *kept.cell(l)) }
+            voxels.sort_unstable_by_key(|v| (v.z, v.y, v.x));
+        }
         if voxels.is_empty() { return }
         let col = ColliderBuilder::voxels(Vector::splat(CELL_M), &voxels).friction(0.8).build();
         self.ground = Some(self.physics.colliders.insert(col));
@@ -220,6 +235,10 @@ impl Bodies {
         self.physics.bodies.remove(p.handle, &mut self.physics.islands, &mut self.physics.colliders, &mut self.physics.impulse_joints, &mut self.physics.multibody_joints, &mut self.physics.soft_bodies, true);
         self.rebuild_ground(w);
     }
+
+    /// The cell (of the box) a point lies in, as a settling piece maps its
+    /// cells to the grid.
+    pub fn cell_of(p: [f32; 3]) -> [usize; 3] { p.map(|v| (v / CELL_M).floor().max(0.0) as usize) }
 
     /// Every cell in flight, for the books and for drawing: (world position
     /// of the cell's centre in metres, rotation as a quaternion [x, y, z, w], cell).

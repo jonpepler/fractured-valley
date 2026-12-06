@@ -13,6 +13,35 @@ use crate::units::*;
 use crate::world::World;
 
 const MAGIC: &[u8; 4] = b"FVR6";
+/// A world on the sparse pool ([`crate::levels`]): the same, plus the fine
+/// flow's window, the resident bricks' keys and the kept solids of the rest.
+const MAGIC_SPARSE: &[u8; 4] = b"FVS1";
+
+fn put_cell(w: &mut W, c: &Cell) {
+    w.u8(c.substance);
+    w.u8(c.bonds);
+    w.u8(c.lit as u8);
+    for b in c.front.to_le_bytes() { w.u8(b) }
+    for m in c.solid { w.i64(m.0) }
+    w.i64(c.water.0);
+    for m in c.gas { w.i64(m.0) }
+    w.i64(c.energy.0);
+    w.i64(c.solid_energy.0);
+    w.i64(c.skin.0);
+    w.i64(c.nuclear.0);
+}
+
+fn get_cell(r: &mut R) -> Cell {
+    let mut n = Cell { substance: r.u8(), bonds: r.u8(), lit: r.u8() != 0, front: u16::from_le_bytes([r.u8(), r.u8()]), ..Cell::default() };
+    for m in n.solid.iter_mut() { *m = Mass(r.i64()) }
+    n.water = Mass(r.i64());
+    for m in n.gas.iter_mut() { *m = Mass(r.i64()) }
+    n.energy = Energy(r.i64());
+    n.solid_energy = Energy(r.i64());
+    n.skin = Energy(r.i64());
+    n.nuclear = Energy(r.i64());
+    n
+}
 
 struct W(Vec<u8>);
 impl W {
@@ -40,10 +69,63 @@ fn read_totals(r: &mut R) -> Totals {
     t
 }
 
+
+fn put_light(w: &mut W, light: &Light) {
+    match light.steady.as_deref() {
+        None => w.u8(0),
+        Some(st) => {
+            w.u8(2);
+            for (k, part) in st.parts.iter().enumerate() {
+                w.u64(st.traced[k]);
+                w.u64(part.cells.len() as u64);
+                for (i, d) in part.iter() {
+                    w.u64(i as u64);
+                    for v in d { w.i64(v) }
+                }
+                for &(a, b) in &part.edge { w.i64(a); w.i64(b) }
+            }
+        }
+    }
+}
+
+fn get_light(r: &mut R, light_cells: usize, light_bricks: usize) -> Light {
+    let mut light = Light::new(light_cells);
+    match r.u8() {
+        0 => {}
+        // The whole cache traced at once (before the parts): read past it;
+        // the next tick traces every part afresh.
+        1 => {
+            r.u64();
+            for _ in 0..r.u64() { for _ in 0..6 { r.u64(); } }
+            for _ in 0..2 * light_bricks { r.u64(); }
+        }
+        2 => {
+            let (n, bricks) = (light_cells, light_bricks);
+            let mut st = crate::rad::Steady::empty(n, bricks, 0);
+            for k in 0..crate::rad::STEADY_PARTS {
+                st.traced[k] = r.u64();
+                let mut part = crate::rad::SteadyPart::empty(bricks);
+                for _ in 0..r.u64() {
+                    let i = r.u64() as u32;
+                    assert!((i as usize) < n && part.cells.last().map_or(true, |&l| l < i), "steady cache: cells out of order");
+                    part.cells.push(i);
+                    part.deposits.push(core::array::from_fn(|_| r.i64()));
+                }
+                part.edge = (0..bricks).map(|_| (r.i64(), r.i64())).collect();
+                st.parts[k] = part;
+            }
+            light.steady = Some(Box::new(st));
+        }
+        t => panic!("unknown steady cache tag {t}"),
+    }
+    light
+}
+
 pub fn export(sim: &Sim) -> Vec<u8> {
     assert!(!sim.bodies.in_flight(), "checkpoint between falls (pieces in flight aren't saved yet)");
     let mut w = W(Vec::new());
-    w.0.extend_from_slice(MAGIC);
+    let sparse = sim.levels.as_deref().is_some_and(|l| l.p.sparse);
+    w.0.extend_from_slice(if sparse { MAGIC_SPARSE } else { MAGIC });
     let wd = &sim.world;
     for v in [wd.nx, wd.ny, wd.nz] { w.u64(v as u64) }
     w.u64(wd.seed);
@@ -58,6 +140,13 @@ pub fn export(sim: &Sim) -> Vec<u8> {
     w.i64(sim.advect_steps);
     for v in sim.flow.wind_mean { w.i64(v) }
     for v in sim.flow.wind { w.i64(v) }
+    if sparse {
+        // The window's flow: its size and place (the coarse flow beyond it is the levels').
+        for v in [sim.flow.cx, sim.flow.cy, sim.flow.cz] { w.u64(v as u64) }
+        let e = sim.flow.edge.as_ref().expect("a sparse pool's flow has a window");
+        for v in e.origin { w.i64(v) }
+        for d in e.domain { w.u8(d as u8) }
+    }
     for v in &sim.flow.vel { for a in v { w.i64(*a as i64) } }
     for v in &sim.flow.pressure { w.i64(*v) }
     let b = &sim.books;
@@ -75,35 +164,44 @@ pub fn export(sim: &Sim) -> Vec<u8> {
             Command::Gas { x, y, z, mass } => { w.u8(1); for v in [x, y, z] { w.u64(v as u64) } w.i64(mass.0) }
         }
     }
-    for c in &wd.cells {
-        w.u8(c.substance);
-        w.u8(c.bonds);
-        w.u8(c.lit as u8);
-        for b in c.front.to_le_bytes() { w.u8(b) }
-        for m in c.solid { w.i64(m.0) }
-        w.i64(c.water.0);
-        for m in c.gas { w.i64(m.0) }
-        w.i64(c.energy.0);
-        w.i64(c.solid_energy.0);
-        w.i64(c.skin.0);
-        w.i64(c.nuclear.0);
+    if sparse {
+        // The light covers the window (which follows the pool at the next tick's start).
+        let win = sim.levels.as_deref().and_then(|l| l.window_opt());
+        let bricks: usize = win.map_or(0, |[lo, hi]| (0..3).map(|a| (hi[a] - lo[a] + 1) as usize).product());
+        w.u64(bricks as u64);
+        w.u64(wd.index.len() as u64);
+        for k in &wd.index.keys { for v in k { w.i64(*v as i64) } }
+    }
+    for c in &wd.cells { put_cell(&mut w, c) }
+    if sparse {
+        use crate::world::Kept;
+        w.u64(wd.kept.len() as u64);
+        for (k, kept) in &wd.kept {
+            for v in k { w.i64(*v as i64) }
+            match kept {
+                Kept::Uniform(c) => { w.u8(0); put_cell(&mut w, c) }
+                Kept::Palette { cells, at } => { w.u8(1); w.u64(cells.len() as u64); for c in cells { put_cell(&mut w, c) } for &a in at.iter() { w.u8(a) } }
+                Kept::Mixed { base, cells } => { w.u8(2); put_cell(&mut w, base); w.u64(cells.len() as u64); for (l, c) in cells { w.u64(*l as u64); put_cell(&mut w, c) } }
+            }
+        }
     }
     // The steady sources' light, each part as last traced (sparse: most
     // cells get none). Tag 2: by part (tag 1, the whole cache traced at
     // once, is no longer written).
-    match sim.light.steady.as_deref() {
-        None => w.u8(0),
-        Some(st) => {
-            w.u8(2);
-            for (k, part) in st.parts.iter().enumerate() {
-                w.u64(st.traced[k]);
-                w.u64(part.cells.len() as u64);
-                for (i, d) in part.iter() {
-                    w.u64(i as u64);
-                    for v in d { w.i64(v) }
-                }
-                for &(a, b) in &part.edge { w.i64(a); w.i64(b) }
-            }
+    put_light(&mut w, &sim.light);
+    if sparse {
+        // The other windows: each one's flow and light.
+        let others = sim.flow.edge.as_ref().map_or(&[][..], |e| &e.others[..]);
+        w.u64(others.len() as u64);
+        for (o, light) in others.iter().zip(&sim.lights) {
+            for v in [o.cx, o.cy, o.cz] { w.u64(v as u64) }
+            let e = o.edge.as_ref().expect("a window's flow");
+            for v in e.origin { w.i64(v) }
+            for d in e.domain { w.u8(d as u8) }
+            for v in o.wind { w.i64(v) }
+            for v in &o.vel { for a in v { w.i64(*a as i64) } }
+            for v in &o.pressure { w.i64(*v) }
+            put_light(&mut w, light);
         }
     }
     // The coarse level, if the world has one (after everything else, so a
@@ -116,19 +214,28 @@ pub fn export(sim: &Sim) -> Vec<u8> {
 }
 
 pub fn import(bytes: &[u8]) -> Sim {
-    assert_eq!(&bytes[..4], MAGIC, "not a checkpoint");
+    let sparse = &bytes[..4] == MAGIC_SPARSE;
+    assert!(sparse || &bytes[..4] == MAGIC, "not a checkpoint");
     let mut r = R(bytes, 4);
     let (nx, ny, nz) = (r.u64() as usize, r.u64() as usize, r.u64() as usize);
     let seed = r.u64();
     let tick = r.u64();
     let ambient = Temperature(r.i64());
-    let mut world = World::new(nx, ny, nz, seed, ambient);
+    let mut world = if sparse { World::new_pool(nx, ny, nz, seed, ambient) } else { World::new(nx, ny, nz, seed, ambient) };
     world.tick = tick;
     let sky = Sky { sun_w_m2: r.i64(), sun_dir: [r.i64(), r.i64(), r.i64()], sky_w_m2: r.i64(), moon_uw_m2: r.i64(), moon_dir: [r.i64(), r.i64(), r.i64()], clear: r.u8() != 0 };
     let advect_steps = r.i64();
     let mut flow = Flow::new(&world);
     flow.wind_mean = [r.i64(), r.i64()];
     flow.wind = [r.i64(), r.i64()];
+    if sparse {
+        let (cx, cy, cz) = (r.u64() as usize, r.u64() as usize, r.u64() as usize);
+        let origin = [r.i64(), r.i64(), r.i64()];
+        let domain = core::array::from_fn(|_| r.u8() != 0);
+        // (The coarse flow beyond the window is the levels', set below.)
+        let edge = crate::flow::FlowEdge { origin, domain, coarse: crate::levels::CoarseFlow::new([0; 3]), others: Vec::new() };
+        flow = Flow { cx, cy, cz, vel: vec![[0; 3]; cx * cy * cz], pressure: vec![0; cx * cy * cz], edge: Some(Box::new(edge)), ..flow };
+    }
     for v in flow.vel.iter_mut() { for a in v.iter_mut() { *a = r.i64() as i32 } }
     for v in flow.pressure.iter_mut() { *v = r.i64() }
     let mut books = Books { start: read_totals(&mut r), edge_energy: r.i128(), ..Books::default() };
@@ -149,55 +256,74 @@ pub fn import(bytes: &[u8]) -> Sim {
         let command = if kind == 0 { Command::Heat { x, y, z, energy: Energy(r.i64()) } } else { Command::Gas { x, y, z, mass: Mass(r.i64()) } };
         queue.push(Scheduled { tick: t, peer, seq, command });
     }
-    for c in world.cells.iter_mut() {
-        let mut n = Cell { substance: r.u8(), bonds: r.u8(), lit: r.u8() != 0, front: u16::from_le_bytes([r.u8(), r.u8()]), ..Cell::default() };
-        for m in n.solid.iter_mut() { *m = Mass(r.i64()) }
-        n.water = Mass(r.i64());
-        for m in n.gas.iter_mut() { *m = Mass(r.i64()) }
-        n.energy = Energy(r.i64());
-        n.solid_energy = Energy(r.i64());
-        n.skin = Energy(r.i64());
-        n.nuclear = Energy(r.i64());
-        *c = n;
-    }
-    let mut light = Light::new(world.cells.len());
-    match r.u8() {
-        0 => {}
-        // The whole cache traced at once (before the parts): read past it;
-        // the next tick traces every part afresh.
-        1 => {
-            r.u64();
-            for _ in 0..r.u64() { for _ in 0..6 { r.u64(); } }
-            for _ in 0..2 * world.bricks() { r.u64(); }
-        }
-        2 => {
-            let (n, bricks) = (world.cells.len(), world.bricks());
-            let mut st = crate::rad::Steady::empty(n, bricks, 0);
-            for k in 0..crate::rad::STEADY_PARTS {
-                st.traced[k] = r.u64();
-                let mut part = crate::rad::SteadyPart::empty(bricks);
-                for _ in 0..r.u64() {
-                    let i = r.u64() as u32;
-                    assert!((i as usize) < n && part.cells.last().map_or(true, |&l| l < i), "steady cache: cells out of order");
-                    part.cells.push(i);
-                    part.deposits.push(core::array::from_fn(|_| r.i64()));
+    // The light's size: the whole box, or a sparse pool's window (the
+    // bricks its keys span).
+    let (light_cells, light_bricks);
+    if sparse {
+        light_bricks = r.u64() as usize;
+        light_cells = light_bricks * crate::world::BRICK_CELLS;
+        let keys: Vec<[i32; 3]> = (0..r.u64()).map(|_| [r.i64() as i32, r.i64() as i32, r.i64() as i32]).collect();
+        let cells: Vec<Cell> = (0..keys.len() * crate::world::BRICK_CELLS).map(|_| get_cell(&mut r)).collect();
+        let mut chunks = cells.chunks(crate::world::BRICK_CELLS);
+        world.repool(keys, |_, _| chunks.next().expect("a resident brick's cells").to_vec());
+        use crate::world::Kept;
+        for _ in 0..r.u64() {
+            let k = [r.i64() as i32, r.i64() as i32, r.i64() as i32];
+            let kept = match r.u8() {
+                0 => Kept::Uniform(get_cell(&mut r)),
+                1 => {
+                    let cells: Vec<Cell> = (0..r.u64()).map(|_| get_cell(&mut r)).collect();
+                    let mut at = Box::new([0u8; crate::world::BRICK_CELLS]);
+                    for a in at.iter_mut() { *a = r.u8() }
+                    Kept::Palette { cells, at }
                 }
-                part.edge = (0..bricks).map(|_| (r.i64(), r.i64())).collect();
-                st.parts[k] = part;
-            }
-            light.steady = Some(Box::new(st));
+                2 => {
+                    let base = get_cell(&mut r);
+                    let cells = (0..r.u64()).map(|_| (r.u64() as u16, get_cell(&mut r))).collect();
+                    Kept::Mixed { base, cells }
+                }
+                t => panic!("unknown kept tag {t}"),
+            };
+            world.kept.insert(k, kept);
         }
-        t => panic!("unknown steady cache tag {t}"),
+    } else {
+        for c in world.cells.iter_mut() { *c = get_cell(&mut r) }
+        (light_cells, light_bricks) = (world.cells.len(), world.bricks());
+    }
+    let light = get_light(&mut r, light_cells, light_bricks);
+    let mut others = Vec::new();
+    if sparse {
+        for _ in 0..r.u64() {
+            let (cx, cy, cz) = (r.u64() as usize, r.u64() as usize, r.u64() as usize);
+            let origin = [r.i64(), r.i64(), r.i64()];
+            let domain = core::array::from_fn(|_| r.u8() != 0);
+            let edge = crate::flow::FlowEdge { origin, domain, coarse: crate::levels::CoarseFlow::new([0; 3]), others: Vec::new() };
+            let wind = [r.i64(), r.i64()];
+            let vel = (0..cx * cy * cz).map(|_| [r.i64() as i32, r.i64() as i32, r.i64() as i32]).collect();
+            let pressure = (0..cx * cy * cz).map(|_| r.i64()).collect();
+            let o = Flow { cx, cy, cz, vel, pressure, wind, wind_mean: flow.wind_mean, edge: Some(Box::new(edge)) };
+            let bricks = cx * cy * cz * crate::flow::FR.pow(3) / crate::world::BRICK_CELLS;
+            let l = get_light(&mut r, bricks * crate::world::BRICK_CELLS, bricks);
+            others.push((o, l));
+        }
     }
     let mut sim = Sim::new(world, sky);
     sim.flow = flow;
     sim.books = books;
     sim.light = light;
+    let (oflows, olights): (Vec<Flow>, Vec<Light>) = others.into_iter().unzip();
+    if let Some(e) = sim.flow.edge.as_mut() { e.others = oflows }
+    sim.lights = olights;
     sim.queue = queue;
     sim.advect_steps = advect_steps;
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"LVL1" {
         sim.world.sleep.enabled = false;
-        sim.levels = Some(Box::new(crate::levels::Levels::import(&bytes[r.1 + 4..], &mut sim.world)));
+        let lv = crate::levels::Levels::import_with(&bytes[r.1 + 4..], &mut sim.world, sparse);
+        if let Some(e) = sim.flow.edge.as_mut() {
+            e.coarse = lv.flow.clone();
+            for o in e.others.iter_mut() { if let Some(oe) = o.edge.as_mut() { oe.coarse = lv.flow.clone() } }
+        }
+        sim.levels = Some(Box::new(lv));
     }
     sim
 }

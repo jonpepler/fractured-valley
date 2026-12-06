@@ -213,7 +213,8 @@ pub fn flame_reach(world: &World) -> Vec<u32> {
     let step = |p: [i64; 3], axis: usize, dir: i64| {
         let mut p = p;
         p[axis] += dir;
-        if world.inside(p[0], p[1], p[2]) { Some(world.idx(p[0] as usize, p[1] as usize, p[2] as usize)) } else { None }
+        // (Not into a sparse pool's brick that isn't resident.)
+        if world.inside(p[0], p[1], p[2]) { world.try_idx(p[0] as usize, p[1] as usize, p[2] as usize) } else { None }
     };
     // Spread to face neighbours that hold burnable gas (deterministic: a
     // cell's final state doesn't depend on the order it's reached in).

@@ -99,6 +99,10 @@ pub struct Sim {
     /// The coarse level, when the world runs on two levels (see
     /// [`crate::levels`]); `None`: every brick at 10 cm, as always.
     pub levels: Option<Box<crate::levels::Levels>>,
+    /// The sparse pool's other windows' light (the first window's is `light`).
+    pub lights: Vec<Light>,
+    /// The sparse pool's window boxes, kept between ticks (derived).
+    pub window_boxes: Vec<Option<crate::levels::WindowBox>>,
 }
 
 /// Wall-clock nanoseconds per phase, summed over the ticks stepped: commands,
@@ -135,7 +139,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, lights: Vec::new(), window_boxes: Vec::new() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -163,7 +167,12 @@ impl Sim {
         assert!(self.diffuse_hook.is_none() && self.advect_hook.is_none() && self.react_hook.is_none() && self.flow_hook.is_none() && self.tick_hook.is_none() && self.radiate_hook.is_none() && self.tick_all_hook.is_none() && self.cells_hook.is_none(), "levels run on the CPU's own phases");
         self.world.sleep.enabled = false;
         self.world.wake_all();
-        self.levels = Some(Box::new(crate::levels::Levels::new(&self.world, p, coarse)));
+        let mut lv = Box::new(crate::levels::Levels::new(&self.world, p, coarse));
+        if lv.p.sparse {
+            lv.sparsify(&mut self.world);
+            lv.update_window(&self.world, &mut self.flow, &mut self.light, &mut self.lights, self.bodies.in_flight());
+        }
+        self.levels = Some(lv);
     }
 
     pub fn step(&mut self) {
@@ -294,7 +303,11 @@ impl Sim {
     fn step_levels(&mut self) {
         let mut lv = self.levels.take().expect("levels");
         let w = &mut self.world;
-        lv.begin_tick(w, &self.flow);
+        let sparse = lv.p.sparse;
+        timed!(self, 6, {
+            lv.begin_tick(w, &mut self.flow);
+            if sparse { lv.update_window(w, &mut self.flow, &mut self.light, &mut self.lights, self.bodies.in_flight()); }
+        });
         for t in w.tallies.iter_mut() { *t = Default::default() }
         let now = w.tick;
         let (due, later): (Vec<_>, Vec<_>) = self.queue.drain(..).partition(|s| s.tick == now);
@@ -302,31 +315,88 @@ impl Sim {
         w.sleep_begin(false);
         for s in due { if !lv.command(w, &mut self.books, s.command) { apply(w, &mut self.books, s.command) } }
         w.sleep_after_commands();
-        lv.diffuse(w, &self.flow);
-        self.flow.step(w);
-        let steps = advect_steps(w, &self.flow, self.advect_steps);
-        lv.advect(w, &self.flow, steps);
-        chem::react_in(w, &self.flow);
+        timed!(self, 0, lv.diffuse(w, &self.flow));
+        timed!(self, 1, if sparse { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_windows(wr, |x, y, z| l.window_cell(wr, x, y, z)) } else { self.flow.step(w) });
+        timed!(self, 2, {
+            let steps = advect_steps(w, &self.flow, self.advect_steps);
+            lv.advect(w, &self.flow, steps)
+        });
+        timed!(self, 3, chem::react_in(w, &self.flow));
         if let Some(f) = self.flames.as_mut() {
             f.resize(w.cells.len(), 0);
             for (o, c) in f.iter_mut().zip(&w.cells) { *o = c.flame.0 }
         }
+        if sparse {
+            // Radiation and structure over each window (see `levels`).
+            let mut wws = core::mem::take(&mut self.window_boxes);
+            wws.resize_with(lv.windows.len(), || None);
+            for (i, c) in wws.iter_mut().enumerate() { lv.refresh_window(w, i, c) }
+            timed!(self, 4, for (i, wb) in wws.iter_mut().enumerate() {
+                let light = if i == 0 { &mut self.light } else { &mut self.lights[i - 1] };
+                rad::radiate_by(self.radiation, &mut wb.as_mut().unwrap().world, &self.sky, light);
+            });
+            timed!(self, 5, {
+                // Structure over the windows; what comes loose falls in the
+                // world itself (in the box's own coordinates, so the windows
+                // may move while pieces fall).
+                let mut loose = Vec::new();
+                for (i, wb) in wws.iter_mut().enumerate() {
+                    let wb = wb.as_mut().unwrap();
+                    let ww = &mut wb.world;
+                    if ww.tick % self.structure_every == 0 {
+                        let o = lv.windows[i][0].map(|v| v as usize * crate::world::B);
+                        let fixed = |x: usize, y: usize, z: usize| lv.is_coarse[lv.gidx([(x / crate::world::B + o[0] / crate::world::B) as i32, (y / crate::world::B + o[1] / crate::world::B) as i32, (z / crate::world::B + o[2] / crate::world::B) as i32])];
+                        // Bulk at the window's bottom is held only if it stands
+                        // on bonded ground down to the bottom of the world.
+                        let wr: &World = w;
+                        let lvr: &crate::levels::Levels = &lv;
+                        let floor = |x: usize, y: usize| lvr.floor_below(wr, x + o[0], y + o[1], o[2], None);
+                        let floor: Option<&dyn Fn(usize, usize) -> bool> = if o[2] == 0 { None } else { Some(&floor) };
+                        loose.extend(structure::settle_with(ww, Some(&fixed), floor).loose.into_iter().map(|piece| piece.into_iter().map(|p| [p[0] + o[0], p[1] + o[1], p[2] + o[2]]).collect::<Vec<_>>()));
+                    }
+                    for t in &ww.tallies { self.books.record(t) }
+                    lv.window_back(w, wb, i);
+                }
+                self.window_boxes = wws;
+                // A loose piece holding cells of coarse bricks waits until
+                // those bricks are refined (at the next coarse step's end).
+                let b = crate::world::B;
+                let coarse_of = |p: &[usize; 3]| lv.gidx([(p[0] / b) as i32, (p[1] / b) as i32, (p[2] / b) as i32]);
+                let (wait, loose): (Vec<_>, Vec<_>) = loose.into_iter().partition(|piece| piece.iter().any(|p| lv.is_coarse[coarse_of(p)]));
+                let soon: Vec<usize> = wait.iter().flatten().map(coarse_of).filter(|&g| lv.is_coarse[g]).collect();
+                lv.refine_soon.extend(soon);
+                lv.deferred += wait.len() as u64;
+                let mut tally = Default::default();
+                for piece in &loose { self.bodies.detach(w, piece, &mut tally) }
+                self.books.record(&tally);
+                self.bodies.step(w, &mut self.books);
+                // Where pieces are, and below them, stays (or becomes) refined.
+                lv.hold = self.bodies.cells().map(|(p, _, _)| crate::bodies::Bodies::cell_of(p)).collect();
+            });
+        } else {
         // Radiation runs over every brick, a coarse brick's ghosts as cells.
-        w.any_skip = false;
-        rad::radiate_by(self.radiation, w, &self.sky, &mut self.light);
-        lv.after_radiation(w);
-        if w.tick % self.structure_every == 0 {
-            let report = structure::settle(w);
-            let mut tally = Default::default();
-            for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
-            self.books.record(&tally);
+        timed!(self, 4, {
+            w.any_skip = false;
+            rad::radiate_by(self.radiation, w, &self.sky, &mut self.light);
+            lv.after_radiation(w)
+        });
+        timed!(self, 5, {
+            if w.tick % self.structure_every == 0 {
+                let report = structure::settle(w);
+                let mut tally = Default::default();
+                for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
+                self.books.record(&tally);
+            }
+            self.bodies.step(w, &mut self.books);
+        });
         }
-        self.bodies.step(w, &mut self.books);
         for t in &w.tallies { self.books.record(t) }
-        lv.end_tick(w, &mut self.books);
+        timed!(self, 6, lv.end_tick(w, &mut self.books));
         w.sleep_end(|_, _| false);
         w.tick += 1;
         self.levels = Some(lv);
+        #[cfg(feature = "phase-timing")]
+        { self.clock.ticks += 1; self.clock.cells = self.world.cells.len() }
     }
 
     /// Every store, in the grid and riding falling pieces.
@@ -343,13 +413,16 @@ impl Sim {
         let mut h = crate::rng::Hasher::new(self.world.hash());
         for v in &self.flow.vel { for a in v { h.u64(*a as u64) } }
         for v in &self.flow.pressure { h.u64(*v as u64) }
+        // A sparse pool's other windows' flows.
+        if let Some(e) = self.flow.edge.as_ref() { for o in &e.others { for v in &o.vel { for a in v { h.u64(*a as u64) } } for v in &o.pressure { h.u64(*v as u64) } } }
         for (pos, rot, c) in self.bodies.cells() {
             for v in pos.iter().chain(rot.iter()) { h.u64(v.to_bits() as u64) }
             h.cell(c);
         }
         // The steady sources' light is state too: each part is deposited
         // again on the ticks until it is next traced.
-        if let Some(st) = self.light.steady.as_deref() {
+        for light in core::iter::once(&self.light).chain(self.lights.iter()) {
+        if let Some(st) = light.steady.as_deref() {
             for (k, part) in st.parts.iter().enumerate() {
                 h.u64(st.traced[k]);
                 for (i, d) in part.iter() {
@@ -360,6 +433,7 @@ impl Sim {
                 }
                 for &(a, b) in &part.edge { h.u64(a as u64); h.u64(b as u64) }
             }
+        }
         }
         // The coarse level, while any brick is on it (a world with none
         // keeps the hash it always had).

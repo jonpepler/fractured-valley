@@ -104,6 +104,9 @@ pub struct BrickIndex {
     /// Every brick of the bounding box is present (so a brick's slot is its
     /// place in the box, and the lookup can be skipped).
     pub full: bool,
+    /// A sparse pool's keys spread far apart (their bounding box much
+    /// larger than the pool): the slots by key instead of `lookup`.
+    map: Option<std::collections::HashMap<[i32; 3], u32>>,
 }
 
 impl BrickIndex {
@@ -119,12 +122,48 @@ impl BrickIndex {
             for k in &keys { for a in 0..3 { lo[a] = lo[a].min(k[a]); hi[a] = hi[a].max(k[a]) } }
         }
         let dims = [0, 1, 2].map(|a| (hi[a] - lo[a] + 1).max(0) as usize);
-        let mut index = BrickIndex { keys, neighbours: Vec::new(), lo, dims, lookup: vec![NO_SLOT; dims[0] * dims[1] * dims[2]], full: false };
+        let mut index = BrickIndex { keys, neighbours: Vec::new(), lo, dims, lookup: vec![NO_SLOT; dims[0] * dims[1] * dims[2]], full: false, map: None };
         for s in 0..index.keys.len() {
             let at = index.grid(index.keys[s]).expect("a key lies in its own bounds");
             index.lookup[at] = s as u32;
         }
         index.full = index.keys.len() == index.lookup.len();
+        index.neighbours = index.keys.iter().map(|k| NEIGHBOUR_STEPS.map(|d| index.slot([k[0] + d[0], k[1] + d[1], k[2] + d[2]]).map_or(NO_SLOT, |s| s as u32))).collect();
+        index
+    }
+
+    /// The index of some of the bricks of a box `dims` bricks from the
+    /// origin (keys inside it, any order): the lookup grid is the whole box,
+    /// so [`BrickIndex::slot_from_corner`] works for any brick of it
+    /// ([`NO_SLOT`] for one not in the set). Used by the sparse pool
+    /// ([`crate::levels`]): 4 bytes per brick of the box (8 mB per cell).
+    pub fn build_in(keys: impl IntoIterator<Item = [i32; 3]>, dims: [usize; 3]) -> BrickIndex {
+        let mut keys: Vec<[i32; 3]> = keys.into_iter().collect();
+        keys.sort_unstable_by_key(|k| (k[2], k[1], k[0]));
+        keys.dedup();
+        let whole = dims[0] * dims[1] * dims[2];
+        // The lookup grid: the whole box when every brick is there, else
+        // the keys' bounding box, or a map when that is much larger than
+        // the pool (clusters far apart): the lookup costs what the pool does.
+        let (mut lo, mut hi) = ([0i32; 3], [-1i32; 3]);
+        if let Some(&first) = keys.first() {
+            lo = first;
+            hi = first;
+            for k in &keys { for a in 0..3 { lo[a] = lo[a].min(k[a]); hi[a] = hi[a].max(k[a]) } }
+        }
+        let (lo, gdims) = if keys.len() == whole { ([0; 3], dims) } else { (lo, [0, 1, 2].map(|a| (hi[a] - lo[a] + 1).max(0) as usize)) };
+        let span = gdims[0] * gdims[1] * gdims[2];
+        let use_map = keys.len() != whole && span > 4 * keys.len() + 4_096;
+        let mut index = BrickIndex { keys, neighbours: Vec::new(), lo, dims: gdims, lookup: if use_map { Vec::new() } else { vec![NO_SLOT; span] }, full: false, map: None };
+        if use_map {
+            index.map = Some(index.keys.iter().enumerate().map(|(s, k)| (*k, s as u32)).collect());
+        } else {
+            for s in 0..index.keys.len() {
+                let at = index.grid(index.keys[s]).expect("a key lies in the box");
+                index.lookup[at] = s as u32;
+            }
+        }
+        index.full = index.keys.len() == whole;
         index.neighbours = index.keys.iter().map(|k| NEIGHBOUR_STEPS.map(|d| index.slot([k[0] + d[0], k[1] + d[1], k[2] + d[2]]).map_or(NO_SLOT, |s| s as u32))).collect();
         index
     }
@@ -152,6 +191,7 @@ impl BrickIndex {
     /// The slot holding brick `k`, if there is one.
     #[inline]
     pub fn slot(&self, k: [i32; 3]) -> Option<usize> {
+        if let Some(m) = &self.map { return m.get(&k).map(|&s| s as usize) }
         let s = self.lookup[self.grid(k)?];
         (s != NO_SLOT).then_some(s as usize)
     }
@@ -161,10 +201,117 @@ impl BrickIndex {
     /// if there is none). The hot path for a box from the origin.
     #[inline]
     pub fn slot_from_corner(&self, x: usize, y: usize, z: usize) -> u32 {
-        let at = (z * self.dims[1] + y) * self.dims[0] + x;
         // A full box's slots are in key order, which is its own order.
-        if self.full { return at as u32 }
-        self.lookup[at]
+        if self.full { return ((z * self.dims[1] + y) * self.dims[0] + x) as u32 }
+        self.slot([x as i32, y as i32, z as i32]).map_or(NO_SLOT, |s| s as u32)
+    }
+}
+
+/// A cell's kept solid: everything but its gas, gas energy and flame
+/// (which a coarse brick holds on the coarse level).
+pub fn kept_of(c: &Cell) -> Cell {
+    let mut k = *c;
+    k.gas = Default::default();
+    k.energy = Energy::ZERO;
+    k.flame = Energy::ZERO;
+    k
+}
+
+/// What a coarse brick that holds no 10 cm cells keeps of them (see
+/// [`crate::levels`], sparse mode): its kept solids ([`kept_of`]), as one
+/// cell when they are all the same (a material and its state); else the
+/// distinct cells and, per place in the brick, which one is there (a byte
+/// a cell: grass on a floor of air is two cells and 512 bytes); else (more
+/// than 256 distinct cells) the most common one and the cells that differ
+/// from it, by their place in the brick.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Uniform(Cell),
+    Palette { cells: Vec<Cell>, at: Box<[u8; BRICK_CELLS]> },
+    Mixed { base: Cell, cells: Vec<(u16, Cell)> },
+}
+
+impl Kept {
+    /// The kept solids of a brick's 512 cells.
+    pub fn of(cells: &[Cell]) -> Kept {
+        debug_assert_eq!(cells.len(), BRICK_CELLS);
+        let kept: Vec<Cell> = cells.iter().map(kept_of).collect();
+        // Distinct cells in the order first met.
+        let mut palette: Vec<Cell> = Vec::new();
+        let mut at = Box::new([0u8; BRICK_CELLS]);
+        let mut seen: std::collections::HashMap<Cell, u8> = Default::default();
+        let mut fits = true;
+        for (l, c) in kept.iter().enumerate() {
+            let k = match seen.get(c) { Some(&k) => k, None => {
+                if palette.len() == 256 { fits = false; break }
+                palette.push(*c);
+                seen.insert(*c, (palette.len() - 1) as u8);
+                (palette.len() - 1) as u8
+            }};
+            at[l] = k;
+        }
+        if fits {
+            if palette.len() == 1 { return Kept::Uniform(palette[0]) }
+            palette.shrink_to_fit();
+            return Kept::Palette { cells: palette, at };
+        }
+        // The most common kept cell (ties: the one first in the brick).
+        let mut count: std::collections::HashMap<Cell, (u32, u16)> = Default::default();
+        for (l, c) in kept.iter().enumerate() { count.entry(*c).or_insert((0, l as u16)).0 += 1 }
+        let (base, _) = count.iter().max_by_key(|(_, &(n, first))| (n, core::cmp::Reverse(first))).map(|(c, v)| (*c, *v)).expect("a brick has cells");
+        let cells: Vec<(u16, Cell)> = kept.iter().enumerate().filter(|(_, c)| **c != base).map(|(l, c)| (l as u16, *c)).collect();
+        if cells.is_empty() { Kept::Uniform(base) } else { Kept::Mixed { base, cells } }
+    }
+
+    /// The kept cell at place `l` in the brick.
+    #[inline]
+    pub fn cell(&self, l: usize) -> &Cell {
+        match self {
+            Kept::Uniform(c) => c,
+            Kept::Palette { cells, at } => &cells[at[l] as usize],
+            Kept::Mixed { base, cells } => match cells.binary_search_by_key(&(l as u16), |e| e.0) { Ok(i) => &cells[i].1, Err(_) => base },
+        }
+    }
+
+    /// The brick's 512 kept cells.
+    pub fn expand(&self) -> Vec<Cell> {
+        match self {
+            Kept::Uniform(c) => vec![*c; BRICK_CELLS],
+            Kept::Palette { cells, at } => at.iter().map(|&k| cells[k as usize]).collect(),
+            Kept::Mixed { base, cells } => { let mut v = vec![*base; BRICK_CELLS]; for (l, c) in cells { v[*l as usize] = *c } v }
+        }
+    }
+
+    /// Bytes held (for memory reports).
+    pub fn bytes(&self) -> usize {
+        core::mem::size_of::<Kept>() + match self { Kept::Uniform(_) => 0, Kept::Palette { cells, .. } => cells.capacity() * core::mem::size_of::<Cell>() + BRICK_CELLS, Kept::Mixed { cells, .. } => cells.capacity() * core::mem::size_of::<(u16, Cell)>() }
+    }
+
+    pub fn hash(&self) -> u64 {
+        let mut h = crate::rng::Hasher::new(0x6b65_7074);
+        match self {
+            Kept::Uniform(c) => { h.u64(0); h.cell(c) }
+            Kept::Palette { .. } => {
+                // By place, so the same cells hash the same however they're held.
+                h.u64(1);
+                for l in 0..BRICK_CELLS { h.cell(self.cell(l)) }
+            }
+            Kept::Mixed { base, cells } => { h.u64(cells.len() as u64); h.cell(base); for (l, c) in cells { h.u64(*l as u64); h.cell(c) } }
+        }
+        h.finish()
+    }
+
+    /// Calls `f(cell, copies)` for each distinct kept cell (for totals).
+    pub fn each(&self, mut f: impl FnMut(&Cell, i128)) {
+        match self {
+            Kept::Uniform(c) => f(c, BRICK_CELLS as i128),
+            Kept::Palette { cells, at } => {
+                let mut n = vec![0i128; cells.len()];
+                for &k in at.iter() { n[k as usize] += 1 }
+                for (c, n) in cells.iter().zip(n) { f(c, n) }
+            }
+            Kept::Mixed { base, cells } => { f(base, (BRICK_CELLS - cells.len()) as i128); for (_, c) in cells { f(c, 1) } }
+        }
     }
 }
 
@@ -203,6 +350,16 @@ pub struct World {
     pub skip: Vec<bool>,
     pub skip_needed: Vec<bool>,
     pub any_skip: bool,
+    /// Sparse pool: of a skipped brick in `skip_needed`, the cells (bit per
+    /// cell) within 2 of a stepped one, the only ones [`World::map_cells`]
+    /// works out (no stepped cell reads further). Empty: every cell of a
+    /// brick in `skip_needed`.
+    pub needed_cells: Vec<[u64; 8]>,
+    /// Sparse pool ([`crate::levels`], sparse mode): the coarse bricks that
+    /// hold no 10 cm cells, by key, with their kept solids. Empty for a
+    /// whole box (the default). Such a brick has no slot: [`World::get`]
+    /// gives its kept solid (no gas), and phases see it as a closed face.
+    pub kept: std::collections::BTreeMap<[i32; 3], Kept>,
 }
 
 impl World {
@@ -210,10 +367,19 @@ impl World {
     /// negative energy store), if any. The books can balance with energy in
     /// the wrong place; this catches the worst of that.
     pub fn first_impossible(&self) -> Option<(usize, usize, usize)> {
-        let i = self.cells.iter().position(|c| {
-            c.gas.iter().any(|m| m.0 < 0) || c.solid.iter().any(|m| m.0 < 0) || c.water.0 < 0
-                || c.energy.0 < 0 || c.solid_energy.0 < 0 || c.skin.0 < 0 || c.nuclear.0 < 0
-        })?;
+        let bad = |c: &Cell| c.gas.iter().any(|m| m.0 < 0) || c.solid.iter().any(|m| m.0 < 0) || c.water.0 < 0
+            || c.energy.0 < 0 || c.solid_energy.0 < 0 || c.skin.0 < 0 || c.nuclear.0 < 0;
+        let Some(i) = self.cells.iter().position(bad) else {
+            for (k, kept) in &self.kept {
+                let mut found = None;
+                for l in 0..BRICK_CELLS { if found.is_none() && bad(kept.cell(l)) { found = Some(l) } }
+                if let Some(l) = found {
+                    let (lx, ly, lz) = World::local_xyz(l);
+                    return Some((k[0] as usize * B + lx, k[1] as usize * B + ly, k[2] as usize * B + lz));
+                }
+            }
+            return None;
+        };
         let b = i / crate::world::BRICK_CELLS;
         let (ox, oy, oz) = self.brick_origin(b);
         let (lx, ly, lz) = World::local_xyz(i % crate::world::BRICK_CELLS);
@@ -233,6 +399,21 @@ impl World {
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
             seed, tick: 0, ambient, outside_air, sleep,
             skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, index,
+            kept: Default::default(), needed_cells: Vec::new(),
+        }
+    }
+
+    /// A box with no resident brick yet (a sparse pool, to be filled with
+    /// [`World::repool`] and kept solids).
+    pub fn new_pool(nx: usize, ny: usize, nz: usize, seed: u64, ambient: Temperature) -> World {
+        let (bx, by, bz) = (nx.div_ceil(B), ny.div_ceil(B), nz.div_ceil(B));
+        let subs = table();
+        let outside_air = Cell::air(ambient, &subs);
+        let index = BrickIndex::build_in(core::iter::empty(), [bx, by, bz]);
+        World {
+            nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs, cells: Vec::new(), next: Vec::new(), tallies: Vec::new(),
+            seed, tick: 0, ambient, outside_air, sleep: crate::sleep::Sleep::new(0),
+            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, index, kept: Default::default(), needed_cells: Vec::new(),
         }
     }
 
@@ -240,12 +421,63 @@ impl World {
     /// step a changed set of bricks needs). The dense box's set never
     /// changes, so its slots, and so its cells, stay where they are.
     pub fn rebuild_index(&mut self) {
+        if !self.kept.is_empty() || !self.index.full {
+            let index = BrickIndex::build_in(self.index.keys.iter().copied(), [self.bx, self.by, self.bz]);
+            assert_eq!(index.keys, self.index.keys, "a rebuilt index keeps every brick in its slot");
+            self.index = index;
+            return;
+        }
         let index = BrickIndex::build(self.index.keys.iter().copied());
         assert_eq!(index.keys, self.index.keys, "a rebuilt index keeps every brick in its slot");
         self.index = index;
     }
 
     pub fn bricks(&self) -> usize { self.index.len() }
+
+    /// The sparse pool's regrid: the bricks in `keys` become the resident
+    /// ones, in key order. A brick resident before keeps its cells; a new
+    /// one gets `fill(key)`'s 512 cells. Every per-slot array is rebuilt
+    /// (all awake, nothing skipped: the caller sets the skips).
+    pub fn repool(&mut self, keys: Vec<[i32; 3]>, mut fill: impl FnMut(&World, [i32; 3]) -> Vec<Cell>) {
+        let index = BrickIndex::build_in(keys, [self.bx, self.by, self.bz]);
+        let mut cells = Vec::with_capacity(index.len() * BRICK_CELLS);
+        for k in &index.keys {
+            match self.index.slot(*k) {
+                Some(s) => cells.extend_from_slice(&self.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS]),
+                None => { let v = fill(self, *k); assert_eq!(v.len(), BRICK_CELLS); cells.extend_from_slice(&v) }
+            }
+        }
+        let n = index.len();
+        self.next = cells.clone();
+        self.cells = cells;
+        self.tallies = vec![Tally::default(); n];
+        self.skip = vec![false; n];
+        self.skip_needed = vec![true; n];
+        self.needed_cells = Vec::new();
+        self.any_skip = false;
+        let enabled = self.sleep.enabled;
+        self.sleep = crate::sleep::Sleep::new(n);
+        self.sleep.enabled = enabled;
+        self.index = index;
+        self.wake_all();
+    }
+
+    /// The cell index of (x, y, z) if its brick is resident.
+    #[inline]
+    pub fn try_idx(&self, x: usize, y: usize, z: usize) -> Option<usize> {
+        let s = self.index.slot_from_corner(x / B, y / B, z / B);
+        (s != NO_SLOT).then(|| s as usize * BRICK_CELLS + ((z % B) * B + y % B) * B + x % B)
+    }
+
+    /// The kept solid of (x, y, z) in a brick that isn't resident (outside
+    /// air if there is no record: never, in a consistent world).
+    #[cold]
+    fn kept_at(&self, x: usize, y: usize, z: usize) -> &Cell {
+        match self.kept.get(&[(x / B) as i32, (y / B) as i32, (z / B) as i32]) {
+            Some(k) => k.cell(((z % B) * B + y % B) * B + x % B),
+            None => &self.outside_air,
+        }
+    }
 
     #[inline]
     pub fn idx(&self, x: usize, y: usize, z: usize) -> usize {
@@ -268,7 +500,11 @@ impl World {
         x >= 0 && y >= 0 && z >= 0 && (x as usize) < self.nx && (y as usize) < self.ny && (z as usize) < self.nz
     }
 
-    pub fn get(&self, x: usize, y: usize, z: usize) -> &Cell { &self.cells[self.idx(x, y, z)] }
+    /// The cell at (x, y, z): for a brick of a sparse pool that isn't
+    /// resident, its kept solid (with no gas: the gas is on the coarse level).
+    pub fn get(&self, x: usize, y: usize, z: usize) -> &Cell {
+        match self.try_idx(x, y, z) { Some(i) => &self.cells[i], None => self.kept_at(x, y, z) }
+    }
     /// A cell to change. The change wakes its brick and the bricks around it
     /// at the start of the next phase that steps (see [`crate::sleep`]).
     pub fn get_mut(&mut self, x: usize, y: usize, z: usize) -> &mut Cell { let i = self.idx(x, y, z); self.sleep.touch(i / BRICK_CELLS); &mut self.cells[i] }
@@ -286,7 +522,10 @@ impl World {
         let mut p = [x as i64, y as i64, z as i64];
         p[axis] += dir;
         if self.inside(p[0], p[1], p[2]) {
-            return Neighbour::Inside(&self.cells[self.idx(p[0] as usize, p[1] as usize, p[2] as usize)]);
+            // A brick of a sparse pool that isn't resident: nothing crosses
+            // (only the far faces of the ghost ring, whose values no
+            // refined cell reads, look there).
+            return match self.try_idx(p[0] as usize, p[1] as usize, p[2] as usize) { Some(i) => Neighbour::Inside(&self.cells[i]), None => Neighbour::Mirror };
         }
         let edge = &self.cells[self.idx(x, y, z)];
         let floor = axis == 2 && dir < 0;
@@ -312,8 +551,12 @@ impl World {
             f(ox + lx, oy + ly, oz + lz, i)
         };
         let s = &self.sleep;
-        let (lv, needed) = (self.any_skip, &self.skip_needed);
-        let some = |i: usize| { let b = i / BRICK_CELLS; if s.active[b] && (!lv || needed[b]) { at(i) } else { T::default() } };
+        let (lv, needed, cells) = (self.any_skip, &self.skip_needed, &self.needed_cells);
+        let some = |i: usize| {
+            let b = i / BRICK_CELLS;
+            let l = i % BRICK_CELLS;
+            if s.active[b] && (!lv || (needed[b] && (cells.is_empty() || cells[b][l / 64] >> (l % 64) & 1 == 1))) { at(i) } else { T::default() }
+        };
         let every = s.all_active && !lv;
         #[cfg(feature = "parallel")]
         {
@@ -376,6 +619,11 @@ impl World {
     pub fn hash(&self) -> u64 {
         let mut h = crate::rng::Hasher::new(self.seed ^ self.tick);
         for b in self.brick_ids() { h.u64(self.brick_hash(b)) }
+        // A sparse pool: which bricks are resident, and the kept solids of the rest.
+        if !self.index.full {
+            for k in &self.index.keys { h.u64(key_bits(*k)) }
+            for (k, kept) in &self.kept { h.u64(key_bits(*k)); h.u64(kept.hash()) }
+        }
         h.finish()
     }
 
@@ -386,6 +634,8 @@ impl World {
         h.finish()
     }
 }
+
+fn key_bits(k: [i32; 3]) -> u64 { (k[0] as u32 as u64) ^ ((k[1] as u32 as u64) << 21) ^ ((k[2] as u32 as u64) << 42) }
 
 pub enum Neighbour<'a> {
     Inside(&'a Cell),

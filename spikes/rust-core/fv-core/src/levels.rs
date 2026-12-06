@@ -73,9 +73,10 @@
 //! step with the coarse cells' temperatures, openness, over-volume and fuel
 //! drag ([`CoarseFlow`], `Flow::step`'s rules at the coarse sizes). There is
 //! no velocity register: fine faces on the level edge use the fine flow, coarse
-//! faces the coarse flow. The fine flow still covers the whole box (it reads
-//! the ghosts where the gas is coarse); restricting it to refined bricks
-//! needs a boundary condition from the coarse flow and is not done yet.
+//! faces the coarse flow. In a whole box the fine flow covers the whole box
+//! (it reads the ghosts where the gas is coarse); on the sparse pool
+//! (`Params::sparse`) it covers the pool's window, with the coarse flow as
+//! its boundary condition beyond it (see "Sparse pool" below).
 //!
 //! # Regrid (from the previous state, bricks in key order)
 //!
@@ -180,10 +181,20 @@ pub struct Params {
     /// instead of the tags.
     pub fixed: Option<Vec<bool>>,
     pub order: Order,
+    /// The sparse pool: only refined bricks and the ring of coarse bricks
+    /// around them (their ghosts) hold 10 cm cells; every other coarse
+    /// brick keeps only its kept solids ([`crate::world::Kept`]), and the
+    /// fine flow, radiation, structure and falling bodies run over the
+    /// window of the world those bricks span (see "Sparse pool" above).
+    pub sparse: bool,
+    /// Sparse pool: bricks of coarse ring kept resident around refined
+    /// bricks (1: the ghosts the fine phases read; more widens the window
+    /// and what the fine flow and radiation see at 10 cm).
+    pub ring: i32,
 }
 
 impl Default for Params {
-    fn default() -> Params { Params { reflux: true, regrid_every: 2, keep: 3, buffer: 1, tags: Tags::default(), fixed: None, order: Order::Canonical } }
+    fn default() -> Params { Params { reflux: true, regrid_every: 2, keep: 3, buffer: 1, tags: Tags::default(), fixed: None, order: Order::Canonical, sparse: false, ring: 1 } }
 }
 
 /// One face between a refined cell and a ghost, seen from the refined cell.
@@ -226,7 +237,7 @@ const KEEP_C: i64 = 215;
 const G: i64 = 9_807;
 
 impl CoarseFlow {
-    fn new(nc: [usize; 3]) -> CoarseFlow {
+    pub fn new(nc: [usize; 3]) -> CoarseFlow {
         let n = [nc[0] / CR, nc[1] / CR, nc[2] / CR];
         let len = n[0] * n[1] * n[2];
         CoarseFlow { n, vel: vec![[0; 3]; len], pressure: vec![0; len], wind: [0, 0] }
@@ -668,7 +679,29 @@ pub struct Levels {
     pub regrids_changed: u64,
     /// The first coarse cell found negative after a coarse step: (step, cell).
     pub first_negative: Option<(u64, usize)>,
+    /// Sparse pool: what each coarse cell's kept solids give its faces and
+    /// the regrid (gas room, openness, drag, solid fuel), worked out when
+    /// its brick went coarse (kept solids don't change while coarse).
+    geo: Vec<Geo>,
+    /// Sparse pool: the windows (lowest and highest brick key, inclusive)
+    /// that the fine flow, radiation and structure cover: one per cluster
+    /// of resident bricks, in key order of their corners.
+    pub windows: Vec<[[i32; 3]; 2]>,
+    /// Sparse pool: where falling pieces' cells are (cells): the bricks around
+    /// them and below them are refined at every coarse step's end, so a
+    /// piece always lands in 10 cm cells.
+    pub hold: Vec<[usize; 3]>,
+    /// Sparse pool: bricks to refine at the next coarse step's end (coarse
+    /// cells the structure check found in a loose piece).
+    pub refine_soon: Vec<usize>,
+    /// Loose pieces the structure check found holding coarse cells, waiting
+    /// for their bricks to refine (a count, for tests; not state).
+    pub deferred: u64,
 }
+
+/// A coarse cell's kept solids, as its faces and the regrid see them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Geo { room: i64, permeable: bool, drag: i64, fuel: bool }
 
 /// Each field's budget for the fine level's pulls over a coarse step, and
 /// what the coarse faces may take, of 16ths of the old content.
@@ -689,13 +722,55 @@ impl Levels {
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
             saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None,
+            geo: Vec::new(), windows: vec![[[0; 3], [nb[0] as i32 - 1, nb[1] as i32 - 1, nb[2] as i32 - 1]]], hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
         };
         for b in 0..bricks { assert!(!coarse[b] || lv.may_coarsen(w, b), "brick {b} holds bonded solids or a fire: it can't be coarse") }
         lv.restrict_all(w);
+        if lv.p.sparse { lv.geo = (0..n).map(|c| lv.geo_of(w, c)).collect() }
         let sides = lv.sides(w);
         for c in 0..n { lv.last_t[c] = sides[c].t }
         lv
     }
+
+    /// The levels' arrays for `w`'s box, nothing worked out (a checkpoint fills them).
+    fn blank(w: &World, p: Params) -> Levels {
+        let nb = [w.bx, w.by, w.bz];
+        let nc = [w.nx / R, w.ny / R, w.nz / R];
+        let n = nc[0] * nc[1] * nc[2];
+        let bricks = nb[0] * nb[1] * nb[2];
+        Levels {
+            p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: vec![false; bricks], age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
+            flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
+            edge_tally: Tally::default(), touched: vec![false; bricks], edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
+            saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None,
+            geo: vec![Geo::default(); n], windows: vec![[[0; 3], [nb[0] as i32 - 1, nb[1] as i32 - 1, nb[2] as i32 - 1]]], hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
+        }
+    }
+
+    /// A coarse cell's [`Geo`] from its children's cells (resident).
+    fn geo_of(&self, w: &World, c: usize) -> Geo {
+        let subs = &w.subs;
+        let (mut room, mut permeable, mut drag, mut fuel) = (0i64, true, 0i64, false);
+        for i in self.kids(w, c) {
+            let cell = &w.cells[i];
+            room += cell.gas_volume_ml(subs);
+            permeable &= cell.permeable(subs);
+            drag += crate::flow::bed_drag(cell, subs);
+            fuel |= cell.solid[VOLATILE].0 > 0 || cell.solid[CHAR].0 > 0;
+        }
+        Geo { room, permeable, drag: drag / KIDS as i64, fuel }
+    }
+
+    /// Brick `g`'s key (bricks are numbered over the box, x fastest).
+    #[inline]
+    pub fn gkey(&self, g: usize) -> [i32; 3] { [(g % self.nb[0]) as i32, (g / self.nb[0] % self.nb[1]) as i32, (g / (self.nb[0] * self.nb[1])) as i32] }
+    #[inline]
+    pub fn gidx(&self, k: [i32; 3]) -> usize { (k[2] as usize * self.nb[1] + k[1] as usize) * self.nb[0] + k[0] as usize }
+    /// Every brick of the box.
+    pub fn box_bricks(&self) -> usize { self.nb[0] * self.nb[1] * self.nb[2] }
+    /// The box brick held in world slot `s` (the same number in a whole box).
+    #[inline]
+    fn g_of(&self, w: &World, s: usize) -> usize { if w.index.full { s } else { self.gidx(w.index.keys[s]) } }
 
     #[inline]
     pub fn cidx(&self, x: usize, y: usize, z: usize) -> usize { (z * self.nc[1] + y) * self.nc[0] + x }
@@ -741,27 +816,115 @@ impl Levels {
     pub fn near_fire(&self, w: &World) -> Vec<bool> {
         let fire = self.fire_bricks(w);
         let r = FIRE_REACH_BRICKS;
-        let mut near = vec![false; w.bricks()];
+        let mut near = vec![false; self.box_bricks()];
         for b in 0..w.bricks() {
             if !fire[b] { continue }
             let k = w.index.keys[b];
             for dz in -r..=r { for dy in -r..=r { for dx in -r..=r {
-                if let Some(s) = w.index.slot([k[0] + dx, k[1] + dy, k[2] + dz]) { near[s] = true }
+                if let Some(g) = self.in_box([k[0] + dx, k[1] + dy, k[2] + dz]) { near[g] = true }
             }}}
         }
         near
     }
 
+    /// The box brick at key `k`, if it is inside the box.
+    #[inline]
+    fn in_box(&self, k: [i32; 3]) -> Option<usize> {
+        (0..3).all(|a| k[a] >= 0 && (k[a] as usize) < self.nb[a]).then(|| self.gidx(k))
+    }
+
     /// Refines every coarse brick within reach of a fire (at a coarse step's end).
     pub fn refine_near_fire(&mut self, w: &mut World) {
         let near = self.near_fire(w);
-        if !(0..w.bricks()).any(|b| near[b] && self.is_coarse[b]) { return }
-        let want: Vec<bool> = (0..w.bricks()).map(|b| self.is_coarse[b] && !near[b]).collect();
+        let n = self.box_bricks();
+        if !(0..n).any(|b| near[b] && self.is_coarse[b]) { return }
+        let want: Vec<bool> = (0..n).map(|b| self.is_coarse[b] && !near[b]).collect();
         self.set_coarse(w, &want);
     }
 
+    /// (`b`: a brick of the box.)
     pub fn may_coarsen(&self, w: &World, b: usize) -> bool {
-        w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().all(|c| c.bonds == 0 && !c.lit && c.flame.0 == 0)
+        let Some(s) = w.index.slot(self.gkey(b)) else { return true }; // already coarse, without cells
+        let cells = &w.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
+        if self.p.sparse {
+            // The sparse pool: bonded cells only as rigid ground; no decay
+            // (a coarse brick's kept solids don't change).
+            return cells.iter().all(|c| !c.lit && c.flame.0 == 0 && c.nuclear.0 == 0) && self.rigid_ground(w, s);
+        }
+        cells.iter().all(|c| c.bonds == 0 && !c.lit && c.flame.0 == 0)
+    }
+
+    /// Whether resident brick `s`'s bonded cells are all rigid ground,
+    /// which may go coarse on the sparse pool: rock, soil or ore, each
+    /// standing on ground (or the bottom of the world) and under nothing
+    /// heavier than loose grass. Such ground carries only its own weight,
+    /// which never changes while it is coarse (anything that would load it
+    /// refines it first: a command, a fire within reach, a falling piece),
+    /// so the structure check can hold it fixed (`structure::settle_with`).
+    pub fn rigid_ground(&self, w: &World, s: usize) -> bool {
+        let (ox, oy, oz) = w.brick_origin(s);
+        for l in 0..BRICK_CELLS {
+            let c = &w.cells[s * BRICK_CELLS + l];
+            let (lx, ly, lz) = World::local_xyz(l);
+            let (x, y, z) = (ox + lx, oy + ly, oz + lz);
+            if !has_bond(w, x, y, z) { continue }
+            if !is_ground(c) { return false }
+            // Standing on bonded ground all the way down to the floor.
+            if lz == 0 { if !self.floor_below(w, x, y, z, None) { return false } }
+            else if !bonded_ground_below(w, x, y, z) { return false }
+            if !loose_above(w, x, y, z) { return false }
+        }
+        true
+    }
+
+    /// Whether the ground cell at (x, y, z) stands on bonded ground down to
+    /// the bottom of the world (a column of rock, soil or ore, each bonded to
+    /// the one above). `valid` (by box brick) shortens the walk: a coarse
+    /// brick already found standing is enough.
+    pub fn floor_below(&self, w: &World, x: usize, y: usize, z: usize, valid: Option<&[u8]>) -> bool {
+        let mut z = z;
+        while z > 0 {
+            if !bonded_ground_below(w, x, y, z) { return false }
+            z -= 1;
+            if let Some(v) = valid {
+                if z % B == B - 1 {
+                    let g = self.gidx([(x / B) as i32, (y / B) as i32, (z / B) as i32]);
+                    if self.is_coarse[g] && v[g] == 1 { return true }
+                }
+            }
+        }
+        true
+    }
+
+    /// At a regrid: coarse bricks of bonded ground whose ground no longer
+    /// stands on ground to the floor, or has something heavier than grass
+    /// on it (a refined brick below or above changed), bottom up.
+    pub fn fallen_ground(&self, w: &World) -> Vec<usize> {
+        let n = self.box_bricks();
+        // 0: not checked (or nothing bonded), 1: standing, 2: not.
+        let mut valid = vec![0u8; n];
+        let mut out = Vec::new();
+        let mut gs: Vec<usize> = (0..n).filter(|&g| self.is_coarse[g]).collect();
+        gs.sort_by_key(|&g| { let k = self.gkey(g); (k[2], k[1], k[0]) });
+        for g in gs {
+            let k = self.gkey(g);
+            let (ox, oy, oz) = (k[0] as usize * B, k[1] as usize * B, k[2] as usize * B);
+            let mut bonded = false;
+            let mut ok = true;
+            for j in 0..B * B {
+                let (x, y) = (ox + j % B, oy + j / B);
+                if has_bond(w, x, y, oz) {
+                    bonded = true;
+                    if !self.floor_below(w, x, y, oz, Some(&valid)) { ok = false; break }
+                }
+                let top = w.get(x, y, oz + B - 1);
+                if is_ground(top) && !loose_above(w, x, y, oz + B - 1) { ok = false; break }
+            }
+            if !bonded && ok { continue }
+            valid[g] = if ok { 1 } else { 2 };
+            if !ok { out.push(g) }
+        }
+        out
     }
 
     /// Sum of each child's gas and gas energy into every covered coarse cell
@@ -784,6 +947,10 @@ impl Levels {
     pub fn sides(&self, w: &World) -> Vec<CSide> {
         let subs = &w.subs;
         (0..self.coarse.len()).map(|c| {
+            if self.p.sparse && !self.covered(c) {
+                let g = &self.geo[c];
+                return coarse_side(&self.coarse[c], g.room, g.permeable, g.drag, w.ambient);
+            }
             let (mut room, mut perm, mut drag) = (0i64, true, 0i64);
             for i in self.kids(w, c) {
                 let cell = &w.cells[i];
@@ -798,20 +965,46 @@ impl Levels {
     // ───────────────────────────────────────────── a coarse step's start
 
     /// Called before each fine tick's first phase.
-    pub fn begin_tick(&mut self, w: &mut World, fine: &crate::flow::Flow) {
-        if self.sub == 0 { self.start_step(w, fine) }
+    pub fn begin_tick(&mut self, w: &mut World, fine: &mut crate::flow::Flow) {
+        if self.sub == 0 {
+            self.start_step(w, fine);
+            // The window's fine flow sees the coarse flow beyond its sides.
+            if let Some(e) = fine.edge.as_mut() {
+                e.coarse = self.flow.clone();
+                for o in e.others.iter_mut() { if let Some(oe) = o.edge.as_mut() { oe.coarse = self.flow.clone() } }
+            }
+        }
         self.set_skip(w);
     }
 
     fn set_skip(&self, w: &mut World) {
         let any = self.any_coarse();
         w.any_skip = any;
-        w.skip.copy_from_slice(&self.is_coarse);
+        let coarse: Vec<bool> = (0..w.bricks()).map(|s| self.is_coarse[self.g_of(w, s)]).collect();
+        w.skip.copy_from_slice(&coarse);
         if any {
             for b in 0..w.bricks() {
-                w.skip_needed[b] = !self.is_coarse[b] || w.index.neighbours[b].iter().any(|&n| n != crate::world::NO_SLOT && !self.is_coarse[n as usize]);
+                w.skip_needed[b] = !coarse[b] || w.index.neighbours[b].iter().any(|&n| n != crate::world::NO_SLOT && !coarse[n as usize]);
             }
         } else { w.skip_needed.fill(true) }
+        // Sparse pool: of a coarse brick beside the fine level, only the
+        // cells within 2 of a refined brick are worked out (see `needed_cells`).
+        if self.p.sparse && any {
+            let mut m = vec![[0u64; 8]; w.bricks()];
+            for b in 0..w.bricks() {
+                if !coarse[b] || !w.skip_needed[b] { m[b] = [u64::MAX; 8]; continue }
+                for (j, d) in crate::world::NEIGHBOUR_STEPS.iter().enumerate() {
+                    let nb = w.index.neighbours[b][j];
+                    if nb == crate::world::NO_SLOT || coarse[nb as usize] { continue }
+                    let range = |a: usize| match d[a] { -1 => 0..2, 1 => B - 2..B, _ => 0..B };
+                    for z in range(2) { for y in range(1) { for x in range(0) {
+                        let l = (z * B + y) * B + x;
+                        m[b][l / 64] |= 1 << (l % 64);
+                    }}}
+                }
+            }
+            w.needed_cells = m;
+        } else { w.needed_cells.clear() }
     }
 
     fn start_step(&mut self, w: &mut World, fine: &crate::flow::Flow) {
@@ -838,11 +1031,11 @@ impl Levels {
         if !self.any_coarse() { return }
         let mut seen = std::collections::BTreeSet::new();
         for b in 0..w.bricks() {
-            if self.is_coarse[b] { continue }
+            if self.is_coarse[self.g_of(w, b)] { continue }
             let (ox, oy, oz) = w.brick_origin(b);
             for (k, &f) in crate::world::FACE_STEPS.iter().enumerate() {
                 let nbr = w.index.neighbours[b][f];
-                if nbr == crate::world::NO_SLOT || !self.is_coarse[nbr as usize] { continue }
+                if nbr == crate::world::NO_SLOT || !self.is_coarse[self.g_of(w, nbr as usize)] { continue }
                 let (axis, dir) = (k / 2, if k % 2 == 1 { 1i64 } else { -1 });
                 let layer = if dir > 0 { B - 1 } else { 0 };
                 for j in 0..B * B {
@@ -959,7 +1152,7 @@ impl Levels {
     /// Writes each coarse brick's ghost cells: the kept solids, with the
     /// coarse cell's gas and gas energy shared by gas room.
     fn write_ghosts(&mut self, w: &mut World, sides: &[CSide]) {
-        self.coarse_list = (0..w.bricks()).filter(|&b| self.is_coarse[b]).collect();
+        self.coarse_list = (0..w.bricks()).filter(|&b| self.is_coarse[self.g_of(w, b)]).collect();
         self.saved.clear();
         let subs = w.subs.clone();
         for &b in &self.coarse_list.clone() {
@@ -1023,6 +1216,7 @@ impl Levels {
         }
         let p = p;
         w.run_phase(|w, b, out, tally| transport::diffuse_brick(w, &p, b, out, tally));
+
         for idx in self.order(self.edges.len()) {
             let e = self.edges[idx];
             let Some((mut f, ni)) = p.faces.get(w, e.fine as usize, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64) else { continue };
@@ -1112,7 +1306,7 @@ impl Levels {
     pub fn command(&mut self, w: &World, books: &mut Books, cmd: Command) -> bool {
         let (x, y, z) = match cmd { Command::Heat { x, y, z, .. } | Command::Gas { x, y, z, .. } => (x as usize, y as usize, z as usize) };
         if x >= w.nx || y >= w.ny || z >= w.nz { return false }
-        let b = w.idx(x, y, z) / BRICK_CELLS;
+        let b = self.gidx([(x / B) as i32, (y / B) as i32, (z / B) as i32]);
         if !self.is_coarse[b] { return false }
         self.touched[b] = true;
         let c = self.coarse_of(x, y, z);
@@ -1122,7 +1316,7 @@ impl Levels {
                 books.commands += energy.0 as i128;
             }
             Command::Gas { mass, .. } => {
-                let ghost = w.get(x, y, z);
+                let ghost = &if self.p.sparse && w.try_idx(x, y, z).is_none() { self.ghost_cell(w, x, y, z) } else { *w.get(x, y, z) };
                 if ghost.gas_volume_ml(&w.subs) > 0 && mass.0 > 0 {
                     let fuel = Gas::Fuel as usize;
                     let heat = (mass * GAS_SPECIFIC_HEAT[fuel]) * ghost.gas_temperature();
@@ -1140,7 +1334,7 @@ impl Levels {
 
     /// Called after each fine tick (its tallies booked).
     pub fn end_tick(&mut self, w: &mut World, books: &mut Books) {
-        self.fine_cell_steps += (w.bricks() - self.coarse_bricks()) as u64 * BRICK_CELLS as u64;
+        self.fine_cell_steps += (self.box_bricks() - self.coarse_bricks()) as u64 * BRICK_CELLS as u64;
         self.sub += 1;
         if self.sub < SUBCYCLE { return }
         self.sub = 0;
@@ -1165,13 +1359,14 @@ impl Levels {
         // Decision 10.2: fire refines ahead of itself, whatever the regrid
         // settings (a fixed patch, or no regrid) say.
         self.refine_near_fire(w);
+        if self.p.sparse { self.refine_held(w) }
     }
 
     // ───────────────────────────────────────────── regrid
 
     /// Which bricks the tags want at 10 cm now (and the ages updated).
     fn wanted(&mut self, w: &World) -> Vec<bool> {
-        let nbk = w.bricks();
+        let nbk = self.box_bricks();
         let subs = &w.subs;
         let t = self.p.tags;
         let sides = self.sides(w);
@@ -1179,25 +1374,33 @@ impl Levels {
         let mut tag = vec![false; nbk];
         let mut pinned = vec![false; nbk];
         let density = |m: i64, room: i64| if room > 0 { div_i128(m as i128 * 1_000, room as i128) as i64 } else { 0 };
+        // The spreads are the air's. On the sparse pool the gas in the pores
+        // of rock and soil (under a quarter of a cell's or coarse cell's
+        // volume) doesn't count: it follows its solid, and its temperature,
+        // from a few millilitres of gas, wanders by tens of kelvin.
+        let open_fine = if self.p.sparse { CELL_VOLUME_ML / 4 } else { 1 };
+        let open_coarse = if self.p.sparse { CELL_VOLUME_ML * KIDS as i64 / 4 } else { 1 };
         let soot = Gas::Soot as usize;
         for b in self.order(nbk) {
             if self.touched[b] { tag[b] = true }
-            let cells = &w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS];
             if !self.is_coarse[b] {
+                let s = w.index.slot(self.gkey(b)).expect("a refined brick is resident");
+                let cells = &w.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
                 let (mut tmin, mut tmax, mut smin, mut smax) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
+                let rigid = self.p.sparse && self.rigid_ground(w, s);
                 for (l, c) in cells.iter().enumerate() {
-                    if c.bonds != 0 { pinned[b] = true }
+                    if c.bonds != 0 && !rigid { pinned[b] = true }
                     let room = c.gas_volume_ml(subs);
                     let fuel_solid = c.solid[VOLATILE].0 > 0 || c.solid[CHAR].0 > 0;
                     // The flame's reach runs through any gas holding a trace of
                     // fuel joined to a flame (a whole smoky plume): it counts
                     // where there is fuel gas enough to burn.
                     let fuel_gas = density(c.gas[Gas::Fuel as usize].0, room) > t.fuel_gas;
-                    if c.lit || c.flame.0 != 0 || (reach[b * BRICK_CELLS + l] > 0 && fuel_gas) || fuel_gas
+                    if c.lit || c.flame.0 != 0 || (reach[s * BRICK_CELLS + l] > 0 && fuel_gas) || fuel_gas
                         || (fuel_solid && (c.surface_temperature(subs) >= t.hot_solid || c.solid_temperature(subs) >= t.hot_solid)) {
                         tag[b] = true
                     }
-                    if room > 0 {
+                    if room >= open_fine {
                         let tg = c.gas_temperature().0;
                         let s = density(c.gas[soot].0, room);
                         tmin = tmin.min(tg); tmax = tmax.max(tg); smin = smin.min(s); smax = smax.max(s);
@@ -1213,7 +1416,7 @@ impl Levels {
             let b = self.brick_of_coarse(c);
             let c3 = self.cxyz(c);
             let me = &sides[c];
-            if me.room > 0 {
+            if me.room >= open_coarse {
                 for axis in 0..3 {
                     for dir in [-1i64, 1] {
                         let mut q = [c3[0] as i64, c3[1] as i64, c3[2] as i64];
@@ -1221,7 +1424,7 @@ impl Levels {
                         if !q.iter().zip(self.nc).all(|(&v, m)| v >= 0 && (v as usize) < m) { continue }
                         let nn = self.cidx(q[0] as usize, q[1] as usize, q[2] as usize);
                         let o = &sides[nn];
-                        if o.room <= 0 { continue }
+                        if o.room < open_coarse { continue }
                         if (me.t - o.t).abs() > t.t_spread || (density(self.coarse[c][soot], me.room) - density(self.coarse[nn][soot], o.room)).abs() > t.soot_spread {
                             tag[b] = true
                         }
@@ -1229,7 +1432,7 @@ impl Levels {
                 }
             }
             if self.is_coarse[b] {
-                let fuel = self.coarse[c][Gas::Fuel as usize] > 0 || self.kids(w, c).iter().any(|&i| w.cells[i].solid[VOLATILE].0 > 0 || w.cells[i].solid[CHAR].0 > 0);
+                let fuel = self.coarse[c][Gas::Fuel as usize] > 0 || if self.p.sparse { self.geo[c].fuel } else { self.kids(w, c).iter().any(|&i| w.cells[i].solid[VOLATILE].0 > 0 || w.cells[i].solid[CHAR].0 > 0) };
                 if fuel && me.t - self.last_t[c] > t.rise {
                     tag[b] = true
                 }
@@ -1237,14 +1440,15 @@ impl Levels {
         }
         for c in 0..self.coarse.len() { self.last_t[c] = sides[c].t }
         self.touched.fill(false);
+        if self.p.sparse { for g in self.fallen_ground(w) { tag[g] = true } }
         // Buffer, then the hysteresis.
         let bf = self.p.buffer;
         let mut dil = vec![false; nbk];
         for b in 0..nbk {
             if !tag[b] { continue }
-            let k = w.index.keys[b];
+            let k = self.gkey(b);
             for dz in -bf..=bf { for dy in -bf..=bf { for dx in -bf..=bf {
-                if let Some(s) = w.index.slot([k[0] + dx, k[1] + dy, k[2] + dz]) { dil[s] = true }
+                if let Some(s) = self.in_box([k[0] + dx, k[1] + dy, k[2] + dz]) { dil[s] = true }
             }}}
         }
         for b in 0..nbk { if dil[b] { self.age[b] = 0 } else { self.age[b] = self.age[b].saturating_add(1) } }
@@ -1266,14 +1470,21 @@ impl Levels {
         assert_eq!(self.sub, 0, "the levels change between coarse steps");
         // Never coarse within reach of a fire (decision 10.2), whatever is asked.
         let near = self.near_fire(w);
-        let want: Vec<bool> = (0..w.bricks()).map(|b| want[b] && !near[b] && (self.is_coarse[b] || self.may_coarsen(w, b))).collect();
+        let n = self.box_bricks();
+        let want: Vec<bool> = (0..n).map(|b| want[b] && !near[b] && (self.is_coarse[b] || self.may_coarsen(w, b))).collect();
         if want == self.is_coarse { return }
         self.regrids_changed += 1;
-        let refine: Vec<usize> = self.order(w.bricks()).into_iter().filter(|&b| self.is_coarse[b] && !want[b]).collect();
+        let refine: Vec<usize> = self.order(n).into_iter().filter(|&b| self.is_coarse[b] && !want[b]).collect();
         // New coarse bricks' cells: the exact sums of their children.
         self.restrict_cells(w, false);
         // Prolong reads only the coarse level, so the order doesn't matter.
         let sides = self.sides(w);
+        if self.p.sparse {
+            // New coarse bricks' kept solids, then the pool: refined bricks
+            // and the ring around them.
+            for b in 0..n { if want[b] && !self.is_coarse[b] { self.note_geo(w, b) } }
+            self.repool(w, &want);
+        }
         for b in refine { self.prolong_brick(w, b, &sides) }
         self.is_coarse = want;
         self.find_edges(w);
@@ -1283,7 +1494,8 @@ impl Levels {
     /// Refines brick `b`: its kept solids, with its coarse cells' gas and
     /// gas energy prolonged into them.
     fn prolong_brick(&self, w: &mut World, b: usize, sides: &[CSide]) {
-        let (ox, oy, oz) = w.brick_origin(b);
+        let k = self.gkey(b);
+        let (ox, oy, oz) = (k[0] as usize * B, k[1] as usize * B, k[2] as usize * B);
         let full_room = CELL_VOLUME_ML * KIDS as i64;
         let vap = Gas::Vapour as usize;
         let latent = |m: i64| (Mass(m) * LATENT_HEAT_VAPOUR).0;
@@ -1336,9 +1548,11 @@ impl Levels {
     /// The totals with the coarse level: a coarse brick's gas and gas energy
     /// are its coarse cells' (old, plus the register mid-step), not its ghosts'.
     pub fn adjust_totals(&self, w: &World, t: &mut Totals) {
+        // A sparse pool's coarse bricks without cells: their kept solids.
+        for kept in w.kept.values() { kept.each(|c, n| t.add_n(c, &w.subs, n)) }
         if !self.any_coarse() { return }
         for b in 0..w.bricks() {
-            if !self.is_coarse[b] { continue }
+            if !self.is_coarse[self.g_of(w, b)] { continue }
             for c in &w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS] {
                 t.thermal -= c.energy.0 as i128;
                 for k in 0..GASES { t.gas_mass[k] -= c.gas[k].0 as i128; t.chemical -= (c.gas[k] * GAS_CHEMICAL[k]).0 as i128 }
@@ -1375,6 +1589,9 @@ impl Levels {
         for t in &self.last_t { h.u64(*t as u64) }
         for v in &self.flow.vel { for a in v { h.u64(*a as u64) } }
         for v in &self.flow.pressure { h.u64(*v as u64) }
+        // A sparse pool's window (a whole box's is the whole box: no change).
+        let whole = [[0; 3], [self.nb[0] as i32 - 1, self.nb[1] as i32 - 1, self.nb[2] as i32 - 1]];
+        if self.p.sparse && self.windows != [whole] { h.u64(self.windows.len() as u64); for k in self.windows.iter().flatten().flatten() { h.u64(*k as u64) } }
         h.finish()
     }
 
@@ -1402,10 +1619,20 @@ impl Levels {
         for v in &self.flow.vel { for a in v { put(*a as i64) } }
         for v in &self.flow.pressure { put(*v) }
         put(self.flow.wind[0]); put(self.flow.wind[1]);
+        // The sparse pool: its ring, window and coarse cells' kept solids.
+        if self.p.sparse {
+            put(1); put(self.p.ring as i64);
+            put(self.windows.len() as i64);
+            for k in self.windows.iter().flatten().flatten() { put(*k as i64) }
+            for g in &self.geo { put(g.room); put(g.permeable as i64); put(g.drag); put(g.fuel as i64) }
+        }
     }
 
     /// The level state from `export`'s bytes, over the world it was saved with.
-    pub fn import(bytes: &[u8], w: &mut World) -> Levels {
+    pub fn import(bytes: &[u8], w: &mut World) -> Levels { Levels::import_with(bytes, w, false) }
+
+    /// [`Levels::import`], of a sparse pool's levels when `sparse`.
+    pub fn import_with(bytes: &[u8], w: &mut World, sparse: bool) -> Levels {
         let mut at = 0usize;
         let mut get = || { let v = i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()); at += 8; v };
         let reflux = get() != 0;
@@ -1415,9 +1642,9 @@ impl Levels {
         let tags = Tags { t_spread: get(), soot_spread: get(), fuel_gas: get(), rise: get(), hot_solid: Temperature(get()) };
         let fixed = match get() { -1 => None, n => Some((0..n).map(|_| get() != 0).collect()) };
         let order = match (get(), get()) { (0, _) => Order::Canonical, (1, _) => Order::Reverse, (_, s) => Order::Shuffled(s as u64) };
-        let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order };
-        let bricks = w.bricks();
-        let mut lv = Levels::new(w, p, &vec![false; bricks]);
+        let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order, sparse: false, ring: 1 };
+        let bricks = w.bx * w.by * w.bz;
+        let mut lv = if w.index.full { Levels::new(w, p, &vec![false; bricks]) } else { Levels::blank(w, p) };
         lv.sub = get() as u64;
         lv.steps = get() as u64;
         for b in 0..bricks { lv.is_coarse[b] = get() != 0 }
@@ -1435,13 +1662,447 @@ impl Levels {
         for v in lv.flow.vel.iter_mut() { for a in v.iter_mut() { *a = get() as i32 } }
         for v in lv.flow.pressure.iter_mut() { *v = get() }
         lv.flow.wind = [get(), get()];
+        if sparse {
+            assert_eq!(get(), 1, "a sparse pool's level state");
+            lv.p.sparse = true;
+            lv.p.ring = get() as i32;
+            let n = get() as usize;
+            lv.windows = (0..n).map(|_| { let mut win = [[0i32; 3]; 2]; for k in win.iter_mut().flatten() { *k = get() as i32 } win }).collect();
+            lv.geo = (0..lv.coarse.len()).map(|_| Geo { room: get(), permeable: get() != 0, drag: get(), fuel: get() != 0 }).collect();
+        }
         // Derived: the edge, and (mid-step) the ghosts as the world holds them.
         lv.find_edges(w);
-        lv.coarse_list = (0..bricks).filter(|&b| lv.is_coarse[b]).collect();
+        lv.coarse_list = (0..w.bricks()).filter(|&b| lv.is_coarse[lv.g_of(w, b)]).collect();
         lv.saved = lv.coarse_list.iter().flat_map(|&b| w.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].to_vec()).collect();
         // A skipped brick's `next` holds its cells.
         for &b in &lv.coarse_list { let r = b * BRICK_CELLS..(b + 1) * BRICK_CELLS; let (c, n) = (&w.cells, &mut w.next); n[r.clone()].copy_from_slice(&c[r]) }
         lv.set_skip(w);
         lv
     }
+}
+
+// ───────────────────────────────────────────── the sparse pool
+
+/// # Sparse pool (`Params::sparse`)
+///
+/// The world's 10 cm cells cover only the refined bricks and the ring of
+/// coarse bricks around them (every brick within one, the 26 neighbours):
+/// the ring holds the ghosts the fine phases read across the level edge,
+/// exactly as in a whole box. Every other coarse brick has no slot; the
+/// world keeps its kept solids ([`crate::world::Kept`]: one cell for a
+/// uniform brick, else the most common cell and the ones that differ),
+/// and the coarse level its gas. Slots are rebuilt in key order at each
+/// regrid that changes the levels ([`World::repool`]). A coarse cell's gas
+/// room, openness, drag and solid fuel are noted when its brick goes coarse
+/// (its kept solids don't change while it is coarse).
+///
+/// Phases that work brick by brick (diffusion, carrying, the reaction,
+/// flame reach) run over the pool; a ring cell's face to a brick without
+/// cells is closed (no refined cell reads that far).
+///
+/// The fine flow, radiation and the structure check need a box: they run
+/// over **windows**, one per cluster of resident bricks (bricks joined
+/// through their 26 neighbours; clusters within a brick of each other
+/// share one), each the smallest box of bricks holding its cluster. So two
+/// fires far apart cost what each costs alone, not the ground between them.
+/// Coarse bricks inside a window without cells take part as their ghosts
+/// (kept solids, with the coarse gas spread by gas room). A window's box is
+/// kept between ticks and refreshed from the pool (derived state).
+/// Beyond a window:
+/// - its fine flow takes the coarse flow as its boundary: the coarse
+///   velocity across the window's faces, and open air at zero pressure
+///   (the box's own sides, floor and top as always, where the window
+///   reaches them). Turbulence is numbered by place in the box;
+/// - radiation sees what it sees beyond the box: still air at the ambient
+///   temperature, sky and sun (a trade: coarse matter outside the windows
+///   neither shades nor shines);
+/// - the structure check sees the window's sides as the box's; coarse
+///   bricks inside it are fixed anchors (`structure::settle_with`).
+///
+/// Falling pieces move in the box's own coordinates on the pool (so the
+/// windows may move while they fall); the bricks around and below them are
+/// refined at every coarse step's end, so they land in 10 cm cells.
+///
+/// **Quiet ground.** Bonded cells may go coarse when they are rigid ground
+/// ([`Levels::rigid_ground`]): rock, soil or ore standing on ground and
+/// under nothing heavier than loose grass, with no decay store. It carries
+/// only its own weight, which can't change while coarse (whatever would
+/// load it refines it first), so the structure check holds it fixed. A
+/// bond from a refined cell into the ring that breaks is kept in the ring's
+/// kept solid, and that brick refines at the next regrid. The regrid's
+/// temperature and soot spreads count only open gas (cells and coarse
+/// cells at least a quarter gas room): the few millilitres of gas in rock's
+/// pores follow the rock, and their temperature wanders by tens of kelvin.
+///
+/// Checkpoints carry the resident keys and cells, the kept solids, the
+/// windows and each window's flow and light.
+///
+/// What radiation should do instead (rad.rs, not changed here): run over
+/// the pool's slots, with every column's sky and sun entering at the box's
+/// top whatever is resident, and coarse cells taking part as volumes of
+/// 40 cm (absorbing and emitting by their kept solids and gas), so nothing
+/// depends on where the window falls.
+impl Levels {
+    /// Refines the bricks within one of a falling piece's cells, and every
+    /// brick below them down to the floor (at a coarse step's end).
+    fn refine_held(&mut self, w: &mut World) {
+        if self.hold.is_empty() && self.refine_soon.is_empty() { return }
+        let n = self.box_bricks();
+        let mut fine = vec![false; n];
+        for g in self.refine_soon.drain(..) { fine[g] = true }
+        for p in &self.hold {
+            let k = p.map(|v| (v / B) as i32);
+            for dz in -1..=1 { for dy in -1..=1 { for dx in -1..=1 {
+                for z in 0..=(k[2] + dz) { if let Some(g) = self.in_box([k[0] + dx, k[1] + dy, z]) { fine[g] = true } }
+            }}}
+        }
+        if !(0..n).any(|g| fine[g] && self.is_coarse[g]) { return }
+        let want: Vec<bool> = (0..n).map(|g| self.is_coarse[g] && !fine[g]).collect();
+        self.set_coarse(w, &want);
+    }
+
+    /// Notes the kept solids of brick `g`'s coarse cells (it is resident).
+    fn note_geo(&mut self, w: &World, g: usize) {
+        let k = self.gkey(g);
+        for j in 0..CPB * CPB * CPB {
+            let c = self.cidx(k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB));
+            self.geo[c] = self.geo_of(w, c);
+        }
+    }
+
+    /// Makes the pool the bricks refined in `coarse`'s complement and the
+    /// ring around them; bricks leaving it keep only their kept solids, and
+    /// bricks joining it get theirs back (their gas is written as ghosts at
+    /// the next coarse step, or prolonged if they are being refined).
+    fn repool(&mut self, w: &mut World, coarse: &[bool]) {
+        let n = self.box_bricks();
+        let mut res = vec![false; n];
+        for g in 0..n {
+            if coarse[g] { continue }
+            let k = self.gkey(g);
+            let r = self.p.ring.max(1);
+            for dz in -r..=r { for dy in -r..=r { for dx in -r..=r {
+                if let Some(h) = self.in_box([k[0] + dx, k[1] + dy, k[2] + dz]) { res[h] = true }
+            }}}
+        }
+        for s in 0..w.bricks() {
+            let k = w.index.keys[s];
+            if !res[self.gidx(k)] {
+                let kept = crate::world::Kept::of(&w.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS]);
+                w.kept.insert(k, kept);
+            }
+        }
+        let keys: Vec<[i32; 3]> = (0..n).filter(|&g| res[g]).map(|g| self.gkey(g)).collect();
+        if keys == w.index.keys { return }
+        let mut kept = core::mem::take(&mut w.kept);
+        w.repool(keys, |_, k| kept.remove(&k).expect("a coarse brick without cells has kept solids").expand());
+        w.kept = kept;
+    }
+
+    /// Turns a whole box into the sparse pool (at `Sim::enable_levels`).
+    pub fn sparsify(&mut self, w: &mut World) {
+        assert!(self.p.sparse);
+        let coarse = self.is_coarse.clone();
+        self.repool(w, &coarse);
+        self.find_edges(w);
+        self.set_skip(w);
+    }
+
+    /// A ghost cell of a coarse brick: its kept solid, with the coarse
+    /// cell's gas and gas energy shared by gas room (as at a coarse step's start).
+    pub fn ghost_cell(&self, w: &World, x: usize, y: usize, z: usize) -> Cell {
+        let mut cell = crate::world::kept_of(w.get(x, y, z));
+        let c = self.coarse_of(x, y, z);
+        let room = cell.gas_volume_ml(&w.subs) as i128;
+        let total = self.geo[c].room as i128;
+        for k in 0..GASES { cell.gas[k] = Mass(if total > 0 { (self.coarse[c][k] as i128 * room / total) as i64 } else { 0 }) }
+        cell.energy = Energy(if total > 0 { (self.coarse[c][ENERGY] as i128 * room / total) as i64 } else { 0 });
+        cell
+    }
+
+    /// The cell at (x, y, z) as the window sees it: a resident cell (a
+    /// coarse brick's is its ghost), or a ghost made from kept solids.
+    #[inline]
+    pub fn window_cell(&self, w: &World, x: usize, y: usize, z: usize) -> Cell {
+        match w.try_idx(x, y, z) { Some(i) => w.cells[i], None => self.ghost_cell(w, x, y, z) }
+    }
+
+    /// The windows the pool's bricks need: the bounding boxes of its
+    /// clusters (bricks joined through any of their 26 neighbours), merged
+    /// while two lie within a brick of each other, in key order.
+    pub fn clusters(&self, w: &World) -> Vec<[[i32; 3]; 2]> {
+        let n = w.bricks();
+        let mut seen = vec![false; n];
+        let mut boxes: Vec<[[i32; 3]; 2]> = Vec::new();
+        for s0 in 0..n {
+            if seen[s0] { continue }
+            seen[s0] = true;
+            let mut stack = vec![s0];
+            let (mut lo, mut hi) = (w.index.keys[s0], w.index.keys[s0]);
+            while let Some(s) = stack.pop() {
+                let k = w.index.keys[s];
+                for a in 0..3 { lo[a] = lo[a].min(k[a]); hi[a] = hi[a].max(k[a]) }
+                for &m in &w.index.neighbours[s] { if m != crate::world::NO_SLOT && !seen[m as usize] { seen[m as usize] = true; stack.push(m as usize) } }
+            }
+            boxes.push([lo, hi]);
+        }
+        // Merge boxes that overlap or lie within a brick of each other.
+        let near = |a: &[[i32; 3]; 2], b: &[[i32; 3]; 2]| (0..3).all(|k| a[0][k] - 1 <= b[1][k] + 1 && b[0][k] - 1 <= a[1][k] + 1);
+        'merge: loop {
+            for i in 0..boxes.len() { for j in i + 1..boxes.len() {
+                if near(&boxes[i], &boxes[j]) {
+                    let b = boxes.remove(j);
+                    for k in 0..3 { boxes[i][0][k] = boxes[i][0][k].min(b[0][k]); boxes[i][1][k] = boxes[i][1][k].max(b[1][k]) }
+                    continue 'merge;
+                }
+            }}
+            break;
+        }
+        boxes.sort_by_key(|b| (b[0][2], b[0][1], b[0][0], b[1][2], b[1][1], b[1][0]));
+        boxes
+    }
+
+    /// Brings the windows up to the pool: each window's fine flow keeps
+    /// the velocity and pressure of whichever old window held its blocks
+    /// (the coarse flow's velocity and zero pressure elsewhere), and its
+    /// light if it covers the same box (else the light starts afresh). The
+    /// first window's flow and light are `flow` and `light`; the others'
+    /// flows ride in its edge, and their lights in `lights`. Returns
+    /// whether anything changed.
+    pub fn update_window(&mut self, w: &World, flow: &mut crate::flow::Flow, light: &mut crate::rad::Light, lights: &mut Vec<crate::rad::Light>, bodies_in_flight: bool) -> bool {
+        let _ = bodies_in_flight; // pieces fall in the box's own coordinates
+        let wins = self.clusters(w);
+        if flow.edge.is_some() && wins == self.windows { return false }
+        let fr = crate::flow::FR;
+        let (wind, wind_mean) = (flow.wind, flow.wind_mean);
+        let mut first = core::mem::replace(flow, crate::flow::Flow { cx: 0, cy: 0, cz: 0, vel: Vec::new(), wind, wind_mean, pressure: Vec::new(), edge: None });
+        let mut olds: Vec<crate::flow::Flow> = first.edge.as_mut().map(|e| core::mem::take(&mut e.others)).unwrap_or_default();
+        olds.insert(0, first);
+        let old_wins = if olds[0].edge.is_some() { self.windows.clone() } else { Vec::new() };
+        let mut old_lights: Vec<Option<crate::rad::Light>> = core::iter::once(core::mem::replace(light, crate::rad::Light::new(0))).chain(lights.drain(..)).map(Some).collect();
+        let bands = old_lights[0].as_ref().map_or(false, |l| l.record_bands);
+        let mut flows = Vec::new();
+        let mut new_lights = Vec::new();
+        for win in &wins {
+            let [lo, hi] = *win;
+            let dims: [usize; 3] = core::array::from_fn(|a| ((hi[a] - lo[a] + 1).max(0) as usize) * B);
+            let origin: [i64; 3] = core::array::from_fn(|a| lo[a] as i64 * B as i64);
+            let domain = [lo[0] == 0, hi[0] as usize == self.nb[0] - 1, lo[1] == 0, hi[1] as usize == self.nb[1] - 1, lo[2] == 0, hi[2] as usize == self.nb[2] - 1];
+            let (cx, cy, cz) = (dims[0] / fr, dims[1] / fr, dims[2] / fr);
+            let edge = crate::flow::FlowEdge { origin, domain, coarse: self.flow.clone(), others: Vec::new() };
+            let mut vel = vec![[0i32; 3]; cx * cy * cz];
+            let mut pressure = vec![0i64; cx * cy * cz];
+            for z in 0..cz { for y in 0..cy { for x in 0..cx {
+                let i = (z * cy + y) * cx + x;
+                let gb = [origin[0] / fr as i64 + x as i64, origin[1] / fr as i64 + y as i64, origin[2] / fr as i64 + z as i64];
+                // The old flow holding this block (a whole box's flow, or a window's).
+                let from = olds.iter().find_map(|o| {
+                    let oo = o.edge.as_ref().map_or([0i64; 3], |e| e.origin);
+                    let ob = [gb[0] - oo[0] / fr as i64, gb[1] - oo[1] / fr as i64, gb[2] - oo[2] / fr as i64];
+                    let on = [o.cx as i64, o.cy as i64, o.cz as i64];
+                    ((0..3).all(|a| ob[a] >= 0 && ob[a] < on[a]) && o.vel.len() == o.cx * o.cy * o.cz).then(|| { let j = ((ob[2] as usize * o.cy) + ob[1] as usize) * o.cx + ob[0] as usize; (o.vel[j], o.pressure[j]) })
+                });
+                match from {
+                    Some((v, p)) => { vel[i] = v; pressure[i] = p }
+                    None => for a in 0..3 {
+                        let mut c = [gb[0] * fr as i64, gb[1] * fr as i64, gb[2] * fr as i64];
+                        c[a] += fr as i64 - 1;
+                        vel[i][a] = edge.cell_face(c[0], c[1], c[2], a) as i32;
+                    },
+                }
+            }}}
+            flows.push(crate::flow::Flow { cx, cy, cz, vel, wind, wind_mean, pressure, edge: Some(Box::new(edge)) });
+            let kept = old_wins.iter().position(|o| o == win).and_then(|j| old_lights.get_mut(j).and_then(|l| l.take()));
+            new_lights.push(kept.unwrap_or_else(|| { let mut l = crate::rad::Light::new(dims[0] * dims[1] * dims[2]); l.record_bands = bands; l }));
+        }
+        if flows.is_empty() {
+            let edge = crate::flow::FlowEdge { origin: [0; 3], domain: [true; 6], coarse: self.flow.clone(), others: Vec::new() };
+            flows.push(crate::flow::Flow { cx: 0, cy: 0, cz: 0, vel: Vec::new(), wind, wind_mean, pressure: Vec::new(), edge: Some(Box::new(edge)) });
+            new_lights.push(crate::rad::Light::new(0));
+        }
+        let mut it = flows.into_iter();
+        *flow = it.next().unwrap();
+        flow.edge.as_mut().unwrap().others = it.collect();
+        let mut lit = new_lights.into_iter();
+        *light = lit.next().unwrap();
+        *lights = lit.collect();
+        self.windows = wins;
+        true
+    }
+
+    /// Brings window `i`'s box up to date in `cache` (kept between ticks):
+    /// the pool's bricks copied in, and the ghosts of coarse bricks without
+    /// cells, worked out again only when a coarse step or a regrid changed
+    /// them (and the box allocated again only when the window moved).
+    pub fn refresh_window(&self, w: &World, i: usize, cache: &mut Option<WindowBox>) {
+        let key = (self.windows[i], self.steps, self.regrids_changed);
+        let [lo, _] = self.windows[i];
+        let key_of = |ww: &World, s: usize| { let lk = ww.index.keys[s]; [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]] };
+        match cache {
+            Some(c) if c.key == key => {
+                let ww = &mut c.world;
+                ww.tick = w.tick;
+                ww.tallies.iter_mut().for_each(|t| *t = Tally::default());
+                for s in 0..ww.bricks() {
+                    let out = &mut ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
+                    match w.index.slot(key_of_k(lo, ww_key(&c.keys, s))) {
+                        Some(ws) => out.copy_from_slice(&w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS]),
+                        None => out.copy_from_slice(&c.saved[c.at[s]..c.at[s] + BRICK_CELLS]),
+                    }
+                }
+            }
+            _ => {
+                let same_box = cache.as_ref().is_some_and(|c| c.key.0 == key.0);
+                let mut ww = if same_box { let mut c = cache.take().unwrap(); c.world.tick = w.tick; c.world.tallies.iter_mut().for_each(|t| *t = Tally::default()); c.world } else { self.window_world(w, i) };
+                let mut saved = Vec::new();
+                let mut at = vec![usize::MAX; ww.bricks()];
+                for s in 0..ww.bricks() {
+                    let k = key_of(&ww, s);
+                    let out = &mut ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
+                    match w.index.slot(k) {
+                        Some(ws) => out.copy_from_slice(&w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS]),
+                        None => {
+                            for (l, o) in out.iter_mut().enumerate() {
+                                let (lx, ly, lz) = World::local_xyz(l);
+                                *o = self.ghost_cell(w, k[0] as usize * B + lx, k[1] as usize * B + ly, k[2] as usize * B + lz);
+                            }
+                            at[s] = saved.len();
+                            saved.extend_from_slice(out);
+                        }
+                    }
+                }
+                let keys = ww.index.keys.clone();
+                *cache = Some(WindowBox { world: ww, keys, at, saved, key });
+            }
+        }
+    }
+
+    /// A coarse cell's background: the gas its children's kept solids hold
+    /// as fresh air at the ambient temperature (what it holds when nothing
+    /// has happened there).
+    pub fn background(&self, w: &World, c: usize) -> Fields {
+        let c3 = self.cxyz(c);
+        let mut f = [0i64; NF];
+        for k in 0..KIDS {
+            let g = kid_xyz(c3, k);
+            let mut cell = crate::world::kept_of(w.get(g[0], g[1], g[2]));
+            let vol = cell.gas_volume_ml(&w.subs);
+            for j in 0..GASES { cell.gas[j] = Mass(FRESH_AIR[j].0 * vol / CELL_VOLUME_ML) }
+            cell.energy = cell.gas_capacity() * w.ambient + cell.latent();
+            for j in 0..GASES { f[j] += cell.gas[j].0 }
+            f[ENERGY] += cell.energy.0;
+        }
+        f
+    }
+
+    /// The first window, if the pool holds any brick.
+    pub fn window_opt(&self) -> Option<[[i32; 3]; 2]> { self.windows.first().copied() }
+
+    /// Window `i` as a box of its own (its cells: the pool's, and ghosts
+    /// for coarse bricks without cells), for radiation and the structure check.
+    pub fn window_world(&self, w: &World, i: usize) -> World {
+        let [lo, hi] = self.windows[i];
+        let d: [usize; 3] = core::array::from_fn(|a| (hi[a] - lo[a] + 1) as usize);
+        let mut ww = World::new(d[0] * B, d[1] * B, d[2] * B, w.seed, w.ambient);
+        ww.tick = w.tick;
+        for s in 0..ww.bricks() {
+            let lk = ww.index.keys[s];
+            let k = [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]];
+            let out = &mut ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
+            match w.index.slot(k) {
+                Some(ws) => out.copy_from_slice(&w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS]),
+                None => for (l, o) in out.iter_mut().enumerate() {
+                    let (lx, ly, lz) = World::local_xyz(l);
+                    *o = self.ghost_cell(w, k[0] as usize * B + lx, k[1] as usize * B + ly, k[2] as usize * B + lz);
+                },
+            }
+        }
+        ww.next.copy_from_slice(&ww.cells);
+        ww
+    }
+
+    /// Takes back what radiation, structure and bodies did in the window:
+    /// refined bricks' cells as they are; whatever changed a coarse
+    /// brick's cells goes to its coarse cells' registers (energy only:
+    /// radiation moves no mass, and coarse bricks hold no bonds).
+    pub fn window_back(&mut self, w: &mut World, wb: &WindowBox, i: usize) {
+        let ww = &wb.world;
+        let [lo, _] = self.windows[i];
+        for s in 0..ww.bricks() {
+            let lk = ww.index.keys[s];
+            let k = [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]];
+            let g = self.gidx(k);
+            let now = &ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
+            let ws = w.index.slot(k);
+            if !self.is_coarse[g] {
+                let ws = ws.expect("a refined brick is resident");
+                w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS].copy_from_slice(now);
+                continue;
+            }
+            for (l, c) in now.iter().enumerate() {
+                let (lx, ly, lz) = World::local_xyz(l);
+                let (x, y, z) = (k[0] as usize * B + lx, k[1] as usize * B + ly, k[2] as usize * B + lz);
+                let was = match ws { Some(ws) => w.cells[ws * BRICK_CELLS + l], None => wb.saved[wb.at[s] + l] };
+                assert_eq!((c.gas, c.water, c.solid, c.substance), (was.gas, was.water, was.solid, was.substance), "the window changed matter in a coarse brick");
+                if c.bonds != was.bonds {
+                    // A bond from a refined cell into the ring's rigid ground broke:
+                    // the kept solid keeps the change, and the brick is refined next.
+                    let ws = ws.expect("only the ring touches refined cells");
+                    w.cells[ws * BRICK_CELLS + l].bonds = c.bonds;
+                    w.next[ws * BRICK_CELLS + l].bonds = c.bonds;
+                    self.touched[g] = true;
+                }
+                let d = (c.thermal().0 + c.nuclear.0) - (was.thermal().0 + was.nuclear.0);
+                if d != 0 { let cc = self.coarse_of(x, y, z); self.register[cc][ENERGY] += d }
+            }
+        }
+    }
+
+    /// Bytes the level state holds (for memory reports): the coarse level's arrays.
+    pub fn bytes(&self) -> usize {
+        let n = self.coarse.len();
+        n * (3 * core::mem::size_of::<Fields>() + core::mem::size_of::<[i64; GASES]>() + 8 + core::mem::size_of::<Geo>() + 4 + 1)
+            + self.flow.vel.len() * 12 + self.flow.pressure.len() * 8 + self.is_coarse.len() * 6
+    }
+}
+
+/// A window's box, kept between ticks (derived: not in the hash or a
+/// checkpoint; rebuilt from the pool whenever it is missing or stale).
+pub struct WindowBox {
+    pub world: World,
+    keys: Vec<[i32; 3]>,
+    /// Per brick of the box: where its ghost cells start in `saved` (a
+    /// coarse brick without cells), else `usize::MAX`.
+    at: Vec<usize>,
+    saved: Vec<Cell>,
+    key: ([[i32; 3]; 2], u64, u64),
+}
+
+#[inline]
+fn ww_key(keys: &[[i32; 3]], s: usize) -> [i32; 3] { keys[s] }
+#[inline]
+fn key_of_k(lo: [i32; 3], lk: [i32; 3]) -> [i32; 3] { [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]] }
+
+fn is_ground(c: &Cell) -> bool { c.substance == STONE || c.substance == SOIL || c.substance == ORE }
+
+/// The cell under (x, y, z) is ground bonded to it.
+fn bonded_ground_below(w: &World, x: usize, y: usize, z: usize) -> bool {
+    let b = w.get(x, y, z - 1);
+    is_ground(b) && b.bonds & crate::cell::BOND_Z != 0
+}
+
+/// Nothing heavier than loose grass rests on (x, y, z).
+fn loose_above(w: &World, x: usize, y: usize, z: usize) -> bool {
+    if z + 1 >= w.nz { return true }
+    let a = w.get(x, y, z + 1);
+    a.substance == NONE || is_ground(a) || (a.substance == GRASS && a.bonds == 0)
+}
+
+/// Whether (x, y, z) is bonded to any neighbour (its own bits are its + faces').
+fn has_bond(w: &World, x: usize, y: usize, z: usize) -> bool {
+    use crate::cell::{BOND_X, BOND_Y, BOND_Z};
+    w.get(x, y, z).bonds != 0
+        || (x > 0 && w.get(x - 1, y, z).bonds & BOND_X != 0)
+        || (y > 0 && w.get(x, y - 1, z).bonds & BOND_Y != 0)
+        || (z > 0 && w.get(x, y, z - 1).bonds & BOND_Z != 0)
 }

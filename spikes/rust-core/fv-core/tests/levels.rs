@@ -276,12 +276,42 @@ fn row3_heat_across_the_edge_in_still_air_is_exact_and_close_to_all_fine() {
 // ───────────────────────────────────────────── rows 6 and 7
 
 /// A warm, sooty puff carried by a 0.7 m/s wind, the levels following it.
-fn plume(order: Order) -> Sim {
+fn plume(order: Order) -> Sim { plume_with(order, false) }
+
+fn plume_with(order: Order, sparse: bool) -> Sim {
     let mut s = air_box(700);
     puff(&mut s, [4, 4, 2], [12, 12, 10], 3_000, 15_000);
     // The puff is faint (3 mg of soot a litre, +15 K): tags to match.
-    s.enable_levels(Params { order, tags: Tags { t_spread: 2_000, soot_spread: 200, ..Tags::default() }, ..Params::default() }, &vec![false; 32]);
+    s.enable_levels(Params { order, sparse, tags: Tags { t_spread: 2_000, soot_spread: 200, ..Tags::default() }, ..Params::default() }, &vec![false; 32]);
     s
+}
+
+/// Rows 6 and 7 on the sparse pool: a plume moving through regrids keeps
+/// every gas exact every tick, the pool and its window follow it, and the
+/// bits don't depend on brick order or threads.
+#[test]
+fn rows6_and_7_on_the_sparse_pool() {
+    let ticks = 200;
+    let hashes = |order: Order, threads: usize| -> (Vec<u64>, usize, usize) {
+        fv_core::world::THREADS.store(threads, core::sync::atomic::Ordering::Relaxed);
+        let mut s = plume_with(order, true);
+        let (mut least, mut most) = (usize::MAX, 0);
+        let h = (1..=ticks).map(|t| {
+            s.step();
+            check(&s, t, true);
+            least = least.min(s.world.bricks());
+            most = most.max(s.world.bricks());
+            s.hash()
+        }).collect();
+        fv_core::world::THREADS.store(0, core::sync::atomic::Ordering::Relaxed);
+        (h, least, most)
+    };
+    let (base, least, most) = hashes(Order::Canonical, 0);
+    assert!(least < 32 && most > least, "the pool follows the plume: {least}…{most} of 32 bricks resident");
+    for (order, threads) in [(Order::Canonical, 0), (Order::Reverse, 0), (Order::Shuffled(7), 1)] {
+        assert_eq!(hashes(order, threads).0, base, "{order:?} on {threads} threads differs");
+    }
+    eprintln!("rows 6 and 7, sparse pool: every gas exact every tick; {least}…{most} of 32 bricks resident; same bits twice, in reverse and shuffled order, on 1 and 4 threads");
 }
 
 #[test]
@@ -367,7 +397,7 @@ impl Burn {
 fn coarse_never_burns(sim: &Sim, t: u64) {
     let l = sim.levels.as_ref().unwrap();
     for b in 0..sim.world.bricks() {
-        if !l.is_coarse[b] { continue }
+        if !l.is_coarse[l.gidx(sim.world.index.keys[b])] { continue }
         assert!(sim.world.cells[b * BRICK_CELLS..(b + 1) * BRICK_CELLS].iter().all(|c| !c.lit && c.flame.0 == 0), "tick {t}: a coarse brick burns");
     }
 }
@@ -458,7 +488,7 @@ fn never_coarse_near_fire(sim: &Sim, t: u64) {
     let l = sim.levels.as_ref().unwrap();
     if l.sub != 0 { return }
     let near = l.near_fire(&sim.world);
-    for b in 0..sim.world.bricks() { assert!(!(near[b] && l.is_coarse[b]), "tick {t}: brick {b} is coarse within a fire's reach") }
+    for b in 0..l.box_bricks() { assert!(!(near[b] && l.is_coarse[b]), "tick {t}: brick {b} is coarse within a fire's reach") }
 }
 
 /// The all-10 cm fire at tick `t` (re-run; the fire is deterministic).
@@ -584,7 +614,7 @@ impl StripBurn {
 /// nearest: where the coarse region starts.
 fn coarse_starts_at(sim: &Sim) -> Option<i32> {
     let l = sim.levels.as_ref().unwrap();
-    (0..sim.world.bricks()).filter(|&b| l.is_coarse[b]).map(|b| sim.world.index.keys[b][0]).min()
+    (0..l.box_bricks()).filter(|&b| l.is_coarse[b]).map(|b| l.gkey(b)[0]).min()
 }
 
 /// Runs the strip all at 10 cm and with levels side by side, and asserts
@@ -594,12 +624,16 @@ fn coarse_starts_at(sim: &Sim) -> Option<i32> {
 /// AMR tick − all-10 cm tick: mean within ±2 coarse steps = 8 ticks, each
 /// within ±12 = 48 ticks, as row 5); and a real coarse share all along
 /// (`min_share`: the least share of bricks coarse at any coarse step's end).
-fn strip_row4(s: Strip, name: &str, min_share: f64) {
+fn strip_row4(s: Strip, name: &str, min_share: f64) { strip_row4_with(s, name, min_share, false) }
+
+/// [`strip_row4`], with the levels on the sparse pool or not.
+fn strip_row4_with(s: Strip, name: &str, min_share: f64, sparse: bool) {
+    let ring = std::env::var("RING").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let mut fine = s.sim();
     let mut amr = s.sim();
     let nb = s.bricks();
     let start: Vec<bool> = amr.world.index.keys.iter().map(|k| k[0] >= s.coarse_from).collect();
-    amr.enable_levels(Params::default(), &start);
+    amr.enable_levels(Params { sparse, ring, ..Params::default() }, &start);
     let (mut fb, mut ab) = (StripBurn::new(&fine), StripBurn::new(&amr));
     let (mut fine_ms, mut amr_ms) = (0f64, 0f64);
     let (mut coarse_sum, mut coarse_min, mut coarse_steps) = (0u64, usize::MAX, 0u64);
@@ -678,5 +712,145 @@ fn row4_at_scale_long_strip() {
 fn explore_strip() {
     let v = |k: &str, d: i64| std::env::var(k).ok().map(|s| s.parse().unwrap()).unwrap_or(d);
     let s = Strip { nx: v("NX", 128) as usize, nz: v("NZ", 16) as usize, wind: v("WIND", 1_000), ticks: v("TICKS", 400) as u64, coarse_from: v("FROM", 2) as i32 };
-    strip_row4(s, "explore", 0.0);
+    strip_row4_with(s, "explore", 0.0, v("SPARSE", 0) != 0);
+}
+
+/// The sparse pool with every brick resident (a ring wider than the box)
+/// gives exactly the whole box's bits: the pool, its window and the ghosts
+/// made from kept solids change nothing by themselves.
+#[test]
+fn the_sparse_pool_holding_every_brick_gives_the_whole_box_bits() {
+    let s = Strip { nx: 128, nz: 16, wind: 1_000, ticks: 160, coarse_from: 2 };
+    let (mut a, mut b) = (s.sim(), s.sim());
+    let start: Vec<bool> = a.world.index.keys.iter().map(|k| k[0] >= s.coarse_from).collect();
+    a.enable_levels(Params::default(), &start);
+    b.enable_levels(Params { sparse: true, ring: 99, ..Params::default() }, &start);
+    for t in 1..=s.ticks {
+        a.step();
+        b.step();
+        check(&b, t, false);
+        assert_eq!(a.hash(), b.hash(), "tick {t}: the sparse pool holding every brick differs");
+    }
+    assert!(a.levels.as_ref().unwrap().coarse_bricks() > 0, "some bricks stay coarse");
+}
+
+/// Checkpoints of the sparse pool (its resident bricks, kept solids,
+/// window, window flow and light): a fire on a strip, checkpointed at
+/// several ticks (mid coarse step and at a step's end, with kept bricks
+/// and the window part of the box), carries on with the same bits.
+#[test]
+fn a_sparse_pool_checkpoint_carries_on_identically() {
+    let s = Strip { nx: 128, nz: 16, wind: 1_000, ticks: 0, coarse_from: 2 };
+    let mut a = s.sim();
+    let start: Vec<bool> = a.world.index.keys.iter().map(|k| k[0] >= s.coarse_from).collect();
+    a.enable_levels(Params { sparse: true, ..Params::default() }, &start);
+    let (mut mid, mut end) = (0, 0);
+    let mut t = 0u64;
+    for at in [37u64, 64, 101, 140] {
+        while t < at { a.step(); t += 1 }
+        let l = a.levels.as_ref().unwrap();
+        assert!(!a.world.kept.is_empty() && a.world.bricks() < l.box_bricks(), "tick {t}: some bricks hold only kept solids");
+        if l.sub != 0 { mid += 1 } else { end += 1 }
+        let bytes = fv_core::checkpoint::export(&a);
+        let mut b = fv_core::checkpoint::import(&bytes);
+        assert_eq!(a.hash(), b.hash(), "tick {t}: the checkpoint");
+        assert_eq!(fv_core::checkpoint::export(&b), bytes, "tick {t}: the checkpoint again");
+        for u in 1..=12 {
+            a.step();
+            b.step();
+            t += 1;
+            assert_eq!(a.hash(), b.hash(), "tick {u} after the checkpoint at {}", at);
+            check(&b, u, false);
+        }
+    }
+    assert!(mid > 0 && end > 0, "checkpoints mid coarse step ({mid}) and at a step's end ({end})");
+}
+
+/// Two fires 100 m apart on a 128 m strip, on the sparse pool: each gets
+/// its own window (the 100 m between them stay coarse, with no 10 cm
+/// cells), and they hold what each holds alone, not the gap between them.
+#[test]
+fn two_fires_far_apart_get_a_window_each() {
+    let s = Strip { nx: 1_280, nz: 16, wind: 1_000, ticks: 0, coarse_from: 2 };
+    let run = |fires: &[usize]| -> (Sim, usize) {
+        let mut sim = s.sim();
+        sim.queue.clear();
+        let mut seq = 0;
+        for t in 0..100 { for &x0 in fires { for y in 0..Strip::NY { for x in x0..x0 + 2 {
+            seq += 1;
+            sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: 0, energy: joules(400) } });
+        }}}}
+        // Coarse except around each fire.
+        let start: Vec<bool> = sim.world.index.keys.iter().map(|k| fires.iter().all(|&x0| (k[0] - (x0 / 8) as i32).abs() > 1)).collect();
+        sim.enable_levels(Params { sparse: true, ..Params::default() }, &start);
+        let mut most = 0;
+        for t in 1..=200 {
+            sim.step();
+            check(&sim, t, false);
+            most = most.max(sim.world.bricks());
+        }
+        (sim, most)
+    };
+    let (one, most1) = run(&[2]);
+    let (_, most1b) = run(&[1_002]);
+    let (two, most2) = run(&[2, 1_002]);
+    let l = two.levels.as_ref().unwrap();
+    assert_eq!(l.windows.len(), 2, "a window per fire: {:?}", l.windows);
+    assert_eq!(one.levels.as_ref().unwrap().windows.len(), 1);
+    let span = |w: &[[i32; 3]; 2]| (w[1][0] - w[0][0] + 1) as usize;
+    assert!(l.windows.iter().all(|w| span(w) < 20), "neither window spans the gap: {:?}", l.windows);
+    assert!(most2 <= most1 + most1b + 4, "two fires hold what each holds alone: {most2} vs {most1} + {most1b}");
+    eprintln!("two fires 100 m apart: windows {:?}; most bricks resident {most2} (each alone: {most1}, {most1b}) of {}", l.windows, l.box_bricks());
+}
+
+/// A valley's ground (bonded rock and soil under grass) goes coarse on the
+/// sparse pool as rigid ground: most of the valley holds no 10 cm cells,
+/// while the tree, post, wall, crib and radioactive ore stay refined, and
+/// the books stay exact.
+#[test]
+fn a_valley_s_ground_goes_coarse_on_the_sparse_pool() {
+    let v = fv_core::scene::valley(5, 128, 32, 60);
+    // An overcast night: the sky as warm as the air, so the ground has no
+    // reason to differ from it (a clear night's chill or the sun's warmth
+    // are temperature differences the regrid keeps at 10 cm, as it should).
+    let mut sim = Sim::new(v.world, Sky { clear: false, ..Sky::NIGHT });
+    let n = sim.world.bricks();
+    sim.enable_levels(Params { sparse: true, ..Params::default() }, &vec![false; n]);
+    // Everything that may go coarse, at once.
+    set_coarse(&mut sim, &vec![true; n]);
+    let mut ground_coarse = 0;
+    for t in 1..=120 {
+        sim.step();
+        check(&sim, t, false);
+    }
+    let l = sim.levels.as_ref().unwrap();
+    // Bricks holding ground, and those of them coarse (with or without 10 cm cells).
+    let mut ground_bricks = 0;
+    for g in 0..l.box_bricks() {
+        let k = l.gkey(g);
+        let mut stone = false;
+        match sim.world.index.slot(k) {
+            Some(s) => stone = sim.world.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS].iter().any(|c| c.substance == STONE || c.substance == SOIL),
+            None => sim.world.kept[&k].each(|c, _| stone |= c.substance == STONE || c.substance == SOIL),
+        }
+        if stone { ground_bricks += 1; if l.is_coarse[g] { ground_coarse += 1 } }
+    }
+    let n = l.box_bricks();
+    eprintln!("valley: {} of {n} bricks coarse, {} resident, {ground_coarse} of {ground_bricks} bricks of ground coarse, {} without 10 cm cells, windows {:?}", l.coarse_bricks(), sim.world.bricks(), sim.world.kept.len(), l.windows);
+    assert!(ground_coarse * 2 >= ground_bricks, "most of the ground goes coarse: {ground_coarse} of {ground_bricks} bricks");
+    assert!(l.coarse_bricks() * 2 >= n, "most of the valley is coarse: {} of {n}", l.coarse_bricks());
+}
+
+/// Row 4 at scale on the sparse pool: only refined bricks and the ring
+/// of coarse bricks around them hold 10 cm cells; the same asserts.
+#[test]
+fn row4_at_scale_on_the_sparse_pool() {
+    strip_row4_with(Strip { nx: 128, nz: 16, wind: 1_000, ticks: 400, coarse_from: 2 }, "row 4, 12.8 m, sparse pool", 0.2, true);
+}
+
+/// The 25.6 m strip on the sparse pool (`#[ignore]`d: about 2 min).
+#[test]
+#[ignore]
+fn row4_at_scale_long_strip_on_the_sparse_pool() {
+    strip_row4_with(Strip { nx: 256, nz: 16, wind: 1_000, ticks: 1_000, coarse_from: 2 }, "row 4, 25.6 m, sparse pool", 0.2, true);
 }
