@@ -1,0 +1,247 @@
+//! Work order 9: the 3-D shower over the generated valley.
+//!
+//! `cargo run --release --bin shower -- [--dx 409600|102400] [--n COLUMNS] [--start 10] [--hours 6] [--seed 1] [--frames DIR] [--every MIN]`
+//!
+//! A closed box of air over the generator's terrain, still at the start,
+//! with Weisman & Klemp's (1982) sounding (θ = 300 K + 43 K·(z/12 km)^1.25,
+//! relative humidity 1 − 0.75·(z/12 km)^1.25, vapour capped at
+//! `--qmax` g/kg, 14 by default). The sun heats the ground from `--start`
+//! hours (local solar time). Nothing else: no scheduled rain, no bubbles.
+//! Books are checked every step; the run stops on any gap.
+
+use std::io::Write;
+use std::time::Instant;
+use water::air3d::{stretched_levels, Air};
+use water::moist3d::Moist;
+use water::press3d::Solver;
+use water::shower::Shower;
+use water::terrain::{generator, sample};
+use water::Grid;
+
+fn arg(args: &[String], k: &str) -> Option<String> { args.iter().position(|a| a == k).map(|i| args[i + 1].clone()) }
+
+/// Weisman & Klemp (1982): θ(z) K, RH(z), z in m.
+fn wk_theta(z: f64) -> f64 { if z <= 12_000.0 { 300.0 + 43.0 * (z / 12_000.0).powf(1.25) } else { 343.0 * (9.81 * (z - 12_000.0) / (1004.0 * 213.0)).exp() } }
+fn wk_rh(z: f64) -> f64 { if z <= 12_000.0 { 1.0 - 0.75 * (z / 12_000.0).powf(1.25) } else { 0.25 } }
+
+pub fn build(dx: i64, n: usize, seed: u64, start_h: f64, qmax: f64) -> (Shower, Vec<i64>) {
+    // Terrain: the generator sampled every 102.4 m (1 024 cells of 10 cm).
+    let s = (dx / 102_400) as usize;
+    let gen = generator(seed);
+    let lat = sample(&gen, 0, 0, n * s, 1_024);
+    let mut grid = Grid::from_samples(n, n, s, &lat.ground, dx, (s * s).max(1), s.max(1));
+    let sample_area = 102_400i64 * 102_400;
+    let mut ground = vec![0i64; n * n];
+    for j in 0..n { for i in 0..n {
+        let mut m = 0;
+        let mut h = 0;
+        for yy in 0..s { for xx in 0..s { let k = (j * s + yy) * n * s + i * s + xx; m += lat.water[k] * sample_area; h += lat.ground[k] } }
+        grid.m[j * n + i] = m;
+        ground[j * n + i] = h / (s * s) as i64;
+    }}
+    // Levels: brief 17's 24 stretched ones at 409.6 m; each split in four at 102.4 m.
+    let f = 409_600 / dx;
+    let dz: Vec<i64> = stretched_levels().iter().flat_map(|&d| std::iter::repeat(d / f).take(f as usize)).collect();
+    let nz = dz.len();
+    let solid: Vec<bool> = (0..n * n * nz).map(|i| { let (c, z) = (i / nz, i % nz); let top: i64 = dz[..z].iter().sum::<i64>() + dz[z] / 2; top < ground[c] / 1_000 }).collect();
+    let th = |z_mm: f64| wk_theta(z_mm / 1000.0);
+    let mut air = Air::new_sounding(n, n, dx, dz, solid, false, &th, Solver::Mg { pre: 1, post: 1 }, 1_000_000);
+    air.max_iters = 8; // decision 17.7: cap at 8 cycles
+    // Vapour from the sounding's relative humidity at the base state's T and p.
+    let mo0 = Moist::new(&air, vec![0; nz]);
+    let qv0: Vec<i64> = (0..nz).map(|k| {
+        let t = (air.cpi[k] as f64 / 1004.0) * wk_theta(air.zc[k] as f64 / 1000.0); // mK: θ·π
+        let qs = mo0.qsat(t as i64, k, 0) as f64; // ppb
+        (wk_rh(air.zc[k] as f64 / 1000.0) * qs).min(qmax * 1e6) as i64
+    }).collect();
+    let mo = Moist::new(&air, qv0.clone());
+    for i in 0..air.m.len() {
+        if air.solid[i] { continue }
+        let q = (air.m[i] as i128 * qv0[i % nz] as i128 / 1_000_000_000) as i64;
+        mo.add_vapour(&mut air, i, q);
+    }
+    air.qbase = qv0;
+    air.moist = Some(Box::new(mo));
+    // Soil water from the terrain: low ground wetter (field capacity in the
+    // river's valley), the highest ground at 30 % of it.
+    let (hmin, hmax) = (*ground.iter().min().unwrap(), *ground.iter().max().unwrap());
+    let wet: Vec<i64> = ground.iter().map(|&h| 300 + 700 * (hmax - h) / (hmax - hmin).max(1)).collect();
+    let t0 = (start_h * 3_600_000.0) as i64;
+    let sh = Shower::new(air, grid, &ground, &wet, 288_150, t0);
+    (sh, ground)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let dx: i64 = arg(&args, "--dx").map(|v| v.parse().unwrap()).unwrap_or(409_600);
+    let n: usize = arg(&args, "--n").map(|v| v.parse().unwrap()).unwrap_or(40);
+    let seed: u64 = arg(&args, "--seed").map(|v| v.parse().unwrap()).unwrap_or(1);
+    let start_h: f64 = arg(&args, "--start").map(|v| v.parse().unwrap()).unwrap_or(10.0);
+    let hours: f64 = arg(&args, "--hours").map(|v| v.parse().unwrap()).unwrap_or(6.0);
+    let qmax: f64 = arg(&args, "--qmax").map(|v| v.parse().unwrap()).unwrap_or(14.0);
+    let every_min: i64 = arg(&args, "--every").map(|v| v.parse().unwrap()).unwrap_or(10);
+    let frames = arg(&args, "--frames");
+    let dt_max = if dx >= 409_600 { 15_000 } else { 4_000 };
+    let (mut sh, ground) = build(dx, n, seed, start_h, qmax);
+    let nz = sh.air.nz;
+    let km2 = (n as f64 * dx as f64 / 1e6).powi(2);
+    println!("shower: {n}² columns of {} m ({km2:.0} km²), {nz} levels, seed {seed}, start {start_h} h, {hours} h, sounding Weisman & Klemp 1982 (q_v ≤ {qmax} g/kg)", dx as f64 / 1000.0);
+    println!("ground {:.0}..{:.0} m; solid cells {}", *ground.iter().min().unwrap() as f64 / 1e6, *ground.iter().max().unwrap() as f64 / 1e6, sh.air.solid.iter().filter(|&&s| s).count());
+    let (m0, e0, _) = sh.air.total();
+    let w_total0 = sh.air_water() + sh.ground_water();
+    let gw0 = sh.ground_water();
+    let aw0 = sh.air_water();
+    let fe0 = sh.ground_energy();
+    let end = sh.t + (hours * 3_600_000.0) as i64;
+    let mut next_report = sh.t;
+    let mut frame = 0usize;
+    if let Some(d) = &frames { std::fs::create_dir_all(d).unwrap() }
+    let wall = Instant::now();
+    let mut first_cloud: Option<i64> = None;
+    let mut first_rain: Option<i64> = None;
+    let mut steps = 0u64;
+    let mut ns_steps = 0u128;
+    let mut max_cap = 0u32;
+    let mut rain_frame = vec![0i64; n * n];
+    let mut rain_total = vec![0i64; n * n];
+    while sh.t < end {
+        let dt = sh.air.max_dt(dt_max).min(end - sh.t);
+        let ts = Instant::now();
+        sh.step(dt);
+        ns_steps += ts.elapsed().as_nanos();
+        steps += 1;
+        max_cap = max_cap.max(sh.air.last.iters);
+        for (c, l) in sh.moist().landed.iter().enumerate() { rain_frame[c] += l.0; rain_total[c] += l.0 }
+        // ---- books, every step ----
+        let mo = sh.moist().books;
+        let (m, e, aw) = sh.air.total();
+        assert_eq!(m, m0, "air mass");
+        assert_eq!(e + sh.air.books.work, e0 + mo.from_surface_e - mo.to_ground_e, "air energy");
+        assert_eq!(aw, aw0 + mo.from_surface_m - mo.to_ground_m, "air water");
+        let b = sh.books;
+        assert_eq!(sh.ground_water(), gw0 + b.landed_m - b.evap_open - b.evap_soil, "ground water");
+        assert_eq!(aw + sh.ground_water(), w_total0, "total water across air and ground");
+        assert_eq!(sh.ground_energy(), fe0 + b.landed_e - b.evap_e_ground - b.edge_e, "ground enthalpy");
+        assert_eq!(mo.to_ground_m, b.landed_m, "landed = left the air");
+        assert!(sh.air.m.iter().zip(&sh.air.solid).all(|(&v, &s)| s || v > 0), "a cell emptied of air");
+        assert!(sh.air.q.iter().chain(&sh.air.qc).chain(&sh.air.qr).all(|&v| v >= 0), "negative water in the air");
+        assert!(sh.grid.m.iter().chain(&sh.soil.w).chain(&sh.frost.snow).all(|&v| v >= 0), "negative water on the ground");
+        let qcmax = sh.air.qc.iter().zip(&sh.air.m).map(|(&c, &m)| if m > 0 { c as i128 * 1_000_000 / m as i128 } else { 0 }).max().unwrap();
+        if first_cloud.is_none() && qcmax >= 100 { first_cloud = Some(sh.t); println!("first cloud (q_c ≥ 0.1 g/kg) at {}", hm(sh.t)) }
+        if first_rain.is_none() && mo.to_ground_m > 0 { first_rain = Some(sh.t); println!("first precipitation on the ground at {}", hm(sh.t)) }
+        if sh.t >= next_report {
+            next_report += every_min * 60_000;
+            let cloud: i128 = sh.air.qc.iter().map(|&v| v as i128).sum();
+            let prec: i128 = sh.air.qr.iter().map(|&v| v as i128).sum();
+            let wmax = *sh.air.w.iter().max().unwrap() as f64 / 1000.0;
+            let a_km2 = km2 * 1e6; // m²
+            let mm = |ug: i128| ug as f64 / 1e9 / a_km2; // µg → mm over the domain
+            let wet = (0..n * n).filter(|&c| sh.grid.m[c] > 0 || sh.frost.snow[c] > 0).count();
+            let snow: i128 = sh.frost.snow.iter().map(|&v| v as i128).sum();
+            println!("{} dt {:>5} ms  w max {:5.1} m/s  q_c max {:5.2} g/kg  cloud {:.3} mm  precip aloft {:.3} mm  landed {:.3} mm (snow {:.3})  evaporated {:.3} mm  wet columns {}  solve {:.2} cycles/step  {:.0} ns/cell-step",
+                hm(sh.t), dt, wmax, qcmax as f64 / 1000.0, mm(cloud), mm(prec), mm(b.landed_m), mm(snow), mm(b.evap_open + b.evap_soil), wet,
+                sh.air.iters_total as f64 / sh.air.steps as f64, ns_steps as f64 / steps as f64 / (n * n * nz) as f64);
+        }
+        if let Some(d) = &frames {
+            if sh.t >= (frame as i64 + 1) * 120_000 + (start_h * 3_600_000.0) as i64 - 120_000 {
+                write_frame(&sh, &ground, &rain_frame, &format!("{d}/{:05}.ppm", frame));
+                rain_frame.iter_mut().for_each(|v| *v = 0);
+                frame += 1;
+            }
+        }
+    }
+    let cells = (n * n * nz) as f64;
+    let ns_cell = ns_steps as f64 / steps as f64 / cells;
+    let dt_mean = (sh.t - (start_h * 3_600_000.0) as i64) as f64 / steps as f64;
+    let per_tick_km2 = ns_steps as f64 / steps as f64 / km2 * 50.0 / dt_mean / 1000.0; // µs per km² per 50 ms tick
+    let mo = sh.moist().books;
+    println!("done: {steps} steps (mean {:.1} s), wall {:.1} s; {:.0} ns per cell-step; {:.3} µs per km² per 50 ms tick; solve {:.2} cycles/step (max {max_cap}); books exact every step",
+        dt_mean / 1000.0, wall.elapsed().as_secs_f64(), ns_cell, per_tick_km2, sh.air.iters_total as f64 / sh.air.steps as f64);
+    println!("processes (t): condensed {:.1}, cloud re-evaporated {:.1}, autoconverted {:.1}, accreted {:.1}, precipitation evaporated {:.1}, landed {:.1} (snow {:.1}), evaporated from the ground {:.1}",
+        mo.condensed as f64 / 1e12, mo.cloud_evap as f64 / 1e12, mo.auto as f64 / 1e12, mo.accr as f64 / 1e12, mo.rain_evap as f64 / 1e12, sh.books.landed_m as f64 / 1e12, sh.books.landed_snow_m as f64 / 1e12, (sh.books.evap_open + sh.books.evap_soil) as f64 / 1e12);
+    // Where the rain fell, and what is left aloft.
+    let a_m2 = (dx as f64 / 1000.0).powi(2);
+    let mut mm: Vec<f64> = rain_total.iter().map(|&v| v as f64 / 1e9 / a_m2).collect();
+    mm.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let wet = mm.iter().filter(|&&v| v >= 0.1).count();
+    println!("rain on the ground: max {:.1} mm, median {:.2} mm, columns with ≥ 0.1 mm {} of {} ({:.0} %)", mm[mm.len() - 1], mm[mm.len() / 2], wet, mm.len(), 100.0 * wet as f64 / mm.len() as f64);
+    let a = &sh.air;
+    let mo = sh.moist();
+    println!("profile at the end (domain means): z km | q_v g/kg | q_c g/kg | precip g/kg | ice share | T °C");
+    for z in (0..nz).step_by((nz / 12).max(1)) {
+        let cells: Vec<usize> = (0..n * n).map(|c| c * nz + z).filter(|&i| !a.solid[i]).collect();
+        let md: f64 = cells.iter().map(|&i| a.m[i] as f64).sum();
+        let s = |v: &Vec<i64>| cells.iter().map(|&i| v[i] as f64).sum::<f64>() / md * 1000.0;
+        let (tsum, fsum) = cells.iter().fold((0.0, 0.0), |(t, f), &i| { let (tt, ff) = mo.temp(a, i); (t + tt as f64, f + ff as f64) });
+        println!("{:5.2} | {:6.2} | {:6.3} | {:6.3} | {:5.2} | {:6.1}", a.zc[z] as f64 / 1e6, s(&a.q), s(&a.qc), s(&a.qr), fsum / cells.len() as f64 / 1000.0, tsum / cells.len() as f64 / 1000.0 - 273.15);
+    }
+}
+
+fn hm(t: i64) -> String { format!("{:02}:{:02}", t / 3_600_000, t / 60_000 % 60) }
+
+/// A frame: left, a vertical west–east cut through the row with the most
+/// condensate (cloud white, rain blue, snow and ice pale; intensities on a
+/// square-root scale); right, the view from above: terrain, standing water
+/// darkening it, rain reaching the ground since the last frame in bright
+/// blue, and cloud (its water path) in white over it.
+fn write_frame(sh: &Shower, ground: &[i64], rain: &[i64], path: &str) {
+    let a = &sh.air;
+    let (n, nz) = (a.nx, a.nz);
+    let mo = sh.moist();
+    let px = (480 / n).max(1);
+    let h = 480usize;
+    let ztop: i64 = a.dz.iter().sum();
+    let w = n * px * 2 + 8;
+    let mut img = vec![[20u8, 20, 20]; w * h];
+    let a_m2 = (a.dx as f64 / 1000.0).powi(2);
+    let path_of = |i: usize, j: usize, f: &dyn Fn(usize) -> i64| -> f64 { (0..nz).map(|z| f(a.ci(i, j, z)) as f64).sum::<f64>() / 1e9 / a_m2 };
+    let y = (0..n).max_by_key(|&j| (0..n).map(|i| (path_of(i, j, &|c| a.qc[c] + a.qr[c]) * 1e6) as i64).sum::<i64>()).unwrap();
+    for x in 0..n { for z in 0..nz {
+        let i = a.ci(x, y, z);
+        let z0: i64 = a.dz[..z].iter().sum();
+        let (r0, r1) = ((h as i64 - (z0 + a.dz[z]) * h as i64 / ztop) as usize, (h as i64 - z0 * h as i64 / ztop) as usize);
+        let col = if a.solid[i] { [90, 70, 40] } else {
+            let md = a.m[i].max(1) as f64;
+            let qc = a.qc[i] as f64 / md * 1000.0; // g/kg
+            let qr = a.qr[i] as f64 / md * 1000.0;
+            let (_, f) = mo.temp(a, i);
+            let ice = f as f64 / 1000.0;
+            let cl = (qc / 0.5).min(1.0).sqrt();
+            let pr = (qr / 1.0).min(1.0).sqrt();
+            let sky = [105.0, 150.0, 215.0];
+            let cloud = [250.0 - 15.0 * ice, 250.0, 252.0];
+            let mut c = [0.0; 3];
+            for k in 0..3 { c[k] = sky[k] * (1.0 - cl) + cloud[k] * cl }
+            let prc = [40.0 + 170.0 * ice, 70.0 + 150.0 * ice, 170.0 + 70.0 * ice];
+            for k in 0..3 { c[k] = c[k] * (1.0 - 0.75 * pr) + prc[k] * 0.75 * pr }
+            [c[0] as u8, c[1] as u8, c[2] as u8]
+        };
+        for r in r0..r1.min(h) { for xx in 0..px { img[r * w + x * px + xx] = col } }
+    }}
+    let (hmin, hmax) = (*ground.iter().min().unwrap(), *ground.iter().max().unwrap());
+    let ox = n * px + 8;
+    let sc = h / n;
+    for j in 0..n { for i in 0..n {
+        let c = j * n + i;
+        let g = (ground[c] - hmin) as f64 / (hmax - hmin).max(1) as f64;
+        let mut col = [80.0 + 80.0 * g, 120.0 + 50.0 * g, 55.0 + 35.0 * g];
+        let depth_mm = sh.grid.m[c] as f64 / 1e9 / a_m2; // kg/m² = mm
+        let wv = (depth_mm / 5.0).min(1.0).sqrt();
+        for k in 0..3 { col[k] = col[k] * (1.0 - 0.75 * wv) + [35.0, 55.0, 95.0][k] * 0.75 * wv }
+        if sh.frost.snow[c] > 0 { col = [235.0, 240.0, 250.0] }
+        let rr_mm = rain[c] as f64 / 1e9 / a_m2; // mm since the last frame
+        let rv = (rr_mm / 1.0).min(1.0).sqrt();
+        for k in 0..3 { col[k] = col[k] * (1.0 - 0.8 * rv) + [60.0, 140.0, 255.0][k] * 0.8 * rv }
+        let cwp = path_of(i, j, &|c| a.qc[c]); // kg/m²
+        let cl = (cwp / 0.3).min(1.0).sqrt();
+        for k in 0..3 { col[k] = col[k] * (1.0 - 0.85 * cl) + 248.0 * 0.85 * cl }
+        let rr = h - (j + 1) * sc;
+        for r in rr..rr + sc { for xx in 0..sc { if ox + i * sc + xx < w { img[r * w + ox + i * sc + xx] = [col[0] as u8, col[1] as u8, col[2] as u8] } } }
+    }}
+    let r = h - (y + 1) * sc + sc / 2;
+    for x in ox..w { if x % 6 < 3 { img[r * w + x] = [255, 80, 80] } }
+    let mut f = std::fs::File::create(path).unwrap();
+    write!(f, "P6\n{w} {h}\n255\n").unwrap();
+    let bytes: Vec<u8> = img.iter().flat_map(|p| p.iter().cloned()).collect();
+    f.write_all(&bytes).unwrap();
+}

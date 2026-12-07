@@ -94,7 +94,7 @@ pub struct Air {
     kx: Vec<i64>,
     kz: Vec<i64>,
     /// c_p·π per level, mJ/(kg·K); base state's e/m per level, mJ/kg.
-    cpi: Vec<i64>,
+    pub cpi: Vec<i64>,
     pub abase: Vec<i64>,
     /// Inflow vapour, parts per 10⁹ of air, per level.
     pub qbase: Vec<i64>,
@@ -120,6 +120,9 @@ pub struct Air {
     /// Energy by a limited second-order flux (MUSCL, MC limiter) instead of donor cell.
     pub second_order: bool,
     pub systems: Vec<(Vec<i64>, Vec<i64>, Vec<i64>)>,
+    /// Moisture physics (`crate::moist3d`), run after transport each step;
+    /// when set, buoyancy is the moist one (virtual θ and condensate loading).
+    pub moist: Option<Box<crate::moist3d::Moist>>,
 }
 
 /// 24 levels to ~10 km: 120 m at the ground, ×1.1 a level, at most 800 m.
@@ -131,6 +134,13 @@ impl Air {
     /// Still air over the base state: θ̄(z) = θ₀ + `lapse_mk_per_km`·z
     /// (0: neutral), hydrostatic, p = 1000 hPa at z = 0.
     pub fn new(nx: usize, ny: usize, dx: i64, dz: Vec<i64>, solid: Vec<bool>, open: bool, lapse_mk_per_km: i64, solver: Solver, tol_ppb: i64) -> Air {
+        let th = move |z_mm: f64| (THETA0 as f64 + lapse_mk_per_km as f64 * z_mm / 1e6) / 1000.0;
+        Air::new_sounding(nx, ny, dx, dz, solid, open, &th, solver, tol_ppb)
+    }
+
+    /// Still air over a base state with potential temperature `theta(z)`
+    /// (z in mm, θ in K), hydrostatic, p = 1000 hPa at z = 0.
+    pub fn new_sounding(nx: usize, ny: usize, dx: i64, dz: Vec<i64>, solid: Vec<bool>, open: bool, theta: &dyn Fn(f64) -> f64, solver: Solver, tol_ppb: i64) -> Air {
         let nz = dz.len();
         let n = nx * ny * nz;
         let mut zc = vec![0i64; nz];
@@ -138,7 +148,6 @@ impl Air {
         for k in 0..nz { zc[k] = top + dz[k] / 2; top += dz[k] }
         // Base state, set up once in f64 (in the engine: baked constants).
         let cp = CP as f64;
-        let theta = |z_mm: f64| (THETA0 as f64 + lapse_mk_per_km as f64 * z_mm / 1e6) / 1000.0;
         let pi_at = |z_mm: f64| { // integrate dπ/dz = −g/(c_p θ̄)
             let steps = 400;
             let h = z_mm / 1000.0 / steps as f64;
@@ -181,7 +190,7 @@ impl Air {
             u: vec![0; (nx + 1) * ny * nz], v: vec![0; nx * (ny + 1) * nz], w: vec![0; nx * ny * (nz + 1)],
             psi: vec![0; n], kx, kz, cpi, abase, qbase: vec![0; nz], wind: vec![0; nz],
             books: Books::default(), tol, tol_ppb, solver, warm: true, max_iters: 200_000,
-            last: SolveStats::default(), ns_solve: 0, ns_total: 0, iters_total: 0, steps: 0, worst_ppm: 0.0, keep: false, systems: vec![], second_order: true,
+            last: SolveStats::default(), ns_solve: 0, ns_total: 0, iters_total: 0, steps: 0, worst_ppm: 0.0, keep: false, systems: vec![], second_order: true, moist: None,
         }
     }
 
@@ -238,12 +247,14 @@ impl Air {
         self.correct(&mut f);
         self.limit(&mut f);
         self.transport(&f, dt);
+        if let Some(mut mo) = self.moist.take() { mo.micro(self, dt); self.moist = Some(mo) }
         self.steps += 1;
         self.ns_total += t0.elapsed().as_nanos();
     }
 
     /// θ′ used for buoyancy per cell, mK (0 in solid cells).
     pub fn buoyancy_mk(&self) -> Vec<i64> {
+        if let Some(mo) = &self.moist { return mo.buoyancy_mk(self) }
         (0..self.m.len()).map(|i| if self.solid[i] { 0 } else { self.theta_mk(i) }).collect()
     }
 

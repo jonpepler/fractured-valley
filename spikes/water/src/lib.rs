@@ -35,9 +35,11 @@ pub mod atmos;
 pub mod ice;
 pub mod layers;
 pub mod levels;
+pub mod moist3d;
 pub mod pools;
 pub mod press3d;
 pub mod pressure;
+pub mod shower;
 pub mod soil;
 pub mod terrain;
 
