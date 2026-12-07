@@ -108,3 +108,35 @@ fn masonry_fails_at_its_mortar_when_undermined() {
     // A 2 m span of brick on 0.5 MPa mortar holds its own weight: masonry arches.
     assert!(broke.is_empty() || at_mortar == broke.len(), "if anything gives, it's the mortar");
 }
+
+/// Bonds between cells of coarse bricks (the sparse pool's kept solids,
+/// `fixed`) never break in the structure check: a coarse brick without
+/// cells has nowhere to keep the change (`Levels::window_back` panicked,
+/// "only the ring touches refined cells", when one did).
+#[test]
+fn bonds_between_coarse_kept_solids_never_break() {
+    // The charred post of the test above, with its charred part and all above
+    // it held as a coarse brick's kept solids over refined cells below (a
+    // window whose bottom ring is refined). Those kept solids don't change
+    // while coarse, so no bond between two of them may break, though the
+    // whole box, checked as cells, gives way.
+    let fixed = |_: usize, _: usize, z: usize| z >= 4;
+    let mut w = post_with_block(1);
+    let mut gave_way = false;
+    for _ in 1..=300 {
+        for z in 4..7 { for y in 7..9 {
+            for (x, rate) in [(7usize, 100i64), (8, 50)] {
+                let c = w.get_mut(x, y, z);
+                let gone = c.solid[VOLATILE].0 * rate / 1000;
+                c.solid[VOLATILE].0 -= gone;
+                c.solid[CHAR].0 += gone / 5 - c.solid[CHAR].0 * rate / 2000;
+            }
+        }}
+        let mut held = w.clone();
+        let report = fv_core::structure::settle_with(&mut held, Some(&fixed), None);
+        let inside: Vec<_> = report.broke.iter().filter(|(p, axis)| { let mut q = *p; q[*axis] += 1; fixed(p[0], p[1], p[2]) && fixed(q[0], q[1], q[2]) }).collect();
+        assert!(inside.is_empty(), "a bond between coarse kept solids broke: {inside:?}");
+        if !settle(&mut w).broke.is_empty() { gave_way = true; break }
+    }
+    assert!(gave_way, "as a whole box the charred post gives way");
+}

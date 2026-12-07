@@ -185,6 +185,12 @@ pub fn settle_with(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> 
     }}}
     let mut report = Report::default();
     for cells in &stacks { solve_piece(w, cells, &grounded, &mut report) }
+    // A bond between two cells of coarse bricks doesn't break: their kept
+    // solids don't change while coarse (a brick without cells has nowhere
+    // to keep the change). One into the ring, from a refined cell, may.
+    if let Some(f) = fixed {
+        report.broke.retain(|(p, axis)| { let mut q = *p; q[*axis] += 1; !(f(p[0], p[1], p[2]) && f(q[0], q[1], q[2])) });
+    }
     let broke = report.broke.clone();
     let _ = (solid, rests_on);
     for (p, axis) in &broke {
