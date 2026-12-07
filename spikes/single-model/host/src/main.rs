@@ -34,6 +34,7 @@ fn main() {
             for (name, src) in [("rust-gpu -> naga WGSL", &generated), ("fv-gpu hand-written WGSL", &hand)] {
                 let r = g.run(src, &d, reps);
                 println!("  {name} on {}: compile {:.0} ms, best {:.2} ms, median {:.2} ms, faces differing {}", g.name, r.compile_ms, r.best_ms, r.median_ms, differing(&d, &r.out));
+                if std::env::var_os("FV_DIFF").is_some() && differing(&d, &r.out) > 0 { println!("{}", diff_report(&d, &r.out)) }
             }
         }
         if let Some(dir) = &dir { dump(&d, dir) }

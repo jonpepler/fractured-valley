@@ -227,6 +227,25 @@ pub fn differing(d: &Data, out: &[u32]) -> usize {
     (0..d.faces).filter(|&t| out[t * FLUX_WORDS..(t + 1) * FLUX_WORDS] != d.expected[t * FLUX_WORDS..(t + 1) * FLUX_WORDS]).count()
 }
 
+/// Which output words differ, as counts per word (0–20: energy lo/hi, carried lo/hi,
+/// seven gases lo/hi, flame lo/hi, word 20), and the first few faces in full.
+pub fn diff_report(d: &Data, out: &[u32]) -> String {
+    let mut per_word = [0usize; FLUX_WORDS];
+    let mut shown = String::new();
+    let mut n = 0;
+    for t in 0..d.faces {
+        let (a, b) = (&out[t * FLUX_WORDS..(t + 1) * FLUX_WORDS], &d.expected[t * FLUX_WORDS..(t + 1) * FLUX_WORDS]);
+        if a == b { continue }
+        for w in 0..FLUX_WORDS { if a[w] != b[w] { per_word[w] += 1 } }
+        if n < 4 {
+            let words = (0..FLUX_WORDS).filter(|&w| a[w] != b[w]).map(|w| format!("w{w}: got {:#x} want {:#x}", a[w], b[w])).collect::<Vec<_>>().join(", ");
+            shown += &format!("\n      face {t}: {words}");
+        }
+        n += 1;
+    }
+    format!("    differing per word: {per_word:?}{shown}")
+}
+
 /// Where rust-gpu's SPIR-V lands (cargo-gpu's output), unless FV_SPV says otherwise.
 pub fn spv_path() -> std::path::PathBuf {
     std::env::var_os("FV_SPV").map(Into::into).unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../kernels.spv").into())
