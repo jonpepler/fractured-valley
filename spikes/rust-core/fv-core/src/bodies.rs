@@ -206,6 +206,25 @@ impl Bodies {
             taken.insert(q);
             placed.push((q, *c));
         }
+        // A cell of the piece with none of the piece beside it (it lands
+        // unbonded) comes to rest on what is below it: rounded to the grid
+        // over a gap, it would stay there in the air (the structure check
+        // leaves loose matter that touches nothing where it is).
+        let spots: std::collections::BTreeSet<[usize; 3]> = placed.iter().map(|(q, _)| *q).collect();
+        let alone = |q: &[usize; 3]| (0..3).all(|a| [-1i64, 1].iter().all(|&d| {
+            let mut r = q.map(|v| v as i64);
+            r[a] += d;
+            r[a] < 0 || !spots.contains(&r.map(|v| v as usize))
+        }));
+        let lone: Vec<usize> = (0..placed.len()).filter(|&k| alone(&placed[k].0)).collect();
+        for k in lone {
+            let mut q = placed[k].0;
+            taken.remove(&q);
+            let free = |r: &[usize; 3], taken: &std::collections::BTreeSet<[usize; 3]>| !taken.contains(r) && !(w.get(r[0], r[1], r[2]).substance != NONE && w.get(r[0], r[1], r[2]).solid_mass().0 > 0);
+            while q[2] > 0 && free(&[q[0], q[1], q[2] - 1], &taken) { q[2] -= 1 }
+            taken.insert(q);
+            placed[k].0 = q;
+        }
         // Work done by gravity from where it started to where its cells lie.
         let mut m_total = 0f64;
         let mut mz = 0f64;

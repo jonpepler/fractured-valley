@@ -251,3 +251,30 @@ fn stone_on_a_burnt_frame_falls_the_same_on_the_sparse_pool() {
     assert_eq!(run(1), first_whole, "dense levels: the first piece comes loose at the same tick");
     assert_eq!(run(2), first_whole, "sparse pool: the first piece comes loose at the same tick");
 }
+
+/// A lone stone cell (nothing of its piece beside it, so it lands with no
+/// bond) dropped onto a floor with a one-cell hole comes to rest on
+/// something solid: rounded to the grid over the hole it would stay in the
+/// air for good (the structure check leaves loose matter that touches
+/// nothing where it is).
+#[test]
+fn a_lone_cell_landing_over_a_hole_rests_on_something() {
+    let mut w = World::new(12, 12, 10, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..2 { for y in 0..12 { for x in 0..12 { if !(z == 1 && x == 5 && y == 5) { w.set(x, y, z, stone) } } } }
+    bond_all(&mut w, natural_bonds);
+    w.set(5, 5, 6, stone);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[5, 5, 6]], &mut tally);
+    sim.books.record(&tally);
+    for _ in 0..400 { sim.step(); if !sim.bodies.in_flight() { break } }
+    assert!(!sim.bodies.in_flight(), "the stone came to rest");
+    let at: Vec<[usize; 3]> = (2..10).flat_map(|z| (0..12).flat_map(move |y| (0..12).map(move |x| [x, y, z]))).chain([[5, 5, 1]]).filter(|p| sim.world.get(p[0], p[1], p[2]).substance == STONE).collect();
+    assert_eq!(at.len(), 1, "one stone cell above the floor (or in the hole): {at:?}");
+    let p = at[0];
+    let below = sim.world.get(p[0], p[1], p[2] - 1);
+    assert!(below.substance != NONE && below.solid_mass().0 > 0, "the stone at {p:?} rests on air");
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+}
