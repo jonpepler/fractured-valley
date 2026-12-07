@@ -11,6 +11,7 @@ use fv_core::rad::Sky;
 use fv_core::sim::{Command, Scheduled, Sim};
 use fv_core::substance::GRASS;
 use fv_core::units::*;
+use fv_core::units::HeatCapacity;
 use fv_core::world::{kept_of, B};
 
 fn gen() -> Generator { Generator::new(7, GenParams::default()) }
@@ -171,23 +172,35 @@ fn the_tolerance_lets_quiet_air_go_to_the_climate_store() {
         let mut p = Params::default();
         if !tol { p.tol = [0; NF] }
         sim.enable_levels_gen(p, &[]);
-        // Two bricks of air high up: one a little warm (half the
-        // tolerance), one 2 K warm.
-        let (quiet, warm) = ([10, 10, 10], [30, 30, 10]);
+        // Bricks of air high up, each with more of the same air (same
+        // temperature): one by half the tolerance's O₂ density, one by ten
+        // times it (each other gas in the same proportion); and one 5 %
+        // more air and 2 K warmer.
+        let (quiet, warm, hot) = ([10, 10, 10], [30, 30, 10], [30, 10, 10]);
         let l = sim.levels.as_mut().unwrap();
         let a = l.track(&sim.world, quiet);
         let b = l.track(&sim.world, warm);
-        // More of the same air (same temperature): 0.001 % in one (each gas
-        // well within the tolerance's density), 5 % in the other.
+        let o2 = fv_core::substance::FRESH_AIR_PER_L[0].0 as i128;
+        let tol = fv_core::levels::DEFAULT_TOL[0] as i128;
         let mut added = 0i64;
-        for c in a * 8..a * 8 + 8 { for f in 0..NF { let d = l.coarse[c][f] / 100_000; if f == 0 { added += d } l.coarse[c][f] += d } }
-        for c in b * 8..b * 8 + 8 { for f in 0..NF { l.coarse[c][f] += l.coarse[c][f] / 20 } }
+        for c in a * 8..a * 8 + 8 { for f in 0..NF { let d = (l.coarse[c][f] as i128 * tol / (2 * o2)) as i64; if f == 0 { added += d } l.coarse[c][f] += d } }
+        for c in b * 8..b * 8 + 8 { for f in 0..NF { l.coarse[c][f] += (l.coarse[c][f] as i128 * 10 * tol / o2) as i64 } }
+        let h = l.track(&sim.world, hot);
+        for c in h * 8..h * 8 + 8 {
+            let t0 = fv_core::levels::coarse_side(&l.coarse[c], 64_000, true, 0, sim.world.ambient).t;
+            for f in 0..NF { l.coarse[c][f] += l.coarse[c][f] / 20 }
+            // 2 K warmer: the gas's heat capacity × 2 K more energy.
+            let cap = fv_core::levels::coarse_side(&l.coarse[c], 64_000, true, 0, sim.world.ambient).cap;
+            let _ = t0;
+            l.coarse[c][fv_core::levels::ENERGY] += (HeatCapacity(cap) * Temperature(2_000)).0;
+        }
         sim.books = fv_core::ledger::Books { start: sim.totals(), ..Default::default() };
         for t in 0..8 {
             sim.step();
             check(&sim, t);
         }
         let l = sim.levels.as_ref().unwrap();
+        assert!(l.slot_of(hot).is_some(), "air 5 % over and 2 K warm is kept");
         (l.slot_of(quiet).is_some(), l.slot_of(warm).is_some(), l.slots.len(), sim.books.climate_gas[0], added)
     };
     let (q0, w0, n0, c0, _) = run(false);
@@ -196,7 +209,7 @@ fn the_tolerance_lets_quiet_air_go_to_the_climate_store() {
     assert!(q0 && w0 && c0 == 0, "with no tolerance nothing off the background is let go");
     assert!(!q1 && w1, "the quiet brick is let go, the warm one kept");
     assert_eq!(c1, half as i128, "what the quiet brick held is in the climate store");
-    assert!(n1 > 26, "the warm brick's neighbours are covered ({n1})");
+    assert!(n1 > 52, "the warm and hot bricks' neighbours are covered ({n1})");
 }
 
 /// Edits made before the levels start are counted the same way by a run
@@ -357,4 +370,115 @@ fn quiet_ground_s_coarse_air_settles_on_seed_11() {
     }
     eprintln!("seed 11: worst N₂ off the background {:.1} %", worst * 100.0);
     assert!(worst < 0.25, "the coarse air rings: {:.1} % off", worst * 100.0);
+}
+
+/// A command that changes nothing (no heat) is no event: the brick it
+/// names isn't refined, and the run is the same bits as with no command.
+#[test]
+fn a_no_op_command_changes_nothing() {
+    let run = |cmd: bool| {
+        let mut sim = valley(24, false, Order::Canonical);
+        if cmd { for t in 0..12 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Heat { x: 90, y: 90, z: 40, energy: Energy(0) } }) } }
+        let mut h = Vec::new();
+        for t in 0..24 { sim.step(); check(&sim, t); h.push(sim.hash()) }
+        (h, sim.world.bricks(), sim.levels.as_ref().unwrap().slots.len())
+    };
+    let (a, ra, sa) = run(false);
+    let (b, rb, sb) = run(true);
+    assert_eq!((ra, sa), (0, 0), "nothing refined or covered without a command");
+    assert_eq!((rb, sb), (0, 0), "nothing refined or covered by a no-op command");
+    assert_eq!(a, b);
+}
+
+/// Air thinned by 5 % in one quiet coarse cell is made up by its
+/// neighbours: within 30 coarse steps no coarse cell is more than a tenth
+/// as far off the background (the deficit, conserved, spreads out), as for
+/// air 5 % too dense. Underpressure draws air in through the coarse faces as
+/// overpressure pushes it out (review suspicion: one-way, thinned air came
+/// back only by mixing).
+#[test]
+fn underpressure_relaxes_as_overpressure_does() {
+    let run = |sign: i64| {
+        let g = gen();
+        let f = grass(&g);
+        let (fx, fy) = ((f[0] / 8) as i32, (f[1] / 8) as i32);
+        let corner = [fx - 20, fy - 20, (f[2] / 8) as i32];
+        let w = g.pool(Edits::new(), corner, [40, 40, 14], (g.params.floor_z / 8) as i32);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        sim.enable_levels_gen(Params::default(), &[]);
+        let k = [20, 20, 10];
+        let l = sim.levels.as_mut().unwrap();
+        for dz in -1..=1 { for dy in -1..=1 { for dx in -1..=1 { l.track(&sim.world, [k[0] + dx, k[1] + dy, k[2] + dz]); } } }
+        let c = l.slot_of(k).unwrap() * 8;
+        for f in 0..NF { l.coarse[c][f] += sign * l.coarse[c][f] / 20 }
+        let start = l.deviation(c, sim.world.ambient)[1];
+        sim.books = fv_core::ledger::Books { start: sim.totals(), ..Default::default() };
+        let mut back = None;
+        for t in 0..120 {
+            sim.step();
+            check(&sim, t);
+            let l = sim.levels.as_ref().unwrap();
+            let worst = (0..l.coarse.len()).map(|c| l.deviation(c, sim.world.ambient)[1]).max().unwrap();
+            if back.is_none() && worst * 10 <= start { back = Some(t) }
+        }
+        back
+    };
+    let (thin, dense) = (run(-1), run(1));
+    eprintln!("5 % thin air: within a tenth at tick {thin:?}; 5 % dense: {dense:?}");
+    assert!(thin.is_some() && dense.is_some(), "both relax");
+    assert!(thin.unwrap() <= dense.unwrap() + 8, "thin air relaxes about as fast as dense air");
+}
+
+/// A checkerboard of over- and underpressure (±1 % of the air in alternate
+/// coarse cells of one brick) overshoots below zero excess and decays: the
+/// pressure push, shared among each cell's open faces, moves at most about
+/// 1.27× a cell's excess with neighbours drawing on it (−0.27 of it left), and
+/// each coarse step shrinks what is left (review, 7 Dec).
+#[test]
+fn a_checkerboard_of_pressure_decays() {
+    let g = gen();
+    let f = grass(&g);
+    let (fx, fy) = ((f[0] / 8) as i32, (f[1] / 8) as i32);
+    let corner = [fx - 20, fy - 20, (f[2] / 8) as i32];
+    let w = g.pool(Edits::new(), corner, [40, 40, 14], (g.params.floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    sim.enable_levels_gen(Params { tol: [0; NF], ..Params::default() }, &[]);
+    let k = [20, 20, 10];
+    let l = sim.levels.as_mut().unwrap();
+    for dz in -1..=1 { for dy in -1..=1 { for dx in -1..=1 { l.track(&sim.world, [k[0] + dx, k[1] + dy, k[2] + dz]); } } }
+    let s0 = l.slot_of(k).unwrap();
+    for j in 0..8 { let sign = if (j ^ j >> 1 ^ j >> 2) & 1 == 0 { 1 } else { -1 }; for f in 0..NF { l.coarse[s0 * 8 + j][f] += sign * l.coarse[s0 * 8 + j][f] / 100 } }
+    sim.books = fv_core::ledger::Books { start: sim.totals(), ..Default::default() };
+    let worst = |sim: &Sim| { let l = sim.levels.as_ref().unwrap(); let s = l.slot_of(k).unwrap(); (0..8).map(|j| l.deviation(s * 8 + j, sim.world.ambient)[1]).max().unwrap() };
+    let mut seen = vec![worst(&sim)];
+    for t in 0..40 { sim.step(); check(&sim, t); if t % 4 == 3 { seen.push(worst(&sim)) } }
+    eprintln!("checkerboard: worst N₂ off the background per coarse step (µg/L) {seen:?}");
+    for i in 1..seen.len() { assert!(seen[i] <= seen[i - 1], "it grew at coarse step {i}: {seen:?}") }
+    assert!(seen[seen.len() - 1] * 10 < seen[0], "it decays to under a tenth: {seen:?}");
+}
+
+/// Gas aimed at a cell of a generated world with no room for it (open water
+/// filling its cell) is no event: it refines nothing and changes nothing.
+#[test]
+fn gas_into_a_generated_cell_with_no_room_refines_nothing() {
+    let g = gen();
+    let f = grass(&g);
+    let (fx, fy) = ((f[0] / 8) as i32, (f[1] / 8) as i32);
+    let corner = [fx - 30, fy - 20, (f[2] / 8) as i32 - 6];
+    // A cell of water with no room, near the river.
+    let mut target = None;
+    'find: for bz in 0..8 { for by in 0..40 { for bx in 0..60 {
+        let b = g.brick([corner[0] + bx, corner[1] + by, corner[2] + bz]);
+        if b.is_uniform() && b.cell(0).gas_volume_ml(&g.subs) > 0 { continue }
+        for l in 0..512 { if b.cell(l).gas_volume_ml(&g.subs) == 0 && b.cell(l).open_water() { target = Some([bx as usize * 8 + l % 8, by as usize * 8 + l / 8 % 8, bz as usize * 8 + l / 64]); break 'find } }
+    }}}
+    let p = target.expect("open water near the river");
+    let run = |cmd: bool| {
+        let w = g.pool(Edits::new(), corner, [60, 40, 14], (g.params.floor_z / 8) as i32);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        sim.enable_levels_gen(Params::default(), &[]);
+        if cmd { for t in 0..12 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Gas { x: p[0] as u16, y: p[1] as u16, z: p[2] as u16, mass: Mass(1_000) } }) } }
+        (0..16).map(|t| { sim.step(); check(&sim, t); (sim.world.bricks(), sim.levels.as_ref().unwrap().slots.len(), sim.hash()) }).collect::<Vec<_>>()
+    };
+    assert_eq!(run(true), run(false));
 }

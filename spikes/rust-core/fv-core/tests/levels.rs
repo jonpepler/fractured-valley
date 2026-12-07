@@ -232,7 +232,11 @@ fn row2_soot_carried_through_the_edge_keeps_every_field_exact_and_leaks_without_
                 let (ea, ec) = (field_error(&a, &f, SOOT).0, field_error(&c, &f, SOOT).0);
                 eprintln!("row 2, {:.0} s ({:.0} % of the soot still in the box): soot L1 AMR {:.1} %, all 40 cm {:.1} %; soot centre x: all 10 cm {:.2} m, AMR {:.2} m, all 40 cm {:.2} m",
                     t as f64 / 20.0, left * 100.0, ea as f64 / 1e4, ec as f64 / 1e4, centre_x(&f), centre_x(&a), centre_x(&c));
-                assert!(ea * 3 < ec * 2 || t <= 20, "AMR's error stays well under all-40 cm's");
+                // Absolute bounds against all 10 cm (the lead's ruling, 7 Dec:
+                // once every coarse face shares its push, all-40 cm got much
+                // closer too, so a ratio to it no longer measures AMR).
+                if t == 100 { assert!(ea <= 160_000, "AMR's soot error at 5 s: {} %", ea as f64 / 1e4) }
+                if t == 160 { assert!(ea <= 400_000, "AMR's soot error at 8 s: {} %", ea as f64 / 1e4) }
             }
         }
     }
@@ -857,4 +861,83 @@ fn row4_at_scale_on_the_sparse_pool() {
 #[ignore]
 fn row4_at_scale_long_strip_on_the_sparse_pool() {
     strip_row4_with(Strip { nx: 256, nz: 16, wind: 1_000, ticks: 1_000, coarse_from: 2 }, "row 4, 25.6 m, sparse pool", 0.2, true);
+}
+
+// ───────────────────────────────────────────── commands that change nothing
+
+/// A box with levels (dense, or the sparse pool), bricks from x = 3.2 m
+/// coarse, and `cmd` aimed at cell (48, 8, 8) of a coarse brick for 12
+/// ticks (`None`: no command). Each tick: which bricks are coarse, how many
+/// are resident, and the hash.
+fn noop_run(sparse: bool, water: bool, cmd: Option<Command>) -> Vec<(Vec<bool>, usize, u64)> {
+    let mut sim = air_box(0);
+    if water {
+        let subs = sim.world.subs.clone();
+        sim.world.set(48, 8, 8, Cell::puddle(CELL_MM, celsius(15), &subs));
+        sim.books = fv_core::ledger::Books::open(&sim.world);
+    }
+    let patch = from_x(&sim, 4);
+    sim.enable_levels(Params { sparse, ..Params::default() }, &patch);
+    if let Some(c) = cmd { for t in 0..12 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: c }) } }
+    (0..24).map(|t| {
+        sim.step();
+        check(&sim, t + 1, false);
+        let l = sim.levels.as_ref().unwrap();
+        (l.is_coarse.clone(), sim.world.bricks(), sim.hash())
+    }).collect()
+}
+
+/// A command that changes nothing is no event (review, 7 Dec): heat of
+/// zero, aimed at a coarse brick, neither refines it nor changes a bit, on
+/// the dense levels and on the sparse pool.
+#[test]
+fn a_no_op_heat_command_refines_nothing() {
+    for sparse in [false, true] {
+        let none = noop_run(sparse, false, None);
+        let zero = noop_run(sparse, false, Some(Command::Heat { x: 48, y: 8, z: 8, energy: Energy(0) }));
+        assert_eq!(zero, none, "sparse {sparse}");
+    }
+}
+
+/// Gas aimed at a cell with no room for it (a cell full of water) is no
+/// event either: it changes nothing and refines nothing.
+#[test]
+fn gas_into_a_cell_with_no_room_refines_nothing() {
+    for sparse in [false, true] {
+        let none = noop_run(sparse, true, None);
+        let gas = noop_run(sparse, true, Some(Command::Gas { x: 48, y: 8, z: 8, mass: Mass(1_000) }));
+        assert_eq!(gas, none, "sparse {sparse}");
+    }
+}
+
+/// A coarse cell emptied of its gas (room, but no gas, so no temperature)
+/// draws air in from its neighbours as underpressure, in a box as in a
+/// generated world (review, 7 Dec: a box's rule held it at "fits" its own
+/// mass, so only mixing refilled it). After one coarse step it holds at
+/// least a third of its fresh air, and it never overshoots.
+#[test]
+fn an_emptied_coarse_cell_draws_air_in() {
+    let mut sim = air_box(0);
+    let patch = from_x(&sim, 4);
+    sim.enable_levels(Params { regrid_every: 0, ..Params::default() }, &patch);
+    let l = sim.levels.as_mut().unwrap();
+    let c = l.cidx(13, 2, 2);
+    assert!(!l.covered(c));
+    let full: i64 = l.coarse[c][..GASES].iter().sum();
+    l.coarse[c] = [0; NF];
+    sim.books = fv_core::ledger::Books { start: sim.totals(), ..Default::default() };
+    let mut seen = Vec::new();
+    for t in 0..8 {
+        sim.step();
+        check(&sim, t + 1, true);
+        if t % 4 == 3 { let l = sim.levels.as_ref().unwrap(); seen.push(l.coarse[c][..GASES].iter().sum::<i64>() as f64 * 100.0 / full as f64) }
+    }
+    let l = sim.levels.as_ref().unwrap();
+    let now: i64 = l.coarse[c][..GASES].iter().sum();
+    eprintln!("an emptied coarse cell after 1 and 2 coarse steps: {seen:.1?} % of its air");
+    let _ = now;
+    // (Before: 9.7 % after one coarse step, held at "fits its own mass";
+    // and the coarse flow, reading an emptied cell at 1 mK, poured in 242 %.)
+    assert!(seen[0] >= 33.0, "after one coarse step it holds only {:.1} %", seen[0]);
+    assert!(seen.iter().all(|&p| p <= 105.0), "it overshoots: {seen:?}");
 }

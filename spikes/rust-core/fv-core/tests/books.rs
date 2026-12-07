@@ -111,3 +111,25 @@ fn wind_through_a_sealed_room_never_overheats_a_drained_cell() {
         }
     }
 }
+
+/// Air carried by wind into a cell of open water that fills it (no room
+/// for gas) used to be stranded there: nothing carried it on. Such a cell
+/// takes no part in carrying: its gas stays nil, the books exact.
+#[test]
+fn carried_air_is_not_stranded_in_open_water() {
+    let mut w = World::new(8, 8, 8, 1, celsius(15));
+    let subs = w.subs.clone();
+    let water = Cell::puddle(CELL_MM, celsius(15), &subs);
+    assert_eq!(water.gas_volume_ml(&subs), 0, "a full cell of water has no room for gas");
+    w.set(4, 4, 4, water);
+    let mut books = Books::open(&w);
+    for _ in 0..10 {
+        for t in w.tallies.iter_mut() { *t = Default::default() }
+        advect(&mut w, &Uniform([800, 0, 0]), 1);
+        record(&mut books, &w);
+    }
+    let c = w.get(4, 4, 4);
+    assert!(c.gas.iter().all(|m| m.0 == 0), "air stranded in open water: {:?}", c.gas);
+    let t = Totals::of(&w);
+    assert_eq!((books.energy_gap(&t), books.mass_gap(&t)), (0, 0));
+}

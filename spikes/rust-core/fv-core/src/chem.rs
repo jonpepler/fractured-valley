@@ -145,7 +145,9 @@ pub fn react_in(world: &mut World, vel: &dyn crate::transport::FaceVelocity) {
                 wind_over(vel, (ox + lx) as i64, (oy + ly) as i64, (oz + lz) as i64)
             } else { 0 };
             // Plain air with nothing to react comes through unchanged.
-            out[l] = if inert_air(&c, &w.subs, t) { c } else { react_cell(c, &w.subs, t, w.ambient, lit[base + l], wind) };
+            // (A generated world: the cell's own background, as its faces see it.)
+            let ambient = if w.gen.is_some() { w.reference_cell(&c, oz + l / (crate::world::B * crate::world::B)).0 } else { w.ambient };
+            out[l] = if inert_air(&c, &w.subs, t) { c } else { react_cell(c, &w.subs, t, ambient, lit[base + l], wind) };
         }
     });
 }

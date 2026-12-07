@@ -511,6 +511,39 @@ impl World {
 
     pub fn bricks(&self) -> usize { self.index.len() }
 
+    /// [`World::reference`] for cell `c` at height `z`, as the generator's
+    /// background climate holds it ([`crate::gen::Generator::quiet`]): in a
+    /// generated world, ground and open water are at the ground temperature,
+    /// and moist ground's pores hold air saturated with vapour at it; open
+    /// air is at the lapse rate's temperature with the climate's humidity.
+    /// A box: the ambient and fresh air for every cell.
+    #[inline]
+    pub fn reference_cell(&self, c: &Cell, z: usize) -> (Temperature, i64) {
+        let Some(g) = &self.gen else { return self.reference(z) };
+        if !(c.open_water() || !c.permeable(&self.subs)) { return self.reference(z) }
+        let t = g.gen.params.climate.ground;
+        let air = g.gen.air_gas(crate::substance::CELL_VOLUME_ML);
+        let vap = crate::substance::Gas::Vapour as usize;
+        let mut m: i64 = air.iter().map(|m| m.0).sum();
+        if c.water.0 > 0 && !c.open_water() {
+            m += crate::tables::tables().saturated_at(t).saturating_mul(crate::substance::CELL_VOLUME_ML) / 1_000 - air[vap].0;
+        }
+        (t, m)
+    }
+
+    /// The air a cell at height `z` (box cells) is measured against: its
+    /// temperature and the gas mass of a cell's volume of it, µg. The
+    /// ambient and fresh air in a box; in a generated world the background
+    /// climate at that height (the lapse rate, the climate's humidity), so
+    /// still background air holds no overpressure and no buoyancy.
+    #[inline]
+    pub fn reference(&self, z: usize) -> (Temperature, i64) {
+        match &self.gen {
+            None => (self.ambient, crate::substance::FRESH_AIR.iter().map(|m| m.0).sum()),
+            Some(g) => (g.gen.background(g.corner[2] as i64 * B as i64 + z as i64), g.gen.air_gas(crate::substance::CELL_VOLUME_ML).iter().map(|m| m.0).sum()),
+        }
+    }
+
     /// The sparse pool's regrid: the bricks in `keys` become the resident
     /// ones, in key order. A brick resident before keeps its cells; a new
     /// one gets `fill(key)`'s 512 cells. Every per-slot array is rebuilt

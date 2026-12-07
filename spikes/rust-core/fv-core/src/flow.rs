@@ -189,6 +189,7 @@ impl Flow {
         let fresh: i64 = crate::substance::FRESH_AIR.iter().map(|m| m.0).sum();
         let gathered = self.per_block(&xyz, |_, x, y, z| {
             let (mut sum, mut cnt, mut over, mut dr) = (0i64, 0i64, 0i64, 0i64);
+            let (t_ref, fresh_ref) = if w.gen.is_some() { w.reference(o[2] + z * FR) } else { (w.ambient, fresh) };
             for d in 0..FR3 as usize {
                 let c = &cell(o[0] + x * FR + d % FR, o[1] + y * FR + d / FR % FR, o[2] + z * FR + d / (FR * FR));
                 if !c.permeable(&w.subs) { continue }
@@ -198,10 +199,12 @@ impl Flow {
                 cnt += 1;
                 // Gas beyond what fits at this temperature, as millilitres of fresh air.
                 let ml = c.gas_volume_ml(&w.subs);
-                let fits = crate::units::div_i128(fresh as i128 * ml as i128 * w.ambient.0 as i128, crate::substance::CELL_VOLUME_ML as i128 * t as i128) as i64;
+                let fits = crate::units::div_i128(fresh_ref as i128 * ml as i128 * t_ref.0 as i128, crate::substance::CELL_VOLUME_ML as i128 * t as i128) as i64;
                 over += (c.gas_mass().0 - fits) * crate::substance::CELL_VOLUME_ML / fresh.max(1);
             }
-            (if cnt > 0 { sum / cnt } else { w.ambient.0 }, cnt >= FR3 / 2, over, dr / FR3)
+            // (A generated world: the temperature against the background
+            // at this height, as if that were the ambient.)
+            (if cnt > 0 { sum / cnt - t_ref.0 + w.ambient.0 } else { w.ambient.0 }, cnt >= FR3 / 2, over, dr / FR3)
         });
         let temp: Vec<i64> = gathered.iter().map(|g| g.0).collect();
         let open: Vec<bool> = gathered.iter().map(|g| g.1).collect();

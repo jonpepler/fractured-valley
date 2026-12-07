@@ -557,7 +557,9 @@ fn temp_of(c: u32) -> I {
     return I(limits[2u * c], limits[2u * c + 1u]);
 }
 fn total_of(c: u32) -> I { return I(faces[2u * c], faces[2u * c + 1u]); }
-fn permeable_of(c: u32) -> bool { return (sides_rw[c * SS + 28u] & 1u) != 0u; }
+// Air is carried into and out of a cell that lets it through and has room
+// for some (transport::carries: open water filling its cell has none).
+fn permeable_of(c: u32) -> bool { return (sides_rw[c * SS + 28u] & 1u) != 0u && (sides_rw[c * SS + 6u] | sides_rw[c * SS + 7u]) != 0u; }
 
 @compute @workgroup_size(64)
 fn carry_prepare(@builtin(global_invocation_id) id: vec3<u32>) {

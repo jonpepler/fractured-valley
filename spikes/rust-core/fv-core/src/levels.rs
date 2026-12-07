@@ -236,7 +236,11 @@ pub struct CSide {
     pub room: i64,
     /// Every child lets air through.
     pub permeable: bool,
-    /// Gas beyond what fits at this temperature, µg.
+    /// Gas beyond what the cell's background air would hold at this
+    /// temperature, µg (fresh air at the ambient in a box; the climate's
+    /// air in a generated world): negative when short of it. For a coarse
+    /// step it is shared among the cell's open coarse faces (see
+    /// `Levels::start_step`); `coarse_side` gives it unshared and ≥ 0.
     pub excess: i64,
     /// The gas's heat capacity, nJ/K.
     pub cap: i64,
@@ -384,7 +388,11 @@ impl CoarseFlow {
                 sum += t;
                 cnt += 1;
                 let mass: i64 = fields[c][..GASES].iter().sum();
-                let fits = div_i128(fresh as i128 * s.room as i128 * amb as i128, CELL_VOLUME_ML as i128 * t as i128) as i64;
+                // (No gas, so no temperature: it holds fresh air's mass for
+                // its room, as `Levels::start_step` counts it. At "1 mK" an
+                // emptied cell asked for 10⁵ × its air and the flow poured in
+                // over twice what it held.)
+                let fits = if s.t > 0 { div_i128(fresh as i128 * s.room as i128 * amb as i128, CELL_VOLUME_ML as i128 * t as i128) as i64 } else { div_i128(fresh as i128 * s.room as i128, CELL_VOLUME_ML as i128) as i64 };
                 over += (mass - fits) * CELL_VOLUME_ML / fresh.max(1);
             }
             let r3 = (CR * CR * CR) as i64;
@@ -620,7 +628,7 @@ pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis:
         }
         // Pressure: the overpressure relaxes as it does over four fine
         // ticks of an eighth each (1 − (7/8)⁴ = 1695/4096).
-        if a.excess > 0 || b.excess > 0 {
+        if a.excess != 0 || b.excess != 0 {
             let both_solid = !a.permeable && !b.permeable;
             let vol = a.room.min(b.room) as i128;
             let over = div_i128(a.excess as i128 * vol, a.room as i128) - div_i128(b.excess as i128 * vol, b.room as i128);
@@ -1155,38 +1163,57 @@ impl Levels {
         self.refresh_refined(w);
         let mut sides = self.sides(w);
         let mut bg_sides = self.bg_sides(w);
-        // A generated world: overpressure is air beyond what the background
-        // air would hold at this temperature (the background's own is none).
-        // Against one ambient, background air below its layer is "over" and
-        // above it "under"; subtracting that steady push unclamped made the
-        // push restore both ways at once, over 2× a step, and the coarse air
-        // round a refined patch rang (seed 11, ±40 % a coarse step).
-        if let Some(g) = self.gen.as_ref() {
-            for c in 0..sides.len() {
-                let mass: i64 = self.coarse[c][..GASES].iter().sum();
-                let bg_mass: i64 = g.bg[c][..GASES].iter().sum();
-                let (t, tb) = (sides[c].t, bg_sides[c].t);
-                let fits = if t > 0 { div_i128(bg_mass as i128 * tb as i128, t as i128) as i64 } else { i64::MAX };
-                sides[c].excess = (mass - fits).max(0);
-                bg_sides[c].excess = 0;
-            }
-            // Each face pushes 1695/4096 of the excess it is shown: shared
-            // among the cell's open faces, the whole push stays under half
-            // the excess (shown whole to each of up to 6 faces it pushed up
-            // to 2.5× it, and the air rang: seed 11, ±40 % every coarse step).
-            let nc = self.nc;
-            for c in 0..sides.len() {
-                if sides[c].excess == 0 || self.covered(c) { continue }
-                let c3 = self.cxyz(c);
-                let mut open = 0i64;
-                for axis in 0..3 { for dir in [-1i64, 1] {
-                    let mut q = [c3[0] as i64, c3[1] as i64, c3[2] as i64];
-                    q[axis] += dir;
-                    if !q.iter().zip(nc).all(|(&v, m)| v >= 0 && (v as usize) < m) { open += 1; continue }
-                    if let Some(nn) = self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize) { if !self.covered(nn) && sides[nn].room > 0 { open += 1 } }
-                }}
-                sides[c].excess /= open.max(1);
-            }
+        // Overpressure is air beyond what the cell's background air would
+        // hold at its temperature. In a box the background is fresh air at
+        // the ambient (`coarse_side` already measures it so); in a generated
+        // world it is the climate's air at the cell's height (the lapse rate
+        // and the climate's humidity), and the background's own is none.
+        // It is signed: air short of it (underpressure) draws air in as
+        // overpressure pushes it out (one-way, thinned air came back only by
+        // mixing, too slowly to come within the tolerance).
+        let fresh: i64 = FRESH_AIR.iter().map(|m| m.0).sum();
+        for c in 0..sides.len() {
+            let mass: i64 = self.coarse[c][..GASES].iter().sum();
+            let t = sides[c].t;
+            // The background air for the cell's room, and its temperature.
+            let (bg_mass, tb) = match self.gen.as_ref() {
+                Some(g) => (g.bg[c][..GASES].iter().sum::<i64>(), bg_sides[c].t),
+                None => (div_i128(fresh as i128 * sides[c].room as i128, CELL_VOLUME_ML as i128) as i64, w.ambient.0),
+            };
+            // One rule on every path: what the background air would hold at
+            // the cell's temperature; a cell with no gas (no heat capacity,
+            // so no temperature) or background air with none holds the
+            // background's mass, so an emptied cell draws air in.
+            let fits = if t > 0 && tb > 0 { div_i128(bg_mass as i128 * tb as i128, t as i128) as i64 } else { bg_mass };
+            sides[c].excess = if sides[c].room > 0 { mass - fits } else { 0 };
+            if let Some(b) = bg_sides.get_mut(c) { b.excess = 0 }
+        }
+        // Every coarse face pushes 1695/4096 of the excess it is shown (as
+        // four fine ticks of an eighth), so a cell's excess is shared among
+        // its open coarse faces: together they push under half of it. Shown
+        // whole to each of up to 6 faces, it pushed up to 2.5× it and the air
+        // rang (seed 11, ±40 % every coarse step). Faces to the fine level
+        // aren't coarse faces: the fine phases pull through the ghosts within
+        // the edge budget (`EDGE_SHARE_16`, 7/16), so a cell beside the fine
+        // level gives up to 1695/4096 + 7/16 ≈ 0.85 of its own excess in a
+        // coarse step. Neighbours short of air draw on it too, so a cell can
+        // overshoot below zero excess: in a checkerboard of ±E each face moves
+        // 1695/4096 × 2E/6, about 1.27E in all, leaving −0.27E, and the next
+        // step −0.27 of that again: it decays (test
+        // `a_checkerboard_of_pressure_decays`).
+        let nc = self.nc;
+        for c in 0..sides.len() {
+            if sides[c].excess == 0 || self.covered(c) { continue }
+            // (Signed: the face pushes from the higher to the lower.)
+            let c3 = self.cxyz(c);
+            let mut open = 0i64;
+            for axis in 0..3 { for dir in [-1i64, 1] {
+                let mut q = [c3[0] as i64, c3[1] as i64, c3[2] as i64];
+                q[axis] += dir;
+                if !q.iter().zip(nc).all(|(&v, m)| v >= 0 && (v as usize) < m) { open += 1; continue }
+                if let Some(nn) = self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize) { if !self.covered(nn) && sides[nn].room > 0 { open += 1 } }
+            }}
+            sides[c].excess /= open.max(1);
         }
         let bg = self.gen.as_ref().map(|g| (&bg_sides[..], &g.bg[..]));
         self.flow.step(&sides, &self.coarse, bg, w.ambient, w.seed, w.tick, fine.wind_mean);
@@ -1508,10 +1535,15 @@ impl Levels {
         let (x, y, z) = match cmd { Command::Heat { x, y, z, .. } | Command::Gas { x, y, z, .. } => (x as usize, y as usize, z as usize) };
         if x >= w.nx || y >= w.ny || z >= w.nz { return false }
         let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
-        // A generated world: a command that changes nothing (no heat, no
-        // gas) is no event, and refines nothing.
-        let noop = match cmd { Command::Heat { energy, .. } => energy.0 == 0, Command::Gas { mass, .. } => mass.0 <= 0 };
-        if self.gen.is_some() && noop && self.slot_of(k).is_none_or(|b| self.is_coarse[b]) { return true }
+        // A command that changes nothing (no heat, no gas) is no event, and
+        // refines nothing.
+        // So is gas aimed at a cell with no room for it (rock, a cell full of
+        // water): applying it changes nothing.
+        let noop = match cmd {
+            Command::Heat { energy, .. } => energy.0 == 0,
+            Command::Gas { mass, .. } => mass.0 <= 0 || w.get(x, y, z).gas_volume_ml(&w.subs) == 0,
+        };
+        if noop && self.slot_of(k).is_none_or(|b| self.is_coarse[b]) { return true }
         let b = match self.slot_of(k) { Some(b) => b, None => self.track(w, k) };
         if !self.is_coarse[b] { return false }
         self.touched[b] = true;

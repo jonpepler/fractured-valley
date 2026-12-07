@@ -146,6 +146,12 @@ pub fn side(c: &Cell, subs: &[Substance], ambient: Temperature) -> Side { side_l
 /// and the size of the eddies it stirs with, mm (zero: none;
 /// [`crate::chem::flame_reach`]).
 pub fn side_lit(c: &Cell, subs: &[Substance], ambient: Temperature, reach: u32) -> Side {
+    side_ref(c, subs, ambient, FRESH_AIR.iter().map(|m| m.0).sum(), reach)
+}
+
+/// [`side_lit`] against reference air of temperature `ambient` holding
+/// `fresh` µg in a cell's volume ([`World::reference`]).
+pub fn side_ref(c: &Cell, subs: &[Substance], ambient: Temperature, fresh: i64, reach: u32) -> Side {
     let s = &subs[c.substance as usize];
     let share = c.solid_share(subs);
     let k = share.of(s.conductivity) + AIR_CONDUCTIVITY - share.of(AIR_CONDUCTIVITY);
@@ -160,7 +166,6 @@ pub fn side_lit(c: &Cell, subs: &[Substance], ambient: Temperature, reach: u32) 
     } else { 0 };
     let t_skin = c.surface_temperature(subs);
     let gas_ml = c.gas_volume_ml(subs);
-    let fresh: i64 = FRESH_AIR.iter().map(|m| m.0).sum();
     // What fits at this temperature (ideal gas at constant pressure).
     let fits = if t.0 > 0 { div_i128(fresh as i128 * gas_ml as i128 * ambient.0 as i128, CELL_VOLUME_ML as i128 * t.0 as i128) as i64 } else { i64::MAX };
     let volatile = c.solid[crate::cell::VOLATILE].0 > 0;
@@ -377,6 +382,8 @@ pub fn tally_edge(t: &mut Tally, f: &Flux, sign: i64) {
 pub fn sides(world: &World) -> Vec<Side> {
     let (subs, amb) = (&world.subs, world.ambient);
     let lit = crate::chem::flame_reach(world);
+    // A generated world: each cell against the background at its height.
+    if world.gen.is_some() { return world.map_cells(|_, _, z, i| { let c = &world.cells[i]; let (t, fresh) = world.reference_cell(c, z); side_ref(c, subs, t, fresh, lit[i]) }) }
     world.map_cells(|_, _, _, i| side_lit(&world.cells[i], subs, amb, lit[i]))
 }
 
@@ -726,8 +733,14 @@ pub fn advect_totals(world: &World, vel: &dyn FaceVelocity, steps: i64) -> Vec<u
 
 /// What carrying needs of every cell this sub-step.
 pub fn advect_air(world: &World) -> Vec<Air> {
-    world.map_cells(|_, _, _, i| { let c = &world.cells[i]; Air { t: c.gas_temperature(), permeable: c.permeable(&world.subs) } })
+    world.map_cells(|_, _, _, i| { let c = &world.cells[i]; Air { t: c.gas_temperature(), permeable: carries(c, &world.subs) } })
 }
+
+/// Whether air is carried into and out of a cell: it lets air through and
+/// has room for some. Open water filling its cell lets air over it but has
+/// no room: air carried into it was stranded there (nothing carried it on).
+#[inline]
+pub fn carries(c: &Cell, subs: &[Substance]) -> bool { c.permeable(subs) && c.gas_volume_ml(subs) > 0 }
 
 /// One sub-step of carrying, given every cell's outflow share and air.
 pub fn advect_substep(world: &mut World, vel: &dyn FaceVelocity, steps: i64, total: &[u64], air: &[Air]) {
@@ -819,7 +832,7 @@ fn face_speed(w: &World, vel: &dyn FaceVelocity, x: usize, y: usize, z: usize, a
 /// sub-step; a plume's fast core takes two. The largest Courant number is a
 /// maximum of integers, the same on any thread or machine.
 fn advect_steps_for(w: &World, vel: &dyn FaceVelocity, max_steps: i64) -> i64 {
-    let courant = w.map_cells(|x, y, z, i| if w.cells[i].permeable(&w.subs) { outflow_share(vel, 1, x, y, z) } else { 0 });
+    let courant = w.map_cells(|x, y, z, i| if carries(&w.cells[i], &w.subs) { outflow_share(vel, 1, x, y, z) } else { 0 });
     let worst = courant.into_iter().max().unwrap_or(0);
     (worst.div_ceil(Fraction::ONE.0) as i64).clamp(1, max_steps.max(1))
 }
