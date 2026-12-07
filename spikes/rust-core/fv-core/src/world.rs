@@ -421,11 +421,11 @@ impl GenSource {
     pub fn record(&mut self, k: [i32; 3], cells: &[Cell]) {
         let gk = self.gkey(k);
         let g = self.gen.brick(gk);
-        for (l, c) in cells.iter().enumerate() {
+        let kept = cells.iter().enumerate().map(|(l, c)| {
             let gc = g.cell(l);
-            let e = Cell { gas: gc.gas, energy: gc.energy, flame: Energy::ZERO, ..kept_of(c) };
-            self.edits.set_against(&g, gk, l, e);
-        }
+            (l, Cell { gas: gc.gas, energy: gc.energy, flame: Energy::ZERO, ..kept_of(c) })
+        });
+        self.edits.record_cells(&self.gen, &g, gk, kept);
         self.forget(k);
     }
 

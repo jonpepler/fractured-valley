@@ -1606,6 +1606,21 @@ impl Levels {
         // the levels cover (it is filled again as bricks are read).
         let bound = 4 * self.slots.len() + 65_536;
         if let Some(g) = w.gen.as_mut() { if g.cached() > bound { g.forget_all() } }
+        self.evict_edits(w);
+    }
+
+    /// A generated world whose edit log has a store: the edit regions no
+    /// resident or level brick is in, or next to, go back to their files
+    /// (they are read again when a brick in them is). Changes no result.
+    fn evict_edits(&self, w: &mut World) {
+        let Some(g) = w.gen.as_deref() else { return };
+        if !g.edits.stored() { return }
+        let mut keep = std::collections::HashSet::new();
+        for &k in w.index.keys.iter().chain(self.slots.keys.iter()) {
+            let gk = g.gkey(k);
+            for dy in -1..=1 { for dx in -1..=1 { keep.insert(crate::gen::region_of([gk[0] + dx, gk[1] + dy, gk[2]])); } }
+        }
+        w.gen.as_mut().unwrap().edits.evict_or_note(|r| keep.contains(&r));
     }
 
     // ───────────────────────────────────────────── regrid
@@ -1868,6 +1883,8 @@ impl Levels {
         if self.gen.is_some() {
             h.u64(bricks.len() as u64);
             for &b in &bricks { for v in self.slots.keys[b] { h.u64(v as u64) } h.u64(self.touched[b] as u64) }
+            // What the edited bricks the levels don't cover add to the books (saved, not derived).
+            for v in self.gen.as_ref().unwrap().untracked.words() { h.u64(v as u64); h.u64((v >> 64) as u64) }
         }
         // A sparse pool's window (a whole box's is the whole box: no change).
         let whole = [[0; 3], [self.nb[0] as i32 - 1, self.nb[1] as i32 - 1, self.nb[2] as i32 - 1]];
@@ -2522,7 +2539,17 @@ pub const MARGIN: i32 = FIRE_REACH_BRICKS + 1;
 impl Levels {
     /// The levels of a generated world (`w.gen`): no brick refined, none
     /// covered yet. Use [`Levels::refine_keys`] to refine bricks.
-    pub fn new_gen(w: &World, mut p: Params) -> Levels {
+    pub fn new_gen(w: &World, p: Params) -> Levels {
+        let mut lv = Levels::new_gen_bare(w, p);
+        // Edits made before the levels started: every edited brick the
+        // levels don't cover (an import reads this total from its bytes).
+        let u = lv.untracked_quick(w);
+        lv.gen.as_mut().unwrap().untracked = u;
+        lv
+    }
+
+    /// [`Levels::new_gen`] without the edits' total (`untracked` zero).
+    fn new_gen_bare(w: &World, mut p: Params) -> Levels {
         assert!(w.gen.is_some(), "a generated world");
         p.sparse = true;
         let nb = [w.bx, w.by, w.bz];
@@ -2530,7 +2557,7 @@ impl Levels {
         assert!(w.nx <= 1 << 16 && w.ny <= 1 << 16 && w.nz <= 1 << 16, "a box at most 65 536 cells along each axis (commands and the level edge hold u16 coordinates)");
         let slots = Slots::sparse(nb);
         let flow = CoarseFlow { n: nb, vel: Vec::new(), pressure: Vec::new(), wind: [0, 0], slots: std::sync::Arc::new(slots.clone()) };
-        let mut lv = Levels {
+        let lv = Levels {
             slots, gen: Some(Box::default()), to_climate: 0,
             p, nc, nb, coarse: Vec::new(), is_coarse: Vec::new(), age: Vec::new(), last_t: Vec::new(),
             flow, sub: 0, steps: 0, register: Vec::new(), pulled: Vec::new(), dc: Vec::new(),
@@ -2538,9 +2565,6 @@ impl Levels {
             saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None,
             geo: Vec::new(), windows: Vec::new(), hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
         };
-        // Edits made before the levels started: counted as an import counts them.
-        let u = lv.untracked_edits(w);
-        lv.gen.as_mut().unwrap().untracked = u;
         lv
     }
 
@@ -2824,8 +2848,9 @@ impl Levels {
     }
 
     /// Recomputes what's derived for a generated world's level bricks after
-    /// an import: background air, generated and kept totals, and what the
-    /// edits of the bricks not covered change.
+    /// an import: background air, generated and kept totals (what the
+    /// edits of the bricks not covered change is saved: it would take
+    /// reading every edit region).
     fn regen_derived(&mut self, w: &World) {
         let n = self.slots.len();
         let mut g = GenLevels::default();
@@ -2839,28 +2864,57 @@ impl Levels {
                 g.bg.push(self.bg_geo(w, c3).0);
             }
         }
+        let untracked = self.gen.as_ref().map_or_else(Totals::default, |g| g.untracked);
+        g.untracked = untracked;
         self.gen = Some(Box::new(g));
-        let untracked = self.untracked_edits(w);
-        self.gen.as_mut().unwrap().untracked = untracked;
+    }
+
+    /// [`Levels::untracked_edits`] from the edit index: a region wholly
+    /// inside the box, with no resident brick, counts its saved total (it
+    /// isn't read) while no brick is covered; any other region is read.
+    pub fn untracked_quick(&self, w: &World) -> Totals {
+        let gw = w.gen.as_ref().expect("generated");
+        let (c, nb) = (gw.corner, self.nb.map(|v| v as i32));
+        // A resident brick counts its cells as they are now: its region is read.
+        let resident: std::collections::HashSet<[i32; 2]> = w.index.keys.iter().map(|&k| crate::gen::region_of(gw.gkey(k))).collect();
+        let mut untracked = Totals::default();
+        for s in gw.edits.summaries() {
+            let lo = [s.region[0] * crate::gen::REGION_BRICKS - c[0], s.region[1] * crate::gen::REGION_BRICKS - c[1], s.z[0] - c[2]];
+            let hi = [lo[0] + crate::gen::REGION_BRICKS - 1, lo[1] + crate::gen::REGION_BRICKS - 1, s.z[1] - c[2]];
+            if (0..3).any(|a| hi[a] < 0 || lo[a] >= nb[a]) { continue }
+            if self.slots.len() == 0 && !resident.contains(&s.region) && (0..3).all(|a| lo[a] >= 0 && hi[a] < nb[a]) {
+                for (t, d) in untracked.words_mut().into_iter().zip(s.delta.words()) { *t += d }
+                continue;
+            }
+            for k in gw.edits.keys_in(s.region) { add_totals(&mut untracked, &self.untracked_brick(w, [k[0] - c[0], k[1] - c[1], k[2] - c[2]]), 1) }
+        }
+        untracked
+    }
+
+    /// What box brick `k` adds to the books if it is in the box and the
+    /// levels don't cover it: its kept solids and background air, less its
+    /// generated brick.
+    fn untracked_brick(&self, w: &World, k: [i32; 3]) -> Totals {
+        let gw = w.gen.as_ref().expect("generated");
+        if !(0..3).all(|a| k[a] >= 0 && (k[a] as usize) < self.nb[a]) || self.slots.get(k).is_some() { return Totals::default() }
+        let mut t = Levels::kept_totals_of(w, k);
+        for j in 0..CC {
+            let c3 = [k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB)];
+            fields_totals(&self.bg_geo(w, c3).0, &mut t, 1);
+        }
+        add_totals(&mut t, &gw.gen.brick(gw.gkey(k)).totals(&w.subs), -1);
+        t
     }
 
     /// What the edited bricks the levels don't cover add to the books:
-    /// their kept solids and background air, less their generated bricks.
-    fn untracked_edits(&self, w: &World) -> Totals {
+    /// their kept solids and background air, less their generated bricks
+    /// (worked out from every edited brick: the levels keep this total as
+    /// bricks come and go, and tests check it against this).
+    pub fn untracked_edits(&self, w: &World) -> Totals {
         let gw = w.gen.as_ref().expect("generated");
-        let corner = gw.corner;
-        let edited: Vec<[i32; 3]> = gw.edits.keys().map(|k| [k[0] - corner[0], k[1] - corner[1], k[2] - corner[2]]).collect();
+        let c = gw.corner;
         let mut untracked = Totals::default();
-        for k in edited {
-            if !(0..3).all(|a| k[a] >= 0 && (k[a] as usize) < self.nb[a]) || self.slots.get(k).is_some() { continue }
-            let mut t = Levels::kept_totals_of(w, k);
-            for j in 0..CC {
-                let c3 = [k[0] as usize * CPB + j % CPB, k[1] as usize * CPB + j / CPB % CPB, k[2] as usize * CPB + j / (CPB * CPB)];
-                fields_totals(&self.bg_geo(w, c3).0, &mut t, 1);
-            }
-            add_totals(&mut t, &gw.gen.brick(gw.gkey(k)).totals(&w.subs), -1);
-            add_totals(&mut untracked, &t, 1);
-        }
+        for k in gw.edits.keys() { add_totals(&mut untracked, &self.untracked_brick(w, [k[0] - c[0], k[1] - c[1], k[2] - c[2]]), 1) }
         untracked
     }
 
@@ -2916,6 +2970,9 @@ impl Levels {
         }
         var(out, self.windows.len() as u64);
         for k in self.windows.iter().flatten().flatten() { zig(out, *k as i64) }
+        // What the edited bricks the levels don't cover add to the books.
+        let u = self.gen.as_ref().expect("generated").untracked;
+        for v in u.words() { var128(out, ((v << 1) ^ (v >> 127)) as u128) }
     }
 
     /// [`Levels::export_gen`]'s bytes back, over the world they were saved
@@ -2939,7 +2996,7 @@ impl Levels {
         let tol: Fields = core::array::from_fn(|_| zig(&mut r));
         let ring = zig(&mut r) as i32;
         let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order, sparse: true, ring, tol };
-        let mut lv = Levels::new_gen(w, p);
+        let mut lv = Levels::new_gen_bare(w, p);
         lv.sub = sub;
         lv.steps = steps;
         lv.edge_tally.energy_in = zig(&mut r);
@@ -2978,10 +3035,18 @@ impl Levels {
         }
         let nw = var(&mut r) as usize;
         lv.windows = (0..nw).map(|_| { let mut win = [[0i32; 3]; 2]; for k in win.iter_mut().flatten() { *k = zig(&mut r) as i32 } win }).collect();
+        let mut words = [0i128; Totals::WORDS];
+        for v in words.iter_mut() {
+            let (mut u, mut sh) = (0u128, 0);
+            loop { let b = r.0[r.1]; r.1 += 1; u |= ((b & 0x7f) as u128) << sh; if b < 0x80 { break } sh += 7 }
+            *v = ((u >> 1) as i128) ^ -((u & 1) as i128);
+        }
+        let untracked = Totals::from_words(&words);
         assert_eq!(r.1, bytes.len(), "trailing bytes in the level state");
         lv.slots = Slots::of(lv.nb, keys);
         lv.flow.slots = std::sync::Arc::new(lv.slots.clone());
         // Derived: background air, totals, each coarse cell's kept solids.
+        lv.gen.as_mut().expect("generated").untracked = untracked;
         lv.regen_derived(w);
         lv.geo = (0..lv.coarse.len()).map(|c| lv.bg_geo(w, lv.cxyz(c)).1).collect();
         lv
@@ -3022,3 +3087,5 @@ mod tests {
         }
     }
 }
+
+fn var128(out: &mut Vec<u8>, mut v: u128) { while v >= 0x80 { out.push(v as u8 | 0x80); v >>= 7 } out.push(v as u8) }

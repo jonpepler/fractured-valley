@@ -198,6 +198,6 @@ fn set_many(g: &Generator, e: &mut Edits, cells: impl Iterator<Item = (i64, i64,
     }
     for (k, v) in by {
         let b = g.brick(k);
-        for (l, c) in v { e.set_against(&b, k, l, c) }
+        e.record_cells(g, &b, k, v);
     }
 }

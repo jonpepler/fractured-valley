@@ -482,3 +482,103 @@ fn gas_into_a_generated_cell_with_no_room_refines_nothing() {
     };
     assert_eq!(run(true), run(false));
 }
+
+/// A scratch directory for an edit store (emptied first).
+fn store_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("fv-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// Digs and dried grass over a 192 m box round the fire's place: in several regions.
+fn spread_edits(g: &Generator, f: [i64; 3]) -> Edits {
+    let mut e = Edits::new();
+    for i in 0..36i64 {
+        let (x, y) = (f[0] - 900 + (i % 6) * 330 + 7, f[1] - 900 + (i / 6) * 330 + 3);
+        let h = g.height(x, y);
+        for dz in 0..3 { for dx in 0..3 { e.set(g, x + dx, y, h - dz, g.quiet(&fv_core::cell::Cell::default(), h - dz)) } }
+    }
+    e
+}
+
+/// The saved total of what the edited bricks the levels don't cover add
+/// to the books, against the same worked out again from every edit.
+fn check_untracked(sim: &Sim, t: u64) {
+    let l = sim.levels.as_ref().unwrap();
+    assert_eq!(l.untracked_edits(&sim.world), l.gen.as_ref().unwrap().untracked, "untracked edits at tick {t}");
+}
+
+/// Item 5: a generated world whose edit log lives in 64 m region files
+/// steps to the same bits as one holding every region in memory; regions
+/// away from the fire leave memory (and are read again when needed); a
+/// checkpoint is the same bytes; the store reopens to the same hash; and a
+/// sim restored from the checkpoint takes a store of its own and lets
+/// regions go again.
+#[test]
+fn edit_regions_in_files_change_nothing() {
+    let dir = store_dir("edit-regions");
+    let (mut a, _) = valley_with(240, true, Params::default(), spread_edits);
+    let (mut b, _) = valley_with(240, true, Params::default(), spread_edits);
+    let regions = a.world.gen.as_ref().unwrap().edits.regions();
+    assert!(regions >= 9, "edits in {regions} regions");
+    b.world.gen.as_mut().unwrap().edits.set_store(&dir).unwrap();
+    let mut least = usize::MAX;
+    for t in 0..24 {
+        a.step();
+        b.step();
+        check(&b, t);
+        check_untracked(&b, t);
+        assert_eq!(a.hash(), b.hash(), "tick {t}");
+        least = least.min(b.world.gen.as_ref().unwrap().edits.loaded_regions());
+    }
+    assert!(b.world.gen.as_ref().unwrap().edits.store_failure().is_none());
+    assert!(least <= 4, "the regions away from the fire left memory (at least {least} of {regions} in memory)");
+    let bytes = checkpoint::export(&b);
+    assert_eq!(bytes, checkpoint::export(&a));
+    let mut c = checkpoint::import(&bytes);
+    check_untracked(&c, 100);
+    // The restored sim holds every region in memory until it has a store.
+    let dir2 = store_dir("edit-regions-restored");
+    assert_eq!(c.world.gen.as_ref().unwrap().edits.loaded_regions(), regions);
+    c.world.gen.as_mut().unwrap().edits.set_store(&dir2).unwrap();
+    for t in 0..8 { b.step(); c.step(); check(&c, t); check_untracked(&c, t); assert_eq!(b.hash(), c.hash(), "tick {t} after the save") }
+    assert!(c.world.gen.as_ref().unwrap().edits.loaded_regions() <= 4, "the restored sim lets regions go");
+    let e = &mut b.world.gen.as_mut().unwrap().edits;
+    e.flush().unwrap();
+    let o = Edits::open(&dir).unwrap();
+    assert_eq!((o.hash(), o.cells(), o.regions()), (e.hash(), e.cells(), e.regions()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+/// Starting the levels over an edit log kept in files reads only the
+/// regions the box's side cuts (and those the fire needs), not every one,
+/// and counts the same edits as reading them all.
+#[test]
+fn the_levels_start_without_reading_every_edit_region() {
+    let dir = store_dir("edit-regions-start");
+    let (sim, _) = valley_with(240, true, Params::default(), |g, f| {
+        // Edits over the box and well beyond it (a 1 km store), opened from its files.
+        let mut e = spread_edits(g, f);
+        for i in 0..40i64 { let (x, y) = (f[0] - 4000 + i * 211, f[1] + 2500 - i * 97); let h = g.height(x, y); e.set(g, x, y, h - 1, g.quiet(&fv_core::cell::Cell::default(), h - 1)) }
+        e.set_store(&dir).unwrap();
+        e.flush().unwrap();
+        Edits::open(&dir).unwrap()
+    });
+    let e = &sim.world.gen.as_ref().unwrap().edits;
+    let (read, regions) = (e.file_reads() as usize, e.regions());
+    assert!(read * 2 < regions, "{read} region files read for {regions} regions to start");
+    check_untracked(&sim, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The saved total of the edits the levels don't cover is state: in the hash.
+#[test]
+fn the_untracked_edits_total_is_in_the_hash() {
+    let (mut sim, _) = valley_with(24, true, Params::default(), spread_edits);
+    for _ in 0..4 { sim.step() }
+    let h = sim.hash();
+    sim.levels.as_mut().unwrap().gen.as_mut().unwrap().untracked.water_mass += 1;
+    assert_ne!(sim.hash(), h);
+}
+

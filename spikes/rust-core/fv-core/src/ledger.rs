@@ -51,6 +51,26 @@ impl Totals {
         for k in 0..GASES { self.gas_mass[k] += c.gas[k].0 as i128 * n }
     }
 
+    /// The number of words in [`Totals::words`].
+    pub const WORDS: usize = 6 + GASES;
+    /// Every store as one word each (for bytes), in a fixed order.
+    pub fn words(&self) -> [i128; Totals::WORDS] {
+        let mut w = [0i128; Totals::WORDS];
+        w[..6].copy_from_slice(&[self.thermal, self.chemical, self.nuclear, self.bodies, self.solid_mass, self.water_mass]);
+        w[6..].copy_from_slice(&self.gas_mass);
+        w
+    }
+    /// [`Totals::words`], to change in place.
+    pub fn words_mut(&mut self) -> Vec<&mut i128> {
+        let mut v = vec![&mut self.thermal, &mut self.chemical, &mut self.nuclear, &mut self.bodies, &mut self.solid_mass, &mut self.water_mass];
+        v.extend(self.gas_mass.iter_mut());
+        v
+    }
+    /// [`Totals::words`] back.
+    pub fn from_words(w: &[i128; Totals::WORDS]) -> Totals {
+        Totals { thermal: w[0], chemical: w[1], nuclear: w[2], bodies: w[3], solid_mass: w[4], water_mass: w[5], gas_mass: core::array::from_fn(|k| w[6 + k]) }
+    }
+
     /// Count one cell's stores (in the grid, or riding a falling piece).
     pub fn add(&mut self, c: &crate::cell::Cell, subs: &[crate::substance::Substance]) {
         self.thermal += c.thermal().0 as i128;

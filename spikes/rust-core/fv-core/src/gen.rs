@@ -16,9 +16,10 @@
 //!   air and deep stone come out as one cell per brick
 //!   ([`GenBrick::Uniform`]), found from a bound on the terrain's height
 //!   without generating the brick.
-//! - [`Edits`]: the cells that differ from what the generator makes, sorted
-//!   by brick key (z, y, x, the brick index's order) then by cell. Exported
-//!   as a compact diff against the generated cell.
+//! - [`Edits`]: the cells that differ from what the generator makes, in
+//!   64 m regions, each brick packed as a compact diff against its
+//!   generated cells. A region is canonical and hashed on its own; with a
+//!   store, regions live in files and only those read lately stay in memory.
 //! - [`Coarse`]: per coarse cell (40 cm or 1.6 m), the air's deviation from
 //!   the background climate: energy and each gas, stored only where nonzero.
 //!   Folding a quiet brick ([`Edits::fold`]) keeps its matter in the edit log
@@ -553,12 +554,134 @@ impl Ord3 {
     fn key(self) -> [i32; 3] { [self.2, self.1, self.0] }
 }
 
-/// The cells that differ from what the generator makes: canonical (sorted
-/// by brick key in the brick index's order, then by cell), so equal worlds
-/// give equal bytes and hashes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Bricks along x and y in an edit region: 80 bricks of 0.8 m, 64 m.
+/// Bricks along x and y in an edit region: 80 bricks of 0.8 m, 64 m.
+pub const REGION_BRICKS: i32 = 80;
+
+/// The region (x, y) holding brick `key`: 64 m × 64 m, every height.
+pub fn region_of(key: [i32; 3]) -> [i32; 2] { [key[0].div_euclid(REGION_BRICKS), key[1].div_euclid(REGION_BRICKS)] }
+
+/// A region key in the index's order: y, then x.
+type RKey = (i32, i32);
+fn rkey(key: [i32; 3]) -> RKey { let [x, y] = region_of(key); (y, x) }
+
+/// One region's edited bricks, each packed ([`pack`]: about 1–6 bytes a
+/// cell). `canon` caches the hash and length of the region's canonical
+/// bytes ([`region_bytes`]); `dirty` says they differ from its file.
+#[derive(Clone, Default)]
+struct Region {
+    bricks: BTreeMap<Ord3, Box<[u8]>>,
+    canon: std::sync::OnceLock<(u64, u64)>,
+    dirty: bool,
+}
+
+/// What the index holds for each region with an edit: its canonical
+/// bytes' hash and length (as last written, for a region in memory that
+/// has changed since), its edited cells and bricks, the lowest and highest
+/// brick layer (as last written), and `delta`: what its edited bricks add
+/// to a generated world's books when the levels don't cover them (their
+/// kept solids with the background air, less their generated cells: see
+/// `Levels::untracked_edits`), kept up to date.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+struct Entry { hash: u64, len: u64, cells: u64, bricks: u64, z: [i32; 2], delta: Totals }
+
+/// What went wrong with an edit store.
+#[derive(Debug)]
+pub enum StoreError {
+    Io { path: std::path::PathBuf, err: std::io::Error },
+    /// A file that isn't what the index says (corrupt, or another world's).
+    Mismatch { path: std::path::PathBuf, what: String },
+    /// Bytes that aren't an edit index.
+    Format(String),
+    /// [`Edits::set_store`] onto a directory with files in it.
+    NotEmpty(std::path::PathBuf),
+}
+
+impl core::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            StoreError::Io { path, err } => write!(f, "edit store: {}: {err}", path.display()),
+            StoreError::Mismatch { path, what } => write!(f, "edit store: {} does not match the index ({what}): corrupt, or not this world's (the check is a 64-bit hash, not a cryptographic one)", path.display()),
+            StoreError::Format(s) => write!(f, "edit store: not an edit index ({s})"),
+            StoreError::NotEmpty(p) => write!(f, "edit store: {} is not empty (a store holds one edit log's files only)", p.display()),
+        }
+    }
+}
+impl std::error::Error for StoreError {}
+
+fn io_err(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> StoreError + '_ { move |err| StoreError::Io { path: path.to_path_buf(), err } }
+
+/// The cells that differ from what the generator makes, in 64 m regions
+/// ([`REGION_BRICKS`]). Canonical: a region's bytes depend only on its
+/// cells (bricks in the brick index's order, z, then y, then x, then cells
+/// in order), so equal worlds give equal bytes and hashes, region by
+/// region, whatever the order of the edits that made them.
+///
+/// Every region is in memory unless the log has a store (an empty
+/// directory, [`Edits::set_store`]). Then [`Edits::evict`] (each coarse
+/// step) and [`Edits::flush`] write every changed region to a new file
+/// named by its hash, then the index (`index.fvi`), and only then delete
+/// the files the index no longer names: the store on disk is always a
+/// whole edit log as it was at one write, whatever the moment a crash
+/// comes. Regions [`Edits::evict`] doesn't keep leave memory and are read
+/// again (checked against the index) when a brick in them is. A region
+/// whose cells are all back as generated stops existing: no entry, no
+/// file. The index is enough to check a region read from anywhere, so a
+/// peer can join with the index and fetch only the regions it reads. The
+/// check is a 64-bit hash: it catches corruption, not a peer in bad faith.
+#[derive(Default)]
 pub struct Edits {
-    bricks: BTreeMap<Ord3, BTreeMap<u16, Cell>>,
+    /// Every region with an edit, as it is now (hash and length as last written).
+    index: BTreeMap<RKey, Entry>,
+    /// The index as the store's `index.fvi` holds it (or is about to).
+    disk: BTreeMap<RKey, Entry>,
+    loaded: std::sync::RwLock<BTreeMap<RKey, std::sync::Arc<Region>>>,
+    store: Option<std::path::PathBuf>,
+    /// Files to delete once the index no longer names them.
+    stale: Vec<String>,
+    /// `disk` differs from `index.fvi`.
+    index_stale: bool,
+    /// The last write to the store that failed (the regions stay in memory).
+    failed: Option<String>,
+    /// Region files read (a counter, not state).
+    reads: std::sync::atomic::AtomicU64,
+}
+
+impl Clone for Edits {
+    /// A copy in memory, without the store (every region is read in; give
+    /// the copy its own store with [`Edits::set_store`]).
+    fn clone(&self) -> Edits {
+        let loaded = self.index.keys().map(|&rk| (rk, self.peek(rk).expect("indexed"))).collect();
+        let loaded: BTreeMap<RKey, std::sync::Arc<Region>> = loaded;
+        let loaded = loaded.into_iter().map(|(rk, r)| (rk, std::sync::Arc::new(Region { dirty: true, ..(*r).clone() }))).collect();
+        Edits { index: self.index.clone(), loaded: std::sync::RwLock::new(loaded), ..Edits::default() }
+    }
+}
+
+impl PartialEq for Edits {
+    /// The same regions with the same bytes.
+    fn eq(&self, o: &Edits) -> bool {
+        self.index.keys().eq(o.index.keys())
+            && self.index.keys().all(|&rk| region_bytes(rk, &self.peek(rk).expect("indexed")) == region_bytes(rk, &o.peek(rk).expect("indexed")))
+    }
+}
+impl Eq for Edits {}
+
+impl core::fmt::Debug for Edits {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Edits {{ regions: {}, bricks: {}, cells: {}, hash: {:016x} }}", self.regions(), self.bricks(), self.cells(), self.hash())
+    }
+}
+
+/// One region's summary ([`Edits::summaries`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RegionSummary {
+    pub region: [i32; 2],
+    /// The lowest and highest brick layer with an edit.
+    pub z: [i32; 2],
+    /// What its edited bricks add to a generated world's books while the
+    /// levels don't cover them.
+    pub delta: Totals,
 }
 
 /// A cell's fields, in the order the diff encodes them.
@@ -581,11 +704,17 @@ fn from_fields(f: &[i64; FIELDS]) -> Cell {
 /// quiet cell takes from the background: [`Generator::quiet`]).
 const MATTER: u32 = 0b1111 | 0b1111 << 4 | 1 << 18;
 /// How an edited cell is written: every field that differs from the
-/// generated cell; only its matter (a quiet cell); or a generated material
+/// generated cell; only its matter's difference (a quiet cell); a quiet
+/// cell's matter whole, as a new entry in the brick's palette, with its
+/// bonds; a palette entry's index with its bonds; or a generated material
 /// (`FORM_PROTO` + which) with its bonds.
 const FORM_DIFF: u8 = 0;
 const FORM_QUIET: u8 = 1;
-const FORM_PROTO: u8 = 2;
+const FORM_NEW: u8 = 2;
+const FORM_PAL: u8 = 3;
+const FORM_PROTO: u8 = 4;
+/// The fields a palette entry holds: its matter less its bonds.
+const ENTRY: u32 = MATTER & !(1 << 1);
 
 fn put_var(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 { out.push(v as u8 | 0x80); v >>= 7 }
@@ -608,48 +737,428 @@ impl Rd<'_> {
     fn tag(&mut self, t: &[u8; 4]) { assert_eq!(&self.0[self.1..self.1 + 4], t, "not a {} section", String::from_utf8_lossy(t)); self.1 += 4 }
 }
 
+/// Puts `cell` at `l` of a brick's edited cells: kept if it differs from
+/// the generated cell (its flame dropped: derived), dropped if not.
+fn put_cell_in(m: &mut BTreeMap<u16, Cell>, generated: &GenBrick, l: usize, mut cell: Cell) {
+    cell.flame = Energy(0);
+    if cell == *generated.cell(l) { m.remove(&(l as u16)); } else { m.insert(l as u16, cell); }
+}
+
+/// A brick's edited cells, packed against its generated cells: the count,
+/// then per cell the step from the last cell's index and the cell. A quiet
+/// cell of a generated material is written as that material and its bonds
+/// (2 bytes); another quiet cell as its matter's difference from the
+/// generated cell; any other cell as every field's difference (which
+/// fields differ, then each difference as a zigzag varint).
+fn pack(gen: &Generator, key: [i32; 3], g: &GenBrick, cells: &BTreeMap<u16, Cell>) -> Box<[u8]> {
+    let mut out = Vec::new();
+    put_var(&mut out, cells.len() as u64);
+    let z = key[2] as i64 * BI;
+    let protos: [Cell; MATERIALS] = core::array::from_fn(|m| gen.prototype(m as u8, z));
+    let proto = |c: &Cell| protos.iter().position(|p| Cell { bonds: c.bonds, ..*p } == *c);
+    let entry = |c: &Cell| { let f = fields(c); core::array::from_fn::<i64, FIELDS, _>(|i| if ENTRY & 1 << i != 0 { f[i] } else { 0 }) };
+    // A quiet cell's matter found in two or more cells of the brick goes in its palette.
+    let mut seen: BTreeMap<[i64; FIELDS], u32> = BTreeMap::new();
+    for c in cells.values() { if proto(c).is_none() && gen.quiet(c, z) == *c { *seen.entry(entry(c)).or_default() += 1 } }
+    let mut palette: BTreeMap<[i64; FIELDS], u64> = BTreeMap::new();
+    let mut prev = 0i64;
+    for (&l, c) in cells {
+        put_var(&mut out, (l as i64 - prev) as u64);
+        prev = l as i64;
+        // A generated material, quiet, with its bonds: two bytes.
+        if let Some(m) = proto(c) {
+            out.push(FORM_PROTO + m as u8);
+            out.push(c.bonds);
+            continue;
+        }
+        let quiet = gen.quiet(c, z) == *c;
+        if quiet && seen[&entry(c)] > 1 {
+            let n = palette.len() as u64;
+            match palette.get(&entry(c)) {
+                Some(&i) => { out.push(FORM_PAL); put_var(&mut out, i) }
+                None => {
+                    let f = entry(c);
+                    out.push(FORM_NEW);
+                    for i in 0..FIELDS { if ENTRY & 1 << i != 0 { put_zig(&mut out, f[i]) } }
+                    palette.insert(f, n);
+                }
+            }
+            out.push(c.bonds);
+            continue;
+        }
+        // Quiet (background air and temperature): its matter only.
+        let (now, was) = (fields(c), fields(g.cell(l as usize)));
+        let mut mask = 0u32;
+        for f in 0..FIELDS { if now[f] != was[f] && (!quiet || MATTER & 1 << f != 0) { mask |= 1 << f } }
+        out.push(if quiet { FORM_QUIET } else { FORM_DIFF });
+        put_var(&mut out, mask as u64);
+        for f in 0..FIELDS { if mask & 1 << f != 0 { put_zig(&mut out, now[f].wrapping_sub(was[f])) } }
+    }
+    out.into_boxed_slice()
+}
+
+/// [`pack`]'s bytes back to cells.
+fn unpack(gen: &Generator, key: [i32; 3], g: &GenBrick, bytes: &[u8]) -> BTreeMap<u16, Cell> {
+    let mut r = Rd(bytes, 0);
+    let z = key[2] as i64 * BI;
+    let mut b = BTreeMap::new();
+    let mut palette: Vec<Cell> = Vec::new();
+    let mut l = 0i64;
+    for _ in 0..r.var() {
+        l += r.var() as i64;
+        let form = r.0[r.1];
+        r.1 += 1;
+        let c = match form {
+            FORM_NEW | FORM_PAL => {
+                let c = if form == FORM_NEW {
+                    let mut f = [0i64; FIELDS];
+                    for (i, v) in f.iter_mut().enumerate() { if ENTRY & 1 << i != 0 { *v = r.zig() } }
+                    let c = gen.quiet(&from_fields(&f), z);
+                    palette.push(c);
+                    c
+                } else { palette[r.var() as usize] };
+                let bonds = r.0[r.1];
+                r.1 += 1;
+                Cell { bonds, ..c }
+            }
+            FORM_DIFF | FORM_QUIET => {
+                let mask = r.var() as u32;
+                let mut f = fields(g.cell(l as usize));
+                for (i, v) in f.iter_mut().enumerate() { if mask & 1 << i != 0 { *v = v.wrapping_add(r.zig()) } }
+                let c = from_fields(&f);
+                if form == FORM_QUIET { gen.quiet(&c, z) } else { c }
+            }
+            _ => {
+                let bonds = r.0[r.1];
+                r.1 += 1;
+                Cell { bonds, ..gen.prototype(form - FORM_PROTO, z) }
+            }
+        };
+        b.insert(l as u16, c);
+    }
+    assert_eq!(r.1, bytes.len(), "trailing bytes in a packed brick");
+    b
+}
+
+/// Steps over one packed brick (no generator needed): its cell count.
+fn skip_packed(r: &mut Rd) -> u64 {
+    let n = r.var();
+    for _ in 0..n {
+        r.var();
+        let form = r.0[r.1];
+        r.1 += 1;
+        match form {
+            FORM_NEW => { for _ in 0..ENTRY.count_ones() { r.var(); } r.1 += 1 }
+            FORM_PAL => { r.var(); r.1 += 1 }
+            FORM_DIFF | FORM_QUIET => { let mask = r.var() as u32; for _ in 0..mask.count_ones() { r.var(); } }
+            _ => r.1 += 1,
+        }
+    }
+    n
+}
+
+/// A region's canonical bytes: its key, then each brick's key (as the
+/// step from the last, from the region's corner) and packed cells.
+fn region_bytes(rk: RKey, r: &Region) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"FVR1");
+    put_zig(&mut out, rk.1 as i64);
+    put_zig(&mut out, rk.0 as i64);
+    put_var(&mut out, r.bricks.len() as u64);
+    let mut last = [rk.1 as i64 * REGION_BRICKS as i64, rk.0 as i64 * REGION_BRICKS as i64, 0];
+    for (k, b) in &r.bricks {
+        let key = k.key();
+        for a in 0..3 { put_zig(&mut out, key[a] as i64 - last[a]); last[a] = key[a] as i64 }
+        out.extend_from_slice(b);
+    }
+    out
+}
+
+/// [`region_bytes`] back: the key, the region and its cell count.
+fn parse_region(bytes: &[u8]) -> (RKey, Region, u64) {
+    let mut r = Rd(bytes, 0);
+    r.tag(b"FVR1");
+    let x = r.zig() as i32;
+    let y = r.zig() as i32;
+    let mut reg = Region::default();
+    let mut last = [x as i64 * REGION_BRICKS as i64, y as i64 * REGION_BRICKS as i64, 0];
+    let mut cells = 0;
+    for _ in 0..r.var() {
+        for a in 0..3 { last[a] += r.zig() }
+        let key = last.map(|v| v as i32);
+        assert_eq!(rkey(key), (y, x), "a brick outside its region");
+        let at = r.1;
+        let n = skip_packed(&mut r);
+        assert!(n > 0, "an empty brick in a region");
+        cells += n;
+        assert!(reg.bricks.last_key_value().map_or(true, |(k, _)| *k < Ord3::of(key)), "region out of order");
+        reg.bricks.insert(Ord3::of(key), r.0[at..r.1].into());
+    }
+    assert_eq!(r.1, bytes.len(), "trailing bytes in a region");
+    ((y, x), reg, cells)
+}
+
+/// The hash of a region's bytes.
+fn bytes_hash(b: &[u8]) -> u64 {
+    let mut h = Hasher::new(0xed17_0001);
+    h.u64(b.len() as u64);
+    for c in b.chunks(8) { let mut w = [0u8; 8]; w[..c.len()].copy_from_slice(c); h.u64(u64::from_le_bytes(w)) }
+    h.finish()
+}
+
+fn canon(rk: RKey, r: &Region) -> (u64, u64) { *r.canon.get_or_init(|| { let b = region_bytes(rk, r); (bytes_hash(&b), b.len() as u64) }) }
+
+/// What brick `key`'s edited cells add to a generated world's books while
+/// the levels don't cover it: each cell's kept solids with the background
+/// air for them, less the generated cell (as `Levels` counts a brick it
+/// doesn't cover; a generated cell's air is the background for its matter,
+/// so the cells not edited add nothing).
+fn brick_delta(gen: &Generator, key: [i32; 3], g: &GenBrick, cells: &BTreeMap<u16, Cell>) -> Totals {
+    let mut t = Totals::default();
+    for (&l, c) in cells {
+        let z = key[2] as i64 * BI + (l as i64 / (BI * BI));
+        let k = crate::world::kept_of(c);
+        let q = gen.quiet(&k, z);
+        t.add(&k, &gen.subs);
+        t.thermal += q.energy.0 as i128;
+        for j in 0..GASES { t.gas_mass[j] += q.gas[j].0 as i128; t.chemical += (q.gas[j] * GAS_CHEMICAL[j]).0 as i128 }
+        t.add_n(g.cell(l as usize), &gen.subs, -1);
+    }
+    t
+}
+
+fn add_delta(t: &mut Totals, d: &Totals, sign: i128) {
+    for (a, b) in t.words_mut().into_iter().zip(d.words()) { *a += sign * b }
+}
+
+/// The lowest and highest brick layer of a region (its keys are z first).
+fn z_range(r: &Region) -> [i32; 2] {
+    match (r.bricks.first_key_value(), r.bricks.last_key_value()) { (Some((a, _)), Some((b, _))) => [a.0, b.0], _ => [0, 0] }
+}
+
+/// A region file's name: its key and its bytes' hash.
+fn file_name(rk: RKey, hash: u64) -> String { format!("r{}_{}_{hash:016x}.fvr", rk.1, rk.0) }
+
+/// A checked reader for bytes from outside (an index).
+struct Ck<'a>(&'a [u8], usize);
+impl Ck<'_> {
+    fn var(&mut self) -> Result<u128, StoreError> {
+        let (mut v, mut s) = (0u128, 0);
+        loop {
+            let b = *self.0.get(self.1).ok_or_else(|| StoreError::Format("ends early".into()))?;
+            self.1 += 1;
+            if s > 126 { return Err(StoreError::Format("a number too long".into())) }
+            v |= ((b & 0x7f) as u128) << s;
+            if b < 0x80 { return Ok(v) }
+            s += 7;
+        }
+    }
+    fn u64(&mut self) -> Result<u64, StoreError> { u64::try_from(self.var()?).map_err(|_| StoreError::Format("a number too big".into())) }
+    fn zig(&mut self) -> Result<i128, StoreError> { let v = self.var()?; Ok(((v >> 1) as i128) ^ -((v & 1) as i128)) }
+    fn i32(&mut self) -> Result<i32, StoreError> { i32::try_from(self.zig()?).map_err(|_| StoreError::Format("a key too big".into())) }
+}
+fn put_zig128(out: &mut Vec<u8>, v: i128) {
+    let mut u = ((v << 1) ^ (v >> 127)) as u128;
+    while u >= 0x80 { out.push(u as u8 | 0x80); u >>= 7 }
+    out.push(u as u8);
+}
+
+/// An index's canonical bytes.
+fn index_bytes_of(entries: impl Iterator<Item = (RKey, Entry)>, n: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"FVI2");
+    put_var(&mut out, n as u64);
+    for (rk, e) in entries {
+        put_zig(&mut out, rk.1 as i64);
+        put_zig(&mut out, rk.0 as i64);
+        for v in [e.hash, e.len, e.cells, e.bricks] { put_var(&mut out, v) }
+        put_zig(&mut out, e.z[0] as i64);
+        put_zig(&mut out, e.z[1] as i64);
+        for v in e.delta.words() { put_zig128(&mut out, v) }
+    }
+    out
+}
+
+fn parse_index(bytes: &[u8]) -> Result<BTreeMap<RKey, Entry>, StoreError> {
+    let mut r = Ck(bytes, 0);
+    if bytes.get(..4) != Some(b"FVI2") { return Err(StoreError::Format("no FVI2 tag".into())) }
+    r.1 = 4;
+    let n = r.u64()?;
+    let mut index = BTreeMap::new();
+    for _ in 0..n {
+        let x = r.i32()?;
+        let y = r.i32()?;
+        let (hash, len, cells, bricks) = (r.u64()?, r.u64()?, r.u64()?, r.u64()?);
+        let z = [r.i32()?, r.i32()?];
+        let mut w = [0i128; Totals::WORDS];
+        for v in w.iter_mut() { *v = r.zig()? }
+        if index.last_key_value().is_some_and(|(k, _): (&RKey, _)| *k >= (y, x)) { return Err(StoreError::Format("regions out of order".into())) }
+        if cells == 0 || bricks == 0 { return Err(StoreError::Format("an empty region".into())) }
+        index.insert((y, x), Entry { hash, len, cells, bricks, z, delta: Totals::from_words(&w) });
+    }
+    if r.1 != bytes.len() { return Err(StoreError::Format("trailing bytes".into())) }
+    Ok(index)
+}
+
+fn sync_dir(dir: &std::path::Path) -> Result<(), StoreError> {
+    std::fs::File::open(dir).and_then(|f| f.sync_all()).map_err(io_err(dir))
+}
+
+/// Writes `bytes` to `dir/name` whole or not at all: a temporary file,
+/// flushed to disk, then renamed.
+fn write_whole(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    use std::io::Write;
+    let p = dir.join(name);
+    let tmp = dir.join(format!("{name}.tmp"));
+    let res = std::fs::File::create(&tmp).and_then(|mut f| { f.write_all(bytes)?; f.sync_all() }).and_then(|_| std::fs::rename(&tmp, &p));
+    if res.is_err() { let _ = std::fs::remove_file(&tmp); }
+    res.map_err(io_err(&p))
+}
+
 impl Edits {
     pub fn new() -> Edits { Edits::default() }
 
     /// Edited cells.
-    pub fn cells(&self) -> usize { self.bricks.values().map(|b| b.len()).sum() }
+    pub fn cells(&self) -> usize { self.index.values().map(|e| e.cells as usize).sum() }
     /// Bricks with an edited cell.
-    pub fn bricks(&self) -> usize { self.bricks.len() }
-    pub fn is_empty(&self) -> bool { self.bricks.is_empty() }
+    pub fn bricks(&self) -> usize { self.index.values().map(|e| e.bricks as usize).sum() }
+    /// Regions with an edited cell.
+    pub fn regions(&self) -> usize { self.index.len() }
+    /// Regions in memory.
+    pub fn loaded_regions(&self) -> usize { self.loaded.read().expect("regions").len() }
+    pub fn is_empty(&self) -> bool { self.index.is_empty() }
+
+    /// Region `rk`, read from its file into memory if it isn't there.
+    fn region(&self, rk: RKey) -> Option<std::sync::Arc<Region>> {
+        if let Some(r) = self.loaded.read().expect("regions").get(&rk) { return Some(r.clone()) }
+        let e = self.index.get(&rk)?;
+        let r = std::sync::Arc::new(self.read_file(rk, e));
+        Some(self.loaded.write().expect("regions").entry(rk).or_insert(r).clone())
+    }
+
+    /// Region `rk`, without keeping it in memory if it wasn't.
+    fn peek(&self, rk: RKey) -> Option<std::sync::Arc<Region>> {
+        if let Some(r) = self.loaded.read().expect("regions").get(&rk) { return Some(r.clone()) }
+        let e = self.index.get(&rk)?;
+        Some(std::sync::Arc::new(self.read_file(rk, e)))
+    }
+
+    /// A region not in memory, from its file. A region read while bricks
+    /// are being read can't be done without, so a missing or mismatched
+    /// file stops the world here, saying which and why.
+    fn read_file(&self, rk: RKey, e: &Entry) -> Region {
+        match self.try_read_file(rk, e) { Ok(r) => r, Err(err) => panic!("{err}") }
+    }
+
+    fn try_read_file(&self, rk: RKey, e: &Entry) -> Result<Region, StoreError> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = self.store.as_ref().expect("an edited region neither in memory nor stored");
+        let p = dir.join(file_name(rk, e.hash));
+        let bytes = std::fs::read(&p).map_err(io_err(&p))?;
+        let mismatch = |what: String| StoreError::Mismatch { path: p.clone(), what };
+        if (bytes_hash(&bytes), bytes.len() as u64) != (e.hash, e.len) { return Err(mismatch("its bytes' hash".into())) }
+        if bytes.get(..4) != Some(b"FVR1") { return Err(mismatch("not a region file".into())) }
+        let (k, r, cells) = parse_region(&bytes);
+        if (k, cells, r.bricks.len() as u64) != (rk, e.cells, e.bricks) { return Err(mismatch("its key or counts".into())) }
+        let _ = r.canon.set((e.hash, e.len));
+        Ok(r)
+    }
 
     /// Whether brick `key` has an edited cell.
-    pub fn has(&self, key: [i32; 3]) -> bool { self.bricks.contains_key(&Ord3::of(key)) }
-    /// The keys of the bricks with an edited cell, in key order.
-    pub fn keys(&self) -> impl Iterator<Item = [i32; 3]> + '_ { self.bricks.keys().map(|k| k.key()) }
+    pub fn has(&self, key: [i32; 3]) -> bool { self.region(rkey(key)).is_some_and(|r| r.bricks.contains_key(&Ord3::of(key))) }
+
+    /// The keys of the bricks with an edited cell, in region order, then
+    /// key order (regions not in memory are read, not kept).
+    pub fn keys(&self) -> Vec<[i32; 3]> {
+        let mut out = Vec::new();
+        for &rk in self.index.keys() { out.extend(self.peek(rk).expect("indexed").bricks.keys().map(|k| k.key())) }
+        out
+    }
+
+    /// The keys of region (x, y)'s edited bricks (read into memory if it
+    /// isn't there: its bricks are about to be read).
+    pub fn keys_in(&self, region: [i32; 2]) -> Vec<[i32; 3]> {
+        self.region((region[1], region[0])).map_or_else(Vec::new, |r| r.bricks.keys().map(|k| k.key()).collect())
+    }
+
+    /// Each region with an edit: its layers and what it adds to the books
+    /// (from the index: no region is read).
+    pub fn summaries(&self) -> Vec<RegionSummary> {
+        let loaded = self.loaded.read().expect("regions");
+        self.index.iter().map(|(&rk, e)| RegionSummary {
+            region: [rk.1, rk.0],
+            z: loaded.get(&rk).map_or(e.z, |r| z_range(r)),
+            delta: e.delta,
+        }).collect()
+    }
+
+    /// Calls `f` with each edited brick's key and cells, region by region
+    /// (regions not in memory are read, not kept).
+    pub fn for_each(&self, gen: &Generator, mut f: impl FnMut([i32; 3], &BTreeMap<u16, Cell>)) {
+        for &rk in self.index.keys() {
+            let r = self.peek(rk).expect("indexed");
+            for (k, b) in &r.bricks { let key = k.key(); f(key, &unpack(gen, key, &gen.brick(key), b)) }
+        }
+    }
 
     /// The edited cell at local index `l` of brick `key`, if any.
-    pub fn get(&self, key: [i32; 3], l: usize) -> Option<&Cell> { self.bricks.get(&Ord3::of(key))?.get(&(l as u16)) }
+    pub fn get(&self, gen: &Generator, key: [i32; 3], l: usize) -> Option<Cell> {
+        let r = self.region(rkey(key))?;
+        let b = r.bricks.get(&Ord3::of(key))?;
+        unpack(gen, key, &gen.brick(key), b).get(&(l as u16)).copied()
+    }
 
-    /// Records cell `l` of brick `key` as `cell`, given that brick's
-    /// generated cells: kept if it differs from them, dropped if not.
-    pub fn set_against(&mut self, generated: &GenBrick, key: [i32; 3], l: usize, cell: Cell) {
-        let k = Ord3::of(key);
-        let mut cell = cell;
-        cell.flame = Energy(0);
-        if cell == *generated.cell(l) {
-            if let Some(b) = self.bricks.get_mut(&k) { b.remove(&(l as u16)); if b.is_empty() { self.bricks.remove(&k); } }
-        } else {
-            self.bricks.entry(k).or_default().insert(l as u16, cell);
+    /// Changes brick `key`'s edited cells with `f` (given its generated
+    /// cells `g`). A region left with no edit stops existing.
+    fn edit_brick(&mut self, gen: &Generator, key: [i32; 3], g: &GenBrick, f: impl FnOnce(&mut BTreeMap<u16, Cell>)) {
+        let (rk, ok) = (rkey(key), Ord3::of(key));
+        let old: Option<Box<[u8]>> = self.region(rk).and_then(|r| r.bricks.get(&ok).cloned());
+        let mut cells = old.as_ref().map_or_else(BTreeMap::new, |b| unpack(gen, key, g, b));
+        let (n0, d0) = (cells.len() as u64, brick_delta(gen, key, g, &cells));
+        f(&mut cells);
+        let new = if cells.is_empty() { None } else { Some(pack(gen, key, g, &cells)) };
+        if new == old { return }
+        let loaded = self.loaded.get_mut().expect("regions");
+        let r = std::sync::Arc::make_mut(loaded.entry(rk).or_default());
+        r.canon = Default::default();
+        r.dirty = true;
+        let e = self.index.entry(rk).or_default();
+        e.cells = e.cells + cells.len() as u64 - n0;
+        add_delta(&mut e.delta, &d0, -1);
+        add_delta(&mut e.delta, &brick_delta(gen, key, g, &cells), 1);
+        match new {
+            Some(b) => { if r.bricks.insert(ok, b).is_none() { e.bricks += 1 } }
+            None => { r.bricks.remove(&ok); e.bricks -= 1 }
         }
+        if r.bricks.is_empty() {
+            loaded.remove(&rk);
+            self.index.remove(&rk);
+        }
+    }
+
+    /// Records cells of brick `key` (local index, cell), given that brick's
+    /// generated cells: each kept if it differs from them, dropped if not.
+    pub fn record_cells(&mut self, gen: &Generator, generated: &GenBrick, key: [i32; 3], cells: impl IntoIterator<Item = (usize, Cell)>) {
+        self.edit_brick(gen, key, generated, |m| for (l, c) in cells { put_cell_in(m, generated, l, c) })
+    }
+
+    /// Records cell `l` of brick `key` as `cell` ([`Edits::record_cells`]).
+    pub fn set_against(&mut self, gen: &Generator, generated: &GenBrick, key: [i32; 3], l: usize, cell: Cell) {
+        self.record_cells(gen, generated, key, [(l, cell)])
     }
 
     /// Records one changed cell at world cell (x, y, z).
     pub fn set(&mut self, gen: &Generator, x: i64, y: i64, z: i64, cell: Cell) {
         let key = [x.div_euclid(BI) as i32, y.div_euclid(BI) as i32, z.div_euclid(BI) as i32];
         let l = ((z.rem_euclid(BI) * BI + y.rem_euclid(BI)) * BI + x.rem_euclid(BI)) as usize;
-        self.set_against(&gen.brick(key), key, l, cell);
+        self.set_against(gen, &gen.brick(key), key, l, cell);
     }
 
     /// Records a whole brick's cells as they are now (each kept only where
     /// it differs from the generated cell).
     pub fn record(&mut self, gen: &Generator, key: [i32; 3], cells: &[Cell]) {
         let g = gen.brick(key);
-        for (l, c) in cells.iter().enumerate() { self.set_against(&g, key, l, *c) }
+        self.record_cells(gen, &g, key, cells.iter().copied().enumerate())
     }
 
     /// Folds a brick that has gone quiet: each cell's matter goes to the
@@ -663,6 +1172,7 @@ impl Edits {
         let g = gen.brick(key);
         let z0 = key[2] as i64 * BI;
         let mut acc: BTreeMap<Ord3, Dev> = BTreeMap::new();
+        let mut quiet = Vec::with_capacity(BRICK_CELLS);
         for (l, c) in cells.iter().enumerate() {
             let (lx, ly, lz) = World::local_xyz(l);
             let q = gen.quiet(c, z0 + lz as i64);
@@ -671,120 +1181,262 @@ impl Edits {
                 let p = [key[0] as i64 * BI + lx as i64, key[1] as i64 * BI + ly as i64, z0 + lz as i64];
                 acc.entry(Ord3::of(coarse.key_of(p))).or_default().add(&d);
             }
-            self.set_against(&g, key, l, q);
+            quiet.push((l, q));
         }
+        self.record_cells(gen, &g, key, quiet);
         for (k, d) in acc { coarse.add(k.key(), d) }
     }
 
     /// Brick `key` as it is now: generated, then the edits on top.
     pub fn apply(&self, gen: &Generator, key: [i32; 3]) -> GenBrick {
         let g = gen.brick(key);
-        let Some(b) = self.bricks.get(&Ord3::of(key)) else { return g };
+        let Some(r) = self.region(rkey(key)) else { return g };
+        let Some(b) = r.bricks.get(&Ord3::of(key)) else { return g };
         let mut cells = g.to_cells();
-        for (&l, c) in b { cells[l as usize] = *c }
+        for (l, c) in unpack(gen, key, &g, b) { cells[l as usize] = c }
         GenBrick::of(cells)
     }
 
-    /// The canonical bytes: per brick, its key and its edited cells. A
-    /// quiet cell of a generated material is written as that material and
-    /// its bonds (2 bytes); another quiet cell as its matter's difference
-    /// from the generated cell; any other cell as every field's difference
-    /// (which fields differ, then each difference as a zigzag varint).
+    /// Region `rk`'s canonical bytes' hash and length, as it is now.
+    fn entry_now(&self, rk: RKey) -> (u64, u64) {
+        match self.loaded.read().expect("regions").get(&rk) {
+            Some(r) => canon(rk, r),
+            None => { let e = &self.index[&rk]; (e.hash, e.len) }
+        }
+    }
+
+    /// The canonical bytes: every region's ([`Edits::region_file`]), in
+    /// the index's order (y, then x).
     pub fn export(&self, gen: &Generator) -> Vec<u8> {
+        let _ = gen;
         let mut out = Vec::new();
-        out.extend_from_slice(b"FVE1");
-        put_var(&mut out, self.bricks.len() as u64);
-        let mut last = [0i64; 3];
-        for (k, b) in &self.bricks {
-            let key = k.key();
-            // Keys as differences from the last (bricks touched are near each other).
-            for a in 0..3 { put_zig(&mut out, key[a] as i64 - last[a]); last[a] = key[a] as i64 }
+        out.extend_from_slice(b"FVE2");
+        put_var(&mut out, self.index.len() as u64);
+        for &rk in self.index.keys() {
+            let b = region_bytes(rk, &self.peek(rk).expect("indexed"));
             put_var(&mut out, b.len() as u64);
-            let g = gen.brick(key);
-            let z = key[2] as i64 * BI;
-            let protos: [Cell; MATERIALS] = core::array::from_fn(|m| gen.prototype(m as u8, z));
-            let mut prev = 0i64;
-            for (&l, c) in b {
-                put_var(&mut out, (l as i64 - prev) as u64);
-                prev = l as i64;
-                // A generated material, quiet, with its bonds: two bytes.
-                if let Some(m) = protos.iter().position(|p| Cell { bonds: c.bonds, ..*p } == *c) {
-                    out.push(FORM_PROTO + m as u8);
-                    out.push(c.bonds);
-                    continue;
-                }
-                // Quiet (background air and temperature): its matter only.
-                let quiet = gen.quiet(c, z) == *c;
-                let (now, was) = (fields(c), fields(g.cell(l as usize)));
-                let mut mask = 0u32;
-                for f in 0..FIELDS { if now[f] != was[f] && (!quiet || MATTER & 1 << f != 0) { mask |= 1 << f } }
-                out.push(if quiet { FORM_QUIET } else { FORM_DIFF });
-                put_var(&mut out, mask as u64);
-                for f in 0..FIELDS { if mask & 1 << f != 0 { put_zig(&mut out, now[f].wrapping_sub(was[f])) } }
-            }
+            out.extend_from_slice(&b);
         }
         out
     }
 
-    pub fn import(gen: &Generator, bytes: &[u8]) -> Edits { let mut r = Rd(bytes, 0); Edits::read(gen, &mut r) }
+    pub fn import(gen: &Generator, bytes: &[u8]) -> Edits { let mut r = Rd(bytes, 0); let e = Edits::read(gen, &mut r); assert_eq!(r.1, bytes.len(), "trailing bytes in an edit log"); e }
 
     fn read(gen: &Generator, r: &mut Rd) -> Edits {
-        r.tag(b"FVE1");
+        r.tag(b"FVE2");
         let mut e = Edits::default();
-        let mut last = [0i64; 3];
+        let loaded = e.loaded.get_mut().expect("regions");
         for _ in 0..r.var() {
-            for a in 0..3 { last[a] += r.zig() }
-            let key = [last[0] as i32, last[1] as i32, last[2] as i32];
-            let g = gen.brick(key);
-            let z = key[2] as i64 * BI;
-            let mut b = BTreeMap::new();
-            let mut l = 0i64;
-            for _ in 0..r.var() {
-                l += r.var() as i64;
-                let form = r.0[r.1];
-                r.1 += 1;
-                if form >= FORM_PROTO {
-                    let bonds = r.0[r.1];
-                    r.1 += 1;
-                    b.insert(l as u16, Cell { bonds, ..gen.prototype(form - FORM_PROTO, z) });
-                    continue;
-                }
-                let mask = r.var() as u32;
-                let mut f = fields(g.cell(l as usize));
-                for (i, v) in f.iter_mut().enumerate() { if mask & 1 << i != 0 { *v = v.wrapping_add(r.zig()) } }
-                let c = from_fields(&f);
-                b.insert(l as u16, if form == FORM_QUIET { gen.quiet(&c, z) } else { c });
-            }
-            assert!(e.bricks.last_key_value().map_or(true, |(k, _)| *k < Ord3::of(key)), "edit log out of order");
-            e.bricks.insert(Ord3::of(key), b);
+            let n = r.var() as usize;
+            let bytes = &r.0[r.1..r.1 + n];
+            r.1 += n;
+            let (rk, reg, cells) = parse_region(bytes);
+            assert!(e.index.last_key_value().map_or(true, |(k, _)| *k < rk), "edit log out of order");
+            assert!(cells > 0, "an empty region in an edit log");
+            let (hash, len) = (bytes_hash(bytes), n as u64);
+            let _ = reg.canon.set((hash, len));
+            let mut delta = Totals::default();
+            for (k, b) in &reg.bricks { let key = k.key(); let g = gen.brick(key); add_delta(&mut delta, &brick_delta(gen, key, &g, &unpack(gen, key, &g, b)), 1) }
+            e.index.insert(rk, Entry { hash, len, cells, bricks: reg.bricks.len() as u64, z: z_range(&reg), delta });
+            loaded.insert(rk, std::sync::Arc::new(Region { dirty: true, ..reg }));
         }
         e
     }
 
+    /// The hash of the whole log: each region's key and the hash of its
+    /// canonical bytes, in the index's order.
     pub fn hash(&self) -> u64 {
         let mut h = Hasher::new(0xed17);
-        for (k, b) in &self.bricks {
-            for v in k.key() { h.u64(v as i64 as u64) }
-            h.u64(b.len() as u64);
-            for (&l, c) in b { h.u64(l as u64); h.cell(c) }
+        for &rk in self.index.keys() {
+            h.u64(rk.1 as i64 as u64);
+            h.u64(rk.0 as i64 as u64);
+            h.u64(self.entry_now(rk).0);
         }
         h.finish()
     }
 
-    /// Bytes the log holds in memory (cells plus map overhead, estimated).
+    /// The hash of region (x, y)'s canonical bytes, if it has an edit.
+    pub fn region_hash(&self, region: [i32; 2]) -> Option<u64> {
+        let rk = (region[1], region[0]);
+        self.index.contains_key(&rk).then(|| self.entry_now(rk).0)
+    }
+
+    /// Bytes the log holds in memory: the regions in memory (packed cells
+    /// plus map overhead, estimated) and the index.
     pub fn memory_bytes(&self) -> usize {
-        self.bricks.len() * 64 + self.cells() * (core::mem::size_of::<Cell>() + 2 + 16)
+        let loaded = self.loaded.read().expect("regions");
+        let regions: usize = loaded.values().map(|r| 96 + r.bricks.values().map(|b| b.len() + 48).sum::<usize>()).sum();
+        regions + (self.index.len() + self.disk.len()) * 300
     }
 
     /// The totals of every edited cell minus its generated cell: what the
     /// edits add to a generated world's books.
     pub fn totals_delta(&self, gen: &Generator) -> (Totals, Totals) {
         let (mut now, mut was) = (Totals::default(), Totals::default());
-        for (k, b) in &self.bricks {
-            let g = gen.brick(k.key());
+        self.for_each(gen, |key, b| {
+            let g = gen.brick(key);
             for (&l, c) in b { now.add(c, &gen.subs); was.add(g.cell(l as usize), &gen.subs) }
-        }
+        });
         (now, was)
+    }
+
+    // ------------------------------------------------ region files ----
+
+    /// Keeps the regions in directory `dir` from now on (it must be empty
+    /// or not yet exist): written at the next [`Edits::flush`] or
+    /// [`Edits::evict`]. A log restored from a checkpoint, or a copy, has
+    /// no store until given one.
+    pub fn set_store(&mut self, dir: impl Into<std::path::PathBuf>) -> Result<(), StoreError> {
+        let dir = dir.into();
+        if std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(false) { return Err(StoreError::NotEmpty(dir)) }
+        std::fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+        // Every region must be in memory or in the new store's files.
+        for rk in self.index.keys().copied().collect::<Vec<_>>() { self.region(rk); }
+        for r in self.loaded.get_mut().expect("regions").values_mut() { std::sync::Arc::make_mut(r).dirty = true }
+        self.disk.clear();
+        self.stale.clear();
+        self.index_stale = true;
+        self.store = Some(dir);
+        Ok(())
+    }
+
+    /// Opens the log kept in directory `dir`: its index (regions are read
+    /// as they are needed). Files the index doesn't name (left by a crash
+    /// mid-write) are deleted.
+    pub fn open(dir: impl Into<std::path::PathBuf>) -> Result<Edits, StoreError> {
+        let dir = dir.into();
+        let p = dir.join("index.fvi");
+        let bytes = std::fs::read(&p).map_err(io_err(&p))?;
+        let e = Edits::from_index(&bytes, &dir)?;
+        let named: std::collections::HashSet<String> = e.disk.iter().map(|(&rk, en)| file_name(rk, en.hash)).collect();
+        for f in std::fs::read_dir(&dir).map_err(io_err(&dir))?.flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".tmp") || (name.ends_with(".fvr") && !named.contains(&name)) { std::fs::remove_file(f.path()).map_err(io_err(&f.path()))? }
+        }
+        Ok(e)
+    }
+
+    /// A log from its index ([`Edits::index_bytes`]) whose region files
+    /// are, or will be put, in `dir` before they are read: a joining peer
+    /// fetches only the regions it reads ([`Edits::stored_file_name`]),
+    /// and each is checked against the index.
+    pub fn from_index(bytes: &[u8], dir: impl Into<std::path::PathBuf>) -> Result<Edits, StoreError> {
+        let index = parse_index(bytes)?;
+        Ok(Edits { disk: index.clone(), index, store: Some(dir.into()), ..Edits::default() })
+    }
+
+    /// The index's canonical bytes: per region with an edit, its key, its
+    /// file's hash and length, its edited cells and bricks, layers and
+    /// what it adds to the books. With a store, the index of the files
+    /// as last written (what a peer can fetch); call [`Edits::flush`]
+    /// first for the log as it is now.
+    pub fn index_bytes(&self) -> Vec<u8> {
+        if self.store.is_some() { return index_bytes_of(self.disk.iter().map(|(&k, &e)| (k, e)), self.disk.len()) }
+        let loaded = self.loaded.read().expect("regions");
+        let now = self.index.iter().map(|(&rk, &e)| {
+            let r = &loaded[&rk];
+            let (hash, len) = canon(rk, r);
+            (rk, Entry { hash, len, z: z_range(r), ..e })
+        });
+        index_bytes_of(now, self.index.len())
+    }
+
+    /// The regions (x, y) with an edit, in the index's order.
+    pub fn region_keys(&self) -> Vec<[i32; 2]> { self.index.keys().map(|&(y, x)| [x, y]).collect() }
+
+    /// Region (x, y)'s canonical bytes (what its file holds), if it has an edit.
+    pub fn region_file(&self, region: [i32; 2]) -> Option<Vec<u8>> {
+        let rk = (region[1], region[0]);
+        self.index.contains_key(&rk).then(|| region_bytes(rk, &self.peek(rk).expect("indexed")))
+    }
+
+    /// The name of region (x, y)'s file in the store as last written.
+    pub fn stored_file_name(&self, region: [i32; 2]) -> Option<String> {
+        let rk = (region[1], region[0]);
+        self.disk.get(&rk).map(|e| file_name(rk, e.hash))
+    }
+
+    /// Region files read so far (a counter, not state).
+    pub fn file_reads(&self) -> u64 { self.reads.load(std::sync::atomic::Ordering::Relaxed) }
+
+    /// Whether the log keeps its regions in files.
+    pub fn stored(&self) -> bool { self.store.is_some() }
+
+    /// The last write to the store that failed during a step, if any (the
+    /// regions it would have written stay in memory; nothing is lost).
+    pub fn store_failure(&self) -> Option<&str> { self.failed.as_deref() }
+
+    /// Writes every changed region (each to a new file), then the index,
+    /// then deletes the files the index no longer names.
+    fn write_dirty(&mut self) -> Result<(), StoreError> {
+        let dir = self.store.clone().expect("a store");
+        let dirty: Vec<RKey> = self.loaded.get_mut().expect("regions").iter().filter(|(_, r)| r.dirty).map(|(&k, _)| k).collect();
+        for &rk in &dirty {
+            let r = self.loaded.get_mut().expect("regions").get_mut(&rk).expect("loaded");
+            let bytes = region_bytes(rk, r);
+            let (hash, len) = (bytes_hash(&bytes), bytes.len() as u64);
+            let name = file_name(rk, hash);
+            if self.disk.get(&rk).map(|e| e.hash) != Some(hash) && !dir.join(&name).exists() { write_whole(&dir, &name, &bytes)? }
+            let z = z_range(r);
+            let rm = std::sync::Arc::make_mut(r);
+            rm.dirty = false;
+            let _ = rm.canon.set((hash, len));
+            let e = self.index.get_mut(&rk).expect("indexed");
+            (e.hash, e.len, e.z) = (hash, len, z);
+            let e = *e;
+            if let Some(old) = self.disk.insert(rk, e) { if old.hash != hash { self.stale.push(file_name(rk, old.hash)) } }
+            self.index_stale = true;
+        }
+        let gone: Vec<RKey> = self.disk.keys().copied().filter(|rk| !self.index.contains_key(rk)).collect();
+        for rk in gone { let e = self.disk.remove(&rk).expect("on disk"); self.stale.push(file_name(rk, e.hash)); self.index_stale = true }
+        if !self.index_stale { return Ok(()) }
+        if !dirty.is_empty() { sync_dir(&dir)? }
+        write_whole(&dir, "index.fvi", &self.index_bytes())?;
+        sync_dir(&dir)?;
+        self.index_stale = false;
+        let named: std::collections::HashSet<String> = self.disk.iter().map(|(&rk, e)| file_name(rk, e.hash)).collect();
+        for name in core::mem::take(&mut self.stale) {
+            if named.contains(&name) { continue }
+            let p = dir.join(&name);
+            match std::fs::remove_file(&p) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(StoreError::Io { path: p, err }),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes every changed region and the index to the store (if any).
+    pub fn flush(&mut self) -> Result<(), StoreError> {
+        if self.store.is_none() { return Ok(()) }
+        self.write_dirty()
+    }
+
+    /// With a store: writes every changed region and the index
+    /// ([`Edits::flush`]), then drops from memory every region `keep`
+    /// (given its x, y) does not keep. What the regions hold is unchanged,
+    /// so this changes no result and no hash. Returns the regions dropped
+    /// (none if the write failed: then all stay in memory).
+    pub fn evict(&mut self, keep: impl Fn([i32; 2]) -> bool) -> Result<usize, StoreError> {
+        if self.store.is_none() { return Ok(0) }
+        self.write_dirty()?;
+        let loaded = self.loaded.get_mut().expect("regions");
+        let drop: Vec<RKey> = loaded.keys().copied().filter(|&(y, x)| !keep([x, y])).collect();
+        for rk in &drop { loaded.remove(rk); }
+        Ok(drop.len())
+    }
+
+    /// [`Edits::evict`] during a step: a failed write is noted
+    /// ([`Edits::store_failure`]) and the regions stay in memory.
+    pub fn evict_or_note(&mut self, keep: impl Fn([i32; 2]) -> bool) {
+        if let Err(err) = self.evict(keep) { self.failed = Some(err.to_string()) }
+    }
+
+    /// Bytes in the store's files as last written (regions and index).
+    pub fn disk_bytes(&self) -> u64 {
+        let Some(dir) = &self.store else { return 0 };
+        let index = std::fs::metadata(dir.join("index.fvi")).map_or(0, |m| m.len());
+        self.disk.values().map(|e| e.len).sum::<u64>() + index
     }
 }
 
@@ -973,15 +1625,19 @@ pub struct Save {
 }
 
 impl Save {
-    pub fn export(&self) -> Vec<u8> {
+    pub fn export(&self) -> Vec<u8> { Save::export_parts(&self.gen, &self.edits, &self.coarse) }
+
+    /// [`Save::export`] of a generator, edit log and coarse field held
+    /// elsewhere (the edit log's regions not in memory are read, not kept).
+    pub fn export_parts(gen: &Generator, edits: &Edits, coarse: &Coarse) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"FVG1");
-        put_var(&mut out, self.gen.seed);
-        let words = self.gen.params.to_words();
+        put_var(&mut out, gen.seed);
+        let words = gen.params.to_words();
         put_var(&mut out, words.len() as u64);
         for v in words { put_zig(&mut out, v) }
-        out.extend(self.edits.export(&self.gen));
-        out.extend(self.coarse.export());
+        out.extend(edits.export(gen));
+        out.extend(coarse.export());
         out
     }
 

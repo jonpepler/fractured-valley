@@ -15,9 +15,10 @@ use crate::world::World;
 const MAGIC: &[u8; 4] = b"FVR6";
 /// A world on the sparse pool ([`crate::levels`]): the same, plus the fine
 /// flow's window, the resident bricks' keys and the kept solids of the rest.
-/// The sparse pool's checkpoint, version 2 (a generated world's save and
-/// the level bricks; FVS1, before them, is refused).
-const MAGIC_SPARSE: &[u8; 4] = b"FVS2";
+/// The sparse pool's checkpoint, version 3 (a generated world's save, its
+/// edit log in 64 m regions, and the level bricks; FVS1 and FVS2, before
+/// them, are refused).
+const MAGIC_SPARSE: &[u8; 4] = b"FVS3";
 
 fn put_cell(w: &mut W, c: &Cell) {
     w.u8(c.substance);
@@ -181,14 +182,14 @@ pub fn export(sim: &Sim) -> Vec<u8> {
         if let Some(g) = wd.gen.as_deref() {
             for v in g.corner { w.i64(v as i64) }
             let record = sim.levels.as_deref().expect("levels").coarse_record(wd);
-            let save = crate::gen::Save { gen: g.gen.clone(), edits: g.edits.clone(), coarse: record }.export();
+            let save = crate::gen::Save::export_parts(&g.gen, &g.edits, &record);
             w.u64(save.len() as u64);
             w.0.extend_from_slice(&save);
             let mut res = crate::gen::Edits::new();
             for (s, k) in wd.index.keys.iter().enumerate() {
                 let gk = g.gkey(*k);
                 let gb = g.gen.brick(gk);
-                for l in 0..crate::world::BRICK_CELLS { res.set_against(&gb, gk, l, wd.cells[s * crate::world::BRICK_CELLS + l]) }
+                res.record_cells(&g.gen, &gb, gk, wd.cells[s * crate::world::BRICK_CELLS..(s + 1) * crate::world::BRICK_CELLS].iter().copied().enumerate());
             }
             let bytes = res.export(&g.gen);
             w.u64(bytes.len() as u64);
@@ -237,7 +238,8 @@ pub fn export(sim: &Sim) -> Vec<u8> {
 }
 
 pub fn import(bytes: &[u8]) -> Sim {
-    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS2 only");
+    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS3 only");
+    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS3 only");
     let sparse = &bytes[..4] == MAGIC_SPARSE;
     assert!(sparse || &bytes[..4] == MAGIC, "not a checkpoint");
     let mut r = R(bytes, 4);

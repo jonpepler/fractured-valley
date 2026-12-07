@@ -172,7 +172,7 @@ fn run(side_m: usize, fire: bool, ticks: u64, tol: bool, save: bool) {
     let wg = sim.world.gen.as_ref().unwrap();
     let total_bricks = size[0] * size[1] * size[2];
     let edited = wg.edits.bricks();
-    let kept_edited = wg.edits.keys().filter(|k| sim.world.index.slot([k[0] - corner[0], k[1] - corner[1], k[2] - corner[2]]).is_none()).count();
+    let kept_edited = wg.edits.keys().into_iter().filter(|k| sim.world.index.slot([k[0] - corner[0], k[1] - corner[1], k[2] - corner[2]]).is_none()).count();
     let t_save = Instant::now();
     let bytes = fv_core::checkpoint::export(&sim);
     let save_ms = t_save.elapsed().as_secs_f64() * 1e3;

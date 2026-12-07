@@ -163,10 +163,10 @@ fn the_edit_log_round_trips() {
     let mut e2 = e.clone();
     let k = [(1234 / 8) as i32, 0, 0];
     let b = g.brick(k);
-    e2.set_against(&b, k, 5, Cell { energy: Energy(b.cell(5).energy.0 + 1), ..*b.cell(5) });
+    e2.set_against(&g, &b, k, 5, Cell { energy: Energy(b.cell(5).energy.0 + 1), ..*b.cell(5) });
     assert_ne!(e2.hash(), e.hash());
     assert_eq!(e2.apply(&g, k).cell(5).energy.0, b.cell(5).energy.0 + 1);
-    e2.set_against(&b, k, 5, *b.cell(5));
+    e2.set_against(&g, &b, k, 5, *b.cell(5));
     assert_eq!(e2, e);
     // The whole save: seed, parameters, edits and coarse field.
     let mut coarse = Coarse::new(16);
