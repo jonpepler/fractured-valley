@@ -50,7 +50,7 @@ fn mib(b: usize) -> f64 { b as f64 / (1u64 << 20) as f64 }
 /// The box: corner key and size in bricks, for a square `side_m` across.
 fn region(gen: &Generator, side_m: usize) -> ([i32; 3], [usize; 3]) {
     let n = (side_m * 10).div_ceil(B) as i32;
-    let x0 = ((gen.params.valley_x as i32) / B as i32 - n / 2).max(0);
+    let x0 = ((gen.params().valley_x as i32) / B as i32 - n / 2).max(0);
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     for by in 0..n { for bx in x0..x0 + n {
         let (f, l) = gen.column_span(bx, by);
@@ -65,7 +65,7 @@ fn grass_near_middle(gen: &Generator, corner: [i32; 3], size: [usize; 3]) -> [us
     // The same place in every box (inside the smallest): 30 cells beside
     // the valley's mean course, 32 m along it.
     let _ = size;
-    let (cx, cy) = (gen.params.valley_x, 320i64);
+    let (cx, cy) = (gen.params().valley_x, 320i64);
     for r in 0..2_000i64 {
         for dx in -r..=r { for dy in [-r, r] {
             let (x, y) = (cx + dx + 30, cy + dy);
@@ -96,7 +96,7 @@ fn run(side_m: usize, fire: bool, ticks: u64, tol: bool, save: bool) {
     let t0 = Instant::now();
     let (corner, size) = region(&gen, side_m);
     let span_s = t0.elapsed().as_secs_f64();
-    let ambient_layer = (gen.params.floor_z / B as i64) as i32;
+    let ambient_layer = (gen.params().floor_z / B as i64) as i32;
     let w = gen.pool(Edits::new(), corner, size, ambient_layer);
     let mut sim = Sim::new(w, sky);
     let mut p = Params { sparse: true, ..Params::default() };

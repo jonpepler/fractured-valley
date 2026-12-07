@@ -81,8 +81,22 @@ pub struct Params {
     /// The river's water stands this high above its channel's middle (its
     /// surface follows the valley's larger hills along its course).
     pub river_fill: i64,
-    /// Open water fills everything above the ground up to this height.
+    /// No longer used (open water is worked out at rest: see
+    /// [`Generator::water_top`]); kept so old saves read.
     pub water_level: i64,
+    /// The valley's fall along its river, cells per 10 000 cells (1 km):
+    /// its floor falls toward +y, from `floor_z` at row 0.
+    pub fall: i64,
+    /// The river's discharge, L/s.
+    pub river_flow: i64,
+    /// The river's Manning roughness, thousandths.
+    pub river_n_milli: i64,
+    /// Lakes are filled on a fixed grid of square tiles this many cells on
+    /// a side (from (0, 0)), each over itself and `tile_margin` cells
+    /// around it, wider than the largest noise feature (see
+    /// [`Generator::lake_fill`]). Both multiples of [`LAKE_SAMPLE`].
+    pub lake_tile: i64,
+    pub tile_margin: i64,
     /// Soil thickness (min, max) over stone, and the size of its variation.
     pub soil: (i64, i64),
     pub soil_scale: i64,
@@ -104,6 +118,7 @@ impl Default for Params {
             floor_z: 120, half_width: 5_000, rim_rise: 250,
             octaves: [(2_400, 80), (600, 30), (150, 8), (30, 2)],
             river_half_width: 60, river_depth: 15, river_fill: 11, water_level: 118,
+            fall: 30, river_flow: 5_000, river_n_milli: 35, lake_tile: 10_240, tile_margin: 2_560,
             soil: (6, 12), soil_scale: 200,
             tree_grid: 80, tree_one_in: 12, trunk_height: 40, crown_radius: 15,
             moisture: [1_200, 150, 900, 1_400],
@@ -118,9 +133,15 @@ impl Params {
         for (s, a) in self.octaves { v.push(s); v.push(a) }
         v.extend([self.river_half_width, self.river_depth, self.river_fill, self.water_level, self.soil.0, self.soil.1, self.soil_scale, self.tree_grid, self.tree_one_in, self.trunk_height, self.crown_radius]);
         v.extend(self.moisture);
+        v.extend([self.fall, self.river_flow, self.river_n_milli]);
+        v.extend([self.lake_tile, self.tile_margin]);
         v
     }
+    /// How many words [`Params::to_words`] gives.
+    fn words() -> usize { Params::default().to_words().len() }
+
     fn from_words(v: &[i64]) -> Params {
+        assert_eq!(v.len(), Params::words(), "a save's generator has {} parameters; this build's has {}", v.len(), Params::words());
         let mut i = 0;
         let mut n = || { i += 1; v[i - 1] };
         Params {
@@ -130,8 +151,303 @@ impl Params {
             river_half_width: n(), river_depth: n(), river_fill: n(), water_level: n(), soil: (n(), n()), soil_scale: n(),
             tree_grid: n(), tree_one_in: n(), trunk_height: n(), crown_radius: n(),
             moisture: [n(), n(), n(), n()],
+            fall: n(), river_flow: n(), river_n_milli: n(), lake_tile: n(), tile_margin: n(),
         }
     }
+}
+
+/// µm per cell.
+const CELL_UM: i64 = CELL_MM * 1_000;
+
+// ------------------------------------------------------- water at rest ----
+
+/// The generator's water at rest (decision 14.6, the water spike's
+/// §15.7): what it paints is still from the first tick, but for the
+/// river's steady flow. Every number is a function of the seed, the
+/// parameters and the absolute position only: nothing depends on where a
+/// world, a table or the player is, or on what was worked out before.
+///
+/// - **The river** falls along the valley. Its bed (the channel's middle) is
+///   the natural ground's, cut down wherever that would rise or fall less
+///   than [`MIN_FALL_UM`] a row going downstream (+y), so it never ponds:
+///   bed(y) = min over y' ≤ y of nat(y') − (y − y')·MIN_FALL. The valley
+///   falls faster than that (`fall`), so a point further upstream than the
+///   river's upstream reach (the noise's whole range over the difference of
+///   the two falls) can never be the minimum, and the bed is worked out from
+///   there: the same at any row wherever the work starts. Its water stands
+///   at the lowest whole cell at which its channel carries its discharge
+///   (`river_flow`) for the bed's slope over ±25 m, each 10 cm strip across
+///   it by Manning (as a shallow-water grid conveys it), raised to the
+///   highest such level downstream (a backwater: a 1-D steady profile).
+///   Since the bed falls at least MIN_FALL a row and the normal depth is
+///   bounded, only the downstream reach can be higher. Rows are worked out
+///   in blocks of [`RIVER_BLOCK`].
+/// - **Lakes**, on a fixed grid of tiles (`lake_tile` cells, from (0, 0)):
+///   over each tile and a margin wider than the largest noise feature
+///   (`tile_margin`, 256 m), the ground sampled every 40 cm (the middle
+///   cell of each 4 × 4 square, as the water spike samples it) is filled to
+///   the height where its water spills (Priority-Flood, Barnes et al.
+///   2014), with the margin's edge and the river's water as the outlets.
+///   So every closed hollow is full to its spill height, and a hollow
+///   beside the river stands at the river's level. Beyond the valley's rim
+///   (`half_width` from the river) the plateau drains: it is level but for
+///   the noise, so where a hollow there spills would depend on ground any
+///   distance away, and no margin would do. The valley's sides fall toward
+///   the river (5 %) faster than the noise rises over the margin, so in the
+///   valley it does. The tile keeps its own
+///   squares; the tests check that a wider margin, or a window across a
+///   tile's edge, gives the same water.
+///
+/// Integer only, the same on every machine and thread count; built on
+/// first use and shared by every generator of the same seed and
+/// parameters, a few tiles and blocks at a time.
+struct Water {
+    /// Unique among the process's water caches (for the per-thread shortcut).
+    id: u64,
+    /// Rows upstream that can lower the bed, and downstream that can raise
+    /// the water (see [`Generator::river_reach`]).
+    up: i64,
+    down: i64,
+    /// Bed and normal-depth surface per block of rows.
+    raw: std::sync::Mutex<Kept<i64, RawBlock>>,
+    /// The river's rows per block.
+    rivers: std::sync::Mutex<Kept<i64, Vec<RiverRow>>>,
+    lakes: std::sync::Mutex<Kept<(i64, i64), LakeTile>>,
+}
+
+/// A block of rows before the backwater: each row's bed (µm) and the
+/// surface (cells) at which its channel carries the discharge.
+struct RawBlock { bed: Vec<i64>, normal: Vec<i64> }
+
+type Slot<T> = std::sync::Arc<std::sync::OnceLock<std::sync::Arc<T>>>;
+
+/// A few things worked out once and kept, least recently used dropped.
+struct Kept<K, T> { cap: usize, clock: u64, items: Vec<(K, u64, Slot<T>)> }
+
+impl<K: PartialEq + Copy, T> Kept<K, T> {
+    fn new(cap: usize) -> Self { Kept { cap, clock: 0, items: Vec::new() } }
+}
+
+/// The thing for `k`, built (outside the lock) if it isn't kept.
+fn kept<K: PartialEq + Copy, T>(m: &std::sync::Mutex<Kept<K, T>>, k: K, build: impl FnOnce() -> T) -> std::sync::Arc<T> {
+    let slot = {
+        let mut g = m.lock().expect("water cache");
+        g.clock += 1;
+        let now = g.clock;
+        if let Some(e) = g.items.iter_mut().find(|e| e.0 == k) { e.1 = now; e.2.clone() } else {
+            if g.items.len() >= g.cap {
+                let old = (0..g.items.len()).min_by_key(|&i| g.items[i].1).unwrap();
+                g.items.swap_remove(old);
+            }
+            let s: Slot<T> = Default::default();
+            g.items.push((k, now, s.clone()));
+            s
+        }
+    };
+    slot.get_or_init(|| std::sync::Arc::new(build())).clone()
+}
+
+/// One row of the river (see [`Generator::river_row`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RiverRow {
+    /// The bed's surface at the channel's middle, µm.
+    pub bed_um: i64,
+    /// The top of the water at the channel's middle (cells, a surface).
+    pub top: i64,
+    /// Its depth there, mm.
+    pub depth_mm: i64,
+}
+
+/// The river's bed falls at least this much a row going downstream: 0.2 %.
+pub const MIN_FALL_UM: i64 = CELL_UM / 500;
+/// Rows each side the bed's slope is taken over, for the normal depth.
+pub const SLOPE_ROWS: i64 = 250;
+/// Cells each side of the river's channel raised to its water, if lower.
+pub const LEVEE: i64 = 16;
+/// Cells between lake samples.
+pub const LAKE_SAMPLE: i64 = 4;
+/// Rows of the river worked out (and kept) together.
+pub const RIVER_BLOCK: i64 = 4_096;
+/// Lake tiles and river blocks kept per seed and parameters (a lake tile of
+/// 1 km with its fill and ground is 26 MB).
+const LAKE_TILES_KEPT: usize = 4;
+const RIVER_BLOCKS_KEPT: usize = 48;
+
+/// One lake tile's water at rest (see [`Generator::lake_fill`]).
+pub struct LakeTile {
+    /// The first sample's corner (cells), and samples across and along.
+    x0: i64,
+    y0: i64,
+    nx: usize,
+    ny: usize,
+    /// Per sample: the top of the water at rest over it (cells, a surface:
+    /// the ground's top where it is dry), and the ground's top.
+    fill: Vec<i16>,
+    ground: Vec<i16>,
+}
+
+impl core::fmt::Debug for LakeTile {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "LakeTile {{ corner: ({}, {}), samples: {}×{} }}", self.x0, self.y0, self.nx, self.ny)
+    }
+}
+
+impl core::fmt::Debug for Generator {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Generator").field("seed", &self.seed).field("params", &self.params).finish()
+    }
+}
+
+impl LakeTile {
+    /// The sample holding column (x, y), if the tile covers it.
+    fn sample(&self, x: i64, y: i64) -> Option<usize> {
+        let (i, j) = ((x - self.x0).div_euclid(LAKE_SAMPLE), (y - self.y0).div_euclid(LAKE_SAMPLE));
+        (i >= 0 && j >= 0 && (i as usize) < self.nx && (j as usize) < self.ny).then(|| j as usize * self.nx + i as usize)
+    }
+
+    /// The highest cell of lake water over column (x, y): its sample's
+    /// water top less one, where the sample is under water (`i64::MIN`
+    /// where it's dry or outside the tile).
+    pub fn lake_top(&self, x: i64, y: i64) -> i64 { self.sample(x, y).map_or(i64::MIN, |k| self.top_of(k)) }
+
+    fn top_of(&self, k: usize) -> i64 { if self.fill[k] > self.ground[k] { self.fill[k] as i64 - 1 } else { i64::MIN } }
+
+    /// The highest [`LakeTile::lake_top`] over columns x0..=x1, y0..=y1 (of this tile).
+    fn lake_top_max(&self, x0: i64, y0: i64, x1: i64, y1: i64) -> i64 {
+        let (i0, j0) = ((x0 - self.x0).div_euclid(LAKE_SAMPLE).max(0), (y0 - self.y0).div_euclid(LAKE_SAMPLE).max(0));
+        let (i1, j1) = ((x1 - self.x0).div_euclid(LAKE_SAMPLE).min(self.nx as i64 - 1), (y1 - self.y0).div_euclid(LAKE_SAMPLE).min(self.ny as i64 - 1));
+        let mut m = i64::MIN;
+        for j in j0..=j1 { for i in i0..=i1 { m = m.max(self.top_of(j as usize * self.nx + i as usize)) } }
+        m
+    }
+
+    /// The samples: (corner x, corner y, columns, rows) in cells and
+    /// samples, and per sample its water's top and ground's top (cells).
+    pub fn samples(&self) -> (i64, i64, usize, usize, &[i16], &[i16]) { (self.x0, self.y0, self.nx, self.ny, &self.fill, &self.ground) }
+}
+
+/// The conveyance of water standing at `surface_um` over strips 10 cm wide
+/// whose ground tops are `floor` (µm): Σ d^(5/3) over the strips, d in mm
+/// (as the cube root of d⁵, mm^(5/3)). With Manning's n (thousandths) on a
+/// slope of S_ppm per million the strips carry Σ × √S_ppm × 10³ / (10⁶ × n)
+/// L/s (Σ d^(5/3) √S / n × 0.1 m). Never less for lower ground.
+fn conveyance(floor: &[i64], surface_um: i64) -> u128 {
+    floor.iter().map(|&f| d53(((surface_um - f).max(0) / 1_000) as u64)).sum()
+}
+
+/// ⌊∛(d⁵)⌋, from a table for the usual depths.
+fn d53(d: u64) -> u128 {
+    static TABLE: std::sync::OnceLock<Vec<u128>> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(|| (0..8_192u128).map(|d| icbrt(d * d * d * d * d)).collect());
+    match t.get(d as usize) { Some(&v) => v, None => { let d = d as u128; icbrt(d * d * d * d * d) } }
+}
+
+/// ⌊∛v⌋ in integers.
+fn icbrt(v: u128) -> u128 {
+    let (mut lo, mut hi) = (0u128, 1u128);
+    while hi * hi * hi <= v { hi *= 2 }
+    while hi - lo > 1 { let m = (lo + hi) / 2; if m * m * m <= v { lo = m } else { hi = m } }
+    lo
+}
+
+/// Priority-Flood (Barnes et al. 2014) on an `nx × ny` lattice of ground
+/// tops: each sample's height of water at rest, the lowest level its water
+/// can spill at. Outlets: the lattice's edge (at its ground) and every
+/// sample with a river level (`river`, else `i16::MIN`) at that level.
+/// Four neighbours; a bucket queue by level, so it is linear in the samples.
+fn fill_to_spill(ground: &[i16], river: &[i16], nx: usize, ny: usize) -> Vec<i16> {
+    let n = nx * ny;
+    let lo = *ground.iter().min().unwrap_or(&0) as i64;
+    let hi = ground.iter().copied().chain(river.iter().copied()).max().unwrap_or(0) as i64;
+    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); (hi - lo + 1) as usize];
+    let mut fill = vec![i16::MAX; n];
+    let push = |fill: &mut Vec<i16>, buckets: &mut Vec<Vec<u32>>, k: usize, f: i16| {
+        if f < fill[k] { fill[k] = f; buckets[(f as i64 - lo) as usize].push(k as u32) }
+    };
+    for k in 0..n {
+        let (x, y) = (k % nx, k / nx);
+        if river[k] != i16::MIN { push(&mut fill, &mut buckets, k, ground[k].max(river[k])) }
+        else if x == 0 || y == 0 || x == nx - 1 || y == ny - 1 { push(&mut fill, &mut buckets, k, ground[k]) }
+    }
+    let mut level = 0;
+    while level < buckets.len() {
+        let Some(k) = buckets[level].pop() else { level += 1; continue };
+        let k = k as usize;
+        let f = (level as i64 + lo) as i16;
+        if fill[k] < f { continue }
+        let (x, y) = (k % nx, k / nx);
+        for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+            let (a, b) = (x as i64 + dx, y as i64 + dy);
+            if a < 0 || b < 0 || a >= nx as i64 || b >= ny as i64 { continue }
+            let m = b as usize * nx + a as usize;
+            // The river's water stands at its own level, whatever is beside it.
+            if river[m] != i16::MIN { continue }
+            let g = ground[m].max(f);
+            if g < fill[m] {
+                fill[m] = g;
+                let at = (g as i64 - lo) as usize;
+                buckets[at].push(m as u32);
+            }
+        }
+    }
+    fill
+}
+
+/// A fall of `um` µm over `rows` rows, per million.
+fn slope_ppm(um: i64, rows: i64) -> i64 { um * 1_000_000 / (rows * CELL_UM) }
+
+/// What [`conveyance`] × √S_ppm × 10³ × the strips' width (mm) must reach
+/// to carry the river's discharge: Q (L/s) × 10⁶ × n (thousandths) × 100.
+fn discharge_need(p: &Params) -> u128 { p.river_flow as u128 * 1_000_000 * p.river_n_milli as u128 * 100 }
+
+/// The process's water caches, one per seed and parameters while a
+/// generator uses it.
+fn water_for(seed: u64, params: &Params) -> std::sync::Arc<Water> {
+    use std::sync::{Arc, Mutex, Weak};
+    static ALL: Mutex<Vec<(u64, Vec<i64>, Weak<Water>)>> = Mutex::new(Vec::new());
+    static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let words = params.to_words();
+    let mut all = ALL.lock().expect("water caches");
+    all.retain(|e| e.2.strong_count() > 0);
+    if let Some(w) = all.iter().find(|e| e.0 == seed && e.1 == words).and_then(|e| e.2.upgrade()) { return w }
+    let (up, down) = river_reach(params);
+    let w = Arc::new(Water {
+        id: IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed), up, down,
+        raw: Mutex::new(Kept::new(RIVER_BLOCKS_KEPT)), rivers: Mutex::new(Kept::new(RIVER_BLOCKS_KEPT)), lakes: Mutex::new(Kept::new(LAKE_TILES_KEPT)),
+    });
+    all.push((seed, words, Arc::downgrade(&w)));
+    w
+}
+
+/// The river's reach (rows): how far upstream a low point can still lower
+/// the bed, and how far downstream a row's water can still raise it.
+///
+/// Upstream: with u(y) = nat(y)·µm + MIN_FALL·y, the bed is
+/// min over y' ≤ y of u(y') − MIN_FALL·y. The valley's floor falls `fall`
+/// cells a km, so u(y') − u(y) ≥ (y − y')·(fall − MIN_FALL) − (1 + R) cells
+/// for the noise's whole range R (and a cell for rounding the fall): beyond
+/// `up` rows upstream, no u is below u(y) itself, so it can't be the minimum.
+///
+/// Downstream: the water stands between 1 and k cells above the bed's cell,
+/// k the depth at which the bare parabola of the channel (the least of any
+/// row's cross-sections: natural ground lower than it only widens one)
+/// carries the discharge at the least slope. The bed falls at least
+/// MIN_FALL a row, so `down` = k cells of fall on, no row's water reaches
+/// higher than this row's.
+fn river_reach(p: &Params) -> (i64, i64) {
+    let r = p.river_half_width;
+    assert!(r >= 1, "the river has a channel");
+    let lean = p.fall * CELL_UM - MIN_FALL_UM * 10_000;
+    assert!(lean > 0, "the valley must fall faster than the river's least fall ({} cells a km)", MIN_FALL_UM * 10_000 / CELL_UM);
+    let range: i64 = p.octaves.iter().map(|&(_, a)| a.abs()).sum();
+    let up = (CELL_UM * (2 + range) * 10_000 + lean - 1) / lean + 1;
+    let floor: Vec<i64> = (-r + 1..r).map(|d| p.river_depth * d * d / (r * r) * CELL_UM).collect();
+    let root = crate::tables::isqrt((slope_ppm(MIN_FALL_UM, 1) * 1_000_000) as u64) as u128;
+    let need = discharge_need(p);
+    let mut k = 1;
+    while conveyance(&floor, k * CELL_UM) * root * (CELL_MM as u128) < need { k += 1 }
+    let down = (k * CELL_UM + MIN_FALL_UM - 1) / MIN_FALL_UM + 1;
+    (up, down)
 }
 
 // ------------------------------------------------------------ generated ----
@@ -234,16 +550,21 @@ const S_TREE: u64 = 0x7472_6565;
 struct Tree { x: i64, y: i64, crown_z: i64 }
 
 /// The world's generator: a seed and its parameters.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Generator {
-    pub seed: u64,
-    pub params: Params,
+    /// Read-only (see [`Generator::seed`], [`Generator::params`]): the water
+    /// worked out for them is kept with them.
+    seed: u64,
+    params: Params,
     pub subs: Vec<Substance>,
     /// The terrain's detail (its octaves of noise) differs by at most this
     /// many cells between a brick column's middle and any of the 9 × 9
     /// columns of the brick and its +x, +y neighbours: a bound worked out
     /// from the parameters (see [`Generator::new`]), checked by the tests.
-    pub slack: i64,
+    slack: i64,
+    /// The water at rest, worked out on first use and shared by every
+    /// generator of the same seed and parameters.
+    water: std::sync::Arc<Water>,
 }
 
 /// A bound on how much integer value noise (`scene::noise`) changes between
@@ -259,8 +580,17 @@ impl Generator {
         // Over a 9 × 9 patch sampled at its middle: |dx| + |dy| ≤ 8. Each
         // octave's term is rounded toward zero, so it can move one more.
         let slack = params.octaves.iter().map(|&(s, a)| (noise_bound(s, 8) * a + 999) / 1000 + 1).sum();
-        Generator { seed, params, subs: table(), slack }
+        assert!(params.lake_tile > 0 && params.lake_tile % LAKE_SAMPLE == 0 && params.tile_margin >= 0 && params.tile_margin % LAKE_SAMPLE == 0, "lake tiles and margins are whole samples");
+        Generator { seed, params, subs: table(), slack, water: water_for(seed, &params) }
     }
+
+    pub fn seed(&self) -> u64 { self.seed }
+    pub fn params(&self) -> &Params { &self.params }
+    /// The terrain's detail (its octaves of noise) differs by at most this
+    /// many cells between a brick column's middle and any of the 9 × 9
+    /// columns of the brick and its +x, +y neighbours: a bound worked out
+    /// from the parameters, checked by the tests.
+    pub fn slack(&self) -> i64 { self.slack }
 
     /// The background temperature of air at height `z` (cells): the lapse
     /// rate, taken at the middle of the cell's brick layer so that a brick
@@ -324,8 +654,33 @@ impl Generator {
 
     /// Ground height at a column: the top cell of soil (cells).
     pub fn height(&self, x: i64, y: i64) -> i64 {
-        self.base((x - self.river_x(y)).abs()) + self.detail(x, y)
+        let rx = self.river_x(y);
+        let h = self.natural(x, y, rx);
+        let across = (x - rx).abs();
+        self.channel(h, across, &self.river_row(y))
     }
+
+    /// The ground `across` cells from the river's middle over its row `r`, from the natural ground `h`: in the channel, cut to the
+    /// bed where it's higher; on its banks ([`LEVEE`] cells), no lower than
+    /// the river's water, so the river stays in its channel.
+    fn channel(&self, h: i64, across: i64, r: &RiverRow) -> i64 {
+        let w = self.params.river_half_width;
+        if across < w { h.min(self.carved(r.bed_um, across)) } else if across < w + LEVEE { h.max(r.top - 1) } else { h }
+    }
+
+    /// The ground before the river's bed is cut (river middle `rx`).
+    fn natural(&self, x: i64, y: i64, rx: i64) -> i64 { self.base((x - rx).abs()) + self.fall_at(y) + self.detail(x, y) }
+
+    /// The channel's ground `across` cells from its middle, over a bed
+    /// whose surface is at `bed_um` µm: the channel's parabola from it.
+    fn carved(&self, bed_um: i64, across: i64) -> i64 {
+        let r = self.params.river_half_width;
+        bed_um.div_euclid(CELL_UM) - 1 + self.params.river_depth * across * across / (r * r)
+    }
+
+    /// How far the valley floor has fallen at row y, from row 0 (where it
+    /// is at `floor_z`).
+    fn fall_at(&self, y: i64) -> i64 { (-y * self.params.fall).div_euclid(10_000) }
 
     /// The trees (trunk corner x, y and the height of the top of the
     /// trunk) whose trunk or crown reach into columns x0..=x1, y0..=y1.
@@ -339,21 +694,206 @@ impl Generator {
         p.valley_x + (noise(self.seed ^ S_MEANDER, 0, y, p.meander_scale) - 500) * p.meander / 500
     }
 
-    /// The height of the river's water at row y: its channel's middle,
-    /// without the small octaves, plus `river_fill`.
-    pub fn river_surface(&self, y: i64) -> i64 {
-        let p = &self.params;
-        let x = self.river_x(y);
-        let big: i64 = p.octaves[..2].iter().enumerate().map(|(i, &(s, a))| (noise(self.seed ^ (S_OCTAVE + i as u64), x, y, s) - 500) * a / 1000).sum();
-        p.floor_z - p.river_depth + p.river_fill + big
+    /// The highest cell of the river's water at row y (its steady flow; see
+    /// [`Generator::river_row`]).
+    pub fn river_surface(&self, y: i64) -> i64 { self.river_row(y).top - 1 }
+
+    /// The highest cell of open water over column (x, y): water fills every
+    /// cell above the ground up to it (none if it is the ground's own
+    /// height or below). Water at rest: every closed hollow full to its
+    /// spill height, and the river at its steady flow.
+    pub fn water_top(&self, x: i64, y: i64) -> i64 {
+        let rx = self.river_x(y);
+        let river = if (x - rx).abs() < self.params.river_half_width { self.river_surface(y) } else { i64::MIN };
+        river.max(self.lake_top(x, y))
     }
 
-    /// The top of open water over column (x, y) at row y's river middle `rx`
-    /// and surface `rs` (water fills whatever lies between ground and it).
-    #[inline]
-    fn wet_top(&self, x: i64, rx: i64, rs: i64) -> i64 {
+    /// The highest cell of lake water over column (x, y) (`i64::MIN` where
+    /// its sample is dry; see [`Generator::lake_fill`]).
+    pub fn lake_top(&self, x: i64, y: i64) -> i64 { self.with_lake_tile(x, y, |t| t.lake_top(x, y)) }
+
+    /// The highest [`Generator::lake_top`] over columns x0..=x1, y0..=y1.
+    fn lake_top_max(&self, x0: i64, y0: i64, x1: i64, y1: i64) -> i64 {
+        let t = self.params.lake_tile;
+        let mut m = i64::MIN;
+        for j in y0.div_euclid(t)..=y1.div_euclid(t) {
+            for i in x0.div_euclid(t)..=x1.div_euclid(t) { m = m.max(self.with_lake_tile(i * t, j * t, |l| l.lake_top_max(x0, y0, x1, y1))) }
+        }
+        m
+    }
+
+    /// The lake tile holding column (x, y): the grid's tile, filled over it
+    /// and its margin (worked out on first use; a few are kept).
+    pub fn lake_tile(&self, x: i64, y: i64) -> std::sync::Arc<LakeTile> {
+        let t = self.params.lake_tile;
+        let key = (x.div_euclid(t), y.div_euclid(t));
+        kept(&self.water.lakes, key, || self.lake_fill(key.0 * t, key.1 * t, (key.0 + 1) * t, (key.1 + 1) * t, self.params.tile_margin))
+    }
+
+    /// `f` of the lake tile holding (x, y), through a per-thread shortcut
+    /// to the last one.
+    fn with_lake_tile<R>(&self, x: i64, y: i64, f: impl FnOnce(&LakeTile) -> R) -> R {
+        use std::cell::RefCell;
+        thread_local! { static LAST: RefCell<Option<(u64, (i64, i64), std::sync::Arc<LakeTile>)>> = const { RefCell::new(None) }; }
+        let t = self.params.lake_tile;
+        let key = (x.div_euclid(t), y.div_euclid(t));
+        let id = self.water.id;
+        LAST.with(|l| {
+            let hit = matches!(&*l.borrow(), Some(e) if e.0 == id && e.1 == key);
+            if !hit { let tile = self.lake_tile(x, y); *l.borrow_mut() = Some((id, key, tile)) }
+            f(&l.borrow().as_ref().unwrap().2)
+        })
+    }
+
+    /// The water at rest over the samples of columns x0..x1, y0..y1 (cells,
+    /// whole samples), filled over them and `margin` cells around (see
+    /// [`Water`]): what [`Generator::lake_tile`] keeps for its tile, and,
+    /// for the tests, any other window.
+    pub fn lake_fill(&self, x0: i64, y0: i64, x1: i64, y1: i64, margin: i64) -> LakeTile {
+        for v in [x0, y0, x1, y1, margin] { assert_eq!(v.rem_euclid(LAKE_SAMPLE), 0, "lake windows are whole samples") }
+        let (sx, sy) = (x0 - margin, y0 - margin);
+        let (nx, ny) = (((x1 - x0 + 2 * margin) / LAKE_SAMPLE) as usize, ((y1 - y0 + 2 * margin) / LAKE_SAMPLE) as usize);
         let p = &self.params;
-        if (x - rx).abs() < p.river_half_width { p.water_level.max(rs) } else { p.water_level }
+        let rows: Vec<(i64, i64, RiverRow)> = (0..ny).map(|j| { let y = sy + j as i64 * LAKE_SAMPLE + LAKE_SAMPLE / 2; (y, self.river_x(y), self.river_row(y)) }).collect();
+        // The ground at each sample's middle cell, with the river's channel cut;
+        // the river's water where it runs.
+        let row_of = |j: usize| -> Vec<(i16, i16)> {
+            let (y, rx, r) = rows[j];
+            (0..nx).map(|i| {
+                let x = sx + i as i64 * LAKE_SAMPLE + LAKE_SAMPLE / 2;
+                let across = (x - rx).abs();
+                let h = self.channel(self.natural(x, y, rx), across, &r);
+                let top = i16::try_from(h + 1).expect("ground within i16 cells");
+                // The river's water stands at its level; beyond the rim the
+                // plateau drains (see `Water`).
+                let seed = if across < p.river_half_width { r.top as i16 } else if across >= p.half_width { top } else { i16::MIN };
+                (top, seed)
+            }).collect()
+        };
+        let mut hs: Vec<Vec<(i16, i16)>> = vec![Vec::new(); ny];
+        // Plain threads, not rayon: a rayon worker waiting here could pick up
+        // a brick that waits on this very tile.
+        #[cfg(feature = "parallel")]
+        {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16);
+            let per = ny.div_ceil(threads).max(1);
+            let row_of = &row_of;
+            std::thread::scope(|s| for (c, chunk) in hs.chunks_mut(per).enumerate() {
+                s.spawn(move || for (k, r) in chunk.iter_mut().enumerate() { *r = row_of(c * per + k) });
+            });
+        }
+        #[cfg(not(feature = "parallel"))]
+        for (j, r) in hs.iter_mut().enumerate() { *r = row_of(j) }
+        let mut ground = Vec::with_capacity(nx * ny);
+        let mut river = Vec::with_capacity(nx * ny);
+        for r in hs { for (h, s) in r { ground.push(h); river.push(s) } }
+        let fill = fill_to_spill(&ground, &river, nx, ny);
+        // Keep the window's own samples.
+        let (m, cx, cy) = ((margin / LAKE_SAMPLE) as usize, ((x1 - x0) / LAKE_SAMPLE) as usize, ((y1 - y0) / LAKE_SAMPLE) as usize);
+        let crop = |v: &[i16]| -> Vec<i16> { (m..m + cy).flat_map(|j| v[j * nx + m..j * nx + m + cx].iter().copied()).collect() };
+        LakeTile { x0, y0, nx: cx, ny: cy, fill: crop(&fill), ground: crop(&ground) }
+    }
+
+    /// The river at row y: its bed and the top of its water (see [`Water`]),
+    /// worked out a block of rows at a time and kept.
+    pub fn river_row(&self, y: i64) -> RiverRow {
+        use std::cell::RefCell;
+        thread_local! { static LAST: RefCell<Option<(u64, i64, std::sync::Arc<Vec<RiverRow>>)>> = const { RefCell::new(None) }; }
+        let b = y.div_euclid(RIVER_BLOCK);
+        let i = (y - b * RIVER_BLOCK) as usize;
+        let id = self.water.id;
+        LAST.with(|l| {
+            if let Some(e) = &*l.borrow() { if e.0 == id && e.1 == b { return e.2[i] } }
+            let rows = kept(&self.water.rivers, b, || self.river_block(b));
+            let r = rows[i];
+            *l.borrow_mut() = Some((id, b, rows));
+            r
+        })
+    }
+
+    /// Rows the river's bed can be lowered from upstream, and its water
+    /// raised from downstream (see `river_reach`): a row's numbers depend
+    /// on the ground of those rows only.
+    pub fn river_reach(&self) -> (i64, i64) { (self.water.up, self.water.down) }
+
+    /// The river's rows y0..y1, its bed's running minimum begun at row
+    /// `start` and its backwater taken from row `end` (exclusive) up. The
+    /// same as [`Generator::river_row`] for any `start` at least
+    /// [`SLOPE_ROWS`] + the upstream reach above y0 and `end` the
+    /// downstream reach past y1 (what the tests check).
+    pub fn river_profile(&self, y0: i64, y1: i64, start: i64, end: i64) -> Vec<RiverRow> {
+        assert!(start <= y0 - SLOPE_ROWS && end >= y1 && y1 >= y0);
+        let bed = self.beds(start, y0 - SLOPE_ROWS, end + SLOPE_ROWS);
+        let s = SLOPE_ROWS as usize;
+        let normal: Vec<i64> = (0..(end - y0) as usize).map(|i| self.normal_top(y0 + i as i64, bed[s + i], bed[i], bed[2 * s + i])).collect();
+        self.backwater(&bed[s..], &normal, (y1 - y0) as usize)
+    }
+
+    /// Block b of the river's rows.
+    fn river_block(&self, b: i64) -> Vec<RiverRow> {
+        let w = &self.water;
+        let hi = (b + 1) * RIVER_BLOCK;
+        let mut bed = Vec::new();
+        let mut normal = Vec::new();
+        for k in b..=(hi + w.down).div_euclid(RIVER_BLOCK) {
+            let raw = kept(&w.raw, k, || self.raw_block(k));
+            if k == b { bed = raw.bed.clone() }
+            normal.extend_from_slice(&raw.normal);
+        }
+        self.backwater(&bed, &normal, RIVER_BLOCK as usize)
+    }
+
+    /// Block k's beds and normal surfaces, before the backwater.
+    fn raw_block(&self, k: i64) -> RawBlock {
+        let lo = k * RIVER_BLOCK;
+        let n = RIVER_BLOCK as usize;
+        let bed = self.beds(lo - SLOPE_ROWS - self.water.up, lo - SLOPE_ROWS, lo + RIVER_BLOCK + SLOPE_ROWS);
+        let s = SLOPE_ROWS as usize;
+        let normal = (0..n).map(|i| self.normal_top(lo + i as i64, bed[s + i], bed[i], bed[2 * s + i])).collect();
+        RawBlock { bed: bed[s..s + n].to_vec(), normal }
+    }
+
+    /// The river's bed (µm at the channel's middle) over rows y0..y1: the
+    /// natural ground's, never falling less than MIN_FALL a row from row
+    /// `start` on.
+    fn beds(&self, start: i64, y0: i64, y1: i64) -> Vec<i64> {
+        assert!(start <= y0);
+        let mut out = Vec::with_capacity((y1 - y0).max(0) as usize);
+        let mut b = 0;
+        for y in start..y1 {
+            let rx = self.river_x(y);
+            let nat = (self.natural(rx, y, rx) + 1) * CELL_UM;
+            b = if y == start { nat } else { nat.min(b - MIN_FALL_UM) };
+            if y >= y0 { out.push(b) }
+        }
+        out
+    }
+
+    /// The lowest whole cell at which row y's channel (bed `bed` µm)
+    /// carries the discharge at the bed's slope from `up` to `down`
+    /// (±SLOPE_ROWS rows), each 10 cm strip across it by Manning, as a
+    /// shallow-water grid conveys it. (Its banks are raised to its water
+    /// afterwards: see `channel`.)
+    fn normal_top(&self, y: i64, bed: i64, up: i64, down: i64) -> i64 {
+        let p = &self.params;
+        let r = p.river_half_width;
+        let s_ppm = slope_ppm(up - down, 2 * SLOPE_ROWS).max(slope_ppm(MIN_FALL_UM, 1));
+        let root = crate::tables::isqrt((s_ppm * 1_000_000) as u64) as u128; // √S_ppm × 10³
+        let rx = self.river_x(y);
+        let floor: Vec<i64> = (-r + 1..r).map(|d| (self.natural(rx + d, y, rx).min(self.carved(bed, d.abs())) + 1) * CELL_UM).collect();
+        let need = discharge_need(p);
+        let mut t = bed.div_euclid(CELL_UM) + 1;
+        while conveyance(&floor, t * CELL_UM) * root * (CELL_MM as u128) < need { t += 1 }
+        t
+    }
+
+    /// Rows from beds and normal surfaces (row i of each the same row): the
+    /// water raised to the highest normal surface at or below it, of
+    /// all those given (enough to reach the downstream reach), first `n`.
+    fn backwater(&self, bed: &[i64], normal: &[i64], n: usize) -> Vec<RiverRow> {
+        let mut top = normal.to_vec();
+        for i in (0..top.len() - 1).rev() { top[i] = top[i].max(top[i + 1]) }
+        (0..n).map(|i| RiverRow { bed_um: bed[i], top: top[i], depth_mm: (top[i] * CELL_UM - bed[i]) / 1_000 }).collect()
     }
 
     /// The valley's profile at `across` cells from the river: the floor, the
@@ -361,6 +901,7 @@ impl Generator {
     /// lower further from the river.
     fn base(&self, across: i64) -> i64 {
         let p = &self.params;
+        // (Plus `fall_at`: see `natural`.)
         let mut h = p.floor_z + across.min(p.half_width) * p.rim_rise / p.half_width.max(1);
         let r = p.river_half_width;
         if across < r { h -= p.river_depth * (r * r - across * across) / (r * r) }
@@ -387,7 +928,7 @@ impl Generator {
         let x = gx * p.tree_grid + margin + (hash(self.seed ^ S_TREE, gx as u64, gy as u64, 1) % room) as i64;
         let y = gy * p.tree_grid + margin + (hash(self.seed ^ S_TREE, gx as u64, gy as u64, 2) % room) as i64;
         let base = self.height(x, y);
-        if base + 1 <= p.water_level || (x - self.river_x(y)).abs() < p.river_half_width + 2 { return None }
+        if self.water_top(x, y) > base || (x - self.river_x(y)).abs() < p.river_half_width + 2 { return None }
         Some(Tree { x, y, crown_z: base + p.trunk_height })
     }
 
@@ -439,18 +980,23 @@ impl Generator {
     /// (it never falls going away from the river); the detail is its value
     /// at the middle column, give or take `slack`.
     fn patch_bounds(&self, x0: i64, y0: i64, trees: &[Tree]) -> (i64, i64, i64, i64) {
-        let (mut near, mut far, mut wet) = (i64::MAX, i64::MIN, self.params.water_level);
+        let (mut lo, mut hi, mut wet) = (i64::MAX, i64::MIN, self.lake_top_max(x0, y0, x0 + BI, y0 + BI));
+        let d = self.detail(x0 + BI / 2, y0 + BI / 2);
         for y in y0..=y0 + BI {
             let c = self.river_x(y);
             let (a, b) = ((x0 - c).abs(), (x0 + BI - c).abs());
             let n = if c >= x0 && c <= x0 + BI { 0 } else { a.min(b) };
-            near = near.min(n);
-            far = far.max(a.max(b));
+            let f = self.fall_at(y);
+            lo = lo.min(self.base(n) + f + d - self.slack);
+            hi = hi.max(self.base(a.max(b)) + f + d + self.slack);
+            let r = self.river_row(y);
+            // The cut channel is no lower than its bed, the banks no lower than its water.
+            if n < self.params.river_half_width { lo = lo.min(self.carved(r.bed_um, 0)) }
+            if n < self.params.river_half_width + LEVEE { hi = hi.max(r.top - 1) }
             if n < self.params.river_half_width { wet = wet.max(self.river_surface(y)) }
         }
-        let d = self.detail(x0 + BI / 2, y0 + BI / 2);
         let top = trees.iter().map(|t| t.crown_z + self.params.crown_radius).max().unwrap_or(i64::MIN);
-        (self.base(near) + d - self.slack, self.base(far) + d + self.slack, top, wet)
+        (lo, hi, top, wet)
     }
 
     /// The generated brick at `key` (brick coordinates; any i32).
@@ -458,7 +1004,6 @@ impl Generator {
         let (x0, y0, z0) = (key[0] as i64 * BI, key[1] as i64 * BI, key[2] as i64 * BI);
         let trees = self.trees_near(x0, y0, x0 + BI, y0 + BI);
         let (lo, hi, top, wet) = self.patch_bounds(x0, y0, &trees);
-        let wl = self.params.water_level;
         // Above everything: air.
         if z0 > hi + 1 && z0 > wet && z0 > top { return GenBrick::Uniform(self.prototype(M_AIR, z0)) }
         // Deep: stone, bonded on all three + faces (the cells beyond are stone or soil).
@@ -467,8 +1012,6 @@ impl Generator {
             c.bonds = BOND_X | BOND_Y | BOND_Z;
             return GenBrick::Uniform(c);
         }
-        // Under open water, clear of trees.
-        if z0 > hi && z0 + BI - 1 <= wl && trees.is_empty() { return GenBrick::Uniform(self.prototype(M_WATER, z0)) }
         self.brick_full(key, &trees)
     }
 
@@ -486,10 +1029,9 @@ impl Generator {
         let mut mat = [0u8; P * P * P];
         for y in 0..P {
             let wy = y0 + y as i64;
-            let (rx, rs) = (self.river_x(wy), self.river_surface(wy));
             for x in 0..P {
                 let wx = x0 + x as i64;
-                let (h, soil, wet) = (self.base((wx - rx).abs()) + self.detail(wx, wy), self.soil_depth(wx, wy), self.wet_top(wx, rx, rs));
+                let (h, soil, wet) = (self.height(wx, wy), self.soil_depth(wx, wy), self.water_top(wx, wy));
                 for z in 0..P { mat[(z * P + y) * P + x] = self.material(wx, wy, z0 + z as i64, h, soil, wet, trees) }
             }
         }
@@ -1631,7 +2173,7 @@ impl Save {
     /// elsewhere (the edit log's regions not in memory are read, not kept).
     pub fn export_parts(gen: &Generator, edits: &Edits, coarse: &Coarse) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend_from_slice(b"FVG1");
+        out.extend_from_slice(b"FVG2");
         put_var(&mut out, gen.seed);
         let words = gen.params.to_words();
         put_var(&mut out, words.len() as u64);
@@ -1643,7 +2185,8 @@ impl Save {
 
     pub fn import(bytes: &[u8]) -> Save {
         let mut r = Rd(bytes, 0);
-        r.tag(b"FVG1");
+        assert!(bytes.get(..4) != Some(b"FVG1"), "an FVG1 save (a world from before water at rest: the same seed now makes other ground): this build reads FVG2 only");
+        r.tag(b"FVG2");
         let seed = r.var();
         let n = r.var() as usize;
         let words: Vec<i64> = (0..n).map(|_| r.zig()).collect();

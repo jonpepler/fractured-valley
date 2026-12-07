@@ -19,7 +19,7 @@ fn gen() -> Generator { Generator::new(7, GenParams::default()) }
 /// A grass cell beside the river (world cells).
 fn grass(g: &Generator) -> [i64; 3] {
     for d in 0..400i64 {
-        let (x, y) = (g.params.valley_x + 30 + d, 160);
+        let (x, y) = (g.params().valley_x + 30 + d, 160);
         let z = g.height(x, y) + 1;
         let key = [x.div_euclid(8) as i32, y.div_euclid(8) as i32, z.div_euclid(8) as i32];
         let l = ((z.rem_euclid(8) * 8 + y.rem_euclid(8)) * 8 + x.rem_euclid(8)) as usize;
@@ -43,7 +43,7 @@ fn valley_with(n: i32, fire: bool, p: Params, edits: impl Fn(&Generator, [i64; 3
     for by in y0..y0 + n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
     let corner = [x0, y0, lo];
     let size = [n as usize, n as usize, (hi - lo + 3) as usize];
-    let w = g.pool(edits(&g, f), corner, size, (g.params.floor_z / 8) as i32);
+    let w = g.pool(edits(&g, f), corner, size, (g.params().floor_z / 8) as i32);
     let mut sim = Sim::new(w, Sky::afternoon());
     let lp = p;
     let p = [f[0] - corner[0] as i64 * 8, f[1] - corner[1] as i64 * 8, f[2] - corner[2] as i64 * 8].map(|v| v as usize);
@@ -167,7 +167,7 @@ fn the_tolerance_lets_quiet_air_go_to_the_climate_store() {
         let f = grass(&g);
         let (fx, fy) = ((f[0] / 8) as i32, (f[1] / 8) as i32);
         let corner = [fx - 20, fy - 20, (f[2] / 8) as i32];
-        let w = g.pool(Edits::new(), corner, [40, 40, 14], (g.params.floor_z / 8) as i32);
+        let w = g.pool(Edits::new(), corner, [40, 40, 14], (g.params().floor_z / 8) as i32);
         let mut sim = Sim::new(w, Sky::afternoon());
         let mut p = Params::default();
         if !tol { p.tol = [0; NF] }
@@ -329,21 +329,21 @@ fn a_wider_ring_is_always_resident() {
 fn quiet_ground_s_coarse_air_settles_on_seed_11() {
     let g = Generator::new(11, GenParams::default());
     let n = 80i32;
-    let x0 = (g.params.valley_x as i32) / 8 - n / 2;
+    let x0 = (g.params().valley_x as i32) / 8 - n / 2;
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     for by in 0..n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
     let corner = [x0, 0, lo];
     // The grass nearest the example's place (30 cells beside the valley's course, 32 m along it).
     let mut f = None;
     'find: for r in 0..400i64 { for dx in -r..=r { for dy in [-r, r] {
-        let (x, y) = (g.params.valley_x + 30 + dx, 320 + dy);
+        let (x, y) = (g.params().valley_x + 30 + dx, 320 + dy);
         let z = g.height(x, y) + 1;
         let key = [x.div_euclid(8) as i32, y.div_euclid(8) as i32, z.div_euclid(8) as i32];
         let l = ((z.rem_euclid(8) * 8 + y.rem_euclid(8)) * 8 + x.rem_euclid(8)) as usize;
         if g.brick(key).cell(l).substance == GRASS { f = Some([x, y, z]); break 'find }
     }}}
     let f = f.unwrap();
-    let w = g.pool(Edits::new(), corner, [n as usize, n as usize, (hi - lo + 3) as usize], (g.params.floor_z / 8) as i32);
+    let w = g.pool(Edits::new(), corner, [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
     let mut sim = Sim::new(w, Sky::afternoon());
     let k = [(f[0] / 8) as i32 - corner[0], (f[1] / 8) as i32 - corner[1], (f[2] / 8) as i32 - corner[2]];
     let fine: Vec<[i32; 3]> = (0..2).flat_map(|dy| (0..2).map(move |dx| [k[0] + dx, k[1] + dy, k[2]])).collect();
@@ -403,7 +403,7 @@ fn underpressure_relaxes_as_overpressure_does() {
         let f = grass(&g);
         let (fx, fy) = ((f[0] / 8) as i32, (f[1] / 8) as i32);
         let corner = [fx - 20, fy - 20, (f[2] / 8) as i32];
-        let w = g.pool(Edits::new(), corner, [40, 40, 14], (g.params.floor_z / 8) as i32);
+        let w = g.pool(Edits::new(), corner, [40, 40, 14], (g.params().floor_z / 8) as i32);
         let mut sim = Sim::new(w, Sky::afternoon());
         sim.enable_levels_gen(Params::default(), &[]);
         let k = [20, 20, 10];
@@ -440,7 +440,7 @@ fn a_checkerboard_of_pressure_decays() {
     let f = grass(&g);
     let (fx, fy) = ((f[0] / 8) as i32, (f[1] / 8) as i32);
     let corner = [fx - 20, fy - 20, (f[2] / 8) as i32];
-    let w = g.pool(Edits::new(), corner, [40, 40, 14], (g.params.floor_z / 8) as i32);
+    let w = g.pool(Edits::new(), corner, [40, 40, 14], (g.params().floor_z / 8) as i32);
     let mut sim = Sim::new(w, Sky::afternoon());
     sim.enable_levels_gen(Params { tol: [0; NF], ..Params::default() }, &[]);
     let k = [20, 20, 10];
@@ -474,7 +474,7 @@ fn gas_into_a_generated_cell_with_no_room_refines_nothing() {
     }}}
     let p = target.expect("open water near the river");
     let run = |cmd: bool| {
-        let w = g.pool(Edits::new(), corner, [60, 40, 14], (g.params.floor_z / 8) as i32);
+        let w = g.pool(Edits::new(), corner, [60, 40, 14], (g.params().floor_z / 8) as i32);
         let mut sim = Sim::new(w, Sky::afternoon());
         sim.enable_levels_gen(Params::default(), &[]);
         if cmd { for t in 0..12 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Gas { x: p[0] as u16, y: p[1] as u16, z: p[2] as u16, mass: Mass(1_000) } }) } }

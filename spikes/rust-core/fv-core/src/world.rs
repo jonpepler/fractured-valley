@@ -521,7 +521,7 @@ impl World {
     pub fn reference_cell(&self, c: &Cell, z: usize) -> (Temperature, i64) {
         let Some(g) = &self.gen else { return self.reference(z) };
         if !(c.open_water() || !c.permeable(&self.subs)) { return self.reference(z) }
-        let t = g.gen.params.climate.ground;
+        let t = g.gen.params().climate.ground;
         let air = g.gen.air_gas(crate::substance::CELL_VOLUME_ML);
         let vap = crate::substance::Gas::Vapour as usize;
         let mut m: i64 = air.iter().map(|m| m.0).sum();

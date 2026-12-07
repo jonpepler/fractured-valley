@@ -27,7 +27,7 @@ fn main() {
     let quick = args.iter().any(|a| a == "quick");
     let step = args.iter().any(|a| a == "step");
     let g = Generator::new(SEED, Params::default());
-    println!("Generator: seed {SEED:#x}, default params, terrain slack {} cells. Cell is {} B.\n", g.slack, core::mem::size_of::<Cell>());
+    println!("Generator: seed {SEED:#x}, default params, terrain slack {} cells. Cell is {} B.\n", g.slack(), core::mem::size_of::<Cell>());
 
     // 1. Generation time per brick, one thread (after fv-core's tables are
     // built: the first saturation lookup builds them, ~40 ms once).
@@ -106,7 +106,7 @@ fn main() {
     println!("| palette (distinct cells + 1 B per place), mixed bricks only | {:.0} B | **{}** |", pal / mixedn, mib(pal));
     println!("| ids into a world-wide table of distinct cells, bit-packed, mixed bricks only | {:.0} B | **{}** |", shared / mixedn, mib(shared));
     println!("| uniform bricks | | none: regenerated on demand ({:.2} µs each), or 1 cell id each if held |", t_uni / 1e3);
-    println!("| generator + edits, unedited | | the seed and {} B of parameters |", g.params.octaves.len() * 16 + 200);
+    println!("| generator + edits, unedited | | the seed and {} B of parameters |", g.params().octaves.len() * 16 + 200);
 
     // 3. The edit log after a few thousand edits.
     println!("\n## 3. The edit log\n");
@@ -184,7 +184,7 @@ fn main() {
         let mut asleep = Vec::new();
         for t in 0..n { sim.step(); if t < 10 || t % 20 == 19 { asleep.push(sim.world.sleep.asleep) } }
         println!("\n## 4. A 6.4 m region on the river stepped in fv-core\n\n{} ticks, {:.0} ms/tick, books {} / {}, bricks asleep after ticks 1..10 then every 20 {:?} of {} ({}, lapse {} mK/km).",
-            n, t.elapsed().as_secs_f64() * 1e3 / n as f64, sim.energy_gap(), sim.mass_gap(), asleep, sim.world.bricks(), if night { "night" } else { "afternoon sun" }, gg.params.climate.lapse_mk_per_km);
+            n, t.elapsed().as_secs_f64() * 1e3 / n as f64, sim.energy_gap(), sim.mass_gap(), asleep, sim.world.bricks(), if night { "night" } else { "afternoon sun" }, gg.params().climate.lapse_mk_per_km);
     }
 }
 

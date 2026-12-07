@@ -1,0 +1,94 @@
+//! The water-at-rest review's cases: old saves, the river and lakes
+//! against where they are worked out, a world larger than a tile, clones,
+//! and first use from parallel brick generation.
+use fv_core::gen::*;
+
+fn var(b: &[u8], i: &mut usize) -> u64 { let (mut v, mut s) = (0u64, 0); loop { let x = b[*i]; *i += 1; v |= ((x & 0x7f) as u64) << s; if x < 0x80 { return v } s += 7 } }
+fn put(out: &mut Vec<u8>, mut v: u64) { while v >= 0x80 { out.push(v as u8 | 0x80); v >>= 7 } out.push(v as u8) }
+
+fn message(r: std::thread::Result<Save>) -> String {
+    let e = r.err().expect("the save was read");
+    e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()
+}
+
+/// A save from before water at rest (FVG1: 8 fewer parameter words, and the
+/// same seed now makes other ground) is refused with a clear error, not
+/// read; an FVG2 save with the wrong number of words too.
+#[test]
+fn rw_old_saves_are_refused() {
+    let g = Generator::new(3, Params::default());
+    let s = Save { gen: g, edits: Edits::new(), coarse: Coarse::new(16) };
+    let b = s.export();
+    assert_eq!(&b[..4], b"FVG2");
+    let mut i = 4; let seed = var(&b, &mut i); let n = var(&b, &mut i) as usize;
+    let mut words = Vec::new(); for _ in 0..n { words.push(var(&b, &mut i)) }
+    let tail = b[i..].to_vec();
+    let mut old = b"FVG1".to_vec(); put(&mut old, seed); put(&mut old, (n - 8) as u64);
+    for w in &words[..n - 8] { put(&mut old, *w) }
+    old.extend_from_slice(&tail);
+    let m = message(std::panic::catch_unwind(|| Save::import(&old)));
+    assert!(m.contains("FVG1") && m.contains("FVG2 only"), "{m}");
+    let mut short = b"FVG2".to_vec(); put(&mut short, seed); put(&mut short, (n - 1) as u64);
+    for w in &words[..n - 1] { put(&mut short, *w) }
+    short.extend_from_slice(&tail);
+    let m = message(std::panic::catch_unwind(|| Save::import(&short)));
+    assert!(m.contains("parameters"), "{m}");
+    assert_eq!(Save::import(&b).hash(), s.hash());
+}
+
+/// The reviewer's case: the river's middle over 1.6–10.24 km, against a
+/// river worked out from 200 m further downstream (as a moved tile did).
+#[test]
+fn rw_river_does_not_depend_on_where_it_starts() {
+    let g = Generator::new(7, Params::default());
+    let (up, down) = g.river_reach();
+    let a = g.river_profile(1_600, 10_240, 0 - SLOPE_ROWS - up, 10_240 + 2_560 + down);
+    let b = g.river_profile(1_600, 10_240, 1_600 - SLOPE_ROWS - up, 10_240 + down);
+    let rows: Vec<RiverRow> = (1_600..10_240).map(|y| g.river_row(y)).collect();
+    assert!(a == b && a == rows);
+}
+
+/// Where the old table ended (y 12 800, and −2 560), the river's surface
+/// and ground go on falling: no wall, and lakes beyond.
+#[test]
+fn rw_no_wall_where_the_old_table_ended() {
+    let g = Generator::new(7, Params::default());
+    for e in [10_240 + 2_560, -2_560] {
+        for y in e - 3..e + 3 {
+            let (a, b) = (g.river_row(y), g.river_row(y + 1));
+            assert!(b.top <= a.top && a.bed_um - b.bed_um >= MIN_FALL_UM, "row {y}");
+            let x = g.river_x(y + 1);
+            assert!(g.height(x, y + 1) <= g.height(g.river_x(y), y) + 1, "row {y}: the river's middle rises");
+        }
+    }
+    let lakes = |x0: i64, y0: i64| { let t = g.lake_tile(x0, y0); let (_, _, _, _, f, gr) = t.samples(); f.iter().zip(gr).filter(|(f, g)| f > g).count() };
+    assert!(lakes(0, 20_480) > 0 && lakes(-10_240, 0) > 0, "water beyond the first tile");
+}
+
+/// Parameters are read-only, so a clone can't change them under its
+/// water; generators with other parameters get their own water.
+#[test]
+fn rw_other_params_other_water() {
+    let g = Generator::new(7, Params::default());
+    let mut p2 = Params::default();
+    p2.river_flow *= 4;
+    let g2 = Generator::new(7, p2);
+    let c = g.clone();
+    let y = 3_000;
+    assert_eq!(c.river_row(y), g.river_row(y));
+    assert!(g2.river_row(y).top > g.river_row(y).top, "four times the flow stands higher");
+}
+
+#[test]
+fn rw_parallel_first_use_does_not_deadlock() {
+    use rayon::prelude::*;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        let g = Generator::new(991, Params::default());
+        let n: usize = pool.install(|| (0..4000i32).into_par_iter().map(|i| g.brick([600 + i % 60, 600 + i / 60, 14]).is_uniform() as usize).sum());
+        tx.send(n).unwrap();
+    });
+    let r = rx.recv_timeout(std::time::Duration::from_secs(240));
+    assert!(r.is_ok(), "first use of the water from parallel brick generation hung");
+}
