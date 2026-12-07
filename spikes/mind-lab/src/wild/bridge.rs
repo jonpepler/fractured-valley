@@ -81,7 +81,21 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// I am, as a landmark in view does (adaptation 2). Off: only landmarks seen arriving in view.
     pub touch: bool,
     /// Note 03, `jobs`: the chores rule only for wood-gatherers and fire-tenders.
-    pub jobs: bool }
+    pub jobs: bool,
+    /// Note 04 (`arousal2`, with the arousal schedule): only an act's end interrupts (not every
+    /// outcome, such as each mouthful), a creature or a flame interrupts only within a tick's walk
+    /// (as a person does), and arrivals the world-side rules walked to (carrying water, chores)
+    /// don't make a route familiar.
+    pub arousal2: bool,
+    /// Note 04 (`flee2`): the heat reflex (rule 17) flees across the wind from a fire upwind (out of
+    /// the head's path, towards a flank), not straight downwind.
+    pub flee2: bool,
+    /// Note 04 (`night2`): the night rule spares a walk only in the first hours of darkness (going
+    /// home at dusk); later in the night a walking body lies down too.
+    pub night2: bool,
+    /// Note 04 (`hunters`): the hunting practice (`hunt_practice`), a hand-written world-side rule
+    /// for people with the hunter's job.
+    pub hunters: bool }
 
 /// Note 03: jobs (seeded per person with `jobs`).
 pub const JOB_NONE: u8 = 0;
@@ -103,6 +117,25 @@ impl Hash for MentalExt {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         if *self == MentalExt::default() { return; }
         0x3eu8.hash(h); self.job.hash(h); self.trips.hash(h); self.by_sit.hash(h); self.time_sit.hash(h); self.last_act.hash(h);
+    }
+}
+
+/// Note 04: the mind side's added state for its fixes (empty, and hashing nothing, in other modes).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt2 {
+    /// `arousal2`: the act now under way was put there by a world-side rule (chores, carrying,
+    /// travel), not chosen by the mind.
+    pub rule_act: bool,
+    /// `flee2`: where the wind came from at the last feed (the reflex reads it at sub-steps).
+    pub wind_from: u16, pub wind: u16,
+    /// `hunters`: where a hunter knows its home herd keeps, in winter and in summer (in its map;
+    /// seeded know-how), and which of them it goes to look at next.
+    pub grounds: Vec<(i64, i64)>, pub ground: u8,
+}
+impl Hash for MentalExt2 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt2::default() { return; }
+        0x4eu8.hash(h); self.rule_act.hash(h); self.wind_from.hash(h); self.wind.hash(h); self.grounds.hash(h); self.ground.hash(h);
     }
 }
 
@@ -174,7 +207,9 @@ pub struct Mental {
 
 /// A villager: its mind (the people layer), its scene and its senses' bookkeeping.
 #[derive(Clone, Debug)]
-pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental }
+pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
+    /// Note 04's added state (`MentalExt2`).
+    pub ext2: MentalExt2 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -429,21 +464,44 @@ fn needs(v: &Villager) -> [i32; 6] {
 
 /// The danger channel's reflex: get away from heat or thick, growing smoke. Read at every
 /// hazard sub-step; a reflex also makes the mind think at its next chance.
-pub fn reflex(v: &mut Villager, d: &Danger) -> Option<Act> {
+pub fn reflex(v: &mut Villager, d: &Danger) -> Option<Act> { reflex_with(v, d, &BridgeCfg::default()) }
+/// The reflex, with `flee2` (note 04): heat from upwind (within `UPWIND` of where the wind comes
+/// from) means I'm in a fire's head path: flee across the wind, to the side away from the heat,
+/// a little downwind of square, rather than straight downwind with the head.
+pub fn reflex_with(v: &mut Villager, d: &Danger, cfg: &BridgeCfg) -> Option<Act> {
     if v.mental.dead { return None; }
     if d.heat >= 1_000 || d.heat_ahead >= 1_500 || (d.smoke >= 500 && d.growing) {
         v.mental.wake = true; v.mental.stats.reflexes += 1; v.mental.asleep_since = 0;
-        return Some(Act::Flee { from: d.from, run: d.heat >= 2_500 || d.heat_ahead >= 2_500 });
+        let run = d.heat >= 2_500 || d.heat_ahead >= 2_500;
+        if cfg.flee2 && v.ext2.wind >= 20 && d.heat > 0 {
+            let wf = v.ext2.wind_from as i32;
+            let off = (d.from as i32 - wf + 2048).rem_euclid(4096) - 2048;
+            if off.abs() <= UPWIND {
+                // Across the wind, on the side away from the heat, turned a little downwind.
+                let side = if off > 0 { -1 } else { 1 };
+                let go = (wf + 2048 - side * (1024 - ACROSS_TILT)).rem_euclid(4096);
+                return Some(Act::Flee { from: ((go + 2048) % 4096) as u16, run });
+            }
+        }
+        return Some(Act::Flee { from: d.from, run });
     }
     None
 }
+/// `flee2`: heat this close to upwind (4096ths of a turn: 60°) puts me in a head's path; the flight
+/// goes this far downwind of square across (22.5°).
+pub const UPWIND: i32 = 683;
+pub const ACROSS_TILT: i32 = 256;
+/// `night2`: a walk is spared by the night rule only this long into the darkness (felt seconds).
+pub const NIGHT_WALK_MAX: u64 = 60 * CELL as u64;
 
 /// One perception update: take in the feed and, if the schedule calls for it, think. Returns the
 /// body's new act (`None`: carry on with what it is doing).
 pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     if v.mental.dead { return None; }
     let why = take_in_with(v, f, cfg.touch);
-    if cfg.sched == Sched::Arousal { count_trips(v, f); }
+    if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
+    // (`arousal2`: an arrival a world-side rule walked to doesn't make a route familiar.)
+    if cfg.sched == Sched::Arousal && !(cfg.arousal2 && v.ext2.rule_act) { count_trips(v, f); }
     let light = light_of(f);
     let tick = v.mental.tick();
     // Asleep: wake at daylight after a night's sleep, when rested, or when something wakes me.
@@ -488,10 +546,15 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
         Sched::Arousal => {
             // Interrupts (12.34): a reflex, being spoken or shouted to, an act's end, a need that
             // jumped, a creature or a person appearing close, the mind's own reflexes.
-            let close = f.events.iter().any(|e| matches!(e, Sensed::Appeared { at, look, .. } if (look.stuff == Stuff::Fur || look.stuff == Stuff::Flame || (look.stuff == Stuff::Skin && (at.secs as i64) < CELL))));
+            // (`arousal2`: a creature or flame within a tick's walk, as a person; only an act's end,
+            // not each mouthful or drink, interrupts.)
+            let a2 = cfg.arousal2;
+            let close = f.events.iter().any(|e| matches!(e, Sensed::Appeared { at, look, .. } if ((look.stuff == Stuff::Fur || look.stuff == Stuff::Flame) && (!a2 || (at.secs as i64) < CELL)) || (look.stuff == Stuff::Skin && (at.secs as i64) < CELL)));
+            let ended = if a2 { f.outcomes.iter().any(|o| !matches!(o, Outcome::Ate { .. } | Outcome::Drank { .. })) } else { why == Some(W_DONE) };
             let mut w = None;
             if v.mental.wake { w = Some(W_REFLEX); }
-            if w.is_none() && (why == Some(W_HEARD) || why == Some(W_DONE)) { w = why; }
+            if w.is_none() && why == Some(W_HEARD) { w = why; }
+            if w.is_none() && ended { w = Some(W_DONE); }
             if w.is_none() && close { w = Some(W_SEEN); }
             if w.is_none() && nd.iter().zip(v.mental.needs.iter()).any(|(a, b)| (a - b).abs() >= 2 * NEED_WAKE) { w = Some(W_NEED); }
             if w.is_none() {
@@ -573,13 +636,18 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
     if act == Act::Stay {
         if let Some(k) = m.known.iter().filter(|k| k.view && k.kind == Kind::Water.k() && (k.secs as i64) <= CELL).min_by_key(|k| (k.secs, k.h)) { if f.body.dirt >= 100 { act = Act::Wash(k.h); } }
     }
+    let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
     if f.body.skin { act = carry_water(v, act, f); }
+    if cfg.hunters && v.mental.ext.job == JOB_HUNTER { act = hunt_practice(v, act, f); }
     act = wander(v, act, f);
+    if cfg.arousal2 { v.ext2.rule_act = act != mind_act; }
     // Night falls on the body: some hours into the dark, a body not fleeing, eating or drinking
     // lies down where it is (today's minds had a world that put everyone to sleep at night).
     let m = &v.mental;
-    if !cfg.no_night && m.dark_since > 0 && m.clock >= m.dark_since + NIGHT_AFTER && !matches!(act, Act::Flee { .. } | Act::Eat(_) | Act::Drink(_) | Act::Strike(_) | Act::WalkTo(_)) { act = Act::Sleep; }
+    // (`night2`: a walk is spared only in the first hours of darkness.)
+    let walk_spared = matches!(act, Act::WalkTo(_)) && !(cfg.night2 && m.clock >= m.dark_since + NIGHT_WALK_MAX);
+    if !cfg.no_night && m.dark_since > 0 && m.clock >= m.dark_since + NIGHT_AFTER && !walk_spared && !matches!(act, Act::Flee { .. } | Act::Eat(_) | Act::Drink(_) | Act::Strike(_)) { act = Act::Sleep; }
     Do { act, say }
 }
 
@@ -631,6 +699,48 @@ fn carry_water(v: &mut Villager, act: Act, f: &Feed) -> Act {
     act
 }
 
+/// The hunting practice (a hand-written world-side rule, note 04, switch `hunters`; today's minds
+/// rarely make a hunt, and can't carry): a hunter carrying meat takes it home and puts it in the
+/// larder; by day, one with a carcass in view (and meat on it) goes to it and takes meat from it;
+/// one with a herd in view within `STALK_SECS` goes for it (strikes, the body closing in while it
+/// is in view); one with nothing better to do walks towards a herd in view, or else to where its
+/// home herd keeps in winter or in summer, in turn (seeded know-how, `MentalExt2::grounds`).
+/// Fleeing, eating, drinking, sleep, and a walk while thirst is pressing come first.
+fn hunt_practice(v: &mut Villager, act: Act, f: &Feed) -> Act {
+    let thirsty = v.mental.needs[0] >= HUNT_THIRST;
+    let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !thirsty);
+    if !free { return act; }
+    let m = &mut v.mental;
+    if f.body.meat_kj > 0 {
+        let larder = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 1;
+        let Some(ld) = m.known.iter().filter(larder).min_by_key(|k| (!k.view, k.secs, k.h)) else { return act };
+        m.stats.chores += 1;
+        return if ld.view && (ld.secs as i64) <= 20 { Act::PutDown } else { Act::WalkTo(ld.h) };
+    }
+    if f.light.level < 300 { return act; }
+    if let Some(k) = m.known.iter().filter(|k| k.view && k.look.stuff == Stuff::Meat && k.look.fruit.is_some_and(|x| x > 0)).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return if (k.secs as i64) <= 20 { Act::PickUp(k.h) } else { Act::WalkTo(k.h) }; }
+    let herd = |k: &&Known| k.look.stuff == Stuff::Fur && !k.look.fangs;
+    // A herd close enough to stalk: go for it. Farther off, it can't be run down: walk towards it.
+    if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= STALK_SECS).filter(herd).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return Act::Strike(k.h); }
+    if act != Act::Stay { return act; }
+    let me = m.me;
+    let to = if let Some(k) = m.known.iter().filter(|k| k.view).filter(herd).min_by_key(|k| (k.secs, k.h)) { (k.x, k.y) } else {
+        // Nothing in view: the herd's grounds, in turn (at one with no herd in sight, try the other).
+        let x = &mut v.ext2;
+        if x.grounds.is_empty() { return act; }
+        let g = x.grounds[x.ground as usize % x.grounds.len()];
+        if dist(g.0 - me.0, g.1 - me.1) <= CELL { x.ground = (x.ground + 1) % x.grounds.len() as u8; }
+        x.grounds[x.ground as usize % x.grounds.len()]
+    };
+    let (dx, dy) = (to.0 - me.0, to.1 - me.1);
+    if dist(dx, dy) > CELL { v.mental.stats.chores += 1; return Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 }; }
+    act
+}
+/// `hunters`: a hunter leaves the hunt for water at this felt thirst, and goes for a herd only
+/// within this many felt seconds' walk (about 600 m): a herd farther off can't be run down.
+pub const HUNT_THIRST: i32 = 600;
+pub const STALK_SECS: i64 = 500;
+
 /// A wanderer's round (hand-written travel): after some days at a camp, set off by day for the
 /// next one, keeping to the mind's own choices only to eat, drink, flee or sleep on the way.
 fn wander(v: &mut Villager, act: Act, f: &Feed) -> Act {
@@ -657,6 +767,7 @@ impl Villager {
         std::hash::Hasher::write_u64(&mut h, self.p.state_hash());
         self.scene.hash_into(&mut h);
         self.mental.hash(&mut h);
+        self.ext2.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

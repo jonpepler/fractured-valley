@@ -102,6 +102,8 @@ pub struct BodyState {
     pub carrying_g: u32,
     /// Note 03: whether I have a water skin, and the water in it (ml).
     pub skin: bool, pub water_ml: u32,
+    /// Note 04 (`hunters`): meat carried (kJ).
+    pub meat_kj: u32,
     /// How far and which way the body walked since the last feed (proprioception).
     pub walked: Felt,
 }

@@ -156,8 +156,25 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// `wells`: villages arrive with their water (12.36): 0 none, 1 a well each, 2 a store at the
     /// hut filled by carrying water, 3 one or the other by village (by the seed's hash).
     /// `larder`: each village starts with stored food at the hut (`LARDER_DAYS` of half rations).
-    pub lakes: bool, pub fire2: bool, pub food2: bool, pub wells: u8, pub larder: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false } } }
+    pub lakes: bool, pub fire2: bool, pub food2: bool, pub wells: u8, pub larder: bool,
+    /// Long-sims note 04 (12.41: the stand-in's food and fire are scaffolding), each off by
+    /// default and hashed only when on:
+    /// `hunt2`: game that can be caught (`World::game`): a herd notices a walker at `NOTICE_WALK` (280 m), someone
+    /// standing still at `NOTICE_STILL` (180 m) and a runner at 450 m (not 450 m for all); it bolts 400 m a tick for
+    /// `TIRE_BURSTS` ticks, then tires and runs only `TIRED_RUN` m a tick (a walker's pace: it
+    /// keeps its distance but stays near, so it can be stalked again) until it has rested; herds keep to their summer range from day `SUMMER2.0` to `SUMMER2.1` after the
+    /// spring equinox (early May to late October), and regrow a head every `REGROW2_DAYS` days. A
+    /// strike lands less often alone (`STRIKE_ALONE`) and more with company (`STRIKE_COMPANY`),
+    /// and a miss scatters the herd (it bolts afresh).
+    /// `fire3`: with `fire2`, a patch's front advances at its fastest burning neighbour's rate
+    /// (the minimum travel time), not the sum of all of theirs; progress no neighbour pushes is
+    /// lost.
+    /// `larder2`: with `larder`, stored food spoils slowly (`LARDER_SPOIL` per mille a day) and
+    /// is eaten at a gathered food's rate (`LARDER_BITE2`), not 4.3 times roots'.
+    /// `hunters` (a hand-written practice, with `bridge::BridgeCfg::hunters`): a hunter can pick
+    /// up meat from a carcass (`MEAT_LOAD` at most) and put it into a larder at a hut.
+    pub hunt2: bool, pub fire3: bool, pub larder2: bool, pub hunters: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -166,6 +183,10 @@ impl Hash for Switches {
         if self.food2 { 0x1cu8.hash(h); }
         if self.wells != 0 { (0x1du8, self.wells).hash(h); }
         if self.larder { 0x1eu8.hash(h); }
+        if self.hunt2 { 0x1fu8.hash(h); }
+        if self.fire3 { 0x20u8.hash(h); }
+        if self.larder2 { 0x21u8.hash(h); }
+        if self.hunters { 0x22u8.hash(h); }
     }
 }
 
@@ -200,6 +221,26 @@ impl Hash for Ext {
     }
 }
 
+/// State note 04's switches add. Empty unless a mode uses it, and then hashed (and saved, by
+/// `wild::save`, only for modes that use it), so earlier runs and files are unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ext2 {
+    /// `hunt2`: per herd, how tired it is from running (ticks of flight, resting off).
+    pub herd_tired: Vec<i32>,
+    /// `larder2`: stored food spoilt (kJ).
+    pub larder_spoilt: i64,
+    /// `hunters`: meat each body carries (kJ), and the books of carried meat (kJ): taken from
+    /// carcasses, put into larders, dropped (put down with no larder in reach).
+    pub meat: Vec<i32>, pub meat_taken: i64, pub meat_put: i64, pub meat_dropped: i64,
+}
+impl Hash for Ext2 {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        if *self == Ext2::default() { return; }
+        0xe8u8.hash(h); self.herd_tired.hash(h); self.larder_spoilt.hash(h);
+        (&self.meat, self.meat_taken, self.meat_put, self.meat_dropped).hash(h);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct World {
     pub seed: u64,
@@ -228,6 +269,7 @@ pub struct World {
     /// Handles to what they name, sorted (rebuilt, never saved).
     pub index: Vec<(u64, Target)>,
     pub ext: Ext,
+    pub ext2: Ext2,
 }
 
 pub const BUCKET: i32 = 8;
@@ -304,8 +346,9 @@ impl World {
         }
         let sb = ((map.0 / SMELL_B) * (map.1 / SMELL_B)) as usize;
         let weather = Weather { block: 0, wet: false, rain: 0, wind_from: 3072, wind: 40, cloud: 300, snap: 0, dry: 300, ground: 700 };
+        let ext2 = Ext2 { herd_tired: if sw.hunt2 { vec![0; herds.len()] } else { vec![] }, ..Ext2::default() };
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
-            weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default() }
+            weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2 }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -329,6 +372,7 @@ impl World {
             eaten: 0, burnt_j: 0, drunk: 0, lost: 0, got_g: 0, fed_g: 0, e0: fed + fat, w0: dry as i64 });
         if self.sw.lakes { self.ext.detour.push(0); }
         if self.sw.wells != 0 { self.ext.skin.push(false); self.ext.water.push(0); }
+        if self.sw.hunters { self.ext2.meat.push(0); }
         self.reindex();
         i
     }
@@ -608,6 +652,13 @@ impl World {
             }
         }
         add.sort_unstable();
+        if self.sw.fire3 {
+            // (`fire3`: the fastest neighbour's push, not the sum; progress nothing pushes is lost.)
+            let mut best: Vec<(u32, i64)> = vec![];
+            for (j, mm) in add { match best.last_mut() { Some(b) if b.0 == j => b.1 = b.1.max(mm), _ => best.push((j, mm)) } }
+            self.ext.front.retain(|f| best.binary_search_by_key(&f.0, |b| b.0).is_ok());
+            add = best;
+        }
         let mut catch: Vec<u32> = vec![];
         for (j, mm) in add {
             let q = match self.ext.front.binary_search_by_key(&j, |x| x.0) { Ok(q) => q, Err(q) => { self.ext.front.insert(q, (j, 0)); q } };
@@ -747,7 +798,7 @@ impl World {
         let Some((gx, gy)) = goal else { return 0 };
         let tr = self.terrain.clone();
         let pace = b.pace as i64 * if run { 25 } else { 10 } / 10;
-        let carrying = b.carry > 0 || self.ext.water.get(i).is_some_and(|&w| w > 0);
+        let carrying = b.carry > 0 || self.ext.water.get(i).is_some_and(|&w| w > 0) || self.ext2.meat.get(i).is_some_and(|&m| m > 0);
         let mut step = pace * SUB as i64 / 1000 * if carrying { 85 } else { 100 } / 100;
         let (dx, dy) = ((gx - bx) as i64, (gy - by) as i64);
         let d = dist(dx, dy).max(1);
@@ -823,6 +874,15 @@ impl World {
             Act::Eat(h) => (h, 0), Act::Drink(h) => (h, 1), Act::Wash(h) => (h, 2), Act::PickUp(h) => (h, 3), Act::LightFire(h) => (h, 4), Act::Tend(h) => (h, 5), Act::Strike(h) => (h, 6),
             Act::WalkTo(h) => { if let Some(t) = self.resolve(h) { if self.within(i, t, ARRIVE + 2) { self.bodies[i].outcomes.push(Outcome::Arrived(h)); self.bodies[i].act = Act::Stay; } } return; }
             Act::PutDown => {
+                // (`hunters`) Meat carried goes into a larder within reach, else is dropped.
+                if let Some(&mt) = self.ext2.meat.get(i) { if mt > 0 {
+                    let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
+                    let ld = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Larder(_)) && dist((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH as i64);
+                    if let Some(k) = ld { self.places[k].amount += mt; self.ext2.meat_put += mt as i64; self.bodies[i].outcomes.push(Outcome::Fed { h: Handle(self.places[k].key), g: mt }); } else { self.ext2.meat_dropped += mt as i64; }
+                    self.ext2.meat[i] = 0;
+                    self.bodies[i].act = Act::Stay;
+                    return;
+                } }
                 // Water carried is poured into a store within reach, else spilt.
                 if let Some(&w) = self.ext.water.get(i) { if w > 0 {
                     let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
@@ -847,7 +907,7 @@ impl World {
             (0, Target::Place(p)) if self.places[p].what.food() && self.places[p].on && self.places[p].amount > 0 => {
                 let pl = &mut self.places[p];
                 let kj = match pl.what { What::Plant(s) => { pl.amount -= 1; if self.sw.food2 { BITE_KJ2[s as usize] } else { BITE_KJ[s as usize] } } What::Carcass => { let k = pl.amount.min(1_500); pl.amount -= k; if pl.amount <= 0 { pl.on = false; } k }
-                    What::Larder(_) => { let k = pl.amount.min(1_500); pl.amount -= k; self.ext.larder_eaten += k as i64; k } _ => 0 };
+                    What::Larder(_) => { let k = pl.amount.min(if self.sw.larder2 { LARDER_BITE2 } else { 1_500 }); pl.amount -= k; self.ext.larder_eaten += k as i64; k } _ => 0 };
                 let b = &mut self.bodies[i];
                 b.fed += kj as i64 * 1000; b.eaten += kj as i64 * 1000;
                 if b.fed > FED_CAP { b.fat += b.fed - FED_CAP; b.fed = FED_CAP; }
@@ -884,6 +944,15 @@ impl World {
                 let b = &mut self.bodies[i];
                 b.outcomes.push(Outcome::Got { h, g: ml }); b.act = Act::Stay;
             }
+            (3, Target::Place(p)) if self.places[p].what == What::Carcass && self.places[p].on && self.places[p].amount > 0 && self.ext2.meat.get(i) == Some(&0) => {
+                // (`hunters`) Taking meat from a carcass to carry home.
+                let pl = &mut self.places[p];
+                let kj = pl.amount.min(MEAT_LOAD);
+                pl.amount -= kj; if pl.amount <= 0 { pl.on = false; }
+                self.ext2.meat[i] = kj; self.ext2.meat_taken += kj as i64;
+                let b = &mut self.bodies[i];
+                b.outcomes.push(Outcome::Got { h, g: kj }); b.act = Act::Stay;
+            }
             (3, Target::Place(p)) if self.places[p].what.wood() && self.places[p].amount > 0 && self.bodies[i].carry < 10_000 => {
                 let g = self.places[p].amount.min(5_000).min(10_000 - self.bodies[i].carry);
                 self.places[p].amount -= g;
@@ -910,8 +979,11 @@ impl World {
             }
             (6, Target::Herd(k)) => {
                 let others = (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && !self.bodies[j].asleep && dist((self.bodies[j].x - self.herds[k].x) as i64, (self.bodies[j].y - self.herds[k].y) as i64) <= 150).count() as i32;
-                let odds = 250 + 150 * others.min(3);
+                // (`hunt2`: alone, a strike seldom lands; company helps more; a miss scatters the
+                // herd, which bolts afresh.)
+                let odds = if self.sw.hunt2 { STRIKE_ALONE + STRIKE_COMPANY * others.min(3) } else { 250 + 150 * others.min(3) };
                 let hit = self.herds[k].n > 0 && (roll(self.seed, self.t, i as u64, 0x4e8, 1000) as i32) < odds;
+                if self.sw.hunt2 && !hit { self.ext2.herd_tired[k] = 0; }
                 if hit {
                     self.herds[k].n -= 1; self.stats.hunts_hit += 1;
                     let (x, y) = (self.herds[k].x, self.herds[k].y);
@@ -1051,7 +1123,16 @@ impl World {
             if pl.what == What::Carcass && pl.on { pl.amount = pl.amount * 6 / 10 - 2_000; if pl.amount <= 0 || day > pl.since + 4 { pl.on = false; pl.amount = 0; } }
         }
         if day % 5 == 0 { for (f, v) in self.fuel.iter_mut().zip(tr.veg.iter()) { if *f < *v { *f += 1; } } }
-        if day % 20 == 0 { for h in self.herds.iter_mut() { if h.n < 30 { h.n += 1; } } }
+        let regrow = if self.sw.hunt2 { REGROW2_DAYS } else { 20 };
+        if day % regrow == 0 { for h in self.herds.iter_mut() { if h.n < 30 { h.n += 1; } } }
+        if self.sw.larder2 {
+            for k in self.made0..self.places.len() {
+                if !matches!(self.places[k].what, What::Larder(_)) { continue; }
+                let pl = &mut self.places[k];
+                let lost = (pl.amount as i64 * LARDER_SPOIL / 1000) as i32;
+                pl.amount -= lost; self.ext2.larder_spoilt += lost as i64;
+            }
+        }
     }
     /// Once an hour: water that can run dry follows the groundwater, with a flush after rain.
     fn hourly(&mut self) {
@@ -1078,16 +1159,24 @@ impl World {
     }
     /// Game drifts towards its season's ground, grazes, and runs from people close by.
     fn game(&mut self) {
-        let summer_on = (100..=280).contains(&self.doy());
+        let hunt2 = self.sw.hunt2;
+        let summer_on = if hunt2 { (SUMMER2.0..=SUMMER2.1).contains(&self.doy()) } else { (100..=280).contains(&self.doy()) };
         let tk = self.t / TICK;
         for k in 0..self.herds.len() {
             let h = &self.herds[k];
             if h.n <= 0 { continue; }
             let (hx, hy) = (h.x, h.y);
-            let near = self.bodies.iter().filter(|b| b.alive && !b.asleep && b.posture != super::sense::Posture::Lying).map(|b| ((b.x - hx) as i64, (b.y - hy) as i64)).filter(|&(dx, dy)| dx.abs() < 500 && dy.abs() < 500 && dist(dx, dy) < 450).min_by_key(|&(dx, dy)| (dist(dx, dy), dx, dy));
+            // (`hunt2`: how near before the herd notices someone depends on how they move.)
+            let notice = |b: &Body| -> i64 { if !hunt2 { 450 } else { match b.posture { super::sense::Posture::Running => 450, super::sense::Posture::Walking => NOTICE_WALK, super::sense::Posture::Still => NOTICE_STILL, super::sense::Posture::Lying => 0 } } };
+            let near = self.bodies.iter().filter(|b| b.alive && !b.asleep && b.posture != super::sense::Posture::Lying).map(|b| ((b.x - hx) as i64, (b.y - hy) as i64, notice(b))).filter(|&(dx, dy, r)| dx.abs() < 500 && dy.abs() < 500 && dist(dx, dy) < r).map(|(dx, dy, _)| (dx, dy)).min_by_key(|&(dx, dy)| (dist(dx, dy), dx, dy));
+            // (`hunt2`: a herd bolts at full speed for a few ticks, then tires.)
+            let run = if hunt2 {
+                let t = &mut self.ext2.herd_tired[k];
+                if near.is_some() { *t = (*t + 1).min(TIRE_MAX); if *t > TIRE_BURSTS { TIRED_RUN } else { 400 } } else { if tk % TIRE_REST == 0 { *t = (*t - 1).max(0); } 400 }
+            } else { 400 };
             let h = &mut self.herds[k];
             let (tx, ty) = if summer_on { h.summer } else { h.winter };
-            let (mut dx, mut dy) = if let Some((ax, ay)) = near { let d = dist(ax, ay).max(1); (-ax * 400 / d, -ay * 400 / d) } else {
+            let (mut dx, mut dy) = if let Some((ax, ay)) = near { let d = dist(ax, ay).max(1); (-ax * run / d, -ay * run / d) } else {
                 let (gx, gy) = ((tx - h.x) as i64, (ty - h.y) as i64);
                 let d = dist(gx, gy).max(1);
                 let v = 60.min(d);
@@ -1096,8 +1185,18 @@ impl World {
             dx += roll(self.seed, tk, k as u64, 0x4e9, 161) as i64 - 80;
             dy += roll(self.seed, tk, k as u64, 0x4ea, 161) as i64 - 80;
             let tr = &self.terrain;
-            let (nx, ny) = ((h.x as i64 + dx).clamp(PATCH as i64 * 2, (tr.w as i64 - 2) * PATCH as i64) as i32, (h.y as i64 + dy).clamp(PATCH as i64 * 2, (tr.h as i64 - 2) * PATCH as i64) as i32);
+            let to = |dx: i64, dy: i64| ((h.x as i64 + dx).clamp(PATCH as i64 * 2, (tr.w as i64 - 2) * PATCH as i64) as i32, (h.y as i64 + dy).clamp(PATCH as i64 * 2, (tr.h as i64 - 2) * PATCH as i64) as i32);
+            let (nx, ny) = to(dx, dy);
             if tr.water[tr.patch_of(nx, ny)] != 2 { h.x = nx; h.y = ny; }
+            else if hunt2 && near.is_some() {
+                // (`hunt2`: a fleeing herd that meets a lake turns along its shore.)
+                let (b0, r) = (bearing(dx, dy), dist(dx, dy));
+                for turn in [512, -512, 1024, -1024, 1536, -1536] {
+                    let (ex, ey) = fixed::along(b0 + turn, r);
+                    let (nx, ny) = to(ex, ey);
+                    if tr.water[tr.patch_of(nx, ny)] != 2 { h.x = nx; h.y = ny; break; }
+                }
+            }
             h.ran = near.is_some();
         }
     }
@@ -1195,7 +1294,7 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h);
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h);
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
@@ -1212,7 +1311,9 @@ impl World {
         }
     }
     /// The larders' book (must be 0): put in, less eaten, less what is left.
-    pub fn larder_gap(&self) -> i64 { self.ext.larder0 - self.ext.larder_eaten - self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Larder(_))).map(|q| q.amount as i64).sum::<i64>() }
+    /// `hunters`: the carried-meat book (must be 0): taken, less put, dropped and still carried.
+    pub fn meat_gap(&self) -> i64 { self.ext2.meat_taken - self.ext2.meat_put - self.ext2.meat_dropped - self.ext2.meat.iter().map(|&m| m as i64).sum::<i64>() }
+    pub fn larder_gap(&self) -> i64 { self.ext.larder0 + self.ext2.meat_put - self.ext.larder_eaten - self.ext2.larder_spoilt - self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Larder(_))).map(|q| q.amount as i64).sum::<i64>() }
     pub fn carried_gaps(&self) -> (i64, i64) {
         let carried: i64 = self.ext.water.iter().map(|&w| w as i64).sum();
         let stores: i64 = self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Store(_))).map(|q| (q.amount - STORE_START) as i64).sum();
@@ -1245,6 +1346,30 @@ pub const BITE_KJ: [i32; 4] = [1_000, 2_000, 3_000, 1_500];
 pub const BITE_KJ2: [i32; 4] = [140, 280, 390, 345];
 /// `food2`: a kill is a deer's whole energy (Simms 1985 table 4: 42,900 kcal a deer or bighorn).
 pub const CARCASS_KJ2: i32 = 180_000;
+/// `hunt2`: how near (m) a herd notices a walker and someone standing still (a runner: 450 m);
+/// ticks it can bolt before it tires, its pace when tired (m a tick; a walker makes 276-324), at most
+/// this many ticks of tiredness, and a tick of it rests off every `TIRE_REST` calm ticks.
+pub const NOTICE_WALK: i64 = 280;
+pub const NOTICE_STILL: i64 = 180;
+pub const TIRE_BURSTS: i32 = 3;
+/// `hunt2`: a strike's chance (per mille) alone, and added for each other person within 150 m of
+/// the herd (up to three).
+pub const STRIKE_ALONE: i32 = 100;
+pub const STRIKE_COMPANY: i32 = 120;
+pub const TIRED_RUN: i64 = 300;
+pub const TIRE_MAX: i32 = 12;
+pub const TIRE_REST: u64 = 8;
+/// `hunt2`: herds keep to their summer range on these days after the spring equinox (early May
+/// to late October), and a herd regrows a head every this many days (game drifting in from the
+/// land around: scaffolding, 12.41).
+pub const SUMMER2: (i32, i32) = (45, 215);
+pub const REGROW2_DAYS: u32 = 5;
+/// `larder2`: stored food spoils this much a day (per mille), and a 4-minute tick of eating it
+/// gives this much (kJ, nuts' gathered rate under `food2`).
+pub const LARDER_SPOIL: i64 = 10;
+pub const LARDER_BITE2: i32 = 390;
+/// `hunters`: meat one person carries home from a kill (kJ; about 15 kg of venison).
+pub const MEAT_LOAD: i32 = 60_000;
 /// `wells`: a well fails when the groundwater falls below this (per mille; a spring's is 150–650).
 pub const WELL_THR: i32 = 60;
 /// `wells`: a hut's store (ml): what it holds at most, and at the start (a day's water for a

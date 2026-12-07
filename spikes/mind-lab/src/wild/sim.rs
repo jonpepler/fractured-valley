@@ -46,6 +46,9 @@ impl Spec { pub fn new(mode: &str, seed: u64, days: u32) -> Spec { Spec { mode: 
 pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub bridge: BridgeCfg, pub map: (i32, i32), pub vcap: usize, pub per: Option<usize>, pub wanderers: Option<usize>, pub sw: world::Switches,
     /// 12.37: a desperate need takes any source (`mind::Config::desperate`), mode part `desperate`.
     pub desperate: bool,
+    /// Note 04 (12.41): the floor yields to tiredness (`mind::Config::desperate_rest`, part
+    /// `rest`); a source found empty stays empty until seen full (`empty_memory`, part `empty`).
+    pub rest: bool, pub empty: bool,
     /// Note 03, seeded know-how (12.36), as ordinary beliefs that can drift and be lost:
     pub know: Know }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
@@ -62,10 +65,12 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Know { pub water: bool, pub food: bool, pub jobs: bool, pub night: bool }
 impl Setup {
+    /// Does this mode use note 04's added state (saved in checkpoints only then)?
+    pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, know: Know::default() };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, know: Know::default() };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -79,6 +84,15 @@ impl Setup {
                 "nopred" => s.sw.predators = false,
                 "nosnap" => s.sw.snaps = false,
                 "desperate" => s.desperate = true,
+                "rest" => s.rest = true,
+                "empty" => s.empty = true,
+                "hunt2" => s.sw.hunt2 = true,
+                "fire3" => s.sw.fire3 = true,
+                "larder2" => s.sw.larder2 = true,
+                "arousal2" => { s.bridge.sched = Sched::Arousal; s.bridge.arousal2 = true; }
+                "flee2" => s.bridge.flee2 = true,
+                "night2" => s.bridge.night2 = true,
+                "hunters" => { s.sw.hunters = true; s.bridge.hunters = true; }
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
                 "fire2" => s.sw.fire2 = true,
@@ -129,9 +143,23 @@ pub struct Measures {
     pub day: u32,
 }
 
-/// Wall-clock costs (never saved or hashed), nanoseconds.
+/// Wall-clock costs (never saved or hashed), nanoseconds; and the minds' CPU time (on one thread
+/// only, where it can be read: `thread_cpu_ns`), which a loaded machine doesn't inflate as much.
 #[derive(Clone, Debug, Default)]
-pub struct Cost { pub feeds: u64, pub minds: u64, pub world: u64, pub measures: u64, pub ticks: u64 }
+pub struct Cost { pub feeds: u64, pub minds: u64, pub world: u64, pub measures: u64, pub ticks: u64, pub minds_cpu: u64 }
+
+/// CPU time this thread has run (ns), from the C library's per-thread clock on Linux; 0 elsewhere.
+/// (A measure only: never saved, hashed or read by the run.)
+#[cfg(target_os = "linux")]
+pub fn thread_cpu_ns() -> u64 {
+    extern "C" { fn clock_gettime(clk: i32, tp: *mut [i64; 2]) -> i32; }
+    let mut t = [0i64; 2];
+    // CLOCK_THREAD_CPUTIME_ID is 3 on Linux.
+    let ok = unsafe { clock_gettime(3, &mut t) } == 0;
+    if ok { (t[0] as u64) * 1_000_000_000 + t[1] as u64 } else { 0 }
+}
+#[cfg(not(target_os = "linux"))]
+pub fn thread_cpu_ns() -> u64 { 0 }
 
 #[derive(Clone, Debug)]
 pub struct Sim {
@@ -148,6 +176,20 @@ pub struct Sim {
 /// Note 03's parts together (the world corrections, 12.37 and the seeded know-how with a mix of
 /// wells and carried water): the pinned and tested mode.
 pub const NOTE3: &str = "lakes+touch+desperate+food2+fire2+know+wellfetch+larder";
+/// Note 03's check-run mode R ("with the rules"): today's minds and chores, the world corrections,
+/// 12.37, water know-how, jobs, wells and stores, the larder. `R_PARTS` is R without the minds'
+/// and chores' parts (for the small test world).
+pub const R: &str = "once+sight+rh0+cons+free+grow+chores+lakes+touch+desperate+food2+fire2+knowwater+jobs+wellfetch+larder";
+pub const R_PARTS: &str = "lakes+touch+desperate+food2+fire2+knowwater+jobs+wellfetch+larder";
+/// Note 04's fixes to R (12.41), each a mode part: game that can be caught (`hunt2`), the floor
+/// yielding to tiredness (`rest`), empty sources remembered (`empty`), fire from the fastest
+/// neighbour (`fire3`), a larder that spoils and is eaten at a gathered rate (`larder2`), fleeing
+/// across the wind (`flee2`), and the hunters' practice of going out for game and carrying meat
+/// home (`hunters`, a hand-written rule). R2 is `R` + these; with the arousal schedule, add
+/// `arousal2`. (`night2`, the night rule's limit on walks, was tried and left out: with `rest`
+/// it added almost no sleep and people lay down far from shelter, and ten died of cold in 30 days
+/// against one.)
+pub const FIXES4: &str = "hunt2+rest+empty+fire3+larder2+flee2+hunters";
 
 /// `seednight`: the weight of the seeded links from the evening and night to rest and the camp.
 pub const NIGHT_SEED: i32 = 600;
@@ -210,11 +252,13 @@ impl Sim {
         let cfg = self.setup.bridge;
         let alive: Vec<bool> = self.w.bodies.iter().map(|b| b.alive).collect();
         let fsr = &fs;
+        let c1 = if threads <= 1 { thread_cpu_ns() } else { 0 };
         let mut dos: Vec<Option<Do>> = par_mut(&mut self.folk, threads, order, |i, v| if alive[i] { bridge::step(v, &fsr[i], &cfg) } else { None });
+        if threads <= 1 { self.cost.minds_cpu += thread_cpu_ns().saturating_sub(c1); }
         let t2 = std::time::Instant::now();
         for (i, d) in dos.iter().enumerate() { if let Some(Do { act: Act::Flee { .. }, .. }) = d { self.meas.flee_mind[i] += 1; } }
         let folk = &mut self.folk;
-        self.w.step(&mut dos, &mut |i, d| bridge::reflex(&mut folk[i], d));
+        self.w.step(&mut dos, &mut |i, d| bridge::reflex_with(&mut folk[i], d, &cfg));
         for (i, b) in self.w.bodies.iter().enumerate() { if !b.alive { self.folk[i].mental.dead = true; } }
         let t3 = std::time::Instant::now();
         self.measure(&fs);
@@ -445,6 +489,8 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
     p.m.cfg.prune_places = false; p.m.cfg.expect_at_edge = true; p.m.cfg.food_contingent = true; p.m.cfg.felt_without_sources = true; p.m.cfg.habituate = true;
     p.m.cfg.sight_options = s.sight;
     p.m.cfg.desperate = s.desperate;
+    p.m.cfg.desperate_rest = s.rest;
+    p.m.cfg.empty_memory = s.empty;
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
     let job = if !s.know.jobs || wanderer { bridge::JOB_NONE } else {
         let carries = s.sw.wells != 0 && !world::village_well(seed, s.sw.wells, k);
@@ -477,6 +523,13 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
     }
     mental_st.me = mental(o, pace, b.x, b.y);
     mental_st.ext.job = job;
+    // Note 04, `hunters`: a hunter knows where its home herd keeps in winter and in summer (seeded
+    // know-how for its hunting practice, a world-side rule).
+    let mut ext2 = bridge::MentalExt2::default();
+    if s.bridge.hunters && job == bridge::JOB_HUNTER {
+        let hd = &w.herds[herd];
+        ext2.grounds = vec![mental(o, pace, hd.winter.0, hd.winter.1), mental(o, pace, hd.summer.0, hd.summer.1)];
+    }
     // Note 03, `seednight`: the evening and the night call up rest and the camp (a belief, as
     // links of the mind's own: it can fade or strengthen like any other).
     if s.know.night && !wanderer {
@@ -489,6 +542,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
             if let Some(c) = camp { m.store.add_link(t, c, lt::ASSOC, NIGHT_SEED, 0); }
         }
     }
-    Villager { p, scene: fw, mental: mental_st }
+    Villager { p, scene: fw, mental: mental_st, ext2 }
 }
 

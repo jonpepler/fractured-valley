@@ -3,13 +3,18 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, NOTE3};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, NOTE3, R, R_PARTS};
 use fv_mind_lab::wild::world::TICK;
 
 /// A small world: two villages of 8 and a wanderer, the current minds, chores.
 const MODE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
 fn small(mode: &str) -> Sim { Sim::build(&Spec::new(mode, 3, 2)) }
 fn ticks(s: &mut Sim, n: usize, threads: usize, order: &[usize]) { for _ in 0..n { s.step(threads, order); } }
+/// Note 03's mode R, and note 04's R2 in both schedules, in the small world.
+fn r_modes() -> [String; 3] { [format!("{MODE}+{R_PARTS}"), format!("{MODE}+{R_PARTS}+{FIXES4}"), format!("{MODE}+{R_PARTS}+{FIXES4}+arousal2")] }
+
+#[test]
+fn r_is_its_parts() { assert!(R.ends_with(R_PARTS) && R.starts_with("once+sight+rh0+cons+free+grow+chores+")); }
 
 #[test]
 fn minds_read_only_the_interface() {
@@ -40,7 +45,9 @@ fn the_same_on_any_threads_and_orders() {
     assert_eq!(run_e(4, &shuf), he);
     assert_ne!(he, h);
     // Note 03's mode, coarse and with the arousal schedule.
-    for m in [format!("{MODE}+{NOTE3}"), format!("{MODE}+{NOTE3}+arousal")] {
+    let mut ms = vec![format!("{MODE}+{NOTE3}"), format!("{MODE}+{NOTE3}+arousal")];
+    ms.extend(r_modes());
+    for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
         for t in [2, 8] { for o in [&rev, &shuf] { assert_eq!(run_n(t, o), hn, "{m}: {t} threads"); } }
@@ -50,7 +57,9 @@ fn the_same_on_any_threads_and_orders() {
 #[test]
 fn resumed_equals_unbroken_and_damage_is_refused() {
     let id: Vec<usize> = (0..small(MODE).people()).collect();
-    for mode in [MODE.to_string(), format!("{MODE}+events"), format!("{MODE}+{NOTE3}"), format!("{MODE}+{NOTE3}+arousal")] {
+    let mut modes = vec![MODE.to_string(), format!("{MODE}+events"), format!("{MODE}+{NOTE3}"), format!("{MODE}+{NOTE3}+arousal")];
+    modes.extend(r_modes());
+    for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
         let mut b = small(&mode);
@@ -98,6 +107,15 @@ fn books_balance_and_the_world_moves() {
     assert_eq!(s.w.gaps(), (0, 0), "note 03: energy and water books");
     assert_eq!(s.w.carried_gaps(), (0, 0), "note 03: carried water");
     assert_eq!(s.w.larder_gap(), 0, "note 03: larders");
+    // Note 04's R2 (meat carried home, a larder that spoils): every book, in both schedules.
+    for m in r_modes() {
+        let mut s = small(&m);
+        s.run_days(2, 2);
+        assert_eq!(s.w.gaps(), (0, 0), "{m}: energy and water books");
+        assert_eq!(s.w.carried_gaps(), (0, 0), "{m}: carried water");
+        assert_eq!(s.w.larder_gap(), 0, "{m}: larders");
+        assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
+    }
 }
 
 #[test]
@@ -132,7 +150,11 @@ fn pinned() {
     assert_eq!(p[1].1, PIN_EVENTS, "events pin");
     assert_eq!(p[2].1, PIN_NOTE3, "note 03 pin");
     assert_eq!(p[3].1, PIN_NOTE3_AROUSAL, "note 03 arousal pin");
+    assert_eq!(p[4].1, PIN_R2, "note 04 R2 pin");
+    assert_eq!(p[5].1, PIN_R2_AROUSAL, "note 04 R2 arousal pin");
 }
+const PIN_R2: u64 = 0x2a5e45ee7be89979;
+const PIN_R2_AROUSAL: u64 = 0x22631923d2edb799;
 const PIN_NOTE3: u64 = 0x54aee23c232fa4f6;
 const PIN_NOTE3_AROUSAL: u64 = 0xf979ea02cfe3c6c2;
 const PIN_COARSE: u64 = 0xaddfbf361d31b98e;

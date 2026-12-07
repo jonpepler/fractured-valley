@@ -164,7 +164,7 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
     let body = BodyState {
         fed_kj: (b.fed / 1000) as i32, fed: (b.fed * 1000 / FED_CAP) as u16, fat_kj: (b.fat / 1000) as i32, dry_ml: b.dry, core_mc: b.core, skin_w: b.skin_w,
         wet: b.wet as u16, dirt: b.dirt as u16, pain: b.pain as u16, wounds: b.wounds, asleep: b.asleep, carrying_g: b.carry as u32,
-        skin: w.ext.skin.get(i).copied().unwrap_or(false), water_ml: w.ext.water.get(i).copied().unwrap_or(0) as u32,
+        skin: w.ext.skin.get(i).copied().unwrap_or(false), water_ml: w.ext.water.get(i).copied().unwrap_or(0) as u32, meat_kj: w.ext2.meat.get(i).copied().unwrap_or(0) as u32,
         walked: Felt { secs: (md * 1000 / b.pace as i64) as u32, bearing: if md > 0 { bearing(mx, my) as u16 } else { 0 } },
     };
     let lit = w.places[w.made0..].iter().any(|q| matches!(q.what, What::Hearth(_)) && q.lit && dist((q.x - b.x) as i64, (q.y - b.y) as i64) < 30);

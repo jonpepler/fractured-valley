@@ -18,16 +18,19 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Measures, Sim, Spec};
-use super::world::{Body, Burn, Cause, Ext, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
+use super::world::{Body, Burn, Cause, Ext, Ext2, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
 use crate::long::ck::{fresh, inplace, units, Ck, Cx};
 use crate::rng::mix;
 
 pub const MAGIC: &[u8; 8] = b"FVWILDCK";
 /// 1: the first format (6 Dec). 2: the world's and minds' added state for long-sims note 03
-/// (`world::Ext`, `bridge::MentalExt`).
+/// (`world::Ext`, `bridge::MentalExt`). Note 04's added state (`world::Ext2`, each villager's
+/// `bridge::MentalExt2` and its mind's `found_empty`) follows the measures, only for a mode that
+/// uses it (`Setup::uses4`, known from the spec before the state is read), so version 2 files of
+/// every earlier mode are unchanged.
 pub const VERSION: u32 = 2;
 
 impl Ck for Handle {
@@ -101,15 +104,27 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2 });
+fresh!(Ext2 { herd_tired, larder_spoilt, meat, meat_taken, meat_put, meat_dropped });
+fresh!(MentalExt2 { rule_act, wind_from, wind, grounds, ground });
 fresh!(Known { h, id, dry_id, ti, tj, bi, x, y, kind, fixed, view, look, secs, slot });
 fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip {});
+inplace!(Villager { p, scene, mental } skip { ext2 });
 fresh!(Measures { uses, bites, meals, drinks, warm, ate_last, met, stranger_days, trips, visiting, fire_days, pred_days, cold_days, today, stranger_today, flee_mind, fed_g, lit, lit_failed, day });
-inplace!(Sim { w, folk, meas } skip { spec, setup, home, cost });
+impl Ck for Sim {
+    fn ck(&mut self, c: &mut Cx) {
+        self.w.ck(c); self.folk.ck(c); self.meas.ck(c);
+        // Note 04's added state, only for a mode that uses it.
+        if self.setup.uses4() {
+            self.w.ext2.ck(c);
+            for v in self.folk.iter_mut() { v.ext2.ck(c); v.p.m.found_empty.ck(c); }
+        }
+    }
+    fn blank() -> Option<Self> { None }
+}
 
 fn spec_ck(s: &mut Spec, c: &mut Cx) { s.mode.ck(c); s.seed.ck(c); s.days.ck(c); }
 
