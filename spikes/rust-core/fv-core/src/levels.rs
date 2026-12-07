@@ -167,7 +167,17 @@ pub const RISE_ABOVE_AMBIENT: i64 = 20_000;
 /// 10 cm: a fire is never held coarse within its reach (decision 10.2, "fire
 /// refines ahead of itself"). fv-core's flames burn fuel gas aloft in a
 /// leaning plume 2–3 bricks ahead of the ground front (stage 4, row 4).
+/// This is the reach sideways and upward; downward it is
+/// [`FIRE_REACH_DOWN_BRICKS`].
 pub const FIRE_REACH_BRICKS: i32 = 3;
+
+/// How far below a fire, in bricks, the world is always at 10 cm (decision
+/// 10.9, ruling 5: reach 3 sideways, 1 down, 3 up). Fire and its heat rise:
+/// the ground under a fire warms by conduction, which one brick covers. On
+/// the 12.8 m strip (row 4) this gives the same fire as a reach of 3 down;
+/// in open terrain it cuts the resident bricks by 30 % and the peak memory
+/// by a third.
+pub const FIRE_REACH_DOWN_BRICKS: i32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Params {
@@ -951,16 +961,17 @@ impl Levels {
             || ((c.solid[VOLATILE].0 > 0 || c.solid[CHAR].0 > 0) && (c.surface_temperature(subs) >= hot || c.solid_temperature(subs) >= hot)))).collect()
     }
 
-    /// Bricks within [`FIRE_REACH_BRICKS`] of a brick with fire (Chebyshev
-    /// distance, in brick keys): these are always at 10 cm.
+    /// Bricks within [`FIRE_REACH_BRICKS`] of a brick with fire sideways and
+    /// upward, and [`FIRE_REACH_DOWN_BRICKS`] downward (Chebyshev distance,
+    /// in brick keys): these are always at 10 cm.
     pub fn near_fire(&self, w: &World) -> Vec<bool> {
         let fire = self.fire_bricks(w);
-        let r = FIRE_REACH_BRICKS;
+        let (r, down) = (FIRE_REACH_BRICKS, FIRE_REACH_DOWN_BRICKS);
         let mut near = vec![false; self.box_bricks()];
         for b in 0..w.bricks() {
             if !fire[b] { continue }
             let k = w.index.keys[b];
-            for dz in -r..=r { for dy in -r..=r { for dx in -r..=r {
+            for dz in -down..=r { for dy in -r..=r { for dx in -r..=r {
                 if let Some(g) = self.in_box([k[0] + dx, k[1] + dy, k[2] + dz]) { near[g] = true }
             }}}
         }
