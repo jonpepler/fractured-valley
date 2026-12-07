@@ -125,6 +125,9 @@ pub struct Air {
     /// Moisture physics (`crate::moist3d`), run after transport each step;
     /// when set, buoyancy is the moist one (virtual θ and condensate loading).
     pub moist: Option<Box<crate::moist3d::Moist>>,
+    /// Per face component (u, v, w): the face touches a solid cell. Derived
+    /// from `solid` at the start of each `predict` (scratch).
+    fblk: [Vec<bool>; 3],
     /// Momentum advection: limited second order (see `adv2`) when set
     /// (the default), WO7's first-order upwind when not.
     pub mom2: bool,
@@ -202,7 +205,7 @@ fn adv2(lim: Limiter, a: i64, dt: i64, p: [i64; 5], k: [u8; 5], h: [i64; 4]) -> 
     };
     const Q: i128 = 1024;
     let (a, dt) = (a as i128, dt as i128);
-    let slope = |m: i64, c: i64, n: i64, hm: i64, hp: i64| lim.of((n - c) as i128, (c - m) as i128 * hp as i128 / hm as i128);
+    let slope = |m: i64, c: i64, n: i64, hm: i64, hp: i64| lim.of((n - c) as i128, if hm == hp { (c - m) as i128 } else { (c - m) as i128 * hp as i128 / hm as i128 });
     let lw = |s: i128, h: i64| { let hh = 1000 * h as i128; s * Q * (hh - a * dt).max(0) / (2 * hh) };
     let fp = p[2] as i128 * Q + if k[1] >= 1 && k[3] >= 1 { lw(slope(p[1], p[2], p[3], h[1], h[2]), h[2]) } else { 0 };
     let fm = p[1] as i128 * Q + if k[1] == 2 && k[0] >= 1 { lw(slope(p[0], p[1], p[2], h[0], h[1]), h[1]) } else { 0 };
@@ -275,7 +278,7 @@ impl Air {
             psi: vec![0; n], kx, kz, cpi, abase, qbase: vec![0; nz], wind: vec![0; nz],
             books: Books::default(), tol, tol_ppb, solver, warm: true, max_iters: 200_000,
             last: SolveStats::default(), ns_solve: 0, ns_total: 0, iters_total: 0, steps: 0, worst_ppm: 0.0, keep: false, systems: vec![], second_order: true, moist: None,
-            mom2: true, mom_limiter: Limiter::Superbee, relax_cols: 4, relax_tau_ms: 60_000, bound: None,
+            mom2: true, mom_limiter: Limiter::Superbee, relax_cols: 4, relax_tau_ms: 60_000, bound: None, fblk: [vec![], vec![], vec![]],
         }
     }
 
@@ -349,6 +352,7 @@ impl Air {
         let (nx, ny, nz) = (self.nx, self.ny, self.nz);
         let _n = nx * ny * nz;
         let th = self.buoyancy_mk();
+        self.fblk_update();
         // ---- 2. predictor ----
         let mut us = self.u.clone();
         let mut vs = self.v.clone();
@@ -424,19 +428,26 @@ impl Air {
     /// A face velocity for the momentum stencils: component `c` (0 u, 1 v,
     /// 2 w) at (x, y, z); `normal`: the stencil runs along the component.
     /// `None` outside the grid; kind as in `adv2`.
+    fn fblk_update(&mut self) {
+        let (nx, ny, nz) = (self.nx, self.ny, self.nz);
+        let sol = |x: isize, y: isize, z: isize| x >= 0 && y >= 0 && z >= 0 && (x as usize) < nx && (y as usize) < ny && (z as usize) < nz && self.solid[self.ci(x as usize, y as usize, z as usize)];
+        let mut b = [vec![false; (nx + 1) * ny * nz], vec![false; nx * (ny + 1) * nz], vec![false; nx * ny * (nz + 1)]];
+        for y in 0..ny as isize { for x in 0..=nx as isize { for z in 0..nz as isize { b[0][self.ui(x as usize, y as usize, z as usize)] = sol(x - 1, y, z) || sol(x, y, z) } } }
+        for y in 0..=ny as isize { for x in 0..nx as isize { for z in 0..nz as isize { b[1][self.vi(x as usize, y as usize, z as usize)] = sol(x, y - 1, z) || sol(x, y, z) } } }
+        for y in 0..ny as isize { for x in 0..nx as isize { for z in 0..=nz as isize { b[2][self.wi(x as usize, y as usize, z as usize)] = sol(x, y, z - 1) || sol(x, y, z) } } }
+        self.fblk = b;
+    }
+
     fn face_at(&self, c: usize, x: isize, y: isize, z: isize, normal: bool) -> Option<(i64, u8)> {
         let (nx, ny, nz) = (self.nx as isize, self.ny as isize, self.nz as isize);
         let (ex, ey, ez) = ((c == 0) as isize, (c == 1) as isize, (c == 2) as isize);
         if x < 0 || y < 0 || z < 0 || x >= nx + ex || y >= ny + ey || z >= nz + ez { return None }
         let (xu, yu, zu) = (x as usize, y as usize, z as usize);
-        let s = |dx: isize, dy: isize, dz: isize| { // is the cell (x+dx, y+dy, z+dz) solid (outside: no)
-            let (a, b, cc) = (x + dx, y + dy, z + dz);
-            a >= 0 && b >= 0 && cc >= 0 && a < nx && b < ny && cc < nz && self.solid[self.ci(a as usize, b as usize, cc as usize)]
-        };
+        // `fblk`: the face touches a solid cell (set at the start of `predict`).
         let (v, edge, blocked) = match c {
-            0 => (self.u[self.ui(xu, yu, zu)], x == 0 || x == nx, s(-1, 0, 0) || s(0, 0, 0)),
-            1 => (self.v[self.vi(xu, yu, zu)], y == 0 || y == ny, s(0, -1, 0) || s(0, 0, 0)),
-            _ => (self.w[self.wi(xu, yu, zu)], z == 0 || z == nz, s(0, 0, -1) || s(0, 0, 0)),
+            0 => { let f = self.ui(xu, yu, zu); (self.u[f], x == 0 || x == nx, self.fblk[0][f]) }
+            1 => { let f = self.vi(xu, yu, zu); (self.v[f], y == 0 || y == ny, self.fblk[1][f]) }
+            _ => { let f = self.wi(xu, yu, zu); (self.w[f], z == 0 || z == nz, self.fblk[2][f]) }
         };
         Some((v, if edge || blocked { normal as u8 } else { 2 }))
     }
@@ -453,7 +464,9 @@ impl Air {
             if a == 0 { continue }
             let mut p = [p0; 5];
             let mut k = [0u8, 0, 2, 0, 0];
+            let skip = if a > 0 { 2isize } else { -2 }; // the downwind far point is never read
             for o in [-2isize, -1, 1, 2] {
+                if o == skip { continue }
                 let (px, py, pz) = match dir { 0 => (xi + o, yi, zi), 1 => (xi, yi + o, zi), _ => (xi, yi, zi + o) };
                 if let Some((v, kk)) = self.face_at(c, px, py, pz, dir == c) { p[(o + 2) as usize] = v; k[(o + 2) as usize] = kk }
             }
