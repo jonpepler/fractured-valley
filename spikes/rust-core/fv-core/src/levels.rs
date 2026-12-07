@@ -179,6 +179,13 @@ pub const FIRE_REACH_BRICKS: i32 = 3;
 /// by a third.
 pub const FIRE_REACH_DOWN_BRICKS: i32 = 1;
 
+/// The fire reach in generated worlds, in bricks, every way (decision
+/// 10.9.5: the owner took reach 1 for big maps). Against reach 3,1,3 on the
+/// 64 m generated fire it costs about ⅜ of the time and ⅓ of the live memory,
+/// for 2–3 points more soot error on the row 4 strip; every cell that burns
+/// at all-10 cm still burns. The small fire reality scenes keep 3,1,3.
+pub const GEN_FIRE_REACH_BRICKS: i32 = 1;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Params {
     /// Apply the register at the end of a coarse step (refluxing). Off is a
@@ -961,12 +968,11 @@ impl Levels {
             || ((c.solid[VOLATILE].0 > 0 || c.solid[CHAR].0 > 0) && (c.surface_temperature(subs) >= hot || c.solid_temperature(subs) >= hot)))).collect()
     }
 
-    /// Bricks within [`FIRE_REACH_BRICKS`] of a brick with fire sideways and
-    /// upward, and [`FIRE_REACH_DOWN_BRICKS`] downward (Chebyshev distance,
-    /// in brick keys): these are always at 10 cm.
+    /// Bricks within the fire reach ([`Levels::fire_reach`]) of a brick with
+    /// fire (Chebyshev distance, in brick keys): these are always at 10 cm.
     pub fn near_fire(&self, w: &World) -> Vec<bool> {
         let fire = self.fire_bricks(w);
-        let (r, down) = (FIRE_REACH_BRICKS, FIRE_REACH_DOWN_BRICKS);
+        let (r, down) = self.fire_reach();
         let mut near = vec![false; self.box_bricks()];
         for b in 0..w.bricks() {
             if !fire[b] { continue }
@@ -976,6 +982,12 @@ impl Levels {
             }}}
         }
         near
+    }
+
+    /// The fire reach (sideways and up, down), in bricks: 3,1,3 in a box,
+    /// [`GEN_FIRE_REACH_BRICKS`] every way in a generated world.
+    pub fn fire_reach(&self) -> (i32, i32) {
+        if self.gen.is_some() { (GEN_FIRE_REACH_BRICKS, GEN_FIRE_REACH_BRICKS) } else { (FIRE_REACH_BRICKS, FIRE_REACH_DOWN_BRICKS) }
     }
 
     /// The box brick at key `k`, if it is inside the box.
