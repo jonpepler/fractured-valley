@@ -42,6 +42,7 @@ pub mod press3d;
 pub mod pressure;
 pub mod shower;
 pub mod soil;
+pub mod subgrid;
 pub mod terrain;
 
 /// g in mm/s².
@@ -167,6 +168,16 @@ pub struct Grid {
     /// face uses its upwind side's.
     pub fxb: Option<Vec<Curve>>,
     pub fyb: Option<Vec<Curve>>,
+    /// Per-column Manning n against level (`with_subgrid`, work order 8):
+    /// (level µm, n in thousandths), derived once from the fine ground; a
+    /// face uses its upwind column's n at that column's level.
+    pub ntab: Option<Vec<Vec<(i64, i64)>>>,
+    /// The level comes from the water above the small hollows' (WO8): the
+    /// grid's curves are then of the ground with those hollows filled, and
+    /// their water (`pools.small`) sits in them, not in the lowest strips.
+    pub lift_small: bool,
+    /// Scratch: each column's n² this step.
+    n2c: Vec<i64>,
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -217,7 +228,7 @@ impl Grid {
             eta: vec![0; n], fx_m: vec![0; (nx + 1) * ny], fy_m: vec![0; nx * (ny + 1)],
             scale: vec![None; n], stats: Stats::default(),
             advect: true, qf_x: vec![0; (nx + 1) * ny], qf_y: vec![0; nx * (ny + 1)], adv_x: vec![0; (nx + 1) * ny], adv_y: vec![0; nx * (ny + 1)], umax: 0,
-            pools: None, fxb: None, fyb: None,
+            pools: None, fxb: None, fyb: None, ntab: None, n2c: vec![0; n], lift_small: false,
         }
     }
 
@@ -237,6 +248,13 @@ impl Grid {
         let mut g = self.with_pools(std::sync::Arc::new(tree.keep_large(min_full)), s, sample_area);
         g.pools.as_mut().unwrap().hold = hold;
         g
+    }
+
+    /// Each column's conveyance from its fine ground (`subgrid::Fine::tables`).
+    pub fn with_subgrid(mut self, t: Vec<Vec<(i64, i64)>>) -> Grid {
+        assert_eq!(t.len(), self.nx * self.ny);
+        self.ntab = Some(t);
+        self
     }
 
     /// Lets the pools take what they hold of the columns' water (after the
@@ -311,6 +329,42 @@ impl Grid {
         self
     }
 
+    /// Face sills no lower than the column the water comes from (WO8). A
+    /// column's water can't stand below its lowest strip, so seen from that
+    /// column a face's strips are raised to it; each face then uses its
+    /// upwind side's profile (as with `with_spill_sills`). With a full curve
+    /// (one strip per sample) the lowest strip is the lowest sample, which no
+    /// sill is below, so nothing changes; with quantile strips on a slope the
+    /// downhill face's lowest strips sit below the column's lowest strip, and
+    /// without this the face is wet to that depth as soon as the column holds
+    /// any water at all.
+    pub fn with_floor_sills(mut self) -> Grid {
+        let (nx, ny) = (self.nx, self.ny);
+        let floor = |f: &Curve, z0: Option<i64>| -> Curve {
+            let z: Vec<i64> = f.z.iter().map(|&v| z0.map_or(v, |z0| v.max(z0))).collect();
+            let mut p = vec![0; z.len() + 1];
+            for i in 0..z.len() { p[i + 1] = p[i] + z[i] }
+            Curve { z, p }
+        };
+        let z0 = |c: usize| self.cells[c].z[0];
+        let base_x = self.fxb.clone().unwrap_or_else(|| self.fx.clone());
+        let base_y = self.fyb.clone().unwrap_or_else(|| self.fy.clone());
+        let (mut fa, mut fb) = (Vec::with_capacity(self.fx.len()), Vec::with_capacity(self.fx.len()));
+        for j in 0..ny { for i in 0..=nx {
+            let k = j * (nx + 1) + i;
+            fa.push(floor(&self.fx[k], (i > 0).then(|| z0(j * nx + i - 1))));
+            fb.push(floor(&base_x[k], (i < nx).then(|| z0(j * nx + i))));
+        }}
+        let (mut ga, mut gb) = (Vec::with_capacity(self.fy.len()), Vec::with_capacity(self.fy.len()));
+        for j in 0..=ny { for i in 0..nx {
+            let k = j * nx + i;
+            ga.push(floor(&self.fy[k], (j > 0).then(|| z0((j - 1) * nx + i))));
+            gb.push(floor(&base_y[k], (j < ny).then(|| z0(j * nx + i))));
+        }}
+        self.fx = fa; self.fy = ga; self.fxb = Some(fb); self.fyb = Some(gb);
+        self
+    }
+
     /// Derives each column's depression storage from its own ground samples:
     /// a priority-flood (Barnes et al. 2014) fills every hollow to the height
     /// where it would spill over the column's edge. The volume filled becomes
@@ -374,7 +428,11 @@ impl Grid {
     }
 
     /// The surface level a mass gives (µm): the inverse of `mass_at`, rounded down.
-    pub fn stage(&self, c: usize) -> i64 { stage_of(&self.cells[c], self.strip_area(), self.m[c]) }
+    pub fn stage(&self, c: usize) -> i64 { stage_of(&self.cells[c], self.strip_area(), self.m[c] - self.lift(c)) }
+
+    /// Water that doesn't count in the level: the small hollows' (with `lift_small`).
+    #[inline]
+    pub fn lift(&self, c: usize) -> i64 { if self.lift_small { self.pools.as_ref().map_or(0, |p| p.small[c]) } else { 0 } }
 
     pub fn total(&self) -> i128 { self.m.iter().map(|&m| m as i128).sum() }
 
@@ -385,7 +443,7 @@ impl Grid {
 
     /// Deepest water above any strip, µm (sets the time step).
     pub fn max_depth(&self) -> i64 {
-        (0..self.m.len()).into_par_iter().map(|c| if self.m[c] == 0 { 0 } else { self.stage(c) - self.cells[c].z[0] }).max().unwrap_or(0)
+        (0..self.m.len()).into_par_iter().map(|c| if self.m[c] - self.lift(c) == 0 { 0 } else { self.stage(c) - self.cells[c].z[0] }).max().unwrap_or(0)
     }
 
     /// The longest stable step (ms) for the deepest water: dt = α·dx/√(g·h), α = 0.7.
@@ -425,7 +483,8 @@ impl Grid {
         let area = self.strip_area();
         let cells = &self.cells;
         let (m, dead) = (&self.m, &self.dead);
-        self.eta.par_iter_mut().enumerate().for_each(|(c, e)| *e = stage_of(&cells[c], area, m[c]));
+        let lift = if self.lift_small { self.pools.as_ref().map(|p| &p.small) } else { None };
+        self.eta.par_iter_mut().enumerate().for_each(|(c, e)| *e = stage_of(&cells[c], area, m[c] - lift.map_or(0, |l| l[c])));
         let eta = &self.eta;
         let (dx, n2) = (self.dx, self.n_milli * self.n_milli);
         let wstrip = dx / self.kf as i64;
@@ -485,13 +544,24 @@ impl Grid {
                 a[i] = adv(sel(fy, fyb, k, er > el), el, er, uy[k], col_y((j - 1) * nx + i), col_y(j * nx + i));
             }});
         }
+        // Per-column n from the derived tables, at each column's level.
+        if let Some(t) = &self.ntab {
+            let n0 = self.n_milli;
+            self.n2c.par_iter_mut().enumerate().for_each(|(c, v)| { let n = subgrid::n_at(&t[c], eta[c], n0, cells[c].z[0]); *v = n * n });
+        }
+        let n2c = self.ntab.as_ref().map(|_| &self.n2c);
+        // A face's n²: its upwind (higher) column's.
+        let nf = |a: Option<usize>, b: Option<usize>, plus: bool| -> i64 {
+            match n2c { None => n2, Some(v) => { let c = if plus { b.or(a) } else { a.or(b) }; c.map_or(n2, |c| v[c]) } }
+        };
         let (adx, ady) = (&self.adv_x, &self.adv_y);
         // Faces normal to x.
         self.ux.par_chunks_mut(nx + 1).zip(self.fx_m.par_chunks_mut(nx + 1)).enumerate().for_each(|(j, (u, f))| {
             for i in 0..=nx {
                 let l = if i > 0 { Some(eta[j * nx + i - 1]) } else { g(0, j) };
                 let r = if i < nx { Some(eta[j * nx + i]) } else { g(1, j) };
-                let (o, mm) = face(sel(fx, fxb, j * (nx + 1) + i, r > l), l, r, u[i], adx[j * (nx + 1) + i], dt, dx, n2, wstrip, i == 0 && open.x0 || i == nx && open.x1);
+                let n2f = nf(if i > 0 { Some(j * nx + i - 1) } else { None }, if i < nx { Some(j * nx + i) } else { None }, r > l);
+                let (o, mm) = face(sel(fx, fxb, j * (nx + 1) + i, r > l), l, r, u[i], adx[j * (nx + 1) + i], dt, dx, n2f, wstrip, i == 0 && open.x0 || i == nx && open.x1);
                 u[i] = o; f[i] = mm;
             }
         });
@@ -499,7 +569,8 @@ impl Grid {
             for i in 0..nx {
                 let l = if j > 0 { Some(eta[(j - 1) * nx + i]) } else { g(2, i) };
                 let r = if j < ny { Some(eta[j * nx + i]) } else { g(3, i) };
-                let (o, mm) = face(sel(fy, fyb, j * nx + i, r > l), l, r, u[i], ady[j * nx + i], dt, dx, n2, wstrip, j == 0 && open.y0 || j == ny && open.y1);
+                let n2f = nf(if j > 0 { Some((j - 1) * nx + i) } else { None }, if j < ny { Some(j * nx + i) } else { None }, r > l);
+                let (o, mm) = face(sel(fy, fyb, j * nx + i, r > l), l, r, u[i], ady[j * nx + i], dt, dx, n2f, wstrip, j == 0 && open.y0 || j == ny && open.y1);
                 u[i] = o; f[i] = mm;
             }
         });

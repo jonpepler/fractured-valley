@@ -23,12 +23,16 @@ use water::{Grid, Open};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum How { Plain, Dead, Pools, PoolsSills, Sills, Pools16, /// Level out every K steps; only lakes of at least this many m³.
-    Cheap(u32, i64) }
+    Cheap(u32, i64), /// Pools ≥ 100 m³ and each column's n derived from its fine ground (WO8).
+    Derived, /// Pools ≥ 100 m³, levels above the small hollows' water (WO8's storage alone).
+    Lifted }
 
 const SIDE_CELLS: i64 = 4; // 40 cm samples
 const N: usize = 2_560; // 1 024 m
 
-struct Run { name: &'static str, g: Grid, s: usize, wall: f64, steps: u64, hydro: Vec<i64>, m0: Vec<i64>, pool0: i128 }
+struct Run { name: &'static str, g: Grid, s: usize, wall: f64, steps: u64, hydro: Vec<i64>, m0: Vec<i64>, pool0: i128,
+    /// A no-rain twin (`--dry-reference`): the outflow the start-up water alone gives.
+    dry: Option<Box<Grid>>, dhydro: Vec<i64> }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -42,8 +46,12 @@ fn main() {
     let (settle, storm, drain) = if quick { (2, 3, 2) } else { (10, storm_min, 30) };
 
     let t0 = Instant::now();
-    let gen = generator(seed);
-    eprintln!("seed {seed}, storm {storm} min at {} mm/h", rain_um / 1_000);
+    // `--steep`: a steeper valley (twice the relief), for a terrain nothing was tuned on.
+    let steep = args.iter().any(|a| a == "--steep");
+    let gen = if steep { water::terrain::generator_with(seed, water::terrain::steep_params()) } else { generator(seed) };
+    // `--panels DIR`: one 640 px picture per run per minute (`r{run}_{minute}.ppm`), to compose later.
+    let panels = arg("--panels");
+    eprintln!("seed {seed}{}, storm {storm} min at {} mm/h", if steep { " (steep)" } else { "" }, rain_um / 1_000);
     let lat = sample(&gen, 0, 0, N, SIDE_CELLS);
     eprintln!("sampled {}² points at 40 cm in {:.1} s", N, t0.elapsed().as_secs_f64());
     let sample_area = (SIDE_CELLS * 100) * (SIDE_CELLS * 100); // mm²
@@ -60,7 +68,7 @@ fn main() {
     // `--cost`: clean one-thread cost per column-step of each setting, still and in rain.
     let cost = args.iter().any(|a| a == "--cost");
     let cheap = cheap || rough || cost;
-    let pooled = cheap || args.iter().any(|a| a == "--pools");
+    let pooled = cheap || args.iter().any(|a| a == "--pools" || a == "--derived");
     let (fill, tree40, tree160, lat160) = if pooled {
         let t = Instant::now();
         let fill = fill_to_spill(&lat.ground, N);
@@ -73,13 +81,42 @@ fn main() {
             fill.iter().zip(&lat.ground).map(|(f, g)| (f - g) as f64).sum::<f64>() * sample_area as f64 / 1e12);
         (fill, Some(tree40), Some(tree160), Some(lat160))
     } else { (vec![], None, None, None) };
+    // `--derived`: pools ≥ 100 m³ with and without each column's derived conveyance (WO8).
+    let derived = args.iter().any(|a| a == "--derived");
+    let fine = if derived {
+        let t = Instant::now();
+        let f = water::subgrid::Fine::new(&lat.ground, N, SIDE_CELLS * 100, 4, 4, 35);
+        eprintln!("fine steady storage (1.6 m cells, {} rates) in {:.1} s", f.rates.len(), t.elapsed().as_secs_f64());
+        for (k, rt) in f.rates.iter().enumerate() {
+            let v: i64 = f.v.iter().map(|v| v[k]).sum();
+            eprintln!("  rain {:.2} mm/h: fine cells hold {:.0} m³ live at steady flow", *rt as f64 / 1e3, v as f64 / 1e12);
+        }
+        Some(f)
+    } else { None };
+    let tree40 = if derived && tree40.is_none() { Some(Arc::new(Tree::build(&lat.ground, N))) } else { tree40 };
+    let min100 = 100 * 1_000_000_000_000 / sample_area;
+    let small_filled = if derived { tree40.as_ref().unwrap().filled_small(&lat.ground, min100) } else { vec![] };
     let build = |name, s: usize, k, kf, how: How| {
         let n = N / s;
-        let mut g = Grid::from_samples(n, n, s, &lat.ground, SIDE_CELLS * 100 * s as i64, k, kf);
+        let lifted = matches!(how, How::Derived | How::Lifted);
+        let mut g = Grid::from_samples(n, n, s, if lifted { &small_filled } else { &lat.ground }, SIDE_CELLS * 100 * s as i64, k, kf);
         if how == How::Dead { g = g.with_dead_storage(&lat.ground, s, sample_area) }
         if matches!(how, How::Sills | How::PoolsSills) { g = g.with_spill_sills(&lat.ground, &fill, s) }
         if matches!(how, How::Pools | How::PoolsSills) { g = g.with_pools(tree40.clone().unwrap(), s, sample_area) }
         if how == How::Pools16 { g = g.with_pools(tree160.clone().unwrap(), s / 4, sample_area * 16) }
+        if lifted { g = g.with_floor_sills() }
+        let how = if how == How::Derived {
+            let t = Instant::now();
+            let tab = fine.as_ref().unwrap().tables(&g, &small_filled, N, s, 4);
+            let ns: Vec<i64> = tab.iter().flat_map(|t| t.iter().map(|e| e.1)).collect();
+            let mut ns2 = ns.clone(); ns2.sort_unstable();
+            let q = |p: usize| ns2.get(ns2.len() * p / 100).copied().unwrap_or(0);
+            eprintln!("{name}: derived tables in {:.2} s; n (thousandths) p5 {} p25 {} p50 {} p75 {} p95 {}", t.elapsed().as_secs_f64(), q(5), q(25), q(50), q(75), q(95)); let _ = q(99);
+            if args.iter().any(|a| a == "--tables") { for c in [41 * (n / 40) * 10 + n / 4, n * n / 2 + n / 4, n * n / 3 + n / 3, n * n / 4 + 3 * n / 4] { eprintln!("  column {c}: z0 {} : {:?}", g.cells[c].z[0], tab[c].iter().map(|&(e, nn)| (e - g.cells[c].z[0], nn)).collect::<Vec<_>>()) } }
+            g = g.with_subgrid(tab);
+            How::Cheap(1, 100)
+        } else if how == How::Lifted { How::Cheap(1, 100) } else { how };
+        g.lift_small = lifted;
         if let How::Cheap(k, min_m3) = how {
             // Lakes of at least `min_m3` are bodies; smaller hollows are column dead storage.
             g = g.with_pools_min(tree40.as_ref().unwrap(), min_m3 * 1_000_000_000_000 / sample_area, s, sample_area);
@@ -98,7 +135,7 @@ fn main() {
         }
         let m0 = g.m.clone();
         let pool0 = g.pools.as_ref().map(|p| p.total()).unwrap_or(0);
-        Run { name, g, s, wall: 0.0, steps: 0, hydro: vec![], m0, pool0 }
+        Run { name, g, s, wall: 0.0, steps: 0, hydro: vec![], m0, pool0, dry: None, dhydro: vec![] }
     };
     if cost {
         let rows: &[(&str, usize, How)] = &[
@@ -111,6 +148,28 @@ fn main() {
             ("6.4m + pools ≥ 100 m³", 16, How::Cheap(1, 100)), ("6.4m + pools ≥ 1000 m³", 16, How::Cheap(1, 1000)),
             ("6.4m + pools ≥ 100 m³, level out every 10", 16, How::Cheap(10, 100)), ("6.4m + pools, all, every 10", 16, How::Cheap(10, 0)),
         ];
+        let rows: &[(&str, usize, How)] = if derived { &[
+            ("25.6m + pools ≥ 100 m³", 64, How::Cheap(1, 100)), ("25.6m + pools ≥ 100 m³ + derived", 64, How::Derived),
+            ("6.4m + pools ≥ 100 m³", 16, How::Cheap(1, 100)), ("6.4m + pools ≥ 100 m³ + derived", 16, How::Derived),
+        ] } else { rows };
+        if derived {
+            // The one-off derivation, one thread: fine steady storage, then each level's tables.
+            let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+            one.install(|| {
+                let t = Instant::now();
+                let f = water::subgrid::Fine::new(&lat.ground, N, SIDE_CELLS * 100, 4, 4, 35);
+                let tf = t.elapsed().as_secs_f64();
+                println!("## One-off derivation, one thread\n- fine steady storage: {:.1} s for {} fine cells ({:.1} µs each)", tf, f.v.len(), tf * 1e6 / f.v.len() as f64);
+                for s in [64usize, 16] {
+                    let g = Grid::from_samples(N / s, N / s, s, &small_filled, SIDE_CELLS * 100 * s as i64, 16, 16).with_floor_sills();
+                    let t = Instant::now();
+                    let _ = f.tables(&g, &small_filled, N, s, 4);
+                    let tt = t.elapsed().as_secs_f64();
+                    let nc = (N / s) * (N / s);
+                    println!("- {:.1} m columns: tables {:.3} s for {} columns ({:.1} µs each); with their fine cells' share, {:.0} µs per column", s as f64 * 0.4, tt, nc, tt * 1e6 / nc as f64, (tt + tf) * 1e6 / nc as f64);
+                }
+            });
+        }
         println!("## Cost per column-step, one thread (1 km² of the valley, 40 cm ground)");
         println!("| setting | still: ns per column-step | of which the pool pass | in 30 mm/h rain: ns per column-step | of which the pool pass |");
         println!("|---|---|---|---|---|");
@@ -147,7 +206,13 @@ fn main() {
         runs.extend([build("6.4m", 16, 16, 16, How::Plain), build("25.6m", 64, 16, 16, How::Plain), build("25.6m naive", 64, 1, 1, How::Plain)]);
         if !frames_only { runs.push(build("6.4m + dead storage", 16, 16, 16, How::Dead)); runs.push(build("25.6m + dead storage", 64, 16, 16, How::Dead)) }
     }
-    if cheap {
+    if derived {
+        for (nm, s, how) in [("25.6m pools", 64, How::Cheap(1, 100)), ("25.6m pools + derived", 64, How::Derived), ("25.6m pools + storage only", 64, How::Lifted),
+            ("6.4m pools", 16, How::Cheap(1, 100)), ("6.4m pools + derived", 16, How::Derived), ("6.4m pools + storage only", 16, How::Lifted)] {
+            if s == 16 && args.iter().any(|a| a == "--no-6m") { continue }
+            runs.push(build(nm, s, 16, 16, how));
+        }
+    } else if cheap {
         let names: &[(&'static str, usize, How)] = &[
             ("25.6m + level pools, all hollows", 64, How::Cheap(1, 0)),
             ("25.6m + pools ≥ 10 m³, small hollows dead", 64, How::Cheap(1, 10)),
@@ -195,6 +260,8 @@ fn main() {
     // `--coarse-local-inertial`: the coarse grids without momentum advection
     // (the plain local-inertial law, valid where the Froude number is low).
     if args.iter().any(|a| a == "--coarse-local-inertial") { for r in runs.iter_mut().skip(1) { r.g.advect = false } }
+    let dry_ref = arg("--dry-reference");
+    if dry_ref.is_some() { for r in runs.iter_mut() { r.dry = Some(Box::new(r.g.clone())) } }
     for r in &runs { eprintln!("{:12} {}² columns, {} B per column as stored, water {:.0} m³", r.name, r.g.nx, r.g.bytes_per_cell(), r.g.total() as f64 / 1e12) }
 
     let minutes = settle + storm + drain;
@@ -208,12 +275,31 @@ fn main() {
             r.steps += r.g.advance(60_000, rain);
             r.wall += t.elapsed().as_secs_f64();
             r.hydro.push((r.g.books.outflow - out0) as i64);
+            if let Some(d) = r.dry.as_mut() { let o = d.books.outflow; d.advance(60_000, 0); r.dhydro.push((d.books.outflow - o) as i64) }
             if r.g.first_negative().is_some() { panic!("{} negative", r.name) }
             assert_eq!(r.g.ledger(), r.m0.iter().map(|&m| m as i128).sum::<i128>(), "{} books", r.name);
             assert_eq!(r.g.stats.negative, 0, "{} went negative in a step", r.name);
         }
         if minute + 1 == settle { report_settle(&runs) }
+        if minute + 1 == settle + storm && args.iter().any(|a| a == "--diag") {
+            for r in &runs {
+                let (nx, ny) = (r.g.nx, r.g.ny);
+                let (mut li, mut le, mut di) = (0i64, 0i64, 0i64);
+                let mut by_n = [0i64; 4];
+                for c in 0..nx * ny {
+                    let (i, j) = (c % nx, c / nx);
+                    let live = r.g.m[c] - r.g.dead[c];
+                    if i == 0 || j == 0 || i + 1 == nx || j + 1 == ny { le += live } else { li += live; di += r.g.dead[c] }
+                    if let Some(t) = &r.g.ntab { let n = water::subgrid::n_at(&t[c], r.g.stage(c), 35, r.g.cells[c].z[0]); by_n[if n < 100 { 0 } else if n < 500 { 1 } else if n < 2000 { 2 } else { 3 }] += live }
+                }
+                eprintln!("\n{} end of storm: live interior {:.0} m³, live edge ring {:.0} m³, dead interior {:.0} m³; live by n now (<0.1, <0.5, <2, ≥2): {:?} m³", r.name, li as f64 / 1e12, le as f64 / 1e12, di as f64 / 1e12, by_n.map(|v| (v as f64 / 1e12) as i64));
+            }
+        }
         if let Some(d) = &frames { write_frame(d, frame, &runs, &lat.ground, minute + 1, rain > 0); frame += 1 }
+        if let Some(d) = &panels {
+            std::fs::create_dir_all(d).unwrap();
+            for (p, r) in runs.iter().enumerate() { write_panel(&format!("{d}/r{p}_{minute:04}.ppm"), r, &lat.ground) }
+        }
         eprint!("\rminute {}/{}", minute + 1, minutes);
     }
     eprintln!();
@@ -259,6 +345,88 @@ fn main() {
         let (ra, rb) = (sum(&rf.hydro, late, st), sum(&rf.hydro, st, dr));
         let (e, re) = (r.g.total() as f64 / 1e12, rf.total as f64 / 1e12);
         println!("| {} | {:.0} | {:+.1} % | {:.0} | {:+.1} % | {:.0} | {:+.1} % | exact (ledger 0 every minute) |", r.name, a, 100.0 * (a / ra - 1.0), b, 100.0 * (b / rb - 1.0), e, 100.0 * (e / re - 1.0));
+    }
+    // After the settle: what ran off before the rain, and the change in
+    // storage from the rain's start (rain − outflow since), against the
+    // reference's, as a share of the reference's storage at the end.
+    println!("\n## Errors measured after the pre-rain settle (the gate's figures)");
+    println!("| grid | before the rain | storm, 2nd half | draining | storage after settling | stored at end | L1 |");
+    println!("|---|---|---|---|---|---|---|");
+    let rb = &rf.blocks;
+    let tot: i64 = rb.iter().sum();
+    for r in &runs {
+        let rain = r.g.books.rain as f64 / 1e12;
+        let (s0, rs0) = (sum(&r.hydro, 0, settle), sum(&rf.hydro, 0, settle));
+        let (a, b) = (sum(&r.hydro, late, st), sum(&r.hydro, st, dr));
+        let (ra, rbb) = (sum(&rf.hydro, late, st), sum(&rf.hydro, st, dr));
+        let (d, rd) = (rain - sum(&r.hydro, settle, dr), rain - sum(&rf.hydro, settle, dr));
+        let (e, re) = (r.g.total() as f64 / 1e12, rf.total as f64 / 1e12);
+        let l1: i64 = block(r).iter().zip(rb).map(|(a, c)| (a - c).abs()).sum();
+        println!("| {} | {:+.1} % | {:+.1} % | {:+.1} % | {:+.1} % | {:+.1} % | {:.1} % |", r.name, 100.0 * (s0 / rs0 - 1.0), 100.0 * (a / ra - 1.0), 100.0 * (b / rbb - 1.0),
+            100.0 * (d - rd) / re, 100.0 * (e / re - 1.0), 100.0 * l1 as f64 / tot as f64);
+    }
+    // The rain's own response: each grid's outflow less its no-rain twin's,
+    // against the reference's less the no-rain reference's. This removes the
+    // start-up water still draining after the settle.
+    if let Some(f) = &dry_ref {
+        let rd = Reference::load(f);
+        let resp = |h: &[i64], d: &[i64], a: usize, b: usize| (a..b).map(|i| h[i] - d[i]).sum::<i64>() as f64 / 1e12;
+        println!("\n## The rain's own response (outflow less the same grid's with no rain)");
+        println!("| grid | storm, 2nd half | draining | storage after settling | rain left on the map at the end |");
+        println!("|---|---|---|---|---|");
+        let (ra, rbb) = (resp(&rf.hydro, &rd.hydro, late, st), resp(&rf.hydro, &rd.hydro, st, dr));
+        let rain = runs.first().map(|r| r.g.books.rain as f64 / 1e12).unwrap_or(0.0);
+        // Water the rain left on the map: rain − its response (exact for any run length).
+        let rs = rain - resp(&rf.hydro, &rd.hydro, settle, dr);
+        for r in &runs {
+            let (a, b) = (resp(&r.hydro, &r.dhydro, late, st), resp(&r.hydro, &r.dhydro, st, dr));
+            let e = r.g.books.rain as f64 / 1e12 - resp(&r.hydro, &r.dhydro, settle, dr);
+            println!("| {} | {:+.1} % | {:+.1} % | {:+.1} % | {:.0} m³ against {:.0} |", r.name, 100.0 * (a / ra - 1.0), 100.0 * (b / rbb - 1.0), 100.0 * (e - rs) / (rf.total as f64 / 1e12), e, rs);
+        }
+        // Where the water is at the end, split: the start-up water alone
+        // (no-rain runs) and the rain's own water (wet less dry), each on
+        // the 25.6 m blocks against the reference's. Only when both runs end
+        // at the same minute.
+        if rd.hydro.len() == minutes {
+            let rt: i64 = rf.blocks.iter().sum();
+            println!("\n## Where the water is at the end (L1 per 25.6 m block, % of the reference's storage), split");
+            println!("| grid | all (as above) | start-up water alone (no-rain runs) | the rain's own water (wet − dry) |");
+            println!("|---|---|---|---|");
+            for r in &runs {
+                let (bw, bd) = (block(r), { let mut d = vec![0i64; 1600]; let g = r.dry.as_ref().unwrap(); let f = 64 / r.s;
+                    for c in 0..g.nx * g.ny { d[((c / g.nx) / f) * 40 + (c % g.nx) / f] += g.m[c] } d });
+                let l = |a: &dyn Fn(usize) -> i64, b: &dyn Fn(usize) -> i64| 100.0 * (0..1600).map(|k| (a(k) - b(k)).abs()).sum::<i64>() as f64 / rt as f64;
+                println!("| {} | {:.1} % | {:.1} % | {:.1} % |", r.name, l(&|k| bw[k], &|k| rf.blocks[k]), l(&|k| bd[k], &|k| rd.blocks[k]),
+                    l(&|k| bw[k] - bd[k], &|k| rf.blocks[k] - rd.blocks[k]));
+            }
+        }
+        println!("reference response per minute from the rain's start: {}", (settle..dr).map(|i| format!("{:.0}", (rf.hydro[i] - rd.hydro[i]) as f64 / 1e12)).collect::<Vec<_>>().join(" "));
+        for r in &runs { println!("{} response: {}", r.name, (settle..dr).map(|i| format!("{:.0}", (r.hydro[i] - r.dhydro[i]) as f64 / 1e12)).collect::<Vec<_>>().join(" ")) }
+    }
+    // Full hydrograph after the rain starts, every minute (for plots and checks).
+    println!("\n## Outflow per minute from the rain's start, m³");
+    println!("reference: {}", rf.hydro[settle..].iter().map(|h| format!("{:.0}", *h as f64 / 1e12)).collect::<Vec<_>>().join(" "));
+    for r in &runs { println!("{}: {}", r.name, r.hydro[settle..].iter().map(|h| format!("{:.0}", *h as f64 / 1e12)).collect::<Vec<_>>().join(" ")) }
+    if args.iter().any(|a| a == "--diag") {
+        // Storage at the end by the block's slope (from its 40 cm ground), against the reference.
+        let bm = water::subgrid::block_means(&lat.ground, N, 64);
+        let slope: Vec<i64> = (0..1600).map(|c| { let (i, j) = (c % 40, c / 40);
+            let gx = bm[j * 40 + (i + 1).min(39)] - bm[j * 40 + i.saturating_sub(1)];
+            let gy = bm[(j + 1).min(39) * 40 + i] - bm[j.saturating_sub(1) * 40 + i];
+            ((gx * gx + gy * gy) as f64).sqrt() as i64 }).collect();
+        let mut srt = slope.clone(); srt.sort_unstable();
+        let cut = [srt[400], srt[800], srt[1200]];
+        let class = |c: usize| cut.iter().filter(|&&k| slope[c] >= k).count();
+        eprintln!("slope quartile cuts (per mille): {:?}", cut.map(|k| k / 51_200));
+        let tot = |b: &[i64]| { let mut t = [0i64; 4]; for c in 0..1600 { t[class(c)] += b[c] } t.map(|v| (v as f64 / 1e12) as i64) };
+        eprintln!("reference end storage by slope quartile (flat→steep): {:?} m³", tot(&rf.blocks));
+        for r in &runs { eprintln!("{}: {:?} m³", r.name, tot(&block(r)));
+            let f = 64 / r.s; let mut d = vec![0i64; 1600];
+            for c in 0..r.g.nx * r.g.ny { d[((c / r.g.nx) / f) * 40 + (c % r.g.nx) / f] += r.g.dead[c] }
+            eprintln!("   of which dead: {:?} m³", tot(&d)) }
+        let mut cap = vec![0i64; 1600];
+        for k in 0..N * N { cap[((k / N) / 64) * 40 + (k % N) / 64] += (fill[k] - lat.ground[k]) * sample_area }
+        eprintln!("hollow capacity (40 cm fill to spill): {:?} m³", tot(&cap));
     }
     // Where the water is at the end, compared on the 25.6 m blocks.
     println!("\n## Storage per 25.6 m block at the end, against the reference");
@@ -344,6 +512,33 @@ fn write_frame(dir: &str, k: usize, runs: &[Run], ground: &[i64], minute: usize,
     write!(f, "P6\n{w} {w}\n255\n").unwrap();
     let bytes: Vec<u8> = img.iter().flat_map(|p| p.iter().copied()).collect();
     f.write_all(&bytes).unwrap();
+}
+
+/// One run's picture alone (640 px, as one panel of `write_frame`).
+fn write_panel(path: &str, r: &Run, ground: &[i64]) {
+    let px = 640;
+    let mut img = vec![[16u8, 16, 16]; px * px];
+    let mut zg = vec![0i64; px * px];
+    for j in 0..px { for i in 0..px {
+        let mut s = 0; for yy in 0..4 { for xx in 0..4 { s += ground[(j * 4 + yy) * N + i * 4 + xx] } }
+        zg[j * px + i] = s / 16;
+    }}
+    let f = r.s / 4;
+    let eta: Vec<i64> = (0..r.g.m.len()).map(|c| if r.g.m[c] == 0 { i64::MIN } else { r.g.stage(c) }).collect();
+    for j in 0..px { for i in 0..px {
+        let z = zg[j * px + i];
+        let zx = zg[j * px + (i + 1).min(px - 1)];
+        let zy = zg[((j + 1).min(px - 1)) * px + i];
+        let shade = (128 + ((zx - z) - (zy - z)) / 2_000).clamp(40, 230) as u8;
+        let d = eta[(j / f) * r.g.nx + i / f].saturating_sub(z);
+        img[j * px + i] = if d > 2_000 {
+            let t = (d as f64 / 2e6).min(1.0);
+            [(30.0 * (1.0 - t)) as u8, (120.0 - 80.0 * t) as u8, (220.0 - 90.0 * t) as u8]
+        } else if d > 200 { [90, 160, 230] } else { [shade, shade, (shade as u16 * 9 / 10) as u8] };
+    }}
+    let mut fh = std::fs::File::create(path).unwrap();
+    write!(fh, "P6\n{px} {px}\n255\n").unwrap();
+    fh.write_all(&img.iter().flat_map(|p| p.iter().copied()).collect::<Vec<u8>>()).unwrap();
 }
 
 /// The generator's water with every map edge a wall: does it come to rest,

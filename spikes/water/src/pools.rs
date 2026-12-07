@@ -227,6 +227,20 @@ impl Tree {
         Tree { n: self.n, nodes }
     }
 
+    /// The ground with only the hollows of lakes smaller than `min_full`
+    /// (µm·samples) filled to their spills (WO8: the surface the live water
+    /// runs over once the small hollows are full; their water sits in them,
+    /// not at the column's lowest strips).
+    pub fn filled_small(&self, ground: &[i64], min_full: i64) -> Vec<i64> {
+        let mut f = ground.to_vec();
+        for nd in &self.nodes {
+            let r = &self.nodes[nd.root as usize];
+            if r.full() >= min_full { continue }
+            for &s in &nd.own { f[s as usize] = r.spill }
+        }
+        f
+    }
+
     /// What the hollows of lakes smaller than `min_full` hold when full, per
     /// column of `ncx` columns of `s × s` samples, µg.
     pub fn small_hold(&self, min_full: i64, ncx: usize, ncy: usize, s: usize, area: i64) -> Vec<i64> {
@@ -320,7 +334,7 @@ pub struct Pools {
     /// Per column: what its hollows too small to be bodies hold when full
     /// (µg, dead storage as in WO5), and what they hold now.
     pub hold: Vec<i64>,
-    small: Vec<i64>,
+    pub small: Vec<i64>,
 }
 
 impl Pools {

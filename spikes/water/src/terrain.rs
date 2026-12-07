@@ -102,3 +102,16 @@ pub fn fill_to_spill_from(ground: &[i64], n: usize, outlet: impl Fn(usize, usize
     }
     fill
 }
+
+/// The generator with other parameters (same law, other ground).
+pub fn generator_with(seed: u64, p: Params) -> Generator { Generator::new(seed, p) }
+
+/// A steeper valley for checks on ground nothing was tuned on: twice the
+/// rim rise and twice every noise octave's height (slopes about twice the
+/// default's). The river, lakes' level and everything else as default.
+pub fn steep_params() -> Params {
+    let mut p = Params::default();
+    p.rim_rise *= 2;
+    for o in p.octaves.iter_mut() { o.1 *= 2 }
+    p
+}
