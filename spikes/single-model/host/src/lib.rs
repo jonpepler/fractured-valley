@@ -109,7 +109,62 @@ pub fn spirv_to_wgsl(spv: &[u8]) -> Result<String, String> {
     let module = naga::front::spv::parse_u8_slice(spv, &opts).map_err(|e| format!("naga spv-in: {e:?}"))?;
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module).map_err(|e| format!("naga validate: {e:?}"))?;
+    let mut module = module;
+    if std::env::var_os("FV_RAW_BREAK_IF").is_none() { hoist_break_ifs(&mut module) }
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+        .validate(&module).map_err(|e| format!("naga validate (after hoisting break-ifs): {e:?}"))?;
     naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty()).map_err(|e| format!("naga wgsl-out: {e:?}"))
+}
+
+/// Works around a naga MSL bug (seen on naga 30 with Metal). A loop's
+/// `break if c` sits in its `continuing` block, but naga's MSL writer moves
+/// the continuing block to the top of the next pass, after the loop's
+/// variables are updated, and writes `c` out again from those variables.
+/// So the test reads the next pass's values and the loop ends a pass early.
+/// Here each condition is saved to its own variable in the body, right where
+/// it is computed, and `break if` reads that variable instead.
+pub fn hoist_break_ifs(module: &mut naga::Module) {
+    use naga::{Expression, Scalar, Span, Type, TypeInner};
+    let bool_ty = module.types.insert(Type { name: None, inner: TypeInner::Scalar(Scalar::BOOL) }, Span::UNDEFINED);
+    let mut fix = |f: &mut naga::Function| {
+        let mut body = std::mem::take(&mut f.body);
+        walk(&mut body, f, bool_ty);
+        f.body = body;
+    };
+    for (_, f) in module.functions.iter_mut() { fix(f) }
+    for e in module.entry_points.iter_mut() { fix(&mut e.function) }
+
+    fn walk(block: &mut naga::Block, f: &mut naga::Function, bool_ty: naga::Handle<naga::Type>) {
+        use naga::Statement as S;
+        for (st, _) in block.span_iter_mut() {
+            match st {
+                S::Block(b) => walk(b, f, bool_ty),
+                S::If { accept, reject, .. } => { walk(accept, f, bool_ty); walk(reject, f, bool_ty) }
+                S::Switch { cases, .. } => for c in cases.iter_mut() { walk(&mut c.body, f, bool_ty) },
+                S::Loop { body, continuing, break_if } => {
+                    walk(body, f, bool_ty);
+                    walk(continuing, f, bool_ty);
+                    let Some(cond) = *break_if else { continue };
+                    // The condition, or the operand of its `!` (rust-gpu's usual
+                    // `break if !(c)`), as computed at the top level of the body.
+                    let emitted_at = |h: naga::Handle<Expression>| body.iter().position(|s| matches!(s, S::Emit(r) if r.index_range().contains(&(h.index() as u32))));
+                    let (saved, negate) = match f.expressions[cond] {
+                        Expression::Unary { op: naga::UnaryOperator::LogicalNot, expr } if emitted_at(cond).is_none() => (expr, true),
+                        _ => (cond, false),
+                    };
+                    let Some(at) = emitted_at(saved) else { continue };
+                    let var = f.local_variables.append(naga::LocalVariable { name: Some(format!("break_if_{}", saved.index())), ty: bool_ty, init: None }, naga::Span::UNDEFINED);
+                    let ptr = f.expressions.append(Expression::LocalVariable(var), naga::Span::UNDEFINED);
+                    body.splice(at + 1..at + 1, naga::Block::from_vec(vec![S::Store { pointer: ptr, value: saved }]));
+                    let load = f.expressions.append(Expression::Load { pointer: ptr }, naga::Span::UNDEFINED);
+                    let test = if negate { f.expressions.append(Expression::Unary { op: naga::UnaryOperator::LogicalNot, expr: load }, naga::Span::UNDEFINED) } else { load };
+                    continuing.push(S::Emit(naga::Range::new_from_bounds(load, test)), naga::Span::UNDEFINED);
+                    *break_if = Some(test);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// fv-gpu's hand-written `diffuse_face` (its common.wgsl, verbatim) with a
