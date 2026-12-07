@@ -174,7 +174,24 @@ impl Gpu {
         use wgpu::BufferUsages as U;
         let dev = &self.device;
         let t0 = Instant::now();
-        let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(wgsl.into()) });
+        let desc = wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(wgsl.into()) };
+        // FV_CHECKS: "none" turns off all of wgpu's runtime checks; "bounds", "loops" or
+        // "div" turns off just that one. For diagnosing GPU-only differences.
+        let module = match std::env::var("FV_CHECKS").ok().as_deref() {
+            None => dev.create_shader_module(desc),
+            Some(which) => {
+                let mut c = wgpu::ShaderRuntimeChecks::checked();
+                match which {
+                    "none" => c = wgpu::ShaderRuntimeChecks::unchecked(),
+                    "bounds" => c.bounds_checks = false,
+                    "loops" => c.force_loop_bounding = false,
+                    "div" => c.int_div_checks = false,
+                    other => panic!("FV_CHECKS: unknown {other}"),
+                }
+                // SAFETY: a diagnostic run over fixed buffers the host sized itself.
+                unsafe { dev.create_shader_module_trusted(desc, c) }
+            }
+        };
         let pipe = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("faces_main"), compilation_options: Default::default(), cache: None });
         let compile_ms = t0.elapsed().as_secs_f64() * 1e3;
         let init = |data: &[u32], usage| {
