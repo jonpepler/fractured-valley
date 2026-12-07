@@ -5,7 +5,7 @@
 [workspace]
 resolver = "2"
 members = ["fvm", "phys", "host"]
-exclude = ["kernels", "audit"]
+exclude = ["kernels", "ops", "audit"]
 
 [profile.release]
 opt-level = 3

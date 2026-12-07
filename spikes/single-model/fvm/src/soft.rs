@@ -270,3 +270,72 @@ pub fn shl32_div(a: I, d: I) -> I {
     }
     narrow(wdiv(mulw(a, I { lo: 0, hi: 1 }), widen(d)))
 }
+
+/// The internal routines, by value, for the per-operation fuzz (`ops_main`,
+/// `host -- ops`): each one runs alone, so a GPU that miscompiles one shows it.
+pub mod probe {
+    use super::*;
+    #[inline(never)] pub fn mul32w(a: u32, b: u32) -> I { super::mul32w(a, b) }
+    #[inline(never)] pub fn umulw(a: I, b: I) -> W { super::umulw(a, b) }
+    #[inline(never)] pub fn clz32(v: u32) -> u32 { super::clz32(v) }
+    #[inline(never)] pub fn clz64(a: I) -> u32 { super::clz64(a) }
+    #[inline(never)] pub fn wclz(a: W) -> u32 { super::wclz(a) }
+    #[inline(never)] pub fn shl64(a: I, s: u32) -> I { super::shl64(a, s) }
+    #[inline(never)] pub fn wshl(a: W, s: u32) -> W { super::wshl(a, s) }
+    #[inline(never)] pub fn wshr1(a: W) -> W { super::wshr1(a) }
+    #[inline(never)] pub fn wneg(a: W) -> W { super::wneg(a) }
+    #[inline(never)] pub fn wult(a: W, b: W) -> bool { super::wult(a, b) }
+    #[inline(never)] pub fn ult(a: I, b: I) -> bool { super::ult(a, b) }
+    #[inline(never)] pub fn udiv64_small(n: I, d: u32) -> I { super::udiv64_small(n, d) }
+    #[inline(never)] pub fn udiv64(n: I, d: I) -> I { super::udiv64(n, d) }
+    #[inline(never)] pub fn udivw_small(n: W, d: u32) -> W { super::udivw_small(n, d) }
+    #[inline(never)] pub fn udivw(n: W, d: W) -> W { super::udivw(n, d) }
+    #[inline(never)] pub fn q32(a: u32, d: u32) -> u32 { super::q32(a, d) }
+    #[inline] pub fn w(x: u32, y: u32, z: u32, w: u32) -> W { W { x, y, z, w } }
+    #[inline] pub fn words(a: W) -> [u32; 4] { [a.x, a.y, a.z, a.w] }
+
+    /// Words per operand set: a, b, d, e (I, two words each), ds (a divisor
+    /// in 1..2¹⁶), s (0..63), sw (0..127), a spare word, n, m (W, four each).
+    pub const IN_WORDS: usize = 20;
+    /// Four result words per operation.
+    pub const OPS: usize = 32;
+    pub const OUT_WORDS: usize = OPS * 4;
+    /// What each operation slot holds (the host prints these).
+    pub const NAMES: [&str; OPS] = [
+        "add(a,b)", "sub(a,b)", "neg(a)", "mul(a,b)", "muli(a,b.lo)", "mul32w(a.lo,b.lo)", "mulw(a,b)", "umulw(a,b)",
+        "div(a,d)", "divi(a,d.lo)", "udiv64_small(a,ds)", "udiv64(a,d)", "udivw_small(n,ds)", "udivw(n,m)", "wdiv(n,m)", "mul_div(a,b,d)",
+        "mul_div2(a,b,|d|,|e|)", "shl32_div(a,d)", "isqrt(a)", "shl64(a,s)", "wshl(n,sw)", "wshr1(n)", "wadd(n,m)", "wsub(n,m)",
+        "wneg(n)", "clz32/clz64/wclz/q32", "compare bits", "min/max(a,b)", "abs(a),narrow(n)", "widen(a)", "wdiv(mulw(a,b),widen(d))", "i(a.lo),isqrt(|a|)",
+    ];
+
+    #[inline] fn w2(v: I) -> [u32; 4] { [v.lo, v.hi, 0, 0] }
+
+    /// Every operation on operand set `t` of `inp`, into `out`.
+    pub fn ops(t: usize, inp: &[u32], out: &mut [u32]) {
+        let o = t * IN_WORDS;
+        let a = I { lo: inp[o], hi: inp[o + 1] };
+        let b = I { lo: inp[o + 2], hi: inp[o + 3] };
+        let d = I { lo: inp[o + 4], hi: inp[o + 5] };
+        let e = I { lo: inp[o + 6], hi: inp[o + 7] };
+        let ds = inp[o + 8];
+        let s = inp[o + 9];
+        let sw = inp[o + 10];
+        let n = W { x: inp[o + 12], y: inp[o + 13], z: inp[o + 14], w: inp[o + 15] };
+        let m = W { x: inp[o + 16], y: inp[o + 17], z: inp[o + 18], w: inp[o + 19] };
+        let r: [[u32; 4]; OPS] = [
+            w2(add(a, b)), w2(sub(a, b)), w2(neg(a)), w2(mul(a, b)), w2(muli(a, b.lo as i32)), w2(mul32w(a.lo, b.lo)), words(mulw(a, b)), words(umulw(a, b)),
+            w2(div(a, d)), w2(divi(a, d.lo as i32)), w2(udiv64_small(a, ds)), w2(udiv64(a, d)), words(udivw_small(n, ds)), words(udivw(n, m)), words(wdiv(n, m)), w2(mul_div(a, b, d)),
+            w2(mul_div2(a, b, abs(d), abs(e))), w2(shl32_div(a, d)), w2(super::isqrt(a)), w2(shl64(a, s)), words(wshl(n, sw)), words(wshr1(n)), words(wadd(n, m)), words(wsub(n, m)),
+            words(wneg(n)), [clz32(a.lo), clz64(a), wclz(n), q32(a.lo, b.lo)],
+            [super::b2u(lt(a, b)) | super::b2u(le(a, b)) << 1 | super::b2u(gt0(a)) << 2 | super::b2u(isneg(a)) << 3 | super::b2u(iszero(a)) << 4
+                | super::b2u(ult(a, b)) << 5 | super::b2u(wult(n, m)) << 6 | super::b2u(lt(b, a)) << 7 | super::b2u(le(a, a)) << 8, 0, 0, 0],
+            { let (x, y) = (min(a, b), max(a, b)); [x.lo, x.hi, y.lo, y.hi] },
+            { let (x, y) = (abs(a), narrow(n)); [x.lo, x.hi, y.lo, y.hi] },
+            words(widen(a)), words(wdiv(mulw(a, b), widen(d))),
+            { let (x, y) = (i(a.lo as i32), super::isqrt(abs(a))); [x.lo, x.hi, y.lo, y.hi] },
+        ];
+        let p = t * OUT_WORDS;
+        let mut k = 0;
+        while k < OPS { let mut j = 0; while j < 4 { out[p + 4 * k + j] = r[k][j]; j += 1 } k += 1 }
+    }
+}

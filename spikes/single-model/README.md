@@ -15,7 +15,8 @@ with the same bits as fv-core on every face, and as fv-gpu's hand-written WGSL.
 | `kernels/` | the GPU entry point (`faces_main`), built by cargo-gpu with its own nightly. Outside the workspace. |
 | `host/` | the harness: real faces from fv-core scenes, fv-core's own fluxes as the expected output, the kernels run on wgpu, timings; `tests/equal.rs`. |
 | `web/` | the browser check (headless Chromium, WebGPU). |
-| `kernels.spv` | the built SPIR-V, kept so the tests run without the nightly. |
+| `ops/` | the per-operation fuzz entry point (`ops_main`): every `fvm` word routine on its own (`fvm::soft::probe`), built like `kernels/`. |
+| `kernels.spv`, `ops.spv` | the built SPIR-V, kept so the tests run without the nightly. |
 
 ## Commands (from this folder)
 
@@ -23,6 +24,9 @@ with the same bits as fv-core on every face, and as fv-gpu's hand-written WGSL.
 # rebuild the SPIR-V (installs nightly-2026-08-15 and rust-gpu's backend the first time: ~20 min)
 cargo install cargo-gpu --version 0.11.0 --locked
 cargo gpu build --auto-install-rust-toolchain --shader-crate kernels --output-dir out-spv && cp out-spv/kernels.spv .
+
+# the per-operation fuzz kernel (same toolchain)
+cargo gpu build --auto-install-rust-toolchain --shader-crate ops --output-dir out-ops && cp out-ops/ops.spv .
 
 # tests: CPU, GPU (lavapipe), and the word arithmetic against native
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p host
@@ -32,7 +36,13 @@ cargo test --release -p fvm --features soft
 # timings, and the buffers + both WGSL files for the browser
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo run --release -p host -- web/data
 node web/test.cjs
+
+# which word routine a GPU gets wrong: N operand sets (default 2^20, fixed seed),
+# mismatches per operation (GPU vs CPU words, CPU words vs native), first 3 of each
+cargo run --release -p host -- ops [N]
 ```
+
+Env: `FV_DUMP_WGSL=<path>` writes the generated WGSL (faces_main, or ops_main with `ops`); `FV_DIFF=1` prints which output words differ; `FV_CHECKS=none|bounds|loops|div` turns off wgpu's runtime checks.
 
 ## rust-gpu rules learned here
 

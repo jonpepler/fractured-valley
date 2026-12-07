@@ -10,6 +10,8 @@ use fv_core::world::World;
 use phys::{CELL_WORDS, FLUX_WORDS, JOB_WORDS, SIDE_WORDS};
 use std::time::Instant;
 
+pub mod ops;
+
 /// Every interior face of a world, ready for the kernels.
 pub struct Data {
     pub name: String,
@@ -169,15 +171,13 @@ pub fn gpu() -> Result<Gpu, String> {
 pub struct Run { pub out: Vec<u32>, pub compile_ms: f64, pub best_ms: f64, pub median_ms: f64 }
 
 impl Gpu {
-    /// Runs `faces_main` of `wgsl` over `d`, `reps` times, and reads the output back.
-    pub fn run(&self, wgsl: &str, d: &Data, reps: usize) -> Run {
-        use wgpu::BufferUsages as U;
+    /// The shader module for `wgsl`, with wgpu's runtime checks as FV_CHECKS says:
+    /// "none" turns them all off; "bounds", "loops" or "div" turns off just that one.
+    /// For diagnosing GPU-only differences.
+    pub fn module(&self, wgsl: &str) -> wgpu::ShaderModule {
         let dev = &self.device;
-        let t0 = Instant::now();
         let desc = wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(wgsl.into()) };
-        // FV_CHECKS: "none" turns off all of wgpu's runtime checks; "bounds", "loops" or
-        // "div" turns off just that one. For diagnosing GPU-only differences.
-        let module = match std::env::var("FV_CHECKS").ok().as_deref() {
+        match std::env::var("FV_CHECKS").ok().as_deref() {
             None => dev.create_shader_module(desc),
             Some(which) => {
                 let mut c = wgpu::ShaderRuntimeChecks::checked();
@@ -191,7 +191,51 @@ impl Gpu {
                 // SAFETY: a diagnostic run over fixed buffers the host sized itself.
                 unsafe { dev.create_shader_module_trusted(desc, c) }
             }
+        }
+    }
+
+    /// Runs `entry` of `module` once, one thread per item (64 per group), over the
+    /// read-only buffers `inputs` (bindings 0..) and an output of `out_words`
+    /// (the last binding), and reads the output back.
+    pub fn dispatch(&self, module: &wgpu::ShaderModule, entry: &str, inputs: &[&[u32]], items: usize, out_words: usize) -> Vec<u32> {
+        use wgpu::BufferUsages as U;
+        let dev = &self.device;
+        let pipe = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module, entry_point: Some(entry), compilation_options: Default::default(), cache: None });
+        let init = |data: &[u32]| {
+            let b = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size: (data.len().max(1) * 4) as u64, usage: U::STORAGE | U::COPY_DST, mapped_at_creation: false });
+            self.queue.write_buffer(&b, 0, &data.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+            b
         };
+        let mut bufs: Vec<wgpu::Buffer> = inputs.iter().map(|d| init(d)).collect();
+        let size = (out_words.max(1) * 4) as u64;
+        bufs.push(dev.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: U::STORAGE | U::COPY_SRC, mapped_at_creation: false }));
+        let read = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false });
+        let entries: Vec<_> = bufs.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+        let group = dev.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &entries });
+        let groups = (items as u32).div_ceil(64);
+        let (x, y) = if groups <= 65_535 { (groups, 1) } else { (65_535, groups.div_ceil(65_535)) };
+        let mut enc = dev.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        enc.copy_buffer_to_buffer(bufs.last().unwrap(), 0, &read, 0, size);
+        self.queue.submit([enc.finish()]);
+        let slice = read.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        dev.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let bytes = slice.get_mapped_range().expect("mapped range");
+        bytes.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    }
+
+    /// Runs `faces_main` of `wgsl` over `d`, `reps` times, and reads the output back.
+    pub fn run(&self, wgsl: &str, d: &Data, reps: usize) -> Run {
+        use wgpu::BufferUsages as U;
+        let dev = &self.device;
+        let t0 = Instant::now();
+        let module = self.module(wgsl);
         let pipe = dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("faces_main"), compilation_options: Default::default(), cache: None });
         let compile_ms = t0.elapsed().as_secs_f64() * 1e3;
         let init = |data: &[u32], usage| {
@@ -261,6 +305,11 @@ pub fn diff_report(d: &Data, out: &[u32]) -> String {
         n += 1;
     }
     format!("    differing per word: {per_word:?}{shown}")
+}
+
+/// The per-operation fuzz kernel's SPIR-V (ops/, built like kernels/), unless FV_OPS_SPV says otherwise.
+pub fn ops_spv_path() -> std::path::PathBuf {
+    std::env::var_os("FV_OPS_SPV").map(Into::into).unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../ops.spv").into())
 }
 
 /// Where rust-gpu's SPIR-V lands (cargo-gpu's output), unless FV_SPV says otherwise.

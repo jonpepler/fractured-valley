@@ -12,13 +12,19 @@
 //! into WGSL for WebGPU.
 #![no_std]
 
-#[cfg(any(target_arch = "spirv", feature = "soft"))]
+// The word version is always built on the CPU too (as `fvm::soft`), and the
+// native one too (as `fvm::native`), so the host can check one against the
+// other and against the GPU (`host -- ops`). The crate root is whichever
+// this build uses.
+#[cfg(target_arch = "spirv")]
 mod soft;
+#[cfg(not(target_arch = "spirv"))]
+pub mod soft;
 #[cfg(any(target_arch = "spirv", feature = "soft"))]
 pub use soft::*;
 
-#[cfg(not(any(target_arch = "spirv", feature = "soft")))]
-mod native;
+#[cfg(not(target_arch = "spirv"))]
+pub mod native;
 #[cfg(not(any(target_arch = "spirv", feature = "soft")))]
 pub use native::*;
 
