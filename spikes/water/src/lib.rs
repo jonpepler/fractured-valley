@@ -32,9 +32,11 @@ use rayon::prelude::*;
 
 pub mod air3d;
 pub mod atmos;
+pub mod conv3d;
 pub mod ice;
 pub mod layers;
 pub mod levels;
+pub mod mix3d;
 pub mod moist3d;
 pub mod nest3d;
 pub mod pools;

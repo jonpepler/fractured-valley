@@ -85,6 +85,26 @@ fn main() {
     let (mut sh, ground) = build(dx, n, seed, start_h, qmax);
     // `--mom1`: WO7's first-order momentum advection, for the cost trade.
     if args.iter().any(|a| a == "--mom1") { sh.air.mom2 = false }
+    // `--mix`: WO10's sub-grid mixing and surface drag (`mix3d`), z₀ `--z0` mm.
+    if args.iter().any(|a| a == "--mix") {
+        let z0: i64 = arg(&args, "--z0").map(|v| v.parse().unwrap()).unwrap_or(100);
+        let mut mx = water::mix3d::Mix::new(&sh.air, &vec![z0; n * n]);
+        if let Some(v) = arg(&args, "--cs") { let cs: i64 = v.parse().unwrap(); mx = mx.with_cs(&sh.air, cs) }
+        if args.iter().any(|a| a == "--iso") { mx.aniso = false }
+        println!("sub-grid mixing on: Smagorinsky–Lilly C_s {:.2}, Pr 1/3; drag z0 {} mm", mx.cs_milli as f64 / 1000.0, z0);
+        sh.air.mix = Some(Box::new(mx));
+    }
+    // `--conv`: WO10's moist convection (`conv3d`), closure time `--tau` min.
+    if args.iter().any(|a| a == "--conv") {
+        let mut cv = water::conv3d::Conv::new(n * n);
+        if let Some(t) = arg(&args, "--tau") { cv.tau_ms = (t.parse::<f64>().unwrap() * 60_000.0) as i64 }
+        if let Some(e) = arg(&args, "--conv-every") { cv.every = e.parse().unwrap() }
+        if let Some(v) = arg(&args, "--plume-r") { cv.plume_r_mm = v.parse().unwrap() }
+        if let Some(v) = arg(&args, "--ceps") { cv.c_eps = v.parse().unwrap() }
+        if let Some(v) = arg(&args, "--cin") { cv.cin_max = v.parse::<i64>().unwrap() * 1_000 }
+        println!("moist convection on: τ {} min, every {} step(s)", cv.tau_ms / 60_000, cv.every);
+        sh.air.conv = Some(Box::new(cv));
+    }
     let nz = sh.air.nz;
     let km2 = (n as f64 * dx as f64 / 1e6).powi(2);
     println!("shower: {n}² columns of {} m ({km2:.0} km²), {nz} levels, seed {seed}, start {start_h} h, {hours} h, sounding Weisman & Klemp 1982 (q_v ≤ {qmax} g/kg)", dx as f64 / 1000.0);
@@ -106,6 +126,7 @@ fn main() {
     let mut max_cap = 0u32;
     let mut rain_frame = vec![0i64; n * n];
     let mut rain_total = vec![0i64; n * n];
+    let (mut core_n, mut core_area, mut core_samples) = (0f64, 0f64, 0u64);
     while sh.t < end {
         let dt = sh.air.max_dt(dt_max).min(end - sh.t);
         let ts = Instant::now();
@@ -131,6 +152,11 @@ fn main() {
         let qcmax = sh.air.qc.iter().zip(&sh.air.m).map(|(&c, &m)| if m > 0 { c as i128 * 1_000_000 / m as i128 } else { 0 }).max().unwrap();
         if first_cloud.is_none() && qcmax >= 100 { first_cloud = Some(sh.t); println!("first cloud (q_c ≥ 0.1 g/kg) at {}", hm(sh.t)) }
         if first_rain.is_none() && mo.to_ground_m > 0 { first_rain = Some(sh.t); println!("first precipitation on the ground at {}", hm(sh.t)) }
+        // Updraft cores at ~3 km every simulated minute after 11:00 (report only).
+        if sh.t >= 11 * 3_600_000 && sh.t / 60_000 != (sh.t - dt) / 60_000 {
+            let (cnt, area) = cores(&sh.air, 3_000_000, 1_000);
+            core_n += cnt as f64; core_area += area; core_samples += 1;
+        }
         if sh.t >= next_report {
             next_report += every_min * 60_000;
             let cloud: i128 = sh.air.qc.iter().map(|&v| v as i128).sum();
@@ -157,6 +183,9 @@ fn main() {
     let dt_mean = (sh.t - (start_h * 3_600_000.0) as i64) as f64 / steps as f64;
     let per_tick_km2 = ns_steps as f64 / steps as f64 / km2 * 50.0 / dt_mean / 1000.0; // µs per km² per 50 ms tick
     let ns_moist = sh.moist().ns.get() as f64 / steps as f64 / cells;
+    let ns_conv = sh.air.conv.as_ref().map_or(0, |c| c.ns) as f64 / steps as f64 / cells;
+    if let Some(mx) = &sh.air.mix { println!("mixing: {:.0} ns per cell-step (in the dynamics' share below); faces at the ν cap {}", mx.ns as f64 / steps as f64 / cells, mx.capped) }
+    if let Some(cv) = &sh.air.conv { let b = cv.books; println!("convection: {ns_conv:.0} ns per cell-step (in the dynamics' share below); lifted {:.1} t, rained out {:.1} t, plume column-calls: dry {}, moist {}", b.lifted as f64 / 1e12, b.rain as f64 / 1e12, b.dry, b.moist) }
     let ns_solve = sh.air.ns_solve as f64 / steps as f64 / cells;
     let ns_air = sh.air.ns_total as f64 / steps as f64 / cells - ns_moist;
     let mo = sh.moist().books;
@@ -165,6 +194,11 @@ fn main() {
     println!("per cell-step: pressure solve {ns_solve:.0} ns, rest of the dynamics {:.0} ns, moisture (buoyancy, saturation, Kessler, fall) {ns_moist:.0} ns, surface and ground {:.0} ns", ns_air - ns_solve, ns_cell - ns_air - ns_moist);
     println!("processes (t): condensed {:.1}, cloud re-evaporated {:.1}, autoconverted {:.1}, accreted {:.1}, precipitation evaporated {:.1}, landed {:.1} (snow {:.1}), evaporated from the ground {:.1}",
         mo.condensed as f64 / 1e12, mo.cloud_evap as f64 / 1e12, mo.auto as f64 / 1e12, mo.accr as f64 / 1e12, mo.rain_evap as f64 / 1e12, sh.books.landed_m as f64 / 1e12, sh.books.landed_snow_m as f64 / 1e12, (sh.books.evap_open + sh.books.evap_soil) as f64 / 1e12);
+    if core_n > 0.0 {
+        let a_mean = core_area / core_n; // km²
+        println!("updraft cores at 3 km (w > 1 m/s, 11:00 on, each minute): {:.1} per 100 km², mean area {:.2} km², equivalent diameter {:.2} km ({:.1} columns)",
+            core_n / core_samples as f64 / km2 * 100.0, a_mean, 2.0 * (a_mean / std::f64::consts::PI).sqrt(), 2.0 * (a_mean / std::f64::consts::PI).sqrt() / (dx as f64 / 1e6));
+    }
     // Where the rain fell, and what is left aloft.
     let a_m2 = (dx as f64 / 1000.0).powi(2);
     let mut mm: Vec<f64> = rain_total.iter().map(|&v| v as f64 / 1e9 / a_m2).collect();
@@ -173,6 +207,14 @@ fn main() {
     println!("rain on the ground: max {:.1} mm, median {:.2} mm, columns with ≥ 0.1 mm {} of {} ({:.0} %)", mm[mm.len() - 1], mm[mm.len() / 2], wet, mm.len(), 100.0 * wet as f64 / mm.len() as f64);
     let a = &sh.air;
     let mo = sh.moist();
+    // The lowest levels (WO10 item 4: does evaporation pool at the ground?).
+    let low: Vec<String> = (0..6.min(nz)).map(|z| {
+        let cells: Vec<usize> = (0..n * n).map(|c| c * nz + z).filter(|&i| !a.solid[i]).collect();
+        let md: f64 = cells.iter().map(|&i| a.m[i] as f64).sum();
+        let qv = cells.iter().map(|&i| a.q[i] as f64).sum::<f64>() / md * 1000.0;
+        format!("{:.0} m {:.2}", a.zc[z] as f64 / 1000.0, qv)
+    }).collect();
+    println!("lowest levels at the end, domain-mean q_v g/kg: {}", low.join(" | "));
     println!("profile at the end (domain means): z km | q_v g/kg | q_c g/kg | precip g/kg | ice share | T °C");
     for z in (0..nz).step_by((nz / 12).max(1)) {
         let cells: Vec<usize> = (0..n * n).map(|c| c * nz + z).filter(|&i| !a.solid[i]).collect();
@@ -181,6 +223,34 @@ fn main() {
         let (tsum, fsum) = cells.iter().fold((0.0, 0.0), |(t, f), &i| { let (tt, ff) = mo.temp(a, i); (t + tt as f64, f + ff as f64) });
         println!("{:5.2} | {:6.2} | {:6.3} | {:6.3} | {:5.2} | {:6.1}", a.zc[z] as f64 / 1e6, s(&a.q), s(&a.qc), s(&a.qr), fsum / cells.len() as f64 / 1000.0, tsum / cells.len() as f64 / 1000.0 - 273.15);
     }
+}
+
+/// Opacity of a plume's cloud from its mass flux (mg/(m²·s)): a deep
+/// plume of ~20 g/(m²·s) covers about a third of the column (a cumulus
+/// field from sub-grid thermals, not an overcast).
+fn plume_op(flux: i64) -> f64 { 0.35 * (flux as f64 / 20_000.0).min(1.0).sqrt() }
+
+/// Connected regions (4-neighbour) of w > `wmin` mm/s on the face nearest
+/// `z_mm`: their number and summed area, km² (reports only).
+fn cores(a: &Air, z_mm: i64, wmin: i64) -> (usize, f64) {
+    let (n, ny, nz) = (a.nx, a.ny, a.nz);
+    let mut zf = 1; let mut top = a.dz[0];
+    while zf + 1 < nz && top < z_mm { top += a.dz[zf]; zf += 1 }
+    let up: Vec<bool> = (0..n * ny).map(|c| a.w[c * (nz + 1) + zf] > wmin).collect();
+    let mut seen = vec![false; n * ny];
+    let (mut cnt, mut cells) = (0usize, 0usize);
+    for s in 0..n * ny {
+        if !up[s] || seen[s] { continue }
+        cnt += 1;
+        let mut stack = vec![s]; seen[s] = true;
+        while let Some(c) = stack.pop() {
+            cells += 1;
+            let (x, y) = (c % n, c / n);
+            let mut nb = |xx: usize, yy: usize| { let j = yy * n + xx; if up[j] && !seen[j] { seen[j] = true; stack.push(j) } };
+            if x > 0 { nb(x - 1, y) } if x + 1 < n { nb(x + 1, y) } if y > 0 { nb(x, y - 1) } if y + 1 < ny { nb(x, y + 1) }
+        }
+    }
+    (cnt, cells as f64 * (a.dx as f64 / 1e6).powi(2))
 }
 
 fn hm(t: i64) -> String { format!("{:02}:{:02}", t / 3_600_000, t / 60_000 % 60) }
@@ -212,7 +282,9 @@ fn write_frame(sh: &Shower, ground: &[i64], rain: &[i64], path: &str) {
             let qr = a.qr[i] as f64 / md * 1000.0;
             let (_, f) = mo.temp(a, i);
             let ice = f as f64 / 1000.0;
-            let cl = (qc / 0.5).min(1.0).sqrt();
+            let mut cl = (qc / 0.5).min(1.0).sqrt();
+            // A convective plume (`conv3d`) shows as cloud from its base to its top.
+            if let Some(cv) = &a.conv { let p = cv.plumes[y * n + x]; if p.base > 0 && z >= p.base as usize && z <= p.top as usize { cl = cl.max(plume_op(p.flux)) } }
             let pr = (qr / 1.0).min(1.0).sqrt();
             let sky = [105.0, 150.0, 215.0];
             let cloud = [250.0 - 15.0 * ice, 250.0, 252.0];
@@ -239,7 +311,8 @@ fn write_frame(sh: &Shower, ground: &[i64], rain: &[i64], path: &str) {
         let rv = (rr_mm / 1.0).min(1.0).sqrt();
         for k in 0..3 { col[k] = col[k] * (1.0 - 0.8 * rv) + [60.0, 140.0, 255.0][k] * 0.8 * rv }
         let cwp = path_of(i, j, &|c| a.qc[c]); // kg/m²
-        let cl = (cwp / 0.3).min(1.0).sqrt();
+        let mut cl = (cwp / 0.3).min(1.0).sqrt();
+        if let Some(cv) = &a.conv { let p = cv.plumes[c]; if p.base > 0 { cl = cl.max(plume_op(p.flux)) } }
         for k in 0..3 { col[k] = col[k] * (1.0 - 0.85 * cl) + 248.0 * 0.85 * cl }
         let rr = h - (j + 1) * sc;
         for r in rr..rr + sc { for xx in 0..sc { if ox + i * sc + xx < w { img[r * w + ox + i * sc + xx] = [col[0] as u8, col[1] as u8, col[2] as u8] } } }

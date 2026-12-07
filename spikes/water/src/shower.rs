@@ -181,6 +181,7 @@ impl Shower {
         let s = self.sun[((self.t / 60_000) as usize) % self.sun.len()];
         // ---- surface fluxes ----
         let mut mo = self.air.moist.take().unwrap();
+        if let Some(cv) = self.air.conv.as_mut() { cv.surface.iter_mut().for_each(|v| *v = (0, 0)) }
         for c in 0..nx * ny {
             let Some(i) = mo.bottom[c] else { self.q_last[c] = 0; continue };
             let nrm = self.normal[c];
@@ -197,6 +198,8 @@ impl Shower {
             let e_q = (q as i128 * a as i128 * dt as i128 / 1_000_000) as i64; // µJ
             let le = (e_q as i128 * 1_000 / (1_000 + beta) as i128) as i64;
             let h = e_q - le;
+            // The plumes' trigger sees the surface fluxes (`conv3d`), mW/m².
+            if let Some(cv) = self.air.conv.as_mut() { let lm = (q as i128 * 1_000 / (1_000 + beta) as i128) as i64; cv.surface[c] = (q - lm, lm) }
             // Evaporation: the latent heat at the air's temperature.
             let (t, _) = mo.temp(&self.air, i);
             let l = crate::moist3d::L0 - (crate::moist3d::CW - crate::moist3d::CV) * t / 1_000; // J/kg

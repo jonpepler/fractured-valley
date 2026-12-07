@@ -125,6 +125,12 @@ pub struct Air {
     /// Moisture physics (`crate::moist3d`), run after transport each step;
     /// when set, buoyancy is the moist one (virtual θ and condensate loading).
     pub moist: Option<Box<crate::moist3d::Moist>>,
+    /// Moist convection (`crate::conv3d`, WO10), run after transport and
+    /// before the microphysics, when set (409.6 m and coarser).
+    pub conv: Option<Box<crate::conv3d::Conv>>,
+    /// Sub-grid mixing and surface drag (`crate::mix3d`, WO10), run at the
+    /// end of the step, when set.
+    pub mix: Option<Box<crate::mix3d::Mix>>,
     /// Per face component (u, v, w): the face touches a solid cell. Derived
     /// from `solid` at the start of each `predict` (scratch).
     fblk: [Vec<bool>; 3],
@@ -302,7 +308,7 @@ impl Air {
             u: vec![0; (nx + 1) * ny * nz], v: vec![0; nx * (ny + 1) * nz], w: vec![0; nx * ny * (nz + 1)],
             psi: vec![0; n], kx, kz, cpi, abase, qbase: vec![0; nz], wind: vec![0; nz],
             books: Books::default(), tol, tol_ppb, solver, warm: true, max_iters: 200_000,
-            last: SolveStats::default(), ns_solve: 0, ns_total: 0, iters_total: 0, steps: 0, worst_ppm: 0.0, keep: false, systems: vec![], second_order: true, moist: None,
+            last: SolveStats::default(), ns_solve: 0, ns_total: 0, iters_total: 0, steps: 0, worst_ppm: 0.0, keep: false, systems: vec![], second_order: true, moist: None, conv: None, mix: None,
             mom2: true, mom_limiter: Limiter::Superbee, relax_cols: 4, relax_tau_ms: 60_000, bound: None, fblk: [vec![], vec![], vec![]],
         }
     }
@@ -360,7 +366,12 @@ impl Air {
         self.correct(&mut f);
         self.limit(&mut f);
         self.transport(&f, dt);
-        if let Some(mut mo) = self.moist.take() { mo.micro(self, dt); self.moist = Some(mo) }
+        if let Some(mut mo) = self.moist.take() {
+            if let Some(mut cv) = self.conv.take() { cv.run(self, &mo, dt, None); self.conv = Some(cv) }
+            mo.micro(self, dt);
+            self.moist = Some(mo);
+        }
+        if let Some(mut mx) = self.mix.take() { mx.run(self, &f.th, dt, None); self.mix = Some(mx) }
         self.steps += 1;
         self.ns_total += t0.elapsed().as_nanos();
     }

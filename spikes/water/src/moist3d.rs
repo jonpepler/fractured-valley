@@ -144,15 +144,15 @@ impl Moist {
     }
 
     /// g·z of level k, mJ/kg.
-    #[inline] fn gz(air: &Air, k: usize) -> i64 { G_MM * air.zc[k] / 1_000 }
+    #[inline] pub fn gz(air: &Air, k: usize) -> i64 { G_MM * air.zc[k] / 1_000 }
 
     /// Ice share of condensate at T mK, thousandths.
     #[inline] pub fn ice_share(t: i64) -> i64 { if t >= TM { 0 } else if t <= T_ICE { 1_000 } else { (TM - t) * 1_000 / (TM - T_ICE) } }
 
     /// Specific energies (mJ/kg, relative) at T mK, level gz, ice share f ‰:
     /// dry air, vapour, condensate.
-    #[inline] fn s_vap(t: i64, gz: i64) -> i64 { CV * t + (L0 - H_W) * 1_000 + D_MJ + gz }
-    #[inline] fn s_cond(t: i64, gz: i64, f: i64) -> i64 {
+    #[inline] pub fn s_vap(t: i64, gz: i64) -> i64 { CV * t + (L0 - H_W) * 1_000 + D_MJ + gz }
+    #[inline] pub fn s_cond(t: i64, gz: i64, f: i64) -> i64 {
         // liquid: c_w T + D − H_W; ice: c_i T − H_W; blended by f.
         let liq = CW * t + D_MJ - H_W * 1_000;
         let ice = CI * t - H_W * 1_000;
@@ -161,9 +161,15 @@ impl Moist {
 
     /// Temperature (mK) and ice share (‰) of cell i from its energy.
     pub fn temp(&self, air: &Air, i: usize) -> (i64, i64) {
-        let k = i % air.nz;
+        self.temp_of(air, i % air.nz, air.m[i], air.e[i], air.q[i], air.qc[i] + air.qr[i])
+    }
+
+    /// Temperature (mK) and ice share (‰) of `md` µg of dry air with energy
+    /// `e` µJ, vapour `qv` and condensate `qn` µg, at level k (a cell, or a
+    /// parcel such as `conv3d`'s plume).
+    pub fn temp_of(&self, air: &Air, k: usize, md: i64, e: i64, qv: i64, qn: i64) -> (i64, i64) {
         let gz = Self::gz(air, k);
-        let (md, qv, qn) = (air.m[i] as i128, air.q[i] as i128, (air.qc[i] + air.qr[i]) as i128);
+        let (md, qv, qn) = (md as i128, qv as i128, qn as i128);
         if md == 0 { return (THETA0, 0) }
         let solve = |f: i64| -> i64 {
             // e·10⁶ = T·C + K, with T in mK.
@@ -171,7 +177,7 @@ impl Moist {
             let k0 = md * (gz as i128 - CPD as i128 * THETA0 as i128)
                 + qv * ((L0 - H_W) as i128 * 1_000 + D_MJ as i128 + gz as i128)
                 + qn * (D_MJ as i128 - H_W as i128 * 1_000 + gz as i128 - D_MJ as i128 * f as i128 / 1_000);
-            ((air.e[i] as i128 * 1_000_000 - k0) / c) as i64
+            ((e as i128 * 1_000_000 - k0) / c) as i64
         };
         let mut f = 0;
         let mut t = solve(0);
@@ -225,12 +231,19 @@ impl Moist {
     }
 
     /// Phases after transport: saturation adjustment, Kessler, fall.
-    pub fn micro(&mut self, air: &mut Air, dt: i64) {
+    pub fn micro(&mut self, air: &mut Air, dt: i64) { self.micro_skip(air, dt, None) }
+
+    /// Base-state temperature of level k, mK (θ̄·π).
+    pub fn tbar(&self, air: &Air, k: usize) -> i64 { (self.thbase[k] as i128 * air.cpi[k] as i128 / (CPD as i128 * 1_000)) as i64 }
+
+    /// `micro`, leaving out the columns flagged in `skip` (a nested patch's
+    /// covered coarse columns, which hold their children's sums).
+    pub fn micro_skip(&mut self, air: &mut Air, dt: i64, skip: Option<&[bool]>) {
         let t0 = std::time::Instant::now();
         let (nz, n) = (air.nz, air.m.len());
         let dts = dt as i128;
         for i in 0..n {
-            if air.solid[i] || air.m[i] == 0 { continue }
+            if air.solid[i] || air.m[i] == 0 || skip.is_some_and(|s| s[i / nz]) { continue }
             let k = i % nz;
             let md = air.m[i] as i128;
             // 1. Saturation adjustment at constant e.
@@ -265,7 +278,7 @@ impl Moist {
         for v in self.landed.iter_mut() { *v = (0, 0, 0) }
         let mut moves: Vec<(usize, i64, i64, i64)> = Vec::new(); // (from, mass, energy, f)
         for i in 0..n {
-            if air.qr[i] == 0 || air.solid[i] { continue }
+            if air.qr[i] == 0 || air.solid[i] || skip.is_some_and(|s| s[i / nz]) { continue }
             let k = i % nz;
             let (t, f) = self.temp(air, i);
             let vt = self.vt_rain + (self.vt_snow - self.vt_rain) * f / 1_000;
