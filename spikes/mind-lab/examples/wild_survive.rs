@@ -17,8 +17,22 @@ fn main() {
     let mut alive_at = vec![];
     let mut person_days = 0u64;
     let per_day = DAY_S / TICK;
+    let daily = std::env::var("DAILY").is_ok();
+    let mut walk_ticks = 0u64;
     for d in 1..=days {
-        for _ in 0..per_day { s.step(threads, &order); }
+        // (`DAILY=1`: a line a day: alive, energy eaten from plants, kills and larders, MJ a person
+        // alive, and the mean fat left.)
+        let mut by = [0i64; 3];
+        for _ in 0..per_day {
+            s.step(threads, &order);
+            walk_ticks += s.w.bodies.iter().filter(|b| b.alive && matches!(b.posture, fv_mind_lab::wild::sense::Posture::Walking | fv_mind_lab::wild::sense::Posture::Running)).count() as u64;
+            if daily { for b in &s.w.bodies { for o in &b.outcomes { if let fv_mind_lab::wild::sense::Outcome::Ate { h, kj } = *o { let k = match s.w.resolve(h) { Some(fv_mind_lab::wild::world::Target::Place(q)) => match s.w.places[q].what { fv_mind_lab::wild::world::What::Plant(_) => 0, fv_mind_lab::wild::world::What::Carcass => 1, _ => 2 }, _ => 0 }; by[k] += kj as i64; } } } }
+        }
+        if daily {
+            let al: Vec<_> = s.w.bodies.iter().filter(|b| b.alive).collect();
+            let n = al.len().max(1) as i64;
+            println!("day {d}: alive {}, eaten MJ a person: plants {:.1} kills {:.1} larder {:.1}; fat left {} MJ, thirst-short {} ml (means)", al.len(), by[0] as f64 / 1000.0 / n as f64, by[1] as f64 / 1000.0 / n as f64, by[2] as f64 / 1000.0 / n as f64, al.iter().map(|b| b.fat).sum::<i64>() / n / 1_000_000, al.iter().map(|b| b.dry as i64).sum::<i64>() / n);
+        }
         person_days += s.w.bodies.iter().filter(|b| b.alive || b.died.is_some_and(|x| x.0 as u64 >= s.w.day() as u64)).count() as u64;
         if [10, 30, 60, 90].contains(&d) || d == days { alive_at.push((d, s.w.bodies.iter().filter(|b| b.alive).count())); }
     }
@@ -44,6 +58,8 @@ fn main() {
     }
     let med = |v: &mut Vec<usize>| { v.sort_unstable(); if v.is_empty() { 0 } else { v[v.len() / 2] } };
     let lit_hearths = (s.w.made0..s.w.places.len()).filter(|&k| matches!(s.w.places[k].what, fv_mind_lab::wild::world::What::Hearth(_)) && s.w.places[k].lit).count();
+    let burnt_mj: i64 = s.w.bodies.iter().map(|b| b.burnt_j).sum::<i64>() / 1_000_000;
+    println!("  energy burnt {:.1} MJ a person-day (eaten {:.1}); hours walking a person-day {:.1}", burnt_mj as f64 / pd, eaten_mj as f64 / pd, walk_ticks as f64 * TICK as f64 / 3600.0 / pd);
     let (eg, wg) = s.w.gaps();
     let hours = s.cost.minds as f64 / 1e9;
     let pyears = pd / 365.0;

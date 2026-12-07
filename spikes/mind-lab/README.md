@@ -202,3 +202,24 @@ cargo run --release --example wild_report -- runs/w1/ck-000090.bin   # the measu
 cargo run --release --example wild_look -- MODE SEED DAYS            # what was generated, day by day
 cargo run --release --example wild_trace -- MODE SEED PERSON TICKS   # one person's senses and choices
 ```
+
+**Note 03 (living in the wild).** Each part is a mode part, off by default (hashed only when on), so
+every earlier pin holds; `wild::sim::NOTE3` is them together and is pinned.
+
+| Part | Kind | What |
+|---|---|---|
+| `desperate` | mind (`Config::desperate`, 12.37) | a need of 600+ makes every place the mind expects its object at a candidate, with a floor under its score |
+| `arousal` | schedule (12.38) | a background rate of thought that follows arousal; interrupts as 12.34 |
+| `lakes`, `fire2`, `food2` | world corrections | drink along lake shores and walk round lakes; wildfire fitted to field rules; gathering at Simms 1985's return rates |
+| `wells`, `fetch`, `wellfetch`, `larder` | village objects (12.36) | a well; a store at the hut filled by carrying; stored food |
+| `knowwater`, `knowfood`, `jobs`, `seednight`, `know` | seeded mind content (12.36) | beliefs at founding; `jobs` also gates the chores rule |
+| `touch` | bridge | arriving at a known place says where I am |
+
+```bash
+cargo run --release --example wild_survive -- MODE SEED DAYS [THREADS]   # lives, deaths, drinks, meals, thinks, cost
+cargo run --release --example wild_why -- MODE SEED DAYS [AT] [MAX]       # why needy people don't go (and deaths)
+cargo run --release --example wild_attention -- MODE SEED DAYS            # what fills the workspace, by part of the day
+cargo run --release --example wild_food -- MODE SEED [KM]                 # food against need, per village
+cargo run --release --example wild_fire -- MODE [HOURS] [WIND] [DRY]      # a held fire: area and reach
+cargo run --release --example wild_det -- MODE SEED TICKS                 # one hash on 1/2/4/8 threads (FIRE=1: with a fire)
+```
