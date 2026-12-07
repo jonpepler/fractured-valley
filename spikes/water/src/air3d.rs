@@ -41,6 +41,15 @@ pub const G_MM: i64 = 9_810;
 /// Reference potential temperature, mK.
 pub const THETA0: i64 = 300_000;
 
+/// A step's face mass fluxes (µg over the step) and the buoyancy θ′ (mK)
+/// they were predicted with.
+pub struct Faces {
+    pub fu: Vec<i64>,
+    pub fv: Vec<i64>,
+    pub fw: Vec<i64>,
+    pub th: Vec<i64>,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Books {
     pub m_in: i128,
@@ -219,11 +228,31 @@ impl Air {
         (700_000_000_000 / rate / 100 * 100).clamp(100, dt_max)
     }
 
+    /// One step of `dt` ms: the phases below in order. A nested or
+    /// coupled driver may call the phases itself.
     pub fn step(&mut self, dt: i64) {
         let t0 = Instant::now();
+        let mut f = self.predict(dt);
+        let b = self.rhs(&f);
+        self.solve_psi(&b);
+        self.correct(&mut f);
+        self.limit(&mut f);
+        self.transport(&f, dt);
+        self.steps += 1;
+        self.ns_total += t0.elapsed().as_nanos();
+    }
+
+    /// θ′ used for buoyancy per cell, mK (0 in solid cells).
+    pub fn buoyancy_mk(&self) -> Vec<i64> {
+        (0..self.m.len()).map(|i| if self.solid[i] { 0 } else { self.theta_mk(i) }).collect()
+    }
+
+    /// Phases 1–3: buoyancy, the momentum predictor, and the predicted face
+    /// mass fluxes over `dt`.
+    pub fn predict(&mut self, dt: i64) -> Faces {
         let (nx, ny, nz) = (self.nx, self.ny, self.nz);
-        let n = nx * ny * nz;
-        let th: Vec<i64> = (0..n).map(|i| if self.solid[i] { 0 } else { self.theta_mk(i) }).collect();
+        let _n = nx * ny * nz;
+        let th = self.buoyancy_mk();
         // ---- 2. predictor ----
         let mut us = self.u.clone();
         let mut vs = self.v.clone();
@@ -283,10 +312,18 @@ impl Air {
             ws[f] = w0 - d as i64 + buoy as i64;
         }}}
         // ---- 3. fluxes ----
-        let mut fu: Vec<i64> = (0..us.len()).map(|f| (self.kx[f % nz] as i128 * us[f] as i128 * dt as i128) as i64).collect();
-        let mut fv: Vec<i64> = (0..vs.len()).map(|f| (self.kx[f % nz] as i128 * vs[f] as i128 * dt as i128) as i64).collect();
-        let mut fw: Vec<i64> = (0..ws.len()).map(|f| { let z = f % (nz + 1); if z == 0 || z == nz { 0 } else { (self.kz[z - 1] as i128 * ws[f] as i128 * dt as i128) as i64 } }).collect();
-        // ---- 4. projection ----
+        let fu: Vec<i64> = (0..us.len()).map(|f| (self.kx[f % nz] as i128 * us[f] as i128 * dt as i128) as i64).collect();
+        let fv: Vec<i64> = (0..vs.len()).map(|f| (self.kx[f % nz] as i128 * vs[f] as i128 * dt as i128) as i64).collect();
+        let fw: Vec<i64> = (0..ws.len()).map(|f| { let z = f % (nz + 1); if z == 0 || z == nz { 0 } else { (self.kz[z - 1] as i128 * ws[f] as i128 * dt as i128) as i64 } }).collect();
+        Faces { fu, fv, fw, th }
+    }
+
+    /// Phase 4a: the projection's right-hand side, the outflow each cell
+    /// still needs (half its air surplus less what the faces already take).
+    pub fn rhs(&self, f: &Faces) -> Vec<i64> {
+        let (nx, ny, nz) = (self.nx, self.ny, self.nz);
+        let n = nx * ny * nz;
+        let (fu, fv, fw) = (&f.fu, &f.fv, &f.fw);
         let mut b = vec![0i64; n];
         for y in 0..ny { for x in 0..nx { for z in 0..nz {
             let i = self.ci(x, y, z);
@@ -301,6 +338,12 @@ impl Air {
             let (qd, rem) = (tot / act.len() as i128, tot % act.len() as i128);
             for (j, &i) in act.iter().enumerate() { b[i] -= (qd + if (j as i128) < rem.abs() { rem.signum() } else { 0 }) as i64 }
         }
+        b
+    }
+
+    /// Phase 4b: solve Aψ = b (warm-started unless `warm` is off).
+    pub fn solve_psi(&mut self, b: &[i64]) {
+        let b = b.to_vec();
         if !self.warm { self.psi.iter_mut().for_each(|v| *v = 0) }
         let start = if self.keep { self.psi.clone() } else { vec![] };
         let ts = Instant::now();
@@ -309,7 +352,13 @@ impl Air {
         self.ns_solve += ts.elapsed().as_nanos();
         self.iters_total += self.last.iters as u64;
         if self.keep { self.systems.push((b.clone(), start, self.psi.clone())) }
-        // ---- 5. corrected fluxes ----
+    }
+
+    /// Phase 5: add the pressure's correction c·Δψ to every face.
+    pub fn correct(&self, fl: &mut Faces) {
+        let (nx, ny, nz) = (self.nx, self.ny, self.nz);
+        let _n = nx * ny * nz;
+        let (fu, fv, fw) = (&mut fl.fu, &mut fl.fv, &mut fl.fw);
         let p = &self.psi;
         for y in 0..ny { for x in 0..=nx { for z in 0..nz {
             let f = self.ui(x, y, z);
@@ -340,7 +389,13 @@ impl Air {
             let a = c * nz + z - 1;
             fw[c * (nz + 1) + z] += (self.op.cz[a] as i128 * (p[a] - p[a + 1]) as i128) as i64;
         }}
-        // ---- limiter: no donor sends more air than it holds ----
+    }
+
+    /// Phase 5b: no donor sends more air than it holds.
+    pub fn limit(&self, fl: &mut Faces) {
+        let (nx, ny, nz) = (self.nx, self.ny, self.nz);
+        let n = nx * ny * nz;
+        let (fu, fv, fw) = (&mut fl.fu, &mut fl.fv, &mut fl.fw);
         let mut out = vec![0i128; n];
         let donor_u = |s: &Air, x: usize, y: usize, z: usize, f: i64| -> Option<usize> {
             if f > 0 { if x > 0 { Some(s.ci(x - 1, y, z)) } else { None } } else if f < 0 { if x < s.nx { Some(s.ci(x, y, z)) } else { None } } else { None }
@@ -352,15 +407,23 @@ impl Air {
         for y in 0..=ny { for x in 0..nx { for z in 0..nz { let f = fv[self.vi(x, y, z)]; if let Some(d) = donor_v(self, x, y, z, f) { out[d] += f.unsigned_abs() as i128 } }}}
         for c in 0..nx * ny { for z in 1..nz { let f = fw[c * (nz + 1) + z]; if f != 0 { let d = if f > 0 { c * nz + z - 1 } else { c * nz + z }; out[d] += f.unsigned_abs() as i128 } }}
         let scale = |f: &mut i64, d: usize, m: &[i64]| { if out[d] > m[d] as i128 { *f = (*f as i128 * m[d] as i128 / out[d]) as i64 } };
+        let m_old = &self.m;
+        for y in 0..ny { for x in 0..=nx { for z in 0..nz { let fi = self.ui(x, y, z); let f = fu[fi]; if let Some(d) = donor_u(self, x, y, z, f) { scale(&mut fu[fi], d, &m_old) } }}}
+        for y in 0..=ny { for x in 0..nx { for z in 0..nz { let fi = self.vi(x, y, z); let f = fv[fi]; if let Some(d) = donor_v(self, x, y, z, f) { scale(&mut fv[fi], d, &m_old) } }}}
+        for c in 0..nx * ny { for z in 1..nz { let fi = c * (nz + 1) + z; let f = fw[fi]; if f != 0 { let d = if f > 0 { c * nz + z - 1 } else { c * nz + z }; scale(&mut fw[fi], d, &m_old) } }}
+    }
+
+    /// Phases 6–7: move air, energy and water by the final face fluxes,
+    /// book buoyancy's work, and set the face velocities from the fluxes.
+    pub fn transport(&mut self, fl: &Faces, dt: i64) {
+        let (nx, ny, nz) = (self.nx, self.ny, self.nz);
+        let n = nx * ny * nz;
+        let (fu, fv, fw, th) = (&fl.fu, &fl.fv, &fl.fw, &fl.th);
         let m_old = self.m.clone();
         let e_old = self.e.clone();
         let q_old = self.q.clone();
         let qc_old = self.qc.clone();
         let qr_old = self.qr.clone();
-        for y in 0..ny { for x in 0..=nx { for z in 0..nz { let fi = self.ui(x, y, z); let f = fu[fi]; if let Some(d) = donor_u(self, x, y, z, f) { scale(&mut fu[fi], d, &m_old) } }}}
-        for y in 0..=ny { for x in 0..nx { for z in 0..nz { let fi = self.vi(x, y, z); let f = fv[fi]; if let Some(d) = donor_v(self, x, y, z, f) { scale(&mut fv[fi], d, &m_old) } }}}
-        for c in 0..nx * ny { for z in 1..nz { let fi = c * (nz + 1) + z; let f = fw[fi]; if f != 0 { let d = if f > 0 { c * nz + z - 1 } else { c * nz + z }; scale(&mut fw[fi], d, &m_old) } }}
-        // ---- 6. transport ----
         // Energy's face value: donor cell (first order), or the donor's
         // e/m plus a limited slope (MUSCL with the monotonised-central limiter, second order) when
         // `second_order`. Either way each face moves one integer of e, so
@@ -448,8 +511,6 @@ impl Air {
         let mut worst = 0f64;
         for i in 0..n { if !self.solid[i] { let r = (self.m[i] - self.m0[i]) as f64 / self.m0[i] as f64 * 1e6; if r.abs() > worst { worst = r.abs() } } }
         self.worst_ppm = worst;
-        self.steps += 1;
-        self.ns_total += t0.elapsed().as_nanos();
     }
 
     /// Bryan & Fritsch (2002)'s dry bubble: θ′ = A·cos²(πL/2), L < 1,
