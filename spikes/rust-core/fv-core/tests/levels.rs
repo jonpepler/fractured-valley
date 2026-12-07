@@ -941,3 +941,34 @@ fn an_emptied_coarse_cell_draws_air_in() {
     assert!(seen[0] >= 33.0, "after one coarse step it holds only {:.1} %", seen[0]);
     assert!(seen.iter().all(|&p| p <= 105.0), "it overshoots: {seen:?}");
 }
+
+/// Air coming in 8 K warmer over quiet grass warms the air over it by more
+/// than the rise tag between regrids, but not the grass: with no fire near,
+/// nothing refines (fuel warming up is the fuel solid's, once it is well
+/// above the ambient, `levels::RISE_ABOVE_AMBIENT`).
+#[test]
+fn warm_air_over_quiet_grass_refines_nothing() {
+    for sparse in [false, true] {
+        let w = World::new(128, Strip::NY, 16, 3, celsius(15));
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        sim.flow.wind_mean = [1_000, 0];
+        let subs = sim.world.subs.clone();
+        let grass = Cell::solid_of(GRASS, 1000, 100, celsius(15), &subs);
+        for y in 0..Strip::NY { for x in 0..128 { sim.world.set(x, y, 0, grass) } }
+        let mut out = sim.world.outside_air;
+        out.set_temperature(celsius(23), &subs);
+        sim.world.outside_air = out;
+        sim.books = fv_core::ledger::Books::open(&sim.world);
+        let all = vec![true; sim.world.bricks()];
+        sim.enable_levels(Params { sparse, ..Params::default() }, &all);
+        let n = sim.levels.as_ref().unwrap().box_bricks();
+        let mut most = 0;
+        for t in 1..=160 {
+            sim.step();
+            check(&sim, t, false);
+            let l = sim.levels.as_ref().unwrap();
+            most = most.max(n - l.coarse_bricks());
+        }
+        assert_eq!(most, 0, "sparse {sparse}: {most} bricks refined with no fire");
+    }
+}

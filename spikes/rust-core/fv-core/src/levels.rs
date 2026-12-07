@@ -142,7 +142,7 @@ pub struct Tags {
     pub soot_spread: i64,
     /// Fuel gas over this many µg per litre is a reaction going on.
     pub fuel_gas: i64,
-    /// A coarse cell holding fuel whose gas warmed this much since the last regrid, mK.
+    /// A coarse cell holding fuel solid that warmed this much since the last regrid (and is [`RISE_ABOVE_AMBIENT`] above the ambient), mK.
     pub rise: i64,
     /// Solid fuel at or above this surface (or core) temperature stays fine.
     pub hot_solid: Temperature,
@@ -156,6 +156,12 @@ impl Default for Tags {
 /// results must not depend on it: tests run all three).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order { Canonical, Reverse, Shuffled(u64) }
+
+/// The rise tag ([`Tags::rise`]) counts fuel solids warming only once they
+/// are this far above the ambient, mK: fuel in the sun, or under air that
+/// came in warmer, warms by more than the rise between regrids with no
+/// fire near; fuel a fire heats passes this on its way to ignition.
+pub const RISE_ABOVE_AMBIENT: i64 = 20_000;
 
 /// How far ahead of a fire, in bricks (0.8 m each), the world is always at
 /// 10 cm: a fire is never held coarse within its reach (decision 10.2, "fire
@@ -1672,6 +1678,21 @@ impl Levels {
                 }
             }
         }
+        // The fuel solids' own temperature per coarse cell where the rise
+        // tag looks (a coarse brick's cells holding fuel): its hottest fuel
+        // child's surface. The air over fuel warms and cools with the
+        // weather; fuel warming up is the solid's (see `RISE_ABOVE_AMBIENT`).
+        // A brick without cells keeps its solids as they were while it is
+        // coarse: nothing there warms.
+        let mut resident = vec![false; if w.index.full { 0 } else { nbk }];
+        if !w.index.full { for s in 0..w.bricks() { resident[self.g_of(w, s)] = true } }
+        let solid_t: Vec<Option<i64>> = (0..self.coarse.len()).map(|c| {
+            let b = self.brick_of_coarse(c);
+            if !self.is_coarse[b] || (self.p.sparse && !self.geo[c].fuel) { return None }
+            if !w.index.full && !resident[b] { return None }
+            self.kids(w, c).iter().map(|&i| &w.cells[i]).filter(|c| c.solid[VOLATILE].0 > 0 || c.solid[CHAR].0 > 0).map(|c| c.surface_temperature(subs).0).max()
+        }).collect();
+        let ambient = w.ambient.0;
         // Coarse cells: differences to face neighbours, and fuel warming up.
         for c in self.order(self.coarse.len()) {
             let b = self.brick_of_coarse(c);
@@ -1693,13 +1714,12 @@ impl Levels {
                 }
             }
             if self.is_coarse[b] {
-                let fuel = self.coarse[c][Gas::Fuel as usize] > 0 || if self.p.sparse { self.geo[c].fuel } else { self.kids(w, c).iter().any(|&i| w.cells[i].solid[VOLATILE].0 > 0 || w.cells[i].solid[CHAR].0 > 0) };
-                if fuel && me.t - self.last_t[c] > t.rise {
-                    tag[b] = true
+                if let Some(ts) = solid_t[c] {
+                    if ts - self.last_t[c] > t.rise && ts > ambient + RISE_ABOVE_AMBIENT { tag[b] = true }
                 }
             }
         }
-        for c in 0..self.coarse.len() { self.last_t[c] = sides[c].t }
+        for c in 0..self.coarse.len() { self.last_t[c] = solid_t[c].unwrap_or(sides[c].t) }
         self.touched.fill(false);
         if self.p.sparse { for g in self.fallen_ground(w) { tag[g] = true } }
         // Buffer, then the hysteresis.
