@@ -541,3 +541,12 @@ impl Air {
         }}}
     }
 }
+
+/// Work order 9 (`crate::nest3d`): a nested driver turns face mass fluxes
+/// back into velocities with the same factors `transport` uses.
+impl Air {
+    /// ρ₀·A·10³ (µg per mm/s·ms) of a side face at level `z`.
+    pub fn k_side(&self, z: usize) -> i64 { self.kx[z] }
+    /// The same for the face above level `z`.
+    pub fn k_top(&self, z: usize) -> i64 { self.kz[z] }
+}

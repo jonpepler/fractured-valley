@@ -131,7 +131,7 @@ impl Op {
         op
     }
 
-    fn finish(&mut self) {
+    pub fn finish(&mut self) {
         let (nx, ny, nz) = (self.nx, self.ny, self.nz);
         let n = self.len();
         for y in 0..ny { for x in 0..nx { for z in 0..nz {
