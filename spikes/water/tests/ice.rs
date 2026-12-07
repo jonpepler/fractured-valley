@@ -80,7 +80,7 @@ fn ice_stays_put_and_flowing_water_carries_its_heat() {
     for c in 0..64 { g.m[c] = g.mass_at(c, 200_000) }
     let mut fr = Frost::new(&g, T_M + 2_000);
     // Freeze half of each column's water by hand (as if after a cold night).
-    for c in 0..64 { let f = g.m[c] / 2; g.m[c] -= f; fr.water_e[c] -= water::ice::e_lm(f) + (f as i128 * 4_186 * 2_000 / 1_000_000) as i64; fr.ice[c] += f; fr.ice_e[c] += water::ice::e_im(f) }
+    for c in 0..64 { let f = g.m[c] / 2; g.m[c] -= f; fr.water_e[c] -= water::ice::e_lm(f) + f as i128 * 4_186 * 2_000 / 1_000_000; fr.ice[c] += f; fr.ice_e[c] += water::ice::e_im(f) }
     let (ice0, e0) = (fr.ice.iter().sum::<i64>(), fr.energy_total());
     let sky = Sky { t_air: T_M, sun: 0, sky_lw: 315_000, h_conv: 0, precip_um_per_h: 0 };
     let mut left = 0i128;
@@ -125,4 +125,27 @@ fn snow_on_warm_water_melts_into_it() {
     assert!(tw < T_M + 4_000, "and cooled it");
     assert_eq!(fr.water_total(&g), w0 + fr.books.precip_m);
     assert_eq!(fr.energy_total(), e0 + fr.books.from_air + fr.books.precip_e);
+}
+
+/// The deepest water a coarse column's mass (i64 µg) can hold, 50 m on a
+/// 409.6 m column, with its heat: enthalpy well past i64 (≈ 7.6·10²¹ µJ), the
+/// temperature read back exactly, and the books exact while it cools and
+/// freezes under a cold sky.
+#[test]
+fn deep_water_on_a_wide_column_keeps_exact_heat() {
+    let dx = 409_600; // mm
+    let mut g = water::Grid::from_samples(3, 3, 1, &[0; 9], dx, 1, 1);
+    for c in 0..9 { g.m[c] = dx * dx * 50_000_000 } // 50 m, µg
+    assert!(g.m[0] > 8_000_000_000_000_000_000);
+    let mut fr = Frost::new(&g, T_M + 4_000);
+    assert!(fr.water_e[0] > i64::MAX as i128 * 100, "enthalpy {} should be past i64", fr.water_e[0]);
+    assert_eq!(state(g.m[0], fr.water_e[0]).0, T_M + 4_000);
+    let (w0, e0) = (fr.water_total(&g), fr.energy_total());
+    let sky = Sky { t_air: T_M - 30_000, sun: 0, sky_lw: 150_000, h_conv: 20_000, precip_um_per_h: 0 };
+    for _ in 0..2_000 { fr.step(&mut g, sky, 600_000) } // ~2 weeks
+    assert!(fr.ice[4] > 0, "it froze");
+    assert_eq!(fr.water_total(&g), w0);
+    assert_eq!(fr.energy_total() - e0, fr.books.from_air);
+    let (t, _) = state(g.m[4], fr.water_e[4]);
+    assert!(t >= T_M && t < T_M + 4_000, "water under the ice at {t} mK");
 }

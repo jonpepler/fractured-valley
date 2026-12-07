@@ -65,7 +65,7 @@ fn main() {
         for c in 0..n * n {
             let taken = before[c] - g.m[c];
             if taken > 0 && before[c] > 0 {
-                let e = (fr.water_e[c] as i128 * taken as i128 / before[c] as i128) as i64;
+                let e = fr.water_e[c] * taken as i128 / before[c] as i128;
                 fr.water_e[c] -= e;
                 e_into_soil += e as i128;
             }
