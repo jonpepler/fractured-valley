@@ -141,3 +141,39 @@ fn the_patch_multigrid_converges_flat_with_size() {
         assert!(st.converged && st.iters <= 16, "{}² patch: {st:?}", 4 * p);
     }
 }
+
+/// Work order 10, item 2: moisture through the patch. A warm, moist
+/// bubble on the patch's west edge under Weisman & Klemp's (1982) sounding
+/// (closed box): it condenses on both levels and its air, cloud and rain
+/// cross the interface. Every step: the composite's air is unchanged; its
+/// water plus what landed is unchanged; its energy plus buoyancy's work
+/// plus what landed (as the air's energy) is unchanged; each coarse face
+/// carries exactly its sub-faces; covered cells hold their children's sums;
+/// nothing is negative.
+#[test]
+fn a_moist_bubble_carries_cloud_and_rain_across_the_interface_with_exact_books() {
+    let th = |z: f64| { let z = z / 1e6; 300.0 + 43.0 * (z / 12.0).min(1.0).powf(1.25) };
+    let rh = |z: f64| { let z = z / 1e6; (1.0 - 0.75 * (z / 12.0).min(1.0).powf(1.25)).max(0.25) };
+    let mut n = Nest::new_sounding(8, 8, DX, stretched_levels(), false, &th, 3, 3, 2, 2, 1_000_000, Coupling::TwoWay);
+    n.add_moisture(&rh, 14_000_000);
+    n.bubble(3 * DX, 4 * DX, 1_000_000, 1_500_000, 1_000_000, 3_000);
+    let (m0, e0, w0) = n.totals();
+    let mut cloud_f = 0i64;
+    let mut cloud_c = 0i64;
+    for k in 0..300 {
+        let dt = n.max_dt(4_000);
+        n.step(dt);
+        let (m, e, w) = n.totals();
+        let (lm, le) = n.landed();
+        assert_eq!(m, m0, "step {k}: air");
+        assert_eq!(w + lm, w0, "step {k}: water");
+        assert_eq!(e + le, e0, "step {k}: energy");
+        check_interface(&n, k);
+        averaged_down(&n, k);
+        nothing_negative(&n, k);
+        cloud_f = cloud_f.max(n.f.qc.iter().sum::<i64>());
+        cloud_c = cloud_c.max((0..n.c.m.len()).filter(|&i| !n.is_covered(i)).map(|i| n.c.qc[i]).sum::<i64>());
+    }
+    assert!(cloud_f > 0 && cloud_c > 0, "cloud on both levels: fine {cloud_f}, coarse {cloud_c} µg");
+    assert!(n.cross_c[2] != 0, "water crossed the interface");
+}

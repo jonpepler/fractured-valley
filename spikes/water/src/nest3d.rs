@@ -79,7 +79,8 @@
 //!
 //! Per-step phases are integer only; f64 appears only in reports.
 
-use crate::air3d::{Air, Faces};
+use crate::air3d::{Air, Faces, CP, THETA0};
+use crate::moist3d::Moist;
 use crate::press3d::{solve, Mg, Op, Solver};
 use std::time::Instant;
 
@@ -173,14 +174,22 @@ impl Nest {
     /// `y0..y0+ph`. Both levels start at rest over the same base state.
     #[allow(clippy::too_many_arguments)]
     pub fn new(nx: usize, ny: usize, dx: i64, dz: Vec<i64>, open: bool, lapse_mk_per_km: i64, x0: usize, y0: usize, pw: usize, ph: usize, tol_ppb: i64, coupling: Coupling) -> Nest {
+        let th = move |z_mm: f64| (crate::air3d::THETA0 as f64 + lapse_mk_per_km as f64 * z_mm / 1e6) / 1000.0;
+        Nest::new_sounding(nx, ny, dx, dz, open, &th, x0, y0, pw, ph, tol_ppb, coupling)
+    }
+
+    /// The same over a base state with potential temperature `theta(z)`
+    /// (z in mm, θ in K), as `Air::new_sounding`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_sounding(nx: usize, ny: usize, dx: i64, dz: Vec<i64>, open: bool, theta: &dyn Fn(f64) -> f64, x0: usize, y0: usize, pw: usize, ph: usize, tol_ppb: i64, coupling: Coupling) -> Nest {
         assert!(x0 >= 1 && y0 >= 1 && x0 + pw < nx && y0 + ph < ny && pw > 0 && ph > 0, "the patch must lie at least one column inside the coarse grid");
         assert!(dx % R as i64 == 0);
         let nz = dz.len();
         let dzf: Vec<i64> = dz.iter().flat_map(|&d| (0..R as i64).map(move |j| d / R as i64 + if j < d % R as i64 { 1 } else { 0 })).collect();
         let (nxf, nyf, nzf) = (pw * R, ph * R, nz * R);
         let mg = Solver::Mg { pre: 1, post: 1 };
-        let c = Air::new(nx, ny, dx, dz.clone(), vec![false; nx * ny * nz], open, lapse_mk_per_km, mg, tol_ppb);
-        let f = Air::new(nxf, nyf, dx / R as i64, dzf.clone(), vec![false; nxf * nyf * nzf], false, lapse_mk_per_km, mg, tol_ppb);
+        let c = Air::new_sounding(nx, ny, dx, dz.clone(), vec![false; nx * ny * nz], open, theta, mg, tol_ppb);
+        let f = Air::new_sounding(nxf, nyf, dx / R as i64, dzf.clone(), vec![false; nxf * nyf * nzf], false, theta, mg, tol_ppb);
         let mut covered = vec![false; nx * ny];
         for y in y0..y0 + ph { for x in x0..x0 + pw { covered[y * nx + x] = true } }
         // Sub-face coefficient per fine level: dz_f / 2.5.
@@ -243,6 +252,33 @@ impl Nest {
         for (ci, ch) in n.children_all() { n.c.m0[ci] = ch.iter().map(|&i| n.f.m0[i]).sum() }
         n.average_down();
         n
+    }
+
+    /// Work order 10, item 2: moisture on both levels. Vapour at relative
+    /// humidity `rh(z)` (z in mm) of saturation at the base state's T and p,
+    /// at most `qmax` ppb; both levels get `Moist` (saturation, Kessler, fall)
+    /// and moist buoyancy. Each level's microphysics runs after the
+    /// transport (the coarse level's only on uncovered columns), then the
+    /// covered cells are averaged down again.
+    pub fn add_moisture(&mut self, rh: &dyn Fn(f64) -> f64, qmax: i64) {
+        for a in [&mut self.c, &mut self.f] {
+            let nz = a.nz;
+            let mo0 = Moist::new(a, vec![0; nz]);
+            let qv0: Vec<i64> = (0..nz).map(|k| (mo0.qsat(mo0.tbar(a, k), k, 0) as f64 * rh(a.zc[k] as f64)) as i64).map(|q| q.min(qmax)).collect();
+            let mo = Moist::new(a, qv0.clone());
+            for i in 0..a.m.len() { let q = (a.m[i] as i128 * qv0[i % nz] as i128 / 1_000_000_000) as i64; mo.add_vapour(a, i, q) }
+            a.qbase = qv0;
+            a.moist = Some(Box::new(mo));
+        }
+        self.average_down();
+    }
+
+    /// Composite precipitation landed so far: water µg and its energy µJ
+    /// (both levels' `Moist` books).
+    pub fn landed(&self) -> (i128, i128) {
+        let b = |a: &Air| a.moist.as_ref().map_or((0, 0), |m| (m.books.to_ground_m, m.books.to_ground_e));
+        let (c, f) = (b(&self.c), b(&self.f));
+        (c.0 + f.0, c.1 + f.1)
     }
 
     #[inline] pub fn is_covered(&self, ci: usize) -> bool { self.covered[ci / self.c.nz] }
@@ -440,6 +476,21 @@ impl Nest {
         self.limit(&mut fc, &mut ff);
         // ---- transport ----
         self.transport(&mut fc, &mut ff, dt);
+        // ---- moisture, convection and mixing on each level (WO10) ----
+        if self.c.moist.is_some() {
+            let cov = self.covered.clone();
+            let mut mf = self.f.moist.take().unwrap();
+            if let Some(mut cv) = self.f.conv.take() { cv.run(&mut self.f, &mf, dt, None); self.f.conv = Some(cv) }
+            mf.micro(&mut self.f, dt);
+            self.f.moist = Some(mf);
+            let mut mc = self.c.moist.take().unwrap();
+            if let Some(mut cv) = self.c.conv.take() { cv.run(&mut self.c, &mc, dt, Some(&cov)); self.c.conv = Some(cv) }
+            mc.micro_skip(&mut self.c, dt, Some(&cov));
+            self.c.moist = Some(mc);
+        }
+        if let Some(mut mx) = self.f.mix.take() { mx.run(&mut self.f, &ff.th, dt, None); self.f.mix = Some(mx) }
+        if let Some(mut mx) = self.c.mix.take() { let cov = self.covered.clone(); mx.run(&mut self.c, &fc.th, dt, Some(&cov)); self.c.mix = Some(mx) }
+        self.average_down();
         self.fc = fc;
         self.ff = ff;
         self.steps += 1;
@@ -528,9 +579,27 @@ impl Nest {
             if s.s * v > 0 {
                 // Coarse → fine: the coarse cell's anomaly over the fine base state.
                 let i = s.ci;
-                let phi = c.e[i] as i128 * 1_000_000 / c.m[i] as i128 + f.abase[s.zf] as i128 - c.abase[s.zf / R] as i128;
-                let de = (amt * phi / 1_000_000) as i64;
-                let dd = [amt as i64, de, share(c.q[i], c.m[i]), share(c.qc[i], c.m[i]), share(c.qr[i], c.m[i])];
+                let (dq, dqc, dqr) = (share(c.q[i], c.m[i]), share(c.qc[i], c.m[i]), share(c.qr[i], c.m[i]));
+                let de = match (&c.moist, &f.moist) {
+                    (Some(mc), Some(mf)) => {
+                        // Moist air: the coarse cell's temperature with the
+                        // base state's sub-cell profile (T + T̄_f − T̄_c) at the
+                        // fine level's height, for its air, vapour and
+                        // condensate (each phase's energy from 0 K, with g·z).
+                        let (tc, fi) = mc.temp(c, i);
+                        let t = tc + mf.tbar(f, s.zf) - mc.tbar(c, s.zf / R);
+                        let gz = Moist::gz(f, s.zf);
+                        let ea = amt * (CP as i128 * t as i128 + gz as i128 - CP as i128 * THETA0 as i128);
+                        let ev = dq as i128 * Moist::s_vap(t, gz) as i128;
+                        let en = (dqc + dqr) as i128 * Moist::s_cond(t, gz, fi) as i128;
+                        ((ea + ev + en) / 1_000_000) as i64
+                    }
+                    _ => {
+                        let phi = c.e[i] as i128 * 1_000_000 / c.m[i] as i128 + f.abase[s.zf] as i128 - c.abase[s.zf / R] as i128;
+                        (amt * phi / 1_000_000) as i64
+                    }
+                };
+                let dd = [amt as i64, de, dq, dqc, dqr];
                 for k in 0..5 { dc[i][k] -= dd[k]; df[s.fi][k] += dd[k] }
             } else {
                 let i = s.fi;
