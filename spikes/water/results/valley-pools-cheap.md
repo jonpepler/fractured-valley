@@ -14,7 +14,7 @@
 | 6.4m + pools ≥ 100 m³, level out every 10 | 60836 | 18055 | 9031 | 5.19 |
 
 ## Level pools at the end
-| grid | held in bodies at the end, m³ | at the start, m³ | captured from columns, m³ | merges | splits | overflows over saddles | tree nodes | pool pass, ns per column-step (serial wall) |
+| grid | held in bodies at the end, m³ | at the start, m³ | captured from columns, m³ | merges | splits | overflows over saddles | tree nodes | (pool pass: not timed in this run, see valley-cost.md) |
 |---|---|---|---|---|---|---|---|---|
 | 25.6m + level pools, all hollows | 20783 | 18227 | 2556 | 1286 | 0 | 8933 | 27519 | 0 |
 | 25.6m + pools ≥ 10 m³, small hollows dead | 19076 | 18191 | 885 | 206 | 0 | 2155 | 1969 | 0 |
