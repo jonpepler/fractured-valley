@@ -18,8 +18,10 @@
 //!
 //! **Each step, in this order:**
 //! 1. θ′ per cell from `e/m` against the base state at its level.
-//! 2. Predictor: `u* = u − (u·∇)u·dt` (first-order upwind, advective form)
-//!    plus buoyancy `g·θ′/θ₀` on vertical faces.
+//! 2. Predictor: `u* = u − (u·∇)u·dt` (advective form; second-order
+//!    limited upwind by default, first-order upwind with `mom2` off) plus
+//!    buoyancy `g·θ′/θ₀` on vertical faces; with open sides, u, v, w are
+//!    then relaxed toward the boundary state near the edges (`relax_cols`).
 //! 3. Face mass fluxes `F* = ρ₀·A·u*·dt` (µg, integer).
 //! 4. Projection (anelastic, ∇·(ρ₀u) = 0): solve `Aψ = b` where `b` is the
 //!    net outflow each cell still needs: half its air surplus over the base
@@ -123,6 +125,88 @@ pub struct Air {
     /// Moisture physics (`crate::moist3d`), run after transport each step;
     /// when set, buoyancy is the moist one (virtual θ and condensate loading).
     pub moist: Option<Box<crate::moist3d::Moist>>,
+    /// Momentum advection: limited second order (see `adv2`) when set
+    /// (the default), WO7's first-order upwind when not.
+    pub mom2: bool,
+    pub mom_limiter: Limiter,
+    /// Open sides: width of the relaxation zone, columns (0: none), and the
+    /// relaxation time at the edge, ms (see `relax`).
+    pub relax_cols: usize,
+    pub relax_tau_ms: i64,
+    /// The state open sides are relaxed toward; `None`: u = `wind`, v = 0.
+    pub bound: Option<Bound>,
+}
+
+/// What lies beyond the open sides, per level: the hook that seeded
+/// boundary weather (decision 17.5, D5 B) will drive. u, v in mm/s; θ′ in
+/// mK; vapour in parts per 10⁹ of air. Only u and v are used so far
+/// (momentum relaxation books nothing); `th` and `q` are carried for the
+/// boundary weather, which must book what relaxing them adds or removes.
+#[derive(Clone, Debug, Default)]
+pub struct Bound {
+    pub u: Vec<i64>,
+    pub v: Vec<i64>,
+    pub th: Vec<i64>,
+    pub q: Vec<i64>,
+}
+
+/// Slope limiter for the momentum advection, of two one-sided differences
+/// (both TVD, Sweby 1984). `Superbee` (Roe 1985), the default, sits on the
+/// upper edge of the TVD region and keeps the bubble's peaks best (it
+/// passes WO9's gate on w max and θ′max at 102.4 and 51.2 m; MC leaves
+/// θ′max at 51.2 m 3 mK under first order's); `Mc` (monotonised central,
+/// van Leer 1977, as the energy's MUSCL) is smoother and squares off less.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limiter { Mc, Superbee }
+
+impl Limiter {
+    #[inline]
+    fn of(self, a: i128, b: i128) -> i128 {
+        if a == 0 || b == 0 || (a > 0) != (b > 0) { return 0 }
+        let (x, y) = (a.abs(), b.abs());
+        let m = match self {
+            Limiter::Mc => (2 * x).min(2 * y).min((x + y) / 2),
+            Limiter::Superbee => (2 * x).min(y).max(x.min(2 * y)),
+        };
+        if a > 0 { m } else { -m }
+    }
+}
+
+/// One direction of the momentum predictor's advection, `a·∂φ/∂s·dt`
+/// (mm/s), second order and limited.
+///
+/// Advective form, kept from WO7 (the predictor needs a tendency at each
+/// face, and the projection that follows removes divergence anyway): the
+/// derivative is the difference of φ at the two midpoints around the point,
+/// each reconstructed from its upwind point with a limited slope
+/// weighted by (1 − c)/2, c the local Courant number. This is Fromm's /
+/// Lax–Wendroff's second-order upwind scheme with a flux limiter
+/// (`Limiter`), the reconstruction the energy's MUSCL flux uses, so it is TVD in 1-D
+/// for c ≤ 1 with the forward step, and reduces to first-order upwind where
+/// the limiter acts. Flux form on the staggered grid would need mass fluxes
+/// at the momentum faces; here it would add no book (momentum is not
+/// booked) and the change stays inside the predictor.
+///
+/// `p`: φ at the points −2…2 along s (2 is the face being predicted);
+/// `k`: 0 = not a usable value (outside, or a blocked tangential neighbour:
+/// `p` then holds what first-order upwind uses), 1 = a boundary value (a
+/// wall's or edge's normal velocity: used in slopes, has none itself), 2 =
+/// interior. `h`: distances between consecutive points, mm (non-uniform on
+/// stretched levels: the slopes are rescaled to the next interval and the
+/// difference is over the midpoints' spacing). Where a slope can't be
+/// formed it is zero: first order there.
+fn adv2(lim: Limiter, a: i64, dt: i64, p: [i64; 5], k: [u8; 5], h: [i64; 4]) -> i128 {
+    if a == 0 { return 0 }
+    let (a, p, k, h) = if a > 0 { (a, p, k, h) } else {
+        (-a, [p[4], p[3], p[2], p[1], p[0]], [k[4], k[3], k[2], k[1], k[0]], [h[3], h[2], h[1], h[0]])
+    };
+    const Q: i128 = 1024;
+    let (a, dt) = (a as i128, dt as i128);
+    let slope = |m: i64, c: i64, n: i64, hm: i64, hp: i64| lim.of((n - c) as i128, (c - m) as i128 * hp as i128 / hm as i128);
+    let lw = |s: i128, h: i64| { let hh = 1000 * h as i128; s * Q * (hh - a * dt).max(0) / (2 * hh) };
+    let fp = p[2] as i128 * Q + if k[1] >= 1 && k[3] >= 1 { lw(slope(p[1], p[2], p[3], h[1], h[2]), h[2]) } else { 0 };
+    let fm = p[1] as i128 * Q + if k[1] == 2 && k[0] >= 1 { lw(slope(p[0], p[1], p[2], h[0], h[1]), h[1]) } else { 0 };
+    a * dt * (fp - fm) * 2 / (1000 * Q * (h[1] + h[2]) as i128)
 }
 
 /// 24 levels to ~10 km: 120 m at the ground, ×1.1 a level, at most 800 m.
@@ -191,6 +275,7 @@ impl Air {
             psi: vec![0; n], kx, kz, cpi, abase, qbase: vec![0; nz], wind: vec![0; nz],
             books: Books::default(), tol, tol_ppb, solver, warm: true, max_iters: 200_000,
             last: SolveStats::default(), ns_solve: 0, ns_total: 0, iters_total: 0, steps: 0, worst_ppm: 0.0, keep: false, systems: vec![], second_order: true, moist: None,
+            mom2: true, mom_limiter: Limiter::Superbee, relax_cols: 4, relax_tau_ms: 60_000, bound: None,
         }
     }
 
@@ -273,11 +358,12 @@ impl Air {
             let f = self.ui(x, y, z);
             let blocked = (x > 0 && self.solid[self.ci(x - 1, y, z)]) || (x < nx && self.solid[self.ci(x, y, z)]);
             if blocked { us[f] = 0; continue }
-            if x == 0 || x == nx { us[f] = if self.open { self.wind[z] } else { 0 }; continue }
+            if x == 0 || x == nx { us[f] = if self.open { self.bound.as_ref().map_or(self.wind[z], |b| b.u[z]) } else { 0 }; continue }
             let u0 = self.u[f];
             let vb = (self.v[self.vi(x - 1, y, z)] + self.v[self.vi(x - 1, y + 1, z)] + self.v[self.vi(x, y, z)] + self.v[self.vi(x, y + 1, z)]) / 4;
             let wb = (self.w[self.wi(x - 1, y, z)] + self.w[self.wi(x - 1, y, z + 1)] + self.w[self.wi(x, y, z)] + self.w[self.wi(x, y, z + 1)]) / 4;
             let mut d: i128 = 0;
+            if self.mom2 { d = self.adv2_face(0, x, y, z, u0, [u0, vb, wb], dt) } else {
             d += if u0 > 0 { adv(u0, u0 - self.u[self.ui(x - 1, y, z)], self.dx) } else { adv(u0, self.u[self.ui(x + 1, y, z)] - u0, self.dx) };
             if ny > 1 {
                 d += if vb > 0 { let nb = if y > 0 { self.u[self.ui(x, y - 1, z)] } else { u0 }; adv(vb, u0 - nb, self.dx) }
@@ -285,6 +371,7 @@ impl Air {
             }
             d += if wb > 0 { if z > 0 { adv(wb, u0 - self.u[f - 1], self.zc[z] - self.zc[z - 1]) } else { 0 } }
                  else if z + 1 < nz { adv(wb, self.u[f + 1] - u0, self.zc[z + 1] - self.zc[z]) } else { 0 };
+            }
             us[f] = u0 - d as i64;
         }}}
         for y in 0..=ny { for x in 0..nx { for z in 0..nz {
@@ -295,11 +382,13 @@ impl Air {
             let ub = (self.u[self.ui(x, y - 1, z)] + self.u[self.ui(x + 1, y - 1, z)] + self.u[self.ui(x, y, z)] + self.u[self.ui(x + 1, y, z)]) / 4;
             let wb = (self.w[self.wi(x, y - 1, z)] + self.w[self.wi(x, y - 1, z + 1)] + self.w[self.wi(x, y, z)] + self.w[self.wi(x, y, z + 1)]) / 4;
             let mut d: i128 = 0;
+            if self.mom2 { d = self.adv2_face(1, x, y, z, v0, [ub, v0, wb], dt) } else {
             d += if v0 > 0 { adv(v0, v0 - self.v[self.vi(x, y - 1, z)], self.dx) } else { adv(v0, self.v[self.vi(x, y + 1, z)] - v0, self.dx) };
             d += if ub > 0 { let nb = if x > 0 { self.v[self.vi(x - 1, y, z)] } else { v0 }; adv(ub, v0 - nb, self.dx) }
                  else { let nb = if x + 1 < nx { self.v[self.vi(x + 1, y, z)] } else { v0 }; adv(ub, nb - v0, self.dx) };
             d += if wb > 0 { if z > 0 { adv(wb, v0 - self.v[f - 1], self.zc[z] - self.zc[z - 1]) } else { 0 } }
                  else if z + 1 < nz { adv(wb, self.v[f + 1] - v0, self.zc[z + 1] - self.zc[z]) } else { 0 };
+            }
             vs[f] = v0 - d as i64;
         }}}
         for y in 0..ny { for x in 0..nx { for z in 0..=nz {
@@ -311,6 +400,7 @@ impl Air {
             let ub = (self.u[self.ui(x, y, z - 1)] + self.u[self.ui(x + 1, y, z - 1)] + self.u[self.ui(x, y, z)] + self.u[self.ui(x + 1, y, z)]) / 4;
             let vb = (self.v[self.vi(x, y, z - 1)] + self.v[self.vi(x, y + 1, z - 1)] + self.v[self.vi(x, y, z)] + self.v[self.vi(x, y + 1, z)]) / 4;
             let mut d: i128 = 0;
+            if self.mom2 { d = self.adv2_face(2, x, y, z, w0, [ub, vb, w0], dt) } else {
             d += if w0 > 0 { adv(w0, w0 - self.w[f - 1], self.dz[z - 1]) } else { adv(w0, self.w[f + 1] - w0, self.dz[z]) };
             let wn = |xx: usize, yy: usize| self.w[self.wi(xx, yy, z)];
             d += if ub > 0 { let nb = if x > 0 { wn(x - 1, y) } else { w0 }; adv(ub, w0 - nb, self.dx) }
@@ -319,14 +409,106 @@ impl Air {
                 d += if vb > 0 { let nb = if y > 0 { wn(x, y - 1) } else { w0 }; adv(vb, w0 - nb, self.dx) }
                      else { let nb = if y + 1 < ny { wn(x, y + 1) } else { w0 }; adv(vb, nb - w0, self.dx) };
             }
+            }
             let buoy = G_MM as i128 * ((th[a] + th[b]) / 2) as i128 * dt as i128 / (THETA0 as i128 * 1000);
             ws[f] = w0 - d as i64 + buoy as i64;
         }}}
+        if self.open && self.relax_cols > 0 { self.relax(&mut us, &mut vs, &mut ws, dt) }
         // ---- 3. fluxes ----
         let fu: Vec<i64> = (0..us.len()).map(|f| (self.kx[f % nz] as i128 * us[f] as i128 * dt as i128) as i64).collect();
         let fv: Vec<i64> = (0..vs.len()).map(|f| (self.kx[f % nz] as i128 * vs[f] as i128 * dt as i128) as i64).collect();
         let fw: Vec<i64> = (0..ws.len()).map(|f| { let z = f % (nz + 1); if z == 0 || z == nz { 0 } else { (self.kz[z - 1] as i128 * ws[f] as i128 * dt as i128) as i64 } }).collect();
         Faces { fu, fv, fw, th }
+    }
+
+    /// A face velocity for the momentum stencils: component `c` (0 u, 1 v,
+    /// 2 w) at (x, y, z); `normal`: the stencil runs along the component.
+    /// `None` outside the grid; kind as in `adv2`.
+    fn face_at(&self, c: usize, x: isize, y: isize, z: isize, normal: bool) -> Option<(i64, u8)> {
+        let (nx, ny, nz) = (self.nx as isize, self.ny as isize, self.nz as isize);
+        let (ex, ey, ez) = ((c == 0) as isize, (c == 1) as isize, (c == 2) as isize);
+        if x < 0 || y < 0 || z < 0 || x >= nx + ex || y >= ny + ey || z >= nz + ez { return None }
+        let (xu, yu, zu) = (x as usize, y as usize, z as usize);
+        let s = |dx: isize, dy: isize, dz: isize| { // is the cell (x+dx, y+dy, z+dz) solid (outside: no)
+            let (a, b, cc) = (x + dx, y + dy, z + dz);
+            a >= 0 && b >= 0 && cc >= 0 && a < nx && b < ny && cc < nz && self.solid[self.ci(a as usize, b as usize, cc as usize)]
+        };
+        let (v, edge, blocked) = match c {
+            0 => (self.u[self.ui(xu, yu, zu)], x == 0 || x == nx, s(-1, 0, 0) || s(0, 0, 0)),
+            1 => (self.v[self.vi(xu, yu, zu)], y == 0 || y == ny, s(0, -1, 0) || s(0, 0, 0)),
+            _ => (self.w[self.wi(xu, yu, zu)], z == 0 || z == nz, s(0, 0, -1) || s(0, 0, 0)),
+        };
+        Some((v, if edge || blocked { normal as u8 } else { 2 }))
+    }
+
+    /// `adv2` in each direction for face component `c` at (x, y, z), value
+    /// `p0`, advected by `vel` (the face's own and the averaged others).
+    fn adv2_face(&self, c: usize, x: usize, y: usize, z: usize, p0: i64, vel: [i64; 3], dt: i64) -> i128 {
+        let nz = self.nz as isize;
+        let (xi, yi, zi) = (x as isize, y as isize, z as isize);
+        let mut d = 0i128;
+        for dir in 0..3 {
+            if dir == 1 && self.ny == 1 { continue }
+            let a = vel[dir];
+            if a == 0 { continue }
+            let mut p = [p0; 5];
+            let mut k = [0u8, 0, 2, 0, 0];
+            for o in [-2isize, -1, 1, 2] {
+                let (px, py, pz) = match dir { 0 => (xi + o, yi, zi), 1 => (xi, yi + o, zi), _ => (xi, yi, zi + o) };
+                if let Some((v, kk)) = self.face_at(c, px, py, pz, dir == c) { p[(o + 2) as usize] = v; k[(o + 2) as usize] = kk }
+            }
+            let h = if dir < 2 { [self.dx; 4] } else if c == 2 {
+                // w points are the level faces: spacing dz.
+                let hf = |j: isize| self.dz[j.clamp(0, nz - 1) as usize];
+                [hf(zi - 2), hf(zi - 1), hf(zi), hf(zi + 1)]
+            } else {
+                let hc = |j: isize| { let j = j.clamp(0, (nz - 2).max(0)) as usize; if j + 1 < self.nz { self.zc[j + 1] - self.zc[j] } else { self.dz[j] } };
+                [hc(zi - 2), hc(zi - 1), hc(zi), hc(zi + 1)]
+            };
+            d += adv2(self.mom_limiter, a, dt, p, k, h);
+        }
+        d
+    }
+
+    /// Relaxation zone inside each open side (Davies 1976, *Q. J. R.
+    /// Meteorol. Soc.* 102, 405–418): u, v, w of the predictor are nudged
+    /// toward the boundary state, `φ −= (φ − φ_b)·dt/τ·r(s)`, where s is the
+    /// distance from the edge in columns and `r = (1 − s/relax_cols)²`
+    /// ramps from 1 at the edge to 0 inside; τ = `relax_tau_ms` at the edge
+    /// (the step is capped at τ there: never past the target). w is relaxed
+    /// toward 0. Momentum only: no book changes.
+    fn relax(&self, us: &mut [i64], vs: &mut [i64], ws: &mut [i64], dt: i64) {
+        let (nx, ny, nz) = (self.nx, self.ny, self.nz);
+        let n2 = 2 * self.relax_cols as i64;
+        let tau = self.relax_tau_ms.max(1);
+        let ub = |z: usize| self.bound.as_ref().map_or(self.wind[z], |b| b.u[z]);
+        let vb = |z: usize| self.bound.as_ref().map_or(0, |b| b.v[z]);
+        // Distance from the nearest open side in half columns: faces at
+        // 2·i, cell centres at 2·i + 1.
+        let dist = |s2x: i64, s2y: i64| if ny > 1 { s2x.min(s2y) } else { s2x };
+        let nudge = |phi: &mut i64, target: i64, s2: i64| {
+            if s2 >= n2 { return }
+            let r = (n2 - s2) * (n2 - s2); // of n2²
+            let num = (dt as i128 * r as i128).min(tau as i128 * (n2 * n2) as i128);
+            *phi -= ((*phi - target) as i128 * num / (tau as i128 * (n2 * n2) as i128)) as i64;
+        };
+        let cx = |x: usize| 2 * (x.min(nx - 1 - x) as i64) + 1;
+        let cy = |y: usize| 2 * (y.min(ny - 1 - y) as i64) + 1;
+        for y in 0..ny { for x in 1..nx { for z in 0..nz {
+            let f = self.ui(x, y, z);
+            if self.solid[self.ci(x - 1, y, z)] || self.solid[self.ci(x, y, z)] { continue }
+            nudge(&mut us[f], ub(z), dist(2 * x.min(nx - x) as i64, cy(y)));
+        }}}
+        if ny > 1 { for y in 1..ny { for x in 0..nx { for z in 0..nz {
+            let f = self.vi(x, y, z);
+            if self.solid[self.ci(x, y - 1, z)] || self.solid[self.ci(x, y, z)] { continue }
+            nudge(&mut vs[f], vb(z), dist(cx(x), 2 * y.min(ny - y) as i64));
+        }}}}
+        for y in 0..ny { for x in 0..nx { for z in 1..nz {
+            let f = self.wi(x, y, z);
+            if self.solid[self.ci(x, y, z - 1)] || self.solid[self.ci(x, y, z)] { continue }
+            nudge(&mut ws[f], 0, dist(cx(x), cy(y)));
+        }}}
     }
 
     /// Phase 4a: the projection's right-hand side, the outflow each cell

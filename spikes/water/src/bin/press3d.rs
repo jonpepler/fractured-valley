@@ -8,8 +8,15 @@
 //!   The bubble at each tolerance and fixed work per step, against the tight solve.
 //! `cargo run --release --bin press3d -- frames DIR`
 //!   The bubble at 1 ppm | 1 % | 50 % (PPM frames, one directory each).
-//! `cargo run --release --bin press3d -- ridge`
+//! `cargo run --release --bin press3d -- ridge [--hours H] [--relax N] [--mom1] [--frames DIR]`
 //!   Wind over a bell-shaped hill (stepped terrain), open sides.
+//! `cargo run --release --bin press3d -- edge [--hours H] [--relax N,M…] [--frames DIR]`
+//!   The hill without and with the relaxation zone against a far-edge
+//!   reference: w at the inflow edge and inside (frames: DIR/0 without,
+//!   DIR/1 with the first zone).
+//!
+//! `--mom1` (bubble, ridge): WO7's first-order momentum advection; `--mc`
+//! (bubble): the MC limiter on momentum instead of superbee.
 
 use std::time::Instant;
 use water::air3d::{stretched_levels, Air};
@@ -34,6 +41,7 @@ fn main() {
         Some("bench") => bench(&args),
         Some("frames") => frames(&args),
         Some("ridge") => ridge(&args),
+        Some("edge") => edge(&args),
         Some("tolsweep") => tolsweep(&args),
         _ => eprintln!("usage: press3d bubble|bench|tolsweep|frames DIR|ridge"),
     }
@@ -106,6 +114,8 @@ fn bubble(args: &[String], hook: Option<&mut dyn FnMut(&Air, i64)>) -> BubbleRun
     let mut t = 0i64;
     let mut worst = 0f64;
     if args.iter().any(|a| a == "--upwind") { a.second_order = false }
+    if args.iter().any(|a| a == "--mom1") { a.mom2 = false }
+    if args.iter().any(|a| a == "--mc") { a.mom_limiter = water::air3d::Limiter::Mc }
     let mut hook = hook;
     if let Some(h) = hook.as_mut() { h(&a, 0) }
     while t < 1_000_000 {
@@ -344,17 +354,32 @@ fn tolsweep(args: &[String]) {
 /// (3 K/km, N ≈ 0.01 s⁻¹), 10 m/s through open sides, 3 hours. Terrain is
 /// solid cells below the ground (stepped). Run at each setting against the
 /// tight solve.
-pub struct RidgeRun { pub w: Vec<i64>, pub line: String }
+pub struct RidgeRun {
+    pub w: Vec<i64>,
+    pub line: String,
+    /// Max |w| (mm/s) over the run's last hour and at the end: in the first
+    /// four columns from the inflow side, the last four (outflow), and the
+    /// interior (columns and rows at least four from every side).
+    pub edge: [[i64; 2]; 3],
+    /// w at cell centres (mm/s), every column, indexed ((y·nx + x)·nz + z); 0 in solid cells.
+    pub wc: Vec<i64>,
+}
 
-fn ridge_run(solver: Solver, tol_ppb: i64, fixed: Option<u32>, warm: bool, hours: i64, frames: Option<&str>, cap: u32) -> RidgeRun {
-    let (nx, ny) = (64usize, 16usize);
+fn ridge_run(solver: Solver, tol_ppb: i64, fixed: Option<u32>, warm: bool, hours: i64, frames: Option<&str>, cap: u32, relax: usize, mom2: bool) -> RidgeRun {
+    ridge_ext(solver, tol_ppb, fixed, warm, hours, frames, cap, relax, mom2, 0)
+}
+
+/// `ridge_run` with `ext` more columns on the inflow side (the hill as far
+/// from the outflow side; the inflow edge `ext` columns further away).
+fn ridge_ext(solver: Solver, tol_ppb: i64, fixed: Option<u32>, warm: bool, hours: i64, frames: Option<&str>, cap: u32, relax: usize, mom2: bool, ext: usize) -> RidgeRun {
+    let (nx, ny) = (64usize + ext, 16usize);
     let dx = 409_600i64;
     let dz = stretched_levels();
     let nz = dz.len();
     let mut zc = vec![0i64; nz];
     let mut top = 0;
     for k in 0..nz { zc[k] = top + dz[k] / 2; top += dz[k] }
-    let (xc, yc) = (20 * dx as i128, ny as i128 * dx as i128 / 2);
+    let (xc, yc) = ((20 + ext) as i128 * dx as i128, ny as i128 * dx as i128 / 2);
     let mut solid = vec![false; nx * ny * nz];
     for y in 0..ny { for x in 0..nx {
         let (px, py) = ((x as i128 * dx as i128 + dx as i128 / 2 - xc) as f64, (y as i128 * dx as i128 + dx as i128 / 2 - yc) as f64);
@@ -364,8 +389,21 @@ fn ridge_run(solver: Solver, tol_ppb: i64, fixed: Option<u32>, warm: bool, hours
     }}
     let mut a = Air::new(nx, ny, dx, dz, solid, true, 3_000, solver, tol_ppb);
     a.warm = warm;
+    a.relax_cols = relax;
+    a.mom2 = mom2;
     if let Some(k) = fixed { a.set_tol_ppb(0); a.max_iters = k } else { a.max_iters = cap }
     for z in 0..nz { a.wind[z] = 10_000; a.qbase[z] = 5_000_000 }
+    let region_max = |a: &Air| -> [i64; 3] {
+        let mut r = [0i64; 3];
+        for y in 0..ny { for x in 0..nx { for z in 1..nz {
+            let w = a.w[a.wi(x, y, z)].abs();
+            if a.zc[z] < 1_000_000 { continue } // above the terrain steps at the edges
+            let k = if x < 4 { 0 } else if x + 4 >= nx { 1 } else if y >= 4 && y + 4 < ny { 2 } else { continue };
+            r[k] = r[k].max(w);
+        }}}
+        r
+    };
+    let mut edge = [[0i64; 2]; 3];
     for y in 0..ny { for x in 0..=nx { for z in 0..nz {
         let f = a.ui(x, y, z);
         let blocked = (x > 0 && a.solid[a.ci(x - 1, y, z)]) || (x < nx && a.solid[a.ci(x, y, z)]);
@@ -386,7 +424,10 @@ fn ridge_run(solver: Solver, tol_ppb: i64, fixed: Option<u32>, warm: bool, hours
         assert_eq!(q + b.q_out - b.q_in, q0, "water books at t = {t}");
         assert!(a.m.iter().zip(&a.solid).all(|(&v, &s)| s || v > 0), "a cell emptied of air at t = {t} ms");
         if let Some(d) = frames { if t >= frame * 60_000 { ridge_frame(d, &a, frame as usize); frame += 1 } }
+        if t + 3_600_000 >= end { let r = region_max(&a); for k in 0..3 { edge[k][0] = edge[k][0].max(r[k]) } }
     }
+    let r = region_max(&a);
+    for k in 0..3 { edge[k][1] = r[k] }
     // Vertical velocity on the hill's centre plane, x–z.
     let yc = ny / 2;
     let w: Vec<i64> = (0..nx).flat_map(|x| (0..nz).map(move |z| (x, z))).map(|(x, z)| (a.w[a.wi(x, yc, z)] + a.w[a.wi(x, yc, z + 1)]) / 2).collect();
@@ -394,12 +435,13 @@ fn ridge_run(solver: Solver, tol_ppb: i64, fixed: Option<u32>, warm: bool, hours
     let wmin = w.iter().cloned().min().unwrap() as f64 / 1000.0;
     // Lee wave: w at 3 km height, columns 30–39 (centres 4.3–8.0 km past the crest).
     let k3 = (0..nz).find(|&k| a.zc[k] > 3_000_000).unwrap();
-    let lee: Vec<f64> = (30..40).map(|x| w[x * nz + k3] as f64 / 1000.0).collect();
+    let lee: Vec<f64> = (30 + ext..40 + ext).map(|x| w[x * nz + k3] as f64 / 1000.0).collect();
     let cells = (nx * ny * nz) as f64;
     let line = format!("{:.1} | {:.0} | {:.0} | {:.2}…{:.2} | {} | {:.0}",
         a.iters_total as f64 / a.steps as f64, a.ns_solve as f64 / a.steps as f64 / cells, (a.ns_total - a.ns_solve) as f64 / a.steps as f64 / cells,
         wmin, wmax, lee.iter().map(|v| format!("{v:+.2}")).collect::<Vec<_>>().join(" "), a.worst_ppm);
-    RidgeRun { w, line }
+    let wc: Vec<i64> = (0..nx * ny * nz).map(|i| if a.solid[i] { 0 } else { let (c, z) = (i / nz, i % nz); (a.w[c * (nz + 1) + z] + a.w[c * (nz + 1) + z + 1]) / 2 }).collect();
+    RidgeRun { w, line, edge, wc }
 }
 
 fn ridge_frame(dir: &str, a: &Air, k: usize) {
@@ -428,6 +470,8 @@ fn ridge_frame(dir: &str, a: &Air, k: usize) {
 
 fn ridge(args: &[String]) {
     let hours: i64 = arg(args, "--hours").map(|v| v.parse().unwrap()).unwrap_or(3);
+    let relax: usize = arg(args, "--relax").map(|v| v.parse().unwrap()).unwrap_or(4);
+    let mom2 = !args.iter().any(|a| a == "--mom1");
     let frames = arg(args, "--frames");
     if let Some(d) = &frames { std::fs::create_dir_all(d).unwrap() }
     println!("## Wind over a hill (open sides), {hours} h\n");
@@ -449,7 +493,7 @@ fn ridge(args: &[String]) {
     for (k, (name, s, tol, fixed, warm)) in configs.into_iter().enumerate() {
         let fr = if k == 0 { frames.clone() } else { None };
         let (fixed, cap) = if fixed == Some(u32::MAX) { (None, 8) } else { (fixed, 2_000) };
-        match std::panic::catch_unwind(|| ridge_run(s, tol, fixed, warm, hours, fr.as_deref(), cap)) {
+        match std::panic::catch_unwind(|| ridge_run(s, tol, fixed, warm, hours, fr.as_deref(), cap, relax, mom2)) {
             Ok(r) => {
                 let diff = match &reference { None => "–".into(), Some(t) => {
                     let rms = (t.iter().zip(&r.w).map(|(a, b)| ((a - b) as f64).powi(2)).sum::<f64>() / t.len() as f64).sqrt();
@@ -460,5 +504,50 @@ fn ridge(args: &[String]) {
             }
             Err(e) => println!("| {name} | fails: {} | | | | | | |", e.downcast_ref::<String>().cloned().unwrap_or_default()),
         }
+    }
+}
+
+/// The hill (MG to 1 ppm) without and with the relaxation zone at the open
+/// sides, each against a reference whose inflow edge is 32 columns
+/// (13.1 km) further upstream: w near the inflow edge and inside.
+fn edge(args: &[String]) {
+    let hours: i64 = arg(args, "--hours").map(|v| v.parse().unwrap()).unwrap_or(3);
+    let zones: Vec<usize> = arg(args, "--relax").unwrap_or("4".into()).split(',').map(|v| v.parse().unwrap()).collect();
+    // Frames: DIR/0 without a zone, DIR/1 with the first zone listed.
+    let frames = arg(args, "--frames");
+    let fdir = |k: usize| frames.as_ref().map(|d| { let p = format!("{d}/{k}"); std::fs::create_dir_all(&p).unwrap(); p });
+    let mg = Solver::Mg { pre: 1, post: 1 };
+    let ext = 32usize;
+    let far = ridge_ext(mg, 1_000, None, true, hours, None, 2_000, 0, true, ext);
+    let mut runs: Vec<(String, RidgeRun)> = vec![
+        ("no zone, first-order momentum (WO7)".into(), ridge_run(mg, 1_000, None, true, hours, None, 2_000, 0, false)),
+        ("no zone".into(), ridge_run(mg, 1_000, None, true, hours, fdir(0).as_deref(), 2_000, 0, true)),
+    ];
+    for (j, &z) in zones.iter().enumerate() {
+        runs.push((format!("{z}-column zone"), ridge_run(mg, 1_000, None, true, hours, if j == 0 { fdir(1) } else { None }.as_deref(), 2_000, z, true)));
+    }
+    let (nx, ny, nz) = (64usize, 16usize, 24usize);
+    let fx = nx + ext;
+    // RMS and max of (run − reference) over columns xs (all rows, all levels), mm/s.
+    let cmp = |r: &RidgeRun, xs: std::ops::Range<usize>| -> (f64, i64, i64, i64) {
+        let (mut s2, mut n, mut mx, mut wr, mut wf) = (0f64, 0f64, 0i64, 0i64, 0i64);
+        for y in 0..ny { for x in xs.clone() { for z in 0..nz {
+            let (a, b) = (r.wc[(y * nx + x) * nz + z], far.wc[(y * fx + x + ext) * nz + z]);
+            s2 += ((a - b) as f64).powi(2); n += 1.0; mx = mx.max((a - b).abs()); wr = wr.max(a.abs()); wf = wf.max(b.abs());
+        }}}
+        ((s2 / n).sqrt(), mx, wr, wf)
+    };
+    println!("## The hill's open edges, {hours} h (MG to 1 ppm)\n");
+    println!("The hill as in `ridge`, its inflow edge 8.2 km upstream of the crest. Reference: the same hill with the inflow edge 32 columns (13.1 km) further upstream, no zone (its own edge stays calm: max |w| {:.2} m/s in its first 4 columns). Compared over the same ground: w at cell centres, every row and level, at the end. Inflow: the first 4 columns; interior: columns 4–59. max |w| ≥ 1 km: over the last hour, above the terrain steps.\n", (0..ny).flat_map(|y| (0..4).flat_map(move |x| (0..nz).map(move |z| (y * fx + x) * nz + z))).map(|i| far.wc[i].abs()).max().unwrap() as f64 / 1000.0);
+    println!("| setting | inflow: max |w| (m/s) | inflow: reference there | inflow vs reference: RMS / max (mm/s) | inflow max |w| ≥ 1 km (m/s) | interior vs reference: RMS / max (mm/s) | interior w, centre plane (m/s) | w at 3 km, 4.3–8.0 km past the crest (m/s) |");
+    println!("|---|---|---|---|---|---|---|---|");
+    let wf: Vec<i64> = (4 + ext..nx - 4 + ext).flat_map(|x| (0..nz).map(move |z| x * nz + z)).map(|i| far.w[i]).collect();
+    println!("| reference (edge 13.1 km further) | | | | | | {:.2}…{:.2} | {} |", *wf.iter().min().unwrap() as f64 / 1000.0, *wf.iter().max().unwrap() as f64 / 1000.0, far.line.split(" | ").nth(4).unwrap_or(""));
+    for (name, r) in &runs {
+        let (ri, mi, wi, wfi) = cmp(r, 0..4);
+        let (rn, mn, _, _) = cmp(r, 4..nx - 4);
+        let w: Vec<i64> = (4..nx - 4).flat_map(|x| (0..nz).map(move |z| x * nz + z)).map(|i| r.w[i]).collect();
+        let lee = r.line.split(" | ").nth(4).unwrap_or("");
+        println!("| {name} | {:.2} | {:.2} | {ri:.0} / {mi} | {:.2} | {rn:.0} / {mn} | {:.2}…{:.2} | {lee} |", wi as f64 / 1000.0, wfi as f64 / 1000.0, r.edge[0][0] as f64 / 1000.0, *w.iter().min().unwrap() as f64 / 1000.0, *w.iter().max().unwrap() as f64 / 1000.0);
     }
 }

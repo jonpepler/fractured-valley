@@ -189,7 +189,7 @@ fn write_frame(sh: &Shower, ground: &[i64], rain: &[i64], path: &str) {
     let (n, nz) = (a.nx, a.nz);
     let mo = sh.moist();
     let px = (480 / n).max(1);
-    let h = 480usize;
+    let h = n * px;
     let ztop: i64 = a.dz.iter().sum();
     let w = n * px * 2 + 8;
     let mut img = vec![[20u8, 20, 20]; w * h];
