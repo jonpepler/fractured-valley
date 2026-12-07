@@ -234,7 +234,7 @@ impl Shower {
             if m == 0 { continue }
             let e = el + h_ref(m); // enthalpy from ice at 0 K
             if f >= 500 || self.frost.snow[c] > 0 {
-                self.frost.snow[c] += m; self.frost.snow_e[c] += e;
+                self.frost.snow[c] += m; self.frost.snow_e[c] += e as i128;
                 self.books.landed_snow_m += m as i128;
             } else {
                 self.grid.m[c] += m; self.water_e[c] += e as i128;
