@@ -279,5 +279,7 @@ pub fn wild_runs() -> Vec<(&'static str, u64)> {
         ("stand-in world, note 03: the same, the arousal schedule (seed 3)", run(&format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{}+arousal", crate::wild::sim::NOTE3))),
         ("stand-in world, note 04: mode R2 (R and its fixes), coarse (seed 3)", run(&format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{}+{}", crate::wild::sim::R_PARTS, crate::wild::sim::FIXES4))),
         ("stand-in world, note 04: mode R2, the arousal schedule with its fixes (seed 3)", run(&format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{}+{}+arousal2", crate::wild::sim::R_PARTS, crate::wild::sim::FIXES4))),
+        ("stand-in world, note 05: mode R3 (R2 and its fixes), the arousal schedule (seed 3)", run(&format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{}+{}+{}+arousal2", crate::wild::sim::R_PARTS, crate::wild::sim::FIXES4, crate::wild::sim::FIXES5))),
+        ("stand-in world, note 05: mode R3, coarse (seed 3)", run(&format!("once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1+{}+{}+{}", crate::wild::sim::R_PARTS, crate::wild::sim::FIXES4, crate::wild::sim::FIXES5))),
     ]
 }

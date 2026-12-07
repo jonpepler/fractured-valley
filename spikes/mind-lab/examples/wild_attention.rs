@@ -11,7 +11,7 @@ fn main() {
     let mode = a.first().cloned().unwrap_or("once+sight+rh0+cons+free+grow+chores".into());
     let seed: u64 = a.get(1).and_then(|x| x.parse().ok()).unwrap_or(1);
     let days: u64 = a.get(2).and_then(|x| x.parse().ok()).unwrap_or(3);
-    let mode = match mode.split_once('+') { Some(("R", rest)) => format!("{}+{rest}", fv_mind_lab::wild::sim::R), _ if mode == "R" => fv_mind_lab::wild::sim::R.to_string(), _ => mode };
+    let mode = fv_mind_lab::wild::sim::expand_mode(&mode);
     let mut s = Sim::build(&Spec::new(&mode, seed, days as u32));
     let order: Vec<usize> = (0..s.folk.len()).collect();
     // per part of the day: n, arousal, stress, people, places, needs, other (slots), ws size,

@@ -3,15 +3,27 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, NOTE3, R, R_PARTS};
 use fv_mind_lab::wild::world::TICK;
 
 /// A small world: two villages of 8 and a wanderer, the current minds, chores.
 const MODE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
 fn small(mode: &str) -> Sim { Sim::build(&Spec::new(mode, 3, 2)) }
 fn ticks(s: &mut Sim, n: usize, threads: usize, order: &[usize]) { for _ in 0..n { s.step(threads, order); } }
-/// Note 03's mode R, and note 04's R2 in both schedules, in the small world.
-fn r_modes() -> [String; 3] { [format!("{MODE}+{R_PARTS}"), format!("{MODE}+{R_PARTS}+{FIXES4}"), format!("{MODE}+{R_PARTS}+{FIXES4}+arousal2")] }
+/// Note 03's mode R, note 04's R2 and note 05's R3, each of the last two in both schedules, in
+/// the small world.
+fn r_modes() -> [String; 5] { [format!("{MODE}+{R_PARTS}"), format!("{MODE}+{R_PARTS}+{FIXES4}"), format!("{MODE}+{R_PARTS}+{FIXES4}+arousal2"),
+    format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}")] }
+
+#[test]
+fn r3_is_r2_and_its_parts() {
+    assert_eq!(fv_mind_lab::wild::sim::r3(), format!("{R}+{FIXES4}+{FIXES5}+arousal2"));
+    // Each new part is off by default and turns on what it names.
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r3());
+    assert!(s.judge && s.dark && s.rest2 && s.fedsplit && s.bridge.hunters2 && s.bridge.seeing && s.bridge.arousal2);
+    let s = fv_mind_lab::wild::sim::Setup::of(&format!("{R}+{FIXES4}"));
+    assert!(!s.judge && !s.dark && !s.rest2 && !s.fedsplit && !s.bridge.hunters2 && !s.bridge.seeing);
+}
 
 #[test]
 fn r_is_its_parts() { assert!(R.ends_with(R_PARTS) && R.starts_with("once+sight+rh0+cons+free+grow+chores+")); }
@@ -152,7 +164,17 @@ fn pinned() {
     assert_eq!(p[3].1, PIN_NOTE3_AROUSAL, "note 03 arousal pin");
     assert_eq!(p[4].1, PIN_R2, "note 04 R2 pin");
     assert_eq!(p[5].1, PIN_R2_AROUSAL, "note 04 R2 arousal pin");
+    assert_eq!(p[6].1, PIN_R3, "note 05 R3 pin (the arousal schedule)");
+    assert_eq!(p[7].1, PIN_R3_COARSE, "note 05 R3 coarse pin");
+    // Each new mind part and the measure split move the hash on their own (hashed when on).
+    // (`hunters2`, like note 04's bridge parts, changes only what hunters do, which the state holds.)
+    let run = |m: &str| { let mut s = small(m); ticks(&mut s, 120, 1, &(0..small(m).people()).collect::<Vec<_>>()); s.state_hash() };
+    let r2 = format!("{MODE}+{R_PARTS}+{FIXES4}+arousal2");
+    let base = run(&r2);
+    for part in FIXES5.split('+').filter(|p| *p != "hunters2") { assert_ne!(run(&format!("{r2}+{part}")), base, "{part} is hashed when on"); }
 }
+const PIN_R3: u64 = 0x5036cad8d469c7aa;
+const PIN_R3_COARSE: u64 = 0x026c3c1b1044db1e;
 const PIN_R2: u64 = 0x2a5e45ee7be89979;
 const PIN_R2_AROUSAL: u64 = 0x22631923d2edb799;
 const PIN_NOTE3: u64 = 0x54aee23c232fa4f6;

@@ -335,6 +335,24 @@ pub struct Config {
     /// something again; a place is judged by all its remembered sources (the nearest one not
     /// found empty), not only the nearest. Off: only what is in view now counts (note 03).
     pub empty_memory: bool,
+    /// Long sims, note 05 (12.42): **a source is judged only when it can be seen.** With
+    /// `empty_memory`, a thing in sight whose contents the senses can't make out (a bush too far
+    /// off to see its fruit: `Seeing::unclear`) is neither noted empty nor cleared, and a spot is
+    /// noted empty for having nothing in sight only when it lies within the sight I have now
+    /// (`Seeing::sight`: daylight, or as far as I can see in the dark). The desperate floor's
+    /// "nothing to give here now" reads the same way. Off: note 04's rule.
+    pub judge_by_sight: bool,
+    /// Long sims, note 05 (12.42): **darkness isn't evidence.** Day learning lowers what a place
+    /// near me is expected to hold only when the place lies within the sight I have now
+    /// (`Seeing::sight`), so not seeing something there is real evidence. Off: within 4 cells,
+    /// light or dark.
+    pub dark_no_evidence: bool,
+    /// Long sims, note 05 (12.42): **sleep wins when exhausted.** At fatigue `REST_YIELD_FULL` or
+    /// more (where `desperate_rest` has already taken the desperate floor away), an appetite of
+    /// `WAKE_HUNGER` or more no longer keeps the mind up: after danger, and eating or drinking
+    /// what is within reach, it sleeps where it is, and the need doesn't wake the nap. For every
+    /// appetite alike. Off: such a mind gets neither the floor nor sleep (review 04, finding 4).
+    pub exhausted_sleeps: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -358,12 +376,15 @@ impl std::hash::Hash for Config {
         if self.desperate { 0x81u8.hash(h); }
         if self.desperate_rest { 0x82u8.hash(h); }
         if self.empty_memory { 0x83u8.hash(h); }
+        if self.judge_by_sight { 0x84u8.hash(h); }
+        if self.dark_no_evidence { 0x85u8.hash(h); }
+        if self.exhausted_sleeps { 0x86u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -383,7 +404,8 @@ pub const THINK_V2_DEFAULT: bool = true;
 pub const DESPERATE_AT: i32 = 600;
 pub const DESPERATE_PULL: i64 = 4000;
 /// `Config::desperate_rest`: the desperate floor starts to yield to tiredness at this fatigue, and
-/// is gone at `REST_YIELD_FULL` (an evening's drowsiness reaches 900 about 3 hours after dusk).
+/// is gone at `REST_YIELD_FULL` (an evening's drowsiness reaches 850 three hours after dusk, and
+/// its cap of 900 twenty minutes later).
 pub const REST_YIELD_FROM: i32 = 600;
 pub const REST_YIELD_FULL: i32 = 850;
 /// `Config::empty_memory`: at most this many sources are remembered as found empty (the oldest
@@ -737,6 +759,25 @@ pub struct Mind<S: Store = Runtime> {
     /// (kind, x, y in the mind's map), oldest first, until seen with something again. Hashed only
     /// when non-empty.
     pub found_empty: Vec<(u8, i32, i32)>,
+    /// Long sims, note 05: what the senses can and can't judge this think (set by the layer that
+    /// feeds the mind just before it thinks, and cleared after; read only with
+    /// `Config::judge_by_sight` or `dark_no_evidence`). Transient: not hashed or saved.
+    pub seeing: Seeing,
+}
+
+/// `Seeing::covers`: half a cell's diagonal, in thousandths of a cell.
+pub const CELL_SLACK: i64 = 707;
+/// Long sims, note 05 (12.42): what seeing can judge now. `sight`: how far I can see now, in
+/// thousandths of a cell (daylight sight shrinking with the light; 0 in the dark); `unclear`:
+/// the ids of things in sight whose contents can't be made out from here (sorted).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seeing { pub sight: i32, pub unclear: Vec<u32> }
+impl Seeing {
+    /// Is a spot `d2` square cells away within the sight I have now? A spot in my map is a cell,
+    /// so it may lie up to `CELL_SLACK` thousandths of a cell further off than its centre: the
+    /// whole of it must be in sight (in the dark, not even my own cell is).
+    pub fn covers(&self, d2: i32) -> bool { self.sight > 0 && (((d2.max(0) as u64) * 1_000_000).isqrt() as i64 + CELL_SLACK) <= self.sight as i64 }
+    pub fn unclear(&self, id: u32) -> bool { self.unclear.binary_search(&id).is_ok() }
 }
 
 /// Round 2, stage 4 (9.1): **a procedure is an option in choice.** A layer around the mind (the
@@ -850,7 +891,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![],
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(),
         };
         m.young_from = m.store.len() as u32;
         for &(pi, k) in &sp.expect { m.expect[pi][key(k, false)] = 900; }
@@ -878,7 +919,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone() }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone() }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -1321,7 +1362,8 @@ impl<S: Store> Mind<S> {
         // Round 2 (9.8): standing somewhere it knows no place, at a dormant place: revisiting is a cue.
         if self.learn && !self.cold.is_empty() && self.place_index_at(fx.x, fx.y).is_none() { self.revive_place_at(fx.x, fx.y); }
         if self.napping {
-            let woken = self.perceive(s).iter().any(|p| p.error >= IGNORE_BELOW) || fx.pain > self.prev_pain || self.appetite(&fx) >= WAKE_HUNGER;
+            let exhausted = self.cfg.exhausted_sleeps && self.mods.fatigue >= REST_YIELD_FULL;
+            let woken = self.perceive(s).iter().any(|p| p.error >= IGNORE_BELOW) || fx.pain > self.prev_pain || (self.appetite(&fx) >= WAKE_HUNGER && !exhausted);
             if woken || self.mods.fatigue < WAKE_AT { self.napping = false; } else {
                 self.consol.last_units = 0;
                 self.consolidate(SLEEP_BUDGET * dt as i64, true);
@@ -1884,9 +1926,11 @@ impl<S: Store> Mind<S> {
                     if at.peek().is_none() { if kinds.iter().any(|&k| found_empty(k, px, py)) { continue; } (px, py) }
                     else { match at.find(|t| !t.4) { Some(t) => (t.2, t.3), None => continue } }
                 } else { things.iter().find(|t| t.0 == pi).map_or((px, py), |t| (t.2, t.3)) };
-                let at = |e: &Seen| kinds.contains(&(e.kind as usize)) && (e.x - tx).abs().max((e.y - ty).abs()) <= 1;
+                // (`Config::judge_by_sight`: only what can be judged from here counts.)
+                let judge = self.cfg.judge_by_sight;
+                let at = |e: &Seen| kinds.contains(&(e.kind as usize)) && (e.x - tx).abs().max((e.y - ty).abs()) <= 1 && !(judge && self.seeing.unclear(e.id));
                 let (seen_any, seen_ok) = s.seen.iter().filter(|e| at(e)).fold((false, false), |a, e| (true, a.1 || e.available));
-                let here = (tx - fx.x).abs().max((ty - fx.y).abs()) <= 1;
+                let here = (tx - fx.x).abs().max((ty - fx.y).abs()) <= 1 && (!judge || self.seeing.covers(d2(tx, ty, fx.x, fx.y)));
                 if (seen_any || here) && !seen_ok { continue; }
                 let p = self.place_nodes[pi];
                 match out.binary_search_by_key(&p, |x| x.0) { Ok(k) => if fl > out[k].1 { out[k] = (p, fl, (tx, ty)) }, Err(k) => out.insert(k, (p, fl, (tx, ty))) }
@@ -1906,22 +1950,29 @@ impl<S: Store> Mind<S> {
         let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| self.kinds[k].edible && wants.contains(&self.kinds[k].concept)).collect();
         if kinds.is_empty() { return; }
         let near = |ax: i32, ay: i32, bx: i32, by: i32| (ax - bx).abs().max((ay - by).abs()) <= 1;
+        // (`Config::judge_by_sight`: a thing whose contents I can't make out from here tells me
+        // nothing, either way; a spot with nothing in sight is judged only within my sight now,
+        // and not while something there can't be made out.)
+        let judge = self.cfg.judge_by_sight;
+        let seeing = if judge { self.seeing.clone() } else { Seeing::default() };
+        let unclear = |id: u32| judge && seeing.unclear(id);
+        let fx = s.body;
+        let judged_spot = |k: usize, x: i32, y: i32| !judge || (seeing.covers(d2(x, y, fx.x, fx.y)) && !s.seen.iter().any(|e| e.kind as usize == k && unclear(e.id) && near(e.x, e.y, x, y)));
         let mut add: Vec<(u8, i32, i32)> = vec![];
-        for e in s.seen.iter().filter(|e| kinds.contains(&(e.kind as usize))) {
+        for e in s.seen.iter().filter(|e| kinds.contains(&(e.kind as usize)) && !unclear(e.id)) {
             if e.available { self.found_empty.retain(|f| !(f.0 == e.kind && near(f.1, f.2, e.x, e.y))); } else { add.push((e.kind, e.x, e.y)); }
         }
-        let fx = s.body;
-        let ok_here = |k: usize, x: i32, y: i32| s.seen.iter().any(|e| e.kind as usize == k && e.available && near(e.x, e.y, x, y));
+        let ok_here = |k: usize, x: i32, y: i32| s.seen.iter().any(|e| e.kind as usize == k && e.available && !unclear(e.id) && near(e.x, e.y, x, y));
         for (k, &(_, n)) in self.entity_nodes.iter().enumerate() {
             let kd = self.entity_kinds[k] as usize;
             if !kinds.contains(&kd) { continue; }
             let Some(a) = self.store.anchor(n) else { continue };
             let (x, y) = a.xy();
-            if near(x, y, fx.x, fx.y) && !ok_here(kd, x, y) { add.push((kd as u8, x, y)); }
+            if near(x, y, fx.x, fx.y) && !ok_here(kd, x, y) && judged_spot(kd, x, y) { add.push((kd as u8, x, y)); }
         }
         for (pi, px, py) in self.learnt_places() {
             if !near(px, py, fx.x, fx.y) { continue; }
-            for &k in &kinds { if self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !ok_here(k, px, py) { add.push((k as u8, px, py)); } }
+            for &k in &kinds { if self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !ok_here(k, px, py) && judged_spot(k, px, py) { add.push((k as u8, px, py)); } }
         }
         for f in add {
             if self.found_empty.iter().any(|g| g.0 == f.0 && near(g.1, g.2, f.1, f.2)) { continue; }
@@ -1985,6 +2036,11 @@ impl<S: Store> Mind<S> {
                     return (Action::Eat { entity: p.entity }, format!("eat {}", name(p.node)), vec![]);
                 }
             }
+        }
+        // (`Config::exhausted_sleeps`, 12.42: exhausted while a need presses, sleep wins over
+        // going for it. Danger and what is within reach to eat or drink come first, above.)
+        if self.cfg.exhausted_sleeps && !self.skip_sleep && self.mods.fatigue >= REST_YIELD_FULL && self.appetite(&fx) >= WAKE_HUNGER {
+            return (Action::Sleep, format!("exhausted (fatigue {}) with a pressing need: sleep wins", self.mods.fatigue), vec![]);
         }
         let here = self.place_nodes.iter().copied().find(|&p| f.anchor(p).is_some_and(|a| { let (x, y) = a.xy(); (x - fx.x).abs().max((y - fx.y).abs()) <= 1 }));
         let top = ws.first().map(|&n| act(n)).unwrap_or(1).max(1);
@@ -2249,7 +2305,8 @@ impl<S: Store> Mind<S> {
             seen.extend(percepts.iter().filter(|p| p.place == Some(pi)).map(|p| key(p.kind, p.approaching)));
             seen.sort_unstable(); seen.dedup();
             let e = &mut self.expect[pi];
-            if d <= 16 { for (k, x) in e.iter_mut().enumerate() { if seen.binary_search(&k).is_err() { *x -= *x / 64; } } }
+            // (`Config::dark_no_evidence`: only where I can see now; not seeing it in the dark says nothing.)
+            if d <= 16 && (!self.cfg.dark_no_evidence || self.seeing.covers(d)) { for (k, x) in e.iter_mut().enumerate() { if seen.binary_search(&k).is_err() { *x -= *x / 64; } } }
             for &k in &seen { e[k] += (1000 - e[k]) / 32; }
         }
     }

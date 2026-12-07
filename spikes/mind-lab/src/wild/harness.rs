@@ -90,6 +90,12 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
             for (_, old) in checkpoints(&o.dir).into_iter().skip(o.keep.max(1)) { let _ = fs::remove_file(old); }
             last_ck = Some((day, s.state_hash()));
             status(&s, day, last_ck, month0);
+            // A line a checkpoint in `months.csv` (measures of the run's cost, never read back).
+            let mem = |k: &str| fs::read_to_string("/proc/self/status").ok().and_then(|t| t.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|x| x.parse::<u64>().ok())).unwrap_or(0);
+            let path = o.dir.join("months.csv");
+            let head = if path.exists() { "" } else { "day,alive,wall_s,process_cpu_s,threads,rss_kb,peak_rss_kb,checkpoint_bytes,started_at_day\n" };
+            let line = format!("{head}{day},{},{:.1},{:.1},{},{},{},{},{}\n", l.alive, t0.elapsed().as_secs_f64(), super::sim::process_cpu_ns() as f64 / 1e9, o.threads, mem("VmRSS:"), mem("VmHWM:"), b.len(), day0);
+            if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) { use std::io::Write; let _ = f.write_all(line.as_bytes()); }
             month0 = (l.meals, l.drinks, day);
         } else { status(&s, day, last_ck, month0); }
     }

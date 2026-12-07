@@ -26,7 +26,7 @@
 
 use super::fixed::{along, bearing, dist};
 use super::sense::*;
-use crate::mind::{Action, Sense};
+use crate::mind::{Action, Seeing, Sense};
 use crate::people::api::{tod_of, Light, SENSED_LIGHT};
 use crate::people::person::Person;
 use crate::people::sound::{LOW, SHOUT, SPEAK, WHISPER};
@@ -95,7 +95,13 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     pub night2: bool,
     /// Note 04 (`hunters`): the hunting practice (`hunt_practice`), a hand-written world-side rule
     /// for people with the hunter's job.
-    pub hunters: bool }
+    pub hunters: bool,
+    /// Note 05 (`hunters2`, with `hunters`): the hunting practice yields to the mind's own choice
+    /// when hungry as well as thirsty, and takes meat only to its own village's larder.
+    pub hunters2: bool,
+    /// Note 05 (with `judge` or `dark`): tell the mind what its seeing can judge before it thinks
+    /// (`mind::Seeing`: how far it can see now, and what in sight it can't make out).
+    pub seeing: bool }
 
 /// Note 03: jobs (seeded per person with `jobs`).
 pub const JOB_NONE: u8 = 0;
@@ -587,15 +593,36 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     // How far the mind expects to see now (cells): its daylight sight, shrinking in dim light, so
     // it isn't surprised by what darkness hides.
     v.p.m.geo.sight = (SIGHT_DAY * (light.level * 3).min(1000) / 1000).max(1);
+    if cfg.seeing { v.p.m.seeing = seeing(v, f); }
     let e = match cfg.sched { Sched::Events => MAX_GAP, Sched::Arousal => CALM_GAP, Sched::Coarse => 1 };
     if let Some(l) = v.p.village.as_mut() { l.every = 1; l.base_every = e; }
     if cfg.sched != Sched::Coarse { v.p.m.phase = (e - tick % e) % e; }
     SENSED_LIGHT.with(|c| c.set(Some(light)));
     let deed = crate::village::life::think(&mut v.p, &v.scene);
     SENSED_LIGHT.with(|c| c.set(None));
+    if cfg.seeing { v.p.m.seeing = Seeing::default(); }
     let d = translate(v, deed, f, cfg);
     if cfg.sched == Sched::Arousal { v.mental.ext.last_act = d.act; }
     Some(d)
+}
+
+/// Note 05 (12.42): what this mind's seeing can judge now, from its senses only. How far it can
+/// see: its daylight sight (`SIGHT_DAY`, a belief), shrinking in dim light to nothing in the dark,
+/// halved in heavy rain, and nothing when the feed came while asleep; in thousandths of a cell. What it can't make out: things in view
+/// whose look carries no reading of what they hold (a plant too far off to see its fruit).
+fn seeing(v: &Villager, f: &Feed) -> Seeing {
+    let level = (f.light.level as i32 * 3).min(1000);
+    let mut sight = SIGHT_DAY * 1000 * level / 1000;
+    if f.air.rain > 300 { sight /= 2; }
+    // (Eyes shut: what this feed brought was sensed asleep, so nothing in it was seen.)
+    if f.body.asleep { sight = 0; }
+    let mut unclear: Vec<u32> = v.mental.known.iter().filter(|k| k.view && k.id != 0 && !contents_seen(&k.look)).map(|k| k.id).collect();
+    unclear.sort_unstable(); unclear.dedup();
+    Seeing { sight, unclear }
+}
+/// Does this look say what the thing holds (fruit on a plant, meat on a carcass, water in a pool)?
+fn contents_seen(l: &Look) -> bool {
+    match l.stuff { Stuff::Leaf | Stuff::Meat => l.fruit.is_some(), Stuff::Water => l.water.is_some(), _ => true }
 }
 
 /// A deed of today's minds, as an act on the interface.
@@ -639,7 +666,7 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
     let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
     if f.body.skin { act = carry_water(v, act, f); }
-    if cfg.hunters && v.mental.ext.job == JOB_HUNTER { act = hunt_practice(v, act, f); }
+    if cfg.hunters && v.mental.ext.job == JOB_HUNTER { act = hunt_practice(v, act, f, cfg.hunters2); }
     act = wander(v, act, f);
     if cfg.arousal2 { v.ext2.rule_act = act != mind_act; }
     // Night falls on the body: some hours into the dark, a body not fleeing, eating or drinking
@@ -706,13 +733,15 @@ fn carry_water(v: &mut Villager, act: Act, f: &Feed) -> Act {
 /// is in view); one with nothing better to do walks towards a herd in view, or else to where its
 /// home herd keeps in winter or in summer, in turn (seeded know-how, `MentalExt2::grounds`).
 /// Fleeing, eating, drinking, sleep, and a walk while thirst is pressing come first.
-fn hunt_practice(v: &mut Villager, act: Act, f: &Feed) -> Act {
-    let thirsty = v.mental.needs[0] >= HUNT_THIRST;
-    let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !thirsty);
+/// (`hunters2`, note 05: hunger as well as thirst leaves the mind's own walks alone, and meat goes
+/// only to the larder its founding named as its village's, `BUSH0`.)
+fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool) -> Act {
+    let pressing = v.mental.needs[0] >= HUNT_THIRST || (two && v.mental.needs[1] >= HUNT_THIRST);
+    let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
     if !free { return act; }
     let m = &mut v.mental;
     if f.body.meat_kj > 0 {
-        let larder = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 1;
+        let larder = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 1 && (!two || k.id == crate::village::runs::BUSH0);
         let Some(ld) = m.known.iter().filter(larder).min_by_key(|k| (!k.view, k.secs, k.h)) else { return act };
         m.stats.chores += 1;
         return if ld.view && (ld.secs as i64) <= 20 { Act::PutDown } else { Act::WalkTo(ld.h) };

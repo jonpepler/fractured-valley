@@ -8,15 +8,11 @@
 //! with the machine's load at the start and end. `DAILY=1` prints a line a day.
 //! Prints one human-readable block and a last `csv,` line (mode, seed, the numbers).
 use fv_mind_lab::wild::sense::{Outcome, Posture};
-use fv_mind_lab::wild::sim::{thread_cpu_ns, Sim, Spec, FIXES4, NEEDS, R};
+use fv_mind_lab::wild::sim::{thread_cpu_ns, Sim, Spec, NEEDS};
 use fv_mind_lab::wild::world::{Cause, Target, What, DAY_S, TICK};
 use fv_mind_lab::wild::bridge::{JOB_FIRE, JOB_WOOD};
 
-fn expand(mode: &str) -> String {
-    let (head, rest) = mode.split_once('+').map_or((mode, ""), |(a, b)| (a, b));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), _ => return mode.to_string() };
-    if rest.is_empty() { base } else { format!("{base}+{rest}") }
-}
+fn expand(mode: &str) -> String { fv_mind_lab::wild::sim::expand_mode(mode) }
 fn load() -> String { std::fs::read_to_string("/proc/loadavg").map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" ")).unwrap_or_default() }
 
 fn main() {
@@ -43,6 +39,10 @@ fn main() {
     let mut carcasses_eaten: Vec<u64> = vec![];
     let mut win: Option<(f64, u64, u64, u64)> = None; // person-days, thinks, cpu ns, wall ns
     let mut eaten_by = [0i64; 3];
+    // Put into stores, by what: wood into hearths (g), meat into larders (kJ), water into stores (ml).
+    let mut put = [0i64; 3];
+    // Places in play at matched days: per need, the median over people alive that day.
+    let mut inplay_at: Vec<(u32, usize, [usize; 4])> = vec![];
     for d in 1..=days {
         let mut by = [0i64; 3];
         let (mut sl, mut wk) = (0u64, 0u64);
@@ -59,6 +59,7 @@ fn main() {
                             by[k] += kj as i64;
                         }
                         Outcome::Struck { h, .. } => if matches!(s.w.resolve(h), Some(Target::Herd(_))) { strikes += 1; },
+                        Outcome::Fed { h, g } => { let k = match s.w.resolve(h) { Some(Target::Place(q)) => match s.w.places[q].what { What::Larder(_) => 1, What::Store(_) => 2, _ => 0 }, _ => 0 }; put[k] += g as i64; }
                         _ => {}
                     }
                 }
@@ -76,7 +77,13 @@ fn main() {
                 al.iter().map(|b| b.fat).sum::<i64>() / al.len().max(1) as i64 / 1_000_000, al.iter().map(|b| b.dry as i64).sum::<i64>() / al.len().max(1) as i64, s.w.stats.hunts_hit);
         }
         person_days += s.w.bodies.iter().filter(|b| b.alive || b.died.is_some_and(|x| x.0 as u64 >= s.w.day() as u64)).count() as u64;
-        if [10, 30, 60, 90].contains(&d) || d == days { alive_at.push((d, al.len())); }
+        if [10, 30, 60, 90].contains(&d) || d == days {
+            alive_at.push((d, al.len()));
+            let mut per = [vec![], vec![], vec![], vec![]];
+            for (i, u) in s.meas.uses.iter().enumerate() { if !s.w.bodies[i].alive { continue; } for (k, v) in per.iter_mut().enumerate() { v.push(u.iter().filter(|x| x.0 as usize == k && x.2 >= 3).count()); } }
+            let md = |v: &mut Vec<usize>| { v.sort_unstable(); if v.is_empty() { 0 } else { v[v.len() / 2] } };
+            inplay_at.push((d, al.len(), [md(&mut per[0]), md(&mut per[1]), md(&mut per[2]), md(&mut per[3])]));
+        }
         if d == window { win = Some((person_days as f64, s.folk.iter().map(|v| v.mental.stats.thinks).sum(), s.cost.minds_cpu, s.cost.minds)); }
     }
     let wall = t0.elapsed().as_secs_f64();
@@ -120,7 +127,19 @@ fn main() {
     println!("  per person-day: drinks {:.2} meals {:.2} mouthfuls {:.2}, hours at a fire {:.2}", drinks as f64 / pd, meals as f64 / pd, bites as f64 / pd, warm as f64 * TICK as f64 / 3600.0 / pd);
     println!("  hunting: strikes at game {strikes}, kills by people {kills}, kills by predators {}, carcasses people ate from {}, meat eaten {:.0} MJ", s.w.stats.kills_game - kills, carcasses_eaten.len(), kill_kj as f64 / 1000.0);
     println!("  places in play (median, used 3+ times): {}; warmth without fire-tenders and wood-gatherers {}", NEEDS.iter().enumerate().map(|(k, nm)| format!("{nm} {}", med(&mut inplay[k].clone()))).collect::<Vec<_>>().join(", "), med(&mut warm_mind));
-    println!("  fire: wood fed {fed_kg} kg, chores {chores}, hearths lit at the end {lit_hearths}/{}", s.w.huts.len());
+    println!("  places in play at matched days (median over people alive that day; water, food, warmth, shelter): {}", inplay_at.iter().map(|(d, n, v)| format!("day {d} ({n} alive) {}/{}/{}/{}", v[0], v[1], v[2], v[3])).collect::<Vec<_>>().join("; "));
+    println!("  fire: wood fed {} kg (the run measure 'wood fed': {fed_kg} units), meat put into larders {:.0} MJ, water put into stores {:.0} l; chores {chores}, hearths lit at the end {lit_hearths}/{}", put[0] / 1000, put[1] as f64 / 1000.0, put[2] as f64 / 1000.0, s.w.huts.len());
+    {
+        // Deaths by village (wanderers last), with the village's people.
+        let nv = s.w.huts.len();
+        let mut by = vec![[0u32; 6]; nv + 1];
+        for (i, b) in s.w.bodies.iter().enumerate() {
+            let v = if s.home[i] == u8::MAX { nv } else { s.home[i] as usize };
+            by[v][5] += 1;
+            if let Some((_, c)) = b.died { by[v][match c { Cause::Cold => 0, Cause::Hunger => 1, Cause::Thirst => 2, Cause::Fire => 3, Cause::Predator => 4 }] += 1; }
+        }
+        println!("  deaths by village (of its people: cold/hunger/thirst/fire/predator): {}", by.iter().enumerate().map(|(v, x)| format!("{}{} of {}: {}/{}/{}/{}/{}", if v == nv { "wanderers" } else { "v" }, if v == nv { String::new() } else { v.to_string() }, x[5], x[0], x[1], x[2], x[3], x[4])).collect::<Vec<_>>().join("; "));
+    }
     println!("  thinks per person-day {:.0}; minds CPU {:.1} s (wall {:.1} s), run CPU {:.1} s, wall {:.1} s; minds CPU per person-year {:.2} s; load {load0} -> {}", thinks as f64 / pd, mind_cpu, mind_wall, cpu_all, wall, mind_cpu / pyears, load());
     if let Some((wpd, wth, wcpu, wwall)) = win {
         println!("  window days 1-{window}: {:.0} person-days, thinks per person-day {:.0}, minds CPU per person-year {:.2} s (wall {:.2} s)", wpd, wth as f64 / wpd, wcpu as f64 / 1e9 / (wpd / 365.0), wwall as f64 / 1e9 / (wpd / 365.0));

@@ -246,3 +246,25 @@ cargo run --release --example wild_walks -- R2 SEED FROM DAYS   # why people wal
 cargo run --release --example wild_hunt -- R2 SEED DAYS         # what hunters do, and each kill
 TURN=2,1024 cargo run --release --example wild_fire -- MODE 8 60 900   # a wind change after 2 hours
 ```
+
+**Note 05 (seeing decides what's known, 12.42).** More mode parts, each off by default and hashed
+only when on; `wild::sim::FIXES5` is them together, and **R3** (`wild::sim::r3()`, R2 + `FIXES5` +
+`arousal2`: the arousal schedule is the trials' default) and its coarse variant (`r3_coarse()`) are
+pinned, and in the threads, resume and books tests. Mode labels `R3` and `R3C` expand in the
+examples (`wild::sim::expand_mode`).
+
+| Part | Kind | What |
+|---|---|---|
+| `judge` | mind (`Config::judge_by_sight`) | with `empty`: a source is noted empty, or cleared, only when it can be judged: a thing in sight whose contents can't be made out (a plant beyond fruit sight) counts for neither, and a spot with nothing in sight counts only within the sight I have now (`mind::Seeing`, set by the bridge before each think: daylight sight shrinking to nothing in the dark, halved in heavy rain) |
+| `dark` | mind (`Config::dark_no_evidence`) | day learning lowers a nearby place's expectations only when the place is within the sight I have now |
+| `rest2` | mind (`Config::exhausted_sleeps`) | exhausted (fatigue 850+) with an appetite of 900+, the mind sleeps (after danger and eating what's in reach) |
+| `hunters2` | hand-written practice | the hunting practice yields to the mind's walks when hungry as well as thirsty, and takes meat only to its own village's larder |
+| `fedsplit` | measure | wood fed counted apart from meat put into larders and water into stores |
+
+```bash
+cargo run --release --example wild_seeing -- R3 SEED DAYS [THREADS] [FROM]   # empty notings against the truth, the rest gap, hunters' meat, dawn expectations
+cargo run --release --example wild_months -- RUN_DIR                          # a long run month by month, from its checkpoints (long_run --keep 99)
+```
+
+`long_run --world wild` also appends a line a checkpoint to `months.csv` in the run directory
+(alive, wall and process CPU seconds, threads, memory, checkpoint size).

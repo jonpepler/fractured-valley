@@ -49,6 +49,11 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// Note 04 (12.41): the floor yields to tiredness (`mind::Config::desperate_rest`, part
     /// `rest`); a source found empty stays empty until seen full (`empty_memory`, part `empty`).
     pub rest: bool, pub empty: bool,
+    /// Note 05 (12.42): judge a source only when it can be seen (`mind::Config::judge_by_sight`,
+    /// part `judge`); darkness isn't evidence (`dark_no_evidence`, part `dark`); sleep wins when
+    /// exhausted (`exhausted_sleeps`, part `rest2`); wood fed counted apart from meat and water put
+    /// into stores (part `fedsplit`, a measure).
+    pub judge: bool, pub dark: bool, pub rest2: bool, pub fedsplit: bool,
     /// Note 03, seeded know-how (12.36), as ordinary beliefs that can drift and be lost:
     pub know: Know }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
@@ -70,7 +75,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, know: Know::default() };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, know: Know::default() };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -93,6 +98,11 @@ impl Setup {
                 "flee2" => s.bridge.flee2 = true,
                 "night2" => s.bridge.night2 = true,
                 "hunters" => { s.sw.hunters = true; s.bridge.hunters = true; }
+                "hunters2" => s.bridge.hunters2 = true,
+                "judge" => s.judge = true,
+                "dark" => s.dark = true,
+                "rest2" => s.rest2 = true,
+                "fedsplit" => s.fedsplit = true,
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
                 "fire2" => s.sw.fire2 = true,
@@ -114,6 +124,7 @@ impl Setup {
         }
         if s.know.night { s.bridge.no_night = true; }
         s.bridge.jobs = s.know.jobs;
+        s.bridge.seeing = s.judge || s.dark;
         s
     }
 }
@@ -126,7 +137,7 @@ pub const NEED_SHELTER: u8 = 3;
 pub const NEEDS: [&str; 4] = ["water", "food", "warmth", "shelter"];
 
 /// The measures (world truth, never read by a mind).
-#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Measures {
     /// Per person: (need, place handle, uses), sorted.
     pub uses: Vec<Vec<(u8, u64, u32)>>,
@@ -141,6 +152,18 @@ pub struct Measures {
     /// Flights the mind chose; wood fed and fires lit (and failed).
     pub flee_mind: Vec<u32>, pub fed_g: Vec<i64>, pub lit: Vec<u32>, pub lit_failed: Vec<u32>,
     pub day: u32,
+    /// Note 05 (`fedsplit`): meat put into larders (kJ) and water into stores (ml), kept out of
+    /// `fed_g` (then wood only). Empty, and not hashed, in other modes.
+    pub fed_meat_kj: Vec<i64>, pub fed_water_ml: Vec<i64>,
+}
+impl Hash for Measures {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        // (As the derive did, field by field; note 05's split only when in use.)
+        self.uses.hash(h); self.bites.hash(h); self.meals.hash(h); self.drinks.hash(h); self.warm.hash(h); self.ate_last.hash(h); self.met.hash(h); self.stranger_days.hash(h);
+        self.trips.hash(h); self.visiting.hash(h); self.fire_days.hash(h); self.pred_days.hash(h); self.cold_days.hash(h); self.today.hash(h); self.stranger_today.hash(h);
+        self.flee_mind.hash(h); self.fed_g.hash(h); self.lit.hash(h); self.lit_failed.hash(h); self.day.hash(h);
+        if !self.fed_meat_kj.is_empty() { 0xfe_u8.hash(h); self.fed_meat_kj.hash(h); self.fed_water_ml.hash(h); }
+    }
 }
 
 /// Wall-clock costs (never saved or hashed), nanoseconds; and the minds' CPU time (on one thread
@@ -160,6 +183,17 @@ pub fn thread_cpu_ns() -> u64 {
 }
 #[cfg(not(target_os = "linux"))]
 pub fn thread_cpu_ns() -> u64 { 0 }
+/// CPU time this whole process has run (ns, all threads), as `thread_cpu_ns`; 0 elsewhere.
+#[cfg(target_os = "linux")]
+pub fn process_cpu_ns() -> u64 {
+    extern "C" { fn clock_gettime(clk: i32, tp: *mut [i64; 2]) -> i32; }
+    let mut t = [0i64; 2];
+    // CLOCK_PROCESS_CPUTIME_ID is 2 on Linux.
+    let ok = unsafe { clock_gettime(2, &mut t) } == 0;
+    if ok { (t[0] as u64) * 1_000_000_000 + t[1] as u64 } else { 0 }
+}
+#[cfg(not(target_os = "linux"))]
+pub fn process_cpu_ns() -> u64 { 0 }
 
 #[derive(Clone, Debug)]
 pub struct Sim {
@@ -190,6 +224,22 @@ pub const R_PARTS: &str = "lakes+touch+desperate+food2+fire2+knowwater+jobs+well
 /// it added almost no sleep and people lay down far from shelter, and ten died of cold in 30 days
 /// against one.)
 pub const FIXES4: &str = "hunt2+rest+empty+fire3+larder2+flee2+hunters";
+/// Note 05's fixes (12.42), each a mode part: a source judged only when it can be seen (`judge`),
+/// darkness not lowering expectations (`dark`), sleep winning when exhausted (`rest2`), hunting
+/// yielding to hunger and taking meat only home (`hunters2`), and wood fed counted apart from meat
+/// and water (`fedsplit`, a measure). **R3** is R2 + these with the arousal schedule (`arousal2`,
+/// the trials' default, 12.42): `R3_COARSE` + `arousal2`; `R3_COARSE` keeps today's coarse tick.
+pub const FIXES5: &str = "judge+dark+rest2+hunters2+fedsplit";
+pub fn r3_coarse() -> String { format!("{R}+{FIXES4}+{FIXES5}") }
+pub fn r3() -> String { format!("{}+arousal2", r3_coarse()) }
+/// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
+/// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
+/// (R3 on the coarse tick); the rest is added as parts.
+pub fn expand_mode(label: &str) -> String {
+    let (head, rest) = label.split_once('+').unwrap_or((label, ""));
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), _ => return label.to_string() };
+    if rest.is_empty() { base } else { format!("{base}+{rest}") }
+}
 
 /// `seednight`: the weight of the seeded links from the evening and night to rest and the camp.
 pub const NIGHT_SEED: i32 = 600;
@@ -233,7 +283,8 @@ impl Sim {
         if s.sw.wells != 0 { for i in 0..n { w.ext.skin[i] = folk[i].mental.ext.job == bridge::JOB_CARRIER; } }
         let meas = Measures { uses: vec![vec![]; n], bites: vec![0; n], meals: vec![0; n], drinks: vec![0; n], warm: vec![0; n], ate_last: vec![false; n], met: vec![], stranger_days: vec![0; n],
             trips: vec![0; n], visiting: vec![-1; n], fire_days: vec![0; n], pred_days: vec![0; n], cold_days: vec![0; n], today: vec![0; n], stranger_today: vec![false; n],
-            flee_mind: vec![0; n], fed_g: vec![0; n], lit: vec![0; n], lit_failed: vec![0; n], day: w.day() };
+            flee_mind: vec![0; n], fed_g: vec![0; n], lit: vec![0; n], lit_failed: vec![0; n], day: w.day(),
+            fed_meat_kj: if s.fedsplit { vec![0; n] } else { vec![] }, fed_water_ml: if s.fedsplit { vec![0; n] } else { vec![] } };
         Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default() }
     }
 
@@ -295,7 +346,11 @@ impl Sim {
                 match *o {
                     Outcome::Ate { h, .. } => { m.bites[i] += 1; ate = true; use_(NEED_FOOD, h.0, &mut m.uses[i]); }
                     Outcome::Drank { h, ml } if ml > 0 => { m.drinks[i] += 1; use_(NEED_WATER, h.0, &mut m.uses[i]); }
-                    Outcome::Fed { g, .. } => m.fed_g[i] += g as i64,
+                    Outcome::Fed { h, g } => {
+                        // (`fedsplit`: meat into a larder and water into a store aren't wood.)
+                        let into = if m.fed_meat_kj.is_empty() { None } else { match w.resolve(h) { Some(world::Target::Place(q)) => Some(w.places[q].what), _ => None } };
+                        match into { Some(What::Larder(_)) => m.fed_meat_kj[i] += g as i64, Some(What::Store(_)) => m.fed_water_ml[i] += g as i64, _ => m.fed_g[i] += g as i64 }
+                    }
                     Outcome::Lit { caught, .. } => if caught { m.lit[i] += 1 } else { m.lit_failed[i] += 1 },
                     _ => {}
                 }
@@ -491,6 +546,9 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
     p.m.cfg.desperate = s.desperate;
     p.m.cfg.desperate_rest = s.rest;
     p.m.cfg.empty_memory = s.empty;
+    p.m.cfg.judge_by_sight = s.judge;
+    p.m.cfg.dark_no_evidence = s.dark;
+    p.m.cfg.exhausted_sleeps = s.rest2;
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
     let job = if !s.know.jobs || wanderer { bridge::JOB_NONE } else {
         let carries = s.sw.wells != 0 && !world::village_well(seed, s.sw.wells, k);

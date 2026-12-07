@@ -113,7 +113,7 @@ fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
 inplace!(Villager { p, scene, mental } skip { ext2 });
-fresh!(Measures { uses, bites, meals, drinks, warm, ate_last, met, stranger_days, trips, visiting, fire_days, pred_days, cold_days, today, stranger_today, flee_mind, fed_g, lit, lit_failed, day });
+inplace!(Measures { uses, bites, meals, drinks, warm, ate_last, met, stranger_days, trips, visiting, fire_days, pred_days, cold_days, today, stranger_today, flee_mind, fed_g, lit, lit_failed, day } skip { fed_meat_kj, fed_water_ml });
 impl Ck for Sim {
     fn ck(&mut self, c: &mut Cx) {
         self.w.ck(c); self.folk.ck(c); self.meas.ck(c);
@@ -122,6 +122,8 @@ impl Ck for Sim {
             self.w.ext2.ck(c);
             for v in self.folk.iter_mut() { v.ext2.ck(c); v.p.m.found_empty.ck(c); }
         }
+        // Note 05's measure split, only for a mode that uses it.
+        if self.setup.fedsplit { self.meas.fed_meat_kj.ck(c); self.meas.fed_water_ml.ck(c); }
     }
     fn blank() -> Option<Self> { None }
 }
