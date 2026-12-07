@@ -246,9 +246,11 @@ impl Default for Params {
     fn default() -> Params { Params { reflux: true, regrid_every: 2, keep: 3, buffer: 1, tags: Tags::default(), fixed: None, order: Order::Canonical, sparse: false, ring: 1, tol: DEFAULT_TOL } }
 }
 
-/// One face between a refined cell and a ghost, seen from the refined cell.
+/// One face between a refined cell and a ghost, seen from the refined
+/// cell: the cells' world indices, the ghost's coarse cell, the refined
+/// cell's place, and the face (axis, −1 or +1).
 #[derive(Clone, Copy, Debug)]
-struct Edge { fine: u32, ghost: u32, c: u32, x: u16, y: u16, z: u16, axis: u8, dir: i8 }
+pub struct Edge { pub fine: u32, pub ghost: u32, pub c: u32, pub x: u16, pub y: u16, pub z: u16, pub axis: u8, pub dir: i8 }
 
 /// What a coarse cell's faces need of it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1424,6 +1426,25 @@ impl Levels {
     }
 
     // ───────────────────────────────────────────── the fine phases
+
+    /// The faces between refined cells and ghosts (for a port of
+    /// [`Levels::diffuse`] and [`Levels::advect`]).
+    pub fn edge_faces(&self) -> &[Edge] { &self.edges }
+
+    /// What [`Levels::allowance`] is made of for coarse cell `c`: its gas
+    /// the edge may take (`coarse × EDGE_SHARE_16 / 16`, not below 0), what
+    /// the edge has pulled from it this coarse step, and its ghosts (at
+    /// least 1). The allowance is `max(share − pulled, 0) / ghosts`.
+    pub fn allowance_parts(&self, c: usize) -> ([i64; GASES], [i64; GASES], i64) {
+        (core::array::from_fn(|k| self.coarse[c][k].max(0) * EDGE_SHARE_16 / 16), self.pulled[c], self.ghosts_of[c].max(1) as i64)
+    }
+
+    /// Whether the levels are a generated world's.
+    pub fn generated(&self) -> bool { self.gen.is_some() }
+
+    /// Books the ghost side `d` of an edge face's flux into coarse cell `c`
+    /// (as [`Levels::diffuse`] and [`Levels::advect`] do).
+    pub fn book_edge(&mut self, c: usize, d: &Cell) { self.book(c, d) }
 
     /// Each gas's budget left for pulls from coarse cell `c`, per ghost cell.
     fn allowance(&self, c: usize) -> [i64; GASES] {

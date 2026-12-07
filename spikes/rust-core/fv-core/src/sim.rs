@@ -41,6 +41,14 @@ pub enum Need<'a> {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Scheduled { pub tick: u64, pub peer: u16, pub seq: u32, pub command: Command }
 
+/// The levels' diffusion and carrying, done elsewhere (see [`Sim::level_hook`]).
+pub trait LevelPhases: Send {
+    /// As [`crate::levels::Levels::diffuse`].
+    fn diffuse(&mut self, lv: &mut crate::levels::Levels, w: &mut World, vel: &dyn crate::transport::FaceVelocity);
+    /// As [`crate::levels::Levels::advect`], in `steps` sub-steps.
+    fn advect(&mut self, lv: &mut crate::levels::Levels, w: &mut World, vel: &dyn crate::transport::FaceVelocity, steps: i64);
+}
+
 pub struct Sim {
     pub world: World,
     pub flow: Flow,
@@ -60,6 +68,11 @@ pub struct Sim {
     /// Replaces the reaction phase (`chem::react_in`, given the flow). It
     /// must leave the world exactly as `react_in` would.
     pub react_hook: Option<Box<dyn FnMut(&mut World, &Flow) + Send>>,
+    /// With the levels: replaces their diffusion and carrying
+    /// ([`crate::levels::Levels::diffuse`], [`crate::levels::Levels::advect`]),
+    /// e.g. with the GPU's. It must leave the world and the levels exactly
+    /// as those would.
+    pub level_hook: Option<Box<dyn LevelPhases>>,
     /// Replaces the flow's step (`Flow::step`, given the world as diffusion
     /// left it). It must leave the flow exactly as `step` would.
     pub flow_hook: Option<Box<dyn FnMut(&World, &mut Flow) + Send>>,
@@ -139,7 +152,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, lights: Vec::new(), window_boxes: Vec::new() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, lights: Vec::new(), window_boxes: Vec::new() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -327,11 +340,11 @@ impl Sim {
         w.sleep_begin(false);
         for s in due { if !lv.command(w, &mut self.books, s.command) { apply(w, &mut self.books, s.command) } }
         w.sleep_after_commands();
-        timed!(self, 0, lv.diffuse(w, &self.flow));
+        timed!(self, 0, match self.level_hook.as_mut() { Some(h) => h.diffuse(&mut lv, w, &self.flow), None => lv.diffuse(w, &self.flow) });
         timed!(self, 1, if sparse { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_windows(wr, |x, y, z| l.window_cell(wr, x, y, z)) } else { self.flow.step(w) });
         timed!(self, 2, {
             let steps = advect_steps(w, &self.flow, self.advect_steps);
-            lv.advect(w, &self.flow, steps)
+            match self.level_hook.as_mut() { Some(h) => h.advect(&mut lv, w, &self.flow, steps), None => lv.advect(w, &self.flow, steps) }
         });
         timed!(self, 3, chem::react_in(w, &self.flow));
         if let Some(f) = self.flames.as_mut() {
