@@ -21,9 +21,10 @@
 //! air's relative energy into brief 14's enthalpy from ice at 0 K. The
 //! surface water then flows (`Grid::step`) and carries its enthalpy, face
 //! by face, as `Frost::carry` does. The surface water's enthalpy is kept
-//! here in i128 (`water_e`): `Frost::water_e` is i64, which overflows above
-//! ~46 mm of water on a 409.6 m column, and the generated river and lakes
-//! are deeper than that.
+//! here in i128 (`water_e`): `Frost::water_e` was i64, which overflowed
+//! above ~46 mm of water on a 409.6 m column (deeper than the generated
+//! river and lakes). WO8 has since made `Frost`'s enthalpies i128
+//! (fractured-valley 2078988), so this copy can go back into `Frost`.
 //!
 //! **Books, every step, exact (checked in `bin/shower.rs` and the tests):**
 //! - air: m unchanged (closed box); Σe + work = start + from the surface −
@@ -79,8 +80,7 @@ pub struct Shower {
     pub frost: Frost,
     pub soil: Soil,
     /// The surface water's enthalpy from ice at 0 K, µJ, per column. Kept
-    /// in i128 here: `Frost::water_e` is i64, which overflows above ~46 mm
-    /// of water on a 409.6 m column (the generated river and lakes are deeper).
+    /// in i128 here (see the module comment; `Frost` is now i128 too).
     pub water_e: Vec<i128>,
     /// Time of day, ms since midnight (local solar).
     pub t: i64,
