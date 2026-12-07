@@ -720,7 +720,8 @@ fn chores(v: &mut Villager, act: Act, f: &Feed) -> Act {
 /// or walking for a pressing need) gathers at a nut tree in view with nuts on it while the larder
 /// was last seen holding less than
 /// `STORE_GOAL`; or, when free and nuts are about (a nut tree it knows was last seen with nuts),
-/// walks to the nearest nut tree it knows that wasn't last seen bare. A nut tree is told by its
+/// walks to the nearest nut tree it knows that wasn't last seen bare (trees within
+/// `STORE_REACH` of home only). A nut tree is told by its
 /// look (a leafy tree, size 3); nuts only show in autumn, so the practice needs no calendar.
 fn store_food(v: &mut Villager, act: Act, f: &Feed) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST;
@@ -735,7 +736,9 @@ fn store_food(v: &mut Villager, act: Act, f: &Feed) -> Act {
     }
     if f.light.level < 300 { return act; }
     if m.known.iter().filter(larder).any(|k| k.look.fruit.is_some_and(|x| x as i32 >= STORE_GOAL)) { return act; }
-    let tree = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3;
+    // (Nut trees within reach of home only: a day's gathering, and home by night.)
+    let home = (ORIGIN * CELL, ORIGIN * CELL);
+    let tree = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3 && dist(k.x - home.0, k.y - home.1) <= STORE_REACH;
     if let Some(k) = m.known.iter().filter(|k| k.view && k.look.fruit.is_some_and(|x| x > 0)).filter(tree).min_by_key(|k| (k.secs, k.h)) {
         m.stats.chores += 1;
         return if (k.secs as i64) <= 20 { Act::PickUp(k.h) } else { Act::WalkTo(k.h) };
@@ -745,11 +748,11 @@ fn store_food(v: &mut Villager, act: Act, f: &Feed) -> Act {
     // that wasn't last seen bare.
     if !m.known.iter().filter(tree).any(|k| k.look.fruit.is_some_and(|x| x > 0)) { return act; }
     let me = m.me;
-    if let Some(k) = m.known.iter().filter(tree).filter(|k| k.look.fruit != Some(0) && dist(k.x - me.0, k.y - me.1) <= STORE_REACH).min_by_key(|k| (dist(k.x - me.0, k.y - me.1), k.h)) { m.stats.chores += 1; return Act::WalkTo(k.h); }
+    if let Some(k) = m.known.iter().filter(tree).filter(|k| k.look.fruit != Some(0)).min_by_key(|k| (dist(k.x - me.0, k.y - me.1), k.h)) { m.stats.chores += 1; return Act::WalkTo(k.h); }
     act
 }
 /// `winter`: the store aims at this many units of the larder's look (1.5 MJ each: 9 GJ), and
-/// goes for a nut tree it knows within this many felt seconds' walk (about 5 km).
+/// uses nut trees within this many felt seconds' walk of home (about 5 km).
 pub const STORE_GOAL: i32 = 6_000;
 pub const STORE_REACH: i64 = 4_000;
 

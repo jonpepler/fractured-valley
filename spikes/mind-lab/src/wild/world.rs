@@ -186,7 +186,7 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// dies of old age at a lifespan drawn at birth; a newborn takes a free person slot.
     /// `winter` (scaffolding, 12.41): nut trees look apart from bushes (size 3), nuts can be
     /// gathered into a load and put into the larder, where they keep as dried food (as does meat
-    /// put in from autumn to spring); roots regrow faster, herds regrow faster, and carcasses keep
+    /// put in in autumn), kept for winter (`World::kept`); roots regrow faster, herds regrow faster, and carcasses keep
     /// longer, in winter.
     /// `lethal`: the body's senses say how many hours it has before its nearest lethal limit at
     /// rest (`sense::BodyState::life_h`).
@@ -1103,7 +1103,7 @@ impl World {
                     let ld = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Larder(_)) && dist((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH as i64);
                     if let Some(k) = ld {
                         self.places[k].amount += mt; self.ext2.meat_put += mt as i64; self.bodies[i].outcomes.push(Outcome::Fed { h: Handle(self.places[k].key), g: mt });
-                        // (`winter`: meat put in from autumn to spring is dried or smoked.)
+                        // (`winter`: meat put in in autumn is dried or smoked.)
                         if self.sw.winter && dried_season(self.doy()) { if let What::Larder(v) = self.places[k].what { self.ext3.dried[v as usize] += mt as i64; } }
                     } else { self.ext2.meat_dropped += mt as i64; }
                     self.ext2.meat[i] = 0;
@@ -1669,8 +1669,9 @@ pub const WINTER_REGROW_DAYS: u32 = 3;
 /// Winter for the scaffolding (`winter`): from late autumn (day 265 after the spring equinox,
 /// when nuts end) to day 10 of spring.
 pub fn winter_season(doy: i32) -> bool { doy >= 265 || doy < 10 }
-/// Meat put into a larder in this part of the year is dried or smoked (`winter`): autumn to spring.
-pub fn dried_season(doy: i32) -> bool { doy >= 175 || doy < 10 }
+/// Meat put into a larder in this part of the year is dried or smoked for the winter store
+/// (`winter`): autumn, from day 175 until winter begins.
+pub fn dried_season(doy: i32) -> bool { (175..265).contains(&doy) }
 /// Does village `k` have a well (else a store filled by carrying), for `Switches::wells`?
 pub fn village_well(seed: u64, mode: u8, k: usize) -> bool { match mode { 1 => true, 2 => false, _ => hash(seed, k as u64, 0, 0x3e11) % 2 == 0 } }
 
