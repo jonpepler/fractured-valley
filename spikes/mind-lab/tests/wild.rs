@@ -234,8 +234,8 @@ fn pinned() {
     assert_eq!(p[8].1, PIN_R4, "note 06 R4 pin (the arousal schedule)");
     assert_eq!(p[9].1, PIN_R4_COARSE, "note 06 R4 coarse pin");
 }
-const PIN_R4: u64 = 0xcdf632685d48feaf;
-const PIN_R4_COARSE: u64 = 0x5797e3a2438925ca;
+const PIN_R4: u64 = 0x37f9779eaa6067e2;
+const PIN_R4_COARSE: u64 = 0x3e42cde379eff5d2;
 const PIN_R3: u64 = 0x5036cad8d469c7aa;
 const PIN_R3_COARSE: u64 = 0x026c3c1b1044db1e;
 const PIN_R2: u64 = 0x2a5e45ee7be89979;

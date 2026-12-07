@@ -528,7 +528,7 @@ impl World {
         c
     }
     /// Care (`births`, a world rule): a child under `CARE_D` is carried by its carer (it is where
-    /// she is, asleep when she sleeps) and fed from her body: from her energy stores when its own
+    /// she is, asleep when she sleeps, and its core as warm as hers) and fed from her body: from her energy stores when its own
     /// short-term store is below half (while she has `CARER_FLOOR` left), and water whenever it is
     /// short. Every joule and millilitre goes through both books.
     fn care(&mut self) {
@@ -537,7 +537,7 @@ impl World {
             let c = self.carer_of(i);
             if c == NOBODY { continue; }
             let c = c as usize;
-            let (cx, cy, asleep, slept_at) = (self.bodies[c].x, self.bodies[c].y, self.bodies[c].asleep, self.bodies[c].slept_at);
+            let (cx, cy, asleep, slept_at, ccore) = (self.bodies[c].x, self.bodies[c].y, self.bodies[c].asleep, self.bodies[c].slept_at, self.bodies[c].core);
             let size = self.size(i);
             let room = (FED_CAP / 2 - self.bodies[i].fed).max(0).min(NURSE_J * size / 1000);
             let cf = &self.bodies[c];
@@ -549,6 +549,8 @@ impl World {
             let b = &mut self.bodies[i];
             b.moved.0 += (cx - b.x) as i64; b.moved.1 += (cy - b.y) as i64; b.x = cx; b.y = cy;
             b.asleep = asleep; b.slept_at = slept_at; b.act = Act::Stay;
+            // (Held against her body, the child is as warm as she is.)
+            b.core = b.core.max(ccore);
             b.fed += j; b.eaten += j;
             b.dry -= ml; b.drunk += ml as i64;
             let x = &mut self.ext3;
