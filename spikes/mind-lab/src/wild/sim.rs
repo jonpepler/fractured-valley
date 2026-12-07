@@ -54,6 +54,10 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// exhausted (`exhausted_sleeps`, part `rest2`); wood fed counted apart from meat and water put
     /// into stores (part `fedsplit`, a measure).
     pub judge: bool, pub dark: bool, pub rest2: bool, pub fedsplit: bool,
+    /// Note 06 (12.43): sleep yields to a need close to killing (`mind::Config::lethal_wakes`, with
+    /// the world's `lethal` sense and the bridge's waking; part `rest3`); person slots in all
+    /// (part `cap<N>`, with `births`: the founders plus unborn slots up to N; 0 for none).
+    pub rest3: bool, pub cap: usize,
     /// Note 03, seeded know-how (12.36), as ordinary beliefs that can drift and be lost:
     pub know: Know }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
@@ -71,11 +75,13 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
 pub struct Know { pub water: bool, pub food: bool, pub jobs: bool, pub night: bool }
 impl Setup {
     /// Does this mode use note 04's added state (saved in checkpoints only then)?
+    /// Does this mode use note 06's added state (births, winter; saved only then)?
+    pub fn uses6(&self) -> bool { self.sw.births || self.sw.winter }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, know: Know::default() };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default() };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -103,6 +109,11 @@ impl Setup {
                 "dark" => s.dark = true,
                 "rest2" => s.rest2 = true,
                 "fedsplit" => s.fedsplit = true,
+                "births" => s.sw.births = true,
+                "bfast" => s.sw.bfast = true,
+                "winter" => { s.sw.winter = true; s.bridge.winter = true; }
+                "rest3" => { s.rest3 = true; s.sw.lethal = true; s.bridge.lethal = true; }
+                _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
                 "fire2" => s.sw.fire2 = true,
@@ -205,7 +216,18 @@ pub struct Sim {
     /// Each person's home village (`u8::MAX` for none), and each village's hut handle.
     pub home: Vec<u8>,
     pub cost: Cost,
+    /// Each village's founding size (rebuilt from the spec, never saved).
+    pub sizes: Vec<usize>,
+    /// Note 06 (`births`): measures of people whose slots newborns took (hashed and saved only then).
+    pub gen: Gen,
 }
+
+/// Note 06: what the measures held for people whose slots were taken by newborns (so totals
+/// stay whole): meals, drinks, warm ticks, trips, bites, stranger pairs.
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Gen { pub retired: [u64; 6] }
+/// A slot not yet anyone's (`cap<N>`): an unborn person.
+pub const UNBORN: u8 = 254;
 
 /// Note 03's parts together (the world corrections, 12.37 and the seeded know-how with a mix of
 /// wells and carried water): the pinned and tested mode.
@@ -232,12 +254,20 @@ pub const FIXES4: &str = "hunt2+rest+empty+fire3+larder2+flee2+hunters";
 pub const FIXES5: &str = "judge+dark+rest2+hunters2+fedsplit";
 pub fn r3_coarse() -> String { format!("{R}+{FIXES4}+{FIXES5}") }
 pub fn r3() -> String { format!("{}+arousal2", r3_coarse()) }
+/// Note 06's parts (12.43): births, children and old age (`births`, world rules), the autumn
+/// store and a slightly richer winter (`winter`, scaffolding), and sleep yielding to a need close
+/// to killing (`rest3`). **R4** is R3 + these with person slots up to 220 (`CAP4`); `R4C` on
+/// the coarse tick.
+pub const FIXES6: &str = "births+winter+rest3";
+pub const CAP4: &str = "cap220";
+pub fn r4() -> String { format!("{}+{FIXES6}+{CAP4}", r3()) }
+pub fn r4_coarse() -> String { format!("{}+{FIXES6}+{CAP4}", r3_coarse()) }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), _ => return label.to_string() };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), _ => return label.to_string() };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 
@@ -272,23 +302,38 @@ impl Sim {
             w.add_body(hx + 15, hy - 15, k as u8, true);
             home.push(u8::MAX);
         }
+        // Note 06 (`cap<N>`, with `births`): unborn person slots, founded as nobodies (a stranger to
+        // everyone) and never alive until a child is born into one.
+        let founders = w.bodies.len();
+        if s.sw.births && s.cap > founders {
+            assert!(s.cap <= MAX_SLOTS, "a look is a byte: at most {MAX_SLOTS} person slots");
+            let (hx, hy) = (w.places[w.huts[0].0].x, w.places[w.huts[0].0].y);
+            for _ in founders..s.cap { let i = w.add_body(hx + 15, hy + 15, 0, true); w.bodies[i].alive = false; home.push(u8::MAX); }
+        }
         w.fill_larders();
         let n = w.bodies.len();
         let faces: Vec<(u32, u32)> = (0..n).map(|i| (w.bodies[i].face, i as u32)).collect();
         let sp = crate::people::species::village_people_rh2(n, true, s.cfg.rhythms, !s.cfg.rh_bare);
         let fv: Vec<(Vec<Vec<i32>>, Vec<Vec<i32>>)> = (0..nv).map(|k| feelings(village_seed(seed, k), sizes[k])).collect();
         let starts: Vec<usize> = (0..nv).map(|k| sizes[..k].iter().sum()).collect();
-        let folk: Vec<Villager> = (0..n).map(|i| found(&w, &s, seed, i, &home, &starts, &sizes, &fv, &faces, &sp)).collect();
+        let mut folk: Vec<Villager> = (0..n).map(|i| found(&w, &s, seed, i, i, &home, &starts, &sizes, &fv, &faces, &sp, None)).collect();
+        for i in founders..n { home[i] = UNBORN; folk[i].mental.dead = true; }
         // Water-carriers carry a skin (in a village that carries its water).
         if s.sw.wells != 0 { for i in 0..n { w.ext.skin[i] = folk[i].mental.ext.job == bridge::JOB_CARRIER; } }
         let meas = Measures { uses: vec![vec![]; n], bites: vec![0; n], meals: vec![0; n], drinks: vec![0; n], warm: vec![0; n], ate_last: vec![false; n], met: vec![], stranger_days: vec![0; n],
             trips: vec![0; n], visiting: vec![-1; n], fire_days: vec![0; n], pred_days: vec![0; n], cold_days: vec![0; n], today: vec![0; n], stranger_today: vec![false; n],
             flee_mind: vec![0; n], fed_g: vec![0; n], lit: vec![0; n], lit_failed: vec![0; n], day: w.day(),
             fed_meat_kj: if s.fedsplit { vec![0; n] } else { vec![] }, fed_water_ml: if s.fedsplit { vec![0; n] } else { vec![] } };
-        Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default() }
+        Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default() }
     }
 
     pub fn day(&self) -> u32 { ((self.w.t - world::START) / DAY_S) as u32 }
+    /// Every death so far: (world day, `Cause::ix`, home village or `u8::MAX`). With `births`,
+    /// from the log (slots are reused); otherwise from the bodies.
+    pub fn deaths(&self) -> Vec<(u32, usize, u8)> {
+        if self.setup.sw.births { return self.w.ext3.deaths.iter().map(|d| (d.day, d.cause as usize, d.village)).collect(); }
+        self.w.bodies.iter().enumerate().filter_map(|(i, b)| b.died.map(|(d, c)| (d, c.ix(), self.home[i]))).collect()
+    }
     pub fn people(&self) -> usize { self.folk.len() }
 
     /// One tick on `threads` threads, visiting people in `order` (a permutation).
@@ -311,6 +356,7 @@ impl Sim {
         let folk = &mut self.folk;
         self.w.step(&mut dos, &mut |i, d| bridge::reflex_with(&mut folk[i], d, &cfg));
         for (i, b) in self.w.bodies.iter().enumerate() { if !b.alive { self.folk[i].mental.dead = true; } }
+        if self.setup.sw.births { self.people_rules(); }
         let t3 = std::time::Instant::now();
         self.measure(&fs);
         let t4 = std::time::Instant::now();
@@ -395,8 +441,183 @@ impl Sim {
         self.w.hash_into(&mut h);
         for v in &self.folk { v.state_hash().hash(&mut h); }
         self.meas.hash(&mut h);
+        if self.setup.uses6() { self.gen.hash(&mut h); self.home.hash(&mut h); }
         h.finish()
     }
+}
+
+/// Person slots at most: a look's kind is a byte (`people::world::person_kind`: 12 + slot, below
+/// `bridge::NO_KIND`, 255) and so is gossip's "about".
+pub const MAX_SLOTS: usize = 242;
+
+impl Sim {
+    /// Note 06 (`births`): once a tick, the deaths into the log; once a day, children who come of
+    /// age take a job, and the day's births (a child's mind is founded from its village's know-how
+    /// and its mother's beliefs; everyone else's memory of the slot is cleared).
+    fn people_rules(&mut self) {
+        for i in 0..self.w.bodies.len() {
+            let b = &self.w.bodies[i];
+            if b.alive || self.w.ext3.logged[i] { continue; }
+            let Some((d, c)) = b.died else { continue };
+            let age = d as i32 - self.w.ext3.born[i];
+            let r = world::DeathRec { day: d, uid: self.w.ext3.uid[i], slot: i as u32, cause: c.ix() as u8, age, village: if b.wanderer { u8::MAX } else { b.village } };
+            self.w.ext3.deaths.push(r); self.w.ext3.logged[i] = true;
+        }
+        let day = self.w.day();
+        if day == self.w.ext3.day_done { return; }
+        self.w.ext3.day_done = day;
+        for i in 0..self.w.bodies.len() {
+            if self.w.bodies[i].alive && self.folk[i].mental.ext.job == bridge::JOB_CHILD && self.w.adult(i) { self.come_of_age(i); }
+        }
+        for m in self.w.births_due() {
+            let Some(slot) = self.w.free_slot() else { self.w.ext3.blocked += 1; continue };
+            self.birth(m, slot);
+        }
+    }
+
+    /// A child comes of age: a job, by what its village is short of against the founding mix
+    /// (seeded know-how its village teaches: a hunter learns where the home herd keeps, a
+    /// water-carrier gets a skin).
+    fn come_of_age(&mut self, i: usize) {
+        let s = &self.setup;
+        let v = self.w.bodies[i].village as usize;
+        let carries = s.sw.wells != 0 && !world::village_well(self.spec.seed, s.sw.wells, v);
+        let mix: [u8; 5] = if carries { [bridge::JOB_CARRIER, bridge::JOB_WOOD, bridge::JOB_FIRE, bridge::JOB_HUNTER, bridge::JOB_CARRIER] } else { [bridge::JOB_HUNTER, bridge::JOB_WOOD, bridge::JOB_FIRE, bridge::JOB_HUNTER, bridge::JOB_NONE] };
+        let job = if !s.know.jobs { bridge::JOB_NONE } else {
+            let have = |j: u8| (0..self.folk.len()).filter(|&k| k != i && self.w.bodies[k].alive && self.home[k] == v as u8 && self.folk[k].mental.ext.job == j).count() as i64;
+            let want = |j: u8| mix.iter().filter(|&&x| x == j).count() as i64;
+            let mut jobs: Vec<u8> = mix.to_vec(); jobs.sort_unstable(); jobs.dedup();
+            *jobs.iter().min_by_key(|&&j| (have(j) * 1000 / want(j), j)).unwrap()
+        };
+        self.folk[i].mental.ext.job = job;
+        if s.sw.wells != 0 { self.w.ext.skin[i] = job == bridge::JOB_CARRIER; }
+        if s.bridge.hunters && job == bridge::JOB_HUNTER {
+            let (hut, _) = self.w.huts[v];
+            let o = (self.w.places[hut].x, self.w.places[hut].y);
+            let herd = (0..self.w.herds.len()).min_by_key(|&q| (dist((self.w.herds[q].winter.0 - o.0) as i64, (self.w.herds[q].winter.1 - o.1) as i64), q)).unwrap();
+            let (hd, pace) = (&self.w.herds[herd], self.w.bodies[i].pace);
+            self.folk[i].ext2.grounds = vec![mental(o, pace, hd.winter.0, hd.winter.1), mental(o, pace, hd.summer.0, hd.summer.1)];
+        }
+    }
+
+    /// A birth into a free slot.
+    fn birth(&mut self, mother: usize, slot: usize) {
+        let seed = self.spec.seed;
+        let old_face = self.w.bodies[slot].face;
+        let uid = self.w.give_birth(mother, slot);
+        let v = self.w.bodies[mother].village;
+        self.home[slot] = v;
+        let n = self.folk.len();
+        // The child's feelings: its mother's for everyone of its village, a stranger's for the rest.
+        let mp = &self.folk[mother].p;
+        let (mut warm, mut trust) = (vec![0; n], vec![500; n]);
+        for j in 0..n {
+            if j == slot { warm[j] = 0; trust[j] = 0; }
+            else if j == mother { warm[j] = KIN_WARM; trust[j] = KIN_TRUST; }
+            else if self.home[j] == v { warm[j] = mp.rel[j].base_w; trust[j] = mp.rel[j].base_t; }
+        }
+        let over = Over { warm, trust, job: bridge::JOB_CHILD };
+        let faces: Vec<(u32, u32)> = (0..n).map(|j| (self.w.bodies[j].face, j as u32)).collect();
+        let sp = crate::people::species::village_people_rh2(n, true, self.setup.cfg.rhythms, !self.setup.cfg.rh_bare);
+        let mut child = found(&self.w, &self.setup, seed, slot, uid as usize, &self.home, &[], &self.sizes, &[], &faces, &sp, Some(&over));
+        inherit(&mut child, &self.folk[mother], self.w.bodies[slot].pace, self.w.bodies[mother].pace);
+        let (gl, gp) = belief_gap(&child, &self.folk[mother]);
+        if let Some(r) = self.w.ext3.births.last_mut() { r.gap_links = gl; r.gap_places = gp; }
+        self.folk[slot] = child;
+        // Everyone else forgets whoever had the slot, and knows the newborn's face: its village
+        // as one of their own (as warmly as they feel towards its mother), the rest as a stranger.
+        let new_face = self.w.bodies[slot].face;
+        for k in 0..n {
+            if k == slot || !self.w.bodies[k].alive { continue; }
+            let (w0, t0) = if k == mother { (KIN_WARM, KIN_TRUST) } else if self.home[k] == v { (self.folk[k].p.rel[mother].base_w, KIN_TRUST * 3 / 4) } else { (0, 500) };
+            forget(&mut self.folk[k], slot, old_face, new_face, w0, t0, self.home[k] == v);
+        }
+        // The slot's measures start afresh (what they held is kept in the totals).
+        let m = &mut self.meas;
+        let g = &mut self.gen.retired;
+        g[0] += m.meals[slot] as u64; g[1] += m.drinks[slot] as u64; g[2] += m.warm[slot] as u64; g[3] += m.trips[slot] as u64; g[4] += m.bites[slot] as u64;
+        let before = m.met.len();
+        m.met.retain(|p| p.0 as usize != slot && p.1 as usize != slot);
+        g[5] += (before - m.met.len()) as u64;
+        m.uses[slot].clear();
+        for x in [&mut m.bites, &mut m.meals, &mut m.drinks, &mut m.warm, &mut m.stranger_days, &mut m.trips, &mut m.fire_days, &mut m.pred_days, &mut m.cold_days, &mut m.flee_mind, &mut m.lit, &mut m.lit_failed] { x[slot] = 0; }
+        m.ate_last[slot] = false; m.visiting[slot] = -1; m.today[slot] = 0; m.stranger_today[slot] = false; m.fed_g[slot] = 0;
+        if !m.fed_meat_kj.is_empty() { m.fed_meat_kj[slot] = 0; m.fed_water_ml[slot] = 0; }
+    }
+}
+
+/// Note 06: a mother's and child's feelings for each other (warmth, trust).
+pub const KIN_WARM: i32 = 600;
+pub const KIN_TRUST: i32 = 800;
+
+/// Note 06: a child's mind takes a copy of its mother's beliefs. **General beliefs**: the strengths
+/// and valences of every species-level link and the valence of every species-level node as her
+/// mind holds them now (what she was seeded with, as it has drifted). **Places**: every water,
+/// food and camp place she knows that the child's founding didn't give it, where she believes it
+/// is (in the child's own felt frame), expecting what she expects there. Not passed down: her
+/// habits, episodes, feelings about places, notes of empty sources, and what she knows of people.
+pub fn inherit(child: &mut Villager, mother: &Villager, child_pace: i32, mother_pace: i32) {
+    let (cm, mm) = (&mut child.p.m.store, &mother.p.m.store);
+    let mut keys: Vec<u64> = mm.ov.slow.keys.iter().chain(cm.ov.slow.keys.iter()).copied().collect();
+    keys.sort_unstable(); keys.dedup();
+    for k in keys { let w = mm.slow(k); cm.set_slow(k, w); }
+    let mut keys: Vec<u64> = mm.ov.lval.keys.iter().chain(cm.ov.lval.keys.iter()).copied().collect();
+    keys.sort_unstable(); keys.dedup();
+    for k in keys { let lv = mm.link(k).lval; cm.set_lval(k, lv); }
+    for n in 0..mm.base.len() as u32 { let v = mm.ov.val[n as usize]; if cm.ov.val[n as usize] != v { cm.set_val(n, v); } }
+    // Places.
+    let conv = |x: i64| ORIGIN * CELL + (x - ORIGIN * CELL) * mother_pace as i64 / child_pace as i64;
+    let kinds = [Kind::Water, Kind::Berry, Kind::Hut];
+    let mut add: Vec<(Handle, i32, i32, Kind, i16)> = vec![];
+    for kn in &mother.mental.known {
+        let Some(&kd) = kinds.iter().find(|k| k.k() == kn.kind) else { continue };
+        if !kn.fixed || child.mental.known.binary_search_by_key(&kn.h, |k| k.h).is_ok() { continue; }
+        let (mx, my) = (bridge::cell(kn.x), bridge::cell(kn.y));
+        let ex = mother.p.m.place_index_at(mx, my).map_or(900, |pi| mother.p.m.expect[pi][key(kd.k(), false)]);
+        add.push((kn.h, bridge::cell(conv(kn.x)), bridge::cell(conv(kn.y)), kd, ex));
+    }
+    for (h, x, y, kd, ex) in add { add_far(&mut child.p, &mut child.mental, h, x, y, kd, ex); }
+}
+
+/// Note 06: how far two minds' beliefs are apart: their species-level link strengths (the mean
+/// difference, per mille, over links either has moved from its seed) and the water, food and
+/// camp places they know (per mille of all those either knows that only one knows).
+pub fn belief_gap(a: &Villager, b: &Villager) -> (i32, i32) {
+    let (sa, sb) = (&a.p.m.store, &b.p.m.store);
+    let mut keys: Vec<u64> = sa.ov.slow.keys.iter().chain(sb.ov.slow.keys.iter()).copied().collect();
+    keys.sort_unstable(); keys.dedup();
+    let links = if keys.is_empty() { 0 } else { (keys.iter().map(|&k| (sa.slow(k) as i64 - sb.slow(k) as i64).abs()).sum::<i64>() / keys.len() as i64) as i32 };
+    let set = |v: &Villager| -> Vec<Handle> { v.mental.known.iter().filter(|k| k.fixed && [Kind::Water.k(), Kind::Berry.k(), Kind::Hut.k()].contains(&k.kind)).map(|k| k.h).collect() };
+    let (pa, pb) = (set(a), set(b));
+    let both = pa.iter().filter(|h| pb.binary_search(h).is_ok()).count();
+    let union = pa.len() + pb.len() - both;
+    let places = if union == 0 { 0 } else { (1000 - both * 1000 / union) as i32 };
+    (links, places)
+}
+
+/// Note 06: forget whoever had slot `j` (a newborn has it now): feelings back to a baseline,
+/// unseen, no sightings, no model of them; the newborn's face known as `j`. (Links the mind learnt
+/// to or from its node for `j` are kept: they now attach to the newborn. A known shortcut.)
+fn forget(v: &mut Villager, j: usize, old_face: u32, new_face: u32, warm: i32, trust: i32, _kin: bool) {
+    let f = &mut v.mental.faces;
+    f.retain(|x| !(x.0 == old_face && x.1 as usize == j));
+    match f.binary_search(&(new_face, j as u32)) { Ok(_) => {}, Err(k) => f.insert(k, (new_face, j as u32)) }
+    let p = &mut v.p;
+    if p.pnode.get(j).is_some_and(|&n| n != u32::MAX) {
+        p.set_base(j, Some(warm), Some(trust));
+        unseen(p, j);
+        p.seen_d[j] = -1;
+        let node = p.pnode[j];
+        if let Some(s5) = p.s5.as_mut() {
+            if let Some(m) = s5.models.get_mut(j) { *m = Default::default(); }
+            if let Some(t) = s5.told.get_mut(j) { *t = (i32::MIN, 0); }
+            if let Some(w) = s5.wondered.get_mut(j) { *w = false; }
+            if let Some(e) = s5.ev_about.get_mut(j) { *e = [0; 5]; }
+            if let Some(fl) = s5.flu.get_mut(j) { *fl = Default::default(); }
+            s5.ents.list.retain(|e| e.node != node);
+        }
+    }
+    if let Some(q) = v.scene.people.get_mut(j) { q.away = true; q.asleep = false; }
 }
 
 /// Map `f` over 0..n on `threads` threads in `order`; results in index order.
@@ -433,9 +654,33 @@ fn mental(o: (i32, i32), pace: i32, x: i32, y: i32) -> (i64, i64) {
     (ORIGIN * CELL + (x - o.0) as i64 * 1000 / pace as i64, ORIGIN * CELL + (y - o.1) as i64 * 1000 / pace as i64)
 }
 
+/// Knowledge of a place not founded under a word (far knowledge, or a parent's place passed to a
+/// child): a place at cell (x, y) of my map, for water or food a thing there of its kind, and
+/// what I expect it to hold.
+fn add_far(p: &mut Person, mental_st: &mut Mental, h: Handle, x: i32, y: i32, kd: Kind, expect: i16) {
+    let id = mental_st.next_id; mental_st.next_id += 1;
+    let m = &mut p.m;
+    let pi = m.add_place(if kd == Kind::Water { "water far off" } else if kd == Kind::Hut { "a camp far off" } else { "a bush far off" }, x, y, None);
+    if kd != Kind::Hut {
+        let ids = p.ids;
+        let m = &mut p.m;
+        let pn = m.place_nodes[pi];
+        let concept = if kd == Kind::Water { ids.water } else { ids.food };
+        let node = m.store.add_node("far off", 200, tag::FOOD, Some(Anchor::Entity { id, x: x as i16, y: y as i16 }), m.who);
+        for (a, b2, ty, wt) in [(node, concept, lt::KIND, 700), (concept, node, lt::ASSOC, 600), (node, pn, lt::AT, 800), (pn, node, lt::HOLDS, 700)] { m.store.add_link(a, b2, ty, wt, 0); }
+        m.entity_nodes.push((id, node)); m.entity_kinds.push(kd.k());
+    }
+    p.m.expect[pi][key(kd.k(), false)] = expect;
+    mental_st.found(h, id, x as i64 * CELL, y as i64 * CELL, kd.k(), u32::MAX, u32::MAX);
+}
+
+/// Note 06: how a newborn's founding differs from a founder's: its number (for its chances), its
+/// feelings towards each person, and its job.
+pub struct Over { pub warm: Vec<i32>, pub trust: Vec<i32>, pub job: u8 }
+
 /// Found person `i`: its mind, its scene and what its senses start with.
 #[allow(clippy::too_many_arguments)]
-fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize], sizes: &[usize], fv: &[(Vec<Vec<i32>>, Vec<Vec<i32>>)], faces: &[(u32, u32)], sp: &std::sync::Arc<crate::people::species::People>) -> Villager {
+fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], starts: &[usize], sizes: &[usize], fv: &[(Vec<Vec<i32>>, Vec<Vec<i32>>)], faces: &[(u32, u32)], sp: &std::sync::Arc<crate::people::species::People>, over: Option<&Over>) -> Villager {
     let n = w.bodies.len();
     let b = &w.bodies[i];
     let k = b.village as usize;
@@ -480,7 +725,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
         fw.rhythms = Some(Box::new(r));
     }
     // Who knows what (stage 5's chances), feelings (stage 5's within a village; none outside).
-    let h = |q: u64, m: u64| hash(seed, i as u64, q, 0x7113) % m;
+    let h = |q: u64, m: u64| hash(seed, uid as u64, q, 0x7113) % m;
     const CHANCE: [u64; 4] = [850, 400, 600, 600];
     // (Note 03, `knowwater`: everyone knows the village's water words.)
     let sure = |wd: u32| s.know.water && !wanderer && (wd == STREAM || wd == SPRING);
@@ -492,11 +737,12 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
     knows.extend(bs.into_iter().take(nbk.saturating_sub(off as usize).max(1)));
     if larder.is_some() { knows.push(BUSH0); }
     let same = |j: usize| !wanderer && home[j] == home[i];
-    let (warm, trust): (Vec<i32>, Vec<i32>) = (0..n).map(|j| if j == i { (0, 0) } else if same(j) { (fv[k].0[i - starts[k]][j - starts[k]], fv[k].1[i - starts[k]][j - starts[k]]) } else { (0, 500) }).unzip();
+    let (warm, trust): (Vec<i32>, Vec<i32>) = match over { Some(o) => (o.warm.clone(), o.trust.clone()),
+        None => (0..n).map(|j| if j == i { (0, 0) } else if same(j) { (fv[k].0[i - starts[k]][j - starts[k]], fv[k].1[i - starts[k]][j - starts[k]]) } else { (0, 500) }).unzip() };
     let ally: Vec<i32> = warm.iter().map(|&x| if x >= 400 { 300 } else { 0 }).collect();
     let calls = if h(50, 4) == 0 { 700 } else { CALL_HABIT };
     let f = Founding { knows, pacing: 2, trust, warmth: warm, spring_dry: false, dry_conf: 900, ally, calls };
-    let t = Temperament::seeded(seed ^ 0x5e7, i as u32);
+    let t = Temperament::seeded(seed ^ 0x5e7, uid as u32);
     let mut p = Person::new_in(sp, &fw, i, t, &f);
     p.m.geo.grid_w = GRID; p.m.geo.grid_h = GRID;
     for j in 0..n { if j != i && !same(j) { unseen(&mut p, j); } }
@@ -512,33 +758,20 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
             let pl = &w.places[q];
             if dist((pl.x - vo.0) as i64, (pl.y - vo.1) as i64) > 8_000 { continue; }
             let chance = match pl.what { x if x.lasting() => 200, x if x.water() => 100, What::Plant(_) => 20, _ => continue };
-            if hash(seed, i as u64, pl.key, 0xfa1) % 1000 < chance { far.push((q, if pl.what.water() { Kind::Water } else { Kind::Berry })); }
+            if hash(seed, uid as u64, pl.key, 0xfa1) % 1000 < chance { far.push((q, if pl.what.water() { Kind::Water } else { Kind::Berry })); }
         }
     }
     if wanderer {
         let mut camps = vec![(ORIGIN * CELL, ORIGIN * CELL)];
         for &(_, v) in others.iter().take(2) { let q = w.huts[v].0; far.push((q, Kind::Hut)); camps.push(mental(o, pace, w.places[q].x, w.places[q].y)); }
-        mental_st.round = Some(Round { camps, next: 0, leave_day: 2 + (hash(seed, i as u64, 0, 0x3a4e) % 5) as u32, going: false });
+        mental_st.round = Some(Round { camps, next: 0, leave_day: 2 + (hash(seed, uid as u64, 0, 0x3a4e) % 5) as u32, going: false });
     }
     for &(q, kd) in &far {
         let pl = &w.places[q];
-        let id = mental_st.next_id; mental_st.next_id += 1;
-        let err = |kk: u64| (hash(seed, i as u64, pl.key ^ kk, 0xfa7) % 9) as i64 - 4;
+        let err = |kk: u64| (hash(seed, uid as u64, pl.key ^ kk, 0xfa7) % 9) as i64 - 4;
         let (mx, my) = mental(o, pace, pl.x, pl.y);
         let (x, y) = (bridge::cell(mx) + err(1) as i32, bridge::cell(my) + err(2) as i32);
-        let m = &mut p.m;
-        let pi = m.add_place(if kd == Kind::Water { "water far off" } else if kd == Kind::Hut { "a camp far off" } else { "a bush far off" }, x, y, None);
-        if kd != Kind::Hut {
-            let ids = p.ids;
-            let m = &mut p.m;
-            let pn = m.place_nodes[pi];
-            let concept = if kd == Kind::Water { ids.water } else { ids.food };
-            let node = m.store.add_node("far off", 200, tag::FOOD, Some(Anchor::Entity { id, x: x as i16, y: y as i16 }), m.who);
-            for (a, b2, ty, wt) in [(node, concept, lt::KIND, 700), (concept, node, lt::ASSOC, 600), (node, pn, lt::AT, 800), (pn, node, lt::HOLDS, 700)] { m.store.add_link(a, b2, ty, wt, 0); }
-            m.entity_nodes.push((id, node)); m.entity_kinds.push(kd.k());
-        }
-        p.m.expect[pi][key(kd.k(), false)] = 900;
-        mental_st.found(w.handle_of_place(q), id, x as i64 * CELL, y as i64 * CELL, kd.k(), u32::MAX, u32::MAX);
+        add_far(&mut p, &mut mental_st, w.handle_of_place(q), x, y, kd, 900);
     }
     p.traits = Traits { honesty: if h(30, 10) == 0 { 300 } else { 900 }, helpful: 500 + h(31, 501) as i32 };
     p.m.cfg.prune_places = false; p.m.cfg.expect_at_edge = true; p.m.cfg.food_contingent = true; p.m.cfg.felt_without_sources = true; p.m.cfg.habituate = true;
@@ -549,8 +782,9 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
     p.m.cfg.judge_by_sight = s.judge;
     p.m.cfg.dark_no_evidence = s.dark;
     p.m.cfg.exhausted_sleeps = s.rest2;
+    p.m.cfg.lethal_wakes = s.rest3;
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
-    let job = if !s.know.jobs || wanderer { bridge::JOB_NONE } else {
+    let job = if let Some(o) = over { o.job } else if !s.know.jobs || wanderer { bridge::JOB_NONE } else {
         let carries = s.sw.wells != 0 && !world::village_well(seed, s.sw.wells, k);
         match (i - starts[k]) % 5 { 0 => if carries { bridge::JOB_CARRIER } else { bridge::JOB_HUNTER }, 1 => bridge::JOB_WOOD, 2 => bridge::JOB_FIRE, 3 => bridge::JOB_HUNTER, _ => if carries { bridge::JOB_CARRIER } else { bridge::JOB_NONE } }
     };
@@ -566,8 +800,8 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, home: &[u8], starts: &[usize
     p.model_on = s.model;
     crate::people::stage5::apply_settle(&mut p, &s.cfg);
     let mut st = Stage5::new(&p, s.cfg);
-    if s.cfg.seeds { st.seeds = Some(Box::new(crate::people::seeds::Seeds::new(seed, i))); }
-    crate::people::stagee::found(&mut p, &mut st, seed, i);
+    if s.cfg.seeds { st.seeds = Some(Box::new(crate::people::seeds::Seeds::new(seed, uid))); }
+    crate::people::stagee::found(&mut p, &mut st, seed, uid);
     p.s5 = Some(Box::new(st));
     if s.cfg.big_habits { p.hb_install(); }
     p.m.cfg.integrate_window = true;

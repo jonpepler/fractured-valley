@@ -101,7 +101,13 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     pub hunters2: bool,
     /// Note 05 (with `judge` or `dark`): tell the mind what its seeing can judge before it thinks
     /// (`mind::Seeing`: how far it can see now, and what in sight it can't make out).
-    pub seeing: bool }
+    pub seeing: bool,
+    /// Note 06 (`winter`): the autumn store (`store_food`), a hand-written practice for
+    /// wood-gatherers, fire-tenders and those with no job.
+    pub winter: bool,
+    /// Note 06 (`rest3`): the body's hours to its nearest lethal limit go to the mind before it
+    /// thinks (`mind::Mind::life_h`), and a need that close wakes a sleeper.
+    pub lethal: bool }
 
 /// Note 03: jobs (seeded per person with `jobs`).
 pub const JOB_NONE: u8 = 0;
@@ -109,6 +115,8 @@ pub const JOB_HUNTER: u8 = 1;
 pub const JOB_WOOD: u8 = 2;
 pub const JOB_FIRE: u8 = 3;
 pub const JOB_CARRIER: u8 = 4;
+/// Note 06 (`births`): a child, with no job until it comes of age.
+pub const JOB_CHILD: u8 = 5;
 
 /// Note 03: the mind side's added state (a job; the arousal schedule's state). An empty one
 /// hashes nothing, so earlier runs keep their hashes.
@@ -516,7 +524,9 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
         let slept = v.mental.clock - v.mental.asleep_since;
         let day = light.level >= 150;
         let nap = slept <= CELL as u64 && day;
-        let woken = nap || (day && slept >= 4 * 3600) || slept >= 12 * 3600 || f.events.iter().any(|e| matches!(e, Sensed::Heard { .. })) || f.body.pain > 100 || f.body.core_mc < 35_500 || v.mental.wake;
+        let woken = nap || (day && slept >= 4 * 3600) || slept >= 12 * 3600 || f.events.iter().any(|e| matches!(e, Sensed::Heard { .. })) || f.body.pain > 100 || f.body.core_mc < 35_500 || v.mental.wake
+            // (`rest3`: a need close to killing wakes me.)
+            || (cfg.lethal && (f.body.life_h as i32) < crate::mind::LETHAL_HOURS);
         if !woken { v.mental.stats.skipped += 1; return None; }
         if slept >= 3 * 3600 {
             SENSED_LIGHT.with(|c| c.set(Some(light)));
@@ -594,6 +604,7 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     // it isn't surprised by what darkness hides.
     v.p.m.geo.sight = (SIGHT_DAY * (light.level * 3).min(1000) / 1000).max(1);
     if cfg.seeing { v.p.m.seeing = seeing(v, f); }
+    if cfg.lethal { v.p.m.life_h = f.body.life_h; }
     let e = match cfg.sched { Sched::Events => MAX_GAP, Sched::Arousal => CALM_GAP, Sched::Coarse => 1 };
     if let Some(l) = v.p.village.as_mut() { l.every = 1; l.base_every = e; }
     if cfg.sched != Sched::Coarse { v.p.m.phase = (e - tick % e) % e; }
@@ -665,6 +676,7 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
     }
     let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
+    if cfg.winter && v.mental.round.is_none() && matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) { act = store_food(v, act, f); }
     if f.body.skin { act = carry_water(v, act, f); }
     if cfg.hunters && v.mental.ext.job == JOB_HUNTER { act = hunt_practice(v, act, f, cfg.hunters2); }
     act = wander(v, act, f);
@@ -701,6 +713,45 @@ fn chores(v: &mut Villager, act: Act, f: &Feed) -> Act {
     }
     act
 }
+
+/// The autumn store (a hand-written practice, note 06, switch `winter`; today's minds have no idea
+/// of storing): someone with nuts in hand takes them home and puts them in the larder its founding
+/// named as its village's (`BUSH0`); by day, one free to (not fleeing, eating, drinking, sleeping
+/// or walking for a pressing need) gathers at a nut tree in view with nuts on it while the larder
+/// was last seen holding less than
+/// `STORE_GOAL`; or, when free and nuts are about (a nut tree it knows was last seen with nuts),
+/// walks to the nearest nut tree it knows that wasn't last seen bare. A nut tree is told by its
+/// look (a leafy tree, size 3); nuts only show in autumn, so the practice needs no calendar.
+fn store_food(v: &mut Villager, act: Act, f: &Feed) -> Act {
+    let pressing = v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST;
+    let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
+    if !free || f.body.carrying_g > 0 || f.body.water_ml > 0 || f.body.meat_kj > 0 { return act; }
+    let m = &mut v.mental;
+    let larder = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 1 && k.id == crate::village::runs::BUSH0;
+    if f.body.nuts_kj > 0 {
+        let Some(ld) = m.known.iter().filter(larder).min_by_key(|k| (!k.view, k.secs, k.h)) else { return act };
+        m.stats.chores += 1;
+        return if ld.view && (ld.secs as i64) <= 20 { Act::PutDown } else { Act::WalkTo(ld.h) };
+    }
+    if f.light.level < 300 { return act; }
+    if m.known.iter().filter(larder).any(|k| k.look.fruit.is_some_and(|x| x as i32 >= STORE_GOAL)) { return act; }
+    let tree = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3;
+    if let Some(k) = m.known.iter().filter(|k| k.view && k.look.fruit.is_some_and(|x| x > 0)).filter(tree).min_by_key(|k| (k.secs, k.h)) {
+        m.stats.chores += 1;
+        return if (k.secs as i64) <= 20 { Act::PickUp(k.h) } else { Act::WalkTo(k.h) };
+    }
+    if !matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) { return act; }
+    // Nuts are about (a tree I know was last seen with nuts on it): go to the nearest tree I know
+    // that wasn't last seen bare.
+    if !m.known.iter().filter(tree).any(|k| k.look.fruit.is_some_and(|x| x > 0)) { return act; }
+    let me = m.me;
+    if let Some(k) = m.known.iter().filter(tree).filter(|k| k.look.fruit != Some(0) && dist(k.x - me.0, k.y - me.1) <= STORE_REACH).min_by_key(|k| (dist(k.x - me.0, k.y - me.1), k.h)) { m.stats.chores += 1; return Act::WalkTo(k.h); }
+    act
+}
+/// `winter`: the store aims at this many units of the larder's look (1.5 MJ each: 9 GJ), and
+/// goes for a nut tree it knows within this many felt seconds' walk (about 5 km).
+pub const STORE_GOAL: i32 = 6_000;
+pub const STORE_REACH: i64 = 4_000;
 
 /// Carrying water home (a hand-written practice, note 03; today's minds have no idea of carrying):
 /// a water-carrier with an empty skin, by day, fills it at water within reach, or, when idle and

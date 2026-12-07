@@ -87,7 +87,13 @@ pub struct Place {
 
 /// Why a body died.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum Cause { Cold, Hunger, Thirst, Fire, Predator }
+pub enum Cause { Cold, Hunger, Thirst, Fire, Predator,
+    /// Note 06 (`births`): old age (a lifespan drawn at birth).
+    Old }
+impl Cause {
+    /// A column for tables: cold, hunger, thirst, fire, predator, old age.
+    pub fn ix(self) -> usize { match self { Cause::Cold => 0, Cause::Hunger => 1, Cause::Thirst => 2, Cause::Fire => 3, Cause::Predator => 4, Cause::Old => 5 } }
+}
 
 /// A person's body.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -173,8 +179,21 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// is eaten at a gathered food's rate (`LARDER_BITE2`), not 4.3 times roots'.
     /// `hunters` (a hand-written practice, with `bridge::BridgeCfg::hunters`): a hunter can pick
     /// up meat from a carcass (`MEAT_LOAD` at most) and put it into a larder at a hut.
-    pub hunt2: bool, pub fire3: bool, pub larder2: bool, pub hunters: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false } } }
+    pub hunt2: bool, pub fire3: bool, pub larder2: bool, pub hunters: bool,
+    /// Long-sims note 06 (12.43), each off by default and hashed only when on:
+    /// `births` (world rules, labelled): women of a fed village have children (`World::births_due`),
+    /// a child is carried and fed by its carer (`World::care`), grows to adult size, and everyone
+    /// dies of old age at a lifespan drawn at birth; a newborn takes a free person slot.
+    /// `winter` (scaffolding, 12.41): nut trees look apart from bushes (size 3), nuts can be
+    /// gathered into a load and put into the larder, where they keep as dried food (as does meat
+    /// put in from autumn to spring); roots regrow faster, herds regrow faster, and carcasses keep
+    /// longer, in winter.
+    /// `lethal`: the body's senses say how many hours it has before its nearest lethal limit at
+    /// rest (`sense::BodyState::life_h`).
+    pub births: bool, pub winter: bool, pub lethal: bool,
+    /// A test knob (`bfast`): births by a daily chance of 1 in 2, so tests see them in a day.
+    pub bfast: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -187,6 +206,10 @@ impl Hash for Switches {
         if self.fire3 { 0x20u8.hash(h); }
         if self.larder2 { 0x21u8.hash(h); }
         if self.hunters { 0x22u8.hash(h); }
+        if self.births { 0x23u8.hash(h); }
+        if self.winter { 0x24u8.hash(h); }
+        if self.lethal { 0x25u8.hash(h); }
+        if self.bfast { 0x26u8.hash(h); }
     }
 }
 
@@ -241,6 +264,47 @@ impl Hash for Ext2 {
     }
 }
 
+/// Note 06: a birth (world days; persons by their unique number and slot) and how far the
+/// child's beliefs were from its mother's at birth (`wild::sim::belief_gap`: concept links, mean
+/// per mille difference; places, per mille of the union not shared).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct BirthRec { pub day: u32, pub uid: u32, pub slot: u32, pub mother: u32, pub mother_slot: u32, pub village: u8, pub gap_links: i32, pub gap_places: i32 }
+/// Note 06: a death: when, who, of what (`Cause::ix`), at what age (days), of which village.
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct DeathRec { pub day: u32, pub uid: u32, pub slot: u32, pub cause: u8, pub age: i32, pub village: u8 }
+
+/// State note 06's switches add (`births`, `winter`). Empty unless a mode uses it, and then hashed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ext3 {
+    /// `births`, per person slot: the person's unique number (founders: their slot), sex, day of
+    /// birth (world days; founders before 0), lifespan (days), the day of her last birth, the
+    /// slot of the one who carries and feeds this child (`NOBODY`: none), its mother's number, and
+    /// whether its death is in the log.
+    pub uid: Vec<u32>, pub female: Vec<bool>, pub born: Vec<i32>, pub life: Vec<i32>, pub last_birth: Vec<i32>, pub carer: Vec<u32>, pub mother: Vec<u32>, pub logged: Vec<bool>,
+    pub next_uid: u32,
+    /// The world day people's daily rules last ran (births, coming of age).
+    pub day_done: u32,
+    pub births: Vec<BirthRec>, pub deaths: Vec<DeathRec>,
+    /// Births that found no free person slot.
+    pub blocked: u32,
+    /// The books of what carers gave children (J, ml), at birth and while carrying them, and what
+    /// the children got (equal by construction: a check).
+    pub given_j: i64, pub given_ml: i64, pub got_j: i64, pub got_ml: i64,
+    /// `winter`: nuts each body carries (kJ), their books (gathered, put into larders, dropped),
+    /// each larder's dried food (kJ, part of its amount) and what of it spoilt.
+    pub nuts: Vec<i32>, pub nuts_taken: i64, pub nuts_put: i64, pub nuts_dropped: i64, pub dried: Vec<i64>, pub dried_spoilt: i64,
+}
+impl Hash for Ext3 {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        if *self == Ext3::default() { return; }
+        0xe9u8.hash(h);
+        (&self.uid, &self.female, &self.born, &self.life, &self.last_birth, &self.carer, &self.mother, &self.logged).hash(h);
+        (self.next_uid, self.day_done, &self.births, &self.deaths, self.blocked, self.given_j, self.given_ml, self.got_j, self.got_ml).hash(h);
+        (&self.nuts, self.nuts_taken, self.nuts_put, self.nuts_dropped, &self.dried, self.dried_spoilt).hash(h);
+    }
+}
+pub const NOBODY: u32 = u32::MAX;
+
 #[derive(Clone, Debug)]
 pub struct World {
     pub seed: u64,
@@ -270,6 +334,7 @@ pub struct World {
     pub index: Vec<(u64, Target)>,
     pub ext: Ext,
     pub ext2: Ext2,
+    pub ext3: Ext3,
 }
 
 pub const BUCKET: i32 = 8;
@@ -348,7 +413,7 @@ impl World {
         let weather = Weather { block: 0, wet: false, rain: 0, wind_from: 3072, wind: 40, cloud: 300, snap: 0, dry: 300, ground: 700 };
         let ext2 = Ext2 { herd_tired: if sw.hunt2 { vec![0; herds.len()] } else { vec![] }, ..Ext2::default() };
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
-            weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2 }
+            weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() } }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -373,15 +438,153 @@ impl World {
         if self.sw.lakes { self.ext.detour.push(0); }
         if self.sw.wells != 0 { self.ext.skin.push(false); self.ext.water.push(0); }
         if self.sw.hunters { self.ext2.meat.push(0); }
+        if self.sw.winter { self.ext3.nuts.push(0); }
+        if self.sw.births {
+            // Founders: adults of 16 to 50, a lifespan of 55 to 80 years, women with a last child
+            // up to 3.5 years ago (so births start at the steady rate, not all at once).
+            let u = i as u64;
+            let x = &mut self.ext3;
+            x.uid.push(i as u32); x.female.push(hash(self.seed, u, 0, 0x5e8) % 2 == 0);
+            x.born.push(-(16 * 365 + roll(self.seed, u, 0, 0xa9e, 34 * 365) as i32)); x.life.push(lifespan(self.seed, u));
+            x.last_birth.push(-(roll(self.seed, u, 0, 0xb1c, 1278) as i32)); x.carer.push(NOBODY); x.mother.push(NOBODY); x.logged.push(false);
+            x.next_uid = x.next_uid.max(i as u32 + 1);
+        }
         self.reindex();
         i
+    }
+
+    // ------------------------------------------------------------------ people (note 06)
+
+    /// Age in days (`births`; 0 without).
+    pub fn age(&self, i: usize) -> i32 { if self.sw.births { self.day() as i32 - self.ext3.born[i] } else { 100 * 365 } }
+    /// Body size per mille of an adult's: 100 at birth, growing evenly to 1000 at `ADULT_D`.
+    pub fn size(&self, i: usize) -> i64 { if !self.sw.births { return 1000; } let a = self.age(i) as i64; if a >= ADULT_D as i64 { 1000 } else { 100 + 900 * a.max(0) / ADULT_D as i64 } }
+    /// Is this a child still carried and fed (under `CARE_D`)?
+    pub fn carried(&self, i: usize) -> bool { self.sw.births && self.age(i) < CARE_D }
+    pub fn adult(&self, i: usize) -> bool { self.age(i) >= ADULT_D }
+    /// A free person slot: the lowest whose body is dead (its death logged) or never born.
+    pub fn free_slot(&self) -> Option<usize> { (0..self.bodies.len()).find(|&i| !self.bodies[i].alive && (self.bodies[i].died.is_none() || self.ext3.logged[i])) }
+    /// Is this village fed: the mean reserves of its living adults at least `VILLAGE_FED`?
+    pub fn village_fed(&self, v: u8) -> bool {
+        let (mut n, mut fat) = (0i64, 0i64);
+        for (i, b) in self.bodies.iter().enumerate() { if b.alive && !b.wanderer && b.village == v && self.adult(i) { n += 1; fat += b.fat; } }
+        n > 0 && fat >= VILLAGE_FED * n
+    }
+    /// The women who have a child today (`births`, a world rule): of a village, 16 to 42, with
+    /// reserves of `BIRTH_FAT` or more, in a fed village, `BIRTH_GAP` days since her last child,
+    /// and then by chance (`BIRTH_CHANCE` per 100,000 a day). In slot order.
+    pub fn births_due(&self) -> Vec<usize> {
+        if !self.sw.births { return vec![]; }
+        let day = self.day() as i32;
+        let nv = self.huts.len();
+        let fed: Vec<bool> = (0..nv).map(|v| self.village_fed(v as u8)).collect();
+        (0..self.bodies.len()).filter(|&i| {
+            let b = &self.bodies[i]; let x = &self.ext3;
+            let a = self.age(i);
+            b.alive && !b.wanderer && x.female[i] && (16 * 365..=42 * 365).contains(&a) && b.fat >= BIRTH_FAT && fed.get(b.village as usize).copied().unwrap_or(false)
+                && day - x.last_birth[i] >= BIRTH_GAP && (roll(self.seed, day as u64, x.uid[i] as u64, 0xb1a, 100_000) as i64) < if self.sw.bfast { 50_000 } else { BIRTH_CHANCE }
+        }).collect()
+    }
+    /// A child is born to `mother` into person slot `slot` (free): its body (small, its energy
+    /// and water from its mother's books), its sex and lifespan. Returns its number.
+    pub fn give_birth(&mut self, mother: usize, slot: usize) -> u32 {
+        let day = self.day();
+        let uid = self.ext3.next_uid; self.ext3.next_uid += 1;
+        let u = uid as u64;
+        let (mx, my, v) = (self.bodies[mother].x, self.bodies[mother].y, self.bodies[mother].village);
+        // What the dead body in the slot still carried is lost (its books say so).
+        if let Some(w) = self.ext.water.get_mut(slot) { self.ext.spilt += *w as i64; *w = 0; }
+        if let Some(m) = self.ext2.meat.get_mut(slot) { self.ext2.meat_dropped += *m as i64; *m = 0; }
+        if let Some(m) = self.ext3.nuts.get_mut(slot) { self.ext3.nuts_dropped += *m as i64; *m = 0; }
+        if let Some(d) = self.ext.detour.get_mut(slot) { *d = 0; }
+        if let Some(s) = self.ext.skin.get_mut(slot) { *s = false; }
+        // The newborn's stores come out of its mother's reserves.
+        let give = NEWBORN_FED + NEWBORN_FAT;
+        let m = &mut self.bodies[mother];
+        m.fat -= give; m.burnt_j += give;
+        self.ext3.given_j += give; self.ext3.got_j += give;
+        let pace = 1150 + roll(self.seed, u, 0, 0xba1, 201) as i32;
+        self.bodies[slot] = Body { x: mx, y: my, alive: true, died: None, pace, village: v, face: face(self.seed, 0xface, u), wanderer: false, fed: NEWBORN_FED, fat: NEWBORN_FAT, dry: 0, core: 37_000, wet: 0, dirt: 0, pain: 0, wounds: 0, burn: 0,
+            asleep: false, slept_at: 0, carry: 0, act: Act::Stay, moved: (0, 0), posture: super::sense::Posture::Lying, skin_w: 0, danger: Danger::default(), peak: Danger::default(), outcomes: vec![], seen: vec![], smelt: [0; 4], fed_at: self.t,
+            eaten: 0, burnt_j: 0, drunk: 0, lost: 0, got_g: 0, fed_g: 0, e0: give, w0: 0 };
+        let x = &mut self.ext3;
+        x.uid[slot] = uid; x.female[slot] = hash(self.seed, u, 0, 0x5e8) % 2 == 0; x.born[slot] = day as i32; x.life[slot] = lifespan(self.seed, u);
+        x.last_birth[slot] = day as i32; x.carer[slot] = mother as u32; x.mother[slot] = x.uid[mother]; x.logged[slot] = false;
+        x.last_birth[mother] = day as i32;
+        x.births.push(BirthRec { day, uid, slot: slot as u32, mother: x.uid[mother], mother_slot: mother as u32, village: v, gap_links: 0, gap_places: 0 });
+        self.reindex();
+        uid
+    }
+    /// Who carries child `i` now: its carer if alive, else the nearest living adult woman of its
+    /// village, else the nearest living adult of it (`NOBODY`: none).
+    fn carer_of(&mut self, i: usize) -> u32 {
+        let c = self.ext3.carer[i];
+        if c != NOBODY && self.bodies[c as usize].alive && self.adult(c as usize) { return c; }
+        let (x, y, v) = (self.bodies[i].x, self.bodies[i].y, self.bodies[i].village);
+        let best = (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == v && self.adult(j))
+            .min_by_key(|&j| (!self.ext3.female[j], dist((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64), j));
+        let c = best.map_or(NOBODY, |j| j as u32);
+        self.ext3.carer[i] = c;
+        c
+    }
+    /// Care (`births`, a world rule): a child under `CARE_D` is carried by its carer (it is where
+    /// she is, asleep when she sleeps) and fed from her body: from her energy stores when its own
+    /// short-term store is below half (while she has `CARER_FLOOR` left), and water whenever it is
+    /// short. Every joule and millilitre goes through both books.
+    fn care(&mut self) {
+        for i in 0..self.bodies.len() {
+            if !self.bodies[i].alive || !self.carried(i) { continue; }
+            let c = self.carer_of(i);
+            if c == NOBODY { continue; }
+            let c = c as usize;
+            let (cx, cy, asleep, slept_at) = (self.bodies[c].x, self.bodies[c].y, self.bodies[c].asleep, self.bodies[c].slept_at);
+            let size = self.size(i);
+            let room = (FED_CAP / 2 - self.bodies[i].fed).max(0).min(NURSE_J * size / 1000);
+            let cf = &self.bodies[c];
+            let j = if cf.fed + cf.fat > CARER_FLOOR { room.min(cf.fed + cf.fat - CARER_FLOOR) } else { 0 };
+            let ml = self.bodies[i].dry.clamp(0, NURSE_ML);
+            let cb = &mut self.bodies[c];
+            let from_fed = j.min(cb.fed); cb.fed -= from_fed; cb.fat -= j - from_fed; cb.burnt_j += j;
+            cb.dry += ml; cb.lost += ml as i64;
+            let b = &mut self.bodies[i];
+            b.moved.0 += (cx - b.x) as i64; b.moved.1 += (cy - b.y) as i64; b.x = cx; b.y = cy;
+            b.asleep = asleep; b.slept_at = slept_at; b.act = Act::Stay;
+            b.fed += j; b.eaten += j;
+            b.dry -= ml; b.drunk += ml as i64;
+            let x = &mut self.ext3;
+            x.given_j += j; x.got_j += j; x.given_ml += ml as i64; x.got_ml += ml as i64;
+        }
+    }
+    /// `winter` (a labelled world rule: the winter store is kept for winter): the dried food in
+    /// larder `p` that can't be eaten yet, outside `winter_season` (kJ; 0 otherwise).
+    pub fn kept(&self, p: usize) -> i32 {
+        match self.places[p].what { What::Larder(v) if self.sw.winter && !winter_season(self.doy()) => self.ext3.dried.get(v as usize).copied().unwrap_or(0).min(self.places[p].amount as i64) as i32, _ => 0 }
+    }
+    /// The births book (must be 0): what carers gave less what children got.
+    pub fn birth_gap(&self) -> (i64, i64) { (self.ext3.given_j - self.ext3.got_j, self.ext3.given_ml - self.ext3.got_ml) }
+    /// `winter`: the carried-nuts book (must be 0): gathered, less put, dropped and still carried.
+    pub fn nut_gap(&self) -> i64 { self.ext3.nuts_taken - self.ext3.nuts_put - self.ext3.nuts_dropped - self.ext3.nuts.iter().map(|&m| m as i64).sum::<i64>() }
+    /// Hours this body has before its nearest lethal limit at rest (`lethal`): water short of the
+    /// limit at a resting loss, energy stores at a resting burn, and the core above the cold limit
+    /// at its present cooling once shivering is spent.
+    pub fn life_hours(&self, i: usize) -> u16 {
+        let b = &self.bodies[i];
+        let size = self.size(i).max(1);
+        let sw = size.max(250);
+        let dry_ticks = ((DEAD_DRY as i64 * sw / 1000 - b.dry as i64).max(0)) * 1000 / (7 * sw);
+        let food_ticks = (b.fed + b.fat).max(0) * 1000 / (95 * TICK as i64 * size);
+        // (Cold: the core falls only once the body's own defence is spent: resting heat plus the
+        // most shivering adds, `body_tick`'s 300 W.)
+        let net = 95 + 300 + b.skin_w as i64;
+        let cold_ticks = if net < 0 { (b.core - DEAD_COLD).max(0) as i64 * 7 / (-net * 8) } else { i64::MAX / 2 };
+        (dry_ticks.min(food_ticks).min(cold_ticks) * TICK as i64 / HOUR as i64).clamp(0, u16::MAX as i64 - 1) as u16
     }
 
     pub fn day(&self) -> u32 { (self.t / DAY_S) as u32 }
     pub fn doy(&self) -> i32 { (self.day() as u64 % YEAR_D) as i32 }
 
     pub fn handle_of_place(&self, i: usize) -> Handle { Handle(self.places[i].key) }
-    pub fn handle_of_body(&self, i: usize) -> Handle { Handle(hash(self.seed, i as u64, 0, 0xb0d1)) }
+    pub fn handle_of_body(&self, i: usize) -> Handle { let u = if self.sw.births { self.ext3.uid[i] as u64 } else { i as u64 }; Handle(hash(self.seed, u, 0, 0xb0d1)) }
     pub fn handle_of_herd(&self, k: usize) -> Handle { Handle(hash(self.seed, k as u64, 0, 0x4e7d)) }
     pub fn handle_of_pack(&self, k: usize) -> Handle { Handle(hash(self.seed, k as u64, 0, 0x9ac4)) }
     pub fn handle_of_flame(&self, patch: u32) -> Handle { Handle(hash(self.seed, patch as u64, 0, 0xf1a3)) }
@@ -721,6 +924,12 @@ impl World {
         let mut said: Vec<Sound> = vec![];
         for (i, d) in dos.iter_mut().enumerate() {
             let Some(d) = d.take() else { continue };
+            if self.sw.births && self.carried(i) && self.ext3.carer[i] != NOBODY && self.bodies[self.ext3.carer[i] as usize].alive {
+                // (A carried child goes where it is carried; it can still cry out.)
+                let b = &self.bodies[i];
+                if let (true, Some(sp)) = (b.alive, d.say) { said.push(Sound { x: b.x, y: b.y, db10: sp.loud as i32 * 10, voice: b.face, words: Some(sp.words), to: sp.to, by: i as u32 + 1 }); }
+                continue;
+            }
             let b = &mut self.bodies[i];
             if !b.alive { continue; }
             if let Some(sp) = d.say {
@@ -750,6 +959,7 @@ impl World {
         // Acts that use something, at the tick's end.
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.use_act(i); } }
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.body_tick(i, walked[i]); } }
+        if self.sw.births { self.care(); }
         self.hearths();
         self.game();
         if self.sw.predators { self.predators(&mut said); }
@@ -798,7 +1008,7 @@ impl World {
         let Some((gx, gy)) = goal else { return 0 };
         let tr = self.terrain.clone();
         let pace = b.pace as i64 * if run { 25 } else { 10 } / 10;
-        let carrying = b.carry > 0 || self.ext.water.get(i).is_some_and(|&w| w > 0) || self.ext2.meat.get(i).is_some_and(|&m| m > 0);
+        let carrying = b.carry > 0 || self.ext.water.get(i).is_some_and(|&w| w > 0) || self.ext2.meat.get(i).is_some_and(|&m| m > 0) || self.ext3.nuts.get(i).is_some_and(|&m| m > 0);
         let mut step = pace * SUB as i64 / 1000 * if carrying { 85 } else { 100 } / 100;
         let (dx, dy) = ((gx - bx) as i64, (gy - by) as i64);
         let d = dist(dx, dy).max(1);
@@ -874,11 +1084,28 @@ impl World {
             Act::Eat(h) => (h, 0), Act::Drink(h) => (h, 1), Act::Wash(h) => (h, 2), Act::PickUp(h) => (h, 3), Act::LightFire(h) => (h, 4), Act::Tend(h) => (h, 5), Act::Strike(h) => (h, 6),
             Act::WalkTo(h) => { if let Some(t) = self.resolve(h) { if self.within(i, t, ARRIVE + 2) { self.bodies[i].outcomes.push(Outcome::Arrived(h)); self.bodies[i].act = Act::Stay; } } return; }
             Act::PutDown => {
+                // (`winter`) Nuts carried go into a larder within reach (as dried food), else are dropped.
+                if let Some(&nt) = self.ext3.nuts.get(i) { if nt > 0 {
+                    let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
+                    let ld = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Larder(_)) && dist((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH as i64);
+                    if let Some(k) = ld {
+                        self.places[k].amount += nt; self.ext3.nuts_put += nt as i64;
+                        if let What::Larder(v) = self.places[k].what { self.ext3.dried[v as usize] += nt as i64; }
+                        self.bodies[i].outcomes.push(Outcome::Fed { h: Handle(self.places[k].key), g: nt });
+                    } else { self.ext3.nuts_dropped += nt as i64; }
+                    self.ext3.nuts[i] = 0;
+                    self.bodies[i].act = Act::Stay;
+                    return;
+                } }
                 // (`hunters`) Meat carried goes into a larder within reach, else is dropped.
                 if let Some(&mt) = self.ext2.meat.get(i) { if mt > 0 {
                     let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
                     let ld = (self.made0..self.places.len()).find(|&k| matches!(self.places[k].what, What::Larder(_)) && dist((self.places[k].x - bx) as i64, (self.places[k].y - by) as i64) <= REACH as i64);
-                    if let Some(k) = ld { self.places[k].amount += mt; self.ext2.meat_put += mt as i64; self.bodies[i].outcomes.push(Outcome::Fed { h: Handle(self.places[k].key), g: mt }); } else { self.ext2.meat_dropped += mt as i64; }
+                    if let Some(k) = ld {
+                        self.places[k].amount += mt; self.ext2.meat_put += mt as i64; self.bodies[i].outcomes.push(Outcome::Fed { h: Handle(self.places[k].key), g: mt });
+                        // (`winter`: meat put in from autumn to spring is dried or smoked.)
+                        if self.sw.winter && dried_season(self.doy()) { if let What::Larder(v) = self.places[k].what { self.ext3.dried[v as usize] += mt as i64; } }
+                    } else { self.ext2.meat_dropped += mt as i64; }
                     self.ext2.meat[i] = 0;
                     self.bodies[i].act = Act::Stay;
                     return;
@@ -904,10 +1131,14 @@ impl World {
         let day = self.day();
         let fail = |w: &mut World| { w.bodies[i].outcomes.push(Outcome::Failed(h)); w.bodies[i].act = Act::Stay; };
         match (kind, t) {
-            (0, Target::Place(p)) if self.places[p].what.food() && self.places[p].on && self.places[p].amount > 0 => {
+            (0, Target::Place(p)) if self.places[p].what.food() && self.places[p].on && self.places[p].amount > self.kept(p) => {
+                let kept = self.kept(p);
                 let pl = &mut self.places[p];
                 let kj = match pl.what { What::Plant(s) => { pl.amount -= 1; if self.sw.food2 { BITE_KJ2[s as usize] } else { BITE_KJ[s as usize] } } What::Carcass => { let k = pl.amount.min(1_500); pl.amount -= k; if pl.amount <= 0 { pl.on = false; } k }
-                    What::Larder(_) => { let k = pl.amount.min(if self.sw.larder2 { LARDER_BITE2 } else { 1_500 }); pl.amount -= k; self.ext.larder_eaten += k as i64; k } _ => 0 };
+                    What::Larder(v) => { let k = (pl.amount - kept).min(if self.sw.larder2 { LARDER_BITE2 } else { 1_500 }); pl.amount -= k; self.ext.larder_eaten += k as i64;
+                        // (`winter`: fresh food is eaten first; the dried is what is left over it.)
+                        if let Some(d) = self.ext3.dried.get_mut(v as usize) { *d = (*d).min(pl.amount as i64); }
+                        k } _ => 0 };
                 let b = &mut self.bodies[i];
                 b.fed += kj as i64 * 1000; b.eaten += kj as i64 * 1000;
                 if b.fed > FED_CAP { b.fat += b.fed - FED_CAP; b.fed = FED_CAP; }
@@ -952,6 +1183,14 @@ impl World {
                 self.ext2.meat[i] = kj; self.ext2.meat_taken += kj as i64;
                 let b = &mut self.bodies[i];
                 b.outcomes.push(Outcome::Got { h, g: kj }); b.act = Act::Stay;
+            }
+            (3, Target::Place(p)) if self.sw.winter && self.places[p].what == What::Plant(2) && self.places[p].amount > 0 && self.ext3.nuts[i] < NUT_LOAD && day >= self.places[p].burnt => {
+                // (`winter`) Gathering nuts to store: a mouthful's worth a tick, at nuts' gathered
+                // rate, until the load is full or the tree is bare.
+                let kj = if self.sw.food2 { BITE_KJ2[2] } else { BITE_KJ[2] };
+                self.places[p].amount -= 1;
+                self.ext3.nuts[i] += kj; self.ext3.nuts_taken += kj as i64;
+                if self.ext3.nuts[i] >= NUT_LOAD || self.places[p].amount <= 0 { let g = self.ext3.nuts[i]; let b = &mut self.bodies[i]; b.outcomes.push(Outcome::Got { h, g }); b.act = Act::Stay; }
             }
             (3, Target::Place(p)) if self.places[p].what.wood() && self.places[p].amount > 0 && self.bodies[i].carry < 10_000 => {
                 let g = self.places[p].amount.min(5_000).min(10_000 - self.bodies[i].carry);
@@ -1011,6 +1250,9 @@ impl World {
 
     /// A body's tick: energy and heat, water, wetness, dirt, pain, death.
     fn body_tick(&mut self, i: usize, walked: i64) {
+        // (`births`: a child burns and loses water by its size; its water limit is by its size too.)
+        let size = self.size(i);
+        let sw = size.max(250);
         let tr = self.terrain.clone();
         let p = tr.patch_of(self.bodies[i].x, self.bodies[i].y);
         let temp = self.temp_dc(p);
@@ -1043,12 +1285,12 @@ impl World {
         let mut sweat = 0;
         if net > 0 && b.core >= 37_000 { sweat = ((net - 2 * loss.max(0)).max(0) / 10) as i32; } else { b.core = (b.core + (net * 8 / 7) as i32).min(38_500); }
         // Energy: burn the short-term store first, then reserves.
-        let j = m * TICK as i64;
+        let j = m * TICK as i64 * size / 1000;
         b.burnt_j += j;
         let from_fed = j.min(b.fed);
         b.fed -= from_fed; b.fat -= j - from_fed;
         // Water.
-        let loss_ml = 7 + sweat + if running { 10 } else if walked > 0 { 3 } else { 0 };
+        let loss_ml = ((7 + sweat + if running { 10 } else if walked > 0 { 3 } else { 0 }) as i64 * sw / 1000) as i32;
         b.dry += loss_ml; b.lost += loss_ml as i64;
         // Wet, dirt, pain.
         if !sheltered && rain > 0 { b.wet = (b.wet + rain / 20).min(1000); }
@@ -1057,7 +1299,7 @@ impl World {
         b.pain = b.pain * 9 / 10;
         b.posture = if b.asleep || b.down() { super::sense::Posture::Lying } else if running { super::sense::Posture::Running } else if walked > 0 { super::sense::Posture::Walking } else { super::sense::Posture::Still };
         let day = (self.t / DAY_S) as u32;
-        let cause = if b.core < DEAD_COLD { Some(Cause::Cold) } else if b.fat <= 0 { Some(Cause::Hunger) } else if b.dry >= DEAD_DRY { Some(Cause::Thirst) } else { None };
+        let cause = if b.core < DEAD_COLD { Some(Cause::Cold) } else if b.fat <= 0 { Some(Cause::Hunger) } else if b.dry as i64 >= DEAD_DRY as i64 * sw / 1000 { Some(Cause::Thirst) } else { None };
         if let Some(c) = cause { b.alive = false; b.died = Some((day, c)); }
         // A night's sleep heals a wound.
         if b.asleep && b.slept_at > 0 && self.t - b.slept_at == 5 * HOUR - (5 * HOUR) % TICK { b.wounds = b.wounds.saturating_sub(1); }
@@ -1110,6 +1352,8 @@ impl World {
                 let pl = &mut self.places[k];
                 if day < pl.burnt { pl.amount = 0; continue; }
                 let grow = if self.sw.food2 { PLANT_GROW[s] * BITE_KJ[s] / BITE_KJ2[s] } else { PLANT_GROW[s] };
+                // (`winter`: roots regrow half as fast again in winter.)
+                let grow = if self.sw.winter && s == 3 && winter_season(doy) { grow * 3 / 2 } else { grow };
                 if inside { pl.amount = (pl.amount + grow).min(pl.cap); if frost && s <= 1 { pl.amount /= 2; } }
                 else if s == 3 { pl.amount = (pl.amount + if self.sw.food2 { BITE_KJ[3] / BITE_KJ2[3] } else { 1 }).min(pl.cap); }
                 else { pl.amount = pl.amount * 7 / 10; }
@@ -1120,17 +1364,32 @@ impl World {
         }
         for k in self.made0..self.places.len() {
             let pl = &mut self.places[k];
-            if pl.what == What::Carcass && pl.on { pl.amount = pl.amount * 6 / 10 - 2_000; if pl.amount <= 0 || day > pl.since + 4 { pl.on = false; pl.amount = 0; } }
+            // (`winter`: in the cold a carcass keeps longer.)
+            let cold = self.sw.winter && winter_season(doy);
+            if pl.what == What::Carcass && pl.on { pl.amount = if cold { pl.amount * 8 / 10 - 1_000 } else { pl.amount * 6 / 10 - 2_000 }; if pl.amount <= 0 || day > pl.since + if cold { 7 } else { 4 } { pl.on = false; pl.amount = 0; } }
         }
         if day % 5 == 0 { for (f, v) in self.fuel.iter_mut().zip(tr.veg.iter()) { if *f < *v { *f += 1; } } }
         let regrow = if self.sw.hunt2 { REGROW2_DAYS } else { 20 };
+        // (`winter`: game drifts into the valleys for the winter: herds regrow faster.)
+        let regrow = if self.sw.winter && winter_season(doy) { WINTER_REGROW_DAYS } else { regrow };
         if day % regrow == 0 { for h in self.herds.iter_mut() { if h.n < 30 { h.n += 1; } } }
         if self.sw.larder2 {
             for k in self.made0..self.places.len() {
                 if !matches!(self.places[k].what, What::Larder(_)) { continue; }
                 let pl = &mut self.places[k];
-                let lost = (pl.amount as i64 * LARDER_SPOIL / 1000) as i32;
+                // (`winter`: dried food spoils at `DRIED_SPOIL`, the rest at `LARDER_SPOIL`.)
+                let v = match pl.what { What::Larder(v) => v as usize, _ => 0 };
+                let dried = self.ext3.dried.get(v).copied().unwrap_or(0).min(pl.amount as i64);
+                let lost_dried = dried * DRIED_SPOIL / 1000;
+                let lost = ((pl.amount as i64 - dried) * LARDER_SPOIL / 1000) as i32 + lost_dried as i32;
                 pl.amount -= lost; self.ext2.larder_spoilt += lost as i64;
+                if let Some(d) = self.ext3.dried.get_mut(v) { *d = dried - lost_dried; self.ext3.dried_spoilt += lost_dried; }
+            }
+        }
+        // (`births`: old age.)
+        if self.sw.births {
+            for i in 0..self.bodies.len() {
+                if self.bodies[i].alive && self.age(i) >= self.ext3.life[i] { let b = &mut self.bodies[i]; b.alive = false; b.died = Some((day, Cause::Old)); }
             }
         }
     }
@@ -1294,7 +1553,7 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h);
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h);
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
@@ -1313,7 +1572,7 @@ impl World {
     /// The larders' book (must be 0): put in, less eaten, less what is left.
     /// `hunters`: the carried-meat book (must be 0): taken, less put, dropped and still carried.
     pub fn meat_gap(&self) -> i64 { self.ext2.meat_taken - self.ext2.meat_put - self.ext2.meat_dropped - self.ext2.meat.iter().map(|&m| m as i64).sum::<i64>() }
-    pub fn larder_gap(&self) -> i64 { self.ext.larder0 + self.ext2.meat_put - self.ext.larder_eaten - self.ext2.larder_spoilt - self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Larder(_))).map(|q| q.amount as i64).sum::<i64>() }
+    pub fn larder_gap(&self) -> i64 { self.ext.larder0 + self.ext2.meat_put + self.ext3.nuts_put - self.ext.larder_eaten - self.ext2.larder_spoilt - self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Larder(_))).map(|q| q.amount as i64).sum::<i64>() }
     pub fn carried_gaps(&self) -> (i64, i64) {
         let carried: i64 = self.ext.water.iter().map(|&w| w as i64).sum();
         let stores: i64 = self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Store(_))).map(|q| (q.amount - STORE_START) as i64).sum();
@@ -1379,6 +1638,39 @@ pub const STORE_START: i32 = 60_000;
 pub const SKIN_ML: i32 = 10_000;
 /// `larder`: days of half rations (5 MJ a person-day) stored at the spring equinox.
 pub const LARDER_DAYS: i64 = 20;
+/// Note 06 (`births`, world rules; see `World::births_due`, `give_birth`, `care`): a woman has a
+/// child with reserves of at least `BIRTH_FAT` (J), in a village whose living adults hold
+/// `VILLAGE_FED` (J) each on average, at least `BIRTH_GAP` days after her last, and then by a
+/// daily chance of `BIRTH_CHANCE` per 100,000 (about 1 in 1.5 years: with the gap, one child
+/// every 3.5 years or so while she is fed, as foragers' 3–4 years). A newborn's stores
+/// (`NEWBORN_FED`, `NEWBORN_FAT`, from its mother's reserves); its carer feeds it up to
+/// `NURSE_J` (J a tick, at adult size) and `NURSE_ML` (ml a tick) while she has `CARER_FLOOR`.
+/// A child is carried until `CARE_D` days old and is an adult (adult size, a job, children) at
+/// `ADULT_D` (12 years: childhood compressed from about 15, for 20-year runs).
+pub const BIRTH_FAT: i64 = 200_000_000;
+pub const VILLAGE_FED: i64 = 150_000_000;
+pub const BIRTH_GAP: i32 = 730;
+pub const BIRTH_CHANCE: i64 = 183;
+pub const NEWBORN_FED: i64 = 8_000_000;
+pub const NEWBORN_FAT: i64 = 16_000_000;
+pub const NURSE_J: i64 = 2_000_000;
+pub const NURSE_ML: i32 = 60;
+pub const CARER_FLOOR: i64 = 20_000_000;
+pub const CARE_D: i32 = 3 * 365;
+pub const ADULT_D: i32 = 12 * 365;
+/// A lifespan (days): 55 to 80 years (foragers who reach adulthood mostly die at 55–80).
+pub fn lifespan(seed: u64, uid: u64) -> i32 { 55 * 365 + roll(seed, uid, 0, 0x11fe, 25 * 365) as i32 }
+/// Note 06 (`winter`): a load of nuts carried home (kJ; about 1.2 kg of nuts, 5 hours' gathering
+/// at nuts' rate); dried food spoils `DRIED_SPOIL` per mille a day; herds regrow a head every
+/// `WINTER_REGROW_DAYS` days in winter.
+pub const NUT_LOAD: i32 = 30_000;
+pub const DRIED_SPOIL: i64 = 1;
+pub const WINTER_REGROW_DAYS: u32 = 3;
+/// Winter for the scaffolding (`winter`): from late autumn (day 265 after the spring equinox,
+/// when nuts end) to day 10 of spring.
+pub fn winter_season(doy: i32) -> bool { doy >= 265 || doy < 10 }
+/// Meat put into a larder in this part of the year is dried or smoked (`winter`): autumn to spring.
+pub fn dried_season(doy: i32) -> bool { doy >= 175 || doy < 10 }
 /// Does village `k` have a well (else a store filled by carrying), for `Switches::wells`?
 pub fn village_well(seed: u64, mode: u8, k: usize) -> bool { match mode { 1 => true, 2 => false, _ => hash(seed, k as u64, 0, 0x3e11) % 2 == 0 } }
 

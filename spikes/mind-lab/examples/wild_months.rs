@@ -6,7 +6,6 @@
 //! `cargo run --release --example wild_months -- RUN_DIR`
 use fv_mind_lab::wild::save::load;
 use fv_mind_lab::wild::sim::Sim;
-use fv_mind_lab::wild::world::Cause;
 use std::collections::HashMap;
 
 fn med(v: &mut [f64]) -> f64 { if v.is_empty() { return 0.0; } v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[v.len() / 2] }
@@ -32,8 +31,8 @@ fn main() {
         let n = s.folk.len();
         let d0 = prev_day;
         let alive = s.w.bodies.iter().filter(|b| b.alive).count();
-        let mut deaths = [0u32; 5];
-        for b in &s.w.bodies { if let Some((d, c)) = b.died { if d >= d0 && d < *day { deaths[match c { Cause::Cold => 0, Cause::Hunger => 1, Cause::Thirst => 2, Cause::Fire => 3, Cause::Predator => 4 }] += 1; } } }
+        let mut deaths = [0u32; 6];
+        for b in &s.w.bodies { if let Some((d, c)) = b.died { if d >= d0 && d < *day { deaths[c.ix()] += 1; } } }
         // Within the month, per person alive all month.
         let mut inplay = [vec![], vec![], vec![], vec![]];
         let mut mean_in = [vec![], vec![], vec![], vec![]];

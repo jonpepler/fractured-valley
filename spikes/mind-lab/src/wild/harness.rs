@@ -5,7 +5,6 @@
 
 use super::save::{load, save};
 use super::sim::{Sim, Spec};
-use super::world::Cause;
 use crate::long::harness::{checkpoints, write_atomic, MONTH};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,13 +15,18 @@ impl Opts { pub fn new(dir: impl Into<PathBuf>) -> Opts { Opts { dir: dir.into()
 
 /// The live numbers the status file shows (cumulative).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Live { pub people: u32, pub alive: u32, pub deaths: [u32; 5], pub meals: u64, pub drinks: u64, pub warm_hours: u64, pub thinks: u64, pub trips: u64, pub strangers: u64, pub flights: u64 }
+pub struct Live { pub people: u32, pub alive: u32,
+    /// Deaths by `Cause::ix` (cold, hunger, thirst, fire, predator, old age); births (note 06).
+    pub deaths: [u32; 6], pub births: u32, pub meals: u64, pub drinks: u64, pub warm_hours: u64, pub thinks: u64, pub trips: u64, pub strangers: u64, pub flights: u64 }
 pub fn live(s: &Sim) -> Live {
     let m = &s.meas;
-    let mut deaths = [0u32; 5];
-    for b in &s.w.bodies { if let Some((_, c)) = b.died { deaths[match c { Cause::Cold => 0, Cause::Hunger => 1, Cause::Thirst => 2, Cause::Fire => 3, Cause::Predator => 4 }] += 1; } }
-    Live { people: s.folk.len() as u32, alive: s.w.bodies.iter().filter(|b| b.alive).count() as u32, deaths, meals: m.meals.iter().map(|&x| x as u64).sum(), drinks: m.drinks.iter().map(|&x| x as u64).sum(),
-        warm_hours: m.warm.iter().map(|&x| x as u64).sum::<u64>() / 15, thinks: s.folk.iter().map(|v| v.mental.stats.thinks).sum(), trips: m.trips.iter().map(|&x| x as u64).sum(), strangers: m.met.len() as u64,
+    let mut deaths = [0u32; 6];
+    // (Note 06, `births`: slots are reused, so deaths are read from the log.)
+    if s.setup.sw.births { for d in &s.w.ext3.deaths { deaths[d.cause as usize] += 1; } }
+    else { for b in &s.w.bodies { if let Some((_, c)) = b.died { deaths[c.ix()] += 1; } } }
+    let g = &s.gen.retired;
+    Live { people: s.folk.len() as u32, alive: s.w.bodies.iter().filter(|b| b.alive).count() as u32, deaths, births: s.w.ext3.births.len() as u32, meals: m.meals.iter().map(|&x| x as u64).sum::<u64>() + g[0], drinks: m.drinks.iter().map(|&x| x as u64).sum::<u64>() + g[1],
+        warm_hours: (m.warm.iter().map(|&x| x as u64).sum::<u64>() + g[2]) / 15, thinks: s.folk.iter().map(|v| v.mental.stats.thinks).sum(), trips: m.trips.iter().map(|&x| x as u64).sum::<u64>() + g[3], strangers: m.met.len() as u64 + g[5],
         flights: s.folk.iter().map(|v| v.mental.stats.reflexes).sum::<u64>() + m.flee_mind.iter().map(|&x| x as u64).sum::<u64>() }
 }
 
@@ -73,7 +77,8 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
         let pd = ((day - month0.2).max(1) * l.alive.max(1)) as f64;
         let ck = last_ck.map_or("null".to_string(), |(d, h)| format!("{{\"day\": {d}, \"hash\": \"{h:#018x}\"}}"));
         let rf: Vec<String> = refused.iter().map(|(d, e)| format!("{{\"day\": {d}, \"why\": \"{}\"}}", e.replace('"', "'"))).collect();
-        let txt = format!("{{\n  \"world\": \"wild\", \"mode\": \"{}\", \"seed\": {}, \"days\": {},\n  \"day\": {day}, \"date\": \"year {}, month {} ({} days done)\", \"done\": {},\n  \"hash\": \"{:#018x}\",\n  \"last_checkpoint\": {ck},\n  \"resumed_from\": {},\n  \"refused\": [{}],\n  \"game_days_per_hour\": {:.1}, \"hours_left\": {:.1},\n  \"people\": {}, \"alive\": {}, \"deaths\": {{\"cold\": {}, \"hunger\": {}, \"thirst\": {}, \"fire\": {}, \"predator\": {}}},\n  \"meals\": {}, \"drinks\": {}, \"warm_hours\": {}, \"thinks\": {}, \"trips\": {}, \"strangers_met\": {}, \"flights\": {},\n  \"since_last_checkpoint\": {{\"meals_per_person_day\": {:.2}, \"drinks_per_person_day\": {:.2}}}\n}}\n",
+        let gen = if s.setup.sw.births { format!("  \"births\": {}, \"old_age\": {}, \"births_blocked\": {}, \"slots\": {},\n", l.births, l.deaths[5], s.w.ext3.blocked, s.folk.len()) } else { String::new() };
+        let txt = format!("{{\n  \"world\": \"wild\", \"mode\": \"{}\", \"seed\": {}, \"days\": {},\n  \"day\": {day}, \"date\": \"year {}, month {} ({} days done)\", \"done\": {},\n  \"hash\": \"{:#018x}\",\n  \"last_checkpoint\": {ck},\n  \"resumed_from\": {},\n  \"refused\": [{}],\n  \"game_days_per_hour\": {:.1}, \"hours_left\": {:.1},\n  \"people\": {}, \"alive\": {}, \"deaths\": {{\"cold\": {}, \"hunger\": {}, \"thirst\": {}, \"fire\": {}, \"predator\": {}}},\n{gen}  \"meals\": {}, \"drinks\": {}, \"warm_hours\": {}, \"thinks\": {}, \"trips\": {}, \"strangers_met\": {}, \"flights\": {},\n  \"since_last_checkpoint\": {{\"meals_per_person_day\": {:.2}, \"drinks_per_person_day\": {:.2}}}\n}}\n",
             spec.mode, spec.seed, spec.days, day / 360 + 1, day % 360 / MONTH + 1, day, day >= spec.days, s.state_hash(), resumed_from.map_or("null".to_string(), |d| d.to_string()), rf.join(", "), rate, eta,
             l.people, l.alive, l.deaths[0], l.deaths[1], l.deaths[2], l.deaths[3], l.deaths[4], l.meals, l.drinks, l.warm_hours, l.thinks, l.trips, l.strangers, l.flights,
             (l.meals - month0.0) as f64 / pd, (l.drinks - month0.1) as f64 / pd);

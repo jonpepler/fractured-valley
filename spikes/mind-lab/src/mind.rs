@@ -353,6 +353,11 @@ pub struct Config {
     /// what is within reach, it sleeps where it is, and the need doesn't wake the nap. For every
     /// appetite alike. Off: such a mind gets neither the floor nor sleep (review 04, finding 4).
     pub exhausted_sleeps: bool,
+    /// Long sims, note 06 (12.43): **sleep wins only while no need is close to killing.** With
+    /// `exhausted_sleeps`, an exhausted mind still goes for what it needs (and a need still wakes
+    /// its nap) when the body has fewer than `LETHAL_HOURS` hours before its nearest lethal limit
+    /// (`Mind::life_h`). For every need alike. Off: note 05's rule.
+    pub lethal_wakes: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -379,12 +384,13 @@ impl std::hash::Hash for Config {
         if self.judge_by_sight { 0x84u8.hash(h); }
         if self.dark_no_evidence { 0x85u8.hash(h); }
         if self.exhausted_sleeps { 0x86u8.hash(h); }
+        if self.lethal_wakes { 0x87u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -408,6 +414,9 @@ pub const DESPERATE_PULL: i64 = 4000;
 /// its cap of 900 twenty minutes later).
 pub const REST_YIELD_FROM: i32 = 600;
 pub const REST_YIELD_FULL: i32 = 850;
+/// Note 06 (`Config::lethal_wakes`): a need is close to killing when the body has fewer hours
+/// than this before its lethal limit, at rest.
+pub const LETHAL_HOURS: i32 = 24;
 /// `Config::empty_memory`: at most this many sources are remembered as found empty (the oldest
 /// is forgotten first).
 pub const EMPTY_KEEP: usize = 64;
@@ -763,6 +772,10 @@ pub struct Mind<S: Store = Runtime> {
     /// feeds the mind just before it thinks, and cleared after; read only with
     /// `Config::judge_by_sight` or `dark_no_evidence`). Transient: not hashed or saved.
     pub seeing: Seeing,
+    /// Long sims, note 06 (`Config::lethal_wakes`): how many hours this body has before its
+    /// nearest lethal limit at rest (thirst, starvation, cold), as its senses tell it (set by the
+    /// layer that feeds the mind just before it thinks). Transient: not hashed or saved.
+    pub life_h: u16,
 }
 
 /// `Seeing::covers`: half a cell's diagonal, in thousandths of a cell.
@@ -891,7 +904,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(),
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX,
         };
         m.young_from = m.store.len() as u32;
         for &(pi, k) in &sp.expect { m.expect[pi][key(k, false)] = 900; }
@@ -919,7 +932,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone() }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -948,6 +961,8 @@ impl<S: Store> Mind<S> {
 
     /// The appetite that sets `Mods::hunger`: the body's hunger, or the larger of its two
     /// appetites when the species has a second (stage 5).
+    /// Note 06 (`Config::lethal_wakes`): is the body within `LETHAL_HOURS` of a lethal limit?
+    pub fn lethal_near(&self) -> bool { self.cfg.lethal_wakes && (self.life_h as i32) < LETHAL_HOURS }
     pub fn appetite(&self, b: &Body) -> i32 { if self.roles.hunger2 == u32::MAX { b.hunger } else { b.hunger.max(b.hunger2) } }
     /// Stage 5: the drive a food-tagged node answers: the second appetite for the second food (its
     /// concept, and the things the mind knows as instances of it), the first for everything else.
@@ -1362,7 +1377,7 @@ impl<S: Store> Mind<S> {
         // Round 2 (9.8): standing somewhere it knows no place, at a dormant place: revisiting is a cue.
         if self.learn && !self.cold.is_empty() && self.place_index_at(fx.x, fx.y).is_none() { self.revive_place_at(fx.x, fx.y); }
         if self.napping {
-            let exhausted = self.cfg.exhausted_sleeps && self.mods.fatigue >= REST_YIELD_FULL;
+            let exhausted = self.cfg.exhausted_sleeps && self.mods.fatigue >= REST_YIELD_FULL && !self.lethal_near();
             let woken = self.perceive(s).iter().any(|p| p.error >= IGNORE_BELOW) || fx.pain > self.prev_pain || (self.appetite(&fx) >= WAKE_HUNGER && !exhausted);
             if woken || self.mods.fatigue < WAKE_AT { self.napping = false; } else {
                 self.consol.last_units = 0;
@@ -2039,7 +2054,7 @@ impl<S: Store> Mind<S> {
         }
         // (`Config::exhausted_sleeps`, 12.42: exhausted while a need presses, sleep wins over
         // going for it. Danger and what is within reach to eat or drink come first, above.)
-        if self.cfg.exhausted_sleeps && !self.skip_sleep && self.mods.fatigue >= REST_YIELD_FULL && self.appetite(&fx) >= WAKE_HUNGER {
+        if self.cfg.exhausted_sleeps && !self.skip_sleep && self.mods.fatigue >= REST_YIELD_FULL && self.appetite(&fx) >= WAKE_HUNGER && !self.lethal_near() {
             return (Action::Sleep, format!("exhausted (fatigue {}) with a pressing need: sleep wins", self.mods.fatigue), vec![]);
         }
         let here = self.place_nodes.iter().copied().find(|&p| f.anchor(p).is_some_and(|a| { let (x, y) = a.xy(); (x - fx.x).abs().max((y - fx.y).abs()) <= 1 }));

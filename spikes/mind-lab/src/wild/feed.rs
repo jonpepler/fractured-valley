@@ -65,14 +65,17 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
                 What::Rock => { l.stuff = Stuff::Stone; l.size = 4; }
                 What::Tree => { l.stuff = if w.fuel[q.patch as usize] == 0 { Stuff::Ash } else { Stuff::Wood }; l.size = 4; }
                 What::Wood => { l.stuff = if w.fuel[q.patch as usize] == 0 { Stuff::Ash } else { Stuff::Wood }; l.size = 5; }
-                What::Plant(_) => { l.stuff = if day < q.burnt { Stuff::Ash } else { Stuff::Leaf }; l.size = 2; if d <= SEE_FRUIT { l.fruit = Some(q.amount as u16); } }
+                What::Plant(s) => { l.stuff = if day < q.burnt { Stuff::Ash } else { Stuff::Leaf }; l.size = if w.sw.winter && s == 2 { 3 } else { 2 }; if d <= SEE_FRUIT { l.fruit = Some(q.amount as u16); } }
                 What::Hut(_) => { l.stuff = Stuff::Built; l.size = 3; l.roof = true; }
                 What::Hearth(_) => { l.stuff = Stuff::Stone; l.size = 1; l.glow = if q.lit { 400 } else if w.t.saturating_sub(q.out_at) < HOUR && q.out_at > 0 { 40 } else { 0 }; l.smoke = if q.lit { 300 } else { 0 }; if d <= 300 { l.fruit = Some((q.amount / 1_000).min(u16::MAX as i32) as u16); } }
                 What::Well(_) => { l.stuff = Stuff::Water; l.size = 1; l.water = Some(q.amount as u16); }
                 // (A store looks like water in a jar: the only water a hand's size.)
                 What::Store(_) => { l.stuff = Stuff::Water; l.size = 0; l.water = Some((q.amount as i64 * 1000 / q.cap.max(1) as i64) as u16); }
                 // (Stored food looks like food on a plant: what today's minds call a bush.)
-                What::Larder(_) => { l.stuff = Stuff::Leaf; l.size = 1; if d <= SEE_FRUIT { l.fruit = Some((q.amount / 1_500).min(u16::MAX as i32) as u16); } }
+                What::Larder(v) => { l.stuff = Stuff::Leaf; l.size = 1;
+                    // (`winter`: what is kept for winter isn't on show as food to eat.)
+                    let kept = if w.sw.winter && !winter_season(w.doy()) { w.ext3.dried.get(v as usize).copied().unwrap_or(0).min(q.amount as i64) as i32 } else { 0 };
+                    if d <= SEE_FRUIT { l.fruit = Some(((q.amount - kept) / 1_500).min(u16::MAX as i32) as u16); } }
                 What::Carcass => { l.stuff = Stuff::Meat; l.size = 2; if d <= 300 { l.fruit = Some((q.amount / 1_500) as u16); } l.odour = if day > q.since + 1 { 600 } else { 100 }; }
             }
             if q.what.water() && q.amount == 0 { l.stuff = Stuff::Earth; l.cracked = day > q.since + 30; }
@@ -162,9 +165,12 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
     let (mx, my) = b.moved;
     let md = dist(mx, my);
     let body = BodyState {
-        fed_kj: (b.fed / 1000) as i32, fed: (b.fed * 1000 / FED_CAP) as u16, fat_kj: (b.fat / 1000) as i32, dry_ml: b.dry, core_mc: b.core, skin_w: b.skin_w,
+        fed_kj: (b.fed / 1000) as i32, fed: (b.fed * 1000 / FED_CAP) as u16, fat_kj: (b.fat / 1000) as i32,
+        // (`births`: a child feels its water short as an adult would at its size.)
+        dry_ml: if w.sw.births { (b.dry as i64 * 1000 / w.size(i).max(250)) as i32 } else { b.dry }, core_mc: b.core, skin_w: b.skin_w,
         wet: b.wet as u16, dirt: b.dirt as u16, pain: b.pain as u16, wounds: b.wounds, asleep: b.asleep, carrying_g: b.carry as u32,
         skin: w.ext.skin.get(i).copied().unwrap_or(false), water_ml: w.ext.water.get(i).copied().unwrap_or(0) as u32, meat_kj: w.ext2.meat.get(i).copied().unwrap_or(0) as u32,
+        nuts_kj: w.ext3.nuts.get(i).copied().unwrap_or(0) as u32, life_h: if w.sw.lethal && b.alive { w.life_hours(i) } else { 0 },
         walked: Felt { secs: (md * 1000 / b.pace as i64) as u32, bearing: if md > 0 { bearing(mx, my) as u16 } else { 0 } },
     };
     let lit = w.places[w.made0..].iter().any(|q| matches!(q.what, What::Hearth(_)) && q.lit && dist((q.x - b.x) as i64, (q.y - b.y) as i64) < 30);

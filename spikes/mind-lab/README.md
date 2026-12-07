@@ -268,3 +268,22 @@ cargo run --release --example wild_months -- RUN_DIR                          # 
 
 `long_run --world wild` also appends a line a checkpoint to `months.csv` in the run directory
 (alive, wall and process CPU seconds, threads, memory, checkpoint size).
+
+**Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
+default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
+R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and
+`R4C`. Two small-world R4 runs (24 slots, `bfast`) are pinned and in the threads, resume and books
+tests; `tests/wild.rs::births_take_free_slots_and_resume_exactly` covers slots reused and old age.
+
+| Part | Kind | What |
+|---|---|---|
+| `births` | world rules (labelled) | sex and age for everyone (founders 16–50, lifespans 55–80 years); a woman of 16–42 with reserves of 200 MJ+, in a village whose adults average 150 MJ+, two years after her last child, has a child by a daily chance (one every 3.5 years or so); the newborn's stores come from her reserves; until 3 the child is carried by its carer (its mother, else the nearest woman of its village) and fed from her body (energy and water through both books); a child burns and loses water by its size (10% at birth, adult at 12); at 12 it takes a job its village is short of; old age kills at the drawn lifespan. A newborn takes a free person slot (a dead person's, or an unborn one); its mind is founded with its village's know-how and a copy of its mother's beliefs (`sim::inherit`); everyone else forgets the slot's last owner |
+| `cap<N>` | setup | with `births`: N person slots in all (the founders plus unborn ones); at most `sim::MAX_SLOTS` (242), because a look's kind is a byte |
+| `winter` | world (scaffolding) and a hand-written practice | nut trees look apart (size 3); wood-gatherers, fire-tenders and those with no job gather nuts in loads of 30 MJ and put them in the larder (`bridge::store_food`) while it looks less than 9 GJ full; nuts, and meat put in from autumn to spring, keep as dried food (0.1% a day, not 1%); in winter roots regrow 1.5 times as fast, herds regrow every 3 days (not 5), and carcasses keep longer |
+| `rest3` | mind (`Config::lethal_wakes`), world sense and bridge | the body senses its hours to its nearest lethal limit at rest (`BodyState::life_h`); under `LETHAL_HOURS` (24) sleep no longer wins (`rest2`) and the need wakes a sleeper |
+| `bfast` | test knob | births by a daily chance of 1 in 2 |
+
+```bash
+cargo run --release --example wild_survive -- R4 SEED 90 1     # also births, old age, the store, every book
+cargo run --release --example wild_gen -- RUN_DIR              # a run with births month by month (people matched by number)
+```

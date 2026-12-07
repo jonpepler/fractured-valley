@@ -3,7 +3,8 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::world::Cause;
 use fv_mind_lab::wild::world::TICK;
 
 /// A small world: two villages of 8 and a wanderer, the current minds, chores.
@@ -14,6 +15,18 @@ fn ticks(s: &mut Sim, n: usize, threads: usize, order: &[usize]) { for _ in 0..n
 /// the small world.
 fn r_modes() -> [String; 5] { [format!("{MODE}+{R_PARTS}"), format!("{MODE}+{R_PARTS}+{FIXES4}"), format!("{MODE}+{R_PARTS}+{FIXES4}+arousal2"),
     format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}")] }
+/// Note 06's R4 in the small world, both schedules: 24 person slots, and births by a daily chance
+/// of 1 in 2 (`bfast`) so a day sees some.
+fn r4_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+cap24+bfast")] }
+
+#[test]
+fn r4_is_r3_and_its_parts() {
+    assert_eq!(fv_mind_lab::wild::sim::r4(), format!("{}+{FIXES6}+cap220", fv_mind_lab::wild::sim::r3()));
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r4());
+    assert!(s.sw.births && s.sw.winter && s.sw.lethal && s.rest3 && s.bridge.winter && s.bridge.lethal && s.cap == 220 && !s.sw.bfast);
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r3());
+    assert!(!s.sw.births && !s.sw.winter && !s.sw.lethal && !s.rest3 && !s.bridge.winter && !s.bridge.lethal && s.cap == 0);
+}
 
 #[test]
 fn r3_is_r2_and_its_parts() {
@@ -59,6 +72,7 @@ fn the_same_on_any_threads_and_orders() {
     // Note 03's mode, coarse and with the arousal schedule.
     let mut ms = vec![format!("{MODE}+{NOTE3}"), format!("{MODE}+{NOTE3}+arousal")];
     ms.extend(r_modes());
+    ms.extend(r4_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -71,6 +85,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     let id: Vec<usize> = (0..small(MODE).people()).collect();
     let mut modes = vec![MODE.to_string(), format!("{MODE}+events"), format!("{MODE}+{NOTE3}"), format!("{MODE}+{NOTE3}+arousal")];
     modes.extend(r_modes());
+    modes.extend(r4_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -128,6 +143,46 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.larder_gap(), 0, "{m}: larders");
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
+    // Note 06's R4: those, the nuts carried and what carers gave.
+    for m in r4_modes() {
+        let mut s = small(&m);
+        s.run_days(2, 2);
+        assert!(!s.w.ext3.births.is_empty(), "{m}: births");
+        assert_eq!(s.w.gaps(), (0, 0), "{m}: energy and water books");
+        assert_eq!(s.w.carried_gaps(), (0, 0), "{m}: carried water");
+        assert_eq!(s.w.larder_gap(), 0, "{m}: larders");
+        assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
+        assert_eq!(s.w.nut_gap(), 0, "{m}: carried nuts");
+        assert_eq!(s.w.birth_gap(), (0, 0), "{m}: what carers gave");
+    }
+}
+
+#[test]
+fn births_take_free_slots_and_resume_exactly() {
+    // R4 with no spare slots: two founders die at once and one is due to die of old age, so
+    // births must reuse dead people's slots. A run saved after births resumes exactly.
+    let mode = format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+bfast");
+    let id: Vec<usize> = (0..small(&mode).people()).collect();
+    let start = |s: &mut Sim| {
+        for i in [2, 5] { s.w.bodies[i].alive = false; s.w.bodies[i].died = Some((0, Cause::Cold)); }
+        let a = s.w.age(7); s.w.ext3.life[7] = a;
+    };
+    let mut a = small(&mode); start(&mut a);
+    ticks(&mut a, 700, 1, &id);
+    let x = &a.w.ext3;
+    assert!(x.deaths.iter().any(|d| d.slot == 7 && d.cause == Cause::Old.ix() as u8), "old age");
+    assert!(x.births.iter().any(|b| [2, 5, 7].contains(&b.slot)), "a birth took a dead person's slot: {:?}", x.births);
+    assert!(x.births.iter().all(|b| b.gap_links == 0), "a child starts with its mother's general beliefs");
+    assert_eq!(a.w.gaps(), (0, 0));
+    assert_eq!(a.w.birth_gap(), (0, 0));
+    let mut b = small(&mode); start(&mut b);
+    ticks(&mut b, 400, 1, &id);
+    assert!(!b.w.ext3.births.is_empty(), "births before the save");
+    let bytes = save(&mut b, &[]);
+    let mut l = load(&bytes).expect("loads");
+    assert_eq!(save(&mut l.sim, &[]), bytes);
+    ticks(&mut l.sim, 300, 2, &id);
+    assert_eq!(l.sim.state_hash(), a.state_hash(), "resumed against unbroken");
 }
 
 #[test]
@@ -172,7 +227,15 @@ fn pinned() {
     let r2 = format!("{MODE}+{R_PARTS}+{FIXES4}+arousal2");
     let base = run(&r2);
     for part in FIXES5.split('+').filter(|p| *p != "hunters2") { assert_ne!(run(&format!("{r2}+{part}")), base, "{part} is hashed when on"); }
+    // Note 06's parts too (on R3).
+    let r3 = format!("{r2}+{FIXES5}");
+    let base = run(&r3);
+    for part in FIXES6.split('+').chain(["births+cap24", "births+bfast"]) { assert_ne!(run(&format!("{r3}+{part}")), base, "{part} is hashed when on"); }
+    assert_eq!(p[8].1, PIN_R4, "note 06 R4 pin (the arousal schedule)");
+    assert_eq!(p[9].1, PIN_R4_COARSE, "note 06 R4 coarse pin");
 }
+const PIN_R4: u64 = 0xcdf632685d48feaf;
+const PIN_R4_COARSE: u64 = 0x5797e3a2438925ca;
 const PIN_R3: u64 = 0x5036cad8d469c7aa;
 const PIN_R3_COARSE: u64 = 0x026c3c1b1044db1e;
 const PIN_R2: u64 = 0x2a5e45ee7be89979;

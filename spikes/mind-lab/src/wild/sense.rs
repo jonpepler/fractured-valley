@@ -104,6 +104,9 @@ pub struct BodyState {
     pub skin: bool, pub water_ml: u32,
     /// Note 04 (`hunters`): meat carried (kJ).
     pub meat_kj: u32,
+    /// Note 06 (`winter`): nuts carried (kJ); (`lethal`) hours before the body's nearest lethal
+    /// limit at rest (0 without the switch).
+    pub nuts_kj: u32, pub life_h: u16,
     /// How far and which way the body walked since the last feed (proprioception).
     pub walked: Felt,
 }

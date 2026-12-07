@@ -9,7 +9,7 @@
 //! Prints one human-readable block and a last `csv,` line (mode, seed, the numbers).
 use fv_mind_lab::wild::sense::{Outcome, Posture};
 use fv_mind_lab::wild::sim::{thread_cpu_ns, Sim, Spec, NEEDS};
-use fv_mind_lab::wild::world::{Cause, Target, What, DAY_S, TICK};
+use fv_mind_lab::wild::world::{Target, What, DAY_S, TICK};
 use fv_mind_lab::wild::bridge::{JOB_FIRE, JOB_WOOD};
 
 fn expand(mode: &str) -> String { fv_mind_lab::wild::sim::expand_mode(mode) }
@@ -89,8 +89,8 @@ fn main() {
     let wall = t0.elapsed().as_secs_f64();
     let cpu_all = thread_cpu_ns().saturating_sub(cpu0) as f64 / 1e9;
     let pd = person_days.max(1) as f64;
-    let mut causes = [0u32; 5];
-    for b in &s.w.bodies { if let Some((_, c)) = b.died { causes[match c { Cause::Cold => 0, Cause::Hunger => 1, Cause::Thirst => 2, Cause::Fire => 3, Cause::Predator => 4 }] += 1; } }
+    let mut causes = [0u32; 6];
+    for (_, c, _) in s.deaths() { causes[c] += 1; }
     let m = &s.meas;
     let drinks: u64 = m.drinks.iter().map(|&x| x as u64).sum();
     let meals: u64 = m.meals.iter().map(|&x| x as u64).sum();
@@ -121,7 +121,18 @@ fn main() {
     let kills = s.w.stats.hunts_hit;
     println!("mode {label} ({mode}) seed {seed} days {days}: {n} people, {:.0} person-days", pd);
     println!("  alive at {:?}", alive_at);
-    println!("  deaths: cold {} hunger {} thirst {} fire {} predator {}", causes[0], causes[1], causes[2], causes[3], causes[4]);
+    println!("  deaths: cold {} hunger {} thirst {} fire {} predator {} old age {}", causes[0], causes[1], causes[2], causes[3], causes[4], causes[5]);
+    if s.setup.sw.births {
+        let x = &s.w.ext3;
+        let infants = x.deaths.iter().filter(|d| d.age < 365).count();
+        let children = x.deaths.iter().filter(|d| d.age < fv_mind_lab::wild::world::ADULT_D).count();
+        println!("  births {} (blocked {}), deaths under 1 year {infants}, under 12 {children}; children alive {}; carers gave {:.0} MJ and {:.0} l", x.births.len(), x.blocked, (0..s.w.bodies.len()).filter(|&i| s.w.bodies[i].alive && !s.w.adult(i)).count(), x.given_j as f64 / 1e6, x.given_ml as f64 / 1e3);
+    }
+    if s.setup.sw.winter {
+        let x = &s.w.ext3;
+        println!("  winter: nuts gathered {:.0} MJ, put in larders {:.0} MJ; dried food in larders now {:.0} MJ (spoilt {:.0} MJ); larders hold {:.0} MJ", x.nuts_taken as f64 / 1e3, x.nuts_put as f64 / 1e3, x.dried.iter().sum::<i64>() as f64 / 1e3, x.dried_spoilt as f64 / 1e3,
+            s.w.places[s.w.made0..].iter().filter(|q| matches!(q.what, What::Larder(_))).map(|q| q.amount as f64).sum::<f64>() / 1e3);
+    }
     println!("  per person-day: hours asleep {:.1}, walking {:.1}; energy burnt {:.1} MJ, eaten {:.1} MJ (plants {:.1}, kills {:.1}, larder {:.1})", sleep_ticks as f64 * TICK as f64 / 3600.0 / pd, walk_ticks as f64 * TICK as f64 / 3600.0 / pd,
         burnt_mj as f64 / pd, eaten_mj as f64 / pd, eaten_by[0] as f64 / 1000.0 / pd, eaten_by[1] as f64 / 1000.0 / pd, eaten_by[2] as f64 / 1000.0 / pd);
     println!("  per person-day: drinks {:.2} meals {:.2} mouthfuls {:.2}, hours at a fire {:.2}", drinks as f64 / pd, meals as f64 / pd, bites as f64 / pd, warm as f64 * TICK as f64 / 3600.0 / pd);
@@ -132,20 +143,17 @@ fn main() {
     {
         // Deaths by village (wanderers last), with the village's people.
         let nv = s.w.huts.len();
-        let mut by = vec![[0u32; 6]; nv + 1];
-        for (i, b) in s.w.bodies.iter().enumerate() {
-            let v = if s.home[i] == u8::MAX { nv } else { s.home[i] as usize };
-            by[v][5] += 1;
-            if let Some((_, c)) = b.died { by[v][match c { Cause::Cold => 0, Cause::Hunger => 1, Cause::Thirst => 2, Cause::Fire => 3, Cause::Predator => 4 }] += 1; }
-        }
-        println!("  deaths by village (of its people: cold/hunger/thirst/fire/predator): {}", by.iter().enumerate().map(|(v, x)| format!("{}{} of {}: {}/{}/{}/{}/{}", if v == nv { "wanderers" } else { "v" }, if v == nv { String::new() } else { v.to_string() }, x[5], x[0], x[1], x[2], x[3], x[4])).collect::<Vec<_>>().join("; "));
+        let mut by = vec![[0u32; 7]; nv + 1];
+        for i in 0..s.w.bodies.len() { if s.home[i] as usize <= nv || s.home[i] == u8::MAX { let v = if s.home[i] == u8::MAX { nv } else { s.home[i] as usize }; by[v][6] += 1; } }
+        for (_, c, h) in s.deaths() { let v = if h as usize >= nv { nv } else { h as usize }; by[v][c] += 1; }
+        println!("  deaths by village (of its people: cold/hunger/thirst/fire/predator): {}", by.iter().enumerate().map(|(v, x)| format!("{}{} of {}: {}/{}/{}/{}/{}", if v == nv { "wanderers" } else { "v" }, if v == nv { String::new() } else { v.to_string() }, x[6], x[0], x[1], x[2], x[3], x[4])).collect::<Vec<_>>().join("; "));
     }
     println!("  thinks per person-day {:.0}; minds CPU {:.1} s (wall {:.1} s), run CPU {:.1} s, wall {:.1} s; minds CPU per person-year {:.2} s; load {load0} -> {}", thinks as f64 / pd, mind_cpu, mind_wall, cpu_all, wall, mind_cpu / pyears, load());
     if let Some((wpd, wth, wcpu, wwall)) = win {
         println!("  window days 1-{window}: {:.0} person-days, thinks per person-day {:.0}, minds CPU per person-year {:.2} s (wall {:.2} s)", wpd, wth as f64 / wpd, wcpu as f64 / 1e9 / (wpd / 365.0), wwall as f64 / 1e9 / (wpd / 365.0));
     }
     let (c1, c2) = s.w.carried_gaps();
-    println!("  books: energy gap {eg} J, water gap {wg} ml, carried water gaps {c1} / {c2} ml, larder gap {} kJ; state {:016x}", s.w.larder_gap(), s.state_hash());
+    println!("  books: energy gap {eg} J, water gap {wg} ml, carried water gaps {c1} / {c2} ml, larder gap {} kJ, meat gap {} kJ, nut gap {} kJ, births gap {:?}; state {:016x}", s.w.larder_gap(), s.w.meat_gap(), s.w.nut_gap(), s.w.birth_gap(), s.state_hash());
     let mut bs = [0u64; 6]; let mut ts = [0u64; 6];
     for v in &s.folk { for k in 0..6 { bs[k] += v.mental.ext.by_sit[k]; ts[k] += v.mental.ext.time_sit[k]; } }
     if ts.iter().sum::<u64>() > 0 {

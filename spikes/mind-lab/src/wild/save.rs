@@ -21,7 +21,7 @@
 use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Measures, Sim, Spec};
-use super::world::{Body, Burn, Cause, Ext, Ext2, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
+use super::world::{BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
 use crate::long::ck::{fresh, inplace, units, Ck, Cx};
 use crate::rng::mix;
 
@@ -42,7 +42,7 @@ units!(Stuff [Earth, Water, Stone, Wood, Leaf, Ash, Fur, Skin, Flame, Built, Mea
 units!(Posture [Still, Walking, Running, Lying]);
 fresh!(Look { stuff, size, posture, face, legs, fangs, fruit, water, cracked, glow, smoke, carrying, odour, roof });
 fresh!(Danger { heat, heat_ahead, smoke, from, growing, chill });
-units!(Cause [Cold, Hunger, Thirst, Fire, Predator]);
+units!(Cause [Cold, Hunger, Thirst, Fire, Predator, Old]);
 
 /// An enum with a tag and up to two numbers (or a handle) per variant.
 impl Ck for Act {
@@ -104,7 +104,11 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2 });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3 });
+fresh!(BirthRec { day, uid, slot, mother, mother_slot, village, gap_links, gap_places });
+fresh!(DeathRec { day, uid, slot, cause, age, village });
+fresh!(Ext3 { uid, female, born, life, last_birth, carer, mother, logged, next_uid, day_done, births, deaths, blocked, given_j, given_ml, got_j, got_ml, nuts, nuts_taken, nuts_put, nuts_dropped, dried, dried_spoilt });
+fresh!(super::sim::Gen { retired });
 fresh!(Ext2 { herd_tired, larder_spoilt, meat, meat_taken, meat_put, meat_dropped });
 fresh!(MentalExt2 { rule_act, wind_from, wind, grounds, ground });
 fresh!(Known { h, id, dry_id, ti, tj, bi, x, y, kind, fixed, view, look, secs, slot });
@@ -124,6 +128,9 @@ impl Ck for Sim {
         }
         // Note 05's measure split, only for a mode that uses it.
         if self.setup.fedsplit { self.meas.fed_meat_kj.ck(c); self.meas.fed_water_ml.ck(c); }
+        // Note 06's added state (births, winter), only for a mode that uses it: the world's, each
+        // slot's village, and the measures of people whose slots were taken by newborns.
+        if self.setup.uses6() { self.w.ext3.ck(c); self.home.ck(c); self.gen.ck(c); }
     }
     fn blank() -> Option<Self> { None }
 }

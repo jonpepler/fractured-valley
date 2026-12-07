@@ -2,7 +2,7 @@
 //! `cargo run --release --example wild_report -- runs/wild-1/ck-000090.bin [wall-seconds]`
 use fv_mind_lab::wild::save::load;
 use fv_mind_lab::wild::sim::{NEEDS, Sim};
-use fv_mind_lab::wild::world::{Cause, What};
+use fv_mind_lab::wild::world::What;
 
 fn q(v: &mut [f64], p: usize) -> f64 { if v.is_empty() { return 0.0; } v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[(v.len() - 1) * p / 100] }
 
@@ -34,8 +34,8 @@ fn main() {
     }
     let m = &s.meas;
     let sum = |v: &[u32]| v.iter().map(|&x| x as f64).sum::<f64>();
-    let mut deaths = [0usize; 5];
-    for b in &s.w.bodies { if let Some((_, c)) = b.died { deaths[match c { Cause::Cold => 0, Cause::Hunger => 1, Cause::Thirst => 2, Cause::Fire => 3, Cause::Predator => 4 }] += 1; } }
+    let mut deaths = [0usize; 6];
+    for b in &s.w.bodies { if let Some((_, c)) = b.died { deaths[c.ix()] += 1; } }
     let thinks: u64 = s.folk.iter().map(|v| v.mental.stats.thinks).sum();
     let reflex: u64 = s.folk.iter().map(|v| v.mental.stats.reflexes).sum();
     let woken: Vec<u64> = (0..8).map(|k| s.folk.iter().map(|v| v.mental.stats.woken_by[k]).sum()).collect();

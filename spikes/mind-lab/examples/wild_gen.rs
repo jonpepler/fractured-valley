@@ -1,0 +1,128 @@
+//! A long stand-in run with births (note 06), month by month from its checkpoints (`long_run
+//! --keep` large enough to keep them all) and its `months.csv`. Person slots are reused by
+//! newborns, so people are matched between checkpoints by their number, not their slot.
+//! Per month: alive (children, infants), births, deaths by cause (and of infants and children),
+//! places in play per person-month, habits grown, places in a mind's map, trips, new stranger
+//! pairs, the larders' stores, cost per person-year, checkpoint size and memory; then beliefs:
+//! how far children's beliefs are from their mothers' at birth and now.
+//! `cargo run --release --example wild_gen -- RUN_DIR`
+use fv_mind_lab::wild::save::load;
+use fv_mind_lab::wild::sim::{belief_gap, Sim};
+use fv_mind_lab::wild::world::{What, ADULT_D};
+use std::collections::HashMap;
+
+fn med(v: &mut [f64]) -> f64 { if v.is_empty() { return 0.0; } v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[v.len() / 2] }
+fn mean(v: &[f64]) -> f64 { if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 } }
+
+/// Per person (by number): uses (need, place) → count, habits grown, trips.
+struct Snap { uses: HashMap<u32, HashMap<(u8, u64), u32>>, grown: HashMap<u32, usize>, trips: HashMap<u32, u32>, met: u64, nuts_put: i64, cpu: f64 }
+fn snap(s: &Sim, cpu: f64) -> Snap {
+    let mut uses = HashMap::new(); let mut grown = HashMap::new(); let mut trips = HashMap::new();
+    for i in 0..s.folk.len() {
+        if !s.w.bodies[i].alive { continue; }
+        let u = s.w.ext3.uid[i];
+        uses.insert(u, s.meas.uses[i].iter().map(|x| ((x.0, x.1), x.2)).collect());
+        grown.insert(u, s.folk[i].p.s5.as_ref().and_then(|x| x.big.as_ref()).map_or(0, |b| b.origin.iter().filter(|o| o.grown).count()));
+        trips.insert(u, s.meas.trips[i]);
+    }
+    Snap { uses, grown, trips, met: s.meas.met.len() as u64 + s.gen.retired[5], nuts_put: s.w.ext3.nuts_put, cpu }
+}
+
+fn main() {
+    let dir = std::env::args().nth(1).expect("a run directory");
+    let mut cks: Vec<(u32, std::path::PathBuf)> = std::fs::read_dir(&dir).unwrap().flatten().filter_map(|e| {
+        let n = e.file_name().into_string().ok()?;
+        Some((n.strip_prefix("ck-")?.strip_suffix(".bin")?.parse().ok()?, e.path()))
+    }).collect();
+    cks.sort();
+    let costs: HashMap<u32, Vec<String>> = std::fs::read_to_string(format!("{dir}/months.csv")).unwrap_or_default().lines().skip(1)
+        .map(|l| l.split(',').map(|x| x.to_string()).collect::<Vec<_>>()).filter(|v| v.len() >= 9).map(|v| (v[0].parse().unwrap_or(0), v)).collect();
+    // (A resumed run restarts its clocks: CPU is summed over the pieces.)
+    let mut cpu_at: HashMap<u32, f64> = HashMap::new();
+    { let mut ds: Vec<&u32> = costs.keys().collect(); ds.sort(); let (mut base, mut last, mut last_start) = (0.0, 0.0, u32::MAX);
+      for d in ds { let v = &costs[d]; let c: f64 = v[3].parse().unwrap_or(0.0); let st: u32 = v[8].parse().unwrap_or(0); if st != last_start { if last_start != u32::MAX { base += last; } last_start = st; } last = c; cpu_at.insert(*d, base + c); } }
+    println!("| month (days) | alive (children / infants) | births | deaths: cold/hunger/thirst/fire/predator/old (infants, children) | water places 3+ (median, mean) | food places 3+ | new places (water/food) | habits grown (a person) | places in a map | trips | new stranger pairs | nuts stored MJ / larders MJ (dried) | minds' world CPU s a person-year | checkpoint MB | RSS MB |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let mut prev: Option<Snap> = None;
+    let mut prev_day = 0u32;
+    let mut prev_alive = 0usize;
+    let mut last: Option<Sim> = None;
+    let mut gaps_now: Vec<(u32, u32, i32, i32, i32)> = vec![];
+    for (day, path) in &cks {
+        let bytes = std::fs::read(path).unwrap();
+        let s = load(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display())).sim;
+        let x = &s.w.ext3;
+        let d0 = prev_day;
+        let wd = |d: u32| d >= d0 + (s.w.day() - s.day()) && d < *day + (s.w.day() - s.day());
+        let alive: Vec<usize> = (0..s.folk.len()).filter(|&i| s.w.bodies[i].alive).collect();
+        let kids = alive.iter().filter(|&&i| s.w.age(i) < ADULT_D).count();
+        let inf = alive.iter().filter(|&&i| s.w.age(i) < 365).count();
+        let births = x.births.iter().filter(|b| wd(b.day)).count();
+        let mut dc = [0u32; 6]; let (mut di, mut dk) = (0, 0);
+        for d in x.deaths.iter().filter(|d| wd(d.day)) { dc[d.cause as usize] += 1; if d.age < 365 { di += 1; } if d.age < ADULT_D { dk += 1; } }
+        let cpu = cpu_at.get(day).copied().unwrap_or(0.0);
+        let now = snap(&s, cpu);
+        let (mut w3, mut f3, mut nw, mut nf, mut known) = (vec![], vec![], vec![], vec![], vec![]);
+        let (mut grown, mut trips) = (0usize, 0u32);
+        for &i in &alive {
+            let u = x.uid[i];
+            let old = prev.as_ref().and_then(|p| p.uses.get(&u));
+            let mut c = [0usize; 2]; let mut n = [0usize; 2];
+            for &(need, h, k) in &s.meas.uses[i] {
+                if need > 1 { continue; }
+                let was = old.and_then(|o| o.get(&(need, h))).copied().unwrap_or(0);
+                if k - was >= 3 { c[need as usize] += 1; }
+                if was == 0 { n[need as usize] += 1; }
+            }
+            w3.push(c[0] as f64); f3.push(c[1] as f64); nw.push(n[0] as f64); nf.push(n[1] as f64);
+            let m = &s.folk[i].p.m;
+            known.push((0..m.place_nodes.len()).filter(|&pi| m.place_learnt(pi)).count() as f64);
+            grown += now.grown[&u] - prev.as_ref().and_then(|p| p.grown.get(&u)).copied().unwrap_or(0);
+            trips += now.trips[&u] - prev.as_ref().and_then(|p| p.trips.get(&u)).copied().unwrap_or(0);
+        }
+        let met = now.met - prev.as_ref().map_or(0, |p| p.met);
+        let nuts = (now.nuts_put - prev.as_ref().map_or(0, |p| p.nuts_put)) as f64 / 1e3;
+        let larders: f64 = s.w.places[s.w.made0..].iter().filter(|q| matches!(q.what, What::Larder(_))).map(|q| q.amount as f64).sum::<f64>() / 1e3;
+        let dried: f64 = x.dried.iter().sum::<i64>() as f64 / 1e3;
+        let pyears = (prev_alive + alive.len()) as f64 / 2.0 * (*day - d0) as f64 / 365.0;
+        let cps = if pyears > 0.0 { (cpu - prev.as_ref().map_or(0.0, |p| p.cpu)) / pyears } else { 0.0 };
+        let c = costs.get(day);
+        let mb = |k: usize, div: f64| c.and_then(|v| v.get(k)).and_then(|x| x.parse::<f64>().ok()).map_or("–".to_string(), |x| format!("{:.0}", x / div));
+        println!("| {} ({}–{}) | {} ({} / {}) | {} | {}/{}/{}/{}/{}/{} ({}, {}) | {:.0} ({:.1}) | {:.0} ({:.1}) | {:.1} / {:.1} | {} ({:.2}) | {:.0} | {} | {} | {:.0} / {:.0} ({:.0}) | {:.1} | {} | {} |",
+            day / 30, d0, day, alive.len(), kids, inf, births, dc[0], dc[1], dc[2], dc[3], dc[4], dc[5], di, dk, med(&mut w3.clone()), mean(&w3), med(&mut f3.clone()), mean(&f3), mean(&nw), mean(&nf),
+            grown, grown as f64 / alive.len().max(1) as f64, mean(&known), trips, met, nuts, larders, dried, cps, mb(7, 1e6), mb(5, 1024.0));
+        // Beliefs: each living child whose mother is alive, against her now.
+        for &i in &alive {
+            if s.w.age(i) >= ADULT_D { continue; }
+            let mu = x.mother[i];
+            if let Some(m) = (0..s.folk.len()).find(|&j| s.w.bodies[j].alive && x.uid[j] == mu) {
+                let (gl, gp) = belief_gap(&s.folk[i], &s.folk[m]);
+                gaps_now.push((*day, x.uid[i], s.w.age(i), gl, gp));
+            }
+        }
+        prev = Some(now); prev_day = *day; prev_alive = alive.len();
+        last = Some(s);
+    }
+    let Some(s) = last else { return };
+    let x = &s.w.ext3;
+    println!("\nbirths {} (blocked for want of a slot {}), deaths {}; slots {}", x.births.len(), x.blocked, x.deaths.len(), s.folk.len());
+    let mut gl: Vec<f64> = x.births.iter().map(|b| b.gap_links as f64).collect();
+    let mut gp: Vec<f64> = x.births.iter().map(|b| b.gap_places as f64).collect();
+    println!("beliefs at birth (child against mother): general links {:.0}‰ mean diff (median), places not shared {:.0}‰ (median)", med(&mut gl), med(&mut gp));
+    // Now, by the child's age (months), over checkpoints.
+    let mut by: std::collections::BTreeMap<i32, (Vec<f64>, Vec<f64>)> = Default::default();
+    for &(_, _, age, l, p) in &gaps_now { let e = by.entry(age / 30).or_default(); e.0.push(l as f64); e.1.push(p as f64); }
+    println!("| child's age (months) | children × checkpoints | general links: mean diff ‰ (median, mean) | places not shared ‰ (median, mean) |\n|---|---|---|---|");
+    for (a, (l, p)) in by.iter_mut() { println!("| {a} | {} | {:.0} ({:.1}) | {:.0} ({:.1}) |", l.len(), med(&mut l.clone()), mean(l), med(&mut p.clone()), mean(p)); }
+    // Deaths by age at death.
+    let bands = [(0, 365, "under 1"), (365, 3 * 365, "1–3"), (3 * 365, 12 * 365, "3–12"), (12 * 365, 40 * 365, "12–40"), (40 * 365, 60 * 365, "40–60"), (60 * 365, i32::MAX, "60+")];
+    println!("\n| age at death | cold | hunger | thirst | fire | predator | old age |\n|---|---|---|---|---|---|---|");
+    for (lo, hi, nm) in bands {
+        let mut c = [0; 6];
+        for d in x.deaths.iter().filter(|d| d.age >= lo && d.age < hi) { c[d.cause as usize] += 1; }
+        println!("| {nm} | {} | {} | {} | {} | {} | {} |", c[0], c[1], c[2], c[3], c[4], c[5]);
+    }
+    println!("\nalive by village at the end: {:?}", (0..s.w.huts.len()).map(|v| (0..s.folk.len()).filter(|&i| s.w.bodies[i].alive && s.w.bodies[i].village as usize == v && !s.w.bodies[i].wanderer).count()).collect::<Vec<_>>());
+    let (e, w) = s.w.gaps();
+    println!("books at the end: energy {e} J, water {w} ml, larders {} kJ, meat {} kJ, nuts {} kJ, carers {:?}, carried water {:?}", s.w.larder_gap(), s.w.meat_gap(), s.w.nut_gap(), s.w.birth_gap(), s.w.carried_gaps());
+}
