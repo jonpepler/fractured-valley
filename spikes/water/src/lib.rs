@@ -34,6 +34,8 @@ pub mod atmos;
 pub mod ice;
 pub mod layers;
 pub mod levels;
+pub mod pools;
+pub mod pressure;
 pub mod soil;
 pub mod terrain;
 
@@ -152,6 +154,14 @@ pub struct Grid {
     adv_y: Vec<i64>,
     /// Fastest face velocity last step, µm/s (sets the step with the wave speed).
     pub umax: i64,
+    /// Level-pool lakes (`with_pools`): the hollows' still water as bodies
+    /// with one level each; their shares are the columns' `dead`.
+    pub pools: Option<Box<pools::Pools>>,
+    /// Sills taken from spill paths (`with_spill_sills`): the faces' profiles
+    /// as seen from the + side (`fx`/`fy` are then from the − side); each
+    /// face uses its upwind side's.
+    pub fxb: Option<Vec<Curve>>,
+    pub fyb: Option<Vec<Curve>>,
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -202,7 +212,98 @@ impl Grid {
             eta: vec![0; n], fx_m: vec![0; (nx + 1) * ny], fy_m: vec![0; nx * (ny + 1)],
             scale: vec![None; n], stats: Stats::default(),
             advect: true, qf_x: vec![0; (nx + 1) * ny], qf_y: vec![0; nx * (ny + 1)], adv_x: vec![0; (nx + 1) * ny], adv_y: vec![0; nx * (ny + 1)], umax: 0,
+            pools: None, fxb: None, fyb: None,
         }
+    }
+
+    /// Level-pool lakes from a depression tree of the lattice the grid was
+    /// built from (`s×s` samples of `sample_area` mm² per column). Replaces
+    /// any dead storage; call `settle_pools` once after setting the water.
+    pub fn with_pools(mut self, tree: std::sync::Arc<pools::Tree>, s: usize, sample_area: i64) -> Grid {
+        self.pools = Some(Box::new(pools::Pools::new(tree, self.nx, self.ny, s, sample_area)));
+        self.dead.iter_mut().for_each(|d| *d = 0);
+        self
+    }
+
+    /// Level pools only for lakes of at least `min_full` µm·samples (full
+    /// volume); smaller hollows are dead storage per column, as in WO5.
+    pub fn with_pools_min(self, tree: &pools::Tree, min_full: i64, s: usize, sample_area: i64) -> Grid {
+        let hold = tree.small_hold(min_full, self.nx, self.ny, s, sample_area);
+        let mut g = self.with_pools(std::sync::Arc::new(tree.keep_large(min_full)), s, sample_area);
+        g.pools.as_mut().unwrap().hold = hold;
+        g
+    }
+
+    /// Lets the pools take what they hold of the columns' water (after the
+    /// water is set by hand; `step` does this every step).
+    pub fn settle_pools(&mut self) {
+        if let Some(p) = self.pools.as_mut() {
+            let t = std::time::Instant::now();
+            p.settle(&mut self.m, &mut self.dead);
+            p.nanos += t.elapsed().as_nanos();
+        }
+    }
+
+    /// Starts the pools from the water standing on each lattice sample
+    /// (`depth`, µm, the lattice the grid and its tree were built from);
+    /// `m` must already hold each column's water.
+    pub fn init_pools(&mut self, depth: &[i64]) {
+        if let Some(p) = self.pools.as_mut() { p.init(depth, &mut self.m, &mut self.dead) }
+    }
+
+    /// Removes water from a column (evaporation, soaking), booked as outflow.
+    pub fn take(&mut self, c: usize, m: i64) { let t = m.min(self.m[c]); self.m[c] -= t; self.books.outflow += t as i128 }
+
+    /// Face sills taken from spill paths. For each column, the height its
+    /// water must rise to before it reaches each of its samples: a
+    /// priority-flood on the ground from the column's lowest body (its
+    /// samples whose `fill` level is the column's lowest). A face's sill at
+    /// each sample row, seen from one side, is the higher of the ground either
+    /// side and that side's spill-path height, so water crosses only once
+    /// the column's level could reach the crossing.
+    pub fn with_spill_sills(mut self, ground: &[i64], fill: &[i64], s: usize) -> Grid {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        let (nx, ny) = (self.nx, self.ny);
+        let w = nx * s;
+        let mut p = vec![i64::MAX; ground.len()];
+        for j in 0..ny { for i in 0..nx {
+            let idx = |k: usize| (j * s + k / s) * w + i * s + k % s;
+            let lowf = (0..s * s).map(|k| fill[idx(k)]).min().unwrap();
+            let mut heap = BinaryHeap::new();
+            for k in 0..s * s { if fill[idx(k)] == lowf { p[idx(k)] = ground[idx(k)]; heap.push(Reverse((ground[idx(k)], k))) } }
+            while let Some(Reverse((h, k))) = heap.pop() {
+                if h > p[idx(k)] { continue }
+                let (x, y) = ((k % s) as i64, (k / s) as i64);
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (qx, qy) = (x + dx, y + dy);
+                    if qx < 0 || qy < 0 || qx >= s as i64 || qy >= s as i64 { continue }
+                    let q = qy as usize * s + qx as usize;
+                    let f = ground[idx(q)].max(h);
+                    if f < p[idx(q)] { p[idx(q)] = f; heap.push(Reverse((f, q))) }
+                }
+            }
+        }}
+        let kf = self.kf;
+        let prof = |a: Option<usize>, b: Option<usize>, from_a: bool| -> i64 {
+            let g = a.map(|q| ground[q]).max(b.map(|q| ground[q])).unwrap();
+            let side = if from_a { a.or(b) } else { b.or(a) };
+            g.max(p[side.unwrap()])
+        };
+        let (mut fa, mut fb) = (Vec::with_capacity((nx + 1) * ny), Vec::with_capacity((nx + 1) * ny));
+        for j in 0..ny { for i in 0..=nx {
+            let pts = |r: usize| { let y = j * s + r; (if i > 0 { Some(y * w + i * s - 1) } else { None }, if i < nx { Some(y * w + i * s) } else { None }) };
+            fa.push(Curve::from_samples((0..s).map(|r| { let (a, b) = pts(r); prof(a, b, true) }).collect(), kf));
+            fb.push(Curve::from_samples((0..s).map(|r| { let (a, b) = pts(r); prof(a, b, false) }).collect(), kf));
+        }}
+        let (mut ga, mut gb) = (Vec::with_capacity(nx * (ny + 1)), Vec::with_capacity(nx * (ny + 1)));
+        for j in 0..=ny { for i in 0..nx {
+            let pts = |r: usize| { let x = i * s + r; (if j > 0 { Some((j * s - 1) * w + x) } else { None }, if j < ny { Some(j * s * w + x) } else { None }) };
+            ga.push(Curve::from_samples((0..s).map(|r| { let (a, b) = pts(r); prof(a, b, true) }).collect(), kf));
+            gb.push(Curve::from_samples((0..s).map(|r| { let (a, b) = pts(r); prof(a, b, false) }).collect(), kf));
+        }}
+        self.fx = fa; self.fy = ga; self.fxb = Some(fb); self.fyb = Some(gb);
+        self
     }
 
     /// Derives each column's depression storage from its own ground samples:
@@ -306,7 +407,11 @@ impl Grid {
     pub fn inject(&mut self, c: usize, m: i64) { self.m[c] += m; self.books.inflow += m as i128 }
 
     /// One step of `dt` ms.
-    pub fn step(&mut self, dt: i64) { self.fluxes(dt); self.apply() }
+    pub fn step(&mut self, dt: i64) {
+        self.fluxes(dt);
+        self.apply();
+        self.settle_pools();
+    }
 
     /// Computes this step's limited face masses into `fx_m`/`fy_m` (edge
     /// faces included) without moving anything.
@@ -324,6 +429,8 @@ impl Grid {
         let gh = self.ghost.as_ref().unwrap_or(&none);
         let g = |side: usize, k: usize| gh[side].get(k).copied().filter(|&v| v != i64::MIN);
         let (fx, fy) = (&self.fx, &self.fy);
+        // With spill-path sills a face's profile is its upwind side's.
+        let (fxb, fyb) = (self.fxb.as_ref(), self.fyb.as_ref());
         // Momentum advection (Stelling & Duinmeijer 2003, momentum
         // conservative): each face's discharge per unit of cell width from
         // its velocity and upwind depth; each column's q̄ and momentum flux
@@ -333,11 +440,13 @@ impl Grid {
             let (ux, uy) = (&self.ux, &self.uy);
             self.qf_x.par_chunks_mut(nx + 1).enumerate().for_each(|(j, q)| for i in 1..nx {
                 let k = j * (nx + 1) + i;
-                q[i] = face_q(&fx[k], eta[j * nx + i - 1], eta[j * nx + i], ux[k], wstrip, dx);
+                let (el, er) = (eta[j * nx + i - 1], eta[j * nx + i]);
+                q[i] = face_q(sel(fx, fxb, k, ux[k] < 0 || ux[k] == 0 && er > el), el, er, ux[k], wstrip, dx);
             });
             self.qf_y.par_chunks_mut(nx).enumerate().for_each(|(j, q)| if j > 0 && j < ny { for i in 0..nx {
                 let k = j * nx + i;
-                q[i] = face_q(&fy[k], eta[(j - 1) * nx + i], eta[j * nx + i], uy[k], wstrip, dx);
+                let (el, er) = (eta[(j - 1) * nx + i], eta[j * nx + i]);
+                q[i] = face_q(sel(fy, fyb, k, uy[k] < 0 || uy[k] == 0 && er > el), el, er, uy[k], wstrip, dx);
             }});
             let (qx, qy) = (&self.qf_x, &self.qf_y);
             // A column's (q̄, q̄·u*) along x and along y.
@@ -362,11 +471,13 @@ impl Grid {
             };
             self.adv_x.par_chunks_mut(nx + 1).enumerate().for_each(|(j, a)| for i in 1..nx {
                 let k = j * (nx + 1) + i;
-                a[i] = adv(&fx[k], eta[j * nx + i - 1], eta[j * nx + i], ux[k], col_x(j * nx + i - 1), col_x(j * nx + i));
+                let (el, er) = (eta[j * nx + i - 1], eta[j * nx + i]);
+                a[i] = adv(sel(fx, fxb, k, er > el), el, er, ux[k], col_x(j * nx + i - 1), col_x(j * nx + i));
             });
             self.adv_y.par_chunks_mut(nx).enumerate().for_each(|(j, a)| if j > 0 && j < ny { for i in 0..nx {
                 let k = j * nx + i;
-                a[i] = adv(&fy[k], eta[(j - 1) * nx + i], eta[j * nx + i], uy[k], col_y((j - 1) * nx + i), col_y(j * nx + i));
+                let (el, er) = (eta[(j - 1) * nx + i], eta[j * nx + i]);
+                a[i] = adv(sel(fy, fyb, k, er > el), el, er, uy[k], col_y((j - 1) * nx + i), col_y(j * nx + i));
             }});
         }
         let (adx, ady) = (&self.adv_x, &self.adv_y);
@@ -375,7 +486,7 @@ impl Grid {
             for i in 0..=nx {
                 let l = if i > 0 { Some(eta[j * nx + i - 1]) } else { g(0, j) };
                 let r = if i < nx { Some(eta[j * nx + i]) } else { g(1, j) };
-                let (o, mm) = face(&fx[j * (nx + 1) + i], l, r, u[i], adx[j * (nx + 1) + i], dt, dx, n2, wstrip, i == 0 && open.x0 || i == nx && open.x1);
+                let (o, mm) = face(sel(fx, fxb, j * (nx + 1) + i, r > l), l, r, u[i], adx[j * (nx + 1) + i], dt, dx, n2, wstrip, i == 0 && open.x0 || i == nx && open.x1);
                 u[i] = o; f[i] = mm;
             }
         });
@@ -383,7 +494,7 @@ impl Grid {
             for i in 0..nx {
                 let l = if j > 0 { Some(eta[(j - 1) * nx + i]) } else { g(2, i) };
                 let r = if j < ny { Some(eta[j * nx + i]) } else { g(3, i) };
-                let (o, mm) = face(&fy[j * nx + i], l, r, u[i], ady[j * nx + i], dt, dx, n2, wstrip, j == 0 && open.y0 || j == ny && open.y1);
+                let (o, mm) = face(sel(fy, fyb, j * nx + i, r > l), l, r, u[i], ady[j * nx + i], dt, dx, n2, wstrip, j == 0 && open.y0 || j == ny && open.y1);
                 u[i] = o; f[i] = mm;
             }
         });
@@ -466,6 +577,13 @@ impl Grid {
         let curves = self.cells.iter().chain(&self.fx).chain(&self.fy).map(|c| (c.z.len() + c.p.len()) * 8).sum::<usize>() as f64;
         ((self.m.len() + self.ux.len() + self.uy.len()) as f64 * 8.0 + curves) as usize / n as usize
     }
+}
+
+/// A face's sill profile: from the + side if that side is upwind and the
+/// grid has spill-path sills, else the face's own.
+#[inline]
+fn sel<'a>(a: &'a [Curve], b: Option<&'a Vec<Curve>>, k: usize, plus: bool) -> &'a Curve {
+    match b { Some(b) if plus => &b[k], _ => &a[k] }
 }
 
 /// Flow depth over a face's wet strips (µm), 0 if dry.

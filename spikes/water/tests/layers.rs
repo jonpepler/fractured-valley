@@ -83,8 +83,11 @@ fn water_on_an_upper_floor_falls_through_a_hole() {
 
 /// A pond beside a hill with a cave reached by a low tunnel under the
 /// pond's level: the cave fills at least to the tunnel's roof and never
-/// beyond its own. Pressure isn't modelled, so a full tunnel can't push the
-/// cave higher than its roof (trapped air would stop it there too).
+/// beyond its own. (The pond's basin rows y = 0 and y = 9 run the full width,
+/// so this cave is also open along y = 9 to an open channel: it fills to the
+/// pond's level, with or without pressure. A cave reached only by the
+/// tunnel, whose trapped air stops it at the tunnel's roof, is tested in
+/// `tests/pressure.rs`.)
 #[test]
 fn a_cave_fills_from_a_pond_and_never_overfills() {
     let solid = |x: usize, y: usize, k: usize| {
