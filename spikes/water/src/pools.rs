@@ -39,7 +39,8 @@
 //!
 //! Books: every change is an integer moved between a column's live water and
 //! a body's volume, or between a body's columns with the same sum. Nothing is
-//! negative. The order is fixed and serial, so the result is deterministic.
+//! negative. The order is fixed: bodies' shares are computed in parallel but
+//! applied serially in a fixed order, so the result is deterministic.
 
 use std::sync::Arc;
 
@@ -422,7 +423,9 @@ impl Pools {
             self.set_cover(x, x);
             self.level[x as usize] = self.level_of(x, v);
         }
-        for c in 0..self.ncol { dead[c] -= self.small[c]; self.small[c] = 0; m[c] -= part[c] + dead[c]; assert!(m[c] >= 0) }
+        // `m` already holds any old shares (they are refreshed away below), so
+        // only the bodies' new water comes out of it.
+        for c in 0..self.ncol { dead[c] -= self.small[c]; self.small[c] = 0; m[c] -= part[c]; assert!(m[c] >= 0) }
         let list = std::mem::take(&mut self.dirty_list);
         for &x in &list { self.dirty[x as usize] = false; self.refresh(x, dead) }
         for c in 0..self.ncol {
@@ -588,7 +591,8 @@ impl Pools {
             let mut over = self.over(c);
             over.sort_by_key(|&(l, x)| (std::cmp::Reverse(l), x));
             for (_, x) in over {
-                let k = self.ent[x as usize].iter().position(|e| e.col as usize == c).unwrap();
+                // A body reached through a basin's slopes may hold nothing in this column.
+                let Ok(k) = self.ent[x as usize].binary_search_by_key(&(c as u32), |e| e.col) else { continue };
                 let take = deficit.min(self.share[x as usize][k]);
                 if take == 0 { continue }
                 self.vol[x as usize] -= take;

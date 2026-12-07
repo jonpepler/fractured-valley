@@ -35,10 +35,15 @@ fn main() {
     let quick = args.iter().any(|a| a == "--quick");
     let frames = args.iter().position(|a| a == "--frames").map(|i| args[i + 1].clone());
     let frames_only = frames.is_some();
-    let (settle, storm, drain) = if quick { (2, 3, 2) } else { (10, 30, 30) };
+    let arg = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].clone());
+    // `--storm MIN,MM_PER_H` and `--seed S`: another storm or another generated terrain.
+    let (storm_min, rain_um) = arg("--storm").map(|v| { let p: Vec<i64> = v.split(',').map(|x| x.parse().unwrap()).collect(); (p[0] as usize, p[1] * 1_000) }).unwrap_or((30, 30_000));
+    let seed: u64 = arg("--seed").map(|v| v.parse().unwrap()).unwrap_or(1);
+    let (settle, storm, drain) = if quick { (2, 3, 2) } else { (10, storm_min, 30) };
 
     let t0 = Instant::now();
-    let gen = generator(1);
+    let gen = generator(seed);
+    eprintln!("seed {seed}, storm {storm} min at {} mm/h", rain_um / 1_000);
     let lat = sample(&gen, 0, 0, N, SIDE_CELLS);
     eprintln!("sampled {}² points at 40 cm in {:.1} s", N, t0.elapsed().as_secs_f64());
     let sample_area = (SIDE_CELLS * 100) * (SIDE_CELLS * 100); // mm²
@@ -48,6 +53,10 @@ fn main() {
     let cheap = args.iter().any(|a| a == "--pools-cheap");
     // `--pools-n`: the cheap setting with a rougher Manning n on the coarse levels.
     let rough = args.iter().any(|a| a == "--pools-n");
+    // `--n-check`: the 1.6 m reference with the recommended settings and
+    // without the coarse n, for another storm or terrain (frames: the first four).
+    let ncheck = args.iter().any(|a| a == "--n-check");
+    let rough = rough || ncheck;
     // `--cost`: clean one-thread cost per column-step of each setting, still and in rain.
     let cost = args.iter().any(|a| a == "--cost");
     let cheap = cheap || rough || cost;
@@ -159,7 +168,14 @@ fn main() {
             ("6.4m + pools ≥ 100 m³, every 10, n 0.05", 16, How::Cheap(10, 100), 50),
             ("6.4m + pools ≥ 100 m³, every 10, n 0.07", 16, How::Cheap(10, 100), 70),
         ];
-        if rough { for &(nm, s, how, n) in rough_names { let mut r = build(nm, s, 16, 16, how); r.g.n_milli = n; runs.push(r) } }
+        let check_names: &[(&'static str, usize, How, i64)] = &[
+            ("25.6m + pools ≥ 100 m³, n 0.035", 64, How::Cheap(1, 100), 35),
+            ("25.6m + pools ≥ 100 m³, n 0.10", 64, How::Cheap(1, 100), 100),
+            ("6.4m + pools ≥ 100 m³, n 0.05", 16, How::Cheap(1, 100), 50),
+            ("6.4m + pools ≥ 100 m³, n 0.035", 16, How::Cheap(1, 100), 35),
+        ];
+        if ncheck { for &(nm, s, how, n) in check_names { let mut r = build(nm, s, 16, 16, how); r.g.n_milli = n; runs.push(r) } }
+        else if rough { for &(nm, s, how, n) in rough_names { let mut r = build(nm, s, 16, 16, how); r.g.n_milli = n; runs.push(r) } }
         else { for &(n, s, how) in names { runs.push(build(n, s, 16, 16, how)) } }
         for r in &runs { if let Some(p) = &r.g.pools { eprintln!("{}: {} tree nodes", r.name, p.tree.nodes.len()) } }
     } else if pooled {
@@ -185,7 +201,7 @@ fn main() {
     let mut frame = 0;
     if let Some(d) = &frames { std::fs::create_dir_all(d).unwrap() }
     for minute in 0..minutes {
-        let rain = if minute >= settle && minute < settle + storm { 30_000 } else { 0 };
+        let rain = if minute >= settle && minute < settle + storm { rain_um } else { 0 };
         for r in runs.iter_mut() {
             let out0 = r.g.books.outflow;
             let t = Instant::now();
@@ -305,7 +321,7 @@ fn write_frame(dir: &str, k: usize, runs: &[Run], ground: &[i64], minute: usize,
         let mut s = 0; for yy in 0..4 { for xx in 0..4 { s += ground[(j * 4 + yy) * N + i * 4 + xx] } }
         zg[j * px + i] = s / 16;
     }}
-    for (p, r) in runs.iter().enumerate() {
+    for (p, r) in runs.iter().enumerate().take(4) {
         let (ox, oy) = ((p % 2) * (px + 4), (p / 2) * (px + 4));
         let f = r.s / 4; // 1.6 m pixels per column
         let eta: Vec<i64> = (0..r.g.m.len()).map(|c| if r.g.m[c] == 0 { i64::MIN } else { r.g.stage(c) }).collect();

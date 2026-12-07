@@ -14,6 +14,10 @@ fn hollows(n: usize) -> Vec<i64> {
     }).collect()
 }
 
+/// The largest lake's full volume (µm·samples): as a threshold it keeps
+/// that lake as a body and leaves every smaller hollow to dead storage.
+fn largest_lake(t: &Tree) -> i64 { t.nodes.iter().filter(|nd| nd.parent == NONE).map(|nd| nd.full()).max().unwrap() }
+
 /// A window of the generator's valley at 40 cm.
 fn valley(n: usize) -> Vec<i64> { sample(&generator(1), 5_000 - 2 * n as i64, 2_000, n, 4).ground }
 
@@ -174,8 +178,9 @@ fn full_pools_are_at_rest() {
     let fill = fill_to_spill(&z, n);
     let t = Arc::new(Tree::build(&z, n));
     let area = 100 * 100;
-    // Large lakes as bodies, hollows under 20 L as column dead storage (the threshold rule), and all hollows as bodies.
-    let min_full = 2_000_000; // µm·samples of 0.01 m²: 20 L
+    // The largest lake as a body and every smaller hollow as column dead
+    // storage (the threshold rule), and all hollows as bodies.
+    let min_full = largest_lake(&t);
     for (s, k, kf, thr) in [(1usize, 1usize, 1usize, false), (4, 16, 4, false), (16, 16, 16, false), (4, 16, 4, true), (16, 16, 16, true)] {
         let nc = n / s;
         let g0 = Grid::from_samples(nc, nc, s, &z, 100 * s as i64, k, kf);
@@ -208,7 +213,7 @@ fn thresholded_pools_fill_and_keep_their_water() {
     let area = 100 * 100;
     let cap: i64 = fill.iter().zip(&z).map(|(f, g)| f - g).sum::<i64>() * area;
     for relevel in [1, 10] {
-        let mut g = Grid::from_samples(16, 16, 4, &z, 400, 16, 4).with_pools_min(&t, 2_000_000, 4, area);
+        let mut g = Grid::from_samples(16, 16, 4, &z, 400, 16, 4).with_pools_min(&t, largest_lake(&t), 4, area);
         g.pools.as_mut().unwrap().relevel_every = relevel;
         let hold: i64 = g.pools.as_ref().unwrap().hold.iter().sum();
         let l0 = g.ledger();
@@ -219,6 +224,7 @@ fn thresholded_pools_fill_and_keep_their_water() {
         let p = g.pools.as_ref().unwrap();
         let dead: i64 = g.dead.iter().sum();
         eprintln!("thresholded (level out every {relevel}): bodies {:.1} L + small hollows {:.1} L of {:.1} L capacity", p.total() as f64 / 1e9, hold as f64 / 1e9, cap as f64 / 1e9);
+        assert!(p.total() > 0 && hold > 0, "both kinds are in play");
         assert_eq!(p.total() + hold as i128, cap as i128, "bodies full and small hollows full: all the capacity, no more");
         assert_eq!(dead as i128, cap as i128);
     }
