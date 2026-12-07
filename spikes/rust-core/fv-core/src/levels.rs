@@ -163,6 +163,16 @@ pub enum Order { Canonical, Reverse, Shuffled(u64) }
 /// fire near; fuel a fire heats passes this on its way to ignition.
 pub const RISE_ABOVE_AMBIENT: i64 = 20_000;
 
+/// The most heat (either way) one command may put into a cell in a tick
+/// and still be a small source, booked coarse without refining
+/// ([`Levels::command`]): 50 J, 1 kW (a person gives off ~100 W, a candle
+/// ~80 W; lighting fuel takes several kW a cell).
+pub const SMALL_HEAT: Energy = Energy(50_000_000);
+/// The most gas one command may add in a tick and still be a small
+/// source: 1 mg (a person breathes out ~0.7 mg of CO₂ a tick at rest;
+/// a fire gives off grams).
+pub const SMALL_GAS: Mass = Mass(1_000);
+
 /// How far ahead of a fire, in bricks (0.8 m each), the world is always at
 /// 10 cm: a fire is never held coarse within its reach (decision 10.2, "fire
 /// refines ahead of itself"). fv-core's flames burn fuel gas aloft in a
@@ -1596,7 +1606,14 @@ impl Levels {
         if noop && self.slot_of(k).is_none_or(|b| self.is_coarse[b]) { return true }
         let b = match self.slot_of(k) { Some(b) => b, None => self.track(w, k) };
         if !self.is_coarse[b] { return false }
-        self.touched[b] = true;
+        // A small source (a person's warmth, a candle) is no event: it is
+        // booked into its coarse cell and refines only through the tags
+        // (temperature spread, rise, fuel gas), like anything else there.
+        let small = match cmd {
+            Command::Heat { energy, .. } => energy.0.abs() <= SMALL_HEAT.0,
+            Command::Gas { mass, .. } => mass.0 <= SMALL_GAS.0,
+        };
+        if !small { self.touched[b] = true }
         let c = self.coarse_of(x, y, z);
         match cmd {
             Command::Heat { energy, .. } => {

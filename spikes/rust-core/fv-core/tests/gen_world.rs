@@ -582,3 +582,25 @@ fn the_untracked_edits_total_is_in_the_hash() {
     assert_ne!(sim.hash(), h);
 }
 
+
+/// Presence doesn't refine (decision 10.9, ruling 7): a person's warmth
+/// (100 W, 5 J a tick in the air just above the ground where they are)
+/// walking 1.4 m/s across a quiet valley is booked into the coarse cells
+/// it passes and refines nothing; the books stay exact.
+#[test]
+fn a_100_w_walker_crossing_a_quiet_valley_refines_nothing() {
+    let (mut sim, p) = valley_with(32, false, Params::default(), |_, _| Edits::new());
+    let mut seq = 0;
+    for t in 0..600u64 {
+        let y = (p[1] + (t as usize * 14) / 20) % sim.world.ny;
+        let x = p[0];
+        // The first air above the ground there.
+        let mut z = 1;
+        while z + 1 < sim.world.nz && !(sim.world.get(x, y, z).substance == fv_core::substance::NONE && sim.world.get(x, y, z - 1).substance != fv_core::substance::NONE) { z += 1 }
+        seq += 1;
+        sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq, command: Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(5) } });
+        sim.step();
+        check(&sim, t);
+        assert_eq!(sim.world.bricks(), 0, "tick {t}: a walker's warmth refined {} bricks", sim.world.bricks());
+    }
+}
