@@ -71,6 +71,9 @@ pub struct Air {
     pub m0: Vec<i64>,
     pub e: Vec<i64>,
     pub q: Vec<i64>,
+    /// Cloud and precipitation (rain or snow), µg; carried like `q`.
+    pub qc: Vec<i64>,
+    pub qr: Vec<i64>,
     /// Face velocities, mm/s: u on (nx+1)·ny·nz x-faces, v on nx·(ny+1)·nz,
     /// w on nx·ny·(nz+1) (index z = face under cell z).
     pub u: Vec<i64>,
@@ -165,7 +168,7 @@ impl Air {
         let tol = m0z.iter().map(|&mz| (mz as i128 * tol_ppb as i128 / 1_000_000_000).max(1) as i64).collect();
                 Air {
             nx, ny, nz, dx, dz, zc, open, solid, op, mg,
-            m0: m.clone(), m, e, q: vec![0; n],
+            m0: m.clone(), m, e, q: vec![0; n], qc: vec![0; n], qr: vec![0; n],
             u: vec![0; (nx + 1) * ny * nz], v: vec![0; nx * (ny + 1) * nz], w: vec![0; nx * ny * (nz + 1)],
             psi: vec![0; n], kx, kz, cpi, abase, qbase: vec![0; nz], wind: vec![0; nz],
             books: Books::default(), tol, tol_ppb, solver, warm: true, max_iters: 200_000,
@@ -199,7 +202,7 @@ impl Air {
     }
 
     pub fn total(&self) -> (i128, i128, i128) {
-        (self.m.iter().map(|&v| v as i128).sum(), self.e.iter().map(|&v| v as i128).sum(), self.q.iter().map(|&v| v as i128).sum())
+        (self.m.iter().map(|&v| v as i128).sum(), self.e.iter().map(|&v| v as i128).sum(), self.q.iter().chain(&self.qc).chain(&self.qr).map(|&v| v as i128).sum())
     }
 
     /// The step allowed by the integer state: Courant ≤ 0.7, at most `dt_max`.
@@ -352,6 +355,8 @@ impl Air {
         let m_old = self.m.clone();
         let e_old = self.e.clone();
         let q_old = self.q.clone();
+        let qc_old = self.qc.clone();
+        let qr_old = self.qr.clone();
         for y in 0..ny { for x in 0..=nx { for z in 0..nz { let fi = self.ui(x, y, z); let f = fu[fi]; if let Some(d) = donor_u(self, x, y, z, f) { scale(&mut fu[fi], d, &m_old) } }}}
         for y in 0..=ny { for x in 0..nx { for z in 0..nz { let fi = self.vi(x, y, z); let f = fv[fi]; if let Some(d) = donor_v(self, x, y, z, f) { scale(&mut fv[fi], d, &m_old) } }}}
         for c in 0..nx * ny { for z in 1..nz { let fi = c * (nz + 1) + z; let f = fw[fi]; if f != 0 { let d = if f > 0 { c * nz + z - 1 } else { c * nz + z }; scale(&mut fw[fi], d, &m_old) } }}
@@ -364,7 +369,7 @@ impl Air {
         let so = self.second_order;
         let mv = |s: &mut Air, from: Option<usize>, to: Option<usize>, uu: Option<usize>, amt: i64, z: usize| {
             if amt == 0 { return }
-            let (de, dq) = match from {
+            let (de, dq, dc, dr) = match from {
                 Some(d) => {
                     let de = match (so, to, uu) {
                         (true, Some(r), Some(u)) => {
@@ -379,19 +384,20 @@ impl Air {
                         }
                         _ => (e_old[d] as i128 * amt as i128 / m_old[d] as i128) as i64,
                     };
-                    (de, (q_old[d] as i128 * amt as i128 / m_old[d] as i128) as i64)
+                    let sh = |v: &[i64]| (v[d] as i128 * amt as i128 / m_old[d] as i128) as i64;
+                    (de, sh(&q_old), sh(&qc_old), sh(&qr_old))
                 }
                 None => {
                     let de = (amt as i128 * s.abase[z] as i128 / 1_000_000) as i64;
                     let dq = (amt as i128 * s.qbase[z] as i128 / 1_000_000_000) as i64;
                     s.books.m_in += amt as i128; s.books.e_in += de as i128; s.books.q_in += dq as i128;
-                    (de, dq)
+                    (de, dq, 0, 0)
                 }
             };
-            if let Some(d) = from { s.m[d] -= amt; s.e[d] -= de; s.q[d] -= dq }
+            if let Some(d) = from { s.m[d] -= amt; s.e[d] -= de; s.q[d] -= dq; s.qc[d] -= dc; s.qr[d] -= dr }
             match to {
-                Some(r) => { s.m[r] += amt; s.e[r] += de; s.q[r] += dq }
-                None => { s.books.m_out += amt as i128; s.books.e_out += de as i128; s.books.q_out += dq as i128 }
+                Some(r) => { s.m[r] += amt; s.e[r] += de; s.q[r] += dq; s.qc[r] += dc; s.qr[r] += dr }
+                None => { s.books.m_out += amt as i128; s.books.e_out += de as i128; s.books.q_out += (dq + dc + dr) as i128 }
             }
         };
         let open_cell = |s: &Air, i: usize| if s.solid[i] { None } else { Some(i) };
