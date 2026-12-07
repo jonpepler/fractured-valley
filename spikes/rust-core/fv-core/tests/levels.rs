@@ -972,3 +972,73 @@ fn warm_air_over_quiet_grass_refines_nothing() {
         assert_eq!(most, 0, "sparse {sparse}: {most} bricks refined with no fire");
     }
 }
+
+// ───────────────────────────────────────────── a person in a closed room
+
+/// A closed stone room, 2.4 m inside (bricks 1–3 each way of a 4 m box),
+/// its walls in the outer bricks: those stay 10 cm, the room's air coarse.
+fn stone_room() -> Sim {
+    let mut w = World::new(40, 40, 40, 3, celsius(15));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+    for z in 7..33 { for y in 7..33 { for x in 7..33 {
+        if [x, y, z].iter().any(|&v| v == 7 || v == 32) { w.set(x, y, z, stone) }
+    }}}
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    Sim::new(w, Sky::NIGHT)
+}
+
+/// The room's air temperature by 40 cm layer, floor up, K above 15 °C
+/// (gas temperature weighted by gas room: the coarse cell's own where its
+/// brick is coarse).
+fn room_layers(sim: &Sim) -> Vec<f64> {
+    let w = &sim.world;
+    let sides = sim.levels.as_ref().map(|l| l.sides(w));
+    let mut out = Vec::new();
+    for cz in 2..8 {
+        let (mut m, mut tm) = (0f64, 0f64);
+        for cy in 2..8 { for cx in 2..8 {
+            let k = [(cx / 2) as i32, (cy / 2) as i32, (cz / 2) as i32];
+            if let (Some(l), Some(s)) = (sim.levels.as_ref(), sides.as_ref()) {
+                if l.is_coarse_key(k) { let c = &s[l.cidx(cx, cy, cz)]; m += c.room as f64; tm += c.room as f64 * c.t as f64; continue }
+            }
+            for z in cz * R..cz * R + R { for y in cy * R..cy * R + R { for x in cx * R..cx * R + R {
+                let c = w.get(x, y, z);
+                let room = c.gas_volume_ml(&w.subs) as f64;
+                m += room; tm += room * c.gas_temperature().0 as f64;
+            }}}
+        }}
+        out.push((tm / m - celsius(15).0 as f64) / 1e3);
+    }
+    out
+}
+
+/// A person sitting in a closed room (100 W, 30 cm off the floor): at 40 cm,
+/// with the warmth spread up its column, the room's air warms as it does
+/// all at 10 cm, and the room stays coarse. (The person's share: each run
+/// less the same room without them, as the walls and the night settle.)
+#[test]
+fn a_seated_person_warms_a_closed_room_as_the_box_does() {
+    let ticks = 600u64;
+    let inside: Vec<bool> = stone_room().world.index.keys.iter().map(|k| k.iter().all(|&v| (1..=3).contains(&v))).collect();
+    let run = |coarse: bool, person: bool| {
+        let mut sim = stone_room();
+        if coarse { sim.enable_levels(Params::default(), &inside) }
+        for t in 0..ticks {
+            if person { sim.schedule(Scheduled { tick: t, peer: 0, seq: t as u32, command: Command::Heat { x: 20, y: 20, z: 11, energy: joules(5) } }) }
+            sim.step();
+            if let Some(l) = sim.levels.as_ref() {
+                assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {t}");
+                assert!(sim.world.index.keys.iter().zip(&inside).all(|(k, &i)| !i || l.is_coarse_key(*k)), "tick {t}: the person refined the room");
+            }
+        }
+        room_layers(&sim)
+    };
+    let less = |a: Vec<f64>, b: Vec<f64>| a.iter().zip(&b).map(|(x, y)| x - y).collect::<Vec<_>>();
+    let f = less(run(false, true), run(false, false));
+    let a = less(run(true, true), run(true, false));
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    eprintln!("closed room after {} s, the person's warming of the air by layer floor up: all 10 cm {f:.3?} (mean {:.4} K), coarse {a:.3?} (mean {:.4} K)", ticks / 20, mean(&f), mean(&a));
+    assert!((mean(&a) - mean(&f)).abs() <= 0.1 * mean(&f), "the room warms as in the box: {:.4} K against {:.4} K", mean(&a), mean(&f));
+}
+

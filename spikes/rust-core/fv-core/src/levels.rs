@@ -172,6 +172,26 @@ pub const SMALL_HEAT: Energy = Energy(50_000_000);
 /// source: 1 mg (a person breathes out ~0.7 mg of CO₂ a tick at rest;
 /// a fire gives off grams).
 pub const SMALL_GAS: Mass = Mass(1_000);
+/// How many coarse cells (40 cm each) up its column a small source's heat
+/// is spread over, at most ([`Levels::command`]): 1.6 m, a person's height.
+/// Into one 40 cm cell, a standing person's 100 W tags its brick within
+/// 15 s; spread over 1.6 m it doesn't, and a closed room's air warms
+/// within 3 % of all 10 cm (over 3.2 m, 26 % short: the warmth sits under
+/// the ceiling and leaks out through it).
+pub const SMALL_COLUMN: usize = 4;
+/// The most heat a small source's column, open above, hands to the climate
+/// store in a tick ([`Levels::command`]): 10 J, 200 W. It stands in for
+/// what the source's plume carries up and away, which still air at 40 cm
+/// can't (it has no buoyant rise: a standing person's column would warm
+/// without end and tag its brick). A free plume carries its source's
+/// convected heat up undiminished (Morton, Taylor & Turner: the buoyancy
+/// flux is conserved with height), so out of a 1.6 m column goes about
+/// what goes in: a person's 100 W, with twice that for headroom (two people
+/// in one column). It never swallows a fire: a hearth's 5 kW, or many small
+/// sources in one column, overrun it, warm the column and refine as before;
+/// fires themselves are refined by their own tags, not through here. To be
+/// replaced by a coarse buoyant rise from brief 17's column physics.
+pub const SMALL_RISE: Energy = Energy(10_000_000);
 
 /// How far ahead of a fire, in bricks (0.8 m each), the world is always at
 /// 10 cm: a fire is never held coarse within its reach (decision 10.2, "fire
@@ -843,6 +863,9 @@ pub struct Levels {
     /// A generated world: heat this tick that coarse air without room
     /// couldn't take, booked to the climate store at the tick's end.
     pub to_climate: i128,
+    /// What small sources' columns have handed to the climate store this
+    /// tick, by top coarse cell ([`SMALL_RISE`]); empty between ticks.
+    rose: Vec<(usize, i64)>,
     /// A generated world's extra state (see "Generated world" below).
     pub gen: Option<Box<GenLevels>>,
 }
@@ -866,7 +889,7 @@ impl Levels {
         let bricks = nb[0] * nb[1] * nb[2];
         assert_eq!(coarse.len(), bricks);
         let mut lv = Levels {
-            slots: Slots::dense(nb), gen: None, to_climate: 0,
+            slots: Slots::dense(nb), gen: None, to_climate: 0, rose: Vec::new(),
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: coarse.to_vec(), age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
@@ -888,7 +911,7 @@ impl Levels {
         let n = nc[0] * nc[1] * nc[2];
         let bricks = nb[0] * nb[1] * nb[2];
         Levels {
-            slots: Slots::dense(nb), gen: None, to_climate: 0,
+            slots: Slots::dense(nb), gen: None, to_climate: 0, rose: Vec::new(),
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: vec![false; bricks], age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
@@ -1616,6 +1639,41 @@ impl Levels {
         if !small { self.touched[b] = true }
         let c = self.coarse_of(x, y, z);
         match cmd {
+            Command::Heat { energy, .. } if small => {
+                // A small source's heat rises: it goes up its coarse column,
+                // shared by gas room, to the first cell with no open air (a
+                // ceiling, an overhang) or a refined brick. Exact: the
+                // source's own cell takes the remainder.
+                let column = self.column_above(w, c);
+                let room: i64 = column.iter().map(|&(_, r)| r).sum();
+                let mut rest = energy.0;
+                for &(q, r) in column.iter().skip(1) {
+                    let share = div_i128(energy.0 as i128 * r as i128, room.max(1) as i128) as i64;
+                    self.register[q][ENERGY] += share;
+                    rest -= share;
+                }
+                self.register[c][ENERGY] += rest;
+                books.commands += energy.0 as i128;
+                // Open above (on a generated world, over the background):
+                // what the plume carries away leaves the column's air from
+                // the top down, at most [`SMALL_RISE`] a tick, to the climate
+                // store. A column under a ceiling keeps its heat.
+                if column.len() == SMALL_COLUMN && self.gen.is_some() {
+                    let top = column[SMALL_COLUMN - 1].0;
+                    let at = self.rose.iter().position(|r| r.0 == top).unwrap_or_else(|| { self.rose.push((top, 0)); self.rose.len() - 1 });
+                    let mut room = SMALL_RISE.0 - self.rose[at].1;
+                    for &(q, _) in column.iter().rev() {
+                        if room <= 0 { break }
+                        let bg = self.gen.as_ref().unwrap().bg[q][ENERGY];
+                        let over = self.coarse[q][ENERGY] + self.dc[q][ENERGY] + self.register[q][ENERGY] - bg;
+                        let hand = over.clamp(0, room);
+                        self.register[q][ENERGY] -= hand;
+                        self.to_climate += hand as i128;
+                        room -= hand;
+                        self.rose[at].1 += hand;
+                    }
+                }
+            }
             Command::Heat { energy, .. } => {
                 self.register[c][ENERGY] += energy.0;
                 books.commands += energy.0 as i128;
@@ -1635,12 +1693,43 @@ impl Levels {
         true
     }
 
+    /// Coarse cell `c` and the open coarse cells above it, with their gas
+    /// room: up to [`SMALL_COLUMN`] cells, stopping under one without open
+    /// air or of a refined brick. A generated world covers the bricks it
+    /// reaches (coarse, their air the background).
+    fn column_above(&mut self, w: &World, c: usize) -> Vec<(usize, i64)> {
+        let open = if self.p.sparse { CELL_VOLUME_ML * KIDS as i64 / 4 } else { 1 };
+        let c3 = self.cxyz(c);
+        let mut column = vec![(c, self.coarse_room(w, c))];
+        for z in c3[2] + 1..(c3[2] + SMALL_COLUMN).min(self.nc[2]) {
+            let k = [(c3[0] / CPB) as i32, (c3[1] / CPB) as i32, (z / CPB) as i32];
+            let b = match self.slot_of(k) {
+                Some(b) => b,
+                None if self.gen.is_some() && w.index.slot(k).is_none() => self.track(w, k),
+                None => break,
+            };
+            if !self.is_coarse[b] { break }
+            let q = self.cidx(c3[0], c3[1], z);
+            let room = self.coarse_room(w, q);
+            if room < open { break }
+            column.push((q, room));
+        }
+        column
+    }
+
+    /// The gas room of coarse cell `c` of a coarse brick, ml.
+    fn coarse_room(&self, w: &World, c: usize) -> i64 {
+        if self.p.sparse { return self.geo[c].room }
+        self.kids(w, c).iter().map(|&i| w.cells[i].gas_volume_ml(&w.subs)).sum()
+    }
+
     // ───────────────────────────────────────────── a coarse step's end
 
     /// Called after each fine tick (its tallies booked).
     pub fn end_tick(&mut self, w: &mut World, books: &mut Books) {
         self.fine_cell_steps += (self.box_bricks() - self.coarse_bricks()) as u64 * BRICK_CELLS as u64;
         books.climate_thermal += core::mem::take(&mut self.to_climate);
+        self.rose.clear();
         self.sub += 1;
         if self.sub < SUBCYCLE { return }
         self.sub = 0;
@@ -2639,7 +2728,7 @@ impl Levels {
         let slots = Slots::sparse(nb);
         let flow = CoarseFlow { n: nb, vel: Vec::new(), pressure: Vec::new(), wind: [0, 0], slots: std::sync::Arc::new(slots.clone()) };
         let lv = Levels {
-            slots, gen: Some(Box::default()), to_climate: 0,
+            slots, gen: Some(Box::default()), to_climate: 0, rose: Vec::new(),
             p, nc, nb, coarse: Vec::new(), is_coarse: Vec::new(), age: Vec::new(), last_t: Vec::new(),
             flow, sub: 0, steps: 0, register: Vec::new(), pulled: Vec::new(), dc: Vec::new(),
             edge_tally: Tally::default(), touched: Vec::new(), edges: Vec::new(), ghosts_of: Vec::new(), beside: Vec::new(),

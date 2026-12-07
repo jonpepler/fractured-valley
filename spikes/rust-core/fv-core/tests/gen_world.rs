@@ -604,3 +604,19 @@ fn a_100_w_walker_crossing_a_quiet_valley_refines_nothing() {
         assert_eq!(sim.world.bricks(), 0, "tick {t}: a walker's warmth refined {} bricks", sim.world.bricks());
     }
 }
+
+/// A person standing still on grass (100 W, 20 cm up) for two minutes:
+/// their warmth rises up its coarse column and, as their plume would, on
+/// to the climate store, so their brick's air doesn't tag.
+#[test]
+fn a_100_w_person_standing_in_a_quiet_valley_refines_nothing() {
+    let (mut sim, p) = valley_with(32, false, Params::default(), |_, _| Edits::new());
+    let mut z = 1;
+    while z + 1 < sim.world.nz && !(sim.world.get(p[0], p[1], z).substance == fv_core::substance::NONE && sim.world.get(p[0], p[1], z - 1).substance != fv_core::substance::NONE) { z += 1 }
+    for t in 0..2_400u64 {
+        sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: t as u32 + 1, command: Command::Heat { x: p[0] as u16, y: p[1] as u16, z: (z + 1) as u16, energy: joules(5) } });
+        sim.step();
+        check(&sim, t);
+        assert_eq!(sim.world.bricks(), 0, "tick {t}: a standing person's warmth refined {} bricks", sim.world.bricks());
+    }
+}
