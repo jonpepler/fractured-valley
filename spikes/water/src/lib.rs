@@ -30,11 +30,13 @@
 
 use rayon::prelude::*;
 
+pub mod air3d;
 pub mod atmos;
 pub mod ice;
 pub mod layers;
 pub mod levels;
 pub mod pools;
+pub mod press3d;
 pub mod pressure;
 pub mod soil;
 pub mod terrain;
