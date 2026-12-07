@@ -199,6 +199,31 @@ impl Limiter {
 /// difference is over the midpoints' spacing). Where a slope can't be
 /// formed it is zero: first order there.
 fn adv2(lim: Limiter, a: i64, dt: i64, p: [i64; 5], k: [u8; 5], h: [i64; 4]) -> i128 {
+    // The same integers in i64 when nothing overflows (checked), else in
+    // i128: either way the result is the same exact quotient.
+    adv2_narrow(lim, a, dt, p, k, h).map(|v| v as i128).unwrap_or_else(|| adv2_wide(lim, a, dt, p, k, h))
+}
+
+fn adv2_narrow(lim: Limiter, a: i64, dt: i64, p: [i64; 5], k: [u8; 5], h: [i64; 4]) -> Option<i64> {
+    if a == 0 { return Some(0) }
+    let (a, p, k, h) = if a > 0 { (a, p, k, h) } else {
+        (a.checked_neg()?, [p[4], p[3], p[2], p[1], p[0]], [k[4], k[3], k[2], k[1], k[0]], [h[3], h[2], h[1], h[0]])
+    };
+    const Q: i64 = 1024;
+    let slope = |m: i64, c: i64, n: i64, hm: i64, hp: i64| -> Option<i64> {
+        let b = if hm == hp { c.checked_sub(m)? } else { c.checked_sub(m)?.checked_mul(hp)? / hm };
+        let v = lim.of(n.checked_sub(c)? as i128, b as i128);
+        i64::try_from(v).ok()
+    };
+    let ad = a.checked_mul(dt)?;
+    let lw = |s: i64, h: i64| -> Option<i64> { let hh = 1000i64.checked_mul(h)?; Some(s.checked_mul(Q)?.checked_mul((hh - ad).max(0))? / (2 * hh)) };
+    let fp = p[2].checked_mul(Q)?.checked_add(if k[1] >= 1 && k[3] >= 1 { lw(slope(p[1], p[2], p[3], h[1], h[2])?, h[2])? } else { 0 })?;
+    let fm = p[1].checked_mul(Q)?.checked_add(if k[1] == 2 && k[0] >= 1 { lw(slope(p[0], p[1], p[2], h[0], h[1])?, h[1])? } else { 0 })?;
+    let num = ad.checked_mul(fp.checked_sub(fm)?)?.checked_mul(2)?;
+    Some(num / 1000i64.checked_mul(Q)?.checked_mul(h[1] + h[2])?)
+}
+
+fn adv2_wide(lim: Limiter, a: i64, dt: i64, p: [i64; 5], k: [u8; 5], h: [i64; 4]) -> i128 {
     if a == 0 { return 0 }
     let (a, p, k, h) = if a > 0 { (a, p, k, h) } else {
         (-a, [p[4], p[3], p[2], p[1], p[0]], [k[4], k[3], k[2], k[1], k[0]], [h[3], h[2], h[1], h[0]])

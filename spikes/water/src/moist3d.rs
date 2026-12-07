@@ -118,6 +118,8 @@ pub struct Moist {
     /// Rain and snow fall speeds, mm/s.
     pub vt_rain: i64,
     pub vt_snow: i64,
+    /// Time spent in `micro` and `buoyancy_mk`, ns (reports only).
+    pub ns: std::cell::Cell<u128>,
 }
 
 impl Moist {
@@ -137,7 +139,7 @@ impl Moist {
             es_l, es_i, p, thbase, qv0,
             pow78: (0..=100_000).map(|x| (1e6 * (x as f64 / 1e6).powf(0.875)).round() as i64).collect(),
             landed: vec![(0, 0, 0); air.nx * air.ny], books: MoistBooks::default(), bottom,
-            vt_rain: 5_000, vt_snow: 1_000,
+            vt_rain: 5_000, vt_snow: 1_000, ns: std::cell::Cell::new(0),
         }
     }
 
@@ -191,7 +193,8 @@ impl Moist {
 
     /// Buoyancy θ′ per cell, mK: θ′ + θ₀·(0.608·q_v′ − q_c − q_r).
     pub fn buoyancy_mk(&self, air: &Air) -> Vec<i64> {
-        (0..air.m.len()).map(|i| {
+        let t0 = std::time::Instant::now();
+        let out = (0..air.m.len()).map(|i| {
             if air.solid[i] || air.m[i] == 0 { return 0 }
             let k = i % air.nz;
             let (t, _) = self.temp(air, i);
@@ -201,7 +204,9 @@ impl Moist {
             let qn = (air.qc[i] + air.qr[i]) as i128 * 1_000_000_000 / md;
             let load = THETA0 as i128 * (608 * qv / 1_000 - qn) / 1_000_000_000;
             th - self.thbase[k] + load as i64
-        }).collect()
+        }).collect();
+        self.ns.set(self.ns.get() + t0.elapsed().as_nanos());
+        out
     }
 
     /// Adds `qv` µg of vapour to cell i at its current temperature.
@@ -221,6 +226,7 @@ impl Moist {
 
     /// Phases after transport: saturation adjustment, Kessler, fall.
     pub fn micro(&mut self, air: &mut Air, dt: i64) {
+        let t0 = std::time::Instant::now();
         let (nz, n) = (air.nz, air.m.len());
         let dts = dt as i128;
         for i in 0..n {
@@ -284,5 +290,6 @@ impl Moist {
                 self.books.to_ground_m += amt as i128; self.books.to_ground_e += el as i128;
             }
         }
+        self.ns.set(self.ns.get() + t0.elapsed().as_nanos());
     }
 }

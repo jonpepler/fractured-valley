@@ -1,6 +1,6 @@
 //! Work order 9: the 3-D shower over the generated valley.
 //!
-//! `cargo run --release --bin shower -- [--dx 409600|102400] [--n COLUMNS] [--start 10] [--hours 6] [--seed 1] [--frames DIR] [--every MIN]`
+//! `cargo run --release --bin shower -- [--dx 409600|102400] [--n COLUMNS] [--start 10] [--hours 6] [--seed 1] [--qmax 14] [--mom1] [--frames DIR] [--every MIN]`
 //!
 //! A closed box of air over the generator's terrain, still at the start,
 //! with Weisman & Klemp's (1982) sounding (θ = 300 K + 43 K·(z/12 km)^1.25,
@@ -83,6 +83,8 @@ fn main() {
     let frames = arg(&args, "--frames");
     let dt_max = if dx >= 409_600 { 15_000 } else { 4_000 };
     let (mut sh, ground) = build(dx, n, seed, start_h, qmax);
+    // `--mom1`: WO7's first-order momentum advection, for the cost trade.
+    if args.iter().any(|a| a == "--mom1") { sh.air.mom2 = false }
     let nz = sh.air.nz;
     let km2 = (n as f64 * dx as f64 / 1e6).powi(2);
     println!("shower: {n}² columns of {} m ({km2:.0} km²), {nz} levels, seed {seed}, start {start_h} h, {hours} h, sounding Weisman & Klemp 1982 (q_v ≤ {qmax} g/kg)", dx as f64 / 1000.0);
@@ -154,9 +156,13 @@ fn main() {
     let ns_cell = ns_steps as f64 / steps as f64 / cells;
     let dt_mean = (sh.t - (start_h * 3_600_000.0) as i64) as f64 / steps as f64;
     let per_tick_km2 = ns_steps as f64 / steps as f64 / km2 * 50.0 / dt_mean / 1000.0; // µs per km² per 50 ms tick
+    let ns_moist = sh.moist().ns.get() as f64 / steps as f64 / cells;
+    let ns_solve = sh.air.ns_solve as f64 / steps as f64 / cells;
+    let ns_air = sh.air.ns_total as f64 / steps as f64 / cells - ns_moist;
     let mo = sh.moist().books;
     println!("done: {steps} steps (mean {:.1} s), wall {:.1} s; {:.0} ns per cell-step; {:.3} µs per km² per 50 ms tick; solve {:.2} cycles/step (max {max_cap}); books exact every step",
         dt_mean / 1000.0, wall.elapsed().as_secs_f64(), ns_cell, per_tick_km2, sh.air.iters_total as f64 / sh.air.steps as f64);
+    println!("per cell-step: pressure solve {ns_solve:.0} ns, rest of the dynamics {:.0} ns, moisture (buoyancy, saturation, Kessler, fall) {ns_moist:.0} ns, surface and ground {:.0} ns", ns_air - ns_solve, ns_cell - ns_air - ns_moist);
     println!("processes (t): condensed {:.1}, cloud re-evaporated {:.1}, autoconverted {:.1}, accreted {:.1}, precipitation evaporated {:.1}, landed {:.1} (snow {:.1}), evaporated from the ground {:.1}",
         mo.condensed as f64 / 1e12, mo.cloud_evap as f64 / 1e12, mo.auto as f64 / 1e12, mo.accr as f64 / 1e12, mo.rain_evap as f64 / 1e12, sh.books.landed_m as f64 / 1e12, sh.books.landed_snow_m as f64 / 1e12, (sh.books.evap_open + sh.books.evap_soil) as f64 / 1e12);
     // Where the rain fell, and what is left aloft.
