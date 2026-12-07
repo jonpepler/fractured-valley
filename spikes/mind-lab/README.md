@@ -223,3 +223,26 @@ cargo run --release --example wild_food -- MODE SEED [KM]                 # food
 cargo run --release --example wild_fire -- MODE [HOURS] [WIND] [DRY]      # a held fire: area and reach
 cargo run --release --example wild_det -- MODE SEED TICKS                 # one hash on 1/2/4/8 threads (FIRE=1: with a fire)
 ```
+
+**Note 04 (fixes after the review, 12.41).** More mode parts, each off by default and hashed only
+when on; `wild::sim::R` is note 03's mode R, `FIXES4` the fixes, and R2 (`R+FIXES4`, with
+`arousal2` for the arousal schedule) is pinned, and in the threads, resume and books tests.
+
+| Part | Kind | What |
+|---|---|---|
+| `rest` | mind (`Config::desperate_rest`) | the desperate floor yields to tiredness (gone at fatigue 850) |
+| `empty` | mind (`Config::empty_memory`) | a source found empty stays empty until seen with something; a place is judged by all its sources |
+| `hunt2` | world (scaffolding) | herds notice walkers at 280 m, the still at 180 m; bolt 3 ticks then run at a walker's pace; turn along lakes; a miss scatters them; seasons from day 45 to 215; regrow faster |
+| `hunters` | hand-written practice (world-side) | hunters go to their herd's grounds, stalk a herd within ~600 m, carry meat home to the larder |
+| `fire3` | world | with `fire2`: a patch's front advances at the fastest burning neighbour's rate, not the sum |
+| `larder2` | world (village object) | stored food spoils 1% a day and is eaten at a gathered rate |
+| `flee2` | rule 17 | heat from upwind: flee across the wind, not down it |
+| `night2` | rule 15 | the night rule spares a walk only in the first 4 hours of darkness (tried, not in R2: more cold deaths) |
+| `arousal2` | schedule | the arousal schedule, with only an act's end interrupting, fur and flame only within a tick's walk, and rule-made trips not making a route familiar |
+
+```bash
+cargo run --release --example wild_survive -- R2 SEED DAYS 1    # R, R2, R2A (arousal2) expand; sleep, kills, windowed CPU cost
+cargo run --release --example wild_walks -- R2 SEED FROM DAYS   # why people walk
+cargo run --release --example wild_hunt -- R2 SEED DAYS         # what hunters do, and each kill
+TURN=2,1024 cargo run --release --example wild_fire -- MODE 8 60 900   # a wind change after 2 hours
+```

@@ -3,6 +3,8 @@
 //! `cargo run --release --example wild_fire -- MODE [HOURS] [WIND_DM_S] [DRY]`
 //! Prints the area burnt (patches burnt out or burning × 0.09 km²) and how far the fire reached
 //! downwind and across, so spread rates can be read off against the target ranges.
+//! `TURN=H,A`: after H hours the wind turns by A 4096ths of a turn (1024: a right angle), so a flank
+//! becomes a head.
 use fv_mind_lab::wild::sim::{Sim, Spec};
 use fv_mind_lab::wild::fixed;
 fn main() {
@@ -19,8 +21,10 @@ fn main() {
     let p = s.w.terrain.patch_of(hut.x + dx as i32, hut.y + dy as i32) as u32;
     println!("lit: {}", s.w.ignite(p));
     let w_from = s.w.weather.wind_from;
+    let turn: Option<(usize, i32)> = std::env::var("TURN").ok().and_then(|x| { let (a, b) = x.split_once(',')?; Some((a.parse().ok()?, b.parse().ok()?)) });
     for t in 0..hours * 15 {
-        s.w.weather.dry = dry; s.w.weather.wind = wind; s.w.weather.wind_from = w_from; s.w.weather.wet = false;
+        let wf = match turn { Some((h, a)) if t >= h * 15 => (w_from + a).rem_euclid(4096), _ => w_from };
+        s.w.weather.dry = dry; s.w.weather.wind = wind; s.w.weather.wind_from = wf; s.w.weather.wet = false;
         s.step(1, &order);
         if t % 30 == 29 {
             let refl: u64 = s.folk.iter().map(|v| v.mental.stats.reflexes).sum();
