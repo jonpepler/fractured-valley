@@ -322,6 +322,19 @@ pub struct Config {
     /// (`desperate_floors`), which feels only half the usual cost of distance. A thing that answers it, within reach, is eaten whether or not it is on the mind. Off:
     /// only what is in the workspace competes, so a known stream 3 km away can stay unconsidered.
     pub desperate: bool,
+    /// Long sims, note 04 (12.41): **strong tiredness beats a desperate need.** The desperate
+    /// floor yields to sleep pressure: it shrinks from its full size at fatigue `REST_YIELD_FROM`
+    /// to nothing at `REST_YIELD_FULL` (fatigue is the backlog's pressure or the evening's
+    /// drowsiness, whichever is larger), so a mind that is very tired is back to its ordinary
+    /// choice and can rest. A fix to the floor, for every appetite alike. Off: the floor ignores
+    /// tiredness (note 03).
+    pub desperate_rest: bool,
+    /// Long sims, note 04 (12.41): **a source found empty stays empty until seen full again.** A
+    /// remembered thing of an appetite's kind seen with nothing to give, or not there when I am at
+    /// it, is noted (`Mind::found_empty`) and gets no desperate floor until it is seen with
+    /// something again; a place is judged by all its remembered sources (the nearest one not
+    /// found empty), not only the nearest. Off: only what is in view now counts (note 03).
+    pub empty_memory: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -343,12 +356,14 @@ impl std::hash::Hash for Config {
         if self.sight_options { 0x71u8.hash(h); }
         // The long sims', only when on.
         if self.desperate { 0x81u8.hash(h); }
+        if self.desperate_rest { 0x82u8.hash(h); }
+        if self.empty_memory { 0x83u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -367,6 +382,13 @@ pub const THINK_V2_DEFAULT: bool = true;
 /// score rises from 0 here to `DESPERATE_PULL` at a full need (above any place's ordinary score).
 pub const DESPERATE_AT: i32 = 600;
 pub const DESPERATE_PULL: i64 = 4000;
+/// `Config::desperate_rest`: the desperate floor starts to yield to tiredness at this fatigue, and
+/// is gone at `REST_YIELD_FULL` (an evening's drowsiness reaches 900 about 3 hours after dusk).
+pub const REST_YIELD_FROM: i32 = 600;
+pub const REST_YIELD_FULL: i32 = 850;
+/// `Config::empty_memory`: at most this many sources are remembered as found empty (the oldest
+/// is forgotten first).
+pub const EMPTY_KEEP: usize = 64;
 
 /// Default `Config::walk_cost`: a place this many cells away counts half.
 pub const WALK_COST: i32 = 120;
@@ -711,6 +733,10 @@ pub struct Mind<S: Store = Runtime> {
     /// consolidation gets that much less; at night, to sleep's budget. 0 for every mind without
     /// such a layer. Hashed only when non-zero.
     pub charged: i64,
+    /// Long sims, note 04 (`Config::empty_memory`): sources of an appetite's kind found empty
+    /// (kind, x, y in the mind's map), oldest first, until seen with something again. Hashed only
+    /// when non-empty.
+    pub found_empty: Vec<(u8, i32, i32)>,
 }
 
 /// Round 2, stage 4 (9.1): **a procedure is an option in choice.** A layer around the mind (the
@@ -773,6 +799,7 @@ impl<S: Store> Hash for Mind<S> {
         if self.full_when_engaged { 0x6e_u8.hash(h); }
         if self.procs != ProcState::default() { 0x9c_u8.hash(h); self.procs.hash(h); }
         if self.charged != 0 { 0x9d_u8.hash(h); self.charged.hash(h); }
+        if !self.found_empty.is_empty() { 0xe0_u8.hash(h); self.found_empty.hash(h); }
         if !self.buffered.is_empty() { self.buffered.hash(h); }
         if self.cfg.novelty_keep { self.day_novelty.hash(h); }
         if !self.social.is_empty() { self.social.hash(h); self.rel_to.hash(h); }
@@ -823,7 +850,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0,
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![],
         };
         m.young_from = m.store.len() as u32;
         for &(pi, k) in &sp.expect { m.expect[pi][key(k, false)] = 900; }
@@ -851,7 +878,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone() }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -1615,6 +1642,7 @@ impl<S: Store> Mind<S> {
         self.held.calling = resp.is_some() && self.roles.resp.is_some_and(|rs| rs.call != u32::MAX && self.roll(s.tick, 0xca11) < graded(st.act[rs.call as usize] - OPTION_AT, OPTION_AT));
         self.held.last_scores = resp.as_ref().map(|r| r.3.clone()).unwrap_or_default();
         let mut offer_won: (Option<u32>, Option<(i32, i32)>) = (None, None);
+        if self.cfg.empty_memory { self.note_empties(s); }
         let (action, why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won) };
         // Round 2, stage 4: the procedure that won (if any) runs; one that lost is left.
         if !self.procs.offers.is_empty() || self.procs.running.is_some() { self.procs.running = offer_won.0; }
@@ -1825,24 +1853,37 @@ impl<S: Store> Mind<S> {
         let mut out: Vec<(u32, i64, (i32, i32))> = vec![];
         let r = &self.roles;
         let places = self.learnt_places();
+        // (`Config::desperate_rest`: the floor yields to tiredness.)
+        let rest = if self.cfg.desperate_rest { 1000 - ((self.mods.fatigue - REST_YIELD_FROM) as i64 * 1000 / (REST_YIELD_FULL - REST_YIELD_FROM) as i64).clamp(0, 1000) } else { 1000 };
+        if rest == 0 { return out; }
+        let mem = self.cfg.empty_memory;
+        let found_empty = |k: usize, x: i32, y: i32| mem && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - x).abs().max((e.2 - y).abs()) <= 1);
         for (need, want) in [(fx.hunger, r.food), (fx.hunger2, r.food2)] {
             if want == u32::MAX || need < DESPERATE_AT { continue; }
             let ramp = ((need.min(1000) - DESPERATE_AT) as i64 * 1000 / (1000 - DESPERATE_AT) as i64).max(1);
-            let fl = DESPERATE_PULL * ramp / 1000;
+            let fl = (DESPERATE_PULL * ramp / 1000 * rest / 1000).max(1);
             let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| self.kinds[k].concept == want && self.kinds[k].edible).collect();
             // Things of the kind I remember, by place.
-            let mut things: Vec<(usize, i32, i32, i32)> = vec![];
+            // (With `Config::empty_memory`, each thing carries whether it was found empty.)
+            let mut things: Vec<(usize, i32, i32, i32, bool)> = vec![];
             for (k, &(_, n)) in self.entity_nodes.iter().enumerate() {
-                if !kinds.contains(&(self.entity_kinds[k] as usize)) { continue; }
+                let kd = self.entity_kinds[k] as usize;
+                if !kinds.contains(&kd) { continue; }
                 let Some(a) = self.store.anchor(n) else { continue };
                 let (x, y) = a.xy();
-                if let Some(pi) = Self::place_in(&places, self.geo.place_radius, x, y) { things.push((pi, dist(x, y, fx.x, fx.y), x, y)); }
+                if let Some(pi) = Self::place_in(&places, self.geo.place_radius, x, y) { things.push((pi, dist(x, y, fx.x, fx.y), x, y, found_empty(kd, x, y))); }
             }
             things.sort_unstable();
             for &(pi, px, py) in &places {
                 if self.puzzle.is_some_and(|z| z.place == pi) { continue; }
                 if !kinds.iter().any(|&k| self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW)) { continue; }
-                let (tx, ty) = things.iter().find(|t| t.0 == pi).map_or((px, py), |t| (t.2, t.3));
+                let (tx, ty) = if mem {
+                    // A place is judged by all its remembered sources: the nearest not found empty;
+                    // none left, the place gives nothing (its centre, if it has no sources I know).
+                    let mut at = things.iter().filter(|t| t.0 == pi).peekable();
+                    if at.peek().is_none() { if kinds.iter().any(|&k| found_empty(k, px, py)) { continue; } (px, py) }
+                    else { match at.find(|t| !t.4) { Some(t) => (t.2, t.3), None => continue } }
+                } else { things.iter().find(|t| t.0 == pi).map_or((px, py), |t| (t.2, t.3)) };
                 let at = |e: &Seen| kinds.contains(&(e.kind as usize)) && (e.x - tx).abs().max((e.y - ty).abs()) <= 1;
                 let (seen_any, seen_ok) = s.seen.iter().filter(|e| at(e)).fold((false, false), |a, e| (true, a.1 || e.available));
                 let here = (tx - fx.x).abs().max((ty - fx.y).abs()) <= 1;
@@ -1852,6 +1893,41 @@ impl<S: Store> Mind<S> {
             }
         }
         out
+    }
+
+    /// `Config::empty_memory`: note what this tick's sight says about sources of the appetites'
+    /// kinds. A thing of such a kind seen with something to give is not empty (any note of it is
+    /// dropped); seen with nothing, it is noted empty. A remembered source (or a place's centre,
+    /// for a place expecting the kind) that I am at, with no thing of the kind in sight there that
+    /// has something to give, is noted empty too.
+    pub fn note_empties(&mut self, s: &Sense) {
+        let r = &self.roles;
+        let wants: Vec<u32> = [r.food, r.food2].into_iter().filter(|&w| w != u32::MAX).collect();
+        let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| self.kinds[k].edible && wants.contains(&self.kinds[k].concept)).collect();
+        if kinds.is_empty() { return; }
+        let near = |ax: i32, ay: i32, bx: i32, by: i32| (ax - bx).abs().max((ay - by).abs()) <= 1;
+        let mut add: Vec<(u8, i32, i32)> = vec![];
+        for e in s.seen.iter().filter(|e| kinds.contains(&(e.kind as usize))) {
+            if e.available { self.found_empty.retain(|f| !(f.0 == e.kind && near(f.1, f.2, e.x, e.y))); } else { add.push((e.kind, e.x, e.y)); }
+        }
+        let fx = s.body;
+        let ok_here = |k: usize, x: i32, y: i32| s.seen.iter().any(|e| e.kind as usize == k && e.available && near(e.x, e.y, x, y));
+        for (k, &(_, n)) in self.entity_nodes.iter().enumerate() {
+            let kd = self.entity_kinds[k] as usize;
+            if !kinds.contains(&kd) { continue; }
+            let Some(a) = self.store.anchor(n) else { continue };
+            let (x, y) = a.xy();
+            if near(x, y, fx.x, fx.y) && !ok_here(kd, x, y) { add.push((kd as u8, x, y)); }
+        }
+        for (pi, px, py) in self.learnt_places() {
+            if !near(px, py, fx.x, fx.y) { continue; }
+            for &k in &kinds { if self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !ok_here(k, px, py) { add.push((k as u8, px, py)); } }
+        }
+        for f in add {
+            if self.found_empty.iter().any(|g| g.0 == f.0 && near(g.1, g.2, f.1, f.2)) { continue; }
+            self.found_empty.push(f);
+            if self.found_empty.len() > EMPTY_KEEP { self.found_empty.remove(0); }
+        }
     }
 
     /// The place an anchored thing is at: its strongest link to a place.
