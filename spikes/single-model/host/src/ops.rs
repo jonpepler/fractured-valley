@@ -68,10 +68,10 @@ fn i4(v: i64) -> [u32; 4] { [v as u32, (v as u64 >> 32) as u32, 0, 0] }
 fn n4(v: fvm::native::I) -> [u32; 4] { i4(v.to_i64()) }
 fn nw4(v: fvm::native::W) -> [u32; 4] { w4(v.to_i128()) }
 
-/// What native i64/i128 (fvm::native, or plain Rust for the internal
+/// What native i64/i128 (fvm::native::wrapping, or plain Rust for the internal
 /// routines) gives for each operation; None where it isn't defined.
 pub fn native(inp: &[u32]) -> [Option<[u32; 4]>; OPS] {
-    use fvm::native as nv;
+    use fvm::native::wrapping as nv;
     let i64_ = |k: usize| ((inp[k + 1] as u64) << 32 | inp[k] as u64) as i64;
     let i128_ = |k: usize| ((inp[k + 3] as u128) << 96 | (inp[k + 2] as u128) << 64 | (inp[k + 1] as u128) << 32 | inp[k] as u128) as i128;
     let (a, b, d, e) = (i64_(0), i64_(2), i64_(4), i64_(6));

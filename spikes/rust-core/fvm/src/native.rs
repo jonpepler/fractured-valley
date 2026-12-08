@@ -18,10 +18,21 @@ impl W {
     #[inline] pub fn from_i128(v: i128) -> W { W(v) }
 }
 
+/// An operation's result; in a debug build (tests), a panic where it
+/// overflowed, as fv-core's plain i64/i128 operators do. Release builds
+/// wrap, as the GPU's words do.
+#[inline]
+#[track_caller]
+fn chk<T>((v, over): (T, bool), op: &str) -> T {
+    debug_assert!(!over, "fvm: {op} overflows");
+    let _ = op;
+    v
+}
+
 #[inline] pub fn i(v: i32) -> I { I(v as i64) }
-#[inline] pub fn add(a: I, b: I) -> I { I(a.0.wrapping_add(b.0)) }
-#[inline] pub fn sub(a: I, b: I) -> I { I(a.0.wrapping_sub(b.0)) }
-#[inline] pub fn neg(a: I) -> I { I(a.0.wrapping_neg()) }
+#[inline] pub fn add(a: I, b: I) -> I { I(chk(a.0.overflowing_add(b.0), "+")) }
+#[inline] pub fn sub(a: I, b: I) -> I { I(chk(a.0.overflowing_sub(b.0), "-")) }
+#[inline] pub fn neg(a: I) -> I { I(chk(a.0.overflowing_neg(), "neg")) }
 #[inline] pub fn isneg(a: I) -> bool { a.0 < 0 }
 #[inline] pub fn iszero(a: I) -> bool { a.0 == 0 }
 #[inline] pub fn lt(a: I, b: I) -> bool { a.0 < b.0 }
@@ -29,19 +40,19 @@ impl W {
 #[inline] pub fn gt0(a: I) -> bool { a.0 > 0 }
 #[inline] pub fn min(a: I, b: I) -> I { if a.0 < b.0 { a } else { b } }
 #[inline] pub fn max(a: I, b: I) -> I { if b.0 < a.0 { a } else { b } }
-#[inline] pub fn abs(a: I) -> I { I(a.0.wrapping_abs()) }
+#[inline] pub fn abs(a: I) -> I { I(chk(a.0.overflowing_abs(), "abs")) }
 /// The low 64 bits of a × b.
-#[inline] pub fn mul(a: I, b: I) -> I { I(a.0.wrapping_mul(b.0)) }
-#[inline] pub fn muli(a: I, b: i32) -> I { I(a.0.wrapping_mul(b as i64)) }
+#[inline] pub fn mul(a: I, b: I) -> I { I(chk(a.0.overflowing_mul(b.0), "*")) }
+#[inline] pub fn muli(a: I, b: i32) -> I { I(chk(a.0.overflowing_mul(b as i64), "*")) }
 /// a / b, truncating toward zero.
-#[inline] pub fn div(a: I, b: I) -> I { I(a.0.wrapping_div(b.0)) }
-#[inline] pub fn divi(a: I, b: i32) -> I { I(a.0.wrapping_div(b as i64)) }
+#[inline] pub fn div(a: I, b: I) -> I { I(chk(a.0.overflowing_div(b.0), "/")) }
+#[inline] pub fn divi(a: I, b: i32) -> I { I(chk(a.0.overflowing_div(b as i64), "/")) }
 
 #[inline] pub fn widen(a: I) -> W { W(a.0 as i128) }
 #[inline] pub fn narrow(a: W) -> I { I(a.0 as i64) }
 #[inline] pub fn mulw(a: I, b: I) -> W { W(a.0 as i128 * b.0 as i128) }
-#[inline] pub fn wadd(a: W, b: W) -> W { W(a.0.wrapping_add(b.0)) }
-#[inline] pub fn wsub(a: W, b: W) -> W { W(a.0.wrapping_sub(b.0)) }
+#[inline] pub fn wadd(a: W, b: W) -> W { W(chk(a.0.overflowing_add(b.0), "+")) }
+#[inline] pub fn wsub(a: W, b: W) -> W { W(chk(a.0.overflowing_sub(b.0), "-")) }
 #[inline] pub fn wdiv(a: W, b: W) -> W { W(div128(a.0, b.0)) }
 /// a × b / d through 128 bits, narrowed to 64 (units::mul_div).
 #[inline] pub fn mul_div(a: I, b: I, d: I) -> I { I(div128(a.0 as i128 * b.0 as i128, d.0 as i128) as i64) }
@@ -68,3 +79,20 @@ pub fn isqrt(v: I) -> I {
 
 /// a × 2³² / d, truncating (as `mul_div(a, 2³², d)`).
 #[inline] pub fn shl32_div(a: I, d: I) -> I { I(div128((a.0 as i128) << 32, d.0 as i128) as i64) }
+
+/// The same operations, always wrapping (what the GPU's words do): the
+/// reference the per-operation fuzz compares the words against, on any
+/// operands.
+pub mod wrapping {
+    pub use super::*;
+    #[inline] pub fn add(a: I, b: I) -> I { I(a.0.wrapping_add(b.0)) }
+    #[inline] pub fn sub(a: I, b: I) -> I { I(a.0.wrapping_sub(b.0)) }
+    #[inline] pub fn neg(a: I) -> I { I(a.0.wrapping_neg()) }
+    #[inline] pub fn abs(a: I) -> I { I(a.0.wrapping_abs()) }
+    #[inline] pub fn mul(a: I, b: I) -> I { I(a.0.wrapping_mul(b.0)) }
+    #[inline] pub fn muli(a: I, b: i32) -> I { I(a.0.wrapping_mul(b as i64)) }
+    #[inline] pub fn div(a: I, b: I) -> I { I(a.0.wrapping_div(b.0)) }
+    #[inline] pub fn divi(a: I, b: i32) -> I { I(a.0.wrapping_div(b as i64)) }
+    #[inline] pub fn wadd(a: W, b: W) -> W { W(a.0.wrapping_add(b.0)) }
+    #[inline] pub fn wsub(a: W, b: W) -> W { W(a.0.wrapping_sub(b.0)) }
+}
