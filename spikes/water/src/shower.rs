@@ -95,6 +95,9 @@ pub struct Shower {
     pub wet_min: i64,
     /// Available energy per column last step, mW/m² (for reports and frames).
     pub q_last: Vec<i64>,
+    /// WO10 item 3: when set, the surface energy balance, infiltration and
+    /// snowmelt (`crate::ground3d`) replace the prescribed surface above.
+    pub ground: Option<crate::ground3d::Ground>,
 }
 
 impl Shower {
@@ -128,7 +131,7 @@ impl Shower {
         }).collect();
         let n = nx * ny;
         let water_e = grid.m.iter().map(|&m| m as i128 * (crate::ice::C_ICE as i128 * crate::ice::T_M as i128 + crate::ice::L_F as i128 * 1_000 + crate::ice::C_WATER as i128 * (t_water - crate::ice::T_M) as i128) / 1_000_000).collect();
-        Shower { air, grid, frost, soil, water_e, t: t0, q0: 600_000, sun, normal, books: SurfBooks::default(), wet_min: a / 1_000, q_last: vec![0; n] }
+        Shower { air, grid, frost, soil, water_e, t: t0, q0: 600_000, sun, normal, books: SurfBooks::default(), wet_min: a / 1_000, q_last: vec![0; n], ground: None }
     }
 
     /// Each face's water carries its sender's enthalpy per µg (as
@@ -159,8 +162,23 @@ impl Shower {
         left
     }
 
-    /// The ground's enthalpy: surface water and snowpack, µJ.
-    pub fn ground_energy(&self) -> i128 { self.water_e.iter().sum::<i128>() + self.frost.snow_e.iter().map(|&v| v as i128).sum::<i128>() }
+    /// The ground's enthalpy: surface water and snowpack, µJ (and, with
+    /// `ground`, its slab's heat above the deep temperature).
+    pub fn ground_energy(&self) -> i128 {
+        self.water_e.iter().sum::<i128>() + self.frost.snow_e.iter().map(|&v| v as i128).sum::<i128>() + self.ground.as_ref().map_or(0, |g| g.eg.iter().sum::<i128>())
+    }
+
+    /// What the ground's energy has gained since the start by its books, µJ:
+    /// `ground_energy()` must equal its start plus this, every step.
+    pub fn ground_energy_booked(&self) -> i128 {
+        let b = self.books;
+        let mut d = b.landed_e - b.evap_e_ground - b.edge_e;
+        if let Some(g) = &self.ground { let gb = g.books; d += gb.rad_in - gb.sensible - gb.evap_e - gb.to_deep + gb.sub_in - gb.sub_out }
+        d
+    }
+
+    /// Water the ground gave the air (net of dew), µg.
+    pub fn evaporated(&self) -> i128 { self.books.evap_open + self.books.evap_soil + self.ground.as_ref().map_or(0, |g| g.books.evap_m) }
 
     pub fn moist(&self) -> &Moist { self.air.moist.as_ref().unwrap() }
 
@@ -181,6 +199,15 @@ impl Shower {
         let s = self.sun[((self.t / 60_000) as usize) % self.sun.len()];
         // ---- surface fluxes ----
         let mut mo = self.air.moist.take().unwrap();
+        if let Some(mut g) = self.ground.take() {
+            g.surface(&mut self.air, &mut mo, &mut self.grid, &mut self.water_e, &mut self.frost, &mut self.soil, s, &self.normal, self.wet_min, dt);
+            for c in 0..nx * ny { self.q_last[c] = g.rn[c] }
+            if let Some(cv) = self.air.conv.as_mut() {
+                // The plumes' trigger sees the surface's sensible and latent fluxes.
+                for c in 0..nx * ny { cv.surface[c] = (g.flux[c].0.max(0), g.flux[c].1.max(0)) }
+            }
+            self.ground = Some(g);
+        } else {
         if let Some(cv) = self.air.conv.as_mut() { cv.surface.iter_mut().for_each(|v| *v = (0, 0)) }
         for c in 0..nx * ny {
             let Some(i) = mo.bottom[c] else { self.q_last[c] = 0; continue };
@@ -227,6 +254,7 @@ impl Shower {
             mo.books.from_surface_e += (h + ev) as i128;
             mo.books.from_surface_m += m as i128;
         }
+        }
         self.air.moist = Some(mo);
         // ---- the air ----
         self.air.step(dt);
@@ -246,6 +274,8 @@ impl Shower {
             self.frost.books.precip_m += m as i128; self.frost.books.precip_e += e as i128;
             self.books.landed_m += m as i128; self.books.landed_e += e as i128;
         }
+        // ---- snowmelt and infiltration (WO10) ----
+        if let Some(mut g) = self.ground.take() { g.below(&mut self.grid, &mut self.water_e, &mut self.frost, &mut self.soil, dt); self.ground = Some(g) }
         // ---- the ground: surface water flows, carrying its enthalpy ----
         let mut left = dt;
         while left > 0 {

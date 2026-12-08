@@ -33,6 +33,7 @@ use rayon::prelude::*;
 pub mod air3d;
 pub mod atmos;
 pub mod conv3d;
+pub mod ground3d;
 pub mod ice;
 pub mod layers;
 pub mod levels;

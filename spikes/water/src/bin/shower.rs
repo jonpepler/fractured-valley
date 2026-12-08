@@ -85,6 +85,22 @@ fn main() {
     let (mut sh, ground) = build(dx, n, seed, start_h, qmax);
     // `--mom1`: WO7's first-order momentum advection, for the cost trade.
     if args.iter().any(|a| a == "--mom1") { sh.air.mom2 = false }
+    // `--ground`: WO10's surface energy balance, infiltration and snowmelt
+    // (`ground3d`), the slab starting 2 K above the lowest air and restored
+    // toward `--tdeep` °C (22 by default).
+    if args.iter().any(|a| a == "--ground") {
+        let td: f64 = arg(&args, "--tdeep").map(|v| v.parse().unwrap()).unwrap_or(22.0);
+        let z0: i64 = arg(&args, "--z0").map(|v| v.parse().unwrap()).unwrap_or(100);
+        let mut g = water::ground3d::Ground::new(&sh.air, &vec![z0; n * n], ((td + 273.15) * 1000.0) as i64);
+        let a_mm2 = sh.air.dx as i128 * sh.air.dx as i128;
+        for c in 0..n * n {
+            let Some(i) = sh.moist().bottom[c] else { continue };
+            let (ta, _) = sh.moist().temp(&sh.air, i);
+            g.eg[c] = g.c_slab as i128 * a_mm2 * (ta + 2_000 - g.t_deep) as i128 / 1_000;
+        }
+        println!("ground on: surface energy balance, infiltration, snowmelt; deep {td} °C");
+        sh.ground = Some(g);
+    }
     // `--mix`: WO10's sub-grid mixing and surface drag (`mix3d`), z₀ `--z0` mm.
     if args.iter().any(|a| a == "--mix") {
         let z0: i64 = arg(&args, "--z0").map(|v| v.parse().unwrap()).unwrap_or(100);
@@ -142,9 +158,9 @@ fn main() {
         assert_eq!(e + sh.air.books.work, e0 + mo.from_surface_e - mo.to_ground_e, "air energy");
         assert_eq!(aw, aw0 + mo.from_surface_m - mo.to_ground_m, "air water");
         let b = sh.books;
-        assert_eq!(sh.ground_water(), gw0 + b.landed_m - b.evap_open - b.evap_soil, "ground water");
+        assert_eq!(sh.ground_water(), gw0 + b.landed_m - sh.evaporated(), "ground water");
         assert_eq!(aw + sh.ground_water(), w_total0, "total water across air and ground");
-        assert_eq!(sh.ground_energy(), fe0 + b.landed_e - b.evap_e_ground - b.edge_e, "ground enthalpy");
+        assert_eq!(sh.ground_energy(), fe0 + sh.ground_energy_booked(), "ground enthalpy");
         assert_eq!(mo.to_ground_m, b.landed_m, "landed = left the air");
         assert!(sh.air.m.iter().zip(&sh.air.solid).all(|(&v, &s)| s || v > 0), "a cell emptied of air");
         assert!(sh.air.q.iter().chain(&sh.air.qc).chain(&sh.air.qr).all(|&v| v >= 0), "negative water in the air");
@@ -167,7 +183,7 @@ fn main() {
             let wet = (0..n * n).filter(|&c| sh.grid.m[c] > 0 || sh.frost.snow[c] > 0).count();
             let snow: i128 = sh.frost.snow.iter().map(|&v| v as i128).sum();
             println!("{} dt {:>5} ms  w max {:5.1} m/s  q_c max {:5.2} g/kg  cloud {:.3} mm  precip aloft {:.3} mm  landed {:.3} mm (snow {:.3})  evaporated {:.3} mm  wet columns {}  solve {:.2} cycles/step  {:.0} ns/cell-step",
-                hm(sh.t), dt, wmax, qcmax as f64 / 1000.0, mm(cloud), mm(prec), mm(b.landed_m), mm(snow), mm(b.evap_open + b.evap_soil), wet,
+                hm(sh.t), dt, wmax, qcmax as f64 / 1000.0, mm(cloud), mm(prec), mm(b.landed_m), mm(snow), mm(sh.evaporated()), wet,
                 sh.air.iters_total as f64 / sh.air.steps as f64, ns_steps as f64 / steps as f64 / (n * n * nz) as f64);
         }
         if let Some(d) = &frames {
@@ -184,6 +200,13 @@ fn main() {
     let per_tick_km2 = ns_steps as f64 / steps as f64 / km2 * 50.0 / dt_mean / 1000.0; // µs per km² per 50 ms tick
     let ns_moist = sh.moist().ns.get() as f64 / steps as f64 / cells;
     let ns_conv = sh.air.conv.as_ref().map_or(0, |c| c.ns) as f64 / steps as f64 / cells;
+    if let Some(g) = &sh.ground {
+        let gb = g.books; let a = km2 * 1e6; let mm = |ug: i128| ug as f64 / 1e9 / a;
+        let wm2 = |uj: i128| uj as f64 / 1e6 / a / ((sh.t - (start_h * 3_600_000.0) as i64) as f64 / 1000.0);
+        println!("ground: net radiation {:.0} W/m², sensible {:.0} W/m², latent {:.0} W/m², to the deep {:.0} W/m² (means); evaporated {:.2} mm, dew {:.3} mm, snow melted {:.3} mm, infiltrated {:.2} mm, surface {:.1}..{:.1} °C now; {:.0} ns per cell-step",
+            wm2(gb.rad_in), wm2(gb.sensible), wm2(gb.evap_m * 2_450), wm2(gb.to_deep), mm(gb.evap_m), mm(gb.dew_m), mm(gb.melt_m), mm(sh.soil.books.infiltrated),
+            *g.ts.iter().min().unwrap() as f64 / 1000.0 - 273.15, *g.ts.iter().max().unwrap() as f64 / 1000.0 - 273.15, g.ns as f64 / steps as f64 / cells);
+    }
     if let Some(mx) = &sh.air.mix { println!("mixing: {:.0} ns per cell-step (in the dynamics' share below); faces at the ν cap {}", mx.ns as f64 / steps as f64 / cells, mx.capped) }
     if let Some(cv) = &sh.air.conv { let b = cv.books; println!("convection: {ns_conv:.0} ns per cell-step (in the dynamics' share below); lifted {:.1} t, rained out {:.1} t, plume column-calls: dry {}, moist {}", b.lifted as f64 / 1e12, b.rain as f64 / 1e12, b.dry, b.moist) }
     let ns_solve = sh.air.ns_solve as f64 / steps as f64 / cells;
