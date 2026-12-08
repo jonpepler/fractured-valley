@@ -1,7 +1,7 @@
 //! Work order 12: a still of the river reach where equal-strip 25.6 m columns
 //! pond it. Three panels: the generator's water at rest (seed 1, the 1.6 m
 //! reference's start), and the 25.6 m grid after the 10-minute settle with
-//! equal strips and with graded strips (`--graded-from N`, default 16).
+//! 16 equal strips, 32 equal strips, and graded strips (`--graded-from N`, default 1).
 //! Each coarse column's level is drawn over the 1.6 m ground (depth where the
 //! level is above it), as `valley --panels` does.
 //!
@@ -18,7 +18,7 @@ const W: usize = 320;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = &args[1];
-    let first: usize = args.iter().position(|a| a == "--graded-from").map(|i| args[i + 1].parse().unwrap()).unwrap_or(16);
+    let first: usize = args.iter().position(|a| a == "--graded-from").map(|i| args[i + 1].parse().unwrap()).unwrap_or(1);
     let gen = generator(1);
     let lat = sample(&gen, 0, 0, N, 4);
     let m = N / 4;
@@ -26,17 +26,17 @@ fn main() {
     let w16: Vec<i64> = (0..m * m).map(|c| { let (i, j) = (c % m, c / m); let mut s = 0; for yy in 0..4 { for xx in 0..4 { s += lat.water[(j * 4 + yy) * N + i * 4 + xx] } } s / 16 }).collect();
     let s = 64;
     let c = N / s;
-    let run = |graded: usize| -> Vec<i64> {
-        let mut g = if graded > 0 { Grid::from_samples_graded_from(c, c, s, &lat.ground, 400 * s as i64, 16, 16, graded) } else { Grid::from_samples(c, c, s, &lat.ground, 400 * s as i64, 16, 16) };
+    let run = |graded: usize, k: usize| -> Vec<i64> {
+        let mut g = if graded > 0 { Grid::from_samples_graded_from(c, c, s, &lat.ground, 400 * s as i64, 16, 16, graded) } else { Grid::from_samples(c, c, s, &lat.ground, 400 * s as i64, k, 16) };
         g.open = Open { x0: true, x1: true, y0: true, y1: true };
         for j in 0..c { for i in 0..c { let mut mm = 0; for yy in 0..s { for xx in 0..s { mm += lat.water[(j * s + yy) * N + i * s + xx] * 160_000 } } g.m[j * c + i] = mm } }
         g.advance(600_000, 0);
         // Depth over each 1.6 m cell from its column's level.
         (0..m * m).map(|k| { let (i, j) = (k % m, k / m); let col = (j / 16) * c + i / 16; if g.m[col] == 0 { 0 } else { (g.stage(col) - g16[k]).max(0) } }).collect()
     };
-    let panels = [w16.clone(), run(0), run(first)];
+    let panels = [w16.clone(), run(0, 16), run(0, 32), run(first, 16)];
     let gap = 8;
-    let pw = W * 3 + gap * 2;
+    let pw = W * 4 + gap * 3;
     let mut img = vec![[255u8, 255, 255]; pw * W];
     for (p, d) in panels.iter().enumerate() {
         for y in 0..W { for x in 0..W {
@@ -59,6 +59,6 @@ fn main() {
     for (p, d) in panels.iter().enumerate() {
         let max = (Y0..Y0 + W).flat_map(|y| (X0..X0 + W).map(move |x| (y, x))).map(|(y, x)| d[y * m + x]).max().unwrap();
         let vol: i64 = (Y0..Y0 + W).flat_map(|y| (X0..X0 + W).map(move |x| (y, x))).map(|(y, x)| d[y * m + x]).sum();
-        println!("panel {}: deepest {:.2} m, water {:.0} m³ in the crop", ["the generator's water at rest (the reference's start)", "25.6 m, equal strips, after 10 min", "25.6 m, graded strips, after 10 min"][p], max as f64 / 1e6, vol as f64 * 2.56 / 1e6);
+        println!("panel {}: deepest {:.2} m, water {:.0} m³ in the crop", ["the generator's water at rest (the reference's start)", "25.6 m, 16 equal strips, after 10 min", "25.6 m, 32 equal strips, after 10 min", "25.6 m, graded strips, after 10 min"][p], max as f64 / 1e6, vol as f64 * 2.56 / 1e6);
     }
 }

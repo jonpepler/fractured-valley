@@ -3,7 +3,7 @@
 //! 1 km², with every edge open. Does the coarse level carry it, and does any
 //! of it leave through the sides?
 //!
-//! `cargo run --release --bin gen_river [-- --seed S] [-- --minutes M] [-- --steep] [-- --open-top]`
+//! `cargo run --release --bin gen_river [-- --seed S] [-- --minutes M] [-- --steep] [-- --open-top] [-- --both]`
 //!
 //! The generator's discharge (`Params::river_flow`, 5 m³/s) enters at the
 //! top edge over the river's channel (booked as inflow), on top of the
@@ -27,8 +27,7 @@ fn main() {
     let minutes = arg("--minutes").unwrap_or(40) as usize;
     let steep = args.iter().any(|a| a == "--steep");
     let open_top = args.iter().any(|a| a == "--open-top");
-    // Coarse grids with graded stage curves (work order 12) unless `--equal-strips`.
-    let graded = !args.iter().any(|a| a == "--equal-strips");
+    // Coarse grids with 32 equal strips (work order 12); `--both` adds 16 (work orders 5–8).
     let gen = if steep { generator_with(seed, steep_params()) } else { generator(seed) };
     let p = gen.params().clone();
     let q_in = p.river_flow * 1_000_000; // µg/ms (L/s · 10⁹ µg/L ÷ 1 000 ms/s)
@@ -39,9 +38,9 @@ fn main() {
     let chan: Vec<usize> = (0..N).filter(|&i| ((i as i64 * 4 + 2) - rx).abs() < p.river_half_width).collect();
     eprintln!("seed {seed}: river at x = {:.1} m on the top edge, {} samples wide; inflow {} m³/s", rx as f64 / 10.0, chan.len(), p.river_flow as f64 / 1e3);
     let fine = Fine::new(&lat.ground, N, DS, 4, 4, 35);
-    let mk = |s: usize, k: usize, kf: usize, derived: bool, graded: bool| -> Grid {
+    let mk = |s: usize, k: usize, kf: usize, derived: bool| -> Grid {
         let n = N / s;
-        let mut g = if s > 4 && graded { Grid::from_samples_graded(n, n, s, &lat.ground, DS * s as i64, k, kf) } else { Grid::from_samples(n, n, s, &lat.ground, DS * s as i64, k, kf) };
+        let mut g = Grid::from_samples(n, n, s, &lat.ground, DS * s as i64, k, kf);
         if derived { g = g.with_floor_sills(); let t = fine.tables(&g, &lat.ground, N, s, 4); g = g.with_subgrid(t) }
         g.open = Open { x0: true, x1: true, y0: open_top, y1: true };
         for j in 0..n { for i in 0..n {
@@ -52,18 +51,18 @@ fn main() {
         g
     };
     let mut runs: Vec<(&str, Grid)> = vec![
-        ("1.6 m (reference)", mk(4, 16, 4, false, false)),
-        ("25.6 m plain", mk(64, 16, 16, false, graded)),
-        ("25.6 m + derived", mk(64, 16, 16, true, graded)),
-        ("6.4 m plain", mk(16, 16, 16, false, graded)),
-        ("6.4 m + derived", mk(16, 16, 16, true, graded)),
+        ("1.6 m (reference)", mk(4, 16, 4, false)),
+        ("25.6 m plain", mk(64, 32, 16, false)),
+        ("25.6 m + derived", mk(64, 32, 16, true)),
+        ("6.4 m plain", mk(16, 32, 16, false)),
+        ("6.4 m + derived", mk(16, 32, 16, true)),
     ];
     // `--both`: the coarse grids with equal strips too (work orders 5–8's form).
     if args.iter().any(|a| a == "--both") {
-        runs.extend([("25.6 m plain, equal strips", mk(64, 16, 16, false, false)), ("25.6 m + derived, equal strips", mk(64, 16, 16, true, false)),
-            ("6.4 m plain, equal strips", mk(16, 16, 16, false, false)), ("6.4 m + derived, equal strips", mk(16, 16, 16, true, false))]);
+        runs.extend([("25.6 m plain, 16 strips", mk(64, 16, 16, false)), ("25.6 m + derived, 16 strips", mk(64, 16, 16, true)),
+            ("6.4 m plain, 16 strips", mk(16, 16, 16, false)), ("6.4 m + derived, 16 strips", mk(16, 16, 16, true))]);
     }
-    println!("## The generator's river (seed {seed}{}), {} m³/s in at the top edge, {}, {minutes} minutes{}\n", if steep { ", steep" } else { "" }, p.river_flow as f64 / 1e3, if open_top { "every edge open" } else { "sides and downstream edge open, top edge a wall" }, if graded { "; coarse grids with graded stage curves" } else { "; equal strips" });
+    println!("## The generator's river (seed {seed}{}), {} m³/s in at the top edge, {}, {minutes} minutes{}\n", if steep { ", steep" } else { "" }, p.river_flow as f64 / 1e3, if open_top { "every edge open" } else { "sides and downstream edge open, top edge a wall" }, "; coarse grids with 32 equal strips");
     println!("| grid | outflow / inflow, last 5 min | downstream edge | the two sides | top edge | held at the end, m³ | at the start, m³ | books |");
     println!("|---|---|---|---|---|---|---|---|");
     for (name, g) in runs.iter_mut() {
