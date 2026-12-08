@@ -1,0 +1,2 @@
+trigger: 0.9 ns per cell-step (in the surface's share below); moved heat 109104.100 GJ, vapour 421433.1 t
+done: 1505 steps (mean 14.4 s), wall 53.7 s; 913 ns per cell-step; 0.455 µs per km² per 50 ms tick; solve 1.55 cycles/step (max 3); books exact every step

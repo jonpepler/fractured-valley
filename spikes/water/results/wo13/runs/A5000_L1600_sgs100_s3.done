@@ -1,0 +1,3 @@
+trigger: 0.9 ns per cell-step (in the surface's share below); moved heat 67879.646 GJ, vapour 223748.6 t
+done: 1570 steps (mean 13.8 s), wall 62.9 s; 1027 ns per cell-step; 0.534 µs per km² per 50 ms tick; solve 1.64 cycles/step (max 3); books exact every step
+processes (t): condensed 2360325.8, cloud re-evaporated 488151.1, autoconverted 127913.6, accreted 1734608.0, precipitation evaporated 695083.8, landed 922045.7 (snow 0.0), evaporated from the ground 784142.0

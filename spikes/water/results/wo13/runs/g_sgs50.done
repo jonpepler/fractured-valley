@@ -1,0 +1,2 @@
+done: 1491 steps (mean 14.5 s), wall 66.2 s; 1139 ns per cell-step; 0.562 µs per km² per 50 ms tick; solve 1.53 cycles/step (max 3); books exact every step
+processes (t): condensed 2262705.9, cloud re-evaporated 546691.8, autoconverted 113396.6, accreted 1594175.6, precipitation evaporated 637491.4, landed 930335.1 (snow 0.0), evaporated from the ground 788539.1
