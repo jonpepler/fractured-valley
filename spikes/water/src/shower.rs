@@ -36,7 +36,13 @@
 //! - total water across air and ground is constant: what leaves one
 //!   arrives in the other as the same integer.
 //!
-//! Limits (stated, not hidden):
+//! **Work order 10:** with `ground` set (`crate::ground3d`), the surface
+//! energy balance, dew, infiltration and snowmelt replace the prescribed
+//! surface below; with `Air::conv` and `Air::mix`, the plumes see the
+//! surface fluxes and the wind drags on the ground. Without `ground` the
+//! WO9 surface is unchanged (its runs reproduce bit for bit).
+//!
+//! Limits of the prescribed surface (WO9; `ground` lifts all but the first):
 //! - soil water has no enthalpy in brief 14's model, so evaporation from
 //!   soil takes the vapour's whole energy from the sun;
 //! - the surface energy is prescribed, not drawn from the model air (no

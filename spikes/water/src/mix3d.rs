@@ -12,7 +12,9 @@
 //! K_m = (C_s Δ)² · √max(0, |S|² − N²/Pr),   K_h = K_m / Pr
 //! ```
 //!
-//! with Δ = (dx·dx·dz)^⅓, C_s = 0.18, Pr = ⅓, |S|² = 2 S_ij S_ij from the
+//! with Δ = (dx·dx·dz)^⅓, C_s = 0.18 at 102.4 m and finer (Lilly) and 0.25 at
+//! 409.6 m and coarser (the grey zone, where the grid-scale mode must be
+//! damped; Deardorff's 0.21–0.25), Pr = ⅓, |S|² = 2 S_ij S_ij from the
 //! resolved wind, and N² = (g/θ₀)·∂θ_v/∂z from the moist buoyancy the
 //! predictor used (θ̄ + θ′ with vapour and condensate). Unstable air
 //! (N² < 0, a sunlit surface layer) mixes even without shear; stable air
@@ -24,8 +26,10 @@
 //! `F = ν·min(m_a, m_b)·(φ_a − φ_b)`, φ per µg of dry air, ν = K_h·dt/d²
 //! capped at ⅛ per face: each face one integer of each field, so the books
 //! are exact, and no cell gives more than ¾ of what it holds (nothing goes
-//! negative). The cap binds only in strong convection at 102.4 m (stated
-//! by `capped`). Dry air itself is not mixed (the pressure solve owns it).
+//! negative). The cap rarely binds (`capped` counts it). Dry air itself is
+//! not mixed (the pressure solve owns it). An anisotropic option (`aniso`:
+//! sideways length C_s·dx, as Bryan's CM1 offers for flat cells) is kept
+//! for comparison; WO10 measured it and the isotropic default is better.
 //!
 //! **Momentum**: u, v, w diffuse with K_m, explicitly with the same cap,
 //! free-slip at walls and the domain's edges (momentum is not booked).

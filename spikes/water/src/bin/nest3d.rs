@@ -5,6 +5,12 @@
 //!   middle: solve iterations and ns per cell-step for the two-way (FAC)
 //!   composite solve against the one-way patches, and the coarse level's
 //!   cost at the fine dt against its own.
+//! `cargo run --release --bin nest3d -- moist [--secs 1800] [--frames DIR]`
+//!   Work order 10, item 2: a warm, moist bubble on the patch's west edge
+//!   under Weisman & Klemp's (1982) sounding (closed sides): cloud and rain
+//!   form on both levels and cross the interface. Books checked every step
+//!   (air; water + landed; energy + buoyancy's work + landed); frames show
+//!   cloud (white) and rain (blue) on the x–z cut through the bubble.
 //! `cargo run --release --bin nest3d -- straddle [--secs 600] [--frames DIR]`
 //!   A warm bubble centred on the patch's west edge (closed sides, neutral):
 //!   w max, θ′ max and the jumps across the interface, two-way against
@@ -26,7 +32,8 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("bench") => bench(&args),
         Some("straddle") => straddle(&args),
-        _ => eprintln!("usage: nest3d bench|straddle [--frames DIR]"),
+        Some("moist") => moist(&args),
+        _ => eprintln!("usage: nest3d bench|straddle|moist [--frames DIR]"),
     }
 }
 
@@ -154,6 +161,92 @@ fn straddle(args: &[String]) {
         println!("| {} | {:.2} | {:.3} | {:.3} ({:.3}) | {:.3} | {:.2} ({:.2}) | {:.2} | {:.2} | {} | {:.0} | {:.0} | {:.0} |", coupling.name(), wmax as f64 / 1e3, thmax as f64 / 1e3, jt as f64 / 1e3, jt_max as f64 / 1e3, rt as f64 / 1e3, jw as f64 / 1e3, jw_max as f64 / 1e3, rw as f64 / 1e3, n.iters_total as f64 / s, n.unconverged, n.ns_solve as f64 / s / n.f.m.len() as f64, sc_max, sf_max);
     }
     println!("\nBooks exact at every step in every run.");
+}
+
+fn moist(args: &[String]) {
+    let secs: i64 = arg(args, "--secs").map(|v| v.parse().unwrap()).unwrap_or(1_800);
+    let frames = arg(args, "--frames");
+    let (nx, ny, x0, y0, pw, ph) = (16usize, 12usize, 6usize, 4usize, 4usize, 4usize);
+    let th = |z: f64| { let z = z / 1e6; 300.0 + 43.0 * (z / 12.0).min(1.0).powf(1.25) };
+    let rh = |z: f64| { let z = z / 1e6; (1.0 - 0.75 * (z / 12.0).min(1.0).powf(1.25)).max(0.25) };
+    let mut n = Nest::new_sounding(nx, ny, DX, stretched_levels(), false, &th, x0, y0, pw, ph, 1_000_000, Coupling::TwoWay);
+    n.add_moisture(&rh, 14_000_000);
+    n.bubble(x0 as i64 * DX, (y0 + ph / 2) as i64 * DX, 1_000_000, 1_500_000, 1_000_000, 3_000);
+    println!("## A moist bubble across the interface (WO10 item 2): {nx}×{ny} coarse columns (409.6 m), patch {pw}×{ph} columns at ({x0}, {y0}) = {}×{}×96 at 102.4 m; closed sides; Weisman & Klemp (1982) sounding, q_v ≤ 14 g/kg; bubble 3 K, radius 1.5 km, 1 km up, centred on the patch's west edge; {secs} s.
+", pw * R, ph * R);
+    let (m0, e0, w0) = n.totals();
+    let dir = frames.as_ref().map(|d| { std::fs::create_dir_all(d).unwrap(); d.clone() });
+    let yrow = (ph / 2) * R;
+    let mut t = 0i64;
+    let mut next = 0i64;
+    let mut fnext = 0i64;
+    let (mut cf, mut cc) = (0i128, 0i128);
+    let wall = Instant::now();
+    while t < secs * 1000 {
+        let dt = n.max_dt(4_000).min(secs * 1000 - t);
+        n.step(dt);
+        t += dt;
+        let (m, e, w) = n.totals();
+        let (lm, le) = n.landed();
+        assert_eq!(m, m0, "air at t = {t} ms");
+        assert_eq!(w + lm, w0, "water at t = {t} ms");
+        assert_eq!(e + le, e0, "energy at t = {t} ms");
+        for a in [&n.c, &n.f] { assert!(a.m.iter().all(|&v| v > 0) && a.q.iter().chain(&a.qc).chain(&a.qr).all(|&v| v >= 0), "negative at t = {t} ms") }
+        cf = cf.max(n.f.qc.iter().map(|&v| v as i128).sum());
+        cc = cc.max((0..n.c.m.len()).filter(|&i| !n.is_covered(i)).map(|i| n.c.qc[i] as i128).sum());
+        if t >= next * 60_000 {
+            let (wm, _) = n.extremes();
+            println!("t {:>4} s  w max {:5.1} m/s  cloud: patch {:7.1} t, coarse {:7.1} t  rain aloft {:7.1} t  landed {:7.1} t  water across the interface (net into the patch) {:8.1} t",
+                t / 1000, wm as f64 / 1e3, n.f.qc.iter().sum::<i64>() as f64 / 1e12, (0..n.c.m.len()).filter(|&i| !n.is_covered(i)).map(|i| n.c.qc[i]).sum::<i64>() as f64 / 1e12,
+                (n.f.qr.iter().sum::<i64>() + (0..n.c.m.len()).filter(|&i| !n.is_covered(i)).map(|i| n.c.qr[i]).sum::<i64>()) as f64 / 1e12, lm as f64 / 1e12, n.cross_c[2] as f64 / 1e12);
+            next += 1;
+        }
+        if let Some(d) = &dir { while t >= fnext * 20_000 { moist_frame(d, &n, yrow, fnext as usize); fnext += 1 } }
+    }
+    let s = n.steps as f64;
+    println!("
+done: {} steps, {:.0} ns per composite cell-step ({:.0} solve), {:.2} FAC iterations per step; peak cloud: patch {:.1} t, coarse {:.1} t; books exact at every step (air; water + landed; energy + work + landed).",
+        n.steps, n.ns_total as f64 / s / n.composite_cells() as f64, n.ns_solve as f64 / s / n.composite_cells() as f64, n.iters_total as f64 / s, cf as f64 / 1e12, cc as f64 / 1e12);
+    let _ = wall;
+}
+
+/// Cloud (white) and precipitation (blue) on the x–z cut through fine row
+/// `yf_patch` of the patch (coarse columns outside it), sky blue behind;
+/// 3 px per 102.4 m column, 1 px per 25 m up to 10 km; patch edges dotted.
+fn moist_frame(dir: &str, n: &Nest, yf_patch: usize, k: usize) {
+    let px = 3usize;
+    let cols = n.c.nx * R;
+    let (pw, ph) = (cols * px, 400usize);
+    let mut img = vec![0u8; pw * ph * 3];
+    let yf = n.y0 * R + yf_patch;
+    let (e0, e1) = (n.x0 * R * px, (n.x0 + n.pw) * R * px);
+    let cell = |xf: usize, zmm: i64| -> (f64, f64) {
+        let (xc, yc) = (xf / R, yf / R);
+        let pick = |a: &Air, i: usize| (a.qc[i] as f64 / a.m[i].max(1) as f64 * 1e3, a.qr[i] as f64 / a.m[i].max(1) as f64 * 1e3);
+        if n.covered[yc * n.c.nx + xc] {
+            let mut z = 0; while z + 1 < n.f.nz && n.f.zc[z] + n.f.dz[z] / 2 < zmm { z += 1 }
+            pick(&n.f, n.f.ci(xf - n.x0 * R, yf - n.y0 * R, z))
+        } else {
+            let mut z = 0; while z + 1 < n.c.nz && n.c.zc[z] + n.c.dz[z] / 2 < zmm { z += 1 }
+            pick(&n.c, n.c.ci(xc, yc, z))
+        }
+    };
+    for py in 0..ph { for x in 0..pw {
+        let zmm = ((ph - 1 - py) as i64) * 25_000 + 12_500;
+        let (qc, qr) = cell(x / px, zmm);
+        let cl = (qc / 0.5).min(1.0).sqrt();
+        let pr = (qr / 1.0).min(1.0).sqrt();
+        let mut c = [0.0f64; 3];
+        for i in 0..3 { c[i] = [105.0, 150.0, 215.0][i] * (1.0 - cl) + 250.0 * cl }
+        for i in 0..3 { c[i] = c[i] * (1.0 - 0.75 * pr) + [40.0, 70.0, 170.0][i] * 0.75 * pr }
+        let mut c = [c[0] as u8, c[1] as u8, c[2] as u8];
+        if (x == e0 || x == e1) && py % 4 < 2 { c = [110, 110, 110] }
+        let o = (py * pw + x) * 3;
+        img[o..o + 3].copy_from_slice(&c);
+    }}
+    let mut out = format!("P6 {pw} {ph} 255\n").into_bytes();
+    out.extend(img);
+    std::fs::write(format!("{dir}/f{k:04}.ppm"), out).unwrap();
 }
 
 /// θ′ on the x–z cut through fine row `yf` of the patch (coarse columns
