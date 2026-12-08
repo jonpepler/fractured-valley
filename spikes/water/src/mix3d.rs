@@ -18,7 +18,7 @@
 //! resolved wind, and N² = (g/θ₀)·∂θ_v/∂z from the moist buoyancy the
 //! predictor used (θ̄ + θ′ with vapour and condensate). Unstable air
 //! (N² < 0, a sunlit surface layer) mixes even without shear; stable air
-//! mixes only where shear beats Pr·N² (the Richardson number below ¼·…).
+//! mixes only where |S|² exceeds N²/Pr (a Richardson number below Pr = ⅓).
 //!
 //! **Scalars** (`e`, which is moist static energy per dry air with the
 //! latent heat from 0 K, so mixing it mixes toward the moist adiabat; `q`;
@@ -30,7 +30,8 @@
 //! it), which only limits the mixing there. Dry air itself is
 //! not mixed (the pressure solve owns it). An anisotropic option (`aniso`:
 //! sideways length C_s·dx, as Bryan's CM1 offers for flat cells) is kept
-//! for comparison; WO10 measured it and the isotropic default is better.
+//! for comparison (WO10: it widens cores a little more at C_s 0.25 but
+//! delays onset; the isotropic default is the better trade there).
 //!
 //! **Momentum**: u, v, w diffuse with K_m, explicitly with the same cap,
 //! free-slip at walls and the domain's edges (momentum is not booked).

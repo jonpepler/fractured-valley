@@ -23,8 +23,9 @@
 //!
 //! **Turbulent fluxes**, bulk (Garratt 1992): H = ρc_p·C_h·U·(T_s − T_a −
 //! g z₁/c_p) and E = ρ·C_h·U·β·(q_s(T_s) − q_a), with C_h the neutral
-//! (κ/ln(z₁/z₀))² of the lowest air cell, U = max(|V|, 1 m/s) (free
-//! convection keeps a gust floor, Beljaars 1995) with Louis's (1979)
+//! (κ/ln(z₁/z₀))² of the lowest air cell, U = √(|V|² + (2 m/s)²) (a
+//! convective gust floor, Beljaars 1995), with Louis's stability functions
+//! (Louis 1979; constants b = c = d = 5 of Louis, Tiedtke & Geleyn 1982)
 //! stability correction, β the soil's wetness ((θ − θ_r)/(θ_fc − θ_r))
 //! through a surface resistance r_s,min/β (none over water and snow). E < 0 is dew (frost below 0 °C): vapour leaves
 //! the air onto the ground. Evaporation is drawn from standing water, then
@@ -175,8 +176,8 @@ impl Ground {
             let rn = s_in * (1_000 - alb) / 1_000 + lw_in - emit(ts);
             // Turbulent fluxes.
             let dth = ts - ta - G_MM * z1 / 1_000 / CPD; // mK: T_s − (T_a + g z₁/c_p)
-            // Stability (Louis 1979, *Boundary-Layer Meteorol.* 17, 187–202,
-            // b = c = d = 5): unstable F = 1 + 2b|Ri|/(1 + 3bc·C_n·√(|Ri|z/z₀)),
+            // Stability (Louis 1979, *Boundary-Layer Meteorol.* 17, 187–202;
+            // b = c = d = 5 from Louis, Tiedtke & Geleyn 1982): unstable F = 1 + 2b|Ri|/(1 + 3bc·C_n·√(|Ri|z/z₀)),
             // at most 10; stable F = 1/(1 + 2b·Ri/√(1 + d·Ri)). Ri_b from
             // the surface and the lowest air; ppm.
             let cn = self.ch_ppm[c] as i128;
@@ -205,6 +206,8 @@ impl Ground {
             // µg/(m²·s) = ρ·C_h·U·fac·Δq (kg/m³·10³ · ppm · mm/s · ‰ · ppb).
             let e_flux = rho_milli as i128 * k * fac * dq as i128 / 1_000_000_000_000_000;
             let mut m_ev = (e_flux * a_mm2 * dt as i128 / 1_000_000_000) as i64; // µg this step (− dew): µg/(m²s)·m²·s
+            // Dew takes at most half the lowest cell's vapour (nothing negative).
+            m_ev = m_ev.max(-(air.q[i] / 2));
             // ---- energy and water ----
             let rad = joules(rn);
             let sens = joules(h_mw);

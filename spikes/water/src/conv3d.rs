@@ -49,9 +49,13 @@
 //!    never made, so the books are exact; no field goes negative.
 //!
 //! **Scale.** At 102.4 m the shower is resolved (WO9) and the scheme is
-//! off. At 409.6 m it takes the first, fast share of the instability (τ),
-//! so the resolved flow responds to its heating over several columns rather
-//! than growing one-column towers. τ is the one tuned number (`tau_ms`).
+//! off. Where σ ≥ 1 (409.6 m, and up to Δx ≈ 1.77 km), (1 − σ)² would
+//! switch it off entirely; WO10's own extension (not in Arakawa & Wu or
+//! Grell & Freitas) keeps the dry and shallow part at full strength: a
+//! condensing plume is cut at its cloud base, with the unscaled closure.
+//! The sub-grid thermals then deliver the boundary layer's moisture to cloud
+//! base, which brings the resolved onset forward. τ is the tuned number
+//! (`tau_ms`, 40 min); onset changes sharply between 40 and 45 min.
 
 use crate::air3d::{Air, G_MM};
 use crate::moist3d::{Moist, CPD, CV, CW, LF, L0, RV};
