@@ -7,7 +7,7 @@ description = "Spike: fv-core's hot phases as integer compute shaders (wgpu / We
 
 [dependencies]
 fv-core = { path = "../fv-core", default-features = false }
-wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12", "webgpu", "std"] }
+wgpu = { version = "31", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12", "webgpu", "std"] }
 bytemuck = { version = "1", features = ["derive"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

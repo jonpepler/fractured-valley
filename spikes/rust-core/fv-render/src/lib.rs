@@ -396,6 +396,7 @@ impl Renderer {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         }));
         Ok(r)
     }
@@ -453,7 +454,7 @@ impl Renderer {
         // Put the centre cell's sprite in the middle of the image.
         let [cx, cy, cz] = camera.centre;
         let origin = [native_size[0] as i32 / 2 - 2 * (cx - cy) - 2, native_size[1] as i32 / 2 - (cx + cy - 2 * cz) - 2];
-        let encode_srgb = !self.out_format.is_srgb();
+        let encode_srgb = !self.out_format.has_srgb_suffix();
         let outline = srgb_to_linear(OUTLINE);
         let globals = Globals {
             origin,
@@ -552,6 +553,7 @@ impl Renderer {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         }).create_view(&Default::default());
         let colour = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let depth = texture(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
