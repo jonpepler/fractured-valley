@@ -2,7 +2,7 @@
 
 `steady_probe FALL [--cap MS] [--cols N] [--noadv]`: a 1.6 m plane (4×4 samples of 40 cm per column), walls on three sides, a free outfall at +x, 30 mm/h for 30 min, then 10 minutes averaged. Rows: probe columns along the middle row. "Outflow took all it held": steps on which the column's outflow was cut to its whole mass (the sender limit).
 
-WO8 ran this plane with no step cap (thin films only, so a 1 s step). The 1.6 m reference's mean step was 99–138 ms on the old generator's painted water, and is set by its deepest water: 0.9–1.3 m at rest on the current generator gives about 310–380 ms.
+WO8 ran this plane with no step cap (thin films only, so a 1 s step). The 1.6 m reference's mean step was 99–138 ms on the old generator's painted water, and is set by its deepest water and its fastest flow: on the current generator's water at rest the seven references' mean steps are 103–181 ms (results/wo12-gate/ref-*.md).
 
 fall 10 ‰, 24 columns, rain 30 mm/h, step cap none ms, advection true: 600 steps in 10 min (mean 1000 ms), outflow cut on 0.0 % of column-steps
 | column (from top) | from the outlet | contributing cells | engine, L | steady formula, L | error | Froude | pulsing (CV of mass) | steps its outflow took all it held |

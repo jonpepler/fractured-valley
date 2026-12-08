@@ -9,7 +9,8 @@
 #    strips, tables on map-edge columns) and WO8's (16 strips, no edge
 #    tables), under both measures.
 # Nothing here is keyed to the generator's terrain: rerun it after the
-# generator changes.
+# generator changes, into a new OUT_DIR (a reference already there is kept,
+# so an old directory would reuse the old terrain's references).
 set -e
 cd "$(dirname "$0")"
 OUT=${1:-results/wo12-gate}
