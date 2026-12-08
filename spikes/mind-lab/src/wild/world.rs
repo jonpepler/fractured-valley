@@ -239,8 +239,16 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// carer is walked back to the nearer, until within half of it.
     /// `orphans` (a labelled world practice, 12.39): when a carried child's carer dies, the nearest
     /// adult of its village, at any distance, becomes its carer and is walked to fetch it.
-    pub lakes3: bool, pub pace2: bool, pub range: bool, pub orphans: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false } } }
+    /// `range2` (in place of `range`, after `range` failed R7's 90-day check: kept within reach
+    /// of home, children of 3 to 8 died of thirst and hunger beside it): a child of 3 to 8 stays
+    /// within `CHILD_RANGE` of an adult of its village (its keeper: the nearest, each tick), is
+    /// walked to the keeper when it strays (the keeper waiting for it), and is given water when
+    /// short (while the keeper isn't thirsty, `KEEP_DRY`) and food when its short-term store is
+    /// below half by its keeper (its mother when she is near) while within that
+    /// range, from the keeper's body as a carried child is (a labelled world practice standing
+    /// in for adults provisioning young children, 12.39).
+    pub lakes3: bool, pub pace2: bool, pub range: bool, pub orphans: bool, pub range2: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -258,7 +266,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38)] { if on { tag.hash(h); } }
     }
 }
 
@@ -500,6 +508,8 @@ pub const KEEP_D: i32 = 8 * 365;
 /// adults they went 5–6 km (Blurton Jones, Hawkes and Draper 1994, above). A kilometre is a
 /// generous "in sight of camp", and within it of a carer is "with an adult".
 pub const CHILD_RANGE: i64 = 1_000;
+/// Note 09 (`range2`): a keeper gives a child water only while itself less than this short (ml).
+pub const KEEP_DRY: i32 = 1_000;
 /// Note 09 (`orphans`): a fetched child is picked up within this many metres of its new carer.
 pub const FETCH_PICK: i64 = 50;
 /// `orphans`: the fetcher yields to its own needs when this close (hours) to a lethal limit.
@@ -686,7 +696,7 @@ impl World {
         if self.sw.lakes { self.ext.detour.push(0); }
         if self.sw.lakes2 { self.ext4.walk.push(Follow::default()); }
         if self.sw.lakes3 { self.x9.shore.push((0, 0)); self.x9.run.push(0); self.refused_now.push(false); }
-        if self.sw.range { self.x9.back.push(false); self.pace_cap.push(0); }
+        if self.sw.range || self.sw.range2 { self.x9.back.push(false); self.pace_cap.push(0); }
         if self.sw.orphans { self.x9.fetch.push(NOBODY); }
         if self.sw.wells != 0 { self.ext.skin.push(false); self.ext.water.push(0); }
         if self.sw.hunters { self.ext2.meat.push(0); }
@@ -875,6 +885,79 @@ impl World {
             let b = &mut self.bodies[i];
             b.act = Act::WalkTo(to); b.asleep = false; b.slept_at = 0;
             self.x9.back_ticks += 1;
+        }
+    }
+    /// Note 09 (`range2`): a child's keeper: its mother while she is alive and within
+    /// `CHILD_RANGE`, else the nearest living adult of its village (`NOBODY`: none); and how far.
+    fn keeper(&self, i: usize) -> (u32, i64) {
+        let b = &self.bodies[i];
+        let mu = self.ext3.mother[i];
+        if mu != NOBODY {
+            if let Some(m) = (0..self.bodies.len()).find(|&j| self.ext3.uid[j] == mu && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == b.village) {
+                let d = dist((self.bodies[m].x - b.x) as i64, (self.bodies[m].y - b.y) as i64);
+                if d <= CHILD_RANGE { return (m as u32, d); }
+            }
+        }
+        (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == b.village && self.adult(j))
+            .map(|j| (dist((self.bodies[j].x - b.x) as i64, (self.bodies[j].y - b.y) as i64), j)).min().map_or((NOBODY, i64::MAX), |(d, j)| (j as u32, d))
+    }
+    /// Note 09 (`range2`, a labelled world rule): a child of 3 to `KEEP_D` beyond `CHILD_RANGE` of
+    /// every adult of its village is walked to the nearest (its keeper), until within half that
+    /// (woken, if it lay down out there), while the keeper goes no faster than half the child's
+    /// pace. With no adult left in the village, to its home hut.
+    fn keep_close2(&mut self) {
+        for c in self.pace_cap.iter_mut() { *c = 0; }
+        for i in 0..self.bodies.len() {
+            let b = &self.bodies[i];
+            if !b.alive || b.wanderer { continue; }
+            let a = self.age(i);
+            if a < CARE_D || a >= KEEP_D { self.x9.back[i] = false; continue; }
+            let (k, dk) = self.keeper(i);
+            self.ext3.carer[i] = k;
+            let v = self.bodies[i].village as usize;
+            let Some(&(hut, _)) = self.huts.get(v) else { continue };
+            let b = &self.bodies[i];
+            let near = if k == NOBODY { dist((self.places[hut].x - b.x) as i64, (self.places[hut].y - b.y) as i64) } else { dk };
+            if self.x9.back[i] { if near <= CHILD_RANGE / 2 { self.x9.back[i] = false; } } else if near > CHILD_RANGE { self.x9.back[i] = true; }
+            if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() { continue; }
+            let to = if k == NOBODY { Handle(self.places[hut].key) } else {
+                let cap = child_pace(self.bodies[i].pace, a) / 2;
+                let c = k as usize;
+                self.pace_cap[c] = if self.pace_cap[c] == 0 { cap } else { self.pace_cap[c].min(cap) };
+                self.handle_of_body(c)
+            };
+            let b = &mut self.bodies[i];
+            b.act = Act::WalkTo(to); b.asleep = false; b.slept_at = 0;
+            self.x9.back_ticks += 1;
+        }
+    }
+    /// Note 09 (`range2`, a labelled world practice): a child of 3 to `KEEP_D` within
+    /// `CHILD_RANGE` of its keeper is given water when short and food while its short-term store is
+    /// below half, from the keeper's body (while the keeper has `KID_FEED_FLOOR` left), as a carried
+    /// child is, and water only while the keeper is less than `KEEP_DRY` short itself; every joule
+    /// and millilitre through both books.
+    fn keep_fed(&mut self) {
+        for i in 0..self.bodies.len() {
+            if !self.bodies[i].alive || self.bodies[i].wanderer { continue; }
+            let a = self.age(i);
+            if a < CARE_D || a >= KEEP_D { continue; }
+            let c = self.ext3.carer[i];
+            if c == NOBODY || !self.bodies[c as usize].alive { continue; }
+            let c = c as usize;
+            let (b, cb) = (&self.bodies[i], &self.bodies[c]);
+            if dist((cb.x - b.x) as i64, (cb.y - b.y) as i64) > CHILD_RANGE { continue; }
+            let size = self.size(i);
+            let room = (FED_CAP / 2 - b.fed).max(0).min(NURSE_J * size / 1000);
+            let j = if cb.fed + cb.fat > KID_FEED_FLOOR { room.min(cb.fed + cb.fat - KID_FEED_FLOOR) } else { 0 };
+            // (Water only while the keeper isn't thirsty itself.)
+            let ml = if cb.dry < KEEP_DRY { b.dry.clamp(0, NURSE_ML).min(KEEP_DRY - cb.dry) } else { 0 };
+            let cb = &mut self.bodies[c];
+            let from_fed = j.min(cb.fed); cb.fed -= from_fed; cb.fat -= j - from_fed; cb.burnt_j += j;
+            cb.dry += ml; cb.lost += ml as i64;
+            let b = &mut self.bodies[i];
+            b.fed += j; b.eaten += j; b.dry -= ml; b.drunk += ml as i64;
+            let x = &mut self.ext3;
+            x.given_j += j; x.got_j += j; x.given_ml += ml as i64; x.got_ml += ml as i64;
         }
     }
     /// Note 09 (`orphans`, a labelled world practice): an adult sent to fetch a carried child walks to
@@ -1294,6 +1377,7 @@ impl World {
         }
         // (Note 09: the world rules that walk people: children kept close, carers fetching.)
         if self.sw.range { self.keep_close(); }
+        if self.sw.range2 { self.keep_close2(); }
         if self.sw.orphans { self.fetchers(); }
         // Hazard sub-steps: fire, movement, the danger channel and reflexes.
         let mut walked = vec![0i64; self.bodies.len()];
@@ -1315,6 +1399,7 @@ impl World {
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.use_act(i); } }
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.body_tick(i, walked[i]); } }
         if self.sw.births { self.care(); }
+        if self.sw.range2 { self.keep_fed(); }
         // (`lakes3`: walks refused this tick, and how many ticks running.)
         if self.sw.lakes3 {
             for i in 0..self.bodies.len() {
@@ -1516,7 +1601,7 @@ impl World {
     fn can_walk_to(&self, i: usize, h: Handle, t: Target) -> bool {
         match t { Target::Place(_) => true,
             // (Note 09: a child kept close walks to its carer; a carer fetches its child, seen or not.)
-            Target::Body(j) if (self.sw.range && self.ext3.carer[i] == j as u32) || (self.sw.orphans && self.x9.fetch.get(j) == Some(&(i as u32))) => true,
+            Target::Body(j) if ((self.sw.range || self.sw.range2) && self.ext3.carer[i] == j as u32) || (self.sw.orphans && self.x9.fetch.get(j) == Some(&(i as u32))) => true,
             _ => self.bodies[i].seen.binary_search_by_key(&h, |s| s.0).is_ok() }
     }
     fn within(&self, i: usize, t: Target, r: i32) -> bool { let b = &self.bodies[i]; let (x, y) = self.target_xy(t); dist((x - b.x) as i64, (y - b.y) as i64) <= r as i64 }

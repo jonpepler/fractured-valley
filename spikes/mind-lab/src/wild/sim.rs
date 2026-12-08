@@ -83,7 +83,7 @@ impl Setup {
     pub fn uses8(&self) -> bool { self.sw.store3 }
     /// Does this mode use note 09's added state (refused walks, children kept close, fetching;
     /// saved and hashed only then)?
-    pub fn uses9(&self) -> bool { self.sw.lakes3 || self.sw.range || self.sw.orphans || self.bridge.refused || self.bridge.onway }
+    pub fn uses9(&self) -> bool { self.sw.lakes3 || self.sw.range || self.sw.range2 || self.sw.orphans || self.bridge.refused || self.bridge.onway }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
@@ -138,6 +138,7 @@ impl Setup {
                 "onway" => s.bridge.onway = true,
                 "pace2" => s.sw.pace2 = true,
                 "range" => s.sw.range = true,
+                "range2" => s.sw.range2 = true,
                 "orphans" => s.sw.orphans = true,
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -337,12 +338,19 @@ pub fn r6_coarse() -> String { format!("{}+{FIXES8}", r5_coarse()) }
 pub const FIXES9: &str = "lakes3+refused+onway+pace2+range+orphans";
 pub fn r7() -> String { format!("{}+{FIXES9}", r6()) }
 pub fn r7_coarse() -> String { format!("{}+{FIXES9}", r6_coarse()) }
+/// Note 09, after R7's 90-day check (children of 3 to 8 kept by home died there of thirst and
+/// hunger, 21–25 a seed in 90 days): `range2` (kept by an adult of the village, who provisions
+/// them) in place of `range`. **R7B** is R6 + these; `R7BC` on the coarse tick. R7 keeps its
+/// meaning.
+pub const FIXES9B: &str = "lakes3+refused+onway+pace2+range2+orphans";
+pub fn r7b() -> String { format!("{}+{FIXES9B}", r6()) }
+pub fn r7b_coarse() -> String { format!("{}+{FIXES9B}", r6_coarse()) }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), _ => return label.to_string() };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), _ => return label.to_string() };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 
