@@ -143,6 +143,7 @@ impl Setup {
                 "shore3" => s.sw.shore3 = true,
                 "range4" => s.sw.range4 = true,
                 "floor2" => s.sw.floor2 = true,
+                "range5" => s.sw.range5 = true,
                 "orphans" => s.sw.orphans = true,
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -364,12 +365,18 @@ pub fn r7d_coarse() -> String { format!("{}+{FIXES9D}", r6_coarse()) }
 pub const FIXES10: &str = "range4+floor2";
 pub fn r8() -> String { format!("{}+{FIXES10}", r7d()) }
 pub fn r8_coarse() -> String { format!("{}+{FIXES10}", r7d_coarse()) }
+/// Note 10, after R8's 90-day check (children walked back towards the village's water were let go
+/// half a kilometre short of it, and died of thirst going to and fro): `range5`. **R8B** is R8 +
+/// it; `R8BC` on the coarse tick. R8 keeps its meaning.
+pub const FIXES10B: &str = "range4+floor2+range5";
+pub fn r8b() -> String { format!("{}+{FIXES10B}", r7d()) }
+pub fn r8b_coarse() -> String { format!("{}+{FIXES10B}", r7d_coarse()) }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), _ => return label.to_string() };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), _ => return label.to_string() };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 

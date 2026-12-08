@@ -266,8 +266,13 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// stopped feeding children in late winter, and they starved near home): a keeper feeds a
     /// child of 3 to 8 while keeping `KID_FEED_FLOOR2`, not `KID_FEED_FLOOR`.
     pub lakes3: bool, pub pace2: bool, pub range: bool, pub orphans: bool, pub range2: bool, pub shore3: bool, pub range3: bool,
-    pub range4: bool, pub floor2: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false } } }
+    /// `range5` (with `range4`; scaffolding, after R8's 90-day check: a child whose mind walked it
+    /// to water just beyond its range was walked back towards the village's water and let go
+    /// half a kilometre short of it, then set off again, to and fro, and died of thirst between
+    /// the two): a child walked back to the village's water is walked until it stands by the
+    /// water (`WATER_STAND`), not only until within half of `CHILD_RANGE`.
+    pub range4: bool, pub floor2: bool, pub range5: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -285,7 +290,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d)] { if on { tag.hash(h); } }
     }
 }
 
@@ -560,6 +565,9 @@ pub fn village_water(tr: &Terrain, land: &[u32], places: &[Place], hx: i32, hy: 
         .filter(|(_, q)| mine == NO_LAND || land.get(tr.patch_of(q.x, q.y)).copied() == Some(mine))
         .map(|(k, q)| (dist((q.x - hx) as i64, (q.y - hy) as i64), k)).min().map_or(usize::MAX, |(_, k)| k)
 }
+/// Note 10 (`range5`): a child walked back to its village's water is let go within this many
+/// metres of it (twice `REACH`, so it can drink there).
+pub const WATER_STAND: i64 = 2 * REACH as i64;
 /// Note 10 (`range4`): how far (m) the point (`x`, `y`) is from the straight way between (`ax`,
 /// `ay`) and (`bx`, `by`); integers only.
 pub fn to_segment(x: i32, y: i32, ax: i32, ay: i32, bx: i32, by: i32) -> i64 {
@@ -1007,7 +1015,12 @@ impl World {
             let dhome = dh.min(way);
             let home = k == NOBODY || (self.sw.range3 && dhome < dk);
             let near = if home { dhome } else { dk };
-            if self.x9.back[i] { if near <= CHILD_RANGE / 2 { self.x9.back[i] = false; } } else if near > CHILD_RANGE { self.x9.back[i] = true; }
+            // (`range5`: walked to the village's water, it is let go only once it stands by it.)
+            let to_water = self.sw.range5 && home && water.is_some();
+            // (If the world refuses the walk there, it is let go as before, so it never stands frozen.)
+            let refused = self.x9.run.get(i).is_some_and(|&r| r > 0);
+            let done = if to_water && !refused { let q = water.unwrap(); dist((self.places[q].x - b.x) as i64, (self.places[q].y - b.y) as i64) <= WATER_STAND } else { near <= CHILD_RANGE / 2 };
+            if self.x9.back[i] { if done { self.x9.back[i] = false; } } else if near > CHILD_RANGE { self.x9.back[i] = true; }
             if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() { continue; }
             let to = if home { Handle(self.places[water.unwrap_or(hut)].key) } else {
                 let cap = child_pace(self.bodies[i].pace, a) / 2;
