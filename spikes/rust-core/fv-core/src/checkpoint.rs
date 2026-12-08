@@ -228,6 +228,17 @@ pub fn export(sim: &Sim) -> Vec<u8> {
             put_light(&mut w, light);
         }
     }
+    // Pieces accepted as resting (`bodies::Resting`), if any: before the
+    // coarse level, so a checkpoint without them is as it always was.
+    if !sim.bodies.resting.is_empty() {
+        w.0.extend_from_slice(b"RST1");
+        w.u64(sim.bodies.resting.len() as u64);
+        for rest in &sim.bodies.resting {
+            w.u64(rest.around);
+            w.u64(rest.cells.len() as u64);
+            for p in &rest.cells { for v in p { w.u64(*v as u64) } }
+        }
+    }
     // The coarse level, if the world has one (after everything else, so a
     // checkpoint without levels is as it always was).
     if let Some(l) = sim.levels.as_deref() {
@@ -364,6 +375,16 @@ pub fn import(bytes: &[u8]) -> Sim {
     sim.lights = olights;
     sim.queue = queue;
     sim.advect_steps = advect_steps;
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"RST1" {
+        r.1 += 4;
+        let n = r.u64() as usize;
+        for _ in 0..n {
+            let around = r.u64();
+            let k = r.u64() as usize;
+            let cells = (0..k).map(|_| [r.u64() as usize, r.u64() as usize, r.u64() as usize]).collect();
+            sim.bodies.resting.push(crate::bodies::Resting { cells, around });
+        }
+    }
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"LVL1" {
         sim.world.sleep.enabled = false;
         let mut lv = crate::levels::Levels::import_with(&bytes[r.1 + 4..], &mut sim.world, sparse);

@@ -44,11 +44,54 @@ pub struct Piece {
     /// Kinetic energy at the end of the last tick, µJ.
     pub kinetic: i64,
     pub still: u32,
+    /// The cell each of its cells was detached from (box coordinates, in
+    /// the order of `cells`).
+    pub from: Vec<[usize; 3]>,
+}
+
+/// A piece that settled back with every cell in exactly the cell it came
+/// loose from (the same cells, the same way round, nothing else): accepted
+/// as resting where it is, until anything within a cell of it changes
+/// (`around`: a digest of the solids there, their substance, bonds and
+/// mass: an edit, a load put on or taken off, a piece landing, a bond
+/// breaking). Rapier found it held, by contact beside it, where the
+/// structure check's balance rule has it tip.
+///
+/// Known gap (provisional, decision of 8 Dec): the balance rule and
+/// Rapier's rest disagree for a piece held by side or leaning contact,
+/// and this only stops the two from looping on it, which leaves such a
+/// piece up where the grid's rule says it falls. The real fix is to
+/// reconcile Rapier's rest against the balance rule (the rule decides
+/// whether a piece tips; where it does and Rapier holds it, apply the
+/// tipping motion about the edge the rule found); the fallback, an
+/// integer rigid-body solver that follows the grid's rule. Counted in
+/// [`Bodies::held`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resting { pub cells: Vec<[usize; 3]>, pub around: u64 }
+
+/// A digest of the solids (substance, bonds) within a cell of `cells`.
+fn around(w: &World, cells: &[[usize; 3]]) -> u64 {
+    let lo = [0, 1, 2].map(|a| cells.iter().map(|p| p[a]).min().unwrap_or(0).saturating_sub(1));
+    let hi = [(0, w.nx), (1, w.ny), (2, w.nz)].map(|(a, n)| (cells.iter().map(|p| p[a]).max().unwrap_or(0) + 1).min(n - 1));
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { for x in lo[0]..=hi[0] {
+        let c = w.get(x, y, z);
+        let solid = c.substance != NONE && c.solid_mass().0 > 0;
+        let (sub, bonds, mass) = if solid { (c.substance as u64, c.bonds as u64, c.solid_mass().0 as u64) } else { (0, 0, 0) };
+        for v in [sub, bonds, mass] { h ^= v; h = h.wrapping_mul(0x100_0000_01b3) }
+    }}}
+    h
 }
 
 pub struct Bodies {
     pub physics: PhysicsWorld,
     pub pieces: Vec<Piece>,
+    /// Pieces accepted as resting (see [`Resting`]): state, in the hash and
+    /// checkpoints.
+    pub resting: Vec<Resting>,
+    /// How many times a piece was accepted as resting (a run statistic, not
+    /// state: see [`Resting`]).
+    pub held: u64,
     /// The ground the pieces collide with: solid cells near them.
     ground: Option<ColliderHandle>,
 }
@@ -60,7 +103,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32;
-        Bodies { physics, pieces: Vec::new(), ground: None }
+        Bodies { physics, pieces: Vec::new(), ground: None, resting: Vec::new(), held: 0 }
     }
 
     pub fn in_flight(&self) -> bool { !self.pieces.is_empty() }
@@ -97,8 +140,19 @@ impl Bodies {
             self.physics.colliders.insert_with_parent(col, handle, &mut self.physics.bodies);
         }
         let start_z = self.physics.bodies[handle].center_of_mass().z;
-        self.pieces.push(Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0 });
+        let from = cells.to_vec();
+        self.pieces.push(Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, from });
         self.rebuild_ground(w);
+    }
+
+    /// Whether a loose piece the structure check found (its cells) is one
+    /// accepted as resting, with nothing round it changed since: then it
+    /// stays. Resting pieces whose surroundings changed are let go of.
+    pub fn keep_resting(&mut self, w: &World, piece: &[[usize; 3]]) -> bool {
+        self.resting.retain(|r| around(w, &r.cells) == r.around);
+        let mut cells = piece.to_vec();
+        cells.sort_unstable();
+        self.resting.iter().any(|r| r.cells == cells)
     }
 
     /// The solid cells pieces can hit: every opaque cell near a piece.
@@ -262,6 +316,15 @@ impl Bodies {
                 if spots.contains(&r) && natural_bonds(a, w.get(r[0], r[1], r[2]).substance) { bits |= bit }
             }
             w.get_mut(q[0], q[1], q[2]).bonds = bits;
+        }
+        // Back exactly where it came loose: resting (see `Resting`).
+        if placed.iter().zip(&p.from).all(|((q, _), f)| q == f) {
+            let mut here = p.from.clone();
+            here.sort_unstable();
+            let a = around(w, &here);
+            self.resting.retain(|r| r.cells != here);
+            self.resting.push(Resting { cells: here, around: a });
+            self.held += 1;
         }
         self.physics.bodies.remove(p.handle, &mut self.physics.islands, &mut self.physics.colliders, &mut self.physics.impulse_joints, &mut self.physics.multibody_joints, &mut self.physics.soft_bodies, true);
         self.rebuild_ground(w);

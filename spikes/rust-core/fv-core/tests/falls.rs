@@ -76,6 +76,7 @@ fn a_post_burnt_through_falls_with_its_block_and_the_books_balance() {
     assert!(iron_top < iron_top_before, "the block ended lower (top at {iron_top})");
     let iron_cells = sim.world.cells.iter().filter(|c| c.substance == IRON).count();
     assert_eq!(iron_cells, 27, "all of the block is back in the world");
+    eprintln!("post and block: pieces accepted as resting {}", sim.bodies.held);
 }
 
 /// The same fall on the sparse pool (two levels, only refined bricks and
@@ -142,7 +143,7 @@ fn a_post_falls_on_the_sparse_pool_while_the_window_moves() {
     let iron_cells = sim.world.cells.iter().filter(|c| c.substance == IRON).count();
     assert_eq!(iron_cells, 27, "all of the block is back in the world, in 10 cm cells");
     assert!(!sim.world.kept.is_empty(), "the far air holds no 10 cm cells");
-    eprintln!("sparse fall: window moved {moved} times while pieces fell; books exact");
+    eprintln!("sparse fall: window moved {moved} times while pieces fell; books exact; pieces accepted as resting {}", sim.bodies.held);
 }
 
 /// A stone block filling a brick, on a stone slab that rests on a wooden
@@ -243,7 +244,7 @@ fn stone_on_a_burnt_frame_falls_the_same_on_the_sparse_pool() {
         }}}
         let report = fv_core::structure::settle(&mut w);
         assert!(report.loose.is_empty(), "mode {mode}: as a whole box, {} pieces would fall", report.loose.len());
-        eprintln!("stone on a burnt frame, mode {mode}: first loose at tick {first}; stone above the frame's top {high}; stone over air {over_air}; nothing loose as a whole box");
+        eprintln!("stone on a burnt frame, mode {mode}: first loose at tick {first}; stone above the frame's top {high}; stone over air {over_air}; nothing loose as a whole box; pieces accepted as resting {}", sim.bodies.held);
         first
     };
     let first_whole = run(0);
@@ -277,4 +278,54 @@ fn a_lone_cell_landing_over_a_hole_rests_on_something() {
     let below = sim.world.get(p[0], p[1], p[2] - 1);
     assert!(below.substance != NONE && below.solid_mass().0 > 0, "the stone at {p:?} rests on air");
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+    eprintln!("a lone cell over a hole: pieces accepted as resting {}", sim.bodies.held);
+}
+
+/// An L of three stone cells on a post between two walls, its centre of mass
+/// past the post (the frame test's last piece on the radiation tree): the
+/// structure check's balance rule lets it go, but as a rigid body,
+/// held by the walls on each side, it stays where it is. Settled back into exactly the
+/// cells it came loose from, it is accepted as resting: it isn't let go
+/// again, tick after tick, until something round it changes.
+#[test]
+fn a_piece_held_up_beside_a_wall_comes_to_rest() {
+    let mut w = World::new(40, 40, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..40 { for x in 0..40 { w.set(x, y, z, stone) } } }
+    for z in 4..16 { for x in 14..26 { w.set(x, 23, z, stone); w.set(x, 25, z, stone) } }
+    for z in 4..12 { w.set(20, 24, z, stone) }
+    let l = [[19usize, 24, 12], [20, 24, 12], [19, 24, 13]];
+    for p in l { w.set(p[0], p[1], p[2], stone) }
+    bond_all(&mut w, natural_bonds);
+    // The L is joined only to itself: not to the wall behind it or the post under it.
+    for p in l { w.get_mut(p[0], 23, p[2]).bonds &= !BOND_Y; w.get_mut(p[0], 24, p[2]).bonds &= !BOND_Y }
+    w.get_mut(20, 24, 11).bonds &= !BOND_Z;
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let (mut falls, mut was) = (0, false);
+    for tick in 0..600u64 {
+        sim.step();
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        let now = sim.bodies.in_flight();
+        if now && !was { falls += 1 }
+        was = now;
+    }
+    let stone_at = |p: [usize; 3]| sim.world.get(p[0], p[1], p[2]).substance == STONE;
+    eprintln!("an L beside a wall: let go {falls} times; in flight at the end {}; L where it was {}; pieces accepted as resting {}", sim.bodies.in_flight(), l.iter().all(|p| stone_at(*p)), sim.bodies.held);
+    assert!(falls >= 1, "the balance rule lets the L go");
+    assert!(falls <= 2 && !sim.bodies.in_flight(), "the L comes to rest: let go {falls} times");
+    // Something within reach of it changes (the wall beside it gives way
+    // there): it is let go again.
+    if l.iter().all(|p| stone_at(*p)) {
+        sim.world.set(18, 23, 13, sim.world.outside_air);
+        sim.books = fv_core::ledger::Books::open(&sim.world);
+        let before = falls;
+        for _ in 0..200 {
+            sim.step();
+            let now = sim.bodies.in_flight();
+            if now && !was { falls += 1 }
+            was = now;
+        }
+        assert!(falls > before, "a change beside the resting L lets it go again");
+    }
 }

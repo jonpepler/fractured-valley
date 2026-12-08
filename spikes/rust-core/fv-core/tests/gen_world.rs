@@ -125,7 +125,7 @@ fn a_grass_fire_in_a_generated_valley_is_exact_and_deterministic() {
     let (sim, a) = run(Order::Canonical, 0);
     let l = sim.levels.as_ref().unwrap();
     let box_bricks = sim.world.bx * sim.world.by * sim.world.bz;
-    eprintln!("fire: {} resident, {} level bricks of {box_bricks}; let go {}", sim.world.bricks(), l.slots.len(), l.gen.as_ref().unwrap().released);
+    eprintln!("fire: {} resident, {} level bricks of {box_bricks}; let go {}; pieces accepted as resting {}", sim.world.bricks(), l.slots.len(), l.gen.as_ref().unwrap().released, sim.bodies.held);
     assert!(sim.world.bricks() > 0 && sim.world.bricks() * 4 < box_bricks, "only the fire's surroundings are resident");
     assert!(l.slots.len() < box_bricks, "only some bricks are covered by the levels");
     assert_eq!(run(Order::Canonical, 1).1, a, "single-threaded");

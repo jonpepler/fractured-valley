@@ -310,7 +310,7 @@ impl Sim {
                 if let Some(h) = self.cells_hook.as_mut() { h(w, &mut self.light, Need::Cells) }
                 let report = structure::settle(w);
                 let mut tally = Default::default();
-                for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
+                for piece in &report.loose { if !self.bodies.keep_resting(w, piece) { self.bodies.detach(w, piece, &mut tally) } }
                 self.books.record(&tally);
             }
             if self.bodies.in_flight() { if let Some(h) = self.cells_hook.as_mut() { h(w, &mut self.light, Need::Cells) } }
@@ -392,7 +392,7 @@ impl Sim {
                 lv.refine_soon.extend(soon);
                 lv.deferred += wait.len() as u64;
                 let mut tally = Default::default();
-                for piece in &loose { self.bodies.detach(w, piece, &mut tally) }
+                for piece in &loose { if !self.bodies.keep_resting(w, piece) { self.bodies.detach(w, piece, &mut tally) } }
                 self.books.record(&tally);
                 self.bodies.step(w, &mut self.books);
                 // Where pieces are, and below them, stays (or becomes) refined.
@@ -409,7 +409,7 @@ impl Sim {
             if w.tick % self.structure_every == 0 {
                 let report = structure::settle(w);
                 let mut tally = Default::default();
-                for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
+                for piece in &report.loose { if !self.bodies.keep_resting(w, piece) { self.bodies.detach(w, piece, &mut tally) } }
                 self.books.record(&tally);
             }
             self.bodies.step(w, &mut self.books);
@@ -443,6 +443,11 @@ impl Sim {
         for (pos, rot, c) in self.bodies.cells() {
             for v in pos.iter().chain(rot.iter()) { h.u64(v.to_bits() as u64) }
             h.cell(c);
+        }
+        // Pieces accepted as resting (none: the hash as it always was).
+        for rest in &self.bodies.resting {
+            h.u64(rest.around);
+            for p in &rest.cells { for v in p { h.u64(*v as u64) } }
         }
         // The steady sources' light is state too: each part is deposited
         // again on the ticks until it is next traced.
