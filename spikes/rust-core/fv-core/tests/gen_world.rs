@@ -322,9 +322,15 @@ fn a_wider_ring_is_always_resident() {
 /// fix, each coarse cell's overpressure was pushed out whole through each
 /// of its open faces (up to 2.5× it a coarse step), and the air rang by
 /// ±40 % of its mass every coarse step (95 % here). Every uncovered coarse
-/// cell of open air must stay within 25 % of its background mass (it
-/// reaches 16.5 % in the ring: the 10 cm air, at one ambient, isn't at the
-/// lapse-rate background, and pushes into it).
+/// cell of open air must stay within 25 % of its background mass. (It
+/// reaches 6.6 % in the ring: the fine flow carries air out of the patch at
+/// ~50 mm/s, and the coarse flow beside it, nearly still, passes it on only
+/// by the pressure push.)
+///
+/// The patch is touched with ±51 J a cell, alternately, so it refines: a
+/// heat command of at most `SMALL_HEAT` (50 J) is booked coarse and
+/// refines nothing (decision 10.9, ruling 7), and with the 1 J commands
+/// this test had, nothing refined and it measured no ring at all.
 #[test]
 fn quiet_ground_s_coarse_air_settles_on_seed_11() {
     let g = Generator::new(11, GenParams::default());
@@ -347,19 +353,20 @@ fn quiet_ground_s_coarse_air_settles_on_seed_11() {
     let mut sim = Sim::new(w, Sky::afternoon());
     let k = [(f[0] / 8) as i32 - corner[0], (f[1] / 8) as i32 - corner[1], (f[2] / 8) as i32 - corner[2]];
     let fine: Vec<[i32; 3]> = (0..2).flat_map(|dy| (0..2).map(move |dx| [k[0] + dx, k[1] + dy, k[2]])).collect();
-    // A little heat on 4 × 4 grass cells for 100 ticks: the patch refines
-    // when touched and goes coarse again between touches.
+    // ±51 J on 4 × 4 grass cells for 100 ticks (no net heat): the patch
+    // refines when touched and goes coarse again between touches.
     let p = [f[0] - corner[0] as i64 * 8, f[1] - corner[1] as i64 * 8, f[2] - corner[2] as i64 * 8].map(|v| v as usize);
     let mut seq = 0;
     for t in 0..100 { for dy in 0..4 { for dx in 0..4 {
         seq += 1;
-        sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: (p[0] + dx) as u16, y: (p[1] + dy) as u16, z: p[2] as u16, energy: joules(1) } });
+        sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: (p[0] + dx) as u16, y: (p[1] + dy) as u16, z: p[2] as u16, energy: joules(if t % 2 == 0 { 51 } else { -51 }) } });
     }}}
     sim.enable_levels_gen(Params { tol: [0; NF], ..Params::default() }, &fine);
-    let mut worst = 0f64;
+    let (mut worst, mut refined) = (0f64, 0usize);
     for t in 0..120 {
         sim.step();
         check(&sim, t);
+        { let l = sim.levels.as_ref().unwrap(); refined = refined.max(l.slots.keys.iter().filter(|&&k| !l.is_coarse_key(k)).count()) }
         let l = sim.levels.as_ref().unwrap();
         let bg = &l.gen.as_ref().unwrap().bg;
         for c in 0..l.coarse.len() {
@@ -368,7 +375,8 @@ fn quiet_ground_s_coarse_air_settles_on_seed_11() {
             worst = worst.max(d);
         }
     }
-    eprintln!("seed 11: worst N₂ off the background {:.1} %", worst * 100.0);
+    eprintln!("seed 11: up to {refined} bricks refined; worst N₂ off the background {:.1} %", worst * 100.0);
+    assert!(refined > 0, "the patch refines (else the test measures no ring)");
     assert!(worst < 0.25, "the coarse air rings: {:.1} % off", worst * 100.0);
 }
 
