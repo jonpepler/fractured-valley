@@ -26,7 +26,8 @@
 //! `F = ν·min(m_a, m_b)·(φ_a − φ_b)`, φ per µg of dry air, ν = K_h·dt/d²
 //! capped at ⅛ per face: each face one integer of each field, so the books
 //! are exact, and no cell gives more than ¾ of what it holds (nothing goes
-//! negative). The cap rarely binds (`capped` counts it). Dry air itself is
+//! negative). The cap binds in strong updrafts at 409.6 m (`capped` counts
+//! it), which only limits the mixing there. Dry air itself is
 //! not mixed (the pressure solve owns it). An anisotropic option (`aniso`:
 //! sideways length C_s·dx, as Bryan's CM1 offers for flat cells) is kept
 //! for comparison; WO10 measured it and the isotropic default is better.

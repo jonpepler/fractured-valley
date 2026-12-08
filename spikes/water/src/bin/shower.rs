@@ -248,11 +248,6 @@ fn main() {
     }
 }
 
-/// Opacity of a plume's cloud from its mass flux (mg/(m²·s)): a deep
-/// plume of ~20 g/(m²·s) covers about a third of the column (a cumulus
-/// field from sub-grid thermals, not an overcast).
-fn plume_op(flux: i64) -> f64 { 0.35 * (flux as f64 / 20_000.0).min(1.0).sqrt() }
-
 /// Connected regions (4-neighbour) of w > `wmin` mm/s on the face nearest
 /// `z_mm`: their number and summed area, km² (reports only).
 fn cores(a: &Air, z_mm: i64, wmin: i64) -> (usize, f64) {
@@ -305,9 +300,9 @@ fn write_frame(sh: &Shower, ground: &[i64], rain: &[i64], path: &str) {
             let qr = a.qr[i] as f64 / md * 1000.0;
             let (_, f) = mo.temp(a, i);
             let ice = f as f64 / 1000.0;
-            let mut cl = (qc / 0.5).min(1.0).sqrt();
-            // A convective plume (`conv3d`) shows as cloud from its base to its top.
-            if let Some(cv) = &a.conv { let p = cv.plumes[y * n + x]; if p.base > 0 && z >= p.base as usize && z <= p.top as usize { cl = cl.max(plume_op(p.flux)) } }
+            // Resolved cloud only: the plumes (`conv3d`) are not drawn (WO10
+            // tried it: active in nearly every column, they read as an overcast).
+            let cl = (qc / 0.5).min(1.0).sqrt();
             let pr = (qr / 1.0).min(1.0).sqrt();
             let sky = [105.0, 150.0, 215.0];
             let cloud = [250.0 - 15.0 * ice, 250.0, 252.0];
@@ -334,8 +329,7 @@ fn write_frame(sh: &Shower, ground: &[i64], rain: &[i64], path: &str) {
         let rv = (rr_mm / 1.0).min(1.0).sqrt();
         for k in 0..3 { col[k] = col[k] * (1.0 - 0.8 * rv) + [60.0, 140.0, 255.0][k] * 0.8 * rv }
         let cwp = path_of(i, j, &|c| a.qc[c]); // kg/m²
-        let mut cl = (cwp / 0.3).min(1.0).sqrt();
-        if let Some(cv) = &a.conv { let p = cv.plumes[c]; if p.base > 0 { cl = cl.max(plume_op(p.flux)) } }
+        let cl = (cwp / 0.3).min(1.0).sqrt();
         for k in 0..3 { col[k] = col[k] * (1.0 - 0.85 * cl) + 248.0 * 0.85 * cl }
         let rr = h - (j + 1) * sc;
         for r in rr..rr + sc { for xx in 0..sc { if ox + i * sc + xx < w { img[r * w + ox + i * sc + xx] = [col[0] as u8, col[1] as u8, col[2] as u8] } } }
