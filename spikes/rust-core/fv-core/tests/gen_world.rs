@@ -628,3 +628,73 @@ fn a_100_w_person_standing_in_a_quiet_valley_refines_nothing() {
         assert_eq!(sim.world.bricks(), 0, "tick {t}: a standing person's warmth refined {} bricks", sim.world.bricks());
     }
 }
+
+/// Air at rest stays at rest when its ground is refined: on seed 11, a
+/// patch of 4 × 4 × 4 bricks over grass refined for 60 ticks with nothing
+/// happening, on flat ground and on the sloped ground the seed-11 test
+/// uses. No face of the fine flow across the patch's sides may move faster
+/// than 5 mm/s, and the coarse air round it (the ring) must stay within
+/// 1 % of its background.
+///
+/// KNOWN FAILING (ignored): it gates the fix for the reference gap. The
+/// fine flow measures buoyancy and overpressure against `World::reference`
+/// (the lapse-rate air), while the coarse level measures against the
+/// generated background, so a refined patch sets off a flow the coarse
+/// level doesn't have. On main (f553844): a face at 60 mm/s across the
+/// flat patch's sides (the ring 0.19 % off), and the ring 4.2 % off on the
+/// slope.
+#[test]
+#[ignore = "known failing: gates the fine-flow reference-gap fix"]
+fn a_quiet_refined_patch_stays_at_rest() {
+    use fv_core::transport::FaceVelocity;
+    let g = Generator::new(11, GenParams::default());
+    let n = 80i32;
+    let x0 = (g.params().valley_x as i32) / 8 - n / 2;
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for by in 0..n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
+    let corner = [x0, 0, lo];
+    let grass = |x: i64, y: i64| -> Option<[i64; 3]> {
+        let z = g.height(x, y) + 1;
+        let key = [x.div_euclid(8) as i32, y.div_euclid(8) as i32, z.div_euclid(8) as i32];
+        let l = ((z.rem_euclid(8) * 8 + y.rem_euclid(8)) * 8 + x.rem_euclid(8)) as usize;
+        (g.brick(key).cell(l).substance == GRASS).then_some([x, y, z])
+    };
+    let range = |f: [i64; 3]| { let hs: Vec<i64> = (-12..36).step_by(4).flat_map(|dy| (-12..36).step_by(4).map(move |dx| (dx, dy))).map(|(dx, dy)| g.height(f[0] + dx, f[1] + dy)).collect(); hs.iter().max().unwrap() - hs.iter().min().unwrap() };
+    // Sloped: the seed-11 test's grass. Flat: the grass with the least height range over 4.8 m, on a grid, away from the river.
+    let mut sloped = None;
+    'find: for r in 0..400i64 { for dx in -r..=r { for dy in [-r, r] {
+        if let Some(f) = grass(g.params().valley_x + 30 + dx, 320 + dy) { sloped = Some(f); break 'find }
+    }}}
+    let mut cands = Vec::new();
+    for by in (8..n - 8).step_by(3) { for bx in (x0 + 8..x0 + n - 8).step_by(3) {
+        let (x, y) = (bx as i64 * 8 + 4, by as i64 * 8 + 4);
+        if (x - g.river_x(y)).abs() < 200 { continue }
+        if let Some(f) = grass(x, y) { cands.push((range(f), f)) }
+    }}
+    cands.sort();
+    for (name, f) in [("flat", cands[0].1), ("sloped", sloped.unwrap())] {
+        let w = g.pool(Edits::new(), corner, [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
+        let mut sim = Sim::new(w, Sky::afternoon());
+        let k = [(f[0] / 8) as i32 - corner[0], (f[1] / 8) as i32 - corner[1], (f[2] / 8) as i32 - corner[2]];
+        let fine: Vec<[i32; 3]> = (-1..3).flat_map(|dz| (-1..3).flat_map(move |dy| (-1..3).map(move |dx| [k[0] + dx, k[1] + dy, k[2] + dz]))).filter(|q| q[2] >= 0).collect();
+        sim.enable_levels_gen(Params { tol: [0; NF], keep: 1_000, ..Params::default() }, &fine);
+        let (mut worst, mut vmax) = (0f64, 0i64);
+        let (px0, py0, pz0) = ((k[0] as i64 - 1) * 8, (k[1] as i64 - 1) * 8, (k[2] as i64 - 1).max(0) * 8);
+        for t in 0..60 {
+            sim.step();
+            check(&sim, t);
+            let l = sim.levels.as_ref().unwrap();
+            let bg = &l.gen.as_ref().unwrap().bg;
+            for c in 0..l.coarse.len() {
+                if l.covered(c) || bg[c][1] < 50_000_000 { continue } // open air only
+                worst = worst.max((l.coarse[c][1] - bg[c][1]).abs() as f64 / bg[c][1] as f64);
+            }
+            for u in 0..32i64 { for zz in pz0..pz0 + 32 {
+                for v in [sim.flow.face(px0 - 1, py0 + u, zz, 0), sim.flow.face(px0 + 31, py0 + u, zz, 0), sim.flow.face(px0 + u, py0 - 1, zz, 1), sim.flow.face(px0 + u, py0 + 31, zz, 1)] { vmax = vmax.max(v.abs()) }
+            }}
+        }
+        eprintln!("quiet patch, {name} ground ({} cells' rise over 4.8 m): fastest face across its sides {vmax} mm/s; ring {:.2} % off the background", range(f), worst * 100.0);
+        assert!(vmax <= 5, "{name}: the fine flow moves air at rest: {vmax} mm/s");
+        assert!(worst < 0.01, "{name}: the ring is {:.2} % off", worst * 100.0);
+    }
+}
