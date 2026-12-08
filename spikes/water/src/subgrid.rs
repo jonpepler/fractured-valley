@@ -313,8 +313,9 @@ pub fn n_at(t: &[(i64, i64)], eta: i64, n0: i64, z0: i64) -> i64 {
     if k == t.len() {
         let (el, nl) = t[k - 1];
         let (dl, d) = ((el - z0).max(1), (eta - z0).max(1));
-        return n0 + ((nl - n0) as i128 * dl as i128 / d as i128) as i64;
+        // i64 is exact here: n ≤ 10⁶ and depths ≤ 10⁸ µm keep products under 10¹⁴.
+        return n0 + (nl - n0) * dl / d;
     }
     let ((e0, n0), (e1, n1)) = (t[k - 1], t[k]);
-    n0 + ((n1 - n0) as i128 * (eta - e0) as i128 / (e1 - e0) as i128) as i64
+    n0 + (n1 - n0) * (eta - e0) / (e1 - e0)
 }

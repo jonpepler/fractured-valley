@@ -17,7 +17,8 @@ fn plane(nc: usize, nr: usize, s: usize, ds: i64, fall_per_mille: i64, bump: i64
 fn steady_level_matches_the_engine_on_a_slope() {
     let (nc, s, ds) = (24usize, 4usize, 400i64);
     // A square map so `Routing` (square) applies; walls on three sides, open at +x.
-    let z = plane(nc, nc, s, ds, 10, 0);
+    let fall = std::env::var("FALL").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    let z = plane(nc, nc, s, ds, fall, 0);
     let mut g = Grid::from_samples(nc, nc, s, &z, ds * s as i64, 16, 4);
     g.open = Open { x1: true, ..Default::default() };
     if std::env::var("NOADV").is_ok() { g.advect = false }
