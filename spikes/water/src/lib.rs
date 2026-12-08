@@ -47,6 +47,8 @@ pub mod shower;
 pub mod soil;
 pub mod subgrid;
 pub mod terrain;
+pub mod trig3d;
+pub mod wx13;
 
 /// g in mm/s².
 pub const G_MM: i64 = 9_810;

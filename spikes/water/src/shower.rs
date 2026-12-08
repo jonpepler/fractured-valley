@@ -104,6 +104,10 @@ pub struct Shower {
     /// WO10 item 3: when set, the surface energy balance, infiltration and
     /// snowmelt (`crate::ground3d`) replace the prescribed surface above.
     pub ground: Option<crate::ground3d::Ground>,
+    /// WO13: the stochastic trigger (`crate::trig3d`), off when `None`.
+    pub trig: Option<crate::trig3d::Trigger>,
+    /// Sensible and latent flux per column this step, mW/m² (either surface).
+    pub flux: Vec<(i64, i64)>,
 }
 
 impl Shower {
@@ -137,7 +141,7 @@ impl Shower {
         }).collect();
         let n = nx * ny;
         let water_e = grid.m.iter().map(|&m| m as i128 * (crate::ice::C_ICE as i128 * crate::ice::T_M as i128 + crate::ice::L_F as i128 * 1_000 + crate::ice::C_WATER as i128 * (t_water - crate::ice::T_M) as i128) / 1_000_000).collect();
-        Shower { air, grid, frost, soil, water_e, t: t0, q0: 600_000, sun, normal, books: SurfBooks::default(), wet_min: a / 1_000, q_last: vec![0; n], ground: None }
+        Shower { air, grid, frost, soil, water_e, t: t0, q0: 600_000, sun, normal, books: SurfBooks::default(), wet_min: a / 1_000, q_last: vec![0; n], ground: None, trig: None, flux: vec![(0, 0); n] }
     }
 
     /// Each face's water carries its sender's enthalpy per µg (as
@@ -207,7 +211,7 @@ impl Shower {
         let mut mo = self.air.moist.take().unwrap();
         if let Some(mut g) = self.ground.take() {
             g.surface(&mut self.air, &mut mo, &mut self.grid, &mut self.water_e, &mut self.frost, &mut self.soil, s, &self.normal, self.wet_min, dt);
-            for c in 0..nx * ny { self.q_last[c] = g.rn[c] }
+            for c in 0..nx * ny { self.q_last[c] = g.rn[c]; self.flux[c] = g.flux[c] }
             if let Some(cv) = self.air.conv.as_mut() {
                 // The plumes' trigger sees the surface's sensible and latent fluxes.
                 for c in 0..nx * ny { cv.surface[c] = (g.flux[c].0.max(0), g.flux[c].1.max(0)) }
@@ -215,6 +219,7 @@ impl Shower {
             self.ground = Some(g);
         } else {
         if let Some(cv) = self.air.conv.as_mut() { cv.surface.iter_mut().for_each(|v| *v = (0, 0)) }
+        self.flux.iter_mut().for_each(|v| *v = (0, 0));
         for c in 0..nx * ny {
             let Some(i) = mo.bottom[c] else { self.q_last[c] = 0; continue };
             let nrm = self.normal[c];
@@ -232,7 +237,9 @@ impl Shower {
             let le = (e_q as i128 * 1_000 / (1_000 + beta) as i128) as i64;
             let h = e_q - le;
             // The plumes' trigger sees the surface fluxes (`conv3d`), mW/m².
-            if let Some(cv) = self.air.conv.as_mut() { let lm = (q as i128 * 1_000 / (1_000 + beta) as i128) as i64; cv.surface[c] = (q - lm, lm) }
+            let lm = (q as i128 * 1_000 / (1_000 + beta) as i128) as i64;
+            self.flux[c] = (q - lm, lm);
+            if let Some(cv) = self.air.conv.as_mut() { cv.surface[c] = (q - lm, lm) }
             // Evaporation: the latent heat at the air's temperature.
             let (t, _) = mo.temp(&self.air, i);
             let l = crate::moist3d::L0 - (crate::moist3d::CW - crate::moist3d::CV) * t / 1_000; // J/kg
@@ -260,6 +267,12 @@ impl Shower {
             mo.books.from_surface_e += (h + ev) as i128;
             mo.books.from_surface_m += m as i128;
         }
+        }
+        // ---- WO13: the stochastic trigger (zero-sum, after the surface) ----
+        if let Some(mut tg) = self.trig.take() {
+            tg.apply(&mut self.air, &mo, &self.flux, self.t, dt);
+            if let Some(cv) = self.air.conv.as_mut() { if tg.a_conv != 0 { cv.mult = Some(tg.conv_mult()) } }
+            self.trig = Some(tg);
         }
         self.air.moist = Some(mo);
         // ---- the air ----

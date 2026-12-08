@@ -110,9 +110,14 @@ name = "fv-core"
 version = "0.0.0"
 dependencies = [
  "libm",
+ "phys",
  "rapier3d",
  "rayon",
 ]
+
+[[package]]
+name = "fvm"
+version = "0.1.0"
 
 [[package]]
 name = "glam"
@@ -355,6 +360,13 @@ dependencies = [
  "spade",
  "static_assertions",
  "thiserror",
+]
+
+[[package]]
+name = "phys"
+version = "0.1.0"
+dependencies = [
+ "fvm",
 ]
 
 [[package]]

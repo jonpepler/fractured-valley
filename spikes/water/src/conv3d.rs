@@ -117,6 +117,17 @@ pub struct Conv {
     /// moved is the cells' own air.
     pub surface: Vec<(i64, i64)>,
     pub ws_mm_s: i64,
+    /// WO13 item 4: where σ ≥ 1, stop a condensing plume at the level
+    /// *below* its condensation level (it detrains unsaturated there), not
+    /// at it: cloud then forms only where the resolved air rises.
+    pub below_base: bool,
+    /// WO13 item 4: where σ ≥ 1, let a condensing plume rise through up to
+    /// `spread_mm` above its condensation level and detrain in equal parts
+    /// over that layer (a shallow cumulus layer), not all at its base (0: WO10).
+    pub spread_mm: i64,
+    /// WO13: a per-column multiplier of the Troen–Mahrt excess, ‰ (set by
+    /// `trig3d`'s stochastic trigger; `None` is 1).
+    pub mult: Option<Vec<i64>>,
     /// Run every `every` air steps, with their summed dt.
     pub every: u32,
     calls: u32,
@@ -173,7 +184,7 @@ impl Conv {
     pub fn new(ncols: usize) -> Conv {
         Conv {
             eps_ppb_mm: 200, c_eps: 400, c0_ppb_mm: 2_000, qn_crit: 500_000, tau_ms: 2_400_000,
-            cin_max: 10_000, cin_depth: 3_000_000, plume_r_mm: 1_000_000, surface: vec![(0, 0); ncols], ws_mm_s: 1_500, every: 4, calls: 0, acc_dt: 0,
+            cin_max: 10_000, cin_depth: 3_000_000, plume_r_mm: 1_000_000, surface: vec![(0, 0); ncols], ws_mm_s: 1_500, mult: None, below_base: false, spread_mm: 0, every: 4, calls: 0, acc_dt: 0,
             books: ConvBooks::default(), plumes: vec![Plume::default(); ncols], ns: 0,
         }
     }
@@ -210,7 +221,8 @@ impl Conv {
         // Troen–Mahrt excess: ΔT = 6.5·H/(ρ c_p w_s), Δq = 6.5·E/(ρ L w_s),
         // as energy and water for the whole source mass (ρ cancels: per
         // unit mass, Δe = 6.5·H/(ρ w_s), i.e. 6.5·H·A·dz/(w_s·m)).
-        let (hs, ls) = self.surface[c];
+        let (mut hs, mut ls) = self.surface[c];
+        if let Some(mu) = &self.mult { hs = hs * mu[c] / 1_000; ls = ls * mu[c] / 1_000 }
         if hs > 0 || ls > 0 {
             // Energy: ρc_pΔT·V = 6.5·H·V/w_s; with H in mW/m², V = A·dz,
             // w_s in mm/s: 6 500·H·A[m²]·dz[mm]/w_s µJ (≈ 0.8 K at 200 W/m²).
@@ -272,12 +284,18 @@ impl Conv {
         let sigma = (3_141_593i128 * self.plume_r_mm as i128 * self.plume_r_mm as i128 / (air.dx as i128 * air.dx as i128)).min(1_000_000);
         let scale = (1_000_000 - sigma) * (1_000_000 - sigma) / 1_000_000; // ppm
         let mut truncated = false;
+        let natural_top = top;
         if kbase > 0 && scale == 0 {
             truncated = true;
             // Stop at the condensation level (reached across at most
             // `cin_max` of inhibition, as Kain–Fritsch's trigger): cloud base
             // gets the boundary layer's moisture, the resolved air does the rest.
-            top = kbase;
+            top = if self.below_base { kbase - 1 } else { kbase };
+            // WO13 item 4: or through a shallow cloud layer above the base.
+            if self.spread_mm > 0 && !self.below_base {
+                while top < natural_top && air.zc[top + 1] - air.zc[kbase] <= self.spread_mm { top += 1 }
+            }
+            if top <= k0 { return }
             cape = (k0 + 1..=top).filter(|&k| bpos[k]).map(|k| contr[k]).sum();
             if cape <= 0 { return }
         }
@@ -306,6 +324,13 @@ impl Conv {
         for k in k0..=top { a = a.min(air.m[base + k] / 3) }
         if a <= 0 { return }
         // ---- 3. transfer ----
+        // The plume's mass at each level: `a` up to `kd`, then (with
+        // `spread_mm`, truncated plumes) detrained in equal parts from kd to
+        // the top, so the subsidence between k + 1 and k is pm(k + 1) and
+        // every cell still keeps its air. Without it, kd = top: as WO10.
+        let kd = if truncated && self.spread_mm > 0 && kbase > k0 && kbase < top { kbase } else { top };
+        let nd = (top - kd + 1) as i128;
+        let pm = |k: usize| -> i64 { if k <= kd { a } else if k > top { 0 } else { (a as i128 * (top + 1 - k) as i128 / nd) as i64 } };
         let old: Vec<[i64; 5]> = (k0..=top).map(|k| { let i = base + k; [air.m[i], air.e[i], air.q[i], air.qc[i], air.qr[i]] }).collect();
         let o = |k: usize| old[k - k0];
         let mut d = vec![[0i64; 5]; top - k0 + 1];
@@ -316,18 +341,19 @@ impl Conv {
         let (mut pe, mut pw) = (s0[1], s0[2] + s0[3] + s0[4]);
         // Compensating subsidence: k + 1 → k.
         for k in k0..top {
-            let sv = take(o(k + 1), a);
+            let sv = take(o(k + 1), pm(k + 1));
             for f in 0..5 { d[k + 1 - k0][f] -= sv[f]; d[k - k0][f] += sv[f] }
         }
         let mut rain = 0i64;
         let mut based = 0u8;
         for k in k0 + 1..=top {
             let j = k - k0;
-            let amt = self.entrain(air, k0, k, a);
+            let p = pm(k);
+            let amt = self.entrain(air, k0, k, p);
             if amt > 0 {
                 // Plume → cell, split as the plume's equilibrium here.
-                let s = equil(mo, air, k, a, pe, pw);
-                let (de, dw) = (share(pe, amt, a), share(pw, amt, a));
+                let s = equil(mo, air, k, p, pe, pw);
+                let (de, dw) = (share(pe, amt, p), share(pw, amt, p));
                 let dv = share(s.qv, dw, pw.max(1)).min(dw);
                 d[j][0] += amt; d[j][1] += de; d[j][2] += dv; d[j][3] += dw - dv;
                 pe -= de; pw -= dw;
@@ -336,8 +362,8 @@ impl Conv {
                 for f in 0..5 { d[j][f] -= ce[f] }
                 pe += ce[1]; pw += ce[2] + ce[3] + ce[4];
             }
-            let s = equil(mo, air, k, a, pe, pw);
-            let r = self.rainout(air, k, a, &s);
+            let s = equil(mo, air, k, p, pe, pw);
+            let r = self.rainout(air, k, p, &s);
             if r > 0 {
                 let er = (r as i128 * Moist::s_cond(s.t, Moist::gz(air, k), s.f) as i128 / 1_000_000) as i64;
                 pw -= r; pe -= er;
@@ -346,9 +372,19 @@ impl Conv {
             }
             if s.qn > 0 && based == 0 { based = k as u8 }
             if k == top {
-                let s = equil(mo, air, k, a, pe, pw);
+                let s = equil(mo, air, k, p, pe, pw);
                 let qn = s.qn.clamp(0, pw);
-                d[j][0] += a; d[j][1] += pe; d[j][2] += pw - qn; d[j][3] += qn;
+                d[j][0] += p; d[j][1] += pe; d[j][2] += pw - qn; d[j][3] += qn;
+            } else if k >= kd {
+                // Detrain pm(k) − pm(k + 1) here, split as the plume's equilibrium.
+                let dk = p - pm(k + 1);
+                if dk > 0 {
+                    let s = equil(mo, air, k, p, pe, pw);
+                    let (de, dw) = (share(pe, dk, p), share(pw, dk, p));
+                    let dv = share(s.qv, dw, pw.max(1)).min(dw);
+                    d[j][0] += dk; d[j][1] += de; d[j][2] += dv; d[j][3] += dw - dv;
+                    pe -= de; pw -= dw;
+                }
             }
         }
         for (j, dd) in d.iter().enumerate() {

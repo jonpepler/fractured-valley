@@ -81,6 +81,9 @@ fn main() {
     let qmax: f64 = arg(&args, "--qmax").map(|v| v.parse().unwrap()).unwrap_or(14.0);
     let every_min: i64 = arg(&args, "--every").map(|v| v.parse().unwrap()).unwrap_or(10);
     let frames = arg(&args, "--frames");
+    // `--save FILE`: WO13's summary (rain and cloud fields hourly, cores with
+    // their peak w each minute, cloud profile), see `water::wx13`.
+    let mut saver = arg(&args, "--save").map(|p| water::wx13::Saver::create(&p));
     let dt_max = if dx >= 409_600 { 15_000 } else { 4_000 };
     let (mut sh, ground) = build(dx, n, seed, start_h, qmax);
     // `--mom1`: WO7's first-order momentum advection, for the cost trade.
@@ -117,9 +120,28 @@ fn main() {
         if let Some(e) = arg(&args, "--conv-every") { cv.every = e.parse().unwrap() }
         if let Some(v) = arg(&args, "--plume-r") { cv.plume_r_mm = v.parse().unwrap() }
         if let Some(v) = arg(&args, "--ceps") { cv.c_eps = v.parse().unwrap() }
+        if args.iter().any(|a| a == "--below-base") { cv.below_base = true }
+        if let Some(v) = arg(&args, "--spread") { cv.spread_mm = v.parse::<i64>().unwrap() * 1_000 }
         if let Some(v) = arg(&args, "--cin") { cv.cin_max = v.parse::<i64>().unwrap() * 1_000 }
         println!("moist convection on: τ {} min, every {} step(s)", cv.tau_ms / 60_000, cv.every);
         sh.air.conv = Some(Box::new(cv));
+    }
+    // `--trig`: WO13's stochastic trigger (`trig3d`): lattice `--tlen` m,
+    // window `--ttau` min, heat and vapour amplitudes `--theat`/`--tvap` and
+    // the plumes' excess multiplier `--tconv` (‰), seeded from `--tseed`.
+    if args.iter().any(|a| a == "--trig") {
+        let ts: u64 = arg(&args, "--tseed").map(|v| v.parse().unwrap()).unwrap_or(seed);
+        let mut tg = water::trig3d::Trigger::new(n * n, water::trig3d::mix64(ts ^ 0x7417_6E1E));
+        if let Some(v) = arg(&args, "--tlen") { tg.len_mm = v.parse::<i64>().unwrap() * 1_000 }
+        if let Some(v) = arg(&args, "--ttau") { tg.tau_ms = v.parse::<i64>().unwrap() * 60_000 }
+        if let Some(v) = arg(&args, "--theat") { tg.a_heat = v.parse().unwrap() }
+        if let Some(v) = arg(&args, "--tvap") { tg.a_vap = v.parse().unwrap() }
+        if let Some(v) = arg(&args, "--tconv") { tg.a_conv = v.parse().unwrap() }
+        if let Some(v) = arg(&args, "--tevery") { tg.every = v.parse().unwrap() }
+        if let Some(v) = arg(&args, "--tw") { tg.a_w = v.parse().unwrap() }
+        if let Some(v) = arg(&args, "--tdepth") { tg.depth_mm = v.parse::<i64>().unwrap() * 1_000 }
+        println!("stochastic trigger on: lattice {} m, window {} min, heat {}‰, vapour {}‰, plume excess {}‰, w {}‰, depth {} m", tg.len_mm / 1_000, tg.tau_ms / 60_000, tg.a_heat, tg.a_vap, tg.a_conv, tg.a_w, tg.depth_mm / 1_000);
+        sh.trig = Some(tg);
     }
     let nz = sh.air.nz;
     let km2 = (n as f64 * dx as f64 / 1e6).powi(2);
@@ -132,6 +154,8 @@ fn main() {
     let fe0 = sh.ground_energy();
     let end = sh.t + (hours * 3_600_000.0) as i64;
     let mut next_report = sh.t;
+    let mut next_save = sh.t + 3_600_000;
+    if let Some(sv) = saver.as_mut() { sv.raw(&format!("grid {dx} {n} {nz}")); sv.raw(&format!("args {}", args[1..].join(" "))) }
     let mut frame = 0usize;
     if let Some(d) = &frames { std::fs::create_dir_all(d).unwrap() }
     let wall = Instant::now();
@@ -170,8 +194,36 @@ fn main() {
         if first_rain.is_none() && mo.to_ground_m > 0 { first_rain = Some(sh.t); println!("first precipitation on the ground at {}", hm(sh.t)) }
         // Updraft cores at ~3 km every simulated minute after 11:00 (report only).
         if sh.t >= 11 * 3_600_000 && sh.t / 60_000 != (sh.t - dt) / 60_000 {
-            let (cnt, area) = cores(&sh.air, 3_000_000, 1_000);
-            core_n += cnt as f64; core_area += area; core_samples += 1;
+            let cs = water::wx13::cores(&sh.air, 3_000_000, 1_000);
+            let cells: usize = cs.iter().map(|c| c.0).sum();
+            core_n += cs.len() as f64; core_area += cells as f64 * (sh.air.dx as f64 / 1e6).powi(2); core_samples += 1;
+            if let Some(sv) = saver.as_mut() {
+                let mut v = vec![cs.len() as i64, cells as i64];
+                v.extend(cs.iter().map(|c| c.1));
+                sv.line("cores", sh.t, &v);
+                let f = (409_600 / dx) as usize;
+                if f > 1 {
+                    let c4 = water::wx13::cores_coarse(&sh.air, 3_000_000, 1_000, f);
+                    let mut v = vec![c4.len() as i64, c4.iter().map(|c| c.0).sum::<usize>() as i64];
+                    v.extend(c4.iter().map(|c| c.1));
+                    sv.line("cores4", sh.t, &v);
+                }
+            }
+        }
+        if let Some(sv) = saver.as_mut() {
+            if sh.t >= next_save || sh.t >= end {
+                next_save += 3_600_000;
+                sv.line("rain", sh.t, &rain_total);
+                sv.line("cwp", sh.t, &water::wx13::cwp(&sh.air));
+                let p: Vec<i64> = water::wx13::cloud_profile(&sh.air).iter().flat_map(|&(z, c, q)| [z, c, q]).collect();
+                sv.line("cloudprof", sh.t, &p);
+                if dx < 409_600 {
+                    let p: Vec<i64> = water::wx13::cloud_profile_coarse(&sh.air, (409_600 / dx) as usize).iter().flat_map(|&(z, c, q)| [z, c, q]).collect();
+                    sv.line("cloudprof4", sh.t, &p);
+                }
+                sv.line("onset", first_cloud.unwrap_or(-1), &[first_rain.unwrap_or(-1)]);
+                sv.flush();
+            }
         }
         if sh.t >= next_report {
             next_report += every_min * 60_000;
@@ -207,11 +259,13 @@ fn main() {
             wm2(gb.rad_in), wm2(gb.sensible), wm2(gb.evap_m * 2_450), wm2(gb.to_deep), mm(gb.evap_m), mm(gb.dew_m), mm(gb.melt_m), mm(sh.soil.books.infiltrated),
             *g.ts.iter().min().unwrap() as f64 / 1000.0 - 273.15, *g.ts.iter().max().unwrap() as f64 / 1000.0 - 273.15, g.ns as f64 / steps as f64 / cells);
     }
+    if let Some(tg) = &sh.trig { println!("trigger: {:.1} ns per cell-step (in the surface's share below); moved heat {:.3} GJ, vapour {:.1} t", tg.ns as f64 / steps as f64 / cells, tg.books.heat as f64 / 1e15, tg.books.vapour as f64 / 1e12) }
     if let Some(mx) = &sh.air.mix { println!("mixing: {:.0} ns per cell-step (in the dynamics' share below); faces at the ν cap {}", mx.ns as f64 / steps as f64 / cells, mx.capped) }
     if let Some(cv) = &sh.air.conv { let b = cv.books; println!("convection: {ns_conv:.0} ns per cell-step (in the dynamics' share below); lifted {:.1} t, rained out {:.1} t, plume column-calls: dry {}, moist {}", b.lifted as f64 / 1e12, b.rain as f64 / 1e12, b.dry, b.moist) }
     let ns_solve = sh.air.ns_solve as f64 / steps as f64 / cells;
     let ns_air = sh.air.ns_total as f64 / steps as f64 / cells - ns_moist;
     let mo = sh.moist().books;
+    if let Some(sv) = saver.as_mut() { sv.raw(&format!("cost {ns_cell:.1} {per_tick_km2:.4}")); sv.flush() }
     println!("done: {steps} steps (mean {:.1} s), wall {:.1} s; {:.0} ns per cell-step; {:.3} µs per km² per 50 ms tick; solve {:.2} cycles/step (max {max_cap}); books exact every step",
         dt_mean / 1000.0, wall.elapsed().as_secs_f64(), ns_cell, per_tick_km2, sh.air.iters_total as f64 / sh.air.steps as f64);
     println!("per cell-step: pressure solve {ns_solve:.0} ns, rest of the dynamics {:.0} ns, moisture (buoyancy, saturation, Kessler, fall) {ns_moist:.0} ns, surface and ground {:.0} ns", ns_air - ns_solve, ns_cell - ns_air - ns_moist);
@@ -246,29 +300,6 @@ fn main() {
         let (tsum, fsum) = cells.iter().fold((0.0, 0.0), |(t, f), &i| { let (tt, ff) = mo.temp(a, i); (t + tt as f64, f + ff as f64) });
         println!("{:5.2} | {:6.2} | {:6.3} | {:6.3} | {:5.2} | {:6.1}", a.zc[z] as f64 / 1e6, s(&a.q), s(&a.qc), s(&a.qr), fsum / cells.len() as f64 / 1000.0, tsum / cells.len() as f64 / 1000.0 - 273.15);
     }
-}
-
-/// Connected regions (4-neighbour) of w > `wmin` mm/s on the face nearest
-/// `z_mm`: their number and summed area, km² (reports only).
-fn cores(a: &Air, z_mm: i64, wmin: i64) -> (usize, f64) {
-    let (n, ny, nz) = (a.nx, a.ny, a.nz);
-    let mut zf = 1; let mut top = a.dz[0];
-    while zf + 1 < nz && top < z_mm { top += a.dz[zf]; zf += 1 }
-    let up: Vec<bool> = (0..n * ny).map(|c| a.w[c * (nz + 1) + zf] > wmin).collect();
-    let mut seen = vec![false; n * ny];
-    let (mut cnt, mut cells) = (0usize, 0usize);
-    for s in 0..n * ny {
-        if !up[s] || seen[s] { continue }
-        cnt += 1;
-        let mut stack = vec![s]; seen[s] = true;
-        while let Some(c) = stack.pop() {
-            cells += 1;
-            let (x, y) = (c % n, c / n);
-            let mut nb = |xx: usize, yy: usize| { let j = yy * n + xx; if up[j] && !seen[j] { seen[j] = true; stack.push(j) } };
-            if x > 0 { nb(x - 1, y) } if x + 1 < n { nb(x + 1, y) } if y > 0 { nb(x, y - 1) } if y + 1 < ny { nb(x, y + 1) }
-        }
-    }
-    (cnt, cells as f64 * (a.dx as f64 / 1e6).powi(2))
 }
 
 fn hm(t: i64) -> String { format!("{:02}:{:02}", t / 3_600_000, t / 60_000 % 60) }

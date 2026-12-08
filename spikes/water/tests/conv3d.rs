@@ -157,3 +157,34 @@ fn drag_slows_the_surface_wind_and_never_reverses_it() {
     // −C_d·U²/dz gives U = U₀/(1 + C_d·U₀·t/dz) ≈ 5.1 m/s after 50 min.
     assert!((4_600..5_600).contains(&last), "after 50 min: {last} mm/s");
 }
+
+#[test]
+fn a_plume_spread_over_a_cloud_layer_keeps_the_books_and_detrains_above_its_base() {
+    // WO13 item 4: with `spread_mm` a 409.6 m plume that reaches its
+    // condensation level rises up to 600 m further and detrains over that
+    // layer; air, energy and water are still moved exactly, every cell keeps
+    // its air, and condensate goes into more than one level.
+    let run = |spread: i64| {
+        let mut a = wk_box(3, 409_600);
+        heat(&mut a, 4, 3_000, 2_000_000);
+        let (t0, m0) = totals(&a);
+        let qc0 = a.qc.clone();
+        let mut cv = Conv::new(9);
+        cv.every = 1;
+        cv.tau_ms = 600_000;
+        cv.spread_mm = spread;
+        call(&mut a, &mut cv, 60_000);
+        let (t1, m1) = totals(&a);
+        assert_eq!(t0, t1, "books (spread {spread})");
+        assert_eq!(m0, m1, "every cell keeps its air (spread {spread})");
+        nothing_negative(&a);
+        let p = cv.plumes[4];
+        let wet = (0..a.nz).filter(|&k| a.qc[4 * a.nz + k] > qc0[4 * a.nz + k] || a.q[4 * a.nz + k] > 0 && k >= p.base as usize && k <= p.top as usize).count();
+        (p, wet)
+    };
+    let (p0, _) = run(0);
+    let (p6, wet) = run(600_000);
+    assert!(p0.base > 0 && p0.top == p0.base, "WO10: stops at its base: {p0:?}");
+    assert!(p6.top > p6.base, "spread: rises above its base: {p6:?}");
+    assert!(wet >= 2, "detrains over more than one level ({wet})");
+}
