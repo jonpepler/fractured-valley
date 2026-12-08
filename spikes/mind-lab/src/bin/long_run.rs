@@ -6,7 +6,7 @@
 //! final day and hash; `status.json` in the directory says how it is going meanwhile.
 //!
 //! The stand-in world (`fv_mind_lab::wild`): `long_run --world wild --dir runs/wild-1 --mode once+sight+rh0+cons+free+grow+chores --seed 1 --days 90 [--threads 4]`
-//! (no `--people`: the world's seed sets its villages). Resumed with just `--dir`.
+//! (no `--people`: the world's seed sets its villages; a named mode such as `R6` is expanded). Resumed with just `--dir`.
 use fv_mind_lab::long::checkpoint::RunSpec;
 use fv_mind_lab::long::harness::{run, Opts};
 
@@ -17,7 +17,7 @@ fn main() {
     let Some(dir) = get("--dir") else { eprintln!("usage: long_run --dir DIR [--mode M --seed S --people N --days D] [--threads T] [--every DAYS] [--keep N] [--stop-at DAY]"); std::process::exit(2) };
     if get("--world").as_deref() == Some("wild") || (get("--mode").is_none() && fv_mind_lab::wild::harness::is_wild(std::path::Path::new(&dir))) {
         let mut o = fv_mind_lab::wild::harness::Opts::new(dir);
-        if let Some(m) = get("--mode") { o.spec = Some(fv_mind_lab::wild::sim::Spec::new(&m, num("--seed").unwrap_or(1), num("--days").unwrap_or(90) as u32)); }
+        if let Some(m) = get("--mode") { o.spec = Some(fv_mind_lab::wild::sim::Spec::new(&fv_mind_lab::wild::sim::expand_mode(&m), num("--seed").unwrap_or(1), num("--days").unwrap_or(90) as u32)); }
         o.threads = num("--threads").unwrap_or(1).max(1) as usize;
         if let Some(e) = num("--every") { o.every = e.max(1) as u32; }
         if let Some(k) = num("--keep") { o.keep = k.max(1) as usize; }

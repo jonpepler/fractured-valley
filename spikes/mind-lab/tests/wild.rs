@@ -3,7 +3,7 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, NOTE3, R, R_PARTS};
 use fv_mind_lab::wild::world::Cause;
 use fv_mind_lab::wild::world::TICK;
 
@@ -20,6 +20,94 @@ fn r_modes() -> [String; 5] { [format!("{MODE}+{R_PARTS}"), format!("{MODE}+{R_P
 fn r4_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+cap24+bfast")] }
 /// Note 07's R5 in the small world, both schedules, as R4's.
 fn r5_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+cap24+bfast")] }
+/// Note 08's R6 in the small world, both schedules, as R5's.
+fn r6_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+cap24+bfast")] }
+
+#[test]
+fn named_modes_never_change() {
+    // Note 08: a named mode's meaning is fixed; new behaviour is a new part under a new name.
+    use fv_mind_lab::wild::sim::expand_mode as x;
+    let r3c = "once+sight+rh0+cons+free+grow+chores+lakes+touch+desperate+food2+fire2+knowwater+jobs+wellfetch+larder+hunt2+rest+empty+fire3+larder2+flee2+hunters+judge+dark+rest2+hunters2+fedsplit";
+    let r4 = format!("{r3c}+arousal2+births+winter+rest3+cap220");
+    let r5 = format!("{r4}+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2");
+    assert_eq!(x("R3C"), r3c);
+    assert_eq!(x("R4"), r4);
+    assert_eq!(x("R4C"), format!("{r3c}+births+winter+rest3+cap220"));
+    assert_eq!(x("R5"), r5);
+    assert_eq!(x("R5C"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2"));
+    assert_eq!(x("R6"), format!("{r5}+digest+ages+store3+hunters3"));
+    assert_eq!(x("R6C"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3"));
+}
+
+#[test]
+fn r6_is_r5_and_its_parts() {
+    assert_eq!(fv_mind_lab::wild::sim::r6(), format!("{}+{FIXES8}", fv_mind_lab::wild::sim::r5()));
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r6());
+    assert!(s.sw.digest && s.sw.ages && s.sw.store3 && s.sw.hunters3 && s.bridge.store3 && s.bridge.hunters3 && s.uses8());
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r5());
+    assert!(!s.sw.digest && !s.sw.ages && !s.sw.store3 && !s.sw.hunters3 && !s.bridge.store3 && !s.bridge.hunters3 && !s.uses8());
+}
+
+#[test]
+fn a_well_fed_body_refills_its_reserves_to_the_set_point() {
+    // Note 08 (`digest`): reserves rise while the short-term store is more than half full, and stop
+    // at the set point; without it they never rise. Energy only moves within the body.
+    use fv_mind_lab::wild::world::{Switches, World, FAT_SET, FED_CAP};
+    for digest in [false, true] {
+        let mut w = World::build(1, Switches { digest, fire: false, predators: false, ..Switches::default() }, (300, 240));
+        let i = w.add_body(30_000, 30_000, 0, false);
+        w.bodies[i].fat = 200_000_000; w.bodies[i].e0 = w.bodies[i].fed + w.bodies[i].fat;
+        let mut peak = 0;
+        for t in 0..(40 * 86_400 / TICK) {
+            // Well fed: the short-term store topped up each hour, as eating would (the books see it eaten).
+            // (And watered, through the books too.)
+            if t % 15 == 0 { let b = &mut w.bodies[i]; let add = FED_CAP * 9 / 10 - b.fed; if add > 0 { b.fed += add; b.eaten += add; } b.drunk += b.dry as i64; b.dry = 0; }
+            w.step(&mut [], &mut |_, _| None);
+            peak = peak.max(w.bodies[i].fat);
+        }
+        let b = &w.bodies[i];
+        assert!(b.alive);
+        assert_eq!(w.gaps().0, 0, "the energy books");
+        if digest {
+            assert!(b.fat > 280_000_000, "reserves rose to {} MJ", b.fat / 1_000_000);
+            assert!(peak <= FAT_SET, "and stopped at the set point ({} MJ)", peak / 1_000_000);
+        } else { assert!(b.fat <= 200_000_000, "without digestion reserves never rise"); }
+    }
+}
+
+#[test]
+fn villages_are_founded_with_children_and_elders() {
+    // Note 08 (`ages`): the founding pyramid, every child with a mother of its village who was 16
+    // to 42 at its birth (where the village has one), carried while small.
+    use fv_mind_lab::wild::world::{founding_age, ADULT_D, NOBODY};
+    let mut ages: Vec<i32> = (0..2000u64).map(|i| founding_age(1, i, i % 25, 25)).collect();
+    ages.sort();
+    let under15 = ages.iter().filter(|&&a| a < 15 * 365).count();
+    let over60 = ages.iter().filter(|&&a| a >= 60 * 365).count();
+    assert!((700..=860).contains(&under15), "{under15} of 2000 under 15");
+    assert!((70..=130).contains(&over60), "{over60} of 2000 over 60");
+    let s = Sim::build(&Spec::new(&fv_mind_lab::wild::sim::r6(), 1, 1));
+    let w = &s.w;
+    let (mut kids, mut with_mother) = (0, 0);
+    for i in 0..s.folk.len() {
+        if !w.bodies[i].alive || w.bodies[i].wanderer { continue; }
+        if w.age(i) < 16 * 365 {
+            kids += 1;
+            let m = w.ext3.mother[i];
+            if m == NOBODY { continue; }
+            let mi = (0..s.folk.len()).find(|&j| w.ext3.uid[j] == m).unwrap();
+            assert_eq!(w.bodies[mi].village, w.bodies[i].village);
+            if w.ext3.female[mi] && (16 * 365..=42 * 365).contains(&(w.age(mi) - w.age(i))) { with_mother += 1; }
+            if w.carried(i) { assert_eq!(w.ext3.carer[i] as usize, mi, "a small child is carried by its mother"); }
+            if w.age(i) < ADULT_D { assert_eq!(s.folk[i].mental.ext.job, fv_mind_lab::wild::bridge::JOB_CHILD); }
+        }
+        assert!(w.ext3.life[i] > w.age(i), "nobody founded past their lifespan");
+    }
+    assert!(kids > 40 && with_mother * 10 >= kids * 9, "{with_mother} of {kids} children with a mother of the right age");
+    // R5 founds adults only.
+    let s = Sim::build(&Spec::new(&fv_mind_lab::wild::sim::r5(), 1, 1));
+    assert!((0..s.folk.len()).all(|i| !s.w.bodies[i].alive || s.w.age(i) >= 16 * 365));
+}
 
 #[test]
 fn r5_is_r4_and_its_parts() {
@@ -104,6 +192,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(r_modes());
     ms.extend(r4_modes());
     ms.extend(r5_modes());
+    ms.extend(r6_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -118,6 +207,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(r_modes());
     modes.extend(r4_modes());
     modes.extend(r5_modes());
+    modes.extend(r6_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -176,7 +266,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -280,7 +370,15 @@ fn pinned() {
     for part in FIXES7.split('+') { assert_ne!(run(&format!("{r4}+{part}")), base, "{part} is hashed when on"); }
     assert_eq!(p[10].1, PIN_R5, "note 07 R5 pin (the arousal schedule)");
     assert_eq!(p[11].1, PIN_R5_COARSE, "note 07 R5 coarse pin");
+    // Note 08's parts (on R5), each hashed when on.
+    let r5 = format!("{r4}+{FIXES7}");
+    let base = run(&r5);
+    for part in FIXES8.split('+') { assert_ne!(run(&format!("{r5}+{part}")), base, "{part} is hashed when on"); }
+    assert_eq!(p[12].1, PIN_R6, "note 08 R6 pin (the arousal schedule)");
+    assert_eq!(p[13].1, PIN_R6_COARSE, "note 08 R6 coarse pin");
 }
+const PIN_R6: u64 = 0xa4d4ba84171b1ce8;
+const PIN_R6_COARSE: u64 = 0x3c64d40e81208043;
 const PIN_R5: u64 = 0x5df2d816f7b89c49;
 const PIN_R5_COARSE: u64 = 0x1b2c752347880012;
 const PIN_R4: u64 = 0x37f9779eaa6067e2;
@@ -318,4 +416,25 @@ fn a_walk_finds_its_way_round_a_lake() {
         if tried >= 5 { return; }
     } }
     assert!(tried > 0, "no lake to walk round in this world");
+}
+
+#[test]
+fn a_village_shares_what_it_knows_of_its_nut_trees() {
+    // Note 08 (`store3`): a sighting of a village's nut tree near home by anyone of the village
+    // reaches every living villager's copy, with the village's goal by its size.
+    let mut s = Sim::build(&Spec::new(&fv_mind_lab::wild::sim::r6(), 1, 2));
+    s.run_days(1, 2);
+    let nv = s.vtrees.len();
+    assert!(s.vtrees.iter().all(|t| !t.is_empty()), "every village has nut trees near home");
+    assert!(s.x8.pool.iter().any(|p| !p.is_empty()), "someone judged a tree");
+    for i in 0..s.folk.len() {
+        let v = s.home[i] as usize;
+        if v >= nv || !s.w.bodies[i].alive { continue; }
+        let x = &s.folk[i].ext4;
+        let told: Vec<u64> = x.told.iter().map(|t| match s.w.resolve(t.0) { Some(fv_mind_lab::wild::world::Target::Place(q)) => s.w.places[q].key, _ => 0 }).collect();
+        let pool: Vec<u64> = s.x8.pool[v].iter().map(|e| e.0).collect();
+        assert_eq!(told, pool, "slot {i} knows what its village knows");
+        let alive = (0..s.folk.len()).filter(|&j| s.w.bodies[j].alive && s.home[j] as usize == v).count() as i32;
+        assert_eq!(x.goal, alive * fv_mind_lab::wild::sim::STORE3_PER);
+    }
 }

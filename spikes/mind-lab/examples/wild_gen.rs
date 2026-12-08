@@ -4,11 +4,13 @@
 //! Per month: alive (children, infants), births, deaths by cause (and of infants and children),
 //! places in play per person-month, habits grown, places in a mind's map, trips, new stranger
 //! pairs, the larders' stores, cost per person-year, checkpoint size and memory; then beliefs:
-//! how far children's beliefs are from their mothers' at birth and now.
+//! how far children's beliefs are from their mothers' at birth and now. Note 08: per month, women
+//! of 16 to 42 and those with reserves for a child, adults' reserves, each village's larder, and
+//! deaths by cause with how far from home.
 //! `cargo run --release --example wild_gen -- RUN_DIR`
 use fv_mind_lab::wild::save::load;
 use fv_mind_lab::wild::sim::{belief_gap, Sim};
-use fv_mind_lab::wild::world::{What, ADULT_D};
+use fv_mind_lab::wild::world::{What, ADULT_D, BIRTH_FAT};
 use std::collections::HashMap;
 
 fn med(v: &mut [f64]) -> f64 { if v.is_empty() { return 0.0; } v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[v.len() / 2] }
@@ -52,6 +54,9 @@ fn main() {
     let mut wx: Vec<String> = vec![];
     let mut prev4: Option<fv_mind_lab::wild::world::Ext4> = None;
     let mut deaths_seen = 0usize;
+    // Note 08: the reserves, births and larders table.
+    let mut rb: Vec<String> = vec![];
+    let mut deaths_seen8 = 0usize;
     for (day, path) in &cks {
         let bytes = std::fs::read(path).unwrap();
         let s = load(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display())).sim;
@@ -98,6 +103,8 @@ fn main() {
         // Beliefs: each living child whose mother is alive, against her now.
         for &i in &alive {
             if s.w.age(i) >= ADULT_D { continue; }
+            // (Only children born in the run: founders' children, `ages`, were founded, not born.)
+            if s.w.ext3.born[i] < 0 { continue; }
             let mu = x.mother[i];
             if let Some(m) = (0..s.folk.len()).find(|&j| s.w.bodies[j].alive && x.uid[j] == mu) {
                 let (gl, gp) = belief_gap(&s.folk[i], &s.folk[m]);
@@ -131,6 +138,27 @@ fn main() {
                 new.len(), far, med(&mut km), cold.len(), cold_wet, cold_asleep, cold_far, med(&mut ckm)));
             prev4 = Some(x4.clone());
         }
+        {
+            let w = &s.w;
+            let women: Vec<usize> = alive.iter().copied().filter(|&i| !w.bodies[i].wanderer && x.female[i] && (16 * 365..=42 * 365).contains(&w.age(i))).collect();
+            let able = women.iter().filter(|&&i| w.bodies[i].fat >= BIRTH_FAT).count();
+            let mut fat: Vec<f64> = alive.iter().filter(|&&i| w.adult(i) && !w.bodies[i].wanderer).map(|&i| w.bodies[i].fat as f64 / 1e6).collect();
+            fat.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let p10 = fat.get(fat.len() / 10).copied().unwrap_or(0.0);
+            let lard: Vec<String> = w.places[w.made0..].iter().filter(|q| matches!(q.what, What::Larder(_))).map(|q| format!("{:.0}", q.amount as f64 / 1e3)).collect();
+            let elders = alive.iter().filter(|&&i| w.age(i) >= 50 * 365).count();
+            // Deaths this month by cause, with the median km from home (`wstats`).
+            let mut cause = String::new();
+            if w.sw.wstats {
+                let new: Vec<_> = x.deaths.iter().zip(w.ext4.died_at.iter()).skip(deaths_seen8).collect();
+                deaths_seen8 = x.deaths.len().min(w.ext4.died_at.len());
+                for (c, nm) in [(1u8, "hunger"), (2, "thirst"), (0, "cold"), (4, "predator"), (5, "old")] {
+                    let mut km: Vec<f64> = new.iter().filter(|d| d.0.cause == c).map(|d| d.1.dist_m as f64 / 1000.0).collect();
+                    if !km.is_empty() { cause += &format!("{nm} {} ({:.1} km) ", km.len(), med(&mut km)); }
+                }
+            }
+            rb.push(format!("| {} | {} | {} | {} of {} | {:.0} / {:.0} | {} | {} |", day / 30, alive.len(), elders, able, women.len(), med(&mut fat.clone()), p10, lard.join(" / "), cause.trim()));
+        }
         prev = Some(now); prev_day = *day; prev_alive = alive.len();
         last = Some(s);
     }
@@ -138,6 +166,8 @@ fn main() {
         println!("\n| month | region wind mean m/s | median | gale hours | wind at huts m/s | air at huts °C | rain h / snow h a hut | frost h a hut | hearth hours lit a day (mean of villages) | deaths (more than 2 km from the hut, median km) | cold deaths (wet over half, asleep, far, median km) |\n|---|---|---|---|---|---|---|---|---|---|---|");
         for r in &wx { println!("{r}"); }
     }
+    println!("\n| month | alive | 50 and over | women 16–42 with reserves for a child | adults' reserves MJ (median / 10th pct) | larders by village MJ | deaths this month by cause (median km from home) |\n|---|---|---|---|---|---|---|");
+    for r in &rb { println!("{r}"); }
     let Some(s) = last else { return };
     let x = &s.w.ext3;
     println!("\nbirths {} (blocked for want of a slot {}), deaths {}; slots {}", x.births.len(), x.blocked, x.deaths.len(), s.folk.len());

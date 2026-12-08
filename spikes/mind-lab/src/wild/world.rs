@@ -212,8 +212,21 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     pub wind2: bool, pub snow: bool, pub soak2: bool, pub hearth2: bool, pub store2: bool, pub kin2: bool, pub lethal2: bool, pub wstats: bool,
     /// `lakes2` (with `lakes`): a walk blocked by water goes round it by a way found on the ground
     /// (`land_path`, `Follow`); with no way round, or after `LAKE_FOLLOW_MAX`, it fails.
-    pub lakes2: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false } } }
+    pub lakes2: bool,
+    /// Long-sims note 08 (the review of note 07), each off by default and hashed only when on:
+    /// `digest` (a body rule, scaffolding): energy in the short-term store above half of
+    /// `FED_CAP` moves into reserves at up to `DIGEST_J_H` a hour (by size) while reserves are
+    /// below `FAT_SET` (by size). Before it, reserves only grew when a meal overflowed the store,
+    /// which a meal never did, so reserves could only fall.
+    /// `ages` (founding): villages are founded with an age pyramid (`founding_age`): children,
+    /// adults and a few elders, each child under 16 with a mother of its village who carries it
+    /// while it is small, instead of adults of 16 to 50 only.
+    /// `store3` (with `store2`; the autumn store, a hand-written practice, 12.39): see
+    /// `wild::sim::Sim::store3_tick` and `bridge::BridgeCfg::store3`.
+    /// `hunters3` (with `hunters`): the hunting practice works by any daylight, as the other
+    /// practices do since note 07 (`bridge::DAYLIGHT`).
+    pub digest: bool, pub ages: bool, pub store3: bool, pub hunters3: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -230,7 +243,7 @@ impl Hash for Switches {
         if self.winter { 0x24u8.hash(h); }
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
-        for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f)] { if on { tag.hash(h); } }
+        for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33)] { if on { tag.hash(h); } }
     }
 }
 
@@ -422,6 +435,9 @@ pub struct World {
     pub ext2: Ext2,
     pub ext3: Ext3,
     pub ext4: Ext4,
+    /// `ages`, while founding (never saved or hashed): the next body's place in its village's
+    /// founding and the village's size, for `founding_age`.
+    pub found_age: Option<(u64, u64)>,
 }
 
 pub const BUCKET: i32 = 8;
@@ -501,7 +517,7 @@ impl World {
         let ext2 = Ext2 { herd_tired: if sw.hunt2 { vec![0; herds.len()] } else { vec![] }, ..Ext2::default() };
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
-            ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() } }
+            ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -518,7 +534,11 @@ impl World {
         let i = self.bodies.len();
         let pace = 1150 + roll(self.seed, i as u64, 0, 0xba1, 201) as i32;
         let fed = FED_CAP * (500 + roll(self.seed, i as u64, 0, 0xba2, 400) as i64) / 1000;
-        let fat = 250_000_000 + roll(self.seed, i as u64, 0, 0xba3, 100_000_000) as i64;
+        let mut fat = 250_000_000 + roll(self.seed, i as u64, 0, 0xba3, 100_000_000) as i64;
+        // (`ages`: a founder's age by the pyramid, by its place in its village's founding; a
+        // child's reserves by its size.)
+        let age = if self.sw.ages && self.sw.births && !wanderer { Some(self.found_age.map_or(20 * 365, |(j, n)| founding_age(self.seed, i as u64, j, n))) } else { None };
+        if let Some(a) = age { if a < ADULT_D { fat = fat * (100 + 900 * a as i64 / ADULT_D as i64) / 1000; } }
         let dry = roll(self.seed, i as u64, 0, 0xba4, 1200) as i32;
         self.bodies.push(Body { x, y, alive: true, died: None, pace, village, face: face(self.seed, 0xface, i as u64), wanderer, fed, fat, dry, core: 37_000, wet: 0, dirt: 0, pain: 0, wounds: 0, burn: 0,
             asleep: false, slept_at: 0, carry: 0, act: Act::Stay, moved: (0, 0), posture: super::sense::Posture::Still, skin_w: 0, danger: Danger::default(), peak: Danger::default(), outcomes: vec![], seen: vec![], smelt: [0; 4], fed_at: self.t,
@@ -534,7 +554,11 @@ impl World {
             let u = i as u64;
             let x = &mut self.ext3;
             x.uid.push(i as u32); x.female.push(hash(self.seed, u, 0, 0x5e8) % 2 == 0);
-            x.born.push(-(16 * 365 + roll(self.seed, u, 0, 0xa9e, 34 * 365) as i32)); x.life.push(lifespan(self.seed, u));
+            match age {
+                // (`ages`: an elder lives on for 1 to 10 years more at least, whatever the draw.)
+                Some(a) => { x.born.push(-a); x.life.push(lifespan(self.seed, u).max(a + 365 + roll(self.seed, u, 0, 0x11ff, 9 * 365) as i32)); }
+                None => { x.born.push(-(16 * 365 + roll(self.seed, u, 0, 0xa9e, 34 * 365) as i32)); x.life.push(lifespan(self.seed, u)); }
+            }
             x.last_birth.push(-(roll(self.seed, u, 0, 0xb1c, 1278) as i32)); x.carer.push(NOBODY); x.mother.push(NOBODY); x.logged.push(false);
             x.next_uid = x.next_uid.max(i as u32 + 1);
         }
@@ -1461,6 +1485,12 @@ impl World {
         b.burnt_j += j;
         let from_fed = j.min(b.fed);
         b.fed -= from_fed; b.fat -= j - from_fed;
+        // (`digest`: what is eaten beyond half the short-term store goes into reserves, up to the
+        // set point; energy moves within the body, so the books are unchanged.)
+        if self.sw.digest {
+            let mv = (b.fed - FED_CAP / 2).min(DIGEST_J_H * TICK as i64 / HOUR as i64 * size / 1000).min(FAT_SET * size / 1000 - b.fat);
+            if mv > 0 { b.fed -= mv; b.fat += mv; }
+        }
         // Water.
         let loss_ml = ((7 + sweat + if running { 10 } else if walked > 0 { 3 } else { 0 }) as i64 * sw / 1000) as i32;
         b.dry += loss_ml; b.lost += loss_ml as i64;
@@ -1866,6 +1896,28 @@ pub const CARE_D: i32 = 3 * 365;
 pub const ADULT_D: i32 = 12 * 365;
 /// A lifespan (days): 55 to 80 years (foragers who reach adulthood mostly die at 55–80).
 pub fn lifespan(seed: u64, uid: u64) -> i32 { 55 * 365 + roll(seed, uid, 0, 0x11fe, 25 * 365) as i32 }
+/// Note 08 (`digest`): reserves are refilled from the short-term store up to this (J, at adult
+/// size: about 8 kg of body fat at 37 MJ a kg, a lean forager's), at up to `DIGEST_J_H` a hour
+/// (about 6 MJ a day at most; the store refills by eating, which hunger then asks for).
+pub const FAT_SET: i64 = 300_000_000;
+pub const DIGEST_J_H: i64 = 250_000;
+/// Note 08 (`ages`): the founding age pyramid, as bands of years and the share of people in each
+/// (per mille). Foragers' populations are young: about 40% under 15, about 5% over 60 (Howell,
+/// *Demography of the Dobe !Kung*, 1979, ch. 2; Gurven and Kaplan, "Longevity among
+/// hunter-gatherers", *Population and Development Review* 33, 2007, tables 1 and 3; Hill and
+/// Hurtado, *Ache Life History*, 1996, ch. 4). Here 39% are under 15 and 5% are 60 to 69.
+pub const AGE_BANDS: [(i32, i32, i32); 7] = [(0, 5, 140), (5, 12, 190), (12, 16, 80), (16, 30, 220), (30, 45, 200), (45, 60, 120), (60, 70, 50)];
+/// `ages`: the age (days) of the `j`th of `n` founders of a village: spread evenly through the
+/// pyramid by its place (so every village has its shape), the exact age within the band by chance.
+pub fn founding_age(seed: u64, i: u64, j: u64, n: u64) -> i32 {
+    let q = ((j * 1000 + roll(seed, i, 0, 0xa9f, 1000)) / n.max(1)) as i32;
+    let mut acc = 0;
+    for &(lo, hi, share) in &AGE_BANDS {
+        if q < acc + share { return lo * 365 + roll(seed, i, 0, 0xaa0, ((hi - lo) * 365) as u64) as i32; }
+        acc += share;
+    }
+    60 * 365
+}
 /// Note 07 (`wind2`): the region's mean wind (dm/s) over the year: `WIND_MEAN.0` less
 /// `WIND_MEAN.1` per mille of `summer` (about 3.3 m/s at midsummer, 5.7 m/s at midwinter), and
 /// `WIND_WET` more while it rains. Inland at 50° N, mean 10 m winds are about 3–5 m/s in the

@@ -118,7 +118,17 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     pub store2: bool,
     /// Note 07 (`wake2`, 12.44): a need close to killing counts (wakes a sleeper, beats sleep) only
     /// if the mind knows a way to meet it that it can reach in the time left (`Mind::knows_way`).
-    pub wake2: bool }
+    pub wake2: bool,
+    /// Note 08 (`store3`, with `store2`; the autumn store, a hand-written practice, 12.39): what
+    /// the village knows of its nut trees is shared (`MentalExt4::told`: the trees near home where
+    /// anyone of the village saw nuts, or saw none, in the last `TOLD_DAYS`), and a storer goes
+    /// to the nearest tree with nuts by it, not only by its own sightings; the goal is the
+    /// village's (`MentalExt4::goal`, by its size); and in a village without a well, water
+    /// carriers (while the hut's water store was last seen at least half full) and hunters with
+    /// no herd close enough to stalk join the store (`MentalExt4::joins`).
+    pub store3: bool,
+    /// Note 08 (`hunters3`): the hunting practice works by any daylight (`DAYLIGHT`).
+    pub hunters3: bool }
 
 /// Note 03: jobs (seeded per person with `jobs`).
 pub const JOB_NONE: u8 = 0;
@@ -179,6 +189,22 @@ impl Hash for MentalExt3 {
         0x5eu8.hash(h); self.nuts_seen.hash(h); self.stack.hash(h); self.bare.hash(h);
     }
 }
+/// Note 08 (`store3`): the store's shared knowledge, given to each villager by the world-side
+/// practice (`wild::sim`): nut trees near home that someone of the village judged in the last
+/// `TOLD_DAYS` (their nuts then, and where they are in my map), sorted by handle; the village's
+/// store goal (larder units); whether I join the store though my job is another's; and the
+/// version of the village's knowledge this copy is of (empty, hashing nothing, in other modes).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt4 { pub told: Vec<(Handle, u16, i64, i64)>, pub goal: i32, pub joins: bool, pub ver: u32 }
+impl Hash for MentalExt4 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt4::default() { return; }
+        0x6eu8.hash(h); self.told.hash(h); self.goal.hash(h); self.joins.hash(h); self.ver.hash(h);
+    }
+}
+/// `store3`: sightings older than this many days aren't passed on.
+pub const TOLD_DAYS: u32 = 20;
+
 /// `soak2`: standing at water washes only at this air temperature or more (tenths of °C).
 pub const WASH_WARM: i16 = 150;
 /// `hearth2`: tenders keep the home hearth stocked to this many kg, and fetch wood within
@@ -260,7 +286,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// Note 04's added state (`MentalExt2`).
     pub ext2: MentalExt2,
     /// Note 07's added state (`MentalExt3`).
-    pub ext3: MentalExt3 }
+    pub ext3: MentalExt3,
+    /// Note 08's added state (`MentalExt4`).
+    pub ext4: MentalExt4 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -716,9 +744,16 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
     let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
     if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f); }
-    if cfg.winter && v.mental.round.is_none() && matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE) { act = store_food(v, act, f, cfg.store2); }
-    if f.body.skin { act = carry_water(v, act, f); }
-    if cfg.hunters && v.mental.ext.job == JOB_HUNTER { act = hunt_practice(v, act, f, cfg.hunters2); }
+    // (`store3`: in a village without a well, carriers, while the hut's water store was last seen
+    // at least half full, and hunters join the store; a hunter's practice still goes for a herd
+    // close enough to stalk.)
+    let joins = cfg.store3 && v.ext4.joins && match v.mental.ext.job {
+        JOB_CARRIER => f.body.water_ml == 0 && v.mental.known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0).all(|k| k.look.water.is_some_and(|x| x >= 500)),
+        JOB_HUNTER => true, _ => false };
+    if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE))) { act = store_food(v, act, f, cfg.store2, cfg.store3); }
+    // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
+    if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f); }
+    if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3); }
     act = wander(v, act, f);
     if cfg.arousal2 { v.ext2.rule_act = act != mind_act; }
     // Night falls on the body: some hours into the dark, a body not fleeing, eating or drinking
@@ -832,12 +867,17 @@ fn tend_home(v: &mut Villager, act: Act, f: &Feed) -> Act {
 /// walks to the nearest nut tree it knows that wasn't last seen bare (trees within
 /// `STORE_REACH` of home only). A nut tree is told by its
 /// look (a leafy tree, size 3); nuts only show in autumn, so the practice needs no calendar.
-fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool) -> Act {
+/// (`store3`, note 08: the goal is the village's, by its size; nuts are about when the village
+/// knows of a tree near home with nuts seen on it lately (`MentalExt4::told`) as well as by my own
+/// sightings; I go to the nearest such tree.)
+fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST;
     let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
     if !free || f.body.carrying_g > 0 || f.body.water_ml > 0 || f.body.meat_kj > 0 { return act; }
     let m = &mut v.mental;
     let seen = &v.ext3.nuts_seen;
+    // (`store3`: a tree the village told of is near home, wherever my map puts it.)
+    let told_of = |h: Handle| three && v.ext4.told.binary_search_by_key(&h, |x| x.0).is_ok();
     let larder = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 1 && k.id == crate::village::runs::BUSH0;
     if f.body.nuts_kj > 0 {
         // (`store2`: a load is gathered whole, a mouthful a tick, while a tree in reach has nuts
@@ -845,7 +885,7 @@ fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool) -> Act {
         // mouthful home as soon as the mind's next think came.)
         if two && (f.body.nuts_kj as i32) < NUT_LOAD_KJ && (f.light.level as i32) >= DAYLIGHT {
             let home = (ORIGIN * CELL, ORIGIN * CELL);
-            if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= 20 && k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3 && k.look.fruit.is_some_and(|x| x > 0) && dist(k.x - home.0, k.y - home.1) <= STORE_REACH).min_by_key(|k| (k.secs, k.h)) {
+            if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= 20 && k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3 && k.look.fruit.is_some_and(|x| x > 0) && (dist(k.x - home.0, k.y - home.1) <= STORE_REACH || told_of(k.h))).min_by_key(|k| (k.secs, k.h)) {
                 m.stats.chores += 1;
                 return Act::PickUp(k.h);
             }
@@ -857,10 +897,11 @@ fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool) -> Act {
     // (`store2`: "by day" is any daylight, `DAYLIGHT`, as a short, overcast autumn day still is.)
     if (f.light.level as i32) < if two { DAYLIGHT } else { 300 } { return act; }
     // (`store2`: what is put by for winter counts towards the goal.)
-    if m.known.iter().filter(larder).any(|k| k.look.fruit.is_some_and(|x| x as i32 + if two { k.look.water.unwrap_or(0) as i32 } else { 0 } >= STORE_GOAL)) { return act; }
+    let goal = if three && v.ext4.goal > 0 { v.ext4.goal } else { STORE_GOAL };
+    if m.known.iter().filter(larder).any(|k| k.look.fruit.is_some_and(|x| x as i32 + if two { k.look.water.unwrap_or(0) as i32 } else { 0 } >= goal)) { return act; }
     // (Nut trees within reach of home only: a day's gathering, and home by night.)
     let home = (ORIGIN * CELL, ORIGIN * CELL);
-    let tree = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3 && dist(k.x - home.0, k.y - home.1) <= STORE_REACH;
+    let tree = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3 && (dist(k.x - home.0, k.y - home.1) <= STORE_REACH || told_of(k.h));
     if let Some(k) = m.known.iter().filter(|k| k.view && k.look.fruit.is_some_and(|x| x > 0)).filter(tree).min_by_key(|k| (k.secs, k.h)) {
         m.stats.chores += 1;
         return if (k.secs as i64) <= 20 { Act::PickUp(k.h) } else { Act::WalkTo(k.h) };
@@ -870,8 +911,22 @@ fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool) -> Act {
     // that wasn't last seen bare.
     // (`store2`: by the last sighting that could judge it, not one from too far off to see nuts.)
     let last = |k: &Known| -> Option<u16> { if two { seen.binary_search_by_key(&k.h, |x| x.0).ok().map(|q| seen[q].1) } else { k.look.fruit } };
-    if !m.known.iter().filter(tree).any(|k| last(k).is_some_and(|x| x > 0)) { return act; }
     let me = m.me;
+    if three {
+        // (`store3`: the nearest tree with nuts by the village's word or my own last sighting, unless
+        // the village's word, newer, is that it's bare.)
+        let told = &v.ext4.told;
+        let word = |h: Handle| told.binary_search_by_key(&h, |x| x.0).ok().map(|q| told[q].1);
+        let mut best: Option<(i64, Handle)> = told.iter().filter(|t| t.1 > 0).map(|t| (dist(t.2 - me.0, t.3 - me.1), t.0)).min();
+        for k in m.known.iter().filter(tree).filter(|k| last(k).is_some_and(|x| x > 0) && word(k.h) != Some(0)) {
+            let c = (dist(k.x - me.0, k.y - me.1), k.h);
+            if best.is_none_or(|b| c < b) { best = Some(c); }
+        }
+        let Some((_, h)) = best else { return act };
+        m.stats.chores += 1;
+        return Act::WalkTo(h);
+    }
+    if !m.known.iter().filter(tree).any(|k| last(k).is_some_and(|x| x > 0)) { return act; }
     if let Some(k) = m.known.iter().filter(tree).filter(|k| last(k) != Some(0)).min_by_key(|k| (dist(k.x - me.0, k.y - me.1), k.h)) { m.stats.chores += 1; return Act::WalkTo(k.h); }
     act
 }
@@ -915,7 +970,8 @@ fn carry_water(v: &mut Villager, act: Act, f: &Feed) -> Act {
 /// Fleeing, eating, drinking, sleep, and a walk while thirst is pressing come first.
 /// (`hunters2`, note 05: hunger as well as thirst leaves the mind's own walks alone, and meat goes
 /// only to the larder its founding named as its village's, `BUSH0`.)
-fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool) -> Act {
+/// (`hunters3`, note 08: by any daylight, `DAYLIGHT`, as the other practices.)
+fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || (two && v.mental.needs[1] >= HUNT_THIRST);
     let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
     if !free { return act; }
@@ -926,7 +982,7 @@ fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool) -> Act {
         m.stats.chores += 1;
         return if ld.view && (ld.secs as i64) <= 20 { Act::PutDown } else { Act::WalkTo(ld.h) };
     }
-    if f.light.level < 300 { return act; }
+    if (f.light.level as i32) < if three { DAYLIGHT } else { 300 } { return act; }
     if let Some(k) = m.known.iter().filter(|k| k.view && k.look.stuff == Stuff::Meat && k.look.fruit.is_some_and(|x| x > 0)).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return if (k.secs as i64) <= 20 { Act::PickUp(k.h) } else { Act::WalkTo(k.h) }; }
     let herd = |k: &&Known| k.look.stuff == Stuff::Fur && !k.look.fangs;
     // A herd close enough to stalk: go for it. Farther off, it can't be run down: walk towards it.
@@ -978,6 +1034,7 @@ impl Villager {
         self.mental.hash(&mut h);
         self.ext2.hash(&mut h);
         self.ext3.hash(&mut h);
+        self.ext4.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

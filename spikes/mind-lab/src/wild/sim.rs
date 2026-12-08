@@ -79,6 +79,8 @@ impl Setup {
     pub fn uses6(&self) -> bool { self.sw.births || self.sw.winter }
     /// Does this mode use note 07's added state (measures, the storers' and tenders' memory)?
     pub fn uses7(&self) -> bool { self.sw.wstats || self.bridge.store2 || self.bridge.hearth2 || self.sw.lakes2 }
+    /// Does this mode use note 08's added state (the store's shared knowledge; saved only then)?
+    pub fn uses8(&self) -> bool { self.sw.store3 }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
@@ -124,6 +126,10 @@ impl Setup {
                 "kin2" => s.sw.kin2 = true,
                 "wstats" => s.sw.wstats = true,
                 "lakes2" => s.sw.lakes2 = true,
+                "digest" => s.sw.digest = true,
+                "ages" => s.sw.ages = true,
+                "store3" => { s.sw.store3 = true; s.bridge.store3 = true; }
+                "hunters3" => { s.sw.hunters3 = true; s.bridge.hunters3 = true; }
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
@@ -231,7 +237,24 @@ pub struct Sim {
     pub sizes: Vec<usize>,
     /// Note 06 (`births`): measures of people whose slots newborns took (hashed and saved only then).
     pub gen: Gen,
+    /// Note 08 (`store3`): what each village knows of its nut trees (hashed and saved only then).
+    pub x8: Ext8,
+    /// `store3`: each village's nut trees near home, as (place key, place), sorted by key (rebuilt
+    /// from the spec, never saved).
+    pub vtrees: Vec<Vec<(u64, usize)>>,
 }
+
+/// Note 08 (`store3`, a hand-written practice, 12.39: villagers tell each other where the nuts
+/// are): per village, the last judged sighting by anyone of the village of each of its nut trees
+/// near home (place key, nuts then, world day), sorted by key, and a version that moves when it
+/// changes; the world day the villagers' copies were last renewed.
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Ext8 { pub pool: Vec<Vec<(u64, u16, u32)>>, pub ver: Vec<u32>, pub day: u32 }
+/// `store3`: the store's goal for each person of the village (larder units of 1.5 MJ: 0.4 GJ),
+/// and the nut trees counted as the village's (within this many metres of its hut, about the
+/// storers' `bridge::STORE_REACH`).
+pub const STORE3_PER: i32 = 267;
+pub const STORE3_TREES_M: i64 = 5_000;
 
 /// Note 06: what the measures held for people whose slots were taken by newborns (so totals
 /// stay whole): meals, drinks, warm ticks, trips, bites, stranger pairs.
@@ -282,12 +305,24 @@ pub fn r4_coarse() -> String { format!("{}+{FIXES6}+{CAP4}", r3_coarse()) }
 pub const FIXES7: &str = "wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2";
 pub fn r5() -> String { format!("{}+{FIXES7}", r4()) }
 pub fn r5_coarse() -> String { format!("{}+{FIXES7}", r4_coarse()) }
+/// Note 08's fixes (12.44, the review of note 07), each a mode part: reserves refilled from what
+/// is eaten (`digest`, a body rule), villages founded with an age pyramid (`ages`), the autumn
+/// store using what the village knows, with a goal by village size and more hands in villages
+/// without a well (`store3`, a hand-written practice), and hunters working by any daylight
+/// (`hunters3`). **R6** is R5 + these; `R6C` on the coarse tick.
+///
+/// **Named modes are fixed from note 08 on:** what R5, R6 and the rest expand to never changes
+/// (`tests/wild.rs` holds each one's expansion as text); new behaviour comes as a new part and a
+/// new name.
+pub const FIXES8: &str = "digest+ages+store3+hunters3";
+pub fn r6() -> String { format!("{}+{FIXES8}", r5()) }
+pub fn r6_coarse() -> String { format!("{}+{FIXES8}", r5_coarse()) }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), _ => return label.to_string() };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), _ => return label.to_string() };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 
@@ -312,10 +347,13 @@ impl Sim {
             let (hx, hy) = (w.places[w.huts[k].0].x, w.places[w.huts[k].0].y);
             for j in 0..sizes[k] {
                 let (dx, dy) = (roll(seed, k as u64, j as u64, 0x5e1, 41) as i32 - 20, roll(seed, k as u64, j as u64, 0x5e2, 41) as i32 - 20);
+                // (`ages`: the founder's place in its village, for its age.)
+                if s.sw.ages { w.found_age = Some((j as u64, sizes[k] as u64)); }
                 w.add_body(hx + dx, hy + dy, k as u8, false);
                 home.push(k as u8);
             }
         }
+        w.found_age = None;
         for j in 0..nw {
             let k = j % nv;
             let (hx, hy) = (w.places[w.huts[k].0].x, w.places[w.huts[k].0].y);
@@ -334,8 +372,9 @@ impl Sim {
         let n = w.bodies.len();
         let faces: Vec<(u32, u32)> = (0..n).map(|i| (w.bodies[i].face, i as u32)).collect();
         let sp = crate::people::species::village_people_rh2(n, true, s.cfg.rhythms, !s.cfg.rh_bare);
-        let fv: Vec<(Vec<Vec<i32>>, Vec<Vec<i32>>)> = (0..nv).map(|k| feelings(village_seed(seed, k), sizes[k])).collect();
+        let mut fv: Vec<(Vec<Vec<i32>>, Vec<Vec<i32>>)> = (0..nv).map(|k| feelings(village_seed(seed, k), sizes[k])).collect();
         let starts: Vec<usize> = (0..nv).map(|k| sizes[..k].iter().sum()).collect();
+        if s.sw.ages && s.sw.births { found_kin(&mut w, &starts, &sizes, &mut fv); }
         let mut folk: Vec<Villager> = (0..n).map(|i| found(&w, &s, seed, i, i, &home, &starts, &sizes, &fv, &faces, &sp, None)).collect();
         for i in founders..n { home[i] = UNBORN; folk[i].mental.dead = true; }
         // Water-carriers carry a skin (in a village that carries its water).
@@ -344,7 +383,14 @@ impl Sim {
             trips: vec![0; n], visiting: vec![-1; n], fire_days: vec![0; n], pred_days: vec![0; n], cold_days: vec![0; n], today: vec![0; n], stranger_today: vec![false; n],
             flee_mind: vec![0; n], fed_g: vec![0; n], lit: vec![0; n], lit_failed: vec![0; n], day: w.day(),
             fed_meat_kj: if s.fedsplit { vec![0; n] } else { vec![] }, fed_water_ml: if s.fedsplit { vec![0; n] } else { vec![] } };
-        Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default() }
+        // (`store3`: each village's nut trees near home.)
+        let vtrees: Vec<Vec<(u64, usize)>> = if s.sw.store3 { (0..nv).map(|k| {
+            let hut = &w.places[w.huts[k].0];
+            let mut t: Vec<(u64, usize)> = (0..w.made0).filter(|&q| matches!(w.places[q].what, What::Plant(2)) && dist((w.places[q].x - hut.x) as i64, (w.places[q].y - hut.y) as i64) <= STORE3_TREES_M).map(|q| (w.places[q].key, q)).collect();
+            t.sort_unstable(); t
+        }).collect() } else { vec![] };
+        let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
+        Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees }
     }
 
     pub fn day(&self) -> u32 { ((self.w.t - world::START) / DAY_S) as u32 }
@@ -364,6 +410,7 @@ impl Sim {
         let feeds: Vec<(Feed, Vec<(Handle, super::sense::Felt, super::sense::Look)>, [u16; 4])> = par_map(n, threads, order, |i| feed::build(w, i));
         let mut fs: Vec<Feed> = Vec::with_capacity(n);
         for (i, (f, view, smelt)) in feeds.into_iter().enumerate() { feed::delivered(&mut self.w, i, view, smelt); fs.push(f); }
+        if self.setup.sw.store3 { self.store3_tick(&fs); }
         let t1 = std::time::Instant::now();
         let cfg = self.setup.bridge;
         let alive: Vec<bool> = self.w.bodies.iter().map(|b| b.alive).collect();
@@ -462,6 +509,7 @@ impl Sim {
         for v in &self.folk { v.state_hash().hash(&mut h); }
         self.meas.hash(&mut h);
         if self.setup.uses6() { self.gen.hash(&mut h); self.home.hash(&mut h); }
+        if self.setup.uses8() { self.x8.hash(&mut h); }
         h.finish()
     }
 }
@@ -573,6 +621,81 @@ impl Sim {
         for x in [&mut m.bites, &mut m.meals, &mut m.drinks, &mut m.warm, &mut m.stranger_days, &mut m.trips, &mut m.fire_days, &mut m.pred_days, &mut m.cold_days, &mut m.flee_mind, &mut m.lit, &mut m.lit_failed] { x[slot] = 0; }
         m.ate_last[slot] = false; m.visiting[slot] = -1; m.today[slot] = 0; m.stranger_today[slot] = false; m.fed_g[slot] = 0;
         if !m.fed_meat_kj.is_empty() { m.fed_meat_kj[slot] = 0; m.fed_water_ml[slot] = 0; }
+    }
+}
+
+impl Sim {
+    /// Note 08 (`store3`, a hand-written practice, 12.39: villagers tell each other where the nuts
+    /// are), each tick before minds think: every judged sighting (close enough to make out nuts)
+    /// of one of its village's nut trees by anyone of the village goes into the village's
+    /// knowledge; each villager's copy (`bridge::MentalExt4`) is renewed when that changes and
+    /// once a day: the trees seen in the last `TOLD_DAYS` days with their nuts then and where
+    /// they are in its map, the village's goal by its size, and whether it joins the store (in a
+    /// village without a well).
+    fn store3_tick(&mut self, fs: &[Feed]) {
+        let day = self.w.day();
+        let nv = self.vtrees.len();
+        for (i, f) in fs.iter().enumerate() {
+            let v = self.home[i] as usize;
+            if v >= nv || !self.w.bodies[i].alive { continue; }
+            for e in &f.events {
+                let (h, look) = match e { super::sense::Sensed::Appeared { h, look, .. } | super::sense::Sensed::Changed { h, look } => (*h, *look), _ => continue };
+                let (Some(fr), Stuff::Leaf, 3) = (look.fruit, look.stuff, look.size) else { continue };
+                if self.vtrees[v].binary_search_by_key(&h.0, |x| x.0).is_err() { continue; }
+                let p = &mut self.x8.pool[v];
+                match p.binary_search_by_key(&h.0, |x| x.0) {
+                    Ok(q) => if (p[q].1, p[q].2) != (fr, day) { p[q] = (h.0, fr, day); self.x8.ver[v] += 1; },
+                    Err(q) => { p.insert(q, (h.0, fr, day)); self.x8.ver[v] += 1; }
+                }
+            }
+        }
+        let daily = self.x8.day != day;
+        let mut alive = vec![0i32; nv];
+        for i in 0..self.folk.len() { if self.w.bodies[i].alive && (self.home[i] as usize) < nv { alive[self.home[i] as usize] += 1; } }
+        for i in 0..self.folk.len() {
+            let v = self.home[i] as usize;
+            if v >= nv || !self.w.bodies[i].alive { continue; }
+            if !daily && self.folk[i].ext4.ver == self.x8.ver[v] { continue; }
+            let (hut, _) = self.w.huts[v];
+            let o = (self.w.places[hut].x, self.w.places[hut].y);
+            let pace = self.w.bodies[i].pace;
+            let told: Vec<(super::sense::Handle, u16, i64, i64)> = self.x8.pool[v].iter().filter(|e| e.2 + bridge::TOLD_DAYS >= day).map(|e| {
+                let q = self.vtrees[v][self.vtrees[v].binary_search_by_key(&e.0, |x| x.0).unwrap()].1;
+                let (x, y) = mental(o, pace, self.w.places[q].x, self.w.places[q].y);
+                (super::sense::Handle(e.0), e.1, x, y)
+            }).collect();
+            let joins = self.setup.sw.wells != 0 && !world::village_well(self.spec.seed, self.setup.sw.wells, v);
+            let x = &mut self.folk[i].ext4;
+            x.told = told; x.goal = alive[v] * STORE3_PER; x.joins = joins; x.ver = self.x8.ver[v];
+        }
+        self.x8.day = day;
+    }
+}
+
+/// Note 08 (`ages`): founding children's kin. Each founder under 16 gets a mother of its village:
+/// a woman who was 16 to 42 at its birth, preferring one with no other child within two years
+/// of it, then one with fewer children, then one nearest 26 at its birth (with none such, any
+/// adult woman of the village, then any adult). She carries it while it is small, her last birth
+/// is her youngest child's, and the two feel towards each other as a newborn and its mother do.
+fn found_kin(w: &mut World, starts: &[usize], sizes: &[usize], fv: &mut [(Vec<Vec<i32>>, Vec<Vec<i32>>)]) {
+    const Y: i32 = 365;
+    for (k, (&st, &n)) in starts.iter().zip(sizes.iter()).enumerate() {
+        let age: Vec<i32> = (st..st + n).map(|i| w.age(i)).collect();
+        let mut kids: Vec<Vec<i32>> = vec![vec![]; n];
+        for c in 0..n {
+            if age[c] >= 16 * Y { continue; }
+            let woman = |m: usize| m != c && w.ext3.female[st + m] && age[m] >= 16 * Y;
+            let fits = |m: usize| (16 * Y..=42 * Y).contains(&(age[m] - age[c]));
+            let pick = (0..n).filter(|&m| woman(m) && fits(m)).min_by_key(|&m| (kids[m].iter().any(|&a| (a - age[c]).abs() < 2 * Y), kids[m].len(), (age[m] - age[c] - 26 * Y).abs(), m))
+                .or_else(|| (0..n).filter(|&m| woman(m)).min_by_key(|&m| (kids[m].len(), m)))
+                .or_else(|| (0..n).filter(|&m| m != c && age[m] >= 16 * Y).min_by_key(|&m| (kids[m].len(), m)));
+            let Some(m) = pick else { continue };
+            kids[m].push(age[c]);
+            let x = &mut w.ext3;
+            x.mother[st + c] = x.uid[st + m]; x.carer[st + c] = (st + m) as u32;
+            x.last_birth[st + m] = if kids[m].len() == 1 { -age[c] } else { x.last_birth[st + m].max(-age[c]) };
+            fv[k].0[c][m] = KIN_WARM; fv[k].1[c][m] = KIN_TRUST; fv[k].0[m][c] = KIN_WARM; fv[k].1[m][c] = KIN_TRUST;
+        }
     }
 }
 
@@ -826,9 +949,11 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.exhausted_sleeps = s.rest2;
     p.m.cfg.lethal_wakes = s.rest3;
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
-    let job = if let Some(o) = over { o.job } else if !s.know.jobs || wanderer { bridge::JOB_NONE } else {
+    // (`ages`: a founder still a child has no job yet; adults take jobs in turn.)
+    let job = if let Some(o) = over { o.job } else if s.sw.ages && !wanderer && !w.adult(i) { bridge::JOB_CHILD } else if !s.know.jobs || wanderer { bridge::JOB_NONE } else {
         let carries = s.sw.wells != 0 && !world::village_well(seed, s.sw.wells, k);
-        match (i - starts[k]) % 5 { 0 => if carries { bridge::JOB_CARRIER } else { bridge::JOB_HUNTER }, 1 => bridge::JOB_WOOD, 2 => bridge::JOB_FIRE, 3 => bridge::JOB_HUNTER, _ => if carries { bridge::JOB_CARRIER } else { bridge::JOB_NONE } }
+        let pos = if s.sw.ages { (starts[k]..i).filter(|&j| w.adult(j)).count() } else { i - starts[k] };
+        match pos % 5 { 0 => if carries { bridge::JOB_CARRIER } else { bridge::JOB_HUNTER }, 1 => bridge::JOB_WOOD, 2 => bridge::JOB_FIRE, 3 => bridge::JOB_HUNTER, _ => if carries { bridge::JOB_CARRIER } else { bridge::JOB_NONE } }
     };
     // A third know where the home herd winters (hunters, with `jobs`, all do).
     let herd = (0..w.herds.len()).min_by_key(|&q| (dist((w.herds[q].winter.0 - o.0) as i64, (w.herds[q].winter.1 - o.1) as i64), q)).unwrap();
@@ -876,6 +1001,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
             if let Some(c) = camp { m.store.add_link(t, c, lt::ASSOC, NIGHT_SEED, 0); }
         }
     }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default() }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default() }
 }
 
