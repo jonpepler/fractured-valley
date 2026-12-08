@@ -3,7 +3,7 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, NOTE3, R, R_PARTS};
 use fv_mind_lab::wild::world::Cause;
 use fv_mind_lab::wild::world::TICK;
 
@@ -24,6 +24,8 @@ fn r5_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arou
 fn r6_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+cap24+bfast")] }
 /// Note 09's R7B in the small world, both schedules.
 fn r7b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9B}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9B}+cap24+bfast")] }
+/// Note 09's R7D in the small world, both schedules.
+fn r7d_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+cap24+bfast")] }
 /// Note 09's R7 in the small world, both schedules, as R6's.
 fn r7_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast")] }
 
@@ -45,6 +47,8 @@ fn named_modes_never_change() {
     assert_eq!(x("R7C"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range+orphans"));
     assert_eq!(x("R7B"), format!("{r5}+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range2+orphans"));
     assert_eq!(x("R7BC"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range2+orphans"));
+    assert_eq!(x("R7D"), format!("{r5}+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3"));
+    assert_eq!(x("R7DC"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3"));
     // (Parts are never renamed either: `fetch` is note 03's carried water, so orphans are `orphans`.)
     assert_eq!(fv_mind_lab::wild::sim::Setup::of("fetch").sw.wells, 2);
 }
@@ -205,6 +209,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(r6_modes());
     ms.extend(r7_modes());
     ms.extend(r7b_modes());
+    ms.extend(r7d_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -222,6 +227,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(r6_modes());
     modes.extend(r7_modes());
     modes.extend(r7b_modes());
+    modes.extend(r7d_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -280,7 +286,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -399,7 +405,13 @@ fn pinned() {
     assert_ne!(run(&format!("{r6}+range2")), base, "range2 is hashed when on");
     assert_eq!(p[16].1, PIN_R7B, "note 09 R7B pin (the arousal schedule)");
     assert_eq!(p[17].1, PIN_R7B_COARSE, "note 09 R7B coarse pin");
+    for part in ["range3", "lakes3+shore3"] { assert_ne!(run(&format!("{r6}+{part}")), base, "{part} is hashed when on"); }
+    assert_ne!(run(&format!("{r6}+lakes3+shore3")), run(&format!("{r6}+lakes3")), "shore3 is hashed when on");
+    assert_eq!(p[18].1, PIN_R7D, "note 09 R7D pin (the arousal schedule)");
+    assert_eq!(p[19].1, PIN_R7D_COARSE, "note 09 R7D coarse pin");
 }
+const PIN_R7D: u64 = 0x5550a727d5da384f;
+const PIN_R7D_COARSE: u64 = 0xa4d23d64a3925ac6;
 const PIN_R7B: u64 = 0xc640881fca3dac6d;
 const PIN_R7B_COARSE: u64 = 0x2335177aec456eb2;
 const PIN_R7: u64 = 0xffa95da931230a51;
@@ -473,35 +485,46 @@ fn r7_is_r6_and_its_parts() {
     assert!(s.sw.lakes3 && s.sw.pace2 && s.sw.range && s.sw.orphans && s.bridge.refused && s.bridge.onway && s.uses9());
     let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r6());
     assert!(!s.sw.lakes3 && !s.sw.pace2 && !s.sw.range && !s.sw.orphans && !s.bridge.refused && !s.bridge.onway && !s.uses9());
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r7d());
+    assert!(s.sw.lakes3 && s.sw.shore3 && !s.sw.range2 && s.sw.range3 && s.sw.orphans && s.bridge.refused && s.bridge.onway && s.uses9());
     let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r7b());
     assert!(s.sw.lakes3 && s.sw.pace2 && !s.sw.range && s.sw.range2 && s.sw.orphans && s.bridge.refused && s.bridge.onway && s.uses9());
 }
 
 #[test]
 fn small_children_stay_by_an_adult_who_feeds_them() {
-    // Note 09 (`range2`): over days of R7B, children of 3 to 8 are never far beyond `CHILD_RANGE`
-    // of an adult of their village, and what keepers give balances what children get.
-    use fv_mind_lab::wild::world::{CARE_D, CHILD_RANGE, KEEP_D};
-    let mut s = Sim::build(&Spec::new(&fv_mind_lab::wild::sim::r7b(), 1, 6));
-    let order: Vec<usize> = (0..s.folk.len()).collect();
-    let (mut kids, mut worst) = (0, 0i64);
-    for t in 0..(6 * 86_400 / TICK) {
-        s.step(2, &order);
-        if t % 15 != 0 { continue; }
-        let w = &s.w;
-        for i in 0..w.bodies.len() {
-            let b = &w.bodies[i];
-            if !b.alive || b.wanderer || !(CARE_D..KEEP_D).contains(&w.age(i)) { continue; }
-            kids += 1;
-            let d = (0..w.bodies.len()).filter(|&j| w.bodies[j].alive && !w.bodies[j].wanderer && w.bodies[j].village == b.village && w.adult(j))
-                .map(|j| (((w.bodies[j].x - b.x) as f64).hypot((w.bodies[j].y - b.y) as f64)) as i64).min().unwrap_or(0);
-            worst = worst.max(d);
+    // Note 09 (`range2`, `range3`): over days of R7B and R7D, children of 3 to 8 are never far
+    // beyond `CHILD_RANGE` of an adult of their village (R7D: or of home, its keepers within
+    // `KEEP_HOME` of it, and never farther than that from home), and what keepers give balances
+    // what children get.
+    use fv_mind_lab::wild::world::{CARE_D, CHILD_RANGE, KEEP_D, KEEP_HOME};
+    for (mode, home) in [(fv_mind_lab::wild::sim::r7b(), false), (fv_mind_lab::wild::sim::r7d(), true)] {
+        let mut s = Sim::build(&Spec::new(&mode, 1, 6));
+        let order: Vec<usize> = (0..s.folk.len()).collect();
+        let (mut kids, mut worst) = (0, 0i64);
+        for t in 0..(6 * 86_400 / TICK) {
+            s.step(2, &order);
+            if t % 15 != 0 { continue; }
+            let w = &s.w;
+            for i in 0..w.bodies.len() {
+                let b = &w.bodies[i];
+                if !b.alive || b.wanderer || !(CARE_D..KEEP_D).contains(&w.age(i)) { continue; }
+                kids += 1;
+                let hut = &w.places[w.huts[b.village as usize].0];
+                let dd = |x: i32, y: i32| (((x - b.x) as f64).hypot((y - b.y) as f64)) as i64;
+                let near_home = |j: usize| !home || (((w.bodies[j].x - hut.x) as f64).hypot((w.bodies[j].y - hut.y) as f64)) as i64 <= KEEP_HOME;
+                let d = (0..w.bodies.len()).filter(|&j| w.bodies[j].alive && !w.bodies[j].wanderer && w.bodies[j].village == b.village && w.adult(j) && near_home(j))
+                    .map(|j| dd(w.bodies[j].x, w.bodies[j].y)).min().unwrap_or(i64::MAX);
+                // (R7D: a child whose keeper went beyond `KEEP_HOME` is walked home, so it is never
+                // farther from home than a keeper may be, and a little more.)
+                worst = worst.max(if home { if dd(hut.x, hut.y) <= KEEP_HOME + CHILD_RANGE { 0 } else { d.min(dd(hut.x, hut.y)) } } else { d });
+            }
         }
+        assert!(kids > 100, "children of 3 to 8 seen {kids} times");
+        assert!(worst <= CHILD_RANGE + 600, "{mode}: a child of 3 to 8 was {worst} m from its anchors");
+        assert_eq!(s.w.birth_gap(), (0, 0), "keepers' books");
+        assert_eq!(s.w.gaps().0, 0, "the energy books");
     }
-    assert!(kids > 100, "children of 3 to 8 seen {kids} times");
-    assert!(worst <= CHILD_RANGE + 600, "a child of 3 to 8 was {worst} m from every adult of its village");
-    assert_eq!(s.w.birth_gap(), (0, 0), "keepers' books");
-    assert_eq!(s.w.gaps().0, 0, "the energy books");
 }
 
 #[test]
@@ -672,4 +695,38 @@ fn an_orphaned_small_child_is_fetched() {
     assert!(s.w.x9.fetches >= 1);
     assert!(s.w.x9.fetched >= 1, "the child was picked up (alive: {})", s.w.bodies[kid].alive);
     assert_eq!(s.w.x9.fetch[kid], NOBODY);
+}
+
+#[test]
+fn by_a_lake_one_drinks_from_its_own_shore() {
+    // Note 09 (`shore3`): sent to a place of a lake that is on another piece of land, a body walks
+    // to the nearest place of the same lake on its own land and stands there, by the water,
+    // instead of following the shore until the walk is refused.
+    use fv_mind_lab::wild::sense::{Act, Do, Outcome};
+    use fv_mind_lab::wild::world::{land_pieces, lake_pieces, Switches, What, World, MAP, NO_LAND};
+    let sw = Switches { lakes: true, lakes2: true, lakes3: true, shore3: true, fire: false, predators: false, ..Default::default() };
+    let w0 = World::build(1, sw, MAP);
+    let tr = w0.terrain.clone();
+    let (land, lakes) = (land_pieces(&tr), lake_pieces(&tr));
+    let lake_of = |p: usize| { let (x, y) = (p as i32 % tr.w, p as i32 / tr.w); [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().find_map(|&(dx, dy)| { let k = tr.idx(x + dx, y + dy); (tr.water[k] == 2).then(|| lakes[k]) }) };
+    let shore: Vec<(usize, usize)> = (0..w0.made0).filter(|&q| matches!(w0.places[q].what, What::Lake(_))).map(|q| (q, tr.patch_of(w0.places[q].x, w0.places[q].y))).filter(|&(_, p)| land[p] != NO_LAND).collect();
+    // Two places of one lake on different pieces of land.
+    let (a, b) = shore.iter().flat_map(|&a| shore.iter().map(move |&b| (a, b))).find(|&(a, b)| land[a.1] != land[b.1] && lake_of(a.1).is_some() && lake_of(a.1) == lake_of(b.1)).expect("a lake between two pieces of land");
+    let mut w = World::build(1, sw, MAP);
+    let (sx, sy) = (w.places[a.0].x + 20, w.places[a.0].y);
+    let i = w.add_body(sx, sy, 0, false);
+    let act = Act::WalkTo(w.handle_of_place(b.0));
+    let mut refused = 0;
+    for _ in 0..(2 * 86_400 / fv_mind_lab::wild::world::TICK) {
+        { let bd = &mut w.bodies[i]; bd.drunk += bd.dry as i64; bd.dry = 0; let add = 20_000_000 - bd.fed; if add > 0 { bd.fed += add; bd.eaten += add; } }
+        let mut dos: Vec<Option<Do>> = vec![None; w.bodies.len()];
+        dos[i] = Some(Do { act, say: None });
+        w.step(&mut dos, &mut |_, _| None);
+        refused += w.bodies[i].outcomes.iter().filter(|o| matches!(o, Outcome::Refused(_))).count();
+        w.bodies[i].outcomes.clear();
+    }
+    let bd = &w.bodies[i];
+    assert_eq!(refused, 0, "not refused");
+    let near = (0..w.made0).filter(|&q| matches!(w.places[q].what, What::Lake(_))).map(|q| (((w.places[q].x - bd.x) as f64).hypot((w.places[q].y - bd.y) as f64)) as i64).min().unwrap();
+    assert!(near <= 300, "stands by a place of the lake ({near} m)");
 }
