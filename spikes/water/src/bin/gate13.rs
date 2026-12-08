@@ -43,16 +43,21 @@ struct Sum {
     prof4: BTreeMap<i64, Vec<(i64, i64, i64)>>,
     cost: f64,
     args: String,
+    /// WO14: the generator's version word and water, and the condensed total (µg, −1 if not saved).
+    word: String,
+    condensed: i128,
 }
 
 fn load(path: &str) -> Sum {
     let txt = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let mut s = Sum { name: path.rsplit('/').next().unwrap().trim_end_matches(".txt").to_string(), dx: 0, n: 0, onset: (-1, -1), rain: BTreeMap::new(), cwp: BTreeMap::new(), cores: vec![], cores4: vec![], prof: BTreeMap::new(), prof4: BTreeMap::new(), cost: f64::NAN, args: String::new() };
+    let mut s = Sum { name: path.rsplit('/').next().unwrap().trim_end_matches(".txt").to_string(), dx: 0, n: 0, onset: (-1, -1), rain: BTreeMap::new(), cwp: BTreeMap::new(), cores: vec![], cores4: vec![], prof: BTreeMap::new(), prof4: BTreeMap::new(), cost: f64::NAN, args: String::new(), word: "—".into(), condensed: -1 };
     for line in txt.lines() {
         let mut it = line.split_whitespace();
         let tag = it.next().unwrap_or("");
         match tag {
             "args" => s.args = line[5..].to_string(),
+            "genword" => s.word = it.collect::<Vec<_>>().join(" "),
+            "processes" => s.condensed = it.next().unwrap().parse().unwrap(),
             "grid" => { let v: Vec<i64> = it.map(|x| x.parse().unwrap()).collect(); s.dx = v[0]; s.n = v[1] as usize }
             "cost" => { let v: Vec<f64> = it.map(|x| x.parse().unwrap()).collect(); s.cost = v[1] }
             _ => {
@@ -154,7 +159,7 @@ fn main() {
     let thr_pct = { let mut v = rm.mm.clone(); pct(&mut v, 0.9) };
     let ws = [1usize, 3, 5, 9, 15];
     println!("gate13: reference {} ({}), compared at {} on {:.1} m columns ({}², {:.0} km²)", r.name, r.args, hm(t_end), dxc as f64 / 1000.0, rm.n, km2);
-    let header = "| run | cloud | rain | mean mm | max | median | p90 | ≥1 mm | ≥5 mm | ≥10 mm | 5-mm cells /100 km², diam km | FSS 1 mm (1,3,5,9,15) | FSS 5 mm | FSS top 10 % | cores /100 km² on own grid (all, w>5) | cores /100 km² on the 409.6 m grid (all, w>5) | core diam km | core w p50/p90/max m/s | max cloud cover %, at km | low cloud (< 3 km) cover %, at km | µs/km²/tick |";
+    let header = "| run | cloud | rain | mean mm | max | median | p90 | ≥1 mm | ≥5 mm | ≥10 mm | 5-mm cells /100 km², diam km | FSS 1 mm (1,3,5,9,15) | FSS 5 mm | FSS top 10 % | cores /100 km² on own grid (all, w>5) | cores /100 km² on the 409.6 m grid (all, w>5) | core diam km | core w p50/p90/max m/s | max cloud cover %, at km | low cloud (< 3 km) cover %, at km | µs/km²/tick | condensed Mt | generator word |";
     if md { println!("{header}"); println!("|{}", "---|".repeat(header.matches('|').count() - 1)) }
     for s in std::iter::once(&r).chain(runs.iter()) {
         let m = meas(s, dxc, t_end);
@@ -205,8 +210,8 @@ fn main() {
         };
         let (cov, zk) = best(1e9);
         let (lcov, lz) = best(3.0);
-        let row = format!("| {} | {} | {} | {:.2} | {:.1} | {:.2} | {:.2} | {:.0} % | {:.0} % | {:.0} % | {:.1}, {:.2} | {} | {} | {} | {:.1}, {:.1} | {:.1}, {:.1} | {:.2} | {:.1}/{:.1}/{:.1} | {:.0}, {:.2} | {:.0}, {:.2} | {:.3} |",
-            s.name, hm(s.onset.0), hm(s.onset.1), mean, mx, med, p90, share(1.0), share(5.0), share(10.0), rc as f64 / km2 * 100.0, rdiam, fs(1.0), fs(5.0), fs_pct, own.0, own.1, per100, per100s, cdiam, w50, w90, wmx, cov, zk, lcov, lz, s.cost);
+        let row = format!("| {} | {} | {} | {:.2} | {:.1} | {:.2} | {:.2} | {:.0} % | {:.0} % | {:.0} % | {:.1}, {:.2} | {} | {} | {} | {:.1}, {:.1} | {:.1}, {:.1} | {:.2} | {:.1}/{:.1}/{:.1} | {:.0}, {:.2} | {:.0}, {:.2} | {:.3} | {} | {} |",
+            s.name, hm(s.onset.0), hm(s.onset.1), mean, mx, med, p90, share(1.0), share(5.0), share(10.0), rc as f64 / km2 * 100.0, rdiam, fs(1.0), fs(5.0), fs_pct, own.0, own.1, per100, per100s, cdiam, w50, w90, wmx, cov, zk, lcov, lz, s.cost, if s.condensed < 0 { "—".to_string() } else { format!("{:.2}", s.condensed as f64 / 1e18) }, s.word);
         if md { println!("{row}") } else { println!("{}", row.replace(" | ", "  ")) }
     }
     if !md { println!("columns: {header}") }

@@ -31,12 +31,41 @@ fn wk_theta(z: f64) -> f64 { if z <= 12_000.0 { 300.0 + 43.0 * (z / 12_000.0).po
 fn wk_rh(z: f64) -> f64 { if z <= 12_000.0 { 1.0 - 0.75 * (z / 12_000.0).powf(1.25) } else { 0.25 } }
 
 pub fn build(dx: i64, n: usize, seed: u64, start_h: f64, qmax: f64, rest: bool) -> (Shower, Vec<i64>) {
+    let (sh, g, _) = build_word(dx, n, seed, start_h, qmax, rest);
+    (sh, g)
+}
+
+/// `build`, with the version word of the terrain and water it sampled
+/// (`water::wx14::gen_word`).
+pub fn build_word(dx: i64, n: usize, seed: u64, start_h: f64, qmax: f64, rest: bool) -> (Shower, Vec<i64>, String) {
     // Terrain: the generator sampled every 102.4 m (1 024 cells of 10 cm).
     let s = (dx / 102_400) as usize;
     let gen = generator(seed);
     // Water: the painted global level by default (what the WO10 and WO13
     // references used); `--water-rest` takes the generator's water at rest.
-    let lat = if rest { sample(&gen, 0, 0, n * s, 1_024) } else { sample_painted(&gen, 0, 0, n * s, 1_024) };
+    // WO14: the generator's water at rest is slow to sample since WO12
+    // (fv-core's lake tiles: minutes for 16 km), so a sampled lattice is kept
+    // in `$FV_LATTICE_CACHE` (if set) and reused; the version word is
+    // recomputed from what is loaded.
+    let cache = std::env::var("FV_LATTICE_CACHE").ok().map(|d| format!("{d}/lat_s{seed}_n{}_{}.bin", n * s, if rest { "rest" } else { "painted" }));
+    let lat = match cache.as_ref().and_then(|p| std::fs::read(p).ok()) {
+        Some(b) => {
+            let v: Vec<i64> = b.chunks(8).map(|c| i64::from_le_bytes(c.try_into().unwrap())).collect();
+            let m = v.len() / 2;
+            println!("lattice from {}", cache.as_ref().unwrap());
+            water::terrain::Lattice { n: n * s, dx: 1_024 * fv_core::substance::CELL_MM, ground: v[..m].to_vec(), water: v[m..].to_vec() }
+        }
+        None => {
+            let lat = if rest { sample(&gen, 0, 0, n * s, 1_024) } else { sample_painted(&gen, 0, 0, n * s, 1_024) };
+            if let Some(p) = &cache {
+                let b: Vec<u8> = lat.ground.iter().chain(&lat.water).flat_map(|v| v.to_le_bytes()).collect();
+                std::fs::write(format!("{p}.tmp"), b).unwrap();
+                std::fs::rename(format!("{p}.tmp"), p).unwrap();
+            }
+            lat
+        }
+    };
+    let word = water::wx14::gen_word(&lat.ground, &lat.water);
     let mut grid = Grid::from_samples(n, n, s, &lat.ground, dx, (s * s).max(1), s.max(1));
     let sample_area = 102_400i64 * 102_400;
     let mut ground = vec![0i64; n * n];
@@ -76,7 +105,7 @@ pub fn build(dx: i64, n: usize, seed: u64, start_h: f64, qmax: f64, rest: bool) 
     let wet: Vec<i64> = ground.iter().map(|&h| 300 + 700 * (hmax - h) / (hmax - hmin).max(1)).collect();
     let t0 = (start_h * 3_600_000.0) as i64;
     let sh = Shower::new(air, grid, &ground, &wet, 288_150, t0);
-    (sh, ground)
+    (sh, ground, word)
 }
 
 fn main() {
@@ -93,9 +122,29 @@ fn main() {
     // their peak w each minute, cloud profile), see `water::wx13`.
     let mut saver = arg(&args, "--save").map(|p| water::wx13::Saver::create(&p));
     let dt_max = if dx >= 409_600 { 15_000 } else { 4_000 };
-    let (mut sh, ground) = build(dx, n, seed, start_h, qmax, args.iter().any(|a| a == "--water-rest"));
+    let rest = args.iter().any(|a| a == "--water-rest");
+    let (mut sh, ground, word) = build_word(dx, n, seed, start_h, qmax, rest);
+    // WO14: the version word of the terrain and water this run starts from.
+    println!("generator word {word} (seed {seed}, water {})", if rest { "at rest" } else { "painted" });
+    // `--dump-s DIR`: WO14's fields for the cloud scheme's fit (`wx14::dump_s`)
+    // every 5 min from 11:00 to 11:30.
+    let dump_dir = arg(&args, "--dump-s");
+    if let Some(d) = &dump_dir { std::fs::create_dir_all(d).unwrap() }
+    let mut next_dump = 11 * 3_600_000i64;
     if let Some(v) = arg(&args, "--qc0") { sh.air.moist.as_mut().unwrap().qc0 = v.parse().unwrap() }
     if let Some(v) = arg(&args, "--sgs") { sh.air.moist.as_mut().unwrap().sgs_width = v.parse().unwrap() }
+    // `--cloud-pdf B1,B2,…`: WO14's statistical cloud scheme (`moist3d::SgsCloud`),
+    // half-widths ‰ of q_s per `--cloud-bin` ‰ of z_i (100), uniform unless
+    // `--cloud-tri`; z_i where θ_v first exceeds the lowest air's by `--cloud-dthv` mK (500).
+    if let Some(v) = arg(&args, "--cloud-pdf") {
+        let tab: Vec<i64> = v.split(',').map(|x| x.parse().unwrap()).collect();
+        let bin: i64 = arg(&args, "--cloud-bin").map(|v| v.parse().unwrap()).unwrap_or(100);
+        let dthv: i64 = arg(&args, "--cloud-dthv").map(|v| v.parse().unwrap()).unwrap_or(500);
+        let tri = args.iter().any(|a| a == "--cloud-tri");
+        println!("statistical cloud scheme on: {} PDF, half-width ‰ of q_s per {bin} ‰ of z_i {tab:?}, z_i at θ_v + {dthv} mK", if tri { "triangular" } else { "uniform" });
+        let sc = water::moist3d::SgsCloud::new(&sh.air, tri, tab, bin, dthv, 500_000);
+        sh.air.moist.as_mut().unwrap().sgs_cloud = Some(sc);
+    }
     // `--mom1`: WO7's first-order momentum advection, for the cost trade.
     if args.iter().any(|a| a == "--mom1") { sh.air.mom2 = false }
     // `--ground`: WO10's surface energy balance, infiltration and snowmelt
@@ -171,7 +220,7 @@ fn main() {
     let end = sh.t + (hours * 3_600_000.0) as i64;
     let mut next_report = sh.t;
     let mut next_save = sh.t + 3_600_000;
-    if let Some(sv) = saver.as_mut() { sv.raw(&format!("grid {dx} {n} {nz}")); sv.raw(&format!("args {}", args[1..].join(" "))) }
+    if let Some(sv) = saver.as_mut() { sv.raw(&format!("grid {dx} {n} {nz}")); sv.raw(&format!("args {}", args[1..].join(" "))); sv.raw(&format!("genword {word} {}", if rest { "rest" } else { "painted" })) }
     let mut frame = 0usize;
     if let Some(d) = &frames { std::fs::create_dir_all(d).unwrap() }
     let wall = Instant::now();
@@ -207,6 +256,13 @@ fn main() {
         assert!(sh.grid.m.iter().chain(&sh.soil.w).chain(&sh.frost.snow).all(|&v| v >= 0), "negative water on the ground");
         let qcmax = sh.air.qc.iter().zip(&sh.air.m).map(|(&c, &m)| if m > 0 { c as i128 * 1_000_000 / m as i128 } else { 0 }).max().unwrap();
         if first_cloud.is_none() && qcmax >= 100 { first_cloud = Some(sh.t); println!("first cloud (q_c ≥ 0.1 g/kg) at {}", hm(sh.t)) }
+        if let Some(d) = &dump_dir {
+            if sh.t >= next_dump && next_dump <= 11 * 3_600_000 + 1_800_000 {
+                water::wx14::dump_s(&sh.air, sh.moist(), sh.t, &format!("{d}/s_{}.bin", sh.t / 60_000));
+                println!("dumped s at {}", hm(sh.t));
+                next_dump += 300_000;
+            }
+        }
         if first_rain.is_none() && mo.to_ground_m > 0 { first_rain = Some(sh.t); println!("first precipitation on the ground at {}", hm(sh.t)) }
         // Updraft cores at ~3 km every simulated minute after 11:00 (report only).
         if sh.t >= 11 * 3_600_000 && sh.t / 60_000 != (sh.t - dt) / 60_000 {
@@ -285,7 +341,12 @@ fn main() {
     let ns_solve = sh.air.ns_solve as f64 / steps as f64 / cells;
     let ns_air = sh.air.ns_total as f64 / steps as f64 / cells - ns_moist;
     let mo = sh.moist().books;
-    if let Some(sv) = saver.as_mut() { sv.raw(&format!("cost {ns_cell:.1} {per_tick_km2:.4}")); sv.flush() }
+    if let Some(sv) = saver.as_mut() {
+        sv.raw(&format!("cost {ns_cell:.1} {per_tick_km2:.4}"));
+        // WO14: process totals, µg (condensed is the cloud scheme's gate).
+        sv.raw(&format!("processes {} {} {} {} {} {}", mo.condensed, mo.cloud_evap, mo.auto, mo.accr, mo.rain_evap, sh.books.landed_m));
+        sv.flush()
+    }
     println!("done: {steps} steps (mean {:.1} s), wall {:.1} s; {:.0} ns per cell-step; {:.3} µs per km² per 50 ms tick; solve {:.2} cycles/step (max {max_cap}); books exact every step",
         dt_mean / 1000.0, wall.elapsed().as_secs_f64(), ns_cell, per_tick_km2, sh.air.iters_total as f64 / sh.air.steps as f64);
     println!("per cell-step: pressure solve {ns_solve:.0} ns, rest of the dynamics {:.0} ns, moisture (buoyancy, saturation, Kessler, fall) {ns_moist:.0} ns, surface and ground {:.0} ns", ns_air - ns_solve, ns_cell - ns_air - ns_moist);

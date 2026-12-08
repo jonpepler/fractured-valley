@@ -15,6 +15,12 @@ const DX: i64 = 409_600;
 /// `soil_wet` ‰ of field capacity, the ground on with its slab at the
 /// lowest air's temperature + `dt_slab` mK, restored toward `t_deep`.
 fn ground_box(n: usize, theta: &dyn Fn(f64) -> f64, rh: i64, water_um: i64, soil_wet: i64, t0: i64, dt_slab: i64, t_deep: i64) -> Shower {
+    ground_box_unit(n, theta, rh, water_um, soil_wet, t0, dt_slab, t_deep, 0)
+}
+
+/// `ground_box` on a grid whose mass unit is 2^`shift` µg (WO12's units).
+#[allow(clippy::too_many_arguments)]
+fn ground_box_unit(n: usize, theta: &dyn Fn(f64) -> f64, rh: i64, water_um: i64, soil_wet: i64, t0: i64, dt_slab: i64, t_deep: i64, shift: u32) -> Shower {
     let dz = stretched_levels();
     let nz = dz.len();
     let mut air = Air::new_sounding(n, n, DX, dz, vec![false; n * n * nz], false, theta, Solver::Mg { pre: 1, post: 1 }, 1_000_000);
@@ -28,8 +34,8 @@ fn ground_box(n: usize, theta: &dyn Fn(f64) -> f64, rh: i64, water_um: i64, soil
     for i in 0..air.m.len() { let q = (air.m[i] as i128 * qv0[i % nz] as i128 / 1_000_000_000) as i64; mo.add_vapour(&mut air, i, q) }
     air.moist = Some(Box::new(mo));
     let samples = vec![10_000_000i64; n * n];
-    let mut grid = Grid::from_samples(n, n, 1, &samples, DX, 1, 1);
-    for c in 0..n * n { grid.m[c] = water_um * DX * DX } // µm × mm² = µg
+    let mut grid = Grid::from_samples(n, n, 1, &samples, DX, 1, 1).with_mass_unit(shift);
+    for c in 0..n * n { grid.m[c] = water_um * grid.col_area() } // µm × mm² = µg, in the grid's unit
     let mut sh = Shower::new(air, grid, &vec![10_000_000; n * n], &vec![soil_wet; n * n], 288_150, t0);
     let mut g = Ground::new(&sh.air, &vec![100; n * n], t_deep);
     let a_mm2 = DX as i128 * DX as i128;
@@ -126,5 +132,44 @@ fn the_sun_melts_snow_into_the_surface_water() {
     run(&mut sh, 3_600);
     let g = sh.ground.as_ref().unwrap().books;
     assert!(g.melt_m > 0, "{g:?}");
+    assert!(sh.frost.snow.iter().sum::<i64>() < snow0);
+}
+
+/// WO14: the same ground on a grid with a coarse mass unit (2^8 µg): sun
+/// and evaporation, rain landing, dew at night and snowmelt, every book
+/// exact in µg (the air's) against the stores' units.
+#[test]
+fn the_ground_keeps_exact_books_with_a_coarse_mass_unit() {
+    let sh8 = 8;
+    // Noon: evaporation from water and soil, infiltration; rain falls on
+    // half the columns from the lowest 3 levels.
+    let th = |z: f64| 300.0 + 3.0 * z / 1e6;
+    let mut sh = ground_box_unit(4, &th, 600, 200, 700, 12 * 3_600_000, 2_000, 295_150, sh8);
+    assert_eq!(sh.grid.mass_shift, sh8);
+    let nz = sh.air.nz;
+    for c in 0..8 { for z in 0..3 { let i = c * nz + z; let d = sh.air.m[i] / 1_000 + 77; sh.air.qr[i] += d.min(sh.air.q[i]); sh.air.q[i] -= d.min(sh.air.q[i]) } }
+    run(&mut sh, 1_800);
+    let g = sh.ground.as_ref().unwrap().books;
+    assert!(g.evap_m > 0 && sh.books.landed_m > 0, "{g:?}");
+    assert!(sh.soil.books.infiltrated > 0);
+    assert!(sh.owed.iter().all(|&o| (0..1 << sh8).contains(&o)));
+    // Night: dew in whole units.
+    let th = |z: f64| 290.0 + 3.0 * z / 1e6;
+    let mut sh = ground_box_unit(3, &th, 950, 0, 700, 3 * 3_600_000, -6_000, 285_150, sh8);
+    run(&mut sh, 3_600);
+    let g = sh.ground.as_ref().unwrap().books;
+    assert!(g.dew_m > 0 && g.dew_m % (1 << sh8) == 0, "{g:?}");
+    // Snowmelt.
+    let th = |z: f64| 278.0 + 4.0 * z / 1e6;
+    let mut sh = ground_box_unit(3, &th, 700, 0, 500, 12 * 3_600_000, 0, 278_150, sh8);
+    for c in 0..9 {
+        let m = 5_000 * sh.grid.col_area(); // 5 mm, in units
+        sh.frost.snow[c] = m;
+        sh.frost.snow_e[c] = water::ice::e_im((m as i128 * (1 << sh8)) as i64);
+    }
+    let snow0: i64 = sh.frost.snow.iter().sum();
+    run(&mut sh, 3_600);
+    let g = sh.ground.as_ref().unwrap().books;
+    assert!(g.melt_m > 0 && g.melt_m % (1 << sh8) == 0, "{g:?}");
     assert!(sh.frost.snow.iter().sum::<i64>() < snow0);
 }

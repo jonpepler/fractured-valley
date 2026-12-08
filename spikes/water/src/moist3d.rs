@@ -131,6 +131,66 @@ pub struct Moist {
     pub sgs_width: i128,
     /// Time spent in `micro` and `buoyancy_mk`, ns (reports only).
     pub ns: std::cell::Cell<u128>,
+    /// WO14: the statistical cloud scheme in the saturation adjustment
+    /// (`SgsCloud`); None: all-or-nothing, as WO9–WO13.
+    pub sgs_cloud: Option<SgsCloud>,
+}
+
+/// Work order 14: a statistical cloud scheme (Sommeria & Deardorff 1977;
+/// Smith 1990). The saturation adjustment condenses the mean over a
+/// sub-grid distribution of the saturation deficit's linear form
+/// s = (q_v − q_s(T)) + γ·q_c (γ = 1 + L²q_s/(c_p R_v T²), the adjustment's
+/// own factor), so q_c = E[max(s, 0)]/γ instead of max(s̄, 0)/γ: a cell whose
+/// mean is just short of saturation holds its sub-grid cumulus. The
+/// distribution is uniform or symmetric triangular about s̄, with
+/// half-width b = q_s · `b_permille`(z/z_i)/1 000, closed form:
+///
+/// - uniform: E = 0 (s̄ ≤ −b), (s̄ + b)²/(4b) (|s̄| < b), s̄ (s̄ ≥ b);
+/// - triangular: E = 0, (s̄ + b)³/(6b²) (−b < s̄ ≤ 0), s̄ + (b − s̄)³/(6b²) (0 < s̄ < b), s̄.
+///
+/// z is the height above the column's ground and z_i the column's mixed
+/// layer depth from the step before: the base of the lowest cell whose θ_v
+/// exceeds the lowest air's by `dthv` mK. The width table is fitted once
+/// per configuration from a 102.4 m reference (`scripts/fit_sgs.py`, WO14).
+/// Only the split between vapour and cloud changes; every move is one
+/// integer at constant energy, so the books stay exact.
+#[derive(Clone, Debug)]
+pub struct SgsCloud {
+    /// Triangular (true) or uniform (false).
+    pub tri: bool,
+    /// Half-width per bin of z/z_i, ‰ of q_s; bins `bin` ‰ of z_i wide; the
+    /// last bin holds beyond the table.
+    pub b_permille: Vec<i64>,
+    pub bin: i64,
+    /// θ_v excess that marks the mixed layer's top, mK.
+    pub dthv: i64,
+    /// Each column's z_i (mm), used this step, and being found for the next.
+    pub zi: Vec<i64>,
+    zi_next: Vec<i64>,
+    /// Each column's ground: the base of its lowest air cell, mm.
+    pub zb: Vec<i64>,
+}
+
+impl SgsCloud {
+    /// For `air`'s columns, z_i starting at `zi0` mm.
+    pub fn new(air: &Air, tri: bool, b_permille: Vec<i64>, bin: i64, dthv: i64, zi0: i64) -> SgsCloud {
+        let n = air.nx * air.ny;
+        let nz = air.nz;
+        let zb = (0..n).map(|c| {
+            let k = (0..nz).find(|&k| !air.solid[c * nz + k]).unwrap_or(0);
+            air.dz[..k].iter().sum()
+        }).collect();
+        SgsCloud { tri, b_permille, bin, dthv, zi: vec![zi0; n], zi_next: vec![zi0; n], zb }
+    }
+
+    /// E[max(s, 0)] for mean `s` and half-width `b` (any one unit).
+    #[inline]
+    pub fn mean_pos(&self, s: i128, b: i128) -> i128 {
+        if b <= 0 || s >= b { return s.max(0) }
+        if s <= -b { return 0 }
+        if !self.tri { return (s + b) * (s + b) / (4 * b) }
+        if s <= 0 { let u = s + b; u * u / b * u / (6 * b) } else { let u = b - s; s + u * u / b * u / (6 * b) }
+    }
 }
 
 impl Moist {
@@ -150,7 +210,7 @@ impl Moist {
             es_l, es_i, p, thbase, qv0,
             pow78: (0..=100_000).map(|x| (1e6 * (x as f64 / 1e6).powf(0.875)).round() as i64).collect(),
             landed: vec![(0, 0, 0); air.nx * air.ny], books: MoistBooks::default(), bottom,
-            vt_rain: 5_000, vt_snow: 1_000, qc0: 500, sgs_width: 0, ns: std::cell::Cell::new(0),
+            vt_rain: 5_000, vt_snow: 1_000, qc0: 500, sgs_width: 0, ns: std::cell::Cell::new(0), sgs_cloud: None,
         }
     }
 
@@ -253,6 +313,10 @@ impl Moist {
         let t0 = std::time::Instant::now();
         let (nz, n) = (air.nz, air.m.len());
         let dts = dt as i128;
+        let mut sgs = self.sgs_cloud.take();
+        // Per column (cells run column by column, lowest first): the lowest
+        // air's θ_v (mK) and whether z_i has been found for the next step.
+        let (mut thv_bot, mut found) = (0i128, false);
         for i in 0..n {
             if air.solid[i] || air.m[i] == 0 || skip.is_some_and(|s| s[i / nz]) { continue }
             let k = i % nz;
@@ -265,7 +329,34 @@ impl Moist {
             let tt = t as i128;
             let gamma = 1_000 + l * l * qs / (CPD as i128 * RV as i128 * tt * tt);
             let excess = air.q[i] as i128 - sat;
-            let dm = if excess > 0 { excess * 1_000 / gamma } else { (excess * 1_000 / gamma).max(-(air.qc[i] as i128)) } as i64;
+            let mut b = 0i128;
+            if let Some(sc) = sgs.as_mut() {
+                let c = i / nz;
+                let zbase: i64 = air.zc[k] - air.dz[k] / 2 - sc.zb[c]; // this cell's base above the ground, mm
+                // z_i for the next step: θ_v with condensate loading, against the lowest air's.
+                if !found {
+                    let th = tt * CPD as i128 * 1_000 / air.cpi[k] as i128;
+                    let load = (608 * air.q[i] as i128 / 1_000 - air.qc[i] as i128 - air.qr[i] as i128) * 1_000_000 / md; // millionths
+                    let thv = th + th * load / 1_000_000;
+                    if mo_first_air(air, i) { thv_bot = thv; sc.zi_next[c] = i64::MAX }
+                    else if thv > thv_bot + sc.dthv as i128 { sc.zi_next[c] = zbase; found = true }
+                }
+                if k + 1 == nz || air.solid[i + 1] { if !found { sc.zi_next[c] = air.dz.iter().sum::<i64>() - sc.zb[c] } found = false }
+                let zi = sc.zi[c].max(1);
+                let zmid = zbase + air.dz[k] / 2;
+                let r = (zmid as i128 * 1_000 / zi as i128 / sc.bin as i128) as usize;
+                let bp = sc.b_permille[r.min(sc.b_permille.len() - 1)] as i128;
+                b = sat * bp / 1_000;
+            }
+            let dm = if b == 0 {
+                if excess > 0 { excess * 1_000 / gamma } else { (excess * 1_000 / gamma).max(-(air.qc[i] as i128)) }
+            } else {
+                // WO14: q_c = E[max(s, 0)]/γ over the sub-grid distribution.
+                let qc = air.qc[i] as i128;
+                let s = excess + gamma * qc / 1_000;
+                let target = sgs.as_ref().unwrap().mean_pos(s, b) * 1_000 / gamma;
+                (target - qc).clamp(-qc, air.q[i] as i128)
+            } as i64;
             air.q[i] -= dm; air.qc[i] += dm;
             if dm > 0 { self.books.condensed += dm as i128 } else { self.books.cloud_evap -= dm as i128 }
             // 2. Kessler: cloud → precipitation, precipitation → vapour (constant e).
@@ -295,6 +386,8 @@ impl Moist {
                 self.books.rain_evap += ev as i128;
             }
         }
+        if let Some(sc) = sgs.as_mut() { std::mem::swap(&mut sc.zi, &mut sc.zi_next) }
+        self.sgs_cloud = sgs;
         // 3. Fall, from the state after the processes, all shares first.
         for v in self.landed.iter_mut() { *v = (0, 0, 0) }
         let mut moves: Vec<(usize, i64, i64, i64)> = Vec::new(); // (from, mass, energy, f)
@@ -327,3 +420,7 @@ impl Moist {
         self.ns.set(self.ns.get() + t0.elapsed().as_nanos());
     }
 }
+
+/// Whether cell i is its column's lowest air cell.
+#[inline]
+fn mo_first_air(air: &Air, i: usize) -> bool { i % air.nz == 0 || air.solid[i - 1] }

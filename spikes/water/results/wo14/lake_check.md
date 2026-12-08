@@ -1,0 +1,5 @@
+- painted: 12838 of 25600 columns wet (50.1 %), 12.82 m mean depth, max 51.20 m, volume 1726.35 hm³
+- at rest: 37 of 25600 columns wet (0.1 %), 0.30 m mean depth, max 0.90 m, volume 0.12 hm³
+- wet painted but dry at rest: 12804 columns; ground there -36.8..11.8 m (painted level 11.8 m)
+- closed hollows on the 102.4 m ground (fill to spill, outlets at the domain edge): 7493 columns, max depth 10.30 m; of the painted-only wet columns 3925 lie in one
+- at-rest wet columns lie in x = 0.0..1.1 km

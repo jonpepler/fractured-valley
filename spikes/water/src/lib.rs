@@ -32,6 +32,7 @@ use rayon::prelude::*;
 
 pub mod air3d;
 pub mod atmos;
+pub mod cloudfrac;
 pub mod conv3d;
 pub mod ground3d;
 pub mod ice;
@@ -49,6 +50,7 @@ pub mod subgrid;
 pub mod terrain;
 pub mod trig3d;
 pub mod wx13;
+pub mod wx14;
 
 /// g in mm/s².
 pub const G_MM: i64 = 9_810;

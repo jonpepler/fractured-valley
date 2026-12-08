@@ -142,7 +142,12 @@ impl Ground {
         let (nx, ny, nz) = (air.nx, air.ny, air.nz);
         let a_mm2 = air.dx as i128 * air.dx as i128;
         let ty = soil.ty;
-        let (res_w, fc_w) = (ty.theta_r * ty.depth / 1_000 * grid.dx * grid.dx, ty.theta_fc * ty.depth / 1_000 * grid.dx * grid.dx);
+        // The ground's stores (surface water, soil, snow) are in the grid's
+        // mass unit, 2^`sh` µg (WO12); the air's water is in µg. Whatever
+        // crosses between them is a whole number of units.
+        let sh = grid.mass_shift;
+        let ug = |u: i64| (u as i128) << sh;
+        let (res_w, fc_w) = (ty.theta_r * ty.depth / 1_000 * grid.col_area(), ty.theta_fc * ty.depth / 1_000 * grid.col_area());
         let joules = |q_mw: i64| -> i128 { q_mw as i128 * a_mm2 * dt as i128 / 1_000_000 }; // mW/m² over the column for dt → µJ
         for c in 0..nx * ny {
             let Some(i) = mo.bottom[c] else { continue };
@@ -162,7 +167,7 @@ impl Ground {
             // ---- the surface ----
             let snowy = frost.snow[c] > 0;
             let open = !snowy && grid.m[c] > wet_min;
-            let ts = if snowy { state(frost.snow[c], frost.snow_e[c]).0.min(T_M) } else { self.t_slab(a_mm2, c) };
+            let ts = if snowy { state(ug(frost.snow[c]) as i64, frost.snow_e[c]).0.min(T_M) } else { self.t_slab(a_mm2, c) };
             let alb = if snowy { self.albedo[2] } else if open { self.albedo[1] } else { self.albedo[0] };
             // Sunlight with the cloud's shading.
             let nrm = normal[c];
@@ -206,8 +211,10 @@ impl Ground {
             // µg/(m²·s) = ρ·C_h·U·fac·Δq (kg/m³·10³ · ppm · mm/s · ‰ · ppb).
             let e_flux = rho_milli as i128 * k * fac * dq as i128 / 1_000_000_000_000_000;
             let mut m_ev = (e_flux * a_mm2 * dt as i128 / 1_000_000_000) as i64; // µg this step (− dew): µg/(m²s)·m²·s
-            // Dew takes at most half the lowest cell's vapour (nothing negative).
+            // Dew takes at most half the lowest cell's vapour (nothing negative),
+            // in whole units of the ground's stores.
             m_ev = m_ev.max(-(air.q[i] / 2));
+            if m_ev < 0 { m_ev = -((-m_ev >> sh) << sh) }
             // ---- energy and water ----
             let rad = joules(rn);
             let sens = joules(h_mw);
@@ -216,10 +223,12 @@ impl Ground {
             // What the surface store gives the air as vapour (abs. enthalpy), and where the water comes from.
             let (mut v_abs, mut store_e) = (0i128, 0i128); // vapour's enthalpy; part of it the water carried itself
             if m_ev > 0 {
-                let from_open = m_ev.min(grid.m[c]);
-                let from_snow = (m_ev - from_open).min(frost.snow[c]);
-                let from_soil = (m_ev - from_open - from_snow).min((soil.w[c] - res_w).max(0));
-                m_ev = from_open + from_snow + from_soil;
+                // Each store gives whole units (`from_*` in units; m_ev µg).
+                let want = m_ev >> sh;
+                let from_open = want.min(grid.m[c]);
+                let from_snow = (want - from_open).min(frost.snow[c]);
+                let from_soil = (want - from_open - from_snow).min((soil.w[c] - res_w).max(0));
+                m_ev = (from_open + from_snow + from_soil) << sh;
                 if from_open > 0 {
                     let e_w = water_e[c] * from_open as i128 / grid.m[c] as i128;
                     grid.take(c, from_open); water_e[c] -= e_w; store_e += e_w;
@@ -230,7 +239,7 @@ impl Ground {
                 }
                 if from_soil > 0 {
                     soil.w[c] -= from_soil; soil.books.evaporated += from_soil as i128;
-                    let e_sub = e_water(from_soil, self.t_deep);
+                    let e_sub = e_water(ug(from_soil) as i64, self.t_deep);
                     self.books.sub_in += e_sub; store_e += e_sub;
                 }
             }
@@ -246,8 +255,8 @@ impl Ground {
                 self.books.evap_e += v_abs;
                 if m_ev < 0 {
                     // Dew or frost lands on the surface water or the snow with the enthalpy it had.
-                    let d = -m_ev;
-                    self.books.dew_m += d as i128;
+                    let d = -m_ev >> sh; // units (m_ev is whole units, above)
+                    self.books.dew_m += ug(d);
                     if snowy || ts < T_M { frost.snow[c] += d; frost.snow_e[c] -= v_abs } else { grid.m[c] += d; grid.books.rain += d as i128; water_e[c] -= v_abs }
                     v_abs = 0; store_e = 0; // the deposit holds its own energy; no latent term on the slab
                 }
@@ -281,20 +290,22 @@ impl Ground {
     pub fn below(&mut self, grid: &mut Grid, water_e: &mut [i128], frost: &mut Frost, soil: &mut Soil, dt: i64) {
         let t0 = std::time::Instant::now();
         let n = grid.m.len();
+        let sh = grid.mass_shift;
+        let ug = |u: i64| (u as i128) << sh;
         // Snowmelt: liquid beyond what the pack holds drains at the melting
         // point (as `Frost::step`).
         for c in 0..n {
             if frost.snow[c] <= 0 { continue }
-            let liquid_e = frost.snow_e[c] - e_im(frost.snow[c]);
+            let liquid_e = frost.snow_e[c] - e_im(ug(frost.snow[c]) as i64);
             if liquid_e <= 0 { continue }
-            let liquid = ((liquid_e * 1_000 / L_F as i128).min(frost.snow[c] as i128)) as i64;
+            let liquid = (((liquid_e * 1_000 / L_F as i128) >> sh).min(frost.snow[c] as i128)) as i64; // units
             let keep = frost.snow[c] * frost.snow_holds / 1_000;
             let drain = if liquid >= frost.snow[c] { frost.snow[c] } else { (liquid - keep).max(0) };
             if drain > 0 {
-                let e = if drain == frost.snow[c] { frost.snow_e[c] } else { e_lm(drain) };
+                let e = if drain == frost.snow[c] { frost.snow_e[c] } else { e_lm(ug(drain) as i64) };
                 frost.snow[c] -= drain; frost.snow_e[c] -= e;
                 grid.m[c] += drain; grid.books.rain += drain as i128; water_e[c] += e;
-                self.books.melt_m += drain as i128;
+                self.books.melt_m += ug(drain);
             }
         }
         // Infiltration, percolation, groundwater and seepage (WO8's soil).
@@ -309,7 +320,7 @@ impl Ground {
                 water_e[c] -= e;
                 self.books.sub_out += e;
             } else if d > 0 {
-                let e = e_water(d, self.t_deep);
+                let e = e_water(ug(d) as i64, self.t_deep);
                 water_e[c] += e;
                 self.books.sub_in += e;
             }

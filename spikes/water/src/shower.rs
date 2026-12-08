@@ -97,8 +97,12 @@ pub struct Shower {
     /// Ground normal per column (east, north, up), millionths.
     pub normal: Vec<[i64; 3]>,
     pub books: SurfBooks,
-    /// Water standing on a column above which it counts as open water, µg.
+    /// Water standing on a column above which it counts as open water, in
+    /// the grid's mass unit (µg by default).
     pub wet_min: i64,
+    /// Precipitation landed but less than one of the grid's mass units, per
+    /// column, µg (WO14; always 0 at the default unit).
+    pub owed: Vec<i64>,
     /// Available energy per column last step, mW/m² (for reports and frames).
     pub q_last: Vec<i64>,
     /// WO10 item 3: when set, the surface energy balance, infiltration and
@@ -119,7 +123,7 @@ impl Shower {
         assert_eq!((grid.nx, grid.ny), (air.nx, air.ny));
         let frost = Frost::new(&grid, t_water);
         let mut soil = Soil::new(&grid, SoilType::LOAM, 4_000_000, 300, 1_000);
-        let a = grid.dx * grid.dx;
+        let a = grid.col_area(); // mass units per µm over a column (µg at the default unit)
         let ty = soil.ty;
         let (res_w, fc_w) = (ty.theta_r * ty.depth / 1_000 * a, ty.theta_fc * ty.depth / 1_000 * a);
         for c in 0..soil.w.len() { soil.w[c] = res_w + ((fc_w - res_w) as i128 * soil_wet[c] as i128 / 1_000) as i64 }
@@ -140,8 +144,8 @@ impl Shower {
             [-gx / l, -gy / l, 1.0 / l].map(|v| (v * 1e6).round() as i64)
         }).collect();
         let n = nx * ny;
-        let water_e = grid.m.iter().map(|&m| m as i128 * (crate::ice::C_ICE as i128 * crate::ice::T_M as i128 + crate::ice::L_F as i128 * 1_000 + crate::ice::C_WATER as i128 * (t_water - crate::ice::T_M) as i128) / 1_000_000).collect();
-        Shower { air, grid, frost, soil, water_e, t: t0, q0: 600_000, sun, normal, books: SurfBooks::default(), wet_min: a / 1_000, q_last: vec![0; n], ground: None, trig: None, flux: vec![(0, 0); n] }
+        let water_e = grid.m.iter().map(|&m| grid.ug(m as i128) * (crate::ice::C_ICE as i128 * crate::ice::T_M as i128 + crate::ice::L_F as i128 * 1_000 + crate::ice::C_WATER as i128 * (t_water - crate::ice::T_M) as i128) / 1_000_000).collect();
+        Shower { air, grid, frost, soil, water_e, t: t0, q0: 600_000, sun, normal, books: SurfBooks::default(), wet_min: a / 1_000, owed: vec![0; n], q_last: vec![0; n], ground: None, trig: None, flux: vec![(0, 0); n] }
     }
 
     /// Each face's water carries its sender's enthalpy per µg (as
@@ -194,7 +198,8 @@ impl Shower {
 
     /// Water in the ground's stores, µg.
     pub fn ground_water(&self) -> i128 {
-        self.soil.total(&self.grid) + self.frost.ice.iter().map(|&v| v as i128).sum::<i128>() + self.frost.snow.iter().map(|&v| v as i128).sum::<i128>()
+        let u = self.soil.total(&self.grid) + self.frost.ice.iter().map(|&v| v as i128).sum::<i128>() + self.frost.snow.iter().map(|&v| v as i128).sum::<i128>();
+        self.grid.ug(u) + self.owed.iter().map(|&v| v as i128).sum::<i128>()
     }
 
     /// Water in the air, µg.
@@ -203,7 +208,8 @@ impl Shower {
     /// One step of `dt` ms: surface fluxes, the air's step, landing, the ground's step.
     pub fn step(&mut self, dt: i64) {
         let (nx, ny) = (self.air.nx, self.air.ny);
-        let a = self.grid.dx * self.grid.dx;
+        let a = self.grid.col_area();
+        let sh = self.grid.mass_shift;
         let ty = self.soil.ty;
         let (res_w, fc_w) = (ty.theta_r * ty.depth / 1_000 * a, ty.theta_fc * ty.depth / 1_000 * a);
         let s = self.sun[((self.t / 60_000) as usize) % self.sun.len()];
@@ -243,7 +249,7 @@ impl Shower {
             // Evaporation: the latent heat at the air's temperature.
             let (t, _) = mo.temp(&self.air, i);
             let l = crate::moist3d::L0 - (crate::moist3d::CW - crate::moist3d::CV) * t / 1_000; // J/kg
-            let want = (le as i128 * 1_000 / l as i128) as i64; // µg
+            let want = (le as i128 * 1_000 / l as i128) as i64 >> sh; // whole mass units
             let from_open = want.min(self.grid.m[c]);
             let from_soil = (want - from_open).min((self.soil.w[c] - res_w).max(0));
             if from_open > 0 {
@@ -251,14 +257,14 @@ impl Shower {
                 self.grid.take(c, from_open);
                 self.water_e[c] -= e_w;
                 self.books.evap_e_ground += e_w;
-                self.books.evap_open += from_open as i128;
+                self.books.evap_open += self.grid.ug(from_open as i128);
             }
             if from_soil > 0 {
                 self.soil.w[c] -= from_soil;
                 self.soil.books.evaporated += from_soil as i128;
-                self.books.evap_soil += from_soil as i128;
+                self.books.evap_soil += self.grid.ug(from_soil as i128);
             }
-            let m = from_open + from_soil;
+            let m = (from_open + from_soil) << sh; // µg
             let ev = if m > 0 { mo.vapour_energy(&self.air, i, m) } else { 0 };
             self.air.q[i] += m;
             self.air.e[i] += h + ev;
@@ -283,14 +289,19 @@ impl Shower {
             let (m, el, f) = mo.landed[c];
             if m == 0 { continue }
             let e = el + h_ref(m); // enthalpy from ice at 0 K
+            // Whole mass units go into the stores; less than a unit waits in
+            // `owed` (counted as ground water), its energy already with the store.
+            let tot = self.owed[c] + m;
+            let u = tot >> sh;
+            self.owed[c] = tot - (u << sh);
             if f >= 500 || self.frost.snow[c] > 0 {
-                self.frost.snow[c] += m; self.frost.snow_e[c] += e as i128;
+                self.frost.snow[c] += u; self.frost.snow_e[c] += e as i128;
                 self.books.landed_snow_m += m as i128;
             } else {
-                self.grid.m[c] += m; self.water_e[c] += e as i128;
+                self.grid.m[c] += u; self.water_e[c] += e as i128;
             }
-            self.grid.books.rain += m as i128;
-            self.frost.books.precip_m += m as i128; self.frost.books.precip_e += e as i128;
+            self.grid.books.rain += u as i128;
+            self.frost.books.precip_m += u as i128; self.frost.books.precip_e += e as i128;
             self.books.landed_m += m as i128; self.books.landed_e += e as i128;
         }
         // ---- snowmelt and infiltration (WO10) ----

@@ -168,13 +168,11 @@ pub fn cloud_profile_rh(a: &Air, rhc: i64) -> Vec<(i64, i64, i64)> {
 
 /// One cell's sub-grid cover, ‰ (see `cloud_profile_rh`).
 pub fn cover_rh(a: &Air, mo: &crate::moist3d::Moist, i: usize, rhc: i64) -> i64 {
+    // WO14: the same formula as the function handed to fv-render (`cloudfrac`).
     if a.qc[i] as i128 * 100_000 >= a.m[i] as i128 { return 1000 }
     let (t, f) = mo.temp(a, i);
-    let qs = (a.m[i] as i128 * mo.qsat(t, i % a.nz, f) as i128 / 1_000_000_000).max(1);
-    let rh = ((a.q[i] as i128 + a.qc[i] as i128) * 1000 / qs) as i64;
-    if rh <= rhc { return 0 }
-    if rh >= 1000 { return 1000 }
-    1000 - crate::mix3d::isqrt((((1000 - rh) * 1_000_000 / (1000 - rhc).max(1)) as u128) as u128) as i64
+    let qs = (a.m[i] as i128 * mo.qsat(t, i % a.nz, f) as i128 / 1_000_000_000).max(1) as i64;
+    crate::cloudfrac::cloud_cover_permille(a.q[i], a.qc[i], qs, rhc, i64::MAX)
 }
 
 /// Writes records of the summary file.
