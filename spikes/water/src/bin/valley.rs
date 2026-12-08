@@ -292,6 +292,8 @@ fn main() {
     if dry_ref.is_some() { for r in runs.iter_mut() { r.dry = Some(Box::new(r.g.clone())) } }
     for r in &runs { eprintln!("{:12} {}² columns, {} B per column as stored, water {:.0} m³", r.name, r.g.nx, r.g.bytes_per_cell(), r.g.total() as f64 / 1e12) }
 
+    // `--coarse-cap MS`: cap the coarse grids' time step (a diagnostic, work order 12).
+    let coarse_cap = arg("--coarse-cap").map(|v| v.parse::<i64>().unwrap());
     let minutes = settle + storm + drain;
     let mut frame = 0;
     if let Some(d) = &frames { std::fs::create_dir_all(d).unwrap() }
@@ -300,10 +302,10 @@ fn main() {
         for r in runs.iter_mut() {
             let out0 = r.g.books.outflow;
             let t = Instant::now();
-            r.steps += r.g.advance(60_000, rain);
+            r.steps += match coarse_cap { Some(cap) if r.s > 4 => { let mut left = 60_000; let mut n = 0; while left > 0 { let dt = r.g.cfl_ms().min(cap).min(left); if rain > 0 { r.g.rain(rain, dt) } r.g.step(dt); left -= dt; n += 1 } n }, _ => r.g.advance(60_000, rain) };
             r.wall += t.elapsed().as_secs_f64();
             r.hydro.push((r.g.books.outflow - out0) as i64);
-            if let Some(d) = r.dry.as_mut() { let o = d.books.outflow; d.advance(60_000, 0); r.dhydro.push((d.books.outflow - o) as i64) }
+            if let Some(d) = r.dry.as_mut() { let o = d.books.outflow; match coarse_cap { Some(cap) if r.s > 4 => { let mut left = 60_000; while left > 0 { let dt = d.cfl_ms().min(cap).min(left); d.step(dt); left -= dt } }, _ => { d.advance(60_000, 0); } } r.dhydro.push((d.books.outflow - o) as i64) }
             if r.g.first_negative().is_some() { panic!("{} negative", r.name) }
             assert_eq!(r.g.ledger(), r.m0.iter().map(|&m| m as i128).sum::<i128>(), "{} books", r.name);
             assert_eq!(r.g.stats.negative, 0, "{} went negative in a step", r.name);
