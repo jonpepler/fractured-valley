@@ -89,6 +89,38 @@ fn a_generated_brick_s_air_is_the_background_for_its_matter() {
     assert!(mixed > 10, "the sample holds mixed bricks ({mixed})");
 }
 
+/// `Generator::quiet_gas`, which the fine flow measures each cell's
+/// background with, is exactly `Generator::quiet`'s gas for any permeable
+/// cell: generated cells, grass and leaves part burnt away, and puddles.
+#[test]
+fn quiet_gas_is_quiet_s_gas() {
+    use fv_core::cell::Cell;
+    use fv_core::substance::{LEAVES, WOOD};
+    let g = gen();
+    let f = grass(&g);
+    let k0 = [(f[0] / 8) as i32, (f[1] / 8) as i32, (f[2] / 8) as i32];
+    let mut cells: Vec<(Cell, i64)> = Vec::new();
+    for dz in -3..=3 { for dy in -2..=2 { for dx in -2..=2 {
+        let k = [k0[0] + dx * 7, k0[1] + dy * 5, k0[2] + dz];
+        let b = g.brick(k);
+        for l in 0..512 { cells.push((kept_of(b.cell(l)), k[2] as i64 * 8 + (l / 64) as i64)) }
+    }}}
+    let t = Temperature(290_000);
+    for (i, s) in [GRASS, LEAVES, WOOD].into_iter().enumerate() {
+        for share in [1, 37, 250, 600, 1000] { for mo in [0, 120, 400] { cells.push((Cell::solid_of(s, share, mo, t, &g.subs), 40 + i as i64 * 17 + share)) } }
+    }
+    for um in [1, 999, 20_000, 100_000] { cells.push((Cell::puddle_um(um, t, &g.subs), 55 + um / 1000)) }
+    let mut n = 0;
+    for (c, z) in cells {
+        if !c.permeable(&g.subs) { continue }
+        n += 1;
+        let q = g.quiet(&c, z);
+        let (tg, m) = g.quiet_gas(c.gas_volume_ml(&g.subs), c.open_water(), z);
+        assert_eq!((tg, m), (q.gas_temperature(), q.gas_mass().0), "{c:?} at {z}");
+    }
+    assert!(n > 2_000, "{n} permeable cells");
+}
+
 /// A quiet generated valley 256 m square stores nothing and steps
 /// nothing: no brick resident, none covered by the levels, books exact.
 #[test]
@@ -629,38 +661,21 @@ fn a_100_w_person_standing_in_a_quiet_valley_refines_nothing() {
     }
 }
 
-/// Air at rest stays at rest when its ground is refined: on seed 11, a
-/// patch of 4 × 4 × 4 bricks over grass refined for 60 ticks with nothing
-/// happening, on flat ground and on the sloped ground the seed-11 test
-/// uses. No face of the fine flow across the patch's sides may move faster
-/// than 5 mm/s, and the coarse air round it (the ring) must stay within
-/// 1 % of its background.
-///
-/// KNOWN FAILING (ignored): it gates the fix for the reference gap. The
-/// fine flow measures buoyancy and overpressure against `World::reference`
-/// (the lapse-rate air), while the coarse level measures against the
-/// generated background, so a refined patch sets off a flow the coarse
-/// level doesn't have. On main (f553844): a face at 60 mm/s across the
-/// flat patch's sides (the ring 0.19 % off), and the ring 4.2 % off on the
-/// slope.
-#[test]
-#[ignore = "known failing: gates the fine-flow reference-gap fix"]
-fn a_quiet_refined_patch_stays_at_rest() {
-    use fv_core::transport::FaceVelocity;
-    let g = Generator::new(11, GenParams::default());
+/// The seed-11 valley box the refined-patch tests use (80 × 80 bricks
+/// across the valley), and its two patch sites: "flat", the grass with the
+/// least height range over 4.8 m (on a grid, away from the river), and
+/// "sloped", the seed-11 test's grass.
+fn patch_sites(g: &Generator) -> ([i32; 3], [usize; 3], [(&'static str, [i64; 3]); 2]) {
     let n = 80i32;
     let x0 = (g.params().valley_x as i32) / 8 - n / 2;
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
     for by in 0..n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
-    let corner = [x0, 0, lo];
     let grass = |x: i64, y: i64| -> Option<[i64; 3]> {
         let z = g.height(x, y) + 1;
         let key = [x.div_euclid(8) as i32, y.div_euclid(8) as i32, z.div_euclid(8) as i32];
         let l = ((z.rem_euclid(8) * 8 + y.rem_euclid(8)) * 8 + x.rem_euclid(8)) as usize;
         (g.brick(key).cell(l).substance == GRASS).then_some([x, y, z])
     };
-    let range = |f: [i64; 3]| { let hs: Vec<i64> = (-12..36).step_by(4).flat_map(|dy| (-12..36).step_by(4).map(move |dx| (dx, dy))).map(|(dx, dy)| g.height(f[0] + dx, f[1] + dy)).collect(); hs.iter().max().unwrap() - hs.iter().min().unwrap() };
-    // Sloped: the seed-11 test's grass. Flat: the grass with the least height range over 4.8 m, on a grid, away from the river.
     let mut sloped = None;
     'find: for r in 0..400i64 { for dx in -r..=r { for dy in [-r, r] {
         if let Some(f) = grass(g.params().valley_x + 30 + dx, 320 + dy) { sloped = Some(f); break 'find }
@@ -669,32 +684,214 @@ fn a_quiet_refined_patch_stays_at_rest() {
     for by in (8..n - 8).step_by(3) { for bx in (x0 + 8..x0 + n - 8).step_by(3) {
         let (x, y) = (bx as i64 * 8 + 4, by as i64 * 8 + 4);
         if (x - g.river_x(y)).abs() < 200 { continue }
-        if let Some(f) = grass(x, y) { cands.push((range(f), f)) }
+        if let Some(f) = grass(x, y) { cands.push((patch_rise(g, f), f)) }
     }}
     cands.sort();
-    for (name, f) in [("flat", cands[0].1), ("sloped", sloped.unwrap())] {
-        let w = g.pool(Edits::new(), corner, [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
-        let mut sim = Sim::new(w, Sky::afternoon());
-        let k = [(f[0] / 8) as i32 - corner[0], (f[1] / 8) as i32 - corner[1], (f[2] / 8) as i32 - corner[2]];
-        let fine: Vec<[i32; 3]> = (-1..3).flat_map(|dz| (-1..3).flat_map(move |dy| (-1..3).map(move |dx| [k[0] + dx, k[1] + dy, k[2] + dz]))).filter(|q| q[2] >= 0).collect();
-        sim.enable_levels_gen(Params { tol: [0; NF], keep: 1_000, ..Params::default() }, &fine);
+    ([x0, 0, lo], [n as usize, n as usize, (hi - lo + 3) as usize], [("flat", cands[0].1), ("sloped", sloped.unwrap())])
+}
+
+/// The height range (cells) of the ground over 4.8 m around `f`.
+fn patch_rise(g: &Generator, f: [i64; 3]) -> i64 {
+    let hs: Vec<i64> = (-12..36).step_by(4).flat_map(|dy| (-12..36).step_by(4).map(move |dx| (dx, dy))).map(|(dx, dy)| g.height(f[0] + dx, f[1] + dy)).collect();
+    hs.iter().max().unwrap() - hs.iter().min().unwrap()
+}
+
+/// The box of [`patch_sites`] with 4 × 4 × 4 bricks over the grass at `f`
+/// refined and held so (no regrid: a refined brick with no tag would go
+/// coarse at the first one, and the fine flow with it); and the patch's
+/// lowest cell corner in the box.
+fn held_patch(g: &Generator, corner: [i32; 3], size: [usize; 3], f: [i64; 3]) -> (Sim, [i64; 3]) {
+    let w = g.pool(Edits::new(), corner, size, (g.params().floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let k = [(f[0] / 8) as i32 - corner[0], (f[1] / 8) as i32 - corner[1], (f[2] / 8) as i32 - corner[2]];
+    let fine: Vec<[i32; 3]> = (-1..3).flat_map(|dz| (-1..3).flat_map(move |dy| (-1..3).map(move |dx| [k[0] + dx, k[1] + dy, k[2] + dz]))).filter(|q| q[2] >= 0).collect();
+    sim.enable_levels_gen(Params { tol: [0; NF], regrid_every: 0, ..Params::default() }, &fine);
+    (sim, [(k[0] as i64 - 1) * 8, (k[1] as i64 - 1) * 8, (k[2] as i64 - 1).max(0) * 8])
+}
+
+/// The largest share any uncovered coarse cell of open air is off its
+/// background, in N₂ (the ring round a patch, and beyond).
+fn ring_off(sim: &Sim) -> f64 {
+    let l = sim.levels.as_ref().unwrap();
+    let bg = &l.gen.as_ref().unwrap().bg;
+    let mut worst = 0f64;
+    for c in 0..l.coarse.len() {
+        if l.covered(c) || bg[c][1] < 50_000_000 { continue } // open air only
+        worst = worst.max((l.coarse[c][1] - bg[c][1]).abs() as f64 / bg[c][1] as f64);
+    }
+    worst
+}
+
+/// The fastest face of the fine flow across the sides of the 32-cell patch
+/// whose lowest corner is `p0`.
+fn fastest_side_face(sim: &Sim, p0: [i64; 3]) -> i64 {
+    use fv_core::transport::FaceVelocity;
+    let (px0, py0, pz0) = (p0[0], p0[1], p0[2]);
+    let mut vmax = 0;
+    for u in 0..32i64 { for zz in pz0..pz0 + 32 {
+        for v in [sim.flow.face(px0 - 1, py0 + u, zz, 0), sim.flow.face(px0 + 31, py0 + u, zz, 0), sim.flow.face(px0 + u, py0 - 1, zz, 1), sim.flow.face(px0 + u, py0 + 31, zz, 1)] { vmax = vmax.max(v.abs()) }
+    }}
+    vmax
+}
+
+/// Whether the patch is still refined (a window, and refined bricks).
+fn refined(sim: &Sim) -> bool { let l = sim.levels.as_ref().unwrap(); !l.windows.is_empty() && l.box_bricks() > l.coarse_bricks() }
+
+/// Air at rest stays at rest when its ground is refined: on seed 11, a
+/// patch of 4 × 4 × 4 bricks over grass held refined for 60 ticks (no
+/// regrid; asserted every tick) with nothing happening and no breeze, on
+/// flat ground and on the sloped ground the seed-11 test uses. No face of
+/// the fine flow across the patch's sides may move faster than 5 mm/s, and
+/// the coarse air round it (the ring) must stay within 1 % of its
+/// background. Measured: 0 mm/s on every tick and the ring 0.01 % off, on
+/// both. Before the fine flow measured its air against the generated
+/// background (as the coarse flow does), it measured it against the
+/// lapse-rate air (`World::reference`), and the refined patch set off a
+/// flow the coarse level didn't have: on flat ground 4 mm/s across its
+/// sides at the first tick, rising to 47 mm/s, and the ring 0.64 % off.
+#[test]
+fn a_quiet_refined_patch_stays_at_rest() {
+    let g = Generator::new(11, GenParams::default());
+    let (corner, size, sites) = patch_sites(&g);
+    for (name, f) in sites {
+        let (mut sim, p0) = held_patch(&g, corner, size, f);
+        // Air at rest: no breeze (the scene's default blows 0.5 m/s).
+        sim.flow.wind_mean = [0, 0];
         let (mut worst, mut vmax) = (0f64, 0i64);
-        let (px0, py0, pz0) = ((k[0] as i64 - 1) * 8, (k[1] as i64 - 1) * 8, (k[2] as i64 - 1).max(0) * 8);
+        let mut per_tick = Vec::new();
         for t in 0..60 {
             sim.step();
             check(&sim, t);
-            let l = sim.levels.as_ref().unwrap();
-            let bg = &l.gen.as_ref().unwrap().bg;
-            for c in 0..l.coarse.len() {
-                if l.covered(c) || bg[c][1] < 50_000_000 { continue } // open air only
-                worst = worst.max((l.coarse[c][1] - bg[c][1]).abs() as f64 / bg[c][1] as f64);
-            }
-            for u in 0..32i64 { for zz in pz0..pz0 + 32 {
-                for v in [sim.flow.face(px0 - 1, py0 + u, zz, 0), sim.flow.face(px0 + 31, py0 + u, zz, 0), sim.flow.face(px0 + u, py0 - 1, zz, 1), sim.flow.face(px0 + u, py0 + 31, zz, 1)] { vmax = vmax.max(v.abs()) }
-            }}
+            assert!(refined(&sim), "tick {t}: the patch went coarse");
+            let (ring_t, v_t) = (ring_off(&sim), fastest_side_face(&sim, p0));
+            worst = worst.max(ring_t); vmax = vmax.max(v_t);
+            per_tick.push(format!("{v_t}/{:.2}", ring_t * 100.0));
         }
-        eprintln!("quiet patch, {name} ground ({} cells' rise over 4.8 m): fastest face across its sides {vmax} mm/s; ring {:.2} % off the background", range(f), worst * 100.0);
+        eprintln!("quiet patch, {name} ground ({} cells' rise over 4.8 m): fastest face across its sides {vmax} mm/s; ring {:.2} % off the background", patch_rise(&g, f), worst * 100.0);
+        eprintln!("  per tick (fastest face mm/s / ring %): {}", per_tick.join(" "));
         assert!(vmax <= 5, "{name}: the fine flow moves air at rest: {vmax} mm/s");
         assert!(worst < 0.01, "{name}: the ring is {:.2} % off", worst * 100.0);
     }
+}
+
+/// The same patch, held refined, in the scene's default breeze, (500, 120)
+/// mm/s: the fine flow across its sides must match the coarse flow at the
+/// same faces within 5 mm/s, and the ring stay within 0.1 % of its
+/// background, on every tick (all refined, asserted).
+///
+/// KNOWN FAILING, a defect older than the fine flow's generated background:
+/// a refined window doesn't carry the breeze. Its sides take the coarse
+/// flow, but the air inside stays nearly still and the breeze goes round.
+/// On flat ground over 60 ticks: before the generated background, a face
+/// differed by up to 54 mm/s and the ring was 1.02 % off; with it, 0 until
+/// the breeze reaches the patch (tick 40), then up to 55 mm/s and the ring
+/// 1.05 % off. Across the window at tick 240 (breeze settled) the coarse
+/// flow is 70–145 mm/s, the fine 37–46 mm/s one block in from the window's
+/// side and 0–5 mm/s through the middle. Un-ignored by the fine-flow window
+/// coupling item, which fixes it.
+#[test]
+#[ignore = "known failing: refined windows don't carry the breeze; fixed by the fine-flow window coupling item"]
+fn a_refined_patch_in_the_default_breeze() {
+    use fv_core::transport::FaceVelocity;
+    let g = Generator::new(11, GenParams::default());
+    let (corner, size, sites) = patch_sites(&g);
+    let mut fails = Vec::new();
+    for (name, f) in sites {
+        let (mut sim, p0) = held_patch(&g, corner, size, f);
+        let (px0, py0, pz0) = (p0[0], p0[1], p0[2]);
+        let (mut worst, mut vmax, mut cmax, mut fsum, mut csum, mut nsum, mut dmax) = (0f64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
+        let mut per_tick = Vec::new();
+        for t in 0..60 {
+            sim.step();
+            check(&sim, t);
+            assert!(refined(&sim), "tick {t}: the patch went coarse");
+            let ring_t = ring_off(&sim);
+            worst = worst.max(ring_t);
+            let l = sim.levels.as_ref().unwrap();
+            let mut d_t = 0;
+            for u in 0..32i64 { for zz in pz0..pz0 + 32 {
+                for (fx, fy, fz, ax) in [(px0 - 1, py0 + u, zz, 0usize), (px0 + 31, py0 + u, zz, 0), (px0 + u, py0 - 1, zz, 1), (px0 + u, py0 + 31, zz, 1)] {
+                    let v = sim.flow.face(fx, fy, fz, ax);
+                    // The coarse flow at the same place (its 40 cm cell's face).
+                    let cv = l.flow.cell_face(fx.div_euclid(4), fy.div_euclid(4), fz.div_euclid(4), ax);
+                    vmax = vmax.max(v.abs()); cmax = cmax.max(cv.abs()); d_t = d_t.max((v - cv).abs());
+                    if v != 0 || cv != 0 { fsum += v.abs(); csum += cv.abs(); nsum += 1 }
+                }
+            }}
+            dmax = dmax.max(d_t);
+            per_tick.push(format!("{d_t}/{:.2}", ring_t * 100.0));
+        }
+        eprintln!("breeze {:?} mm/s, patch on {name} ground: fastest face across its sides {vmax} mm/s, the coarse flow at the same faces up to {cmax} mm/s; mean over moving faces {} against {} mm/s; largest difference at a face {dmax} mm/s; ring {:.2} % off the background", sim.flow.wind_mean, fsum / nsum.max(1), csum / nsum.max(1), worst * 100.0);
+        eprintln!("  per tick (largest difference mm/s / ring %): {}", per_tick.join(" "));
+        if dmax > 5 { fails.push(format!("{name}: a face of the fine flow differs from the coarse flow's by {dmax} mm/s")) }
+        if worst >= 0.001 { fails.push(format!("{name}: the ring is {:.2} % off", worst * 100.0)) }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("; "));
+}
+
+/// Grass burning in a held refined patch (seed 11, flat ground, no
+/// breeze): the fine flow measures each cell against the generator's
+/// background for its matter now (`Generator::quiet_gas`), and the coarse
+/// flow each refined coarse cell against `bg`, worked out from the same
+/// cells' matter at each coarse step's start. So the two are one
+/// background: at every coarse step of a 200-tick burn, each refined
+/// coarse cell's `bg` is the sum of its cells' backgrounds as they were
+/// when the step began (the fine flow's, up to the 3 ticks it is ahead).
+#[test]
+fn a_burnt_refined_patch_has_one_background() {
+    use fv_core::cell::{CHAR, VOLATILE};
+    use fv_core::levels::{ENERGY, R};
+    let g = Generator::new(11, GenParams::default());
+    let (corner, size, sites) = patch_sites(&g);
+    let f = sites[0].1;
+    let (mut sim, _) = held_patch(&g, corner, size, f);
+    sim.flow.wind_mean = [0, 0];
+    let p = [f[0] - corner[0] as i64 * 8, f[1] - corner[1] as i64 * 8, f[2] - corner[2] as i64 * 8].map(|v| v as usize);
+    let fuel = |sim: &Sim| -> i64 { sim.world.cells.iter().map(|c| c.solid[VOLATILE].0 + c.solid[CHAR].0).sum() };
+    let fuel0 = fuel(&sim);
+    let mut seq = 0;
+    for t in 0..60 { for dy in 0..4 { for dx in 0..4 {
+        seq += 1;
+        sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: (p[0] + dx) as u16, y: (p[1] + dy) as u16, z: p[2] as u16, energy: joules(400) } });
+    }}}
+    let z0 = corner[2] as i64 * B as i64;
+    let (mut steps, mut cells_checked, mut changed) = (0, 0u64, 0u64);
+    for t in 0..200u64 {
+        // At a coarse step's start: each refined coarse cell's background
+        // from its cells now.
+        let start = sim.levels.as_ref().unwrap().sub == 0;
+        let mut want: Vec<(usize, [i64; NF])> = Vec::new();
+        if start {
+            let l = sim.levels.as_ref().unwrap();
+            for c in 0..l.coarse.len() {
+                if !l.covered(c) { continue }
+                let c3 = l.cxyz(c);
+                let mut f = [0i64; NF];
+                for k in 0..R * R * R {
+                    let q = [c3[0] * R + k % R, c3[1] * R + k / R % R, c3[2] * R + k / (R * R)];
+                    let qc = g.quiet(&kept_of(sim.world.get(q[0], q[1], q[2])), z0 + q[2] as i64);
+                    for j in 0..ENERGY { f[j] += qc.gas[j].0 }
+                    f[ENERGY] += qc.energy.0;
+                }
+                want.push((c, f));
+            }
+        }
+        let before: Vec<[i64; NF]> = if start { sim.levels.as_ref().unwrap().gen.as_ref().unwrap().bg.clone() } else { Vec::new() };
+        sim.step();
+        check(&sim, t);
+        assert!(refined(&sim), "tick {t}: the patch went coarse");
+        if start {
+            let l = sim.levels.as_ref().unwrap();
+            let bg = &l.gen.as_ref().unwrap().bg;
+            for (c, f) in want {
+                assert_eq!(bg[c], f, "tick {t}, refined coarse cell {:?}: the coarse flow's background isn't its cells' at the step's start", l.cxyz(c));
+                if before.get(c).is_some_and(|b| *b != f) { changed += 1 }
+                cells_checked += 1;
+            }
+            steps += 1;
+        }
+    }
+    let burnt = fuel0 - fuel(&sim);
+    assert!(burnt > 0 && changed > 0, "nothing burnt ({burnt} µg; {changed} backgrounds changed)");
+    eprintln!("burning patch: {:.1} g of fuel burnt in 200 ticks; {steps} coarse steps, {cells_checked} refined coarse cells' backgrounds checked as their cells', {changed} of them changed by the burning", burnt as f64 / 1e6);
 }

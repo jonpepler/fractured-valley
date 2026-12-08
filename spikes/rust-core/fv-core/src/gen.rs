@@ -635,6 +635,21 @@ impl Generator {
         q
     }
 
+    /// What [`Generator::quiet`] gives a permeable cell's gas, without
+    /// building the cell: its gas temperature and gas mass (µg), from the
+    /// cell's gas room `vol` (mL), whether it is open water, and its height
+    /// `z`. Exactly `quiet(c, z)`'s `gas_temperature()` and `gas_mass()` for
+    /// any permeable `c` (its gas is the background air for `vol`; the
+    /// latent heat added to its energy is taken off again).
+    pub fn quiet_gas(&self, vol: i64, open_water: bool, z: i64) -> (Temperature, i64) {
+        let gas = self.air_gas(vol);
+        let t = if open_water { self.params.climate.ground } else { self.background(z) };
+        let mut cap = HeatCapacity::ZERO;
+        for k in 0..GASES { cap += gas[k] * GAS_SPECIFIC_HEAT[k] }
+        let tg = if cap.0 <= 0 { Temperature(0) } else { (cap * t) / cap };
+        (tg, gas.iter().map(|m| m.0).sum())
+    }
+
     /// The generated cell of each material at height `z` (bonds unset).
     fn prototype(&self, m: u8, z: i64) -> Cell {
         let (s, t, mo) = (&self.subs, self.background(z), &self.params.moisture);
