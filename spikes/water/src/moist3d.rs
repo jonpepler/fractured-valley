@@ -118,6 +118,17 @@ pub struct Moist {
     /// Rain and snow fall speeds, mm/s.
     pub vt_rain: i64,
     pub vt_snow: i64,
+    /// Kessler's autoconversion threshold, millionths of the dry air (0.5 g/kg).
+    /// A coarse cell's cloud water is a mean over sub-grid cloud, so coarse
+    /// levels may lower it (Pincus & Klein 2000).
+    pub qc0: i128,
+    /// Sub-grid total water for autoconversion: half-width of a uniform
+    /// distribution of q_v + q_c about the cell mean, ‰ of q_s (0: off, the
+    /// cell mean alone, as WO9). Kessler's rate is then its mean over the
+    /// distribution, so a coarse cell rains from its cloudiest part (Smith
+    /// 1990's uniform PDF; Pincus & Klein 2000; Morrison & Gettelman 2008's
+    /// in-cloud water). Only the rate changes; it is capped by q_c as before.
+    pub sgs_width: i128,
     /// Time spent in `micro` and `buoyancy_mk`, ns (reports only).
     pub ns: std::cell::Cell<u128>,
 }
@@ -139,7 +150,7 @@ impl Moist {
             es_l, es_i, p, thbase, qv0,
             pow78: (0..=100_000).map(|x| (1e6 * (x as f64 / 1e6).powf(0.875)).round() as i64).collect(),
             landed: vec![(0, 0, 0); air.nx * air.ny], books: MoistBooks::default(), bottom,
-            vt_rain: 5_000, vt_snow: 1_000, ns: std::cell::Cell::new(0),
+            vt_rain: 5_000, vt_snow: 1_000, qc0: 500, sgs_width: 0, ns: std::cell::Cell::new(0),
         }
     }
 
@@ -260,7 +271,17 @@ impl Moist {
             // 2. Kessler: cloud → precipitation, precipitation → vapour (constant e).
             let qc = air.qc[i] as i128 * 1_000_000 / md; // millionths
             let qr = air.qr[i] as i128 * 1_000_000 / md;
-            let auto = if qc > 500 { (qc - 500) * md / 1_000_000 * dts / 1_000_000 } else { 0 };
+            let excess_c = if self.sgs_width == 0 {
+                (qc - self.qc0).max(0)
+            } else {
+                // E[max(q_t − q_s − q_c0, 0)] for q_t uniform on mean ± Δ (millionths).
+                let qs_m = qs / 1_000;
+                let qt = (air.q[i] as i128 + air.qc[i] as i128) * 1_000_000 / md;
+                let d = (qs_m * self.sgs_width / 1_000).max(1);
+                let a = qs_m + self.qc0;
+                if a <= qt - d { qt - a } else if a >= qt + d { 0 } else { (qt + d - a) * (qt + d - a) / (4 * d) }
+            };
+            let auto = excess_c * md / 1_000_000 * dts / 1_000_000;
             let qr78 = self.pow78[(qr as usize).min(100_000)] as i128;
             let accr = air.qc[i] as i128 * 22 / 10 * qr78 / 1_000_000 * dts / 1_000;
             let to_p = (auto + accr).min(air.qc[i] as i128) as i64;

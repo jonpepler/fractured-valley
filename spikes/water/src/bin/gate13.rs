@@ -4,9 +4,12 @@
 //! `cargo run --release --bin gate13 -- REF.txt RUN.txt [RUN.txt …] [--md]`
 //!
 //! Fields at a finer dx are summed onto the coarser grid (4×4 102.4 m
-//! columns per 409.6 m column) before comparing. Measures, all on the
-//! coarser grid:
-//! - onset: first cloud (q_c ≥ 0.1 g/kg anywhere) and first rain on the ground;
+//! columns per 409.6 m column) before comparing. Measures, on the coarser
+//! grid except onset:
+//! - onset: first cloud (q_c ≥ 0.1 g/kg in any cell) and first rain on the
+//!   ground, each on the run's own grid as `shower` records them. First rain
+//!   anywhere is the same on either grid; first cloud on a finer grid comes
+//!   earlier (a small cell saturates before its 409.6 m block's mean);
 //! - rain by the end: domain mean, max, median, 90th percentile, share of
 //!   columns over 1, 5 and 10 mm;
 //! - rain cells: connected regions (4-neighbour) over 5 mm, per 100 km², and
@@ -15,7 +18,7 @@
 //!   78–97) against the reference, for the 1 and 5 mm thresholds and for the
 //!   wettest 10 % (a percentile threshold, which ignores the total's bias),
 //!   in windows of 1, 3, 5, 9 and 15 columns (0.4 to 6.1 km at 409.6 m);
-//! - updraft cores at ~3 km (w > 1 m/s), sampled each minute from 11:00:
+//! - updraft cores at the w face nearest 3 km (409.6 m: 2.94 km, 102.4 m: 3.05 km; w > 1 m/s), sampled each minute from 11:00:
 //!   per 100 km² (all, and those peaking over 5 m/s) on the run's own grid;
 //!   and on the comparison grid (a finer run's w averaged onto it first),
 //!   with the mean diameter and each core's peak w (median, 90th
@@ -129,7 +132,7 @@ struct Meas {
 
 fn meas(s: &Sum, dx_to: i64, t_end: i64) -> Meas {
     let f = (dx_to / s.dx) as usize;
-    let raw = s.rain.range(..=t_end).next_back().map(|(_, v)| v.clone()).unwrap_or_else(|| vec![0; s.n * s.n]);
+    let raw = s.rain.range(..t_end + 600_000).next_back().map(|(_, v)| v.clone()).unwrap_or_else(|| vec![0; s.n * s.n]);
     let v = if f > 1 { coarsen(&raw, s.n, f) } else { raw };
     let a_m2 = (dx_to as f64 / 1000.0).powi(2);
     Meas { mm: v.iter().map(|&x| x as f64 / 1e9 / a_m2).collect(), n: s.n / f, dx_km: dx_to as f64 / 1e6 }
@@ -142,7 +145,10 @@ fn main() {
     let runs: Vec<Sum> = args[1..].iter().map(|p| load(p)).collect();
     let dxc = runs.iter().map(|s| s.dx).chain([r.dx]).max().unwrap();
     // Compare at the time both reached: the earliest last rain record.
-    let t_end = runs.iter().chain([&r]).map(|s| *s.rain.keys().next_back().unwrap_or(&0)).min().unwrap();
+    // Rain is recorded on the hour at the first step past it (seconds late,
+    // by a different amount in each run), so snap to the hour and take each
+    // run's record from within 10 min after it.
+    let t_end = runs.iter().chain([&r]).map(|s| *s.rain.keys().next_back().unwrap_or(&0)).min().unwrap() / 3_600_000 * 3_600_000;
     let rm = meas(&r, dxc, t_end);
     let km2 = (rm.n as f64 * rm.dx_km).powi(2);
     let thr_pct = { let mut v = rm.mm.clone(); pct(&mut v, 0.9) };
@@ -175,7 +181,7 @@ fn main() {
         // Cores: on the run's own grid, and on the comparison grid (a finer
         // run's w averaged onto 409.6 m blocks, `cores4`).
         let stats = |cores: &Vec<(i64, i64, i64, Vec<i64>)>, dx: f64| -> (f64, f64, f64, f64, f64, f64) {
-            let cs: Vec<_> = cores.iter().filter(|c| c.0 <= t_end).collect();
+            let cs: Vec<_> = cores.iter().filter(|c| c.0 < t_end + 600_000).collect();
             let (nc, ncell): (i64, i64) = cs.iter().fold((0, 0), |(a, b), c| (a + c.1, b + c.2));
             let per100 = if cs.is_empty() { f64::NAN } else { nc as f64 / cs.len() as f64 / km2 * 100.0 };
             let strong: usize = cs.iter().map(|c| c.3.iter().filter(|&&w| w > 5_000).count()).sum();
@@ -190,7 +196,7 @@ fn main() {
         let (per100, per100s, cdiam, w50, w90, wmx) = cmp;
         // Cloud: mean over hourly profiles from 12:00 of each level's cover.
         let pr = if s.dx < dxc && !s.prof4.is_empty() { &s.prof4 } else { &s.prof };
-        let profs: Vec<_> = pr.iter().filter(|(t, _)| **t >= 12 * 3_600_000 && **t <= t_end).map(|(_, p)| p).collect();
+        let profs: Vec<_> = pr.iter().filter(|(t, _)| **t >= 12 * 3_600_000 && **t < t_end + 600_000).map(|(_, p)| p).collect();
         // Largest mean cover of any level (anvils), and of any level below 3 km (cloud base).
         let best = |zmax: f64| -> (f64, f64) {
             if profs.is_empty() { return (f64::NAN, f64::NAN) }

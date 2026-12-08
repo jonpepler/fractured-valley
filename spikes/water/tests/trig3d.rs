@@ -118,3 +118,56 @@ fn the_trigger_makes_the_lowest_air_vary_and_a_uniform_field_moves_nothing() {
     tg.apply(&mut sh.air, &mo, &vec![(200_000, 300_000); 16], 43_200_000, 15_000);
     assert_eq!((sh.air.e.clone(), sh.air.q.clone()), (e0, q0));
 }
+
+/// The display cloud fraction (`wx13::cover_rh`) is 0 below RH_c, rises with
+/// humidity, is full where the cell holds cloud, and only reads the air; and
+/// Kessler's threshold keeps WO9's 0.5 g/kg unless a run sets it.
+#[test]
+fn the_display_cloud_fraction_rises_with_humidity_and_reads_only() {
+    let mut sh = sun_box(4, 409_600);
+    assert_eq!(sh.moist().qc0, 500);
+    let nz = sh.air.nz;
+    let i = 3 * nz + 4; // a cell about 1 km up
+    let mut last = -1;
+    for rh in [600i64, 900, 950, 970, 990, 999] {
+        let mo = sh.air.moist.take().unwrap();
+        let (t, f) = mo.temp(&sh.air, i);
+        let qs = (sh.air.m[i] as i128 * mo.qsat(t, i % nz, f) as i128 / 1_000_000_000) as i64;
+        let target = qs * rh / 1_000;
+        let d = target - sh.air.q[i];
+        mo.add_vapour(&mut sh.air, i, d);
+        let c = water::wx13::cover_rh(&sh.air, &mo, i, 950);
+        sh.air.moist = Some(mo);
+        assert!((0..=1_000).contains(&c));
+        if rh <= 950 { assert_eq!(c, 0, "rh {rh}") }
+        assert!(c >= last, "rh {rh}: {c} < {last}");
+        last = c;
+    }
+    assert!(last > 750, "{last}"); // RH 99.9 %: 1 − √(1/50) ≈ 86 %, less the warming the vapour brings
+    sh.air.qc[i] = sh.air.m[i] / 50_000; // 0.02 g/kg of cloud
+    let mo = sh.air.moist.take().unwrap();
+    assert_eq!(water::wx13::cover_rh(&sh.air, &mo, i, 950), 1_000);
+    sh.air.moist = Some(mo);
+    let before = (sh.air.m.clone(), sh.air.e.clone(), sh.air.q.clone(), sh.air.qc.clone(), sh.air.qr.clone());
+    let p = water::wx13::cloud_profile_rh(&sh.air, 950);
+    assert_eq!(p.len(), nz);
+    assert!(p.iter().all(|&(_, c, h)| (0..=1_000).contains(&c) && (0..=1_000).contains(&h)));
+    assert!(before == (sh.air.m.clone(), sh.air.e.clone(), sh.air.q.clone(), sh.air.qc.clone(), sh.air.qr.clone()));
+}
+
+/// A column's net exchange is the 5-point Laplacian of η. With bilinear
+/// weights that vanishes inside every lattice cell (the forcing would sit on
+/// the lattice's lines); the default smoothstep weights spread it through
+/// the cells.
+#[test]
+fn the_net_forcing_is_spread_through_the_lattice_cells() {
+    let mut tg = Trigger::new(1, 7);
+    let (l, d, t) = (1_600_000i64, 409_600i64, 40_000_000i64);
+    let lap = |tg: &Trigger, x: i64, y: i64| tg.eta_at(x, y, t) * 4 - tg.eta_at(x - d, y, t) - tg.eta_at(x + d, y, t) - tg.eta_at(x, y - d, t) - tg.eta_at(x, y + d, t);
+    // Points whose 5-point stencil stays inside one lattice cell.
+    let inside: Vec<(i64, i64)> = (0..20i64).flat_map(|i| (0..20i64).map(move |j| (i * l + 450_000, j * l + 1_150_000))).collect();
+    let big = inside.iter().filter(|&&(x, y)| lap(&tg, x, y).abs() > 40).count();
+    assert!(big * 2 > inside.len(), "smooth: only {big} of {} cell interiors forced", inside.len());
+    tg.smooth = false;
+    assert!(inside.iter().all(|&(x, y)| lap(&tg, x, y).abs() <= 8), "bilinear: Laplacian inside a cell should be ~0");
+}

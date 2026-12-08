@@ -1,6 +1,6 @@
 //! Work order 9: the 3-D shower over the generated valley.
 //!
-//! `cargo run --release --bin shower -- [--dx 409600|102400] [--n COLUMNS] [--start 10] [--hours 6] [--seed 1] [--qmax 14] [--mom1] [--frames DIR] [--every MIN] [--water-rest]`
+//! `cargo run --release --bin shower -- [--dx 409600|102400] [--n COLUMNS] [--start 10] [--hours 6] [--seed 1] [--qmax 14] [--mom1] [--frames DIR] [--every MIN] [--water-rest] [--qc0 PPM] [--sgs PERMIL] [--no-ground] [--no-trig]`
 //!
 //! A closed box of air over the generator's terrain, still at the start,
 //! with Weisman & Klemp's (1982) sounding (θ = 300 K + 43 K·(z/12 km)^1.25,
@@ -8,6 +8,12 @@
 //! `--qmax` g/kg, 14 by default). The sun heats the ground from `--start`
 //! hours (local solar time). Nothing else: no scheduled rain, no bubbles.
 //! Books are checked every step; the run stops on any gap.
+//!
+//! **Defaults at 409.6 m (decision 17.10, provisional, 8 Dec):** the ground
+//! and WO13's seeded storm trigger are on (`--theat 5000 --tvap 5000 --tlen
+//! 1600`), plumes and mixing off. `--no-ground` and `--no-trig` turn the
+//! first two off (WO9's and WO10's runs used neither unless asked). At
+//! 102.4 m nothing is on unless asked, as before.
 
 use std::io::Write;
 use std::time::Instant;
@@ -88,12 +94,16 @@ fn main() {
     let mut saver = arg(&args, "--save").map(|p| water::wx13::Saver::create(&p));
     let dt_max = if dx >= 409_600 { 15_000 } else { 4_000 };
     let (mut sh, ground) = build(dx, n, seed, start_h, qmax, args.iter().any(|a| a == "--water-rest"));
+    if let Some(v) = arg(&args, "--qc0") { sh.air.moist.as_mut().unwrap().qc0 = v.parse().unwrap() }
+    if let Some(v) = arg(&args, "--sgs") { sh.air.moist.as_mut().unwrap().sgs_width = v.parse().unwrap() }
     // `--mom1`: WO7's first-order momentum advection, for the cost trade.
     if args.iter().any(|a| a == "--mom1") { sh.air.mom2 = false }
     // `--ground`: WO10's surface energy balance, infiltration and snowmelt
     // (`ground3d`), the slab starting 2 K above the lowest air and restored
     // toward `--tdeep` °C (22 by default).
-    if args.iter().any(|a| a == "--ground") {
+    let has = |k: &str| args.iter().any(|a| a == k);
+    let default409 = dx >= 409_600; // 17.10: the ground and the trigger on at 409.6 m
+    if has("--ground") || (default409 && !has("--no-ground")) {
         let td: f64 = arg(&args, "--tdeep").map(|v| v.parse().unwrap()).unwrap_or(22.0);
         let z0: i64 = arg(&args, "--z0").map(|v| v.parse().unwrap()).unwrap_or(100);
         let mut g = water::ground3d::Ground::new(&sh.air, &vec![z0; n * n], ((td + 273.15) * 1000.0) as i64);
@@ -131,15 +141,19 @@ fn main() {
     // `--trig`: WO13's stochastic trigger (`trig3d`): lattice `--tlen` m,
     // window `--ttau` min, heat and vapour amplitudes `--theat`/`--tvap` and
     // the plumes' excess multiplier `--tconv` (‰), seeded from `--tseed`.
-    if args.iter().any(|a| a == "--trig") {
+    // On by default at 409.6 m (17.10) with heat and vapour 5 000 ‰ on a
+    // 1.6 km lattice; `--no-trig` turns it off.
+    if has("--trig") || (default409 && !has("--no-trig")) {
         let ts: u64 = arg(&args, "--tseed").map(|v| v.parse().unwrap()).unwrap_or(seed);
         let mut tg = water::trig3d::Trigger::new(n * n, water::trig3d::mix64(ts ^ 0x7417_6E1E));
         if let Some(v) = arg(&args, "--tlen") { tg.len_mm = v.parse::<i64>().unwrap() * 1_000 }
         if let Some(v) = arg(&args, "--ttau") { tg.tau_ms = v.parse::<i64>().unwrap() * 60_000 }
+        tg.a_heat = 5_000; tg.a_vap = 5_000; // 17.10
         if let Some(v) = arg(&args, "--theat") { tg.a_heat = v.parse().unwrap() }
         if let Some(v) = arg(&args, "--tvap") { tg.a_vap = v.parse().unwrap() }
         if let Some(v) = arg(&args, "--tconv") { tg.a_conv = v.parse().unwrap() }
         if let Some(v) = arg(&args, "--tevery") { tg.every = v.parse().unwrap() }
+        if args.iter().any(|a| a == "--tbilinear") { tg.smooth = false }
         if let Some(v) = arg(&args, "--tw") { tg.a_w = v.parse().unwrap() }
         if let Some(v) = arg(&args, "--tdepth") { tg.depth_mm = v.parse::<i64>().unwrap() * 1_000 }
         println!("stochastic trigger on: lattice {} m, window {} min, heat {}‰, vapour {}‰, plume excess {}‰, w {}‰, depth {} m", tg.len_mm / 1_000, tg.tau_ms / 60_000, tg.a_heat, tg.a_vap, tg.a_conv, tg.a_w, tg.depth_mm / 1_000);
@@ -219,6 +233,10 @@ fn main() {
                 sv.line("cwp", sh.t, &water::wx13::cwp(&sh.air));
                 let p: Vec<i64> = water::wx13::cloud_profile(&sh.air).iter().flat_map(|&(z, c, q)| [z, c, q]).collect();
                 sv.line("cloudprof", sh.t, &p);
+                for rhc in [800, 900, 950] {
+                    let p: Vec<i64> = water::wx13::cloud_profile_rh(&sh.air, rhc).iter().flat_map(|&(z, c, q)| [z, c, q]).collect();
+                    sv.line(&format!("cloudrh{rhc}"), sh.t, &p);
+                }
                 if dx < 409_600 {
                     let p: Vec<i64> = water::wx13::cloud_profile_coarse(&sh.air, (409_600 / dx) as usize).iter().flat_map(|&(z, c, q)| [z, c, q]).collect();
                     sv.line("cloudprof4", sh.t, &p);

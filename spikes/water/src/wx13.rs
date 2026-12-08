@@ -117,7 +117,9 @@ pub fn face_near(a: &Air, z_mm: i64) -> usize {
     let mut zf = 1;
     let mut top = a.dz[0];
     while zf + 1 < nz && top < z_mm { top += a.dz[zf]; zf += 1 }
-    zf
+    // `top` is face zf's height, the first at or above z; take the one below
+    // when it is nearer (409.6 m: 2.94 rather than 3.36 km for 3 km).
+    if zf > 1 && z_mm - (top - a.dz[zf - 1]) < top - z_mm { zf - 1 } else { zf }
 }
 
 /// Resolved cloud water path per column, µg.
@@ -140,6 +142,39 @@ pub fn cloud_profile(a: &Air) -> Vec<(i64, i64, i64)> {
         }
         (a.zc[z], if cnt > 0 { cov * 1000 / cnt } else { 0 }, if m > 0 { (qc * 1_000_000_000 / m) as i64 } else { 0 })
     }).collect()
+}
+
+/// Sub-grid cloud cover a viewer would see, per level: Sundqvist et al.
+/// (1989)'s fraction from total-water relative humidity,
+/// C = 1 − √((1 − RH) / (1 − RH_c)) above RH_c (‰), 1 where the cell holds
+/// cloud. Returns (z mm, mean cover ‰, cells ≥ 50 % covered ‰). Reporting
+/// and display only: nothing in the model reads it.
+pub fn cloud_profile_rh(a: &Air, rhc: i64) -> Vec<(i64, i64, i64)> {
+    let mo = a.moist.as_ref().unwrap();
+    let (nc, nz) = (a.nx * a.ny, a.nz);
+    (0..nz).map(|z| {
+        let (mut sum, mut half, mut cnt) = (0i64, 0i64, 0i64);
+        for c in 0..nc {
+            let i = c * nz + z;
+            if a.solid[i] || a.m[i] <= 0 { continue }
+            cnt += 1;
+            let f = cover_rh(a, mo, i, rhc);
+            sum += f;
+            if f >= 500 { half += 1 }
+        }
+        (a.zc[z], if cnt > 0 { sum / cnt } else { 0 }, if cnt > 0 { half * 1000 / cnt } else { 0 })
+    }).collect()
+}
+
+/// One cell's sub-grid cover, ‰ (see `cloud_profile_rh`).
+pub fn cover_rh(a: &Air, mo: &crate::moist3d::Moist, i: usize, rhc: i64) -> i64 {
+    if a.qc[i] as i128 * 100_000 >= a.m[i] as i128 { return 1000 }
+    let (t, f) = mo.temp(a, i);
+    let qs = (a.m[i] as i128 * mo.qsat(t, i % a.nz, f) as i128 / 1_000_000_000).max(1);
+    let rh = ((a.q[i] as i128 + a.qc[i] as i128) * 1000 / qs) as i64;
+    if rh <= rhc { return 0 }
+    if rh >= 1000 { return 1000 }
+    1000 - crate::mix3d::isqrt((((1000 - rh) * 1_000_000 / (1000 - rhc).max(1)) as u128) as u128) as i64
 }
 
 /// Writes records of the summary file.

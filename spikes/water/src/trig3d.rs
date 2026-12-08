@@ -3,9 +3,10 @@
 //!
 //! **Why.** At 409.6 m the air resolves deep convection only coarsely (the
 //! grey zone). Its boundary layer is smooth over each 409.6 m column, so
-//! thermals reach cloud base in few places, late, and the few cores that
-//! form take all the instability: about 3 cores per 100 km² against the
-//! 102.4 m reference's 24 (WO10), each too strong. Kilometre-scale models
+//! thermals reach cloud base in few places and late: first rain 30 min after
+//! the same-area 102.4 m reference's, and on a common 409.6 m grid 3.5 cores
+//! per 100 km² against its 4.6 (WO10's "3 against 24" counted the reference
+//! on its own, finer grid; `results/weather-wo13.md`). Kilometre-scale models
 //! have the same bias and fix it by putting back the sub-grid variability of
 //! the boundary layer as random, spatially correlated perturbations:
 //! - Kober & Craig 2016, *J. Atmos. Sci.* 73, 2893–2911 (physically based
@@ -26,8 +27,10 @@
 //! **The scheme (integer, books exact by construction).**
 //! - A seeded field η(x, y, t) in [−1000, 1000] ‰: values at the nodes of a
 //!   lattice of side `len_mm` in **world** coordinates, hashed (SplitMix64)
-//!   from the world seed, the node and a time window of `tau_ms`; bilinear
-//!   between nodes, linear between windows. It depends only on world
+//!   from the world seed, the node and a time window of `tau_ms`; smoothstep
+//!   (C¹) between nodes, linear between windows. (Plain bilinear weights would
+//!   make the net exchange below, the Laplacian of η, vanish inside every
+//!   lattice cell and sit on the lattice's lines.) It depends only on world
 //!   position, time and seed: the same on every machine and for every
 //!   observer, never on players, and the same field at 409.6 m and 102.4 m.
 //! - Sub-grid thermals gather the surface's heat and vapour into some places
@@ -40,8 +43,12 @@
 //!   - vapour F_q = α_q · (η_a − η_b)/4 · Ē/L · A · dt (Ē their mean
 //!     positive latent flux), carried with vapour's energy at the level's
 //!     base-state temperature (as the surface's evaporation brings it).
-//!   Summed over a column's four faces this is α·(η − η̄_neighbours)·H: with
-//!   α = 1 a column's surface heating varies from about none to double.
+//!   Summed over a column's four faces this is α·(η − η̄_neighbours)·H, a
+//!   discrete Laplacian of η. With smoothstep weights
+//!   and a 1.6 km lattice at 409.6 m its spread is about 6 % of α·H (sd
+//!   60 ‰ against η's 420; 99th percentile 171 ‰), so the recommended
+//!   α = 5 000 ‰ varies a column's heating by ±0.3 H (sd), ±0.9 H at the
+//!   99th percentile.
 //! - Each face moves one integer of energy and one of vapour, taken from one
 //!   cell and given to the other, so air, water and energy are exact; a face
 //!   moves at most 1/16 of the donor's vapour, so nothing goes negative.
@@ -91,6 +98,11 @@ pub struct Trigger {
     pub eta: Vec<i64>,
     /// Run every `every` steps, with their summed dt.
     pub every: u32,
+    /// Smoothstep (cubic Hermite) weights between lattice nodes, the default.
+    /// A column's net exchange is the discrete Laplacian of η; with plain
+    /// bilinear weights (`false`, the first WO13 sweep) that is zero inside
+    /// every lattice cell, so the forcing sat on the lattice's lines.
+    pub smooth: bool,
     calls: u32,
     acc_dt: i64,
     /// The window and its and the next window's fields (see `field`).
@@ -101,7 +113,7 @@ pub struct Trigger {
 
 impl Trigger {
     pub fn new(ncols: usize, seed: u64) -> Trigger {
-        Trigger { seed, len_mm: 1_600_000, tau_ms: 600_000, a_heat: 1_000, a_vap: 1_000, a_conv: 0, a_w: 0, depth_mm: 0, x0_mm: 0, y0_mm: 0, eta: vec![0; ncols], every: 4, calls: 0, acc_dt: 0, cache: (i64::MIN, vec![], vec![]), books: TrigBooks::default(), ns: 0 }
+        Trigger { seed, len_mm: 1_600_000, tau_ms: 600_000, a_heat: 1_000, a_vap: 1_000, a_conv: 0, a_w: 0, depth_mm: 0, x0_mm: 0, y0_mm: 0, eta: vec![0; ncols], every: 4, smooth: true, calls: 0, acc_dt: 0, cache: (i64::MIN, vec![], vec![]), books: TrigBooks::default(), ns: 0 }
     }
 
     /// The lattice value at node (i, j) in window w, ‰ in [−1000, 1000].
@@ -112,10 +124,15 @@ impl Trigger {
     }
 
     /// η at world position (x, y) mm and time t ms, ‰.
+    /// Interpolation weight for a position f ‰ across a lattice cell:
+    /// smoothstep 3f² − 2f³, or f itself when not `smooth`.
+    #[inline]
+    fn wt(&self, f: i64) -> i64 { if self.smooth { f * f * (3_000 - 2 * f) / 1_000_000 } else { f } }
+
     pub fn eta_at(&self, x: i64, y: i64, t: i64) -> i64 {
         let l = self.len_mm;
         let (i, j) = (x.div_euclid(l), y.div_euclid(l));
-        let (fx, fy) = (x.rem_euclid(l) * 1_000 / l, y.rem_euclid(l) * 1_000 / l); // ‰
+        let (fx, fy) = (self.wt(x.rem_euclid(l) * 1_000 / l), self.wt(y.rem_euclid(l) * 1_000 / l)); // ‰
         let w = t.div_euclid(self.tau_ms);
         let ft = t.rem_euclid(self.tau_ms) * 1_000 / self.tau_ms;
         let at = |w: i64| -> i64 {
@@ -133,7 +150,7 @@ impl Trigger {
         for j in 0..ny { for i in 0..nx {
             let (x, y) = (self.x0_mm + i as i64 * dx + dx / 2, self.y0_mm + j as i64 * dx + dx / 2);
             let (li, lj) = (x.div_euclid(l), y.div_euclid(l));
-            let (fx, fy) = (x.rem_euclid(l) * 1_000 / l, y.rem_euclid(l) * 1_000 / l);
+            let (fx, fy) = (self.wt(x.rem_euclid(l) * 1_000 / l), self.wt(y.rem_euclid(l) * 1_000 / l));
             let a = self.node(li, lj, w) * (1_000 - fx) + self.node(li + 1, lj, w) * fx;
             let b = self.node(li, lj + 1, w) * (1_000 - fx) + self.node(li + 1, lj + 1, w) * fx;
             out[j * nx + i] = (a * (1_000 - fy) + b * fy) / 1_000_000;
@@ -187,7 +204,8 @@ impl Trigger {
             let le = (flux[a].1.max(0) + flux[b].1.max(0)) as i128 / 2;
             if h == 0 && le == 0 { return }
             // Heat, µJ: α‰·Δη‰/4 · H[mW/m²] · A[m²] · dt[ms]; in i64
-            // (H·A·dt < 10¹⁵, α·Δη < 10⁸ for α ≤ 50 000‰).
+            // (H·A·dt summed over `every` steps < 10¹⁶, α·Δη < 10⁸ for α ≤ 50 000‰:
+            // the product stays under 10¹⁷).
             let fe = (self.a_heat * d_eta as i64 * (h as i64 * adt / 4_000_000)) as i128;
             // Vapour, µg: E = LE/L, L ≈ 2.5 MJ/kg → µg = mW/m²·m²·ms / 2 500.
             let fq = (self.a_vap * d_eta as i64 * (le as i64 * adt / 10_000_000) / 1_000) as i128;

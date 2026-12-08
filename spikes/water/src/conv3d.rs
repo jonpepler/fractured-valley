@@ -2,6 +2,12 @@
 //! scheme for the 409.6 m air levels and coarser, where convection is only
 //! partly resolved ("grey zone"; WO9's towers were one column wide).
 //!
+//! **Status (decision 17.10, provisional, 8 Dec):** this is the 1.6 km levels'
+//! closure. At 409.6 m it is superseded by WO13's seeded storm trigger
+//! (`trig3d`): cut at cloud base there, the plumes leave a one-level cloud
+//! layer and start cloud early (`results/weather-wo13.md`). It stays behind
+//! `shower --conv`.
+//!
 //! **The scheme: one bulk entraining plume per column (mass flux), with a
 //! CAPE closure.** After Tiedtke (1989, *Mon. Wea. Rev.* 117, 1779–1800:
 //! bulk mass flux, entrainment ε, compensating subsidence, rain-out in the
