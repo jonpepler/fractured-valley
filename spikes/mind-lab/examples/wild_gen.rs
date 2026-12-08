@@ -6,7 +6,10 @@
 //! pairs, the larders' stores, cost per person-year, checkpoint size and memory; then beliefs:
 //! how far children's beliefs are from their mothers' at birth and now. Note 08: per month, women
 //! of 16 to 42 and those with reserves for a child, adults' reserves, each village's larder, and
-//! deaths by cause with how far from home.
+//! deaths by cause with how far from home. Note 09: per month, person-hours of refused walks
+//! (the world's and those held back), children walked back and orphans fetched, and children and
+//! child deaths split into founders (founded as children, `ages`) and children born in the run;
+//! deaths by age split the same way.
 //! `cargo run --release --example wild_gen -- RUN_DIR`
 use fv_mind_lab::wild::save::load;
 use fv_mind_lab::wild::sim::{belief_gap, Sim};
@@ -57,6 +60,9 @@ fn main() {
     // Note 08: the reserves, births and larders table.
     let mut rb: Vec<String> = vec![];
     let mut deaths_seen8 = 0usize;
+    // Note 09: frozen walks, children kept close, orphans; founders against born.
+    let mut n9: Vec<String> = vec![];
+    let mut prev9: Option<fv_mind_lab::wild::world::Ext9> = None;
     for (day, path) in &cks {
         let bytes = std::fs::read(path).unwrap();
         let s = load(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display())).sim;
@@ -159,6 +165,21 @@ fn main() {
             }
             rb.push(format!("| {} | {} | {} | {} of {} | {:.0} / {:.0} | {} | {} |", day / 30, alive.len(), elders, able, women.len(), med(&mut fat.clone()), p10, lard.join(" / "), cause.trim()));
         }
+        {
+            let w = &s.w;
+            let slots = s.folk.len() as u32;
+            let kid = |i: usize| !w.bodies[i].wanderer && w.age(i) < ADULT_D;
+            let fk = alive.iter().filter(|&&i| kid(i) && x.uid[i] < slots).count();
+            let bk = alive.iter().filter(|&&i| kid(i) && x.uid[i] >= slots).count();
+            let dead: Vec<_> = x.deaths.iter().filter(|d| wd(d.day) && d.age < ADULT_D).collect();
+            let (fd, bd) = (dead.iter().filter(|d| d.uid < slots).count(), dead.iter().filter(|d| d.uid >= slots).count());
+            let x9 = &w.x9;
+            let p9 = prev9.clone().unwrap_or_default();
+            let tick_h = fv_mind_lab::wild::world::TICK as f64 / 3600.0;
+            n9.push(format!("| {} | {:.0} | {:.0} | {:.0} | {} / {} | {} / {} | {} / {} |", day / 30, (x9.refused - p9.refused) as f64 * tick_h, (x9.held - p9.held) as f64 * tick_h, (x9.back_ticks - p9.back_ticks) as f64 * tick_h,
+                x9.fetches - p9.fetches, x9.fetched - p9.fetched, fk, bk, fd, bd));
+            prev9 = Some(x9.clone());
+        }
         prev = Some(now); prev_day = *day; prev_alive = alive.len();
         last = Some(s);
     }
@@ -168,6 +189,10 @@ fn main() {
     }
     println!("\n| month | alive | 50 and over | women 16–42 with reserves for a child | adults' reserves MJ (median / 10th pct) | larders by village MJ | deaths this month by cause (median km from home) |\n|---|---|---|---|---|---|---|");
     for r in &rb { println!("{r}"); }
+    if last.as_ref().is_some_and(|s| s.setup.uses9()) {
+        println!("\n| month | refused walks, person-hours (world) | held back (bridge) | children 3–8 walked back, hours | orphans: sent / picked up | children under 12 alive: founders / born | their deaths this month: founders / born |\n|---|---|---|---|---|---|---|");
+        for r in &n9 { println!("{r}"); }
+    }
     let Some(s) = last else { return };
     let x = &s.w.ext3;
     println!("\nbirths {} (blocked for want of a slot {}), deaths {}; slots {}", x.births.len(), x.blocked, x.deaths.len(), s.folk.len());
@@ -181,11 +206,14 @@ fn main() {
     for (a, (l, p)) in by.iter_mut() { println!("| {a} | {} | {:.0} ({:.1}) | {:.0} ({:.1}) |", l.len(), med(&mut l.clone()), mean(l), med(&mut p.clone()), mean(p)); }
     // Deaths by age at death.
     let bands = [(0, 365, "under 1"), (365, 3 * 365, "1–3"), (3 * 365, 12 * 365, "3–12"), (12 * 365, 40 * 365, "12–40"), (40 * 365, 60 * 365, "40–60"), (60 * 365, i32::MAX, "60+")];
-    println!("\n| age at death | cold | hunger | thirst | fire | predator | old age |\n|---|---|---|---|---|---|---|");
+    // (Note 09: founders, founded at any age, against people born in the run.)
+    let slots = s.folk.len() as u32;
+    println!("\n| age at death | cold | hunger | thirst | fire | predator | old age | of them founders |\n|---|---|---|---|---|---|---|---|");
     for (lo, hi, nm) in bands {
         let mut c = [0; 6];
         for d in x.deaths.iter().filter(|d| d.age >= lo && d.age < hi) { c[d.cause as usize] += 1; }
-        println!("| {nm} | {} | {} | {} | {} | {} | {} |", c[0], c[1], c[2], c[3], c[4], c[5]);
+        let f = x.deaths.iter().filter(|d| d.age >= lo && d.age < hi && d.uid < slots).count();
+        println!("| {nm} | {} | {} | {} | {} | {} | {} | {f} |", c[0], c[1], c[2], c[3], c[4], c[5]);
     }
     println!("\nalive by village at the end: {:?}", (0..s.w.huts.len()).map(|v| (0..s.folk.len()).filter(|&i| s.w.bodies[i].alive && s.w.bodies[i].village as usize == v && !s.w.bodies[i].wanderer).count()).collect::<Vec<_>>());
     let (e, w) = s.w.gaps();

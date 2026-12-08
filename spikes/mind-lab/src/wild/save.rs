@@ -18,10 +18,10 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Ext8, Measures, Sim, Spec};
-use super::world::{DeathAt, Ext4, Follow, BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
+use super::world::{DeathAt, Ext4, Follow, BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Ext9, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
 use crate::long::ck::{fresh, inplace, units, Ck, Cx};
 use crate::rng::mix;
 
@@ -67,14 +67,14 @@ impl Ck for Outcome {
     fn ck(&mut self, c: &mut Cx) {
         let (tag, mut h, mut a): (i64, u64, i64) = match *self {
             Outcome::Arrived(h) => (0, h.0, 0), Outcome::Ate { h, kj } => (1, h.0, kj as i64), Outcome::Drank { h, ml } => (2, h.0, ml as i64), Outcome::Washed(h) => (3, h.0, 0),
-            Outcome::Got { h, g } => (4, h.0, g as i64), Outcome::Fed { h, g } => (5, h.0, g as i64), Outcome::Lit { h, caught } => (6, h.0, caught as i64), Outcome::Struck { h, hit } => (7, h.0, hit as i64), Outcome::Failed(h) => (8, h.0, 0),
+            Outcome::Got { h, g } => (4, h.0, g as i64), Outcome::Fed { h, g } => (5, h.0, g as i64), Outcome::Lit { h, caught } => (6, h.0, caught as i64), Outcome::Struck { h, hit } => (7, h.0, hit as i64), Outcome::Failed(h) => (8, h.0, 0), Outcome::Refused(h) => (9, h.0, 0),
         };
         let tag = c.v(tag); h.ck(c); a.ck(c);
         if !c.reading || c.bad() { return; }
         let (h, a32) = (Handle(h), i32::try_from(a).unwrap_or(0));
         *self = match tag {
             0 => Outcome::Arrived(h), 1 => Outcome::Ate { h, kj: a32 }, 2 => Outcome::Drank { h, ml: a32 }, 3 => Outcome::Washed(h), 4 => Outcome::Got { h, g: a32 }, 5 => Outcome::Fed { h, g: a32 },
-            6 => Outcome::Lit { h, caught: a != 0 }, 7 => Outcome::Struck { h, hit: a != 0 }, 8 => Outcome::Failed(h), _ => { c.fail("an unknown outcome"); Outcome::Failed(h) }
+            6 => Outcome::Lit { h, caught: a != 0 }, 7 => Outcome::Struck { h, hit: a != 0 }, 8 => Outcome::Failed(h), 9 => Outcome::Refused(h), _ => { c.fail("an unknown outcome"); Outcome::Failed(h) }
         };
     }
     fn blank() -> Option<Self> { Some(Outcome::Failed(Handle(0))) }
@@ -104,7 +104,7 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, found_age });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, found_age, land, x9, refused_now, pace_cap });
 fresh!(BirthRec { day, uid, slot, mother, mother_slot, village, gap_links, gap_places });
 fresh!(DeathRec { day, uid, slot, cause, age, village });
 fresh!(Ext3 { uid, female, born, life, last_birth, carer, mother, logged, next_uid, day_done, births, deaths, blocked, given_j, given_ml, got_j, got_ml, nuts, nuts_taken, nuts_put, nuts_dropped, dried, dried_spoilt });
@@ -120,7 +120,9 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4 });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5 });
+fresh!(MentalExt5 { refused, going, mind_going, held });
+fresh!(Ext9 { shore, refused, held, run, run_max, back, back_ticks, fetch, fetches, fetched });
 fresh!(MentalExt4 { told, goal, joins, ver });
 fresh!(Ext8 { pool, ver, day });
 inplace!(Measures { uses, bites, meals, drinks, warm, ate_last, met, stranger_days, trips, visiting, fire_days, pred_days, cold_days, today, stranger_today, flee_mind, fed_g, lit, lit_failed, day } skip { fed_meat_kj, fed_water_ml });
@@ -143,6 +145,8 @@ impl Ck for Sim {
         if self.setup.sw.lakes2 { self.w.ext4.walk.ck(c); }
         // Note 08's added state (the store's shared knowledge), only for a mode that uses it.
         if self.setup.uses8() { self.x8.ck(c); for v in self.folk.iter_mut() { v.ext4.ck(c); } }
+        // Note 09's added state (refused walks, children kept close, fetching), only then.
+        if self.setup.uses9() { self.w.x9.ck(c); for v in self.folk.iter_mut() { v.ext5.ck(c); } }
     }
     fn blank() -> Option<Self> { None }
 }

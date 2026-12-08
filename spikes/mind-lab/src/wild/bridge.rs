@@ -128,7 +128,21 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// no herd close enough to stalk join the store (`MentalExt4::joins`).
     pub store3: bool,
     /// Note 08 (`hunters3`): the hunting practice works by any daylight (`DAYLIGHT`).
-    pub hunters3: bool }
+    pub hunters3: bool,
+    /// Note 09 (`refused`, a labelled world rule like `hearth2`'s "found bare"; with the world's
+    /// `lakes3`): a walk the world refused (`Outcome::Refused`, which the mind is told of as an
+    /// act's end) isn't tried again for `REFUSED_S` felt seconds: asked for again, the body stays
+    /// (the walk is held back, and counted), so a mind that asks again isn't woken by a fresh
+    /// refusal each tick and plans again at its own rate.
+    pub refused: bool,
+    /// Note 09 (`onway`, the action layer): an eat or drink the mind chooses of a thing out of the
+    /// body's reach is a walk to it (as before), but it doesn't turn back a walk, or another such
+    /// approach, the mind chose and the body is still on (except a drink while thirst is the
+    /// greater need and the walk isn't to water). In the mind's own world a thing within a cell is
+    /// eaten where one stands; here reaching it is a walk of up to a cell, and between thinks that
+    /// walk changed what was near, so a mind thinking each tick could turn the body to and fro
+    /// between two things and reach neither (long-sims note 09, the trace).
+    pub onway: bool }
 
 /// Note 03: jobs (seeded per person with `jobs`).
 pub const JOB_NONE: u8 = 0;
@@ -202,6 +216,29 @@ impl Hash for MentalExt4 {
         0x6eu8.hash(h); self.told.hash(h); self.goal.hash(h); self.joins.hash(h); self.ver.hash(h);
     }
 }
+/// Note 09: the mind side's added state for its fixes (empty, and hashing nothing, in other
+/// modes). `refused`: walks the world refused (their key, `walk_key`, and the felt time). The act
+/// this layer last gave the body (for a walk on a bearing, its felt seconds left), and whether it
+/// was the mind's own walk or approach (not a world-side practice's), for `onway`. `held`: a walk
+/// was held back this tick (counted by the run, then cleared).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt5 { pub refused: Vec<(u64, u64)>, pub going: Act, pub mind_going: bool, pub held: bool }
+impl Hash for MentalExt5 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt5::default() { return; }
+        0x7eu8.hash(h); self.refused.hash(h); self.going.hash(h); self.mind_going.hash(h); self.held.hash(h);
+    }
+}
+/// `refused`: a refused walk isn't tried again for this long (felt seconds: 6 hours).
+pub const REFUSED_S: u64 = 6 * 3600;
+/// `onway`: a thing this close (felt seconds of walking) is within reach without a walk.
+pub const NEAR_S: u32 = 30;
+/// Note 09: what a walking act is for: the thing (its handle), or a walk's bearing; 0 for an act
+/// that isn't a walk.
+pub fn walk_key(a: Act) -> u64 {
+    match a { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => h.0, Act::Walk { bearing, .. } => 1 << 62 | bearing as u64, _ => 0 }
+}
+
 /// `store3`: sightings older than this many days aren't passed on.
 pub const TOLD_DAYS: u32 = 20;
 
@@ -288,7 +325,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// Note 07's added state (`MentalExt3`).
     pub ext3: MentalExt3,
     /// Note 08's added state (`MentalExt4`).
-    pub ext4: MentalExt4 }
+    pub ext4: MentalExt4,
+    /// Note 09's added state (`MentalExt5`).
+    pub ext5: MentalExt5 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -580,6 +619,7 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     let why = take_in_with(v, f, cfg.touch);
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }
+    if cfg.refused || cfg.onway { note_refused(v, f, cfg); }
     // (`arousal2`: an arrival a world-side rule walked to doesn't make a route familiar.)
     if cfg.sched == Sched::Arousal && !(cfg.arousal2 && v.ext2.rule_act) { count_trips(v, f); }
     let light = light_of(f);
@@ -741,6 +781,8 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
     if act == Act::Stay {
         if let Some(k) = m.known.iter().filter(|k| k.view && k.kind == Kind::Water.k() && (k.secs as i64) <= CELL).min_by_key(|k| (k.secs, k.h)) { if f.body.dirt >= 100 && (!cfg.soak2 || f.air.temp_dc >= WASH_WARM) { act = Act::Wash(k.h); } }
     }
+    // (`onway`: a bite or a drink out of reach doesn't turn back a walk under way.)
+    if cfg.onway { act = on_way(v, act, f); }
     let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
     if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f); }
@@ -755,6 +797,13 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
     if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f); }
     if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3); }
     act = wander(v, act, f);
+    // (`refused`: a walk the world refused lately is held back: the body stays.)
+    if cfg.refused {
+        let k = walk_key(act);
+        let now = v.mental.clock;
+        if k != 0 && v.ext5.refused.iter().any(|r| r.0 == k && now < r.1 + REFUSED_S) { act = Act::Stay; v.ext5.held = true; }
+    }
+    if cfg.refused || cfg.onway { v.ext5.going = act; v.ext5.mind_going = act == mind_act && walk_key(act) != 0; }
     if cfg.arousal2 { v.ext2.rule_act = act != mind_act; }
     // Night falls on the body: some hours into the dark, a body not fleeing, eating or drinking
     // lies down where it is (today's minds had a world that put everyone to sleep at night).
@@ -816,6 +865,43 @@ fn judge_sightings(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) {
             }
         }
     }
+}
+
+/// Note 09: take note of walks the world refused (`refused`: their key and the felt time; old
+/// notes dropped), and count down a walk on a bearing under way.
+fn note_refused(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) {
+    let now = v.mental.clock;
+    let x = &mut v.ext5;
+    if let Act::Walk { bearing, secs } = x.going { x.going = Act::Walk { bearing, secs: secs.saturating_sub(f.felt_secs) }; }
+    if !cfg.refused { return; }
+    x.refused.retain(|r| now < r.1 + REFUSED_S);
+    for o in &f.outcomes {
+        let Outcome::Refused(h) = *o else { continue };
+        let k = if h.0 == 0 { if matches!(x.going, Act::Walk { .. }) { walk_key(x.going) } else { 0 } } else { h.0 };
+        if k == 0 { continue; }
+        match x.refused.iter_mut().find(|r| r.0 == k) { Some(r) => r.1 = now, None => x.refused.push((k, now)) }
+    }
+}
+
+/// Note 09 (`onway`, the action layer): the mind chose to eat or drink something out of the
+/// body's reach (a walk to it), while the body is still on a walk or such an approach the mind
+/// chose before (it moved last tick, and nothing ended it): the body carries on, unless this is
+/// a drink, thirst is the greater need, and the walk under way isn't to water.
+fn on_way(v: &Villager, act: Act, f: &Feed) -> Act {
+    let x = &v.ext5;
+    let (Act::Eat(h) | Act::Drink(h)) = act else { return act };
+    if !x.mind_going || f.body.walked.secs == 0 { return act; }
+    let gk = walk_key(x.going);
+    if gk == h.0 { return act; }
+    if let Act::Walk { secs: 0, .. } = x.going { return act; }
+    let ended = f.outcomes.iter().any(|o| match *o { Outcome::Arrived(g) | Outcome::Ate { h: g, .. } | Outcome::Drank { h: g, .. } | Outcome::Failed(g) | Outcome::Refused(g) => g.0 == gk || g.0 == 0, _ => false });
+    if ended { return act; }
+    let m = &v.mental;
+    let near = m.find(h).is_some_and(|k| m.known[k].view && m.known[k].secs <= NEAR_S);
+    if near { return act; }
+    let to_water = match x.going { Act::WalkTo(g) | Act::Eat(g) | Act::Drink(g) => m.find(g).is_some_and(|k| m.known[k].look.stuff == Stuff::Water || m.known[k].kind == Kind::Water.k()), _ => false };
+    if matches!(act, Act::Drink(_)) && m.needs[0] > m.needs[1] && !to_water { return act; }
+    x.going
 }
 
 /// Note 07 (`wake2`, 12.44): does this mind know a way to meet the need that is closest to killing
@@ -1035,6 +1121,7 @@ impl Villager {
         self.ext2.hash(&mut h);
         self.ext3.hash(&mut h);
         self.ext4.hash(&mut h);
+        self.ext5.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

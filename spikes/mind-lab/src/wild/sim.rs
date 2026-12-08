@@ -81,6 +81,9 @@ impl Setup {
     pub fn uses7(&self) -> bool { self.sw.wstats || self.bridge.store2 || self.bridge.hearth2 || self.sw.lakes2 }
     /// Does this mode use note 08's added state (the store's shared knowledge; saved only then)?
     pub fn uses8(&self) -> bool { self.sw.store3 }
+    /// Does this mode use note 09's added state (refused walks, children kept close, fetching;
+    /// saved and hashed only then)?
+    pub fn uses9(&self) -> bool { self.sw.lakes3 || self.sw.range || self.sw.orphans || self.bridge.refused || self.bridge.onway }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
@@ -130,6 +133,12 @@ impl Setup {
                 "ages" => s.sw.ages = true,
                 "store3" => { s.sw.store3 = true; s.bridge.store3 = true; }
                 "hunters3" => { s.sw.hunters3 = true; s.bridge.hunters3 = true; }
+                "lakes3" => s.sw.lakes3 = true,
+                "refused" => s.bridge.refused = true,
+                "onway" => s.bridge.onway = true,
+                "pace2" => s.sw.pace2 = true,
+                "range" => s.sw.range = true,
+                "orphans" => s.sw.orphans = true,
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
@@ -317,12 +326,23 @@ pub fn r5_coarse() -> String { format!("{}+{FIXES7}", r4_coarse()) }
 pub const FIXES8: &str = "digest+ages+store3+hunters3";
 pub fn r6() -> String { format!("{}+{FIXES8}", r5()) }
 pub fn r6_coarse() -> String { format!("{}+{FIXES8}", r5_coarse()) }
+/// Note 09's fixes (12.44, the review of note 08), each a mode part: walks round water over the
+/// whole map, following the shore where there is no way and then refusing the walk, with the
+/// refusal told to the mind (`lakes3`, scaffolding); a refused walk not tried again for a while
+/// (`refused`, a labelled world rule); a bite or drink out of reach not turning back a walk under
+/// way (`onway`, the action layer); children's pace by size (`pace2`, a body rule); children of
+/// 3 to 8 kept close to home or carer (`range`, a labelled world rule); an orphaned small child
+/// fetched by the nearest adult of its village (`orphans`, a labelled world practice). **R7** is R6
+/// + these; `R7C` on the coarse tick.
+pub const FIXES9: &str = "lakes3+refused+onway+pace2+range+orphans";
+pub fn r7() -> String { format!("{}+{FIXES9}", r6()) }
+pub fn r7_coarse() -> String { format!("{}+{FIXES9}", r6_coarse()) }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), _ => return label.to_string() };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), _ => return label.to_string() };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 
@@ -418,6 +438,8 @@ impl Sim {
         let c1 = if threads <= 1 { thread_cpu_ns() } else { 0 };
         let mut dos: Vec<Option<Do>> = par_mut(&mut self.folk, threads, order, |i, v| if alive[i] { bridge::step(v, &fsr[i], &cfg) } else { None });
         if threads <= 1 { self.cost.minds_cpu += thread_cpu_ns().saturating_sub(c1); }
+        // (Note 09, `refused`: walks held back this tick, counted with those the world refused.)
+        if cfg.refused { for v in self.folk.iter_mut() { if std::mem::take(&mut v.ext5.held) { self.w.x9.held += 1; } } }
         let t2 = std::time::Instant::now();
         for (i, d) in dos.iter().enumerate() { if let Some(Do { act: Act::Flee { .. }, .. }) = d { self.meas.flee_mind[i] += 1; } }
         let folk = &mut self.folk;
@@ -1001,6 +1023,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
             if let Some(c) = camp { m.store.add_link(t, c, lt::ASSOC, NIGHT_SEED, 0); }
         }
     }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default() }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default() }
 }
 

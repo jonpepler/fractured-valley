@@ -174,6 +174,10 @@ pub enum Outcome {
     Struck { h: Handle, hit: bool },
     /// It wasn't there, or was out of reach, or had nothing to give.
     Failed(Handle),
+    /// Note 09 (`lakes3`): a walk the world can't make (no way over the ground, the shore followed
+    /// as long as a walk round water may take): the thing walked to, or `Handle(0)` for a walk on
+    /// a bearing.
+    Refused(Handle),
 }
 
 /// Everything delivered to a mind at one perception update.

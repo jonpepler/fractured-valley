@@ -225,8 +225,22 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// `wild::sim::Sim::store3_tick` and `bridge::BridgeCfg::store3`.
     /// `hunters3` (with `hunters`): the hunting practice works by any daylight, as the other
     /// practices do since note 07 (`bridge::DAYLIGHT`).
-    pub digest: bool, pub ages: bool, pub store3: bool, pub hunters3: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false } } }
+    pub digest: bool, pub ages: bool, pub store3: bool, pub hunters3: bool,
+    /// Long-sims note 09 (the review of note 08), each off by default and hashed only when on:
+    /// `lakes3` (with `lakes2`; scaffolding): a walk blocked by water looks for a way round over the
+    /// whole map (`way_round`, not `land_path`'s box), and a way found is followed to its end; with
+    /// truly no way (the goal on an island, or out in a lake), the body follows the shore (as
+    /// `lakes` did) for up to `LAKE_FOLLOW_MAX`, and then the walk is refused: the outcome is
+    /// `Outcome::Refused`, an act failure the mind is told of. Ticks a person's walk is refused are
+    /// counted (`Ext9`).
+    /// `pace2` (a body rule, 12.41): a child walks at a pace by its size (`child_pace`).
+    /// `range` (a labelled world rule standing in for a parent keeping a child close, 12.39): a
+    /// child of 3 to 8 (`KEEP_D`) who strays beyond `CHILD_RANGE` of both its home hut and its
+    /// carer is walked back to the nearer, until within half of it.
+    /// `orphans` (a labelled world practice, 12.39): when a carried child's carer dies, the nearest
+    /// adult of its village, at any distance, becomes its carer and is walked to fetch it.
+    pub lakes3: bool, pub pace2: bool, pub range: bool, pub orphans: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -243,7 +257,8 @@ impl Hash for Switches {
         if self.winter { 0x24u8.hash(h); }
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
-        for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33)] { if on { tag.hash(h); } }
+        for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37)] { if on { tag.hash(h); } }
     }
 }
 
@@ -376,6 +391,119 @@ pub fn land_path(tr: &Terrain, a: usize, b: usize) -> Option<Vec<u32>> {
     path.reverse();
     Some(path)
 }
+/// Note 09 (`lakes3`): a patch that is lake, in `land_pieces`.
+pub const NO_LAND: u32 = u32::MAX;
+/// `lakes3`: label each patch with its piece of dry land: patches joined by a step a walk can take
+/// (8 ways; a diagonal step needs both sides clear, as in `land_path`); lake is `NO_LAND`.
+pub fn land_pieces(tr: &Terrain) -> Vec<u32> {
+    let n = tr.water.len();
+    let mut lab = vec![NO_LAND; n];
+    let mut next = 0u32;
+    let mut q = std::collections::VecDeque::new();
+    for s in 0..n {
+        if tr.water[s] == 2 || lab[s] != NO_LAND { continue; }
+        lab[s] = next; q.push_back(s);
+        while let Some(p) = q.pop_front() {
+            let (x, y) = (p as i32 % tr.w, p as i32 / tr.w);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= tr.w || ny >= tr.h { continue; }
+                let k = tr.idx(nx, ny);
+                if tr.water[k] == 2 || lab[k] != NO_LAND { continue; }
+                if dx != 0 && dy != 0 && (tr.water[tr.idx(x + dx, y)] == 2 || tr.water[tr.idx(x, y + dy)] == 2) { continue; }
+                lab[k] = next; q.push_back(k);
+            }
+        }
+        next += 1;
+    }
+    lab
+}
+/// `lakes3`: a way on the ground from patch `a` to patch `b` over the whole map, avoiding lake
+/// patches (`b` itself may be lake, reached from the shore), as the patches to pass after `a`:
+/// the shortest by an A* search (steps of 10, diagonals 14; ties broken by patch number, so the
+/// same everywhere). `None` if `b` can't be reached from `a`'s piece of land (`land_pieces`).
+pub fn way_round(tr: &Terrain, land: &[u32], a: usize, b: usize) -> Option<Vec<u32>> {
+    if land.is_empty() || land[a] == NO_LAND || a == b { return None; }
+    let piece = land[a];
+    let (bx, by) = (b as i32 % tr.w, b as i32 / tr.w);
+    let ok = |x: i32, y: i32| tr.water[tr.idx(x, y)] != 2 || (x, y) == (bx, by);
+    if tr.water[b] == 2 {
+        // (A goal out on a lake is reached only from a shore patch of my piece of land beside it.)
+        let near = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)].iter().any(|&(dx, dy)| { let (x, y) = (bx + dx, by + dy); x >= 0 && y >= 0 && x < tr.w && y < tr.h && land[tr.idx(x, y)] == piece });
+        if !near { return None; }
+    } else if land[b] != piece { return None; }
+    let h = |x: i32, y: i32| { let (dx, dy) = ((x - bx).abs() as u32, (y - by).abs() as u32); 10 * dx.max(dy) + 4 * dx.min(dy) };
+    let n = tr.water.len();
+    let mut g = vec![u32::MAX; n];
+    let mut from = vec![u32::MAX; n];
+    let mut open = std::collections::BinaryHeap::new();
+    let (ax, ay) = (a as i32 % tr.w, a as i32 / tr.w);
+    g[a] = 0; open.push(std::cmp::Reverse((h(ax, ay), a as u32)));
+    while let Some(std::cmp::Reverse((fc, p))) = open.pop() {
+        let p = p as usize;
+        let (x, y) = (p as i32 % tr.w, p as i32 / tr.w);
+        if fc > g[p] + h(x, y) { continue; }
+        if p == b { break; }
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < 0 || ny < 0 || nx >= tr.w || ny >= tr.h || !ok(nx, ny) { continue; }
+            if dx != 0 && dy != 0 && (!ok(x + dx, y) || !ok(x, y + dy)) { continue; }
+            let k = tr.idx(nx, ny);
+            let gk = g[p] + if dx != 0 && dy != 0 { 14 } else { 10 };
+            if gk < g[k] { g[k] = gk; from[k] = p as u32; open.push(std::cmp::Reverse((gk + h(nx, ny), k as u32))); }
+        }
+    }
+    if g[b] == u32::MAX { return None; }
+    let mut path = vec![];
+    let mut c = b;
+    while c != a { path.push(c as u32); c = from[c] as usize; }
+    path.reverse();
+    Some(path)
+}
+/// Note 09: the added state (each part's, empty unless on; hashed and saved only then):
+/// `lakes3`: per body, the walk found to have no way round (its key) and the sub-steps spent
+/// following the shore for it; walks refused by the world and walks the bridge held back
+/// (`bridge::BridgeCfg::refused`), in person-ticks; per body, ticks running its walk was refused,
+/// and the most ever. `range`: per body, being walked back; person-ticks of it. `orphans`: per
+/// carried child, the adult sent to fetch it (`NOBODY`: none); fetches started and done.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ext9 {
+    pub shore: Vec<(u64, u32)>, pub refused: u64, pub held: u64, pub run: Vec<u16>, pub run_max: u32,
+    pub back: Vec<bool>, pub back_ticks: u64,
+    pub fetch: Vec<u32>, pub fetches: u32, pub fetched: u32,
+}
+impl Hash for Ext9 {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        if *self == Ext9::default() { return; }
+        0x9au8.hash(h);
+        (&self.shore, self.refused, self.held, &self.run, self.run_max, &self.back, self.back_ticks, &self.fetch, self.fetches, self.fetched).hash(h);
+    }
+}
+/// Note 09 (`pace2`, a body rule): a child's walking pace, per mille of its adult pace, by age:
+/// half at 3 (`CARE_D`), rising evenly to the whole at 12 (`ADULT_D`). In short gait trials a
+/// 3-year-old walks at about two-thirds of an adult's speed and a 7-year-old at about 85%
+/// (Sutherland et al., "The development of mature gait", *J. Bone Joint Surg.* 62-A, 1980); over
+/// a day's travel children tire and slow adults down (!Kung adults' complaint, Blurton Jones,
+/// Hawkes and Draper, "Foraging returns of !Kung adults and children: why didn't !Kung children
+/// forage?", *J. Anthropological Research* 50, 1994), so sustained pace is taken lower.
+pub fn child_pace(pace: i32, age: i32) -> i32 {
+    if age >= ADULT_D { return pace; }
+    let a = (age - CARE_D).max(0) as i64;
+    (pace as i64 * (500 + 500 * a / (ADULT_D - CARE_D) as i64) / 1000) as i32
+}
+/// Note 09 (`range`): children of 3 to this age (days) are kept close.
+pub const KEEP_D: i32 = 8 * 365;
+/// `range`: how far (m) a child under `KEEP_D` may be from both its home hut and its carer before
+/// it is walked back; it is walked back until within half of it. Foragers' young children stay by
+/// camp or with an adult: !Kung children foraged only where they could be kept in sight, and
+/// unaccompanied Hadza children of 5 to 10 gathered mostly within 200 m of camp, though with
+/// adults they went 5–6 km (Blurton Jones, Hawkes and Draper 1994, above). A kilometre is a
+/// generous "in sight of camp", and within it of a carer is "with an adult".
+pub const CHILD_RANGE: i64 = 1_000;
+/// Note 09 (`orphans`): a fetched child is picked up within this many metres of its new carer.
+pub const FETCH_PICK: i64 = 50;
+/// `orphans`: the fetcher yields to its own needs when this close (hours) to a lethal limit.
+pub const FETCH_YIELD_H: u16 = 24;
 /// `lakes2`: patches spare round a search for a way on the ground.
 pub const LAND_PATH_MARGIN: i32 = 30;
 /// `lakes2`: a walk round water fails after this many sub-steps (8 hours).
@@ -438,6 +566,16 @@ pub struct World {
     /// `ages`, while founding (never saved or hashed): the next body's place in its village's
     /// founding and the village's size, for `founding_age`.
     pub found_age: Option<(u64, u64)>,
+    /// Note 09 (`lakes3`): each patch's piece of dry land (patches joined by a step a walk can
+    /// take; `NO_LAND` for lake), for `way_round` (rebuilt from the seed, never saved or hashed).
+    pub land: std::sync::Arc<Vec<u32>>,
+    /// Note 09's added state (`Ext9`; empty, and hashing nothing, unless a mode uses it).
+    pub x9: Ext9,
+    /// `lakes3`, within a tick only (never saved or hashed): bodies whose walk was refused.
+    pub refused_now: Vec<bool>,
+    /// `range`, within a tick only (never saved or hashed): a carer's pace held down (mm/s; 0
+    /// none) while a child is walked back to it.
+    pub pace_cap: Vec<i32>,
 }
 
 pub const BUCKET: i32 = 8;
@@ -447,6 +585,7 @@ impl World {
     pub fn build(seed: u64, sw: Switches, map: (i32, i32)) -> World {
         let mut terrain = Terrain::build(seed, map.0, map.1);
         if sw.lakes { terrain.add_shores(seed); }
+        let land = if sw.lakes3 { land_pieces(&terrain) } else { vec![] };
         let mut places: Vec<Place> = terrain.features.iter().map(|f| {
             let what = What::from_feat(f.feat);
             let (amount, cap, thr) = match what {
@@ -517,7 +656,8 @@ impl World {
         let ext2 = Ext2 { herd_tired: if sw.hunt2 { vec![0; herds.len()] } else { vec![] }, ..Ext2::default() };
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
-            ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None }
+            ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
+            land: std::sync::Arc::new(land), x9: Ext9::default(), refused_now: vec![], pace_cap: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -545,6 +685,9 @@ impl World {
             eaten: 0, burnt_j: 0, drunk: 0, lost: 0, got_g: 0, fed_g: 0, e0: fed + fat, w0: dry as i64 });
         if self.sw.lakes { self.ext.detour.push(0); }
         if self.sw.lakes2 { self.ext4.walk.push(Follow::default()); }
+        if self.sw.lakes3 { self.x9.shore.push((0, 0)); self.x9.run.push(0); self.refused_now.push(false); }
+        if self.sw.range { self.x9.back.push(false); self.pace_cap.push(0); }
+        if self.sw.orphans { self.x9.fetch.push(NOBODY); }
         if self.sw.wells != 0 { self.ext.skin.push(false); self.ext.water.push(0); }
         if self.sw.hunters { self.ext2.meat.push(0); }
         if self.sw.winter { self.ext3.nuts.push(0); }
@@ -611,6 +754,10 @@ impl World {
         if let Some(m) = self.ext3.nuts.get_mut(slot) { self.ext3.nuts_dropped += *m as i64; *m = 0; }
         if let Some(d) = self.ext.detour.get_mut(slot) { *d = 0; }
         if let Some(f) = self.ext4.walk.get_mut(slot) { *f = Follow::default(); }
+        if let Some(f) = self.x9.shore.get_mut(slot) { *f = (0, 0); }
+        if let Some(f) = self.x9.run.get_mut(slot) { *f = 0; }
+        if let Some(f) = self.x9.back.get_mut(slot) { *f = false; }
+        if let Some(f) = self.x9.fetch.get_mut(slot) { *f = NOBODY; }
         if let Some(s) = self.ext.skin.get_mut(slot) { *s = false; }
         // The newborn's stores come out of its mother's reserves.
         let give = NEWBORN_FED + NEWBORN_FAT;
@@ -635,11 +782,15 @@ impl World {
         let c = self.ext3.carer[i];
         if c != NOBODY && self.bodies[c as usize].alive && self.adult(c as usize) { return c; }
         let (x, y, v) = (self.bodies[i].x, self.bodies[i].y, self.bodies[i].village);
-        let near = |j: usize| !self.sw.kin2 || dist((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64) <= KIN_NEAR;
-        let best = (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == v && self.adult(j) && near(j))
-            .min_by_key(|&j| (!self.ext3.female[j], dist((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64), j));
+        let near = |j: usize| !self.sw.kin2 || self.sw.orphans || dist((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64) <= KIN_NEAR;
+        let fit = |j: usize| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == v && self.adult(j) && near(j);
+        let d = |j: usize| dist((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64);
+        // (`orphans`: the nearest adult of the village, at any distance.)
+        let best = if self.sw.orphans { (0..self.bodies.len()).filter(|&j| fit(j)).min_by_key(|&j| (d(j), j)) } else { (0..self.bodies.len()).filter(|&j| fit(j)).min_by_key(|&j| (!self.ext3.female[j], d(j), j)) };
         let c = best.map_or(NOBODY, |j| j as u32);
         self.ext3.carer[i] = c;
+        // (`orphans`: one not already by the child goes to fetch it.)
+        if self.sw.orphans { self.x9.fetch[i] = if c != NOBODY && d(c as usize) > FETCH_PICK { self.x9.fetches += 1; c } else { NOBODY }; }
         c
     }
     /// Care (`births`, a world rule): a child under `CARE_D` is carried by its carer (it is where
@@ -652,6 +803,13 @@ impl World {
             let c = self.carer_of(i);
             if c == NOBODY { continue; }
             let c = c as usize;
+            // (`orphans`: a child waiting to be fetched stays where it is, unfed, until its new carer
+            // is by it.)
+            if self.sw.orphans && self.x9.fetch[i] != NOBODY {
+                let (b, cb) = (&self.bodies[i], &self.bodies[c]);
+                if self.x9.fetch[i] as usize != c || dist((cb.x - b.x) as i64, (cb.y - b.y) as i64) > FETCH_PICK { self.bodies[i].act = Act::Stay; continue; }
+                self.x9.fetch[i] = NOBODY; self.x9.fetched += 1;
+            }
             let (cx, cy, asleep, slept_at, ccore) = (self.bodies[c].x, self.bodies[c].y, self.bodies[c].asleep, self.bodies[c].slept_at, self.bodies[c].core);
             let size = self.size(i);
             let room = (FED_CAP / 2 - self.bodies[i].fed).max(0).min(NURSE_J * size / 1000);
@@ -683,6 +841,53 @@ impl World {
                     self.ext3.given_j += k; self.ext3.got_j += k;
                 }
             }
+        }
+    }
+    /// Note 09 (`range`, a labelled world rule standing in for a parent keeping a child close): a
+    /// child of 3 to `KEEP_D` beyond `CHILD_RANGE` of both its home hut and its carer (the adult
+    /// who carried it, while alive and of its village) is walked back to the nearer of them, until
+    /// within half that (woken, if it lay down out there). Fleeing, it is left be.
+    fn keep_close(&mut self) {
+        for c in self.pace_cap.iter_mut() { *c = 0; }
+        for i in 0..self.bodies.len() {
+            let b = &self.bodies[i];
+            if !b.alive || b.wanderer { continue; }
+            let a = self.age(i);
+            if a < CARE_D || a >= KEEP_D { self.x9.back[i] = false; continue; }
+            let v = b.village as usize;
+            let Some(&(hut, _)) = self.huts.get(v) else { continue };
+            let (hx, hy) = (self.places[hut].x, self.places[hut].y);
+            let dh = dist((hx - b.x) as i64, (hy - b.y) as i64);
+            let c = self.ext3.carer[i];
+            let carer = (c != NOBODY && (c as usize) < self.bodies.len() && self.bodies[c as usize].alive && !self.bodies[c as usize].wanderer && self.bodies[c as usize].village == b.village && self.adult(c as usize)).then_some(c as usize);
+            let dc = carer.map_or(i64::MAX, |c| dist((self.bodies[c].x - b.x) as i64, (self.bodies[c].y - b.y) as i64));
+            let near = dh.min(dc);
+            if self.x9.back[i] { if near <= CHILD_RANGE / 2 { self.x9.back[i] = false; } } else if near > CHILD_RANGE { self.x9.back[i] = true; }
+            // (Asleep out there, it is woken and walked on: no child sleeps out alone.)
+            if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() { continue; }
+            // (Walked back to its carer, the carer goes no faster than half the child's pace, as a
+            // parent waits for a child.)
+            let to = match carer { Some(c) if dc < dh => {
+                let cap = child_pace(self.bodies[i].pace, a) / 2;
+                self.pace_cap[c] = if self.pace_cap[c] == 0 { cap } else { self.pace_cap[c].min(cap) };
+                self.handle_of_body(c)
+            } _ => Handle(self.places[hut].key) };
+            let b = &mut self.bodies[i];
+            b.act = Act::WalkTo(to); b.asleep = false; b.slept_at = 0;
+            self.x9.back_ticks += 1;
+        }
+    }
+    /// Note 09 (`orphans`, a labelled world practice): an adult sent to fetch a carried child walks to
+    /// it, unless asleep, fleeing, or within `FETCH_YIELD_H` of a lethal limit itself.
+    fn fetchers(&mut self) {
+        for i in 0..self.bodies.len() {
+            let c = self.x9.fetch[i];
+            if c == NOBODY || !self.bodies[i].alive { continue; }
+            let c = c as usize;
+            let cb = &self.bodies[c];
+            if !cb.alive || cb.asleep || matches!(cb.act, Act::Flee { .. }) || self.life_hours(c) < FETCH_YIELD_H { continue; }
+            let h = self.handle_of_body(i);
+            self.bodies[c].act = Act::WalkTo(h);
         }
     }
     /// `winter` (a labelled world rule: the winter store is kept for winter): the dried food in
@@ -1087,6 +1292,9 @@ impl World {
             if b.asleep && b.slept_at == 0 { b.slept_at = self.t; }
             if !b.asleep { b.slept_at = 0; }
         }
+        // (Note 09: the world rules that walk people: children kept close, carers fetching.)
+        if self.sw.range { self.keep_close(); }
+        if self.sw.orphans { self.fetchers(); }
         // Hazard sub-steps: fire, movement, the danger channel and reflexes.
         let mut walked = vec![0i64; self.bodies.len()];
         for s in 0..SUBS {
@@ -1107,6 +1315,12 @@ impl World {
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.use_act(i); } }
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.body_tick(i, walked[i]); } }
         if self.sw.births { self.care(); }
+        // (`lakes3`: walks refused this tick, and how many ticks running.)
+        if self.sw.lakes3 {
+            for i in 0..self.bodies.len() {
+                if std::mem::take(&mut self.refused_now[i]) { self.x9.refused += 1; self.x9.run[i] = self.x9.run[i].saturating_add(1); self.x9.run_max = self.x9.run_max.max(self.x9.run[i] as u32); } else { self.x9.run[i] = 0; }
+            }
+        }
         self.hearths();
         self.game();
         if self.sw.predators { self.predators(&mut said); }
@@ -1154,7 +1368,11 @@ impl World {
         };
         let Some((gx, gy)) = goal else { return 0 };
         let tr = self.terrain.clone();
-        let pace = b.pace as i64 * if run { 25 } else { 10 } / 10;
+        // (`pace2`: a child's pace by its size.)
+        let pace0 = if self.sw.pace2 { child_pace(b.pace, self.age(i)) } else { b.pace };
+        // (`range`: a carer waits for a child walked back to it.)
+        let pace0 = match self.pace_cap.get(i) { Some(&c) if c > 0 => pace0.min(c), _ => pace0 };
+        let pace = pace0 as i64 * if run { 25 } else { 10 } / 10;
         let carrying = b.carry > 0 || self.ext.water.get(i).is_some_and(|&w| w > 0) || self.ext2.meat.get(i).is_some_and(|&m| m > 0) || self.ext3.nuts.get(i).is_some_and(|&m| m > 0);
         let mut step = pace * SUB as i64 / 1000 * if carrying { 85 } else { 100 } / 100;
         let (dx, dy) = ((gx - bx) as i64, (gy - by) as i64);
@@ -1178,6 +1396,8 @@ impl World {
             let (nx, ny) = (nx.clamp(PATCH, (tr.w - 1) * PATCH - 1), ny.clamp(PATCH, (tr.h - 1) * PATCH - 1));
             (tr.water[tr.patch_of(nx, ny)] != 2 || tr.water[p0] == 2).then_some((nx, ny))
         };
+        // (`lakes3`: a walk with no way round its water follows the shore, as `lakes` did.)
+        let mut shore = false;
         if self.sw.lakes2 {
             // (Note 07, `lakes2`.) Blocked by water: find a way round on the ground (a search over
             // the patches that aren't lake, `land_path`) and walk it patch by patch, then on to the
@@ -1188,30 +1408,54 @@ impl World {
             // (What the walk is for: the thing walked to, or a walk's bearing, whose goal moves on
             // with the body.)
             let key = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => h.0, Act::Walk { bearing: br, .. } => 1 << 40 | br as u64, Act::Flee { from, .. } => 2 << 40 | from as u64, _ => 0 };
-            if !f.path.is_empty() && (f.key != key || ((f.gx - gx).abs() > 60 || (f.gy - gy).abs() > 60) && key >> 40 == 0) { f = Follow::default(); }
-            if f.path.is_empty() {
-                if let Some(q) = clear(0) { self.ext4.walk[i] = f; return self.moved_to(i, bx, by, q.0, q.1); }
-                match land_path(&tr, p0, tr.patch_of(gx, gy)) {
-                    Some(path) if !path.is_empty() => { f = Follow { path, key, gx, gy, subs: 0 }; }
-                    _ => { self.ext4.walk[i] = Follow::default(); return self.walk_failed(i); }
+            let l3 = self.sw.lakes3;
+            if l3 { if self.x9.shore[i].0 != key { self.x9.shore[i] = (0, 0); } shore = key != 0 && self.x9.shore[i].0 == key; }
+            if !shore {
+                if !f.path.is_empty() && (f.key != key || ((f.gx - gx).abs() > 60 || (f.gy - gy).abs() > 60) && key >> 40 == 0) { f = Follow::default(); }
+                if f.path.is_empty() {
+                    if let Some(q) = clear(0) { self.ext4.walk[i] = f; return self.moved_to(i, bx, by, q.0, q.1); }
+                    // (`lakes3`: over the whole map, to where a walk on a bearing means to go.)
+                    let found = if l3 {
+                        let (tx, ty) = match self.bodies[i].act { Act::Walk { bearing: br, secs } => { let (dx, dy) = fixed::along(br as i32, (secs as i64 * pace0 as i64 / 1000).clamp(PATCH as i64, 10_000)); (bx + dx as i32, by + dy as i32) } _ => (gx, gy) };
+                        way_round(&tr, &self.land, p0, tr.patch_of(tx, ty))
+                    } else { land_path(&tr, p0, tr.patch_of(gx, gy)) };
+                    match found {
+                        Some(path) if !path.is_empty() => { f = Follow { path, key, gx, gy, subs: 0 }; }
+                        _ if l3 => { self.ext4.walk[i] = Follow::default(); self.x9.shore[i] = (key, 0); shore = true; }
+                        _ => { self.ext4.walk[i] = Follow::default(); return self.walk_failed(i); }
+                    }
                 }
             }
-            // The next patch on the way (passed once within 40 m of its centre).
-            while let Some(&nxt) = f.path.first() {
+            if !shore {
+                // The next patch on the way (passed once within 40 m of its centre).
+                while let Some(&nxt) = f.path.first() {
+                    let (cx, cy) = tr.centre(nxt as usize);
+                    if dist((cx - bx) as i64, (cy - by) as i64) <= 40 { f.path.remove(0); } else { break; }
+                }
+                let Some(&nxt) = f.path.first() else { self.ext4.walk[i] = Follow::default(); return 0; };
                 let (cx, cy) = tr.centre(nxt as usize);
-                if dist((cx - bx) as i64, (cy - by) as i64) <= 40 { f.path.remove(0); } else { break; }
+                let (ex, ey) = ((cx - bx) as i64, (cy - by) as i64);
+                let (sx, sy) = fixed::along(bearing(ex, ey), step.min(dist(ex, ey)));
+                let (mut nx, mut ny) = ((bx as i64 + sx) as i32, (by as i64 + sy) as i32);
+                f.subs += 1;
+                let wet = tr.water[tr.patch_of(nx, ny)] == 2 && tr.water[p0] != 2;
+                if l3 && wet {
+                    // (`lakes3`: a way found is walked to its end: a step that would cut a lake's
+                    // edge goes to the middle of the patch I'm on first, from where the way's next
+                    // patch is a clear step.)
+                    let (mx, my) = tr.centre(p0);
+                    let (ex, ey) = ((mx - bx) as i64, (my - by) as i64);
+                    let (sx, sy) = fixed::along(bearing(ex, ey), step.min(dist(ex, ey)));
+                    (nx, ny) = ((bx as i64 + sx) as i32, (by as i64 + sy) as i32);
+                } else if !l3 && (f.subs > LAKE_FOLLOW_MAX || wet) { self.ext4.walk[i] = Follow::default(); return self.walk_failed(i); }
+                self.ext4.walk[i] = f;
+                return self.moved_to(i, bx, by, nx, ny);
             }
-            let Some(&nxt) = f.path.first() else { self.ext4.walk[i] = Follow::default(); return 0; };
-            let (cx, cy) = tr.centre(nxt as usize);
-            let (ex, ey) = ((cx - bx) as i64, (cy - by) as i64);
-            let (sx, sy) = fixed::along(bearing(ex, ey), step.min(dist(ex, ey)));
-            let (nx, ny) = ((bx as i64 + sx) as i32, (by as i64 + sy) as i32);
-            f.subs += 1;
-            if f.subs > LAKE_FOLLOW_MAX || (tr.water[tr.patch_of(nx, ny)] == 2 && tr.water[p0] != 2) { self.ext4.walk[i] = Follow::default(); return self.walk_failed(i); }
-            self.ext4.walk[i] = f;
-            return self.moved_to(i, bx, by, nx, ny);
+            // (`lakes3`: no way round: the shore is followed for so long, then the walk is refused.)
+            self.x9.shore[i].1 += 1;
+            if self.x9.shore[i].1 > LAKE_FOLLOW_MAX { self.x9.shore[i] = (0, 0); return self.walk_failed(i); }
         }
-        if self.sw.lakes {
+        if self.sw.lakes || shore {
             // (World correction `lakes`.) Blocked by water: follow the shore on one side, turning
             // up to right round (the other side if that one is closed), keeping that side until
             // the way ahead is clear (a bug walk).
@@ -1226,6 +1470,7 @@ impl World {
             }
             let Some((nx, ny)) = to else {
                 // Hemmed in: the walk fails.
+                if self.sw.lakes3 { self.x9.shore[i] = (0, 0); return self.walk_failed(i); }
                 let h = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => Some(h), _ => None };
                 let b = &mut self.bodies[i];
                 if let Some(h) = h { b.outcomes.push(Outcome::Failed(h)); }
@@ -1243,6 +1488,13 @@ impl World {
     /// A walk that can't go on: its outcome is a failure, and the body stays.
     fn walk_failed(&mut self, i: usize) -> i64 {
         let h = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => Some(h), _ => None };
+        // (`lakes3`: the walk is refused, and the mind is told, a walk on a bearing too; counted.)
+        if self.sw.lakes3 {
+            self.refused_now[i] = true;
+            self.bodies[i].outcomes.push(Outcome::Refused(h.unwrap_or(Handle(0))));
+            self.bodies[i].act = Act::Stay;
+            return 0;
+        }
         let b = &mut self.bodies[i];
         if let Some(h) = h { b.outcomes.push(Outcome::Failed(h)); }
         b.act = Act::Stay;
@@ -1262,7 +1514,10 @@ impl World {
     /// Walking to a thing: places always (they don't move, and a mind can remember them); a body
     /// or an animal only while it is in this body's view.
     fn can_walk_to(&self, i: usize, h: Handle, t: Target) -> bool {
-        match t { Target::Place(_) => true, _ => self.bodies[i].seen.binary_search_by_key(&h, |s| s.0).is_ok() }
+        match t { Target::Place(_) => true,
+            // (Note 09: a child kept close walks to its carer; a carer fetches its child, seen or not.)
+            Target::Body(j) if (self.sw.range && self.ext3.carer[i] == j as u32) || (self.sw.orphans && self.x9.fetch.get(j) == Some(&(i as u32))) => true,
+            _ => self.bodies[i].seen.binary_search_by_key(&h, |s| s.0).is_ok() }
     }
     fn within(&self, i: usize, t: Target, r: i32) -> bool { let b = &self.bodies[i]; let (x, y) = self.target_xy(t); dist((x - b.x) as i64, (y - b.y) as i64) <= r as i64 }
     /// Acts that take or give something, if the body is within reach.
@@ -1789,7 +2044,7 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h);
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h);
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
