@@ -103,14 +103,20 @@ pub fn run_fv_core(w: &World, d: &Data) -> usize {
     n
 }
 
-/// SPIR-V (rust-gpu's output) to WGSL, through naga.
+/// SPIR-V (rust-gpu's output) to WGSL, through naga, with each loop's
+/// `break if` hoisted (`hoist_break_ifs`) unless FV_RAW_BREAK_IF is set.
 pub fn spirv_to_wgsl(spv: &[u8]) -> Result<String, String> {
+    spirv_to_wgsl_with(spv, std::env::var_os("FV_RAW_BREAK_IF").is_none())
+}
+
+/// `spirv_to_wgsl`, saying whether to hoist the `break if`s.
+pub fn spirv_to_wgsl_with(spv: &[u8], hoist: bool) -> Result<String, String> {
     let opts = naga::front::spv::Options { adjust_coordinate_space: false, strict_capabilities: true, block_ctx_dump_prefix: None };
     let module = naga::front::spv::parse_u8_slice(spv, &opts).map_err(|e| format!("naga spv-in: {e:?}"))?;
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module).map_err(|e| format!("naga validate: {e:?}"))?;
     let mut module = module;
-    if std::env::var_os("FV_RAW_BREAK_IF").is_none() { hoist_break_ifs(&mut module) }
+    if hoist { hoist_break_ifs(&mut module) }
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module).map_err(|e| format!("naga validate (after hoisting break-ifs): {e:?}"))?;
     naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty()).map_err(|e| format!("naga wgsl-out: {e:?}"))
@@ -370,6 +376,38 @@ pub fn ops_spv_path() -> std::path::PathBuf {
 /// Where rust-gpu's SPIR-V lands (cargo-gpu's output), unless FV_SPV says otherwise.
 pub fn spv_path() -> std::path::PathBuf {
     std::env::var_os("FV_SPV").map(Into::into).unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../kernels.spv").into())
+}
+
+/// Every `break if` in the WGSL whose condition is anything but a
+/// `break_if_*` variable (or its `!`, or a `let` naga loads it into just
+/// before): what Metal gets wrong (see
+/// `hoist_break_ifs`). Also returns how many `break if`s there are.
+pub fn unhoisted_break_ifs(wgsl: &str) -> (usize, Vec<String>) {
+    let mut bad = vec![];
+    let mut n = 0;
+    for (at, _) in wgsl.match_indices("break if") {
+        n += 1;
+        let rest = &wgsl[at + "break if".len()..];
+        let cond = rest[..rest.find(';').unwrap_or(rest.len())].trim();
+        let mut v = cond;
+        loop {
+            let t = v.trim();
+            let t = t.strip_prefix('!').unwrap_or(t).trim();
+            let t = t.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(t);
+            if t == v { break }
+            v = t;
+        }
+        // naga loads the variable into a `let` just before: follow it.
+        let def = format!("let {v} = ");
+        let v = match wgsl[..at].rfind(&def) {
+            Some(d) => { let e = &wgsl[d + def.len()..]; e[..e.find(';').unwrap_or(e.len())].trim() }
+            None => v,
+        };
+        // (naga's namer may add a trailing `_`.)
+        let ok = v.strip_prefix("break_if_").map(|d| d.trim_end_matches('_')).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if !ok { bad.push(cond.to_string()) }
+    }
+    (n, bad)
 }
 
 /// Writes a scene's buffers for the browser check.

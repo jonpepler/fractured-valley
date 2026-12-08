@@ -256,6 +256,7 @@ name = "fv-core"
 version = "0.0.0"
 dependencies = [
  "libm",
+ "phys",
  "rapier3d",
  "rayon",
 ]

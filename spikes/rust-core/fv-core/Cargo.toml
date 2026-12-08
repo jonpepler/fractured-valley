@@ -9,6 +9,8 @@ description = "Spike: the Fractured Valley simulation core, energy-first"
 libm = "0.2"
 rapier3d = { version = "0.36", features = ["enhanced-determinism"] }
 rayon = { version = "1.10", optional = true }
+# The shared physics (one copy for the CPU and the GPU), and its integers.
+phys = { path = "../phys" }
 
 [dev-dependencies]
 # Running the same scene on thread pools of different sizes (tests).
@@ -22,7 +24,7 @@ field-light = []
 # Cells 5 cm on a side instead of 10 cm (every per-cell quantity is derived
 # from `substance::CELL_MM`). Structure, falling bodies and rendering still
 # assume 10 cm.
-cell-5cm = []
+cell-5cm = ["phys/cell-5cm"]
 # Time each phase of every tick and print the means when a Sim is dropped
 # (wall clock; never read by the simulation, so results are unchanged).
 phase-timing = []

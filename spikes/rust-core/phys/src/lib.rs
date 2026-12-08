@@ -1,13 +1,15 @@
 //! One phase of fv-core's physics, written once: `transport::diffuse_face`
 //! (flame contact, conduction, mixing and pressure across one face).
 //!
-//! The same source runs natively on the CPU (tests, the reference) and,
-//! compiled by rust-gpu and translated by naga, as WGSL on any WebGPU. It is
-//! a line-for-line copy of fv-core's version written against `fvm`'s
-//! integer API instead of i64/i128 operators, and it must give the same bits.
+//! The same source runs natively on the CPU (fv-core's `transport` calls
+//! it) and, compiled by rust-gpu and translated by naga, as WGSL on any
+//! WebGPU (spikes/single-model). It is written against `fvm`'s integer API
+//! instead of i64/i128 operators, so both give the same bits.
 #![no_std]
 
 use fvm::*;
+/// The integer API the shared code is written against.
+pub use fvm;
 
 /// fv-core's constants (checked against fv-core's own by the host's tests).
 pub mod c {
@@ -15,9 +17,28 @@ pub mod c {
     pub const VAPOUR: usize = 3;
     pub const LATENT: i32 = 2257;
     pub const TICK: i32 = 50;
+    /// A cell's edge, mm (fv-core's `substance::CELL_MM`; 50 with `cell-5cm`).
+    #[cfg(not(feature = "cell-5cm"))]
     pub const CELL_MM: i32 = 100;
+    #[cfg(feature = "cell-5cm")]
+    pub const CELL_MM: i32 = 50;
     pub const FACE_MM2: i32 = CELL_MM * CELL_MM;
-    pub const FLAME_LEAN: i32 = 500;
+    /// fv-core's `FLAME_LEAN_PERMILLE`: 500, or `FV_FLAME_LEAN_PERMILLE` at build time.
+    pub const FLAME_LEAN: i32 = parse_permille(option_env!("FV_FLAME_LEAN_PERMILLE"), 500);
+
+    /// A build-time number, or the default when it's unset.
+    pub const fn parse_permille(v: Option<&str>, default: i32) -> i32 {
+        let Some(v) = v else { return default };
+        let b = v.as_bytes();
+        let (mut i, mut n) = (0, 0i32);
+        while i < b.len() {
+            assert!(b[i] >= b'0' && b[i] <= b'9', "FV_FLAME_LEAN_PERMILLE must be a whole number");
+            n = n * 10 + (b[i] - b'0') as i32;
+            assert!(n <= 1_000, "FV_FLAME_LEAN_PERMILLE is out of 1000");
+            i += 1;
+        }
+        n
+    }
     pub const FLAME_CONTACT: i32 = 1_173_000;
     pub const FLAME_FACE_G: i32 = 80_000 * FACE_MM2 / 1_000;
     pub const FILM: i32 = 15 * FACE_MM2;
@@ -53,7 +74,15 @@ pub fn carried(k: usize, m: I, t: I) -> I {
     if k == c::VAPOUR { add(e, muli(m, c::LATENT)) } else { e }
 }
 
-/// transport::conducted: g·ΔT·dt taken implicitly between two stores.
+/// Heat conducted across a face in one tick, given the linear rate's
+/// `g·ΔT·dt` (µJ), the face's conductance `g` (µW/K) and the heat
+/// capacities of the two stores it joins (nJ/K). Taken implicitly (backward
+/// Euler for two stores relaxing toward each other): `g·ΔT·dt / (1 + x)`
+/// with `x = 6·g·dt·(1/C_a + 1/C_b)`, each face drawing on a sixth of each
+/// cell's store. For a full cell x is ~0.001 and this is the linear rate;
+/// for a store holding almost nothing (a cell drained of its gas) it can
+/// never pass more heat than brings the two to one temperature, where the
+/// explicit rate overshoots and drives the store below absolute zero.
 #[inline]
 pub fn conducted(linear: I, g: I, ca: I, cb: I) -> I {
     if !gt0(ca) || !gt0(cb) { return I::ZERO }
@@ -79,9 +108,17 @@ pub fn buoyant_churn(t: I, ambient: I) -> I {
     isqrt(mul_div(i(9807 * c::CELL_MM), dt, max(ambient, i(1))))
 }
 
+/// Flame contact from `from`'s flame gas into `to`'s fuel surface. Into fine
+/// fuel: sideways, a flame in burning fuel leans over its neighbour part of
+/// the time. Into a dense face: any flame beside it, wherever it is, over
+/// the share of the face it fills.
 #[inline]
 fn touch(from: &Side, to: &Side, axis: u32) -> I {
     if iszero(to.fuel_g) { return I::ZERO }
+    // A dense face (a log's) has no pores for flame gas to enter: a flame
+    // reaches it only across the face, over the share of the face the flame
+    // next to it fills. Fine fuel takes the flame through its own gas, and
+    // the leaning flame of fuel beside it.
     let share = if !to.permeable { from.flame_fill }
         else if iszero(from.flame_t) { I::ZERO }
         else if axis != 2 { divi(muli(from.reached, c::FLAME_LEAN), 1000) } else { I::ZERO };
@@ -96,13 +133,16 @@ pub fn diffuse_face(lo: &[I; GASES], a: &Side, hi: &[I; GASES], b: &Side, ambien
     let mut f = Flux::default();
     f.flame = sub(touch(a, b, axis), touch(b, a, axis));
 
-    // Conduction: two half-cells in series; a solid meeting air through the film.
+    // Conduction: two half-cells in series; a solid meeting air goes through the film.
     let ga = widen(max(a.half, i(1)));
     let gb = widen(max(b.half, i(1)));
     let mut g = wdiv(mulw(narrow(ga), narrow(gb)), wadd(ga, gb));
     let (mut ta, mut tb) = (a.t_cond, b.t_cond);
     if a.permeable != b.permeable {
+        // A surface meeting air: through the film, from the surface layer.
         let solid = if a.permeable { gb } else { ga };
+        // Open water lying on a solid touches it through the water itself,
+        // not an air film.
         let film = if axis == 2 && b.wet && !a.permeable { widen(b.water_g) } else { widen(i(c::FILM)) };
         g = wdiv(mulw(narrow(solid), narrow(film)), wadd(solid, film));
         f.film = true;
@@ -114,7 +154,14 @@ pub fn diffuse_face(lo: &[I; GASES], a: &Side, hi: &[I; GASES], b: &Side, ambien
     let g = narrow(g);
     f.energy = conducted(heat(g, sub(ta, tb)), g, ca, cb);
 
-    // Mixing.
+    // Mixing: each side sends a share of its gas, by concentration. Eddies
+    // come from the wind and from heat itself: hot gas churns at about
+    // √(g·l·ΔT/T) (buoyant turbulence, l = a cell), metres a second in a
+    // flame. But buoyant eddies are stretched upward: a plume trades gas
+    // sideways with the air around it only at its entrainment velocity, α·w
+    // with α ≈ 0.1 (Morton, Taylor & Turner 1956). So the churn mixes fully
+    // across horizontal faces (up and down) and at a tenth of it across
+    // vertical ones.
     let both_gas = gt0(a.gas_ml) && gt0(b.gas_ml);
     if both_gas {
         let mut churn = buoyant_churn(max(a.t, b.t), ambient);
@@ -133,7 +180,10 @@ pub fn diffuse_face(lo: &[I; GASES], a: &Side, hi: &[I; GASES], b: &Side, ambien
         }
     }
 
-    // Pressure.
+    // Pressure: gas beyond what fits, per millilitre of room, is the
+    // overpressure. The higher side pushes toward the lower, an eighth of the
+    // difference over the smaller volume per tick. Into or between solid
+    // pores it's a slow seep.
     if both_gas && (gt0(a.excess) || gt0(b.excess)) {
         let both_solid = !a.permeable && !b.permeable;
         let vol = min(a.gas_ml, b.gas_ml);

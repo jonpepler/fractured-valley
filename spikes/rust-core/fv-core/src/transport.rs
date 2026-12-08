@@ -208,24 +208,6 @@ pub fn side_ref(c: &Cell, subs: &[Substance], ambient: Temperature, fresh: i64, 
     }
 }
 
-/// Heat conducted across a face in one tick, given the linear rate's
-/// `g·ΔT·dt` (µJ), the face's conductance `g` (µW/K) and the heat
-/// capacities of the two stores it joins (nJ/K). Taken implicitly (backward
-/// Euler for two stores relaxing toward each other): `g·ΔT·dt / (1 + x)`
-/// with `x = 6·g·dt·(1/C_a + 1/C_b)`, each face drawing on a sixth of each
-/// cell's store. For a full cell x is ~0.001 and this is the linear rate;
-/// for a store holding almost nothing (a cell drained of its gas) it can
-/// never pass more heat than brings the two to one temperature, where the
-/// explicit rate overshoots and drives the store below absolute zero.
-#[inline]
-pub fn conducted(linear: i64, g: i64, ca: i64, cb: i64) -> i64 {
-    if ca <= 0 || cb <= 0 { return 0 }
-    // g·dt in nJ/K (µW/K × ms), × 6 faces, in units of 2⁻³².
-    let gdt = (6 * g * TICK.0) as i128 * (1i128 << 32);
-    let x = div_i128(gdt, ca as i128) + div_i128(gdt, cb as i128);
-    div_i128(linear as i128 * (1i128 << 32), (1i128 << 32) + x) as i64
-}
-
 /// The surroundings' temperature, which every side carries.
 #[inline]
 fn ambient_of(a: &Side, _b: &Side) -> Temperature { a.ambient }
@@ -268,91 +250,59 @@ pub fn carried(k: usize, m: Mass, t: Temperature) -> Energy {
 
 /// Conduction, mixing and pressure across one face, lower cell first.
 /// `speed` is the air speed at the face (mm/s, unsigned).
+///
+/// The work is `phys::diffuse_face`, the one copy the GPU also runs (through
+/// rust-gpu, spikes/single-model); this only converts to and from its
+/// integer types. Flame contact, conduction (with the film where a solid
+/// meets air), mixing and pressure are explained there.
+#[inline]
 pub fn diffuse_face(lo: &Cell, a: &Side, hi: &Cell, b: &Side, speed: i64, axis: usize) -> Flux {
-    let mut f = Flux::default();
-    // Flame contact. Into fine fuel: sideways, a flame in burning fuel
-    // leans over its neighbour part of the time. Into a dense face: any
-    // flame beside it, wherever it is, over the share of the face it fills.
-    {
-        let touch = |from: &Side, to: &Side| -> i64 {
-            if to.fuel_g == 0 { return 0 }
-            // A dense face (a log's) has no pores for flame gas to enter: a
-            // flame reaches it only across the face, over the share of the
-            // face the flame next to it fills. Fine fuel takes the flame
-            // through its own gas, and the leaning flame of fuel beside it.
-            let share = if !to.permeable { from.flame_fill }
-                else if from.flame_t.0 == 0 { 0 }
-                else if axis != 2 { FLAME_LEAN_PERMILLE * from.reached / 1_000 } else { 0 };
-            if share == 0 || to.t_skin >= FLAME_CONTACT { return 0 }
-            let g = Conductance(to.fuel_g.min(FLAME_FACE_G) * share / 1_000);
-            ((g * (FLAME_CONTACT - to.t_skin)) * TICK).0.min(from.flame_heat.0)
-        };
-        f.flame = Energy(touch(a, b) - touch(b, a));
+    use phys::fvm::I;
+    let gas = |c: &Cell| core::array::from_fn(|k| I::from_i64(c.gas[k].0));
+    let f = phys::diffuse_face(&gas(lo), &shared_side(a), &gas(hi), &shared_side(b), I::from_i64(ambient_of(a, b).0), I::from_i64(speed), axis as u32);
+    Flux {
+        energy: Energy(f.energy.to_i64()),
+        carried: Energy(f.carried.to_i64()),
+        film: f.film,
+        gas: core::array::from_fn(|k| Mass(f.gas[k].to_i64())),
+        flame: Energy(f.flame.to_i64()),
     }
-    // Conduction: two half-cells in series; a solid meeting air goes through the film.
-    let (ga, gb) = (a.half.0.max(1) as i128, b.half.0.max(1) as i128);
-    let mut g = ga * gb / (ga + gb);
-    let (mut ta, mut tb) = (a.t_cond, b.t_cond);
-    if a.permeable != b.permeable {
-        // A surface meeting air: through the film, from the surface layer.
-        let solid = if a.permeable { gb } else { ga };
-        // Open water lying on a solid touches it through the water itself,
-        // not an air film.
-        let film = if axis == 2 && b.wet && !a.permeable { b.water_g as i128 } else { FILM.0 as i128 };
-        g = solid * film / (solid + film);
-        f.film = true;
-        if !a.permeable { ta = a.t_skin }
-        if !b.permeable { tb = b.t_skin }
-    }
-    let (ca, cb) = (if f.film && !a.permeable { a.cap_skin } else { a.cap_cond }, if f.film && !b.permeable { b.cap_skin } else { b.cap_cond });
-    f.energy = Energy(conducted(((Conductance(g as i64) * (ta - tb)) * TICK).0, g as i64, ca, cb));
-
-    // Mixing: each side sends a share of its gas, by concentration. Eddies
-    // come from the wind and from heat itself: hot gas churns at about
-    // √(g·l·ΔT/T) (buoyant turbulence, l = a cell), metres a second in a flame.
-    let both_gas = a.gas_ml > 0 && b.gas_ml > 0;
-    if both_gas {
-        // Hot gas churns at about √(g·l·ΔT/T), but buoyant eddies are
-        // stretched upward: a plume trades gas sideways with the air around
-        // it only at its entrainment velocity, α·w with α ≈ 0.1 (Morton,
-        // Taylor & Turner 1956). So the churn mixes fully across horizontal
-        // faces (up and down) and at a tenth of it across vertical ones.
-        let churn = buoyant_churn(a.t.max(b.t), ambient_of(a, b));
-        let churn = if axis == 2 { churn } else { churn * ENTRAINMENT_PERMILLE / 1_000 };
-        let q = MIX_QUANTUM_UL;
-        let mut ul = (STILL_MIX_UL + (speed + churn) * TURBULENT_MIX_NL_PER_MM_S / 1_000) / q * q;
-        if !(a.permeable && b.permeable) { ul = ul / SEEP_DIVISOR / q * q }
-        let ul = ul.min(a.gas_ml.min(b.gas_ml) * 1_000 / 8 / q * q) as i128;
-        for k in 0..GASES {
-            let out_a = Mass(div_i128(lo.gas[k].0 as i128 * ul, a.gas_ml as i128 * 1_000) as i64);
-            let out_b = Mass(div_i128(hi.gas[k].0 as i128 * ul, b.gas_ml as i128 * 1_000) as i64);
-            f.gas[k] += out_a - out_b;
-            f.carried += carried(k, out_a, a.t) - carried(k, out_b, b.t);
-        }
-    }
-
-    // Pressure: gas beyond what fits, per millilitre of room, is the
-    // overpressure. The higher side pushes toward the lower, an eighth of the
-    // difference over the smaller volume per tick. Into or between solid
-    // pores it's a slow seep.
-    if both_gas && (a.excess.0 > 0 || b.excess.0 > 0) {
-        let both_solid = !a.permeable && !b.permeable;
-        let vol = a.gas_ml.min(b.gas_ml) as i128;
-        let over = div_i128(a.excess.0 as i128 * vol, a.gas_ml as i128) - div_i128(b.excess.0 as i128 * vol, b.gas_ml as i128);
-        let push = div_i128(over, if both_solid { 8 * SEEP_DIVISOR as i128 } else { 8 }) as i64;
-        let (from, from_side, sign) = if push >= 0 { (lo, a, 1) } else { (hi, b, -1) };
-        let total = from.gas_mass().0;
-        if total > 0 && push != 0 {
-            let push = push.abs().min(total / 8);
-            for k in 0..GASES {
-                let m = Mass(mul_div(push, from.gas[k].0, total) as i64);
-                f.gas[k] += Mass(m.0 * sign);
-                f.carried += Energy(carried(k, m, from_side.t).0 * sign);
-            }
-        }
-    }
-    f
 }
+
+/// A side as `phys` takes it (everything but the ambient, passed once).
+#[inline]
+fn shared_side(s: &Side) -> phys::Side {
+    use phys::fvm::I;
+    let n = I::from_i64;
+    phys::Side {
+        t: n(s.t.0), t_cond: n(s.t_cond.0), t_skin: n(s.t_skin.0), gas_ml: n(s.gas_ml), half: n(s.half.0),
+        excess: n(s.excess.0), flame_t: n(s.flame_t.0), flame_heat: n(s.flame_heat.0), flame_fill: n(s.flame_fill),
+        fuel_g: n(s.fuel_g), reached: n(s.reached), water_g: n(s.water_g), cap_cond: n(s.cap_cond), cap_skin: n(s.cap_skin),
+        permeable: s.permeable, wet: s.wet,
+    }
+}
+
+// `phys` has its own copy of the constants `diffuse_face` uses (the GPU
+// build can't see fv-core); they must be these.
+const _: () = {
+    use phys::c;
+    let mut k = 0;
+    while k < GASES { assert!(c::GAS_SH[k] as i64 == GAS_SPECIFIC_HEAT[k].0); k += 1 }
+    assert!(c::VAPOUR == Gas::Vapour as usize);
+    assert!(c::LATENT as i64 == LATENT_HEAT_VAPOUR.0);
+    assert!(c::TICK as i64 == TICK.0);
+    assert!(c::CELL_MM as i64 == CELL_MM);
+    assert!(c::FLAME_LEAN as i64 == FLAME_LEAN_PERMILLE);
+    assert!(c::FLAME_CONTACT as i64 == FLAME_CONTACT.0);
+    assert!(c::FLAME_FACE_G as i64 == FLAME_FACE_G);
+    assert!(c::FILM as i64 == FILM.0);
+    assert!(c::STILL_MIX as i64 == STILL_MIX_UL);
+    assert!(c::TURB_MIX as i64 == TURBULENT_MIX_NL_PER_MM_S);
+    assert!(c::MIX_QUANTUM as i64 == MIX_QUANTUM_UL);
+    assert!(c::SEEP as i64 == SEEP_DIVISOR);
+    assert!(c::ENTRAINMENT as i64 == ENTRAINMENT_PERMILLE);
+    assert!(phys::GASES == GASES);
+};
 
 /// Applies a face's flux to the cell on one side: `sign` is −1 for the lower
 /// cell (it gives) and +1 for the upper (it receives). Conducted heat goes

@@ -7,8 +7,8 @@ publish = false
 [dependencies]
 fv-core = { path = "../../rust-core/fv-core" }
 fv-gpu = { path = "../../rust-core/fv-gpu" }
-phys = { path = "../phys" }
-fvm = { path = "../fvm" }
+phys = { path = "../../rust-core/phys" }
+fvm = { path = "../../rust-core/fvm" }
 wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan", "metal", "std"] }
 naga = { version = "30", features = ["spv-in", "wgsl-out"] }
 pollster = "0.4"

@@ -8,10 +8,12 @@ with the same bits as fv-core on every face, and as fv-gpu's hand-written WGSL.
 
 ## Layout
 
+`fvm` and `phys` are in the rust-core workspace (stable Rust; fv-core uses them). The crates here use them by path.
+
 | crate | what |
 |---|---|
-| `fvm/` | one integer API (`I` = i64, `W` = i128): native on the CPU, pairs of u32 words on the GPU (`--features soft` forces the words on the CPU too). `tests/soft_is_native.rs` checks the words against native on 2 M random operands. |
-| `phys/` | `diffuse_face`, written once against `fvm`; the buffer layout (fv-gpu's). `no_std`. |
+| `../rust-core/fvm/` | one integer API (`I` = i64, `W` = i128): native on the CPU, pairs of u32 words on the GPU (`--features soft` forces the words on the CPU too). `tests/soft_is_native.rs` checks the words against native on 2 M random operands. |
+| `../rust-core/phys/` | `diffuse_face`, written once against `fvm`; the buffer layout (fv-gpu's). `no_std`. fv-core's `transport::diffuse_face` calls it. |
 | `kernels/` | the GPU entry point (`faces_main`), built by cargo-gpu with its own nightly. Outside the workspace. |
 | `host/` | the harness: real faces from fv-core scenes, fv-core's own fluxes as the expected output, the kernels run on wgpu, timings; `tests/equal.rs`. |
 | `web/` | the browser check (headless Chromium, WebGPU). |
@@ -31,7 +33,7 @@ cargo gpu build --auto-install-rust-toolchain --shader-crate ops --output-dir ou
 # tests: CPU, GPU (lavapipe), and the word arithmetic against native
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p host
 cargo test --release -p host --features soft --test equal
-cargo test --release -p fvm --features soft
+(cd ../rust-core && cargo test --release -p fvm --features soft)
 
 # timings, and the buffers + both WGSL files for the browser
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo run --release -p host -- web/data
@@ -42,7 +44,7 @@ node web/test.cjs
 cargo run --release -p host -- ops [N]
 ```
 
-Env: `FV_DUMP_WGSL=<path>` writes the generated WGSL (faces_main, or ops_main with `ops`); `FV_DIFF=1` prints which output words differ; `FV_CHECKS=none|bounds|loops|div` turns off wgpu's runtime checks.
+Env: `FV_RAW_BREAK_IF=1` leaves naga's `break if`s as they come (see `hoist_break_ifs`); `FV_DUMP_WGSL=<path>` writes the generated WGSL (faces_main, or ops_main with `ops`); `FV_DIFF=1` prints which output words differ; `FV_CHECKS=none|bounds|loops|div` turns off wgpu's runtime checks.
 
 ## rust-gpu rules learned here
 

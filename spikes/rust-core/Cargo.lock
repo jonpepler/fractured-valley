@@ -309,6 +309,7 @@ name = "fv-core"
 version = "0.0.0"
 dependencies = [
  "libm",
+ "phys",
  "rapier3d",
  "rayon",
 ]
@@ -343,6 +344,10 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-rayon",
 ]
+
+[[package]]
+name = "fvm"
+version = "0.1.0"
 
 [[package]]
 name = "gl_generator"
@@ -912,6 +917,13 @@ dependencies = [
  "spade",
  "static_assertions",
  "thiserror",
+]
+
+[[package]]
+name = "phys"
+version = "0.1.0"
+dependencies = [
+ "fvm",
 ]
 
 [[package]]

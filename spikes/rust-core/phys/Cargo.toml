@@ -10,4 +10,9 @@ fvm = { path = "../fvm" }
 [features]
 soft = ["fvm/soft"]
 fast-conducted = []
+# fv-core's 5 cm cells (its `cell-5cm` feature turns this on).
+cell-5cm = []
 unchecked = []
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(target_arch, values("spirv"))'] }

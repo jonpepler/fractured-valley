@@ -11,7 +11,7 @@ crate-type = ["dylib", "lib"]
 
 [dependencies]
 spirv-std = "0.11.0"
-fvm = { path = "../fvm" }
+fvm = { path = "../../rust-core/fvm" }
 
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(target_arch, values("spirv"))'] }
