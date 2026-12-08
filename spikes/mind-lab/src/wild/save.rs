@@ -18,10 +18,10 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Ext8, Measures, Sim, Spec};
-use super::world::{DeathAt, Ext4, Follow, BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Ext9, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
+use super::world::{DeathAt, Ext4, Follow, BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Ext9, Ext11, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
 use crate::long::ck::{fresh, inplace, units, Ck, Cx};
 use crate::rng::mix;
 
@@ -104,7 +104,7 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, at_shore });
 fresh!(BirthRec { day, uid, slot, mother, mother_slot, village, gap_links, gap_places });
 fresh!(DeathRec { day, uid, slot, cause, age, village });
 fresh!(Ext3 { uid, female, born, life, last_birth, carer, mother, logged, next_uid, day_done, births, deaths, blocked, given_j, given_ml, got_j, got_ml, nuts, nuts_taken, nuts_put, nuts_dropped, dried, dried_spoilt });
@@ -120,8 +120,10 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5 });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6 });
 fresh!(MentalExt5 { refused, going, mind_going, held });
+fresh!(Ext11 { turned, brought, shore, shore_failed, floor, older });
+fresh!(MentalExt6 { tried, going, fired });
 fresh!(Ext9 { shore, refused, held, run, run_max, back, back_ticks, fetch, fetches, fetched });
 fresh!(MentalExt4 { told, goal, joins, ver });
 fresh!(Ext8 { pool, ver, day });
@@ -147,6 +149,8 @@ impl Ck for Sim {
         if self.setup.uses8() { self.x8.ck(c); for v in self.folk.iter_mut() { v.ext4.ck(c); } }
         // Note 09's added state (refused walks, children kept close, fetching), only then.
         if self.setup.uses9() { self.w.x9.ck(c); for v in self.folk.iter_mut() { v.ext5.ck(c); } }
+        // Note 11's added state (turned walks, the shore, desperate floors' sources), only then.
+        if self.setup.uses11() { self.w.x11.ck(c); for v in self.folk.iter_mut() { v.ext6.ck(c); } }
     }
     fn blank() -> Option<Self> { None }
 }

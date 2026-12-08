@@ -271,8 +271,28 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// half a kilometre short of it, then set off again, to and fro, and died of thirst between
     /// the two): a child walked back to the village's water is walked until it stands by the
     /// water (`WATER_STAND`), not only until within half of `CHILD_RANGE`.
-    pub range4: bool, pub floor2: bool, pub range5: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false } } }
+    pub range4: bool, pub floor2: bool, pub range5: bool,
+    /// `range6` (with `range3`; scaffolding, after the review of note 10: children died going to
+    /// and fro, turned back by the range rule each time their minds set off again, unaware): a
+    /// walk the range rule turns back is reported to the child's mind as refused
+    /// (`Outcome::Refused`, as the world's refusals are, so `refused` holds it back); a child
+    /// walked home is walked to the hut's well while it has water (the village's water at home),
+    /// else to the hut, and let go only by it (`WATER_STAND`); and a very thirsty child of 3 to 8
+    /// (`KID_THIRSTY`) is brought by its keeper to the nearest lasting water on its land or the
+    /// hut's well, given a drink there, and let go (a labelled world practice, 12.39).
+    /// `shore4` (with `shore3`; scaffolding, after the same review: a body sent to a lake's place
+    /// it couldn't reach, standing in the patch of that lake's nearest place on its land, stood
+    /// there with no move and no outcome, for days): it walks straight to that place within its
+    /// patch, and once within reach a drink or wash of the lake there succeeds and a walk to it
+    /// arrives; if it can't move, the walk is refused. A step from a patch on the map's edge is no
+    /// longer pulled out of the edge row (the clamp and the paths agree).
+    /// `range7` (with `range3`; a labelled world rule, 12.39, the owner's default after the same
+    /// review: founder children of 8 to 11 ranged 20–60 km out like adults and died there): a
+    /// founder child of `KEEP_D` to `ADULT_D` beyond `OLDER_RANGE` of home is walked home until
+    /// within `CHILD_RANGE` of it (a walk so turned back is reported as `range6` does; very
+    /// thirsty, it is left be), and its keeper feeds it as a small child's does.
+    pub range6: bool, pub shore4: bool, pub range7: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -290,7 +310,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40)] { if on { tag.hash(h); } }
     }
 }
 
@@ -568,6 +588,31 @@ pub fn village_water(tr: &Terrain, land: &[u32], places: &[Place], hx: i32, hy: 
 /// Note 10 (`range5`): a child walked back to its village's water is let go within this many
 /// metres of it (twice `REACH`, so it can drink there).
 pub const WATER_STAND: i64 = 2 * REACH as i64;
+/// Note 11 (`range6`): a child of 3 to 8 short of this much water, per mille of what would kill
+/// it (`DEAD_DRY` by its size), is brought to water by its keeper. A third of the way to death
+/// is about 5% of the body's weight lost: the WHO's "some dehydration" in children begins at about
+/// 5% (WHO, *The treatment of diarrhoea*, 4th revision, 2005), when a child is very thirsty and
+/// restless; lethal losses are about 15% or more.
+pub const KID_THIRSTY: i64 = 333;
+/// Note 11 (`shore4`): a walk's `Follow::subs` when it is headed for the nearest place of the lake
+/// it was sent to, within that place's patch (`Follow::gx`: the place).
+pub const SHORE_MARK: u32 = u32::MAX;
+/// Note 11 (`range7`): how far (m) from home a founder child of 8 to 11 may go. With adults, Hadza
+/// children of 6 and over went 5–6 km from camp; Hadza boys start foraging alone or in pairs at
+/// about 10 (Blurton Jones, Hawkes and Draper 1994, under `CHILD_RANGE`; Hawkes, O'Connell and
+/// Blurton Jones, "Hadza children's foraging: juvenile dependency, social arrangements, and
+/// mobility among hunter-gatherers", *Current Anthropology* 36, 1995); Hadza women, whom children
+/// mostly go with, stay nearer camp than men (Wood et al., "Gendered movement ecology and
+/// landscape use in Hadza hunter-gatherers", *Nature Human Behaviour* 5, 2021). Five kilometres
+/// is the owner's figure and within that range.
+pub const OLDER_RANGE: i64 = 5_000;
+/// Note 11: added state (`range6`, `shore4`, `floor3`, `range7`; empty, hashing nothing and saved
+/// only when a mode uses them): counts in person-ticks of walks the range rules turned back and
+/// reported (`turned`), ticks very thirsty children were brought to water (`brought`), drinks, washes and arrivals at a lake's nearest place on my
+/// land (`shore`), walks refused there for want of a move (`shore_failed`), acts the action layer
+/// gave to a desperate floor's source (`floor`), and older children walked home (`older`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Ext11 { pub turned: u64, pub brought: u64, pub shore: u64, pub shore_failed: u64, pub floor: u64, pub older: u64 }
 /// Note 10 (`range4`): how far (m) the point (`x`, `y`) is from the straight way between (`ax`,
 /// `ay`) and (`bx`, `by`); integers only.
 pub fn to_segment(x: i32, y: i32, ax: i32, ay: i32, bx: i32, by: i32) -> i64 {
@@ -666,6 +711,11 @@ pub struct World {
     /// `range`, within a tick only (never saved or hashed): a carer's pace held down (mm/s; 0
     /// none) while a child is walked back to it.
     pub pace_cap: Vec<i32>,
+    /// Note 11's added state (`Ext11`; empty, and hashing nothing, unless a mode uses it).
+    pub x11: Ext11,
+    /// `shore4`, within a tick only (never saved or hashed): bodies standing within reach of the
+    /// nearest place of the lake they were sent to.
+    pub at_shore: Vec<bool>,
 }
 
 pub const BUCKET: i32 = 8;
@@ -749,7 +799,7 @@ impl World {
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![] }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), at_shore: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -779,6 +829,7 @@ impl World {
         if self.sw.lakes2 { self.ext4.walk.push(Follow::default()); }
         if self.sw.lakes3 { self.x9.shore.push((0, 0)); self.x9.run.push(0); self.refused_now.push(false); }
         if self.sw.range || self.sw.range2 || self.sw.range3 { self.x9.back.push(false); self.pace_cap.push(0); }
+        if self.sw.shore4 { self.at_shore.push(false); }
         if self.sw.orphans { self.x9.fetch.push(NOBODY); }
         if self.sw.wells != 0 { self.ext.skin.push(false); self.ext.water.push(0); }
         if self.sw.hunters { self.ext2.meat.push(0); }
@@ -996,9 +1047,29 @@ impl World {
             let b = &self.bodies[i];
             if !b.alive || b.wanderer { continue; }
             let a = self.age(i);
+            // (`range7`: a founder child of 8 to 11 stays within `OLDER_RANGE` of home.)
+            if self.sw.range7 && (KEEP_D..ADULT_D).contains(&a) && self.ext3.born[i] < 0 { self.keep_older(i); continue; }
             if a < CARE_D || a >= KEEP_D { self.x9.back[i] = false; continue; }
             let (k, dk) = self.keeper(i);
             self.ext3.carer[i] = k;
+            // (`range6`: a very thirsty child is brought to water by its keeper, and drinks there.)
+            if self.sw.range6 && self.very_thirsty(i) && !matches!(self.bodies[i].act, Act::Flee { .. }) && !self.bodies[i].down() {
+                if let Some(q) = self.water_for(i) {
+                    let h = Handle(self.places[q].key);
+                    let b = &mut self.bodies[i]; b.act = Act::Drink(h); b.asleep = false; b.slept_at = 0;
+                    self.x11.brought += 1;
+                    if k != NOBODY {
+                        let c = k as usize;
+                        let cb = &self.bodies[c];
+                        if cb.alive && !cb.asleep && !cb.down() && !matches!(cb.act, Act::Flee { .. }) && dk <= CHILD_RANGE && self.life_hours(c) >= FETCH_YIELD_H {
+                            let cap = child_pace(self.bodies[i].pace, a);
+                            self.pace_cap[c] = if self.pace_cap[c] == 0 { cap } else { self.pace_cap[c].min(cap) };
+                            self.bodies[c].act = Act::WalkTo(h);
+                        }
+                    }
+                    continue;
+                }
+            }
             let v = self.bodies[i].village as usize;
             let Some(&(hut, _)) = self.huts.get(v) else { continue };
             let b = &self.bodies[i];
@@ -1017,9 +1088,13 @@ impl World {
             let near = if home { dhome } else { dk };
             // (`range5`: walked to the village's water, it is let go only once it stands by it.)
             let to_water = self.sw.range5 && home && water.is_some();
+            // (`range6`: walked home, it goes to the hut's well while it has water, else to the
+            // hut, and is let go only by it.)
+            let home_to = if self.sw.range6 && home && !to_water { Some(self.well_of(v).unwrap_or(hut)) } else { None };
+            let water = water.or(home_to);
             // (If the world refuses the walk there, it is let go as before, so it never stands frozen.)
             let refused = self.x9.run.get(i).is_some_and(|&r| r > 0);
-            let done = if to_water && !refused { let q = water.unwrap(); dist((self.places[q].x - b.x) as i64, (self.places[q].y - b.y) as i64) <= WATER_STAND } else { near <= CHILD_RANGE / 2 };
+            let done = if (to_water || home_to.is_some()) && !refused { let q = water.unwrap(); dist((self.places[q].x - b.x) as i64, (self.places[q].y - b.y) as i64) <= WATER_STAND } else { near <= CHILD_RANGE / 2 };
             if self.x9.back[i] { if done { self.x9.back[i] = false; } } else if near > CHILD_RANGE { self.x9.back[i] = true; }
             if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() { continue; }
             let to = if home { Handle(self.places[water.unwrap_or(hut)].key) } else {
@@ -1028,10 +1103,61 @@ impl World {
                 self.pace_cap[c] = if self.pace_cap[c] == 0 { cap } else { self.pace_cap[c].min(cap) };
                 self.handle_of_body(c)
             };
+            if self.sw.range6 { self.report_turned(i, to); }
             let b = &mut self.bodies[i];
             b.act = Act::WalkTo(to); b.asleep = false; b.slept_at = 0;
             self.x9.back_ticks += 1;
         }
+    }
+    /// Note 11 (`range6`): a walk the range rules turn back to `to` is reported to the mind as
+    /// refused (a walk on a bearing as `Handle(0)`, as `walk_failed` does), unless it was already
+    /// to `to`; counted.
+    fn report_turned(&mut self, i: usize, to: Handle) {
+        let h = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => h, Act::Walk { .. } => Handle(0), _ => return };
+        if h == to { return; }
+        self.bodies[i].outcomes.push(Outcome::Refused(h));
+        self.x11.turned += 1;
+    }
+    /// Note 11 (`range6`): is this child short of `KID_THIRSTY` per mille of what would kill it?
+    fn very_thirsty(&self, i: usize) -> bool {
+        let lethal = DEAD_DRY as i64 * self.size(i).max(250) / 1000;
+        self.bodies[i].dry as i64 * 1000 >= KID_THIRSTY * lethal
+    }
+    /// Note 11 (`range6`): village `v`'s hut's well, while it has water.
+    fn well_of(&self, v: usize) -> Option<usize> {
+        (self.made0..self.places.len()).find(|&k| self.places[k].what == What::Well(v as u8) && self.places[k].amount > 0)
+    }
+    /// Note 11 (`range6`): the water a very thirsty child is brought to: the nearer of the nearest
+    /// lasting water on its piece of land and its hut's well while it has water (ties by index).
+    fn water_for(&self, i: usize) -> Option<usize> {
+        let b = &self.bodies[i];
+        let tr = &self.terrain;
+        let mine = self.land.get(tr.patch_of(b.x, b.y)).copied().unwrap_or(NO_LAND);
+        let d = |k: usize| dist((self.places[k].x - b.x) as i64, (self.places[k].y - b.y) as i64);
+        let wild = (0..self.made0).filter(|&k| self.places[k].what.lasting() && (mine == NO_LAND || self.land.get(tr.patch_of(self.places[k].x, self.places[k].y)).copied() == Some(mine)));
+        wild.chain(self.well_of(b.village as usize)).map(|k| (d(k), k)).min().map(|(_, k)| k)
+    }
+    /// Note 11 (`range7`, a labelled world rule): a founder child of 8 to 11 beyond `OLDER_RANGE`
+    /// of home is walked home until within `CHILD_RANGE` of the hut (woken, if it lay down out
+    /// there), its turned walk reported as `range6` does; fleeing, down, or very thirsty, it is left
+    /// be. Its keeper (as a small child's, `keeper`) feeds it as a small child's does (`keep_fed`):
+    /// kept near home, it can't forage far, and foragers provision children of these ages
+    /// (Hawkes, O'Connell and Blurton Jones 1995, under `OLDER_RANGE`).
+    fn keep_older(&mut self, i: usize) {
+        let v = self.bodies[i].village as usize;
+        let Some(&(hut, _)) = self.huts.get(v) else { return };
+        let b = &self.bodies[i];
+        let dh = dist((self.places[hut].x - b.x) as i64, (self.places[hut].y - b.y) as i64);
+        // (Its keeper, as a small child's, provisions it: `keep_fed`.)
+        self.ext3.carer[i] = self.keeper(i).0;
+        let b = &self.bodies[i];
+        if self.x9.back[i] { if dh <= CHILD_RANGE { self.x9.back[i] = false; } } else if dh > OLDER_RANGE { self.x9.back[i] = true; }
+        if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() || self.very_thirsty(i) { return; }
+        let to = Handle(self.places[hut].key);
+        if self.sw.range6 { self.report_turned(i, to); }
+        let b = &mut self.bodies[i];
+        b.act = Act::WalkTo(to); b.asleep = false; b.slept_at = 0;
+        self.x11.older += 1;
     }
     /// Note 09 (`range2`, a labelled world practice): a child of 3 to `KEEP_D` within
     /// `CHILD_RANGE` of its keeper is given water when short and food while its short-term store is
@@ -1042,7 +1168,9 @@ impl World {
         for i in 0..self.bodies.len() {
             if !self.bodies[i].alive || self.bodies[i].wanderer { continue; }
             let a = self.age(i);
-            if a < CARE_D || a >= KEEP_D { continue; }
+            // (`range7`: founder children of 8 to 11 too.)
+            let top = if self.sw.range7 && self.ext3.born[i] < 0 { ADULT_D } else { KEEP_D };
+            if a < CARE_D || a >= top { continue; }
             let c = self.ext3.carer[i];
             if c == NOBODY || !self.bodies[c as usize].alive { continue; }
             let c = c as usize;
@@ -1454,6 +1582,7 @@ impl World {
     pub fn step(&mut self, dos: &mut [Option<Do>], reflex: &mut dyn FnMut(usize, &Danger) -> Option<Act>) {
         self.weather_step();
         self.moisture_step();
+        for x in self.at_shore.iter_mut() { *x = false; }
         let tk = self.t / TICK;
         if self.t % DAY_S < TICK { self.daily(); }
         if tk % 15 == 0 { self.hourly(); }
@@ -1578,11 +1707,14 @@ impl World {
         // Lakes can't be walked into: try the way straight on, then turning further and further
         // either side until one is clear.
         let b0 = bearing(dx, dy);
+        let shore4 = self.sw.shore4;
         let mut to = None;
         let clear = |turn: i32| -> Option<(i32, i32)> {
             let (sx, sy) = fixed::along(b0 + turn, step);
             let (nx, ny) = ((bx as i64 + sx) as i32, (by as i64 + sy) as i32);
-            let (nx, ny) = (nx.clamp(PATCH, (tr.w - 1) * PATCH - 1), ny.clamp(PATCH, (tr.h - 1) * PATCH - 1));
+            // (`shore4`: a body already in an edge row or column may step within it, never out to the edge.)
+            let (nx, ny) = if shore4 { (nx.clamp(PATCH.min(bx), ((tr.w - 1) * PATCH - 1).max(bx)), ny.clamp(PATCH.min(by), ((tr.h - 1) * PATCH - 1).max(by))) }
+                else { (nx.clamp(PATCH, (tr.w - 1) * PATCH - 1), ny.clamp(PATCH, (tr.h - 1) * PATCH - 1)) };
             (tr.water[tr.patch_of(nx, ny)] != 2 || tr.water[p0] == 2).then_some((nx, ny))
         };
         // (`lakes3`: a walk with no way round its water follows the shore, as `lakes` did.)
@@ -1602,6 +1734,8 @@ impl World {
             if !shore {
                 if !f.path.is_empty() && (f.key != key || ((f.gx - gx).abs() > 60 || (f.gy - gy).abs() > 60) && key >> 40 == 0) { f = Follow::default(); }
                 if f.path.is_empty() {
+                    // (`shore4`: headed for the nearest place of the lake, within its patch, keep on to it.)
+                    if self.sw.shore4 && f.subs == SHORE_MARK && f.key == key && (f.gx as usize) < self.places.len() && tr.patch_of(self.places[f.gx as usize].x, self.places[f.gx as usize].y) == p0 { return self.shore_here(i, f.gx as usize, step); }
                     if let Some(q) = clear(0) { self.ext4.walk[i] = f; return self.moved_to(i, bx, by, q.0, q.1); }
                     // (`lakes3`: over the whole map, to where a walk on a bearing means to go.)
                     let found = if l3 {
@@ -1615,7 +1749,7 @@ impl World {
                         _ if l3 && self.sw.shore3 && self.lake_near(i, p0).is_some() => {
                             let (q, path) = self.lake_near(i, p0).unwrap();
                             self.ext4.walk[i] = Follow::default();
-                            if path.is_empty() { let _ = q; return 0; }
+                            if path.is_empty() { if self.sw.shore4 { self.ext4.walk[i] = Follow { path: vec![], key, gx: q as i32, gy: 0, subs: SHORE_MARK }; return self.shore_here(i, q, step); } let _ = q; return 0; }
                             f = Follow { path, key, gx, gy, subs: 0 };
                         }
                         _ if l3 => { self.ext4.walk[i] = Follow::default(); self.x9.shore[i] = (key, 0); shore = true; }
@@ -1701,6 +1835,24 @@ impl World {
         if pk == p0 { return Some((k, vec![])); }
         way_round(tr, &self.land, p0, pk).map(|p| (k, p))
     }
+    /// Note 11 (`shore4`): standing in the patch of `q`, the nearest place on my land of the lake I
+    /// was sent to: walk straight to it within the patch (dry land: the patch is on my piece of
+    /// land); once within reach (`ARRIVE` for a walk, else drinking reach), the act is done there
+    /// (`use_act`). A step of nothing while out of reach: the walk is refused.
+    fn shore_here(&mut self, i: usize, q: usize, step: i64) -> i64 {
+        let b = &self.bodies[i];
+        let (bx, by) = (b.x, b.y);
+        let (qx, qy) = (self.places[q].x, self.places[q].y);
+        let near = if matches!(b.act, Act::WalkTo(_)) { ARRIVE as i64 } else { (REACH - 5) as i64 };
+        let d = dist((qx - bx) as i64, (qy - by) as i64);
+        if d <= near { self.at_shore[i] = true; return 0; }
+        let st = step.min(d - near);
+        if st <= 0 { self.x11.shore_failed += 1; return self.walk_failed(i); }
+        let (sx, sy) = fixed::along(bearing((qx - bx) as i64, (qy - by) as i64), st);
+        let (nx, ny) = ((bx as i64 + sx) as i32, (by as i64 + sy) as i32);
+        if self.terrain.water[self.terrain.patch_of(nx, ny)] == 2 { self.x11.shore_failed += 1; return self.walk_failed(i); }
+        self.moved_to(i, bx, by, nx, ny)
+    }
     /// A walk that can't go on: its outcome is a failure, and the body stays.
     fn walk_failed(&mut self, i: usize) -> i64 {
         let h = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => Some(h), _ => None };
@@ -1743,7 +1895,11 @@ impl World {
         let act = b.act;
         let (h, kind) = match act {
             Act::Eat(h) => (h, 0), Act::Drink(h) => (h, 1), Act::Wash(h) => (h, 2), Act::PickUp(h) => (h, 3), Act::LightFire(h) => (h, 4), Act::Tend(h) => (h, 5), Act::Strike(h) => (h, 6),
-            Act::WalkTo(h) => { if let Some(t) = self.resolve(h) { if self.within(i, t, ARRIVE + 2) { self.bodies[i].outcomes.push(Outcome::Arrived(h)); self.bodies[i].act = Act::Stay; } } return; }
+            Act::WalkTo(h) => {
+                // (`shore4`: by the nearest place of the lake I was sent to, the walk arrives.)
+                let shore = self.sw.shore4 && std::mem::take(&mut self.at_shore[i]);
+                if shore { self.x11.shore += 1; }
+                if let Some(t) = self.resolve(h) { if shore || self.within(i, t, ARRIVE + 2) { self.bodies[i].outcomes.push(Outcome::Arrived(h)); self.bodies[i].act = Act::Stay; } } return; }
             Act::PutDown => {
                 // (`winter`) Nuts carried go into a larder within reach (as dried food), else are dropped.
                 if let Some(&nt) = self.ext3.nuts.get(i) { if nt > 0 {
@@ -1788,7 +1944,10 @@ impl World {
         };
         let Some(t) = self.resolve(h) else { self.bodies[i].outcomes.push(Outcome::Failed(h)); self.bodies[i].act = Act::Stay; return };
         let reach = if kind == 6 { 40 } else { REACH };
-        if !self.within(i, t, reach) { return; }
+        // (`shore4`: by the nearest place of the lake I was sent to, I drink or wash from the lake there.)
+        let shore = self.sw.shore4 && matches!(kind, 1 | 2) && std::mem::take(&mut self.at_shore[i]);
+        if !shore && !self.within(i, t, reach) { return; }
+        if shore { self.x11.shore += 1; }
         let day = self.day();
         let fail = |w: &mut World| { w.bodies[i].outcomes.push(Outcome::Failed(h)); w.bodies[i].act = Act::Stay; };
         match (kind, t) {
@@ -2260,7 +2419,7 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h);
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); }
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }

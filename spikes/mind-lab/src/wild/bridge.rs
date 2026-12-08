@@ -142,7 +142,15 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// eaten where one stands; here reaching it is a walk of up to a cell, and between thinks that
     /// walk changed what was near, so a mind thinking each tick could turn the body to and fro
     /// between two things and reach neither (long-sims note 09, the trace).
-    pub onway: bool }
+    pub onway: bool,
+    /// Note 11 (`floor3`, the action layer): the mind stays at a place because a desperate need's
+    /// source is "here" (12.37's floor: in its own or a next cell), and the source is a thing it
+    /// knows there of a kind that answers that need: the body eats or drinks it, walking to it
+    /// first. In the mind's world a cell is being at the thing; here the thing is up to 600 m off
+    /// and, in the dark or in snow, never seen, so the body stood or slept beside it (long-sims
+    /// note 10's review, finding 3). A source whose act failed or was refused isn't given again for
+    /// `REFUSED_S` felt seconds. Not before the mind's own choice: only in place of a stay.
+    pub floor3: bool }
 
 /// Note 03: jobs (seeded per person with `jobs`).
 pub const JOB_NONE: u8 = 0;
@@ -227,6 +235,17 @@ impl Hash for MentalExt5 {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         if *self == MentalExt5::default() { return; }
         0x7eu8.hash(h); self.refused.hash(h); self.going.hash(h); self.mind_going.hash(h); self.held.hash(h);
+    }
+}
+/// Note 11 (`floor3`; empty, and hashing nothing, in other modes): sources the action layer gave
+/// whose act failed or was refused (their handle and the felt time); the source it last gave (0:
+/// none); `fired`: it gave one this tick (counted by the run, then cleared).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt6 { pub tried: Vec<(u64, u64)>, pub going: u64, pub fired: bool }
+impl Hash for MentalExt6 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt6::default() { return; }
+        0x8eu8.hash(h); self.tried.hash(h); self.going.hash(h); self.fired.hash(h);
     }
 }
 /// `refused`: a refused walk isn't tried again for this long (felt seconds: 6 hours).
@@ -327,7 +346,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// Note 08's added state (`MentalExt4`).
     pub ext4: MentalExt4,
     /// Note 09's added state (`MentalExt5`).
-    pub ext5: MentalExt5 }
+    pub ext5: MentalExt5,
+    /// Note 11's added state (`MentalExt6`).
+    pub ext6: MentalExt6 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -620,6 +641,7 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }
     if cfg.refused || cfg.onway { note_refused(v, f, cfg); }
+    if cfg.floor3 { note_floor(v, f); }
     // (`arousal2`: an arrival a world-side rule walked to doesn't make a route familiar.)
     if cfg.sched == Sched::Arousal && !(cfg.arousal2 && v.ext2.rule_act) { count_trips(v, f); }
     let light = light_of(f);
@@ -717,9 +739,12 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     if cfg.sched != Sched::Coarse { v.p.m.phase = (e - tick % e) % e; }
     SENSED_LIGHT.with(|c| c.set(Some(light)));
     let deed = crate::village::life::think(&mut v.p, &v.scene);
+    // (`floor3`: a stay at a desperate floor's source "here": the source, by the sight the mind
+    // thought with.)
+    let floor = if cfg.floor3 && matches!(deed.action, None | Some(Action::Stay)) { here_floor(v) } else { None };
     SENSED_LIGHT.with(|c| c.set(None));
     if cfg.seeing { v.p.m.seeing = Seeing::default(); }
-    let d = translate(v, deed, f, cfg);
+    let d = translate(v, deed, f, cfg, floor);
     if cfg.sched == Sched::Arousal { v.mental.ext.last_act = d.act; }
     Some(d)
 }
@@ -744,7 +769,7 @@ fn contents_seen(l: &Look) -> bool {
 }
 
 /// A deed of today's minds, as an act on the interface.
-fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
+fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Option<Handle>) -> Do {
     let m = &v.mental;
     let say = d.say.map(|(words, to, vol)| {
         let db = crate::people::sound::voice_db(vol) / 10;
@@ -772,6 +797,13 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
         Action::Charge { entity, x, y } => match thing(entity).filter(|k| k.view) { Some(k) => Act::WalkTo(k.h), None => walk_to(x, y) },
     };
     let say = if matches!(d.action, Some(Action::Call)) && say.is_none() { Some(Speech { words: crate::people::talk::Say::Help, loud: 80, to: 0 }) } else { say };
+    // (`floor3`: in place of a stay at a desperate need's source, eat or drink it, walking there.)
+    let mut floor_act = false;
+    if let (Some(h), Act::Stay) = (floor, act) {
+        let water = m.find(h).is_some_and(|k| m.known[k].kind == Kind::Water.k());
+        act = if water { Act::Drink(h) } else { Act::Eat(h) };
+        floor_act = true;
+    }
     // "At camp" is a cell; the hut is where shelter and the fire are. Staying or lying down in
     // the hut's cell means going to the hut.
     if matches!(act, Act::Stay | Act::Sleep) && !cfg.no_hut {
@@ -804,6 +836,7 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg) -> Do {
         if k != 0 && v.ext5.refused.iter().any(|r| r.0 == k && now < r.1 + REFUSED_S) { act = Act::Stay; v.ext5.held = true; }
     }
     if cfg.refused || cfg.onway { v.ext5.going = act; v.ext5.mind_going = act == mind_act && walk_key(act) != 0; }
+    if floor_act && walk_key(act) == floor.map_or(0, |h| h.0) { v.ext6.going = walk_key(act); v.ext6.fired = true; }
     if cfg.arousal2 { v.ext2.rule_act = act != mind_act; }
     // Night falls on the body: some hours into the dark, a body not fleeing, eating or drinking
     // lies down where it is (today's minds had a world that put everyone to sleep at night).
@@ -881,6 +914,54 @@ fn note_refused(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) {
         if k == 0 { continue; }
         match x.refused.iter_mut().find(|r| r.0 == k) { Some(r) => r.1 = now, None => x.refused.push((k, now)) }
     }
+}
+
+/// Note 11 (`floor3`): take note of the source this layer gave last: done when eaten or drunk
+/// from; failed or refused, not given again for `REFUSED_S` (old notes dropped).
+fn note_floor(v: &mut Villager, f: &Feed) {
+    let now = v.mental.clock;
+    let x = &mut v.ext6;
+    x.tried.retain(|r| now < r.1 + REFUSED_S);
+    if x.going == 0 { return; }
+    for o in &f.outcomes {
+        match *o {
+            Outcome::Ate { h, .. } | Outcome::Drank { h, .. } if h.0 == x.going => { x.going = 0; }
+            Outcome::Failed(h) | Outcome::Refused(h) if h.0 == x.going || h.0 == 0 => {
+                let k = x.going;
+                match x.tried.iter_mut().find(|r| r.0 == k) { Some(r) => r.1 = now, None => x.tried.push((k, now)) }
+                x.going = 0;
+            }
+            _ => {}
+        }
+    }
+}
+/// Note 11 (`floor3`): after a think that chose to stay, the source of a desperate need the mind
+/// counts as "here" (12.37's floor, `Mind::desperate_floors`, with a target within a cell of
+/// me), as a thing it knows at that spot of a kind answering a desperate need (the most pressing
+/// need first, then the highest floor, the nearest, the lowest handle), not tried in vain lately.
+fn here_floor(v: &Villager) -> Option<Handle> {
+    let s = v.scene.sense(v.p.i, true);
+    let mind = &v.p.m;
+    let fx = &s.body;
+    let r = &mind.roles;
+    let mut wants: Vec<(i32, u32)> = [(fx.hunger, r.food), (fx.hunger2, r.food2)].into_iter().filter(|&(n, w)| w != u32::MAX && n >= crate::mind::DESPERATE_AT).collect();
+    if wants.is_empty() { return None; }
+    wants.sort_by_key(|&(n, w)| (std::cmp::Reverse(n), w));
+    let floors = mind.desperate_floors(&s, &|_| 0, 0);
+    let mut here: Vec<(i64, (i32, i32))> = floors.iter().filter(|x| (x.2.0 - fx.x).abs().max((x.2.1 - fx.y).abs()) <= 1).map(|x| (x.1, x.2)).collect();
+    if here.is_empty() { return None; }
+    here.sort_by_key(|&(fl, (x, y))| (std::cmp::Reverse(fl), (x - fx.x).abs().max((y - fx.y).abs()), x, y));
+    let m = &v.mental;
+    let tried = |h: Handle| v.ext6.tried.iter().any(|r| r.0 == h.0);
+    for &(_, want) in &wants {
+        for &(_, (tx, ty)) in &here {
+            let k = m.known.iter().filter(|k| k.kind != NO_KIND && (k.kind as usize) < mind.kinds.len() && mind.kinds[k.kind as usize].edible && mind.kinds[k.kind as usize].concept == want)
+                .filter(|k| (k.fixed || k.view) && cell(k.x) == tx && cell(k.y) == ty && !tried(k.h))
+                .min_by_key(|k| (dist(k.x - m.me.0, k.y - m.me.1), k.h));
+            if let Some(k) = k { return Some(k.h); }
+        }
+    }
+    None
 }
 
 /// Note 09 (`onway`, the action layer): the mind chose to eat or drink something out of the
@@ -1122,6 +1203,7 @@ impl Villager {
         self.ext3.hash(&mut h);
         self.ext4.hash(&mut h);
         self.ext5.hash(&mut h);
+        self.ext6.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }
