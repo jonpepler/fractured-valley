@@ -106,6 +106,8 @@ fn main() {
         Some(f)
     } else { None };
     let equal_strips = args.iter().any(|a| a == "--equal-strips");
+    // `--graded-from N`: the lowest graded strip is N samples (default 1).
+    let graded_from = arg("--graded-from").map(|v| v.parse::<usize>().unwrap()).unwrap_or(1);
     let build = |name, s: usize, k, kf, how: How| {
         let n = N / s;
         let lifted = matches!(how, How::Derived | How::Lifted);
@@ -113,7 +115,7 @@ fn main() {
         // `--equal-strips` (work orders 5–8); the 1.6 m grid's 16 strips are its
         // 16 samples either way.
         let gr: &[i64] = if lifted { &small_filled } else { &lat.ground };
-        let mut g = if s > 4 && !equal_strips { Grid::from_samples_graded(n, n, s, gr, SIDE_CELLS * 100 * s as i64, k, kf) } else { Grid::from_samples(n, n, s, gr, SIDE_CELLS * 100 * s as i64, k, kf) };
+        let mut g = if s > 4 && !equal_strips { Grid::from_samples_graded_from(n, n, s, gr, SIDE_CELLS * 100 * s as i64, k, kf, graded_from) } else { Grid::from_samples(n, n, s, gr, SIDE_CELLS * 100 * s as i64, k, kf) };
         if how == How::Dead { g = g.with_dead_storage(&lat.ground, s, sample_area) }
         if matches!(how, How::Sills | How::PoolsSills) { g = g.with_spill_sills(&lat.ground, &fill, s) }
         if matches!(how, How::Pools | How::PoolsSills) { g = g.with_pools(tree40.clone().unwrap(), s, sample_area) }

@@ -108,7 +108,10 @@ impl Curve {
     /// a river channel crossing only a corner of a column keeps its bed in
     /// the curve, instead of being averaged with the banks into the lowest
     /// sixteenth. Each strip weighs its sample count.
-    pub fn from_samples_graded(mut s: Vec<i64>, k: usize) -> Curve {
+    pub fn from_samples_graded(s: Vec<i64>, k: usize) -> Curve { Curve::from_samples_graded_from(s, k, 1) }
+
+    /// The same with the lowest strip `first` samples (then 2·first, 4·first, …).
+    pub fn from_samples_graded_from(mut s: Vec<i64>, k: usize, first: usize) -> Curve {
         s.sort_unstable();
         let n = s.len();
         assert!(n >= k);
@@ -116,7 +119,7 @@ impl Curve {
         let mut left = n;
         for i in 0..k {
             let r = k - i;
-            let sz = if r == 1 { left } else { (1usize << i.min(40)).min(left / r) .max(1) };
+            let sz = if r == 1 { left } else { (first << i.min(40)).min(left / r).max(1) };
             sizes.push(sz);
             left -= sz;
         }
@@ -236,18 +239,25 @@ impl Grid {
     /// column on a square lattice, so faces see the sample rows along them.
     /// `samples[(y·nx·s) + x]` for x in 0..nx·s, y in 0..ny·s.
     pub fn from_samples(nx: usize, ny: usize, s: usize, samples: &[i64], dx: i64, k: usize, kf: usize) -> Grid {
-        Grid::build(nx, ny, s, samples, dx, k, kf, false)
+        Grid::build(nx, ny, s, samples, dx, k, kf, 0)
     }
 
     /// The same with graded stage curves (`Curve::from_samples_graded`,
     /// work order 12): each column resolves its lowest ground. Faces keep
     /// equal strips.
     pub fn from_samples_graded(nx: usize, ny: usize, s: usize, samples: &[i64], dx: i64, k: usize, kf: usize) -> Grid {
-        Grid::build(nx, ny, s, samples, dx, k, kf, true)
+        Grid::build(nx, ny, s, samples, dx, k, kf, 1)
+    }
+
+    /// Graded with the lowest strip `first` samples (e.g. one 1.6 m reference cell).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_samples_graded_from(nx: usize, ny: usize, s: usize, samples: &[i64], dx: i64, k: usize, kf: usize, first: usize) -> Grid {
+        Grid::build(nx, ny, s, samples, dx, k, kf, first)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build(nx: usize, ny: usize, s: usize, samples: &[i64], dx: i64, k: usize, kf: usize, graded: bool) -> Grid {
+    /// `graded`: 0 for equal strips, else the lowest graded strip's samples.
+    fn build(nx: usize, ny: usize, s: usize, samples: &[i64], dx: i64, k: usize, kf: usize, graded: usize) -> Grid {
         let w = nx * s;
         assert_eq!(samples.len(), w * ny * s);
         let at = |x: usize, y: usize| samples[y * w + x];
@@ -255,7 +265,7 @@ impl Grid {
         for j in 0..ny { for i in 0..nx {
             let mut v = Vec::with_capacity(s * s);
             for yy in 0..s { for xx in 0..s { v.push(at(i * s + xx, j * s + yy)) } }
-            cells.push(if graded { Curve::from_samples_graded(v, k) } else { Curve::from_samples(v, k) });
+            cells.push(if graded > 0 { Curve::from_samples_graded_from(v, k, graded) } else { Curve::from_samples(v, k) });
         }}
         // A face's sill at each sample row: the higher of the two samples
         // either side of it. Edge faces see only the inside sample.

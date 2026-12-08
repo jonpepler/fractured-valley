@@ -59,7 +59,9 @@ fn main() {
     let m = n / 4;
     let open = Open { x0: true, x1: true, y0: true, y1: true };
 
-    let s = 16;
+    // `--coarse-s S`: coarse columns of S×S samples (16: 6.4 m, 64: 25.6 m); `--graded`: graded stage curves.
+    let s = arg("--coarse-s").unwrap_or(16) as usize;
+    let graded = args.iter().any(|a| a == "--graded");
     let cn = n / s;
     if let Some(st) = arg("--storm") {
         // A storm of `st` minutes at the rung's rate from the start state, then 30
@@ -81,7 +83,7 @@ fn main() {
         let mut g = Grid::from_samples(m, m, 4, &ground, 1_600, 16, 4);
         g.open = open;
         if raw { g.m.copy_from_slice(&hollow(4)) }
-        let mut c = Grid::from_samples(cn, cn, s, &ground, 400 * s as i64, 16, 16).with_floor_sills();
+        let mut c = (if graded { Grid::from_samples_graded(cn, cn, s, &ground, 400 * s as i64, 16, 16) } else { Grid::from_samples(cn, cn, s, &ground, 400 * s as i64, 16, 16) }).with_floor_sills();
         let tab = fine.tables(&c, &ground, n, s, 4);
         if !args.iter().any(|a| a == "--no-tables") { c = c.with_subgrid(tab) }
         c.open = open;
@@ -107,12 +109,12 @@ fn main() {
     let pred: Vec<i64> = (0..m * m).map(|c| { let (l0, _) = steady_level(&fine.g, c, &fine.r.outs[c], 1, 35); (fine.g.cells[c].wet(l0).1 * area_s - pre[c]).max(0) + fine.v[c][k] }).collect();
 
     // The derived 6.4 m grid.
-    let mut c = Grid::from_samples(cn, cn, s, &ground, 400 * s as i64, 16, 16).with_floor_sills();
+    let mut c = (if graded { Grid::from_samples_graded(cn, cn, s, &ground, 400 * s as i64, 16, 16) } else { Grid::from_samples(cn, cn, s, &ground, 400 * s as i64, 16, 16) }).with_floor_sills();
     let tab = fine.tables(&c, &ground, n, s, 4);
     c = c.with_subgrid(tab);
     c.open = open;
     if raw { c.m.copy_from_slice(&hollow(s)) }
-    let cm = run(&mut c, rain, minutes, i64::MAX, "6.4 m");
+    let cm = run(&mut c, rain, minutes, i64::MAX, "coarse");
 
     let b = s / 4;
     let (mut se, mut sp, mut sc) = (0f64, 0f64, 0f64);

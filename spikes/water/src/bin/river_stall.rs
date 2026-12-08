@@ -13,7 +13,9 @@ fn main() {
     let c = n / s;
     // `river_stall S graded`: graded stage curves (work order 12).
     let graded = std::env::args().any(|a| a == "graded");
-    let mut g = if graded { Grid::from_samples_graded(c, c, s, &lat.ground, 400 * s as i64, 16, 16) } else { Grid::from_samples(c, c, s, &lat.ground, 400 * s as i64, 16, 16) };
+    let first = if std::env::args().any(|a| a == "graded16") { 16 } else { 1 };
+    let graded = graded || first > 1;
+    let mut g = if graded { Grid::from_samples_graded_from(c, c, s, &lat.ground, 400 * s as i64, 16, 16, first) } else { Grid::from_samples(c, c, s, &lat.ground, 400 * s as i64, 16, 16) };
     g.open = Open { x0: true, x1: true, y0: true, y1: true };
     for j in 0..c { for i in 0..c { let mut m = 0; for yy in 0..s { for xx in 0..s { m += lat.water[(j * s + yy) * n + i * s + xx] * 160_000 } } g.m[j * c + i] = m } }
     for m in 0..5 { let o = g.books.outflow; g.advance(60_000, 0); println!("minute {}: outflow {:.0} m³", m + 1, (g.books.outflow - o) as f64 / 1e12) }
