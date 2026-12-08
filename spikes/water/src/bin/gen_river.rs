@@ -39,7 +39,7 @@ fn main() {
     let chan: Vec<usize> = (0..N).filter(|&i| ((i as i64 * 4 + 2) - rx).abs() < p.river_half_width).collect();
     eprintln!("seed {seed}: river at x = {:.1} m on the top edge, {} samples wide; inflow {} m³/s", rx as f64 / 10.0, chan.len(), p.river_flow as f64 / 1e3);
     let fine = Fine::new(&lat.ground, N, DS, 4, 4, 35);
-    let mk = |s: usize, k: usize, kf: usize, derived: bool| -> Grid {
+    let mk = |s: usize, k: usize, kf: usize, derived: bool, graded: bool| -> Grid {
         let n = N / s;
         let mut g = if s > 4 && graded { Grid::from_samples_graded(n, n, s, &lat.ground, DS * s as i64, k, kf) } else { Grid::from_samples(n, n, s, &lat.ground, DS * s as i64, k, kf) };
         if derived { g = g.with_floor_sills(); let t = fine.tables(&g, &lat.ground, N, s, 4); g = g.with_subgrid(t) }
@@ -52,12 +52,17 @@ fn main() {
         g
     };
     let mut runs: Vec<(&str, Grid)> = vec![
-        ("1.6 m (reference)", mk(4, 16, 4, false)),
-        ("25.6 m plain", mk(64, 16, 16, false)),
-        ("25.6 m + derived", mk(64, 16, 16, true)),
-        ("6.4 m plain", mk(16, 16, 16, false)),
-        ("6.4 m + derived", mk(16, 16, 16, true)),
+        ("1.6 m (reference)", mk(4, 16, 4, false, false)),
+        ("25.6 m plain", mk(64, 16, 16, false, graded)),
+        ("25.6 m + derived", mk(64, 16, 16, true, graded)),
+        ("6.4 m plain", mk(16, 16, 16, false, graded)),
+        ("6.4 m + derived", mk(16, 16, 16, true, graded)),
     ];
+    // `--both`: the coarse grids with equal strips too (work orders 5–8's form).
+    if args.iter().any(|a| a == "--both") {
+        runs.extend([("25.6 m plain, equal strips", mk(64, 16, 16, false, false)), ("25.6 m + derived, equal strips", mk(64, 16, 16, true, false)),
+            ("6.4 m plain, equal strips", mk(16, 16, 16, false, false)), ("6.4 m + derived, equal strips", mk(16, 16, 16, true, false))]);
+    }
     println!("## The generator's river (seed {seed}{}), {} m³/s in at the top edge, {}, {minutes} minutes{}\n", if steep { ", steep" } else { "" }, p.river_flow as f64 / 1e3, if open_top { "every edge open" } else { "sides and downstream edge open, top edge a wall" }, if graded { "; coarse grids with graded stage curves" } else { "; equal strips" });
     println!("| grid | outflow / inflow, last 5 min | downstream edge | the two sides | top edge | held at the end, m³ | at the start, m³ | books |");
     println!("|---|---|---|---|---|---|---|---|");

@@ -304,7 +304,10 @@ fn main() {
             assert_eq!(r.g.stats.negative, 0, "{} went negative in a step", r.name);
         }
         if minute + 1 == settle { report_settle(&runs) }
-        if minute + 1 == settle + storm { for r in runs.iter_mut() { if r.s <= 16 { r.mid = block6(&r.g, r.s); if let Some(d) = &r.dry { r.dmid = block6(d, r.s) } } } }
+        if minute + 1 == settle + storm { for r in runs.iter_mut() {
+            if r.s <= 16 { r.mid = block6(&r.g, r.s); if let Some(d) = &r.dry { r.dmid = block6(d, r.s) } }
+            else { r.mid = r.g.m.clone(); if let Some(d) = &r.dry { r.dmid = d.m.clone() } }
+        } }
         if minute + 1 == settle + storm && args.iter().any(|a| a == "--diag") {
             for r in &runs {
                 let (nx, ny) = (r.g.nx, r.g.ny);
@@ -439,20 +442,23 @@ fn main() {
                 ((dx * dx + dy * dy) as f64).sqrt() as i64 }).collect();
             let rr: Vec<i64> = (0..n6 * n6).map(|k| rf.mid[k] - rd.mid[k]).collect();
             for (title, key) in [("ground slope", &slope), ("the reference's rain storage", &rr)] {
-                let mut idx: Vec<usize> = (0..n6 * n6).collect();
-                idx.sort_by_key(|&k| key[k]);
-                println!("\n## The rain's own water at the end of the storm per 6.4 m block, by {title} (five classes of equal count)");
-                print!("| class | reference, m³ |"); for r in runs.iter().filter(|r| !r.mid.is_empty() && r.s == 16) { print!(" {} | error |", r.name) } println!();
-                print!("|---|---|"); for _ in runs.iter().filter(|r| !r.mid.is_empty() && r.s == 16) { print!("---|---|") } println!();
-                for q in 0..5 {
-                    let sl = &idx[q * idx.len() / 5..(q + 1) * idx.len() / 5];
-                    let rsum: i64 = sl.iter().map(|&k| rr[k]).sum();
-                    print!("| {} | {:.0} |", q + 1, rsum as f64 / 1e12);
-                    for r in runs.iter().filter(|r| !r.mid.is_empty() && r.s == 16) {
-                        let v: i64 = sl.iter().map(|&k| r.mid[k] - r.dmid[k]).sum();
-                        print!(" {:.0} | {:+.1} % |", v as f64 / 1e12, 100.0 * (v as f64 / rsum as f64 - 1.0));
+                for r in runs.iter().filter(|r| r.s >= 16 && !r.mid.is_empty() && !r.dmid.is_empty()) {
+                    // Classes at the run's own resolution: its columns, by the mean key of their 6.4 m blocks.
+                    let f = r.s / 16; // 6.4 m blocks per column side (1 or 4)
+                    let nc = n6 / f;
+                    let colkey: Vec<i64> = (0..nc * nc).map(|c| { let (i, j) = (c % nc, c / nc); let mut t = 0; for yy in 0..f { for xx in 0..f { t += key[(j * f + yy) * n6 + i * f + xx] } } t / (f * f) as i64 }).collect();
+                    let colref: Vec<i64> = (0..nc * nc).map(|c| { let (i, j) = (c % nc, c / nc); let mut t = 0; for yy in 0..f { for xx in 0..f { t += rr[(j * f + yy) * n6 + i * f + xx] } } t }).collect();
+                    let mut idx: Vec<usize> = (0..nc * nc).collect();
+                    idx.sort_by_key(|&c| colkey[c]);
+                    println!("\n## {}: the rain's own water at the end of the storm, per column, by {title} (five classes of equal count)", r.name);
+                    println!("| class | reference, m³ | {}, m³ | error |", r.name);
+                    println!("|---|---|---|---|");
+                    for q in 0..5 {
+                        let sl = &idx[q * idx.len() / 5..(q + 1) * idx.len() / 5];
+                        let rsum: i64 = sl.iter().map(|&c| colref[c]).sum();
+                        let v: i64 = sl.iter().map(|&c| r.mid[c] - r.dmid[c]).sum();
+                        println!("| {} | {:.0} | {:.0} | {:+.1} % |", q + 1, rsum as f64 / 1e12, v as f64 / 1e12, 100.0 * (v as f64 / rsum as f64 - 1.0));
                     }
-                    println!();
                 }
             }
         }
