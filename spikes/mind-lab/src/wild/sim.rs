@@ -86,7 +86,7 @@ impl Setup {
     pub fn uses9(&self) -> bool { self.sw.lakes3 || self.sw.range || self.sw.range2 || self.sw.range3 || self.sw.orphans || self.bridge.refused || self.bridge.onway }
     /// Does this mode use note 11's added state (turned walks, the shore, desperate floors' sources,
     /// older children; saved and hashed only then)?
-    pub fn uses11(&self) -> bool { self.sw.range6 || self.sw.shore4 || self.sw.range7 || self.bridge.floor3 }
+    pub fn uses11(&self) -> bool { self.sw.range6 || self.sw.shore4 || self.sw.range7 || self.bridge.floor3 || self.sw.range8 || self.sw.heal2 }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
@@ -150,6 +150,8 @@ impl Setup {
                 "range6" => s.sw.range6 = true,
                 "shore4" => s.sw.shore4 = true,
                 "range7" => s.sw.range7 = true,
+                "range8" => s.sw.range8 = true,
+                "heal2" => s.sw.heal2 = true,
                 "floor3" => s.bridge.floor3 = true,
                 "orphans" => s.sw.orphans = true,
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
@@ -387,12 +389,19 @@ pub fn r8b_coarse() -> String { format!("{}+{FIXES10B}", r7d_coarse()) }
 pub const FIXES11: &str = "range6+shore4+floor3+range7";
 pub fn r9() -> String { format!("{}+{FIXES11}", r8b()) }
 pub fn r9_coarse() -> String { format!("{}+{FIXES11}", r8b_coarse()) }
+/// Note 11, after R9's pilots (children of 3 to 11 starved by home, every walk to food beyond
+/// their range turned back, reported and held, with no keeper near; bodies with `DOWN` wounds lay
+/// where they fell, never healing): `range8` and `heal2` (scaffolding). **R9B** is R9 + these;
+/// `R9BC` on the coarse tick. R9 keeps its meaning.
+pub const FIXES11B: &str = "range6+shore4+floor3+range7+range8+heal2";
+pub fn r9b() -> String { format!("{}+{FIXES11B}", r8b()) }
+pub fn r9b_coarse() -> String { format!("{}+{FIXES11B}", r8b_coarse()) }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), _ => return label.to_string() };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), _ => return label.to_string() };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 

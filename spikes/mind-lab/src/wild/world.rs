@@ -291,8 +291,16 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// founder child of `KEEP_D` to `ADULT_D` beyond `OLDER_RANGE` of home is walked home until
     /// within `CHILD_RANGE` of it (a walk so turned back is reported as `range6` does; very
     /// thirsty, it is left be), and its keeper feeds it as a small child's does.
-    pub range6: bool, pub shore4: bool, pub range7: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false } } }
+    pub range6: bool, pub shore4: bool, pub range7: bool,
+    /// `range8` (with `range6`; scaffolding, after R9's pilots: children of 3 to 11 whose food lay
+    /// beyond their range, with no keeper near, starved by home: each walk to food was turned back,
+    /// reported and held): a child with less than `KID_HUNGRY_H` hours of energy at rest is let be
+    /// by the range rules, so it can walk to food its mind knows; its keeper still feeds it when
+    /// near. `heal2` (scaffolding, after the same pilots: a body with `DOWN` wounds could neither
+    /// move nor sleep, and only sleep healed, so it lay where it fell until it died of thirst or a
+    /// predator came back): a body that is down heals a wound at each day's start.
+    pub range8: bool, pub heal2: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -310,7 +318,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42)] { if on { tag.hash(h); } }
     }
 }
 
@@ -597,6 +605,10 @@ pub const KID_THIRSTY: i64 = 333;
 /// Note 11 (`shore4`): a walk's `Follow::subs` when it is headed for the nearest place of the lake
 /// it was sent to, within that place's patch (`Follow::gx`: the place).
 pub const SHORE_MARK: u32 = u32::MAX;
+/// Note 11 (`range8`): a child with less energy than this many hours at rest (its fed store and
+/// reserves at a resting burn, as `life_hours` counts them) is let be by the range rules: ten days,
+/// so it still has days to walk to food and eat.
+pub const KID_HUNGRY_H: i64 = 240;
 /// Note 11 (`range7`): how far (m) from home a founder child of 8 to 11 may go. With adults, Hadza
 /// children of 6 and over went 5–6 km from camp; Hadza boys start foraging alone or in pairs at
 /// about 10 (Blurton Jones, Hawkes and Draper 1994, under `CHILD_RANGE`; Hawkes, O'Connell and
@@ -1052,6 +1064,8 @@ impl World {
             if a < CARE_D || a >= KEEP_D { self.x9.back[i] = false; continue; }
             let (k, dk) = self.keeper(i);
             self.ext3.carer[i] = k;
+            // (`range8`: a very hungry child is let be, to walk to food.)
+            if self.sw.range8 && self.very_hungry(i) { self.x9.back[i] = false; continue; }
             // (`range6`: a very thirsty child is brought to water by its keeper, and drinks there.)
             if self.sw.range6 && self.very_thirsty(i) && !matches!(self.bodies[i].act, Act::Flee { .. }) && !self.bodies[i].down() {
                 if let Some(q) = self.water_for(i) {
@@ -1123,6 +1137,11 @@ impl World {
         let lethal = DEAD_DRY as i64 * self.size(i).max(250) / 1000;
         self.bodies[i].dry as i64 * 1000 >= KID_THIRSTY * lethal
     }
+    /// Note 11 (`range8`): has this child less than `KID_HUNGRY_H` hours of energy at rest?
+    fn very_hungry(&self, i: usize) -> bool {
+        let b = &self.bodies[i];
+        (b.fed + b.fat).max(0) * 1000 < 95 * self.size(i).max(1) * KID_HUNGRY_H * 3600
+    }
     /// Note 11 (`range6`): village `v`'s hut's well, while it has water.
     fn well_of(&self, v: usize) -> Option<usize> {
         (self.made0..self.places.len()).find(|&k| self.places[k].what == What::Well(v as u8) && self.places[k].amount > 0)
@@ -1150,6 +1169,8 @@ impl World {
         let dh = dist((self.places[hut].x - b.x) as i64, (self.places[hut].y - b.y) as i64);
         // (Its keeper, as a small child's, provisions it: `keep_fed`.)
         self.ext3.carer[i] = self.keeper(i).0;
+        // (`range8`: very hungry, it is let be, to walk to food.)
+        if self.sw.range8 && self.very_hungry(i) { self.x9.back[i] = false; return; }
         let b = &self.bodies[i];
         if self.x9.back[i] { if dh <= CHILD_RANGE { self.x9.back[i] = false; } } else if dh > OLDER_RANGE { self.x9.back[i] = true; }
         if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() || self.very_thirsty(i) { return; }
@@ -2167,6 +2188,8 @@ impl World {
         let doy = self.doy();
         let day = self.day();
         let tr = self.terrain.clone();
+        // (`heal2`: a body that is down heals a wound at each day's start.)
+        if self.sw.heal2 { for b in self.bodies.iter_mut() { if b.alive && b.down() { b.wounds -= 1; } } }
         // Frost at dawn, by patch.
         let dawn_t = { let mut w2 = self.t; w2 -= w2 % DAY_S; w2 + 5 * HOUR };
         let snap = self.weather.snap > 0;

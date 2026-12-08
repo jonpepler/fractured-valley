@@ -3,7 +3,7 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, FIXES10, FIXES10B, FIXES11, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, FIXES10, FIXES10B, FIXES11, FIXES11B, NOTE3, R, R_PARTS};
 use fv_mind_lab::wild::world::Cause;
 use fv_mind_lab::wild::world::TICK;
 
@@ -32,6 +32,8 @@ fn r8_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arou
 fn r8b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+cap24+bfast")] }
 /// Note 11's R9 in the small world, both schedules.
 fn r9_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES11}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES11}+cap24+bfast")] }
+/// Note 11's R9B in the small world, both schedules.
+fn r9b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES11B}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES11B}+cap24+bfast")] }
 /// Note 09's R7 in the small world, both schedules, as R6's.
 fn r7_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast")] }
 
@@ -61,6 +63,8 @@ fn named_modes_never_change() {
     assert_eq!(x("R8BC"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5"));
     assert_eq!(x("R9"), format!("{r5}+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7"));
     assert_eq!(x("R9C"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7"));
+    assert_eq!(x("R9B"), format!("{r5}+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7+range8+heal2"));
+    assert_eq!(x("R9BC"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7+range8+heal2"));
     // (Parts are never renamed either: `fetch` is note 03's carried water, so orphans are `orphans`.)
     assert_eq!(fv_mind_lab::wild::sim::Setup::of("fetch").sw.wells, 2);
 }
@@ -225,6 +229,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(r8_modes());
     ms.extend(r8b_modes());
     ms.extend(r9_modes());
+    ms.extend(r9b_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -246,6 +251,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(r8_modes());
     modes.extend(r8b_modes());
     modes.extend(r9_modes());
+    modes.extend(r9b_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -304,7 +310,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -443,7 +449,13 @@ fn pinned() {
     for part in FIXES11.split('+') { assert_ne!(run(&format!("{r8b}+{part}")), base, "{part} is hashed when on"); }
     assert_eq!(p[24].1, PIN_R9, "note 11 R9 pin (the arousal schedule)");
     assert_eq!(p[25].1, PIN_R9_COARSE, "note 11 R9 coarse pin");
+    let r9 = format!("{r8b}+{FIXES11}");
+    for part in ["range8", "heal2"] { assert_ne!(run(&format!("{r9}+{part}")), run(&r9), "{part} is hashed when on"); }
+    assert_eq!(p[26].1, PIN_R9B, "note 11 R9B pin (the arousal schedule)");
+    assert_eq!(p[27].1, PIN_R9B_COARSE, "note 11 R9B coarse pin");
 }
+const PIN_R9B: u64 = 0x56e750dfda440536;
+const PIN_R9B_COARSE: u64 = 0x1cd884fee69a396c;
 const PIN_R9: u64 = 0x15e8421080db61a3;
 const PIN_R9_COARSE: u64 = 0x9374c529848ca0a1;
 const PIN_R8B: u64 = 0xd25452bd989210f1;
@@ -544,6 +556,10 @@ fn r7_is_r6_and_its_parts() {
     assert_eq!(fv_mind_lab::wild::sim::r9(), format!("{}+{FIXES11}", fv_mind_lab::wild::sim::r8b()));
     let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r9());
     assert!(s.sw.range5 && s.sw.range6 && s.sw.shore4 && s.sw.range7 && s.bridge.floor3 && s.uses11());
+    assert!(!s.sw.range8 && !s.sw.heal2);
+    assert_eq!(fv_mind_lab::wild::sim::r9b(), format!("{}+range8+heal2", fv_mind_lab::wild::sim::r9()));
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r9b());
+    assert!(s.sw.range6 && s.sw.range7 && s.sw.range8 && s.sw.heal2 && s.bridge.floor3);
 }
 
 #[test]
@@ -1032,6 +1048,37 @@ fn a_turned_back_child_is_told_and_a_thirsty_one_brought_to_water() {
             if back && !s.w.x9.back[old] { let d = (((ox - b.x) as f64).hypot((oy - b.y) as f64)) as i64; assert!(d <= CHILD_RANGE + 30, "let go {d} m out"); done = true; break; }
         }
         assert!(done && s.w.x11.older > 0, "walked home");
+        assert_eq!(s.w.gaps(), (0, 0), "the books");
+    }
+}
+
+#[test]
+fn a_starving_child_may_go_for_food_and_a_downed_body_heals() {
+    // Note 11 (`range8`): a child of 3 to 8 with a few days of energy left, put 2 km out with no
+    // adult near, is let be by the range rules under R9B and walked back under R9. (`heal2`): a
+    // body with `DOWN` wounds heals one at each day's start, so it can move again.
+    use fv_mind_lab::wild::world::{CARE_D, KEEP_D, DOWN};
+    for (mode, let_be) in [(fv_mind_lab::wild::sim::r9b(), true), (fv_mind_lab::wild::sim::r9(), false)] {
+        let mut s = Sim::build(&Spec::new(&mode, 1, 6));
+        let w = &mut s.w;
+        let kid = (0..w.bodies.len()).find(|&i| w.bodies[i].alive && !w.bodies[i].wanderer && (CARE_D + 30..KEEP_D - 30).contains(&w.age(i))).expect("a child of 3 to 8");
+        let v = w.bodies[kid].village as usize;
+        let (hx, hy) = (w.places[w.huts[v].0].x, w.places[w.huts[v].0].y);
+        for j in 0..w.bodies.len() { if j != kid && w.bodies[j].village as usize == v { w.bodies[j].x = hx - 9_000; w.bodies[j].y = hy; } }
+        // Away from the way to its water, 2 km out, with 4 MJ left.
+        let q = w.hut_water[v];
+        let (dx, dy) = (w.places[q].x - hx, w.places[q].y - hy);
+        let l = ((dx as f64).hypot(dy as f64)).max(1.0);
+        w.bodies[kid].x = hx - (2_000.0 * dx as f64 / l) as i32; w.bodies[kid].y = hy - (2_000.0 * dy as f64 / l) as i32;
+        let b = &mut w.bodies[kid]; let cut = b.fed + b.fat - 4_000_000; let f = cut.min(b.fat); b.fat -= f; b.fed -= cut - f; b.burnt_j += cut;
+        // An adult of another village, down.
+        let hurt = (0..w.bodies.len()).find(|&j| w.bodies[j].alive && w.bodies[j].village as usize != v && w.adult(j)).unwrap();
+        w.bodies[hurt].wounds = DOWN;
+        let order: Vec<usize> = (0..s.folk.len()).collect();
+        let mut back = false;
+        for _ in 0..(86_400 / TICK) { s.step(1, &order); back |= s.w.x9.back[kid]; }
+        assert_eq!(back, !let_be, "{mode}: walked back {back}");
+        assert_eq!(s.w.bodies[hurt].down(), !let_be, "{mode}: still down after a day");
         assert_eq!(s.w.gaps(), (0, 0), "the books");
     }
 }
