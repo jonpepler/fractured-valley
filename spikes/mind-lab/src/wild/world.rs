@@ -256,8 +256,18 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// home (forager children range with adults only within a few kilometres of camp), and is
     /// walked to the nearer of them when it strays; its keeper (who provisions it) is such an
     /// adult.
-    pub lakes3: bool, pub pace2: bool, pub range: bool, pub orphans: bool, pub range2: bool, pub shore3: bool, pub range3: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false } } }
+    /// `range4` (with `range3`; a labelled world rule, 12.39, after R7D's pilots: children of 3 to
+    /// 8 in villages whose water is 1 to 2 km from the hut died of thirst near home, kept short of
+    /// it): the village's nearest lasting water (`hut_water`) is in a child's range too: a child
+    /// of 3 to 8 may be within `CHILD_RANGE` of the straight way between home and that water (so
+    /// at the water itself), and one that strays is walked to the nearer of home and the water.
+    /// Forager camps sit by water, and children fetch it.
+    /// `floor2` (with `range3`; a labelled world practice, 12.39, after R7D's pilots: lean keepers
+    /// stopped feeding children in late winter, and they starved near home): a keeper feeds a
+    /// child of 3 to 8 while keeping `KID_FEED_FLOOR2`, not `KID_FEED_FLOOR`.
+    pub lakes3: bool, pub pace2: bool, pub range: bool, pub orphans: bool, pub range2: bool, pub shore3: bool, pub range3: bool,
+    pub range4: bool, pub floor2: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -275,7 +285,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c)] { if on { tag.hash(h); } }
     }
 }
 
@@ -541,6 +551,25 @@ pub const KEEP_D: i32 = 8 * 365;
 /// adults they went 5–6 km (Blurton Jones, Hawkes and Draper 1994, above). A kilometre is a
 /// generous "in sight of camp", and within it of a carer is "with an adult".
 pub const CHILD_RANGE: i64 = 1_000;
+/// Note 10 (`range4`): a village's nearest lasting water (`What::lasting`) among the natural
+/// places, from the hut at (`hx`, `hy`), on the hut's piece of land when `land` labels them (ties
+/// by place number; `usize::MAX`: none).
+pub fn village_water(tr: &Terrain, land: &[u32], places: &[Place], hx: i32, hy: i32) -> usize {
+    let mine = land.get(tr.patch_of(hx, hy)).copied().unwrap_or(NO_LAND);
+    places.iter().enumerate().filter(|(_, q)| q.what.lasting())
+        .filter(|(_, q)| mine == NO_LAND || land.get(tr.patch_of(q.x, q.y)).copied() == Some(mine))
+        .map(|(k, q)| (dist((q.x - hx) as i64, (q.y - hy) as i64), k)).min().map_or(usize::MAX, |(_, k)| k)
+}
+/// Note 10 (`range4`): how far (m) the point (`x`, `y`) is from the straight way between (`ax`,
+/// `ay`) and (`bx`, `by`); integers only.
+pub fn to_segment(x: i32, y: i32, ax: i32, ay: i32, bx: i32, by: i32) -> i64 {
+    let (dx, dy) = ((bx - ax) as i64, (by - ay) as i64);
+    let (px, py) = ((x - ax) as i64, (y - ay) as i64);
+    let len2 = dx * dx + dy * dy;
+    if len2 == 0 { return dist(px, py); }
+    let t = (px * dx + py * dy).clamp(0, len2);
+    dist(px - dx * t / len2, py - dy * t / len2)
+}
 /// Note 09 (`range3`): only adults within this many metres of home keep children of 3 to 8 (with
 /// adults, Hadza children of 6 and over went 5–6 km from camp: Blurton Jones, Hawkes and Draper
 /// 1994, under `CHILD_RANGE`).
@@ -618,6 +647,10 @@ pub struct World {
     pub land: std::sync::Arc<Vec<u32>>,
     /// Note 09 (`shore3`): each lake patch's lake (`NO_LAND` elsewhere; rebuilt, never saved).
     pub lakes_lab: std::sync::Arc<Vec<u32>>,
+    /// Note 10 (`range4`): each village's nearest lasting water (a natural place's index, on the
+    /// hut's piece of land when `lakes3` labels them; `usize::MAX`: none), from the seed (rebuilt,
+    /// never saved or hashed).
+    pub hut_water: Vec<usize>,
     /// Note 09's added state (`Ext9`; empty, and hashing nothing, unless a mode uses it).
     pub x9: Ext9,
     /// `lakes3`, within a tick only (never saved or hashed): bodies whose walk was refused.
@@ -704,10 +737,11 @@ impl World {
         let sb = ((map.0 / SMELL_B) * (map.1 / SMELL_B)) as usize;
         let weather = Weather { block: 0, wet: false, rain: 0, wind_from: 3072, wind: 40, cloud: 300, snap: 0, dry: 300, ground: 700 };
         let ext2 = Ext2 { herd_tired: if sw.hunt2 { vec![0; herds.len()] } else { vec![] }, ..Ext2::default() };
+        let hut_water = if sw.range4 { huts.iter().map(|&(h, _)| village_water(&terrain, &land, &places[..made0], places[h].x, places[h].y)).collect() } else { vec![] };
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), x9: Ext9::default(), refused_now: vec![], pace_cap: vec![] }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -961,12 +995,21 @@ impl World {
             let Some(&(hut, _)) = self.huts.get(v) else { continue };
             let b = &self.bodies[i];
             let dh = dist((self.places[hut].x - b.x) as i64, (self.places[hut].y - b.y) as i64);
+            // (`range4`: the way from home to the village's water, and the water itself.)
+            let (way, water) = match self.hut_water.get(v) {
+                Some(&q) if self.sw.range3 && self.sw.range4 && q != usize::MAX => {
+                    let (hx, hy, wx, wy) = (self.places[hut].x, self.places[hut].y, self.places[q].x, self.places[q].y);
+                    (to_segment(b.x, b.y, hx, hy, wx, wy), (dist((wx - b.x) as i64, (wy - b.y) as i64) < dh).then_some(q))
+                }
+                _ => (i64::MAX, None),
+            };
             // (`range3`: home is an anchor too.)
-            let home = k == NOBODY || (self.sw.range3 && dh < dk);
-            let near = if home { dh } else { dk };
+            let dhome = dh.min(way);
+            let home = k == NOBODY || (self.sw.range3 && dhome < dk);
+            let near = if home { dhome } else { dk };
             if self.x9.back[i] { if near <= CHILD_RANGE / 2 { self.x9.back[i] = false; } } else if near > CHILD_RANGE { self.x9.back[i] = true; }
             if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() { continue; }
-            let to = if home { Handle(self.places[hut].key) } else {
+            let to = if home { Handle(self.places[water.unwrap_or(hut)].key) } else {
                 let cap = child_pace(self.bodies[i].pace, a) / 2;
                 let c = k as usize;
                 self.pace_cap[c] = if self.pace_cap[c] == 0 { cap } else { self.pace_cap[c].min(cap) };
@@ -994,7 +1037,9 @@ impl World {
             if dist((cb.x - b.x) as i64, (cb.y - b.y) as i64) > CHILD_RANGE { continue; }
             let size = self.size(i);
             let room = (FED_CAP / 2 - b.fed).max(0).min(NURSE_J * size / 1000);
-            let j = if cb.fed + cb.fat > KID_FEED_FLOOR { room.min(cb.fed + cb.fat - KID_FEED_FLOOR) } else { 0 };
+            // (`floor2`: keepers feed children down to a lower floor.)
+            let floor = if self.sw.floor2 { KID_FEED_FLOOR2 } else { KID_FEED_FLOOR };
+            let j = if cb.fed + cb.fat > floor { room.min(cb.fed + cb.fat - floor) } else { 0 };
             // (Water only while the keeper isn't thirsty itself.)
             let ml = if cb.dry < KEEP_DRY { b.dry.clamp(0, NURSE_ML).min(KEEP_DRY - cb.dry) } else { 0 };
             let cb = &mut self.bodies[c];
@@ -2350,6 +2395,9 @@ pub const DEADWOOD_G: i32 = 15_000;
 pub const KIN_NEAR: i64 = 2_000;
 pub const KID_FAT_FULL: i64 = 250_000_000;
 pub const KID_FEED_FLOOR: i64 = 120_000_000;
+/// Note 10 (`floor2`): the floor a keeper keeps while feeding a child of 3 to 8 (J): half
+/// `KID_FEED_FLOOR`, so lean keepers in late winter still share.
+pub const KID_FEED_FLOOR2: i64 = 60_000_000;
 /// Note 06 (`winter`): a load of nuts carried home (kJ; about 1.2 kg of nuts, 5 hours' gathering
 /// at nuts' rate); dried food spoils `DRIED_SPOIL` per mille a day; herds regrow a head every
 /// `WINTER_REGROW_DAYS` days in winter.

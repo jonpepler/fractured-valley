@@ -141,6 +141,8 @@ impl Setup {
                 "range2" => s.sw.range2 = true,
                 "range3" => s.sw.range3 = true,
                 "shore3" => s.sw.shore3 = true,
+                "range4" => s.sw.range4 = true,
+                "floor2" => s.sw.floor2 = true,
                 "orphans" => s.sw.orphans = true,
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -354,12 +356,20 @@ pub fn r7b_coarse() -> String { format!("{}+{FIXES9B}", r6_coarse()) }
 pub const FIXES9D: &str = "lakes3+refused+onway+pace2+range3+orphans+shore3";
 pub fn r7d() -> String { format!("{}+{FIXES9D}", r6()) }
 pub fn r7d_coarse() -> String { format!("{}+{FIXES9D}", r6_coarse()) }
+/// Note 10, after R7D's pilots (children of 3 to 8 died of thirst near home, their village's
+/// water 1 to 2 km off and out of their range; lean keepers stopped feeding them in late winter):
+/// `range4` (the village's nearest lasting water and the way to it in a child's range) and
+/// `floor2` (keepers feed children down to 60 MJ). **R8** is R7D + these; `R8C` on the coarse
+/// tick.
+pub const FIXES10: &str = "range4+floor2";
+pub fn r8() -> String { format!("{}+{FIXES10}", r7d()) }
+pub fn r8_coarse() -> String { format!("{}+{FIXES10}", r7d_coarse()) }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), _ => return label.to_string() };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), _ => return label.to_string() };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 

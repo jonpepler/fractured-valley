@@ -3,7 +3,7 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, FIXES10, NOTE3, R, R_PARTS};
 use fv_mind_lab::wild::world::Cause;
 use fv_mind_lab::wild::world::TICK;
 
@@ -26,6 +26,8 @@ fn r6_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arou
 fn r7b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9B}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9B}+cap24+bfast")] }
 /// Note 09's R7D in the small world, both schedules.
 fn r7d_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+cap24+bfast")] }
+/// Note 10's R8 in the small world, both schedules.
+fn r8_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10}+cap24+bfast")] }
 /// Note 09's R7 in the small world, both schedules, as R6's.
 fn r7_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast")] }
 
@@ -49,6 +51,8 @@ fn named_modes_never_change() {
     assert_eq!(x("R7BC"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range2+orphans"));
     assert_eq!(x("R7D"), format!("{r5}+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3"));
     assert_eq!(x("R7DC"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3"));
+    assert_eq!(x("R8"), format!("{r5}+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2"));
+    assert_eq!(x("R8C"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2"));
     // (Parts are never renamed either: `fetch` is note 03's carried water, so orphans are `orphans`.)
     assert_eq!(fv_mind_lab::wild::sim::Setup::of("fetch").sw.wells, 2);
 }
@@ -210,6 +214,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(r7_modes());
     ms.extend(r7b_modes());
     ms.extend(r7d_modes());
+    ms.extend(r8_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -228,6 +233,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(r7_modes());
     modes.extend(r7b_modes());
     modes.extend(r7d_modes());
+    modes.extend(r8_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -286,7 +292,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -409,7 +415,15 @@ fn pinned() {
     assert_ne!(run(&format!("{r6}+lakes3+shore3")), run(&format!("{r6}+lakes3")), "shore3 is hashed when on");
     assert_eq!(p[18].1, PIN_R7D, "note 09 R7D pin (the arousal schedule)");
     assert_eq!(p[19].1, PIN_R7D_COARSE, "note 09 R7D coarse pin");
+    // Note 10's parts (on R7D), each hashed when on.
+    let r7d = format!("{r6}+{FIXES9D}");
+    let base = run(&r7d);
+    for part in FIXES10.split('+') { assert_ne!(run(&format!("{r7d}+{part}")), base, "{part} is hashed when on"); }
+    assert_eq!(p[20].1, PIN_R8, "note 10 R8 pin (the arousal schedule)");
+    assert_eq!(p[21].1, PIN_R8_COARSE, "note 10 R8 coarse pin");
 }
+const PIN_R8: u64 = 0x7a96546e7f6bf277;
+const PIN_R8_COARSE: u64 = 0xd19d16a1d2207d21;
 const PIN_R7D: u64 = 0x5550a727d5da384f;
 const PIN_R7D_COARSE: u64 = 0xa4d23d64a3925ac6;
 const PIN_R7B: u64 = 0xc640881fca3dac6d;
@@ -489,6 +503,97 @@ fn r7_is_r6_and_its_parts() {
     assert!(s.sw.lakes3 && s.sw.shore3 && !s.sw.range2 && s.sw.range3 && s.sw.orphans && s.bridge.refused && s.bridge.onway && s.uses9());
     let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r7b());
     assert!(s.sw.lakes3 && s.sw.pace2 && !s.sw.range && s.sw.range2 && s.sw.orphans && s.bridge.refused && s.bridge.onway && s.uses9());
+    // Note 10: R8 is R7D and its two parts; R7D has neither.
+    assert_eq!(fv_mind_lab::wild::sim::r8(), format!("{}+{FIXES10}", fv_mind_lab::wild::sim::r7d()));
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r8());
+    assert!(s.sw.range3 && s.sw.range4 && s.sw.floor2 && s.sw.shore3 && s.uses9());
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r7d());
+    assert!(!s.sw.range4 && !s.sw.floor2);
+}
+
+#[test]
+fn small_children_may_go_to_the_village_water() {
+    // Note 10 (`range4`): the way between home and the village's nearest lasting water is in a
+    // child's range. A child of 3 to 8 put 1.4 km from home on that way is left be under R8 and
+    // walked back under R7D; one put well off the way is walked back under both.
+    use fv_mind_lab::wild::world::{to_segment, What, CARE_D, KEEP_D};
+    assert_eq!(to_segment(0, 500, 0, 0, 0, 2_000), 0);
+    assert_eq!(to_segment(300, 1_000, 0, 0, 0, 2_000), 300);
+    assert_eq!(to_segment(0, 2_400, 0, 0, 0, 2_000), 400);
+    assert_eq!(to_segment(0, -500, 0, 0, 0, 2_000), 500);
+    assert_eq!(to_segment(3, 4, 0, 0, 0, 0), 5);
+    let mut seen = 0;
+    for (mode, kept) in [(fv_mind_lab::wild::sim::r8(), true), (fv_mind_lab::wild::sim::r7d(), false)] {
+        let mut s = Sim::build(&Spec::new(&mode, 1, 6));
+        if kept {
+            assert_eq!(s.w.hut_water.len(), s.w.huts.len());
+            for (v, &q) in s.w.hut_water.iter().enumerate() {
+                let w = &s.w;
+                assert!(q != usize::MAX && q < w.made0 && w.places[q].what.lasting(), "village {v} has lasting water");
+                let h = &w.places[w.huts[v].0];
+                let d = |k: usize| (((w.places[k].x - h.x) as f64).hypot((w.places[k].y - h.y) as f64)) as i64;
+                let land = &w.land;
+                let tr = &w.terrain;
+                let nearer = (0..w.made0).filter(|&k| w.places[k].what.lasting() && land[tr.patch_of(w.places[k].x, w.places[k].y)] == land[tr.patch_of(h.x, h.y)]).map(d).min().unwrap();
+                assert!(d(q) <= nearer + 1, "village {v}: the nearest");
+            }
+        } else { assert!(s.w.hut_water.is_empty()); }
+        // A child, its village's water put 2.5 km east of the hut (a lasting place moved there).
+        let w = &mut s.w;
+        let kid = (0..w.bodies.len()).find(|&i| w.bodies[i].alive && !w.bodies[i].wanderer && (CARE_D + 30..KEEP_D - 30).contains(&w.age(i))).expect("a child of 3 to 8");
+        let v = w.bodies[kid].village as usize;
+        let (hx, hy) = (w.places[w.huts[v].0].x, w.places[w.huts[v].0].y);
+        let q = (0..w.made0).find(|&k| w.places[k].what.lasting() && matches!(w.places[k].what, What::Reach(_) | What::Lake(_))).unwrap();
+        w.places[q].x = hx + 2_500; w.places[q].y = hy;
+        w.reindex();
+        if kept { w.hut_water[v] = q; }
+        // Every adult of the village far off (none keeps it), the child on the way, 1.4 km out.
+        for j in 0..w.bodies.len() { if j != kid && w.bodies[j].village as usize == v { w.bodies[j].x = hx - 9_000; w.bodies[j].y = hy; } }
+        for (x, y, on_way) in [(hx + 1_400, hy + 100, true), (hx, hy + 1_400, false)] {
+            s.w.bodies[kid].x = x; s.w.bodies[kid].y = y;
+            s.w.x9.back[kid] = false;
+            let order: Vec<usize> = (0..s.folk.len()).collect();
+            s.step(1, &order);
+            let back = s.w.x9.back[kid];
+            assert_eq!(back, !(kept && on_way), "{mode}: at ({}, {}) from home, walked back: {back}", x - hx, y - hy);
+            seen += 1;
+        }
+        assert_eq!(s.w.gaps().0, 0, "the energy books");
+    }
+    assert_eq!(seen, 4);
+}
+
+#[test]
+fn lean_keepers_still_feed_small_children() {
+    // Note 10 (`floor2`): keepers with 90 MJ feed a hungry child of 3 to 8 under R8, not under
+    // R7D (keepers keep 120 MJ there, 60 MJ here); the keepers' books balance.
+    use fv_mind_lab::wild::world::{CARE_D, KEEP_D, KID_FEED_FLOOR2};
+    assert!(KID_FEED_FLOOR2 < 90_000_000);
+    let mut got = vec![];
+    for mode in [fv_mind_lab::wild::sim::r8(), fv_mind_lab::wild::sim::r7d()] {
+        let mut s = Sim::build(&Spec::new(&mode, 1, 6));
+        let w = &mut s.w;
+        let kid = (0..w.bodies.len()).find(|&i| w.bodies[i].alive && !w.bodies[i].wanderer && (CARE_D + 30..KEEP_D - 30).contains(&w.age(i))).expect("a child of 3 to 8");
+        let v = w.bodies[kid].village;
+        let (kx, ky) = (w.bodies[kid].x, w.bodies[kid].y);
+        // Every adult of the village lean (90 MJ) and beside the child, the child hungry.
+        for j in 0..w.bodies.len() {
+            if j == kid || w.bodies[j].village != v || !w.adult(j) { continue; }
+            let b = &mut w.bodies[j];
+            b.x = kx + 20; b.y = ky;
+            let drop = b.fed + b.fat - 90_000_000;
+            if drop > 0 { let f = drop.min(b.fat); b.fat -= f; b.burnt_j += f; let g = drop - f; b.fed -= g; b.burnt_j += g; }
+        }
+        let before = w.bodies[kid].eaten;
+        let b = &mut w.bodies[kid]; let f = b.fed; b.fed = 0; b.burnt_j += f;
+        let order: Vec<usize> = (0..s.folk.len()).collect();
+        s.step(1, &order);
+        got.push(s.w.bodies[kid].eaten - before);
+        assert_eq!(s.w.birth_gap(), (0, 0), "keepers' books");
+        assert_eq!(s.w.gaps().0, 0, "the energy books");
+    }
+    // (The minds do the same in both; only the keepers differ.)
+    assert!(got[0] > got[1], "the child got {} J under R8 and {} J under R7D", got[0], got[1]);
 }
 
 #[test]
