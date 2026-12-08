@@ -120,7 +120,8 @@ fn two_levels_books_exact() {
     let fine_z: Vec<i64> = (0..16).flat_map(|y| (0..16).map(move |x| (x, y))).map(|(x, y)| z[(8 + y) * 64 + 4 + x]).collect();
     let coarse = Grid::from_samples(16, 8, 4, &z, 400, 16, 4);
     let fine = Grid::from_samples(16, 16, 1, &fine_z, 100, 1, 1);
-    let mut t = TwoLevel { coarse, fine, r: 4, patch: [1, 2, 4, 4], pour: Some((8 * 16 + 8, 50_000_000)), poured: 0, register_total: 0, limited: 0 };
+    let mut t = TwoLevel::new(coarse, fine, 4, [1, 2, 4, 4]);
+    t.pour = Some((8 * 16 + 8, 50_000_000));
     t.restrict();
     let l0 = t.ledger();
     for k in 0..300 {

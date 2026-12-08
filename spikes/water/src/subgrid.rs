@@ -184,25 +184,29 @@ fn face_of<'a>(g: &'a Grid, c: usize, side: u8) -> &'a Curve {
 /// What a column's faces pass at level `eta` (µg/s), with Manning's n `n_milli`
 /// at each face's ground slope (or critical depth off the map): the engine's
 /// face law at steady flow, u² = 10⁵·h·∛(10⁶h)·drop/(dx·n²).
-pub fn q_at(g: &Grid, c: usize, outs: &[Out], eta: i64, n_milli: i64) -> i128 {
+pub fn q_at(g: &Grid, c: usize, outs: &[Out], eta: i64, n_milli: i64) -> i128 { let (a, b) = q_parts(g, c, outs, eta, n_milli); a + b }
+
+/// `q_at` in two parts: through faces to neighbours (Manning, ∝ 1/n), and
+/// off the map at critical depth (no n).
+pub fn q_parts(g: &Grid, c: usize, outs: &[Out], eta: i64, n_milli: i64) -> (i128, i128) {
     let wstrip = g.dx / g.kf as i64;
     let n2 = (n_milli * n_milli) as u128;
-    let mut q: i128 = 0;
+    let (mut q, mut qc): (i128, i128) = (0, 0);
     for o in outs {
         let f = face_of(g, c, o.side);
         let (nw, sum) = f.wet(eta);
         if nw == 0 || sum < H_MIN * nw { continue }
         let h = sum / nw;
-        let u = match o.to {
+        match o.to {
             Some(_) => {
                 let hh = h as u128 * icbrt(h * 1_000_000) as u128;
-                isqrt128(100_000 * hh * o.drop as u128 / (g.dx as u128 * n2)) as i128
+                let u = isqrt128(100_000 * hh * o.drop as u128 / (g.dx as u128 * n2)) as i128;
+                q += u * sum as i128 * wstrip as i128 / 1_000;
             }
-            None => 1_000 * isqrt(G_MM * h / 1_000) as i128,
-        };
-        q += u * sum as i128 * wstrip as i128 / 1_000;
+            None => qc += 1_000 * isqrt(G_MM * h / 1_000) as i128 * sum as i128 * wstrip as i128 / 1_000,
+        }
     }
-    q
+    (q, qc)
 }
 
 /// The level at which a column first passes water, and the lowest level
@@ -225,6 +229,8 @@ pub struct Fine {
     pub v: Vec<Vec<i64>>,
     pub rates: Vec<i64>,
     pub n_milli: i64,
+    /// Give map-edge columns tables too (work order 12; on by default).
+    pub edges: bool,
 }
 
 /// Block means of `f×f` samples (µm), the fine cells' representative heights.
@@ -258,13 +264,17 @@ impl Fine {
                 (s - s0) * area_s
             }).collect()
         }).collect();
-        Fine { g, r, sent, v, rates, n_milli }
+        Fine { g, r, sent, v, rates, n_milli, edges: true }
     }
 
     /// Each coarse column's table of (level µm, n in thousandths), for a
     /// coarse grid of `s×s` samples per column (`s` a multiple of the fine
-    /// cells' `sf`). Map-edge columns get none (their open faces are at
-    /// critical depth, with no n).
+    /// cells' `sf`). A map-edge column's open faces pass water at critical
+    /// depth, with no n; its n is the one that makes the rest pass what's
+    /// left: n = n₀·Q_faces/(Q − Q_edge) (work order 12; work order 8 gave
+    /// map-edge columns no table). Where the open edge alone passes the
+    /// whole flow at the level that holds V(Q), no n can match and the rate
+    /// is left out of the table.
     pub fn tables(&self, coarse: &Grid, ground: &[i64], n: usize, s: usize, sf: usize) -> Vec<Vec<(i64, i64)>> {
         let b = s / sf; // fine cells per coarse side
         let m = self.r.n;
@@ -274,7 +284,7 @@ impl Fine {
         let area_s = coarse.strip_area();
         (0..cn * cn).into_par_iter().map(|c| {
             let (ci, cj) = (c % cn, c / cn);
-            if ci == 0 || cj == 0 || ci + 1 == cn || cj + 1 == cn { return vec![] }
+            if (ci == 0 || cj == 0 || ci + 1 == cn || cj + 1 == cn) && !self.edges { return vec![] }
             // Fine cells in the block; what leaves the block (contributing cells × 2²⁰).
             let cells: Vec<usize> = (0..b * b).map(|k| (cj * b + k / b) * m + ci * b + k % b).collect();
             let inside = |q: u32| { let (x, y) = (q as usize % m, q as usize / m); x / b == ci && y / b == cj };
@@ -285,12 +295,13 @@ impl Fine {
             let mut t = Vec::with_capacity(self.rates.len());
             for (k, &rt) in self.rates.iter().enumerate() {
                 let q = exit as i128 * farea * rt as i128 / (3_600 << 20);
-                let vf: i64 = cells.iter().map(|&f| self.v[f][k]).sum();
+                // The fine storage is in µg (the fine grid's unit); the coarse column's may be coarser.
+                let vf: i64 = cells.iter().map(|&f| self.v[f][k]).sum::<i64>() >> coarse.mass_shift;
                 if q <= 0 { continue }
                 let eta = stage_of(&coarse.cells[c], area_s, v0 + vf);
-                let qc = q_at(coarse, c, outs, eta, self.n_milli);
-                if qc <= 0 { continue }
-                let ne = (self.n_milli as i128 * qc / q).clamp(self.n_milli as i128, 1_000_000) as i64;
+                let (qm, qe) = q_parts(coarse, c, outs, eta, self.n_milli);
+                if qm <= 0 || qe >= q { continue }
+                let ne = (self.n_milli as i128 * qm / (q - qe)).clamp(self.n_milli as i128, 1_000_000) as i64;
                 if t.last().map_or(true, |&(e, _)| eta > e) { t.push((eta, ne)) }
             }
             t

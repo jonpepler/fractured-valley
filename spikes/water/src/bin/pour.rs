@@ -83,7 +83,8 @@ fn run_two(z: &[i64], dead: bool) -> Out {
     let fz: Vec<i64> = (0..16).flat_map(|y| (0..16).map(move |x| (x, y))).map(|(x, y)| z[(PATCH[1] * 4 + y) * NX + PATCH[0] * 4 + x]).collect();
     let fine = Grid::from_samples(16, 16, 1, &fz, 100, 1, 1);
     let (fi, fj) = (POUR.0 - PATCH[0] * 4, POUR.1 - PATCH[1] * 4);
-    let mut two = TwoLevel { coarse, fine, r: 4, patch: PATCH, pour: Some((fj * 16 + fi, POUR_UG)), poured: 0, register_total: 0, limited: 0 };
+    let mut two = TwoLevel::new(coarse, fine, 4, PATCH);
+    two.pour = Some((fj * 16 + fi, POUR_UG));
     two.restrict();
     let l0 = two.ledger();
     let (mut arrive, mut snaps) = ([None; 3], vec![]);

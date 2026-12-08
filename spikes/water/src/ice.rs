@@ -21,7 +21,9 @@
 //! (Stefan's law with a surface resistance): Q = (T_m − T_eq)/(h_ice/k_i + 1/h),
 //! and it freezes Q/L_f of water a second.
 //!
-//! Units: µg, µJ, mK, mW/m², mm² (areas), ms.
+//! Units: µg, µJ, mK, mW/m², mm² (areas), ms. The stores (`ice`, `snow`,
+//! the grid's water) are in the grid's mass unit (2^`mass_shift` µg, work
+//! order 12); enthalpies are worked out on their µg, in i128.
 
 use crate::Grid;
 
@@ -40,20 +42,27 @@ const SIGMA_E26: i128 = 5_670_374;
 /// Enthalpy of m µg of ice at T mK, µJ. Enthalpies are i128: liquid at
 /// 0 °C is ≈ 907 µJ per µg, so an i64 overflows above ≈ 1·10¹⁶ µg (46 mm
 /// on a 409.6 m column), far below what a coarse column's i64 mass holds.
-pub fn e_ice(m: i64, t: i64) -> i128 { m as i128 * C_ICE as i128 * t as i128 / 1_000_000 }
+pub fn e_ice(m: i64, t: i64) -> i128 { e_ice_w(m as i128, t) }
 /// Of m µg at the melting point as ice, and as water.
 pub fn e_im(m: i64) -> i128 { e_ice(m, T_M) }
-pub fn e_lm(m: i64) -> i128 { e_im(m) + m as i128 * L_F as i128 / 1_000 }
+pub fn e_lm(m: i64) -> i128 { e_lm_w(m as i128) }
 /// Of m µg of water at T ≥ T_M.
-pub fn e_water(m: i64, t: i64) -> i128 { e_lm(m) + m as i128 * C_WATER as i128 * (t - T_M) as i128 / 1_000_000 }
+pub fn e_water(m: i64, t: i64) -> i128 { e_water_w(m as i128, t) }
 
 /// Temperature (mK) and liquid share (thousandths) of m µg holding e µJ.
-pub fn state(m: i64, e: i128) -> (i64, i64) {
+pub fn state(m: i64, e: i128) -> (i64, i64) { state_w(m as i128, e) }
+
+// The same for masses past i64 (a coarse column's, in µg).
+fn e_ice_w(m: i128, t: i64) -> i128 { m * C_ICE as i128 * t as i128 / 1_000_000 }
+fn e_im_w(m: i128) -> i128 { e_ice_w(m, T_M) }
+fn e_lm_w(m: i128) -> i128 { e_im_w(m) + m * L_F as i128 / 1_000 }
+fn e_water_w(m: i128, t: i64) -> i128 { e_lm_w(m) + m * C_WATER as i128 * (t - T_M) as i128 / 1_000_000 }
+fn state_w(m: i128, e: i128) -> (i64, i64) {
     if m <= 0 { return (T_M, 0) }
-    let (im, lm) = (e_im(m), e_lm(m));
-    if e <= im { ((e * 1_000_000 / (m as i128 * C_ICE as i128)) as i64, 0) }
+    let (im, lm) = (e_im_w(m), e_lm_w(m));
+    if e <= im { ((e * 1_000_000 / (m * C_ICE as i128)) as i64, 0) }
     else if e < lm { (T_M, ((e - im) * 1_000 / (lm - im)) as i64) }
-    else { (T_M + ((e - lm) * 1_000_000 / (m as i128 * C_WATER as i128)) as i64, 1_000) }
+    else { (T_M + ((e - lm) * 1_000_000 / (m * C_WATER as i128)) as i64, 1_000) }
 }
 
 /// What the air does to the surface this step.
@@ -105,7 +114,7 @@ impl Frost {
     pub fn new(grid: &Grid, t_water: i64) -> Frost {
         let n = grid.m.len();
         Frost {
-            water_e: grid.m.iter().map(|&m| e_water(m, t_water)).collect(),
+            water_e: grid.m.iter().map(|&m| e_water_w(grid.ug(m as i128), t_water)).collect(),
             ice: vec![0; n], ice_e: vec![0; n], snow: vec![0; n], snow_e: vec![0; n],
             albedo: [60, 500, 800], snow_holds: 50, books: HeatBooks::default(),
             m_before: grid.m.clone(), owed_precip: vec![0; n],
@@ -121,7 +130,7 @@ impl Frost {
         self.water_e.iter().sum::<i128>() + self.ice_e.iter().sum::<i128>() + self.snow_e.iter().sum::<i128>()
     }
     /// Ice thickness, µm.
-    pub fn ice_um(&self, grid: &Grid, c: usize) -> i64 { self.ice[c] * 1_000 / (RHO_ICE * grid.dx * grid.dx) }
+    pub fn ice_um(&self, grid: &Grid, c: usize) -> i64 { (self.ice[c] as i128 * 1_000 / (RHO_ICE as i128 * grid.col_area() as i128)) as i64 }
 
     /// Call before `grid.step`: notes the masses so the step's flows can
     /// carry their heat.
@@ -156,13 +165,22 @@ impl Frost {
 
     /// Heat, freezing, melting and precipitation for `dt` ms.
     pub fn step(&mut self, grid: &mut Grid, sky: Sky, dt: i64) {
-        let a = grid.dx * grid.dx;
+        // Mass units per µm over the column; enthalpies of a store of m units
+        // are of its µg (m·2^sh), and a mass from an energy is rounded down to whole units.
+        let a = grid.col_area();
+        let sh = grid.mass_shift;
+        let w = |m: i64| (m as i128) << sh;
+        let e_ice = |m: i64, t: i64| e_ice_w(w(m), t);
+        let e_im = |m: i64| e_im_w(w(m));
+        let e_lm = |m: i64| e_lm_w(w(m));
+        let e_water = |m: i64, t: i64| e_water_w(w(m), t);
+        let state = |m: i64, e: i128| state_w(w(m), e);
         let t_air = sky.t_air;
         let h = sky.h_conv + (4 * SIGMA_E26 * (t_air as i128).pow(3) / 100_000_000_000_000_000_000) as i64; // + 4σT³, mW/m²K
         let net_rad_at_air = |albedo: i64| sky.sun * (1_000 - albedo) / 1_000 + sky.sky_lw - emit(t_air);
         let t_eq = |albedo: i64| t_air + net_rad_at_air(albedo) * 1_000 / h; // mK
         // µJ from mW/m² over a column for dt.
-        let joules = |q_mw: i64| -> i128 { q_mw as i128 * a as i128 * dt as i128 / 1_000_000 };
+        let joules = |q_mw: i64| -> i128 { q_mw as i128 * (grid.dx as i128 * grid.dx as i128) * dt as i128 / 1_000_000 };
         for c in 0..grid.m.len() {
             // Precipitation, with the air's temperature, exactly owed.
             if sky.precip_um_per_h > 0 {
@@ -204,7 +222,7 @@ impl Frost {
                 // Liquid beyond what the pack holds drains, at the melting point.
                 let liquid_e = self.snow_e[c] - e_im(self.snow[c]);
                 if liquid_e > 0 {
-                    let liquid = (liquid_e * 1_000 / L_F as i128).min(i64::MAX as i128) as i64;
+                    let liquid = ((liquid_e * 1_000 / L_F as i128) >> sh).min(i64::MAX as i128) as i64;
                     let liquid = liquid.min(self.snow[c]);
                     let keep = self.snow[c] * self.snow_holds / 1_000;
                     let drain = if liquid >= self.snow[c] { self.snow[c] } else { (liquid - keep).max(0) };
@@ -232,7 +250,7 @@ impl Frost {
                     let from_sensible = q_out.min(spare);
                     self.water_e[c] -= from_sensible;
                     let latent = q_out - from_sensible;
-                    let freeze = (latent * 1_000 / L_F as i128).min(m as i128) as i64;
+                    let freeze = ((latent * 1_000 / L_F as i128) >> sh).min(m as i128) as i64;
                     if freeze > 0 {
                         // Water at the melting point becomes ice at the melting point.
                         let e_move = e_lm(freeze);
@@ -248,7 +266,7 @@ impl Frost {
                 } else if q_out < 0 {
                     // Warming: melt the ice first, then warm the water.
                     let gain = -q_out;
-                    let melt = (gain * 1_000 / L_F as i128).min(self.ice[c] as i128) as i64;
+                    let melt = ((gain * 1_000 / L_F as i128) >> sh).min(self.ice[c] as i128) as i64;
                     let e_from_ice = if melt == self.ice[c] { self.ice_e[c] } else { self.ice_e[c] * melt as i128 / self.ice[c] as i128 };
                     let e_melt = (e_lm(melt) - e_from_ice).min(gain);
                     self.ice[c] -= melt; self.ice_e[c] -= e_from_ice;

@@ -25,7 +25,7 @@
 //! sending column alone, so the result doesn't depend on order or threads.
 //! Nothing goes negative.
 //!
-//! Units: mass µg, heights µm, lengths mm, time ms, velocity µm/s.
+//! Units: mass µg (or 2^`mass_shift` µg per grid), heights µm, lengths mm, time ms, velocity µm/s.
 //! 1 mm² × 1 µm of water = 1 µg.
 
 use rayon::prelude::*;
@@ -144,8 +144,8 @@ pub struct Grid {
     /// `i64::MIN` for none: [x0 per row, x1 per row, y0 per column, y1 per column].
     pub ghost: Option<[Vec<i64>; 4]>,
     pub books: Books,
-    /// Rain owed but not yet given, in µg·(3.6·10⁶) per column (exact remainder).
-    rain_owed: i64,
+    /// Rain owed but not yet given, in mass units·(3.6·10⁶) per column (exact remainder).
+    rain_owed: i128,
     /// Scratch.
     pub eta: Vec<i64>,
     pub fx_m: Vec<i64>,
@@ -183,6 +183,11 @@ pub struct Grid {
     pub lift_small: bool,
     /// Scratch: each column's n² this step.
     n2c: Vec<i64>,
+    /// The grid's mass unit is 2^`mass_shift` µg (work order 12; decision
+    /// 16.2's power-of-two units per coarse level). Every mass on the grid
+    /// (`m`, `dead`, face masses, books, pools) is in this unit. 0 (µg) by
+    /// default; `with_mass_unit` sets it before any water is put in.
+    pub mass_shift: u32,
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -233,15 +238,47 @@ impl Grid {
             eta: vec![0; n], fx_m: vec![0; (nx + 1) * ny], fy_m: vec![0; nx * (ny + 1)],
             scale: vec![None; n], stats: Stats::default(),
             advect: true, qf_x: vec![0; (nx + 1) * ny], qf_y: vec![0; nx * (ny + 1)], adv_x: vec![0; (nx + 1) * ny], adv_y: vec![0; nx * (ny + 1)], umax: 0,
-            pools: None, fxb: None, fyb: None, ntab: None, n2c: vec![0; n], lift_small: false,
+            pools: None, fxb: None, fyb: None, ntab: None, n2c: vec![0; n], lift_small: false, mass_shift: 0,
         }
     }
+
+    /// Sets the grid's mass unit to 2^`shift` µg (call before any water,
+    /// dead storage or pools are set). A column of `dx`² holds at most
+    /// i64::MAX units: with µg (shift 0) that is about 55 m of water at
+    /// 409.6 m and 3.4 m at 1 638.4 m. `unit_for` gives the smallest shift
+    /// for a wanted depth. The strip area must be a whole number of units
+    /// per µm, so the stage curve stays exact.
+    pub fn with_mass_unit(mut self, shift: u32) -> Grid {
+        assert!(self.m.iter().all(|&m| m == 0) && self.dead.iter().all(|&d| d == 0) && self.pools.is_none(), "set the mass unit before any water");
+        let a = self.dx * self.dx / self.k as i64;
+        assert!(a % (1i64 << shift) == 0, "strip area {a} mm² is not a whole number of 2^{shift} µg units per µm");
+        self.mass_shift = shift;
+        self
+    }
+
+    /// The smallest power-of-two unit (µg) with which a column of side `dx`
+    /// mm can hold `depth_um` of water in an i64.
+    pub fn unit_for(dx: i64, depth_um: i64) -> u32 {
+        let need = dx as i128 * dx as i128 * depth_um as i128;
+        let mut s = 0;
+        while (i64::MAX as i128) << s < need { s += 1 }
+        s
+    }
+
+    /// µg in `v` mass units.
+    #[inline]
+    pub fn ug(&self, v: i128) -> i128 { v << self.mass_shift }
+
+    /// Mass units per µm of water over a whole column (dx² mm² × 1 µm = dx² µg).
+    #[inline]
+    pub fn col_area(&self) -> i64 { (self.dx * self.dx) >> self.mass_shift }
 
     /// Level-pool lakes from a depression tree of the lattice the grid was
     /// built from (`s×s` samples of `sample_area` mm² per column). Replaces
     /// any dead storage; call `settle_pools` once after setting the water.
     pub fn with_pools(mut self, tree: std::sync::Arc<pools::Tree>, s: usize, sample_area: i64) -> Grid {
-        self.pools = Some(Box::new(pools::Pools::new(tree, self.nx, self.ny, s, sample_area)));
+        let a = self.area_units(sample_area);
+        self.pools = Some(Box::new(pools::Pools::new(tree, self.nx, self.ny, s, a)));
         self.dead.iter_mut().for_each(|d| *d = 0);
         self
     }
@@ -249,10 +286,16 @@ impl Grid {
     /// Level pools only for lakes of at least `min_full` µm·samples (full
     /// volume); smaller hollows are dead storage per column, as in WO5.
     pub fn with_pools_min(self, tree: &pools::Tree, min_full: i64, s: usize, sample_area: i64) -> Grid {
-        let hold = tree.small_hold(min_full, self.nx, self.ny, s, sample_area);
+        let hold = tree.small_hold(min_full, self.nx, self.ny, s, self.area_units(sample_area));
         let mut g = self.with_pools(std::sync::Arc::new(tree.keep_large(min_full)), s, sample_area);
         g.pools.as_mut().unwrap().hold = hold;
         g
+    }
+
+    /// A sample's area (mm²) in mass units per µm; must be whole.
+    fn area_units(&self, sample_area: i64) -> i64 {
+        assert!(sample_area % (1i64 << self.mass_shift) == 0, "sample area {sample_area} mm² is not a whole number of mass units per µm");
+        sample_area >> self.mass_shift
     }
 
     /// Each column's conveyance from its fine ground (`subgrid::Fine::tables`).
@@ -399,7 +442,7 @@ impl Grid {
                 }
             }
             let c = j * self.nx + i;
-            self.dead[c] = fill.iter().zip(&z).map(|(f, z)| f - z).sum::<i64>() * sample_area;
+            self.dead[c] = ((fill.iter().zip(&z).map(|(f, z)| f - z).sum::<i64>() as i128 * sample_area as i128) >> self.mass_shift) as i64;
         }}
         self
     }
@@ -417,19 +460,19 @@ impl Grid {
         for j in 0..self.ny { for i in 0..self.nx {
             let mut d = 0;
             for yy in 0..s { for xx in 0..s { let p = (j * s + yy) * w + i * s + xx; d += fill[p] - ground[p] } }
-            self.dead[j * self.nx + i] = d * sample_area;
+            self.dead[j * self.nx + i] = ((d as i128 * sample_area as i128) >> self.mass_shift) as i64;
         }}
         self
     }
 
     /// Area of one strip of a column, mm².
     #[inline]
-    pub fn strip_area(&self) -> i64 { self.dx * self.dx / self.k as i64 }
+    pub fn strip_area(&self) -> i64 { (self.dx * self.dx / self.k as i64) >> self.mass_shift }
 
-    /// Water mass that puts a column's surface at `eta` (µg).
+    /// Water mass that puts a column's surface at `eta` (mass units).
     pub fn mass_at(&self, c: usize, eta: i64) -> i64 {
         let (_, sum) = self.cells[c].wet(eta);
-        sum * self.strip_area()
+        (sum as i128 * self.strip_area() as i128) as i64
     }
 
     /// The surface level a mass gives (µm): the inverse of `mass_at`, rounded down.
@@ -461,11 +504,11 @@ impl Grid {
 
     /// Adds rain at `mm_per_h` for `dt` ms to every column, exactly booked.
     pub fn rain(&mut self, um_per_h: i64, dt: i64) {
-        // Per column: dx² mm² × µm/h × dt ms / 3.6e6 ms/h = µg.
-        self.rain_owed += self.dx * self.dx * um_per_h * dt;
-        let give = self.rain_owed / 3_600_000;
+        // Per column: dx² mm² × µm/h × dt ms / 3.6e6 ms/h = µg (÷ the unit).
+        self.rain_owed += self.col_area() as i128 * um_per_h as i128 * dt as i128;
+        let give = (self.rain_owed / 3_600_000) as i64;
         if give > 0 {
-            self.rain_owed -= give * 3_600_000;
+            self.rain_owed -= give as i128 * 3_600_000;
             self.m.par_iter_mut().for_each(|m| *m += give);
             self.books.rain += give as i128 * self.m.len() as i128;
         }
@@ -494,6 +537,7 @@ impl Grid {
         let (dx, n2) = (self.dx, self.n_milli * self.n_milli);
         let wstrip = dx / self.kf as i64;
         let open = self.open;
+        let shift = self.mass_shift;
         let none = [vec![], vec![], vec![], vec![]];
         let gh = self.ghost.as_ref().unwrap_or(&none);
         let g = |side: usize, k: usize| gh[side].get(k).copied().filter(|&v| v != i64::MIN);
@@ -566,7 +610,7 @@ impl Grid {
                 let l = if i > 0 { Some(eta[j * nx + i - 1]) } else { g(0, j) };
                 let r = if i < nx { Some(eta[j * nx + i]) } else { g(1, j) };
                 let n2f = nf(if i > 0 { Some(j * nx + i - 1) } else { None }, if i < nx { Some(j * nx + i) } else { None }, r > l);
-                let (o, mm) = face(sel(fx, fxb, j * (nx + 1) + i, r > l), l, r, u[i], adx[j * (nx + 1) + i], dt, dx, n2f, wstrip, i == 0 && open.x0 || i == nx && open.x1);
+                let (o, mm) = face(sel(fx, fxb, j * (nx + 1) + i, r > l), l, r, u[i], adx[j * (nx + 1) + i], dt, dx, n2f, wstrip, i == 0 && open.x0 || i == nx && open.x1, shift);
                 u[i] = o; f[i] = mm;
             }
         });
@@ -575,7 +619,7 @@ impl Grid {
                 let l = if j > 0 { Some(eta[(j - 1) * nx + i]) } else { g(2, i) };
                 let r = if j < ny { Some(eta[j * nx + i]) } else { g(3, i) };
                 let n2f = nf(if j > 0 { Some((j - 1) * nx + i) } else { None }, if j < ny { Some(j * nx + i) } else { None }, r > l);
-                let (o, mm) = face(sel(fy, fyb, j * nx + i, r > l), l, r, u[i], ady[j * nx + i], dt, dx, n2f, wstrip, j == 0 && open.y0 || j == ny && open.y1);
+                let (o, mm) = face(sel(fy, fyb, j * nx + i, r > l), l, r, u[i], ady[j * nx + i], dt, dx, n2f, wstrip, j == 0 && open.y0 || j == ny && open.y1, shift);
                 u[i] = o; f[i] = mm;
             }
         });
@@ -699,14 +743,14 @@ fn face_q(f: &Curve, el: i64, er: i64, u: i64, wstrip: i64, dx: i64) -> i64 {
     (u as i128 * sum as i128 * wstrip as i128 / (1_000_000 * dx as i128)) as i64
 }
 
-/// One face: returns the new velocity (µm/s) and the mass sent (µg, + along
+/// One face: returns the new velocity (µm/s) and the mass sent (mass units of 2^`shift` µg, + along
 /// the axis). `l`/`r` are the surface levels either side (None outside the
 /// grid). Velocity form (Stelling & Duinmeijer 2003):
 /// u' = (u + adv + g·dt·(η_L − η_R)/dx) / (1 + g·dt·n²·|u| / h^(4/3)),
 /// mass = u'·(upwind depth)·(wet width)·dt.
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn face(f: &Curve, l: Option<i64>, r: Option<i64>, u: i64, adv: i64, dt: i64, dx: i64, n2: i64, wstrip: i64, open: bool) -> (i64, i64) {
+fn face(f: &Curve, l: Option<i64>, r: Option<i64>, u: i64, adv: i64, dt: i64, dx: i64, n2: i64, wstrip: i64, open: bool, shift: u32) -> (i64, i64) {
     match (l, r) {
         (Some(el), Some(er)) => {
             let ef = el.max(er);
@@ -723,7 +767,7 @@ fn face(f: &Curve, l: Option<i64>, r: Option<i64>, u: i64, adv: i64, dt: i64, dx
             let up = if u2 > 0 { el } else { er };
             let (nu, su) = f.wet(up);
             if nu == 0 { return (u2, 0) }
-            (u2, (u2 as i128 * su as i128 * wstrip as i128 * dt as i128 / 1_000_000) as i64)
+            (u2, (u2 as i128 * su as i128 * wstrip as i128 * dt as i128 / (1_000_000i128 << shift)) as i64)
         }
         // Edges: closed, or a free outfall at critical depth (outward only).
         (Some(e), None) | (None, Some(e)) => {
@@ -733,7 +777,7 @@ fn face(f: &Curve, l: Option<i64>, r: Option<i64>, u: i64, adv: i64, dt: i64, dx
             let h = sum / nw;
             let uc = 1_000 * isqrt(G_MM * h / 1_000); // µm/s
             let sign = if l.is_some() { 1 } else { -1 };
-            (sign * uc, sign * (uc as i128 * sum as i128 * wstrip as i128 * dt as i128 / 1_000_000) as i64)
+            (sign * uc, sign * (uc as i128 * sum as i128 * wstrip as i128 * dt as i128 / (1_000_000i128 << shift)) as i64)
         }
         (None, None) => (0, 0),
     }

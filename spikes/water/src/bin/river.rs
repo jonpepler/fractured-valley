@@ -1,7 +1,7 @@
 //! Work order 8: a river narrower than a coarse column. Does the coarse
 //! level carry it, with and without the derived conveyance?
 //!
-//! `cargo run --release --bin river [-- --edge] [-- --minutes M]`
+//! `cargo run --release --bin river [-- --edge] [-- --minutes M] [-- --open-sides]`
 //!
 //! 409.6 m square of 40 cm ground: a 12 m wide parabolic channel, 1 m deep,
 //! running along +y and falling 0.2 %, between banks that rise 5 % toward the
@@ -11,6 +11,8 @@
 //! or with `--edge` on the line between two.
 //! Each grid: the outflow against the inflow each minute, the water it holds,
 //! and the time for the outflow to reach 95 % of the inflow.
+//! `--open-sides` (work order 12): the two side edges are free outfalls too,
+//! and the outflow is booked per edge (downstream, sides).
 
 use std::time::Instant;
 use water::{Grid, Open};
@@ -33,6 +35,7 @@ fn ground(centre_mm: i64) -> Vec<i64> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let edge = args.iter().any(|a| a == "--edge");
+    let sides = args.iter().any(|a| a == "--open-sides");
     let minutes: usize = args.iter().position(|a| a == "--minutes").map(|i| args[i + 1].parse().unwrap()).unwrap_or(40);
     let centre = if edge { 8 * 25_600 } else { 7 * 25_600 + 12_800 };
     let z = ground(centre);
@@ -44,7 +47,7 @@ fn main() {
         let mut g = Grid::from_samples(n, n, s, &z, DS * s as i64, k, kf);
         if floor { g = g.with_floor_sills() }
         if derived { let t = fine.tables(&g, &z, N, s, 4); g = g.with_subgrid(t) }
-        g.open = Open { y1: true, ..Default::default() };
+        g.open = Open { y1: true, x0: sides, x1: sides, ..Default::default() };
         g
     };
     let mut runs: Vec<(&str, Grid)> = vec![
@@ -56,8 +59,9 @@ fn main() {
         ("6.4 m + derived", mk(16, 16, 16, true, true)),
     ];
     println!("## A 12 m river in {} (5 m³/s, 0.2 % fall), {} minutes", if edge { "the line between two 25.6 m columns" } else { "the middle of a 25.6 m column" }, minutes);
-    println!("| grid | outflow / inflow, last 5 min | held at the end, m³ | minutes to 95 % of the inflow | books |");
-    println!("|---|---|---|---|---|");
+    if sides { println!("Side edges open (free outfalls), outflow booked per edge.\n") }
+    println!("| grid | outflow / inflow, last 5 min | of it through the sides | downstream edge / inflow, last 5 min | held at the end, m³ | minutes to 95 % of the inflow | books |");
+    println!("|---|---|---|---|---|---|---|");
     let mut rows = vec![];
     for (name, g) in runs.iter_mut() {
         // Inflow into the top row's columns over the channel, by their share of its 30 samples.
@@ -69,9 +73,11 @@ fn main() {
         };
         let wsum: i64 = cols.iter().map(|e| e.1).sum();
         let mut hydro = vec![];
+        let mut side_out = vec![];
         let mut owed = 0i64;
         for _ in 0..minutes {
             let o = g.books.outflow;
+            let mut so = 0i128;
             let mut left = 60_000;
             while left > 0 {
                 let dt = g.cfl_ms().min(left);
@@ -83,15 +89,19 @@ fn main() {
                 }
                 owed -= given;
                 g.step(dt);
+                let (nx, ny) = (g.nx, g.ny);
+                for j in 0..ny { so += (-g.fx_m[j * (nx + 1)]) as i128 + g.fx_m[j * (nx + 1) + nx] as i128 }
                 left -= dt;
             }
             hydro.push((g.books.outflow - o) as f64 / (Q_IN as f64 * 60_000.0));
+            side_out.push(so as f64 / (Q_IN as f64 * 60_000.0));
             assert_eq!(g.ledger(), 0);
             assert!(g.first_negative().is_none());
         }
         let last: f64 = hydro[minutes - 5..].iter().sum::<f64>() / 5.0;
+        let side: f64 = side_out[minutes - 5..].iter().sum::<f64>() / 5.0;
         let t95 = hydro.iter().position(|&h| h >= 0.95).map(|m| format!("{}", m + 1)).unwrap_or_else(|| "never".into());
-        println!("| {} | {:.3} | {:.0} | {} | exact |", name, last, g.total() as f64 / 1e12, t95);
+        println!("| {} | {:.3} | {:.3} | {:.3} | {:.0} | {} | exact |", name, last, side, last - side, g.total() as f64 / 1e12, t95);
         rows.push((name.to_string(), hydro));
     }
     println!("\nOutflow / inflow per minute:");

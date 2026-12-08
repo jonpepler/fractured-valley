@@ -22,7 +22,7 @@
 //!   given by the caller (from the weather), the soil's scaled by θ/θ_fc;
 //!   booked as leaving to the air.
 //!
-//! Units: masses µg, lengths µm (depths, heads) or mm (dx), time ms,
+//! Units: masses in the grid's mass unit (µg unless `Grid::with_mass_unit`), lengths µm (depths, heads) or mm (dx), time ms,
 //! conductivities nm/s, contents in thousandths.
 
 use crate::Grid;
@@ -73,13 +73,14 @@ impl Soil {
     /// starting at residual soil water and an empty aquifer.
     pub fn new(grid: &Grid, ty: SoilType, aq_thick: i64, aq_porosity: i64, aq_k: i64) -> Soil {
         let n = grid.m.len();
-        let a = grid.dx * grid.dx;
+        let a = grid.col_area();
         let ground: Vec<i64> = (0..n).map(|c| grid.cells[c].z[0]).collect();
         let base = ground.iter().map(|z| z - ty.depth - aq_thick).collect();
         Soil { ty, w: vec![ty.theta_r * ty.depth / 1_000 * a; n], g: vec![0; n], base, aq_porosity, aq_k, ground, books: SoilBooks::default() }
     }
 
-    fn area(grid: &Grid) -> i64 { grid.dx * grid.dx }
+    /// Mass units per µm of water over a column (µg at the grid's default unit).
+    fn area(grid: &Grid) -> i64 { grid.col_area() }
 
     /// Soil water content, thousandths.
     pub fn theta(&self, grid: &Grid, c: usize) -> i64 { self.w[c] * 1_000 / (self.ty.depth * Self::area(grid)) }
@@ -146,7 +147,7 @@ impl Soil {
                 let (from, to) = if ha > hb { (c, d) } else { (d, c) };
                 let b = ((heads[c] - self.base[c]).max(0) + (heads[d] - self.base[d]).max(0)) / 2; // µm
                 // K·b·(Δh/dx)·width·dt with width = dx: K (nm/s)·b (µm)·Δh (µm)·dt (ms)/10¹² µg.
-                let q = self.aq_k as i128 * b as i128 * (ha - hb).abs() as i128 * dt as i128 / 1_000_000_000_000;
+                let q = self.aq_k as i128 * b as i128 * (ha - hb).abs() as i128 * dt as i128 / (1_000_000_000_000i128 << grid.mass_shift);
                 flow.push((from, to, q as i64));
             }
         }

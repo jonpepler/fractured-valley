@@ -18,16 +18,29 @@ pub struct Lattice {
 
 pub fn generator(seed: u64) -> Generator { Generator::new(seed, Params::default()) }
 
-/// The top of the generator's open water over (x, y), in cells, if any:
-/// the river's level inside its channel, else the global water level.
-pub fn wet_top(g: &Generator, x: i64, y: i64) -> i64 {
+/// The top of the generator's open water over (x, y), in cells
+/// (`i64::MIN` for none): its water at rest (`Generator::water_top`, since
+/// fractured-valley d8d834d), every closed hollow full to its spill and the
+/// river at its steady flow.
+pub fn wet_top(g: &Generator, x: i64, y: i64) -> i64 { g.water_top(x, y) }
+
+/// The water as the generator painted it before d8d834d: the river's level
+/// inside its channel, else one global water level. Kept to reproduce work
+/// orders 5–8 (their runs used it, on the generator as at a8fdb45).
+pub fn wet_top_painted(g: &Generator, x: i64, y: i64) -> i64 {
     let p = Params::default();
     let rx = g.river_x(y);
     if (x - rx).abs() < p.river_half_width { p.water_level.max(g.river_surface(y)) } else { p.water_level }
 }
 
-/// Samples the generator at the middle cell of each `side`-cell square.
-pub fn sample(g: &Generator, x0: i64, y0: i64, n: usize, side: i64) -> Lattice {
+/// Samples the generator at the middle cell of each `side`-cell square: the
+/// ground, and the generator's water at rest (`wet_top`).
+pub fn sample(g: &Generator, x0: i64, y0: i64, n: usize, side: i64) -> Lattice { sample_with(g, x0, y0, n, side, wet_top) }
+
+/// The same with the water as painted before d8d834d (`wet_top_painted`).
+pub fn sample_painted(g: &Generator, x0: i64, y0: i64, n: usize, side: i64) -> Lattice { sample_with(g, x0, y0, n, side, wet_top_painted) }
+
+fn sample_with(g: &Generator, x0: i64, y0: i64, n: usize, side: i64, wet_top: fn(&Generator, i64, i64) -> i64) -> Lattice {
     use rayon::prelude::*;
     let rows: Vec<(Vec<i64>, Vec<i64>)> = (0..n).into_par_iter().map(|j| {
         let y = y0 + j as i64 * side + side / 2;
@@ -38,7 +51,7 @@ pub fn sample(g: &Generator, x0: i64, y0: i64, n: usize, side: i64) -> Lattice {
             let h = g.height(x, y);
             let wet = wet_top(g, x, y);
             gr.push((h + 1) * CELL_UM);
-            wa.push((wet - h).max(0) * CELL_UM);
+            wa.push(if wet == i64::MIN { 0 } else { (wet - h).max(0) * CELL_UM });
         }
         (gr, wa)
     }).collect();

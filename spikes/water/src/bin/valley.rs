@@ -85,7 +85,9 @@ fn main() {
     let derived = args.iter().any(|a| a == "--derived");
     let fine = if derived {
         let t = Instant::now();
-        let f = water::subgrid::Fine::new(&lat.ground, N, SIDE_CELLS * 100, 4, 4, 35);
+        let mut f = water::subgrid::Fine::new(&lat.ground, N, SIDE_CELLS * 100, 4, 4, 35);
+        // `--no-edge-tables`: map-edge columns without tables, as in work order 8.
+        f.edges = !args.iter().any(|a| a == "--no-edge-tables");
         eprintln!("fine steady storage (1.6 m cells, {} rates) in {:.1} s", f.rates.len(), t.elapsed().as_secs_f64());
         for (k, rt) in f.rates.iter().enumerate() {
             let v: i64 = f.v.iter().map(|v| v[k]).sum();
