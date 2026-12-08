@@ -15,7 +15,7 @@ pub use fvm;
 pub mod c {
     pub const GAS_SH: [i32; 7] = [918, 1040, 844, 2010, 1500, 710, 4186];
     pub const VAPOUR: usize = 3;
-    pub const LATENT: i32 = 2257;
+    pub const LATENT: i32 = 3069;
     pub const TICK: i32 = 50;
     /// A cell's edge, mm (fv-core's `substance::CELL_MM`; 50 with `cell-5cm`).
     #[cfg(not(feature = "cell-5cm"))]

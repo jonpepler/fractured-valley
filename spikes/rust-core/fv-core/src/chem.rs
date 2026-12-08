@@ -22,6 +22,8 @@ use crate::world::{World, BRICK_CELLS, TICK};
 
 /// Boiling point at sea level.
 pub const BOIL: Temperature = Temperature(373_150);
+// L at boiling is L₀ less (c_w − c_v) × 373.15 K (see `LATENT_HEAT_VAPOUR`), to the nearest kJ/kg.
+const _: () = assert!(LATENT_HEAT_AT_BOILING.0 == LATENT_HEAT_VAPOUR.0 - ((WATER_SPECIFIC_HEAT.0 - GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0) * BOIL.0 + 500_000) / 1_000_000);
 /// Oxygen per wood gas burnt (CH₁.₆O₀.₇ + 1.05 O₂ → CO₂ + 0.8 H₂O), per mille.
 pub const O2_PER_FUEL: i64 = 1_355;
 /// Of the burnt products, the share that's CO₂ by mass (44 / 58.4), per mille.
@@ -321,7 +323,7 @@ pub fn fine_fuel(c: &Cell, subs: &[Substance]) -> bool { subs[c.substance as usi
 pub fn ignite_energy(c: &Cell, subs: &[Substance], ambient: Temperature) -> i64 {
     let skin = c.skin_capacity(subs);
     let water = (c.water.0 as i128 * skin.0 as i128 / c.solid_capacity(subs).0.max(1) as i128) as i64;
-    ((skin * (IGNITION - ambient)).0.max(0) + (Mass(water) * LATENT_HEAT_VAPOUR).0).max(1)
+    ((skin * (IGNITION - ambient)).0.max(0) + (Mass(water) * LATENT_HEAT_AT_BOILING).0).max(1)
 }
 
 /// A flame front works into fine fuel as the fuel takes in heat, whatever
@@ -370,9 +372,39 @@ fn solid_to_gas(c: &mut Cell, subs: &[Substance], m: Mass, sh: SpecificHeat, t: 
     c.energy += e;
 }
 
+/// Water moving between a solid's surface layer and its core as `dm`
+/// leaves (or, negative, joins) the store `skin` names. The solid's water is
+/// spread through it, so its heat capacity is shared by the surface layer
+/// and the core in the solid's own proportion (the surface's share f of
+/// `solid_capacity`): water leaving the surface takes away f of its own
+/// capacity from the surface and 1 − f from the core. So the core's share
+/// of that water comes out to the surface (replacing what leaves) with its
+/// heat at the core's temperature, and the core's temperature doesn't move
+/// (and the other way round for water leaving from the core, or joining
+/// the surface as dew). Without this, the store that wasn't touched kept
+/// the energy of water it no longer held and heated (a wet log's surface
+/// at 635 °C while its core boiled), and the boiling store fell below
+/// 100 °C. Call before `water` changes.
+fn water_moves(c: &mut Cell, subs: &[Substance], dm: Mass, skin: bool) {
+    let (cs, ct) = (c.skin_capacity(subs).0, c.solid_capacity(subs).0);
+    if cs <= 0 || ct <= 0 || dm.0 == 0 { return }
+    let water = dm * WATER_SPECIFIC_HEAT;
+    // The other store's share of this water's capacity, at its temperature.
+    let q = if skin {
+        let e = water * c.solid_temperature(subs);
+        Energy(mul_div(e.0, ct - cs, ct) as i64)
+    } else {
+        let e = water * c.surface_temperature(subs);
+        Energy(mul_div(e.0, cs, ct) as i64)
+    };
+    // Leaving the surface: the core's share comes out to it; leaving the core: the surface's goes in.
+    if skin { c.solid_energy -= q; c.skin += q } else { c.skin -= q; c.solid_energy += q }
+}
+
 /// Water inside a solid boils off with the core's heat.
-fn boil_from_core(c: &mut Cell, dm: Mass, t: Temperature) {
+fn boil_from_core(c: &mut Cell, subs: &[Substance], dm: Mass, t: Temperature) {
     if dm.0 <= 0 { return }
+    water_moves(c, subs, dm, false);
     let e = (dm * GAS_SPECIFIC_HEAT[Gas::Vapour as usize]) * t + dm * LATENT_HEAT_VAPOUR;
     c.water -= dm;
     c.gas[Gas::Vapour as usize] += dm;
@@ -386,6 +418,7 @@ fn boil_from_core(c: &mut Cell, dm: Mass, t: Temperature) {
 /// stays with the solid.
 fn evaporate(c: &mut Cell, subs: &[Substance], dm: Mass, ts: Temperature) {
     if dm.0 <= 0 { return }
+    water_moves(c, subs, dm, true);
     let e = (dm * GAS_SPECIFIC_HEAT[Gas::Vapour as usize]) * ts + dm * LATENT_HEAT_VAPOUR;
     c.water -= dm;
     c.gas[Gas::Vapour as usize] += dm;
@@ -398,6 +431,7 @@ fn evaporate(c: &mut Cell, subs: &[Substance], dm: Mass, ts: Temperature) {
 /// into the surface's store, so the gas keeps its temperature.
 fn condense(c: &mut Cell, subs: &[Substance], dm: Mass) {
     if dm.0 <= 0 { return }
+    water_moves(c, subs, Mass(-dm.0), true);
     let e = (dm * GAS_SPECIFIC_HEAT[Gas::Vapour as usize]) * c.gas_temperature() + dm * LATENT_HEAT_VAPOUR;
     c.gas[Gas::Vapour as usize] -= dm;
     c.water += dm;
@@ -473,16 +507,18 @@ fn at_front(c: &Cell, subs: &[Substance], mixable: i64) -> i64 {
 /// `reach`: the eddy size of a flame reaching the cell's gas, mm, or zero
 /// ([`flame_reach`]).
 pub fn react_cell(c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature, reach: u32, wind: i64) -> Cell {
-    let core_before = c.core_capacity(subs);
+    // The core's capacity without its water (water is booked between the
+    // surface and the core as it goes: `water_moves`).
+    let dry_core = |c: &Cell| { let mut d = *c; d.water = Mass(0); d.core_capacity(subs) };
+    let core_before = dry_core(&c);
     let mut c = react_inner(c, subs, t, ambient, reach, wind);
     // Matter leaves from the surface, but a burning solid shrinks as a
     // whole (the surface layer is a share of it): the core gives up the heat
     // of what it no longer holds to the surface, keeping its temperature.
-    let core_after = c.core_capacity(subs);
-    if core_after < core_before && core_before.0 > 0 {
-        let keep = Energy((c.solid_energy.0 as i128 * core_after.0 as i128 / core_before.0 as i128) as i64);
-        let moved = c.solid_energy - keep;
-        c.solid_energy = keep;
+    let core_after = dry_core(&c);
+    if core_after < core_before && c.core_capacity(subs).0 > 0 {
+        let moved = (core_before - core_after) * c.solid_temperature(subs);
+        c.solid_energy -= moved;
         *c.surface_store(subs) += moved;
     }
     c
@@ -559,8 +595,22 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     // chars while its heart is still wet); water inside boils once the core
     // itself passes 100 °C, and its steam escapes through the surface.
     let ts = c.surface_temperature(subs);
-    // Each µg boiled takes its latent heat, plus its own sensible heat at 100 °C.
-    let per_ug = LATENT_HEAT_VAPOUR.0 + (Mass(1) * WATER_SPECIFIC_HEAT * BOIL).0;
+    // Each µg boiled from a store at t leaves it as vapour at t (its heat
+    // c_v·t and the latent L₀); the store loses its share s of the water's
+    // capacity (s·c_w), and the other store's share of that water comes in
+    // with its heat (`water_moves`, (1 − s)·c_w at the other's temperature
+    // t_o). To bring the boiling store back to 100 °C, a µg takes
+    // c_v·t + L₀ − s·c_w·100 °C − (1 − s)·c_w·t_o: at 100 throughout, L at
+    // boiling (2 257 kJ/kg). Worked out in nJ, so the store lands within
+    // a millikelvin of it.
+    let per_ng = |c: &Cell, t: Temperature, t_o: Temperature, skin: bool| -> i64 {
+        let (scap, tcap) = (c.skin_capacity(subs).0, c.solid_capacity(subs).0.max(1));
+        // The boiling store's share of the solid's capacity (all of it without a surface layer).
+        let s_num = if scap <= 0 { tcap } else if skin { scap } else { tcap - scap };
+        let cw = |tt: Temperature| (Mass(1_000) * WATER_SPECIFIC_HEAT * tt).0; // nJ a µg
+        LATENT_HEAT_VAPOUR.0 * 1_000 + ((Mass(1_000) * GAS_SPECIFIC_HEAT[vap]) * t).0
+            - mul_div(cw(BOIL), s_num, tcap) as i64 - mul_div(cw(t_o), tcap - s_num, tcap) as i64
+    };
     let skin_cap = c.skin_capacity(subs);
     // A dense solid's water boils at its drying front, inside, not from the
     // surface layer: a fire dries a log's outer millimetres within seconds
@@ -571,14 +621,14 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
     if c.water.0 > 0 && ts > BOIL && !c.opaque(subs) {
         let excess = surface_cap(&c) * (ts - BOIL);
         let held = if skin_cap.0 > 0 { (c.water.0 as i128 * skin_cap.0 as i128 / c.solid_capacity(subs).0.max(1) as i128) as i64 } else { c.water.0 };
-        let dm = Mass((excess.0 / per_ug.max(1)).min(held.max(1)).min(c.water.0));
+        let dm = Mass(((excess.0 as i128 * 1_000 / per_ng(&c, ts, c.solid_temperature(subs), true).max(1) as i128) as i64).min(held.max(1)).min(c.water.0));
         evaporate(&mut c, subs, dm, ts);
     }
     let tc = c.solid_temperature(subs);
     if c.water.0 > 0 && skin_cap.0 > 0 && tc > BOIL {
         let excess = c.core_capacity(subs) * (tc - BOIL);
-        let dm = Mass((excess.0 / per_ug.max(1)).min(c.water.0));
-        boil_from_core(&mut c, dm, tc);
+        let dm = Mass(((excess.0 as i128 * 1_000 / per_ng(&c, tc, c.surface_temperature(subs), false).max(1) as i128) as i64).min(c.water.0));
+        boil_from_core(&mut c, subs, dm, tc);
     }
     let ts = c.surface_temperature(subs);
     // Below boiling, water evaporates while the vapour the wet surface holds

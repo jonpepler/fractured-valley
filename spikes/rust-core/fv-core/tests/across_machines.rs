@@ -51,7 +51,7 @@ fn loose_hash(loose: &[Vec<[usize; 3]>]) -> u64 {
 }
 
 const LOOSE: u64 = 0xee68_2399_9aa5_b261;
-const LANDED: u64 = 0xc562_5769_5cd7_dbdf;
+const LANDED: u64 = 0x66fc_dbb1_0ac5_b808;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {

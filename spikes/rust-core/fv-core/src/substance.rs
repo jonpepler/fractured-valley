@@ -51,8 +51,20 @@ pub const GAS_CHEMICAL: [SpecificEnergy; GASES] = [
 pub const WATER_SPECIFIC_HEAT: SpecificHeat = j_per_kg_k(4186);
 /// Liquid water that fills a cell (1 g/mL × the cell's volume).
 pub const WATER_PER_CELL: Mass = grams(CELL_VOLUME_ML);
-/// Energy to turn liquid water into vapour.
-pub const LATENT_HEAT_VAPOUR: SpecificEnergy = kj_per_kg(2257);
+/// The vapour's energy beyond its sensible heat, referenced to 0 K as
+/// every store's heat is. A store's energy is its heat capacity × its
+/// absolute temperature, so water at T holds c_w·T and vapour holds
+/// c_v·T + L₀; turning water to vapour at T then takes
+/// L(T) = L₀ − (c_w − c_v)·T, as measured. From L(100 °C) = 2 257 kJ/kg:
+/// L₀ = 2 257 + (4 186 − 2 010) × 373.15 / 1 000 = 3 069 kJ/kg, which gives
+/// 2 442 kJ/kg at 15 °C (measured 2 465; the gap is steam's specific heat
+/// taken at its high-temperature value). Referenced to 100 °C instead (the
+/// old 2 257), evaporation at 15 °C took only 1 630 kJ/kg.
+pub const LATENT_HEAT_VAPOUR: SpecificEnergy = kj_per_kg(3069);
+/// Water's latent heat at boiling, 100 °C (what drying a solid at its
+/// boiling plateau takes per kg): `LATENT_HEAT_VAPOUR` − (c_w − c_v) ×
+/// 373.15 K (checked at compile time in `chem`).
+pub const LATENT_HEAT_AT_BOILING: SpecificEnergy = kj_per_kg(2257);
 /// Open water's optics. Water absorbs heat radiation within a few tens of
 /// micrometres (κ ≈ 10⁴–10⁵ per metre beyond 3 µm: Hale & Querry 1973,
 /// Appl. Opt. 12, 555) and is nearly clear to sunlight's visible part: pure

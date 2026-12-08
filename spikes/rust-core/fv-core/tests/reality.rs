@@ -630,3 +630,132 @@ fn a_fire_in_the_valley_never_drives_a_store_negative() {
         assert_eq!(sim.mass_gap(), 0);
     }
 }
+
+/// Water evaporating at 15 °C takes 2.47 MJ/kg from what it leaves: the
+/// latent heat at its temperature, L(T) = 2 500.8 − 2.36 × T(°C) kJ/kg
+/// (the usual fit to the measured values, e.g. Rogers & Yau; 2 465 at
+/// 15 °C, 2 257 at 100 °C). A film of water 50 µm deep: each tick its air is
+/// made dry and as warm as the film (so the air gives it no heat), and one
+/// tick of the reaction phase evaporates some. The heat the film's store
+/// gives up beyond the evaporated water's own (its heat capacity × its
+/// temperature), per kg gone to vapour, must be L at the film's
+/// temperature that tick within 1 %, and the film must cool by that heat
+/// over what it still holds. (It draws 2 442 kJ/kg at 15 °C, 0.95 % below
+/// the measured 2 465: only 0.05 % inside the bound. The gap is steam's
+/// specific heat, taken at its high-temperature value, 2 010 J/(kg·K)
+/// against ~1 860 near 15 °C, so L falls 2.18 kJ/kg per K where measured
+/// it falls 2.36; at 5 °C it would miss by 1.0 %. With the latent heat
+/// referenced to 100 °C, as before this fix, it took 1 630 kJ/kg.)
+#[test]
+fn a_puddle_draws_the_latent_heat_of_its_temperature() {
+    let t = celsius(15);
+    let mut w = World::new(1, 1, 1, 1, t);
+    let subs = w.subs.clone();
+    w.set(0, 0, 0, Cell::puddle_um(50, t, &subs));
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let mut a = *w.get(0, 0, 0);
+        let film = a.solid_temperature(&subs);
+        a.gas[Gas::Vapour as usize] = Mass(0);
+        a.set_temperature(film, &subs);
+        w.set(0, 0, 0, a);
+        fv_core::chem::react_in(&mut w, &fv_core::transport::Still);
+        let b = *w.get(0, 0, 0);
+        let dm = a.water.0 - b.water.0; // µg
+        assert!(dm > 0, "the film evaporates into dry air");
+        // What the water's store gave (µJ), less the evaporated water's own heat.
+        let gave = (a.solid_energy.0 + a.skin.0) - (b.solid_energy.0 + b.skin.0);
+        let own = (Mass(dm) * WATER_SPECIFIC_HEAT) * film;
+        let l = (gave - own.0) as f64 / dm as f64; // µJ/µg = kJ/kg
+        let tc = (film.0 - 273_150) as f64 / 1e3;
+        let want = 2_500.8 - 2.36 * tc;
+        // The film's temperature change: that heat over the water left.
+        let dt = (b.solid_temperature(&subs).0 - film.0) as f64; // mK
+        let want_dt = -l * dm as f64 / (b.solid_capacity(&subs).0 as f64 / 1e6); // µJ ÷ (nJ/K / 10⁶) = mK
+        seen.push((tc, l, want, dt, want_dt));
+    }
+    eprintln!("film °C, latent heat drawn and measured (kJ/kg), cooling and expected (mK): {seen:.2?}");
+    for (tc, l, want, dt, want_dt) in seen {
+        assert!((l - want).abs() <= 0.01 * want, "evaporation at {tc:.2} °C draws {l:.0} kJ/kg, not {want:.0} (1 630 at 15 °C with the latent heat referenced to 100 °C)");
+        assert!(dt < 0.0 && (dt - want_dt).abs() <= 2.0 + 0.02 * want_dt.abs(), "the film cools {dt:.1} mK, not {want_dt:.1}");
+    }
+}
+
+/// Wet wood, kindling and grass heated evenly to 130, 200 and 400 °C: in
+/// one tick of the reaction phase, a store hot enough to boil boils its
+/// water down to 100 °C and no lower (within 1 K), unless it runs out of
+/// water first (then it stays above 100); a store that doesn't boil keeps
+/// its temperature (within 1 K: only exchange with the gas moves it); and
+/// no store goes below 0 °C. (The surface layer and core share the solid's
+/// water; before this was booked between them, the store that boiled ended
+/// far below 100 °C and the other heated: grass at 400 °C left a core at
+/// −63 °C, a wet log's surface reached 635 °C.)
+#[test]
+fn wet_fuel_boils_down_to_100_c_and_no_further() {
+    for (name, sub, moist) in [("wood", WOOD, 900), ("kindling", KINDLING, 300), ("grass", GRASS, 1_200)] {
+        for tc in [130i64, 200, 400] {
+            let mut w = World::new(1, 1, 1, 1, celsius(15));
+            let subs = w.subs.clone();
+            let mut c = Cell::solid_of(sub, 1000, moist, celsius(tc), &subs);
+            c.set_temperature(celsius(tc), &subs);
+            w.set(0, 0, 0, c);
+            let a = *w.get(0, 0, 0);
+            fv_core::chem::react_in(&mut w, &fv_core::transport::Still);
+            let b = *w.get(0, 0, 0);
+            let k = |t: Temperature| (t.0 - 273_150) as f64 / 1e3;
+            let (s0, c0, s1, c1) = (k(a.surface_temperature(&subs)), k(a.solid_temperature(&subs)), k(b.surface_temperature(&subs)), k(b.solid_temperature(&subs)));
+            eprintln!("{name} at {tc} °C: surface {s0:.1} → {s1:.1} °C, core {c0:.1} → {c1:.1} °C; water {} → {} mg", a.water.0 / 1000, b.water.0 / 1000);
+            assert!(b.water.0 < a.water.0, "{name} at {tc} °C boils");
+            for (store, before, after) in [("surface", s0, s1), ("core", c0, c1)] {
+                assert!(after >= 0.0, "{name} at {tc} °C: the {store} at {after:.1} °C");
+                // A store boils if it's above 100 °C and it's the one water leaves from
+                // (fine fuel boils from its surface and core; an opaque log only from its core).
+                let boils = before > 100.0 && (store == "core" || !b.opaque(&subs));
+                if boils {
+                    assert!(after >= 99.0, "{name} at {tc} °C: the boiling {store} fell to {after:.1} °C");
+                    assert!(after <= 101.0 || b.water.0 == 0 || store == "surface", "{name} at {tc} °C: the {store} kept {after:.1} °C with water left");
+                } else {
+                    assert!((after - before).abs() <= 1.0, "{name} at {tc} °C: the {store}, not boiling, went {before:.1} → {after:.1} °C");
+                }
+            }
+        }
+    }
+}
+
+/// Kindling held wet and heated a little every tick: its surface and core
+/// stay at 100 °C (within 1 K) while it has water, then climb; every tick
+/// the cell's energy is exactly what it had plus the heat put in.
+#[test]
+fn the_boiling_plateau_holds_until_the_water_is_gone() {
+    let mut w = World::new(1, 1, 1, 1, celsius(15));
+    let subs = w.subs.clone();
+    let mut c = Cell::solid_of(KINDLING, 1000, 300, celsius(100), &subs);
+    c.set_temperature(celsius(100), &subs);
+    w.set(0, 0, 0, c);
+    let (mut ticks, mut dry_at) = (0, None);
+    for t in 0..20_000 {
+        let a = *w.get(0, 0, 0);
+        // Heat both stores in proportion to their capacities, as if from all round.
+        let (cs, cc) = (a.skin_capacity(&subs).0, a.core_capacity(&subs).0);
+        let put = 20_000_000i64; // 20 J a tick
+        let to_skin = (put as i128 * cs as i128 / (cs + cc).max(1) as i128) as i64;
+        let mut h = a;
+        h.skin.0 += to_skin;
+        h.solid_energy.0 += put - to_skin;
+        w.set(0, 0, 0, h);
+        fv_core::chem::react_in(&mut w, &fv_core::transport::Still);
+        let b = *w.get(0, 0, 0);
+        assert_eq!(b.thermal().0, a.thermal().0 + put, "tick {t}: the books");
+        ticks = t;
+        let k = |t: Temperature| (t.0 - 273_150) as f64 / 1e3;
+        if b.water.0 > 0 && dry_at.is_none() {
+            for (store, v) in [("surface", k(b.surface_temperature(&subs))), ("core", k(b.solid_temperature(&subs)))] {
+                assert!((v - 100.0).abs() <= 1.0, "tick {t}: the {store} at {v:.2} °C with {} mg of water left", b.water.0 / 1000);
+            }
+        }
+        if b.water.0 == 0 && dry_at.is_none() { dry_at = Some(t) }
+        if let Some(d) = dry_at { if t > d + 50 { assert!(k(b.surface_temperature(&subs)) > 101.0, "dry, it heats on"); break } }
+    }
+    eprintln!("kindling dried after {:?} ticks of 20 J (ran {ticks})", dry_at);
+    assert!(dry_at.is_some(), "the water was gone within the run");
+}

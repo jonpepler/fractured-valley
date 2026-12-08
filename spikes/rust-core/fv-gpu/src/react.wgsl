@@ -200,7 +200,7 @@ fn water_swept_ul(wind: I) -> I {
 fn ignite_energy(x: C, s: S, ambient: I) -> I {
     let skin = skin_capacity(x, s);
     let water = narrow(wdiv(mulw(x.water, skin), widen(mx(solid_capacity(x, s), i_(1)))));
-    return mx(add(mx(cap_t(skin, sub(i_(C_IGNITION), ambient)), I(0u, 0u)), muli(water, C_LATENT)), i_(1));
+    return mx(add(mx(cap_t(skin, sub(i_(C_IGNITION), ambient)), I(0u, 0u)), muli(water, C_LATENT_BOIL)), i_(1));
 }
 fn advance_front(x: ptr<function, C>, s: S, ambient: I) {
     if ((*x).front >= 65535u || !fine_fuel(*x, s) || !gt0((*x).solid[VOLATILE])) { return; }
@@ -220,8 +220,22 @@ fn solid_to_gas(x: ptr<function, C>, s: S, m: I, sh: I, t: I) {
     add_surface(x, s, neg_(e));
     (*x).energy = add((*x).energy, e);
 }
-fn boil_from_core(x: ptr<function, C>, dm: I, t: I) {
+// chem.rs's water_moves: the other store's share of the water that leaves
+// (dm > 0) or joins (dm < 0) the surface (skin) or the core comes with its heat.
+fn water_moves(x: ptr<function, C>, s: S, dm: I, skin: bool) {
+    let cs = skin_capacity(*x, s);
+    let ct = solid_capacity(*x, s);
+    if (!gt0(cs) || !gt0(ct) || iszero(dm)) { return; }
+    let water = muli(dm, C_WATER_SH);
+    var q: I;
+    if (skin) { q = mul_div(cap_t(water, solid_temperature(*x, s)), sub(ct, cs), ct); }
+    else { q = mul_div(cap_t(water, surface_temperature(*x, s)), cs, ct); }
+    if (skin) { (*x).solid_energy = sub((*x).solid_energy, q); (*x).skin = add((*x).skin, q); }
+    else { (*x).skin = sub((*x).skin, q); (*x).solid_energy = add((*x).solid_energy, q); }
+}
+fn boil_from_core(x: ptr<function, C>, s: S, dm: I, t: I) {
     if (!gt0(dm)) { return; }
+    water_moves(x, s, dm, false);
     let e = add(cap_t(muli(dm, C_GAS_SH[VAP]), t), muli(dm, C_LATENT));
     (*x).water = sub((*x).water, dm);
     (*x).gas[VAP] = add((*x).gas[VAP], dm);
@@ -230,6 +244,7 @@ fn boil_from_core(x: ptr<function, C>, dm: I, t: I) {
 }
 fn evaporate(x: ptr<function, C>, s: S, dm: I, ts: I) {
     if (!gt0(dm)) { return; }
+    water_moves(x, s, dm, true);
     let e = add(cap_t(muli(dm, C_GAS_SH[VAP]), ts), muli(dm, C_LATENT));
     (*x).water = sub((*x).water, dm);
     (*x).gas[VAP] = add((*x).gas[VAP], dm);
@@ -238,6 +253,7 @@ fn evaporate(x: ptr<function, C>, s: S, dm: I, ts: I) {
 }
 fn condense(x: ptr<function, C>, s: S, dm: I) {
     if (!gt0(dm)) { return; }
+    water_moves(x, s, neg_(dm), true);
     let e = add(cap_t(muli(dm, C_GAS_SH[VAP]), gas_temp(*x)), muli(dm, C_LATENT));
     (*x).gas[VAP] = sub((*x).gas[VAP], dm);
     (*x).water = add((*x).water, dm);
@@ -295,6 +311,18 @@ fn at_front(x: C, s: S, mixable: I) -> I {
     return mixable;
 }
 
+// chem.rs's per_ng: nJ a µg boiled from a store at t to bring it to 100 °C
+// (the other store at t_o; see water_moves).
+fn per_ng(x: C, s: S, t: I, t_o: I, skin: bool) -> I {
+    let scap = skin_capacity(x, s);
+    let tcap = mx(solid_capacity(x, s), i_(1));
+    var s_num = tcap;
+    if (gt0(scap)) { if (skin) { s_num = scap; } else { s_num = sub(tcap, scap); } }
+    let cw_boil = cap_t(muli(i_(1000), C_WATER_SH), i_(C_BOIL));
+    let cw_o = cap_t(muli(i_(1000), C_WATER_SH), t_o);
+    return sub(sub(add(muli(i_(C_LATENT), 1000), cap_t(muli(i_(1000), C_GAS_SH[VAP]), t)), mul_div(cw_boil, s_num, tcap)), mul_div(cw_o, sub(tcap, s_num), tcap));
+}
+fn dry_core(x: C, s: S) -> I { var d = x; d.water = I(0u, 0u); return core_capacity(d, s); }
 fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
     let pilot = reach > 0u;
     (*x).lit = false;
@@ -343,21 +371,22 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
 
     // Water.
     var ts = surface_temperature(*x, s);
-    let per_ug = add(i_(C_LATENT), cap_t(i_(C_WATER_SH), i_(C_BOIL)));
     let skin_cap0 = skin_capacity(*x, s);
     if (gt0((*x).water) && lt(i_(C_BOIL), ts) && !opaque(*x, s)) {
         var scap = skin_capacity(*x, s); if (!gt0(scap)) { scap = solid_capacity(*x, s); }
         let excess = cap_t(scap, sub(ts, i_(C_BOIL)));
         var held = (*x).water;
         if (gt0(skin_cap0)) { held = narrow(wdiv(mulw((*x).water, skin_cap0), widen(mx(solid_capacity(*x, s), i_(1))))); }
-        let dm = mn(mn(div(excess, mx(per_ug, i_(1))), mx(held, i_(1))), (*x).water);
+        let per = per_ng(*x, s, ts, solid_temperature(*x, s), true);
+        let dm = mn(mn(narrow(wdiv(mulw(excess, i_(1000)), widen(mx(per, i_(1))))), mx(held, i_(1))), (*x).water);
         evaporate(x, s, dm, ts);
     }
     let tc = solid_temperature(*x, s);
     if (gt0((*x).water) && gt0(skin_cap0) && lt(i_(C_BOIL), tc)) {
         let excess = cap_t(core_capacity(*x, s), sub(tc, i_(C_BOIL)));
-        let dm = mn(div(excess, mx(per_ug, i_(1))), (*x).water);
-        boil_from_core(x, dm, tc);
+        let per = per_ng(*x, s, tc, surface_temperature(*x, s), false);
+        let dm = mn(narrow(wdiv(mulw(excess, i_(1000)), widen(mx(per, i_(1))))), (*x).water);
+        boil_from_core(x, s, dm, tc);
     }
     ts = surface_temperature(*x, s);
     var sat = divi(sat_mul(saturated_at(ts), ml), 1000);
@@ -542,13 +571,12 @@ fn react_main(@builtin(global_invocation_id) id: vec3<u32>) {
         var wind = I(0u, 0u);
         if (open_water(x)) { wind = wind_over(c); }
         let reach = limits[2u * c + RP.pad1];
-        let core_before = core_capacity(x, s);
+        let core_before = dry_core(x, s);
         react_inner(&x, s, ambient(), reach, wind);
-        let core_after = core_capacity(x, s);
-        if (lt(core_after, core_before) && gt0(core_before)) {
-            let keep = narrow(wdiv(mulw(x.solid_energy, core_after), widen(core_before)));
-            let moved = sub(x.solid_energy, keep);
-            x.solid_energy = keep;
+        let core_after = dry_core(x, s);
+        if (lt(core_after, core_before) && gt0(core_capacity(x, s))) {
+            let moved = cap_t(sub(core_before, core_after), solid_temperature(x, s));
+            x.solid_energy = sub(x.solid_energy, moved);
             add_surface(&x, s, moved);
         }
     }
