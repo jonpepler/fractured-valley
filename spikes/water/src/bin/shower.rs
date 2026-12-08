@@ -1,6 +1,6 @@
 //! Work order 9: the 3-D shower over the generated valley.
 //!
-//! `cargo run --release --bin shower -- [--dx 409600|102400] [--n COLUMNS] [--start 10] [--hours 6] [--seed 1] [--qmax 14] [--mom1] [--frames DIR] [--every MIN]`
+//! `cargo run --release --bin shower -- [--dx 409600|102400] [--n COLUMNS] [--start 10] [--hours 6] [--seed 1] [--qmax 14] [--mom1] [--frames DIR] [--every MIN] [--water-rest]`
 //!
 //! A closed box of air over the generator's terrain, still at the start,
 //! with Weisman & Klemp's (1982) sounding (θ = 300 K + 43 K·(z/12 km)^1.25,
@@ -15,7 +15,7 @@ use water::air3d::{stretched_levels, Air};
 use water::moist3d::Moist;
 use water::press3d::Solver;
 use water::shower::Shower;
-use water::terrain::{generator, sample};
+use water::terrain::{generator, sample, sample_painted};
 use water::Grid;
 
 fn arg(args: &[String], k: &str) -> Option<String> { args.iter().position(|a| a == k).map(|i| args[i + 1].clone()) }
@@ -24,11 +24,13 @@ fn arg(args: &[String], k: &str) -> Option<String> { args.iter().position(|a| a 
 fn wk_theta(z: f64) -> f64 { if z <= 12_000.0 { 300.0 + 43.0 * (z / 12_000.0).powf(1.25) } else { 343.0 * (9.81 * (z - 12_000.0) / (1004.0 * 213.0)).exp() } }
 fn wk_rh(z: f64) -> f64 { if z <= 12_000.0 { 1.0 - 0.75 * (z / 12_000.0).powf(1.25) } else { 0.25 } }
 
-pub fn build(dx: i64, n: usize, seed: u64, start_h: f64, qmax: f64) -> (Shower, Vec<i64>) {
+pub fn build(dx: i64, n: usize, seed: u64, start_h: f64, qmax: f64, rest: bool) -> (Shower, Vec<i64>) {
     // Terrain: the generator sampled every 102.4 m (1 024 cells of 10 cm).
     let s = (dx / 102_400) as usize;
     let gen = generator(seed);
-    let lat = sample(&gen, 0, 0, n * s, 1_024);
+    // Water: the painted global level by default (what the WO10 and WO13
+    // references used); `--water-rest` takes the generator's water at rest.
+    let lat = if rest { sample(&gen, 0, 0, n * s, 1_024) } else { sample_painted(&gen, 0, 0, n * s, 1_024) };
     let mut grid = Grid::from_samples(n, n, s, &lat.ground, dx, (s * s).max(1), s.max(1));
     let sample_area = 102_400i64 * 102_400;
     let mut ground = vec![0i64; n * n];
@@ -85,7 +87,7 @@ fn main() {
     // their peak w each minute, cloud profile), see `water::wx13`.
     let mut saver = arg(&args, "--save").map(|p| water::wx13::Saver::create(&p));
     let dt_max = if dx >= 409_600 { 15_000 } else { 4_000 };
-    let (mut sh, ground) = build(dx, n, seed, start_h, qmax);
+    let (mut sh, ground) = build(dx, n, seed, start_h, qmax, args.iter().any(|a| a == "--water-rest"));
     // `--mom1`: WO7's first-order momentum advection, for the cost trade.
     if args.iter().any(|a| a == "--mom1") { sh.air.mom2 = false }
     // `--ground`: WO10's surface energy balance, infiltration and snowmelt
