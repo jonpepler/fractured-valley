@@ -27,6 +27,7 @@ fn r5_is_r4_and_its_parts() {
     let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r5());
     assert!(s.sw.wind2 && s.sw.snow && s.sw.soak2 && s.sw.hearth2 && s.sw.store2 && s.sw.kin2 && s.sw.lethal2 && s.sw.wstats);
     assert!(s.bridge.soak2 && s.bridge.hearth2 && s.bridge.store2 && s.bridge.wake2 && s.uses7());
+    assert_eq!(fv_mind_lab::wild::bridge::NUT_LOAD_KJ, fv_mind_lab::wild::world::NUT_LOAD, "the storers' load is the world's");
     let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r4());
     assert!(!s.sw.wind2 && !s.sw.snow && !s.sw.soak2 && !s.sw.hearth2 && !s.sw.store2 && !s.sw.kin2 && !s.sw.lethal2 && !s.sw.wstats && !s.uses7());
     assert!(!s.bridge.soak2 && !s.bridge.hearth2 && !s.bridge.store2 && !s.bridge.wake2);
@@ -280,8 +281,8 @@ fn pinned() {
     assert_eq!(p[10].1, PIN_R5, "note 07 R5 pin (the arousal schedule)");
     assert_eq!(p[11].1, PIN_R5_COARSE, "note 07 R5 coarse pin");
 }
-const PIN_R5: u64 = 0x32d921f9189f21a7;
-const PIN_R5_COARSE: u64 = 0x565ec154593bf3b3;
+const PIN_R5: u64 = 0xac3903be45aa4536;
+const PIN_R5_COARSE: u64 = 0xe07f8d7051b4070e;
 const PIN_R4: u64 = 0x37f9779eaa6067e2;
 const PIN_R4_COARSE: u64 = 0x3e42cde379eff5d2;
 const PIN_R3: u64 = 0x5036cad8d469c7aa;

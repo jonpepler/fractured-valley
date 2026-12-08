@@ -299,8 +299,8 @@ small-world R5 runs are pinned and in the threads, resume and books tests;
 | `wind2` | world (scaffolding) | the region's wind is pulled back each 3 hours towards a seasonal mean (`WIND_MEAN`: about 3.3 m/s at midsummer, 5.7 at midwinter, more in rain), with storms now and then; inland 50° N means are 3–5 m/s, more on tops and in winter, gales a few days a year |
 | `snow` | world | below 0 °C what falls is snow, wetting a fifth as much as rain (`SNOW_WET`); no snow cover |
 | `soak2` | world and bridge | wading wets the legs only (`WADE_WET`); standing at water washes only when the air is 15 °C or more (`WASH_WARM`) |
-| `hearth2` | world and a hand-written practice (12.39) | a hut shelters its hearth (lighting sees a quarter of the wind); dead wood falls at a woodland's rate (`DEADWOOD_G`); fire-tenders bring wood to the home hearth, keep it stocked to `HEARTH_GOAL` and light it when out (`bridge::tend_home`); they leave the autumn store to others |
-| `store2` | world and bridge | "nuts are about" goes by each tree's last sighting close enough to judge (`MentalExt3::nuts_seen`); the store's goal counts what is put by (the larder's look shows it to storers); dried food is kept back only while it is being stored, so it stays edible after winter |
+| `hearth2` | world and a hand-written practice (12.39) | a hut shelters its hearth (lighting sees a quarter of the wind); dead wood falls at a woodland's rate (`DEADWOOD_G`); fire-tenders bring wood to the home hearth, keep it stocked to `HEARTH_GOAL` and light it when out (`bridge::tend_home`), by any daylight (`DAYLIGHT`); they leave the autumn store to others |
+| `store2` | world and bridge | "nuts are about" goes by each tree's last sighting close enough to judge (`MentalExt3::nuts_seen`); the store's goal counts what is put by (the larder's look shows it to storers); a load is gathered whole before it is taken home, by any daylight; dried food is kept back only while it is being stored, so it stays edible after winter |
 | `wake2` | world sense and bridge (12.44) | the body also senses which lethal limit is nearest (`BodyState::life_need`); a need within `LETHAL_HOURS` wakes a sleeper, or beats sleep, only if the mind knows a way to meet it within reach of the hours left (`Mind::knows_way`: a learnt place expecting the appetite's object, or a shelter for the cold) |
 | `kin2` | world rules and slots | an orphan's new carer must be within `KIN_NEAR`; with none, the child stays put; carrying a child costs its carer what walking costs the child's weight; a carried child is fed into its reserves; a newborn in a dead person's slot: others forget their expectations of seeing the slot's last owner at places and their sightings of the body (learnt links to its node are still kept) |
 | `wstats` | measures | the weather at the huts each hour, the region's wind, hearth hours lit, and where and how each person died |
@@ -309,4 +309,11 @@ small-world R5 runs are pinned and in the threads, resume and books tests;
 cargo run --release --example wild_weather -- SEED [DAYS] [old]   # a year's weather alone, by season
 cargo run --release --example wild_hearth -- R5 SEED DAYS        # hearths, tenders, wood near huts, who knows a way
 cargo run --release --example wild_gen -- RUN_DIR                 # with wstats: a weather, fire and deaths table too
+cargo run --release --example wild_cost -- CHECKPOINT [DAYS]        # µs a think against places in a map
+cargo run --release --example wild_tender -- CHECKPOINT [V] [HOURS] # one fire-tender, hour by hour
+cargo run --release --example wild_storer -- CHECKPOINT [V] [HOURS] # a village's storers, hour by hour
+cargo run --release --example wild_deaths -- CHECKPOINT [FROM_DAY]  # every death: cause, age, km from the hut, wet, asleep, reserves
 ```
+
+A bit-identical speed-up came with it: `Runtime::find` no longer builds every link of a node, so
+relinking a corrected place to every other place (most of a think in big maps) costs about half.

@@ -184,6 +184,9 @@ pub const WASH_WARM: i16 = 150;
 /// `hearth2`: tenders keep the home hearth stocked to this many kg, and fetch wood within
 /// `STORE_REACH` of home.
 pub const HEARTH_GOAL: i32 = 40;
+/// `hearth2`, `store2`: "by day" for the tenders' and storers' practices: any daylight (light
+/// level, 0..1000). The older practices' 300 left an overcast winter day only an hour or two.
+pub const DAYLIGHT: i32 = 100;
 
 /// 12.38: how aroused this mind is now (0..1000) and in what situation, from its own state and
 /// senses only: the mind's arousal and stress, how pressing its needs are, a creature with fangs
@@ -809,7 +812,7 @@ fn tend_home(v: &mut Villager, act: Act, f: &Feed) -> Act {
         return if at { if glow == 0 { Act::LightFire(hh) } else { Act::Tend(hh) } } else { Act::WalkTo(hh) };
     }
     if at && glow == 0 && stack > 0 { m.stats.chores += 1; return Act::LightFire(hh); }
-    if f.light.level < 300 || stack >= HEARTH_GOAL { return act; }
+    if (f.light.level as i32) < DAYLIGHT || stack >= HEARTH_GOAL { return act; }
     let bare = &v.ext3.bare;
     let ok = |k: &Known| bare.binary_search_by_key(&k.h, |x| x.0).map_or(true, |q| day >= bare[q].1 + 3);
     let wood = |k: &&Known| k.fixed && k.look.stuff == Stuff::Wood && k.look.size >= 4 && dist(k.x - home.0, k.y - home.1) <= STORE_REACH;
@@ -837,11 +840,22 @@ fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool) -> Act {
     let seen = &v.ext3.nuts_seen;
     let larder = |k: &&Known| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 1 && k.id == crate::village::runs::BUSH0;
     if f.body.nuts_kj > 0 {
+        // (`store2`: a load is gathered whole, a mouthful a tick, while a tree in reach has nuts
+        // and there is daylight; only then is it taken home. The first version took each
+        // mouthful home as soon as the mind's next think came.)
+        if two && (f.body.nuts_kj as i32) < NUT_LOAD_KJ && (f.light.level as i32) >= DAYLIGHT {
+            let home = (ORIGIN * CELL, ORIGIN * CELL);
+            if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= 20 && k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 3 && k.look.fruit.is_some_and(|x| x > 0) && dist(k.x - home.0, k.y - home.1) <= STORE_REACH).min_by_key(|k| (k.secs, k.h)) {
+                m.stats.chores += 1;
+                return Act::PickUp(k.h);
+            }
+        }
         let Some(ld) = m.known.iter().filter(larder).min_by_key(|k| (!k.view, k.secs, k.h)) else { return act };
         m.stats.chores += 1;
         return if ld.view && (ld.secs as i64) <= 20 { Act::PutDown } else { Act::WalkTo(ld.h) };
     }
-    if f.light.level < 300 { return act; }
+    // (`store2`: "by day" is any daylight, `DAYLIGHT`, as a short, overcast autumn day still is.)
+    if (f.light.level as i32) < if two { DAYLIGHT } else { 300 } { return act; }
     // (`store2`: what is put by for winter counts towards the goal.)
     if m.known.iter().filter(larder).any(|k| k.look.fruit.is_some_and(|x| x as i32 + if two { k.look.water.unwrap_or(0) as i32 } else { 0 } >= STORE_GOAL)) { return act; }
     // (Nut trees within reach of home only: a day's gathering, and home by night.)
@@ -865,6 +879,8 @@ fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool) -> Act {
 /// uses nut trees within this many felt seconds' walk of home (about 5 km).
 pub const STORE_GOAL: i32 = 6_000;
 pub const STORE_REACH: i64 = 4_000;
+/// `store2`: a full load of nuts (kJ), as the world's `NUT_LOAD` (the bridge names no world module).
+pub const NUT_LOAD_KJ: i32 = 30_000;
 
 /// Carrying water home (a hand-written practice, note 03; today's minds have no idea of carrying):
 /// a water-carrier with an empty skin, by day, fills it at water within reach, or, when idle and
