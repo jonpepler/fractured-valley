@@ -77,6 +77,8 @@ impl Setup {
     /// Does this mode use note 04's added state (saved in checkpoints only then)?
     /// Does this mode use note 06's added state (births, winter; saved only then)?
     pub fn uses6(&self) -> bool { self.sw.births || self.sw.winter }
+    /// Does this mode use note 07's added state (measures, the storers' and tenders' memory)?
+    pub fn uses7(&self) -> bool { self.sw.wstats || self.bridge.store2 || self.bridge.hearth2 }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
@@ -113,6 +115,14 @@ impl Setup {
                 "bfast" => s.sw.bfast = true,
                 "winter" => { s.sw.winter = true; s.bridge.winter = true; }
                 "rest3" => { s.rest3 = true; s.sw.lethal = true; s.bridge.lethal = true; }
+                "wind2" => s.sw.wind2 = true,
+                "snow" => s.sw.snow = true,
+                "soak2" => { s.sw.soak2 = true; s.bridge.soak2 = true; }
+                "hearth2" => { s.sw.hearth2 = true; s.bridge.hearth2 = true; }
+                "store2" => { s.sw.store2 = true; s.bridge.store2 = true; }
+                "wake2" => { s.sw.lethal2 = true; s.bridge.wake2 = true; }
+                "kin2" => s.sw.kin2 = true,
+                "wstats" => s.sw.wstats = true,
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
@@ -262,12 +272,21 @@ pub const FIXES6: &str = "births+winter+rest3";
 pub const CAP4: &str = "cap220";
 pub fn r4() -> String { format!("{}+{FIXES6}+{CAP4}", r3()) }
 pub fn r4_coarse() -> String { format!("{}+{FIXES6}+{CAP4}", r3_coarse()) }
+/// Note 07's fixes (12.44, the review of note 06), each a mode part: a realistic wind (`wind2`),
+/// snow below freezing (`snow`), no washing in the cold and wading wetting only the legs
+/// (`soak2`), hearths sheltered by their huts and fire-tenders bringing wood home (`hearth2`), the
+/// winter store's trigger and goal and dried food edible after winter (`store2`), a deadly need
+/// waking a sleeper only with a known way to meet it (`wake2`), children and reused slots
+/// (`kin2`), and measures (`wstats`). **R5** is R4 + these; `R5C` on the coarse tick.
+pub const FIXES7: &str = "wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats";
+pub fn r5() -> String { format!("{}+{FIXES7}", r4()) }
+pub fn r5_coarse() -> String { format!("{}+{FIXES7}", r4_coarse()) }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), _ => return label.to_string() };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), _ => return label.to_string() };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 
@@ -462,6 +481,13 @@ impl Sim {
             let age = d as i32 - self.w.ext3.born[i];
             let r = world::DeathRec { day: d, uid: self.w.ext3.uid[i], slot: i as u32, cause: c.ix() as u8, age, village: if b.wanderer { u8::MAX } else { b.village } };
             self.w.ext3.deaths.push(r); self.w.ext3.logged[i] = true;
+            // (`wstats`: where and how.)
+            if self.w.sw.wstats {
+                let b = &self.w.bodies[i];
+                let hut = &self.w.places[self.w.huts[(b.village as usize).min(self.w.huts.len() - 1)].0];
+                let at = world::DeathAt { dist_m: dist((b.x - hut.x) as i64, (b.y - hut.y) as i64) as i32, wet: b.wet, asleep: b.asleep, fat_mj: (b.fat / 1_000_000) as i32 };
+                self.w.ext4.died_at.push(at);
+            }
         }
         let day = self.w.day();
         if day == self.w.ext3.day_done { return; }
@@ -531,6 +557,9 @@ impl Sim {
             if k == slot || !self.w.bodies[k].alive { continue; }
             let (w0, t0) = if k == mother { (KIN_WARM, KIN_TRUST) } else if self.home[k] == v { (self.folk[k].p.rel[mother].base_w, KIN_TRUST * 3 / 4) } else { (0, 500) };
             forget(&mut self.folk[k], slot, old_face, new_face, w0, t0, self.home[k] == v);
+            // (`kin2`: and what it expected of the slot's last owner at places, and its sightings of
+            // the body.)
+            if self.setup.sw.kin2 { forget_more(&mut self.folk[k], slot, old_face); }
         }
         // The slot's measures start afresh (what they held is kept in the totals).
         let m = &mut self.meas;
@@ -618,6 +647,18 @@ fn forget(v: &mut Villager, j: usize, old_face: u32, new_face: u32, warm: i32, t
         }
     }
     if let Some(q) = v.scene.people.get_mut(j) { q.away = true; q.asleep = false; }
+}
+
+/// Note 07 (`kin2`): forget, too, the expectations at every place of seeing the slot's last owner
+/// (its kind is the slot's), and what I knew of its body (a sighting by its face). Links the mind
+/// learnt to or from its node for the slot are still kept (a known shortcut: removing them would
+/// renumber link keys held elsewhere in the mind).
+fn forget_more(v: &mut Villager, j: usize, old_face: u32) {
+    let kind = pw::person_kind(j);
+    for e in v.p.m.expect.iter_mut() {
+        for a in [false, true] { if let Some(x) = e.get_mut(key(kind, a)) { *x = 0; } }
+    }
+    v.mental.known.retain(|k| !(k.look.stuff == Stuff::Skin && k.look.face == old_face));
 }
 
 /// Map `f` over 0..n on `threads` threads in `order`; results in index order.
@@ -834,6 +875,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
             if let Some(c) = camp { m.store.add_link(t, c, lt::ASSOC, NIGHT_SEED, 0); }
         }
     }
-    Villager { p, scene: fw, mental: mental_st, ext2 }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default() }
 }
 

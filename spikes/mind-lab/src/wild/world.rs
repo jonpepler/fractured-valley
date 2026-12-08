@@ -192,8 +192,25 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// rest (`sense::BodyState::life_h`).
     pub births: bool, pub winter: bool, pub lethal: bool,
     /// A test knob (`bfast`): births by a daily chance of 1 in 2, so tests see them in a day.
-    pub bfast: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false } } }
+    pub bfast: bool,
+    /// Long-sims note 07 (12.44: the review of note 06), each off by default and hashed only when on:
+    /// `wind2`: the region's wind is pulled back each 3 hours towards a seasonal mean (`WIND_MEAN`:
+    /// about 3.5 m/s at midsummer, 5.5 m/s at midwinter, more in rain), with storms now and then,
+    /// instead of a random walk that drifted to the cap.
+    /// `snow`: below 0 °C at a patch, what falls is snow, which wets a body a fifth as much as rain
+    /// (and hardly damps tinder or a hearth).
+    /// `soak2`: wading wets the legs only (wetness rises to `WADE_WET` at most), not a full soak.
+    /// `hearth2`: a village's hearth is sheltered by its hut: lighting it sees a quarter of the
+    /// wind (with the hand-written practice of fire-tenders bringing wood home, in the bridge).
+    /// `store2`: dried food is kept for winter only while it is being stored (`dried_season`); after
+    /// winter it stays edible; the larder's look shows what is kept (`Look::water`) to the storers.
+    /// `kin2`: a carried child's new carer must be near (`KIN_NEAR`); with none, the child stays
+    /// where it is; carrying a child costs its carer what walking costs the child's weight; a
+    /// carried child is fed into its reserves too (towards `KID_FAT` per mille of its size).
+    /// `lethal2`: the body's senses also say which lethal limit is nearest (`BodyState::life_need`).
+    /// `wstats`: measures only (weather at the huts each hour, hearths lit, where people died).
+    pub wind2: bool, pub snow: bool, pub soak2: bool, pub hearth2: bool, pub store2: bool, pub kin2: bool, pub lethal2: bool, pub wstats: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -210,6 +227,7 @@ impl Hash for Switches {
         if self.winter { 0x24u8.hash(h); }
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
+        for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e)] { if on { tag.hash(h); } }
     }
 }
 
@@ -305,6 +323,27 @@ impl Hash for Ext3 {
 }
 pub const NOBODY: u32 = u32::MAX;
 
+/// Note 07: where and how a person died (`wstats`, one a death in `Ext3::deaths`, in order):
+/// metres from its village's hut, wetness, asleep, reserves (MJ).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct DeathAt { pub dist_m: i32, pub wet: i32, pub asleep: bool, pub fat_mj: i32 }
+/// State note 07's switches add (measures, `wstats`). Empty unless a mode uses it, and then hashed.
+/// Running totals, sampled each hour: the region's wind by whole m/s (0..=30), and at each hut's
+/// patch (in the open) the wind (dm/s), the air (tenths of °C), hours with rain and with snow,
+/// hours with a gale (17 m/s or more); hours each village's hearth burnt; where people died.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ext4 {
+    pub wind_hist: Vec<u32>, pub hut_wind: i64, pub hut_temp: i64, pub hut_n: i64, pub rain_h: u32, pub snow_h: u32, pub gale_h: u32, pub frost_h: u32,
+    pub lit_h: Vec<u32>, pub died_at: Vec<DeathAt>,
+}
+impl Hash for Ext4 {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        if *self == Ext4::default() { return; }
+        0xeau8.hash(h);
+        (&self.wind_hist, self.hut_wind, self.hut_temp, self.hut_n, self.rain_h, self.snow_h, self.gale_h, self.frost_h, &self.lit_h, &self.died_at).hash(h);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct World {
     pub seed: u64,
@@ -335,6 +374,7 @@ pub struct World {
     pub ext: Ext,
     pub ext2: Ext2,
     pub ext3: Ext3,
+    pub ext4: Ext4,
 }
 
 pub const BUCKET: i32 = 8;
@@ -413,7 +453,8 @@ impl World {
         let weather = Weather { block: 0, wet: false, rain: 0, wind_from: 3072, wind: 40, cloud: 300, snap: 0, dry: 300, ground: 700 };
         let ext2 = Ext2 { herd_tired: if sw.hunt2 { vec![0; herds.len()] } else { vec![] }, ..Ext2::default() };
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
-            weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() } }
+            weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
+            ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() } }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -521,7 +562,8 @@ impl World {
         let c = self.ext3.carer[i];
         if c != NOBODY && self.bodies[c as usize].alive && self.adult(c as usize) { return c; }
         let (x, y, v) = (self.bodies[i].x, self.bodies[i].y, self.bodies[i].village);
-        let best = (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == v && self.adult(j))
+        let near = |j: usize| !self.sw.kin2 || dist((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64) <= KIN_NEAR;
+        let best = (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == v && self.adult(j) && near(j))
             .min_by_key(|&j| (!self.ext3.female[j], dist((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64), j));
         let c = best.map_or(NOBODY, |j| j as u32);
         self.ext3.carer[i] = c;
@@ -555,12 +597,25 @@ impl World {
             b.dry -= ml; b.drunk += ml as i64;
             let x = &mut self.ext3;
             x.given_j += j; x.got_j += j; x.given_ml += ml as i64; x.got_ml += ml as i64;
+            // (`kin2`: once its short-term store is half full, a child is fed into its reserves too,
+            // more slowly, towards a store for its size, while its carer keeps `KID_FEED_FLOOR`.)
+            if self.sw.kin2 && self.bodies[i].fed >= FED_CAP / 2 {
+                let want = (KID_FAT_FULL * size / 1000 - self.bodies[i].fat).max(0).min(NURSE_J / 4 * size / 1000);
+                let cb = &self.bodies[c];
+                let k = want.min((cb.fed + cb.fat - KID_FEED_FLOOR).max(0));
+                if k > 0 {
+                    let cb = &mut self.bodies[c];
+                    let from_fed = k.min(cb.fed); cb.fed -= from_fed; cb.fat -= k - from_fed; cb.burnt_j += k;
+                    let b = &mut self.bodies[i]; b.fat += k; b.eaten += k;
+                    self.ext3.given_j += k; self.ext3.got_j += k;
+                }
+            }
         }
     }
     /// `winter` (a labelled world rule: the winter store is kept for winter): the dried food in
     /// larder `p` that can't be eaten yet, outside `winter_season` (kJ; 0 otherwise).
     pub fn kept(&self, p: usize) -> i32 {
-        match self.places[p].what { What::Larder(v) if self.sw.winter && !winter_season(self.doy()) => self.ext3.dried.get(v as usize).copied().unwrap_or(0).min(self.places[p].amount as i64) as i32, _ => 0 }
+        match self.places[p].what { What::Larder(v) if self.sw.winter && !winter_season(self.doy()) && (!self.sw.store2 || dried_season(self.doy())) => self.ext3.dried.get(v as usize).copied().unwrap_or(0).min(self.places[p].amount as i64) as i32, _ => 0 }
     }
     /// The births book (must be 0): what carers gave less what children got.
     pub fn birth_gap(&self) -> (i64, i64) { (self.ext3.given_j - self.ext3.got_j, self.ext3.given_ml - self.ext3.got_ml) }
@@ -640,6 +695,12 @@ impl World {
         let climb = tr.height[patch] as i32 - tr.height[tr.idx(ux, uy)] as i32;
         (self.weather.rain * (1000 + climb * 8).clamp(250, 2500) / 1000).min(1000)
     }
+    /// Note 07 (`snow`): how much what falls at a patch wets (per mille): rain as `rain_at`; below
+    /// 0 °C it is snow, wetting `SNOW_WET` per mille as much.
+    pub fn wetting_at(&self, patch: usize) -> i32 {
+        let r = self.rain_at(patch);
+        if self.sw.snow && r > 0 && self.temp_dc(patch) < 0 { r * SNOW_WET / 1000 } else { r }
+    }
     fn weather_step(&mut self) {
         let b = self.t / (3 * HOUR);
         if b == self.weather.block { return; }
@@ -656,7 +717,16 @@ impl World {
         let drift = r(3, 801) - 400;
         let back = (3072 - self.weather.wind_from + 2048).rem_euclid(4096) - 2048;
         self.weather.wind_from = (self.weather.wind_from + drift + back / 6).rem_euclid(4096);
-        self.weather.wind = (self.weather.wind + r(4, 41) - 20 + if self.weather.wet { 6 } else { -3 }).clamp(5, 160);
+        if self.sw.wind2 {
+            // (`wind2`: pulled a quarter of the way back to the season's mean each 3 hours, with
+            // a random push; now and then a storm, mostly in winter.)
+            let mean = WIND_MEAN.0 - WIND_MEAN.1 * summer(doy) / 1000 + if self.weather.wet { WIND_WET } else { 0 };
+            let w = self.weather.wind;
+            let storm = if r(9, 1000) < if summer(doy) < 0 { 8 } else { 3 } { 60 + r(10, 80) } else { 0 };
+            self.weather.wind = (w + (mean - w) / 4 + r(4, 31) - 15 + storm).clamp(0, 300);
+        } else {
+            self.weather.wind = (self.weather.wind + r(4, 41) - 20 + if self.weather.wet { 6 } else { -3 }).clamp(5, 160);
+        }
         self.weather.cloud = if self.weather.wet { 850 + r(5, 150) } else { r(5, 650) };
         // Cold snaps: in winter, now and then, for two to six days.
         if self.sw.snaps {
@@ -926,6 +996,8 @@ impl World {
         let mut said: Vec<Sound> = vec![];
         for (i, d) in dos.iter_mut().enumerate() {
             let Some(d) = d.take() else { continue };
+            // (`kin2`: a carried child with nobody near to carry it stays where it is.)
+            if self.sw.kin2 && self.carried(i) && (self.ext3.carer[i] == NOBODY || !self.bodies[self.ext3.carer[i] as usize].alive) { let b = &mut self.bodies[i]; if b.alive { b.act = Act::Stay; b.asleep = false; } continue; }
             if self.sw.births && self.carried(i) && self.ext3.carer[i] != NOBODY && self.bodies[self.ext3.carer[i] as usize].alive {
                 // (A carried child goes where it is carried; it can still cry out.)
                 let b = &self.bodies[i];
@@ -1064,10 +1136,12 @@ impl World {
     }
     fn moved_to(&mut self, i: usize, bx: i32, by: i32, nx: i32, ny: i32) -> i64 {
         let tr = &self.terrain;
+        let soak2 = self.sw.soak2;
         let b = &mut self.bodies[i];
         b.moved.0 += (nx - bx) as i64; b.moved.1 += (ny - by) as i64;
         b.x = nx; b.y = ny;
-        if tr.water[tr.patch_of(nx, ny)] == 1 { b.wet = (b.wet + 40).min(1000); }
+        // (`soak2`: wading wets the legs, not the whole body.)
+        if tr.water[tr.patch_of(nx, ny)] == 1 { b.wet = if soak2 { b.wet.max((b.wet + 40).min(WADE_WET)) } else { (b.wet + 40).min(1000) }; }
         if let Act::Walk { bearing: br, secs } = b.act { b.act = Act::Walk { bearing: br, secs: secs.saturating_sub(SUB as u32) }; }
         dist((nx - bx) as i64, (ny - by) as i64)
     }
@@ -1207,8 +1281,10 @@ impl World {
                 if kind == 4 && !self.places[p].lit {
                     // Striking a spark or blowing on embers: whether it catches is the world's.
                     let pl = &self.places[p];
-                    let rain = self.rain_at(pl.patch as usize);
+                    let rain = if self.sw.snow { self.wetting_at(pl.patch as usize) } else { self.rain_at(pl.patch as usize) };
                     let wind = self.wind_at(pl.patch as usize, 0);
+                    // (`hearth2`: the hut shelters its hearth from the wind.)
+                    let wind = if self.sw.hearth2 { wind / 4 } else { wind };
                     let embers = self.t.saturating_sub(pl.out_at) < HOUR;
                     let tinder = (rain * 6 / 10 + self.bodies[i].wet / 4 + wind * 3).clamp(0, 900);
                     let odds = if pl.amount < 300 { 0 } else if embers { 950 - tinder / 3 } else { 800 - tinder };
@@ -1259,9 +1335,12 @@ impl World {
         let p = tr.patch_of(self.bodies[i].x, self.bodies[i].y);
         let temp = self.temp_dc(p);
         let rain = self.rain_at(p);
+        let wetting = if self.sw.snow { self.wetting_at(p) } else { rain };
         let wind = self.wind_at(p, 0);
         let sky = self.sky();
         let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
+        // (`kin2`: carrying a child costs what walking costs its weight.)
+        let kid_w: i64 = if self.sw.kin2 && walked > 0 { (0..self.bodies.len()).filter(|&j| self.ext3.carer[j] == i as u32 && self.bodies[j].alive && self.carried(j)).map(|j| 280 * self.size(j) / 1000).sum() } else { 0 };
         let sheltered = self.huts.iter().any(|&(h, _)| { let q = &self.places[h]; dist((q.x - bx) as i64, (q.y - by) as i64) <= SHELTER_M as i64 });
         let hearth_w: i64 = self.places[self.made0..].iter().filter(|q| matches!(q.what, What::Hearth(_)) && q.lit).map(|q| {
             let d = dist((q.x - bx) as i64, (q.y - by) as i64);
@@ -1272,6 +1351,7 @@ impl World {
         let running = matches!(b.act, Act::Flee { run: true, .. }) && walked > 0;
         let mut m: i64 = if b.asleep { 70 } else if running { 650 } else if walked > 0 { 280 } else { 95 };
         if b.carry > 0 && walked > 0 { m += 60; }
+        m += kid_w;
         if b.core < 36_800 { m += ((36_800 - b.core) as i64 * 600 / 1000).min(300); }
         let (air, wind) = if sheltered { (temp + 40, 0) } else { (temp, wind) };
         // Conductance of a clothed body (mW/K): more in wind, half as much again soaked.
@@ -1295,7 +1375,7 @@ impl World {
         let loss_ml = ((7 + sweat + if running { 10 } else if walked > 0 { 3 } else { 0 }) as i64 * sw / 1000) as i32;
         b.dry += loss_ml; b.lost += loss_ml as i64;
         // Wet, dirt, pain.
-        if !sheltered && rain > 0 { b.wet = (b.wet + rain / 20).min(1000); }
+        if !sheltered && wetting > 0 { b.wet = (b.wet + wetting / 20).min(1000); }
         b.wet = (b.wet - 8 - (wind / 10) - (hearth_w / 20) as i32).max(0);
         b.dirt = (b.dirt + (4 * walked / PATCH as i64) as i32 - if rain > 300 { 2 } else { 0 }).clamp(0, 1000);
         b.pain = b.pain * 9 / 10;
@@ -1314,7 +1394,7 @@ impl World {
         for k in self.made0..self.places.len() {
             if !matches!(self.places[k].what, What::Hearth(_)) || !self.places[k].lit { continue; }
             let patch = self.places[k].patch as usize;
-            let rain = self.rain_at(patch);
+            let rain = if self.sw.snow { self.wetting_at(patch) } else { self.rain_at(patch) };
             let gust = self.wind_at(patch, roll(self.seed, self.t, k as u64, 0x6a5, SUBS));
             let pl = &mut self.places[k];
             let g = pl.amount.min(80);
@@ -1341,6 +1421,7 @@ impl World {
         let dawn_t = { let mut w2 = self.t; w2 -= w2 % DAY_S; w2 + 5 * HOUR };
         let snap = self.weather.snap > 0;
         let summer = summer(doy);
+        let hearth2 = self.sw.hearth2;
         for k in 0..self.made0 {
             let pl = &self.places[k];
             if let What::Plant(s) = pl.what {
@@ -1361,7 +1442,10 @@ impl World {
                 else { pl.amount = pl.amount * 7 / 10; }
             } else if self.places[k].what.wood() {
                 let pl = &mut self.places[k];
-                pl.amount = (pl.amount + if pl.what == What::Wood { 2_000 } else { 400 }).min(pl.cap);
+                // (`hearth2`, scaffolding: dead wood falls at a woodland's rate, about 1–4 t a
+                // hectare a year, so a wood patch gives `DEADWOOD_G` a day and a lone tree a fifth.)
+                let g = if hearth2 { if pl.what == What::Wood { DEADWOOD_G } else { DEADWOOD_G / 5 } } else if pl.what == What::Wood { 2_000 } else { 400 };
+                pl.amount = (pl.amount + g).min(pl.cap);
             }
         }
         for k in self.made0..self.places.len() {
@@ -1395,8 +1479,38 @@ impl World {
             }
         }
     }
+    /// Note 07 (`wstats`, measures): the hour's weather at the region and at each hut's patch (in
+    /// the open), and which hearths burn.
+    fn weather_stats(&mut self) {
+        let wr = (self.weather.wind / 10).clamp(0, 30) as usize;
+        self.ext4.wind_hist[wr] += 1;
+        if self.weather.wind >= 170 { self.ext4.gale_h += 1; }
+        for v in 0..self.huts.len() {
+            let (h, hh) = self.huts[v];
+            let p = self.places[h].patch as usize;
+            let (w, t, r) = (self.wind_at(p, 0), self.temp_dc(p), self.rain_at(p));
+            let x = &mut self.ext4;
+            x.hut_wind += w as i64; x.hut_temp += t as i64; x.hut_n += 1;
+            if r > 0 { if self.sw.snow && t < 0 { x.snow_h += 1; } else { x.rain_h += 1; } }
+            if t < 0 { x.frost_h += 1; }
+            if self.places[hh].lit { self.ext4.lit_h[v] += 1; }
+        }
+    }
+    /// Note 07 (`lethal2`): which lethal limit is nearest at rest (as `life_hours`): 0 water, 1
+    /// energy, 2 the core's heat.
+    pub fn life_need(&self, i: usize) -> u8 {
+        let b = &self.bodies[i];
+        let size = self.size(i).max(1);
+        let sw = size.max(250);
+        let dry_ticks = ((DEAD_DRY as i64 * sw / 1000 - b.dry as i64).max(0)) * 1000 / (7 * sw);
+        let food_ticks = (b.fed + b.fat).max(0) * 1000 / (95 * TICK as i64 * size);
+        let net = 95 + 300 + b.skin_w as i64;
+        let cold_ticks = if net < 0 { (b.core - DEAD_COLD).max(0) as i64 * 7 / (-net * 8) } else { i64::MAX / 2 };
+        if dry_ticks <= food_ticks && dry_ticks <= cold_ticks { 0 } else if food_ticks <= cold_ticks { 1 } else { 2 }
+    }
     /// Once an hour: water that can run dry follows the groundwater, with a flush after rain.
     fn hourly(&mut self) {
+        if self.sw.wstats { self.weather_stats(); }
         let g = self.weather.ground;
         let wet = self.weather.wet;
         let day = self.day();
@@ -1555,7 +1669,7 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h);
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h);
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
@@ -1662,6 +1776,25 @@ pub const CARE_D: i32 = 3 * 365;
 pub const ADULT_D: i32 = 12 * 365;
 /// A lifespan (days): 55 to 80 years (foragers who reach adulthood mostly die at 55–80).
 pub fn lifespan(seed: u64, uid: u64) -> i32 { 55 * 365 + roll(seed, uid, 0, 0x11fe, 25 * 365) as i32 }
+/// Note 07 (`wind2`): the region's mean wind (dm/s) over the year: `WIND_MEAN.0` less
+/// `WIND_MEAN.1` per mille of `summer` (about 3.3 m/s at midsummer, 5.7 m/s at midwinter), and
+/// `WIND_WET` more while it rains. Inland at 50° N, mean 10 m winds are about 3–5 m/s in the
+/// lowlands, more on hills and in winter, and gales are a few days a year (DWD wind climatology;
+/// Met Office: inland England has under six gale days a year). The patch's exposure then scales
+/// it (0.3 in a hollow to 2.2 on an open top).
+pub const WIND_MEAN: (i32, i32) = (45, 12);
+pub const WIND_WET: i32 = 12;
+/// Note 07 (`snow`): snow wets this many per mille as much as rain.
+pub const SNOW_WET: i32 = 200;
+/// Note 07 (`soak2`): wading wets a body this much at most (its legs).
+pub const WADE_WET: i32 = 250;
+/// Note 07 (`hearth2`): dead wood a wood patch gives a day (g).
+pub const DEADWOOD_G: i32 = 15_000;
+/// Note 07 (`kin2`): a child's new carer is found within this many metres; a carried child's
+/// reserves are fed up to `KID_FAT_FULL` scaled by its size; carers keep `KID_FEED_FLOOR`.
+pub const KIN_NEAR: i64 = 2_000;
+pub const KID_FAT_FULL: i64 = 250_000_000;
+pub const KID_FEED_FLOOR: i64 = 120_000_000;
 /// Note 06 (`winter`): a load of nuts carried home (kJ; about 1.2 kg of nuts, 5 hours' gathering
 /// at nuts' rate); dried food spoils `DRIED_SPOIL` per mille a day; herds regrow a head every
 /// `WINTER_REGROW_DAYS` days in winter.

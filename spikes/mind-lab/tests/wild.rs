@@ -3,7 +3,7 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, NOTE3, R, R_PARTS};
 use fv_mind_lab::wild::world::Cause;
 use fv_mind_lab::wild::world::TICK;
 
@@ -18,6 +18,35 @@ fn r_modes() -> [String; 5] { [format!("{MODE}+{R_PARTS}"), format!("{MODE}+{R_P
 /// Note 06's R4 in the small world, both schedules: 24 person slots, and births by a daily chance
 /// of 1 in 2 (`bfast`) so a day sees some.
 fn r4_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+cap24+bfast")] }
+/// Note 07's R5 in the small world, both schedules, as R4's.
+fn r5_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+cap24+bfast")] }
+
+#[test]
+fn r5_is_r4_and_its_parts() {
+    assert_eq!(fv_mind_lab::wild::sim::r5(), format!("{}+{FIXES7}", fv_mind_lab::wild::sim::r4()));
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r5());
+    assert!(s.sw.wind2 && s.sw.snow && s.sw.soak2 && s.sw.hearth2 && s.sw.store2 && s.sw.kin2 && s.sw.lethal2 && s.sw.wstats);
+    assert!(s.bridge.soak2 && s.bridge.hearth2 && s.bridge.store2 && s.bridge.wake2 && s.uses7());
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r4());
+    assert!(!s.sw.wind2 && !s.sw.snow && !s.sw.soak2 && !s.sw.hearth2 && !s.sw.store2 && !s.sw.kin2 && !s.sw.lethal2 && !s.sw.wstats && !s.uses7());
+    assert!(!s.bridge.soak2 && !s.bridge.hearth2 && !s.bridge.store2 && !s.bridge.wake2);
+}
+
+#[test]
+fn wind_stays_near_its_season_and_snow_falls() {
+    // Note 07 (`wind2`, `snow`): a year of the region's weather alone. The old wind drifted to its
+    // cap (16 m/s); the new one keeps near 3–6 m/s, more in winter, with gales now and then.
+    use fv_mind_lab::wild::world::{Switches, World, DAY_S};
+    let mut w = World::build(1, Switches { wind2: true, snow: true, wstats: true, fire: false, ..Switches::default() }, (300, 240));
+    for _ in 0..365 * DAY_S / TICK { w.step(&mut [], &mut |_, _| None); }
+    let x = &w.ext4;
+    let n: u32 = x.wind_hist.iter().sum();
+    let mean = x.wind_hist.iter().enumerate().map(|(k, &c)| (k as u64 * 10 + 5) * c as u64).sum::<u64>() / n as u64;
+    assert!((30..=70).contains(&mean), "a mean region wind of {mean} dm/s");
+    assert!(x.gale_h < 24 * 20, "{} gale hours", x.gale_h);
+    assert!(x.wind_hist[16..].iter().sum::<u32>() < n / 50, "rarely at the old cap");
+    assert!(x.snow_h > 0 && x.rain_h > x.snow_h, "snow in winter ({}), rain more often ({})", x.snow_h, x.rain_h);
+}
 
 #[test]
 fn r4_is_r3_and_its_parts() {
@@ -73,6 +102,7 @@ fn the_same_on_any_threads_and_orders() {
     let mut ms = vec![format!("{MODE}+{NOTE3}"), format!("{MODE}+{NOTE3}+arousal")];
     ms.extend(r_modes());
     ms.extend(r4_modes());
+    ms.extend(r5_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -86,6 +116,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     let mut modes = vec![MODE.to_string(), format!("{MODE}+events"), format!("{MODE}+{NOTE3}"), format!("{MODE}+{NOTE3}+arousal")];
     modes.extend(r_modes());
     modes.extend(r4_modes());
+    modes.extend(r5_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -144,7 +175,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes() {
+    for m in r4_modes().into_iter().chain(r5_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -161,15 +192,23 @@ fn books_balance_and_the_world_moves() {
 fn births_take_free_slots_and_resume_exactly() {
     // R4 with no spare slots: two founders die at once and one is due to die of old age, so
     // births must reuse dead people's slots. A run saved after births resumes exactly.
-    let mode = format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+bfast");
+    // (And R5, whose `kin2` also clears others' expectations of the slot's last owner.)
+    for mode in [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+bfast")] {
     let id: Vec<usize> = (0..small(&mode).people()).collect();
     let start = |s: &mut Sim| {
         for i in [2, 5] { s.w.bodies[i].alive = false; s.w.bodies[i].died = Some((0, Cause::Cold)); }
         let a = s.w.age(7); s.w.ext3.life[7] = a;
     };
     let mut a = small(&mode); start(&mut a);
+    let old_faces: Vec<u32> = [2, 5, 7].iter().map(|&i| a.w.bodies[i].face).collect();
     ticks(&mut a, 700, 1, &id);
     let x = &a.w.ext3;
+    if mode.contains("kin2") {
+        // Nobody alive still holds a sighting of a body whose slot a newborn took.
+        let reused: Vec<u32> = [2usize, 5, 7].iter().zip(&old_faces).filter(|(i, _)| x.births.iter().any(|b| b.slot as usize == **i)).map(|(_, &f)| f).collect();
+        assert!(!reused.is_empty());
+        for (i, v) in a.folk.iter().enumerate() { if a.w.bodies[i].alive { assert!(!v.mental.known.iter().any(|k| reused.contains(&k.look.face) && k.look.face != 0), "{i} still knows a dead body"); } }
+    }
     assert!(x.deaths.iter().any(|d| d.slot == 7 && d.cause == Cause::Old.ix() as u8), "old age");
     assert!(x.births.iter().any(|b| [2, 5, 7].contains(&b.slot)), "a birth took a dead person's slot: {:?}", x.births);
     assert!(x.births.iter().all(|b| b.gap_links == 0), "a child starts with its mother's general beliefs");
@@ -182,7 +221,8 @@ fn births_take_free_slots_and_resume_exactly() {
     let mut l = load(&bytes).expect("loads");
     assert_eq!(save(&mut l.sim, &[]), bytes);
     ticks(&mut l.sim, 300, 2, &id);
-    assert_eq!(l.sim.state_hash(), a.state_hash(), "resumed against unbroken");
+    assert_eq!(l.sim.state_hash(), a.state_hash(), "{mode}: resumed against unbroken");
+    }
 }
 
 #[test]
@@ -233,7 +273,15 @@ fn pinned() {
     for part in FIXES6.split('+').chain(["births+cap24", "births+bfast"]) { assert_ne!(run(&format!("{r3}+{part}")), base, "{part} is hashed when on"); }
     assert_eq!(p[8].1, PIN_R4, "note 06 R4 pin (the arousal schedule)");
     assert_eq!(p[9].1, PIN_R4_COARSE, "note 06 R4 coarse pin");
+    // Note 07's parts (on R4), each hashed when on.
+    let r4 = format!("{r3}+{FIXES6}+cap24+bfast");
+    let base = run(&r4);
+    for part in FIXES7.split('+') { assert_ne!(run(&format!("{r4}+{part}")), base, "{part} is hashed when on"); }
+    assert_eq!(p[10].1, PIN_R5, "note 07 R5 pin (the arousal schedule)");
+    assert_eq!(p[11].1, PIN_R5_COARSE, "note 07 R5 coarse pin");
 }
+const PIN_R5: u64 = 0x32d921f9189f21a7;
+const PIN_R5_COARSE: u64 = 0x565ec154593bf3b3;
 const PIN_R4: u64 = 0x37f9779eaa6067e2;
 const PIN_R4_COARSE: u64 = 0x3e42cde379eff5d2;
 const PIN_R3: u64 = 0x5036cad8d469c7aa;

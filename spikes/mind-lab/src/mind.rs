@@ -963,6 +963,24 @@ impl<S: Store> Mind<S> {
     /// appetites when the species has a second (stage 5).
     /// Note 06 (`Config::lethal_wakes`): is the body within `LETHAL_HOURS` of a lethal limit?
     pub fn lethal_near(&self) -> bool { self.cfg.lethal_wakes && (self.life_h as i32) < LETHAL_HOURS }
+    /// Long sims, note 07 (12.44): does this mind know a way to meet a need, one it believes it
+    /// can reach within `hours` from cell (x, y)? The need is an appetite (0: `Roles::food`'s,
+    /// 1: `Roles::food2`'s) or the body's heat (2), met by a kind that can be slept in (shelter).
+    /// A way is a learnt place where the mind expects (at least `IGNORE_BELOW`) a kind that meets
+    /// it, not noted empty there (`Config::empty_memory`), within `hours` of walking at a cell a
+    /// coarse tick (4 felt minutes). The same rule for every need: only what answers it differs,
+    /// and that is the species' own (an appetite's object, a shelter).
+    pub fn knows_way(&self, need: u8, hours: u16, x: i32, y: i32) -> bool {
+        let want = match need { 0 => self.roles.food, 1 => self.roles.food2, _ => u32::MAX };
+        let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| if need >= 2 { self.kinds[k].shelter } else { want != u32::MAX && self.kinds[k].concept == want && self.kinds[k].edible }).collect();
+        if kinds.is_empty() { return false; }
+        let reach = hours as i64 * 15;
+        let mem = self.cfg.empty_memory;
+        self.learnt_places().iter().any(|&(pi, px, py)| {
+            (dist(px, py, x, y) as i64) <= reach
+                && kinds.iter().any(|&k| self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !(mem && need < 2 && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - px).abs().max((e.2 - py).abs()) <= self.geo.place_radius)))
+        })
+    }
     pub fn appetite(&self, b: &Body) -> i32 { if self.roles.hunger2 == u32::MAX { b.hunger } else { b.hunger.max(b.hunger2) } }
     /// Stage 5: the drive a food-tagged node answers: the second appetite for the second food (its
     /// concept, and the things the mind knows as instances of it), the first for everything else.

@@ -48,6 +48,10 @@ fn main() {
     let mut prev_alive = 0usize;
     let mut last: Option<Sim> = None;
     let mut gaps_now: Vec<(u32, u32, i32, i32, i32)> = vec![];
+    // Note 07 (`wstats`): the weather and fire table, printed after the first.
+    let mut wx: Vec<String> = vec![];
+    let mut prev4: Option<fv_mind_lab::wild::world::Ext4> = None;
+    let mut deaths_seen = 0usize;
     for (day, path) in &cks {
         let bytes = std::fs::read(path).unwrap();
         let s = load(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display())).sim;
@@ -100,8 +104,39 @@ fn main() {
                 gaps_now.push((*day, x.uid[i], s.w.age(i), gl, gp));
             }
         }
+        if s.w.sw.wstats {
+            let x4 = &s.w.ext4;
+            let p4 = prev4.clone().unwrap_or(fv_mind_lab::wild::world::Ext4 { wind_hist: vec![0; x4.wind_hist.len()], lit_h: vec![0; x4.lit_h.len()], ..Default::default() });
+            let h: Vec<u32> = x4.wind_hist.iter().zip(p4.wind_hist.iter()).map(|(a, b)| a - b).collect();
+            let n: u32 = h.iter().sum();
+            let mean = h.iter().enumerate().map(|(k, &c)| (k as f64 + 0.5) * c as f64).sum::<f64>() / n.max(1) as f64;
+            let mut acc = 0; let mut wmed = 0; for (k, &c) in h.iter().enumerate() { acc += c; if acc * 2 >= n { wmed = k; break; } }
+            let hn = (x4.hut_n - p4.hut_n).max(1) as f64;
+            let nv = x4.lit_h.len() as f64;
+            let days = (*day - d0).max(1) as f64;
+            let lit: u32 = x4.lit_h.iter().sum::<u32>() - p4.lit_h.iter().sum::<u32>();
+            // Deaths this month: by cause, how many more than 2 km from the hut, median km; cold deaths wet and asleep.
+            let new: Vec<(&fv_mind_lab::wild::world::DeathRec, &fv_mind_lab::wild::world::DeathAt)> = x.deaths.iter().zip(x4.died_at.iter()).skip(deaths_seen).collect();
+            deaths_seen = x.deaths.len().min(x4.died_at.len());
+            let far = new.iter().filter(|d| d.1.dist_m > 2_000).count();
+            let mut km: Vec<f64> = new.iter().map(|d| d.1.dist_m as f64 / 1000.0).collect();
+            let cold: Vec<_> = new.iter().filter(|d| d.0.cause == 0).collect();
+            let cold_wet = cold.iter().filter(|d| d.1.wet > 500).count();
+            let cold_asleep = cold.iter().filter(|d| d.1.asleep).count();
+            let cold_far = cold.iter().filter(|d| d.1.dist_m > 2_000).count();
+            let mut ckm: Vec<f64> = cold.iter().map(|d| d.1.dist_m as f64 / 1000.0).collect();
+            wx.push(format!("| {} | {:.1} | {} | {} | {:.1} | {:.1} | {:.0} / {:.0} | {:.0} | {:.1} | {} ({} far, {:.1} km) | {} ({} wet, {} asleep, {} far, {:.1} km) |",
+                day / 30, mean, wmed, x4.gale_h - p4.gale_h, (x4.hut_wind - p4.hut_wind) as f64 / hn / 10.0, (x4.hut_temp - p4.hut_temp) as f64 / hn / 10.0,
+                (x4.rain_h - p4.rain_h) as f64 / nv, (x4.snow_h - p4.snow_h) as f64 / nv, (x4.frost_h - p4.frost_h) as f64 / nv, lit as f64 / nv / days,
+                new.len(), far, med(&mut km), cold.len(), cold_wet, cold_asleep, cold_far, med(&mut ckm)));
+            prev4 = Some(x4.clone());
+        }
         prev = Some(now); prev_day = *day; prev_alive = alive.len();
         last = Some(s);
+    }
+    if !wx.is_empty() {
+        println!("\n| month | region wind mean m/s | median | gale hours | wind at huts m/s | air at huts °C | rain h / snow h a hut | frost h a hut | hearth hours lit a day (mean of villages) | deaths (more than 2 km from the hut, median km) | cold deaths (wet over half, asleep, far, median km) |\n|---|---|---|---|---|---|---|---|---|---|---|");
+        for r in &wx { println!("{r}"); }
     }
     let Some(s) = last else { return };
     let x = &s.w.ext3;

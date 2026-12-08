@@ -107,6 +107,8 @@ pub struct BodyState {
     /// Note 06 (`winter`): nuts carried (kJ); (`lethal`) hours before the body's nearest lethal
     /// limit at rest (0 without the switch).
     pub nuts_kj: u32, pub life_h: u16,
+    /// Note 07 (`lethal2`): which limit that is (0 water, 1 energy, 2 the core's heat; 0 without).
+    pub life_need: u8,
     /// How far and which way the body walked since the last feed (proprioception).
     pub walked: Felt,
 }

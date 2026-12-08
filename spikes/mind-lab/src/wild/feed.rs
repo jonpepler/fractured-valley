@@ -74,8 +74,10 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
                 // (Stored food looks like food on a plant: what today's minds call a bush.)
                 What::Larder(v) => { l.stuff = Stuff::Leaf; l.size = 1;
                     // (`winter`: what is kept for winter isn't on show as food to eat.)
-                    let kept = if w.sw.winter && !winter_season(w.doy()) { w.ext3.dried.get(v as usize).copied().unwrap_or(0).min(q.amount as i64) as i32 } else { 0 };
-                    if d <= SEE_FRUIT { l.fruit = Some(((q.amount - kept) / 1_500).min(u16::MAX as i32) as u16); } }
+                    let kept = if w.sw.winter && !winter_season(w.doy()) && (!w.sw.store2 || dried_season(w.doy())) { w.ext3.dried.get(v as usize).copied().unwrap_or(0).min(q.amount as i64) as i32 } else { 0 };
+                    if d <= SEE_FRUIT { l.fruit = Some(((q.amount - kept) / 1_500).min(u16::MAX as i32) as u16);
+                        // (`store2`: the storers can see what is put by for winter, in the same units.)
+                        if w.sw.store2 { l.water = Some((kept / 1_500).min(u16::MAX as i32) as u16); } } }
                 What::Carcass => { l.stuff = Stuff::Meat; l.size = 2; if d <= 300 { l.fruit = Some((q.amount / 1_500) as u16); } l.odour = if day > q.since + 1 { 600 } else { 100 }; }
             }
             if q.what.water() && q.amount == 0 { l.stuff = Stuff::Earth; l.cracked = day > q.since + 30; }
@@ -171,6 +173,7 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
         wet: b.wet as u16, dirt: b.dirt as u16, pain: b.pain as u16, wounds: b.wounds, asleep: b.asleep, carrying_g: b.carry as u32,
         skin: w.ext.skin.get(i).copied().unwrap_or(false), water_ml: w.ext.water.get(i).copied().unwrap_or(0) as u32, meat_kj: w.ext2.meat.get(i).copied().unwrap_or(0) as u32,
         nuts_kj: w.ext3.nuts.get(i).copied().unwrap_or(0) as u32, life_h: if w.sw.lethal && b.alive { w.life_hours(i) } else { 0 },
+        life_need: if w.sw.lethal2 && b.alive { w.life_need(i) } else { 0 },
         walked: Felt { secs: (md * 1000 / b.pace as i64) as u32, bearing: if md > 0 { bearing(mx, my) as u16 } else { 0 } },
     };
     let lit = w.places[w.made0..].iter().any(|q| matches!(q.what, What::Hearth(_)) && q.lit && dist((q.x - b.x) as i64, (q.y - b.y) as i64) < 30);
