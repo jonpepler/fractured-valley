@@ -401,6 +401,23 @@ impl Store for Runtime {
             out.push(Link { key, to: a.to, ty: a.ty, slow: a.w, lval: a.lval, fast: self.fast.get(key).unwrap_or(0) });
         }
     }
+    /// The first link from `u` to `v` of type `ty`, as the trait's `find` (same order, same key),
+    /// without building every link (note 07: relinking a moved place to every other place called
+    /// this once a place pair, and the allocation and weight lookups were most of a think's cost
+    /// in big maps).
+    fn find(&self, u: u32, v: u32, ty: u8) -> Option<LinkKey> {
+        let mut deg = 0;
+        let mut hit: Option<LinkKey> = None;
+        if (u as usize) < self.base.len() {
+            self.base.decode(u, |k, b| { if hit.is_none() && b.to == v && b.ty == ty { hit = Some(link_key(u, k)); } deg = k + 1; });
+        }
+        if hit.is_some() { return hit; }
+        for a in &self.ov.added[self.added_range(u)] {
+            if a.to == v && a.ty == ty { return Some(link_key(u, deg)); }
+            deg += 1;
+        }
+        None
+    }
     fn link(&self, key: LinkKey) -> Link {
         let (u, k) = (link_src(key), link_pos(key));
         let fast = self.fast.get(key).unwrap_or(0);
