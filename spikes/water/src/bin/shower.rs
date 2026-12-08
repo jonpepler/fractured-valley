@@ -335,6 +335,10 @@ fn main() {
             wm2(gb.rad_in), wm2(gb.sensible), wm2(gb.evap_m * 2_450), wm2(gb.to_deep), mm(gb.evap_m), mm(gb.dew_m), mm(gb.melt_m), mm(sh.soil.books.infiltrated),
             *g.ts.iter().min().unwrap() as f64 / 1000.0 - 273.15, *g.ts.iter().max().unwrap() as f64 / 1000.0 - 273.15, g.ns as f64 / steps as f64 / cells);
     }
+    if let Some(sc) = &sh.moist().sgs_cloud {
+        let mut z: Vec<i64> = sc.zi.clone(); z.sort();
+        println!("cloud scheme: z_i at the end p10 {:.2}, median {:.2}, p90 {:.2} km", z[z.len() / 10] as f64 / 1e6, z[z.len() / 2] as f64 / 1e6, z[z.len() * 9 / 10] as f64 / 1e6);
+    }
     if let Some(tg) = &sh.trig { println!("trigger: {:.1} ns per cell-step (in the surface's share below); moved heat {:.3} GJ, vapour {:.1} t", tg.ns as f64 / steps as f64 / cells, tg.books.heat as f64 / 1e15, tg.books.vapour as f64 / 1e12) }
     if let Some(mx) = &sh.air.mix { println!("mixing: {:.0} ns per cell-step (in the dynamics' share below); faces at the ν cap {}", mx.ns as f64 / steps as f64 / cells, mx.capped) }
     if let Some(cv) = &sh.air.conv { let b = cv.books; println!("convection: {ns_conv:.0} ns per cell-step (in the dynamics' share below); lifted {:.1} t, rained out {:.1} t, plume column-calls: dry {}, moist {}", b.lifted as f64 / 1e12, b.rain as f64 / 1e12, b.dry, b.moist) }

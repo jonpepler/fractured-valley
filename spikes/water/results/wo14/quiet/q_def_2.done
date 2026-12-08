@@ -1,0 +1,6 @@
+generator word eedfc4f1bb748923 (seed 1, water at rest)
+first cloud (q_c ≥ 0.1 g/kg) at 11:23
+first precipitation on the ground at 11:37
+done: 1480 steps (mean 14.6 s), wall 50.6 s; 874 ns per cell-step; 0.428 µs per km² per 50 ms tick; solve 1.60 cycles/step (max 3); books exact every step
+per cell-step: pressure solve 109 ns, rest of the dynamics 507 ns, moisture (buoyancy, saturation, Kessler, fall) 189 ns, surface and ground 69 ns
+processes (t): condensed 1966756.6, cloud re-evaporated 538306.3, autoconverted 73609.0, accreted 1344079.1, precipitation evaporated 558219.5, landed 744843.1 (snow 0.0), evaporated from the ground 597860.4

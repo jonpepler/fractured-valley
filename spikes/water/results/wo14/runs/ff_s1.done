@@ -1,0 +1,10 @@
+generator word eedfc4f1bb748923 (seed 1, water at rest)
+statistical cloud scheme on: uniform PDF, half-width ‰ of q_s per 100 ‰ of z_i [26, 31, 31, 33, 34, 36, 36, 40, 32, 33, 33, 34, 24, 14, 37, 9, 8, 10, 6, 6, 5, 4, 4, 4, 4, 3, 2, 1, 3, 2], z_i at θ_v + 500 mK
+first cloud (q_c ≥ 0.1 g/kg) at 11:22
+first precipitation on the ground at 11:36
+ground: net radiation 372 W/m², sensible 59 W/m², latent 252 W/m², to the deep 62 W/m² (means); evaporated 2.22 mm, dew 0.000 mm, snow melted 0.000 mm, infiltrated 2.59 mm, surface 26.1..29.1 °C now; 15 ns per cell-step
+cloud scheme: z_i at the end p10 0.73, median 0.93, p90 1.14 km
+trigger: 0.8 ns per cell-step (in the surface's share below); moved heat 97190.584 GJ, vapour 168939.2 t
+done: 1474 steps (mean 14.7 s), wall 48.2 s; 836 ns per cell-step; 0.408 µs per km² per 50 ms tick; solve 1.56 cycles/step (max 3); books exact every step
+per cell-step: pressure solve 103 ns, rest of the dynamics 491 ns, moisture (buoyancy, saturation, Kessler, fall) 204 ns, surface and ground 38 ns
+processes (t): condensed 1785917.2, cloud re-evaporated 536910.8, autoconverted 69593.2, accreted 1163983.5, precipitation evaporated 487655.1, landed 669598.0 (snow 0.0), evaporated from the ground 595881.8

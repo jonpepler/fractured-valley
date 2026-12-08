@@ -1,0 +1,7 @@
+generator word eedfc4f1bb748923 (seed 1, water at rest)
+first cloud (q_c ≥ 0.1 g/kg) at 11:43
+first precipitation on the ground at 12:09
+ground: net radiation 379 W/m², sensible 61 W/m², latent 257 W/m², to the deep 63 W/m² (means); evaporated 2.26 mm, dew 0.000 mm, snow melted 0.000 mm, infiltrated 3.00 mm, surface 25.3..29.0 °C now; 16 ns per cell-step
+done: 1488 steps (mean 14.5 s), wall 49.0 s; 842 ns per cell-step; 0.415 µs per km² per 50 ms tick; solve 1.52 cycles/step (max 3); books exact every step
+per cell-step: pressure solve 105 ns, rest of the dynamics 497 ns, moisture (buoyancy, saturation, Kessler, fall) 179 ns, surface and ground 61 ns
+processes (t): condensed 2050729.1, cloud re-evaporated 546591.7, autoconverted 78153.8, accreted 1411277.5, precipitation evaporated 585606.5, landed 806862.1 (snow 0.0), evaporated from the ground 607369.6

@@ -32,6 +32,7 @@ DZ409 = [min(round(120_000.0 * 1.1 ** k), 800_000) for k in range(24)]  # mm, ai
 F = 4
 DTHV = 500
 NBIN, BIN = 30, 0.1
+MIN_CELLS = 100
 
 
 def load(path):
@@ -105,17 +106,22 @@ def main():
     acc, zis = fit(paths)
     lines = [f"fit_sgs: {len(paths)} dumps ({', '.join(os.path.basename(p) for p in paths)}); z_i per 409.6 m column: median {np.median(zis)/1e6:.2f} km, p10 {np.percentile(zis,10)/1e6:.2f}, p90 {np.percentile(zis,90)/1e6:.2f}", "",
              "| z/z_i | cells | σ_h/q_s ‰ | σ_full/q_s ‰ | max σ_h/q_s ‰ | uniform b_h ‰ | triangular b_h ‰ |", "|---|---|---|---|---|---|---|"]
+    # Bins with fewer than MIN_CELLS cells are dropped and filled by linear
+    # interpolation between their neighbours (z/z_i takes few values: the
+    # 409.6 m levels quantise both z and z_i); beyond the last kept bin, 0.
     tabs = {}
     for key in ('h', 'full'):
         ssum, cnt, _ = acc[key]
-        sig = np.where(cnt > 0, np.sqrt(ssum / np.maximum(cnt, 1)), 0) * 1000
+        keep = cnt >= MIN_CELLS
+        sig = np.where(keep, np.sqrt(ssum / np.maximum(cnt, 1)), np.nan) * 1000
+        x = np.arange(NBIN)
+        last = x[keep].max()
+        sig = np.where(x <= last, np.interp(x, x[keep], sig[keep]), 0.0)
         tabs[key] = sig
     for b in range(NBIN):
         n = int(acc['h'][1][b])
-        if n == 0:
-            continue
         sh, sf = tabs['h'][b], tabs['full'][b]
-        lines.append(f"| {b*BIN:.1f}–{(b+1)*BIN:.1f} | {n} | {sh:.1f} | {sf:.1f} | {acc['h'][2][b]*1000:.0f} | {np.sqrt(3)*sh:.0f} | {np.sqrt(6)*sh:.0f} |")
+        lines.append(f"| {b*BIN:.1f}–{(b+1)*BIN:.1f} | {n}{'' if n >= MIN_CELLS else ' (filled)'} | {sh:.1f} | {sf:.1f} | {acc['h'][2][b]*1000:.0f} | {np.sqrt(3)*sh:.0f} | {np.sqrt(6)*sh:.0f} |")
     for key in ('h', 'full'):
         u = ','.join(str(int(round(np.sqrt(3) * v))) for v in tabs[key])
         t = ','.join(str(int(round(np.sqrt(6) * v))) for v in tabs[key])
