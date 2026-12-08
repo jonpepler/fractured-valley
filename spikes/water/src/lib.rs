@@ -83,7 +83,11 @@ pub fn isqrt(v: i64) -> i64 {
 #[derive(Clone, Debug)]
 pub struct Curve {
     pub z: Vec<i64>,
+    /// Prefix sums of weight × height.
     pub p: Vec<i64>,
+    /// Cumulative weights (samples per strip), when the strips are graded
+    /// (`from_samples_graded`); None: every strip weighs one.
+    pub w: Option<Vec<i64>>,
 }
 
 impl Curve {
@@ -96,14 +100,47 @@ impl Curve {
         let z: Vec<i64> = (0..k).map(|i| s[i * chunk..(i + 1) * chunk].iter().sum::<i64>().div_euclid(chunk as i64)).collect();
         let mut p = vec![0; k + 1];
         for i in 0..k { p[i + 1] = p[i] + z[i] }
-        Curve { z, p }
+        Curve { z, p, w: None }
     }
-    /// How many strips are below `eta`, and Σ(eta − z) over them (µm).
+    /// Graded strips (work order 12): sorted, then reduced to `k` strips
+    /// whose sizes double from one sample at the bottom (1, 2, 4, …) until
+    /// equal strips fit the rest. A column then resolves its lowest ground:
+    /// a river channel crossing only a corner of a column keeps its bed in
+    /// the curve, instead of being averaged with the banks into the lowest
+    /// sixteenth. Each strip weighs its sample count.
+    pub fn from_samples_graded(mut s: Vec<i64>, k: usize) -> Curve {
+        s.sort_unstable();
+        let n = s.len();
+        assert!(n >= k);
+        let mut sizes = Vec::with_capacity(k);
+        let mut left = n;
+        for i in 0..k {
+            let r = k - i;
+            let sz = if r == 1 { left } else { (1usize << i.min(40)).min(left / r) .max(1) };
+            sizes.push(sz);
+            left -= sz;
+        }
+        let (mut z, mut p, mut w) = (Vec::with_capacity(k), vec![0i64; k + 1], vec![0i64; k + 1]);
+        let mut at = 0;
+        for (i, &sz) in sizes.iter().enumerate() {
+            let zi = s[at..at + sz].iter().sum::<i64>().div_euclid(sz as i64);
+            z.push(zi);
+            p[i + 1] = p[i] + zi * sz as i64;
+            w[i + 1] = w[i] + sz as i64;
+            at += sz;
+        }
+        Curve { z, p, w: Some(w) }
+    }
+    /// The weight below `eta` (strips, or samples when graded), and Σ w·(eta − z) over them (µm).
     #[inline]
     pub fn wet(&self, eta: i64) -> (i64, i64) {
         let n = self.z.partition_point(|&z| z < eta);
-        (n as i64, n as i64 * eta - self.p[n])
+        let wn = self.w.as_ref().map_or(n as i64, |w| w[n]);
+        (wn, wn * eta - self.p[n])
     }
+    /// Cumulative weight of the lowest `n` strips.
+    #[inline]
+    pub fn weight(&self, n: usize) -> i64 { self.w.as_ref().map_or(n as i64, |w| w[n]) }
 }
 
 /// Which grid edges let water leave (free outfall at critical depth).
@@ -199,6 +236,18 @@ impl Grid {
     /// column on a square lattice, so faces see the sample rows along them.
     /// `samples[(y·nx·s) + x]` for x in 0..nx·s, y in 0..ny·s.
     pub fn from_samples(nx: usize, ny: usize, s: usize, samples: &[i64], dx: i64, k: usize, kf: usize) -> Grid {
+        Grid::build(nx, ny, s, samples, dx, k, kf, false)
+    }
+
+    /// The same with graded stage curves (`Curve::from_samples_graded`,
+    /// work order 12): each column resolves its lowest ground. Faces keep
+    /// equal strips.
+    pub fn from_samples_graded(nx: usize, ny: usize, s: usize, samples: &[i64], dx: i64, k: usize, kf: usize) -> Grid {
+        Grid::build(nx, ny, s, samples, dx, k, kf, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(nx: usize, ny: usize, s: usize, samples: &[i64], dx: i64, k: usize, kf: usize, graded: bool) -> Grid {
         let w = nx * s;
         assert_eq!(samples.len(), w * ny * s);
         let at = |x: usize, y: usize| samples[y * w + x];
@@ -206,7 +255,7 @@ impl Grid {
         for j in 0..ny { for i in 0..nx {
             let mut v = Vec::with_capacity(s * s);
             for yy in 0..s { for xx in 0..s { v.push(at(i * s + xx, j * s + yy)) } }
-            cells.push(Curve::from_samples(v, k));
+            cells.push(if graded { Curve::from_samples_graded(v, k) } else { Curve::from_samples(v, k) });
         }}
         // A face's sill at each sample row: the higher of the two samples
         // either side of it. Edge faces see only the inside sample.
@@ -250,7 +299,7 @@ impl Grid {
     /// per µm, so the stage curve stays exact.
     pub fn with_mass_unit(mut self, shift: u32) -> Grid {
         assert!(self.m.iter().all(|&m| m == 0) && self.dead.iter().all(|&d| d == 0) && self.pools.is_none(), "set the mass unit before any water");
-        let a = self.dx * self.dx / self.k as i64;
+        let a = self.dx * self.dx / self.cells[0].weight(self.cells[0].z.len());
         assert!(a % (1i64 << shift) == 0, "strip area {a} mm² is not a whole number of 2^{shift} µg units per µm");
         self.mass_shift = shift;
         self
@@ -392,7 +441,7 @@ impl Grid {
             let z: Vec<i64> = f.z.iter().map(|&v| z0.map_or(v, |z0| v.max(z0))).collect();
             let mut p = vec![0; z.len() + 1];
             for i in 0..z.len() { p[i + 1] = p[i] + z[i] }
-            Curve { z, p }
+            Curve { z, p, w: None }
         };
         let z0 = |c: usize| self.cells[c].z[0];
         let base_x = self.fxb.clone().unwrap_or_else(|| self.fx.clone());
@@ -467,7 +516,7 @@ impl Grid {
 
     /// Area of one strip of a column, mm².
     #[inline]
-    pub fn strip_area(&self) -> i64 { (self.dx * self.dx / self.k as i64) >> self.mass_shift }
+    pub fn strip_area(&self) -> i64 { (self.dx * self.dx / self.cells[0].weight(self.cells[0].z.len())) >> self.mass_shift }
 
     /// Water mass that puts a column's surface at `eta` (mass units).
     pub fn mass_at(&self, c: usize, eta: i64) -> i64 {
@@ -699,7 +748,7 @@ impl Grid {
     /// Bytes of state per column, as stored here (i64 everywhere).
     pub fn bytes_per_cell(&self) -> usize {
         let n = (self.nx * self.ny) as f64;
-        let curves = self.cells.iter().chain(&self.fx).chain(&self.fy).map(|c| (c.z.len() + c.p.len()) * 8).sum::<usize>() as f64;
+        let curves = self.cells.iter().chain(&self.fx).chain(&self.fy).map(|c| (c.z.len() + c.p.len() + c.w.as_ref().map_or(0, |w| w.len())) * 8).sum::<usize>() as f64;
         ((self.m.len() + self.ux.len() + self.uy.len()) as f64 * 8.0 + curves) as usize / n as usize
     }
 }
@@ -723,14 +772,14 @@ pub fn stage_of(c: &Curve, area: i64, m: i64) -> i64 {
     // Volume when the surface is at strip n's height: area·(n·z[n] − P[n]).
     // The number of strips under water is the count of breakpoints at or below m.
     let k = c.z.len();
+    // (graded strips: W(mid) in place of mid)
     let (mut lo, mut hi) = (1usize, k); // answer in 1..=k
     while lo < hi {
         let mid = (lo + hi + 1) / 2; // is strip mid−1's height reached?
-        let v = area as i128 * (mid as i128 * c.z[mid - 1] as i128 - c.p[mid] as i128);
+        let v = area as i128 * (c.weight(mid) as i128 * c.z[mid - 1] as i128 - c.p[mid] as i128);
         if v <= m as i128 { lo = mid } else { hi = mid - 1 }
     }
-    let n = lo as i128;
-    ((m as i128 + area as i128 * c.p[lo] as i128).div_euclid(area as i128 * n)) as i64
+    ((m as i128 + area as i128 * c.p[lo] as i128).div_euclid(area as i128 * c.weight(lo) as i128)) as i64
 }
 
 /// A face's discharge per unit of cell width (mm²/s): velocity × the

@@ -231,6 +231,9 @@ pub struct Fine {
     pub n_milli: i64,
     /// Give map-edge columns tables too (work order 12; on by default).
     pub edges: bool,
+    /// With engine routing (`new_engine_routed`): for each block side b (fine
+    /// cells), per block, per rate, the flow leaving the block, µg/s.
+    pub exits: Vec<(usize, Vec<Vec<i128>>)>,
 }
 
 /// Block means of `f×f` samples (µm), the fine cells' representative heights.
@@ -264,7 +267,64 @@ impl Fine {
                 (s - s0) * area_s
             }).collect()
         }).collect();
-        Fine { g, r, sent, v, rates, n_milli, edges: true }
+        Fine { g, r, sent, v, rates, n_milli, edges: true, exits: vec![] }
+    }
+
+    /// The same, with the flow routed by the engine's own face law (work
+    /// order 12). `new` splits each cell's flow among its lower neighbours by
+    /// √drop at every rate (multiple flow directions); the engine's faces
+    /// pass ∝ h^(5/3)·√drop, and a deeper face takes more, so its flow
+    /// gathers where √drop alone would spread it, and spreading a flow over
+    /// more cells raises what they hold (Σ q^0.6). Here, for each rate, cells
+    /// are taken upstream first (reverse flood order): a cell's level is the
+    /// one that passes its inflow plus its own rain (`steady_level`), and each
+    /// face sends what it passes at that level (`q_parts`, its share of the
+    /// total, integer, the last taking the remainder). The same bisections as
+    /// `new`, in a fixed order, so it is the same on every machine.
+    /// `blocks`: the coarse block sides (in fine cells) whose exits to keep.
+    pub fn new_engine_routed(ground: &[i64], n: usize, sample_mm: i64, sf: usize, kf: usize, n_milli: i64, blocks: &[usize]) -> Fine {
+        let m = n / sf;
+        let g = Grid::from_samples(m, m, sf, ground, sample_mm * sf as i64, 16, kf);
+        let r = Routing::new(&block_means(ground, n, sf), m, g.dx);
+        let (_, sent) = r.accumulate();
+        let rates = rates();
+        let area = (g.dx * g.dx) as i128;
+        let area_s = g.strip_area();
+        // Per rate: each cell's live storage, and each block's exit for each side b.
+        let per: Vec<(Vec<i64>, Vec<Vec<i128>>)> = rates.par_iter().map(|&rt| {
+            let own = area * rt as i128 / 3_600; // µg/s of rain on one cell
+            let mut q = vec![own; m * m];
+            let mut v = vec![0i64; m * m];
+            let mut ex: Vec<Vec<i128>> = blocks.iter().map(|&b| vec![0i128; (m / b) * (m / b)]).collect();
+            for &k in r.order.iter().rev() {
+                let c = k as usize;
+                let qc = q[c].max(1);
+                let outs = &r.outs[c];
+                let (l0, l) = steady_level(&g, c, outs, qc, n_milli);
+                v[c] = (g.cells[c].wet(l).1 - g.cells[c].wet(l0).1) * area_s;
+                // Each face's share at that level.
+                let parts: Vec<i128> = outs.iter().map(|o| { let (a, b) = q_parts(&g, c, std::slice::from_ref(o), l, n_milli); a + b }).collect();
+                let tot: i128 = parts.iter().sum();
+                let mut left = q[c];
+                for (i, o) in outs.iter().enumerate() {
+                    let a = if i + 1 == outs.len() { left } else if tot > 0 { q[c] * parts[i] / tot } else { q[c] * o.w as i128 / outs.iter().map(|e| e.w as i128).sum::<i128>() };
+                    left -= a;
+                    if let Some(t) = o.to { q[t as usize] += a }
+                    for (bi, &b) in blocks.iter().enumerate() {
+                        let (cx, cy) = (c % m / b, c / m / b);
+                        let out = o.to.map_or(true, |t| { let t = t as usize; t % m / b != cx || t / m / b != cy });
+                        if out { ex[bi][cy * (m / b) + cx] += a }
+                    }
+                }
+            }
+            (v, ex)
+        }).collect();
+        let v: Vec<Vec<i64>> = (0..m * m).map(|c| per.iter().map(|p| p.0[c]).collect()).collect();
+        let exits = blocks.iter().enumerate().map(|(bi, &b)| {
+            let nb = (m / b) * (m / b);
+            (b, (0..nb).map(|blk| per.iter().map(|p| p.1[bi][blk]).collect()).collect())
+        }).collect();
+        Fine { g, r, sent, v, rates, n_milli, edges: true, exits }
     }
 
     /// Each coarse column's table of (level µm, n in thousandths), for a
@@ -293,8 +353,9 @@ impl Fine {
             let (l0, _) = steady_level(coarse, c, outs, 1, self.n_milli);
             let v0 = coarse.cells[c].wet(l0).1 * area_s;
             let mut t = Vec::with_capacity(self.rates.len());
+            let routed = self.exits.iter().find(|e| e.0 == b).map(|e| &e.1[c]);
             for (k, &rt) in self.rates.iter().enumerate() {
-                let q = exit as i128 * farea * rt as i128 / (3_600 << 20);
+                let q = routed.map_or(exit as i128 * farea * rt as i128 / (3_600 << 20), |e| e[k]);
                 // The fine storage is in µg (the fine grid's unit); the coarse column's may be coarser.
                 let vf: i64 = cells.iter().map(|&f| self.v[f][k]).sum::<i64>() >> coarse.mass_shift;
                 if q <= 0 { continue }

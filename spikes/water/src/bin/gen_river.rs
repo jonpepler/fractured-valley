@@ -3,11 +3,13 @@
 //! 1 km², with every edge open. Does the coarse level carry it, and does any
 //! of it leave through the sides?
 //!
-//! `cargo run --release --bin gen_river [-- --seed S] [-- --minutes M] [-- --steep]`
+//! `cargo run --release --bin gen_river [-- --seed S] [-- --minutes M] [-- --steep] [-- --open-top]`
 //!
 //! The generator's discharge (`Params::river_flow`, 5 m³/s) enters at the
 //! top edge over the river's channel (booked as inflow), on top of the
-//! generator's water at rest. All four edges are free outfalls. Per grid:
+//! generator's water at rest. The sides and the downstream edge are free
+//! outfalls; the top edge, where the river comes in, is a wall unless
+//! `--open-top` (then the inflow can leave back out through it). Per grid:
 //! outflow against inflow over the last 5 minutes, split by edge (downstream,
 //! the two sides, the top), what it holds, and books.
 
@@ -24,6 +26,9 @@ fn main() {
     let seed = arg("--seed").unwrap_or(1) as u64;
     let minutes = arg("--minutes").unwrap_or(40) as usize;
     let steep = args.iter().any(|a| a == "--steep");
+    let open_top = args.iter().any(|a| a == "--open-top");
+    // Coarse grids with graded stage curves (work order 12) unless `--equal-strips`.
+    let graded = !args.iter().any(|a| a == "--equal-strips");
     let gen = if steep { generator_with(seed, steep_params()) } else { generator(seed) };
     let p = gen.params().clone();
     let q_in = p.river_flow * 1_000_000; // µg/ms (L/s · 10⁹ µg/L ÷ 1 000 ms/s)
@@ -36,9 +41,9 @@ fn main() {
     let fine = Fine::new(&lat.ground, N, DS, 4, 4, 35);
     let mk = |s: usize, k: usize, kf: usize, derived: bool| -> Grid {
         let n = N / s;
-        let mut g = Grid::from_samples(n, n, s, &lat.ground, DS * s as i64, k, kf);
+        let mut g = if s > 4 && graded { Grid::from_samples_graded(n, n, s, &lat.ground, DS * s as i64, k, kf) } else { Grid::from_samples(n, n, s, &lat.ground, DS * s as i64, k, kf) };
         if derived { g = g.with_floor_sills(); let t = fine.tables(&g, &lat.ground, N, s, 4); g = g.with_subgrid(t) }
-        g.open = Open { x0: true, x1: true, y0: true, y1: true };
+        g.open = Open { x0: true, x1: true, y0: open_top, y1: true };
         for j in 0..n { for i in 0..n {
             let mut m = 0;
             for yy in 0..s { for xx in 0..s { m += lat.water[(j * s + yy) * N + i * s + xx] * DS * DS } }
@@ -53,7 +58,7 @@ fn main() {
         ("6.4 m plain", mk(16, 16, 16, false)),
         ("6.4 m + derived", mk(16, 16, 16, true)),
     ];
-    println!("## The generator's river (seed {seed}{}), {} m³/s in at the top edge, every edge open, {minutes} minutes\n", if steep { ", steep" } else { "" }, p.river_flow as f64 / 1e3);
+    println!("## The generator's river (seed {seed}{}), {} m³/s in at the top edge, {}, {minutes} minutes{}\n", if steep { ", steep" } else { "" }, p.river_flow as f64 / 1e3, if open_top { "every edge open" } else { "sides and downstream edge open, top edge a wall" }, if graded { "; coarse grids with graded stage curves" } else { "; equal strips" });
     println!("| grid | outflow / inflow, last 5 min | downstream edge | the two sides | top edge | held at the end, m³ | at the start, m³ | books |");
     println!("|---|---|---|---|---|---|---|---|");
     for (name, g) in runs.iter_mut() {

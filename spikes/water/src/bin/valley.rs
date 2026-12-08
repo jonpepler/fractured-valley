@@ -25,14 +25,17 @@ use water::{Grid, Open};
 enum How { Plain, Dead, Pools, PoolsSills, Sills, Pools16, /// Level out every K steps; only lakes of at least this many m³.
     Cheap(u32, i64), /// Pools ≥ 100 m³ and each column's n derived from its fine ground (WO8).
     Derived, /// Pools ≥ 100 m³, levels above the small hollows' water (WO8's storage alone).
-    Lifted }
+    Lifted, /// WO12 diagnostic: floor sills and derived tables on the raw ground, no pools and no lifted hollows.
+    DerivedPlain }
 
 const SIDE_CELLS: i64 = 4; // 40 cm samples
 const N: usize = 2_560; // 1 024 m
 
 struct Run { name: &'static str, g: Grid, s: usize, wall: f64, steps: u64, hydro: Vec<i64>, m0: Vec<i64>, pool0: i128,
     /// A no-rain twin (`--dry-reference`): the outflow the start-up water alone gives.
-    dry: Option<Box<Grid>>, dhydro: Vec<i64> }
+    dry: Option<Box<Grid>>, dhydro: Vec<i64>,
+    /// Storage per 6.4 m block at the end of the storm, and its no-rain twin's (WO12).
+    mid: Vec<i64>, dmid: Vec<i64> }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -83,9 +86,16 @@ fn main() {
     } else { (vec![], None, None, None) };
     // `--derived`: pools ≥ 100 m³ with and without each column's derived conveyance (WO8).
     let derived = args.iter().any(|a| a == "--derived");
+    let tree40 = if derived && tree40.is_none() { Some(Arc::new(Tree::build(&lat.ground, N))) } else { tree40 };
+    let min100 = 100 * 1_000_000_000_000 / sample_area;
+    let small_filled = if derived { tree40.as_ref().unwrap().filled_small(&lat.ground, min100) } else { vec![] };
     let fine = if derived {
         let t = Instant::now();
-        let mut f = water::subgrid::Fine::new(&lat.ground, N, SIDE_CELLS * 100, 4, 4, 35);
+        // `--fine-small-filled`: the fine steady storage from the ground the coarse
+        // grid uses (small hollows filled), not the raw ground.
+        let fg = if args.iter().any(|a| a == "--fine-small-filled") { &small_filled } else { &lat.ground };
+        // `--engine-routing`: the fine flow routed by the engine's own face law (work order 12).
+        let mut f = if args.iter().any(|a| a == "--engine-routing") { water::subgrid::Fine::new_engine_routed(fg, N, SIDE_CELLS * 100, 4, 4, 35, &[4, 16]) } else { water::subgrid::Fine::new(fg, N, SIDE_CELLS * 100, 4, 4, 35) };
         // `--no-edge-tables`: map-edge columns without tables, as in work order 8.
         f.edges = !args.iter().any(|a| a == "--no-edge-tables");
         eprintln!("fine steady storage (1.6 m cells, {} rates) in {:.1} s", f.rates.len(), t.elapsed().as_secs_f64());
@@ -95,19 +105,25 @@ fn main() {
         }
         Some(f)
     } else { None };
-    let tree40 = if derived && tree40.is_none() { Some(Arc::new(Tree::build(&lat.ground, N))) } else { tree40 };
-    let min100 = 100 * 1_000_000_000_000 / sample_area;
-    let small_filled = if derived { tree40.as_ref().unwrap().filled_small(&lat.ground, min100) } else { vec![] };
+    let equal_strips = args.iter().any(|a| a == "--equal-strips");
     let build = |name, s: usize, k, kf, how: How| {
         let n = N / s;
         let lifted = matches!(how, How::Derived | How::Lifted);
-        let mut g = Grid::from_samples(n, n, s, if lifted { &small_filled } else { &lat.ground }, SIDE_CELLS * 100 * s as i64, k, kf);
+        // Coarse grids get graded stage curves (work order 12) unless
+        // `--equal-strips` (work orders 5–8); the 1.6 m grid's 16 strips are its
+        // 16 samples either way.
+        let gr: &[i64] = if lifted { &small_filled } else { &lat.ground };
+        let mut g = if s > 4 && !equal_strips { Grid::from_samples_graded(n, n, s, gr, SIDE_CELLS * 100 * s as i64, k, kf) } else { Grid::from_samples(n, n, s, gr, SIDE_CELLS * 100 * s as i64, k, kf) };
         if how == How::Dead { g = g.with_dead_storage(&lat.ground, s, sample_area) }
         if matches!(how, How::Sills | How::PoolsSills) { g = g.with_spill_sills(&lat.ground, &fill, s) }
         if matches!(how, How::Pools | How::PoolsSills) { g = g.with_pools(tree40.clone().unwrap(), s, sample_area) }
         if how == How::Pools16 { g = g.with_pools(tree160.clone().unwrap(), s / 4, sample_area * 16) }
-        if lifted { g = g.with_floor_sills() }
-        let how = if how == How::Derived {
+        if lifted || how == How::DerivedPlain { g = g.with_floor_sills() }
+        let how = if how == How::DerivedPlain {
+            let tab = fine.as_ref().unwrap().tables(&g, &lat.ground, N, s, 4);
+            g = g.with_subgrid(tab);
+            How::Plain
+        } else if how == How::Derived {
             let t = Instant::now();
             let tab = fine.as_ref().unwrap().tables(&g, &small_filled, N, s, 4);
             let ns: Vec<i64> = tab.iter().flat_map(|t| t.iter().map(|e| e.1)).collect();
@@ -137,7 +153,7 @@ fn main() {
         }
         let m0 = g.m.clone();
         let pool0 = g.pools.as_ref().map(|p| p.total()).unwrap_or(0);
-        Run { name, g, s, wall: 0.0, steps: 0, hydro: vec![], m0, pool0, dry: None, dhydro: vec![] }
+        Run { name, g, s, wall: 0.0, steps: 0, hydro: vec![], m0, pool0, dry: None, dhydro: vec![], mid: vec![], dmid: vec![] }
     };
     if cost {
         let rows: &[(&str, usize, How)] = &[
@@ -210,8 +226,13 @@ fn main() {
     }
     if derived {
         for (nm, s, how) in [("25.6m pools", 64, How::Cheap(1, 100)), ("25.6m pools + derived", 64, How::Derived), ("25.6m pools + storage only", 64, How::Lifted),
-            ("6.4m pools", 16, How::Cheap(1, 100)), ("6.4m pools + derived", 16, How::Derived), ("6.4m pools + storage only", 16, How::Lifted)] {
+            ("6.4m pools", 16, How::Cheap(1, 100)), ("6.4m pools + derived", 16, How::Derived), ("6.4m pools + storage only", 16, How::Lifted),
+            ("6.4m derived, no pools", 16, How::DerivedPlain), ("25.6m derived, no pools", 64, How::DerivedPlain)] {
+            // The no-pools diagnostics run only when named with `--only`.
+            if how == How::DerivedPlain && arg("--only").is_none() { continue }
             if s == 16 && args.iter().any(|a| a == "--no-6m") { continue }
+            // `--only A;B`: just the runs whose names are listed.
+            if let Some(o) = arg("--only") { if !o.split(';').any(|x| x == nm) { continue } }
             runs.push(build(nm, s, 16, 16, how));
         }
     } else if cheap {
@@ -283,6 +304,7 @@ fn main() {
             assert_eq!(r.g.stats.negative, 0, "{} went negative in a step", r.name);
         }
         if minute + 1 == settle { report_settle(&runs) }
+        if minute + 1 == settle + storm { for r in runs.iter_mut() { if r.s <= 16 { r.mid = block6(&r.g, r.s); if let Some(d) = &r.dry { r.dmid = block6(d, r.s) } } } }
         if minute + 1 == settle + storm && args.iter().any(|a| a == "--diag") {
             for r in &runs {
                 let (nx, ny) = (r.g.nx, r.g.ny);
@@ -333,7 +355,7 @@ fn main() {
     }}
     let rf = match &load_ref {
         Some(f) => Reference::load(f),
-        None => Reference { hydro: runs[0].hydro.clone(), total: runs[0].g.total(), blocks: block(&runs[0]) },
+        None => Reference { hydro: runs[0].hydro.clone(), total: runs[0].g.total(), blocks: block(&runs[0]), mid: runs[0].mid.clone() },
     };
     if let Some(f) = &save_ref { rf.save(f); eprintln!("reference saved to {f}") }
     let sum = |h: &[i64], a: usize, b: usize| h[a..b].iter().sum::<i64>() as f64 / 1e12;
@@ -371,6 +393,8 @@ fn main() {
     // against the reference's less the no-rain reference's. This removes the
     // start-up water still draining after the settle.
     if let Some(f) = &dry_ref {
+        // The no-rain reference may still be running: wait for its file.
+        while !std::path::Path::new(f).exists() { eprintln!("waiting for {f}"); std::thread::sleep(std::time::Duration::from_secs(60)) }
         let rd = Reference::load(f);
         let resp = |h: &[i64], d: &[i64], a: usize, b: usize| (a..b).map(|i| h[i] - d[i]).sum::<i64>() as f64 / 1e12;
         println!("\n## The rain's own response (outflow less the same grid's with no rain)");
@@ -400,6 +424,36 @@ fn main() {
                 let l = |a: &dyn Fn(usize) -> i64, b: &dyn Fn(usize) -> i64| 100.0 * (0..1600).map(|k| (a(k) - b(k)).abs()).sum::<i64>() as f64 / rt as f64;
                 println!("| {} | {:.1} % | {:.1} % | {:.1} % |", r.name, l(&|k| bw[k], &|k| rf.blocks[k]), l(&|k| bd[k], &|k| rd.blocks[k]),
                     l(&|k| bw[k] - bd[k], &|k| rf.blocks[k] - rd.blocks[k]));
+            }
+        }
+        // Where the 6.4 m grids hold the rain at the end of the storm (WO12):
+        // the rain's own water (wet − dry) per 6.4 m block against the
+        // reference's, by the block's ground slope and by how much rain the
+        // reference holds there, in five classes of equal count.
+        if !rf.mid.is_empty() && !rd.mid.is_empty() {
+            let n6 = 160;
+            let gm: Vec<i64> = (0..n6 * n6).map(|k| { let (i, j) = (k % n6, k / n6); let mut t = 0; for yy in 0..16 { for xx in 0..16 { t += lat.ground[(j * 16 + yy) * N + i * 16 + xx] } } t / 256 }).collect();
+            let slope: Vec<i64> = (0..n6 * n6).map(|k| { let (i, j) = (k % n6, k / n6);
+                let dx = gm[j * n6 + (i + 1).min(n6 - 1)] - gm[j * n6 + i.saturating_sub(1)];
+                let dy = gm[(j + 1).min(n6 - 1) * n6 + i] - gm[j.saturating_sub(1) * n6 + i];
+                ((dx * dx + dy * dy) as f64).sqrt() as i64 }).collect();
+            let rr: Vec<i64> = (0..n6 * n6).map(|k| rf.mid[k] - rd.mid[k]).collect();
+            for (title, key) in [("ground slope", &slope), ("the reference's rain storage", &rr)] {
+                let mut idx: Vec<usize> = (0..n6 * n6).collect();
+                idx.sort_by_key(|&k| key[k]);
+                println!("\n## The rain's own water at the end of the storm per 6.4 m block, by {title} (five classes of equal count)");
+                print!("| class | reference, m³ |"); for r in runs.iter().filter(|r| !r.mid.is_empty() && r.s == 16) { print!(" {} | error |", r.name) } println!();
+                print!("|---|---|"); for _ in runs.iter().filter(|r| !r.mid.is_empty() && r.s == 16) { print!("---|---|") } println!();
+                for q in 0..5 {
+                    let sl = &idx[q * idx.len() / 5..(q + 1) * idx.len() / 5];
+                    let rsum: i64 = sl.iter().map(|&k| rr[k]).sum();
+                    print!("| {} | {:.0} |", q + 1, rsum as f64 / 1e12);
+                    for r in runs.iter().filter(|r| !r.mid.is_empty() && r.s == 16) {
+                        let v: i64 = sl.iter().map(|&k| r.mid[k] - r.dmid[k]).sum();
+                        print!(" {:.0} | {:+.1} % |", v as f64 / 1e12, 100.0 * (v as f64 / rsum as f64 - 1.0));
+                    }
+                    println!();
+                }
             }
         }
         println!("reference response per minute from the rain's start: {}", (settle..dr).map(|i| format!("{:.0}", (rf.hydro[i] - rd.hydro[i]) as f64 / 1e12)).collect::<Vec<_>>().join(" "));
@@ -450,7 +504,17 @@ fn block(r: &Run) -> Vec<i64> {
 }
 
 /// What the comparison needs from the 1.6 m reference.
-struct Reference { hydro: Vec<i64>, total: i128, blocks: Vec<i64> }
+struct Reference { hydro: Vec<i64>, total: i128, blocks: Vec<i64>,
+    /// Storage per 6.4 m block at the end of the storm (WO12; empty in older files).
+    mid: Vec<i64> }
+
+/// Storage per 6.4 m block (160²) of a grid of `s`-sample columns (s ≤ 16).
+fn block6(g: &Grid, s: usize) -> Vec<i64> {
+    let f = 16 / s; let n = 160;
+    let mut b = vec![0; n * n];
+    for j in 0..g.ny { for i in 0..g.nx { b[(j / f) * n + i / f] += g.m[j * g.nx + i] } }
+    b
+}
 
 impl Reference {
     fn save(&self, f: &str) {
@@ -459,12 +523,14 @@ impl Reference {
         s += &format!("\ntotal {}\nblocks", self.total);
         for b in &self.blocks { s += &format!(" {b}") }
         s += "\n";
+        if !self.mid.is_empty() { s += "mid"; for b in &self.mid { s += &format!(" {b}") } s += "\n" }
         std::fs::write(f, s).unwrap();
     }
     fn load(f: &str) -> Reference {
         let s = std::fs::read_to_string(f).unwrap();
         let line = |k: &str| s.lines().find(|l| l.starts_with(k)).unwrap().split_whitespace().skip(1).map(|v| v.parse::<i128>().unwrap()).collect::<Vec<_>>();
-        Reference { hydro: line("hydro").iter().map(|&v| v as i64).collect(), total: line("total")[0], blocks: line("blocks").iter().map(|&v| v as i64).collect() }
+        let mid = if s.lines().any(|l| l.starts_with("mid")) { line("mid").iter().map(|&v| v as i64).collect() } else { vec![] };
+        Reference { hydro: line("hydro").iter().map(|&v| v as i64).collect(), total: line("total")[0], blocks: line("blocks").iter().map(|&v| v as i64).collect(), mid }
     }
 }
 

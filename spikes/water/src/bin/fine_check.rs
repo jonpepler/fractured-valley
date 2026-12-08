@@ -124,6 +124,26 @@ fn main() {
         se += e; sp += p; sc += cc;
         ef.push(e / p - 1.0); ec.push(cc / e - 1.0);
     }}
+    // By the flow through each block (its fine cells' contributing area leaving
+    // the block, as the derivation routes it), in five classes of equal count.
+    {
+        let (acc, _) = fine.r.accumulate();
+        let mut blocks: Vec<(i64, f64, f64, f64)> = vec![];
+        for bj in 1..cn - 1 { for bi in 1..cn - 1 {
+            let (mut e, mut p, mut a) = (0f64, 0f64, 0i64);
+            for yy in 0..b { for xx in 0..b { let f = (bj * b + yy) * m + bi * b + xx; e += fm[f] as f64; p += pred[f] as f64; a = a.max(acc[f]) } }
+            blocks.push((a, e, p, cm[bj * cn + bi] as f64));
+        }}
+        blocks.sort_by_key(|x| x.0);
+        let k5 = blocks.len() / 5;
+        println!("| blocks by their largest fine cell's contributing area | cells (median) | 1.6 m engine, m³ | fine derivation, m³ | 6.4 m derived, m³ | 6.4 m against 1.6 m |");
+        println!("|---|---|---|---|---|---|");
+        for q5 in 0..5 {
+            let sl = &blocks[q5 * k5..if q5 == 4 { blocks.len() } else { (q5 + 1) * k5 }];
+            let (e, p, c): (f64, f64, f64) = sl.iter().fold((0.0, 0.0, 0.0), |s, x| (s.0 + x.1, s.1 + x.2, s.2 + x.3));
+            println!("| class {} | {:.0} | {:.2} | {:.2} | {:.2} | {:+.1} % |", q5 + 1, sl[sl.len() / 2].0 as f64 / (1u64 << 20) as f64, e / 1e12, p / 1e12, c / 1e12, 100.0 * (c / e - 1.0));
+        }
+    }
     let q = |v: &mut Vec<f64>| { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); let f = |p: f64| 100.0 * v[((v.len() - 1) as f64 * p) as usize]; format!("p10 {:+.0} %, median {:+.0} %, p90 {:+.0} %", f(0.1), f(0.5), f(0.9)) };
     println!("seed {seed}{}, patch at ({x0}, {y0}) cells, {:.0} m square{}, rain {:.1} mm/h, 1.6 m step ≤ {cap} ms", if steep { " steep" } else { "" }, n as f64 * 0.4, if raw { "" } else { ", ground filled to spill" }, rain as f64 / 1e3);
     println!("interior 6.4 m blocks, storage at steady rain: 1.6 m engine {:.2} m³, fine derivation {:.2} m³ ({:+.1} %); 6.4 m derived {:.2} m³ ({:+.1} % against the 1.6 m engine)", se / 1e12, sp / 1e12, 100.0 * (se / sp - 1.0), sc / 1e12, 100.0 * (sc / se - 1.0));
