@@ -70,7 +70,8 @@ pub struct Flux { pub energy: I, pub carried: I, pub gas: [I; GASES], pub flame:
 /// Energy carried by gas k of mass m at temperature t.
 #[inline]
 pub fn carried(k: usize, m: I, t: I) -> I {
-    let e = mul_div2(muli(m, c::GAS_SH[k]), t, i(1000), i(1000));
+    // (One divide by 10⁶: the same as two by 10³, each truncating toward zero.)
+    let e = mul_div(muli(m, c::GAS_SH[k]), t, i(1_000_000));
     if k == c::VAPOUR { add(e, muli(m, c::LATENT)) } else { e }
 }
 
@@ -170,10 +171,13 @@ pub fn diffuse_face(lo: &[I; GASES], a: &Side, hi: &[I; GASES], b: &Side, ambien
         let mut ul = mul(div(add(i(c::STILL_MIX), divi(muli(add(speed, churn), c::TURB_MIX), 1000)), q), q);
         if !(a.permeable && b.permeable) { ul = mul(div(divi(ul, c::SEEP), q), q) }
         ul = min(ul, mul(div(divi(muli(min(a.gas_ml, b.gas_ml), 1000), 8), q), q));
+        // Each side sends ul/1000 of its gas_ml: one divide by gas_ml × 1000
+        // (the same as by 1000 then gas_ml, both positive).
+        let (per_a, per_b) = (muli(a.gas_ml, 1000), muli(b.gas_ml, 1000));
         let mut k = 0;
         while k < GASES {
-            let out_a = mul_div2(lo[k], ul, i(1000), a.gas_ml);
-            let out_b = mul_div2(hi[k], ul, i(1000), b.gas_ml);
+            let out_a = mul_div(lo[k], ul, per_a);
+            let out_b = mul_div(hi[k], ul, per_b);
             f.gas[k] = add(f.gas[k], sub(out_a, out_b));
             f.carried = add(f.carried, sub(carried(k, out_a, a.t), carried(k, out_b, b.t)));
             k += 1;
