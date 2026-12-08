@@ -79,8 +79,9 @@ fn floor_sills_change_nothing_at_full_resolution() {
     assert_ne!(c.hash(), d.hash());
 }
 
-/// The whole derivation on bumpy ground: books exact every minute, nothing
-/// negative, and the same result on 1 and 4 threads (derivation and run).
+/// The derivation with pools and lifted small hollows on bumpy ground: books
+/// exact every minute, nothing negative, and the same result on 1 and 4
+/// threads (derivation and run).
 #[test]
 fn derived_grid_books_exact_and_thread_independent() {
     let (n, ds, s) = (128usize, 400i64, 16usize);
@@ -92,10 +93,18 @@ fn derived_grid_books_exact_and_thread_independent() {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
         pool.install(|| {
             let fine = water::subgrid::Fine::new(&z, n, ds, 4, 4, 35);
-            let mut g = Grid::from_samples(n / s, n / s, s, &z, ds * s as i64, 16, 16).with_floor_sills();
-            let t = fine.tables(&g, &z, n, s, 4);
+            // As the valley runs it: level pools for hollows of 1 m³ and up
+            // (here), smaller ones out of the stage curve, floor sills, tables.
+            let tree = water::pools::Tree::build(&z, n);
+            let min_full = 1_000_000_000_000 / (ds * ds);
+            let zf = tree.filled_small(&z, min_full);
+            let mut g = Grid::from_samples(n / s, n / s, s, &zf, ds * s as i64, 16, 16).with_floor_sills();
+            let t = fine.tables(&g, &zf, n, s, 4);
             assert!(t.iter().any(|t| !t.is_empty()));
-            g = g.with_subgrid(t);
+            g = g.with_subgrid(t).with_pools_min(&tree, min_full, s, ds * ds);
+            g.lift_small = true;
+            let p = g.pools.as_ref().unwrap();
+            assert!(!p.tree.nodes.is_empty() && p.hold.iter().any(|&h| h > 0), "needs both bodies and small hollows");
             g.open = Open { x0: true, x1: true, y0: true, y1: true };
             for minute in 0..20 {
                 g.advance(60_000, if minute < 10 { 50_000 } else { 0 });

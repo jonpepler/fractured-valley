@@ -29,8 +29,8 @@
 //! 4. **Two bounds.** The n is never below n₀: the derivation measures the
 //!    detention that sub-grid relief adds, and where it says "smoother" it is
 //!    the routing's flow lines, which can't spread a deep channel's flow
-//!    across its width (a 12 m river in one 1.6 m flow line holds about half
-//!    its water; `bin/river`). Above the table's last level, the relief
+//!    across its width (a 12 m river in one 1.6 m flow line made the coarse
+//!    river hold a third less than the reference; `bin/river`). Above the table's last level, the relief
 //!    drowns and n relaxes to n₀ inversely with depth over the column floor.
 //!
 //! The coarse grid this applies to also needs `Grid::with_floor_sills`
@@ -300,7 +300,7 @@ impl Fine {
 
 /// n (thousandths) at level `eta` from a column's table, by integer linear
 /// interpolation between its points. Below the first point, the first n.
-/// Above the last (water deeper than the 410 mm/h steady flow), the sub-grid
+/// Above the last (water deeper than the ladder's top throughflow), the sub-grid
 /// relief drowns, so n relaxes to the base n₀ inversely with depth over the
 /// column's floor `z0` (as microtopography's effect fades once the depth
 /// passes its relief: Jan et al. 2018; resistance falling with depth over
