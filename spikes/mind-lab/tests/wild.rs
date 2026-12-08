@@ -281,8 +281,8 @@ fn pinned() {
     assert_eq!(p[10].1, PIN_R5, "note 07 R5 pin (the arousal schedule)");
     assert_eq!(p[11].1, PIN_R5_COARSE, "note 07 R5 coarse pin");
 }
-const PIN_R5: u64 = 0xac3903be45aa4536;
-const PIN_R5_COARSE: u64 = 0xe07f8d7051b4070e;
+const PIN_R5: u64 = 0x5df2d816f7b89c49;
+const PIN_R5_COARSE: u64 = 0x1b2c752347880012;
 const PIN_R4: u64 = 0x37f9779eaa6067e2;
 const PIN_R4_COARSE: u64 = 0x3e42cde379eff5d2;
 const PIN_R3: u64 = 0x5036cad8d469c7aa;
@@ -293,3 +293,29 @@ const PIN_NOTE3: u64 = 0x54aee23c232fa4f6;
 const PIN_NOTE3_AROUSAL: u64 = 0xf979ea02cfe3c6c2;
 const PIN_COARSE: u64 = 0xaddfbf361d31b98e;
 const PIN_EVENTS: u64 = 0x19199179d2e338bd;
+
+#[test]
+fn a_walk_finds_its_way_round_a_lake() {
+    // Note 07 (`lakes2`): from land on one side of a lake to land on the other, the way found
+    // never steps on lake, and each step is to a neighbouring patch.
+    use fv_mind_lab::wild::world::{land_path, Switches, World};
+    let w = World::build(3, Switches { lakes: true, ..Switches::default() }, (300, 240));
+    let tr = &w.terrain;
+    let mut tried = 0;
+    for y in 5..tr.h - 5 { for x in 8..tr.w - 8 {
+        if tr.water[tr.idx(x, y)] != 2 || tr.water[tr.idx(x - 6, y)] == 2 || tr.water[tr.idx(x + 6, y)] == 2 { continue; }
+        let (a, b) = (tr.idx(x - 6, y), tr.idx(x + 6, y));
+        let Some(p) = land_path(tr, a, b) else { continue };
+        tried += 1;
+        assert_eq!(*p.last().unwrap() as usize, b);
+        let mut at = a as i32;
+        for &q in &p {
+            assert!(tr.water[q as usize] != 2, "the way steps on lake");
+            let (dx, dy) = ((q as i32 % tr.w) - (at % tr.w), (q as i32 / tr.w) - (at / tr.w));
+            assert!(dx.abs() <= 1 && dy.abs() <= 1, "one patch at a time");
+            at = q as i32;
+        }
+        if tried >= 5 { return; }
+    } }
+    assert!(tried > 0, "no lake to walk round in this world");
+}

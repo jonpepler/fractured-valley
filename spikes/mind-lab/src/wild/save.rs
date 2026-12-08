@@ -21,7 +21,7 @@
 use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Measures, Sim, Spec};
-use super::world::{DeathAt, Ext4, BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
+use super::world::{DeathAt, Ext4, Follow, BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
 use crate::long::ck::{fresh, inplace, units, Ck, Cx};
 use crate::rng::mix;
 
@@ -110,7 +110,8 @@ fresh!(DeathRec { day, uid, slot, cause, age, village });
 fresh!(Ext3 { uid, female, born, life, last_birth, carer, mother, logged, next_uid, day_done, births, deaths, blocked, given_j, given_ml, got_j, got_ml, nuts, nuts_taken, nuts_put, nuts_dropped, dried, dried_spoilt });
 fresh!(super::sim::Gen { retired });
 fresh!(DeathAt { dist_m, wet, asleep, fat_mj });
-fresh!(Ext4 { wind_hist, hut_wind, hut_temp, hut_n, rain_h, snow_h, gale_h, frost_h, lit_h, died_at });
+fresh!(Follow { path, key, gx, gy, subs });
+inplace!(Ext4 { wind_hist, hut_wind, hut_temp, hut_n, rain_h, snow_h, gale_h, frost_h, lit_h, died_at } skip { walk });
 fresh!(MentalExt3 { nuts_seen, stack, bare });
 fresh!(Ext2 { herd_tired, larder_spoilt, meat, meat_taken, meat_put, meat_dropped });
 fresh!(MentalExt2 { rule_act, wind_from, wind, grounds, ground });
@@ -136,6 +137,8 @@ impl Ck for Sim {
         if self.setup.uses6() { self.w.ext3.ck(c); self.home.ck(c); self.gen.ck(c); }
         // Note 07's added state (measures; the storers' and fire-tenders' memory), only then.
         if self.setup.uses7() { self.w.ext4.ck(c); for v in self.folk.iter_mut() { v.ext3.ck(c); } }
+        // (`lakes2`: walks round water, only then, so earlier note 07 files still read.)
+        if self.setup.sw.lakes2 { self.w.ext4.walk.ck(c); }
     }
     fn blank() -> Option<Self> { None }
 }

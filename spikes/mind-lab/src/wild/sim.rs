@@ -78,7 +78,7 @@ impl Setup {
     /// Does this mode use note 06's added state (births, winter; saved only then)?
     pub fn uses6(&self) -> bool { self.sw.births || self.sw.winter }
     /// Does this mode use note 07's added state (measures, the storers' and tenders' memory)?
-    pub fn uses7(&self) -> bool { self.sw.wstats || self.bridge.store2 || self.bridge.hearth2 }
+    pub fn uses7(&self) -> bool { self.sw.wstats || self.bridge.store2 || self.bridge.hearth2 || self.sw.lakes2 }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
@@ -123,6 +123,7 @@ impl Setup {
                 "wake2" => { s.sw.lethal2 = true; s.bridge.wake2 = true; }
                 "kin2" => s.sw.kin2 = true,
                 "wstats" => s.sw.wstats = true,
+                "lakes2" => s.sw.lakes2 = true,
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
@@ -277,8 +278,8 @@ pub fn r4_coarse() -> String { format!("{}+{FIXES6}+{CAP4}", r3_coarse()) }
 /// (`soak2`), hearths sheltered by their huts and fire-tenders bringing wood home (`hearth2`), the
 /// winter store's trigger and goal and dried food edible after winter (`store2`), a deadly need
 /// waking a sleeper only with a known way to meet it (`wake2`), children and reused slots
-/// (`kin2`), and measures (`wstats`). **R5** is R4 + these; `R5C` on the coarse tick.
-pub const FIXES7: &str = "wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats";
+/// (`kin2`), measures (`wstats`), and walks round lakes that reach the far side (`lakes2`). **R5** is R4 + these; `R5C` on the coarse tick.
+pub const FIXES7: &str = "wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2";
 pub fn r5() -> String { format!("{}+{FIXES7}", r4()) }
 pub fn r5_coarse() -> String { format!("{}+{FIXES7}", r4_coarse()) }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,

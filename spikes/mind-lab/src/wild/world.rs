@@ -209,8 +209,11 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// carried child is fed into its reserves too (towards `KID_FAT` per mille of its size).
     /// `lethal2`: the body's senses also say which lethal limit is nearest (`BodyState::life_need`).
     /// `wstats`: measures only (weather at the huts each hour, hearths lit, where people died).
-    pub wind2: bool, pub snow: bool, pub soak2: bool, pub hearth2: bool, pub store2: bool, pub kin2: bool, pub lethal2: bool, pub wstats: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false } } }
+    pub wind2: bool, pub snow: bool, pub soak2: bool, pub hearth2: bool, pub store2: bool, pub kin2: bool, pub lethal2: bool, pub wstats: bool,
+    /// `lakes2` (with `lakes`): a walk blocked by water goes round it by a way found on the ground
+    /// (`land_path`, `Follow`); with no way round, or after `LAKE_FOLLOW_MAX`, it fails.
+    pub lakes2: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -227,7 +230,7 @@ impl Hash for Switches {
         if self.winter { 0x24u8.hash(h); }
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
-        for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e)] { if on { tag.hash(h); } }
+        for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f)] { if on { tag.hash(h); } }
     }
 }
 
@@ -323,6 +326,47 @@ impl Hash for Ext3 {
 }
 pub const NOBODY: u32 = u32::MAX;
 
+/// Note 07 (`lakes2`): a walk round water: the patches still to pass (empty: not going round),
+/// what the walk is for (a handle, or a walk's bearing), the goal it was found for, and the
+/// sub-steps spent on it.
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Follow { pub path: Vec<u32>, pub key: u64, pub gx: i32, pub gy: i32, pub subs: u32 }
+/// `lakes2`: a way on the ground from patch `a` to patch `b`, avoiding lake patches (8 ways, a
+/// breadth-first search in a box round both with `LAND_PATH_MARGIN` patches spare), as the patches
+/// to pass after `a`; `None` if there is none in the box.
+pub fn land_path(tr: &Terrain, a: usize, b: usize) -> Option<Vec<u32>> {
+    let (ax, ay, bx, by) = (a as i32 % tr.w, a as i32 / tr.w, b as i32 % tr.w, b as i32 / tr.w);
+    let m = LAND_PATH_MARGIN;
+    let (x0, y0, x1, y1) = ((ax.min(bx) - m).max(0), (ay.min(by) - m).max(0), (ax.max(bx) + m).min(tr.w - 1), (ay.max(by) + m).min(tr.h - 1));
+    let bw = (x1 - x0 + 1) as usize;
+    let n = bw * (y1 - y0 + 1) as usize;
+    let at = |x: i32, y: i32| (y - y0) as usize * bw + (x - x0) as usize;
+    let mut from = vec![u32::MAX; n];
+    let mut q = std::collections::VecDeque::new();
+    from[at(ax, ay)] = at(ax, ay) as u32; q.push_back((ax, ay));
+    while let Some((x, y)) = q.pop_front() {
+        if (x, y) == (bx, by) { break; }
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < x0 || ny < y0 || nx > x1 || ny > y1 || from[at(nx, ny)] != u32::MAX { continue; }
+            let p = tr.idx(nx, ny);
+            // (A diagonal step needs both sides clear, so it can't cut a lake's corner.)
+            let ok = |xx: i32, yy: i32| tr.water[tr.idx(xx, yy)] != 2 || (xx, yy) == (bx, by);
+            if !ok(nx, ny) || (dx != 0 && dy != 0 && (!ok(x + dx, y) || !ok(x, y + dy))) { let _ = p; continue; }
+            from[at(nx, ny)] = at(x, y) as u32; q.push_back((nx, ny));
+        }
+    }
+    if from[at(bx, by)] == u32::MAX { return None; }
+    let mut path = vec![];
+    let mut c = at(bx, by);
+    while c != at(ax, ay) { let (x, y) = (x0 + (c % bw) as i32, y0 + (c / bw) as i32); path.push(tr.idx(x, y) as u32); c = from[c] as usize; }
+    path.reverse();
+    Some(path)
+}
+/// `lakes2`: patches spare round a search for a way on the ground.
+pub const LAND_PATH_MARGIN: i32 = 30;
+/// `lakes2`: a walk round water fails after this many sub-steps (8 hours).
+pub const LAKE_FOLLOW_MAX: u32 = 8 * 15 * SUBS as u32;
 /// Note 07: where and how a person died (`wstats`, one a death in `Ext3::deaths`, in order):
 /// metres from its village's hut, wetness, asleep, reserves (MJ).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
@@ -335,12 +379,15 @@ pub struct DeathAt { pub dist_m: i32, pub wet: i32, pub asleep: bool, pub fat_mj
 pub struct Ext4 {
     pub wind_hist: Vec<u32>, pub hut_wind: i64, pub hut_temp: i64, pub hut_n: i64, pub rain_h: u32, pub snow_h: u32, pub gale_h: u32, pub frost_h: u32,
     pub lit_h: Vec<u32>, pub died_at: Vec<DeathAt>,
+    /// `lakes2`: each body's walk round a shore.
+    pub walk: Vec<Follow>,
 }
 impl Hash for Ext4 {
     fn hash<H: Hasher>(&self, h: &mut H) {
         if *self == Ext4::default() { return; }
         0xeau8.hash(h);
         (&self.wind_hist, self.hut_wind, self.hut_temp, self.hut_n, self.rain_h, self.snow_h, self.gale_h, self.frost_h, &self.lit_h, &self.died_at).hash(h);
+        if !self.walk.is_empty() { self.walk.hash(h); }
     }
 }
 
@@ -477,6 +524,7 @@ impl World {
             asleep: false, slept_at: 0, carry: 0, act: Act::Stay, moved: (0, 0), posture: super::sense::Posture::Still, skin_w: 0, danger: Danger::default(), peak: Danger::default(), outcomes: vec![], seen: vec![], smelt: [0; 4], fed_at: self.t,
             eaten: 0, burnt_j: 0, drunk: 0, lost: 0, got_g: 0, fed_g: 0, e0: fed + fat, w0: dry as i64 });
         if self.sw.lakes { self.ext.detour.push(0); }
+        if self.sw.lakes2 { self.ext4.walk.push(Follow::default()); }
         if self.sw.wells != 0 { self.ext.skin.push(false); self.ext.water.push(0); }
         if self.sw.hunters { self.ext2.meat.push(0); }
         if self.sw.winter { self.ext3.nuts.push(0); }
@@ -538,6 +586,7 @@ impl World {
         if let Some(m) = self.ext2.meat.get_mut(slot) { self.ext2.meat_dropped += *m as i64; *m = 0; }
         if let Some(m) = self.ext3.nuts.get_mut(slot) { self.ext3.nuts_dropped += *m as i64; *m = 0; }
         if let Some(d) = self.ext.detour.get_mut(slot) { *d = 0; }
+        if let Some(f) = self.ext4.walk.get_mut(slot) { *f = Follow::default(); }
         if let Some(s) = self.ext.skin.get_mut(slot) { *s = false; }
         // The newborn's stores come out of its mother's reserves.
         let give = NEWBORN_FED + NEWBORN_FAT;
@@ -1105,6 +1154,39 @@ impl World {
             let (nx, ny) = (nx.clamp(PATCH, (tr.w - 1) * PATCH - 1), ny.clamp(PATCH, (tr.h - 1) * PATCH - 1));
             (tr.water[tr.patch_of(nx, ny)] != 2 || tr.water[p0] == 2).then_some((nx, ny))
         };
+        if self.sw.lakes2 {
+            // (Note 07, `lakes2`.) Blocked by water: find a way round on the ground (a search over
+            // the patches that aren't lake, `land_path`) and walk it patch by patch, then on to the
+            // goal. `lakes` followed the shore only until the way ahead was clear, and in a bay that
+            // walked back into the water: people paced to and fro for days, dying of thirst a
+            // kilometre from water. No way round, or a way too long: the walk fails.
+            let mut f = self.ext4.walk[i].clone();
+            // (What the walk is for: the thing walked to, or a walk's bearing, whose goal moves on
+            // with the body.)
+            let key = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => h.0, Act::Walk { bearing: br, .. } => 1 << 40 | br as u64, Act::Flee { from, .. } => 2 << 40 | from as u64, _ => 0 };
+            if !f.path.is_empty() && (f.key != key || ((f.gx - gx).abs() > 60 || (f.gy - gy).abs() > 60) && key >> 40 == 0) { f = Follow::default(); }
+            if f.path.is_empty() {
+                if let Some(q) = clear(0) { self.ext4.walk[i] = f; return self.moved_to(i, bx, by, q.0, q.1); }
+                match land_path(&tr, p0, tr.patch_of(gx, gy)) {
+                    Some(path) if !path.is_empty() => { f = Follow { path, key, gx, gy, subs: 0 }; }
+                    _ => { self.ext4.walk[i] = Follow::default(); return self.walk_failed(i); }
+                }
+            }
+            // The next patch on the way (passed once within 40 m of its centre).
+            while let Some(&nxt) = f.path.first() {
+                let (cx, cy) = tr.centre(nxt as usize);
+                if dist((cx - bx) as i64, (cy - by) as i64) <= 40 { f.path.remove(0); } else { break; }
+            }
+            let Some(&nxt) = f.path.first() else { self.ext4.walk[i] = Follow::default(); return 0; };
+            let (cx, cy) = tr.centre(nxt as usize);
+            let (ex, ey) = ((cx - bx) as i64, (cy - by) as i64);
+            let (sx, sy) = fixed::along(bearing(ex, ey), step.min(dist(ex, ey)));
+            let (nx, ny) = ((bx as i64 + sx) as i32, (by as i64 + sy) as i32);
+            f.subs += 1;
+            if f.subs > LAKE_FOLLOW_MAX || (tr.water[tr.patch_of(nx, ny)] == 2 && tr.water[p0] != 2) { self.ext4.walk[i] = Follow::default(); return self.walk_failed(i); }
+            self.ext4.walk[i] = f;
+            return self.moved_to(i, bx, by, nx, ny);
+        }
         if self.sw.lakes {
             // (World correction `lakes`.) Blocked by water: follow the shore on one side, turning
             // up to right round (the other side if that one is closed), keeping that side until
@@ -1133,6 +1215,14 @@ impl World {
         }
         let Some((nx, ny)) = to else { return 0 };
         self.moved_to(i, bx, by, nx, ny)
+    }
+    /// A walk that can't go on: its outcome is a failure, and the body stays.
+    fn walk_failed(&mut self, i: usize) -> i64 {
+        let h = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => Some(h), _ => None };
+        let b = &mut self.bodies[i];
+        if let Some(h) = h { b.outcomes.push(Outcome::Failed(h)); }
+        b.act = Act::Stay;
+        0
     }
     fn moved_to(&mut self, i: usize, bx: i32, by: i32, nx: i32, ny: i32) -> i64 {
         let tr = &self.terrain;

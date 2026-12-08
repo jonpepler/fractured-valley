@@ -292,7 +292,7 @@ cargo run --release --example wild_gen -- RUN_DIR              # a run with birt
 hashed only when on; `wild::sim::FIXES7` is them together, and **R5** (`wild::sim::r5()`: R4 +
 `FIXES7`, the arousal schedule) and `r5_coarse()` expand from the labels `R5` and `R5C`. Two
 small-world R5 runs are pinned and in the threads, resume and books tests;
-`tests/wild.rs::wind_stays_near_its_season_and_snow_falls` checks a year's weather.
+`tests/wild.rs::wind_stays_near_its_season_and_snow_falls` checks a year's weather, and `a_walk_finds_its_way_round_a_lake` the way round water.
 
 | Part | Kind | What |
 |---|---|---|
@@ -304,6 +304,7 @@ small-world R5 runs are pinned and in the threads, resume and books tests;
 | `wake2` | world sense and bridge (12.44) | the body also senses which lethal limit is nearest (`BodyState::life_need`); a need within `LETHAL_HOURS` wakes a sleeper, or beats sleep, only if the mind knows a way to meet it within reach of the hours left (`Mind::knows_way`: a learnt place expecting the appetite's object, or a shelter for the cold) |
 | `kin2` | world rules and slots | an orphan's new carer must be within `KIN_NEAR`; with none, the child stays put; carrying a child costs its carer what walking costs the child's weight; a carried child is fed into its reserves; a newborn in a dead person's slot: others forget their expectations of seeing the slot's last owner at places and their sightings of the body (learnt links to its node are still kept) |
 | `wstats` | measures | the weather at the huts each hour, the region's wind, hearth hours lit, and where and how each person died |
+| `lakes2` | world correction | a walk blocked by water goes round it by a way found on the ground (`world::land_path`, a search over patches that aren't lake) and follows it patch by patch; with no way round, or after 8 hours, the walk fails. `lakes` let go of the shore whenever the way ahead was clear, and in a bay paced to and fro for days |
 
 ```bash
 cargo run --release --example wild_weather -- SEED [DAYS] [old]   # a year's weather alone, by season
