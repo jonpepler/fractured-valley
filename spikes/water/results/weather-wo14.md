@@ -5,7 +5,7 @@ WO13 (`results/weather-wo13.md`) left three gaps:
 2. 409.6 m rain was 14–16 % short, because it condensed 27–30 % less;
 3. the display cloud fraction was not yet in the renderer.
 
-**State: DRAFT.** Waiting for the restarted 102.4 m reference on water at rest. Every 409.6 m number below is final.
+**State: DRAFT.** Waiting for the 102.4 m reference on water at rest (third start, 23:25 UTC). Every 409.6 m number below is final.
 
 ## 0. Before anything: the mass unit and the version word
 
@@ -79,7 +79,17 @@ Checked but not used: Mellor (1977, Gaussian), Tompkins (2002, a prognostic beta
 | uniform, σ over all 64 sub-cells (26–40 ‰) | 1.79–1.92 | 670–734 | about the same |
 | uniform, constant 30 / 60 / 120 ‰ (seed 1) | 1.80 / 1.80 / 1.52 | 695 / 661 / 524 | |
 
-TBD: the gate against the reference.
+- **No effect within the seeds' spread.** Onsets are unchanged. Condensed mass and rain lie inside the default's own seed range. Wider constant widths only cut condensation: at 120 ‰ the extra cloud shades the ground (net radiation 373 → 316 W/m², seed 1), and the ground evaporates less.
+- **Why** (`scripts/cloud_sizes.py`, `wo14/cloud_sizes_1100.md`; the fit's 7 dumps):
+  - Every cloud the reference makes from 11:15 to 11:30 is narrower than one 409.6 m cell (equal-area width under 0.41 km at every level).
+  - Averaged into 409.6 m blocks, none of that cloud water survives as grid-scale cloud (0 %).
+  - The 409.6 m blocks holding reference cloud are on average 49 ‰ below saturation (median; p10–p90 29–71 ‰). Their spread across 16 columns is 21 ‰ (9–27 ‰), and the cloud fills 3.1 % of the block (1.6–8.9 %).
+  - So the cloud sits about 2.7 spreads into the moist tail. The fitted half-width there is 15–24 ‰: the fit is the rms over every block, mostly clear ones, and cloudy blocks spread about twice as much. A symmetric distribution of that width never reaches a 49 ‰ deficit.
+  - The distribution that holds the reference's first clouds is skewed: a few narrow moist plumes in a drier block. A symmetric one centred on the block mean can't carry it, at any width that doesn't also cloud the clear blocks.
+- **As the manager ruled, the width is not tuned past the fit to chase rain.** A valid outcome: the fitted scheme has no effect.
+- **Cost:** the moisture phase goes from 185–189 to 204–206 ns per cell-step. That is +18 ns of 829–874 ns per cell-step, about +2 %, under the +5 % limit. Whole-run costs on this shared machine vary by more than that (0.39–0.43 µs/km²/tick for the same run).
+
+⟨GATE: gate13 against the at-rest reference, §4⟩
 
 ## 3. Display cloud fraction
 
@@ -88,3 +98,22 @@ TBD: the gate against the reference.
 - `wx13::cover_rh` (the run reports) now calls it, so reported cover is what the renderer will show.
 - Handed to the coding session through the manager for fv-render's atmosphere layer. fv-render has no weather drawing yet.
 - Display only: nothing in the model reads it.
+
+## 4. The table
+
+⟨table14 output⟩
+
+## 5. The reference at rest, and what limits 409.6 m
+
+**Three starts, the same run.** The reference (`shower --dx 102400 --n 160 --mix --ground --water-rest`) was stopped twice by the machine: a worker restart at 20:40 UTC (simulated 11:36) and a container restart at about 23:20 UTC (simulated 13:30).
+- The second start (20:41) reproduced the first bit for bit: first cloud 11:18, first rain on the ground 11:35, and every record the first run saved, identical but the command line (the first also had `--dump-s`).
+- The third start (23:25) adds `--dump-at` (saturation dumps at 12:00–15:00 for §5). Dumps only read the state: the 409.6 m default with the same dumps is identical to the run without them in every record but the cost.
+- ⟨third start against the second, to 13:30⟩
+
+**The condensation gap at rest.** ⟨final condensed Mt, reference against the default's 1.87–1.97⟩
+- Up to 13:30, from the stopped second start: cloud + precipitation aloft + landed is 2.41 mm in the reference against 1.83–2.06 mm (mean 1.94) in the default, +24 %; landed alone 1.27 against 0.68–0.82 mm, +69 %.
+- So the gap does not close at rest. The painted sea was not most of WO13's gap.
+
+**What limits 409.6 m** ⟨compare_gap at 12:00–15:00⟩
+
+**The next lever (proposed, not built)** ⟨⟩

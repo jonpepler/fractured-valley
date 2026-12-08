@@ -127,10 +127,15 @@ fn main() {
     // WO14: the version word of the terrain and water this run starts from.
     println!("generator word {word} (seed {seed}, water {})", if rest { "at rest" } else { "painted" });
     // `--dump-s DIR`: WO14's fields for the cloud scheme's fit (`wx14::dump_s`)
-    // every 5 min from 11:00 to 11:30.
+    // every 5 min from 11:00 to 11:30, or at the minutes of the day in
+    // `--dump-at 750,780,810` (dumps only read the state).
     let dump_dir = arg(&args, "--dump-s");
     if let Some(d) = &dump_dir { std::fs::create_dir_all(d).unwrap() }
-    let mut next_dump = 11 * 3_600_000i64;
+    let mut dump_at: Vec<i64> = match arg(&args, "--dump-at") {
+        Some(v) => v.split(',').map(|x| x.parse::<i64>().unwrap() * 60_000).collect(),
+        None => (0..7).map(|k| 11 * 3_600_000 + k * 300_000).collect(),
+    };
+    dump_at.reverse();
     if let Some(v) = arg(&args, "--qc0") { sh.air.moist.as_mut().unwrap().qc0 = v.parse().unwrap() }
     if let Some(v) = arg(&args, "--sgs") { sh.air.moist.as_mut().unwrap().sgs_width = v.parse().unwrap() }
     // `--cloud-pdf B1,B2,…`: WO14's statistical cloud scheme (`moist3d::SgsCloud`),
@@ -257,10 +262,10 @@ fn main() {
         let qcmax = sh.air.qc.iter().zip(&sh.air.m).map(|(&c, &m)| if m > 0 { c as i128 * 1_000_000 / m as i128 } else { 0 }).max().unwrap();
         if first_cloud.is_none() && qcmax >= 100 { first_cloud = Some(sh.t); println!("first cloud (q_c ≥ 0.1 g/kg) at {}", hm(sh.t)) }
         if let Some(d) = &dump_dir {
-            if sh.t >= next_dump && next_dump <= 11 * 3_600_000 + 1_800_000 {
+            if dump_at.last().is_some_and(|&t| sh.t >= t) {
                 water::wx14::dump_s(&sh.air, sh.moist(), sh.t, &format!("{d}/s_{}.bin", sh.t / 60_000));
                 println!("dumped s at {}", hm(sh.t));
-                next_dump += 300_000;
+                dump_at.pop();
             }
         }
         if first_rain.is_none() && mo.to_ground_m > 0 { first_rain = Some(sh.t); println!("first precipitation on the ground at {}", hm(sh.t)) }

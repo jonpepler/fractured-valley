@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Work order 14: the finish-line table from `gate13 --md` outputs.
 
-    python3 -I scripts/table14.py "label=GATE.md:PREFIX[:DONE_DIR]" ... > table.md
+    python3 -I scripts/table14.py "label=GATE.md:PREFIX[:DONE_DIR[:REF_MT[:RUN_MT,..]]]" ... > table.md
 
 Each argument names a column: a gate13 markdown file, the run-name prefix
 whose rows (seeds) it aggregates, and optionally a directory of `.done`
 files (`processes (t): condensed …`) for runs whose summary predates the
-`processes` record. The reference row is the gate file's first row. Each
+`processes` record, and optionally the reference's condensed Mt when its
+summary has none, and the runs' condensed Mt in seed order (WO13's painted
+reference 3.22 and runs 2.288, 2.338, 2.401: `weather-wo13.md`, §5 water budget). The reference row is the gate file's first row. Each
 cell is the range over seeds (min–max).
 
 Measures (gate13's definitions):
@@ -70,10 +72,16 @@ def main():
         label, rest = a.split('=', 1)
         parts = rest.split(':')
         gate, prefix = parts[0], parts[1]
-        done = parts[2] if len(parts) > 2 else None
+        done = parts[2] if len(parts) > 2 and parts[2] else None
         r = rows(gate)
         ref = measures(r[0], done)
+        if len(parts) > 3 and parts[3] and ref['cond'] is None:
+            ref['cond'] = float(parts[3])
+        given = [float(x) for x in parts[4].split(',')] if len(parts) > 4 else []
         runs = [measures(c, done) for c in r[1:] if c[0].startswith(prefix)]
+        for x, v in zip(runs, given):
+            if x['cond'] is None:
+                x['cond'] = v
         cols.append((label, ref, runs, len(runs)))
     print('| | ' + ' | '.join(f"{l} ({n} seeds)" for l, _, _, n in cols) + ' |')
     print('|---|' + '---|' * len(cols))
