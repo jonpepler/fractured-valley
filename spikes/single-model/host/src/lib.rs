@@ -103,74 +103,16 @@ pub fn run_fv_core(w: &World, d: &Data) -> usize {
     n
 }
 
-/// SPIR-V (rust-gpu's output) to WGSL, through naga, with each loop's
-/// `break if` hoisted (`hoist_break_ifs`) unless FV_RAW_BREAK_IF is set.
+/// SPIR-V (rust-gpu's output) to WGSL, through naga. (naga 30's MSL
+/// writer evaluated a loop's `break if` a pass late on Metal, and a pass
+/// here worked around it; naga 31 fixed it, gfx-rs/wgpu PR 10459.
+/// `tests/break_if.rs` keeps checking the WGSL's `break if`s.)
 pub fn spirv_to_wgsl(spv: &[u8]) -> Result<String, String> {
-    spirv_to_wgsl_with(spv, std::env::var_os("FV_RAW_BREAK_IF").is_none())
-}
-
-/// `spirv_to_wgsl`, saying whether to hoist the `break if`s.
-pub fn spirv_to_wgsl_with(spv: &[u8], hoist: bool) -> Result<String, String> {
     let opts = naga::front::spv::Options { adjust_coordinate_space: false, strict_capabilities: true, block_ctx_dump_prefix: None };
     let module = naga::front::spv::parse_u8_slice(spv, &opts).map_err(|e| format!("naga spv-in: {e:?}"))?;
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module).map_err(|e| format!("naga validate: {e:?}"))?;
-    let mut module = module;
-    if hoist { hoist_break_ifs(&mut module) }
-    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
-        .validate(&module).map_err(|e| format!("naga validate (after hoisting break-ifs): {e:?}"))?;
     naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty()).map_err(|e| format!("naga wgsl-out: {e:?}"))
-}
-
-/// Works around a naga MSL bug (seen on naga 30 with Metal). A loop's
-/// `break if c` sits in its `continuing` block, but naga's MSL writer moves
-/// the continuing block to the top of the next pass, after the loop's
-/// variables are updated, and writes `c` out again from those variables.
-/// So the test reads the next pass's values and the loop ends a pass early.
-/// Here each condition is saved to its own variable in the body, right where
-/// it is computed, and `break if` reads that variable instead.
-pub fn hoist_break_ifs(module: &mut naga::Module) {
-    use naga::{Expression, Scalar, Span, Type, TypeInner};
-    let bool_ty = module.types.insert(Type { name: None, inner: TypeInner::Scalar(Scalar::BOOL) }, Span::UNDEFINED);
-    let mut fix = |f: &mut naga::Function| {
-        let mut body = std::mem::take(&mut f.body);
-        walk(&mut body, f, bool_ty);
-        f.body = body;
-    };
-    for (_, f) in module.functions.iter_mut() { fix(f) }
-    for e in module.entry_points.iter_mut() { fix(&mut e.function) }
-
-    fn walk(block: &mut naga::Block, f: &mut naga::Function, bool_ty: naga::Handle<naga::Type>) {
-        use naga::Statement as S;
-        for (st, _) in block.span_iter_mut() {
-            match st {
-                S::Block(b) => walk(b, f, bool_ty),
-                S::If { accept, reject, .. } => { walk(accept, f, bool_ty); walk(reject, f, bool_ty) }
-                S::Switch { cases, .. } => for c in cases.iter_mut() { walk(&mut c.body, f, bool_ty) },
-                S::Loop { body, continuing, break_if } => {
-                    walk(body, f, bool_ty);
-                    walk(continuing, f, bool_ty);
-                    let Some(cond) = *break_if else { continue };
-                    // The condition, or the operand of its `!` (rust-gpu's usual
-                    // `break if !(c)`), as computed at the top level of the body.
-                    let emitted_at = |h: naga::Handle<Expression>| body.iter().position(|s| matches!(s, S::Emit(r) if r.index_range().contains(&(h.index() as u32))));
-                    let (saved, negate) = match f.expressions[cond] {
-                        Expression::Unary { op: naga::UnaryOperator::LogicalNot, expr } if emitted_at(cond).is_none() => (expr, true),
-                        _ => (cond, false),
-                    };
-                    let Some(at) = emitted_at(saved) else { continue };
-                    let var = f.local_variables.append(naga::LocalVariable { name: Some(format!("break_if_{}", saved.index())), ty: bool_ty, init: None }, naga::Span::UNDEFINED);
-                    let ptr = f.expressions.append(Expression::LocalVariable(var), naga::Span::UNDEFINED);
-                    body.splice(at + 1..at + 1, naga::Block::from_vec(vec![S::Store { pointer: ptr, value: saved }]));
-                    let load = f.expressions.append(Expression::Load { pointer: ptr }, naga::Span::UNDEFINED);
-                    let test = if negate { f.expressions.append(Expression::Unary { op: naga::UnaryOperator::LogicalNot, expr: load }, naga::Span::UNDEFINED) } else { load };
-                    continuing.push(S::Emit(naga::Range::new_from_bounds(load, test)), naga::Span::UNDEFINED);
-                    *break_if = Some(test);
-                }
-                _ => {}
-            }
-        }
-    }
 }
 
 /// fv-gpu's hand-written `diffuse_face` (its common.wgsl, verbatim) with a
@@ -378,34 +320,36 @@ pub fn spv_path() -> std::path::PathBuf {
     std::env::var_os("FV_SPV").map(Into::into).unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../kernels.spv").into())
 }
 
-/// Every `break if` in the WGSL whose condition is anything but a
-/// `break_if_*` variable (or its `!`, or a `let` naga loads it into just
-/// before): what Metal gets wrong (see
-/// `hoist_break_ifs`). Also returns how many `break if`s there are.
-pub fn unhoisted_break_ifs(wgsl: &str) -> (usize, Vec<String>) {
+/// Every `break if` in the WGSL whose condition isn't fixed before its
+/// loop's `continuing` block: each name it reads must be a `let` bound
+/// before the block and never assigned, so the test can't see the
+/// continuing block's updates (what Metal once got wrong: naga 30's MSL
+/// writer wrote the condition out again after them). Also returns how many
+/// `break if`s there are.
+pub fn late_break_ifs(wgsl: &str) -> (usize, Vec<String>) {
     let mut bad = vec![];
     let mut n = 0;
     for (at, _) in wgsl.match_indices("break if") {
         n += 1;
         let rest = &wgsl[at + "break if".len()..];
         let cond = rest[..rest.find(';').unwrap_or(rest.len())].trim();
-        let mut v = cond;
-        loop {
-            let t = v.trim();
-            let t = t.strip_prefix('!').unwrap_or(t).trim();
-            let t = t.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(t);
-            if t == v { break }
-            v = t;
-        }
-        // naga loads the variable into a `let` just before: follow it.
-        let def = format!("let {v} = ");
-        let v = match wgsl[..at].rfind(&def) {
-            Some(d) => { let e = &wgsl[d + def.len()..]; e[..e.find(';').unwrap_or(e.len())].trim() }
-            None => v,
+        let cont = wgsl[..at].rfind("continuing {");
+        let fixed = |w: &str| {
+            let def = format!("let {w} = ");
+            let bound = matches!((wgsl[..at].rfind(&def), cont), (Some(d), Some(c)) if d < c);
+            let assigned = wgsl.match_indices(&format!("{w} = ")).any(|(i, _)| !wgsl[..i].ends_with("let ") && !wgsl[..i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+            bound && !assigned
         };
-        // (naga's namer may add a trailing `_`.)
-        let ok = v.strip_prefix("break_if_").map(|d| d.trim_end_matches('_')).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
-        if !ok { bad.push(cond.to_string()) }
+        // The names it reads (not functions it calls, such as `select`).
+        let mut names = vec![];
+        let mut rest = cond;
+        while let Some(s) = rest.find(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            let t = &rest[s..];
+            let e = t.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(t.len());
+            if !t[e..].trim_start().starts_with('(') && !rest[..s].ends_with(|c: char| c.is_ascii_digit()) { names.push(&t[..e]) }
+            rest = &t[e..];
+        }
+        if !names.into_iter().all(|w| matches!(w, "true" | "false") || fixed(w)) { bad.push(cond.to_string()) }
     }
     (n, bad)
 }

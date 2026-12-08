@@ -44,7 +44,7 @@ node web/test.cjs
 cargo run --release -p host -- ops [N]
 ```
 
-Env: `FV_RAW_BREAK_IF=1` leaves naga's `break if`s as they come (see `hoist_break_ifs`); `FV_DUMP_WGSL=<path>` writes the generated WGSL (faces_main, or ops_main with `ops`); `FV_DIFF=1` prints which output words differ; `FV_CHECKS=none|bounds|loops|div` turns off wgpu's runtime checks.
+Env: `FV_DUMP_WGSL=<path>` writes the generated WGSL (faces_main, or ops_main with `ops`); `FV_DIFF=1` prints which output words differ; `FV_CHECKS=none|bounds|loops|div` turns off wgpu's runtime checks.
 
 ## rust-gpu rules learned here
 
