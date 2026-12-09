@@ -10,13 +10,14 @@
 //!   ramp ([`coast_mm`], bilinear between nodes) wherever that is lower.
 //!   A planned lake is water at its level over its round bowl (the plan
 //!   lowers the bowl's nodes; its sill is the exit node, at the water).
-//! - **Rivers are curves:** each node's channel is a Catmull-Rom curve from
-//!   its node to its downstream node, through jittered node points (up to
-//!   36 m off the lattice), coming in along its largest tributary and
-//!   leaving toward the next node down, so the course bends smoothly and
-//!   tributaries join tangentially. The bed is carved to an absolute level:
+//! - **Rivers are curves:** each node's channel is a quadratic B-spline
+//!   through jittered node points (up to 26 m off the lattice): from the
+//!   midpoint with its largest tributary, round its point, to the midpoint
+//!   with its downstream node, so courses bend smoothly and never cusp. A
+//!   smaller tributary ends on the main channel's curve where that is at
+//!   the downstream node's level. The bed is carved to an absolute level:
 //!   the node levels along the curve (so it never rises), a parabola of half
-//!   width ∝ A^¼ and depth 0.3 m + width/10, then banks of 8 %.
+//!   width ∝ A^¼ and depth 0.3 m + width/10, then banks steepening from 8 %.
 //! - **Ridges:** 3 % × the distance to the nearest channel curve.
 //! - **Noise:** fine noise (25.6 m and 6.4 m features), never negative, zero
 //!   on channels, and at most min(0.8 m, the local channel slope × 51.2 m),
@@ -90,14 +91,20 @@ pub fn vnoise2(seed: u64, x: i64, y: i64, l: u32) -> (i64, i64) {
 /// [`vnoise2`] at full precision, 0..=1023 × 1024, for displacements: at
 /// 0..=1023 a step of one would move a warp of amplitude A by A/512 at once.
 #[inline]
-pub fn vnoise2_hi(seed: u64, x: i64, y: i64, l: u32) -> (i64, i64) {
+pub fn vnoise2_hi(seed: u64, x: i64, y: i64, l: u32) -> (i64, i64) { vnoise2_hi_p(seed, x, y, l, 0) }
+
+/// [`vnoise2_hi`], periodic with period `per` cells (0: none).
+#[inline]
+pub fn vnoise2_hi_p(seed: u64, x: i64, y: i64, l: u32, per: i64) -> (i64, i64) {
+    let (x, y) = if per > 0 { (x.rem_euclid(per), y.rem_euclid(per)) } else { (x, y) };
     let (gx, gy) = (x >> l, y >> l);
     let (fx, fy) = ((((x - (gx << l)) as i128) << 20 >> l) as i64, (((y - (gy << l)) as i128) << 20 >> l) as i64);
     // Smoothstep on a 2^20 scale.
     let s = |t: i64| ((t as i128 * t as i128 * (3 * (1i128 << 20) - 2 * t as i128)) >> 40) as i64;
     let (sx, sy) = (s(fx), s(fy));
     let h = |a: i64, b: i64| fv_core::rng::mix(seed ^ (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (b as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
-    let (h00, h10, h01, h11) = (h(gx, gy), h(gx + 1, gy), h(gx, gy + 1), h(gx + 1, gy + 1));
+    let wrap = |g: i64| if per > 0 { g.rem_euclid((per >> l).max(1)) } else { g };
+    let (h00, h10, h01, h11) = (h(gx, gy), h(wrap(gx + 1), gy), h(gx, wrap(gy + 1)), h(wrap(gx + 1), wrap(gy + 1)));
     let one = 1i128 << 20;
     let blend = |sh: u32| {
         let v = |h: u64| ((h >> sh) & 1023) as i128;
@@ -120,7 +127,7 @@ const BANK_MM: i64 = 8;
 const BANK_REACH: i64 = 1_000;
 
 #[derive(Clone, Copy, Default)]
-struct Seg { pts: [(i64, i64); CP], bb: (i64, i64, i64, i64), z0: i64, z1: i64, hw: i64, carve: i64 }
+struct Seg { pts: [(i64, i64); CP], bb: (i64, i64, i64, i64), z0: i64, zm: i64, z1: i64, hw: i64, carve: i64 }
 
 /// A window of nodes, kept per thread: node data, the coast's height at
 /// each node, and each inner node's channel curve (local cells, origin at
@@ -131,19 +138,12 @@ thread_local! { static WIN: RefCell<Vec<Box<Win>>> = const { RefCell::new(Vec::n
 
 static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// A node's jittered point, relative to its lattice centre (cells; ±0.35 of a node).
+/// A node's jittered point, relative to its lattice centre (cells; ±0.25 of a node).
 #[inline]
 fn jitter(seed: u64, i: i64, j: i64) -> (i64, i64) {
     let h = fv_core::rng::mix(seed ^ S_JIT2 ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (j as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
-    let r = FINE * 35 / 100;
+    let r = FINE * 25 / 100;
     (((h & 0xffff) as i64 * (2 * r + 1) >> 16) - r, (((h >> 16) & 0xffff) as i64 * (2 * r + 1) >> 16) - r)
-}
-
-/// Uniform Catmull-Rom through p1 → p2 (p0 before, p3 after), sampled at
-/// t = s/6, s = 0..=6.
-fn catmull(p0: (i64, i64), p1: (i64, i64), p2: (i64, i64), p3: (i64, i64)) -> [(i64, i64); CP] {
-    let f = |a: i64, b: i64, c: i64, d: i64, s: i64| (2 * b * 216 + (c - a) * 36 * s + (2 * a - 5 * b + 4 * c - d) * 6 * s * s + (-a + 3 * b - 3 * c + d) * s * s * s).div_euclid(432);
-    core::array::from_fn(|s| (f(p0.0, p1.0, p2.0, p3.0, s as i64), f(p0.1, p1.1, p2.1, p3.1, s as i64)))
 }
 
 /// Cubic B-spline weights (sum 6 × 1024³) at t in 0..=1024.
@@ -162,7 +162,7 @@ impl Ground {
         let seed = self.plan.cfg.seed;
         let (mut wx, mut wy) = (0, 0);
         for (o, &(l, a)) in WARP.iter().enumerate() {
-            let (nx, ny) = vnoise2_hi(seed ^ S_WX ^ o as u64, x, y, l);
+            let (nx, ny) = vnoise2_hi_p(seed ^ S_WX ^ o as u64, x, y, l, self.plan.period());
             wx += (nx - (512 << 10)) * a / (512 << 10);
             wy += (ny - (512 << 10)) * a / (512 << 10);
         }
@@ -186,31 +186,48 @@ impl Ground {
         let sea2: Vec<bool> = (0..81).map(|k| p.coast_sea(c0 - 4 + (k % 9) as i64, c1 - 4 + (k / 9) as i64)).collect();
         let sea = |i: i64, j: i64| { let (a, b) = (i - c0 + 4, j - c1 + 4); if (0..9).contains(&a) && (0..9).contains(&b) { sea2[(b * 9 + a) as usize] } else { p.coast_sea(i, j) } };
         let mut cz = Box::new([[0i64; W]; W]);
-        for b in 0..W { for a in 0..W { cz[b][a] = coast_mm(seed, (o0 + a as i64) * FINE + FINE / 2, (o1 + b as i64) * FINE + FINE / 2, &sea) } }
+        for b in 0..W { for a in 0..W { cz[b][a] = coast_mm(seed, (o0 + a as i64) * FINE + FINE / 2, (o1 + b as i64) * FINE + FINE / 2, p.period(), &sea) } }
         // Jittered points (local cells).
         let pt = |a: usize, b: usize| { let (jx, jy) = jitter(seed, p.canon(5, o0 + a as i64), p.canon(5, o1 + b as i64)); (a as i64 * FINE + jx, b as i64 * FINE + jy) };
         let mut seg = Box::new([[None; W]; W]);
-        for b in 2..W - 2 { for a in 2..W - 2 {
-            let nd = n[b][a];
-            if nd.sea || nd.down >= 8 { continue }
-            let (da, db) = ((a as i64 + DX[nd.down as usize]) as usize, (b as i64 + DY[nd.down as usize]) as usize);
-            let dn = n[db][da];
-            // In along the largest tributary, out toward the next node down.
-            let mut up: Option<(usize, usize)> = None;
+        // Each node's largest tributary (its main way in).
+        let main_up = |a: usize, b: usize| -> Option<(usize, usize)> {
+            let mut up = None;
             let mut up_acc = 0u64;
             for d in 0..8usize {
-                let (ua, ub) = ((a as i64 + DX[d]) as usize, (b as i64 + DY[d]) as usize);
-                let u = n[ub][ua];
-                if !u.sea && u.down < 8 && u.down as usize == (d ^ 1) && u.acc > up_acc { up_acc = u.acc; up = Some((ua, ub)) }
+                let (ua, ub) = (a as i64 + DX[d], b as i64 + DY[d]);
+                if ua < 0 || ub < 0 || ua >= W as i64 || ub >= W as i64 { continue }
+                let u = n[ub as usize][ua as usize];
+                if !u.sea && u.down < 8 && u.down as usize == (d ^ 1) && u.acc > up_acc { up_acc = u.acc; up = Some((ua as usize, ub as usize)) }
             }
-            let p1 = pt(a, b);
-            let p2 = pt(da, db);
-            let p0 = up.map_or((2 * p1.0 - p2.0, 2 * p1.1 - p2.1), |(ua, ub)| pt(ua, ub));
-            let p3 = if !dn.sea && dn.down < 8 { pt((da as i64 + DX[dn.down as usize]) as usize, (db as i64 + DY[dn.down as usize]) as usize) } else { (2 * p2.0 - p1.0, 2 * p2.1 - p1.1) };
-            let pts = catmull(p0, p1, p2, p3);
+            up
+        };
+        let mid = |p: (i64, i64), q: (i64, i64)| ((p.0 + q.0).div_euclid(2), (p.1 + q.1).div_euclid(2));
+        let down_of = |a: usize, b: usize| -> Option<(usize, usize)> { let m = n[b][a]; if m.sea || m.down >= 8 { None } else { Some(((a as i64 + DX[m.down as usize]) as usize, (b as i64 + DY[m.down as usize]) as usize)) } };
+        // A node's curve: from the midpoint with its main tributary, round its
+        // point, to the midpoint with its downstream node (a quadratic
+        // B-spline: C¹, and it cannot cusp).
+        let start_of = |a: usize, b: usize| main_up(a, b).map_or(pt(a, b), |(ua, ub)| mid(pt(ua, ub), pt(a, b)));
+        let end_of = |a: usize, b: usize| down_of(a, b).map_or(pt(a, b), |(da, db)| mid(pt(a, b), pt(da, db)));
+        let quad = |s0: (i64, i64), c: (i64, i64), e: (i64, i64), k: i64| (((6 - k) * (6 - k) * s0.0 + 2 * k * (6 - k) * c.0 + k * k * e.0).div_euclid(36), ((6 - k) * (6 - k) * s0.1 + 2 * k * (6 - k) * c.1 + k * k * e.1).div_euclid(36));
+        for b in 2..W - 2 { for a in 2..W - 2 {
+            let nd = n[b][a];
+            let Some((da, db)) = down_of(a, b) else { continue };
+            let dn = n[db][da];
+            let up = main_up(a, b);
+            let s0 = start_of(a, b);
+            let zs = up.map_or(nd.z, |(ua, ub)| (n[ub][ua].z + nd.z) / 2);
+            let (e, ze) = if dn.sea || main_up(da, db) == Some((a, b)) {
+                (end_of(a, b), (nd.z + dn.z) / 2)
+            } else {
+                // A tributary ends on its main channel's curve, halfway round it,
+                // where that curve is at the downstream node's level.
+                (quad(start_of(da, db), pt(da, db), end_of(da, db), 3), dn.z)
+            };
+            let pts: [(i64, i64); CP] = core::array::from_fn(|k| quad(s0, pt(a, b), e, k as i64));
             let reach = nd.hw + if nd.hw > 0 { BANK_REACH } else { 0 };
             let bb = pts.iter().fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |m, q| (m.0.min(q.0), m.1.min(q.1), m.2.max(q.0), m.3.max(q.1)));
-            seg[b][a] = Some(Seg { pts, bb: (bb.0 - reach, bb.1 - reach, bb.2 + reach, bb.3 + reach), z0: nd.z, z1: dn.z, hw: nd.hw, carve: nd.carve });
+            seg[b][a] = Some(Seg { pts, bb: (bb.0 - reach, bb.1 - reach, bb.2 + reach, bb.3 + reach), z0: zs, zm: nd.z, z1: ze, hw: nd.hw, carve: nd.carve });
         }}
         Win { id: self.id, ti, tj, n, cz, seg }
     }
@@ -286,7 +303,9 @@ impl Ground {
                     if e < d2 { d2 = e; tt = s as i64 * 1024 + tn * 1024 / len2 }
                 }
                 best = best.min(d2);
-                let lvl = (sg.z0 + (sg.z1 - sg.z0) * tt / (1024 * (CP as i64 - 1))).min(czp);
+                // The level along the curve: from its start to the node's level halfway, then to its end.
+                let half = 1024 * (CP as i64 - 1) / 2;
+                let lvl = if tt <= half { sg.z0 + (sg.zm - sg.z0) * tt / half } else { sg.zm + (sg.z1 - sg.zm) * (tt - half) / half }.min(czp);
                 if sg.hw > 0 && d2 < reach * reach {
                     let bed = lvl - sg.carve;
                     let d = isqrt_small(d2.min(1 << 20) as u64) as i64;

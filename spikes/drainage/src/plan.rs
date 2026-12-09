@@ -74,6 +74,7 @@ const S_JIT: u64 = 0x6a69_7474;
 const S_UP: u64 = 0x7570_6c69;
 const S_COAST: u64 = 0x636f_6173;
 const S_FOOT: u64 = 0x666f_6f74;
+const S_SQ: u64 = 0x7371_7561;
 
 pub fn size_log(k: usize) -> u32 { 20 - 2 * k as u32 }
 
@@ -103,11 +104,12 @@ pub fn drop_mm(k: usize, acc: u64) -> i64 { slope_ppm(acc) * ((1i64 << size_log(
 /// moved by a fold-free warp of 26 km, 6.5 km and 1.6 km, so it bends at
 /// every scale but only ever lies on the plan's land (it bounds land, it
 /// never adds any). A distance to a set has no hollow, so neither does the ramp.
-/// `sea(i, j)`: whether 6.55 km cell (i, j) is sea.
-pub fn coast_mm(seed: u64, qx: i64, qy: i64, sea: impl Fn(i64, i64) -> bool) -> i64 {
+/// `sea(i, j)`: whether 6.55 km cell (i, j) is sea; `per`: the world's
+/// period in cells (0: an endless plane).
+pub fn coast_mm(seed: u64, qx: i64, qy: i64, per: i64, sea: impl Fn(i64, i64) -> bool) -> i64 {
     let (mut x, mut y) = (qx, qy);
     for (o, &(l, a)) in [(18u32, 14_000i64), (16, 3_500), (14, 870)].iter().enumerate() {
-        let (nx, ny) = crate::ground::vnoise2_hi(seed ^ S_COAST ^ o as u64, qx, qy, l);
+        let (nx, ny) = crate::ground::vnoise2_hi_p(seed ^ S_COAST ^ o as u64, qx, qy, l, per);
         x += (nx - (512 << 10)) * a / (512 << 10);
         y += (ny - (512 << 10)) * a / (512 << 10);
     }
@@ -124,7 +126,7 @@ pub fn coast_mm(seed: u64, qx: i64, qy: i64, sea: impl Fn(i64, i64) -> bool) -> 
     if best == i64::MAX { best = 2 * s2 }
     // The coast lies 1.5–6.8 km in from the discs, by smooth noise whose
     // slope stays below 1 (0.88), so distance less offset still has no hollow.
-    let off = 15_000 + crate::ground::vnoise2_hi(seed ^ S_COAST ^ 7, qx, qy, 18).0 * 45_000 / (1023 << 10) + crate::ground::vnoise2_hi(seed ^ S_COAST ^ 8, qx, qy, 16).0 * 8_000 / (1023 << 10);
+    let off = 15_000 + crate::ground::vnoise2_hi_p(seed ^ S_COAST ^ 7, qx, qy, 18, per).0 * 45_000 / (1023 << 10) + crate::ground::vnoise2_hi_p(seed ^ S_COAST ^ 8, qx, qy, 16, per).0 * 8_000 / (1023 << 10);
     let d = best - off;
     // 0.5 % for the first 3 km, then 10 %: a coastal plain, not a cap inland.
     // Seaward it bottoms out at 8 m (a smooth shelf; the plan's sea floor is deeper).
@@ -135,9 +137,9 @@ pub fn coast_mm(seed: u64, qx: i64, qy: i64, sea: impl Fn(i64, i64) -> bool) -> 
 /// smooth noise at 210 km and 52 km, so some regions are uplands and
 /// mountains (steeper channels, higher ground) and others lowland. Only
 /// scales the planned drops, so levels still never rise downstream.
-pub fn uplift_pct(seed: u64, x: i64, y: i64) -> i64 {
-    let a = jit_noise(seed ^ S_UP, x, y, 21).0;
-    let b = jit_noise(seed ^ S_UP ^ 1, x, y, 19).0;
+pub fn uplift_pct(seed: u64, x: i64, y: i64, per: i64) -> i64 {
+    let a = jit_noise_p(seed ^ S_UP, x, y, 21, per).0;
+    let b = jit_noise_p(seed ^ S_UP ^ 1, x, y, 19, per).0;
     let n = (2 * a + b) / 3; // 0..1023
     100 + 600 * (n - 420).max(0) / 603
 }
@@ -167,13 +169,20 @@ pub fn isqrt64(v: u64) -> u64 {
 
 /// Two value noises (0..=1023) at feature size 2^l, from the same hashes.
 #[inline]
-pub fn jit_noise(seed: u64, x: i64, y: i64, l: u32) -> (i64, i64) {
+pub fn jit_noise(seed: u64, x: i64, y: i64, l: u32) -> (i64, i64) { jit_noise_p(seed, x, y, l, 0) }
+
+/// [`jit_noise`], periodic with period `per` cells on both axes (0: none),
+/// for a finite world that wraps: the lattice wraps with it.
+#[inline]
+pub fn jit_noise_p(seed: u64, x: i64, y: i64, l: u32, per: i64) -> (i64, i64) {
+    let (x, y) = if per > 0 { (x.rem_euclid(per), y.rem_euclid(per)) } else { (x, y) };
     let (gx, gy) = (x >> l, y >> l);
     let (fx, fy) = ((((x - (gx << l)) as i128) << 10 >> l) as i64, (((y - (gy << l)) as i128) << 10 >> l) as i64);
     let s = |t: i64| t * t * (3072 - 2 * t) >> 20;
     let (sx, sy) = (s(fx), s(fy));
     let h = |a: i64, b: i64| mix(seed ^ (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (b as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
-    let (h00, h10, h01, h11) = (h(gx, gy), h(gx + 1, gy), h(gx, gy + 1), h(gx + 1, gy + 1));
+    let wrap = |g: i64| if per > 0 { g.rem_euclid((per >> l).max(1)) } else { g };
+    let (h00, h10, h01, h11) = (h(gx, gy), h(wrap(gx + 1), gy), h(gx, wrap(gy + 1)), h(wrap(gx + 1), wrap(gy + 1)));
     let blend = |sh: u32| {
         let v = |h: u64| ((h >> sh) & 1023) as i64;
         ((v(h00) * (1024 - sx) + v(h10) * sx) * (1024 - sy) + (v(h01) * (1024 - sx) + v(h11) * sx) * sy) >> 20
@@ -213,6 +222,9 @@ impl Config {
     /// A finite world of n × n partitions that wraps on both axes, its one
     /// continent square shifted half a world so the continent straddles the seam.
     pub fn wrapped(seed: u64, n: i64) -> Config { Config { seed, world: Some(n), sc: n, sc_offset: n / 2, bound: 4, lakes: true } }
+    /// A finite world of n × n partitions (decision 20: default 128) in
+    /// continent squares of 16, with no continent bound (20.5) unless one is given.
+    pub fn finite(seed: u64, n: i64, bound: Option<i64>) -> Config { Config { seed, world: Some(n), sc: 16, sc_offset: 0, bound: bound.unwrap_or(i64::MAX / 4), lakes: true } }
 }
 
 /// A planned lake: the cell holding it and its water's surface (mm).
@@ -270,6 +282,9 @@ impl Plan {
         Plan { cfg, blocks: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), conts: Mutex::new(HashMap::new()), conn: Mutex::new(HashMap::new()), converted: Mutex::new(HashMap::new()), blobs: Mutex::new(HashMap::new()) }
     }
 
+    /// The world's period in cells (0 for an endless plane): smooth noises wrap with it.
+    pub fn period(&self) -> i64 { self.cfg.world.map_or(0, |n| n << 20) }
+
     /// Canonical index at level k (wraps when the world is finite).
     #[inline]
     pub fn canon(&self, k: usize, i: i64) -> i64 { match self.cfg.world { Some(n) => i.rem_euclid(n << (2 * k)), None => i } }
@@ -298,13 +313,44 @@ impl Plan {
         b[b.binary_search_by(|e| e.0.cmp(&(i, j))).expect("a cell is among its parent's children")].1
     }
 
-    fn partition(&self, i: i64, j: i64) -> Cell {
+    /// Continent squares are irregular: a partition belongs to the square
+    /// holding its centre moved by smooth noise (amplitude 0.3 of a square,
+    /// wavelength about two squares, slope ≤ 0.45, so it never folds). The
+    /// squares' sea rings follow those wandering edges, so continents don't
+    /// sit on an even grid. (A world of one square doesn't move.) Returns
+    /// the margin M of partitions a square's window reaches past its block.
+    fn sq_margin(&self) -> i64 { if self.single_square() { 0 } else { self.cfg.sc * 3 / 10 + 1 } }
+    fn single_square(&self) -> bool { matches!(self.cfg.world, Some(n) if n / self.cfg.sc <= 1) }
+
+    /// The continent square of partition (u, v) (indices shifted by the offset).
+    pub fn square_of(&self, u: i64, v: i64) -> (i64, i64) {
         let s = self.cfg.sc;
+        let (mut sx, mut sy) = if self.single_square() { (u.div_euclid(s), v.div_euclid(s)) } else {
+            let (cu, cv) = ((u << 20) + (1 << 19), (v << 20) + (1 << 19));
+            let amp = (s << 20) * 3 / 10;
+            let l = 20 + (64 - (2 * s - 1).leading_zeros()); // wavelength: 2 squares, rounded up to a power of two
+            let (nx, ny) = jit_noise_p(self.cfg.seed ^ S_SQ, cu, cv, l, self.period());
+            ((cu + (nx - 512) * amp / 512).div_euclid(s << 20), (cv + (ny - 512) * amp / 512).div_euclid(s << 20))
+        };
+        if let Some(n) = self.cfg.world { sx = sx.rem_euclid((n / s).max(1)); sy = sy.rem_euclid((n / s).max(1)) }
+        (sx, sy)
+    }
+
+    /// Window-local index (x, y) of square (sx, sy) → partition index.
+    fn win_to_part(&self, sx: i64, sy: i64, x: i64, y: i64) -> (i64, i64) {
+        let (s, m) = (self.cfg.sc, self.sq_margin());
+        (self.canon(0, sx * s - m + x - self.cfg.sc_offset), self.canon(0, sy * s - m + y - self.cfg.sc_offset))
+    }
+
+    fn partition(&self, i: i64, j: i64) -> Cell {
+        let (s, m) = (self.cfg.sc, self.sq_margin());
+        let w = s + 2 * m;
         let (u, v) = (i + self.cfg.sc_offset, j + self.cfg.sc_offset);
-        let (mut sx, mut sy) = (u.div_euclid(s), v.div_euclid(s));
-        let (lx, ly) = (u - sx * s, v - sy * s);
-        if let Some(n) = self.cfg.world { sx = sx.rem_euclid(n / s); sy = sy.rem_euclid(n / s) }
-        self.continent(sx, sy)[(ly * s + lx) as usize]
+        let (sx, sy) = self.square_of(u, v);
+        let (mut lx, mut ly) = (u - (sx * s - m), v - (sy * s - m));
+        if let Some(n) = self.cfg.world { lx = lx.rem_euclid(n); ly = ly.rem_euclid(n) }
+        debug_assert!((0..w).contains(&lx) && (0..w).contains(&ly));
+        self.continent(sx, sy)[(ly * w + lx) as usize]
     }
 
     /// The partition index of local (lx, ly) in continent square (sx, sy).
@@ -324,16 +370,17 @@ impl Plan {
         let s = self.cfg.sc;
         let (pi, pj) = (self.canon(0, qx >> 20), self.canon(0, qy >> 20));
         let (u, v) = (pi + self.cfg.sc_offset, pj + self.cfg.sc_offset);
-        let (mut sx, mut sy) = (u.div_euclid(s), v.div_euclid(s));
-        let (lx, ly) = (u - sx * s, v - sy * s);
-        if let Some(n) = self.cfg.world { sx = sx.rem_euclid(n / s); sy = sy.rem_euclid(n / s) }
+        let (sx, sy) = self.square_of(u, v);
+        let (mut lx, mut ly) = (u - sx * s, v - sy * s);
+        if let Some(n) = self.cfg.world { let m = self.sq_margin(); lx = (lx + m).rem_euclid(n) - m; ly = (ly + m).rem_euclid(n) - m }
         self.continent(sx, sy);
         let blobs = self.blobs.lock().unwrap().get(&(sx, sy)).cloned().unwrap_or_default();
         if blobs.is_empty() { return false }
         // Position within the square, in sixteenths of a partition.
         let (fx, fy) = (lx * 16 + ((qx & ((1 << 20) - 1)) >> 16), ly * 16 + ((qy & ((1 << 20) - 1)) >> 16));
         let seed = self.cfg.seed;
-        let shrink = jit_noise(seed ^ S_FOOT, qx, qy, 21).0 * 24 / 1023 + jit_noise(seed ^ S_FOOT ^ 1, qx, qy, 19).0 * 10 / 1023 + jit_noise(seed ^ S_FOOT ^ 2, qx, qy, 17).0 * 4 / 1023;
+        let per = self.period();
+        let shrink = jit_noise_p(seed ^ S_FOOT, qx, qy, 21, per).0 * 24 / 1023 + jit_noise_p(seed ^ S_FOOT ^ 1, qx, qy, 19, per).0 * 10 / 1023 + jit_noise_p(seed ^ S_FOOT ^ 2, qx, qy, 17, per).0 * 4 / 1023;
         blobs.iter().any(|&(cx, cy, a, b)| {
             let (a, b) = (a - shrink, b - shrink);
             if a <= 0 || b <= 0 { return false }
@@ -351,10 +398,14 @@ impl Plan {
 
     /// How many land partitions of continent square (sx, sy) the bound
     /// turned into inland sea.
-    pub fn converted(&self, sx: i64, sy: i64) -> usize { self.continent(sx, sy); self.converted.lock().unwrap()[&(sx, sy)] }
+    pub fn converted(&self, sx: i64, sy: i64) -> usize {
+        let (sx, sy) = match self.cfg.world { Some(n) => (sx.rem_euclid(n / self.cfg.sc), sy.rem_euclid(n / self.cfg.sc)), None => (sx, sy) };
+        self.continent(sx, sy); self.converted.lock().unwrap()[&(sx, sy)]
+    }
 
     /// One continent square: its partitions' plan.
     pub fn continent(&self, sx: i64, sy: i64) -> Arc<Vec<Cell>> {
+        let (sx, sy) = match self.cfg.world { Some(n) => (sx.rem_euclid(n / self.cfg.sc), sy.rem_euclid(n / self.cfg.sc)), None => (sx, sy) };
         if let Some(c) = self.conts.lock().unwrap().get(&(sx, sy)) { return c.clone() }
         let c = Arc::new(self.build_continent(sx, sy));
         self.conts.lock().unwrap().entry((sx, sy)).or_insert(c).clone()
@@ -362,7 +413,18 @@ impl Plan {
 
     fn build_continent(&self, sx: i64, sy: i64) -> Vec<Cell> {
         let (seed, s) = (self.cfg.seed, self.cfg.sc);
-        let n = (s * s) as usize;
+        // The square's window: its block and a margin of M partitions round it.
+        let mg = self.sq_margin();
+        let ws = s + 2 * mg;
+        let n = (ws * ws) as usize;
+        let ours: Vec<bool> = (0..n).map(|k| { let (x, y) = ((k as i64) % ws, (k as i64) / ws); self.square_of(sx * s - mg + x, sy * s - mg + y) == (sx, sy) }).collect();
+        // Its sea ring: its partitions beside another square's (one square: its block's edge).
+        let ring: Vec<bool> = (0..n).map(|k| {
+            let (x, y) = ((k as i64) % ws, (k as i64) / ws);
+            if !ours[k] { return false }
+            if self.single_square() { return x == 0 || y == 0 || x == ws - 1 || y == ws - 1 }
+            (0..4).any(|d| { let (a, b) = (x + DX[d], y + DY[d]); a < 0 || b < 0 || a >= ws || b >= ws || !ours[(b * ws + a) as usize] })
+        }).collect();
         let h = |a: u64, b: u64| hash(seed ^ S_CONT, sx as u64, sy as u64, a.wrapping_mul(1_000_003).wrapping_add(b));
         let mut land = vec![false; n];
         // The footprint varies per square, so squares don't tile visibly:
@@ -384,40 +446,83 @@ impl Plan {
             let jit = |k: u64, r: i64| if r <= 0 { 0 } else { (h(1, k) % (2 * r as u64 + 1)) as i64 - r };
             // Ellipses (centre, radii), each kept within `room` of the middle.
             let mut blobs: Vec<(i64, i64, i64, i64)> = Vec::new();
+            // Off the middle by up to 0.2 of a square, clipped by the square's
+            // own (wandering) sea ring rather than shrunk to fit, so
+            // continents don't line up square by square. (A world of one
+            // square keeps them inside its block.)
+            let wander = if self.single_square() { 0 } else { s * 16 * 2 / 10 };
             let fit = |cx: i64, cy: i64, a: i64, b: i64| {
+                if wander > 0 { return (cx, cy, a, b) }
                 let reach = (cx - half).abs().max((cy - half).abs()) + a.max(b);
                 if reach <= room { (cx, cy, a, b) } else { let k = (room - (cx - half).abs().max((cy - half).abs())).max(16); (cx, cy, a * k / a.max(b), b * k / a.max(b)) }
             };
-            let scale = 60 + (h(6, 0) % 71) as i64;
-            if kind <= 2 {
+            let (wx, wy) = (jit(10, wander), jit(11, wander));
+            let half_x = half + wx;
+            let half_y = half + wy;
+            // Without a continent bound (a finite world, 20.5) continents grow 2.6×
+            // (then fitted inside their square's ring).
+            let scale = (if self.single_square() { 60 + (h(6, 0) % 71) as i64 } else { 60 + (h(6, 0) % 81) as i64 }) * if self.cfg.bound > 1_000 { 260 } else { 100 } / 100;
+            if !self.single_square() {
+                // 1–3 masses (kind 0 is open ocean), each anywhere within 0.35 of
+                // a square of the middle, each with an offset lobe so coasts bend.
+                let count = 1 + (h(7, 0) % 3) as i64;
+                let spread = s * 16 * 35 / 100;
+                for m in 0..count as u64 {
+                    let (cx, cy) = (half + jit(20 + 2 * m, spread), half + jit(21 + 2 * m, spread));
+                    let ra = (24 + (h(8, m) % 48) as i64) * scale / 100;
+                    let rb = (16 + (h(9, m) % 36) as i64) * scale / 100;
+                    let (ra, rb) = if h(10, m) % 2 == 0 { (ra, rb) } else { (rb, ra) };
+                    blobs.push((cx, cy, ra, rb));
+                    let d = dirs[(h(11, m) % 8) as usize];
+                    let off = ra.max(rb) * (50 + (h(12, m) % 40) as i64) / 100;
+                    blobs.push((cx + d.0 * off / 16, cy + d.1 * off / 16, ra * 6 / 10, rb * 6 / 10));
+                }
+            } else if kind <= 2 {
                 // Two separate masses either side of the middle.
                 let d = dirs[(h(3, 0) % 8) as usize];
                 let off = 30 + (h(3, 1) % 20) as i64;
                 for (t, sgn) in [(0u64, 1i64), (1, -1)] {
                     let a = (24 + (h(2, 2 * t) % 24) as i64) * scale / 100;
                     let b = (16 + (h(2, 2 * t + 1) % 20) as i64) * scale / 100;
-                    blobs.push(fit(half + sgn * d.0 * off / 16 + jit(2 + t, 8), half + sgn * d.1 * off / 16 + jit(4 + t, 8), a, b));
+                    blobs.push(fit(half_x + sgn * d.0 * off / 16 + jit(2 + t, 8), half_y + sgn * d.1 * off / 16 + jit(4 + t, 8), a, b));
                 }
             } else {
                 let ra = (40 + (h(2, 0) % 40) as i64) * scale / 100;
                 let rb = (24 + (h(2, 1) % 32) as i64) * scale / 100;
                 let (ra, rb) = if h(2, 2) % 2 == 0 { (ra, rb) } else { (rb, ra) };
                 let free = (room - ra.max(rb)).max(0);
-                let (cx, cy) = (half + jit(0, free), half + jit(1, free));
+                let (cx, cy) = (half_x + jit(0, free), half_y + jit(1, free));
                 blobs.push(fit(cx, cy, ra, rb));
                 let d = dirs[(h(3, 0) % 8) as usize];
                 let off = (28 + (h(3, 1) % 20) as i64) * scale / 100;
                 let (r2a, r2b) = ((20 + (h(4, 0) % 32) as i64) * scale / 100, (16 + (h(4, 1) % 24) as i64) * scale / 100);
                 blobs.push(fit(cx + d.0 * off / 16, cy + d.1 * off / 16, r2a, r2b));
             }
-            for y in 1..s - 1 { for x in 1..s - 1 {
-                let (px, py) = (x * 16 + 8, y * 16 + 8);
+            // Each ellipse stays half a partition clear of the square's sea ring (and
+            // its window), so a coast is the ellipse's own, never the ring's edge.
+            if !self.single_square() {
+                for bl in blobs.iter_mut() {
+                    let (cx, cy, a, b) = *bl;
+                    let mut dmin = (cx + mg * 16).min(cy + mg * 16).min((s + mg) * 16 - cx).min((s + mg) * 16 - cy);
+                    for k in 0..n {
+                        if ours[k] && !ring[k] { continue }
+                        let (x, y) = ((k as i64) % ws - mg, (k as i64) / ws - mg);
+                        let (dx, dy) = ((x * 16 - cx).max(0).max(cx - (x * 16 + 16)), (y * 16 - cy).max(0).max(cy - (y * 16 + 16)));
+                        dmin = dmin.min(isqrt64((dx * dx + dy * dy) as u64) as i64);
+                    }
+                    let r = (dmin - 8).max(8);
+                    if a.max(b) > r { *bl = (cx, cy, a * r / a.max(b), b * r / a.max(b)) }
+                }
+            }
+            for k in 0..n {
+                if !ours[k] || ring[k] { continue }
+                // Block coordinates (the ellipses are placed in the block).
+                let (x, y) = ((k as i64) % ws - mg, (k as i64) / ws - mg);
                 // Land wherever an ellipse touches the partition (its point
                 // nearest the centre, per axis), so the smooth footprint,
                 // which is the ellipses shrunk, lies on land by construction.
-                let _ = (px, py);
-                if blobs.iter().any(|&(cx, cy, a, b)| inside((cx).clamp(x * 16, x * 16 + 16), (cy).clamp(y * 16, y * 16 + 16), cx, cy, a, b)) { land[(y * s + x) as usize] = true }
-            }}
+                if blobs.iter().any(|&(cx, cy, a, b)| inside((cx).clamp(x * 16, x * 16 + 16), (cy).clamp(y * 16, y * 16 + 16), cx, cy, a, b)) { land[k] = true }
+            }
             all_blobs = blobs;
         }
         let dist_of = |land: &[bool]| -> Vec<i64> {
@@ -425,11 +530,11 @@ impl Plan {
             let mut q = std::collections::VecDeque::new();
             for k in 0..n { if !land[k] { d[k] = 0; q.push_back(k) } }
             while let Some(k) = q.pop_front() {
-                let (x, y) = ((k as i64) % s, (k as i64) / s);
+                let (x, y) = ((k as i64) % ws, (k as i64) / ws);
                 for dd in 0..4 {
                     let (a, b) = (x + DX[dd], y + DY[dd]);
-                    if a < 0 || b < 0 || a >= s || b >= s { continue }
-                    let m = (b * s + a) as usize;
+                    if a < 0 || b < 0 || a >= ws || b >= ws { continue }
+                    let m = (b * ws + a) as usize;
                     if d[m] > d[k] + 1 { d[m] = d[k] + 1; q.push_back(m) }
                 }
             }
@@ -447,18 +552,18 @@ impl Plan {
         let phi: Vec<i64> = (0..n).map(|k| if land[k] { dist[k] * 2_000 + relief[k] } else { -1 }).collect();
         for k in 0..n {
             if !land[k] { continue }
-            let (x, y) = ((k as i64) % s, (k as i64) / s);
+            let (x, y) = ((k as i64) % ws, (k as i64) / ws);
             let closed = dist[k] >= 2 && hash(seed ^ S_CLOSED, sx as u64, sy as u64, k as u64) % 10 == 0;
             let mut best = (phi[k], NONE);
             if !closed {
                 let start = (hash(seed ^ S_PDOWN, sx as u64, sy as u64, k as u64) % 4) as u8;
                 for t in 0..4u8 {
                     let dd = (start + t) % 4;
-                    let m = nb_idx(k, dd, s);
+                    let m = nb_idx(k, dd, ws);
                     if phi[m] < best.0 { best = (phi[m], dd) }
                 }
             }
-            let (gi, gj) = self.partition_of(sx, sy, x, y);
+            let (gi, gj) = self.win_to_part(sx, sy, x, y);
             cells[k] = Cell { sea: false, down: best.1, closed, dist: dist[k], own: 1 << 20, exit_idx: (hash(seed ^ S_EXIT, 0, gi as u64, gj as u64) % 4) as u8, ..Default::default() };
         }
         let mut order: Vec<usize> = (0..n).filter(|&k| land[k]).collect();
@@ -467,14 +572,14 @@ impl Plan {
         for &k in &order {
             cells[k].acc += own;
             let d = cells[k].down;
-            if d < 4 { let m = nb_idx(k, d, s); if !cells[m].sea { let a = cells[k].acc; cells[m].acc += a } }
+            if d < 4 { let m = nb_idx(k, d, ws); if !cells[m].sea { let a = cells[k].acc; cells[m].acc += a } }
         }
         for &k in order.iter().rev() {
             let c = cells[k];
             cells[k].level = if c.closed { 20_000 * c.dist + relief[k] * 10 } else {
-                let m = nb_idx(k, c.down, s);
-                let (gi, gj) = self.partition_of(sx, sy, (k as i64) % s, (k as i64) / s);
-                let up = uplift_pct(seed, (gi << 20) + (1 << 19), (gj << 20) + (1 << 19));
+                let m = nb_idx(k, c.down, ws);
+                let (gi, gj) = self.win_to_part(sx, sy, (k as i64) % ws, (k as i64) / ws);
+                let up = uplift_pct(seed, (gi << 20) + (1 << 19), (gj << 20) + (1 << 19), self.period());
                 if cells[m].sea { drop_mm(0, c.acc) * up / 100 } else { cells[m].level + drop_mm(0, c.acc) * up / 100 }
             };
         }
@@ -505,7 +610,7 @@ impl Plan {
         let (sl, pl) = (size_log(k), size_log(k - 1));
         let (cx, cy) = ((i << sl) + (1i64 << sl) / 2, (j << sl) + (1i64 << sl) / 2);
         let amp = (1i64 << pl) * 3 / 10;
-        let (nx, ny) = jit_noise(self.cfg.seed ^ S_JIT ^ k as u64, cx, cy, pl + 1);
+        let (nx, ny) = jit_noise_p(self.cfg.seed ^ S_JIT ^ k as u64, cx, cy, pl + 1, self.period());
         (self.canon(k - 1, (cx + (nx - 512) * amp / 512) >> pl), self.canon(k - 1, (cy + (ny - 512) * amp / 512) >> pl))
     }
 
@@ -711,7 +816,7 @@ impl Plan {
             if root[c] { continue }
             let m = sib_down(c, &down);
             let sl = size_log(k);
-            let up = uplift_pct(seed, (kids[c].0 << sl) + (1i64 << sl) / 2, (kids[c].1 << sl) + (1i64 << sl) / 2);
+            let up = uplift_pct(seed, (kids[c].0 << sl) + (1i64 << sl) / 2, (kids[c].1 << sl) + (1i64 << sl) / 2, self.period());
             // Lifted toward the parent level's smooth surface (bilinear over the
             // parents' nodes), so neighbouring basins meet at a divide instead
             // of a cliff; never below the step down, never above the caps.

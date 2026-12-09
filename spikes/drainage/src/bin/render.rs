@@ -1,6 +1,9 @@
 //! Renders for decision 19.6 (D6). Usage:
 //!   render continent SEED OUT.png      one whole continent at partition scale (plan space, 1.64 km cells)
 //!   render world SEED OUT.png          3 × 3 continent squares around it (plan space, 6.55 km cells)
+//!   render planet SEED OUT.png         FV_WORLD=n: the whole finite world 1.5 × across (6.55 km cells)
+//! With FV_WORLD=n every mode uses a finite world of n × n partitions that
+//! wraps (no continent bound unless FV_BOUND=b); else an endless plane.
 //!   render coast SEED OUT.png          the 26.2 km coastal cell at 6.4 m (hillshade with water)
 //!   render close SEED OUT.png          2 km around an inland river at 40 cm (with the local fill's pools)
 //!   render today SEED OUT.png          the same size of today's generator (fv-core gen.rs) at 40 cm
@@ -10,6 +13,16 @@
 use drainage::{fill::*, gate::*, ground::*, plan::*, probe::*};
 use rayon::prelude::*;
 use std::sync::Arc;
+
+/// The world: an endless plane, or with FV_WORLD=n a finite world of n × n
+/// partitions that wraps (decision 20), with no continent bound unless
+/// FV_BOUND=b.
+fn cfg(seed: u64) -> Config {
+    match std::env::var("FV_WORLD").ok().and_then(|v| v.parse::<i64>().ok()) {
+        Some(n) => Config::finite(seed, n, std::env::var("FV_BOUND").ok().and_then(|v| v.parse().ok())),
+        None => Config::plane(seed),
+    }
+}
 
 fn save(path: &str, w: usize, h: usize, rgb: &[u8]) {
     let f = std::fs::File::create(path).unwrap();
@@ -74,7 +87,7 @@ fn compose(ground_m: &[f32], surf_m: &[f32], kind: &[u8], w: usize, h: usize, s:
 }
 
 fn coastal(seed: u64) -> (Arc<Plan>, Ground, i64, i64, i64, i64) {
-    let plan = Arc::new(Plan::new(Config::plane(seed)));
+    let plan = Arc::new(Plan::new(cfg(seed)));
     let (sx, sy) = first_continent(&plan);
     let (ci, cj) = coastal_cell(&plan, sx, sy);
     let g = Ground::new(plan.clone());
@@ -96,22 +109,27 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (mode, seed, out) = (a[1].as_str(), a[2].parse::<u64>().unwrap(), a[3].as_str());
     match mode {
-        "continent" | "world" => {
+        "continent" | "world" | "planet" => {
             // Plan space. Land and sea from the same smooth coast as the
             // ground; relief a cubic B-spline over the cells' levels; rivers
             // as Catmull-Rom curves through jittered cell points (the ground
             // draws its own at 102.4 m).
-            let plan = Plan::new(Config::plane(seed));
-            let (sx0, sy0) = first_continent(&plan);
-            let span = if mode == "world" { 3 } else { 1 };
-            let (sx, sy) = if span == 3 { (sx0 - 1, sy0 - 1) } else { (sx0, sy0) };
-            let s = plan.cfg.sc * span;
-            let k = if span == 3 { 2usize } else { 3 };
+            let plan = Plan::new(cfg(seed));
+            // (first partition, partitions across, level drawn, pixels per cell)
+            let (pi0, pj0, s, k, px) = if mode == "planet" {
+                // The whole finite world, 1.5 times across, so the seam shows.
+                let n = plan.cfg.world.expect("planet needs FV_WORLD");
+                (0, 0, n * 3 / 2, 2usize, 1usize)
+            } else {
+                let (sx0, sy0) = first_continent(&plan);
+                let span = if mode == "world" { 3 } else { 1 };
+                let (sx, sy) = if span == 3 { (sx0 - 1, sy0 - 1) } else { (sx0, sy0) };
+                let s0 = plan.cfg.sc;
+                (sx * s0 - plan.cfg.sc_offset, sy * s0 - plan.cfg.sc_offset, s0 * span, if span == 3 { 2usize } else { 3 }, 2usize)
+            };
             let per = 1i64 << (2 * k);
             let n = (s * per) as usize;
-            let px = 2usize;
             let w = n * px;
-            let (pi0, pj0) = { let s0 = plan.cfg.sc; (sx * s0 - plan.cfg.sc_offset, sy * s0 - plan.cfg.sc_offset) };
             let (ci0, cj0) = (pi0 * per - 2, pj0 * per - 2);
             let m = n + 4;
             let cells: Vec<Cell> = (0..m * m).into_par_iter().map(|t| plan.cell(k, ci0 + (t % m) as i64, cj0 + (t / m) as i64)).collect();
@@ -138,7 +156,7 @@ fn main() {
                     let (wx, wy) = (b(fx), b(fy));
                     let mut h = 0.0;
                     for jj in 0..4 { for ii in 0..4 { h += wx[ii] * wy[jj] * lvl(i0 + ii as i64 - 1, j0 + jj as i64 - 1) as f64 } }
-                    let c = coast_mm(seed, qx, qy, sea_at);
+                    let c = coast_mm(seed, qx, qy, plan.period(), sea_at);
                     row[x] = (h / 1000.0) as f32;
                     crow[x] = c;
                 }
@@ -167,7 +185,7 @@ fn main() {
                 if let Some(l) = c.lake { if c.level < l.water { let (x, y) = pt(i, j); put(x, y, px as f64 * 0.9, water(LAKE, 5.0), &mut rgb) } }
             }}
             // Rivers draining ≥ 1 000 km² (continent) or 3 000 km² (3 × 3).
-            let min_km2 = if k == 2 { 3_000.0 } else { 1_000.0 };
+            let min_km2 = if mode == "planet" { 20_000.0 } else if k == 2 { 3_000.0 } else { 1_000.0 };
             for j in cj0 + 2..cj0 + m as i64 - 2 { for i in ci0 + 2..ci0 + m as i64 - 2 {
                 let c = cell(i, j);
                 if c.sea || c.down >= 8 { continue }
@@ -181,7 +199,7 @@ fn main() {
                 let p2 = pt(di, dj);
                 let p0 = up.map_or((2.0 * p1.0 - p2.0, 2.0 * p1.1 - p2.1), |(a, b)| pt(a, b));
                 let p3 = if !d.sea && d.down < 8 { pt(di + DX[d.down as usize], dj + DY[d.down as usize]) } else { (2.0 * p2.0 - p1.0, 2.0 * p2.1 - p1.1) };
-                let r = if km2 > 20_000.0 { 1.6 } else if km2 > 5_000.0 { 1.2 } else { 0.8 } * if k == 2 { 0.8 } else { 1.0 };
+                let r = if km2 > 20_000.0 { 1.6 } else if km2 > 5_000.0 { 1.2 } else { 0.8 } * if mode == "planet" { 0.5 } else if k == 2 { 0.8 } else { 1.0 };
                 for st in 0..=24 {
                     let t = st as f64 / 24.0;
                     let cr = |a: f64, b: f64, c2: f64, d2: f64| 0.5 * (2.0 * b + (-a + c2) * t + (2.0 * a - 5.0 * b + 4.0 * c2 - d2) * t * t + (-a + 3.0 * b - 3.0 * c2 + d2) * t * t * t);

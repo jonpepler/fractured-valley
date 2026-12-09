@@ -13,7 +13,10 @@ Plan:
 3. render.rs: coarse maps with smooth coasts (coast function) and curved rivers.
 4. gate on 6 seeds, costs, renders, notes, one review, push, note to the manager.
 
-Status (11:32 UTC): steps 1-3 done. Tests 2/3 failed at first (shallow ponds on the coastal
-plain: ridges and noise added on top of the coast ramp); fixed by making the ramp its own min
-term. Crate tests pass; full 6-seed gate and the fv-core suite running. Next: costs (quiet),
-renders, grid check by crops at each scale, notes, one review, push, note to the manager.
+Status (12:05 UTC): look pass done and committed locally (87d7efa, 6a206aa, f7773b8). Brick
+pattern was the warp's 10-bit noise (fixed with 20-bit); coastal ponds fixed; lakes are bowls.
+Crate tests pass. Running: full gate + wrap + renders (scratchpad out6), fv-core suite.
+Next: quiet costs, crops check, notes (store research/drainage-2026-12-09/look-pass.md),
+one review, push both repos, note to the manager.
+Known limits: straight cliff lines at partition scale on continent maps (level steps between
+partitions); some 1-2 km right-angle turns in big rivers from coarse routing.
