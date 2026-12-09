@@ -33,7 +33,7 @@ pub const GAS_SPECIFIC_HEAT: [SpecificHeat; GASES] = [
     j_per_kg_k(918),  // O₂
     j_per_kg_k(1040), // N₂
     j_per_kg_k(844),  // CO₂
-    j_per_kg_k(2010), // water vapour
+    j_per_kg_k(1870), // water vapour (near the ground's temperatures; 2 010 is steam's at 100 °C and above)
     j_per_kg_k(1500), // wood gas (mixed CO, H₂, light organics; approximate)
     j_per_kg_k(710),  // soot (graphite-like carbon)
     j_per_kg_k(4186), // liquid water drops
@@ -56,11 +56,11 @@ pub const WATER_PER_CELL: Mass = grams(CELL_VOLUME_ML);
 /// absolute temperature, so water at T holds c_w·T and vapour holds
 /// c_v·T + L₀; turning water to vapour at T then takes
 /// L(T) = L₀ − (c_w − c_v)·T, as measured. From L(100 °C) = 2 257 kJ/kg:
-/// L₀ = 2 257 + (4 186 − 2 010) × 373.15 / 1 000 = 3 069 kJ/kg, which gives
-/// 2 442 kJ/kg at 15 °C (measured 2 465; the gap is steam's specific heat
-/// taken at its high-temperature value). Referenced to 100 °C instead (the
-/// old 2 257), evaporation at 15 °C took only 1 630 kJ/kg.
-pub const LATENT_HEAT_VAPOUR: SpecificEnergy = kj_per_kg(3069);
+/// L₀ = 2 257 + (4 186 − 1 870) × 373.15 / 1 000 = 3 121 kJ/kg, which gives
+/// 2 488 kJ/kg at 0 °C, 2 454 at 15 °C (measured 2 501 and 2 465: L falls
+/// 2.32 kJ/kg a kelvin here, 2.36 measured). Referenced to 100 °C instead
+/// (the old 2 257), evaporation at 15 °C took only 1 630 kJ/kg.
+pub const LATENT_HEAT_VAPOUR: SpecificEnergy = kj_per_kg(3121);
 /// Water's latent heat at boiling, 100 °C (what drying a solid at its
 /// boiling plateau takes per kg): `LATENT_HEAT_VAPOUR` − (c_w − c_v) ×
 /// 373.15 K (checked at compile time in `chem`).

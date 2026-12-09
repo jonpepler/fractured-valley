@@ -35,7 +35,7 @@ Machine: the 4-core cloud VM, one thread per run. Other runs often shared the ma
   - Ice by temperature (0 to −20 °C ramp).
   - Rain falls at 5 m/s, snow at 1 m/s.
   - Moist buoyancy: virtual θ and condensate loading.
-  - One energy with every water phase counted from ice at 0 K and L₀ = 3 069 kJ/kg (decision 14.4), so phase changes are exact by construction.
+  - One energy with every water phase counted from ice at 0 K and L₀ = 3 069 kJ/kg (decision 14.4), so phase changes are exact by construction. (These runs used c_v = 2 010 and L₀ = 3 069. `moist3d` now reads both from fv-core, which has c_v = 1 870 and L₀ = 3 121 since the c_v fix; the runs below weren't redone.)
 - **Pressure solve:** decision 17.7. MG V(1,1), warm, 0.1 %, an integer check every step, capped at 8 cycles. The cap was never reached; the most a step took was 3 cycles.
 
 **409.6 m, 40² columns (16.4 km × 16.4 km), new advection** (`shower --n 40`; 1 470 steps of 14.7 s on average):

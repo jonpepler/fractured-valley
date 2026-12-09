@@ -635,53 +635,52 @@ fn a_fire_in_the_valley_never_drives_a_store_negative() {
     }
 }
 
-/// Water evaporating at 15 °C takes 2.47 MJ/kg from what it leaves: the
-/// latent heat at its temperature, L(T) = 2 500.8 − 2.36 × T(°C) kJ/kg
-/// (the usual fit to the measured values, e.g. Rogers & Yau; 2 465 at
-/// 15 °C, 2 257 at 100 °C). A film of water 50 µm deep: each tick its air is
-/// made dry and as warm as the film (so the air gives it no heat), and one
-/// tick of the reaction phase evaporates some. The heat the film's store
-/// gives up beyond the evaporated water's own (its heat capacity × its
-/// temperature), per kg gone to vapour, must be L at the film's
-/// temperature that tick within 1 %, and the film must cool by that heat
-/// over what it still holds. (It draws 2 442 kJ/kg at 15 °C, 0.95 % below
-/// the measured 2 465: only 0.05 % inside the bound. The gap is steam's
-/// specific heat, taken at its high-temperature value, 2 010 J/(kg·K)
-/// against ~1 860 near 15 °C, so L falls 2.18 kJ/kg per K where measured
-/// it falls 2.36; at 5 °C it would miss by 1.0 %. With the latent heat
-/// referenced to 100 °C, as before this fix, it took 1 630 kJ/kg.)
+/// Water evaporating takes from what it leaves the latent heat at its
+/// temperature, L(T) = 2 500.8 − 2.36 × T(°C) kJ/kg (the usual fit to the
+/// measured values, e.g. Rogers & Yau: 2 501 at 0 °C, 2 465 at 15 °C, 2 257
+/// at 100 °C). A film of water 50 µm deep at 0, 5 and 15 °C: each tick its
+/// air is made dry and as warm as the film (so the air gives it no heat),
+/// and one tick of the reaction phase evaporates some. The heat the film's
+/// store gives up beyond the evaporated water's own (its heat capacity × its
+/// temperature), per kg gone to vapour, must be L at the film's temperature
+/// that tick within 1 %, and the film must cool by that heat over what it
+/// still holds. (It draws about 0.5 % less: L falls 2.32 kJ/kg a kelvin in
+/// the model, 2.36 measured. With the latent heat referenced to 100 °C, as
+/// before, it took 1 630 kJ/kg at 15 °C.)
 #[test]
 fn a_puddle_draws_the_latent_heat_of_its_temperature() {
-    let t = celsius(15);
-    let mut w = World::new(1, 1, 1, 1, t);
-    let subs = w.subs.clone();
-    w.set(0, 0, 0, Cell::puddle_um(50, t, &subs));
-    let mut seen = Vec::new();
-    for _ in 0..3 {
-        let mut a = *w.get(0, 0, 0);
-        let film = a.solid_temperature(&subs);
-        a.gas[Gas::Vapour as usize] = Mass(0);
-        a.set_temperature(film, &subs);
-        w.set(0, 0, 0, a);
-        fv_core::chem::react_in(&mut w, &fv_core::transport::Still);
-        let b = *w.get(0, 0, 0);
-        let dm = a.water.0 - b.water.0; // µg
-        assert!(dm > 0, "the film evaporates into dry air");
-        // What the water's store gave (µJ), less the evaporated water's own heat.
-        let gave = (a.solid_energy.0 + a.skin.0) - (b.solid_energy.0 + b.skin.0);
-        let own = (Mass(dm) * WATER_SPECIFIC_HEAT) * film;
-        let l = (gave - own.0) as f64 / dm as f64; // µJ/µg = kJ/kg
-        let tc = (film.0 - 273_150) as f64 / 1e3;
-        let want = 2_500.8 - 2.36 * tc;
-        // The film's temperature change: that heat over the water left.
-        let dt = (b.solid_temperature(&subs).0 - film.0) as f64; // mK
-        let want_dt = -l * dm as f64 / (b.solid_capacity(&subs).0 as f64 / 1e6); // µJ ÷ (nJ/K / 10⁶) = mK
-        seen.push((tc, l, want, dt, want_dt));
-    }
-    eprintln!("film °C, latent heat drawn and measured (kJ/kg), cooling and expected (mK): {seen:.2?}");
-    for (tc, l, want, dt, want_dt) in seen {
-        assert!((l - want).abs() <= 0.01 * want, "evaporation at {tc:.2} °C draws {l:.0} kJ/kg, not {want:.0} (1 630 at 15 °C with the latent heat referenced to 100 °C)");
-        assert!(dt < 0.0 && (dt - want_dt).abs() <= 2.0 + 0.02 * want_dt.abs(), "the film cools {dt:.1} mK, not {want_dt:.1}");
+    for start in [0i64, 5, 15] {
+        let t = celsius(start);
+        let mut w = World::new(1, 1, 1, 1, t);
+        let subs = w.subs.clone();
+        w.set(0, 0, 0, Cell::puddle_um(50, t, &subs));
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let mut a = *w.get(0, 0, 0);
+            let film = a.solid_temperature(&subs);
+            a.gas[Gas::Vapour as usize] = Mass(0);
+            a.set_temperature(film, &subs);
+            w.set(0, 0, 0, a);
+            fv_core::chem::react_in(&mut w, &fv_core::transport::Still);
+            let b = *w.get(0, 0, 0);
+            let dm = a.water.0 - b.water.0; // µg
+            assert!(dm > 0, "the film evaporates into dry air at {start} °C");
+            // What the water's store gave (µJ), less the evaporated water's own heat.
+            let gave = (a.solid_energy.0 + a.skin.0) - (b.solid_energy.0 + b.skin.0);
+            let own = (Mass(dm) * WATER_SPECIFIC_HEAT) * film;
+            let l = (gave - own.0) as f64 / dm as f64; // µJ/µg = kJ/kg
+            let tc = (film.0 - 273_150) as f64 / 1e3;
+            let want = 2_500.8 - 2.36 * tc;
+            // The film's temperature change: that heat over the water left.
+            let dt = (b.solid_temperature(&subs).0 - film.0) as f64; // mK
+            let want_dt = -l * dm as f64 / (b.solid_capacity(&subs).0 as f64 / 1e6); // µJ ÷ (nJ/K / 10⁶) = mK
+            seen.push((tc, l, want, dt, want_dt));
+        }
+        eprintln!("film °C, latent heat drawn and measured (kJ/kg), cooling and expected (mK): {seen:.2?}");
+        for (tc, l, want, dt, want_dt) in seen {
+            assert!((l - want).abs() <= 0.01 * want, "evaporation at {tc:.2} °C draws {l:.0} kJ/kg, not {want:.0} (at 15 °C: 1 630 with the latent heat referenced to 100 °C)");
+            assert!(dt < 0.0 && (dt - want_dt).abs() <= 2.0 + 0.02 * want_dt.abs(), "the film cools {dt:.1} mK, not {want_dt:.1}");
+        }
     }
 }
 

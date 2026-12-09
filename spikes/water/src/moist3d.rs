@@ -21,9 +21,9 @@
 //! with every water phase's enthalpy counted from ice at 0 K, as in
 //! `crate::ice` (brief 14): ice `c_i·T`, liquid `c_w·T + D` with
 //! `D = (c_i − c_w)·T_m + L_f`, vapour `c_v·T + L₀ + D`, where
-//! `L₀ = 3 069 kJ/kg` is the latent heat of vaporisation referenced to 0 K
-//! (Kirchhoff, decision 14.4: L(T) = L₀ − (c_w − c_v)·T, 2 475 kJ/kg at
-//! 0 °C). `H_W` is one constant subtracted from every water phase (so i64
+//! `L₀` (fv-core's `LATENT_HEAT_VAPOUR`, 3 121 kJ/kg) is the latent heat
+//! of vaporisation referenced to 0 K (Kirchhoff, decision 14.4: L(T) =
+//! L₀ − (c_w − c_v)·T, 2 488 kJ/kg at 0 °C with c_v = 1 870). `H_W` is one constant subtracted from every water phase (so i64
 //! holds a 409.6 m cell), a reference only: water's books are exact, so its
 //! energy books are too. Phase changes move mass between fields at
 //! constant `e`: the latent heat appears as warmth through the temperature
@@ -59,11 +59,11 @@ use crate::air3d::{Air, CP, G_MM, THETA0};
 
 /// Specific heats, J/(kg·K): dry air (as `air3d`), vapour (fv-core's), liquid, ice.
 pub const CPD: i64 = CP;
-pub const CV: i64 = 2_010;
+pub const CV: i64 = fv_core::substance::GAS_SPECIFIC_HEAT[fv_core::substance::Gas::Vapour as usize].0;
 pub const CW: i64 = 4_186;
 pub const CI: i64 = 2_100;
 /// Latent heat of vaporisation referenced to 0 K (decision 14.4), and of fusion, J/kg.
-pub const L0: i64 = 3_069_000;
+pub const L0: i64 = fv_core::substance::LATENT_HEAT_VAPOUR.0 * 1_000;
 pub const LF: i64 = 334_000;
 /// Melting point, mK; the ice ramp's cold end, mK.
 pub const TM: i64 = 273_150;

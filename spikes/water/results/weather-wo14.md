@@ -7,6 +7,8 @@ WO13 (`results/weather-wo13.md`) left three gaps:
 
 **State: DRAFT.** Waiting for the 102.4 m reference on water at rest (third start, 23:25 UTC). Every 409.6 m number below is final.
 
+(These runs used c_v = 2 010 and L₀ = 3 069 kJ/kg. `moist3d` now reads both from fv-core, which has c_v = 1 870 and L₀ = 3 121 since the c_v fix; the runs below weren't redone.)
+
 ## 0. Before anything: the mass unit and the version word
 
 - **`ground3d.rs` and `shower.rs` on grids with a mass unit** (WO12's 2^`mass_shift` µg).

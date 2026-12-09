@@ -881,22 +881,73 @@ fn sleepers(sim: &Sim) -> Vec<(usize, [f32; 3], f32, bool, usize, Vec<([usize; 3
 /// state and the rule, not its exact pose (that depends on the path its
 /// tumble takes; logged as a golden): all 27 cells back, in the grid as one
 /// cube on the floor (nothing loose as a whole box) or asleep, held by the
-/// rule and touching only floor stone; within two of its lengths (0.6 m)
-/// of where it was let go, in plan. Then the floor under it cut away: it
-/// falls into the hole, books exact.
+/// rule, resting on the floor (which carries at least half its weight, by
+/// the lever rule) and touching nothing else but pieces at rest in the grid
+/// standing on floor stone, one level only; within two of its lengths
+/// (0.6 m)
+/// of where it was let go, in plan. Then the floor under it cut away (a
+/// ring round it too, but not under anything else): it falls into the
+/// hole, books exact.
 fn iron_block_at_rest_then_cut(sim: &mut Sim, release: [f32; 2], name: &str) {
     let (nx, ny, nz) = (sim.world.nx, sim.world.ny, sim.world.nz);
     let grid: Vec<[usize; 3]> = (0..nz).flat_map(|z| (0..ny).flat_map(move |y| (0..nx).map(move |x| [x, y, z]))).filter(|q| sim.world.get(q[0], q[1], q[2]).substance == IRON).collect();
     let sl = sleepers(sim);
     let asleep = sl.iter().find(|s| sim.bodies.pieces[s.0].cells.iter().all(|(_, c)| c.substance == IRON));
     assert_eq!(iron_cells_z(sim).len(), 27, "{name}: all of the block back, in the grid or asleep");
-    let (centre, lo, hi) = match asleep {
+    let (centre, foot) = match asleep {
         Some(s) => {
-            eprintln!("{name}: golden (logged, not asserted): asleep at {:?} m, {:.1}° off square", s.1, s.2);
+            eprintln!("{name}: golden (logged, not asserted): asleep at {:?} m, {:.1}° off square; touching {:?}", s.1, s.2, s.5);
             assert!(s.3, "{name}: the rule holds it as it lies");
-            assert!(!s.5.is_empty() && s.5.iter().all(|(q, sub)| *sub == STONE && q[2] == 3), "{name}: it lies on the floor, on nothing else: {:?}", s.5);
             let map = sim.bodies.pieces[s.0].asleep.as_ref().unwrap().map.clone();
-            ([s.1[0], s.1[1]], [0, 1, 2].map(|a| map.iter().map(|q| q[a]).min().unwrap()), [0, 1, 2].map(|a| map.iter().map(|q| q[a]).max().unwrap()))
+            // No other sleeping piece within a cell of it (its supports are
+            // grid cells only: one it leaned on wouldn't show among them).
+            let near: Vec<[usize; 3]> = sim.bodies.pieces.iter().enumerate().filter(|(i, _)| *i != s.0).filter_map(|(_, p)| p.asleep.as_ref()).flat_map(|a| a.map.iter().copied()).filter(|q| map.iter().any(|m| (0..3).all(|k| (q[k] as i64 - m[k] as i64).abs() <= 1))).collect();
+            assert!(near.is_empty(), "{name}: no other sleeping piece beside it: {near:?}");
+            // It rests on the floor (stone at z 3), and on nothing else but
+            // pieces at rest that stand on the floor themselves, one level
+            // only (the lead's ruling, c_v): each non-floor support is a
+            // piece at rest in the grid (the cells bonded to it), standing on
+            // floor stone and on nothing else. (A sleeping body's supports
+            // are grid cells.)
+            let w = &sim.world;
+            let floor = |q: [usize; 3]| q[2] == 3 && w.get(q[0], q[1], q[2]).substance == STONE;
+            let solid = |q: [usize; 3]| { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.solid_mass().0 > 0 };
+            let piece_of = |q: [usize; 3]| {
+                let (mut seen, mut todo) = (std::collections::BTreeSet::from([q]), vec![q]);
+                while let Some(r) = todo.pop() {
+                    let c = w.get(r[0], r[1], r[2]);
+                    for (a, bit) in [(0usize, fv_core::cell::BOND_X), (1, fv_core::cell::BOND_Y), (2, fv_core::cell::BOND_Z)] {
+                        let mut up = r; up[a] += 1;
+                        if up[a] < [w.nx, w.ny, w.nz][a] && c.bonds & bit != 0 && up[2] >= 4 && seen.insert(up) { todo.push(up) }
+                        if r[a] > 0 { let mut dn = r; dn[a] -= 1; if dn[2] >= 4 && w.get(dn[0], dn[1], dn[2]).bonds & bit != 0 && seen.insert(dn) { todo.push(dn) } }
+                    }
+                }
+                seen
+            };
+            let others: Vec<[usize; 3]> = s.5.iter().map(|(q, _)| *q).filter(|q| !floor(*q)).collect();
+            for q in &others {
+                let p = piece_of(*q);
+                let under: Vec<[usize; 3]> = p.iter().filter(|r| r[2] > 0 && !p.contains(&[r[0], r[1], r[2] - 1]) && solid([r[0], r[1], r[2] - 1])).map(|r| [r[0], r[1], r[2] - 1]).collect();
+                eprintln!("{name}: it also touches {q:?}, {} cells of a piece in the grid resting on {under:?}", p.len());
+                assert!(!under.is_empty() && under.iter().all(|r| floor(*r)), "{name}: what it touches at {q:?} rests on floor stone and on nothing else (one level only): {under:?}");
+            }
+            // The floor carries real weight: by the lever rule between where
+            // it rests on the floor (the floor cells under its cells) and
+            // where it touches anything else, the floor's share of its
+            // weight, along the line between them.
+            let rests: Vec<[usize; 3]> = map.iter().filter(|q| q[2] == 4 && floor([q[0], q[1], 3])).map(|q| [q[0], q[1], 3]).collect();
+            assert!(!rests.is_empty(), "{name}: it rests on the floor: {:?}", s.5);
+            let mid = |v: &[[usize; 3]]| { let n = v.len() as f32; [v.iter().map(|q| q[0] as f32 + 0.5).sum::<f32>() / n * 0.1, v.iter().map(|q| q[1] as f32 + 0.5).sum::<f32>() / n * 0.1] };
+            let share = if others.is_empty() { 1.0 } else {
+                let (f, o) = (mid(&rests), mid(&others));
+                let (dx, dy) = (o[0] - f[0], o[1] - f[1]);
+                let len2 = dx * dx + dy * dy;
+                if len2 < 1e-6 { 0.5 } else { (1.0 - ((s.1[0] - f[0]) * dx + (s.1[1] - f[1]) * dy) / len2).clamp(0.0, 1.0) }
+            };
+            eprintln!("{name}: the floor carries {:.0} % of its weight (lever rule; floor cells under it {rests:?})", share * 100.0);
+            assert!(share >= 0.5, "{name}: the floor carries real weight, at least half: {:.0} %", share * 100.0);
+            let foot: std::collections::BTreeSet<[usize; 2]> = map.iter().map(|q| [q[0], q[1]]).collect();
+            ([s.1[0], s.1[1]], foot)
         }
         None => {
             assert_eq!(grid.len(), 27, "{name}: in the grid");
@@ -910,14 +961,25 @@ fn iron_block_at_rest_then_cut(sim: &mut Sim, release: [f32; 2], name: &str) {
             for z in 0..nz { for y in 0..ny { for x in 0..nx { let c = *sim.world.get(x, y, z); whole.set(x, y, z, c) } } }
             let resting = sim.bodies.sleeping_cells();
             assert!(fv_core::structure::settle_full(&mut whole, None, None, None, Some(&|q: [usize; 3]| resting.contains(&q))).loose.is_empty(), "{name}: as a whole box, nothing would fall");
-            ([(lo[0] + hi[0] + 1) as f32 * 0.05, (lo[1] + hi[1] + 1) as f32 * 0.05], lo, hi)
+            let foot: std::collections::BTreeSet<[usize; 2]> = (lo[1]..=hi[1]).flat_map(|y| (lo[0]..=hi[0]).map(move |x| [x, y])).collect();
+            ([(lo[0] + hi[0] + 1) as f32 * 0.05, (lo[1] + hi[1] + 1) as f32 * 0.05], foot)
         }
     };
     let reach = ((centre[0] - release[0]).powi(2) + (centre[1] - release[1]).powi(2)).sqrt();
     eprintln!("{name}: {reach:.2} m from where it was let go");
     assert!(reach <= 0.6, "{name}: within two of its lengths of where it was let go: {reach:.2} m");
-    // Its floor cut away under it (a cell round its footprint too).
-    for y in lo[1] - 1..=hi[1] + 1 { for x in lo[0] - 1..=hi[0] + 1 { let air = sim.world.outside_air; sim.world.set(x, y, 3, air) } }
+    // Its floor cut away under it, a cell round its footprint too, but not
+    // the floor under anything else (the lead's ruling, c_v: a fallen post
+    // lying beside it keeps its floor).
+    let others: std::collections::BTreeSet<[usize; 2]> = sim.bodies.pieces.iter().filter(|p| p.cells.iter().any(|(_, c)| c.substance != IRON)).filter_map(|p| p.asleep.as_ref()).flat_map(|a| a.map.iter().filter(|q| q[2] == 4).map(|q| [q[0], q[1]])).collect();
+    let mut cut = Vec::new();
+    for f in &foot { for dy in -1i64..=1 { for dx in -1i64..=1 {
+        let (x, y) = ((f[0] as i64 + dx) as usize, (f[1] as i64 + dy) as usize);
+        let above = sim.world.get(x, y, 4);
+        let carries = (above.substance != NONE && above.substance != IRON && above.solid_mass().0 > 0) || others.contains(&[x, y]);
+        if !carries && !cut.contains(&[x, y]) { cut.push([x, y]) }
+    }}}
+    for [x, y] in &cut { let air = sim.world.outside_air; sim.world.set(*x, *y, 3, air) }
     recount(sim);
     let mut books = fv_core::ledger::Books::open(&sim.world);
     books.start = sim.totals();
@@ -926,12 +988,23 @@ fn iron_block_at_rest_then_cut(sim: &mut Sim, release: [f32; 2], name: &str) {
     for tick in 0..600 {
         step(sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "{name}: books at tick {tick} after the floor went");
-        if sim.bodies.cells().any(|(_, _, c)| c.substance == IRON && sim.bodies.pieces.iter().any(|p| p.asleep.is_none())) { fell = true }
+        // (The block's own piece: all iron, let go again.)
+        if sim.bodies.pieces.iter().any(|p| p.asleep.is_none() && p.cells.iter().all(|(_, c)| c.substance == IRON)) { fell = true }
         if fell && !sim.bodies.in_flight() { break }
     }
+    eprintln!("{name}: after the cut: fell {fell}; in flight {}; pieces {:?}", sim.bodies.in_flight(), sim.bodies.pieces.iter().map(|p| (p.cells.len(), p.asleep.is_some(), sim.bodies.physics.bodies[p.handle].translation())).collect::<Vec<_>>());
     assert!(fell && !sim.bodies.in_flight(), "{name}: it fell and came to rest");
     let low = iron_cells_z(sim).into_iter().min().unwrap();
     assert_eq!(low, 3, "{name}: it fell into the hole");
+    // Really in, not a corner dipped: its lowest layer (iron at z 3, in the
+    // grid or asleep by where its cells lie) at least half inside the cut,
+    // and at least 4 cells (a corner of the cube is 1 or 2; a flat layer 9).
+    let w = &sim.world;
+    let mut iron: Vec<[usize; 3]> = (0..w.ny).flat_map(|y| (0..w.nx).map(move |x| [x, y, 3usize])).filter(|q| w.get(q[0], q[1], q[2]).substance == IRON).collect();
+    for p in sim.bodies.pieces.iter() { if let Some(a) = p.asleep.as_ref() { for (k, (_, c)) in p.cells.iter().enumerate() { if c.substance == IRON && a.map[k][2] == 3 { iron.push(a.map[k]) } } } }
+    let inside = iron.iter().filter(|q| cut.contains(&[q[0], q[1]])).count();
+    eprintln!("{name}: iron cells at z 3 inside the cut {inside} (of {} at z 3)", iron.len());
+    assert!(inside >= 4 && 2 * inside >= iron.len(), "{name}: it fell into the hole: {inside} of its {} cells at z 3 inside the cut (at least 4, and at least half)", iron.len());
 }
 
 /// The heights of the iron cells, in the grid or asleep (by where they lie).
