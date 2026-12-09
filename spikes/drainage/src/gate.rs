@@ -155,9 +155,9 @@ pub fn unwarp(g: &Ground, qx: i64, qy: i64) -> (i64, i64) {
 /// round it on every side), in real columns.
 pub fn inland_river(g: &Ground, ci: i64, cj: i64) -> (i64, i64) {
     let p = &g.plan;
-    // Land 4 km round it if the cell has such a place, else 2 km, else any
+    // Land 10 km round it if the cell has such a place, else 4 km, 2 km, any
     // (and at last any height).
-    for (r, zmin) in [(40_000i64, 15_000i64), (20_000, 15_000), (0, 15_000), (0, 0)] {
+    for (r, zmin) in [(100_000i64, 15_000i64), (40_000, 15_000), (20_000, 15_000), (0, 15_000), (0, 0)] {
         let mut best = None;
         for j in 0..256 { for i in 0..256 {
             let (a, b) = (ci * 256 + i, cj * 256 + j);

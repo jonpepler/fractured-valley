@@ -107,9 +107,9 @@ pub fn drop_mm(k: usize, acc: u64) -> i64 { slope_ppm(acc) * ((1i64 << size_log(
 pub fn coast_mm(seed: u64, qx: i64, qy: i64, sea: impl Fn(i64, i64) -> bool) -> i64 {
     let (mut x, mut y) = (qx, qy);
     for (o, &(l, a)) in [(18u32, 14_000i64), (16, 3_500), (14, 870)].iter().enumerate() {
-        let (nx, ny) = jit_noise(seed ^ S_COAST ^ o as u64, qx, qy, l);
-        x += (nx - 512) * a / 512;
-        y += (ny - 512) * a / 512;
+        let (nx, ny) = crate::ground::vnoise2_hi(seed ^ S_COAST ^ o as u64, qx, qy, l);
+        x += (nx - (512 << 10)) * a / (512 << 10);
+        y += (ny - (512 << 10)) * a / (512 << 10);
     }
     let s2 = 1i64 << 16;
     let (ci, cj) = (x >> 16, y >> 16);
@@ -124,7 +124,7 @@ pub fn coast_mm(seed: u64, qx: i64, qy: i64, sea: impl Fn(i64, i64) -> bool) -> 
     if best == i64::MAX { best = 2 * s2 }
     // The coast lies 1.5–6.8 km in from the discs, by smooth noise whose
     // slope stays below 1 (0.88), so distance less offset still has no hollow.
-    let off = 15_000 + jit_noise(seed ^ S_COAST ^ 7, qx, qy, 18).0 * 45_000 / 1023 + jit_noise(seed ^ S_COAST ^ 8, qx, qy, 16).0 * 8_000 / 1023;
+    let off = 15_000 + crate::ground::vnoise2_hi(seed ^ S_COAST ^ 7, qx, qy, 18).0 * 45_000 / (1023 << 10) + crate::ground::vnoise2_hi(seed ^ S_COAST ^ 8, qx, qy, 16).0 * 8_000 / (1023 << 10);
     let d = best - off;
     // 0.5 % for the first 3 km, then 10 %: a coastal plain, not a cap inland.
     // Seaward it bottoms out at 8 m (a smooth shelf; the plan's sea floor is deeper).

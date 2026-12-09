@@ -2,10 +2,9 @@
 //! plan: integers only.
 //!
 //! - Every coordinate is first moved by a bounded, smooth domain warp (four
-//!   octaves, 6.55 km down to 409.6 m; each moves at most 1.5 × 2A/λ per
-//!   cell, 0.497 in all per axis, below 1/2, so the warp never folds): ±400 m
-//!   at 6.55 km, ±150 m at 3.3 km, ±82 m at 1.6 km, so no long straight
-//!   line survives. (Coasts have their own warp: `coast_mm`.)
+//!   octaves, 26 km down to 1.6 km; each moves at most 1.5 × 2A/λ per cell,
+//!   0.497 in all per axis, below 1/2, so the warp never folds): ±1.6 km at
+//!   26 km, ±250 m at 6.55 km, ±100 m at 3.3 km, ±60 m at 1.6 km. (Coasts have their own warp: `coast_mm`.)
 //! - **Base:** a cubic B-spline over the 4 × 4 nearest 102.4 m nodes' levels
 //!   (smooth, C², so no facets). Near the sea the ground is the coast's
 //!   ramp ([`coast_mm`], bilinear between nodes) wherever that is lower. Near a planned lake it blends to the exact bilinear
@@ -31,7 +30,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 /// Domain warp octaves: (log2 wavelength in cells, amplitude in cells).
-pub const WARP: [(u32, i64); 4] = [(16, 4_000), (15, 1_500), (14, 820), (12, 40)];
+pub const WARP: [(u32, i64); 4] = [(18, 16_000), (16, 2_500), (15, 1_000), (14, 600)];
 const S_WX: u64 = 0x7778_0000;
 const S_N: u64 = 0x6e6f_6973;
 /// Ridges: 3 % of the distance to the nearest channel.
@@ -87,16 +86,37 @@ pub fn vnoise2(seed: u64, x: i64, y: i64, l: u32) -> (i64, i64) {
     (blend(54), blend(44))
 }
 
+/// [`vnoise2`] at full precision, 0..=1023 × 1024, for displacements: at
+/// 0..=1023 a step of one would move a warp of amplitude A by A/512 at once.
+#[inline]
+pub fn vnoise2_hi(seed: u64, x: i64, y: i64, l: u32) -> (i64, i64) {
+    let (gx, gy) = (x >> l, y >> l);
+    let (fx, fy) = ((((x - (gx << l)) as i128) << 20 >> l) as i64, (((y - (gy << l)) as i128) << 20 >> l) as i64);
+    // Smoothstep on a 2^20 scale.
+    let s = |t: i64| ((t as i128 * t as i128 * (3 * (1i128 << 20) - 2 * t as i128)) >> 40) as i64;
+    let (sx, sy) = (s(fx), s(fy));
+    let h = |a: i64, b: i64| fv_core::rng::mix(seed ^ (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (b as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
+    let (h00, h10, h01, h11) = (h(gx, gy), h(gx + 1, gy), h(gx, gy + 1), h(gx + 1, gy + 1));
+    let one = 1i128 << 20;
+    let blend = |sh: u32| {
+        let v = |h: u64| ((h >> sh) & 1023) as i128;
+        let top = v(h00) * (one - sx as i128) + v(h10) * sx as i128;
+        let bot = v(h01) * (one - sx as i128) + v(h11) * sx as i128;
+        ((top * (one - sy as i128) + bot * sy as i128) >> 30) as i64
+    };
+    (blend(54), blend(44))
+}
+
 /// Nodes in a window (14 × 14 around a 409.6 m tile), and the pieces of
 /// each one's channel curve.
 const W: usize = 14;
 /// Points on a channel curve (6 pieces).
 const CP: usize = 7;
 const S_JIT2: u64 = 0x6a69_7432;
-/// Banks rise at 8 % beyond a channel's half width (mm per cell).
+/// Banks rise at 8 % beyond a channel's half width (mm per cell), steepening.
 const BANK_MM: i64 = 8;
 /// How far beyond its half width a channel's banks are looked for (cells).
-const BANK_REACH: i64 = 400;
+const BANK_REACH: i64 = 1_000;
 
 #[derive(Clone, Copy, Default)]
 struct Seg { pts: [(i64, i64); CP], bb: (i64, i64, i64, i64), z0: i64, z1: i64, hw: i64, carve: i64 }
@@ -141,9 +161,9 @@ impl Ground {
         let seed = self.plan.cfg.seed;
         let (mut wx, mut wy) = (0, 0);
         for (o, &(l, a)) in WARP.iter().enumerate() {
-            let (nx, ny) = vnoise2(seed ^ S_WX ^ o as u64, x, y, l);
-            wx += (nx - 512) * a / 512;
-            wy += (ny - 512) * a / 512;
+            let (nx, ny) = vnoise2_hi(seed ^ S_WX ^ o as u64, x, y, l);
+            wx += (nx - (512 << 10)) * a / (512 << 10);
+            wy += (ny - (512 << 10)) * a / (512 << 10);
         }
         (x + wx, y + wy)
     }
@@ -276,7 +296,9 @@ impl Ground {
                 if sg.hw > 0 && d2 < reach * reach {
                     let bed = lvl - sg.carve;
                     let d = isqrt_small(d2.min(1 << 20) as u64) as i64;
-                    let prof = if d < sg.hw { sg.carve * d * d / (sg.hw * sg.hw) } else { sg.carve + (d - sg.hw) * BANK_MM };
+                    // Banks: 8 % at first, steepening (100 m up by the edge of their
+                    // 100 m reach), so they always meet the hills before they end.
+                    let prof = if d < sg.hw { sg.carve * d * d / (sg.hw * sg.hw) } else { let e = d - sg.hw; sg.carve + e * BANK_MM + e * e / 10 };
                     chan = chan.min(bed + prof);
                     if d < sg.hw && lvl - 3 * sg.carve / 10 > river { river = lvl - 3 * sg.carve / 10; river_bed = bed }
                 }
@@ -285,7 +307,10 @@ impl Ground {
             let ridge = dist * MM * RIDGE_PPM / 1_000_000;
             let slope = (0..4).map(|k| quad[k].slope * bw[k]).sum::<i64>() / (FINE * FINE);
             let amp = NOISE_MAX_MM.min(slope * 51_200 / 1_000_000);
-            let nz = if amp == 0 { 0 } else { (2 * vnoise(seed ^ S_N, x, y, 8) + vnoise(seed ^ S_N ^ 1, x, y, 6)) / 3 };
+            // On coordinates turned by the 3-4-5 rotation, so the noise's lattice
+            // doesn't line up with anything.
+            let (rx, ry) = ((3 * x - 4 * y).div_euclid(5), (4 * x + 3 * y).div_euclid(5));
+            let nz = if amp == 0 { 0 } else { (2 * vnoise(seed ^ S_N, rx, ry, 8) + vnoise(seed ^ S_N ^ 1, ry, rx, 6)) / 3 };
             let fade = dist.min(NOISE_FADE);
             let noise = nz * amp / 1023 * fade / NOISE_FADE;
             // The coast's ramp is its own term (bilinear: no hollow of its own),
