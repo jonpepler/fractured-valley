@@ -12,4 +12,6 @@ width_predictors: the reference's dumps at 11:15–11:30 (fit) and 12:00–14:00
 | 13:30 | 34409 (3961) | 24 / 71 | 0.24 / 0.00 | 0.61 / 0.58 | 0.31 |
 | 14:00 | 34409 (3451) | 24 / 70 | 0.28 / 0.01 | 0.59 / 0.51 | 0.30 |
 
+c through the origin (σ = c·Δ·|∇s̄|, all blocks of these dumps): 0.331; per dump: 11:15: 0.287, 11:20: 0.287, 11:25: 0.287, 11:30: 0.287, 12:00: 0.303, 12:30: 0.360, 13:00: 0.332, 13:30: 0.348, 14:00: 0.345
+
 All dumps: R² height only 0.43 (cloudy 0.02); R² gradient 0.68 (cloudy 0.58); slope 0.32 (cloudy 0.39)

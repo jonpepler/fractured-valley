@@ -1,0 +1,22 @@
+generator word eedfc4f1bb748923 (seed 1, water at rest)
+checkpoint at 10:30 (739 MB)
+checkpoint at 11:00 (739 MB)
+first cloud (q_c ≥ 0.1 g/kg) at 11:18
+checkpoint at 11:30 (739 MB)
+first precipitation on the ground at 11:35
+checkpoint at 12:00 (739 MB)
+checkpoint at 12:30 (739 MB)
+checkpoint at 13:00 (739 MB)
+checkpoint at 13:30 (739 MB)
+generator word eedfc4f1bb748923 (seed 1, water at rest)
+resumed from ck/ck.bin at 13:30
+checkpoint at 14:00 (739 MB)
+checkpoint at 14:30 (739 MB)
+checkpoint at 15:00 (739 MB)
+generator word eedfc4f1bb748923 (seed 1, water at rest)
+resumed from ck/ck.bin at 15:00
+checkpoint at 15:30 (739 MB)
+ground: net radiation 375 W/m², sensible 63 W/m², latent 253 W/m², to the deep 60 W/m² (means); evaporated 2.23 mm, dew 0.000 mm, snow melted 0.000 mm, infiltrated 2.99 mm, surface 24.3..29.8 °C now; 5 ns per cell-step
+done: 6849 steps (mean 3.2 s), wall 17497.7 s; 1019 ns per cell-step; 147.924 µs per km² per 50 ms tick; solve 1.60 cycles/step (max 3); books exact every step
+per cell-step: pressure solve 132 ns, rest of the dynamics 714 ns, moisture (buoyancy, saturation, Kessler, fall) 164 ns, surface and ground 8 ns
+processes (t): condensed 2566520.2, cloud re-evaporated 997762.7, autoconverted 88902.7, accreted 1473089.4, precipitation evaporated 611955.7, landed 907713.0 (snow 0.0), evaporated from the ground 598730.1
