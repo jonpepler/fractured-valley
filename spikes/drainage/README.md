@@ -8,7 +8,7 @@ A standalone spike of decision 19: drainage planned coarse to fine, from contine
 
 **The top (19.2: seas, continental potential and partitions together)** (`plan.rs`, `build_continent`):
 - Sea level is z = 0.
-- Partitions are grouped in continent squares of 12 × 12, whose outer ring is always sea. Inside, land is two overlapping ellipses with seeded roughness, so the coast bends. Land more than `bound` (4) partitions from sea becomes inland sea, so every land partition is within the bound by construction. Test 7 checks this independently, by searching outward from each land partition.
+- Partitions are grouped in continent squares of 12 × 12, whose outer ring is always sea. Inside, the footprint varies per square, so squares don't tile visibly: open ocean (1 in 8), two separate masses (2 in 8), or one mass with an offset lobe so the coast bends. Sizes run 60–130 %, placed anywhere that keeps a partition of sea inside the ring, with seeded roughness. Land more than `bound` (4) partitions from sea becomes inland sea, so every land partition is within the bound by construction; with these footprints the backstop converts nothing on seeds 1–6. Test 7 searches outward from each land partition through the plan's own lookups, wrap included.
 - Each land partition drains to the neighbour with the least potential (distance to the coast × 2000 + seeded relief below 2000), or to the sea. One interior partition in 10 is a closed basin with a terminal lake.
 - Drainage area is summed over the continent's finite partition graph, with no cap.
 - **Wrap-ready:** with `Config::wrapped(seed, n)` partition indices wrap modulo n (modulo n·4^k at level k). A wrap is only a modulus. The world size is a parameter (`world: Option<i64>`).
@@ -28,7 +28,7 @@ A standalone spike of decision 19: drainage planned coarse to fine, from contine
 
 **The ground (19.3)** (`ground.rs`):
 - **Warp.** A bounded domain warp (five octaves, slope sum < 0.5 per axis, fold-free).
-- **Base.** The 102.4 m nodes' levels, interpolated bilinearly. This has no hollow except at sea and terminal lakes, because every node drains along a quad edge.
+- **Base.** The 102.4 m nodes' levels, interpolated bilinearly, or linearly over two triangles where a channel runs along the quad's diagonal (one seeded diagonal per quad may carry one). This has no hollow except at sea and terminal lakes, because every node drains along a quad edge or the triangulated diagonal.
 - **Smoothing.** Each node first moves toward its 3 × 3 mean, by at most half the gap to its downstream node and half the gap to its upstream nodes, so no planned step can reverse.
 - **Ridges.** Plus 4 % × the distance to the nearest channel.
 - **Rivers.** Minus river channels where the catchment is at least 0.17 km²: a parabola with half width 0.6 m × A^¼ (A in 102.4 m cells), at most 30 m, and depth 0.3 m + width/10.
@@ -53,6 +53,7 @@ From `spikes/drainage`:
 | `cargo run --release --bin gate -- costs` | the costs alone (`results/costs.md`) |
 | `cargo run --release --bin today` | today's generator's costs on this machine (`results/today-costs.txt`) |
 | `cargo run --release --bin render -- continent SEED OUT.png` | one whole continent at partition scale (plan space, 1.64 km cells) |
+| `cargo run --release --bin render -- world SEED OUT.png` | 3 × 3 continent squares (6.55 km cells), to show how continents are spaced |
 | `cargo run --release --bin render -- coast SEED OUT.png` | the 26.2 km coastal cell at 6.4 m |
 | `cargo run --release --bin render -- close SEED OUT.png` | 2 km around an inland river at 40 cm, with the local fill's pools |
 | `cargo run --release --bin render -- today SEED OUT.png` | 2 km of today's generator (fv-core `gen.rs`) at 40 cm |

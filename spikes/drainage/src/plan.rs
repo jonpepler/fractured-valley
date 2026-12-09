@@ -5,8 +5,9 @@
 //! 3 2^14 (1.64 km), 4 2^12 (409.6 m), 5 2^10 (102.4 m, the finest planned).
 //!
 //! - **Top (19.2):** partitions are grouped in continent squares of `sc`
-//!   partitions whose outer ring is always sea. Inside, a seeded shape (two
-//!   overlapping ellipses, so the coast bends) marks land; any land more than
+//!   partitions whose outer ring is always sea. Inside, a seeded footprint
+//!   (none, one mass with a lobe so the coast bends, or two separate masses;
+//!   varied in size and place) marks land; any land more than
 //!   `bound` partitions from sea is turned to inland sea, so every land
 //!   partition is within `bound` of sea by construction (test 7 checks it
 //!   independently). Each land partition drains to the neighbour with the
@@ -220,13 +221,14 @@ pub struct Plan {
     blocks: Vec<Mutex<HashMap<Key, Arc<Vec<((i64, i64), Cell)>>>>>,
     conts: Mutex<HashMap<(i64, i64), Arc<Vec<Cell>>>>,
     conn: Mutex<HashMap<Key, Arc<Vec<(i64, i64)>>>>,
+    converted: Mutex<HashMap<(i64, i64), usize>>,
 }
 
 
 impl Plan {
     pub fn new(cfg: Config) -> Plan {
         if let Some(n) = cfg.world { assert!(n > 0 && n % cfg.sc == 0, "the world is whole continent squares") }
-        Plan { cfg, blocks: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), conts: Mutex::new(HashMap::new()), conn: Mutex::new(HashMap::new()) }
+        Plan { cfg, blocks: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), conts: Mutex::new(HashMap::new()), conn: Mutex::new(HashMap::new()), converted: Mutex::new(HashMap::new()) }
     }
 
     /// Canonical index at level k (wraps when the world is finite).
@@ -272,6 +274,10 @@ impl Plan {
         (self.canon(0, sx * s + lx - self.cfg.sc_offset), self.canon(0, sy * s + ly - self.cfg.sc_offset))
     }
 
+    /// How many land partitions of continent square (sx, sy) the bound
+    /// turned into inland sea.
+    pub fn converted(&self, sx: i64, sy: i64) -> usize { self.continent(sx, sy); self.converted.lock().unwrap()[&(sx, sy)] }
+
     /// One continent square: its partitions' plan.
     pub fn continent(&self, sx: i64, sy: i64) -> Arc<Vec<Cell>> {
         if let Some(c) = self.conts.lock().unwrap().get(&(sx, sy)) { return c.clone() }
@@ -284,30 +290,55 @@ impl Plan {
         let n = (s * s) as usize;
         let h = |a: u64, b: u64| hash(seed ^ S_CONT, sx as u64, sy as u64, a.wrapping_mul(1_000_003).wrapping_add(b));
         let mut land = vec![false; n];
-        // Two ellipses (in sixteenths of a partition), the second offset, so the coast bends.
-        if h(0, 0) % 8 != 0 {
+        // The footprint varies per square, so squares don't tile visibly:
+        // one in 8 is open ocean, 2 in 8 hold two separate smaller masses,
+        // the rest one mass with an offset lobe (so the coast bends); sizes
+        // 60–130 %, placed anywhere that keeps a partition of sea inside the
+        // ring. Lengths in sixteenths of a partition.
+        let kind = h(0, 0) % 8;
+        if kind != 0 {
             let half = s * 8;
-            let jit = |k: u64, r: i64| (h(1, k) % (2 * r as u64 + 1)) as i64 - r;
-            let (cx, cy) = (half + jit(0, 16), half + jit(1, 16));
-            let ra = 40 + (h(2, 0) % 40) as i64; // 2.5 .. 5 partitions
-            let rb = 24 + (h(2, 1) % 32) as i64; // 1.5 .. 3.5
-            let (ra, rb) = if h(2, 2) % 2 == 0 { (ra, rb) } else { (rb, ra) };
-            let ang = (h(3, 0) % 8) as usize;
-            let dirs: [(i64, i64); 8] = [(16, 0), (11, 11), (0, 16), (-11, 11), (-16, 0), (-11, -11), (0, -16), (11, -11)];
-            let off = 28 + (h(3, 1) % 20) as i64;
-            let (c2x, c2y) = (cx + dirs[ang].0 * off / 16, cy + dirs[ang].1 * off / 16);
-            let r2a = 20 + (h(4, 0) % 32) as i64;
-            let r2b = 16 + (h(4, 1) % 24) as i64;
+            let room = half - 24; // the farthest any land reaches from the middle
             let inside = |px: i64, py: i64, cx: i64, cy: i64, a: i64, b: i64| {
                 let (dx, dy) = ((px - cx) as i128, (py - cy) as i128);
                 let (a, b) = (a.max(1) as i128, b.max(1) as i128);
                 dx * dx * b * b + dy * dy * a * a <= a * a * b * b
             };
+            let dirs: [(i64, i64); 8] = [(16, 0), (11, 11), (0, 16), (-11, 11), (-16, 0), (-11, -11), (0, -16), (11, -11)];
+            let jit = |k: u64, r: i64| if r <= 0 { 0 } else { (h(1, k) % (2 * r as u64 + 1)) as i64 - r };
+            // Ellipses (centre, radii), each kept within `room` of the middle.
+            let mut blobs: Vec<(i64, i64, i64, i64)> = Vec::new();
+            let fit = |cx: i64, cy: i64, a: i64, b: i64| {
+                let reach = (cx - half).abs().max((cy - half).abs()) + a.max(b);
+                if reach <= room { (cx, cy, a, b) } else { let k = (room - (cx - half).abs().max((cy - half).abs())).max(16); (cx, cy, a * k / a.max(b), b * k / a.max(b)) }
+            };
+            let scale = 60 + (h(6, 0) % 71) as i64;
+            if kind <= 2 {
+                // Two separate masses either side of the middle.
+                let d = dirs[(h(3, 0) % 8) as usize];
+                let off = 30 + (h(3, 1) % 20) as i64;
+                for (t, sgn) in [(0u64, 1i64), (1, -1)] {
+                    let a = (24 + (h(2, 2 * t) % 24) as i64) * scale / 100;
+                    let b = (16 + (h(2, 2 * t + 1) % 20) as i64) * scale / 100;
+                    blobs.push(fit(half + sgn * d.0 * off / 16 + jit(2 + t, 8), half + sgn * d.1 * off / 16 + jit(4 + t, 8), a, b));
+                }
+            } else {
+                let ra = (40 + (h(2, 0) % 40) as i64) * scale / 100;
+                let rb = (24 + (h(2, 1) % 32) as i64) * scale / 100;
+                let (ra, rb) = if h(2, 2) % 2 == 0 { (ra, rb) } else { (rb, ra) };
+                let free = (room - ra.max(rb)).max(0);
+                let (cx, cy) = (half + jit(0, free), half + jit(1, free));
+                blobs.push(fit(cx, cy, ra, rb));
+                let d = dirs[(h(3, 0) % 8) as usize];
+                let off = (28 + (h(3, 1) % 20) as i64) * scale / 100;
+                let (r2a, r2b) = ((20 + (h(4, 0) % 32) as i64) * scale / 100, (16 + (h(4, 1) % 24) as i64) * scale / 100);
+                blobs.push(fit(cx + d.0 * off / 16, cy + d.1 * off / 16, r2a, r2b));
+            }
             for y in 1..s - 1 { for x in 1..s - 1 {
                 let (px, py) = (x * 16 + 8, y * 16 + 8);
                 // A little seeded roughness on each partition's membership.
                 let r = (h(5, (y * s + x) as u64) % 13) as i64 - 6;
-                if inside(px, py, cx, cy, ra + r, rb + r) || inside(px, py, c2x, c2y, r2a + r, r2b + r) { land[(y * s + x) as usize] = true }
+                if blobs.iter().any(|&(cx, cy, a, b)| inside(px, py, cx, cy, a + r, b + r)) { land[(y * s + x) as usize] = true }
             }}
         }
         let dist_of = |land: &[bool]| -> Vec<i64> {
@@ -327,7 +358,9 @@ impl Plan {
         };
         // The bound: land farther than `bound` from sea becomes inland sea.
         let d0 = dist_of(&land);
-        for k in 0..n { if d0[k] > self.cfg.bound { land[k] = false } }
+        let mut converted = 0;
+        for k in 0..n { if d0[k] > self.cfg.bound { land[k] = false; converted += 1 } }
+        self.converted.lock().unwrap().insert((sx, sy), converted);
         let dist = dist_of(&land);
         let mut cells = vec![Cell { sea: true, down: NONE, ..Default::default() }; n];
         let relief: Vec<i64> = (0..n).map(|k| (hash(seed ^ S_REL, sx as u64, sy as u64, k as u64) % 1_000) as i64).collect();

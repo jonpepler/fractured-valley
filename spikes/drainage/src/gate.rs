@@ -165,7 +165,7 @@ pub fn inland_river(g: &Ground, ci: i64, cj: i64) -> (i64, i64) {
     unwarp(g, a * FINE + FINE / 2, b * FINE + FINE / 2)
 }
 
-/// Test 2: water at rest over windows at three offsets and two margins,
+/// Test 2: water at rest over windows at three offsets and three margins,
 /// each against the tiles (what `water_top` serves). Returns (samples
 /// compared, differences, a difference map of the first window: 1 where
 /// any window differs).

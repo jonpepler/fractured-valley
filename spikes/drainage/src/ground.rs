@@ -8,9 +8,10 @@
 //!   The plan lives in warped space, so cell edges, coasts and channels
 //!   aren't straight.
 //! - Base: the 102.4 m nodes' levels (channel levels from the plan),
-//!   interpolated bilinearly. Every node drains to a lower
-//!   neighbour along a quad edge, so the base has no hollow but sea and
-//!   terminal lakes.
+//!   interpolated bilinearly, or over two triangles where a channel runs
+//!   along the quad's one allowed diagonal. Every node drains to a lower
+//!   neighbour along a quad edge or that diagonal, so the base has no
+//!   hollow but sea and terminal lakes.
 //! - Plus the ridges between channels: 4 % × the distance to the nearest
 //!   channel (every node's outflow edge is a channel).
 //! - Minus the river channels (catchment ≥ 0.17 km²): a parabola of half

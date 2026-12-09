@@ -1,5 +1,6 @@
 //! Renders for decision 19.6 (D6). Usage:
 //!   render continent SEED OUT.png      one whole continent at partition scale (plan space, 1.64 km cells)
+//!   render world SEED OUT.png          3 × 3 continent squares around it (plan space, 6.55 km cells)
 //!   render coast SEED OUT.png          the 26.2 km coastal cell at 6.4 m (hillshade with water)
 //!   render close SEED OUT.png          2 km around an inland river at 40 cm (with the local fill's pools)
 //!   render today SEED OUT.png          the same size of today's generator (fv-core gen.rs) at 40 cm
@@ -95,11 +96,13 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (mode, seed, out) = (a[1].as_str(), a[2].parse::<u64>().unwrap(), a[3].as_str());
     match mode {
-        "continent" => {
+        "continent" | "world" => {
             let plan = Plan::new(Config::plane(seed));
-            let (sx, sy) = first_continent(&plan);
-            let s = plan.cfg.sc;
-            let k = 3usize;
+            let (sx0, sy0) = first_continent(&plan);
+            let span = if mode == "world" { 3 } else { 1 };
+            let (sx, sy) = if span == 3 { (sx0 - 1, sy0 - 1) } else { (sx0, sy0) };
+            let s = plan.cfg.sc * span;
+            let k = if span == 3 { 2usize } else { 3 };
             let per = 1i64 << (2 * k);
             let n = (s * per) as usize;
             let px = 2usize;
@@ -115,7 +118,7 @@ fn main() {
                 }}
             }}
             let hm: Vec<f32> = cells.iter().map(|c| if c.sea { -20.0 } else { c.level as f32 / 1000.0 }).collect();
-            let sh = shade(&hm, n, n, 1638.4, 40.0);
+            let sh = shade(&hm, n, n, if k == 2 { 6553.6 } else { 1638.4 }, 40.0);
             let mut rgb = vec![0u8; w * w * 3];
             let put = |x: usize, y: usize, c: [f32; 3], rgb: &mut Vec<u8>| { if x < w && y < w { for t in 0..3 { rgb[(y * w + x) * 3 + t] = (c[t].clamp(0.0, 1.0) * 255.0) as u8 } } };
             for y in 0..n { for x in 0..n {

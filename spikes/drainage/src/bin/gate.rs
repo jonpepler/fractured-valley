@@ -40,7 +40,7 @@ fn main() {
     let args: Vec<String> = if costs_only { args[1..].to_vec() } else { args };
     let seeds: Vec<u64> = if args.is_empty() { (1..=6).collect() } else { args.iter().map(|s| s.parse().unwrap()).collect() };
     if !costs_only {
-    println!("| seed | test 2: samples / differences | test 3: samples / differences | dry hollows ≥ 100 m³ (largest) | test 7: land partitions, worst steps (bound 4) | test 8 coarse 0–3: cells / failures | test 8 at 102.4 m: nodes / failures | pits | test 1: plan equal (orders, threads) | lakes in the 26.2 km cell (km²) | largest lake (km²) | pools in 4 km (m³): count, largest |");
+    println!("| seed | test 2: samples / differences | test 3: samples / differences | dry hollows ≥ 100 m³ (largest) | test 7: land partitions, worst steps (bound 4); land turned to inland sea by the bound | test 8 coarse 0–3: cells / failures | test 8 at 102.4 m: nodes / failures | pits | test 1: plan equal (orders, threads) | lakes in the 26.2 km cell (km²) | largest lake (km²) | pools in 4 km (m³): count, largest |");
     println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
     }
     let mut costs = Vec::new();
@@ -101,14 +101,14 @@ fn main() {
         }}
         let largest = areas.first().copied().unwrap_or(0.0) / 1e6;
         let largest_t = terminal.iter().copied().fold(0.0, f64::max);
-        println!("| {seed} | {n2} / {d2} | {} / {} | {dry_big} ({:.1} m³) | {land}, {worst}{} | {cn} / {cf} | {fnn} / {ff} | {pits} | {} | {} lakes; {} | {:.3} in the cell; terminal: {} | {}, {:.1} |",
-            sp.n, sp.diff, sp.dry.first().copied().unwrap_or(0.0), if over > 0 { format!(" ({over} over)") } else { String::new() }, if t1 { "yes" } else { "NO" },
+        println!("| {seed} | {n2} / {d2} | {} / {} | {dry_big} ({:.1} m³) | {land}, {worst}{}; {} converted | {cn} / {cf} | {fnn} / {ff} | {pits} | {} | {} lakes; {} | {:.3} in the cell; terminal: {} | {}, {:.1} |",
+            sp.n, sp.diff, sp.dry.first().copied().unwrap_or(0.0), if over > 0 { format!(" ({over} over)") } else { String::new() }, plan.converted(sx, sy), if t1 { "yes" } else { "NO" },
             areas.len(), hist(&areas), largest, if terminal.is_empty() { "none on this continent".to_string() } else { terminal.iter().map(|a| format!("{a:.0}")).collect::<Vec<_>>().join(", ") + &format!(" (largest {largest_t:.0})") },
             sp.pools.len(), sp.pools.first().copied().unwrap_or(0.0));
         eprintln!("seed {seed} done; overfilled tile samples {}", sp.over);
     }
     println!();
-    println!("| seed | plan, ms per km² (budget 10) | `height()`, ns per column, warm, 1 thread (budget 250; today 110–115) | lake fill, s per km², 4 threads (today 0.80–1.11 on this machine) |");
+    println!("| seed | plan, ms per km² (budget 10) | `height()`, ns per column, warm, 1 thread (budget 250; today 111–115) | lake fill, s per km², 4 threads (today 0.73–1.05 on this machine) |");
     println!("|---|---|---|---|");
     for (seed, p, h, f) in costs { println!("| {seed} | {p:.2} | {h:.0} | {f:.2} |") }
 }

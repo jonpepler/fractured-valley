@@ -1,6 +1,6 @@
-today height(): 115.1 ns per column (warm, 1 thread, 4000000 columns, checksum 960285625)
-today lake_fill tile (0,0) 1.024 km sq + 256 m margin: 1.169 s (= 1.115 s per km2 of tile), wet samples 201202
-today lake_fill tile (10240,10240) 1.024 km sq + 256 m margin: 0.843 s (= 0.804 s per km2 of tile), wet samples 4492
-today height(): 110.1 ns per column (warm, 1 thread, 4000000 columns, checksum 944898445)
-today lake_fill tile (0,0) 1.024 km sq + 256 m margin: 1.164 s (= 1.110 s per km2 of tile), wet samples 151824
-today lake_fill tile (10240,10240) 1.024 km sq + 256 m margin: 0.851 s (= 0.812 s per km2 of tile), wet samples 1606
+today height(): 114.6 ns per column (warm, 1 thread, 4000000 columns, checksum 960285625)
+today lake_fill tile (0,0) 1.024 km sq + 256 m margin: 1.077 s (= 1.027 s per km2 of tile), wet samples 201202
+today lake_fill tile (10240,10240) 1.024 km sq + 256 m margin: 0.779 s (= 0.743 s per km2 of tile), wet samples 4492
+today height(): 111.4 ns per column (warm, 1 thread, 4000000 columns, checksum 944898445)
+today lake_fill tile (0,0) 1.024 km sq + 256 m margin: 1.103 s (= 1.051 s per km2 of tile), wet samples 151824
+today lake_fill tile (10240,10240) 1.024 km sq + 256 m margin: 0.769 s (= 0.734 s per km2 of tile), wet samples 1606
