@@ -25,6 +25,16 @@ fn lit(seed: u64) -> Sim {
 fn a_peer_joining_from_a_checkpoint_stays_identical_and_balanced() {
     let mut a = lit(5);
     for _ in 0..30 { a.step() }
+    // At tick 30 the valley's brick wall, let go at the first tick, is
+    // falling a second time (onto the soil through the grass under it):
+    // a checkpoint is refused, cleanly. (Known gap: a checkpoint mid-flight.)
+    assert!(a.bodies.in_flight(), "the wall is falling at tick 30");
+    let before = a.hash();
+    assert_eq!(checkpoint::try_export(&a), Err(checkpoint::Refused::PiecesInFlight), "refused mid-flight");
+    assert_eq!(a.hash(), before, "refusing leaves the run as it was");
+    // Then at the first quiet tick.
+    let mut quiet = 0;
+    while a.bodies.in_flight() { a.step(); quiet += 1; assert!(quiet < 400, "the wall came to rest") }
     let bytes = checkpoint::export(&a);
     let mut b = checkpoint::import(&bytes);
     assert_eq!(a.hash(), b.hash(), "the checkpoint holds the whole state");

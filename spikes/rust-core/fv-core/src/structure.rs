@@ -97,10 +97,23 @@ pub struct Report {
     pub broke: Vec<([usize; 3], usize)>,
     /// Groups of cells no longer held up by anything (each will fall as one piece).
     pub loose: Vec<Vec<[usize; 3]>>,
+    /// Opaque solid cells nothing holds that aren't in a loose piece
+    /// (loose matter on its own: a lone unbonded stone), sorted: they
+    /// support or prop nothing, for the rule and for falling pieces alike
+    /// ([`crate::bodies::Bodies::unheld`]).
+    pub unheld: Vec<[usize; 3]>,
+    /// Pieces held by a prop beside them within friction
+    /// ([`propped`]): a count, for tests.
+    pub propped: usize,
     /// The highest load on any bond, as a share of what it can take.
     pub worst: f64,
-    /// Cells crushed by what rests on them: they no longer hold anything up.
+    /// Cells crushed by what rests on them: they give way under it; rubble
+    /// that holds a settled piece that came down onto it.
     pub crushed: Vec<[usize; 3]>,
+    /// Settled pieces a record held that the plain check didn't, other
+    /// than on crushed rubble they came down onto (a count, asserted 0 in
+    /// tests).
+    pub record_only: usize,
 }
 
 /// Find each bond's load, break what's overloaded, and gather what's loose.
@@ -116,6 +129,24 @@ pub fn settle(w: &mut World) -> Report { settle_with(w, None, None) }
 /// - `floor(x, y)` says whether bulk at the window's bottom at (x, y) is
 ///   joined to the bottom of the world (always, if the window reaches it).
 pub fn settle_with(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> bool>, floor: Option<&dyn Fn(usize, usize) -> bool>) -> Report {
+    settle_full(w, fixed, floor, None, None)
+}
+
+/// [`settle_with`], knowing which loose groups are pieces that fell and
+/// settled where they are, nothing within a cell of them changed since
+/// (`settled(cells)`, the cells sorted: [`crate::bodies::Bodies::settled`]).
+/// A record adds one hold to the plain check: the rubble of cells crushed
+/// under it as it came down (a piece standing on cells that crush gives
+/// way: it comes down onto the rubble). Nothing else (counted in
+/// `record_only`), and none in the chain of a bond broken in this check.
+/// The plain check holds any piece (decision 10.9.6, gap B) by a held cell
+/// beside it on the side it tips toward, within friction, that carries
+/// its push to the ground (see [`propped`]).
+///
+/// `resting(cell)`: cells sleeping pieces lie in ([`crate::bodies::Asleep`]):
+/// held, outside the grid; what rests on them or leans on them is held.
+pub fn settle_full(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> bool>, floor: Option<&dyn Fn(usize, usize) -> bool>, settled: Option<&dyn Fn(&[[usize; 3]]) -> bool>, resting: Option<&dyn Fn([usize; 3]) -> bool>) -> Report {
+    let rests_on_body = |p: [usize; 3]| resting.is_some_and(|f| f(p));
     let (nx, ny, nz) = (w.nx, w.ny, w.nz);
     let n = nx * ny * nz;
     let at = |p: [usize; 3]| (p[2] * ny + p[1]) * nx + p[0]; // dense index for scratch
@@ -159,7 +190,11 @@ pub fn settle_with(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> 
         if grounded[d] || stack_of[d] != usize::MAX || !solid(x, y, z) { continue }
         bonded_neighbours(w, x, y, z, &mut nb);
         let touches = rests_on(x, y, z) || (z + 1 < nz && solid(x, y, z + 1) && !bonded(w, x, y, z, 2));
-        if nb.is_empty() && !touches && z > 0 { continue } // loose matter on its own (grass, ash)
+        // Loose matter on its own that light passes through (grass, leaves,
+        // litter) is left where it is; an opaque solid cell on its own with
+        // nothing under it (a lone stone) is a piece of one cell, and falls
+        // unless something holds it.
+        if nb.is_empty() && !touches && z > 0 && !w.get(x, y, z).opaque(&w.subs) { continue }
         let id = stacks.len();
         let mut cells = Vec::new();
         stack_of[d] = id;
@@ -222,9 +257,33 @@ pub fn settle_with(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> 
         group.sort_by_key(|q| at(*q));
         pieces.push(group);
     }}
+    // A bond broken changes what holds pieces along its chain of support
+    // and contact: no settled piece in that chain is held by what it
+    // settled on this time (the caller forgets them), the pieces within a
+    // cell of a broken bond, then those within a cell of those, and on.
+    // Settled pieces elsewhere keep what holds them.
+    let mut in_chain = vec![false; pieces.len()];
+    if !broke.is_empty() {
+        let near = |p: [usize; 3], f: &mut dyn FnMut(usize)| {
+            for dz in -1i64..=1 { for dy in -1i64..=1 { for dx in -1i64..=1 {
+                let q = [p[0] as i64 + dx, p[1] as i64 + dy, p[2] as i64 + dz];
+                if q.iter().zip([nx, ny, nz]).all(|(v, m)| *v >= 0 && (*v as usize) < m) { f(at(q.map(|v| v as usize))) }
+            }}}
+        };
+        let mut front: Vec<usize> = Vec::new();
+        for (p, axis) in &broke {
+            let mut q = *p;
+            q[*axis] += 1;
+            for c in [*p, q] { near(c, &mut |d| { let id = piece_of[d]; if id != usize::MAX && !in_chain[id] { in_chain[id] = true; front.push(id) } }) }
+        }
+        while let Some(id) = front.pop() {
+            for c in &pieces[id] { near(*c, &mut |d| { let j = piece_of[d]; if j != usize::MAX && !in_chain[j] { in_chain[j] = true; front.push(j) } }) }
+        }
+    }
     let mut crushed = vec![false; n];
     for p in &report.crushed { crushed[at(*p)] = true }
     let mut changed = true;
+    let mut propped_count = 0usize;
     let mut is_held = vec![false; pieces.len()];
     while changed {
         changed = false;
@@ -240,26 +299,46 @@ pub fn settle_with(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> 
             // ...or resting on held, uncrushed cells with its centre of mass
             // over them (otherwise it tips over).
             let rests: Vec<[usize; 3]> = group.iter().copied().filter(|p| {
-                // A crushed cell can't hold anything up, but it can lie on
-                // the ground as rubble.
-                p[2] > 0 && solid(p[0], p[1], p[2] - 1) && held[at([p[0], p[1], p[2] - 1])]
-                    && !crushed[at([p[0], p[1], p[2] - 1])]
+                // A cell crushed under it this time gives way: it comes down
+                // onto the rubble (and a settled piece that came down onto
+                // it is held by it: its record, below).
+                p[2] > 0 && ((solid(p[0], p[1], p[2] - 1) && held[at([p[0], p[1], p[2] - 1])]
+                    && !crushed[at([p[0], p[1], p[2] - 1])]) || rests_on_body([p[0], p[1], p[2] - 1]))
             }).collect();
-            let balanced = !rests.is_empty() && {
-                let (mut m, mut mx, mut my) = (0f64, 0f64, 0f64);
-                for p in group {
-                    let c = w.get(p[0], p[1], p[2]);
-                    let cm = (c.solid_mass().0 + c.water.0) as f64;
-                    m += cm;
-                    mx += cm * (p[0] as f64 + 0.5);
-                    my += cm * (p[1] as f64 + 0.5);
-                }
-                let (cx, cy) = (mx / m.max(1.0), my / m.max(1.0));
-                let (x0, x1) = (rests.iter().map(|p| p[0]).min().unwrap() as f64, rests.iter().map(|p| p[0]).max().unwrap() as f64 + 1.0);
-                let (y0, y1) = (rests.iter().map(|p| p[1]).min().unwrap() as f64, rests.iter().map(|p| p[1]).max().unwrap() as f64 + 1.0);
-                cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1
+            let massed: Vec<([usize; 3], i64)> = group.iter().map(|p| { let c = w.get(p[0], p[1], p[2]); (*p, c.solid_mass().0 + c.water.0) }).collect();
+            // (Its centre of mass over the convex hull of what it rests on:
+            // see [`overhang`].)
+            let balanced = !rests.is_empty() && overhang(&massed, &rests).is_none();
+            // ...or resting there tipping toward a held prop beside it that
+            // takes the push within friction (any piece: decision 10.9.6,
+            // gap B)...
+            let rests_free: Vec<[usize; 3]> = rests.iter().copied().filter(|p| !group.contains(&[p[0], p[1], p[2] - 1])).collect();
+            let prop_hold = !balanced && !rests_free.is_empty() && match overhang(&massed, &rests_free) {
+                None => false,
+                Some((a, past, m)) => propped(w, group, &rests_free, a, past, m, |q| held[at(q)] || rests_on_body(q), &|q| grounded[at(q)]),
             };
-            let ok = bonded_hold || balanced;
+            if prop_hold { propped_count += 1 }
+            // (A piece in the grid is never wedged: axis-aligned between
+            // walls, with nothing under it, it drops straight down; flat
+            // side contacts press into neither wall. Only a sleeping body,
+            // tilted across a gap, can jam: `bodies`, on its real pose.)
+            // ...or, a settled piece (outside a broken bond's chain), resting
+            // as above on the rubble of cells crushed as it came down. Its
+            // record adds nothing else: a hold it alone gives on uncrushed
+            // cells is counted (`record_only`).
+            let plain = bonded_hold || balanced || prop_hold;
+            let ok = plain || !in_chain[id] && settled.is_some_and(|f| {
+                let mut cells = group.clone();
+                cells.sort_unstable();
+                f(&cells)
+            }) && {
+                let rests: Vec<[usize; 3]> = group.iter().copied().filter(|p| p[2] > 0 && ((solid(p[0], p[1], p[2] - 1) && held[at([p[0], p[1], p[2] - 1])]) || rests_on_body([p[0], p[1], p[2] - 1])) && !group.contains(&[p[0], p[1], p[2] - 1])).collect();
+                !rests.is_empty() && match overhang(&massed, &rests) {
+                    None => true,
+                    Some((a, past, m)) => propped(w, group, &rests, a, past, m, |q| held[at(q)] || rests_on_body(q), &|q| grounded[at(q)]),
+                }
+            };
+            if ok && !plain && !group.iter().any(|p| p[2] > 0 && crushed[at([p[0], p[1], p[2] - 1])]) { report.record_only += 1 }
             if ok {
                 is_held[id] = true;
                 for p in group { held[at(*p)] = true }
@@ -278,6 +357,15 @@ pub fn settle_with(w: &mut World, fixed: Option<&dyn Fn(usize, usize, usize) -> 
         }
     }
     for (id, group) in pieces.into_iter().enumerate() { if !is_held[id] { report.loose.push(group) } }
+    let mut in_loose = vec![false; n];
+    for g in &report.loose { for p in g { in_loose[at(*p)] = true } }
+    for z in 0..nz { for y in 0..ny { for x in 0..nx {
+        let d = at([x, y, z]);
+        if held[d] || in_loose[d] || !solid(x, y, z) || !w.get(x, y, z).opaque(&w.subs) { continue }
+        report.unheld.push([x, y, z]);
+    }}}
+    report.unheld.sort_unstable();
+    report.propped = propped_count;
     report
 }
 
@@ -494,4 +582,182 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
         report.worst = report.worst.max(load);
         if load > 1.0 { report.broke.push((lower, axis)) }
     }
+}
+
+/// Friction where a piece rests, μ as an integer ratio: 4/5, stone or
+/// wood on stone, dry (decision 10.9.6: derived, not tuned).
+pub const FRICTION: (i128, i128) = (4, 5);
+
+/// Whether a piece (its cells with their mass, µg; `rests` those of them
+/// resting on what holds them) overhangs its support: its centre of mass,
+/// in plan, outside the convex hull of the squares it rests on. If so, the
+/// way it tips, as an axis (`0` x, `1` y, with the sign of the side: `±1`):
+/// the outward normal's larger part of the hull's edge it is furthest
+/// past; how far past that edge its centre of mass is (in half-cells ×
+/// its mass, measured along the edge's normal over the edge's larger
+/// part, so at most √2 more than the true distance); and its mass (µg).
+/// None if it's balanced (inside the hull or on it). Integer: the same in
+/// any order.
+pub fn overhang(group: &[([usize; 3], i64)], rests: &[[usize; 3]]) -> Option<((usize, i64), i128, i128)> {
+    let (mut m, mut s) = (0i128, [0i128; 2]);
+    for (p, cm) in group {
+        let cm = (*cm).max(0) as i128;
+        m += cm;
+        for a in 0..2 { s[a] += cm * (2 * p[a] as i128 + 1) }
+    }
+    if m == 0 || rests.is_empty() { return None }
+    // The squares it rests on, by their corners, in half-cells.
+    let mut pts: Vec<[i128; 2]> = rests.iter().flat_map(|p| { let (x, y) = (2 * p[0] as i128, 2 * p[1] as i128); [[x, y], [x + 2, y], [x, y + 2], [x + 2, y + 2]] }).collect();
+    pts.sort_unstable();
+    pts.dedup();
+    let hull = convex_hull(&pts);
+    // Each edge a → b (counter-clockwise): the centre of mass s / m is on
+    // its inner side when (b − a) × (s − a m) ≥ 0.
+    let mut worst: Option<(i128, [i128; 2])> = None;
+    for i in 0..hull.len() {
+        let (a, b) = (hull[i], hull[(i + 1) % hull.len()]);
+        let e = [b[0] - a[0], b[1] - a[1]];
+        let cross = e[0] * (s[1] - a[1] * m) - e[1] * (s[0] - a[0] * m);
+        if cross >= 0 { continue }
+        // Past the edge, along its normal, over the normal's larger part.
+        let past = -cross / e[0].abs().max(e[1].abs()).max(1);
+        if worst.is_none_or(|w| past > w.0) { worst = Some((past, e)) }
+    }
+    let (past, e) = worst?;
+    // The outward normal of a counter-clockwise edge (ex, ey) is (ey, −ex).
+    let n = [e[1], -e[0]];
+    let ad = if n[0].abs() >= n[1].abs() { (0usize, n[0].signum() as i64) } else { (1usize, n[1].signum() as i64) };
+    Some((ad, past, m))
+}
+
+/// The convex hull of points (sorted, distinct), counter-clockwise, no
+/// three in a line (Andrew's monotone chain, integers).
+fn convex_hull(pts: &[[i128; 2]]) -> Vec<[i128; 2]> {
+    if pts.len() < 3 { return pts.to_vec() }
+    let cross = |o: [i128; 2], a: [i128; 2], b: [i128; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut lower: Vec<[i128; 2]> = Vec::new();
+    for &p in pts {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0 { lower.pop(); }
+        lower.push(p);
+    }
+    let mut upper: Vec<[i128; 2]> = Vec::new();
+    for &p in pts.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0 { upper.pop(); }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+/// The wedging cone on contact cells: a piece touching solid cells on
+/// opposite sides, along x or y, its centre of mass between them, with a
+/// contact on each side at different heights and the line between them
+/// within the friction cone (rising at most μ per unit across, μ as in
+/// [`crate::structure::FRICTION`], the cone the leaning-support check
+/// uses). Past that, it slides down between them. The structure check
+/// doesn't use it: a piece in the grid is axis-aligned and never jams
+/// (see the held loop). A sleeping body tilted across a gap is judged by
+/// the same cone on its real pose, corner to corner (`bodies`).
+pub fn wedged(w: &World, solid: &dyn Fn([usize; 3]) -> bool, cells: &[([usize; 3], i64)]) -> bool {
+    let own: std::collections::BTreeSet<[usize; 3]> = cells.iter().map(|c| c.0).collect();
+    let m: i128 = cells.iter().map(|c| c.1.max(0) as i128).sum();
+    if m == 0 { return false }
+    let (mu_n, mu_d) = crate::structure::FRICTION;
+    for a in 0..2 {
+        let n = [w.nx, w.ny][a];
+        // Contacts: (face along `a`, in cells; height of the contact, in half cells).
+        let (mut lo, mut hi) = (Vec::new(), Vec::new());
+        for p in &own {
+            if p[a] > 0 { let mut q = *p; q[a] -= 1; if !own.contains(&q) && solid(q) { lo.push((p[a] as i128, 2 * p[2] as i128 + 1)) } }
+            if p[a] + 1 < n { let mut q = *p; q[a] += 1; if !own.contains(&q) && solid(q) { hi.push((p[a] as i128 + 1, 2 * p[2] as i128 + 1)) } }
+        }
+        if lo.is_empty() || hi.is_empty() { continue }
+        // Its centre of mass, along `a`, in half cells × its mass.
+        let c: i128 = cells.iter().map(|(p, cm)| (*cm).max(0) as i128 * (2 * p[a] as i128 + 1)).sum();
+        for &(fl, zl) in &lo { for &(fh, zh) in &hi {
+            let across = 2 * (fh - fl); // half cells
+            if across <= 0 || c < 2 * fl * m || c > 2 * fh * m { continue }
+            // Jammed: the contacts at different heights (a flush span,
+            // touching both sides at one height, presses into neither and
+            // drops between them), the line between them within the cone.
+            if zh != zl && (zh - zl).abs() * mu_d <= mu_n * across { return true }
+        }}
+    }
+    false
+}
+
+/// A piece overhanging its support along `axis` by `past` (half-cells ×
+/// its mass `m`), propped by a held solid cell beside it on that side: it
+/// stays up if friction where it rests can take the push the prop gives
+/// it. Tipping by a horizontal distance d about the edge, held at height h
+/// above where it rests, the prop pushes with its weight × d / h, which
+/// friction at its base carries up to its weight × μ: so d ≤ μ h (with the
+/// highest prop on that side). A prop beside it along the other axis (a
+/// wall it lies against, parallel to its tipping) holds nothing, and so
+/// does one on the far side: only the side it tips toward presses into a
+/// prop. The props must carry that push, weight × d / h, to the ground
+/// (see [`props_carry`]); if they can't, nothing holds it.
+pub fn propped(w: &World, group: &[[usize; 3]], rests: &[[usize; 3]], axis: (usize, i64), past: i128, m: i128, held: impl Fn([usize; 3]) -> bool, ground: &dyn Fn([usize; 3]) -> bool) -> bool {
+    let (a, dir) = axis;
+    let z_rest = rests.iter().map(|p| p[2]).min().unwrap() as i128;
+    let lim = if a == 0 { w.nx } else { w.ny };
+    let mut best: Option<i128> = None;
+    let mut props: Vec<[usize; 3]> = Vec::new();
+    for p in group {
+        let q = p[a] as i64 + dir;
+        if q < 0 || q as usize >= lim { continue }
+        let mut r = *p;
+        r[a] = q as usize;
+        // Held: a held solid cell, or a cell a sleeping piece lies in.
+        if group.contains(&r) || !held(r) { continue }
+        // Its height above where it rests, in half-cells (2 dz + 1).
+        let h = 2 * (p[2] as i128 - z_rest) + 1;
+        best = Some(best.map_or(h, |b: i128| b.max(h)));
+        props.push(r);
+    }
+    // d ≤ μ h: past / 2m ≤ μ h / 2.
+    // The push: weight × d / h = m g × (past / 2m) / (h / 2) = g × past / h.
+    best.is_some_and(|h| past * FRICTION.1 <= FRICTION.0 * h * m && props_carry(w, &props, past, h, ground))
+}
+
+/// Whether props (cells beside a piece, on the side it tips toward) carry
+/// its push, g × `past` / `h` (`past` in half-cells × µg, `h` in
+/// half-cells: weight × d / h), between them to the ground. Each prop's
+/// column, followed down through its vertical bonds: bonded down to
+/// ground (`ground(cell)`: rigid ground joined to the bottom of the world,
+/// as the check found it), it carries any push; resting unbonded on a cell
+/// below, it carries what friction there takes, μ × the weight of the
+/// bonded column above that contact. The columns' shares add. Integers
+/// throughout: g cancels.
+pub fn props_carry(w: &World, props: &[[usize; 3]], past: i128, h: i128, ground: &dyn Fn([usize; 3]) -> bool) -> bool {
+    let mut columns: Vec<[usize; 2]> = props.iter().map(|p| [p[0], p[1]]).collect();
+    columns.sort_unstable();
+    columns.dedup();
+    // μ × Σ m ≥ past / h, as FRICTION.0 × Σ m × h ≥ FRICTION.1 × past.
+    let mut carried: i128 = 0;
+    for c in columns {
+        let top = props.iter().filter(|p| [p[0], p[1]] == c).map(|p| p[2]).max().unwrap();
+        let mass = |z: usize| { let q = w.get(c[0], c[1], z); (q.solid_mass().0 + q.water.0) as i128 };
+        // Up from the prop through its bonds: the mass above it in its column.
+        let mut m = 0i128;
+        let mut z = top;
+        loop {
+            m += mass(z);
+            if z + 1 >= w.nz || !bonded(w, c[0], c[1], z, 2) { break }
+            z += 1;
+        }
+        // Down through its bonds to the ground, or to where it rests.
+        let mut z = top;
+        let grounded = loop {
+            if ground([c[0], c[1], z]) { break true }
+            if z == 0 || !bonded(w, c[0], c[1], z - 1, 2) { break false }
+            z -= 1;
+            m += mass(z);
+        };
+        if grounded { return true }
+        carried += m;
+    }
+    FRICTION.0 * carried * h >= FRICTION.1 * past
 }

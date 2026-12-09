@@ -848,9 +848,10 @@ pub struct Levels {
     /// that the fine flow, radiation and structure cover: one per cluster
     /// of resident bricks, in key order of their corners.
     pub windows: Vec<[[i32; 3]; 2]>,
-    /// Sparse pool: where falling pieces' cells are (cells): the bricks around
+    /// Where pieces' cells are, falling or asleep (cells): the bricks around
     /// them and below them are refined at every coarse step's end, so a
-    /// piece always lands in 10 cm cells.
+    /// piece always lands in 10 cm cells, and a sleeping one exchanges heat
+    /// and gas with 10 cm cells.
     pub hold: Vec<[usize; 3]>,
     /// Sparse pool: bricks to refine at the next coarse step's end (coarse
     /// cells the structure check found in a loose piece).
@@ -1756,7 +1757,7 @@ impl Levels {
         // Decision 10.2: fire refines ahead of itself, whatever the regrid
         // settings (a fixed patch, or no regrid) say.
         self.refine_near_fire(w);
-        if self.p.sparse { self.refine_held(w) }
+        self.refine_held(w);
         self.gen_step_end(w, books, false);
         // The generator's cache of kept solids is derived: bounded by what
         // the levels cover (it is filled again as bricks are read).

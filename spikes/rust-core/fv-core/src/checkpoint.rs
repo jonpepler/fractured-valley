@@ -125,7 +125,24 @@ fn get_light(r: &mut R, light_cells: usize, light_bricks: usize) -> Light {
 }
 
 pub fn export(sim: &Sim) -> Vec<u8> {
-    assert!(!sim.bodies.in_flight(), "checkpoint between falls (pieces in flight aren't saved yet)");
+    try_export(sim).expect("checkpoint between falls")
+}
+
+/// Why a checkpoint can't be taken now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// Pieces are in flight: their Rapier state isn't saved yet (sleeping
+    /// pieces are). Known gap: a checkpoint mid-flight.
+    PiecesInFlight,
+}
+
+/// [`export`], or why not, writing nothing.
+pub fn try_export(sim: &Sim) -> Result<Vec<u8>, Refused> {
+    if sim.bodies.in_flight() { return Err(Refused::PiecesInFlight) }
+    Ok(export_now(sim))
+}
+
+fn export_now(sim: &Sim) -> Vec<u8> {
     let mut w = W(Vec::new());
     let sparse = sim.levels.as_deref().is_some_and(|l| l.p.sparse);
     w.0.extend_from_slice(if sparse { MAGIC_SPARSE } else { MAGIC });
@@ -228,16 +245,44 @@ pub fn export(sim: &Sim) -> Vec<u8> {
             put_light(&mut w, light);
         }
     }
-    // Pieces accepted as resting (`bodies::Resting`), if any: before the
+    // Settled pieces (`bodies::Settled`), if any: before the
     // coarse level, so a checkpoint without them is as it always was.
-    if !sim.bodies.resting.is_empty() {
+    if !sim.bodies.settled.is_empty() {
         w.0.extend_from_slice(b"RST1");
-        w.u64(sim.bodies.resting.len() as u64);
-        for rest in &sim.bodies.resting {
+        w.u64(sim.bodies.settled.len() as u64);
+        for rest in &sim.bodies.settled {
             w.u64(rest.around);
             w.u64(rest.cells.len() as u64);
             for p in &rest.cells { for v in p { w.u64(*v as u64) } }
         }
+    }
+    // Sleeping pieces (`bodies::Asleep`), if any: exactly as they lie
+    // (checkpoints are taken with nothing moving).
+    let sleeping: Vec<&crate::bodies::Piece> = sim.bodies.pieces.iter().filter(|p| p.asleep.is_some()).collect();
+    if !sleeping.is_empty() {
+        w.0.extend_from_slice(b"BOD1");
+        w.u64(sim.bodies.next_id());
+        w.u64(sleeping.len() as u64);
+        for p in sleeping {
+            let pose = *sim.bodies.physics.bodies[p.handle].position();
+            for v in [pose.translation.x, pose.translation.y, pose.translation.z, pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w, p.mass, p.start_z] { w.u64(v.to_bits() as u64) }
+            w.u64(p.id);
+            w.i64(p.gravity_work);
+            w.u64(p.tips as u64 | (p.heat_blocked as u64) << 32);
+            w.u64(p.cells.len() as u64);
+            for (off, c) in &p.cells { for v in off { w.i64(*v as i64) } put_cell(&mut w, c) }
+            let a = p.asleep.as_ref().unwrap();
+            for q in &a.map { for v in q { w.u64(*v as u64) } }
+            w.u64(a.support.len() as u64);
+            for (q, sub, m) in &a.support { for v in q { w.u64(*v as u64) } w.u8(*sub); w.i64(*m) }
+        }
+    }
+    // Cells the structure check found nothing holds, if any (they feed
+    // Rapier's ground and the balance rule until the next check).
+    if !sim.bodies.unheld.is_empty() {
+        w.0.extend_from_slice(b"UNH1");
+        w.u64(sim.bodies.unheld.len() as u64);
+        for q in &sim.bodies.unheld { for v in q { w.u64(*v as u64) } }
     }
     // The coarse level, if the world has one (after everything else, so a
     // checkpoint without levels is as it always was).
@@ -382,9 +427,36 @@ pub fn import(bytes: &[u8]) -> Sim {
             let around = r.u64();
             let k = r.u64() as usize;
             let cells = (0..k).map(|_| [r.u64() as usize, r.u64() as usize, r.u64() as usize]).collect();
-            sim.bodies.resting.push(crate::bodies::Resting { cells, around });
+            sim.bodies.settled.push(crate::bodies::Settled { cells, around });
         }
     }
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"BOD1" {
+        r.1 += 4;
+        let next_id = r.u64();
+        let n = r.u64() as usize;
+        for _ in 0..n {
+            let f: Vec<f32> = (0..9).map(|_| f32::from_bits(r.u64() as u32)).collect();
+            let id = r.u64();
+            let gravity_work = r.i64();
+            let t = r.u64();
+            let (tips, heat_blocked) = (t as u32, t >> 32 != 0);
+            let k = r.u64() as usize;
+            let cells: Vec<([i32; 3], Cell)> = (0..k).map(|_| { let off = [r.i64() as i32, r.i64() as i32, r.i64() as i32]; (off, get_cell(&mut r)) }).collect();
+            let map = (0..k).map(|_| [r.u64() as usize, r.u64() as usize, r.u64() as usize]).collect();
+            let ns = r.u64() as usize;
+            let support = (0..ns).map(|_| ([r.u64() as usize, r.u64() as usize, r.u64() as usize], r.u8(), r.i64())).collect();
+            sim.bodies.restore_asleep([f[0], f[1], f[2]], [f[3], f[4], f[5], f[6]], f[7], f[8], id, gravity_work, tips, cells, crate::bodies::Asleep { map, support }, heat_blocked);
+        }
+        sim.bodies.set_next_id(next_id);
+    }
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"UNH1" {
+        r.1 += 4;
+        let n = r.u64() as usize;
+        sim.bodies.unheld = (0..n).map(|_| [r.u64() as usize, r.u64() as usize, r.u64() as usize]).collect();
+    }
+    // Rapier's world is built again from what was read before the first
+    // step, sleeping pieces or not.
+    sim.bodies.dirty = true;
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"LVL1" {
         sim.world.sleep.enabled = false;
         let mut lv = crate::levels::Levels::import_with(&bytes[r.1 + 4..], &mut sim.world, sparse);

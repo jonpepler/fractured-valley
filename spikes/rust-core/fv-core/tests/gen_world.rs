@@ -157,7 +157,12 @@ fn a_grass_fire_in_a_generated_valley_is_exact_and_deterministic() {
     let (sim, a) = run(Order::Canonical, 0);
     let l = sim.levels.as_ref().unwrap();
     let box_bricks = sim.world.bx * sim.world.by * sim.world.bz;
-    eprintln!("fire: {} resident, {} level bricks of {box_bricks}; let go {}; pieces accepted as resting {}", sim.world.bricks(), l.slots.len(), l.gen.as_ref().unwrap().released, sim.bodies.held);
+    eprintln!("fire: {} resident, {} level bricks of {box_bricks}; let go {}; pieces turned about their edge {}; settled pieces let go again {}; placed by the backstop {}; squared up on heat two cells out {}; asleep pieces {} ({} cells; fell asleep {}, couldn't fit {}); in flight cells {}; asleep where the rule doesn't hold it {}; wakes {}", sim.world.bricks(), l.slots.len(), l.gen.as_ref().unwrap().released, sim.bodies.tipped, sim.bodies.rereleased, sim.bodies.forced, sim.bodies.heat_reach2, sim.bodies.pieces.iter().filter(|p| p.asleep.is_some()).count(), sim.bodies.pieces.iter().filter(|p| p.asleep.is_some()).map(|p| p.cells.len()).sum::<usize>(), sim.bodies.slept, sim.bodies.unfit_slept, sim.bodies.pieces.iter().filter(|p| p.asleep.is_none()).map(|p| p.cells.len()).sum::<usize>(), sim.bodies.slept_unheld, sim.bodies.wakes);
+    assert_eq!((sim.bodies.rereleased, sim.bodies.forced), (0, 0), "no settled piece let go again, none placed by the backstop");
+    assert!(sim.bodies.max_displace <= 1, "a settling cell moved {} cells", sim.bodies.max_displace);
+    assert_eq!(sim.bodies.heat_snap_failed, 0, "a hot sleeping piece couldn't be squared into the grid to burn");
+    assert_eq!(sim.bodies.slept_unheld, 0, "a piece fell asleep where the rule doesn't hold it");
+    assert_eq!(sim.bodies.record_only, 0, "a settled record held what the plain check doesn't");
     assert!(sim.world.bricks() > 0 && sim.world.bricks() * 4 < box_bricks, "only the fire's surroundings are resident");
     assert!(l.slots.len() < box_bricks, "only some bricks are covered by the levels");
     assert_eq!(run(Order::Canonical, 1).1, a, "single-threaded");

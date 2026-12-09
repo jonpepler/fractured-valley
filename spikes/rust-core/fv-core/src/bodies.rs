@@ -22,7 +22,40 @@ use crate::substance::NONE;
 use crate::units::*;
 use crate::world::{Tally, World};
 use rapier3d::prelude::*;
+/// The pose types pieces are placed with (for tests and tools).
+pub use rapier3d::prelude::{Pose, Rotation, Vector};
 
+/// The most a piece at rest may be off square and still go into the grid,
+/// rad (10°): squared, it barely moves. Further off, it sleeps where it
+/// lies (see [`Asleep`]).
+const MAX_SNAP: f32 = 0.174_532_93;
+/// How many steps a piece at rest waits in flight for another piece in
+/// flight over its place to move, at most.
+const MAX_WAITS: u32 = 32;
+/// How far past the box's sides Rapier's ground goes, in cells: the
+/// grid's mirrored ground (see `rebuild_ground`). 6 cells: a piece whose
+/// centre of mass is inside the box reaches no further out than that.
+const MARGIN: i32 = 6;
+/// How far in from its cells' outer side faces a falling piece's collider
+/// sits, along x and y, m: 4 mm (a piece's boxes shrink by that over its
+/// whole width), so side faces and edges flush in the grid don't touch: a
+/// piece the shape of a hole drops into it, rather than hanging on its rim,
+/// and a piece flush against a wall doesn't rub on it. Its bottom and top
+/// stay flush with its cells: inset there too, a big piece landed on flat
+/// ground kept rocking (a 768-cell hearth: still at tick 44, not 19).
+const INSET: f32 = 0.004;
+/// A piece Rapier brings to rest where the grid's balance rule says it
+/// tips over (its centre of mass past what it rests on; held up by
+/// contact beside it, or leaning) is turned this far about the support
+/// edge the rule found, toward its overhang, and let move again: the rule
+/// decides whether a piece tips, Rapier only moves it. Rad; 0.1 rad turns a
+/// cell's far edge 1 cm, under Rapier's contact tolerance. The turn's axis
+/// lies along the edge, so it never pushes the piece into a wall it was
+/// held against.
+const TIP_STEP: f32 = 0.1;
+/// At most this many turns for one piece (6 rad in all): past that it
+/// settles where Rapier left it.
+const MAX_TIPS: u32 = 60;
 /// Gravity, m/s².
 const G: f32 = 9.806_65;
 /// Physics sub-steps per tick (Rapier is steadier at 12.5 ms).
@@ -44,30 +77,40 @@ pub struct Piece {
     /// Kinetic energy at the end of the last tick, µJ.
     pub kinetic: i64,
     pub still: u32,
-    /// The cell each of its cells was detached from (box coordinates, in
-    /// the order of `cells`).
-    pub from: Vec<[usize; 3]>,
+    /// Steps it has stayed in flight because its place was under another
+    /// piece still in flight.
+    pub waits: u32,
+    /// At rest and settling this step (see `settle`).
+    pub ready: bool,
+    /// Its place in the order pieces were let go.
+    pub id: u64,
+    /// At rest well off square and held where it is (see [`Asleep`]).
+    pub asleep: Option<Asleep>,
+    /// Squared into the grid because it got hot while asleep: only the plain
+    /// balance rule holds it there, not what holds a settled piece.
+    pub heated: bool,
+    /// Asleep after squaring it up on heat failed (it couldn't fit): no
+    /// new try until what holds it changes.
+    pub heat_blocked: bool,
+    /// Times it was turned about its support edge as it came to rest
+    /// (see [`TIP_STEP`]).
+    pub tips: u32,
+    /// Its rotation before its last turn about an edge: at rest again
+    /// within half a turn of it, the turn didn't take (see `step`).
+    pub turned_from: Option<Rotation>,
 }
 
-/// A piece that settled back with every cell in exactly the cell it came
-/// loose from (the same cells, the same way round, nothing else): accepted
-/// as resting where it is, until anything within a cell of it changes
-/// (`around`: a digest of the solids there, their substance, bonds and
-/// mass: an edit, a load put on or taken off, a piece landing, a bond
-/// breaking). Rapier found it held, by contact beside it, where the
-/// structure check's balance rule has it tip.
-///
-/// Known gap (provisional, decision of 8 Dec): the balance rule and
-/// Rapier's rest disagree for a piece held by side or leaning contact,
-/// and this only stops the two from looping on it, which leaves such a
-/// piece up where the grid's rule says it falls. The real fix is to
-/// reconcile Rapier's rest against the balance rule (the rule decides
-/// whether a piece tips; where it does and Rapier holds it, apply the
-/// tipping motion about the edge the rule found); the fallback, an
-/// integer rigid-body solver that follows the grid's rule. Counted in
-/// [`Bodies::held`].
+/// A piece that fell and settled (its cells, sorted), with `around`, a
+/// digest of the solids within a cell of it (their substance, bonds and
+/// mass). While nothing there changes (no edit, no load put on or taken
+/// off, no piece landing, no bond breaking, no crushing or burning away),
+/// the structure check also holds it by what it came to rest on: crushed
+/// cells under it, and a cell beside it within friction
+/// ([`crate::structure::settle_full`]). The balance rule decides whether
+/// a piece tips; Rapier only moves it: where the rule says a piece at rest
+/// tips, it is turned about the edge the rule found ([`TIP_STEP`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Resting { pub cells: Vec<[usize; 3]>, pub around: u64 }
+pub struct Settled { pub cells: Vec<[usize; 3]>, pub around: u64 }
 
 /// A digest of the solids (substance, bonds) within a cell of `cells`.
 fn around(w: &World, cells: &[[usize; 3]]) -> u64 {
@@ -83,15 +126,167 @@ fn around(w: &World, cells: &[[usize; 3]]) -> u64 {
     h
 }
 
+/// A piece at rest more than `MAX_SNAP` off square, which the balance rule
+/// (on its real pose) says is held where it lies, leaning or propped:
+/// squared into the grid it would visibly stand up or lie down, so it stays
+/// a rigid body, fixed, asleep, until what holds it changes (`support`:
+/// each cell beside its cells, not its own, with its substance and solid
+/// mass when it fell asleep: a solid one gone, turned to another substance,
+/// or burnt to under half, or something landing where there was nothing).
+/// Its cells keep their state and exchange
+/// heat and pore gas with the grid cells they lie in (`map`, by each cell's
+/// centre when it fell asleep: integers from then on; see
+/// [`Bodies::exchange`]); when one of them reaches ignition, or touches a
+/// lit or flaming cell, it is squared into the grid where it lies, so the
+/// fire burns it there (`heat_snaps`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asleep { pub map: Vec<[usize; 3]>, pub support: Vec<([usize; 3], u8, i64)> }
+
+impl Asleep {
+    fn new(w: &World, map: Vec<[usize; 3]>) -> Asleep {
+        let own: std::collections::BTreeSet<[usize; 3]> = map.iter().copied().collect();
+        let mut support: Vec<([usize; 3], u8, i64)> = Vec::new();
+        for q in &own {
+            for d in [[1i64, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
+                let r = [q[0] as i64 + d[0], q[1] as i64 + d[1], q[2] as i64 + d[2]];
+                if !w.inside(r[0], r[1], r[2]) { continue }
+                let r = r.map(|v| v as usize);
+                if own.contains(&r) || support.iter().any(|s| s.0 == r) { continue }
+                let c = w.get(r[0], r[1], r[2]);
+                let m = if c.substance != NONE { c.solid_mass().0 } else { 0 };
+                support.push((r, c.substance, m));
+            }
+        }
+        support.sort_unstable();
+        Asleep { map, support }
+    }
+
+    /// Whether what holds it changed (see [`Asleep`]).
+    fn shaken(&self, w: &World) -> bool {
+        self.support.iter().any(|(r, sub, m)| {
+            let c = w.get(r[0], r[1], r[2]);
+            let now = if c.substance != NONE { c.solid_mass().0 } else { 0 };
+            if *m > 0 { now == 0 || c.substance != *sub || now * 2 < *m } else { now > 0 }
+        })
+    }
+}
+
 pub struct Bodies {
     pub physics: PhysicsWorld,
     pub pieces: Vec<Piece>,
-    /// Pieces accepted as resting (see [`Resting`]): state, in the hash and
-    /// checkpoints.
-    pub resting: Vec<Resting>,
-    /// How many times a piece was accepted as resting (a run statistic, not
-    /// state: see [`Resting`]).
-    pub held: u64,
+    /// Pieces that fell and settled, nothing within a cell of them changed
+    /// since (see [`Settled`]): the structure check also
+    /// holds these by what they came to rest on ([`crate::structure::settle_full`]).
+    /// State: in the hash and checkpoints.
+    pub settled: Vec<Settled>,
+    /// The opaque solid cells the last structure check found nothing holds
+    /// ([`crate::structure::Report::unheld`]): not ground for falling pieces,
+    /// nor support or prop to [`tips_at`], as they aren't to the rule. Set
+    /// by each structure check (the same tick pieces are let go); in
+    /// checkpoints (UNH1) and the hash.
+    pub unheld: std::collections::BTreeSet<[usize; 3]>,
+    /// How many times a settled piece was let go a second time with nothing
+    /// in its chain of support changed since it was first let go so (a run
+    /// statistic: a piece the rule and Rapier disagree about would be let
+    /// go again and again; tests expect 0).
+    pub rereleased: u64,
+    /// Settled pieces let go once with nothing round them changed (cells,
+    /// sorted): a second time is a loop.
+    suspects: Vec<Vec<[usize; 3]>>,
+    /// How many times a piece was held by a prop beside it within
+    /// friction (a run statistic, for tests).
+    pub propped: u64,
+    /// Times a settled record held a piece the plain check didn't
+    /// (`structure::Report::record_only`): asserted 0 in tests.
+    pub record_only: u64,
+    /// Ticks a sleeping piece woke (and Rapier's world was built again):
+    /// a run statistic.
+    pub wakes: u64,
+    /// The pieces or Rapier's ground changed: a piece let go (`detach`),
+    /// settled into the grid, left the box, fell asleep (`rebody`), or was
+    /// restored asleep; a checkpoint imported; the cells the structure check
+    /// leaves unheld changed; or solid matter put or taken away by
+    /// `Sim::place`. At the step, a piece waking sets it too, and so does a
+    /// grid cell near a piece in flight going into or out of the ground by
+    /// itself (burning away, crushing; see `ground_moved`). Rapier's world
+    /// is then built again from the pieces as they are before the next
+    /// physics step (`rebuild_physics`).
+    pub dirty: bool,
+    /// Times Rapier's world was built again (a run statistic).
+    pub rebuilds: u64,
+    /// The grid cells in Rapier's ground as last built (in the box).
+    ground_cells: std::collections::HashSet<[i32; 3]>,
+    /// Steps Rapier's world was built again because grid cells near a
+    /// piece in flight went into or out of the ground by themselves
+    /// (burning away, crushing): a run statistic.
+    pub ground_changes: u64,
+    /// Cells sleeping pieces mustn't exchange with this tick: those in a
+    /// coarse brick on the dense levels, until it is refined (set by the
+    /// caller before `step`).
+    pub no_exchange: std::collections::BTreeSet<[usize; 3]>,
+    /// Pieces that settled with cells past the box's sides, their centre of
+    /// mass inside, put back in (a run statistic), and the largest shift,
+    /// in cells.
+    pub clamps: u64,
+    pub max_clamp: u64,
+    /// Pieces booked as leaving the box (a run statistic).
+    pub left: u64,
+    /// Pieces put in the nearest free cells after waiting `MAX_WAITS` steps
+    /// for a piece in flight over their place to move (a run statistic; a
+    /// backstop, which tests expect never to fire). One the backstop finds
+    /// no room for sleeps where it lies and isn't counted here.
+    pub forced: u64,
+    /// Test only: cells counted as taken by a piece in flight when a piece
+    /// settles, as if another piece's centre lay in them. Reaching the
+    /// wait and the backstop otherwise needs two pieces' centres in one
+    /// cell, which play all but never gives (solid matter can't be put
+    /// where a piece lies: `Sim::place`).
+    #[doc(hidden)]
+    pub taken_for_test: std::collections::BTreeSet<[i64; 3]>,
+    /// Cells of settling pieces put somewhere other than their own rounded
+    /// place (past cells taken, or a lone cell let down onto what's under
+    /// it), and the largest such shift, in cells (run statistics).
+    pub displaced: u64,
+    pub max_displace: u64,
+    /// Pieces squared up on settling (run statistics; see `max_snap`).
+    pub snaps: u64,
+    /// Pieces fallen asleep, and squared into the grid because they or
+    /// what they touch got hot (run statistics).
+    pub slept: u64,
+    pub heat_snaps: u64,
+    /// Pieces at rest that couldn't go into the grid, asleep instead; and
+    /// tries to square up a hot sleeping piece that couldn't fit (run
+    /// statistics: the second must stay 0, or a piece that should burn
+    /// can't).
+    pub unfit_slept: u64,
+    pub heat_snap_failed: u64,
+    /// Hot sleeping pieces squared up into the grid two cells from where
+    /// they lay, there being no room within one (a run statistic; the
+    /// exception, in fires only).
+    ///
+    /// Known gap (8 Dec 2026): a sleeping piece doesn't burn as a body; it
+    /// goes into the grid to burn, two cells away if it must, and squared
+    /// to the nearest quarter turn: a plank leaning 38° stands up straight
+    /// as it catches (a visible jump; store 1b42fae,
+    /// videos/rust-core/leaning-plank_heat-snap_before-burn-in-body.mp4).
+    /// Next, straight after gap B: burning in the body (its cells'
+    /// chemistry run in place, the grid cells it lies in as the gas it
+    /// burns in), which removes this and the squaring up on heat.
+    pub heat_reach2: u64,
+    /// Pieces that fell asleep while the balance rule, on their real pose,
+    /// doesn't hold them (`rule_holds`): their `MAX_TIPS` edge turns spent,
+    /// or nothing to turn about. Asserted 0 in tests.
+    pub slept_unheld: u64,
+    /// Cells of pieces that left the box, by substance (for tests' counts
+    /// of matter: grid, asleep, in flight and left).
+    pub left_cells: std::collections::BTreeMap<u8, u64>,
+    /// The next piece's place in the order pieces are let go.
+    next_id: u64,
+    /// The largest turn a settling piece was squared up by (rad).
+    pub max_snap: f32,
+    /// How many times a piece at rest was turned about its support edge
+    /// (a run statistic: see [`TIP_STEP`]).
+    pub tipped: u64,
     /// The ground the pieces collide with: solid cells near them.
     ground: Option<ColliderHandle>,
 }
@@ -103,28 +298,64 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32;
-        Bodies { physics, pieces: Vec::new(), ground: None, resting: Vec::new(), held: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
-    pub fn in_flight(&self) -> bool { !self.pieces.is_empty() }
+    /// The cells pieces lie in, falling or asleep (each cell's centre, on
+    /// the grid).
+    pub fn occupied(&self, w: &World) -> std::collections::BTreeSet<[usize; 3]> {
+        self.pieces.iter().flat_map(|p| cells_at(w, self.physics.bodies[p.handle].position(), &p.cells).into_iter().map(|c| c.0)).collect()
+    }
+
+    /// Whether any piece's colliders reach into cell `q`: its box, less
+    /// half a millimetre each side (a piece resting on a cell, or flush
+    /// beside one, touches it without reaching in). Solid matter can't be
+    /// put there (`Sim::place`): a piece offset from the grid or leaning
+    /// lies partly in cells its centres aren't in, and the ground there
+    /// would be inside it.
+    pub fn reaches(&self, q: [usize; 3]) -> bool {
+        let half = CELL_M / 2.0 - 0.0005;
+        let cell = rapier3d::parry::shape::Cuboid::new(Vector::new(half, half, half));
+        let at = Pose::from_translation(Vector::new((q[0] as f32 + 0.5) * CELL_M, (q[1] as f32 + 0.5) * CELL_M, (q[2] as f32 + 0.5) * CELL_M));
+        self.pieces.iter().any(|p| {
+            let b = &self.physics.bodies[p.handle];
+            b.colliders().iter().any(|&ch| {
+                let c = &self.physics.colliders[ch];
+                let pose = *b.position() * c.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
+                rapier3d::parry::query::intersection_test(&pose, c.shape(), &at, &cell).map_or(true, |i| i.intersecting)
+            })
+        })
+    }
+
+    /// Whether a piece is moving (not asleep).
+    pub fn in_flight(&self) -> bool { self.pieces.iter().any(|p| p.asleep.is_none()) }
 
     /// Kinetic energy of everything moving, µJ.
     pub fn kinetic(&self) -> i64 { self.pieces.iter().map(|p| p.kinetic).sum() }
 
     /// Lift a loose group of cells out of the grid and let it move.
     pub fn detach(&mut self, w: &mut World, cells: &[[usize; 3]], tally: &mut Tally) {
+        let mut sorted = cells.to_vec();
+        sorted.sort_unstable();
+        // A settled piece let go with nothing in its chain of support
+        // changed: once, a suspect; twice, a loop (`rereleased`).
+        let again = self.is_settled(&sorted);
+        let looped = again && self.suspects.contains(&sorted);
+        if looped { self.rereleased += 1 }
+        // Something let go changes what holds the settled pieces in its
+        // chain of support and contact: they are looked at afresh (counting a
+        // piece let go again first, with nothing round it changed).
+        self.forget_chain(cells);
+        if again && !looped { self.suspects.push(sorted) }
         let (min_x, min_y, min_z) = (cells.iter().map(|p| p[0]).min().unwrap(), cells.iter().map(|p| p[1]).min().unwrap(), cells.iter().map(|p| p[2]).min().unwrap());
         let mut parts = Vec::with_capacity(cells.len());
-        let mut by_sub: std::collections::BTreeMap<u8, (Vec<IVector>, f32)> = Default::default();
+        let by_sub = ();
         let mut mass = 0f32;
         for p in cells {
             let c = *w.get(p[0], p[1], p[2]);
             let off = [(p[0] - min_x) as i32, (p[1] - min_y) as i32, (p[2] - min_z) as i32];
             let m = (c.solid_mass().0 + c.water.0) as f32 * 1e-9;
             mass += m;
-            let e = by_sub.entry(c.substance).or_insert((Vec::new(), 0.0));
-            e.0.push(IVector::new(off[0], off[1], off[2]));
-            e.1 += m;
             parts.push((off, c));
             // The space it leaves fills with air from the surroundings.
             w.set(p[0], p[1], p[2], w.outside_air);
@@ -132,28 +363,182 @@ impl Bodies {
             for k in 0..tally.gas_in.len() { tally.gas_in[k] += w.outside_air.gas[k].0 }
         }
         let origin = Vector::new(min_x as f32 * CELL_M, min_y as f32 * CELL_M, min_z as f32 * CELL_M);
+        let _ = by_sub;
+        let handle = self.build_body(origin, &parts);
+        let start_z = self.physics.bodies[handle].center_of_mass().z;
+        self.pieces.push(Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, waits: 0, ready: false, id: self.next_id, tips: 0, asleep: None, heated: false, heat_blocked: false, turned_from: None });
+        self.next_id += 1;
+        let _ = w;
+        self.dirty = true;
+    }
+
+    /// A rigid body for a piece's cells (offsets from `origin`, m): its
+    /// collider boxes, each cell's a little smaller than the cell, its
+    /// outer faces `INSET` in on every side, so a piece flush with cells
+    /// beside it (in the grid, cells touch face to face and edge to edge)
+    /// doesn't rest on their edges, which hold nothing in the grid (a piece
+    /// the shape of a hole would hang over it on its rim). Boxes, not
+    /// Rapier's voxel shape: its voxel-against-voxel contact takes a piece's
+    /// voxels as whole cells on the grid, so they would rest on such edges
+    /// however small.
+    fn build_body(&mut self, origin: Vector, parts: &[([i32; 3], Cell)]) -> RigidBodyHandle {
         let body = RigidBodyBuilder::dynamic().translation(origin).ccd_enabled(true).build();
         let handle = self.physics.bodies.insert(body);
+        let mut by_sub: std::collections::BTreeMap<u8, (Vec<IVector>, f32)> = Default::default();
+        for (off, c) in parts {
+            let e = by_sub.entry(c.substance).or_insert((Vec::new(), 0.0));
+            e.0.push(IVector::new(off[0], off[1], off[2]));
+            e.1 += (c.solid_mass().0 + c.water.0) as f32 * 1e-9;
+        }
+        let ext = [0usize, 1, 2].map(|a| parts.iter().map(|(o, _)| o[a]).max().unwrap() as f32 + 1.0);
+        let size = Vector::new(CELL_M - 2.0 * INSET / ext[0], CELL_M - 2.0 * INSET / ext[1], CELL_M);
+        let shift = Vector::new(INSET, INSET, 0.0);
         for (_, (voxels, m)) in by_sub {
-            let density = m / (voxels.len() as f32 * CELL_M * CELL_M * CELL_M);
-            let col = ColliderBuilder::voxels(Vector::splat(CELL_M), &voxels).density(density.max(1.0)).friction(0.7).restitution(0.1).build();
+            let density = m / (voxels.len() as f32 * size.x * size.y * size.z);
+            let boxes: Vec<(Pose, SharedShape)> = voxels.iter().map(|v| (Pose::from_translation(shift + Vector::new((v.x as f32 + 0.5) * size.x, (v.y as f32 + 0.5) * size.y, (v.z as f32 + 0.5) * size.z)), SharedShape::cuboid(size.x / 2.0, size.y / 2.0, size.z / 2.0))).collect();
+            let col = ColliderBuilder::compound(boxes).density(density.max(1.0)).friction(0.7).restitution(0.1).build();
             self.physics.colliders.insert_with_parent(col, handle, &mut self.physics.bodies);
         }
-        let start_z = self.physics.bodies[handle].center_of_mass().z;
-        let from = cells.to_vec();
-        self.pieces.push(Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, from });
+        handle
+    }
+
+    /// The next piece's place in the order pieces are let go (for checkpoints).
+    pub fn next_id(&self) -> u64 { self.next_id }
+    pub fn set_next_id(&mut self, id: u64) { self.next_id = id }
+
+    /// A sleeping piece as a checkpoint has it: its body rebuilt, fixed,
+    /// exactly where it lay.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_asleep(&mut self, t: [f32; 3], r: [f32; 4], mass: f32, start_z: f32, id: u64, gravity_work: i64, tips: u32, cells: Vec<([i32; 3], Cell)>, asleep: Asleep, heat_blocked: bool) {
+        let handle = self.build_body(Vector::ZERO, &cells);
+        let b = &mut self.physics.bodies[handle];
+        b.set_position(Pose::from_parts(Vector::new(t[0], t[1], t[2]), Rotation::from_xyzw(r[0], r[1], r[2], r[3])), false);
+        b.set_body_type(RigidBodyType::Fixed, false);
+        self.pieces.push(Piece { handle, cells, mass, start_z, gravity_work, kinetic: 0, still: 0, waits: 0, ready: false, id, tips, asleep: Some(asleep), heated: false, heat_blocked, turned_from: None });
+        self.dirty = true;
+        self.pieces.sort_by_key(|p| p.id);
+    }
+
+    /// Records `cells` (sorted) as a settled piece, as settling would (for
+    /// tests and tools).
+    pub fn record_settled(&mut self, w: &World, cells: Vec<[usize; 3]>) {
+        let a = around(w, &cells);
+        self.settled.retain(|r| r.cells != cells);
+        self.settled.push(Settled { cells, around: a });
+    }
+
+    /// Whether the balance rule, on piece `i`'s real pose, holds it where
+    /// it lies: it rests on something (solid below one of its cells, or a
+    /// sleeping piece) and doesn't tip (see `tips_at`).
+    pub fn rule_holds(&self, w: &World, i: usize) -> bool {
+        let p = &self.pieces[i];
+        let pose = self.physics.bodies[p.handle].position();
+        let at = cells_at(w, pose, &p.cells);
+        let mut resting = self.sleeping_cells();
+        if let Some(a) = p.asleep.as_ref() { for q in &a.map { resting.remove(q); } }
+        holds_at(w, &self.unheld, &resting, &at, pose, &p.cells)
+    }
+
+    /// Piece `i`'s centre of mass (m) and how far it is off square (rad).
+    pub fn rest_of(&self, i: usize) -> (Vector, f32) {
+        let p = &self.pieces[i];
+        let b = &self.physics.bodies[p.handle];
+        (b.center_of_mass(), square(b.position(), &p.cells).1)
+    }
+
+    /// The cells sleeping pieces lie in (see [`Asleep`]).
+    pub fn sleeping_cells(&self) -> std::collections::BTreeSet<[usize; 3]> { self.pieces.iter().filter_map(|p| p.asleep.as_ref()).flat_map(|a| a.map.iter().copied()).collect() }
+
+    /// A piece at rest that can't go into the grid within a cell of where
+    /// it lies (crowded rubble): asleep where it lies, like a leaning piece
+    /// (see [`Asleep`]). One squared up because it got hot that can't fit
+    /// stays asleep and goes on exchanging heat; it tries again only once
+    /// what holds it changes (`heat_blocked`).
+    fn sleep_unfit(&mut self, w: &World, mut p: Piece, pose: &Pose) -> Piece {
+        if p.heated {
+            self.heat_snap_failed += 1;
+        } else {
+            self.unfit_slept += 1;
+        }
+        p.heat_blocked = p.heated;
+        p.heated = false;
+        p.waits = 0;
+        let at = cells_at(w, pose, &p.cells);
+        if !holds_at(w, &self.unheld, &self.sleeping_cells(), &at, pose, &p.cells) { self.slept_unheld += 1 }
+        let map: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
+        heat_cells(&mut p.cells, p.kinetic);
+        p.kinetic = 0;
+        p.asleep = Some(Asleep::new(w, map));
+        p.turned_from = None;
+        self.rebody(&mut p);
+        p
+    }
+
+    /// Rapier's world built afresh: each piece's body as it is now (pose,
+    /// velocities, fixed or not), in the order pieces were let go, then the
+    /// ground. Done before the physics step whenever Rapier's world changed
+    /// (`dirty`) or a piece woke: so Rapier's history (its contacts and
+    /// their impulses, islands, the order its arenas hand out slots) runs
+    /// only from one such change to the next, and a checkpoint, taken with
+    /// nothing in flight, is followed by the same rebuild in the original
+    /// and the restored run. Pieces in flight lose their contacts' warm
+    /// start at each such change.
+    fn rebuild_physics(&mut self, w: &World) {
+        let states: Vec<(Pose, Vector, Vector, RigidBodyType, f32)> = self.pieces.iter().map(|p| { let b = &self.physics.bodies[p.handle]; (*b.position(), b.linvel(), b.angvel(), b.body_type(), b.gravity_scale()) }).collect();
+        let mut physics = PhysicsWorld::new();
+        physics.gravity = Vector::new(0.0, 0.0, -G);
+        physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32;
+        self.physics = physics;
+        self.ground = None;
+        for (i, (pose, lv, av, ty, gs)) in states.into_iter().enumerate() {
+            let cells = self.pieces[i].cells.clone();
+            let handle = self.build_body(Vector::ZERO, &cells);
+            let b = &mut self.physics.bodies[handle];
+            b.set_position(pose, false);
+            b.set_body_type(ty, false);
+            b.set_gravity_scale(gs, false);
+            if ty == RigidBodyType::Dynamic { b.set_linvel(lv, true); b.set_angvel(av, true) }
+            self.pieces[i].handle = handle;
+        }
         self.rebuild_ground(w);
     }
 
-    /// Whether a loose piece the structure check found (its cells) is one
-    /// accepted as resting, with nothing round it changed since: then it
-    /// stays. Resting pieces whose surroundings changed are let go of.
-    pub fn keep_resting(&mut self, w: &World, piece: &[[usize; 3]]) -> bool {
-        self.resting.retain(|r| around(w, &r.cells) == r.around);
-        let mut cells = piece.to_vec();
-        cells.sort_unstable();
-        self.resting.iter().any(|r| r.cells == cells)
+    /// A piece falling asleep gets a new body, fixed, exactly where it
+    /// lies, as a checkpoint rebuilds it (`restore_asleep`): nothing of how
+    /// it got there (contacts, their impulses, its island) stays with it,
+    /// so a run restored from a checkpoint wakes it the same.
+    fn rebody(&mut self, p: &mut Piece) {
+        let pose = *self.physics.bodies[p.handle].position();
+        self.physics.bodies.remove(p.handle, &mut self.physics.islands, &mut self.physics.colliders, &mut self.physics.impulse_joints, &mut self.physics.multibody_joints, &mut self.physics.soft_bodies, true);
+        let handle = self.build_body(Vector::ZERO, &p.cells);
+        let b = &mut self.physics.bodies[handle];
+        b.set_position(pose, false);
+        b.set_body_type(RigidBodyType::Fixed, false);
+        p.handle = handle;
+        self.dirty = true;
     }
+
+    /// Forgets the settled pieces in the chain of support and contact of
+    /// `cells` (a piece let go, woken or squared up, or a bond broken
+    /// there): those within a cell of them, then those within a cell of
+    /// those, and on. Settled pieces elsewhere keep what holds them.
+    pub fn forget_chain(&mut self, cells: &[[usize; 3]]) {
+        let mut front: Vec<[usize; 3]> = cells.to_vec();
+        loop {
+            let near = |q: &[usize; 3]| front.iter().any(|c| (0..3).all(|a| (q[a] as i64 - c[a] as i64).abs() <= 1));
+            let (hit, keep): (Vec<Settled>, Vec<Settled>) = std::mem::take(&mut self.settled).into_iter().partition(|r| r.cells.iter().any(near));
+            self.settled = keep;
+            self.suspects.retain(|c| !c.iter().any(near));
+            if hit.is_empty() { break }
+            front = hit.into_iter().flat_map(|r| r.cells).collect();
+        }
+    }
+
+    /// Lets go of the settled pieces something round has changed for.
+    pub fn forget_changed(&mut self, w: &World) { self.settled.retain(|r| around(w, &r.cells) == r.around) }
+
+    /// Whether `cells` (sorted) is a settled piece (see `settled`).
+    pub fn is_settled(&self, cells: &[[usize; 3]]) -> bool { self.settled.iter().any(|r| r.cells == cells) }
 
     /// The solid cells pieces can hit: every opaque cell near a piece.
     fn rebuild_ground(&mut self, w: &World) {
@@ -162,16 +547,18 @@ impl Bodies {
         if w.index.full {
             for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
                 let c = w.get(x, y, z);
-                if c.substance != NONE && c.opaque(&w.subs) { voxels.push(IVector::new(x as i32, y as i32, z as i32)) }
+                if c.substance != NONE && c.opaque(&w.subs) && !self.unheld.contains(&[x, y, z]) { voxels.push(IVector::new(x as i32, y as i32, z as i32)) }
             }}}
         } else {
             // A sparse pool: its resident bricks' cells and the kept solids of the rest.
+            let unheld = &self.unheld;
             let mut add = |k: [i32; 3], cell: &dyn Fn(usize) -> Cell| for l in 0..crate::world::BRICK_CELLS {
                 let c = cell(l);
                 if c.substance != NONE && c.opaque(&w.subs) {
                     let (lx, ly, lz) = World::local_xyz(l);
                     let b = crate::world::B as i32;
-                    voxels.push(IVector::new(k[0] * b + lx as i32, k[1] * b + ly as i32, k[2] * b + lz as i32));
+                    let p = [k[0] * b + lx as i32, k[1] * b + ly as i32, k[2] * b + lz as i32];
+                    if !unheld.contains(&p.map(|v| v as usize)) { voxels.push(IVector::new(p[0], p[1], p[2])) }
                 }
             };
             for (s, k) in w.index.keys.iter().enumerate() { add(*k, &|l| w.cells[s * crate::world::BRICK_CELLS + l]) }
@@ -190,18 +577,110 @@ impl Bodies {
             }
             voxels.sort_unstable_by_key(|v| (v.z, v.y, v.x));
         }
+        // Not the cells a piece lies in: solid matter put there since (a
+        // wall built against a falling piece) isn't ground it is inside of
+        // and would be thrown out of; it settles round it, or waits.
+        let inside: std::collections::BTreeSet<[i32; 3]> = self.occupied(w).into_iter().map(|c| c.map(|v| v as i32)).collect();
+        if !inside.is_empty() { voxels.retain(|v| !inside.contains(&[v.x, v.y, v.z])) }
+        self.ground_cells = voxels.iter().map(|v| [v.x, v.y, v.z]).collect();
+        // Beyond the box's sides, the ground continues as the grid has it
+        // ([`World::neighbour`]: past an opaque edge cell, its mirror): the
+        // edge cell repeated `MARGIN` cells out, so a piece toppling at the
+        // edge lands on it as it would on the grid's ground.
+        let (nx, ny, nz) = (w.nx as i32, w.ny as i32, w.nz as i32);
+        let mirrors = |x: i32, y: i32, z: i32| { let c = w.get(x as usize, y as usize, z as usize); c.substance != NONE && c.opaque(&w.subs) && !self.unheld.contains(&[x as usize, y as usize, z as usize]) };
+        let mut ring = Vec::new();
+        for z in 0..nz {
+            for (x, dx) in [(0, -1), (nx - 1, 1)] { for y in 0..ny { if mirrors(x, y, z) { for k in 1..=MARGIN { ring.push(IVector::new(x + dx * k, y, z)) } } } }
+            for (y, dy) in [(0, -1), (ny - 1, 1)] { for x in 0..nx { if mirrors(x, y, z) { for k in 1..=MARGIN { ring.push(IVector::new(x, y + dy * k, z)) } } } }
+            for (x, dx) in [(0, -1), (nx - 1, 1)] { for (y, dy) in [(0, -1), (ny - 1, 1)] { if mirrors(x, y, z) { for i in 1..=MARGIN { for j in 1..=MARGIN { ring.push(IVector::new(x + dx * i, y + dy * j, z)) } } } } }
+        }
+        voxels.extend(ring);
+        voxels.sort_unstable_by_key(|v| (v.z, v.y, v.x));
+        voxels.dedup();
         if voxels.is_empty() { return }
         let col = ColliderBuilder::voxels(Vector::splat(CELL_M), &voxels).friction(0.8).build();
         self.ground = Some(self.physics.colliders.insert(col));
+    }
+
+    /// Whether a grid cell near a piece in flight went into or out of
+    /// Rapier's ground by itself since the ground was built (burnt away,
+    /// crushed, or anything else that changes a cell's matter without
+    /// marking `dirty`): around each piece in flight, out to 2 cells plus
+    /// as far as it moves in a step. Only resident cells change by
+    /// themselves.
+    fn ground_moved(&self, w: &World) -> bool {
+        let inside: std::collections::BTreeSet<[usize; 3]> = self.occupied(w);
+        let b = crate::world::B;
+        for p in self.pieces.iter().filter(|p| p.asleep.is_none()) {
+            let body = &self.physics.bodies[p.handle];
+            let at = cells_at(w, body.position(), &p.cells);
+            let reach = 2 + (body.linvel().length() * 0.05 / CELL_M).ceil() as usize + (body.angvel().length() * 0.05 * p.cells.len() as f32).ceil().min(8.0) as usize;
+            let lo = [0usize, 1, 2].map(|a| at.iter().map(|c| c.0[a]).min().unwrap().saturating_sub(reach));
+            let dims = [w.nx, w.ny, w.nz];
+            let hi = [0usize, 1, 2].map(|a| (at.iter().map(|c| c.0[a]).max().unwrap() + reach).min(dims[a] - 1));
+            for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { for x in lo[0]..=hi[0] {
+                if !w.index.full && w.index.slot([(x / b) as i32, (y / b) as i32, (z / b) as i32]).is_none() { continue }
+                let q = [x, y, z];
+                if inside.contains(&q) { continue }
+                let c = w.get(x, y, z);
+                let ground = c.substance != NONE && c.opaque(&w.subs) && !self.unheld.contains(&q);
+                if ground != self.ground_cells.contains(&[x as i32, y as i32, z as i32]) { return true }
+            }}}
+        }
+        false
     }
 
     /// One tick of motion. Heat from friction and impacts goes into the
     /// pieces' cells; pieces that have come to rest go back into the grid.
     pub fn step(&mut self, w: &mut World, books: &mut Books) {
         if self.pieces.is_empty() { return }
+        // Sleeping pieces: woken if anything round them changed; squared into
+        // the grid if they or what they touch got hot; else their heat and
+        // pore gas exchanged with the cells they lie in.
+        let mut heat_settle = Vec::new();
+        let mut woke = false;
+        for i in 0..self.pieces.len() {
+            let Some(a) = self.pieces[i].asleep.as_ref() else { continue };
+            if a.shaken(w) {
+                // What rests on it, up its chain, rests on something moving
+                // again: as when a piece is let go.
+                self.pieces[i].heat_blocked = false;
+                let map = self.pieces[i].asleep.as_ref().unwrap().map.clone();
+                self.forget_chain(&map);
+                let p = &mut self.pieces[i];
+                p.asleep = None;
+                p.still = 0;
+                p.turned_from = None;
+                self.physics.bodies[p.handle].set_body_type(RigidBodyType::Dynamic, true);
+                woke = true;
+                continue;
+            }
+            if !self.pieces[i].heat_blocked && hot(w, &self.pieces[i]) {
+                let map = self.pieces[i].asleep.as_ref().unwrap().map.clone();
+                self.forget_chain(&map);
+                self.heat_snaps += 1;
+                self.pieces[i].heated = true;
+                heat_settle.push(i);
+                continue;
+            }
+            exchange(w, &mut self.pieces[i], &self.no_exchange);
+        }
+        // What woke them changed the grid round them: Rapier's ground too,
+        // and the whole of Rapier's world is built again from the pieces
+        // as they are (see `rebuild_physics`).
+        if woke { self.wakes += 1 }
+        if !woke && !self.dirty && self.pieces.iter().any(|p| p.asleep.is_none()) && self.ground_moved(w) {
+            self.dirty = true;
+            self.ground_changes += 1;
+        }
+        if woke || self.dirty { self.rebuild_physics(w); self.dirty = false; self.rebuilds += 1 }
         for _ in 0..SUBSTEPS { self.physics.step() }
+        let resting = self.sleeping_cells();
         let mut settled = Vec::new();
+        let mut slept_now = Vec::new();
         for (i, p) in self.pieces.iter_mut().enumerate() {
+            if p.asleep.is_some() { if heat_settle.contains(&i) { settled.push(i) } continue }
             let b = &self.physics.bodies[p.handle];
             let z = b.center_of_mass().z;
             let gw = (p.mass * G * (p.start_z - z) * 1e6).round() as i64;
@@ -213,12 +692,68 @@ impl Bodies {
             p.kinetic = ke;
             let moving = b.linvel().length() > 0.05 || b.angvel().length() > 0.1;
             p.still = if moving { 0 } else { p.still + 1 };
-            if p.still >= SETTLE_TICKS || b.is_sleeping() { settled.push(i) }
+            if p.still >= SETTLE_TICKS || b.is_sleeping() {
+                // At rest with its centre of mass past a side: it has left the
+                // box (`settle` books it so).
+                let com = b.center_of_mass();
+                if com.x < 0.0 || com.y < 0.0 || com.x > w.nx as f32 * CELL_M || com.y > w.ny as f32 * CELL_M { settled.push(i); continue }
+                // At rest where the grid's rule (on its real pose) doesn't
+                // hold it: move it as the rule says, and on.
+                let pose = *b.position();
+                let at = cells_at(w, &pose, &p.cells);
+                if p.tips < MAX_TIPS && !holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells) {
+                    let moved = match tips_at(w, &self.unheld, &resting, &at) {
+                        Some((pivot, axis)) => {
+                            // It tips: turn it about the support edge. If the
+                            // last turn didn't take (back within half a turn
+                            // of where it was turned from: it leans on
+                            // something past friction), its foot slides out
+                            // instead: the same turn about its highest contact
+                            // on the side it overhangs.
+                            let undone = p.turned_from.is_some_and(|r| r.angle_between(pose.rotation) < TIP_STEP / 2.0);
+                            let pivot = if undone { slide_pivot(w, &self.unheld, &resting, &at, axis).unwrap_or(pivot) } else { pivot };
+                            let q = Rotation::from_scaled_axis(axis * TIP_STEP);
+                            p.turned_from = Some(pose.rotation);
+                            Pose::from_parts(q * (pose.translation - pivot) + pivot, q * pose.rotation)
+                        }
+                        // Nothing under it and no way to tip (held by its
+                        // sides past friction): it slips down, 1 cm a step.
+                        None => Pose::from_parts(pose.translation - Vector::new(0.0, 0.0, 0.01), pose.rotation),
+                    };
+                    let b = &mut self.physics.bodies[p.handle];
+                    b.set_position(moved, true);
+                    b.set_linvel(Vector::ZERO, true);
+                    b.set_angvel(Vector::ZERO, true);
+                    p.tips += 1;
+                    p.still = 0;
+                    self.tipped += 1;
+                    continue;
+                }
+                // Held, nearly square: into the grid.
+                if square(&pose, &p.cells).1 <= MAX_SNAP { settled.push(i); continue }
+                // Held where it lies by the rule: asleep (see `Asleep`). Its
+                // motion becomes heat in its cells.
+                let map: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
+                heat_cells(&mut p.cells, p.kinetic);
+                p.kinetic = 0;
+                p.asleep = Some(Asleep::new(w, map));
+                p.turned_from = None;
+                slept_now.push(i);
+                self.slept += 1;
+                if !holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells) { self.slept_unheld += 1 }
+            }
         }
-        for i in settled.into_iter().rev() {
-            let p = self.pieces.remove(i);
-            self.settle(w, books, p);
-        }
+        for i in slept_now { let mut piece = self.pieces.remove(i); self.rebody(&mut piece); self.pieces.insert(i, piece) }
+        // Pieces at rest settle this step, one after another (in reverse
+        // order of letting go), each around the cells the earlier ones took:
+        // no physics step comes between, so none is left with ground inside it.
+        for p in self.pieces.iter_mut() { p.ready = false }
+        for &i in &settled { self.pieces[i].ready = true; if self.pieces[i].asleep.take().is_some() { let h = self.pieces[i].handle; self.physics.bodies[h].set_body_type(RigidBodyType::Dynamic, false) } }
+        // In release order: a cell two pieces would take goes to the first.
+        let mut out: Vec<Piece> = settled.iter().rev().map(|&i| self.pieces.remove(i)).collect();
+        out.sort_by_key(|p| p.id);
+        for p in out { if let Some(p) = self.settle(w, books, p) { self.pieces.push(p) } }
+        self.pieces.sort_by_key(|p| p.id);
         // A piece that has gone past the box's edge has left the bounded
         // space: it and everything it holds are booked as leaving.
         let (ex, ey) = (w.nx as f32 * CELL_M, w.ny as f32 * CELL_M);
@@ -228,37 +763,156 @@ impl Bodies {
             let outside = t.z < -1.0 || t.x < -1.0 || t.y < -1.0 || t.x > ex + 1.0 || t.y > ey + 1.0;
             if !outside { i += 1; continue }
             let p = self.pieces.remove(i);
-            let mut energy = p.kinetic as i128;
-            let mut mass = 0i128;
-            for (_, c) in &p.cells {
-                energy += (c.thermal().0 + c.chemical(&w.subs).0 + c.nuclear.0) as i128;
-                mass += (c.solid_mass().0 + c.water.0 + c.gas_mass().0) as i128;
-            }
-            books.edge_matter_energy += energy;
-            books.edge_matter_mass += mass;
-            self.physics.bodies.remove(p.handle, &mut self.physics.islands, &mut self.physics.colliders, &mut self.physics.impulse_joints, &mut self.physics.multibody_joints, &mut self.physics.soft_bodies, true);
+            self.leave(w, books, p);
         }
-        if !self.pieces.is_empty() { /* the ground only changes when a piece settles */ }
+    }
+
+    /// A piece that has left the box: it and everything it holds are booked
+    /// as leaving.
+    fn leave(&mut self, w: &World, books: &mut Books, p: Piece) {
+        self.dirty = true;
+        let mut energy = p.kinetic as i128;
+        let mut mass = 0i128;
+        for (_, c) in &p.cells {
+            energy += (c.thermal().0 + c.chemical(&w.subs).0 + c.nuclear.0) as i128;
+            mass += (c.solid_mass().0 + c.water.0 + c.gas_mass().0) as i128;
+        }
+        books.edge_matter_energy += energy;
+        books.edge_matter_mass += mass;
+        self.left += 1;
+        for (_, c) in &p.cells { *self.left_cells.entry(c.substance).or_default() += 1 }
+        self.physics.bodies.remove(p.handle, &mut self.physics.islands, &mut self.physics.colliders, &mut self.physics.impulse_joints, &mut self.physics.multibody_joints, &mut self.physics.soft_bodies, true);
     }
 
     /// Put a piece back into the grid where it lies, rounding each cell to
     /// the nearest place (a quarter-turn on its side lands square).
-    fn settle(&mut self, w: &mut World, books: &mut Books, mut p: Piece) {
+    fn settle(&mut self, w: &mut World, books: &mut Books, mut p: Piece) -> Option<Piece> {
         let b = self.physics.bodies[p.handle].clone();
         let pose = *b.position();
-        // Where each cell ends up, and the work gravity did getting it there.
+        // Its centre of mass past a side: it has left the box.
+        let com = b.center_of_mass();
+        if com.x < 0.0 || com.y < 0.0 || com.x > w.nx as f32 * CELL_M || com.y > w.ny as f32 * CELL_M {
+            self.leave(w, books, p);
+            return None;
+        }
+        // Squared up: turned to the nearest quarter turn, its cells as one
+        // block, placed where they lie (see `square`).
+        let (block, snap) = square(&pose, &p.cells);
+        let dims = [w.nx as i64, w.ny as i64, w.nz as i64];
+        // The cells other pieces still moving are over are taken: placed
+        // there, the grid (and Rapier's ground) would hold this piece inside
+        // one that is still moving.
+        let occupied: std::collections::BTreeSet<[i64; 3]> = self.pieces.iter().filter(|o| !o.ready).flat_map(|o| {
+            let pose = *self.physics.bodies[o.handle].position();
+            o.cells.iter().map(move |(off, _)| {
+                let at = pose * Vector::new((off[0] as f32 + 0.5) * CELL_M, (off[1] as f32 + 0.5) * CELL_M, (off[2] as f32 + 0.5) * CELL_M);
+                [(at.x / CELL_M).floor() as i64, (at.y / CELL_M).floor() as i64, (at.z / CELL_M).floor() as i64]
+            })
+        }).chain(self.taken_for_test.iter().copied()).collect();
+        let inside = |q: [i64; 3]| q.iter().zip(dims).all(|(v, n)| *v >= 0 && *v < n);
+        let solid_at = |q: [i64; 3]| inside(q) && { let c = w.get(q[0] as usize, q[1] as usize, q[2] as usize); c.substance != NONE && c.solid_mass().0 > 0 };
+        let free = |q: [i64; 3]| inside(q) && !solid_at(q) && !occupied.contains(&q);
+        // Where it lies, in cells: each cell's centre.
+        let at: Vec<[f32; 3]> = p.cells.iter().map(|(off, _)| { let a = pose * Vector::new((off[0] as f32 + 0.5) * CELL_M, (off[1] as f32 + 0.5) * CELL_M, (off[2] as f32 + 0.5) * CELL_M); [a.x / CELL_M, a.y / CELL_M, a.z / CELL_M] }).collect();
+        // The block's offset: within a cell of where it lies; on something
+        // (a cell of its bottom over solid), then the fewest cells it can't
+        // have, then nearest to where its cells lie, then lowest.
+        let mean = |v: &dyn Fn(usize) -> f32| (0..p.cells.len()).map(v).sum::<f32>() / p.cells.len() as f32;
+        let d0 = [0usize, 1, 2].map(|a| (mean(&|k| at[k][a]) - mean(&|k| block[k][a] as f32 + 0.5)).floor() as i64);
+        let mut best: Option<((bool, usize, i64, i64, [i64; 3]), [i64; 3], [i64; 3])> = None;
+        let own: std::collections::BTreeSet<[i64; 3]> = block.iter().copied().collect();
+        // (A hot piece may go two cells out: see `heat_reach2`.)
+        let (lo, hi) = if p.heated { (-2i64, 2i64) } else { (-1, 1) };
+        let (lxy, hxy) = if p.heated { (-1i64, 2i64) } else { (0, 1) };
+        for dz in lo..=hi { for dy in lxy..=hxy { for dx in lxy..=hxy {
+            let mut d = [d0[0] + dx, d0[1] + dy, d0[2] + dz];
+            // Inside the box's sides (a piece settling across one, its
+            // centre of mass inside, comes in by the smallest shift).
+            for a in 0..2 {
+                let lo = block.iter().map(|q| q[a] + d[a]).min().unwrap();
+                let hi = block.iter().map(|q| q[a] + d[a]).max().unwrap();
+                if lo < 0 { d[a] -= lo } else if hi > dims[a] - 1 { d[a] -= hi - (dims[a] - 1) }
+            }
+            let cells: Vec<[i64; 3]> = block.iter().map(|q| [q[0] + d[0], q[1] + d[1], q[2] + d[2]]).collect();
+            if cells.iter().any(|q| q[2] < 0) { continue }
+            // Its bottom cells over something solid: at least one, and as
+            // many as can be (the footprint it bears on most fully, not a
+            // corner of it).
+            let on = cells.iter().any(|q| !own.contains(&[q[0] - d[0], q[1] - d[1], q[2] - d[2] - 1]) && (q[2] == 0 || solid_at([q[0], q[1], q[2] - 1])));
+            let misses = cells.iter().filter(|q| !free(**q)).count();
+            let dist: f32 = cells.iter().zip(&at).map(|(q, a)| (0..3).map(|i| (q[i] as f32 + 0.5 - a[i]).powi(2)).sum::<f32>()).sum();
+            let key = (!on, misses, (dist * 1000.0) as i64, d[2], [d[1], d[0], 0]);
+            if best.as_ref().is_none_or(|b| key < b.0) { best = Some((key, d, [dx, dy, dz])) }
+        }}}
+        let Some((key, d, step)) = best else { return Some(self.sleep_unfit(w, p, &pose)) };
+        let shift_xy = [d[0] - (d0[0]), d[1] - (d0[1])];
+        // Past the usual offsets (a hot piece only; a shift in from past
+        // the box's side isn't one).
+        if !(0..=1).contains(&step[0]) || !(0..=1).contains(&step[1]) || step[2].abs() > 1 { self.heat_reach2 += 1 }
+        if shift_xy[0].abs() > 1 || shift_xy[1].abs() > 1 {
+            self.clamps += 1;
+            self.max_clamp = self.max_clamp.max((shift_xy[0].abs().max(shift_xy[1].abs()) - 1) as u64);
+        }
+        // Each cell in its place, or one face neighbour (up first) if that
+        // is taken; a piece that doesn't fit so waits a step, and after
+        // `MAX_WAITS` steps goes to the first free cells up (the backstop).
+        let mut plan: Vec<[i64; 3]> = Vec::with_capacity(block.len());
+        let mut mine = std::collections::BTreeSet::new();
+        let mut over = false;
+        // The block's places that aren't solid: a cell moved off its own
+        // place goes only to a neighbour of one of these (never through a
+        // wall or the ground to the far side of it).
+        let open: std::collections::BTreeSet<[i64; 3]> = block.iter().map(|q0| [q0[0] + d[0], q0[1] + d[1], q0[2] + d[2]]).filter(|q| inside(*q) && !solid_at(*q)).collect();
+        let reachable = |r: [i64; 3]| open.contains(&r) || [[1i64, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().any(|o| open.contains(&[r[0] + o[0], r[1] + o[1], r[2] + o[2]]));
+        for q0 in &block {
+            let q = [q0[0] + d[0], q0[1] + d[1], q0[2] + d[2]];
+            let order = [[0i64, 0, 0], [0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]];
+            match order.iter().map(|o| [q[0] + o[0], q[1] + o[1], q[2] + o[2]]).find(|r| free(*r) && !mine.contains(r) && (*r == q || reachable(*r))) {
+                Some(r) => { mine.insert(r); plan.push(r) }
+                None => { over = true; break }
+            }
+        }
+        if over {
+            // Blocked by a piece still moving: wait for it. At rest among
+            // things at rest that leave it no room: asleep where it lies.
+            let near_moving = block.iter().any(|q0| { let q = [q0[0] + d[0], q0[1] + d[1], q0[2] + d[2]]; [[0i64, 0, 0], [0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]].iter().any(|o| occupied.contains(&[q[0] + o[0], q[1] + o[1], q[2] + o[2]])) });
+            if !near_moving { return Some(self.sleep_unfit(w, p, &pose)) }
+            if p.waits < MAX_WAITS { p.waits += 1; return Some(p) }
+        }
+        let _ = key;
+        self.snaps += 1;
+        self.max_snap = self.max_snap.max(snap);
         let mut placed: Vec<([usize; 3], Cell)> = Vec::new();
-        let mut taken = std::collections::BTreeSet::new();
+        let mut taken: std::collections::BTreeSet<[usize; 3]> = occupied.iter().filter(|q| inside(**q)).map(|q| q.map(|v| v as usize)).collect();
+        let mut blocked = false;
         let mut gw = 0f64;
-        for (off, c) in &p.cells {
-            let local = Vector::new((off[0] as f32 + 0.5) * CELL_M, (off[1] as f32 + 0.5) * CELL_M, (off[2] as f32 + 0.5) * CELL_M);
-            let at = pose * local;
-            let mut q = [(at.x / CELL_M).floor().max(0.0) as usize, (at.y / CELL_M).floor().max(0.0) as usize, (at.z / CELL_M).floor().max(0.0) as usize];
-            q = [q[0].min(w.nx - 1), q[1].min(w.ny - 1), q[2].min(w.nz - 1)];
-            // Somewhere free: this place, or the first free one above it.
-            while q[2] + 1 < w.nz && (taken.contains(&q) || (w.get(q[0], q[1], q[2]).substance != NONE && w.get(q[0], q[1], q[2]).solid_mass().0 > 0)) { q[2] += 1 }
+        for (k, (_, c)) in p.cells.iter().enumerate() {
+            let mut q = if over { let r = block[k]; [(r[0] + d[0]).clamp(0, dims[0] - 1) as usize, (r[1] + d[1]).clamp(0, dims[1] - 1) as usize, (r[2] + d[2]).clamp(0, dims[2] - 1) as usize] } else { plan[k].map(|v| v as usize) };
+            if over {
+                // The backstop: this place, or the first free one above it
+                // past cells other pieces are taking, never through a solid.
+                while q[2] + 1 < w.nz && taken.contains(&q) && !solid_at(q.map(|v| v as i64)) { q[2] += 1 }
+                if taken.contains(&q) || solid_at(q.map(|v| v as i64)) { blocked = true; break }
+            }
             taken.insert(q);
             placed.push((q, *c));
+        }
+        // Nowhere to put it: asleep where it lies.
+        if blocked { return Some(self.sleep_unfit(w, p, &pose)) }
+        if over { self.forced += 1 }
+        let raw: Vec<[i64; 3]> = block.iter().map(|q| [q[0] + d[0], q[1] + d[1], q[2] + d[2]]).collect();
+        // Squared, it rests on something: a cell of its bottom over solid.
+        let spots_all: std::collections::BTreeSet<[usize; 3]> = placed.iter().map(|(q, _)| *q).collect();
+        // (On the grid, or on another piece: one asleep, still moving, or
+        // settling after it this step.)
+        let others: std::collections::BTreeSet<[i64; 3]> = self.pieces.iter().flat_map(|o| {
+            let pose = *self.physics.bodies[o.handle].position();
+            o.cells.iter().map(move |(off, _)| { let a = pose * Vector::new((off[0] as f32 + 0.5) * CELL_M, (off[1] as f32 + 0.5) * CELL_M, (off[2] as f32 + 0.5) * CELL_M); [(a.x / CELL_M).floor() as i64, (a.y / CELL_M).floor() as i64, (a.z / CELL_M).floor() as i64] })
+        }).collect();
+        // Placed resting on nothing (squared up over a gap it was wedged
+        // in): it can't go into the grid here; asleep where it lies.
+        if !placed.iter().any(|(q, _)| q[2] == 0 || (!spots_all.contains(&[q[0], q[1], q[2] - 1]) && (solid_at([q[0] as i64, q[1] as i64, q[2] as i64 - 1]) || others.contains(&[q[0] as i64, q[1] as i64, q[2] as i64 - 1])))) {
+            return Some(self.sleep_unfit(w, p, &pose));
         }
         // A cell of the piece with none of the piece beside it (it lands
         // unbonded) comes to rest on what is below it: rounded to the grid
@@ -279,6 +933,18 @@ impl Bodies {
             taken.insert(q);
             placed[k].0 = q;
         }
+        // Every cell back, each in a cell of its own (or, if not, asleep
+        // where it lies).
+        if placed.iter().map(|(q, _)| *q).collect::<std::collections::BTreeSet<_>>().len() != p.cells.len() { return Some(self.sleep_unfit(w, p, &pose)) }
+        // Cells not in their own place.
+        for (k, (q, _)) in placed.iter().enumerate() {
+            let own = raw[k];
+            let d = (q[2] as i64 - own[2]).unsigned_abs() + (q[0] as i64 - own[0]).unsigned_abs() + (q[1] as i64 - own[1]).unsigned_abs();
+            if d > 0 {
+                self.displaced += 1;
+                self.max_displace = self.max_displace.max(d);
+            }
+        }
         // Work done by gravity from where it started to where its cells lie.
         let mut m_total = 0f64;
         let mut mz = 0f64;
@@ -296,12 +962,16 @@ impl Bodies {
         // The cells' heat was updated above; place the updated cells.
         for (k, (q, _)) in placed.iter().enumerate() {
             let mut c = p.cells[k].1;
-            // The air that was there goes into the piece's pores.
+            // The air and water that were there go into the piece's pores
+            // (with their heat).
             let there = *w.get(q[0], q[1], q[2]);
             for g in 0..c.gas.len() { c.gas[g] += there.gas[g] }
+            c.water += there.water;
             c.energy += there.energy;
             c.solid_energy += there.solid_energy;
             c.skin += there.skin;
+            c.nuclear += there.nuclear;
+            c.flame += there.flame;
             c.bonds = 0;
             w.set(q[0], q[1], q[2], c);
         }
@@ -317,17 +987,17 @@ impl Bodies {
             }
             w.get_mut(q[0], q[1], q[2]).bonds = bits;
         }
-        // Back exactly where it came loose: resting (see `Resting`).
-        if placed.iter().zip(&p.from).all(|((q, _), f)| q == f) {
-            let mut here = p.from.clone();
+        // Settled (see `settled`), unless squared in by heat.
+        if !p.heated {
+            let mut here: Vec<[usize; 3]> = placed.iter().map(|(q, _)| *q).collect();
             here.sort_unstable();
             let a = around(w, &here);
-            self.resting.retain(|r| r.cells != here);
-            self.resting.push(Resting { cells: here, around: a });
-            self.held += 1;
+            self.settled.retain(|r| r.cells != here);
+            self.settled.push(Settled { cells: here, around: a });
         }
         self.physics.bodies.remove(p.handle, &mut self.physics.islands, &mut self.physics.colliders, &mut self.physics.impulse_joints, &mut self.physics.multibody_joints, &mut self.physics.soft_bodies, true);
-        self.rebuild_ground(w);
+        self.dirty = true;
+        None
     }
 
     /// The cell (of the box) a point lies in, as a settling piece maps its
@@ -357,4 +1027,261 @@ fn heat_cells(cells: &mut [([i32; 3], Cell)], energy: i64) {
     let each = energy / n;
     for (_, c) in cells.iter_mut() { c.solid_energy += Energy(each) }
     cells.last_mut().unwrap().1.solid_energy += Energy(energy - each * n);
+}
+
+/// Where a piece's cells lie in the grid at `pose` (box cells, rounded as
+/// [`Bodies::settle`] rounds them), with each cell's mass (µg).
+fn cells_at(w: &World, pose: &Pose, cells: &[([i32; 3], Cell)]) -> Vec<([usize; 3], i64)> {
+    cells.iter().map(|(off, c)| {
+        let at = *pose * Vector::new((off[0] as f32 + 0.5) * CELL_M, (off[1] as f32 + 0.5) * CELL_M, (off[2] as f32 + 0.5) * CELL_M);
+        let q = [(at.x / CELL_M).floor().max(0.0) as usize, (at.y / CELL_M).floor().max(0.0) as usize, (at.z / CELL_M).floor().max(0.0) as usize];
+        ([q[0].min(w.nx - 1), q[1].min(w.ny - 1), q[2].min(w.nz - 1)], c.solid_mass().0 + c.water.0)
+    }).collect()
+}
+
+/// The structure check's balance rule ([`crate::structure`]) for a piece
+/// whose cells lie at `cells` (with their mass) as a settled piece: if it
+/// rests on solid cells below it (not its own; crushed ones too) with its
+/// centre of mass past them, and no solid cell beside it on that side
+/// props it within friction ([`crate::structure::propped`]), it tips.
+/// Returns the point of the support edge it tips over (m, at the
+/// support's top) and the axis to turn about (unit, the sense that drops
+/// the overhanging side); None if it is held or rests on nothing.
+fn tips_at(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, resting: &std::collections::BTreeSet<[usize; 3]>, cells: &[([usize; 3], i64)]) -> Option<(Vector, Vector)> {
+    // What holds, as the structure check has it: solid cells, less those it
+    // found nothing holds (crushed cells under a settling piece hold it, as
+    // they do a settled one).
+    let solid = |p: [usize; 3]| resting.contains(&p) || { let c = w.get(p[0], p[1], p[2]); c.substance != NONE && c.solid_mass().0 > 0 && !unheld.contains(&p) };
+    let own: Vec<[usize; 3]> = cells.iter().map(|c| c.0).collect();
+    let mut rests: Vec<[usize; 3]> = own.iter().copied().filter(|p| p[2] > 0 && !own.contains(&[p[0], p[1], p[2] - 1]) && solid([p[0], p[1], p[2] - 1])).collect();
+    if rests.is_empty() {
+        // Nothing under any of its cells (stopped on an edge or a corner):
+        // its cells beside the lowest solid cells it touches stand in as
+        // what it rests on, for which way it tips.
+        let touching = |p: [usize; 3]| -> Vec<[usize; 3]> {
+            [[-1i64, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1]].into_iter().filter_map(|d| {
+                let q = [p[0] as i64 + d[0], p[1] as i64 + d[1], p[2] as i64 + d[2]];
+                (q.iter().zip([w.nx, w.ny, w.nz]).all(|(v, n)| *v >= 0 && (*v as usize) < n)).then(|| q.map(|v| v as usize))
+            }).filter(|q| !own.contains(q) && solid(*q)).collect()
+        };
+        let low = own.iter().flat_map(|p| touching(*p)).map(|q| q[2]).min()?;
+        rests = own.iter().copied().filter(|p| touching(*p).iter().any(|q| q[2] == low)).collect();
+    }
+    let ((axis, sign), past, m) = crate::structure::overhang(cells, &rests)?;
+    if crate::structure::propped(w, &own, &rests, (axis, sign), past, m, |q| solid(q), &|q| q[2] == 0) { return None }
+    let (x0, x1) = (rests.iter().map(|p| p[0]).min().unwrap() as f32, rests.iter().map(|p| p[0]).max().unwrap() as f32 + 1.0);
+    let (y0, y1) = (rests.iter().map(|p| p[1]).min().unwrap() as f32, rests.iter().map(|p| p[1]).max().unwrap() as f32 + 1.0);
+    let mf = m as f32;
+    let (mut cx, mut cy) = (0f32, 0f32);
+    for (p, cm) in cells { cx += *cm as f32 * (p[0] as f32 + 0.5); cy += *cm as f32 * (p[1] as f32 + 0.5) }
+    let (cx, cy) = (cx / mf.max(1.0), cy / mf.max(1.0));
+    let z = rests.iter().map(|p| p[2]).min().unwrap() as f32 * CELL_M;
+    let pivot = Vector::new(cx.clamp(x0, x1) * CELL_M, cy.clamp(y0, y1) * CELL_M, z);
+    // About +y, +x goes down; about +x, +y goes up.
+    let turn = if axis == 0 { Vector::new(0.0, sign as f32, 0.0) } else { Vector::new(-(sign as f32), 0.0, 0.0) };
+    Some((pivot, turn))
+}
+
+/// Whether the balance rule holds a piece lying in `cells` (its real
+/// pose, `pose`; its own cells `piece`): something solid under one of its
+/// cells, and it doesn't tip; or, nothing under it, wedged on its real pose
+/// (see [`wedged_on_pose`]).
+fn holds_at(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, resting: &std::collections::BTreeSet<[usize; 3]>, cells: &[([usize; 3], i64)], pose: &Pose, piece: &[([i32; 3], Cell)]) -> bool {
+    let solid = |q: [usize; 3]| resting.contains(&q) || { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.solid_mass().0 > 0 && !unheld.contains(&q) };
+    let own: Vec<[usize; 3]> = cells.iter().map(|c| c.0).collect();
+    let rests = own.iter().any(|q| q[2] > 0 && !own.contains(&[q[0], q[1], q[2] - 1]) && solid([q[0], q[1], q[2] - 1]));
+    (rests && tips_at(w, unheld, resting, cells).is_none()) || (!rests && wedged_on_pose(w, &solid, pose, piece))
+}
+
+/// Whether a body with nothing under it is wedged between solid cells on
+/// opposite sides, judged on its real pose. Only a body more than
+/// `MAX_SNAP` off square (one that sleeps where it lies) can be: a piece in
+/// the grid, or one about to square up into it, is axis-aligned, and
+/// between vertical walls it drops straight down unless something is under
+/// it (flat side contacts press into neither wall). A tilted body spanning
+/// the gap touches each wall with a corner: along x or y, its outermost
+/// corners each within 1 cm of a wall face with solid beyond, its centre of
+/// mass between them, and the line between those two corners rising
+/// across the gap within the friction cone (at most μ per unit across, μ
+/// as in [`crate::structure::FRICTION`]): the walls' push on those corners
+/// turns it against them, and friction there carries its weight. Past the
+/// cone, or with the corners at one height, it slides down between them.
+fn wedged_on_pose(w: &World, solid: &dyn Fn([usize; 3]) -> bool, pose: &Pose, piece: &[([i32; 3], Cell)]) -> bool {
+    if piece.is_empty() || square(pose, piece).1 <= MAX_SNAP { return false }
+    // Its collider boxes' corners and its centre of mass, in cells.
+    let ext = [0usize, 1].map(|a| piece.iter().map(|(o, _)| o[a]).max().unwrap() as f32 + 1.0);
+    let size = [CELL_M - 2.0 * INSET / ext[0], CELL_M - 2.0 * INSET / ext[1], CELL_M];
+    let mut corners: Vec<Vector> = Vec::with_capacity(piece.len() * 8);
+    let (mut com, mut m) = (Vector::ZERO, 0f32);
+    for (o, c) in piece {
+        for k in 0..8 {
+            let d = [(k & 1) as f32, ((k >> 1) & 1) as f32, ((k >> 2) & 1) as f32];
+            let local = Vector::new(INSET + (o[0] as f32 + d[0]) * size[0], INSET + (o[1] as f32 + d[1]) * size[1], (o[2] as f32 + d[2]) * size[2]);
+            corners.push(*pose * local / CELL_M);
+        }
+        let cm = (c.solid_mass().0 + c.water.0).max(0) as f32;
+        com += cm * (*pose * Vector::new((o[0] as f32 + 0.5) * CELL_M, (o[1] as f32 + 0.5) * CELL_M, (o[2] as f32 + 0.5) * CELL_M) / CELL_M);
+        m += cm;
+    }
+    if m <= 0.0 { return false }
+    let com = com / m;
+    let dims = [w.nx as i64, w.ny as i64, w.nz as i64];
+    // The cell just past a wall face `f` along `a` (on the `side`), level
+    // with corner `p` (taken a hair toward its centre of mass).
+    let beyond = |p: Vector, a: usize, f: f32, side: i64| -> bool {
+        let q = p + (com - p).normalize_or_zero() * 0.01;
+        let mut c = [q.x.floor() as i64, q.y.floor() as i64, q.z.floor() as i64];
+        c[a] = f as i64 + if side < 0 { -1 } else { 0 };
+        (0..3).all(|i| c[i] >= 0 && c[i] < dims[i]) && solid(c.map(|v| v as usize))
+    };
+    let (mu_n, mu_d) = crate::structure::FRICTION;
+    for a in 0..2 {
+        let lo = *corners.iter().min_by(|p, q| p[a].total_cmp(&q[a])).unwrap();
+        let hi = *corners.iter().max_by(|p, q| p[a].total_cmp(&q[a])).unwrap();
+        let (fl, fh) = (lo[a].round(), hi[a].round());
+        if (lo[a] - fl).abs() > 0.1 || (hi[a] - fh).abs() > 0.1 || fh - fl < 1.0 { continue }
+        if !(com[a] > fl && com[a] < fh) { continue }
+        if !beyond(lo, a, fl, -1) || !beyond(hi, a, fh, 1) { continue }
+        let rise = (hi.z - lo.z).abs();
+        if rise > 0.05 && rise * mu_d as f32 <= mu_n as f32 * (fh - fl) { return true }
+    }
+    false
+}
+
+/// For a piece that tips about an edge along `axis` (from [`tips_at`]) but
+/// leans on something past friction: its highest contact on the side it
+/// tips toward, as the point its foot slides out about (the face of the
+/// solid cell it touches, at its cell's top).
+fn slide_pivot(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, resting: &std::collections::BTreeSet<[usize; 3]>, cells: &[([usize; 3], i64)], axis: Vector) -> Option<Vector> {
+    let solid = |q: [usize; 3]| resting.contains(&q) || { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.solid_mass().0 > 0 && !unheld.contains(&q) };
+    let own: std::collections::BTreeSet<[usize; 3]> = cells.iter().map(|c| c.0).collect();
+    // About +y, +x goes down (it tips toward +x); about +x, +y goes up (toward −y).
+    let (a, sign) = if axis.y.abs() > 0.5 { (0usize, if axis.y > 0.0 { 1i64 } else { -1 }) } else { (1usize, if axis.x > 0.0 { -1i64 } else { 1 }) };
+    let n = [w.nx, w.ny][a] as i64;
+    let mut best: Option<[usize; 3]> = None;
+    for p in &own {
+        let v = p[a] as i64 + sign;
+        if v < 0 || v >= n { continue }
+        let mut q = *p;
+        q[a] = v as usize;
+        if own.contains(&q) || !solid(q) { continue }
+        if best.is_none_or(|b| p[2] > b[2]) { best = Some(*p) }
+    }
+    let p = best?;
+    let mut at = [(p[0] as f32 + 0.5) * CELL_M, (p[1] as f32 + 0.5) * CELL_M, (p[2] as f32 + 1.0) * CELL_M];
+    at[a] = (p[a] as f32 + if sign > 0 { 1.0 } else { 0.0 }) * CELL_M;
+    Some(Vector::new(at[0], at[1], at[2]))
+}
+
+/// A settling piece squared up: its rotation snapped to the nearest
+/// quarter turn (of the 24, the one whose matrix is nearest its own, by
+/// trace), and its cells, turned by it exactly, as offsets of one block
+/// (cells, from its first cell's corner; the caller picks where the block
+/// goes). Also how far it was turned to square, rad.
+fn square(pose: &Pose, cells: &[([i32; 3], Cell)]) -> (Vec<[i64; 3]>, f32) {
+    let r = pose.rotation;
+    let m = [r * Vector::X, r * Vector::Y, r * Vector::Z]; // columns
+    let mut best = (f32::MIN, [[0i64; 3]; 3]);
+    for perm in [[0usize, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        for signs in 0..8 {
+            let s = [if signs & 1 == 0 { 1i64 } else { -1 }, if signs & 2 == 0 { 1 } else { -1 }, if signs & 4 == 0 { 1 } else { -1 }];
+            // Column j of the candidate: s[j] along axis perm[j].
+            let mut q = [[0i64; 3]; 3];
+            for j in 0..3 { q[perm[j]][j] = s[j] }
+            let det = q[0][0] * (q[1][1] * q[2][2] - q[1][2] * q[2][1]) - q[0][1] * (q[1][0] * q[2][2] - q[1][2] * q[2][0]) + q[0][2] * (q[1][0] * q[2][1] - q[1][1] * q[2][0]);
+            if det != 1 { continue }
+            let trace: f32 = (0..3).map(|j| { let c = m[j]; s[j] as f32 * [c.x, c.y, c.z][perm[j]] }).sum();
+            if trace > best.0 { best = (trace, q) }
+        }
+    }
+    let (trace, q) = best;
+    let snap = ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos();
+    // Each cell's centre, doubled (odd integers), turned; back to a cell.
+    let block: Vec<[i64; 3]> = cells.iter().map(|(off, _)| {
+        let c = [2 * off[0] as i64 + 1, 2 * off[1] as i64 + 1, 2 * off[2] as i64 + 1];
+        let t = [0usize, 1, 2].map(|i| (0..3).map(|j| q[i][j] * c[j]).sum::<i64>());
+        t.map(|v| (v - 1).div_euclid(2))
+    }).collect();
+    (block, snap)
+}
+
+/// Whether a sleeping piece, or what it touches, is hot enough to burn:
+/// one of its cells at ignition (its surface), or lit or flaming; or a lit
+/// or flaming grid cell where one of them lies or beside it.
+fn hot(w: &World, p: &Piece) -> bool {
+    let subs = &w.subs;
+    if p.cells.iter().any(|(_, c)| c.lit || c.flame.0 != 0 || ((c.solid[crate::cell::VOLATILE].0 > 0 || c.solid[crate::cell::CHAR].0 > 0) && c.surface_temperature(subs) >= crate::chem::IGNITION)) { return true }
+    let Some(a) = p.asleep.as_ref() else { return false };
+    a.map.iter().any(|q| [[0i64, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().any(|d| {
+        let r = [q[0] as i64 + d[0], q[1] as i64 + d[1], q[2] as i64 + d[2]];
+        if !w.inside(r[0], r[1], r[2]) { return false }
+        let c = w.get(r[0] as usize, r[1] as usize, r[2] as usize);
+        c.lit || c.flame.0 != 0
+    }))
+}
+
+/// Heat a sleeping cell exchanges with the cell it lies in, per exposed
+/// face (none of its own piece beside it), per mK of difference, µJ: 16
+/// W/m²K (still air, 10, and thermal radiation at room temperature,
+/// linearised, 6) on a 10 cm face for a 50 ms tick.
+const EXCHANGE_PER_FACE: i64 = 8;
+
+/// A sleeping piece's cells exchange heat and pore gas with the grid cells
+/// they lie in: their surface with the cell's gas (convection and
+/// radiation, by exposed face), their surface with their core, and their
+/// pore gas with the cell's gas by volume; each move at most a quarter of
+/// what would even the two out, so nothing overshoots. Pairwise, so the
+/// books stay exact.
+fn exchange(w: &mut World, p: &mut Piece, skip: &std::collections::BTreeSet<[usize; 3]>) {
+    let Some(a) = p.asleep.as_ref() else { return };
+    let map = a.map.clone();
+    let own: std::collections::BTreeSet<[usize; 3]> = map.iter().copied().collect();
+    let subs = w.subs.clone();
+    for (k, g) in map.iter().enumerate() {
+        if w.try_idx(g[0], g[1], g[2]).is_none() || skip.contains(g) { continue }
+        let mut gc = *w.get(g[0], g[1], g[2]);
+        if gc.substance != NONE && gc.solid_mass().0 > 0 { continue }
+        let bc = &mut p.cells[k].1;
+        // Surface with the cell's gas.
+        let faces = [[1i64, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().filter(|d| { let r = [g[0] as i64 + d[0], g[1] as i64 + d[1], g[2] as i64 + d[2]]; r.iter().any(|v| *v < 0) || !own.contains(&r.map(|v| v as usize)) }).count() as i64;
+        let (cs, cg) = (bc.skin_capacity(&subs).0, gc.gas_capacity().0);
+        if cs > 0 && cg > 0 && faces > 0 {
+            let dt = (bc.surface_temperature(&subs).0 - gc.gas_temperature().0) as i128;
+            // (Capacities in nJ/K, temperatures in mK: µJ = C × T / 10⁶.)
+            let cap = dt.abs() * cs.min(cg) as i128 / 4 / 1_000_000;
+            let q = (EXCHANGE_PER_FACE as i128 * faces as i128 * dt).clamp(-cap, cap) as i64;
+            bc.skin.0 -= q;
+            gc.energy.0 += q;
+        }
+        // Surface with core.
+        let cc = bc.core_capacity(&subs).0;
+        if cs > 0 && cc > 0 {
+            let dt = (bc.surface_temperature(&subs).0 - bc.solid_temperature(&subs).0) as i128;
+            let q = (dt * cs.min(cc) as i128 / 8 / 1_000_000) as i64;
+            bc.skin.0 -= q;
+            bc.solid_energy.0 += q;
+        }
+        // Pore gas with the cell's gas: each gas carries its own heat,
+        // c_v × T at the temperature of the gas it leaves, and vapour its
+        // latent heat L₀ too (as the gas's energy is made up: see
+        // `Cell::gas_temperature`), so neither side's temperature moves.
+        let (vb, vg) = (bc.gas_volume_ml(&subs) as i128, gc.gas_volume_ml(&subs) as i128);
+        if vb > 0 && vg > 0 {
+            let (tb, tg) = (bc.gas_temperature(), gc.gas_temperature());
+            let mut e = Energy(0);
+            for k in 0..bc.gas.len() {
+                let (b, g) = (bc.gas[k].0 as i128, gc.gas[k].0 as i128);
+                let d = ((b * vg - g * vb) / (vb + vg) / 8) as i64;
+                if d == 0 { continue }
+                bc.gas[k].0 -= d;
+                gc.gas[k].0 += d;
+                let t = if d > 0 { tb } else { tg };
+                e += (Mass(d) * crate::substance::GAS_SPECIFIC_HEAT[k]) * t;
+                if k == crate::substance::Gas::Vapour as usize { e += Mass(d) * crate::substance::LATENT_HEAT_VAPOUR }
+            }
+            bc.energy -= e;
+            gc.energy += e;
+        }
+        w.set(g[0], g[1], g[2], gc);
+    }
 }

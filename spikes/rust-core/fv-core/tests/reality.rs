@@ -175,8 +175,12 @@ fn puddle_in_wind(sky: Sky, roof: bool, wind: Option<[i64; 2]>, warm: u64, measu
     for z in 0..PUDDLE_Z { for y in 0..16 { for x in 0..16 { w.set(x, y, z, stone) } } }
     if roof {
         // A stone roof 30 cm up over the whole box: the low sun reaches the
-        // ground under it only near the box's edges.
+        // ground under it only near the box's edges. It stands on a stone
+        // post at each corner, all bonded (a lone stone falls): no sunlight
+        // reaches the puddle under it with the posts or without them.
         for y in 0..16 { for x in 0..16 { w.set(x, y, PUDDLE_Z + 3, stone) } }
+        for (x, y) in [(0usize, 0usize), (15, 0), (0, 15), (15, 15)] { for z in PUDDLE_Z..PUDDLE_Z + 3 { w.set(x, y, z, stone) } }
+        fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
     }
     for c in w.cells.iter_mut() { if c.substance == NONE { humidify(c, air, &subs) } }
     let mut outside = w.outside_air;

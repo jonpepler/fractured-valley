@@ -25,6 +25,13 @@ pub enum Command {
     Gas { x: u16, y: u16, z: u16, mass: Mass },
 }
 
+/// Why an edit was refused ([`Sim::place`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Solid matter where a piece lies.
+    PieceThere,
+}
+
 /// What a [`Sim::cells_hook`] must bring up to date in the CPU's copy of
 /// the world before the CPU reads it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -157,6 +164,22 @@ impl Sim {
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
         sim
+    }
+
+    /// Puts `cell` at (x, y, z), an edit between ticks (the caller books
+    /// what it adds or takes away, as with `World::set`). Solid matter is
+    /// refused where a piece lies, falling or asleep, or any of its colliders
+    /// reaches into the cell (`Bodies::reaches`): two solids in one
+    /// place is impossible matter. Nothing is written then.
+    pub fn place(&mut self, x: usize, y: usize, z: usize, cell: crate::cell::Cell) -> Result<(), Refused> {
+        let solid = cell.substance != crate::substance::NONE && cell.solid_mass().0 > 0;
+        if solid && !self.bodies.pieces.is_empty() && (self.bodies.occupied(&self.world).contains(&[x, y, z]) || self.bodies.reaches([x, y, z])) { return Err(Refused::PieceThere) }
+        // Solid matter put or taken away changes Rapier's ground: it is
+        // built again before the next step moves a piece.
+        let was = { let c = self.world.get(x, y, z); c.substance != crate::substance::NONE && c.solid_mass().0 > 0 };
+        self.world.set(x, y, z, cell);
+        if solid || was { self.bodies.dirty = true }
+        Ok(())
     }
 
     pub fn schedule(&mut self, s: Scheduled) {
@@ -308,12 +331,20 @@ impl Sim {
             // What holds things up; whatever came loose starts to fall.
             if w.tick % self.structure_every == 0 {
                 if let Some(h) = self.cells_hook.as_mut() { h(w, &mut self.light, Need::Cells) }
-                let report = structure::settle(w);
+                self.bodies.forget_changed(w);
+                let bodies = &self.bodies;
+                let resting = bodies.sleeping_cells();
+                let report = structure::settle_full(w, None, None, Some(&|c: &[[usize; 3]]| bodies.is_settled(c)), Some(&|q: [usize; 3]| resting.contains(&q)));
+                { let u: std::collections::BTreeSet<[usize; 3]> = report.unheld.iter().copied().collect(); if u != self.bodies.unheld { self.bodies.unheld = u; self.bodies.dirty = true } }
+                if !report.broke.is_empty() { let at: Vec<[usize; 3]> = report.broke.iter().map(|b| b.0).collect(); self.bodies.forget_chain(&at) }
+                self.bodies.propped += report.propped as u64;
+                self.bodies.record_only += report.record_only as u64;
                 let mut tally = Default::default();
-                for piece in &report.loose { if !self.bodies.keep_resting(w, piece) { self.bodies.detach(w, piece, &mut tally) } }
+                for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
                 self.books.record(&tally);
             }
-            if self.bodies.in_flight() { if let Some(h) = self.cells_hook.as_mut() { h(w, &mut self.light, Need::Cells) } }
+            // Pieces in flight read the cells; sleeping ones exchange heat and gas with them.
+            if !self.bodies.pieces.is_empty() { if let Some(h) = self.cells_hook.as_mut() { h(w, &mut self.light, Need::Cells) } }
             self.bodies.step(w, &mut self.books);
         });
         for t in &w.tallies { self.books.record(t) }
@@ -364,7 +395,9 @@ impl Sim {
                 // Structure over the windows; what comes loose falls in the
                 // world itself (in the box's own coordinates, so the windows
                 // may move while pieces fall).
+                self.bodies.forget_changed(w);
                 let mut loose = Vec::new();
+                let (mut unheld, mut propped, mut record_only, mut checked, mut broke_at) = (std::collections::BTreeSet::new(), 0u64, 0u64, false, Vec::<[usize; 3]>::new());
                 for (i, wb) in wws.iter_mut().enumerate() {
                     let wb = wb.as_mut().unwrap();
                     let ww = &mut wb.world;
@@ -377,12 +410,27 @@ impl Sim {
                         let lvr: &crate::levels::Levels = &lv;
                         let floor = |x: usize, y: usize| lvr.floor_below(wr, x + o[0], y + o[1], o[2], None);
                         let floor: Option<&dyn Fn(usize, usize) -> bool> = if o[2] == 0 { None } else { Some(&floor) };
-                        loose.extend(structure::settle_with(ww, Some(&fixed), floor).loose.into_iter().map(|piece| piece.into_iter().map(|p| [p[0] + o[0], p[1] + o[1], p[2] + o[2]]).collect::<Vec<_>>()));
+                        let bodies = &self.bodies;
+                        let settled = |c: &[[usize; 3]]| { let g: Vec<[usize; 3]> = c.iter().map(|p| [p[0] + o[0], p[1] + o[1], p[2] + o[2]]).collect(); bodies.is_settled(&g) };
+                        let resting: std::collections::BTreeSet<[usize; 3]> = bodies.sleeping_cells().into_iter().filter_map(|p| (p[0] >= o[0] && p[1] >= o[1] && p[2] >= o[2]).then(|| [p[0] - o[0], p[1] - o[1], p[2] - o[2]])).collect();
+                        let report = structure::settle_full(ww, Some(&fixed), floor, Some(&settled), Some(&|q: [usize; 3]| resting.contains(&q)));
+                        unheld.extend(report.unheld.iter().map(|p| [p[0] + o[0], p[1] + o[1], p[2] + o[2]]));
+                        broke_at.extend(report.broke.iter().map(|b| [b.0[0] + o[0], b.0[1] + o[1], b.0[2] + o[2]]));
+                        propped += report.propped as u64;
+                        record_only += report.record_only as u64;
+                        checked = true;
+                        loose.extend(report.loose.into_iter().map(|piece| piece.into_iter().map(|p| [p[0] + o[0], p[1] + o[1], p[2] + o[2]]).collect::<Vec<_>>()));
                     }
                     for t in &ww.tallies { self.books.record(t) }
                     lv.window_back(w, wb, i);
                 }
                 self.window_boxes = wws;
+                if !broke_at.is_empty() { self.bodies.forget_chain(&broke_at) }
+                if checked {
+                    if unheld != self.bodies.unheld { self.bodies.unheld = unheld; self.bodies.dirty = true }
+                    self.bodies.propped += propped;
+                    self.bodies.record_only += record_only;
+                }
                 // A loose piece holding cells of coarse bricks waits until
                 // those bricks are refined (at the next coarse step's end).
                 let b = crate::world::B;
@@ -392,7 +440,7 @@ impl Sim {
                 lv.refine_soon.extend(soon);
                 lv.deferred += wait.len() as u64;
                 let mut tally = Default::default();
-                for piece in &loose { if !self.bodies.keep_resting(w, piece) { self.bodies.detach(w, piece, &mut tally) } }
+                for piece in &loose { self.bodies.detach(w, piece, &mut tally) }
                 self.books.record(&tally);
                 self.bodies.step(w, &mut self.books);
                 // Where pieces are, and below them, stays (or becomes) refined.
@@ -407,12 +455,28 @@ impl Sim {
         });
         timed!(self, 5, {
             if w.tick % self.structure_every == 0 {
-                let report = structure::settle(w);
+                self.bodies.forget_changed(w);
+                let bodies = &self.bodies;
+                let resting = bodies.sleeping_cells();
+                let report = structure::settle_full(w, None, None, Some(&|c: &[[usize; 3]]| bodies.is_settled(c)), Some(&|q: [usize; 3]| resting.contains(&q)));
+                { let u: std::collections::BTreeSet<[usize; 3]> = report.unheld.iter().copied().collect(); if u != self.bodies.unheld { self.bodies.unheld = u; self.bodies.dirty = true } }
+                if !report.broke.is_empty() { let at: Vec<[usize; 3]> = report.broke.iter().map(|b| b.0).collect(); self.bodies.forget_chain(&at) }
+                self.bodies.propped += report.propped as u64;
+                self.bodies.record_only += report.record_only as u64;
                 let mut tally = Default::default();
-                for piece in &report.loose { if !self.bodies.keep_resting(w, piece) { self.bodies.detach(w, piece, &mut tally) } }
+                for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
                 self.books.record(&tally);
             }
+            // A sleeping piece in a coarse brick doesn't exchange with it
+            // until the brick is refined (`hold`, at the coarse step's end).
+            let b = crate::world::B;
+            self.bodies.no_exchange = self.bodies.sleeping_cells().into_iter().filter(|q| lv.is_coarse_key([(q[0] / b) as i32, (q[1] / b) as i32, (q[2] / b) as i32])).collect();
             self.bodies.step(w, &mut self.books);
+            // Where sleeping pieces are, and below them, stays (or becomes)
+            // refined: they exchange heat and gas with their cells. (Pieces
+            // in flight touch no cells; landing, they write their cells
+            // whole, coarse brick or not.)
+            lv.hold = self.bodies.sleeping_cells().into_iter().collect();
         });
         }
         for t in &w.tallies { self.books.record(t) }
@@ -444,8 +508,13 @@ impl Sim {
             for v in pos.iter().chain(rot.iter()) { h.u64(v.to_bits() as u64) }
             h.cell(c);
         }
-        // Pieces accepted as resting (none: the hash as it always was).
-        for rest in &self.bodies.resting {
+        // Sleeping pieces' maps (none: the hash as it always was).
+        for p in self.bodies.pieces.iter() { if let Some(a) = p.asleep.as_ref() { h.u64(p.heat_blocked as u64); h.u64(p.id); h.u64(p.tips as u64); h.u64(p.gravity_work as u64); h.u64(p.start_z.to_bits() as u64); for q in &a.map { for v in q { h.u64(*v as u64) } } for (q, sub, m) in &a.support { for v in q { h.u64(*v as u64) } h.u64(*sub as u64); h.u64(*m as u64) } } }
+        // Cells the structure check found nothing holds (none: the hash as
+        // it always was).
+        for q in &self.bodies.unheld { for v in q { h.u64(*v as u64) } }
+        // Settled pieces (none: the hash as it always was).
+        for rest in &self.bodies.settled {
             h.u64(rest.around);
             for p in &rest.cells { for v in p { h.u64(*v as u64) } }
         }

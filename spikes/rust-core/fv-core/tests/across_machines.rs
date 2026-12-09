@@ -51,7 +51,11 @@ fn loose_hash(loose: &[Vec<[usize; 3]>]) -> u64 {
 }
 
 const LOOSE: u64 = 0xee68_2399_9aa5_b261;
-const LANDED: u64 = 0x66fc_dbb1_0ac5_b808;
+// (Gap B: pieces collide as boxes 4 mm in from their cells' sides, over mirrored
+// ground past the box's sides; they settle squared up into the grid as a
+// block, or fall asleep where the rule holds them; and the settled pieces
+// and sleeping pieces are in the hash.)
+const LANDED: u64 = 0xc7c8_8c4e_489a_b0fe;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
