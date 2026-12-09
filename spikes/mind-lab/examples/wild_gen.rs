@@ -18,7 +18,11 @@
 //! days of energy at rest), with the hours a person; then the same summed by year and season
 //! (by each month's middle day: spring from day 10 of the year, summer from 95, autumn from 185,
 //! winter from 265), and births blocked by year.
-//! `cargo run --release --example wild_gen -- RUN_DIR`
+//! Note 15: with `--baseline`, the first checkpoint is a baseline only: it makes no row and adds
+//! nothing to the season and year sums, so a month file made from two checkpoints (the trial
+//! watcher's) has one true row and true season and year sums. Without it, every checkpoint makes a
+//! row, the first counting from day 0 (a whole run's directory).
+//! `cargo run --release --example wild_gen -- RUN_DIR [--baseline]`
 use fv_mind_lab::wild::save::load;
 use fv_mind_lab::wild::sim::{belief_gap, Sim};
 use fv_mind_lab::wild::world::{What, ADULT_D, BIRTH_FAT};
@@ -86,13 +90,26 @@ fn main() {
     let mut prev_blocked: Option<u32> = None;
     let mut by_season: std::collections::BTreeMap<(u32, usize), [f64; 4]> = Default::default();
     let mut blocked_year: std::collections::BTreeMap<u32, u64> = Default::default();
-    for (day, path) in &cks {
+    // (Note 15: `--baseline`: the first checkpoint is a baseline only.)
+    let base_first = std::env::args().skip(2).any(|a| a == "--baseline") && cks.len() >= 2;
+    for (k, (day, path)) in cks.iter().enumerate() {
         // (Note 14: one loaded run at a time, for memory in long runs.)
         drop(last.take());
         let bytes = std::fs::read(path).unwrap();
         let s = load(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display())).sim;
         drop(bytes);
         let x = &s.w.ext3;
+        if base_first && k == 0 {
+            prev = Some(snap(&s, cpu_at.get(day).copied().unwrap_or(0.0)));
+            prev_day = *day;
+            prev_alive = (0..s.folk.len()).filter(|&i| s.w.bodies[i].alive).count();
+            if s.w.sw.wstats { prev4 = Some(s.w.ext4.clone()); }
+            deaths_seen = x.deaths.len().min(s.w.ext4.died_at.len()); deaths_seen8 = deaths_seen;
+            prev9 = Some(s.w.x9.clone()); prev13 = Some(s.x13.clone()); prev_blocked = Some(x.blocked);
+            for b in &x.births { if !gen.contains_key(&b.uid) { let g = gen.get(&b.mother).copied().unwrap_or(0) + 1; gen.insert(b.uid, g); } }
+            last = Some(s);
+            continue;
+        }
         let d0 = prev_day;
         let wd = |d: u32| d >= d0 + (s.w.day() - s.day()) && d < *day + (s.w.day() - s.day());
         let alive: Vec<usize> = (0..s.folk.len()).filter(|&i| s.w.bodies[i].alive).collect();

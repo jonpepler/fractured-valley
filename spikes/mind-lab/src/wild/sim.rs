@@ -167,6 +167,9 @@ impl Setup {
                 "sight5" => s.sw.sight5 = true,
                 "floor5" => { s.sw.floor5 = true; s.bridge.floor5 = true; }
                 "hstats" => s.sw.hstats = true,
+                "carry2" => { s.sw.carry2 = true; s.bridge.carry2 = true; }
+                "shore5" => { s.sw.shore5 = true; s.bridge.shore5 = true; }
+                "blocked2" => s.sw.blocked2 = true,
                 "floor4" => { s.sw.floor4 = true; s.bridge.floor4 = true; }
                 "floor3" => s.bridge.floor3 = true,
                 "orphans" => s.sw.orphans = true,
@@ -472,12 +475,28 @@ pub fn trial2(name: &str) -> Option<String> {
     let extra = match name { "T2-base" => "", "T2-think" => "+clear", "T2-grownull" => "+grownull", "T2-shadow" => "+nopush+nocue", _ => return None };
     Some(format!("{}{extra}", r11()))
 }
+/// Note 15, the fixes the review of note 14 asked for before the 20-year trials, none in the
+/// mind: `carry2` (water carriers take water to their own village's store; a labelled practice),
+/// `shore5` (a walk to a lake arrives at that lake's water, and the course hold gives way to a
+/// nearer drink or meal for the same need; the action layer and scaffolding) and `blocked2`
+/// (a birth with no free slot counts once a birth gap; the births rule's measure). **R12** is
+/// R11 + these; `R12C` on the coarse tick. R11 keeps its meaning.
+pub const FIXES15: &str = "range6+shore4+floor3+range7+range8+heal2+store4+range9+open4+floor4+store5+yield5+range10+sight5+floor5+hstats+carry2+shore5+blocked2";
+pub fn r12() -> String { format!("{}+{FIXES15}+cap242", r8b()) }
+pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
+/// Note 15, the 20-year trials rebuilt on R12 (the `T-` names keep R10B, the `T2-` names R11):
+/// **T3-base** is R12; **T3-think**, **T3-grownull** and **T3-shadow** add what `T-think`,
+/// `T-grownull` and `T-shadow` add to R10B.
+pub fn trial3(name: &str) -> Option<String> {
+    let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue", _ => return None };
+    Some(format!("{}{extra}", r12()))
+}
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), "R10" => r10(), "R10C" => r10_coarse(), "R10B" => r10b(), "R10BC" => r10b_coarse(), "R11" => r11(), "R11C" => r11_coarse(), t => match trial(t).or_else(|| trial2(t)) { Some(m) => m, None => return label.to_string() } };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), "R10" => r10(), "R10C" => r10_coarse(), "R10B" => r10b(), "R10BC" => r10b_coarse(), "R11" => r11(), "R11C" => r11_coarse(), "R12" => r12(), "R12C" => r12_coarse(), t => match trial(t).or_else(|| trial2(t)).or_else(|| trial3(t)) { Some(m) => m, None => return label.to_string() } };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 
@@ -732,7 +751,9 @@ impl Sim {
             if self.w.bodies[i].alive && self.folk[i].mental.ext.job == bridge::JOB_CHILD && self.w.adult(i) { self.come_of_age(i); }
         }
         for m in self.w.births_due() {
-            let Some(slot) = self.w.free_slot() else { self.w.ext3.blocked += 1; continue };
+            // (`blocked2`: a birth with no free slot is her birth lost: she waits `BIRTH_GAP` as after
+            // a birth, so `blocked` counts births lost, not every day's draw.)
+            let Some(slot) = self.w.free_slot() else { self.w.ext3.blocked += 1; if self.w.sw.blocked2 { self.w.ext3.last_birth[m] = day as i32; } continue };
             self.birth(m, slot);
         }
     }

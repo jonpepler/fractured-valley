@@ -350,8 +350,19 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// - `hstats` (a measure, never read by a mind): person-ticks of felt hunger at
     ///   `HUNGER_EXPOSED` and `HUNGER_SEVERE` and of reserves under `LEAN_H` hours, by village
     ///   (`Ext13`), for per-season hunger exposure.
-    pub yield5: bool, pub range10: bool, pub sight5: bool, pub floor5: bool, pub hstats: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false } } }
+    pub yield5: bool, pub range10: bool, pub sight5: bool, pub floor5: bool, pub hstats: bool,
+    /// Note 15 (R12, the review of note 14; each off by default and hashed only when on):
+    /// - `carry2` (a labelled practice, 12.39): see `bridge::BridgeCfg::carry2`;
+    /// - `shore5` (with `shore4`; the action layer and scaffolding): a drink or wash at a lake's
+    ///   place is done at the lake: once the body stands in a land patch beside a water patch of
+    ///   that same lake (`lakes_lab`), it walks straight to the water there and, within `SHORE5_M`
+    ///   of it, drinks or washes (`World::lake_side`), not on to the lake's far place round a bay;
+    ///   see `bridge::BridgeCfg::shore5` for the course hold and for walks to a lake to drink;
+    /// - `blocked2` (the births rule's measure): a birth that finds no free person slot counts as
+    ///   her birth for the gap (`last_birth` is set), so `Ext3::blocked` counts births lost, at most
+    ///   one a woman each `BIRTH_GAP`, not every day's draw.
+    pub carry2: bool, pub shore5: bool, pub blocked2: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -369,7 +380,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f)] { if on { tag.hash(h); } }
     }
 }
 
@@ -695,6 +706,10 @@ pub const HUNGER_EXPOSED: i32 = 600;
 pub const HUNGER_SEVERE: i32 = 900;
 /// Note 14 (`hstats`): a body with less energy than this many hours at rest is lean (20 days).
 pub const LEAN_H: i64 = 480;
+/// Note 15 (`shore5`): within this many metres of a lake's water, a drink or wash at that lake's
+/// place is done: as near as a lake's place (a shore patch's centre,
+/// half a patch from the water) stands to its water, and within reach of that.
+pub const SHORE5_M: i64 = PATCH as i64 / 2 + REACH as i64;
 /// Note 12 (`store4`): a load of nuts a storer carries home (kJ; about 2.4 kg of nuts, twice
 /// `NUT_LOAD`): with trees out to `sim::STORE4_TREES_M`, a trip is mostly walking, and foragers
 /// carry far more than 1.2 kg of nuts home (a basket or bag).
@@ -1865,6 +1880,11 @@ impl World {
     fn move_sub(&mut self, i: usize, _s: u64) -> i64 {
         let b = &self.bodies[i];
         if b.asleep || b.down() { return 0; }
+        // (`shore5`: a drink or wash at a lake's place, beside that lake: to the water here, and by
+        // it, done.)
+        let side = if self.sw.shore5 && self.sw.shore4 { self.lake_side(i) } else { None };
+        if let Some((_, _, d)) = side { if d <= SHORE5_M { self.at_shore[i] = true; return 0; } }
+        let b = &self.bodies[i];
         let (bx, by) = (b.x, b.y);
         let (goal, run): (Option<(i32, i32)>, bool) = match b.act {
             Act::Walk { bearing: br, secs } => { if secs == 0 { (None, false) } else { let (dx, dy) = fixed::along(br as i32, 10_000); (Some((bx + dx as i32, by + dy as i32)), false) } }
@@ -1875,7 +1895,7 @@ impl World {
             Act::Flee { from, run } => { let (dx, dy) = fixed::along(from as i32 + 2048, 10_000); (Some((bx + dx as i32, by + dy as i32)), run) }
             _ => (None, false),
         };
-        let Some((gx, gy)) = goal else { return 0 };
+        let Some((gx, gy)) = side.map(|(x, y, _)| (x, y)).or(goal) else { return 0 };
         let tr = self.terrain.clone();
         // (`pace2`: a child's pace by its size.)
         let pace0 = if self.sw.pace2 { child_pace(b.pace, self.age(i)) } else { b.pace };
@@ -1886,7 +1906,7 @@ impl World {
         let mut step = pace * SUB as i64 / 1000 * if carrying { 85 } else { 100 } / 100;
         let (dx, dy) = ((gx - bx) as i64, (gy - by) as i64);
         let d = dist(dx, dy).max(1);
-        let near = match b.act { Act::WalkTo(_) => ARRIVE as i64, Act::Walk { .. } | Act::Flee { .. } => 0, _ => (REACH - 5) as i64 };
+        let near = if side.is_some() { SHORE5_M } else { match b.act { Act::WalkTo(_) => ARRIVE as i64, Act::Walk { .. } | Act::Flee { .. } => 0, _ => (REACH - 5) as i64 } };
         // Uphill is slower.
         let p0 = tr.patch_of(bx, by);
         let (ax, ay) = (bx as i64 + dx * step / d, by as i64 + dy * step / d);
@@ -1895,6 +1915,12 @@ impl World {
         step = step * 1000 / (1000 + climb * 60);
         if tr.water[p1] == 1 { step /= 2; }
         let step = step.min((d - near).max(0));
+        // (`shore5`: straight to the water beside me, if that step is clear.)
+        if side.is_some() && step > 0 {
+            let (sx, sy) = fixed::along(bearing(dx, dy), step);
+            let (nx, ny) = ((bx as i64 + sx) as i32, (by as i64 + sy) as i32);
+            if tr.water[tr.patch_of(nx, ny)] != 2 { return self.moved_to(i, bx, by, nx, ny); }
+        }
         // Lakes can't be walked into: try the way straight on, then turning further and further
         // either side until one is clear.
         let b0 = bearing(dx, dy);
@@ -2025,6 +2051,33 @@ impl World {
         let pk = tr.patch_of(self.places[k].x, self.places[k].y);
         if pk == p0 { return Some((k, vec![])); }
         way_round(tr, &self.land, p0, pk).map(|p| (k, p))
+    }
+    /// Note 15 (`shore5`): for a drink or wash at a lake's place, with the body
+    /// on a land patch beside a water patch of that same lake (side to side, as a lake's places
+    /// are put): the nearest point of that water and how far it is (m). `None`: not such an act,
+    /// or not beside that lake. Integers only.
+    fn lake_side(&self, i: usize) -> Option<(i32, i32, i64)> {
+        let b = &self.bodies[i];
+        let h = match b.act { Act::Drink(h) | Act::Wash(h) => h, _ => return None };
+        let Some(Target::Place(q)) = self.resolve(h) else { return None };
+        if !matches!(self.places[q].what, What::Lake(_)) || self.lakes_lab.is_empty() { return None; }
+        let tr = &self.terrain;
+        let p0 = tr.patch_of(b.x, b.y);
+        if tr.water[p0] == 2 { return None; }
+        let lake_of = |p: usize| { let (x, y) = (p as i32 % tr.w, p as i32 / tr.w); [(0, -1), (1, 0), (0, 1), (-1, 0)].iter().find_map(|&(dx, dy)| { let (nx, ny) = (x + dx, y + dy); (nx >= 0 && ny >= 0 && nx < tr.w && ny < tr.h && tr.water[tr.idx(nx, ny)] == 2).then(|| self.lakes_lab[tr.idx(nx, ny)]) }) };
+        let lake = lake_of(tr.patch_of(self.places[q].x, self.places[q].y))?;
+        let (x0, y0) = (p0 as i32 % tr.w, p0 as i32 / tr.w);
+        let mut best: Option<(i64, usize, i32, i32)> = None;
+        for (dx, dy) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+            let (nx, ny) = (x0 + dx, y0 + dy);
+            if nx < 0 || ny < 0 || nx >= tr.w || ny >= tr.h { continue; }
+            let k = tr.idx(nx, ny);
+            if tr.water[k] != 2 || self.lakes_lab[k] != lake { continue; }
+            let (px, py) = (b.x.clamp(nx * PATCH, nx * PATCH + PATCH - 1), b.y.clamp(ny * PATCH, ny * PATCH + PATCH - 1));
+            let d = dist((px - b.x) as i64, (py - b.y) as i64);
+            if best.is_none_or(|x| (d, k) < (x.0, x.1)) { best = Some((d, k, px, py)); }
+        }
+        best.map(|(d, _, px, py)| (px, py, d))
     }
     /// Note 11 (`shore4`): standing in the patch of `q`, the nearest place on my land of the lake I
     /// was sent to: walk straight to it within the patch (dry land: the patch is on my piece of

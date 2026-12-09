@@ -182,7 +182,28 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// does; and a walk to a cell is bound only to a thing there that stays put or doesn't move
     /// of itself (not a herd, a predator or a person), so a "walk to my spot" isn't led off after
     /// a moving herd.
-    pub floor5: bool }
+    pub floor5: bool,
+    /// Note 15 (`carry2`, the labelled practice of water carrying, 12.39; the review of note 14,
+    /// finding 1): water in the skin goes to the village's own store, the known store nearest
+    /// home in the mind's map (within `HOME_STORE` of it, as `tend_home` finds the hearth), never
+    /// the store last seen closest (`Known::secs`, how far it was when last seen, not now), which
+    /// could be another village's tens of kilometres off; with no such store known, the practice
+    /// leaves the mind's act alone. Whether the store is low is read from that store alone, for
+    /// fetching and for carriers joining the autumn store.
+    pub carry2: bool,
+    /// Note 15 (`shore5`, the action layer, with the world's `shore5`; the review of note 14,
+    /// finding 2): `floor4`'s course hold gives way to a new eat or drink for the same need (a
+    /// drink while the walk under way is to water; a meal while it is to food) whose target is
+    /// nearer in the mind's map than the walk's, and so does `onway`'s; while thirst is pressing
+    /// (`HUNT_THIRST`) and the greater need, a walk to a lake (the mind's, or one carried on) is a
+    /// walk to drink there; and drinking or washing at a
+    /// lake's place doesn't put me at that place (`touch`), since the world now does them
+    /// anywhere by that lake's water. (A walk that isn't to drink still arrives only at the place:
+    /// told it had arrived by water elsewhere, a mind that wasn't moved there walked on for ever.)
+    pub shore5: bool }
+/// Note 15 (`carry2`): the village's own store is the known store within this many metres of home
+/// in the mind's map (stores stand at the hut).
+pub const HOME_STORE: i64 = 2 * CELL;
 /// Note 12 (`floor4`): how much more pressing (needs, 0..1000) the other need must be to turn a
 /// desperate walk under way.
 pub const COURSE_MARGIN: i32 = 150;
@@ -434,12 +455,16 @@ impl Mental {
     }
 }
 
+/// Note 15 (`shore5`): a lake's look (water, size 4 or more: a lake, or a river's reach, which
+/// this also leaves out; both are drunk from along their banks).
+fn lakelike(l: &Look) -> bool { l.stuff == Stuff::Water && l.size >= 4 }
+
 /// Why a mind was woken (measures, `MStats::woken_by`).
 pub const W_SEEN: usize = 0; pub const W_HEARD: usize = 1; pub const W_NEED: usize = 2; pub const W_LIGHT: usize = 3; pub const W_DONE: usize = 4; pub const W_REFLEX: usize = 5; pub const W_GAP: usize = 6; pub const W_MIND: usize = 7;
 
 /// Take in a feed: update my map and my scene. Returns why I should think now (`None`: nothing
 /// calls for it), for the `Events` schedule.
-pub fn take_in(v: &mut Villager, f: &Feed) -> Option<usize> { take_in_with(v, f, false) }
+pub fn take_in(v: &mut Villager, f: &Feed) -> Option<usize> { take_in_with(v, f, false, false) }
 /// 12.38: count arrivals at places (familiar routes), for the arousal schedule.
 fn count_trips(v: &mut Villager, f: &Feed) {
     for o in &f.outcomes {
@@ -449,7 +474,9 @@ fn count_trips(v: &mut Villager, f: &Feed) {
         }
     }
 }
-pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool) -> Option<usize> {
+/// (`shore5`, note 15: drinking or washing at a lake's place doesn't put me there unless I see it
+/// within reach: the world does them anywhere by that lake's water.)
+pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool) -> Option<usize> {
     let i = v.p.i;
     let m = &mut v.mental;
     m.clock += f.felt_secs as u64;
@@ -471,7 +498,8 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool) -> Option<usize> {
         // Arriving at a known place, or eating, drinking or washing at it: I am there.
         for o in &f.outcomes {
             let h = match *o { Outcome::Arrived(h) | Outcome::Ate { h, .. } | Outcome::Drank { h, .. } | Outcome::Washed(h) | Outcome::Got { h, .. } | Outcome::Fed { h, .. } => h, _ => continue };
-            if let Some(k) = m.find(h) { let kn = &m.known[k]; if kn.fixed && kn.kind != NO_KIND { m.me = (kn.x, kn.y); } }
+            let at_lake = shore5 && matches!(*o, Outcome::Drank { .. } | Outcome::Washed(_));
+            if let Some(k) = m.find(h) { let kn = &m.known[k]; if kn.fixed && kn.kind != NO_KIND && !(at_lake && lakelike(&kn.look) && !(kn.view && kn.secs <= NEAR_S)) { m.me = (kn.x, kn.y); } }
         }
     }
     let me = m.me;
@@ -679,7 +707,7 @@ pub const NIGHT_WALK_MAX: u64 = 60 * CELL as u64;
 /// body's new act (`None`: carry on with what it is doing).
 pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     if v.mental.dead { return None; }
-    let why = take_in_with(v, f, cfg.touch);
+    let why = take_in_with(v, f, cfg.touch, cfg.shore5);
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }
     if cfg.refused || cfg.onway { note_refused(v, f, cfg); }
@@ -866,10 +894,16 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
         if let Some(k) = m.known.iter().filter(|k| k.view && k.kind == Kind::Water.k() && (k.secs as i64) <= CELL).min_by_key(|k| (k.secs, k.h)) { if f.body.dirt >= 100 && (!cfg.soak2 || f.air.temp_dc >= WASH_WARM) { act = Act::Wash(k.h); } }
     }
     // (`onway`: a bite or a drink out of reach doesn't turn back a walk under way.)
-    if cfg.onway { act = on_way(v, act, f); }
+    if cfg.onway { act = on_way(v, act, f, cfg.shore5); }
     // (`floor4`: a desperate walk under way is carried on.)
     // (`floor5`: never in place of (a)'s walk to a place's centre.)
-    if cfg.floor4 && !(cfg.floor5 && centre_walk) { act = hold_course(v, act, f, cfg.floor5); }
+    if cfg.floor4 && !(cfg.floor5 && centre_walk) { act = hold_course(v, act, f, cfg.floor5, cfg.shore5); }
+    // (`shore5`: while thirst is pressing and the greater need, a walk to a lake, the mind's or one
+    // carried on, is a walk to drink there, which the world does anywhere by that lake's water.)
+    if cfg.shore5 {
+        let m = &v.mental;
+        if let Act::WalkTo(h) = act { if m.needs[0] >= HUNT_THIRST && m.needs[0] >= m.needs[1] && m.find(h).is_some_and(|k| m.known[k].kind == Kind::Water.k() && lakelike(&m.known[k].look)) { act = Act::Drink(h); } }
+    }
     let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
     if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5); }
@@ -877,11 +911,13 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // at least half full, and hunters join the store; a hunter's practice still goes for a herd
     // close enough to stalk.)
     let joins = cfg.store3 && v.ext4.joins && match v.mental.ext.job {
+        // (`carry2`: by the village's own store alone.)
+        JOB_CARRIER if cfg.carry2 => f.body.water_ml == 0 && home_store(&v.mental).is_none_or(|k| v.mental.known[k].look.water.is_some_and(|x| x >= 500)),
         JOB_CARRIER => f.body.water_ml == 0 && v.mental.known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0).all(|k| k.look.water.is_some_and(|x| x >= 500)),
         JOB_HUNTER => true, _ => false };
     if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5))) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5); }
     // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
-    if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f, cfg.yield5); }
+    if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f, cfg.yield5, cfg.carry2); }
     if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5); }
     act = wander(v, act, f);
     // (`refused`: a walk the world refused lately is held back: the body stays.)
@@ -1052,7 +1088,9 @@ fn here_centre(v: &Villager) -> Option<(i32, i32)> {
 /// `COURSE_MARGIN`, or is to something else and thirst exceeds hunger by as much.
 /// (`five`, `floor5`: a walk on a bearing under way gives way to a walk, eat or drink to a thing,
 /// and otherwise turns as a walk to a thing other than water does; before, it never turned.)
-fn hold_course(v: &Villager, act: Act, f: &Feed, five: bool) -> Act {
+/// (`nearer`, `shore5`, note 15: a new eat or drink for the same need as the walk under way gives
+/// way to it when its target is nearer in my map than the walk's.)
+fn hold_course(v: &Villager, act: Act, f: &Feed, five: bool, nearer: bool) -> Act {
     let x = &v.ext5;
     let m = &v.mental;
     if !matches!(act, Act::Walk { .. } | Act::WalkTo(_) | Act::Eat(_) | Act::Drink(_)) { return act; }
@@ -1066,6 +1104,7 @@ fn hold_course(v: &Villager, act: Act, f: &Feed, five: bool) -> Act {
     if let Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) = act { if m.find(h).is_some_and(|k| m.known[k].view && m.known[k].secs <= NEAR_S) { return act; } }
     if five && matches!(x.going, Act::Walk { .. }) && matches!(act, Act::WalkTo(_) | Act::Eat(_) | Act::Drink(_)) { return act; }
     let to_water = match x.going { Act::WalkTo(g) | Act::Eat(g) | Act::Drink(g) => m.find(g).is_some_and(|k| m.known[k].look.stuff == Stuff::Water || m.known[k].kind == Kind::Water.k()), _ => false };
+    if nearer && nearer_same(v, act) { return act; }
     let turn = if to_water { m.needs[1] > m.needs[0] + COURSE_MARGIN } else { (matches!(x.going, Act::WalkTo(_) | Act::Eat(_)) || (five && matches!(x.going, Act::Walk { .. }))) && m.needs[0] > m.needs[1] + COURSE_MARGIN };
     if turn { return act; }
     x.going
@@ -1075,7 +1114,9 @@ fn hold_course(v: &Villager, act: Act, f: &Feed, five: bool) -> Act {
 /// body's reach (a walk to it), while the body is still on a walk or such an approach the mind
 /// chose before (it moved last tick, and nothing ended it): the body carries on, unless this is
 /// a drink, thirst is the greater need, and the walk under way isn't to water.
-fn on_way(v: &Villager, act: Act, f: &Feed) -> Act {
+/// (`nearer`, `shore5`, note 15: not when the eat or drink is for the same need as the walk under
+/// way and nearer, `nearer_same`.)
+fn on_way(v: &Villager, act: Act, f: &Feed, nearer: bool) -> Act {
     let x = &v.ext5;
     let (Act::Eat(h) | Act::Drink(h)) = act else { return act };
     if !x.mind_going || f.body.walked.secs == 0 { return act; }
@@ -1089,7 +1130,20 @@ fn on_way(v: &Villager, act: Act, f: &Feed) -> Act {
     if near { return act; }
     let to_water = match x.going { Act::WalkTo(g) | Act::Eat(g) | Act::Drink(g) => m.find(g).is_some_and(|k| m.known[k].look.stuff == Stuff::Water || m.known[k].kind == Kind::Water.k()), _ => false };
     if matches!(act, Act::Drink(_)) && m.needs[0] > m.needs[1] && !to_water { return act; }
+    if nearer && nearer_same(v, act) { return act; }
     x.going
+}
+
+/// Note 15 (`shore5`): is `act` an eat or drink for the same need as the walk under way (a drink
+/// while that walk is to water; a meal while it is to food: an eat, or a walk to something else
+/// while hunger is the greater need) whose target is nearer in my map than the walk's?
+fn nearer_same(v: &Villager, act: Act) -> bool {
+    let (m, x) = (&v.mental, &v.ext5);
+    let (Act::Eat(h) | Act::Drink(h), Act::WalkTo(g) | Act::Eat(g) | Act::Drink(g)) = (act, x.going) else { return false };
+    let to_water = m.find(g).is_some_and(|k| m.known[k].look.stuff == Stuff::Water || m.known[k].kind == Kind::Water.k());
+    let same = match act { Act::Drink(_) => to_water, _ => !to_water && (matches!(x.going, Act::Eat(_)) || (matches!(x.going, Act::WalkTo(_)) && m.needs[1] >= m.needs[0])) };
+    let far = |h: Handle| m.find(h).map(|k| dist(m.known[k].x - m.me.0, m.known[k].y - m.me.1));
+    matches!((same, far(h), far(g)), (true, Some(a), Some(b)) if a < b)
 }
 
 /// Note 07 (`wake2`, 12.44): does this mind know a way to meet the need that is closest to killing
@@ -1226,24 +1280,35 @@ pub const STORE4_LOAD_KJ: i32 = 60_000;
 /// and sleep come first.
 /// (`yield5`, note 14: while thirst or hunger is pressing and nothing is in hand to deliver, the
 /// mind's act stands, whatever it is.)
-fn carry_water(v: &mut Villager, act: Act, f: &Feed, yield5: bool) -> Act {
+/// (`carry2`, note 15: to the village's own store only, `home_store`, and low by it alone.)
+fn carry_water(v: &mut Villager, act: Act, f: &Feed, yield5: bool, carry2: bool) -> Act {
     if yield5 && (v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST) && f.body.water_ml == 0 { return act; }
     if !matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_) | Act::Wash(_)) { return act; }
     let m = &mut v.mental;
     let store = |k: &&Known| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0;
     let source = |k: &&Known| k.fixed && k.kind == Kind::Water.k() && k.look.size > 0 && k.look.water.is_some_and(|x| x > 0);
+    let own = if carry2 { home_store(m).map(|k| m.known[k].h) } else { None };
     if f.body.water_ml > 0 {
-        let Some(st) = m.known.iter().filter(store).min_by_key(|k| (k.secs, k.h)) else { return act };
+        let st = if carry2 { own.and_then(|h| m.find(h)).map(|k| &m.known[k]) } else { m.known.iter().filter(store).min_by_key(|k| (k.secs, k.h)) };
+        let Some(st) = st else { return act };
         m.stats.chores += 1;
         return if st.view && (st.secs as i64) <= 20 { Act::PutDown } else { Act::WalkTo(st.h) };
     }
     if f.light.level < 300 { return act; }
     if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= 20).filter(source).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return Act::PickUp(k.h); }
-    let low = m.known.iter().filter(store).all(|k| k.look.water.is_none_or(|x| x < 500));
+    let low = if carry2 { own.and_then(|h| m.find(h)).is_none_or(|k| m.known[k].look.water.is_none_or(|x| x < 500)) } else { m.known.iter().filter(store).all(|k| k.look.water.is_none_or(|x| x < 500)) };
     if act == Act::Stay && low {
         if let Some(k) = m.known.iter().filter(source).filter(|k| k.look.water.is_some_and(|x| x >= 300)).min_by_key(|k| (dist(k.x - m.me.0, k.y - m.me.1), k.h)) { m.stats.chores += 1; return Act::WalkTo(k.h); }
     }
     act
+}
+
+/// Note 15 (`carry2`): the village's own water store in my map: the known store (water, size 0)
+/// nearest home (`ORIGIN`), within `HOME_STORE` of it (index into `known`).
+fn home_store(m: &Mental) -> Option<usize> {
+    let home = (ORIGIN * CELL, ORIGIN * CELL);
+    m.known.iter().enumerate().filter(|(_, k)| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0 && dist(k.x - home.0, k.y - home.1) <= HOME_STORE)
+        .min_by_key(|(_, k)| (dist(k.x - home.0, k.y - home.1), k.h)).map(|(j, _)| j)
 }
 
 /// The hunting practice (a hand-written world-side rule, note 04, switch `hunters`; today's minds
