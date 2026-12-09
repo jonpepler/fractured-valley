@@ -164,7 +164,9 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// elsewhere (`hold_course`), unless it is to water and hunger has become the greater need by
     /// `COURSE_MARGIN`, or the other way round: a mind thinking every few minutes turned the body
     /// to and fro between two far places for hours.
-    pub floor4: bool }
+    pub floor4: bool,
+    /// Note 12 (`store5`): fire-tenders join the autumn store too, when the hearth needs nothing.
+    pub store5: bool }
 /// Note 12 (`floor4`): how much more pressing (needs, 0..1000) the other need must be to turn a
 /// desperate walk under way.
 pub const COURSE_MARGIN: i32 = 150;
@@ -858,7 +860,7 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     let joins = cfg.store3 && v.ext4.joins && match v.mental.ext.job {
         JOB_CARRIER => f.body.water_ml == 0 && v.mental.known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0).all(|k| k.look.water.is_some_and(|x| x >= 500)),
         JOB_HUNTER => true, _ => false };
-    if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE))) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4); }
+    if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5))) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4); }
     // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
     if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f); }
     if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3); }

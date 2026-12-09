@@ -3,7 +3,7 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, FIXES10, FIXES10B, FIXES11, FIXES11B, FIXES12, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, FIXES10, FIXES10B, FIXES11, FIXES11B, FIXES12, FIXES12B, NOTE3, R, R_PARTS};
 use fv_mind_lab::wild::world::Cause;
 use fv_mind_lab::wild::world::TICK;
 
@@ -36,6 +36,8 @@ fn r9_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arou
 fn r9b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES11B}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES11B}+cap24+bfast")] }
 /// Note 12's R10 in the small world, both schedules.
 fn r10_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12}+cap24+bfast")] }
+/// Note 12's R10B in the small world, both schedules.
+fn r10b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12B}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12B}+cap24+bfast")] }
 /// Note 09's R7 in the small world, both schedules, as R6's.
 fn r7_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast")] }
 
@@ -69,6 +71,8 @@ fn named_modes_never_change() {
     assert_eq!(x("R9BC"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7+range8+heal2"));
     assert_eq!(x("R10"), format!("{r5}+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7+range8+heal2+store4+range9+open4+floor4"));
     assert_eq!(x("R10C"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7+range8+heal2+store4+range9+open4+floor4"));
+    assert_eq!(x("R10B"), format!("{}+store5", x("R10")));
+    assert_eq!(x("R10BC"), format!("{}+store5", x("R10C")));
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
     // (Parts are never renamed either: `fetch` is note 03's carried water, so orphans are `orphans`.)
@@ -237,6 +241,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(r9_modes());
     ms.extend(r9b_modes());
     ms.extend(r10_modes());
+    ms.extend(r10b_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -260,6 +265,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(r9_modes());
     modes.extend(r9b_modes());
     modes.extend(r10_modes());
+    modes.extend(r10b_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -318,7 +324,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -465,7 +471,13 @@ fn pinned() {
     for part in ["store4", "range9", "open4", "floor4"] { assert_ne!(run(&format!("{r9b}+{part}")), run(&r9b), "{part} is hashed when on"); }
     assert_eq!(p[28].1, PIN_R10, "note 12 R10 pin (the arousal schedule)");
     assert_eq!(p[29].1, PIN_R10_COARSE, "note 12 R10 coarse pin");
+    let r10 = format!("{r8b}+{FIXES12}");
+    assert_ne!(run(&format!("{r10}+store5")), run(&r10), "store5 is hashed when on");
+    assert_eq!(p[30].1, PIN_R10B, "note 12 R10B pin (the arousal schedule)");
+    assert_eq!(p[31].1, PIN_R10B_COARSE, "note 12 R10B coarse pin");
 }
+const PIN_R10B: u64 = 0x4096a38eae3cde94;
+const PIN_R10B_COARSE: u64 = 0x8ea91bc19123d4c3;
 const PIN_R10: u64 = 0x9f36938360630944;
 const PIN_R10_COARSE: u64 = 0x67151c7abef46c74;
 const PIN_R9B: u64 = 0x56e750dfda440536;
@@ -578,6 +590,10 @@ fn r7_is_r6_and_its_parts() {
     assert_eq!(fv_mind_lab::wild::sim::r10(), format!("{}+store4+range9+open4+floor4", fv_mind_lab::wild::sim::r9b()));
     let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r10());
     assert!(s.sw.range8 && s.sw.heal2 && s.sw.store4 && s.sw.range9 && s.sw.open4 && s.sw.floor4 && s.bridge.floor4 && s.uses11() && s.uses12());
+    assert!(!s.sw.store5 && !s.bridge.store5);
+    assert_eq!(fv_mind_lab::wild::sim::r10b(), format!("{}+store5", fv_mind_lab::wild::sim::r10()));
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r10b());
+    assert!(s.sw.store5 && s.bridge.store5 && s.sw.store4 && s.sw.open4);
 }
 
 #[test]
@@ -1179,5 +1195,23 @@ fn the_store_opens_at_winter_and_bearings_round() {
         let noted = s.folk[i].p.m.found_empty.iter().any(|e| e.0 == k.kind && (e.1 - cx).abs().max((e.2 - cy).abs()) <= 1);
         if opens { assert!(!noted, "{mode}: the note on the larder"); }
         assert_eq!(s.w.x12.opened > 0, opens, "{mode}: notes cleared");
+    }
+}
+
+#[test]
+fn nuts_last_into_winter() {
+    // Note 12 (`store5`): on day 280 of the year nut trees still grow nuts under R10B, and lose them
+    // (outside their season) under R10.
+    use fv_mind_lab::wild::world::{What, DAY_S};
+    for (mode, grows) in [(fv_mind_lab::wild::sim::r10b(), true), (fv_mind_lab::wild::sim::r10(), false)] {
+        let mut s = Sim::build(&Spec::new(&mode, 1, 300));
+        s.w.t = 280 * DAY_S - TICK;
+        let trees: Vec<usize> = (0..s.w.places.len()).filter(|&p| s.w.places[p].what == What::Plant(2)).collect();
+        for &p in &trees { s.w.places[p].amount = s.w.places[p].cap / 2; }
+        let before: i64 = trees.iter().map(|&p| s.w.places[p].amount as i64).sum();
+        let order: Vec<usize> = (0..s.folk.len()).collect();
+        s.step(1, &order); s.step(1, &order);
+        let after: i64 = trees.iter().map(|&p| s.w.places[p].amount as i64).sum();
+        assert_eq!(after > before, grows, "{mode}: nuts {before} -> {after}");
     }
 }

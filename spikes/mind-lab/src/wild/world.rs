@@ -326,8 +326,15 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// `bridge::BridgeCfg::floor4`; in the world, a walk on a bearing keeps its way round water
     /// while its bearing stays within the same 1/32 of a turn (`BEARING_ROUND`), so a mind
     /// asking each think for a slightly different bearing doesn't restart it.
-    pub open4: bool, pub floor4: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false } } }
+    pub open4: bool, pub floor4: bool,
+    /// `store5` (with `store4`; scaffolding, 12.41, the one extra fix after R10's first winter:
+    /// villages' larders reached 300–550 MJ a person, half to three-quarters of the goal, with
+    /// their trees still half full or more in late autumn; the store was short of hands and days,
+    /// not nuts): nuts stay on the trees, or under them, for `NUT_END5` days of the year rather
+    /// than `PLANT_SEASON`'s 265 (into early winter, as fallen acorns and chestnuts lie for weeks),
+    /// and fire-tenders join the store when the hearth needs nothing (`bridge::BridgeCfg::store5`).
+    pub store5: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -345,7 +352,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47)] { if on { tag.hash(h); } }
     }
 }
 
@@ -662,6 +669,9 @@ pub struct Ext12 { pub larder: u64, pub plant: u64, pub none: u64, pub opened: u
 /// `NUT_LOAD`): with trees out to `sim::STORE4_TREES_M`, a trip is mostly walking, and foragers
 /// carry far more than 1.2 kg of nuts home (a basket or bag).
 pub const STORE4_LOAD: i32 = 60_000;
+/// Note 12 (`store5`): the day of the year (from the spring equinox) nuts end, in place of
+/// `PLANT_SEASON`'s 265: a month into the scaffolding's winter.
+pub const NUT_END5: i32 = 295;
 /// Note 12 (`floor4`): bearings (4096 to a turn) within the same this-many units count as one
 /// walk's: 1/32 of a turn, about 11 degrees.
 pub const BEARING_ROUND: u16 = 128;
@@ -2317,6 +2327,8 @@ impl World {
                 let s = s as usize;
                 let shift = pl.thr + (tr.height[pl.patch as usize] as i32 - 200).max(0) / 25;
                 let (a, b) = PLANT_SEASON[s];
+                // (`store5`: nuts last into early winter.)
+                let b = if self.sw.store5 && s == 2 { NUT_END5 } else { b };
                 let d = doy - shift;
                 let inside = if a <= b { d >= a && d < b } else { d >= a || d < b };
                 let frost = { let t = 80 + 90 * summer / 1000 - 55 - 65 * (tr.height[pl.patch as usize] as i32 - 200) / 1000 - (tr.hollow[pl.patch as usize] as i32).min(60) * 2 / 3 - if snap { 130 } else { 0 }; t < 0 };
