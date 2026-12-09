@@ -299,8 +299,35 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// near. `heal2` (scaffolding, after the same pilots: a body with `DOWN` wounds could neither
     /// move nor sleep, and only sleep healed, so it lay where it fell until it died of thirst or a
     /// predator came back): a body that is down heals a wound at each day's start.
-    pub range8: bool, pub heal2: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false } } }
+    pub range8: bool, pub heal2: bool,
+    /// `store4` (with `store3`; a labelled world practice, 12.39, the owner's default after R9B's
+    /// pilots: 51 of 55 hunger deaths came in the last 80 days of winter, every larder empty): the
+    /// autumn store's goal is `sim::STORE4_PER` a person (sized from the winter draw measured in
+    /// those pilots, to last to the spring greens with a margin), and hunters join the store in
+    /// every village, not only in villages without a well; the village's nut trees are those
+    /// within `sim::STORE4_TREES_M` of its hut; and a storer carries a load of `STORE4_LOAD` home.
+    /// `range9` (with `range6`; scaffolding, the owner's default after the same pilots: two
+    /// starving children of 5 and 6 let be by `range8` died 41 and 53 km from home): a child of 3
+    /// to 11 with less than `KID_HUNGRY_H` hours of energy at rest is brought by its keeper to
+    /// food, as a very thirsty one is brought to water: to its village's larder while it holds
+    /// food (it is fed from what is kept for winter too), else to the nearest food plant with food
+    /// on its land within `OLDER_RANGE` of home, and eats there, until its short-term store is
+    /// back above half (`World::starving`). In place of `range8`'s letting it be; its turn-back
+    /// holds are cleared when it is so taken; and if the world refuses a very thirsty child's walk
+    /// to `range6`'s water, it is brought to the hut's well instead or left be.
+    pub store4: bool, pub range9: bool,
+    /// `open4` (with `store3`; a labelled world practice, 12.39, after the review of note 11: in
+    /// autumn the whole store is kept, so the larder shows no food and minds note it found empty;
+    /// those away when winter opens it never see it full again, and two starved with 2–4 GJ in
+    /// their larder): at the start of winter (`winter_season`'s first day) each villager's
+    /// found-empty notes on its own larder are cleared, as "the village knows the store is open"
+    /// (`sim::Sim::open_store`).
+    /// `floor4` (the action layer and the walk round water, after the same review): see
+    /// `bridge::BridgeCfg::floor4`; in the world, a walk on a bearing keeps its way round water
+    /// while its bearing stays within the same 1/32 of a turn (`BEARING_ROUND`), so a mind
+    /// asking each think for a slightly different bearing doesn't restart it.
+    pub open4: bool, pub floor4: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -318,7 +345,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46)] { if on { tag.hash(h); } }
     }
 }
 
@@ -625,6 +652,21 @@ pub const OLDER_RANGE: i64 = 5_000;
 /// gave to a desperate floor's source (`floor`), and older children walked home (`older`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Ext11 { pub turned: u64, pub brought: u64, pub shore: u64, pub shore_failed: u64, pub floor: u64, pub older: u64 }
+/// Note 12: added state (`range9`, `open4`; empty, hashing nothing and saved only when a mode uses it):
+/// person-ticks very hungry children were brought to their larder (`larder`) or to a food plant
+/// (`plant`), and ticks one had no food within reach of home and was kept as before (`none`);
+/// `open4`: found-empty notes on villagers' own larders cleared at winter's start (`opened`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Ext12 { pub larder: u64, pub plant: u64, pub none: u64, pub opened: u64 }
+/// Note 12 (`store4`): a load of nuts a storer carries home (kJ; about 2.4 kg of nuts, twice
+/// `NUT_LOAD`): with trees out to `sim::STORE4_TREES_M`, a trip is mostly walking, and foragers
+/// carry far more than 1.2 kg of nuts home (a basket or bag).
+pub const STORE4_LOAD: i32 = 60_000;
+/// Note 12 (`floor4`): bearings (4096 to a turn) within the same this-many units count as one
+/// walk's: 1/32 of a turn, about 11 degrees.
+pub const BEARING_ROUND: u16 = 128;
+/// Note 12 (`floor4`): a bearing rounded to the nearest `BEARING_ROUND` (0..32).
+pub fn round_bearing(b: u16) -> u16 { ((b as u32 + BEARING_ROUND as u32 / 2) / BEARING_ROUND as u32 % (4096 / BEARING_ROUND as u32)) as u16 }
 /// Note 10 (`range4`): how far (m) the point (`x`, `y`) is from the straight way between (`ax`,
 /// `ay`) and (`bx`, `by`); integers only.
 pub fn to_segment(x: i32, y: i32, ax: i32, ay: i32, bx: i32, by: i32) -> i64 {
@@ -725,6 +767,11 @@ pub struct World {
     pub pace_cap: Vec<i32>,
     /// Note 11's added state (`Ext11`; empty, and hashing nothing, unless a mode uses it).
     pub x11: Ext11,
+    /// Note 12's added state (`Ext12`; empty, and hashing nothing, unless a mode uses it).
+    pub x12: Ext12,
+    /// `range9`, within a tick only (never saved or hashed): children brought to food this tick,
+    /// whose turn-back holds the run then clears (`sim::Sim::step`).
+    pub fetched_now: Vec<bool>,
     /// `shore4`, within a tick only (never saved or hashed): bodies standing within reach of the
     /// nearest place of the lake they were sent to.
     pub at_shore: Vec<bool>,
@@ -811,7 +858,7 @@ impl World {
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), at_shore: vec![] }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), fetched_now: vec![], at_shore: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -1064,11 +1111,17 @@ impl World {
             if a < CARE_D || a >= KEEP_D { self.x9.back[i] = false; continue; }
             let (k, dk) = self.keeper(i);
             self.ext3.carer[i] = k;
+            // (`range9`: a very hungry child, not very thirsty, is brought to food by its keeper.)
+            if self.sw.range9 && !self.very_thirsty(i) && self.starving(i) && self.bring_to_food(i, k, dk) { self.x9.back[i] = false; continue; }
             // (`range8`: a very hungry child is let be, to walk to food.)
-            if self.sw.range8 && self.very_hungry(i) { self.x9.back[i] = false; continue; }
+            if self.sw.range8 && !self.sw.range9 && self.very_hungry(i) { self.x9.back[i] = false; continue; }
             // (`range6`: a very thirsty child is brought to water by its keeper, and drinks there.)
             if self.sw.range6 && self.very_thirsty(i) && !matches!(self.bodies[i].act, Act::Flee { .. }) && !self.bodies[i].down() {
-                if let Some(q) = self.water_for(i) {
+                // (`range9`: if the world refuses the walk to that water, the hut's well instead, or
+                // else the child is left to the range rules, not sent there again each tick.)
+                let refused = self.sw.range9 && self.x9.run.get(i).is_some_and(|&r| r > 0);
+                let q = if refused { self.water_for(i).and_then(|q| self.well_of(self.bodies[i].village as usize).filter(|&w| w != q)) } else { self.water_for(i) };
+                if let Some(q) = q {
                     let h = Handle(self.places[q].key);
                     let b = &mut self.bodies[i]; b.act = Act::Drink(h); b.asleep = false; b.slept_at = 0;
                     self.x11.brought += 1;
@@ -1142,6 +1195,58 @@ impl World {
         let b = &self.bodies[i];
         (b.fed + b.fat).max(0) * 1000 < 95 * self.size(i).max(1) * KID_HUNGRY_H * 3600
     }
+    /// `winter`: a load of nuts (kJ): `NUT_LOAD`, or `STORE4_LOAD` with `store4`.
+    pub fn nut_load(&self) -> i32 { if self.sw.store4 { STORE4_LOAD } else { NUT_LOAD } }
+    /// Note 12 (`range9`, scaffolding): a very hungry child is brought to food by its keeper, as a
+    /// very thirsty one is to water (`range6`): it eats at `food_for`'s place, walking there, and
+    /// its keeper, if within `CHILD_RANGE`, awake, not fleeing or down and not near a lethal limit
+    /// itself, walks there at the child's pace. Fleeing or down, or with no food within reach of
+    /// home, it is left to the range rules as before (false).
+    fn bring_to_food(&mut self, i: usize, k: u32, dk: i64) -> bool {
+        if matches!(self.bodies[i].act, Act::Flee { .. }) || self.bodies[i].down() { return false; }
+        let Some(q) = self.food_for(i) else { self.x12.none += 1; return false };
+        let h = Handle(self.places[q].key);
+        if matches!(self.places[q].what, What::Larder(_)) { self.x12.larder += 1; } else { self.x12.plant += 1; }
+        if self.fetched_now.len() < self.bodies.len() { self.fetched_now.resize(self.bodies.len(), false); }
+        self.fetched_now[i] = true;
+        let a = self.age(i);
+        let b = &mut self.bodies[i]; b.act = Act::Eat(h); b.asleep = false; b.slept_at = 0;
+        if k != NOBODY {
+            let c = k as usize;
+            let cb = &self.bodies[c];
+            if cb.alive && !cb.asleep && !cb.down() && !matches!(cb.act, Act::Flee { .. }) && dk <= CHILD_RANGE && self.life_hours(c) >= FETCH_YIELD_H {
+                let cap = child_pace(self.bodies[i].pace, a);
+                self.pace_cap[c] = if self.pace_cap[c] == 0 { cap } else { self.pace_cap[c].min(cap) };
+                self.bodies[c].act = Act::WalkTo(h);
+            }
+        }
+        true
+    }
+    /// Note 12 (`range9`): the food a very hungry child is brought to: its village's larder while
+    /// it holds food that may be eaten now (beyond what is `kept`), else the nearest food plant
+    /// with food on it (not burnt) on the child's piece of land within `OLDER_RANGE` of its hut
+    /// (ties by index); none if there is neither.
+    fn food_for(&self, i: usize) -> Option<usize> {
+        let b = &self.bodies[i];
+        let v = b.village as usize;
+        let &(hut, _) = self.huts.get(v)?;
+        if let Some(p) = (self.made0..self.places.len()).find(|&p| self.places[p].what == What::Larder(v as u8)) {
+            if self.places[p].amount - self.kept_for(p, i) > 0 { return Some(p); }
+        }
+        let (hx, hy) = (self.places[hut].x, self.places[hut].y);
+        let tr = &self.terrain;
+        let day = self.day();
+        let mine = self.land.get(tr.patch_of(b.x, b.y)).copied().unwrap_or(NO_LAND);
+        (0..self.made0).filter(|&k| { let q = &self.places[k]; matches!(q.what, What::Plant(_)) && q.on && q.amount > 0 && day >= q.burnt && dist((q.x - hx) as i64, (q.y - hy) as i64) <= OLDER_RANGE })
+            .filter(|&k| mine == NO_LAND || self.land.get(tr.patch_of(self.places[k].x, self.places[k].y)).copied() == Some(mine))
+            .map(|k| (dist((self.places[k].x - b.x) as i64, (self.places[k].y - b.y) as i64), k)).min().map(|(_, k)| k)
+    }
+    /// Note 12 (`range9`): is this child starving now: less than `KID_HUNGRY_H` hours of energy at
+    /// rest (`very_hungry`) and its short-term store below half (`FED_CAP / 2`, what keepers top
+    /// it up to)? Once it has eaten its short-term store back above half it is let go to the
+    /// range rules, so a child with spent reserves isn't held "very hungry" for months (the
+    /// review of note 11, finding 2).
+    fn starving(&self, i: usize) -> bool { self.very_hungry(i) && self.bodies[i].fed < FED_CAP / 2 }
     /// Note 11 (`range6`): village `v`'s hut's well, while it has water.
     fn well_of(&self, v: usize) -> Option<usize> {
         (self.made0..self.places.len()).find(|&k| self.places[k].what == What::Well(v as u8) && self.places[k].amount > 0)
@@ -1169,8 +1274,13 @@ impl World {
         let dh = dist((self.places[hut].x - b.x) as i64, (self.places[hut].y - b.y) as i64);
         // (Its keeper, as a small child's, provisions it: `keep_fed`.)
         self.ext3.carer[i] = self.keeper(i).0;
+        // (`range9`: very hungry and not very thirsty, it is brought to food by its keeper.)
+        if self.sw.range9 && !self.very_thirsty(i) && self.starving(i) {
+            let (k, dk) = self.keeper(i);
+            if self.bring_to_food(i, k, dk) { self.x9.back[i] = false; return; }
+        }
         // (`range8`: very hungry, it is let be, to walk to food.)
-        if self.sw.range8 && self.very_hungry(i) { self.x9.back[i] = false; return; }
+        if self.sw.range8 && !self.sw.range9 && self.very_hungry(i) { self.x9.back[i] = false; return; }
         let b = &self.bodies[i];
         if self.x9.back[i] { if dh <= CHILD_RANGE { self.x9.back[i] = false; } } else if dh > OLDER_RANGE { self.x9.back[i] = true; }
         if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() || self.very_thirsty(i) { return; }
@@ -1225,6 +1335,12 @@ impl World {
             let h = self.handle_of_body(i);
             self.bodies[c].act = Act::WalkTo(h);
         }
+    }
+    /// What of larder `p` body `i` can't eat now: `kept`, except that (`range9`) a starving child
+    /// of 3 to 11 is fed from the store whatever is kept for winter.
+    fn kept_for(&self, p: usize, i: usize) -> i32 {
+        if self.sw.range9 && matches!(self.places[p].what, What::Larder(_)) && (CARE_D..ADULT_D).contains(&self.age(i)) && !self.bodies[i].wanderer && self.starving(i) { return 0; }
+        self.kept(p)
     }
     /// `winter` (a labelled world rule: the winter store is kept for winter): the dried food in
     /// larder `p` that can't be eaten yet, outside `winter_season` (kJ; 0 otherwise).
@@ -1749,7 +1865,7 @@ impl World {
             let mut f = self.ext4.walk[i].clone();
             // (What the walk is for: the thing walked to, or a walk's bearing, whose goal moves on
             // with the body.)
-            let key = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => h.0, Act::Walk { bearing: br, .. } => 1 << 40 | br as u64, Act::Flee { from, .. } => 2 << 40 | from as u64, _ => 0 };
+            let key = match self.bodies[i].act { Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => h.0, Act::Walk { bearing: br, .. } => 1 << 40 | if self.sw.floor4 { round_bearing(br) as u64 } else { br as u64 }, Act::Flee { from, .. } => 2 << 40 | from as u64, _ => 0 };
             let l3 = self.sw.lakes3;
             if l3 { if self.x9.shore[i].0 != key { self.x9.shore[i] = (0, 0); } shore = key != 0 && self.x9.shore[i].0 == key; }
             if !shore {
@@ -1972,8 +2088,8 @@ impl World {
         let day = self.day();
         let fail = |w: &mut World| { w.bodies[i].outcomes.push(Outcome::Failed(h)); w.bodies[i].act = Act::Stay; };
         match (kind, t) {
-            (0, Target::Place(p)) if self.places[p].what.food() && self.places[p].on && self.places[p].amount > self.kept(p) => {
-                let kept = self.kept(p);
+            (0, Target::Place(p)) if self.places[p].what.food() && self.places[p].on && self.places[p].amount > self.kept_for(p, i) => {
+                let kept = self.kept_for(p, i);
                 let pl = &mut self.places[p];
                 let kj = match pl.what { What::Plant(s) => { pl.amount -= 1; if self.sw.food2 { BITE_KJ2[s as usize] } else { BITE_KJ[s as usize] } } What::Carcass => { let k = pl.amount.min(1_500); pl.amount -= k; if pl.amount <= 0 { pl.on = false; } k }
                     What::Larder(v) => { let k = (pl.amount - kept).min(if self.sw.larder2 { LARDER_BITE2 } else { 1_500 }); pl.amount -= k; self.ext.larder_eaten += k as i64;
@@ -2025,13 +2141,13 @@ impl World {
                 let b = &mut self.bodies[i];
                 b.outcomes.push(Outcome::Got { h, g: kj }); b.act = Act::Stay;
             }
-            (3, Target::Place(p)) if self.sw.winter && self.places[p].what == What::Plant(2) && self.places[p].amount > 0 && self.ext3.nuts[i] < NUT_LOAD && day >= self.places[p].burnt => {
+            (3, Target::Place(p)) if self.sw.winter && self.places[p].what == What::Plant(2) && self.places[p].amount > 0 && self.ext3.nuts[i] < self.nut_load() && day >= self.places[p].burnt => {
                 // (`winter`) Gathering nuts to store: a mouthful's worth a tick, at nuts' gathered
                 // rate, until the load is full or the tree is bare.
                 let kj = if self.sw.food2 { BITE_KJ2[2] } else { BITE_KJ[2] };
                 self.places[p].amount -= 1;
                 self.ext3.nuts[i] += kj; self.ext3.nuts_taken += kj as i64;
-                if self.ext3.nuts[i] >= NUT_LOAD || self.places[p].amount <= 0 { let g = self.ext3.nuts[i]; let b = &mut self.bodies[i]; b.outcomes.push(Outcome::Got { h, g }); b.act = Act::Stay; }
+                if self.ext3.nuts[i] >= self.nut_load() || self.places[p].amount <= 0 { let g = self.ext3.nuts[i]; let b = &mut self.bodies[i]; b.outcomes.push(Outcome::Got { h, g }); b.act = Act::Stay; }
             }
             (3, Target::Place(p)) if self.places[p].what.wood() && self.places[p].amount > 0 && self.bodies[i].carry < 10_000 => {
                 let g = self.places[p].amount.min(5_000).min(10_000 - self.bodies[i].carry);
@@ -2442,7 +2558,7 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); }
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); }
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }

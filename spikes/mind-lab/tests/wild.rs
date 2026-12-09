@@ -3,7 +3,7 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, FIXES10, FIXES10B, FIXES11, FIXES11B, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, FIXES10, FIXES10B, FIXES11, FIXES11B, FIXES12, NOTE3, R, R_PARTS};
 use fv_mind_lab::wild::world::Cause;
 use fv_mind_lab::wild::world::TICK;
 
@@ -34,6 +34,8 @@ fn r8b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+aro
 fn r9_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES11}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES11}+cap24+bfast")] }
 /// Note 11's R9B in the small world, both schedules.
 fn r9b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES11B}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES11B}+cap24+bfast")] }
+/// Note 12's R10 in the small world, both schedules.
+fn r10_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12}+cap24+bfast")] }
 /// Note 09's R7 in the small world, both schedules, as R6's.
 fn r7_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast")] }
 
@@ -65,6 +67,10 @@ fn named_modes_never_change() {
     assert_eq!(x("R9C"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7"));
     assert_eq!(x("R9B"), format!("{r5}+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7+range8+heal2"));
     assert_eq!(x("R9BC"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7+range8+heal2"));
+    assert_eq!(x("R10"), format!("{r5}+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7+range8+heal2+store4+range9+open4+floor4"));
+    assert_eq!(x("R10C"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7+range8+heal2+store4+range9+open4+floor4"));
+    // (`R9C` is R9 on the coarse tick, never note 12's mode.)
+    assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
     // (Parts are never renamed either: `fetch` is note 03's carried water, so orphans are `orphans`.)
     assert_eq!(fv_mind_lab::wild::sim::Setup::of("fetch").sw.wells, 2);
 }
@@ -230,6 +236,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(r8b_modes());
     ms.extend(r9_modes());
     ms.extend(r9b_modes());
+    ms.extend(r10_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -252,6 +259,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(r8b_modes());
     modes.extend(r9_modes());
     modes.extend(r9b_modes());
+    modes.extend(r10_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -310,7 +318,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -453,7 +461,13 @@ fn pinned() {
     for part in ["range8", "heal2"] { assert_ne!(run(&format!("{r9}+{part}")), run(&r9), "{part} is hashed when on"); }
     assert_eq!(p[26].1, PIN_R9B, "note 11 R9B pin (the arousal schedule)");
     assert_eq!(p[27].1, PIN_R9B_COARSE, "note 11 R9B coarse pin");
+    let r9b = format!("{r8b}+{FIXES11B}");
+    for part in ["store4", "range9", "open4", "floor4"] { assert_ne!(run(&format!("{r9b}+{part}")), run(&r9b), "{part} is hashed when on"); }
+    assert_eq!(p[28].1, PIN_R10, "note 12 R10 pin (the arousal schedule)");
+    assert_eq!(p[29].1, PIN_R10_COARSE, "note 12 R10 coarse pin");
 }
+const PIN_R10: u64 = 0x9f36938360630944;
+const PIN_R10_COARSE: u64 = 0x67151c7abef46c74;
 const PIN_R9B: u64 = 0x56e750dfda440536;
 const PIN_R9B_COARSE: u64 = 0x1cd884fee69a396c;
 const PIN_R9: u64 = 0x15e8421080db61a3;
@@ -560,6 +574,10 @@ fn r7_is_r6_and_its_parts() {
     assert_eq!(fv_mind_lab::wild::sim::r9b(), format!("{}+range8+heal2", fv_mind_lab::wild::sim::r9()));
     let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r9b());
     assert!(s.sw.range6 && s.sw.range7 && s.sw.range8 && s.sw.heal2 && s.bridge.floor3);
+    assert!(!s.sw.store4 && !s.sw.range9 && !s.sw.open4 && !s.sw.floor4 && !s.uses12());
+    assert_eq!(fv_mind_lab::wild::sim::r10(), format!("{}+store4+range9+open4+floor4", fv_mind_lab::wild::sim::r9b()));
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r10());
+    assert!(s.sw.range8 && s.sw.heal2 && s.sw.store4 && s.sw.range9 && s.sw.open4 && s.sw.floor4 && s.bridge.floor4 && s.uses11() && s.uses12());
 }
 
 #[test]
@@ -1080,5 +1098,86 @@ fn a_starving_child_may_go_for_food_and_a_downed_body_heals() {
         assert_eq!(back, !let_be, "{mode}: walked back {back}");
         assert_eq!(s.w.bodies[hurt].down(), !let_be, "{mode}: still down after a day");
         assert_eq!(s.w.gaps(), (0, 0), "the books");
+    }
+}
+
+#[test]
+fn a_starving_child_is_brought_to_food_and_the_store_aims_higher() {
+    // Note 12 (`range9`): a child of 3 to 8 with 4 MJ left, put 2 km out with no adult near, is
+    // brought to its village's larder and eats there under R10; under R9B (`range8`) it is let be
+    // (its own mind may take it there too).
+    // (`store4`): each villager's store goal is `STORE4_PER` a person of its village, and hunters
+    // join the store in every village, with a load of `STORE4_LOAD`.
+    use fv_mind_lab::wild::world::{CARE_D, KEEP_D, What, STORE4_LOAD, NUT_LOAD};
+    use fv_mind_lab::wild::sim::{STORE3_PER, STORE4_PER};
+    for (mode, fetched) in [(fv_mind_lab::wild::sim::r10(), true), (fv_mind_lab::wild::sim::r9b(), false)] {
+        let mut s = Sim::build(&Spec::new(&mode, 1, 6));
+        let w = &mut s.w;
+        let kid = (0..w.bodies.len()).find(|&i| w.bodies[i].alive && !w.bodies[i].wanderer && (CARE_D + 30..KEEP_D - 30).contains(&w.age(i))).expect("a child of 3 to 8");
+        let v = w.bodies[kid].village as usize;
+        let (hx, hy) = (w.places[w.huts[v].0].x, w.places[w.huts[v].0].y);
+        for j in 0..w.bodies.len() { if j != kid && w.bodies[j].village as usize == v { w.bodies[j].x = hx - 9_000; w.bodies[j].y = hy; } }
+        let q = w.hut_water[v];
+        let (dx, dy) = (w.places[q].x - hx, w.places[q].y - hy);
+        let l = ((dx as f64).hypot(dy as f64)).max(1.0);
+        w.bodies[kid].x = hx - (2_000.0 * dx as f64 / l) as i32; w.bodies[kid].y = hy - (2_000.0 * dy as f64 / l) as i32;
+        // (Half of `KID_HUNGRY_H`'s energy at rest left, taken from the short-term store first, so
+        // its reserves stay above nothing.)
+        let left = 95 * w.size(kid) * fv_mind_lab::wild::world::KID_HUNGRY_H * 3600 / 1000 / 2;
+        let b = &mut w.bodies[kid]; let cut = b.fed + b.fat - left; let f = cut.min(b.fed); b.fed -= f; b.fat -= cut - f; b.burnt_j += cut;
+        assert!(b.fat > 0);
+        let ld = (0..w.places.len()).find(|&p| w.places[p].what == What::Larder(v as u8)).unwrap();
+        let (l0, e0) = (w.places[ld].amount, w.bodies[kid].eaten);
+        assert!(l0 > 0, "the larder holds food at the start");
+        let order: Vec<usize> = (0..s.folk.len()).collect();
+        let (lx, ly) = (w.places[ld].x, w.places[ld].y);
+        let mut closest = f64::MAX;
+        for _ in 0..(86_400 / TICK) { s.step(1, &order); let b = &s.w.bodies[kid]; closest = closest.min(((b.x - lx) as f64).hypot((b.y - ly) as f64)); }
+        let w = &s.w;
+        assert_eq!(w.x12 != Default::default(), fetched, "{mode}: brought to the larder ({:?})", w.x12);
+        assert!(w.bodies[kid].alive, "{mode}: alive");
+        if fetched { assert!(closest <= 50.0, "{mode}: at the larder ({closest:.0} m at the closest)"); }
+        if fetched { assert!(w.places[ld].amount < l0 && w.bodies[kid].eaten - e0 >= 20_000_000, "{mode}: it ate from the larder"); }
+        assert_eq!(s.w.gaps(), (0, 0), "the books");
+        assert_eq!(s.w.larder_gap(), 0, "the larder book");
+        // The store's goal and who joins it.
+        let per = if fetched { STORE4_PER } else { STORE3_PER };
+        let nv = s.w.huts.len();
+        for i in 0..s.folk.len() {
+            let u = s.w.bodies[i].village as usize;
+            if !s.w.bodies[i].alive || s.w.bodies[i].wanderer || u >= nv { continue; }
+            let alive = (0..s.folk.len()).filter(|&j| s.w.bodies[j].alive && !s.w.bodies[j].wanderer && s.w.bodies[j].village as usize == u).count() as i32;
+            assert_eq!(s.folk[i].ext4.goal, alive * per, "{mode}: the goal");
+            let well = fv_mind_lab::wild::world::village_well(1, s.setup.sw.wells, u);
+            assert_eq!(s.folk[i].ext4.joins, fetched || !well, "{mode}: hunters join");
+        }
+        assert_eq!(s.w.nut_load(), if fetched { STORE4_LOAD } else { NUT_LOAD }, "{mode}: a load of nuts");
+        assert_eq!(s.setup.bridge.store4, fetched);
+    }
+}
+
+#[test]
+fn the_store_opens_at_winter_and_bearings_round() {
+    // Note 12 (`open4`): at winter's first day a villager's found-empty note on its own larder is
+    // cleared under R10 though it is asleep and doesn't see the larder; under R9B nothing clears
+    // notes. (`floor4`): bearings within 1/32 of a turn key alike.
+    use fv_mind_lab::wild::world::{round_bearing, DAY_S};
+    assert_eq!((round_bearing(0), round_bearing(63), round_bearing(64), round_bearing(4095), round_bearing(2048)), (0, 0, 1, 0, 16));
+    for b in 0..4096u16 { assert_eq!(round_bearing(b), fv_mind_lab::wild::bridge::round_bearing(b)); }
+    for (mode, opens) in [(fv_mind_lab::wild::sim::r10(), true), (fv_mind_lab::wild::sim::r9b(), false)] {
+        let mut s = Sim::build(&Spec::new(&mode, 1, 300));
+        let i = (0..s.folk.len()).find(|&i| s.w.bodies[i].alive && !s.w.bodies[i].wanderer && s.w.adult(i)).unwrap();
+        let k = s.folk[i].mental.known.iter().find(|k| k.fixed && k.id == fv_mind_lab::village::runs::BUSH0).expect("the larder is known").clone();
+        let (cx, cy) = (fv_mind_lab::wild::bridge::cell(k.x), fv_mind_lab::wild::bridge::cell(k.y));
+        s.folk[i].p.m.found_empty.push((k.kind, cx, cy + 1));
+        // Asleep, so it doesn't see the larder.
+        s.w.bodies[i].asleep = true;
+        // The last tick of day 264, so the next tick starts day 265.
+        s.w.t = 265 * DAY_S - TICK;
+        let order: Vec<usize> = (0..s.folk.len()).collect();
+        s.step(1, &order); s.step(1, &order);
+        let noted = s.folk[i].p.m.found_empty.iter().any(|e| e.0 == k.kind && (e.1 - cx).abs().max((e.2 - cy).abs()) <= 1);
+        if opens { assert!(!noted, "{mode}: the note on the larder"); }
+        assert_eq!(s.w.x12.opened > 0, opens, "{mode}: notes cleared");
     }
 }

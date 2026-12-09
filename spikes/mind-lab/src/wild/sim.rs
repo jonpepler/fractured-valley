@@ -87,6 +87,9 @@ impl Setup {
     /// Does this mode use note 11's added state (turned walks, the shore, desperate floors' sources,
     /// older children; saved and hashed only then)?
     pub fn uses11(&self) -> bool { self.sw.range6 || self.sw.shore4 || self.sw.range7 || self.bridge.floor3 || self.sw.range8 || self.sw.heal2 }
+    /// Does this mode use note 12's added state (children brought to food, larder notes cleared;
+    /// saved and hashed only then)?
+    pub fn uses12(&self) -> bool { self.sw.range9 || self.sw.open4 }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
@@ -152,6 +155,10 @@ impl Setup {
                 "range7" => s.sw.range7 = true,
                 "range8" => s.sw.range8 = true,
                 "heal2" => s.sw.heal2 = true,
+                "store4" => { s.sw.store4 = true; s.bridge.store4 = true; }
+                "range9" => s.sw.range9 = true,
+                "open4" => s.sw.open4 = true,
+                "floor4" => { s.sw.floor4 = true; s.bridge.floor4 = true; }
                 "floor3" => s.bridge.floor3 = true,
                 "orphans" => s.sw.orphans = true,
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
@@ -279,6 +286,18 @@ pub struct Ext8 { pub pool: Vec<Vec<(u64, u16, u32)>>, pub ver: Vec<u32>, pub da
 /// storers' `bridge::STORE_REACH`).
 pub const STORE3_PER: i32 = 267;
 pub const STORE3_TREES_M: i64 = 5_000;
+/// Note 12 (`store4`, a labelled practice): the store's goal for each person of the village
+/// (larder units of 1.5 MJ: 0.75 GJ). R9B's pilots drew their larders at a median 3.6 MJ a person
+/// a day in winter (mean 3.7, upper quartile 4.4; 31 village-months with food left at both ends,
+/// spoilage included), and dried food is eaten only from day 265 (`world::winter_season`) to the
+/// spring greens about 140 days later (greens from day 10 of spring, a few weeks to grow; the
+/// pilots' late-winter hunger deaths ran to day 32 of spring). 140 days at 3.7 MJ is 0.52 GJ; the
+/// goal is that with a margin of about 45%, enough for 140 days at 5.4 MJ (the draw's 90th
+/// percentile).
+pub const STORE4_PER: i32 = 500;
+/// `store4`: a village's nut trees are those within this many metres of its hut (`store3`: 5 km).
+/// Within 5 km, villages had 3 to 13 nut trees; within 8 km, 9 to 32.
+pub const STORE4_TREES_M: i64 = 8_000;
 
 /// Note 06: what the measures held for people whose slots were taken by newborns (so totals
 /// stay whole): meals, drinks, warm ticks, trips, bites, stranger pairs.
@@ -396,12 +415,24 @@ pub fn r9_coarse() -> String { format!("{}+{FIXES11}", r8b_coarse()) }
 pub const FIXES11B: &str = "range6+shore4+floor3+range7+range8+heal2";
 pub fn r9b() -> String { format!("{}+{FIXES11B}", r8b()) }
 pub fn r9b_coarse() -> String { format!("{}+{FIXES11B}", r8b_coarse()) }
+/// Note 12, the owner's defaults after R9B's pilots (51 of 55 hunger deaths in the last 80 days of
+/// winter, every larder empty; two starving children of 5 and 6 let be by `range8` died 41 and
+/// 53 km from home), and the review of note 11: `store4` (a larger autumn store, gathered by
+/// more hands from more trees; a labelled practice), `range9` (a starving child brought to food
+/// by its keeper; scaffolding), `open4` (the village knows its store is open at winter's start; a
+/// labelled practice) and `floor4` (the action layer: a desperate floor's empty place centre
+/// walked to, rounded bearing keys, a desperate walk carried on). **R10** is R9B + these; `R10C`
+/// on the coarse tick. (`R9C` is R9 on the coarse tick, so the next name is R10.) R9B keeps its
+/// meaning.
+pub const FIXES12: &str = "range6+shore4+floor3+range7+range8+heal2+store4+range9+open4+floor4";
+pub fn r10() -> String { format!("{}+{FIXES12}", r8b()) }
+pub fn r10_coarse() -> String { format!("{}+{FIXES12}", r8b_coarse()) }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), _ => return label.to_string() };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), "R10" => r10(), "R10C" => r10_coarse(), _ => return label.to_string() };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 
@@ -465,7 +496,7 @@ impl Sim {
         // (`store3`: each village's nut trees near home.)
         let vtrees: Vec<Vec<(u64, usize)>> = if s.sw.store3 { (0..nv).map(|k| {
             let hut = &w.places[w.huts[k].0];
-            let mut t: Vec<(u64, usize)> = (0..w.made0).filter(|&q| matches!(w.places[q].what, What::Plant(2)) && dist((w.places[q].x - hut.x) as i64, (w.places[q].y - hut.y) as i64) <= STORE3_TREES_M).map(|q| (w.places[q].key, q)).collect();
+            let mut t: Vec<(u64, usize)> = (0..w.made0).filter(|&q| matches!(w.places[q].what, What::Plant(2)) && dist((w.places[q].x - hut.x) as i64, (w.places[q].y - hut.y) as i64) <= if s.sw.store4 { STORE4_TREES_M } else { STORE3_TREES_M }).map(|q| (w.places[q].key, q)).collect();
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
@@ -484,6 +515,8 @@ impl Sim {
     /// One tick on `threads` threads, visiting people in `order` (a permutation).
     pub fn step(&mut self, threads: usize, order: &[usize]) {
         let t0 = std::time::Instant::now();
+        // (Note 12, `open4`: at the first tick of winter the village knows its store is open.)
+        if self.setup.sw.open4 && self.w.t % DAY_S < TICK && world::winter_season(self.w.doy()) && !world::winter_season(self.w.doy() - 1) { self.open_store(); }
         let n = self.folk.len();
         let w = &self.w;
         let feeds: Vec<(Feed, Vec<(Handle, super::sense::Felt, super::sense::Look)>, [u16; 4])> = par_map(n, threads, order, |i| feed::build(w, i));
@@ -506,6 +539,8 @@ impl Sim {
         let folk = &mut self.folk;
         self.w.step(&mut dos, &mut |i, d| bridge::reflex_with(&mut folk[i], d, &cfg));
         for (i, b) in self.w.bodies.iter().enumerate() { if !b.alive { self.folk[i].mental.dead = true; } }
+        // (Note 12, `range9`: a child brought to food has its turn-back holds dropped.)
+        if self.setup.sw.range9 { for (i, x) in self.w.fetched_now.iter_mut().enumerate() { if std::mem::take(x) { let e = &mut self.folk[i].ext5; e.refused.clear(); e.held = false; } } }
         if self.setup.sw.births { self.people_rules(); }
         let t3 = std::time::Instant::now();
         self.measure(&fs);
@@ -749,11 +784,30 @@ impl Sim {
                 let (x, y) = mental(o, pace, self.w.places[q].x, self.w.places[q].y);
                 (super::sense::Handle(e.0), e.1, x, y)
             }).collect();
-            let joins = self.setup.sw.wells != 0 && !world::village_well(self.spec.seed, self.setup.sw.wells, v);
+            // (`store4`: hunters join the store in every village.)
+            let joins = self.setup.sw.store4 || (self.setup.sw.wells != 0 && !world::village_well(self.spec.seed, self.setup.sw.wells, v));
             let x = &mut self.folk[i].ext4;
-            x.told = told; x.goal = alive[v] * STORE3_PER; x.joins = joins; x.ver = self.x8.ver[v];
+            x.told = told; x.goal = alive[v] * if self.setup.sw.store4 { STORE4_PER } else { STORE3_PER }; x.joins = joins; x.ver = self.x8.ver[v];
         }
         self.x8.day = day;
+    }
+}
+
+impl Sim {
+    /// Note 12 (`open4`, a labelled world practice: the village knows its store is open): each
+    /// living villager's found-empty notes (`Mind::found_empty`) on its own larder, as the mind
+    /// places it (the larder its founding named, `BUSH0`: a note of its kind within a cell of it),
+    /// are cleared. Nothing else in the mind is touched.
+    pub fn open_store(&mut self) {
+        for i in 0..self.folk.len() {
+            if !self.w.bodies[i].alive || self.w.bodies[i].wanderer || self.home[i] as usize >= self.w.huts.len() { continue; }
+            let v = &mut self.folk[i];
+            let Some(k) = v.mental.known.iter().find(|k| k.fixed && k.look.stuff == super::sense::Stuff::Leaf && k.look.size == 1 && k.id == crate::village::runs::BUSH0) else { continue };
+            let (kind, cx, cy) = (k.kind, bridge::cell(k.x), bridge::cell(k.y));
+            let n0 = v.p.m.found_empty.len();
+            v.p.m.found_empty.retain(|e| !(e.0 == kind && (e.1 - cx).abs().max((e.2 - cy).abs()) <= 1));
+            self.w.x12.opened += (n0 - v.p.m.found_empty.len()) as u64;
+        }
     }
 }
 
