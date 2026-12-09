@@ -668,6 +668,9 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         } else {
             Mass((excess as i128 * speed as i128 / (FINE_SIGMA as i128 * 4)) as i64)
         }.min(Mass(excess));
+        // No more than the pores (or, for open water, the cell) have room
+        // for: a pore can't hold more water than its volume.
+        let dm = dm.min(Mass((c.water_capacity(subs).0 - c.water.0).max(0)));
         condense(&mut c, subs, dm);
     }
     // Open water that has all gone leaves its last heat in the air.

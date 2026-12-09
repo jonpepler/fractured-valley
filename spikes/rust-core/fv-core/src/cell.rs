@@ -182,6 +182,13 @@ impl Cell {
         Fraction(share.clamp(0, Fraction::ONE.0 as i128) as u64)
     }
 
+    /// The most water the cell can hold: its pores full (the cell less its
+    /// solid), or the whole cell for open water.
+    pub fn water_capacity(&self, subs: &[Substance]) -> Mass {
+        let ml = CELL_VOLUME_ML - self.solid_share(subs).of(CELL_VOLUME_ML);
+        Mass(WATER_PER_CELL.0 / CELL_VOLUME_ML * ml)
+    }
+
     /// Room for gas, in millilitres.
     pub fn gas_volume_ml(&self, subs: &[Substance]) -> i64 {
         // Open water takes its own room (1 mL a gram); water in a solid sits in its pores.

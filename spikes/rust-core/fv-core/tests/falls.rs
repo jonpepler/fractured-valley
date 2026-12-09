@@ -1689,9 +1689,10 @@ fn a_piece_in_flight_falls_through_ground_that_went() {
 }
 
 /// A stone falling into a puddle settles in the water's cell: the water
-/// (and its heat) goes into the stone's pores, books exact every tick.
+/// (and its heat) goes into the stone's pores as far as they hold it, and
+/// the rest into the open cell over it; books exact every tick.
 #[test]
-fn a_piece_settling_into_water_keeps_it_in_its_pores() {
+fn a_piece_settling_into_water_fills_its_pores_and_displaces_the_rest() {
     let air = celsius(18);
     let mut w = World::new(16, 16, 16, 3, air);
     let subs = w.subs.clone();
@@ -1715,10 +1716,104 @@ fn a_piece_settling_into_water_keeps_it_in_its_pores() {
         if !sim.bodies.in_flight() && sim.world.get(8, 8, 4).substance == STONE { landed = Some(tick); break }
     }
     let c = *sim.world.get(8, 8, 4);
-    eprintln!("into a puddle: settled at tick {landed:?}; water in the stone's cell {} mg (the puddle held {water_before} mg)", c.water.0);
+    eprintln!("into a puddle: settled at tick {landed:?}; water in the stone's cell {} mg (the puddle held {} mg)", c.water.0 / 1000, water_before / 1000);
     assert!(landed.is_some(), "it settled in the puddle's cell");
-    assert!(c.water.0 >= water_before, "the puddle's water is in its pores (and the stone's own)");
+    let cap = c.water_capacity(&sim.world.subs).0;
+    assert!(c.water.0 <= cap && c.water.0 > 0, "the water in its pores, as far as they hold it: {} of {} mg", c.water.0 / 1000, cap / 1000);
+    assert!(sim.bodies.water_displaced > water_before - cap, "the rest displaced: {} mg", sim.bodies.water_displaced / 1000);
     backstops(&sim);
+}
+
+/// A stone falling into a deep puddle (a full cell of water, 1 kg, in a
+/// pit one cell deep) settles in the water's cell: its pores take what they
+/// can hold (10 g in stone), and the rest is displaced into the open
+/// cells round it. No pore ever holds more than it can (`first_impossible`),
+/// the water is all still there, books exact every tick.
+#[test]
+fn a_stone_settling_into_a_deep_puddle_displaces_the_water() {
+    let air = celsius(18);
+    let mut w = World::new(16, 16, 16, 3, air);
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, air, &subs);
+    for z in 0..5 { for y in 0..16 { for x in 0..16 { w.set(x, y, z, stone) } } }
+    let deep = Cell::puddle(100, air, &subs);
+    w.set(8, 8, 4, deep);
+    bond_all(&mut w, natural_bonds);
+    w.set(8, 8, 9, stone);
+    let water = |sim: &Sim| -> i64 { let w = &sim.world; (0..w.nz).flat_map(|z| (0..w.ny).flat_map(move |y| (0..w.nx).map(move |x| [x, y, z]))).map(|q| w.get(q[0], q[1], q[2]).water.0).sum::<i64>() + sim.bodies.cells().map(|(_, _, c)| c.water.0).sum::<i64>() };
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[8, 8, 9]], &mut tally);
+    sim.books.record(&tally);
+    recount(&sim);
+    let cap = sim.world.get(8, 8, 9).water_capacity(&sim.world.subs);
+    let _ = cap;
+    let (w0, mut landed) = (water(&sim), None);
+    // Water in the open cells other than the pit's, the tick before it
+    // settles and the tick it does: it rises by what is displaced.
+    let open_water = |sim: &Sim| -> i64 { let w = &sim.world; (0..w.nz).flat_map(|z| (0..w.ny).flat_map(move |y| (0..w.nx).map(move |x| [x, y, z]))).filter(|q| *q != [8, 8, 4] && w.get(q[0], q[1], q[2]).substance == NONE).map(|q| w.get(q[0], q[1], q[2]).water.0).sum() };
+    let mut rose = None;
+    for tick in 0..200u64 {
+        let before = open_water(&sim);
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        assert_eq!(sim.world.first_impossible(), None, "an impossible cell at tick {tick} (a pore over-full?): pit {:?}, over it {:?}, displaced {}, unfit {}", (sim.world.get(8, 8, 4).substance, sim.world.get(8, 8, 4).water.0), (sim.world.get(8, 8, 5).substance, sim.world.get(8, 8, 5).water.0), sim.bodies.water_displaced, sim.bodies.unfit_slept);
+        if landed.is_none() && !sim.bodies.in_flight() && sim.world.get(8, 8, 4).substance == STONE { landed = Some(tick); rose = Some((open_water(&sim) - before, sim.bodies.water_displaced)) }
+        if landed.is_some_and(|t| tick > t + 20) { break }
+    }
+    let (rise, displaced) = rose.expect("it settled");
+    eprintln!("into a deep puddle: the open water round it rose {} mg the tick it settled; displaced {} mg", rise / 1000, displaced / 1000);
+    assert!(displaced > 900_000_000, "most of the kilogram displaced: {} mg", displaced / 1000);
+    assert!((rise - displaced).abs() <= displaced / 1000, "the water round it rose by what it displaced (within 0.1 %, a tick's evaporation): {} against {} mg", rise / 1000, displaced / 1000);
+    let c = *sim.world.get(8, 8, 4);
+    let held = c.water_capacity(&sim.world.subs).0;
+    let round: i64 = [[7usize, 8, 4], [9, 8, 4], [8, 7, 4], [8, 9, 4], [8, 8, 5]].iter().map(|q| sim.world.get(q[0], q[1], q[2]).water.0).sum();
+    eprintln!("into a deep puddle: settled at tick {landed:?}; the stone's cell holds {} mg of water (its pores hold {} mg); round it {} mg; all water {} mg (was {} mg; evaporation makes up the difference)", c.water.0 / 1000, held / 1000, round / 1000, water(&sim) / 1000, w0 / 1000);
+    assert!(landed.is_some(), "it settled in the puddle's cell");
+    assert!(c.water.0 <= held, "its pores aren't over-full");
+    assert!(round > 0, "the water it displaced is round it");
+    backstops(&sim);
+}
+
+/// A stone dropped into a deep pool (6 cells of water, walled), where
+/// every open cell within reach of the bottom is full of water: settling at
+/// the bottom would leave its water nowhere to go, so it can't go in there
+/// and sleeps where it lies (can't fit). No water lost, no pore over-full,
+/// books exact.
+#[test]
+fn a_stone_in_a_full_pool_sleeps_where_it_lies() {
+    let air = celsius(18);
+    let mut w = World::new(20, 20, 20, 3, air);
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, air, &subs);
+    for z in 0..12 { for y in 0..20 { for x in 0..20 { w.set(x, y, z, stone) } } }
+    let full = Cell::puddle(100, air, &subs);
+    for z in 4..10 { for y in 3..14 { for x in 3..14 { w.set(x, y, z, full) } } }
+    // (The pool open to the air above it: its walls stop at z 10.)
+    for z in 10..12 { for y in 0..20 { for x in 0..20 { w.set(x, y, z, Cell::air(air, &subs)) } } }
+    bond_all(&mut w, natural_bonds);
+    w.set(8, 8, 13, stone);
+    let water = |sim: &Sim| -> i64 { let w = &sim.world; (0..w.nz).flat_map(|z| (0..w.ny).flat_map(move |y| (0..w.nx).map(move |x| [x, y, z]))).map(|q| w.get(q[0], q[1], q[2]).water.0).sum::<i64>() + sim.bodies.cells().map(|(_, _, c)| c.water.0).sum::<i64>() };
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[8, 8, 13]], &mut tally);
+    sim.books.record(&tally);
+    recount(&sim);
+    let w0 = water(&sim);
+    for tick in 0..300u64 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        assert_eq!(sim.world.first_impossible(), None, "an impossible cell at tick {tick} (a pore over-full?)");
+        if !sim.bodies.in_flight() && tick > 20 { break }
+    }
+    let asleep = sim.bodies.pieces.iter().filter(|p| p.asleep.is_some()).count();
+    let at = sim.bodies.pieces.first().map(|p| sim.bodies.physics.bodies[p.handle].translation());
+    eprintln!("a stone in a full pool: asleep {asleep} at {at:?}; couldn't fit {}; displaced {} mg; water {} mg (was {} mg)", sim.bodies.unfit_slept, sim.bodies.water_displaced / 1000, water(&sim) / 1000, w0 / 1000);
+    assert!(!sim.bodies.in_flight(), "it came to rest");
+    assert_eq!(asleep, 1, "it sleeps where it lies");
+    assert!(sim.bodies.unfit_slept >= 1, "because it couldn't fit");
+    assert_eq!(sim.bodies.water_displaced, 0, "no water moved");
+    assert!((water(&sim) - w0).abs() <= w0 / 100_000, "no water lost (beyond evaporation): {} against {} mg", water(&sim) / 1000, w0 / 1000);
 }
 
 /// Solid matter can't be put where a piece lies (falling or asleep): the

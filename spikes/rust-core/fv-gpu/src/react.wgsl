@@ -417,7 +417,11 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
         } else {
             dm = narrow(wdiv(mulw(excess, speed), widen(i_(C_FINE_SIGMA * 4))));
         }
-        condense(x, s, mn(dm, excess));
+        // No more than the pores (or, for open water, the cell) have room
+        // for (fv-core's Cell::water_capacity: 1 g a mL of what the solid
+        // leaves free).
+        let room = mx(sub(muli(sub(i_(C_CELL_VOLUME_ML), share_of(solid_share(*x, s), C_CELL_VOLUME_ML)), 1000000), (*x).water), I(0u, 0u));
+        condense(x, s, mn(mn(dm, excess), room));
     }
     if ((*x).substance == 0u && iszero((*x).water) && iszero(solid_mass(*x)) && !iszero((*x).solid_energy)) {
         (*x).energy = add((*x).energy, (*x).solid_energy);

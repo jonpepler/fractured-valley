@@ -18,7 +18,7 @@
 use crate::cell::{Cell, BOND_X, BOND_Y, BOND_Z};
 use crate::ledger::Books;
 use crate::scene::natural_bonds;
-use crate::substance::NONE;
+use crate::substance::{NONE, WATER_PER_CELL};
 use crate::units::*;
 use crate::world::{Tally, World};
 use rapier3d::prelude::*;
@@ -259,6 +259,9 @@ pub struct Bodies {
     /// statistics: the second must stay 0, or a piece that should burn
     /// can't).
     pub unfit_slept: u64,
+    /// Water displaced by settling pieces into the open cells round them,
+    /// µg (a run statistic).
+    pub water_displaced: i64,
     pub heat_snap_failed: u64,
     /// Hot sleeping pieces squared up into the grid two cells from where
     /// they lay, there being no room within one (a run statistic; the
@@ -298,7 +301,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, water_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -899,7 +902,6 @@ impl Bodies {
         }
         // Nowhere to put it: asleep where it lies.
         if blocked { return Some(self.sleep_unfit(w, p, &pose)) }
-        if over { self.forced += 1 }
         let raw: Vec<[i64; 3]> = block.iter().map(|q| [q[0] + d[0], q[1] + d[1], q[2] + d[2]]).collect();
         // Squared, it rests on something: a cell of its bottom over solid.
         let spots_all: std::collections::BTreeSet<[usize; 3]> = placed.iter().map(|(q, _)| *q).collect();
@@ -936,6 +938,16 @@ impl Bodies {
         // Every cell back, each in a cell of its own (or, if not, asleep
         // where it lies).
         if placed.iter().map(|(q, _)| *q).collect::<std::collections::BTreeSet<_>>().len() != p.cells.len() { return Some(self.sleep_unfit(w, p, &pose)) }
+        // Water where a cell settles goes into its pores up to what they
+        // hold (`Cell::water_capacity`); the rest is displaced into open
+        // cells round it (see `displace`). With no room for it within
+        // `DISPLACE_REACH` cells, the piece can't go in here: asleep where
+        // it lies.
+        let spots_now: std::collections::BTreeSet<[usize; 3]> = placed.iter().map(|(q, _)| *q).collect();
+        let Some(moves) = displace(w, &placed.iter().enumerate().map(|(k, (q, _))| (*q, p.cells[k].1)).collect::<Vec<_>>(), &taken, &spots_now) else { return Some(self.sleep_unfit(w, p, &pose)) };
+        // Counted only once the piece really goes into the grid here.
+        if over { self.forced += 1 }
+        self.water_displaced += moves.iter().map(|m| m.iter().map(|d| d.1).sum::<i64>()).sum::<i64>();
         // Cells not in their own place.
         for (k, (q, _)) in placed.iter().enumerate() {
             let own = raw[k];
@@ -965,11 +977,32 @@ impl Bodies {
             // The air and water that were there go into the piece's pores
             // (with their heat).
             let there = *w.get(q[0], q[1], q[2]);
+            // What is displaced takes its share of the water's heat (an open
+            // water cell's water keeps it in `solid_energy` and `skin`); the
+            // last cell it goes to takes the remainder, so it sums exactly.
+            let out: i64 = moves[k].iter().map(|d| d.1).sum();
+            let (mut se_out, mut sk_out) = (0i64, 0i64);
+            if out > 0 {
+                se_out = (there.solid_energy.0 as i128 * out as i128 / there.water.0 as i128) as i64;
+                sk_out = (there.skin.0 as i128 * out as i128 / there.water.0 as i128) as i64;
+                let (mut se_left, mut sk_left, mut m_left) = (se_out, sk_out, out);
+                for (i, (r, m)) in moves[k].iter().enumerate() {
+                    let (se, sk) = if i + 1 == moves[k].len() { (se_left, sk_left) } else {
+                        ((se_out as i128 * *m as i128 / out as i128) as i64, (sk_out as i128 * *m as i128 / out as i128) as i64)
+                    };
+                    let d = w.get_mut(r[0], r[1], r[2]);
+                    d.water.0 += *m;
+                    d.solid_energy.0 += se;
+                    d.skin.0 += sk;
+                    se_left -= se; sk_left -= sk; m_left -= *m;
+                }
+                debug_assert_eq!((se_left, sk_left, m_left), (0, 0, 0));
+            }
             for g in 0..c.gas.len() { c.gas[g] += there.gas[g] }
-            c.water += there.water;
+            c.water.0 += there.water.0 - out;
             c.energy += there.energy;
-            c.solid_energy += there.solid_energy;
-            c.skin += there.skin;
+            c.solid_energy.0 += there.solid_energy.0 - se_out;
+            c.skin.0 += there.skin.0 - sk_out;
             c.nuclear += there.nuclear;
             c.flame += there.flame;
             c.bonds = 0;
@@ -1037,6 +1070,56 @@ fn cells_at(w: &World, pose: &Pose, cells: &[([i32; 3], Cell)]) -> Vec<([usize; 
         let q = [(at.x / CELL_M).floor().max(0.0) as usize, (at.y / CELL_M).floor().max(0.0) as usize, (at.z / CELL_M).floor().max(0.0) as usize];
         ([q[0].min(w.nx - 1), q[1].min(w.ny - 1), q[2].min(w.nz - 1)], c.solid_mass().0 + c.water.0)
     }).collect()
+}
+
+/// How far (in steps from cell to open cell) water a settling piece
+/// displaces may go.
+const DISPLACE_REACH: usize = 4;
+
+/// Where the water goes that a settling piece's cells displace: for each
+/// cell (`at`, the piece's cell `c`), the water there beyond what its pores
+/// hold, as (open cell, mass) shares. It goes into open cells (no solid,
+/// no piece, not one of the cells settling) round it, up first, then
+/// −x, +x, −y, +y, never down, each filled to its room (a whole cell of
+/// water), out from those cells in the same order, at most
+/// `DISPLACE_REACH` steps. None if it can't all go.
+///
+/// The water's lift (a cell up, at most) isn't booked as work against
+/// gravity, as no move of open water is today. If water's potential energy
+/// is ever booked for open-water moves, this walk must change in the same
+/// commit.
+fn displace(w: &World, at: &[([usize; 3], Cell)], taken: &std::collections::BTreeSet<[usize; 3]>, spots: &std::collections::BTreeSet<[usize; 3]>) -> Option<Vec<Vec<([usize; 3], i64)>>> {
+    let mut added: std::collections::BTreeMap<[usize; 3], i64> = Default::default();
+    let mut out = Vec::with_capacity(at.len());
+    let open = |r: [usize; 3]| { let c = w.get(r[0], r[1], r[2]); c.substance == NONE && c.solid_mass().0 == 0 && !taken.contains(&r) && !spots.contains(&r) };
+    for (q, c) in at {
+        let there = w.get(q[0], q[1], q[2]);
+        let cap = c.water_capacity(&w.subs).0;
+        let mut excess = (c.water.0 + there.water.0 - cap).clamp(0, there.water.0);
+        let mut moves = Vec::new();
+        let mut seen = std::collections::BTreeSet::from([*q]);
+        let mut front = vec![*q];
+        for _ in 0..DISPLACE_REACH {
+            if excess == 0 { break }
+            let mut next = Vec::new();
+            for f in &front {
+                for d in [[0i64, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]] {
+                    let r = [f[0] as i64 + d[0], f[1] as i64 + d[1], f[2] as i64 + d[2]];
+                    if !w.inside(r[0], r[1], r[2]) { continue }
+                    let r = r.map(|v| v as usize);
+                    if !seen.insert(r) || !open(r) { continue }
+                    let have = w.get(r[0], r[1], r[2]).water.0 + added.get(&r).copied().unwrap_or(0);
+                    let take = (WATER_PER_CELL.0 - have).clamp(0, excess);
+                    if take > 0 { moves.push((r, take)); *added.entry(r).or_default() += take; excess -= take }
+                    next.push(r);
+                }
+            }
+            front = next;
+        }
+        if excess > 0 { return None }
+        out.push(moves);
+    }
+    Some(out)
 }
 
 /// The structure check's balance rule ([`crate::structure`]) for a piece

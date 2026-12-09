@@ -441,11 +441,14 @@ impl GenSource {
 
 impl World {
     /// The first cell holding an impossible amount (a negative mass or a
-    /// negative energy store), if any. The books can balance with energy in
-    /// the wrong place; this catches the worst of that.
+    /// negative energy store, or more water than its pores, or the cell,
+    /// can hold), if any. The books can balance with energy in the wrong
+    /// place; this catches the worst of that.
     pub fn first_impossible(&self) -> Option<(usize, usize, usize)> {
+        let subs = &self.subs;
         let bad = |c: &Cell| c.gas.iter().any(|m| m.0 < 0) || c.solid.iter().any(|m| m.0 < 0) || c.water.0 < 0
-            || c.energy.0 < 0 || c.solid_energy.0 < 0 || c.skin.0 < 0 || c.nuclear.0 < 0;
+            || c.energy.0 < 0 || c.solid_energy.0 < 0 || c.skin.0 < 0 || c.nuclear.0 < 0
+            || c.water.0 > c.water_capacity(subs).0;
         let Some(i) = self.cells.iter().position(bad) else {
             for (k, kept) in &self.kept {
                 let mut found = None;
