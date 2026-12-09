@@ -17,7 +17,9 @@ fn main() {
     // `strips32` / `strips64`: equal strips, more of them.
     let k = if std::env::args().any(|a| a == "strips64") { 64 } else if std::env::args().any(|a| a == "strips32") { 32 } else { 16 };
     let graded = graded || first > 1;
-    let mut g = if graded { Grid::from_samples_graded_from(c, c, s, &lat.ground, 400 * s as i64, 16, 16, first) } else { Grid::from_samples(c, c, s, &lat.ground, 400 * s as i64, k, 16) };
+    // `adaptive100`: 32 strips only where the low ground needs them, 10 cm tolerance (work order 15).
+    let adaptive = std::env::args().find_map(|a| a.strip_prefix("adaptive").and_then(|v| v.parse::<i64>().ok()));
+    let mut g = if let Some(t) = adaptive { Grid::from_samples_adaptive(c, c, s, &lat.ground, 400 * s as i64, 16, t * 1_000) } else if graded { Grid::from_samples_graded_from(c, c, s, &lat.ground, 400 * s as i64, 16, 16, first) } else { Grid::from_samples(c, c, s, &lat.ground, 400 * s as i64, k, 16) };
     g.open = Open { x0: true, x1: true, y0: true, y1: true };
     for j in 0..c { for i in 0..c { let mut m = 0; for yy in 0..s { for xx in 0..s { m += lat.water[(j * s + yy) * n + i * s + xx] * 160_000 } } g.m[j * c + i] = m } }
     for m in 0..5 { let o = g.books.outflow; g.advance(60_000, 0); println!("minute {}: outflow {:.0} m³", m + 1, (g.books.outflow - o) as f64 / 1e12) }

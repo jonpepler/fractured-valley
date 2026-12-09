@@ -276,6 +276,46 @@ fn torricelli_outflow_speed() {
     }
 }
 
+/// The same tank with a sharp-edged opening: discharge coefficient 0.61
+/// (USBR Water Measurement Manual, 3rd ed., 2001: 0.607–0.611) on the link
+/// into the opening, a form loss K = 1/Cd² − 1. The opening then passes
+/// Cd·√(2gh); a rounded one (the default, 1000) is unchanged.
+#[test]
+fn torricelli_sharp_edged_opening() {
+    let nt = 300;
+    for (len, cd) in [(1usize, 610i64), (4, 610), (1, 1_000)] {
+        let mut w = torricelli(len);
+        w.n_milli = 0;
+        let total0 = w.total();
+        let out_link = (0..w.links.len()).find(|&l| { let k = w.links[l]; w.spans[k.a].col == nt + len && w.spans[k.b].col == nt + len + 1 }).unwrap();
+        let near = w.span_at(nt, 0, 1_050_000).unwrap();
+        let near_link = (0..w.links.len()).find(|&l| { let k = w.links[l]; w.spans[k.a].col == nt - 1 && w.spans[k.b].col == nt }).unwrap();
+        let in_link = (0..w.links.len()).find(|&l| { let k = w.links[l]; w.spans[k.a].col == nt && w.spans[k.b].col == nt + 1 }).unwrap();
+        if cd < 1_000 { w.set_link_cd(in_link, cd) }
+        let mut t = 0;
+        let (mut su, mut sq, mut sv, mut cnt) = (0.0, 0.0, 0.0, 0);
+        while t < 8_000 {
+            let dt = w.cfl_ms().min(50);
+            w.step(dt);
+            t += dt;
+            books(&w, total0);
+            if t >= 4_000 {
+                let ua = w.u[near_link] as f64 / 1e6;
+                let h = (w.level(near) - 1_050_000) as f64 / 1e6 + ua * ua / (2.0 * G);
+                su += w.u[out_link] as f64 / 1e6;
+                sq += w.u[in_link] as f64 / 1e6;
+                sv += (2.0 * G * h).sqrt();
+                cnt += 1;
+            }
+        }
+        let (u, q, v) = (su / cnt as f64, sq / cnt as f64, sv / cnt as f64);
+        eprintln!("torricelli: opening {len} column(s) long, cd {:.3}: entry {q:.3} m/s, exit {u:.3} m/s, √(2gh) {v:.3} m/s; ratios {:.3} / {:.3}", cd as f64 / 1e3, q / v, u / v);
+        assert!((u / q - 1.0).abs() < 0.01, "a full opening passes what it takes in");
+        let want = cd as f64 / 1e3;
+        assert!((u / v - want).abs() < 0.03 * want, "speed/√(2gh) {:.3}, want Cd {want:.3}", u / v);
+    }
+}
+
 // ---------------------------------------------------------------- trapped air
 
 /// A pond beside a hill with a cave whose only way in is a low tunnel: the

@@ -1,0 +1,33 @@
+seed 1, storm 10 min at 80 mm/h
+sampled 2560² points at 40 cm in 1.9 s
+depression trees in 1.3 s: 27306 nodes at 40 cm, 5603 at 1.6 m; 2825 m³ below the spills
+fine steady storage (1.6 m cells, 24 rates) in 25.6 s
+  rain 0.05 mm/h: fine cells hold 123 m³ live at steady flow
+  rain 0.10 mm/h: fine cells hold 195 m³ live at steady flow
+  rain 0.20 mm/h: fine cells hold 310 m³ live at steady flow
+  rain 0.40 mm/h: fine cells hold 490 m³ live at steady flow
+  rain 0.80 mm/h: fine cells hold 769 m³ live at steady flow
+  rain 1.60 mm/h: fine cells hold 1196 m³ live at steady flow
+  rain 3.20 mm/h: fine cells hold 1851 m³ live at steady flow
+  rain 6.40 mm/h: fine cells hold 2852 m³ live at steady flow
+  rain 12.80 mm/h: fine cells hold 4384 m³ live at steady flow
+  rain 25.60 mm/h: fine cells hold 6730 m³ live at steady flow
+  rain 51.20 mm/h: fine cells hold 10327 m³ live at steady flow
+  rain 102.40 mm/h: fine cells hold 15865 m³ live at steady flow
+  rain 204.80 mm/h: fine cells hold 24403 m³ live at steady flow
+  rain 409.60 mm/h: fine cells hold 37623 m³ live at steady flow
+  rain 819.20 mm/h: fine cells hold 58138 m³ live at steady flow
+  rain 1638.40 mm/h: fine cells hold 90030 m³ live at steady flow
+  rain 3276.80 mm/h: fine cells hold 139530 m³ live at steady flow
+  rain 6553.60 mm/h: fine cells hold 216183 m³ live at steady flow
+  rain 13107.20 mm/h: fine cells hold 334365 m³ live at steady flow
+  rain 26214.40 mm/h: fine cells hold 573248 m³ live at steady flow
+  rain 52428.80 mm/h: fine cells hold 885700 m³ live at steady flow
+  rain 104857.60 mm/h: fine cells hold 1258510 m³ live at steady flow
+  rain 209715.20 mm/h: fine cells hold 1693389 m³ live at steady flow
+  rain 419430.40 mm/h: fine cells hold 2362727 m³ live at steady flow
+25.6m pools + derived: derived tables in 0.05 s; n (thousandths) p5 42 p25 268 p50 488 p75 796 p95 1572
+6.4m pools + derived: derived tables in 0.16 s; n (thousandths) p5 35 p25 115 p50 236 p75 460 p95 1159
+25.6m pools + derived 40² columns, 1085 B per column as stored, water 8660 m³, 1600 columns with 32 strips
+6.4m pools + derived 160² columns, 1075 B per column as stored, water 8660 m³, 25600 columns with 32 strips
+minute 1/50minute 2/50minute 3/50minute 4/50minute 5/50minute 6/50minute 7/50minute 8/50minute 9/50minute 10/50minute 11/50minute 12/50minute 13/50minute 14/50minute 15/50minute 16/50minute 17/50minute 18/50minute 19/50minute 20/50minute 21/50minute 22/50minute 23/50minute 24/50minute 25/50minute 26/50minute 27/50minute 28/50minute 29/50minute 30/50minute 31/50minute 32/50minute 33/50minute 34/50minute 35/50minute 36/50minute 37/50minute 38/50minute 39/50minute 40/50minute 41/50minute 42/50minute 43/50minute 44/50minute 45/50minute 46/50minute 47/50minute 48/50minute 49/50minute 50/50

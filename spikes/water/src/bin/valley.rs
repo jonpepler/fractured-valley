@@ -98,6 +98,8 @@ fn main() {
         let mut f = if args.iter().any(|a| a == "--engine-routing") { water::subgrid::Fine::new_engine_routed(fg, N, SIDE_CELLS * 100, 4, 4, 35, &[4, 16]) } else { water::subgrid::Fine::new(fg, N, SIDE_CELLS * 100, 4, 4, 35) };
         // `--no-edge-tables`: map-edge columns without tables, as in work order 8.
         f.edges = !args.iter().any(|a| a == "--no-edge-tables");
+        // `--wo12-tables`: tables up the whole ladder, as in work order 12 (not ended at the top rain rate).
+        f.rain_top = !args.iter().any(|a| a == "--wo12-tables");
         eprintln!("fine steady storage (1.6 m cells, {} rates) in {:.1} s", f.rates.len(), t.elapsed().as_secs_f64());
         for (k, rt) in f.rates.iter().enumerate() {
             let v: i64 = f.v.iter().map(|v| v[k]).sum();
@@ -109,7 +111,7 @@ fn main() {
     // `--graded-from N`: the lowest graded strip is N samples (default 1).
     let graded_from = arg("--graded-from").map(|v| v.parse::<usize>().unwrap()).unwrap_or(1);
     // `--strips K`: K equal strips per coarse column's stage curve (default 32, work order 12).
-    let strips = arg("--strips").map(|v| v.parse::<usize>().unwrap()).unwrap_or(32);
+    let strips = arg("--strips").and_then(|v| v.parse::<usize>().ok()).unwrap_or(32);
     let build = |name, s: usize, k: usize, kf, how: How| {
         let k = if s > 4 { strips } else { k };
         let n = N / s;
@@ -118,7 +120,13 @@ fn main() {
         // 16 as in work orders 5–8), or graded strips with `--graded`; the 1.6 m
         // grid's 16 strips are its 16 samples either way.
         let gr: &[i64] = if lifted { &small_filled } else { &lat.ground };
-        let mut g = if s > 4 && graded { Grid::from_samples_graded_from(n, n, s, gr, SIDE_CELLS * 100 * s as i64, k, kf, graded_from) } else { Grid::from_samples(n, n, s, gr, SIDE_CELLS * 100 * s as i64, k, kf) };
+        // Adaptive strips (work order 15, the default; the lead's ruling): 32 only where
+        // the low ground needs them, at a 10 cm tolerance (`--adaptive TOL_MM` for
+        // another). `--strips K` (e.g. `--strips 32`, work order 12's setting) or
+        // `--graded` for equal or graded strips everywhere.
+        let adaptive = arg("--adaptive").map(|v| v.parse::<i64>().unwrap() * 1_000)
+            .or((matches!(arg("--strips").as_deref(), None | Some("adaptive")) && !graded).then_some(100_000));
+        let mut g = if s > 4 && adaptive.is_some() { Grid::from_samples_adaptive(n, n, s, gr, SIDE_CELLS * 100 * s as i64, kf, adaptive.unwrap()) } else if s > 4 && graded { Grid::from_samples_graded_from(n, n, s, gr, SIDE_CELLS * 100 * s as i64, k, kf, graded_from) } else { Grid::from_samples(n, n, s, gr, SIDE_CELLS * 100 * s as i64, k, kf) };
         if how == How::Dead { g = g.with_dead_storage(&lat.ground, s, sample_area) }
         if matches!(how, How::Sills | How::PoolsSills) { g = g.with_spill_sills(&lat.ground, &fill, s) }
         if matches!(how, How::Pools | How::PoolsSills) { g = g.with_pools(tree40.clone().unwrap(), s, sample_area) }
@@ -146,6 +154,8 @@ fn main() {
             g.pools.as_mut().unwrap().relevel_every = k;
         }
         g.open = Open { x0: true, x1: true, y0: true, y1: true };
+        // `--energy`: the energy-head form where flow speeds up (work order 15), on every grid, the reference's included.
+        g.energy_contraction = args.iter().any(|a| a == "--energy");
         for j in 0..n { for i in 0..n {
             let mut m = 0;
             for yy in 0..s { for xx in 0..s { m += lat.water[(j * s + yy) * N + i * s + xx] * sample_area } }
@@ -175,7 +185,7 @@ fn main() {
             ("25.6m + pools ≥ 100 m³", 64, How::Cheap(1, 100)), ("25.6m + pools ≥ 100 m³ + derived", 64, How::Derived),
             ("6.4m + pools ≥ 100 m³", 16, How::Cheap(1, 100)), ("6.4m + pools ≥ 100 m³ + derived", 16, How::Derived),
         ] } else { rows };
-        if derived {
+        if derived && !args.iter().any(|a| a == "--no-oneoff") {
             // The one-off derivation, one thread: fine steady storage, then each level's tables.
             let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
             one.install(|| {
@@ -205,9 +215,17 @@ fn main() {
                 for _ in 0..20 { g.rain(rain, dt); g.step(dt) }
                 let steps = (4e6 / n).clamp(50.0, 2_000.0) as usize;
                 let p0 = g.pools.as_ref().map(|p| p.nanos).unwrap_or(0);
-                let t = Instant::now();
-                for _ in 0..steps { g.rain(rain, dt); g.step(dt) }
-                let all = t.elapsed().as_secs_f64() * 1e9 / (steps as f64 * n);
+                // The fastest of 10 equal chunks (work order 15): the machine is shared, and the
+                // minimum is the least disturbed by other work.
+                let chunk = steps.div_ceil(10);
+                let mut best = f64::MAX;
+                for _ in 0..10 {
+                    let t = Instant::now();
+                    for _ in 0..chunk { g.rain(rain, dt); g.step(dt) }
+                    best = best.min(t.elapsed().as_secs_f64());
+                }
+                let steps = chunk * 10;
+                let all = best * 1e9 / (chunk as f64 * n);
                 let pool = (g.pools.as_ref().map(|p| p.nanos).unwrap_or(0) - p0) as f64 / (steps as f64 * n);
                 (all, pool)
             })};
@@ -288,10 +306,132 @@ fn main() {
     // `--coarse-local-inertial`: the coarse grids without momentum advection
     // (the plain local-inertial law, valid where the Froude number is low).
     if args.iter().any(|a| a == "--coarse-local-inertial") { for r in runs.iter_mut().skip(1) { r.g.advect = false } }
+    // `--calibrate K,MIN` (work order 15): a short run of each derived grid at
+    // generation, at steady rain of rung K for MIN minutes; each hillslope
+    // column (interior, no lake share, carrying no more than its own ground's
+    // flow at the top rain rate) then has its table's n scaled so it would
+    // hold what its fine cells hold at the flow it carried (`calib_factor`).
+    if let Some(v) = arg("--calibrate") {
+        let p: Vec<usize> = v.split(',').map(|x| x.parse().unwrap()).collect();
+        let (k, mins) = (p[0], p[1]);
+        let f = fine.as_ref().unwrap();
+        for r in runs.iter_mut().filter(|r| r.g.ntab.is_some()) {
+            let s = r.s;
+            let mut g = r.g.clone();
+            let cn = g.nx;
+            let lad: Vec<Vec<(i64, i128)>> = { let all: Vec<Vec<(i64, i128)>> = (0..f.rates.len()).map(|kk| f.targets(&g, s, 4, kk)).collect(); (0..cn * cn).map(|c| all.iter().map(|a| a[c]).collect()).collect() };
+            let cr = water::subgrid::Routing::new(&water::subgrid::block_means(&small_filled, N, s), cn, g.dx);
+            let area_s = g.strip_area();
+            let v0: Vec<i64> = (0..cn * cn).map(|c| { let (l0, _) = water::subgrid::steady_level(&g, c, &cr.outs[c], 1, 35); g.cells[c].wet(l0).1 * area_s }).collect();
+            let (mut outm, mut tlast, mut t) = (vec![0i128; cn * cn], 0i64, 0i64);
+            let total = mins as i64 * 60_000;
+            while t < total {
+                let dt = g.cfl_ms().min(total - t);
+                g.rain(f.rates[k], dt); g.step(dt); t += dt;
+                if total - t < 300_000 {
+                    tlast += dt;
+                    let (fx, fy) = (&g.fx_m, &g.fy_m);
+                    for c in 0..cn * cn { let (i, j) = (c % cn, c / cn);
+                        outm[c] += ((-fx[j * (cn + 1) + i]).max(0) + fx[j * (cn + 1) + i + 1].max(0) + (-fy[j * cn + i]).max(0) + fy[(j + 1) * cn + i].max(0)) as i128 }
+                }
+            }
+            let tab = r.g.ntab.as_mut().unwrap();
+            let (mut done, mut fsum) = (0usize, 0i128);
+            for c in 0..cn * cn {
+                let (i, j) = (c % cn, c / cn);
+                if i == 0 || j == 0 || i + 1 == cn || j + 1 == cn || r.g.dead[c] > 0 || tab[c].is_empty() { continue }
+                let q = (outm[c] << g.mass_shift) * 1_000 / tlast.max(1) as i128;
+                let Some(want) = water::subgrid::v_at_flow(&lad[c], &f.rates, q) else { continue };
+                let held = g.m[c] - g.lift(c) - v0[c];
+                let fc = water::subgrid::calib_factor(want, held);
+                for e in tab[c].iter_mut() { e.1 = ((e.1 as i128 * fc as i128) >> 16).clamp(35, 1_000_000) as i64 }
+                done += 1; fsum += fc as i128;
+            }
+            eprintln!("{}: calibrated {done} columns, mean factor {:.2}", r.name, fsum as f64 / done.max(1) as f64 / 65_536.0);
+        }
+    }
     let dry_ref = arg("--dry-reference");
     if dry_ref.is_some() { for r in runs.iter_mut() { r.dry = Some(Box::new(r.g.clone())) } }
-    for r in &runs { eprintln!("{:12} {}² columns, {} B per column as stored, water {:.0} m³", r.name, r.g.nx, r.g.bytes_per_cell(), r.g.total() as f64 / 1e12) }
+    for r in &runs { eprintln!("{:12} {}² columns, {} B per column as stored, water {:.0} m³, {} columns with 32 strips", r.name, r.g.nx, r.g.bytes_per_cell(), r.g.total() as f64 / 1e12, r.g.strips32()) }
 
+    // `--steady-check K,MIN` (work order 15): steady rain at rung K of the
+    // ladder for MIN minutes on each derived grid, then each column's live
+    // storage and throughflow against its table's target.
+    if let Some(v) = arg("--steady-check") {
+        let p: Vec<usize> = v.split(',').map(|x| x.parse().unwrap()).collect();
+        let (k, mins) = (p[0], p[1]);
+        let f = fine.as_ref().unwrap();
+        let rate = f.rates[k];
+        println!("## Steady check: rain {:.2} mm/h (rung {k}) for {mins} min, from the water at rest", rate as f64 / 1e3);
+        for r in runs.iter_mut().filter(|r| r.g.ntab.is_some()) {
+            let s = r.s;
+            let tg = f.targets(&r.g, s, 4, k);
+            let cn = r.g.nx;
+            let cr = water::subgrid::Routing::new(&water::subgrid::block_means(&small_filled, N, s), cn, r.g.dx);
+            let area_s = r.g.strip_area();
+            let v0: Vec<i64> = (0..cn * cn).map(|c| { let (l0, _) = water::subgrid::steady_level(&r.g, c, &cr.outs[c], 1, 35); r.g.cells[c].wet(l0).1 * area_s }).collect();
+            let mut outm = vec![0i128; cn * cn];
+            let mut tlast = 0i64;
+            let total = mins as i64 * 60_000;
+            let mut t = 0i64;
+            while t < total {
+                let dt = r.g.cfl_ms().min(total - t);
+                r.g.rain(rate, dt); r.g.step(dt); t += dt;
+                if total - t < 300_000 {
+                    tlast += dt;
+                    let (fx, fy) = (&r.g.fx_m, &r.g.fy_m);
+                    for c in 0..cn * cn { let (i, j) = (c % cn, c / cn);
+                        outm[c] += ((-fx[j * (cn + 1) + i]).max(0) + fx[j * (cn + 1) + i + 1].max(0) + (-fy[j * cn + i]).max(0) + fy[(j + 1) * cn + i].max(0)) as i128 }
+                }
+            }
+            assert_eq!(r.g.ledger(), r.m0.iter().map(|&m| m as i128).sum::<i128>());
+            assert!(r.g.first_negative().is_none());
+            // live storage now, and throughflow (µg/s) over the last 5 minutes
+            let live: Vec<i64> = (0..cn * cn).map(|c| r.g.m[c] - r.g.lift(c) - v0[c]).collect();
+            let qe: Vec<i128> = outm.iter().map(|&o| (o << r.g.mass_shift) * 1000 / tlast as i128).collect();
+            let interior = |c: usize| { let (i, j) = (c % cn, c / cn); i > 0 && j > 0 && i + 1 < cn && j + 1 < cn };
+            let own = (r.g.dx as i128 * r.g.dx as i128) * rate as i128 / 3_600;
+            let pool = |c: usize| r.g.dead[c] > 0;
+            let mut idx: Vec<usize> = (0..cn * cn).filter(|&c| interior(c) && !pool(c)).collect();
+            println!("\n### {} ({} interior columns without a lake share)", r.name, idx.len());
+            println!("| class | columns | target live storage, m³ | held, m³ | error | target throughflow, l/s | measured, l/s | error |");
+            println!("|---|---|---|---|---|---|---|---|");
+            let row = |name: String, sl: &[usize]| {
+                let (a, b): (i64, i64) = (sl.iter().map(|&c| tg[c].0).sum(), sl.iter().map(|&c| live[c]).sum());
+                let (qa, qb): (i128, i128) = (sl.iter().map(|&c| tg[c].1).sum(), sl.iter().map(|&c| qe[c]).sum());
+                let u = (1i128 << r.g.mass_shift) as f64;
+                println!("| {name} | {} | {:.0} | {:.0} | {:+.1} % | {:.0} | {:.0} | {:+.1} % |", sl.len(), a as f64 * u / 1e12, b as f64 * u / 1e12, 100.0 * (b as f64 / a as f64 - 1.0), qa as f64 / 1e9, qb as f64 / 1e9, 100.0 * (qb as f64 / qa as f64 - 1.0));
+            };
+            row("all".into(), &idx);
+            idx.sort_by_key(|&c| tg[c].1 / own.max(1));
+            for q in 0..5 { row(format!("contributing area, fifth {} (≤ {} columns' rain)", q + 1, tg[idx[((q + 1) * idx.len() / 5).min(idx.len() - 1)]].1 / own.max(1)), &idx[q * idx.len() / 5..(q + 1) * idx.len() / 5]) }
+            let sl: Vec<i64> = (0..cn * cn).map(|c| { let (i, j) = (c % cn, c / cn);
+                let bm = |i: usize, j: usize| r.g.cells[j * cn + i].p[r.g.cells[j * cn + i].z.len()] / r.g.cells[j * cn + i].z.len() as i64;
+                let gx = bm((i + 1).min(cn - 1), j) - bm(i.saturating_sub(1), j); let gy = bm(i, (j + 1).min(cn - 1)) - bm(i, j.saturating_sub(1));
+                ((gx as f64).hypot(gy as f64)) as i64 }).collect();
+            idx.sort_by_key(|&c| sl[c]);
+            for q in 0..5 { row(format!("slope, fifth {}", q + 1), &idx[q * idx.len() / 5..(q + 1) * idx.len() / 5]) }
+            if let Some(d) = arg("--dump") {
+                let mut w = String::new();
+                let all: Vec<Vec<(i64, i128)>> = (0..f.rates.len()).map(|kk| f.targets(&r.g, s, 4, kk)).collect();
+                for c in 0..cn * cn {
+                    // What the derivation's face law passes at the column's level now, with
+                    // its table n: with the ground's drop (as derived) and with the
+                    // water surface's drop to each neighbour (as the engine sees it).
+                    let eta = r.g.stage(c);
+                    let nn = water::subgrid::n_at(&r.g.ntab.as_ref().unwrap()[c], eta, 35, r.g.cells[c].z[0]);
+                    let qd = water::subgrid::q_at(&r.g, c, &cr.outs[c], eta, nn);
+                    let outs_s: Vec<water::subgrid::Out> = cr.outs[c].iter().map(|o| { let mut o = *o; if let Some(t) = o.to { o.drop = (eta - r.g.stage(t as usize)).max(1) } o }).collect();
+                    let qs = water::subgrid::q_at(&r.g, c, &outs_s, eta, nn);
+                    w += &format!("{c} {} {} {} {} {} {} {} {} {} {} {} {}", interior(c) as u8, pool(c) as u8, tg[c].0, live[c], tg[c].1, qe[c], r.g.lift(c), sl[c], qd, qs, nn, eta - r.g.cells[c].z[0]);
+                    for kk in 0..f.rates.len() { w += &format!(" {} {}", all[kk][c].0, all[kk][c].1) }
+                    w += "\n";
+                }
+                std::fs::write(format!("{d}-{s}-{k}.txt"), w).unwrap();
+            }
+        }
+        return;
+    }
     // `--coarse-cap MS`: cap the coarse grids' time step (a diagnostic, work order 12).
     let coarse_cap = arg("--coarse-cap").map(|v| v.parse::<i64>().unwrap());
     let minutes = settle + storm + drain;
@@ -496,6 +636,19 @@ fn main() {
         let mut cap = vec![0i64; 1600];
         for k in 0..N * N { cap[((k / N) / 64) * 40 + (k % N) / 64] += (fill[k] - lat.ground[k]) * sample_area }
         eprintln!("hollow capacity (40 cm fill to spill): {:?} m³", tot(&cap));
+    }
+    // `--hollows` (work order 15): what the small hollows and the lake bodies hold at the end, with and without rain.
+    if args.iter().any(|a| a == "--hollows") {
+        let t160 = Tree::build(&lat.coarsen(4).ground, N / 4);
+        let cap160: i64 = t160.small_hold(min100 / 16, 1, 1, N / 4, sample_area * 16).iter().sum();
+        let cap40: i64 = tree40.as_ref().unwrap().small_hold(min100, 1, 1, N, sample_area).iter().sum();
+        println!("\n## Small hollows (< 100 m³) and lake bodies at the end, m³ (work order 15)");
+        println!("- capacity of the small hollows: {:.0} at 40 cm (the coarse grids'), {:.0} at 1.6 m (what the reference's ground resolves)", cap40 as f64 / 1e12, cap160 as f64 / 1e12);
+        println!("| grid | small hollows, with rain | without | bodies, with rain | without |");
+        println!("|---|---|---|---|---|");
+        for r in &runs { if let (Some(p), Some(d)) = (&r.g.pools, r.dry.as_ref().and_then(|d| d.pools.as_ref())) {
+            println!("| {} | {:.0} | {:.0} | {:.0} | {:.0} |", r.name, p.small.iter().sum::<i64>() as f64 / 1e12, d.small.iter().sum::<i64>() as f64 / 1e12, p.total() as f64 / 1e12, d.total() as f64 / 1e12);
+        }}
     }
     // Where the water is at the end, compared on the 25.6 m blocks.
     println!("\n## Storage per 25.6 m block at the end, against the reference");

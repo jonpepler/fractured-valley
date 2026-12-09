@@ -17,6 +17,8 @@
 //! The face's flow depth and wet width come from its own profile of `kf`
 //! quantile sill heights (a sub-grid channel, as in Neal et al. 2012).
 //! With `advect` off it is the local-inertial form (Bates et al. 2010).
+//! With `energy_contraction` on (off by default), where the flow speeds up
+//! into a face the advection conserves energy head instead (as in `layers`).
 //!
 //! Books: mass moves only as one integer per face per step, taken from one
 //! column and given to the other, so the total is exact. A column never sends
@@ -141,12 +143,14 @@ impl Curve {
     #[inline]
     pub fn wet(&self, eta: i64) -> (i64, i64) {
         let n = self.z.partition_point(|&z| z < eta);
-        let wn = self.w.as_ref().map_or(n as i64, |w| w[n]);
+        let wn = self.weight(n);
         (wn, wn * eta - self.p[n])
     }
     /// Cumulative weight of the lowest `n` strips.
     #[inline]
-    pub fn weight(&self, n: usize) -> i64 { self.w.as_ref().map_or(n as i64, |w| w[n]) }
+    /// (An empty `w` means every strip weighs 2: adaptive strips' 16-strip
+    /// columns, work order 15. No table to read, and no allocation per column.)
+    pub fn weight(&self, n: usize) -> i64 { match &self.w { None => n as i64, Some(w) if w.is_empty() => 2 * n as i64, Some(w) => w[n] } }
 }
 
 /// Which grid edges let water leave (free outfall at critical depth).
@@ -200,6 +204,14 @@ pub struct Grid {
     /// staggered grid, as in Stelling & Duinmeijer 2003). Off: plain local
     /// inertial (Bates et al. 2010), which can't carry supercritical flow.
     pub advect: bool,
+    /// Conserve energy head, not momentum, where the flow speeds up into a
+    /// face (a contraction, the brink of a drop), as Stelling & Duinmeijer
+    /// (2003) do and as `layers::Layered::energy_contraction`: there
+    /// u·∂u/∂x = ∂(u²/2)/∂x, upwind; the momentum-conservative form gives
+    /// u²/dx instead of u²/(2·dx), a speed 1/√2 too low. Needs `advect`.
+    /// A run option, not state: off by default, not checkpointed (set it
+    /// again after `load`).
+    pub energy_contraction: bool,
     /// Face discharges per unit of cell width (mm²/s) and advective
     /// velocity changes, scratch.
     qf_x: Vec<i64>,
@@ -258,6 +270,35 @@ impl Grid {
         Grid::build(nx, ny, s, samples, dx, k, kf, first)
     }
 
+    /// Adaptive strips (work order 15; the valley's default, `--strips 32` for
+    /// equal strips everywhere): 32 equal strips only in the columns
+    /// whose low ground needs them, 16 elsewhere. A column keeps 32 where the
+    /// mean of its lowest 16th of samples stands more than `tol` (µm) above
+    /// the mean of its lowest 32nd: there a channel or hollow narrower than a
+    /// 16th of the column would be averaged with its banks into the lowest
+    /// strip, and water reaching the column would stand on that average
+    /// (work order 12's ponding at bends). The 16-strip columns weigh each
+    /// strip 2 of 32 (`Curve::w`), so every column shares one strip area and
+    /// the books are unchanged in form.
+    pub fn from_samples_adaptive(nx: usize, ny: usize, s: usize, samples: &[i64], dx: i64, kf: usize, tol: i64) -> Grid {
+        let mut g = Grid::build(nx, ny, s, samples, dx, 32, kf, 0);
+        let w = nx * s;
+        for j in 0..ny { for i in 0..nx {
+            let c = j * nx + i;
+            let mut v = Vec::with_capacity(s * s);
+            for yy in 0..s { for xx in 0..s { v.push(samples[(j * s + yy) * w + i * s + xx]) } }
+            let c16 = Curve::from_samples(v, 16);
+            if c16.z[0] - g.cells[c].z[0] > tol { continue }
+            let mut p = vec![0i64; 17];
+            for k in 0..16 { p[k + 1] = p[k] + 2 * c16.z[k] }
+            g.cells[c] = Curve { z: c16.z, p, w: Some(vec![]) };
+        }}
+        g
+    }
+
+    /// How many columns have 32 strips (the rest 16; `from_samples_adaptive`).
+    pub fn strips32(&self) -> usize { self.cells.iter().filter(|c| c.z.len() == 32).count() }
+
     #[allow(clippy::too_many_arguments)]
     /// `graded`: 0 for equal strips, else the lowest graded strip's samples.
     fn build(nx: usize, ny: usize, s: usize, samples: &[i64], dx: i64, k: usize, kf: usize, graded: usize) -> Grid {
@@ -299,7 +340,7 @@ impl Grid {
             open: Open::default(), ghost: None, books: Books::default(), rain_owed: 0,
             eta: vec![0; n], fx_m: vec![0; (nx + 1) * ny], fy_m: vec![0; nx * (ny + 1)],
             scale: vec![None; n], stats: Stats::default(),
-            advect: true, qf_x: vec![0; (nx + 1) * ny], qf_y: vec![0; nx * (ny + 1)], adv_x: vec![0; (nx + 1) * ny], adv_y: vec![0; nx * (ny + 1)], umax: 0,
+            advect: true, energy_contraction: false, qf_x: vec![0; (nx + 1) * ny], qf_y: vec![0; nx * (ny + 1)], adv_x: vec![0; (nx + 1) * ny], adv_y: vec![0; nx * (ny + 1)], umax: 0,
             pools: None, fxb: None, fyb: None, ntab: None, n2c: vec![0; n], lift_small: false, mass_shift: 0,
         }
     }
@@ -644,15 +685,29 @@ impl Grid {
                 if hbar < H_MIN { return 0 }
                 (-(dt as i128) * ((fr - fl) - u as i128 * (qr - ql)) / (hbar as i128 * dx as i128)) as i64
             };
+            // In a contraction (the flow speeds up into this face: the
+            // upwind column's far face along the axis is slower, same sign)
+            // conserve energy head instead (Stelling & Duinmeijer 2003, §2.3):
+            // adv = −sign(u)·dt·(u² − up²)/(2·dx), upwind. An edge face counts as 0.
+            let energy = self.energy_contraction;
+            let econ = |a: i64, u: i64, up: i64| -> i64 {
+                let (u, up) = (u as i128, up as i128);
+                if !energy || u == 0 || up * u < 0 || u.abs() <= up.abs() { return a }
+                (-u.signum() * dt as i128 * (u * u - up * up) / (2 * dx as i128 * 1_000_000)) as i64
+            };
             self.adv_x.par_chunks_mut(nx + 1).enumerate().for_each(|(j, a)| for i in 1..nx {
                 let k = j * (nx + 1) + i;
                 let (el, er) = (eta[j * nx + i - 1], eta[j * nx + i]);
-                a[i] = adv(sel(fx, fxb, k, er > el), el, er, ux[k], col_x(j * nx + i - 1), col_x(j * nx + i));
+                let v = adv(sel(fx, fxb, k, er > el), el, er, ux[k], col_x(j * nx + i - 1), col_x(j * nx + i));
+                let up = if ux[k] > 0 { if i > 1 { ux[k - 1] } else { 0 } } else if i + 1 < nx { ux[k + 1] } else { 0 };
+                a[i] = econ(v, ux[k], up);
             });
             self.adv_y.par_chunks_mut(nx).enumerate().for_each(|(j, a)| if j > 0 && j < ny { for i in 0..nx {
                 let k = j * nx + i;
                 let (el, er) = (eta[(j - 1) * nx + i], eta[j * nx + i]);
-                a[i] = adv(sel(fy, fyb, k, er > el), el, er, uy[k], col_y((j - 1) * nx + i), col_y(j * nx + i));
+                let v = adv(sel(fy, fyb, k, er > el), el, er, uy[k], col_y((j - 1) * nx + i), col_y(j * nx + i));
+                let up = if uy[k] > 0 { if j > 1 { uy[k - nx] } else { 0 } } else if j + 1 < ny { uy[k + nx] } else { 0 };
+                a[i] = econ(v, uy[k], up);
             }});
         }
         // Per-column n from the derived tables, at each column's level.
@@ -750,6 +805,9 @@ impl Grid {
         }
         n
     }
+
+    /// Each column's n² (thousandths²) as the last step used it (derived tables; a diagnostic).
+    pub fn n2_used(&self, c: usize) -> i64 { self.n2c[c] }
 
     /// A hash of the state (mass and discharge).
     pub fn hash(&self) -> u64 {
@@ -853,7 +911,9 @@ fn face(f: &Curve, l: Option<i64>, r: Option<i64>, u: i64, adv: i64, dt: i64, dx
 impl Grid {
     pub fn save(&self, w: &mut Vec<u8>) {
         // Names every field: one added to `Grid` and not saved won't compile.
-        let Grid { nx: _, ny: _, dx: _, k: _, kf: _, n_milli: _, cells: _, fx: _, fy: _, m: _, dead: _, ux: _, uy: _, open: _, ghost: _, books: _, rain_owed: _, eta: _, fx_m: _, fy_m: _, scale: _, stats: _, advect: _, qf_x: _, qf_y: _, adv_x: _, adv_y: _, umax: _, fxb: _, fyb: _, ntab: _, lift_small: _, n2c: _, mass_shift: _, pools: _ } = self;
+        let Grid { nx: _, ny: _, dx: _, k: _, kf: _, n_milli: _, cells: _, fx: _, fy: _, m: _, dead: _, ux: _, uy: _, open: _, ghost: _, books: _, rain_owed: _, eta: _, fx_m: _, fy_m: _, scale: _, stats: _, advect: _,
+            // A run option, not state: not written (the format is unchanged); set by the caller after `load`.
+            energy_contraction: _, qf_x: _, qf_y: _, adv_x: _, adv_y: _, umax: _, fxb: _, fyb: _, ntab: _, lift_small: _, n2c: _, mass_shift: _, pools: _ } = self;
         assert!(self.pools.is_none(), "checkpoint: sub-grid pools aren't saved");
         crate::ck::Ck::put(&self.nx, w);
         crate::ck::Ck::put(&self.ny, w);

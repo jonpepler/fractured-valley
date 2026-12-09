@@ -234,6 +234,15 @@ pub struct Fine {
     /// With engine routing (`new_engine_routed`): for each block side b (fine
     /// cells), per block, per rate, the flow leaving the block, µg/s.
     pub exits: Vec<(usize, Vec<Vec<i128>>)>,
+    /// End each table at the highest rain rate (`RAIN_TOP`; work order 15, on
+    /// by default). Above it the relief drowns with depth (`n_at`'s
+    /// relaxation) instead of following the ladder's river-scale rungs. Those
+    /// rungs carry the column's own ground's flow pattern far past any rain:
+    /// on a river bank at 6.4 m they gave n up to 6.9 at the river's level,
+    /// though the river comes from elsewhere and fills the column across.
+    /// A channel column whose own ground gathers a river keeps its table to
+    /// river flows at rain rates anyway.
+    pub rain_top: bool,
 }
 
 /// Block means of `f×f` samples (µm), the fine cells' representative heights.
@@ -267,7 +276,7 @@ impl Fine {
                 (s - s0) * area_s
             }).collect()
         }).collect();
-        Fine { g, r, sent, v, rates, n_milli, edges: true, exits: vec![] }
+        Fine { g, r, sent, v, rates, n_milli, edges: true, exits: vec![], rain_top: true }
     }
 
     /// The same, with the flow routed by the engine's own face law (work
@@ -324,7 +333,7 @@ impl Fine {
             let nb = (m / b) * (m / b);
             (b, (0..nb).map(|blk| per.iter().map(|p| p.1[bi][blk]).collect()).collect())
         }).collect();
-        Fine { g, r, sent, v, rates, n_milli, edges: true, exits }
+        Fine { g, r, sent, v, rates, n_milli, edges: true, exits, rain_top: true }
     }
 
     /// Each coarse column's table of (level µm, n in thousandths), for a
@@ -358,7 +367,7 @@ impl Fine {
                 let q = routed.map_or(exit as i128 * farea * rt as i128 / (3_600 << 20), |e| e[k]);
                 // The fine storage is in µg (the fine grid's unit); the coarse column's may be coarser.
                 let vf: i64 = cells.iter().map(|&f| self.v[f][k]).sum::<i64>() >> coarse.mass_shift;
-                if q <= 0 { continue }
+                if q <= 0 || (self.rain_top && rt > RAIN_TOP) { continue }
                 let eta = stage_of(&coarse.cells[c], area_s, v0 + vf);
                 let (qm, qe) = q_parts(coarse, c, outs, eta, self.n_milli);
                 if qm <= 0 || qe >= q { continue }
@@ -368,6 +377,61 @@ impl Fine {
             t
         }).collect()
     }
+}
+
+impl Fine {
+    /// For one rung `k` of the ladder, each coarse column's target: the live
+    /// storage its fine cells hold at steady flow (mass units of `coarse`),
+    /// and the throughflow (µg/s). A diagnostic (work order 15): a steady
+    /// run of the coarse grid at that rung's rain should hold this.
+    pub fn targets(&self, coarse: &Grid, s: usize, sf: usize, k: usize) -> Vec<(i64, i128)> {
+        let b = s / sf;
+        let m = self.r.n;
+        let cn = coarse.nx;
+        let farea = (self.g.dx * self.g.dx) as i128;
+        let routed = self.exits.iter().find(|e| e.0 == b);
+        (0..cn * cn).map(|c| {
+            let (ci, cj) = (c % cn, c / cn);
+            let cells: Vec<usize> = (0..b * b).map(|q| (cj * b + q / b) * m + ci * b + q % b).collect();
+            let inside = |q: u32| { let (x, y) = (q as usize % m, q as usize / m); x / b == ci && y / b == cj };
+            let exit: i64 = cells.iter().map(|&f| self.r.outs[f].iter().zip(&self.sent[f]).filter(|(o, _)| o.to.map_or(true, |t| !inside(t))).map(|(_, a)| *a).sum::<i64>()).sum();
+            let q = routed.map_or(exit as i128 * farea * self.rates[k] as i128 / (3_600 << 20), |e| e.1[c][k]);
+            let vf: i64 = cells.iter().map(|&f| self.v[f][k]).sum::<i64>() >> coarse.mass_shift;
+            (vf, q)
+        }).collect()
+    }
+}
+
+/// The highest rain rate (µm/h) a column's table is taken to: 409.6 mm/h,
+/// rung 13 of the ladder, beyond any storm (work order 15; `Fine::rain_top`).
+pub const RAIN_TOP: i64 = 409_600;
+
+/// The live storage (coarse mass units) the fine cells of a column hold at a
+/// throughflow `q` (µg/s), from its ladder (`Fine::targets` for every rung:
+/// (storage, throughflow) per rung), linear between rungs. None below the
+/// first rung's flow or above the top rain rate's (`RAIN_TOP`).
+pub fn v_at_flow(lad: &[(i64, i128)], rates: &[i64], q: i128) -> Option<i64> {
+    for k in 0..lad.len() - 1 {
+        if rates[k + 1] > RAIN_TOP { break }
+        let ((v0, q0), (v1, q1)) = (lad[k], lad[k + 1]);
+        if q >= q0 && q <= q1 && q1 > q0 { return Some(v0 + ((v1 - v0) as i128 * (q - q0) / (q1 - q0)) as i64) }
+    }
+    None
+}
+
+/// Calibration factor for a column's n (work order 15, `Grid` run at steady
+/// rain at generation): the column held `held` where its fine cells hold
+/// `want` at the flow it carried. At a given flow a column's depth goes as
+/// n^0.6 (Manning), so n scales by (want/held)^(5/3); clamped to [1/8, 8].
+/// Returns the factor in 2⁻¹⁶.
+pub fn calib_factor(want: i64, held: i64) -> i64 {
+    if want <= 0 || held <= 0 { return 1 << 16 }
+    // r = want/held in 2⁻¹⁶, within [1/4, 4] (8^(3/5) ≈ 3.5).
+    let r = ((want as i128) << 16) / held as i128;
+    let r = r.clamp(1 << 14, 1 << 18) as i64;
+    // r^(2/3) in 2⁻¹⁶: cbrt(r²·2¹⁶); r^(5/3) = r·r^(2/3).
+    let r23 = crate::icbrt(r * r * (1 << 16));
+    (r * r23 >> 16).clamp(1 << 13, 1 << 19)
 }
 
 /// n (thousandths) at level `eta` from a column's table, by integer linear

@@ -48,6 +48,11 @@ pub struct Link {
     pub lid: i64,
     /// 0 for x, 1 for y.
     pub axis: u8,
+    /// Discharge coefficient of the opening, thousandths: 1000 (the default)
+    /// is a rounded entrance with no extra loss; a sharp-edged hole is about
+    /// 610 (USBR Water Measurement Manual, 3rd ed., 2001: 0.607–0.611). Below
+    /// 1000 the link has a form loss K = 1/Cd² − 1, so it passes Cd·√(2gh).
+    pub cd_milli: i64,
 }
 
 pub const SKY: i64 = i64::MAX / 4;
@@ -159,7 +164,7 @@ impl Layered {
                 for a in first[c]..first[c + 1] { for b in first[d]..first[d + 1] {
                     let (sa, sb) = (spans[a], spans[b]);
                     let (sill, lid) = (sa.floor.max(sb.floor), sa.ceil.min(sb.ceil));
-                    if lid > sill { links.push(Link { a, b, sill, lid, axis }) }
+                    if lid > sill { links.push(Link { a, b, sill, lid, axis, cd_milli: 1_000 }) }
                 }}
             }
         }
@@ -177,6 +182,12 @@ impl Layered {
     }
 
     pub fn area(&self) -> i64 { self.dx * self.dx }
+    /// Sets a link's discharge coefficient (thousandths, 1..=1000): 610 for a
+    /// sharp-edged opening, 1000 (the default) for a rounded one.
+    pub fn set_link_cd(&mut self, l: usize, cd_milli: i64) {
+        assert!((1..=1_000).contains(&cd_milli), "cd {cd_milli} out of 1..=1000");
+        self.links[l].cd_milli = cd_milli;
+    }
     /// A span's capacity, µg (open sky: unlimited).
     pub fn cap(&self, s: usize) -> i64 { let p = self.spans[s]; if p.ceil >= SKY { i64::MAX } else { (p.ceil - p.floor) * self.area() } }
     /// A span's water level, µm, never above its ceiling.
@@ -279,7 +290,17 @@ impl Layered {
                 }
             }
             let hh = h as i128 * icbrt(h * 1_000_000) as i128;
-            let kk = 981 * dt as i128 * n2 as i128 * (u as i128).abs() / 10_000_000;
+            let mut kk = 981 * dt as i128 * n2 as i128 * (u as i128).abs() / 10_000_000;
+            // A sharp-edged opening's form loss K = 1/Cd² − 1 (thousandths),
+            // implicit like the friction: du/dt = −K·u·|u|/(2·dx), i.e. a
+            // factor 1/(1 + dt·K·|u|/(2·dx)), folded into kk as hh·dt·K·|u|/(2·dx)
+            // (dt ms, u µm/s, dx mm: dt·|u|/dx carries 10⁻⁶). It sits in kk, so
+            // it acts on full (pressurised) links too (`pressure::link_flux`).
+            if k.cd_milli < 1_000 {
+                let cd = k.cd_milli as i128;
+                let k_milli = 1_000_000_000 / (cd * cd) - 1_000;
+                kk += hh * dt as i128 * k_milli * (u as i128).abs() / (2 * dx as i128 * 1_000_000_000);
+            }
             pre[l] = LinkPre { uadv: u + adv, hh, kk, h };
         }
         // Pressure: heads over full spans and trapped air (see `pressure`).
