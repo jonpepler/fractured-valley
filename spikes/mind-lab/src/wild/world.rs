@@ -330,11 +330,28 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// `store5` (with `store4`; scaffolding, 12.41, the one extra fix after R10's first winter:
     /// villages' larders reached 300–550 MJ a person, half to three-quarters of the goal, with
     /// their trees still half full or more in late autumn; the store was short of hands and days,
-    /// not nuts): nuts stay on the trees, or under them, for `NUT_END5` days of the year rather
-    /// than `PLANT_SEASON`'s 265 (into early winter, as fallen acorns and chestnuts lie for weeks),
-    /// and fire-tenders join the store when the hearth needs nothing (`bridge::BridgeCfg::store5`).
-    pub store5: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false } } }
+    /// not nuts): nut trees' season runs to day `NUT_END5` of the year rather than
+    /// `PLANT_SEASON`'s 265. The trees don't only keep what they hold: they go on **growing** nuts
+    /// at the season's rate until that day (the season test covers growth and loss alike), so this
+    /// adds a month of nut growth into the scaffolding's winter, not just a month of nuts lying
+    /// under the trees. That makes winter easier than "nuts last" suggests (the review of note 12).
+    /// And fire-tenders join the store when the hearth needs nothing (`bridge::BridgeCfg::store5`).
+    pub store5: bool,
+    /// Note 14 (R11, the review of note 12; each off by default and hashed only when on):
+    /// - `yield5` (labelled practices, 12.39): see `bridge::BridgeCfg::yield5`;
+    /// - `range10` (with `range7`; scaffolding): `range7` for every child of `KEEP_D` to `ADULT_D`,
+    ///   founders and children born in the run alike, and their keepers' feeding (`keep_fed`)
+    ///   too; and a very thirsty child of those ages is brought to water by its keeper as
+    ///   `range6` brings a small child (`bring_to_water`), not let go, then walked on home;
+    /// - `sight5` (the interface): a thing seen is reported at its flat felt distance (no climb
+    ///   term, as dead reckoning measures a walk) and at its bearing rounded to 1/256 of a turn,
+    ///   not truncated (`feed::build`);
+    /// - `floor5` (the action layer): see `bridge::BridgeCfg::floor5`;
+    /// - `hstats` (a measure, never read by a mind): person-ticks of felt hunger at
+    ///   `HUNGER_EXPOSED` and `HUNGER_SEVERE` and of reserves under `LEAN_H` hours, by village
+    ///   (`Ext13`), for per-season hunger exposure.
+    pub yield5: bool, pub range10: bool, pub sight5: bool, pub floor5: bool, pub hstats: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -352,7 +369,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c)] { if on { tag.hash(h); } }
     }
 }
 
@@ -665,12 +682,26 @@ pub struct Ext11 { pub turned: u64, pub brought: u64, pub shore: u64, pub shore_
 /// `open4`: found-empty notes on villagers' own larders cleared at winter's start (`opened`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Ext12 { pub larder: u64, pub plant: u64, pub none: u64, pub opened: u64 }
+/// Note 14 (`hstats`, a measure; empty, hashing nothing and saved only when on): per village (and
+/// a last entry for wanderers), person-ticks with felt hunger (the mind's) at or over
+/// `HUNGER_EXPOSED` and `HUNGER_SEVERE`, and with the body's energy (short-term store and
+/// reserves) under `LEAN_H` hours at rest. Cumulative from the start; the month tables take
+/// differences.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Ext13 { pub hungry: Vec<[u64; 3]> }
+/// Note 14 (`hstats`): felt hunger (0..1000) counted as exposed (the practices' "pressing",
+/// `bridge::HUNT_THIRST`, and `mind::DESPERATE_AT` are both 600), and as severe.
+pub const HUNGER_EXPOSED: i32 = 600;
+pub const HUNGER_SEVERE: i32 = 900;
+/// Note 14 (`hstats`): a body with less energy than this many hours at rest is lean (20 days).
+pub const LEAN_H: i64 = 480;
 /// Note 12 (`store4`): a load of nuts a storer carries home (kJ; about 2.4 kg of nuts, twice
 /// `NUT_LOAD`): with trees out to `sim::STORE4_TREES_M`, a trip is mostly walking, and foragers
 /// carry far more than 1.2 kg of nuts home (a basket or bag).
 pub const STORE4_LOAD: i32 = 60_000;
-/// Note 12 (`store5`): the day of the year (from the spring equinox) nuts end, in place of
-/// `PLANT_SEASON`'s 265: a month into the scaffolding's winter.
+/// Note 12 (`store5`): the day of the year (from the spring equinox) the nut trees' season ends
+/// (they grow nuts until then, and lose them after), in place of `PLANT_SEASON`'s 265: a month
+/// into the scaffolding's winter.
 pub const NUT_END5: i32 = 295;
 /// Note 12 (`floor4`): bearings (4096 to a turn) within the same this-many units count as one
 /// walk's: 1/32 of a turn, about 11 degrees.
@@ -1117,7 +1148,8 @@ impl World {
             if !b.alive || b.wanderer { continue; }
             let a = self.age(i);
             // (`range7`: a founder child of 8 to 11 stays within `OLDER_RANGE` of home.)
-            if self.sw.range7 && (KEEP_D..ADULT_D).contains(&a) && self.ext3.born[i] < 0 { self.keep_older(i); continue; }
+            // (`range10`: every child of 8 to 11, born in the run or founded.)
+            if self.sw.range7 && (KEEP_D..ADULT_D).contains(&a) && (self.ext3.born[i] < 0 || self.sw.range10) { self.keep_older(i); continue; }
             if a < CARE_D || a >= KEEP_D { self.x9.back[i] = false; continue; }
             let (k, dk) = self.keeper(i);
             self.ext3.carer[i] = k;
@@ -1126,27 +1158,7 @@ impl World {
             // (`range8`: a very hungry child is let be, to walk to food.)
             if self.sw.range8 && !self.sw.range9 && self.very_hungry(i) { self.x9.back[i] = false; continue; }
             // (`range6`: a very thirsty child is brought to water by its keeper, and drinks there.)
-            if self.sw.range6 && self.very_thirsty(i) && !matches!(self.bodies[i].act, Act::Flee { .. }) && !self.bodies[i].down() {
-                // (`range9`: if the world refuses the walk to that water, the hut's well instead, or
-                // else the child is left to the range rules, not sent there again each tick.)
-                let refused = self.sw.range9 && self.x9.run.get(i).is_some_and(|&r| r > 0);
-                let q = if refused { self.water_for(i).and_then(|q| self.well_of(self.bodies[i].village as usize).filter(|&w| w != q)) } else { self.water_for(i) };
-                if let Some(q) = q {
-                    let h = Handle(self.places[q].key);
-                    let b = &mut self.bodies[i]; b.act = Act::Drink(h); b.asleep = false; b.slept_at = 0;
-                    self.x11.brought += 1;
-                    if k != NOBODY {
-                        let c = k as usize;
-                        let cb = &self.bodies[c];
-                        if cb.alive && !cb.asleep && !cb.down() && !matches!(cb.act, Act::Flee { .. }) && dk <= CHILD_RANGE && self.life_hours(c) >= FETCH_YIELD_H {
-                            let cap = child_pace(self.bodies[i].pace, a);
-                            self.pace_cap[c] = if self.pace_cap[c] == 0 { cap } else { self.pace_cap[c].min(cap) };
-                            self.bodies[c].act = Act::WalkTo(h);
-                        }
-                    }
-                    continue;
-                }
-            }
+            if self.sw.range6 && self.very_thirsty(i) && self.bring_to_water(i, k, dk) { continue; }
             let v = self.bodies[i].village as usize;
             let Some(&(hut, _)) = self.huts.get(v) else { continue };
             let b = &self.bodies[i];
@@ -1207,6 +1219,32 @@ impl World {
     }
     /// `winter`: a load of nuts (kJ): `NUT_LOAD`, or `STORE4_LOAD` with `store4`.
     pub fn nut_load(&self) -> i32 { if self.sw.store4 { STORE4_LOAD } else { NUT_LOAD } }
+    /// Note 11 (`range6`, scaffolding): a very thirsty child (fleeing or down, it is left be) is
+    /// brought to water by its keeper: it drinks at `water_for`'s water, walking there (`range9`:
+    /// if the world refused its walk there, at the hut's well instead, or else it is left to the
+    /// range rules, not sent there again each tick), and its keeper, if within `CHILD_RANGE`,
+    /// awake, not fleeing or down and not near a lethal limit itself, walks there at the child's
+    /// pace. False if it was left be. (Note 14, `range10`: children of 8 to 11 too.)
+    fn bring_to_water(&mut self, i: usize, k: u32, dk: i64) -> bool {
+        if matches!(self.bodies[i].act, Act::Flee { .. }) || self.bodies[i].down() { return false; }
+        let a = self.age(i);
+        let refused = self.sw.range9 && self.x9.run.get(i).is_some_and(|&r| r > 0);
+        let q = if refused { self.water_for(i).and_then(|q| self.well_of(self.bodies[i].village as usize).filter(|&w| w != q)) } else { self.water_for(i) };
+        let Some(q) = q else { return false };
+        let h = Handle(self.places[q].key);
+        let b = &mut self.bodies[i]; b.act = Act::Drink(h); b.asleep = false; b.slept_at = 0;
+        self.x11.brought += 1;
+        if k != NOBODY {
+            let c = k as usize;
+            let cb = &self.bodies[c];
+            if cb.alive && !cb.asleep && !cb.down() && !matches!(cb.act, Act::Flee { .. }) && dk <= CHILD_RANGE && self.life_hours(c) >= FETCH_YIELD_H {
+                let cap = child_pace(self.bodies[i].pace, a);
+                self.pace_cap[c] = if self.pace_cap[c] == 0 { cap } else { self.pace_cap[c].min(cap) };
+                self.bodies[c].act = Act::WalkTo(h);
+            }
+        }
+        true
+    }
     /// Note 12 (`range9`, scaffolding): a very hungry child is brought to food by its keeper, as a
     /// very thirsty one is to water (`range6`): it eats at `food_for`'s place, walking there, and
     /// its keeper, if within `CHILD_RANGE`, awake, not fleeing or down and not near a lethal limit
@@ -1291,6 +1329,12 @@ impl World {
         }
         // (`range8`: very hungry, it is let be, to walk to food.)
         if self.sw.range8 && !self.sw.range9 && self.very_hungry(i) { self.x9.back[i] = false; return; }
+        // (`range10`: very thirsty, it is brought to water by its keeper, as a small child is, not
+        // let go; once it has drunk, a walk home under way carries on.)
+        if self.sw.range10 && self.sw.range6 && self.very_thirsty(i) {
+            let (k, dk) = self.keeper(i);
+            if self.bring_to_water(i, k, dk) { return; }
+        }
         let b = &self.bodies[i];
         if self.x9.back[i] { if dh <= CHILD_RANGE { self.x9.back[i] = false; } } else if dh > OLDER_RANGE { self.x9.back[i] = true; }
         if !self.x9.back[i] || matches!(b.act, Act::Flee { .. }) || b.down() || self.very_thirsty(i) { return; }
@@ -1309,8 +1353,8 @@ impl World {
         for i in 0..self.bodies.len() {
             if !self.bodies[i].alive || self.bodies[i].wanderer { continue; }
             let a = self.age(i);
-            // (`range7`: founder children of 8 to 11 too.)
-            let top = if self.sw.range7 && self.ext3.born[i] < 0 { ADULT_D } else { KEEP_D };
+            // (`range7`: founder children of 8 to 11 too; `range10`: every child of 8 to 11.)
+            let top = if self.sw.range7 && (self.ext3.born[i] < 0 || self.sw.range10) { ADULT_D } else { KEEP_D };
             if a < CARE_D || a >= top { continue; }
             let c = self.ext3.carer[i];
             if c == NOBODY || !self.bodies[c as usize].alive { continue; }

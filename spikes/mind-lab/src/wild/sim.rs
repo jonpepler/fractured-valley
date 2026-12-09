@@ -90,6 +90,9 @@ impl Setup {
     /// Does this mode use note 12's added state (children brought to food, larder notes cleared;
     /// saved and hashed only then)?
     pub fn uses12(&self) -> bool { self.sw.range9 || self.sw.open4 }
+    /// Does this mode use note 14's added state (the hunger-exposure measure; saved and hashed only
+    /// then)?
+    pub fn uses13(&self) -> bool { self.sw.hstats }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
@@ -159,6 +162,11 @@ impl Setup {
                 "range9" => s.sw.range9 = true,
                 "open4" => s.sw.open4 = true,
                 "store5" => { s.sw.store5 = true; s.bridge.store5 = true; }
+                "yield5" => { s.sw.yield5 = true; s.bridge.yield5 = true; }
+                "range10" => s.sw.range10 = true,
+                "sight5" => s.sw.sight5 = true,
+                "floor5" => { s.sw.floor5 = true; s.bridge.floor5 = true; }
+                "hstats" => s.sw.hstats = true,
                 "floor4" => { s.sw.floor4 = true; s.bridge.floor4 = true; }
                 "floor3" => s.bridge.floor3 = true,
                 "orphans" => s.sw.orphans = true,
@@ -274,6 +282,8 @@ pub struct Sim {
     /// `store3`: each village's nut trees near home, as (place key, place), sorted by key (rebuilt
     /// from the spec, never saved).
     pub vtrees: Vec<Vec<(u64, usize)>>,
+    /// Note 14 (`hstats`): hunger exposure by village (hashed and saved only then).
+    pub x13: world::Ext13,
 }
 
 /// Note 08 (`store3`, a hand-written practice, 12.39: villagers tell each other where the nuts
@@ -444,12 +454,30 @@ pub fn trial(name: &str) -> Option<String> {
     let extra = match name { "T-base" => "", "T-think" => "+clear", "T-grownull" => "+grownull", "T-shadow" => "+nopush+nocue", _ => return None };
     Some(format!("{}{extra}", r10b()))
 }
+/// Note 14, the fixes the review of note 12 asked for, all world scaffolding, labelled practices,
+/// the action layer, the interface or measures (none in the mind): `yield5` (the practices step
+/// aside for a pressing need with nothing in hand), `range10` (`range7` for every child of 8 to
+/// 11, and a very thirsty one brought to water), `sight5` (sightings at their flat distance and
+/// a rounded bearing), `floor5` (the course hold leaves centre walks alone and turns bearing
+/// walks; cell walks not bound to moving things) and `hstats` (hunger exposure, a measure).
+/// **R11** is R10B + these, with all `MAX_SLOTS` person slots (`cap242`), so births are not
+/// capped in 20-year runs; `R11C` on the coarse tick. R10B keeps its meaning.
+pub const FIXES13: &str = "range6+shore4+floor3+range7+range8+heal2+store4+range9+open4+floor4+store5+yield5+range10+sight5+floor5+hstats";
+pub fn r11() -> String { format!("{}+{FIXES13}+cap242", r8b()) }
+pub fn r11_coarse() -> String { format!("{}+{FIXES13}+cap242", r8b_coarse()) }
+/// Note 14, the 20-year trials rebuilt on R11 (note 13's `T-` names keep R10B): **T2-base** is
+/// R11; **T2-think**, **T2-grownull** and **T2-shadow** add what `T-think`, `T-grownull` and
+/// `T-shadow` add to R10B.
+pub fn trial2(name: &str) -> Option<String> {
+    let extra = match name { "T2-base" => "", "T2-think" => "+clear", "T2-grownull" => "+grownull", "T2-shadow" => "+nopush+nocue", _ => return None };
+    Some(format!("{}{extra}", r11()))
+}
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), "R10" => r10(), "R10C" => r10_coarse(), "R10B" => r10b(), "R10BC" => r10b_coarse(), t => match trial(t) { Some(m) => m, None => return label.to_string() } };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), "R10" => r10(), "R10C" => r10_coarse(), "R10B" => r10b(), "R10BC" => r10b_coarse(), "R11" => r11(), "R11C" => r11_coarse(), t => match trial(t).or_else(|| trial2(t)) { Some(m) => m, None => return label.to_string() } };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 
@@ -517,7 +545,7 @@ impl Sim {
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
-        Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees }
+        Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default() }
     }
 
     pub fn day(&self) -> u32 { ((self.w.t - world::START) / DAY_S) as u32 }
@@ -561,6 +589,7 @@ impl Sim {
         if self.setup.sw.births { self.people_rules(); }
         let t3 = std::time::Instant::now();
         self.measure(&fs);
+        if self.setup.sw.hstats { self.hunger_stats(); }
         let t4 = std::time::Instant::now();
         self.cost.feeds += (t1 - t0).as_nanos() as u64; self.cost.minds += (t2 - t1).as_nanos() as u64; self.cost.world += (t3 - t2).as_nanos() as u64; self.cost.measures += (t4 - t3).as_nanos() as u64; self.cost.ticks += 1;
     }
@@ -568,6 +597,26 @@ impl Sim {
         let order: Vec<usize> = (0..self.folk.len()).collect();
         let ticks = days as u64 * DAY_S / TICK;
         for _ in 0..ticks { self.step(threads, &order); }
+    }
+
+    /// Note 14 (`hstats`, a measure): this tick's hunger exposure, by village (wanderers last):
+    /// living people with felt hunger at `HUNGER_EXPOSED` or over, at `HUNGER_SEVERE` or over, and
+    /// with less than `LEAN_H` hours of energy at rest (as `World::life_hours` counts it).
+    fn hunger_stats(&mut self) {
+        let nv = self.w.huts.len();
+        let x = &mut self.x13.hungry;
+        if x.len() < nv + 1 { x.resize(nv + 1, [0; 3]); }
+        for i in 0..self.folk.len() {
+            let b = &self.w.bodies[i];
+            if !b.alive { continue; }
+            let v = if b.wanderer { nv } else { (b.village as usize).min(nv) };
+            let n = self.folk[i].mental.needs[1];
+            let lean = (b.fed + b.fat).max(0) * 1000 < 95 * self.w.size(i).max(1) * world::LEAN_H * 3600;
+            let e = &mut x[v];
+            if n >= world::HUNGER_EXPOSED { e[0] += 1; }
+            if n >= world::HUNGER_SEVERE { e[1] += 1; }
+            if lean { e[2] += 1; }
+        }
     }
 
     fn measure(&mut self, fs: &[Feed]) {
@@ -645,6 +694,7 @@ impl Sim {
         self.meas.hash(&mut h);
         if self.setup.uses6() { self.gen.hash(&mut h); self.home.hash(&mut h); }
         if self.setup.uses8() { self.x8.hash(&mut h); }
+        if self.setup.uses13() { 0xd3u8.hash(&mut h); self.x13.hash(&mut h); }
         // (Note 11: `floor3`, a part of the action layer, is in the hash when on.)
         if self.setup.bridge.floor3 { 0xf3u8.hash(&mut h); }
         h.finish()

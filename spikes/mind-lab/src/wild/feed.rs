@@ -42,7 +42,11 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
             let (dx, dy) = ((x - b.x) as i64, (y - b.y) as i64);
             let d = dist(dx, dy);
             let climb = (tr.ground(x, y) - tr.ground(b.x, b.y)).max(0) as i64;
-            Felt { secs: (d * 1000 / b.pace as i64 + climb * 6) as u32, bearing: (bearing(dx, dy) / 16 * 16) as u16 }
+            // (`sight5`, note 14: the flat distance, as dead reckoning measures a walk, and the
+            // bearing rounded, not truncated. Before, climb added to the felt distance placed
+            // things uphill too far off in the mind's map, and the map drifted.)
+            if w.sw.sight5 { Felt { secs: (d * 1000 / b.pace as i64) as u32, bearing: ((bearing(dx, dy) + 8) / 16 * 16 % 4096) as u16 } }
+            else { Felt { secs: (d * 1000 / b.pace as i64 + climb * 6) as u32, bearing: (bearing(dx, dy) / 16 * 16) as u16 } }
         };
         let sees = |x: i32, y: i32, r: i64, top: i32| -> bool {
             let (dx, dy) = ((x - b.x) as i64, (y - b.y) as i64);

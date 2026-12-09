@@ -13,6 +13,11 @@
 //! Note 13 (the 20-year trials): per month, grown habits held a person, and their pushes to
 //! elsewhere and how many the body followed (against the shadow null, `T-shadow`); and beliefs
 //! against the mother by generation (founders 0, their children 1, ...).
+//! Note 14: per month, births blocked for want of a slot, and (`hstats`) hunger exposure:
+//! person-hours of felt hunger at 600 and over and at 900 and over, and of lean bodies (under 20
+//! days of energy at rest), with the hours a person; then the same summed by year and season
+//! (by each month's middle day: spring from day 10 of the year, summer from 95, autumn from 185,
+//! winter from 265), and births blocked by year.
 //! `cargo run --release --example wild_gen -- RUN_DIR`
 use fv_mind_lab::wild::save::load;
 use fv_mind_lab::wild::sim::{belief_gap, Sim};
@@ -75,9 +80,18 @@ fn main() {
     let mut n13: Vec<String> = vec![];
     let mut gen: HashMap<u32, u32> = HashMap::new();
     let mut prev9: Option<fv_mind_lab::wild::world::Ext9> = None;
+    // Note 14: births blocked and hunger exposure, by month; and by (year, season).
+    let mut n14: Vec<String> = vec![];
+    let mut prev13: Option<fv_mind_lab::wild::world::Ext13> = None;
+    let mut prev_blocked: Option<u32> = None;
+    let mut by_season: std::collections::BTreeMap<(u32, usize), [f64; 4]> = Default::default();
+    let mut blocked_year: std::collections::BTreeMap<u32, u64> = Default::default();
     for (day, path) in &cks {
+        // (Note 14: one loaded run at a time, for memory in long runs.)
+        drop(last.take());
         let bytes = std::fs::read(path).unwrap();
         let s = load(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display())).sim;
+        drop(bytes);
         let x = &s.w.ext3;
         let d0 = prev_day;
         let wd = |d: u32| d >= d0 + (s.w.day() - s.day()) && d < *day + (s.w.day() - s.day());
@@ -205,6 +219,33 @@ fn main() {
                 x9.fetches - p9.fetches, x9.fetched - p9.fetched, fk, bk, fd, bd));
             prev9 = Some(x9.clone());
         }
+        {
+            // Note 14: births blocked this month; hunger exposure (person-hours) this month.
+            let w = &s.w;
+            let blocked = x.blocked - prev_blocked.unwrap_or(0);
+            prev_blocked = Some(x.blocked);
+            let doy = ((w.doy() - 15).rem_euclid(fv_mind_lab::wild::world::YEAR_D as i32)) as i32;
+            let season = if (10..95).contains(&doy) { 0 } else if (95..185).contains(&doy) { 1 } else if (185..265).contains(&doy) { 2 } else { 3 };
+            let year = (*day - 1) / 360 + 1;
+            *blocked_year.entry(year).or_default() += blocked as u64;
+            let tick_h = fv_mind_lab::wild::world::TICK as f64 / 3600.0;
+            let h = &s.x13.hungry;
+            let p13 = prev13.clone().unwrap_or_default();
+            let sum = |k: usize, v: &[[u64; 3]]| v.iter().map(|e| e[k]).sum::<u64>();
+            let ph: Vec<f64> = (0..3).map(|k| (sum(k, h) - sum(k, &p13.hungry)) as f64 * tick_h).collect();
+            let pdays = (prev_alive + alive.len()) as f64 / 2.0 * (*day - d0) as f64;
+            let per = |x: f64| if pdays > 0.0 { x / pdays * ((*day - d0) as f64) } else { 0.0 };
+            let worst = if s.setup.uses13() {
+                let nv = w.huts.len();
+                let pv: Vec<(usize, f64)> = (0..nv).map(|v| { let a = h.get(v).map_or(0, |e| e[1]) - p13.hungry.get(v).map_or(0, |e| e[1]); let n = alive.iter().filter(|&&i| !w.bodies[i].wanderer && w.bodies[i].village as usize == v).count().max(1); (v, a as f64 * tick_h / n as f64) }).collect();
+                pv.iter().copied().fold(None, |b: Option<(usize, f64)>, c| if b.is_none_or(|b| c.1 > b.1) { Some(c) } else { b }).map_or(String::new(), |(v, x)| format!("{v} ({x:.0})"))
+            } else { "–".into() };
+            const SEASONS: [&str; 4] = ["spring", "summer", "autumn", "winter"];
+            n14.push(format!("| {} | {} | {} | {} | {:.0} ({:.1}) | {:.0} ({:.1}) | {:.0} ({:.1}) | {} |", day / 30, SEASONS[season], alive.len(), blocked, ph[0], per(ph[0]), ph[1], per(ph[1]), ph[2], per(ph[2]), worst));
+            let e = by_season.entry((year, season)).or_default();
+            e[0] += ph[0]; e[1] += ph[1]; e[2] += ph[2]; e[3] += pdays;
+            prev13 = Some(s.x13.clone());
+        }
         prev = Some(now); prev_day = *day; prev_alive = alive.len();
         last = Some(s);
     }
@@ -216,6 +257,12 @@ fn main() {
     for r in &rb { println!("{r}"); }
     println!("\n| month | alive | grown habits held a person | pushes elsewhere | followed | followed % | latest generation alive |\n|---|---|---|---|---|---|---|");
     for r in &n13 { println!("{r}"); }
+    println!("\n| month | season | alive | births blocked (no free slot) | felt hunger 600+, person-hours (a person) | felt hunger 900+ (a person) | lean, under 20 days' energy (a person) | village with most hunger 900+ (hours a person) |\n|---|---|---|---|---|---|---|---|");
+    for r in &n14 { println!("{r}"); }
+    println!("\n| run year | season | felt hunger 600+, hours a person (a 91-day season) | 900+ | lean |\n|---|---|---|---|---|");
+    const SEASONS: [&str; 4] = ["spring", "summer", "autumn", "winter"];
+    for ((y, se), e) in &by_season { let n = (e[3] / 91.0).max(1e-9); println!("| {y} | {} | {:.1} | {:.1} | {:.1} |", SEASONS[*se], e[0] / n, e[1] / n, e[2] / n); }
+    println!("\nbirths blocked by run year (360-day years): {}", blocked_year.iter().map(|(y, b)| format!("year {y}: {b}")).collect::<Vec<_>>().join(", "));
     if last.as_ref().is_some_and(|s| s.setup.uses9()) {
         println!("\n| month | refused walks, person-hours (world) | held back (bridge) | children 3–8 walked back, hours | orphans: sent / picked up | children under 12 alive: founders / born | their deaths this month: founders / born |\n|---|---|---|---|---|---|---|");
         for r in &n9 { println!("{r}"); }

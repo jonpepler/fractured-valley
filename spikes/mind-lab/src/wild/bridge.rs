@@ -166,7 +166,23 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// to and fro between two far places for hours.
     pub floor4: bool,
     /// Note 12 (`store5`): fire-tenders join the autumn store too, when the hearth needs nothing.
-    pub store5: bool }
+    pub store5: bool,
+    /// Note 14 (`yield5`, the labelled practices, 12.39; the review of note 12, finding 1): the
+    /// hunting practice, the fire-tenders' hearth, the autumn store and water carrying step aside
+    /// while thirst or hunger is pressing (`HUNT_THIRST`) and nothing is in hand to deliver
+    /// (meat, wood, nuts, water): the mind's act stands, whatever it is: a stay ("stay at camp",
+    /// "nothing pulls", a desperate stay at a place), a walk on a bearing (a search) or a walk to a
+    /// thing. Before, a pressing need protected only a walk to a thing, so starving hunters whose
+    /// minds stayed were sent on to the herd grounds and starving fire-tenders to fetch wood.
+    pub yield5: bool,
+    /// Note 14 (`floor5`, the action layer; the review of note 12, findings 5 and 7): `floor4`'s
+    /// course hold (`hold_course`) never replaces `floor4` (a)'s short walk to a place's centre;
+    /// a walk on a bearing under way gives way to a walk, eat or drink to a thing the mind now
+    /// asks for, and otherwise turns for the other need by `COURSE_MARGIN` as a walk to a thing
+    /// does; and a walk to a cell is bound only to a thing there that stays put or doesn't move
+    /// of itself (not a herd, a predator or a person), so a "walk to my spot" isn't led off after
+    /// a moving herd.
+    pub floor5: bool }
 /// Note 12 (`floor4`): how much more pressing (needs, 0..1000) the other need must be to turn a
 /// desperate walk under way.
 pub const COURSE_MARGIN: i32 = 150;
@@ -806,7 +822,8 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     });
     let walk_to = |x: i32, y: i32| -> Act {
         // A thing I know at that spot (in view, or a place, which stays put): walk to it.
-        let at = m.known.iter().filter(|k| k.kind != NO_KIND && cell(k.x) == x && cell(k.y) == y && (k.view || k.fixed)).min_by_key(|k| (!k.view, k.secs, k.h));
+        // (`floor5`: not a thing that moves of itself: a herd, a predator or a person.)
+        let at = m.known.iter().filter(|k| k.kind != NO_KIND && cell(k.x) == x && cell(k.y) == y && (k.view || k.fixed) && !(cfg.floor5 && !k.fixed && matches!(k.look.stuff, Stuff::Fur | Stuff::Skin))).min_by_key(|k| (!k.view, k.secs, k.h));
         if let Some(k) = at { return Act::WalkTo(k.h); }
         let (dx, dy) = (x as i64 * CELL - m.me.0, y as i64 * CELL - m.me.1);
         Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 }
@@ -834,9 +851,10 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     }
     // (`floor4`: in place of a stay for a desperate floor at a place's centre with nothing known
     // there, walk to the centre.)
+    let mut centre_walk = false;
     if let (Some((x, y)), Act::Stay) = (centre, act) {
         let (dx, dy) = (x as i64 * CELL - v.mental.me.0, y as i64 * CELL - v.mental.me.1);
-        if dist(dx, dy) > CELL / 8 { act = Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 }; }
+        if dist(dx, dy) > CELL / 8 { act = Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 }; centre_walk = true; }
     }
     // "At camp" is a cell; the hut is where shelter and the fire are. Staying or lying down in
     // the hut's cell means going to the hut.
@@ -850,20 +868,21 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (`onway`: a bite or a drink out of reach doesn't turn back a walk under way.)
     if cfg.onway { act = on_way(v, act, f); }
     // (`floor4`: a desperate walk under way is carried on.)
-    if cfg.floor4 { act = hold_course(v, act, f); }
+    // (`floor5`: never in place of (a)'s walk to a place's centre.)
+    if cfg.floor4 && !(cfg.floor5 && centre_walk) { act = hold_course(v, act, f, cfg.floor5); }
     let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
-    if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f); }
+    if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5); }
     // (`store3`: in a village without a well, carriers, while the hut's water store was last seen
     // at least half full, and hunters join the store; a hunter's practice still goes for a herd
     // close enough to stalk.)
     let joins = cfg.store3 && v.ext4.joins && match v.mental.ext.job {
         JOB_CARRIER => f.body.water_ml == 0 && v.mental.known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0).all(|k| k.look.water.is_some_and(|x| x >= 500)),
         JOB_HUNTER => true, _ => false };
-    if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5))) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4); }
+    if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5))) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5); }
     // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
-    if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f); }
-    if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3); }
+    if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f, cfg.yield5); }
+    if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5); }
     act = wander(v, act, f);
     // (`refused`: a walk the world refused lately is held back: the body stays.)
     if cfg.refused {
@@ -1031,7 +1050,9 @@ fn here_centre(v: &Villager) -> Option<(i32, i32)> {
 /// carried on in place of a walk, eat or drink elsewhere the mind now asks for (not one within
 /// reach), unless the walk under way is to water and hunger now exceeds thirst by
 /// `COURSE_MARGIN`, or is to something else and thirst exceeds hunger by as much.
-fn hold_course(v: &Villager, act: Act, f: &Feed) -> Act {
+/// (`five`, `floor5`: a walk on a bearing under way gives way to a walk, eat or drink to a thing,
+/// and otherwise turns as a walk to a thing other than water does; before, it never turned.)
+fn hold_course(v: &Villager, act: Act, f: &Feed, five: bool) -> Act {
     let x = &v.ext5;
     let m = &v.mental;
     if !matches!(act, Act::Walk { .. } | Act::WalkTo(_) | Act::Eat(_) | Act::Drink(_)) { return act; }
@@ -1043,8 +1064,9 @@ fn hold_course(v: &Villager, act: Act, f: &Feed) -> Act {
     let ended = f.outcomes.iter().any(|o| match *o { Outcome::Arrived(g) | Outcome::Ate { h: g, .. } | Outcome::Drank { h: g, .. } | Outcome::Failed(g) | Outcome::Refused(g) => g.0 == gk || g.0 == 0, _ => false });
     if ended { return act; }
     if let Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) = act { if m.find(h).is_some_and(|k| m.known[k].view && m.known[k].secs <= NEAR_S) { return act; } }
+    if five && matches!(x.going, Act::Walk { .. }) && matches!(act, Act::WalkTo(_) | Act::Eat(_) | Act::Drink(_)) { return act; }
     let to_water = match x.going { Act::WalkTo(g) | Act::Eat(g) | Act::Drink(g) => m.find(g).is_some_and(|k| m.known[k].look.stuff == Stuff::Water || m.known[k].kind == Kind::Water.k()), _ => false };
-    let turn = if to_water { m.needs[1] > m.needs[0] + COURSE_MARGIN } else { matches!(x.going, Act::WalkTo(_) | Act::Eat(_)) && m.needs[0] > m.needs[1] + COURSE_MARGIN };
+    let turn = if to_water { m.needs[1] > m.needs[0] + COURSE_MARGIN } else { (matches!(x.going, Act::WalkTo(_) | Act::Eat(_)) || (five && matches!(x.going, Act::Walk { .. }))) && m.needs[0] > m.needs[1] + COURSE_MARGIN };
     if turn { return act; }
     x.going
 }
@@ -1084,8 +1106,11 @@ fn knows_way(v: &Villager, f: &Feed) -> bool {
 /// under `HEARTH_GOAL`, it picks up wood in reach, or walks to the nearest wood it knows within
 /// `STORE_REACH` of home that it hasn't found bare in the last 3 days. Fleeing, eating, drinking,
 /// sleep and a walk while thirst or hunger is pressing come first.
-fn tend_home(v: &mut Villager, act: Act, f: &Feed) -> Act {
+/// (`yield5`, note 14: while thirst or hunger is pressing and nothing is in hand to deliver, the
+/// mind's act stands, whatever it is.)
+fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST;
+    if yield5 && pressing && f.body.carrying_g == 0 && f.body.water_ml == 0 && f.body.meat_kj == 0 && f.body.nuts_kj == 0 { return act; }
     let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
     if !free || f.body.water_ml > 0 || f.body.meat_kj > 0 || f.body.nuts_kj > 0 { return act; }
     let home = (ORIGIN * CELL, ORIGIN * CELL);
@@ -1122,8 +1147,11 @@ fn tend_home(v: &mut Villager, act: Act, f: &Feed) -> Act {
 /// (`store3`, note 08: the goal is the village's, by its size; nuts are about when the village
 /// knows of a tree near home with nuts seen on it lately (`MentalExt4::told`) as well as by my own
 /// sightings; I go to the nearest such tree.)
-fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, four: bool) -> Act {
+/// (`yield5`, note 14: while thirst or hunger is pressing and nothing is in hand to deliver, the
+/// mind's act stands, whatever it is.)
+fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, four: bool, yield5: bool) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST;
+    if yield5 && pressing && f.body.nuts_kj == 0 { return act; }
     let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
     if !free || f.body.carrying_g > 0 || f.body.water_ml > 0 || f.body.meat_kj > 0 { return act; }
     let m = &mut v.mental;
@@ -1196,7 +1224,10 @@ pub const STORE4_LOAD_KJ: i32 = 60_000;
 /// the hut's store was last seen less than half full, walks to the nearest water it knows; with
 /// water in the skin, it walks to the store and pours it in. Fleeing, eating, drinking, striking
 /// and sleep come first.
-fn carry_water(v: &mut Villager, act: Act, f: &Feed) -> Act {
+/// (`yield5`, note 14: while thirst or hunger is pressing and nothing is in hand to deliver, the
+/// mind's act stands, whatever it is.)
+fn carry_water(v: &mut Villager, act: Act, f: &Feed, yield5: bool) -> Act {
+    if yield5 && (v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST) && f.body.water_ml == 0 { return act; }
     if !matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_) | Act::Wash(_)) { return act; }
     let m = &mut v.mental;
     let store = |k: &&Known| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0;
@@ -1225,8 +1256,11 @@ fn carry_water(v: &mut Villager, act: Act, f: &Feed) -> Act {
 /// (`hunters2`, note 05: hunger as well as thirst leaves the mind's own walks alone, and meat goes
 /// only to the larder its founding named as its village's, `BUSH0`.)
 /// (`hunters3`, note 08: by any daylight, `DAYLIGHT`, as the other practices.)
-fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool) -> Act {
+/// (`yield5`, note 14: while thirst or hunger is pressing and nothing is in hand to deliver, the
+/// mind's act stands, whatever it is.)
+fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, yield5: bool) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || (two && v.mental.needs[1] >= HUNT_THIRST);
+    if yield5 && (v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST) && f.body.meat_kj == 0 { return act; }
     let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
     if !free { return act; }
     let m = &mut v.mental;

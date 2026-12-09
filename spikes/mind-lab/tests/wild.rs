@@ -3,7 +3,7 @@
 //! the harness in fresh processes, and its pin.
 
 use fv_mind_lab::wild::save::{load, save};
-use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, FIXES10, FIXES10B, FIXES11, FIXES11B, FIXES12, FIXES12B, NOTE3, R, R_PARTS};
+use fv_mind_lab::wild::sim::{Sim, Spec, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9, FIXES9B, FIXES9D, FIXES10, FIXES10B, FIXES11, FIXES11B, FIXES12, FIXES12B, FIXES13, NOTE3, R, R_PARTS};
 use fv_mind_lab::wild::world::Cause;
 use fv_mind_lab::wild::world::TICK;
 
@@ -38,6 +38,11 @@ fn r9b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+aro
 fn r10_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12}+cap24+bfast")] }
 /// Note 12's R10B in the small world, both schedules.
 fn r10b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12B}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12B}+cap24+bfast")] }
+/// Note 14's R11 in the small world, both schedules (the small world keeps its 24 slots).
+fn r11_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES13}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES13}+cap24+bfast")] }
+/// Note 14's trial arms and nulls on R11 in the small world (the arousal schedule): T2-think,
+/// T2-grownull, T2-shadow (T2-base is R11).
+fn trial2_modes() -> [String; 3] { let b = &r11_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -82,6 +87,15 @@ fn named_modes_never_change() {
     assert_eq!(x("T-grownull"), format!("{}+grownull", x("R10B")));
     assert_eq!(x("T-shadow"), format!("{}+nopush+nocue", x("R10B")));
     assert_eq!(x("T-think+wstats"), format!("{}+clear+wstats", x("R10B")));
+    // Note 14's R11 and its trial arms (the `T-` names keep R10B).
+    assert_eq!(x("R11"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")));
+    assert_eq!(x("R11C"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10BC")));
+    assert_eq!(x("T2-base"), x("R11"));
+    assert_eq!(x("T2-think"), format!("{}+clear", x("R11")));
+    assert_eq!(x("T2-grownull"), format!("{}+grownull", x("R11")));
+    assert_eq!(x("T2-shadow"), format!("{}+nopush+nocue", x("R11")));
+    assert_eq!(x("T2-shadow+wstats"), format!("{}+nopush+nocue+wstats", x("R11")));
+    assert_eq!(fv_mind_lab::wild::sim::Setup::of(&x("R11")).cap, fv_mind_lab::wild::sim::MAX_SLOTS);
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
     // (Parts are never renamed either: `fetch` is note 03's carried water, so orphans are `orphans`.)
@@ -252,6 +266,8 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(r10_modes());
     ms.extend(r10b_modes());
     ms.extend(trial_modes());
+    ms.extend(r11_modes());
+    ms.extend(trial2_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -277,6 +293,8 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(r10_modes());
     modes.extend(r10b_modes());
     modes.extend(trial_modes());
+    modes.extend(r11_modes());
+    modes.extend(trial2_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -335,7 +353,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -492,7 +510,21 @@ fn pinned() {
         assert_ne!(p[32 + k].1, *r10b, "{what} is hashed when on");
         assert_eq!(p[32 + k].1, pin, "note 13 {what} pin");
     }
+    // Note 14's parts (on R10B), each hashed when on; R11, R11C and the T2 arms pinned.
+    let r10b = format!("{r8b}+{FIXES12B}");
+    for part in ["yield5", "range10", "sight5", "floor5", "hstats"] { assert_ne!(run(&format!("{r10b}+{part}")), run(&r10b), "{part} is hashed when on"); }
+    assert_eq!(p[35].1, PIN_R11, "note 14 R11 pin (the arousal schedule)");
+    assert_eq!(p[36].1, PIN_R11_COARSE, "note 14 R11 coarse pin");
+    for (k, (pin, what)) in [(PIN_T2_THINK, "T2-think"), (PIN_T2_GROWNULL, "T2-grownull"), (PIN_T2_SHADOW, "T2-shadow")].into_iter().enumerate() {
+        assert_ne!(p[37 + k].1, p[35].1, "{what} is hashed when on");
+        assert_eq!(p[37 + k].1, pin, "note 14 {what} pin");
+    }
 }
+const PIN_R11: u64 = 0x6fbe72481feb340e;
+const PIN_R11_COARSE: u64 = 0xdb6e5efa68da21f6;
+const PIN_T2_THINK: u64 = 0xe7f0c75798ae75b6;
+const PIN_T2_GROWNULL: u64 = 0x2e2a56bbbf7b0400;
+const PIN_T2_SHADOW: u64 = 0x56d9ec95473b588b;
 const PIN_T_THINK: u64 = 0x0d6a65d01c89a58e;
 const PIN_T_GROWNULL: u64 = 0xdcae3c558346d31d;
 const PIN_T_SHADOW: u64 = 0x9c4e2b0770b40324;
@@ -614,6 +646,10 @@ fn r7_is_r6_and_its_parts() {
     assert_eq!(fv_mind_lab::wild::sim::r10b(), format!("{}+store5", fv_mind_lab::wild::sim::r10()));
     let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r10b());
     assert!(s.sw.store5 && s.bridge.store5 && s.sw.store4 && s.sw.open4);
+    assert!(!s.sw.yield5 && !s.bridge.yield5 && !s.sw.range10 && !s.sw.sight5 && !s.sw.floor5 && !s.bridge.floor5 && !s.sw.hstats && !s.uses13());
+    assert_eq!(fv_mind_lab::wild::sim::r11(), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", fv_mind_lab::wild::sim::r10b()));
+    let s = fv_mind_lab::wild::sim::Setup::of(&fv_mind_lab::wild::sim::r11());
+    assert!(s.sw.yield5 && s.bridge.yield5 && s.sw.range10 && s.sw.range7 && s.sw.sight5 && s.sw.floor5 && s.bridge.floor5 && s.sw.hstats && s.uses13() && s.sw.store5);
 }
 
 #[test]
@@ -1233,5 +1269,136 @@ fn nuts_last_into_winter() {
         s.step(1, &order); s.step(1, &order);
         let after: i64 = trees.iter().map(|&p| s.w.places[p].amount as i64).sum();
         assert_eq!(after > before, grows, "{mode}: nuts {before} -> {after}");
+    }
+}
+
+#[test]
+fn pressing_needs_free_hunters_from_their_practice() {
+    // Note 14 (`yield5`): hunters whose short-term store and reserves are cut, so that hunger
+    // becomes pressing, with nothing in hand: under R10B the hunting practice turns some of their
+    // minds' acts into its own (to the herd grounds or a herd); under R11 the only act that differs
+    // from the mind's is a refused walk held back (a stay).
+    use fv_mind_lab::wild::bridge::{HUNT_THIRST, JOB_HUNTER};
+    use fv_mind_lab::wild::sense::Act;
+    for (mode, yields) in [(r11_modes()[0].clone(), true), (r10b_modes()[0].clone(), false)] {
+        let mut s = small(&mode);
+        let hunters: Vec<usize> = (0..s.folk.len()).filter(|&i| s.w.bodies[i].alive && !s.w.bodies[i].wanderer && s.folk[i].mental.ext.job == JOB_HUNTER).collect();
+        assert!(!hunters.is_empty(), "{mode}: hunters");
+        for &i in &hunters { let b = &mut s.w.bodies[i]; let cut = b.fed + b.fat - 20_000_000; b.burnt_j += cut; b.fed = 0; b.fat = 20_000_000; }
+        let order: Vec<usize> = (0..s.folk.len()).collect();
+        let mut thinks: Vec<u64> = (0..s.folk.len()).map(|i| s.folk[i].mental.stats.thinks).collect();
+        let (mut pressing, mut turned) = (0, 0);
+        for _ in 0..(2 * 86_400 / TICK) {
+            s.step(1, &order);
+            for &i in &hunters {
+                let v = &s.folk[i];
+                let th = v.mental.stats.thinks != thinks[i]; thinks[i] = v.mental.stats.thinks;
+                if !th || !s.w.bodies[i].alive { continue; }
+                let empty = s.w.bodies[i].carry == 0 && s.w.ext2.meat.get(i).copied().unwrap_or(0) == 0 && s.w.ext3.nuts.get(i).copied().unwrap_or(0) == 0;
+                if !empty || v.mental.needs[0].max(v.mental.needs[1]) < HUNT_THIRST { continue; }
+                pressing += 1;
+                if v.ext2.rule_act && v.ext5.going != Act::Stay { turned += 1; }
+            }
+        }
+        assert!(pressing > 20, "{mode}: pressing thinks {pressing}");
+        if yields { assert_eq!(turned, 0, "{mode}: practice acts while pressing"); } else { assert!(turned > 0, "{mode}: practice acts while pressing"); }
+        assert_eq!(s.w.gaps(), (0, 0), "{mode}: the books");
+    }
+}
+
+#[test]
+fn older_born_children_are_kept_and_brought_to_water() {
+    // Note 14 (`range10`): a child of 8 to 11 born in the run (not a founder) is kept within
+    // `OLDER_RANGE` of home as founders are (walked home from 7 km out), its keeper feeds it, and
+    // very thirsty 2 km out it is brought to water and drinks; under R10B nothing does either.
+    use fv_mind_lab::wild::sense::Outcome;
+    use fv_mind_lab::wild::world::{ADULT_D, DAY_S, DEAD_DRY, KEEP_D, NOBODY};
+    let order = |s: &Sim| (0..s.folk.len()).collect::<Vec<usize>>();
+    for (mode, kept) in [(fv_mind_lab::wild::sim::r11(), true), (fv_mind_lab::wild::sim::r10b(), false)] {
+        let mut s = Sim::build(&Spec::new(&mode, 1, 6));
+        let w = &mut s.w;
+        let old = (0..w.bodies.len()).find(|&i| w.bodies[i].alive && !w.bodies[i].wanderer && (KEEP_D + 30..ADULT_D - 30).contains(&w.age(i)) && w.ext3.born[i] < 0).expect("a child of 8 to 11");
+        // (Twelve years on, the same day of the year, it is born in the run at the same age.)
+        let age = w.age(old);
+        w.t += 12 * 365 * DAY_S;
+        w.ext3.born[old] = w.day() as i32 - age;
+        assert!(w.ext3.born[old] >= 0 && w.age(old) == age);
+        let v = w.bodies[old].village as usize;
+        let (hx, hy) = (w.places[w.huts[v].0].x, w.places[w.huts[v].0].y);
+        w.bodies[old].x = hx - 7_000; w.bodies[old].y = hy;
+        let older0 = s.w.x11.older;
+        let mut back = false;
+        for _ in 0..(6 * 3600 / TICK) { let o = order(&s); s.step(1, &o); back |= s.w.x9.back[old]; }
+        assert_eq!(back, kept, "{mode}: walked home");
+        assert_eq!(s.w.x11.older > older0, kept, "{mode}: walked home");
+        if kept { assert!(s.w.ext3.carer[old] != NOBODY, "{mode}: a keeper"); }
+        // Very thirsty, 2 km out.
+        let w = &mut s.w;
+        w.bodies[old].x = hx - 2_000; w.bodies[old].y = hy;
+        let lethal = DEAD_DRY as i64 * w.size(old).max(250) / 1000;
+        let add = (lethal * 6 / 10) as i32 - w.bodies[old].dry; w.bodies[old].dry += add; w.bodies[old].lost += add as i64;
+        let brought0 = s.w.x11.brought;
+        let mut drank = false;
+        for _ in 0..(6 * 3600 / TICK) {
+            let o = order(&s);
+            s.step(1, &o);
+            if s.w.bodies[old].outcomes.iter().any(|o| matches!(o, Outcome::Drank { ml, .. } if *ml > 0)) { drank = true; break; }
+        }
+        if kept { assert!(drank && s.w.x11.brought > brought0 && s.w.bodies[old].alive, "{mode}: brought to water and drank"); }
+        else { assert_eq!(s.w.x11.brought, brought0, "{mode}: nobody brings it"); }
+        assert_eq!(s.w.gaps(), (0, 0), "{mode}: the books");
+        assert_eq!(s.w.birth_gap(), (0, 0), "{mode}: the carers' book");
+    }
+}
+
+#[test]
+fn sightings_are_flat_and_rounded() {
+    // Note 14 (`sight5`): every place seen is reported at its flat felt distance (as dead reckoning
+    // measures a walk) and at its bearing rounded to 16 units; without it, places uphill seem
+    // farther off.
+    use fv_mind_lab::wild::fixed::{bearing, dist};
+    use fv_mind_lab::wild::world::Target;
+    for (mode, flat) in [(fv_mind_lab::wild::sim::r11(), true), (fv_mind_lab::wild::sim::r10b(), false)] {
+        let s = Sim::build(&Spec::new(&mode, 2, 2));
+        let (mut seen, mut farther) = (0, 0);
+        for i in 0..s.folk.len() {
+            let b = &s.w.bodies[i];
+            if !b.alive { continue; }
+            let (_, view, _) = fv_mind_lab::wild::feed::build(&s.w, i);
+            for (h, felt, _) in &view {
+                let Some(Target::Place(p)) = s.w.resolve(*h) else { continue };
+                let (dx, dy) = ((s.w.places[p].x - b.x) as i64, (s.w.places[p].y - b.y) as i64);
+                let secs = (dist(dx, dy) * 1000 / b.pace as i64) as u32;
+                seen += 1;
+                if felt.secs > secs { farther += 1; }
+                if flat {
+                    assert_eq!(felt.secs, secs, "{mode}: flat distance");
+                    assert_eq!(felt.bearing as i32, (bearing(dx, dy) + 8) / 16 * 16 % 4096, "{mode}: rounded bearing");
+                }
+            }
+        }
+        assert!(seen > 100, "{mode}: places seen {seen}");
+        assert_eq!(farther > 0, !flat, "{mode}: places uphill seem farther ({farther} of {seen})");
+    }
+}
+
+#[test]
+fn hunger_exposure_is_counted_by_village() {
+    // Note 14 (`hstats`, a measure): person-ticks of felt hunger at 600 and 900 and of lean bodies
+    // are counted by village, and only with `hstats` on.
+    use fv_mind_lab::wild::world::{HUNGER_EXPOSED, LEAN_H};
+    let _ = (HUNGER_EXPOSED, LEAN_H);
+    let order = |s: &Sim| (0..s.folk.len()).collect::<Vec<usize>>();
+    for (mode, on) in [(r11_modes()[0].clone(), true), (r10b_modes()[0].clone(), false)] {
+        let mut s = small(&mode);
+        for i in 0..s.folk.len() { let b = &mut s.w.bodies[i]; if b.alive && !b.wanderer && b.village == 0 { let cut = b.fed + b.fat - 20_000_000; b.burnt_j += cut; b.fed = 0; b.fat = 20_000_000; } }
+        for _ in 0..(86_400 / TICK) { let o = order(&s); s.step(1, &o); }
+        let x = &s.x13.hungry;
+        if on {
+            assert_eq!(x.len(), s.w.huts.len() + 1, "{mode}: villages and wanderers");
+            assert!(x[0][2] > 0 && x[0][0] > 0, "{mode}: village 0 lean and hungry {:?}", x[0]);
+            assert!(x[0][1] <= x[0][0], "{mode}: severe within exposed");
+        } else { assert!(x.is_empty(), "{mode}: not counted"); }
+        assert_eq!(s.w.gaps(), (0, 0), "{mode}: the books");
     }
 }
