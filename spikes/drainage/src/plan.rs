@@ -6,8 +6,9 @@
 //!
 //! - **Top (19.2):** partitions are grouped in continent squares of `sc`
 //!   partitions whose outer ring is always sea. Inside, a seeded footprint
-//!   (none, one mass with a lobe so the coast bends, or two separate masses;
-//!   varied in size and place) marks land; any land more than
+//!   (none, one mass with a lobe, or two separate masses; varied in size
+//!   and place) marks land: every partition an ellipse touches. The coast
+//!   itself follows the ellipses shrunk by smooth noise ([`Plan::in_footprint`]); any land more than
 //!   `bound` partitions from sea is turned to inland sea, so every land
 //!   partition is within `bound` of sea by construction (test 7 checks it
 //!   independently). Each land partition drains to the neighbour with the
@@ -71,6 +72,8 @@ const S_LAKE: u64 = 0x6c61_6b65;
 const S_PDOWN: u64 = 0x7064_6f77;
 const S_JIT: u64 = 0x6a69_7474;
 const S_UP: u64 = 0x7570_6c69;
+const S_COAST: u64 = 0x636f_6173;
+const S_FOOT: u64 = 0x666f_6f74;
 
 pub fn size_log(k: usize) -> u32 { 20 - 2 * k as u32 }
 
@@ -92,6 +95,41 @@ pub fn slope_ppm(acc: u64) -> i64 {
 
 /// The fall (mm) over one cell of level k for a channel of catchment `acc`.
 pub fn drop_mm(k: usize, acc: u64) -> i64 { slope_ppm(acc) * ((1i64 << size_log(k)) * MM) / 1_000_000 }
+
+/// The coast's height (mm) at a plan-space point: a ramp of 0.5 % rising
+/// from the sea for 3 km, then 10 %, from a smooth outline. The outline is the union
+/// of discs (radius 0.62 of a 6.55 km cell) round every sea cell at 6.55 km,
+/// offset inland by 1.5–6.8 km of smooth noise (bays),
+/// moved by a fold-free warp of 26 km, 6.5 km and 1.6 km, so it bends at
+/// every scale but only ever lies on the plan's land (it bounds land, it
+/// never adds any). A distance to a set has no hollow, so neither does the ramp.
+/// `sea(i, j)`: whether 6.55 km cell (i, j) is sea.
+pub fn coast_mm(seed: u64, qx: i64, qy: i64, sea: impl Fn(i64, i64) -> bool) -> i64 {
+    let (mut x, mut y) = (qx, qy);
+    for (o, &(l, a)) in [(18u32, 14_000i64), (16, 3_500), (14, 870)].iter().enumerate() {
+        let (nx, ny) = jit_noise(seed ^ S_COAST ^ o as u64, qx, qy, l);
+        x += (nx - 512) * a / 512;
+        y += (ny - 512) * a / 512;
+    }
+    let s2 = 1i64 << 16;
+    let (ci, cj) = (x >> 16, y >> 16);
+    let rad = s2 * 62 / 100;
+    let mut best = i64::MAX;
+    for b in -2..=2 { for a in -2..=2 {
+        if !sea(ci + a, cj + b) { continue }
+        let (cx, cy) = ((ci + a) * s2 + s2 / 2, (cj + b) * s2 + s2 / 2);
+        let (dx, dy) = (x - cx, y - cy);
+        best = best.min(isqrt64((dx * dx + dy * dy) as u64) as i64 - rad);
+    }}
+    if best == i64::MAX { best = 2 * s2 }
+    // The coast lies 1.5–6.8 km in from the discs, by smooth noise whose
+    // slope stays below 1 (0.88), so distance less offset still has no hollow.
+    let off = 15_000 + jit_noise(seed ^ S_COAST ^ 7, qx, qy, 18).0 * 45_000 / 1023 + jit_noise(seed ^ S_COAST ^ 8, qx, qy, 16).0 * 8_000 / 1023;
+    let d = best - off;
+    // 0.5 % for the first 3 km, then 10 %: a coastal plain, not a cap inland.
+    // Seaward it bottoms out at 8 m (a smooth shelf; the plan's sea floor is deeper).
+    if d <= 30_000 { (d * MM * 5 / 1_000).max(-8_000) } else { 30_000 * MM * 5 / 1_000 + (d - 30_000) * MM / 10 }
+}
 
 /// Uplift: the slope law's factor (per cent, 100..=700) at a place, from
 /// smooth noise at 210 km and 52 km, so some regions are uplands and
@@ -222,13 +260,14 @@ pub struct Plan {
     conts: Mutex<HashMap<(i64, i64), Arc<Vec<Cell>>>>,
     conn: Mutex<HashMap<Key, Arc<Vec<(i64, i64)>>>>,
     converted: Mutex<HashMap<(i64, i64), usize>>,
+    blobs: Mutex<HashMap<(i64, i64), Arc<Vec<(i64, i64, i64, i64)>>>>,
 }
 
 
 impl Plan {
     pub fn new(cfg: Config) -> Plan {
         if let Some(n) = cfg.world { assert!(n > 0 && n % cfg.sc == 0, "the world is whole continent squares") }
-        Plan { cfg, blocks: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), conts: Mutex::new(HashMap::new()), conn: Mutex::new(HashMap::new()), converted: Mutex::new(HashMap::new()) }
+        Plan { cfg, blocks: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), conts: Mutex::new(HashMap::new()), conn: Mutex::new(HashMap::new()), converted: Mutex::new(HashMap::new()), blobs: Mutex::new(HashMap::new()) }
     }
 
     /// Canonical index at level k (wraps when the world is finite).
@@ -274,6 +313,42 @@ impl Plan {
         (self.canon(0, sx * s + lx - self.cfg.sc_offset), self.canon(0, sy * s + ly - self.cfg.sc_offset))
     }
 
+    /// Whether plan-space point (qx, qy) lies inside its continent's smooth
+    /// footprint: the square's ellipses shrunk by 0–2.4 partitions of
+    /// smooth noise (at 210 km, 52 km and 13 km). Planned land is every
+    /// partition an ellipse touches, so the footprint only ever lies on
+    /// planned land. The
+    /// coast follows it at large scale ([`coast_mm`] treats a 6.55 km cell
+    /// outside it as sea), so no partition square shows in a coastline.
+    pub fn in_footprint(&self, qx: i64, qy: i64) -> bool {
+        let s = self.cfg.sc;
+        let (pi, pj) = (self.canon(0, qx >> 20), self.canon(0, qy >> 20));
+        let (u, v) = (pi + self.cfg.sc_offset, pj + self.cfg.sc_offset);
+        let (mut sx, mut sy) = (u.div_euclid(s), v.div_euclid(s));
+        let (lx, ly) = (u - sx * s, v - sy * s);
+        if let Some(n) = self.cfg.world { sx = sx.rem_euclid(n / s); sy = sy.rem_euclid(n / s) }
+        self.continent(sx, sy);
+        let blobs = self.blobs.lock().unwrap().get(&(sx, sy)).cloned().unwrap_or_default();
+        if blobs.is_empty() { return false }
+        // Position within the square, in sixteenths of a partition.
+        let (fx, fy) = (lx * 16 + ((qx & ((1 << 20) - 1)) >> 16), ly * 16 + ((qy & ((1 << 20) - 1)) >> 16));
+        let seed = self.cfg.seed;
+        let shrink = jit_noise(seed ^ S_FOOT, qx, qy, 21).0 * 24 / 1023 + jit_noise(seed ^ S_FOOT ^ 1, qx, qy, 19).0 * 10 / 1023 + jit_noise(seed ^ S_FOOT ^ 2, qx, qy, 17).0 * 4 / 1023;
+        blobs.iter().any(|&(cx, cy, a, b)| {
+            let (a, b) = (a - shrink, b - shrink);
+            if a <= 0 || b <= 0 { return false }
+            let (dx, dy) = ((fx - cx) as i128, (fy - cy) as i128);
+            let (a, b) = (a as i128, b as i128);
+            dx * dx * b * b + dy * dy * a * a <= a * a * b * b
+        })
+    }
+
+    /// Whether 6.55 km cell (i, j) is sea for the coast: planned sea, or
+    /// outside the continent's footprint.
+    pub fn coast_sea(&self, i: i64, j: i64) -> bool {
+        self.cell(2, i, j).sea || !self.in_footprint((i << 16) + (1 << 15), (j << 16) + (1 << 15))
+    }
+
     /// How many land partitions of continent square (sx, sy) the bound
     /// turned into inland sea.
     pub fn converted(&self, sx: i64, sy: i64) -> usize { self.continent(sx, sy); self.converted.lock().unwrap()[&(sx, sy)] }
@@ -296,6 +371,7 @@ impl Plan {
         // 60–130 %, placed anywhere that keeps a partition of sea inside the
         // ring. Lengths in sixteenths of a partition.
         let kind = h(0, 0) % 8;
+        let mut all_blobs: Vec<(i64, i64, i64, i64)> = Vec::new();
         if kind != 0 {
             let half = s * 8;
             let room = half - 24; // the farthest any land reaches from the middle
@@ -336,10 +412,13 @@ impl Plan {
             }
             for y in 1..s - 1 { for x in 1..s - 1 {
                 let (px, py) = (x * 16 + 8, y * 16 + 8);
-                // A little seeded roughness on each partition's membership.
-                let r = (h(5, (y * s + x) as u64) % 13) as i64 - 6;
-                if blobs.iter().any(|&(cx, cy, a, b)| inside(px, py, cx, cy, a + r, b + r)) { land[(y * s + x) as usize] = true }
+                // Land wherever an ellipse touches the partition (its point
+                // nearest the centre, per axis), so the smooth footprint,
+                // which is the ellipses shrunk, lies on land by construction.
+                let _ = (px, py);
+                if blobs.iter().any(|&(cx, cy, a, b)| inside((cx).clamp(x * 16, x * 16 + 16), (cy).clamp(y * 16, y * 16 + 16), cx, cy, a, b)) { land[(y * s + x) as usize] = true }
             }}
+            all_blobs = blobs;
         }
         let dist_of = |land: &[bool]| -> Vec<i64> {
             let mut d = vec![i64::MAX; n];
@@ -358,6 +437,7 @@ impl Plan {
         };
         // The bound: land farther than `bound` from sea becomes inland sea.
         let d0 = dist_of(&land);
+        self.blobs.lock().unwrap().insert((sx, sy), Arc::new(all_blobs));
         let mut converted = 0;
         for k in 0..n { if d0[k] > self.cfg.bound { land[k] = false; converted += 1 } }
         self.converted.lock().unwrap().insert((sx, sy), converted);
@@ -488,6 +568,24 @@ impl Plan {
         Some(pairs[lo + (h % (hi - lo) as u64) as usize])
     }
 
+    /// The parent level's surface at a child's centre: bilinear over the
+    /// parents' node levels (3 × 3 around parent (pi, pj)).
+    fn parent_surface(&self, k: usize, c: (i64, i64), g: &[[i64; 3]; 3], pi: i64, pj: i64) -> i64 {
+        let (sl, pl) = (size_log(k), size_log(k - 1));
+        let ps = 1i64 << pl;
+        let unwrap = |v: i64, p: i64| match self.cfg.world { Some(n) => { let per = n << (2 * k); let d = (v - p * 4).rem_euclid(per); if d > per / 2 { p * 4 + d - per } else { p * 4 + d } } None => v };
+        let (ci, cj) = (unwrap(c.0, pi), unwrap(c.1, pj));
+        let (cx, cy) = ((ci << sl) + (1i64 << sl) / 2, (cj << sl) + (1i64 << sl) / 2);
+        // Relative to the centre of parent (pi − 1, pj − 1).
+        let (u, v) = (cx - ((pi - 1) * ps + ps / 2), cy - ((pj - 1) * ps + ps / 2));
+        let (a, b) = ((u >> pl).clamp(0, 1) as usize, (v >> pl).clamp(0, 1) as usize);
+        let (fx, fy) = ((u - (a as i64) * ps).clamp(0, ps), (v - (b as i64) * ps).clamp(0, ps));
+        let (fx, fy) = (fx as i128, fy as i128);
+        let ps = ps as i128;
+        let z = |x: usize, y: usize| g[y][x] as i128;
+        ((z(a, b) * (ps - fx) * (ps - fy) + z(a + 1, b) * fx * (ps - fy) + z(a, b + 1) * (ps - fx) * fy + z(a + 1, b + 1) * fx * fy) / (ps * ps)) as i64
+    }
+
     /// The children of cell (i, j) at level k, planned.
     pub fn children(&self, k: usize, i: i64, j: i64) -> Arc<Vec<((i64, i64), Cell)>> { self.block(k + 1, self.canon(k, i), self.canon(k, j)) }
 
@@ -591,6 +689,11 @@ impl Plan {
         order.sort_by_key(|&c| (std::cmp::Reverse(steps[c]), c));
         for &c in &order { if !root[c] { let m = sib_down(c, &down); acc[m] += acc[c] } }
         // Caps from inflows: a linear share of each inflow's height above its root.
+        // The parent level's node levels around this parent (sea: 0), for the lift.
+        let psurf: [[i64; 3]; 3] = core::array::from_fn(|b| core::array::from_fn(|a| {
+            let c = self.cell(k - 1, pi + a as i64 - 1, pj + b as i64 - 1);
+            if c.sea { 0 } else { c.level }
+        }));
         let mut capmin = vec![i64::MAX; n];
         for &(e, lu, _) in &inflows {
             let r = rootof(e, &down);
@@ -609,7 +712,11 @@ impl Plan {
             let m = sib_down(c, &down);
             let sl = size_log(k);
             let up = uplift_pct(seed, (kids[c].0 << sl) + (1i64 << sl) / 2, (kids[c].1 << sl) + (1i64 << sl) / 2);
-            level[c] = (level[m] + drop_mm(k, acc[c]) * up / 100).min(capmin[c]);
+            // Lifted toward the parent level's smooth surface (bilinear over the
+            // parents' nodes), so neighbouring basins meet at a divide instead
+            // of a cliff; never below the step down, never above the caps.
+            let lift = self.parent_surface(k, kids[c], &psurf, pi, pj);
+            level[c] = (level[m] + drop_mm(k, acc[c]) * up / 100).max(lift).min(capmin[c]);
         }
         // Lakes (levels 2–4), never nested, never by the sea or in a closed basin.
         let parent_lake = if p.lake_h > 0 {
@@ -628,7 +735,7 @@ impl Plan {
             o.on_exit = matches!(parent_lake, Some(l) if !l.terminal) && o.exit_root && (p.lake_h > 0 || p.on_exit);
         }
         if self.cfg.lakes && (2..=4).contains(&k) && parent_lake.is_none() {
-            let prob = [0, 0, 6, 10, 14][k]; // per cent
+            let prob = [0, 0, 6, 6, 0][k]; // per cent: lakes of 1–6 km (6.55 km and 1.64 km cells)
             for c in 0..n {
                 if out[c].sea_root || pit[c] { continue }
                 if (0..4).any(|d| sibs[c][d].is_none() && is_sea(ext[c][d])) { continue }
@@ -638,10 +745,11 @@ impl Plan {
                 let mut min_in = i64::MAX;
                 for m in 0..n { if !root[m] && sib_down(m, &down) == c { min_in = min_in.min(level[m]) } }
                 for &(e, lu, _) in &inflows { if e == c { min_in = min_in.min(lu) } }
-                let hk = [0, 0, 12_000, 8_000, 5_000][k];
+                // The water stands just above the exit; the lake is the bowl below it.
+                let hk = [0, 0, 2_000, 1_500, 1_000][k];
                 let dmax = carve_mm(acc[c]);
                 let h = if min_in == i64::MAX { hk } else { hk.min((min_in - level[c] - 2 * dmax - 2_000) / 2) };
-                if h >= 1_500 { out[c].lake_h = h }
+                if h >= 600 { out[c].lake_h = h }
             }
         }
         kids.into_iter().zip(out).collect()
@@ -663,15 +771,32 @@ impl Plan {
     pub fn raw_node(&self, i: i64, j: i64) -> Node {
         let (i, j) = (self.canon(5, i), self.canon(5, j));
         let c = self.cell(5, i, j);
-        if c.sea { return Node { z: -self.sea_depth(i, j), down: NONE, acc: 0, sea: true, lake: None, slope: 0, terminal: false, hw: 0, carve: 0 } }
+        if c.sea { return Node { z: -self.sea_depth(i, j), down: NONE, acc: 0, sea: true, lake: None, slope: 0, terminal: false, hw: 0, carve: 0, ring: false } }
         let mut z = c.level;
+        let mut ring = false;
         if let Some(l) = c.lake {
-            let ring = (0..4).any(|d| self.ancestor(5, i + DX[d], j + DY[d], l.k as usize) != (l.i, l.j));
+            ring = (0..4).any(|d| self.ancestor(5, i + DX[d], j + DY[d], l.k as usize) != (l.i, l.j));
             if ring {
                 if c.on_exit { z = l.water + carve_mm(c.acc) } else { z = z.max(l.water + carve_mm(c.acc)) }
+            } else {
+                // The lake's bowl: inside 0.35 of its cell (0.12 of a closed
+                // partition) the floor is lowered, at most to `depth` below the
+                // water at the middle. Only ever under water, so drainage over
+                // the water's surface is unchanged.
+                let sl = size_log(l.k as usize);
+                let (lx, ly) = ((l.i << sl) + (1i64 << sl) / 2, (l.j << sl) + (1i64 << sl) / 2);
+                let (nx, ny) = (i * FINE + FINE / 2, j * FINE + FINE / 2);
+                let (dx, dy) = (nx - lx, ny - ly);
+                let r2 = (dx * dx + dy * dy) as i128;
+                let (rad, depth) = if l.terminal { ((1i64 << sl) * 12 / 100, 30_000) } else { ((1i64 << sl) * 35 / 100, [0, 0, 20_000, 10_000, 5_000, 0][l.k as usize]) };
+                let rr = (rad as i128) * (rad as i128);
+                if r2 < rr {
+                    let bowl = l.water - 100 - (depth as i128 * (rr - r2) / rr) as i64;
+                    z = z.min(bowl);
+                }
             }
         }
-        Node { z, down: c.down, acc: c.acc, sea: false, lake: c.lake, slope: slope_ppm(c.acc), terminal: c.down == NONE, hw: half_width_mm(c.acc) / MM, carve: carve_mm(c.acc) }
+        Node { z, down: c.down, acc: c.acc, sea: false, lake: c.lake, slope: slope_ppm(c.acc), terminal: c.down == NONE, hw: half_width_mm(c.acc) / MM, carve: carve_mm(c.acc), ring }
     }
 
     /// Depth (mm) of the sea at a fine node: 3 m, plus 0.1 % of the distance
@@ -726,4 +851,6 @@ pub struct Node {
     /// Its outflow channel's half width (cells) and depth (mm); 0: no river.
     pub hw: i64,
     pub carve: i64,
+    /// On its lake's ring (the barrier that holds the lake).
+    pub ring: bool,
 }

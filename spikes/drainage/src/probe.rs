@@ -10,18 +10,21 @@ pub fn first_continent(p: &Plan) -> (i64, i64) {
     panic!("no land")
 }
 
-/// A level-1 (26.2 km) cell of the continent that touches the coast and is
-/// mostly land: a land child of a coastal partition on its sea-facing edge.
+/// A level-1 (26.2 km) cell of the continent that the real coast crosses:
+/// between 35 % and 80 % of it inside the continent's smooth footprint and
+/// on planned land,
+/// draining as much as possible.
 pub fn coastal_cell(p: &Plan, sx: i64, sy: i64) -> (i64, i64) {
     let s = p.cfg.sc;
     let mut best = None;
     for ly in 0..s { for lx in 0..s {
         let (pi, pj) = p.partition_of(sx, sy, lx, ly);
-        let c = p.cell(0, pi, pj);
-        if c.sea || c.dist != 1 { continue }
+        let pc = p.cell(0, pi, pj);
+        if pc.sea || pc.closed { continue }
         for &((i, j), c1) in p.children(0, pi, pj).iter() {
-            if c1.sea || !c1.sea_root { continue }
-            // Prefer the one draining the most (a big river reaching the coast).
+            if c1.sea { continue }
+            let inside = (0..64).filter(|&t| { let (x, y) = ((i << 18) + (t % 8) * (1 << 15) + (1 << 14), (j << 18) + (t / 8) * (1 << 15) + (1 << 14)); p.in_footprint(x, y) && !p.node(x >> FINE_LOG, y >> FINE_LOG).sea }).count();
+            if !(22..=51).contains(&inside) { continue }
             let score = c1.acc;
             if best.map_or(true, |(s0, _, _)| score > s0) { best = Some((score, i, j)) }
         }

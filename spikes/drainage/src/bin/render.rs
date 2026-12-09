@@ -97,6 +97,10 @@ fn main() {
     let (mode, seed, out) = (a[1].as_str(), a[2].parse::<u64>().unwrap(), a[3].as_str());
     match mode {
         "continent" | "world" => {
+            // Plan space. Land and sea from the same smooth coast as the
+            // ground; relief a cubic B-spline over the cells' levels; rivers
+            // as Catmull-Rom curves through jittered cell points (the ground
+            // draws its own at 102.4 m).
             let plan = Plan::new(Config::plane(seed));
             let (sx0, sy0) = first_continent(&plan);
             let span = if mode == "world" { 3 } else { 1 };
@@ -107,40 +111,83 @@ fn main() {
             let n = (s * per) as usize;
             let px = 2usize;
             let w = n * px;
-            let mut cells = vec![Cell::default(); n * n];
-            let mut idx = vec![(0i64, 0i64); n * n];
-            for ly in 0..s { for lx in 0..s {
-                let (pi, pj) = plan.partition_of(sx, sy, lx, ly);
-                for b in 0..per { for a2 in 0..per {
-                    let (x, y) = ((lx * per + a2) as usize, (ly * per + b) as usize);
-                    cells[y * n + x] = plan.cell(k, pi * per + a2, pj * per + b);
-                    idx[y * n + x] = (pi * per + a2, pj * per + b);
-                }}
-            }}
-            let hm: Vec<f32> = cells.iter().map(|c| if c.sea { -20.0 } else { c.level as f32 / 1000.0 }).collect();
-            let sh = shade(&hm, n, n, if k == 2 { 6553.6 } else { 1638.4 }, 40.0);
+            let (pi0, pj0) = { let s0 = plan.cfg.sc; (sx * s0 - plan.cfg.sc_offset, sy * s0 - plan.cfg.sc_offset) };
+            let (ci0, cj0) = (pi0 * per - 2, pj0 * per - 2);
+            let m = n + 4;
+            let cells: Vec<Cell> = (0..m * m).into_par_iter().map(|t| plan.cell(k, ci0 + (t % m) as i64, cj0 + (t / m) as i64)).collect();
+            let cell = |i: i64, j: i64| &cells[((j - cj0) * m as i64 + (i - ci0)) as usize];
+            // 6.55 km sea flags for the coast (with a margin).
+            let s2 = per >> (2 * (k - 2));
+            let (a0, b0) = (pi0 * 16 - 8, pj0 * 16 - 8);
+            let m2 = (s * 16 + 16) as usize;
+            let sea2: Vec<bool> = (0..m2 * m2).into_par_iter().map(|t| plan.coast_sea(a0 + (t % m2) as i64, b0 + (t / m2) as i64)).collect();
+            let _ = s2;
+            let sea_at = |i: i64, j: i64| { let (a, b) = (i - a0, j - b0); if a >= 0 && b >= 0 && (a as usize) < m2 && (b as usize) < m2 { sea2[b as usize * m2 + a as usize] } else { true } };
+            let cs = 1i64 << size_log(k);
+            let lvl = |i: i64, j: i64| { let c = cell(i, j); if c.sea { -20_000 } else { c.level } };
+            let mut hm = vec![0f32; w * w];
+            let mut coast = vec![0i64; w * w];
+            hm.par_chunks_mut(w).zip(coast.par_chunks_mut(w)).enumerate().for_each(|(y, (row, crow))| {
+                for x in 0..w {
+                    let (qx, qy) = (pi0 * (1 << 20) + (x as i64 * cs + cs / 2) / px as i64, pj0 * (1 << 20) + (y as i64 * cs + cs / 2) / px as i64);
+                    // B-spline over the cells around.
+                    let (u, v) = (qx - cs / 2, qy - cs / 2);
+                    let (i0, j0) = (u.div_euclid(cs), v.div_euclid(cs));
+                    let (fx, fy) = (((u - i0 * cs) as f64) / cs as f64, ((v - j0 * cs) as f64) / cs as f64);
+                    let b = |t: f64| [(1.0 - t).powi(3) / 6.0, (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0, (-3.0 * t * t * t + 3.0 * t * t + 3.0 * t + 1.0) / 6.0, t * t * t / 6.0];
+                    let (wx, wy) = (b(fx), b(fy));
+                    let mut h = 0.0;
+                    for jj in 0..4 { for ii in 0..4 { h += wx[ii] * wy[jj] * lvl(i0 + ii as i64 - 1, j0 + jj as i64 - 1) as f64 } }
+                    let c = coast_mm(seed, qx, qy, sea_at);
+                    row[x] = (h / 1000.0) as f32;
+                    crow[x] = c;
+                }
+            });
+            if std::env::var("DBG").is_ok() { let a = coast.iter().filter(|&&c| c < 0).count(); let b = hm.iter().filter(|&&h| h < 0.0).count(); let both = (0..w * w).filter(|&t| coast[t] < 0 && hm[t] < 0.0).count(); eprintln!("coast<0 {a} hm<0 {b} both {both} of {}", w * w); }
+            let sh = shade(&hm, w, w, cs as f32 / 10.0 / px as f32, 40.0);
             let mut rgb = vec![0u8; w * w * 3];
-            let put = |x: usize, y: usize, c: [f32; 3], rgb: &mut Vec<u8>| { if x < w && y < w { for t in 0..3 { rgb[(y * w + x) * 3 + t] = (c[t].clamp(0.0, 1.0) * 255.0) as u8 } } };
-            for y in 0..n { for x in 0..n {
-                let c = &cells[y * n + x];
-                let lake = !c.sea && c.lake.map_or(false, |l| c.level < l.water);
-                let col = if c.sea { water(SEA, 40.0) } else if lake { water(LAKE, 5.0) } else { land(c.level as f32 / 1000.0).map(|v| v * (0.45 + 0.65 * sh[y * n + x])) };
-                for dy in 0..px { for dx in 0..px { put(x * px + dx, y * px + dy, col, &mut rgb) } }
+            for t in 0..w * w {
+                let col = if coast[t] < 0 || hm[t] < 0.0 { water(SEA, 40.0) } else { land(hm[t].min(coast[t] as f32 / 1000.0)).map(|v| v * (0.45 + 0.65 * sh[t])) };
+                for c in 0..3 { rgb[t * 3 + c] = (col[c].clamp(0.0, 1.0) * 255.0) as u8 }
+            }
+            // Lakes: cells under their lake's water.
+            let put = |x: f64, y: f64, r: f64, c: [f32; 3], rgb: &mut Vec<u8>| {
+                let (x0, x1, y0, y1) = ((x - r).floor() as i64, (x + r).ceil() as i64, (y - r).floor() as i64, (y + r).ceil() as i64);
+                for yy in y0..=y1 { for xx in x0..=x1 {
+                    if xx < 0 || yy < 0 || xx >= w as i64 || yy >= w as i64 { continue }
+                    let d = ((xx as f64 + 0.5 - x).powi(2) + (yy as f64 + 0.5 - y).powi(2)).sqrt();
+                    if d <= r { let o = (yy as usize * w + xx as usize) * 3; if coast[yy as usize * w + xx as usize] >= 0 { for t in 0..3 { rgb[o + t] = (c[t] * 255.0) as u8 } } }
+                }}
+            };
+            let jit = |i: i64, j: i64| { let h = fv_core::rng::hash(seed ^ 0x6a69, k as u64, i as u64, j as u64); (((h & 0xffff) as f64 / 65535.0 - 0.5) * 0.7, (((h >> 16) & 0xffff) as f64 / 65535.0 - 0.5) * 0.7) };
+            let pt = |i: i64, j: i64| { let (a, b) = jit(i, j); (((i - pi0 * per) as f64 + 0.5 + a) * px as f64, ((j - pj0 * per) as f64 + 0.5 + b) * px as f64) };
+            for j in cj0 + 1..cj0 + m as i64 - 1 { for i in ci0 + 1..ci0 + m as i64 - 1 {
+                let c = cell(i, j);
+                if c.sea { continue }
+                if let Some(l) = c.lake { if c.level < l.water { let (x, y) = pt(i, j); put(x, y, px as f64 * 0.9, water(LAKE, 5.0), &mut rgb) } }
             }}
-            // Partition edges, faint.
-            for y in 0..w { for x in 0..w { if x % (per as usize * px) == 0 || y % (per as usize * px) == 0 { let o = (y * w + x) * 3; for t in 0..3 { rgb[o + t] = (rgb[o + t] as f32 * 0.8) as u8 } } } }
-            // Rivers: cells draining ≥ 1 000 km², a line to the downstream cell, wider with area.
-            for y in 0..n { for x in 0..n {
-                let c = &cells[y * n + x];
-                if c.sea || c.down == NONE { continue }
+            // Rivers draining ≥ 1 000 km² (continent) or 3 000 km² (3 × 3).
+            let min_km2 = if k == 2 { 3_000.0 } else { 1_000.0 };
+            for j in cj0 + 2..cj0 + m as i64 - 2 { for i in ci0 + 2..ci0 + m as i64 - 2 {
+                let c = cell(i, j);
+                if c.sea || c.down >= 8 { continue }
                 let km2 = c.acc as f64 * 0.010_485_76;
-                if km2 < 1_000.0 { continue }
-                let wd = if km2 > 20_000.0 { 3 } else if km2 > 5_000.0 { 2 } else { 1 };
-                let (cx, cy) = ((x * px + px / 2) as i64, (y * px + px / 2) as i64);
-                for t in 0..=px as i64 { let (xx, yy) = (cx + DX[c.down as usize] * t, cy + DY[c.down as usize] * t);
-                    for oy in 0..wd { for ox in 0..wd { put((xx + ox - wd / 2) as usize, (yy + oy - wd / 2) as usize, [0.10, 0.25, 0.70], &mut rgb) } } }
+                if km2 < min_km2 { continue }
+                let (di, dj) = (i + DX[c.down as usize], j + DY[c.down as usize]);
+                let d = cell(di, dj);
+                let mut up = None; let mut ua = 0;
+                for dd in 0..4 { let (ui, uj) = (i + DX[dd], j + DY[dd]); let u = cell(ui, uj); if !u.sea && u.down < 8 && u.down as usize == (dd ^ 1) && u.acc > ua { ua = u.acc; up = Some((ui, uj)) } }
+                let p1 = pt(i, j);
+                let p2 = pt(di, dj);
+                let p0 = up.map_or((2.0 * p1.0 - p2.0, 2.0 * p1.1 - p2.1), |(a, b)| pt(a, b));
+                let p3 = if !d.sea && d.down < 8 { pt(di + DX[d.down as usize], dj + DY[d.down as usize]) } else { (2.0 * p2.0 - p1.0, 2.0 * p2.1 - p1.1) };
+                let r = if km2 > 20_000.0 { 1.6 } else if km2 > 5_000.0 { 1.2 } else { 0.8 } * if k == 2 { 0.8 } else { 1.0 };
+                for st in 0..=24 {
+                    let t = st as f64 / 24.0;
+                    let cr = |a: f64, b: f64, c2: f64, d2: f64| 0.5 * (2.0 * b + (-a + c2) * t + (2.0 * a - 5.0 * b + 4.0 * c2 - d2) * t * t + (-a + 3.0 * b - 3.0 * c2 + d2) * t * t * t);
+                    put(cr(p0.0, p1.0, p2.0, p3.0), cr(p0.1, p1.1, p2.1, p3.1), r, [0.10, 0.25, 0.70], &mut rgb);
+                }
             }}
-            let _ = idx;
             save(out, w, w, &rgb);
         }
         "coast" | "pan" => {

@@ -1,25 +1,27 @@
 //! The ground (decision 19.3, D3 B) and the water at rest it holds, from the
 //! plan: integers only.
 //!
-//! - Every coordinate is first moved by a bounded, smooth domain warp (five
-//!   octaves, 104.9 km down to 409.6 m; each moves at most 1.5 × 2A/λ per
-//!   cell, 0.45 in all per axis, below 1/2, so the warp never folds: its
-//!   Jacobian's determinant stays above (1 − a)² − a² > 0).
-//!   The plan lives in warped space, so cell edges, coasts and channels
-//!   aren't straight.
-//! - Base: the 102.4 m nodes' levels (channel levels from the plan),
-//!   interpolated bilinearly, or over two triangles where a channel runs
-//!   along the quad's one allowed diagonal. Every node drains to a lower
-//!   neighbour along a quad edge or that diagonal, so the base has no
-//!   hollow but sea and terminal lakes.
-//! - Plus the ridges between channels: 4 % × the distance to the nearest
-//!   channel (every node's outflow edge is a channel).
-//! - Minus the river channels (catchment ≥ 0.17 km²): a parabola of half
-//!   width ∝ A^¼ (Leopold & Maddock), depth 0.3 m + width/10.
-//! - Plus fine noise (25.6 m and 6.4 m features), never negative, zero on
-//!   channels, and at most min(0.8 m, the local channel slope × 51.2 m), so
-//!   flat ground is smooth ground.
-//! - Water from the plan: the sea at 0 wherever the ground is below it;
+//! - Every coordinate is first moved by a bounded, smooth domain warp (four
+//!   octaves, 6.55 km down to 409.6 m; each moves at most 1.5 × 2A/λ per
+//!   cell, 0.497 in all per axis, below 1/2, so the warp never folds): ±400 m
+//!   at 6.55 km, ±150 m at 3.3 km, ±82 m at 1.6 km, so no long straight
+//!   line survives. (Coasts have their own warp: `coast_mm`.)
+//! - **Base:** a cubic B-spline over the 4 × 4 nearest 102.4 m nodes' levels
+//!   (smooth, C², so no facets). Near the sea the ground is the coast's
+//!   ramp ([`coast_mm`], bilinear between nodes) wherever that is lower. Near a planned lake it blends to the exact bilinear
+//!   surface, so the lake's ring still holds it.
+//! - **Rivers are curves:** each node's channel is a Catmull-Rom curve from
+//!   its node to its downstream node, through jittered node points (up to
+//!   36 m off the lattice), coming in along its largest tributary and
+//!   leaving toward the next node down, so the course bends smoothly and
+//!   tributaries join tangentially. The bed is carved to an absolute level:
+//!   the node levels along the curve (so it never rises), a parabola of half
+//!   width ∝ A^¼ and depth 0.3 m + width/10, then banks of 8 %.
+//! - **Ridges:** 3 % × the distance to the nearest channel curve.
+//! - **Noise:** fine noise (25.6 m and 6.4 m features), never negative, zero
+//!   on channels, and at most min(0.8 m, the local channel slope × 51.2 m),
+//!   so flat ground is smooth ground.
+//! - **Water from the plan:** the sea at 0 wherever the ground is below it;
 //!   planned lakes at their level inside their cell's ring; rivers 0.7 of
 //!   their channel's depth deep. Small hollows are left to the local
 //!   Priority-Flood (`fill`).
@@ -29,11 +31,11 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 /// Domain warp octaves: (log2 wavelength in cells, amplitude in cells).
-pub const WARP: [(u32, i64); 5] = [(20, 6_000), (18, 3_000), (16, 1_200), (14, 1_300), (12, 150)];
+pub const WARP: [(u32, i64); 4] = [(16, 4_000), (15, 1_500), (14, 820), (12, 40)];
 const S_WX: u64 = 0x7778_0000;
 const S_N: u64 = 0x6e6f_6973;
-/// Ridges: 4 % of the distance to the nearest channel.
-pub const RIDGE_PPM: i64 = 40_000;
+/// Ridges: 3 % of the distance to the nearest channel.
+pub const RIDGE_PPM: i64 = 30_000;
 pub const NOISE_MAX_MM: i64 = 800;
 /// The noise fades in over this distance from a channel (cells).
 const NOISE_FADE: i64 = 200;
@@ -85,12 +87,50 @@ pub fn vnoise2(seed: u64, x: i64, y: i64, l: u32) -> (i64, i64) {
     (blend(54), blend(44))
 }
 
-/// 10 × 10 fine nodes around a 409.6 m tile of quads, kept per thread.
-struct Win { id: u64, ti: i64, tj: i64, n: [[Node; 10]; 10] }
+/// Nodes in a window (14 × 14 around a 409.6 m tile), and the pieces of
+/// each one's channel curve.
+const W: usize = 14;
+/// Points on a channel curve (6 pieces).
+const CP: usize = 7;
+const S_JIT2: u64 = 0x6a69_7432;
+/// Banks rise at 8 % beyond a channel's half width (mm per cell).
+const BANK_MM: i64 = 8;
+/// How far beyond its half width a channel's banks are looked for (cells).
+const BANK_REACH: i64 = 400;
+
+#[derive(Clone, Copy, Default)]
+struct Seg { pts: [(i64, i64); CP], bb: (i64, i64, i64, i64), z0: i64, z1: i64, hw: i64, carve: i64 }
+
+/// A window of nodes, kept per thread: node data, the coast's height at
+/// each node, and each inner node's channel curve (local cells, origin at
+/// node 0's centre).
+struct Win { id: u64, ti: i64, tj: i64, n: Box<[[Node; W]; W]>, cz: Box<[[i64; W]; W]>, seg: Box<[[Option<Seg>; W]; W]> }
 
 thread_local! { static WIN: RefCell<Vec<Box<Win>>> = const { RefCell::new(Vec::new()) }; }
 
 static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A node's jittered point, relative to its lattice centre (cells; ±0.35 of a node).
+#[inline]
+fn jitter(seed: u64, i: i64, j: i64) -> (i64, i64) {
+    let h = fv_core::rng::mix(seed ^ S_JIT2 ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (j as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
+    let r = FINE * 35 / 100;
+    (((h & 0xffff) as i64 * (2 * r + 1) >> 16) - r, (((h >> 16) & 0xffff) as i64 * (2 * r + 1) >> 16) - r)
+}
+
+/// Uniform Catmull-Rom through p1 → p2 (p0 before, p3 after), sampled at
+/// t = s/6, s = 0..=6.
+fn catmull(p0: (i64, i64), p1: (i64, i64), p2: (i64, i64), p3: (i64, i64)) -> [(i64, i64); CP] {
+    let f = |a: i64, b: i64, c: i64, d: i64, s: i64| (2 * b * 216 + (c - a) * 36 * s + (2 * a - 5 * b + 4 * c - d) * 6 * s * s + (-a + 3 * b - 3 * c + d) * s * s * s).div_euclid(432);
+    core::array::from_fn(|s| (f(p0.0, p1.0, p2.0, p3.0, s as i64), f(p0.1, p1.1, p2.1, p3.1, s as i64)))
+}
+
+/// Cubic B-spline weights (sum 6 × 1024³) at t in 0..=1024.
+#[inline]
+fn bspline(t: i64) -> [i64; 4] {
+    let (t, u) = (t, 1024 - t);
+    [u * u * u, 3 * t * t * t - 6 * t * t * 1024 + 4 * 1024 * 1024 * 1024, -3 * t * t * t + 3 * t * t * 1024 + 3 * t * 1024 * 1024 + 1024 * 1024 * 1024, t * t * t]
+}
 
 impl Ground {
     pub fn new(plan: Arc<Plan>) -> Ground { Ground { plan, id: IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) } }
@@ -108,28 +148,61 @@ impl Ground {
         (x + wx, y + wy)
     }
 
+    fn build_win(&self, ti: i64, tj: i64) -> Win {
+        let p = &self.plan;
+        let seed = p.cfg.seed;
+        let (o0, o1) = (ti * 4 - 5, tj * 4 - 5);
+        // Raw nodes once (16 × 16), then each of the 14 × 14 smoothed.
+        let mut raw = vec![[Node::default(); W + 2]; W + 2];
+        for (b, row) in raw.iter_mut().enumerate() { for (a, v) in row.iter_mut().enumerate() { *v = p.raw_node(o0 - 1 + a as i64, o1 - 1 + b as i64) } }
+        let mut n = Box::new([[Node::default(); W]; W]);
+        for b in 0..W { for a in 0..W {
+            let nb: [[Node; 3]; 3] = core::array::from_fn(|y| core::array::from_fn(|x| raw[b + y][a + x]));
+            n[b][a] = smooth(&nb);
+        }}
+        // The coast, from the 6.55 km cells around (9 × 9 looked up once).
+        let (c0, c1) = (((ti * 4 + 2) * FINE) >> 16, ((tj * 4 + 2) * FINE) >> 16);
+        let sea2: Vec<bool> = (0..81).map(|k| p.coast_sea(c0 - 4 + (k % 9) as i64, c1 - 4 + (k / 9) as i64)).collect();
+        let sea = |i: i64, j: i64| { let (a, b) = (i - c0 + 4, j - c1 + 4); if (0..9).contains(&a) && (0..9).contains(&b) { sea2[(b * 9 + a) as usize] } else { p.coast_sea(i, j) } };
+        let mut cz = Box::new([[0i64; W]; W]);
+        for b in 0..W { for a in 0..W { cz[b][a] = coast_mm(seed, (o0 + a as i64) * FINE + FINE / 2, (o1 + b as i64) * FINE + FINE / 2, &sea) } }
+        // Jittered points (local cells).
+        let pt = |a: usize, b: usize| { let (jx, jy) = jitter(seed, p.canon(5, o0 + a as i64), p.canon(5, o1 + b as i64)); (a as i64 * FINE + jx, b as i64 * FINE + jy) };
+        let mut seg = Box::new([[None; W]; W]);
+        for b in 2..W - 2 { for a in 2..W - 2 {
+            let nd = n[b][a];
+            if nd.sea || nd.down >= 8 { continue }
+            let (da, db) = ((a as i64 + DX[nd.down as usize]) as usize, (b as i64 + DY[nd.down as usize]) as usize);
+            let dn = n[db][da];
+            // In along the largest tributary, out toward the next node down.
+            let mut up: Option<(usize, usize)> = None;
+            let mut up_acc = 0u64;
+            for d in 0..8usize {
+                let (ua, ub) = ((a as i64 + DX[d]) as usize, (b as i64 + DY[d]) as usize);
+                let u = n[ub][ua];
+                if !u.sea && u.down < 8 && u.down as usize == (d ^ 1) && u.acc > up_acc { up_acc = u.acc; up = Some((ua, ub)) }
+            }
+            let p1 = pt(a, b);
+            let p2 = pt(da, db);
+            let p0 = up.map_or((2 * p1.0 - p2.0, 2 * p1.1 - p2.1), |(ua, ub)| pt(ua, ub));
+            let p3 = if !dn.sea && dn.down < 8 { pt((da as i64 + DX[dn.down as usize]) as usize, (db as i64 + DY[dn.down as usize]) as usize) } else { (2 * p2.0 - p1.0, 2 * p2.1 - p1.1) };
+            let pts = catmull(p0, p1, p2, p3);
+            let reach = nd.hw + if nd.hw > 0 { BANK_REACH } else { 0 };
+            let bb = pts.iter().fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |m, q| (m.0.min(q.0), m.1.min(q.1), m.2.max(q.0), m.3.max(q.1)));
+            seg[b][a] = Some(Seg { pts, bb: (bb.0 - reach, bb.1 - reach, bb.2 + reach, bb.3 + reach), z0: nd.z, z1: dn.z, hw: nd.hw, carve: nd.carve });
+        }}
+        Win { id: self.id, ti, tj, n, cz, seg }
+    }
+
     fn with_win<R>(&self, ti: i64, tj: i64, f: impl FnOnce(&Win) -> R) -> R {
         WIN.with(|w| {
             let mut w = w.borrow_mut();
-            let at = w.iter().position(|b| b.id == self.id && b.ti == ti && b.tj == tj);
-            let at = match at {
-                Some(0) => 0,
-                Some(k) => { let b = w.remove(k); w.insert(0, b); 0 }
-                None => {
-                    // Raw nodes once (12 × 12), then each of the 10 × 10 smoothed.
-                    let mut raw = [[Node::default(); 12]; 12];
-                    for (b, row) in raw.iter_mut().enumerate() { for (a, v) in row.iter_mut().enumerate() { *v = self.plan.raw_node(ti * 4 - 3 + a as i64, tj * 4 - 3 + b as i64) } }
-                    let mut n = [[Node::default(); 10]; 10];
-                    for b in 0..10 { for a in 0..10 {
-                        let nb: [[Node; 3]; 3] = core::array::from_fn(|y| core::array::from_fn(|x| raw[b + y][a + x]));
-                        n[b][a] = smooth(&nb);
-                    }}
-                    w.insert(0, Box::new(Win { id: self.id, ti, tj, n }));
-                    w.truncate(6);
-                    0
-                }
-            };
-            f(&w[at])
+            match w.iter().position(|b| b.id == self.id && b.ti == ti && b.tj == tj) {
+                Some(0) => {}
+                Some(k) => { let b = w.remove(k); w.insert(0, b) }
+                None => { let b = Box::new(self.build_win(ti, tj)); w.insert(0, b); w.truncate(6) }
+            }
+            f(&w[0])
         })
     }
 
@@ -144,90 +217,88 @@ impl Ground {
 
     /// The same at a point already in plan space (`x`, `y` for the noise's place).
     pub fn column_q(&self, qx: i64, qy: i64, x: i64, y: i64) -> Column {
-        let (u, v) = (qx - FINE / 2, qy - FINE / 2);
-        let (i0, j0) = (u >> FINE_LOG, v >> FINE_LOG);
-        let (fx, fy) = (u - (i0 << FINE_LOG), v - (j0 << FINE_LOG));
-        let (ti, tj) = (i0 >> 2, j0 >> 2);
-        let (oa, ob) = ((i0 - (ti * 4 - 2)) as usize, (j0 - (tj * 4 - 2)) as usize);
+        let (ti, tj) = (qx.div_euclid(4 * FINE), qy.div_euclid(4 * FINE));
         let seed = self.plan.cfg.seed;
         self.with_win(ti, tj, |w| {
+            let (o0, o1) = (ti * 4 - 5, tj * 4 - 5);
+            let (px, py) = (qx - (o0 * FINE + FINE / 2), qy - (o1 * FINE + FINE / 2));
+            let (oa, ob) = ((px >> FINE_LOG) as usize, (py >> FINE_LOG) as usize);
+            let (fx, fy) = (px - ((oa as i64) << FINE_LOG), py - ((ob as i64) << FINE_LOG));
             let n = &w.n;
-            let (a, b, c, d) = (&n[ob][oa], &n[ob][oa + 1], &n[ob + 1][oa], &n[ob + 1][oa + 1]);
-            // Bilinear over the four nodes (along each edge it runs monotonely
-            // between its two nodes, and inside it has no strict minimum: its
-            // only critical point is a saddle), except where a channel runs
-            // along the quad's diagonal: then linear over the two triangles
-            // either side of it (the same along the edges, so the ground is
-            // continuous). The slope is always bilinear.
-            let (sx, sy) = (fx, fy);
-            let wts = [(FINE - sx) * (FINE - sy), sx * (FINE - sy), (FINE - sx) * sy, sx * sy];
-            let quad = [a, b, c, d];
-            let main = a.down == 4 || d.down == 5;
-            let anti = b.down == 7 || c.down == 6;
-            let base = if main {
-                if fx >= fy { a.z + (b.z - a.z) * fx / FINE + (d.z - b.z) * fy / FINE } else { a.z + (c.z - a.z) * fy / FINE + (d.z - c.z) * fx / FINE }
-            } else if anti {
-                if fx + fy <= FINE { a.z + (b.z - a.z) * fx / FINE + (c.z - a.z) * fy / FINE } else { d.z + (c.z - d.z) * (FINE - fx) / FINE + (b.z - d.z) * (FINE - fy) / FINE }
-            } else {
-                (0..4).map(|k| quad[k].z * wts[k]).sum::<i64>() / (FINE * FINE)
-            };
-            // Channels: every node's outflow edge among the 4 × 4 nodes around.
-            let (px, py) = (fx + FINE, fy + FINE);
+            let zb = |a: usize, b: usize| n[b][a].z;
+            // B-spline base, and the bilinear surface on this quad.
+            let (wx, wy) = (bspline(fx), bspline(fy));
+            let lake = n[ob][oa].lake;
+            let (mut bs, mut lw) = (0i128, 0i128);
+            for (j, &wyj) in wy.iter().enumerate() { for (i, &wxi) in wx.iter().enumerate() {
+                let (a, b) = (oa + i - 1, ob + j - 1);
+                let wt = wxi as i128 * wyj as i128;
+                bs += wt * zb(a, b) as i128;
+                if lake.is_some() && n[b][a].lake == lake { lw += wt }
+            }}
+            let tot = 36i128 << 60;
+            let quad = [&n[ob][oa], &n[ob][oa + 1], &n[ob + 1][oa], &n[ob + 1][oa + 1]];
+            let bw = [(FINE - fx) * (FINE - fy), fx * (FINE - fy), (FINE - fx) * fy, fx * fy];
+            let mut base = (bs / tot) as i64;
+            if lw > 0 {
+                // Near a lake: toward the exact bilinear surface (all of it from half the weight on).
+                let bl = (zb(oa, ob) * bw[0] + zb(oa + 1, ob) * bw[1] + zb(oa, ob + 1) * bw[2] + zb(oa + 1, ob + 1) * bw[3]) / (FINE * FINE);
+                let al = ((2 * lw * 1024 / tot) as i64 - 512).clamp(0, 1024);
+                base += (bl - base) * al / 1024;
+            }
+            // The coast's ramp here (bilinear over the quad), so channels follow it to the sea.
+            let czp = (w.cz[ob][oa] * bw[0] + w.cz[ob][oa + 1] * bw[1] + w.cz[ob + 1][oa] * bw[2] + w.cz[ob + 1][oa + 1] * bw[3]) / (FINE * FINE);
+            // Channel curves around: the nearest (for the ridges) and the carved beds.
             let mut best = i64::MAX;
-            let mut carve = 0i64;
+            let mut chan = i64::MAX;
             let mut river = i64::MIN;
-            for bb in 0..4usize { for aa in 0..4usize {
-                let nd = &n[ob - 1 + bb][oa - 1 + aa];
-                if nd.sea || nd.down == NONE { continue }
-                let dd = nd.down as usize;
-                let (x0, y0) = (aa as i64 * FINE, bb as i64 * FINE);
-                let (x1, y1) = (x0 + DX[dd] * FINE, y0 + DY[dd] * FINE);
-                // The nearest point of the segment, and how far along it is (×FINE).
-                let (t, d2) = if dd < 4 {
-                    // Along an axis: no division.
-                    if DX[dd] != 0 {
-                        let cx = px.clamp(x0.min(x1), x0.max(x1));
-                        ((cx - x0).abs(), (px - cx) * (px - cx) + (py - y0) * (py - y0))
-                    } else {
-                        let cy = py.clamp(y0.min(y1), y0.max(y1));
-                        ((cy - y0).abs(), (py - cy) * (py - cy) + (px - x0) * (px - x0))
-                    }
-                } else {
-                    let (vx, vy) = (x1 - x0, y1 - y0);
-                    let len2 = vx * vx + vy * vy;
-                    let tn = ((px - x0) * vx + (py - y0) * vy).clamp(0, len2);
-                    let (cx, cy) = (x0 + vx * tn / len2, y0 + vy * tn / len2);
-                    (tn * FINE / len2, (px - cx) * (px - cx) + (py - cy) * (py - cy))
-                };
+            let mut river_bed = i64::MIN;
+            for b in ob - 2..=ob + 3 { for a in oa - 2..=oa + 3 {
+                let Some(sg) = &w.seg[b][a] else { continue };
+                let bx = (sg.bb.0 - px).max(0).max(px - sg.bb.2);
+                let by = (sg.bb.1 - py).max(0).max(py - sg.bb.3);
+                let bd = bx * bx + by * by;
+                let reach = if sg.hw > 0 { sg.hw + BANK_REACH } else { 0 };
+                if bd > best && bd > reach * reach { continue }
+                // Nearest point of the polyline, and how far along (×1024 per piece).
+                let (mut d2, mut tt) = (i64::MAX, 0i64);
+                for s in 0..CP - 1 {
+                    let (ax, ay) = sg.pts[s];
+                    let (vx, vy) = (sg.pts[s + 1].0 - ax, sg.pts[s + 1].1 - ay);
+                    let len2 = (vx * vx + vy * vy).max(1);
+                    let tn = ((px - ax) * vx + (py - ay) * vy).clamp(0, len2);
+                    let (cx, cy) = (ax + vx * tn / len2, ay + vy * tn / len2);
+                    let e = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+                    if e < d2 { d2 = e; tt = s as i64 * 1024 + tn * 1024 / len2 }
+                }
                 best = best.min(d2);
-                if nd.hw > 0 {
-                    let w = nd.hw;
-                    if d2 < w * w {
-                        let dz = nd.carve;
-                        carve = carve.max(dz * (w * w - d2) / (w * w));
-                        // The channel's level at the nearest point, along the edge.
-                        let to = &n[((ob - 1 + bb) as i64 + DY[dd]) as usize][((oa - 1 + aa) as i64 + DX[dd]) as usize];
-                        let lvl = nd.z + (to.z - nd.z) * t / FINE;
-                        river = river.max(lvl - 3 * dz / 10);
-                    }
+                let lvl = (sg.z0 + (sg.z1 - sg.z0) * tt / (1024 * (CP as i64 - 1))).min(czp);
+                if sg.hw > 0 && d2 < reach * reach {
+                    let bed = lvl - sg.carve;
+                    let d = isqrt_small(d2.min(1 << 20) as u64) as i64;
+                    let prof = if d < sg.hw { sg.carve * d * d / (sg.hw * sg.hw) } else { sg.carve + (d - sg.hw) * BANK_MM };
+                    chan = chan.min(bed + prof);
+                    if d < sg.hw && lvl - 3 * sg.carve / 10 > river { river = lvl - 3 * sg.carve / 10; river_bed = bed }
                 }
             }}
-            let dist = if best == i64::MAX { 0 } else { isqrt_small(best.min(FINE * FINE) as u64) as i64 }; // cells, at most 102.4 m
+            let dist = if best == i64::MAX { 0 } else { isqrt_small(best.min(FINE * FINE) as u64) as i64 };
             let ridge = dist * MM * RIDGE_PPM / 1_000_000;
-            // Noise: never negative, zero on channels, bounded by slope × margin.
-            let slope = (0..4).map(|k| quad[k].slope * wts[k]).sum::<i64>() / (FINE * FINE);
+            let slope = (0..4).map(|k| quad[k].slope * bw[k]).sum::<i64>() / (FINE * FINE);
             let amp = NOISE_MAX_MM.min(slope * 51_200 / 1_000_000);
             let nz = if amp == 0 { 0 } else { (2 * vnoise(seed ^ S_N, x, y, 8) + vnoise(seed ^ S_N ^ 1, x, y, 6)) / 3 };
             let fade = dist.min(NOISE_FADE);
             let noise = nz * amp / 1023 * fade / NOISE_FADE;
-            let g = base + ridge - carve + noise;
+            // The coast's ramp is its own term (bilinear: no hollow of its own),
+            // so the plain near the sea gets no ridges or noise to pond in.
+            let g = (base + ridge + noise).min(chan).min(czp);
+            // In a lake's cell, and not where the coast's ramp undercuts it.
+            let in_lake = lake.is_some() && quad.iter().all(|q| q.lake == lake)
+                && [(oa, ob), (oa + 1, ob), (oa, ob + 1), (oa + 1, ob + 1)].iter().all(|&(a, b)| w.cz[b][a] > lake.unwrap().water + 1_000);
             // Water at rest from the plan.
             let (mut water, mut kind) = (i64::MIN, DRY);
             if g < 0 { water = 0; kind = SEA }
-            if let Some(l) = a.lake {
-                if b.lake == Some(l) && c.lake == Some(l) && d.lake == Some(l) && g < l.water && l.water > water { water = l.water; kind = LAKE }
-            }
-            if river > g && river > water { water = river; kind = RIVER }
+            if in_lake { let l = lake.unwrap(); if g < l.water && l.water > water { water = l.water; kind = LAKE } }
+            if river > g && river > water && g >= river_bed - 200 && river > 0 { water = river; kind = RIVER }
             Column { ground: g, water, kind }
         })
     }

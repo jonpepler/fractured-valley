@@ -151,18 +151,23 @@ pub fn unwarp(g: &Ground, qx: i64, qy: i64) -> (i64, i64) {
 }
 
 /// Where to look for hollows: an inland river node of the coastal cell
-/// (catchment as large as possible with its level ≥ 15 m), in real columns.
+/// (catchment as large as possible with its level ≥ 15 m, with land 4 km
+/// round it on every side), in real columns.
 pub fn inland_river(g: &Ground, ci: i64, cj: i64) -> (i64, i64) {
     let p = &g.plan;
-    let mut best = None;
-    for j in 0..256 { for i in 0..256 {
-        let (a, b) = (ci * 256 + i, cj * 256 + j);
-        let n = p.node(a, b);
-        if n.sea || n.lake.is_some() || n.z < 15_000 { continue }
-        if best.map_or(true, |(s, _, _)| n.acc > s) { best = Some((n.acc, a, b)) }
-    }}
-    let (_, a, b) = best.expect("an inland node");
-    unwarp(g, a * FINE + FINE / 2, b * FINE + FINE / 2)
+    // Land 4 km round it if the cell has such a place, else 2 km, else any
+    // (and at last any height).
+    for (r, zmin) in [(40_000i64, 15_000i64), (20_000, 15_000), (0, 15_000), (0, 0)] {
+        let mut best = None;
+        for j in 0..256 { for i in 0..256 {
+            let (a, b) = (ci * 256 + i, cj * 256 + j);
+            let n = p.node(a, b);
+            if n.sea || n.lake.map_or(false, |l| n.z - n.carve < l.water + 2_000) || n.z < zmin || !(0..5).all(|t| { let (dx, dy) = [(0, 0), (r, 0), (-r, 0), (0, r), (0, -r)][t]; p.in_footprint(a * FINE + FINE / 2 + dx, b * FINE + FINE / 2 + dy) }) { continue }
+            if best.map_or(true, |(s, _, _)| n.acc > s) { best = Some((n.acc, a, b)) }
+        }}
+        if let Some((_, a, b)) = best { return unwarp(g, a * FINE + FINE / 2, b * FINE + FINE / 2) }
+    }
+    panic!("no land node in the coastal cell")
 }
 
 /// Test 2: water at rest over windows at three offsets and three margins,
@@ -221,6 +226,17 @@ pub fn spill_bound(g: &Ground, cx: i64, cy: i64, size: i64, band: i64) -> Spill 
     // Dry hollows: connected samples the whole-window flood wets and the
     // tiles leave dry (or too low); volume = Σ depth × 0.16 m².
     let comps = components(&dry, nx, ny, |v| v > 0);
+    if std::env::var("DRYDBG").is_ok() {
+        let mut cs: Vec<&Vec<usize>> = comps.iter().collect();
+        cs.sort_by_key(|c| std::cmp::Reverse(c.iter().map(|&k| dry[k]).sum::<i64>()));
+        for c in cs.iter().take(5) {
+            let (sx, sy) = c.iter().fold((0usize, 0usize), |a, &k| (a.0 + k % nx, a.1 + k / nx));
+            let (mx, my) = (sx / c.len(), sy / c.len());
+            let k = my * nx + mx;
+            let deep = c.iter().map(|&k| dry[k]).max().unwrap();
+            eprintln!("dry comp: {} samples, max {} cells, centre column ({}, {}), tile surf {} ground {} kind {}", c.len(), deep, tiles.x0 + mx as i64 * SAMPLE, tiles.y0 + my as i64 * SAMPLE, tiles.surf[k], tiles.ground[k], tiles.kind[k]);
+        }
+    }
     let dry_v: Vec<f64> = comps.iter().map(|c| c.iter().map(|&k| dry[k] as f64 * 0.1 * 0.16).sum()).collect();
     // The tiles' own small pools (the local fill's hollows), for the report.
     let pool: Vec<i64> = (0..nx * ny).map(|k| if tiles.kind[k] == POOL { (tiles.surf[k] - tiles.ground[k]) as i64 } else { 0 }).collect();
