@@ -424,3 +424,7 @@ impl Moist {
 /// Whether cell i is its column's lowest air cell.
 #[inline]
 fn mo_first_air(air: &Air, i: usize) -> bool { i % air.nz == 0 || air.solid[i - 1] }
+
+// Checkpoints (WO14): every field, read-only (`crate::ck`).
+crate::ck_fields!(Moist { es_l, es_i, p, thbase, qv0, pow78, landed, books, bottom, vt_rain, vt_snow, qc0, sgs_width, ns, sgs_cloud });
+crate::ck_fields!(SgsCloud { tri, b_permille, bin, dthv, zi, zi_next, zb });

@@ -267,3 +267,6 @@ impl Trigger {
         self.eta.iter().map(|&e| (1_000 + self.a_conv * e / 1_000).max(0)).collect()
     }
 }
+
+// Checkpoints (WO14): every field, read-only (`crate::ck`).
+crate::ck_fields!(Trigger { seed, len_mm, tau_ms, a_heat, a_vap, a_conv, a_w, depth_mm, x0_mm, y0_mm, eta, every, smooth, calls, acc_dt, cache, books, ns });

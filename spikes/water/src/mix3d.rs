@@ -324,3 +324,6 @@ pub fn isqrt(v: u128) -> u128 {
 
 #[inline]
 fn c_of(air: &Air, i: usize) -> usize { i / air.nz }
+
+// Checkpoints (WO14): every field, read-only (`crate::ck`).
+crate::ck_fields!(Mix { cs_milli, kh_over_km, nu_max_ppm, l2, lh2, aniso, thbase, cd_ppm, momentum, kh, capped, ns });

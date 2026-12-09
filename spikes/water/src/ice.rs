@@ -286,3 +286,6 @@ impl Frost {
         }
     }
 }
+
+// Checkpoints (WO14): every field, read-only (`crate::ck`).
+crate::ck_fields!(Frost { water_e, ice, ice_e, snow, snow_e, albedo, snow_holds, books, m_before, owed_precip });

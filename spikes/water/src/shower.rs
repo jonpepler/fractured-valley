@@ -320,3 +320,6 @@ impl Shower {
         self.t += dt;
     }
 }
+
+// Checkpoints (WO14): every field, read-only (`crate::ck`).
+crate::ck_fields!(Shower { air, grid, frost, soil, water_e, t, q0, sun, normal, books, wet_min, owed, q_last, ground, trig, flux });

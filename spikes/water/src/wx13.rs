@@ -191,4 +191,15 @@ impl Saver {
     }
     pub fn raw(&mut self, s: &str) { self.f.write_all(s.as_bytes()).unwrap(); self.f.write_all(b"\n").unwrap(); self.f.flush().unwrap() }
     pub fn flush(&mut self) { self.f.flush().unwrap() }
+    /// Bytes written so far (WO14 checkpoints record it).
+    pub fn len(&self) -> u64 { self.f.metadata().unwrap().len() }
+    /// Reopens a summary to resume a run: cuts it back to `len` bytes, the
+    /// length its checkpoint recorded, and appends from there.
+    pub fn resume(path: &str, len: u64) -> Saver {
+        use std::io::{Seek, SeekFrom};
+        let mut f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_len(len).unwrap();
+        f.seek(SeekFrom::End(0)).unwrap();
+        Saver { f }
+    }
 }

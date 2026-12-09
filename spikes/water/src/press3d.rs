@@ -541,3 +541,7 @@ pub fn solve(op: &Op, mg: Option<&mut Mg>, solver: Solver, psi: &mut [i64], b: &
     }
     st
 }
+
+// Checkpoints (WO14): every field, read-only (`crate::ck`).
+crate::ck_fields!(Op { nx, ny, nz, cx, cy, cz, gx, gy, diag, active, inv_diag, tcp, tinv });
+crate::ck_fields!(Mg { levels, ratios, psi, rhs, res, dp, open, coarse_sweeps });

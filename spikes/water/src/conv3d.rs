@@ -420,3 +420,6 @@ impl Conv {
         ((s.qn - keep) as i128 * frac / 1_000_000_000) as i64
     }
 }
+
+// Checkpoints (WO14): every field, read-only (`crate::ck`).
+crate::ck_fields!(Conv { eps_ppb_mm, c_eps, c0_ppb_mm, qn_crit, tau_ms, cin_max, cin_depth, plume_r_mm, surface, ws_mm_s, below_base, spread_mm, mult, every, calls, acc_dt, books, plumes, ns });

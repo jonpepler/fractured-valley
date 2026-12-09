@@ -32,6 +32,7 @@ use rayon::prelude::*;
 
 pub mod air3d;
 pub mod atmos;
+pub mod ck;
 pub mod cloudfrac;
 pub mod conv3d;
 pub mod ground3d;
@@ -841,5 +842,90 @@ fn face(f: &Curve, l: Option<i64>, r: Option<i64>, u: i64, adv: i64, dt: i64, dx
             (sign * uc, sign * (uc as i128 * sum as i128 * wstrip as i128 * dt as i128 / (1_000_000i128 << shift)) as i64)
         }
         (None, None) => (0, 0),
+    }
+}
+
+/// Checkpoints (WO14): a read-only addition. `save` writes every field of the
+/// grid and `load` reads them back into a grid built the same way, so a long
+/// run can resume after a restart bit for bit. Nothing here changes how the
+/// grid computes. The sub-grid pools are not checkpointed: `save` refuses a
+/// grid that has them.
+impl Grid {
+    pub fn save(&self, w: &mut Vec<u8>) {
+        // Names every field: one added to `Grid` and not saved won't compile.
+        let Grid { nx: _, ny: _, dx: _, k: _, kf: _, n_milli: _, cells: _, fx: _, fy: _, m: _, dead: _, ux: _, uy: _, open: _, ghost: _, books: _, rain_owed: _, eta: _, fx_m: _, fy_m: _, scale: _, stats: _, advect: _, qf_x: _, qf_y: _, adv_x: _, adv_y: _, umax: _, fxb: _, fyb: _, ntab: _, lift_small: _, n2c: _, mass_shift: _, pools: _ } = self;
+        assert!(self.pools.is_none(), "checkpoint: sub-grid pools aren't saved");
+        crate::ck::Ck::put(&self.nx, w);
+        crate::ck::Ck::put(&self.ny, w);
+        crate::ck::Ck::put(&self.dx, w);
+        crate::ck::Ck::put(&self.k, w);
+        crate::ck::Ck::put(&self.kf, w);
+        crate::ck::Ck::put(&self.n_milli, w);
+        crate::ck::Ck::put(&self.cells, w);
+        crate::ck::Ck::put(&self.fx, w);
+        crate::ck::Ck::put(&self.fy, w);
+        crate::ck::Ck::put(&self.m, w);
+        crate::ck::Ck::put(&self.dead, w);
+        crate::ck::Ck::put(&self.ux, w);
+        crate::ck::Ck::put(&self.uy, w);
+        crate::ck::Ck::put(&self.open, w);
+        crate::ck::Ck::put(&self.ghost, w);
+        crate::ck::Ck::put(&self.books, w);
+        crate::ck::Ck::put(&self.rain_owed, w);
+        crate::ck::Ck::put(&self.eta, w);
+        crate::ck::Ck::put(&self.fx_m, w);
+        crate::ck::Ck::put(&self.fy_m, w);
+        crate::ck::Ck::put(&self.scale, w);
+        crate::ck::Ck::put(&self.stats, w);
+        crate::ck::Ck::put(&self.advect, w);
+        crate::ck::Ck::put(&self.qf_x, w);
+        crate::ck::Ck::put(&self.qf_y, w);
+        crate::ck::Ck::put(&self.adv_x, w);
+        crate::ck::Ck::put(&self.adv_y, w);
+        crate::ck::Ck::put(&self.umax, w);
+        crate::ck::Ck::put(&self.fxb, w);
+        crate::ck::Ck::put(&self.fyb, w);
+        crate::ck::Ck::put(&self.ntab, w);
+        crate::ck::Ck::put(&self.lift_small, w);
+        crate::ck::Ck::put(&self.n2c, w);
+        crate::ck::Ck::put(&self.mass_shift, w);
+    }
+
+    pub fn load(&mut self, r: &mut &[u8]) {
+        assert!(self.pools.is_none(), "checkpoint: sub-grid pools aren't saved");
+        crate::ck::Ck::take(&mut self.nx, r);
+        crate::ck::Ck::take(&mut self.ny, r);
+        crate::ck::Ck::take(&mut self.dx, r);
+        crate::ck::Ck::take(&mut self.k, r);
+        crate::ck::Ck::take(&mut self.kf, r);
+        crate::ck::Ck::take(&mut self.n_milli, r);
+        crate::ck::Ck::take(&mut self.cells, r);
+        crate::ck::Ck::take(&mut self.fx, r);
+        crate::ck::Ck::take(&mut self.fy, r);
+        crate::ck::Ck::take(&mut self.m, r);
+        crate::ck::Ck::take(&mut self.dead, r);
+        crate::ck::Ck::take(&mut self.ux, r);
+        crate::ck::Ck::take(&mut self.uy, r);
+        crate::ck::Ck::take(&mut self.open, r);
+        crate::ck::Ck::take(&mut self.ghost, r);
+        crate::ck::Ck::take(&mut self.books, r);
+        crate::ck::Ck::take(&mut self.rain_owed, r);
+        crate::ck::Ck::take(&mut self.eta, r);
+        crate::ck::Ck::take(&mut self.fx_m, r);
+        crate::ck::Ck::take(&mut self.fy_m, r);
+        crate::ck::Ck::take(&mut self.scale, r);
+        crate::ck::Ck::take(&mut self.stats, r);
+        crate::ck::Ck::take(&mut self.advect, r);
+        crate::ck::Ck::take(&mut self.qf_x, r);
+        crate::ck::Ck::take(&mut self.qf_y, r);
+        crate::ck::Ck::take(&mut self.adv_x, r);
+        crate::ck::Ck::take(&mut self.adv_y, r);
+        crate::ck::Ck::take(&mut self.umax, r);
+        crate::ck::Ck::take(&mut self.fxb, r);
+        crate::ck::Ck::take(&mut self.fyb, r);
+        crate::ck::Ck::take(&mut self.ntab, r);
+        crate::ck::Ck::take(&mut self.lift_small, r);
+        crate::ck::Ck::take(&mut self.n2c, r);
+        crate::ck::Ck::take(&mut self.mass_shift, r);
     }
 }

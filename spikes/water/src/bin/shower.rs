@@ -120,7 +120,14 @@ fn main() {
     let frames = arg(&args, "--frames");
     // `--save FILE`: WO13's summary (rain and cloud fields hourly, cores with
     // their peak w each minute, cloud profile), see `water::wx13`.
-    let mut saver = arg(&args, "--save").map(|p| water::wx13::Saver::create(&p));
+    // `--checkpoint DIR` (WO14): every 30 simulated minutes, write the whole
+    // state to DIR/ck.bin (`water::ck`). The same command run again finds it
+    // and resumes, bit for bit, as if the run had never stopped.
+    let ck_dir = arg(&args, "--checkpoint");
+    if let Some(d) = &ck_dir { std::fs::create_dir_all(d).unwrap() }
+    let ck_bytes: Option<Vec<u8>> = ck_dir.as_ref().and_then(|d| std::fs::read(format!("{d}/ck.bin")).ok());
+    // A resuming run reopens its summary at load time (below), not here.
+    let mut saver = if ck_bytes.is_some() { None } else { arg(&args, "--save").map(|p| water::wx13::Saver::create(&p)) };
     let dt_max = if dx >= 409_600 { 15_000 } else { 4_000 };
     let rest = args.iter().any(|a| a == "--water-rest");
     let (mut sh, ground, word) = build_word(dx, n, seed, start_h, qmax, rest);
@@ -217,11 +224,11 @@ fn main() {
     let km2 = (n as f64 * dx as f64 / 1e6).powi(2);
     println!("shower: {n}² columns of {} m ({km2:.0} km²), {nz} levels, seed {seed}, start {start_h} h, {hours} h, sounding Weisman & Klemp 1982 (q_v ≤ {qmax} g/kg)", dx as f64 / 1000.0);
     println!("ground {:.0}..{:.0} m; solid cells {}", *ground.iter().min().unwrap() as f64 / 1e6, *ground.iter().max().unwrap() as f64 / 1e6, sh.air.solid.iter().filter(|&&s| s).count());
-    let (m0, e0, _) = sh.air.total();
-    let w_total0 = sh.air_water() + sh.ground_water();
-    let gw0 = sh.ground_water();
-    let aw0 = sh.air_water();
-    let fe0 = sh.ground_energy();
+    let (mut m0, mut e0, _) = sh.air.total();
+    let mut w_total0 = sh.air_water() + sh.ground_water();
+    let mut gw0 = sh.ground_water();
+    let mut aw0 = sh.air_water();
+    let mut fe0 = sh.ground_energy();
     let end = sh.t + (hours * 3_600_000.0) as i64;
     let mut next_report = sh.t;
     let mut next_save = sh.t + 3_600_000;
@@ -237,6 +244,22 @@ fn main() {
     let mut rain_frame = vec![0i64; n * n];
     let mut rain_total = vec![0i64; n * n];
     let (mut core_n, mut core_area, mut core_samples) = (0f64, 0f64, 0u64);
+    let mut next_ck = sh.t + 1_800_000;
+    let mut wall_before = 0u128; // ns of wall time before this process (resumed runs)
+    if let Some(bytes) = &ck_bytes {
+        use water::ck::Ck;
+        let r = &mut &bytes[..];
+        sh.take(r);
+        let mut save_len = 0u64;
+        m0.take(r); e0.take(r); w_total0.take(r); gw0.take(r); aw0.take(r); fe0.take(r);
+        next_report.take(r); next_save.take(r); next_ck.take(r); frame.take(r);
+        Ck::take(&mut first_cloud, r); Ck::take(&mut first_rain, r); steps.take(r); ns_steps.take(r); max_cap.take(r);
+        rain_frame.take(r); rain_total.take(r); core_n.take(r); core_area.take(r); core_samples.take(r);
+        dump_at.take(r); wall_before.take(r); save_len.take(r);
+        assert!(r.is_empty(), "checkpoint: bytes left over");
+        saver = arg(&args, "--save").map(|p| water::wx13::Saver::resume(&p, save_len));
+        println!("resumed from {}/ck.bin at {}", ck_dir.as_ref().unwrap(), hm(sh.t));
+    }
     while sh.t < end {
         let dt = sh.air.max_dt(dt_max).min(end - sh.t);
         let ts = Instant::now();
@@ -326,6 +349,25 @@ fn main() {
                 frame += 1;
             }
         }
+        if let Some(d) = &ck_dir {
+            if sh.t >= next_ck && sh.t < end {
+                use water::ck::Ck;
+                next_ck += 1_800_000;
+                let mut w = Vec::with_capacity(1 << 28);
+                sh.put(&mut w);
+                for v in [&m0, &e0, &w_total0, &gw0, &aw0, &fe0] { v.put(&mut w) }
+                next_report.put(&mut w); next_save.put(&mut w); next_ck.put(&mut w); frame.put(&mut w);
+                first_cloud.put(&mut w); first_rain.put(&mut w); steps.put(&mut w); ns_steps.put(&mut w); max_cap.put(&mut w);
+                rain_frame.put(&mut w); rain_total.put(&mut w); core_n.put(&mut w); core_area.put(&mut w); core_samples.put(&mut w);
+                dump_at.put(&mut w); (wall_before + wall.elapsed().as_nanos()).put(&mut w);
+                let save_len = saver.as_mut().map_or(0, |sv| { sv.flush(); sv.len() });
+                save_len.put(&mut w);
+                // Write beside, then rename: a restart mid-write leaves the old one.
+                std::fs::write(format!("{d}/ck.tmp"), &w).unwrap();
+                std::fs::rename(format!("{d}/ck.tmp"), format!("{d}/ck.bin")).unwrap();
+                println!("checkpoint at {} ({:.0} MB)", hm(sh.t), w.len() as f64 / 1e6);
+            }
+        }
     }
     let cells = (n * n * nz) as f64;
     let ns_cell = ns_steps as f64 / steps as f64 / cells;
@@ -357,7 +399,7 @@ fn main() {
         sv.flush()
     }
     println!("done: {steps} steps (mean {:.1} s), wall {:.1} s; {:.0} ns per cell-step; {:.3} µs per km² per 50 ms tick; solve {:.2} cycles/step (max {max_cap}); books exact every step",
-        dt_mean / 1000.0, wall.elapsed().as_secs_f64(), ns_cell, per_tick_km2, sh.air.iters_total as f64 / sh.air.steps as f64);
+        dt_mean / 1000.0, (wall_before + wall.elapsed().as_nanos()) as f64 / 1e9, ns_cell, per_tick_km2, sh.air.iters_total as f64 / sh.air.steps as f64);
     println!("per cell-step: pressure solve {ns_solve:.0} ns, rest of the dynamics {:.0} ns, moisture (buoyancy, saturation, Kessler, fall) {ns_moist:.0} ns, surface and ground {:.0} ns", ns_air - ns_solve, ns_cell - ns_air - ns_moist);
     println!("processes (t): condensed {:.1}, cloud re-evaporated {:.1}, autoconverted {:.1}, accreted {:.1}, precipitation evaporated {:.1}, landed {:.1} (snow {:.1}), evaporated from the ground {:.1}",
         mo.condensed as f64 / 1e12, mo.cloud_evap as f64 / 1e12, mo.auto as f64 / 1e12, mo.accr as f64 / 1e12, mo.rain_evap as f64 / 1e12, sh.books.landed_m as f64 / 1e12, sh.books.landed_snow_m as f64 / 1e12, sh.evaporated() as f64 / 1e12);

@@ -781,3 +781,6 @@ impl Air {
     /// The same for the face above level `z`.
     pub fn k_top(&self, z: usize) -> i64 { self.kz[z] }
 }
+
+// Checkpoints (WO14): every field, read-only (`crate::ck`).
+crate::ck_fields!(Air { nx, ny, nz, dx, dz, zc, open, solid, op, mg, m, m0, e, q, qc, qr, u, v, w, psi, kx, kz, cpi, abase, qbase, wind, books, tol, tol_ppb, solver, warm, max_iters, last, ns_solve, ns_total, iters_total, steps, worst_ppm, keep, second_order, systems, moist, conv, mix, fblk, mom2, mom_limiter, relax_cols, relax_tau_ms, bound });
