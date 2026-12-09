@@ -10,6 +10,8 @@ cells (its levels group by four into the default's stretched levels).
 Per coarse level above each column's ground (level 0 = lowest air):
 
 - deficit: median of −s̄/q̄_s over the level's cells, ‰ (s̄ > 0: saturated);
+- spread: the standard deviation of that deficit across the level's cells, ‰
+  (how far the moistest 409.6 m columns stand out from the level's mean);
 - grid cloud: share of cells with s̄ > 0, %;
 - cover (reference only): share of its 102.4 m cells with s > 0, %;
 - q_c: mean cloud water, mg/kg (s/γ where s > 0; block mean for the
@@ -74,7 +76,7 @@ def profile(a, F, nlev=10):
         v = rows[d]
         if not v[0]:
             continue
-        out.append((f"{zbase[d]:.2f}–{zbase[d + 1]:.2f}", np.median(v[0]), 100 * np.mean(v[1]), 100 * np.nanmean(v[2]), 1e-3 * np.nanmean(v[3])))
+        out.append((f"{zbase[d]:.2f}–{zbase[d + 1]:.2f}", np.median(v[0]), np.std(v[0]), 100 * np.mean(v[1]), 100 * np.nanmean(v[2]), 1e-3 * np.nanmean(v[3])))
     return out
 
 
@@ -92,10 +94,10 @@ def main():
         R = profile(load(p), 4)
         D = profile(load(q), 1)
         res.append(f"### {mins // 60}:{mins % 60:02d}\n")
-        res.append("| z km | deficit ‰ ref / def | grid cloud % ref / def | ref cover % (102.4 m cells) | q_c mg/kg ref / def |")
-        res.append("|---|---|---|---|---|")
+        res.append("| z km | deficit ‰ ref / def | spread ‰ ref / def | grid cloud % ref / def | ref cover % (102.4 m cells) | q_c mg/kg ref / def |")
+        res.append("|---|---|---|---|---|---|")
         for r, d in zip(R, D):
-            res.append(f"| {r[0]} | {r[1]:.0f} / {d[1]:.0f} | {r[2]:.1f} / {d[2]:.1f} | {r[3]:.1f} | {r[4]:.2f} / {d[4]:.2f} |")
+            res.append(f"| {r[0]} | {r[1]:.0f} / {d[1]:.0f} | {r[2]:.0f} / {d[2]:.0f} | {r[3]:.1f} / {d[3]:.1f} | {r[4]:.1f} | {r[5]:.2f} / {d[5]:.2f} |")
         res.append("")
     txt = '\n'.join(res) + '\n'
     print(txt)

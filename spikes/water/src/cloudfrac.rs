@@ -29,7 +29,7 @@ pub fn cloud_cover_permille(qv: i64, qc: i64, qs: i64, rhc: i64, qc_full: i64) -
 }
 
 /// ⌊√v⌋, integers only.
-fn isqrt(v: u128) -> u128 {
+pub fn isqrt(v: u128) -> u128 {
     if v < 2 { return v }
     let mut x = (v as f64).sqrt() as u128; // a start only; corrected exactly below
     while x * x > v { x -= 1 }

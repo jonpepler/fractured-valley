@@ -64,7 +64,7 @@ def main():
     lines = []
     tot_w = np.zeros(4)
     tot_res = 0.0
-    deficit, spread, cfrac = [], [], []
+    deficit, spread, cfrac, skew, spread64 = [], [], [], [], []
     tot_a = np.zeros(4)
     for p in files:
         a = load(p)
@@ -108,6 +108,13 @@ def main():
             deficit.extend((-smean[cl] / qsb[cl] * 1000).tolist())
             spread.extend((sd[cl] / qsb[cl] * 1000).tolist())
             cfrac.extend(cf[cl].tolist())
+            # skewness of s over each cloudy block's 64 cells, and their spread (‰ of q_s)
+            flat = s[:NY*F, :NX*F, :NZ*F].reshape(NY, F, NX, F, NZ, F).transpose(0, 2, 4, 1, 3, 5).reshape(NY, NX, NZ, F ** 3)[cl]
+            mu = flat.mean(axis=1, keepdims=True)
+            sdv = flat.std(axis=1)
+            ok = sdv > 0
+            skew.extend((((flat - mu) ** 3).mean(axis=1)[ok] / sdv[ok] ** 3).tolist())
+            spread64.extend((sdv / qsb[cl] * 1000).tolist())
         total = qc.sum()
         t = os.path.basename(p)[2:-4]
         hh, mm = divmod(int(t), 60)
@@ -132,7 +139,7 @@ def main():
         q = lambda v, p: np.percentile(v, p)
         res.append(f"\n409.6 m blocks holding reference cloud ({len(deficit)} block-dumps): mean deficit -s̄/q_s p10/median/p90 "
                    f"{q(deficit, 10):.0f}/{q(deficit, 50):.0f}/{q(deficit, 90):.0f} ‰; spread σ_h/q_s {q(spread, 10):.0f}/{q(spread, 50):.0f}/{q(spread, 90):.0f} ‰; "
-                   f"deficit/σ_h median {np.median(np.array(deficit) / np.maximum(spread, 1e-9)):.1f}; cloudy share of the block {100 * q(cfrac, 10):.1f}/{100 * q(cfrac, 50):.1f}/{100 * q(cfrac, 90):.1f} %")
+                   f"deficit/σ_h median {np.median(np.array(deficit) / np.maximum(spread, 1e-9)):.1f}; σ over 64 cells {q(spread64, 10):.0f}/{q(spread64, 50):.0f}/{q(spread64, 90):.0f} ‰; skewness of s {q(skew, 10):.2f}/{q(skew, 50):.2f}/{q(skew, 90):.2f}; cloudy share of the block {100 * q(cfrac, 10):.1f}/{100 * q(cfrac, 50):.1f}/{100 * q(cfrac, 90):.1f} %")
     txt = '\n'.join(res) + '\n'
     print(txt)
     if out:

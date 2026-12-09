@@ -10,6 +10,11 @@ use water::Grid;
 /// A moist box of `n`² columns at 409.6 m over flat ground, θ(z), relative
 /// humidity `rh` ‰ everywhere, a warm bubble of `amp` mK.
 fn moist_box(n: usize, theta: &dyn Fn(f64) -> f64, rh: i64, amp: i64) -> Shower {
+    moist_box_rh(n, theta, &|_| rh, amp)
+}
+
+/// `moist_box` with relative humidity `rh(z)` ‰ (z in mm).
+fn moist_box_rh(n: usize, theta: &dyn Fn(f64) -> f64, rh: &dyn Fn(f64) -> i64, amp: i64) -> Shower {
     let dx = 409_600;
     let dz = stretched_levels();
     let nz = dz.len();
@@ -18,7 +23,7 @@ fn moist_box(n: usize, theta: &dyn Fn(f64) -> f64, rh: i64, amp: i64) -> Shower 
     let mo0 = Moist::new(&air, vec![0; nz]);
     let qv0: Vec<i64> = (0..nz).map(|k| {
         let t = (air.cpi[k] as f64 / CPD as f64) * theta(air.zc[k] as f64);
-        (mo0.qsat(t as i64, k, 0) * rh / 1_000).min(16_000_000)
+        (mo0.qsat(t as i64, k, 0) * rh(air.zc[k] as f64) / 1_000).min(16_000_000)
     }).collect();
     let mo = Moist::new(&air, qv0.clone());
     for i in 0..air.m.len() { let q = (air.m[i] as i128 * qv0[i % nz] as i128 / 1_000_000_000) as i64; mo.add_vapour(&mut air, i, q) }
@@ -122,4 +127,59 @@ fn a_moist_bubble_rains_with_the_scheme_on_and_exact_books() {
     assert!(mo.condensed > 0 && sh.books.landed_m > 0, "{mo:?}");
     let zi = &sh.moist().sgs_cloud.as_ref().unwrap().zi;
     assert!(zi.iter().all(|&z| z > 0), "z_i found: {zi:?}");
+}
+
+#[test]
+fn the_gradient_closure_reads_its_neighbours() {
+    // s rising 1 000 ppb per cell in x, 300 per cell in y and 0 in z: Δ·|∇s̄|
+    // is √(1000² + 300²) = 1044 everywhere, at the edges one-sided.
+    let th = |z: f64| 300.0 + 3.0 * z / 1e6;
+    let sh = moist_box(4, &th, 900, 0);
+    let a = &sh.air;
+    let mut sc = SgsCloud::gradient(a, 287);
+    let nz = a.nz;
+    for i in 0..a.m.len() { let c = i / nz; sc.sbar[i] = (c % 4) as i64 * 1_000 + (c / 4) as i64 * 300 }
+    for i in 0..a.m.len() { assert_eq!(sc.grad(a, i), 1_044, "cell {i}") }
+    // A missing neighbour on both sides gives no gradient in that direction.
+    sc.sbar.iter_mut().for_each(|v| *v = i64::MIN);
+    sc.sbar[5 * nz + 3] = 7;
+    assert_eq!(sc.grad(a, 5 * nz + 3), 0);
+}
+
+#[test]
+fn the_gradient_closure_makes_sub_grid_cloud_with_exact_books() {
+    // c = 0 is the all-or-nothing adjustment bit for bit. A uniform 97 %
+    // box has almost no gradient, so the fitted c makes no cloud there;
+    // under a dry layer (99.5 % below 1.5 km, 85 % above) the step gives
+    // the cells below it a wide distribution and sub-grid cloud, with every
+    // book exact, and a rerun is identical.
+    let th = |z: f64| 300.0 + 3.0 * z / 1e6;
+    let step = |z: f64| if z < 1_500_000.0 { 995 } else { 850 };
+    let grad = |sh: &mut Shower, c: i64| { let sc = SgsCloud::gradient(&sh.air, c); sh.air.moist.as_mut().unwrap().sgs_cloud = Some(sc) };
+    let mut plain = moist_box(3, &th, 970, 0);
+    run(&mut plain, 600);
+    let mut zero = moist_box(3, &th, 970, 0);
+    grad(&mut zero, 0);
+    run(&mut zero, 600);
+    assert_eq!(state(&plain), state(&zero));
+    let mut quiet = moist_box(3, &th, 970, 0);
+    grad(&mut quiet, 287);
+    run(&mut quiet, 600);
+    assert_eq!(quiet.air.qc.iter().sum::<i64>(), 0, "cloud from no gradient");
+    let mut dry_top = moist_box_rh(3, &th, &step, 0);
+    run(&mut dry_top, 600);
+    assert_eq!(dry_top.air.qc.iter().sum::<i64>(), 0, "all-or-nothing makes none here");
+    let mut b = moist_box_rh(3, &th, &step, 0);
+    grad(&mut b, 287);
+    run(&mut b, 600);
+    assert!(b.air.qc.iter().sum::<i64>() > 0, "no sub-grid cloud under the step");
+    let mut c = moist_box_rh(3, &th, &step, 0);
+    grad(&mut c, 287);
+    run(&mut c, 600);
+    assert_eq!(state(&b), state(&c), "rerun");
+    // and a raining bubble keeps its books
+    let mut sh = moist_box(5, &th, 900, 3_000);
+    grad(&mut sh, 287);
+    run(&mut sh, 2_400);
+    assert!(sh.moist().books.condensed > 0 && sh.books.landed_m > 0);
 }

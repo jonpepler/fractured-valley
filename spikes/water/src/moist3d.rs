@@ -169,6 +169,14 @@ pub struct SgsCloud {
     zi_next: Vec<i64>,
     /// Each column's ground: the base of its lowest air cell, mm.
     pub zb: Vec<i64>,
+    /// WO14's gradient closure, ‰: when above 0 the width is σ = c·Δ·|∇s̄|
+    /// (Sommeria & Deardorff 1977's closure on the grid's own gradients)
+    /// and the table above is not used. Uniform half-width √3·σ.
+    pub grad_c: i64,
+    /// Each cell's s (ppb) from the step before, used this step (i64::MIN:
+    /// none yet, or not air), and being stored for the next.
+    pub sbar: Vec<i64>,
+    sbar_next: Vec<i64>,
 }
 
 impl SgsCloud {
@@ -180,7 +188,41 @@ impl SgsCloud {
             let k = (0..nz).find(|&k| !air.solid[c * nz + k]).unwrap_or(0);
             air.dz[..k].iter().sum()
         }).collect();
-        SgsCloud { tri, b_permille, bin, dthv, zi: vec![zi0; n], zi_next: vec![zi0; n], zb }
+        SgsCloud { tri, b_permille, bin, dthv, zi: vec![zi0; n], zi_next: vec![zi0; n], zb, grad_c: 0, sbar: Vec::new(), sbar_next: Vec::new() }
+    }
+
+    /// WO14's gradient closure: half-width √3·σ, σ = `c_permille`‰ of Δ·|∇s̄|
+    /// from the cell's neighbours (uniform distribution).
+    pub fn gradient(air: &Air, c_permille: i64) -> SgsCloud {
+        let mut sc = SgsCloud::new(air, false, vec![0], 100, 500, 1_000_000);
+        sc.grad_c = c_permille;
+        sc.sbar = vec![i64::MIN; air.m.len()];
+        sc.sbar_next = vec![i64::MIN; air.m.len()];
+        sc
+    }
+
+    /// Δ·|∇s̄| at cell `i` (ppb): centred differences of last step's s over
+    /// the neighbours in x, y and z, halved; one-sided where one neighbour is
+    /// missing (an edge or solid), 0 where both are. Fixed order x, y, z.
+    pub fn grad(&self, air: &Air, i: usize) -> i128 {
+        let (nx, ny, nz) = (air.nx, air.ny, air.nz);
+        let k = i % nz;
+        let c = i / nz;
+        let (x, y) = (c % nx, c / nx);
+        let s0 = self.sbar[i];
+        let get = |j: usize| { let v = self.sbar[j]; if v == i64::MIN { None } else { Some(v as i128) } };
+        let diff = |lo: Option<i128>, hi: Option<i128>| -> i128 {
+            match (lo, hi) {
+                (Some(a), Some(b)) => (b - a) / 2,
+                (Some(a), None) => s0 as i128 - a,
+                (None, Some(b)) => b - s0 as i128,
+                (None, None) => 0,
+            }
+        };
+        let gx = diff(if x > 0 { get(i - nz) } else { None }, if x + 1 < nx { get(i + nz) } else { None });
+        let gy = diff(if y > 0 { get(i - nx * nz) } else { None }, if y + 1 < ny { get(i + nx * nz) } else { None });
+        let gz = diff(if k > 0 { get(i - 1) } else { None }, if k + 1 < nz { get(i + 1) } else { None });
+        crate::cloudfrac::isqrt((gx * gx + gy * gy + gz * gz) as u128) as i128
     }
 
     /// E[max(s, 0)] for mean `s` and half-width `b` (any one unit).
@@ -330,7 +372,16 @@ impl Moist {
             let gamma = 1_000 + l * l * qs / (CPD as i128 * RV as i128 * tt * tt);
             let excess = air.q[i] as i128 - sat;
             let mut b = 0i128;
-            if let Some(sc) = sgs.as_mut() {
+            if let Some(sc) = sgs.as_mut().filter(|sc| sc.grad_c > 0) {
+                // WO14's gradient closure: s (ppb) for the next step, and this
+                // step's width from last step's field (σ = c·Δ·|∇s̄|, b = √3σ).
+                let s_mass = excess + gamma * air.qc[i] as i128 / 1_000;
+                sc.sbar_next[i] = (s_mass * 1_000_000_000 / md) as i64;
+                if sc.sbar[i] != i64::MIN {
+                    let sigma = sc.grad(air, i) * sc.grad_c as i128 / 1_000; // ppb
+                    b = sigma * 1_732 / 1_000 * md / 1_000_000_000; // µg
+                }
+            } else if let Some(sc) = sgs.as_mut() {
                 let c = i / nz;
                 let zbase: i64 = air.zc[k] - air.dz[k] / 2 - sc.zb[c]; // this cell's base above the ground, mm
                 // z_i for the next step: θ_v with condensate loading, against the lowest air's.
@@ -386,7 +437,10 @@ impl Moist {
                 self.books.rain_evap += ev as i128;
             }
         }
-        if let Some(sc) = sgs.as_mut() { std::mem::swap(&mut sc.zi, &mut sc.zi_next) }
+        if let Some(sc) = sgs.as_mut() {
+            std::mem::swap(&mut sc.zi, &mut sc.zi_next);
+            std::mem::swap(&mut sc.sbar, &mut sc.sbar_next);
+        }
         self.sgs_cloud = sgs;
         // 3. Fall, from the state after the processes, all shares first.
         for v in self.landed.iter_mut() { *v = (0, 0, 0) }
@@ -427,4 +481,4 @@ fn mo_first_air(air: &Air, i: usize) -> bool { i % air.nz == 0 || air.solid[i - 
 
 // Checkpoints (WO14): every field, read-only (`crate::ck`).
 crate::ck_fields!(Moist { es_l, es_i, p, thbase, qv0, pow78, landed, books, bottom, vt_rain, vt_snow, qc0, sgs_width, ns, sgs_cloud });
-crate::ck_fields!(SgsCloud { tri, b_permille, bin, dthv, zi, zi_next, zb });
+crate::ck_fields!(SgsCloud { tri, b_permille, bin, dthv, zi, zi_next, zb, grad_c, sbar, sbar_next });

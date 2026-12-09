@@ -91,6 +91,45 @@ Checked but not used: Mellor (1977, Gaussian), Tompkins (2002, a prognostic beta
 
 ⟨GATE: gate13 against the at-rest reference, §4⟩
 
+## 2b. The gradient closure (built at the manager's request, 9 Dec)
+
+After §5's diagnosis, the manager asked for the proposed lever, inside WO14, to the same gate.
+
+**How it works** (`moist3d::SgsCloud::gradient`, `--cloud-grad C`):
+- The same scheme and closed forms as §2, uniform, with half-width √3·σ. Instead of the height table, σ = c·Δ·|∇s̄|: Sommeria & Deardorff's (1977) closure on the grid's own gradients.
+- Δ·|∇s̄| comes from each cell's neighbours. It uses centred differences of s (ppb) in x, y and z, halved, and one-sided where a neighbour is an edge or solid. It reads last step's s, stored as each cell is adjusted (the same one-step lag as z_i), so it needs no second saturation pass.
+- Integer, fixed order, books exact. c = 0 is the all-or-nothing adjustment bit for bit.
+- Tests in `tests/sgs_cloud.rs`:
+  - the neighbour arithmetic on a set field;
+  - c = 0 identical to the plain adjustment;
+  - no cloud in a uniform 97 % box, which has almost no gradient;
+  - sub-grid cloud under a dry layer, where the plain adjustment makes none, with exact books and identical reruns;
+  - a raining bubble with exact books.
+
+**The fit** (`scripts/width_predictors.py`, `wo14/width_fit_c.md`):
+- c through the origin on the reference's pre-rain dumps (11:00–11:30, all blocks): **0.287**, the same (0.286–0.287) in each of the 7 dumps.
+- Check only, not fitted: 0.30–0.36 at 12:00–14:00, up to 25 % higher in the storm hours.
+
+**Result** (`--cloud-grad 287`, 3 seeds, at rest; `wo14/grad/`):
+
+| seed | condensed Mt, default → closure | rain landed kt | first cloud / rain |
+|---|---|---|---|
+| 1 | 1.97 → 1.94 | 745 → 740 | 11:23 / 11:37 → 11:21 / 11:33 |
+| 2 | 1.87 → 1.96 | 687 → 808 | 10:59 / 11:12 → 10:59 / 11:11 |
+| 3 | 1.96 → 1.95 | 764 → 830 | 11:16 / 11:26 → 11:02 / 11:25 |
+
+- Condensed mass stays at 1.94–1.96 Mt, inside the default's own seed range. Cloud re-evaporates less (418–445 kt against 538 kt for seed 1's default), and seeds 2 and 3 rain 9–18 % more. ⟨gate against the reference: §4⟩
+- Cost: the moisture phase goes from 182–195 to 231–253 ns per cell-step on this shared machine. That is +45–60 ns of 870–980 ns per cell-step, about +5–6 %, at or just over the +5 % limit. Not optimised: the gradient could be skipped where the deficit is far beyond any width.
+- c is not tuned past the fit.
+
+**What limits it** (`scripts/grad_compare.py`; `wo14/grad_compare.md`, `wo14/closure_recovery.md`):
+- **The closure's own ceiling is small.** Applied to the reference's own 409.6 m block means, so with perfect inputs, it raises the cloud water a 409.6 m grid holds below 3 km from 44 % to 49 %, 68 → 73, 55 → 61, 65 → 70 and 70 → 75 % of the reference's actual (12:00–14:00). At 11:15–11:30 it recovers none: those first clouds are the 2.7σ moist tail (§2), which a symmetric distribution of this width doesn't reach.
+- **The default's gradients are smaller, but that is the lesser limit.**
+  - In the cloud layer (1.1–1.9 km), the median Δ·|∇s̄| on the default's grid is 15–35 ‰ against 20–44 ‰ in the reference's blocks, 25–35 % lower in most dumps from 12:30.
+  - Its top tenth at 12:30 is half the reference's (36–42 against 65–89 ‰). So the closure reaches saturation in 3.8–8.2 % of the default's cells against 6.7–12.5 % of the reference's blocks.
+  - Even with the reference's gradients, it would add 5–6 points.
+- **The larger miss is resolved.** 44–70 % of the reference's cloud water below 3 km is grid-scale for a 409.6 m grid (12:00–14:00). Yet at 12:30 the default saturates about a third as many cells as the reference's blocks (1.8–2.4 % against 5.1–6.4 %, §5), from the same mean state. A sub-grid width can't make that up. The lever after this one acts on the resolved moist columns: why the 409.6 m updrafts don't moisten and saturate as many cells as the reference's merging cumulus do (WO13's `conv3d` note on detrainment at cloud base is one candidate).
+
 ## 3. Display cloud fraction
 
 `src/cloudfrac.rs`: `cloud_cover_permille(qv, qc, qs, rhc, qc_full)`.
@@ -114,6 +153,28 @@ Checked but not used: Mellor (1977, Gaussian), Tompkins (2002, a prognostic beta
 - Up to 13:30, from the stopped second start: cloud + precipitation aloft + landed is 2.41 mm in the reference against 1.83–2.06 mm (mean 1.94) in the default, +24 %; landed alone 1.27 against 0.68–0.82 mm, +69 %.
 - So the gap does not close at rest. The painted sea was not most of WO13's gap.
 
-**What limits 409.6 m** ⟨compare_gap at 12:00–15:00⟩
+**What limits 409.6 m.** Saturation dumps from the reference at 12:00–14:00, set against the 409.6 m default (seed 1) with dumps at the same minutes. Scripts `compare_gap.py`, `cloud_sizes.py`, `width_predictors.py`; data `wo14/compare_gap.md`, `wo14/cloud_sizes_1200.md`, `wo14/width_predictors.md`. The reference is averaged into 4 × 4 × 4 blocks, which are exactly the default's cells.
+- **The mean state matches; the spread doesn't.**
+  - At 1.1–1.9 km, where the cloud is, the median saturation deficit of the reference's blocks and the default's cells agree within 0–26 ‰ at every dump (e.g. 12:30, 1.14–1.37 km: 76 / 76 ‰).
+  - The spread between columns is larger in the reference from 12:30 on: 38–86 against 26–74 ‰.
+  - So more of the reference's 409.6 m blocks are saturated (12:30: 5.1–6.4 % against 1.8–2.4 %), and they hold 1.0–3.1× the default's cloud water (1.1–1.9 km, every dump; 1.7–2.8× at 12:30 and 13:30).
+- **Most of the reference's cloud is wide enough for 409.6 m, after the first hour.**
+  - 11:15–11:30: all of it is narrower than one 409.6 m cell, and none is grid-scale.
+  - From 12:00: 48 %, then 70–76 % of its cloud water lies in blocks whose mean is saturated. Most clouds are 0.8–1.6 km or wider.
+  - The rest, 24–30 % from 12:30 on, is sub-grid: cloud in blocks whose mean is unsaturated. That is about the size of the condensation gap.
+- **The sub-grid spread where cloud is, is large and depends on the local field, not on height.**
+  - In blocks holding cloud, s spreads 76 ‰ of q_s over 64 cells (median; p10–p90 29–187 ‰). The fitted width was 9–14 ‰ rms over all blocks.
+  - The skew is mild: median 0.30 (p10–p90 −0.51 to 1.75); 0.62 in the first hour.
+  - Which predictor a 409.6 m model could use, fitted over 9 dumps (34 409 blocks each):
+    - Height alone, the fitted scheme's form: R² 0.43 over all blocks, 0.02 in cloudy ones.
+    - The local gradient of the block-mean field, Δ·|∇s̄|/q̄_s: R² 0.68 over all, 0.58 in cloudy blocks. The slope is steady: 0.27–0.35 at every dump from 11:15 to 14:00.
 
-**The next lever (proposed, not built)** ⟨⟩
+**The next lever (proposed, not built): a gradient-closed width.** Keep `SgsCloud` and its closed forms. Replace the height table with σ = c·Δ·|∇s̄| from the cell's own neighbours, fitted once (c ≈ 0.3, uniform half-width √3σ). This is Sommeria & Deardorff's (1977) original closure on the grid's own gradients.
+- Why this lever and not the other two:
+  - Not a skewed or bimodal PDF: the skew is mild (median 0.30), so that is a second-order fix.
+  - Not a wider height table: height explains 2 % of the spread in cloudy blocks.
+  - The gradient explains 58 % there, and gives a width that is large at cloud edges and updrafts and small in quiet air. That is what a single table can't do: the 120 ‰ constant width shaded the clear sky and cut rain.
+- Cost: one centred difference in three directions per cell, about the same as the scheme now (+2 %).
+- Risks:
+  - The default's own spread between columns is 11–32 % smaller than the reference's at 13:30–14:00 (1.1–1.9 km), so its gradients and widths will be smaller. The gate will tell.
+  - The cloud it adds heats where the reference's sub-grid cumulus would. Whether that grows the resolved updrafts (the 1.0–3.1× cloud water) is not tested.

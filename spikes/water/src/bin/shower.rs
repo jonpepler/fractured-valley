@@ -157,6 +157,14 @@ fn main() {
         let sc = water::moist3d::SgsCloud::new(&sh.air, tri, tab, bin, dthv, 500_000);
         sh.air.moist.as_mut().unwrap().sgs_cloud = Some(sc);
     }
+    // `--cloud-grad C`: WO14's gradient closure for the same scheme, width
+    // σ = C‰ of Δ·|∇s̄| from each cell's neighbours (fitted: 287).
+    if let Some(v) = arg(&args, "--cloud-grad") {
+        let c: i64 = v.parse().unwrap();
+        println!("statistical cloud scheme on: uniform PDF, half-width √3·σ, σ = {c} ‰ of Δ·|∇s̄| (last step's s, neighbours in x, y, z)");
+        let sc = water::moist3d::SgsCloud::gradient(&sh.air, c);
+        sh.air.moist.as_mut().unwrap().sgs_cloud = Some(sc);
+    }
     // `--mom1`: WO7's first-order momentum advection, for the cost trade.
     if args.iter().any(|a| a == "--mom1") { sh.air.mom2 = false }
     // `--ground`: WO10's surface energy balance, infiltration and snowmelt
@@ -382,7 +390,8 @@ fn main() {
             wm2(gb.rad_in), wm2(gb.sensible), wm2(gb.evap_m * 2_450), wm2(gb.to_deep), mm(gb.evap_m), mm(gb.dew_m), mm(gb.melt_m), mm(sh.soil.books.infiltrated),
             *g.ts.iter().min().unwrap() as f64 / 1000.0 - 273.15, *g.ts.iter().max().unwrap() as f64 / 1000.0 - 273.15, g.ns as f64 / steps as f64 / cells);
     }
-    if let Some(sc) = &sh.moist().sgs_cloud {
+    // z_i is the height table's; the gradient closure doesn't find it.
+    if let Some(sc) = sh.moist().sgs_cloud.as_ref().filter(|sc| sc.grad_c == 0) {
         let mut z: Vec<i64> = sc.zi.clone(); z.sort();
         println!("cloud scheme: z_i at the end p10 {:.2}, median {:.2}, p90 {:.2} km", z[z.len() / 10] as f64 / 1e6, z[z.len() / 2] as f64 / 1e6, z[z.len() * 9 / 10] as f64 / 1e6);
     }

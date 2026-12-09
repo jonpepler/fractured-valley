@@ -16,4 +16,4 @@ All dumps: cloud water by width < 0.41 km (one 409.6 m cell): 100 %, 0.41–0.82
 All dumps: a 409.6 m grid would hold 0 % of the cloud water as grid-scale cloud
 All dumps: cloudy area by width < 0.41 km (one 409.6 m cell): 100 %, 0.41–0.82 km: 0 %, 0.82–1.64 km: 0 %, > 1.64 km: 0 %
 
-409.6 m blocks holding reference cloud (94 block-dumps): mean deficit -s̄/q_s p10/median/p90 29/49/71 ‰; spread σ_h/q_s 9/21/27 ‰; deficit/σ_h median 2.7; cloudy share of the block 1.6/3.1/8.9 %
+409.6 m blocks holding reference cloud (94 block-dumps): mean deficit -s̄/q_s p10/median/p90 29/49/71 ‰; spread σ_h/q_s 9/21/27 ‰; deficit/σ_h median 2.7; σ over 64 cells 13/25/31 ‰; skewness of s 0.24/0.62/2.04; cloudy share of the block 1.6/3.1/8.9 %
