@@ -7,8 +7,9 @@
 //!   26 km, ±250 m at 6.55 km, ±100 m at 3.3 km, ±60 m at 1.6 km. (Coasts have their own warp: `coast_mm`.)
 //! - **Base:** a cubic B-spline over the 4 × 4 nearest 102.4 m nodes' levels
 //!   (smooth, C², so no facets). Near the sea the ground is the coast's
-//!   ramp ([`coast_mm`], bilinear between nodes) wherever that is lower. Near a planned lake it blends to the exact bilinear
-//!   surface, so the lake's ring still holds it.
+//!   ramp ([`coast_mm`], bilinear between nodes) wherever that is lower.
+//!   A planned lake is water at its level over its round bowl (the plan
+//!   lowers the bowl's nodes; its sill is the exit node, at the water).
 //! - **Rivers are curves:** each node's channel is a Catmull-Rom curve from
 //!   its node to its downstream node, through jittered node points (up to
 //!   36 m off the lattice), coming in along its largest tributary and
@@ -249,23 +250,16 @@ impl Ground {
             // B-spline base, and the bilinear surface on this quad.
             let (wx, wy) = (bspline(fx), bspline(fy));
             let lake = n[ob][oa].lake;
-            let (mut bs, mut lw) = (0i128, 0i128);
+            let mut bs = 0i128;
             for (j, &wyj) in wy.iter().enumerate() { for (i, &wxi) in wx.iter().enumerate() {
                 let (a, b) = (oa + i - 1, ob + j - 1);
                 let wt = wxi as i128 * wyj as i128;
                 bs += wt * zb(a, b) as i128;
-                if lake.is_some() && n[b][a].lake == lake { lw += wt }
             }}
             let tot = 36i128 << 60;
             let quad = [&n[ob][oa], &n[ob][oa + 1], &n[ob + 1][oa], &n[ob + 1][oa + 1]];
             let bw = [(FINE - fx) * (FINE - fy), fx * (FINE - fy), (FINE - fx) * fy, fx * fy];
-            let mut base = (bs / tot) as i64;
-            if lw > 0 {
-                // Near a lake: toward the exact bilinear surface (all of it from half the weight on).
-                let bl = (zb(oa, ob) * bw[0] + zb(oa + 1, ob) * bw[1] + zb(oa, ob + 1) * bw[2] + zb(oa + 1, ob + 1) * bw[3]) / (FINE * FINE);
-                let al = ((2 * lw * 1024 / tot) as i64 - 512).clamp(0, 1024);
-                base += (bl - base) * al / 1024;
-            }
+            let base = (bs / tot) as i64;
             // The coast's ramp here (bilinear over the quad), so channels follow it to the sea.
             let czp = (w.cz[ob][oa] * bw[0] + w.cz[ob][oa + 1] * bw[1] + w.cz[ob + 1][oa] * bw[2] + w.cz[ob + 1][oa + 1] * bw[3]) / (FINE * FINE);
             // Channel curves around: the nearest (for the ridges) and the carved beds.
@@ -316,9 +310,15 @@ impl Ground {
             // The coast's ramp is its own term (bilinear: no hollow of its own),
             // so the plain near the sea gets no ridges or noise to pond in.
             let g = (base + ridge + noise).min(chan).min(czp);
-            // In a lake's cell, and not where the coast's ramp undercuts it.
-            let in_lake = lake.is_some() && quad.iter().all(|q| q.lake == lake)
-                && [(oa, ob), (oa + 1, ob), (oa, ob + 1), (oa + 1, ob + 1)].iter().all(|&(a, b)| w.cz[b][a] > lake.unwrap().water + 1_000);
+            // In a lake's round bowl (1.15 × its radius round its cell's middle),
+            // and not where the coast's ramp undercuts it.
+            let in_lake = lake.is_some_and(|l| {
+                let sl = size_log(l.k as usize);
+                let (lx, ly) = ((l.i << sl) + (1i64 << sl) / 2, (l.j << sl) + (1i64 << sl) / 2);
+                let rad = if l.terminal { (1i64 << sl) * 12 / 100 } else { (1i64 << sl) * 35 / 100 } * 115 / 100;
+                let (dx, dy) = ((qx - lx) as i128, (qy - ly) as i128);
+                dx * dx + dy * dy < (rad as i128) * (rad as i128) && czp > l.water + 1_000
+            });
             // Water at rest from the plan.
             let (mut water, mut kind) = (i64::MIN, DRY);
             if g < 0 { water = 0; kind = SEA }

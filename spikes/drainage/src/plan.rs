@@ -777,7 +777,9 @@ impl Plan {
         if let Some(l) = c.lake {
             ring = (0..4).any(|d| self.ancestor(5, i + DX[d], j + DY[d], l.k as usize) != (l.i, l.j));
             if ring {
-                if c.on_exit { z = l.water + carve_mm(c.acc) } else { z = z.max(l.water + carve_mm(c.acc)) }
+                // The exit node is the lake's sill, at its water exactly; the rest of
+                // the ring stays as planned (the lake is its round bowl, not its cell).
+                if c.on_exit { z = l.water + carve_mm(c.acc) }
             } else {
                 // The lake's bowl: inside 0.35 of its cell (0.12 of a closed
                 // partition) the floor is lowered, at most to `depth` below the
