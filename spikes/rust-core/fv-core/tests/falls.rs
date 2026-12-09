@@ -1753,15 +1753,39 @@ fn a_stone_settling_into_a_deep_puddle_displaces_the_water() {
     // settles and the tick it does: it rises by what is displaced.
     let open_water = |sim: &Sim| -> i64 { let w = &sim.world; (0..w.nz).flat_map(|z| (0..w.ny).flat_map(move |y| (0..w.nx).map(move |x| [x, y, z]))).filter(|q| *q != [8, 8, 4] && w.get(q[0], q[1], q[2]).substance == NONE).map(|q| w.get(q[0], q[1], q[2]).water.0).sum() };
     let mut rose = None;
+    // The cells the water goes into: their air is squeezed into what the
+    // water leaves of them, until the flow moves it on. Its density against
+    // the open air's, per tick after settling.
+    let (bg, mut got, mut dense) = (sim.world.outside_air.gas_mass().0 as f64 / CELL_VOLUME_ML as f64, Vec::<[usize; 3]>::new(), Vec::<f64>::new());
+    let mut pore = Vec::<f64>::new();
     for tick in 0..200u64 {
         let before = open_water(&sim);
+        let wet: Vec<i64> = { let w = &sim.world; (0..w.nz).flat_map(|z| (0..w.ny).flat_map(move |y| (0..w.nx).map(move |x| [x, y, z]))).map(|q| w.get(q[0], q[1], q[2]).water.0).collect() };
         step(&mut sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
         assert_eq!(sim.world.first_impossible(), None, "an impossible cell at tick {tick} (a pore over-full?): pit {:?}, over it {:?}, displaced {}, unfit {}", (sim.world.get(8, 8, 4).substance, sim.world.get(8, 8, 4).water.0), (sim.world.get(8, 8, 5).substance, sim.world.get(8, 8, 5).water.0), sim.bodies.water_displaced, sim.bodies.unfit_slept);
-        if landed.is_none() && !sim.bodies.in_flight() && sim.world.get(8, 8, 4).substance == STONE { landed = Some(tick); rose = Some((open_water(&sim) - before, sim.bodies.water_displaced)) }
+        if landed.is_none() && !sim.bodies.in_flight() && sim.world.get(8, 8, 4).substance == STONE {
+            landed = Some(tick);
+            rose = Some((open_water(&sim) - before, sim.bodies.water_displaced));
+            let w = &sim.world;
+            got = (0..w.nz).flat_map(|z| (0..w.ny).flat_map(move |y| (0..w.nx).map(move |x| [x, y, z]))).filter(|q| { let i = (q[2] * w.ny + q[1]) * w.nx + q[0]; w.get(q[0], q[1], q[2]).substance == NONE && w.get(q[0], q[1], q[2]).water.0 > wet[i] + 1_000_000 }).collect();
+        }
+        if landed.is_some() {
+            let w = &sim.world;
+            dense.push(got.iter().map(|q| { let c = w.get(q[0], q[1], q[2]); c.gas_mass().0 as f64 / (c.gas_volume_ml(&w.subs).max(1) as f64 * bg) }).fold(0f64, f64::max));
+            let c = w.get(8, 8, 4);
+            pore.push(c.gas_mass().0 as f64 / (c.gas_volume_ml(&w.subs).max(1) as f64 * bg));
+        }
         if landed.is_some_and(|t| tick > t + 20) { break }
     }
     let (rise, displaced) = rose.expect("it settled");
+    eprintln!("into a deep puddle: water went into {got:?}; their air's density against the open air's, each tick from settling: {:?}; the stone's pore air's: {:?}; air moved on {} mg", dense.iter().map(|d| format!("{d:.2}")).collect::<Vec<_>>(), pore.iter().map(|d| format!("{d:.2}")).collect::<Vec<_>>(), sim.bodies.gas_displaced / 1000);
+    // Normal where it settles: the air in every cell the water went into at
+    // most twice the open air's density (what its gas room, less the water,
+    // holds) the tick it settles. (In the ticks after, the flow packs air
+    // into a cell nearly full of water, settling or not: the gas-room item,
+    // #35; logged above, not asserted.)
+    assert!(!got.is_empty() && dense[0] <= 2.0, "the squeezed air moved on: {:.2} times the open air's density", dense[0]);
     eprintln!("into a deep puddle: the open water round it rose {} mg the tick it settled; displaced {} mg", rise / 1000, displaced / 1000);
     assert!(displaced > 900_000_000, "most of the kilogram displaced: {} mg", displaced / 1000);
     assert!((rise - displaced).abs() <= displaced / 1000, "the water round it rose by what it displaced (within 0.1 %, a tick's evaporation): {} against {} mg", rise / 1000, displaced / 1000);
