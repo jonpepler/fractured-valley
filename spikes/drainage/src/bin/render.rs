@@ -191,10 +191,16 @@ fn main() {
             let size = 20_480i64;
             let (x0, y0) = (5_000 - size / 2, 0i64);
             let n = (size / SAMPLE) as usize;
-            let cols: Vec<(i64, i64)> = (0..n * n).into_par_iter().map(|k| {
-                let (x, y) = (x0 + (k % n) as i64 * SAMPLE + 2, y0 + (k / n) as i64 * SAMPLE + 2);
-                (gen.height(x, y), gen.water_top(x, y))
-            }).collect();
+            // One of today's lake tiles at a time (it keeps only four).
+            let lt = gen.params().lake_tile;
+            let mut cols = vec![(0i64, 0i64); n * n];
+            let mut groups: std::collections::BTreeMap<(i64, i64), Vec<usize>> = Default::default();
+            for k in 0..n * n { let (x, y) = (x0 + (k % n) as i64 * SAMPLE + 2, y0 + (k / n) as i64 * SAMPLE + 2); groups.entry((y.div_euclid(lt), x.div_euclid(lt))).or_default().push(k) }
+            for (_, ks) in groups {
+                let _ = gen.lake_tile(x0 + (ks[0] % n) as i64 * SAMPLE + 2, y0 + (ks[0] / n) as i64 * SAMPLE + 2);
+                let vals: Vec<(i64, i64)> = ks.par_iter().map(|&k| { let (x, y) = (x0 + (k % n) as i64 * SAMPLE + 2, y0 + (k / n) as i64 * SAMPLE + 2); (gen.height(x, y), gen.water_top(x, y)) }).collect();
+                for (k, v) in ks.into_iter().zip(vals) { cols[k] = v }
+            }
             let gm: Vec<f32> = cols.iter().map(|c| (c.0 + 1) as f32 / 10.0).collect();
             let sm: Vec<f32> = cols.iter().map(|c| ((c.1 + 1).max(c.0 + 1)) as f32 / 10.0).collect();
             let kd: Vec<u8> = cols.iter().map(|c| if c.1 > c.0 { LAKE } else { DRY }).collect();

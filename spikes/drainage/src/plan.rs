@@ -39,10 +39,20 @@ use fv_core::rng::{hash, mix};
 pub const MM: i64 = 100;
 pub const FINE_LOG: u32 = 10;
 pub const FINE: i64 = 1 << FINE_LOG;
-pub const DX: [i64; 4] = [1, -1, 0, 0];
-pub const DY: [i64; 4] = [0, 0, 1, -1];
+/// Directions: 0 +x, 1 −x, 2 +y, 3 −y, then the diagonals 4 (+1, +1),
+/// 5 (−1, −1), 6 (+1, −1), 7 (−1, +1) (102.4 m nodes only). `d ^ 1` is the
+/// opposite of d.
+pub const DX: [i64; 8] = [1, -1, 0, 0, 1, -1, 1, -1];
+pub const DY: [i64; 8] = [0, 0, 1, -1, 1, -1, -1, 1];
 /// No outflow (sea, or a terminal lake's bottom).
-pub const NONE: u8 = 4;
+pub const NONE: u8 = 8;
+const S_DIAG: u64 = 0x6469_6167;
+
+/// Which diagonal of the quad with lower-left node (i, j) may carry a
+/// channel: 0 the main one ((i, j)–(i + 1, j + 1)), 1 the other. One per
+/// quad, so channels never cross; the ground triangulates along it.
+#[inline]
+pub fn quad_diagonal(seed: u64, i: i64, j: i64) -> u8 { (mix(seed ^ S_DIAG ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (j as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)) >> 63) as u8 }
 
 /// Sea-facing roots stand this far above sea level (mm).
 pub const SHORE: i64 = 300;
@@ -174,7 +184,7 @@ pub struct LakeRef { pub k: u8, pub i: i64, pub j: i64, pub water: i64, pub term
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Cell {
     pub sea: bool,
-    /// Which neighbour it drains into (0 +x, 1 −x, 2 +y, 3 −y), or NONE.
+    /// Which neighbour it drains into (see [`DX`]), or NONE.
     pub down: u8,
     /// The channel's level at the cell's node (mm). Sea cells: 0.
     pub level: i64,
@@ -469,12 +479,21 @@ impl Plan {
         assert!(n > 0, "a land cell has children (level {k}, {pi}, {pj})");
         let idx = |c: (i64, i64)| kids.binary_search(&c).ok();
         // Per child and direction: a sibling, or the parent across.
-        let mut sibs = vec![[None::<usize>; 4]; n];
+        let mut sibs = vec![[None::<usize>; 8]; n];
         let mut ext = vec![[(0i64, 0i64); 4]; n];
         for (c, &(i, j)) in kids.iter().enumerate() { for d in 0..4 {
             let nb = (self.canon(k, i + DX[d]), self.canon(k, j + DY[d]));
             match idx(nb) { Some(m) => sibs[c][d] = Some(m), None => ext[c][d] = self.parent_of(k, nb.0, nb.1) }
         }}
+        // At 102.4 m, siblings across a quad's allowed diagonal too.
+        if k == 5 {
+            for (c, &(i, j)) in kids.iter().enumerate() { for d in 4..8 {
+                let (qi, qj) = (i.min(i + DX[d]), j.min(j + DY[d]));
+                let want = if d < 6 { 0 } else { 1 };
+                if quad_diagonal(seed, self.canon(5, qi), self.canon(5, qj)) != want { continue }
+                if let Some(m) = idx((self.canon(k, i + DX[d]), self.canon(k, j + DY[d]))) { sibs[c][d] = Some(m) }
+            }}
+        }
         let mut sea_parent: HashMap<(i64, i64), bool> = HashMap::new();
         let mut is_sea = |q: (i64, i64)| *sea_parent.entry(q).or_insert_with(|| self.cell(k - 1, q.0, q.1).sea);
         let mut root = vec![false; n];
@@ -508,11 +527,11 @@ impl Plan {
             for c in 0..n { if !done[c] && cost[c] < u64::MAX && best.map_or(true, |b| cost[c] < cost[b]) { best = Some(c) } }
             let Some(c) = best else { break };
             done[c] = true;
-            for d in 0..4u8 {
+            for d in 0..8u8 {
                 let Some(m) = sibs[c][d as usize] else { continue };
                 if root[m] || done[m] { continue }
                 let (a, b) = (kids[c].min(kids[m]), kids[c].max(kids[m]));
-                let w = 1 + hash(seed ^ S_W, k as u64, (a.0 as u64) << 32 ^ a.1 as u64, (b.0 as u64) << 32 ^ b.1 as u64) % 6;
+                let w = (1 + hash(seed ^ S_W, k as u64, (a.0 as u64) << 32 ^ a.1 as u64, (b.0 as u64) << 32 ^ b.1 as u64) % 6) * if d < 4 { 10 } else { 14 };
                 if cost[c] + w < cost[m] { cost[m] = cost[c] + w; down[m] = d ^ 1; steps[m] = steps[c] + 1 }
             }
         }
@@ -649,11 +668,11 @@ pub fn smooth(nb: &[[Node; 3]; 3]) -> Node {
     let n = nb[1][1];
     if n.sea || n.lake.is_some() { return n }
     let mean = nb.iter().flatten().map(|m| m.z).sum::<i64>() / 9;
-    let lo = if n.down < 4 { let d = &nb[(1 + DY[n.down as usize]) as usize][(1 + DX[n.down as usize]) as usize]; n.z - (n.z - d.z) / 2 } else { n.z };
+    let lo = if n.down < 8 { let d = &nb[(1 + DY[n.down as usize]) as usize][(1 + DX[n.down as usize]) as usize]; n.z - (n.z - d.z) / 2 } else { n.z };
     let mut hi = i64::MAX;
-    for d in 0..4usize {
+    for d in 0..8usize {
         let u = &nb[(1 + DY[d]) as usize][(1 + DX[d]) as usize];
-        if !u.sea && u.down < 4 && u.down as usize == (d ^ 1) { hi = hi.min(n.z + (u.z - n.z) / 2) }
+        if !u.sea && u.down < 8 && u.down as usize == (d ^ 1) { hi = hi.min(n.z + (u.z - n.z) / 2) }
     }
     let mut m = n;
     m.z = mean.clamp(lo.max(0).min(n.z), hi.max(n.z));

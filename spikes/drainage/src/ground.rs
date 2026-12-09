@@ -154,11 +154,22 @@ impl Ground {
             let (a, b, c, d) = (&n[ob][oa], &n[ob][oa + 1], &n[ob + 1][oa], &n[ob + 1][oa + 1]);
             // Bilinear over the four nodes (along each edge it runs monotonely
             // between its two nodes, and inside it has no strict minimum: its
-            // only critical point is a saddle), the same weights for the slope.
+            // only critical point is a saddle), except where a channel runs
+            // along the quad's diagonal: then linear over the two triangles
+            // either side of it (the same along the edges, so the ground is
+            // continuous). The slope is always bilinear.
             let (sx, sy) = (fx, fy);
             let wts = [(FINE - sx) * (FINE - sy), sx * (FINE - sy), (FINE - sx) * sy, sx * sy];
             let quad = [a, b, c, d];
-            let base = (0..4).map(|k| quad[k].z * wts[k]).sum::<i64>() / (FINE * FINE);
+            let main = a.down == 4 || d.down == 5;
+            let anti = b.down == 7 || c.down == 6;
+            let base = if main {
+                if fx >= fy { a.z + (b.z - a.z) * fx / FINE + (d.z - b.z) * fy / FINE } else { a.z + (c.z - a.z) * fy / FINE + (d.z - c.z) * fx / FINE }
+            } else if anti {
+                if fx + fy <= FINE { a.z + (b.z - a.z) * fx / FINE + (c.z - a.z) * fy / FINE } else { d.z + (c.z - d.z) * (FINE - fx) / FINE + (b.z - d.z) * (FINE - fy) / FINE }
+            } else {
+                (0..4).map(|k| quad[k].z * wts[k]).sum::<i64>() / (FINE * FINE)
+            };
             // Channels: every node's outflow edge among the 4 × 4 nodes around.
             let (px, py) = (fx + FINE, fy + FINE);
             let mut best = i64::MAX;
@@ -170,15 +181,22 @@ impl Ground {
                 let dd = nd.down as usize;
                 let (x0, y0) = (aa as i64 * FINE, bb as i64 * FINE);
                 let (x1, y1) = (x0 + DX[dd] * FINE, y0 + DY[dd] * FINE);
-                // Axis-aligned segment: the nearest point and how far along it is.
-                let (t, d2) = if DX[dd] != 0 {
-                    let (lo, hi) = (x0.min(x1), x0.max(x1));
-                    let cx = px.clamp(lo, hi);
-                    ((cx - x0).abs(), (px - cx) * (px - cx) + (py - y0) * (py - y0))
+                // The nearest point of the segment, and how far along it is (×FINE).
+                let (t, d2) = if dd < 4 {
+                    // Along an axis: no division.
+                    if DX[dd] != 0 {
+                        let cx = px.clamp(x0.min(x1), x0.max(x1));
+                        ((cx - x0).abs(), (px - cx) * (px - cx) + (py - y0) * (py - y0))
+                    } else {
+                        let cy = py.clamp(y0.min(y1), y0.max(y1));
+                        ((cy - y0).abs(), (py - cy) * (py - cy) + (px - x0) * (px - x0))
+                    }
                 } else {
-                    let (lo, hi) = (y0.min(y1), y0.max(y1));
-                    let cy = py.clamp(lo, hi);
-                    ((cy - y0).abs(), (py - cy) * (py - cy) + (px - x0) * (px - x0))
+                    let (vx, vy) = (x1 - x0, y1 - y0);
+                    let len2 = vx * vx + vy * vy;
+                    let tn = ((px - x0) * vx + (py - y0) * vy).clamp(0, len2);
+                    let (cx, cy) = (x0 + vx * tn / len2, y0 + vy * tn / len2);
+                    (tn * FINE / len2, (px - cx) * (px - cx) + (py - cy) * (py - cy))
                 };
                 best = best.min(d2);
                 if nd.hw > 0 {

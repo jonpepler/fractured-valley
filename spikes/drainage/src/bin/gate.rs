@@ -108,7 +108,7 @@ fn main() {
         eprintln!("seed {seed} done; overfilled tile samples {}", sp.over);
     }
     println!();
-    println!("| seed | plan, ms per km² (budget 10) | `height()`, ns per column, warm, 1 thread (budget 250; today 113.5) | lake fill, s per km², 4 threads (today 0.75–1.08 on this machine) |");
+    println!("| seed | plan, ms per km² (budget 10) | `height()`, ns per column, warm, 1 thread (budget 250; today 110–115) | lake fill, s per km², 4 threads (today 0.80–1.11 on this machine) |");
     println!("|---|---|---|---|");
     for (seed, p, h, f) in costs { println!("| {seed} | {p:.2} | {h:.0} | {f:.2} |") }
 }
