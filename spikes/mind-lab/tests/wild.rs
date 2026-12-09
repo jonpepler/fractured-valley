@@ -38,6 +38,9 @@ fn r9b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+aro
 fn r10_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12}+cap24+bfast")] }
 /// Note 12's R10B in the small world, both schedules.
 fn r10b_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12B}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES12B}+cap24+bfast")] }
+/// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
+/// T-grownull, T-shadow (T-base is R10B).
+fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
 /// Note 09's R7 in the small world, both schedules, as R6's.
 fn r7_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast"), format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9}+cap24+bfast")] }
 
@@ -73,6 +76,12 @@ fn named_modes_never_change() {
     assert_eq!(x("R10C"), format!("{r3c}+births+winter+rest3+cap220+wind2+snow+soak2+hearth2+store2+wake2+kin2+wstats+lakes2+digest+ages+store3+hunters3+lakes3+refused+onway+pace2+range3+orphans+shore3+range4+floor2+range5+range6+shore4+floor3+range7+range8+heal2+store4+range9+open4+floor4"));
     assert_eq!(x("R10B"), format!("{}+store5", x("R10")));
     assert_eq!(x("R10BC"), format!("{}+store5", x("R10C")));
+    // Note 13's trial arms and nulls.
+    assert_eq!(x("T-base"), x("R10B"));
+    assert_eq!(x("T-think"), format!("{}+clear", x("R10B")));
+    assert_eq!(x("T-grownull"), format!("{}+grownull", x("R10B")));
+    assert_eq!(x("T-shadow"), format!("{}+nopush+nocue", x("R10B")));
+    assert_eq!(x("T-think+wstats"), format!("{}+clear+wstats", x("R10B")));
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
     // (Parts are never renamed either: `fetch` is note 03's carried water, so orphans are `orphans`.)
@@ -242,6 +251,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(r9b_modes());
     ms.extend(r10_modes());
     ms.extend(r10b_modes());
+    ms.extend(trial_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -266,6 +276,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(r9b_modes());
     modes.extend(r10_modes());
     modes.extend(r10b_modes());
+    modes.extend(trial_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -324,7 +335,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -475,7 +486,16 @@ fn pinned() {
     assert_ne!(run(&format!("{r10}+store5")), run(&r10), "store5 is hashed when on");
     assert_eq!(p[30].1, PIN_R10B, "note 12 R10B pin (the arousal schedule)");
     assert_eq!(p[31].1, PIN_R10B_COARSE, "note 12 R10B coarse pin");
+    // Note 13's trial arms: each switch hashed when on, and pinned.
+    let r10b = &p[30].1;
+    for (k, (pin, what)) in [(PIN_T_THINK, "T-think"), (PIN_T_GROWNULL, "T-grownull"), (PIN_T_SHADOW, "T-shadow")].into_iter().enumerate() {
+        assert_ne!(p[32 + k].1, *r10b, "{what} is hashed when on");
+        assert_eq!(p[32 + k].1, pin, "note 13 {what} pin");
+    }
 }
+const PIN_T_THINK: u64 = 0x0d6a65d01c89a58e;
+const PIN_T_GROWNULL: u64 = 0xdcae3c558346d31d;
+const PIN_T_SHADOW: u64 = 0x9c4e2b0770b40324;
 const PIN_R10B: u64 = 0x4096a38eae3cde94;
 const PIN_R10B_COARSE: u64 = 0x8ea91bc19123d4c3;
 const PIN_R10: u64 = 0x9f36938360630944;

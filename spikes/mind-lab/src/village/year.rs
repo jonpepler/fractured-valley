@@ -138,6 +138,10 @@ impl YearSetup {
                 "grow" => { self.cfg.big_habits = true; self.cfg.listen = true; self.cfg.grow = true; self.cfg.chains = true; self.cfg.cheap_tell = true; }
                 "ctell" => self.cfg.cheap_tell = true,
                 "grownull" => { self.cfg.big_habits = true; self.cfg.listen = true; self.cfg.grow = true; self.cfg.chains = true; self.cfg.cheap_tell = true; self.cfg.grow_null = true; }
+                // (Note 13, the trials' shadow null) pushes worked out but not given, the habit's
+                // node not cued (as `runs::Setup::apply_mode`).
+                "nopush" => self.cfg.big_quiet |= 1,
+                "nocue" => self.cfg.big_quiet |= 2,
                 "skip" => self.cfg.stand_in = true,
                 "settle" => self.cfg.settle = true,
                 "settle2" => self.cfg.settle2 = true,

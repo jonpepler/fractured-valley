@@ -10,6 +10,9 @@
 //! (the world's and those held back), children walked back and orphans fetched, and children and
 //! child deaths split into founders (founded as children, `ages`) and children born in the run;
 //! deaths by age split the same way.
+//! Note 13 (the 20-year trials): per month, grown habits held a person, and their pushes to
+//! elsewhere and how many the body followed (against the shadow null, `T-shadow`); and beliefs
+//! against the mother by generation (founders 0, their children 1, ...).
 //! `cargo run --release --example wild_gen -- RUN_DIR`
 use fv_mind_lab::wild::save::load;
 use fv_mind_lab::wild::sim::{belief_gap, Sim};
@@ -20,17 +23,23 @@ fn med(v: &mut [f64]) -> f64 { if v.is_empty() { return 0.0; } v.sort_by(|a, b| 
 fn mean(v: &[f64]) -> f64 { if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 } }
 
 /// Per person (by number): uses (need, place) → count, habits grown, trips.
-struct Snap { uses: HashMap<u32, HashMap<(u8, u64), u32>>, grown: HashMap<u32, usize>, trips: HashMap<u32, u32>, met: u64, nuts_put: i64, cpu: f64 }
+struct Snap { uses: HashMap<u32, HashMap<(u8, u64), u32>>, grown: HashMap<u32, usize>, trips: HashMap<u32, u32>, met: u64, nuts_put: i64, cpu: f64,
+    /// Note 13: per person, grown habits held, and their pushes elsewhere and those followed (ever).
+    held: HashMap<u32, (usize, u64, u64)> }
 fn snap(s: &Sim, cpu: f64) -> Snap {
-    let mut uses = HashMap::new(); let mut grown = HashMap::new(); let mut trips = HashMap::new();
+    let mut uses = HashMap::new(); let mut grown = HashMap::new(); let mut trips = HashMap::new(); let mut held = HashMap::new();
     for i in 0..s.folk.len() {
         if !s.w.bodies[i].alive { continue; }
         let u = s.w.ext3.uid[i];
         uses.insert(u, s.meas.uses[i].iter().map(|x| ((x.0, x.1), x.2)).collect());
         grown.insert(u, s.folk[i].p.s5.as_ref().and_then(|x| x.big.as_ref()).map_or(0, |b| b.origin.iter().filter(|o| o.grown).count()));
         trips.insert(u, s.meas.trips[i]);
+        held.insert(u, s.folk[i].p.s5.as_ref().and_then(|x| x.big.as_ref()).map_or((0, 0, 0), |b| {
+            let g: Vec<usize> = (0..b.origin.len()).filter(|&h| b.origin[h].grown).collect();
+            (g.len(), g.iter().map(|&h| b.stats.get(h).map_or(0, |x| x.pushed_away)).sum(), g.iter().map(|&h| b.stats.get(h).map_or(0, |x| x.followed_away)).sum())
+        }));
     }
-    Snap { uses, grown, trips, met: s.meas.met.len() as u64 + s.gen.retired[5], nuts_put: s.w.ext3.nuts_put, cpu }
+    Snap { uses, grown, trips, met: s.meas.met.len() as u64 + s.gen.retired[5], nuts_put: s.w.ext3.nuts_put, cpu, held }
 }
 
 fn main() {
@@ -62,6 +71,9 @@ fn main() {
     let mut deaths_seen8 = 0usize;
     // Note 09: frozen walks, children kept close, orphans; founders against born.
     let mut n9: Vec<String> = vec![];
+    // Note 13: grown habits held, pushes elsewhere and followed; generations.
+    let mut n13: Vec<String> = vec![];
+    let mut gen: HashMap<u32, u32> = HashMap::new();
     let mut prev9: Option<fv_mind_lab::wild::world::Ext9> = None;
     for (day, path) in &cks {
         let bytes = std::fs::read(path).unwrap();
@@ -106,6 +118,19 @@ fn main() {
         println!("| {} ({}–{}) | {} ({} / {}) | {} | {}/{}/{}/{}/{}/{} ({}, {}) | {:.0} ({:.1}) | {:.0} ({:.1}) | {:.1} / {:.1} | {} ({:.2}) | {:.0} | {} | {} | {:.0} / {:.0} ({:.0}) | {:.1} | {} | {} |",
             day / 30, d0, day, alive.len(), kids, inf, births, dc[0], dc[1], dc[2], dc[3], dc[4], dc[5], di, dk, med(&mut w3.clone()), mean(&w3), med(&mut f3.clone()), mean(&f3), mean(&nw), mean(&nf),
             grown, grown as f64 / alive.len().max(1) as f64, mean(&known), trips, met, nuts, larders, dried, cps, mb(7, 1e6), mb(5, 1024.0));
+        {
+            // Note 13: habits held a person; pushes elsewhere this month and the share followed.
+            let (mut h, mut pa, mut fa) = (0usize, 0u64, 0u64);
+            for &i in &alive {
+                let u = x.uid[i];
+                let (n, p, f) = now.held[&u];
+                let (_, p0, f0) = prev.as_ref().and_then(|q| q.held.get(&u)).copied().unwrap_or((0, 0, 0));
+                h += n; pa += p.saturating_sub(p0); fa += f.saturating_sub(f0);
+            }
+            for b in &x.births { if !gen.contains_key(&b.uid) { let g = gen.get(&b.mother).copied().unwrap_or(0) + 1; gen.insert(b.uid, g); } }
+            let top = alive.iter().map(|&i| gen.get(&x.uid[i]).copied().unwrap_or(0)).max().unwrap_or(0);
+            n13.push(format!("| {} | {} | {:.2} | {} | {} | {:.1} | {} |", day / 30, alive.len(), h as f64 / alive.len().max(1) as f64, pa, fa, if pa > 0 { fa as f64 * 100.0 / pa as f64 } else { 0.0 }, top));
+        }
         // Beliefs: each living child whose mother is alive, against her now.
         for &i in &alive {
             if s.w.age(i) >= ADULT_D { continue; }
@@ -189,6 +214,8 @@ fn main() {
     }
     println!("\n| month | alive | 50 and over | women 16–42 with reserves for a child | adults' reserves MJ (median / 10th pct) | larders by village MJ | deaths this month by cause (median km from home) |\n|---|---|---|---|---|---|---|");
     for r in &rb { println!("{r}"); }
+    println!("\n| month | alive | grown habits held a person | pushes elsewhere | followed | followed % | latest generation alive |\n|---|---|---|---|---|---|---|");
+    for r in &n13 { println!("{r}"); }
     if last.as_ref().is_some_and(|s| s.setup.uses9()) {
         println!("\n| month | refused walks, person-hours (world) | held back (bridge) | children 3–8 walked back, hours | orphans: sent / picked up | children under 12 alive: founders / born | their deaths this month: founders / born |\n|---|---|---|---|---|---|---|");
         for r in &n9 { println!("{r}"); }
@@ -204,6 +231,11 @@ fn main() {
     for &(_, _, age, l, p) in &gaps_now { let e = by.entry(age / 30).or_default(); e.0.push(l as f64); e.1.push(p as f64); }
     println!("| child's age (months) | children × checkpoints | general links: mean diff ‰ (median, mean) | places not shared ‰ (median, mean) |\n|---|---|---|---|");
     for (a, (l, p)) in by.iter_mut() { println!("| {a} | {} | {:.0} ({:.1}) | {:.0} ({:.1}) |", l.len(), med(&mut l.clone()), mean(l), med(&mut p.clone()), mean(p)); }
+    // Note 13: the same by the child's generation (founders 0).
+    let mut byg: std::collections::BTreeMap<u32, (Vec<f64>, Vec<f64>)> = Default::default();
+    for &(_, u, _, l, p) in &gaps_now { let e = byg.entry(gen.get(&u).copied().unwrap_or(0)).or_default(); e.0.push(l as f64); e.1.push(p as f64); }
+    println!("\n| generation | children × checkpoints | general links: mean diff ‰ (median, mean) | places not shared ‰ (median, mean) |\n|---|---|---|---|");
+    for (g, (l, p)) in byg.iter_mut() { println!("| {g} | {} | {:.0} ({:.1}) | {:.0} ({:.1}) |", l.len(), med(&mut l.clone()), mean(l), med(&mut p.clone()), mean(p)); }
     // Deaths by age at death.
     let bands = [(0, 365, "under 1"), (365, 3 * 365, "1–3"), (3 * 365, 12 * 365, "3–12"), (12 * 365, 40 * 365, "12–40"), (40 * 365, 60 * 365, "40–60"), (60 * 365, i32::MAX, "60+")];
     // (Note 09: founders, founded at any age, against people born in the run.)

@@ -435,12 +435,21 @@ pub fn r10_coarse() -> String { format!("{}+{FIXES12}", r8b_coarse()) }
 pub const FIXES12B: &str = "range6+shore4+floor3+range7+range8+heal2+store4+range9+open4+floor4+store5";
 pub fn r10b() -> String { format!("{}+{FIXES12B}", r8b()) }
 pub fn r10b_coarse() -> String { format!("{}+{FIXES12B}", r8b_coarse()) }
+/// Note 13, the 20-year trials (brief 18 D3), each on R10B: **T-base** is R10B; **T-think** acting
+/// without thinking when the choice is clear (`clear`, 12.21 and 12.27); and two nulls, **T-grownull**
+/// (habits grown from a random part of the day: the floor of what grows by chance) and
+/// **T-shadow** (habits grown and firing, their pushes and cues withheld: the baseline for
+/// "followed"). The avoid and seeded-belief arms are not built (note 13).
+pub fn trial(name: &str) -> Option<String> {
+    let extra = match name { "T-base" => "", "T-think" => "+clear", "T-grownull" => "+grownull", "T-shadow" => "+nopush+nocue", _ => return None };
+    Some(format!("{}{extra}", r10b()))
+}
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), "R10" => r10(), "R10C" => r10_coarse(), "R10B" => r10b(), "R10BC" => r10b_coarse(), _ => return label.to_string() };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), "R10" => r10(), "R10C" => r10_coarse(), "R10B" => r10b(), "R10BC" => r10b_coarse(), t => match trial(t) { Some(m) => m, None => return label.to_string() } };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 
