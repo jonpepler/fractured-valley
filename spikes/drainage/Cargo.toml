@@ -1,0 +1,24 @@
+[package]
+name = "drainage"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Spike: drainage-first terrain (decision 19, WO16). Reads fv-core's gen.rs for comparison; changes nothing in it."
+
+# Standalone, like spikes/water: not part of the rust-core workspace, so
+# fv-core's builds and results are untouched.
+[workspace]
+
+[dependencies]
+fv-core = { path = "../rust-core/fv-core" }
+rayon = "1.10"
+png = "0.17"
+
+[profile.release]
+
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+
+[profile.test]
+opt-level = 3

@@ -1,0 +1,677 @@
+//! The drainage plan (decision 19.1 and 19.2): coarse to fine, integers only.
+//!
+//! Levels (cells of 10 cm, all powers of two, ratio 4):
+//! 0 partition 2^20 (104.9 km), 1 2^18 (26.2 km), 2 2^16 (6.55 km),
+//! 3 2^14 (1.64 km), 4 2^12 (409.6 m), 5 2^10 (102.4 m, the finest planned).
+//!
+//! - **Top (19.2):** partitions are grouped in continent squares of `sc`
+//!   partitions whose outer ring is always sea. Inside, a seeded shape (two
+//!   overlapping ellipses, so the coast bends) marks land; any land more than
+//!   `bound` partitions from sea is turned to inland sea, so every land
+//!   partition is within `bound` of sea by construction (test 7 checks it
+//!   independently). Each land partition drains to the neighbour with the
+//!   least potential (distance to coast × 2000 + seeded relief < 2000), or to
+//!   the sea; a few interior ones are closed basins with a terminal lake.
+//!   Drainage area is summed over the continent's finite graph, uncapped.
+//!   With `world = Some(n)` partition indices wrap modulo n on both axes
+//!   (and modulo n·4^k at level k): a wrap is just a modulus.
+//! - **Below (19.1):** a cell's 4 × 4 children route among themselves, by a
+//!   seeded shortest-path tree, to roots: the exit child (on the parent's
+//!   outflow edge, at a seeded place), sea-facing children (straight to sea),
+//!   or a closed partition's central child. Children's areas add up to the
+//!   parent's, inflows from neighbouring cells enter at the neighbour's exit
+//!   child. Levels: the exit root takes the parent's level; each other child
+//!   is its downstream sibling's level plus the steady-state slope (Flint,
+//!   S ∝ A^-0.45) × its size, capped by a linear share of every inflow's level
+//!   above the root, so levels never rise downstream and stay below the
+//!   level of the water coming in.
+//! - **Lakes:** cells at levels 2–4 (6.55 km, 1.64 km, 409.6 m) may be lakes:
+//!   water at the cell's level + h, held in by raising the cell's ring of
+//!   102.4 m nodes (the exit node exactly to the lake's spill). Closed
+//!   partitions hold a terminal lake at their level.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use fv_core::rng::{hash, mix};
+
+/// mm per cell (cells are 10 cm).
+pub const MM: i64 = 100;
+pub const FINE_LOG: u32 = 10;
+pub const FINE: i64 = 1 << FINE_LOG;
+pub const DX: [i64; 4] = [1, -1, 0, 0];
+pub const DY: [i64; 4] = [0, 0, 1, -1];
+/// No outflow (sea, or a terminal lake's bottom).
+pub const NONE: u8 = 4;
+
+/// Sea-facing roots stand this far above sea level (mm).
+pub const SHORE: i64 = 300;
+/// A terminal lake's bottom root sits this far below its water (mm).
+pub const TERMINAL_DEPTH: i64 = 30_000;
+/// Rivers (carved, with water) from this many fine cells of catchment (0.17 km²).
+pub const A_MIN: u64 = 16;
+
+const S_CONT: u64 = 0x636f_6e74;
+const S_REL: u64 = 0x7265_6c66;
+const S_CLOSED: u64 = 0x636c_6f73;
+const S_EXIT: u64 = 0x6578_6974;
+const S_W: u64 = 0x7765_6967;
+const S_LAKE: u64 = 0x6c61_6b65;
+const S_PDOWN: u64 = 0x7064_6f77;
+const S_JIT: u64 = 0x6a69_7474;
+const S_UP: u64 = 0x7570_6c69;
+
+pub fn size_log(k: usize) -> u32 { 20 - 2 * k as u32 }
+
+/// 10⁶ × 2^(−0.45 i): the slope law's table (S ∝ A^−0.45 per doubling of A).
+const POW: [i64; 41] = [1000000, 732043, 535887, 392292, 287175, 210224, 153893, 112656, 82469, 60371, 44194, 32352, 23683, 17337, 12691, 9291, 6801, 4979, 3645, 2668, 1953, 1430, 1047, 766, 561, 411, 301, 220, 161, 118, 86, 63, 46, 34, 25, 18, 13, 10, 7, 5, 4];
+/// Slope (ppm) of a channel draining one fine cell, and the least slope.
+pub const HEAD_SLOPE_PPM: i64 = 80_000;
+pub const MIN_SLOPE_PPM: i64 = 100;
+
+/// The steady-state slope of a channel with `acc` fine cells of catchment,
+/// ppm: 8 % × A^−0.45, never below 0.01 %.
+pub fn slope_ppm(acc: u64) -> i64 {
+    let a = acc.max(1);
+    let l = (63 - a.leading_zeros() as usize).min(39);
+    let frac = ((a - (1u64 << l)) as i128 * 1024 / (1i128 << l)) as i64; // 0..1024
+    let t = POW[l] + (POW[l + 1] - POW[l]) * frac / 1024;
+    (HEAD_SLOPE_PPM * t / 1_000_000).max(MIN_SLOPE_PPM)
+}
+
+/// The fall (mm) over one cell of level k for a channel of catchment `acc`.
+pub fn drop_mm(k: usize, acc: u64) -> i64 { slope_ppm(acc) * ((1i64 << size_log(k)) * MM) / 1_000_000 }
+
+/// Uplift: the slope law's factor (per cent, 100..=700) at a place, from
+/// smooth noise at 210 km and 52 km, so some regions are uplands and
+/// mountains (steeper channels, higher ground) and others lowland. Only
+/// scales the planned drops, so levels still never rise downstream.
+pub fn uplift_pct(seed: u64, x: i64, y: i64) -> i64 {
+    let a = jit_noise(seed ^ S_UP, x, y, 21).0;
+    let b = jit_noise(seed ^ S_UP ^ 1, x, y, 19).0;
+    let n = (2 * a + b) / 3; // 0..1023
+    100 + 600 * (n - 420).max(0) / 603
+}
+
+/// A river's half width (mm) by hydraulic geometry (∝ A^¼), at most 30 m.
+pub fn half_width_mm(acc: u64) -> i64 { if acc < A_MIN { 0 } else { (600 * isqrt(isqrt(acc as u128)) as i64).min(30_000) } }
+/// A river channel's depth at its middle (mm).
+pub fn carve_mm(acc: u64) -> i64 { if acc < A_MIN { 0 } else { 300 + half_width_mm(acc) / 5 } }
+
+/// ⌊√v⌋, exactly, in integers.
+pub fn isqrt(v: u128) -> u128 {
+    if v < 2 { return v }
+    let mut x: u128 = 1u128 << ((128 - v.leading_zeros()).div_ceil(2));
+    loop { let y = (x + v / x) / 2; if y >= x { break } x = y }
+    while x * x > v { x -= 1 }
+    while (x + 1) * (x + 1) <= v { x += 1 }
+    x
+}
+
+/// ⌊√v⌋ for 64-bit values, exactly, in integers (Newton from above).
+#[inline]
+pub fn isqrt64(v: u64) -> u64 {
+    if v < 2 { return v }
+    let mut x = 1u64 << ((64 - v.leading_zeros()).div_ceil(2));
+    loop { let y = (x + v / x) >> 1; if y >= x { return x } x = y }
+}
+
+/// Two value noises (0..=1023) at feature size 2^l, from the same hashes.
+#[inline]
+pub fn jit_noise(seed: u64, x: i64, y: i64, l: u32) -> (i64, i64) {
+    let (gx, gy) = (x >> l, y >> l);
+    let (fx, fy) = ((((x - (gx << l)) as i128) << 10 >> l) as i64, (((y - (gy << l)) as i128) << 10 >> l) as i64);
+    let s = |t: i64| t * t * (3072 - 2 * t) >> 20;
+    let (sx, sy) = (s(fx), s(fy));
+    let h = |a: i64, b: i64| mix(seed ^ (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (b as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
+    let (h00, h10, h01, h11) = (h(gx, gy), h(gx + 1, gy), h(gx, gy + 1), h(gx + 1, gy + 1));
+    let blend = |sh: u32| {
+        let v = |h: u64| ((h >> sh) & 1023) as i64;
+        ((v(h00) * (1024 - sx) + v(h10) * sx) * (1024 - sy) + (v(h01) * (1024 - sx) + v(h11) * sx) * sy) >> 20
+    };
+    (blend(54), blend(44))
+}
+
+/// ⌊√v⌋ for v ≤ 2^20 (distances within a fine cell, squared), exactly:
+/// a table for v < 4096, else a table on v / 256 corrected upward (≤ 2 steps).
+#[inline]
+pub fn isqrt_small(v: u64) -> u64 {
+    static T: std::sync::OnceLock<(Vec<u16>, Vec<u16>)> = std::sync::OnceLock::new();
+    let (lo, hi) = T.get_or_init(|| ((0..4096u64).map(|v| isqrt64(v) as u16).collect(), (0..4097u64).map(|i| isqrt64(i << 8) as u16).collect()));
+    if v < 4096 { return lo[v as usize] as u64 }
+    if v > 1 << 20 { return isqrt64(v) }
+    let mut x = hi[(v >> 8) as usize] as u64;
+    while (x + 1) * (x + 1) <= v { x += 1 }
+    x
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub seed: u64,
+    /// World size in partitions (wraps on both axes), or None: an endless plane.
+    pub world: Option<i64>,
+    /// Continent squares, partitions on a side (the world size must be a multiple).
+    pub sc: i64,
+    /// The continent squares' grid is shifted by this many partitions.
+    pub sc_offset: i64,
+    /// Every land partition lies within this many partitions of sea.
+    pub bound: i64,
+    pub lakes: bool,
+}
+
+impl Config {
+    pub fn plane(seed: u64) -> Config { Config { seed, world: None, sc: 12, sc_offset: 0, bound: 4, lakes: true } }
+    /// A finite world of n × n partitions that wraps on both axes, its one
+    /// continent square shifted half a world so the continent straddles the seam.
+    pub fn wrapped(seed: u64, n: i64) -> Config { Config { seed, world: Some(n), sc: n, sc_offset: n / 2, bound: 4, lakes: true } }
+}
+
+/// A planned lake: the cell holding it and its water's surface (mm).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LakeRef { pub k: u8, pub i: i64, pub j: i64, pub water: i64, pub terminal: bool }
+
+/// One planned cell, at any level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Cell {
+    pub sea: bool,
+    /// Which neighbour it drains into (0 +x, 1 −x, 2 +y, 3 −y), or NONE.
+    pub down: u8,
+    /// The channel's level at the cell's node (mm). Sea cells: 0.
+    pub level: i64,
+    /// Catchment through the cell, in fine (102.4 m) cells.
+    pub acc: u64,
+    /// Where along its outflow edge its own exit child sits (0..4).
+    pub exit_idx: u8,
+    pub exit_root: bool,
+    pub sea_root: bool,
+    pub closed: bool,
+    /// > 0: a lake planned in this cell, its water this far above `level`.
+    pub lake_h: i64,
+    /// The lake (an ancestor's) this cell lies in.
+    pub lake: Option<LakeRef>,
+    /// On that lake's exit chain.
+    pub on_exit: bool,
+    /// Partitions: steps to sea.
+    pub dist: i64,
+    /// Cut off from its siblings' outlets (a planned pit; the tests count them).
+    pub pit: bool,
+    /// Its own area, in fine cells: its parent's, shared among the children
+    /// (a partition: 2^20), so areas always add up exactly.
+    pub own: u64,
+}
+
+const SHARDS: usize = 64;
+type Key = (u8, i64, i64);
+
+/// The plan for one seed: every planned cell, worked out on first use (any
+/// order, any thread: the same answer) and kept.
+pub struct Plan {
+    pub cfg: Config,
+    blocks: Vec<Mutex<HashMap<Key, Arc<Vec<((i64, i64), Cell)>>>>>,
+    conts: Mutex<HashMap<(i64, i64), Arc<Vec<Cell>>>>,
+    conn: Mutex<HashMap<Key, Arc<Vec<(i64, i64)>>>>,
+}
+
+
+impl Plan {
+    pub fn new(cfg: Config) -> Plan {
+        if let Some(n) = cfg.world { assert!(n > 0 && n % cfg.sc == 0, "the world is whole continent squares") }
+        Plan { cfg, blocks: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), conts: Mutex::new(HashMap::new()), conn: Mutex::new(HashMap::new()) }
+    }
+
+    /// Canonical index at level k (wraps when the world is finite).
+    #[inline]
+    pub fn canon(&self, k: usize, i: i64) -> i64 { match self.cfg.world { Some(n) => i.rem_euclid(n << (2 * k)), None => i } }
+
+    /// How many cells were planned (all levels below partitions).
+    pub fn planned(&self) -> usize { self.blocks.iter().map(|s| s.lock().unwrap().values().map(|b| b.len()).sum::<usize>()).sum::<usize>() }
+
+    /// A hash of every planned block (for the plan-equality test).
+    pub fn digest(&self) -> u64 {
+        let mut all: Vec<(Key, u64)> = Vec::new();
+        for s in &self.blocks { for (k, b) in s.lock().unwrap().iter() {
+            let mut h = 0u64;
+            for (_, c) in b.iter() { h = mix(h ^ c.level as u64 ^ (c.acc << 8) ^ (c.down as u64) << 60 ^ (c.lake_h as u64) << 3 ^ c.sea as u64) }
+            all.push((*k, h));
+        }}
+        all.sort();
+        all.iter().fold(0u64, |h, (k, v)| mix(h ^ v ^ (k.1 as u64).wrapping_mul(31) ^ (k.2 as u64).wrapping_mul(1_000_003) ^ k.0 as u64))
+    }
+
+    /// The planned cell (i, j) at level k.
+    pub fn cell(&self, k: usize, i: i64, j: i64) -> Cell {
+        let (i, j) = (self.canon(k, i), self.canon(k, j));
+        if k == 0 { return self.partition(i, j) }
+        let (pi, pj) = self.parent_of(k, i, j);
+        let b = self.block(k, pi, pj);
+        b[b.binary_search_by(|e| e.0.cmp(&(i, j))).expect("a cell is among its parent's children")].1
+    }
+
+    fn partition(&self, i: i64, j: i64) -> Cell {
+        let s = self.cfg.sc;
+        let (u, v) = (i + self.cfg.sc_offset, j + self.cfg.sc_offset);
+        let (mut sx, mut sy) = (u.div_euclid(s), v.div_euclid(s));
+        let (lx, ly) = (u - sx * s, v - sy * s);
+        if let Some(n) = self.cfg.world { sx = sx.rem_euclid(n / s); sy = sy.rem_euclid(n / s) }
+        self.continent(sx, sy)[(ly * s + lx) as usize]
+    }
+
+    /// The partition index of local (lx, ly) in continent square (sx, sy).
+    pub fn partition_of(&self, sx: i64, sy: i64, lx: i64, ly: i64) -> (i64, i64) {
+        let s = self.cfg.sc;
+        (self.canon(0, sx * s + lx - self.cfg.sc_offset), self.canon(0, sy * s + ly - self.cfg.sc_offset))
+    }
+
+    /// One continent square: its partitions' plan.
+    pub fn continent(&self, sx: i64, sy: i64) -> Arc<Vec<Cell>> {
+        if let Some(c) = self.conts.lock().unwrap().get(&(sx, sy)) { return c.clone() }
+        let c = Arc::new(self.build_continent(sx, sy));
+        self.conts.lock().unwrap().entry((sx, sy)).or_insert(c).clone()
+    }
+
+    fn build_continent(&self, sx: i64, sy: i64) -> Vec<Cell> {
+        let (seed, s) = (self.cfg.seed, self.cfg.sc);
+        let n = (s * s) as usize;
+        let h = |a: u64, b: u64| hash(seed ^ S_CONT, sx as u64, sy as u64, a.wrapping_mul(1_000_003).wrapping_add(b));
+        let mut land = vec![false; n];
+        // Two ellipses (in sixteenths of a partition), the second offset, so the coast bends.
+        if h(0, 0) % 8 != 0 {
+            let half = s * 8;
+            let jit = |k: u64, r: i64| (h(1, k) % (2 * r as u64 + 1)) as i64 - r;
+            let (cx, cy) = (half + jit(0, 16), half + jit(1, 16));
+            let ra = 40 + (h(2, 0) % 40) as i64; // 2.5 .. 5 partitions
+            let rb = 24 + (h(2, 1) % 32) as i64; // 1.5 .. 3.5
+            let (ra, rb) = if h(2, 2) % 2 == 0 { (ra, rb) } else { (rb, ra) };
+            let ang = (h(3, 0) % 8) as usize;
+            let dirs: [(i64, i64); 8] = [(16, 0), (11, 11), (0, 16), (-11, 11), (-16, 0), (-11, -11), (0, -16), (11, -11)];
+            let off = 28 + (h(3, 1) % 20) as i64;
+            let (c2x, c2y) = (cx + dirs[ang].0 * off / 16, cy + dirs[ang].1 * off / 16);
+            let r2a = 20 + (h(4, 0) % 32) as i64;
+            let r2b = 16 + (h(4, 1) % 24) as i64;
+            let inside = |px: i64, py: i64, cx: i64, cy: i64, a: i64, b: i64| {
+                let (dx, dy) = ((px - cx) as i128, (py - cy) as i128);
+                let (a, b) = (a.max(1) as i128, b.max(1) as i128);
+                dx * dx * b * b + dy * dy * a * a <= a * a * b * b
+            };
+            for y in 1..s - 1 { for x in 1..s - 1 {
+                let (px, py) = (x * 16 + 8, y * 16 + 8);
+                // A little seeded roughness on each partition's membership.
+                let r = (h(5, (y * s + x) as u64) % 13) as i64 - 6;
+                if inside(px, py, cx, cy, ra + r, rb + r) || inside(px, py, c2x, c2y, r2a + r, r2b + r) { land[(y * s + x) as usize] = true }
+            }}
+        }
+        let dist_of = |land: &[bool]| -> Vec<i64> {
+            let mut d = vec![i64::MAX; n];
+            let mut q = std::collections::VecDeque::new();
+            for k in 0..n { if !land[k] { d[k] = 0; q.push_back(k) } }
+            while let Some(k) = q.pop_front() {
+                let (x, y) = ((k as i64) % s, (k as i64) / s);
+                for dd in 0..4 {
+                    let (a, b) = (x + DX[dd], y + DY[dd]);
+                    if a < 0 || b < 0 || a >= s || b >= s { continue }
+                    let m = (b * s + a) as usize;
+                    if d[m] > d[k] + 1 { d[m] = d[k] + 1; q.push_back(m) }
+                }
+            }
+            d
+        };
+        // The bound: land farther than `bound` from sea becomes inland sea.
+        let d0 = dist_of(&land);
+        for k in 0..n { if d0[k] > self.cfg.bound { land[k] = false } }
+        let dist = dist_of(&land);
+        let mut cells = vec![Cell { sea: true, down: NONE, ..Default::default() }; n];
+        let relief: Vec<i64> = (0..n).map(|k| (hash(seed ^ S_REL, sx as u64, sy as u64, k as u64) % 1_000) as i64).collect();
+        let phi: Vec<i64> = (0..n).map(|k| if land[k] { dist[k] * 2_000 + relief[k] } else { -1 }).collect();
+        for k in 0..n {
+            if !land[k] { continue }
+            let (x, y) = ((k as i64) % s, (k as i64) / s);
+            let closed = dist[k] >= 2 && hash(seed ^ S_CLOSED, sx as u64, sy as u64, k as u64) % 10 == 0;
+            let mut best = (phi[k], NONE);
+            if !closed {
+                let start = (hash(seed ^ S_PDOWN, sx as u64, sy as u64, k as u64) % 4) as u8;
+                for t in 0..4u8 {
+                    let dd = (start + t) % 4;
+                    let m = nb_idx(k, dd, s);
+                    if phi[m] < best.0 { best = (phi[m], dd) }
+                }
+            }
+            let (gi, gj) = self.partition_of(sx, sy, x, y);
+            cells[k] = Cell { sea: false, down: best.1, closed, dist: dist[k], own: 1 << 20, exit_idx: (hash(seed ^ S_EXIT, 0, gi as u64, gj as u64) % 4) as u8, ..Default::default() };
+        }
+        let mut order: Vec<usize> = (0..n).filter(|&k| land[k]).collect();
+        order.sort_by_key(|&k| (std::cmp::Reverse(phi[k]), k));
+        let own = 1u64 << 20;
+        for &k in &order {
+            cells[k].acc += own;
+            let d = cells[k].down;
+            if d < 4 { let m = nb_idx(k, d, s); if !cells[m].sea { let a = cells[k].acc; cells[m].acc += a } }
+        }
+        for &k in order.iter().rev() {
+            let c = cells[k];
+            cells[k].level = if c.closed { 20_000 * c.dist + relief[k] * 10 } else {
+                let m = nb_idx(k, c.down, s);
+                let (gi, gj) = self.partition_of(sx, sy, (k as i64) % s, (k as i64) / s);
+                let up = uplift_pct(seed, (gi << 20) + (1 << 19), (gj << 20) + (1 << 19));
+                if cells[m].sea { drop_mm(0, c.acc) * up / 100 } else { cells[m].level + drop_mm(0, c.acc) * up / 100 }
+            };
+        }
+        cells
+    }
+
+    /// The parent (level k − 1) of cell (i, j) at level k: the parent square
+    /// holding the cell's centre moved by smooth seeded noise (amplitude
+    /// 0.3 of the parent's size, wavelength two parents: slope ≤ 0.45, so the
+    /// moved lattice never folds). Parents are thus irregular, nested unions
+    /// of their children, and every boundary wanders at every level.
+    pub fn parent_of(&self, k: usize, i: i64, j: i64) -> (i64, i64) {
+        let (i, j) = (self.canon(k, i), self.canon(k, j));
+        let p = self.jit_parent(k, i, j);
+        if self.connected(k, p).binary_search(&(i, j)).is_ok() { return p }
+        // Cut off from that parent's core: join a neighbour's parent instead,
+        // where that neighbour is connected (so the child is too).
+        for d in 0..4 {
+            let n = (self.canon(k, i + DX[d]), self.canon(k, j + DY[d]));
+            let q = self.jit_parent(k, n.0, n.1);
+            if q != p && self.connected(k, q).binary_search(&n).is_ok() { return q }
+        }
+        p
+    }
+
+    /// The parent the moved centre falls in (before the connectivity repair).
+    fn jit_parent(&self, k: usize, i: i64, j: i64) -> (i64, i64) {
+        let (sl, pl) = (size_log(k), size_log(k - 1));
+        let (cx, cy) = ((i << sl) + (1i64 << sl) / 2, (j << sl) + (1i64 << sl) / 2);
+        let amp = (1i64 << pl) * 3 / 10;
+        let (nx, ny) = jit_noise(self.cfg.seed ^ S_JIT ^ k as u64, cx, cy, pl + 1);
+        (self.canon(k - 1, (cx + (nx - 512) * amp / 512) >> pl), self.canon(k - 1, (cy + (ny - 512) * amp / 512) >> pl))
+    }
+
+    /// The children whose moved centre falls in parent `p` and that are
+    /// 4-connected, through such children, to its core: the central 2 × 2,
+    /// which the move (≤ 1.2 children) can never take out. Sorted.
+    fn connected(&self, k: usize, p: (i64, i64)) -> Arc<Vec<(i64, i64)>> {
+        let key = (k as u8, p.0, p.1);
+        if let Some(v) = self.conn.lock().unwrap().get(&key) { return v.clone() }
+        let mut member = std::collections::HashSet::new();
+        for b in -1..5 { for a in -1..5 {
+            let c = (self.canon(k, p.0 * 4 + a), self.canon(k, p.1 * 4 + b));
+            if self.jit_parent(k, c.0, c.1) == p { member.insert(c); }
+        }}
+        let mut seen = std::collections::HashSet::new();
+        let mut stack: Vec<(i64, i64)> = Vec::new();
+        for b in 1..3 { for a in 1..3 { let c = (self.canon(k, p.0 * 4 + a), self.canon(k, p.1 * 4 + b)); if member.contains(&c) && seen.insert(c) { stack.push(c) } } }
+        while let Some(c) = stack.pop() {
+            for d in 0..4 { let n = (self.canon(k, c.0 + DX[d]), self.canon(k, c.1 + DY[d])); if member.contains(&n) && seen.insert(n) { stack.push(n) } }
+        }
+        let mut v: Vec<(i64, i64)> = seen.into_iter().collect();
+        v.sort_unstable();
+        let v = Arc::new(v);
+        self.conn.lock().unwrap().entry(key).or_insert(v).clone()
+    }
+
+    /// The level-`to` ancestor of cell (i, j) at level `from`.
+    pub fn ancestor(&self, from: usize, i: i64, j: i64, to: usize) -> (i64, i64) {
+        let (mut i, mut j) = (self.canon(from, i), self.canon(from, j));
+        for k in (to + 1..=from).rev() { (i, j) = self.parent_of(k, i, j) }
+        (i, j)
+    }
+
+    /// The children (level k) of cell (pi, pj) at level k − 1, sorted.
+    pub fn kids(&self, k: usize, pi: i64, pj: i64) -> Vec<(i64, i64)> {
+        let mut v = Vec::with_capacity(24);
+        for b in -2..6 { for a in -2..6 {
+            let (i, j) = (self.canon(k, pi * 4 + a), self.canon(k, pj * 4 + b));
+            if self.parent_of(k, i, j) == (pi, pj) { v.push((i, j)) }
+        }}
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// Where cell `f` (level k − 1) drains into its neighbour `t`: one of the
+    /// adjacent pairs (child of f, child of t, direction), chosen by seed.
+    /// Both sides work it out the same way.
+    pub fn exit_pair(&self, k: usize, f: (i64, i64), t: (i64, i64)) -> Option<((i64, i64), (i64, i64), u8)> {
+        let mut pairs = Vec::new();
+        for c in self.kids(k, f.0, f.1) { for d in 0..4u8 {
+            let n = (self.canon(k, c.0 + DX[d as usize]), self.canon(k, c.1 + DY[d as usize]));
+            if self.parent_of(k, n.0, n.1) == t { pairs.push((c, n, d)) }
+        }}
+        if pairs.is_empty() { return None }
+        // Away from the ends of the shared edge where possible.
+        let h = hash(self.cfg.seed ^ S_EXIT, k as u64, (f.0 as u64) << 32 ^ f.1 as u64, (t.0 as u64) << 32 ^ t.1 as u64);
+        let m = pairs.len();
+        let (lo, hi) = if m >= 5 { (m / 5, m - m / 5) } else { (0, m) };
+        Some(pairs[lo + (h % (hi - lo) as u64) as usize])
+    }
+
+    /// The children of cell (i, j) at level k, planned.
+    pub fn children(&self, k: usize, i: i64, j: i64) -> Arc<Vec<((i64, i64), Cell)>> { self.block(k + 1, self.canon(k, i), self.canon(k, j)) }
+
+    fn block(&self, k: usize, pi: i64, pj: i64) -> Arc<Vec<((i64, i64), Cell)>> {
+        let key = (k as u8, pi, pj);
+        let shard = (mix((k as u64) << 56 ^ (pi as u64).wrapping_mul(0x9e37_79b9) ^ (pj as u64).wrapping_mul(0x85eb_ca6b)) % SHARDS as u64) as usize;
+        if let Some(b) = self.blocks[shard].lock().unwrap().get(&key) { return b.clone() }
+        let b = Arc::new(self.build_block(k, pi, pj));
+        self.blocks[shard].lock().unwrap().entry(key).or_insert(b).clone()
+    }
+
+    /// The children (level k) of cell (pi, pj) at level k − 1, planned.
+    fn build_block(&self, k: usize, pi: i64, pj: i64) -> Vec<((i64, i64), Cell)> {
+        let seed = self.cfg.seed;
+        let p = self.cell(k - 1, pi, pj);
+        let kids = self.kids(k, pi, pj);
+        let n = kids.len();
+        let mut out = vec![Cell::default(); n];
+        if p.sea {
+            return kids.into_iter().map(|c| (c, Cell { sea: true, down: NONE, ..Default::default() })).collect();
+        }
+        assert!(n > 0, "a land cell has children (level {k}, {pi}, {pj})");
+        let idx = |c: (i64, i64)| kids.binary_search(&c).ok();
+        // Per child and direction: a sibling, or the parent across.
+        let mut sibs = vec![[None::<usize>; 4]; n];
+        let mut ext = vec![[(0i64, 0i64); 4]; n];
+        for (c, &(i, j)) in kids.iter().enumerate() { for d in 0..4 {
+            let nb = (self.canon(k, i + DX[d]), self.canon(k, j + DY[d]));
+            match idx(nb) { Some(m) => sibs[c][d] = Some(m), None => ext[c][d] = self.parent_of(k, nb.0, nb.1) }
+        }}
+        let mut sea_parent: HashMap<(i64, i64), bool> = HashMap::new();
+        let mut is_sea = |q: (i64, i64)| *sea_parent.entry(q).or_insert_with(|| self.cell(k - 1, q.0, q.1).sea);
+        let mut root = vec![false; n];
+        let mut down = vec![NONE; n];
+        let mut level = vec![0i64; n];
+        let pc = ((pi << size_log(k - 1)) + (1i64 << size_log(k - 1)) / 2, (pj << size_log(k - 1)) + (1i64 << size_log(k - 1)) / 2);
+        if p.down == NONE {
+            // A closed partition, or the bottom of its terminal lake: the child nearest the middle.
+            let sl = size_log(k);
+            let c = (0..n).min_by_key(|&c| { let (i, j) = kids[c]; let (x, y) = ((i << sl) + (1i64 << sl) / 2 - pc.0, (j << sl) + (1i64 << sl) / 2 - pc.1); (x * x + y * y, c) }).unwrap();
+            root[c] = true; level[c] = if p.closed { p.level - TERMINAL_DEPTH } else { p.level };
+        } else {
+            let d = p.down as usize;
+            let t = (self.canon(k - 1, pi + DX[d]), self.canon(k - 1, pj + DY[d]));
+            if !is_sea(t) {
+                let (c, _, dd) = self.exit_pair(k, (pi, pj), t).expect("a cell touches the neighbour it drains into");
+                let c = idx(c).unwrap();
+                root[c] = true; out[c].exit_root = true; level[c] = p.level; down[c] = dd;
+            }
+        }
+        for c in 0..n { if root[c] { continue } for d in 0..4 {
+            if sibs[c][d].is_none() && is_sea(ext[c][d]) { root[c] = true; out[c].sea_root = true; level[c] = SHORE; down[c] = d as u8; break }
+        }}
+        // A seeded shortest-path tree from the roots over the children.
+        let mut cost = vec![u64::MAX; n];
+        let mut steps = vec![0i64; n];
+        let mut done = vec![false; n];
+        for c in 0..n { if root[c] { cost[c] = 0 } }
+        loop {
+            let mut best: Option<usize> = None;
+            for c in 0..n { if !done[c] && cost[c] < u64::MAX && best.map_or(true, |b| cost[c] < cost[b]) { best = Some(c) } }
+            let Some(c) = best else { break };
+            done[c] = true;
+            for d in 0..4u8 {
+                let Some(m) = sibs[c][d as usize] else { continue };
+                if root[m] || done[m] { continue }
+                let (a, b) = (kids[c].min(kids[m]), kids[c].max(kids[m]));
+                let w = 1 + hash(seed ^ S_W, k as u64, (a.0 as u64) << 32 ^ a.1 as u64, (b.0 as u64) << 32 ^ b.1 as u64) % 6;
+                if cost[c] + w < cost[m] { cost[m] = cost[c] + w; down[m] = d ^ 1; steps[m] = steps[c] + 1 }
+            }
+        }
+        // Children cut off from every root (a corner the moved lattice pinched):
+        // planned as small pits, counted by the tests.
+        let mut pit = vec![false; n];
+        for c in 0..n { if cost[c] == u64::MAX { pit[c] = true; root[c] = true; level[c] = p.level; down[c] = NONE } }
+        let sib_down = |c: usize, down: &Vec<u8>| sibs[c][down[c] as usize].unwrap();
+        let rootof = |mut c: usize, down: &Vec<u8>| { while !root[c] { c = sib_down(c, down) } c };
+        // Inflows: neighbours draining in enter where their exit pair says.
+        let mut inflows: Vec<(usize, i64, u64)> = Vec::new();
+        for d in 0..4usize {
+            let q = (self.canon(k - 1, pi + DX[d]), self.canon(k - 1, pj + DY[d]));
+            let nc = self.cell(k - 1, q.0, q.1);
+            if nc.sea || nc.down == NONE { continue }
+            let to = (self.canon(k - 1, q.0 + DX[nc.down as usize]), self.canon(k - 1, q.1 + DY[nc.down as usize]));
+            if to != (pi, pj) { continue }
+            if let Some((_, e, _)) = self.exit_pair(k, q, (pi, pj)) { if let Some(e) = idx(e) { inflows.push((e, nc.level, nc.acc)) } }
+        }
+        let own: Vec<u64> = (0..n as u64).map(|c| p.own / n as u64 + u64::from(c < p.own % n as u64)).collect();
+        let mut acc = own.clone();
+        for &(e, _, a) in &inflows { acc[e] += a }
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&c| (std::cmp::Reverse(steps[c]), c));
+        for &c in &order { if !root[c] { let m = sib_down(c, &down); acc[m] += acc[c] } }
+        // Caps from inflows: a linear share of each inflow's height above its root.
+        let mut capmin = vec![i64::MAX; n];
+        for &(e, lu, _) in &inflows {
+            let r = rootof(e, &down);
+            let lr = level[r];
+            let m = steps[e];
+            let mut c = e;
+            loop {
+                let cap = lr + (lu - lr).max(0) * steps[c] / (m + 1);
+                capmin[c] = capmin[c].min(cap);
+                if root[c] { break }
+                c = sib_down(c, &down);
+            }
+        }
+        for &c in order.iter().rev() {
+            if root[c] { continue }
+            let m = sib_down(c, &down);
+            let sl = size_log(k);
+            let up = uplift_pct(seed, (kids[c].0 << sl) + (1i64 << sl) / 2, (kids[c].1 << sl) + (1i64 << sl) / 2);
+            level[c] = (level[m] + drop_mm(k, acc[c]) * up / 100).min(capmin[c]);
+        }
+        // Lakes (levels 2–4), never nested, never by the sea or in a closed basin.
+        let parent_lake = if p.lake_h > 0 {
+            Some(LakeRef { k: (k - 1) as u8, i: pi, j: pj, water: p.level + p.lake_h - carve_mm(p.acc), terminal: false })
+        } else if p.closed {
+            Some(LakeRef { k: 0, i: pi, j: pj, water: p.level, terminal: true })
+        } else { p.lake };
+        for c in 0..n {
+            let o = &mut out[c];
+            o.down = down[c];
+            o.level = level[c];
+            o.acc = acc[c];
+            o.own = own[c];
+            o.lake = parent_lake;
+            o.pit = pit[c];
+            o.on_exit = matches!(parent_lake, Some(l) if !l.terminal) && o.exit_root && (p.lake_h > 0 || p.on_exit);
+        }
+        if self.cfg.lakes && (2..=4).contains(&k) && parent_lake.is_none() {
+            let prob = [0, 0, 6, 10, 14][k]; // per cent
+            for c in 0..n {
+                if out[c].sea_root || pit[c] { continue }
+                if (0..4).any(|d| sibs[c][d].is_none() && is_sea(ext[c][d])) { continue }
+                // Weighted toward gentle cells: a low slope makes a lake likelier.
+                let pr = if slope_ppm(acc[c]) < 2_000 { prob * 2 } else { prob };
+                if hash(seed ^ S_LAKE, k as u64, kids[c].0 as u64, kids[c].1 as u64) % 100 >= pr as u64 { continue }
+                let mut min_in = i64::MAX;
+                for m in 0..n { if !root[m] && sib_down(m, &down) == c { min_in = min_in.min(level[m]) } }
+                for &(e, lu, _) in &inflows { if e == c { min_in = min_in.min(lu) } }
+                let hk = [0, 0, 12_000, 8_000, 5_000][k];
+                let dmax = carve_mm(acc[c]);
+                let h = if min_in == i64::MAX { hk } else { hk.min((min_in - level[c] - 2 * dmax - 2_000) / 2) };
+                if h >= 1_500 { out[c].lake_h = h }
+            }
+        }
+        kids.into_iter().zip(out).collect()
+    }
+
+    /// A fine (102.4 m) node as the ground uses it: [`Plan::raw_node`],
+    /// smoothed. Each land node outside lakes moves toward the mean of its
+    /// 3 × 3 neighbourhood, but by at most half the gap to its downstream
+    /// node and half the gap to its lowest upstream node, so along every
+    /// planned step the level still never rises (both ends of a step move
+    /// at most to its middle). A fixed stencil: window-independent.
+    pub fn node(&self, i: i64, j: i64) -> Node {
+        let mut nb = [[Node::default(); 3]; 3];
+        for b in 0..3 { for a in 0..3 { nb[b][a] = self.raw_node(i + a as i64 - 1, j + b as i64 - 1) } }
+        smooth(&nb)
+    }
+
+    /// A fine (102.4 m) node: its planned cell, with lake rings raised.
+    pub fn raw_node(&self, i: i64, j: i64) -> Node {
+        let (i, j) = (self.canon(5, i), self.canon(5, j));
+        let c = self.cell(5, i, j);
+        if c.sea { return Node { z: -self.sea_depth(i, j), down: NONE, acc: 0, sea: true, lake: None, slope: 0, terminal: false, hw: 0, carve: 0 } }
+        let mut z = c.level;
+        if let Some(l) = c.lake {
+            let ring = (0..4).any(|d| self.ancestor(5, i + DX[d], j + DY[d], l.k as usize) != (l.i, l.j));
+            if ring {
+                if c.on_exit { z = l.water + carve_mm(c.acc) } else { z = z.max(l.water + carve_mm(c.acc)) }
+            }
+        }
+        Node { z, down: c.down, acc: c.acc, sea: false, lake: c.lake, slope: slope_ppm(c.acc), terminal: c.down == NONE, hw: half_width_mm(c.acc) / MM, carve: carve_mm(c.acc) }
+    }
+
+    /// Depth (mm) of the sea at a fine node: 3 m, plus 0.1 % of the distance
+    /// to the nearest land partition, at most 150 m.
+    fn sea_depth(&self, i: i64, j: i64) -> i64 {
+        let (x, y) = (i * FINE + FINE / 2, j * FINE + FINE / 2);
+        let (pi, pj) = (x >> 20, y >> 20);
+        let ps = 1i64 << 20;
+        let mut best = i64::MAX;
+        for b in -2..=2 { for a in -2..=2 {
+            let c = self.cell(0, pi + a, pj + b);
+            if c.sea { continue }
+            let (x0, y0) = ((pi + a) * ps, (pj + b) * ps);
+            let dx = (x0 - x).max(0).max(x - (x0 + ps));
+            let dy = (y0 - y).max(0).max(y - (y0 + ps));
+            best = best.min(isqrt((dx * dx + dy * dy) as u128) as i64);
+        }}
+        if best == i64::MAX { return 150_000 }
+        (3_000 + best / 10).min(150_000)
+    }
+}
+
+fn nb_idx(k: usize, d: u8, s: i64) -> usize { let (x, y) = ((k as i64) % s, (k as i64) / s); ((y + DY[d as usize]) * s + x + DX[d as usize]) as usize }
+
+/// The middle node of a 3 × 3 of raw nodes, smoothed (see [`Plan::node`]).
+pub fn smooth(nb: &[[Node; 3]; 3]) -> Node {
+    let n = nb[1][1];
+    if n.sea || n.lake.is_some() { return n }
+    let mean = nb.iter().flatten().map(|m| m.z).sum::<i64>() / 9;
+    let lo = if n.down < 4 { let d = &nb[(1 + DY[n.down as usize]) as usize][(1 + DX[n.down as usize]) as usize]; n.z - (n.z - d.z) / 2 } else { n.z };
+    let mut hi = i64::MAX;
+    for d in 0..4usize {
+        let u = &nb[(1 + DY[d]) as usize][(1 + DX[d]) as usize];
+        if !u.sea && u.down < 4 && u.down as usize == (d ^ 1) { hi = hi.min(n.z + (u.z - n.z) / 2) }
+    }
+    let mut m = n;
+    m.z = mean.clamp(lo.max(0).min(n.z), hi.max(n.z));
+    m
+}
+
+/// A fine node as the ground sees it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Node {
+    /// The channel's level at the node (mm), lake rings raised; sea: −depth.
+    pub z: i64,
+    pub down: u8,
+    pub acc: u64,
+    pub sea: bool,
+    pub lake: Option<LakeRef>,
+    pub slope: i64,
+    pub terminal: bool,
+    /// Its outflow channel's half width (cells) and depth (mm); 0: no river.
+    pub hw: i64,
+    pub carve: i64,
+}
