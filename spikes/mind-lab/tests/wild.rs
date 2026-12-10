@@ -48,6 +48,9 @@ fn r12_modes() -> [String; 2] { [format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+aro
 /// Note 15's trial arms and nulls on R12 in the small world (the arousal schedule): T3-think,
 /// T3-grownull, T3-shadow (T3-base is R12).
 fn trial3_modes() -> [String; 3] { let b = &r12_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
+/// Note 16's last arms on R12 in the small world (the arousal schedule): T3-avoid, T3-avoidnull,
+/// T3-bfire, T3-bfast, T3-all.
+fn trial16_modes() -> [String; 5] { let b = &r12_modes()[0]; [format!("{b}+fear"), format!("{b}+fearnull"), format!("{b}+bfire"), format!("{b}+bfasting"), format!("{b}+fear+bfire+bfasting")] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -110,6 +113,14 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-shadow"), format!("{}+nopush+nocue", x("R12")));
     assert_eq!(x("T3-shadow+wstats"), format!("{}+nopush+nocue+wstats", x("R12")));
     assert_eq!(fv_mind_lab::wild::sim::Setup::of(&x("R12")).cap, fv_mind_lab::wild::sim::MAX_SLOTS);
+    // Note 16's last arms on R12 (`bfasting` is belief-fast: `bfast` is note 06's births).
+    assert_eq!(x("T3-avoid"), format!("{}+fear", x("R12")));
+    assert_eq!(x("T3-avoidnull"), format!("{}+fearnull", x("R12")));
+    assert_eq!(x("T3-bfire"), format!("{}+bfire", x("R12")));
+    assert_eq!(x("T3-bfast"), format!("{}+bfasting", x("R12")));
+    assert_eq!(x("T3-all"), format!("{}+fear+bfire+bfasting", x("R12")));
+    assert_eq!(x("T3-all+wstats"), format!("{}+fear+bfire+bfasting+wstats", x("R12")));
+    { let s = fv_mind_lab::wild::sim::Setup::of("bfast+bfasting+fearnull"); assert!(s.sw.bfast && s.bfasting && !s.bfire && s.bridge.fear == 2); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -285,6 +296,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(trial2_modes());
     ms.extend(r12_modes());
     ms.extend(trial3_modes());
+    ms.extend(trial16_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -314,6 +326,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(trial2_modes());
     modes.extend(r12_modes());
     modes.extend(trial3_modes());
+    modes.extend(trial16_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -372,7 +385,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -547,7 +560,20 @@ fn pinned() {
         assert_ne!(p[42 + k].1, p[40].1, "{what} is hashed when on");
         assert_eq!(p[42 + k].1, pin, "note 15 {what} pin");
     }
+    // Note 16's parts (on R12), each hashed when on; the last arms pinned.
+    let r12 = format!("{r8b}+{FIXES15}");
+    for part in ["fear", "fearnull", "bfire", "bfasting"] { assert_ne!(run(&format!("{r12}+{part}")), run(&r12), "{part} is hashed when on"); }
+    assert_ne!(run(&format!("{r12}+fear")), run(&format!("{r12}+fearnull")), "fear and its null differ");
+    for (k, (pin, what)) in [(PIN_T3_AVOID, "T3-avoid"), (PIN_T3_AVOIDNULL, "T3-avoidnull"), (PIN_T3_BFIRE, "T3-bfire"), (PIN_T3_BFAST, "T3-bfast"), (PIN_T3_ALL, "T3-all")].into_iter().enumerate() {
+        assert_ne!(p[45 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[45 + k].1, pin, "note 16 {what} pin");
+    }
 }
+const PIN_T3_AVOID: u64 = 0x379f2402b3a98f81;
+const PIN_T3_AVOIDNULL: u64 = 0x8b84c5e188305d08;
+const PIN_T3_BFIRE: u64 = 0xce5e06be58473e77;
+const PIN_T3_BFAST: u64 = 0x3904f0df89679d67;
+const PIN_T3_ALL: u64 = 0xee51c28506de8830;
 const PIN_R12: u64 = 0xa6d85bcbb3a545bd;
 const PIN_R12_COARSE: u64 = 0x750651632713e934;
 const PIN_T3_THINK: u64 = 0x167c65f8ce98434f;
@@ -1522,4 +1548,126 @@ fn a_drink_at_a_lake_is_taken_at_its_water() {
         }
         assert_eq!(w.gaps(), (0, 0), "the books");
     }
+}
+
+/// Note 16 (`fear`, brief 21 D1 and D2, 12.46): a felt harm links what was in sight just before it
+/// to danger through the mind's own episode replay: a night after one harm the link holds, after a
+/// second it is stronger, and thinking of the cue then brings danger to mind more than before. The
+/// null credits as many things drawn from the last day's sights instead.
+#[test]
+fn fear_is_learnt_from_one_or_two_harms_and_the_null_credits_a_random_sight() {
+    use fv_mind_lab::graph::lt;
+    use fv_mind_lab::mind::{Episode, Percept};
+    use fv_mind_lab::store::Store;
+    use fv_mind_lab::wild::bridge::{fear_learn, flame_kind, FEAR_CUE, FEAR_NULL};
+    let s = small(&trial16_modes()[0]);
+    let i = (0..s.people()).find(|&i| s.w.bodies[i].alive && !s.w.bodies[i].wanderer).unwrap();
+    let v0 = s.folk[i].clone();
+    let m0 = &v0.p.m;
+    let (danger, flame) = (m0.roles.danger, m0.kinds[flame_kind() as usize].concept);
+    let water = m0.kinds[fv_mind_lab::people::world::Kind::Water.k() as usize].concept;
+    let seen = |node: u32, kind: u8| Percept { entity: 7, kind, x: 0, y: 0, place: None, approaching: false, node, expected: 0, error: 1000, moved: 0 };
+    let harm = |v: &mut fv_mind_lab::wild::bridge::Villager, mode: u8, tick: u32, before: &[(u32, u8)], now: Vec<Percept>| {
+        let pain = v.p.m.roles.pain;
+        v.p.m.last.percepts = now;
+        v.p.m.episodes.push(Episode { tick, place: None, ws: vec![(pain, 800)], valence: -500, arousal: 700 });
+        v.scene.people[v.p.i].pain = 450;
+        fear_learn(v, mode, 0, before, tick);
+        v.scene.people[v.p.i].pain = 0;
+        v.p.m.sleep();
+    };
+    let w = |v: &fv_mind_lab::wild::bridge::Villager, c: u32| v.p.m.store.find(c, danger, lt::FEELS).map(|k| v.p.m.store.link(k).slow as i32);
+    let felt_danger = |v: &fv_mind_lab::wild::bridge::Villager| { let (_, act, _) = v.p.m.imagine(&[(flame, 1000)], &v.p.m.mods, 1); act[danger as usize] };
+    assert_eq!(w(&v0, flame), None, "a flame starts with no link to danger");
+    let d0 = felt_danger(&v0);
+    // The cue: a flame in sight at the think before the harm.
+    let mut v = v0.clone();
+    harm(&mut v, FEAR_CUE, 100, &[(flame, flame_kind())], vec![]);
+    let w1 = w(&v, flame).expect("a danger slot for the flame");
+    assert!(w1 > 0, "one harm teaches it: {w1}");
+    assert_eq!((v.ext7.harms, v.ext7.credited, v.ext7.formed), (1, 1, 1));
+    harm(&mut v, FEAR_CUE, 600, &[], vec![seen(flame, flame_kind())]);
+    let w2 = w(&v, flame).unwrap();
+    assert!(w2 > w1, "a second harm teaches more: {w1} then {w2}");
+    assert_eq!(v.ext7.formed, 1, "one slot");
+    assert!(felt_danger(&v) > d0, "thinking of a flame brings danger to mind: {d0} then {}", felt_danger(&v));
+    println!("flame → danger after one harm {w1}, after two {w2}; danger from thinking of a flame {d0} then {}", felt_danger(&v));
+    // Landmarks and the water a mind drinks are never credited by the cue rule.
+    let mut c = v0.clone();
+    harm(&mut c, FEAR_CUE, 100, &[], vec![seen(water, fv_mind_lab::people::world::Kind::Water.k())]);
+    assert_eq!((c.ext7.harms, c.ext7.credited, w(&c, water)), (1, 0, None));
+    // The null: the same harm, credited to what was in sight in the last day (here, water).
+    let mut n = v0.clone();
+    n.p.m.last.percepts = vec![seen(water, fv_mind_lab::people::world::Kind::Water.k())];
+    fear_learn(&mut n, FEAR_NULL, 0, &[], 40);
+    assert_eq!(n.ext7.recent, vec![(water, 40)]);
+    harm(&mut n, FEAR_NULL, 100, &[(flame, flame_kind())], vec![]);
+    assert_eq!(n.ext7.credited, 1, "as many cues as the cue rule finds");
+    assert_eq!(w(&n, flame), None, "not the flame");
+    assert!(w(&n, water).unwrap() > 0, "the random recent sight");
+}
+
+/// Note 16 (`bfire`, `bfasting`; brief 21 D3, 12.29, 12.46): seeded beliefs are links of the
+/// founders' minds in half the villages, strengthened when their thought is had where it brings
+/// comfort, fading by the learnt-link rule when comfort is had in other ways, and passed to a
+/// child as the mother holds them.
+#[test]
+fn seeded_beliefs_grow_with_use_fade_without_it_and_pass_down() {
+    use fv_mind_lab::people::api::EVENING;
+    use fv_mind_lab::store::Store;
+    use fv_mind_lab::wild::bridge::belief_links;
+    use fv_mind_lab::wild::sim::{belief_villages, inherit_beliefs, SALT_BFAST, SALT_BFIRE};
+    let s = small(&trial16_modes()[4]);
+    let nv = s.w.huts.len();
+    let (fire, fast) = (belief_villages(3, nv, SALT_BFIRE), belief_villages(3, nv, SALT_BFAST));
+    assert_eq!(fire.iter().filter(|&&x| x).count(), nv / 2);
+    let weight = |v: &fv_mind_lab::wild::bridge::Villager, l: (u32, u32, u8)| v.p.m.store.find(l.0, l.1, l.2).map(|k| v.p.m.store.link(k));
+    for i in (0..s.people()).filter(|&i| s.w.bodies[i].alive && !s.w.bodies[i].wanderer) {
+        let v = &s.folk[i];
+        let k = s.home[i] as usize;
+        for l in belief_links(&v.p, true, false) { assert_eq!(weight(v, l).map(|x| x.slow as i32), fire[k].then_some(600), "belief-fire in village {k}"); }
+        for l in belief_links(&v.p, false, true) { assert_eq!(weight(v, l).map(|x| (x.slow as i32, x.lval as i32)), fast[k].then_some((600, -600)), "belief-fast in village {k}"); }
+    }
+    let i = (0..s.people()).find(|&i| s.w.bodies[i].alive && !s.w.bodies[i].wanderer && fire[s.home[i] as usize]).unwrap();
+    let v0 = s.folk[i].clone();
+    let ls = belief_links(&v0.p, true, false);
+    let evening = v0.p.ids.tod[EVENING];
+    let mean = |v: &fv_mind_lab::wild::bridge::Villager| ls.iter().map(|&l| weight(v, l).map_or(0, |x| x.slow as i64)).sum::<i64>() / ls.len() as i64;
+    // Ten evenings, then nights: one at the camp thinking of the evening (a day with surprises in
+    // it, so the day's learning is kept), one where comfort comes from elsewhere (rest and the cold).
+    let live = |v: &mut fv_mind_lab::wild::bridge::Villager, cues: &[(u32, i32)]| {
+        for night in 0..10u32 {
+            let mut sense = v.scene.sense(v.p.i, false);
+            sense.cues = cues.to_vec();
+            for t in 0..30 { sense.tick = 1000 + night * 400 + t; v.p.m.step(&sense); }
+            v.p.m.day_novelty = 20_000;
+            v.p.m.sleep();
+            let l = belief_links(&v.p, true, false);
+            v.p.m.fade_links(&l);
+        }
+    };
+    let mut used = v0.clone();
+    live(&mut used, &[(evening, 800)]);
+    let mut elsewhere = v0.clone();
+    live(&mut elsewhere, &[(v0.p.ids.rest, 800), (v0.p.ids.cold, 600)]);
+    // The link the evenings at the camp used (evening → the camp) grows; unused, every link fades.
+    let ec = ls[0];
+    let at = |v: &fv_mind_lab::wild::bridge::Villager| weight(v, ec).map_or(0, |x| x.slow as i32);
+    println!("evening → camp: seeded {}, after ten evenings at the camp {}, after ten of comfort from elsewhere {} (mean of the five links {}, {}, {})", at(&v0), at(&used), at(&elsewhere), mean(&v0), mean(&used), mean(&elsewhere));
+    assert_eq!(used.p.m.name(ec.1), "camp");
+    assert!(at(&used) > at(&v0) + 100, "use strengthens: {} then {}", at(&v0), at(&used));
+    assert!(ls.iter().all(|&l| weight(&elsewhere, l).unwrap().slow < weight(&v0, l).unwrap().slow), "disuse fades every link");
+    // Long disuse lets them go.
+    let mut gone = elsewhere.clone();
+    for _ in 0..400 { let l = belief_links(&gone.p, true, false); gone.p.m.fade_links(&l); gone.p.m.nights += 1; }
+    assert!(ls.iter().all(|&l| weight(&gone, l).is_none()), "let go after long disuse");
+    // A child takes its mother's links as they stand (here into a mind of the unseeded village).
+    let j = (0..s.people()).find(|&j| s.w.bodies[j].alive && !s.w.bodies[j].wanderer && !fire[s.home[j] as usize] && !fast[s.home[j] as usize]).unwrap();
+    let mut child = s.folk[j].clone();
+    assert!(belief_links(&child.p, true, true).iter().all(|&l| weight(&child, l).is_none()));
+    inherit_beliefs(&mut child, &used, true, true);
+    for (a, b) in belief_links(&used.p, true, false).into_iter().zip(belief_links(&child.p, true, false)) { assert_eq!(weight(&child, b).map(|x| x.slow), weight(&used, a).map(|x| x.slow)); }
+    let mut orphan = s.folk[j].clone();
+    inherit_beliefs(&mut orphan, &gone, true, false);
+    assert!(belief_links(&orphan.p, true, false).iter().all(|&l| weight(&orphan, l).is_none()), "a belief let go isn't passed on");
 }

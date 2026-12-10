@@ -22,9 +22,17 @@
 //! nothing to the season and year sums, so a month file made from two checkpoints (the trial
 //! watcher's) has one true row and true season and year sums. Without it, every checkpoint makes a
 //! row, the first counting from day 0 (a whole run's directory).
+//! Note 16 (the last arms; modes with `fear`, `fearnull`, `bfire` or `bfasting`): per month, the
+//! seeded beliefs' links by belief, village (seeded or not) and generation: people, the share
+//! holding every link, and the mean weight of the links (0 for one let go); the share of a
+//! village's evening at its hut, seeded villages against unseeded (belief-fire's villages); and
+//! for fear, felt harms and cues credited this month, links to danger formed, people holding a
+//! learnt fear, flights with a feared cue in sight, predator attacks, and the cues by name.
 //! `cargo run --release --example wild_gen -- RUN_DIR [--baseline]`
 use fv_mind_lab::wild::save::load;
-use fv_mind_lab::wild::sim::{belief_gap, Sim};
+use fv_mind_lab::wild::sim::{belief_gap, belief_villages, Sim, SALT_BFAST, SALT_BFIRE};
+use fv_mind_lab::wild::bridge::belief_links;
+use fv_mind_lab::store::Store;
 use fv_mind_lab::wild::world::{What, ADULT_D, BIRTH_FAT};
 use std::collections::HashMap;
 
@@ -49,6 +57,14 @@ fn snap(s: &Sim, cpu: f64) -> Snap {
         }));
     }
     Snap { uses, grown, trips, met: s.meas.met.len() as u64 + s.gen.retired[5], nuts_put: s.w.ext3.nuts_put, cpu, held }
+}
+
+/// Note 16: the evening measure, predator attacks, and per person (by number) the fear counts:
+/// felt harms, cues credited, danger links formed, flights with a feared cue in sight.
+fn fear_snap(s: &Sim) -> (fv_mind_lab::wild::sim::Ext16, u64, HashMap<u32, (u32, u32, u32, u32)>) {
+    let mut m = HashMap::new();
+    for i in 0..s.folk.len() { if s.w.bodies[i].alive { let x = &s.folk[i].ext7; m.insert(s.w.ext3.uid[i], (x.harms, x.credited, x.formed, x.flights)); } }
+    (s.x16.clone(), s.w.stats.attacks as u64, m)
 }
 
 fn main() {
@@ -90,6 +106,9 @@ fn main() {
     let mut prev_blocked: Option<u32> = None;
     let mut by_season: std::collections::BTreeMap<(u32, usize), [f64; 4]> = Default::default();
     let mut blocked_year: std::collections::BTreeMap<u32, u64> = Default::default();
+    // Note 16: seeded beliefs, evenings at the hut, fear.
+    let (mut n16b, mut n16e, mut n16f) = (vec![], vec![], vec![]);
+    let mut prev16: Option<(fv_mind_lab::wild::sim::Ext16, u64, HashMap<u32, (u32, u32, u32, u32)>)> = None;
     // (Note 15: `--baseline`: the first checkpoint is a baseline only.)
     let base_first = std::env::args().skip(2).any(|a| a == "--baseline") && cks.len() >= 2;
     for (k, (day, path)) in cks.iter().enumerate() {
@@ -106,6 +125,7 @@ fn main() {
             if s.w.sw.wstats { prev4 = Some(s.w.ext4.clone()); }
             deaths_seen = x.deaths.len().min(s.w.ext4.died_at.len()); deaths_seen8 = deaths_seen;
             prev9 = Some(s.w.x9.clone()); prev13 = Some(s.x13.clone()); prev_blocked = Some(x.blocked);
+            if s.setup.uses16() { prev16 = Some(fear_snap(&s)); }
             for b in &x.births { if !gen.contains_key(&b.uid) { let g = gen.get(&b.mother).copied().unwrap_or(0) + 1; gen.insert(b.uid, g); } }
             last = Some(s);
             continue;
@@ -263,8 +283,70 @@ fn main() {
             e[0] += ph[0]; e[1] += ph[1]; e[2] += ph[2]; e[3] += pdays;
             prev13 = Some(s.x13.clone());
         }
+        if s.setup.uses16() {
+            let w = &s.w;
+            let nv = w.huts.len();
+            let seed = s.spec.seed;
+            let gen_of = |i: usize| gen.get(&x.uid[i]).copied().unwrap_or(0);
+            // Seeded beliefs by village (seeded or not) and generation.
+            for (name, on, fire, salt) in [("belief-fire", s.setup.bfire, true, SALT_BFIRE), ("belief-fast", s.setup.bfasting, false, SALT_BFAST)] {
+                if !on { continue; }
+                let seeded = belief_villages(seed, nv, salt);
+                let mut by: std::collections::BTreeMap<(bool, u32), (usize, usize, i64, usize)> = Default::default();
+                for &i in &alive {
+                    if w.bodies[i].wanderer || s.home[i] as usize >= nv { continue; }
+                    let v = &s.folk[i];
+                    let ls = belief_links(&v.p, fire, !fire);
+                    let ws: Vec<i64> = ls.iter().map(|&(a, b, t)| v.p.m.store.find(a, b, t).map_or(0, |k| v.p.m.store.link(k).slow as i64)).collect();
+                    let e = by.entry((seeded[s.home[i] as usize], gen_of(i))).or_default();
+                    e.0 += 1; if ws.iter().all(|&x| x > 0) { e.1 += 1; } e.2 += ws.iter().sum::<i64>(); e.3 += ws.len();
+                }
+                for ((sd, g), (n, hold, sum, links)) in by.iter().rev() {
+                    n16b.push(format!("| {} | {name} | {} | {g} | {n} | {:.0}% | {:.0} |", day / 30, if *sd { "seeded" } else { "unseeded" }, *hold as f64 * 100.0 / (*n).max(1) as f64, *sum as f64 / (*links).max(1) as f64));
+                }
+            }
+            // Evenings at the hut this month, by village (belief-fire's seeded villages first).
+            let (p16, p_att, pf) = prev16.clone().unwrap_or_default();
+            let share = |v: usize| { let (a, b) = (s.x16.eve.get(v).map_or([0, 0], |e| *e), p16.eve.get(v).map_or([0, 0], |e| *e)); let n = a[0] - b[0]; (n, a[1] - b[1]) };
+            let fire_v = belief_villages(seed, nv, SALT_BFIRE);
+            let group = |sd: bool| { let (mut n, mut h) = (0u64, 0u64); for v in (0..nv).filter(|&v| fire_v[v] == sd) { let (a, b) = share(v); n += a; h += b; } h as f64 * 100.0 / n.max(1) as f64 };
+            let each: Vec<String> = (0..nv).map(|v| { let (n, h) = share(v); format!("{}{v}: {:.0}%", if fire_v[v] { "*" } else { "" }, h as f64 * 100.0 / n.max(1) as f64) }).collect();
+            n16e.push(format!("| {} | {:.1}% | {:.1}% | {} |", day / 30, group(true), group(false), each.join(", ")));
+            // Fear: this month's harms, credits, links formed and flights (by person, against the
+            // last checkpoint; a newborn in a reused slot starts afresh), people holding a learnt fear.
+            let (_, att, nf) = fear_snap(&s);
+            let (mut h, mut c, mut f, mut fl) = (0u32, 0u32, 0u32, 0u32);
+            for (u, &(a, b, cc, d)) in &nf { let o = pf.get(u).copied().unwrap_or_default(); h += a - o.0.min(a); c += b - o.1.min(b); f += cc - o.2.min(cc); fl += d - o.3.min(d); }
+            let mut holding = 0usize;
+            let mut names: std::collections::BTreeMap<String, (usize, i64)> = Default::default();
+            for &i in &alive {
+                let v = &s.folk[i];
+                let dz = v.p.m.roles.danger;
+                let mut any = false;
+                for &(cue, _) in &v.ext7.cues {
+                    let wt = v.p.m.store.find(cue, dz, fv_mind_lab::graph::lt::FEELS).map_or(0, |k| v.p.m.store.link(k).slow as i64);
+                    if wt > 0 { any = true; let e = names.entry(v.p.m.name(cue)).or_default(); e.0 += 1; e.1 += wt; }
+                }
+                if any { holding += 1; }
+            }
+            let top: Vec<String> = names.iter().map(|(k, (n, w))| format!("{k} ({n}, mean {:.0})", *w as f64 / (*n).max(1) as f64)).collect();
+            if s.setup.bridge.fear > 0 { n16f.push(format!("| {} | {} | {h} | {c} | {f} | {holding} | {fl} | {} | {} |", day / 30, alive.len(), att - p_att.min(att), if top.is_empty() { "–".into() } else { top.join("; ") })); }
+            prev16 = Some((s.x16.clone(), att, nf));
+        }
         prev = Some(now); prev_day = *day; prev_alive = alive.len();
         last = Some(s);
+    }
+    if !n16b.is_empty() {
+        println!("\n| month | belief | villages | generation | people | holding every link | mean link weight |\n|---|---|---|---|---|---|---|");
+        for r in &n16b { println!("{r}"); }
+    }
+    if !n16e.is_empty() {
+        println!("\n| month | evening at the hut: belief-fire villages | the other villages | by village (* seeded) |\n|---|---|---|---|");
+        for r in &n16e { println!("{r}"); }
+    }
+    if !n16f.is_empty() {
+        println!("\n| month | alive | felt harms | cues credited | danger links formed | people holding a learnt fear | flights with a feared cue in sight | predator attacks | learnt fears now: cue (people, mean weight) |\n|---|---|---|---|---|---|---|---|---|");
+        for r in &n16f { println!("{r}"); }
     }
     if !wx.is_empty() {
         println!("\n| month | region wind mean m/s | median | gale hours | wind at huts m/s | air at huts °C | rain h / snow h a hut | frost h a hut | hearth hours lit a day (mean of villages) | deaths (more than 2 km from the hut, median km) | cold deaths (wet over half, asleep, far, median km) |\n|---|---|---|---|---|---|---|---|---|---|---|");

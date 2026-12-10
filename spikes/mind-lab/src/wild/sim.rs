@@ -15,6 +15,9 @@
 //!   rules), `food2` (gathering at published return rates), `wells`/`fetch`/`wellfetch`; seeded
 //!   know-how `knowwater`, `knowfood`, `jobs`, `seednight` (or `know` for all four; see `Know`); the bridge's `touch` (piloting by
 //!   arriving at a known place).
+//! - long-sims note 16 (12.46): `fear` and its null `fearnull` (cue-keyed fear,
+//!   `bridge::fear_learn`), and the seeded beliefs `bfire` and `bfasting` (`belief_villages`,
+//!   `bridge::belief_links`).
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -59,7 +62,12 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// (part `cap<N>`, with `births`: the founders plus unborn slots up to N; 0 for none).
     pub rest3: bool, pub cap: usize,
     /// Note 03, seeded know-how (12.36), as ordinary beliefs that can drift and be lost:
-    pub know: Know }
+    pub know: Know,
+    /// Note 16 (12.29, 12.46): seeded beliefs in half the villages (`belief_villages`), as links
+    /// of the founders' minds that strengthen with use, fade with disuse and pass to children
+    /// (`bridge::belief_links`): belief-fire (part `bfire`) and belief-fast (part `bfasting`; the
+    /// name `bfast` is note 06's births by a daily chance of 1 in 2).
+    pub bfire: bool, pub bfasting: bool }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
 /// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
 /// - `knowfood`: everyone knows all the village's food places (25 nearest plant patches);
@@ -93,11 +101,14 @@ impl Setup {
     /// Does this mode use note 14's added state (the hunger-exposure measure; saved and hashed only
     /// then)?
     pub fn uses13(&self) -> bool { self.sw.hstats }
+    /// Does this mode use note 16's added state (cue-keyed fear, the evening-at-the-hut measure;
+    /// saved and hashed only then)?
+    pub fn uses16(&self) -> bool { self.bridge.fear > 0 || self.bfire || self.bfasting }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default() };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -173,6 +184,10 @@ impl Setup {
                 "floor4" => { s.sw.floor4 = true; s.bridge.floor4 = true; }
                 "floor3" => s.bridge.floor3 = true,
                 "orphans" => s.sw.orphans = true,
+                "fear" => s.bridge.fear = bridge::FEAR_CUE,
+                "fearnull" => s.bridge.fear = bridge::FEAR_NULL,
+                "bfire" => { s.bfire = true; s.bridge.bfire = true; }
+                "bfasting" => { s.bfasting = true; s.bridge.bfasting = true; }
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
                 "touch" => s.bridge.touch = true,
@@ -287,7 +302,32 @@ pub struct Sim {
     pub vtrees: Vec<Vec<(u64, usize)>>,
     /// Note 14 (`hstats`): hunger exposure by village (hashed and saved only then).
     pub x13: world::Ext13,
+    /// Note 16 (`uses16`): evenings at the hut by village (hashed and saved only then).
+    pub x16: Ext16,
 }
+
+/// Note 16 (a measure, never read by a mind): per village, living villagers' ticks in the evening
+/// (by the light, as a mind tells the part of the day) and of those, ticks within `HUT_NEAR_M` of
+/// their own village's hut.
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Ext16 { pub eve: Vec<[u64; 2]> }
+/// Note 16: "at the hut" is within this many metres of it (the camp: hut, hearth and the ground
+/// round them; the predators' "by a fire" reach).
+pub const HUT_NEAR_M: i64 = 60;
+/// Note 16: which villages are seeded with a belief: half (rounded down), chosen by a hash of the
+/// seed and the village; `salt` tells the beliefs apart (each has its own half).
+pub fn belief_villages(seed: u64, nv: usize, salt: u64) -> Vec<bool> {
+    let mut r: Vec<(u64, usize)> = (0..nv).map(|k| (hash(seed, k as u64, salt, 0xbe11), k)).collect();
+    r.sort_unstable();
+    let mut v = vec![false; nv];
+    for &(_, k) in r.iter().take(nv / 2) { v[k] = true; }
+    v
+}
+pub const SALT_BFIRE: u64 = 0xf14e;
+pub const SALT_BFAST: u64 = 0xfa57;
+/// Note 16: the seeded beliefs' links are written at the night seed's weight (`NIGHT_SEED`);
+/// belief-fast's bad feeling is the link's valence, as strong the other way.
+pub const BFAST_VAL: i32 = -NIGHT_SEED;
 
 /// Note 08 (`store3`, a hand-written practice, 12.39: villagers tell each other where the nuts
 /// are): per village, the last judged sighting by anyone of the village of each of its nut trees
@@ -487,8 +527,13 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// Note 15, the 20-year trials rebuilt on R12 (the `T-` names keep R10B, the `T2-` names R11):
 /// **T3-base** is R12; **T3-think**, **T3-grownull** and **T3-shadow** add what `T-think`,
 /// `T-grownull` and `T-shadow` add to R10B.
+///
+/// Note 16 (brief 21, 12.46), the last arms on R12: **T3-avoid** (+`fear`, cue-keyed fear),
+/// **T3-avoidnull** (+`fearnull`, the same learning credited to random recent sights),
+/// **T3-bfire** (+`bfire`), **T3-bfast** (+`bfasting`) and **T3-all** (+`fear+bfire+bfasting`).
 pub fn trial3(name: &str) -> Option<String> {
-    let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue", _ => return None };
+    let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
+        "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
@@ -564,7 +609,7 @@ impl Sim {
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
-        Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default() }
+        Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default() }
     }
 
     pub fn day(&self) -> u32 { ((self.w.t - world::START) / DAY_S) as u32 }
@@ -609,6 +654,7 @@ impl Sim {
         let t3 = std::time::Instant::now();
         self.measure(&fs);
         if self.setup.sw.hstats { self.hunger_stats(); }
+        if self.setup.uses16() { self.evening_stats(); }
         let t4 = std::time::Instant::now();
         self.cost.feeds += (t1 - t0).as_nanos() as u64; self.cost.minds += (t2 - t1).as_nanos() as u64; self.cost.world += (t3 - t2).as_nanos() as u64; self.cost.measures += (t4 - t3).as_nanos() as u64; self.cost.ticks += 1;
     }
@@ -635,6 +681,24 @@ impl Sim {
             if n >= world::HUNGER_EXPOSED { e[0] += 1; }
             if n >= world::HUNGER_SEVERE { e[1] += 1; }
             if lean { e[2] += 1; }
+        }
+    }
+
+    /// Note 16 (a measure): this tick, if it is evening by the light, each village's living
+    /// villagers and those at their hut (`Ext16`).
+    fn evening_stats(&mut self) {
+        let sky = self.w.sky();
+        let light = crate::people::api::Light { level: sky.level, east: sky.az < 2048 };
+        if crate::people::api::tod_of(light) != crate::people::api::EVENING { return; }
+        let nv = self.w.huts.len();
+        let x = &mut self.x16.eve;
+        if x.len() < nv { x.resize(nv, [0; 2]); }
+        for (i, b) in self.w.bodies.iter().enumerate() {
+            if !b.alive || b.wanderer || self.home[i] as usize >= nv { continue; }
+            let v = self.home[i] as usize;
+            let hut = &self.w.places[self.w.huts[v].0];
+            x[v][0] += 1;
+            if dist((hut.x - b.x) as i64, (hut.y - b.y) as i64) <= HUT_NEAR_M { x[v][1] += 1; }
         }
     }
 
@@ -714,6 +778,7 @@ impl Sim {
         if self.setup.uses6() { self.gen.hash(&mut h); self.home.hash(&mut h); }
         if self.setup.uses8() { self.x8.hash(&mut h); }
         if self.setup.uses13() { 0xd3u8.hash(&mut h); self.x13.hash(&mut h); }
+        if self.setup.uses16() { 0xd6u8.hash(&mut h); self.setup.bridge.fear.hash(&mut h); self.setup.bfire.hash(&mut h); self.setup.bfasting.hash(&mut h); self.x16.hash(&mut h); }
         // (Note 11: `floor3`, a part of the action layer, is in the hash when on.)
         if self.setup.bridge.floor3 { 0xf3u8.hash(&mut h); }
         h.finish()
@@ -804,6 +869,8 @@ impl Sim {
         let sp = crate::people::species::village_people_rh2(n, true, self.setup.cfg.rhythms, !self.setup.cfg.rh_bare);
         let mut child = found(&self.w, &self.setup, seed, slot, uid as usize, &self.home, &[], &self.sizes, &[], &faces, &sp, Some(&over));
         inherit(&mut child, &self.folk[mother], self.w.bodies[slot].pace, self.w.bodies[mother].pace);
+        // (Note 16: and her seeded beliefs' links, as they stand in her mind now.)
+        if self.setup.bfire || self.setup.bfasting { inherit_beliefs(&mut child, &self.folk[mother], self.setup.bfire, self.setup.bfasting); }
         let (gl, gp) = belief_gap(&child, &self.folk[mother]);
         if let Some(r) = self.w.ext3.births.last_mut() { r.gap_links = gl; r.gap_places = gp; }
         self.folk[slot] = child;
@@ -957,6 +1024,20 @@ pub fn inherit(child: &mut Villager, mother: &Villager, child_pace: i32, mother_
         add.push((kn.h, bridge::cell(conv(kn.x)), bridge::cell(conv(kn.y)), kd, ex));
     }
     for (h, x, y, kd, ex) in add { add_far(&mut child.p, &mut child.mental, h, x, y, kd, ex); }
+}
+
+/// Note 16 (12.46): a child takes its mother's seeded beliefs' links as her mind holds them now
+/// (strength and valence; one she has let go isn't passed on). They are links of its own, to
+/// strengthen or fade as hers did.
+pub fn inherit_beliefs(child: &mut Villager, mother: &Villager, fire: bool, fast: bool) {
+    let (ml, cl) = (bridge::belief_links(&mother.p, fire, fast), bridge::belief_links(&child.p, fire, fast));
+    for (&(u, v, ty), &(cu, cv, cty)) in ml.iter().zip(cl.iter()) {
+        let Some(k) = mother.p.m.store.find(u, v, ty) else { continue };
+        let l = mother.p.m.store.link(k);
+        if l.slow <= 0 { continue; }
+        let cs = &mut child.p.m.store;
+        match cs.find(cu, cv, cty) { Some(ck) => { cs.set_slow(ck, l.slow); cs.set_lval(ck, l.lval); } None => { cs.add_link(cu, cv, cty, l.slow as i32, l.lval as i32); } }
+    }
 }
 
 /// Note 06: how far two minds' beliefs are apart: their species-level link strengths (the mean
@@ -1228,6 +1309,15 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
             if let Some(c) = camp { m.store.add_link(t, c, lt::ASSOC, NIGHT_SEED, 0); }
         }
     }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default() }
+    // Note 16 (`bfire`, `bfasting`; 12.29, 12.46): founders of a seeded village start with the
+    // belief as links of their own mind (newborns take their mother's, `inherit_beliefs`).
+    if !wanderer && over.is_none() && (s.bfire || s.bfasting) {
+        let nv = sizes.len();
+        let mut add = vec![];
+        if s.bfire && belief_villages(seed, nv, SALT_BFIRE).get(k).copied().unwrap_or(false) { add.extend(bridge::belief_links(&p, true, false).into_iter().map(|l| (l, 0))); }
+        if s.bfasting && belief_villages(seed, nv, SALT_BFAST).get(k).copied().unwrap_or(false) { add.extend(bridge::belief_links(&p, false, true).into_iter().map(|l| (l, BFAST_VAL))); }
+        for ((u, v, ty), val) in add { if p.m.store.find(u, v, ty).is_none() { p.m.store.add_link(u, v, ty, NIGHT_SEED, val); } }
+    }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default() }
 }
 

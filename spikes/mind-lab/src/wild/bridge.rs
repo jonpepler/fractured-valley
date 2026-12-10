@@ -31,6 +31,7 @@ use crate::people::api::{tod_of, Light, SENSED_LIGHT};
 use crate::people::person::Person;
 use crate::people::sound::{LOW, SHOUT, SPEAK, WHISPER};
 use crate::people::world::{self as pw, Bush, Deer, Kind, Thing, Utterance, World as Scene, BOAR_ID, DEER_ID};
+use crate::store::Store;
 use std::hash::Hash;
 
 /// Felt seconds in one cell of a mind's map (a coarse tick's walk).
@@ -200,7 +201,17 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// lake's place doesn't put me at that place (`touch`), since the world now does them
     /// anywhere by that lake's water. (A walk that isn't to drink still arrives only at the place:
     /// told it had arrived by water elsewhere, a mind that wasn't moved there walked on for ever.)
-    pub shore5: bool }
+    pub shore5: bool,
+    /// Note 16 (`fear` 1, `fearnull` 2; 12.46): cue-keyed fear, learnt by the mind's own episode
+    /// replay (`fear_learn`): on a felt harm, the moving things in sight at that think and the one
+    /// before (not people, not landmarks) get an empty feeling slot to danger and are put in the
+    /// harm's episode, so the night's replay writes the slot as it writes any link between an
+    /// episode's nodes. A flame near by is believed a thing (`FLAME_NEAR_S`). `fearnull` credits the
+    /// same number of cues drawn at random from what was in sight in the last day.
+    pub fear: u8,
+    /// Note 16 (`bfire`, `bfasting`; 12.46): the seeded beliefs' links fade each night by the rule
+    /// learnt links fade by (`mind::Mind::fade_links`); they strengthen as any link does.
+    pub bfire: bool, pub bfasting: bool }
 /// Note 15 (`carry2`): the village's own store is the known store within this many metres of home
 /// in the mind's map (stores stand at the hut).
 pub const HOME_STORE: i64 = 2 * CELL;
@@ -304,6 +315,32 @@ impl Hash for MentalExt6 {
         0x8eu8.hash(h); self.tried.hash(h); self.going.hash(h); self.fired.hash(h);
     }
 }
+/// Long-sims note 16 (`fear`, `fearnull`; brief 21 D1 and D2, 12.46): cue-keyed fear (empty, and
+/// hashing nothing, in other modes). Measures: felt harms (a rise in pain of `HARM_RISE` or more at
+/// a think), cues credited with one (`credited`), danger slots made for a cue (`formed`), each
+/// credited cue node and its credits (sorted by node), and thinks that chose a flight with a cue
+/// this mind has learnt to fear in sight (`flights`). `fearnull` only: what was in sight in the
+/// last day (node, felt tick last seen; sorted by node), the pool its random cues are drawn from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt7 { pub harms: u32, pub credited: u32, pub formed: u32, pub cues: Vec<(u32, u16)>, pub flights: u32, pub recent: Vec<(u32, u32)> }
+impl Hash for MentalExt7 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt7::default() { return; }
+        0x9eu8.hash(h); self.harms.hash(h); self.credited.hash(h); self.formed.hash(h); self.cues.hash(h); self.flights.hash(h); self.recent.hash(h);
+    }
+}
+/// `fear`: a felt harm is a rise in pain of at least this much at one think (the mind's own bar
+/// for storing an episode on pain, `mind::Mind::step`).
+pub const HARM_RISE: i32 = 200;
+/// `fear`: a flame is believed a thing of its own (the kinds table's otherwise unused moving kind,
+/// `Kind::Fox`, whose concept no other link touches) only this close (felt seconds of walking:
+/// 20 minutes, about 1.4 km); further off it stays unnamed, as before.
+pub const FLAME_NEAR_S: u32 = 1_200;
+/// `fearnull`: a sight is "recent" for this many coarse ticks (a day).
+pub const RECENT_TICKS: u32 = 360;
+/// `fear` modes (`BridgeCfg::fear`).
+pub const FEAR_CUE: u8 = 1;
+pub const FEAR_NULL: u8 = 2;
 /// `refused`: a refused walk isn't tried again for this long (felt seconds: 6 hours).
 pub const REFUSED_S: u64 = 6 * 3600;
 /// `onway`: a thing this close (felt seconds of walking) is within reach without a walk.
@@ -411,7 +448,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// Note 09's added state (`MentalExt5`).
     pub ext5: MentalExt5,
     /// Note 11's added state (`MentalExt6`).
-    pub ext6: MentalExt6 }
+    pub ext6: MentalExt6,
+    /// Note 16's added state (`MentalExt7`: cue-keyed fear).
+    pub ext7: MentalExt7 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -431,6 +470,10 @@ pub fn believe(l: &Look) -> u8 {
     };
     k.k()
 }
+/// Note 16 (`fear`): the kind a flame near by is believed to be: the kinds table's moving kind that
+/// nothing else in this world is believed to be (`Kind::Fox`, "an animal"; not a creature, not a
+/// landmark, edible to nobody). Its concept starts with no link to danger: only harm teaches it.
+pub fn flame_kind() -> u8 { Kind::Fox.k() }
 /// Does it stay put (a place, not a creature)?
 fn fixed(l: &Look) -> bool { !matches!(l.stuff, Stuff::Skin | Stuff::Fur | Stuff::Flame) }
 /// A hearth, as sensed: a small stone ring that glows or smokes, or once did.
@@ -464,7 +507,7 @@ pub const W_SEEN: usize = 0; pub const W_HEARD: usize = 1; pub const W_NEED: usi
 
 /// Take in a feed: update my map and my scene. Returns why I should think now (`None`: nothing
 /// calls for it), for the `Events` schedule.
-pub fn take_in(v: &mut Villager, f: &Feed) -> Option<usize> { take_in_with(v, f, false, false) }
+pub fn take_in(v: &mut Villager, f: &Feed) -> Option<usize> { take_in_with(v, f, false, false, false) }
 /// 12.38: count arrivals at places (familiar routes), for the arousal schedule.
 fn count_trips(v: &mut Villager, f: &Feed) {
     for o in &f.outcomes {
@@ -476,7 +519,8 @@ fn count_trips(v: &mut Villager, f: &Feed) {
 }
 /// (`shore5`, note 15: drinking or washing at a lake's place doesn't put me there unless I see it
 /// within reach: the world does them anywhere by that lake's water.)
-pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool) -> Option<usize> {
+/// (`flames`, note 16's `fear`: a flame within `FLAME_NEAR_S` is believed a thing, `flame_kind`.)
+pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flames: bool) -> Option<usize> {
     let i = v.p.i;
     let m = &mut v.mental;
     m.clock += f.felt_secs as u64;
@@ -511,7 +555,7 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool) -> Op
         match e {
             Sensed::Appeared { h, at, look } => {
                 let (dx, dy) = offset(*at);
-                let kind = believe(look);
+                let kind = if flames && look.stuff == Stuff::Flame && at.secs <= FLAME_NEAR_S { flame_kind() } else { believe(look) };
                 let fx = fixed(look);
                 let k = match m.known.binary_search_by_key(h, |k| k.h) { Ok(k) => k, Err(k) => { m.known.insert(k, Known::new(*h, me.0 + dx, me.1 + dy, kind, fx)); k } };
                 let kn = &mut m.known[k];
@@ -524,6 +568,7 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool) -> Op
             Sensed::Moved { h, at } => {
                 let Some(k) = m.find(*h) else { continue };
                 let kn = &mut m.known[k];
+                if flames && kn.kind == NO_KIND && kn.look.stuff == Stuff::Flame && at.secs <= FLAME_NEAR_S { kn.kind = flame_kind(); call(W_SEEN, &mut why); }
                 if !kn.fixed {
                     let (dx, dy) = offset(*at);
                     kn.x = me.0 + dx; kn.y = me.1 + dy;
@@ -707,7 +752,7 @@ pub const NIGHT_WALK_MAX: u64 = 60 * CELL as u64;
 /// body's new act (`None`: carry on with what it is doing).
 pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     if v.mental.dead { return None; }
-    let why = take_in_with(v, f, cfg.touch, cfg.shore5);
+    let why = take_in_with(v, f, cfg.touch, cfg.shore5, cfg.fear > 0);
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }
     if cfg.refused || cfg.onway { note_refused(v, f, cfg); }
@@ -730,6 +775,8 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
             SENSED_LIGHT.with(|c| c.set(Some(light)));
             let s: Sense = v.scene.sense(v.p.i, true);
             v.p.night(&s);
+            // (Note 16: seeded beliefs fade with disuse, as learnt links do.)
+            if cfg.bfire || cfg.bfasting { let l = belief_links(&v.p, cfg.bfire, cfg.bfasting); v.p.m.fade_links(&l); }
             SENSED_LIGHT.with(|c| c.set(None));
             v.mental.stats.nights += 1;
         }
@@ -808,7 +855,10 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     if let Some(l) = v.p.village.as_mut() { l.every = 1; l.base_every = e; }
     if cfg.sched != Sched::Coarse { v.p.m.phase = (e - tick % e) % e; }
     SENSED_LIGHT.with(|c| c.set(Some(light)));
+    // (Note 16, `fear`: what was in sight at the think before this one, and the pain it felt.)
+    let fear_pre = (cfg.fear > 0).then(|| (v.p.m.prev_pain, v.p.m.last.percepts.iter().map(|p| (p.node, p.kind)).collect::<Vec<_>>()));
     let deed = crate::village::life::think(&mut v.p, &v.scene);
+    if let Some((pain0, before)) = fear_pre { fear_learn(v, cfg.fear, pain0, &before, tick); }
     // (`floor3`: a stay at a desperate floor's source "here": the source, by the sight the mind
     // thought with.)
     let floor = if cfg.floor3 && matches!(deed.action, None | Some(Action::Stay)) { here_floor(v) } else { None };
@@ -1379,6 +1429,92 @@ fn wander(v: &mut Villager, act: Act, f: &Feed) -> Act {
     act
 }
 
+/// Note 16 (`fear`): is this percept a candidate cause of a harm: a moving thing (not a landmark
+/// kind, not a person), and its node not the concept a landmark kind is seen as (a deer is "a
+/// landmark" to a mind with no node of its own for deer: fearing it would make every rock fearful)?
+fn fear_cue(m: &crate::mind::Mind, node: u32, kind: u8) -> bool {
+    let k = &m.kinds[kind as usize];
+    !k.landmark && !k.tracked && node != m.roles.danger && !m.kinds.iter().any(|x| x.landmark && x.concept == node)
+}
+/// Note 16 (`fear`, `fearnull`; brief 21 D1, D2; 12.46): cue-keyed fear, by the mind's own episode
+/// learning. After a think: (1) `fearnull` keeps what was in sight in the last day; (2) a felt
+/// harm (pain risen by `HARM_RISE` since the think before, when the mind stored an episode for it)
+/// is credited to the cues in sight at this think and the one before (`fear_cue`), or with
+/// `fearnull` to as many things drawn at random (a hash) from the last day's sights. Each credited
+/// cue gets an empty feeling slot to danger (`lt::FEELS`, weight 0, as every place has) if it has
+/// none, and is put in the harm's episode with danger; the night's replay (`Mind::replay`) then
+/// writes that slot as it writes any link between an episode's nodes: one strong harm a night's
+/// worth, a second more. Seeing the cue again spreads to danger, and the danger responses the mind
+/// has act on it. (3) A think that chose a flight with a cue it has learnt to fear in sight is
+/// counted.
+pub fn fear_learn(v: &mut Villager, mode: u8, pain0: i32, before: &[(u32, u8)], tick: u32) {
+    let i = v.p.i;
+    let pain = v.scene.people[i].pain;
+    let m = &mut v.p.m;
+    let x = &mut v.ext7;
+    let now: Vec<(u32, u8)> = m.last.percepts.iter().map(|p| (p.node, p.kind)).collect();
+    if mode == FEAR_NULL {
+        for &(n, k) in &now {
+            if m.kinds[k as usize].tracked { continue; }
+            match x.recent.binary_search_by_key(&n, |r| r.0) { Ok(j) => x.recent[j].1 = tick, Err(j) => x.recent.insert(j, (n, tick)) }
+        }
+        x.recent.retain(|r| r.1 + RECENT_TICKS > tick);
+    }
+    let danger = m.roles.danger;
+    if pain - pain0 >= HARM_RISE && m.episodes.last().is_some_and(|e| e.tick == tick) {
+        x.harms += 1;
+        let mut cues: Vec<u32> = before.iter().chain(now.iter()).filter(|&&(n, k)| fear_cue(m, n, k)).map(|c| c.0).collect();
+        cues.sort_unstable(); cues.dedup();
+        if mode == FEAR_NULL {
+            let mut pool: Vec<u32> = x.recent.iter().map(|r| r.0).filter(|&n| n != danger).collect();
+            let mut drawn = vec![];
+            for j in 0..cues.len() {
+                if pool.is_empty() { break; }
+                let at = (crate::rng::hash(m.who, tick as u64, j as u64, 0xfea2) % pool.len() as u64) as usize;
+                drawn.push(pool.remove(at));
+            }
+            drawn.sort_unstable();
+            cues = drawn;
+        }
+        if !cues.is_empty() {
+            let ep = m.episodes.last_mut().unwrap();
+            let top = ep.ws.iter().map(|w| w.1).max().unwrap_or(1000).max(1);
+            for &c in cues.iter().chain(std::iter::once(&danger)) { if !ep.ws.iter().any(|w| w.0 == c) { ep.ws.push((c, top)); } }
+            for &c in &cues {
+                if m.store.find(c, danger, crate::graph::lt::FEELS).is_none() { m.store.add_link(c, danger, crate::graph::lt::FEELS, 0, 0); x.formed += 1; }
+                x.credited += 1;
+                match x.cues.binary_search_by_key(&c, |q| q.0) { Ok(j) => x.cues[j].1 = x.cues[j].1.saturating_add(1), Err(j) => x.cues.insert(j, (c, 1)) }
+            }
+        }
+    }
+    if matches!(m.last.action, Some(Action::Flee { .. })) && !x.cues.is_empty()
+        && now.iter().any(|&(n, _)| x.cues.binary_search_by_key(&n, |q| q.0).is_ok() && m.store.find(n, danger, crate::graph::lt::FEELS).is_some_and(|k| m.store.link(k).w() > 0)) {
+        x.flights += 1;
+    }
+}
+
+/// Note 16 (`bfire`, `bfasting`; brief 21 D3, 12.29, 12.46): the seeded beliefs' links in this
+/// mind (source, target, type), whether it holds them or not. **belief-fire**: the evening and the
+/// night bring the camp (the village's fire) and company ("a person") to mind, and company brings
+/// comfort (the camp already does, in every mind, from founding). **belief-fast**: the three
+/// daytime parts of the day bring food to mind with a bad feeling (the link's valence).
+pub fn belief_links(p: &Person, fire: bool, fast: bool) -> Vec<(u32, u32, u8)> {
+    use crate::graph::lt;
+    use crate::people::api::{EVENING, NIGHT_TOD};
+    let ids = &p.ids;
+    let mut v = vec![];
+    if fire {
+        let camp = p.lex.iter().find(|l| l.0 == pw::CAMP).map(|l| l.1);
+        for t in [ids.tod[EVENING], ids.tod[NIGHT_TOD]] {
+            if let Some(c) = camp { v.push((t, c, lt::ASSOC)); }
+            v.push((t, ids.person, lt::ASSOC));
+        }
+        v.push((ids.person, ids.comfort, lt::ASSOC));
+    }
+    if fast { for k in [1, 2, 3] { v.push((ids.tod[k], ids.food, lt::ASSOC)); } }
+    v
+}
+
 impl Villager {
     pub fn state_hash(&self) -> u64 {
         let mut h = crate::rng::StateHasher::new(self.p.m.who);
@@ -1390,6 +1526,7 @@ impl Villager {
         self.ext4.hash(&mut h);
         self.ext5.hash(&mut h);
         self.ext6.hash(&mut h);
+        self.ext7.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

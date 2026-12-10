@@ -2614,6 +2614,33 @@ impl<S: Store> Mind<S> {
         (faded, n)
     }
 
+    /// Long-sims note 16 (seeded beliefs, 12.46): a night's forgetting of the named links (source,
+    /// target, type) by `fade_own`'s own rule (its rate for the link's type, the same rounding, and
+    /// removal below `PRUNE_BELOW` with no fast trace), for links `fade_own` passes over as founding
+    /// knowledge: a seeded belief is learnt structure, so it fades with disuse like any learnt link.
+    /// A link not there (never seeded, or already let go) is skipped. Returns (faded, removed).
+    pub fn fade_links(&mut self, links: &[(u32, u32, u8)]) -> (u32, u32) {
+        let (mut faded, mut gone) = (0, vec![]);
+        for &(u, v, ty) in links {
+            let Some(k) = self.store.find(u, v, ty) else { continue };
+            if crate::graph::link_pos(k) < self.store.base_degree(u) { continue; }
+            let l = self.store.link(k);
+            let r = self.cfg.own_fade[ty as usize] as i64;
+            if r == 0 { continue; }
+            if l.slow <= 0 { if l.slow < PRUNE_BELOW && l.fast == 0 { gone.push(k); } continue; }
+            let num = l.slow as i64 * r;
+            let d = num / 1000 + ((hash(self.who, self.nights as u64, l.key, 0xfade) % 1000) < (num % 1000) as u64) as i64;
+            let w = (l.slow as i64 - d).max(0);
+            self.store.set_slow(l.key, w as i16);
+            faded += 1;
+            if w < PRUNE_BELOW as i64 && l.fast == 0 { gone.push(l.key); }
+        }
+        let n = gone.len() as u32;
+        gone.sort_unstable();
+        for k in gone.into_iter().rev() { self.store.remove_link(k); }
+        (faded, n)
+    }
+
     pub fn fast_total(&self) -> i64 { self.store.fast_total() }
     pub fn link_of(&self, u: u32, v: u32, ty: u8) -> Option<LinkKey> { self.store.find(u, v, ty) }
     /// (slow, fast) of the strongest link u → v of any type.
