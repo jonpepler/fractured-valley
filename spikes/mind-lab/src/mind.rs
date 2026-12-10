@@ -431,8 +431,25 @@ pub const REST_YIELD_FROM: i32 = 600;
 ///   between them as it does any episode's (one pending guilt episode per such set of nodes; a
 ///   second meal adds to it, up to 1000).
 /// Out: `disgust` this think, and `outcome` (`FAST_*`).
+///
+/// Long-sims note 18 (12.48, `fast3`; on only with `v3`), **the same mechanism rebuilt**, labelled
+/// as a new mind mechanism where it adds a rule:
+/// - **The fasting time is a node in the mind** (`time`), cued by the layer that feeds the mind as
+///   the light cues the parts of the day. In place of `season`, disgust is felt only while it is on
+///   the mind (in the workspace, or active past `OPTION_AT`).
+/// - **Disgust reads only the belief's own links** (food → `day`, the three daytime parts of the day).
+/// - **Their feeling is learnable** (`Mind::replay`): replay moves it as it moves a feeling with an
+///   anchored end, but only from an episode that holds the fasting time; one without it leaves
+///   these links alone, weight and feeling. Guilt's episode holds it and feels worse than the
+///   links do now (so it deepens them); the layer adds good episodes (a meal by day in the fasting
+///   time, or a liked person seen eating then, with no harm following) that soften them.
+/// - **Use out of the fasting time doesn't feed them** (`Mind::hebbian`): co-activation writes
+///   them no weight unless the fasting time is on the mind.
+/// Out (for measures): `time_act`, the node's activation at the think, and `time_sal`, its
+/// salience if on the mind (else 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Fast { pub on: bool, pub season: bool, pub disgust: i32, pub outcome: u8 }
+pub struct Fast { pub on: bool, pub season: bool, pub disgust: i32, pub outcome: u8,
+    pub v3: bool, pub time: u32, pub day: [u32; 3], pub time_act: i32, pub time_sal: i32 }
 /// `Fast::outcome`: food in reach this think was refused for disgust; eaten with hunger
 /// outweighing it; eaten because the need was desperate (hunger overrode it). 0: no food in reach
 /// was weighed against disgust.
@@ -1026,7 +1043,7 @@ impl<S: Store> Mind<S> {
     /// Note 17: the node food is (the second appetite's object with two appetites, else the one).
     pub fn food_node(&self) -> u32 { if self.roles.hunger2 == u32::MAX { self.roles.food } else { self.roles.food2 } }
     /// Note 17: is a thing of this kind food (not water, with two appetites)?
-    fn is_food(&self, k: u8) -> bool { self.kinds[k as usize].edible && (self.roles.hunger2 == u32::MAX || self.concept(k) != self.roles.food) }
+    pub fn is_food(&self, k: u8) -> bool { self.kinds[k as usize].edible && (self.roles.hunger2 == u32::MAX || self.concept(k) != self.roles.food) }
     /// Note 17 (`Fast`), a new mind mechanism: the disgust the thought of food carries now (0..1000):
     /// over food's associations that feel bad to nodes on the mind (in the workspace, or active past
     /// `OPTION_AT`, as stage 5 reads "on the mind"), weight × bad feeling × the target's salience,
@@ -1052,17 +1069,49 @@ impl<S: Store> Mind<S> {
         let food = self.food_node();
         if d <= 0 || food == u32::MAX { return; }
         let mut nodes: Vec<(u32, i32)> = vec![(food, st.act[food as usize].max(1))];
+        // (Note 18, `v3`: the belief's own links only.)
         for l in self.store.links_vec(food) {
+            if self.fast.v3 && !self.fast.day.contains(&l.to) { continue; }
             if l.ty == lt::ASSOC && l.lval < 0 && (ws.contains(&l.to) || st.act[l.to as usize] >= OPTION_AT) && !nodes.iter().any(|x| x.0 == l.to) { nodes.push((l.to, st.act[l.to as usize].max(1))); }
         }
         if nodes.len() < 2 { return; }
+        // (Note 18, `v3`: guilt holds the fasting time and feels as bad as a feeling can (-1000),
+        // as strongly as the disgust felt (its arousal): its replay deepens the links' bad feeling.
+        // Note 17's `-d` was never worse than the links, so with a learnable feeling it would have
+        // softened them.)
+        let valence = if self.fast.v3 { nodes.push((self.fast.time, st.act[self.fast.time as usize].max(1))); -1000 } else { -d };
         let same = |e: &Episode| e.place.is_none() && e.valence < 0 && e.ws.len() == nodes.len() && nodes.iter().all(|x| e.ws.iter().any(|y| y.0 == x.0));
         if let Some(e) = self.episodes.iter_mut().find(|e| same(e)) {
-            e.arousal = (e.arousal + d).min(1000); e.valence = e.valence.min(-d); e.tick = tick;
+            e.arousal = (e.arousal + d).min(1000); e.valence = e.valence.min(valence); e.tick = tick;
             return;
         }
-        self.episodes.push(Episode { tick, place: None, ws: nodes, valence: -d, arousal: d });
+        self.episodes.push(Episode { tick, place: None, ws: nodes, valence, arousal: d });
         if self.episodes.len() > 32 { self.episodes.remove(0); }
+    }
+    /// Note 18 (`Fast::v3`): is u → v one of the belief's own links (food → a daytime part of the day)?
+    #[inline] pub fn fast3_link(&self, u: u32, v: u32) -> bool { self.fast.v3 && u == self.food_node() && self.fast.day.contains(&v) }
+    /// Note 18 (`Fast::v3`): how strongly the fasting time is on the mind: its salience (0..1000)
+    /// if it is on it (in the workspace, or active past `OPTION_AT`), else 0.
+    pub fn time_on(&self, st: &Activation, ws: &[u32]) -> i64 {
+        let t = self.fast.time;
+        if !self.fast.v3 || t as usize >= st.act.len() || !(ws.contains(&t) || st.act[t as usize] >= OPTION_AT) { return 0; }
+        let top = ws.first().map(|&n| st.act[n as usize]).unwrap_or(1).max(1);
+        Self::salience(st.act[t as usize], top).max(1)
+    }
+    /// Note 18 (`Fast::v3`), a new mind mechanism: disgust from the belief's own links only, felt
+    /// while the fasting time is on the mind (how strongly it is doesn't scale it: tried, it
+    /// weakened disgust by about 60% at the landmark's cue alone).
+    fn disgust3(&self, st: &Activation, ws: &[u32]) -> i32 {
+        let food = self.food_node();
+        let ton = self.time_on(st, ws);
+        if food == u32::MAX || ton == 0 { return 0; }
+        let top = ws.first().map(|&n| st.act[n as usize]).unwrap_or(1).max(1);
+        let mut d = 0i64;
+        for l in self.store.links_vec(food) {
+            if l.ty != lt::ASSOC || l.lval >= 0 || !self.fast.day.contains(&l.to) || !(ws.contains(&l.to) || st.act[l.to as usize] >= OPTION_AT) { continue; }
+            d += l.w().max(0) as i64 * -(l.lval as i64) / 1000 * Self::salience(st.act[l.to as usize], top) / 1000;
+        }
+        d.min(1000) as i32
     }
     fn tk(&self, n: u32) -> u64 { tie(&self.store, &self.params, n) }
 
@@ -1789,7 +1838,11 @@ impl<S: Store> Mind<S> {
         let mut offer_won: (Option<u32>, Option<(i32, i32)>) = (None, None);
         if self.cfg.empty_memory { self.note_empties(s); }
         // (Note 17, `Fast`: the disgust the thought of food carries now, in the fasting season.)
-        if self.fast.on { self.fast.disgust = if self.fast.season { self.disgust(st, &ws) } else { 0 }; self.fast.outcome = 0; }
+        if self.fast.on {
+            self.fast.disgust = if self.fast.v3 { self.disgust3(st, &ws) } else if self.fast.season { self.disgust(st, &ws) } else { 0 }; self.fast.outcome = 0;
+            // (Note 18, `v3`: the fasting time's node, for measures.)
+            if self.fast.v3 { self.fast.time_act = st.act.get(self.fast.time as usize).copied().unwrap_or(0); self.fast.time_sal = self.time_on(st, &ws) as i32; }
+        }
         let mut fast_out = 0u8;
         let (action, why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won, &mut fast_out) };
         // (Note 17: eating while disgust is felt leaves guilt.)
@@ -1884,6 +1937,11 @@ impl<S: Store> Mind<S> {
             let anch_u = self.store.tags(u) & tag::ANCHORED != 0;
             for l in self.store.links_vec(u) {
                 if !nodes.iter().any(|x| x.0 == l.to) { continue; }
+                // Note 18 (`Fast::v3`), a new mind mechanism: the belief's own links learn only
+                // from an episode of the fasting time (one that holds its node), and then their
+                // feeling moves too, as one with an anchored end does.
+                let belief = self.fast3_link(u, l.to);
+                if belief && !nodes.iter().any(|x| x.0 == self.fast.time) { continue; }
                 // Stage 5 (`food_contingent`): replay doesn't teach a place a food either; only
                 // seeing the food there does (through the day's fast weights).
                 if self.cfg.food_contingent && { let (tu, tv) = (self.store.tags(u), self.store.tags(l.to)); (tu & tag::PLACE != 0 && tv & tag::FOOD != 0) || (tv & tag::PLACE != 0 && tu & tag::FOOD != 0) } { continue; }
@@ -1896,7 +1954,7 @@ impl<S: Store> Mind<S> {
                     continue;
                 }
                 self.write_slow(l.key, l.slow as i64 + s / 6);
-                if anch_u || self.store.tags(l.to) & tag::ANCHORED != 0 {
+                if anch_u || self.store.tags(l.to) & tag::ANCHORED != 0 || belief {
                     let lv = l.lval as i64;
                     self.store.set_lval(l.key, (lv + (ep.valence as i64 - lv) * s / 1000 / 4) as i16);
                 }
@@ -2446,6 +2504,9 @@ impl<S: Store> Mind<S> {
                 if self.cfg.protect_social && self.is_rel(u, v) { continue; }
                 // (Review: a record of what was said to whom is written only by saying it.)
                 if l.ty == lt::TOLD { continue; }
+                // (Note 18, `Fast::v3`: use feeds the belief's own links only while the fasting
+                // time is on the mind.)
+                if self.fast3_link(u, v) && self.time_on(st, ws) == 0 { continue; }
                 let place = |n: u32| self.store.tags(n) & tag::PLACE != 0;
                 if (place(u) && Some(u) != here) || (place(v) && Some(v) != here) { continue; }
                 // Stage 5 (`food_contingent`): a place learns a link to a food only while that food

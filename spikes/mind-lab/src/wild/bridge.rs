@@ -216,7 +216,12 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// mind mechanism) are on, and the seeded links (`fast2_links`) fade each night as learnt links
     /// do. `fast_now`: the season percept (`sim::fast_season`, a calendar cue), set each tick by the
     /// run from the world's day of the year.
-    pub fast2: bool, pub fast_now: bool }
+    pub fast2: bool, pub fast_now: bool,
+    /// Note 18 (`fast3`; 12.48): belief-fast3 (`mind::Fast::v3`). The fasting time is a node in
+    /// each mind (`MentalExt9::time`), cued by the world's landmark while `fast_now` (scaffolding)
+    /// and by others seen fasting; the belief's feeling is learnt (`fast3_before`, `fast3_after`,
+    /// `fast3_night`).
+    pub fast3: bool }
 /// Note 15 (`carry2`): the village's own store is the known store within this many metres of home
 /// in the mind's map (stores stand at the hut).
 pub const HOME_STORE: i64 = 2 * CELL;
@@ -350,6 +355,49 @@ impl Hash for MentalExt8 {
         0xa8u8.hash(h); self.weighed.hash(h); self.refused.hash(h); self.outweighed.hash(h); self.desperate.hash(h); self.ate.hash(h);
     }
 }
+/// Long-sims note 18 (`fast3`; 12.48): belief-fast3's state (default, and hashing nothing, in other
+/// modes). In the mind's terms:
+/// - `time`: the node "the fasting time" in this mind (added at founding to every mind);
+/// - `held`: this person holds the belief by origin (a founder seeded with it, or born of a mother
+///   who held its links), for measures;
+/// - `fasting`: at the last think, food in reach was left for disgust by day (what others see:
+///   someone by food, not eating it);
+/// - `harmed`: a harm felt since the last night (a rise in pain of `HARM_RISE`);
+/// - `used`: the belief's links (morning, midday, afternoon) used out of the fasting time today
+///   (both ends in the workspace with the fasting time off the mind): they are held that night,
+///   not faded (`fast3_night`);
+/// - `relief`: pending, a meal eaten by day in the fasting time (its arousal, per part of the day);
+/// - `seen`: pending, liked people seen eating by day in the fasting time (person node, parts of the
+///   day as bits, warmth, arousal), sorted by node.
+/// Measures (never read by a mind): episodes stored (`n_relief`, `n_seen`, `n_guilt`), and the
+/// fasting time's activation summed over thinks (`tact`) and the thinks (`tn`), each by [out of the
+/// world's fasting window, in it] × [not by day, by day], with thinks it was on the mind (`ton`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt9 { pub time: u32, pub held: bool, pub fasting: bool, pub harmed: bool, pub used: u8, pub relief: [i32; 3], pub seen: Vec<(u32, u8, i32, i32)>,
+    pub n_relief: u32, pub n_seen: u32, pub n_guilt: u32, pub tact: [[u64; 2]; 2], pub tn: [[u32; 2]; 2], pub ton: [[u32; 2]; 2] }
+impl Hash for MentalExt9 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt9::default() { return; }
+        0xa9u8.hash(h); self.time.hash(h); self.held.hash(h); self.fasting.hash(h); self.harmed.hash(h); self.used.hash(h); self.relief.hash(h);
+        (self.seen.len() as u64).hash(h); for x in &self.seen { x.hash(h); }
+        self.n_relief.hash(h); self.n_seen.hash(h); self.n_guilt.hash(h); self.tact.hash(h); self.tn.hash(h); self.ton.hash(h);
+    }
+}
+/// Note 18, **the world's fasting landmark (scaffolding)**: in the fasting window each think is
+/// cued with the fasting time at this strength, as the light cues the part of the day (`TOD_CUE`).
+/// It stands for a shared calendar sign (a moon, a day count) that the stand-in world doesn't model.
+pub const TIME_CUE: i32 = crate::people::api::TOD_CUE;
+/// Note 18: each other person in sight seen fasting by day (`MentalExt9::fasting`) cues the fasting
+/// time by this much, up to `SHARED_MAX` people: the time is partly an agreement between people.
+pub const SHARED_CUE: i32 = 150;
+pub const SHARED_MAX: i32 = 3;
+/// Note 18: the arousal a liked person seen eating by day adds to the pending episode (per think
+/// it is seen), and a meal by day in the fasting time with no harm following (per meal), each
+/// episode up to 1000; and that meal's good feeling (a meal that did no harm).
+pub const SEEN_AROUSAL: i32 = 100;
+pub const RELIEF_AROUSAL: i32 = 100;
+pub const RELIEF_VAL: i32 = 300;
+
 /// `fear`: a felt harm is a rise in pain of at least this much at one think (the mind's own bar
 /// for storing an episode on pain, `mind::Mind::step`).
 pub const HARM_RISE: i32 = 200;
@@ -473,7 +521,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// Note 16's added state (`MentalExt7`: cue-keyed fear).
     pub ext7: MentalExt7,
     /// Note 17's added state (`MentalExt8`: disgust and guilt).
-    pub ext8: MentalExt8 }
+    pub ext8: MentalExt8,
+    /// Note 18's added state (`MentalExt9`: belief-fast3).
+    pub ext9: MentalExt9 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -773,7 +823,14 @@ pub const NIGHT_WALK_MAX: u64 = 60 * CELL as u64;
 
 /// One perception update: take in the feed and, if the schedule calls for it, think. Returns the
 /// body's new act (`None`: carry on with what it is doing).
-pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
+pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> { step_with(v, f, cfg, &[]) }
+/// Note 18 (`fast3`): bit of `step_with`'s `social`, per body: it ate this tick.
+pub const SOC_ATE: u8 = 1;
+/// ... and it was fasting at its last think (`MentalExt9::fasting`).
+pub const SOC_FASTING: u8 = 2;
+/// `step`, with what others are seen doing (`fast3`: per body, `SOC_*` bits, read only for people
+/// this mind has in view; empty otherwise).
+pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> Option<Do> {
     if v.mental.dead { return None; }
     let why = take_in_with(v, f, cfg.touch, cfg.shore5, cfg.fear > 0);
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
@@ -797,11 +854,14 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
         if slept >= 3 * 3600 {
             SENSED_LIGHT.with(|c| c.set(Some(light)));
             let s: Sense = v.scene.sense(v.p.i, true);
+            if cfg.fast3 { fast3_set(v); fast3_episodes(v); }
             v.p.night(&s);
             // (Note 16: seeded beliefs fade with disuse, as learnt links do.)
             if cfg.bfire || cfg.bfasting { let l = belief_links(&v.p, cfg.bfire, cfg.bfasting); v.p.m.fade_links(&l); }
             // (Note 17: and belief-fast2's.)
             if cfg.fast2 { let l = fast2_links(&v.p); v.p.m.fade_links(&l); }
+            // (Note 18: belief-fast3's night.)
+            if cfg.fast3 { fast3_night(v); }
             SENSED_LIGHT.with(|c| c.set(None));
             v.mental.stats.nights += 1;
         }
@@ -884,9 +944,13 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     let fear_pre = (cfg.fear > 0).then(|| (v.p.m.prev_pain, v.p.m.last.percepts.iter().map(|p| (p.node, p.kind)).collect::<Vec<_>>()));
     // (Note 17, `fast2`: the season percept, for disgust and guilt.)
     if cfg.fast2 { v.p.m.fast = crate::mind::Fast { on: true, season: cfg.fast_now, ..Default::default() }; }
+    // (Note 18, `fast3`: the fasting time cued, from the landmark and from others seen fasting.)
+    let pain3 = v.p.m.prev_pain;
+    if cfg.fast3 { fast3_before(v, cfg.fast_now, social, tod); }
     let deed = crate::village::life::think(&mut v.p, &v.scene);
     if let Some((pain0, before)) = fear_pre { fear_learn(v, cfg.fear, pain0, &before, tick); }
-    if cfg.fast2 {
+    if cfg.fast3 { fast3_after(v, cfg.fast_now, social, tod, pain3); }
+    if cfg.fast2 || cfg.fast3 {
         let f = std::mem::take(&mut v.p.m.fast);
         let x = &mut v.ext8;
         let d = crate::wild::sim::by_day(tod as usize) as usize;
@@ -1559,6 +1623,130 @@ pub fn fast2_links(p: &Person) -> Vec<(u32, u32, u8)> {
     [1, 2, 3].iter().map(|&k| (p.ids.food, p.ids.tod[k], lt::ASSOC)).collect()
 }
 
+/// Note 18 (`fast3`; 12.48): belief-fast3's links in this mind (source, target, type), whether it
+/// holds them or not: as belief-fast2's (`fast2_links`), food → morning, midday, afternoon.
+pub fn fast3_links(p: &Person) -> Vec<(u32, u32, u8)> { fast2_links(p) }
+/// Note 18: does this mind hold belief-fast3 now (a link of it with a bad feeling)?
+pub fn fast3_holds(p: &Person) -> bool {
+    fast3_links(p).iter().any(|&(u, w, t)| p.m.store.find(u, w, t).is_some_and(|k| p.m.store.link(k).lval < 0))
+}
+/// Note 18: the mind's `Fast` for belief-fast3 (set before a think or a night; transient).
+pub fn fast3_set(v: &mut Villager) {
+    let ids = v.p.ids;
+    v.p.m.fast = crate::mind::Fast { on: true, v3: true, time: v.ext9.time, day: [ids.tod[1], ids.tod[2], ids.tod[3]], ..Default::default() };
+}
+/// Others in view now, by person index (people this mind sees, by their faces).
+fn in_view(v: &Villager) -> Vec<usize> {
+    let m = &v.mental;
+    let mut out: Vec<usize> = m.known.iter().filter(|k| k.view && k.look.stuff == Stuff::Skin && k.look.face != 0).filter_map(|k| m.who(k.look.face)).filter(|&j| j != v.p.i).collect();
+    out.sort_unstable(); out.dedup();
+    out
+}
+/// Note 18 (`fast3`), before a think: `Fast` set, and the fasting time cued: by the world's
+/// landmark in the fasting window (`TIME_CUE`, scaffolding), and by each other person in view seen
+/// fasting at their last think (`SHARED_CUE`, up to `SHARED_MAX`).
+pub fn fast3_before(v: &mut Villager, window: bool, social: &[u8], tod: u8) {
+    fast3_set(v);
+    let t = v.ext9.time;
+    let mut cue = if window { TIME_CUE } else { 0 };
+    if crate::wild::sim::by_day(tod as usize) && !social.is_empty() {
+        let n = in_view(v).into_iter().filter(|&j| social.get(j).is_some_and(|&b| b & SOC_FASTING != 0)).count() as i32;
+        cue += SHARED_CUE * n.min(SHARED_MAX);
+    }
+    if cue > 0 { if let Some(s5) = v.p.s5.as_mut() { s5.cues.push((t, cue)); } }
+}
+/// Note 18 (`fast3`), after a think: what others can see (fasting), a harm felt, the belief's links
+/// used out of the fasting time, a meal by day in the fasting time, liked people seen eating by day
+/// in it; and the measures.
+pub fn fast3_after(v: &mut Villager, window: bool, social: &[u8], tod: u8, pain0: i32) {
+    let f = v.p.m.fast;
+    let day = crate::wild::sim::by_day(tod as usize);
+    let i = v.p.i;
+    let x = &mut v.ext9;
+    let (w, d) = (window as usize, day as usize);
+    x.tact[w][d] += f.time_act.max(0) as u64; x.tn[w][d] += 1;
+    if f.time_sal > 0 { x.ton[w][d] += 1; }
+    x.fasting = day && f.outcome == crate::mind::FAST_REFUSED;
+    if v.scene.people.get(i).is_some_and(|q| q.pain - pain0 >= HARM_RISE) { x.harmed = true; }
+    if matches!(f.outcome, crate::mind::FAST_OUTWEIGHED | crate::mind::FAST_DESPERATE) { x.n_guilt += 1; }
+    let m = &v.p.m;
+    let food = m.food_node();
+    let ws = &m.last.ws;
+    let k = tod as usize;
+    // (The belief's links in use with the fasting time off the mind: held tonight, not faded.)
+    if f.time_sal == 0 && ws.contains(&food) { for (b, &n) in f.day.iter().enumerate() { if ws.contains(&n) { x.used |= 1 << b; } } }
+    if !day || f.time_sal == 0 || !fast3_holds(&v.p) { return; }
+    // (A meal by day in the fasting time, chosen at this think with no disgust felt: guilt is
+    // something bad following, so a meal eaten despite disgust doesn't count.)
+    if f.outcome == 0 && matches!(m.last.action, Some(crate::mind::Action::Eat { entity }) if m.last.percepts.iter().any(|p| p.entity == entity && m.is_food(p.kind))) {
+        let r = &mut v.ext9.relief[k - 1]; *r = (*r + RELIEF_AROUSAL).min(1000);
+    }
+    // (Liked people in view who ate this tick.)
+    if social.is_empty() { return; }
+    let eating: Vec<usize> = in_view(v).into_iter().filter(|&j| social.get(j).is_some_and(|&b| b & SOC_ATE != 0)).collect();
+    fast3_saw(v, &eating, tod);
+}
+/// Note 18 (`fast3`): people (by index) seen eating by day (`tod`, the part of the day by the
+/// light) in the fasting time: each one liked (warmth above 0) joins the pending episode.
+pub fn fast3_saw(v: &mut Villager, eating: &[usize], tod: u8) {
+    let k = tod as usize;
+    if !(1..=3).contains(&k) { return; }
+    for &j in eating {
+        let Some(&pn) = v.p.pnode.get(j) else { continue };
+        if pn == u32::MAX { continue; }
+        let warm = { use crate::think::Form as _; v.p.m.store.val(pn) as i32 };
+        if warm <= 0 { continue; }
+        let s = &mut v.ext9.seen;
+        match s.binary_search_by_key(&pn, |e| e.0) {
+            Ok(q) => { s[q].1 |= 1 << (k - 1); s[q].2 = warm; s[q].3 = (s[q].3 + SEEN_AROUSAL).min(1000); }
+            Err(q) => s.insert(q, (pn, 1 << (k - 1), warm, SEEN_AROUSAL)),
+        }
+    }
+}
+/// Note 18 (`fast3`), before a night's sleep: the day's pending good episodes, unless a harm
+/// followed: a meal by day in the fasting time ({food, the parts of the day, the fasting time}, a
+/// good feeling of `RELIEF_VAL`), and liked people seen eating by day in it ({food, the parts of
+/// the day, the fasting time, those people}, valued by warmth, weighted by how much each was
+/// seen). Each is one ordinary episode, which the night's replay plays as any other.
+pub fn fast3_episodes(v: &mut Villager) {
+    let x = &mut v.ext9;
+    let (relief, seen) = (std::mem::take(&mut x.relief), std::mem::take(&mut x.seen));
+    let harmed = std::mem::take(&mut x.harmed);
+    if harmed { return; }
+    let m = &mut v.p.m;
+    let (food, t, day, tick) = (m.food_node(), m.fast.time, m.fast.day, m.last_think.unwrap_or(0));
+    let push = |m: &mut crate::mind::Mind, ws: Vec<(u32, i32)>, valence: i32, arousal: i32| {
+        m.episodes.push(crate::mind::Episode { tick, place: None, ws, valence, arousal });
+        if m.episodes.len() > 32 { m.episodes.remove(0); }
+    };
+    let ra: i32 = relief.iter().sum();
+    if ra > 0 {
+        let mut ws = vec![(food, 1000), (t, 1000)];
+        for (b, &r) in relief.iter().enumerate() { if r > 0 { ws.push((day[b], 1000)); } }
+        push(m, ws, RELIEF_VAL, ra.min(1000));
+        x.n_relief += 1;
+    }
+    if !seen.is_empty() {
+        let mut ws = vec![(food, 1000), (t, 1000)];
+        let bits = seen.iter().fold(0u8, |a, e| a | e.1);
+        for (b, &n) in day.iter().enumerate() { if bits & (1 << b) != 0 { ws.push((n, 1000)); } }
+        let a: i64 = seen.iter().map(|e| e.3 as i64).sum();
+        let val = seen.iter().map(|e| e.2 as i64 * e.3 as i64).sum::<i64>() / a.max(1);
+        for e in &seen { ws.push((e.0, e.2.clamp(1, 1000))); }
+        push(m, ws, val as i32, a.min(1000) as i32);
+        x.n_seen += 1;
+    }
+}
+/// Note 18 (`fast3`), after a night's sleep: the belief's links fade as learnt links do
+/// (`mind::Mind::fade_links`), except those used out of the fasting time that day, which are held
+/// (use keeps them, but out of the fasting time it doesn't feed them).
+pub fn fast3_night(v: &mut Villager) {
+    let used = std::mem::take(&mut v.ext9.used);
+    let l: Vec<(u32, u32, u8)> = fast3_links(&v.p).into_iter().enumerate().filter(|(b, _)| used & (1 << b) == 0).map(|x| x.1).collect();
+    v.p.m.fade_links(&l);
+    v.p.m.fast = crate::mind::Fast::default();
+}
+
 impl Villager {
     pub fn state_hash(&self) -> u64 {
         let mut h = crate::rng::StateHasher::new(self.p.m.who);
@@ -1572,6 +1760,7 @@ impl Villager {
         self.ext6.hash(&mut h);
         self.ext7.hash(&mut h);
         self.ext8.hash(&mut h);
+        self.ext9.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

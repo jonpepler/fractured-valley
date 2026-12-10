@@ -55,6 +55,9 @@ fn trial16_modes() -> [String; 5] { let b = &r12_modes()[0]; [format!("{b}+fear"
 /// same with the fasting season from day 0 (the small world's runs are shorter than the time to
 /// the season's start, day 60).
 fn trial17_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+fast2"), format!("{b}+fear+bfire+fast2"), format!("{b}+fast2+fastfrom0"), format!("{b}+fear+bfire+fast2+fastfrom0")] }
+/// Note 18's arms on R12 in the small world: T3-fast3, T3-all3 and T3-fast3mix, each with the
+/// fasting time from day 0 (as note 17's), and T3-fast3 as it is (the window not reached).
+fn trial18_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+fast3+fastfrom0"), format!("{b}+fear+bfire+fast3+fastfrom0"), format!("{b}+fast3+fastmix+fastfrom0"), format!("{b}+fast3")] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -130,6 +133,11 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-all2"), format!("{}+fear+bfire+fast2", x("R12")));
     { let s = fv_mind_lab::wild::sim::Setup::of("fast2"); assert!(s.fast2 && s.bridge.fast2 && !s.bfasting && s.fast_from == fv_mind_lab::wild::sim::FAST_FROM); }
     assert_eq!(fv_mind_lab::wild::sim::Setup::of("fast2+fastfrom0").fast_from, 0);
+    // Note 18's arms (belief-fast3); T3-fast2 and T3-all2 keep their meaning (above).
+    assert_eq!(x("T3-fast3"), format!("{}+fast3", x("R12")));
+    assert_eq!(x("T3-all3"), format!("{}+fear+bfire+fast3", x("R12")));
+    assert_eq!(x("T3-fast3mix"), format!("{}+fast3+fastmix", x("R12")));
+    { let s = fv_mind_lab::wild::sim::Setup::of("fast3+fastmix"); assert!(s.fast3 && s.bridge.fast3 && s.mix && !s.fast2 && !s.bridge.fast2 && s.uses17() && s.uses18()); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -307,6 +315,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(trial3_modes());
     ms.extend(trial16_modes());
     ms.extend(trial17_modes());
+    ms.extend(trial18_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -338,6 +347,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(trial3_modes());
     modes.extend(trial16_modes());
     modes.extend(trial17_modes());
+    modes.extend(trial18_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -396,7 +406,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -586,7 +596,20 @@ fn pinned() {
         assert_ne!(p[50 + k].1, p[40].1, "{what} is hashed when on");
         assert_eq!(p[50 + k].1, pin, "note 17 {what} pin");
     }
+    // Note 18's part (on R12), hashed when on, its window and mixed village too; the arms pinned.
+    assert_ne!(run(&format!("{r12}+fast3")), run(&r12), "fast3 is hashed when on");
+    assert_ne!(run(&format!("{r12}+fast3+fastfrom0")), run(&format!("{r12}+fast3")), "the fasting window is felt");
+    assert_ne!(run(&format!("{r12}+fast3+fastmix")), run(&format!("{r12}+fast3")), "the mixed village is hashed");
+    for (k, (pin, what)) in [(PIN_T3_FAST3, "T3-fast3"), (PIN_T3_ALL3, "T3-all3"), (PIN_T3_FAST3_IN, "T3-fast3 in the window"), (PIN_T3_FAST3MIX_IN, "T3-fast3mix in the window")].into_iter().enumerate() {
+        assert_ne!(p[53 + k].1, p[40].1, "{what} is hashed when on");
+        assert_ne!(p[53 + k].1, p[50 + k.min(2)].1, "{what} differs from note 17's");
+        assert_eq!(p[53 + k].1, pin, "note 18 {what} pin");
+    }
 }
+const PIN_T3_FAST3: u64 = 0x9ad489bc13333c49;
+const PIN_T3_ALL3: u64 = 0x2dcf227ddb353539;
+const PIN_T3_FAST3_IN: u64 = 0xc5fe4554911624d5;
+const PIN_T3_FAST3MIX_IN: u64 = 0xe9bfb3293c08dae6;
 const PIN_T3_FAST2: u64 = 0x8f18103f4ff096ce;
 const PIN_T3_ALL2: u64 = 0x4b75a16addb81850;
 const PIN_T3_FAST2_IN: u64 = 0x2e8422c03a1a9df2;
@@ -1809,4 +1832,194 @@ fn belief_fast2_disgust_stops_eating_by_day_in_season_and_guilt_strengthens_it()
     println!("small world, a day in season (not by day, by day): weighed {:?}, refused {:?}, outweighed {:?}, desperate {:?}; kJ by day in season {}", r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.weighed[0], a[1] + v.ext8.weighed[1]]), r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.refused[0], a[1] + v.ext8.refused[1]]), r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.outweighed[0], a[1] + v.ext8.outweighed[1]]), r.folk.iter().fold([0; 2], |a, v| [a[0] + v.ext8.desperate[0], a[1] + v.ext8.desperate[1]]), tot(&|x| x.ate[1][1]));
     assert!(tot(&|x| (x.weighed[0] + x.weighed[1]) as u64) > 0);
     assert_eq!(tot(&|x| x.ate[0][0] + x.ate[0][1]), 0, "a day in season");
+}
+
+/// Note 18 (`fast3`; 12.48): belief-fast3. Every mind holds "the fasting time" as a node of its
+/// own; believers hold food → morning, midday and afternoon with a bad feeling. Disgust reads only
+/// those links, felt while the fasting time is on the mind. Their feeling is learnt: guilt deepens
+/// it; a meal by day in the fasting time with nothing bad following softens it, and so does a liked
+/// person seen eating by day then. Out of the fasting time, use neither feeds nor fades them, and
+/// episodes without the fasting time leave them alone. A mind without the belief is unchanged.
+#[test]
+fn belief_fast3_is_learnt_in_the_fasting_time_and_lost_through_others() {
+    use fv_mind_lab::graph::lt;
+    use fv_mind_lab::mind::{Action, Episode, Fast, Seen, FAST_OUTWEIGHED, FAST_REFUSED};
+    use fv_mind_lab::people::world::Kind;
+    use fv_mind_lab::store::Store;
+    use fv_mind_lab::wild::bridge::{fast3_after, fast3_episodes, fast3_holds, fast3_links, fast3_night, fast3_saw, fast3_set, Villager};
+    use fv_mind_lab::wild::sim::fast3_villages;
+    use fv_mind_lab::think::Form;
+    let s = small(&trial18_modes()[2]);
+    // (The small world founds two villages: one seeded, and with `fastmix` the other mixed.)
+    let nv = s.sizes.len();
+    let kinds = fast3_villages(3, nv, true);
+    assert_eq!(kinds.iter().filter(|&&k| k == 1).count(), nv / 2);
+    assert_eq!(kinds.iter().filter(|&&k| k == 2).count(), 1, "one mixed village");
+    assert_eq!(fast3_villages(3, nv, false), kinds.iter().map(|&k| (k == 1) as u8).collect::<Vec<_>>(), "the pure villages are belief-fast's half");
+    assert_eq!(fast3_villages(1, 6, true).iter().map(|&k| k as usize).collect::<Vec<_>>().iter().fold([0; 3], |mut a, &k| { a[k] += 1; a }), [2, 3, 1], "six villages: three seeded, one mixed, two not");
+    let link = |v: &Villager, l: (u32, u32, u8)| v.p.m.store.find(l.0, l.1, l.2).map(|k| v.p.m.store.link(k));
+    let mut mixed = [0, 0];
+    for i in (0..s.people()).filter(|&i| s.w.bodies[i].alive) {
+        let v = &s.folk[i];
+        assert!(v.ext9.time != 0 && v.p.m.store.name(v.ext9.time) == "the fasting time", "every mind holds the fasting time");
+        let kind = if s.w.bodies[i].wanderer { 0 } else { kinds[s.home[i] as usize] };
+        if kind == 2 { mixed[v.ext9.held as usize] += 1; } else { assert_eq!(v.ext9.held, kind == 1); }
+        for l in fast3_links(&v.p) { assert_eq!(link(v, l).map(|x| (x.slow as i32, x.lval as i32)), v.ext9.held.then_some((600, -600))); }
+    }
+    assert!(mixed[1] > 0 && mixed[0] > 0 && mixed[1] - mixed[0] <= 1, "about half the mixed village believes: {mixed:?}");
+    let adult = |i: usize| s.w.bodies[i].alive && !s.w.bodies[i].wanderer && s.w.age(i) >= fv_mind_lab::wild::world::ADULT_D;
+    let i = (0..s.people()).find(|&i| adult(i) && s.folk[i].ext9.held).unwrap();
+    let j = (0..s.people()).find(|&j| adult(j) && !s.folk[j].ext9.held).unwrap();
+    let ls = fast3_links(&s.folk[i].p);
+    let ids = s.folk[i].p.ids;
+    let (food, morning, rest) = (ids.food, ids.tod[1], ids.rest);
+    let fm = ls[0];
+    assert_eq!(fm, (food, morning, lt::ASSOC));
+    let time = s.folk[i].ext9.time;
+    // One think with a berry bush in reach, hungry, the light's part of the day cued (`day`, if any),
+    // the fasting time cued (`window`), Fast on or off; the act and what disgust was felt.
+    let think = |v: &mut Villager, hunger: i32, day: Option<u32>, window: bool, on: bool| -> (Option<Action>, Fast) {
+        let mut sense = v.scene.sense(v.p.i, false);
+        sense.tick = 5000;
+        sense.body.hunger = 0; sense.body.hunger2 = hunger; sense.body.pain = 0;
+        sense.seen = vec![Seen { id: 900_001, kind: Kind::Berry.k(), x: sense.body.x, y: sense.body.y, approaching: false, available: true }];
+        sense.cues = vec![(food, 600)];
+        if let Some(d) = day { sense.cues.push((d, 800)); }
+        if window { sense.cues.push((v.ext9.time, 800)); }
+        v.p.m.flee_left = 0; v.p.m.mods.stress = 0;
+        if on { fast3_set(v); } else { v.p.m.fast = Fast::default(); }
+        let a = v.p.m.step(&sense);
+        (Some(a), v.p.m.fast)
+    };
+    let eats = |a: Option<Action>| matches!(a, Some(Action::Eat { .. }));
+    let night = |v: &mut Villager| { fast3_set(v); fast3_episodes(v); v.p.m.sleep(); fast3_night(v); };
+    let v0 = s.folk[i].clone();
+    // In the fasting time, by day: disgust, and the food is left.
+    let (act, f) = think(&mut v0.clone(), 300, Some(morning), true, true);
+    println!("believer, morning, fasting time on the mind, hunger 300: {act:?}, disgust {}, fasting time salience {}", f.disgust, f.time_sal);
+    assert!(f.disgust > 0 && f.time_sal > 0 && f.outcome == FAST_REFUSED && !eats(act), "disgust stops eating by day in the fasting time");
+    // Without the fasting time on the mind (no calendar flag: only the node), it eats.
+    let (act, f) = think(&mut v0.clone(), 300, Some(morning), false, true);
+    assert!(eats(act) && f.disgust == 0 && f.time_sal == 0, "the fasting time off the mind: it eats");
+    // 1. Disgust reads only the belief's own links: a bad link from food to rest, rest on the mind,
+    // gives none (the morning not on the mind); note 17's rule felt it.
+    let mut other = v0.clone();
+    other.p.m.store.add_link(food, rest, lt::ASSOC, 900, -900);
+    let (act, f) = think(&mut other.clone(), 300, Some(rest), true, true);
+    assert!(eats(act) && f.disgust == 0, "only the belief's links: {act:?} {f:?}");
+    let mut o2 = other.clone();
+    let mut sense = o2.scene.sense(o2.p.i, false);
+    sense.tick = 5000; sense.body.hunger = 0; sense.body.hunger2 = 300;
+    sense.seen = vec![Seen { id: 900_001, kind: Kind::Berry.k(), x: sense.body.x, y: sense.body.y, approaching: false, available: true }];
+    sense.cues = vec![(food, 600), (rest, 800)];
+    o2.p.m.fast = Fast { on: true, season: true, ..Fast::default() };
+    o2.p.m.step(&sense);
+    assert!(o2.p.m.fast.disgust > 0, "note 17's disgust read any bad link from food");
+    // 2. Guilt deepens the feeling: hunger that outweighs disgust eats, the guilt episode holds the
+    // fasting time and feels worse than the link; a night makes the link feel worse.
+    let d0 = think(&mut v0.clone(), 300, Some(morning), true, true).1.disgust;
+    let mut g = v0.clone();
+    let (act, f) = think(&mut g, 150 + 2 * d0, Some(morning), true, true);
+    assert!(eats(act) && f.outcome == FAST_OUTWEIGHED, "hunger outweighs it: {act:?} {f:?}");
+    let ep = g.p.m.episodes.last().expect("a guilt episode").clone();
+    assert!(ep.valence == -1000 && ep.ws.iter().any(|w| w.0 == time) && ep.ws.iter().any(|w| w.0 == morning) && ep.ws.iter().any(|w| w.0 == food), "guilt: {ep:?}");
+    night(&mut g);
+    let (w0, v0l) = { let l = link(&v0, fm).unwrap(); (l.slow, l.lval) };
+    let gl = link(&g, fm).unwrap();
+    println!("food → morning: seeded ({w0}, {v0l}); after a meal with guilt and a night ({}, {})", gl.slow, gl.lval);
+    assert!(gl.lval < v0l && gl.slow > w0, "guilt deepens the feeling and strengthens the link");
+    let (_, f1) = think(&mut g.clone(), 300, Some(morning), true, true);
+    assert!(f1.disgust > d0, "deeper feeling, more disgust: {d0} then {}", f1.disgust);
+    // 3. Eating by day in the fasting time with no disgust felt (the morning dim on the mind) and
+    // nothing bad following: a good episode, and a night softens the feeling.
+    let mut r = v0.clone();
+    let pain0 = r.p.m.prev_pain;
+    let (act, f) = think(&mut r, 300, None, true, true);
+    assert!(eats(act) && f.disgust == 0 && f.time_sal > 0, "{act:?} {f:?}");
+    fast3_after(&mut r, true, &[], 1, pain0);
+    assert!(r.ext9.relief[0] > 0, "a meal by day in the fasting time");
+    let mut hurt = r.clone();
+    night(&mut r);
+    let rl = link(&r, fm).unwrap();
+    println!("after a meal by day with no harm and a night: ({}, {})", rl.slow, rl.lval);
+    assert!(rl.lval > v0l, "no harm following softens it");
+    hurt.ext9.harmed = true;
+    night(&mut hurt);
+    assert_eq!(link(&hurt, fm).unwrap().lval, v0l, "a harm following: no good episode");
+    // 4. A liked person seen eating by day in the fasting time softens it; a disliked one doesn't.
+    let liked = (0..s.people()).find(|&k| k != i && s.folk[i].p.pnode.get(k).is_some_and(|&n| n != u32::MAX && s.folk[i].p.m.store.val(n) > 0)).unwrap();
+    let mut sw = v0.clone();
+    for _ in 0..5 { fast3_saw(&mut sw, &[liked], 2); }
+    assert_eq!(sw.ext9.seen.len(), 1);
+    night(&mut sw);
+    let midday = ls[1];
+    println!("food → midday after seeing a liked person eat at midday: {:?} (was {:?})", link(&sw, midday).map(|l| (l.slow, l.lval)), link(&v0, midday).map(|l| (l.slow, l.lval)));
+    assert!(link(&sw, midday).unwrap().lval > link(&v0, midday).unwrap().lval, "seen eating, liked, softens it");
+    assert_eq!(link(&sw, fm).unwrap().lval, v0l, "only the part of the day it was seen in");
+    let mut cold = v0.clone();
+    let pn = cold.p.pnode[liked];
+    cold.p.m.store.set_val(pn, -200);
+    fast3_saw(&mut cold, &[liked], 2);
+    assert!(cold.ext9.seen.is_empty(), "a disliked person isn't stored");
+    // 5. Out of the fasting time, use doesn't feed it. A midday meal: eaten, no episode.
+    let mut out = v0.clone();
+    let pain0 = out.p.m.prev_pain;
+    let (act, f) = think(&mut out, 300, Some(morning), false, true);
+    assert!(eats(act) && f.time_sal == 0 && f.disgust == 0);
+    fast3_after(&mut out, false, &[], 1, pain0);
+    assert!(out.ext9.relief == [0; 3] && out.ext9.seen.is_empty() && !out.p.m.episodes.iter().any(|e| e.ws.iter().any(|w| w.0 == time)));
+    // Food and the morning on the mind together for a while: note 17's rule writes the link fast
+    // weight (use feeds it); belief-fast3's writes none out of the fasting time, and holds the link
+    // that night (used), neither fed nor faded.
+    let dwell = |v: &mut Villager, on: bool| { for t in 0..20 {
+        let mut sense = v.scene.sense(v.p.i, false); sense.tick = 6000 + t; sense.cues = vec![(food, 800), (morning, 800)];
+        let pain0 = v.p.m.prev_pain;
+        if on { fast3_set(v); } else { v.p.m.fast = Fast::default(); }
+        v.p.m.step(&sense);
+        if on { fast3_after(v, false, &[], 1, pain0); }
+    } };
+    let mut f2 = out.clone();
+    dwell(&mut f2, false);
+    assert!(link(&f2, fm).unwrap().fast > 0, "without the gate, use feeds the link");
+    dwell(&mut out, true);
+    assert_eq!(link(&out, fm).unwrap().fast, 0, "use out of the fasting time writes the belief nothing");
+    assert!(out.ext9.used & 1 != 0, "used");
+    // (and an episode without the fasting time, food and the morning in it, good and strong)
+    out.p.m.episodes.push(Episode { tick: 5000, place: None, ws: vec![(food, 1000), (morning, 1000)], valence: 800, arousal: 1000 });
+    night(&mut out);
+    let ol = link(&out, fm).unwrap();
+    assert_eq!((ol.slow, ol.lval), (w0, v0l), "a meal out of the fasting time doesn't feed it, nor does an episode without the fasting time");
+    let mut unused = v0.clone();
+    night(&mut unused);
+    assert!(link(&unused, fm).unwrap().slow < w0, "unused, it fades");
+    // 6. With no belief, nothing changes: the non-believer eats in the fasting time, feels nothing,
+    // stores nothing, and ends the think as with the mechanism off.
+    let nb = s.folk[j].clone();
+    assert!(!fast3_holds(&nb.p));
+    let (mut on, mut off) = (nb.clone(), nb.clone());
+    let (ao, fo) = think(&mut on, 300, Some(morning), true, true);
+    let (af, _) = think(&mut off, 300, Some(morning), true, false);
+    assert!(eats(ao) && fo.disgust == 0 && fo.outcome == 0);
+    assert_eq!(ao, af);
+    assert_eq!(on.p.m.state_hash(), off.p.m.state_hash(), "no belief: the mind is as without the mechanism");
+    let pain0 = on.p.m.prev_pain;
+    fast3_after(&mut on, true, &[], 1, pain0);
+    fast3_saw(&mut on, &[i], 1);
+    assert!(on.ext9.relief == [0; 3] && on.ext9.seen.len() <= 1);
+    // A child takes its mother's links, feeling and all.
+    let mut child = s.folk[j].clone();
+    let cl = fast3_links(&child.p);
+    fv_mind_lab::wild::sim::copy_links(&mut child, &g, &fast3_links(&g.p), &cl);
+    for l in &ls { assert_eq!(link(&child, *l).map(|x| (x.slow, x.lval)), link(&g, *l).map(|x| (x.slow, x.lval))); }
+    // In the small world in the fasting time, the fasting time is on believers' minds and they
+    // weigh food against disgust; out of it (T3-fast3 as it is, the window at day 60) it never is.
+    let mut r = small(&trial18_modes()[2]);
+    r.run_days(1, 1);
+    let on_mind: u32 = r.folk.iter().map(|v| v.ext9.ton[1][0] + v.ext9.ton[1][1]).sum();
+    let weighed: u32 = r.folk.iter().map(|v| v.ext8.weighed[0] + v.ext8.weighed[1]).sum();
+    println!("small world, a day in the fasting time: thinks with it on the mind {on_mind}, weighed {weighed}, relief episodes {}, seen episodes {}", r.folk.iter().map(|v| v.ext9.n_relief).sum::<u32>(), r.folk.iter().map(|v| v.ext9.n_seen).sum::<u32>());
+    assert!(on_mind > 0 && weighed > 0);
+    let mut q = small(&trial18_modes()[3]);
+    q.run_days(1, 1);
+    assert_eq!(q.folk.iter().map(|v| v.ext9.ton[0][0] + v.ext9.ton[0][1] + v.ext8.weighed[0] + v.ext8.weighed[1]).sum::<u32>(), 0, "out of the window, the fasting time is never on the mind");
 }

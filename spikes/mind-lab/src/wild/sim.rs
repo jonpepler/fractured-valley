@@ -21,6 +21,10 @@
 //! - long-sims note 17 (12.47): `fast2`, belief-fast2 (disgust and guilt, `mind::Fast`, a new mind
 //!   mechanism; the fasting season percept `fast_season`; `bridge::fast2_links`), and `fastfrom<N>`
 //!   (the season's first day of the year, for tests).
+//! - long-sims note 18 (12.48): `fast3`, belief-fast3 (`mind::Fast::v3`: the fasting time a node in
+//!   the mind, the belief's feeling learnt, lost through others; `bridge::fast3_before` and the
+//!   rest), and `fastmix` (one village of belief-fast's other half seeded in about half its
+//!   founders, `fast3_villages`).
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -74,7 +78,10 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// Note 17 (12.47): belief-fast2 (part `fast2`) seeded in belief-fast's half of the villages,
     /// with disgust and guilt (`mind::Fast`, a new mind mechanism) felt in the fasting season, which
     /// starts on day `fast_from` of the year (part `fastfrom<N>`; `FAST_FROM` otherwise).
-    pub fast2: bool, pub fast_from: u16 }
+    pub fast2: bool, pub fast_from: u16,
+    /// Note 18 (12.48): belief-fast3 (part `fast3`), seeded as belief-fast2 is; with `fastmix`, one
+    /// more village (`fast3_villages`) is mixed: about half its founders hold it.
+    pub fast3: bool, pub mix: bool }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
 /// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
 /// - `knowfood`: everyone knows all the village's food places (25 nearest plant patches);
@@ -113,12 +120,14 @@ impl Setup {
     pub fn uses16(&self) -> bool { self.bridge.fear > 0 || self.bfire || self.bfasting }
     /// Does this mode use note 17's added state (disgust and guilt, eating by season and part of
     /// the day; saved and hashed only then)?
-    pub fn uses17(&self) -> bool { self.fast2 }
+    pub fn uses17(&self) -> bool { self.fast2 || self.fast3 }
+    /// Does this mode use note 18's added state (belief-fast3; saved and hashed only then)?
+    pub fn uses18(&self) -> bool { self.fast3 }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -199,6 +208,8 @@ impl Setup {
                 "bfire" => { s.bfire = true; s.bridge.bfire = true; }
                 "bfasting" => { s.bfasting = true; s.bridge.bfasting = true; }
                 "fast2" => { s.fast2 = true; s.bridge.fast2 = true; }
+                "fast3" => { s.fast3 = true; s.bridge.fast3 = true; }
+                "fastmix" => s.mix = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -337,6 +348,24 @@ pub fn belief_villages(seed: u64, nv: usize, salt: u64) -> Vec<bool> {
     let mut v = vec![false; nv];
     for &(_, k) in r.iter().take(nv / 2) { v[k] = true; }
     v
+}
+/// Note 18 (`fast3`): each village's kind for belief-fast3: 1 seeded (belief-fast's half), 2 mixed
+/// (with `mix`: the first of the other half in the same hashed order, `belief_villages`), 0 not.
+pub fn fast3_villages(seed: u64, nv: usize, mix: bool) -> Vec<u8> {
+    let mut v: Vec<u8> = belief_villages(seed, nv, SALT_BFAST).into_iter().map(|b| b as u8).collect();
+    if mix {
+        let mut r: Vec<(u64, usize)> = (0..nv).map(|k| (hash(seed, k as u64, SALT_BFAST, 0xbe11), k)).collect();
+        r.sort_unstable();
+        if let Some(&(_, k)) = r.get(nv / 2) { v[k] = 2; }
+    }
+    v
+}
+/// Note 18: in a mixed village (`k`), is founder `i` a believer? Half its founders (rounded up),
+/// chosen by a hash of the seed and the person (`home`: each founder's village).
+pub fn fast3_mixed_holds(seed: u64, home: &[u8], k: usize, i: usize) -> bool {
+    let mut r: Vec<(u64, usize)> = (0..home.len()).filter(|&j| home[j] as usize == k).map(|j| (hash(seed, j as u64, SALT_BFAST, 0x3a1d), j)).collect();
+    r.sort_unstable();
+    r.iter().take(r.len().div_ceil(2)).any(|x| x.1 == i)
 }
 /// Note 17 (a measure, never read by a mind): per village, kJ eaten by [out of the fasting season,
 /// in it] × [not by day, by day] (as `bridge::MentalExt8::ate`).
@@ -565,10 +594,15 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 ///
 /// Note 17 (12.47): **T3-fast2** (+`fast2`, belief-fast2: disgust and guilt in a fasting season)
 /// and **T3-all2** (+`fear+bfire+fast2`). T3-bfast and T3-all keep their meaning.
+///
+/// Note 18 (12.48): **T3-fast3** (+`fast3`, belief-fast3: the fasting time in the mind, the
+/// feeling learnt and losable), **T3-all3** (+`fear+bfire+fast3`) and **T3-fast3mix**
+/// (+`fast3+fastmix`, with one mixed village).
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
-        "T3-fast2" => "+fast2", "T3-all2" => "+fear+bfire+fast2", _ => return None };
+        "T3-fast2" => "+fast2", "T3-all2" => "+fear+bfire+fast2",
+        "T3-fast3" => "+fast3", "T3-all3" => "+fear+bfire+fast3", "T3-fast3mix" => "+fast3+fastmix", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
@@ -670,11 +704,15 @@ impl Sim {
         let t1 = std::time::Instant::now();
         let mut cfg = self.setup.bridge;
         // (Note 17, `fast2`: the season percept, from the world's day of the year.)
-        if self.setup.fast2 { cfg.fast_now = fast_season(self.w.doy(), self.setup.fast_from); }
+        if self.setup.fast2 || self.setup.fast3 { cfg.fast_now = fast_season(self.w.doy(), self.setup.fast_from); }
         let alive: Vec<bool> = self.w.bodies.iter().map(|b| b.alive).collect();
-        let fsr = &fs;
+        // (Note 18, `fast3`: what each body is seen doing: eating this tick (the world's outcomes, as
+        // this tick's feed carries them), and fasting at its last think.)
+        let social: Vec<u8> = if self.setup.fast3 { fs.iter().zip(&self.folk).zip(&alive).map(|((f, v), &a)| if !a { 0 } else {
+            (f.outcomes.iter().any(|o| matches!(o, super::sense::Outcome::Ate { kj, .. } if *kj > 0)) as u8 * bridge::SOC_ATE) | (v.ext9.fasting as u8 * bridge::SOC_FASTING) }).collect() } else { vec![] };
+        let (fsr, soc) = (&fs, &social);
         let c1 = if threads <= 1 { thread_cpu_ns() } else { 0 };
-        let mut dos: Vec<Option<Do>> = par_mut(&mut self.folk, threads, order, |i, v| if alive[i] { bridge::step(v, &fsr[i], &cfg) } else { None });
+        let mut dos: Vec<Option<Do>> = par_mut(&mut self.folk, threads, order, |i, v| if alive[i] { bridge::step_with(v, &fsr[i], &cfg, soc) } else { None });
         if threads <= 1 { self.cost.minds_cpu += thread_cpu_ns().saturating_sub(c1); }
         // (Note 09, `refused`: walks held back this tick, counted with those the world refused.)
         if cfg.refused { for v in self.folk.iter_mut() { if std::mem::take(&mut v.ext5.held) { self.w.x9.held += 1; } } }
@@ -837,6 +875,7 @@ impl Sim {
         if self.setup.uses13() { 0xd3u8.hash(&mut h); self.x13.hash(&mut h); }
         if self.setup.uses16() { 0xd6u8.hash(&mut h); self.setup.bridge.fear.hash(&mut h); self.setup.bfire.hash(&mut h); self.setup.bfasting.hash(&mut h); self.x16.hash(&mut h); }
         if self.setup.uses17() { 0xd7u8.hash(&mut h); self.setup.fast_from.hash(&mut h); self.x17.hash(&mut h); }
+        if self.setup.uses18() { 0xd8u8.hash(&mut h); self.setup.mix.hash(&mut h); }
         // (Note 11: `floor3`, a part of the action layer, is in the hash when on.)
         if self.setup.bridge.floor3 { 0xf3u8.hash(&mut h); }
         h.finish()
@@ -931,6 +970,12 @@ impl Sim {
         if self.setup.bfire || self.setup.bfasting { inherit_beliefs(&mut child, &self.folk[mother], self.setup.bfire, self.setup.bfasting); }
         // (Note 17: and belief-fast2's, likewise.)
         if self.setup.fast2 { let cl = bridge::fast2_links(&child.p); copy_links(&mut child, &self.folk[mother], &bridge::fast2_links(&self.folk[mother].p), &cl); }
+        // (Note 18: and belief-fast3's; the child holds it by origin if she holds it now.)
+        if self.setup.fast3 {
+            let cl = bridge::fast3_links(&child.p);
+            copy_links(&mut child, &self.folk[mother], &bridge::fast3_links(&self.folk[mother].p), &cl);
+            child.ext9.held = bridge::fast3_holds(&self.folk[mother].p);
+        }
         let (gl, gp) = belief_gap(&child, &self.folk[mother]);
         if let Some(r) = self.w.ext3.births.last_mut() { r.gap_links = gl; r.gap_places = gp; }
         self.folk[slot] = child;
@@ -1376,6 +1421,19 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     }
     // Note 16 (`bfire`, `bfasting`; 12.29, 12.46): founders of a seeded village start with the
     // belief as links of their own mind (newborns take their mother's, `inherit_beliefs`).
+    // Note 18 (`fast3`): every mind holds the fasting time as a node of its own (founders and
+    // newborns alike); founders of a seeded village, and about half of a mixed one's, the belief.
+    let mut ext9 = bridge::MentalExt9::default();
+    if s.fast3 {
+        ext9.time = p.m.store.add_node("the fasting time", 0, 0, None, p.m.who);
+        if !wanderer && over.is_none() {
+            let kind = fast3_villages(seed, sizes.len(), s.mix).get(k).copied().unwrap_or(0);
+            if kind == 1 || (kind == 2 && fast3_mixed_holds(seed, home, k, i)) {
+                for (u, v, ty) in bridge::fast3_links(&p) { if p.m.store.find(u, v, ty).is_none() { p.m.store.add_link(u, v, ty, NIGHT_SEED, BFAST_VAL); } }
+                ext9.held = true;
+            }
+        }
+    }
     if !wanderer && over.is_none() && (s.bfire || s.bfasting || s.fast2) {
         let nv = sizes.len();
         let mut add = vec![];
@@ -1385,6 +1443,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
         if s.fast2 && belief_villages(seed, nv, SALT_BFAST).get(k).copied().unwrap_or(false) { add.extend(bridge::fast2_links(&p).into_iter().map(|l| (l, BFAST_VAL))); }
         for ((u, v, ty), val) in add { if p.m.store.find(u, v, ty).is_none() { p.m.store.add_link(u, v, ty, NIGHT_SEED, val); } }
     }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default() }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9 }
 }
 
