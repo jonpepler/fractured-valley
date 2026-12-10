@@ -25,6 +25,8 @@
 //!   the mind, the belief's feeling learnt, lost through others; `bridge::fast3_before` and the
 //!   rest), and `fastmix` (one village of belief-fast's other half seeded in about half its
 //!   founders, `fast3_villages`).
+//! - long-sims note 19 (12.48, fix A): `fast4`, belief-fast3 with a belief link held on any day
+//!   both its ideas are on the mind (`mind::Fast::v4`).
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -81,7 +83,10 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     pub fast2: bool, pub fast_from: u16,
     /// Note 18 (12.48): belief-fast3 (part `fast3`), seeded as belief-fast2 is; with `fastmix`, one
     /// more village (`fast3_villages`) is mixed: about half its founders hold it.
-    pub fast3: bool, pub mix: bool }
+    pub fast3: bool, pub mix: bool,
+    /// Note 19 (12.48, fix A): `fast4`, belief-fast3 (`fast3` on too) with a belief link held on
+    /// any day both its ideas are on the mind (`bridge::BridgeCfg::fast4`).
+    pub fast4: bool }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
 /// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
 /// - `knowfood`: everyone knows all the village's food places (25 nearest plant patches);
@@ -127,7 +132,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -209,6 +214,7 @@ impl Setup {
                 "bfasting" => { s.bfasting = true; s.bridge.bfasting = true; }
                 "fast2" => { s.fast2 = true; s.bridge.fast2 = true; }
                 "fast3" => { s.fast3 = true; s.bridge.fast3 = true; }
+                "fast4" => { s.fast3 = true; s.bridge.fast3 = true; s.fast4 = true; s.bridge.fast4 = true; }
                 "fastmix" => s.mix = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
@@ -598,11 +604,16 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// Note 18 (12.48): **T3-fast3** (+`fast3`, belief-fast3: the fasting time in the mind, the
 /// feeling learnt and losable), **T3-all3** (+`fear+bfire+fast3`) and **T3-fast3mix**
 /// (+`fast3+fastmix`, with one mixed village).
+///
+/// Note 19 (12.48, fix A): **T3-fast4** (+`fast4`: belief-fast3 with a link held on any day both
+/// its ideas are on the mind), **T3-all4** (+`fear+bfire+fast4`) and **T3-fast4mix**
+/// (+`fast4+fastmix`).
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
         "T3-fast2" => "+fast2", "T3-all2" => "+fear+bfire+fast2",
-        "T3-fast3" => "+fast3", "T3-all3" => "+fear+bfire+fast3", "T3-fast3mix" => "+fast3+fastmix", _ => return None };
+        "T3-fast3" => "+fast3", "T3-all3" => "+fear+bfire+fast3", "T3-fast3mix" => "+fast3+fastmix",
+        "T3-fast4" => "+fast4", "T3-all4" => "+fear+bfire+fast4", "T3-fast4mix" => "+fast4+fastmix", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
@@ -876,6 +887,8 @@ impl Sim {
         if self.setup.uses16() { 0xd6u8.hash(&mut h); self.setup.bridge.fear.hash(&mut h); self.setup.bfire.hash(&mut h); self.setup.bfasting.hash(&mut h); self.x16.hash(&mut h); }
         if self.setup.uses17() { 0xd7u8.hash(&mut h); self.setup.fast_from.hash(&mut h); self.x17.hash(&mut h); }
         if self.setup.uses18() { 0xd8u8.hash(&mut h); self.setup.mix.hash(&mut h); }
+        // (Note 19: `fast4`, only when on.)
+        if self.setup.fast4 { 0xd9u8.hash(&mut h); }
         // (Note 11: `floor3`, a part of the action layer, is in the hash when on.)
         if self.setup.bridge.floor3 { 0xf3u8.hash(&mut h); }
         h.finish()

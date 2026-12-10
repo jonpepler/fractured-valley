@@ -447,9 +447,15 @@ pub const REST_YIELD_FROM: i32 = 600;
 ///   them no weight unless the fasting time is on the mind.
 /// Out (for measures): `time_act`, the node's activation at the think, and `time_sal`, its
 /// salience if on the mind (else 0).
+///
+/// Long-sims note 19 (12.48, fix A, `fast4`; on only with `v3` and `v4`): out, `both`, a bit per
+/// belief link (food → `day[b]`) whose two ideas were both on the mind at the think (each in the
+/// workspace, or active past `OPTION_AT`), in the fasting time or out of it. The layer holds those
+/// links that night rather than fading them (`bridge::fast3_after`, `bridge::fast3_night`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fast { pub on: bool, pub season: bool, pub disgust: i32, pub outcome: u8,
-    pub v3: bool, pub time: u32, pub day: [u32; 3], pub time_act: i32, pub time_sal: i32 }
+    pub v3: bool, pub time: u32, pub day: [u32; 3], pub time_act: i32, pub time_sal: i32,
+    pub v4: bool, pub both: u8 }
 /// `Fast::outcome`: food in reach this think was refused for disgust; eaten with hunger
 /// outweighing it; eaten because the need was desperate (hunger overrode it). 0: no food in reach
 /// was weighed against disgust.
@@ -1097,6 +1103,13 @@ impl<S: Store> Mind<S> {
         if !self.fast.v3 || t as usize >= st.act.len() || !(ws.contains(&t) || st.act[t as usize] >= OPTION_AT) { return 0; }
         let top = ws.first().map(|&n| st.act[n as usize]).unwrap_or(1).max(1);
         Self::salience(st.act[t as usize], top).max(1)
+    }
+    /// Note 19 (`Fast::v4`, fix A): a bit per belief link (food → `fast.day[b]`) whose two ideas are
+    /// both on the mind now (each in the workspace, or active past `OPTION_AT`).
+    pub fn fast4_both(&self, st: &Activation, ws: &[u32]) -> u8 {
+        let on = |n: u32| (n as usize) < st.act.len() && (ws.contains(&n) || st.act[n as usize] >= OPTION_AT);
+        if !on(self.food_node()) { return 0; }
+        self.fast.day.iter().enumerate().fold(0u8, |a, (b, &n)| if on(n) { a | (1 << b) } else { a })
     }
     /// Note 18 (`Fast::v3`), a new mind mechanism: disgust from the belief's own links only, felt
     /// while the fasting time is on the mind (how strongly it is doesn't scale it: tried, it
@@ -1842,6 +1855,8 @@ impl<S: Store> Mind<S> {
             self.fast.disgust = if self.fast.v3 { self.disgust3(st, &ws) } else if self.fast.season { self.disgust(st, &ws) } else { 0 }; self.fast.outcome = 0;
             // (Note 18, `v3`: the fasting time's node, for measures.)
             if self.fast.v3 { self.fast.time_act = st.act.get(self.fast.time as usize).copied().unwrap_or(0); self.fast.time_sal = self.time_on(st, &ws) as i32; }
+            // (Note 19, `v4`: which of the belief's links had both ideas on the mind.)
+            if self.fast.v3 && self.fast.v4 { self.fast.both = self.fast4_both(st, &ws); }
         }
         let mut fast_out = 0u8;
         let (action, why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won, &mut fast_out) };

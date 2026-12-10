@@ -221,7 +221,11 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// each mind (`MentalExt9::time`), cued by the world's landmark while `fast_now` (scaffolding)
     /// and by others seen fasting; the belief's feeling is learnt (`fast3_before`, `fast3_after`,
     /// `fast3_night`).
-    pub fast3: bool }
+    pub fast3: bool,
+    /// Note 19 (`fast4`; 12.48, fix A): belief-fast3 (`fast3` is on too), but a belief link is
+    /// held, not faded, on any day both of its ideas were on the mind at a think (`mind::Fast::v4`),
+    /// not only on days it was in the workspace out of the fasting time.
+    pub fast4: bool }
 /// Note 15 (`carry2`): the village's own store is the known store within this many metres of home
 /// in the mind's map (stores stand at the hut).
 pub const HOME_STORE: i64 = 2 * CELL;
@@ -365,7 +369,8 @@ impl Hash for MentalExt8 {
 /// - `harmed`: a harm felt since the last night (a rise in pain of `HARM_RISE`);
 /// - `used`: the belief's links (morning, midday, afternoon) used out of the fasting time today
 ///   (both ends in the workspace with the fasting time off the mind): they are held that night,
-///   not faded (`fast3_night`);
+///   not faded (`fast3_night`); with `fast4` (note 19), those whose two ideas were both on the
+///   mind at a think that day, in the fasting time or out of it;
 /// - `relief`: pending, a meal eaten by day in the fasting time (its arousal, per part of the day);
 /// - `seen`: pending, liked people seen eating by day in the fasting time (person node, parts of the
 ///   day as bits, warmth, arousal), sorted by node.
@@ -947,6 +952,8 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     // (Note 18, `fast3`: the fasting time cued, from the landmark and from others seen fasting.)
     let pain3 = v.p.m.prev_pain;
     if cfg.fast3 { fast3_before(v, cfg.fast_now, social, tod); }
+    // (Note 19, `fast4`: the mind reports which belief links had both ideas on the mind.)
+    if cfg.fast4 { v.p.m.fast.v4 = true; }
     let deed = crate::village::life::think(&mut v.p, &v.scene);
     if let Some((pain0, before)) = fear_pre { fear_learn(v, cfg.fear, pain0, &before, tick); }
     if cfg.fast3 { fast3_after(v, cfg.fast_now, social, tod, pain3); }
@@ -1673,8 +1680,10 @@ pub fn fast3_after(v: &mut Villager, window: bool, social: &[u8], tod: u8, pain0
     let food = m.food_node();
     let ws = &m.last.ws;
     let k = tod as usize;
-    // (The belief's links in use with the fasting time off the mind: held tonight, not faded.)
-    if f.time_sal == 0 && ws.contains(&food) { for (b, &n) in f.day.iter().enumerate() { if ws.contains(&n) { x.used |= 1 << b; } } }
+    // (The belief's links in use with the fasting time off the mind: held tonight, not faded.
+    // Note 19, `fast4`: any link whose two ideas were both on the mind, on any day.)
+    if f.v4 { x.used |= f.both; }
+    else if f.time_sal == 0 && ws.contains(&food) { for (b, &n) in f.day.iter().enumerate() { if ws.contains(&n) { x.used |= 1 << b; } } }
     if !day || f.time_sal == 0 || !fast3_holds(&v.p) { return; }
     // (A meal by day in the fasting time, chosen at this think with no disgust felt: guilt is
     // something bad following, so a meal eaten despite disgust doesn't count.)
@@ -1739,7 +1748,8 @@ pub fn fast3_episodes(v: &mut Villager) {
 }
 /// Note 18 (`fast3`), after a night's sleep: the belief's links fade as learnt links do
 /// (`mind::Mind::fade_links`), except those used out of the fasting time that day, which are held
-/// (use keeps them, but out of the fasting time it doesn't feed them).
+/// (use keeps them, but out of the fasting time it doesn't feed them). With `fast4` (note 19), the
+/// held links are those whose two ideas were both on the mind at a think that day.
 pub fn fast3_night(v: &mut Villager) {
     let used = std::mem::take(&mut v.ext9.used);
     let l: Vec<(u32, u32, u8)> = fast3_links(&v.p).into_iter().enumerate().filter(|(b, _)| used & (1 << b) == 0).map(|x| x.1).collect();

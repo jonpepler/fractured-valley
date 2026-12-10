@@ -58,6 +58,9 @@ fn trial17_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+fast2
 /// Note 18's arms on R12 in the small world: T3-fast3, T3-all3 and T3-fast3mix, each with the
 /// fasting time from day 0 (as note 17's), and T3-fast3 as it is (the window not reached).
 fn trial18_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+fast3+fastfrom0"), format!("{b}+fear+bfire+fast3+fastfrom0"), format!("{b}+fast3+fastmix+fastfrom0"), format!("{b}+fast3")] }
+/// Note 19's arms on R12 in the small world (fix A, `fast4`): T3-fast4, T3-all4 and T3-fast4mix,
+/// each with the fasting time from day 0, and T3-fast4 as it is (the window not reached).
+fn trial19_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+fast4+fastfrom0"), format!("{b}+fear+bfire+fast4+fastfrom0"), format!("{b}+fast4+fastmix+fastfrom0"), format!("{b}+fast4")] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -138,6 +141,12 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-all3"), format!("{}+fear+bfire+fast3", x("R12")));
     assert_eq!(x("T3-fast3mix"), format!("{}+fast3+fastmix", x("R12")));
     { let s = fv_mind_lab::wild::sim::Setup::of("fast3+fastmix"); assert!(s.fast3 && s.bridge.fast3 && s.mix && !s.fast2 && !s.bridge.fast2 && s.uses17() && s.uses18()); }
+    assert!(!fv_mind_lab::wild::sim::Setup::of("fast3").fast4 && !fv_mind_lab::wild::sim::Setup::of("fast3").bridge.fast4, "fast3 keeps its meaning");
+    // Note 19's arms (fix A, `fast4`); T3-fast3, T3-all3 and T3-fast3mix keep their meaning (above).
+    assert_eq!(x("T3-fast4"), format!("{}+fast4", x("R12")));
+    assert_eq!(x("T3-all4"), format!("{}+fear+bfire+fast4", x("R12")));
+    assert_eq!(x("T3-fast4mix"), format!("{}+fast4+fastmix", x("R12")));
+    { let s = fv_mind_lab::wild::sim::Setup::of("fast4+fastmix"); assert!(s.fast3 && s.bridge.fast3 && s.fast4 && s.bridge.fast4 && s.mix && !s.fast2 && s.uses17() && s.uses18()); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -316,6 +325,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(trial16_modes());
     ms.extend(trial17_modes());
     ms.extend(trial18_modes());
+    ms.extend(trial19_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -348,6 +358,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(trial16_modes());
     modes.extend(trial17_modes());
     modes.extend(trial18_modes());
+    modes.extend(trial19_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -406,7 +417,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -605,11 +616,21 @@ fn pinned() {
         assert_ne!(p[53 + k].1, p[50 + k.min(2)].1, "{what} differs from note 17's");
         assert_eq!(p[53 + k].1, pin, "note 18 {what} pin");
     }
+    // Note 19's part (fix A, `fast4`, on R12), hashed when on; the arms pinned.
+    assert_ne!(run(&format!("{r12}+fast4")), run(&format!("{r12}+fast3")), "fast4 is hashed when on");
+    for (k, (pin, what)) in [(PIN_T3_FAST4, "T3-fast4"), (PIN_T3_ALL4, "T3-all4"), (PIN_T3_FAST4_IN, "T3-fast4 in the window"), (PIN_T3_FAST4MIX_IN, "T3-fast4mix in the window")].into_iter().enumerate() {
+        assert_ne!(p[57 + k].1, p[53 + k].1, "{what} differs from note 18's");
+        assert_eq!(p[57 + k].1, pin, "note 19 {what} pin");
+    }
 }
 const PIN_T3_FAST3: u64 = 0x9ad489bc13333c49;
 const PIN_T3_ALL3: u64 = 0x2dcf227ddb353539;
 const PIN_T3_FAST3_IN: u64 = 0xc5fe4554911624d5;
 const PIN_T3_FAST3MIX_IN: u64 = 0xe9bfb3293c08dae6;
+const PIN_T3_FAST4: u64 = 0xff7b19d797f827d1;
+const PIN_T3_ALL4: u64 = 0xb5d5f5d5f86bd0d0;
+const PIN_T3_FAST4_IN: u64 = 0x9993b96b6904e822;
+const PIN_T3_FAST4MIX_IN: u64 = 0x495df3a89b4fefe4;
 const PIN_T3_FAST2: u64 = 0x8f18103f4ff096ce;
 const PIN_T3_ALL2: u64 = 0x4b75a16addb81850;
 const PIN_T3_FAST2_IN: u64 = 0x2e8422c03a1a9df2;
@@ -2022,4 +2043,65 @@ fn belief_fast3_is_learnt_in_the_fasting_time_and_lost_through_others() {
     let mut q = small(&trial18_modes()[3]);
     q.run_days(1, 1);
     assert_eq!(q.folk.iter().map(|v| v.ext9.ton[0][0] + v.ext9.ton[0][1] + v.ext8.weighed[0] + v.ext8.weighed[1]).sum::<u32>(), 0, "out of the window, the fasting time is never on the mind");
+}
+
+/// Note 19 (`fast4`; 12.48, fix A): a belief link is held, not faded, on any day both of its ideas
+/// are on the mind (each in the workspace, or active past `OPTION_AT`), not only on days it is in
+/// the workspace. Out of the fasting time it still isn't fed, and its feeling doesn't move; a link
+/// whose ideas weren't on the mind together fades as before.
+#[test]
+fn belief_fast4_holds_a_link_whose_ideas_are_on_the_mind_out_of_season() {
+    use fv_mind_lab::mind::{Fast, OPTION_AT};
+    use fv_mind_lab::store::Store;
+    use fv_mind_lab::think::Activation;
+    use fv_mind_lab::wild::bridge::{fast3_after, fast3_episodes, fast3_links, fast3_night, fast3_set, Villager};
+    let s = small(&trial19_modes()[2]);
+    let adult = |i: usize| s.w.bodies[i].alive && !s.w.bodies[i].wanderer && s.w.age(i) >= fv_mind_lab::wild::world::ADULT_D;
+    let i = (0..s.people()).find(|&i| adult(i) && s.folk[i].ext9.held).unwrap();
+    let link = |v: &Villager, l: (u32, u32, u8)| v.p.m.store.find(l.0, l.1, l.2).map(|k| v.p.m.store.link(k));
+    let ls = fast3_links(&s.folk[i].p);
+    let ids = s.folk[i].p.ids;
+    let (food, morning, midday, afternoon) = (ids.food, ids.tod[1], ids.tod[2], ids.tod[3]);
+    let v0 = s.folk[i].clone();
+    // 1. The mind's test: both ideas on the mind, each in the workspace or active past the bar.
+    let mut v = v0.clone();
+    fast3_set(&mut v); v.p.m.fast.v4 = true;
+    let n = [food, morning, midday, afternoon].into_iter().max().unwrap() as usize + 1;
+    let mut st = Activation::new(n);
+    st.act[food as usize] = OPTION_AT; st.act[morning as usize] = OPTION_AT; st.act[midday as usize] = OPTION_AT - 1;
+    assert_eq!(v.p.m.fast4_both(&st, &[]), 0b001, "food and the morning active past the bar, out of the workspace: on the mind together");
+    assert_eq!(v.p.m.fast4_both(&st, &[afternoon]), 0b101, "the afternoon in the workspace");
+    st.act[food as usize] = OPTION_AT - 1;
+    assert_eq!(v.p.m.fast4_both(&st, &[morning]), 0, "food off the mind: none");
+    // 2. The layer: a link whose ideas were on the mind together is held that night, though not in
+    // the workspace; fast3's rule (the workspace only) doesn't hold it.
+    for v4 in [true, false] {
+        let mut v = v0.clone();
+        v.p.m.last.ws = vec![];
+        v.p.m.fast = Fast { on: true, v3: true, v4, both: 0b100, time: v.ext9.time, day: [morning, midday, afternoon], ..Fast::default() };
+        let pain0 = v.p.m.prev_pain;
+        fast3_after(&mut v, false, &[], 1, pain0);
+        assert_eq!(v.ext9.used, if v4 { 0b100 } else { 0 }, "v4 {v4}");
+    }
+    // 3. Across ten out-of-season days, food and the morning on the mind each day: food → morning
+    // is kept (weight and feeling as they were, nothing fed); food → midday and → afternoon,
+    // never on the mind with food, fade.
+    let (w0, l0) = { let l = link(&v0, ls[0]).unwrap(); (l.slow, l.lval) };
+    let mut v = v0.clone();
+    for d in 0..10u32 {
+        for t in 0..3 {
+            let mut sense = v.scene.sense(v.p.i, false); sense.tick = 6000 + d * 400 + t; sense.cues = vec![(food, 800), (morning, 800)];
+            let pain0 = v.p.m.prev_pain;
+            fast3_set(&mut v); v.p.m.fast.v4 = true;
+            v.p.m.step(&sense);
+            assert!(v.p.m.fast.both & 1 != 0 && v.p.m.fast.time_sal == 0, "food and the morning on the mind, the fasting time not");
+            fast3_after(&mut v, false, &[], 1, pain0);
+        }
+        assert!(v.ext9.used & 1 != 0);
+        fast3_set(&mut v); fast3_episodes(&mut v); v.p.m.sleep(); fast3_night(&mut v);
+    }
+    let kept = link(&v, ls[0]).unwrap();
+    println!("food → morning after ten out-of-season days on the mind: ({}, {}), seeded ({w0}, {l0}); food → midday {:?}", kept.slow, kept.lval, link(&v, ls[1]).map(|l| l.slow));
+    assert_eq!((kept.slow, kept.lval, kept.fast), (w0, l0, 0), "kept: neither faded nor fed, the feeling unmoved");
+    for l in &ls[1..] { assert!(link(&v, *l).map_or(0, |x| x.slow) < w0, "not on the mind with food: it fades"); }
 }
