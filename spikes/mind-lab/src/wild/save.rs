@@ -18,7 +18,7 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Ext8, Measures, Sim, Spec};
 use super::world::{DeathAt, Ext4, Follow, BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Ext9, Ext11, Ext12, Ext13, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
@@ -120,7 +120,7 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7 });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8 });
 fresh!(MentalExt5 { refused, going, mind_going, held });
 fresh!(Ext11 { turned, brought, shore, shore_failed, floor, older });
 fresh!(Ext12 { larder, plant, none, opened });
@@ -128,6 +128,8 @@ fresh!(Ext13 { hungry });
 fresh!(MentalExt6 { tried, going, fired });
 fresh!(MentalExt7 { harms, credited, formed, cues, flights, recent });
 fresh!(super::sim::Ext16 { eve });
+fresh!(MentalExt8 { weighed, refused, outweighed, desperate, ate });
+fresh!(super::sim::Ext17 { ate });
 fresh!(Ext9 { shore, refused, held, run, run_max, back, back_ticks, fetch, fetches, fetched });
 fresh!(MentalExt4 { told, goal, joins, ver });
 fresh!(Ext8 { pool, ver, day });
@@ -161,6 +163,8 @@ impl Ck for Sim {
         if self.setup.uses13() { self.x13.ck(c); }
         // Note 16's added state (cue-keyed fear, evenings at the hut), only then.
         if self.setup.uses16() { self.x16.ck(c); for v in self.folk.iter_mut() { v.ext7.ck(c); } }
+        // Note 17's added state (disgust and guilt, eating by season and part of the day), only then.
+        if self.setup.uses17() { self.x17.ck(c); for v in self.folk.iter_mut() { v.ext8.ck(c); } }
     }
     fn blank() -> Option<Self> { None }
 }

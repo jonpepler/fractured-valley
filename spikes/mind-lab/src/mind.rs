@@ -413,6 +413,32 @@ pub const DESPERATE_PULL: i64 = 4000;
 /// is gone at `REST_YIELD_FULL` (an evening's drowsiness reaches 850 three hours after dusk, and
 /// its cap of 900 twenty minutes later).
 pub const REST_YIELD_FROM: i32 = 600;
+
+/// Long-sims note 17 (12.47), **a new mind mechanism: disgust and guilt.** Set by the layer that
+/// feeds the mind just before it thinks, and read back just after (transient: not hashed or saved;
+/// off, the default, it changes nothing).
+/// - `on`: the mechanism is in this mind; `season`: the senses say it is the fasting season.
+/// - **Disgust** (`Mind::disgust`, in season only): the bad feeling the thought of food carries to
+///   what is on the mind now: over food's associations that feel bad (`lval < 0`) to nodes on the
+///   mind (in the workspace, or active past `OPTION_AT`), the link's weight times its bad feeling times how strongly its target is on the
+///   mind. So it is felt only through such links, as strongly as they now are, and only while what
+///   they lead to (for belief-fast2, a part of the day) is on the mind.
+/// - **The eat rule reads it** (`choose`): food in reach is eaten only if hunger outweighs it
+///   (`need - EAT_AT > disgust`), or the need is desperate (`DESPERATE_AT`, the mind's own bar for
+///   "eat whatever answers it"), which always wins.
+/// - **Guilt** (`Mind::guilt`): eating while disgust is felt stores an episode of food and what the
+///   disgust came through, as strong as the disgust; the night's replay strengthens the links
+///   between them as it does any episode's (one pending guilt episode per such set of nodes; a
+///   second meal adds to it, up to 1000).
+/// Out: `disgust` this think, and `outcome` (`FAST_*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fast { pub on: bool, pub season: bool, pub disgust: i32, pub outcome: u8 }
+/// `Fast::outcome`: food in reach this think was refused for disgust; eaten with hunger
+/// outweighing it; eaten because the need was desperate (hunger overrode it). 0: no food in reach
+/// was weighed against disgust.
+pub const FAST_REFUSED: u8 = 1;
+pub const FAST_OUTWEIGHED: u8 = 2;
+pub const FAST_DESPERATE: u8 = 3;
 pub const REST_YIELD_FULL: i32 = 850;
 /// Note 06 (`Config::lethal_wakes`): a need is close to killing when the body has fewer hours
 /// than this before its lethal limit, at rest.
@@ -776,6 +802,9 @@ pub struct Mind<S: Store = Runtime> {
     /// nearest lethal limit at rest (thirst, starvation, cold), as its senses tell it (set by the
     /// layer that feeds the mind just before it thinks). Transient: not hashed or saved.
     pub life_h: u16,
+    /// Long-sims note 17 (`Fast`): disgust and guilt, set by the layer that feeds the mind just
+    /// before it thinks and read back after. Transient: not hashed or saved.
+    pub fast: Fast,
 }
 
 /// `Seeing::covers`: half a cell's diagonal, in thousandths of a cell.
@@ -904,7 +933,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX,
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(),
         };
         m.young_from = m.store.len() as u32;
         for &(pi, k) in &sp.expect { m.expect[pi][key(k, false)] = 900; }
@@ -932,7 +961,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -994,6 +1023,47 @@ impl<S: Store> Mind<S> {
     fn calm_factor(&self, k: u8) -> i32 { 1000 - self.volatility[k as usize] as i32 * 7 / 10 }
     fn volatile_event(&mut self, k: u8) { let v = &mut self.volatility[k as usize]; *v += (1000 - *v) / 4; }
     fn concept(&self, k: u8) -> u32 { self.kinds[k as usize].concept }
+    /// Note 17: the node food is (the second appetite's object with two appetites, else the one).
+    pub fn food_node(&self) -> u32 { if self.roles.hunger2 == u32::MAX { self.roles.food } else { self.roles.food2 } }
+    /// Note 17: is a thing of this kind food (not water, with two appetites)?
+    fn is_food(&self, k: u8) -> bool { self.kinds[k as usize].edible && (self.roles.hunger2 == u32::MAX || self.concept(k) != self.roles.food) }
+    /// Note 17 (`Fast`), a new mind mechanism: the disgust the thought of food carries now (0..1000):
+    /// over food's associations that feel bad to nodes on the mind (in the workspace, or active past
+    /// `OPTION_AT`, as stage 5 reads "on the mind"), weight × bad feeling × the target's salience,
+    /// per mille each.
+    pub fn disgust(&self, st: &Activation, ws: &[u32]) -> i32 {
+        let food = self.food_node();
+        if food == u32::MAX { return 0; }
+        let top = ws.first().map(|&n| st.act[n as usize]).unwrap_or(1).max(1);
+        let mut d = 0i64;
+        for l in self.store.links_vec(food) {
+            if l.ty != lt::ASSOC || l.lval >= 0 || !(ws.contains(&l.to) || st.act[l.to as usize] >= OPTION_AT) { continue; }
+            d += l.w().max(0) as i64 * -(l.lval as i64) / 1000 * Self::salience(st.act[l.to as usize], top) / 1000;
+        }
+        d.min(1000) as i32
+    }
+    /// Note 17 (`Fast`), a new mind mechanism: guilt after eating while disgust is felt. An episode
+    /// of food and the nodes on the mind that its bad-feeling associations lead to, as strong as the
+    /// disgust (its arousal; its valence as bad), for the night's replay to strengthen the links
+    /// between them as it does any episode's. A pending guilt episode of the same nodes takes the
+    /// new one's strength instead (up to 1000), so a day's meals don't crowd out other episodes.
+    fn guilt(&mut self, tick: u32, st: &Activation, ws: &[u32]) {
+        let d = self.fast.disgust;
+        let food = self.food_node();
+        if d <= 0 || food == u32::MAX { return; }
+        let mut nodes: Vec<(u32, i32)> = vec![(food, st.act[food as usize].max(1))];
+        for l in self.store.links_vec(food) {
+            if l.ty == lt::ASSOC && l.lval < 0 && (ws.contains(&l.to) || st.act[l.to as usize] >= OPTION_AT) && !nodes.iter().any(|x| x.0 == l.to) { nodes.push((l.to, st.act[l.to as usize].max(1))); }
+        }
+        if nodes.len() < 2 { return; }
+        let same = |e: &Episode| e.place.is_none() && e.valence < 0 && e.ws.len() == nodes.len() && nodes.iter().all(|x| e.ws.iter().any(|y| y.0 == x.0));
+        if let Some(e) = self.episodes.iter_mut().find(|e| same(e)) {
+            e.arousal = (e.arousal + d).min(1000); e.valence = e.valence.min(-d); e.tick = tick;
+            return;
+        }
+        self.episodes.push(Episode { tick, place: None, ws: nodes, valence: -d, arousal: d });
+        if self.episodes.len() > 32 { self.episodes.remove(0); }
+    }
     fn tk(&self, n: u32) -> u64 { tie(&self.store, &self.params, n) }
 
     pub fn place_learnt(&self, pi: usize) -> bool { self.store.anchor(self.place_nodes[pi]).is_some_and(|a| a.xy().0 != self.unlearnt as i32) }
@@ -1718,7 +1788,15 @@ impl<S: Store> Mind<S> {
         self.held.last_scores = resp.as_ref().map(|r| r.3.clone()).unwrap_or_default();
         let mut offer_won: (Option<u32>, Option<(i32, i32)>) = (None, None);
         if self.cfg.empty_memory { self.note_empties(s); }
-        let (action, why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won) };
+        // (Note 17, `Fast`: the disgust the thought of food carries now, in the fasting season.)
+        if self.fast.on { self.fast.disgust = if self.fast.season { self.disgust(st, &ws) } else { 0 }; self.fast.outcome = 0; }
+        let mut fast_out = 0u8;
+        let (action, why, scores) = match resp { Some((a, w, _, _)) => (a, w, vec![]), None => self.choose(st, s, &ws, &percepts, &surprised, &mut offer_won, &mut fast_out) };
+        // (Note 17: eating while disgust is felt leaves guilt.)
+        if self.fast.on {
+            self.fast.outcome = fast_out;
+            if self.learn && matches!(fast_out, FAST_OUTWEIGHED | FAST_DESPERATE) { self.guilt(s.tick, st, &ws); }
+        }
         // Round 2, stage 4: the procedure that won (if any) runs; one that lost is left.
         if !self.procs.offers.is_empty() || self.procs.running.is_some() { self.procs.running = offer_won.0; }
         rep.option = offer_won.0; rep.contest = offer_won.1;
@@ -2021,7 +2099,7 @@ impl<S: Store> Mind<S> {
         edges.iter().filter(|e| self.store.tags(e.to) & tag::PLACE != 0).max_by_key(|e| (e.w, std::cmp::Reverse(self.tk(e.to)))).map(|e| e.to)
     }
 
-    fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)], offer_won: &mut (Option<u32>, Option<(i32, i32)>)) -> (Action, String, Vec<(u32, i32, i32)>) {
+    fn choose(&self, st: &Activation, s: &Sense, ws: &[u32], percepts: &[Percept], surprised: &[(u32, i32, i32)], offer_won: &mut (Option<u32>, Option<(i32, i32)>), fast_out: &mut u8) -> (Action, String, Vec<(u32, i32, i32)>) {
         let f = &self.store;
         let fx = s.body;
         let act = |n: u32| st.act[n as usize];
@@ -2066,6 +2144,15 @@ impl<S: Store> Mind<S> {
                 let desperate = self.cfg.desperate && need >= DESPERATE_AT;
                 if need >= EAT_AT && self.kinds[p.kind as usize].edible && (p.x - fx.x).abs().max((p.y - fx.y).abs()) <= 1
                     && (ws.contains(&p.node) || wanted || desperate) && seen(p.entity) {
+                    // (Note 17, `Fast`: food is weighed against the disgust its thought carries:
+                    // hunger has to outweigh it, or be desperate.)
+                    let disgust = if self.fast.on && self.is_food(p.kind) { self.fast.disgust } else { 0 };
+                    if disgust > 0 {
+                        if need >= DESPERATE_AT { *fast_out = FAST_DESPERATE; }
+                        else if need - EAT_AT > disgust { *fast_out = FAST_OUTWEIGHED; }
+                        else { *fast_out = FAST_REFUSED; continue; }
+                        return (Action::Eat { entity: p.entity }, format!("eat {} (hunger {need} against disgust {disgust})", name(p.node)), vec![]);
+                    }
                     return (Action::Eat { entity: p.entity }, format!("eat {}", name(p.node)), vec![]);
                 }
             }

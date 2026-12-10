@@ -211,7 +211,12 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     pub fear: u8,
     /// Note 16 (`bfire`, `bfasting`; 12.46): the seeded beliefs' links fade each night by the rule
     /// learnt links fade by (`mind::Mind::fade_links`); they strengthen as any link does.
-    pub bfire: bool, pub bfasting: bool }
+    pub bfire: bool, pub bfasting: bool,
+    /// Note 17 (`fast2`; 12.47): belief-fast2. The mind's disgust and guilt (`mind::Fast`, a new
+    /// mind mechanism) are on, and the seeded links (`fast2_links`) fade each night as learnt links
+    /// do. `fast_now`: the season percept (`sim::fast_season`, a calendar cue), set each tick by the
+    /// run from the world's day of the year.
+    pub fast2: bool, pub fast_now: bool }
 /// Note 15 (`carry2`): the village's own store is the known store within this many metres of home
 /// in the mind's map (stores stand at the hut).
 pub const HOME_STORE: i64 = 2 * CELL;
@@ -327,6 +332,22 @@ impl Hash for MentalExt7 {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         if *self == MentalExt7::default() { return; }
         0x9eu8.hash(h); self.harms.hash(h); self.credited.hash(h); self.formed.hash(h); self.cues.hash(h); self.flights.hash(h); self.recent.hash(h);
+    }
+}
+/// Long-sims note 17 (`fast2`; 12.47): disgust and guilt (empty, and hashing nothing, in other
+/// modes). Counts of thinks at which food in reach was weighed against disgust (`weighed`), and of
+/// those: refused (`refused`), eaten with hunger outweighing it (`outweighed`), eaten because the
+/// need was desperate (`desperate`); each eaten one left guilt. Each by [not by day, by day] (the
+/// light's part of the day at the think). And what this body ate (kJ, a
+/// measure the run writes from the world's outcomes, never read by a mind), by [out of the
+/// fasting season, in it] × [not by day, by day] (by day: morning, midday or afternoon by the
+/// light, as a mind tells the part of the day).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt8 { pub weighed: [u32; 2], pub refused: [u32; 2], pub outweighed: [u32; 2], pub desperate: [u32; 2], pub ate: [[u64; 2]; 2] }
+impl Hash for MentalExt8 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt8::default() { return; }
+        0xa8u8.hash(h); self.weighed.hash(h); self.refused.hash(h); self.outweighed.hash(h); self.desperate.hash(h); self.ate.hash(h);
     }
 }
 /// `fear`: a felt harm is a rise in pain of at least this much at one think (the mind's own bar
@@ -450,7 +471,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// Note 11's added state (`MentalExt6`).
     pub ext6: MentalExt6,
     /// Note 16's added state (`MentalExt7`: cue-keyed fear).
-    pub ext7: MentalExt7 }
+    pub ext7: MentalExt7,
+    /// Note 17's added state (`MentalExt8`: disgust and guilt).
+    pub ext8: MentalExt8 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -777,6 +800,8 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
             v.p.night(&s);
             // (Note 16: seeded beliefs fade with disuse, as learnt links do.)
             if cfg.bfire || cfg.bfasting { let l = belief_links(&v.p, cfg.bfire, cfg.bfasting); v.p.m.fade_links(&l); }
+            // (Note 17: and belief-fast2's.)
+            if cfg.fast2 { let l = fast2_links(&v.p); v.p.m.fade_links(&l); }
             SENSED_LIGHT.with(|c| c.set(None));
             v.mental.stats.nights += 1;
         }
@@ -857,8 +882,17 @@ pub fn step(v: &mut Villager, f: &Feed, cfg: &BridgeCfg) -> Option<Do> {
     SENSED_LIGHT.with(|c| c.set(Some(light)));
     // (Note 16, `fear`: what was in sight at the think before this one, and the pain it felt.)
     let fear_pre = (cfg.fear > 0).then(|| (v.p.m.prev_pain, v.p.m.last.percepts.iter().map(|p| (p.node, p.kind)).collect::<Vec<_>>()));
+    // (Note 17, `fast2`: the season percept, for disgust and guilt.)
+    if cfg.fast2 { v.p.m.fast = crate::mind::Fast { on: true, season: cfg.fast_now, ..Default::default() }; }
     let deed = crate::village::life::think(&mut v.p, &v.scene);
     if let Some((pain0, before)) = fear_pre { fear_learn(v, cfg.fear, pain0, &before, tick); }
+    if cfg.fast2 {
+        let f = std::mem::take(&mut v.p.m.fast);
+        let x = &mut v.ext8;
+        let d = crate::wild::sim::by_day(tod as usize) as usize;
+        if f.outcome != 0 { x.weighed[d] += 1; }
+        match f.outcome { crate::mind::FAST_REFUSED => x.refused[d] += 1, crate::mind::FAST_OUTWEIGHED => x.outweighed[d] += 1, crate::mind::FAST_DESPERATE => x.desperate[d] += 1, _ => {} }
+    }
     // (`floor3`: a stay at a desperate floor's source "here": the source, by the sight the mind
     // thought with.)
     let floor = if cfg.floor3 && matches!(deed.action, None | Some(Action::Stay)) { here_floor(v) } else { None };
@@ -1515,6 +1549,16 @@ pub fn belief_links(p: &Person, fire: bool, fast: bool) -> Vec<(u32, u32, u8)> {
     v
 }
 
+/// Note 17 (`fast2`; 12.47): belief-fast2's links in this mind (source, target, type), whether it
+/// holds them or not: the thought of food brings the three daytime parts of the day to mind, with
+/// a bad feeling (the link's valence). Running from food to the day, not the day to food (note 16's
+/// `bfasting`), they don't bring food to mind by day; the disgust they carry is felt only in the
+/// fasting season (`mind::Fast`).
+pub fn fast2_links(p: &Person) -> Vec<(u32, u32, u8)> {
+    use crate::graph::lt;
+    [1, 2, 3].iter().map(|&k| (p.ids.food, p.ids.tod[k], lt::ASSOC)).collect()
+}
+
 impl Villager {
     pub fn state_hash(&self) -> u64 {
         let mut h = crate::rng::StateHasher::new(self.p.m.who);
@@ -1527,6 +1571,7 @@ impl Villager {
         self.ext5.hash(&mut h);
         self.ext6.hash(&mut h);
         self.ext7.hash(&mut h);
+        self.ext8.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

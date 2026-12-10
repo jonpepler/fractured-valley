@@ -326,7 +326,7 @@ inplace!(crate::mind::Mind {
     prev_pain, trace, last, learn, pin_arousal, pin_mood, skip_sleep, temperament, idle_consolidation, consol, puzzle, search_wp, search_n, napping,
     volatility, feelings, young_from, nights, held, charges, plan, food2, familiar, spent, place_seen, pruned, every, phase, last_think, buffered,
     cont, dt, day_novelty, social, rel_to, cold, dormancy, named, stored_nodes, glance_body, depth_cut, small, full_when_engaged, procs, charged,
-} skip { roles, kinds, near_weight, found_empty, seeing, life_h });
+} skip { roles, kinds, near_weight, found_empty, seeing, life_h, fast });
 // (`found_empty` is only in use with `Config::empty_memory`, which only the stand-in world turns
 // on; its checkpoints save it, `wild::save`. Village checkpoints keep their format.)
 

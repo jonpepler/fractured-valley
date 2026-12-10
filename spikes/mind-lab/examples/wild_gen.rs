@@ -28,10 +28,17 @@
 //! village's evening at its hut, seeded villages against unseeded (belief-fire's villages); and
 //! for fear, felt harms and cues credited this month, links to danger formed, people holding a
 //! learnt fear, flights with a feared cue in sight, predator attacks, and the cues by name.
+//! Note 17 (belief-fast2, modes with `fast2`): per month and village (* seeded), the share of
+//! what was eaten (kJ) by day (morning, midday, afternoon by the light) out of the fasting season
+//! and in it, and hunger deaths; and by village (seeded or not) and generation: people, people who
+//! felt disgust (food in reach weighed against it) and guilt (eaten despite it), the thinks that
+//! weighed food against disgust, refused it, ate with hunger outweighing it and ate with hunger
+//! desperate (overrides), the day share of eating in and out of season, and belief-fast2's links
+//! (the share holding every link, the mean weight).
 //! `cargo run --release --example wild_gen -- RUN_DIR [--baseline]`
 use fv_mind_lab::wild::save::load;
 use fv_mind_lab::wild::sim::{belief_gap, belief_villages, Sim, SALT_BFAST, SALT_BFIRE};
-use fv_mind_lab::wild::bridge::belief_links;
+use fv_mind_lab::wild::bridge::{belief_links, fast2_links};
 use fv_mind_lab::store::Store;
 use fv_mind_lab::wild::world::{What, ADULT_D, BIRTH_FAT};
 use std::collections::HashMap;
@@ -66,6 +73,17 @@ fn fear_snap(s: &Sim) -> (fv_mind_lab::wild::sim::Ext16, u64, HashMap<u32, (u32,
     for i in 0..s.folk.len() { if s.w.bodies[i].alive { let x = &s.folk[i].ext7; m.insert(s.w.ext3.uid[i], (x.harms, x.credited, x.formed, x.flights)); } }
     (s.x16.clone(), s.w.stats.attacks as u64, m)
 }
+
+/// Note 17: per person (by number) the disgust counts (weighed, refused, outweighed, desperate) and
+/// what was eaten by [out of season, in it] × [not by day, by day], and each village's eating.
+type Snap17 = (Vec<[[u64; 2]; 2]>, HashMap<u32, ([u32; 4], [u32; 4], [[u64; 2]; 2])>);
+fn fast_snap(s: &Sim) -> Snap17 {
+    let mut m = HashMap::new();
+    for i in 0..s.folk.len() { if s.w.bodies[i].alive { let x = &s.folk[i].ext8; m.insert(s.w.ext3.uid[i], ([x.weighed[0] + x.weighed[1], x.refused[0] + x.refused[1], x.outweighed[0] + x.outweighed[1], x.desperate[0] + x.desperate[1]], [x.weighed[1], x.refused[1], x.outweighed[1], x.desperate[1]], x.ate)); } }
+    (s.x17.ate.clone(), m)
+}
+/// The day share (per cent) of kJ eaten [not by day, by day], or "–" if nothing was eaten.
+fn day_share(a: [u64; 2]) -> String { if a[0] + a[1] == 0 { "–".into() } else { format!("{:.1}%", a[1] as f64 * 100.0 / (a[0] + a[1]) as f64) } }
 
 fn main() {
     let dir = std::env::args().nth(1).expect("a run directory");
@@ -109,6 +127,9 @@ fn main() {
     // Note 16: seeded beliefs, evenings at the hut, fear.
     let (mut n16b, mut n16e, mut n16f) = (vec![], vec![], vec![]);
     let mut prev16: Option<(fv_mind_lab::wild::sim::Ext16, u64, HashMap<u32, (u32, u32, u32, u32)>)> = None;
+    // Note 17: belief-fast2, by village; by village group and generation.
+    let (mut n17v, mut n17g) = (vec![], vec![]);
+    let mut prev17: Option<Snap17> = None;
     // (Note 15: `--baseline`: the first checkpoint is a baseline only.)
     let base_first = std::env::args().skip(2).any(|a| a == "--baseline") && cks.len() >= 2;
     for (k, (day, path)) in cks.iter().enumerate() {
@@ -126,6 +147,7 @@ fn main() {
             deaths_seen = x.deaths.len().min(s.w.ext4.died_at.len()); deaths_seen8 = deaths_seen;
             prev9 = Some(s.w.x9.clone()); prev13 = Some(s.x13.clone()); prev_blocked = Some(x.blocked);
             if s.setup.uses16() { prev16 = Some(fear_snap(&s)); }
+            if s.setup.uses17() { prev17 = Some(fast_snap(&s)); }
             for b in &x.births { if !gen.contains_key(&b.uid) { let g = gen.get(&b.mother).copied().unwrap_or(0) + 1; gen.insert(b.uid, g); } }
             last = Some(s);
             continue;
@@ -333,12 +355,64 @@ fn main() {
             if s.setup.bridge.fear > 0 { n16f.push(format!("| {} | {} | {h} | {c} | {f} | {holding} | {fl} | {} | {} |", day / 30, alive.len(), att - p_att.min(att), if top.is_empty() { "–".into() } else { top.join("; ") })); }
             prev16 = Some((s.x16.clone(), att, nf));
         }
+        if s.setup.uses17() {
+            let w = &s.w;
+            let nv = w.huts.len();
+            let seeded = belief_villages(s.spec.seed, nv, SALT_BFAST);
+            let (pv, pp) = prev17.clone().unwrap_or_default();
+            let (nvx, np) = fast_snap(&s);
+            let sub = |a: [[u64; 2]; 2], b: [[u64; 2]; 2]| { let mut r = [[0u64; 2]; 2]; for i in 0..2 { for j in 0..2 { r[i][j] = a[i][j] - b[i][j].min(a[i][j]); } } r };
+            let hunger = |v: usize| x.deaths.iter().filter(|d| wd(d.day) && d.village as usize == v && d.cause as usize == fv_mind_lab::wild::world::Cause::Hunger.ix()).count();
+            // By village, then the seeded and unseeded villages together.
+            let mut grp = [[[0u64; 2]; 2]; 2];
+            let mut gh = [0usize; 2];
+            for v in 0..nv {
+                let e = sub(nvx.get(v).copied().unwrap_or_default(), pv.get(v).copied().unwrap_or_default());
+                let g = seeded[v] as usize;
+                for i in 0..2 { for j in 0..2 { grp[g][i][j] += e[i][j]; } }
+                gh[g] += hunger(v);
+                n17v.push(format!("| {} | {}{v} | {} | {} | {:.0} | {} |", day / 30, if seeded[v] { "*" } else { "" }, day_share(e[0]), day_share(e[1]), e[1][1] as f64 / 1000.0, hunger(v)));
+            }
+            for g in [1, 0] { n17v.push(format!("| {} | {} | {} | {} | {:.0} | {} |", day / 30, if g == 1 { "**seeded**" } else { "**unseeded**" }, day_share(grp[g][0]), day_share(grp[g][1]), grp[g][1][1] as f64 / 1000.0, gh[g])); }
+            // By village group and generation: this month's counts per person (against the last
+            // checkpoint; a newborn in a reused slot starts afresh), and belief-fast2's links now.
+            let gen_of = |i: usize| gen.get(&x.uid[i]).copied().unwrap_or(0);
+            #[derive(Default)] struct G { n: usize, disgust: usize, guilt: usize, c: [u64; 4], cd: [u64; 4], ate: [[u64; 2]; 2], hold: usize, sum: i64, links: usize }
+            let mut by: std::collections::BTreeMap<(bool, u32), G> = Default::default();
+            for &i in &alive {
+                if w.bodies[i].wanderer || s.home[i] as usize >= nv { continue; }
+                let u = x.uid[i];
+                let (c, cd, a) = np.get(&u).copied().unwrap_or_default();
+                let (c0, cd0, a0) = pp.get(&u).copied().unwrap_or_default();
+                let d: Vec<u64> = (0..4).map(|k| (c[k] - c0[k].min(c[k])) as u64).collect();
+                let e = by.entry((seeded[s.home[i] as usize], gen_of(i))).or_default();
+                for k in 0..4 { e.cd[k] += (cd[k] - cd0[k].min(cd[k])) as u64; }
+                e.n += 1; if d[0] > 0 { e.disgust += 1; } if d[2] + d[3] > 0 { e.guilt += 1; }
+                for k in 0..4 { e.c[k] += d[k]; }
+                let ea = sub(a, a0); for p in 0..2 { for q in 0..2 { e.ate[p][q] += ea[p][q]; } }
+                let v = &s.folk[i];
+                let ws: Vec<i64> = fast2_links(&v.p).iter().map(|&(a, b, t)| v.p.m.store.find(a, b, t).map_or(0, |k| v.p.m.store.link(k).slow as i64)).collect();
+                if ws.iter().all(|&x| x > 0) { e.hold += 1; } e.sum += ws.iter().sum::<i64>(); e.links += ws.len();
+            }
+            for ((sd, g), e) in by.iter().rev() {
+                n17g.push(format!("| {} | {} | {g} | {} | {} | {} | {} ({} by day) | {} ({}) | {} ({}) | {} ({}) | {} | {} | {:.0}% | {:.0} |", day / 30, if *sd { "seeded" } else { "unseeded" }, e.n, e.disgust, e.guilt, e.c[0], e.cd[0], e.c[1], e.cd[1], e.c[2], e.cd[2], e.c[3], e.cd[3], day_share(e.ate[1]), day_share(e.ate[0]), e.hold as f64 * 100.0 / e.n.max(1) as f64, e.sum as f64 / e.links.max(1) as f64));
+            }
+            prev17 = Some((nvx, np));
+        }
         prev = Some(now); prev_day = *day; prev_alive = alive.len();
         last = Some(s);
     }
     if !n16b.is_empty() {
         println!("\n| month | belief | villages | generation | people | holding every link | mean link weight |\n|---|---|---|---|---|---|---|");
         for r in &n16b { println!("{r}"); }
+    }
+    if !n17v.is_empty() {
+        println!("\n| month | village (* belief-fast2) | eaten by day, out of the fasting season | in it | kJ eaten by day in season (thousands) | hunger deaths |\n|---|---|---|---|---|---|");
+        for r in &n17v { println!("{r}"); }
+    }
+    if !n17g.is_empty() {
+        println!("\n| month | villages | generation | people | felt disgust (people) | felt guilt (people) | thinks food was weighed against disgust | refused | eaten, hunger outweighing it | eaten, hunger desperate | eaten by day in season | out of season | holding every belief-fast2 link | mean link weight |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+        for r in &n17g { println!("{r}"); }
     }
     if !n16e.is_empty() {
         println!("\n| month | evening at the hut: belief-fire villages | the other villages | by village (* seeded) |\n|---|---|---|---|");
