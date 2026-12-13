@@ -71,29 +71,38 @@ pub fn priority_flood(ground: &[i32], fixed: &[i32], nx: usize, ny: usize) -> Ve
     let n = nx * ny;
     let lo = ground.iter().copied().min().unwrap_or(0) as i64;
     let hi = ground.iter().copied().chain(fixed.iter().copied().filter(|&f| f != i32::MIN)).max().unwrap_or(0) as i64;
-    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); (hi - lo + 1) as usize];
+    // Fixed water is never changed: its ground reads as unreachable.
+    let gr: Vec<i32> = ground.iter().zip(fixed).map(|(&g, &f)| if f != i32::MIN { i32::MAX } else { g }).collect();
+    // Buckets as linked lists through `next` (levels only rise, so a sample
+    // is queued at most once, outlets included).
+    const END: u32 = u32::MAX;
+    let mut head = vec![END; (hi - lo + 1) as usize];
+    let mut next = vec![END; n];
     let mut fill = vec![i32::MAX; n];
+    let push = |k: usize, v: i32, head: &mut Vec<u32>, next: &mut Vec<u32>| { let b = (v as i64 - lo) as usize; next[k] = head[b]; head[b] = k as u32 };
     for k in 0..n {
         let (x, y) = (k % nx, k / nx);
-        if fixed[k] != i32::MIN { fill[k] = fixed[k]; buckets[(fixed[k] as i64 - lo) as usize].push(k as u32) }
-        else if x == 0 || y == 0 || x == nx - 1 || y == ny - 1 { fill[k] = ground[k]; buckets[(ground[k] as i64 - lo) as usize].push(k as u32) }
+        if fixed[k] != i32::MIN { fill[k] = fixed[k]; push(k, fixed[k], &mut head, &mut next) }
+        else if x == 0 || y == 0 || x == nx - 1 || y == ny - 1 { fill[k] = ground[k]; push(k, ground[k], &mut head, &mut next) }
     }
     let mut level = 0;
-    while level < buckets.len() {
-        let Some(k) = buckets[level].pop() else { level += 1; continue };
+    while level < head.len() {
+        let k = head[level];
+        if k == END { level += 1; continue }
         let k = k as usize;
+        head[level] = next[k];
         let f = (level as i64 + lo) as i32;
-        if fill[k] < f { continue }
-        let (x, y) = (k % nx, k / nx);
-        let mut visit = |m: usize, buckets: &mut Vec<Vec<u32>>| {
-            if fixed[m] != i32::MIN { return }
-            let g = ground[m].max(f);
-            if g < fill[m] { fill[m] = g; buckets[(g as i64 - lo) as usize].push(m as u32) }
+        // Neighbours by index alone: a step left or right from an edge sample
+        // lands on the far edge of the next or previous row, an outlet already
+        // at its ground (or fixed), so visiting it changes nothing.
+        let mut visit = |m: usize, head: &mut Vec<u32>, next: &mut Vec<u32>| {
+            let g = gr[m].max(f);
+            if g < fill[m] { fill[m] = g; let b = (g as i64 - lo) as usize; next[m] = head[b]; head[b] = m as u32 }
         };
-        if x + 1 < nx { visit(k + 1, &mut buckets) }
-        if x > 0 { visit(k - 1, &mut buckets) }
-        if y + 1 < ny { visit(k + nx, &mut buckets) }
-        if y > 0 { visit(k - nx, &mut buckets) }
+        if k + 1 < n { visit(k + 1, &mut head, &mut next) }
+        if k > 0 { visit(k - 1, &mut head, &mut next) }
+        if k + nx < n { visit(k + nx, &mut head, &mut next) }
+        if k >= nx { visit(k - nx, &mut head, &mut next) }
     }
     fill
 }

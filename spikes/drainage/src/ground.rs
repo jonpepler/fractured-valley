@@ -153,7 +153,10 @@ struct Seg { pts: [(i64, i64); CP], bb: (i64, i64, i64, i64), z0: i64, zm: i64, 
 /// node 0's centre).
 struct Win { id: u64, ti: i64, tj: i64, n: Box<[[Node; W]; W]>, cz: Box<[[i64; W]; W]>, seg: Box<[[Option<Seg>; W]; W]>, cand: Vec<Vec<(u8, u8)>> }
 
-thread_local! { static WIN: RefCell<Vec<Box<Win>>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static WIN: RefCell<Vec<Arc<Win>>> = const { RefCell::new(Vec::new()) }; }
+/// Windows built by any thread, shared (each is built once, not once per
+/// thread); cleared when it holds 256.
+static SHARED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(u64, i64, i64), Arc<Win>>>> = std::sync::OnceLock::new();
 
 static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -370,7 +373,8 @@ impl Ground {
         // (its distance at the middle plus the half diagonal), or close
         // enough for their banks.
         let mut cand = vec![Vec::new(); W * W * SUB * SUB];
-        for ob in 4..W - 4 { for oa in 4..W - 4 {
+        // (Columns only use quads 5–9: the tile is nodes 6–9, less half a node.)
+        for ob in 5..10 { for oa in 5..10 {
             // The highest the base can be on this quad, the lowest the coast.
             let zmax = (0..16).map(|k| n[ob + k / 4 - 1][oa + k % 4 - 1].z).max().unwrap();
             // (The coast's ramp is a B-spline of the 4 × 4 nodes: within their range.)
@@ -410,7 +414,18 @@ impl Ground {
             match w.iter().position(|b| b.id == self.id && b.ti == ti && b.tj == tj) {
                 Some(0) => {}
                 Some(k) => { let b = w.remove(k); w.insert(0, b) }
-                None => { let b = Box::new(self.build_win(ti, tj)); w.insert(0, b); w.truncate(6) }
+                None => {
+                    let shared = SHARED.get_or_init(Default::default);
+                    let key = (self.id, ti, tj);
+                    let found = shared.lock().unwrap().get(&key).cloned();
+                    let b = match found { Some(b) => b, None => {
+                        let b = Arc::new(self.build_win(ti, tj));
+                        let mut m = shared.lock().unwrap();
+                        if m.len() >= 256 { m.clear() }
+                        m.entry(key).or_insert(b).clone()
+                    } };
+                    w.insert(0, b); w.truncate(6)
+                }
             }
             f(&w[0])
         })
