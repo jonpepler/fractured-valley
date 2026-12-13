@@ -116,9 +116,13 @@ pub fn vnoise2_hi_p(seed: u64, x: i64, y: i64, l: u32, per: i64) -> (i64, i64) {
     (blend(54), blend(44))
 }
 
-/// Nodes in a window (14 × 14 around a 409.6 m tile), and the pieces of
-/// each one's channel curve.
-const W: usize = 14;
+/// Nodes in a window (16 × 16 around a 409.6 m tile, which is nodes 6–9),
+/// and the pieces of each one's channel curve. Columns use the curves of
+/// nodes 3–12; those end on main channels at 2–13, whose own courses need
+/// their neighbours' (1–14) upstream links, all inside.
+const W: usize = 16;
+/// The window's first node, relative to its tile's first node.
+const OFF: i64 = 6;
 /// Points on a channel curve (6 pieces).
 const CP: usize = 7;
 const S_JIT2: u64 = 0x6a69_7432;
@@ -219,7 +223,7 @@ impl Ground {
     fn build_win(&self, ti: i64, tj: i64) -> Win {
         let p = &self.plan;
         let seed = p.cfg.seed;
-        let (o0, o1) = (ti * 4 - 5, tj * 4 - 5);
+        let (o0, o1) = (ti * 4 - OFF, tj * 4 - OFF);
         // Raw nodes once (16 × 16), then each of the 14 × 14 smoothed.
         let mut raw = vec![[Node::default(); W + 2]; W + 2];
         for (b, row) in raw.iter_mut().enumerate() { for (a, v) in row.iter_mut().enumerate() { *v = p.raw_node(o0 - 1 + a as i64, o1 - 1 + b as i64) } }
@@ -265,7 +269,8 @@ impl Ground {
         // between their node points) and its width, so they stay joined.
         let per = p.period();
         let (gx0, gy0) = (o0 * FINE + FINE / 2, o1 * FINE + FINE / 2);
-        let meander = |q: (i64, i64), t: (i64, i64), hw: i64| -> (i64, i64) {
+        let meander = |q: (i64, i64), t: (i64, i64), hwf: (i64, i64)| -> (i64, i64) {
+            let (hw, fac) = hwf;
             let len = isqrt64((t.0 * t.0 + t.1 * t.1) as u64) as i64;
             if len == 0 { return q }
             let (x, y) = (gx0 + q.0, gy0 + q.1);
@@ -274,14 +279,28 @@ impl Ground {
             let w = ((hw - 20) * 1024 / 120).clamp(0, 1024);
             let nv = (v1 * (1024 - w) + v2 * w) >> 10;
             let amp = (200 + 2 * hw).min(450);
-            let off = (nv * amp * 2 >> 19).clamp(-amp, amp);
+            let off = (nv * amp * 2 >> 19).clamp(-amp, amp) * fac / 1024;
             (q.0 - t.1 * off / len, q.1 + t.0 * off / len)
         };
+        // How sharply the river turns at a node, from its node points alone
+        // (main tributary in, downstream out): ((1 + cos turn) / 2)², ×1024.
+        // 1 on a straight reach, ¼ at a right angle, near 0 doubling back.
+        // Meanders scale by it, so they wind straight reaches and never push
+        // a sharp bend into a fold; both curves at a shared point use the
+        // smaller of their two nodes', so they still meet exactly.
+        let turn = |a: usize, b: usize| -> i64 {
+            let (Some(u), Some(d)) = (main_up(a, b), down_of(a, b)) else { return 1024 };
+            let (pu, pc, pd) = (pt(u.0, u.1), pt(a, b), pt(d.0, d.1));
+            let (v1, v2) = ((pc.0 - pu.0, pc.1 - pu.1), (pd.0 - pc.0, pd.1 - pc.1));
+            let l = isqrt64(((v1.0 * v1.0 + v1.1 * v1.1) * (v2.0 * v2.0 + v2.1 * v2.1)) as u64) as i64;
+            if l == 0 { return 1024 }
+            let c = (v1.0 * v2.0 + v1.1 * v2.1) * 1024 / l;
+            let h = (1024 + c) / 2;
+            h * h / 1024
+        };
         // Each node's curve before meanders, and what it needs to move them.
-        // (One ring wider than the curves kept, for the main channels that
-        // tributaries end on.)
-        let mut raw: Vec<Option<([(i64, i64); CP], [(i64, i64); CP], [i64; CP], bool, (usize, usize))>> = vec![None; W * W];
-        for b in 1..W - 1 { for a in 1..W - 1 {
+        let mut raw: Vec<Option<([(i64, i64); CP], [(i64, i64); CP], [(i64, i64); CP], bool, (usize, usize))>> = vec![None; W * W];
+        for b in 2..W - 2 { for a in 2..W - 2 {
             let nd = n[b][a];
             let Some((da, db)) = down_of(a, b) else { continue };
             let dn = n[db][da];
@@ -299,7 +318,10 @@ impl Ground {
             });
             let hs = up.map_or(nd.hw, |(ua, ub)| (n[ub][ua].hw + nd.hw) / 2);
             let he = if cont { (nd.hw + dn.hw) / 2 } else { nd.hw };
-            let hws: [i64; CP] = core::array::from_fn(|k| { let k = k as i64; if k <= 3 { hs + (nd.hw - hs) * k / 3 } else { nd.hw + (he - nd.hw) * (k - 3) / 3 } });
+            let fa = turn(a, b);
+            let fs = up.map_or(fa, |(ua, ub)| turn(ua, ub).min(fa));
+            let fe = if cont && !dn.sea { turn(da, db).min(fa) } else { fa };
+            let hws: [(i64, i64); CP] = core::array::from_fn(|k| { let k = k as i64; if k <= 3 { (hs + (nd.hw - hs) * k / 3, fs + (fa - fs) * k / 3) } else { (nd.hw + (he - nd.hw) * (k - 3) / 3, fa + (fe - fa) * (k - 3) / 3) } });
             raw[b * W + a] = Some((pts, tan, hws, cont, (da, db)));
         }}
         let moved = |a: usize, b: usize| -> Option<[(i64, i64); CP]> {
@@ -318,7 +340,11 @@ impl Ground {
                 // A tributary ends on its main channel's moved curve, halfway
                 // round it, where that curve is at the downstream node's level:
                 // its own meander fades out as it bends onto that point.
-                let target = moved(da, db).expect("the main channel's curve is in the window")[3];
+                let target = match moved(da, db) { Some(m) => m[3], None => {
+                    // (A terminal main node has no curve: its point as a continuation.)
+                    let (ms, me) = (start_of(da, db), end_of(da, db));
+                    meander(quad(ms, pt(da, db), me, 3), (3 * (me.0 - ms.0), 3 * (me.1 - ms.1)), (dn.hw, turn(da, db)))
+                } };
                 let (rp, _, _, _, _) = raw[b * W + a].unwrap();
                 for k in 0..CP {
                     let f = (k * k) as i64; // (k/6)², ×36
@@ -394,7 +420,7 @@ impl Ground {
         let (ti, tj) = (qx.div_euclid(4 * FINE), qy.div_euclid(4 * FINE));
         let seed = self.plan.cfg.seed;
         self.with_win(ti, tj, |w| {
-            let (o0, o1) = (ti * 4 - 5, tj * 4 - 5);
+            let (o0, o1) = (ti * 4 - OFF, tj * 4 - OFF);
             let (px, py) = (qx - (o0 * FINE + FINE / 2), qy - (o1 * FINE + FINE / 2));
             let (oa, ob) = ((px >> FINE_LOG) as usize, (py >> FINE_LOG) as usize);
             let (fx, fy) = (px - ((oa as i64) << FINE_LOG), py - ((ob as i64) << FINE_LOG));
