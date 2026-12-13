@@ -54,11 +54,11 @@ impl Params {
     /// The spike's default: 64 × 64, Earth's tilt, f0 scaled from Earth's by
     /// Earth's circumference over the world's, which keeps Earth's thermal
     /// Rossby number on a smaller planet.
-    pub fn new(seed: u64) -> Params {
-        let n = 64;
-        Params { n, seed, tilt_mdeg: 23_440, f0_nano: f0_scaled(n), land_pct: 35 }
-    }
+    pub fn new(seed: u64) -> Params { Params::sized(seed, 64) }
+    /// A world of n × n partitions, f0 scaled to its own circumference.
+    pub fn sized(seed: u64, n: usize) -> Params { Params { n, seed, tilt_mdeg: 23_440, f0_nano: f0_scaled(n), land_pct: 35 } }
 }
+/// Earth's 2Ω × Earth's circumference / the world's (n cells of DX).
 pub fn f0_scaled(n: usize) -> i64 { 145_842 * 40_030_000_000 / (n as i64 * DX_MM) }
 
 /// What never changes after world creation.

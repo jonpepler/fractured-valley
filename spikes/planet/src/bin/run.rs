@@ -10,7 +10,7 @@
 //! - zonal.csv: per day and row, zonal means (u and v as true east and
 //!   north, see README);
 //! - fixed.json: the land mask and heights.
-//! THREADS=n uses an n-thread pool.
+//! THREADS=n uses an n-thread pool; N=128 runs a 128 × 128 world.
 use planet::*;
 use std::io::Write;
 
@@ -20,7 +20,7 @@ fn main() {
     let out = args.get(2).cloned();
     let frames_from: i64 = std::env::var("FRAMES_FROM").ok().map(|v| v.parse().unwrap()).unwrap_or(730);
     let threads: usize = std::env::var("THREADS").ok().map(|v| v.parse().unwrap()).unwrap_or(0);
-    let p0 = Params::new(7);
+    let p0 = Params::sized(7, std::env::var("N").ok().map(|v| v.parse().unwrap()).unwrap_or(64));
     let f0 = p0.f0_nano;
     let mut p = Planet::new(p0).with_threads(threads);
     let n = p.f.n;

@@ -19,6 +19,7 @@ n = fx["n"]
 land = np.array(fx["land"]).reshape(n, n)
 fr = np.fromfile(f"{run}/frames.bin", dtype="<f4").reshape(-1, n, n, 6)
 days = fr.shape[0]
+suffix = "" if n == 64 else f"-{n}"
 MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 MSTART = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
 
@@ -36,7 +37,7 @@ step = 4
 yy, xx = np.mgrid[0:T:step, 0:T:step]
 frames_dir = f"{out}/_frames"
 os.makedirs(frames_dir, exist_ok=True)
-for d in range(days):
+for d in range(days):  # (no frames: a zonal-only run)
     ts, ta, u, v, rain, u2 = (fr[d, :, :, k] for k in range(6))
     for ax in axes:
         ax.clear()
@@ -64,7 +65,8 @@ for d in range(days):
                  f"(64 × 64 cells of 105 km, tiled 1.5× — red dashes are the wrap seams)", fontsize=11)
     fig.savefig(f"{frames_dir}/{d:04d}.png")
 plt.close(fig)
-subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", "30", "-i", f"{frames_dir}/%04d.png",
+if days:
+  subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", "30", "-i", f"{frames_dir}/%04d.png",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", f"{out}/planet-year.mp4"], check=True)
 for d in [x for x in [(15 - start) % 365, (196 - start) % 365] if x < days]:  # mid-January, mid-July stills
     os.replace(f"{frames_dir}/{d:04d}.png", f"{out}/map-day{d + 1:03d}.png")
@@ -105,7 +107,7 @@ fig, ax = plt.subplots(1, 4, figsize=(16, 4.6), dpi=120, sharey=False)
 PLANET, EARTH = "#1f6fb4", "#9a9a9a"
 def panel(a, x_pl, x_e, title, unit, zero=False):
     a.plot(x_e, E_LAT, color=EARTH, lw=2.2, label="Earth (approx.)")
-    a.plot(x_pl, lat, color=PLANET, lw=2.2, marker="o", ms=3, label="planet spike, year 3")
+    a.plot(x_pl, lat, color=PLANET, lw=2.2, marker="o", ms=3, label=f"planet spike, {n}×{n}, last year")
     if zero:
         a.axvline(0, color="#ccc", lw=0.8)
     a.set_title(title, fontsize=10)
@@ -118,9 +120,9 @@ panel(ax[2], u2, E_U_UP, "upper zonal wind (planet: 500–0 hPa layer;\nEarth: ~
 panel(ax[3], pr, E_P, "precipitation", "mm/day")
 ax[0].set_ylabel("latitude (°)")
 ax[0].legend(loc="lower center", fontsize=8)
-fig.suptitle(f"Annual zonal means against latitude: the planet spike (f0 = {fx['f0']:.2e} s⁻¹, Earth's 2Ω scaled ×6 for the smaller planet) and Earth", fontsize=11)
+fig.suptitle(f"Annual zonal means against latitude: the planet spike, {n} × {n} partitions (f0 = {fx['f0']:.2e} s⁻¹: Earth's 2Ω × {40030 / (n * 104.8576):.1f}, Earth's circumference over the world's) and Earth", fontsize=11)
 fig.tight_layout()
-fig.savefig(f"{out}/zonal-means.png")
+fig.savefig(f"{out}/zonal-means{suffix}.png")
 
 # the seasonal cycle: zonal-mean air temperature through the 3 years
 zz = np.genfromtxt(f"{run}/zonal.csv", delimiter=",", names=True)
@@ -129,13 +131,13 @@ grid = np.zeros((nd, n))
 grid[zz["day"].astype(int), zz["row"].astype(int)] = zz["ts_k"] - 273.15
 fig, a = plt.subplots(figsize=(12, 3.6), dpi=110)
 im = a.imshow(grid.T, origin="lower", aspect="auto", cmap="RdYlBu_r", vmin=-40, vmax=35, extent=[0, nd / 365, -0.5, n - 0.5])
-a.set_yticks([-0.5, 15.5, 31.5, 47.5], ["Eq", "90°N", "Eq", "90°S"])
+a.set_yticks([-0.5, n / 4 - 0.5, n / 2 - 0.5, 3 * n / 4 - 0.5], ["Eq", "90°N", "Eq", "90°S"])
 a.set_xlabel("simulated years from rest")
 a.set_title("zonal-mean surface temperature by row over the whole run: the seasons settle into a steady cycle")
 fig.colorbar(im, ax=a, label="°C")
 fig.tight_layout()
-fig.savefig(f"{out}/seasons.png")
+fig.savefig(f"{out}/seasons{suffix}.png")
 
-np.savetxt(f"{out}/zonal-year3.csv", np.column_stack([lat, ts - 273.15, u1, u2, pr]), delimiter=",",
+np.savetxt(f"{out}/zonal-last-year{suffix}.csv", np.column_stack([lat, ts - 273.15, u1, u2, pr]), delimiter=",",
            header="lat_deg,surface_t_c,u_lower_layer_ms,u_upper_layer_ms,rain_mm_day", fmt="%.2f", comments="")
 print("rendered", days, "frames")
