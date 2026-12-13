@@ -259,6 +259,17 @@ pub struct Bodies {
     /// statistics: the second must stay 0, or a piece that should burn
     /// can't).
     pub unfit_slept: u64,
+    /// Pieces that would have slipped down 1 cm into solid matter, and
+    /// stayed instead (a run statistic).
+    pub stayed: u64,
+    /// Pieces fallen asleep with their collider more than 1 mm into the
+    /// ground (the grid's opaque cells, not `unheld`), and the most any
+    /// was, µm (run statistics; exact separating axes). Debug builds
+    /// check none is more than 10 mm in (the lead's ruling, 13 Dec): the
+    /// solver presses a wedged or jammed piece 1–8 mm into walls (a
+    /// known gap, logged).
+    pub slept_in_ground: u64,
+    pub max_sleep_depth_um: u64,
     /// Water displaced by settling pieces into the open cells round them,
     /// µg (a run statistic).
     pub water_displaced: i64,
@@ -304,7 +315,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -331,6 +342,82 @@ impl Bodies {
                 rapier3d::parry::query::intersection_test(&pose, c.shape(), &at, &cell).map_or(true, |i| i.intersecting)
             })
         })
+    }
+
+    /// How deep piece `i`'s collider reaches into the ground (the grid's
+    /// opaque cells, not `unheld`), at the most, mm (exact separating axes); `cells`: its cells' own boxes
+    /// instead. For tests.
+    #[doc(hidden)]
+    pub fn depth_in_solid_mm(&self, w: &World, i: usize, cells: bool) -> f64 { let p = &self.pieces[i]; depth_in_solid(w, &self.unheld, self.physics.bodies[p.handle].position(), &p.cells, cells).um() / 1000.0 }
+
+    /// Rapier's world built again now (as at the start of a step after a
+    /// change). For tests.
+    #[doc(hidden)]
+    pub fn rebuild_now(&mut self, w: &World) { self.rebuild_physics(w) }
+
+    /// What piece `i` lies on, exactly, where it lies now: the support's
+    /// hull in plan (µm, with heights), its centre of mass in plan (µm), and
+    /// how far inside the hull that is (mm; negative outside). For tests and
+    /// stills.
+    #[doc(hidden)]
+    pub fn support_of(&self, w: &World, i: usize) -> (Vec<[i64; 3]>, [i64; 2], f64) {
+        let p = &self.pieces[i];
+        let pose = *self.physics.bodies[p.handle].position();
+        let (h, com) = exact_support(w, &self.unheld, &pose, &p.cells, &self.sleeping_boxes(Some(p.id)));
+        let n = h.len();
+        let margin = if n < 3 { -1.0 } else {
+            (0..n).map(|k| { let (a, b) = (h[k], h[(k + 1) % n]); let cr = (b[0] - a[0]) as f64 * (com[1] - a[1]) as f64 - (b[1] - a[1]) as f64 * (com[0] - a[0]) as f64; cr / (((b[0] - a[0]) as f64).hypot((b[1] - a[1]) as f64)).max(1.0) / 1_000.0 }).fold(f64::INFINITY, f64::min)
+        };
+        (h, com, margin)
+    }
+
+    /// Pieces square on the grid (turned under 0.1°, off the grid under
+    /// 0.5 mm) where the exact support and the old cell rule disagree on
+    /// whether they are held: there should be none. For tests.
+    #[doc(hidden)]
+    pub fn square_disagreements(&self, w: &World) -> Vec<u64> {
+        let resting = self.sleeping_cells();
+        let mut out = Vec::new();
+        for (i, p) in self.pieces.iter().enumerate() {
+            let pose = *self.physics.bodies[p.handle].position();
+            if square(&pose, &p.cells).1 > 0.1f32.to_radians() { continue }
+            let t = pose.translation / CELL_M;
+            if [t.x, t.y, t.z].iter().any(|v| (v - v.round()).abs() * CELL_M > 0.0005) { continue }
+            let at = cells_at(w, &pose, &p.cells);
+            let mut res = resting.clone();
+            if let Some(a) = p.asleep.as_ref() { for q in &a.map { res.remove(q); } }
+            let solid = |q: [usize; 3]| res.contains(&q) || { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.solid_mass().0 > 0 && !self.unheld.contains(&q) };
+            let own: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
+            let rests = own.iter().any(|q| q[2] > 0 && !own.contains(&[q[0], q[1], q[2] - 1]) && solid([q[0], q[1], q[2] - 1]));
+            let old = (rests && tips_at(w, &self.unheld, &res, &at).is_none()) || (!rests && wedged_on_pose(w, &solid, &pose, &p.cells));
+            let new = holds_at(w, &self.unheld, &res, &at, &pose, &p.cells, &self.sleeping_boxes(Some(p.id)));
+            let _ = i;
+            if old != new { out.push(p.id) }
+        }
+        out
+    }
+
+    /// The exact support rule for piece `i` where it lies now: whether it
+    /// is held, and if not, its tip (pivot, m; axis). For tests.
+    #[doc(hidden)]
+    pub fn exact_rule(&self, w: &World, i: usize) -> (bool, Option<(Vector, Vector)>) {
+        let p = &self.pieces[i];
+        let pose = *self.physics.bodies[p.handle].position();
+        let (h, com) = exact_support(w, &self.unheld, &pose, &p.cells, &self.sleeping_boxes(Some(p.id)));
+        (!h.is_empty() && crate::support::past_edge(&h, com).is_none(), exact_tip(&h, com))
+    }
+
+    /// Whether piece `i`, slipped down 1 cm as the rule moves a piece with
+    /// nothing under it, would have a collider in solid matter (then it
+    /// stays). For tests.
+    #[doc(hidden)]
+    pub fn slip_would_overlap(&self, w: &World, i: usize) -> bool {
+        let p = &self.pieces[i];
+        let pose = *self.physics.bodies[p.handle].position();
+        let resting = self.sleeping_cells();
+        let solid = |q: [usize; 3]| resting.contains(&q) || { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.solid_mass().0 > 0 && !self.unheld.contains(&q) };
+        let own: Vec<[usize; 3]> = cells_at(w, &pose, &p.cells).iter().map(|c| c.0).collect();
+        overlaps_solid(w, &solid, &pose, &Pose::from_parts(pose.translation - Vector::new(0.0, 0.0, 0.01), pose.rotation), &p.cells, &own)
     }
 
     /// Whether a piece is moving (not asleep).
@@ -442,7 +529,7 @@ impl Bodies {
         let at = cells_at(w, pose, &p.cells);
         let mut resting = self.sleeping_cells();
         if let Some(a) = p.asleep.as_ref() { for q in &a.map { resting.remove(q); } }
-        holds_at(w, &self.unheld, &resting, &at, pose, &p.cells)
+        holds_at(w, &self.unheld, &resting, &at, pose, &p.cells, &self.sleeping_boxes(Some(p.id)))
     }
 
     /// Piece `i`'s centre of mass (m) and how far it is off square (rad).
@@ -453,7 +540,21 @@ impl Bodies {
     }
 
     /// The cells sleeping pieces lie in (see [`Asleep`]).
+    /// Sleeping pieces as boxes: their poses and cells, less piece `but`
+    /// (by id), for what a piece lies on ([`exact_support`]).
+    fn sleeping_boxes(&self, but: Option<u64>) -> Vec<(Pose, Vec<[i32; 3]>)> {
+        self.pieces.iter().filter(|p| p.asleep.is_some() && Some(p.id) != but).map(|p| (*self.physics.bodies[p.handle].position(), p.cells.iter().map(|c| c.0).collect())).collect()
+    }
+
     pub fn sleeping_cells(&self) -> std::collections::BTreeSet<[usize; 3]> { self.pieces.iter().filter_map(|p| p.asleep.as_ref()).flat_map(|a| a.map.iter().copied()).collect() }
+
+    /// Counts a piece falling asleep in the ground (see `slept_in_ground`).
+    fn note_sleep_depth(&mut self, w: &World, pose: &Pose, cells: &[([i32; 3], Cell)]) {
+        let d = depth_in_solid(w, &self.unheld, pose, cells, false);
+        debug_assert!(!d.over_um(10_000), "a piece falls asleep {:.1} mm into the ground", d.um() / 1000.0);
+        if d.over_um(1000) { self.slept_in_ground += 1 }
+        self.max_sleep_depth_um = self.max_sleep_depth_um.max(d.um().round() as u64);
+    }
 
     /// A piece at rest that can't go into the grid within a cell of where
     /// it lies (crowded rubble): asleep where it lies, like a leaning piece
@@ -470,8 +571,9 @@ impl Bodies {
         p.heated = false;
         p.waits = 0;
         let at = cells_at(w, pose, &p.cells);
-        if !holds_at(w, &self.unheld, &self.sleeping_cells(), &at, pose, &p.cells) { self.slept_unheld += 1 }
+        if !holds_at(w, &self.unheld, &self.sleeping_cells(), &at, pose, &p.cells, &self.sleeping_boxes(Some(p.id))) { self.slept_unheld += 1 }
         let map: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
+        self.note_sleep_depth(w, pose, &p.cells);
         heat_cells(&mut p.cells, p.kinetic);
         p.kinetic = 0;
         p.asleep = Some(Asleep::new(w, map));
@@ -682,6 +784,9 @@ impl Bodies {
         }
         if woke || self.dirty { self.rebuild_physics(w); self.dirty = false; self.rebuilds += 1 }
         for _ in 0..SUBSTEPS { self.physics.step() }
+        let boxes: Vec<(u64, Pose, Vec<[i32; 3]>)> = self.pieces.iter().filter(|p| p.asleep.is_some()).map(|p| (p.id, *self.physics.bodies[p.handle].position(), p.cells.iter().map(|c| c.0).collect())).collect();
+        // Every piece's collider boxes, by id (for the slip: see `presses_into`).
+        let all_boxes: Vec<(u64, Vec<[crate::support::P3; 8]>)> = self.pieces.iter().map(|p| (p.id, piece_boxes(self.physics.bodies[p.handle].position(), &p.cells, false))).collect();
         let resting = self.sleeping_cells();
         let mut settled = Vec::new();
         let mut slept_now = Vec::new();
@@ -707,8 +812,16 @@ impl Bodies {
                 // hold it: move it as the rule says, and on.
                 let pose = *b.position();
                 let at = cells_at(w, &pose, &p.cells);
-                if p.tips < MAX_TIPS && !holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells) {
-                    let moved = match tips_at(w, &self.unheld, &resting, &at) {
+                let others: Vec<(Pose, Vec<[i32; 3]>)> = boxes.iter().filter(|b| b.0 != p.id).map(|b| (b.1, b.2.clone())).collect();
+                if p.tips < MAX_TIPS && !holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells, &others) {
+                    let solid_r = |q: [usize; 3]| resting.contains(&q) || { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.solid_mass().0 > 0 && !self.unheld.contains(&q) };
+                    let own_at: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
+                    let bodies_near: Vec<[crate::support::P3; 8]> = all_boxes.iter().filter(|b| b.0 != p.id).flat_map(|b| b.1.iter().copied()).collect();
+                    // The tip: about the exact support's edge, or, lying on
+                    // nothing, as the cells it touches have it.
+                    let (h, com) = exact_support(w, &self.unheld, &pose, &p.cells, &others);
+                    let tip = if h.is_empty() { tips_at(w, &self.unheld, &resting, &at) } else { exact_tip(&h, com) };
+                    let moved = match tip {
                         Some((pivot, axis)) => {
                             // It tips: turn it about the support edge. If the
                             // last turn didn't take (back within half a turn
@@ -723,8 +836,13 @@ impl Bodies {
                             Pose::from_parts(q * (pose.translation - pivot) + pivot, q * pose.rotation)
                         }
                         // Nothing under it and no way to tip (held by its
-                        // sides past friction): it slips down, 1 cm a step.
-                        None => Pose::from_parts(pose.translation - Vector::new(0.0, 0.0, 0.01), pose.rotation),
+                        // sides past friction): it slips down, 1 cm a step;
+                        // but never into solid matter (`overlaps_solid`): then
+                        // it stays.
+                        None => {
+                            let down = Pose::from_parts(pose.translation - Vector::new(0.0, 0.0, 0.01), pose.rotation);
+                            if overlaps_solid(w, &solid_r, &pose, &down, &p.cells, &own_at) || presses_into(&pose, &down, &p.cells, &bodies_near) { self.stayed += 1; pose } else { down }
+                        }
                     };
                     let b = &mut self.physics.bodies[p.handle];
                     b.set_position(moved, true);
@@ -740,13 +858,14 @@ impl Bodies {
                 // Held where it lies by the rule: asleep (see `Asleep`). Its
                 // motion becomes heat in its cells.
                 let map: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
+                { let d = depth_in_solid(w, &self.unheld, &pose, &p.cells, false); debug_assert!(!d.over_um(10_000), "a piece falls asleep {:.1} mm into the ground", d.um() / 1000.0); if d.over_um(1000) { self.slept_in_ground += 1 } self.max_sleep_depth_um = self.max_sleep_depth_um.max(d.um().round() as u64) }
                 heat_cells(&mut p.cells, p.kinetic);
                 p.kinetic = 0;
                 p.asleep = Some(Asleep::new(w, map));
                 p.turned_from = None;
                 slept_now.push(i);
                 self.slept += 1;
-                if !holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells) { self.slept_unheld += 1 }
+                if !holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells, &others) { self.slept_unheld += 1 }
             }
         }
         for i in slept_now { let mut piece = self.pieces.remove(i); self.rebody(&mut piece); self.pieces.insert(i, piece) }
@@ -817,6 +936,52 @@ impl Bodies {
         }).chain(self.taken_for_test.iter().copied()).collect();
         let inside = |q: [i64; 3]| q.iter().zip(dims).all(|(v, n)| *v >= 0 && *v < n);
         let solid_at = |q: [i64; 3]| inside(q) && { let c = w.get(q[0] as usize, q[1] as usize, q[2] as usize); c.substance != NONE && c.solid_mass().0 > 0 };
+        // And the cells another piece's colliders reach into more than
+        // 2 mm past how far it is in this one there already (exactly),
+        // though no centre of its cells is in them (one leaning, or off the
+        // grid): matter put there would be inside it. (The 2 mm: a piece
+        // resting on this one is pressed into it by the solver, a stone on
+        // a stone by about 1.07 mm, and still reaches into the cell this
+        // one squares into.) Asleep or still moving, apart: waiting is for
+        // a moving one (at most `MAX_WAITS` steps).
+        let (mut reached_asleep, mut reached_moving) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        {
+            // Round where its cells lie, as far as `best` and the backstop look.
+            let mid: Vec<[i64; 3]> = p.cells.iter().map(|(off, _)| { let a = pose * Vector::new((off[0] as f32 + 0.5) * CELL_M, (off[1] as f32 + 0.5) * CELL_M, (off[2] as f32 + 0.5) * CELL_M); [a.x, a.y, a.z].map(|v| (v / CELL_M).floor() as i64) }).collect();
+            let lo: [i64; 3] = core::array::from_fn(|a| mid.iter().map(|q| q[a]).min().unwrap_or(0) - 3);
+            let hi: [i64; 3] = core::array::from_fn(|a| mid.iter().map(|q| q[a]).max().unwrap_or(0) + 3);
+            let s = (CELL_M as f64 * 1e6).round() as i64;
+            // Its cells' own boxes where it lies (what of it is in a cell).
+            let mine = piece_boxes(&pose, &p.cells, true);
+            for o in self.pieces.iter().filter(|o| !o.ready) {
+                let boxes = piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false);
+                let blo: [i64; 3] = core::array::from_fn(|a| boxes.iter().flat_map(|b| b.iter().map(move |q| q[a])).min().unwrap_or(0).div_euclid(s).max(lo[a]));
+                let bhi: [i64; 3] = core::array::from_fn(|a| boxes.iter().flat_map(|b| b.iter().map(move |q| q[a])).max().unwrap_or(0).div_euclid(s).min(hi[a]));
+                for z in blo[2]..=bhi[2] { for y in blo[1]..=bhi[1] { for x in blo[0]..=bhi[0] {
+                    let q = [x, y, z];
+                    if !inside(q) || solid_at(q) || occupied.contains(&q) { continue }
+                    let reach = depth_into(&boxes, q);
+                    if !reach.over_um(2000) { continue }
+                    // How far the two are in each other already in this
+                    // cell (the solver's doing: a light piece pressed under
+                    // a heavy one): the deepest the other's collider is in
+                    // those of this one's cells' boxes that are in the cell.
+                    // Squared up, its matter there may be at most 2 mm
+                    // deeper in it than that. Per cell, so an overlap at one
+                    // corner licenses nothing elsewhere; and a piece let go
+                    // again from these cells starts as their boxes, the
+                    // overlap in each what it was placed with, so settling
+                    // over and over can't deepen it.
+                    let mut here = crate::support::Depth::NONE;
+                    for a in mine.iter().filter(|a| depth_into(&[**a], q) > crate::support::Depth::NONE) {
+                        for b in &boxes { let (d, _) = crate::support::depth_between(a, b); if d > here { here = d } }
+                    }
+                    if reach.over_um(here.floor_um() + 2000) { if o.asleep.is_some() { reached_asleep.insert(q); } else { reached_moving.insert(q); } }
+                }}}
+            }
+        }
+        let moving: std::collections::BTreeSet<[i64; 3]> = self.pieces.iter().filter(|o| !o.ready && o.asleep.is_none()).flat_map(|o| cells_at(w, self.physics.bodies[o.handle].position(), &o.cells).into_iter().map(|c| c.0.map(|v| v as i64))).chain(reached_moving.iter().copied()).chain(self.taken_for_test.iter().copied()).collect();
+        let occupied: std::collections::BTreeSet<[i64; 3]> = occupied.into_iter().chain(reached_asleep).chain(reached_moving).collect();
         let free = |q: [i64; 3]| inside(q) && !solid_at(q) && !occupied.contains(&q);
         // Where it lies, in cells: each cell's centre.
         let at: Vec<[f32; 3]> = p.cells.iter().map(|(off, _)| { let a = pose * Vector::new((off[0] as f32 + 0.5) * CELL_M, (off[1] as f32 + 0.5) * CELL_M, (off[2] as f32 + 0.5) * CELL_M); [a.x / CELL_M, a.y / CELL_M, a.z / CELL_M] }).collect();
@@ -881,7 +1046,7 @@ impl Bodies {
         if over {
             // Blocked by a piece still moving: wait for it. At rest among
             // things at rest that leave it no room: asleep where it lies.
-            let near_moving = block.iter().any(|q0| { let q = [q0[0] + d[0], q0[1] + d[1], q0[2] + d[2]]; [[0i64, 0, 0], [0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]].iter().any(|o| occupied.contains(&[q[0] + o[0], q[1] + o[1], q[2] + o[2]])) });
+            let near_moving = block.iter().any(|q0| { let q = [q0[0] + d[0], q0[1] + d[1], q0[2] + d[2]]; [[0i64, 0, 0], [0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]].iter().any(|o| moving.contains(&[q[0] + o[0], q[1] + o[1], q[2] + o[2]])) });
             if !near_moving { return Some(self.sleep_unfit(w, p, &pose)) }
             if p.waits < MAX_WAITS { p.waits += 1; return Some(p) }
         }
@@ -1236,15 +1401,218 @@ fn tips_at(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, resting: 
     Some((pivot, turn))
 }
 
+/// A box's 8 corners, µm, for local corner `o` (cells) of a piece at `pose`
+/// (bit k of the index: +1 along axis k).
+fn cell_corners(pose: &Pose, o: [i32; 3]) -> [crate::support::P3; 8] {
+    core::array::from_fn(|k| {
+        let l = Vector::new((o[0] + (k & 1) as i32) as f32 * CELL_M, (o[1] + ((k >> 1) & 1) as i32) as f32 * CELL_M, (o[2] + ((k >> 2) & 1) as i32) as f32 * CELL_M);
+        let p = *pose * l;
+        [(p.x as f64 * 1e6).round() as i64, (p.y as f64 * 1e6).round() as i64, (p.z as f64 * 1e6).round() as i64]
+    })
+}
+
+/// What a piece at `pose` lies on, exactly (see [`crate::support`]): the
+/// convex hull, in plan (µm, with each corner's support height), of where
+/// its cells' bottoms lie on the tops of solid grid cells (less `unheld`)
+/// and of sleeping pieces' boxes (`others`: pose and cells), within 1 cm;
+/// and its centre of mass in plan (µm). Empty if it lies on nothing.
+fn exact_support(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, pose: &Pose, piece: &[([i32; 3], Cell)], others: &[(Pose, Vec<[i32; 3]>)]) -> (Vec<crate::support::P3>, crate::support::P2) {
+    use crate::support::*;
+    let um = CELL_M as f64 * 1e6;
+    let (mut m, mut mx, mut my) = (0i128, 0i128, 0i128);
+    let mut bottoms = Vec::with_capacity(piece.len());
+    let (mut lo, mut hi) = ([i64::MAX; 3], [i64::MIN; 3]);
+    for (o, c) in piece {
+        let k = cell_corners(pose, *o);
+        for q in &k { for a in 0..3 { lo[a] = lo[a].min(q[a]); hi[a] = hi[a].max(q[a]) } }
+        let cm = (c.solid_mass().0 + c.water.0).max(0) as i128;
+        let cx: i128 = k.iter().map(|q| q[0] as i128).sum::<i128>() / 8;
+        let cy: i128 = k.iter().map(|q| q[1] as i128).sum::<i128>() / 8;
+        m += cm; mx += cm * cx; my += cm * cy;
+        bottoms.push(box_face(&k, true));
+    }
+    let com = if m > 0 { [(mx / m) as i64, (my / m) as i64] } else { [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2] };
+    let zb_hi = bottoms.iter().flat_map(|f| f.corners.iter().map(|q| q[2])).max().unwrap_or(lo[2]);
+    let cell = |v: i64| (v as f64 / um).floor() as i64;
+    let mut tops: Vec<Face> = Vec::new();
+    let dims = [w.nx as i64, w.ny as i64, w.nz as i64];
+    for z in (cell(lo[2] - 10_000) - 1).max(0)..=(cell(zb_hi + 10_000)).min(dims[2] - 1) {
+        for y in cell(lo[1]).max(0)..=cell(hi[1]).min(dims[1] - 1) {
+            for x in cell(lo[0]).max(0)..=cell(hi[0]).min(dims[0] - 1) {
+                let q = [x as usize, y as usize, z as usize];
+                let c = w.get(q[0], q[1], q[2]);
+                if c.substance == NONE || c.solid_mass().0 <= 0 || unheld.contains(&q) { continue }
+                // Only a top that is open: not one inside the ground, under
+                // another opaque solid cell (grass or leaves over it, or in
+                // the cell where the piece lies, leave it open).
+                if z + 1 < dims[2] { let u = w.get(q[0], q[1], q[2] + 1); if u.substance != NONE && u.solid_mass().0 > 0 && u.opaque(&w.subs) && !unheld.contains(&[q[0], q[1], q[2] + 1]) { continue } }
+                let (x0, y0, zt) = ((x as f64 * um) as i64, (y as f64 * um) as i64, ((z + 1) as f64 * um) as i64);
+                let s = um as i64;
+                tops.push(Face { corners: vec![[x0, y0, zt], [x0 + s, y0, zt], [x0 + s, y0 + s, zt], [x0, y0 + s, zt]] });
+            }
+        }
+    }
+    for (op, oc) in others {
+        for o in oc {
+            let k = cell_corners(op, *o);
+            let (ox, oy) = (k.iter().map(|q| q[0]).min().unwrap(), k.iter().map(|q| q[1]).min().unwrap());
+            let (ux, uy) = (k.iter().map(|q| q[0]).max().unwrap(), k.iter().map(|q| q[1]).max().unwrap());
+            if ux < lo[0] || ox > hi[0] || uy < lo[1] || oy > hi[1] { continue }
+            // Its outer tops only: the face that points most up, unless
+            // another of its own cells is across it (in its own frame: a
+            // piece on its side has its tops along local x or y).
+            let (top, axis, side) = box_face_side(&k, false);
+            let mut across = *o;
+            across[axis] += side;
+            if oc.contains(&across) { continue }
+            tops.push(top);
+        }
+    }
+    let mut pts = Vec::new();
+    for b in &bottoms { for t in &tops { pts.extend(lies_on(b, t)) } }
+    (hull(&pts), com)
+}
+
+/// The tip, from the exact support: about the hull edge its centre of
+/// mass is furthest past, at the point of the edge nearest it (at the
+/// support's height there), turning the side past the edge down. None if
+/// it is over the hull (held) or lies on nothing.
+fn exact_tip(h: &[crate::support::P3], com: crate::support::P2) -> Option<(Vector, Vector)> {
+    let (a, b) = crate::support::past_edge(h, com)?;
+    let (ax, ay, bx, by) = (a[0] as f64, a[1] as f64, b[0] as f64, b[1] as f64);
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = (dx * dx + dy * dy).max(1.0);
+    let t = (((com[0] as f64 - ax) * dx + (com[1] as f64 - ay) * dy) / len2).clamp(0.0, 1.0);
+    let z = a[2] as f64 + (b[2] - a[2]) as f64 * t;
+    let pivot = Vector::new(((ax + dx * t) * 1e-6) as f32, ((ay + dy * t) * 1e-6) as f32, (z * 1e-6) as f32);
+    // Outward from the hull (its right, counter-clockwise), or straight to
+    // the centre of mass past a point or a segment.
+    let (mut nx, mut ny) = (dy, -dx);
+    if h.len() < 3 || (nx == 0.0 && ny == 0.0) { nx = com[0] as f64 - (ax + dx * t); ny = com[1] as f64 - (ay + dy * t) }
+    let l = (nx * nx + ny * ny).sqrt();
+    if l == 0.0 { return None }
+    let (nx, ny) = ((nx / l) as f32, (ny / l) as f32);
+    // About up × outward, the outward side goes down.
+    Some((pivot, Vector::new(-ny, nx, 0.0)))
+}
+
+/// Whether the old cell rule holds it by a prop beside it (the exact
+/// support takes over the rest of the rule).
+fn propped_by_cells(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, resting: &std::collections::BTreeSet<[usize; 3]>, cells: &[([usize; 3], i64)]) -> bool {
+    let solid = |p: [usize; 3]| resting.contains(&p) || { let c = w.get(p[0], p[1], p[2]); c.substance != NONE && c.solid_mass().0 > 0 && !unheld.contains(&p) };
+    let own: Vec<[usize; 3]> = cells.iter().map(|c| c.0).collect();
+    let rests: Vec<[usize; 3]> = own.iter().copied().filter(|p| p[2] > 0 && !own.contains(&[p[0], p[1], p[2] - 1]) && solid([p[0], p[1], p[2] - 1])).collect();
+    if rests.is_empty() { return false }
+    match crate::structure::overhang(cells, &rests) {
+        None => false,
+        Some((axis, past, m)) => crate::structure::propped(w, &own, &rests, axis, past, m, |q| solid(q), &|q| q[2] == 0),
+    }
+}
+
 /// Whether the balance rule holds a piece lying in `cells` (its real
 /// pose, `pose`; its own cells `piece`): something solid under one of its
 /// cells, and it doesn't tip; or, nothing under it, wedged on its real pose
 /// (see [`wedged_on_pose`]).
-fn holds_at(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, resting: &std::collections::BTreeSet<[usize; 3]>, cells: &[([usize; 3], i64)], pose: &Pose, piece: &[([i32; 3], Cell)]) -> bool {
+fn holds_at(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, resting: &std::collections::BTreeSet<[usize; 3]>, cells: &[([usize; 3], i64)], pose: &Pose, piece: &[([i32; 3], Cell)], others: &[(Pose, Vec<[i32; 3]>)]) -> bool {
     let solid = |q: [usize; 3]| resting.contains(&q) || { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.solid_mass().0 > 0 && !unheld.contains(&q) };
-    let own: Vec<[usize; 3]> = cells.iter().map(|c| c.0).collect();
-    let rests = own.iter().any(|q| q[2] > 0 && !own.contains(&[q[0], q[1], q[2] - 1]) && solid([q[0], q[1], q[2] - 1]));
-    (rests && tips_at(w, unheld, resting, cells).is_none()) || (!rests && wedged_on_pose(w, &solid, pose, piece))
+    let (h, com) = exact_support(w, unheld, pose, piece, others);
+    if h.is_empty() { return wedged_on_pose(w, &solid, pose, piece) }
+    crate::support::past_edge(&h, com).is_none() || propped_by_cells(w, unheld, resting, cells)
+}
+
+/// Whether a piece moved from `from` to `pose` would go further into solid
+/// matter: for each of its collider boxes and each solid cell (not `own`,
+/// where it lies) near it, how deep the box reaches into the cell, exactly
+/// (separating axes on integer µm, [`crate::support::depth_in_cell`]), at
+/// `pose` against at `from`. Deeper into any cell, the least overlap being
+/// along a steep axis (into the cell's top): it would. (A piece jammed a
+/// hair into a wall's side, sliding down along it, leans on the wall's
+/// side, its least overlap across; one lowered into the floor goes into its
+/// top.)
+fn overlaps_solid(w: &World, solid: &dyn Fn([usize; 3]) -> bool, from: &Pose, pose: &Pose, piece: &[([i32; 3], Cell)], own: &[[usize; 3]]) -> bool {
+    if piece.is_empty() { return false }
+    let ext = [0usize, 1].map(|a| piece.iter().map(|(o, _)| o[a]).max().unwrap() as f32 + 1.0);
+    let size = [CELL_M - 2.0 * INSET / ext[0], CELL_M - 2.0 * INSET / ext[1], CELL_M];
+    let um = |p: Vector| [(p.x as f64 * 1e6).round() as i64, (p.y as f64 * 1e6).round() as i64, (p.z as f64 * 1e6).round() as i64];
+    let corners = |pose: &Pose, o: [i32; 3]| -> [crate::support::P3; 8] {
+        core::array::from_fn(|k| um(*pose * Vector::new(INSET + (o[0] as f32 + (k & 1) as f32) * size[0], INSET + (o[1] as f32 + ((k >> 1) & 1) as f32) * size[1], (o[2] as f32 + ((k >> 2) & 1) as f32) * size[2])))
+    };
+    let s = (CELL_M as f64 * 1e6).round() as i64;
+    for (o, _) in piece {
+        let (a, b) = (corners(from, *o), corners(pose, *o));
+        let lo: [i64; 3] = core::array::from_fn(|i| a.iter().chain(b.iter()).map(|q| q[i]).min().unwrap().div_euclid(s));
+        let hi: [i64; 3] = core::array::from_fn(|i| a.iter().chain(b.iter()).map(|q| q[i]).max().unwrap().div_euclid(s));
+        for z in lo[2].max(0)..=hi[2].min(w.nz as i64 - 1) { for y in lo[1].max(0)..=hi[1].min(w.ny as i64 - 1) { for x in lo[0].max(0)..=hi[0].min(w.nx as i64 - 1) {
+            let q = [x as usize, y as usize, z as usize];
+            if own.contains(&q) || !solid(q) { continue }
+            let (l, h) = ([x * s, y * s, z * s], [(x + 1) * s, (y + 1) * s, (z + 1) * s]);
+            // Deeper into it, pressing down into its top (a box jammed a
+            // hair into a wall's side and slid down along it isn't).
+            let ((now, steep), (was, _)) = (crate::support::depth_in_cell(&b, l, h), crate::support::depth_in_cell(&a, l, h));
+            if steep && now > was { return true }
+        }}}
+    }
+    false
+}
+
+/// A piece's boxes where it lies, as corners (µm; `c[k]` for k's bits x, y,
+/// z): its collider boxes (each cell's, its outer faces `INSET` in on x
+/// and y), or with `cells` its cells' own boxes.
+fn piece_boxes(pose: &Pose, piece: &[([i32; 3], Cell)], cells: bool) -> Vec<[crate::support::P3; 8]> {
+    if piece.is_empty() { return Vec::new() }
+    let ext = [0usize, 1].map(|a| piece.iter().map(|(o, _)| o[a]).max().unwrap() as f32 + 1.0);
+    let (size, inset) = if cells { ([CELL_M; 3], 0.0) } else { ([CELL_M - 2.0 * INSET / ext[0], CELL_M - 2.0 * INSET / ext[1], CELL_M], INSET) };
+    let um = |p: Vector| [(p.x as f64 * 1e6).round() as i64, (p.y as f64 * 1e6).round() as i64, (p.z as f64 * 1e6).round() as i64];
+    piece.iter().map(|(o, _)| core::array::from_fn(|k| um(*pose * Vector::new(inset + (o[0] as f32 + (k & 1) as f32) * size[0], inset + (o[1] as f32 + ((k >> 1) & 1) as f32) * size[1], (o[2] as f32 + ((k >> 2) & 1) as f32) * size[2])))).collect()
+}
+
+/// The deepest any of `boxes` reaches into cell `q` (exact).
+fn depth_into(boxes: &[[crate::support::P3; 8]], q: [i64; 3]) -> crate::support::Depth {
+    let s = (CELL_M as f64 * 1e6).round() as i64;
+    let (lo, hi) = ([q[0] * s, q[1] * s, q[2] * s], [(q[0] + 1) * s, (q[1] + 1) * s, (q[2] + 1) * s]);
+    let mut worst = crate::support::Depth::NONE;
+    for b in boxes {
+        let (d, _) = crate::support::depth_in_cell(b, lo, hi);
+        if d > worst { worst = d }
+    }
+    worst
+}
+
+/// How deep a piece's collider boxes reach into the ground where it lies
+/// (the cells Rapier's ground is built of: opaque, not `unheld`), at the
+/// most (exactly; see [`crate::support::depth_in_cell`]). A piece falls
+/// asleep only within 1 mm of none (debug builds check). `cells`: its
+/// cells' own boxes instead (for reports).
+pub(crate) fn depth_in_solid(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, pose: &Pose, piece: &[([i32; 3], Cell)], cells: bool) -> crate::support::Depth {
+    let mut worst = crate::support::Depth::NONE;
+    let s = (CELL_M as f64 * 1e6).round() as i64;
+    for b in piece_boxes(pose, piece, cells) {
+        let lo: [i64; 3] = core::array::from_fn(|i| b.iter().map(|q| q[i]).min().unwrap().div_euclid(s));
+        let hi: [i64; 3] = core::array::from_fn(|i| b.iter().map(|q| q[i]).max().unwrap().div_euclid(s));
+        for z in lo[2].max(0)..=hi[2].min(w.nz as i64 - 1) { for y in lo[1].max(0)..=hi[1].min(w.ny as i64 - 1) { for x in lo[0].max(0)..=hi[0].min(w.nx as i64 - 1) {
+            let c = w.get(x as usize, y as usize, z as usize);
+            if c.substance == NONE || !c.opaque(&w.subs) || unheld.contains(&[x as usize, y as usize, z as usize]) { continue }
+            let d = depth_into(&[b], [x, y, z]);
+            if d > worst { worst = d }
+        }}}
+    }
+    worst
+}
+
+/// [`overlaps_solid`] against other pieces' collider boxes (`near`,
+/// asleep or still moving): moved from `from` to `pose`, whether its
+/// collider would press steeply deeper into one (a piece at rest on
+/// another still settling slips 1 cm into it otherwise: what it rests on
+/// isn't a support to the rule until it settles or sleeps).
+fn presses_into(from: &Pose, pose: &Pose, piece: &[([i32; 3], Cell)], near: &[[crate::support::P3; 8]]) -> bool {
+    let (a, b) = (piece_boxes(from, piece, false), piece_boxes(pose, piece, false));
+    for (x, y) in a.iter().zip(&b) {
+        for o in near {
+            let ((now, steep), (was, _)) = (crate::support::depth_between(y, o), crate::support::depth_between(x, o));
+            if steep && now > was { return true }
+        }
+    }
+    false
 }
 
 /// Whether a body with nothing under it is wedged between solid cells on
