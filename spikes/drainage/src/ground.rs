@@ -99,18 +99,19 @@ pub fn vnoise2_hi_p(seed: u64, x: i64, y: i64, l: u32, per: i64) -> (i64, i64) {
     let (x, y) = if per > 0 { (x.rem_euclid(per), y.rem_euclid(per)) } else { (x, y) };
     let (gx, gy) = (x >> l, y >> l);
     let (fx, fy) = ((((x - (gx << l)) as i128) << 20 >> l) as i64, (((y - (gy << l)) as i128) << 20 >> l) as i64);
-    // Smoothstep on a 2^20 scale.
-    let s = |t: i64| ((t as i128 * t as i128 * (3 * (1i128 << 20) - 2 * t as i128)) >> 40) as i64;
+    // Smoothstep on a 2^20 scale (t² fits, then × (3·2^20 − 2t) ≤ 2^62).
+    let s = |t: i64| ((t * t >> 20) * (3 * (1i64 << 20) - 2 * t)) >> 20;
     let (sx, sy) = (s(fx), s(fy));
     let h = |a: i64, b: i64| fv_core::rng::mix(seed ^ (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (b as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
     let wrap = |g: i64| if per > 0 { g.rem_euclid((per >> l).max(1)) } else { g };
     let (h00, h10, h01, h11) = (h(gx, gy), h(wrap(gx + 1), gy), h(gx, wrap(gy + 1)), h(wrap(gx + 1), wrap(gy + 1)));
-    let one = 1i128 << 20;
+    let one = 1i64 << 20;
     let blend = |sh: u32| {
-        let v = |h: u64| ((h >> sh) & 1023) as i128;
-        let top = v(h00) * (one - sx as i128) + v(h10) * sx as i128;
-        let bot = v(h01) * (one - sx as i128) + v(h11) * sx as i128;
-        ((top * (one - sy as i128) + bot * sy as i128) >> 30) as i64
+        let v = |h: u64| ((h >> sh) & 1023) as i64;
+        // ≤ 1023 × 2^20 < 2^30 each; the second blend ≤ 2^30 × 2^20.
+        let top = (v(h00) * (one - sx) + v(h10) * sx) >> 10;
+        let bot = (v(h01) * (one - sx) + v(h11) * sx) >> 10;
+        (top * (one - sy) + bot * sy) >> 20
     };
     (blend(54), blend(44))
 }
@@ -123,16 +124,30 @@ const CP: usize = 7;
 const S_JIT2: u64 = 0x6a69_7432;
 /// Banks rise at 8 % beyond a channel's half width (mm per cell), steepening.
 const BANK_MM: i64 = 8;
+/// The 6 × 6 nodes around a quad (offsets from its corner node), nearest first.
+const NEAR: [(i64, i64); 36] = {
+    let mut v = [(0i64, 0i64); 36];
+    let mut k = 0;
+    let mut r = 0; // squared distance from the quad's middle, × 4
+    while r <= 50 {
+        let mut db = -2;
+        while db <= 3 { let mut da = -2; while da <= 3 { if (2 * da - 1) * (2 * da - 1) + (2 * db - 1) * (2 * db - 1) == r { v[k] = (da, db); k += 1 } da += 1 } db += 1 }
+        r += 1;
+    }
+    v
+};
 /// How far beyond its half width a channel's banks are looked for (cells).
 const BANK_REACH: i64 = 1_000;
+/// Each quad's curve lists are kept per SUB × SUB parts of it.
+const SUB: usize = 4;
 
 #[derive(Clone, Copy, Default)]
-struct Seg { pts: [(i64, i64); CP], bb: (i64, i64, i64, i64), z0: i64, zm: i64, z1: i64, hw: i64, carve: i64 }
+struct Seg { pts: [(i64, i64); CP], bb: (i64, i64, i64, i64), z0: i64, zm: i64, z1: i64, zmin: i64, hw: i64, carve: i64 }
 
 /// A window of nodes, kept per thread: node data, the coast's height at
 /// each node, and each inner node's channel curve (local cells, origin at
 /// node 0's centre).
-struct Win { id: u64, ti: i64, tj: i64, n: Box<[[Node; W]; W]>, cz: Box<[[i64; W]; W]>, seg: Box<[[Option<Seg>; W]; W]> }
+struct Win { id: u64, ti: i64, tj: i64, n: Box<[[Node; W]; W]>, cz: Box<[[i64; W]; W]>, seg: Box<[[Option<Seg>; W]; W]>, cand: Vec<Vec<(u8, u8)>> }
 
 thread_local! { static WIN: RefCell<Vec<Box<Win>>> = const { RefCell::new(Vec::new()) }; }
 
@@ -151,6 +166,21 @@ fn jitter(seed: u64, i: i64, j: i64) -> (i64, i64) {
 fn bspline(t: i64) -> [i64; 4] {
     let (t, u) = (t, 1024 - t);
     [u * u * u, 3 * t * t * t - 6 * t * t * 1024 + 4 * 1024 * 1024 * 1024, -3 * t * t * t + 3 * t * t * 1024 + 3 * t * 1024 * 1024 + 1024 * 1024 * 1024, t * t * t]
+}
+
+/// Squared distance from a point to a curve's polyline (as the column does it).
+fn seg_d2(sg: &Seg, px: i64, py: i64) -> i64 {
+    let mut d2 = i64::MAX;
+    for s in 0..CP - 1 {
+        let (ax, ay) = sg.pts[s];
+        let (vx, vy) = (sg.pts[s + 1].0 - ax, sg.pts[s + 1].1 - ay);
+        let len2 = (vx * vx + vy * vy).max(1);
+        let (qx2, qy2) = (px - ax, py - ay);
+        let dot = qx2 * vx + qy2 * vy;
+        let e = if dot <= 0 { qx2 * qx2 + qy2 * qy2 } else if dot >= len2 { let (rx2, ry2) = (px - sg.pts[s + 1].0, py - sg.pts[s + 1].1); rx2 * rx2 + ry2 * ry2 } else { (qx2 * qx2 + qy2 * qy2 - dot * dot / len2).max(0) };
+        d2 = d2.min(e);
+    }
+    d2
 }
 
 impl Ground {
@@ -227,9 +257,44 @@ impl Ground {
             let pts: [(i64, i64); CP] = core::array::from_fn(|k| quad(s0, pt(a, b), e, k as i64));
             let reach = nd.hw + if nd.hw > 0 { BANK_REACH } else { 0 };
             let bb = pts.iter().fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |m, q| (m.0.min(q.0), m.1.min(q.1), m.2.max(q.0), m.3.max(q.1)));
-            seg[b][a] = Some(Seg { pts, bb: (bb.0 - reach, bb.1 - reach, bb.2 + reach, bb.3 + reach), z0: zs, zm: nd.z, z1: ze, hw: nd.hw, carve: nd.carve });
+            let _ = reach;
+            seg[b][a] = Some(Seg { pts, bb, z0: zs, zm: nd.z, z1: ze, zmin: zs.min(nd.z).min(ze), hw: nd.hw, carve: nd.carve });
         }}
-        Win { id: self.id, ti, tj, n, cz, seg }
+        // Per quad, the curves that can matter anywhere on it, nearest its
+        // middle first: within the nearest one's farthest reach over the quad
+        // (its distance at the middle plus the half diagonal), or close
+        // enough for their banks.
+        let mut cand = vec![Vec::new(); W * W * SUB * SUB];
+        for ob in 4..W - 4 { for oa in 4..W - 4 {
+            // The highest the base can be on this quad, the lowest the coast.
+            let zmax = (0..16).map(|k| n[ob + k / 4 - 1][oa + k % 4 - 1].z).max().unwrap();
+            let czmin = cz[ob][oa].min(cz[ob][oa + 1]).min(cz[ob + 1][oa]).min(cz[ob + 1][oa + 1]);
+            for k in 0..SUB * SUB {
+                let sz = FINE / SUB as i64;
+                let (x0, y0) = (oa as i64 * FINE + (k % SUB) as i64 * sz, ob as i64 * FINE + (k / SUB) as i64 * sz);
+                let (cx, cy) = (x0 + sz / 2, y0 + sz / 2);
+                let mut near: Vec<(i64, (u8, u8))> = Vec::new();
+                for &(da, db) in NEAR.iter() {
+                    let (a, b) = ((oa as i64 + da) as usize, (ob as i64 + db) as usize);
+                    if let Some(sg) = &seg[b][a] { near.push((seg_d2(sg, cx, cy), (a as u8, b as u8))) }
+                }
+                let Some(m) = near.iter().map(|v| v.0).min() else { continue };
+                let ub = isqrt64(m as u64) as i64 + 2 + sz * 7072 / 10_000 + 2;
+                near.sort_by_key(|v| v.0);
+                cand[(ob * W + oa) * SUB * SUB + k] = near.into_iter().filter(|&(_, (a, b))| {
+                    let sg = seg[b as usize][a as usize].as_ref().unwrap();
+                    let bx = (sg.bb.0 - (x0 + sz)).max(0).max(x0 - sg.bb.2);
+                    let by = (sg.bb.1 - (y0 + sz)).max(0).max(y0 - sg.bb.3);
+                    let bd = bx * bx + by * by;
+                    let reach = if sg.hw > 0 { sg.hw + BANK_REACH } else { 0 };
+                    bd <= ub * ub || bd < reach * reach && {
+                        let e = (isqrt64(bd as u64) as i64 - sg.hw).max(0);
+                        sg.zmin.min(czmin) + e * BANK_MM + e * e / 10 < zmax
+                    }
+                }).map(|v| v.1).collect();
+            }
+        }}
+        Win { id: self.id, ti, tj, n, cz, seg, cand }
     }
 
     fn with_win<R>(&self, ti: i64, tj: i64, f: impl FnOnce(&Win) -> R) -> R {
@@ -267,16 +332,17 @@ impl Ground {
             // B-spline base, and the bilinear surface on this quad.
             let (wx, wy) = (bspline(fx), bspline(fy));
             let lake = n[ob][oa].lake;
-            let mut bs = 0i128;
-            for (j, &wyj) in wy.iter().enumerate() { for (i, &wxi) in wx.iter().enumerate() {
-                let (a, b) = (oa + i - 1, ob + j - 1);
-                let wt = wxi as i128 * wyj as i128;
-                bs += wt * zb(a, b) as i128;
-            }}
-            let tot = 36i128 << 60;
+            // Separable, in 64-bit integers: weights scaled to 2^22 per axis.
+            let (wx, wy) = (wx.map(|v| v >> 10), wy.map(|v| v >> 10));
+            let (sx, sy) = (wx.iter().sum::<i64>(), wy.iter().sum::<i64>());
+            let mut acc = 0i64;
+            for (j, &wyj) in wy.iter().enumerate() {
+                let row = (0..4).map(|i| wx[i] * zb(oa + i - 1, ob + j - 1)).sum::<i64>() / sx;
+                acc += wyj * row;
+            }
+            let base = acc / sy;
             let quad = [&n[ob][oa], &n[ob][oa + 1], &n[ob + 1][oa], &n[ob + 1][oa + 1]];
             let bw = [(FINE - fx) * (FINE - fy), fx * (FINE - fy), (FINE - fx) * fy, fx * fy];
-            let base = (bs / tot) as i64;
             // The coast's ramp here (bilinear over the quad), so channels follow it to the sea.
             let czp = (w.cz[ob][oa] * bw[0] + w.cz[ob][oa + 1] * bw[1] + w.cz[ob + 1][oa] * bw[2] + w.cz[ob + 1][oa + 1] * bw[3]) / (FINE * FINE);
             // Channel curves around: the nearest (for the ridges) and the carved beds.
@@ -284,29 +350,47 @@ impl Ground {
             let mut chan = i64::MAX;
             let mut river = i64::MIN;
             let mut river_bed = i64::MIN;
-            for b in ob - 2..=ob + 3 { for a in oa - 2..=oa + 3 {
-                let Some(sg) = &w.seg[b][a] else { continue };
+            // Nearest nodes first, so the pruning below rejects the far ones early.
+            for &(a, b) in w.cand[(ob * W + oa) * SUB * SUB + ((fy * SUB as i64) >> FINE_LOG) as usize * SUB + ((fx * SUB as i64) >> FINE_LOG) as usize].iter() {
+                let Some(sg) = &w.seg[b as usize][a as usize] else { continue };
                 let bx = (sg.bb.0 - px).max(0).max(px - sg.bb.2);
                 let by = (sg.bb.1 - py).max(0).max(py - sg.bb.3);
                 let bd = bx * bx + by * by;
                 let reach = if sg.hw > 0 { sg.hw + BANK_REACH } else { 0 };
-                if bd > best && bd > reach * reach { continue }
+                // Its banks can only matter if, even at their lowest here, they'd
+                // dip below the base (the hills only add to it).
+                let banks = sg.hw > 0 && bd < reach * reach && {
+                    let e = (isqrt_small(bd.min(1 << 20) as u64) as i64 - sg.hw).max(0);
+                    sg.zmin.min(czp) + e * BANK_MM + e * e / 10 < base
+                };
+                if bd > best && !banks { continue }
                 // Nearest point of the polyline, and how far along (×1024 per piece).
-                let (mut d2, mut tt) = (i64::MAX, 0i64);
+                let mut d2 = i64::MAX;
+                // Distance² per piece with one division (|p − a|² − (p − a)·v² / |v|²
+                // between the ends), the position along only for the best piece.
+                let mut bs = 0usize;
                 for s in 0..CP - 1 {
                     let (ax, ay) = sg.pts[s];
                     let (vx, vy) = (sg.pts[s + 1].0 - ax, sg.pts[s + 1].1 - ay);
                     let len2 = (vx * vx + vy * vy).max(1);
-                    let tn = ((px - ax) * vx + (py - ay) * vy).clamp(0, len2);
-                    let (cx, cy) = (ax + vx * tn / len2, ay + vy * tn / len2);
-                    let e = (px - cx) * (px - cx) + (py - cy) * (py - cy);
-                    if e < d2 { d2 = e; tt = s as i64 * 1024 + tn * 1024 / len2 }
+                    let (qx2, qy2) = (px - ax, py - ay);
+                    let dot = qx2 * vx + qy2 * vy;
+                    let e = if dot <= 0 { qx2 * qx2 + qy2 * qy2 } else if dot >= len2 { let (rx2, ry2) = (px - sg.pts[s + 1].0, py - sg.pts[s + 1].1); rx2 * rx2 + ry2 * ry2 } else { (qx2 * qx2 + qy2 * qy2 - dot * dot / len2).max(0) };
+                    if e < d2 { d2 = e; bs = s }
                 }
+                if bd > best && d2 > best && !banks { continue }
+                let tt = {
+                    let (ax, ay) = sg.pts[bs];
+                    let (vx, vy) = (sg.pts[bs + 1].0 - ax, sg.pts[bs + 1].1 - ay);
+                    let len2 = (vx * vx + vy * vy).max(1);
+                    let tn = ((px - ax) * vx + (py - ay) * vy).clamp(0, len2);
+                    bs as i64 * 1024 + tn * 1024 / len2
+                };
                 best = best.min(d2);
                 // The level along the curve: from its start to the node's level halfway, then to its end.
                 let half = 1024 * (CP as i64 - 1) / 2;
                 let lvl = if tt <= half { sg.z0 + (sg.zm - sg.z0) * tt / half } else { sg.zm + (sg.z1 - sg.zm) * (tt - half) / half }.min(czp);
-                if sg.hw > 0 && d2 < reach * reach {
+                if banks && d2 < reach * reach {
                     let bed = lvl - sg.carve;
                     let d = isqrt_small(d2.min(1 << 20) as u64) as i64;
                     // Banks: 8 % at first, steepening (100 m up by the edge of their
@@ -315,7 +399,7 @@ impl Ground {
                     chan = chan.min(bed + prof);
                     if d < sg.hw && lvl - 3 * sg.carve / 10 > river { river = lvl - 3 * sg.carve / 10; river_bed = bed }
                 }
-            }}
+            }
             let dist = if best == i64::MAX { 0 } else { isqrt_small(best.min(FINE * FINE) as u64) as i64 };
             let ridge = dist * MM * RIDGE_PPM / 1_000_000;
             let slope = (0..4).map(|k| quad[k].slope * bw[k]).sum::<i64>() / (FINE * FINE);
