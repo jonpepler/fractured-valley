@@ -32,7 +32,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 /// Domain warp octaves: (log2 wavelength in cells, amplitude in cells).
-pub const WARP: [(u32, i64); 3] = [(18, 16_000), (16, 2_500), (15, 1_000)];
+pub const WARP: [(u32, i64); 4] = [(18, 16_000), (16, 2_500), (15, 1_000), (14, 600)];
 const S_WX: u64 = 0x7778_0000;
 const S_N: u64 = 0x6e6f_6973;
 /// Ridges: 3 % of the distance to the nearest channel.
@@ -302,7 +302,7 @@ impl Ground {
         // (Only nodes 6–13 are read: the ramp's B-spline over quads 7–11.)
         for b in 6..14 { for a in 6..14 { cz[b][a] = coast_mm(seed, (o0 + a as i64) * FINE + FINE / 2, (o1 + b as i64) * FINE + FINE / 2, p.period(), &sea) } }
         // Jittered points (local cells).
-        let pt = |a: usize, b: usize| { let (jx, jy) = jitter(seed, p.canon(5, o0 + a as i64), p.canon(5, o1 + b as i64)); (a as i64 * FINE + jx, b as i64 * FINE + jy) };
+        let pt0 = |a: usize, b: usize| { let (jx, jy) = jitter(seed, p.canon(5, o0 + a as i64), p.canon(5, o1 + b as i64)); (a as i64 * FINE + jx, b as i64 * FINE + jy) };
         let mut seg = Box::new([[None; W]; W]);
         // Each node's largest tributary (its main way in).
         let main_up = |a: usize, b: usize| -> Option<(usize, usize)> {
@@ -318,6 +318,19 @@ impl Ground {
         };
         let mid = |p: (i64, i64), q: (i64, i64)| ((p.0 + q.0).div_euclid(2), (p.1 + q.1).div_euclid(2));
         let down_of = |a: usize, b: usize| -> Option<(usize, usize)> { let m = n[b][a]; if m.sea || m.down >= 8 { None } else { Some(((a as i64 + DX[m.down as usize]) as usize, (b as i64 + DY[m.down as usize]) as usize)) } };
+        // A node's point on its river: its jittered point averaged along the
+        // river's main line, two nodes up and two down (weights 1, 2, 4, 2, 1),
+        // so the lattice's right-angle corners become arcs and its staircases
+        // straight diagonals; streams don't read as a maze of N–S and E–W runs.
+        // (Nodes 3–16 are needed; their chains reach 1–18, inside the window.)
+        let pt = |a: usize, b: usize| -> (i64, i64) {
+            let (mut x, mut y, mut w) = (0i64, 0i64, 0i64);
+            let mut add = |q: (i64, i64), k: i64| { x += q.0 * k; y += q.1 * k; w += k };
+            add(pt0(a, b), 4);
+            if let Some(u) = main_up(a, b) { add(pt0(u.0, u.1), 2); if let Some(u2) = main_up(u.0, u.1) { add(pt0(u2.0, u2.1), 1) } }
+            if let Some(d) = down_of(a, b) { add(pt0(d.0, d.1), 2); if let Some(d2) = down_of(d.0, d.1) { add(pt0(d2.0, d2.1), 1) } }
+            (x.div_euclid(w), y.div_euclid(w))
+        };
         // A node's curve: from the midpoint with its main tributary, round its
         // point, to the midpoint with its downstream node (a quadratic
         // B-spline: C¹, and it cannot cusp).
