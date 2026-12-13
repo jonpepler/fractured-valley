@@ -1,0 +1,23 @@
+[package]
+name = "planet"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Spike: a whole-planet weather level on a 64 x 64 torus (decision 20, WO17). Integer-only per tick; CPU and WGSL bit for bit."
+
+# Standalone, like spikes/drainage: not part of the rust-core workspace.
+[workspace]
+
+[dependencies]
+drainage = { path = "../drainage" }
+rayon = "1.10"
+wgpu = { version = "31", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12", "std"] }
+pollster = "0.4"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+
+[profile.test]
+opt-level = 3
