@@ -450,17 +450,20 @@ impl Ground {
             let (oa, ob) = ((px >> FINE_LOG) as usize, (py >> FINE_LOG) as usize);
             let (fx, fy) = (px - ((oa as i64) << FINE_LOG), py - ((ob as i64) << FINE_LOG));
             let n = &w.n;
-            let zb = |a: usize, b: usize| n[b][a].z;
             // B-spline base, and the bilinear surface on this quad.
             let (wx, wy) = (bspline(fx), bspline(fy));
             let lake = n[ob][oa].lake;
             // Separable, in 64-bit integers: weights scaled to 2^22 per axis.
             let (wx, wy) = (wx.map(|v| v >> 10), wy.map(|v| v >> 10));
             let (sx, sy) = (wx.iter().sum::<i64>(), wy.iter().sum::<i64>());
-            let mut acc = 0i64;
+            // The base and the coast's ramp in one pass (the same weights).
+            let (mut acc, mut accc) = (0i64, 0i64);
             for (j, &wyj) in wy.iter().enumerate() {
-                let row = (0..4).map(|i| wx[i] * zb(oa + i - 1, ob + j - 1)).sum::<i64>() / sx;
-                acc += wyj * row;
+                let (nr, cr) = (&n[ob + j - 1], &w.cz[ob + j - 1]);
+                let (mut row, mut rowc) = (0i64, 0i64);
+                for i in 0..4 { row += wx[i] * nr[oa + i - 1].z; rowc += wx[i] * cr[oa + i - 1] }
+                acc += wyj * (row / sx);
+                accc += wyj * (rowc / sx);
             }
             let base = acc / sy;
             let quad = [&n[ob][oa], &n[ob][oa + 1], &n[ob + 1][oa], &n[ob + 1][oa + 1]];
@@ -468,14 +471,7 @@ impl Ground {
             // The coast's ramp here: the same cubic B-spline over the 4 × 4
             // nodes as the base, so it has no edges along node rows (bilinear
             // left a lit line wherever the ramp bends); channels follow it to the sea.
-            let czp = {
-                let mut acc = 0i64;
-                for (j, &wyj) in wy.iter().enumerate() {
-                    let row = (0..4).map(|i| wx[i] * w.cz[ob + j - 1][oa + i - 1]).sum::<i64>() / sx;
-                    acc += wyj * row;
-                }
-                acc / sy
-            };
+            let czp = accc / sy;
             // (A curve within VALLEY_K above the lower of the hills and the coast
             // can still pull the ground down through the smooth minimum.)
             let hill_max = (base + HILL_ADD).min(czp) + VALLEY_K;
