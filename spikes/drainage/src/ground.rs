@@ -32,7 +32,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 /// Domain warp octaves: (log2 wavelength in cells, amplitude in cells).
-pub const WARP: [(u32, i64); 4] = [(18, 16_000), (16, 2_500), (15, 1_000), (14, 600)];
+pub const WARP: [(u32, i64); 3] = [(18, 16_000), (16, 2_500), (15, 1_000)];
 const S_WX: u64 = 0x7778_0000;
 const S_N: u64 = 0x6e6f_6973;
 /// Ridges: 3 % of the distance to the nearest channel.
@@ -172,14 +172,16 @@ fn bspline(t: i64) -> [i64; 4] {
     [u * u * u, 3 * t * t * t - 6 * t * t * 1024 + 4 * 1024 * 1024 * 1024, -3 * t * t * t + 3 * t * t * 1024 + 3 * t * 1024 * 1024 + 1024 * 1024 * 1024, t * t * t]
 }
 
-/// Valley sides rise RIDGE_MM over RIDGE_D cells from the softened distance
-/// to the nearest curve (S-shaped).
+/// Valley sides rise RIDGE_MM over RIDGE_D cells from the distance to the
+/// nearest curve (S-shaped), flat beyond, under half the spacing of streams.
 const RIDGE_MM: i64 = 2_100;
-const RIDGE_D: i64 = 700;
-/// Ridgelines are rounded over this many cells (smooth minimum of the two nearest curves' distances).
-const SOFT_K: i64 = 300;
+const RIDGE_D: i64 = 450;
+/// Ridgelines may be rounded over this many cells (a smooth minimum of the
+/// two nearest curves' distances). Off: the wider search costs 7 % of lake
+/// fill, over 19.5's budget; the S-shaped sides already flatten by RIDGE_D.
+const SOFT_K: i64 = 0;
 /// Valley shoulders are rounded over this many mm (smooth minimum of banks and hills).
-const VALLEY_K: i64 = 2_500;
+const VALLEY_K: i64 = 1_500;
 /// The most the ridge and the noise add to the base.
 const HILL_ADD: i64 = RIDGE_MM + NOISE_MAX_MM;
 
@@ -456,6 +458,7 @@ impl Ground {
             // Curves farther than the nearest by more than SOFT_K can't change
             // the softened distance.
             let lim = |best: i64| if best == i64::MAX { i64::MAX } else { let r = isqrt_exact(best) + SOFT_K + 1; r * r };
+            let mut limv = i64::MAX;
             let mut chan = i64::MAX;
             let mut river = i64::MIN;
             let mut river_bed = i64::MIN;
@@ -474,7 +477,7 @@ impl Ground {
                     let e = (isqrt_exact(bd) - sg.hw).max(0);
                     bank_low(sg, sg.zmin.min(czp), e) <= hill_max
                 };
-                if bd > lim(best) && !banks { continue }
+                if bd > limv && !banks { continue }
                 // Nearest point of the polyline, and how far along (×1024 per piece).
                 let mut d2 = i64::MAX;
                 // Distance² per piece with one division (|p − a|² − (p − a)·v² / |v|²
@@ -489,7 +492,7 @@ impl Ground {
                     let e = if dot <= 0 { qx2 * qx2 + qy2 * qy2 } else if dot >= len2 { let (rx2, ry2) = (px - sg.pts[s + 1].0, py - sg.pts[s + 1].1); rx2 * rx2 + ry2 * ry2 } else { (qx2 * qx2 + qy2 * qy2 - dot * dot / len2).max(0) };
                     if e < d2 { d2 = e; bs = s }
                 }
-                if bd > lim(best) && d2 > lim(best) && !banks { continue }
+                if bd > limv && d2 > limv && !banks { continue }
                 let tt = {
                     let (ax, ay) = sg.pts[bs];
                     let (vx, vy) = (sg.pts[bs + 1].0 - ax, sg.pts[bs + 1].1 - ay);
@@ -497,7 +500,7 @@ impl Ground {
                     let tn = ((px - ax) * vx + (py - ay) * vy).clamp(0, len2);
                     bs as i64 * 1024 + tn * 1024 / len2
                 };
-                if d2 < best { best2 = best; best = d2 } else if d2 < best2 { best2 = d2 }
+                if d2 < best { best2 = best; best = d2; limv = lim(best) } else if d2 < best2 { best2 = d2 }
                 // The level along the curve: from its start to the node's level halfway, then to its end.
                 let half = 1024 * (CP as i64 - 1) / 2;
                 let lvl = if tt <= half { sg.z0 + (sg.zm - sg.z0) * tt / half } else { sg.zm + (sg.z1 - sg.zm) * (tt - half) / half }.min(czp);
@@ -517,7 +520,7 @@ impl Ground {
             let d1 = if best == i64::MAX { FINE } else { isqrt_exact(best).min(FINE) };
             let d2s = if best2 == i64::MAX { FINE } else { isqrt_exact(best2).min(FINE) };
             let h = (SOFT_K - (d2s - d1).abs()).max(0);
-            let dist = (d1.min(d2s) - h * h / (4 * SOFT_K)).max(0);
+            let dist = (d1.min(d2s) - if SOFT_K > 0 { h * h / (4 * SOFT_K) } else { 0 }).max(0);
             // Valley sides: an S-shaped rise (concave toe, convex shoulder) of
             // RIDGE_MM over RIDGE_D, flat beyond, so hillsides are curved, not
             // planar facets.
