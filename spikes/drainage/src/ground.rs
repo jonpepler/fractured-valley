@@ -395,7 +395,7 @@ impl Ground {
                     let reach = if sg.hw > 0 { sg.hw + BANK_REACH } else { 0 };
                     bd <= ub * ub || bd < reach * reach && {
                         let e = (isqrt64(bd as u64) as i64 - sg.hw).max(0);
-                        bank_low(sg, sg.zmin.min(czmin), e) <= (zmax + HILL_ADD + VALLEY_K).min(czmax)
+                        bank_low(sg, sg.zmin.min(czmin), e) <= (zmax + HILL_ADD).min(czmax) + VALLEY_K
                     }
                 }).map(|v| v.1).collect();
             }
@@ -451,7 +451,9 @@ impl Ground {
             let bw = [(FINE - fx) * (FINE - fy), fx * (FINE - fy), (FINE - fx) * fy, fx * fy];
             // The coast's ramp here (bilinear over the quad), so channels follow it to the sea.
             let czp = (w.cz[ob][oa] * bw[0] + w.cz[ob][oa + 1] * bw[1] + w.cz[ob + 1][oa] * bw[2] + w.cz[ob + 1][oa + 1] * bw[3]) / (FINE * FINE);
-            let hill_max = (base + HILL_ADD + VALLEY_K).min(czp);
+            // (A curve within VALLEY_K above the lower of the hills and the coast
+            // can still pull the ground down through the smooth minimum.)
+            let hill_max = (base + HILL_ADD).min(czp) + VALLEY_K;
             // Channel curves around: the nearest (for the ridges) and the carved beds.
             let mut best = i64::MAX;
             let mut best2 = i64::MAX;

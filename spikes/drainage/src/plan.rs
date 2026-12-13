@@ -64,7 +64,6 @@ pub const TERMINAL_DEPTH: i64 = 30_000;
 pub const A_MIN: u64 = 16;
 
 const S_CONT: u64 = 0x636f_6e74;
-const S_REL: u64 = 0x7265_6c66;
 const S_CLOSED: u64 = 0x636c_6f73;
 const S_EXIT: u64 = 0x6578_6974;
 const S_W: u64 = 0x7765_6967;
@@ -619,7 +618,6 @@ impl Plan {
         self.converted.lock().unwrap().insert((sx, sy), converted);
         let dist = dist_of(&land);
         let mut cells = vec![Cell { sea: true, down: NONE, ..Default::default() }; n];
-        let relief: Vec<i64> = (0..n).map(|k| (hash(seed ^ S_REL, sx as u64, sy as u64, k as u64) % 1_000) as i64).collect();
         // Continental relief (19.2): a smooth target height per partition,
         // rising inland (grid distance to the sea, blurred three times so it
         // has no diamond steps) at 15–40 m per partition by smooth seeded
@@ -692,7 +690,6 @@ impl Plan {
         // Levels: the flooded relief, never less than the step down the slope
         // law asks for (so they still never rise downstream), so neighbouring
         // partitions sit at similar heights instead of in blocks.
-        let _ = &relief;
         for &k in order.iter().rev() {
             let c = cells[k];
             cells[k].level = if c.closed { phi[k] } else {
