@@ -13,11 +13,8 @@ Plan:
 3. render.rs: coarse maps with smooth coasts (coast function) and curved rivers.
 4. gate on 6 seeds, costs, renders, notes, one review, push, note to the manager.
 
-Status (13 Dec 02:40 UTC): costs fixed (per-patch curve lists; bit-identical pruning, checked
-against no pruning). Review done; its findings fixed (bank bound, flat banks past 102.4 m, finite
-worlds a multiple of 32). Unbounded finite worlds are now one global plan (land from a smooth
-field, ~35 % land, no squares); partitions route by a seeded shortest-path tree.
-Running: scratchpad final3 chain (gate, renders, quiet costs).
-Next: notes (store research/drainage-2026-12-09/look-pass.md), results/, push both repos, note.
-Open (to report): world-scale river networks still show 4-connected stair steps and many
-parallel coastal rivers; partition-scale level blocks visible in coarse shading.
+Status (13 Dec, done): WO16b finished. Gate passes on 6 seeds and the wrapping world; costs within
+19.5 (height() 124-152 ns, fill mean 0.86 vs today 0.90). Notes: store
+research/drainage-2026-12-09/look-pass.md. Open (reported to the manager): stream and hill
+directions follow the 4-connected lattice axes (est. 2-4 h: 8-direction or jittered-graph routing);
+world-scale river networks step and run parallel (est. half a day: continental relief routing).
