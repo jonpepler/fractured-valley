@@ -1,0 +1,5 @@
+seed 1, storm 10 min at 80 mm/h
+sampled 2560² points at 40 cm in 1.8 s
+1.6m         640² columns, 432 B per column as stored, water 8660 m³, 0 columns with 32 strips
+minute 1/50minute 2/50minute 3/50minute 4/50minute 5/50minute 6/50minute 7/50minute 8/50minute 9/50minute 10/50minute 11/50minute 12/50minute 13/50minute 14/50minute 15/50minute 16/50minute 17/50minute 18/50minute 19/50minute 20/50minute 21/50minute 22/50minute 23/50minute 24/50minute 25/50minute 26/50minute 27/50minute 28/50minute 29/50minute 30/50minute 31/50minute 32/50minute 33/50minute 34/50minute 35/50minute 36/50minute 37/50minute 38/50minute 39/50minute 40/50minute 41/50minute 42/50minute 43/50minute 44/50minute 45/50minute 46/50minute 47/50minute 48/50minute 49/50minute 50/50
+reference saved to results/wo15/energy/ref-burst.txt.tmp
