@@ -36,7 +36,6 @@ pub const WARP: [(u32, i64); 4] = [(18, 16_000), (16, 2_500), (15, 1_000), (14, 
 const S_WX: u64 = 0x7778_0000;
 const S_N: u64 = 0x6e6f_6973;
 /// Ridges: 3 % of the distance to the nearest channel.
-pub const RIDGE_PPM: i64 = 30_000;
 pub const NOISE_MAX_MM: i64 = 800;
 /// The noise fades in over this distance from a channel (cells).
 const NOISE_FADE: i64 = 200;
@@ -173,8 +172,16 @@ fn bspline(t: i64) -> [i64; 4] {
     [u * u * u, 3 * t * t * t - 6 * t * t * 1024 + 4 * 1024 * 1024 * 1024, -3 * t * t * t + 3 * t * t * 1024 + 3 * t * 1024 * 1024 + 1024 * 1024 * 1024, t * t * t]
 }
 
-/// The most the ridge (3 % of up to one node) and the noise add to the base.
-const HILL_ADD: i64 = FINE * MM * RIDGE_PPM / 1_000_000 + NOISE_MAX_MM;
+/// Valley sides rise RIDGE_MM over RIDGE_D cells from the softened distance
+/// to the nearest curve (S-shaped).
+const RIDGE_MM: i64 = 2_100;
+const RIDGE_D: i64 = 700;
+/// Ridgelines are rounded over this many cells (smooth minimum of the two nearest curves' distances).
+const SOFT_K: i64 = 300;
+/// Valley shoulders are rounded over this many mm (smooth minimum of banks and hills).
+const VALLEY_K: i64 = 2_500;
+/// The most the ridge and the noise add to the base.
+const HILL_ADD: i64 = RIDGE_MM + NOISE_MAX_MM;
 
 /// The lowest a curve's carved ground can be at e cells beyond its half
 /// width, given the lowest its level can be here (inside the half width, the
@@ -376,7 +383,7 @@ impl Ground {
                     if let Some(sg) = &seg[b][a] { near.push((seg_d2(sg, cx, cy), (a as u8, b as u8))) }
                 }
                 let Some(m) = near.iter().map(|v| v.0).min() else { continue };
-                let ub = isqrt64(m as u64) as i64 + 2 + sz * 7072 / 10_000 + 2;
+                let ub = isqrt64(m as u64) as i64 + 2 + sz * 7072 / 10_000 + 2 + SOFT_K;
                 near.sort_by_key(|v| v.0);
                 cand[(ob * W + oa) * SUB * SUB + k] = near.into_iter().filter(|&(_, (a, b))| {
                     let sg = seg[b as usize][a as usize].as_ref().unwrap();
@@ -386,7 +393,7 @@ impl Ground {
                     let reach = if sg.hw > 0 { sg.hw + BANK_REACH } else { 0 };
                     bd <= ub * ub || bd < reach * reach && {
                         let e = (isqrt64(bd as u64) as i64 - sg.hw).max(0);
-                        bank_low(sg, sg.zmin.min(czmin), e) <= (zmax + HILL_ADD).min(czmax)
+                        bank_low(sg, sg.zmin.min(czmin), e) <= (zmax + HILL_ADD + VALLEY_K).min(czmax)
                     }
                 }).map(|v| v.1).collect();
             }
@@ -442,9 +449,13 @@ impl Ground {
             let bw = [(FINE - fx) * (FINE - fy), fx * (FINE - fy), (FINE - fx) * fy, fx * fy];
             // The coast's ramp here (bilinear over the quad), so channels follow it to the sea.
             let czp = (w.cz[ob][oa] * bw[0] + w.cz[ob][oa + 1] * bw[1] + w.cz[ob + 1][oa] * bw[2] + w.cz[ob + 1][oa + 1] * bw[3]) / (FINE * FINE);
-            let hill_max = (base + HILL_ADD).min(czp);
+            let hill_max = (base + HILL_ADD + VALLEY_K).min(czp);
             // Channel curves around: the nearest (for the ridges) and the carved beds.
             let mut best = i64::MAX;
+            let mut best2 = i64::MAX;
+            // Curves farther than the nearest by more than SOFT_K can't change
+            // the softened distance.
+            let lim = |best: i64| if best == i64::MAX { i64::MAX } else { let r = isqrt_exact(best) + SOFT_K + 1; r * r };
             let mut chan = i64::MAX;
             let mut river = i64::MIN;
             let mut river_bed = i64::MIN;
@@ -463,7 +474,7 @@ impl Ground {
                     let e = (isqrt_exact(bd) - sg.hw).max(0);
                     bank_low(sg, sg.zmin.min(czp), e) <= hill_max
                 };
-                if bd > best && !banks { continue }
+                if bd > lim(best) && !banks { continue }
                 // Nearest point of the polyline, and how far along (×1024 per piece).
                 let mut d2 = i64::MAX;
                 // Distance² per piece with one division (|p − a|² − (p − a)·v² / |v|²
@@ -478,7 +489,7 @@ impl Ground {
                     let e = if dot <= 0 { qx2 * qx2 + qy2 * qy2 } else if dot >= len2 { let (rx2, ry2) = (px - sg.pts[s + 1].0, py - sg.pts[s + 1].1); rx2 * rx2 + ry2 * ry2 } else { (qx2 * qx2 + qy2 * qy2 - dot * dot / len2).max(0) };
                     if e < d2 { d2 = e; bs = s }
                 }
-                if bd > best && d2 > best && !banks { continue }
+                if bd > lim(best) && d2 > lim(best) && !banks { continue }
                 let tt = {
                     let (ax, ay) = sg.pts[bs];
                     let (vx, vy) = (sg.pts[bs + 1].0 - ax, sg.pts[bs + 1].1 - ay);
@@ -486,7 +497,7 @@ impl Ground {
                     let tn = ((px - ax) * vx + (py - ay) * vy).clamp(0, len2);
                     bs as i64 * 1024 + tn * 1024 / len2
                 };
-                best = best.min(d2);
+                if d2 < best { best2 = best; best = d2 } else if d2 < best2 { best2 = d2 }
                 // The level along the curve: from its start to the node's level halfway, then to its end.
                 let half = 1024 * (CP as i64 - 1) / 2;
                 let lvl = if tt <= half { sg.z0 + (sg.zm - sg.z0) * tt / half } else { sg.zm + (sg.z1 - sg.zm) * (tt - half) / half }.min(czp);
@@ -500,8 +511,18 @@ impl Ground {
                     if d < sg.hw && lvl - 3 * sg.carve / 10 > river { river = lvl - 3 * sg.carve / 10; river_bed = bed }
                 }
             }
-            let dist = if best == i64::MAX { 0 } else { isqrt_small(best.min(FINE * FINE) as u64) as i64 };
-            let ridge = dist * MM * RIDGE_PPM / 1_000_000;
+            // Distance to the nearest curve, softened with the second nearest
+            // (a smooth minimum over SOFT_K), so ridgelines between valleys are
+            // rounded, not creased.
+            let d1 = if best == i64::MAX { FINE } else { isqrt_exact(best).min(FINE) };
+            let d2s = if best2 == i64::MAX { FINE } else { isqrt_exact(best2).min(FINE) };
+            let h = (SOFT_K - (d2s - d1).abs()).max(0);
+            let dist = (d1.min(d2s) - h * h / (4 * SOFT_K)).max(0);
+            // Valley sides: an S-shaped rise (concave toe, convex shoulder) of
+            // RIDGE_MM over RIDGE_D, flat beyond, so hillsides are curved, not
+            // planar facets.
+            let u = dist.min(RIDGE_D) * 1024 / RIDGE_D;
+            let ridge = RIDGE_MM * (u * u * (3072 - 2 * u) >> 20) / 1024;
             let slope = (0..4).map(|k| quad[k].slope * bw[k]).sum::<i64>() / (FINE * FINE);
             let amp = NOISE_MAX_MM.min(slope * 51_200 / 1_000_000);
             // On coordinates turned by the 3-4-5 rotation, so the noise's lattice
@@ -512,7 +533,11 @@ impl Ground {
             let noise = nz * amp / 1023 * fade / NOISE_FADE;
             // The coast's ramp is its own term (bilinear: no hollow of its own),
             // so the plain near the sea gets no ridges or noise to pond in.
-            let g = (base + ridge + noise).min(chan).min(czp);
+            // Banks meet the hills with a rounded shoulder (a smooth minimum
+            // over VALLEY_K), then the coast's ramp as a plain minimum.
+            let hill = base + ridge + noise;
+            let hv = (VALLEY_K - (hill - chan).abs()).max(0);
+            let g = (hill.min(chan) - hv * hv / (4 * VALLEY_K)).min(czp);
             // In a lake's round bowl (1.15 × its radius round its cell's middle),
             // and not where the coast's ramp undercuts it.
             let in_lake = lake.is_some_and(|l| {

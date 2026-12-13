@@ -86,10 +86,17 @@ fn compose(ground_m: &[f32], surf_m: &[f32], kind: &[u8], w: usize, h: usize, s:
     rgb
 }
 
+/// `FV_SPOT=ci,cj,rx,ry`: render at a given coastal cell and river point
+/// (to compare the same spot across versions of the plan).
+fn spot() -> Option<(i64, i64, i64, i64)> {
+    let v: Vec<i64> = std::env::var("FV_SPOT").ok()?.split(',').map(|t| t.trim().parse().unwrap()).collect();
+    Some((v[0], v[1], v[2], v[3]))
+}
+
 fn coastal(seed: u64) -> (Arc<Plan>, Ground, i64, i64, i64, i64) {
     let plan = Arc::new(Plan::new(cfg(seed)));
     let (sx, sy) = first_continent(&plan);
-    let (ci, cj) = coastal_cell(&plan, sx, sy);
+    let (ci, cj) = spot().map_or_else(|| coastal_cell(&plan, sx, sy), |s| (s.0, s.1));
     let g = Ground::new(plan.clone());
     (plan, g, sx, sy, ci, cj)
 }
@@ -125,7 +132,7 @@ fn main() {
                 // whole of it, "continent" 24 partitions round the probed coast.
                 let n = plan.cfg.world.unwrap();
                 if mode == "world" { (0, 0, n, 2usize, 1usize) } else {
-                    let (ci, cj) = coastal_cell(&plan, 0, 0);
+                    let (ci, cj) = spot().map_or_else(|| coastal_cell(&plan, 0, 0), |s| (s.0, s.1));
                     ((ci >> 2) - 12, (cj >> 2) - 12, 24, 3usize, 1usize)
                 }
             } else {
@@ -193,27 +200,47 @@ fn main() {
                 if let Some(l) = c.lake { if c.level < l.water { let (x, y) = pt(i, j); put(x, y, px as f64 * 0.9, water(LAKE, 5.0), &mut rgb) } }
             }}
             // Rivers draining ≥ 1 000 km² (continent) or 3 000 km² (3 × 3).
-            let min_km2 = if mode == "planet" || (k == 2 && plan.global()) { 20_000.0 } else if k == 2 { 3_000.0 } else { 1_000.0 };
-            for j in cj0 + 2..cj0 + m as i64 - 2 { for i in ci0 + 2..ci0 + m as i64 - 2 {
-                let c = cell(i, j);
-                if c.sea || c.down >= 8 { continue }
-                let km2 = c.acc as f64 * 0.010_485_76;
-                if km2 < min_km2 { continue }
-                let (di, dj) = (i + DX[c.down as usize], j + DY[c.down as usize]);
-                let d = cell(di, dj);
-                let mut up = None; let mut ua = 0;
-                for dd in 0..4 { let (ui, uj) = (i + DX[dd], j + DY[dd]); let u = cell(ui, uj); if !u.sea && u.down < 8 && u.down as usize == (dd ^ 1) && u.acc > ua { ua = u.acc; up = Some((ui, uj)) } }
-                let p1 = pt(i, j);
-                let p2 = pt(di, dj);
-                let p0 = up.map_or((2.0 * p1.0 - p2.0, 2.0 * p1.1 - p2.1), |(a, b)| pt(a, b));
-                let p3 = if !d.sea && d.down < 8 { pt(di + DX[d.down as usize], dj + DY[d.down as usize]) } else { (2.0 * p2.0 - p1.0, 2.0 * p2.1 - p1.1) };
-                let r = if km2 > 20_000.0 { 1.6 } else if km2 > 5_000.0 { 1.2 } else { 0.8 } * if mode == "planet" { 0.5 } else if k == 2 { 0.8 } else { 1.0 };
-                for st in 0..=24 {
-                    let t = st as f64 / 24.0;
-                    let cr = |a: f64, b: f64, c2: f64, d2: f64| 0.5 * (2.0 * b + (-a + c2) * t + (2.0 * a - 5.0 * b + 4.0 * c2 - d2) * t * t + (-a + 3.0 * b - 3.0 * c2 + d2) * t * t * t);
-                    put(cr(p0.0, p1.0, p2.0, p3.0), cr(p0.1, p1.1, p2.1, p3.1), r, [0.10, 0.25, 0.70], &mut rgb);
+            let min_km2 = if mode == "planet" || (k == 2 && plan.global()) { 60_000.0 } else if k == 2 { 3_000.0 } else { 1_000.0 };
+            // Drawn from each river cell's children one level finer (4 to a
+            // pixel or more), as the ground draws them: a quadratic B-spline
+            // from the midpoint with the main tributary, round the child's
+            // point, to the midpoint with its downstream child.
+            let k1 = k + 1;
+            let jit1 = |i: i64, j: i64| { let h = fv_core::rng::hash(seed ^ 0x6a69, k1 as u64, i as u64, j as u64); (((h & 0xffff) as f64 / 65535.0 - 0.5) * 0.8, (((h >> 16) & 0xffff) as f64 / 65535.0 - 0.5) * 0.8) };
+            let pt1 = |i: i64, j: i64| { let (a, b) = jit1(i, j); (((i - pi0 * per * 4) as f64 + 0.5 + a) * px as f64 / 4.0, ((j - pj0 * per * 4) as f64 + 0.5 + b) * px as f64 / 4.0) };
+            let segs: Vec<(f64, f64, f64, f64, f64, f64, f64)> = ((cj0 + 2)..(cj0 + m as i64 - 2)).into_par_iter().flat_map_iter(|j| {
+                let mut v = Vec::new();
+                for i in ci0 + 2..ci0 + m as i64 - 2 {
+                    let c = cell(i, j);
+                    if c.sea || (c.acc as f64 * 0.010_485_76) < min_km2 { continue }
+                    // (Children come back wrapped on a finite world: unwrap
+                    // them next to their parent.)
+                    let un = |v: i64, near: i64| match plan.cfg.world { Some(nw) => { let pw = nw << (2 * k1); let d = (v - near).rem_euclid(pw); if d > pw / 2 { near + d - pw } else { near + d } } None => v };
+                    for &((a, b), cc) in plan.children(k, i, j).iter() {
+                        let (a, b) = (un(a, i * 4), un(b, j * 4));
+                        let km2 = cc.acc as f64 * 0.010_485_76;
+                        if cc.sea || cc.down >= 8 || km2 < min_km2 { continue }
+                        let (da, db) = (a + DX[cc.down as usize], b + DY[cc.down as usize]);
+                        let dn = plan.cell(k1, da, db);
+                        let mut up = None; let mut ua = 0;
+                        for dd in 0..8 { let (ui, uj) = (a + DX[dd], b + DY[dd]); let u = plan.cell(k1, ui, uj); if !u.sea && u.down < 8 && u.down as usize == (dd ^ 1) && u.acc > ua { ua = u.acc; up = Some((ui, uj)) } }
+                        let p1 = pt1(a, b);
+                        let p2 = pt1(da, db);
+                        let s0 = up.map_or(p1, |(x, y)| { let q = pt1(x, y); ((q.0 + p1.0) / 2.0, (q.1 + p1.1) / 2.0) });
+                        let e = if dn.sea { p2 } else { ((p1.0 + p2.0) / 2.0, (p1.1 + p2.1) / 2.0) };
+                        let r = if km2 > 20_000.0 { 1.6 } else if km2 > 5_000.0 { 1.2 } else { 0.8 } * if mode == "planet" { 0.5 } else if k == 2 { 0.8 } else { 1.0 };
+                        v.push((s0.0, s0.1, p1.0, p1.1, e.0, e.1, r));
+                    }
                 }
-            }}
+                v
+            }).collect();
+            for &(x0, y0, x1, y1, x2, y2, r) in &segs {
+                for st in 0..=12 {
+                    let t = st as f64 / 12.0;
+                    let q = |a: f64, b: f64, c2: f64| (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * b + t * t * c2;
+                    put(q(x0, x1, x2), q(y0, y1, y2), r, [0.10, 0.25, 0.70], &mut rgb);
+                }
+            }
             save(out, w, w, &rgb);
         }
         "coast" | "pan" => {
@@ -240,7 +267,7 @@ fn main() {
         }
         "close" | "shift" => {
             let (_, g, _, _, ci, cj) = coastal(seed);
-            let (rx, ry) = inland_river(&g, ci, cj);
+            let (rx, ry) = spot().map_or_else(|| inland_river(&g, ci, cj), |s| (s.2, s.3));
             if mode == "shift" {
                 let size = 8192;
                 let (nn, d, view, diff) = window_shift(&g, rx, ry, size);

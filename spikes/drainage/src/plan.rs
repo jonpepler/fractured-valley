@@ -210,6 +210,8 @@ const LAND_PCT: usize = 40;
 /// The coast's fine detail on the global field (units of the field per sixteenth).
 const FOOT_FINE: i64 = 6;
 const S_LANDF: u64 = 0x6c61_6e64_6631;
+const S_RELIEF: u64 = 0x7265_6c66;
+const S_PDIAG: u64 = 0x7064_6961;
 /// The coast outline's smoothing (cells: 6 km).
 const COAST_K: i64 = 60_000;
 
@@ -618,29 +620,66 @@ impl Plan {
         let dist = dist_of(&land);
         let mut cells = vec![Cell { sea: true, down: NONE, ..Default::default() }; n];
         let relief: Vec<i64> = (0..n).map(|k| (hash(seed ^ S_REL, sx as u64, sy as u64, k as u64) % 1_000) as i64).collect();
-        // Each land partition drains along a seeded shortest-path tree from
-        // the sea (each partition's cost 1000–6999), so rivers wander and merge
-        // instead of running straight down a grid distance; `phi` is the path cost.
+        // Continental relief (19.2): a smooth target height per partition,
+        // rising inland (grid distance to the sea, blurred three times so it
+        // has no diamond steps) at 15–40 m per partition by smooth seeded
+        // relief (839 and 419 km), so there are highlands and broad lowland
+        // basins.
+        let per = self.period();
+        let centre = |k: usize| { let (gi, gj) = self.win_to_part(sx, sy, (k as i64) % ws, (k as i64) / ws); ((gi << 20) + (1 << 19), (gj << 20) + (1 << 19)) };
+        let mut dsm: Vec<i64> = (0..n).map(|k| if land[k] { dist[k] * 256 } else { 0 }).collect();
+        for _ in 0..3 {
+            dsm = (0..n).map(|k| {
+                if !land[k] { return 0 }
+                let (mut sum, mut cnt) = (dsm[k], 1);
+                for dd in 0..8u8 { if let Some(m) = nbw(k, dd) { sum += dsm[m]; cnt += 1 } }
+                sum / cnt
+            }).collect();
+        }
+        let target: Vec<i64> = (0..n).map(|k| {
+            if !land[k] { return 0 }
+            let (cx, cy) = centre(k);
+            let r = (2 * jit_noise_p(seed ^ S_RELIEF, cx, cy, 23, per).0 + jit_noise_p(seed ^ S_RELIEF ^ 1, cx, cy, 22, per).0) / 3;
+            // Valleys and spurs (±95 m, 420 and 210 km lattices), so rivers
+            // gather into basins instead of running side by side to the coast.
+            let v = (jit_noise_p(seed ^ S_RELIEF ^ 2, cx, cy, 22, per).0 - 512) * 125 + (jit_noise_p(seed ^ S_RELIEF ^ 3, cx, cy, 21, per).0 - 512) * 60;
+            (dsm[k] * (15_000 + 25 * r) / 256 + v).max(0)
+        }).collect();
+        // Each land partition drains by a priority flood on that relief from
+        // the sea (its 4 neighbours, and a quad's one allowed diagonal where
+        // the two partitions' children touch), so rivers follow the relief's
+        // valleys in any direction and gather into large basins; `phi` is the
+        // flooded level, which only rises upstream.
+        let diag_ok = |k: usize, m: usize, dd: u8| -> bool {
+            let (x, y) = ((k as i64) % ws, (k as i64) / ws);
+            let (gi, gj) = self.win_to_part(sx, sy, x, y);
+            let (qi, qj) = (gi.min(gi + DX[dd as usize]), gj.min(gj + DY[dd as usize]));
+            let want = if dd < 6 { 0 } else { 1 };
+            if quad_diagonal(seed ^ S_PDIAG, self.canon(0, qi), self.canon(0, qj)) != want { return false }
+            let (mx, my) = ((m as i64) % ws, (m as i64) / ws);
+            self.exit_pair(1, (gi, gj), self.win_to_part(sx, sy, mx, my)).is_some()
+        };
         let mut phi: Vec<i64> = vec![i64::MAX; n];
         let mut via = vec![NONE; n];
         let mut heap = std::collections::BinaryHeap::new();
-        for k in 0..n { if !land[k] { phi[k] = -1; heap.push(std::cmp::Reverse((-1i64, k))) } }
-        while let Some(std::cmp::Reverse((c, k))) = heap.pop() {
+        for k in 0..n { if !land[k] { phi[k] = -1; heap.push(std::cmp::Reverse((-1i64, 0u64, k))) } }
+        while let Some(std::cmp::Reverse((c, _, k))) = heap.pop() {
             if c > phi[k] { continue }
-            for dd in 0..4u8 {
+            for dd in 0..8u8 {
                 let Some(m) = nbw(k, dd) else { continue };
-                if !land[m] { continue }
-                let cm = c.max(0) + 1_000 + (hash(seed ^ S_PDOWN, sx as u64, sy as u64, m as u64) % 6_000) as i64;
-                if cm < phi[m] { phi[m] = cm; via[m] = dd ^ 1; heap.push(std::cmp::Reverse((cm, m))) }
+                if !land[m] || phi[m] != i64::MAX { continue }
+                if dd >= 4 && !diag_ok(m, k, dd ^ 1) { continue }
+                let cm = target[m].max(c.max(0) + 1);
+                phi[m] = cm; via[m] = dd ^ 1;
+                heap.push(std::cmp::Reverse((cm, hash(seed ^ S_PDOWN, sx as u64, sy as u64, m as u64), m)));
             }
         }
         for k in 0..n {
             if !land[k] { continue }
             let (x, y) = ((k as i64) % ws, (k as i64) / ws);
             let closed = dist[k] >= 2 && hash(seed ^ S_CLOSED, sx as u64, sy as u64, k as u64) % 10 == 0;
-            let best = (phi[k], if closed { NONE } else { via[k] });
             let (gi, gj) = self.win_to_part(sx, sy, x, y);
-            cells[k] = Cell { sea: false, down: best.1, closed, dist: dist[k], own: 1 << 20, exit_idx: (hash(seed ^ S_EXIT, 0, gi as u64, gj as u64) % 4) as u8, ..Default::default() };
+            cells[k] = Cell { sea: false, down: if closed { NONE } else { via[k] }, closed, dist: dist[k], own: 1 << 20, exit_idx: (hash(seed ^ S_EXIT, 0, gi as u64, gj as u64) % 4) as u8, ..Default::default() };
         }
         let mut order: Vec<usize> = (0..n).filter(|&k| land[k]).collect();
         order.sort_by_key(|&k| (std::cmp::Reverse(phi[k]), k));
@@ -648,15 +687,20 @@ impl Plan {
         for &k in &order {
             cells[k].acc += own;
             let d = cells[k].down;
-            if d < 4 { let m = nbw(k, d).unwrap(); if !cells[m].sea { let a = cells[k].acc; cells[m].acc += a } }
+            if d < 8 { let m = nbw(k, d).unwrap(); if !cells[m].sea { let a = cells[k].acc; cells[m].acc += a } }
         }
+        // Levels: the flooded relief, never less than the step down the slope
+        // law asks for (so they still never rise downstream), so neighbouring
+        // partitions sit at similar heights instead of in blocks.
+        let _ = &relief;
         for &k in order.iter().rev() {
             let c = cells[k];
-            cells[k].level = if c.closed { 20_000 * c.dist + relief[k] * 10 } else {
+            cells[k].level = if c.closed { phi[k] } else {
                 let m = nbw(k, c.down).unwrap();
                 let (gi, gj) = self.win_to_part(sx, sy, (k as i64) % ws, (k as i64) / ws);
-                let up = uplift_pct(seed, (gi << 20) + (1 << 19), (gj << 20) + (1 << 19), self.period());
-                if cells[m].sea { drop_mm(0, c.acc) * up / 100 } else { cells[m].level + drop_mm(0, c.acc) * up / 100 }
+                let up = uplift_pct(seed, (gi << 20) + (1 << 19), (gj << 20) + (1 << 19), per);
+                let floor = if cells[m].sea { 0 } else { cells[m].level };
+                phi[k].max(floor + drop_mm(0, c.acc) * up / 100)
             };
         }
         cells
@@ -797,15 +841,20 @@ impl Plan {
             let nb = (self.canon(k, i + DX[d]), self.canon(k, j + DY[d]));
             match idx(nb) { Some(m) => sibs[c][d] = Some(m), None => ext[c][d] = self.parent_of(k, nb.0, nb.1) }
         }}
-        // At 102.4 m, siblings across a quad's allowed diagonal too.
-        if k == 5 {
-            for (c, &(i, j)) in kids.iter().enumerate() { for d in 4..8 {
-                let (qi, qj) = (i.min(i + DX[d]), j.min(j + DY[d]));
-                let want = if d < 6 { 0 } else { 1 };
-                if quad_diagonal(seed, self.canon(5, qi), self.canon(5, qj)) != want { continue }
-                if let Some(m) = idx((self.canon(k, i + DX[d]), self.canon(k, j + DY[d]))) { sibs[c][d] = Some(m) }
-            }}
-        }
+        // Siblings across a quad's one allowed diagonal too (so no two flows
+        // cross), at every level below partitions: rivers can run at 45° and
+        // don't staircase along the lattice. Above 102.4 m, only where the two
+        // cells' own children touch along an edge, so the next level finds
+        // the exit pair between them.
+        for (c, &(i, j)) in kids.iter().enumerate() { for d in 4..8 {
+            let (qi, qj) = (i.min(i + DX[d]), j.min(j + DY[d]));
+            let want = if d < 6 { 0 } else { 1 };
+            let salt = if k == 5 { seed } else { seed ^ (k as u64).wrapping_mul(0x9e37_79b9) };
+            if quad_diagonal(salt, self.canon(k, qi), self.canon(k, qj)) != want { continue }
+            let Some(m) = idx((self.canon(k, i + DX[d]), self.canon(k, j + DY[d]))) else { continue };
+            if k < 5 && self.exit_pair(k + 1, kids[c], kids[m]).is_none() { continue }
+            sibs[c][d] = Some(m);
+        }}
         let mut sea_parent: HashMap<(i64, i64), bool> = HashMap::new();
         let mut is_sea = |q: (i64, i64)| *sea_parent.entry(q).or_insert_with(|| self.cell(k - 1, q.0, q.1).sea);
         let mut root = vec![false; n];
@@ -855,7 +904,7 @@ impl Plan {
         let rootof = |mut c: usize, down: &Vec<u8>| { while !root[c] { c = sib_down(c, down) } c };
         // Inflows: neighbours draining in enter where their exit pair says.
         let mut inflows: Vec<(usize, i64, u64)> = Vec::new();
-        for d in 0..4usize {
+        for d in 0..8usize {
             let q = (self.canon(k - 1, pi + DX[d]), self.canon(k - 1, pj + DY[d]));
             let nc = self.cell(k - 1, q.0, q.1);
             if nc.sea || nc.down == NONE { continue }
