@@ -1,8 +1,8 @@
-"""Renders for the planet spike (WO17): a year-long map video and a
+"""Renders for the planet spike (WO17, WO18): a year-long map video and a
 zonal-mean chart beside Earth's. Reads the output of
 `cargo run --release --bin run -- 1095 <dir>` and writes into <out>.
 
-    python3 render.py <run dir> <out dir> [first frame's day, default 730]
+    python3 render.py <run dir> <out dir> [first frame's day, default 730] [suffix]
 """
 import json, os, subprocess, sys
 import numpy as np
@@ -16,10 +16,12 @@ start = int(sys.argv[3]) if len(sys.argv) > 3 else 730  # the run's FRAMES_FROM
 os.makedirs(out, exist_ok=True)
 fx = json.load(open(f"{run}/fixed.json"))
 n = fx["n"]
+dx_km = fx.get("dx_km", 104.8576)
+parts = round(n * dx_km / 104.8576)  # partitions per side
 land = np.array(fx["land"]).reshape(n, n)
 fr = np.fromfile(f"{run}/frames.bin", dtype="<f4").reshape(-1, n, n, 6)
 days = fr.shape[0]
-suffix = "" if n == 64 else f"-{n}"
+suffix = sys.argv[4] if len(sys.argv) > 4 else ("" if n == 64 else f"-{n}")
 MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 MSTART = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
 
@@ -28,12 +30,12 @@ T = int(n * 1.5)
 def tile(a):
     return np.tile(a, (2, 2))[:T, :T]
 # the equator and poles lie on row edges: y = −½, 15½, 31½, 47½ (row j's centre is at 5.625°·(j + ½))
-LAT_TICKS = [(-0.5, "Eq"), (15.5, "90°N"), (31.5, "Eq"), (47.5, "90°S"), (63.5, "Eq"), (79.5, "90°N")]
+LAT_TICKS = [(k * n / 4 - 0.5, ["Eq", "90°N", "Eq", "90°S"][k % 4]) for k in range(7)]
 rain_cmap = LinearSegmentedColormap.from_list("rain", ["#f7f4ea", "#9ecae1", "#3182bd", "#08306b", "#3f007d"])
 fig, axes = plt.subplots(1, 2, figsize=(13, 6.6), dpi=100)
 fig.subplots_adjust(left=0.05, right=0.97, top=0.88, bottom=0.08, wspace=0.18)
 landt = tile(land.astype(float))
-step = 4
+step = max(4, n // 16)
 yy, xx = np.mgrid[0:T:step, 0:T:step]
 frames_dir = f"{out}/_frames"
 os.makedirs(frames_dir, exist_ok=True)
@@ -45,7 +47,7 @@ for d in range(days):  # (no frames: a zonal-only run)
     im0 = a0.imshow(tile(ts) - 273.15, origin="lower", cmap="RdYlBu_r", vmin=-40, vmax=35, interpolation="bilinear")
     a0.contour(landt, levels=[0.5], colors="k", linewidths=0.7, origin="lower")
     ut, vt = tile(u), tile(v)
-    a0.quiver(xx, yy, ut[::step, ::step], vt[::step, ::step], scale=250, width=0.0025, color="#222")
+    a0.quiver(xx, yy, ut[::step, ::step], vt[::step, ::step], scale=250 if n <= 64 else 400, width=0.0025, color="#222")
     a0.set_title("surface temperature (°C), lower-layer wind (map directions)")
     im1 = a1.imshow(np.clip(tile(rain), 0, 40), origin="lower", cmap=rain_cmap, vmin=0, vmax=30, interpolation="bilinear")
     a1.contour(landt, levels=[0.5], colors="#7a5a2b", linewidths=0.8, origin="lower")
@@ -62,14 +64,14 @@ for d in range(days):  # (no frames: a zonal-only run)
     doy = (start + d) % 365
     m = max(i for i, s in enumerate(MSTART) if s <= doy)
     fig.suptitle(f"Fractured Valley planet spike: year {(start + d) // 365 + 1}, {doy - MSTART[m] + 1} {MONTH[m]}   "
-                 f"(64 × 64 cells of 105 km, tiled 1.5× — red dashes are the wrap seams)", fontsize=11)
+                 f"({n} × {n} cells of {dx_km:.1f} km, tiled 1.5× — red dashes are the wrap seams)", fontsize=11)
     fig.savefig(f"{frames_dir}/{d:04d}.png")
 plt.close(fig)
 if days:
   subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", "30", "-i", f"{frames_dir}/%04d.png",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", f"{out}/planet-year.mp4"], check=True)
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", f"{out}/planet-year{suffix}.mp4"], check=True)
 for d in [x for x in [(15 - start) % 365, (196 - start) % 365] if x < days]:  # mid-January, mid-July stills
-    os.replace(f"{frames_dir}/{d:04d}.png", f"{out}/map-day{d + 1:03d}.png")
+    os.replace(f"{frames_dir}/{d:04d}.png", f"{out}/map-day{(start + d) % 365 + 1:03d}{suffix}.png")
 for f in os.listdir(frames_dir):
     os.remove(f"{frames_dir}/{f}")
 os.rmdir(frames_dir)
@@ -107,7 +109,7 @@ fig, ax = plt.subplots(1, 4, figsize=(16, 4.6), dpi=120, sharey=False)
 PLANET, EARTH = "#1f6fb4", "#9a9a9a"
 def panel(a, x_pl, x_e, title, unit, zero=False):
     a.plot(x_e, E_LAT, color=EARTH, lw=2.2, label="Earth (approx.)")
-    a.plot(x_pl, lat, color=PLANET, lw=2.2, marker="o", ms=3, label=f"planet spike, {n}×{n}, last year")
+    a.plot(x_pl, lat, color=PLANET, lw=2.2, marker="o" if n <= 64 else None, ms=3, label=f"planet, {n}×{n} cells of {dx_km:.1f} km, last year")
     if zero:
         a.axvline(0, color="#ccc", lw=0.8)
     a.set_title(title, fontsize=10)
@@ -120,7 +122,7 @@ panel(ax[2], u2, E_U_UP, "upper zonal wind (planet: 500–0 hPa layer;\nEarth: ~
 panel(ax[3], pr, E_P, "precipitation", "mm/day")
 ax[0].set_ylabel("latitude (°)")
 ax[0].legend(loc="lower center", fontsize=8)
-fig.suptitle(f"Annual zonal means against latitude: the planet spike, {n} × {n} partitions (f0 = {fx['f0']:.2e} s⁻¹: Earth's 2Ω × {40030 / (n * 104.8576):.1f}, Earth's circumference over the world's) and Earth", fontsize=11)
+fig.suptitle(f"Annual zonal means against latitude: the planet, {parts} × {parts} partitions at {dx_km:.1f} km (f0 = {fx['f0']:.2e} s⁻¹: Earth's 2Ω × {40030 / (parts * 104.8576):.1f}, Earth's circumference over the world's) and Earth", fontsize=11)
 fig.tight_layout()
 fig.savefig(f"{out}/zonal-means{suffix}.png")
 

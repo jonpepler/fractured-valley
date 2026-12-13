@@ -44,7 +44,9 @@ fn qs_at(t: I) -> I {
     let k = clamp(bitcast<i32>(div(t, c_(100)).x) - QS_T0_DK, 0, QS_LEN - 1);
     return fxi(OFF_QS, u32(k));
 }
-fn ke(m: I, u: I, v: I) -> I { return mul_div(m, add(mul(u, u), mul(v, v)), K_KE); }
+fn clamp_(a: I, lo: i32, hi: i32) -> I { return mn(mx(a, c_(lo)), c_(hi)); }
+fn rh_pm(q: I, m1: I, t1: I) -> I { return mul_div(q, c_(1000), mx(mul_div(div(mul(qs_at(t1), c_(4)), c_(3)), m1, c_(19620)), c_(1))); }
+fn ke(m: I, u: I, v: I) -> I { return mul_div(m, div(add(mul(u, u), mul(v, v)), K_1E6), K_KE); }
 
 @compute @workgroup_size(64)
 fn diag(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -57,6 +59,7 @@ fn diag(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // ── momentum ─────────────────────────────────────────────────────────────
 struct Acc { a1: I, a2: I }
+fn rt(t: I, lnp: I) -> I { return mul_div(mul_div(mul(t, lnp), c_(287 * DT), c_(DX_MM)), c_(1000000), c_(1 << 30u)); }
 fn pgf(a: u32, b: u32) -> Acc {
     let psa = add(cs(M1, a), cs(M2, a)); let psb = add(cs(M1, b), cs(M2, b));
     let t1a = dgv(0u, a); let t1b = dgv(0u, b); let t2a = dgv(1u, a); let t2b = dgv(1u, b);
@@ -66,9 +69,9 @@ fn pgf(a: u32, b: u32) -> Acc {
     let dps = sub(psb, psa);
     let dz = sub(zs(b), zs(a));
     let zterm = mul_div(dz, K_GDT, c_(DX_MM));
-    let den = mul(psf, c_(DX_MM));
-    let a1 = add3(mul_div(mul(t1f, dps), K_RDT6, den), mul_div(sub(t1b, t1a), K_LN43, c_(DX_MM)), zterm);
-    let a2 = add3(mul_div(mul(t2f, dps), K_RDT6, den), mul_div(add(sub(t1b, t1a), sub(t2b, t2a)), K_LN2, c_(DX_MM)), zterm);
+    let lnp = mul_div(dps, c_(1 << 30u), psf);
+    let a1 = add3(rt(t1f, lnp), mul_div(sub(t1b, t1a), K_LN43, c_(DX_MM)), zterm);
+    let a2 = add3(rt(t2f, lnp), mul_div(add(sub(t1b, t1a), sub(t2b, t2a)), K_LN2, c_(DX_MM)), zterm);
     return Acc(neg_(a1), neg_(a2));
 }
 
@@ -80,7 +83,8 @@ fn advect(w: I, w_back: I, w_fwd: I, w_side_back: I, w_side_fwd: I, ua: I, ub: I
 
 fn finish(w: I, accel: I, cor: I, adv: I, lap: I, tau: i32) -> I {
     let visc = mul_div(lap, c_(VISC), c_(10000));
-    let drag = div(mul(w, c_(DT)), c_(tau));
+    var drag = div(mul(w, c_(DT)), c_(tau));
+    if (tau < 0) { drag = mul_div(w, mul(c_(DT), add(abs_(w), c_(U_GUST))), mul(c_(-tau), c_(1000000))); }
     return sub(add(add4(w, accel, cor, adv), visc), drag);
 }
 
@@ -110,6 +114,13 @@ fn v_face(ku: u32, kv: u32, c: u32, accel: I, tau: i32) -> I {
     return finish(w, accel, cor, adv, sub(add4(vn, vs, ve, vw), mul(w, c_(4))), tau);
 }
 
+// divergence × dx of cell c from the old faces, and the damping between cells c and a
+fn divg(ku: u32, kv: u32, c: u32) -> I {
+    let i = c % N; let j = c / N;
+    return add(sub(fsi(ku, idx(i + 1u, j)), fsi(ku, c)), sub(fsi(kv, idx(i, j + 1u)), fsi(kv, c)));
+}
+fn ddamp(ku: u32, kv: u32, c: u32, a: u32) -> I { return div(mul(sub(divg(ku, kv, c), divg(ku, kv, a)), c_(KDIV)), c_(1000)); }
+
 @compute @workgroup_size(64)
 fn upass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c = gid.x;
@@ -119,8 +130,10 @@ fn upass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let acc = pgf(a, c);
     let tau = select(TAU_SEA, TAU_LAND, land(a) || land(c));
     let mix = div(mul(sub(fsi(U2, c), fsi(U1, c)), c_(DT)), fxi(OFF_TAUV, 2u * j + 1u));
-    put_fs(U1, c, u_face(U1, V1, c, add(acc.a1, mix), tau));
-    put_fs(U2, c, u_face(U2, V2, c, sub(acc.a2, mix), TAU_UP));
+    let dd1 = ddamp(U1, V1, c, a);
+    let dd2 = ddamp(U2, V2, c, a);
+    put_fs(U1, c, u_face(U1, V1, c, add(add(acc.a1, mix), dd1), tau));
+    put_fs(U2, c, u_face(U2, V2, c, add(sub(acc.a2, mix), dd2), TAU_UP));
 }
 
 @compute @workgroup_size(64)
@@ -132,8 +145,10 @@ fn vpass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let acc = pgf(a, c);
     let tau = select(TAU_SEA, TAU_LAND, land(a) || land(c));
     let mix = div(mul(sub(fsi(V2, c), fsi(V1, c)), c_(DT)), fxi(OFF_TAUV, 2u * j));
-    put_fs(V1, c, v_face(U1, V1, c, add(acc.a1, mix), tau));
-    put_fs(V2, c, v_face(U2, V2, c, sub(acc.a2, mix), TAU_UP));
+    let dd1 = ddamp(U1, V1, c, a);
+    let dd2 = ddamp(U2, V2, c, a);
+    put_fs(V1, c, v_face(U1, V1, c, add(add(acc.a1, mix), dd1), tau));
+    put_fs(V2, c, v_face(U2, V2, c, add(sub(acc.a2, mix), dd2), TAU_UP));
 }
 
 // ── transport and column physics ─────────────────────────────────────────
@@ -224,13 +239,15 @@ fn cell(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ts = surface_t(hs, lnd);
 
     // sunlight
+    let rh = rh_pm(q, m1, t1);
+    let cloud = add(c_(CLOUD0), div(mul(c_(CLOUD1), clamp_(sub(rh, c_(500)), 0, 500)), c_(500)));
     let sun_top = div(mul(fxi(OFF_INSOL, P.day * N + j), c_(DT)), c_(1000));
     let a2 = div(mul(sun_top, c_(8)), c_(100));
     let a1 = div(mul(sun_top, c_(12)), c_(100));
-    let at_ground = sub(sub(sub(sun_top, div(mul(sun_top, c_(16)), c_(100))), a1), a2);
-    let icy = lt(ts, c_(select(271200, 271000, lnd)));
-    let albedo = select(select(60, 200, lnd), 550, icy);
-    let a_s = div(mul(at_ground, c_(1000 - albedo)), c_(1000));
+    let at_ground = sub(sub(sub(sun_top, mul_div(sun_top, cloud, c_(1000))), a1), a2);
+    var albedo = c_(select(ALB_SEA, ALB_ICE, lt(ts, c_(271200))));
+    if (lnd) { albedo = add(c_(ALB_LAND), div(mul(c_(ALB_SNOW - ALB_LAND), clamp_(sub(c_(273000), ts), 0, 5000)), c_(5000))); }
+    let a_s = div(mul(at_ground, sub(c_(1000), albedo)), c_(1000));
     h1 = add(h1, a1);
     h2 = add(h2, a2);
     hs = add(hs, a_s);
@@ -238,7 +255,7 @@ fn cell(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // infrared
     let eps1 = mn(add(c_(EPS1), div(q, c_(20000))), c_(960));
-    let eps2 = c_(EPS2);
+    let eps2 = mn(add(c_(EPS2), div(q, c_(25000))), c_(900));
     let up0 = emit(ts, c_(1000));
     let e1 = emit(t1, eps1);
     let e2 = emit(t2, eps2);

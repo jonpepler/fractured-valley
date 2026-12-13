@@ -8,7 +8,7 @@ fn books_exact_every_tick_for_a_year() {
     let mut p = Planet::new(Params::new(7));
     let (e0, w0, a0) = (p.energy(), p.water(), p.air());
     let mut ke_heat = 0i128;
-    for _ in 0..YEAR * TPD {
+    for _ in 0..YEAR * p.tpd() {
         p.step();
         ke_heat += p.out.ke.iter().map(|&x| x as i128).sum::<i128>();
         assert_eq!(p.energy() - e0, p.sun_total - p.olr_total, "energy gap at tick {}", p.s.tick);

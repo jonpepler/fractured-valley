@@ -23,9 +23,10 @@ fn compare(p: &mut Planet, g: &mut gpu::Gpu, rounds: &[i64]) {
 #[test]
 fn gpu_matches_cpu() {
     let mut p = Planet::new(Params::new(7));
-    for _ in 0..20 * TPD + 1 { p.step() } // an odd tick, so the upload parity is tested too
+    for _ in 0..20 * p.tpd() + 1 { p.step() } // an odd tick, so the upload parity is tested too
     let mut g = gpu(&p);
-    compare(&mut p, &mut g, &[1, 7, 300, TPD]);
+    let tpd = p.tpd();
+    compare(&mut p, &mut g, &[1, 7, 300, tpd]);
 }
 
 /// A state pushed to the branches normal weather doesn't reach: winds
@@ -34,7 +35,7 @@ fn gpu_matches_cpu() {
 #[test]
 fn gpu_matches_cpu_under_stress() {
     let mut p = Planet::new(Params::new(7));
-    for _ in 0..5 * TPD { p.step() }
+    for _ in 0..5 * p.tpd() { p.step() }
     let n = p.f.n;
     for c in 0..n * n {
         if c % 7 == 0 { p.s.u1[c] *= 6; p.s.v2[c] = 150_000_000 * if c % 2 == 0 { 1 } else { -1 } }
@@ -45,4 +46,17 @@ fn gpu_matches_cpu_under_stress() {
     p.s.hs[200] = if p.f.land[200] { C_LAND } else { C_SEA } * 360;
     let mut g = gpu(&p);
     compare(&mut p, &mut g, &[1, 2, 5]);
+}
+
+/// The 26.2 km level (a 16-partition world, 64 × 64 cells of 26.2 km),
+/// refined from 105 km, over a day and a bit.
+#[test]
+fn gpu_matches_cpu_at_26_km() {
+    let mut c = Planet::new(Params::sized(7, 16));
+    for _ in 0..20 * c.tpd() { c.step() }
+    let mut p = c.refine(4, 40);
+    for _ in 0..2 * p.tpd() + 1 { p.step() }
+    let mut g = gpu(&p);
+    let tpd = p.tpd();
+    compare(&mut p, &mut g, &[1, 7, 300, tpd]);
 }

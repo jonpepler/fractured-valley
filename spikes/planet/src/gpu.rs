@@ -5,7 +5,7 @@
 
 use crate::*;
 
-pub fn shader_source(n: usize) -> String { constants(n) + include_str!("int64.wgsl") + include_str!("planet.wgsl") }
+pub fn shader_source(f: &Fixed) -> String { constants(f) + include_str!("int64.wgsl") + include_str!("planet.wgsl") }
 
 pub struct Offsets { pub land: usize, pub next: usize, pub zs: usize, pub fu: usize, pub fv: usize, pub tauv: usize, pub qs: usize, pub insol: usize, pub words: usize }
 
@@ -23,26 +23,29 @@ pub fn offsets(n: usize) -> Offsets {
     Offsets { land, next, zs, fu, fv, tauv, qs, insol, words }
 }
 
-fn constants(n: usize) -> String {
+fn constants(f: &Fixed) -> String {
+    let n = f.n;
     let o = offsets(n);
+    let dt = f.dt;
     let i32c = |v: i64| -> i32 { i32::try_from(v).expect("constant fits in i32") };
     let big = |name: &str, v: i64| format!("const {name} = I({}u, {}u);\n", v as u64 as u32, (v as u64 >> 32) as u32);
     let mut s = format!("const N: u32 = {n}u;\nconst NN: u32 = {}u;\n", n * n);
     for (k, v) in [("OFF_LAND", o.land), ("OFF_NEXT", o.next), ("OFF_ZS", o.zs), ("OFF_FU", o.fu), ("OFF_FV", o.fv), ("OFF_TAUV", o.tauv), ("OFF_QS", o.qs), ("OFF_INSOL", o.insol)] {
         s += &format!("const {k}: u32 = {v}u;\n");
     }
-    for (k, v) in [("G_MM", G_MM), ("CP", CP), ("C_SEA", C_SEA), ("C_LAND", C_LAND), ("GZ1", GZ1), ("GZ2", GZ2), ("DT", DT), ("RDT", 287 * DT * 1000),
-        ("DX_MM", DX_MM), ("VISC", VISC), ("TAU_SEA", TAU_SEA), ("TAU_LAND", TAU_LAND), ("TAU_UP", TAU_UP), ("LAT", LAT), ("OCEAN_K", OCEAN_K),
-        ("EPS1", EPS1), ("EPS2", EPS2), ("KSH", KSH), ("SOIL_CAP", SOIL_CAP), ("D_SCALE", D_SCALE), ("TAU_C", TAU_C),
+    for (k, v) in [("G_MM", G_MM), ("CP", CP), ("C_SEA", C_SEA), ("C_LAND", C_LAND), ("GZ1", GZ1), ("GZ2", GZ2), ("DT", dt),
+        ("DX_MM", f.dx_mm), ("VISC", f.visc), ("TAU_SEA", TAU_SEA), ("TAU_LAND", TAU_LAND), ("TAU_UP", TAU_UP), ("LAT", LAT), ("OCEAN_K", f.ocean_k),
+        ("EPS1", EPS1), ("EPS2", EPS2), ("KSH", KSH), ("SOIL_CAP", SOIL_CAP), ("D_SCALE", D_SCALE), ("TAU_C", TAU_C), ("CLOUD0", CLOUD0), ("CLOUD1", CLOUD1),
+        ("KDIV", KDIV), ("U_GUST", U_GUST), ("ALB_LAND", ALB_LAND), ("ALB_SNOW", ALB_SNOW), ("ALB_ICE", ALB_ICE), ("ALB_SEA", ALB_SEA),
         ("QS_T0_DK", fixed::QS_T0_DK), ("QS_LEN", fixed::QS_LEN as i64)] {
         s += &format!("const {k}: i32 = {};\n", i32c(v));
     }
-    s += &big("K_GDT", G_MM * DT * 1_000_000);
-    s += &big("K_RDT6", 287 * DT * 1_000_000);
-    s += &big("K_LN43", K_LN43);
-    s += &big("K_LN2", K_LN2);
-    s += &big("K_DXUM", DX_UM);
-    s += &big("K_KE", 19_620_000_000_000_000);
+    s += &big("K_GDT", G_MM * dt * 1_000_000);
+    s += &big("K_LN43", f.k_ln43);
+    s += &big("K_LN2", f.k_ln2);
+    s += &big("K_DXUM", f.dx_um);
+    s += &big("K_KE", 19_620_000_000);
+    s += &big("K_1E6", 1_000_000);
     s += &big("K_1E14", 100_000_000_000_000);
     s
 }
@@ -85,6 +88,7 @@ pub struct Gpu {
     out: wgpu::Buffer,
     read: wgpu::Buffer,
     n: usize,
+    tpd: i64,
     pub tick: i64,
 }
 
@@ -99,7 +103,7 @@ impl Gpu {
         let info = adapter.get_info();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("planet"), ..Default::default() }))
             .map_err(|e| format!("no GPU device: {e}"))?;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("planet"), source: wgpu::ShaderSource::Wgsl(shader_source(n).into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("planet"), source: wgpu::ShaderSource::Wgsl(shader_source(&p.f).into()) });
         use wgpu::BufferUsages as U;
         let buf = |label: &str, words: usize, usage: wgpu::BufferUsages| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: (words * 4) as u64, usage, mapped_at_creation: false });
         let params = buf("params", 4, U::UNIFORM | U::COPY_DST);
@@ -123,7 +127,7 @@ impl Gpu {
             let entries: Vec<wgpu::BindGroupEntry> = uses[k].iter().map(|&b| wgpu::BindGroupEntry { binding: b, resource: res(b).as_entire_binding() }).collect();
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(names[k]), layout: &pipelines[k].get_bind_group_layout(0), entries: &entries })
         }));
-        let mut g = Gpu { device, queue, adapter: format!("{} ({:?})", info.name, info.backend), pipelines, groups, params, cs, fs, out, read, n, tick: 0 };
+        let mut g = Gpu { device, queue, adapter: format!("{} ({:?})", info.name, info.backend), pipelines, groups, params, cs, fs, out, read, n, tpd: p.f.tpd, tick: 0 };
         g.upload(&p.s);
         Ok(g)
     }
@@ -143,8 +147,8 @@ impl Gpu {
         let groups = nn.div_ceil(64) as u32;
         let mut left = ticks;
         while left > 0 {
-            let day = ((self.tick / TPD) % YEAR) as u32;
-            let chunk = left.min(TPD - self.tick % TPD);
+            let day = ((self.tick / self.tpd) % YEAR) as u32;
+            let chunk = left.min(self.tpd - self.tick % self.tpd);
             self.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[day, 0u32, 0, 0]));
             let mut enc = self.device.create_command_encoder(&Default::default());
             {

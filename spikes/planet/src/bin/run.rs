@@ -10,7 +10,9 @@
 //! - zonal.csv: per day and row, zonal means (u and v as true east and
 //!   north, see README);
 //! - fixed.json: the land mask and heights.
-//! THREADS=n uses an n-thread pool; N=128 runs a 128 × 128 world.
+//! THREADS=n uses an n-thread pool; N=128 runs a 128-partition world;
+//! R=4 DT=40 runs the 26.2 km level; SPINUP=d starts it from d days of
+//! the 105 km level (Planet::refine). Days count from the refinement.
 use planet::*;
 use std::io::Write;
 
@@ -20,9 +22,18 @@ fn main() {
     let out = args.get(2).cloned();
     let frames_from: i64 = std::env::var("FRAMES_FROM").ok().map(|v| v.parse().unwrap()).unwrap_or(730);
     let threads: usize = std::env::var("THREADS").ok().map(|v| v.parse().unwrap()).unwrap_or(0);
-    let p0 = Params::sized(7, std::env::var("N").ok().map(|v| v.parse().unwrap()).unwrap_or(64));
+    let env = |k: &str, d: i64| std::env::var(k).ok().map(|v| v.parse().unwrap()).unwrap_or(d);
+    let p0 = Params::sized(7, env("N", 64) as usize).level(env("R", 1) as usize, env("DT", DT));
     let f0 = p0.f0_nano;
-    let mut p = Planet::new(p0).with_threads(threads);
+    // SPINUP=d: run the 105 km level for d days first, then refine to R
+    let spin = env("SPINUP", 0);
+    let mut p = if spin > 0 && p0.r > 1 {
+        let (r, dt) = (p0.r, p0.dt);
+        let mut c = Planet::new(p0.clone().level(1, DT)).with_threads(threads);
+        for _ in 0..spin * c.tpd() { c.step() }
+        println!("spun up {spin} days at 105 km, refined to r = {r}");
+        c.refine(r, dt).with_threads(threads)
+    } else { Planet::new(p0).with_threads(threads) };
     let n = p.f.n;
     let nn = n * n;
     let (e0, w0, a0) = (p.energy(), p.water(), p.air());
@@ -33,12 +44,13 @@ fn main() {
         writeln!(f, "day,row,ts_k,ta_k,t2_k,u1_ms,u2_ms,v1_ms,rain_mm_day").unwrap();
         f
     });
-    println!("f0 = {:.3e} s^-1, dt = {DT} s, {TPD} ticks/day, {n} x {n} cells of {:.2} km", f0 as f64 * 1e-9, DX_MM as f64 / 1e6);
+    let tpd = p.tpd();
+    println!("f0 = {:.3e} s^-1, dt = {} s, {tpd} ticks/day, {n} x {n} cells of {:.2} km", f0 as f64 * 1e-9, p.f.dt, p.f.dx_mm as f64 / 1e6);
     let t0 = std::time::Instant::now();
     let mut rain_day = vec![0i64; nn];
     let (mut ys, mut yr, mut ysun, mut yolr) = (0f64, 0f64, p.sun_total, p.olr_total);
     for d in 0..days {
-        for _ in 0..TPD {
+        for _ in 0..tpd {
             p.step();
             for c in 0..nn { rain_day[c] += p.out.rain[c] }
         }
@@ -96,7 +108,7 @@ fn check(p: &Planet, e0: i128, w0: i128, a0: i128) {
 fn write_fixed(p: &Planet, o: &str) {
     let n = p.f.n;
     let join = |v: Vec<String>| v.join(",");
-    let s = format!("{{\"n\":{n},\"f0\":{},\"land\":[{}],\"zs\":[{}]}}", p.p.f0_nano as f64 * 1e-9,
+    let s = format!("{{\"n\":{n},\"dx_km\":{},\"f0\":{},\"land\":[{}],\"zs\":[{}]}}", p.f.dx_mm as f64 / 1e6, p.p.f0_nano as f64 * 1e-9,
         join(p.f.land.iter().map(|&l| (l as u8).to_string()).collect()), join(p.f.zs.iter().map(|z| z.to_string()).collect()));
     std::fs::write(format!("{o}/fixed.json"), s).unwrap();
 }

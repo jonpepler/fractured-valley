@@ -19,18 +19,18 @@ use fixed::md;
 use rayon::prelude::*;
 
 // ── constants ─────────────────────────────────────────────────────────────
-pub const DT: i64 = 120; // s (the coupled gravity waves reach ~450 m/s)
-pub const TPD: i64 = 86_400 / DT; // ticks per day
+/// The 105 km level's time step (s): the coupled gravity waves reach
+/// ~450 m/s. A level r times finer takes [`Params::dt`].
+pub const DT: i64 = 120;
 pub const YEAR: i64 = 365;
-pub const DX_MM: i64 = 104_857_600; // 2^20 × 10 cm
-pub const DX_UM: i64 = DX_MM * 1000;
+/// One partition, 2^20 × 10 cm: the 105 km level's cell. A level with r
+/// cells per partition side has cells of DX_MM / r.
+pub const DX_MM: i64 = 104_857_600;
 pub const CP: i64 = 1004;
 pub const G_MM: i64 = 9810; // g in mm/s²; also mPa per (kg/m² × 1000)
 /// g × the layers' fixed reference heights (2 800 m, 10 000 m), J/kg.
 pub const GZ1: i64 = 27_468;
 pub const GZ2: i64 = 98_100;
-/// R × DT × 1000, the pressure-gradient numerator.
-pub const RDT: i64 = 287 * DT * 1000;
 pub const LAT: i64 = 5; // J per water unit (2 mg × 2.5 MJ/kg)
 pub const M_MIN: i64 = 8_000_000; // a layer never thinner than 8 kPa
 /// Surface heat capacities (J/m²/K): 50 m of sea, an effective 2.4 m of soil.
@@ -42,7 +42,12 @@ pub const SEA_DEPTH: i64 = 1_500_000_000_000; // 3 000 m of water, units
 // ── the world ─────────────────────────────────────────────────────────────
 #[derive(Clone, Debug)]
 pub struct Params {
+    /// Partitions per side (the world's size).
     pub n: usize,
+    /// Cells per partition side: 1 for the 105 km level, 4 for 26.2 km.
+    pub r: usize,
+    /// Time step (s), dividing a day.
+    pub dt: i64,
     pub seed: u64,
     pub tilt_mdeg: i64,
     /// Coriolis f0 in 1e-9 s⁻¹.
@@ -56,7 +61,10 @@ impl Params {
     /// Rossby number on a smaller planet.
     pub fn new(seed: u64) -> Params { Params::sized(seed, 64) }
     /// A world of n × n partitions, f0 scaled to its own circumference.
-    pub fn sized(seed: u64, n: usize) -> Params { Params { n, seed, tilt_mdeg: 23_440, f0_nano: f0_scaled(n), land_pct: 35 } }
+    pub fn sized(seed: u64, n: usize) -> Params { Params { n, r: 1, dt: DT, seed, tilt_mdeg: 23_440, f0_nano: f0_scaled(n), land_pct: 35 } }
+    /// The same world at r cells per partition side, with the time step
+    /// shrunk to keep the gravity waves' Courant number.
+    pub fn level(self, r: usize, dt: i64) -> Params { assert!(r.is_power_of_two() && r <= 16 && 86_400 % dt == 0); Params { r, dt, ..self } }
 }
 /// Earth's 2Ω × Earth's circumference / the world's (n cells of DX).
 pub fn f0_scaled(n: usize) -> i64 { 145_842 * 40_030_000_000 / (n as i64 * DX_MM) }
@@ -64,13 +72,28 @@ pub fn f0_scaled(n: usize) -> i64 { 145_842 * 40_030_000_000 / (n as i64 * DX_MM
 /// What never changes after world creation.
 #[derive(Clone)]
 pub struct Fixed {
+    /// Cells per side (partitions × r).
     pub n: usize,
+    pub r: i64,
+    pub dt: i64,
+    /// Ticks per day.
+    pub tpd: i64,
+    /// Cell size in mm and µm.
+    pub dx_mm: i64,
+    pub dx_um: i64,
+    /// ν·dt/dx² in 1e-4, and R·ln(4/3)·dt, R·ln 2·dt (see [`pgf`]).
+    pub visc: i64,
+    pub k_ln43: i64,
+    pub k_ln2: i64,
+    /// Ocean heat conductance between neighbouring sea cells (W/m²/K), scaled
+    /// with r² so the diffusivity is the same at every level.
+    pub ocean_k: i64,
     pub land: Vec<bool>,
     pub zs: Vec<i64>,
     /// River step: the neighbouring cell a land cell drains to (towards the
     /// nearest sea), or itself for sea.
     pub next: Vec<u32>,
-    /// f × DT in Q24 at u faces (row centres) and v faces (row edges).
+    /// f × dt in Q24 at u faces (row centres) and v faces (row edges).
     pub fu: Vec<i64>,
     pub fv: Vec<i64>,
     pub insol: Vec<i64>,
@@ -106,13 +129,16 @@ fn temp_to_static(m: i64, t_mk: i64, gz: i64) -> i64 { md(m, CP * t_mk / 1000 + 
 
 impl Planet {
     pub fn new(p: Params) -> Planet {
-        let n = p.n;
+        let sh = p.r.trailing_zeros();
+        let n = p.n * p.r;
         let nn = n * n;
-        // land: WO16b's global plan field, periodic with a world of n partitions
-        let per = (n as i64) << 20;
-        let field: Vec<i64> = (0..nn).map(|c| {
+        let (r, dt) = (p.r as i64, p.dt);
+        // land: WO16b's global plan field, periodic with a world of p.n
+        // partitions, sampled at cell centres
+        let per = (p.n as i64) << 20;
+        let field: Vec<i64> = (0..nn).into_par_iter().map(|c| {
             let (i, j) = ((c % n) as i64, (c / n) as i64);
-            drainage::plan::land_field(p.seed, (i << 20) + (1 << 19), (j << 20) + (1 << 19), per)
+            drainage::plan::land_field(p.seed, (i << (20 - sh)) + (1 << (19 - sh)), (j << (20 - sh)) + (1 << (19 - sh)), per)
         }).collect();
         let mut sorted = field.clone();
         sorted.sort();
@@ -130,7 +156,7 @@ impl Planet {
         }
         let next: Vec<u32> = (0..nn).map(|c| if !land[c] { c as u32 } else { neighbours(n, c).into_iter().find(|&nb| dist[nb] + 1 == dist[c]).unwrap() as u32 }).collect();
         let f0 = p.f0_nano as i128;
-        let cor = |num: u64| -> i64 { (f0 * DT as i128 * fixed::sincos((num << 32) / (2 * n as u64)).0 as i128 / 1_000_000_000 >> 6) as i64 };
+        let cor = |num: u64| -> i64 { (f0 * dt as i128 * fixed::sincos((num << 32) / (2 * n as u64)).0 as i128 / 1_000_000_000 >> 6) as i64 };
         let fu = (0..n).map(|j| cor(2 * j as u64 + 1)).collect();
         let fv = (0..n).map(|j| cor(2 * j as u64)).collect();
         let tau_v = (0..2 * n).map(|h| {
@@ -138,7 +164,8 @@ impl Planet {
             let w = (s * 4).min(fixed::Q30); // reaches 1 at |sin φ| = ¼ (~14°)
             86_400 + md(9 * 86_400, md(w, w, fixed::Q30), fixed::Q30)
         }).collect();
-        let fx = Fixed { n, land, zs, next, fu, fv, tau_v, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
+        let fx = Fixed { n, r, dt, tpd: 86_400 / dt, dx_mm: DX_MM / r, dx_um: DX_MM * 1000 / r,
+            visc: NU * dt * 10_000 * r * r / 10_995_116_278, k_ln43: 287 * 287_682 * dt, k_ln2: 287 * 693_147 * dt, ocean_k: OCEAN_K * r * r, land, zs, next, fu, fv, tau_v, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
 
         // a start near equilibrium: temperature by latitude, air at rest, 60 % humid
         let mut s = State { tick: 0, m1: vec![0; nn], m2: vec![0; nn], h1: vec![0; nn], h2: vec![0; nn], q: vec![0; nn], hs: vec![0; nn],
@@ -189,7 +216,24 @@ impl Planet {
         self.out = out;
     }
 
-    pub fn day(&self) -> i64 { self.s.tick / TPD }
+    /// Wall time of each pass over one tick (diag, u, v, cell), for profiling.
+    pub fn step_timed(&mut self) -> [f64; 4] {
+        let t = std::time::Instant::now();
+        let (f, s) = (&self.f, &self.s);
+        let d = diag(f, s);
+        let a = t.elapsed().as_secs_f64();
+        let (u1, u2) = u_pass(f, s, &d);
+        let b = t.elapsed().as_secs_f64();
+        let (v1, v2) = v_pass(f, s, &d, &u1, &u2);
+        let c = t.elapsed().as_secs_f64();
+        let (ns, out) = cell_pass(f, s, &d, &u1, &v1, &u2, &v2);
+        let e = t.elapsed().as_secs_f64();
+        self.s = ns;
+        self.out = out;
+        [a, b - a, c - b, e - c]
+    }
+    pub fn day(&self) -> i64 { self.s.tick / self.f.tpd }
+    pub fn tpd(&self) -> i64 { self.f.tpd }
 
     /// Total energy: surface and air heat, latent heat in vapour, and the
     /// air's kinetic energy (J/m², summed over cells).
@@ -224,6 +268,66 @@ impl Planet {
     pub fn temps(&self) -> Diag { diag(&self.f, &self.s) }
 }
 
+// ── nesting: the 26.2 km level under the 105 km level ─────────────────────
+/// The 105 km view of a finer level: each coarse cell's stores are the exact
+/// sums of its r × r children (units: the fine level's per-m² values summed
+/// over fine cells, so the coarse books are the fine books), and each coarse
+/// face carries the mean velocity of the r child faces along it (so its mass
+/// flux is the sum of theirs to within the children's mass differences).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Coarse { pub n: usize, pub r: usize, pub s: State }
+
+impl Planet {
+    /// The coarse (one cell per partition) aggregate of this level.
+    pub fn coarse(&self) -> Coarse {
+        let (nf, r) = (self.f.n, self.f.r as usize);
+        let n = nf / r;
+        let s = &self.s;
+        let sum = |v: &Vec<i64>| -> Vec<i64> {
+            (0..n * n).map(|c| { let (i, j) = (c % n, c / n); (0..r * r).map(|k| v[(j * r + k / r) * nf + i * r + k % r]).sum() }).collect()
+        };
+        // west faces of the children along the coarse west face, south faces along the south face
+        let uface = |v: &Vec<i64>| -> Vec<i64> { (0..n * n).map(|c| { let (i, j) = (c % n, c / n); (0..r).map(|k| v[(j * r + k) * nf + i * r]).sum::<i64>() / r as i64 }).collect() };
+        let vface = |v: &Vec<i64>| -> Vec<i64> { (0..n * n).map(|c| { let (i, j) = (c % n, c / n); (0..r).map(|k| v[(j * r) * nf + i * r + k]).sum::<i64>() / r as i64 }).collect() };
+        Coarse { n, r, s: State { tick: s.tick, m1: sum(&s.m1), m2: sum(&s.m2), h1: sum(&s.h1), h2: sum(&s.h2), q: sum(&s.q), hs: sum(&s.hs),
+            soil: sum(&s.soil), sea: sum(&s.sea), river: sum(&s.river), u1: uface(&s.u1), v1: vface(&s.v1), u2: uface(&s.u2), v2: vface(&s.v2) } }
+    }
+
+    /// Start a finer level (r cells per partition side, time step dt) from
+    /// this coarse one: the ratio split. Each child takes its parent's air
+    /// (mass, heat, vapour per m²), surface temperature and soil wetness,
+    /// so the fine level starts with the coarse level's weather. Faces on a
+    /// parent face take its velocity; faces inside a parent are interpolated
+    /// between its two faces. The fine level's own land mask (sampled at
+    /// 26 km) can put land where the parent had sea or the reverse, so the
+    /// books restart at the refined state; from there they're exact.
+    pub fn refine(&self, r: usize, dt: i64) -> Planet {
+        assert_eq!(self.f.r, 1, "refine from the 105 km level");
+        let mut fp = Planet::new(self.p.clone().level(r, dt));
+        let (n, nf) = (self.f.n, fp.f.n);
+        let (cs, f) = (&self.s, &mut fp.s);
+        let ri = r as i64;
+        for c in 0..nf * nf {
+            let (i, j) = (c % nf, c / nf);
+            let (pi, pj) = (i / r, j / r);
+            let pc = pj * n + pi;
+            let (fi, fj) = ((i % r) as i64, (j % r) as i64);
+            f.m1[c] = cs.m1[pc]; f.m2[c] = cs.m2[pc]; f.h1[c] = cs.h1[pc]; f.h2[c] = cs.h2[pc]; f.q[c] = cs.q[pc];
+            let t = surface_t(cs.hs[pc], self.f.land[pc]);
+            f.hs[c] = md(if fp.f.land[c] { C_LAND } else { C_SEA }, t, 1000);
+            f.soil[c] = if !fp.f.land[c] { 0 } else if self.f.land[pc] { cs.soil[pc] } else { SOIL_CAP / 2 };
+            f.sea[c] = if fp.f.land[c] { 0 } else { SEA_DEPTH };
+            f.river[c] = 0;
+            let pe = pj * n + (pi + 1) % n;
+            let pn = ((pj + 1) % n) * n + pi;
+            for (fu, pu) in [(&mut f.u1, &cs.u1), (&mut f.u2, &cs.u2)] { fu[c] = (pu[pc] * (ri - fi) + pu[pe] * fi) / ri }
+            for (fv, pv) in [(&mut f.v1, &cs.v1), (&mut f.v2, &cs.v2)] { fv[c] = (pv[pc] * (ri - fj) + pv[pn] * fj) / ri }
+        }
+        fp.s.tick = self.s.tick * self.f.dt / dt;
+        fp
+    }
+}
+
 pub fn neighbours(n: usize, c: usize) -> [usize; 4] {
     let (i, j) = (c % n, c / n);
     [j * n + (i + n - 1) % n, j * n + (i + 1) % n, ((j + n - 1) % n) * n + i, ((j + 1) % n) * n + i]
@@ -233,9 +337,10 @@ pub fn neighbours(n: usize, c: usize) -> [usize; 4] {
 pub fn qs_at(qs: &[i64], t_mk: i64) -> i64 { qs[((t_mk / 100 - fixed::QS_T0_DK).clamp(0, fixed::QS_LEN as i64 - 1)) as usize] }
 
 /// A cell's kinetic energy in one layer (J/m²), from its mass and its own
-/// west and south faces.
+/// west and south faces. The squared speed is taken in mm²/s² first, so the
+/// product stays in 64 bits.
 #[inline(always)]
-pub fn ke(m: i64, u: i64, v: i64) -> i64 { md(m, u * u + v * v, 19_620_000_000_000_000) }
+pub fn ke(m: i64, u: i64, v: i64) -> i64 { md(m, (u * u + v * v) / 1_000_000, 19_620_000_000) }
 
 // ── pass 0: temperatures ──────────────────────────────────────────────────
 pub struct Diag { pub t1: Vec<i64>, pub t2: Vec<i64>, pub ts: Vec<i64> }
@@ -269,28 +374,44 @@ pub fn pgf(f: &Fixed, s: &State, d: &Diag, a: usize, b: usize) -> (i64, i64) {
     let psf = (psa + psb) / 2;
     let dps = psb - psa;
     let dz = f.zs[b] - f.zs[a];
-    let zterm = md(dz, G_MM * DT * 1_000_000, DX_MM); // g Δz / dx × DT, µm/s
-    let a1 = md(t1f * dps, RDT * 1000, psf * DX_MM) + md(t1b - t1a, K_LN43, DX_MM) + zterm;
-    let a2 = md(t2f * dps, RDT * 1000, psf * DX_MM) + md((t1b - t1a) + (t2b - t2a), K_LN2, DX_MM) + zterm;
+    // (dividing by DX_MM / r is the same as multiplying by r and dividing by
+    // DX_MM, which the compiler does without a division instruction; the
+    // WGSL divides by DX_MM / r and gets the same bits)
+    let r = f.r;
+    let zterm = md(dz, G_MM * f.dt * 1_000_000 * r, DX_MM); // g Δz / dx × dt, µm/s
+    // R·T·∇ln ps, with Δps/ps in Q30 so every product stays in 64 bits
+    let lnp = md(dps, 1 << 30, psf);
+    let rt = |t: i64| md(md(t * lnp, 287 * f.dt * r, DX_MM), 1_000_000, 1 << 30);
+    let a1 = rt(t1f) + md(t1b - t1a, f.k_ln43 * r, DX_MM) + zterm;
+    let a2 = rt(t2f) + md((t1b - t1a) + (t2b - t2a), f.k_ln2 * r, DX_MM) + zterm;
     (-a1, -a2)
 }
-/// R · ln(4/3) · DT and R · ln 2 · DT, with the logarithms in millionths
-/// (temperatures are in mK, so these give µm/s per tick over DX_MM).
-pub const K_LN43: i64 = 287 * 287_682 * DT;
-pub const K_LN2: i64 = 287 * 693_147 * DT;
 
-pub const TAU_SEA: i64 = 43_200; // lower-layer drag: half a day over sea
-pub const TAU_LAND: i64 = 21_600; // a quarter day over land
+/// Lower-layer drag is quadratic, like a surface stress C_d|u|u: the rate
+/// is (|u| + U_GUST) / L. Over sea L = 604.8 km gives a day at 5 m/s and
+/// 7.6 h at 20 m/s; land is twice as rough. WO17's linear half-day drag
+/// damped the eddies; a linear day let the wind–evaporation feedback run
+/// the trades up to 20 m/s at 26 km. Passed to u_face and v_face as −L (m);
+/// a positive value there is a linear time scale (s), used aloft.
+pub const TAU_SEA: i64 = -604_800;
+pub const TAU_LAND: i64 = -302_400;
+pub const U_GUST: i64 = 2_000_000; // µm/s
+
+#[inline(always)]
+fn drag(f: &Fixed, w: i64, tau: i64) -> i64 {
+    if tau > 0 { w * f.dt / tau } else { md(w, f.dt * (w.abs() + U_GUST), -tau * 1_000_000) }
+}
 pub const TAU_UP: i64 = 2_592_000; // 30 days aloft
-pub const VISC: i64 = 50_000 * DT * 10_000 / 10_995_116_278; // ν DT / dx² in 1e-4 (ν = 5×10⁴ m²/s)
+/// Momentum viscosity ν (m²/s); [`Fixed::visc`] is ν dt / dx² in 1e-4.
+pub const NU: i64 = 50_000;
 
 /// First-order upwind advection of a face component w by the flow (ua
 /// along the axis, ub across): its change over a tick.
 #[inline(always)]
-fn advect(w: i64, w_back: i64, w_fwd: i64, w_side_back: i64, w_side_fwd: i64, ua: i64, ub: i64) -> i64 {
+fn advect(f: &Fixed, w: i64, w_back: i64, w_fwd: i64, w_side_back: i64, w_side_fwd: i64, ua: i64, ub: i64) -> i64 {
     let dx = if ua > 0 { w - w_back } else { w_fwd - w };
     let dy = if ub > 0 { w - w_side_back } else { w_side_fwd - w };
-    -(md(ua, dx * DT, DX_UM) + md(ub, dy * DT, DX_UM))
+    -(md(ua, dx * f.dt * f.r, DX_MM * 1000) + md(ub, dy * f.dt * f.r, DX_MM * 1000))
 }
 
 #[inline(always)]
@@ -305,9 +426,9 @@ fn u_face(f: &Fixed, u: &[i64], v: &[i64], c: usize, accel: i64, tau: i64) -> i6
     let vbar = (v[idx(n, i + n - 1, j)] + v[c] + v[idx(n, i + n - 1, j + 1)] + v[idx(n, i, j + 1)]) / 4;
     let (ue, uw, un, us) = (u[idx(n, i + 1, j)], u[idx(n, i + n - 1, j)], u[idx(n, i, j + 1)], u[idx(n, i, j + n - 1)]);
     let cor = md(vbar, f.fu[j], 1 << 24);
-    let adv = advect(w, uw, ue, us, un, w, vbar);
-    let visc = md(ue + uw + un + us - 4 * w, VISC, 10_000);
-    let drag = w * DT / tau;
+    let adv = advect(f, w, uw, ue, us, un, w, vbar);
+    let visc = md(ue + uw + un + us - 4 * w, f.visc, 10_000);
+    let drag = drag(f, w, tau);
     w + accel + cor + adv + visc - drag
 }
 
@@ -324,11 +445,26 @@ fn v_face(f: &Fixed, u_old: &[i64], u_new: &[i64], v: &[i64], c: usize, accel: i
     let ubar = (u_old[s] + u_old[s_e] + u_old[c] + u_old[e]) / 4;
     let (vn, vs, ve, vw) = (v[idx(n, i, j + 1)], v[s], v[e], v[idx(n, i + n - 1, j)]);
     let cor = -md(ubar_new, f.fv[j], 1 << 24);
-    let adv = advect(w, vs, vn, vw, ve, w, ubar);
-    let visc = md(vn + vs + ve + vw - 4 * w, VISC, 10_000);
-    let drag = w * DT / tau;
+    let adv = advect(f, w, vs, vn, vw, ve, w, ubar);
+    let visc = md(vn + vs + ve + vw - 4 * w, f.visc, 10_000);
+    let drag = drag(f, w, tau);
     w + accel + cor + adv + visc - drag
 }
+
+/// A cell's divergence × dx (µm/s) from its four faces.
+#[inline(always)]
+fn divg(n: usize, u: &[i64], v: &[i64], c: usize) -> i64 {
+    let (i, j) = (c % n, c / n);
+    u[idx(n, i + 1, j)] - u[c] + v[idx(n, i, j + 1)] - v[c]
+}
+
+/// Divergence damping (permille of dx²/dt): an acceleration down the
+/// gradient of divergence, ν_d ∇D, that damps grid-scale convergence and
+/// gravity waves and leaves the rotational flow (the eddies) alone. It's
+/// what stops resolved ascent from feeding on its own rain at grid scale
+/// (a runaway tropical rain belt at 26 km without it) and smooths the
+/// chevron rain streaks of WO17.
+pub const KDIV: i64 = 40;
 
 fn u_pass(f: &Fixed, s: &State, d: &Diag) -> (Vec<i64>, Vec<i64>) {
     let n = f.n;
@@ -337,8 +473,10 @@ fn u_pass(f: &Fixed, s: &State, d: &Diag) -> (Vec<i64>, Vec<i64>) {
         let a = idx(n, i + n - 1, j);
         let (a1, a2) = pgf(f, s, d, a, c);
         let tau = if f.land[a] || f.land[c] { TAU_LAND } else { TAU_SEA };
-        let mix = (s.u2[c] - s.u1[c]) * DT / f.tau_v[2 * j + 1];
-        (u_face(f, &s.u1, &s.v1, c, a1 + mix, tau), u_face(f, &s.u2, &s.v2, c, a2 - mix, TAU_UP))
+        let mix = (s.u2[c] - s.u1[c]) * f.dt / f.tau_v[2 * j + 1];
+        let dd1 = (divg(n, &s.u1, &s.v1, c) - divg(n, &s.u1, &s.v1, a)) * KDIV / 1000;
+        let dd2 = (divg(n, &s.u2, &s.v2, c) - divg(n, &s.u2, &s.v2, a)) * KDIV / 1000;
+        (u_face(f, &s.u1, &s.v1, c, a1 + mix + dd1, tau), u_face(f, &s.u2, &s.v2, c, a2 - mix + dd2, TAU_UP))
     }).unzip()
 }
 
@@ -349,8 +487,10 @@ fn v_pass(f: &Fixed, s: &State, d: &Diag, u1: &[i64], u2: &[i64]) -> (Vec<i64>, 
         let a = idx(n, i, j + n - 1);
         let (a1, a2) = pgf(f, s, d, a, c);
         let tau = if f.land[a] || f.land[c] { TAU_LAND } else { TAU_SEA };
-        let mix = (s.v2[c] - s.v1[c]) * DT / f.tau_v[2 * j];
-        (v_face(f, &s.u1, u1, &s.v1, c, a1 + mix, tau), v_face(f, &s.u2, u2, &s.v2, c, a2 - mix, TAU_UP))
+        let mix = (s.v2[c] - s.v1[c]) * f.dt / f.tau_v[2 * j];
+        let dd1 = (divg(n, &s.u1, &s.v1, c) - divg(n, &s.u1, &s.v1, a)) * KDIV / 1000;
+        let dd2 = (divg(n, &s.u2, &s.v2, c) - divg(n, &s.u2, &s.v2, a)) * KDIV / 1000;
+        (v_face(f, &s.u1, u1, &s.v1, c, a1 + mix + dd1, tau), v_face(f, &s.u2, u2, &s.v2, c, a2 - mix + dd2, TAU_UP))
     }).unzip()
 }
 
@@ -358,44 +498,78 @@ fn v_pass(f: &Fixed, s: &State, d: &Diag, u1: &[i64], u2: &[i64]) -> (Vec<i64>, 
 /// Mass flux (mPa per tick) across a face from cell a to cell b at velocity
 /// w, centred mass, limited to an eighth of the donor.
 #[inline(always)]
-pub fn mass_flux(ma: i64, mb: i64, w: i64) -> i64 {
-    let fm = md((ma + mb) / 2, w * DT, DX_UM);
+pub fn mass_flux(f: &Fixed, ma: i64, mb: i64, w: i64) -> i64 {
+    let fm = md((ma + mb) / 2, w * f.dt * f.r, DX_MM * 1000);
     if fm > 0 { fm.min(ma / 8) } else { fm.max(-(mb / 8)) }
 }
 
 /// What crosses one face (a → b): mass, heat, vapour.
 #[inline(always)]
-fn face(ma: i64, mb: i64, ha: i64, hb: i64, qa: i64, qb: i64, w: i64) -> (i64, i64, i64) {
-    let fm = mass_flux(ma, mb, w);
+fn face(f: &Fixed, ma: i64, mb: i64, ha: i64, hb: i64, qa: i64, qb: i64, w: i64) -> (i64, i64, i64) {
+    let fm = mass_flux(f, ma, mb, w);
     if fm >= 0 { (fm, md(fm, ha, ma), md(fm, qa, ma)) } else { (fm, md(fm, hb, mb), md(fm, qb, mb)) }
 }
 
 /// Infrared emission ε σ T⁴ over one tick (J/m²), ε in permille.
 #[inline(always)]
-pub fn emit(t_mk: i64, eps: i64) -> i64 {
+pub fn emit(t_mk: i64, eps: i64, dt: i64) -> i64 {
     let t = t_mk / 100; // 0.1 K
     let t2 = t * t;
-    md(md(t2, t2 * 567 * DT, 100_000_000_000_000), eps, 1000)
+    md(md(t2, t2 * 567 * dt, 100_000_000_000_000), eps, 1000)
 }
 
 pub const EPS1: i64 = 520;
-pub const EPS2: i64 = 520;
+/// Cloud reflection (permille): CLOUD0 below 50 % humidity, plus up to CLOUD1 at saturation.
+pub const CLOUD0: i64 = 60;
+pub const CLOUD1: i64 = 250;
+/// Surface albedos (permille).
+pub const ALB_LAND: i64 = 200;
+pub const ALB_SNOW: i64 = 650;
+pub const ALB_ICE: i64 = 550;
+pub const ALB_SEA: i64 = 60;
+
+/// The lower layer's relative humidity (permille), against saturation at
+/// its own temperature (the same 4/3 pressure factor as the condensation).
+#[inline(always)]
+pub fn rh_pm(f: &Fixed, q: i64, m1: i64, t1: i64) -> i64 { md(q, 1000, md(qs_at(&f.qs, t1) * 4 / 3, m1, 19_620).max(1)) }
+/// The upper layer's emissivity: EPS2 in dry air, rising with the column's
+/// vapour to 0.9 (the water-vapour greenhouse aloft: the moist tropics trap
+/// more infrared than the dry poles). WO17 had a fixed 0.52.
+pub const EPS2: i64 = 300;
 pub const OCEAN_K: i64 = 10; // W/m²/K between neighbouring sea cells (ocean heat transport)
 pub const KSH: i64 = 6; // W/m²/K base sensible-heat coefficient
 pub const TAU_C: i64 = 10_800; // convective relaxation (3 h)
 pub const D_SCALE: i64 = 10_000; // J/kg of instability at which convection runs at full rate
 
 
+/// A column's base pointer, shared between tasks that write disjoint cells.
+struct Cols(*mut i64);
+unsafe impl Sync for Cols {}
+unsafe impl Send for Cols {}
+
 #[allow(clippy::too_many_arguments)]
 fn cell_pass(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], v2: &[i64]) -> (State, Out) {
     let n = f.n;
     let nn = n * n;
-    let day = ((s.tick / TPD) % YEAR) as usize;
-    let cells: Vec<[i64; 13]> = (0..nn).into_par_iter().map(|c| cell(f, s, d, u1, v1, u2, v2, c, day)).collect();
-    let col = |k: usize| cells.iter().map(|x| x[k]).collect::<Vec<i64>>();
-    let ns = State { tick: s.tick + 1, m1: col(0), m2: col(1), h1: col(2), h2: col(3), q: col(4), hs: col(5), soil: col(6), sea: col(7), river: col(8),
+    let day = ((s.tick / f.tpd) % YEAR) as usize;
+    // each cell writes its own entry of 13 columns (in parallel, row by row)
+    let mut cols: Vec<Vec<i64>> = (0..13).map(|_| vec![0i64; nn]).collect();
+    {
+        let ptrs: Vec<Cols> = cols.iter_mut().map(|v| Cols(v.as_mut_ptr())).collect();
+        let ptrs = &ptrs;
+        (0..n).into_par_iter().for_each(|j| {
+            for c in j * n..(j + 1) * n {
+                let x = cell(f, s, d, u1, v1, u2, v2, c, day);
+                // SAFETY: c < nn, and each c is written by exactly one task
+                for k in 0..13 { unsafe { *ptrs[k].0.add(c) = x[k] } }
+            }
+        });
+    }
+    let mut it = cols.into_iter();
+    let mut col = || it.next().unwrap();
+    let ns = State { tick: s.tick + 1, m1: col(), m2: col(), h1: col(), h2: col(), q: col(), hs: col(), soil: col(), sea: col(), river: col(),
         u1: u1.to_vec(), v1: v1.to_vec(), u2: u2.to_vec(), v2: v2.to_vec() };
-    (ns, Out { sun: col(9), olr: col(10), rain: col(11), ke: col(12) })
+    (ns, Out { sun: col(), olr: col(), rain: col(), ke: col() })
 }
 
 /// Everything that happens to one cell in a tick, from the old state and the
@@ -415,11 +589,11 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     // transport: fluxes in at W and S faces, out at E and N faces
     let (mut m1, mut m2, mut h1, mut h2, mut q) = (s.m1[c], s.m2[c], s.h1[c], s.h2[c], s.q[c]);
     for (a, b, wl, inflow) in [(w, c, u1[c], true), (c, e, u1[e], false), (so, c, v1[c], true), (c, no, v1[no], false)] {
-        let (fm, fh, fq) = face(s.m1[a], s.m1[b], s.h1[a], s.h1[b], s.q[a], s.q[b], wl);
+        let (fm, fh, fq) = face(f, s.m1[a], s.m1[b], s.h1[a], s.h1[b], s.q[a], s.q[b], wl);
         if inflow { m1 += fm; h1 += fh; q += fq } else { m1 -= fm; h1 -= fh; q -= fq }
     }
     for (a, b, wl, inflow) in [(w, c, u2[c], true), (c, e, u2[e], false), (so, c, v2[c], true), (c, no, v2[no], false)] {
-        let (fm, fh, _) = face(s.m2[a], s.m2[b], s.h2[a], s.h2[b], 0, 0, wl);
+        let (fm, fh, _) = face(f, s.m2[a], s.m2[b], s.h2[a], s.h2[b], 0, 0, wl);
         if inflow { m2 += fm; h2 += fh } else { m2 -= fm; h2 -= fh }
     }
 
@@ -427,6 +601,9 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     // horizontal flow leaves out of balance crosses the interface. Rising
     // air takes the lower layer's static energy up and its vapour condenses
     // (rain, latent heat aloft); sinking air brings dry upper air down.
+    // (Raining only above a humidity threshold, leaving the rest in the
+    // lower layer, was tried in WO18: it fed a runaway Hadley cell, 10 mm/day
+    // of rain worldwide and 17 m/s trades, so ascent rains all it lifts.)
     let mut rain = 0;
     let x = m1 - (m1 + m2) / 2;
     if x > 0 {
@@ -444,7 +621,7 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     let mut hs = s.hs[c];
     if !land {
         for nb in [w, e, so, no] {
-            if !f.land[nb] { hs += md(d.ts[nb] - d.ts[c], OCEAN_K * DT, 1000) }
+            if !f.land[nb] { hs += md(d.ts[nb] - d.ts[c], f.ocean_k * f.dt, 1000) }
         }
     }
 
@@ -463,13 +640,19 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     let t2 = layer_t(h2, m2, GZ2);
     let ts = surface_t(hs, land);
 
-    // sunlight: 16 % reflected by cloud, 8 % absorbed aloft, 12 % below
-    let sun_top = f.insol[day * n + j] * DT / 1000;
+    // sunlight: cloud reflects 6 % in dry air, rising to 31 % at saturation
+    // (moist storm tracks and summer poles are cloudy, subtropical deserts
+    // clear); 8 % is absorbed aloft and 12 % below
+    let dt = f.dt;
+    let rh = rh_pm(f, q, m1, t1);
+    let cloud = CLOUD0 + CLOUD1 * (rh - 500).clamp(0, 500) / 500;
+    let sun_top = f.insol[day * n + j] * dt / 1000;
     let a2 = sun_top * 8 / 100;
     let a1 = sun_top * 12 / 100;
-    let at_ground = sun_top - sun_top * 16 / 100 - a1 - a2;
-    let icy = if land { ts < 271_000 } else { ts < 271_200 };
-    let albedo = if icy { 550 } else if land { 200 } else { 60 };
+    let at_ground = sun_top - md(sun_top, cloud, 1000) - a1 - a2;
+    // snow on land brightens from 0 °C to full cover at −5 °C; sea ice below −1.8 °C
+    let albedo = if land { ALB_LAND + (ALB_SNOW - ALB_LAND) * (273_000 - ts).clamp(0, 5_000) / 5_000 }
+        else if ts < 271_200 { ALB_ICE } else { ALB_SEA };
     let a_s = at_ground * (1000 - albedo) / 1000;
     h1 += a1;
     h2 += a2;
@@ -478,10 +661,10 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
 
     // infrared: grey two-layer, the lower layer's emissivity rising with vapour
     let eps1 = (EPS1 + q / 20_000).min(960);
-    let eps2 = EPS2;
-    let up0 = emit(ts, 1000);
-    let e1 = emit(t1, eps1);
-    let e2 = emit(t2, eps2);
+    let eps2 = (EPS2 + q / 25_000).min(900);
+    let up0 = emit(ts, 1000, dt);
+    let e1 = emit(t1, eps1, dt);
+    let e2 = emit(t2, eps2, dt);
     let ab1 = md(up0, eps1, 1000);
     let up1 = up0 - ab1 + e1;
     let ab2 = md(up1, eps2, 1000);
@@ -501,14 +684,14 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     let ta = t1 + 6_500 * (2_800 - f.zs[c]) / 1000;
     let k = KSH + speed / 1000;
     let k = if ts > ta { 3 * k } else { k };
-    let sh = md(ts - ta, k * DT, 1000);
+    let sh = md(ts - ta, k * dt, 1000);
     hs -= sh;
     h1 += sh;
 
     // evaporation (sea, or the soil bucket)
     let q1_ppm = md(q, 19_620, m1);
     let dq = (qs_at(&f.qs, ts) - q1_ppm * 3 / 2).max(0);
-    let mut ev = md(speed * dq, 78 * DT, 100_000_000);
+    let mut ev = md(speed * dq, 78 * dt, 100_000_000);
     if land { ev = md(ev, soil, SOIL_CAP).min(soil); soil -= ev } else { ev = ev.min(sea); sea -= ev }
     q += ev;
     hs -= LAT * ev;
@@ -532,7 +715,7 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     let mse1 = s1 + md(q, LAT * G_MM, m1);
     let inst = mse1 - s2;
     if inst > 0 {
-        let xc = md(m1, inst.min(D_SCALE) * DT, D_SCALE * TAU_C); // notional mPa
+        let xc = md(m1, inst.min(D_SCALE) * dt, D_SCALE * TAU_C); // notional mPa
         let qx = md(q, xc, m1);
         let dry = md(xc, s2 - s1, G_MM); // J/m² down to the lower layer
         q -= qx;
