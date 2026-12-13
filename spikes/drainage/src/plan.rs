@@ -243,6 +243,13 @@ const S_RELIEF: u64 = 0x7265_6c66;
 const S_PDIAG: u64 = 0x7064_6961;
 /// The coast outline's smoothing (cells: 6 km).
 const COAST_K: i64 = 60_000;
+/// Cost per 16 mm climbed against the relief, in the continent's courses.
+const CLIMB_K: i64 = 4;
+/// The cheapest step's cost (before ×10, ×14 for a diagonal).
+const WFLOOR: i64 = 40;
+const RND_W: u64 = 2400;
+/// Per-step randomness in the routing inside a cell (levels 1–5).
+const SUB_RND: u64 = 12;
 
 /// ⌊√v⌋ for v ≤ 2^20 (distances within a fine cell, squared), exactly:
 /// a table for v < 4096, else a table on v / 256 corrected upward (≤ 2 steps).
@@ -655,7 +662,24 @@ impl Plan {
         // basins.
         let per = self.period();
         let centre = |k: usize| { let (gi, gj) = self.win_to_part(sx, sy, (k as i64) % ws, (k as i64) / ws); ((gi << 20) + (1 << 19), (gj << 20) + (1 << 19)) };
-        let mut dsm: Vec<i64> = (0..n).map(|k| if land[k] { dist[k] * 256 } else { 0 }).collect();
+        // Distance to the sea by chamfer steps (5 along an axis, 7 across a
+        // diagonal), so the land falls to the coast in every direction, not
+        // along the lattice's axes as a count of steps does (diamonds).
+        let cham: Vec<i64> = {
+            let mut d = vec![i64::MAX; n];
+            let mut q = std::collections::BinaryHeap::new();
+            for k in 0..n { if !land[k] { d[k] = 0; q.push(std::cmp::Reverse((0i64, k))) } }
+            while let Some(std::cmp::Reverse((c, k))) = q.pop() {
+                if c > d[k] { continue }
+                for dd in 0..8u8 {
+                    let Some(m) = nbw(k, dd) else { continue };
+                    let c2 = c + if dd < 4 { 5 } else { 7 };
+                    if c2 < d[m] { d[m] = c2; q.push(std::cmp::Reverse((c2, m))) }
+                }
+            }
+            d
+        };
+        let mut dsm: Vec<i64> = (0..n).map(|k| if land[k] { cham[k] * 256 / 5 } else { 0 }).collect();
         for _ in 0..3 {
             dsm = (0..n).map(|k| {
                 if !land[k] { return 0 }
@@ -671,6 +695,11 @@ impl Plan {
             // Valleys and spurs (±95 m, 420 and 210 km lattices), so rivers
             // gather into basins instead of running side by side to the coast.
             let v = (jit_noise_p(seed ^ S_RELIEF ^ 2, cx, cy, 22, per).0 - 512) * 125 + (jit_noise_p(seed ^ S_RELIEF ^ 3, cx, cy, 21, per).0 - 512) * 60;
+            // Finer octaves (±30 and ±15 m at 210 and 105 km, on lattices offset
+            // from the partitions'), amplitude in step with wavelength, so
+            // courses wander at every scale the partitions can show.
+            let (o1, o2) = (3i64 << 18, 1i64 << 18);
+            let v = v + (jit_noise_p(seed ^ S_RELIEF ^ 4, cx + o1, cy + o1, 21, per).0 - 512) * 60 + (jit_noise_p(seed ^ S_RELIEF ^ 5, cx + o2, cy - o2, 20, per).0 - 512) * 30;
             (dsm[k] * (15_000 + 25 * r) / 256 + v).max(0)
         }).collect();
         // Each land partition drains by a priority flood on that relief from
@@ -687,18 +716,46 @@ impl Plan {
             let (mx, my) = ((m as i64) % ws, (m as i64) / ws);
             self.exit_exists(1, (gi, gj), self.win_to_part(sx, sy, mx, my))
         };
+        // A step's cost from cell m in direction d (mm).
+        let wstep = |m: usize, d: u8| -> i64 {
+            let (mx, my) = centre(m);
+            let (qx, qy) = (mx + DX[d as usize] * (1 << 19), my + DY[d as usize] * (1 << 19));
+            // Three octaves (210, 420, 840 km) on offset lattices, equal
+            // weights (so the low lines wander alike at every scale), squared
+            // so they're cheap corridors that courses share.
+            let f = jit_noise_p(seed ^ S_FIELD ^ 0x77, qx + (1 << 18), qy + (3 << 18), 21, per).0 + jit_noise_p(seed ^ S_FIELD ^ 0x78, qx - (1 << 19), qy + (1 << 19), 22, per).0 + jit_noise_p(seed ^ S_FIELD ^ 0x79, qx + (5 << 18), qy - (3 << 19), 23, per).0;
+            let lo = m.min(nbw(m, d).unwrap_or(m)) as u64;
+            let hi = m.max(nbw(m, d).unwrap_or(m)) as u64;
+            let rnd = (hash(seed ^ S_PDOWN, 7, lo, hi) % RND_W) as i64;
+            (WFLOOR + rnd + (f * f >> 12)) * if d < 4 { 10 } else { 14 }
+        };
+        // Courses: one shortest-path tree from the sea. A step costs the
+        // seeded field (smooth, at 210 and 420 km on offset lattices, plus a
+        // little per step) and, heavily, any climb against the relief, so
+        // rivers run down the relief and round its highs, merge at any angle,
+        // and take the field's low lines rather than rows of cells. `phi`,
+        // the level each cell is reached at, only rises upstream.
         let mut phi: Vec<i64> = vec![i64::MAX; n];
         let mut via = vec![NONE; n];
+        let mut dcost = vec![i64::MAX; n];
         let mut heap = std::collections::BinaryHeap::new();
-        for k in 0..n { if !land[k] { phi[k] = -1; heap.push(std::cmp::Reverse((-1i64, 0u64, k))) } }
+        for k in 0..n { if !land[k] { phi[k] = -1; dcost[k] = 0; heap.push(std::cmp::Reverse((0i64, 0u64, k))) } }
         while let Some(std::cmp::Reverse((c, _, k))) = heap.pop() {
-            if c > phi[k] { continue }
+            if c > dcost[k] { continue }
+            if land[k] { let q = nbw(k, via[k]).unwrap(); phi[k] = target[k].max(phi[q].max(0) + 1) }
             for dd in 0..8u8 {
                 let Some(m) = nbw(k, dd) else { continue };
                 if !land[m] || phi[m] != i64::MAX { continue }
+                let climb = (if land[k] { target[k] } else { 0 } - target[m]).max(0);
+                // A step that turns from the one below it costs 0.7, so a
+                // staircase costs about 1.4 a diagonal, like one: courses run
+                // and join at any angle, not along the axes and square on.
+                let (dm, dk) = (dd ^ 1, if land[k] { via[k] } else { NONE });
+                let w = if dk < 4 && dm < 4 && dm != dk { wstep(m, dm) * 7 / 10 } else { wstep(m, dm) };
+                let cm = c + w + climb * CLIMB_K / 16;
+                if cm >= dcost[m] { continue }
                 if dd >= 4 && !diag_ok(m, k, dd ^ 1) { continue }
-                let cm = target[m].max(c.max(0) + 1);
-                phi[m] = cm; via[m] = dd ^ 1;
+                dcost[m] = cm; via[m] = dd ^ 1;
                 heap.push(std::cmp::Reverse((cm, hash(seed ^ S_PDOWN, sx as u64, sy as u64, m as u64), m)));
             }
         }
@@ -889,22 +946,33 @@ impl Plan {
         (x.div_euclid(w) as i64 + own.0 - c0.0, y.div_euclid(w) as i64 + own.1 - c0.1)
     }
 
-    /// The parent level's surface at a child's centre: bilinear over the
-    /// parents' node levels (3 × 3 around parent (pi, pj)).
-    fn parent_surface(&self, k: usize, c: (i64, i64), g: &[[i64; 3]; 3], pi: i64, pj: i64) -> i64 {
-        let (sl, pl) = (size_log(k), size_log(k - 1));
-        let ps = 1i64 << pl;
+    /// The parent level's surface at a child's centre: a quadratic B-spline
+    /// over the parents' node levels (5 × 5 around parent (pi, pj)), the
+    /// same smooth surface whichever parent asks (bilinear creased along
+    /// every parent's edge, which showed as square tiles in the relief).
+    fn parent_surface(&self, k: usize, c: (i64, i64), g: &[[i64; 5]; 5], pi: i64, pj: i64) -> i64 {
+        let sl = size_log(k);
         let unwrap = |v: i64, p: i64| match self.cfg.world { Some(n) => { let per = n << (2 * k); let d = (v - p * 4).rem_euclid(per); if d > per / 2 { p * 4 + d - per } else { p * 4 + d } } None => v };
         let (ci, cj) = (unwrap(c.0, pi), unwrap(c.1, pj));
         let (cx, cy) = ((ci << sl) + (1i64 << sl) / 2, (cj << sl) + (1i64 << sl) / 2);
-        // Relative to the centre of parent (pi − 1, pj − 1).
-        let (u, v) = (cx - ((pi - 1) * ps + ps / 2), cy - ((pj - 1) * ps + ps / 2));
-        let (a, b) = ((u >> pl).clamp(0, 1) as usize, (v >> pl).clamp(0, 1) as usize);
-        let (fx, fy) = ((u - (a as i64) * ps).clamp(0, ps), (v - (b as i64) * ps).clamp(0, ps));
-        let (fx, fy) = (fx as i128, fy as i128);
-        let ps = ps as i128;
-        let z = |x: usize, y: usize| g[y][x] as i128;
-        ((z(a, b) * (ps - fx) * (ps - fy) + z(a + 1, b) * fx * (ps - fy) + z(a, b + 1) * (ps - fx) * fy + z(a + 1, b + 1) * fx * fy) / (ps * ps)) as i64
+        self.surface_at(k, cx, cy, g, pi, pj)
+    }
+
+    /// [`Plan::parent_surface`] at a point (x, y), unwrapped next to parent (pi, pj).
+    fn surface_at(&self, k: usize, cx: i64, cy: i64, g: &[[i64; 5]; 5], pi: i64, pj: i64) -> i64 {
+        let ps = 1i64 << size_log(k - 1);
+        // Relative to the centre of parent (pi, pj): the nearest node and the
+        // offset from it (−ps/2 ≤ t < ps/2), per axis.
+        let near = |u: i64| { let n = (u + ps / 2).div_euclid(ps).clamp(-1, 1); (n, (u - n * ps).clamp(-ps / 2, ps / 2)) };
+        let ((nx, tx), (ny, ty)) = (near(cx - (pi * ps + ps / 2)), near(cy - (pj * ps + ps / 2)));
+        let wts = |t: i64| { let (h, t) = ((ps / 2) as i128, t as i128); [(h - t) * (h - t), 3 * h * h * 2 - 2 * t * t, (h + t) * (h + t)] };
+        let (wx, wy) = (wts(tx), wts(ty));
+        let mut sum = 0i128;
+        for b in 0..3 { for a in 0..3 {
+            sum += wx[a] * wy[b] * g[(ny + 1 + b as i64) as usize][(nx + 1 + a as i64) as usize] as i128;
+        }}
+        let tot = 2 * (ps as i128) * (ps as i128);
+        sum.div_euclid(tot * tot) as i64
     }
 
     /// The children of cell (i, j) at level k, planned.
@@ -951,6 +1019,10 @@ impl Plan {
             if k < 5 && !self.exit_exists(k + 1, kids[c], kids[m]) { continue }
             sibs[c][d] = Some(m);
         }}
+        let psurf: [[i64; 5]; 5] = core::array::from_fn(|b| core::array::from_fn(|a| {
+            let c = self.cell(k - 1, pi + a as i64 - 2, pj + b as i64 - 2);
+            if c.sea { 0 } else { c.level }
+        }));
         let mut sea_parent: HashMap<(i64, i64), bool> = HashMap::new();
         let mut is_sea = |q: (i64, i64)| *sea_parent.entry(q).or_insert_with(|| self.cell(k - 1, q.0, q.1).sea);
         let mut root = vec![false; n];
@@ -1030,7 +1102,7 @@ impl Plan {
             let corridor = curves.iter().map(|cv| {
                 (0..8).map(|t| { let (ax, ay) = cv[t]; let (bx, by) = cv[t + 1]; seg_dist(qx, qy, ax, ay, bx, by) }).min().unwrap()
             }).min().map_or(0, |dd| ((dd * 32) >> sl).min(64) as u64);
-            (2 + rnd % 3 + field + corridor) * mult
+            (2 + rnd % SUB_RND + field + corridor) * mult
         };
         // A seeded shortest-path tree from the roots over the children.
         let mut cost = vec![u64::MAX; n];
@@ -1046,6 +1118,9 @@ impl Plan {
                 let Some(m) = sibs[c][d as usize] else { continue };
                 if root[m] || done[m] { continue }
                 let w = step_cost(c, m, d);
+                // A turn from the step below costs 0.7 (staircases cost about
+                // a diagonal), so small streams join at an angle, not square on.
+                let w = if !OLD_ROUTING && down[c] < 4 && (d ^ 1) < 4 && (d ^ 1) != down[c] { w * 7 / 10 } else { w };
                 if cost[c] + w < cost[m] { cost[m] = cost[c] + w; down[m] = d ^ 1; steps[m] = steps[c] + 1 }
             }
         }
@@ -1063,10 +1138,6 @@ impl Plan {
         for &c in &order { if !root[c] { let m = sib_down(c, &down); acc[m] += acc[c] } }
         // Caps from inflows: a linear share of each inflow's height above its root.
         // The parent level's node levels around this parent (sea: 0), for the lift.
-        let psurf: [[i64; 3]; 3] = core::array::from_fn(|b| core::array::from_fn(|a| {
-            let c = self.cell(k - 1, pi + a as i64 - 1, pj + b as i64 - 1);
-            if c.sea { 0 } else { c.level }
-        }));
         let mut capmin = vec![i64::MAX; n];
         for &(e, lu, _) in &inflows {
             let r = rootof(e, &down);
@@ -1085,8 +1156,8 @@ impl Plan {
             let m = sib_down(c, &down);
             let sl = size_log(k);
             let up = uplift_pct(seed, (kids[c].0 << sl) + (1i64 << sl) / 2, (kids[c].1 << sl) + (1i64 << sl) / 2, self.period());
-            // Lifted toward the parent level's smooth surface (bilinear over the
-            // parents' nodes), so neighbouring basins meet at a divide instead
+            // Lifted toward the parent level's smooth surface (a B-spline over
+            // the parents' nodes), so neighbouring basins meet at a divide instead
             // of a cliff; never below the step down, never above the caps.
             let lift = self.parent_surface(k, kids[c], &psurf, pi, pj);
             level[c] = (level[m] + drop_mm(k, acc[c]) * up / 100).max(lift).min(capmin[c]);
