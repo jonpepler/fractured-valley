@@ -12,13 +12,13 @@ A standalone spike of decision 19: drainage planned coarse to fine, from contine
 - **On a finite world with no bound (20.5: the default),** there are no squares: one global plan covers the whole torus. Land is where a smooth periodic field (octaves of 1678, 839 and 419 km) is above a threshold that leaves 40 % of partitions' middles on land, about 35 % of the world after the coast's detail. A partition is land if the field comes within its largest possible change of the threshold anywhere on it (5 × 5 samples), so the smooth footprint always lies on planned land. Continents run from islands to thousands of km.
 - **Bound.** Land more than `bound` partitions from the sea becomes inland sea, so every land partition is within the bound by construction. On the open plane the bound is 4; on a finite world it defaults to none (20.5) and stays a parameter (`Config::finite(seed, n, bound)`). Test 7 searches outward from each land partition through the plan's own lookups, wrap included.
 - **Coastlines** are where a smooth seeded field crosses sea level, not cell membership: a warped distance to discs round the plan's sea cells at 6.55 km, offset by noise of 1.5–6.8 km, as a ramp (0.5 % for 3 km, then 10 %, down to −8 m). The partition mask only bounds where land may be.
-- Each land partition drains along a seeded shortest-path tree grown from the sea (each partition costs 1000–6999), so big rivers wander and merge rather than running straight to the nearest coast. One interior partition in 10 is a closed basin with a terminal lake.
+- **Continental relief.** Each partition has a smooth target height: rising inland at 15–40 m per partition (blurred grid distance to the sea, times smooth relief), plus valleys and spurs of ±95 m. Partitions drain by a priority flood on it (4 neighbours, and a quad's one allowed diagonal where the two partitions' children touch), so rivers follow its valleys and gather into basins. A partition's level is the flooded height, never less than the slope law's step. One interior partition in 10 is a closed basin with a terminal lake.
 - Drainage area is summed over the continent's finite partition graph, with no cap.
 - **Finite worlds (brief 20).** `Config::finite(seed, n, bound)` is a torus of n × n partitions (n a multiple of 32; 128 in the renders). Indices wrap modulo n·4^k at level k, and every smooth noise is periodic with the world, so the wrap has no seam. `Config::wrapped` is the 8 × 8 world of WO16.
 
 **Below (19.1)** (`build_block`):
 - **Irregular cells.** A cell's parent is the parent square holding the cell's centre moved by smooth seeded noise (amplitude 0.3 of the parent, wavelength two parents, slope ≤ 0.45, so the moved lattice never folds). A child cut off from its parent's always-inside core joins a neighbour's parent instead. Parents are exact nested unions of children, so every divide wanders at every level. With plain squares, every cell edge at every level was a straight watershed and the land looked like a maze.
-- **Routing.** A parent's children route among themselves, by a seeded shortest-path tree, to their roots:
+- **Routing.** A parent's children route among themselves, by a seeded shortest-path tree over their 4 neighbours and the quad's one allowed diagonal (above 102.4 m only where the two cells' children touch, so the next level finds the exit pair), to their roots:
   - the exit child (where the parent drains into its neighbour, chosen identically by both sides);
   - sea-facing children, which drain straight to the sea;
   - a closed partition's central child.
@@ -30,10 +30,10 @@ A standalone spike of decision 19: drainage planned coarse to fine, from contine
 - **Lakes.** Cells at 6.55 km and 1.64 km may be lakes (6 %, twice as likely on gentle cells), so lakes are 1–6 km across. A lake's water stands up to 2 m (1.5 m) above the cell's level, bounded by its inflows. Its bowl lowers the 102.4 m nodes inside 0.35 of the cell by 20 m (10 m at 1.64 km); its exit node sits at exactly the spill. Closed partitions hold a terminal lake (bowl 0.12 of the cell, 30 m deep) at their level.
 
 **The ground (19.3)** (`ground.rs`), with no lattice at any scale:
-- **Warp.** A bounded domain warp (four octaves, 26 km down to 1.6 km, slope sum < 0.5 per axis, fold-free), on 20-bit smooth noise.
+- **Warp.** A bounded domain warp (three octaves, 26 km down to 3.3 km, fold-free), on 20-bit smooth noise.
 - **Base.** A cubic B-spline over the 4 × 4 nearest 102.4 m nodes (each node first smoothed toward its 3 × 3 mean, by at most half the gap to its downstream and upstream nodes). Smooth everywhere: no facets, no cliffs.
-- **Rivers as curves.** Each node's channel is a quadratic B-spline curve through jittered node points (±0.25 of a node): from the midpoint with its main tributary, round its own point, to the midpoint with its downstream node. A tributary ends on its main channel's curve. The curves are C¹, so they meander without cusps or straight lattice runs. The bed is absolute along the curve (start → node → end, never rising), carved with today's valley profile scaled by discharge: a parabola inside the half width, then banks of 8 % steepening to meet the hills within 100 m.
-- **Ridges.** Plus 3 % × the distance to the nearest curve.
+- **Rivers as curves.** Each node's channel is a quadratic B-spline curve through jittered node points (±0.25 of a node): from the midpoint with its main tributary, round its own point, to the midpoint with its downstream node. A tributary ends on its main channel's curve. Every point then moves sideways by smooth noise of the place (meanders: wavelength about 200 m for streams, 800 m for wide rivers; amplitude 20–45 m, scaled down where the river turns sharply, so bends never fold). The bed is absolute along the curve (start → node → end, never rising), carved with today's valley profile scaled by discharge: a parabola inside the half width, then banks of 8 % steepening to meet the hills within 100 m.
+- **Valley sides.** Plus an S-shaped rise (concave toe, convex shoulder) of 2.1 m over 45 m from the nearest curve, flat beyond, so hillsides are curved and ridgelines flat, not faceted. Banks meet the hills through a smooth minimum over 1.5 m (a rounded shoulder).
 - **Noise.** Plus bounded fine noise (25.6 m and 6.4 m features, the 240/60 m octaves of 19.3 at this scale) on rotated coordinates, at most min(0.8 m, local slope × 51.2 m), fading to zero at channels.
 - **Coast.** The ground is the plain minimum of hills, channels and the coast ramp (a smooth minimum digs hollows).
 - **Speed.** Each 409.6 m window keeps, per 25.6 m patch, only the curves that can shape the ground there.
@@ -65,6 +65,6 @@ From `spikes/drainage`:
 | `cargo run --release --bin render -- pan SEED OUT.mp4` | a pan over the coastal cell at 6.4 m |
 | `cargo run --release --bin render -- planet SEED OUT.png` | the whole finite world at 6.4 km per pixel, tiled 1.5× to show the wrap (needs `FV_WORLD`) |
 
-`FV_WORLD=128` makes every render use the finite 128-partition world; `FV_BOUND=4` gives it a bound.
+`FV_WORLD=128` makes every render use the finite 128-partition world; `FV_BOUND=4` gives it a bound; `FV_SPOT=ci,cj,rx,ry` renders a given coastal cell and river point (to compare versions at the same spot).
 
 Results, renders (downscaled) and the full table are in `results/`; full-size renders and notes are in the store's `research/drainage-2026-12-09/`.

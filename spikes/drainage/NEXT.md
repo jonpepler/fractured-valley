@@ -13,8 +13,10 @@ Plan:
 3. render.rs: coarse maps with smooth coasts (coast function) and curved rivers.
 4. gate on 6 seeds, costs, renders, notes, one review, push, note to the manager.
 
-Status (13 Dec, done): WO16b finished. Gate passes on 6 seeds and the wrapping world; costs within
-19.5 (height() 124-152 ns, fill mean 0.86 vs today 0.90). Notes: store
-research/drainage-2026-12-09/look-pass.md. Open (reported to the manager): stream and hill
-directions follow the 4-connected lattice axes (est. 2-4 h: 8-direction or jittered-graph routing);
-world-scale river networks step and run parallel (est. half a day: continental relief routing).
+Status (13 Dec, A + B done): diagonal routing at every level, meanders scaled by turn, S-shaped
+valley sides, rounded valley shoulders, continental relief with priority-flood partition routing.
+Gate passes on 6 seeds and the wrap seams; costs within 19.5 (height() 129-161 ns, fill mean 0.92
+vs today 0.93). Notes: store research/drainage-2026-12-09/look-pass.md (compare/ has before/after).
+Open (reported): hills' rectangular pattern at 26 km (cell levels; est. half a day), junction creases
+(soft distance costs 4-10 % of fill), straight runs on the continent map, a coastal-plain edge (< 1 h),
+bounded mode's square continents (by instruction).
