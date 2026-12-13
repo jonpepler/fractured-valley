@@ -120,6 +120,14 @@ fn main() {
                 // The whole finite world, 1.5 times across, so the seam shows.
                 let n = plan.cfg.world.expect("planet needs FV_WORLD");
                 (0, 0, n * 3 / 2, 2usize, 1usize)
+            } else if plan.global() {
+                // One global plan (a finite world with no bound): "world" is the
+                // whole of it, "continent" 24 partitions round the probed coast.
+                let n = plan.cfg.world.unwrap();
+                if mode == "world" { (0, 0, n, 2usize, 1usize) } else {
+                    let (ci, cj) = coastal_cell(&plan, 0, 0);
+                    ((ci >> 2) - 12, (cj >> 2) - 12, 24, 3usize, 1usize)
+                }
             } else {
                 let (sx0, sy0) = first_continent(&plan);
                 let span = if mode == "world" { 3 } else { 1 };
@@ -185,7 +193,7 @@ fn main() {
                 if let Some(l) = c.lake { if c.level < l.water { let (x, y) = pt(i, j); put(x, y, px as f64 * 0.9, water(LAKE, 5.0), &mut rgb) } }
             }}
             // Rivers draining ≥ 1 000 km² (continent) or 3 000 km² (3 × 3).
-            let min_km2 = if mode == "planet" { 20_000.0 } else if k == 2 { 3_000.0 } else { 1_000.0 };
+            let min_km2 = if mode == "planet" || (k == 2 && plan.global()) { 20_000.0 } else if k == 2 { 3_000.0 } else { 1_000.0 };
             for j in cj0 + 2..cj0 + m as i64 - 2 { for i in ci0 + 2..ci0 + m as i64 - 2 {
                 let c = cell(i, j);
                 if c.sea || c.down >= 8 { continue }

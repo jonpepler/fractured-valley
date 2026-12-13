@@ -17,13 +17,21 @@ pub fn first_continent(p: &Plan) -> (i64, i64) {
 pub fn coastal_cell(p: &Plan, sx: i64, sy: i64) -> (i64, i64) {
     let s = p.cfg.sc;
     let mut best = None;
-    for ly in 0..s { for lx in 0..s {
+    // On a global plan, only round the mouth of the largest river (the whole
+    // world would plan every coast down to 102.4 m).
+    let (l0, l1, n) = if p.global() {
+        let k = (0..s * s).max_by_key(|&k| { let c = p.cell(0, k % s, k / s); if c.sea { 0 } else { c.acc } }).unwrap();
+        (k % s - 6, k / s - 6, 13)
+    } else { (0, 0, s) };
+    for ly in l1..l1 + n { for lx in l0..l0 + n {
         let (pi, pj) = p.partition_of(sx, sy, lx, ly);
         let pc = p.cell(0, pi, pj);
         if pc.sea || pc.closed { continue }
         for &((i, j), c1) in p.children(0, pi, pj).iter() {
             if c1.sea { continue }
-            let inside = (0..64).filter(|&t| { let (x, y) = ((i << 18) + (t % 8) * (1 << 15) + (1 << 14), (j << 18) + (t / 8) * (1 << 15) + (1 << 14)); p.in_footprint(x, y) && !p.node(x >> FINE_LOG, y >> FINE_LOG).sea }).count();
+            let pt = |t: i64| ((i << 18) + (t % 8) * (1 << 15) + (1 << 14), (j << 18) + (t / 8) * (1 << 15) + (1 << 14));
+            if (0..64).filter(|&t| { let (x, y) = pt(t); p.in_footprint(x, y) }).count() < 22 { continue }
+            let inside = (0..64).filter(|&t| { let (x, y) = pt(t); p.in_footprint(x, y) && !p.node(x >> FINE_LOG, y >> FINE_LOG).sea }).count();
             if !(22..=51).contains(&inside) { continue }
             let score = c1.acc;
             if best.map_or(true, |(s0, _, _)| score > s0) { best = Some((score, i, j)) }

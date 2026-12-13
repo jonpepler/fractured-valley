@@ -168,6 +168,22 @@ fn bspline(t: i64) -> [i64; 4] {
     [u * u * u, 3 * t * t * t - 6 * t * t * 1024 + 4 * 1024 * 1024 * 1024, -3 * t * t * t + 3 * t * t * 1024 + 3 * t * 1024 * 1024 + 1024 * 1024 * 1024, t * t * t]
 }
 
+/// The most the ridge (3 % of up to one node) and the noise add to the base.
+const HILL_ADD: i64 = FINE * MM * RIDGE_PPM / 1_000_000 + NOISE_MAX_MM;
+
+/// The lowest a curve's carved ground can be at e cells beyond its half
+/// width, given the lowest its level can be here (inside the half width, the
+/// bed itself), less the river water's 200 mm allowance: a curve whose
+/// banks start above the highest ground can't change the column.
+#[inline]
+fn bank_low(sg: &Seg, lvl_min: i64, e: i64) -> i64 {
+    (if e == 0 { lvl_min - sg.carve } else { lvl_min + e * BANK_MM + e * e / 10 }) - 200
+}
+
+/// ⌊√v⌋ exactly, by table when small.
+#[inline]
+fn isqrt_exact(v: i64) -> i64 { if v <= 1 << 20 { isqrt_small(v as u64) as i64 } else { isqrt64(v as u64) as i64 } }
+
 /// Squared distance from a point to a curve's polyline (as the column does it).
 fn seg_d2(sg: &Seg, px: i64, py: i64) -> i64 {
     let mut d2 = i64::MAX;
@@ -255,9 +271,7 @@ impl Ground {
                 (quad(start_of(da, db), pt(da, db), end_of(da, db), 3), dn.z)
             };
             let pts: [(i64, i64); CP] = core::array::from_fn(|k| quad(s0, pt(a, b), e, k as i64));
-            let reach = nd.hw + if nd.hw > 0 { BANK_REACH } else { 0 };
             let bb = pts.iter().fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |m, q| (m.0.min(q.0), m.1.min(q.1), m.2.max(q.0), m.3.max(q.1)));
-            let _ = reach;
             seg[b][a] = Some(Seg { pts, bb, z0: zs, zm: nd.z, z1: ze, zmin: zs.min(nd.z).min(ze), hw: nd.hw, carve: nd.carve });
         }}
         // Per quad, the curves that can matter anywhere on it, nearest its
@@ -269,6 +283,7 @@ impl Ground {
             // The highest the base can be on this quad, the lowest the coast.
             let zmax = (0..16).map(|k| n[ob + k / 4 - 1][oa + k % 4 - 1].z).max().unwrap();
             let czmin = cz[ob][oa].min(cz[ob][oa + 1]).min(cz[ob + 1][oa]).min(cz[ob + 1][oa + 1]);
+            let czmax = cz[ob][oa].max(cz[ob][oa + 1]).max(cz[ob + 1][oa]).max(cz[ob + 1][oa + 1]);
             for k in 0..SUB * SUB {
                 let sz = FINE / SUB as i64;
                 let (x0, y0) = (oa as i64 * FINE + (k % SUB) as i64 * sz, ob as i64 * FINE + (k / SUB) as i64 * sz);
@@ -289,7 +304,7 @@ impl Ground {
                     let reach = if sg.hw > 0 { sg.hw + BANK_REACH } else { 0 };
                     bd <= ub * ub || bd < reach * reach && {
                         let e = (isqrt64(bd as u64) as i64 - sg.hw).max(0);
-                        sg.zmin.min(czmin) + e * BANK_MM + e * e / 10 < zmax
+                        bank_low(sg, sg.zmin.min(czmin), e) <= (zmax + HILL_ADD).min(czmax)
                     }
                 }).map(|v| v.1).collect();
             }
@@ -345,6 +360,7 @@ impl Ground {
             let bw = [(FINE - fx) * (FINE - fy), fx * (FINE - fy), (FINE - fx) * fy, fx * fy];
             // The coast's ramp here (bilinear over the quad), so channels follow it to the sea.
             let czp = (w.cz[ob][oa] * bw[0] + w.cz[ob][oa + 1] * bw[1] + w.cz[ob + 1][oa] * bw[2] + w.cz[ob + 1][oa + 1] * bw[3]) / (FINE * FINE);
+            let hill_max = (base + HILL_ADD).min(czp);
             // Channel curves around: the nearest (for the ridges) and the carved beds.
             let mut best = i64::MAX;
             let mut chan = i64::MAX;
@@ -358,10 +374,12 @@ impl Ground {
                 let bd = bx * bx + by * by;
                 let reach = if sg.hw > 0 { sg.hw + BANK_REACH } else { 0 };
                 // Its banks can only matter if, even at their lowest here, they'd
-                // dip below the base (the hills only add to it).
+                // reach the highest the ground can be here (hills, ridge and
+                // noise at their most, or the coast), with the river water's
+                // 200 mm allowance.
                 let banks = sg.hw > 0 && bd < reach * reach && {
-                    let e = (isqrt_small(bd.min(1 << 20) as u64) as i64 - sg.hw).max(0);
-                    sg.zmin.min(czp) + e * BANK_MM + e * e / 10 < base
+                    let e = (isqrt_exact(bd) - sg.hw).max(0);
+                    bank_low(sg, sg.zmin.min(czp), e) <= hill_max
                 };
                 if bd > best && !banks { continue }
                 // Nearest point of the polyline, and how far along (×1024 per piece).
@@ -392,7 +410,7 @@ impl Ground {
                 let lvl = if tt <= half { sg.z0 + (sg.zm - sg.z0) * tt / half } else { sg.zm + (sg.z1 - sg.zm) * (tt - half) / half }.min(czp);
                 if banks && d2 < reach * reach {
                     let bed = lvl - sg.carve;
-                    let d = isqrt_small(d2.min(1 << 20) as u64) as i64;
+                    let d = isqrt_exact(d2);
                     // Banks: 8 % at first, steepening (100 m up by the edge of their
                     // 100 m reach), so they always meet the hills before they end.
                     let prof = if d < sg.hw { sg.carve * d * d / (sg.hw * sg.hw) } else { let e = d - sg.hw; sg.carve + e * BANK_MM + e * e / 10 };
