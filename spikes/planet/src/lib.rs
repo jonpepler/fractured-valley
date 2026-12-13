@@ -216,22 +216,6 @@ impl Planet {
         self.out = out;
     }
 
-    /// Wall time of each pass over one tick (diag, u, v, cell), for profiling.
-    pub fn step_timed(&mut self) -> [f64; 4] {
-        let t = std::time::Instant::now();
-        let (f, s) = (&self.f, &self.s);
-        let d = diag(f, s);
-        let a = t.elapsed().as_secs_f64();
-        let (u1, u2) = u_pass(f, s, &d);
-        let b = t.elapsed().as_secs_f64();
-        let (v1, v2) = v_pass(f, s, &d, &u1, &u2);
-        let c = t.elapsed().as_secs_f64();
-        let (ns, out) = cell_pass(f, s, &d, &u1, &v1, &u2, &v2);
-        let e = t.elapsed().as_secs_f64();
-        self.s = ns;
-        self.out = out;
-        [a, b - a, c - b, e - c]
-    }
     pub fn day(&self) -> i64 { self.s.tick / self.f.tpd }
     pub fn tpd(&self) -> i64 { self.f.tpd }
 
@@ -301,8 +285,13 @@ impl Planet {
     /// between its two faces. The fine level's own land mask (sampled at
     /// 26 km) can put land where the parent had sea or the reverse, so the
     /// books restart at the refined state; from there they're exact.
+    /// Known limit: children take the parent's air mass per m² whatever
+    /// their own (finer) terrain height, so refinement starts with a
+    /// gravity-wave adjustment over mountains and new coasts that settles
+    /// within days.
     pub fn refine(&self, r: usize, dt: i64) -> Planet {
         assert_eq!(self.f.r, 1, "refine from the 105 km level");
+        assert_eq!(self.s.tick * self.f.dt % dt, 0, "the fine level's ticks must line up with the coarse level's");
         let mut fp = Planet::new(self.p.clone().level(r, dt));
         let (n, nf) = (self.f.n, fp.f.n);
         let (cs, f) = (&self.s, &mut fp.s);
@@ -338,7 +327,7 @@ pub fn qs_at(qs: &[i64], t_mk: i64) -> i64 { qs[((t_mk / 100 - fixed::QS_T0_DK).
 
 /// A cell's kinetic energy in one layer (J/m²), from its mass and its own
 /// west and south faces. The squared speed is taken in mm²/s² first, so the
-/// product stays in 64 bits.
+/// product stays in 64 bits at ordinary winds (md widens it above ~170 m/s).
 #[inline(always)]
 pub fn ke(m: i64, u: i64, v: i64) -> i64 { md(m, (u * u + v * v) / 1_000_000, 19_620_000_000) }
 

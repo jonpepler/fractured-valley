@@ -31,7 +31,7 @@ def spectrum_stats(rain, dx_km):
         r = r - r.mean()
         p += np.abs(np.fft.fft2(r)) ** 2
     p[0, 0] = 0
-    tot = p.sum()
+    tot = max(p.sum(), 1e-30)
     wl = np.where(kk > 0, n / np.maximum(kk, 1e-9), np.inf)  # wavelength, cells
     short = wl <= 3
     ang = np.degrees(np.arctan2(np.abs(ky), np.abs(kx)))

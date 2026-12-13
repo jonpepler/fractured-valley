@@ -27,6 +27,7 @@ fn main() {
     let f0 = p0.f0_nano;
     // SPINUP=d: run the 105 km level for d days first, then refine to R
     let spin = env("SPINUP", 0);
+    assert_eq!(spin % YEAR, 0, "SPINUP is whole years, so the run's days stay calendar days");
     let mut p = if spin > 0 && p0.r > 1 {
         let (r, dt) = (p0.r, p0.dt);
         let mut c = Planet::new(p0.clone().level(1, DT)).with_threads(threads);

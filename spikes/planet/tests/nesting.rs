@@ -26,6 +26,19 @@ fn refine_splits_the_parent() {
     }
     assert_eq!(f.s.tick * 40, c.s.tick * DT);
     assert_eq!(f.first_impossible(), None);
+    // inside a parent, faces are interpolated between its west and east
+    // (south and north) faces; surface temperature carries over
+    let (nf, n) = (f.f.n, c.f.n);
+    for pc in [0usize, 37, 200] {
+        let (pi, pj) = (pc % n, pc / n);
+        let (pe, pn) = (pj * n + (pi + 1) % n, ((pj + 1) % n) * n + pi);
+        let child = |fi: usize, fj: usize| (pj * 4 + fj) * nf + pi * 4 + fi;
+        assert_eq!(f.s.u1[child(2, 1)], (c.s.u1[pc] * 2 + c.s.u1[pe] * 2) / 4);
+        assert_eq!(f.s.v2[child(1, 3)], (c.s.v2[pc] + c.s.v2[pn] * 3) / 4);
+        let tp = surface_t(c.s.hs[pc], c.f.land[pc]);
+        let k = child(3, 2);
+        assert!((surface_t(f.s.hs[k], f.f.land[k]) - tp).abs() <= 1, "surface temperature");
+    }
 }
 
 /// The 105 km aggregate's books are the 26.2 km books: same totals, and the

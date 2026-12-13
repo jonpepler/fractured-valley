@@ -21,7 +21,7 @@ parts = round(n * dx_km / 104.8576)  # partitions per side
 land = np.array(fx["land"]).reshape(n, n)
 fr = np.fromfile(f"{run}/frames.bin", dtype="<f4").reshape(-1, n, n, 6)
 days = fr.shape[0]
-suffix = sys.argv[4] if len(sys.argv) > 4 else ("" if n == 64 else f"-{n}")
+suffix = sys.argv[4] if len(sys.argv) > 4 else ("" if (n, round(dx_km)) == (64, 105) else f"-{n}x{dx_km:.0f}km")
 MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 MSTART = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
 
@@ -29,7 +29,7 @@ MSTART = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
 T = int(n * 1.5)
 def tile(a):
     return np.tile(a, (2, 2))[:T, :T]
-# the equator and poles lie on row edges: y = −½, 15½, 31½, 47½ (row j's centre is at 5.625°·(j + ½))
+# the equator and poles lie on row edges: y = −½, n/4 − ½, n/2 − ½, 3n/4 − ½
 LAT_TICKS = [(k * n / 4 - 0.5, ["Eq", "90°N", "Eq", "90°S"][k % 4]) for k in range(7)]
 rain_cmap = LinearSegmentedColormap.from_list("rain", ["#f7f4ea", "#9ecae1", "#3182bd", "#08306b", "#3f007d"])
 fig, axes = plt.subplots(1, 2, figsize=(13, 6.6), dpi=100)
