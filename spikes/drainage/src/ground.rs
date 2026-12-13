@@ -122,6 +122,7 @@ const W: usize = 14;
 /// Points on a channel curve (6 pieces).
 const CP: usize = 7;
 const S_JIT2: u64 = 0x6a69_7432;
+const S_MEAN: u64 = 0x6d65_616e;
 /// Banks rise at 8 % beyond a channel's half width (mm per cell), steepening.
 const BANK_MM: i64 = 8;
 /// The 6 × 6 nodes around a quad (offsets from its corner node), nearest first.
@@ -256,21 +257,76 @@ impl Ground {
         let start_of = |a: usize, b: usize| main_up(a, b).map_or(pt(a, b), |(ua, ub)| mid(pt(ua, ub), pt(a, b)));
         let end_of = |a: usize, b: usize| down_of(a, b).map_or(pt(a, b), |(da, db)| mid(pt(a, b), pt(da, db)));
         let quad = |s0: (i64, i64), c: (i64, i64), e: (i64, i64), k: i64| (((6 - k) * (6 - k) * s0.0 + 2 * k * (6 - k) * c.0 + k * k * e.0).div_euclid(36), ((6 - k) * (6 - k) * s0.1 + 2 * k * (6 - k) * c.1 + k * k * e.1).div_euclid(36));
-        for b in 2..W - 2 { for a in 2..W - 2 {
+        // Meanders: every point of a curve moves sideways (perpendicular to
+        // the curve) by smooth seeded noise of the place, so straight reaches
+        // wind too. Wavelength grows with the channel (about 200 m for
+        // streams, 800 m for rivers 28 m wide or more), amplitude 20-45 m. Where two curves
+        // meet end to end they share the point, its direction (the line
+        // between their node points) and its width, so they stay joined.
+        let per = p.period();
+        let (gx0, gy0) = (o0 * FINE + FINE / 2, o1 * FINE + FINE / 2);
+        let meander = |q: (i64, i64), t: (i64, i64), hw: i64| -> (i64, i64) {
+            let len = isqrt64((t.0 * t.0 + t.1 * t.1) as u64) as i64;
+            if len == 0 { return q }
+            let (x, y) = (gx0 + q.0, gy0 + q.1);
+            let v1 = vnoise2_hi_p(seed ^ S_MEAN, x, y, 10, per).0 - (512 << 10);
+            let v2 = vnoise2_hi_p(seed ^ S_MEAN ^ 1, x, y, 12, per).0 - (512 << 10);
+            let w = ((hw - 20) * 1024 / 120).clamp(0, 1024);
+            let nv = (v1 * (1024 - w) + v2 * w) >> 10;
+            let amp = (200 + 2 * hw).min(450);
+            let off = (nv * amp * 2 >> 19).clamp(-amp, amp);
+            (q.0 - t.1 * off / len, q.1 + t.0 * off / len)
+        };
+        // Each node's curve before meanders, and what it needs to move them.
+        // (One ring wider than the curves kept, for the main channels that
+        // tributaries end on.)
+        let mut raw: Vec<Option<([(i64, i64); CP], [(i64, i64); CP], [i64; CP], bool, (usize, usize))>> = vec![None; W * W];
+        for b in 1..W - 1 { for a in 1..W - 1 {
             let nd = n[b][a];
             let Some((da, db)) = down_of(a, b) else { continue };
             let dn = n[db][da];
             let up = main_up(a, b);
             let s0 = start_of(a, b);
+            let cont = dn.sea || main_up(da, db) == Some((a, b));
+            let e = if cont { end_of(a, b) } else { quad(start_of(da, db), pt(da, db), end_of(da, db), 3) };
+            let c = pt(a, b);
+            let pts: [(i64, i64); CP] = core::array::from_fn(|k| quad(s0, c, e, k as i64));
+            let tan: [(i64, i64); CP] = core::array::from_fn(|k| {
+                let k = k as i64;
+                if k == 0 { if let Some((ua, ub)) = up { let u = pt(ua, ub); return (c.0 - u.0, c.1 - u.1) } }
+                if k == 6 && cont { let d = pt(da, db); return (d.0 - c.0, d.1 - c.1) }
+                ((6 - k) * (c.0 - s0.0) + k * (e.0 - c.0), (6 - k) * (c.1 - s0.1) + k * (e.1 - c.1))
+            });
+            let hs = up.map_or(nd.hw, |(ua, ub)| (n[ub][ua].hw + nd.hw) / 2);
+            let he = if cont { (nd.hw + dn.hw) / 2 } else { nd.hw };
+            let hws: [i64; CP] = core::array::from_fn(|k| { let k = k as i64; if k <= 3 { hs + (nd.hw - hs) * k / 3 } else { nd.hw + (he - nd.hw) * (k - 3) / 3 } });
+            raw[b * W + a] = Some((pts, tan, hws, cont, (da, db)));
+        }}
+        let moved = |a: usize, b: usize| -> Option<[(i64, i64); CP]> {
+            let (pts, tan, hws, _, _) = raw[b * W + a]?;
+            Some(core::array::from_fn(|k| meander(pts[k], tan[k], hws[k])))
+        };
+        for b in 2..W - 2 { for a in 2..W - 2 {
+            let Some((_, _, _, cont, (da, db))) = raw[b * W + a] else { continue };
+            let nd = n[b][a];
+            let dn = n[db][da];
+            let up = main_up(a, b);
             let zs = up.map_or(nd.z, |(ua, ub)| (n[ub][ua].z + nd.z) / 2);
-            let (e, ze) = if dn.sea || main_up(da, db) == Some((a, b)) {
-                (end_of(a, b), (nd.z + dn.z) / 2)
-            } else {
-                // A tributary ends on its main channel's curve, halfway round it,
-                // where that curve is at the downstream node's level.
-                (quad(start_of(da, db), pt(da, db), end_of(da, db), 3), dn.z)
-            };
-            let pts: [(i64, i64); CP] = core::array::from_fn(|k| quad(s0, pt(a, b), e, k as i64));
+            let ze = if cont { (nd.z + dn.z) / 2 } else { dn.z };
+            let mut pts = moved(a, b).unwrap();
+            if !cont {
+                // A tributary ends on its main channel's moved curve, halfway
+                // round it, where that curve is at the downstream node's level:
+                // its own meander fades out as it bends onto that point.
+                let target = moved(da, db).expect("the main channel's curve is in the window")[3];
+                let (rp, _, _, _, _) = raw[b * W + a].unwrap();
+                for k in 0..CP {
+                    let f = (k * k) as i64; // (k/6)², ×36
+                    let own = (pts[k].0 - rp[k].0, pts[k].1 - rp[k].1);
+                    let shift = (target.0 - rp[CP - 1].0, target.1 - rp[CP - 1].1);
+                    pts[k] = (rp[k].0 + own.0 * (36 - f) / 36 + shift.0 * f / 36, rp[k].1 + own.1 * (36 - f) / 36 + shift.1 * f / 36);
+                }
+            }
             let bb = pts.iter().fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |m, q| (m.0.min(q.0), m.1.min(q.1), m.2.max(q.0), m.3.max(q.1)));
             seg[b][a] = Some(Seg { pts, bb, z0: zs, zm: nd.z, z1: ze, zmin: zs.min(nd.z).min(ze), hw: nd.hw, carve: nd.carve });
         }}
