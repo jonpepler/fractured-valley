@@ -629,6 +629,183 @@ fn settling_under_a_piece_in_flight() -> Sim {
     sim
 }
 
+/// Support chains down to the ground (the lead's rule): two stones, A
+/// on B, at rest in mid-air with nothing under them (held there by
+/// turning their gravity off) don't hold each other up: neither falls
+/// asleep. Given their weight back, they fall to the floor and come to
+/// rest there.
+#[test]
+fn two_pieces_touching_in_mid_air_fall_rather_than_sleep() {
+    let mut w = World::new(24, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    w.set(10, 10, 10, stone);
+    w.set(10, 10, 11, stone);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[10, 10, 10]], &mut tally); // B
+    sim.bodies.detach(&mut sim.world, &[[10, 10, 11]], &mut tally); // A
+    sim.books.record(&tally);
+    let weight = |sim: &mut Sim, g: f32| for p in &sim.bodies.pieces { sim.bodies.physics.bodies[p.handle].set_gravity_scale(g, true) };
+    weight(&mut sim, 0.0);
+    for p in sim.bodies.pieces.iter_mut() { p.still = 1_000 }
+    for tick in 0..40u64 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        assert_eq!(sim.bodies.pieces.len(), 2, "tick {tick}: neither went into the grid");
+        assert!(sim.bodies.pieces.iter().all(|p| p.asleep.is_none()), "tick {tick}: a piece fell asleep in mid-air");
+    }
+    assert_eq!(sim.bodies.slept, 0, "none fell asleep");
+    // (They stayed touching: A, refused, slipping down onto B, pressed into
+    // it and stayed, rather than the two drifting apart into separate
+    // pieces each refused on its own.)
+    eprintln!("two pieces in mid-air, weightless: slips stopped by the other piece {}, turned {}", sim.bodies.stayed, sim.bodies.tipped);
+    assert!(sim.bodies.stayed > 0, "A pressed on B while refused");
+    weight(&mut sim, 1.0);
+    for tick in 40..400u64 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        if !sim.bodies.in_flight() { break }
+    }
+    assert!(!sim.bodies.in_flight(), "they fell and came to rest");
+    let stones: Vec<[usize; 3]> = (4..24).flat_map(|z| (0..24).flat_map(move |y| (0..24).map(move |x| [x, y, z]))).filter(|q| sim.world.get(q[0], q[1], q[2]).substance == STONE).collect();
+    eprintln!("two pieces in mid-air: tipped {}; on the floor at {stones:?}", sim.bodies.tipped);
+    assert!(stones.len() == 2 && stones.iter().all(|q| q[2] <= 5), "both on the floor, or one on the other there: {stones:?}");
+    backstops(&sim);
+}
+
+/// A piece at rest on another piece not yet asleep isn't held by it: the
+/// decision comes, and it is refused. A stone A on a stone B on the floor,
+/// both settled (their counts of ticks at rest held at none, and Rapier's
+/// own sleep kept off them); then A's count is put one short of
+/// `SETTLE_TICKS` and B's back to none, so A comes to the decision while B
+/// is awake (still counting, not asleep, not in the grid). A is refused
+/// (it slips onto B and stays, or turns), and comes to rest only after B,
+/// strictly.
+#[test]
+fn a_piece_at_rest_on_a_piece_not_yet_asleep_is_refused() {
+    let mut w = World::new(24, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    w.set(10, 10, 4, stone);
+    w.set(10, 10, 5, stone);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[10, 10, 4]], &mut tally); // B
+    sim.bodies.detach(&mut sim.world, &[[10, 10, 5]], &mut tally); // A
+    sim.books.record(&tally);
+    let (b, a) = (sim.bodies.pieces[0].id, sim.bodies.pieces[1].id);
+    // (Its count of ticks at rest, whether asleep, its speed, and whether it
+    // counts as moving: as `Bodies::step` judges it.)
+    let piece = |sim: &Sim, id: u64| sim.bodies.pieces.iter().find(|p| p.id == id).map(|p| { let bd = &sim.bodies.physics.bodies[p.handle]; (p.still, p.asleep.is_some(), bd.linvel().length(), bd.linvel().length() > 0.05 || bd.angvel().length() > 0.1) });
+    // Settle both without either coming to a decision (counts held at 0).
+    for tick in 0..20u64 {
+        // (Rapier's own sleep would bring a piece to the decision too: kept awake.)
+        for p in sim.bodies.pieces.iter_mut() { p.still = 0; sim.bodies.physics.bodies[p.handle].wake_up(true) }
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+    }
+    let (b0, a0) = (piece(&sim, b).unwrap(), piece(&sim, a).unwrap());
+    assert!(b0.2 < 0.05 && a0.2 < 0.05, "both at rest: B {:.3} m/s, A {:.3} m/s", b0.2, a0.2);
+    // A one tick short of the decision; B starting its count again.
+    for p in sim.bodies.pieces.iter_mut() { p.still = if p.id == a { 9 } else { 0 } }
+    let refused0 = sim.bodies.stayed + sim.bodies.tipped;
+    let (mut decided, mut a_rest, mut b_rest) = (None, None, None);
+    for tick in 20..200u64 {
+        // B comes to its decision by its own count only (Rapier's sleep kept off it).
+        if let Some(h) = sim.bodies.pieces.iter().find(|p| p.id == b).map(|p| p.handle) { sim.bodies.physics.bodies[h].wake_up(true) }
+        let before = (piece(&sim, a), piece(&sim, b));
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        let (pa, pb) = (piece(&sim, a), piece(&sim, b));
+        // A's count reached the decision this tick (one short before, not
+        // moving now), with B awake.
+        // (Gone into the grid, or asleep, A came to it too: and was held.)
+        if decided.is_none() && before.0.is_some_and(|x| x.0 + 1 >= 10 && !x.1) && pa.is_none_or(|x| x.1 || !x.3) {
+            let b_awake = pb.is_some_and(|x| !x.1);
+            assert!(b_awake, "tick {tick}: B awake at A's decision");
+            assert!(pa.is_some(), "tick {tick}: A went into the grid on B awake: held by a piece not asleep");
+            assert!(pa.is_some_and(|x| !x.1), "tick {tick}: A fell asleep on B awake: held by a piece not asleep");
+            assert!(sim.bodies.stayed + sim.bodies.tipped > refused0, "tick {tick}: A refused (stayed or turned)");
+            decided = Some(tick);
+        }
+        if pb.is_none_or(|x| x.1) && b_rest.is_none() { b_rest = Some(tick) }
+        if pa.is_none_or(|x| x.1) && a_rest.is_none() { a_rest = Some(tick) }
+        if !sim.bodies.in_flight() { break }
+    }
+    eprintln!("a piece on a piece not yet asleep: A's decision at tick {decided:?}; B at rest at tick {b_rest:?}, A at tick {a_rest:?}; refusals (stayed + turned) {refused0} before, {} after", sim.bodies.stayed + sim.bodies.tipped);
+    assert!(decided.is_some(), "A came to the decision with B awake");
+    assert!(b_rest.is_some() && a_rest.is_some() && a_rest > b_rest, "A came to rest strictly after B");
+    backstops(&sim);
+}
+
+/// Support chains only through sleeping pieces and static solid (the
+/// lead's ruling of #42): a piece still moving never counts as support for
+/// a sleep decision. A stone A on a stone slab B (3 × 1 cells) that slides
+/// slowly over the floor: set going at 10 cm/s and pushed along by a force
+/// just past the friction under it (0.76 of the weight of both, against
+/// μ 0.75, the pieces' 0.7 and the ground's 0.8 averaged), as on an
+/// incline just past its friction angle, for 80 ticks. B stays over the
+/// rest speed (5 cm/s) every one of them, and A, riding on it, neither
+/// falls asleep nor goes into the grid. Let go, both come to rest, A
+/// strictly after B. (A moves with B, so it doesn't come to its decision
+/// while B slides: the decision itself, with B awake, is
+/// `a_piece_at_rest_on_a_piece_not_yet_asleep_is_refused`.)
+#[test]
+fn a_piece_riding_a_sliding_slab_never_comes_to_rest_on_it() {
+    use fv_core::bodies::Vector;
+    let mut w = World::new(32, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..32 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    let slab = [[5, 10, 4], [6, 10, 4], [7, 10, 4]];
+    for q in slab { w.set(q[0], q[1], q[2], stone) }
+    w.set(6, 10, 5, stone);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &slab, &mut tally); // B
+    sim.bodies.detach(&mut sim.world, &[[6, 10, 5]], &mut tally); // A
+    sim.books.record(&tally);
+    let (b, a) = (sim.bodies.pieces[0].id, sim.bodies.pieces[1].id);
+    let handle = |sim: &Sim, id: u64| sim.bodies.pieces.iter().find(|p| p.id == id && p.asleep.is_none()).map(|p| p.handle);
+    let weight: f32 = sim.bodies.pieces.iter().map(|p| p.mass).sum::<f32>() * 9.81;
+    if let Some(h) = handle(&sim, b) { sim.bodies.physics.bodies[h].set_linvel(Vector::new(0.1, 0.0, 0.0), true) }
+    if let Some(h) = handle(&sim, a) { sim.bodies.physics.bodies[h].set_linvel(Vector::new(0.1, 0.0, 0.0), true) }
+    let (mut sliding, mut slowest, mut fastest) = (0u32, f32::MAX, 0f32);
+    let (mut a_rest, mut b_rest) = (None, None);
+    for tick in 0..400u64 {
+        let pushed = tick < 80;
+        if let Some(h) = handle(&sim, b) {
+            let body = &mut sim.bodies.physics.bodies[h];
+            body.reset_forces(true);
+            if pushed { body.add_force(Vector::new(0.76 * weight, 0.0, 0.0), true) }
+        }
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        let b_static = handle(&sim, b).is_none();
+        let a_static = handle(&sim, a).is_none();
+        if b_static && b_rest.is_none() { b_rest = Some(tick) }
+        if a_static && a_rest.is_none() { a_rest = Some(tick) }
+        assert!(!a_static || b_static, "tick {tick}: A came to rest on B while B was still moving");
+        if pushed {
+            let v = sim.bodies.physics.bodies[handle(&sim, b).expect("B slides while pushed")].linvel().x;
+            (slowest, fastest) = (slowest.min(v), fastest.max(v));
+            if v > 0.05 { sliding += 1 }
+            assert!(!a_static, "tick {tick}: A fell asleep or went into the grid riding on B");
+        }
+        if !sim.bodies.in_flight() { break }
+    }
+    eprintln!("a piece on a sliding block: B over the rest speed {sliding} of 80 pushed ticks ({slowest:.3}..{fastest:.3} m/s); B at rest at tick {b_rest:?}, A at tick {a_rest:?}");
+    assert!(slowest > 0.05, "B slid over the rest speed every pushed tick: slowest {slowest:.3} m/s");
+    assert!(b_rest.is_some() && a_rest.is_some() && a_rest > b_rest, "both came to rest, A strictly after B");
+    backstops(&sim);
+}
+
 #[test]
 fn a_piece_settles_under_a_piece_in_flight() {
     let sim = settling_under_a_piece_in_flight();
