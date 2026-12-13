@@ -205,6 +205,17 @@ pub fn jit_noise_p(seed: u64, x: i64, y: i64, l: u32, per: i64) -> (i64, i64) {
     (blend(54), blend(44))
 }
 
+/// Distance (cells) from a point to a segment.
+fn seg_dist(px: i64, py: i64, ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
+    let (vx, vy) = ((bx - ax) as i128, (by - ay) as i128);
+    let (wx, wy) = ((px - ax) as i128, (py - ay) as i128);
+    let l2 = (vx * vx + vy * vy).max(1);
+    let t = (wx * vx + wy * vy).clamp(0, l2);
+    // The nearest point on the segment, then the (small) offset to it.
+    let (dx, dy) = (wx - t * vx / l2, wy - t * vy / l2);
+    isqrt((dx * dx + dy * dy) as u128) as i64
+}
+
 /// The global plan's smooth land field (periodic with the world): octaves
 /// of 1678, 839 and 419 km, weights 4 : 2 : 1, 0 to about 7160.
 pub fn land_field(seed: u64, x: i64, y: i64, per: i64) -> i64 {
@@ -220,6 +231,10 @@ const LAND_PCT: usize = 40;
 /// The coast's fine detail on the global field (units of the field per sixteenth).
 const FOOT_FINE: i64 = 6;
 const S_LANDF: u64 = 0x6c61_6e64_6631;
+const S_PJIT: u64 = 0x706a_6974;
+const S_FIELD: u64 = 0x6669_656c;
+/// The routing before curved courses (for comparison; off).
+const OLD_ROUTING: bool = false;
 const S_RELIEF: u64 = 0x7265_6c66;
 const S_PDIAG: u64 = 0x7064_6961;
 /// The coast outline's smoothing (cells: 6 km).
@@ -666,7 +681,7 @@ impl Plan {
             let want = if dd < 6 { 0 } else { 1 };
             if quad_diagonal(seed ^ S_PDIAG, self.canon(0, qi), self.canon(0, qj)) != want { return false }
             let (mx, my) = ((m as i64) % ws, (m as i64) / ws);
-            self.exit_pair(1, (gi, gj), self.win_to_part(sx, sy, mx, my)).is_some()
+            self.exit_exists(1, (gi, gj), self.win_to_part(sx, sy, mx, my))
         };
         let mut phi: Vec<i64> = vec![i64::MAX; n];
         let mut via = vec![NONE; n];
@@ -787,18 +802,87 @@ impl Plan {
     /// Where cell `f` (level k − 1) drains into its neighbour `t`: one of the
     /// adjacent pairs (child of f, child of t, direction), chosen by seed.
     /// Both sides work it out the same way.
-    pub fn exit_pair(&self, k: usize, f: (i64, i64), t: (i64, i64)) -> Option<((i64, i64), (i64, i64), u8)> {
+    fn exit_pairs(&self, k: usize, f: (i64, i64), t: (i64, i64)) -> Vec<((i64, i64), (i64, i64), u8)> {
         let mut pairs = Vec::new();
         for c in self.kids(k, f.0, f.1) { for d in 0..4u8 {
             let n = (self.canon(k, c.0 + DX[d as usize]), self.canon(k, c.1 + DY[d as usize]));
             if self.parent_of(k, n.0, n.1) == t { pairs.push((c, n, d)) }
         }}
+        pairs
+    }
+
+    /// Whether cells f and t at level k − 1 touch through their children
+    /// (no plan needed, so safe while their level is being built).
+    pub fn exit_exists(&self, k: usize, f: (i64, i64), t: (i64, i64)) -> bool { !self.exit_pairs(k, f, t).is_empty() }
+
+    /// Where f drains into t (level k − 1), as a child pair. The pair nearest
+    /// to where the river's curve at their level crosses from f into t (the
+    /// midpoint of the two cells' points on it), so rivers follow that smooth
+    /// curve rather than the cells' staircase. Both cells compute the same.
+    pub fn exit_pair(&self, k: usize, f: (i64, i64), t: (i64, i64)) -> Option<((i64, i64), (i64, i64), u8)> {
+        let pairs = self.exit_pairs(k, f, t);
         if pairs.is_empty() { return None }
-        // Away from the ends of the shared edge where possible.
-        let h = hash(self.cfg.seed ^ S_EXIT, k as u64, (f.0 as u64) << 32 ^ f.1 as u64, (t.0 as u64) << 32 ^ t.1 as u64);
-        let m = pairs.len();
-        let (lo, hi) = if m >= 5 { (m / 5, m - m / 5) } else { (0, m) };
-        Some(pairs[lo + (h % (hi - lo) as u64) as usize])
+        if OLD_ROUTING {
+            let h = hash(self.cfg.seed ^ S_EXIT, k as u64, (f.0 as u64) << 32 ^ f.1 as u64, (t.0 as u64) << 32 ^ t.1 as u64);
+            let m = pairs.len();
+            let (lo, hi) = if m >= 5 { (m / 5, m - m / 5) } else { (0, m) };
+            return Some(pairs[lo + (h % (hi - lo) as u64) as usize]);
+        }
+        // t unwrapped next to f, then the curve's joining point.
+        let near = |v: i64, a: i64, kk: usize| match self.cfg.world { Some(nw) => { let per = nw << (2 * kk); let d = (v - a).rem_euclid(per); if d > per / 2 { a + d - per } else { a + d } } None => v };
+        let tu = (near(t.0, f.0, k - 1), near(t.1, f.1, k - 1));
+        let (a, b) = (self.chain_pt(k - 1, f.0, f.1), self.chain_pt(k - 1, tu.0, tu.1));
+        let target = ((a.0 + b.0).div_euclid(2), (a.1 + b.1).div_euclid(2));
+        let sl = size_log(k);
+        let half = (1i64 << sl) / 2;
+        let pos = |c: (i64, i64)| ((near(c.0, f.0 * 4, k) << sl) + half, (near(c.1, f.1 * 4, k) << sl) + half);
+        pairs.into_iter().min_by_key(|&(c, n, _)| {
+            let (pc, pn) = (pos(c), pos(n));
+            let (mx, my) = ((pc.0 + pn.0) / 2 - target.0, (pc.1 + pn.1) / 2 - target.1);
+            ((mx as i128) * (mx as i128) + (my as i128) * (my as i128), c, n)
+        })
+    }
+
+    /// A cell's jittered point at level k1 (±0.45 of a cell), for river curves.
+    fn cell_pt(&self, k1: usize, i: i64, j: i64) -> (i64, i64) {
+        let pl = size_log(k1);
+        let (ci, cj) = (self.canon(k1, i), self.canon(k1, j));
+        let h = hash(self.cfg.seed ^ S_PJIT, (k1 + 1) as u64, ci as u64, cj as u64);
+        let r = (1i64 << pl) * 45 / 100;
+        let jx = ((h & 0xffff) as i64 * (2 * r + 1) >> 16) - r;
+        let jy = (((h >> 16) & 0xffff) as i64 * (2 * r + 1) >> 16) - r;
+        ((i << pl) + (1i64 << pl) / 2 + jx, (j << pl) + (1i64 << pl) / 2 + jy)
+    }
+
+    /// A cell's point on its river at level k1: its jittered point averaged
+    /// along the river's main line, two cells up and two down (1, 2, 4, 2, 1),
+    /// so a staircase of cells becomes a smooth diagonal. (i, j) unwrapped;
+    /// needs level k1 planned.
+    pub fn chain_pt(&self, k1: usize, i: i64, j: i64) -> (i64, i64) {
+        let main_up = |a: i64, b: i64| -> Option<(i64, i64)> {
+            let mut best: Option<(u64, i64, i64)> = None;
+            for d in 0..8usize {
+                let (qi, qj) = (a + DX[d], b + DY[d]);
+                let q = self.cell(k1, qi, qj);
+                if q.sea || q.down >= 8 || q.down as usize != (d ^ 1) { continue }
+                if best.map_or(true, |bb| q.acc > bb.0) { best = Some((q.acc, qi, qj)) }
+            }
+            best.map(|bb| (bb.1, bb.2))
+        };
+        let down_of = |a: i64, b: i64| -> Option<(i64, i64)> { let c = self.cell(k1, a, b); if c.sea || c.down >= 8 { None } else { Some((a + DX[c.down as usize], b + DY[c.down as usize])) } };
+        // The lattice centres are averaged (cutting the staircase's corners);
+        // the cell's own jitter is added undamped, so every level keeps its
+        // wiggle (averaging the jittered points too straightened rivers).
+        let pl = size_log(k1);
+        let ctr = |a: i64, b: i64| ((a << pl) + (1i64 << pl) / 2, (b << pl) + (1i64 << pl) / 2);
+        let (mut x, mut y, mut w) = (0i128, 0i128, 0i128);
+        let mut add = |q: (i64, i64), kk: i128| { x += q.0 as i128 * kk; y += q.1 as i128 * kk; w += kk };
+        add(ctr(i, j), 4);
+        if let Some(u) = main_up(i, j) { add(ctr(u.0, u.1), 2); if let Some(u2) = main_up(u.0, u.1) { add(ctr(u2.0, u2.1), 1) } }
+        if let Some(dn) = down_of(i, j) { add(ctr(dn.0, dn.1), 2); if let Some(d2) = down_of(dn.0, dn.1) { add(ctr(d2.0, d2.1), 1) } }
+        let own = self.cell_pt(k1, i, j);
+        let c0 = ctr(i, j);
+        (x.div_euclid(w) as i64 + own.0 - c0.0, y.div_euclid(w) as i64 + own.1 - c0.1)
     }
 
     /// The parent level's surface at a child's centre: bilinear over the
@@ -860,7 +944,7 @@ impl Plan {
             let salt = if k == 5 { seed } else { seed ^ (k as u64).wrapping_mul(0x9e37_79b9) };
             if quad_diagonal(salt, self.canon(k, qi), self.canon(k, qj)) != want { continue }
             let Some(m) = idx((self.canon(k, i + DX[d]), self.canon(k, j + DY[d]))) else { continue };
-            if k < 5 && self.exit_pair(k + 1, kids[c], kids[m]).is_none() { continue }
+            if k < 5 && !self.exit_exists(k + 1, kids[c], kids[m]) { continue }
             sibs[c][d] = Some(m);
         }}
         let mut sea_parent: HashMap<(i64, i64), bool> = HashMap::new();
@@ -886,6 +970,64 @@ impl Plan {
         for c in 0..n { if root[c] { continue } for d in 0..4 {
             if sibs[c][d].is_none() && is_sea(ext[c][d]) { root[c] = true; out[c].sea_root = true; level[c] = SHORE; down[c] = d as u8; break }
         }}
+        // Inflows: neighbours draining in enter where their exit pair says.
+        let mut inflows: Vec<(usize, i64, u64)> = Vec::new();
+        let mut inflow_dir: Vec<usize> = Vec::new();
+        for d in 0..8usize {
+            let q = (self.canon(k - 1, pi + DX[d]), self.canon(k - 1, pj + DY[d]));
+            let nc = self.cell(k - 1, q.0, q.1);
+            if nc.sea || nc.down == NONE { continue }
+            let to = (self.canon(k - 1, q.0 + DX[nc.down as usize]), self.canon(k - 1, q.1 + DY[nc.down as usize]));
+            if to != (pi, pj) { continue }
+            if let Some((_, e, _)) = self.exit_pair(k, q, (pi, pj)) { if let Some(e) = idx(e) { inflows.push((e, nc.level, nc.acc)); inflow_dir.push(d) } }
+        }
+        // Curved courses (WO16b): each inflow's river runs to the exit along
+        // a smooth curve, bowed sideways by a seeded amount, and every step's
+        // cost also follows a smooth seeded field at this level's scale. So
+        // rivers follow curves and winding low lines, not rows of cells, at
+        // every level (the old costs stay behind OLD_ROUTING).
+        let sl = size_log(k);
+        let half = (1i64 << sl) / 2;
+        let unwrap_k = |v: i64, p: i64| match self.cfg.world { Some(nw) => { let per = nw << (2 * k); let d = (v - p * 4).rem_euclid(per); if d > per / 2 { p * 4 + d - per } else { p * 4 + d } } None => v };
+        let centre = |c: usize| ((unwrap_k(kids[c].0, pi) << sl) + half, (unwrap_k(kids[c].1, pj) << sl) + half);
+        // Each inflow's course through this cell: the parent level's curve, a
+        // quadratic B-spline from the midpoint with the inflowing neighbour,
+        // round this cell's jittered point, to the midpoint with the cell it
+        // drains into. Neighbouring cells share the joining point and its
+        // direction, so a river is one smooth curve across cells, and each
+        // finer level follows the curve of the level above.
+        let chain = |di: i64, dj: i64| self.chain_pt(k - 1, pi + di, pj + dj);
+        let mut curves: Vec<[(i64, i64); 9]> = Vec::new();
+        if p.down < 8 {
+            let d = p.down as usize;
+            let (c0, c2) = (chain(0, 0), chain(DX[d], DY[d]));
+            let e1 = ((c0.0 + c2.0).div_euclid(2), (c0.1 + c2.1).div_euclid(2));
+            for &dq in &inflow_dir {
+                let cq = chain(DX[dq], DY[dq]);
+                let s0 = ((c0.0 + cq.0).div_euclid(2), (c0.1 + cq.1).div_euclid(2));
+                // Through the cell's point at its middle (control 2c − (s + e)/2):
+                // a B-spline only goes halfway to it, and the meander with it.
+                let ct = (2 * c0.0 - (s0.0 + e1.0).div_euclid(2), 2 * c0.1 - (s0.1 + e1.1).div_euclid(2));
+                curves.push(core::array::from_fn(|t| { let t = t as i64; ((((8 - t) * (8 - t) * s0.0 + 2 * t * (8 - t) * ct.0 + t * t * e1.0) as i128).div_euclid(64) as i64, (((8 - t) * (8 - t) * s0.1 + 2 * t * (8 - t) * ct.1 + t * t * e1.1) as i128).div_euclid(64) as i64) }));
+            }
+        }
+        let per = self.period();
+        let step_cost = |c: usize, m: usize, d: u8| -> u64 {
+            let (a, b) = (kids[c].min(kids[m]), kids[c].max(kids[m]));
+            let rnd = hash(seed ^ S_W, k as u64, (a.0 as u64) << 32 ^ a.1 as u64, (b.0 as u64) << 32 ^ b.1 as u64);
+            let mult = if d < 4 { 10 } else { 14 };
+            if OLD_ROUTING { return (1 + rnd % 6) * mult }
+            let (p0, p1) = (centre(c), centre(m));
+            let (qx, qy) = ((p0.0 + p1.0) / 2, (p0.1 + p1.1) / 2);
+            // Two octaves on lattices offset by half a cell (one lattice's
+            // low lines run along its axes; the pair's don't).
+            let o = 1i64 << sl;
+            let field = (jit_noise_p(seed ^ S_FIELD ^ k as u64, qx, qy, sl + 1, per).0 + jit_noise_p(seed ^ S_FIELD ^ 0x55 ^ k as u64, qx + o, qy + o, sl + 2, per).0) as u64 * 5 / 1023;
+            let corridor = curves.iter().map(|cv| {
+                (0..8).map(|t| { let (ax, ay) = cv[t]; let (bx, by) = cv[t + 1]; seg_dist(qx, qy, ax, ay, bx, by) }).min().unwrap()
+            }).min().map_or(0, |dd| ((dd * 32) >> sl).min(64) as u64);
+            (2 + rnd % 3 + field + corridor) * mult
+        };
         // A seeded shortest-path tree from the roots over the children.
         let mut cost = vec![u64::MAX; n];
         let mut steps = vec![0i64; n];
@@ -899,8 +1041,7 @@ impl Plan {
             for d in 0..8u8 {
                 let Some(m) = sibs[c][d as usize] else { continue };
                 if root[m] || done[m] { continue }
-                let (a, b) = (kids[c].min(kids[m]), kids[c].max(kids[m]));
-                let w = (1 + hash(seed ^ S_W, k as u64, (a.0 as u64) << 32 ^ a.1 as u64, (b.0 as u64) << 32 ^ b.1 as u64) % 6) * if d < 4 { 10 } else { 14 };
+                let w = step_cost(c, m, d);
                 if cost[c] + w < cost[m] { cost[m] = cost[c] + w; down[m] = d ^ 1; steps[m] = steps[c] + 1 }
             }
         }
@@ -910,16 +1051,6 @@ impl Plan {
         for c in 0..n { if cost[c] == u64::MAX { pit[c] = true; root[c] = true; level[c] = p.level; down[c] = NONE } }
         let sib_down = |c: usize, down: &Vec<u8>| sibs[c][down[c] as usize].unwrap();
         let rootof = |mut c: usize, down: &Vec<u8>| { while !root[c] { c = sib_down(c, down) } c };
-        // Inflows: neighbours draining in enter where their exit pair says.
-        let mut inflows: Vec<(usize, i64, u64)> = Vec::new();
-        for d in 0..8usize {
-            let q = (self.canon(k - 1, pi + DX[d]), self.canon(k - 1, pj + DY[d]));
-            let nc = self.cell(k - 1, q.0, q.1);
-            if nc.sea || nc.down == NONE { continue }
-            let to = (self.canon(k - 1, q.0 + DX[nc.down as usize]), self.canon(k - 1, q.1 + DY[nc.down as usize]));
-            if to != (pi, pj) { continue }
-            if let Some((_, e, _)) = self.exit_pair(k, q, (pi, pj)) { if let Some(e) = idx(e) { inflows.push((e, nc.level, nc.acc)) } }
-        }
         let own: Vec<u64> = (0..n as u64).map(|c| p.own / n as u64 + u64::from(c < p.own % n as u64)).collect();
         let mut acc = own.clone();
         for &(e, _, a) in &inflows { acc[e] += a }
