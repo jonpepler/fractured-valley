@@ -58,19 +58,17 @@ fn diag(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ── momentum ─────────────────────────────────────────────────────────────
 struct Acc { a1: I, a2: I }
 fn pgf(a: u32, b: u32) -> Acc {
-    let m1a = cs(M1, a); let m1b = cs(M1, b); let m2a = cs(M2, a); let m2b = cs(M2, b);
+    let psa = add(cs(M1, a), cs(M2, a)); let psb = add(cs(M1, b), cs(M2, b));
     let t1a = dgv(0u, a); let t1b = dgv(0u, b); let t2a = dgv(1u, a); let t2b = dgv(1u, b);
     let t1f = div(add(t1a, t1b), c_(2));
     let t2f = div(add(t2a, t2b), c_(2));
-    let m1f = div(add(m1a, m1b), c_(2));
-    let m2f = div(add(m2a, m2b), c_(2));
-    let dps = sub(add(m1b, m2b), add(m1a, m2a));
+    let psf = div(add(psa, psb), c_(2));
+    let dps = sub(psb, psa);
     let dz = sub(zs(b), zs(a));
     let zterm = mul_div(dz, K_GDT, c_(DX_MM));
-    let a1 = add3(mul_div(t1f, mul(dps, c_(RDT)), K_P1DX), mul_div(m1f, mul(sub(t1b, t1a), c_(RDT)), K_2P1DX), zterm);
-    let lift = sub(mul(m1b, t1b), mul(m1a, t1a));
-    let a2 = add(add4(mul_div(t2f, mul(sub(m2b, m2a), c_(RDT)), K_P2DX), mul_div(m2f, mul(sub(t2b, t2a), c_(RDT)), K_2P2DX),
-        mul_div(lift, c_(RDT), K_P1DX), zterm), I(0u, 0u));
+    let den = mul(psf, c_(DX_MM));
+    let a1 = add3(mul_div(mul(t1f, dps), K_RDT6, den), mul_div(sub(t1b, t1a), K_LN43, c_(DX_MM)), zterm);
+    let a2 = add3(mul_div(mul(t2f, dps), K_RDT6, den), mul_div(add(sub(t1b, t1a), sub(t2b, t2a)), K_LN2, c_(DX_MM)), zterm);
     return Acc(neg_(a1), neg_(a2));
 }
 

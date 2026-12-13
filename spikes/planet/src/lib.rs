@@ -26,9 +26,6 @@ pub const DX_MM: i64 = 104_857_600; // 2^20 × 10 cm
 pub const DX_UM: i64 = DX_MM * 1000;
 pub const CP: i64 = 1004;
 pub const G_MM: i64 = 9810; // g in mm/s²; also mPa per (kg/m² × 1000)
-/// Layer reference pressures (Pa) for each layer's density.
-pub const P1: i64 = 75_000;
-pub const P2: i64 = 25_000;
 /// g × the layers' fixed reference heights (2 800 m, 10 000 m), J/kg.
 pub const GZ1: i64 = 27_468;
 pub const GZ2: i64 = 98_100;
@@ -143,14 +140,14 @@ impl Planet {
         }).collect();
         let fx = Fixed { n, land, zs, next, fu, fv, tau_v, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
 
-        // a rough start: temperature by latitude, air at rest, 60 % humid
+        // a start near equilibrium: temperature by latitude, air at rest, 60 % humid
         let mut s = State { tick: 0, m1: vec![0; nn], m2: vec![0; nn], h1: vec![0; nn], h2: vec![0; nn], q: vec![0; nn], hs: vec![0; nn],
             soil: vec![0; nn], sea: vec![0; nn], river: vec![0; nn], u1: vec![0; nn], v1: vec![0; nn], u2: vec![0; nn], v2: vec![0; nn] };
         for c in 0..nn {
             let j = c / n;
             let sp = fixed::sincos(((2 * j as u64 + 1) << 32) / (2 * n as u64)).0;
             let s2 = (sp as i128 * sp as i128 >> 30) as i64; // sin²φ, Q30
-            let ts = 300_000 - md(45_000, s2, fixed::Q30);
+            let ts = 308_000 - md(45_000, s2, fixed::Q30); // near the equilibrium (~286 K mean)
             let t1 = ts - 18_000 - 6 * fx.zs[c];
             let t2 = ts - 60_000;
             let ps = 95_000_000 - fx.zs[c] * 11_000;
@@ -258,24 +255,29 @@ fn diag(f: &Fixed, s: &State) -> Diag {
 
 // ── passes 1 and 2: momentum ──────────────────────────────────────────────
 /// The acceleration (µm/s per tick) on the face from cell a to cell b (b is
-/// east or north of a) from pressure gradients, for both layers.
+/// east or north of a) from pressure gradients, for both layers: the
+/// two-level σ form, −∇Φ_k − R·T_k·∇ps/ps, with the layers centred at σ = ¾
+/// and ¼ so Φ1 = g·zs + R·ln(4/3)·T1 and Φ2 = g·zs + R·ln 2·(T1 + T2). It's
+/// hydrostatically consistent: a resting isothermal column over a slope in
+/// balance feels no force in either layer (tests/rest.rs).
 #[inline(always)]
 pub fn pgf(f: &Fixed, s: &State, d: &Diag, a: usize, b: usize) -> (i64, i64) {
-    let (m1a, m1b, m2a, m2b) = (s.m1[a], s.m1[b], s.m2[a], s.m2[b]);
+    let (psa, psb) = (s.m1[a] + s.m2[a], s.m1[b] + s.m2[b]);
     let (t1a, t1b, t2a, t2b) = (d.t1[a], d.t1[b], d.t2[a], d.t2[b]);
     let t1f = (t1a + t1b) / 2;
     let t2f = (t2a + t2b) / 2;
-    let m1f = (m1a + m1b) / 2;
-    let m2f = (m2a + m2b) / 2;
-    let dps = (m1b + m2b) - (m1a + m2a);
+    let psf = (psa + psb) / 2;
+    let dps = psb - psa;
     let dz = f.zs[b] - f.zs[a];
     let zterm = md(dz, G_MM * DT * 1_000_000, DX_MM); // g Δz / dx × DT, µm/s
-    let a1 = md(t1f, dps * RDT, P1 * DX_MM) + md(m1f, (t1b - t1a) * RDT, 2 * P1 * DX_MM) + zterm;
-    // the lower layer's thickness, g·d1 ∝ m1·T1, lifts the upper layer
-    let lift = m1b * t1b - m1a * t1a; // mPa·mK
-    let a2 = md(t2f, (m2b - m2a) * RDT, P2 * DX_MM) + md(m2f, (t2b - t2a) * RDT, 2 * P2 * DX_MM) + md(lift, RDT, P1 * DX_MM) + zterm;
+    let a1 = md(t1f * dps, RDT * 1000, psf * DX_MM) + md(t1b - t1a, K_LN43, DX_MM) + zterm;
+    let a2 = md(t2f * dps, RDT * 1000, psf * DX_MM) + md((t1b - t1a) + (t2b - t2a), K_LN2, DX_MM) + zterm;
     (-a1, -a2)
 }
+/// R · ln(4/3) · DT and R · ln 2 · DT, with the logarithms in millionths
+/// (temperatures are in mK, so these give µm/s per tick over DX_MM).
+pub const K_LN43: i64 = 287 * 287_682 * DT;
+pub const K_LN2: i64 = 287 * 693_147 * DT;
 
 pub const TAU_SEA: i64 = 43_200; // lower-layer drag: half a day over sea
 pub const TAU_LAND: i64 = 21_600; // a quarter day over land
@@ -378,7 +380,7 @@ pub fn emit(t_mk: i64, eps: i64) -> i64 {
 
 pub const EPS1: i64 = 520;
 pub const EPS2: i64 = 520;
-pub const OCEAN_K: i64 = 30; // W/m²/K between neighbouring sea cells (ocean heat transport)
+pub const OCEAN_K: i64 = 10; // W/m²/K between neighbouring sea cells (ocean heat transport)
 pub const KSH: i64 = 6; // W/m²/K base sensible-heat coefficient
 pub const TAU_C: i64 = 10_800; // convective relaxation (3 h)
 pub const D_SCALE: i64 = 10_000; // J/kg of instability at which convection runs at full rate

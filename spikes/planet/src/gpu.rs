@@ -38,10 +38,9 @@ fn constants(n: usize) -> String {
         s += &format!("const {k}: i32 = {};\n", i32c(v));
     }
     s += &big("K_GDT", G_MM * DT * 1_000_000);
-    s += &big("K_P1DX", P1 * DX_MM);
-    s += &big("K_2P1DX", 2 * P1 * DX_MM);
-    s += &big("K_P2DX", P2 * DX_MM);
-    s += &big("K_2P2DX", 2 * P2 * DX_MM);
+    s += &big("K_RDT6", 287 * DT * 1_000_000);
+    s += &big("K_LN43", K_LN43);
+    s += &big("K_LN2", K_LN2);
     s += &big("K_DXUM", DX_UM);
     s += &big("K_KE", 19_620_000_000_000_000);
     s += &big("K_1E14", 100_000_000_000_000);
@@ -131,8 +130,10 @@ impl Gpu {
 
     /// Replace the GPU's state with `s`.
     pub fn upload(&mut self, s: &State) {
-        self.queue.write_buffer(&self.cs[0], 0, bytemuck::cast_slice(&pack(&[&s.m1, &s.m2, &s.h1, &s.h2, &s.q, &s.hs, &s.soil, &s.sea, &s.river])));
-        self.queue.write_buffer(&self.fs[0], 0, bytemuck::cast_slice(&pack(&[&s.u1, &s.v1, &s.u2, &s.v2])));
+        // the buffers tick `s.tick` reads (run() picks them by tick parity)
+        let par = (s.tick % 2) as usize;
+        self.queue.write_buffer(&self.cs[par], 0, bytemuck::cast_slice(&pack(&[&s.m1, &s.m2, &s.h1, &s.h2, &s.q, &s.hs, &s.soil, &s.sea, &s.river])));
+        self.queue.write_buffer(&self.fs[par], 0, bytemuck::cast_slice(&pack(&[&s.u1, &s.v1, &s.u2, &s.v2])));
         self.tick = s.tick;
     }
 
