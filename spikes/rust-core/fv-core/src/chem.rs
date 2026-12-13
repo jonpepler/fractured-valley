@@ -144,7 +144,7 @@ pub fn react_in(world: &mut World, vel: &dyn crate::transport::FaceVelocity) {
             let c = w.cells[base + l];
             let wind = if c.open_water() {
                 let (lx, ly, lz) = World::local_xyz(l);
-                wind_over(vel, (ox + lx) as i64, (oy + ly) as i64, (oz + lz) as i64)
+                wind_over(w, vel, (ox + lx) as i64, (oy + ly) as i64, (oz + lz) as i64)
             } else { 0 };
             // Plain air with nothing to react comes through unchanged.
             // (A generated world: the cell's own background, as its faces see it.)
@@ -170,9 +170,11 @@ fn inert_air(c: &Cell, subs: &[Substance], t: &Tables) -> bool {
 
 /// Horizontal air speed through a cell, mm/s: the mean of its two faces'
 /// speeds along x and along y, combined.
-fn wind_over(vel: &dyn crate::transport::FaceVelocity, x: i64, y: i64, z: i64) -> i64 {
-    let u = (vel.face(x - 1, y, z, 0) + vel.face(x, y, z, 0)) / 2;
-    let v = (vel.face(x, y - 1, z, 1) + vel.face(x, y, z, 1)) / 2;
+fn wind_over(w: &World, vel: &dyn crate::transport::FaceVelocity, x: i64, y: i64, z: i64) -> i64 {
+    // (A flow's faces as carrying sees them: balanced inside partly closed blocks.)
+    let f = |x, y, z, a| match vel.as_flow() { Some(fl) => fl.face_in(w, x, y, z, a), None => vel.face(x, y, z, a) };
+    let u = (f(x - 1, y, z, 0) + f(x, y, z, 0)) / 2;
+    let v = (f(x, y - 1, z, 1) + f(x, y, z, 1)) / 2;
     // Exact integer root: the same as the float one for every value here (< 2⁵²).
     crate::tables::isqrt((u * u + v * v) as u64) as i64
 }

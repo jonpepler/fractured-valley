@@ -907,11 +907,10 @@ fn sleepers(sim: &Sim) -> Vec<(usize, [f32; 3], f32, bool, usize, Vec<([usize; 3
 /// cube on the floor (nothing loose as a whole box) or asleep, held by the
 /// rule, resting on the floor (which carries at least half its weight, by
 /// the lever rule) and touching nothing else but pieces at rest in the grid
-/// standing on floor stone, one level only; within two of its lengths
-/// (0.6 m)
-/// of where it was let go, in plan. Then the floor under it cut away (a
-/// ring round it too, but not under anything else): it falls into the
-/// hole, books exact.
+/// standing on floor stone, one level only; not through the floor; within
+/// four of its lengths (1.2 m) of where it was let go, in plan. Then the
+/// floor under it cut away (a ring round it too, but not under anything
+/// else): it falls into the hole, books exact.
 /// The iron block at rest lies in no solid cell: its collider reaches at
 /// most 1 mm into the ground (exact separating axes; the manager's ruling,
 /// 13 Dec). Its cells' own boxes, and every other piece, logged alongside.
@@ -1002,9 +1001,23 @@ fn iron_block_at_rest_then_cut(sim: &mut Sim, release: [f32; 2], name: &str, cut
             ([(lo[0] + hi[0] + 1) as f32 * 0.05, (lo[1] + hi[1] + 1) as f32 * 0.05], foot)
         }
     };
+    // It didn't tunnel: none of its cells, in the grid or asleep, below the
+    // floor's top (z 4). (Its overlap at rest, at most 1 mm into solid
+    // cells, is checked above in `no_piece_in_solid`.)
+    let low = iron_cells_z(sim).into_iter().min().unwrap();
+    assert!(low >= 4, "{name}: it didn't go through the floor: a cell at z {low}");
+    // Where it comes to rest is chaotic: the post's tumble and the block's
+    // bounces turn on the burnt cells' mass and when each piece settles
+    // (air puts no force on pieces). In a 20-run sweep of release delays
+    // and drops, main failed the old bound (two lengths, 0.6 m) in 5 runs
+    // of 20, its median 0.52 m (0.20 least, 0.97 most); with #36's flow,
+    // which moves the burnt cells' gases differently, the median is
+    // 0.73 m (0.30 least, 1.03 most). The bound is four of its lengths
+    // (1.2 m), past the sweep's most: a guard against a piece flung away,
+    // not its pose (the lead's ruling, 13 Dec).
     let reach = ((centre[0] - release[0]).powi(2) + (centre[1] - release[1]).powi(2)).sqrt();
     eprintln!("{name}: {reach:.2} m from where it was let go");
-    assert!(reach <= 0.6, "{name}: within two of its lengths of where it was let go: {reach:.2} m");
+    assert!(reach <= 1.2, "{name}: within four of its lengths of where it was let go: {reach:.2} m");
     // Its floor cut away under it, a cell round its footprint too, but not
     // the floor under anything else (the lead's ruling, c_v: a fallen post
     // lying beside it keeps its floor).

@@ -20,8 +20,10 @@ const MAX_SPEED: i32 = 3800;
 const Q: i32 = 1024;
 
 // Block arrays in `faces` (words): velocities in (A) and out (B), 3 per
-// block; temperature, over-volume, drag and divergence, i64; open; give
-// (3 × i64); pressure ping-pong.
+// block; temperature, over-volume, drag and divergence, i64; the open cells
+// (bit x + 2y + 4z; open if any); give (3 × i64); the pressure (one i64,
+// solved in place); the faces' open areas (3 bits each, −x … +z); the 12
+// balanced inner faces and whether the block has them (flow::balance_block).
 fn o_vel_a() -> u32 { return 0u; }
 fn o_vel_b() -> u32 { return 3u * FP.nb; }
 fn o_temp() -> u32 { return 6u * FP.nb; }
@@ -30,7 +32,20 @@ fn o_drag() -> u32 { return 10u * FP.nb; }
 fn o_div() -> u32 { return 12u * FP.nb; }
 fn o_open() -> u32 { return 14u * FP.nb; }
 fn o_give() -> u32 { return 15u * FP.nb; }
-fn o_p(k: u32) -> u32 { return 21u * FP.nb + 2u * k * FP.nb; }
+fn o_p() -> u32 { return 21u * FP.nb; }
+fn o_area() -> u32 { return 25u * FP.nb; }
+fn o_inner() -> u32 { return 26u * FP.nb; }
+fn o_mixed() -> u32 { return 38u * FP.nb; }
+// Each block's distance from air open to the wind (flow::exposure), ping-pong.
+fn o_dist(k: u32) -> u32 { return (39u + k) * FP.nb; }
+const EXPOSE_REACH: u32 = 7u;
+const EXPOSED: array<i32, 8> = array<i32, 8>(4096, 1024, 256, 64, 16, 4, 1, 0);
+// flow::PRESSURE_UNIT (the pressure in 1/16 mm/s) and flow::OVER_TICKS.
+const PRESSURE_UNIT: i32 = 16;
+const OVER_TICKS: i32 = 4;
+const OVER_RELAX: i32 = 7;
+fn area_of(i: u32, side: u32) -> i32 { return i32((faces[o_area() + i] >> (3u * side)) & 7u); }
+fn mask_of(i: u32) -> u32 { return faces[o_open() + i]; }
 
 fn fget(o: u32) -> I { return I(faces[o], faces[o + 1u]); }
 fn fput(o: u32, v: I) { faces[o] = v.x; faces[o + 1u] = v.y; }
@@ -39,15 +54,24 @@ fn ci(x: u32, y: u32, z: u32) -> u32 { return (z * FP.cy + y) * FP.cx + x; }
 fn bxyz(i: u32) -> vec3<u32> { return vec3<u32>(i % FP.cx, i / FP.cx % FP.cy, i / (FP.cx * FP.cy)); }
 fn dims_b() -> vec3<i32> { return vec3<i32>(i32(FP.cx), i32(FP.cy), i32(FP.cz)); }
 
-// Flow::block_face on the velocities at `base`.
-fn block_face(base: u32, p: vec3<i32>, axis: u32) -> i32 {
+// Flow::block_face (`pushed`) or Flow::face_of(.., false) on the velocities
+// at `base`; the box's sides take the push of the pressure at o_p().
+fn block_face(base: u32, p: vec3<i32>, axis: u32, pushed: bool) -> i32 {
     let n = dims_b();
     if (p[axis] < 0 || p[axis] >= n[axis] - 1) {
         if (axis == 2u) {
             if (p[axis] < 0) { return 0; }
             return vel_at(base, ci(u32(p.x), u32(p.y), u32(p.z)), 2u);
         }
-        return select(FP.wind_y, FP.wind_x, axis == 0u);
+        let given = select(FP.wind_y, FP.wind_x, axis == 0u);
+        if (!pushed) { return given; }
+        var q = p;
+        q[axis] = clamp(q[axis], 0, n[axis] - 1);
+        let pr = divi(fget(o_p() + 2u * ci(u32(q.x), u32(q.y), u32(q.z))), PRESSURE_UNIT);
+        let m = i_(max(MAX_SPEED, abs(given)));
+        var v = add(i_(given), pr);
+        if (p[axis] < 0) { v = sub(i_(given), pr); }
+        return i32(mn(mx(v, neg_(m)), m).x);
     }
     return vel_at(base, ci(u32(p.x), u32(p.y), u32(p.z)), axis);
 }
@@ -97,13 +121,14 @@ fn flow_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x + id.y * 65535u * 64u;
     if (i >= FP.nb) { return; }
     let b = bxyz(i);
-    var sum = I(0u, 0u); var cnt = 0; var over = I(0u, 0u); var dr = I(0u, 0u);
+    var sum = I(0u, 0u); var cnt = 0; var over = I(0u, 0u); var dr = I(0u, 0u); var mask = 0u;
     let fresh = i_(C_FRESH_TOTAL);
     let amb = ambient();
     for (var d = 0u; d < 8u; d++) {
         let c = pool_cell(b.x * FR + (d & 1u), b.y * FR + ((d >> 1u) & 1u), b.z * FR + (d >> 2u));
         let x = load(c);
         let s = subst(x.substance);
+        if (carries(x, s)) { mask |= 1u << d; }
         if (!permeable(x, s)) { continue; }
         dr = add(dr, bed_drag(x, s));
         let t = mx(gas_temp(x), i_(1));
@@ -118,7 +143,7 @@ fn flow_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     var temp = amb;
     if (cnt > 0) { temp = div(sum, i_(cnt)); }
     fput(o_temp() + 2u * i, temp);
-    faces[o_open() + i] = select(0u, 1u, cnt >= 4);
+    faces[o_open() + i] = mask;
     fput(o_over() + 2u * i, over);
     fput(o_drag() + 2u * i, divi(dr, 8));
 }
@@ -131,7 +156,7 @@ fn at_face(p: vec3<i32>, a: u32) -> i32 {
     for (var k = 0u; k < 3u; k++) {
         if (k == a) { q[k] = clamp(q[k], -1, n[k] - 1); } else { q[k] = clamp(q[k], 0, n[k] - 1); }
     }
-    return block_face(o_vel_a(), q, a);
+    return block_face(o_vel_a(), q, a, true);
 }
 @compute @workgroup_size(64)
 fn flow_carried(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -183,13 +208,20 @@ fn flow_forced(@builtin(global_invocation_id) id: vec3<u32>) {
     let amb = ambient();
     let n = vec3<u32>(FP.cx, FP.cy, FP.cz);
     for (var axis = 0u; axis < 3u; axis++) {
-        var v = divi(muli(i_(vel_at(o_vel_b(), i, axis)), KEEP), 256);
         var q = b; q[axis] += 1u;
         let up_ok = q[axis] < n[axis];
         let j = select(i, ci(q.x, q.y, q.z), up_ok);
+        // Damping of the motion beyond the wind × how exposed both sides are.
+        // (Sheltered air damps faster: flow::keep_at.)
+        var ex = EXPOSED;
+        let e = ex[faces[o_dist(0u) + i]] + ex[faces[o_dist(0u) + j]];
+        var bg = I(0u, 0u);
+        if (axis < 2u) { bg = div(muli(i_(select(FP.wind_y, FP.wind_x, axis == 0u)), e), i_(8192)); }
+        let keep = C_KEEP_INDOORS + (KEEP - C_KEEP_INDOORS) * e / 8192;
+        var v = add(bg, divi(muli(sub(i_(vel_at(o_vel_b(), i, axis)), bg), keep), 256));
         var k = i_(1000);
         var out = 0;
-        if (faces[o_open() + i] != 0u && up_ok && faces[o_open() + j] != 0u) {
+        if (faces[o_open() + i] != 0u && up_ok && faces[o_open() + j] != 0u && area_of(i, axis * 2u + 1u) > 0) {
             let t = divi(add(fget(o_temp() + 2u * i), fget(o_temp() + 2u * j)), 2);
             if (axis == 2u) { v = add(v, divi(muli(div(muli(sub(t, amb), G_MM), amb), C_TICK), 1000)); }
             let hot = divi(mx(sub(t, amb), I(0u, 0u)), 1000);
@@ -210,46 +242,54 @@ fn flow_forced(@builtin(global_invocation_id) id: vec3<u32>) {
 fn flow_div(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x + id.y * 65535u * 64u;
     if (i >= FP.nb) { return; }
-    // (The pressure solve starts from last tick's pressure, uploaded into o_p(0).)
-    if (faces[o_open() + i] == 0u) { fput(o_div() + 2u * i, I(0u, 0u)); return; }
+    // (The pressure solve starts from last tick's pressure, uploaded into
+    // o_p(); a closed block's is 0.)
+    if (faces[o_open() + i] == 0u) { fput(o_div() + 2u * i, I(0u, 0u)); fput(o_p() + 2u * i, I(0u, 0u)); return; }
     let p = vec3<i32>(bxyz(i));
     let base = o_vel_a();
-    let d = block_face(base, p, 0u) - block_face(base, p - vec3<i32>(1, 0, 0), 0u)
-        + block_face(base, p, 1u) - block_face(base, p - vec3<i32>(0, 1, 0), 1u)
-        + block_face(base, p, 2u) - block_face(base, p - vec3<i32>(0, 0, 1), 2u);
-    // d − over × 10⁶ / (2 × dt × block face)
-    let push = div(muli(fget(o_over() + 2u * i), 1000000), i_(2 * C_TICK * 4 * C_FACE_MM2));
+    // Each face as given, by its open area.
+    let d = block_face(base, p, 0u, false) * area_of(i, 1u) - block_face(base, p - vec3<i32>(1, 0, 0), 0u, false) * area_of(i, 0u)
+        + block_face(base, p, 1u, false) * area_of(i, 3u) - block_face(base, p - vec3<i32>(0, 1, 0), 1u, false) * area_of(i, 2u)
+        + block_face(base, p, 2u, false) * area_of(i, 5u) - block_face(base, p - vec3<i32>(0, 0, 1), 2u, false) * area_of(i, 4u);
+    // d − over × 10⁶ × FR² / (2 × dt × block face)
+    let push = div(muli(muli(fget(o_over() + 2u * i), 1000000), 4), i_(OVER_TICKS * C_TICK * 4 * C_FACE_MM2));
     fput(o_div() + 2u * i, sub(i_(d), push));
 }
 
+// flow::red_black_sor, one half-round: the blocks of colour FP.p_in
+// (x + y + z even: 0) each from its neighbours, over-relaxed by 7/4, in place.
 @compute @workgroup_size(64)
 fn flow_pressure(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x + id.y * 65535u * 64u;
     if (i >= FP.nb) { return; }
-    let pin = o_p(FP.p_in); let pout = o_p(1u - FP.p_in);
-    if (faces[o_open() + i] == 0u) { fput(pout + 2u * i, I(0u, 0u)); return; }
-    let b = vec3<i32>(bxyz(i));
+    if (faces[o_open() + i] == 0u) { return; }
+    let bu = bxyz(i);
+    if (((bu.x + bu.y + bu.z) & 1u) != FP.p_in) { return; }
+    let b = vec3<i32>(bu);
     let n = dims_b();
+    let pp = o_p();
     var sum = I(0u, 0u); var cnt = I(0u, 0u);
     for (var f = 0u; f < 6u; f++) {
         let axis = f / 2u;
         let dir = select(-1, 1, (f & 1u) == 1u);
+        let ar = area_of(i, f);
         var q = b; q[axis] += dir;
         let inside = all(q >= vec3<i32>(0)) && all(q < n);
         if (!inside) {
             if (q.z < 0) { continue; }
-            cnt = add(cnt, i_(1000));
+            cnt = add(cnt, i_(1000 * ar));
             continue;
         }
         let j = ci(u32(q.x), u32(q.y), u32(q.z));
         if (faces[o_open() + j] == 0u) { continue; }
-        let k = select(fget(o_give() + 6u * j + 2u * axis), fget(o_give() + 6u * i + 2u * axis), dir > 0);
-        sum = add(sum, mul(fget(pin + 2u * j), k));
+        let k = muli(select(fget(o_give() + 6u * j + 2u * axis), fget(o_give() + 6u * i + 2u * axis), dir > 0), ar);
+        sum = add(sum, mul(fget(pp + 2u * j), k));
         cnt = add(cnt, k);
     }
-    var r = I(0u, 0u);
-    if (gt0(cnt)) { r = div(sub(sum, muli(fget(o_div() + 2u * i), 1000)), cnt); }
-    fput(pout + 2u * i, r);
+    let pi = fget(pp + 2u * i);
+    var gs = pi;
+    if (gt0(cnt)) { gs = div(sub(sum, muli(fget(o_div() + 2u * i), 1000 * PRESSURE_UNIT)), cnt); }
+    fput(pp + 2u * i, add(pi, divi(muli(sub(gs, pi), OVER_RELAX), 4)));
 }
 
 // Subtract the pressure gradient: the tick's velocities, into B.
@@ -259,18 +299,18 @@ fn flow_project(@builtin(global_invocation_id) id: vec3<u32>) {
     if (i >= FP.nb) { return; }
     let b = bxyz(i);
     let n = vec3<u32>(FP.cx, FP.cy, FP.cz);
-    let pp = o_p(FP.p_in);
+    let pp = o_p();
     let open_i = faces[o_open() + i] != 0u;
     for (var axis = 0u; axis < 3u; axis++) {
         var v = vel_at(o_vel_a(), i, axis);
         var r = b; r[axis] += 1u;
         if (r[axis] >= n[axis]) {
-            if (axis == 2u && open_i) { v = i32(mn(mx(add(i_(v), fget(pp + 2u * i)), i_(-MAX_SPEED)), i_(MAX_SPEED)).x); }
+            if (axis == 2u && open_i) { v = i32(mn(mx(add(i_(v), divi(fget(pp + 2u * i), PRESSURE_UNIT)), i_(-MAX_SPEED)), i_(MAX_SPEED)).x); }
         } else {
             let j = ci(r.x, r.y, r.z);
-            if (!(open_i && faces[o_open() + j] != 0u)) { v = 0; }
+            if (!(open_i && faces[o_open() + j] != 0u && area_of(i, axis * 2u + 1u) > 0)) { v = 0; }
             else {
-                let dv = div(mul(sub(fget(pp + 2u * j), fget(pp + 2u * i)), fget(o_give() + 6u * i + 2u * axis)), i_(1000));
+                let dv = div(mul(sub(fget(pp + 2u * j), fget(pp + 2u * i)), fget(o_give() + 6u * i + 2u * axis)), i_(1000 * PRESSURE_UNIT));
                 v = i32(mn(mx(sub(i_(v), dv), i_(-MAX_SPEED)), i_(MAX_SPEED)).x);
             }
         }
@@ -286,10 +326,16 @@ fn floor_fr(p: i32) -> i32 { return select((p - i32(FR) + 1) / i32(FR), p / i32(
 fn flow_face(p: vec3<i32>, axis: u32) -> i32 {
     let b = vec3<i32>(floor_fr(p.x), floor_fr(p.y), floor_fr(p.z));
     let k = (p[axis] + 1) % i32(FR);
-    if (k == 0) { return block_face(o_vel_b(), b, axis); }
+    if (k == 0) { return block_face(o_vel_b(), b, axis, true); }
+    // A block with balanced inner faces (flow_balance): its own.
+    let bi = ci(u32(b.x), u32(b.y), u32(b.z));
+    if (faces[o_mixed() + bi] != 0u) {
+        let d = u32(p.x - b.x * 2) | (u32(p.y - b.y * 2) << 1u) | (u32(p.z - b.z * 2) << 2u);
+        return bitcast<i32>(faces[o_inner() + 12u * bi + inner_slot(axis, d)]);
+    }
     var lo = b;
     lo[axis] -= 1;
-    return (block_face(o_vel_b(), b, axis) * k + block_face(o_vel_b(), lo, axis) * (i32(FR) - k)) / i32(FR);
+    return (block_face(o_vel_b(), b, axis, true) * k + block_face(o_vel_b(), lo, axis, true) * (i32(FR) - k)) / i32(FR);
 }
 
 @compute @workgroup_size(64)
@@ -310,4 +356,313 @@ fn flow_vel(@builtin(global_invocation_id) id: vec3<u32>) {
         q[a] -= 1;
         vel[P.vlow + (slot * 3u + a) * 64u + j] = flow_face(q, a);
     }
+}
+
+// ── the open cells and areas, and the balanced inner faces ─────────────────
+// transport::carries.
+fn carries(x: C, s: S) -> bool { return permeable(x, s) && gt0(gas_volume_ml(x, s)); }
+
+// Each block's open cells (as flow_gather finds them), for the faces
+// carrying reads at a tick's start (the cells as they are then).
+@compute @workgroup_size(64)
+fn flow_mask(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    if (i >= FP.nb) { return; }
+    let b = bxyz(i);
+    var mask = 0u;
+    for (var d = 0u; d < 8u; d++) {
+        let x = load(pool_cell(b.x * FR + (d & 1u), b.y * FR + ((d >> 1u) & 1u), b.z * FR + (d >> 2u)));
+        if (carries(x, subst(x.substance))) { mask |= 1u << d; }
+    }
+    faces[o_open() + i] = mask;
+}
+
+// flow::open_area (the box's floor closed), packed 3 bits a face.
+@compute @workgroup_size(64)
+fn flow_area(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    if (i >= FP.nb) { return; }
+    let m = mask_of(i);
+    var packed = 0u;
+    if (m != 0u) {
+        let p = vec3<i32>(bxyz(i));
+        let n = dims_b();
+        for (var side = 0u; side < 6u; side++) {
+            let axis = side / 2u;
+            let upper = (side & 1u) == 1u;
+            var q = p; q[axis] += select(-1, 1, upper);
+            let inside = q[axis] >= 0 && q[axis] < n[axis];
+            if (!inside && axis == 2u && !upper) { continue; }
+            var nm = 0xffu;
+            if (inside) { nm = mask_of(ci(u32(q.x), u32(q.y), u32(q.z))); }
+            var cnt = 0u;
+            for (var d = 0u; d < 8u; d++) {
+                if (((d >> axis) & 1u) != select(0u, 1u, upper)) { continue; }
+                if (((m >> d) & 1u) == 0u) { continue; }
+                if (((nm >> (d ^ (1u << axis))) & 1u) == 1u) { cnt += 1u; }
+            }
+            packed |= cnt << (3u * side);
+        }
+    }
+    faces[o_area() + i] = packed;
+}
+
+// flow::balance_block's slot of the inner face along `axis` whose lower cell is `d`.
+fn inner_slot(axis: u32, d: u32) -> u32 {
+    if (axis == 0u) { return d >> 1u; }
+    if (axis == 1u) { return 4u + ((d & 1u) | ((d >> 2u) << 1u)); }
+    return 8u + (d & 3u);
+}
+
+// flow::balance_block for every block, from the velocities flow_project
+// left (B), the pressure, and the open cells (flow_mask / flow_gather).
+@compute @workgroup_size(64)
+fn flow_balance(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    if (i >= FP.nb) { return; }
+    faces[o_mixed() + i] = 0u;
+    let m = mask_of(i);
+    if (m == 0u) { return; }
+    let p = vec3<i32>(bxyz(i));
+    let n = dims_b();
+    var nbm: array<u32, 6>;
+    var bf: array<i32, 6>;
+    for (var side = 0u; side < 6u; side++) {
+        let axis = side / 2u;
+        let upper = (side & 1u) == 1u;
+        var q = p; q[axis] += select(-1, 1, upper);
+        let inside = q[axis] >= 0 && q[axis] < n[axis];
+        if (inside) { nbm[side] = mask_of(ci(u32(q.x), u32(q.y), u32(q.z))); } else if (axis == 2u && !upper) { nbm[side] = 0u; } else { nbm[side] = 0xffu; }
+        var lo = p;
+        if (!upper) { lo[axis] -= 1; }
+        bf[side] = block_face(o_vel_b(), lo, axis, true);
+    }
+    var out: array<i32, 8>;
+    var whole = m == 0xffu;
+    for (var d = 0u; d < 8u; d++) {
+        out[d] = 0;
+        if (((m >> d) & 1u) == 0u) { continue; }
+        for (var axis = 0u; axis < 3u; axis++) {
+            let bit = 1u << axis;
+            let upper = (d & bit) != 0u;
+            let side = axis * 2u + select(0u, 1u, upper);
+            if (((nbm[side] >> (d ^ bit)) & 1u) == 0u) { whole = false; continue; }
+            let v = bf[side];
+            out[d] += select(-v, v, upper);
+        }
+    }
+    if (whole) { return; }
+    var g: array<i32, 12>;
+    for (var s = 0u; s < 12u; s++) { g[s] = 0; }
+    for (var d = 0u; d < 8u; d++) {
+        for (var axis = 0u; axis < 3u; axis++) {
+            let bit = 1u << axis;
+            if ((d & bit) != 0u || ((m >> d) & 1u) == 0u || ((m >> (d | bit)) & 1u) == 0u) { continue; }
+            let v = (bf[axis * 2u] + bf[axis * 2u + 1u]) / i32(FR);
+            g[inner_slot(axis, d)] = v;
+            out[d] += v;
+            out[d | bit] -= v;
+        }
+    }
+    var seen: array<bool, 8>;
+    for (var d = 0u; d < 8u; d++) { seen[d] = false; }
+    for (var root = 0u; root < 8u; root++) {
+        if (seen[root] || ((m >> root) & 1u) == 0u) { continue; }
+        var order: array<u32, 8>;
+        var par: array<u32, 8>;
+        var plo: array<u32, 8>;
+        var pax: array<u32, 8>;
+        order[0] = root;
+        var len = 1u;
+        seen[root] = true;
+        var k = 0u;
+        while (k < len) {
+            let d = order[k];
+            k += 1u;
+            for (var axis = 0u; axis < 3u; axis++) {
+                let e = d ^ (1u << axis);
+                if (seen[e] || ((m >> e) & 1u) == 0u) { continue; }
+                seen[e] = true;
+                par[e] = d; plo[e] = d & e; pax[e] = axis;
+                order[len] = e;
+                len += 1u;
+            }
+        }
+        var net = 0;
+        for (var t = 0u; t < len; t++) { net += out[order[t]]; }
+        let l = i32(len);
+        var share = net / l;
+        if (net % l != 0 && net < 0) { share -= 1; }
+        var r: array<i32, 8>;
+        for (var t = 0u; t < len; t++) { r[order[t]] = out[order[t]] - share; }
+        r[root] -= net - share * l;
+        for (var t = len - 1u; t >= 1u; t--) {
+            let d = order[t];
+            let s = inner_slot(pax[d], plo[d]);
+            if (plo[d] == d) { g[s] -= r[d]; } else { g[s] += r[d]; }
+            r[par[d]] += r[d];
+            r[d] = 0;
+        }
+    }
+    for (var s = 0u; s < 12u; s++) { faces[o_inner() + 12u * i + s] = bitcast<u32>(clamp(g[s], -MAX_SPEED, MAX_SPEED)); }
+    faces[o_mixed() + i] = 1u;
+}
+
+// flow::windward and the start of flow::exposure: 0 for a block open to the
+// wind (an open path straight up to the sky, or an open face on the box's
+// sides), else EXPOSE_REACH.
+@compute @workgroup_size(64)
+fn flow_expose_init(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    if (i >= FP.nb) { return; }
+    var d = EXPOSE_REACH;
+    if (mask_of(i) != 0u) {
+        let b = bxyz(i);
+        var sky = true;
+        for (var z = b.z; z < FP.cz; z++) {
+            let k = ci(b.x, b.y, z);
+            if (mask_of(k) == 0u || area_of(k, 5u) == 0) { sky = false; break; }
+        }
+        let side = (b.x == 0u && area_of(i, 0u) > 0) || (b.x + 1u == FP.cx && area_of(i, 1u) > 0) || (b.y == 0u && area_of(i, 2u) > 0) || (b.y + 1u == FP.cy && area_of(i, 3u) > 0);
+        if (sky || side) { d = 0u; }
+    }
+    faces[o_dist(0u) + i] = d;
+}
+
+// One round of flow::exposure's search (from o_dist(FP.p_in) into the other):
+// each open block one past its nearest open neighbour, through open faces.
+@compute @workgroup_size(64)
+fn flow_expose_round(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    if (i >= FP.nb) { return; }
+    let src = o_dist(FP.p_in);
+    var d = faces[src + i];
+    if (mask_of(i) != 0u) {
+        let p = vec3<i32>(bxyz(i));
+        let n = dims_b();
+        for (var side = 0u; side < 6u; side++) {
+            if (area_of(i, side) == 0) { continue; }
+            let axis = side / 2u;
+            var q = p; q[axis] += select(-1, 1, (side & 1u) == 1u);
+            if (q[axis] < 0 || q[axis] >= n[axis]) { continue; }
+            let j = ci(u32(q.x), u32(q.y), u32(q.z));
+            if (mask_of(j) == 0u) { continue; }
+            d = min(d, faces[src + j] + 1u);
+        }
+        d = min(d, EXPOSE_REACH);
+    }
+    faces[o_dist(1u - FP.p_in) + i] = d;
+}
+
+// ── the pressure solve's coarse correction (flow::Aggregates) ───────────────
+// The hierarchy is the CPU's, uploaded into `table` when the open cells change
+// (Aggregates::to_words); its scratch (x, b, r per level) and each block's
+// residual (o_r0) are in `faces`. FP.pad0: the level; FP.p_in: the colour.
+// (The hierarchy lies in `table` from word FP.pad1.)
+fn ag(i: u32) -> u32 { return table[FP.pad1 + i]; }
+fn o_r0() -> u32 { return 41u * FP.nb; }
+fn lh(l: u32) -> u32 { return ag(1u + l); }
+fn lvl_n(l: u32) -> u32 { return ag(lh(l)); }
+fn lvl_np(l: u32) -> u32 { return ag(lh(l) + 1u); }
+fn lparent(l: u32, i: u32) -> u32 { return ag(ag(lh(l) + 2u) + i); }
+fn lcolour(l: u32, i: u32) -> u32 { return ag(ag(lh(l) + 3u) + i); }
+fn ldiag(l: u32, i: u32) -> I { let o = ag(lh(l) + 4u) + 2u * i; return I(ag(o), ag(o + 1u)); }
+fn lx(l: u32) -> u32 { return ag(lh(l) + 9u); }
+fn lb(l: u32) -> u32 { return ag(lh(l) + 10u); }
+fn lr(l: u32) -> u32 { return ag(lh(l) + 11u); }
+// Σ k·x_j over node i's neighbours at level l.
+fn lnb_sum(l: u32, i: u32) -> I {
+    let h = lh(l);
+    let s0 = ag(ag(h + 5u) + i); let s1 = ag(ag(h + 5u) + i + 1u);
+    var s = I(0u, 0u);
+    for (var e = s0; e < s1; e++) {
+        let o = ag(h + 6u) + 3u * e;
+        s = add(s, mul(I(ag(o + 1u), ag(o + 2u)), fget(lx(l) + 2u * ag(o))));
+    }
+    return s;
+}
+
+// Each block's residual after the SOR rounds (as Flow::step's `resid`).
+@compute @workgroup_size(64)
+fn agg_r0(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    if (i >= FP.nb) { return; }
+    if (faces[o_open() + i] == 0u) { fput(o_r0() + 2u * i, I(0u, 0u)); return; }
+    let b = vec3<i32>(bxyz(i));
+    let n = dims_b();
+    let pp = o_p();
+    var sum = I(0u, 0u); var cnt = I(0u, 0u);
+    for (var f = 0u; f < 6u; f++) {
+        let axis = f / 2u;
+        let dir = select(-1, 1, (f & 1u) == 1u);
+        let ar = area_of(i, f);
+        var q = b; q[axis] += dir;
+        let inside = all(q >= vec3<i32>(0)) && all(q < n);
+        if (!inside) { if (q.z < 0) { continue; } cnt = add(cnt, i_(1000 * ar)); continue; }
+        let j = ci(u32(q.x), u32(q.y), u32(q.z));
+        if (faces[o_open() + j] == 0u) { continue; }
+        let k = muli(select(fget(o_give() + 6u * j + 2u * axis), fget(o_give() + 6u * i + 2u * axis), dir > 0), ar);
+        sum = add(sum, mul(fget(pp + 2u * j), k));
+        cnt = add(cnt, k);
+    }
+    fput(o_r0() + 2u * i, sub(sub(sum, muli(fget(o_div() + 2u * i), 1000 * PRESSURE_UNIT)), mul(cnt, fget(pp + 2u * i))));
+}
+
+// Level l's right-hand side: its children's residuals summed (level 0's
+// children: the blocks); its correction starts at 0.
+@compute @workgroup_size(64)
+fn agg_restrict(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    let l = FP.pad0;
+    if (i >= lvl_n(l)) { return; }
+    let h = lh(l);
+    var src = o_r0();
+    if (l > 0u) { src = lr(l - 1u); }
+    var s = I(0u, 0u);
+    for (var c = ag(ag(h + 7u) + i); c < ag(ag(h + 7u) + i + 1u); c++) { s = add(s, fget(src + 2u * ag(ag(h + 8u) + c))); }
+    fput(lb(l) + 2u * i, s);
+    fput(lx(l) + 2u * i, I(0u, 0u));
+}
+
+// One half-round of red-black SOR at level l (colour FP.p_in).
+@compute @workgroup_size(64)
+fn agg_sor(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    let l = FP.pad0;
+    if (i >= lvl_n(l)) { return; }
+    let d = ldiag(l, i);
+    if (lcolour(l, i) != FP.p_in || !gt0(d)) { return; }
+    let x = fget(lx(l) + 2u * i);
+    let gs = div(add(fget(lb(l) + 2u * i), lnb_sum(l, i)), d);
+    fput(lx(l) + 2u * i, add(x, divi(muli(sub(gs, x), OVER_RELAX), 4)));
+}
+
+// Level l's residual: b − (diag·x − Σ k·x_j).
+@compute @workgroup_size(64)
+fn agg_resid(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    let l = FP.pad0;
+    if (i >= lvl_n(l)) { return; }
+    fput(lr(l) + 2u * i, sub(fget(lb(l) + 2u * i), sub(mul(ldiag(l, i), fget(lx(l) + 2u * i)), lnb_sum(l, i))));
+}
+
+// Level l's correction added to each node of level l − 1.
+@compute @workgroup_size(64)
+fn agg_prolong(@builtin(global_invocation_id) id: vec3<u32>) {
+    let m = id.x + id.y * 65535u * 64u;
+    let l = FP.pad0;
+    if (m >= lvl_np(l)) { return; }
+    let o = lx(l - 1u) + 2u * m;
+    fput(o, add(fget(o), fget(lx(l) + 2u * lparent(l, m))));
+}
+
+// Level 0's correction added to each open block's pressure.
+@compute @workgroup_size(64)
+fn agg_apply(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    if (i >= FP.nb || faces[o_open() + i] == 0u) { return; }
+    let p = lparent(0u, i);
+    if (p == 0xffffffffu) { return; }
+    let o = o_p() + 2u * i;
+    fput(o, add(fget(o), fget(lx(0u) + 2u * p)));
 }

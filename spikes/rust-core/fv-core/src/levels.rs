@@ -301,6 +301,9 @@ pub struct CSide {
     pub cap: i64,
     /// Mean fuel-bed drag of the children (as `flow::bed_drag`).
     pub drag: i64,
+    /// Children air is carried through (of `KIDS`): the gas is theirs, so
+    /// a face carries of it as its open children's faces do at 10 cm.
+    pub kids: i64,
 }
 
 /// Coarse cells per brick.
@@ -371,12 +374,52 @@ pub struct CoarseFlow {
     pub pressure: Vec<i64>,
     pub wind: [i64; 2],
     pub slots: std::sync::Arc<Slots>,
+    /// Derived from the blocks' openness and open areas, kept while they
+    /// are unchanged (recomputed only when the terrain changes): each
+    /// block's distance from air the box's wind reaches (`flow::exposure`).
+    pub exposure: CoarseExposure,
 }
+
+/// [`CoarseFlow::exposure`]: the distances and what they were worked out
+/// from. Derived, not state, so never compared or hashed.
+#[derive(Clone, Debug, Default)]
+pub struct CoarseExposure { key: (Vec<bool>, Vec<[i64; 6]>), pub dist: Vec<u8>,
+    /// Per block, its faces on the box's sides (bit `axis · 2 + upper`)
+    /// that no air goes through: no wind there (a wall along the box's side).
+    pub shut: Vec<u8>,
+    /// The pressure solve's coarse correction over the blocks (`flow::Aggregates`).
+    pub agg: crate::flow::Aggregates }
+impl PartialEq for CoarseExposure { fn eq(&self, _: &CoarseExposure) -> bool { true } }
+impl Eq for CoarseExposure {}
+impl core::hash::Hash for CoarseExposure { fn hash<H: core::hash::Hasher>(&self, _: &mut H) {} }
+
+/// Exposure to the wind on the coarse level, of `flow::EXPOSE_ONE`: 1 in
+/// air open to the wind, (1/4)⁴ = 1/256 of it for each 80 cm block in (as
+/// the 10 cm flow's quarter per 20 cm), 0 two blocks in.
+pub const EXPOSE_REACH_C: usize = 2;
+pub const EXPOSED_C: [i64; EXPOSE_REACH_C + 1] = {
+    let mut t = [0i64; EXPOSE_REACH_C + 1];
+    let mut e = crate::flow::EXPOSE_ONE;
+    let mut d = 0;
+    while d <= EXPOSE_REACH_C { t[d] = e; e = e * 256 / 65536; d += 1 }
+    assert!(t[EXPOSE_REACH_C] == 0 && t[EXPOSE_REACH_C - 1] > 0);
+    t
+};
 
 /// Coarse cells along a coarse-flow block's edge.
 const CR: usize = 2;
 const BLOCK_MM: i64 = CR as i64 * COARSE_MM;
 const BLOCK_FACE_MM2: i64 = BLOCK_MM * BLOCK_MM;
+/// 10 cm faces on a coarse-flow block's face (its open area's whole).
+pub const FLOW_FACES: i64 = (CR * R * CR * R) as i64;
+/// 10 cm faces on a coarse cell's face.
+pub const FACE16: i64 = (R * R) as i64;
+/// Rounds of the coarse flow's pressure solve per coarse step: twice the
+/// 10 cm flow's, as a coarse step is four ticks (still five a tick). With
+/// ten, a wind switched on over still air left the coarse level 0.26 % off
+/// its background on average after its first step (issue #36); twenty
+/// converge it (forty and eighty give the same bits).
+pub const COARSE_PRESSURE_ROUNDS: usize = 2 * crate::flow::PRESSURE_ROUNDS;
 /// Share of motion kept per coarse step, of 256: (245/256)⁴, as four fine ticks.
 const KEEP_C: i64 = 215;
 const G: i64 = 9_807;
@@ -385,15 +428,26 @@ impl CoarseFlow {
     pub fn new(nc: [usize; 3]) -> CoarseFlow {
         let n = [nc[0] / CR, nc[1] / CR, nc[2] / CR];
         let len = n[0] * n[1] * n[2];
-        CoarseFlow { n, vel: vec![[0; 3]; len], pressure: vec![0; len], wind: [0, 0], slots: std::sync::Arc::new(Slots::dense(n)) }
+        CoarseFlow { n, vel: vec![[0; 3]; len], pressure: vec![0; len], wind: [0, 0], slots: std::sync::Arc::new(Slots::dense(n)), exposure: CoarseExposure::default() }
     }
     fn zero(&mut self) { self.vel.fill([0; 3]); self.pressure.fill(0); self.wind = [0, 0] }
     #[inline]
     fn ci(&self, x: usize, y: usize, z: usize) -> Option<usize> { self.slots.get([x as i32, y as i32, z as i32]) }
 
+    /// Block `b`'s distance from air the box's wind reaches (`exposure`),
+    /// if it is a block of the flow and that has been worked out.
+    pub fn exposure_at(&self, b: [i64; 3]) -> Option<u8> {
+        if (0..3).any(|a| b[a] < 0 || b[a] >= self.n[a] as i64) { return None }
+        self.ci(b[0] as usize, b[1] as usize, b[2] as usize).and_then(|i| self.exposure.dist.get(i).copied())
+    }
+
     /// Velocity across the + face of block (x, y, z) (−1 or the last block:
     /// the box's edge: wind at the sides, closed floor, free top).
-    pub fn block_face(&self, x: i64, y: i64, z: i64, axis: usize) -> i64 {
+    pub fn block_face(&self, x: i64, y: i64, z: i64, axis: usize) -> i64 { self.face_of(x, y, z, axis, true) }
+
+    /// [`CoarseFlow::block_face`]; on the box's sides, with the last solve's
+    /// push across them (`pushed`) or as given (the wind), as `Flow`'s.
+    fn face_of(&self, x: i64, y: i64, z: i64, axis: usize, pushed: bool) -> i64 {
         let n = [self.n[0] as i64, self.n[1] as i64, self.n[2] as i64];
         let p = [x, y, z];
         if p[axis] < 0 || p[axis] >= n[axis] - 1 {
@@ -401,7 +455,20 @@ impl CoarseFlow {
                 if p[axis] < 0 { return 0 }
                 return self.ci(x as usize, y as usize, z as usize).map_or(0, |i| self.vel[i][2] as i64);
             }
-            return self.wind[axis];
+            let mut q = p;
+            q[axis] = q[axis].clamp(0, n[axis] - 1);
+            // A side no air goes through (all its 10 cm faces closed): no wind.
+            if let Some(i) = self.ci(q[0] as usize, q[1] as usize, q[2] as usize) {
+                if self.exposure.shut.get(i).is_some_and(|&m| m >> (axis * 2 + (p[axis] >= 0) as usize) & 1 == 1) { return 0 }
+            }
+            let given = self.wind[axis];
+            if !pushed { return given }
+            // The solve counts open air at zero pressure beyond the sides,
+            // so a side takes its push as any face does (as `Flow`'s).
+            let Some(pr) = self.ci(q[0] as usize, q[1] as usize, q[2] as usize).and_then(|i| self.pressure.get(i).copied()) else { return given };
+            let m = crate::flow::MAX_SPEED.max(given.abs());
+            let pr = pr / crate::flow::PRESSURE_UNIT;
+            return (if p[axis] < 0 { given - pr } else { given + pr }).clamp(-m, m);
         }
         self.ci(x as usize, y as usize, z as usize).map_or(0, |i| self.vel[i][axis] as i64)
     }
@@ -418,11 +485,55 @@ impl CoarseFlow {
         (self.block_face(b[0], b[1], b[2], axis) * k + self.block_face(lo[0], lo[1], lo[2], axis) * (r - k)) / r
     }
 
+    /// What the flow derives from its blocks' openness and open areas
+    /// (`exposure`: distances from the wind, shut box sides, the pressure
+    /// solve's coarse correction), worked out again only when they have
+    /// changed. (After a restore, from the world: [`Levels::derive_flow`].)
+    fn derive(&mut self, open: &[bool], area: &[[i64; 6]]) {
+        let [cx, cy, cz] = self.n;
+        let len = self.slots.len();
+        if self.exposure.key.0 == open && self.exposure.key.1 == area && self.exposure.dist.len() == len { return }
+        let xyz: Vec<[usize; 3]> = self.slots.keys.iter().map(|k| k.map(|v| v as usize)).collect();
+        let src: Vec<bool> = (0..len).map(|i| {
+            let [x, y, z] = xyz[i];
+            if !open[i] { return false }
+            let side = (x == 0 && area[i][0] > 0) || (x + 1 == cx && area[i][1] > 0) || (y == 0 && area[i][2] > 0) || (y + 1 == cy && area[i][3] > 0);
+            let mut k = i;
+            for zz in z + 1..=cz {
+                if area[k][5] == 0 { return side }
+                if zz == cz { return true }
+                match self.ci(x, y, zz) { Some(j) if open[j] => k = j, _ => return side }
+            }
+            side
+        }).collect();
+        let nb = |i: usize, side: usize| -> Option<usize> {
+            let (axis, up) = (side / 2, side % 2 == 1);
+            let mut q = xyz[i];
+            if up { if q[axis] + 1 >= self.n[axis] { return None } q[axis] += 1 } else { if q[axis] == 0 { return None } q[axis] -= 1 }
+            self.ci(q[0], q[1], q[2])
+        };
+        let dist = crate::flow::exposure_by(&src, &open, area, EXPOSE_REACH_C, &nb);
+        let shut = (0..len).map(|i| {
+            let [x, y, _] = xyz[i];
+            let edge = [x == 0, x + 1 == cx, y == 0, y + 1 == cy];
+            (0..4).fold(0u8, |m, side| m | ((edge[side] && area[i][side] == 0) as u8) << side)
+        }).collect();
+        let coord: Vec<[u32; 3]> = xyz.iter().map(|q| q.map(|v| v as u32)).collect();
+        let dirichlet = |i: usize, side: usize| { let (axis, up) = (side / 2, side % 2 == 1); let q = xyz[i]; (if up { q[axis] + 1 >= self.n[axis] } else { q[axis] == 0 }) && side != 4 };
+        let agg = crate::flow::build_aggregates_by(&open, area, coord, &nb, &dirichlet);
+        self.exposure = CoarseExposure { key: (open.to_vec(), area.to_vec()), dist, shut, agg };
+    }
+
     /// One coarse step from the coarse cells (`Flow::step` at 80 cm and 200 ms).
     /// `bg`: a generated world's background (its coarse cells' sides and
     /// fields): buoyancy and overpressure are then counted from it, so still
     /// background air stays still.
-    fn step(&mut self, sides: &[CSide], fields: &[Fields], bg: Option<(&[CSide], &[Fields])>, ambient: Temperature, seed: u64, tick: u64, wind_mean: [i64; 2]) {
+    /// `area`: each block's faces' open 10 cm faces, of `FLOW_FACES`, and
+    /// `cell_air`: whether air is carried through any child of each coarse
+    /// cell ([`Levels::flow_areas`]). A face's velocity is the air's through
+    /// its open part, so it carries velocity × area, as `Flow`'s.
+    #[allow(clippy::too_many_arguments)]
+    fn step(&mut self, sides: &[CSide], fields: &[Fields], bg: Option<(&[CSide], &[Fields])>, area: &[[i64; 6]], cell_air: &[bool], ambient: Temperature, seed: u64, tick: u64, wind_mean: [i64; 2]) {
         let [cx, cy, cz] = self.n;
         let len = self.slots.len();
         let g = (crate::rng::hash(seed, tick / 40, 0, 0x91) % 801) as i64 - 400;
@@ -437,7 +548,7 @@ impl CoarseFlow {
                 // The block's coarse cells are its slot's, in the same order.
                 let c = i * CC + d;
                 let s = &sides[c];
-                if !s.permeable { continue }
+                if !cell_air[c] { continue }
                 dr += s.drag;
                 let t = s.t.max(1);
                 sum += t;
@@ -451,7 +562,8 @@ impl CoarseFlow {
                 over += (mass - fits) * CELL_VOLUME_ML / fresh.max(1);
             }
             let r3 = (CR * CR * CR) as i64;
-            (if cnt > 0 { sum / cnt } else { amb }, cnt >= r3 / 2, over, dr / r3)
+            // Open if air is carried through any of its 10 cm cells (its faces carry by their open area).
+            (if cnt > 0 { sum / cnt } else { amb }, cnt > 0, over, dr / r3)
         }).collect() };
         let mut gathered = gather(sides, fields);
         // A generated world: temperature against the background's (as if the
@@ -461,18 +573,28 @@ impl CoarseFlow {
         }
         let temp: Vec<i64> = gathered.iter().map(|g| g.0).collect();
         let open: Vec<bool> = gathered.iter().map(|g| g.1).collect();
+        // How exposed each block is to the box's wind (`flow::exposure`),
+        // worked out again only when the blocks' openness has changed: open
+        // to it where an open path runs straight up to the sky or an open
+        // face lies on the box's sides (a brick the levels don't cover is closed).
+        self.derive(&open, area);
+        let exposed: Vec<i64> = self.exposure.dist.iter().map(|&d| EXPOSED_C[d as usize]).collect();
         self.vel = self.carried(&xyz);
         let forced: Vec<([i32; 3], [i64; 3])> = (0..len).map(|i| {
             let [x, y, z] = xyz[i];
             let mut vel = self.vel[i];
             let mut give_face = [1_000i64; 3];
             for axis in 0..3 {
-                let mut v = vel[axis] as i64 * KEEP_C / 256;
                 let mut q = [x, y, z];
                 q[axis] += 1;
                 let up_ok = q[axis] < self.n[axis];
                 let j = if up_ok { self.ci(q[0], q[1], q[2]) } else { Some(i) };
-                let Some(j) = j.filter(|&j| open[i] && up_ok && open[j]) else { vel[axis] = 0; continue };
+                // Damping of the motion beyond the background flow, as `Flow`'s:
+                // the wind × how exposed the air on both sides is to it.
+                let bg = if axis < 2 { self.wind[axis] * (exposed[i] + j.map_or(0, |j| exposed[j])) / (2 * crate::flow::EXPOSE_ONE) } else { 0 };
+                let keep = if crate::flow::KEEP_INDOORS == crate::flow::KEEP { KEEP_C } else { crate::flow::keep_at_coarse(exposed[i] + j.map_or(0, |j| exposed[j]), KEEP_C) };
+                let mut v = bg + (vel[axis] as i64 - bg) * keep / 256;
+                let Some(j) = j.filter(|&j| open[i] && up_ok && open[j] && area[i][axis * 2 + 1] > 0) else { vel[axis] = 0; continue };
                 let t = (temp[i] + temp[j]) / 2;
                 if axis == 2 { v += G * (t - amb) / amb * dt / 1_000 }
                 let hot = (t - amb).max(0) / 1_000;
@@ -493,34 +615,62 @@ impl CoarseFlow {
             let [x, y, z] = xyz[i];
             if !open[i] { return 0 }
             let (xi, yi, zi) = (x as i64, y as i64, z as i64);
-            let d = self.block_face(xi, yi, zi, 0) - self.block_face(xi - 1, yi, zi, 0)
-                + self.block_face(xi, yi, zi, 1) - self.block_face(xi, yi - 1, zi, 1)
-                + self.block_face(xi, yi, zi, 2) - self.block_face(xi, yi, zi - 1, 2);
-            d - gathered[i].2 * 1_000_000 / (2 * dt * BLOCK_FACE_MM2)
+            // (The box's sides as given: the solve adds their push.)
+            // Each face by its open area (of FLOW_FACES).
+            let f = |x, y, z, a: usize, side: usize| self.face_of(x, y, z, a, false) * area[i][side];
+            let d = f(xi, yi, zi, 0, 1) - f(xi - 1, yi, zi, 0, 0)
+                + f(xi, yi, zi, 1, 3) - f(xi, yi - 1, zi, 1, 2)
+                + f(xi, yi, zi, 2, 5) - f(xi, yi, zi - 1, 2, 4);
+            d - gathered[i].2 * 1_000_000 * FLOW_FACES / (crate::flow::OVER_TICKS * dt * BLOCK_FACE_MM2)
         }).collect();
         let mut p = core::mem::take(&mut self.pressure);
         if p.len() != len { p = vec![0; len] }
-        for _ in 0..crate::flow::PRESSURE_ROUNDS {
-            p = (0..len).map(|i| {
+        for (i, o) in open.iter().enumerate() { if !o { p[i] = 0 } }
+        let xyz16: Vec<[u16; 3]> = xyz.iter().map(|q| q.map(|v| v as u16)).collect();
+        let colours = crate::flow::colours_of(&xyz16, &open);
+        let gs = |i: usize, p: &[i64]| -> i64 {
+            let [x, y, z] = xyz[i];
+            let (mut sum, mut cnt) = (0i64, 0i64);
+            for (axis, dx, dy, dz) in [(0usize, -1i64, 0i64, 0i64), (0, 1, 0, 0), (1, 0, -1, 0), (1, 0, 1, 0), (2, 0, 0, -1), (2, 0, 0, 1)] {
+                let (a, b, c) = (x as i64 + dx, y as i64 + dy, z as i64 + dz);
+                let ar = area[i][axis * 2 + (dx + dy + dz > 0) as usize];
+                let inside = a >= 0 && b >= 0 && c >= 0 && (a as usize) < cx && (b as usize) < cy && (c as usize) < cz;
+                if !inside {
+                    if c < 0 { continue }
+                    cnt += 1_000 * ar;
+                    continue;
+                }
+                let Some(j) = self.ci(a as usize, b as usize, c as usize) else { continue };
+                if !open[j] { continue }
+                let k = if dx + dy + dz > 0 { give_face[i][axis] } else { give_face[j][axis] } * ar;
+                sum += p[j] * k;
+                cnt += k;
+            }
+            if cnt > 0 { (sum - div[i] * 1_000 * crate::flow::PRESSURE_UNIT) / cnt } else { p[i] }
+        };
+        crate::flow::red_black_sor(&mut p, &colours, COARSE_PRESSURE_ROUNDS, &gs, &|ids, f| ids.iter().map(|&i| f(i)).collect());
+        // The coarse correction (as the 10 cm flow's): each open block's
+        // residual, the V-cycle's correction, then a round of smoothing.
+        {
+            let r: Vec<i64> = (0..len).map(|i| if !open[i] { 0 } else {
                 let [x, y, z] = xyz[i];
-                if !open[i] { return 0 }
                 let (mut sum, mut cnt) = (0i64, 0i64);
                 for (axis, dx, dy, dz) in [(0usize, -1i64, 0i64, 0i64), (0, 1, 0, 0), (1, 0, -1, 0), (1, 0, 1, 0), (2, 0, 0, -1), (2, 0, 0, 1)] {
                     let (a, b, c) = (x as i64 + dx, y as i64 + dy, z as i64 + dz);
+                    let ar = area[i][axis * 2 + (dx + dy + dz > 0) as usize];
                     let inside = a >= 0 && b >= 0 && c >= 0 && (a as usize) < cx && (b as usize) < cy && (c as usize) < cz;
-                    if !inside {
-                        if c < 0 { continue }
-                        cnt += 1_000;
-                        continue;
-                    }
+                    if !inside { if c < 0 { continue } cnt += 1_000 * ar; continue }
                     let Some(j) = self.ci(a as usize, b as usize, c as usize) else { continue };
                     if !open[j] { continue }
-                    let k = if dx + dy + dz > 0 { give_face[i][axis] } else { give_face[j][axis] };
+                    let k = if dx + dy + dz > 0 { give_face[i][axis] } else { give_face[j][axis] } * ar;
                     sum += p[j] * k;
                     cnt += k;
                 }
-                if cnt > 0 { (sum - div[i] * 1_000) / cnt } else { 0 }
+                (sum - div[i] * 1_000 * crate::flow::PRESSURE_UNIT) - cnt * p[i]
             }).collect();
+            let e = self.exposure.agg.correct(&r);
+            for i in 0..len { if open[i] { p[i] += e[i] } }
+            crate::flow::red_black_sor(&mut p, &colours, 1, &gs, &|ids, f| ids.iter().map(|&i| f(i)).collect());
         }
         self.vel = (0..len).map(|i| {
             let [x, y, z] = xyz[i];
@@ -529,11 +679,11 @@ impl CoarseFlow {
                 let mut r = [x, y, z];
                 r[axis] += 1;
                 if r[axis] >= self.n[axis] {
-                    if axis == 2 && open[i] { vel[2] = (vel[2] as i64 + p[i]).clamp(-crate::flow::MAX_SPEED, crate::flow::MAX_SPEED) as i32 }
+                    if axis == 2 && open[i] { vel[2] = (vel[2] as i64 + p[i] / crate::flow::PRESSURE_UNIT).clamp(-crate::flow::MAX_SPEED, crate::flow::MAX_SPEED) as i32 }
                     continue;
                 }
-                let Some(j) = self.ci(r[0], r[1], r[2]).filter(|&j| open[i] && open[j]) else { vel[axis] = 0; continue };
-                let v = vel[axis] as i64 - (p[j] - p[i]) * give_face[i][axis] / 1_000;
+                let Some(j) = self.ci(r[0], r[1], r[2]).filter(|&j| open[i] && open[j] && area[i][axis * 2 + 1] > 0) else { vel[axis] = 0; continue };
+                let v = vel[axis] as i64 - (p[j] - p[i]) * give_face[i][axis] / (1_000 * crate::flow::PRESSURE_UNIT);
                 vel[axis] = v.clamp(-crate::flow::MAX_SPEED, crate::flow::MAX_SPEED) as i32;
             }
             vel
@@ -616,10 +766,22 @@ fn churn(t: i64, ambient: i64) -> i64 {
 fn share_c(u: i64) -> u64 { div_u128(u.unsigned_abs() as u128 * COARSE_DT.0 as u128 * (1u128 << 32), COARSE_MM as u128 * 1_000) as u64 }
 
 #[inline]
-fn face_share_c(total: u64, u: i64) -> Fraction {
-    let s = share_c(u);
+fn face_share_c(total: u64, s: u64) -> Fraction {
     if total <= Fraction::ONE.0 { return Fraction(s) }
     Fraction(div_u128(s as u128 * Fraction::ONE.0 as u128, total as u128) as u64)
+}
+
+/// [`share_c`] through a face with `open` of its `FACE16` 10 cm faces open,
+/// from a cell with `kids` open children: each open 10 cm face carries
+/// |u|·dt/(10 cm) of an open child's gas, as at 10 cm. `flow` is the face's
+/// flow, velocity × open 10 cm faces (mm/s · faces, `Levels::gas_flows`).
+/// The whole face of an all-open cell carrying `u · FACE16`: `share_c(u)`,
+/// the same bits as before the open areas.
+#[inline]
+fn share_open(u: i64, flow: i64, open: i64, kids: i64) -> u64 {
+    if open <= 0 || kids <= 0 || flow == 0 { return 0 }
+    if open == FACE16 && kids == KIDS as i64 && flow == u * FACE16 { return share_c(u) }
+    div_u128(share_c(flow) as u128 * R as u128, kids as u128) as u64
 }
 
 /// `transport::carry_from` for a coarse cell.
@@ -648,7 +810,7 @@ pub fn coarse_side(f: &Fields, room: i64, permeable: bool, drag: i64, ambient: T
     let fresh: i64 = FRESH_AIR.iter().map(|m| m.0).sum();
     let mass: i64 = f[..GASES].iter().sum();
     let fits = if t > 0 { div_i128(fresh as i128 * room as i128 * ambient.0 as i128, CELL_VOLUME_ML as i128 * t as i128) as i64 } else { i64::MAX };
-    CSide { t, room, permeable, excess: (mass - fits).max(0), cap, drag }
+    CSide { t, room, permeable, excess: (mass - fits).max(0), cap, drag, kids: KIDS as i64 }
 }
 
 /// Conduction, mixing, pressure and carrying across one face between two
@@ -657,9 +819,12 @@ pub fn coarse_side(f: &Fields, room: i64, permeable: bool, drag: i64, ambient: T
 /// coarse flow's velocity across the face (mm/s, + toward the upper
 /// cell); `total_lo`/`total_hi` each side's whole outflow share; `outside`
 /// marks the box's surroundings on the upper or lower side (−1 / +1, 0: none),
-/// which gives as a large reservoir does.
+/// which gives as a large reservoir does. `open16`: the face's 10 cm faces
+/// air is carried through (both children across it open), of `FACE16`:
+/// mixing and carrying go through those; `flow`: what it carries, velocity
+/// × open 10 cm faces (`Levels::gas_flows`).
 #[allow(clippy::too_many_arguments)]
-pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis: usize, total_lo: u64, total_hi: u64, outside: i64, ambient: Temperature, gen: bool) -> Flux {
+pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis: usize, open16: i64, flow: i64, total_lo: u64, total_hi: u64, outside: i64, ambient: Temperature, gen: bool) -> Flux {
     let mut f = Flux::default();
     // Conduction through the gas: two half-cells of 2·k·L in series is k·L.
     let g = AIR_CONDUCTIVITY * COARSE_MM;
@@ -673,7 +838,7 @@ pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis:
         let q = MIX_QUANTUM_UL * KIDS as i64;
         let per_tick = STILL_MIX_UL * R as i64 + (u.abs() + ch) * TURBULENT_MIX_NL_PER_MM_S * (R * R) as i64 / 1_000;
         let mut ul = per_tick * SUBCYCLE as i64 / q * q;
-        if !(a.permeable && b.permeable) { ul = ul / SEEP_DIVISOR / q * q }
+        if open16 <= 0 { ul = ul / SEEP_DIVISOR / q * q } else if open16 < FACE16 { ul = ul * open16 / FACE16 / q * q }
         let ul = ul.min(a.room.min(b.room) * 1_000 / 8 / q * q) as i128;
         for k in 0..GASES {
             let out_a = Mass(div_i128(lo[k] as i128 * ul, a.room as i128 * 1_000) as i64);
@@ -703,13 +868,13 @@ pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis:
     // Carrying, upwind from the old state.
     // (`gen`, a generated world: open water lets air over it but has no
     // room for any, so nothing is carried into it.)
-    if u != 0 && a.permeable && b.permeable && (!gen || (a.room > 0 && b.room > 0)) {
-        let c = if u > 0 {
+    if flow != 0 && open16 > 0 && (!gen || (a.room > 0 && b.room > 0)) {
+        let c = if flow > 0 {
             // The outside below gives speed·dt/dx of itself; a cell its scaled share.
-            let s = if outside < 0 { Fraction(share_c(u).min(Fraction::ONE.0)) } else { face_share_c(total_lo, u) };
+            let s = if outside < 0 { Fraction(share_open(u, flow, open16, KIDS as i64).min(Fraction::ONE.0)) } else { face_share_c(total_lo, share_open(u, flow, open16, a.kids)) };
             carry_c(lo, a.t, s, 1)
         } else {
-            let s = if outside > 0 { Fraction(share_c(u).min(Fraction::ONE.0)) } else { face_share_c(total_hi, u) };
+            let s = if outside > 0 { Fraction(share_open(u, flow, open16, KIDS as i64).min(Fraction::ONE.0)) } else { face_share_c(total_hi, share_open(u, flow, open16, b.kids)) };
             carry_c(hi, b.t, s, -1)
         };
         add_flux(&mut f, &c);
@@ -873,7 +1038,11 @@ pub struct Levels {
 
 /// A coarse cell's kept solids, as its faces and the regrid see them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Geo { room: i64, permeable: bool, drag: i64, fuel: bool }
+struct Geo { room: i64, permeable: bool, drag: i64, fuel: bool,
+    /// Which children air is carried through (bit `k` for child `k`, as
+    /// `kid_xyz` numbers them): the flows' open faces are counted from these
+    /// (derived from the kept solids, as the rest).
+    open: u64 }
 
 /// Each field's budget for the fine level's pulls over a coarse step, and
 /// what the coarse faces may take, of 16ths of the old content.
@@ -924,17 +1093,18 @@ impl Levels {
     /// A coarse cell's [`Geo`] from its children's cells (resident).
     fn geo_of(&self, w: &World, c: usize) -> Geo {
         let subs = &w.subs;
-        let (mut room, mut permeable, mut drag, mut fuel) = (0i64, true, 0i64, false);
+        let (mut room, mut permeable, mut drag, mut fuel, mut open) = (0i64, true, 0i64, false, 0u64);
         let c3 = self.cxyz(c);
         for k in 0..KIDS {
             let g = kid_xyz(c3, k);
             let cell = w.get(g[0], g[1], g[2]);
             room += cell.gas_volume_ml(subs);
             permeable &= cell.permeable(subs);
+            open |= (transport::carries(cell, subs) as u64) << k;
             drag += crate::flow::bed_drag(cell, subs);
             fuel |= cell.solid[VOLATILE].0 > 0 || cell.solid[CHAR].0 > 0;
         }
-        Geo { room, permeable, drag: drag / KIDS as i64, fuel }
+        Geo { room, permeable, drag: drag / KIDS as i64, fuel, open }
     }
 
     /// Level brick `g`'s key (a whole box's are numbered over the box, x fastest).
@@ -1172,6 +1342,171 @@ impl Levels {
         }).collect()
     }
 
+    /// The children of coarse cell `c3` air is carried through (bit `k` for
+    /// child `k`), from the world's cells.
+    fn kid_mask(w: &World, c3: [usize; 3]) -> u64 {
+        (0..KIDS).fold(0u64, |m, k| { let g = kid_xyz(c3, k); m | (transport::carries(w.get(g[0], g[1], g[2]), &w.subs) as u64) << k })
+    }
+
+    /// Coarse cell `c`'s open children: from its kept solids where the
+    /// pool holds it coarse (or a generated world's), else its 10 cm cells.
+    /// Both read the same 10 cm solids.
+    fn kid_open(&self, w: &World, c: usize) -> u64 {
+        if self.gen.is_some() || (self.p.sparse && !self.covered(c)) { return self.geo[c].open }
+        Levels::kid_mask(w, self.cxyz(c))
+    }
+
+    /// Each coarse cell's open children (`kid_open`) and, for each of its
+    /// faces (−x, +x, −y, +y, −z, +z), the 10 cm faces across it that air
+    /// is carried through, of `FACE16`: both children open; at the box's
+    /// sides and top, its own child open; none through the floor or to a
+    /// brick the levels don't cover (still background air, closed).
+    pub fn cell_faces(&self, w: &World) -> (Vec<u64>, Vec<[i64; 6]>) {
+        let n = self.coarse.len();
+        let masks: Vec<u64> = (0..n).map(|c| self.kid_open(w, c)).collect();
+        let nc = self.nc;
+        let bit = |l: [usize; 3]| l[0] + l[1] * R + l[2] * R * R;
+        let faces = (0..n).map(|c| {
+            let c3 = self.cxyz(c);
+            let mut f = [0i64; 6];
+            if masks[c] == 0 { return f }
+            for axis in 0..3 { for dir in [-1i64, 1] {
+                let mut q = [c3[0] as i64, c3[1] as i64, c3[2] as i64];
+                q[axis] += dir;
+                let inside = q.iter().zip(nc).all(|(&v, m)| v >= 0 && (v as usize) < m);
+                let other = if inside {
+                    match self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize) { Some(o) => Some(o), None => continue }
+                } else if axis == 2 && dir < 0 { continue } else { None };
+                let (b1, b2) = ((axis + 1) % 3, (axis + 2) % 3);
+                let mut cnt = 0;
+                for u in 0..R { for v in 0..R {
+                    let mut l = [0usize; 3];
+                    l[b1] = u;
+                    l[b2] = v;
+                    l[axis] = if dir > 0 { R - 1 } else { 0 };
+                    if masks[c] >> bit(l) & 1 == 0 { continue }
+                    let ok = match other { Some(o) => { let mut m = l; m[axis] = if dir > 0 { 0 } else { R - 1 }; masks[o] >> bit(m) & 1 == 1 }, None => true };
+                    if ok { cnt += 1 }
+                }}
+                f[axis * 2 + (dir > 0) as usize] = cnt;
+            }}
+            f
+        }).collect();
+        (masks, faces)
+    }
+
+    /// The coarse flow's open area: per level brick (an 80 cm block), each
+    /// face's count of 10 cm faces air is carried through, of `FLOW_FACES`
+    /// (its coarse cells' there, `cell_faces`), and per coarse cell whether
+    /// any child is open. One rule with `Flow`'s, from the 10 cm cells.
+    pub fn flow_areas(&self, w: &World) -> (Vec<[i64; 6]>, Vec<bool>) { let (m, f) = self.cell_faces(w); self.flow_areas_from(&m, &f) }
+
+    fn flow_areas_from(&self, masks: &[u64], faces: &[[i64; 6]]) -> (Vec<[i64; 6]>, Vec<bool>) {
+        let cell_air: Vec<bool> = masks.iter().map(|&m| m != 0).collect();
+        let area = (0..self.slots.len()).map(|s| {
+            let mut a = [0i64; 6];
+            for c in s * CC..(s + 1) * CC {
+                let c3 = self.cxyz(c);
+                for axis in 0..3 { for upper in [false, true] {
+                    if (c3[axis] % CPB == CPB - 1) != upper { continue }
+                    a[axis * 2 + upper as usize] += faces[c][axis * 2 + upper as usize];
+                }}
+            }
+            a
+        }).collect();
+        (area, cell_air)
+    }
+
+    /// The flows (velocity × open 10 cm faces, mm/s · faces) across each
+    /// uncovered 80 cm block's inner 40 cm faces, per coarse cell: its + face
+    /// along each axis where that face is inside its block (else 0).
+    ///
+    /// The flow solve balances each block by its faces' open areas, but the
+    /// 40 cm faces inside a block take velocities between the block's faces,
+    /// and where those faces' open areas differ the 40 cm cells don't
+    /// balance (as `flow::balance_block` at 10 cm). So the inner faces start
+    /// from those velocities × their open faces and are then made to
+    /// balance: each of the block's connected open cells takes its share of
+    /// the block's net outflow (by open children, the remainder to the
+    /// first), and what a cell is off is passed along a spanning tree of the
+    /// inner open faces (breadth first from the lowest cell, leaves first),
+    /// so every cell's net is exactly its share. Integers, the same for any
+    /// order of blocks. A block whose cells and faces are all open is
+    /// balanced already (its inner faces are left as they were).
+    fn gas_flows(&self, masks: &[u64], kids: &[i64], faces16: &[[i64; 6]], face_u: &impl Fn(usize, usize, i64) -> i64) -> Vec<[i64; 3]> {
+        let mut inner = vec![[0i64; 3]; self.coarse.len()];
+        for s in 0..self.slots.len() {
+            let cs: [usize; CC] = core::array::from_fn(|d| s * CC + d);
+            if self.covered(cs[0]) { continue }
+            // The block's cells by their place in it (bit x + 2y + 4z).
+            let mut at = [0usize; CC];
+            for &c in &cs { let c3 = self.cxyz(c); at[c3[0] % CPB + (c3[1] % CPB) * 2 + (c3[2] % CPB) * 4] = c }
+            let mut out = [0i64; CC];
+            let mut g = [[0i64; 3]; CC];
+            let mut wgt = [[0i64; 3]; CC];
+            let mut whole = true;
+            for d in 0..CC {
+                let c = at[d];
+                whole &= masks[c] == u64::MAX;
+                for axis in 0..3 {
+                    let bit = 1 << axis;
+                    // Its outer face along this axis.
+                    let (dir, sign) = if d & bit == 0 { (-1, -1) } else { (1, 1) };
+                    let a = faces16[c][axis * 2 + (dir > 0) as usize];
+                    whole &= a == FACE16;
+                    out[d] += sign * face_u(c, axis, dir) * a;
+                    if d & bit != 0 { continue }
+                    // Its inner + face, to cell d | bit.
+                    let a = faces16[c][axis * 2 + 1];
+                    wgt[d][axis] = a;
+                    g[d][axis] = face_u(c, axis, 1) * a;
+                    out[d] += g[d][axis];
+                    out[d | bit] -= g[d][axis];
+                }
+            }
+            if !whole {
+                let edges = |d: usize| (0..3).filter_map(move |axis| { let bit = 1 << axis; let lo = d & !bit; (wgt[lo][axis] > 0).then_some((d ^ bit, lo, axis)) });
+                let mut seen = [false; CC];
+                for root in 0..CC {
+                    if seen[root] || kids[at[root]] == 0 { continue }
+                    let (mut order, mut len) = ([0usize; CC], 1);
+                    order[0] = root;
+                    let mut parent = [(usize::MAX, 0usize, 0usize); CC];
+                    seen[root] = true;
+                    let mut i = 0;
+                    while i < len {
+                        let d = order[i];
+                        i += 1;
+                        for (e, lo, axis) in edges(d) {
+                            if seen[e] { continue }
+                            seen[e] = true;
+                            parent[e] = (d, lo, axis);
+                            order[len] = e;
+                            len += 1;
+                        }
+                    }
+                    let order = &order[..len];
+                    let net: i64 = order.iter().map(|&d| out[d]).sum();
+                    let ck: i64 = order.iter().map(|&d| kids[at[d]]).sum();
+                    let mut r = [0i64; CC];
+                    let mut given = 0i64;
+                    for &d in order { let want = net * kids[at[d]] / ck.max(1); given += want; r[d] = out[d] - want }
+                    r[root] += given - net; // the remainder to the first
+                    for &d in order.iter().skip(1).rev() {
+                        let (p, lo, axis) = parent[d];
+                        // Change d's outflow by −r[d] through its parent face.
+                        if lo == d { g[lo][axis] -= r[d] } else { g[lo][axis] += r[d] }
+                        r[p] += r[d];
+                        r[d] = 0;
+                    }
+                    debug_assert_eq!(r[root], 0, "a block's cells balance");
+                }
+            }
+            for d in 0..CC { for axis in 0..3 { if d & (1 << axis) == 0 { inner[at[d]][axis] = g[d][axis] } } }
+        }
+        inner
+    }
+
     // ───────────────────────────────────────────── a coarse step's start
 
     /// Called before each fine tick's first phase.
@@ -1281,8 +1616,10 @@ impl Levels {
             sides[c].excess /= open.max(1);
         }
         let bg = self.gen.as_ref().map(|g| (&bg_sides[..], &g.bg[..]));
-        self.flow.step(&sides, &self.coarse, bg, w.ambient, w.seed, w.tick, fine.wind_mean);
-        self.coarse_fluxes(w, &sides, &bg_sides);
+        let (masks, faces16) = self.cell_faces(w);
+        let (area, cell_air) = self.flow_areas_from(&masks, &faces16);
+        self.flow.step(&sides, &self.coarse, bg, &area, &cell_air, w.ambient, w.seed, w.tick, fine.wind_mean);
+        self.coarse_fluxes(w, &sides, &bg_sides, &masks, &faces16);
         let _ = n;
         self.write_ghosts(w, &sides);
     }
@@ -1324,7 +1661,7 @@ impl Levels {
     /// two uncovered coarse cells and between an uncovered cell and the
     /// outside; limited so each cell keeps ≥ 1/8 of each gas (9/16 beside
     /// the fine level).
-    fn coarse_fluxes(&mut self, w: &World, sides: &[CSide], bg_sides: &[CSide]) {
+    fn coarse_fluxes(&mut self, w: &World, sides: &[CSide], bg_sides: &[CSide], masks: &[u64], faces16: &[[i64; 6]]) {
         let n = self.coarse.len();
         let nc = self.nc;
         let amb = w.ambient;
@@ -1334,10 +1671,25 @@ impl Levels {
         for k in 0..GASES { outside[k] = out_cell.gas[k].0 * KIDS as i64 }
         outside[ENERGY] = out_cell.energy.0 * KIDS as i64;
         let out_side = coarse_side(&outside, CELL_VOLUME_ML * KIDS as i64, true, 0, amb);
-        let face_u = |c3: [usize; 3], axis: usize, dir: i64| -> i64 {
-            let mut p = [c3[0] as i64, c3[1] as i64, c3[2] as i64];
-            if dir < 0 { p[axis] -= 1 }
-            self.flow.cell_face(p[0], p[1], p[2], axis)
+        // Each uncovered cell's faces' velocities (−x, +x, −y, +y, −z, +z), looked up once.
+        let fu: Vec<[i64; 6]> = (0..n).map(|c| {
+            if self.covered(c) { return [0; 6] }
+            let c3 = self.cxyz(c).map(|v| v as i64);
+            core::array::from_fn(|side| { let (axis, up) = (side / 2, side % 2 == 1); let mut p = c3; if !up { p[axis] -= 1 } self.flow.cell_face(p[0], p[1], p[2], axis) })
+        }).collect();
+        let face_u = |c: usize, axis: usize, dir: i64| -> i64 { fu[c][axis * 2 + (dir > 0) as usize] };
+        let open16 = |c: usize, axis: usize, dir: i64| -> i64 { faces16[c][axis * 2 + (dir > 0) as usize] };
+        let kids: Vec<i64> = masks.iter().map(|m| m.count_ones() as i64).collect();
+        // The faces' flows: each 80 cm block's inner 40 cm faces balanced
+        // against its outer ones (`gas_flows`); outer faces, velocity × open faces.
+        let inner = self.gas_flows(masks, &kids, faces16, &face_u);
+        let flow_of = |c: usize, c3: [usize; 3], axis: usize, dir: i64| -> i64 {
+            let mut lo = c;
+            if dir < 0 {
+                // The lower face: the + face of the cell below, if in the same block.
+                if c3[axis] % CPB == 1 { let mut q = c3; q[axis] -= 1; lo = self.cidx(q[0], q[1], q[2]) } else { return face_u(c, axis, -1) * open16(c, axis, -1) }
+            } else if c3[axis] % CPB != 0 { return face_u(c, axis, 1) * open16(c, axis, 1) }
+            inner[lo][axis]
         };
         // Each uncovered cell's whole outflow share (as `outflow_share`).
         let total: Vec<u64> = (0..n).map(|c| {
@@ -1345,12 +1697,16 @@ impl Levels {
             let c3 = self.cxyz(c);
             let mut t = 0u64;
             for axis in 0..3 {
-                let (plus, minus) = (face_u(c3, axis, 1), face_u(c3, axis, -1));
-                if plus > 0 { t += share_c(plus) }
-                if minus < 0 { t += share_c(-minus) }
+                let (plus, minus) = (face_u(c, axis, 1), face_u(c, axis, -1));
+                let (fp, fm) = (flow_of(c, c3, axis, 1), flow_of(c, c3, axis, -1));
+                if fp > 0 { t += share_open(plus, fp, open16(c, axis, 1), kids[c]) }
+                if fm < 0 { t += share_open(minus, fm, open16(c, axis, -1), kids[c]) }
             }
             t
         }).collect();
+        let sides: Vec<CSide> = sides.iter().zip(&kids).map(|(s, &k)| CSide { kids: k, ..*s }).collect();
+        let bg_sides: Vec<CSide> = bg_sides.iter().zip(&kids).map(|(s, &k)| CSide { kids: k, ..*s }).collect();
+        let (sides, bg_sides) = (&sides[..], &bg_sides[..]);
         // Raw face fluxes: (lower cell or usize::MAX for outside, upper cell or MAX, flux).
         let mut faces: Vec<(usize, usize, Flux)> = Vec::new();
         for c in 0..n {
@@ -1361,19 +1717,21 @@ impl Levels {
                     let mut q = [c3[0] as i64, c3[1] as i64, c3[2] as i64];
                     q[axis] += dir;
                     let inside = q.iter().zip(nc).all(|(&v, m)| v >= 0 && (v as usize) < m);
-                    let u = face_u(c3, axis, dir);
+                    let u = face_u(c, axis, dir);
+                    let a16 = open16(c, axis, dir);
+                    let fl = flow_of(c, c3, axis, dir);
                     if inside {
                         if dir < 0 { continue } // each inside face once, from its lower cell
                         // A brick the levels don't cover: still background air, closed.
                         let Some(nn) = self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize) else { continue };
                         if self.covered(nn) { continue } // the fine level's
-                        let mut f = coarse_face(&self.coarse[c], &sides[c], &self.coarse[nn], &sides[nn], u, axis, total[c], total[nn], 0, amb, gen);
+                        let mut f = coarse_face(&self.coarse[c], &sides[c], &self.coarse[nn], &sides[nn], u, axis, a16, fl, total[c], total[nn], 0, amb, gen);
                         // A generated world: what the face would move between
                         // the two cells' background air is the climate's own
                         // steady exchange (moist ground's vapour, the lapse
                         // rate), not counted: background air stays background.
                         if let Some(g) = self.gen.as_ref() {
-                            let b = coarse_face(&g.bg[c], &bg_sides[c], &g.bg[nn], &bg_sides[nn], u, axis, total[c], total[nn], 0, amb, gen);
+                            let b = coarse_face(&g.bg[c], &bg_sides[c], &g.bg[nn], &bg_sides[nn], u, axis, a16, fl, total[c], total[nn], 0, amb, gen);
                             for k in 0..GASES { f.gas[k] -= b.gas[k] }
                             f.energy -= b.energy;
                             f.carried -= b.carried;
@@ -1383,13 +1741,13 @@ impl Levels {
                         // The box's edge: outside the top, or a side next to open air; the floor is closed.
                         let floor = axis == 2 && dir < 0;
                         let top = axis == 2 && dir > 0;
-                        if !(top || (!floor && sides[c].permeable)) { continue }
-                        let mut f = if dir > 0 { coarse_face(&self.coarse[c], &sides[c], &outside, &out_side, u, axis, total[c], 0, 1, amb, gen) } else { coarse_face(&outside, &out_side, &self.coarse[c], &sides[c], u, axis, 0, total[c], -1, amb, gen) };
+                        if floor || (!top && a16 == 0) { continue }
+                        let mut f = if dir > 0 { coarse_face(&self.coarse[c], &sides[c], &outside, &out_side, u, axis, a16, fl, total[c], 0, 1, amb, gen) } else { coarse_face(&outside, &out_side, &self.coarse[c], &sides[c], u, axis, a16, fl, 0, total[c], -1, amb, gen) };
                         // A generated world: beyond the box is more of the
                         // world, at the background; its steady exchange with
                         // the cell's background air isn't counted either.
                         if let Some(g) = self.gen.as_ref() {
-                            let b = if dir > 0 { coarse_face(&g.bg[c], &bg_sides[c], &outside, &out_side, u, axis, total[c], 0, 1, amb, gen) } else { coarse_face(&outside, &out_side, &g.bg[c], &bg_sides[c], u, axis, 0, total[c], -1, amb, gen) };
+                            let b = if dir > 0 { coarse_face(&g.bg[c], &bg_sides[c], &outside, &out_side, u, axis, a16, fl, total[c], 0, 1, amb, gen) } else { coarse_face(&outside, &out_side, &g.bg[c], &bg_sides[c], u, axis, a16, fl, 0, total[c], -1, amb, gen) };
                             for k in 0..GASES { f.gas[k] -= b.gas[k] }
                             f.energy -= b.energy;
                             f.carried -= b.carried;
@@ -1543,7 +1901,13 @@ impl Levels {
     /// Carrying with the level edge (as `transport::advect`).
     pub fn advect(&mut self, w: &mut World, vel: &dyn FaceVelocity, steps: i64) {
         let cv = transport::CellVelocity::new(w, vel);
-        let mut total = transport::advect_totals(w, &cv, steps);
+        self.advect_cv(w, &cv, steps)
+    }
+
+    /// [`Levels::advect`] with the cells' face velocities already gathered.
+    pub fn advect_cv(&mut self, w: &mut World, cv: &transport::CellVelocity, steps: i64) {
+        let cv: &transport::CellVelocity = cv;
+        let mut total = transport::advect_totals(w, cv, steps);
         let outside_t = w.outside_air.gas_temperature();
         for _ in 0..steps {
             let air = transport::advect_air(w);
@@ -1553,7 +1917,7 @@ impl Levels {
                 for e in &self.edges {
                     let (fi, gi) = (e.fine as usize, e.ghost as usize);
                     if !air[fi].permeable || !air[gi].permeable { continue }
-                    let u = transport::signed_face_velocity(w, &cv, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64);
+                    let u = transport::signed_face_velocity(w, cv, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64);
                     // Air leaves the ghost toward the fine cell.
                     if !((e.dir > 0 && u < 0) || (e.dir < 0 && u > 0)) { continue }
                     let o = out.entry(e.ghost).or_insert((0, e.c));
@@ -1578,13 +1942,13 @@ impl Levels {
             for idx in self.order(self.edges.len()) {
                 let e = self.edges[idx];
                 if !air[e.fine as usize].permeable { continue }
-                let Some((f, edge)) = transport::advect_face(w, &cv, &total, &air, steps, outside_t, e.fine as usize, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64) else { continue };
+                let Some((f, edge)) = transport::advect_face(w, cv, &total, &air, steps, outside_t, e.fine as usize, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64) else { continue };
                 debug_assert!(!edge);
                 let mut d = Cell::default();
                 transport::carry_apply(&mut d, &f, e.dir as i64);
                 booked.push((e.c as usize, d));
             }
-            transport::advect_substep(w, &cv, steps, &total, &air);
+            transport::advect_substep(w, cv, steps, &total, &air);
             for (c, d) in booked { self.book(c, &d) }
         }
     }
@@ -2050,6 +2414,14 @@ impl Levels {
         for &c in &cells { h.u64(self.last_t[c] as u64) }
         for &b in &bricks { for a in self.flow.vel[b] { h.u64(a as u64) } }
         for &b in &bricks { h.u64(self.flow.pressure[b] as u64) }
+        // What the coarse flow's derived data was worked out from (at the
+        // coarse step's start: until the next, the shut box sides and the
+        // exposure a window reads are from it).
+        let key = &self.flow.exposure.key;
+        if key.0.len() == self.flow.slots.len() && !key.0.is_empty() {
+            h.u64(1);
+            for &b in &bricks { h.u64(key.0[b] as u64); for a in key.1[b] { h.u64(a as u64) } }
+        }
         // A generated world: which bricks the levels cover.
         if self.gen.is_some() {
             h.u64(bricks.len() as u64);
@@ -2064,6 +2436,34 @@ impl Levels {
     }
 
     // ───────────────────────────────────────────── checkpoints
+
+    /// What the coarse flow's derived data was last worked out from (each
+    /// block's openness and open areas, at the coarse step's start), as
+    /// bytes, in brick order: none before the first coarse step.
+    pub fn export_flow_key(&self, out: &mut Vec<u8>) {
+        let key = &self.flow.exposure.key;
+        let n = if key.0.len() == self.flow.slots.len() { key.0.len() } else { 0 };
+        out.extend_from_slice(&(n as u64).to_le_bytes());
+        if n == 0 { return }
+        for b in self.brick_order() { out.push(key.0[b] as u8); for a in key.1[b] { out.push(a as u8) } }
+    }
+
+    /// The coarse flow's derived data from [`Levels::export_flow_key`]'s
+    /// bytes, worked out as it was (the same shut box sides, exposure and
+    /// coarse correction as before the save). The bytes it read.
+    pub fn import_flow_key(&mut self, bytes: &[u8]) -> usize {
+        let n = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+        if n == 0 { return 8 }
+        assert_eq!(n, self.flow.slots.len(), "the coarse flow's blocks as saved");
+        let (mut open, mut area) = (vec![false; n], vec![[0i64; 6]; n]);
+        for (k, b) in self.brick_order().into_iter().enumerate() {
+            let r = &bytes[8 + k * 7..8 + k * 7 + 7];
+            open[b] = r[0] != 0;
+            for a in 0..6 { area[b][a] = r[1 + a] as i64 }
+        }
+        self.flow.derive(&open, &area);
+        8 + n * 7
+    }
 
     /// The level state as bytes (appended to a checkpoint).
     pub fn export(&self, out: &mut Vec<u8>) {
@@ -2143,7 +2543,9 @@ impl Levels {
             let n = get() as usize;
             lv.windows = (0..n).map(|_| { let mut win = [[0i32; 3]; 2]; for k in win.iter_mut().flatten() { *k = get() as i32 } win }).collect();
             lv.geo = vec![Geo::default(); lv.coarse.len()];
-            for &c in &corder { lv.geo[c] = Geo { room: get(), permeable: get() != 0, drag: get(), fuel: get() != 0 } }
+            for &c in &corder { lv.geo[c] = Geo { room: get(), permeable: get() != 0, drag: get(), fuel: get() != 0, open: 0 } }
+            // (Which children are open: from the kept solids, as saved.)
+            for &c in &corder { lv.geo[c].open = Levels::kid_mask(w, lv.cxyz(c)) }
         }
         // Derived: the edge, and (mid-step) the ghosts as the world holds them.
         lv.find_edges(w);
@@ -2369,7 +2771,7 @@ impl Levels {
         if flow.edge.is_some() && wins == self.windows { return false }
         let fr = crate::flow::FR;
         let (wind, wind_mean) = (flow.wind, flow.wind_mean);
-        let mut first = core::mem::replace(flow, crate::flow::Flow { cx: 0, cy: 0, cz: 0, vel: Vec::new(), wind, wind_mean, pressure: Vec::new(), edge: None });
+        let mut first = core::mem::replace(flow, crate::flow::Flow { cx: 0, cy: 0, cz: 0, vel: Vec::new(), wind, wind_mean, pressure: Vec::new(), edge: None, exposure: Default::default(), agg: Default::default() });
         let mut olds: Vec<crate::flow::Flow> = first.edge.as_mut().map(|e| core::mem::take(&mut e.others)).unwrap_or_default();
         olds.insert(0, first);
         let old_wins = if olds[0].edge.is_some() { self.windows.clone() } else { Vec::new() };
@@ -2405,13 +2807,13 @@ impl Levels {
                     },
                 }
             }}}
-            flows.push(crate::flow::Flow { cx, cy, cz, vel, wind, wind_mean, pressure, edge: Some(Box::new(edge)) });
+            flows.push(crate::flow::Flow { cx, cy, cz, vel, wind, wind_mean, pressure, edge: Some(Box::new(edge)), exposure: Default::default(), agg: Default::default() });
             let kept = old_wins.iter().position(|o| o == win).and_then(|j| old_lights.get_mut(j).and_then(|l| l.take()));
             new_lights.push(kept.unwrap_or_else(|| { let mut l = crate::rad::Light::new(dims[0] * dims[1] * dims[2]); l.record_bands = bands; l }));
         }
         if flows.is_empty() {
             let edge = crate::flow::FlowEdge { origin: [0; 3], domain: [true; 6], coarse: self.flow.clone(), others: Vec::new() };
-            flows.push(crate::flow::Flow { cx: 0, cy: 0, cz: 0, vel: Vec::new(), wind, wind_mean, pressure: Vec::new(), edge: Some(Box::new(edge)) });
+            flows.push(crate::flow::Flow { cx: 0, cy: 0, cz: 0, vel: Vec::new(), wind, wind_mean, pressure: Vec::new(), edge: Some(Box::new(edge)), exposure: Default::default(), agg: Default::default() });
             new_lights.push(crate::rad::Light::new(0));
         }
         let mut it = flows.into_iter();
@@ -2727,7 +3129,7 @@ impl Levels {
         let nc = [w.nx / R, w.ny / R, w.nz / R];
         assert!(w.nx <= 1 << 16 && w.ny <= 1 << 16 && w.nz <= 1 << 16, "a box at most 65 536 cells along each axis (commands and the level edge hold u16 coordinates)");
         let slots = Slots::sparse(nb);
-        let flow = CoarseFlow { n: nb, vel: Vec::new(), pressure: Vec::new(), wind: [0, 0], slots: std::sync::Arc::new(slots.clone()) };
+        let flow = CoarseFlow { n: nb, vel: Vec::new(), pressure: Vec::new(), wind: [0, 0], slots: std::sync::Arc::new(slots.clone()), exposure: CoarseExposure::default() };
         let lv = Levels {
             slots, gen: Some(Box::default()), to_climate: 0, rose: Vec::new(),
             p, nc, nb, coarse: Vec::new(), is_coarse: Vec::new(), age: Vec::new(), last_t: Vec::new(),
@@ -2777,7 +3179,7 @@ impl Levels {
         let g = w.gen.as_ref().expect("a generated world");
         let subs = &w.subs;
         let z0 = g.corner[2] as i64 * B as i64;
-        let (mut f, mut geo) = ([0i64; NF], Geo { room: 0, permeable: true, drag: 0, fuel: false });
+        let (mut f, mut geo) = ([0i64; NF], Geo { room: 0, permeable: true, drag: 0, fuel: false, open: 0 });
         for k in 0..KIDS {
             let p = kid_xyz(c3, k);
             let cell = crate::world::kept_of(w.get(p[0], p[1], p[2]));
@@ -2786,6 +3188,7 @@ impl Levels {
             f[ENERGY] += q.energy.0;
             geo.room += cell.gas_volume_ml(subs);
             geo.permeable &= cell.permeable(subs);
+            geo.open |= (transport::carries(&cell, subs) as u64) << k;
             geo.drag += crate::flow::bed_drag(&cell, subs);
             geo.fuel |= cell.solid[VOLATILE].0 > 0 || cell.solid[CHAR].0 > 0;
         }

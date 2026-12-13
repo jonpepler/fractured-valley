@@ -6,7 +6,7 @@ use crate::structure;
 use crate::flow::Flow;
 use crate::ledger::{Books, Totals};
 use crate::rad::{self, Light, Radiation, Sky};
-use crate::transport::{advect, advect_steps, diffuse};
+use crate::transport::{advect_steps, diffuse};
 use crate::units::*;
 use crate::world::World;
 
@@ -295,11 +295,13 @@ impl Sim {
             None => self.flow.step(w),
         });
         // As few carrying sub-steps as the flow allows this tick (CFL).
-        timed!(self, 2, {
-            let steps = advect_steps(w, &self.flow, self.advect_steps);
-            match self.advect_hook.as_mut() {
-                Some(h) => h(w, &self.flow, steps),
-                None => advect(w, &self.flow, steps),
+        timed!(self, 2, match self.advect_hook.as_mut() {
+            Some(h) => { let steps = advect_steps(w, &self.flow, self.advect_steps); h(w, &self.flow, steps) }
+            None => {
+                // (The cells' face velocities gathered once, for the sub-step count and the carrying.)
+                let cv = crate::transport::CellVelocity::new(w, &self.flow);
+                let steps = crate::transport::advect_steps_cv(w, &cv, self.advect_steps);
+                crate::transport::advect_cv(w, &cv, steps)
             }
         });
         timed!(self, 3, match self.react_hook.as_mut() {
@@ -374,8 +376,14 @@ impl Sim {
         timed!(self, 0, match self.level_hook.as_mut() { Some(h) => h.diffuse(&mut lv, w, &self.flow), None => lv.diffuse(w, &self.flow) });
         timed!(self, 1, if sparse { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_windows(wr, |x, y, z| l.window_cell(wr, x, y, z)) } else { self.flow.step(w) });
         timed!(self, 2, {
-            let steps = advect_steps(w, &self.flow, self.advect_steps);
-            match self.level_hook.as_mut() { Some(h) => h.advect(&mut lv, w, &self.flow, steps), None => lv.advect(w, &self.flow, steps) }
+            match self.level_hook.as_mut() {
+                Some(h) => { let steps = advect_steps(w, &self.flow, self.advect_steps); h.advect(&mut lv, w, &self.flow, steps) }
+                None => {
+                    let cv = crate::transport::CellVelocity::new(w, &self.flow);
+                    let steps = crate::transport::advect_steps_cv(w, &cv, self.advect_steps);
+                    lv.advect_cv(w, &cv, steps)
+                }
+            }
         });
         timed!(self, 3, chem::react_in(w, &self.flow));
         if let Some(f) = self.flames.as_mut() {

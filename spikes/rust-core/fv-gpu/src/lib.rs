@@ -37,7 +37,7 @@ pub fn constants() -> String {
         sh.join(", "), Gas::Vapour as usize, i32c(LATENT_HEAT_VAPOUR.0), i32c(TICK.0), i32c(CELL_MM),
         i32c(FLAME_LEAN_PERMILLE), i32c(FLAME_CONTACT), i32c(FLAME_FACE_G), i32c(FILM),
         i32c(STILL_MIX_UL), i32c(TURBULENT_MIX_NL_PER_MM_S), i32c(MIX_QUANTUM_UL), i32c(SEEP_DIVISOR), i32c(ENTRAINMENT_PERMILLE),
-    )
+    ) + &format!("const C_KEEP_INDOORS: i32 = {};\n", i32c(fv_core::flow::KEEP_INDOORS))
 }
 
 pub const CELL_WORDS: usize = 20;
@@ -91,6 +91,9 @@ fn params(w: &World) -> [u32; 16] {
 /// (cell index order), then the faces on the box's lower edges (as
 /// `transport::Faces`).
 pub fn velocities(w: &World, vel: &dyn FaceVelocity) -> Vec<i32> {
+    // (A flow's faces as carrying reads them: balanced inside partly open blocks.)
+    let cv = fv_core::transport::CellVelocity::new(w, vel);
+    let vel: &dyn FaceVelocity = &cv;
     let (nx, ny, nz) = (w.nx, w.ny, w.nz);
     let n = w.cells.len();
     let c = |v: i64| i32::try_from(v).expect("face velocity fits in i32");

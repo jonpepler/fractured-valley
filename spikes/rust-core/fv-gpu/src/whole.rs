@@ -119,6 +119,7 @@ impl GpuTick {
         let tb = if self.resident { 0 } else { sw };
         let fl = tb + tw;
         let fg = fl + 5 * nb;
+        self.pool.prepare_agg(w, flow, start);
         let (items, out) = self.pool.tick_items(w, flow, max_steps, start, fl);
         self.rad.write_params(w, mask, Some(out));
         let mut back = Vec::new();

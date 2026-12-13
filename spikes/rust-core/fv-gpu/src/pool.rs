@@ -105,11 +105,20 @@ const ROUND_BATCH: u32 = 16;
 const CTL_FLAGS: usize = 1024;
 
 /// The pool as the GPU holds it, built from the dense world.
+/// Where the coarse correction's scratch starts in the face scratch, words per block.
+const AGG_SCRATCH: usize = 43;
+
 pub struct PoolDiffusion {
+    /// The pressure solve's coarse correction: where its hierarchy sits in
+    /// the table (`Aggregates::to_words`), its room, and the open-cell masks
+    /// it was built from.
+    agg_base: usize,
+    agg_words: usize,
+    agg_key: Vec<u32>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_info: wgpu::AdapterInfo,
-    pipelines: [wgpu::ComputePipeline; 29],
+    pipelines: [wgpu::ComputePipeline; 40],
     bind_group: wgpu::BindGroup,
     /// Every job's parameter blocks (bindings 0, 9 and 10, dynamic offsets).
     jobs: wgpu::Buffer,
@@ -193,13 +202,18 @@ impl PoolDiffusion {
         let state = buf("state", 2 * copy_words + cells * SOLID_WORDS, U::STORAGE | U::COPY_DST | U::COPY_SRC);
         let sides_b = buf("sides", cells * SIDE_WORDS, U::STORAGE | U::COPY_DST);
         let vel = buf("vel", slots * 3 * (BRICK_CELLS + 64), U::STORAGE | U::COPY_DST);
-        let table = buf("table", Self::table_words(w, slots, &slot_of).0.len(), U::STORAGE | U::COPY_DST);
+        // The table, then the coarse correction's hierarchy (`Aggregates::to_words`).
+        let table_len = Self::table_words(w, slots, &slot_of).0.len();
+        let agg_words = 96 * (cells / 8) + 64;
+        let table = buf("table", table_len + agg_words, U::STORAGE | U::COPY_DST);
         // Atomic scratch for the flame patches: 6 words a cell.
         // Then the control words: round flags and the carrying sub-steps.
         let aux = buf("acc", cells * 6 + CTL_FLAGS + 1, U::STORAGE | U::COPY_DST | U::COPY_SRC);
         let lim = buf("limits", cells * 2, U::STORAGE | U::COPY_SRC);
-        // The face scratch also holds the flow's block arrays (25 words per block).
-        let flow_words = w.cells.len() / 8 * 25;
+        // The face scratch also holds the flow's block arrays (41 words per
+        // block), each block's residual (2) and the coarse correction's
+        // levels (x, b, r: at most 18 words per block over three levels).
+        let flow_words = w.cells.len() / 8 * (AGG_SCRATCH + 18);
         // The tallies, then one word flagging a gas mass out of the compact range.
         let tallies = buf("tallies", slots * 8 * 16 + 1, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let faces = buf("faces", (if mode == Mode::Scratch { slots * FACES_PER_SLOT * crate::FLUX_WORDS } else { crate::FLUX_WORDS }).max(flow_words), U::STORAGE | U::COPY_DST | U::COPY_SRC);
@@ -210,24 +224,26 @@ impl PoolDiffusion {
         let all = [&jobs, &state, &sides_b, &vel, &table, &lim, &tallies, &faces, &aux, &jobs, &jobs];
         // One layout for every kernel: binding 0 uniform, the rest storage
         // (read-only: sides, velocities, table).
+        let uni = |b: u32| b == 0 || b >= 9;
         let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..11u32).map(|b| wgpu::BindGroupLayoutEntry {
             binding: b, visibility: wgpu::ShaderStages::COMPUTE, count: None,
             ty: wgpu::BindingType::Buffer {
-                ty: if b == 0 || b >= 9 { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: b == 4 } },
-                has_dynamic_offset: b == 0 || b >= 9, min_binding_size: if b == 0 || b >= 9 { std::num::NonZeroU64::new(64) } else { None },
+                ty: if uni(b) { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: b == 4 } },
+                has_dynamic_offset: uni(b), min_binding_size: if uni(b) { std::num::NonZeroU64::new(64) } else { None },
             },
         }).collect();
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pool"), entries: &entries });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pool"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
         let names = ["limits_pass", "apply_pass", "faces_scratch", "limits_scratch", "apply_scratch", "carry_prepare", "carry_apply", "carry_prepare2", "carry_faces", "carry_apply2", "react_main",
             "flow_gather", "flow_carried", "flow_forced", "flow_div", "flow_pressure", "flow_project", "sides_main", "reach_init", "reach_round", "brick_hash_main",
-            "label_init", "label_round", "release_sum", "dstar_root", "eddy_scale", "flow_vel", "cfl_steps", "fill_settle"];
+            "label_init", "label_round", "release_sum", "dstar_root", "eddy_scale", "flow_vel", "cfl_steps", "fill_settle", "flow_mask", "flow_area", "flow_balance", "flow_expose_init", "flow_expose_round",
+            "agg_r0", "agg_restrict", "agg_sor", "agg_resid", "agg_prolong", "agg_apply"];
         let pipelines = names.map(|e| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&layout), module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: None }));
-        let bge: Vec<wgpu::BindGroupEntry> = (0..11).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: if b == 0 || b >= 9 {
+        let bge: Vec<wgpu::BindGroupEntry> = (0..11).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: if uni(b as u32) {
             wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: all[b], offset: 0, size: std::num::NonZeroU64::new(64) })
         } else { all[b].as_entire_binding() } }).collect();
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pool"), layout: &bgl, entries: &bge });
-        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, jobs, flow_in, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS };
+        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, jobs, flow_in, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS, agg_base: table_len, agg_words, agg_key: Vec::new() };
         p.write_table(w);
         Ok(p)
     }
@@ -351,6 +367,9 @@ impl PoolDiffusion {
     /// Face velocities: each cell's three + faces, then each slot's lower
     /// boundary faces (read only where no brick lies below).
     fn pack_vel(&self, w: &World, vel: &dyn FaceVelocity) -> Vec<i32> {
+        // (A flow's faces as carrying reads them: balanced inside partly open blocks.)
+        let cv = fv_core::transport::CellVelocity::new(w, vel);
+        let vel: &dyn FaceVelocity = &cv;
         let mut vv = vec![0i32; self.slots * 3 * (BRICK_CELLS + 64)];
         let vlow = self.slots * 3 * BRICK_CELLS;
         let c32 = |v: i64| i32::try_from(v).expect("face velocity fits in i32");
@@ -765,6 +784,7 @@ impl PoolDiffusion {
             Some((tick, copy)) if tick == w.tick => copy,
             _ => { self.upload(w, &mut t); self.resident = Some((w.tick, 0)); 0 }
         };
+        self.prepare_agg(w, flow, cur);
         let t0 = Instant::now();
         let mut items = Vec::new();
         self.flow_items(w, flow, cur, &mut items);
@@ -801,6 +821,26 @@ impl PoolDiffusion {
         self.queue.write_buffer(&self.flow_in, (3 * nb * 4) as u64, bytemuck::cast_slice(&flow.pressure));
     }
 
+    /// The coarse correction's hierarchy for this tick: the blocks' open
+    /// cells from state copy `cur` (read back), and, if they changed, the
+    /// hierarchy rebuilt from them as `Flow::step` builds it and uploaded.
+    pub(crate) fn prepare_agg(&mut self, w: &World, flow: &fv_core::flow::Flow, cur: u32) {
+        let nb = flow.vel.len();
+        let p = self.params(w, cur, 1, false);
+        let items = [Item::Run(Job { k: 29, p, rp: self.rp, fp: Self::flow_params(w, flow, 0), groups: ((nb as u32).div_ceil(64), 1) }), Item::Copy(Buf::Faces, 14 * nb, Buf::Read, 0, nb)];
+        self.submit(&items);
+        self.wait();
+        let masks = self.read_words(nb);
+        if masks == self.agg_key { return }
+        let m64: Vec<u64> = masks.iter().map(|&m| m as u64).collect();
+        let agg = fv_core::flow::aggregates_of(&m64, [flow.cx, flow.cy, flow.cz]);
+        assert!(AGG_SCRATCH * nb + agg.scratch_words() <= nb * (AGG_SCRATCH + 18), "the coarse correction's scratch fits");
+        let words = agg.to_words((AGG_SCRATCH * nb) as u32);
+        assert!(words.len() <= self.agg_words, "the coarse correction's hierarchy fits");
+        self.queue.write_buffer(&self.table, (self.agg_base * 4) as u64, bytemuck::cast_slice(&words));
+        self.agg_key = masks;
+    }
+
     /// One tick of the flow as items, reading state copy `cur`: the wind and
     /// its gusts (set in `flow`, as Flow::step does), the block arrays into
     /// the face scratch, then gather, carried, forced, div, the pressure
@@ -814,13 +854,37 @@ impl PoolDiffusion {
         items.push(Item::Copy(Buf::FlowIn, 0, Buf::Faces, 0, 3 * nb));
         items.push(Item::Copy(Buf::FlowIn, 3 * nb, Buf::Faces, 21 * nb, 2 * nb));
         let p = self.params(w, cur, 1, false);
+        // Gather, the open areas, carried, forced, div, the red-black
+        // pressure rounds (each half a colour, in place), project, and the
+        // balanced inner faces.
         let rounds = fv_core::flow::PRESSURE_ROUNDS as u32;
-        assert!(rounds % 2 == 0, "the pressure ping-pong must end in o_p(0)");
-        let mut jobs: Vec<(usize, u32)> = vec![(11, 0), (12, 0), (13, 0), (14, 0)];
-        for r in 0..rounds { jobs.push((15, r % 2)) }
-        jobs.push((16, 0));
+        // (Exposure: its sources, then the search in an even number of
+        // rounds, ending in o_dist(0); recomputed each tick here, the same
+        // as the CPU's cached copy, which depends only on the open cells.)
+        let mut jobs: Vec<(usize, u32, u32)> = vec![(11, 0, 0), (30, 0, 0), (32, 0, 0)];
+        let er = (fv_core::flow::EXPOSE_REACH as u32).next_multiple_of(2);
+        for r in 0..er { jobs.push((33, r % 2, 0)) }
+        jobs.extend([(12, 0, 0), (13, 0, 0), (14, 0, 0)]);
+        for r in 0..2 * rounds { jobs.push((15, r % 2, 0)) }
+        // The coarse correction (`Aggregates::correct`): the blocks'
+        // residuals, a V-cycle down and up the levels, the correction added,
+        // then a round of smoothing.
+        let levels = fv_core::flow::AGG_LEVELS as u32;
+        let sor = |jobs: &mut Vec<(usize, u32, u32)>, l: u32, n: u32| for r in 0..2 * n { jobs.push((36, r % 2, l)) };
+        jobs.push((34, 0, 0));
+        for l in 0..levels {
+            jobs.push((35, 0, l));
+            if l + 1 == levels { sor(&mut jobs, l, fv_core::flow::AGG_COARSEST_ROUNDS as u32); break }
+            sor(&mut jobs, l, 1);
+            jobs.push((37, 0, l));
+        }
+        for l in (1..levels).rev() { jobs.push((38, 0, l)); sor(&mut jobs, l - 1, 1) }
+        jobs.push((39, 0, 0));
+        jobs.extend([(15, 0, 0), (15, 1, 0)]);
+        jobs.push((16, 0, 0));
+        jobs.push((31, 0, 0));
         let groups = ((nb as u32).div_ceil(64), 1);
-        for (k, p_in) in jobs { items.push(Item::Run(Job { k, p, rp: self.rp, fp: Self::flow_params(w, flow, p_in), groups })) }
+        for (k, p_in, l) in jobs { let mut fp = Self::flow_params(w, flow, p_in); fp[14] = l; fp[15] = self.agg_base as u32; items.push(Item::Run(Job { k, p, rp: self.rp, fp, groups })) }
         self.fp = Self::flow_params(w, flow, 0);
     }
 
@@ -883,6 +947,10 @@ impl PoolDiffusion {
         self.upload_flow(flow);
         self.fp = Self::flow_params(w, flow, 0);
         items.push(Item::Copy(Buf::FlowIn, 0, Buf::Faces, 3 * nb, 3 * nb));
+        items.push(Item::Copy(Buf::FlowIn, 3 * nb, Buf::Faces, 21 * nb, 2 * nb));
+        // (Its inner faces against the cells as they are now.)
+        let groups = ((nb as u32).div_ceil(64), 1);
+        for k in [29, 31] { items.push(Item::Run(Job { k, p: self.params(w, start, 1, false), rp: self.rp, fp: self.fp, groups })) }
         items.push(Item::Run(self.job(26, self.params(w, start, 1, false))));
         // Diffusion: the flame reach, each cell's side, then faces, limiters, apply (start → the other copy).
         self.reach_items(w, start, 0, &mut items);
@@ -931,6 +999,7 @@ impl PoolDiffusion {
         let nb = flow.vel.len();
         let tb = self.copy_words + self.slots * BRICK_CELLS * SOLID_WORDS;
         let fl = tb + self.slots * 8 * 16 + 1;
+        self.prepare_agg(w, flow, 0);
         let (mut items, out) = self.tick_items(w, flow, max_steps, 0, fl);
         // Read back: the state, the solid group, the tallies, the flow, then each fill's last flag.
         items.push(Item::Copy(Buf::State, out as usize * self.copy_words, Buf::Read, 0, self.copy_words));

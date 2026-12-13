@@ -1,0 +1,387 @@
+//! Air in a box with nothing in it that makes or takes gas stays at its
+//! background density under a breeze (issue #36), at 10 cm and on the
+//! coarse level: a uniform wind through an empty box, and a breeze over a
+//! stone floor (one not on the flow's 20 cm blocks) and a sharp ramp.
+//!
+//! Interim gate: while the wind blows, N₂ in every open cell stays within
+//! 2 % of its background, and within 0.2 % on average over the open cells
+//! (a breeze's own pressure, ρv²/2, is ~10⁻⁶ of it). The books stay exact
+//! and nothing goes negative. A 5 m/s wind is measured and logged only
+//! (its gate is #36b's).
+//!
+//! `cargo test --release -p fv-core --test drift -- --nocapture` prints the measurements.
+
+use fv_core::cell::Cell;
+use fv_core::levels::{Params, R};
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::world::World;
+
+const N2: usize = Gas::Nitrogen as usize;
+const NX: usize = 64;
+const NY: usize = 16;
+const NZ: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ground {
+    /// Nothing: air from the floor up.
+    Empty,
+    /// Stone below z = 5 (the first open cells share a 20 cm block with stone).
+    Floor,
+    /// Stone below z = 5, rising at 45° from x = 16 to a shelf at z = 17.
+    Ramp,
+}
+
+/// Stone up to (not including) this height at column x.
+fn ground_h(g: Ground, x: usize) -> usize {
+    match g {
+        Ground::Empty => 0,
+        Ground::Floor => 5,
+        Ground::Ramp => 5 + x.saturating_sub(16).min(12),
+    }
+}
+
+/// A 6.4 × 1.6 × 3.2 m box at 15 °C at night, wind `wind` mm/s at its sides.
+fn scene(g: Ground, wind: [i64; 2]) -> Sim { scene_wide(g, wind, NY) }
+
+/// [`scene`], `ny` cells wide.
+fn scene_wide(g: Ground, wind: [i64; 2], ny: usize) -> Sim {
+    let mut w = World::new(NX, ny, NZ, 3, celsius(15));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 0, celsius(15), &subs);
+    for z in 0..NZ { for y in 0..ny { for x in 0..NX { if z < ground_h(g, x) { w.set(x, y, z, stone) } } } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    sim.flow.wind_mean = wind;
+    sim.books = fv_core::ledger::Books::open(&sim.world);
+    sim
+}
+
+/// Max and mean |N₂ − background| / background (%) over the open 10 cm
+/// cells (a whole cell of gas room), and whether any gas is negative.
+fn fine_drift(sim: &Sim) -> (f64, f64, bool) {
+    let w = &sim.world;
+    let bg = FRESH_AIR[N2].0 as f64;
+    let (mut mx, mut sum, mut n, mut neg) = (0f64, 0f64, 0f64, false);
+    for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+        let c = w.get(x, y, z);
+        neg |= c.gas.iter().any(|m| m.0 < 0);
+        if !(c.permeable(&w.subs) && c.gas_volume_ml(&w.subs) == CELL_VOLUME_ML) { continue }
+        let d = (c.gas[N2].0 as f64 - bg).abs() / bg * 100.0;
+        mx = mx.max(d);
+        sum += d;
+        n += 1.0;
+    }}}
+    (mx, sum / n.max(1.0), neg)
+}
+
+/// The same over the coarse level's open 40 cm cells (64 open children).
+fn coarse_drift(sim: &Sim) -> (f64, f64, bool) {
+    let lv = sim.levels.as_ref().unwrap();
+    let w = &sim.world;
+    let bg = (FRESH_AIR[N2].0 * (R * R * R) as i64) as f64;
+    let (mut mx, mut sum, mut n, mut neg) = (0f64, 0f64, 0f64, false);
+    for c in 0..lv.coarse.len() {
+        neg |= lv.coarse[c][..GASES].iter().any(|&m| m < 0);
+        let c3 = lv.cxyz(c);
+        let room: i64 = (0..R * R * R).map(|k| w.get(c3[0] * R + k % R, c3[1] * R + k / R % R, c3[2] * R + k / (R * R)).gas_volume_ml(&w.subs)).sum();
+        if room != CELL_VOLUME_ML * (R * R * R) as i64 { continue }
+        let d = (lv.coarse[c][N2] as f64 - bg).abs() / bg * 100.0;
+        mx = mx.max(d);
+        sum += d;
+        n += 1.0;
+    }
+    (mx, sum / n.max(1.0), neg)
+}
+
+/// Worst max and worst mean drift (%) over `ticks` ticks, at 10 cm or with
+/// every brick coarse; checks the books stay exact and nothing goes negative.
+fn run(label: &str, g: Ground, wind: [i64; 2], ticks: u64, coarse: bool) -> (f64, f64) {
+    let mut sim = scene(g, wind);
+    if coarse {
+        let n = sim.world.bricks();
+        sim.enable_levels(Params { regrid_every: 0, ..Params::default() }, &vec![true; n]);
+    }
+    let (mut worst, mut worst_mean, mut at) = (0f64, 0f64, 0);
+    for t in 1..=ticks {
+        sim.step();
+        let (mx, mean, neg) = if coarse { coarse_drift(&sim) } else { fine_drift(&sim) };
+        assert!(!neg, "{label}: negative gas at tick {t}");
+        if mx > worst { worst = mx; at = t }
+        worst_mean = worst_mean.max(mean);
+    }
+    assert_eq!(sim.mass_gap(), 0, "{label}: mass books");
+    assert_eq!(sim.energy_gap(), 0, "{label}: energy books");
+    eprintln!("{label}: {ticks} ticks, worst max {worst:.4} % (tick {at}), worst mean {worst_mean:.4} %");
+    (worst, worst_mean)
+}
+
+fn gate(label: &str, g: Ground, ticks: u64) {
+    for coarse in [false, true] {
+        let l = format!("{label} ({})", if coarse { "40 cm" } else { "10 cm" });
+        let (mx, mean) = run(&l, g, [500, 120], ticks, coarse);
+        assert!(mx <= 2.0, "{l}: max {mx:.4} % over the interim gate of 2 %");
+        assert!(mean <= 0.2, "{l}: mean {mean:.4} % over the interim gate of 0.2 %");
+    }
+}
+
+#[test]
+fn a_uniform_wind_through_an_empty_box_stays_at_background() { gate("empty box, 0.5 m/s", Ground::Empty, 300) }
+
+#[test]
+fn a_breeze_over_a_floor_off_the_flow_blocks_stays_at_background() { gate("floor at z5, 0.5 m/s", Ground::Floor, 150) }
+
+#[test]
+fn a_breeze_over_a_sharp_ramp_stays_at_background() { gate("45° ramp, 0.5 m/s", Ground::Ramp, 150) }
+
+/// Where a room's door is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Door { None, Windward, Side, Hole }
+
+/// A room of stone 1 cell thick in a box 3.2 m wide: its walls at x = 16
+/// and 47, y = 8 and 23 and its roof at z = 23 (over the floor), each in the
+/// first or last layer of an 80 cm block of the coarse flow (so the coarse
+/// level sees the room closed too: a 40 cm cell or 80 cm block holding a
+/// wall in its middle holds air from both sides of it). A door 0.4 m wide
+/// and 0.8 m high in the wall facing the wind (x = 16, y 14..18) or in a
+/// side wall along it (y = 8, x 28..32), or none. Bonded at 10 cm, so the
+/// walls and roof stand; on the coarse level (whose solids are frozen, and
+/// which holds no bonds) unbonded, with the structure check off.
+/// The wind over the room, mm/s: along x only, so the side wall's door is
+/// along the wind and the windward wall's faces it.
+const ROOM_WIND: [i64; 2] = [500, 0];
+
+fn room(door: Door, bonded: bool) -> Sim {
+    let mut sim = scene_wide(Ground::Floor, ROOM_WIND, 32);
+    let subs = sim.world.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 0, celsius(15), &subs);
+    for z in 5..=23 { for y in 8..=23 { for x in 16..=47 {
+        let wall = x == 16 || x == 47 || y == 8 || y == 23 || z == 23;
+        let doorway = z < 13 && match door { Door::None => false, Door::Windward => x == 16 && (14..18).contains(&y), Door::Side => y == 8 && (28..32).contains(&x), Door::Hole => x == 16 && y == 16 && z == 8 };
+        if wall && !doorway { sim.world.set(x, y, z, stone) }
+    }}}
+    if bonded { fv_core::scene::bond_all(&mut sim.world, fv_core::scene::natural_bonds) } else {
+        sim.world.tick = 1;
+        sim.structure_every = u64::MAX;
+    }
+    sim.books = fv_core::ledger::Books::open(&sim.world);
+    sim
+}
+
+/// A sparse pool's window whose edge falls in the closed room's air (its
+/// 10 cm cells x 16..39, the room's walls at x 16 and 47): the room's air
+/// there is as sheltered as in the whole box (no wind reaches it), and the
+/// air outside the room in the window is exposed. A window's sides, top and
+/// floor inside the box take the coarse level's exposure beyond them, not
+/// the box's wind (issue #36's review).
+#[test]
+fn a_window_whose_edge_falls_in_a_closed_room_leaves_its_air_sheltered() {
+    let mut sim = room(Door::None, false);
+    let coarse: Vec<bool> = sim.world.index.keys.iter().map(|k| !(k[0] == 3 && (1..=2).contains(&k[1]) && k[2] == 1)).collect();
+    sim.enable_levels(Params { sparse: true, regrid_every: 0, ..Params::default() }, &coarse);
+    for _ in 0..8 { sim.step() }
+    let f = &sim.flow;
+    let o = f.edge.as_ref().expect("a window").origin;
+    assert!(o[0] + 2 * f.cx as i64 <= 47, "the window's edge in the room: {o:?}, {} blocks along x", f.cx);
+    let (mut inside, mut outside) = (Vec::new(), Vec::new());
+    for bz in 0..f.cz { for by in 0..f.cy { for bx in 0..f.cx {
+        let c = [o[0] + 2 * bx as i64, o[1] + 2 * by as i64, o[2] + 2 * bz as i64];
+        let d = f.exposure.dist[(bz * f.cy + by) * f.cx + bx];
+        if (18..=44).contains(&c[0]) && (10..=20).contains(&c[1]) && (6..=20).contains(&c[2]) { inside.push(d) }
+        if c[1] <= 4 && c[2] >= 6 { outside.push(d) }
+    }}}
+    eprintln!("window over the room: {} blocks inside, nearest {:?}; {} outside, nearest {:?}", inside.len(), inside.iter().min(), outside.len(), outside.iter().min());
+    assert!(!inside.is_empty() && inside.iter().all(|&d| d as usize == fv_core::flow::EXPOSE_REACH), "the room's air in the window is sheltered: {inside:?}");
+    assert!(outside.iter().any(|&d| d == 0), "the air outside the room is exposed");
+}
+
+/// Mean air speed (mm/s) over the last 50 of 150 ticks in the room's cells
+/// `inside(x, y)` picks: at 10 cm from the faces carrying uses (the cells
+/// inside the walls), on the coarse level from the coarse flow's faces of
+/// the 40 cm cells wholly inside the walls (`inside` of their first cell).
+fn room_speed(door: Door, coarse: bool, inside: &dyn Fn(usize, usize) -> bool) -> f64 {
+    let mut sim = room(door, !coarse);
+    if coarse {
+        let n = sim.world.bricks();
+        sim.enable_levels(Params { regrid_every: 0, ..Params::default() }, &vec![true; n]);
+    }
+    let (mut sum, mut cnt) = (0f64, 0f64);
+    for t in 1..=150 {
+        sim.step();
+        if t <= 100 { continue }
+        let speed = |f: &dyn Fn(i64, i64, i64, usize) -> i64, x: i64, y: i64, z: i64| -> f64 {
+            let c = |a: usize| { let mut q = [x, y, z]; q[a] -= 1; (f(x, y, z, a) + f(q[0], q[1], q[2], a)) as f64 / 2.0 };
+            (c(0).powi(2) + c(1).powi(2) + c(2).powi(2)).sqrt()
+        };
+        if coarse {
+            let lv = sim.levels.as_ref().unwrap();
+            let f = |x: i64, y: i64, z: i64, a: usize| lv.flow.cell_face(x, y, z, a);
+            // 40 cm cells wholly inside: x 20..44, y 12..20, z 8..20.
+            for cz in 2..5 { for cy in 3..5 { for cx in 5..11 {
+                if !inside(cx * R, cy * R) { continue }
+                sum += speed(&f, cx as i64, cy as i64, cz as i64);
+                cnt += 1.0;
+            }}}
+        } else {
+            let cv = fv_core::transport::CellVelocity::new(&sim.world, &sim.flow);
+            let f = |x: i64, y: i64, z: i64, a: usize| fv_core::transport::FaceVelocity::face(&cv, x, y, z, a);
+            for z in 5..23 { for y in 9..23 { for x in 17..47 {
+                if !inside(x, y) { continue }
+                sum += speed(&f, x as i64, y as i64, z as i64);
+                cnt += 1.0;
+            }}}
+        }
+    }
+    assert_eq!(sim.mass_gap(), 0);
+    sum / cnt.max(1.0)
+}
+
+fn level(coarse: bool) -> &'static str { if coarse { "40 cm" } else { "10 cm" } }
+
+#[test]
+fn a_closed_rooms_air_stays_still_in_the_wind() {
+    let v: Vec<f64> = [false, true].map(|coarse| {
+        let v = room_speed(Door::None, coarse, &|_, _| true);
+        eprintln!("closed room ({}): mean speed inside {v:.2} mm/s", level(coarse));
+        v
+    }).to_vec();
+    for v in v { assert!(v <= 5.0, "a closed room's air moves at {v:.2} mm/s") }
+}
+
+/// The far half of a room from its door stays within 5 mm/s, whether the
+/// door faces the wind (a jet comes in, turns and goes back out near the
+/// door) or sits in a side wall along it.
+#[test]
+fn the_far_half_of_a_room_with_an_open_door_stays_nearly_still() {
+    let mut bad = Vec::new();
+    for coarse in [false, true] {
+        let near = room_speed(Door::Windward, coarse, &|x, _| x < 32);
+        let far = room_speed(Door::Windward, coarse, &|x, _| x >= 32);
+        eprintln!("door facing the wind ({}): mean speed in the near half {near:.2} mm/s, the far half {far:.2} mm/s", level(coarse));
+        if far > 5.0 { bad.push(format!("windward door, {}: {far:.2} mm/s", level(coarse))) }
+        // (Its far half: y 16..23; on the coarse level the 40 cm cells y 16..20.)
+        let near = room_speed(Door::Side, coarse, &|_, y| y < 16);
+        let far = room_speed(Door::Side, coarse, &|_, y| y >= 16);
+        eprintln!("door in a side wall ({}): mean speed in the near half {near:.2} mm/s, the far half {far:.2} mm/s", level(coarse));
+        if far > 5.0 { bad.push(format!("side door, {}: {far:.2} mm/s", level(coarse))) }
+    }
+    assert!(bad.is_empty(), "the far half of a room with a door: {bad:?}");
+}
+
+/// 5 m/s (gusts to 7 m/s, past the carrying's 3.8 m/s): measured and
+/// logged only, its drift gated in #36b; the books stay exact and nothing
+/// goes negative.
+#[test]
+fn a_five_metre_wind_is_measured() {
+    for g in [Ground::Floor, Ground::Ramp] {
+        for coarse in [false, true] {
+            run(&format!("{g:?}, 5 m/s ({})", if coarse { "40 cm" } else { "10 cm" }), g, [5_000, 1_200], 300, coarse);
+        }
+    }
+}
+
+/// `FV_ROOM_STILL=<dir>`: writes the 10 cm speed field of the rooms with a
+/// door at tick 150, plan view at z = 8 (0.3 m over the floor), as
+/// `<dir>/room-<door>.csv` (x, y, u, v, w in mm/s), for a look at it.
+#[test]
+fn room_still() {
+    let Ok(dir) = std::env::var("FV_ROOM_STILL") else { return };
+    for door in [Door::Windward, Door::Side] {
+        let mut sim = room(door, true);
+        for _ in 0..150 { sim.step() }
+        let cv = fv_core::transport::CellVelocity::new(&sim.world, &sim.flow);
+        let f = |x: i64, y: i64, z: i64, a: usize| fv_core::transport::FaceVelocity::face(&cv, x, y, z, a);
+        let mut out = String::from("x,y,u,v,w,solid\n");
+        let z = 8i64;
+        for y in 0..sim.world.ny as i64 { for x in 0..sim.world.nx as i64 {
+            let c = |a: usize| { let mut q = [x, y, z]; q[a] -= 1; (f(x, y, z, a) + f(q[0], q[1], q[2], a)) as f64 / 2.0 };
+            let solid = !sim.world.get(x as usize, y as usize, z as usize).permeable(&sim.world.subs);
+            out += &format!("{x},{y},{},{},{},{}\n", c(0), c(1), c(2), solid as u8);
+        }}
+        std::fs::write(format!("{dir}/room-{door:?}.csv"), out).unwrap();
+    }
+}
+
+/// A room with a door facing the wind, or a hut with a 10 cm hole, over
+/// `ticks` (a multiple of 300): per third, the fastest face in the opening
+/// (mm/s) and the room's gas swing (largest less smallest total, ppm of
+/// the mean). `steady`: the wind held at 500 mm/s, without its gusts.
+fn opening_series(door: Door, ticks: u64, steady: bool) -> ([i64; 3], [i64; 3]) {
+    let mut sim = room(door, true);
+    let third = ticks / 3;
+    let (mut peak, mut lo, mut hi) = ([0i64; 3], [i64::MAX; 3], [i64::MIN; 3]);
+    let cells: Vec<(i64, i64)> = match door { Door::Hole => vec![(16, 8)], _ => (14..18).flat_map(|y| (5..13).map(move |z| (y, z))).collect() };
+    for t in 0..ticks {
+        if steady {
+            // The flow's gust this tick (`Flow::step`), and the mean that cancels it.
+            let w = &sim.world;
+            let g = (fv_core::rng::hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
+            let m = (300..1_000).find(|&m| m + m * g / 1000 >= ROOM_WIND[0]).unwrap();
+            sim.flow.wind_mean = [m, 0];
+        }
+        sim.step();
+        let b = (t / third) as usize;
+        let cv = fv_core::transport::CellVelocity::new(&sim.world, &sim.flow);
+        let f = |x: i64, y: i64, z: i64| fv_core::transport::FaceVelocity::face(&cv, x, y, z, 0).abs();
+        let m = cells.iter().map(|&(y, z)| f(16, y, z).max(f(15, y, z))).max().unwrap();
+        peak[b] = peak[b].max(m);
+        let mass: i64 = (17..47).flat_map(|x| (9..23).flat_map(move |y| (5..23).map(move |z| (x, y, z)))).map(|(x, y, z)| sim.world.get(x, y, z).gas_mass().0).sum();
+        lo[b] = lo[b].min(mass);
+        hi[b] = hi[b].max(mass);
+    }
+    assert_eq!(sim.mass_gap(), 0);
+    (peak, core::array::from_fn(|b| (hi[b] - lo[b]) * 1_000_000 / ((hi[b] + lo[b]) / 2).max(1)))
+}
+
+/// In a gusty wind a room breathing through its door, or a hut through a
+/// 10 cm hole, stays bounded: the opening's fastest flow in the last third
+/// of 30 s no faster than in the first, and the room's gas within 0.05 %.
+/// (Before the pressure solve's coarse correction, the room breathed in a
+/// growing oscillation, its gas swinging ±2 %: issue #36.)
+#[test]
+fn a_room_breathing_through_its_door_in_gusts_stays_bounded() {
+    let mut bad = Vec::new();
+    for door in [Door::Windward, Door::Hole] {
+        let (peak, swing) = opening_series(door, 600, false);
+        eprintln!("{door:?} in gusts, 600 ticks: opening's fastest per third {peak:?} mm/s, gas swing {swing:?} ppm");
+        if peak[2] > peak[0] || swing.iter().any(|&s| s > 500) { bad.push(format!("{door:?}: {peak:?} mm/s, {swing:?} ppm")) }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// In a steady wind the exchange through the door or hole dies away: the
+/// last third's fastest flow at most half the first third's. (The start
+/// is a wind switched on over still air, so the first third holds the
+/// filling; a door facing a steady wind settles to a stagnant pocket, the
+/// room at the door's stagnation pressure, with no net flow left to drive
+/// any: half is a loose bound on a decay that should be much faster.)
+#[test]
+fn a_room_breathing_through_its_door_in_a_steady_wind_settles() {
+    let mut bad = Vec::new();
+    for door in [Door::Windward, Door::Hole] {
+        let (peak, swing) = opening_series(door, 600, true);
+        eprintln!("{door:?} in a steady wind, 600 ticks: opening's fastest per third {peak:?} mm/s, gas swing {swing:?} ppm");
+        if peak[2] * 2 > peak[0] { bad.push(format!("{door:?}: {peak:?} mm/s")) }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// `FV_AFTER_WIND=1`: the drift while the wind blows 150 ticks and 150
+/// after it stops, on each ground (logged; the earlier "2.67 % after the
+/// wind stopped").
+#[test]
+fn after_the_wind() {
+    if std::env::var("FV_AFTER_WIND").is_err() { return }
+    for g in [Ground::Floor, Ground::Ramp, Ground::Empty] {
+        let mut sim = scene(g, [500, 120]);
+        let (mut during, mut after) = (0f64, Vec::new());
+        for t in 1..=300 {
+            if t == 151 { sim.flow.wind_mean = [0, 0] }
+            sim.step();
+            let (mx, _, _) = fine_drift(&sim);
+            if t <= 150 { during = during.max(mx) } else if t % 25 == 0 { after.push(format!("{mx:.3}")) }
+        }
+        eprintln!("{g:?}: worst {during:.3} % with wind; after it stops, every 25 ticks: {after:?} %");
+    }
+}

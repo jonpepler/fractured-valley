@@ -55,7 +55,13 @@ const LOOSE: u64 = 0xee68_2399_9aa5_b261;
 // ground past the box's sides; they settle squared up into the grid as a
 // block, or fall asleep where the rule holds them; and the settled pieces
 // and sleeping pieces are in the hash.)
-const LANDED: u64 = 0x13ef_7700_ca63_b3bb;
+// (Re-pinned for issue #36: the air around the post moves differently — the
+// box's sides take the pressure solve's push, the flow counts each block
+// face by its open area and balances the 10 cm faces inside partly open
+// blocks, the solve is red-black SOR with a coarse correction, and eddy
+// damping relaxes toward the wind where the air is exposed to it — so the
+// air in the landed hash differs; the loose pieces don't.)
+const LANDED: u64 = 0x6068_c781_4cb7_5624;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {

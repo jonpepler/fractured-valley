@@ -207,7 +207,10 @@ fn row1_the_fair_remainder_is_unbiased() {
 
 // ───────────────────────────────────────────── row 2
 
-fn soot_scene(wind: i64) -> Sim { let mut s = air_box(wind); puff(&mut s, [8, 4, 4], [16, 12, 12], 2_000, 0); s }
+/// A puff of soot 0.8 m across, from 0.2 m into the box, 2.2 m upwind of
+/// the level edge (row 2 puts it at x = 3.2 m). (From 0.8 m until issue
+/// #36: with the box's wind as set, the puff reached the edge sooner.)
+fn soot_scene(wind: i64) -> Sim { let mut s = air_box(wind); puff(&mut s, [2, 4, 4], [10, 12, 12], 2_000, 0); s }
 
 #[test]
 fn row2_soot_carried_through_the_edge_keeps_every_field_exact_and_leaks_without_the_register() {
@@ -234,9 +237,14 @@ fn row2_soot_carried_through_the_edge_keeps_every_field_exact_and_leaks_without_
                     t as f64 / 20.0, left * 100.0, ea as f64 / 1e4, ec as f64 / 1e4, centre_x(&f), centre_x(&a), centre_x(&c));
                 // Absolute bounds against all 10 cm (the lead's ruling, 7 Dec:
                 // once every coarse face shares its push, all-40 cm got much
-                // closer too, so a ratio to it no longer measures AMR).
-                if t == 100 { assert!(ea <= 160_000, "AMR's soot error at 5 s: {} %", ea as f64 / 1e4) }
-                if t == 160 { assert!(ea <= 400_000, "AMR's soot error at 8 s: {} %", ea as f64 / 1e4) }
+                // closer too, so a ratio to it no longer measures AMR). They
+                // are checked where the puff has travelled as far as it had
+                // at 5 s and 8 s before issue #36, when the box's wind sagged
+                // inside it to a third (puff 0.33 m/s; now 0.62 m/s): at 3 s
+                // and 5 s. At equal travel (the puff's centre near 4 m), main
+                // gave 30.7 % and #36 20.7 %.
+                if t == 60 { assert!(ea <= 160_000, "AMR's soot error at 3 s: {} %", ea as f64 / 1e4) }
+                if t == 100 { assert!(ea <= 400_000, "AMR's soot error at 5 s: {} %", ea as f64 / 1e4) }
             }
         }
     }
@@ -696,15 +704,21 @@ fn strip_row4_with(s: Strip, name: &str, min_share: f64, sparse: bool) {
     assert!(cs_a < cs_f, "the levels save cell-steps");
 }
 
-/// Row 4 at scale: a 12.8 m strip, 1.6 m wide and high, the fire's first
-/// 20 s. In the 6.4 m box the fire's reach (3 bricks) plus the flames aloft
+/// Row 4 at scale: a 25.6 m strip, 1.6 m wide and high, the fire's first
+/// 12 s. In the 6.4 m box the fire's reach (3 bricks) plus the flames aloft
 /// 2–3 bricks ahead of the ground front cover the whole box within 5 s; here
-/// the far 4–6 m stay coarse throughout. Headroom doesn't help: at 2.4 m
-/// the plume's flames run further ahead and only 6 of 96 bricks stay coarse.
+/// the far 8 m and more stay coarse throughout. Headroom doesn't help: at
+/// 2.4 m the plume's flames run further ahead. (It was a 12.8 m strip for
+/// 20 s until issue #36: with the box's wind as set at its sides, rather
+/// than sagging to a third inside it, the fire runs faster and the warm,
+/// sooty air ahead of it refined the whole 12.8 m within 10 s.)
 #[test]
 fn row4_at_scale_refinement_runs_ahead_of_a_grass_fire_with_coarse_left_over() {
-    strip_row4(Strip { nx: 128, nz: 16, wind: 1_000, ticks: 400, coarse_from: 2 }, "row 4, 12.8 m", 0.2);
+    strip_row4(ROW4_STRIP, "row 4, 25.6 m", 0.2);
 }
+
+/// Row 4 at scale's strip (see above).
+const ROW4_STRIP: Strip = Strip { nx: 256, nz: 16, wind: 1_000, ticks: 240, coarse_from: 2 };
 
 /// The same on a 25.6 m strip for 50 s (about 3.5 min in release): bricks
 /// behind the fire go coarse again, about 60 % coarse on average.
@@ -806,7 +820,12 @@ fn two_fires_far_apart_get_a_window_each() {
     assert_eq!(l.windows.len(), 2, "a window per fire: {:?}", l.windows);
     assert_eq!(one.levels.as_ref().unwrap().windows.len(), 1);
     let span = |w: &[[i32; 3]; 2]| (w[1][0] - w[0][0] + 1) as usize;
-    assert!(l.windows.iter().all(|w| span(w) < 20), "neither window spans the gap: {:?}", l.windows);
+    // Each window well short of the 125-brick gap: under 30 bricks or a
+    // quarter of the gap, whichever is less. (Under 20 until issue #36: with
+    // the box's wind as set, the fire's warm, sooty plume, and the
+    // refinement it tags, run further downwind; a window reaches 22.)
+    let gap = (1_000 - 2) / 8;
+    assert!(l.windows.iter().all(|w| span(w) < 30.min(gap / 4)), "neither window spans the gap: {:?}", l.windows);
     assert!(most2 <= most1 + most1b + 4, "two fires hold what each holds alone: {most2} vs {most1} + {most1b}");
     eprintln!("two fires 100 m apart: windows {:?}; most bricks resident {most2} (each alone: {most1}, {most1b}) of {}", l.windows, l.box_bricks());
 }
@@ -853,7 +872,7 @@ fn a_valley_s_ground_goes_coarse_on_the_sparse_pool() {
 /// of coarse bricks around them hold 10 cm cells; the same asserts.
 #[test]
 fn row4_at_scale_on_the_sparse_pool() {
-    strip_row4_with(Strip { nx: 128, nz: 16, wind: 1_000, ticks: 400, coarse_from: 2 }, "row 4, 12.8 m, sparse pool", 0.2, true);
+    strip_row4_with(ROW4_STRIP, "row 4, 25.6 m, sparse pool", 0.2, true);
 }
 
 /// The 25.6 m strip on the sparse pool (`#[ignore]`d: about 2 min).
@@ -1042,3 +1061,40 @@ fn a_seated_person_warms_a_closed_room_as_the_box_does() {
     assert!((mean(&a) - mean(&f)).abs() <= 0.1 * mean(&f), "the room warms as in the box: {:.4} K against {:.4} K", mean(&a), mean(&f));
 }
 
+
+/// A checkpoint mid coarse step on a sparse pool whose far end is a stone
+/// wall along the box's side, with open air in the same 80 cm blocks: the
+/// coarse flow's derived data (its shut box sides, which carry no wind
+/// there, and the exposure a window reads) comes back as the step worked
+/// it out, so the restored pool carries on with the same bits. (Before,
+/// the restore left them empty until the next coarse step: issue #36's
+/// review.)
+#[test]
+fn a_checkpoint_beside_a_wall_on_the_box_side_carries_on_identically() {
+    let s = Strip { nx: 64, nz: 16, wind: 1_000, ticks: 0, coarse_from: 2 };
+    let mut a = s.sim();
+    let subs = a.world.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 0, celsius(15), &subs);
+    for z in 1..s.nz { for y in 0..Strip::NY { a.world.set(s.nx - 1, y, z, stone) } }
+    a.books = fv_core::ledger::Books::open(&a.world);
+    let start: Vec<bool> = a.world.index.keys.iter().map(|k| k[0] >= s.coarse_from).collect();
+    a.enable_levels(Params { sparse: true, ..Params::default() }, &start);
+    let mut t = 0u64;
+    for at in [22u64, 47] {
+        while t < at { a.step(); t += 1 }
+        let l = a.levels.as_ref().unwrap();
+        assert!(l.sub != 0, "tick {t}: mid coarse step");
+        assert!(l.flow.exposure.shut.iter().any(|&m| m != 0), "tick {t}: a box side shut by the wall");
+        let bytes = fv_core::checkpoint::export(&a);
+        let mut b = fv_core::checkpoint::import(&bytes);
+        assert_eq!(b.levels.as_ref().unwrap().flow.exposure.shut, l.flow.exposure.shut, "tick {t}: the shut sides restored");
+        assert_eq!(a.hash(), b.hash(), "tick {t}: the checkpoint");
+        assert_eq!(fv_core::checkpoint::export(&b), bytes, "tick {t}: the checkpoint again");
+        for u in 1..=12 {
+            a.step();
+            b.step();
+            t += 1;
+            assert_eq!(a.hash(), b.hash(), "tick {u} after the checkpoint at {at}");
+        }
+    }
+}

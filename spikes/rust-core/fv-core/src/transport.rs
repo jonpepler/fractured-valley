@@ -468,6 +468,9 @@ pub trait FaceVelocity: Sync {
     /// The + face of cell (x, y, z); x, y or z may be −1 for the face on the
     /// box's lower edge.
     fn face(&self, x: i64, y: i64, z: i64, axis: usize) -> i64;
+    /// The flow this is, if it is one: its faces inside blocks that aren't
+    /// all open are balanced against the world's cells ([`CellVelocity`]).
+    fn as_flow(&self) -> Option<&crate::flow::Flow> { None }
 }
 
 /// Still air everywhere.
@@ -601,7 +604,17 @@ pub struct CellVelocity<'a> {
 
 impl<'a> CellVelocity<'a> {
     pub fn new(w: &World, src: &'a dyn FaceVelocity) -> CellVelocity<'a> {
-        let plus = w.map_cells(|x, y, z, _| { let (x, y, z) = (x as i64, y as i64, z as i64); [src.face(x, y, z, 0), src.face(x, y, z, 1), src.face(x, y, z, 2)] });
+        let mut plus = w.map_cells(|x, y, z, _| { let (x, y, z) = (x as i64, y as i64, z as i64); [src.face(x, y, z, 0), src.face(x, y, z, 1), src.face(x, y, z, 2)] });
+        // A flow's faces inside blocks that aren't all open: balanced, so
+        // each cell's air in is its air out (`flow::balance_block`).
+        if let Some(f) = src.as_flow() {
+            for (c0, g) in f.inner_faces(w) {
+                for (s, &v) in g.iter().enumerate() {
+                    let (axis, d) = crate::flow::inner_slot(s);
+                    if let Some(i) = w.try_idx(c0[0] + (d & 1), c0[1] + (d >> 1 & 1), c0[2] + (d >> 2)) { plus[i][axis] = v as i64 }
+                }
+            }
+        }
         let (nx, ny, nz) = (w.nx, w.ny, w.nz);
         // A sparse pool asks its source for the box's lower edges (the
         // same values, without arrays the size of the box's sides).
@@ -661,6 +674,13 @@ pub fn advect(world: &mut World, vel: &dyn FaceVelocity, steps: i64) {
 /// How many sub-steps [`advect`] needs this tick, at most `max_steps` (see
 /// [`advect_steps_for`]). The simulation passes this to `advect`, or to
 /// whatever replaces it (the GPU's carrying), so both take the same steps.
+/// [`advect`] with the cells' face velocities already gathered (the
+/// simulation gathers them once for the sub-step count too).
+pub fn advect_cv(world: &mut World, vel: &CellVelocity, steps: i64) { advect_with(world, vel, steps) }
+
+/// [`advect_steps`] with the cells' face velocities already gathered.
+pub fn advect_steps_cv(world: &World, vel: &CellVelocity, max_steps: i64) -> i64 { advect_steps_for(world, vel, max_steps) }
+
 pub fn advect_steps(world: &World, vel: &dyn FaceVelocity, max_steps: i64) -> i64 {
     let vel = CellVelocity::new(world, vel);
     advect_steps_for(world, &vel, max_steps)

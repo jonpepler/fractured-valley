@@ -12,13 +12,15 @@ use crate::substance::GASES;
 use crate::units::*;
 use crate::world::World;
 
-const MAGIC: &[u8; 4] = b"FVR6";
+const MAGIC: &[u8; 4] = b"FVR7";
 /// A world on the sparse pool ([`crate::levels`]): the same, plus the fine
 /// flow's window, the resident bricks' keys and the kept solids of the rest.
-/// The sparse pool's checkpoint, version 3 (a generated world's save, its
+/// The sparse pool's checkpoint, version 4 (a generated world's save, its
 /// edit log in 64 m regions, and the level bricks; FVS1 and FVS2, before
-/// them, are refused).
-const MAGIC_SPARSE: &[u8; 4] = b"FVS3";
+/// them, are refused). Version 4 (and FVR7): the flows' pressure in
+/// 1/16 mm/s and the coarse flow's derived data's inputs (issue #36);
+/// FVS3 and FVR6 saves are refused, their flows not convertible exactly.
+const MAGIC_SPARSE: &[u8; 4] = b"FVS4";
 
 fn put_cell(w: &mut W, c: &Cell) {
     w.u8(c.substance);
@@ -287,6 +289,10 @@ fn export_now(sim: &Sim) -> Vec<u8> {
     // The coarse level, if the world has one (after everything else, so a
     // checkpoint without levels is as it always was).
     if let Some(l) = sim.levels.as_deref() {
+        // (The coarse flow's derived data's inputs first: they are read
+        // back once the levels are.)
+        w.0.extend_from_slice(b"CFK1");
+        l.export_flow_key(&mut w.0);
         w.0.extend_from_slice(b"LVL1");
         l.export(&mut w.0);
     }
@@ -294,8 +300,9 @@ fn export_now(sim: &Sim) -> Vec<u8> {
 }
 
 pub fn import(bytes: &[u8]) -> Sim {
-    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS3 only");
-    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS3 only");
+    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS4 only");
+    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS4 only");
+    assert!(&bytes[..4] != b"FVS3" && &bytes[..4] != b"FVR6", "an FVS3 or FVR6 checkpoint (its flow from before issue #36's pressure units): this build reads FVS4 and FVR7 only");
     let sparse = &bytes[..4] == MAGIC_SPARSE;
     assert!(sparse || &bytes[..4] == MAGIC, "not a checkpoint");
     let mut r = R(bytes, 4);
@@ -405,7 +412,7 @@ pub fn import(bytes: &[u8]) -> Sim {
             let wind = [r.i64(), r.i64()];
             let vel = (0..cx * cy * cz).map(|_| [r.i64() as i32, r.i64() as i32, r.i64() as i32]).collect();
             let pressure = (0..cx * cy * cz).map(|_| r.i64()).collect();
-            let o = Flow { cx, cy, cz, vel, pressure, wind, wind_mean: flow.wind_mean, edge: Some(Box::new(edge)) };
+            let o = Flow { cx, cy, cz, vel, pressure, wind, wind_mean: flow.wind_mean, edge: Some(Box::new(edge)), exposure: Default::default(), agg: Default::default() };
             let bricks = cx * cy * cz * crate::flow::FR.pow(3) / crate::world::BRICK_CELLS;
             let l = get_light(&mut r, bricks * crate::world::BRICK_CELLS, bricks);
             others.push((o, l));
@@ -457,10 +464,17 @@ pub fn import(bytes: &[u8]) -> Sim {
     // Rapier's world is built again from what was read before the first
     // step, sleeping pieces or not.
     sim.bodies.dirty = true;
+    let mut flow_key = None;
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"CFK1" {
+        let n = u64::from_le_bytes(bytes[r.1 + 4..r.1 + 12].try_into().unwrap()) as usize;
+        flow_key = Some(r.1 + 4);
+        r.1 += 12 + n * 7;
+    }
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"LVL1" {
         sim.world.sleep.enabled = false;
         let mut lv = crate::levels::Levels::import_with(&bytes[r.1 + 4..], &mut sim.world, sparse);
         if let Some(rec) = record.as_ref() { lv.finish_import_gen(&mut sim.world, rec) }
+        if let Some(at) = flow_key { lv.import_flow_key(&bytes[at..]); }
         if let Some(e) = sim.flow.edge.as_mut() {
             e.coarse = lv.flow.clone();
             for o in e.others.iter_mut() { if let Some(oe) = o.edge.as_mut() { oe.coarse = lv.flow.clone() } }
