@@ -11,8 +11,8 @@ pub fn first_continent(p: &Plan) -> (i64, i64) {
 }
 
 /// A level-1 (26.2 km) cell of the continent that the real coast crosses:
-/// between 35 % and 80 % of it inside the continent's smooth footprint and
-/// on planned land,
+/// between 35 % and 80 % of it land by the coast's own ramp (inside the
+/// smooth footprint, on planned land, and above the sea),
 /// draining as much as possible.
 pub fn coastal_cell(p: &Plan, sx: i64, sy: i64) -> (i64, i64) {
     let s = p.cfg.sc;
@@ -31,7 +31,8 @@ pub fn coastal_cell(p: &Plan, sx: i64, sy: i64) -> (i64, i64) {
             if c1.sea { continue }
             let pt = |t: i64| ((i << 18) + (t % 8) * (1 << 15) + (1 << 14), (j << 18) + (t / 8) * (1 << 15) + (1 << 14));
             if (0..64).filter(|&t| { let (x, y) = pt(t); p.in_footprint(x, y) }).count() < 22 { continue }
-            let inside = (0..64).filter(|&t| { let (x, y) = pt(t); p.in_footprint(x, y) && !p.node(x >> FINE_LOG, y >> FINE_LOG).sea }).count();
+            // Land by the coast itself: its ramp above the sea, on planned land.
+            let inside = (0..64).filter(|&t| { let (x, y) = pt(t); p.in_footprint(x, y) && !p.node(x >> FINE_LOG, y >> FINE_LOG).sea && coast_mm(p.cfg.seed, x, y, p.period(), |a, b| p.coast_sea(a, b)) > 0 }).count();
             if !(22..=51).contains(&inside) { continue }
             let score = c1.acc;
             if best.map_or(true, |(s0, _, _)| score > s0) { best = Some((score, i, j)) }

@@ -156,13 +156,14 @@ pub fn unwarp(g: &Ground, qx: i64, qy: i64) -> (i64, i64) {
 pub fn inland_river(g: &Ground, ci: i64, cj: i64) -> (i64, i64) {
     let p = &g.plan;
     // Land 10 km round it if the cell has such a place, else 4 km, 2 km, any
-    // (and at last any height).
+    // (and at last any height): inside the footprint, and the coast's ramp
+    // there above the same height, so the sea doesn't cover it.
     for (r, zmin) in [(100_000i64, 15_000i64), (40_000, 15_000), (20_000, 15_000), (0, 15_000), (0, 0)] {
         let mut best = None;
         for j in 0..256 { for i in 0..256 {
             let (a, b) = (ci * 256 + i, cj * 256 + j);
             let n = p.node(a, b);
-            if n.sea || n.lake.map_or(false, |l| n.z - n.carve < l.water + 2_000) || n.z < zmin || !(0..5).all(|t| { let (dx, dy) = [(0, 0), (r, 0), (-r, 0), (0, r), (0, -r)][t]; p.in_footprint(a * FINE + FINE / 2 + dx, b * FINE + FINE / 2 + dy) }) { continue }
+            if n.sea || n.lake.map_or(false, |l| n.z - n.carve < l.water + 2_000) || n.z < zmin || !(0..5).all(|t| { let (dx, dy) = [(0, 0), (r, 0), (-r, 0), (0, r), (0, -r)][t]; let (x, y) = (a * FINE + FINE / 2 + dx, b * FINE + FINE / 2 + dy); p.in_footprint(x, y) && coast_mm(p.cfg.seed, x, y, p.period(), |u, v| p.coast_sea(u, v)) > zmin }) { continue }
             if best.map_or(true, |(s, _, _)| n.acc > s) { best = Some((n.acc, a, b)) }
         }}
         if let Some((_, a, b)) = best { return unwarp(g, a * FINE + FINE / 2, b * FINE + FINE / 2) }

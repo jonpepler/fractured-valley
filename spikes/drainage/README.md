@@ -1,4 +1,4 @@
-# spikes/drainage: drainage-first terrain (decision 19, WO16)
+# spikes/drainage: drainage-first terrain (decision 19, WO16 and the WO16b look pass)
 
 A standalone spike of decision 19: drainage planned coarse to fine, from continents and seas down to 102.4 m, then the ground shaped from the plan, and water at rest from the plan plus a local Priority-Flood. It reads fv-core only to render today's generator for comparison; `gen.rs` is untouched. Integers only in the terrain (`plan.rs`, `ground.rs`, `fill.rs`; a test checks it); the renders shade with floats.
 
@@ -8,10 +8,13 @@ A standalone spike of decision 19: drainage planned coarse to fine, from contine
 
 **The top (19.2: seas, continental potential and partitions together)** (`plan.rs`, `build_continent`):
 - Sea level is z = 0.
-- Partitions are grouped in continent squares of 12 × 12, whose outer ring is always sea. Inside, the footprint varies per square, so squares don't tile visibly: open ocean (1 in 8), two separate masses (2 in 8), or one mass with an offset lobe so the coast bends. Sizes run 60–130 %, placed anywhere that keeps a partition of sea inside the ring, with seeded roughness. Land more than `bound` (4) partitions from sea becomes inland sea, so every land partition is within the bound by construction; with these footprints the backstop converts nothing on seeds 1–6. Test 7 searches outward from each land partition through the plan's own lookups, wrap included.
-- Each land partition drains to the neighbour with the least potential (distance to the coast × 2000 + seeded relief below 2000), or to the sea. One interior partition in 10 is a closed basin with a terminal lake.
+- **On the open plane, and on a finite world with a bound,** partitions are grouped in continent squares (12 × 12 on the plane, 16 × 16 on a finite world). On a finite world the squares themselves are irregular: each partition belongs to the square holding its centre moved by smooth seeded noise, and a ring of sea partitions is kept only where one square meets another. Each square holds 1–3 masses (each with a lobe), spread ±0.35 of a square, sized 60–130 %, and capped so they stay clear of the ring.
+- **On a finite world with no bound (20.5: the default),** there are no squares: one global plan covers the whole torus. Land is where a smooth periodic field (octaves of 1678, 839 and 419 km) is above a threshold that leaves 40 % of partitions' middles on land, about 35 % of the world after the coast's detail. A partition is land if the field comes within its largest possible change of the threshold anywhere on it (5 × 5 samples), so the smooth footprint always lies on planned land. Continents run from islands to thousands of km.
+- **Bound.** Land more than `bound` partitions from the sea becomes inland sea, so every land partition is within the bound by construction. On the open plane the bound is 4; on a finite world it defaults to none (20.5) and stays a parameter (`Config::finite(seed, n, bound)`). Test 7 searches outward from each land partition through the plan's own lookups, wrap included.
+- **Coastlines** are where a smooth seeded field crosses sea level, not cell membership: a warped distance to discs round the plan's sea cells at 6.55 km, offset by noise of 1.5–6.8 km, as a ramp (0.5 % for 3 km, then 10 %, down to −8 m). The partition mask only bounds where land may be.
+- Each land partition drains along a seeded shortest-path tree grown from the sea (each partition costs 1000–6999), so big rivers wander and merge rather than running straight to the nearest coast. One interior partition in 10 is a closed basin with a terminal lake.
 - Drainage area is summed over the continent's finite partition graph, with no cap.
-- **Wrap-ready:** with `Config::wrapped(seed, n)` partition indices wrap modulo n (modulo n·4^k at level k). A wrap is only a modulus. The world size is a parameter (`world: Option<i64>`).
+- **Finite worlds (brief 20).** `Config::finite(seed, n, bound)` is a torus of n × n partitions (n a multiple of 32; 128 in the renders). Indices wrap modulo n·4^k at level k, and every smooth noise is periodic with the world, so the wrap has no seam. `Config::wrapped` is the 8 × 8 world of WO16.
 
 **Below (19.1)** (`build_block`):
 - **Irregular cells.** A cell's parent is the parent square holding the cell's centre moved by smooth seeded noise (amplitude 0.3 of the parent, wavelength two parents, slope ≤ 0.45, so the moved lattice never folds). A child cut off from its parent's always-inside core joins a neighbour's parent instead. Parents are exact nested unions of children, so every divide wanders at every level. With plain squares, every cell edge at every level was a straight watershed and the land looked like a maze.
@@ -23,16 +26,17 @@ A standalone spike of decision 19: drainage planned coarse to fine, from contine
 - **Levels.**
   - The exit root takes the parent's level.
   - Every other child takes its downstream sibling's level plus the steady-state slope law × its size. The law is S = 8 % × A^−0.45 (from a table, with a minimum of 0.01 %), scaled by a smooth uplift factor of 1–7× so there are uplands and lowlands.
-  - Each child is capped by a linear share of every inflow's level above its root, so levels never rise downstream and stay below the water coming in.
-- **Lakes.** Cells at 6.55 km, 1.64 km and 409.6 m may be lakes (6–14 % per level, twice as likely on gentle cells). A lake's water stands h above the cell's level, with h bounded by its inflows. The lake's ring of 102.4 m nodes is raised to the water plus the channel depth, and its exit node to exactly the spill. Closed partitions hold a terminal lake at their level.
+  - Each child is lifted toward the smooth surface of its parent level (so there are no cliffs at cell edges), then capped by a linear share of every inflow's level above its root, so levels never rise downstream and stay below the water coming in.
+- **Lakes.** Cells at 6.55 km and 1.64 km may be lakes (6 %, twice as likely on gentle cells), so lakes are 1–6 km across. A lake's water stands up to 2 m (1.5 m) above the cell's level, bounded by its inflows. Its bowl lowers the 102.4 m nodes inside 0.35 of the cell by 20 m (10 m at 1.64 km); its exit node sits at exactly the spill. Closed partitions hold a terminal lake (bowl 0.12 of the cell, 30 m deep) at their level.
 
-**The ground (19.3)** (`ground.rs`):
-- **Warp.** A bounded domain warp (five octaves, slope sum < 0.5 per axis, fold-free).
-- **Base.** The 102.4 m nodes' levels, interpolated bilinearly, or linearly over two triangles where a channel runs along the quad's diagonal (one seeded diagonal per quad may carry one). This has no hollow except at sea and terminal lakes, because every node drains along a quad edge or the triangulated diagonal.
-- **Smoothing.** Each node first moves toward its 3 × 3 mean, by at most half the gap to its downstream node and half the gap to its upstream nodes, so no planned step can reverse.
-- **Ridges.** Plus 4 % × the distance to the nearest channel.
-- **Rivers.** Minus river channels where the catchment is at least 0.17 km²: a parabola with half width 0.6 m × A^¼ (A in 102.4 m cells), at most 30 m, and depth 0.3 m + width/10.
-- **Noise.** Plus fine noise (25.6 m and 6.4 m features). It is never negative, zero on channels, and at most min(0.8 m, local channel slope × 51.2 m), so flat ground is smooth ground.
+**The ground (19.3)** (`ground.rs`), with no lattice at any scale:
+- **Warp.** A bounded domain warp (four octaves, 26 km down to 1.6 km, slope sum < 0.5 per axis, fold-free), on 20-bit smooth noise.
+- **Base.** A cubic B-spline over the 4 × 4 nearest 102.4 m nodes (each node first smoothed toward its 3 × 3 mean, by at most half the gap to its downstream and upstream nodes). Smooth everywhere: no facets, no cliffs.
+- **Rivers as curves.** Each node's channel is a quadratic B-spline curve through jittered node points (±0.25 of a node): from the midpoint with its main tributary, round its own point, to the midpoint with its downstream node. A tributary ends on its main channel's curve. The curves are C¹, so they meander without cusps or straight lattice runs. The bed is absolute along the curve (start → node → end, never rising), carved with today's valley profile scaled by discharge: a parabola inside the half width, then banks of 8 % steepening to meet the hills within 100 m.
+- **Ridges.** Plus 3 % × the distance to the nearest curve.
+- **Noise.** Plus bounded fine noise (25.6 m and 6.4 m features, the 240/60 m octaves of 19.3 at this scale) on rotated coordinates, at most min(0.8 m, local slope × 51.2 m), fading to zero at channels.
+- **Coast.** The ground is the plain minimum of hills, channels and the coast ramp (a smooth minimum digs hollows).
+- **Speed.** Each 409.6 m window keeps, per 25.6 m patch, only the curves that can shape the ground there.
 
 **Water at rest** (`fill.rs`):
 - From the plan:
@@ -52,12 +56,15 @@ From `spikes/drainage`:
 | `cargo run --release --bin gate -- wrap` | the wrapping 8 × 8-partition world (`results/gate-wrap.md`) |
 | `cargo run --release --bin gate -- costs` | the costs alone (`results/costs.md`) |
 | `cargo run --release --bin today` | today's generator's costs on this machine (`results/today-costs.txt`) |
-| `cargo run --release --bin render -- continent SEED OUT.png` | one whole continent at partition scale (plan space, 1.64 km cells) |
-| `cargo run --release --bin render -- world SEED OUT.png` | 3 × 3 continent squares (6.55 km cells), to show how continents are spaced |
+| `cargo run --release --bin render -- continent SEED OUT.png` | one whole continent at partition scale (plan space, 1.64 km cells); on a global plan, 24 partitions round the probed coast |
+| `cargo run --release --bin render -- world SEED OUT.png` | 3 × 3 continent squares (6.55 km cells), to show how continents are spaced; on a global plan, the whole world |
 | `cargo run --release --bin render -- coast SEED OUT.png` | the 26.2 km coastal cell at 6.4 m |
 | `cargo run --release --bin render -- close SEED OUT.png` | 2 km around an inland river at 40 cm, with the local fill's pools |
 | `cargo run --release --bin render -- today SEED OUT.png` | 2 km of today's generator (fv-core `gen.rs`) at 40 cm |
 | `cargo run --release --bin render -- shift SEED OUT.png` | the window-shift difference (red where any window differs from the tiles) |
 | `cargo run --release --bin render -- pan SEED OUT.mp4` | a pan over the coastal cell at 6.4 m |
+| `cargo run --release --bin render -- planet SEED OUT.png` | the whole finite world at 6.4 km per pixel, tiled 1.5× to show the wrap (needs `FV_WORLD`) |
+
+`FV_WORLD=128` makes every render use the finite 128-partition world; `FV_BOUND=4` gives it a bound.
 
 Results, renders (downscaled) and the full table are in `results/`; full-size renders and notes are in the store's `research/drainage-2026-12-09/`.

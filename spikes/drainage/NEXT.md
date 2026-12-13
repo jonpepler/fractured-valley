@@ -13,10 +13,11 @@ Plan:
 3. render.rs: coarse maps with smooth coasts (coast function) and curved rivers.
 4. gate on 6 seeds, costs, renders, notes, one review, push, note to the manager.
 
-Status (12:05 UTC): look pass done and committed locally (87d7efa, 6a206aa, f7773b8). Brick
-pattern was the warp's 10-bit noise (fixed with 20-bit); coastal ponds fixed; lakes are bowls.
-Crate tests pass. Running: full gate + wrap + renders (scratchpad out6), fv-core suite.
-Next: quiet costs, crops check, notes (store research/drainage-2026-12-09/look-pass.md),
-one review, push both repos, note to the manager.
-Known limits: straight cliff lines at partition scale on continent maps (level steps between
-partitions); some 1-2 km right-angle turns in big rivers from coarse routing.
+Status (13 Dec 02:40 UTC): costs fixed (per-patch curve lists; bit-identical pruning, checked
+against no pruning). Review done; its findings fixed (bank bound, flat banks past 102.4 m, finite
+worlds a multiple of 32). Unbounded finite worlds are now one global plan (land from a smooth
+field, ~35 % land, no squares); partitions route by a seeded shortest-path tree.
+Running: scratchpad final3 chain (gate, renders, quiet costs).
+Next: notes (store research/drainage-2026-12-09/look-pass.md), results/, push both repos, note.
+Open (to report): world-scale river networks still show 4-connected stair steps and many
+parallel coastal rivers; partition-scale level blocks visible in coarse shading.

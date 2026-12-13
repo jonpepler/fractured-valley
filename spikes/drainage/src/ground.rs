@@ -153,11 +153,11 @@ thread_local! { static WIN: RefCell<Vec<Box<Win>>> = const { RefCell::new(Vec::n
 
 static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// A node's jittered point, relative to its lattice centre (cells; ±0.25 of a node).
+/// A node's jittered point, relative to its lattice centre (cells; ±0.4 of a node).
 #[inline]
 fn jitter(seed: u64, i: i64, j: i64) -> (i64, i64) {
     let h = fv_core::rng::mix(seed ^ S_JIT2 ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (j as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
-    let r = FINE * 25 / 100;
+    let r = FINE * 40 / 100;
     (((h & 0xffff) as i64 * (2 * r + 1) >> 16) - r, (((h >> 16) & 0xffff) as i64 * (2 * r + 1) >> 16) - r)
 }
 
