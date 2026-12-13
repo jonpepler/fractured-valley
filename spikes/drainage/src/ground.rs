@@ -188,7 +188,7 @@ const RIDGE_D: i64 = 450;
 /// Ridgelines may be rounded over this many cells (a smooth minimum of the
 /// two nearest curves' distances). Off: the wider search costs 7 % of lake
 /// fill, over 19.5's budget; the S-shaped sides already flatten by RIDGE_D.
-const SOFT_K: i64 = 0;
+const SOFT_K: i64 = 100;
 /// Valley shoulders are rounded over this many mm (smooth minimum of banks and hills).
 const VALLEY_K: i64 = 1_500;
 /// The most the ridge and the noise add to the base.
