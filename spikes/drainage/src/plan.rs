@@ -133,7 +133,11 @@ pub fn coast_mm(seed: u64, qx: i64, qy: i64, per: i64, sea: impl Fn(i64, i64) ->
     if best == i64::MAX { best = 2 * s2 }
     // The coast lies 1.5–6.8 km in from the discs, by smooth noise whose
     // slope stays below 1 (0.88), so distance less offset still has no hollow.
-    let off = 15_000 + crate::ground::vnoise2_hi_p(seed ^ S_COAST ^ 7, qx, qy, 18, per).0 * 45_000 / (1023 << 10) + crate::ground::vnoise2_hi_p(seed ^ S_COAST ^ 8, qx, qy, 16, per).0 * 8_000 / (1023 << 10);
+    // A third octave (1.6 km, ±150 m) so the line where the hills meet the
+    // plain wanders instead of following a straight coast's contour; the
+    // offset's slope is still at most 0.82 (≤ 1.5 × Σ amplitude / wavelength
+    // per axis, × √2), below the distance's 1, so there's still no hollow.
+    let off = 15_000 + crate::ground::vnoise2_hi_p(seed ^ S_COAST ^ 7, qx, qy, 18, per).0 * 45_000 / (1023 << 10) + crate::ground::vnoise2_hi_p(seed ^ S_COAST ^ 8, qx, qy, 16, per).0 * 8_000 / (1023 << 10) + crate::ground::vnoise2_hi_p(seed ^ S_COAST ^ 9, qx, qy, 14, per).0 * 1_500 / (1023 << 10);
     let d = best - off;
     // 0.5 % for the first 3 km, then steepening smoothly (the slope grows
     // linearly to 10 % over 2 km, so there is no kink to show as a line along
