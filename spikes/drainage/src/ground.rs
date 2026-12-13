@@ -115,13 +115,15 @@ pub fn vnoise2_hi_p(seed: u64, x: i64, y: i64, l: u32, per: i64) -> (i64, i64) {
     (blend(54), blend(44))
 }
 
-/// Nodes in a window (16 × 16 around a 409.6 m tile, which is nodes 6–9),
-/// and the pieces of each one's channel curve. Columns use the curves of
-/// nodes 3–12; those end on main channels at 2–13, whose own courses need
-/// their neighbours' (1–14) upstream links, all inside.
-const W: usize = 16;
+/// Nodes in a window (20 × 20 around a 409.6 m tile, which is nodes 8–11),
+/// and the pieces of each one's channel curve. Columns use quads 7–11, the
+/// base over nodes 6–13 (exact after six passes of 3 × 3 work from the
+/// window's edge), and the curves of nodes 5–14; those end on main channels
+/// at 4–15, whose own courses need their neighbours' (3–16) upstream links,
+/// all inside.
+const W: usize = 20;
 /// The window's first node, relative to its tile's first node.
-const OFF: i64 = 6;
+const OFF: i64 = 8;
 /// Points on a channel curve (6 pieces).
 const CP: usize = 7;
 const S_JIT2: u64 = 0x6a69_7432;
@@ -144,6 +146,10 @@ const NEAR: [(i64, i64); 36] = {
 const BANK_REACH: i64 = 1_000;
 /// Each quad's curve lists are kept per SUB × SUB parts of it.
 const SUB: usize = 4;
+/// Passes moving nodes toward their 3 × 3 mean, then passes lifting headwater
+/// nodes above their downstream node (together at most 6: the window's reach).
+const HEAD_PASSES: usize = 2;
+const DRAIN_PASSES: usize = 4;
 
 #[derive(Clone, Copy, Default)]
 struct Seg { pts: [(i64, i64); CP], bb: (i64, i64, i64, i64), z0: i64, zm: i64, z1: i64, zmin: i64, hw: i64, carve: i64 }
@@ -151,7 +157,7 @@ struct Seg { pts: [(i64, i64); CP], bb: (i64, i64, i64, i64), z0: i64, zm: i64, 
 /// A window of nodes, kept per thread: node data, the coast's height at
 /// each node, and each inner node's channel curve (local cells, origin at
 /// node 0's centre).
-struct Win { id: u64, ti: i64, tj: i64, n: Box<[[Node; W]; W]>, cz: Box<[[i64; W]; W]>, seg: Box<[[Option<Seg>; W]; W]>, cand: Vec<Vec<(u8, u8)>> }
+struct Win { id: u64, ti: i64, tj: i64, n: Box<[[Node; W]; W]>, zb: Box<[[i64; W]; W]>, sl: Box<[[i64; W]; W]>, cz: Box<[[i64; W]; W]>, seg: Box<[[Option<Seg>; W]; W]>, cand: Vec<Vec<(u8, u8)>> }
 
 thread_local! { static WIN: RefCell<Vec<Arc<Win>>> = const { RefCell::new(Vec::new()) }; }
 /// Windows built by any thread, shared (each is built once, not once per
@@ -244,12 +250,57 @@ impl Ground {
             let nb: [[Node; 3]; 3] = core::array::from_fn(|y| core::array::from_fn(|x| raw[b + y][a + x]));
             n[b][a] = smooth(&nb);
         }}
+        // The surface the base interpolates: node levels, with each headwater
+        // node (no carved channel, not sea or lake) raised toward the mean of
+        // its 3 × 3, four times. Divides between basins are headwaters, so the
+        // low side of a divide ramps up to the high side instead of stepping
+        // at the cells' edge; channel beds keep their planned levels. Raising
+        // toward the mean removes hollows, never makes one. Six passes need
+        // nodes six away: nodes 6–13 (all the base uses) are the same in
+        // every window.
+        let mut zb = Box::new([[0i64; W]; W]);
+        for b in 0..W { for a in 0..W { zb[b][a] = n[b][a].z } }
+        for _ in 0..HEAD_PASSES {
+            let prev = zb.clone();
+            for b in 1..W - 1 { for a in 1..W - 1 {
+                let nd = &n[b][a];
+                if nd.sea || nd.lake.is_some() { continue }
+                let mean = (0..9).map(|t| prev[b + t / 3 - 1][a + t % 3 - 1]).sum::<i64>() / 9;
+                // Channel nodes only rise (their beds are carved to plan
+                // anyway); headwater nodes move either way.
+                if mean > prev[b][a] || nd.hw == 0 { zb[b][a] = mean }
+            }}
+        }
+        // Then each headwater node (nothing carved to drain it) stands above
+        // the node it drains into by at least half the planned drop, a hop at
+        // a time down its chain, so the base has no pit for water to stand in.
+        for _ in 0..DRAIN_PASSES {
+            let prev = zb.clone();
+            for b in 1..W - 1 { for a in 1..W - 1 {
+                let nd = &n[b][a];
+                if nd.sea || nd.lake.is_some() || nd.hw > 0 || nd.down >= 8 { continue }
+                let (da, db) = ((a as i64 + DX[nd.down as usize]) as usize, (b as i64 + DY[nd.down as usize]) as usize);
+                // (At least half the planned drop, so chains keep draining
+                // across the spline's corners.)
+                let floor = prev[db][da] + ((nd.z - n[db][da].z) / 2).max(10);
+                if floor > prev[b][a] { zb[b][a] = floor }
+            }}
+        }
+        // Each node's slope on that surface (ppm, steepest of its 4
+        // neighbours), for the fine noise: flattened hills get less noise, so
+        // it can't pond in them. (Nodes 7–12 use 6–13: exact in every window.)
+        let mut sl = Box::new([[0i64; W]; W]);
+        for b in 1..W - 1 { for a in 1..W - 1 {
+            let d = [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)].iter().map(|&(dx, dy)| (zb[b][a] - zb[(b as i64 + dy) as usize][(a as i64 + dx) as usize]).abs()).max().unwrap();
+            sl[b][a] = d * 1_000_000 / (FINE * MM);
+        }}
         // The coast, from the 6.55 km cells around (9 × 9 looked up once).
         let (c0, c1) = (((ti * 4 + 2) * FINE) >> 16, ((tj * 4 + 2) * FINE) >> 16);
         let sea2: Vec<bool> = (0..81).map(|k| p.coast_sea(c0 - 4 + (k % 9) as i64, c1 - 4 + (k / 9) as i64)).collect();
         let sea = |i: i64, j: i64| { let (a, b) = (i - c0 + 4, j - c1 + 4); if (0..9).contains(&a) && (0..9).contains(&b) { sea2[(b * 9 + a) as usize] } else { p.coast_sea(i, j) } };
         let mut cz = Box::new([[0i64; W]; W]);
-        for b in 0..W { for a in 0..W { cz[b][a] = coast_mm(seed, (o0 + a as i64) * FINE + FINE / 2, (o1 + b as i64) * FINE + FINE / 2, p.period(), &sea) } }
+        // (Only nodes 6–13 are read: the ramp's B-spline over quads 7–11.)
+        for b in 6..14 { for a in 6..14 { cz[b][a] = coast_mm(seed, (o0 + a as i64) * FINE + FINE / 2, (o1 + b as i64) * FINE + FINE / 2, p.period(), &sea) } }
         // Jittered points (local cells).
         let pt = |a: usize, b: usize| { let (jx, jy) = jitter(seed, p.canon(5, o0 + a as i64), p.canon(5, o1 + b as i64)); (a as i64 * FINE + jx, b as i64 * FINE + jy) };
         let mut seg = Box::new([[None; W]; W]);
@@ -312,7 +363,8 @@ impl Ground {
         };
         // Each node's curve before meanders, and what it needs to move them.
         let mut raw: Vec<Option<([(i64, i64); CP], [(i64, i64); CP], [(i64, i64); CP], bool, (usize, usize))>> = vec![None; W * W];
-        for b in 2..W - 2 { for a in 2..W - 2 {
+        // (Main channels of the curves used: nodes 4–15.)
+        for b in 4..16 { for a in 4..16 {
             let nd = n[b][a];
             let Some((da, db)) = down_of(a, b) else { continue };
             let dn = n[db][da];
@@ -340,7 +392,8 @@ impl Ground {
             let (pts, tan, hws, _, _) = raw[b * W + a]?;
             Some(core::array::from_fn(|k| meander(pts[k], tan[k], hws[k])))
         };
-        for b in 2..W - 2 { for a in 2..W - 2 {
+        // (The curves columns use: nodes 5–14.)
+        for b in 5..15 { for a in 5..15 {
             let Some((_, _, _, cont, (da, db))) = raw[b * W + a] else { continue };
             let nd = n[b][a];
             let dn = n[db][da];
@@ -373,10 +426,10 @@ impl Ground {
         // (its distance at the middle plus the half diagonal), or close
         // enough for their banks.
         let mut cand = vec![Vec::new(); W * W * SUB * SUB];
-        // (Columns only use quads 5–9: the tile is nodes 6–9, less half a node.)
-        for ob in 5..10 { for oa in 5..10 {
+        // (Columns only use quads 7–11: the tile is nodes 8–11, less half a node.)
+        for ob in 7..12 { for oa in 7..12 {
             // The highest the base can be on this quad, the lowest the coast.
-            let zmax = (0..16).map(|k| n[ob + k / 4 - 1][oa + k % 4 - 1].z).max().unwrap();
+            let zmax = (0..16).map(|k| zb[ob + k / 4 - 1][oa + k % 4 - 1]).max().unwrap();
             // (The coast's ramp is a B-spline of the 4 × 4 nodes: within their range.)
             let czmin = (0..16).map(|k| cz[ob + k / 4 - 1][oa + k % 4 - 1]).min().unwrap();
             let czmax = (0..16).map(|k| cz[ob + k / 4 - 1][oa + k % 4 - 1]).max().unwrap();
@@ -405,7 +458,7 @@ impl Ground {
                 }).map(|v| v.1).collect();
             }
         }}
-        Win { id: self.id, ti, tj, n, cz, seg, cand }
+        Win { id: self.id, ti, tj, n, zb, sl, cz, seg, cand }
     }
 
     fn with_win<R>(&self, ti: i64, tj: i64, f: impl FnOnce(&Win) -> R) -> R {
@@ -459,14 +512,13 @@ impl Ground {
             // The base and the coast's ramp in one pass (the same weights).
             let (mut acc, mut accc) = (0i64, 0i64);
             for (j, &wyj) in wy.iter().enumerate() {
-                let (nr, cr) = (&n[ob + j - 1], &w.cz[ob + j - 1]);
+                let (nr, cr) = (&w.zb[ob + j - 1], &w.cz[ob + j - 1]);
                 let (mut row, mut rowc) = (0i64, 0i64);
-                for i in 0..4 { row += wx[i] * nr[oa + i - 1].z; rowc += wx[i] * cr[oa + i - 1] }
+                for i in 0..4 { row += wx[i] * nr[oa + i - 1]; rowc += wx[i] * cr[oa + i - 1] }
                 acc += wyj * (row / sx);
                 accc += wyj * (rowc / sx);
             }
             let base = acc / sy;
-            let quad = [&n[ob][oa], &n[ob][oa + 1], &n[ob + 1][oa], &n[ob + 1][oa + 1]];
             let bw = [(FINE - fx) * (FINE - fy), fx * (FINE - fy), (FINE - fx) * fy, fx * fy];
             // The coast's ramp here: the same cubic B-spline over the 4 × 4
             // nodes as the base, so it has no edges along node rows (bilinear
@@ -549,7 +601,7 @@ impl Ground {
             // planar facets.
             let u = dist.min(RIDGE_D) * 1024 / RIDGE_D;
             let ridge = RIDGE_MM * (u * u * (3072 - 2 * u) >> 20) / 1024;
-            let slope = (0..4).map(|k| quad[k].slope * bw[k]).sum::<i64>() / (FINE * FINE);
+            let slope = (w.sl[ob][oa] * bw[0] + w.sl[ob][oa + 1] * bw[1] + w.sl[ob + 1][oa] * bw[2] + w.sl[ob + 1][oa + 1] * bw[3]) / (FINE * FINE);
             let amp = NOISE_MAX_MM.min(slope * 51_200 / 1_000_000);
             // On coordinates turned by the 3-4-5 rotation, so the noise's lattice
             // doesn't line up with anything.
