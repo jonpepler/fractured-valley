@@ -63,7 +63,7 @@ fn compare(make: impl Fn() -> Sim, r: Run) -> Option<(Sim, [u64; 2])> {
             same_light(t, &a.light, &b.light);
             assert_eq!(a.hash(), b.hash(), "tick {t}: sim hash differs");
             assert_eq!((b.energy_gap(), b.mass_gap()), (0, 0), "tick {t}: books");
-            assert_eq!(b.world.first_impossible(), None, "tick {t}: a store went negative");
+            assert_eq!(b.first_impossible(), None, "tick {t}: a store went negative");
         }
     }
     let reruns = g.lock().unwrap().reruns;

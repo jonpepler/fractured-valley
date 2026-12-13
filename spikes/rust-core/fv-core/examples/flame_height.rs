@@ -122,7 +122,7 @@ fn main() {
         let top_m = top.saturating_sub(base_z) as f64 * 0.1;
         if tick > torch_ticks { hrr_sum += hrr; count += 1; tops.push(top_m) }
         if tick % 50 == 0 { println!("{tick:5} | {hrr:7.1} | {top_m:4.1} | {}", sim.energy_gap()) }
-        assert_eq!(sim.world.first_impossible(), None);
+        assert_eq!(sim.first_impossible(), None);
     }
     let c = count.max(1) as f64;
     {

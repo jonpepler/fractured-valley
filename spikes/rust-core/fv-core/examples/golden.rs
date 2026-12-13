@@ -66,7 +66,7 @@ fn main() {
             sim.step();
             println!("{name} {t} {:016x}", sim.hash());
             if t % 100 == 0 {
-                println!("{name} {t} gaps {} {} impossible {:?}", sim.energy_gap(), sim.mass_gap(), sim.world.first_impossible());
+                println!("{name} {t} gaps {} {} impossible {:?}", sim.energy_gap(), sim.mass_gap(), sim.first_impossible());
                 println!("{name} {t} ms/tick {:.1}", window.elapsed().as_secs_f64() * 1000.0 / 100.0);
                 window = std::time::Instant::now();
             }

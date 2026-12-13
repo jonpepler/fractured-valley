@@ -30,7 +30,7 @@ fn compare(make: impl Fn() -> Sim, ticks: usize, burning: bool) {
         assert_eq!(cpu.hash(), gpu.hash(), "tick {t}: the GPU's world differs");
         assert_eq!(cpu.world.tallies, gpu.world.tallies, "tick {t}: the edge tallies differ");
         assert_eq!((gpu.energy_gap(), gpu.mass_gap()), (0, 0), "tick {t}: books");
-        assert_eq!(gpu.world.first_impossible(), None);
+        assert_eq!(gpu.first_impossible(), None);
     }
     // The flame paths (contact, lean, pressure) were exercised.
     if burning { assert!(gpu.world.cells.iter().any(|c| c.lit), "nothing burnt") }

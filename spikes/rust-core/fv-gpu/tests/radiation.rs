@@ -71,7 +71,7 @@ fn compare_from(make: impl Fn() -> Sim, ticks: usize, from: usize) -> Option<Sim
         assert_eq!(cpu.world.tallies, gpu.world.tallies, "tick {t}: the edge tallies differ");
         assert_eq!(cpu.hash(), gpu.hash(), "tick {t}: the GPU's world differs");
         assert_eq!((gpu.energy_gap(), gpu.mass_gap()), (0, 0), "tick {t}: books");
-        assert_eq!(gpu.world.first_impossible(), None, "tick {t}: a store went negative");
+        assert_eq!(gpu.first_impossible(), None, "tick {t}: a store went negative");
     }
     eprintln!("{} ticks traced every part of the steady sources, {:?} each part; {} packets emitted", stats.0, stats.1, stats.2);
     assert!(stats.1.iter().all(|&k| k >= 2), "every part was replaced at least twice: {:?}", stats.1);

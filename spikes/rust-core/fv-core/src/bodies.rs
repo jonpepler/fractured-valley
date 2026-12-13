@@ -546,6 +546,13 @@ impl Bodies {
         self.pieces.iter().filter(|p| p.asleep.is_some() && Some(p.id) != but).map(|p| (*self.physics.bodies[p.handle].position(), p.cells.iter().map(|c| c.0).collect())).collect()
     }
 
+    /// The first cell of a piece, moving or asleep, holding an impossible
+    /// amount ([`crate::world::impossible`], the test grid cells get): its
+    /// piece's id and its offset in the piece, and the cell.
+    pub fn first_impossible(&self, subs: &[crate::substance::Substance]) -> Option<(u64, [i32; 3], Cell)> {
+        self.pieces.iter().find_map(|p| p.cells.iter().find(|(_, c)| crate::world::impossible(c, subs)).map(|(o, c)| (p.id, *o, *c)))
+    }
+
     pub fn sleeping_cells(&self) -> std::collections::BTreeSet<[usize; 3]> { self.pieces.iter().filter_map(|p| p.asleep.as_ref()).flat_map(|a| a.map.iter().copied()).collect() }
 
     /// Counts a piece falling asleep in the ground (see `slept_in_ground`).

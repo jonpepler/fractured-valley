@@ -23,7 +23,7 @@ fn main() {
     let t0 = std::time::Instant::now();
     for tick in 1..=ticks {
         sim.step();
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative at tick {tick}");
+        assert_eq!(sim.first_impossible(), None, "a store went negative at tick {tick}");
         assert_eq!(sim.energy_gap(), 0, "energy books, tick {tick}");
         assert_eq!(sim.mass_gap(), 0, "mass books, tick {tick}");
         if tick % 50 == 0 { println!("tick {tick}: world {:016x} wind {:016x} gap {} {} max wind {} mm/s", sim.world.hash(), { let mut h = fv_core::rng::Hasher::new(0); for v in &sim.flow.vel { for a in v { h.u64(*a as u64) } } h.finish() }, sim.energy_gap(), sim.mass_gap(), sim.flow.max_speed()) }

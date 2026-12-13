@@ -53,7 +53,7 @@ fn main() {
     for tick in 1..=ticks {
         sim.step();
         assert_eq!(sim.energy_gap(), 0);
-        assert_eq!(sim.world.first_impossible(), None);
+        assert_eq!(sim.first_impossible(), None);
         // chemical released: chemical that went away, counting what came in by command
         let w = &sim.world;
         let fuel_in = sim.books.commands_mass as f64 * 16.0; // µg × MJ/kg = µJ

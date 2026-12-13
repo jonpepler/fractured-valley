@@ -62,8 +62,7 @@ fn valley_with(n: i32, fire: bool, p: Params, edits: impl Fn(&Generator, [i64; 3
 
 fn check(sim: &Sim, t: u64) {
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {t}");
-    assert!(sim.world.first_impossible().is_none(), "impossible at tick {t}");
-    assert!(sim.levels.as_ref().unwrap().first_impossible().is_none(), "coarse impossible at tick {t}");
+    assert_eq!(sim.first_impossible(), None, "impossible at tick {t} (grid, coarse or pieces)");
 }
 
 /// A generated brick's air, worked out again from its kept solids by the

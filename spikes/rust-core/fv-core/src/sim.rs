@@ -25,6 +25,18 @@ pub enum Command {
     Gas { x: u16, y: u16, z: u16, mass: Mass },
 }
 
+/// Where a store holds an impossible amount ([`Sim::first_impossible`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Impossible {
+    /// A grid cell, and what it holds.
+    Cell { at: [usize; 3], cell: crate::cell::Cell },
+    /// A coarse cell of the levels, by index.
+    Coarse(usize),
+    /// A cell of a piece falling or asleep: the piece's id, the cell's
+    /// offset in it, and what it holds.
+    Piece { id: u64, offset: [i32; 3], cell: crate::cell::Cell },
+}
+
 /// Why an edit was refused ([`Sim::place`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -506,6 +518,17 @@ impl Sim {
     }
     pub fn energy_gap(&self) -> i128 { self.books.energy_gap(&self.totals()) }
     pub fn mass_gap(&self) -> i128 { self.books.mass_gap(&self.totals()) }
+
+    /// The first store anywhere in the simulation holding an impossible
+    /// amount (a negative mass or energy, or pores over-full): a grid cell
+    /// ([`World::first_impossible`]), an uncovered coarse cell
+    /// (`Levels::first_impossible`), or a cell of a piece falling or asleep
+    /// (`Bodies::first_impossible`). None if there is none.
+    pub fn first_impossible(&self) -> Option<Impossible> {
+        if let Some((x, y, z)) = self.world.first_impossible() { return Some(Impossible::Cell { at: [x, y, z], cell: *self.world.get(x, y, z) }) }
+        if let Some(c) = self.levels.as_ref().and_then(|l| l.first_impossible()) { return Some(Impossible::Coarse(c)) }
+        self.bodies.first_impossible(&self.world.subs).map(|(id, offset, cell)| Impossible::Piece { id, offset, cell })
+    }
     pub fn hash(&self) -> u64 {
         let mut h = crate::rng::Hasher::new(self.world.hash());
         for v in &self.flow.vel { for a in v { h.u64(*a as u64) } }

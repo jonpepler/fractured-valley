@@ -93,7 +93,7 @@ fn main() {
             asleep_max = asleep_max.max(a);
             if a > 0 && first_asleep.is_none() { first_asleep = Some(t) }
         }
-        assert_eq!((on.energy_gap(), on.mass_gap(), on.world.first_impossible()), (0, 0, None));
+        assert_eq!((on.energy_gap(), on.mass_gap(), on.first_impossible()), (0, 0, None));
         println!("{name}: {ticks} ticks, {bricks} bricks; asleep: mean {:.1} bricks ({:.1} % of cells), most {asleep_max} ({:.1} %), first at tick {first_asleep:?}; same bits every tick",
             asleep_sum as f64 / ticks as f64, asleep_sum as f64 * 100.0 / (ticks as f64 * bricks as f64), asleep_max as f64 * 100.0 / bricks as f64);
         // Time per tick, best of `reps` whole runs.

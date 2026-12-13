@@ -156,8 +156,7 @@ fn run(side_m: usize, fire: bool, ticks: u64, tol: bool, save: bool) {
         }
         if t % 50 == 0 || t == ticks || std::env::var("CHECK").is_ok() {
             assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {t}");
-            assert!(sim.world.first_impossible().is_none(), "impossible at tick {t}");
-            assert!(l.first_impossible().is_none(), "coarse impossible at tick {t}");
+            assert_eq!(sim.first_impossible(), None, "impossible at tick {t} (grid, coarse or pieces)");
         }
     }
     if std::env::var("NOISE").is_ok() {

@@ -59,7 +59,7 @@ fn a_post_burnt_through_falls_with_its_block_and_the_books_balance() {
         }
         step(&mut sim);
         assert_eq!(sim.energy_gap(), 0, "energy gap at tick {tick} ({} pieces in flight)", sim.bodies.pieces.len());
-        if let Some((x, y, z)) = sim.world.first_impossible() { panic!("a store went negative at tick {tick} at ({x},{y},{z}): {:?}", sim.world.get(x, y, z)) }
+        if let Some(bad) = sim.first_impossible() { panic!("a store went negative at tick {tick}: {bad:?}") }
         assert_eq!(sim.mass_gap(), 0, "mass gap at tick {tick}");
         // Wait for the block itself to fall (charred crumbs may drop first).
         let iron_flying = sim.bodies.cells().any(|(_, _, c)| c.substance == IRON);
@@ -151,7 +151,7 @@ fn window_fall(cut_all: bool) {
         } else { step(&mut sim) }
         assert_eq!(sim.energy_gap(), 0, "energy gap at tick {tick} ({} pieces in flight)", sim.bodies.pieces.len());
         assert_eq!(sim.mass_gap(), 0, "mass gap at tick {tick}");
-        assert!(sim.world.first_impossible().is_none(), "a store went negative at tick {tick}");
+        assert!(sim.first_impossible().is_none(), "a store went negative at tick {tick}");
         if sim.bodies.cells().any(|(_, _, c)| c.substance == IRON) { fell = true }
         if fell && !sim.bodies.in_flight() { settled = true; break }
     }
@@ -761,6 +761,9 @@ fn recount(sim: &Sim) {
 /// matter that doesn't burn; matter that burns can only burn away.
 fn step(sim: &mut Sim) {
     sim.step();
+    // No store anywhere goes negative, the cells of pieces falling or
+    // asleep included (their heat pays for motion the solver adds).
+    if let Some(bad) = sim.first_impossible() { panic!("tick {}: a store went negative: {bad:?}", sim.world.tick) }
     // Pieces square on the grid get the old cell rule's answer from the
     // exact support (cell boxes): every fifth tick of every falls scene.
     if sim.world.tick % 5 == 0 { let d = sim.bodies.square_disagreements(&sim.world); assert!(d.is_empty(), "tick {}: pieces square on the grid judged differently from the cell rule: {d:?}", sim.world.tick) }
@@ -1848,7 +1851,7 @@ fn a_stone_settling_into_a_deep_puddle_displaces_the_water() {
         let wet: Vec<i64> = { let w = &sim.world; (0..w.nz).flat_map(|z| (0..w.ny).flat_map(move |y| (0..w.nx).map(move |x| [x, y, z]))).map(|q| w.get(q[0], q[1], q[2]).water.0).collect() };
         step(&mut sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
-        assert_eq!(sim.world.first_impossible(), None, "an impossible cell at tick {tick} (a pore over-full?): pit {:?}, over it {:?}, displaced {}, unfit {}", (sim.world.get(8, 8, 4).substance, sim.world.get(8, 8, 4).water.0), (sim.world.get(8, 8, 5).substance, sim.world.get(8, 8, 5).water.0), sim.bodies.water_displaced, sim.bodies.unfit_slept);
+        assert_eq!(sim.first_impossible(), None, "an impossible cell at tick {tick} (a pore over-full?): pit {:?}, over it {:?}, displaced {}, unfit {}", (sim.world.get(8, 8, 4).substance, sim.world.get(8, 8, 4).water.0), (sim.world.get(8, 8, 5).substance, sim.world.get(8, 8, 5).water.0), sim.bodies.water_displaced, sim.bodies.unfit_slept);
         if landed.is_none() && !sim.bodies.in_flight() && sim.world.get(8, 8, 4).substance == STONE {
             landed = Some(tick);
             rose = Some((open_water(&sim) - before, sim.bodies.water_displaced));
@@ -1912,7 +1915,7 @@ fn a_stone_in_a_full_pool_sleeps_where_it_lies() {
     for tick in 0..300u64 {
         step(&mut sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
-        assert_eq!(sim.world.first_impossible(), None, "an impossible cell at tick {tick} (a pore over-full?)");
+        assert_eq!(sim.first_impossible(), None, "an impossible cell at tick {tick} (a pore over-full?)");
         if !sim.bodies.in_flight() && tick > 20 { break }
     }
     let asleep = sim.bodies.pieces.iter().filter(|p| p.asleep.is_some()).count();

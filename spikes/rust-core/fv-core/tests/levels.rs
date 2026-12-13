@@ -109,8 +109,7 @@ fn temp_error(a: &Sim, r: &Sim) -> (i64, i64) {
 fn check(sim: &Sim, t: u64, per_gas: bool) {
     assert_eq!(sim.energy_gap(), 0, "tick {t}: energy gap");
     assert_eq!(sim.mass_gap(), 0, "tick {t}: mass gap");
-    assert_eq!(sim.world.first_impossible(), None, "tick {t}: a negative store");
-    if let Some(l) = sim.levels.as_deref() { assert_eq!(l.first_impossible(), None, "tick {t}: a negative coarse cell") }
+    assert_eq!(sim.first_impossible(), None, "tick {t}: a negative store");
     if per_gas {
         let tot = sim.totals();
         // Vapour and droplets as one: mist forms and clears at 10 cm.

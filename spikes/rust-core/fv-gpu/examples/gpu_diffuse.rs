@@ -71,5 +71,5 @@ fn main() {
         b.step();
         if a.hash() == b.hash() { same += 1 } else { println!("tick {}: hashes differ", at + t + 1) }
     }
-    println!("{ticks} whole ticks from tick {at}: {same} hashes equal; GPU run energy gap {} mass gap {} impossible {:?}", b.energy_gap(), b.mass_gap(), b.world.first_impossible());
+    println!("{ticks} whole ticks from tick {at}: {same} hashes equal; GPU run energy gap {} mass gap {} impossible {:?}", b.energy_gap(), b.mass_gap(), b.first_impossible());
 }

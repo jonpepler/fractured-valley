@@ -43,7 +43,7 @@ fn at_night_a_fire_lights_only_what_is_near_it() {
     for _ in 0..800 {
         sim.step();
         assert_eq!(sim.energy_gap(), 0);
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative");
+        assert_eq!(sim.first_impossible(), None, "a store went negative");
         let w = &sim.world;
         let lit = |x: usize, y: usize| { let l = sim.light.incident[w.idx(x, y, 3)]; l[0] + l[1] + l[2] };
         near += lit(13, 15) + lit(19, 16) + lit(16, 13);
@@ -77,7 +77,7 @@ fn a_wall_beside_a_fire_gets_hot_and_the_heat_soaks_in() {
     // Two minutes of fire.
     for _ in 0..2400 { sim.step() }
     assert_eq!(sim.energy_gap(), 0);
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative");
+        assert_eq!(sim.first_impossible(), None, "a store went negative");
     let (face1, core1) = (hottest(&sim, &face), hottest(&sim, &core));
     // Stone's face (its outer centimetre) heats within minutes; the heat
     // soaks into the rest over tens of minutes (10 cm of stone: L²/α ≈ 40 min).
@@ -129,7 +129,7 @@ fn kindling_fire(lit: &[(u16, u16)]) -> (Sim, f64, f64, f64) {
     for _ in 0..600 {
         sim.step();
         assert_eq!(sim.energy_gap(), 0);
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative");
+        assert_eq!(sim.first_impossible(), None, "a store went negative");
         let w = &sim.world;
         let c = w.get(8, 8, 4);
         if w.tick > 150 { solid = solid.max(c.surface_temperature(&w.subs).celsius_f64()) }
@@ -323,7 +323,7 @@ fn the_steady_sources_are_traced_a_part_a_tick_and_resume_exactly_from_a_checkpo
             if p == k { assert_eq!(after.traced[p], t, "tick {t}: part {p} traced") } else { assert_eq!(after.parts[p], before.parts[p], "tick {t}: part {p} kept") }
         }
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "tick {t}: books");
-        assert_eq!(sim.world.first_impossible(), None);
+        assert_eq!(sim.first_impossible(), None);
     }
     // Mid-round (part 2 next), out and back in: the same from then on.
     let mut b = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
@@ -403,7 +403,7 @@ fn after_an_edit_each_part_follows_it_on_its_turn_with_exact_books() {
         let k = (sim.world.tick % STEADY_EVERY) as usize;
         sim.step();
         assert_eq!((sim.energy_gap(), sim.mass_gap()), gaps, "tick {t} after the edit: books");
-        assert_eq!(sim.world.first_impossible(), None);
+        assert_eq!(sim.first_impossible(), None);
         let st = sim.light.steady.as_deref().unwrap();
         for p in 0..STEADY_PARTS {
             if p == k { assert!(part_on(&st.parts[p]) < part_on(&kept.parts[p]), "tick {t}: part {p}, traced, is shaded by the roof") }

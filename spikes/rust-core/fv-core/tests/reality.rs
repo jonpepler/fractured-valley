@@ -49,7 +49,7 @@ fn burning_twigs_and_their_embers_stay_at_real_temperatures() {
     for _ in 0..2400 {
         sim.step();
         assert_eq!(sim.energy_gap(), 0);
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative");
+        assert_eq!(sim.first_impossible(), None, "a store went negative");
         for y in c - 2..=c + 2 { for x in c - 2..=c + 2 {
             hottest = hottest.max(sim.world.get(x, y, 4).surface_temperature(&sim.world.subs).celsius_f64());
         }}
@@ -82,7 +82,7 @@ fn a_line_of_fire_creeps_through_twigs_at_rothermels_rate() {
     for x in 4..20 { torch(&mut sim, x as u16, 4, 4, 100) }
     for _ in 0..7200 { sim.step() }
     assert_eq!(sim.energy_gap(), 0);
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative");
+        assert_eq!(sim.first_impossible(), None, "a store went negative");
     let w = &sim.world;
     let front = (4..20).filter(|&y| (6..18).any(|x| burning(w.get(x, y, 4)))).max().unwrap_or(0);
     let advanced = front.saturating_sub(4);
@@ -112,7 +112,7 @@ fn a_log_over_burning_kindling_catches_within_minutes() {
         }
     }
     assert_eq!(sim.energy_gap(), 0);
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative");
+        assert_eq!(sim.first_impossible(), None, "a store went negative");
     assert!(caught.is_some(), "the log never started giving off gas in five minutes");
 }
 
@@ -219,7 +219,7 @@ fn puddle_in_wind(sky: Sky, roof: bool, wind: Option<[i64; 2]>, warm: u64, measu
         sim.step();
         assert_eq!(sim.energy_gap(), 0, "energy books, tick {tick}");
         assert_eq!(sim.mass_gap(), 0, "mass books, tick {tick}");
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative, tick {tick}");
+        assert_eq!(sim.first_impossible(), None, "a store went negative, tick {tick}");
     }
     let (m1, t1) = water(&sim);
     // 1 mm of water over a cell's face is FACE_MM2 mg (10 g on a 10 cm cell).
@@ -291,7 +291,7 @@ fn campfire_in_still_air() -> &'static Campfire {
             sim.step();
             assert_eq!(sim.energy_gap(), 0);
             assert_eq!(sim.mass_gap(), 0);
-            assert_eq!(sim.world.first_impossible(), None, "a store went negative");
+            assert_eq!(sim.first_impossible(), None, "a store went negative");
             let chem = sim.totals().chemical - sim.books.edge_chemical();
             let released = (last - chem) as f64 * 1e-6;
             last = chem;
@@ -437,7 +437,7 @@ fn grass_at_night(clear: bool, humidity: i64, warm: u64, measure: u64) -> (f64, 
         sim.step();
         assert_eq!(sim.energy_gap(), 0, "energy books, tick {tick}");
         assert_eq!(sim.mass_gap(), 0, "mass books, tick {tick}");
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative, tick {tick}");
+        assert_eq!(sim.first_impossible(), None, "a store went negative, tick {tick}");
         if tick >= warm { chill += state(&sim).1; n += 1.0 }
     }
     let m1 = state(&sim).0;
@@ -510,7 +510,7 @@ fn a_crib_of_logs_burns_at_the_rate_crib_tests_give() {
     let mut before = 0;
     for tick in 1..=to {
         sim.step();
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative at tick {tick}");
+        assert_eq!(sim.first_impossible(), None, "a store went negative at tick {tick}");
         if tick % 200 == 0 { assert_eq!(sim.energy_gap(), 0); assert_eq!(sim.mass_gap(), 0) }
         if tick == from { before = logs(&sim).0 }
     }
@@ -569,7 +569,7 @@ fn a_gas_burner_holds_its_flame_and_its_plume_is_as_hot_as_mccaffrey_measured() 
         sim.step();
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative");
+        assert_eq!(sim.first_impossible(), None, "a store went negative");
         if tick == warm { burnt_warm = burnt(&sim) }
         if tick == ticks - 100 { burnt_late = burnt(&sim) }
         if tick <= warm { continue }
@@ -629,7 +629,7 @@ fn a_fire_in_the_valley_never_drives_a_store_negative() {
     for t in 0..40 { sim.schedule(Scheduled { tick: t, peer: 0, seq: 0, command: Command::Heat { x: cx as u16, y: cy as u16, z: gz, energy: joules(250) } }) }
     for tick in 1..=300 {
         sim.step();
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative at tick {tick}");
+        assert_eq!(sim.first_impossible(), None, "a store went negative at tick {tick}");
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
     }

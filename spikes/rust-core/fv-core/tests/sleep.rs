@@ -81,8 +81,8 @@ fn same_as_awake(make: fn() -> Sim, ticks: u64, mut each: impl FnMut(u64, &mut S
         assert_eq!(on.books, off.books, "tick {t}: the books differ");
         assert_eq!(on.energy_gap(), 0, "tick {t}");
         assert_eq!(on.mass_gap(), 0, "tick {t}");
-        assert_eq!(on.world.first_impossible(), off.world.first_impossible(), "tick {t}");
-        assert_eq!(on.world.first_impossible(), None, "tick {t}");
+        assert_eq!(on.first_impossible(), off.first_impossible(), "tick {t}");
+        assert_eq!(on.first_impossible(), None, "tick {t}");
         assert_eq!(off.world.sleep.asleep, 0);
         most = most.max(on.world.sleep.asleep);
     }
@@ -152,7 +152,7 @@ fn a_command_beside_a_sleeping_brick_wakes_it_at_once() {
         }
         off.step();
         assert_eq!(on.hash(), off.hash(), "tick {t}");
-        assert_eq!((on.energy_gap(), on.mass_gap(), on.world.first_impossible()), (0, 0, None), "tick {t}");
+        assert_eq!((on.energy_gap(), on.mass_gap(), on.first_impossible()), (0, 0, None), "tick {t}");
         if t == 20 { assert!(on.world.sleep.awake[b], "it stays awake while the gas spreads") }
     }
 }

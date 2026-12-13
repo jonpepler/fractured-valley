@@ -164,9 +164,10 @@ fn main() {
         }
         sim.step();
         if let Some(c0) = before { released += (c0 - (sim.totals().chemical - sim.books.edge_chemical())) as f64 * 1e-6 }
-        if let Some((x, y, z)) = sim.world.first_impossible() {
+        if let Some(bad) = sim.first_impossible() {
             let w = &sim.world;
-            eprintln!("tick {}: a store went negative at ({x}, {y}, {z})", tick + 1);
+            eprintln!("tick {}: a store went negative: {bad:?}", tick + 1);
+            let fv_core::sim::Impossible::Cell { at: [x, y, z], .. } = bad else { panic!("a store went negative") };
             for (dx, dy, dz) in [(0i64, 0i64, 0i64), (0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)] {
                 let (a, b, c) = ((x as i64 + dx) as usize, (y as i64 + dy) as usize, (z as i64 + dz) as usize);
                 let cell = w.get(a, b, c);
@@ -194,7 +195,7 @@ fn main() {
         println!("{s:>5.0} s  front {:>6.0} mm  gap {} {}", mm, sim.energy_gap(), sim.mass_gap());
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
-        assert_eq!(sim.world.first_impossible(), None, "a store went negative");
+        assert_eq!(sim.first_impossible(), None, "a store went negative");
         if mm >= bed_mm { ran = tick + 1; break }
     }
     let ms_per_tick = started.elapsed().as_secs_f64() * 1_000.0 / ran as f64;

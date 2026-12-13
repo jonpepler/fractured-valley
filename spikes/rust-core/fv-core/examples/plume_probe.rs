@@ -141,7 +141,7 @@ fn main() {
         sim.step();
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
-        assert_eq!(sim.world.first_impossible(), None);
+        assert_eq!(sim.first_impossible(), None);
         if tick % 50 == 0 { let c = chem(&sim); if tick > 50 { q_by_window.push((tick, (last - c) as f64 * 1e-6 / 2.5 / 1e3)) } last = c; }
         if tick == warm {
             sc0 = solid_chem(&sim); c0 = chem(&sim); w0 = water(&sim); l0 = liquid(&sim);
@@ -228,5 +228,5 @@ fn main() {
     println!("centreline rise by height above base (K): {}", (base..(base + 16).min(nz)).map(|z| format!("{:.2}:{:.0}", (z - base) as f64 * 0.1 + 0.05, temps[z] / k - 15.0)).collect::<Vec<_>>().join(" "));
     println!("hottest in layer, mean rise K (centroid offset x,y cells): {}", (base..(base + 16).min(nz)).map(|z| format!("{:.2}:{:.0}({:+.1},{:+.1})", (z - base) as f64 * 0.1 + 0.05, hottest[z] / k, cen[z][0] / k, cen[z][1] / k)).collect::<Vec<_>>().join(" "));
     if burner { println!("burner 2x2 off-centre sample rise K: {}", (base..(base + 16).min(nz)).map(|z| format!("{:.2}:{:.0}", (z - base) as f64 * 0.1 + 0.05, alt[z] / k - 15.0)).collect::<Vec<_>>().join(" ")) }
-    println!("books: energy gap {}, mass gap {}, impossible {:?}", sim.energy_gap(), sim.mass_gap(), sim.world.first_impossible());
+    println!("books: energy gap {}, mass gap {}, impossible {:?}", sim.energy_gap(), sim.mass_gap(), sim.first_impossible());
 }

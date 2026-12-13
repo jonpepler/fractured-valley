@@ -65,7 +65,7 @@ fn main() {
             let f = faces.max(1) as f64;
             println!("{:4}s HRR {:5.0} kW (flame light {:4.0} kW) | log faces ≤100:{} ≤200:{} ≤300:{} ≤400:{} ≤600:{} >600:{} of {n} | log gas {:5.1} g/s vol {:.1} kg char {:.1} kg | kindling {:.2} kg | open faces: flame fills {:3.0}% of {:3.0}% (contact {:5.0} W/face), next to flame light {:3.0}%, gas {:3.0}C, flame light {:5.0} W/face, {} faces | gap {} {}",
                 tick / 20, hrr_kw, flame_all as f64 / 1e6 / 10.0 / 1e3, hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], pyro as f64 / 1e6 * 20.0, vol as f64 / 1e9, char_g as f64 / 1e9, kind as f64 / 1e9,
-                fill as f64 / 10.0 / faces_flaming.max(1) as f64, 100.0 * faces_flaming as f64 / f, contact as f64 / 1e6 * 20.0 / f, 100.0 * flame_near / f, gas_t / f, light_near as f64 / 1e6 * 20.0 / f, faces / 10, sim.energy_gap(), w.first_impossible().is_none());
+                fill as f64 / 10.0 / faces_flaming.max(1) as f64, 100.0 * faces_flaming as f64 / f, contact as f64 / 1e6 * 20.0 / f, 100.0 * flame_near / f, gas_t / f, light_near as f64 / 1e6 * 20.0 / f, faces / 10, sim.energy_gap(), sim.first_impossible().is_none());
             flame_all = 0; fill = 0; contact = 0; faces = 0; faces_flaming = 0; flame_near = 0.0; gas_t = 0.0; light_near = 0;
         }
     }

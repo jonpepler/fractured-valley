@@ -281,7 +281,7 @@ fn a_generated_region_runs_in_fv_core_with_its_books_exact() {
         sim.step();
         assert_eq!(sim.energy_gap(), 0, "energy gap at tick {tick}");
         assert_eq!(sim.mass_gap(), 0, "mass gap at tick {tick}");
-        assert_eq!(sim.world.first_impossible(), None, "tick {tick}");
+        assert_eq!(sim.first_impossible(), None, "tick {tick}");
     }
 }
 

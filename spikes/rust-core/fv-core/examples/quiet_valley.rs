@@ -93,8 +93,7 @@ fn run(nx: usize, fire: bool, levels: bool, ticks: u64) {
         peak_max = peak_max.max(PEAK.load(Relaxed) - base);
         n += 1;
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {t}");
-        assert!(sim.world.first_impossible().is_none(), "impossible at tick {t}");
-        if let Some(l) = sim.levels.as_ref() { assert!(l.first_impossible().is_none(), "coarse impossible at tick {t}") }
+        assert_eq!(sim.first_impossible(), None, "impossible at tick {t} (grid, coarse or pieces)");
     }
     let (fine_steps, coarse_steps, coarse_bricks) = match sim.levels.as_ref() {
         Some(l) => (l.fine_cell_steps, l.coarse_cell_steps, l.coarse_bricks()),
