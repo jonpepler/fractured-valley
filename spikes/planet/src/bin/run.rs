@@ -8,7 +8,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let days: i64 = args.get(1).map(|a| a.parse().unwrap()).unwrap_or(30);
     let out = args.get(2).cloned();
-    let mut p = Planet::new(Params::new(7));
+    let mut pr = Params::new(7);
+    if let Ok(v) = std::env::var("F0_PERMILLE") { pr.f0_nano = pr.f0_nano * v.parse::<i64>().unwrap() / 1000 }
+    let mut p = Planet::new(pr);
     let n = p.f.n;
     let nn = n * n;
     let e0 = p.energy();

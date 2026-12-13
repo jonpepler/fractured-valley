@@ -33,7 +33,7 @@ pub const P2: i64 = 25_000;
 pub const GZ1: i64 = 27_468;
 pub const GZ2: i64 = 98_100;
 /// R × DT × 1000, the pressure-gradient numerator.
-const RDT: i64 = 287 * DT * 1000;
+pub const RDT: i64 = 287 * DT * 1000;
 pub const LAT: i64 = 5; // J per water unit (2 mg × 2.5 MJ/kg)
 pub const M_MIN: i64 = 8_000_000; // a layer never thinner than 8 kPa
 /// Surface heat capacities (J/m²/K): 50 m of sea, an effective 2.4 m of soil.
@@ -77,6 +77,10 @@ pub struct Fixed {
     pub fu: Vec<i64>,
     pub fv: Vec<i64>,
     pub insol: Vec<i64>,
+    /// Momentum mixing time between the layers (s) by half-row (2j: row
+    /// j's south edge, 2j + 1: its centre): deep convection's momentum
+    /// transport, 1 day at the equator to 10 days beyond ~25°.
+    pub tau_v: Vec<i64>,
     pub qs: Vec<i64>,
 }
 
@@ -93,11 +97,12 @@ pub struct State {
     pub u1: Vec<i64>, pub v1: Vec<i64>, pub u2: Vec<i64>, pub v2: Vec<i64>,
 }
 
-/// Per-cell results of a tick: the open terms and the rain.
+/// Per-cell results of a tick: the open terms (sunlight absorbed, infrared
+/// to space), the rain, and the internal heat → kinetic energy transfer.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Out { pub sun: Vec<i64>, pub olr: Vec<i64>, pub rain: Vec<i64> }
+pub struct Out { pub sun: Vec<i64>, pub olr: Vec<i64>, pub rain: Vec<i64>, pub ke: Vec<i64> }
 
-pub struct Planet { pub p: Params, pub f: Fixed, pub s: State, pub out: Out, pub sun_total: i128, pub olr_total: i128, pool: Option<rayon::ThreadPool> }
+pub struct Planet { pub p: Params, pub f: Fixed, pub s: State, pub out: Out, pub sun_total: i128, pub olr_total: i128, pub ke_total: i128, pool: Option<rayon::ThreadPool> }
 
 // ── world creation ────────────────────────────────────────────────────────
 fn temp_to_static(m: i64, t_mk: i64, gz: i64) -> i64 { md(m, CP * t_mk / 1000 + gz, G_MM) }
@@ -131,7 +136,12 @@ impl Planet {
         let cor = |num: u64| -> i64 { (f0 * DT as i128 * fixed::sincos((num << 32) / (2 * n as u64)).0 as i128 / 1_000_000_000 >> 6) as i64 };
         let fu = (0..n).map(|j| cor(2 * j as u64 + 1)).collect();
         let fv = (0..n).map(|j| cor(2 * j as u64)).collect();
-        let fx = Fixed { n, land, zs, next, fu, fv, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
+        let tau_v = (0..2 * n).map(|h| {
+            let s = fixed::sincos(((h as u64) << 32) / (2 * n as u64)).0.abs(); // |sin φ|, Q30
+            let w = (s * 4).min(fixed::Q30); // reaches 1 at |sin φ| = ¼ (~14°)
+            86_400 + md(9 * 86_400, md(w, w, fixed::Q30), fixed::Q30)
+        }).collect();
+        let fx = Fixed { n, land, zs, next, fu, fv, tau_v, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
 
         // a rough start: temperature by latitude, air at rest, 60 % humid
         let mut s = State { tick: 0, m1: vec![0; nn], m2: vec![0; nn], h1: vec![0; nn], h2: vec![0; nn], q: vec![0; nn], hs: vec![0; nn],
@@ -153,7 +163,7 @@ impl Planet {
             s.q[c] = qsat * 6 / 10;
             if fx.land[c] { s.soil[c] = SOIL_CAP / 2 } else { s.sea[c] = SEA_DEPTH }
         }
-        Planet { p, f: fx, s, out: Out { sun: vec![0; nn], olr: vec![0; nn], rain: vec![0; nn] }, sun_total: 0, olr_total: 0, pool: None }
+        Planet { p, f: fx, s, out: Out { sun: vec![0; nn], olr: vec![0; nn], rain: vec![0; nn], ke: vec![0; nn] }, sun_total: 0, olr_total: 0, ke_total: 0, pool: None }
     }
 
     /// Run the CPU passes on a pool of `threads` threads (0: rayon's global pool).
@@ -177,6 +187,7 @@ impl Planet {
         let (ns, out) = cell_pass(f, s, &d, &u1, &v1, &u2, &v2);
         self.sun_total += out.sun.iter().map(|&x| x as i128).sum::<i128>();
         self.olr_total += out.olr.iter().map(|&x| x as i128).sum::<i128>();
+        self.ke_total += out.ke.iter().map(|&x| x as i128).sum::<i128>();
         self.s = ns;
         self.out = out;
     }
@@ -266,13 +277,13 @@ pub fn pgf(f: &Fixed, s: &State, d: &Diag, a: usize, b: usize) -> (i64, i64) {
     (-a1, -a2)
 }
 
-const TAU_SEA: i64 = 43_200; // lower-layer drag: half a day over sea
-const TAU_LAND: i64 = 21_600; // a quarter day over land
-const TAU_UP: i64 = 2_592_000; // 30 days aloft
-const TAU_V: i64 = 864_000; // momentum mixing between the layers (convection, overturning): 10 days
-const VISC: i64 = 200_000 * DT * 10_000 / 10_995_116_278; // ν DT / dx² in 1e-4 (ν = 2×10⁵ m²/s)
+pub const TAU_SEA: i64 = 43_200; // lower-layer drag: half a day over sea
+pub const TAU_LAND: i64 = 21_600; // a quarter day over land
+pub const TAU_UP: i64 = 2_592_000; // 30 days aloft
+pub const VISC: i64 = 50_000 * DT * 10_000 / 10_995_116_278; // ν DT / dx² in 1e-4 (ν = 5×10⁴ m²/s)
 
-/// Upwind advection of a face component w by the flow (ua along the axis, ub across).
+/// First-order upwind advection of a face component w by the flow (ua
+/// along the axis, ub across): its change over a tick.
 #[inline(always)]
 fn advect(w: i64, w_back: i64, w_fwd: i64, w_side_back: i64, w_side_fwd: i64, ua: i64, ub: i64) -> i64 {
     let dx = if ua > 0 { w - w_back } else { w_fwd - w };
@@ -324,7 +335,7 @@ fn u_pass(f: &Fixed, s: &State, d: &Diag) -> (Vec<i64>, Vec<i64>) {
         let a = idx(n, i + n - 1, j);
         let (a1, a2) = pgf(f, s, d, a, c);
         let tau = if f.land[a] || f.land[c] { TAU_LAND } else { TAU_SEA };
-        let mix = (s.u2[c] - s.u1[c]) * DT / TAU_V;
+        let mix = (s.u2[c] - s.u1[c]) * DT / f.tau_v[2 * j + 1];
         (u_face(f, &s.u1, &s.v1, c, a1 + mix, tau), u_face(f, &s.u2, &s.v2, c, a2 - mix, TAU_UP))
     }).unzip()
 }
@@ -336,7 +347,7 @@ fn v_pass(f: &Fixed, s: &State, d: &Diag, u1: &[i64], u2: &[i64]) -> (Vec<i64>, 
         let a = idx(n, i, j + n - 1);
         let (a1, a2) = pgf(f, s, d, a, c);
         let tau = if f.land[a] || f.land[c] { TAU_LAND } else { TAU_SEA };
-        let mix = (s.v2[c] - s.v1[c]) * DT / TAU_V;
+        let mix = (s.v2[c] - s.v1[c]) * DT / f.tau_v[2 * j];
         (v_face(f, &s.u1, u1, &s.v1, c, a1 + mix, tau), v_face(f, &s.u2, u2, &s.v2, c, a2 - mix, TAU_UP))
     }).unzip()
 }
@@ -365,12 +376,12 @@ pub fn emit(t_mk: i64, eps: i64) -> i64 {
     md(md(t2, t2 * 567 * DT, 100_000_000_000_000), eps, 1000)
 }
 
-const EPS1: i64 = 450;
-const EPS2: i64 = 450;
-const OCEAN_K: i64 = 30; // W/m²/K between neighbouring sea cells (ocean heat transport)
-const KSH: i64 = 6; // W/m²/K base sensible-heat coefficient
-const TAU_C: i64 = 10_800; // convective relaxation (3 h)
-const D_SCALE: i64 = 10_000; // J/kg of instability at which convection runs at full rate
+pub const EPS1: i64 = 520;
+pub const EPS2: i64 = 520;
+pub const OCEAN_K: i64 = 30; // W/m²/K between neighbouring sea cells (ocean heat transport)
+pub const KSH: i64 = 6; // W/m²/K base sensible-heat coefficient
+pub const TAU_C: i64 = 10_800; // convective relaxation (3 h)
+pub const D_SCALE: i64 = 10_000; // J/kg of instability at which convection runs at full rate
 
 
 #[allow(clippy::too_many_arguments)]
@@ -378,18 +389,19 @@ fn cell_pass(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64],
     let n = f.n;
     let nn = n * n;
     let day = ((s.tick / TPD) % YEAR) as usize;
-    let cells: Vec<[i64; 12]> = (0..nn).into_par_iter().map(|c| cell(f, s, d, u1, v1, u2, v2, c, day)).collect();
+    let cells: Vec<[i64; 13]> = (0..nn).into_par_iter().map(|c| cell(f, s, d, u1, v1, u2, v2, c, day)).collect();
     let col = |k: usize| cells.iter().map(|x| x[k]).collect::<Vec<i64>>();
     let ns = State { tick: s.tick + 1, m1: col(0), m2: col(1), h1: col(2), h2: col(3), q: col(4), hs: col(5), soil: col(6), sea: col(7), river: col(8),
         u1: u1.to_vec(), v1: v1.to_vec(), u2: u2.to_vec(), v2: v2.to_vec() };
-    (ns, Out { sun: col(9), olr: col(10), rain: col(11) })
+    (ns, Out { sun: col(9), olr: col(10), rain: col(11), ke: col(12) })
 }
 
 /// Everything that happens to one cell in a tick, from the old state and the
-/// new velocities: [m1, m2, h1, h2, q, hs, soil, sea, river, sun, olr, rain].
+/// new velocities: [m1, m2, h1, h2, q, hs, soil, sea, river, sun, olr,
+/// rain, heat turned into kinetic energy].
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], v2: &[i64], c: usize, day: usize) -> [i64; 12] {
+pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], v2: &[i64], c: usize, day: usize) -> [i64; 13] {
     let n = f.n;
     let (i, j) = (c % n, c / n);
     let w = idx(n, i + n - 1, j);
@@ -535,8 +547,10 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     }
 
     // kinetic energy comes from (and friction returns it to) the layer's heat
-    h1 -= ke(m1, u1[c], v1[c]) - ke(s.m1[c], s.u1[c], s.v1[c]);
-    h2 -= ke(m2, u2[c], v2[c]) - ke(s.m2[c], s.u2[c], s.v2[c]);
+    let dk1 = ke(m1, u1[c], v1[c]) - ke(s.m1[c], s.u1[c], s.v1[c]);
+    let dk2 = ke(m2, u2[c], v2[c]) - ke(s.m2[c], s.u2[c], s.v2[c]);
+    h1 -= dk1;
+    h2 -= dk2;
 
-    [m1, m2, h1, h2, q, hs, soil, sea, river, sun, olr, rain]
+    [m1, m2, h1, h2, q, hs, soil, sea, river, sun, olr, rain, dk1 + dk2]
 }

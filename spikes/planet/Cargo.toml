@@ -13,6 +13,10 @@ drainage = { path = "../drainage" }
 rayon = "1.10"
 wgpu = { version = "31", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12", "std"] }
 pollster = "0.4"
+bytemuck = "1"
+
+[dev-dependencies]
+naga = { version = "=31.0.1", features = ["wgsl-in"] }
 
 [profile.release]
 opt-level = 3
