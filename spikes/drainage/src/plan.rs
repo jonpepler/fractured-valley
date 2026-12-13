@@ -99,7 +99,7 @@ pub fn drop_mm(k: usize, acc: u64) -> i64 { slope_ppm(acc) * ((1i64 << size_log(
 
 /// The coast's height (mm) at a plan-space point: a ramp of 0.5 % rising
 /// from the sea for 3 km, then 10 %, from a smooth outline. The outline is the union
-/// of discs (radius 0.62 of a 6.55 km cell) round every sea cell at 6.55 km,
+/// of discs (radius 0.62 of a 6.55 km cell, joined smoothly over 6 km) round every sea cell at 6.55 km,
 /// offset inland by 1.5–6.8 km of smooth noise (bays),
 /// moved by a fold-free warp of 26 km, 6.5 km and 1.6 km, so it bends at
 /// every scale but only ever lies on the plan's land (it bounds land, it
@@ -121,7 +121,12 @@ pub fn coast_mm(seed: u64, qx: i64, qy: i64, per: i64, sea: impl Fn(i64, i64) ->
         if !sea(ci + a, cj + b) { continue }
         let (cx, cy) = ((ci + a) * s2 + s2 / 2, (cj + b) * s2 + s2 / 2);
         let (dx, dy) = (x - cx, y - cy);
-        best = best.min(isqrt64((dx * dx + dy * dy) as u64) as i64 - rad);
+        let d = isqrt64((dx * dx + dy * dy) as u64) as i64 - rad;
+        // A smooth union (polynomial smooth minimum over 6 km), so the
+        // outline has no cusps where two discs meet. Its slope is a blend
+        // of the two discs' (zero only between two centres, a saddle), so
+        // there is still no hollow, and it only ever adds sea.
+        best = if best == i64::MAX { d } else { let h = (COAST_K - (best - d).abs()).max(0); best.min(d) - h * h / (4 * COAST_K) };
     }}
     if best == i64::MAX { best = 2 * s2 }
     // The coast lies 1.5–6.8 km in from the discs, by smooth noise whose
@@ -205,6 +210,8 @@ const LAND_PCT: usize = 40;
 /// The coast's fine detail on the global field (units of the field per sixteenth).
 const FOOT_FINE: i64 = 6;
 const S_LANDF: u64 = 0x6c61_6e64_6631;
+/// The coast outline's smoothing (cells: 6 km).
+const COAST_K: i64 = 60_000;
 
 /// ⌊√v⌋ for v ≤ 2^20 (distances within a fine cell, squared), exactly:
 /// a table for v < 4096, else a table on v / 256 corrected upward (≤ 2 steps).
