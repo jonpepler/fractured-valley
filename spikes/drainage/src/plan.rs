@@ -97,7 +97,7 @@ pub fn slope_ppm(acc: u64) -> i64 {
 pub fn drop_mm(k: usize, acc: u64) -> i64 { slope_ppm(acc) * ((1i64 << size_log(k)) * MM) / 1_000_000 }
 
 /// The coast's height (mm) at a plan-space point: a ramp of 0.5 % rising
-/// from the sea for 3 km, then 10 %, from a smooth outline. The outline is the union
+/// from the sea for 3 km, then steepening smoothly to 10 % over 2 km, from a smooth outline. The outline is the union
 /// of discs (radius 0.62 of a 6.55 km cell, joined smoothly over 6 km) round every sea cell at 6.55 km,
 /// offset inland by 1.5–6.8 km of smooth noise (bays),
 /// moved by a fold-free warp of 26 km, 6.5 km and 1.6 km, so it bends at
@@ -116,7 +116,10 @@ pub fn coast_mm(seed: u64, qx: i64, qy: i64, per: i64, sea: impl Fn(i64, i64) ->
     let (ci, cj) = (x >> 16, y >> 16);
     let rad = s2 * 62 / 100;
     let mut best = i64::MAX;
-    for b in -2..=2 { for a in -2..=2 {
+    // 7 × 7 cells: a disc entering this window is at least 1.38 cells (9 km)
+    // away, where it can't change the ramp below the hills (a 5 × 5 window let
+    // one enter 2.5 km away, a jump along a straight cell row).
+    for b in -3..=3 { for a in -3..=3 {
         if !sea(ci + a, cj + b) { continue }
         let (cx, cy) = ((ci + a) * s2 + s2 / 2, (cj + b) * s2 + s2 / 2);
         let (dx, dy) = (x - cx, y - cy);
@@ -132,9 +135,17 @@ pub fn coast_mm(seed: u64, qx: i64, qy: i64, per: i64, sea: impl Fn(i64, i64) ->
     // slope stays below 1 (0.88), so distance less offset still has no hollow.
     let off = 15_000 + crate::ground::vnoise2_hi_p(seed ^ S_COAST ^ 7, qx, qy, 18, per).0 * 45_000 / (1023 << 10) + crate::ground::vnoise2_hi_p(seed ^ S_COAST ^ 8, qx, qy, 16, per).0 * 8_000 / (1023 << 10);
     let d = best - off;
-    // 0.5 % for the first 3 km, then 10 %: a coastal plain, not a cap inland.
-    // Seaward it bottoms out at 8 m (a smooth shelf; the plan's sea floor is deeper).
-    if d <= 30_000 { (d * MM * 5 / 1_000).max(-8_000) } else { 30_000 * MM * 5 / 1_000 + (d - 30_000) * MM / 10 }
+    // 0.5 % for the first 3 km, then steepening smoothly (the slope grows
+    // linearly to 10 % over 2 km, so there is no kink to show as a line along
+    // the coast), then 10 %: a coastal plain, not a cap inland. Seaward it
+    // bottoms out at 8 m (a smooth shelf; the plan's sea floor is deeper).
+    const D0: i64 = 30_000;
+    const L: i64 = 20_000;
+    if d <= D0 { (d * MM * 5 / 1_000).max(-8_000) } else {
+        let e = d - D0;
+        let lin = d * MM * 5 / 1_000;
+        if e <= L { lin + e * e * MM * 95 / (2 * L * 1_000) } else { lin + L * MM * 95 / 2_000 + (e - L) * MM * 95 / 1_000 }
+    }
 }
 
 /// Uplift: the slope law's factor (per cent, 100..=700) at a place, from

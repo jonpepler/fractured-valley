@@ -373,8 +373,9 @@ impl Ground {
         for ob in 4..W - 4 { for oa in 4..W - 4 {
             // The highest the base can be on this quad, the lowest the coast.
             let zmax = (0..16).map(|k| n[ob + k / 4 - 1][oa + k % 4 - 1].z).max().unwrap();
-            let czmin = cz[ob][oa].min(cz[ob][oa + 1]).min(cz[ob + 1][oa]).min(cz[ob + 1][oa + 1]);
-            let czmax = cz[ob][oa].max(cz[ob][oa + 1]).max(cz[ob + 1][oa]).max(cz[ob + 1][oa + 1]);
+            // (The coast's ramp is a B-spline of the 4 × 4 nodes: within their range.)
+            let czmin = (0..16).map(|k| cz[ob + k / 4 - 1][oa + k % 4 - 1]).min().unwrap();
+            let czmax = (0..16).map(|k| cz[ob + k / 4 - 1][oa + k % 4 - 1]).max().unwrap();
             for k in 0..SUB * SUB {
                 let sz = FINE / SUB as i64;
                 let (x0, y0) = (oa as i64 * FINE + (k % SUB) as i64 * sz, ob as i64 * FINE + (k / SUB) as i64 * sz);
@@ -449,8 +450,17 @@ impl Ground {
             let base = acc / sy;
             let quad = [&n[ob][oa], &n[ob][oa + 1], &n[ob + 1][oa], &n[ob + 1][oa + 1]];
             let bw = [(FINE - fx) * (FINE - fy), fx * (FINE - fy), (FINE - fx) * fy, fx * fy];
-            // The coast's ramp here (bilinear over the quad), so channels follow it to the sea.
-            let czp = (w.cz[ob][oa] * bw[0] + w.cz[ob][oa + 1] * bw[1] + w.cz[ob + 1][oa] * bw[2] + w.cz[ob + 1][oa + 1] * bw[3]) / (FINE * FINE);
+            // The coast's ramp here: the same cubic B-spline over the 4 × 4
+            // nodes as the base, so it has no edges along node rows (bilinear
+            // left a lit line wherever the ramp bends); channels follow it to the sea.
+            let czp = {
+                let mut acc = 0i64;
+                for (j, &wyj) in wy.iter().enumerate() {
+                    let row = (0..4).map(|i| wx[i] * w.cz[ob + j - 1][oa + i - 1]).sum::<i64>() / sx;
+                    acc += wyj * row;
+                }
+                acc / sy
+            };
             // (A curve within VALLEY_K above the lower of the hills and the coast
             // can still pull the ground down through the smooth minimum.)
             let hill_max = (base + HILL_ADD).min(czp) + VALLEY_K;
