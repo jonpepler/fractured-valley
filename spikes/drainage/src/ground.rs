@@ -148,8 +148,8 @@ const BANK_REACH: i64 = 1_000;
 const SUB: usize = 4;
 /// Passes moving nodes toward their 3 × 3 mean, then passes lifting headwater
 /// nodes above their downstream node (together at most 6: the window's reach).
-const HEAD_PASSES: usize = 2;
-const DRAIN_PASSES: usize = 4;
+const HEAD_PASSES: usize = 3;
+const DRAIN_PASSES: usize = 3;
 
 #[derive(Clone, Copy, Default)]
 struct Seg { pts: [(i64, i64); CP], bb: (i64, i64, i64, i64), z0: i64, zm: i64, z1: i64, zmin: i64, hw: i64, carve: i64 }
@@ -434,7 +434,9 @@ impl Ground {
             let bb = pts.iter().fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |m, q| (m.0.min(q.0), m.1.min(q.1), m.2.max(q.0), m.3.max(q.1)));
             seg[b][a] = Some(Seg { pts, bb, z0: zs, zm: nd.z, z1: ze, zmin: zs.min(nd.z).min(ze), hw: nd.hw, carve: nd.carve });
         }}
-        // Per quad, the curves that can matter anywhere on it, nearest its
+        // Per quad, the curves that can matter anywhere on it (carved
+        // channels only: an uncarved twig left a little valley at every node,
+        // corrugating slopes at the lattice's spacing), nearest its
         // middle first: within the nearest one's farthest reach over the quad
         // (its distance at the middle plus the half diagonal), or close
         // enough for their banks.
@@ -453,7 +455,7 @@ impl Ground {
                 let mut near: Vec<(i64, (u8, u8))> = Vec::new();
                 for &(da, db) in NEAR.iter() {
                     let (a, b) = ((oa as i64 + da) as usize, (ob as i64 + db) as usize);
-                    if let Some(sg) = &seg[b][a] { near.push((seg_d2(sg, cx, cy), (a as u8, b as u8))) }
+                    if let Some(sg) = seg[b][a].as_ref().filter(|sg| sg.hw > 0) { near.push((seg_d2(sg, cx, cy), (a as u8, b as u8))) }
                 }
                 let Some(m) = near.iter().map(|v| v.0).min() else { continue };
                 let ub = isqrt64(m as u64) as i64 + 2 + sz * 7072 / 10_000 + 2 + SOFT_K;
