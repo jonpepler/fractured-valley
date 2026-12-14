@@ -32,7 +32,8 @@ def tile(a):
 # the equator and poles lie on row edges: y = −½, n/4 − ½, n/2 − ½, 3n/4 − ½
 LAT_TICKS = [(k * n / 4 - 0.5, ["Eq", "90°N", "Eq", "90°S"][k % 4]) for k in range(7)]
 rain_cmap = LinearSegmentedColormap.from_list("rain", ["#f7f4ea", "#9ecae1", "#3182bd", "#08306b", "#3f007d"])
-ICE = LinearSegmentedColormap.from_list("ice", ["#f4f8fb", "#f4f8fb"])
+ICE = LinearSegmentedColormap.from_list("ice", ["#ffffff", "#ffffff"])
+ICE_EDGE = "#0b3d91"  # the sea-ice edge, dark blue, so ice reads apart from near-0 °C colours
 fig, axes = plt.subplots(1, 2, figsize=(13, 6.6), dpi=100)
 fig.subplots_adjust(left=0.05, right=0.97, top=0.88, bottom=0.08, wspace=0.18)
 landt = tile(land.astype(float))
@@ -48,10 +49,12 @@ for d in range(days):  # (no frames: a zonal-only run)
     im0 = a0.imshow(tile(ts) - 273.15, origin="lower", cmap="RdYlBu_r", vmin=-40, vmax=35, interpolation="bilinear")
     a0.contour(landt, levels=[0.5], colors="k", linewidths=0.7, origin="lower")
     ice = (landt < 0.5) & (tile(ts) < 271.2)  # sea ice: sea below −1.8 °C
-    a0.imshow(np.where(ice, 1.0, np.nan), origin="lower", cmap=ICE, vmin=0, vmax=1, alpha=0.85, interpolation="nearest")
+    a0.imshow(np.where(ice, 1.0, np.nan), origin="lower", cmap=ICE, vmin=0, vmax=1, interpolation="nearest")
+    if ice.any():
+        a0.contour(ice.astype(float), levels=[0.5], colors=ICE_EDGE, linewidths=0.9, origin="lower")
     ut, vt = tile(u), tile(v)
     a0.quiver(xx, yy, ut[::step, ::step], vt[::step, ::step], scale=250 if n <= 64 else 400, width=0.0025, color="#222")
-    a0.set_title("surface temperature (°C; white: sea ice), lower-layer wind (map directions)")
+    a0.set_title("surface temperature (°C; white, blue edge: sea ice), lower-layer wind (map directions)", fontsize=9.5)
     im1 = a1.imshow(np.clip(tile(rain), 0, 40), origin="lower", cmap=rain_cmap, vmin=0, vmax=30, interpolation="bilinear")
     a1.contour(landt, levels=[0.5], colors="#7a5a2b", linewidths=0.8, origin="lower")
     a1.set_title("rain (mm/day)")
@@ -84,9 +87,12 @@ for d, name in [((15 - start) % 365, "jan"), ((196 - start) % 365, "jul")]:
     lnd = land[:n // 4].astype(float)
     fig, (a0, a1) = plt.subplots(2, 1, figsize=(14, 7.4), dpi=110)
     a0.imshow(ts - 273.15, origin="lower", cmap="RdYlBu_r", vmin=-40, vmax=35, interpolation="nearest", aspect="auto")
-    a0.imshow(np.where((lnd < 0.5) & (ts < 271.2), 1.0, np.nan), origin="lower", cmap=ICE, vmin=0, vmax=1, alpha=0.85, interpolation="nearest", aspect="auto")
+    ice = (lnd < 0.5) & (ts < 271.2)
+    a0.imshow(np.where(ice, 1.0, np.nan), origin="lower", cmap=ICE, vmin=0, vmax=1, interpolation="nearest", aspect="auto")
+    if ice.any():
+        a0.contour(ice.astype(float), levels=[0.5], colors=ICE_EDGE, linewidths=0.9, origin="lower")
     a0.contour(lnd, levels=[0.5], colors="k", linewidths=0.6, origin="lower")
-    a0.set_title("surface temperature (°C; white: sea ice)", fontsize=10)
+    a0.set_title("surface temperature (°C; white, blue edge: sea ice)", fontsize=10)
     a1.imshow(np.clip(rain, 0, 40), origin="lower", cmap=rain_cmap, vmin=0, vmax=30, interpolation="nearest", aspect="auto")
     a1.contour(lnd, levels=[0.5], colors="#7a5a2b", linewidths=0.6, origin="lower")
     a1.set_title("rain (mm/day)", fontsize=10)
