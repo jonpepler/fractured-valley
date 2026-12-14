@@ -264,10 +264,17 @@ const DROP_DIV: i64 = 16;
 const CLIMB_SUB: u64 = 40;
 const HILL_PCT: i64 = 150;
 /// The first level whose relief follows the parent courses.
-const REL_K: usize = 2;
+const REL_K: usize = 1;
 /// The parents round a cell whose courses shape its hillsides (radius).
 const VC_R: i64 = 1;
 const HILL_PCT_2: i64 = 50;
+/// The hillside at 26.2 km (children of partitions), per cent.
+const HILL_PCT_1: i64 = 20;
+/// The ridge on a cell's divides, per cent of the hillside, and its width in children.
+const RIDGE_E_PCT: i64 = 0;
+const RIDGE_E_W: i64 = 2;
+/// The first level with ridges on divides (coarser ridges stacked into cliffs).
+const RIDGE_E_K: usize = 3;
 
 /// ⌊√v⌋ for v ≤ 2^20 (distances within a fine cell, squared), exactly:
 /// a table for v < 4096, else a table on v / 256 corrected upward (≤ 2 steps).
@@ -1220,7 +1227,7 @@ impl Plan {
         // each parent, from the midpoint with each cell draining into it (or
         // its own point, at a head) round its point to the midpoint with the
         // cell it drains into. For the hillsides' rise, below.
-        let hill = drop_mm(k, 1u64 << (2 * (5 - k as u32))) * if k <= 2 { HILL_PCT_2 } else { HILL_PCT } / 100;
+        let hill = drop_mm(k, 1u64 << (2 * (5 - k as u32))) * match k { 1 => HILL_PCT_1, 2 => HILL_PCT_2, _ => HILL_PCT } / 100;
         let mut vcurves: Vec<[(i64, i64); 9]> = Vec::new();
         if newrel {
             for b in -VC_R..=VC_R { for a in -VC_R..=VC_R {
@@ -1235,6 +1242,24 @@ impl Plan {
         // The relief the children follow: the parents' smooth surface plus
         // the hillside rise from the parent level's courses (continuous
         // across cells' edges), and the routing below avoids climbing it.
+        // Steps from this cell's divides: edges with a land neighbour that no
+        // river crosses to or from. Each side rises toward a divide the same
+        // way (a ridge both reach), so a block draining away from a lower
+        // neighbour doesn't leave a step on the edge.
+        let mut edist = vec![i64::MAX; n];
+        if newrel && RIDGE_E_PCT > 0 && k >= RIDGE_E_K {
+            let mut q = std::collections::VecDeque::new();
+            for c in 0..n { for d in 0..4 {
+                if sibs[c][d].is_some() { continue }
+                let t = ext[c][d];
+                let tc = self.cell(k - 1, t.0, t.1);
+                if tc.sea { continue }
+                let p_to_t = p.down < 8 && (self.canon(k - 1, pi + DX[p.down as usize]), self.canon(k - 1, pj + DY[p.down as usize])) == t;
+                let t_to_p = tc.down < 8 && (self.canon(k - 1, t.0 + DX[tc.down as usize]), self.canon(k - 1, t.1 + DY[tc.down as usize])) == (pi, pj);
+                if !p_to_t && !t_to_p && edist[c] != 0 { edist[c] = 0; q.push_back(c) }
+            }}
+            while let Some(c) = q.pop_front() { for d in 0..4 { if let Some(m) = sibs[c][d] { if edist[m] > edist[c] + 1 { edist[m] = edist[c] + 1; q.push_back(m) } } } }
+        }
         let gsurf: Vec<i64> = (0..n).map(|c| {
             let lift = self.parent_surface(k, kids[c], &psurf, pi, pj);
             if !newrel { return lift }
@@ -1260,7 +1285,11 @@ impl Plan {
                 let g = (dl - r).clamp(0, r / 4) * 1024 / (r / 4).max(1);
                 f = f * (g * g * (3072 - 2 * g) >> 20) / 1024;
             }
-            lift + hill * up / 100 * f / 1024
+            // The divide's ridge: whole on the edge's children, half one step in.
+            let e = (edist[c].min(RIDGE_E_W) * 1024 / RIDGE_E_W) as i64;
+            let ridge = 1024 - (e * e * (3072 - 2 * e) >> 20);
+            let ridge = if bowls.is_empty() { ridge } else { ridge * f.min(1024) / 1024 };
+            lift + hill * up / 100 * f / 1024 + hill * up / 100 * RIDGE_E_PCT / 100 * ridge / 1024
         }).collect();
         let per = self.period();
         let step_cost = |c: usize, m: usize, d: u8| -> u64 {
