@@ -284,7 +284,7 @@ pub fn edge_ratio(p: &Plan, k: usize, cells: &[(i64, i64)]) -> f64 {
             let d = p.cell(k, i + di, j + dj);
             if d.sea { continue }
             let dz = (c.level - d.level).abs() as i128;
-            if p.parent_of(k, p.canon(k, i), p.canon(k, j)) == p.parent_of(k, p.canon(k, i + di), p.canon(k, j + dj)) { sa += dz; na += 1 } else { sb += dz; nb += 1 }
+            if p.locate(k, i, j).0 == p.locate(k, i + di, j + dj).0 { sa += dz; na += 1 } else { sb += dz; nb += 1 }
         }
     }
     if na == 0 || nb == 0 || sa == 0 { return 1.0 }

@@ -30,4 +30,9 @@ rounded toe, and the plan is warmed coarse to fine before a window is sampled (a
 Open: the edge ratio's aim of 1.0-1.1 (divides still sit on cells' edges where a block drains away from
 a lower neighbour), the 26 km texture on the continent map, a few short axis-aligned staircases there,
 one short dark band by a lake shore, round lakes.
+Then (14 Dec): the 26 km hillside (5f34a96), and divides placed by the courses (Plan::home): edge children
+join the neighbouring parent whose river is nearer, in safe stages, so divides lie between courses. Step
+across cells' edges / within 0.88-1.12 at levels 2-5 (test bound 1.25). Open: a faint grain on the
+continent map (not cell-edge steps), the short dark band and straight strip edge by a lake (lakes don't
+move), hard banks of big rivers on the plain, round lakes.
 

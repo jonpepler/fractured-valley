@@ -35,6 +35,13 @@ A standalone spike of decision 19: drainage planned coarse to fine, from contine
   - So divides lie between courses, not on cells' edges. Before, each block of children was a plane tilted toward its own exit, and the hillshade showed light and dark rectangles. The gate reports the step between neighbours across cell edges over the step within (1.6–1.8 before; about 1 when edges don't show).
   - Lake bowls keep the parent's surface, the hillside fading in over 1.25 × the bowl's radius (lifting their beds made islands and dents along shores).
   - A ridge on each cell's divides (`RIDGE_E_PCT`) lowers the ratio to 1.1–1.2 but draws the cells' edges as light bands and stacks into cliffs, so it is off.
+- **Divides placed by the courses (`Plan::home`).** A cell's geometric parent (`parent_of`) wanders but is still a cell; a divide between two blocks that no river crosses used to sit on that edge, and the block draining away from it stood higher than its neighbour (the last of the light/dark edges). So the parent a child is planned in is its geometric parent, unless all of these hold:
+  - it lies on that parent's edge with a neighbouring land parent that no river crosses to or from;
+  - the neighbour's river curve is under 0.8 × as far as its own (`MOVE_PCT`);
+  - it isn't an exit or inflow child, and neither parent is a lake, a closed basin or the sea;
+  - its own parent stays safe: every child the parent keeps still reaches its outlets (exit child, sea-facing children) through the others it keeps (an unsafe parent keeps all its children);
+  - it reaches the neighbour's outlets through the children the neighbour keeps and the other arrivals.
+  Then it joins the neighbour, and divides lie between the courses. The decision reads only the level above (cells, curves) and geometry: exit pairs, diagonal checks and `kids` stay geometric, so no level needs itself. Both blocks work it out the same way, and no child is cut off. `cell()` looks in the geometric parent's block, then in its neighbours' (`Plan::locate`). The step across cells' edges / within drops to about 1.0 at 6.55 km and 1.64 km, and 1.13–1.16 at 26.2 km.
   - Levels are then capped by a linear share of every inflow's level above its root, so they never rise downstream and stay below the water coming in.
 - **Lakes.** Cells at 6.55 km and 1.64 km may be lakes (6 %, twice as likely on gentle cells), so lakes are 1–6 km across. A lake's water stands up to 2 m (1.5 m) above the cell's level, bounded by its inflows. Its bowl lowers the 102.4 m nodes inside 0.35 of the cell by 20 m (10 m at 1.64 km); its exit node sits at exactly the spill. Closed partitions hold a terminal lake (bowl 0.12 of the cell, 30 m deep) at their level.
 

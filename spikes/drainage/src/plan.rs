@@ -275,6 +275,10 @@ const RIDGE_E_PCT: i64 = 0;
 const RIDGE_E_W: i64 = 2;
 /// The first level with ridges on divides (coarser ridges stacked into cliffs).
 const RIDGE_E_K: usize = 3;
+/// Edge children join a neighbouring parent whose river curve is nearer than
+/// this share (per cent) of their own parent's (0: never), from level MOVE_K.
+const MOVE_PCT: i64 = 80;
+const MOVE_K: usize = 1;
 
 /// ⌊√v⌋ for v ≤ 2^20 (distances within a fine cell, squared), exactly:
 /// a table for v < 4096, else a table on v / 256 corrected upward (≤ 2 steps).
@@ -364,6 +368,15 @@ pub struct Plan {
     blobs: Mutex<HashMap<(i64, i64), Arc<Vec<(i64, i64, i64, i64)>>>>,
     /// Each cell's river curves through it (see [`Plan::course_curves`]).
     courses: Vec<Mutex<HashMap<Key, Arc<Vec<[(i64, i64); 9]>>>>>,
+    /// Each cell's home parent ([`Plan::home`]) and each parent's pinned
+    /// (exit and inflow) children, once worked out.
+    homes: Vec<Mutex<HashMap<Key, (i64, i64)>>>,
+    pins: Vec<Mutex<HashMap<Key, Arc<Vec<(i64, i64)>>>>>,
+    moves1: Vec<Mutex<HashMap<Key, (i64, i64)>>>,
+    fates: Vec<Mutex<HashMap<Key, Arc<Vec<(i64, i64)>>>>>,
+    safes: Vec<Mutex<HashMap<Key, Arc<(bool, Vec<(i64, i64)>)>>>>,
+    rets: Vec<Mutex<HashMap<Key, bool>>>,
+    kidc: Vec<Mutex<HashMap<Key, Arc<Vec<(i64, i64)>>>>>,
     /// The global plan's land threshold on [`land_field`].
     thr: std::sync::OnceLock<i64>,
 }
@@ -372,7 +385,7 @@ pub struct Plan {
 impl Plan {
     pub fn new(cfg: Config) -> Plan {
         if let Some(n) = cfg.world { assert!(n > 0 && n % cfg.sc == 0, "the world is whole continent squares") }
-        Plan { cfg, blocks: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), conts: Mutex::new(HashMap::new()), conn: Mutex::new(HashMap::new()), converted: Mutex::new(HashMap::new()), blobs: Mutex::new(HashMap::new()), courses: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), thr: std::sync::OnceLock::new() }
+        Plan { cfg, blocks: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), conts: Mutex::new(HashMap::new()), conn: Mutex::new(HashMap::new()), converted: Mutex::new(HashMap::new()), blobs: Mutex::new(HashMap::new()), courses: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), homes: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), pins: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), moves1: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), fates: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), safes: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), rets: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), kidc: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), thr: std::sync::OnceLock::new() }
     }
 
     /// The world's period in cells (0 for an endless plane): smooth noises wrap with it.
@@ -401,9 +414,23 @@ impl Plan {
     pub fn cell(&self, k: usize, i: i64, j: i64) -> Cell {
         let (i, j) = (self.canon(k, i), self.canon(k, j));
         if k == 0 { return self.partition(i, j) }
-        let (pi, pj) = self.parent_of(k, i, j);
-        let b = self.block(k, pi, pj);
-        b[b.binary_search_by(|e| e.0.cmp(&(i, j))).expect("a cell is among its parent's children")].1
+        self.locate(k, i, j).1
+    }
+
+    /// The parent cell (i, j) at level k is planned in (its geometric parent,
+    /// or the neighbouring parent [`Plan::home`] moved it to), and the cell.
+    pub fn locate(&self, k: usize, i: i64, j: i64) -> ((i64, i64), Cell) {
+        let (i, j) = (self.canon(k, i), self.canon(k, j));
+        let p = self.parent_of(k, i, j);
+        let b = self.block(k, p.0, p.1);
+        if let Ok(t) = b.binary_search_by(|e| e.0.cmp(&(i, j))) { return (p, b[t].1) }
+        for d in 0..4 {
+            let q = self.parent_of(k, i + DX[d], j + DY[d]);
+            if q == p { continue }
+            let b = self.block(k, q.0, q.1);
+            if let Ok(t) = b.binary_search_by(|e| e.0.cmp(&(i, j))) { return (q, b[t].1) }
+        }
+        panic!("a cell is among its parent's children (level {k}, {i}, {j})")
     }
 
     /// Continent squares are irregular: a partition belongs to the square
@@ -877,6 +904,14 @@ impl Plan {
 
     /// The children (level k) of cell (pi, pj) at level k − 1, sorted.
     pub fn kids(&self, k: usize, pi: i64, pj: i64) -> Vec<(i64, i64)> {
+        let key = (k as u8, self.canon(k - 1, pi), self.canon(k - 1, pj));
+        let shard = Self::shard(0x90, key);
+        if let Some(v) = self.kidc[shard].lock().unwrap().get(&key) { return (**v).clone() }
+        let v = Arc::new(self.kids_calc(k, pi, pj));
+        (**self.kidc[shard].lock().unwrap().entry(key).or_insert(v)).clone()
+    }
+
+    fn kids_calc(&self, k: usize, pi: i64, pj: i64) -> Vec<(i64, i64)> {
         let mut v = Vec::with_capacity(24);
         for b in -2..6 { for a in -2..6 {
             let (i, j) = (self.canon(k, pi * 4 + a), self.canon(k, pj * 4 + b));
@@ -885,6 +920,229 @@ impl Plan {
         v.sort_unstable();
         v.dedup();
         v
+    }
+
+    /// The parent cell c (level k) is planned in. Its geometric parent
+    /// ([`Plan::parent_of`]), unless c lies on that parent's edge with a
+    /// neighbouring land parent that no river crosses to or from, and that
+    /// neighbour's river curve is clearly nearer (MOVE_PCT): then it joins
+    /// that neighbour, so divides lie between the courses, as the surface
+    /// says, not on the cells' edges. Exit and inflow children, lakes and
+    /// closed basins never move, and c only joins a neighbour that keeps
+    /// the child beside it. It reads level k − 1 only (cells and their
+    /// curves), never level k, so planning a level never needs itself.
+    pub fn home(&self, k: usize, c: (i64, i64)) -> (i64, i64) {
+        let c = (self.canon(k, c.0), self.canon(k, c.1));
+        if OLD_ROUTING || k < MOVE_K || MOVE_PCT == 0 { return self.parent_of(k, c.0, c.1) }
+        let key = (k as u8, c.0, c.1);
+        let shard = Self::shard(0xa0, key);
+        if let Some(&h) = self.homes[shard].lock().unwrap().get(&key) { return h }
+        let h = self.home_calc(k, c);
+        self.homes[shard].lock().unwrap().insert(key, h);
+        h
+    }
+
+    fn shard(tag: u64, key: Key) -> usize { (mix(tag << 56 ^ (key.0 as u64) << 48 ^ (key.1 as u64).wrapping_mul(0x9e37_79b9) ^ (key.2 as u64).wrapping_mul(0x85eb_ca6b)) % SHARDS as u64) as usize }
+
+    /// Parent p's exit child and inflow children (level k), which never move.
+    fn pinned(&self, k: usize, p: (i64, i64), pc: &Cell) -> Arc<Vec<(i64, i64)>> {
+        let key = (k as u8, p.0, p.1);
+        let shard = Self::shard(0xb0, key);
+        if let Some(v) = self.pins[shard].lock().unwrap().get(&key) { return v.clone() }
+        let mut v = Vec::new();
+        if pc.down < 8 {
+            let t = (self.canon(k - 1, p.0 + DX[pc.down as usize]), self.canon(k - 1, p.1 + DY[pc.down as usize]));
+            if let Some((e, _, _)) = self.exit_pair(k, p, t) { v.push(e) }
+        }
+        for d in 0..8usize {
+            let q = (self.canon(k - 1, p.0 + DX[d]), self.canon(k - 1, p.1 + DY[d]));
+            let qc = self.cell(k - 1, q.0, q.1);
+            if qc.sea || qc.down >= 8 { continue }
+            if (self.canon(k - 1, q.0 + DX[qc.down as usize]), self.canon(k - 1, q.1 + DY[qc.down as usize])) != p { continue }
+            if let Some((_, e, _)) = self.exit_pair(k, q, p) { v.push(e) }
+        }
+        let v = Arc::new(v);
+        self.pins[shard].lock().unwrap().entry(key).or_insert(v).clone()
+    }
+
+    /// First-stage move: the nearer neighbouring course rule alone (pure:
+    /// level k − 1 and geometry only), kept once worked out.
+    fn move1(&self, k: usize, c: (i64, i64)) -> (i64, i64) {
+        let c = (self.canon(k, c.0), self.canon(k, c.1));
+        let key = (k as u8, c.0, c.1);
+        let shard = Self::shard(0xc0, key);
+        if let Some(&h) = self.moves1[shard].lock().unwrap().get(&key) { return h }
+        let h = self.move1_calc(k, c);
+        self.moves1[shard].lock().unwrap().insert(key, h);
+        h
+    }
+
+    fn move1_calc(&self, k: usize, c: (i64, i64)) -> (i64, i64) {
+        let p = self.parent_of(k, c.0, c.1);
+        let mut cands: Vec<(i64, i64)> = Vec::new();
+        for d in 0..4 {
+            let q = self.parent_of(k, c.0 + DX[d], c.1 + DY[d]);
+            if q != p && !cands.contains(&q) { cands.push(q) }
+        }
+        if cands.is_empty() { return p }
+        let pc = self.cell(k - 1, p.0, p.1);
+        let still = |x: &Cell| x.sea || x.down >= 8 || x.closed || x.lake_h > 0 || x.lake.is_some();
+        if still(&pc) { return p }
+        // Exit and inflow children stay (their pairs are worked out from the
+        // geometric children, on both sides).
+        if self.pinned(k, p, &pc).contains(&c) { return p }
+        let t = (self.canon(k - 1, p.0 + DX[pc.down as usize]), self.canon(k - 1, p.1 + DY[pc.down as usize]));
+        let dp = self.course_dist(k, p, c);
+        let mut best: Option<((i64, i64), i64)> = None;
+        for &q in &cands {
+            let qc = self.cell(k - 1, q.0, q.1);
+            if still(&qc) { continue }
+            let q_to_p = (self.canon(k - 1, q.0 + DX[qc.down as usize]), self.canon(k - 1, q.1 + DY[qc.down as usize])) == p;
+            if t == q || q_to_p { continue }
+            let dq = self.course_dist(k, q, c);
+            if dq as i128 * 100 >= dp as i128 * MOVE_PCT as i128 { continue }
+            if best.map_or(true, |b| dq < b.1) { best = Some((q, dq)) }
+        }
+        best.map_or(p, |b| b.0)
+    }
+
+    /// The move confirmed, in stages that each read only the ones before
+    /// (so both blocks agree and nothing is cut off from its outlet):
+    /// - first stage ([`Plan::move1`]): the nearer course alone;
+    /// - [`Plan::stays_reach`]: the children p keeps by it that reach p's
+    ///   outlets (exit child, sea-facing children) through each other; p is
+    ///   safe if all do;
+    /// - [`Plan::joins`]: c joins q from a safe parent only if it sits
+    ///   beside one of q's kept children that reach q's outlets, so no
+    ///   arrival relies on another;
+    /// - [`Plan::returns_ok`]: children turned back must reach p's outlets
+    ///   through what p keeps, or p keeps all its children (its plain
+    ///   geometric block, always connected).
+    fn home_calc(&self, k: usize, c: (i64, i64)) -> (i64, i64) {
+        let p = self.parent_of(k, c.0, c.1);
+        let q = self.move1(k, c);
+        if q == p || !self.stays_reach(k, p).0 || !self.returns_ok(k, p) { return p }
+        if self.joins(k, q).binary_search(&c).is_ok() { q } else { p }
+    }
+
+    /// Parent p's outlets among its children: the exit child, and children
+    /// beside a sea parent.
+    fn is_outlet(&self, k: usize, p: (i64, i64), ex: Option<(i64, i64)>, x: (i64, i64)) -> bool {
+        ex == Some(x) || (0..4).any(|d| { let r = self.parent_of(k, x.0 + DX[d], x.1 + DY[d]); r != p && self.cell(k - 1, r.0, r.1).sea })
+    }
+
+    /// Reach through `set` (sorted) from p's outlets; whether each reaches.
+    fn reach_in(&self, k: usize, p: (i64, i64), set: &[(i64, i64)], ex: Option<(i64, i64)>, from: &[bool]) -> Vec<bool> {
+        let nb = |x: (i64, i64), d: usize| (self.canon(k, x.0 + DX[d]), self.canon(k, x.1 + DY[d]));
+        let mut seen = vec![false; set.len()];
+        let mut st: Vec<usize> = (0..set.len()).filter(|&t| from[t] || self.is_outlet(k, p, ex, set[t])).collect();
+        for &t in &st { seen[t] = true }
+        while let Some(t) = st.pop() { for d in 0..4 { if let Ok(u) = set.binary_search(&nb(set[t], d)) { if !seen[u] { seen[u] = true; st.push(u) } } } }
+        seen
+    }
+
+    /// Whether p is safe, and its kept children (first stage) that reach its
+    /// outlets, sorted. Kept once worked out.
+    fn stays_reach(&self, k: usize, p: (i64, i64)) -> Arc<(bool, Vec<(i64, i64)>)> {
+        let key = (k as u8, p.0, p.1);
+        let shard = Self::shard(0xe0, key);
+        if let Some(v) = self.safes[shard].lock().unwrap().get(&key) { return v.clone() }
+        let pc = self.cell(k - 1, p.0, p.1);
+        let stays: Vec<(i64, i64)> = self.kids(k, p.0, p.1).into_iter().filter(|&x| self.move1(k, x) == p).collect();
+        let v = if pc.sea { (true, stays) } else {
+            let ex = self.exit_child(k, p, &pc);
+            let r = self.reach_in(k, p, &stays, ex, &vec![false; stays.len()]);
+            (r.iter().all(|&b| b), stays.iter().zip(&r).filter(|e| *e.1).map(|e| *e.0).collect())
+        };
+        let v = Arc::new(v);
+        self.safes[shard].lock().unwrap().entry(key).or_insert(v).clone()
+    }
+
+    /// The children that join q: neighbours' edge children whose first-stage
+    /// move is to q, from safe parents, beside one of q's reaching kept
+    /// children. Sorted; kept once worked out.
+    fn joins(&self, k: usize, q: (i64, i64)) -> Arc<Vec<(i64, i64)>> {
+        let key = (k as u8, q.0, q.1);
+        let shard = Self::shard(0xd0, key);
+        if let Some(v) = self.fates[shard].lock().unwrap().get(&key) { return v.clone() }
+        let nb = |x: (i64, i64), d: usize| (self.canon(k, x.0 + DX[d]), self.canon(k, x.1 + DY[d]));
+        let sr = self.stays_reach(k, q);
+        let mut v: Vec<(i64, i64)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for &x in sr.1.iter() { for d in 0..4 {
+            let n = nb(x, d);
+            if !seen.insert(n) { continue }
+            let r = self.parent_of(k, n.0, n.1);
+            if r == q || self.move1(k, n) != q || !self.stays_reach(k, r).0 { continue }
+            v.push(n);
+        }}
+        v.sort_unstable();
+        let v = Arc::new(v);
+        self.fates[shard].lock().unwrap().entry(key).or_insert(v).clone()
+    }
+
+    /// Whether the children p turns back (first-stage movers that q doesn't
+    /// take) reach p's outlets through p's reaching kept children.
+    fn returns_ok(&self, k: usize, p: (i64, i64)) -> bool {
+        let key = (k as u8, p.0, p.1);
+        let shard = Self::shard(0xf0, key);
+        if let Some(&v) = self.rets[shard].lock().unwrap().get(&key) { return v }
+        let sr = self.stays_reach(k, p);
+        let v = !sr.0 || {
+            let back: Vec<(i64, i64)> = self.kids(k, p.0, p.1).into_iter().filter(|&x| { let q = self.move1(k, x); q != p && self.joins(k, q).binary_search(&x).is_err() }).collect();
+            back.is_empty() || {
+                let mut set: Vec<(i64, i64)> = sr.1.iter().copied().chain(back.iter().copied()).collect();
+                set.sort_unstable();
+                let from: Vec<bool> = set.iter().map(|x| sr.1.binary_search(x).is_ok()).collect();
+                let pc = self.cell(k - 1, p.0, p.1);
+                let r = self.reach_in(k, p, &set, self.exit_child(k, p, &pc), &from);
+                back.iter().all(|x| r[set.binary_search(x).unwrap()])
+            }
+        };
+        self.rets[shard].lock().unwrap().insert(key, v);
+        v
+    }
+
+    /// Parent p's exit child (level k), if it drains into a land neighbour.
+    fn exit_child(&self, k: usize, p: (i64, i64), pc: &Cell) -> Option<(i64, i64)> {
+        if pc.down >= 8 { return None }
+        let t = (self.canon(k - 1, p.0 + DX[pc.down as usize]), self.canon(k - 1, p.1 + DY[pc.down as usize]));
+        if self.cell(k - 1, t.0, t.1).sea { return None }
+        self.exit_pair(k, p, t).map(|e| e.0)
+    }
+
+    /// The children planned in parent (pi, pj) at level k − 1: its geometric
+    /// children that stay, and its neighbours' edge children that join it.
+    fn kids_home(&self, k: usize, pi: i64, pj: i64) -> Vec<(i64, i64)> {
+        let geo = self.kids(k, pi, pj);
+        if OLD_ROUTING || k < MOVE_K || MOVE_PCT == 0 { return geo }
+        let p = (pi, pj);
+        let mut v: Vec<(i64, i64)> = geo.iter().copied().filter(|&c| self.home(k, c) == p).collect();
+        let mut seen = std::collections::HashSet::new();
+        for &c in &geo { for d in 0..4 {
+            let n = (self.canon(k, c.0 + DX[d]), self.canon(k, c.1 + DY[d]));
+            if !seen.insert(n) || self.parent_of(k, n.0, n.1) == p { continue }
+            if self.home(k, n) == p { v.push(n) }
+        }}
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// Distance (cells) from child c's centre (level k) to the river curves
+    /// through parent p (level k − 1), moved next to c on a wrapping world.
+    fn course_dist(&self, k: usize, p: (i64, i64), c: (i64, i64)) -> i64 {
+        let (sl, pl) = (size_log(k), size_log(k - 1));
+        let (cx, cy) = ((c.0 << sl) + (1i64 << sl) / 2, (c.1 << sl) + (1i64 << sl) / 2);
+        let per = self.period();
+        let near = |v: i64, a: i64| if per > 0 { let d = (v - a).rem_euclid(per); if d > per / 2 { a + d - per } else { a + d } } else { v };
+        let (px, py) = ((p.0 << pl) + (1i64 << pl) / 2, (p.1 << pl) + (1i64 << pl) / 2);
+        let (ox, oy) = (near(px, cx) - px, near(py, cy) - py);
+        let mut d2 = i128::MAX;
+        for cv in self.course_curves(k - 1, p.0, p.1).iter() {
+            for t in 0..8 { d2 = d2.min(seg_dist2(cx, cy, cv[t].0 + ox, cv[t].1 + oy, cv[t + 1].0 + ox, cv[t + 1].1 + oy)) }
+        }
+        if d2 == i128::MAX { i64::MAX / 4 } else { isqrt(d2 as u128) as i64 }
     }
 
     /// Where cell `f` (level k − 1) drains into its neighbour `t`: one of the
@@ -1067,7 +1325,7 @@ impl Plan {
     fn build_block(&self, k: usize, pi: i64, pj: i64) -> Vec<((i64, i64), Cell)> {
         let seed = self.cfg.seed;
         let p = self.cell(k - 1, pi, pj);
-        let kids = self.kids(k, pi, pj);
+        let kids = self.kids_home(k, pi, pj);
         let n = kids.len();
         let mut out = vec![Cell::default(); n];
         if p.sea {
