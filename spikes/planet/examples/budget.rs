@@ -32,7 +32,7 @@ fn main() {
         let t2 = layer_t(s.h2[c], s.m2[c], GZ2);
         let q = s.q[c];
         let rh = rh_pm(f, q, s.m1[c], t1);
-        let cloud = CLOUD0 + CLOUD1 * (rh - 500).clamp(0, 500) / 500;
+        let cloud = f.cloud0 + CLOUD1 * (rh - 500).clamp(0, 500) / 500;
         let top = f.insol[doy * n + j] as f64 / 1000.0;
         let ground = top * (1.0 - cloud as f64 / 1000.0 - 0.20);
         let alb = (ALB_LAND + (ALB_SNOW - ALB_LAND) * (273_000 - ts).clamp(0, 5_000) / 5_000) as f64 / 1000.0;

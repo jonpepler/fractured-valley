@@ -88,6 +88,8 @@ pub struct Fixed {
     /// Ocean heat conductance between neighbouring sea cells (W/m²/K), scaled
     /// with r² so the diffusivity is the same at every level.
     pub ocean_k: i64,
+    /// The dry-air cloud reflection floor (permille) for this level.
+    pub cloud0: i64,
     pub land: Vec<bool>,
     pub zs: Vec<i64>,
     /// River step: the neighbouring cell a land cell drains to (towards the
@@ -165,7 +167,7 @@ impl Planet {
             86_400 + md(9 * 86_400, md(w, w, fixed::Q30), fixed::Q30)
         }).collect();
         let fx = Fixed { n, r, dt, tpd: 86_400 / dt, dx_mm: DX_MM / r, dx_um: DX_MM * 1000 / r,
-            visc: NU * dt * 10_000 * r * r / 10_995_116_278, k_ln43: 287 * 287_682 * dt, k_ln2: 287 * 693_147 * dt, ocean_k: OCEAN_K * r * r, land, zs, next, fu, fv, tau_v, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
+            visc: NU * dt * 10_000 * r * r / 10_995_116_278, k_ln43: 287 * 287_682 * dt, k_ln2: 287 * 693_147 * dt, ocean_k: OCEAN_K * r * r, cloud0: cloud0(r), land, zs, next, fu, fv, tau_v, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
 
         // a start near equilibrium: temperature by latitude, air at rest, 60 % humid
         let mut s = State { tick: 0, m1: vec![0; nn], m2: vec![0; nn], h1: vec![0; nn], h2: vec![0; nn], q: vec![0; nn], hs: vec![0; nn],
@@ -535,8 +537,15 @@ pub fn emit(t_mk: i64, eps: i64, dt: i64) -> i64 {
 }
 
 pub const EPS1: i64 = 520;
-/// Cloud reflection (permille): CLOUD0 below 50 % humidity, plus up to CLOUD1 at saturation.
+/// Cloud reflection (permille): [`Fixed::cloud0`] below 50 % humidity, plus
+/// up to CLOUD1 at saturation. The floor depends on the level. At 26 km the
+/// resolved storms and convection dry the lower layer between them, so the
+/// same humidity rule gives thinner cloud (+9.3 W/m² net, still warming,
+/// in WO18's first gate year). The finer level takes a higher floor to
+/// keep the 105 km level's energy balance. 105 km is unchanged.
 pub const CLOUD0: i64 = 60;
+pub const CLOUD0_FINE: i64 = 95;
+pub fn cloud0(r: i64) -> i64 { if r >= 4 { CLOUD0_FINE } else { CLOUD0 } }
 pub const CLOUD1: i64 = 300;
 /// Surface albedos (permille).
 pub const ALB_LAND: i64 = 200;
@@ -661,7 +670,7 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     // clear); 8 % is absorbed aloft and 12 % below
     let dt = f.dt;
     let rh = rh_pm(f, q, m1, t1);
-    let cloud = CLOUD0 + CLOUD1 * (rh - 500).clamp(0, 500) / 500;
+    let cloud = f.cloud0 + CLOUD1 * (rh - 500).clamp(0, 500) / 500;
     let sun_top = f.insol[day * n + j] * dt / 1000;
     let a2 = sun_top * 8 / 100;
     let a1 = sun_top * 12 / 100;
