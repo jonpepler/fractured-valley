@@ -182,7 +182,7 @@ impl Planet {
             s.m2[c] = ps - ps / 2;
             s.h1[c] = temp_to_static(s.m1[c], t1, GZ1);
             s.h2[c] = temp_to_static(s.m2[c], t2, GZ2);
-            s.hs[c] = md(if fx.land[c] { C_LAND } else { C_SEA }, ts, 1000);
+            s.hs[c] = surface_h(ts, fx.land[c]);
             let qsat = md(qs_at(&fx.qs, t1) * 4 / 3, s.m1[c], 19_620);
             s.q[c] = qsat * 6 / 10;
             if fx.land[c] { s.soil[c] = SOIL_CAP / 2 } else { s.sea[c] = SEA_DEPTH }
@@ -303,7 +303,7 @@ impl Planet {
             let (fi, fj) = ((i % r) as i64, (j % r) as i64);
             f.m1[c] = cs.m1[pc]; f.m2[c] = cs.m2[pc]; f.h1[c] = cs.h1[pc]; f.h2[c] = cs.h2[pc]; f.q[c] = cs.q[pc];
             let t = surface_t(cs.hs[pc], self.f.land[pc]);
-            f.hs[c] = md(if fp.f.land[c] { C_LAND } else { C_SEA }, t, 1000);
+            f.hs[c] = surface_h(t, fp.f.land[c]);
             f.soil[c] = if !fp.f.land[c] { 0 } else if self.f.land[pc] { cs.soil[pc] } else { SOIL_CAP / 2 };
             f.sea[c] = if fp.f.land[c] { 0 } else { SEA_DEPTH };
             f.river[c] = 0;
@@ -337,7 +337,34 @@ pub struct Diag { pub t1: Vec<i64>, pub t2: Vec<i64>, pub ts: Vec<i64> }
 #[inline(always)]
 pub fn layer_t(h: i64, m: i64, gz: i64) -> i64 { (md(h, G_MM, m) - gz) * 1000 / CP }
 #[inline(always)]
-pub fn surface_t(hs: i64, land: bool) -> i64 { md(hs, 1000, if land { C_LAND } else { C_SEA }) }
+pub fn surface_t(hs: i64, land: bool) -> i64 {
+    if land { return md(hs, 1000, C_LAND) }
+    if hs >= HS_FREEZE { md(hs, 1000, C_SEA) }
+    else if hs >= HS_FREEZE - L_ICE { T_FREEZE - 1 }
+    else { (T_FREEZE - 1 - md(HS_FREEZE - L_ICE - hs, 1000, C_ICE)).max(150_000) }
+}
+/// The inverse of [`surface_t`]: the heat store for a surface temperature.
+pub fn surface_h(t_mk: i64, land: bool) -> i64 {
+    if land { md(C_LAND, t_mk, 1000) } else if t_mk >= T_FREEZE { md(C_SEA, t_mk, 1000) } else { HS_FREEZE - L_ICE - md(C_ICE, T_FREEZE - 1 - t_mk, 1000) }
+}
+/// Sea ice without a new store (the enthalpy method): the sea's heat store
+/// read as a temperature has three parts.
+/// - Above HS_FREEZE: open water, 50 m of it (C_SEA).
+/// - The next L_ICE below it: melting or freezing ice, held at just under
+///   −1.8 °C. L_ICE is the latent heat of 2 m of ice, so summer sun melts
+///   ice before it warms the sea, and autumn must refreeze it first.
+/// - Below that: an ice skin that cools as fast as land (C_ICE): the ice
+///   insulates, so the polar surface gets cold in winter while the water
+///   loses little heat.
+/// WO17's open polar sea barely cooled under polar night and reached +8 °C
+/// in summer.
+/// (The skin's temperature is floored at 150 K, which only extreme test
+/// states reach.)
+pub const T_FREEZE: i64 = 271_200;
+pub const HS_FREEZE: i64 = C_SEA / 1000 * T_FREEZE;
+pub const C_ICE: i64 = 10_000_000;
+/// 2 m of ice × 917 kg/m³ × 334 kJ/kg (J/m²).
+pub const L_ICE: i64 = 612_000_000;
 
 fn diag(f: &Fixed, s: &State) -> Diag {
     let nn = f.n * f.n;
@@ -510,7 +537,7 @@ pub fn emit(t_mk: i64, eps: i64, dt: i64) -> i64 {
 pub const EPS1: i64 = 520;
 /// Cloud reflection (permille): CLOUD0 below 50 % humidity, plus up to CLOUD1 at saturation.
 pub const CLOUD0: i64 = 60;
-pub const CLOUD1: i64 = 250;
+pub const CLOUD1: i64 = 300;
 /// Surface albedos (permille).
 pub const ALB_LAND: i64 = 200;
 pub const ALB_SNOW: i64 = 650;
@@ -629,7 +656,7 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     let t2 = layer_t(h2, m2, GZ2);
     let ts = surface_t(hs, land);
 
-    // sunlight: cloud reflects 6 % in dry air, rising to 31 % at saturation
+    // sunlight: cloud reflects 6 % in dry air, rising to 36 % at saturation
     // (moist storm tracks and summer poles are cloudy, subtropical deserts
     // clear); 8 % is absorbed aloft and 12 % below
     let dt = f.dt;
@@ -641,7 +668,7 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     let at_ground = sun_top - md(sun_top, cloud, 1000) - a1 - a2;
     // snow on land brightens from 0 °C to full cover at −5 °C; sea ice below −1.8 °C
     let albedo = if land { ALB_LAND + (ALB_SNOW - ALB_LAND) * (273_000 - ts).clamp(0, 5_000) / 5_000 }
-        else if ts < 271_200 { ALB_ICE } else { ALB_SEA };
+        else if ts < T_FREEZE { ALB_ICE } else { ALB_SEA };
     let a_s = at_ground * (1000 - albedo) / 1000;
     h1 += a1;
     h2 += a2;

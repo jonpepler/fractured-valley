@@ -39,7 +39,13 @@ fn add4(a: I, b: I, c: I, d: I) -> I { return add(add(a, b), add(c, d)); }
 
 // ── temperatures ─────────────────────────────────────────────────────────
 fn layer_t(h: I, m: I, gz: i32) -> I { return div(mul(sub(mul_div(h, c_(G_MM), m), c_(gz)), c_(1000)), c_(CP)); }
-fn surface_t(hs: I, l: bool) -> I { return mul_div(hs, c_(1000), c_(select(C_SEA, C_LAND, l))); }
+fn surface_t(hs: I, l: bool) -> I {
+    if (l) { return mul_div(hs, c_(1000), c_(C_LAND)); }
+    if (!lt(hs, HS_FREEZE)) { return mul_div(hs, c_(1000), c_(C_SEA)); }
+    let hs_ice = sub(HS_FREEZE, L_ICE);
+    if (!lt(hs, hs_ice)) { return c_(T_FREEZE - 1); }
+    return mx(sub(c_(T_FREEZE - 1), mul_div(sub(hs_ice, hs), c_(1000), c_(C_ICE))), c_(150000));
+}
 fn qs_at(t: I) -> I {
     let k = clamp(bitcast<i32>(div(t, c_(100)).x) - QS_T0_DK, 0, QS_LEN - 1);
     return fxi(OFF_QS, u32(k));
@@ -245,7 +251,7 @@ fn cell(@builtin(global_invocation_id) gid: vec3<u32>) {
     let a2 = div(mul(sun_top, c_(8)), c_(100));
     let a1 = div(mul(sun_top, c_(12)), c_(100));
     let at_ground = sub(sub(sub(sun_top, mul_div(sun_top, cloud, c_(1000))), a1), a2);
-    var albedo = c_(select(ALB_SEA, ALB_ICE, lt(ts, c_(271200))));
+    var albedo = c_(select(ALB_SEA, ALB_ICE, lt(ts, c_(T_FREEZE))));
     if (lnd) { albedo = add(c_(ALB_LAND), div(mul(c_(ALB_SNOW - ALB_LAND), clamp_(sub(c_(273000), ts), 0, 5000)), c_(5000))); }
     let a_s = div(mul(at_ground, sub(c_(1000), albedo)), c_(1000));
     h1 = add(h1, a1);

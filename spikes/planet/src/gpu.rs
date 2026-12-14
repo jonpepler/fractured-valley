@@ -36,7 +36,7 @@ fn constants(f: &Fixed) -> String {
     for (k, v) in [("G_MM", G_MM), ("CP", CP), ("C_SEA", C_SEA), ("C_LAND", C_LAND), ("GZ1", GZ1), ("GZ2", GZ2), ("DT", dt),
         ("DX_MM", f.dx_mm), ("VISC", f.visc), ("TAU_SEA", TAU_SEA), ("TAU_LAND", TAU_LAND), ("TAU_UP", TAU_UP), ("LAT", LAT), ("OCEAN_K", f.ocean_k),
         ("EPS1", EPS1), ("EPS2", EPS2), ("KSH", KSH), ("SOIL_CAP", SOIL_CAP), ("D_SCALE", D_SCALE), ("TAU_C", TAU_C), ("CLOUD0", CLOUD0), ("CLOUD1", CLOUD1),
-        ("KDIV", KDIV), ("U_GUST", U_GUST), ("ALB_LAND", ALB_LAND), ("ALB_SNOW", ALB_SNOW), ("ALB_ICE", ALB_ICE), ("ALB_SEA", ALB_SEA),
+        ("KDIV", KDIV), ("T_FREEZE", T_FREEZE), ("C_ICE", C_ICE), ("U_GUST", U_GUST), ("ALB_LAND", ALB_LAND), ("ALB_SNOW", ALB_SNOW), ("ALB_ICE", ALB_ICE), ("ALB_SEA", ALB_SEA),
         ("QS_T0_DK", fixed::QS_T0_DK), ("QS_LEN", fixed::QS_LEN as i64)] {
         s += &format!("const {k}: i32 = {};\n", i32c(v));
     }
@@ -46,6 +46,8 @@ fn constants(f: &Fixed) -> String {
     s += &big("K_DXUM", f.dx_um);
     s += &big("K_KE", 19_620_000_000);
     s += &big("K_1E6", 1_000_000);
+    s += &big("HS_FREEZE", HS_FREEZE);
+    s += &big("L_ICE", L_ICE);
     s += &big("K_1E14", 100_000_000_000_000);
     s
 }
