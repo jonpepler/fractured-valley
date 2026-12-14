@@ -63,6 +63,10 @@ const SUBSTEPS: usize = 4;
 /// Ticks a piece must be nearly still before it settles into the grid.
 const SETTLE_TICKS: u32 = 10;
 const CELL_M: f32 = 0.1;
+/// How far a piece let go resting on something starts into it, m (0.1 mm;
+/// see `detach`): within Rapier's slop, far under the 1 mm a piece may lie
+/// in the ground, and the settle's 2 mm.
+const SINK: f32 = 0.000_1;
 
 pub struct Piece {
     pub handle: RigidBodyHandle,
@@ -110,7 +114,28 @@ pub struct Piece {
 /// a piece tips; Rapier only moves it: where the rule says a piece at rest
 /// tips, it is turned about the edge the rule found ([`TIP_STEP`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Settled { pub cells: Vec<[usize; 3]>, pub around: u64 }
+pub struct Settled { pub cells: Vec<[usize; 3]>, pub around: u64, pub rest: Option<RestPose> }
+
+/// Where a settled piece lay as a body before it went into the grid: its
+/// pose (the bits of its translation and rotation) and, for each cell it
+/// took, the cell's offset in the piece. If the structure check lets it go
+/// again with nothing round it changed (the grid, squared, not holding what
+/// the balance rule held: a block leaning on a prop beside it), it doesn't
+/// fall again: it is rebuilt there, exactly, asleep (see `detach`).
+/// State: in the hash and checkpoints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestPose { pub pose: [u32; 7], pub map: Vec<([usize; 3], [i32; 3])> }
+
+impl RestPose {
+    fn of(pose: &Pose, map: Vec<([usize; 3], [i32; 3])>) -> RestPose {
+        let (t, r) = (pose.translation, pose.rotation);
+        RestPose { pose: [t.x.to_bits(), t.y.to_bits(), t.z.to_bits(), r.x.to_bits(), r.y.to_bits(), r.z.to_bits(), r.w.to_bits()], map }
+    }
+    fn pose(&self) -> Pose {
+        let f = |i: usize| f32::from_bits(self.pose[i]);
+        Pose::from_parts(Vector::new(f(0), f(1), f(2)), Rotation::from_xyzw(f(3), f(4), f(5), f(6)))
+    }
+}
 
 /// A digest of the solids (substance, bonds) within a cell of `cells`.
 fn around(w: &World, cells: &[[usize; 3]]) -> u64 {
@@ -269,6 +294,18 @@ pub struct Bodies {
     /// solver presses a wedged or jammed piece 1–8 mm into walls (a
     /// known gap, logged).
     pub slept_in_ground: u64,
+    /// Settled pieces let go again with nothing round them changed, put
+    /// back asleep where they lay as bodies (`RestPose`; a run statistic).
+    pub restored: u64,
+    /// The cells of the batch being let go (`detach_batch`); empty between.
+    pub detaching: std::collections::BTreeSet<[usize; 3]>,
+    /// For the restored: the most ticks one spent squared in the grid
+    /// before (from its settling to its release), the most it was turned
+    /// off square where it lay (rad), and when each settled (run
+    /// statistics, not state).
+    pub restore_delay_max: u64,
+    pub restore_turn_max: f32,
+    pub settled_at: std::collections::BTreeMap<Vec<[usize; 3]>, u64>,
     pub max_sleep_depth_um: u64,
     /// Water displaced by settling pieces into the open cells round them,
     /// µg (a run statistic).
@@ -315,7 +352,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -433,6 +470,11 @@ impl Bodies {
         // A settled piece let go with nothing in its chain of support
         // changed: once, a suspect; twice, a loop (`rereleased`).
         let again = self.is_settled(&sorted);
+        // Let go again with nothing round it changed since it settled: the
+        // grid's check doesn't hold it squared, though the balance rule held
+        // it where it lay. Back where it lay, asleep.
+        let back = if again { self.settled.iter().find(|r| r.cells == sorted).and_then(|r| r.rest.clone()) } else { None };
+        if let Some(rest) = back.filter(|r| self.pose_is_clear(w, r)) { self.restore_asleep_at(w, &sorted, rest, tally); return }
         let looped = again && self.suspects.contains(&sorted);
         if looped { self.rereleased += 1 }
         // Something let go changes what holds the settled pieces in its
@@ -455,7 +497,18 @@ impl Bodies {
             tally.energy_in += w.outside_air.thermal().0;
             for k in 0..tally.gas_in.len() { tally.gas_in[k] += w.outside_air.gas[k].0 }
         }
-        let origin = Vector::new(min_x as f32 * CELL_M, min_y as f32 * CELL_M, min_z as f32 * CELL_M);
+        // Resting on the ground (a cell of it right over an opaque ground
+        // cell, not unheld), it starts `SINK` down into it: flush, Rapier
+        // finds no contact between a piece's boxes and the ground's voxels
+        // (nor looks again soon, its contact recycling keeping the empty pair
+        // for up to 2 cm), so the piece fell freely a whole tick, 12 mm, into
+        // the ground and was thrown back (#39, #45). Boxes on boxes (a piece
+        // let go on another) find their contact flush: no sink.
+        let own: std::collections::BTreeSet<[usize; 3]> = cells.iter().copied().collect();
+        // (Not on cells being let go in the same batch, in whatever order:
+        // they are pieces too, not ground; see `detach_batch`.)
+        let rests = cells.iter().any(|p| p[2] > 0 && { let q = [p[0], p[1], p[2] - 1]; !own.contains(&q) && !self.detaching.contains(&q) && { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.opaque(&w.subs) && !self.unheld.contains(&q) } });
+        let origin = Vector::new(min_x as f32 * CELL_M, min_y as f32 * CELL_M, min_z as f32 * CELL_M - if rests { SINK } else { 0.0 });
         let _ = by_sub;
         let handle = self.build_body(origin, &parts);
         let start_z = self.physics.bodies[handle].center_of_mass().z;
@@ -517,7 +570,7 @@ impl Bodies {
     pub fn record_settled(&mut self, w: &World, cells: Vec<[usize; 3]>) {
         let a = around(w, &cells);
         self.settled.retain(|r| r.cells != cells);
-        self.settled.push(Settled { cells, around: a });
+        self.settled.push(Settled { cells, around: a, rest: None });
     }
 
     /// Whether the balance rule, on piece `i`'s real pose, holds it where
@@ -599,23 +652,94 @@ impl Bodies {
     /// and the restored run. Pieces in flight lose their contacts' warm
     /// start at each such change.
     fn rebuild_physics(&mut self, w: &World) {
-        let states: Vec<(Pose, Vector, Vector, RigidBodyType, f32)> = self.pieces.iter().map(|p| { let b = &self.physics.bodies[p.handle]; (*b.position(), b.linvel(), b.angvel(), b.body_type(), b.gravity_scale()) }).collect();
+        // (Forces applied to a piece, which persist in Rapier until reset,
+        // are kept too: a rebuild dropped them for its tick, and a piece
+        // pushed along the ground lost the push, and its motion to
+        // friction, on its first tick. The engine applies no force itself,
+        // so a force is caller input, set again each tick, and stays out of
+        // the hash and checkpoints. If the engine ever applies forces itself,
+        // wind on pieces say, the force becomes state and must go into both.)
+        let states: Vec<(Pose, Vector, Vector, RigidBodyType, f32, Vector, AngVector)> = self.pieces.iter().map(|p| { let b = &self.physics.bodies[p.handle]; (*b.position(), b.linvel(), b.angvel(), b.body_type(), b.gravity_scale(), b.user_force(), b.user_torque()) }).collect();
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32;
         self.physics = physics;
         self.ground = None;
-        for (i, (pose, lv, av, ty, gs)) in states.into_iter().enumerate() {
+        for (i, (pose, lv, av, ty, gs, f, t)) in states.into_iter().enumerate() {
             let cells = self.pieces[i].cells.clone();
             let handle = self.build_body(Vector::ZERO, &cells);
             let b = &mut self.physics.bodies[handle];
             b.set_position(pose, false);
             b.set_body_type(ty, false);
             b.set_gravity_scale(gs, false);
-            if ty == RigidBodyType::Dynamic { b.set_linvel(lv, true); b.set_angvel(av, true) }
+            if ty == RigidBodyType::Dynamic { b.set_linvel(lv, true); b.set_angvel(av, true); b.add_force(f, true); b.add_torque(t, true) }
             self.pieces[i].handle = handle;
         }
         self.rebuild_ground(w);
+    }
+
+    /// Lets go each of `pieces` (cells, as the structure check found them
+    /// loose), one batch: a piece resting on cells another of them takes
+    /// isn't resting on the ground (`detach`'s sink), whatever the order.
+    pub fn detach_batch(&mut self, w: &mut World, pieces: &[Vec<[usize; 3]>], tally: &mut Tally) {
+        self.detaching = pieces.iter().flatten().copied().collect();
+        for piece in pieces { self.detach(w, piece, tally) }
+        self.detaching.clear();
+    }
+
+    /// Whether a recorded resting pose is clear of every piece now: no
+    /// piece's collider box more than 1 mm into the body there (exact
+    /// separating axes). If one is, the piece falls as any let go does.
+    fn pose_is_clear(&self, w: &World, rest: &RestPose) -> bool {
+        let parts: Vec<([i32; 3], Cell)> = rest.map.iter().map(|(q, o)| (*o, *w.get(q[0], q[1], q[2]))).collect();
+        let mine = piece_boxes(&rest.pose(), &parts, false);
+        self.pieces.iter().all(|o| {
+            let theirs = piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false);
+            mine.iter().all(|a| theirs.iter().all(|b| !crate::support::depth_between(a, b).0.over_um(1000)))
+        })
+    }
+
+    /// Drops the resting pose of settled records within a cell of `cells`
+    /// (a piece moving, sleeping or settling there): what it lay against
+    /// may have changed, so it falls if let go again, not put back.
+    fn drop_rest_near(&mut self, cells: &[[usize; 3]]) {
+        for r in self.settled.iter_mut().filter(|r| r.rest.is_some()) {
+            if r.cells.iter().any(|q| cells.iter().any(|c| (0..3).all(|a| (q[a] as i64 - c[a] as i64).abs() <= 1))) { r.rest = None }
+        }
+    }
+
+    /// `cells`, let go again unchanged since they settled from a body
+    /// resting at `rest`: rebuilt there exactly (the recorded bits), asleep,
+    /// each cell at its offset in the piece as it was.
+    fn restore_asleep_at(&mut self, w: &mut World, cells: &[[usize; 3]], rest: RestPose, tally: &mut Tally) {
+        self.forget_chain(cells);
+        self.restored += 1;
+        let mut parts = Vec::with_capacity(rest.map.len());
+        let mut mass = 0f32;
+        for (q, off) in &rest.map {
+            let c = *w.get(q[0], q[1], q[2]);
+            mass += (c.solid_mass().0 + c.water.0) as f32 * 1e-9;
+            parts.push((*off, c));
+            w.set(q[0], q[1], q[2], w.outside_air);
+            tally.energy_in += w.outside_air.thermal().0;
+            for k in 0..tally.gas_in.len() { tally.gas_in[k] += w.outside_air.gas[k].0 }
+        }
+        let pose = rest.pose();
+        if let Some(t) = self.settled_at.get(cells) { self.restore_delay_max = self.restore_delay_max.max(w.tick - t) }
+        self.restore_turn_max = self.restore_turn_max.max(square(&pose, &parts).1);
+        let handle = self.build_body(Vector::ZERO, &parts);
+        self.physics.bodies[handle].set_position(pose, false);
+        let start_z = self.physics.bodies[handle].center_of_mass().z;
+        let mut p = Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, waits: 0, ready: false, id: self.next_id, tips: 0, asleep: None, heated: false, heat_blocked: false, turned_from: None };
+        self.next_id += 1;
+        let at = cells_at(w, &pose, &p.cells);
+        if !holds_at(w, &self.unheld, &self.sleeping_cells(), &at, &pose, &p.cells, &self.sleeping_boxes(None)) { self.slept_unheld += 1 }
+        self.note_sleep_depth(w, &pose, &p.cells);
+        p.asleep = Some(Asleep::new(w, at.iter().map(|c| c.0).collect()));
+        self.rebody(&mut p);
+        self.pieces.push(p);
+        self.slept += 1;
+        self.dirty = true;
     }
 
     /// A piece falling asleep gets a new body, fixed, exactly where it
@@ -791,6 +915,18 @@ impl Bodies {
         }
         if woke || self.dirty { self.rebuild_physics(w); self.dirty = false; self.rebuilds += 1 }
         for _ in 0..SUBSTEPS { self.physics.step() }
+        // A piece moving, coming to rest, sleeping or settling within a cell
+        // of a settled piece takes away its resting pose (`RestPose`).
+        if self.settled.iter().any(|r| r.rest.is_some()) {
+            let near: Vec<[usize; 3]> = self.pieces.iter().filter(|p| p.asleep.is_none()).flat_map(|p| cells_at(w, self.physics.bodies[p.handle].position(), &p.cells).into_iter().map(|c| c.0)).collect();
+            if !near.is_empty() { self.drop_rest_near(&near) }
+        }
+        // When each settled, for the restored only: kept while its record
+        // still has a pose to restore to.
+        if self.settled_at.len() > self.settled.iter().filter(|r| r.rest.is_some()).count() {
+            let live: std::collections::BTreeSet<&Vec<[usize; 3]>> = self.settled.iter().filter(|r| r.rest.is_some()).map(|r| &r.cells).collect();
+            self.settled_at.retain(|k, _| live.contains(k));
+        }
         let boxes: Vec<(u64, Pose, Vec<[i32; 3]>)> = self.pieces.iter().filter(|p| p.asleep.is_some()).map(|p| (p.id, *self.physics.bodies[p.handle].position(), p.cells.iter().map(|c| c.0).collect())).collect();
         // Every piece's collider boxes, by id (for the slip: see `presses_into`).
         let all_boxes: Vec<(u64, Vec<[crate::support::P3; 8]>)> = self.pieces.iter().map(|p| (p.id, piece_boxes(self.physics.bodies[p.handle].position(), &p.cells, false))).collect();
@@ -1228,7 +1364,9 @@ impl Bodies {
             here.sort_unstable();
             let a = around(w, &here);
             self.settled.retain(|r| r.cells != here);
-            self.settled.push(Settled { cells: here, around: a });
+            let map: Vec<([usize; 3], [i32; 3])> = placed.iter().enumerate().map(|(k, (q, _))| (*q, p.cells[k].0)).collect();
+            self.settled_at.insert(here.clone(), w.tick);
+            self.settled.push(Settled { cells: here, around: a, rest: Some(RestPose::of(&pose, map)) });
         }
         self.physics.bodies.remove(p.handle, &mut self.physics.islands, &mut self.physics.colliders, &mut self.physics.impulse_joints, &mut self.physics.multibody_joints, &mut self.physics.soft_bodies, true);
         self.dirty = true;

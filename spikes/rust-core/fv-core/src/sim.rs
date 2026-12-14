@@ -354,7 +354,7 @@ impl Sim {
                 self.bodies.propped += report.propped as u64;
                 self.bodies.record_only += report.record_only as u64;
                 let mut tally = Default::default();
-                for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
+                self.bodies.detach_batch(w, &report.loose, &mut tally);
                 self.books.record(&tally);
             }
             // Pieces in flight read the cells; sleeping ones exchange heat and gas with them.
@@ -460,7 +460,7 @@ impl Sim {
                 lv.refine_soon.extend(soon);
                 lv.deferred += wait.len() as u64;
                 let mut tally = Default::default();
-                for piece in &loose { self.bodies.detach(w, piece, &mut tally) }
+                self.bodies.detach_batch(w, &loose, &mut tally);
                 self.books.record(&tally);
                 self.bodies.step(w, &mut self.books);
                 // Where pieces are, and below them, stays (or becomes) refined.
@@ -484,7 +484,7 @@ impl Sim {
                 self.bodies.propped += report.propped as u64;
                 self.bodies.record_only += report.record_only as u64;
                 let mut tally = Default::default();
-                for piece in &report.loose { self.bodies.detach(w, piece, &mut tally) }
+                self.bodies.detach_batch(w, &report.loose, &mut tally);
                 self.books.record(&tally);
             }
             // A sleeping piece in a coarse brick doesn't exchange with it
@@ -548,6 +548,8 @@ impl Sim {
         for rest in &self.bodies.settled {
             h.u64(rest.around);
             for p in &rest.cells { for v in p { h.u64(*v as u64) } }
+            // Where it lay as a body (`bodies::RestPose`).
+            if let Some(rp) = &rest.rest { for b in rp.pose { h.u64(b as u64) } for (q, o) in &rp.map { for v in q { h.u64(*v as u64) } for v in o { h.u64(*v as u64) } } }
         }
         // The steady sources' light is state too: each part is deposited
         // again on the ticks until it is next traced.

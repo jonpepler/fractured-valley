@@ -61,7 +61,9 @@ const LOOSE: u64 = 0xee68_2399_9aa5_b261;
 // blocks, the solve is red-black SOR with a coarse correction, and eddy
 // damping relaxes toward the wind where the air is exposed to it — so the
 // air in the landed hash differs; the loose pieces don't.)
-const LANDED: u64 = 0x6068_c781_4cb7_5624;
+// (Re-pinned for where each settled piece lay as a body, now in the hash; the
+// collapse itself unchanged: without it the hash is 0x6068_c781_4cb7_5624.)
+const LANDED: u64 = 0x0769_932c_c04b_4283;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {

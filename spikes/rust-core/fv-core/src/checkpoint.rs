@@ -12,7 +12,7 @@ use crate::substance::GASES;
 use crate::units::*;
 use crate::world::World;
 
-const MAGIC: &[u8; 4] = b"FVR7";
+const MAGIC: &[u8; 4] = b"FVR8";
 /// A world on the sparse pool ([`crate::levels`]): the same, plus the fine
 /// flow's window, the resident bricks' keys and the kept solids of the rest.
 /// The sparse pool's checkpoint, version 4 (a generated world's save, its
@@ -20,7 +20,11 @@ const MAGIC: &[u8; 4] = b"FVR7";
 /// them, are refused). Version 4 (and FVR7): the flows' pressure in
 /// 1/16 mm/s and the coarse flow's derived data's inputs (issue #36);
 /// FVS3 and FVR6 saves are refused, their flows not convertible exactly.
-const MAGIC_SPARSE: &[u8; 4] = b"FVS4";
+/// Version 5 (and FVR8): the next piece id always kept (`NID1`) and where
+/// each settled piece lay as a body (`RSP1`); FVS4 and FVR7 saves are
+/// refused, a piece let go again from them not numbered or put back as in
+/// the run they came from.
+const MAGIC_SPARSE: &[u8; 4] = b"FVS5";
 
 fn put_cell(w: &mut W, c: &Cell) {
     w.u8(c.substance);
@@ -247,6 +251,11 @@ fn export_now(sim: &Sim) -> Vec<u8> {
             put_light(&mut w, light);
         }
     }
+    // The next piece's id, always (a piece put back asleep from a settled
+    // record is numbered as in the run the checkpoint came from, and a
+    // sleeping piece's id is in the hash).
+    w.0.extend_from_slice(b"NID1");
+    w.u64(sim.bodies.next_id());
     // Settled pieces (`bodies::Settled`), if any: before the
     // coarse level, so a checkpoint without them is as it always was.
     if !sim.bodies.settled.is_empty() {
@@ -256,6 +265,21 @@ fn export_now(sim: &Sim) -> Vec<u8> {
             w.u64(rest.around);
             w.u64(rest.cells.len() as u64);
             for p in &rest.cells { for v in p { w.u64(*v as u64) } }
+        }
+        // Where each lay as a body (`bodies::RestPose`), if any.
+        if sim.bodies.settled.iter().any(|r| r.rest.is_some()) {
+            w.0.extend_from_slice(b"RSP1");
+            for rest in &sim.bodies.settled {
+                match &rest.rest {
+                    None => w.u64(0),
+                    Some(rp) => {
+                        w.u64(1);
+                        for b in rp.pose { w.u64(b as u64) }
+                        w.u64(rp.map.len() as u64);
+                        for (q, o) in &rp.map { for v in q { w.u64(*v as u64) } for v in o { w.i64(*v as i64) } }
+                    }
+                }
+            }
         }
     }
     // Sleeping pieces (`bodies::Asleep`), if any: exactly as they lie
@@ -300,9 +324,10 @@ fn export_now(sim: &Sim) -> Vec<u8> {
 }
 
 pub fn import(bytes: &[u8]) -> Sim {
-    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS4 only");
-    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS4 only");
-    assert!(&bytes[..4] != b"FVS3" && &bytes[..4] != b"FVR6", "an FVS3 or FVR6 checkpoint (its flow from before issue #36's pressure units): this build reads FVS4 and FVR7 only");
+    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS5 and FVR8 only");
+    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS5 and FVR8 only");
+    assert!(&bytes[..4] != b"FVS3" && &bytes[..4] != b"FVR6", "an FVS3 or FVR6 checkpoint (its flow from before issue #36's pressure units): this build reads FVS5 and FVR8 only");
+    assert!(&bytes[..4] != b"FVS4" && &bytes[..4] != b"FVR7", "an FVS4 or FVR7 checkpoint (from before settled pieces' resting poses and the kept piece id): this build reads FVS5 and FVR8 only");
     let sparse = &bytes[..4] == MAGIC_SPARSE;
     assert!(sparse || &bytes[..4] == MAGIC, "not a checkpoint");
     let mut r = R(bytes, 4);
@@ -427,6 +452,11 @@ pub fn import(bytes: &[u8]) -> Sim {
     sim.lights = olights;
     sim.queue = queue;
     sim.advect_steps = advect_steps;
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"NID1" {
+        r.1 += 4;
+        let next = r.u64();
+        sim.bodies.set_next_id(next);
+    }
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"RST1" {
         r.1 += 4;
         let n = r.u64() as usize;
@@ -434,7 +464,17 @@ pub fn import(bytes: &[u8]) -> Sim {
             let around = r.u64();
             let k = r.u64() as usize;
             let cells = (0..k).map(|_| [r.u64() as usize, r.u64() as usize, r.u64() as usize]).collect();
-            sim.bodies.settled.push(crate::bodies::Settled { cells, around });
+            sim.bodies.settled.push(crate::bodies::Settled { cells, around, rest: None });
+        }
+        if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"RSP1" {
+            r.1 += 4;
+            for i in 0..n {
+                if r.u64() == 0 { continue }
+                let pose: [u32; 7] = core::array::from_fn(|_| r.u64() as u32);
+                let k = r.u64() as usize;
+                let map = (0..k).map(|_| ([r.u64() as usize, r.u64() as usize, r.u64() as usize], [r.i64() as i32, r.i64() as i32, r.i64() as i32])).collect();
+                sim.bodies.settled[i].rest = Some(crate::bodies::RestPose { pose, map });
+            }
         }
     }
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"BOD1" {
