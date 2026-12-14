@@ -269,3 +269,36 @@ pub fn components<T: Copy>(v: &[T], nx: usize, ny: usize, pred: impl Fn(T) -> bo
     }
     out
 }
+
+/// Blocks in the relief: the mean height step between 4-neighbouring land
+/// cells at level k that lie in different parents, over the mean step
+/// between neighbours in the same parent. About 1 when cells' edges don't
+/// show; the old per-block relief gave 1.6–1.8. Over `cells` (level k)
+/// and their neighbours to the right and below.
+pub fn edge_ratio(p: &Plan, k: usize, cells: &[(i64, i64)]) -> f64 {
+    let (mut sa, mut na, mut sb, mut nb) = (0i128, 0i128, 0i128, 0i128);
+    for &(i, j) in cells {
+        let c = p.cell(k, i, j);
+        if c.sea { continue }
+        for (di, dj) in [(1, 0), (0, 1)] {
+            let d = p.cell(k, i + di, j + dj);
+            if d.sea { continue }
+            let dz = (c.level - d.level).abs() as i128;
+            if p.parent_of(k, p.canon(k, i), p.canon(k, j)) == p.parent_of(k, p.canon(k, i + di), p.canon(k, j + dj)) { sa += dz; na += 1 } else { sb += dz; nb += 1 }
+        }
+    }
+    if na == 0 || nb == 0 || sa == 0 { return 1.0 }
+    (sb as f64 / nb as f64) / (sa as f64 / na as f64)
+}
+
+/// The level-k cells of a continent square's land partitions.
+pub fn square_cells(p: &Plan, sx: i64, sy: i64, k: usize) -> Vec<(i64, i64)> {
+    let (s, per) = (p.cfg.sc, 1i64 << (2 * k));
+    let mut v = Vec::new();
+    for ly in 0..s { for lx in 0..s {
+        let (pi, pj) = p.partition_of(sx, sy, lx, ly);
+        if p.cell(0, pi, pj).sea { continue }
+        for b in 0..per { for a in 0..per { v.push((pi * per + a, pj * per + b)) } }
+    }}
+    v
+}

@@ -84,3 +84,17 @@ fn the_terrain_is_integers_only() {
         assert!(!src.contains("f64") && !src.contains("f32"), "{name} uses floating point");
     }
 }
+
+#[test]
+fn cells_edges_dont_show_as_steps_in_the_relief() {
+    // The step between neighbours across a parent's edge over the step within
+    // one: 1.6–1.8 when each block of children was its own tilted plane, about
+    // 1 when edges don't show. 6.55 km and 1.64 km over the continent, 409.6 m
+    // and 102.4 m over a quarter of the coastal cell. (Now 1.2–1.4: the bound
+    // keeps the blocks from coming back unseen; the aim is 1.0–1.1.)
+    let (plan, _, sx, sy, ci, cj) = setup(1);
+    let part = |n: i64| (0..n * n).map(|t| (ci * n * 2 + t % n, cj * n * 2 + t / n)).collect::<Vec<_>>();
+    for (k, r) in [(2, edge_ratio(&plan, 2, &square_cells(&plan, sx, sy, 2))), (3, edge_ratio(&plan, 3, &square_cells(&plan, sx, sy, 3))), (4, edge_ratio(&plan, 4, &part(32))), (5, edge_ratio(&plan, 5, &part(128)))] {
+        assert!(r < 1.5, "level {k}: step across cells' edges {r:.2} × the step within");
+    }
+}

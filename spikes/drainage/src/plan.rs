@@ -209,6 +209,16 @@ pub fn jit_noise_p(seed: u64, x: i64, y: i64, l: u32, per: i64) -> (i64, i64) {
     (blend(54), blend(44))
 }
 
+/// Squared distance (cells²) from a point to a segment.
+fn seg_dist2(px: i64, py: i64, ax: i64, ay: i64, bx: i64, by: i64) -> i128 {
+    let (vx, vy) = ((bx - ax) as i128, (by - ay) as i128);
+    let (wx, wy) = ((px - ax) as i128, (py - ay) as i128);
+    let l2 = (vx * vx + vy * vy).max(1);
+    let t = (wx * vx + wy * vy).clamp(0, l2);
+    let (dx, dy) = (wx - t * vx / l2, wy - t * vy / l2);
+    dx * dx + dy * dy
+}
+
 /// Distance (cells) from a point to a segment.
 fn seg_dist(px: i64, py: i64, ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
     let (vx, vy) = ((bx - ax) as i128, (by - ay) as i128);
@@ -250,6 +260,14 @@ const WFLOOR: i64 = 40;
 const RND_W: u64 = 2400;
 /// Per-step randomness in the routing inside a cell (levels 1–5).
 const SUB_RND: u64 = 12;
+const DROP_DIV: i64 = 16;
+const CLIMB_SUB: u64 = 40;
+const HILL_PCT: i64 = 150;
+/// The first level whose relief follows the parent courses.
+const REL_K: usize = 2;
+/// The parents round a cell whose courses shape its hillsides (radius).
+const VC_R: i64 = 1;
+const HILL_PCT_2: i64 = 50;
 
 /// ⌊√v⌋ for v ≤ 2^20 (distances within a fine cell, squared), exactly:
 /// a table for v < 4096, else a table on v / 256 corrected upward (≤ 2 steps).
@@ -337,6 +355,8 @@ pub struct Plan {
     conn: Mutex<HashMap<Key, Arc<Vec<(i64, i64)>>>>,
     converted: Mutex<HashMap<(i64, i64), usize>>,
     blobs: Mutex<HashMap<(i64, i64), Arc<Vec<(i64, i64, i64, i64)>>>>,
+    /// Each cell's river curves through it (see [`Plan::course_curves`]).
+    courses: Vec<Mutex<HashMap<Key, Arc<Vec<[(i64, i64); 9]>>>>>,
     /// The global plan's land threshold on [`land_field`].
     thr: std::sync::OnceLock<i64>,
 }
@@ -345,7 +365,7 @@ pub struct Plan {
 impl Plan {
     pub fn new(cfg: Config) -> Plan {
         if let Some(n) = cfg.world { assert!(n > 0 && n % cfg.sc == 0, "the world is whole continent squares") }
-        Plan { cfg, blocks: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), conts: Mutex::new(HashMap::new()), conn: Mutex::new(HashMap::new()), converted: Mutex::new(HashMap::new()), blobs: Mutex::new(HashMap::new()), thr: std::sync::OnceLock::new() }
+        Plan { cfg, blocks: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), conts: Mutex::new(HashMap::new()), conn: Mutex::new(HashMap::new()), converted: Mutex::new(HashMap::new()), blobs: Mutex::new(HashMap::new()), courses: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(), thr: std::sync::OnceLock::new() }
     }
 
     /// The world's period in cells (0 for an endless plane): smooth noises wrap with it.
@@ -975,6 +995,56 @@ impl Plan {
         sum.div_euclid(tot * tot) as i64
     }
 
+    /// The river curves through cell (i, j) at level k1 (canonical): from
+    /// the midpoint with each cell draining into it (or its own point, at a
+    /// head) round its point to the midpoint with the cell it drains into;
+    /// quadratic B-splines through the chain points. Kept once worked out.
+    fn course_curves(&self, k1: usize, i: i64, j: i64) -> Arc<Vec<[(i64, i64); 9]>> {
+        let key = (k1 as u8, i, j);
+        let shard = (mix(0xc0u64 << 56 ^ (k1 as u64) << 48 ^ (i as u64).wrapping_mul(0x9e37_79b9) ^ (j as u64).wrapping_mul(0x85eb_ca6b)) % SHARDS as u64) as usize;
+        if let Some(v) = self.courses[shard].lock().unwrap().get(&key) { return v.clone() }
+        let quad = |s0: (i64, i64), c0: (i64, i64), e1: (i64, i64)| -> [(i64, i64); 9] {
+            let ct = (2 * c0.0 - (s0.0 + e1.0).div_euclid(2), 2 * c0.1 - (s0.1 + e1.1).div_euclid(2));
+            core::array::from_fn(|t| { let t = t as i64; ((((8 - t) * (8 - t) * s0.0 + 2 * t * (8 - t) * ct.0 + t * t * e1.0) as i128).div_euclid(64) as i64, (((8 - t) * (8 - t) * s0.1 + 2 * t * (8 - t) * ct.1 + t * t * e1.1) as i128).div_euclid(64) as i64) })
+        };
+        let mid = |a: (i64, i64), b: (i64, i64)| ((a.0 + b.0).div_euclid(2), (a.1 + b.1).div_euclid(2));
+        let mut v = Vec::new();
+        let q = self.cell(k1, i, j);
+        if !q.sea && q.down < 8 {
+            let cq = self.chain_pt(k1, i, j);
+            let e1 = mid(cq, self.chain_pt(k1, i + DX[q.down as usize], j + DY[q.down as usize]));
+            let mut any = false;
+            for d in 0..8usize {
+                let (ui, uj) = (i + DX[d], j + DY[d]);
+                let u = self.cell(k1, ui, uj);
+                if u.sea || u.down as usize != (d ^ 1) { continue }
+                any = true;
+                v.push(quad(mid(self.chain_pt(k1, ui, uj), cq), cq, e1));
+            }
+            if !any { v.push(quad(cq, cq, e1)) }
+        }
+        let v = Arc::new(v);
+        self.courses[shard].lock().unwrap().entry(key).or_insert(v).clone()
+    }
+
+    /// Plans every block that the cells over x0..x1, y0..y1 (plus `margin`
+    /// cells round them) belong to, level by level from the coarsest, each
+    /// level's blocks in parallel. Only a warm-up: the plan is the same
+    /// either way, but planned lazily from many threads at once, the
+    /// threads all wait on (or duplicate) the same coarse blocks first.
+    pub fn warm(&self, x0: i64, y0: i64, x1: i64, y1: i64, margin: i64) {
+        use rayon::prelude::*;
+        for k in 1..=5usize {
+            let sl = size_log(k);
+            let (i0, i1, j0, j1) = (((x0 - margin) >> sl) - 1, ((x1 + margin) >> sl) + 1, ((y0 - margin) >> sl) - 1, ((y1 + margin) >> sl) + 1);
+            let mut ps: Vec<(i64, i64)> = Vec::new();
+            for j in j0..=j1 { for i in i0..=i1 { ps.push(self.parent_of(k, self.canon(k, i), self.canon(k, j))) } }
+            ps.sort_unstable();
+            ps.dedup();
+            ps.par_iter().for_each(|&(pi, pj)| { self.children(k - 1, pi, pj); });
+        }
+    }
+
     /// The children of cell (i, j) at level k, planned.
     pub fn children(&self, k: usize, i: i64, j: i64) -> Arc<Vec<((i64, i64), Cell)>> { self.block(k + 1, self.canon(k, i), self.canon(k, j)) }
 
@@ -1019,10 +1089,62 @@ impl Plan {
             if k < 5 && !self.exit_exists(k + 1, kids[c], kids[m]) { continue }
             sibs[c][d] = Some(m);
         }}
+        // Children follow the courses' hillsides (below) from REL_K down.
+        let newrel = !OLD_ROUTING && k >= REL_K;
+        // The lakes whose bowls may lie here (this cell's and its neighbours',
+        // a closed basin's, or an ancestor's): their beds and shores keep the
+        // parent's surface, the
+        // hillside fading in from its bowl's edge to 1.25 times that, inside
+        // the lake's cell (lifted
+        // hillsides made islands and dents along the shore).
+        let lake_of = |c: &Cell, i: i64, j: i64| if c.lake_h > 0 { Some((k - 1, self.canon(k - 1, i), self.canon(k - 1, j), false)) } else if c.closed { Some((0, self.canon(0, i), self.canon(0, j), true)) } else { c.lake.map(|l| (l.k as usize, l.i, l.j, l.terminal)) };
+        let mut bowls: Vec<(usize, i64, i64, bool)> = Vec::new();
+        if newrel { for b in -1..=1i64 { for a in -1..=1i64 {
+            let q = if (a, b) == (0, 0) { p } else { self.cell(k - 1, pi + a, pj + b) };
+            if q.sea { continue }
+            if let Some(l) = lake_of(&q, pi + a, pj + b) { if !bowls.contains(&l) { bowls.push(l) } }
+        }}}
+        let bowls: Vec<(i64, i64, i64)> = bowls.into_iter().map(|(lk, li, lj, term)| {
+            let sl = size_log(lk);
+            let r = if term { (1i64 << sl) * 12 / 100 } else { (1i64 << sl) * 35 / 100 } * 115 / 100;
+            ((li << sl) + (1i64 << sl) / 2, (lj << sl) + (1i64 << sl) / 2, r)
+        }).collect();
+        // Only the parents the B-spline reaches from the children (and the
+        // points half a child beyond them) are read: the outer ring only
+        // where a child lies beyond its parent's square.
+        let (lo, hi) = {
+            let (sl, ps) = (size_log(k), 1i64 << size_log(k - 1));
+            let unwrap = |v: i64, p: i64| match self.cfg.world { Some(nw) => { let per = nw << (2 * k); let d = (v - p * 4).rem_euclid(per); if d > per / 2 { p * 4 + d - per } else { p * 4 + d } } None => v };
+            let n_of = |u: i64| (u + ps / 2).div_euclid(ps).clamp(-1, 1);
+            let (mut lo, mut hi) = ((1i64, 1i64), (-1i64, -1i64));
+            for &(i, j) in &kids {
+                let (x, y) = ((unwrap(i, pi) << sl) + (1i64 << sl) / 2 - (pi * ps + ps / 2), (unwrap(j, pj) << sl) + (1i64 << sl) / 2 - (pj * ps + ps / 2));
+                for (u, v) in [(x - (1i64 << sl), y), (x + (1i64 << sl), y), (x, y - (1i64 << sl)), (x, y + (1i64 << sl))] {
+                    lo = (lo.0.min(n_of(u)), lo.1.min(n_of(v))); hi = (hi.0.max(n_of(u)), hi.1.max(n_of(v)));
+                }
+            }
+            (lo, hi)
+        };
         let psurf: [[i64; 5]; 5] = core::array::from_fn(|b| core::array::from_fn(|a| {
-            let c = self.cell(k - 1, pi + a as i64 - 2, pj + b as i64 - 2);
+            let (da, db) = (a as i64 - 2, b as i64 - 2);
+            if da < lo.0 - 1 || da > hi.0 + 1 || db < lo.1 - 1 || db > hi.1 + 1 { return 0 }
+            let c = self.cell(k - 1, pi + da, pj + db);
             if c.sea { 0 } else { c.level }
         }));
+        // Where a river crosses from parent `up` into `dn` (a child pair, the
+        // crossing at (x, y)): the parents' smooth surface there, kept
+        // between a quarter of the way down from `up`'s level and `up`'s
+        // level, so a block's children don't all sit on its own level (a
+        // plateau with a step at its edge). Both blocks work out the same.
+        // (Lakes and closed basins keep their level.)
+        let cross_level = |up: Cell, dn_level: i64, x: i64, y: i64| -> i64 {
+            if OLD_ROUTING || k < REL_K || up.lake_h > 0 || up.lake.is_some() || up.closed || up.on_exit { return up.level }
+            let lo = up.level - (up.level - dn_level).max(0) * 3 / 4;
+            self.surface_at(k, x, y, &psurf, pi, pj).clamp(lo, up.level)
+        };
+        let unwrap_k0 = |v: i64, p: i64| match self.cfg.world { Some(nw) => { let per = nw << (2 * k); let d = (v - p * 4).rem_euclid(per); if d > per / 2 { p * 4 + d - per } else { p * 4 + d } } None => v };
+        let half0 = (1i64 << size_log(k)) / 2;
+        let ctr0 = |c: (i64, i64)| ((unwrap_k0(c.0, pi) << size_log(k)) + half0, (unwrap_k0(c.1, pj) << size_log(k)) + half0);
         let mut sea_parent: HashMap<(i64, i64), bool> = HashMap::new();
         let mut is_sea = |q: (i64, i64)| *sea_parent.entry(q).or_insert_with(|| self.cell(k - 1, q.0, q.1).sea);
         let mut root = vec![false; n];
@@ -1040,7 +1162,10 @@ impl Plan {
             if !is_sea(t) {
                 let (c, _, dd) = self.exit_pair(k, (pi, pj), t).expect("a cell touches the neighbour it drains into");
                 let c = idx(c).unwrap();
-                root[c] = true; out[c].exit_root = true; level[c] = p.level; down[c] = dd;
+                let tl = self.cell(k - 1, t.0, t.1).level;
+                let (cx, cy) = ctr0(kids[c]);
+                let lv = cross_level(p, tl, cx + DX[dd as usize] * half0, cy + DY[dd as usize] * half0);
+                root[c] = true; out[c].exit_root = true; level[c] = lv; down[c] = dd;
             }
         }
         for c in 0..n { if root[c] { continue } for d in 0..4 {
@@ -1055,7 +1180,11 @@ impl Plan {
             if nc.sea || nc.down == NONE { continue }
             let to = (self.canon(k - 1, q.0 + DX[nc.down as usize]), self.canon(k - 1, q.1 + DY[nc.down as usize]));
             if to != (pi, pj) { continue }
-            if let Some((_, e, _)) = self.exit_pair(k, q, (pi, pj)) { if let Some(e) = idx(e) { inflows.push((e, nc.level, nc.acc)); inflow_dir.push(d) } }
+            if let Some((_, e, dd)) = self.exit_pair(k, q, (pi, pj)) { if let Some(ei) = idx(e) {
+                let (ex, ey) = ctr0(e);
+                let lu = cross_level(nc, p.level, ex - DX[dd as usize] * half0, ey - DY[dd as usize] * half0);
+                inflows.push((ei, lu, nc.acc)); inflow_dir.push(d)
+            } }
         }
         // Curved courses (WO16b): each inflow's river runs to the exit along
         // a smooth curve, bowed sideways by a seeded amount, and every step's
@@ -1087,6 +1216,52 @@ impl Plan {
                 curves.push(core::array::from_fn(|t| { let t = t as i64; ((((8 - t) * (8 - t) * s0.0 + 2 * t * (8 - t) * ct.0 + t * t * e1.0) as i128).div_euclid(64) as i64, (((8 - t) * (8 - t) * s0.1 + 2 * t * (8 - t) * ct.1 + t * t * e1.1) as i128).div_euclid(64) as i64) }));
             }
         }
+        // The parent level's river curves round this cell (5 × 5 parents): for
+        // each parent, from the midpoint with each cell draining into it (or
+        // its own point, at a head) round its point to the midpoint with the
+        // cell it drains into. For the hillsides' rise, below.
+        let hill = drop_mm(k, 1u64 << (2 * (5 - k as u32))) * if k <= 2 { HILL_PCT_2 } else { HILL_PCT } / 100;
+        let mut vcurves: Vec<[(i64, i64); 9]> = Vec::new();
+        if newrel {
+            for b in -VC_R..=VC_R { for a in -VC_R..=VC_R {
+                let (qi, qj) = (pi + a, pj + b);
+                let (ci, cj) = (self.canon(k - 1, qi), self.canon(k - 1, qj));
+                // Cached for the canonical cell; moved next to this one.
+                let (ox, oy) = ((qi - ci) << size_log(k - 1), (qj - cj) << size_log(k - 1));
+                for cv in self.course_curves(k - 1, ci, cj).iter() { vcurves.push(core::array::from_fn(|t| (cv[t].0 + ox, cv[t].1 + oy))) }
+            }}
+        }
+        let vbox: Vec<(i64, i64, i64, i64)> = vcurves.iter().map(|cv| cv.iter().fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)))).collect();
+        // The relief the children follow: the parents' smooth surface plus
+        // the hillside rise from the parent level's courses (continuous
+        // across cells' edges), and the routing below avoids climbing it.
+        let gsurf: Vec<i64> = (0..n).map(|c| {
+            let lift = self.parent_surface(k, kids[c], &psurf, pi, pj);
+            if !newrel { return lift }
+            let (cx, cy) = centre(c);
+            let up = uplift_pct(seed, cx, cy, self.period());
+            // Distance to the nearest curve, up to w (beyond, the rise is whole).
+            let w = (1i64 << size_log(k - 1)) / 2;
+            let mut d2 = (w as i128) * (w as i128);
+            for (cv, bb) in vcurves.iter().zip(&vbox) {
+                if cx < bb.0 - w || cx > bb.2 + w || cy < bb.1 - w || cy > bb.3 + w { continue }
+                for t in 0..8 { d2 = d2.min(seg_dist2(cx, cy, cv[t].0, cv[t].1, cv[t + 1].0, cv[t + 1].1)) }
+            }
+            let d = isqrt(d2 as u128) as i64;
+            let f = d.min(w) * 1024 / w;
+            let f = f * f * (3072 - 2 * f) >> 20;
+            // Faded out over a lake's bowl and shore.
+            let mut f = f;
+            for &(lx, ly, r) in &bowls {
+                let per = self.period();
+                let wrapd = |d: i64| if per > 0 { let d = d.rem_euclid(per); if d > per / 2 { d - per } else { d } } else { d };
+                let (dx, dy) = (wrapd(cx - lx) as i128, wrapd(cy - ly) as i128);
+                let dl = isqrt((dx * dx + dy * dy) as u128) as i64;
+                let g = (dl - r).clamp(0, r / 4) * 1024 / (r / 4).max(1);
+                f = f * (g * g * (3072 - 2 * g) >> 20) / 1024;
+            }
+            lift + hill * up / 100 * f / 1024
+        }).collect();
         let per = self.period();
         let step_cost = |c: usize, m: usize, d: u8| -> u64 {
             let (a, b) = (kids[c].min(kids[m]), kids[c].max(kids[m]));
@@ -1102,7 +1277,8 @@ impl Plan {
             let corridor = curves.iter().map(|cv| {
                 (0..8).map(|t| { let (ax, ay) = cv[t]; let (bx, by) = cv[t + 1]; seg_dist(qx, qy, ax, ay, bx, by) }).min().unwrap()
             }).min().map_or(0, |dd| ((dd * 32) >> sl).min(64) as u64);
-            (2 + rnd % SUB_RND + field + corridor) * mult
+            let climb = if !newrel { 0 } else { (gsurf[c] - gsurf[m]).max(0) as u64 * CLIMB_SUB / hill.max(1) as u64 };
+            (2 + rnd % SUB_RND + field + corridor + climb) * mult
         };
         // A seeded shortest-path tree from the roots over the children.
         let mut cost = vec![u64::MAX; n];
@@ -1156,11 +1332,11 @@ impl Plan {
             let m = sib_down(c, &down);
             let sl = size_log(k);
             let up = uplift_pct(seed, (kids[c].0 << sl) + (1i64 << sl) / 2, (kids[c].1 << sl) + (1i64 << sl) / 2, self.period());
-            // Lifted toward the parent level's smooth surface (a B-spline over
-            // the parents' nodes), so neighbouring basins meet at a divide instead
+            // Lifted toward the parent level's smooth surface (bilinear over the
+            // parents' nodes), so neighbouring basins meet at a divide instead
             // of a cliff; never below the step down, never above the caps.
-            let lift = self.parent_surface(k, kids[c], &psurf, pi, pj);
-            level[c] = (level[m] + drop_mm(k, acc[c]) * up / 100).max(lift).min(capmin[c]);
+            let lift = gsurf[c];
+            level[c] = (level[m] + drop_mm(k, acc[c]) * up / 100 / if newrel { DROP_DIV } else { 1 }).max(lift).min(capmin[c]);
         }
         // Lakes (levels 2–4), never nested, never by the sea or in a closed basin.
         let parent_lake = if p.lake_h > 0 {

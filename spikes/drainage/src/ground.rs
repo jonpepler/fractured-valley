@@ -190,6 +190,8 @@ const RIDGE_D: i64 = 450;
 /// fill, over 19.5's budget; the S-shaped sides already flatten by RIDGE_D.
 const SOFT_K: i64 = 100;
 /// Valley shoulders are rounded over this many mm (smooth minimum of banks and hills).
+/// The rounded toe where the hills meet the coast's plain (mm).
+const COAST_TOE: i64 = 3_000;
 const VALLEY_K: i64 = 1_500;
 /// The most the ridge and the noise add to the base.
 const HILL_ADD: i64 = RIDGE_MM + NOISE_MAX_MM;
@@ -630,7 +632,12 @@ impl Ground {
             // over VALLEY_K), then the coast's ramp as a plain minimum.
             let hill = base + ridge + noise;
             let hv = (VALLEY_K - (hill - chan).abs()).max(0);
-            let g = (hill.min(chan) - hv * hv / (4 * VALLEY_K)).min(czp);
+            let land = hill.min(chan) - hv * hv / (4 * VALLEY_K);
+            // The hills (not the channels) meet the coast's plain with a
+            // rounded toe, a smooth minimum over COAST_TOE, not a crease
+            // along the line they meet.
+            let ht = (COAST_TOE - (hill - czp).abs()).max(0);
+            let g = land.min(hill.min(czp) - ht * ht / (4 * COAST_TOE));
             // In a lake's round bowl (1.15 × its radius round its cell's middle),
             // and not where the coast's ramp undercuts it.
             let in_lake = lake.is_some_and(|l| {

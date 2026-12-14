@@ -11,6 +11,8 @@ pub const SAMPLE: i64 = 4;
 /// Tiles: 409.6 m, filled over a 102.4 m margin.
 pub const TILE: i64 = 4_096;
 pub const MARGIN: i64 = 1_024;
+/// Plan-space reach of a window's columns beyond it, for [`Plan::warm`].
+const WARM_MARGIN: i64 = 1 << 13;
 
 /// Samples over a window: per sample the ground's top and the water's
 /// surface at rest (cells; equal where dry) and what kind of water.
@@ -57,6 +59,9 @@ fn reading(c: &Column) -> (i32, i32, u8) {
 pub fn sample_grid(g: &Ground, x0: i64, y0: i64, x1: i64, y1: i64, above: Option<&Grid>) -> Grid {
     let (nx, ny) = (((x1 - x0) / SAMPLE) as usize, ((y1 - y0) / SAMPLE) as usize);
     let mut out = Grid { x0, y0, nx, ny, ground: vec![0; nx * ny], fixed: vec![i32::MIN; nx * ny], kind: vec![DRY; nx * ny] };
+    // Plan what the window needs first, coarse to fine in parallel (its
+    // columns reach the plan through the ground's warp and windows).
+    if above.is_none() { g.plan.warm(x0, y0, x1, y1, WARM_MARGIN) }
     // Rows already sampled by the grid above.
     let mut done = 0usize;
     if let Some(a) = above {

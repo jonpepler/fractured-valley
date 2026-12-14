@@ -20,3 +20,14 @@ vs today 0.93). Notes: store research/drainage-2026-12-09/look-pass.md (compare/
 Open (reported): hills' rectangular pattern at 26 km (cell levels; est. half a day), junction creases
 (soft distance costs 4-10 % of fill), straight runs on the continent map, a coastal-plain edge (< 1 h),
 bounded mode's square continents (by instruction).
+
+Status (14 Dec, look pass continued): margin sharing, octave + chain bends, soft junctions, curved
+routing, carved-only ridges and the coast's offset octave are pushed (43b4e1c), then the continent's
+courses as one shortest-path tree with a turn discount (de23b41). This push: relief that follows the
+courses from 6.55 km down (blocks gone; step across cells' edges / within 1.2-1.4, was 1.6-1.9; a test
+bounds it at 1.5), lake beds and shores keep the smooth surface, hills meet the coastal plain in a
+rounded toe, and the plan is warmed coarse to fine before a window is sampled (a lone tile 0.72x today).
+Open: the edge ratio's aim of 1.0-1.1 (divides still sit on cells' edges where a block drains away from
+a lower neighbour), the 26 km texture on the continent map, a few short axis-aligned staircases there,
+one short dark band by a lake shore, round lakes.
+
