@@ -93,7 +93,9 @@ fn a_radioactive_rock_warms_what_is_near_it_and_stone_stops_its_rays() {
     for z in 6..9 { for y in 14..17 { for x in 14..17 { w.set(x, y, z, ore) } } }
     let mut sim = Sim::new(w, Sky::NIGHT);
     let t0 = sim.world.get(15, 15, 7).solid_temperature(&sim.world.subs);
-    let nuclear0: i64 = sim.world.cells.iter().map(|c| c.nuclear.0).sum();
+    // The decay energy still to come, counted as the books count it (i128): at
+    // 10 cm, 27 cells of ore hold 27 × 4.6×10¹⁷ µJ ≈ 1.25×10¹⁹ µJ, past i64::MAX.
+    let nuclear0 = fv_core::ledger::Totals::of(&sim.world).nuclear;
     let mut dose_air = 0i64;
     let mut dose_stone_near = 0i64;
     let mut dose_stone_deep = 0i64;
@@ -106,7 +108,7 @@ fn a_radioactive_rock_warms_what_is_near_it_and_stone_stops_its_rays() {
         dose_stone_deep += sim.light.dose[w.idx(15, 15, 1)];
     }
     let t1 = sim.world.get(15, 15, 7).solid_temperature(&sim.world.subs);
-    let nuclear1: i64 = sim.world.cells.iter().map(|c| c.nuclear.0).sum();
+    let nuclear1 = fv_core::ledger::Totals::of(&sim.world).nuclear;
     assert!(nuclear1 < nuclear0, "it decayed");
     assert!(t1 > t0, "and warmed itself: {:.2} → {:.2} °C", t0.celsius_f64(), t1.celsius_f64());
     assert!(dose_stone_near > 0, "its rays reached the stone just under it");
@@ -414,4 +416,16 @@ fn after_an_edit_each_part_follows_it_on_its_turn_with_exact_books() {
     }
     let after = on_ground(&sim);
     assert!(after * 8 < before, "a round after the edit the ground is in shade: {after} µJ against {before} µJ");
+}
+
+#[test]
+fn a_cell_full_of_any_substance_has_room_for_its_decay_energy() {
+    // A cell's decay energy is an i64; only totals over many cells need the
+    // books' i128. Keep at least 8× headroom per cell, so a cell that takes in a
+    // neighbour's matter (two full cells' worth) and per-cell sums with its
+    // other energies stay far from the limit.
+    for s in table() {
+        let full = s.full_mass.0 as i128 * s.nuclear.0 as i128;
+        assert!(full * 8 <= i64::MAX as i128, "{}: {} µJ per cell", s.name, full);
+    }
 }
