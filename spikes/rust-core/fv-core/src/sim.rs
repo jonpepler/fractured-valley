@@ -543,7 +543,13 @@ impl Sim {
         for p in self.bodies.pieces.iter() { if let Some(a) = p.asleep.as_ref() { h.u64(p.heat_blocked as u64); h.u64(p.id); h.u64(p.tips as u64); h.u64(p.gravity_work as u64); h.u64(p.start_z.to_bits() as u64); for q in &a.map { for v in q { h.u64(*v as u64) } } for (q, sub, m) in &a.support { for v in q { h.u64(*v as u64) } h.u64(*sub as u64); h.u64(*m as u64) } } }
         // Cells the structure check found nothing holds (none: the hash as
         // it always was).
+        if !self.bodies.unheld.is_empty() { h.u64(self.bodies.unheld.len() as u64) }
         for q in &self.bodies.unheld { for v in q { h.u64(*v as u64) } }
+        // Matter new in cells pieces lie in (none: the hash as it always
+        // was).
+        let new = self.bodies.new_matter(&self.world);
+        if !new.is_empty() { h.u64(0x4e45_5731); h.u64(new.len() as u64) }
+        for q in &new { for v in q { h.u64(*v as u64) } }
         // Settled pieces (none: the hash as it always was).
         for rest in &self.bodies.settled {
             h.u64(rest.around);

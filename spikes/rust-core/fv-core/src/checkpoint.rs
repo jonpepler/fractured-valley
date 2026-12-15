@@ -12,7 +12,7 @@ use crate::substance::GASES;
 use crate::units::*;
 use crate::world::World;
 
-const MAGIC: &[u8; 4] = b"FVR8";
+const MAGIC: &[u8; 4] = b"FVR9";
 /// A world on the sparse pool ([`crate::levels`]): the same, plus the fine
 /// flow's window, the resident bricks' keys and the kept solids of the rest.
 /// The sparse pool's checkpoint, version 4 (a generated world's save, its
@@ -23,8 +23,11 @@ const MAGIC: &[u8; 4] = b"FVR8";
 /// Version 5 (and FVR8): the next piece id always kept (`NID1`) and where
 /// each settled piece lay as a body (`RSP1`); FVS4 and FVR7 saves are
 /// refused, a piece let go again from them not numbered or put back as in
-/// the run they came from.
-const MAGIC_SPARSE: &[u8; 4] = b"FVS5";
+/// the run they came from. Version 6 (and FVR9): matter new in cells pieces
+/// lie in (`NEW1`, `Bodies::new_matter`), left out of the physics' ground;
+/// FVS5 and FVR8 saves are refused, a piece pressed into the floor in them
+/// not told from one lying in new matter.
+const MAGIC_SPARSE: &[u8; 4] = b"FVS6";
 
 fn put_cell(w: &mut W, c: &Cell) {
     w.u8(c.substance);
@@ -310,6 +313,14 @@ fn export_now(sim: &Sim) -> Vec<u8> {
         w.u64(sim.bodies.unheld.len() as u64);
         for q in &sim.bodies.unheld { for v in q { w.u64(*v as u64) } }
     }
+    // Matter new in cells pieces lie in, if any (left out of Rapier's
+    // ground: `Bodies::new_matter`).
+    let new = sim.bodies.new_matter(&sim.world);
+    if !new.is_empty() {
+        w.0.extend_from_slice(b"NEW1");
+        w.u64(new.len() as u64);
+        for q in &new { for v in q { w.u64(*v as u64) } }
+    }
     // The coarse level, if the world has one (after everything else, so a
     // checkpoint without levels is as it always was).
     if let Some(l) = sim.levels.as_deref() {
@@ -324,10 +335,11 @@ fn export_now(sim: &Sim) -> Vec<u8> {
 }
 
 pub fn import(bytes: &[u8]) -> Sim {
-    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS5 and FVR8 only");
-    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS5 and FVR8 only");
-    assert!(&bytes[..4] != b"FVS3" && &bytes[..4] != b"FVR6", "an FVS3 or FVR6 checkpoint (its flow from before issue #36's pressure units): this build reads FVS5 and FVR8 only");
-    assert!(&bytes[..4] != b"FVS4" && &bytes[..4] != b"FVR7", "an FVS4 or FVR7 checkpoint (from before settled pieces' resting poses and the kept piece id): this build reads FVS5 and FVR8 only");
+    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS6 and FVR9 only");
+    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS6 and FVR9 only");
+    assert!(&bytes[..4] != b"FVS3" && &bytes[..4] != b"FVR6", "an FVS3 or FVR6 checkpoint (its flow from before issue #36's pressure units): this build reads FVS6 and FVR9 only");
+    assert!(&bytes[..4] != b"FVS4" && &bytes[..4] != b"FVR7", "an FVS4 or FVR7 checkpoint (from before settled pieces' resting poses and the kept piece id): this build reads FVS6 and FVR9 only");
+    assert!(&bytes[..4] != b"FVS5" && &bytes[..4] != b"FVR8", "an FVS5 or FVR8 checkpoint (from before matter new in cells pieces lie in was kept): this build reads FVS6 and FVR9 only");
     let sparse = &bytes[..4] == MAGIC_SPARSE;
     assert!(sparse || &bytes[..4] == MAGIC, "not a checkpoint");
     let mut r = R(bytes, 4);
@@ -501,6 +513,12 @@ pub fn import(bytes: &[u8]) -> Sim {
         let n = r.u64() as usize;
         sim.bodies.unheld = (0..n).map(|_| [r.u64() as usize, r.u64() as usize, r.u64() as usize]).collect();
     }
+    let mut new_matter = Vec::new();
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"NEW1" {
+        r.1 += 4;
+        let n = r.u64() as usize;
+        new_matter = (0..n).map(|_| [r.u64() as usize, r.u64() as usize, r.u64() as usize]).collect();
+    }
     // Rapier's world is built again from what was read before the first
     // step, sleeping pieces or not.
     sim.bodies.dirty = true;
@@ -521,5 +539,8 @@ pub fn import(bytes: &[u8]) -> Sim {
         }
         sim.levels = Some(Box::new(lv));
     }
+    // The cells pieces lie in that were open while they lay there: the open
+    // ones as the world has them, and the new matter as saved.
+    sim.bodies.restore_new_matter(&sim.world, &new_matter);
     sim
 }

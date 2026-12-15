@@ -210,6 +210,9 @@ pub struct Bodies {
     /// by each structure check (the same tick pieces are let go); in
     /// checkpoints (UNH1) and the hash.
     pub unheld: std::collections::BTreeSet<[usize; 3]>,
+    /// The cells pieces lie in that were open while one lay there (see
+    /// `track_cells_lain_in`, `new_matter`).
+    lain_in: std::collections::BTreeSet<[usize; 3]>,
     /// How many times a settled piece was let go a second time with nothing
     /// in its chain of support changed since it was first let go so (a run
     /// statistic: a piece the rule and Rapier disagree about would be let
@@ -352,7 +355,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -816,11 +819,14 @@ impl Bodies {
             }
             voxels.sort_unstable_by_key(|v| (v.z, v.y, v.x));
         }
-        // Not the cells a piece lies in: solid matter put there since (a
-        // wall built against a falling piece) isn't ground it is inside of
-        // and would be thrown out of; it settles round it, or waits.
-        let inside: std::collections::BTreeSet<[i32; 3]> = self.occupied(w).into_iter().map(|c| c.map(|v| v as i32)).collect();
-        if !inside.is_empty() { voxels.retain(|v| !inside.contains(&[v.x, v.y, v.z])) }
+        // Not matter new in a cell a piece lies in (a wall built against a
+        // falling piece): it isn't ground the piece is inside of and would
+        // be thrown out of; it settles round it, or waits. Ground that was
+        // there before the piece came stays ground, a piece pressed into
+        // it or not (see `new_matter`).
+        self.track_cells_lain_in(w);
+        let new = self.new_matter(w);
+        if !new.is_empty() { voxels.retain(|v| !new.contains(&[v.x as usize, v.y as usize, v.z as usize])) }
         self.ground_cells = voxels.iter().map(|v| [v.x, v.y, v.z]).collect();
         // Beyond the box's sides, the ground continues as the grid has it
         // ([`World::neighbour`]: past an opaque edge cell, its mirror): the
@@ -842,6 +848,41 @@ impl Bodies {
         self.ground = Some(self.physics.colliders.insert(col));
     }
 
+    /// The cells pieces lie in (a cell of a piece's centre in each) that were
+    /// open, not opaque, at some time while a piece lay in them since: kept
+    /// up at the start and end of each step, and before Rapier's ground is
+    /// built. A cell leaves the
+    /// set once no piece lies in it.
+    fn track_cells_lain_in(&mut self, w: &World) {
+        let now = self.occupied(w);
+        self.lain_in.retain(|q| now.contains(q));
+        for q in now {
+            let c = w.get(q[0], q[1], q[2]);
+            if !(c.substance != NONE && c.opaque(&w.subs)) { self.lain_in.insert(q); }
+        }
+    }
+
+    /// Matter new in a cell a piece lies in: the opaque cells among those
+    /// pieces lay in while they were open. Left out of Rapier's ground;
+    /// every other opaque cell is ground, whatever lies in it (a piece a
+    /// heavy landing pressed into the floor is pushed back out, not let
+    /// sink through). The state is these cells only: the rest of
+    /// `lain_in`, the open cells pieces lie in, is the grid's and the
+    /// pieces' (see `restore_new_matter`).
+    pub fn new_matter(&self, w: &World) -> std::collections::BTreeSet<[usize; 3]> {
+        // (Only cells a piece lies in now: `lain_in` is kept up at the end
+        // of each step too, so this is only a guard.)
+        let now = if self.lain_in.is_empty() { Default::default() } else { self.occupied(w) };
+        self.lain_in.iter().copied().filter(|q| now.contains(q) && { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.opaque(&w.subs) }).collect()
+    }
+
+    /// `lain_in` as it was, from a checkpoint's `new_matter`: the open cells
+    /// pieces lie in, and those.
+    pub fn restore_new_matter(&mut self, w: &World, new: &[[usize; 3]]) {
+        self.lain_in = new.iter().copied().collect();
+        self.track_cells_lain_in(w);
+    }
+
     /// Whether a grid cell near a piece in flight went into or out of
     /// Rapier's ground by itself since the ground was built (burnt away,
     /// crushed, or anything else that changes a cell's matter without
@@ -849,7 +890,7 @@ impl Bodies {
     /// as far as it moves in a step. Only resident cells change by
     /// themselves.
     fn ground_moved(&self, w: &World) -> bool {
-        let inside: std::collections::BTreeSet<[usize; 3]> = self.occupied(w);
+        let new = self.new_matter(w);
         let b = crate::world::B;
         for p in self.pieces.iter().filter(|p| p.asleep.is_none()) {
             let body = &self.physics.bodies[p.handle];
@@ -861,9 +902,8 @@ impl Bodies {
             for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { for x in lo[0]..=hi[0] {
                 if !w.index.full && w.index.slot([(x / b) as i32, (y / b) as i32, (z / b) as i32]).is_none() { continue }
                 let q = [x, y, z];
-                if inside.contains(&q) { continue }
                 let c = w.get(x, y, z);
-                let ground = c.substance != NONE && c.opaque(&w.subs) && !self.unheld.contains(&q);
+                let ground = c.substance != NONE && c.opaque(&w.subs) && !self.unheld.contains(&q) && !new.contains(&q);
                 if ground != self.ground_cells.contains(&[x as i32, y as i32, z as i32]) { return true }
             }}}
         }
@@ -873,7 +913,8 @@ impl Bodies {
     /// One tick of motion. Heat from friction and impacts goes into the
     /// pieces' cells; pieces that have come to rest go back into the grid.
     pub fn step(&mut self, w: &mut World, books: &mut Books) {
-        if self.pieces.is_empty() { return }
+        if self.pieces.is_empty() { self.lain_in.clear(); return }
+        self.track_cells_lain_in(w);
         // Sleeping pieces: woken if anything round them changed; squared into
         // the grid if they or what they touch got hot; else their heat and
         // pore gas exchanged with the cells they lie in.
@@ -1033,6 +1074,9 @@ impl Bodies {
             let p = self.pieces.remove(i);
             self.leave(w, books, p);
         }
+        // What pieces lie in now (a piece settled into the grid lies in
+        // nothing any more), so the state is always tracked up to date.
+        self.track_cells_lain_in(w);
     }
 
     /// A piece that has left the box: it and everything it holds are booked

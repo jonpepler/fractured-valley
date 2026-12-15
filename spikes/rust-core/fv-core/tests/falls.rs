@@ -394,6 +394,213 @@ fn a_piece_held_up_beside_a_wall_comes_to_rest() {
     backstops(&sim);
 }
 
+/// Ground that was ground stays ground (the ground-keep fix): a stone at
+/// rest on the floor, pressed 6 cm into it (as a heavy landing presses a
+/// light piece), has its centre inside a floor cell. Rapier's ground used
+/// to drop every cell a piece's centre is in, so the floor cell under it
+/// vanished and it sank nearly a cell further (the frame's legs in the
+/// burnt-frame scene, 96 mm). Kept, the floor pushes it back out.
+#[test]
+fn a_piece_pressed_into_the_floor_doesnt_sink_through_it() {
+    use fv_core::bodies::{Pose, Vector};
+    let mut w = World::new(24, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    w.set(10, 10, 4, stone);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[10, 10, 4]], &mut tally);
+    sim.books.record(&tally);
+    // At rest on the floor first (Rapier's ground built with it there).
+    for p in sim.bodies.pieces.iter_mut() { p.still = 0 }
+    for _ in 0..3 { for p in sim.bodies.pieces.iter_mut() { p.still = 0 } step(&mut sim) }
+    let h = sim.bodies.pieces[0].handle;
+    let rest = *sim.bodies.physics.bodies[h].position();
+    // Pressed 6 cm in: its cell's centre (0.39 m) now in the floor's top
+    // cell (0.3–0.4 m).
+    let pressed = Pose::from_parts(rest.translation - Vector::new(0.0, 0.0, 0.06), rest.rotation);
+    sim.bodies.physics.bodies[h].set_position(pressed, true);
+    sim.bodies.dirty = true;
+    assert!(sim.bodies.occupied(&sim.world).contains(&[10, 10, 3]), "its centre is in the floor cell");
+    let mut lowest = pressed.translation.z;
+    for _ in 0..20 {
+        for p in sim.bodies.pieces.iter_mut() { p.still = 0 }
+        step(&mut sim);
+        let Some(p) = sim.bodies.pieces.first() else { break };
+        lowest = lowest.min(sim.bodies.physics.bodies[p.handle].position().translation.z);
+    }
+    eprintln!("a piece pressed into the floor: pressed to z {:.4} m, lowest after {:.4} m", pressed.translation.z, lowest);
+    assert!(lowest >= pressed.translation.z - 0.005, "it didn't sink further into the floor: {:.1} mm lower", (pressed.translation.z - lowest) * 1000.0);
+}
+
+/// What the ground leaves out still: matter new in a cell a piece lies in
+/// (put there under it, past `Sim::place`, which refuses it) isn't ground
+/// the piece is inside of and thrown out of. A stone at rest on the floor
+/// gets stone written into its own cell: it isn't thrown.
+#[test]
+fn new_matter_in_a_cell_a_piece_lies_in_doesnt_throw_it() {
+    let mut w = World::new(24, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    w.set(10, 10, 4, stone);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[10, 10, 4]], &mut tally);
+    sim.books.record(&tally);
+    for _ in 0..3 { for p in sim.bodies.pieces.iter_mut() { p.still = 0 } step(&mut sim) }
+    assert_eq!(sim.place(10, 10, 4, stone), Err(fv_core::sim::Refused::PieceThere), "place refuses it");
+    // Written past `place` (books opened again over it).
+    sim.world.set(10, 10, 4, stone);
+    sim.bodies.dirty = true;
+    recount(&sim);
+    let mut books = fv_core::ledger::Books::open(&sim.world);
+    books.start = sim.totals();
+    sim.books = books;
+    let mut most = 0f32;
+    for _ in 0..20 {
+        for p in sim.bodies.pieces.iter_mut() { p.still = 0 }
+        sim.step();
+        if let Some(p) = sim.bodies.pieces.first() { most = most.max(sim.bodies.physics.bodies[p.handle].linvel().length()) }
+    }
+    eprintln!("new matter in a piece's cell: fastest after {most:.3} m/s");
+    assert!(most < 0.3, "not thrown out of the new matter: {most:.2} m/s");
+}
+
+/// Ground kept under a pressed-in piece still goes when its matter goes: a
+/// stone pressed 6 cm into a wooden floor cell (opaque, so ground) that
+/// then burns away by itself (its matter gone, nothing marking the ground
+/// changed) falls into the hole, not held up by the cell that has gone
+/// (Rapier's ground is rebuilt for it: `ground_moved` looks at the cells a
+/// piece lies in too).
+#[test]
+fn a_piece_pressed_into_a_floor_cell_that_burns_away_falls_into_the_hole() {
+    use fv_core::bodies::{Pose, Vector};
+    let mut w = World::new(24, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    let wood = Cell::solid_of(WOOD, 1000, 120, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
+    w.set(10, 10, 3, wood);
+    bond_all(&mut w, natural_bonds);
+    w.set(10, 10, 4, stone);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[10, 10, 4]], &mut tally);
+    sim.books.record(&tally);
+    for _ in 0..3 { for p in sim.bodies.pieces.iter_mut() { p.still = 0 } step(&mut sim) }
+    let h = sim.bodies.pieces[0].handle;
+    let rest = *sim.bodies.physics.bodies[h].position();
+    let pressed = Pose::from_parts(rest.translation - Vector::new(0.0, 0.0, 0.06), rest.rotation);
+    sim.bodies.physics.bodies[h].set_position(pressed, true);
+    sim.bodies.dirty = true;
+    // Held pressed in (as under a heavy piece) while the floor is kept
+    // pushing it out.
+    let press = |sim: &mut Sim| { let h = sim.bodies.pieces[0].handle; let b = &mut sim.bodies.physics.bodies[h]; b.set_position(pressed, true); b.set_linvel(Vector::ZERO, true); b.set_angvel(Vector::ZERO, true) };
+    for _ in 0..3 { for p in sim.bodies.pieces.iter_mut() { p.still = 0 } step(&mut sim); press(&mut sim) }
+    assert!(sim.bodies.occupied(&sim.world).contains(&[10, 10, 3]), "its centre is in the wooden floor cell");
+    // The wooden cell burns away by itself (written to air, the books
+    // opened again over it; nothing marks Rapier's ground changed).
+    let air = sim.world.outside_air;
+    sim.world.set(10, 10, 3, air);
+    recount(&sim);
+    let mut books = fv_core::ledger::Books::open(&sim.world);
+    books.start = sim.totals();
+    sim.books = books;
+    let mut lowest = f32::MAX;
+    let changes = sim.bodies.ground_changes;
+    for _ in 0..30 {
+        for p in sim.bodies.pieces.iter_mut() { p.still = 0 }
+        step(&mut sim);
+        let Some(p) = sim.bodies.pieces.first() else { break };
+        lowest = lowest.min(sim.bodies.physics.bodies[p.handle].position().translation.z);
+    }
+    eprintln!("a piece pressed into a floor cell that burns away: pressed to z {:.4} m, lowest after {:.4} m; ground seen changed by itself {} times", pressed.translation.z, lowest, sim.bodies.ground_changes - changes);
+    assert!(sim.bodies.ground_changes > changes, "the ground's change was seen (`ground_moved`)");
+    assert!(lowest < pressed.translation.z - 0.03, "it fell into the hole: lowest z {lowest:.4} m against {:.4} m", pressed.translation.z);
+}
+
+/// Matter new in a cell a sleeping piece lies in goes through a
+/// checkpoint (`NEW1`): a plank asleep leaning on a post gets stone written
+/// into a cell it lies in (past `Sim::place`); the checkpoint keeps it out
+/// of the ground as in the run it came from, the same bits, and the two
+/// run on identically for 30 ticks.
+#[test]
+fn new_matter_under_a_sleeping_piece_goes_through_a_checkpoint() {
+    let (mut sim, _) = leaning_plank(STONE, STONE, 30.0);
+    let mut tick = 0;
+    while !(sim.bodies.pieces.iter().any(|p| p.asleep.is_some()) && !sim.bodies.in_flight()) {
+        step(&mut sim);
+        tick += 1;
+        assert!(tick < 1_000, "a piece fell asleep");
+    }
+    // An open cell the plank lies in, filled with stone.
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &sim.world.subs);
+    let q = *sim.bodies.occupied(&sim.world).iter().find(|q| { let c = sim.world.get(q[0], q[1], q[2]); c.substance == NONE || !c.opaque(&sim.world.subs) }).expect("an open cell the plank lies in");
+    assert_eq!(sim.place(q[0], q[1], q[2], stone), Err(fv_core::sim::Refused::PieceThere), "place refuses it");
+    sim.world.set(q[0], q[1], q[2], stone);
+    sim.bodies.dirty = true;
+    recount(&sim);
+    let mut books = fv_core::ledger::Books::open(&sim.world);
+    books.start = sim.totals();
+    sim.books = books;
+    sim.step();
+    assert!(sim.bodies.new_matter(&sim.world).contains(&q), "the new stone is new matter");
+    let mut copy = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
+    assert_eq!(copy.bodies.new_matter(&copy.world), sim.bodies.new_matter(&sim.world), "the same new matter after the checkpoint");
+    assert_eq!(copy.hash(), sim.hash(), "the same bits after a checkpoint");
+    for t in 0..30 {
+        sim.step();
+        copy.step();
+        assert_eq!(copy.hash(), sim.hash(), "{t} ticks after the checkpoint");
+    }
+    eprintln!("new matter under a sleeping piece through a checkpoint: {:?}; same bits for 30 ticks", sim.bodies.new_matter(&sim.world));
+}
+
+/// A checkpoint on the tick a piece settles into the grid, with new matter
+/// under a sleeping piece: the same bits straight after import (the cells
+/// pieces lie in are tracked at the end of each step, so a piece just
+/// settled lies in nothing and the saved state is the state).
+#[test]
+fn a_checkpoint_on_a_settle_tick_with_new_matter_has_the_same_bits() {
+    let (mut sim, _) = leaning_plank(STONE, STONE, 30.0);
+    let mut tick = 0;
+    while !(sim.bodies.pieces.iter().any(|p| p.asleep.is_some()) && !sim.bodies.in_flight()) {
+        step(&mut sim);
+        tick += 1;
+        assert!(tick < 1_000, "a piece fell asleep");
+    }
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &sim.world.subs);
+    let q = *sim.bodies.occupied(&sim.world).iter().find(|q| { let c = sim.world.get(q[0], q[1], q[2]); c.substance == NONE || !c.opaque(&sim.world.subs) }).expect("an open cell the plank lies in");
+    sim.world.set(q[0], q[1], q[2], stone);
+    sim.bodies.dirty = true;
+    // And a stone let go over the floor away from it, to settle.
+    sim.world.set(3, 3, 6, stone);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[3, 3, 6]], &mut tally);
+    let mut books = fv_core::ledger::Books::open(&sim.world);
+    books.start = sim.totals();
+    sim.books = books;
+    let snaps = sim.bodies.snaps;
+    let mut checked = false;
+    for t in 0..300 {
+        sim.step();
+        if sim.bodies.snaps > snaps && !checked {
+            assert!(!sim.bodies.in_flight(), "nothing in flight at the settle tick");
+            assert!(!sim.bodies.new_matter(&sim.world).is_empty(), "new matter under the plank");
+            let copy = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
+            assert_eq!(copy.hash(), sim.hash(), "tick {t}: the same bits straight after import, on the settle tick");
+            assert_eq!(copy.bodies.new_matter(&copy.world), sim.bodies.new_matter(&sim.world), "the same new matter");
+            checked = true;
+            break;
+        }
+    }
+    assert!(checked, "the stone settled into the grid");
+}
+
 /// A stone let go right beside a wall falls past it to the floor: a
 /// wall beside a falling piece holds nothing (only a settled piece is held
 /// by what is beside it, and only within friction).
