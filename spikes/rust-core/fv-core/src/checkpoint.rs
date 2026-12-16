@@ -7,7 +7,7 @@ use crate::cell::Cell;
 use crate::flow::Flow;
 use crate::ledger::{Books, Totals};
 use crate::rad::{Light, Sky};
-use crate::sim::{Command, Scheduled, Sim};
+use crate::sim::{Command, Fill, Scheduled, Sim};
 use crate::substance::GASES;
 use crate::units::*;
 use crate::world::World;
@@ -195,6 +195,14 @@ fn export_now(sim: &Sim) -> Vec<u8> {
         match s.command {
             Command::Heat { x, y, z, energy } => { w.u8(0); for v in [x, y, z] { w.u64(v as u64) } w.i64(energy.0) }
             Command::Gas { x, y, z, mass } => { w.u8(1); for v in [x, y, z] { w.u64(v as u64) } w.i64(mass.0) }
+            Command::Put { x, y, z, fill, t } => {
+                w.u8(2); for v in [x, y, z] { w.u64(v as u64) } w.i64(t.0);
+                match fill {
+                    Fill::Air => w.u8(0),
+                    Fill::Solid { substance, moisture, bonds } => { w.u8(1); w.u8(substance); w.u64(moisture as u64); w.u8(bonds) }
+                    Fill::Water { um } => { w.u8(2); w.u64(um as u64) }
+                }
+            }
         }
     }
     if sparse {
@@ -385,9 +393,22 @@ pub fn import(bytes: &[u8]) -> Sim {
     for _ in 0..r.u64() {
         let (t, peer, seq) = (r.u64(), r.u64() as u16, r.u64() as u32);
         let kind = r.u8();
-        assert!(kind <= 1, "unknown command");
+        assert!(kind <= 2, "unknown command");
         let (x, y, z) = (r.u64() as u16, r.u64() as u16, r.u64() as u16);
-        let command = if kind == 0 { Command::Heat { x, y, z, energy: Energy(r.i64()) } } else { Command::Gas { x, y, z, mass: Mass(r.i64()) } };
+        let command = match kind {
+            0 => Command::Heat { x, y, z, energy: Energy(r.i64()) },
+            1 => Command::Gas { x, y, z, mass: Mass(r.i64()) },
+            _ => {
+                let t = Temperature(r.i64());
+                let fill = match r.u8() {
+                    0 => Fill::Air,
+                    1 => Fill::Solid { substance: r.u8(), moisture: r.u64() as u16, bonds: r.u8() },
+                    2 => Fill::Water { um: r.u64() as u32 },
+                    _ => panic!("unknown fill"),
+                };
+                Command::Put { x, y, z, fill, t }
+            }
+        };
         queue.push(Scheduled { tick: t, peer, seq, command });
     }
     // The light's size: the whole box, or a sparse pool's window (the

@@ -23,6 +23,36 @@ pub enum Command {
     /// gas at the cell's gas temperature (its chemical energy and heat come
     /// in with it). Only into a cell with room for gas.
     Gas { x: u16, y: u16, z: u16, mass: Mass },
+    /// A player's edit: replace the cell with fresh matter (`fill`) at
+    /// temperature `t`. Everything that was in the cell leaves and the new
+    /// matter comes in; both are booked as command input
+    /// (`Books::commands`, `Books::commands_mass`), so the books stay exact.
+    /// Solid matter is refused where a piece lies or reaches, as in
+    /// [`Sim::place`]: nothing changes then. Water is poured only into a
+    /// cell without solid matter (it adds to the water already there, up to
+    /// a full cell). Solid placed with nothing holding it up falls at the
+    /// next structure pass, as anything else would.
+    Put { x: u16, y: u16, z: u16, fill: Fill, t: Temperature },
+}
+
+/// What a [`Command::Put`] puts in a cell.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Fill {
+    /// Fresh air (an eraser).
+    Air,
+    /// A full cell of a substance with `moisture` (per mille of its mass
+    /// as water), bonded to its +x, +y and +z neighbours as `bonds` says
+    /// ([`crate::cell::BOND_X`] …).
+    Solid { substance: u8, moisture: u16, bonds: u8 },
+    /// `um` micrometres more open water (a full cell is `CELL_MM` mm).
+    Water { um: u32 },
+}
+
+impl Command {
+    /// The cell a command acts on.
+    pub fn at(&self) -> (u16, u16, u16) {
+        match *self { Command::Heat { x, y, z, .. } | Command::Gas { x, y, z, .. } | Command::Put { x, y, z, .. } => (x, y, z) }
+    }
 }
 
 /// Where a store holds an impossible amount ([`Sim::first_impossible`]).
@@ -161,7 +191,25 @@ impl Drop for Sim {
 }
 
 #[cfg(feature = "phase-timing")]
-macro_rules! timed { ($s:expr, $k:expr, $e:expr) => {{ let t0 = std::time::Instant::now(); let r = $e; $s.clock.ns[$k] += t0.elapsed().as_nanos(); r }} }
+macro_rules! timed { ($s:expr, $k:expr, $e:expr) => {{ let t0 = now_ns(); let r = $e; $s.clock.ns[$k] += now_ns().saturating_sub(t0); r }} }
+
+/// Where `phase-timing` reads the wall clock, when set: a function giving
+/// nanoseconds from any fixed start. A web page sets it (to
+/// `performance.now()`), since `std::time::Instant` isn't there on
+/// wasm32-unknown-unknown. Unset: `Instant`. Never read by the simulation.
+#[cfg(feature = "phase-timing")]
+pub static CLOCK: std::sync::OnceLock<fn() -> u128> = std::sync::OnceLock::new();
+
+#[cfg(feature = "phase-timing")]
+fn now_ns() -> u128 {
+    match CLOCK.get() {
+        Some(f) => f(),
+        None => {
+            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            START.get_or_init(std::time::Instant::now).elapsed().as_nanos()
+        }
+    }
+}
 #[cfg(not(feature = "phase-timing"))]
 macro_rules! timed { ($s:expr, $k:expr, $e:expr) => {{ let _ = $k; $e }} }
 
@@ -283,7 +331,7 @@ impl Sim {
         // The cells the commands change, brought up to date first.
         if let Some(h) = self.cells_hook.as_mut() {
             let mut bricks: Vec<usize> = due.iter().filter_map(|s| {
-                let (Command::Heat { x, y, z, .. } | Command::Gas { x, y, z, .. }) = s.command;
+                let (x, y, z) = s.command.at();
                 let (x, y, z) = (x as usize, y as usize, z as usize);
                 (x < w.nx && y < w.ny && z < w.nz).then(|| w.idx(x, y, z) / crate::world::BRICK_CELLS)
             }).collect();
@@ -291,7 +339,7 @@ impl Sim {
             bricks.dedup();
             if !bricks.is_empty() { h(w, &mut self.light, Need::Bricks(&bricks)) }
         }
-        for s in due { apply(w, &mut self.books, s.command) }
+        for s in due { apply(w, &mut self.books, &mut self.bodies, s.command) }
         // Whatever the commands (or edits since the last tick) touched wakes.
         w.sleep_after_commands();
     }
@@ -383,7 +431,7 @@ impl Sim {
         let (due, later): (Vec<_>, Vec<_>) = self.queue.drain(..).partition(|s| s.tick == now);
         self.queue = later;
         w.sleep_begin(false);
-        for s in due { if !lv.command(w, &mut self.books, s.command) { apply(w, &mut self.books, s.command) } }
+        for s in due { if !lv.command(w, &mut self.books, s.command) { apply(w, &mut self.books, &mut self.bodies, s.command) } }
         w.sleep_after_commands();
         timed!(self, 0, match self.level_hook.as_mut() { Some(h) => h.diffuse(&mut lv, w, &self.flow), None => lv.diffuse(w, &self.flow) });
         timed!(self, 1, if sparse { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_windows(wr, |x, y, z| l.window_cell(wr, x, y, z)) } else { self.flow.step(w) });
@@ -580,7 +628,7 @@ impl Sim {
     }
 }
 
-fn apply(w: &mut World, books: &mut Books, c: Command) {
+fn apply(w: &mut World, books: &mut Books, bodies: &mut Bodies, c: Command) {
     match c {
         Command::Heat { x, y, z, energy } => {
             let (x, y, z) = (x as usize, y as usize, z as usize);
@@ -607,6 +655,37 @@ fn apply(w: &mut World, books: &mut Books, c: Command) {
                     books.commands_mass += mass.0 as i128;
                 }
             }
+        }
+        Command::Put { x, y, z, fill, t } => {
+            let (x, y, z) = (x as usize, y as usize, z as usize);
+            if x >= w.nx || y >= w.ny || z >= w.nz { return }
+            let subs = w.subs.clone();
+            let old = *w.get(x, y, z);
+            let new = match fill {
+                Fill::Air => crate::cell::Cell::air(t, &subs),
+                Fill::Solid { substance, moisture, bonds } => {
+                    if substance == crate::substance::NONE || substance as usize >= subs.len() { return }
+                    let mut c = crate::cell::Cell::solid_of(substance, 1000, moisture as i64, t, &subs);
+                    c.bonds = bonds & (crate::cell::BOND_X | crate::cell::BOND_Y | crate::cell::BOND_Z);
+                    c
+                }
+                Fill::Water { um } => {
+                    if old.substance != crate::substance::NONE && old.solid_mass().0 > 0 { return }
+                    let full = crate::substance::CELL_MM * 1_000;
+                    let had = div_i128(old.water.0 as i128 * full as i128, crate::substance::WATER_PER_CELL.0 as i128) as i64;
+                    crate::cell::Cell::puddle_um((had + um as i64).min(full), t, &subs)
+                }
+            };
+            let solid = new.substance != crate::substance::NONE && new.solid_mass().0 > 0;
+            if solid && !bodies.pieces.is_empty() && (bodies.occupied(w).contains(&[x, y, z]) || bodies.reaches([x, y, z])) { return }
+            let was = old.substance != crate::substance::NONE && old.solid_mass().0 > 0;
+            let (mut before, mut after) = (Totals::default(), Totals::default());
+            before.add(&old, &subs);
+            after.add(&new, &subs);
+            books.commands += after.energy() - before.energy();
+            books.commands_mass += after.mass() - before.mass();
+            w.set(x, y, z, new);
+            if solid || was { bodies.dirty = true }
         }
     }
 }

@@ -2080,9 +2080,19 @@ impl Levels {
     /// the brick is refined at the next regrid). Returns false for a cell
     /// of a refined brick (the caller applies it as usual).
     pub fn command(&mut self, w: &World, books: &mut Books, cmd: Command) -> bool {
-        let (x, y, z) = match cmd { Command::Heat { x, y, z, .. } | Command::Gas { x, y, z, .. } => (x as usize, y as usize, z as usize) };
+        let (x, y, z) = cmd.at();
+        let (x, y, z) = (x as usize, y as usize, z as usize);
         if x >= w.nx || y >= w.ny || z >= w.nz { return false }
         let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
+        // A player's edit (`Put`) is applied to fine cells only. On a coarse
+        // brick it is refused (nothing changes, nothing is booked) and the
+        // brick is marked to refine at the next regrid, so a retry lands.
+        if let Command::Put { .. } = cmd {
+            let b = match self.slot_of(k) { Some(b) => b, None => self.track(w, k) };
+            if !self.is_coarse[b] { return false }
+            self.touched[b] = true;
+            return true;
+        }
         // A command that changes nothing (no heat, no gas) is no event, and
         // refines nothing.
         // So is gas aimed at a cell with no room for it (rock, a cell full of
@@ -2090,6 +2100,7 @@ impl Levels {
         let noop = match cmd {
             Command::Heat { energy, .. } => energy.0 == 0,
             Command::Gas { mass, .. } => mass.0 <= 0 || w.get(x, y, z).gas_volume_ml(&w.subs) == 0,
+            Command::Put { .. } => unreachable!(),
         };
         if noop && self.slot_of(k).is_none_or(|b| self.is_coarse[b]) { return true }
         let b = match self.slot_of(k) { Some(b) => b, None => self.track(w, k) };
@@ -2100,6 +2111,7 @@ impl Levels {
         let small = match cmd {
             Command::Heat { energy, .. } => energy.0.abs() <= SMALL_HEAT.0,
             Command::Gas { mass, .. } => mass.0 <= SMALL_GAS.0,
+            Command::Put { .. } => unreachable!(),
         };
         if !small { self.touched[b] = true }
         let c = self.coarse_of(x, y, z);
@@ -2154,6 +2166,7 @@ impl Levels {
                     books.commands_mass += mass.0 as i128;
                 }
             }
+            Command::Put { .. } => unreachable!(),
         }
         true
     }
