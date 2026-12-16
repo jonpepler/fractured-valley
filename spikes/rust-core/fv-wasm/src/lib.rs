@@ -26,6 +26,8 @@ use wasm_bindgen::prelude::*;
 #[cfg(all(feature = "threads", target_arch = "wasm32"))]
 pub use wasm_bindgen_rayon::init_thread_pool;
 
+pub mod sandbox;
+
 // ---------------------------------------------------------------------------
 // The shared scenario (native example, native tests and the browser all use it)
 // ---------------------------------------------------------------------------

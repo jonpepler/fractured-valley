@@ -1,0 +1,126 @@
+//! The page-facing screen (WebAssembly only).
+
+use crate::{compose, decode, pick, turn_xy, unturn_dir, unturn_xy};
+use fv_core::view::View;
+use fv_render::{Camera, Renderer};
+use wasm_bindgen::prelude::*;
+
+fn err(e: impl std::fmt::Display) -> JsError { JsError::new(&e.to_string()) }
+
+#[wasm_bindgen]
+pub struct Screen {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+    backend: String,
+    prev: Option<View>,
+    next: Option<View>,
+    /// What was last drawn (turned), and where, for picking.
+    last: Option<(View, [u32; 2], [i32; 3], u32, u8)>,
+}
+
+/// Open a screen on a canvas: WebGPU when the browser can, else WebGL2.
+#[wasm_bindgen]
+pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -> Result<Screen, JsError> {
+    let (w, h) = (canvas.width().max(1), canvas.height().max(1));
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = if webgl_only { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL };
+    let instance = wgpu::util::new_instance_with_webgpu_detection(desc).await;
+    let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas)).map_err(err)?;
+    let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: Some(&surface),
+        ..Default::default()
+    }).await.map_err(|e| err(format!("no GPU adapter: {e}")))?;
+    let info = adapter.get_info();
+    let backend = format!("{:?}", info.backend);
+    let limits = if info.backend == wgpu::Backend::Gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::downlevel_defaults() }.using_resolution(adapter.limits());
+    let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor { label: Some("fv-sandbox"), required_limits: limits, ..Default::default() }).await.map_err(|e| err(format!("no GPU device: {e}")))?;
+    let mut config = surface.get_default_config(&adapter, w, h).ok_or_else(|| err("the canvas can't be drawn on"))?;
+    // fv-render encodes sRGB itself when the target isn't an sRGB format;
+    // either works. Keep the browser's preferred format.
+    config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+    let caps = surface.get_capabilities(&adapter);
+    if !caps.alpha_modes.contains(&config.alpha_mode) { config.alpha_mode = caps.alpha_modes[0] }
+    surface.configure(&device, &config);
+    let renderer = Renderer::new(device.clone(), queue.clone(), w, h, config.format);
+    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, last: None })
+}
+
+#[wasm_bindgen]
+impl Screen {
+    /// "BrowserWebGpu" or "Gl".
+    pub fn backend(&self) -> String { self.backend.clone() }
+
+    /// The canvas changed size (in device pixels).
+    pub fn resize(&mut self, w: u32, h: u32) {
+        let (w, h) = (w.max(1), h.max(1));
+        if w == self.config.width && h == self.config.height { return }
+        self.config.width = w;
+        self.config.height = h;
+        self.surface.configure(&self.device, &self.config);
+        let (exposure, grade, curve) = (self.renderer.exposure, self.renderer.grade, self.renderer.light_curve);
+        self.renderer = Renderer::new(self.device.clone(), self.queue.clone(), w, h, self.config.format);
+        self.renderer.exposure = exposure;
+        self.renderer.grade = grade;
+        self.renderer.light_curve = curve;
+    }
+
+    /// A new tick's view (bytes from the worker): it becomes the one drawn
+    /// at t = 1, and the last one the one at t = 0.
+    pub fn push_view(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+        let v = decode(bytes).map_err(err)?;
+        self.prev = self.next.replace(v);
+        Ok(())
+    }
+
+    /// Forget the views (a new world).
+    pub fn clear(&mut self) { self.prev = None; self.next = None; self.last = None }
+
+    /// Draw `t` of the way from the last tick's view to this tick's,
+    /// turned `turns` quarter turns, centred on world cell (cx, cy, cz),
+    /// each sprite pixel `scale` screen pixels. Returns the ms it took.
+    pub fn draw(&mut self, t: f32, turns: u8, cx: i32, cy: i32, cz: i32, scale: u32) -> Result<(), JsError> {
+        let Some(next) = self.next.as_ref() else { return Ok(()) };
+        let v = compose(self.prev.as_ref(), next, t, turns);
+        let (nx, ny) = (next.nx as i32, next.ny as i32);
+        let (tx, ty, _, _) = turn_xy(cx.clamp(0, nx - 1) as usize, cy.clamp(0, ny - 1) as usize, nx as usize, ny as usize, turns);
+        let centre = [tx as i32, ty as i32, cz];
+        let scale = scale.max(1);
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
+            other => { self.surface.configure(&self.device, &self.config); return Err(err(format!("surface: {other:?}"))) }
+        };
+        let target = frame.texture.create_view(&Default::default());
+        self.renderer.draw(&v, &Camera { centre, scale }, &target);
+        self.queue.present(frame);
+        let native = [self.config.width.div_ceil(scale), self.config.height.div_ceil(scale)];
+        self.last = Some((v, native, centre, scale, turns));
+        Ok(())
+    }
+
+    /// The cell under canvas pixel (px, py) (device pixels) in the last
+    /// frame drawn, in world coordinates, and the outward normal of the
+    /// face hit: [x, y, z, nx, ny, nz], or empty for none.
+    pub fn pick(&self, px: f64, py: f64) -> Vec<i32> {
+        let Some((v, native, centre, scale, turns)) = self.last.as_ref() else { return vec![] };
+        let p = [(px / *scale as f64).floor() as i32, (py / *scale as f64).floor() as i32];
+        let Some((c, face)) = pick(v, *native, *centre, p) else { return vec![] };
+        // The view is turned: the world's dims are the turned ones swapped
+        // back after an odd number of turns.
+        let (wx, wy) = if turns % 2 == 1 { (v.ny, v.nx) } else { (v.nx, v.ny) };
+        let (x, y) = unturn_xy(c[0], c[1], wx, wy, *turns);
+        let (n, nz) = match face { 0 => ((0, 0), 1), 1 => (unturn_dir(0, 1, *turns), 0), _ => (unturn_dir(1, 0, *turns), 0) };
+        vec![x as i32, y as i32, c[2] as i32, n.0, n.1, nz]
+    }
+
+    /// The renderer's counts from the last frame, as JSON.
+    pub fn stats(&self) -> String {
+        let s = self.renderer.stats;
+        format!("{{\"blocks\":{},\"tufts\":{},\"smoke\":{},\"flames\":{},\"exposure\":{}}}", s.blocks, s.tufts, s.smoke, s.flames, s.exposure)
+    }
+}

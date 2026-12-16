@@ -1,13 +1,16 @@
-# Publish the voxel sandbox to GitHub Pages on every push to main.
-# Skipped while the repository is private (GitHub Free only publishes Pages
-# from public repositories). Once public, set Settings → Pages → Source to
-# "GitHub Actions" and it goes live at https://<owner>.github.io/fractured-valley/
+# Publish the sandbox (spikes/rust-core/web: the Rust engine in WebAssembly,
+# drawn by fv-render) to GitHub Pages on every push to main that touches it.
+# It replaces the old TypeScript voxel-sandbox. Served at
+# https://<owner>.github.io/fractured-valley/ (index.html is the sandbox; the
+# engine's browser checks are at checks.html). Pages sends no cross-origin
+# isolation headers: coi-serviceworker.js adds them, so threads work.
 name: pages
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths: ['spikes/rust-core/**', '.github/workflows/pages.yml']
 
 permissions:
   contents: read
@@ -18,26 +21,40 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+  # As rust-core.yml: the threaded build needs this nightly.
+  FV_NIGHTLY: nightly-2026-11-25
+
 jobs:
   build:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - name: Rust (stable + wasm, and pinned nightly with rust-src)
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup toolchain install "$FV_NIGHTLY" --profile minimal --component rust-src --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+      - name: wasm-bindgen-cli (must match the crates' pinned 0.2.130)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Build
-        run: pnpm --filter voxel-sandbox build
-        env:
-          FV_BASE: /${{ github.event.repository.name }}/
+      - name: Build the WebAssembly and the pages
+        working-directory: spikes/rust-core/web
+        run: |
+          npm ci --no-audit --no-fund
+          bash scripts/build.sh
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: spikes/voxel-sandbox/dist
+          path: spikes/rust-core/web/dist
 
   deploy:
     needs: build

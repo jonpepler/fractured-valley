@@ -1,0 +1,296 @@
+//! The browser sandbox's engine side: a world of a chosen size, player
+//! tools that enter as engine commands (so they are deterministic and
+//! booked), and what the page shows (stats, a compact view per tick).
+//!
+//! Everything a tool does is a [`Command`] scheduled for the next tick to
+//! run, in the order the tools were used. Replaying the same tools on the
+//! same ticks gives the same hashes.
+
+use fv_core::cell::{Cell, BOND_X, BOND_Y, BOND_Z};
+use fv_core::rad::Sky;
+use fv_core::sim::{Command, Fill, Scheduled, Sim};
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::view::{View, Viewer, AIR, SOLID};
+use fv_core::world::{World, BRICK_CELLS};
+use wasm_bindgen::prelude::*;
+
+/// A flat patch: stone, soil, then grass on top (the ground at z = 5), any
+/// size, under the afternoon sun.
+pub fn flat(nx: usize, ny: usize, nz: usize, seed: u64) -> World {
+    let mut w = World::new(nx, ny, nz, seed, celsius(15));
+    let subs = w.subs.clone();
+    let t = celsius(15);
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+    let grass = Cell::solid_of(GRASS, 1000, 900, t, &subs);
+    let top = 4.min(w.nz.saturating_sub(4));
+    for y in 0..w.ny { for x in 0..w.nx {
+        for z in 0..top { w.set(x, y, z, if z + 2 < top { stone } else { soil }) }
+        w.set(x, y, top, grass);
+    }}
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    w
+}
+
+/// The scenes a sandbox can start from. `n`×`n`×`nz` for the square ones.
+pub fn scene(name: &str, nx: usize, ny: usize, nz: usize, seed: u64) -> Result<Sim, String> {
+    match name {
+        "ground" => Ok(Sim::new(flat(nx, ny, nz, seed), Sky::afternoon())),
+        "campfire" => {
+            if nx != ny || nx < 16 || nz < 16 { return Err("campfire needs x = y ≥ 16 and z ≥ 16".into()) }
+            let f = fv_core::scene::campfire(nx, nz);
+            let mut sim = Sim::new(f.world, Sky::afternoon());
+            for t in 0..200 {
+                for (i, p) in f.torch.iter().enumerate() {
+                    sim.schedule(Scheduled { tick: t, peer: 0, seq: i as u32, command: Command::Heat { x: p.0 as u16, y: p.1 as u16, z: p.2 as u16, energy: joules(250) } });
+                }
+            }
+            Ok(sim)
+        }
+        "valley" => {
+            if nx != ny || nx < 32 || nz < 32 { return Err("valley needs x = y ≥ 32 and z ≥ 32".into()) }
+            Ok(crate::scenario(seed, nx, nz, 200))
+        }
+        s => Err(format!("unknown scene {s}")),
+    }
+}
+
+/// What a tool puts in a cell, as the page names it.
+pub fn fill_of(kind: &str, substance: u8, bonds: u8, um: u32) -> Result<Fill, String> {
+    Ok(match kind {
+        "air" => Fill::Air,
+        "solid" => {
+            if substance == NONE || substance as usize >= table().len() { return Err(format!("no substance {substance}")) }
+            // Moisture as the scenes use it: dry enough to burn, damp soil.
+            let moisture = match substance { SOIL => 150, GRASS => 900, LEAVES => 1400, WOOD => 120, KINDLING => 80, BRICK => 10, MORTAR => 20, STONE => 2, _ => 0 };
+            Fill::Solid { substance, moisture, bonds }
+        }
+        "water" => Fill::Water { um },
+        k => return Err(format!("unknown fill {k}")),
+    })
+}
+
+/// The compact view a worker sends the page each tick (little-endian):
+///
+/// ```text
+/// "FVV1", nx, ny, nz (u32), tick (u64)
+/// colours: count (u32), then rgb bytes
+/// every cell, x fastest: kind (u8), substance (u8)
+/// seen cells: count (u32), then index (u32), char (u8), left (u8), 2 zero
+///   bytes, light[3], glow[3], soot, mist, temp_c, water_mm (f32)
+/// pieces: count (u32), then position[3] (f32), kind, substance, char,
+///   left (u8), and the same ten f32s
+/// ```
+///
+/// A cell is "seen" if a camera turned any way could see it: it isn't air
+/// and one of its sides (not the bottom) is open, or it's air or a tuft
+/// with smoke or light of its own. Other cells keep only kind and substance.
+pub mod view_wire {
+    use super::*;
+
+    pub const MAGIC: &[u8; 4] = b"FVV1";
+
+    fn floats(o: &mut Vec<u8>, c: &fv_core::view::ViewCell) {
+        for v in c.light.iter().chain(&c.glow).chain(&[c.soot, c.mist, c.temp_c, c.water_mm]) { o.extend_from_slice(&v.to_le_bytes()) }
+    }
+
+    pub fn seen(v: &View, x: usize, y: usize, z: usize) -> bool {
+        let i = (z * v.ny + y) * v.nx + x;
+        let c = &v.cells[i];
+        let solid = |x: i64, y: i64, z: i64| x >= 0 && y >= 0 && z >= 0 && (x as usize) < v.nx && (y as usize) < v.ny && (z as usize) < v.nz && v.cells[((z as usize) * v.ny + y as usize) * v.nx + x as usize].kind == SOLID;
+        let (xi, yi, zi) = (x as i64, y as i64, z as i64);
+        if c.kind != AIR && (!solid(xi + 1, yi, zi) || !solid(xi - 1, yi, zi) || !solid(xi, yi + 1, zi) || !solid(xi, yi - 1, zi) || !solid(xi, yi, zi + 1)) { return true }
+        c.kind != SOLID && (c.soot > 0.02 || c.mist > 0.5 || c.glow.iter().sum::<f32>() > 0.0)
+    }
+
+    pub fn encode(v: &View) -> Vec<u8> {
+        let n = v.nx * v.ny * v.nz;
+        let mut o = Vec::with_capacity(64 + n * 2 + n / 4 * 48);
+        o.extend_from_slice(MAGIC);
+        for d in [v.nx, v.ny, v.nz] { o.extend_from_slice(&(d as u32).to_le_bytes()) }
+        o.extend_from_slice(&v.tick.to_le_bytes());
+        o.extend_from_slice(&(v.colours.len() as u32).to_le_bytes());
+        for c in &v.colours { o.extend_from_slice(c) }
+        for c in &v.cells { o.push(c.kind); o.push(c.substance) }
+        let at = o.len();
+        o.extend_from_slice(&0u32.to_le_bytes());
+        let mut count = 0u32;
+        for z in 0..v.nz { for y in 0..v.ny { for x in 0..v.nx {
+            if !seen(v, x, y, z) { continue }
+            let i = (z * v.ny + y) * v.nx + x;
+            let c = &v.cells[i];
+            o.extend_from_slice(&(i as u32).to_le_bytes());
+            o.extend_from_slice(&[c.char, c.left, 0, 0]);
+            floats(&mut o, c);
+            count += 1;
+        }}}
+        o[at..at + 4].copy_from_slice(&count.to_le_bytes());
+        o.extend_from_slice(&(v.bodies.len() as u32).to_le_bytes());
+        for (p, c) in &v.bodies {
+            for f in p { o.extend_from_slice(&f.to_le_bytes()) }
+            o.extend_from_slice(&[c.kind, c.substance, c.char, c.left]);
+            floats(&mut o, c);
+        }
+        o
+    }
+}
+
+/// Mean ms per phase over a span of ticks, from fv-core's phase clock.
+const PHASES: usize = 7;
+
+#[wasm_bindgen]
+pub struct Sandbox {
+    sim: Sim,
+    viewer: Viewer,
+    /// The next sequence number for a command on tick `seq_tick`.
+    seq: u32,
+    seq_tick: u64,
+    /// The phase clock when the last `step` began, and the last step's means.
+    phase_ms: [f64; PHASES],
+    pub(crate) edits: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn perf_now() -> f64;
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_clock() -> u128 { (perf_now() * 1e6) as u128 }
+
+/// With `phase-timing`, every `Sim::step` reads the wall clock, and
+/// `std::time::Instant` panics on wasm32-unknown-unknown: give fv-core the
+/// browser's clock as soon as the module starts (every page, not only the
+/// sandbox's).
+#[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
+#[wasm_bindgen(start)]
+fn start() { let _ = fv_core::sim::CLOCK.set(browser_clock); }
+
+fn err(e: impl Into<String>) -> JsError { JsError::new(&e.into()) }
+
+impl Sandbox {
+    pub fn from_sim(sim: Sim) -> Sandbox {
+        #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
+        { let _ = fv_core::sim::CLOCK.set(browser_clock); }
+        let seq_tick = sim.world.tick;
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0 }
+    }
+    pub fn sim(&self) -> &Sim { &self.sim }
+
+    fn schedule(&mut self, command: Command) {
+        let tick = self.sim.world.tick;
+        if tick != self.seq_tick { self.seq_tick = tick; self.seq = 0 }
+        self.sim.schedule(Scheduled { tick, peer: 0, seq: self.seq, command });
+        self.seq += 1;
+        self.edits += 1;
+    }
+
+    fn inside(&self, x: i32, y: i32, z: i32) -> bool {
+        let w = &self.sim.world;
+        x >= 0 && y >= 0 && z >= 0 && (x as usize) < w.nx && (y as usize) < w.ny && (z as usize) < w.nz
+    }
+
+    /// The bonds a cell of a `dx`×`dy`×`dz` block gets at offset (i, j, k):
+    /// to its +x, +y, +z neighbours inside the block.
+    fn block_bonds(i: i32, j: i32, k: i32, d: [i32; 3]) -> u8 {
+        (if i + 1 < d[0] { BOND_X } else { 0 }) | (if j + 1 < d[1] { BOND_Y } else { 0 }) | (if k + 1 < d[2] { BOND_Z } else { 0 })
+    }
+}
+
+#[wasm_bindgen]
+impl Sandbox {
+    /// A new sandbox: `scene` is "ground", "campfire" or "valley"; sizes in
+    /// cells (rounded up to whole 8-cell bricks).
+    #[wasm_bindgen(constructor)]
+    pub fn new(scene_name: &str, nx: u32, ny: u32, nz: u32, seed: u32) -> Result<Sandbox, JsError> {
+        if nx < 8 || ny < 8 || nz < 8 || nx > 512 || ny > 512 || nz > 256 { return Err(err("sizes must be 8–512 (x, y) and 8–256 (z) cells")) }
+        Ok(Sandbox::from_sim(scene(scene_name, nx as usize, ny as usize, nz as usize, seed as u64).map_err(err)?))
+    }
+
+    pub fn size(&self) -> Vec<u32> { let w = &self.sim.world; vec![w.nx as u32, w.ny as u32, w.nz as u32] }
+    pub fn tick(&self) -> f64 { self.sim.world.tick as f64 }
+    pub fn hash(&self) -> String { crate::hex(self.sim.hash()) }
+
+    /// The substances a tool can place: "id:name" joined by commas.
+    pub fn substances() -> String {
+        table().iter().enumerate().skip(1).map(|(i, s)| format!("{i}:{}", s.name)).collect::<Vec<_>>().join(",")
+    }
+
+    /// Fill a box of cells (inclusive corners) with `fill` at `temp_c`:
+    /// "air" (erase), "solid" (`substance`), or "water" (`um` µm poured on
+    /// each cell). Solid is bonded inside the box when `bonded`. Cells
+    /// outside the world are skipped. Returns how many commands were queued.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_box(&mut self, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, kind: &str, substance: u8, bonded: bool, um: u32, temp_c: f64) -> Result<u32, JsError> {
+        let (lo, hi) = ([x0.min(x1), y0.min(y1), z0.min(z1)], [x0.max(x1), y0.max(y1), z0.max(z1)]);
+        let d = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1];
+        if d.iter().product::<i32>() > 4096 { return Err(err("at most 4096 cells per edit")) }
+        let t = Temperature((temp_c * 1000.0).round() as i64 + 273_150);
+        let mut n = 0;
+        for k in 0..d[2] { for j in 0..d[1] { for i in 0..d[0] {
+            let (x, y, z) = (lo[0] + i, lo[1] + j, lo[2] + k);
+            if !self.inside(x, y, z) { continue }
+            let bonds = if bonded { Self::block_bonds(i, j, k, d) } else { 0 };
+            let fill = fill_of(kind, substance, bonds, um).map_err(err)?;
+            self.schedule(Command::Put { x: x as u16, y: y as u16, z: z as u16, fill, t });
+            n += 1;
+        }}}
+        Ok(n)
+    }
+
+    /// Hold a flame to a cell: `joules` this coming tick.
+    pub fn heat(&mut self, x: i32, y: i32, z: i32, joules_: i32) -> bool {
+        if !self.inside(x, y, z) { return false }
+        self.schedule(Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(joules_ as i64) });
+        true
+    }
+
+    /// Run `n` ticks. Returns the mean ms per tick.
+    pub fn step(&mut self, n: u32) -> f64 {
+        #[cfg(feature = "phase-timing")]
+        let before = self.sim.clock.ns;
+        let t0 = now_ms();
+        for _ in 0..n { self.sim.step() }
+        let ms = (now_ms() - t0) / n.max(1) as f64;
+        #[cfg(feature = "phase-timing")]
+        for k in 0..PHASES { self.phase_ms[k] = (self.sim.clock.ns[k] - before[k]) as f64 / 1e6 / n.max(1) as f64 }
+        ms
+    }
+
+    /// The overlay's numbers, as JSON: tick, hash, the books' gaps (µJ and
+    /// mg, as strings), the first impossible store (or null), awake cells,
+    /// all cells, pieces, ms per phase over the last `step`, edits so far.
+    pub fn stats(&self) -> String {
+        let w = &self.sim.world;
+        let awake = (0..w.bricks()).filter(|b| !w.sleep.enabled || w.sleep.is_awake(*b)).count() * BRICK_CELLS;
+        let imp = self.sim.first_impossible().map(|i| { let s = format!("{i:?}"); s.chars().take(160).collect::<String>() });
+        let names = ["diffuse", "flow", "advect", "react", "radiate", "structure+bodies", "other"];
+        let phases: Vec<String> = names.iter().zip(self.phase_ms).map(|(k, v)| format!("\"{k}\":{v:.3}")).collect();
+        format!(
+            "{{\"tick\":{},\"hash\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{},\"active_cells\":{},\"cells\":{},\"pieces\":{},\"in_flight\":{},\"edits\":{},\"phases\":{{{}}}}}",
+            w.tick, crate::hex(self.sim.hash()), self.sim.energy_gap(), self.sim.mass_gap(),
+            match imp { Some(s) => format!("{:?}", s), None => "null".into() },
+            awake, w.cells.len(), self.sim.bodies.pieces.len(), self.sim.bodies.in_flight(), self.edits, phases.join(","),
+        )
+    }
+
+    /// This tick's view in the compact form ([`view_wire`]).
+    pub fn view(&mut self) -> Vec<u8> {
+        self.sim.sync();
+        let v = self.viewer.view_sim(&self.sim);
+        view_wire::encode(&v)
+    }
+}
+
+fn now_ms() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    { perf_now() }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1e3
+    }
+}

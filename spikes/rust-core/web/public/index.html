@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fractured Valley sandbox</title>
+  <!-- Must come first, and stay a separate file: adds COOP/COEP via a service worker (threads). -->
+  <script src="coi-serviceworker.js"></script>
+  <style>
+    :root { --bg: #15131a; --panel: #211e28; --line: #3a3544; --text: #e9e4da; --dim: #9a93a6; --accent: #e0a252; --bad: #ff6b5b; --good: #7fd18b }
+    * { box-sizing: border-box }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace }
+    #app { display: grid; grid-template-columns: 1fr 280px; height: 100% }
+    #stage { position: relative; overflow: hidden }
+    canvas { width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none }
+    #overlay { position: absolute; left: 8px; top: 8px; margin: 0; padding: 6px 8px; background: rgba(0,0,0,.55); border-radius: 4px; pointer-events: none; white-space: pre; font-size: 12px }
+    #overlay .bad { color: var(--bad) } #overlay .good { color: var(--good) }
+    #hint { position: absolute; left: 8px; bottom: 8px; color: var(--dim); background: rgba(0,0,0,.45); padding: 4px 8px; border-radius: 4px; pointer-events: none }
+    aside { background: var(--panel); border-left: 1px solid var(--line); padding: 10px; overflow-y: auto }
+    h1 { font-size: 14px; margin: 0 0 8px } h2 { font-size: 12px; color: var(--dim); margin: 14px 0 6px; text-transform: uppercase; letter-spacing: .05em }
+    label { display: block; margin: 4px 0 }
+    select, input, button, textarea { font: inherit; color: var(--text); background: #2c2834; border: 1px solid var(--line); border-radius: 3px; padding: 3px 6px }
+    input[type=number] { width: 56px }
+    button { cursor: pointer } button:hover { border-color: var(--accent) }
+    button.on { background: var(--accent); color: #1a1510; border-color: var(--accent) }
+    .row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center }
+    .tools button { min-width: 60px }
+    #estimate, #benchStatus { color: var(--dim); margin: 4px 0 }
+    textarea { width: 100%; height: 160px; font-size: 11px; white-space: pre }
+    #start { display: block; width: 100%; margin-top: 8px; padding: 6px; font-weight: bold }
+    a { color: var(--accent) }
+    @media (max-width: 700px) { #app { grid-template-columns: 1fr; grid-template-rows: 60% 40% } aside { border-left: 0; border-top: 1px solid var(--line) } }
+  </style>
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <canvas id="screen"></canvas>
+    <pre id="overlay">loading…</pre>
+    <div id="hint">click: use tool · right-drag / WASD: pan · wheel / + −: zoom · Q / E: turn · space: pause · . : step</div>
+  </div>
+  <aside>
+    <h1>Fractured Valley sandbox</h1>
+    <h2>World</h2>
+    <label>Scene <select id="scene">
+      <option value="ground">ground (flat, any size)</option>
+      <option value="campfire">campfire (being lit)</option>
+      <option value="valley">valley (log crib burning)</option>
+    </select></label>
+    <label>Size <select id="preset">
+      <option value="24,24,16">2 × 2 × 1 m (small)</option>
+      <option value="32,32,24" selected>3.2 × 3.2 × 2.4 m</option>
+      <option value="48,48,32">4.8 × 4.8 × 3.2 m</option>
+      <option value="64,64,32">6.4 × 6.4 × 3.2 m</option>
+      <option value="96,96,48">9.6 × 9.6 × 4.8 m</option>
+      <option value="128,128,48">12.8 × 12.8 × 4.8 m</option>
+      <option value="custom">custom…</option>
+    </select></label>
+    <div class="row">x <input id="sx" type="number" min="8" max="512" step="8" value="32"> y <input id="sy" type="number" min="8" max="512" step="8" value="32"> z <input id="sz" type="number" min="8" max="256" step="8" value="24"> cells</div>
+    <div id="estimate"></div>
+    <label>Workers <input id="threads" type="number" min="1" max="32" value="4"></label>
+    <button id="start">Start</button>
+
+    <h2>Tools</h2>
+    <div class="row tools" id="tools">
+      <button data-tool="place" class="on">place</button>
+      <button data-tool="erase">erase</button>
+      <button data-tool="ignite">ignite</button>
+      <button data-tool="water">water</button>
+      <button data-tool="drop">drop</button>
+    </div>
+    <label>Substance <select id="substance"></select></label>
+    <label>Brush <select id="brush"><option value="1">1 cell</option><option value="3">3 × 3</option></select></label>
+
+    <h2>Time</h2>
+    <div class="row">
+      <button id="pause">pause</button>
+      <button id="step">step</button>
+      <select id="speed"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>×
+    </div>
+    <h2>Camera</h2>
+    <div class="row">
+      <button id="turnL">⟲ Q</button><button id="turnR">E ⟳</button>
+      <button id="zoomOut">−</button><button id="zoomIn">+</button>
+    </div>
+
+    <h2>Benchmark</h2>
+    <button id="bench">Run benchmark</button>
+    <div id="benchStatus">Finds the largest world this machine runs in real time (a few minutes).</div>
+    <textarea id="benchOut" readonly placeholder="results appear here"></textarea>
+    <button id="copy">Copy results</button>
+
+    <h2>About</h2>
+    <p style="color:var(--dim)">The Rust engine in WebAssembly, drawn by fv-render. Every tool is an engine command, so the books (energy and mass) must keep a gap of 0. <a href="checks.html">Engine checks</a></p>
+  </aside>
+</div>
+<script type="module" src="js/sandbox.js"></script>
+</body>
+</html>

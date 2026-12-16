@@ -1,0 +1,23 @@
+[package]
+name = "fv-sandbox"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "The browser sandbox's screen: fv-render on a canvas, between-tick blending, camera turns and picking"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fv-core = { path = "../fv-core", default-features = false }
+fv-render = { path = "../fv-render" }
+wgpu = { version = "31", default-features = false, features = ["wgsl", "webgpu", "webgl", "std"] }
+# Pinned exactly: wasm-bindgen-cli must be the same version (as fv-wasm).
+wasm-bindgen = "=0.2.130"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+
+[dev-dependencies]
+fv-wasm = { path = "../fv-wasm" }

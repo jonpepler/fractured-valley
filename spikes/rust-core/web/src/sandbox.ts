@@ -1,0 +1,304 @@
+// The sandbox page: picks a world, runs it in a worker (sandbox-worker.ts),
+// draws it with fv-render on the canvas (fv-sandbox, WebGPU or WebGL2),
+// and turns clicks into engine commands.
+//
+// Query flags (for tests and links):
+//   ?autostart=1          start at once with the settings below
+//   &scene=ground&size=24,24,16&threads=4&speed=1
+//   &webgl=1              draw with WebGL2 even if WebGPU is there
+//   &bench=1              run the benchmark at load; &quick=1 small sizes
+//                         (results on window.benchResult, as for CI)
+
+import type { FromWorker, ToWorker } from './sandbox-worker'
+import { estimate, type BenchResult } from './bench'
+
+type Screen = {
+  backend(): string; resize(w: number, h: number): void; push_view(b: Uint8Array): void; clear(): void
+  draw(t: number, turns: number, cx: number, cy: number, cz: number, scale: number): void
+  pick(px: number, py: number): Int32Array; stats(): string
+}
+
+declare global { interface Window { sandbox?: unknown; benchResult?: unknown; error?: string } }
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+const params = new URLSearchParams(location.search)
+const canvas = $<HTMLCanvasElement>('screen')
+const overlay = $<HTMLPreElement>('overlay')
+
+// ---- state ------------------------------------------------------------------
+let screen: Screen | null = null
+let worker: Worker
+let ready: Extract<FromWorker, { type: 'ready' }> | null = null
+let size: [number, number, number] | null = null
+let stats: Record<string, any> | null = null
+let msPerTick = 0
+let behind = false
+let paused = false
+let speed = Number(params.get('speed') ?? 1)
+let turns = 0
+let scale = 4
+let centre: [number, number, number] = [0, 0, 0]
+let tool = 'place'
+let lastViewAt = 0
+let tickPeriod = 50
+let frames = 0, fps = 0, fpsAt = performance.now(), drawMs = 0
+let error = ''
+const BENCH_KEY = 'fv-sandbox-bench'
+let bench: BenchResult['json'] | null = null
+try { bench = JSON.parse(localStorage.getItem(BENCH_KEY) ?? 'null') } catch { bench = null }
+
+const send = (m: ToWorker) => worker.postMessage(m)
+/** For tests: the latest stats, and a way in. */
+const api: Record<string, unknown> = { post: (m: ToWorker) => send(m), setTool: (t: string) => { tool = t }, turn: (k: number) => { turns = ((turns + k) % 4 + 4) % 4 } }
+window.sandbox = api
+const fail = (msg: string) => { error = msg; window.error = msg; console.error(msg) }
+
+// ---- the screen -------------------------------------------------------------
+async function openScreen() {
+  const url = new URL('../pkg-screen/fv_sandbox.js', import.meta.url).href
+  const m = await import(/* @vite-ignore */ url)
+  await m.default()
+  fitCanvas()
+  screen = await m.open_screen(canvas, params.get('webgl') === '1') as Screen
+}
+
+function fitCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr))
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; screen?.resize(w, h) }
+}
+new ResizeObserver(fitCanvas).observe(canvas)
+
+function frame() {
+  requestAnimationFrame(frame)
+  if (!screen || !size) return
+  const t0 = performance.now()
+  const t = paused ? 1 : Math.min(1, (t0 - lastViewAt) / tickPeriod)
+  try { screen.draw(t, turns, Math.round(centre[0]), Math.round(centre[1]), Math.round(centre[2]), scale) } catch (e) { fail(`draw: ${e}`) }
+  drawMs = drawMs * 0.9 + (performance.now() - t0) * 0.1
+  frames++
+  if (t0 - fpsAt > 500) { fps = frames * 1000 / (t0 - fpsAt); frames = 0; fpsAt = t0; showOverlay() }
+}
+
+function showOverlay() {
+  const s = stats
+  const lines: string[] = []
+  if (error) lines.push(`<span class="bad">error: ${error.split('\n')[0]}</span>`)
+  if (!ready || !s) { overlay.innerHTML = lines.concat(['loading…']).join('\n'); return }
+  const ok = (v: string) => v === '0' ? `<span class="good">${v}</span>` : `<span class="bad">${v}</span>`
+  lines.push(`${screen?.backend() ?? '?'} · ${ready.build === 'mt' ? `${ready.threads} workers` : '1 thread'} · ${size?.join('×')} cells`)
+  lines.push(`fps ${fps.toFixed(0)} (draw ${drawMs.toFixed(1)} ms) · tick ${s.tick} · ${paused ? 'paused' : `${speed}×`}${behind ? ' <span class="bad">(slower than real time)</span>' : ''}`)
+  lines.push(`ms/tick ${msPerTick.toFixed(1)}  (budget ${(50 / speed).toFixed(1)})`)
+  lines.push('  ' + Object.entries(s.phases as Record<string, number>).map(([k, v]) => `${k.replace('structure+bodies', 'struct')} ${v.toFixed(1)}`).join(' · '))
+  lines.push(`active cells ${s.active_cells.toLocaleString()} / ${s.cells.toLocaleString()} · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
+  lines.push(`gaps: energy ${ok(s.energy_gap)} µJ · mass ${ok(s.mass_gap)} mg · impossible ${s.first_impossible === null ? '<span class="good">none</span>' : `<span class="bad">${s.first_impossible}</span>`}`)
+  lines.push(`edits ${s.edits} · hash ${s.hash}`)
+  overlay.innerHTML = lines.join('\n')
+}
+
+// ---- the worker -------------------------------------------------------------
+function startWorker() {
+  worker = new Worker(new URL('./sandbox-worker.js', import.meta.url), { type: 'module' })
+  worker.onerror = e => fail(`worker: ${e.message}`)
+  worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
+    switch (data.type) {
+      case 'ready': {
+        ready = data
+        const sel = $<HTMLSelectElement>('substance')
+        sel.innerHTML = data.substances.split(',').map(p => { const [id, name] = p.split(':'); return `<option value="${id}"${name === 'wood' ? ' selected' : ''}>${name}</option>` }).join('')
+        break
+      }
+      case 'world':
+        size = data.size
+        centre = [size[0] / 2, size[1] / 2, Math.min(6, size[2] / 3)]
+        scale = Math.max(1, Math.min(8, Math.floor(Math.min(canvas.width / (4 * (size[0] + size[1]) / 2 + 8), canvas.height / (2 * (size[0] + size[1]) / 2 + 2 * size[2])) * 1.6)))
+        screen?.clear()
+        break
+      case 'tick':
+        screen?.push_view(new Uint8Array(data.view))
+        stats = JSON.parse(data.stats)
+        if (data.ticks > 0) msPerTick = data.msPerTick
+        behind = data.behind
+        lastViewAt = performance.now()
+        Object.assign(api, { stats, backend: screen?.backend(), build: ready?.build, threads: ready?.threads })
+        break
+      case 'bench-progress': $('benchStatus').textContent = data.line; break
+      case 'bench-done': {
+        $<HTMLTextAreaElement>('benchOut').value = data.text
+        $('benchStatus').textContent = 'done: copy the results below and paste them to the lead'
+        bench = data.json as BenchResult['json']
+        try { localStorage.setItem(BENCH_KEY, JSON.stringify(bench)) } catch { /* private window */ }
+        window.benchResult = { text: data.text, json: data.json }
+        showEstimate()
+        break
+      }
+      case 'error': fail(data.message); break
+    }
+  }
+}
+
+// ---- world settings ---------------------------------------------------------
+function chosenSize(): [number, number, number] {
+  const r8 = (v: number) => Math.max(8, Math.ceil(v / 8) * 8)
+  return [r8(+$<HTMLInputElement>('sx').value), r8(+$<HTMLInputElement>('sy').value), r8(+$<HTMLInputElement>('sz').value)]
+}
+function showEstimate() {
+  const scene = $<HTMLSelectElement>('scene').value
+  const s = chosenSize()
+  const cells = s[0] * s[1] * s[2]
+  const ms = estimate(bench, scene, cells)
+  const square = scene !== 'ground' && s[0] !== s[1] ? ' · this scene needs x = y' : ''
+  $('estimate').textContent = `${cells.toLocaleString()} cells (${(s[0] / 10).toFixed(1)} × ${(s[1] / 10).toFixed(1)} × ${(s[2] / 10).toFixed(1)} m)` +
+    (ms === null ? ' · run the benchmark for an ms/tick estimate' : ` · ≈ ${ms.toFixed(0)} ms/tick here${ms > 50 ? ' (slower than real time)' : ''}`) + square
+}
+$<HTMLSelectElement>('preset').onchange = e => {
+  const v = (e.target as HTMLSelectElement).value
+  if (v !== 'custom') { const [x, y, z] = v.split(','); $<HTMLInputElement>('sx').value = x; $<HTMLInputElement>('sy').value = y; $<HTMLInputElement>('sz').value = z }
+  showEstimate()
+}
+for (const id of ['sx', 'sy', 'sz']) $(id).oninput = () => { $<HTMLSelectElement>('preset').value = 'custom'; showEstimate() }
+$('scene').onchange = showEstimate
+$<HTMLInputElement>('threads').value = String(params.get('threads') ?? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 2)))
+
+function start() {
+  error = ''
+  const s = chosenSize()
+  const scene = $<HTMLSelectElement>('scene').value
+  if (scene !== 'ground') { s[1] = s[0] }
+  send({ type: 'start', scene, size: s, seed: 1, threads: +$<HTMLInputElement>('threads').value })
+  send({ type: 'run', paused, speed })
+}
+$('start').onclick = start
+
+// ---- tools ------------------------------------------------------------------
+for (const b of $('tools').querySelectorAll('button')) {
+  b.addEventListener('click', () => { tool = b.dataset.tool!; for (const o of $('tools').querySelectorAll('button')) o.classList.toggle('on', o === b) })
+}
+
+/** The cell under a mouse event and the face's normal, in world cells. */
+function aim(e: MouseEvent): { cell: [number, number, number]; normal: [number, number, number] } | null {
+  if (!screen) return null
+  const r = canvas.getBoundingClientRect()
+  const k = canvas.width / r.width
+  const p = screen.pick((e.clientX - r.left) * k, (e.clientY - r.top) * k)
+  if (p.length < 6) return null
+  return { cell: [p[0], p[1], p[2]], normal: [p[3], p[4], p[5]] }
+}
+
+function useTool(e: MouseEvent, first: boolean) {
+  const a = aim(e)
+  if (!a || !size) { if (first) send({ type: 'hold', at: null, joules: 0, waterUm: 0 }); return }
+  const b = (+$<HTMLSelectElement>('brush').value - 1) / 2
+  const sub = +$<HTMLSelectElement>('substance').value
+  const [x, y, z] = a.cell
+  const [nx, ny, nz] = a.normal
+  const out: [number, number, number] = [x + nx, y + ny, z + nz]
+  const box = (c: [number, number, number], h = 0): [number, number, number, number, number, number] => [c[0] - b, c[1] - b, c[2], c[0] + b, c[1] + b, c[2] + h]
+  switch (tool) {
+    case 'place': send({ type: 'put', box: box(out), kind: 'solid', substance: sub, bonded: true, um: 0, tempC: 15 }); break
+    case 'erase': send({ type: 'put', box: box(a.cell), kind: 'air', substance: 0, bonded: false, um: 0, tempC: 15 }); break
+    // A torch: 500 J a tick (10 kW) while the button is held.
+    case 'ignite': send({ type: 'hold', at: a.cell, joules: 500, waterUm: 0 }); break
+    // Pouring: 2 mm of water a tick on the cell above the surface.
+    case 'water': send({ type: 'hold', at: out, joules: 0, waterUm: 2000 }); break
+    // A bonded 3×3×3 block of the substance, 1.2 m above the surface.
+    case 'drop': if (first) { const c: [number, number, number] = [out[0], out[1], Math.min(size[2] - 3, out[2] + 12)]; send({ type: 'put', box: [c[0] - 1, c[1] - 1, c[2], c[0] + 1, c[1] + 1, c[2] + 2], kind: 'solid', substance: sub, bonded: true, um: 0, tempC: 15 }) } break
+  }
+}
+
+let down = false, panning: { x: number; y: number; c: [number, number, number] } | null = null
+let lastCell = ''
+canvas.addEventListener('contextmenu', e => e.preventDefault())
+canvas.addEventListener('pointerdown', e => {
+  canvas.setPointerCapture(e.pointerId)
+  if (e.button === 2 || e.button === 1) { panning = { x: e.clientX, y: e.clientY, c: [...centre] }; return }
+  down = true
+  lastCell = ''
+  useTool(e, true)
+})
+canvas.addEventListener('pointermove', e => {
+  if (panning) {
+    const r = canvas.getBoundingClientRect()
+    const k = canvas.width / r.width / scale
+    pan(-(e.clientX - panning.x) * k, -(e.clientY - panning.y) * k, panning.c)
+    return
+  }
+  if (!down) return
+  const a = aim(e)
+  const key = a ? a.cell.join(',') : ''
+  if (key === lastCell) return
+  lastCell = key
+  if (tool === 'place' || tool === 'erase' || tool === 'ignite' || tool === 'water') useTool(e, false)
+})
+const release = () => { if (down && (tool === 'ignite' || tool === 'water')) send({ type: 'hold', at: null, joules: 0, waterUm: 0 }); down = false; panning = null }
+canvas.addEventListener('pointerup', release)
+canvas.addEventListener('pointercancel', release)
+
+/** Move the camera by (du, dv) native pixels on screen, from `from`. */
+function pan(du: number, dv: number, from: [number, number, number]) {
+  // Screen (u, v) = (2(x − y), x + y) in the turned view: solve, then turn
+  // the step back into the world's axes.
+  let dx = (du / 2 + dv) / 2, dy = (dv - du / 2) / 2
+  for (let k = 0; k < turns; k++) [dx, dy] = [dy, -dx]
+  if (!size) return
+  centre = [Math.max(0, Math.min(size[0] - 1, from[0] + dx)), Math.max(0, Math.min(size[1] - 1, from[1] + dy)), from[2]]
+}
+
+canvas.addEventListener('wheel', e => { e.preventDefault(); scale = Math.max(1, Math.min(12, scale + (e.deltaY < 0 ? 1 : -1))) }, { passive: false })
+
+// ---- time and camera controls -------------------------------------------------
+const setPaused = (p: boolean) => { paused = p; $('pause').classList.toggle('on', p); $('pause').textContent = p ? 'run' : 'pause'; send({ type: 'run', paused, speed }) }
+$('pause').onclick = () => setPaused(!paused)
+$('step').onclick = () => { if (!paused) setPaused(true); send({ type: 'step' }) }
+$<HTMLSelectElement>('speed').value = String(speed)
+$<HTMLSelectElement>('speed').onchange = e => { speed = +(e.target as HTMLSelectElement).value; tickPeriod = 50 / speed; send({ type: 'run', paused, speed }) }
+tickPeriod = 50 / speed
+$('turnL').onclick = () => { turns = (turns + 3) % 4 }
+$('turnR').onclick = () => { turns = (turns + 1) % 4 }
+$('zoomIn').onclick = () => { scale = Math.min(12, scale + 1) }
+$('zoomOut').onclick = () => { scale = Math.max(1, scale - 1) }
+window.addEventListener('keydown', e => {
+  if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'TEXTAREA') return
+  const step = 8 / Math.max(1, scale) * 4
+  switch (e.key) {
+    case ' ': e.preventDefault(); setPaused(!paused); break
+    case '.': $('step').click(); break
+    case 'q': case 'Q': turns = (turns + 3) % 4; break
+    case 'e': case 'E': turns = (turns + 1) % 4; break
+    case '+': case '=': scale = Math.min(12, scale + 1); break
+    case '-': scale = Math.max(1, scale - 1); break
+    case 'w': case 'ArrowUp': pan(0, -step, centre); break
+    case 's': case 'ArrowDown': pan(0, step, centre); break
+    case 'a': case 'ArrowLeft': pan(-step, 0, centre); break
+    case 'd': case 'ArrowRight': pan(step, 0, centre); break
+  }
+})
+
+// ---- benchmark --------------------------------------------------------------
+$('bench').onclick = () => {
+  $('benchStatus').textContent = 'running… (the world pauses meanwhile)'
+  send({ type: 'bench', options: { threads: +$<HTMLInputElement>('threads').value, quick: params.get('quick') === '1' } })
+}
+$('copy').onclick = async () => {
+  const t = $<HTMLTextAreaElement>('benchOut')
+  try { await navigator.clipboard.writeText(t.value) } catch { t.select(); document.execCommand('copy') }
+  $('benchStatus').textContent = 'copied'
+}
+
+// ---- go ---------------------------------------------------------------------
+async function main() {
+  if (params.get('scene')) $<HTMLSelectElement>('scene').value = params.get('scene')!
+  if (params.get('size')) {
+    const [x, y, z] = params.get('size')!.split(',')
+    $<HTMLInputElement>('sx').value = x; $<HTMLInputElement>('sy').value = y; $<HTMLInputElement>('sz').value = z
+    $<HTMLSelectElement>('preset').value = 'custom'
+  }
+  showEstimate()
+  startWorker()
+  try { await openScreen() } catch (e) { fail(`no screen: ${e}`) }
+  requestAnimationFrame(frame)
+  if (params.get('bench') === '1') $('bench').click()
+  else if (params.get('autostart') === '1') start()
+  showOverlay()
+}
+main()

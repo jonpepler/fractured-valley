@@ -14,6 +14,8 @@ crate-type = ["cdylib", "rlib"]
 default = []
 # Rayon on Web Workers. Needs the nightly shared-memory build (see README).
 threads = ["fv-core/parallel", "dep:wasm-bindgen-rayon"]
+# Time each phase (the sandbox's overlay). Wall clock only: hashes unchanged.
+phase-timing = ["fv-core/phase-timing"]
 
 [dependencies]
 fv-core = { path = "../fv-core", default-features = false }

@@ -4,7 +4,8 @@
 #   pkg-mt/      the threaded build (nightly: shared memory, rayon on Web Workers)
 #   native.json  the native build's hash list for the determinism scenario
 #   native-tree.json  the same for the dead-tree scene (the speed test)
-#   js/, *.html  the pages
+#   pkg-screen/  the sandbox's screen (fv-sandbox: fv-render on a canvas)
+#   js/, *.html  the pages (index.html is the sandbox)
 #
 #   bash scripts/build.sh          everything
 #   bash scripts/build.sh js       only the pages (after editing TypeScript)
@@ -26,8 +27,13 @@ if [ "${1:-all}" != js ]; then
   (cd "$CORE" && CARGO_TARGET_DIR=$TARGET cargo run --quiet --release -p fv-wasm --example native_hashes -- tree) > dist/native-tree.json
 
   echo "== single-threaded wasm (stable)"
-  (cd "$CORE" && CARGO_TARGET_DIR=$TARGET cargo build --release -p fv-wasm --target wasm32-unknown-unknown)
+  (cd "$CORE" && CARGO_TARGET_DIR=$TARGET cargo build --release -p fv-wasm --features phase-timing --target wasm32-unknown-unknown)
   wasm-bindgen --target web --out-dir dist/pkg-st "$TARGET/wasm32-unknown-unknown/release/fv_wasm.wasm"
+
+  echo "== the sandbox's screen (fv-render on a canvas; stable)"
+  # Its own target dir: wgpu's web build shares nothing with the others.
+  (cd "$CORE" && CARGO_TARGET_DIR=$TARGET/web cargo build --release -p fv-sandbox --target wasm32-unknown-unknown)
+  wasm-bindgen --target web --out-dir dist/pkg-screen "$TARGET/web/wasm32-unknown-unknown/release/fv_sandbox.wasm"
 
   if [ -z "${SKIP_THREADS:-}" ]; then
     echo "== threaded wasm (nightly)"
@@ -37,13 +43,13 @@ if [ "${1:-all}" != js ]; then
     # flags never mix with the stable build's.
     (cd "$CORE" && CARGO_TARGET_DIR=$TARGET/threads \
       RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base' \
-      cargo +"${FV_NIGHTLY:-nightly}" build --release -p fv-wasm --features threads --target wasm32-unknown-unknown -Z build-std=panic_abort,std)
+      cargo +"${FV_NIGHTLY:-nightly}" build --release -p fv-wasm --features threads,phase-timing --target wasm32-unknown-unknown -Z build-std=panic_abort,std)
     wasm-bindgen --target web --out-dir dist/pkg-mt "$TARGET/threads/wasm32-unknown-unknown/release/fv_wasm.wasm"
   fi
 fi
 
 echo "== pages"
 cp public/* dist/
-npx esbuild src/determinism.ts src/threads.ts src/threads-worker.ts src/peers.ts src/speed.ts src/speed-worker.ts \
+npx esbuild src/determinism.ts src/threads.ts src/threads-worker.ts src/peers.ts src/speed.ts src/speed-worker.ts src/sandbox.ts src/sandbox-worker.ts \
   --bundle --format=esm --splitting --target=es2022 --outdir=dist/js --log-level=warning
 echo "built $WEB/dist"

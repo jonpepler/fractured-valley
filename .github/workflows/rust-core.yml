@@ -56,7 +56,7 @@ jobs:
       - name: fv-core tests
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-core
-      - name: fv-wasm tests (a tick in parts == Sim::step)
+      - name: fv-wasm tests (a tick in parts == Sim::step; the sandbox's tools are booked)
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-wasm
       # The GPU path (fv-gpu) must equal the CPU bit for bit. On Linux it runs
@@ -93,6 +93,14 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: spikes/rust-core/web
         run: node tests/peers.mjs
+      - name: Sandbox smoke test (place, ignite, 100 ticks, gaps 0; quick benchmark, Chromium)
+        if: runner.os == 'Linux'
+        working-directory: spikes/rust-core/web
+        run: node tests/sandbox.mjs --out ../../../results
+      - name: Sandbox tests (screen decode, turns, picking)
+        if: runner.os == 'Linux'
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-sandbox
       - name: GPU path in the browser (Chromium WebGPU equals the CPU, word for word)
         # Last, so a failure here can't hide the threads and peers results.
         if: runner.os == 'Linux'
