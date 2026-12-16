@@ -12,7 +12,7 @@ use crate::substance::GASES;
 use crate::units::*;
 use crate::world::World;
 
-const MAGIC: &[u8; 4] = b"FVR9";
+const MAGIC: &[u8; 4] = b"FVRA";
 /// A world on the sparse pool ([`crate::levels`]): the same, plus the fine
 /// flow's window, the resident bricks' keys and the kept solids of the rest.
 /// The sparse pool's checkpoint, version 4 (a generated world's save, its
@@ -26,8 +26,11 @@ const MAGIC: &[u8; 4] = b"FVR9";
 /// the run they came from. Version 6 (and FVR9): matter new in cells pieces
 /// lie in (`NEW1`, `Bodies::new_matter`), left out of the physics' ground;
 /// FVS5 and FVR8 saves are refused, a piece pressed into the floor in them
-/// not told from one lying in new matter.
-const MAGIC_SPARSE: &[u8; 4] = b"FVS6";
+/// not told from one lying in new matter. Version 7 (and FVRA): the
+/// sleeping pieces each sleeping piece leans on (`Asleep::leans`, in
+/// `BOD2`); FVS6 and FVR9 saves are refused, a piece in them resting on
+/// another not woken when that one goes.
+const MAGIC_SPARSE: &[u8; 4] = b"FVS7";
 
 fn put_cell(w: &mut W, c: &Cell) {
     w.u8(c.substance);
@@ -289,7 +292,7 @@ fn export_now(sim: &Sim) -> Vec<u8> {
     // (checkpoints are taken with nothing moving).
     let sleeping: Vec<&crate::bodies::Piece> = sim.bodies.pieces.iter().filter(|p| p.asleep.is_some()).collect();
     if !sleeping.is_empty() {
-        w.0.extend_from_slice(b"BOD1");
+        w.0.extend_from_slice(b"BOD2");
         w.u64(sim.bodies.next_id());
         w.u64(sleeping.len() as u64);
         for p in sleeping {
@@ -304,6 +307,8 @@ fn export_now(sim: &Sim) -> Vec<u8> {
             for q in &a.map { for v in q { w.u64(*v as u64) } }
             w.u64(a.support.len() as u64);
             for (q, sub, m) in &a.support { for v in q { w.u64(*v as u64) } w.u8(*sub); w.i64(*m) }
+            w.u64(a.leans.len() as u64);
+            for l in &a.leans { w.u64(*l) }
         }
     }
     // Cells the structure check found nothing holds, if any (they feed
@@ -335,11 +340,12 @@ fn export_now(sim: &Sim) -> Vec<u8> {
 }
 
 pub fn import(bytes: &[u8]) -> Sim {
-    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS6 and FVR9 only");
-    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS6 and FVR9 only");
-    assert!(&bytes[..4] != b"FVS3" && &bytes[..4] != b"FVR6", "an FVS3 or FVR6 checkpoint (its flow from before issue #36's pressure units): this build reads FVS6 and FVR9 only");
-    assert!(&bytes[..4] != b"FVS4" && &bytes[..4] != b"FVR7", "an FVS4 or FVR7 checkpoint (from before settled pieces' resting poses and the kept piece id): this build reads FVS6 and FVR9 only");
-    assert!(&bytes[..4] != b"FVS5" && &bytes[..4] != b"FVR8", "an FVS5 or FVR8 checkpoint (from before matter new in cells pieces lie in was kept): this build reads FVS6 and FVR9 only");
+    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS7 and FVRA only");
+    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS7 and FVRA only");
+    assert!(&bytes[..4] != b"FVS3" && &bytes[..4] != b"FVR6", "an FVS3 or FVR6 checkpoint (its flow from before issue #36's pressure units): this build reads FVS7 and FVRA only");
+    assert!(&bytes[..4] != b"FVS4" && &bytes[..4] != b"FVR7", "an FVS4 or FVR7 checkpoint (from before settled pieces' resting poses and the kept piece id): this build reads FVS7 and FVRA only");
+    assert!(&bytes[..4] != b"FVS5" && &bytes[..4] != b"FVR8", "an FVS5 or FVR8 checkpoint (from before matter new in cells pieces lie in was kept): this build reads FVS7 and FVRA only");
+    assert!(&bytes[..4] != b"FVS6" && &bytes[..4] != b"FVR9", "an FVS6 or FVR9 checkpoint (from before sleeping pieces kept what they lean on): this build reads FVS7 and FVRA only");
     let sparse = &bytes[..4] == MAGIC_SPARSE;
     assert!(sparse || &bytes[..4] == MAGIC, "not a checkpoint");
     let mut r = R(bytes, 4);
@@ -489,7 +495,7 @@ pub fn import(bytes: &[u8]) -> Sim {
             }
         }
     }
-    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"BOD1" {
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"BOD2" {
         r.1 += 4;
         let next_id = r.u64();
         let n = r.u64() as usize;
@@ -504,7 +510,9 @@ pub fn import(bytes: &[u8]) -> Sim {
             let map = (0..k).map(|_| [r.u64() as usize, r.u64() as usize, r.u64() as usize]).collect();
             let ns = r.u64() as usize;
             let support = (0..ns).map(|_| ([r.u64() as usize, r.u64() as usize, r.u64() as usize], r.u8(), r.i64())).collect();
-            sim.bodies.restore_asleep([f[0], f[1], f[2]], [f[3], f[4], f[5], f[6]], f[7], f[8], id, gravity_work, tips, cells, crate::bodies::Asleep { map, support }, heat_blocked);
+            let nl = r.u64() as usize;
+            let leans = (0..nl).map(|_| r.u64()).collect();
+            sim.bodies.restore_asleep([f[0], f[1], f[2]], [f[3], f[4], f[5], f[6]], f[7], f[8], id, gravity_work, tips, cells, crate::bodies::Asleep { map, support, leans }, heat_blocked);
         }
         sim.bodies.set_next_id(next_id);
     }

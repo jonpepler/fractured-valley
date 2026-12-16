@@ -171,14 +171,15 @@ fn window_fall(cut_all: bool) {
         // into solid refused, and sleeps there (block 20.5°). Ruled (lead,
         // 16 Dec): check the ending is sound, not which it was. A piece
         // whose slip was refused sleeps, held up where it lies (the rule;
-        // `slept_unheld`, in `backstops`), and nothing is in solid beyond
-        // what the sound ending has. `stayed` stays in the log above.
+        // `slept_unheld`, in `backstops`), and no piece is more than 1 mm
+        // into solid cells (the test's limit for the block, for every
+        // piece; lead, 16 Dec). `stayed` stays in the log above.
         let awake = sim.bodies.pieces.iter().filter(|p| p.asleep.is_none()).count();
         assert_eq!(awake, 0, "every piece, a wedged one included, sleeps");
         assert_eq!(sim.bodies.slept_unheld, 0, "a wedged piece is held where it lies");
         let deepest = (0..sim.bodies.pieces.len()).map(|i| sim.bodies.depth_in_solid_mm(&sim.world, i, false)).fold(0.0, f64::max);
         eprintln!("window fall, all cut: the deepest piece's collider in solid cells {deepest:.4} mm");
-        assert!(deepest <= 0.11, "no piece more than 0.11 mm into solid cells: {deepest:.4} mm");
+        assert!(deepest <= 1.0, "no piece more than 1 mm into solid cells: {deepest:.4} mm");
     }
     assert_eq!(iron_cells_z(&sim).len(), 27, "all of the block is back in the world, in 10 cm cells, or asleep");
     assert!(!sim.world.kept.is_empty(), "the far air holds no 10 cm cells");
@@ -473,13 +474,22 @@ fn new_matter_in_a_cell_a_piece_lies_in_doesnt_throw_it() {
     books.start = sim.totals();
     sim.books = books;
     let mut most = 0f32;
+    let z0 = sim.bodies.pieces.first().map(|p| sim.bodies.physics.bodies[p.handle].center_of_mass().z).unwrap();
+    let mut rose = 0f32;
     for _ in 0..20 {
         for p in sim.bodies.pieces.iter_mut() { p.still = 0 }
         sim.step();
-        if let Some(p) = sim.bodies.pieces.first() { most = most.max(sim.bodies.physics.bodies[p.handle].linvel().length()) }
+        if let Some(p) = sim.bodies.pieces.first() {
+            let b = &sim.bodies.physics.bodies[p.handle];
+            most = most.max(b.linvel().length());
+            rose = rose.max(b.center_of_mass().z - z0);
+        }
     }
-    eprintln!("new matter in a piece's cell: fastest after {most:.3} m/s");
+    eprintln!("new matter in a piece's cell: fastest after {most:.3} m/s; risen at most {:.1} mm", rose * 1000.0);
     assert!(most < 0.3, "not thrown out of the new matter: {most:.2} m/s");
+    // Nor moved out of it any other way (#54's push-out sees Rapier's
+    // ground, which the new matter isn't).
+    assert!(rose < 0.005, "not lifted out of the new matter: {:.1} mm", rose * 1000.0);
 }
 
 /// Ground kept under a pressed-in piece still goes when its matter goes: a
@@ -1190,6 +1200,15 @@ fn recount(sim: &Sim) {
 /// matter that doesn't burn; matter that burns can only burn away.
 fn step(sim: &mut Sim) {
     sim.step();
+    // No moving piece more than 10 mm into the ground after any tick, in
+    // every build (#54: a 4-cell leg under a 32-cell piece went 40 mm into
+    // stone on impact; the light piece now dominates the heavy one in the
+    // solver, and one left deeper than 5 mm is moved back out).
+    for (i, p) in sim.bodies.pieces.iter().enumerate() {
+        if p.asleep.is_some() { continue }
+        let d = sim.bodies.depth_in_solid_mm(&sim.world, i, false);
+        assert!(d <= 10.0, "#54: tick {}: a moving piece of {} cells {d:.1} mm into the ground", sim.world.tick, p.cells.len());
+    }
     // No store anywhere goes negative, the cells of pieces falling or
     // asleep included (their heat pays for motion the solver adds).
     if let Some(bad) = sim.first_impossible() { panic!("tick {}: a store went negative: {bad:?}", sim.world.tick) }
@@ -1213,8 +1232,21 @@ fn step(sim: &mut Sim) {
     COUNTS.with(|c| c.borrow_mut().insert(key, (sim.world.tick, now)));
 }
 
+/// No sleeping piece more than 10 mm into anything, in every build (#54):
+/// the ground or another piece, as it fell asleep and as the scene ends
+/// (exact separating axes on the inset colliders).
+fn sleep_bound(sim: &Sim) {
+    let (now, what) = sim.bodies.deepest_asleep_um(&sim.world);
+    let (g, p) = (sim.bodies.max_sleep_depth_um, sim.bodies.max_sleep_pair_um);
+    if now.max(g).max(p) > 1000 { eprintln!("(logged) sleeping pieces' deepest: now {:.1} mm ({what}); as they fell asleep, in the ground {:.1} mm, in another piece {:.1} mm", now as f64 / 1000.0, g as f64 / 1000.0, p as f64 / 1000.0) }
+    assert!(now <= 10_000, "#54: a sleeping piece is {:.1} mm into something: {what}", now as f64 / 1000.0);
+    assert!(g <= 10_000, "#54: a piece fell asleep {:.1} mm into the ground", g as f64 / 1000.0);
+    assert!(p <= 10_000, "#54: a piece fell asleep {:.1} mm into another piece", p as f64 / 1000.0);
+}
+
 fn backstops(sim: &Sim) {
     if sim.bodies.restored > 0 { eprintln!("(logged) settled pieces let go again unchanged, back asleep where they lay: {}; the most ticks squared first {}, the most turned {:.1}°; asleep at the end {}", sim.bodies.restored, sim.bodies.restore_delay_max, sim.bodies.restore_turn_max.to_degrees(), sim.bodies.pieces.iter().filter(|p| p.asleep.is_some()).count()) }
+    sleep_bound(sim);
     if sim.bodies.slept_in_ground > 0 { eprintln!("(logged) pieces asleep more than 1 mm into the ground: {}, the deepest {:.1} mm", sim.bodies.slept_in_ground, sim.bodies.max_sleep_depth_um as f64 / 1000.0) }
     // `rereleased`: a settled piece let go a second time with nothing in
     // its chain of support changed between the two releases (a loop).
@@ -1230,6 +1262,7 @@ fn backstops(sim: &Sim) {
 /// [`backstops`] for a scene with fire: a hot piece may go two cells out
 /// (counted, reported).
 fn backstops_fire(sim: &Sim) {
+    sleep_bound(sim);
     if sim.bodies.slept_in_ground > 0 { eprintln!("(logged) pieces asleep more than 1 mm into the ground: {}, the deepest {:.1} mm", sim.bodies.slept_in_ground, sim.bodies.max_sleep_depth_um as f64 / 1000.0) }
     // `rereleased`: a settled piece let go a second time with nothing in
     // its chain of support changed between the two releases (a loop).
@@ -1368,10 +1401,19 @@ fn iron_block_at_rest_then_cut(sim: &mut Sim, release: [f32; 2], name: &str, cut
             eprintln!("{name}: golden (logged, not asserted): asleep at {:?} m, {:.1}° off square; touching {:?}", s.1, s.2, s.5);
             assert!(s.3, "{name}: the rule holds it as it lies");
             let map = sim.bodies.pieces[s.0].asleep.as_ref().unwrap().map.clone();
-            // No other sleeping piece within a cell of it (its supports are
-            // grid cells only: one it leaned on wouldn't show among them).
-            let near: Vec<[usize; 3]> = sim.bodies.pieces.iter().enumerate().filter(|(i, _)| *i != s.0).filter_map(|(_, p)| p.asleep.as_ref()).flat_map(|a| a.map.iter().copied()).filter(|q| map.iter().any(|m| (0..3).all(|k| (q[k] as i64 - m[k] as i64).abs() <= 1))).collect();
-            assert!(near.is_empty(), "{name}: no other sleeping piece beside it: {near:?}");
+            // Any other sleeping piece within a cell of it, level or below,
+            // is tied to it (`Asleep::leans`): the block leans on it (asleep
+            // first: if it wakes or goes, the block wakes too), or it leans
+            // on the block (asleep after, beside it). (Before #54 a sleeping
+            // piece's supports were grid cells only, and this asked that no
+            // sleeping piece be beside it at all; with #54 on #46's air a
+            // 2-cell stub of the post falls asleep beside it.)
+            let leans = sim.bodies.pieces[s.0].asleep.as_ref().unwrap().leans.clone();
+            let block_id = sim.bodies.pieces[s.0].id;
+            let tied = |id: u64| leans.contains(&id) || sim.bodies.pieces.iter().any(|p| p.id == id && p.asleep.as_ref().is_some_and(|a| a.leans.contains(&block_id)));
+            let near: Vec<(u64, [usize; 3])> = sim.bodies.pieces.iter().enumerate().filter(|(i, _)| *i != s.0).filter_map(|(_, p)| p.asleep.as_ref().map(|a| (p.id, a))).flat_map(|(id, a)| a.map.iter().map(move |q| (id, *q))).filter(|(_, q)| map.iter().any(|m| q[2] <= m[2] && (0..3).all(|k| (q[k] as i64 - m[k] as i64).abs() <= 1))).collect();
+            eprintln!("{name}: sleeping pieces beside it, level or below: {near:?}; it leans on {leans:?}");
+            assert!(near.iter().all(|(id, _)| tied(*id)), "{name}: a sleeping piece beside it not tied to it either way: {near:?}, it leans on {leans:?}");
             // It rests on the floor (stone at z 3), and on nothing else but
             // pieces at rest that stand on the floor themselves, one level
             // only (the lead's ruling, c_v): each non-floor support is a
@@ -1859,14 +1901,25 @@ fn a_sleeping_piece_woken_after_a_checkpoint_runs_the_same() {
     backstops(&copy);
 }
 
-/// A piece that turned about an edge, then fell asleep (the slab off the
-/// post's edge), checkpointed; the floor under it cut away in both runs:
-/// it wakes and falls, and the restored run gives the same bits every tick.
+/// A piece asleep off square (a plank leaning on a post), checkpointed;
+/// the floor under it cut away in both runs: it wakes and falls, and the
+/// restored run gives the same bits every tick. (Until #54 this was the
+/// slab off a post's edge, turned about the edge and asleep; that setup
+/// started the slab 19 mm into the post, and once a piece in the ground is
+/// moved back out the slab comes down flat instead. The leaning plank is
+/// asleep turned, which is what this checks; lead, 16 Dec.)
 #[test]
 fn a_turned_piece_asleep_through_a_checkpoint_wakes_the_same() {
-    let (mut sim, freed) = slab_off_a_posts_edge();
-    assert!(freed.is_some() && sim.bodies.tipped > 0, "it turned");
-    assert!(sim.bodies.pieces.iter().any(|p| p.asleep.is_some()), "and fell asleep");
+    let (mut sim, _) = leaning_plank(WOOD, STONE, 30.0);
+    let mut tick = 0;
+    while !(sim.bodies.pieces.iter().any(|p| p.asleep.is_some()) && !sim.bodies.in_flight()) {
+        step(&mut sim);
+        tick += 1;
+        assert!(tick < 1_000, "it fell asleep");
+    }
+    let i = sim.bodies.pieces.iter().position(|p| p.asleep.is_some()).unwrap();
+    let off = sim.bodies.rest_of(i).1.to_degrees();
+    assert!(off > 10.0, "asleep off square: {off:.1}°");
     let tips = sim.bodies.pieces.iter().map(|p| p.tips).max().unwrap();
     let mut copy = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
     assert_eq!(copy.hash(), sim.hash(), "the same bits after a checkpoint");
@@ -1890,7 +1943,7 @@ fn a_turned_piece_asleep_through_a_checkpoint_wakes_the_same() {
         if sim.bodies.in_flight() { woke = true }
         if woke && !sim.bodies.in_flight() { break }
     }
-    eprintln!("a turned piece through a checkpoint: turned {tips} times before it slept; woke {woke}; turned in all {}", sim.bodies.tipped);
+    eprintln!("a turned piece through a checkpoint: asleep {off:.1}° off square after {tick} ticks (turned about an edge {tips} times); woke {woke}; turned in all {}", sim.bodies.tipped);
     assert!(woke && !sim.bodies.in_flight(), "it woke, fell and came to rest");
     backstops(&sim);
     backstops(&copy);
@@ -2356,6 +2409,7 @@ fn a_stone_in_a_full_pool_sleeps_where_it_lies() {
     assert!(sim.bodies.unfit_slept >= 1, "because it couldn't fit");
     assert_eq!(sim.bodies.water_displaced, 0, "no water moved");
     assert!((water(&sim) - w0).abs() <= w0 / 100_000, "no water lost (beyond evaporation): {} against {} mg", water(&sim) / 1000, w0 / 1000);
+    sleep_bound(&sim);
 }
 
 /// The slip's overlap test is exact (separating axes, integer µm): a bar
@@ -2479,6 +2533,7 @@ fn a_rebuild_adds_no_motion() {
     let after = { let p = sim.bodies.pieces.iter().find(|p| p.id == id).unwrap(); sim.bodies.physics.bodies[p.handle].kinetic_energy() };
     eprintln!("a rebuild: kinetic energy {ke:e} J before, {after:e} J after");
     assert!(ke > 0.0 && ke.to_bits() == after.to_bits(), "no motion added: {ke:e} → {after:e} J");
+    sleep_bound(&sim);
 }
 
 /// An iron block (3 × 3 × 3) let go two-thirds over a hole one cell deep:
@@ -2968,7 +3023,7 @@ fn a_settled_piece_s_rest_pose_isn_t_brought_back_into_a_sleeping_piece() {
     let support = vec![([11usize, 12, 10], STONE, w.get(11, 12, 10).solid_mass().0)];
     let id = sim.bodies.next_id();
     sim.bodies.set_next_id(id + 1);
-    sim.bodies.restore_asleep([x, y, z], [0.0, 0.0, 0.0, 1.0], mass, z + 0.05, id, 0, 0, vec![([0, 0, 0], c)], fv_core::bodies::Asleep { map: vec![[11, 13, 10]], support }, false);
+    sim.bodies.restore_asleep([x, y, z], [0.0, 0.0, 0.0, 1.0], mass, z + 0.05, id, 0, 0, vec![([0, 0, 0], c)], fv_core::bodies::Asleep { map: vec![[11, 13, 10]], support, leans: vec![] }, false);
     let mut books = fv_core::ledger::Books::open(&sim.world);
     books.start = sim.totals();
     sim.books = books;
@@ -2994,4 +3049,151 @@ fn a_settled_piece_s_rest_pose_isn_t_brought_back_into_a_sleeping_piece() {
     assert_eq!(at, restored, "the block not put back asleep into the stone");
     assert!(moving, "the block falls as any piece let go");
     backstops(&sim);
+}
+
+/// What a sleeping piece lying in `map` records as its grid support, as
+/// the engine does (`Asleep`): each face neighbour not its own, with its
+/// substance and solid mass now.
+fn grid_support(w: &World, map: &[[usize; 3]]) -> Vec<([usize; 3], u8, i64)> {
+    let mut out: Vec<([usize; 3], u8, i64)> = Vec::new();
+    for q in map {
+        for d in [[1i64, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
+            let r = [q[0] as i64 + d[0], q[1] as i64 + d[1], q[2] as i64 + d[2]];
+            if !w.inside(r[0], r[1], r[2]) { continue }
+            let r = r.map(|v| v as usize);
+            if map.contains(&r) || out.iter().any(|s| s.0 == r) { continue }
+            let c = w.get(r[0], r[1], r[2]);
+            out.push((r, c.substance, if c.substance != NONE { c.solid_mass().0 } else { 0 }));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// A stone floor (z 0..4) and two one-cell stone pieces asleep: a stub on
+/// the floor at (10, 10, 4) and a block on the stub at (10, 10, 5) (or,
+/// `side`, beside it on the floor at (11, 10, 4)). The block's grid
+/// support is all air (the stub's cell is open in the grid: it is a
+/// body). Leans as given: (stub's, block's). Returns (sim, stub id, block id).
+fn stub_and_block(side: bool, leans: (Vec<u64>, Vec<u64>)) -> (Sim, u64, u64) {
+    let mut w = World::new(20, 20, 12, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..20 { for x in 0..20 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let (stub, block) = (sim.bodies.next_id(), sim.bodies.next_id() + 1);
+    sim.bodies.set_next_id(block + 1);
+    let at = [[10usize, 10, 4], if side { [11, 10, 4] } else { [10, 10, 5] }];
+    for (k, (id, q)) in [(stub, at[0]), (block, at[1])].into_iter().enumerate() {
+        let c = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+        let mass = (c.solid_mass().0 + c.water.0) as f32 * 1e-9;
+        let (x, y, z) = (q[0] as f32 * 0.1, q[1] as f32 * 0.1, q[2] as f32 * 0.1);
+        let support = grid_support(&sim.world, &[q]);
+        let leans = if k == 0 { leans.0.clone() } else { leans.1.clone() };
+        sim.bodies.restore_asleep([x, y, z], [0.0, 0.0, 0.0, 1.0], mass, z + 0.05, id, 0, 0, vec![([0, 0, 0], c)], fv_core::bodies::Asleep { map: vec![q], support, leans }, false);
+    }
+    let mut books = fv_core::ledger::Books::open(&sim.world);
+    books.start = sim.totals();
+    sim.books = books;
+    recount(&sim);
+    (sim, stub, block)
+}
+
+/// The floor under the stub taken away (books opened again after).
+fn take_floor_under_stub(sim: &mut Sim) {
+    let air = sim.world.outside_air;
+    sim.world.set(10, 10, 3, air);
+    let mut books = fv_core::ledger::Books::open(&sim.world);
+    books.start = sim.totals();
+    sim.books = books;
+    recount(sim);
+}
+
+fn asleep(sim: &Sim, id: u64) -> bool { sim.bodies.pieces.iter().any(|p| p.id == id && p.asleep.is_some()) }
+
+/// A block asleep on a sleeping stub wakes when the stub does (#54): its
+/// own support is grid cells, all air round it (the stub is a body), so
+/// only what it leans on (`Asleep::leans`) can wake it. Taking the floor
+/// from under the stub wakes the stub, and the block with it, the same
+/// tick; they fall and come to rest with the books exact. A block that
+/// leans on nothing stays asleep in the air (the gap the chain closes).
+#[test]
+fn a_block_asleep_on_a_stub_wakes_when_the_stub_goes() {
+    let (mut sim, stub, block) = stub_and_block(false, (vec![], vec![0]));
+    assert_eq!(stub, 0);
+    for _ in 0..5 { step(&mut sim) }
+    assert!(asleep(&sim, stub) && asleep(&sim, block), "both asleep while nothing changes");
+    take_floor_under_stub(&mut sim);
+    step(&mut sim);
+    eprintln!("a block on a stub: after the floor went, stub asleep {}, block asleep {}; woken down the chain {}", asleep(&sim, stub), asleep(&sim, block), sim.bodies.chain_wakes);
+    assert!(!asleep(&sim, stub), "the stub woke when its floor went");
+    assert!(!asleep(&sim, block), "the block on it woke with it");
+    assert_eq!(sim.bodies.chain_wakes, 1);
+    for tick in 0..300u64 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        if !sim.bodies.in_flight() { break }
+    }
+    assert!(!sim.bodies.in_flight(), "they came to rest");
+    // Without the lean, the block stays asleep in the air.
+    let (mut lone, stub, block) = stub_and_block(false, (vec![], vec![]));
+    take_floor_under_stub(&mut lone);
+    step(&mut lone);
+    assert!(!asleep(&lone, stub) && asleep(&lone, block), "leaning on nothing recorded, the block isn't woken (the gap #54 closes)");
+}
+
+/// The lean chain through a checkpoint: the same bits after it, and the
+/// same bits every tick as the stub's floor goes and both fall.
+#[test]
+fn a_lean_chain_through_a_checkpoint_gives_the_same_bits() {
+    let (mut sim, _, block) = stub_and_block(false, (vec![], vec![0]));
+    for _ in 0..3 { step(&mut sim) }
+    let mut copy = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
+    assert_eq!(copy.hash(), sim.hash(), "the same bits after a checkpoint");
+    assert_eq!(copy.bodies.pieces.iter().find(|p| p.id == block).unwrap().asleep.as_ref().unwrap().leans, vec![0], "what it leans on kept");
+    take_floor_under_stub(&mut sim);
+    take_floor_under_stub(&mut copy);
+    for t in 0..200 {
+        step(&mut sim);
+        step(&mut copy);
+        assert_eq!(copy.hash(), sim.hash(), "{t} ticks after the floor went");
+        if t > 2 && !sim.bodies.in_flight() { break }
+    }
+    assert!(!asleep(&sim, block), "the block woke");
+}
+
+/// Two pieces asleep side by side, each recorded leaning on the other (a
+/// cycle, as when one wakes and sleeps again beside the other): nothing
+/// changing, both stay asleep and the step ends; the stub's floor taken,
+/// both wake the same tick, each once.
+#[test]
+fn a_lean_cycle_wakes_each_piece_once_and_ends() {
+    let (mut sim, stub, block) = stub_and_block(true, (vec![1], vec![0]));
+    for _ in 0..5 { step(&mut sim) }
+    assert!(asleep(&sim, stub) && asleep(&sim, block), "both asleep while nothing changes");
+    assert_eq!(sim.bodies.chain_wakes, 0);
+    take_floor_under_stub(&mut sim);
+    step(&mut sim);
+    assert!(!asleep(&sim, stub) && !asleep(&sim, block), "both woke");
+    assert_eq!(sim.bodies.chain_wakes, 1, "the one leaning on the stub, once");
+    for tick in 0..300u64 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        if !sim.bodies.in_flight() { break }
+    }
+}
+
+/// A piece asleep after turning about an edge keeps its count of turns
+/// (and with it the rule's "turn didn't take" slide) through a checkpoint:
+/// the count is in the hash and comes back the same.
+#[test]
+fn a_piece_s_edge_turns_come_through_a_checkpoint() {
+    let (mut sim, stub, _) = stub_and_block(true, (vec![], vec![]));
+    let i = sim.bodies.pieces.iter().position(|p| p.id == stub).unwrap();
+    sim.bodies.pieces[i].tips = 3;
+    step(&mut sim);
+    let copy = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
+    assert_eq!(copy.hash(), sim.hash(), "the same bits after a checkpoint");
+    assert_eq!(copy.bodies.pieces.iter().find(|p| p.id == stub).unwrap().tips, 3, "its turns kept");
 }

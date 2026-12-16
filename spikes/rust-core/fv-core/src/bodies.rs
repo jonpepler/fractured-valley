@@ -62,6 +62,25 @@ const G: f32 = 9.806_65;
 const SUBSTEPS: usize = 4;
 /// Ticks a piece must be nearly still before it settles into the grid.
 const SETTLE_TICKS: u32 = 10;
+/// Rapier's CCD substeps per physics step (#54): a step in which a piece
+/// strikes something is split at the impact, up to this many times, so a
+/// fast piece lands on what it hits instead of a step's travel into it.
+const CCD_SUBSTEPS: usize = 4;
+/// A piece moving but kept within `ROCK_M` of where its centre of mass
+/// was, and turned at most `ROCK_TURN` from it, for `ROCK_TICKS` ticks, is
+/// at rest (`still`): rocking in place.
+const ROCK_TICKS: u32 = 20;
+/// How many times heavier a piece resting on another must be for the one
+/// under it to dominate it in the solver (see `step`).
+const DOMINANT_RATIO: f32 = 4.0;
+/// How deep, µm, a moving piece may be left in the ground after a tick's
+/// physics before it is moved back out (see `step`).
+const PUSH_UM: i64 = 5_000;
+/// The most one push-out move takes a piece, m (half a cell: never past a
+/// wall or floor cell).
+const PUSH_MAX_M: f32 = 0.05;
+const ROCK_M: f32 = 0.01;
+const ROCK_TURN: f32 = 5.0 * core::f32::consts::PI / 180.0;
 const CELL_M: f32 = 0.1;
 /// How far a piece let go resting on something starts into it, m (0.1 mm;
 /// see `detach`): within Rapier's slop, far under the 1 mm a piece may lie
@@ -102,6 +121,10 @@ pub struct Piece {
     /// Its rotation before its last turn about an edge: at rest again
     /// within half a turn of it, the turn didn't take (see `step`).
     pub turned_from: Option<Rotation>,
+    /// Rocking in place (see [`ROCK_TICKS`]): ticks it has kept within
+    /// reach of where its centre of mass and rotation were at the start.
+    /// Awake pieces only, so not in the hash or checkpoints.
+    pub rock: Option<(u32, Vector, Rotation)>,
 }
 
 /// A piece that fell and settled (its cells, sorted), with `around`, a
@@ -164,8 +187,14 @@ fn around(w: &World, cells: &[[usize; 3]]) -> u64 {
 /// [`Bodies::exchange`]); when one of them reaches ignition, or touches a
 /// lit or flaming cell, it is squared into the grid where it lies, so the
 /// fire burns it there (`heat_snaps`).
+///
+/// `leans`: the sleeping pieces it may rest or lean on (by id, sorted):
+/// each with a cell within a cell of one of its cells, level with it or
+/// below, when it fell asleep. Their cells aren't grid cells, so `support` can't see
+/// them; when one of them is no longer asleep (woken, squared into the
+/// grid, gone), this one wakes too, down the chain (#54).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Asleep { pub map: Vec<[usize; 3]>, pub support: Vec<([usize; 3], u8, i64)> }
+pub struct Asleep { pub map: Vec<[usize; 3]>, pub support: Vec<([usize; 3], u8, i64)>, pub leans: Vec<u64> }
 
 impl Asleep {
     fn new(w: &World, map: Vec<[usize; 3]>) -> Asleep {
@@ -183,7 +212,7 @@ impl Asleep {
             }
         }
         support.sort_unstable();
-        Asleep { map, support }
+        Asleep { map, support, leans: Vec::new() }
     }
 
     /// Whether what holds it changed (see [`Asleep`]).
@@ -310,6 +339,19 @@ pub struct Bodies {
     pub restore_turn_max: f32,
     pub settled_at: std::collections::BTreeMap<Vec<[usize; 3]>, u64>,
     pub max_sleep_depth_um: u64,
+    /// The deepest a piece's collider was in another piece's as it fell
+    /// asleep, µm (exact separating axes; a run statistic).
+    pub max_sleep_pair_um: u64,
+    /// Sleeping pieces woken because one they leant on woke or went (see
+    /// [`Asleep`]'s `leans`; a run statistic).
+    pub chain_wakes: u64,
+    /// Piece-ticks a light piece dominated a heavy one resting on it (a
+    /// run statistic).
+    pub dominant: u64,
+    /// Moving pieces moved back out of the ground after a tick's physics,
+    /// and the deepest one was, µm (run statistics).
+    pub pushed_out: u64,
+    pub max_push_um: u64,
     /// Water displaced by settling pieces into the open cells round them,
     /// µg (a run statistic).
     pub water_displaced: i64,
@@ -354,8 +396,8 @@ impl Bodies {
     pub fn new() -> Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
-        physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32; physics.integration_parameters.max_ccd_substeps = CCD_SUBSTEPS;
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -384,11 +426,33 @@ impl Bodies {
         })
     }
 
+    /// The deepest any sleeping piece's collider is now in anything: the
+    /// ground (as [`Self::depth_in_solid_mm`]) or another piece's collider,
+    /// µm, with what it is (for the 10 mm bound's check in tests, #54).
+    #[doc(hidden)]
+    pub fn deepest_asleep_um(&self, w: &World) -> (u64, String) {
+        let boxes: Vec<Vec<[crate::support::P3; 8]>> = self.pieces.iter().map(|p| piece_boxes(self.physics.bodies[p.handle].position(), &p.cells, false)).collect();
+        let mut worst = (0u64, String::new());
+        for (i, p) in self.pieces.iter().enumerate().filter(|(_, p)| p.asleep.is_some()) {
+            let pose = self.physics.bodies[p.handle].position();
+            let what = |q: &Piece| { let mut s: Vec<u8> = q.cells.iter().map(|c| c.1.substance).collect(); s.sort(); s.dedup(); format!("piece {} ({} cells, substances {:?})", q.id, q.cells.len(), s) };
+            let g = depth_in_solid(w, &self.unheld, pose, &p.cells, false).um().round() as u64;
+            if g > worst.0 { worst = (g, format!("{} into the ground at {:?}", what(p), pose.translation)) }
+            for (j, o) in self.pieces.iter().enumerate() {
+                if j == i { continue }
+                let d = depth_among(&boxes[i], &boxes[j]).um().round() as u64;
+                if d > worst.0 { worst = (d, format!("{} into {}{}", what(p), what(o), if o.asleep.is_some() { " asleep" } else { " moving" })) }
+            }
+        }
+        worst
+    }
+
     /// How deep piece `i`'s collider reaches into the ground (the grid's
-    /// opaque cells, not `unheld`), at the most, mm (exact separating axes); `cells`: its cells' own boxes
+    /// opaque cells, not `unheld` nor matter new in a cell a piece lies in:
+    /// Rapier's ground), at the most, mm (exact separating axes); `cells`: its cells' own boxes
     /// instead. For tests.
     #[doc(hidden)]
-    pub fn depth_in_solid_mm(&self, w: &World, i: usize, cells: bool) -> f64 { let p = &self.pieces[i]; depth_in_solid(w, &self.unheld, self.physics.bodies[p.handle].position(), &p.cells, cells).um() / 1000.0 }
+    pub fn depth_in_solid_mm(&self, w: &World, i: usize, cells: bool) -> f64 { let p = &self.pieces[i]; let mut skip = self.new_matter(w); skip.extend(self.unheld.iter().copied()); depth_in_solid(w, &skip, self.physics.bodies[p.handle].position(), &p.cells, cells).um() / 1000.0 }
 
     /// Rapier's world built again now (as at the start of a step after a
     /// change). For tests.
@@ -515,7 +579,7 @@ impl Bodies {
         let _ = by_sub;
         let handle = self.build_body(origin, &parts);
         let start_z = self.physics.bodies[handle].center_of_mass().z;
-        self.pieces.push(Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, waits: 0, ready: false, id: self.next_id, tips: 0, asleep: None, heated: false, heat_blocked: false, turned_from: None });
+        self.pieces.push(Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, waits: 0, ready: false, id: self.next_id, tips: 0, asleep: None, heated: false, heat_blocked: false, turned_from: None, rock: None });
         self.next_id += 1;
         let _ = w;
         self.dirty = true;
@@ -563,7 +627,7 @@ impl Bodies {
         let b = &mut self.physics.bodies[handle];
         b.set_position(Pose::from_parts(Vector::new(t[0], t[1], t[2]), Rotation::from_xyzw(r[0], r[1], r[2], r[3])), false);
         b.set_body_type(RigidBodyType::Fixed, false);
-        self.pieces.push(Piece { handle, cells, mass, start_z, gravity_work, kinetic: 0, still: 0, waits: 0, ready: false, id, tips, asleep: Some(asleep), heated: false, heat_blocked, turned_from: None });
+        self.pieces.push(Piece { handle, cells, mass, start_z, gravity_work, kinetic: 0, still: 0, waits: 0, ready: false, id, tips, asleep: Some(asleep), heated: false, heat_blocked, turned_from: None, rock: None });
         self.dirty = true;
         self.pieces.sort_by_key(|p| p.id);
     }
@@ -609,6 +673,16 @@ impl Bodies {
         self.pieces.iter().find_map(|p| p.cells.iter().find(|(_, c)| crate::world::impossible(c, subs)).map(|(o, c)| (p.id, *o, *c)))
     }
 
+    /// The sleeping pieces other than `id` that a piece lying in `map` may
+    /// rest or lean on (see [`Asleep`]'s `leans`): a cell of theirs within
+    /// a cell of one of `map`'s (edges and corners too: pieces lie turned,
+    /// and `map` is by cell centres), level with it or below. Sorted.
+    fn leans_of(&self, id: u64, map: &[[usize; 3]]) -> Vec<u64> {
+        let mut out: Vec<u64> = self.pieces.iter().filter(|o| o.id != id).filter_map(|o| o.asleep.as_ref().map(|a| (o.id, a))).filter(|(_, a)| a.map.iter().any(|q| map.iter().any(|r| q[2] <= r[2] && (0..3).all(|k| (q[k] as i64 - r[k] as i64).abs() <= 1)))).map(|(oid, _)| oid).collect();
+        out.sort_unstable();
+        out
+    }
+
     pub fn sleeping_cells(&self) -> std::collections::BTreeSet<[usize; 3]> { self.pieces.iter().filter_map(|p| p.asleep.as_ref()).flat_map(|a| a.map.iter().copied()).collect() }
 
     /// Counts a piece falling asleep in the ground (see `slept_in_ground`).
@@ -617,6 +691,10 @@ impl Bodies {
         debug_assert!(!d.over_um(10_000), "a piece falls asleep {:.1} mm into the ground", d.um() / 1000.0);
         if d.over_um(1000) { self.slept_in_ground += 1 }
         self.max_sleep_depth_um = self.max_sleep_depth_um.max(d.um().round() as u64);
+        let me = piece_boxes(pose, cells, false);
+        let others: Vec<Vec<[crate::support::P3; 8]>> = self.pieces.iter().map(|o| piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false)).collect();
+        let pd = others.iter().filter(|o| o.as_slice() != me.as_slice()).map(|o| depth_among(&me, o)).fold(crate::support::Depth::NONE, |a, b| if b > a { b } else { a });
+        self.max_sleep_pair_um = self.max_sleep_pair_um.max(pd.um().round() as u64);
     }
 
     /// A piece at rest that can't go into the grid within a cell of where
@@ -639,7 +717,8 @@ impl Bodies {
         self.note_sleep_depth(w, pose, &p.cells);
         heat_cells(&mut p.cells, p.kinetic);
         p.kinetic = 0;
-        p.asleep = Some(Asleep::new(w, map));
+        let leans = self.leans_of(p.id, &map);
+        p.asleep = Some(Asleep { leans, ..Asleep::new(w, map) });
         p.turned_from = None;
         self.rebody(&mut p);
         p
@@ -665,7 +744,7 @@ impl Bodies {
         let states: Vec<(Pose, Vector, Vector, RigidBodyType, f32, Vector, AngVector)> = self.pieces.iter().map(|p| { let b = &self.physics.bodies[p.handle]; (*b.position(), b.linvel(), b.angvel(), b.body_type(), b.gravity_scale(), b.user_force(), b.user_torque()) }).collect();
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
-        physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32;
+        physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32; physics.integration_parameters.max_ccd_substeps = CCD_SUBSTEPS;
         self.physics = physics;
         self.ground = None;
         for (i, (pose, lv, av, ty, gs, f, t)) in states.into_iter().enumerate() {
@@ -733,12 +812,14 @@ impl Bodies {
         let handle = self.build_body(Vector::ZERO, &parts);
         self.physics.bodies[handle].set_position(pose, false);
         let start_z = self.physics.bodies[handle].center_of_mass().z;
-        let mut p = Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, waits: 0, ready: false, id: self.next_id, tips: 0, asleep: None, heated: false, heat_blocked: false, turned_from: None };
+        let mut p = Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, waits: 0, ready: false, id: self.next_id, tips: 0, asleep: None, heated: false, heat_blocked: false, turned_from: None, rock: None };
         self.next_id += 1;
         let at = cells_at(w, &pose, &p.cells);
         if !holds_at(w, &self.unheld, &self.sleeping_cells(), &at, &pose, &p.cells, &self.sleeping_boxes(None)) { self.slept_unheld += 1 }
         self.note_sleep_depth(w, &pose, &p.cells);
-        p.asleep = Some(Asleep::new(w, at.iter().map(|c| c.0).collect()));
+        let map: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
+        let leans = self.leans_of(p.id, &map);
+        p.asleep = Some(Asleep { leans, ..Asleep::new(w, map) });
         self.rebody(&mut p);
         self.pieces.push(p);
         self.slept += 1;
@@ -781,6 +862,89 @@ impl Bodies {
 
     /// Whether `cells` (sorted) is a settled piece (see `settled`).
     pub fn is_settled(&self, cells: &[[usize; 3]]) -> bool { self.settled.iter().any(|r| r.cells == cells) }
+
+    /// Whether a force applied to the body (`add_force`; the engine applies
+    /// none itself) pushes it sideways past the most friction can hold:
+    /// the friction coefficient of each contact with something fixed (the
+    /// ground, a sleeping piece) times the normal force there, over the
+    /// last substep. Its net force isn't zero, so it isn't coming to rest.
+    fn pushed_past_friction(&self, h: RigidBodyHandle) -> bool {
+        let b = &self.physics.bodies[h];
+        let f = b.user_force();
+        let side = (f.x * f.x + f.y * f.y).sqrt();
+        if side == 0.0 { return false }
+        let dt = self.physics.integration_parameters.dt;
+        let mut hold = 0f32;
+        for &c in b.colliders() {
+            for pair in self.physics.narrow_phase.contact_pairs_with(c) {
+                if !pair.has_any_active_contact() { continue }
+                let other = if pair.collider1 == c { pair.collider2 } else { pair.collider1 };
+                let Some(oc) = self.physics.colliders.get(other) else { continue };
+                if oc.parent().is_some_and(|ob| !self.physics.bodies[ob].is_fixed()) { continue }
+                let mu = (self.physics.colliders[c].friction() + oc.friction()) / 2.0;
+                hold += mu * pair.total_impulse_magnitude() / dt;
+            }
+        }
+        side > hold
+    }
+
+    /// A moving piece the solver (or a tip or slip) left more than
+    /// `PUSH_UM` into the ground (a light piece under a heavy one at
+    /// impact; #54) is moved back out: by its depth (or twice it, at most
+    /// `PUSH_MAX_M` a move), up first, then sideways, the first move that
+    /// leaves it within `PUSH_UM` of the ground and of every sleeping piece
+    /// (exact separating axes), else the least deep; up to 4 moves while
+    /// each is shallower. The ground is Rapier's (not unheld cells, nor
+    /// new matter in a cell a piece lies in). The move is booked as
+    /// any is (gravity work, paid from its cells' heat).
+    fn push_out(&mut self, w: &World, i: usize) {
+        if self.pieces[i].asleep.is_some() { return }
+        // What counts as ground is Rapier's: not unheld cells, nor matter
+        // new in a cell a piece lies in (`rebuild_ground`).
+        let mut skip = self.new_matter(w);
+        skip.extend(self.unheld.iter().copied());
+        let pose = *self.physics.bodies[self.pieces[i].handle].position();
+        let d = depth_in_solid(w, &skip, &pose, &self.pieces[i].cells, false);
+        if !d.over_um(PUSH_UM as u64) { return }
+        // A move is scored by its depth in the ground and in any sleeping
+        // piece, so it isn't moved into one.
+        let id = self.pieces[i].id;
+        let sleepers: Vec<Vec<[crate::support::P3; 8]>> = self.pieces.iter().filter(|o| o.asleep.is_some() && o.id != id).map(|o| piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false)).collect();
+        let cells = self.pieces[i].cells.clone();
+        let depth = |p: &Pose| -> crate::support::Depth {
+            let g = depth_in_solid(w, &skip, p, &cells, false);
+            if sleepers.is_empty() { return g }
+            let me = piece_boxes(p, &cells, false);
+            sleepers.iter().map(|o| depth_among(&me, o)).fold(g, |a, b| if b > a { b } else { a })
+        };
+        let mut best = (depth(&pose), pose);
+        for _ in 0..4 {
+            if !best.0.over_um(PUSH_UM as u64) { break }
+            let (d0, p0) = best;
+            // By its depth, up to twice it in quarter steps, never more than
+            // PUSH_MAX_M a move.
+            let m = (d0.um() as f32 * 1e-6 + 0.000_5).min(PUSH_MAX_M);
+            // Up first, then sideways; the first move that leaves it within
+            // PUSH_UM wins (the least change to where it lies), else the
+            // least deep. (Lifted further than it needs, a piece wedged
+            // between a pillar and posts fell back into the same wedge for
+            // ever.)
+            'find: for k in [1.0f32, 1.25, 1.5, 2.0] {
+                for dir in [Vector::new(0.0, 0.0, 1.0), Vector::new(1.0, 0.0, 0.0), Vector::new(-1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0), Vector::new(0.0, -1.0, 0.0)] {
+                    let moved = Pose::from_parts(p0.translation + dir * (m * k).min(PUSH_MAX_M), p0.rotation);
+                    let e = depth(&moved);
+                    if !e.over_um(PUSH_UM as u64) { best = (e, moved); break 'find }
+                    if e < best.0 { best = (e, moved) }
+                }
+            }
+            if best.0 >= d0 { break }
+        }
+        if best.0 < d {
+            self.physics.bodies[self.pieces[i].handle].set_position(best.1, true);
+            self.pushed_out += 1;
+            self.max_push_um = self.max_push_um.max(d.um().round() as u64);
+        }
+    }
 
     /// The solid cells pieces can hit: every opaque cell near a piece.
     fn rebuild_ground(&mut self, w: &World) {
@@ -920,9 +1084,20 @@ impl Bodies {
         // pore gas exchanged with the cells they lie in.
         let mut heat_settle = Vec::new();
         let mut woke = false;
+        // Which wake: what holds them in the grid changed, or a sleeping
+        // piece they lean on isn't asleep any more; and so on down the
+        // chain, each piece once (a cycle, A on B and B on A, ends).
+        let mut wake: std::collections::BTreeSet<u64> = self.pieces.iter().filter(|p| p.asleep.as_ref().is_some_and(|a| a.shaken(w))).map(|p| p.id).collect();
+        let asleep_ids: std::collections::BTreeSet<u64> = self.pieces.iter().filter(|p| p.asleep.is_some()).map(|p| p.id).collect();
+        loop {
+            let more: Vec<u64> = self.pieces.iter().filter(|p| !wake.contains(&p.id)).filter(|p| p.asleep.as_ref().is_some_and(|a| a.leans.iter().any(|l| !asleep_ids.contains(l) || wake.contains(l)))).map(|p| p.id).collect();
+            if more.is_empty() { break }
+            self.chain_wakes += more.len() as u64;
+            wake.extend(more);
+        }
         for i in 0..self.pieces.len() {
-            let Some(a) = self.pieces[i].asleep.as_ref() else { continue };
-            if a.shaken(w) {
+            if self.pieces[i].asleep.is_none() { continue }
+            if wake.contains(&self.pieces[i].id) {
                 // What rests on it, up its chain, rests on something moving
                 // again: as when a piece is let go.
                 self.pieces[i].heat_blocked = false;
@@ -931,6 +1106,7 @@ impl Bodies {
                 let p = &mut self.pieces[i];
                 p.asleep = None;
                 p.still = 0;
+                p.rock = None;
                 p.turned_from = None;
                 self.physics.bodies[p.handle].set_body_type(RigidBodyType::Dynamic, true);
                 woke = true;
@@ -955,7 +1131,24 @@ impl Bodies {
             self.ground_changes += 1;
         }
         if woke || self.dirty { self.rebuild_physics(w); self.dirty = false; self.rebuilds += 1 }
+        // A light piece with a much heavier one resting on it (a cell of
+        // the heavy one's just above one of its own, within a cell across)
+        // gets the higher dominance group: toward that piece it acts as if
+        // infinitely heavy, so the solver doesn't press it into the ground
+        // under the heavy one's weight (#54: a 4-cell leg under a 32-cell
+        // piece went 40 mm into stone while awake). Derived from where the
+        // pieces lie each tick, so not state.
+        let maps: Vec<(f32, bool, Vec<[usize; 3]>)> = self.pieces.iter().map(|p| (p.mass, p.asleep.is_none(), cells_at(w, self.physics.bodies[p.handle].position(), &p.cells).into_iter().map(|c| c.0).collect())).collect();
+        for i in 0..self.pieces.len() {
+            if !maps[i].1 { continue }
+            let under_heavy = (0..maps.len()).any(|j| j != i && maps[j].0 >= DOMINANT_RATIO * maps[i].0 && maps[j].2.iter().any(|q| maps[i].2.iter().any(|r| q[2] == r[2] + 1 && (q[0] as i64 - r[0] as i64).abs() <= 1 && (q[1] as i64 - r[1] as i64).abs() <= 1)));
+            let g: i8 = if under_heavy { 1 } else { 0 };
+            let b = &mut self.physics.bodies[self.pieces[i].handle];
+            if b.dominance_group() != g { b.set_dominance_group(g) }
+            if under_heavy { self.dominant += 1 }
+        }
         for _ in 0..SUBSTEPS { self.physics.step() }
+        for i in 0..self.pieces.len() { self.push_out(w, i) }
         // A piece moving, coming to rest, sleeping or settling within a cell
         // of a settled piece takes away its resting pose (`RestPose`).
         if self.settled.iter().any(|r| r.rest.is_some()) {
@@ -972,8 +1165,10 @@ impl Bodies {
         // Every piece's collider boxes, by id (for the slip: see `presses_into`).
         let all_boxes: Vec<(u64, Vec<[crate::support::P3; 8]>)> = self.pieces.iter().map(|p| (p.id, piece_boxes(self.physics.bodies[p.handle].position(), &p.cells, false))).collect();
         let resting = self.sleeping_cells();
+        let pushed: Vec<bool> = self.pieces.iter().map(|p| p.asleep.is_none() && self.pushed_past_friction(p.handle)).collect();
         let mut settled = Vec::new();
         let mut slept_now = Vec::new();
+        let mut turned_now = Vec::new();
         for (i, p) in self.pieces.iter_mut().enumerate() {
             if p.asleep.is_some() { if heat_settle.contains(&i) { settled.push(i) } continue }
             let b = &self.physics.bodies[p.handle];
@@ -985,8 +1180,22 @@ impl Bodies {
             heat_cells(&mut p.cells, dgw - dke);
             p.gravity_work = gw;
             p.kinetic = ke;
-            let moving = b.linvel().length() > 0.05 || b.angvel().length() > 0.1;
-            p.still = if moving { 0 } else { p.still + 1 };
+            // Pushed sideways past what friction under it can hold, it isn't
+            // at rest however slowly it moves yet (`pushed_past_friction`).
+            let moving = b.linvel().length() > 0.05 || b.angvel().length() > 0.1 || pushed[i];
+            // Rocking in place: Rapier can keep a piece lying on two edges
+            // rocking for ever, never slow enough to be still (an L-shaped
+            // column, 0.6 rad/s at 2.5 Hz, its centre within 8 mm and its
+            // turn within 3 degrees peak to peak). Kept within ROCK_M and
+            // ROCK_TURN of where it was for ROCK_TICKS, it counts as still;
+            // anything else (pushed past friction included) starts the count
+            // again from where it is.
+            let (com, rot) = (b.center_of_mass(), *b.rotation());
+            let rocking = if pushed[i] { p.rock = Some((0, com, rot)); false } else { match p.rock {
+                Some((n, c, r)) if (com - c).length() <= ROCK_M && r.angle_between(rot) <= ROCK_TURN => { p.rock = Some((n + 1, c, r)); n + 1 >= ROCK_TICKS }
+                _ => { p.rock = Some((0, com, rot)); false }
+            } };
+            p.still = if moving && !rocking { 0 } else { p.still + 1 };
             if p.still >= SETTLE_TICKS || b.is_sleeping() {
                 // At rest with its centre of mass past a side: it has left the
                 // box (`settle` books it so).
@@ -1034,7 +1243,9 @@ impl Bodies {
                     b.set_angvel(Vector::ZERO, true);
                     p.tips += 1;
                     p.still = 0;
+                    p.rock = None;
                     self.tipped += 1;
+                    turned_now.push(i);
                     continue;
                 }
                 // Held, nearly square: into the grid.
@@ -1042,7 +1253,8 @@ impl Bodies {
                 // Held where it lies by the rule: asleep (see `Asleep`). Its
                 // motion becomes heat in its cells.
                 let map: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
-                { let d = depth_in_solid(w, &self.unheld, &pose, &p.cells, false); debug_assert!(!d.over_um(10_000), "a piece falls asleep {:.1} mm into the ground", d.um() / 1000.0); if d.over_um(1000) { self.slept_in_ground += 1 } self.max_sleep_depth_um = self.max_sleep_depth_um.max(d.um().round() as u64) }
+                { let d = depth_in_solid(w, &self.unheld, &pose, &p.cells, false); debug_assert!(!d.over_um(10_000), "a piece falls asleep {:.1} mm into the ground", d.um() / 1000.0); if d.over_um(1000) { self.slept_in_ground += 1 } self.max_sleep_depth_um = self.max_sleep_depth_um.max(d.um().round() as u64);
+                  let me = piece_boxes(&pose, &p.cells, false); let pd = all_boxes.iter().filter(|o| o.0 != p.id).map(|o| depth_among(&me, &o.1)).fold(crate::support::Depth::NONE, |a, b| if b > a { b } else { a }); self.max_sleep_pair_um = self.max_sleep_pair_um.max(pd.um().round() as u64); }
                 heat_cells(&mut p.cells, p.kinetic);
                 p.kinetic = 0;
                 p.asleep = Some(Asleep::new(w, map));
@@ -1052,7 +1264,16 @@ impl Bodies {
                 if !holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells, &others) { self.slept_unheld += 1 }
             }
         }
+        // What each piece that fell asleep this tick leans on, among all the
+        // sleeping pieces now (those asleep this tick included).
+        for &i in &slept_now {
+            let (id, map) = { let p = &self.pieces[i]; (p.id, p.asleep.as_ref().unwrap().map.clone()) };
+            let leans = self.leans_of(id, &map);
+            self.pieces[i].asleep.as_mut().unwrap().leans = leans;
+        }
         for i in slept_now { let mut piece = self.pieces.remove(i); self.rebody(&mut piece); self.pieces.insert(i, piece) }
+        // A tip or slip can turn a corner into the ground: out again.
+        for i in turned_now { self.push_out(w, i) }
         // Pieces at rest settle this step, one after another (in reverse
         // order of letting go), each around the cells the earlier ones took:
         // no physics step comes between, so none is left with ground inside it.
@@ -1753,6 +1974,13 @@ fn piece_boxes(pose: &Pose, piece: &[([i32; 3], Cell)], cells: bool) -> Vec<[cra
     let (size, inset) = if cells { ([CELL_M; 3], 0.0) } else { ([CELL_M - 2.0 * INSET / ext[0], CELL_M - 2.0 * INSET / ext[1], CELL_M], INSET) };
     let um = |p: Vector| [(p.x as f64 * 1e6).round() as i64, (p.y as f64 * 1e6).round() as i64, (p.z as f64 * 1e6).round() as i64];
     piece.iter().map(|(o, _)| core::array::from_fn(|k| um(*pose * Vector::new(inset + (o[0] as f32 + (k & 1) as f32) * size[0], inset + (o[1] as f32 + ((k >> 1) & 1) as f32) * size[1], (o[2] as f32 + ((k >> 2) & 1) as f32) * size[2])))).collect()
+}
+
+/// The deepest any of boxes `a` is in any of boxes `b` (exact).
+fn depth_among(a: &[[crate::support::P3; 8]], b: &[[crate::support::P3; 8]]) -> crate::support::Depth {
+    let mut worst = crate::support::Depth::NONE;
+    for x in a { for y in b { let (d, _) = crate::support::depth_between(x, y); if d > worst { worst = d } } }
+    worst
 }
 
 /// The deepest any of `boxes` reaches into cell `q` (exact).

@@ -65,6 +65,17 @@ fn deep_fire() -> Sim {
     sim
 }
 
+/// No sleeping piece more than 10 mm into anything, in every build (#54):
+/// the ground or another piece, as it fell asleep and as the scene ends
+/// (exact separating axes on the inset colliders).
+fn sleep_bound(sim: &Sim) {
+    let (now, what) = sim.bodies.deepest_asleep_um(&sim.world);
+    let (g, p) = (sim.bodies.max_sleep_depth_um, sim.bodies.max_sleep_pair_um);
+    assert!(now <= 10_000, "#54: a sleeping piece is {:.1} mm into something: {what}", now as f64 / 1000.0);
+    assert!(g <= 10_000, "#54: a piece fell asleep {:.1} mm into the ground", g as f64 / 1000.0);
+    assert!(p <= 10_000, "#54: a piece fell asleep {:.1} mm into another piece", p as f64 / 1000.0);
+}
+
 /// Steps `make()` with sleeping on and with every brick awake, side by side,
 /// and checks they agree every tick. Returns the most bricks asleep.
 fn same_as_awake(make: fn() -> Sim, ticks: u64, mut each: impl FnMut(u64, &mut Sim, &mut Sim)) -> usize {
@@ -86,6 +97,8 @@ fn same_as_awake(make: fn() -> Sim, ticks: u64, mut each: impl FnMut(u64, &mut S
         assert_eq!(off.world.sleep.asleep, 0);
         most = most.max(on.world.sleep.asleep);
     }
+    sleep_bound(&on);
+    sleep_bound(&off);
     most
 }
 

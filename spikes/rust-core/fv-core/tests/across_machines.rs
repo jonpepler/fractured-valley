@@ -68,7 +68,13 @@ const LOOSE: u64 = 0xee68_2399_9aa5_b261;
 // a narrow opening loses speed to an orifice loss, so the air around the
 // post moves a little differently and the landed hash's air differs; the
 // loose pieces and where the post lands don't.)
-const LANDED: u64 = 0xfee7_4a0e_02b1_32b7;
+// (Re-pinned for issue #54: Rapier splits a step at a piece's first
+// impact (CCD, 4 substeps), a light piece under a much heavier one
+// dominates it in the solver, and a moving piece left over 5 mm in the
+// ground is moved back out, so the pieces land on slightly different
+// paths and come to rest sooner (34 ticks, from 45); the loose pieces
+// don't change.)
+const LANDED: u64 = 0x88b2_e33a_c29c_6521;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {

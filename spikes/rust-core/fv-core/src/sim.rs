@@ -540,7 +540,7 @@ impl Sim {
             h.cell(c);
         }
         // Sleeping pieces' maps (none: the hash as it always was).
-        for p in self.bodies.pieces.iter() { if let Some(a) = p.asleep.as_ref() { h.u64(p.heat_blocked as u64); h.u64(p.id); h.u64(p.tips as u64); h.u64(p.gravity_work as u64); h.u64(p.start_z.to_bits() as u64); for q in &a.map { for v in q { h.u64(*v as u64) } } for (q, sub, m) in &a.support { for v in q { h.u64(*v as u64) } h.u64(*sub as u64); h.u64(*m as u64) } } }
+        for p in self.bodies.pieces.iter() { if let Some(a) = p.asleep.as_ref() { h.u64(p.heat_blocked as u64); h.u64(p.id); h.u64(p.tips as u64); h.u64(p.gravity_work as u64); h.u64(p.start_z.to_bits() as u64); for q in &a.map { for v in q { h.u64(*v as u64) } } for (q, sub, m) in &a.support { for v in q { h.u64(*v as u64) } h.u64(*sub as u64); h.u64(*m as u64) } h.u64(a.leans.len() as u64); for l in &a.leans { h.u64(*l) } } }
         // Cells the structure check found nothing holds (none: the hash as
         // it always was).
         if !self.bodies.unheld.is_empty() { h.u64(self.bodies.unheld.len() as u64) }
