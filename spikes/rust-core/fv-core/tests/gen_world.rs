@@ -899,3 +899,40 @@ fn a_burnt_refined_patch_has_one_background() {
     assert!(burnt > 0 && changed > 0, "nothing burnt ({burnt} µg; {changed} backgrounds changed)");
     eprintln!("burning patch: {:.1} g of fuel burnt in 200 ticks; {steps} coarse steps, {cells_checked} refined coarse cells' backgrounds checked as their cells', {changed} of them changed by the burning", burnt as f64 / 1e6);
 }
+
+/// Kept 40 cm ground in a generated world, at the climate's ground
+/// temperature, under background air at the lapse rate's: their steady
+/// exchange is the climate's own and isn't counted, as at the 40 cm faces.
+/// Quiet ground under an overcast night sky (cloud at the air's
+/// temperature) with no breeze, round a held patch, 600 ticks (100 coarse
+/// steps), seed 11, both sites: the coarse air over open ground stays
+/// within 160 mK of its background. Measured on flat ground: 178 mK before
+/// issue #51 (no kept-solid heat path), 146 mK with it but without the
+/// background subtraction, 148 mK with both (sloped: 135 mK). The drift is
+/// older than #51 and mostly not the kept solids'; this bound keeps it from
+/// growing.
+#[test]
+fn quiet_kept_ground_keeps_the_coarse_air_near_its_background() {
+    let g = Generator::new(11, GenParams::default());
+    let (corner, size, sites) = patch_sites(&g);
+    for (name, f) in sites {
+        let (mut sim, _) = held_patch(&g, corner, size, f);
+        sim.sky = Sky { clear: false, ..Sky::NIGHT };
+        sim.flow.wind_mean = [0, 0];
+        let mut worst = 0i64;
+        for t in 0..600 {
+            sim.step();
+            if t % 60 == 59 { check(&sim, t) }
+            let l = sim.levels.as_ref().unwrap();
+            let bg = &l.gen.as_ref().unwrap().bg;
+            for c in 0..l.coarse.len() {
+                if l.covered(c) || bg[c][1] < 50_000_000 { continue } // open air only
+                let now = fv_core::levels::coarse_side(&l.coarse[c], 0, true, 0, sim.world.ambient).t;
+                let was = fv_core::levels::coarse_side(&bg[c], 0, true, 0, sim.world.ambient).t;
+                worst = worst.max((now - was).abs());
+            }
+        }
+        eprintln!("quiet kept ground, {name}: coarse air up to {worst} mK off its background over 600 ticks");
+        assert!(worst <= 160, "{name}: the coarse air drifts {worst} mK off its background");
+    }
+}

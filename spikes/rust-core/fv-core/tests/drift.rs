@@ -196,6 +196,74 @@ fn a_window_whose_edge_falls_in_a_closed_room_leaves_its_air_sheltered() {
     assert!(outside.iter().any(|&d| d == 0), "the air outside the room is exposed");
 }
 
+/// The gas (µg) the closed room holds: its 40 cm cells x 4..=11, y 2..=5,
+/// z 1..=5 (10 cm cells x 16..47, y 8..23, z 4..23: its air, walls, roof
+/// and the floor's top layer), counted as the world holds it: at 10 cm its
+/// cells; on two levels its coarse cells the fine level doesn't cover and
+/// the fine level's cells (not the coarse bricks' ghosts). Read between
+/// coarse steps, when nothing is owed between the levels.
+fn room_gas(sim: &Sim) -> i64 {
+    let gas = |c: &Cell| c.gas.iter().map(|m| m.0).sum::<i64>();
+    let inside = |x: usize, y: usize, z: usize| (16..=47).contains(&x) && (8..=23).contains(&y) && (4..=23).contains(&z);
+    let w = &sim.world;
+    let Some(lv) = sim.levels.as_deref() else {
+        return (4..=23).flat_map(|z| (8..=23).flat_map(move |y| (16..=47).map(move |x| (x, y, z)))).map(|(x, y, z)| gas(&w.get(x, y, z))).sum();
+    };
+    assert_eq!(lv.sub, 0, "between coarse steps");
+    let mut m = 0i64;
+    for c in 0..lv.coarse.len() {
+        let c3 = lv.cxyz(c);
+        if !lv.covered(c) && inside(c3[0] * R, c3[1] * R, c3[2] * R) { m += lv.coarse[c][..GASES].iter().sum::<i64>() }
+    }
+    for b in 0..w.bricks() {
+        if lv.is_coarse_key(w.index.keys[b]) { continue }
+        let (ox, oy, oz) = w.brick_origin(b);
+        for l in 0..fv_core::world::BRICK_CELLS {
+            let (lx, ly, lz) = World::local_xyz(l);
+            let (x, y, z) = (ox + lx, oy + ly, oz + lz);
+            if inside(x, y, z) { m += gas(&w.get(x, y, z)) }
+        }
+    }
+    m
+}
+
+/// A closed room in the wind on a sparse pool, with a window inside it
+/// (10 cm cells x 24..31, y 8..23, z 8..15, its side walls' middles) and
+/// the rest of the room and the air outside on the coarse level: no gas
+/// passes its walls, to the microgram, at every coarse step over 150 ticks
+/// (issue #51: the coarse faces pushed and mixed air through a wall of
+/// solid children, as if the face were open, and the room gained 0.13 %).
+/// The air in the window stays as still as the whole box's (at rest there):
+/// within 0.5 mm/s (the roof's cooling to the night sky, given to the 40 cm
+/// cells' air, once drew air to the room's top and stirred it at 3 mm/s).
+#[test]
+fn a_closed_room_on_a_sparse_pool_keeps_its_gas_exactly() {
+    let mut sim = room(Door::None, false);
+    let coarse: Vec<bool> = sim.world.index.keys.iter().map(|k| !(k[0] == 3 && (1..=2).contains(&k[1]) && k[2] == 1)).collect();
+    sim.enable_levels(Params { sparse: true, regrid_every: 0, ..Params::default() }, &coarse);
+    let m0 = room_gas(&sim);
+    let mut gains = Vec::new();
+    for t in 1..=150u64 {
+        sim.step();
+        if sim.levels.as_ref().unwrap().sub == 0 { gains.push((t, room_gas(&sim) - m0)) }
+    }
+    eprintln!("closed room on a sparse pool: {} µg of gas, gained {:?} µg at ticks {:?}", m0, gains.iter().map(|g| g.1).filter(|&g| g != 0).collect::<Vec<_>>(), gains.iter().filter(|g| g.1 != 0).map(|g| g.0).collect::<Vec<_>>());
+    assert!(gains.iter().all(|g| g.1 == 0), "the room's gas changed: {gains:?}");
+    assert_eq!(sim.mass_gap(), 0);
+    // The window's air inside the room (10 cm cells x 25..38, y 10..21,
+    // z 9..14), as still as the whole box's.
+    let cv = fv_core::transport::CellVelocity::new(&sim.world, &sim.flow);
+    let f = |x: i64, y: i64, z: i64, a: usize| fv_core::transport::FaceVelocity::face(&cv, x, y, z, a);
+    let (mut sum, mut n) = (0f64, 0f64);
+    for z in 9..15i64 { for y in 10..22i64 { for x in 25..39i64 {
+        let c = |a: usize| { let mut q = [x, y, z]; q[a] -= 1; (f(x, y, z, a) + f(q[0], q[1], q[2], a)) as f64 / 2.0 };
+        sum += (c(0).powi(2) + c(1).powi(2) + c(2).powi(2)).sqrt();
+        n += 1.0;
+    }}}
+    eprintln!("closed room on a sparse pool: the window's air in the room at {:.2} mm/s", sum / n);
+    assert!(sum / n <= 0.5, "the closed room's air moves at {:.2} mm/s", sum / n);
+}
+
 /// Mean air speed (mm/s) over the last 50 of 150 ticks in the room's cells
 /// `inside(x, y)` picks: at 10 cm from the faces carrying uses (the cells
 /// inside the walls), on the coarse level from the coarse flow's faces of

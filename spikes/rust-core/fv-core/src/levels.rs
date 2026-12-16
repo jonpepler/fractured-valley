@@ -821,16 +821,20 @@ pub fn coarse_side(f: &Fields, room: i64, permeable: bool, drag: i64, ambient: T
 /// marks the box's surroundings on the upper or lower side (−1 / +1, 0: none),
 /// which gives as a large reservoir does. `open16`: the face's 10 cm faces
 /// air is carried through (both children across it open), of `FACE16`:
-/// mixing and carrying go through those; `flow`: what it carries, velocity
-/// × open 10 cm faces (`Levels::gas_flows`).
+/// mixing and carrying go through those; `gas16`: its 10 cm faces through
+/// which the two cells' gas meets (`Levels::cell_faces_pores`: open
+/// children, or a ground cell's pores): with none, the face is closed and
+/// no gas mixes or pushes across it (a wall of solid children between a
+/// room's air and the air outside). `flow`: what it carries,
+/// velocity × open 10 cm faces (`Levels::gas_flows`).
 #[allow(clippy::too_many_arguments)]
-pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis: usize, open16: i64, flow: i64, total_lo: u64, total_hi: u64, outside: i64, ambient: Temperature, gen: bool) -> Flux {
+pub fn coarse_face(lo: &Fields, a: &CSide, hi: &Fields, b: &CSide, u: i64, axis: usize, open16: i64, gas16: i64, flow: i64, total_lo: u64, total_hi: u64, outside: i64, ambient: Temperature, gen: bool) -> Flux {
     let mut f = Flux::default();
     // Conduction through the gas: two half-cells of 2·k·L in series is k·L.
     let g = AIR_CONDUCTIVITY * COARSE_MM;
     let linear = ((Conductance(g) * (Temperature(a.t) - Temperature(b.t))) * COARSE_DT).0;
     f.energy = Energy(conducted(linear, g, a.cap, b.cap));
-    if a.room > 0 && b.room > 0 {
+    if a.room > 0 && b.room > 0 && gas16 > 0 {
         // Mixing: still-air exchange grows with the edge, turbulent with the
         // face, both over four fine ticks; counted in thousandths of a cell.
         let ch = churn(a.t.max(b.t), ambient.0);
@@ -1042,7 +1046,22 @@ struct Geo { room: i64, permeable: bool, drag: i64, fuel: bool,
     /// Which children air is carried through (bit `k` for child `k`, as
     /// `kid_xyz` numbers them): the flows' open faces are counted from these
     /// (derived from the kept solids, as the rest).
-    open: u64 }
+    open: u64,
+    /// Which children have any room for gas (open air or a solid's pores):
+    /// gas mixes and pushes across a coarse face only between two of these.
+    pores: u64 }
+
+/// A transfer `q` stopped at `limit`, what brings the two sides to their
+/// shared temperature: none where the limit is the other way (rounding at
+/// the shared temperature), else the smaller.
+fn toward(q: Energy, limit: Energy) -> Energy {
+    if q.0 == 0 || (q.0 > 0) != (limit.0 > 0) { return Energy::ZERO }
+    if q.0.abs() > limit.0.abs() { limit } else { q }
+}
+
+/// The kept solids' surface heat transfer to the coarse air beside them, per
+/// open 10 cm face: 10 W/(m²·K) (still air), as µW/K.
+const KEPT_H: i64 = 10 * FACE_MM2;
 
 /// Each field's budget for the fine level's pulls over a coarse step, and
 /// what the coarse faces may take, of 16ths of the old content.
@@ -1093,7 +1112,7 @@ impl Levels {
     /// A coarse cell's [`Geo`] from its children's cells (resident).
     fn geo_of(&self, w: &World, c: usize) -> Geo {
         let subs = &w.subs;
-        let (mut room, mut permeable, mut drag, mut fuel, mut open) = (0i64, true, 0i64, false, 0u64);
+        let (mut room, mut permeable, mut drag, mut fuel, mut open, mut pores) = (0i64, true, 0i64, false, 0u64, 0u64);
         let c3 = self.cxyz(c);
         for k in 0..KIDS {
             let g = kid_xyz(c3, k);
@@ -1101,10 +1120,11 @@ impl Levels {
             room += cell.gas_volume_ml(subs);
             permeable &= cell.permeable(subs);
             open |= (transport::carries(cell, subs) as u64) << k;
+            pores |= ((cell.gas_volume_ml(subs) > 0) as u64) << k;
             drag += crate::flow::bed_drag(cell, subs);
             fuel |= cell.solid[VOLATILE].0 > 0 || cell.solid[CHAR].0 > 0;
         }
-        Geo { room, permeable, drag: drag / KIDS as i64, fuel, open }
+        Geo { room, permeable, drag: drag / KIDS as i64, fuel, open, pores }
     }
 
     /// Level brick `g`'s key (a whole box's are numbered over the box, x fastest).
@@ -1342,18 +1362,22 @@ impl Levels {
         }).collect()
     }
 
-    /// The children of coarse cell `c3` air is carried through (bit `k` for
-    /// child `k`), from the world's cells.
-    fn kid_mask(w: &World, c3: [usize; 3]) -> u64 {
-        (0..KIDS).fold(0u64, |m, k| { let g = kid_xyz(c3, k); m | (transport::carries(w.get(g[0], g[1], g[2]), &w.subs) as u64) << k })
+    /// The children of coarse cell `c3` air is carried through, and those
+    /// with any room for gas (bit `k` for child `k`), from the world's cells.
+    fn kid_masks(w: &World, c3: [usize; 3]) -> (u64, u64) {
+        (0..KIDS).fold((0u64, 0u64), |(m, p), k| {
+            let g = kid_xyz(c3, k);
+            let cell = w.get(g[0], g[1], g[2]);
+            (m | (transport::carries(cell, &w.subs) as u64) << k, p | ((cell.gas_volume_ml(&w.subs) > 0) as u64) << k)
+        })
     }
 
-    /// Coarse cell `c`'s open children: from its kept solids where the
-    /// pool holds it coarse (or a generated world's), else its 10 cm cells.
-    /// Both read the same 10 cm solids.
-    fn kid_open(&self, w: &World, c: usize) -> u64 {
-        if self.gen.is_some() || (self.p.sparse && !self.covered(c)) { return self.geo[c].open }
-        Levels::kid_mask(w, self.cxyz(c))
+    /// Coarse cell `c`'s open children and those with room for gas: from
+    /// its kept solids where the pool holds it coarse (or a generated
+    /// world's), else its 10 cm cells. Both read the same 10 cm solids.
+    fn kid_open(&self, w: &World, c: usize) -> (u64, u64) {
+        if self.gen.is_some() || (self.p.sparse && !self.covered(c)) { let g = &self.geo[c]; return (g.open, g.pores) }
+        Levels::kid_masks(w, self.cxyz(c))
     }
 
     /// Each coarse cell's open children (`kid_open`) and, for each of its
@@ -1361,12 +1385,30 @@ impl Levels {
     /// is carried through, of `FACE16`: both children open; at the box's
     /// sides and top, its own child open; none through the floor or to a
     /// brick the levels don't cover (still background air, closed).
-    pub fn cell_faces(&self, w: &World) -> (Vec<u64>, Vec<[i64; 6]>) {
+    pub fn cell_faces(&self, w: &World) -> (Vec<u64>, Vec<[i64; 6]>) { let (m, f, _) = self.cell_faces_pores(w); (m, f) }
+
+    /// [`Levels::cell_faces`], and each face's 10 cm faces through which the
+    /// two cells' gas meets (`gas16`): both children hold their cell's gas,
+    /// that is, are open where the cell has open air, or have pores where
+    /// it has none (ground); at the box's sides and top, its own child.
+    /// Gas mixes and pushes across a coarse face only through these. A
+    /// solid child of a cell with open air (a wall at the cell's side) holds
+    /// little gas behind solid at 10 cm, not the cell's open air: through a
+    /// wall the fine level trades only a seep, a room's coarse cell none.
+    fn cell_faces_pores(&self, w: &World) -> (Vec<u64>, Vec<[i64; 6]>, Vec<[i64; 6]>) {
+        let (masks, body): (Vec<u64>, Vec<u64>) = (0..self.coarse.len()).map(|c| { let (o, p) = self.kid_open(w, c); (o, if o != 0 { o } else { p }) }).unzip();
+        let faces = self.face_counts(&masks);
+        let gas16 = self.face_counts(&body);
+        (masks, faces, gas16)
+    }
+
+    /// For each coarse cell's faces, the 10 cm faces whose two children are
+    /// both in `masks` (at the box's sides and top, its own child).
+    fn face_counts(&self, masks: &[u64]) -> Vec<[i64; 6]> {
         let n = self.coarse.len();
-        let masks: Vec<u64> = (0..n).map(|c| self.kid_open(w, c)).collect();
         let nc = self.nc;
         let bit = |l: [usize; 3]| l[0] + l[1] * R + l[2] * R * R;
-        let faces = (0..n).map(|c| {
+        (0..n).map(|c| {
             let c3 = self.cxyz(c);
             let mut f = [0i64; 6];
             if masks[c] == 0 { return f }
@@ -1391,8 +1433,7 @@ impl Levels {
                 f[axis * 2 + (dir > 0) as usize] = cnt;
             }}
             f
-        }).collect();
-        (masks, faces)
+        }).collect()
     }
 
     /// The coarse flow's open area: per level brick (an 80 cm block), each
@@ -1616,10 +1657,10 @@ impl Levels {
             sides[c].excess /= open.max(1);
         }
         let bg = self.gen.as_ref().map(|g| (&bg_sides[..], &g.bg[..]));
-        let (masks, faces16) = self.cell_faces(w);
+        let (masks, faces16, gas16) = self.cell_faces_pores(w);
         let (area, cell_air) = self.flow_areas_from(&masks, &faces16);
         self.flow.step(&sides, &self.coarse, bg, &area, &cell_air, w.ambient, w.seed, w.tick, fine.wind_mean);
-        self.coarse_fluxes(w, &sides, &bg_sides, &masks, &faces16);
+        self.coarse_fluxes(w, &sides, &bg_sides, &masks, &faces16, &gas16);
         let _ = n;
         self.write_ghosts(w, &sides);
     }
@@ -1661,7 +1702,7 @@ impl Levels {
     /// two uncovered coarse cells and between an uncovered cell and the
     /// outside; limited so each cell keeps ≥ 1/8 of each gas (9/16 beside
     /// the fine level).
-    fn coarse_fluxes(&mut self, w: &World, sides: &[CSide], bg_sides: &[CSide], masks: &[u64], faces16: &[[i64; 6]]) {
+    fn coarse_fluxes(&mut self, w: &World, sides: &[CSide], bg_sides: &[CSide], masks: &[u64], faces16: &[[i64; 6]], gas16: &[[i64; 6]]) {
         let n = self.coarse.len();
         let nc = self.nc;
         let amb = w.ambient;
@@ -1719,19 +1760,20 @@ impl Levels {
                     let inside = q.iter().zip(nc).all(|(&v, m)| v >= 0 && (v as usize) < m);
                     let u = face_u(c, axis, dir);
                     let a16 = open16(c, axis, dir);
+                    let g16 = gas16[c][axis * 2 + (dir > 0) as usize];
                     let fl = flow_of(c, c3, axis, dir);
                     if inside {
                         if dir < 0 { continue } // each inside face once, from its lower cell
                         // A brick the levels don't cover: still background air, closed.
                         let Some(nn) = self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize) else { continue };
                         if self.covered(nn) { continue } // the fine level's
-                        let mut f = coarse_face(&self.coarse[c], &sides[c], &self.coarse[nn], &sides[nn], u, axis, a16, fl, total[c], total[nn], 0, amb, gen);
+                        let mut f = coarse_face(&self.coarse[c], &sides[c], &self.coarse[nn], &sides[nn], u, axis, a16, g16, fl, total[c], total[nn], 0, amb, gen);
                         // A generated world: what the face would move between
                         // the two cells' background air is the climate's own
                         // steady exchange (moist ground's vapour, the lapse
                         // rate), not counted: background air stays background.
                         if let Some(g) = self.gen.as_ref() {
-                            let b = coarse_face(&g.bg[c], &bg_sides[c], &g.bg[nn], &bg_sides[nn], u, axis, a16, fl, total[c], total[nn], 0, amb, gen);
+                            let b = coarse_face(&g.bg[c], &bg_sides[c], &g.bg[nn], &bg_sides[nn], u, axis, a16, g16, fl, total[c], total[nn], 0, amb, gen);
                             for k in 0..GASES { f.gas[k] -= b.gas[k] }
                             f.energy -= b.energy;
                             f.carried -= b.carried;
@@ -1742,12 +1784,12 @@ impl Levels {
                         let floor = axis == 2 && dir < 0;
                         let top = axis == 2 && dir > 0;
                         if floor || (!top && a16 == 0) { continue }
-                        let mut f = if dir > 0 { coarse_face(&self.coarse[c], &sides[c], &outside, &out_side, u, axis, a16, fl, total[c], 0, 1, amb, gen) } else { coarse_face(&outside, &out_side, &self.coarse[c], &sides[c], u, axis, a16, fl, 0, total[c], -1, amb, gen) };
+                        let mut f = if dir > 0 { coarse_face(&self.coarse[c], &sides[c], &outside, &out_side, u, axis, a16, g16, fl, total[c], 0, 1, amb, gen) } else { coarse_face(&outside, &out_side, &self.coarse[c], &sides[c], u, axis, a16, g16, fl, 0, total[c], -1, amb, gen) };
                         // A generated world: beyond the box is more of the
                         // world, at the background; its steady exchange with
                         // the cell's background air isn't counted either.
                         if let Some(g) = self.gen.as_ref() {
-                            let b = if dir > 0 { coarse_face(&g.bg[c], &bg_sides[c], &outside, &out_side, u, axis, a16, fl, total[c], 0, 1, amb, gen) } else { coarse_face(&outside, &out_side, &g.bg[c], &bg_sides[c], u, axis, a16, fl, 0, total[c], -1, amb, gen) };
+                            let b = if dir > 0 { coarse_face(&g.bg[c], &bg_sides[c], &outside, &out_side, u, axis, a16, g16, fl, total[c], 0, 1, amb, gen) } else { coarse_face(&outside, &out_side, &g.bg[c], &bg_sides[c], u, axis, a16, g16, fl, 0, total[c], -1, amb, gen) };
                             for k in 0..GASES { f.gas[k] -= b.gas[k] }
                             f.energy -= b.energy;
                             f.carried -= b.carried;
@@ -1859,6 +1901,29 @@ impl Levels {
     pub fn diffuse(&mut self, w: &mut World, vel: &dyn FaceVelocity) {
         let mut p = transport::prepare(w, vel);
         if !self.edges.is_empty() {
+            // Gas crosses the edge only between the two sides' gas: a cell
+            // holds its 40 cm cell's gas where it is open and the 40 cm cell
+            // has open air, or has pores and the 40 cm cell has none (ground),
+            // as the coarse faces (`cell_faces_pores`). A wall's solid cell
+            // beside a room's air, fine or ghost, trades heat across the edge
+            // but no gas: the ghost's air is the coarse cell's, not the
+            // wall's other side. (The limiter of the cells on such a face is
+            // worked out again without it.)
+            let mut has_air = vec![0u8; self.coarse.len()];
+            let mut redo: std::collections::BTreeSet<(usize, [usize; 3])> = Default::default();
+            for e in &self.edges {
+                let fxyz = [e.x as usize, e.y as usize, e.z as usize];
+                let mut gxyz = fxyz;
+                gxyz[e.axis as usize] = (gxyz[e.axis as usize] as i64 + e.dir as i64) as usize;
+                if self.holds_gas(w, &mut has_air, e.fine as usize, fxyz) && self.holds_gas(w, &mut has_air, e.ghost as usize, gxyz) { continue }
+                let Some(f) = p.faces.get_mut(w, e.fine as usize, fxyz[0], fxyz[1], fxyz[2], e.axis as usize, e.dir as i64) else { continue };
+                if f.gas.iter().all(|m| m.0 == 0) && f.carried.0 == 0 { continue }
+                f.gas = [Mass::ZERO; GASES];
+                f.carried = Energy::ZERO;
+                redo.insert((e.fine as usize, fxyz));
+                redo.insert((e.ghost as usize, gxyz));
+            }
+            for (i, q) in redo { p.limits[i] = transport::gas_limit(w, &p.faces, i, q[0], q[1], q[2]) }
             // Tighten each ghost's limiter to what its coarse cell has left.
             let mut gross: std::collections::BTreeMap<u32, ([i64; GASES], u32)> = Default::default();
             for e in &self.edges {
@@ -1884,11 +1949,14 @@ impl Levels {
             scale_gas(&mut f, p.limits[e.fine as usize].min(p.limits[e.ghost as usize]));
             let mut d = Cell::default();
             transport::apply(&mut d, &p.sides[e.ghost as usize], &f, e.dir as i64);
-            if self.gen.is_some() && (d.solid_energy.0 != 0 || d.skin.0 != 0) {
-                // A generated world: heat conducted through a ghost's solid
-                // goes to the ring cell's own solid (its kept solid, which
-                // is resident), not to the coarse air: ground without pores
-                // has no air to take it from.
+            if (d.solid_energy.0 != 0 || d.skin.0 != 0) && (self.gen.is_some() || w.cells[e.ghost as usize].opaque(&w.subs)) {
+                // Heat conducted through a ghost's solid goes to the ghost's
+                // own solid (its kept solid, which is resident), not to the
+                // coarse air: ground without pores has no air to take it
+                // from, and a wall's heat is the wall's (issue #51). On a
+                // generated world every ghost keeps it, as before #51;
+                // elsewhere only an opaque solid (as in `window_back`): one
+                // air blows through gives it to the coarse air.
                 let g = e.ghost as usize;
                 for c in [&mut w.cells[g], &mut w.next[g]] { c.solid_energy += d.solid_energy; c.skin += d.skin }
                 d.solid_energy = Energy::ZERO;
@@ -1896,6 +1964,17 @@ impl Levels {
             }
             self.book(e.c as usize, &d);
         }
+    }
+
+    /// Whether cell `i` at `xyz` holds its 40 cm cell's gas, for the edge's
+    /// diffusion: open, where the 40 cm cell has open air; with pores, where
+    /// it has none. `has_air`: each 40 cm cell's answer, once worked out
+    /// (0: not yet, 1: no open air, 2: open air).
+    fn holds_gas(&self, w: &World, has_air: &mut [u8], i: usize, xyz: [usize; 3]) -> bool {
+        let c = self.coarse_of(xyz[0], xyz[1], xyz[2]);
+        if has_air[c] == 0 { has_air[c] = 1 + (Levels::kid_masks(w, self.cxyz(c)).0 != 0) as u8 }
+        let cell = &w.cells[i];
+        if has_air[c] == 2 { transport::carries(cell, &w.subs) } else { cell.gas_volume_ml(&w.subs) > 0 }
     }
 
     /// Carrying with the level edge (as `transport::advect`).
@@ -1954,8 +2033,8 @@ impl Levels {
     }
 
     /// After radiation (which runs over every brick, the ghosts as cells):
-    /// whatever it changed in a coarse brick goes to the register's energy,
-    /// and the ghost cells are put back.
+    /// what it changed in a coarse brick's kept solids stays there, the
+    /// rest goes to the register's energy, and the ghosts' air is put back.
     pub fn after_radiation(&mut self, w: &mut World) {
         for (s, &b) in self.coarse_list.iter().enumerate() {
             for l in 0..BRICK_CELLS {
@@ -1963,6 +2042,22 @@ impl Levels {
                 let was = self.saved[s * BRICK_CELLS + l];
                 let now = w.cells[i];
                 debug_assert_eq!((now.gas, now.water, now.solid), (was.gas, was.water, was.solid), "radiation moved mass in a coarse brick");
+                let mut was = was;
+                // The kept solid keeps its own change (a roof cooling to the
+                // night sky cools the roof, not the 40 cm cell's air, whose
+                // heat capacity is about a hundredth of the stone's; given
+                // to the air, a closed room's top drew air and stirred it,
+                // issue #51); the rest goes to the coarse cell. Only an
+                // opaque solid: one air blows through (grass, leaves,
+                // kindling) trades with its own air at 10 cm, so its change
+                // goes to the coarse air as before (`kept_heat` trades only
+                // opaque solids).
+                if now.opaque(&w.subs) {
+                    let (ds, dk) = (now.solid_energy.0 - was.solid_energy.0, now.skin.0 - was.skin.0);
+                    was.solid_energy.0 += ds;
+                    was.skin.0 += dk;
+                }
+                self.saved[s * BRICK_CELLS + l] = was;
                 let d = (now.thermal().0 + now.nuclear.0) - (was.thermal().0 + was.nuclear.0);
                 if d != 0 {
                     let (ox, oy, oz) = w.brick_origin(b);
@@ -2082,6 +2177,132 @@ impl Levels {
         column
     }
 
+    /// Heat between the kept solids of the coarse bricks with cells and
+    /// the coarse air, once a coarse step: what radiation and the edge give
+    /// a kept solid stays in it (`after_radiation`, `Levels::window_back`),
+    /// so it must reach the air too, as a 10 cm solid's does, or ground in
+    /// the sun warms without end.
+    /// - Neighbouring kept solids (both opaque) conduct as at 10 cm, by
+    ///   `transport::diffuse_face`'s conduction (the solid-share-weighted
+    ///   conductivity, two half cells in series), over the coarse step; so
+    ///   the ground's top shares the sun's heat with the ground below.
+    /// - Each kept solid's surface layer trades with its core as at 10 cm.
+    /// - Through each of its faces to an open cell, its surface trades with
+    ///   the air of that open cell's 40 cm cell (not its own, which may be
+    ///   all ground) at `KEPT_H`.
+    /// Only opaque solids: one air blows through trades with its own air,
+    /// and radiation's change to it goes to the coarse air. Faces on the
+    /// box's edge trade nothing. On a sparse pool, a face to a brick that
+    /// isn't resident trades nothing either, so the result equals the whole
+    /// box's only when every brick it touches is resident.
+    /// Each transfer stops at the two sides' shared temperature. Exact
+    /// (energy moves between stores the books count: a resident coarse
+    /// brick's solids and the coarse cells' air), integer, in brick order.
+    fn kept_heat(&mut self, w: &mut World) {
+        let subs = w.subs.clone();
+        let dims = [w.nx, w.ny, w.nz];
+        let bg_ground = w.gen.as_ref().map(|g| g.gen.params().climate.ground);
+        let kept = |lv: &Levels, w: &World, j: usize| lv.is_coarse[lv.g_of(w, j / BRICK_CELLS)];
+        // Core to core, each face once (from its lower cell).
+        for b in 0..w.bricks() {
+            if !self.is_coarse[self.g_of(w, b)] { continue }
+            let (ox, oy, oz) = w.brick_origin(b);
+            for l in 0..BRICK_CELLS {
+                let i = b * BRICK_CELLS + l;
+                let a = w.cells[i];
+                if !a.has_solid() || a.permeable(&subs) || a.core_capacity(&subs).0 <= 0 { continue }
+                let (lx, ly, lz) = World::local_xyz(l);
+                let p = [ox + lx, oy + ly, oz + lz];
+                for axis in 0..3 {
+                    // As it is now (after its transfers along earlier axes).
+                    let a = w.cells[i];
+                    let sa = transport::side(&a, &subs, w.ambient);
+                    if p[axis] + 1 >= dims[axis] { continue }
+                    let mut q = p;
+                    q[axis] += 1;
+                    let Some(j) = w.try_idx(q[0], q[1], q[2]) else { continue };
+                    if !kept(self, w, j) { continue }
+                    let n = w.cells[j];
+                    if !n.has_solid() || n.permeable(&subs) || n.core_capacity(&subs).0 <= 0 { continue }
+                    let sn = transport::side(&n, &subs, w.ambient);
+                    // The 10 cm face's conduction, from a to n, over the coarse step.
+                    let f = transport::diffuse_face(&a, &sa, &n, &sn, 0, axis);
+                    let e = Energy(f.energy.0 * SUBCYCLE as i64);
+                    let (ca, cn) = (a.core_capacity(&subs), n.core_capacity(&subs));
+                    let shared = (a.solid_energy + n.solid_energy) / (ca + cn);
+                    let e = toward(e, a.solid_energy - ca * shared);
+                    if e.0 == 0 { continue }
+                    for (k, d) in [(i, -e.0), (j, e.0)] {
+                        w.cells[k].solid_energy.0 += d;
+                        w.next[k].solid_energy.0 += d;
+                    }
+                }
+            }
+        }
+        for b in 0..w.bricks() {
+            if !self.is_coarse[self.g_of(w, b)] { continue }
+            let (ox, oy, oz) = w.brick_origin(b);
+            for l in 0..BRICK_CELLS {
+                let i = b * BRICK_CELLS + l;
+                // Opaque solids only: one air blows through trades with
+                // its own air (and its radiation change goes to the coarse
+                // air, `after_radiation`).
+                if !w.cells[i].has_solid() || !w.cells[i].opaque(&subs) || w.cells[i].solid_capacity(&subs).0 <= 0 { continue }
+                let (lx, ly, lz) = World::local_xyz(l);
+                let p = [ox + lx, oy + ly, oz + lz];
+                let mut c = w.cells[i];
+                // The surface layer and the core.
+                let (ck, cc) = (c.skin_capacity(&subs), c.core_capacity(&subs));
+                let surface = ck.0 > 0 && c.opaque(&subs);
+                if surface && cc.0 > 0 {
+                    let g = Conductance(subs[c.substance as usize].conductivity * 2 * CELL_MM);
+                    let q = (g * (c.surface_temperature(&subs) - c.solid_temperature(&subs))) * COARSE_DT;
+                    let shared = (c.skin + c.solid_energy) / (ck + cc);
+                    let q = toward(q, c.skin - ck * shared);
+                    c.solid_energy += q;
+                    c.skin -= q;
+                }
+                // Through each face to an open cell, with that cell's coarse air.
+                for axis in 0..3 { for dir in [-1i64, 1] {
+                    let v = p[axis] as i64 + dir;
+                    if v < 0 || v >= dims[axis] as i64 { continue }
+                    let mut q = p;
+                    q[axis] = v as usize;
+                    if !transport::carries(w.get(q[0], q[1], q[2]), &subs) { continue }
+                    // An open cell of a refined brick: the edge's (`Levels::diffuse`).
+                    if let Some(j) = w.try_idx(q[0], q[1], q[2]) { if !kept(self, w, j) { continue } }
+                    let Some(cell) = self.cidx_opt(q[0] / R, q[1] / R, q[2] / R) else { continue };
+                    if self.covered(cell) { continue }
+                    let f = &self.coarse[cell];
+                    let side = coarse_side(f, 0, true, 0, w.ambient);
+                    if side.cap <= 0 { continue }
+                    let (cs, ts, held) = if surface { (ck, c.surface_temperature(&subs), c.skin) } else { (c.solid_capacity(&subs), c.solid_temperature(&subs), c.solid_energy) };
+                    let cg = HeatCapacity(side.cap);
+                    let latent = (Mass(f[Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0;
+                    let air = Energy(f[ENERGY] - latent);
+                    // Into the solid, from the air.
+                    let mut e = (Conductance(KEPT_H) * (Temperature(side.t) - ts)) * COARSE_DT;
+                    // A generated world: what quiet ground (at the climate's
+                    // ground temperature) would trade with the cell's
+                    // background air (the lapse rate's) is the climate's own
+                    // steady exchange, not counted, as at the 40 cm faces:
+                    // background ground stays background.
+                    if let (Some(g), Some(ground)) = (self.gen.as_ref(), bg_ground) {
+                        let b = coarse_side(&g.bg[cell], 0, true, 0, w.ambient);
+                        if b.cap > 0 { e -= (Conductance(KEPT_H) * (Temperature(b.t) - ground)) * COARSE_DT }
+                    }
+                    let shared = (air + held) / (cs + cg);
+                    let e = toward(e, air - cg * shared);
+                    if e.0 == 0 { continue }
+                    if surface { c.skin += e } else { c.solid_energy += e }
+                    self.coarse[cell][ENERGY] -= e.0;
+                }}
+                w.cells[i] = c;
+                w.next[i] = c;
+            }
+        }
+    }
+
     /// The gas room of coarse cell `c` of a coarse brick, ml.
     fn coarse_room(&self, w: &World, c: usize) -> i64 {
         if self.p.sparse { return self.geo[c].room }
@@ -2107,6 +2328,7 @@ impl Levels {
                 if v < 0 && self.first_negative.is_none() { self.first_negative = Some((self.steps, c)) }
             }
         }
+        self.kept_heat(w);
         books.record(&self.edge_tally);
         self.edge_tally = Tally::default();
         self.register.iter_mut().for_each(|r| *r = [0; NF]);
@@ -2543,9 +2765,9 @@ impl Levels {
             let n = get() as usize;
             lv.windows = (0..n).map(|_| { let mut win = [[0i32; 3]; 2]; for k in win.iter_mut().flatten() { *k = get() as i32 } win }).collect();
             lv.geo = vec![Geo::default(); lv.coarse.len()];
-            for &c in &corder { lv.geo[c] = Geo { room: get(), permeable: get() != 0, drag: get(), fuel: get() != 0, open: 0 } }
+            for &c in &corder { lv.geo[c] = Geo { room: get(), permeable: get() != 0, drag: get(), fuel: get() != 0, open: 0, pores: 0 } }
             // (Which children are open: from the kept solids, as saved.)
-            for &c in &corder { lv.geo[c].open = Levels::kid_mask(w, lv.cxyz(c)) }
+            for &c in &corder { (lv.geo[c].open, lv.geo[c].pores) = Levels::kid_masks(w, lv.cxyz(c)) }
         }
         // Derived: the edge, and (mid-step) the ghosts as the world holds them.
         lv.find_edges(w);
@@ -2951,17 +3173,26 @@ impl Levels {
                 let mut d = (c.thermal().0 + c.nuclear.0) - (was.thermal().0 + was.nuclear.0);
                 if d == 0 { continue }
                 let cc = self.coarse_of(x, y, z);
+                // A resident ring cell's solid keeps its own change: a roof
+                // cooling to the night sky cools the roof, not the 40 cm
+                // cell's air, whose heat capacity is a hundredth of the
+                // stone's (given to the air, a sealed room's top drew air
+                // and stirred it; issue #51). On a generated world every
+                // resident ring cell keeps it, as before #51; elsewhere only
+                // an opaque solid (as in `after_radiation`): one air blows
+                // through gives it to the coarse air.
+                let gen = self.gen.is_some();
+                if let Some(ws) = ws.filter(|_| gen || c.opaque(&w.subs)) {
+                    let (ds, dk) = (c.solid_energy.0 - was.solid_energy.0, c.skin.0 - was.skin.0);
+                    let i = ws * BRICK_CELLS + l;
+                    for cell in [&mut w.cells[i], &mut w.next[i]] { cell.solid_energy.0 += ds; cell.skin.0 += dk }
+                    d -= ds + dk;
+                    if d == 0 { continue }
+                }
                 if self.gen.is_some() {
-                    // A generated world: a resident ring cell's solid keeps
-                    // its own change; what the air of a brick without cells
-                    // can't take (ground without pores) goes to the climate
-                    // store (the deep ground).
-                    if let Some(ws) = ws {
-                        let (ds, dk) = (c.solid_energy.0 - was.solid_energy.0, c.skin.0 - was.skin.0);
-                        let i = ws * BRICK_CELLS + l;
-                        for cell in [&mut w.cells[i], &mut w.next[i]] { cell.solid_energy.0 += ds; cell.skin.0 += dk }
-                        d -= ds + dk;
-                    }
+                    // A generated world: what the air of a brick without
+                    // cells can't take (ground without pores) goes to the
+                    // climate store (the deep ground).
                     if self.coarse[cc][ENERGY] + self.dc[cc][ENERGY] + self.register[cc][ENERGY] + d < 0 { self.to_climate += d as i128; continue }
                 }
                 self.register[cc][ENERGY] += d
@@ -3179,7 +3410,7 @@ impl Levels {
         let g = w.gen.as_ref().expect("a generated world");
         let subs = &w.subs;
         let z0 = g.corner[2] as i64 * B as i64;
-        let (mut f, mut geo) = ([0i64; NF], Geo { room: 0, permeable: true, drag: 0, fuel: false, open: 0 });
+        let (mut f, mut geo) = ([0i64; NF], Geo { room: 0, permeable: true, drag: 0, fuel: false, open: 0, pores: 0 });
         for k in 0..KIDS {
             let p = kid_xyz(c3, k);
             let cell = crate::world::kept_of(w.get(p[0], p[1], p[2]));
@@ -3189,6 +3420,7 @@ impl Levels {
             geo.room += cell.gas_volume_ml(subs);
             geo.permeable &= cell.permeable(subs);
             geo.open |= (transport::carries(&cell, subs) as u64) << k;
+            geo.pores |= ((cell.gas_volume_ml(subs) > 0) as u64) << k;
             geo.drag += crate::flow::bed_drag(&cell, subs);
             geo.fuel |= cell.solid[VOLATILE].0 > 0 || cell.solid[CHAR].0 > 0;
         }

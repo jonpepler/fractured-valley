@@ -433,6 +433,17 @@ impl Faces {
         let k = match axis { 0 => z * w.ny + y, 1 => z * w.nx + x, _ => y * w.nx + x };
         self.lower[axis][k].map(|f| (f, usize::MAX))
     }
+
+    /// The raw flux across a face between cell `i` at (x, y, z) and a
+    /// resident cell inside the box, to change before the limiter (the
+    /// levels' edge); `None` where nothing crosses.
+    pub fn get_mut(&mut self, w: &World, i: usize, x: usize, y: usize, z: usize, axis: usize, dir: i64) -> Option<&mut Flux> {
+        if dir > 0 { return self.plus[i][axis].as_mut() }
+        if [x, y, z][axis] == 0 { return None }
+        let (a, b, c) = step_xyz(x, y, z, axis, dir);
+        let ni = w.try_idx(a, b, c)?;
+        self.plus[ni][axis].as_mut()
+    }
 }
 
 /// How far each cell's outgoing gas must be scaled so that, summed over all
@@ -444,22 +455,25 @@ impl Faces {
 /// smaller of its two cells' factors, so both sides still agree exactly.
 /// Almost every cell gets the full factor and is untouched.
 pub fn gas_limits(w: &World, faces: &Faces) -> Vec<i64> {
-    w.map_cells(|x, y, z, i| {
-        let mut leaving = [0i64; GASES];
-        for axis in 0..3 { for dir in [-1i64, 1] {
-            if let Some((f, _)) = faces.get(w, i, x, y, z, axis, dir) {
-                for k in 0..GASES { let change = f.gas[k].0 * -dir; if change < 0 { leaving[k] -= change } }
-            }
-        }}
-        let c = &w.cells[i];
-        let mut ppm = FULL;
-        for k in 0..GASES {
-            // Keep an eighth back: never empty a cell in one step.
-            let can = c.gas[k].0.max(0) * 7 / 8;
-            if leaving[k] > can { ppm = ppm.min(mul_div(can, FULL, leaving[k]) as i64) }
+    w.map_cells(|x, y, z, i| gas_limit(w, faces, i, x, y, z))
+}
+
+/// [`gas_limits`] of one cell, `i` at (x, y, z).
+pub fn gas_limit(w: &World, faces: &Faces, i: usize, x: usize, y: usize, z: usize) -> i64 {
+    let mut leaving = [0i64; GASES];
+    for axis in 0..3 { for dir in [-1i64, 1] {
+        if let Some((f, _)) = faces.get(w, i, x, y, z, axis, dir) {
+            for k in 0..GASES { let change = f.gas[k].0 * -dir; if change < 0 { leaving[k] -= change } }
         }
-        ppm
-    })
+    }}
+    let c = &w.cells[i];
+    let mut ppm = FULL;
+    for k in 0..GASES {
+        // Keep an eighth back: never empty a cell in one step.
+        let can = c.gas[k].0.max(0) * 7 / 8;
+        if leaving[k] > can { ppm = ppm.min(mul_div(can, FULL, leaving[k]) as i64) }
+    }
+    ppm
 }
 
 /// Air speed across faces, supplied by the flow (see `flow`): the velocity

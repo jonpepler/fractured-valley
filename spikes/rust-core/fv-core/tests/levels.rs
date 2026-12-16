@@ -1097,3 +1097,48 @@ fn a_checkpoint_beside_a_wall_on_the_box_side_carries_on_identically() {
         }
     }
 }
+
+/// Stone ground held at 40 cm under an hour of afternoon sun and an hour of
+/// night (a box 0.8 × 0.8 × 1.6 m, every brick coarse), its top on the
+/// 40 cm grid (z 0..7) and off it (z 0..5, its top in a 40 cm cell with
+/// air): its kept solids, which keep what radiation gives them, trade that
+/// heat with each other and with the coarse air beside them, so the
+/// ground's top warms and cools by about what 10 cm ground does, without
+/// running away, and the air over it takes its share (issue #51's review:
+/// with no path but radiation it warmed ~13 K an hour in the sun, and with
+/// its own all-ground 40 cm cell as its air it traded none). The books stay
+/// exact.
+#[test]
+fn coarse_ground_in_the_sun_and_at_night_does_not_run_away() {
+    // 10 cm ground warms by 3.3 K (its surface 7.1 K) in the hour of sun;
+    // about twice that allowed. Kept solids with no heat path but
+    // radiation reached 34 K at the surface.
+    const BOUND_MK: i64 = 15_000;
+    for top in [7usize, 5] {
+        for (sky, label) in [(Sky::afternoon(), "sun"), (Sky::NIGHT, "night")] {
+            let mut w = World::new(8, 8, 16, 3, celsius(15));
+            let subs = w.subs.clone();
+            let stone = Cell::solid_of(STONE, 1000, 0, celsius(15), &subs);
+            for z in 0..=top { for y in 0..8 { for x in 0..8 { w.set(x, y, z, stone) } } }
+            let mut sim = Sim::new(w, sky);
+            sim.flow.wind_mean = [0, 0];
+            sim.world.tick = 1;
+            sim.structure_every = u64::MAX;
+            sim.books = fv_core::ledger::Books::open(&sim.world);
+            let n = sim.world.bricks();
+            sim.enable_levels(Params { regrid_every: 0, ..Params::default() }, &vec![true; n]);
+            let ticks = 3_600_000 / fv_core::world::TICK.0 as u64;
+            for _ in 0..ticks { sim.step() }
+            let c = sim.world.get(4, 4, top);
+            let (surf, core) = (c.surface_temperature(&subs).0 - celsius(15).0, c.solid_temperature(&subs).0 - celsius(15).0);
+            // The coarse air just over the ground (a ghost holds its 40 cm cell's gas).
+            let da = sim.world.get(4, 4, top + 1).gas_temperature().0 - celsius(15).0;
+            eprintln!("coarse ground, top z {top}, after an hour ({label}): surface {:+.2} K, core {:+.2} K; the air over it {:+.2} K", surf as f64 / 1e3, core as f64 / 1e3, da as f64 / 1e3);
+            assert_eq!((sim.mass_gap(), sim.energy_gap()), (0, 0), "{label}: books");
+            assert!(surf.abs() <= BOUND_MK && core.abs() <= BOUND_MK, "top z {top}, {label}: the coarse ground ran away: surface {surf} mK, core {core} mK");
+            // The ground warms the air over it in the sun and cools it at
+            // night (with no trade, that air stays at 15 °C to the mK).
+            assert!(if label == "sun" { da >= 100 } else { da <= -100 }, "top z {top}, {label}: the ground traded no heat with the air ({da} mK)");
+        }
+    }
+}
