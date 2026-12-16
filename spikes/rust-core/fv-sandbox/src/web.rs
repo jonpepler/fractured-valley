@@ -62,11 +62,7 @@ impl Screen {
         self.config.width = w;
         self.config.height = h;
         self.surface.configure(&self.device, &self.config);
-        let (exposure, grade, curve) = (self.renderer.exposure, self.renderer.grade, self.renderer.light_curve);
-        self.renderer = Renderer::new(self.device.clone(), self.queue.clone(), w, h, self.config.format);
-        self.renderer.exposure = exposure;
-        self.renderer.grade = grade;
-        self.renderer.light_curve = curve;
+        self.rebuild();
     }
 
     /// A new tick's view (bytes from the worker): it becomes the one drawn
@@ -77,14 +73,31 @@ impl Screen {
         Ok(())
     }
 
-    /// Forget the views (a new world).
-    pub fn clear(&mut self) { self.prev = None; self.next = None; self.last = None }
+    /// Forget the views (a new world), and the eye's adaptation with them.
+    pub fn clear(&mut self) {
+        self.prev = None;
+        self.next = None;
+        self.last = None;
+        self.rebuild();
+    }
+
+    fn rebuild(&mut self) {
+        let (exposure, grade, curve) = (self.renderer.exposure, self.renderer.grade, self.renderer.light_curve);
+        self.renderer = Renderer::new(self.device.clone(), self.queue.clone(), self.config.width, self.config.height, self.config.format);
+        self.renderer.exposure = exposure;
+        self.renderer.grade = grade;
+        self.renderer.light_curve = curve;
+    }
 
     /// Draw `t` of the way from the last tick's view to this tick's,
     /// turned `turns` quarter turns, centred on world cell (cx, cy, cz),
     /// each sprite pixel `scale` screen pixels. Returns the ms it took.
     pub fn draw(&mut self, t: f32, turns: u8, cx: i32, cy: i32, cz: i32, scale: u32) -> Result<(), JsError> {
         let Some(next) = self.next.as_ref() else { return Ok(()) };
+        // A world's first view comes before any tick: no light has been
+        // worked out yet, and the eye (fv-render's exposure) would adapt
+        // to that dark and take seconds to come back. Wait for a tick.
+        if next.tick == 0 { return Ok(()) }
         let v = compose(self.prev.as_ref(), next, t, turns);
         let (nx, ny) = (next.nx as i32, next.ny as i32);
         let (tx, ty, _, _) = turn_xy(cx.clamp(0, nx - 1) as usize, cy.clamp(0, ny - 1) as usize, nx as usize, ny as usize, turns);
