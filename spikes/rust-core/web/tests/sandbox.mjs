@@ -1,4 +1,6 @@
 // node tests/sandbox.mjs [--out DIR]
+// SANDBOX_URL=https://…/fractured-valley/ node tests/sandbox.mjs  (the live site)
+// BROWSER=webkit node tests/sandbox.mjs  (Safari's engine; default chromium)
 // Smoke test of the sandbox page (index.html), in Chromium, served without
 // isolation headers (as GitHub Pages serves it):
 //   1. it starts a small world (threaded build, via the service worker),
@@ -11,11 +13,12 @@ import { join } from 'node:path'
 import { pw, serve } from './lib.mjs'
 
 const out = process.argv.includes('--out') ? process.argv[process.argv.indexOf('--out') + 1] : null
-const server = await serve(4183)
+const server = process.env.SANDBOX_URL ? { url: process.env.SANDBOX_URL, stop() {} } : await serve(4183)
 const fails = []
 const check = (ok, what) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if (!ok) fails.push(what) }
 
-const browser = await pw.chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'] })
+const engine = process.env.BROWSER ?? 'chromium'
+const browser = engine === 'chromium' ? await pw.chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'] }) : await pw[engine].launch()
 const page = await browser.newPage({ viewport: { width: 1100, height: 700 } })
 const errors = []
 page.on('pageerror', e => { errors.push(e.message); console.error(`page: ${e.message}`) })
@@ -80,7 +83,8 @@ try {
   // The benchmark, headless and quick.
   await page.goto(`${server.url}index.html?bench=1&quick=1&threads=2`)
   await page.waitForFunction(() => window.benchResult || window.error, null, { timeout: 600_000, polling: 250 })
-  const b = await page.evaluate(() => ({ r: window.benchResult, e: window.error }))
+  const b = await page.evaluate(() => ({ r: window.benchResult, e: window.error, why: window.sandbox?.why }))
+  if (b.why) console.log(`  benchmark single-threaded: ${b.why}`)
   if (b.e) throw new Error(`bench: ${b.e}`)
   console.log(b.r.text.split('\n').map(l => `  ${l}`).join('\n'))
   check(b.r.json.rows.length >= 4, `benchmark: ${b.r.json.rows.length} runs`)

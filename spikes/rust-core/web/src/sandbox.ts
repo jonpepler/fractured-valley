@@ -86,7 +86,7 @@ function showOverlay() {
   if (error) lines.push(`<span class="bad">error: ${error.split('\n')[0]}</span>`)
   if (!ready || !s) { overlay.innerHTML = lines.concat(['loading…']).join('\n'); return }
   const ok = (v: string) => v === '0' ? `<span class="good">${v}</span>` : `<span class="bad">${v}</span>`
-  lines.push(`${screen?.backend() ?? '?'} · ${ready.build === 'mt' ? `${ready.threads} workers` : '1 thread'} · ${size?.join('×')} cells`)
+  lines.push(`${screen?.backend() ?? '?'} · ${ready.build === 'mt' ? `${ready.threads} workers` : `1 thread${ready.why ? ` (${ready.why.slice(0, 80)})` : ''}`} · ${size?.join('×')} cells`)
   lines.push(`fps ${fps.toFixed(0)} (draw ${drawMs.toFixed(1)} ms) · tick ${s.tick} · ${paused ? 'paused' : `${speed}×`}${behind ? ' <span class="bad">(slower than real time)</span>' : ''}`)
   lines.push(`ms/tick ${msPerTick.toFixed(1)}  (budget ${(50 / speed).toFixed(1)})`)
   lines.push('  ' + Object.entries(s.phases as Record<string, number>).map(([k, v]) => `${k.replace('structure+bodies', 'struct')} ${v.toFixed(1)}`).join(' · '))
@@ -104,6 +104,7 @@ function startWorker() {
     switch (data.type) {
       case 'ready': {
         ready = data
+        Object.assign(api, { build: data.build, threads: data.threads, why: data.why })
         const sel = $<HTMLSelectElement>('substance')
         sel.innerHTML = data.substances.split(',').map(p => { const [id, name] = p.split(':'); return `<option value="${id}"${name === 'wood' ? ' selected' : ''}>${name}</option>` }).join('')
         break
@@ -111,7 +112,9 @@ function startWorker() {
       case 'world':
         size = data.size
         centre = [size[0] / 2, size[1] / 2, Math.min(6, size[2] / 3)]
-        scale = Math.max(1, Math.min(8, Math.floor(Math.min(canvas.width / (4 * (size[0] + size[1]) / 2 + 8), canvas.height / (2 * (size[0] + size[1]) / 2 + 2 * size[2])) * 1.6)))
+        // Fit the whole world: it spans 2(nx + ny) native pixels across and
+        // (nx + ny) + 2nz down.
+        scale = Math.max(1, Math.min(8, Math.floor(Math.min(canvas.width / (2 * (size[0] + size[1]) + 8), canvas.height / (size[0] + size[1] + 2 * size[2] + 8)))))
         screen?.clear()
         break
       case 'tick':
@@ -120,7 +123,7 @@ function startWorker() {
         if (data.ticks > 0) msPerTick = data.msPerTick
         behind = data.behind
         lastViewAt = performance.now()
-        Object.assign(api, { stats, backend: screen?.backend(), build: ready?.build, threads: ready?.threads })
+        Object.assign(api, { stats, backend: screen?.backend(), build: ready?.build, threads: ready?.threads, why: ready?.why })
         break
       case 'bench-progress': $('benchStatus').textContent = data.line; break
       case 'bench-done': {
@@ -287,6 +290,15 @@ $('copy').onclick = async () => {
 
 // ---- go ---------------------------------------------------------------------
 async function main() {
+  // On the very first visit coi-serviceworker.js registers itself and then
+  // reloads the page to make it cross-origin isolated (for threads).
+  // Starting before that only gets cut off (WebKit reports it as an
+  // error), so wait a moment for the reload; carry on if none comes
+  // (service workers blocked, e.g. some private windows).
+  if (!crossOriginIsolated && 'serviceWorker' in navigator && !navigator.serviceWorker.controller) {
+    overlay.textContent = 'reloading once to turn on threads…'
+    await new Promise(r => setTimeout(r, 4000))
+  }
   if (params.get('scene')) $<HTMLSelectElement>('scene').value = params.get('scene')!
   if (params.get('size')) {
     const [x, y, z] = params.get('size')!.split(',')

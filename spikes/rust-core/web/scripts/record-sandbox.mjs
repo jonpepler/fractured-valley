@@ -17,6 +17,7 @@ const dir = mkdtempSync(join(tmpdir(), 'fv-rec-'))
 const size = { width: 1280, height: 720 }
 const browser = await pw.chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--ignore-gpu-blocklist'] })
 const context = await browser.newContext({ viewport: size, recordVideo: { dir, size } })
+const videoStart = Date.now()
 const page = await context.newPage()
 page.on('pageerror', e => console.error(`page: ${e.message}`))
 const threads = Number(process.env.THREADS ?? 3)
@@ -61,13 +62,14 @@ await page.selectOption('#speed', '2')
 await until(seconds)
 const s = await page.evaluate(() => window.sandbox.stats)
 console.log(`tick ${s.tick}, gaps ${s.energy_gap}/${s.mass_gap}, impossible ${s.first_impossible}, edits ${s.edits}`)
-const start = 0
+// The video starts with the context; the scripted part starts at t0.
+const start = (t0 - videoStart) / 1000
 await context.close()
 await browser.close()
 server.stop()
 const webm = readdirSync(dir).find(f => f.endsWith('.webm'))
-// The page's first seconds are loading: keep the last `seconds`.
+// Keep the scripted `seconds` (the first seconds are the page loading).
 const total = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', join(dir, webm)]).toString().trim())
-execFileSync('ffmpeg', ['-y', '-v', 'error', '-ss', String(Math.max(start, total - seconds)), '-i', join(dir, webm), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '20', '-movflags', '+faststart', out])
+execFileSync('ffmpeg', ['-y', '-v', 'error', '-ss', start.toFixed(2), '-t', String(seconds), '-i', join(dir, webm), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '20', '-movflags', '+faststart', out])
 rmSync(dir, { recursive: true })
-console.log(`wrote ${out} (${seconds} s of ${total.toFixed(1)} s)`)
+console.log(`wrote ${out} (${seconds} s from ${start.toFixed(1)} s of ${total.toFixed(1)} s)`)

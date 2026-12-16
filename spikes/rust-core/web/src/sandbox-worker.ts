@@ -24,7 +24,7 @@ export type ToWorker =
   | { type: 'bench'; options: BenchOptions }
 
 export type FromWorker =
-  | { type: 'ready'; build: 'st' | 'mt'; threads: number; substances: string; hardwareConcurrency: number }
+  | { type: 'ready'; build: 'st' | 'mt'; threads: number; substances: string; hardwareConcurrency: number; why: string }
   | { type: 'world'; size: [number, number, number] }
   | { type: 'tick'; view: ArrayBuffer; stats: string; msPerTick: number; ticks: number; behind: boolean }
   | { type: 'bench-progress'; line: string }
@@ -47,7 +47,11 @@ let due = 0
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer)
 
 async function init(wanted: number) {
-  const iso = (self as unknown as { crossOriginIsolated?: boolean }).crossOriginIsolated === true
+  // Shared memory is what the threads need. (WebKit says a worker of an
+  // isolated page isn't isolated itself, yet gives it SharedArrayBuffer.)
+  const iso = (self as unknown as { crossOriginIsolated?: boolean }).crossOriginIsolated === true || typeof SharedArrayBuffer !== 'undefined'
+  // Why the single-threaded build runs, if it does (shown in the overlay).
+  let why = wanted <= 1 ? '1 worker asked for' : iso ? '' : 'page not cross-origin isolated'
   if (iso && wanted > 1) {
     try {
       fv = await load('mt')
@@ -55,12 +59,13 @@ async function init(wanted: number) {
       build = 'mt'
       threads = wanted
     } catch (e) {
-      console.warn('threaded build failed, using the single-threaded one', e)
+      why = `threaded build failed: ${e}`
+      console.warn(why)
     }
   }
   if (build === 'st') { fv = await load('st'); threads = 1 }
   fv.set_threads(threads > 1 ? 0 : 1)
-  post({ type: 'ready', build, threads, substances: fv.Sandbox.substances(), hardwareConcurrency: navigator.hardwareConcurrency })
+  post({ type: 'ready', build, threads, substances: fv.Sandbox.substances(), hardwareConcurrency: navigator.hardwareConcurrency, why })
 }
 
 function send(ticks: number, ms: number, behind: boolean) {
