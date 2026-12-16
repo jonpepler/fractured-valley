@@ -29,6 +29,16 @@ pub use rapier3d::prelude::{Pose, Rotation, Vector};
 /// rad (10°): squared, it barely moves. Further off, it sleeps where it
 /// lies (see [`Asleep`]).
 const MAX_SNAP: f32 = 0.174_532_93;
+/// The furthest settling may move any point of a piece along any axis, µm:
+/// half a cell, as far as snapping to the nearest cell ever moves one. The
+/// whole placement counts (the turn to square, and the offset `settle`
+/// picks to rest it on something). Further (a long piece lying across a
+/// slope, its low end lifted 20 cm into its row), it sleeps where it lies
+/// instead (the lead's ruling of #52).
+const MAX_SQUARE_MOVE_UM: i64 = 50_000;
+/// How far into the ground a piece may fall asleep before it is lifted out
+/// to rest on it, µm (`lift_to_rest`).
+const REST_UM: i64 = 1_000;
 /// How many steps a piece at rest waits in flight for another piece in
 /// flight over its place to move, at most.
 const MAX_WAITS: u32 = 32;
@@ -316,6 +326,18 @@ pub struct Bodies {
     /// statistics: the second must stay 0, or a piece that should burn
     /// can't).
     pub unfit_slept: u64,
+    /// Pieces asleep as bodies because squaring them up into the grid
+    /// would move some point of them more than half a cell along an axis
+    /// (`MAX_SQUARE_MOVE_UM`), and the most any settling piece's would
+    /// have, µm (run statistics).
+    pub far_slept: u64,
+    /// Pieces lifted out of the ground as they fell asleep (`lift_to_rest`;
+    /// a run statistic).
+    pub lifted: u64,
+    pub max_square_move_um: u64,
+    /// Pieces refused the grid that way but not held where they lay at that
+    /// moment: given back to the solver instead of put to sleep.
+    pub far_unheld: u64,
     /// Pieces that would have slipped down 1 cm into solid matter, and
     /// stayed instead (a run statistic).
     pub stayed: u64,
@@ -397,7 +419,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32; physics.integration_parameters.max_ccd_substeps = CCD_SUBSTEPS;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, far_unheld: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -702,12 +724,41 @@ impl Bodies {
     /// (see [`Asleep`]). One squared up because it got hot that can't fit
     /// stays asleep and goes on exchanging heat; it tries again only once
     /// what holds it changes (`heat_blocked`).
-    fn sleep_unfit(&mut self, w: &World, mut p: Piece, pose: &Pose) -> Piece {
+    fn sleep_unfit(&mut self, w: &World, books: &mut Books, p: Piece, pose: &Pose) -> Piece {
         if p.heated {
             self.heat_snap_failed += 1;
         } else {
             self.unfit_slept += 1;
         }
+        self.sleep_where_it_lies(w, books, p, pose)
+    }
+
+    /// A piece about to fall asleep, lifted out of the ground to rest on it
+    /// (`lift_to_rest`), its gravity work booked again; where it lies now.
+    fn rest_on_top(&mut self, w: &World, books: &mut Books, p: &mut Piece, pose: Pose) -> Pose {
+        let mut skip = self.new_matter(w);
+        skip.extend(self.unheld.iter().copied());
+        let sleepers: Vec<Vec<[crate::support::P3; 8]>> = self.pieces.iter().filter(|o| o.asleep.is_some() && o.id != p.id).map(|o| piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false)).collect();
+        let Some(up) = lift_to_rest(w, &skip, &pose, &p.cells, &sleepers.iter().collect::<Vec<_>>()) else { return pose };
+        let b = &mut self.physics.bodies[p.handle];
+        b.set_position(up, true);
+        let z = b.center_of_mass().z;
+        rebook_gravity(p, z, books);
+        self.lifted += 1;
+        up
+    }
+
+    /// Whether a moving piece is more than PUSH_UM into a piece of `cells`
+    /// lying at `pose` (`id` itself aside).
+    fn pressed_by_moving(&self, pose: &Pose, cells: &[([i32; 3], Cell)], id: u64) -> bool {
+        let me = piece_boxes(pose, cells, false);
+        self.pieces.iter().filter(|o| o.asleep.is_none() && o.id != id).any(|o| depth_among(&me, &piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false)).over_um(PUSH_UM as u64))
+    }
+
+    /// A piece at rest that doesn't go into the grid asleep where it lies
+    /// (see `Asleep`): its motion becomes heat in its cells.
+    fn sleep_where_it_lies(&mut self, w: &World, books: &mut Books, mut p: Piece, pose: &Pose) -> Piece {
+        let pose = &self.rest_on_top(w, books, &mut p, *pose);
         p.heat_blocked = p.heated;
         p.heated = false;
         p.waits = 0;
@@ -1163,7 +1214,9 @@ impl Bodies {
         }
         let boxes: Vec<(u64, Pose, Vec<[i32; 3]>)> = self.pieces.iter().filter(|p| p.asleep.is_some()).map(|p| (p.id, *self.physics.bodies[p.handle].position(), p.cells.iter().map(|c| c.0).collect())).collect();
         // Every piece's collider boxes, by id (for the slip: see `presses_into`).
-        let all_boxes: Vec<(u64, Vec<[crate::support::P3; 8]>)> = self.pieces.iter().map(|p| (p.id, piece_boxes(self.physics.bodies[p.handle].position(), &p.cells, false))).collect();
+        let mut all_boxes: Vec<(u64, Vec<[crate::support::P3; 8]>)> = self.pieces.iter().map(|p| (p.id, piece_boxes(self.physics.bodies[p.handle].position(), &p.cells, false))).collect();
+        let mut moving_ids: std::collections::BTreeSet<u64> = self.pieces.iter().filter(|p| p.asleep.is_none()).map(|p| p.id).collect();
+        let rest_skip = { let mut s = self.new_matter(w); s.extend(self.unheld.iter().copied()); s };
         let resting = self.sleeping_cells();
         let pushed: Vec<bool> = self.pieces.iter().map(|p| p.asleep.is_none() && self.pushed_past_friction(p.handle)).collect();
         let mut settled = Vec::new();
@@ -1251,10 +1304,28 @@ impl Bodies {
                 // Held, nearly square: into the grid.
                 if square(&pose, &p.cells).1 <= MAX_SNAP { settled.push(i); continue }
                 // Held where it lies by the rule: asleep (see `Asleep`). Its
-                // motion becomes heat in its cells.
+                // motion becomes heat in its cells. Not while a moving piece
+                // is more than PUSH_UM into it, though: it waits for it to
+                // move off, MAX_WAITS steps at most.
+                let me = piece_boxes(&pose, &p.cells, false);
+                let pressed = all_boxes.iter().any(|o| o.0 != p.id && moving_ids.contains(&o.0) && depth_among(&me, &o.1).over_um(PUSH_UM as u64));
+                if pressed && p.waits < MAX_WAITS { p.waits += 1; continue }
+                p.waits = 0;
+                // Lifted out of the ground to rest on it (`lift_to_rest`).
+                let sleepers: Vec<&Vec<[crate::support::P3; 8]>> = all_boxes.iter().filter(|o| o.0 != p.id && !moving_ids.contains(&o.0)).map(|o| &o.1).collect();
+                let pose = match lift_to_rest(w, &rest_skip, &pose, &p.cells, &sleepers) {
+                    Some(up) => { let b = &mut self.physics.bodies[p.handle]; b.set_position(up, true); let z = b.center_of_mass().z; rebook_gravity(p, z, books); self.lifted += 1; up }
+                    None => pose,
+                };
+                let at = cells_at(w, &pose, &p.cells);
+                let me_now = |x: &Pose| piece_boxes(x, &p.cells, false);
                 let map: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
                 { let d = depth_in_solid(w, &self.unheld, &pose, &p.cells, false); debug_assert!(!d.over_um(10_000), "a piece falls asleep {:.1} mm into the ground", d.um() / 1000.0); if d.over_um(1000) { self.slept_in_ground += 1 } self.max_sleep_depth_um = self.max_sleep_depth_um.max(d.um().round() as u64);
                   let me = piece_boxes(&pose, &p.cells, false); let pd = all_boxes.iter().filter(|o| o.0 != p.id).map(|o| depth_among(&me, &o.1)).fold(crate::support::Depth::NONE, |a, b| if b > a { b } else { a }); self.max_sleep_pair_um = self.max_sleep_pair_um.max(pd.um().round() as u64); }
+                // Asleep from here on, where it lies now, for the pieces after
+                // it in this pass.
+                moving_ids.remove(&p.id);
+                if let Some(o) = all_boxes.iter_mut().find(|o| o.0 == p.id) { o.1 = me_now(&pose) }
                 heat_cells(&mut p.cells, p.kinetic);
                 p.kinetic = 0;
                 p.asleep = Some(Asleep::new(w, map));
@@ -1330,7 +1401,7 @@ impl Bodies {
         }
         // Squared up: turned to the nearest quarter turn, its cells as one
         // block, placed where they lie (see `square`).
-        let (block, snap) = square(&pose, &p.cells);
+        let (block, snap, q) = square(&pose, &p.cells);
         let dims = [w.nx as i64, w.ny as i64, w.nz as i64];
         // The cells other pieces still moving are over are taken: placed
         // there, the grid (and Rapier's ground) would hold this piece inside
@@ -1423,7 +1494,40 @@ impl Bodies {
             let key = (!on, misses, (dist * 1000.0) as i64, d[2], [d[1], d[0], 0]);
             if best.as_ref().is_none_or(|b| key < b.0) { best = Some((key, d, [dx, dy, dz])) }
         }}}
-        let Some((key, d, step)) = best else { return Some(self.sleep_unfit(w, p, &pose)) };
+        let Some((key, d, step)) = best else { return Some(self.sleep_unfit(w, books, p, &pose)) };
+        // How far settling it there moves a point of it along any axis, at
+        // the most: each corner of each of its cells, from where it lies to
+        // where the squared block, at the offset picked, puts it (#52).
+        // Past half a cell, it sleeps where it lies instead: the grid would
+        // show it somewhere it isn't. (A hot
+        // piece with something in it to burn still goes into the grid, to
+        // burn there; one with nothing to burn, a soil wall on burning
+        // grass, sleeps as a body like any other, kept from trying again
+        // until what holds it changes: squared in, it would only be let go
+        // again from where it floats, and fall, and be hot again.)
+        let moved = square_move_um(&pose, &p.cells, &block, &q, d);
+        self.max_square_move_um = self.max_square_move_um.max(moved as u64);
+        let burns = p.cells.iter().any(|(_, c)| c.solid[crate::cell::VOLATILE].0 > 0 || c.solid[crate::cell::CHAR].0 > 0);
+        // (A piece that has used up its `MAX_TIPS` turns is the tip rule's
+        // backstop: it goes into the grid as before, held or not.)
+        if moved > MAX_SQUARE_MOVE_UM && !(p.heated && burns) && p.tips < MAX_TIPS {
+            // Not held where it lies (what it lay on settled elsewhere or
+            // was itself refused this step): back to the solver, to come to
+            // its decision again where it ends up.
+            let at = cells_at(w, &pose, &p.cells);
+            if !holds_at(w, &self.unheld, &self.sleeping_cells(), &at, &pose, &p.cells, &self.sleeping_boxes(Some(p.id))) {
+                p.still = 0;
+                p.waits = 0;
+                p.heated = false;
+                self.far_unheld += 1;
+                return Some(p);
+            }
+            // Not while a moving piece is more than PUSH_UM into it: it
+            // waits for it to move off, MAX_WAITS steps at most.
+            if p.waits < MAX_WAITS && self.pressed_by_moving(&pose, &p.cells, p.id) { p.waits += 1; return Some(p) }
+            self.far_slept += 1;
+            return Some(self.sleep_where_it_lies(w, books, p, &pose));
+        }
         let shift_xy = [d[0] - (d0[0]), d[1] - (d0[1])];
         // Past the usual offsets (a hot piece only; a shift in from past
         // the box's side isn't one).
@@ -1455,7 +1559,7 @@ impl Bodies {
             // Blocked by a piece still moving: wait for it. At rest among
             // things at rest that leave it no room: asleep where it lies.
             let near_moving = block.iter().any(|q0| { let q = [q0[0] + d[0], q0[1] + d[1], q0[2] + d[2]]; [[0i64, 0, 0], [0, 0, 1], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]].iter().any(|o| moving.contains(&[q[0] + o[0], q[1] + o[1], q[2] + o[2]])) });
-            if !near_moving { return Some(self.sleep_unfit(w, p, &pose)) }
+            if !near_moving { return Some(self.sleep_unfit(w, books, p, &pose)) }
             if p.waits < MAX_WAITS { p.waits += 1; return Some(p) }
         }
         let _ = key;
@@ -1477,7 +1581,7 @@ impl Bodies {
             placed.push((q, *c));
         }
         // Nowhere to put it: asleep where it lies.
-        if blocked { return Some(self.sleep_unfit(w, p, &pose)) }
+        if blocked { return Some(self.sleep_unfit(w, books, p, &pose)) }
         let raw: Vec<[i64; 3]> = block.iter().map(|q| [q[0] + d[0], q[1] + d[1], q[2] + d[2]]).collect();
         // Squared, it rests on something: a cell of its bottom over solid.
         let spots_all: std::collections::BTreeSet<[usize; 3]> = placed.iter().map(|(q, _)| *q).collect();
@@ -1490,7 +1594,7 @@ impl Bodies {
         // Placed resting on nothing (squared up over a gap it was wedged
         // in): it can't go into the grid here; asleep where it lies.
         if !placed.iter().any(|(q, _)| q[2] == 0 || (!spots_all.contains(&[q[0], q[1], q[2] - 1]) && (solid_at([q[0] as i64, q[1] as i64, q[2] as i64 - 1]) || others.contains(&[q[0] as i64, q[1] as i64, q[2] as i64 - 1])))) {
-            return Some(self.sleep_unfit(w, p, &pose));
+            return Some(self.sleep_unfit(w, books, p, &pose));
         }
         // A cell of the piece with none of the piece beside it (it lands
         // unbonded) comes to rest on what is below it: rounded to the grid
@@ -1513,14 +1617,14 @@ impl Bodies {
         }
         // Every cell back, each in a cell of its own (or, if not, asleep
         // where it lies).
-        if placed.iter().map(|(q, _)| *q).collect::<std::collections::BTreeSet<_>>().len() != p.cells.len() { return Some(self.sleep_unfit(w, p, &pose)) }
+        if placed.iter().map(|(q, _)| *q).collect::<std::collections::BTreeSet<_>>().len() != p.cells.len() { return Some(self.sleep_unfit(w, books, p, &pose)) }
         // Water where a cell settles goes into its pores up to what they
         // hold (`Cell::water_capacity`); the rest is displaced into open
         // cells round it (see `displace`). With no room for it within
         // `DISPLACE_REACH` cells, the piece can't go in here: asleep where
         // it lies.
         let spots_now: std::collections::BTreeSet<[usize; 3]> = placed.iter().map(|(q, _)| *q).collect();
-        let Some((moves, gas_moves)) = displace(w, &placed.iter().enumerate().map(|(k, (q, _))| (*q, p.cells[k].1)).collect::<Vec<_>>(), &taken, &spots_now) else { return Some(self.sleep_unfit(w, p, &pose)) };
+        let Some((moves, gas_moves)) = displace(w, &placed.iter().enumerate().map(|(k, (q, _))| (*q, p.cells[k].1)).collect::<Vec<_>>(), &taken, &spots_now) else { return Some(self.sleep_unfit(w, books, p, &pose)) };
         // Counted only once the piece really goes into the grid here.
         if over { self.forced += 1 }
         self.water_displaced += moves.iter().map(|m| m.iter().map(|d| d.1).sum::<i64>()).sum::<i64>();
@@ -1655,6 +1759,31 @@ impl Bodies {
             })
         })
     }
+}
+
+/// A piece about to fall asleep more than REST_UM into the ground (Rapier
+/// rests a small piece up to about 2 mm in): the pose straight above, just
+/// out of it, if that is at most PUSH_UM up and leaves it no more than
+/// REST_UM into the ground or any sleeping piece (`sleepers`).
+fn lift_to_rest(w: &World, skip: &std::collections::BTreeSet<[usize; 3]>, pose: &Pose, cells: &[([i32; 3], Cell)], sleepers: &[&Vec<[crate::support::P3; 8]>]) -> Option<Pose> {
+    let d = depth_in_solid(w, skip, pose, cells, false);
+    if !d.over_um(REST_UM as u64) || d.over_um(PUSH_UM as u64) { return None }
+    let up = Pose::from_parts(pose.translation + Vector::Z * ((d.um() + 50.0) as f32 * 1e-6), pose.rotation);
+    if depth_in_solid(w, skip, &up, cells, false).over_um(REST_UM as u64) { return None }
+    let me = piece_boxes(&up, cells, false);
+    if sleepers.iter().any(|o| depth_among(&me, o).over_um(REST_UM as u64)) { return None }
+    Some(up)
+}
+
+/// A piece's gravity work booked again where it lies now (after a move
+/// outside the solver): the change becomes heat in its cells, as each step's
+/// does.
+fn rebook_gravity(p: &mut Piece, z: f32, books: &mut Books) {
+    let gw = (p.mass * G * (p.start_z - z) * 1e6).round() as i64;
+    let dgw = gw - p.gravity_work;
+    books.gravity_work += dgw as i128;
+    heat_cells(&mut p.cells, dgw);
+    p.gravity_work = gw;
 }
 
 /// Add (or, rarely, take) heat across a piece's cells in proportion to how
@@ -2116,8 +2245,9 @@ fn slide_pivot(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, resti
 /// quarter turn (of the 24, the one whose matrix is nearest its own, by
 /// trace), and its cells, turned by it exactly, as offsets of one block
 /// (cells, from its first cell's corner; the caller picks where the block
-/// goes). Also how far it was turned to square, rad.
-fn square(pose: &Pose, cells: &[([i32; 3], Cell)]) -> (Vec<[i64; 3]>, f32) {
+/// goes). Also how far it was turned to square, rad, and the quarter turn
+/// it was squared to (a matrix, columns its local axes).
+fn square(pose: &Pose, cells: &[([i32; 3], Cell)]) -> (Vec<[i64; 3]>, f32, [[i64; 3]; 3]) {
     let r = pose.rotation;
     let m = [r * Vector::X, r * Vector::Y, r * Vector::Z]; // columns
     let mut best = (f32::MIN, [[0i64; 3]; 3]);
@@ -2141,7 +2271,29 @@ fn square(pose: &Pose, cells: &[([i32; 3], Cell)]) -> (Vec<[i64; 3]>, f32) {
         let t = [0usize, 1, 2].map(|i| (0..3).map(|j| q[i][j] * c[j]).sum::<i64>());
         t.map(|v| (v - 1).div_euclid(2))
     }).collect();
-    (block, snap)
+    (block, snap, q)
+}
+
+/// The most any point of a piece lying at `pose` moves along any one axis
+/// when squared up as `block` (from [`square`], turned by `q`) placed at
+/// offset `d` (cells): over each corner of each of its cells, from where it
+/// lies to where the block puts that corner, µm (rounded; the lead's
+/// ruling of #52: per axis, as snapping to the nearest cell moves a point
+/// at most half a cell along each). Corners bound every point: a cell
+/// moves rigidly, and its furthest point from its own image is a corner.
+fn square_move_um(pose: &Pose, cells: &[([i32; 3], Cell)], block: &[[i64; 3]], q: &[[i64; 3]; 3], d: [i64; 3]) -> i64 {
+    let mut worst = 0i64;
+    for ((off, _), b) in cells.iter().zip(block) {
+        let placed = [0usize, 1, 2].map(|a| (b[a] + d[a]) as f64 + 0.5);
+        for k in 0..8 {
+            let e = [(k & 1) as f64 - 0.5, ((k >> 1) & 1) as f64 - 0.5, ((k >> 2) & 1) as f64 - 0.5];
+            let real = *pose * Vector::new((off[0] as f32 + 0.5 + e[0] as f32) * CELL_M, (off[1] as f32 + 0.5 + e[1] as f32) * CELL_M, (off[2] as f32 + 0.5 + e[2] as f32) * CELL_M);
+            let to = [0usize, 1, 2].map(|i| (placed[i] + (0..3).map(|j| q[i][j] as f64 * e[j]).sum::<f64>()) * CELL_M as f64);
+            let um = [(to[0] - real.x as f64) * 1e6, (to[1] - real.y as f64) * 1e6, (to[2] - real.z as f64) * 1e6].map(|v| v.round() as i64);
+            worst = worst.max(um.iter().map(|v| v.abs()).max().unwrap());
+        }
+    }
+    worst
 }
 
 /// Whether a sleeping piece, or what it touches, is hot enough to burn:

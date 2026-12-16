@@ -24,19 +24,12 @@ fn lit(seed: u64) -> Sim {
 #[test]
 fn a_peer_joining_from_a_checkpoint_stays_identical_and_balanced() {
     let mut a = lit(5);
-    // The valley's brick wall is let go at the first tick and comes to rest;
-    // the fire's heat then changes the ground next to it and it is let go
-    // again. While it falls that second time a checkpoint is refused,
-    // cleanly. (Known gap: a checkpoint mid-flight.) No fixed tick: where
-    // and when a piece comes to rest can shift by design (resting poses,
-    // the settle rules), so the test steps until the wall goes from at
-    // rest to in flight.
-    let mut rested = false;
-    while !(rested && a.bodies.in_flight()) {
-        assert!(a.world.tick < 100, "the wall came to rest and was falling again before tick 100 (rested: {rested})");
-        a.step();
-        rested |= !a.bodies.in_flight();
-    }
+    // The valley's brick wall is let go at the first tick. While it falls a
+    // checkpoint is refused, cleanly. (Known gap: a checkpoint mid-flight.)
+    // It comes to rest where it lies (squared into the grid it would jump
+    // about 20 cm), so the checkpoint below holds a sleeping body too.
+    a.step();
+    assert!(a.bodies.in_flight(), "the wall is let go at the first tick");
     let before = a.hash();
     assert_eq!(checkpoint::try_export(&a), Err(checkpoint::Refused::PiecesInFlight), "refused mid-flight");
     assert_eq!(a.hash(), before, "refusing leaves the run as it was");

@@ -1068,6 +1068,74 @@ fn a_piece_riding_a_sliding_slab_never_comes_to_rest_on_it() {
     backstops(&sim);
 }
 
+/// Squaring up moves no point of a piece more than half a cell (#52): a
+/// wooden plank 10 cells long let go level over a floor with a step under
+/// its far end drops its near end to the floor and lies tilted across the
+/// step's edge, under the 10° that squaring allows, but squared into the
+/// grid its ends would move more than 5 cm (to rows it doesn't lie in). It
+/// sleeps as a body where it lies, and its wood never goes into the grid.
+#[test]
+fn a_plank_that_squaring_would_move_more_than_half_a_cell_sleeps_as_a_body() {
+    let mut w = World::new(32, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    let wood = Cell::solid_of(WOOD, 1000, 120, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..32 { w.set(x, y, z, stone) } } }
+    // The step: a row of stone one cell high under the plank's far end.
+    for x in 13..16 { w.set(x, 10, 4, stone) }
+    bond_all(&mut w, natural_bonds);
+    let plank: Vec<[usize; 3]> = (4..14).map(|x| [x, 10, 5]).collect();
+    for q in &plank { w.set(q[0], q[1], q[2], wood) }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &plank, &mut tally);
+    sim.books.record(&tally);
+    let wood_in_grid = |sim: &Sim| (0..sim.world.nz).flat_map(|z| (0..sim.world.ny).flat_map(move |y| (0..sim.world.nx).map(move |x| [x, y, z]))).filter(|q| sim.world.get(q[0], q[1], q[2]).substance == WOOD).count();
+    for tick in 0..400u64 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        assert_eq!(wood_in_grid(&sim), 0, "tick {tick}: the plank went into the grid");
+        if !sim.bodies.in_flight() { break }
+    }
+    let (_, off) = sim.bodies.rest_of(0);
+    eprintln!("a plank across a step: at rest {}; asleep as a body because squaring would move it past half a cell {}; {:.1}° off square; squaring moved a point at most {:.1} mm", !sim.bodies.in_flight(), sim.bodies.far_slept, off.to_degrees(), sim.bodies.max_square_move_um as f64 / 1000.0);
+    assert!(!sim.bodies.in_flight(), "it came to rest");
+    assert!(sim.bodies.pieces.len() == 1 && sim.bodies.pieces[0].asleep.is_some(), "asleep as a body");
+    assert!(off < 0.174_532_93, "under 10° off square: the angle alone would have let it into the grid ({:.1}°)", off.to_degrees());
+    assert!(sim.bodies.far_slept >= 1, "kept out of the grid by the half-cell limit");
+    backstops(&sim);
+}
+
+/// The valley's wall (768 cells of brick and mortar), let go at the first
+/// tick, comes to rest leaning across the grass on the soil, 22 cm from
+/// square: asleep as a body (#52). On the burning grass it is hot, but has
+/// nothing in it to burn, so it isn't squared into the grid for the fire
+/// either (squared in, it would float, be let go again, fall, and be hot
+/// again, round and round): over 300 ticks it settles and is let go again
+/// never, and never moves once asleep.
+#[test]
+fn the_valley_wall_sleeps_as_a_body_and_doesnt_cycle() {
+    let v = fv_core::scene::valley(5, 32, 32, 60);
+    let (cx, cy) = (v.crib.0.min(28), v.crib.1.min(28));
+    let gz = v.ground_at(cx, cy) as u16 + 1;
+    let mut sim = Sim::new(v.world, Sky::afternoon());
+    for t in 0..40 { sim.schedule(fv_core::sim::Scheduled { tick: t, peer: 0, seq: 0, command: fv_core::sim::Command::Heat { x: cx as u16, y: cy as u16, z: gz, energy: joules(250) } }) }
+    let mut asleep_at = None;
+    for tick in 0..300u64 {
+        sim.step();
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        if asleep_at.is_none() && sim.bodies.pieces.iter().any(|p| p.asleep.is_some()) { asleep_at = Some(tick) }
+        if asleep_at.is_some() {
+            assert!(sim.bodies.pieces.len() == 1 && sim.bodies.pieces[0].asleep.is_some(), "tick {tick}: the wall stays asleep as a body");
+        }
+    }
+    eprintln!("the valley wall: asleep at tick {asleep_at:?}; asleep as a body past half a cell {}; squared into the grid {}; let go again {}; heat snaps tried {}", sim.bodies.far_slept, sim.bodies.snaps, sim.bodies.rereleased + sim.bodies.restored, sim.bodies.heat_snaps);
+    assert!(asleep_at.is_some(), "it came to rest");
+    assert_eq!(sim.bodies.snaps, 0, "never squared into the grid");
+    assert_eq!(sim.bodies.rereleased + sim.bodies.restored, 0, "never let go again");
+    assert_eq!(sim.bodies.heat_snap_failed, 0, "no heat snap failed (it has nothing to burn)");
+}
+
 #[test]
 fn a_piece_settles_under_a_piece_in_flight() {
     let sim = settling_under_a_piece_in_flight();
@@ -1329,11 +1397,17 @@ fn a_sleeping_piece_survives_a_checkpoint() {
 
 /// A plank asleep leaning on a wooden post: the post cut through at its
 /// foot falls, what held the plank has gone; it wakes and falls, books
-/// exact.
+/// exact. It comes to rest low, across what's left, more than half a cell
+/// from square, so asleep as a body (#52), not in the grid: still, its pose
+/// the same tick after tick.
 #[test]
 fn a_sleeping_piece_wakes_and_falls_when_its_support_goes() {
     let (mut sim, _) = leaning_plank(STONE, WOOD, 30.0);
     let mut asleep_at = None;
+    let mut woke = None;
+    let pose = |s: &Sim| s.bodies.pieces.iter().map(|p| { let q = s.bodies.physics.bodies[p.handle].position(); [q.translation.x, q.translation.y, q.translation.z, q.rotation.x, q.rotation.y, q.rotation.z, q.rotation.w].map(f32::to_bits) }).collect::<Vec<_>>();
+    let mut last_change = 0u64;
+    let mut last_pose = Vec::new();
     for tick in 0..1_200u64 {
         // 20 ticks after it falls asleep, the post is cut through at its foot.
         if asleep_at.is_some_and(|t| tick == t + 20) {
@@ -1346,13 +1420,18 @@ fn a_sleeping_piece_wakes_and_falls_when_its_support_goes() {
         step(&mut sim);
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
         if asleep_at.is_none() && sim.bodies.pieces.iter().any(|p| p.asleep.is_some()) { asleep_at = Some(tick) }
+        if asleep_at.is_some() && woke.is_none() && sim.bodies.pieces.iter().any(|p| p.asleep.is_none()) { woke = Some(tick) }
+        let now = pose(&sim);
+        if now != last_pose { last_change = tick; last_pose = now }
     }
     let t = asleep_at.expect("the plank fell asleep leaning on the post");
     let top = (4..24).rev().find(|&z| (0..24).any(|y| (0..24).any(|x| x != 14 && sim.world.get(x, y, z).substance == STONE))).unwrap_or(0);
     eprintln!("a plank on a post cut through: asleep at tick {t}; at the end asleep {}, in flight {}, its highest stone at z = {top}; stone {:?}; post wood {:?}", sim.bodies.pieces.iter().filter(|p| p.asleep.is_some()).count(), sim.bodies.in_flight(), (4..24).flat_map(|z| (0..24).flat_map(move |y| (0..24).map(move |x| [x, y, z]))).filter(|q| sim.world.get(q[0], q[1], q[2]).substance == STONE).collect::<Vec<_>>(), (4..24).filter(|z| sim.world.get(14, 12, *z).substance == WOOD).collect::<Vec<_>>());
-    assert!(sim.bodies.pieces.iter().all(|p| p.asleep.is_none()), "it woke");
-    assert!(!sim.bodies.in_flight(), "and came to rest");
-    assert!(top <= 5, "it fell: its top at z = {top}");
+    eprintln!("a plank on a post cut through: woke at tick {woke:?}; asleep as a body past half a cell {}; last moved at tick {last_change}", sim.bodies.far_slept);
+    assert!(woke.is_some_and(|w| w > t), "it woke");
+    assert!(top <= 4, "it fell, low: its top at z = {top}");
+    assert!(!sim.bodies.in_flight() && sim.bodies.pieces.iter().all(|p| p.asleep.is_some()), "at rest, asleep as a body");
+    assert!(last_change < 1_100, "nothing jittering: still for its last 100 ticks (last moved at tick {last_change})");
     backstops(&sim);
 }
 
