@@ -1772,6 +1772,33 @@ fn a_slab_stopped_on_a_posts_edge_doesnt_sleep_and_comes_down() {
     backstops(&sim);
 }
 
+/// The scene of [`a_slab_propped_by_posts_stays_only_if_the_posts_carry_its_push`]:
+/// a stone slab on a pillar under its +x end, propped at its −x face by two
+/// posts, stone bonded to the floor, or (`ash`) wood standing on ash.
+fn slab_on_posts(ash: bool) -> World {
+    let mut w = World::new(24, 24, 16, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    let wood = Cell::solid_of(WOOD, 1000, 120, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
+    for z in 4..6 { for y in 10..14 { for x in 14..16 { w.set(x, y, z, stone) } } }
+    for z in 6..9 { for y in 10..14 { for x in 10..16 { w.set(x, y, z, stone) } } }
+    // The posts: stone bonded to the floor, or wood on ash.
+    for y in [10usize, 13] { for z in 4..9 { w.set(9, y, z, if ash { wood } else { stone }) } }
+    if ash {
+        let mut a = wood;
+        a.solid[VOLATILE].0 = 0;
+        a.solid[CHAR].0 = 0;
+        for y in [10usize, 13] { w.set(9, y, 4, a) }
+    }
+    bond_all(&mut w, natural_bonds);
+    // The slab rests on the pillar and leans on the posts: no bonds between.
+    for y in 10..14 { for x in 14..16 { w.get_mut(x, y, 5).bonds &= !BOND_Z } }
+    for y in 10..14 { for z in 4..9 { w.get_mut(9, y, z).bonds &= !BOND_X } }
+    if ash { for y in [10usize, 13] { w.get_mut(9, y, 4).bonds = 0; w.get_mut(9, y, 3).bonds &= !BOND_Z } }
+    w
+}
+
 /// A stone slab (6 × 4 × 3) resting on a pillar under its +x end, its
 /// centre of mass a cell past it toward −x, where two wooden posts stand
 /// against its −x face, as high as it is: within friction (d = 1 cell,
@@ -1781,29 +1808,7 @@ fn a_slab_stopped_on_a_posts_edge_doesnt_sleep_and_comes_down() {
 /// their foot ≈ 20 N) can't: it falls.
 #[test]
 fn a_slab_propped_by_posts_stays_only_if_the_posts_carry_its_push() {
-    let scene = |ash: bool| {
-        let mut w = World::new(24, 24, 16, 3, celsius(18));
-        let subs = w.subs.clone();
-        let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
-        let wood = Cell::solid_of(WOOD, 1000, 120, celsius(18), &subs);
-        for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
-        for z in 4..6 { for y in 10..14 { for x in 14..16 { w.set(x, y, z, stone) } } }
-        for z in 6..9 { for y in 10..14 { for x in 10..16 { w.set(x, y, z, stone) } } }
-        // The posts: stone bonded to the floor, or wood on ash.
-        for y in [10usize, 13] { for z in 4..9 { w.set(9, y, z, if ash { wood } else { stone }) } }
-        if ash {
-            let mut a = wood;
-            a.solid[VOLATILE].0 = 0;
-            a.solid[CHAR].0 = 0;
-            for y in [10usize, 13] { w.set(9, y, 4, a) }
-        }
-        bond_all(&mut w, natural_bonds);
-        // The slab rests on the pillar and leans on the posts: no bonds between.
-        for y in 10..14 { for x in 14..16 { w.get_mut(x, y, 5).bonds &= !BOND_Z } }
-        for y in 10..14 { for z in 4..9 { w.get_mut(9, y, z).bonds &= !BOND_X } }
-        if ash { for y in [10usize, 13] { w.get_mut(9, y, 4).bonds = 0; w.get_mut(9, y, 3).bonds &= !BOND_Z } }
-        w
-    };
+    let scene = slab_on_posts;
     let slab: Vec<[usize; 3]> = (6..9).flat_map(|z| (10..14).flat_map(move |y| (10..16).map(move |x| [x, y, z]))).collect();
     let mut held = scene(false);
     let r = fv_core::structure::settle(&mut held);
@@ -1827,6 +1832,35 @@ fn a_slab_propped_by_posts_stays_only_if_the_posts_carry_its_push() {
     let low = sim.bodies.cells().map(|(p, _, _)| (p[2] * 10.0) as usize).chain((0..16).flat_map(|z| (0..24).flat_map(move |y| (0..24).map(move |x| [x, y, z]))).filter(|q| q[2] >= 4 && q[0] < 14 && sim.world.get(q[0], q[1], q[2]).substance == STONE).map(|q| q[2])).min().unwrap_or(99);
     eprintln!("a slab propped by posts on ash: fell; its lowest stone off the pillar at z = {low}; asleep {:?}", sleepers(&sim).iter().map(|s| (s.4, s.1, s.2, s.3)).collect::<Vec<_>>());
     assert_eq!(low, 4, "it came down off the posts onto the floor (lowest stone at z = {low})");
+    assert!(sleepers(&sim).iter().all(|s| s.3), "the rule holds what lies asleep");
+    backstops(&sim);
+}
+
+/// A piece the push-out has moved out of the ground `push_cap` times is
+/// left to the solver alone (lead, 16 Dec: a piece pushed out of a wedge it
+/// falls back into would never come to rest). With the cap at 2, the slab
+/// off the posts on ash reaches it, and still comes to rest, held where it
+/// lies, the books exact every tick. (Steps with `sim.step()`, not
+/// `step`: once capped, push-out is deliberately off for the slab, and
+/// the solver alone can let it go deeper into the pillar than the 10 mm
+/// that `step` asserts of pieces still moving: 27 mm with no push-out at all.)
+#[test]
+fn a_piece_pushed_out_too_often_is_left_to_the_solver_and_still_comes_to_rest() {
+    let mut sim = Sim::new(slab_on_posts(true), Sky::NIGHT);
+    sim.bodies.push_cap = 2;
+    recount(&sim);
+    let mut fell = false;
+    for tick in 0..1_500 {
+        sim.step();
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        if let Some(bad) = sim.first_impossible() { panic!("tick {tick}: a store went negative: {bad:?}") }
+        assert!(sim.bodies.pieces.iter().all(|p| p.pushes <= 2), "tick {tick}: pushed past the cap");
+        if sim.bodies.in_flight() { fell = true }
+        if fell && !sim.bodies.in_flight() { break }
+    }
+    eprintln!("push cap 2: pieces that reached it {}; pushes {}; asleep {:?}; tick {}", sim.bodies.push_capped, sim.bodies.pushed_out, sleepers(&sim).iter().map(|s| (s.4, s.1, s.2, s.3)).collect::<Vec<_>>(), sim.world.tick);
+    assert!(sim.bodies.push_capped >= 1, "the slab reached the cap");
+    assert!(fell && !sim.bodies.in_flight(), "it fell and came to rest");
     assert!(sleepers(&sim).iter().all(|s| s.3), "the rule holds what lies asleep");
     backstops(&sim);
 }

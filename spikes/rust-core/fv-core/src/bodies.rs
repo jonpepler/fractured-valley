@@ -86,6 +86,11 @@ const DOMINANT_RATIO: f32 = 4.0;
 /// How deep, µm, a moving piece may be left in the ground after a tick's
 /// physics before it is moved back out (see `step`).
 const PUSH_UM: i64 = 5_000;
+/// The most times `push_out` moves one piece out of the ground before it
+/// is left to the solver alone (a piece pushed out of a wedge it falls back
+/// into would otherwise never come to rest): it then sleeps where it lies if
+/// the rule holds it there, and tips or slips on if not.
+const PUSH_CAP: u32 = 60;
 /// The most one push-out move takes a piece, m (half a cell: never past a
 /// wall or floor cell).
 const PUSH_MAX_M: f32 = 0.05;
@@ -135,6 +140,9 @@ pub struct Piece {
     /// reach of where its centre of mass and rotation were at the start.
     /// Awake pieces only, so not in the hash or checkpoints.
     pub rock: Option<(u32, Vector, Rotation)>,
+    /// Times `push_out` has moved it out of the ground since it was let go
+    /// or last woke (at most `Bodies::push_cap`). Awake pieces only.
+    pub pushes: u32,
 }
 
 /// A piece that fell and settled (its cells, sorted), with `around`, a
@@ -374,6 +382,11 @@ pub struct Bodies {
     /// and the deepest one was, µm (run statistics).
     pub pushed_out: u64,
     pub max_push_um: u64,
+    /// Pieces that reached `push_cap` (a run statistic), and the cap itself
+    /// (`PUSH_CAP`; lower only in tests).
+    pub push_capped: u64,
+    #[doc(hidden)]
+    pub push_cap: u32,
     /// Water displaced by settling pieces into the open cells round them,
     /// µg (a run statistic).
     pub water_displaced: i64,
@@ -419,7 +432,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32; physics.integration_parameters.max_ccd_substeps = CCD_SUBSTEPS;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, far_unheld: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, far_unheld: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -601,7 +614,7 @@ impl Bodies {
         let _ = by_sub;
         let handle = self.build_body(origin, &parts);
         let start_z = self.physics.bodies[handle].center_of_mass().z;
-        self.pieces.push(Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, waits: 0, ready: false, id: self.next_id, tips: 0, asleep: None, heated: false, heat_blocked: false, turned_from: None, rock: None });
+        self.pieces.push(Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, waits: 0, ready: false, id: self.next_id, tips: 0, asleep: None, heated: false, heat_blocked: false, turned_from: None, rock: None, pushes: 0 });
         self.next_id += 1;
         let _ = w;
         self.dirty = true;
@@ -649,7 +662,7 @@ impl Bodies {
         let b = &mut self.physics.bodies[handle];
         b.set_position(Pose::from_parts(Vector::new(t[0], t[1], t[2]), Rotation::from_xyzw(r[0], r[1], r[2], r[3])), false);
         b.set_body_type(RigidBodyType::Fixed, false);
-        self.pieces.push(Piece { handle, cells, mass, start_z, gravity_work, kinetic: 0, still: 0, waits: 0, ready: false, id, tips, asleep: Some(asleep), heated: false, heat_blocked, turned_from: None, rock: None });
+        self.pieces.push(Piece { handle, cells, mass, start_z, gravity_work, kinetic: 0, still: 0, waits: 0, ready: false, id, tips, asleep: Some(asleep), heated: false, heat_blocked, turned_from: None, rock: None, pushes: 0 });
         self.dirty = true;
         self.pieces.sort_by_key(|p| p.id);
     }
@@ -863,7 +876,7 @@ impl Bodies {
         let handle = self.build_body(Vector::ZERO, &parts);
         self.physics.bodies[handle].set_position(pose, false);
         let start_z = self.physics.bodies[handle].center_of_mass().z;
-        let mut p = Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, waits: 0, ready: false, id: self.next_id, tips: 0, asleep: None, heated: false, heat_blocked: false, turned_from: None, rock: None };
+        let mut p = Piece { handle, cells: parts, mass, start_z, gravity_work: 0, kinetic: 0, still: 0, waits: 0, ready: false, id: self.next_id, tips: 0, asleep: None, heated: false, heat_blocked: false, turned_from: None, rock: None, pushes: 0 };
         self.next_id += 1;
         let at = cells_at(w, &pose, &p.cells);
         if !holds_at(w, &self.unheld, &self.sleeping_cells(), &at, &pose, &p.cells, &self.sleeping_boxes(None)) { self.slept_unheld += 1 }
@@ -949,7 +962,7 @@ impl Bodies {
     /// new matter in a cell a piece lies in). The move is booked as
     /// any is (gravity work, paid from its cells' heat).
     fn push_out(&mut self, w: &World, i: usize) {
-        if self.pieces[i].asleep.is_some() { return }
+        if self.pieces[i].asleep.is_some() || self.pieces[i].pushes >= self.push_cap { return }
         // What counts as ground is Rapier's: not unheld cells, nor matter
         // new in a cell a piece lies in (`rebuild_ground`).
         let mut skip = self.new_matter(w);
@@ -968,7 +981,8 @@ impl Bodies {
             let me = piece_boxes(p, &cells, false);
             sleepers.iter().map(|o| depth_among(&me, o)).fold(g, |a, b| if b > a { b } else { a })
         };
-        let mut best = (depth(&pose), pose);
+        let start = depth(&pose);
+        let mut best = (start, pose);
         for _ in 0..4 {
             if !best.0.over_um(PUSH_UM as u64) { break }
             let (d0, p0) = best;
@@ -990,8 +1004,12 @@ impl Bodies {
             }
             if best.0 >= d0 { break }
         }
-        if best.0 < d {
+        // Moved only if that leaves it less deep in the ground and the
+        // sleeping pieces together than it was.
+        if best.0 < start {
             self.physics.bodies[self.pieces[i].handle].set_position(best.1, true);
+            self.pieces[i].pushes += 1;
+            if self.pieces[i].pushes == self.push_cap { self.push_capped += 1 }
             self.pushed_out += 1;
             self.max_push_um = self.max_push_um.max(d.um().round() as u64);
         }
@@ -1158,6 +1176,7 @@ impl Bodies {
                 p.asleep = None;
                 p.still = 0;
                 p.rock = None;
+                p.pushes = 0;
                 p.turned_from = None;
                 self.physics.bodies[p.handle].set_body_type(RigidBodyType::Dynamic, true);
                 woke = true;
