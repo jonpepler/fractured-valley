@@ -404,16 +404,22 @@ fn opening_series(door: Door, ticks: u64, steady: bool) -> ([i64; 3], [i64; 3]) 
 
 /// In a gusty wind a room breathing through its door, or a hut through a
 /// 10 cm hole, stays bounded: the opening's fastest flow in the last third
-/// of 30 s no faster than in the first, and the room's gas within 0.05 %.
-/// (Before the pressure solve's coarse correction, the room breathed in a
-/// growing oscillation, its gas swinging ±2 %: issue #36.)
+/// of 30 s no faster than in the first, and the room's gas within 0.05 %
+/// in the last two thirds. The first third holds the filling (a wind
+/// switched on over still air), bounded on its own at 0.055 %: with the
+/// over term softened to six ticks (`flow::OVER_TICKS`, which takes the
+/// steady hut's ringing from ±213 to ±8 mm/s) the room with its door to
+/// the wind fills a little further before it settles, [510, 374, 277] ppm
+/// by third against [427, 353, 279] at four. (Before the pressure solve's
+/// coarse correction, the room breathed in a growing oscillation, its gas
+/// swinging ±2 %: issue #36.)
 #[test]
 fn a_room_breathing_through_its_door_in_gusts_stays_bounded() {
     let mut bad = Vec::new();
     for door in [Door::Windward, Door::Hole] {
         let (peak, swing) = opening_series(door, 600, false);
         eprintln!("{door:?} in gusts, 600 ticks: opening's fastest per third {peak:?} mm/s, gas swing {swing:?} ppm");
-        if peak[2] > peak[0] || swing.iter().any(|&s| s > 500) { bad.push(format!("{door:?}: {peak:?} mm/s, {swing:?} ppm")) }
+        if peak[2] > peak[0] || swing[0] > 550 || swing[1..].iter().any(|&s| s > 500) { bad.push(format!("{door:?}: {peak:?} mm/s, {swing:?} ppm")) }
     }
     assert!(bad.is_empty(), "{bad:?}");
 }
@@ -433,6 +439,119 @@ fn a_room_breathing_through_its_door_in_a_steady_wind_settles() {
         if peak[2] * 2 > peak[0] { bad.push(format!("{door:?}: {peak:?} mm/s")) }
     }
     assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// In a steady wind a hut's 10 cm hole, or a door facing the wind, rings
+/// down: over the last 60 ticks (two of the ringing's former periods) each
+/// of the opening's faces swings by at most a tenth of the first third's
+/// fastest flow (half its largest less its smallest: a steady draught in at
+/// one part of a door and out at another is not ringing), and over the
+/// last third the room's gas stays within 10 ppm of a straight line fitted
+/// to it. (The line is logged: the room's air cools a little at night and
+/// more comes in, slowly, which is not ringing.) Pushed in and out by the
+/// over term through the hole, with the pressure solve's push lagging the
+/// room's excess, the hut rang at ±210 mm/s, its gas swinging ±60 ppm,
+/// undamped (issue #36).
+/// `FV_OPENING_TRACE=1` logs the opening every 10 ticks.
+#[test]
+fn an_opening_in_a_steady_wind_rings_down() {
+    let mut bad = Vec::new();
+    for door in [Door::Hole, Door::Windward] {
+        let r = ring_down(door, 600);
+        eprintln!("{door:?} in a steady wind, 600 ticks: opening's fastest in the first third {} mm/s, its swing in the last 60 ticks ±{} mm/s; the room's gas in the last third {} ppm about its trend of {:+} ppm per 100 ticks", r.first, r.last, r.swing, r.trend);
+        if r.last * 10 > r.first || r.swing > 10 { bad.push(format!("{door:?}: {} → ±{} mm/s, {} ppm", r.first, r.last, r.swing)) }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// What [`ring_down`] measures.
+struct RingDown {
+    /// The opening's fastest face in the first third, mm/s.
+    first: i64,
+    /// Its faces' largest swing in the last 60 ticks (half the largest less the smallest), mm/s.
+    last: i64,
+    /// The room's gas in the last third: its largest departure either side
+    /// of the least-squares line through it (the larger less the smaller),
+    /// and the line's slope, ppm of the mean (per 100 ticks).
+    swing: i64,
+    trend: i64,
+}
+
+/// [`opening_series`] in a steady wind.
+fn ring_down(door: Door, ticks: u64) -> RingDown {
+    let mut sim = room(door, true);
+    let trace = std::env::var("FV_OPENING_TRACE").is_ok();
+    let mut first = 0i64;
+    let mut masses: Vec<i64> = Vec::new();
+    // The opening's cells (y, z).
+    let cells: Vec<(i64, i64)> = match door { Door::Hole => vec![(16, 8)], _ => (14..18).flat_map(|y| (5..13).map(move |z| (y, z))).collect() };
+    let (mut fmin, mut fmax) = (vec![i64::MAX; cells.len()], vec![i64::MIN; cells.len()]);
+    for t in 0..ticks {
+        // The flow's gust this tick (`Flow::step`), and the mean that cancels it.
+        let w = &sim.world;
+        let g = (fv_core::rng::hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
+        let m = (300..1_000).find(|&m| m + m * g / 1000 >= ROOM_WIND[0]).unwrap();
+        sim.flow.wind_mean = [m, 0];
+        sim.step();
+        let cv = fv_core::transport::CellVelocity::new(&sim.world, &sim.flow);
+        let f = |x: i64, y: i64, z: i64| fv_core::transport::FaceVelocity::face(&cv, x, y, z, 0);
+        // Each cell's faster face: the opening's (x = 15|16) or the next (16|17).
+        let v: Vec<i64> = cells.iter().map(|&(y, z)| if f(16, y, z).abs() > f(15, y, z).abs() { f(16, y, z) } else { f(15, y, z) }).collect();
+        if t < ticks / 3 { first = first.max(v.iter().map(|v| v.abs()).max().unwrap()) }
+        if t >= ticks - 60 { for k in 0..v.len() { fmin[k] = fmin[k].min(v[k]); fmax[k] = fmax[k].max(v[k]) } }
+        let mass: i64 = (17..47).flat_map(|x| (9..23).flat_map(move |y| (5..23).map(move |z| (x, y, z)))).map(|(x, y, z)| sim.world.get(x, y, z).gas_mass().0).sum();
+        if trace && t % 10 == 0 { eprintln!("{door:?} t {t} fastest {} net {} mass {mass}", v.iter().max_by_key(|v| v.abs()).unwrap(), v.iter().sum::<i64>()) }
+        if t >= ticks * 2 / 3 { masses.push(mass) }
+    }
+    assert_eq!(sim.mass_gap(), 0);
+    assert_eq!(sim.energy_gap(), 0);
+    let last = (0..cells.len()).map(|k| (fmax[k] - fmin[k]) / 2).max().unwrap();
+    // The least-squares line, in integers: slope = Σ(t − t̄)(m − m̄) / Σ(t − t̄)², with t in halves (t̄ may be a half).
+    let n = masses.len() as i128;
+    let mean = masses.iter().map(|&m| m as i128).sum::<i128>() / n;
+    let tt = |k: usize| 2 * k as i128 - (n - 1);
+    let sxy: i128 = masses.iter().enumerate().map(|(k, &m)| tt(k) * (m as i128 - mean)).sum();
+    let sxx: i128 = (0..masses.len()).map(|k| tt(k) * tt(k)).sum();
+    // Departures from the line (× sxx, so exact).
+    let dev: Vec<i128> = masses.iter().enumerate().map(|(k, &m)| (m as i128 - mean) * sxx - tt(k) * sxy).collect();
+    let span = dev.iter().max().unwrap() - dev.iter().min().unwrap();
+    RingDown {
+        first,
+        last,
+        swing: (span * 1_000_000 / (sxx * mean)) as i64,
+        // Per tick: 2 · sxy / sxx (t in halves).
+        trend: (2 * sxy * 100 * 1_000_000 / (sxx * mean)) as i64,
+    }
+}
+
+/// `FV_HUT_LAG=1`: the hut in a steady wind, logged: the ticks by which the
+/// pressure difference across the hole lags the room's gas over the last
+/// third (the lag of the largest correlation), with [`ring_down`]'s numbers.
+#[test]
+fn hut_lag() {
+    let Ok(which) = std::env::var("FV_HUT_LAG") else { return };
+    let door = if which == "w" { Door::Windward } else { Door::Hole };
+    let mut sim = room(door, true);
+    let (mut gas, mut dp) = (Vec::new(), Vec::new());
+    for t in 0..600 {
+        let w = &sim.world;
+        let g = (fv_core::rng::hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
+        let m = (300..1_000).find(|&m| m + m * g / 1000 >= ROOM_WIND[0]).unwrap();
+        sim.flow.wind_mean = [m, 0];
+        sim.step();
+        if t < 400 { continue }
+        gas.push((17..47).flat_map(|x| (9..23).flat_map(move |y| (5..23).map(move |z| (x, y, z)))).map(|(x, y, z)| sim.world.get(x, y, z).gas_mass().0).sum::<i64>() as f64);
+        let f = &sim.flow;
+        let p = |x: usize| f.pressure[(4 * f.cy + 8) * f.cx + x] as f64;
+        dp.push(p(8) - p(7));
+    }
+    let detrend = |v: &mut Vec<f64>| { let n = v.len() as f64; let tm = (n - 1.0) / 2.0; let m = v.iter().sum::<f64>() / n; let b = v.iter().enumerate().map(|(k, x)| (k as f64 - tm) * (x - m)).sum::<f64>() / v.iter().enumerate().map(|(k, _)| (k as f64 - tm).powi(2)).sum::<f64>(); for (k, x) in v.iter_mut().enumerate() { *x -= m + b * (k as f64 - tm) } };
+    detrend(&mut gas);
+    detrend(&mut dp);
+    let corr = |l: usize| -> f64 { (0..gas.len() - l).map(|k| gas[k] * dp[k + l]).sum::<f64>() };
+    let best = (0..12).max_by(|&a, &b| corr(a).partial_cmp(&corr(b)).unwrap()).unwrap();
+    let r = ring_down(door, 600);
+    eprintln!("LAG {door:?} {best} ticks; gas rms {:.0} µg, Δp rms {:.1}; first {} last ±{} swing {} ppm trend {:+}", (gas.iter().map(|x| x * x).sum::<f64>() / gas.len() as f64).sqrt(), (dp.iter().map(|x| x * x).sum::<f64>() / dp.len() as f64).sqrt(), r.first, r.last, r.swing, r.trend);
 }
 
 /// `FV_AFTER_WIND=1`: the drift while the wind blows 150 ticks and 150

@@ -164,9 +164,21 @@ fn window_fall(cut_all: bool) {
     if cut_all {
         eprintln!("window fall, all cut: at rest {rest} ticks after the cut; slips that would have gone into solid, stayed {}; awake {}", sim.bodies.stayed, sim.bodies.pieces.iter().filter(|p| p.asleep.is_none()).count());
         assert!(rest <= 150, "at rest within 150 ticks of the cut: {rest}");
-        // (Jammed a hair into the hole's wall and the block, it slid down
-        // along them, deeper into neither: no slip was stopped.)
-        assert_eq!(sim.bodies.stayed, 0, "it slid down along what it was jammed against");
+        // Two endings are seen, both sound: on main the post's piece slid
+        // down along the hole's wall and the block and went back into the
+        // world (block 40.8° off square, no slip stopped); with #46's air
+        // the post wedges between the wall and the block, one 1 cm slip
+        // into solid refused, and sleeps there (block 20.5°). Ruled (lead,
+        // 16 Dec): check the ending is sound, not which it was. A piece
+        // whose slip was refused sleeps, held up where it lies (the rule;
+        // `slept_unheld`, in `backstops`), and nothing is in solid beyond
+        // what the sound ending has. `stayed` stays in the log above.
+        let awake = sim.bodies.pieces.iter().filter(|p| p.asleep.is_none()).count();
+        assert_eq!(awake, 0, "every piece, a wedged one included, sleeps");
+        assert_eq!(sim.bodies.slept_unheld, 0, "a wedged piece is held where it lies");
+        let deepest = (0..sim.bodies.pieces.len()).map(|i| sim.bodies.depth_in_solid_mm(&sim.world, i, false)).fold(0.0, f64::max);
+        eprintln!("window fall, all cut: the deepest piece's collider in solid cells {deepest:.4} mm");
+        assert!(deepest <= 0.11, "no piece more than 0.11 mm into solid cells: {deepest:.4} mm");
     }
     assert_eq!(iron_cells_z(&sim).len(), 27, "all of the block is back in the world, in 10 cm cells, or asleep");
     assert!(!sim.world.kept.is_empty(), "the far air holds no 10 cm cells");

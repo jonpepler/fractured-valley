@@ -42,7 +42,7 @@ const EXPOSE_REACH: u32 = 7u;
 const EXPOSED: array<i32, 8> = array<i32, 8>(4096, 1024, 256, 64, 16, 4, 1, 0);
 // flow::PRESSURE_UNIT (the pressure in 1/16 mm/s) and flow::OVER_TICKS.
 const PRESSURE_UNIT: i32 = 16;
-const OVER_TICKS: i32 = 4;
+const OVER_TICKS: i32 = 6;
 const OVER_RELAX: i32 = 7;
 fn area_of(i: u32, side: u32) -> i32 { return i32((faces[o_area() + i] >> (3u * side)) & 7u); }
 fn mask_of(i: u32) -> u32 { return faces[o_open() + i]; }
@@ -108,6 +108,39 @@ fn bed_drag(x: C, s: S) -> I {
     if (!permeable(x, s) || iszero(s.sigma)) { return I(0u, 0u); }
     let beta = solid_share(x, s);
     return narrow(wdiv(mulw(mul(s.sigma, beta), i_(1000)), W(0u, 8u, 0u, 0u)));
+}
+// flow::isqrt: ⌊√n⌋ (n ≤ 10⁶ here).
+fn isqrt_(n: i32) -> i32 {
+    if (n <= 0) { return 0; }
+    var x = n;
+    var y = (x + 1) / 2;
+    while (y < x) { x = y; y = (x + n / x) / 2; }
+    return x;
+}
+// flow::orifice_drag: a narrow opening's loss, as a drag (1/m × 1000, both
+// blocks), from the face's open area a and the narrower block's widest
+// open section across the axis.
+fn orifice_drag(mi: u32, mj: u32, a: i32, axis: u32) -> i32 {
+    if (a <= 0) { return 0; }
+    var big = 8;
+    for (var side = 0u; side < 2u; side++) {
+        let m = select(mi, mj, side == 1u);
+        var best = 0;
+        for (var s = 0u; s < FR; s++) {
+            var n = 0;
+            for (var d = 0u; d < 8u; d++) {
+                let l = vec3<u32>(d & 1u, (d >> 1u) & 1u, d >> 2u);
+                if (l[axis] == s && ((m >> d) & 1u) == 1u) { n += 1; }
+            }
+            best = max(best, n);
+        }
+        big = min(big, best);
+    }
+    if (a >= big) { return 0; }
+    let rest = (big - a) * 1000 / big;
+    let r = rest + 707 * isqrt_(rest * 1000) / 1000;
+    let zeta = r * r / 1000;
+    return zeta * 1000 / (i32(FR) * C_CELL_MM);
 }
 // flow::give: 1/(1 + c·|u|·dt) permille.
 fn give(c: I, u: i32) -> I {
@@ -230,7 +263,7 @@ fn flow_forced(@builtin(global_invocation_id) id: vec3<u32>) {
                 v = add(v, divi(muli(mn(hot, i_(600)), i32(umod_small(h, 201u)) - 100), 100));
             }
             v = mn(mx(v, i_(-MAX_SPEED)), i_(MAX_SPEED));
-            k = give(add(fget(o_drag() + 2u * i), fget(o_drag() + 2u * j)), i32(v.x));
+            k = give(add(add(fget(o_drag() + 2u * i), fget(o_drag() + 2u * j)), i_(orifice_drag(mask_of(i), mask_of(j), area_of(i, axis * 2u + 1u), axis))), i32(v.x));
             out = i32(divi(mul(v, k), 1000).x);
         }
         faces[o_vel_a() + 3u * i + axis] = bitcast<u32>(out);

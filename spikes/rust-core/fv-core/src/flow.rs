@@ -73,10 +73,21 @@ pub const OVER_RELAX: i64 = 7;
 /// (under ~0.2 %) is not lost to rounding (issue #36).
 pub const PRESSURE_UNIT: i64 = 16;
 /// The over term asks a block to send out its excess gas over this many
-/// ticks (a quarter each tick). At half a tick, with the solve now reaching
+/// ticks (a sixth each tick). At half a tick, with the solve now reaching
 /// its targets, a room open only through its door breathed through it in
-/// a growing oscillation (issue #36).
-pub const OVER_TICKS: i64 = 4;
+/// a growing oscillation (issue #36). At four, a hut open through a 10 cm
+/// hole rang through it undamped (±213 mm/s in the hole, 1.65 s a swing):
+/// the over term is the spring of a loop whose mass is the air kept moving
+/// in the hole, and the solve moves a nearly closed room's pressure level
+/// only slowly, so its push at the hole lags the room's excess by about
+/// four ticks; a spring that lags feeds the swing, the more the stiffer
+/// it is, faster than the eddy damping and the hole's loss
+/// ([`orifice_drag`]) take it out. Six softens the spring enough that the
+/// hut rings down (±8 mm/s by 30 s). It works around the lag rather than
+/// removing it: the real fix is a solve that moves a nearly closed room's
+/// level as fast as an open one's (#49). The coarse level keeps four of
+/// its own steps (`levels::OVER_STEPS`).
+pub const OVER_TICKS: i64 = 6;
 /// The fastest the transport can carry: [`ADVECT_STEPS`] sub-steps of one
 /// cell each are 4 m/s at any cell size; a little under it.
 pub const MAX_SPEED: i64 = 3_800;
@@ -435,7 +446,9 @@ impl Flow {
                 // Through a fuel bed the air pushes past the fuel elements:
                 // drag c·|u|·u, taken implicitly over the tick (stable at any
                 // c), and the face lets the pressure push it only as much.
-                let k = give(drag[i] + drag[j], v);
+                // A narrow opening (a hole, a gap at a door's lintel) loses
+                // the motion of the air through it as well ([`orifice_drag`]).
+                let k = give(drag[i] + drag[j] + orifice_drag(masks[i], masks[j], area[i][axis * 2 + 1], axis), v);
                 vel[axis] = (v * k / 1_000) as i32;
                 give_face[axis] = k;
             }
@@ -959,6 +972,57 @@ pub fn bed_drag(c: &crate::cell::Cell, subs: &[crate::substance::Substance]) -> 
     if !c.permeable(subs) || s.surface_per_volume == 0 { return 0 }
     let beta = c.solid_share(subs).0 as i128; // of 2³²
     (s.surface_per_volume as i128 * beta * 1_000 / (8 * (1i128 << 32))) as i64
+}
+
+/// The pressure lost by air through a narrow opening between two blocks,
+/// as a drag on the face like a fuel bed's ([`bed_drag`], 1/m × 1000 for
+/// the two blocks together): a jet through an opening of area a in a
+/// passage of area A contracts past its edge (the vena contracta) and
+/// expands again beyond it, and the eddies of that expansion take
+/// Δp = ζ·½ρu² (u the speed in the opening; Borda–Carnot). For a thin
+/// sharp-edged orifice ζ = (1 − σ + 0.707·√(1 − σ))², σ = a/A (Idelchik,
+/// Handbook of Hydraulic Resistance, diagram 4-15): 1.86 for a hole a
+/// quarter of its passage, 1 at a half, 0 where the passage doesn't
+/// narrow. Spread over the length L of the block-to-block path it is the
+/// drag ζ/(2L)·|u|·u (c = ζ/2L). The face's open area is `a`, A the
+/// smaller of the two blocks' widest open sections across the axis (so
+/// air along a floor or a ramp, as wide as its passage, loses nothing).
+/// A 10 cm hole into a 20 cm block's passage: ζ ≈ 1.86, about 5 % of the
+/// air's speed through it a tick at 0.2 m/s. It is the loss that takes a
+/// room's breathing through a hole out (with `OVER_TICKS` softened so the
+/// over term doesn't feed it faster); alone it halved the hut's ringing.
+/// Integers.
+pub fn orifice_drag(mask_i: u64, mask_j: u64, a: i64, axis: usize) -> i64 {
+    if a <= 0 { return 0 }
+    let wide = |m: u64| -> i64 {
+        let mut best = 0;
+        for s in 0..FR {
+            let mut n = 0;
+            for d in 0..FR3 as usize {
+                let l = [d % FR, d / FR % FR, d / (FR * FR)];
+                if l[axis] == s && m >> d & 1 == 1 { n += 1 }
+            }
+            best = best.max(n);
+        }
+        best
+    };
+    let big = wide(mask_i).min(wide(mask_j));
+    if a >= big { return 0 }
+    // ζ in thousandths, σ = a/big.
+    let rest = (big - a) * 1_000 / big; // 1 − σ, ‰
+    let r = rest + 707 * isqrt(rest * 1_000) / 1_000;
+    let zeta = r * r / 1_000;
+    // c = ζ / (2L), and `give` takes the two blocks' sum (2c), × 1000: ζ‰ / L [mm] × 1000.
+    zeta * 1_000 / (FR as i64 * crate::substance::CELL_MM)
+}
+
+/// ⌊√n⌋, integers.
+pub const fn isqrt(n: i64) -> i64 {
+    if n <= 0 { return 0 }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x { x = y; y = (x + n / x) / 2 }
+    x
 }
 
 /// Share of a face's velocity (and of the pressure's push on it) that drag

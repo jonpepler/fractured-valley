@@ -637,8 +637,10 @@ fn coarse_starts_at(sim: &Sim) -> Option<i32> {
 /// no coarse brick within a fire's reach at any coarse step's end; every
 /// cell the all-10 cm fire burns, burns, within spike B's envelope (delay =
 /// AMR tick − all-10 cm tick: mean within ±2 coarse steps = 8 ticks, each
-/// within ±12 = 48 ticks, as row 5); and a real coarse share all along
-/// (`min_share`: the least share of bricks coarse at any coarse step's end).
+/// within ±12 = 48 ticks, as row 5; a cell the all-10 cm fire burns near
+/// its end may burn after it, within that envelope); and a real coarse
+/// share all along (`min_share`: the least share of bricks coarse at any
+/// coarse step's end).
 fn strip_row4(s: Strip, name: &str, min_share: f64) { strip_row4_with(s, name, min_share, false) }
 
 /// [`strip_row4`], with the levels on the sparse pool or not.
@@ -682,17 +684,39 @@ fn strip_row4_with(s: Strip, name: &str, min_share: f64, sparse: bool) {
             errs.push((t, l1, tmax, tmean));
         }
     }
-    let (missed, mean, lo, hi) = ab.delays(&fb);
     let cs_a = cell_steps(&amr, s.ticks);
     let cs_f = cell_steps(&fine, s.ticks);
+    // A cell the reference burns in its last ticks may burn in the AMR run
+    // just after the reference stops: a delay inside the envelope, not a
+    // miss. So the AMR run alone goes on, with the same checks each tick,
+    // while any cell the reference burnt is still unburnt in it, for at
+    // most the envelope's 48 ticks. (With the over term at six ticks, cell
+    // (19, 11) of the sparse pool's strip crossed the 90 % mark in the
+    // reference at its last tick, 240, at 3,417,138 of a 3,420,000 mark,
+    // and in the AMR run at 3,420,557 then: about 0.12 of a tick behind,
+    // burning at the same rate, it crossed at 241.) No check here counts
+    // cells the AMR run burns that the reference doesn't, so the
+    // reference isn't stepped on in turn.
+    let behind = |ab: &StripBurn| (0..fb.at.len()).any(|k| fb.at[k] != u64::MAX && ab.at[k] == u64::MAX);
+    let amr_lit = ab.lit();
+    let mut t = s.ticks;
+    while behind(&ab) && t < s.ticks + 48 {
+        t += 1;
+        amr.step();
+        check(&amr, t, false);
+        coarse_never_burns(&amr, t);
+        never_coarse_near_fire(&amr, t);
+        ab.note(&amr, t);
+    }
+    let (missed, mean, lo, hi) = ab.delays(&fb);
     let coarse_mean = coarse_sum as f64 / coarse_steps as f64;
     eprintln!("{name}: {} × 1.6 × {} m, {nb} bricks, wind {} m/s, {} s, coarse from brick x = {} at the start", s.nx as f64 / 10.0, s.nz as f64 / 10.0, s.wind as f64 / 1e3, s.ticks / 20, s.coarse_from);
     for (t, ff, af, fx, n, from) in &timeline {
         eprintln!("{name}, t {:>2} s: ground front x = {ff} (10 cm) / {af} (AMR) cells; fire up to brick x = {fx:?}; coarse {n:>3} of {nb} ({:>2.0} %), from brick x = {from:?}", t / 20, *n as f64 / nb as f64 * 100.0);
     }
     for (t, l1, tmax, tmean) in &errs { eprintln!("{name}, t {:>2} s: soot L1 {:.1} %, gas temperature error at 40 cm max {:.1} K mean {:.2} K", t / 20, *l1 as f64 / 1e4, *tmax as f64 / 1e3, *tmean as f64 / 1e3) }
-    eprintln!("{name}: all 10 cm burns {} grass cells (front x = {}), AMR {} (missed {missed}); delay mean {mean:.2} ticks (range {lo}…{hi}); coarse share mean {:.0} %, least {:.0} % ({coarse_min} of {nb}); cost {:.3}× cell-steps ({cs_a} vs {cs_f}), {amr_ms:.0} ms vs {fine_ms:.0} ms all-10 cm",
-        fb.lit(), fb.front(), ab.lit(), coarse_mean / nb as f64 * 100.0, coarse_min as f64 / nb as f64 * 100.0, cs_a as f64 / cs_f as f64);
+    eprintln!("{name}: all 10 cm burns {} grass cells (front x = {}), AMR {amr_lit} (missed {missed}, AMR on {} ticks after); delay mean {mean:.2} ticks (range {lo}…{hi}); coarse share mean {:.0} %, least {:.0} % ({coarse_min} of {nb}); cost {:.3}× cell-steps ({cs_a} vs {cs_f}), {amr_ms:.0} ms vs {fine_ms:.0} ms all-10 cm",
+        fb.lit(), fb.front(), t - s.ticks, coarse_mean / nb as f64 * 100.0, coarse_min as f64 / nb as f64 * 100.0, cs_a as f64 / cs_f as f64);
     assert!(fb.lit() >= Strip::NY * 16, "the reference fire runs well along the strip: {} cells", fb.lit());
     assert_eq!(missed, 0, "every cell the all-10 cm fire burns, the AMR fire burns");
     assert!(mean.abs() <= 8.0 && lo >= -48 && hi <= 48, "spike B's envelope: delays {mean} ({lo}…{hi}) ticks");

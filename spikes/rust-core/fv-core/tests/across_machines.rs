@@ -63,7 +63,12 @@ const LOOSE: u64 = 0xee68_2399_9aa5_b261;
 // air in the landed hash differs; the loose pieces don't.)
 // (Re-pinned for where each settled piece lay as a body, now in the hash; the
 // collapse itself unchanged: without it the hash is 0x6068_c781_4cb7_5624.)
-const LANDED: u64 = 0x0769_932c_c04b_4283;
+// (Re-pinned again for issue #46: the 10 cm flow's over term sends a
+// block's excess gas out over six ticks rather than four, and air through
+// a narrow opening loses speed to an orifice loss, so the air around the
+// post moves a little differently and the landed hash's air differs; the
+// loose pieces and where the post lands don't.)
+const LANDED: u64 = 0xfee7_4a0e_02b1_32b7;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {

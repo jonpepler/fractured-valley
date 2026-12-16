@@ -420,6 +420,11 @@ pub const FACE16: i64 = (R * R) as i64;
 /// its background on average after its first step (issue #36); twenty
 /// converge it (forty and eighty give the same bits).
 pub const COARSE_PRESSURE_ROUNDS: usize = 2 * crate::flow::PRESSURE_ROUNDS;
+/// The coarse level's over term sends a cell's excess gas out over this
+/// many coarse steps. (`flow::OVER_TICKS` was four, as this; it is six
+/// fine ticks now, against the ringing of a hut through a 10 cm hole,
+/// which the coarse level doesn't resolve, so its own stays as it was.)
+pub const OVER_STEPS: i64 = 4;
 /// Share of motion kept per coarse step, of 256: (245/256)⁴, as four fine ticks.
 const KEEP_C: i64 = 215;
 const G: i64 = 9_807;
@@ -621,7 +626,7 @@ impl CoarseFlow {
             let d = f(xi, yi, zi, 0, 1) - f(xi - 1, yi, zi, 0, 0)
                 + f(xi, yi, zi, 1, 3) - f(xi, yi - 1, zi, 1, 2)
                 + f(xi, yi, zi, 2, 5) - f(xi, yi, zi - 1, 2, 4);
-            d - gathered[i].2 * 1_000_000 * FLOW_FACES / (crate::flow::OVER_TICKS * dt * BLOCK_FACE_MM2)
+            d - gathered[i].2 * 1_000_000 * FLOW_FACES / (OVER_STEPS * dt * BLOCK_FACE_MM2)
         }).collect();
         let mut p = core::mem::take(&mut self.pressure);
         if p.len() != len { p = vec![0; len] }
