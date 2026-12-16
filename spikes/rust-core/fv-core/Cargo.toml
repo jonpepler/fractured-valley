@@ -11,6 +11,9 @@ rapier3d = { version = "0.36", features = ["enhanced-determinism"] }
 rayon = { version = "1.10", optional = true }
 # The shared physics (one copy for the CPU and the GPU), and its integers.
 phys = { path = "../phys" }
+# Exact integers past i128 for the statics check (fraction-free simplex).
+num-bigint = { version = "0.4", default-features = false }
+num-traits = { version = "0.2", default-features = false }
 
 [dev-dependencies]
 # Running the same scene on thread pools of different sizes (tests).

@@ -161,6 +161,26 @@ pub fn past_edge(h: &[P3], m: P2) -> Option<(P3, P3)> {
     worst.map(|(_, _, i)| (h[i], h[(i + 1) % n]))
 }
 
+/// Whether plan point `m` is within `d` (µm) of the hull's boundary,
+/// either side of it (#48's band): of one of its edges (at a foot of the
+/// perpendicular on the edge) or of a corner. Exact.
+pub fn near_edge(h: &[P3], m: P2, d: i64) -> bool {
+    if h.is_empty() { return false }
+    let d2 = (d as i128).pow(2);
+    let n = h.len();
+    (0..n).any(|i| {
+        let (a, b) = (h[i], h[(i + 1) % n]);
+        let (ex, ey) = ((b[0] - a[0]) as i128, (b[1] - a[1]) as i128);
+        let (px, py) = ((m[0] - a[0]) as i128, (m[1] - a[1]) as i128);
+        if px * px + py * py <= d2 { return true }
+        let len2 = ex * ex + ey * ey;
+        if len2 == 0 { return false }
+        let t = px * ex + py * ey;
+        let cr = ex * py - ey * px;
+        t >= 0 && t <= len2 && cr * cr <= d2 * len2
+    })
+}
+
 /// Whether a/b < c/d (b, d > 0), exactly, without multiplying: by their
 /// whole parts, then their remainders' reciprocals (continued fractions).
 pub fn frac_lt(mut a: u128, mut b: u128, mut c: u128, mut d: u128) -> bool {
@@ -245,4 +265,211 @@ fn sat(c: &[P3; 8], d: &[P3; 8], d_edges: [[i128; 3]; 3]) -> (Depth, bool) {
         if least.is_none_or(|l| dp < l.0) { least = Some((dp, 2 * a[2] * a[2] > len2)) }
     }
     least.unwrap_or((Depth::NONE, false))
+}
+
+// ── Contacts, for the statics check (`crate::statics`) ─────────────────
+
+/// A contact between two boxes: where it is (µm) and the direction a push
+/// there acts on the first box (an integer vector, of any length: out of
+/// the second box's face, or across two edges).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contact { pub at: P3, pub normal: [i128; 3] }
+
+type V3 = [i128; 3];
+fn sub3(a: P3, b: P3) -> V3 { core::array::from_fn(|i| a[i] as i128 - b[i] as i128) }
+fn dot3(a: V3, b: V3) -> i128 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+fn cross3(a: V3, b: V3) -> V3 { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+fn centre(c: &[P3; 8]) -> V3 { core::array::from_fn(|a| c.iter().map(|q| q[a] as i128).sum::<i128>()) } // × 8
+
+/// A box's faces as corner bit patterns (a loop each), and its edges.
+const FACES: [[usize; 4]; 6] = [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]];
+const EDGES: [(usize, usize); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)];
+
+/// Face `f` of box `c`: a corner, its two edges from there, and its
+/// outward normal (their cross product, turned away from the box's centre).
+fn face_frame(c: &[P3; 8], f: usize) -> (P3, V3, V3, V3) {
+    let k = FACES[f];
+    let (u, w) = (sub3(c[k[1]], c[k[0]]), sub3(c[k[3]], c[k[0]]));
+    let mut n = cross3(u, w);
+    let fc: V3 = core::array::from_fn(|a| k.iter().map(|&j| c[j][a] as i128).sum::<i128>() * 2);
+    if dot3(n, core::array::from_fn(|a| fc[a] - centre(c)[a])) < 0 { n = n.map(|v| -v) }
+    (c[k[0]], u, w, n)
+}
+
+/// Whether point `v` of box `other` is within 1 cm of face `f` of box `c`
+/// (either side of its plane) and over it, its foot on the face's plane
+/// inside the face, with `other` on the face's outer side (its centre
+/// beyond the face's plane: a corner of a box resting on a top lies on the
+/// top's edges too, but not against the side faces under them).
+fn near_face(c: &[P3; 8], f: usize, v: P3, other: &[P3; 8]) -> Option<V3> {
+    let (p0, u, w, n) = face_frame(c, f);
+    let oc = centre(other);
+    if dot3(n, core::array::from_fn(|a| oc[a] - 8 * p0[a] as i128)) <= 0 { return None }
+    let d = sub3(v, p0);
+    let s = dot3(n, d);
+    if s * s > (GAP_UM as i128).pow(2) * dot3(n, n) { return None }
+    let (du, dw) = (dot3(d, u), dot3(d, w));
+    (du >= 0 && du <= dot3(u, u) && dw >= 0 && dw <= dot3(w, w)).then_some(n)
+}
+
+/// Every contact between boxes `a` and `b` (each its 8 corners, `c[k]` for
+/// k's bits x, y, z), exactly: where they come within 1 cm of each other.
+/// A corner of either over a face of the other (a face-on-face contact
+/// gives its polygon's corners so), and two edges crossing within 1 cm
+/// (at their closest points). The push on `a` is out of `b`'s face, into
+/// `a`'s, or across the two edges away from `b`. Edges side by side, or a
+/// corner on an edge, show as corners over faces.
+pub fn contacts(a: &[P3; 8], b: &[P3; 8]) -> Vec<Contact> { contacts_open(a, [true; 6], b, [true; 6]) }
+
+/// The faces of a box an edge of it runs between (see `FACES`: face 2k + v
+/// is the one across axis k on side v).
+fn edge_faces(i0: usize, i1: usize) -> [usize; 2] {
+    let along = (i0 ^ i1).trailing_zeros() as usize;
+    let mut out = [0; 2];
+    for (n, k) in (0..3).filter(|&k| k != along).enumerate() { out[n] = 2 * k + ((i0 >> k) & 1) }
+    out
+}
+
+/// The cosine of the angle between `a` and `b` (f64: plain arithmetic,
+/// the same on every machine).
+fn cos3(a: V3, b: V3) -> f64 {
+    let f = |v: V3| v.map(|x| x as f64);
+    let (a, b) = (f(a), f(b));
+    let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    d / ((a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt() * (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt())
+}
+
+/// Whether corner `v` of box `c` (its faces open as `open`) meets a push
+/// `n` on its box from outside: one of the open faces at that corner faces
+/// against the push, within 60° (any direction is within 55° of one of a
+/// box's three faces at a corner). A corner in a seam of a flat face, or
+/// buried, or on a face lying along the push (grazing, within the 1 cm
+/// reach), isn't.
+fn corner_meets(c: &[P3; 8], open: [bool; 6], v: usize, n: V3) -> bool {
+    (0..3).any(|k| { let f = 2 * k + ((v >> k) & 1); open[f] && cos3(face_frame(c, f).3, n) < -0.5 })
+}
+
+/// Whether the edge of box `c` between corners `i0` and `i1` meets a push
+/// `n` on its box from outside, as an edge: the push's reverse (toward the
+/// other box) strictly inside the wedge of the edge's two faces' outward
+/// normals, at least 1° from each (else it is a face meeting the other
+/// box, which its corners give, grazing).
+fn edge_meets(c: &[P3; 8], i0: usize, i1: usize, n: V3) -> bool {
+    let toward = n.map(|x| -x);
+    edge_faces(i0, i1).iter().all(|&f| cos3(face_frame(c, f).3, toward) > 0.017_452_4) // sin 1°
+}
+
+/// [`contacts`], with only the open faces of each box (`open_a`,
+/// `open_b`, indexed as `FACES`) touching: a face against another solid
+/// box of the same piece or ground is inside it, and holds nothing. So a
+/// corner counts only where an open face at it faces the other box
+/// (`corner_meets`), and an edge only where both its faces are open (an
+/// outer edge: one between an open face and a closed one is a seam in a
+/// flat face).
+pub fn contacts_open(a: &[P3; 8], open_a: [bool; 6], b: &[P3; 8], open_b: [bool; 6]) -> Vec<Contact> {
+    let mut out = Vec::new();
+    for f in 0..6 {
+        if open_b[f] { for (k, &v) in a.iter().enumerate() { if let Some(n) = near_face(b, f, v, a) { if corner_meets(a, open_a, k, n) { out.push(Contact { at: v, normal: n }) } } } }
+        if open_a[f] { for (k, &v) in b.iter().enumerate() { if let Some(n) = near_face(a, f, v, b) { if corner_meets(b, open_b, k, n) { out.push(Contact { at: v, normal: n.map(|x| -x) }) } } } }
+    }
+    let ab: V3 = core::array::from_fn(|i| centre(a)[i] - centre(b)[i]);
+    for &(i0, i1) in &EDGES {
+        if !edge_faces(i0, i1).iter().all(|&f| open_a[f]) { continue }
+        for &(j0, j1) in &EDGES {
+            if !edge_faces(j0, j1).iter().all(|&f| open_b[f]) { continue }
+            let (e1, e2) = (sub3(a[i1], a[i0]), sub3(b[j1], b[j0]));
+            let n = cross3(e1, e2);
+            if n == [0; 3] { continue }
+            let r = sub3(a[i0], b[j0]);
+            if dot3(r, n).pow(2) > (GAP_UM as i128).pow(2) * dot3(n, n) { continue }
+            // Their closest points, at s along `e1` and t along `e2` (over
+            // `den`), strictly inside both edges (their ends are corners).
+            let (aa, bb, cc, dd, ee) = (dot3(e1, e1), dot3(e1, e2), dot3(e2, e2), dot3(e1, r), dot3(e2, r));
+            let den = aa * cc - bb * bb;
+            let (sn, tn) = (bb * ee - cc * dd, aa * ee - bb * dd);
+            if den <= 0 || sn <= 0 || sn >= den || tn <= 0 || tn >= den { continue }
+            let at: P3 = core::array::from_fn(|k| (a[i0][k] as i128 + e1[k] * sn / den) as i64);
+            let n = if dot3(n, ab) < 0 { n.map(|x| -x) } else { n };
+            if !edge_meets(a, i0, i1, n) || !edge_meets(b, j0, j1, n.map(|x| -x)) { continue }
+            out.push(Contact { at, normal: n });
+        }
+    }
+    out.sort_unstable_by_key(|c| (c.at, c.normal));
+    out.dedup();
+    out
+}
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+
+    fn cube(lo: P3, s: i64) -> [P3; 8] { core::array::from_fn(|k| [lo[0] + (k & 1) as i64 * s, lo[1] + ((k >> 1) & 1) as i64 * s, lo[2] + ((k >> 2) & 1) as i64 * s]) }
+
+    #[test]
+    fn a_cube_on_a_cube_touches_at_its_corners_pushed_up() {
+        let (a, b) = (cube([0, 0, 100_000], 100_000), cube([0, 0, 0], 100_000));
+        let c = contacts(&a, &b);
+        assert!(!c.is_empty());
+        assert!(c.iter().all(|c| c.normal[0] == 0 && c.normal[1] == 0 && c.normal[2] > 0), "{c:?}");
+        let at: std::collections::BTreeSet<P3> = c.iter().map(|c| c.at).collect();
+        assert_eq!(at.len(), 4, "the four corners of the shared face: {at:?}");
+    }
+
+    #[test]
+    fn an_edge_runs_between_two_faces() {
+        // Corners 0 and 1 differ along x: the edge at y-, z-.
+        assert_eq!(edge_faces(0, 1), [2, 4]);
+        // 5 and 7 differ along y, at x+ and z+.
+        assert_eq!(edge_faces(5, 7), [1, 5]);
+        // 3 and 7 along z, at x+ and y+.
+        assert_eq!(edge_faces(3, 7), [1, 3]);
+    }
+
+    /// A block on two floor cells side by side: the side faces where the
+    /// two cells meet are inside the floor and hold nothing.
+    #[test]
+    fn closed_faces_hold_nothing() {
+        let a = cube([50_000, 0, 100_000], 100_000);
+        let (l, r) = (cube([0, 0, 0], 100_000), cube([100_000, 0, 0], 100_000));
+        let mut open_l = [false; 6]; open_l[5] = true; // only its top open
+        let mut open_r = open_l;
+        open_r[1] = true; // and its +x side
+        let c: Vec<Contact> = contacts_open(&a, [true; 6], &l, open_l).into_iter().chain(contacts_open(&a, [true; 6], &r, open_r)).collect();
+        assert!(c.iter().all(|c| c.normal[0] == 0 && c.normal[1] == 0 && c.normal[2] > 0), "{c:?}");
+    }
+
+    #[test]
+    fn cubes_apart_dont_touch() {
+        assert!(contacts(&cube([0, 0, 120_000], 100_000), &cube([0, 0, 0], 100_000)).is_empty());
+        assert!(contacts(&cube([300_000, 0, 0], 100_000), &cube([0, 0, 0], 100_000)).is_empty());
+    }
+
+    #[test]
+    fn a_cube_beside_a_wall_is_pushed_away_from_it() {
+        let (a, b) = (cube([100_000, 0, 0], 100_000), cube([0, 0, 0], 100_000));
+        let c = contacts(&a, &b);
+        assert!(!c.is_empty() && c.iter().all(|c| c.normal[0] > 0 && c.normal[1] == 0 && c.normal[2] == 0), "{c:?}");
+    }
+
+    /// Two edges crossed, one over the other: a bar along x lying across a
+    /// bar along y, turned 45° about their own axes so they meet edge to edge.
+    #[test]
+    fn crossed_edges_meet_at_their_closest_points() {
+        let h = 70_711; // 0.1 m / √2, µm
+        // Box `a`: a diamond in y-z section along x, its lowest edge at z 0.
+        let a: [P3; 8] = core::array::from_fn(|k| {
+            let x = -200_000 + (k & 1) as i64 * 400_000;
+            let (y, z) = match k >> 1 { 0 => (0, 0), 1 => (h, h), 2 => (-h, h), _ => (0, 2 * h) };
+            [x, y, z]
+        });
+        // Box `b`: a diamond in x-z section along y, its highest edge at z 0.
+        let b: [P3; 8] = core::array::from_fn(|k| {
+            let y = -200_000 + ((k >> 1) & 1) as i64 * 400_000;
+            let (x, z) = match k & 1 | (k >> 2) << 1 { 0 => (0, -2 * h), 1 => (h, -h), 2 => (-h, -h), _ => (0, 0) };
+            [x, y, z]
+        });
+        let c = contacts(&a, &b);
+        let edge: Vec<&Contact> = c.iter().filter(|c| c.at == [0, 0, 0]).collect();
+        assert!(!edge.is_empty() && edge.iter().all(|c| c.normal[2] != 0 && c.normal[0] == 0 && c.normal[1] == 0 && c.normal[2] > 0), "{c:?}");
+    }
 }

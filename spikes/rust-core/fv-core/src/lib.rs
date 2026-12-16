@@ -19,6 +19,7 @@ pub mod sim;
 pub mod sleep;
 pub mod structure;
 pub mod substance;
+pub mod statics;
 pub mod support;
 pub mod tables;
 pub mod transport;

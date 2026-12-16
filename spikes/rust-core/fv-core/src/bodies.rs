@@ -54,6 +54,17 @@ const MARGIN: i32 = 6;
 /// stay flush with its cells: inset there too, a big piece landed on flat
 /// ground kept rocking (a 768-cell hearth: still at tick 44, not 19).
 const INSET: f32 = 0.004;
+/// `INSET` in µm: the band at the edge of what a piece rests on where its
+/// colliders (inset) and its cells (not) disagree on whether it is held
+/// (#48). In it the statics check, on the colliders, decides.
+#[doc(hidden)]
+pub const INSET_UM: i64 = 4_000;
+const _: () = assert!((INSET * 1e6) as i64 == INSET_UM);
+/// Friction at a contact, for the statics check (`crate::statics`): as
+/// Rapier combines it (the average of the two colliders': pieces 0.7, the
+/// ground 0.8).
+const MU_GROUND: (i64, i64) = (3, 4);
+const MU_PIECES: (i64, i64) = (7, 10);
 /// A piece Rapier brings to rest where the grid's balance rule says it
 /// tips over (its centre of mass past what it rests on; held up by
 /// contact beside it, or leaning) is turned this far about the support
@@ -343,6 +354,8 @@ pub struct Bodies {
     /// a run statistic).
     pub lifted: u64,
     pub max_square_move_um: u64,
+    /// Pieces fallen asleep held by leaning only, within friction (#42 (1)).
+    pub slept_leaning: u64,
     /// Pieces refused the grid that way but not held where they lay at that
     /// moment: given back to the solver instead of put to sleep.
     pub far_unheld: u64,
@@ -432,7 +445,7 @@ impl Bodies {
         let mut physics = PhysicsWorld::new();
         physics.gravity = Vector::new(0.0, 0.0, -G);
         physics.integration_parameters.dt = 0.05 / SUBSTEPS as f32; physics.integration_parameters.max_ccd_substeps = CCD_SUBSTEPS;
-        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, far_unheld: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
+        Bodies { physics, pieces: Vec::new(), ground: None, settled: Vec::new(), unheld: Default::default(), lain_in: Default::default(), rereleased: 0, suspects: Vec::new(), propped: 0, record_only: 0, wakes: 0, dirty: false, rebuilds: 0, ground_cells: Default::default(), ground_changes: 0, no_exchange: Default::default(), clamps: 0, max_clamp: 0, left: 0, forced: 0, taken_for_test: Default::default(), displaced: 0, max_displace: 0, snaps: 0, slept: 0, heat_snaps: 0, unfit_slept: 0, lifted: 0, far_slept: 0, max_square_move_um: 0, slept_leaning: 0, far_unheld: 0, stayed: 0, slept_in_ground: 0, max_sleep_depth_um: 0, max_sleep_pair_um: 0, chain_wakes: 0, dominant: 0, pushed_out: 0, max_push_um: 0, push_capped: 0, push_cap: PUSH_CAP, restored: 0, detaching: Default::default(), restore_delay_max: 0, restore_turn_max: 0.0, settled_at: Default::default(), water_displaced: 0, gas_displaced: 0, heat_snap_failed: 0, heat_reach2: 0, slept_unheld: 0, left_cells: Default::default(), next_id: 0, max_snap: 0.0, tipped: 0 }
     }
 
     /// The cells pieces lie in, falling or asleep (each cell's centre, on
@@ -511,13 +524,26 @@ impl Bodies {
     }
 
     /// Pieces square on the grid (turned under 0.1°, off the grid under
-    /// 0.5 mm) where the exact support and the old cell rule disagree on
-    /// whether they are held: there should be none. For tests.
+    /// 0.5 mm) where the engine's decision (the rule, or else the statics
+    /// check) and the old cell rule disagree on whether they are held: there
+    /// should be none, but in the inset band (lead's ruling on #48). There,
+    /// with its centre of mass within `INSET_UM` of the edge of what it
+    /// rests on, the colliders, inset that far from its cells' outer faces,
+    /// are what touch: the statics check on them decides, and the cell rule
+    /// may say otherwise; the band is under a visible size. Exempt, so (see
+    /// `square_band`). For tests.
     #[doc(hidden)]
-    pub fn square_disagreements(&self, w: &World) -> Vec<u64> {
+    pub fn square_disagreements(&self, w: &World) -> Vec<u64> { self.square_compare(w).0 }
+
+    /// The pieces [`Self::square_disagreements`] exempts: in the band, and
+    /// judged differently there. For tests.
+    #[doc(hidden)]
+    pub fn square_band(&self, w: &World) -> Vec<u64> { self.square_compare(w).1 }
+
+    fn square_compare(&self, w: &World) -> (Vec<u64>, Vec<u64>) {
         let resting = self.sleeping_cells();
-        let mut out = Vec::new();
-        for (i, p) in self.pieces.iter().enumerate() {
+        let (mut out, mut band) = (Vec::new(), Vec::new());
+        for p in &self.pieces {
             let pose = *self.physics.bodies[p.handle].position();
             if square(&pose, &p.cells).1 > 0.1f32.to_radians() { continue }
             let t = pose.translation / CELL_M;
@@ -529,11 +555,21 @@ impl Bodies {
             let own: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
             let rests = own.iter().any(|q| q[2] > 0 && !own.contains(&[q[0], q[1], q[2] - 1]) && solid([q[0], q[1], q[2] - 1]));
             let old = (rests && tips_at(w, &self.unheld, &res, &at).is_none()) || (!rests && wedged_on_pose(w, &solid, &pose, &p.cells));
-            let new = holds_at(w, &self.unheld, &res, &at, &pose, &p.cells, &self.sleeping_boxes(Some(p.id)));
-            let _ = i;
-            if old != new { out.push(p.id) }
+            let others = self.sleeping_boxes(Some(p.id));
+            let in_band = in_inset_band(w, &self.unheld, &pose, &p.cells, &others);
+            let rule = holds_at(w, &self.unheld, &res, &at, &pose, &p.cells, &others) && !in_band;
+            let new = rule || self.statics_holds(w, &pose, p, &[]);
+            if old != new { if in_band { band.push(p.id) } else { out.push(p.id) } }
         }
-        out
+        (out, band)
+    }
+
+    /// Whether piece `i`'s centre of mass is in the inset band (#48; see
+    /// `in_inset_band`). For tests.
+    #[doc(hidden)]
+    pub fn in_band(&self, w: &World, i: usize) -> bool {
+        let p = &self.pieces[i];
+        in_inset_band(w, &self.unheld, self.physics.bodies[p.handle].position(), &p.cells, &self.sleeping_boxes(Some(p.id)))
     }
 
     /// The exact support rule for piece `i` where it lies now: whether it
@@ -673,6 +709,14 @@ impl Bodies {
         let a = around(w, &cells);
         self.settled.retain(|r| r.cells != cells);
         self.settled.push(Settled { cells, around: a, rest: None });
+    }
+
+    /// Whether the statics check holds piece `i` where it lies, with no
+    /// load on it but its weight (#42 (1)). For tests.
+    #[doc(hidden)]
+    pub fn statics_hold(&self, w: &World, i: usize) -> bool {
+        let p = &self.pieces[i];
+        self.statics_holds(w, self.physics.bodies[p.handle].position(), p, &[])
     }
 
     /// Whether the balance rule, on piece `i`'s real pose, holds it where
@@ -927,29 +971,73 @@ impl Bodies {
     /// Whether `cells` (sorted) is a settled piece (see `settled`).
     pub fn is_settled(&self, cells: &[[usize; 3]]) -> bool { self.settled.iter().any(|r| r.cells == cells) }
 
-    /// Whether a force applied to the body (`add_force`; the engine applies
-    /// none itself) pushes it sideways past the most friction can hold:
-    /// the friction coefficient of each contact with something fixed (the
-    /// ground, a sleeping piece) times the normal force there, over the
-    /// last substep. Its net force isn't zero, so it isn't coming to rest.
-    fn pushed_past_friction(&self, h: RigidBodyHandle) -> bool {
-        let b = &self.physics.bodies[h];
+    /// The loads on a moving piece other than its weight (#42 (1)): a
+    /// force applied to it (`add_force`; the engine applies none itself),
+    /// at its centre of mass; and each lean force on it. A lean force is
+    /// the push of an awake piece touching it (Rapier's contact impulses
+    /// over the last substep, along their normals) that has no upward part:
+    /// one leaning on it from the side, or pressing down on it. A piece
+    /// holding it up is not a load: what holds a piece is the support
+    /// rule's, through sleeping pieces and the ground only. A lean force
+    /// acts at the middle of the two pieces' exact contacts, or at the
+    /// centre of mass if they are more than 1 cm apart. µN and µm.
+    fn lean_loads(&self, i: usize) -> Vec<crate::statics::Load> {
+        use crate::statics::Load;
+        let p = &self.pieces[i];
+        let b = &self.physics.bodies[p.handle];
+        let um = |v: Vector| [(v.x as f64 * 1e6).round() as i64, (v.y as f64 * 1e6).round() as i64, (v.z as f64 * 1e6).round() as i64];
+        let un = |v: Vector| [(v.x as f64 * 1e6).round() as i128, (v.y as f64 * 1e6).round() as i128, (v.z as f64 * 1e6).round() as i128];
+        let com = um(b.center_of_mass());
+        let mut out = Vec::new();
         let f = b.user_force();
-        let side = (f.x * f.x + f.y * f.y).sqrt();
-        if side == 0.0 { return false }
+        if f != Vector::ZERO { out.push(Load { at: com, force: un(f) }) }
         let dt = self.physics.integration_parameters.dt;
-        let mut hold = 0f32;
+        let mine = piece_boxes(b.position(), &p.cells, false);
         for &c in b.colliders() {
             for pair in self.physics.narrow_phase.contact_pairs_with(c) {
                 if !pair.has_any_active_contact() { continue }
                 let other = if pair.collider1 == c { pair.collider2 } else { pair.collider1 };
-                let Some(oc) = self.physics.colliders.get(other) else { continue };
-                if oc.parent().is_some_and(|ob| !self.physics.bodies[ob].is_fixed()) { continue }
-                let mu = (self.physics.colliders[c].friction() + oc.friction()) / 2.0;
-                hold += mu * pair.total_impulse_magnitude() / dt;
+                let Some(ob) = self.physics.colliders.get(other).and_then(|oc| oc.parent()) else { continue };
+                if ob == p.handle || !self.physics.bodies[ob].is_dynamic() { continue }
+                // (Pushing the two apart: on collider 2 along the normal.)
+                let imp = pair.total_impulse() / dt;
+                let force = if pair.collider1 == c { -imp } else { imp };
+                if force.z > 0.0 || force == Vector::ZERO { continue }
+                let at = match self.pieces.iter().find(|o| o.handle == ob) {
+                    Some(o) => {
+                        let theirs = piece_boxes(self.physics.bodies[o.handle].position(), &o.cells, false);
+                        let pts: Vec<crate::support::P3> = mine.iter().flat_map(|a| theirs.iter().flat_map(move |t| crate::support::contacts(a, t))).map(|c| c.at).collect();
+                        if pts.is_empty() { com } else { core::array::from_fn(|k| (pts.iter().map(|q| q[k] as i128).sum::<i128>() / pts.len() as i128) as i64) }
+                    }
+                    None => com,
+                };
+                out.push(Load { at, force: un(force) });
             }
         }
-        side > hold
+        out
+    }
+
+    /// Whether a moving piece is pushed past what holds it: with its loads
+    /// (`lean_loads`) on it, its contacts with the ground and sleeping
+    /// pieces couldn't hold it (`statics_holds`). Its net force isn't zero,
+    /// so it isn't coming to rest. With no loads, never.
+    fn pushed_past_friction(&self, w: &World, i: usize) -> bool {
+        let loads = self.lean_loads(i);
+        if loads.is_empty() { return false }
+        let p = &self.pieces[i];
+        let pose = *self.physics.bodies[p.handle].position();
+        !self.statics_holds(w, &pose, p, &loads)
+    }
+
+    /// Whether the contacts of piece `p` at `pose` with the ground (solid
+    /// cells, less `unheld`) and the sleeping pieces other than it can hold
+    /// it with `loads` on it too, exactly (`crate::statics`): leaning
+    /// included, within friction.
+    fn statics_holds(&self, w: &World, pose: &Pose, p: &Piece, loads: &[crate::statics::Load]) -> bool {
+        let sleepers: Vec<(Pose, Vec<[i32; 3]>)> = self.sleeping_boxes(Some(p.id));
+        let contacts = holding_contacts(w, &self.unheld, pose, &p.cells, &sleepers);
+        let com = piece_com(pose, &p.cells);
+        crate::statics::held(&contacts, com, (p.mass as f64 * G as f64 * 1e6).round() as i128, loads)
     }
 
     /// A moving piece the solver (or a tip or slip) left more than
@@ -1237,7 +1325,16 @@ impl Bodies {
         let mut moving_ids: std::collections::BTreeSet<u64> = self.pieces.iter().filter(|p| p.asleep.is_none()).map(|p| p.id).collect();
         let rest_skip = { let mut s = self.new_matter(w); s.extend(self.unheld.iter().copied()); s };
         let resting = self.sleeping_cells();
-        let pushed: Vec<bool> = self.pieces.iter().map(|p| p.asleep.is_none() && self.pushed_past_friction(p.handle)).collect();
+        // (Only where it counts: a piece slow enough to be still, or rocking
+        // in place; see below.)
+        let pushed: Vec<bool> = (0..self.pieces.len()).map(|i| {
+            let p = &self.pieces[i];
+            if p.asleep.is_some() { return false }
+            let b = &self.physics.bodies[p.handle];
+            let slow = b.linvel().length() <= 0.05 && b.angvel().length() <= 0.1;
+            let rocks = p.rock.is_some_and(|(_, c, r)| (b.center_of_mass() - c).length() <= ROCK_M && r.angle_between(*b.rotation()) <= ROCK_TURN);
+            (slow || rocks) && self.pushed_past_friction(w, i)
+        }).collect();
         let mut settled = Vec::new();
         let mut slept_now = Vec::new();
         let mut turned_now = Vec::new();
@@ -1278,7 +1375,12 @@ impl Bodies {
                 let pose = *b.position();
                 let at = cells_at(w, &pose, &p.cells);
                 let others: Vec<(Pose, Vec<[i32; 3]>)> = boxes.iter().filter(|b| b.0 != p.id).map(|b| (b.1, b.2.clone())).collect();
-                if p.tips < MAX_TIPS && !holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells, &others) {
+                // Held by the rule, or else leaning, within friction (#42 (1)).
+                // (Its centre of mass within `INSET_UM` of the edge of what
+                // it rests on: the colliders decide, the statics check alone.)
+                let rule = holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells, &others) && !in_inset_band(w, &self.unheld, &pose, &p.cells, &others);
+                let leans = !rule && crate::statics::held(&holding_contacts(w, &self.unheld, &pose, &p.cells, &others), piece_com(&pose, &p.cells), (p.mass as f64 * G as f64 * 1e6).round() as i128, &[]);
+                if p.tips < MAX_TIPS && !rule && !leans {
                     let solid_r = |q: [usize; 3]| resting.contains(&q) || { let c = w.get(q[0], q[1], q[2]); c.substance != NONE && c.solid_mass().0 > 0 && !self.unheld.contains(&q) };
                     let own_at: Vec<[usize; 3]> = at.iter().map(|c| c.0).collect();
                     let bodies_near: Vec<[crate::support::P3; 8]> = all_boxes.iter().filter(|b| b.0 != p.id).flat_map(|b| b.1.iter().copied()).collect();
@@ -1320,8 +1422,10 @@ impl Bodies {
                     turned_now.push(i);
                     continue;
                 }
-                // Held, nearly square: into the grid.
-                if square(&pose, &p.cells).1 <= MAX_SNAP { settled.push(i); continue }
+                // Held from under it, nearly square: into the grid. Held
+                // beside it or leaning, never (lead's ruling on (1)): it
+                // sleeps as a body.
+                if square(&pose, &p.cells).1 <= MAX_SNAP && held_from_under(w, &self.unheld, &pose, &p.cells, &others) { settled.push(i); continue }
                 // Held where it lies by the rule: asleep (see `Asleep`). Its
                 // motion becomes heat in its cells. Not while a moving piece
                 // is more than PUSH_UM into it, though: it waits for it to
@@ -1351,7 +1455,11 @@ impl Bodies {
                 p.turned_from = None;
                 slept_now.push(i);
                 self.slept += 1;
-                if !holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells, &others) { self.slept_unheld += 1 }
+                // (Counted where it sleeps: `lift_to_rest` may have moved it.)
+                let rule_now = holds_at(w, &self.unheld, &resting, &at, &pose, &p.cells, &others) && !in_inset_band(w, &self.unheld, &pose, &p.cells, &others);
+                let statics_now = !rule_now && crate::statics::held(&holding_contacts(w, &self.unheld, &pose, &p.cells, &others), piece_com(&pose, &p.cells), (p.mass as f64 * G as f64 * 1e6).round() as i128, &[]);
+                if !rule_now && !statics_now { self.slept_unheld += 1 }
+                if statics_now && !held_from_under(w, &self.unheld, &pose, &p.cells, &others) { self.slept_leaning += 1 }
             }
         }
         // What each piece that fell asleep this tick leans on, among all the
@@ -2065,6 +2173,114 @@ fn propped_by_cells(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, 
         None => false,
         Some((axis, past, m)) => crate::structure::propped(w, &own, &rests, axis, past, m, |q| solid(q), &|q| q[2] == 0),
     }
+}
+
+/// Whether grid cell `q` is bonded down, cell by cell through vertical
+/// bonds, to the bottom of the world.
+fn bonded_down(w: &World, q: [usize; 3]) -> bool {
+    let mut z = q[2];
+    loop {
+        if z == 0 { return true }
+        if w.get(q[0], q[1], z - 1).bonds & BOND_Z == 0 { return false }
+        z -= 1;
+    }
+}
+
+/// Whether a piece at `pose` has its centre of mass within `INSET_UM` of
+/// the edge of what it rests on (the exact support's hull; #48's band).
+fn in_inset_band(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, pose: &Pose, piece: &[([i32; 3], Cell)], others: &[(Pose, Vec<[i32; 3]>)]) -> bool {
+    let (h, com) = exact_support(w, unheld, pose, piece, others);
+    crate::support::near_edge(&h, com, INSET_UM)
+}
+
+/// Whether a piece at `pose` is held from under it alone: its centre of
+/// mass over what its bottom lies on (the exact support), with no prop
+/// beside it or wedge. Only such a piece goes into the grid (lead's ruling
+/// on #42 (1)).
+fn held_from_under(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, pose: &Pose, piece: &[([i32; 3], Cell)], others: &[(Pose, Vec<[i32; 3]>)]) -> bool {
+    let (h, com) = exact_support(w, unheld, pose, piece, others);
+    !h.is_empty() && crate::support::past_edge(&h, com).is_none()
+}
+
+/// A piece's centre of mass at `pose`, µm: its cells' centres weighted by
+/// their mass (solid and water), as `exact_support` weighs them.
+fn piece_com(pose: &Pose, piece: &[([i32; 3], Cell)]) -> crate::support::P3 {
+    let (mut m, mut s) = (0i128, [0i128; 3]);
+    let mut box_sum = [0i128; 3];
+    for (o, c) in piece {
+        let k = cell_corners(pose, *o);
+        let centre: [i128; 3] = core::array::from_fn(|a| k.iter().map(|q| q[a] as i128).sum::<i128>() / 8);
+        let cm = (c.solid_mass().0 + c.water.0).max(0) as i128;
+        m += cm;
+        for a in 0..3 { s[a] += cm * centre[a]; box_sum[a] += centre[a] }
+    }
+    if m > 0 { s.map(|v| (v / m) as i64) } else { box_sum.map(|v| (v / piece.len().max(1) as i128) as i64) }
+}
+
+/// Collider boxes, µm, of cells at offsets `offs` of a piece at `pose`
+/// (see `piece_boxes`; `offs` the whole piece's, for its inset).
+fn offset_boxes(pose: &Pose, offs: &[[i32; 3]]) -> Vec<[crate::support::P3; 8]> {
+    if offs.is_empty() { return Vec::new() }
+    let ext = [0usize, 1].map(|a| offs.iter().map(|o| o[a]).max().unwrap() as f32 + 1.0);
+    let size = [CELL_M - 2.0 * INSET / ext[0], CELL_M - 2.0 * INSET / ext[1], CELL_M];
+    let um = |p: Vector| [(p.x as f64 * 1e6).round() as i64, (p.y as f64 * 1e6).round() as i64, (p.z as f64 * 1e6).round() as i64];
+    offs.iter().map(|o| core::array::from_fn(|k| um(*pose * Vector::new(INSET + (o[0] as f32 + (k & 1) as f32) * size[0], INSET + (o[1] as f32 + ((k >> 1) & 1) as f32) * size[1], (o[2] as f32 + ((k >> 2) & 1) as f32) * size[2])))).collect()
+}
+
+/// Which faces of a cell at `o` are open (indexed as `support`'s faces:
+/// 2k + side across axis k): no cell of `own` across them.
+fn open_faces(own: &dyn Fn([i64; 3]) -> bool, o: [i64; 3]) -> [bool; 6] {
+    core::array::from_fn(|f| { let mut q = o; q[f / 2] += if f % 2 == 1 { 1 } else { -1 }; !own(q) })
+}
+
+/// What may hold a piece at `pose`, for the statics check: its exact
+/// contacts ([`crate::support::contacts_open`], within 1 cm, open faces
+/// only) with solid grid cells (less `unheld`) and with the sleeping
+/// pieces `others` (pose and cells), each with its friction. A contact
+/// pushing it sideways at all counts on a grid cell only if the cell's
+/// column is bonded down to the bottom of the world (as `props_carry` has
+/// it: a prop standing loose, a post on ash, can't take a piece's push);
+/// pushing straight up, on any.
+fn holding_contacts(w: &World, unheld: &std::collections::BTreeSet<[usize; 3]>, pose: &Pose, piece: &[([i32; 3], Cell)], others: &[(Pose, Vec<[i32; 3]>)]) -> Vec<(crate::support::Contact, (i64, i64))> {
+    const NEAR: i64 = 10_000;
+    let offs: Vec<[i32; 3]> = piece.iter().map(|c| c.0).collect();
+    let own: std::collections::BTreeSet<[i32; 3]> = offs.iter().copied().collect();
+    let mine = offset_boxes(pose, &offs);
+    let um = (CELL_M as f64 * 1e6).round() as i64;
+    let dims = [w.nx as i64, w.ny as i64, w.nz as i64];
+    let solid = |q: [i64; 3]| (0..3).all(|a| q[a] >= 0 && q[a] < dims[a]) && { let u = q.map(|v| v as usize); let c = w.get(u[0], u[1], u[2]); c.substance != NONE && c.solid_mass().0 > 0 && !unheld.contains(&u) };
+    let theirs: Vec<(Vec<[crate::support::P3; 8]>, std::collections::BTreeSet<[i32; 3]>, &Vec<[i32; 3]>)> = others.iter().map(|(op, oc)| (offset_boxes(op, oc), oc.iter().copied().collect(), oc)).collect();
+    let bounds = |b: &[crate::support::P3; 8]| -> ([i64; 3], [i64; 3]) { (core::array::from_fn(|a| b.iter().map(|q| q[a]).min().unwrap()), core::array::from_fn(|a| b.iter().map(|q| q[a]).max().unwrap())) };
+    let mut out = Vec::new();
+    for (o, b) in offs.iter().zip(&mine) {
+        let mine_open = open_faces(&|q| own.contains(&[q[0] as i32, q[1] as i32, q[2] as i32]), [o[0] as i64, o[1] as i64, o[2] as i64]);
+        if !mine_open.iter().any(|&f| f) { continue }
+        let (lo, hi) = bounds(b);
+        let (lo, hi) = (lo.map(|v| v - NEAR), hi.map(|v| v + NEAR));
+        for z in lo[2].div_euclid(um).max(0)..=hi[2].div_euclid(um).min(dims[2] - 1) {
+            for y in lo[1].div_euclid(um).max(0)..=hi[1].div_euclid(um).min(dims[1] - 1) {
+                for x in lo[0].div_euclid(um).max(0)..=hi[0].div_euclid(um).min(dims[0] - 1) {
+                    if !solid([x, y, z]) { continue }
+                    let cell: [crate::support::P3; 8] = core::array::from_fn(|k| [(x + (k & 1) as i64) * um, (y + ((k >> 1) & 1) as i64) * um, (z + ((k >> 2) & 1) as i64) * um]);
+                    let mut anchored: Option<bool> = None;
+                    for c in crate::support::contacts_open(b, mine_open, &cell, open_faces(&solid, [x, y, z])) {
+                        let side = c.normal[0] != 0 || c.normal[1] != 0;
+                        if side && !*anchored.get_or_insert_with(|| bonded_down(w, [x as usize, y as usize, z as usize])) { continue }
+                        out.push((c, MU_GROUND))
+                    }
+                }
+            }
+        }
+        for (boxes, set, oc) in &theirs {
+            for (to, tb) in oc.iter().zip(boxes) {
+                let (tl, th) = bounds(tb);
+                if (0..3).any(|a| th[a] < lo[a] || tl[a] > hi[a]) { continue }
+                let open = open_faces(&|q| set.contains(&[q[0] as i32, q[1] as i32, q[2] as i32]), [to[0] as i64, to[1] as i64, to[2] as i64]);
+                for c in crate::support::contacts_open(b, mine_open, tb, open) { out.push((c, MU_PIECES)) }
+            }
+        }
+    }
+    out
 }
 
 /// Whether the balance rule holds a piece lying in `cells` (its real

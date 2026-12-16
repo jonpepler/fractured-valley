@@ -193,7 +193,8 @@ fn window_fall(cut_all: bool) {
 /// levels by design (they tumble through air carried at 40 cm). What must
 /// hold on both levels paths:
 /// - the first piece comes loose at the same tick as in the whole box;
-/// - all 640 stone cells end back in the grid; books exact every tick;
+/// - all 640 stone cells end back in the grid or asleep; books exact
+///   every tick;
 /// - no cell is held by a coarse brick: no brick holding bonded or
 ///   burning matter above the floor (the frame, the slab, pieces of them,
 ///   wherever they have moved) goes coarse, no coarse brick holds a bond (dense), every coarse brick of
@@ -205,21 +206,28 @@ fn window_fall(cut_all: bool) {
 ///   directly below it is bonded to its neighbours (held by bonds).
 ///
 /// Measured (stone cells left above the frame's top, of 640; stone cells
-/// with air directly below; not asserted): whole box 32 / 0, dense levels
-/// 128 / 41, sparse pool 144 / 14, sparse pool with every brick stored
-/// 64 / 0. The stone over air is pieces that settled bonded to stone
-/// resting on posts that didn't burn through: the whole-box rule holds it.
+/// with air directly below; not asserted): whole box 0 / 0, dense levels
+/// 0 / 0, sparse pool 4 / 0 (16 Dec, #42 (1)). The slab topples off the
+/// frame whole and sleeps as a body, lying across the fallen legs (held
+/// leaning, never into the grid). Before (1): 32 / 0, 128 / 41, 144 / 14,
+/// the stone over air pieces that settled bonded to stone resting on posts
+/// that didn't burn through.
 #[test]
 fn stone_on_a_burnt_frame_falls_the_same_on_the_sparse_pool() {
     const TOP: usize = 14; // the frame's top: the slab starts here
+    // The box, its frame centred, a whole brick from where it was in a box
+    // of 40 (so on the same brick boundaries): room for the slab to topple
+    // (it went 2.2 m from the middle; lead, 16 Dec).
+    const N: usize = 56;
+    const OFF: usize = 8;
     fn scene() -> World {
-        let mut w = World::new(40, 40, 32, 3, celsius(18));
+        let mut w = World::new(N, N, 32, 3, celsius(18));
         let subs = w.subs.clone();
         let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
         let wood = Cell::solid_of(WOOD, 1000, 120, celsius(18), &subs);
-        for z in 0..4 { for y in 0..40 { for x in 0..40 { w.set(x, y, z, stone) } } }
-        for z in 4..TOP { for y in [16, 17, 22, 23] { for x in [16, 17, 22, 23] { w.set(x, y, z, wood) } } }
-        for z in TOP..24 { for y in 16..24 { for x in 16..24 { w.set(x, y, z, stone) } } }
+        for z in 0..4 { for y in 0..N { for x in 0..N { w.set(x, y, z, stone) } } }
+        for z in 4..TOP { for y in [16, 17, 22, 23].map(|v| v + OFF) { for x in [16, 17, 22, 23].map(|v| v + OFF) { w.set(x, y, z, wood) } } }
+        for z in TOP..24 { for y in 16 + OFF..24 + OFF { for x in 16 + OFF..24 + OFF { w.set(x, y, z, stone) } } }
         bond_all(&mut w, natural_bonds);
         w
     }
@@ -236,7 +244,7 @@ fn stone_on_a_burnt_frame_falls_the_same_on_the_sparse_pool() {
         let (mut wake_ms, mut other_ms) = (Vec::<f64>::new(), Vec::<f64>::new());
         for tick in 0..1_500u64 {
             if tick < 300 {
-                for z in 4..6 { for y in [16, 17, 22, 23] { for x in [16, 17, 22, 23] {
+                for z in 4..6 { for y in [16, 17, 22, 23].map(|v| v + OFF) { for x in [16, 17, 22, 23].map(|v| v + OFF) {
                     let c = sim.world.get_mut(x, y, z);
                     let (gone, char_gone) = (c.solid[VOLATILE].0 * 120 / 1000, c.solid[CHAR].0 * 60 / 1000);
                     let solid = c.solid[0].0 + c.solid[1].0 + c.solid[2].0;
@@ -291,9 +299,9 @@ fn stone_on_a_burnt_frame_falls_the_same_on_the_sparse_pool() {
         }
         assert!(!sim.bodies.in_flight(), "every piece came to rest (mode {mode})");
         // The final cells as a whole box.
-        let mut w = World::new(40, 40, 32, 3, celsius(18));
-        for z in 0..32 { for y in 0..40 { for x in 0..40 { let c = *sim.world.get(x, y, z); w.set(x, y, z, c) } } }
-        let stone = (0..32).flat_map(|z| (0..40).flat_map(move |y| (0..40).map(move |x| [x, y, z]))).filter(|p| p[2] >= 4 && w.get(p[0], p[1], p[2]).substance == STONE).count();
+        let mut w = World::new(N, N, 32, 3, celsius(18));
+        for z in 0..32 { for y in 0..N { for x in 0..N { let c = *sim.world.get(x, y, z); w.set(x, y, z, c) } } }
+        let stone = (0..32).flat_map(|z| (0..N).flat_map(move |y| (0..N).map(move |x| [x, y, z]))).filter(|p| p[2] >= 4 && w.get(p[0], p[1], p[2]).substance == STONE).count();
         // Sleeping pieces (leaning or propped, well off square) hold theirs
         // outside the grid.
         let resting = sim.bodies.sleeping_cells();
@@ -302,7 +310,7 @@ fn stone_on_a_burnt_frame_falls_the_same_on_the_sparse_pool() {
         let bonded = |w: &World, x: usize, y: usize, z: usize| w.get(x, y, z).bonds != 0
             || (x > 0 && w.get(x - 1, y, z).bonds & BOND_X != 0) || (y > 0 && w.get(x, y - 1, z).bonds & BOND_Y != 0) || (z > 0 && w.get(x, y, z - 1).bonds & BOND_Z != 0);
         let (mut over_air, mut high) = (0, 0);
-        for z in 5..32 { for y in 0..40 { for x in 0..40 {
+        for z in 5..32 { for y in 0..N { for x in 0..N {
             if w.get(x, y, z).substance != STONE { continue }
             if z >= TOP { high += 1 }
             if w.get(x, y, z - 1).substance == NONE && !resting.contains(&[x, y, z - 1]) {
@@ -1436,13 +1444,16 @@ fn a_sleeping_piece_wakes_and_falls_when_its_support_goes() {
 }
 
 /// The pieces asleep at the end: for each, its index, centre (m), degrees
-/// off square, whether the balance rule on its real pose holds it, its
-/// cells, and the solid cells touching it (cell, substance).
+/// off square, whether the balance rule on its real pose, or else the
+/// statics check, holds it, its cells, and the solid cells touching it
+/// (cell, substance).
 fn sleepers(sim: &Sim) -> Vec<(usize, [f32; 3], f32, bool, usize, Vec<([usize; 3], u8)>)> {
     sim.bodies.pieces.iter().enumerate().filter(|(_, p)| p.asleep.is_some()).map(|(i, p)| {
         let (c, a) = sim.bodies.rest_of(i);
         let touching = p.asleep.as_ref().unwrap().support.iter().filter(|s| s.2 > 0).map(|s| (s.0, s.1)).collect();
-        (i, [c.x, c.y, c.z], a.to_degrees(), sim.bodies.rule_holds(&sim.world, i), p.cells.len(), touching)
+        // Held: by the cell rule, or else by the statics check (lead's
+        // ruling on #42 (1): rule-only would undo it).
+        (i, [c.x, c.y, c.z], a.to_degrees(), sim.bodies.rule_holds(&sim.world, i) || sim.bodies.statics_hold(&sim.world, i), p.cells.len(), touching)
     }).collect()
 }
 
@@ -1478,7 +1489,7 @@ fn iron_block_at_rest_then_cut(sim: &mut Sim, release: [f32; 2], name: &str, cut
     let (centre, foot) = match asleep {
         Some(s) => {
             eprintln!("{name}: golden (logged, not asserted): asleep at {:?} m, {:.1}° off square; touching {:?}", s.1, s.2, s.5);
-            assert!(s.3, "{name}: the rule holds it as it lies");
+            assert!(s.3, "{name}: the rule or the statics check holds it as it lies");
             let map = sim.bodies.pieces[s.0].asleep.as_ref().unwrap().map.clone();
             // Any other sleeping piece within a cell of it, level or below,
             // is tied to it (`Asleep::leans`): the block leans on it (asleep
@@ -1832,7 +1843,7 @@ fn a_slab_propped_by_posts_stays_only_if_the_posts_carry_its_push() {
     let low = sim.bodies.cells().map(|(p, _, _)| (p[2] * 10.0) as usize).chain((0..16).flat_map(|z| (0..24).flat_map(move |y| (0..24).map(move |x| [x, y, z]))).filter(|q| q[2] >= 4 && q[0] < 14 && sim.world.get(q[0], q[1], q[2]).substance == STONE).map(|q| q[2])).min().unwrap_or(99);
     eprintln!("a slab propped by posts on ash: fell; its lowest stone off the pillar at z = {low}; asleep {:?}", sleepers(&sim).iter().map(|s| (s.4, s.1, s.2, s.3)).collect::<Vec<_>>());
     assert_eq!(low, 4, "it came down off the posts onto the floor (lowest stone at z = {low})");
-    assert!(sleepers(&sim).iter().all(|s| s.3), "the rule holds what lies asleep");
+    assert!(sleepers(&sim).iter().all(|s| s.3), "the rule or the statics check holds what lies asleep");
     backstops(&sim);
 }
 
@@ -1861,7 +1872,7 @@ fn a_piece_pushed_out_too_often_is_left_to_the_solver_and_still_comes_to_rest() 
     eprintln!("push cap 2: pieces that reached it {}; pushes {}; asleep {:?}; tick {}", sim.bodies.push_capped, sim.bodies.pushed_out, sleepers(&sim).iter().map(|s| (s.4, s.1, s.2, s.3)).collect::<Vec<_>>(), sim.world.tick);
     assert!(sim.bodies.push_capped >= 1, "the slab reached the cap");
     assert!(fell && !sim.bodies.in_flight(), "it fell and came to rest");
-    assert!(sleepers(&sim).iter().all(|s| s.3), "the rule holds what lies asleep");
+    assert!(sleepers(&sim).iter().all(|s| s.3), "the rule or the statics check holds what lies asleep");
     backstops(&sim);
 }
 
@@ -2679,7 +2690,7 @@ fn a_block_tipped_into_a_hole_leans_on_its_rim() {
     let rest = rest.expect("it came to rest");
     let sl = sleepers(&sim);
     let s = sl.first().expect("asleep, leaning");
-    assert!(s.3, "held by the rule");
+    assert!(s.3, "held by the rule or the statics check");
     let floor: Vec<[usize; 3]> = s.5.iter().map(|(q, _)| *q).filter(|q| q[2] == 2).collect();
     let rim: Vec<[usize; 3]> = s.5.iter().map(|(q, _)| *q).filter(|q| q[2] == 3).collect();
     let mid = |v: &[[usize; 3]]| { let n = v.len().max(1) as f32; [v.iter().map(|q| q[0] as f32 + 0.5).sum::<f32>() / n * 0.1, v.iter().map(|q| q[1] as f32 + 0.5).sum::<f32>() / n * 0.1] };
@@ -3309,4 +3320,168 @@ fn a_piece_s_edge_turns_come_through_a_checkpoint() {
     let copy = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
     assert_eq!(copy.hash(), sim.hash(), "the same bits after a checkpoint");
     assert_eq!(copy.bodies.pieces.iter().find(|p| p.id == stub).unwrap().tips, 3, "its turns kept");
+}
+
+/// The ladder (lead's ruling on #42 (1): a piece held beside it or leaning
+/// never goes into the grid). A stone plank 14 cells tall, its foot on a
+/// stone floor two cells from a stone wall, let go turned 6° toward the
+/// wall about its foot's edge (past its balance there): it tips against
+/// the wall and comes to rest leaning on it, about 8° from upright, under
+/// the 10° that squaring allows, so before (1) it went into the grid. Now
+/// it sleeps as a body where it leans, held exactly (the statics check:
+/// its foot on the floor, its top on the wall, within friction), the books
+/// exact; and stays there.
+#[test]
+fn a_ladder_leaning_on_a_wall_sleeps_as_a_body_not_in_the_grid() {
+    use fv_core::bodies::{Pose, Rotation, Vector};
+    let mut w = World::new(24, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
+    for z in 4..22 { for y in 0..24 { w.set(16, y, z, stone) } }
+    let plank: Vec<[usize; 3]> = (4..18).map(|z| [13usize, 12, z]).collect();
+    for q in &plank { w.set(q[0], q[1], q[2], stone) }
+    bond_all(&mut w, natural_bonds);
+    w.get_mut(13, 12, 3).bonds &= !BOND_Z;
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &plank, &mut tally);
+    sim.books.record(&tally);
+    {
+        // Turned about its foot's edge toward the wall (x 1.4 m, z 0.4 m).
+        let h = sim.bodies.pieces[0].handle;
+        let b = &mut sim.bodies.physics.bodies[h];
+        let (t, r) = (b.translation(), Rotation::from_axis_angle(Vector::Y, 6f32.to_radians()));
+        let pivot = Vector::new(1.4, t.y, 0.4);
+        b.set_position(Pose::from_parts(r * (t - pivot) + pivot, r), true);
+    }
+    let mut asleep_at = None;
+    for tick in 0..600u64 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        if !sim.bodies.in_flight() { asleep_at = Some(tick); break }
+    }
+    let asleep_at = asleep_at.expect("it came to rest");
+    assert_eq!(sim.bodies.pieces.len(), 1, "it sleeps as a body, not in the grid");
+    let (_, c, deg, rule, _, _) = sleepers(&sim).remove(0);
+    let top = sim_plank_top(&sim);
+    eprintln!("a ladder on a wall: asleep at tick {asleep_at}, turned {deg:.1}°, centre {c:?}, top x {top:.3} m; held by the rule {rule}; asleep leaning {}", sim.bodies.slept_leaning);
+    assert!(deg > 5.0 && deg < 10.0, "leaning on the wall, under 10° from square: {deg:.1}°");
+    assert!(top > 1.5, "its top against the wall (x {top:.3} m)");
+    assert!(sim.bodies.statics_hold(&sim.world, 0), "held exactly where it leans");
+    let pose = *sim.bodies.physics.bodies[sim.bodies.pieces[0].handle].position();
+    for tick in 0..100u64 {
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books {tick} ticks after");
+    }
+    assert_eq!(sim.bodies.pieces.len(), 1);
+    assert_eq!(*sim.bodies.physics.bodies[sim.bodies.pieces[0].handle].position(), pose, "it stays where it leans");
+    backstops(&sim);
+}
+
+/// The highest point of the first piece, x (m): its top end's reach.
+fn sim_plank_top(sim: &Sim) -> f32 {
+    sim.bodies.cells().map(|(p, _, _)| p).fold((f32::MIN, 0.0), |a, p| if p[2] > a.0 { (p[2], p[0]) } else { a }).1
+}
+
+/// A lean force counts (#42 (1)): a stone A on the floor, pushed by a
+/// stone B beside it that is pushed in turn by a force just past what
+/// the solver's friction under both holds (0.70 of their weight: Rapier
+/// lets a piece slide a little under μ 0.75), slides slowly, under the
+/// rest speed for most of the 20 ticks of the push (longer than the 10 a
+/// piece takes to come to rest). Without lean forces A fell asleep at tick
+/// 18, pushed. A carries no force itself, only B's push through
+/// their contact; it doesn't fall asleep (nor go into the grid) while B
+/// pushes it past friction. The push stops; B settles, and A not before.
+#[test]
+fn a_piece_pushed_past_friction_by_an_awake_piece_doesnt_sleep_through_it() {
+    const PUSH_TICKS: u64 = 20;
+    use fv_core::bodies::Vector;
+    let mut w = World::new(32, 24, 24, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..32 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    w.set(10, 10, 4, stone);
+    w.set(11, 10, 4, stone);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &[[10, 10, 4]], &mut tally); // A
+    sim.bodies.detach(&mut sim.world, &[[11, 10, 4]], &mut tally); // B
+    sim.books.record(&tally);
+    let (a, b) = (sim.bodies.pieces[0].id, sim.bodies.pieces[1].id);
+    let handle = |sim: &Sim, id: u64| sim.bodies.pieces.iter().find(|p| p.id == id && p.asleep.is_none()).map(|p| p.handle);
+    let weight: f32 = sim.bodies.pieces.iter().map(|p| p.mass).sum::<f32>() * 9.81;
+    let (mut slow, mut moved, mut a_rest, mut b_rest) = (0u32, 0f32, None, None);
+    let x0 = sim.bodies.physics.bodies[handle(&sim, a).unwrap()].translation().x;
+    for tick in 0..600u64 {
+        // (From tick 5: on the first ticks the pieces' contacts with the
+        // floor are still being made, and a push meets no friction.)
+        let pushed = (5..5 + PUSH_TICKS).contains(&tick);
+        if let Some(h) = handle(&sim, b) {
+            let body = &mut sim.bodies.physics.bodies[h];
+            body.reset_forces(true);
+            if pushed { body.add_force(Vector::new(-0.70 * weight, 0.0, 0.0), true) }
+        }
+        step(&mut sim);
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books at tick {tick}");
+        let (a_static, b_static) = (handle(&sim, a).is_none(), handle(&sim, b).is_none());
+        if b_static && b_rest.is_none() { b_rest = Some(tick) }
+        if a_static && a_rest.is_none() { a_rest = Some(tick) }
+        if pushed {
+            assert!(!a_static, "tick {tick}: A fell asleep (or went into the grid) pushed past friction by B");
+            let ha = handle(&sim, a).unwrap();
+            let v = sim.bodies.physics.bodies[ha].linvel().length();
+            if v < 0.05 { slow += 1 }
+            moved = x0 - sim.bodies.physics.bodies[ha].translation().x;
+        }
+        if !sim.bodies.in_flight() { break }
+    }
+    eprintln!("a piece pushed by an awake piece: A under the rest speed {slow} of {PUSH_TICKS} pushed ticks, moved {:.0} mm; B at rest at tick {b_rest:?}, A at tick {a_rest:?}", moved * 1000.0);
+    assert!(slow >= 12, "A slid under the rest speed for more than the ticks it takes to come to rest: {slow} ticks");
+    assert!(moved > 0.01, "A was pushed along: {:.1} mm", moved * 1000.0);
+    assert!(b_rest.is_some() && a_rest.is_some() && a_rest >= b_rest, "both came to rest, A not before B");
+    backstops(&sim);
+}
+
+/// #48's band, by name (`INSET_UM`): a piece square on the grid whose
+/// centre of mass is within the colliders' inset of the edge of what it
+/// rests on, where its cells and its colliders disagree. A stone column
+/// three cells tall on a floor, an arm a cell long out each side at its
+/// top, the −x arm six times as heavy: its centre of mass is right over
+/// the −x edge of its foot cell (x = 1.0 m). By its cells it is held (on
+/// the edge). Its colliders are inset (by 1.3 mm here, a third of
+/// `INSET_UM` for a piece three cells across), so its foot's collider
+/// starts past it: the statics check doesn't hold it, and decides, in the
+/// band. The equivalence check (`square_disagreements`) exempts it, and
+/// lists it in the band. Guarded: if the inset changes, this fails until
+/// someone looks.
+#[test]
+fn a_piece_in_the_inset_band_is_judged_by_its_colliders() {
+    assert_eq!(fv_core::bodies::INSET_UM, 4_000, "the colliders' inset changed: look again at #48's band (this test, `square_disagreements`)");
+    let mut w = World::new(24, 24, 16, 3, celsius(18));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+    for z in 0..4 { for y in 0..24 { for x in 0..24 { w.set(x, y, z, stone) } } }
+    let piece: Vec<[usize; 3]> = vec![[10, 10, 4], [10, 10, 5], [10, 10, 6], [9, 10, 6], [11, 10, 6]];
+    for q in &piece { w.set(q[0], q[1], q[2], stone) }
+    let heavy = w.get_mut(9, 10, 6);
+    for s in heavy.solid.iter_mut() { s.0 *= 6 }
+    heavy.solid_energy.0 *= 6;
+    heavy.skin.0 *= 6;
+    bond_all(&mut w, natural_bonds);
+    w.get_mut(10, 10, 3).bonds &= !BOND_Z;
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut tally = Default::default();
+    sim.bodies.detach(&mut sim.world, &piece, &mut tally);
+    sim.books.record(&tally);
+    assert_eq!(sim.bodies.pieces.len(), 1);
+    let id = sim.bodies.pieces[0].id;
+    let (in_band, rule, statics) = (sim.bodies.in_band(&sim.world, 0), sim.bodies.rule_holds(&sim.world, 0), sim.bodies.statics_hold(&sim.world, 0));
+    eprintln!("a piece in the inset band: in the band {in_band}; held by its cells {rule}, by its colliders (statics) {statics}; band {:?}", sim.bodies.square_band(&sim.world));
+    assert!(in_band, "its centre of mass within INSET_UM of its foot's edge");
+    assert!(rule, "by its cells it is held: its centre of mass on its foot's edge");
+    assert!(!statics, "by its colliders it isn't: its foot's collider starts past its centre of mass");
+    assert_eq!(sim.bodies.square_band(&sim.world), vec![id], "the equivalence check lists it in the band");
+    assert!(sim.bodies.square_disagreements(&sim.world).is_empty(), "and exempts it");
 }
