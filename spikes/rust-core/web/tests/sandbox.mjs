@@ -19,6 +19,11 @@ import { pw, serve } from './lib.mjs'
 // it, give the GPU a moment to finish it, take the shot, draw on again.
 async function shot(page) {
   const t0 = Date.now()
+  // Pause the world meanwhile: on a runner with a few cores, Chromium's
+  // software GPU takes its picture slowly (12–30 s) while the world's
+  // threads keep every core busy; the drawing itself takes milliseconds.
+  const running = (await page.textContent('#pause')) === 'pause'
+  if (running) await page.click('#pause')
   await page.evaluate(() => window.sandbox.setManualFrames(true))
   await page.waitForTimeout(500)
   const n = await page.evaluate(() => window.sandbox.drawn ?? 0)
@@ -32,7 +37,8 @@ async function shot(page) {
   const png = await page.locator('#screen').screenshot({ timeout: 120_000 })
   const t4 = Date.now()
   await page.evaluate(() => window.sandbox.setManualFrames(false))
-  console.log(`  screenshot: a frame drawn and taken in ${t4 - t0} ms (wait for frame ${t2 - t1} ms, page's draw ${Math.round(drawMs)} ms, screenshot ${t4 - t3} ms)`)
+  if (running) await page.click('#pause')
+  console.log(`  screenshot: a frame drawn and taken in ${t4 - t0} ms (wait for frame ${t2 - t1} ms, page's draw ${Math.round(drawMs)} ms, screenshot ${t4 - t3} ms${running ? ', the world paused meanwhile' : ''})`)
   return png
 }
 
