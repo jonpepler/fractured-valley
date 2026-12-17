@@ -77,7 +77,9 @@ jobs:
           echo "FV_GPU_REQUIRED=1" >> "$GITHUB_ENV"
       - name: fv-gpu tests (the GPU path equals the CPU every tick)
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-gpu
+        # On Windows (Direct3D 12 on the runner's software adapter), tests
+        # making devices at once corrupted the heap (0xc0000374): one at a time.
+        run: cargo test --release -p fv-gpu ${{ runner.os == 'Windows' && '-- --test-threads=1' || '' }}
       - name: Build the WebAssembly and the pages
         working-directory: spikes/rust-core/web
         run: |
