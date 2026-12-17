@@ -53,6 +53,40 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # Windows runs the GPU path on Mesa's lavapipe too (Vulkan, from the
+      # mesa-dist-win build). The runner's own Direct3D 12 software adapter
+      # (WARP) hung for 53 min on the first fv-gpu test and then corrupted the
+      # heap (0xc0000374), even one test at a time. Real Direct3D 12 hardware
+      # is still unchecked: a known gap. This runs first, with one short GPU
+      # test, so a broken setup fails in minutes, not after the CPU tests.
+      - name: Software Vulkan for the GPU path (Windows)
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/mesa"; mkdir -p "$d"
+          echo "mesa-dist-win $(gh release view -R pal1000/mesa-dist-win --json tagName -q .tagName)"
+          gh release download -R pal1000/mesa-dist-win -p '*release-msvc.7z' -D "$d"
+          7z x -y -o"$d" "$d"/*.7z > /dev/null
+          ls "$d/x64"
+          icd=$(find "$d/x64" -name 'lvp_icd*.json' | head -1)
+          test -n "$icd"
+          if [ ! -f /c/Windows/System32/vulkan-1.dll ]; then
+            echo "no Vulkan loader on the runner: fetching the runtime"
+            curl -sSfL -o "$d/rt.zip" https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip
+            7z x -y -o"$d/rt" "$d/rt.zip" > /dev/null
+            cp "$(find "$d/rt" -path '*x64*' -name vulkan-1.dll | head -1)" "$d/x64/"
+            cygpath -w "$d/x64" >> "$GITHUB_PATH"
+          fi
+          echo "VK_DRIVER_FILES=$(cygpath -w "$icd")" >> "$GITHUB_ENV"
+          echo "VK_ICD_FILENAMES=$(cygpath -w "$icd")" >> "$GITHUB_ENV"
+          echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
+          echo "FV_GPU_REQUIRED=1" >> "$GITHUB_ENV"
+      - name: The GPU path finds the software Vulkan (Windows)
+        if: runner.os == 'Windows'
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-gpu --test matches_cpu a_tick_whose_flame_reach_overruns_is_run_again_exactly
       - name: fv-core tests
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-core
@@ -77,9 +111,7 @@ jobs:
           echo "FV_GPU_REQUIRED=1" >> "$GITHUB_ENV"
       - name: fv-gpu tests (the GPU path equals the CPU every tick)
         working-directory: spikes/rust-core
-        # On Windows (Direct3D 12 on the runner's software adapter), tests
-        # making devices at once corrupted the heap (0xc0000374): one at a time.
-        run: cargo test --release -p fv-gpu ${{ runner.os == 'Windows' && '-- --test-threads=1' || '' }}
+        run: cargo test --release -p fv-gpu
       - name: Build the WebAssembly and the pages
         working-directory: spikes/rust-core/web
         run: |
