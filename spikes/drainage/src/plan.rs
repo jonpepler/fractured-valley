@@ -279,6 +279,18 @@ const RIDGE_E_K: usize = 3;
 /// this share (per cent) of their own parent's (0: never), from level MOVE_K.
 const MOVE_PCT: i64 = 80;
 const MOVE_K: usize = 1;
+/// River points: the share of their offset (per cent) that is a wave along
+/// their column or row (see `cell_pt`), the rest seeded jitter.
+const WAVE_PCT: i64 = 90;
+const S_WAVE: u64 = 0x7761_7665;
+
+/// sin(2π t / 1024) × 1024 (integers; a quarter-wave table, interpolated).
+fn sin1024(t: i64) -> i64 {
+    const Q: [i64; 65] = [0, 25, 50, 75, 100, 125, 150, 175, 200, 224, 249, 273, 297, 321, 345, 369, 392, 415, 438, 460, 483, 505, 526, 548, 569, 590, 610, 630, 650, 669, 688, 706, 724, 742, 759, 775, 792, 807, 822, 837, 851, 865, 878, 891, 903, 915, 926, 936, 946, 955, 964, 972, 980, 987, 993, 999, 1004, 1009, 1013, 1016, 1019, 1021, 1023, 1024, 1024];
+    let t = t.rem_euclid(1024);
+    let q = |u: i64| { let (a, f) = (u / 4, u % 4); Q[a as usize] + (Q[(a + 1).min(64) as usize] - Q[a as usize]) * f / 4 };
+    match t / 256 { 0 => q(t), 1 => q(512 - t), 2 => -q(t - 512), _ => -q(1024 - t) }
+}
 
 /// ⌊√v⌋ for v ≤ 2^20 (distances within a fine cell, squared), exactly:
 /// a table for v < 4096, else a table on v / 256 corrected upward (≤ 2 steps).
@@ -1197,6 +1209,21 @@ impl Plan {
         let r = (1i64 << pl) * 45 / 100;
         let jx = ((h & 0xffff) as i64 * (2 * r + 1) >> 16) - r;
         let jy = (((h >> 16) & 0xffff) as i64 * (2 * r + 1) >> 16) - r;
+        // Waves (WAVE_PCT of the offset): a point's x offset follows a sine
+        // along its column (its y offset, along its row), with a period of
+        // 3–6 cells and a phase seeded per column (row). So a straight run of
+        // cells swings across its width within a few cells; independent
+        // jitter alone now and then lines up into a straight line for 100 km
+        // or more. Periods and phases differ from column to column, so no two
+        // runs swing alike.
+        let wv = |t: i64, other: i64, salt: u64| {
+            let h = hash(self.cfg.seed ^ S_WAVE ^ salt, k1 as u64, other as u64, 0);
+            let per = 3 + (h % 4) as i64;
+            let ph = ((h >> 8) % 1024) as i64;
+            sin1024(t * 1024 / per + ph) * r / 1024
+        };
+        let jx = (wv(cj, ci, 1) * WAVE_PCT + jx * (100 - WAVE_PCT)) / 100;
+        let jy = (wv(ci, cj, 2) * WAVE_PCT + jy * (100 - WAVE_PCT)) / 100;
         ((i << pl) + (1i64 << pl) / 2 + jx, (j << pl) + (1i64 << pl) / 2 + jy)
     }
 
