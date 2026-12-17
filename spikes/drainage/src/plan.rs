@@ -333,6 +333,8 @@ const VALE_R: i64 = 20_000;
 /// River points: the share of their offset (per cent) that is a wave along
 /// their column or row (see `cell_pt`), the rest seeded jitter.
 const WAVE_PCT: i64 = 90;
+/// A turn's cost within a block, per cent of a straight step (see `build_block`).
+const TURN_PCT: u64 = 35;
 const S_WAVE: u64 = 0x7761_7665;
 
 /// sin(2π t / 1024) × 1024 (integers; a quarter-wave table, interpolated).
@@ -1540,7 +1542,11 @@ impl Plan {
             if !is_sea(t) {
                 let (c, _, dd) = self.exit_pair(k, (pi, pj), t).expect("a cell touches the neighbour it drains into");
                 let c = idx(c).unwrap();
-                let tl = self.cell(k - 1, t.0, t.1).level;
+                let tc = self.cell(k - 1, t.0, t.1);
+                // Out into a lake's cell (or one inside it): never below the
+                // lake's water plus this channel (as for inflows, below).
+                let tw = if tc.lake_h > 0 { Some(tc.level + tc.lake_h - carve_mm(tc.acc)) } else if tc.closed { None } else { tc.lake.map(|l| l.water) };
+                let tl = match tw { Some(w) => tc.level.max(w + carve_mm(p.acc)), None => tc.level };
                 let (cx, cy) = ctr0(kids[c]);
                 let lv = cross_level(p, tl, cx + DX[dd as usize] * half0, cy + DY[dd as usize] * half0);
                 root[c] = true; out[c].exit_root = true; level[c] = lv; down[c] = dd;
@@ -1549,6 +1555,8 @@ impl Plan {
         for c in 0..n { if root[c] { continue } for d in 0..4 {
             if sibs[c][d].is_none() && is_sea(ext[c][d]) { root[c] = true; out[c].sea_root = true; level[c] = SHORE; down[c] = d as u8; break }
         }}
+        // The water of the lake this cell is (or lies in), if any.
+        let lake_water = if p.lake_h > 0 { Some(p.level + p.lake_h - carve_mm(p.acc)) } else if p.closed { None } else { p.lake.map(|l| l.water) };
         // Inflows: neighbours draining in enter where their exit pair says.
         let mut inflows: Vec<(usize, i64, u64)> = Vec::new();
         let mut inflow_dir: Vec<usize> = Vec::new();
@@ -1560,7 +1568,11 @@ impl Plan {
             if to != (pi, pj) { continue }
             if let Some((_, e, dd)) = self.exit_pair(k, q, (pi, pj)) { if let Some(ei) = idx(e) {
                 let (ex, ey) = ctr0(e);
-                let lu = cross_level(nc, p.level, ex - DX[dd as usize] * half0, ey - DY[dd as usize] * half0);
+                // Into a lake's cell (or one inside a lake's cell): never below
+                // the lake's water plus the inflow's channel, else the river
+                // enters the lake below its surface (a rise at 102.4 m).
+                let into = match lake_water { Some(w) => p.level.max(w + carve_mm(nc.acc)), None => p.level };
+                let lu = cross_level(nc, into, ex - DX[dd as usize] * half0, ey - DY[dd as usize] * half0);
                 inflows.push((ei, lu, nc.acc)); inflow_dir.push(d)
             } }
         }
@@ -1742,9 +1754,14 @@ impl Plan {
                 let Some(m) = sibs[c][d as usize] else { continue };
                 if root[m] || done[m] { continue }
                 let w = step_cost(c, m, d);
-                // A turn from the step below costs 0.7 (staircases cost about
-                // a diagonal), so small streams join at an angle, not square on.
-                let w = if !OLD_ROUTING && down[c] < 4 && (d ^ 1) < 4 && (d ^ 1) != down[c] { w * 7 / 10 } else { w };
+                // A turn from the step below costs TURN_PCT (0.35): a staircase
+                // costs less than a straight run, so courses cut across their
+                // parent's bends on the diagonal instead of turning square at
+                // them (0.7 left about 23 square corners per 1 000 trunk cells
+                // at 1.64 km, 95 % where the coarser path turned; 0.35: 13;
+                // 0.3: 9 but the step across cells' edges at 409.6 m reached
+                // 1.24 on seed 6), and small streams join at an angle.
+                let w = if !OLD_ROUTING && down[c] < 4 && (d ^ 1) < 4 && (d ^ 1) != down[c] { w * TURN_PCT / 100 } else { w };
                 if cost[c] + w < cost[m] { cost[m] = cost[c] + w; down[m] = d ^ 1; steps[m] = steps[c] + 1 }
             }
         }
