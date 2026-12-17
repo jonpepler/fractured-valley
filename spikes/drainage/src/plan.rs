@@ -317,14 +317,17 @@ const MOVE_K: usize = 1;
 const MOVE_FLOW: bool = false;
 /// A lake's hillside fade spans at least this many cells of each level.
 const FADE_CELLS: i64 = 3;
-/// Big rivers' valleys (see `build_block`), OFF (`VALE_ACC` = never): they soften
-/// the hard banks, but at 1.64 km and 409.6 m the step across cells' edges at
-/// 409.6 m reached 1.26, and at 1.64 km alone their flat floors held a shallow
-/// hollow that spilled beyond the tile margin on seed 2 (test 3). At level VALE_K,
-/// courses draining
-/// VALE_ACC fine cells or more, a rise of VALE_PPM out to VALE_R (cells of 10 cm).
+/// Big rivers' valleys (see `build_block`): at level VALE_K (1.64 km; finer
+/// levels inherit them through the parent surface), near courses draining
+/// VALE_ACC fine cells or more, the relief is at most the river's level plus
+/// VALE_NEAR_PPM out to VALE_NEAR, then VALE_PPM out to VALE_R (cells of 10 cm).
+/// Applied at 409.6 m too, the step across cells' edges there reached 1.26; a
+/// single 3 % slope left flat valley floors that held a shallow hollow beyond
+/// the tile margin (seed 2, test 3).
 const VALE_K: usize = 3;
-const VALE_ACC: u64 = u64::MAX; // on: 1 << 16
+const VALE_ACC: u64 = 1 << 16;
+const VALE_NEAR: i64 = 2_000;
+const VALE_NEAR_PPM: i64 = 100_000;
 const VALE_PPM: i64 = 30_000;
 const VALE_R: i64 = 20_000;
 /// River points: the share of their offset (per cent) that is a wave along
@@ -1702,7 +1705,7 @@ impl Plan {
                     let d = isqrt(d2 as u128) as i64;
                     let tt = 2 * t as i64 + 1; // 1..15 of 16
                     let z = if tt <= 8 { z0 + (zm - z0) * tt / 8 } else { zm + (z1 - zm) * (tt - 8) / 8 };
-                    g = g.min(z + d * MM * VALE_PPM / 1_000_000);
+                    g = g.min(z + d.min(VALE_NEAR) * MM * VALE_NEAR_PPM / 1_000_000 + (d - VALE_NEAR).max(0) * MM * VALE_PPM / 1_000_000);
                 }
             }
             g
