@@ -79,6 +79,9 @@ jobs:
             cp "$(find "$d/rt" -path '*x64*' -name vulkan-1.dll | head -1)" "$d/x64/"
             cygpath -w "$d/x64" >> "$GITHUB_PATH"
           fi
+          # The loader ignores VK_DRIVER_FILES in an elevated process (the
+          # runner's), so register the driver as an installed one is.
+          MSYS2_ARG_CONV_EXCL='*' reg add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$(cygpath -w "$icd")" /t REG_DWORD /d 0 /f
           echo "VK_DRIVER_FILES=$(cygpath -w "$icd")" >> "$GITHUB_ENV"
           echo "VK_ICD_FILENAMES=$(cygpath -w "$icd")" >> "$GITHUB_ENV"
           echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
@@ -86,7 +89,9 @@ jobs:
       - name: The GPU path finds the software Vulkan (Windows)
         if: runner.os == 'Windows'
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-gpu --test matches_cpu a_tick_whose_flame_reach_overruns_is_run_again_exactly
+        env:
+          VK_LOADER_DEBUG: error,warn,driver
+        run: cargo test --release -p fv-gpu --test matches_cpu a_tick_whose_flame_reach_overruns_is_run_again_exactly -- --nocapture
       - name: fv-core tests
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-core
