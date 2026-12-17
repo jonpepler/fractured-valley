@@ -217,6 +217,18 @@ impl SteadyPart {
         }
         p
     }
+    /// As [`SteadyPart::gather`], on the thread pool when `par` (the same
+    /// result: cells stay in order).
+    pub fn gather_par(n: usize, par: bool, f: impl Fn(usize) -> [i64; 5] + Sync, edge: Vec<(i64, i64)>) -> SteadyPart {
+        #[cfg(feature = "parallel")]
+        if par && n >= PAR_MIN_CELLS {
+            use rayon::prelude::*;
+            let (cells, deposits) = (0..n).into_par_iter().with_min_len(BRICK_CELLS).filter_map(|i| { let d = f(i); (d != [0; 5]).then_some((i as u32, d)) }).unzip();
+            return SteadyPart { cells, deposits, edge };
+        }
+        let _ = par;
+        SteadyPart::gather(n, f, edge)
+    }
     /// The cells it deposits in and what: (cell, [to_solid, to_gas, light ×3]), in cell order.
     pub fn iter(&self) -> impl Iterator<Item = (usize, [i64; 5])> + '_ { self.cells.iter().zip(&self.deposits).map(|(&i, &d)| (i as usize, d)) }
     /// What it deposits in cell `i`.
@@ -1127,10 +1139,58 @@ pub fn steady_parts(w: &World, light: &Light) -> u8 {
     if valid { 1 << (w.tick % STEADY_EVERY) } else { (1 << STEADY_PARTS) - 1 }
 }
 
+/// `n` fresh values (on the pool when `par`).
+fn zeros<T: Send>(n: usize, par: bool, f: impl Fn() -> T + Sync) -> Vec<T> { map_n(n, par, |_| f()) }
+
+/// Fewer cells than this are gathered on one thread: handing a pass this
+/// cheap to the pool costs more than it saves (above all in the browser,
+/// where each hand-off wakes a Web Worker).
+#[cfg(feature = "parallel")]
+const PAR_MIN_CELLS: usize = 1 << 16;
+
+/// `f(i)` for `i` in `0..n`, in order (on the pool when `par` and `n` is
+/// big enough).
+fn map_n<T: Send>(n: usize, par: bool, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    #[cfg(feature = "parallel")]
+    if par && n >= PAR_MIN_CELLS {
+        use rayon::prelude::*;
+        return (0..n).into_par_iter().with_min_len(BRICK_CELLS).map(&f).collect();
+    }
+    let _ = par;
+    (0..n).map(f).collect()
+}
+
+/// Packets (or beams) traced in even shares, each `(origin brick, item)`
+/// giving `(brick, energy that left the box)`: per share, the sums by
+/// brick (in any order; the caller adds them up).
+fn in_shares<T: Sync>(items: &[T], par: bool, f: impl Fn(&T) -> (u32, i64) + Sync) -> Vec<(u32, i64)> {
+    const SHARE: usize = 256;
+    let share = |c: &[T]| {
+        let mut out: Vec<(u32, i64)> = Vec::new();
+        for it in c {
+            let (b, e) = f(it);
+            if e == 0 { continue }
+            match out.last_mut() { Some(l) if l.0 == b => l.1 += e, _ => out.push((b, e)) }
+        }
+        out
+    };
+    #[cfg(feature = "parallel")]
+    if par && items.len() > SHARE {
+        use rayon::prelude::*;
+        return items.par_chunks(SHARE).flat_map_iter(share).collect();
+    }
+    let _ = par;
+    items.chunks(SHARE).flat_map(share).collect()
+}
+
 /// One tick of radiation: emit, travel, absorb, and record the light.
 pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
     let n = w.cells.len();
     let bricks = w.bricks();
+    // On the thread pool unless asked not to (`world::THREADS`). Every
+    // split below gives the same bits: deposits are integer atomic sums,
+    // tallies integer sums, and gathers keep cell order.
+    let par = crate::world::parallel();
     // 1. Every brick works out its cells' emission and packets.
     let mut packets: Vec<Vec<Packet>> = (0..bricks).map(|_| Vec::new()).collect();
     let mut steady_work: Vec<SteadyWork> = (0..bricks).map(|_| SteadyWork::default()).collect();
@@ -1177,37 +1237,36 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
             }
         };
         #[cfg(feature = "parallel")]
-        {
+        if par {
             use rayon::prelude::*;
             packets.par_iter_mut().zip(steady_work.par_iter_mut()).zip(steady_absorbed.par_chunks_mut(BRICK_CELLS)).zip(emitted.par_chunks_mut(BRICK_CELLS)).zip(decay_heat.par_chunks_mut(BRICK_CELLS))
                 .zip(light.glow.par_chunks_mut(BRICK_CELLS)).enumerate()
                 .for_each(|(b, (((((list, sw), sa), em), dh), g))| work(b, list, sw, sa, em, dh, g));
         }
-        #[cfg(not(feature = "parallel"))]
-        for (b, (((((list, sw), sa), em), dh), g)) in packets.iter_mut().zip(steady_work.iter_mut()).zip(steady_absorbed.chunks_mut(BRICK_CELLS)).zip(emitted.chunks_mut(BRICK_CELLS)).zip(decay_heat.chunks_mut(BRICK_CELLS))
-            .zip(light.glow.chunks_mut(BRICK_CELLS)).enumerate() { work(b, list, sw, sa, em, dh, g) }
+        if !(cfg!(feature = "parallel") && par) {
+            for (b, (((((list, sw), sa), em), dh), g)) in packets.iter_mut().zip(steady_work.iter_mut()).zip(steady_absorbed.chunks_mut(BRICK_CELLS)).zip(emitted.chunks_mut(BRICK_CELLS)).zip(decay_heat.chunks_mut(BRICK_CELLS))
+                .zip(light.glow.chunks_mut(BRICK_CELLS)).enumerate() { work(b, list, sw, sa, em, dh, g) }
+        }
     }
     // 2. Trace every packet; deposits are integer sums, so any order gives the same totals.
     let record_bands = light.record_bands;
     let deposits = || Deposits {
-        gas: (0..n).map(|_| AtomicI64::new(0)).collect(),
-        solid: (0..n).map(|_| AtomicI64::new(0)).collect(),
-        light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(),
-        dose: (0..n).map(|_| AtomicI64::new(0)).collect(),
-        bands: record_bands.then(|| (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0)]).collect()),
+        gas: zeros(n, par, || AtomicI64::new(0)),
+        solid: zeros(n, par, || AtomicI64::new(0)),
+        light: zeros(n, par, || [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]),
+        dose: zeros(n, par, || AtomicI64::new(0)),
+        bands: record_bands.then(|| zeros(n, par, || [AtomicI64::new(0), AtomicI64::new(0)])),
     };
     let dep = deposits();
     let mut traced = vec![Tally::default(); bricks];
     let optic = optics(w);
     {
         let wr: &World = w;
-        #[cfg(feature = "parallel")]
-        {
-            use rayon::prelude::*;
-            packets.par_iter().zip(traced.par_iter_mut()).for_each(|(list, t)| for p in list { trace(wr, &optic, *p, &dep, t, &mut 0) });
-        }
-        #[cfg(not(feature = "parallel"))]
-        for (list, t) in packets.iter().zip(traced.iter_mut()) { for p in list { trace(wr, &optic, *p, &dep, t, &mut 0) } }
+        // Traced in even shares of packets rather than brick by brick: a
+        // fire's few bricks emit most of them. (`trace` only adds to the
+        // tally's `radiation_out`: each share's per-brick sums are added up.)
+        let flat: Vec<(u32, &Packet)> = packets.iter().enumerate().flat_map(|(b, l)| l.iter().map(move |p| (b as u32, p))).collect();
+        for (b, out) in in_shares(&flat, par, |&(b, p)| { let mut t = Tally::default(); trace(wr, &optic, *p, &dep, &mut t, &mut 0); (b, t.radiation_out) }) { traced[b as usize].radiation_out += out }
     }
     // The steady sources: this tick's parts traced afresh, each replacing
     // that part's last result; the others as last traced.
@@ -1221,19 +1280,12 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         let mut straced = vec![Tally::default(); bricks];
         {
             let wr: &World = w;
-            #[cfg(feature = "parallel")]
-            {
-                use rayon::prelude::*;
-                steady_work.par_iter().zip(straced.par_iter_mut()).for_each(|(sw, t)| {
-                    for p in &sw.packets[part] { trace(wr, &optic, *p, &sdep, t, &mut 0) }
-                    for b in &sw.beams[part] { trace_beam(wr, &optic, b, &sdep, t, &mut Walk::default()) }
-                });
-            }
-            #[cfg(not(feature = "parallel"))]
-            for (sw, t) in steady_work.iter().zip(straced.iter_mut()) {
-                for p in &sw.packets[part] { trace(wr, &optic, *p, &sdep, t, &mut 0) }
-                for b in &sw.beams[part] { trace_beam(wr, &optic, b, &sdep, t, &mut Walk::default()) }
-            }
+            // In even shares, as this tick's packets (sky beams start only
+            // in the top bricks; `trace_beam` too only adds to `radiation_out`).
+            let ps: Vec<(u32, &Packet)> = steady_work.iter().enumerate().flat_map(|(b, sw)| sw.packets[part].iter().map(move |p| (b as u32, p))).collect();
+            for (b, out) in in_shares(&ps, par, |&(b, p)| { let mut t = Tally::default(); trace(wr, &optic, *p, &sdep, &mut t, &mut 0); (b, t.radiation_out) }) { straced[b as usize].radiation_out += out }
+            let bs: Vec<(u32, &Beam)> = steady_work.iter().enumerate().flat_map(|(b, sw)| sw.beams[part].iter().map(move |x| (b as u32, x))).collect();
+            for (b, out) in in_shares(&bs, par, |&(b, beam)| { let mut t = Tally::default(); trace_beam(wr, &optic, beam, &sdep, &mut t, &mut Walk::default()); (b, t.radiation_out) }) { straced[b as usize].radiation_out += out }
         }
         // What the surroundings gave at the box's sides belongs to the
         // part of the cell it fell on; the other parts' cells hold 0 here.
@@ -1244,7 +1296,7 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
             if steady_part(ox + lx, oy + ly, oz + lz) == part { steady_absorbed[i] } else { 0 }
         };
         st.traced[part] = w.tick;
-        st.parts[part] = SteadyPart::gather(n, |i| {
+        st.parts[part] = SteadyPart::gather_par(n, par, |i| {
             let l = &sdep.light[i];
             [sdep.solid[i].load(Relaxed) + own(i), sdep.gas[i].load(Relaxed), l[0].load(Relaxed), l[1].load(Relaxed), l[2].load(Relaxed)]
         }, (0..bricks).map(|b| (steady_work[b].sky_in[part], straced[b].radiation_out)).collect());
@@ -1257,12 +1309,10 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
     }
     // 3. Each cell gives up what it emitted and keeps what it absorbed:
     // this tick's packets and every part of the steady sources.
-    let mut to_gas: Vec<i64> = dep.gas.iter().map(|a| a.load(Relaxed)).collect();
-    let mut to_solid: Vec<i64> = dep.solid.iter().map(|a| a.load(Relaxed)).collect();
-    for i in 0..n {
-        light.incident[i] = [dep.light[i][0].load(Relaxed), dep.light[i][1].load(Relaxed), dep.light[i][2].load(Relaxed)];
-        light.dose[i] = dep.dose[i].load(Relaxed);
-    }
+    let mut to_gas: Vec<i64> = map_n(n, par, |i| dep.gas[i].load(Relaxed));
+    let mut to_solid: Vec<i64> = map_n(n, par, |i| dep.solid[i].load(Relaxed));
+    light.incident = map_n(n, par, |i| [dep.light[i][0].load(Relaxed), dep.light[i][1].load(Relaxed), dep.light[i][2].load(Relaxed)]);
+    light.dose = map_n(n, par, |i| dep.dose[i].load(Relaxed));
     for p in &st.parts {
         for (i, d) in p.iter() {
             to_solid[i] += d[0];

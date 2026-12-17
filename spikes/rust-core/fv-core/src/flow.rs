@@ -66,6 +66,13 @@ pub fn keep_at_coarse(e2: i64, keep_open: i64) -> i64 {
 /// [`red_black_sor`]). It starts from the last tick's pressure (a plume's
 /// draw changes little from one tick to the next).
 pub const PRESSURE_ROUNDS: usize = 10;
+/// Fewer blocks than this are worked on one thread: each block's work is
+/// small (the pressure solve's 20 sweeps a tick each touch a block's six
+/// neighbours), and handing it to the pool costs more than it saves,
+/// above all in the browser, where every hand-off wakes a Web Worker.
+/// The result is the same either way.
+#[cfg(feature = "parallel")]
+const PAR_MIN: usize = 4096;
 /// The pressure solve's over-relaxation, in quarters: ω = 7/4.
 pub const OVER_RELAX: i64 = 7;
 /// The pressure is kept in 1/16 mm/s: a velocity correction under 1 mm/s
@@ -275,7 +282,7 @@ impl Flow {
         #[cfg(feature = "parallel")]
         {
             use rayon::prelude::*;
-            if crate::world::THREADS.load(core::sync::atomic::Ordering::Relaxed) != 1 {
+            if crate::world::parallel() && n >= PAR_MIN {
                 return (0..n).into_par_iter().with_min_len(64).map(at).collect();
             }
         }
@@ -288,7 +295,7 @@ impl Flow {
         #[cfg(feature = "parallel")]
         {
             use rayon::prelude::*;
-            if crate::world::THREADS.load(core::sync::atomic::Ordering::Relaxed) != 1 {
+            if crate::world::parallel() && ids.len() >= PAR_MIN {
                 return ids.par_iter().with_min_len(64).map(|&i| f(i)).collect();
             }
         }

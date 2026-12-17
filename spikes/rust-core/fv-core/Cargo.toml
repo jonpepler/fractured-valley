@@ -34,3 +34,7 @@ phase-timing = []
 # Experiment: wind on coarse blocks with a fine window around activity
 # (`src/wind2.rs`), switched on per run by `FV_WIND2=1`.
 wind-two-res = []
+
+[[example]]
+name = "rad_scale"
+required-features = ["phase-timing"]

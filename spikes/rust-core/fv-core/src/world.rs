@@ -787,3 +787,8 @@ where
 /// 1 forces single-threaded running (for comparing against threads); anything
 /// else uses the thread pool.
 pub static THREADS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Whether phases may use the thread pool now: the `parallel` feature is on
+/// and [`THREADS`] isn't 1.
+#[inline]
+pub fn parallel() -> bool { cfg!(feature = "parallel") && THREADS.load(core::sync::atomic::Ordering::Relaxed) != 1 }
