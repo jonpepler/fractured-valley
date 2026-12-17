@@ -99,3 +99,13 @@ fn the_view_wire_carries_every_seen_cell() {
     // Far fewer seen cells than cells (the ground's inside isn't sent).
     assert!(b.len() < n * 2 + n / 2 * 48, "{} bytes", b.len());
 }
+
+/// The world after the tool session, as a fixed hash. CI runs this with
+/// and without `phase-timing`: timing reads the wall clock but must never
+/// change the world, so both builds must give this hash.
+#[test]
+fn golden_session_hash_with_or_without_timing() {
+    let (hashes, _) = session(80);
+    assert_eq!(hashes.last().unwrap(), GOLDEN, "timing {}", cfg!(feature = "phase-timing"));
+}
+const GOLDEN: &str = "df34b6d354330fac";

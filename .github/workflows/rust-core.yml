@@ -58,7 +58,11 @@ jobs:
         run: cargo test --release -p fv-core
       - name: fv-wasm tests (a tick in parts == Sim::step; the sandbox's tools are booked)
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-wasm
+        run: |
+          cargo test --release -p fv-wasm
+          # Phase timing reads the wall clock and must not change the world:
+          # the same golden hash with it on (the browser builds have it on).
+          cargo test --release -p fv-wasm --features phase-timing --test sandbox golden
       # The GPU path (fv-gpu) must equal the CPU bit for bit. On Linux it runs
       # on Mesa's lavapipe (software Vulkan) and must not be skipped; on the
       # full check's macOS runner it runs on that machine's GPU (Metal) where

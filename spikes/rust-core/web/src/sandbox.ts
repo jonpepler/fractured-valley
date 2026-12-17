@@ -132,7 +132,7 @@ function startWorker() {
         bench = data.json as BenchResult['json']
         try { localStorage.setItem(BENCH_KEY, JSON.stringify(bench)) } catch { /* private window */ }
         window.benchResult = { text: data.text, json: data.json }
-        showEstimate()
+        useDefaultSize()
         break
       }
       case 'error': fail(data.message); break
@@ -160,8 +160,29 @@ $<HTMLSelectElement>('preset').onchange = e => {
   showEstimate()
 }
 for (const id of ['sx', 'sy', 'sz']) $(id).oninput = () => { $<HTMLSelectElement>('preset').value = 'custom'; showEstimate() }
-$('scene').onchange = showEstimate
-$<HTMLInputElement>('threads').value = String(params.get('threads') ?? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 2)))
+$('scene').onchange = () => useDefaultSize()
+// Workers: two cores left for the page and the browser, at most 6 (more
+// lost to fewer on a busy 14-core M4 in Chrome; Safari reports 8).
+$<HTMLInputElement>('threads').value = String(params.get('threads') ?? Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 2)))
+
+/** The starting size: the largest the last benchmark ran in real time for
+ *  this scene (on the most workers), else what the owner's M4 managed on
+ *  16 Dec: 32×32×24 in Safari, 16³ elsewhere. */
+function defaultSize(scene: string): [number, number, number] {
+  const keys = bench ? Object.keys(bench.largest).filter(k => k.startsWith(`${scene}/`)) : []
+  const best = keys.map(k => bench!.largest[k]).filter(r => r !== null).sort((a, b) => b!.threads - a!.threads)[0]
+  if (best) return best.size
+  const safari = /Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Android/.test(navigator.userAgent)
+  return scene === 'valley' ? [32, 32, 32] : safari ? [32, 32, 24] : [16, 16, 16]
+}
+function useDefaultSize() {
+  const [x, y, z] = defaultSize($<HTMLSelectElement>('scene').value)
+  $<HTMLInputElement>('sx').value = String(x); $<HTMLInputElement>('sy').value = String(y); $<HTMLInputElement>('sz').value = String(z)
+  const preset = `${x},${y},${z}`
+  const sel = $<HTMLSelectElement>('preset')
+  sel.value = [...sel.options].some(o => o.value === preset) ? preset : 'custom'
+  showEstimate()
+}
 
 function start() {
   error = ''
@@ -300,6 +321,7 @@ async function main() {
     await new Promise(r => setTimeout(r, 4000))
   }
   if (params.get('scene')) $<HTMLSelectElement>('scene').value = params.get('scene')!
+  useDefaultSize()
   if (params.get('size')) {
     const [x, y, z] = params.get('size')!.split(',')
     $<HTMLInputElement>('sx').value = x; $<HTMLInputElement>('sy').value = y; $<HTMLInputElement>('sz').value = z
