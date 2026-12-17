@@ -12,6 +12,25 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pw, serve } from './lib.mjs'
 
+// A screenshot of the canvas once a frame asked for is drawn. The page
+// otherwise draws every frame, and on a slow software GPU (CI's) frames
+// queue up behind the running simulation: a screenshot taken blind can
+// wait past its timeout. So: stop the drawing, ask for one frame, wait for
+// it, give the GPU a moment to finish it, take the shot, draw on again.
+async function shot(page) {
+  const t0 = Date.now()
+  await page.evaluate(() => window.sandbox.setManualFrames(true))
+  await page.waitForTimeout(500)
+  const n = await page.evaluate(() => window.sandbox.drawn ?? 0)
+  await page.evaluate(() => window.sandbox.requestDraw())
+  await page.waitForFunction(n => (window.sandbox.drawn ?? 0) > n, n, { timeout: 120_000, polling: 50 })
+  await page.waitForTimeout(500)
+  const png = await page.locator('#screen').screenshot({ timeout: 120_000 })
+  await page.evaluate(() => window.sandbox.setManualFrames(false))
+  console.log(`  screenshot: a frame drawn and taken in ${Date.now() - t0} ms`)
+  return png
+}
+
 const out = process.argv.includes('--out') ? process.argv[process.argv.indexOf('--out') + 1] : null
 const server = process.env.SANDBOX_URL ? { url: process.env.SANDBOX_URL, stop() {} } : await serve(4183)
 const fails = []
@@ -76,7 +95,7 @@ try {
   const overlay = await page.textContent('#overlay')
   check(/gaps: energy 0/.test(overlay) && /fps \d+/.test(overlay), 'overlay shows fps and the gaps')
   // Something was drawn: the canvas isn't one flat colour.
-  const png = await page.locator('#screen').screenshot()
+  const png = await shot(page)
   check(png.length > 5000, `canvas drawn (${png.length} bytes of PNG)`)
   if (out) { mkdirSync(out, { recursive: true }); writeFileSync(join(out, 'sandbox.png'), png) }
 
@@ -97,7 +116,7 @@ try {
   check(s.energy_gap === '0' && s.mass_gap === '0', `valley: gaps 0 at tick ${s.tick} (${s.energy_gap}/${s.mass_gap})`)
   check(s.first_impossible === null, `valley: nothing impossible (${s.first_impossible})`)
   check(s.levels.fine > 0, `valley: bricks refined round the flame (${JSON.stringify(s.levels)})`)
-  const vpng = await page.locator('#screen').screenshot()
+  const vpng = await shot(page)
   check(vpng.length > 5000, `valley: drawn (${vpng.length} bytes)`)
   if (out) writeFileSync(join(out, `sandbox-valley-${engine}.png`), vpng)
   console.log(`  valley: tick ${s.tick}, ${JSON.stringify(s.levels)}, phases ${JSON.stringify(s.phases)}`)

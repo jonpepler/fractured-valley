@@ -82,9 +82,13 @@ let focusSent = [NaN, NaN]
 /** How fine the valley is drawn (cells on a side): by the zoom alone, 10 cm
  * until a cell is about a pixel or less, then 40 cm; `&detail=` fixes it. */
 let detailSent = 0
-const manualFrames = params.get('frames') === 'manual'
+let manualFrames = params.get('frames') === 'manual'
 let drawWanted = false
 api.requestDraw = () => { drawWanted = true }
+/** Draw only when asked from now on (or again every frame): a test can
+ * stop the drawing, ask for one frame and wait for it to be drawn
+ * (`drawn` counts frames) before taking a screenshot. */
+api.setManualFrames = (on: boolean) => { manualFrames = on }
 const detailOf = () => (params.get('detail') !== null ? +params.get('detail')! : multOf() >= 4 ? 4 : 1)
 function frame() {
   requestAnimationFrame(frame)
