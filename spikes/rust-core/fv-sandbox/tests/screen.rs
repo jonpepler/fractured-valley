@@ -80,33 +80,36 @@ fn pick_finds_the_top_of_the_ground() {
 fn a_valley_frame_round_trips_and_turns_back() {
     let mut s = Sandbox::generated(16, 7).unwrap();
     let (x, y) = (s.size()[0] as i32 / 2, s.size()[1] as i32 / 2);
-    for _ in 0..30 { s.heat(x, y, 60, 300); s.step(1); }
-    let f = decode_frame(&s.view()).unwrap();
-    let (blocks, levels) = f.blocks.clone().expect("blocks on the first frame");
+    let mut store = Blocks::default();
+    let mut last = None;
+    for _ in 0..30 {
+        s.heat(x, y, 60, 300);
+        s.step(1);
+        let f = decode_frame(&s.view()).unwrap();
+        if let Some(p) = f.patch { store.apply(f.bricks, p) }
+        last = Some((f.view, f.world));
+    }
+    let (view, world) = last.unwrap();
+    let (blocks, levels) = store.all();
     assert!(!blocks.is_empty());
     assert_eq!(blocks.len(), levels.len());
     // Four quarter turns give back the same blocks and cells.
-    let a = compose_world(None, &f.view, f.world, &blocks, &levels, false, 1.0, 0);
-    let a2 = compose_world(None, &f.view, f.world, &blocks, &levels, false, 1.0, 0);
-    let mut v = a2;
-    let mut world = f.world;
+    let a = compose_world(None, &view, world, &blocks, &levels, false, 1.0, 0);
+    let mut v = compose_world(None, &view, world, &blocks, &levels, false, 1.0, 0);
+    let mut w = world;
     for _ in 0..4 {
-        v = compose_world(None, &v, world, &v.blocks.clone(), &vec![0; v.blocks.len()], false, 1.0, 1);
-        world = [world[1], world[0], world[2]];
+        v = compose_world(None, &v, w, &v.blocks.clone(), &vec![0; v.blocks.len()], false, 1.0, 1);
+        w = [w[1], w[0], w[2]];
     }
     assert_eq!(v.at, a.at);
     assert!(v.cells == a.cells);
     assert_eq!(v.blocks.iter().map(|b| b.at).collect::<Vec<_>>(), a.blocks.iter().map(|b| b.at).collect::<Vec<_>>());
-    // A second frame with nothing changed in the blocks doesn't resend them.
-    s.step(1);
-    let g = decode_frame(&s.view()).unwrap();
-    let _ = g.blocks;
 }
 
 #[test]
 fn pick_finds_a_block() {
     use fv_core::view::{Block, View, ViewCell, SOLID};
-    let mut v = compose(None, &View { nx: 0, ny: 0, nz: 0, cells: vec![], colours: vec![[0; 3]; 3], tick: 1, bodies: vec![], at: [0; 3], blocks: vec![], tint: None }, 1.0, 0);
+    let mut v = compose(None, &View { nx: 0, ny: 0, nz: 0, cells: vec![], colours: vec![[0; 3]; 3], tick: 1, bodies: vec![], at: [0; 3], blocks: vec![], blocks_version: 0, tint: None }, 1.0, 0);
     v.blocks.push(Block { at: [40, 40, 8], size: 4, cell: ViewCell { kind: SOLID, substance: 1, ..ViewCell::default() }, tint: [1.0; 3] });
     let native = [400, 300];
     let centre = [42, 42, 10];

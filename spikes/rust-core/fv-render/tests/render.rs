@@ -65,3 +65,56 @@ fn a_puddle_darkens_the_stone_it_lies_on() {
     let (d, w): (f64, f64) = changed.iter().fold((0.0, 0.0), |(d, w), (a, b)| (d + a, w + b));
     assert!(w < d * 0.95, "and they look darker: {:.0} against {:.0} dry", w / changed.len() as f64, d / changed.len() as f64);
 }
+
+#[test]
+fn kept_blocks_draw_what_fresh_blocks_draw() {
+    // Coarse blocks drawn afresh each frame (version 0) and kept on the GPU
+    // between frames (a version) give the same picture, frame after frame,
+    // and a new version redraws them.
+    use fv_core::view::{Block, ViewCell, POROUS, SOLID};
+    use fv_core::substance::{GRASS, STONE};
+    let v = valley(3, 24, 32, 120);
+    let mut sim = Sim::new(v.world, Sky::afternoon());
+    sim.step();
+    let mut viewer = Viewer::new();
+    let mut view = viewer.view(&sim.world, &sim.light);
+    // A dense part at an offset, with blocks round it.
+    view.at = [8, 8, 0];
+    for i in 0..12 { for j in 0..12 {
+        if (2..9).contains(&i) && (2..9).contains(&j) { continue }
+        let kind = if (i + j) % 5 == 0 { POROUS } else { SOLID };
+        let substance = if kind == POROUS { GRASS } else { STONE };
+        view.blocks.push(Block { at: [i * 4, j * 4, 8 + (i % 3) * 4], size: 4, cell: ViewCell { kind, substance, left: 255, light: [40.0, 42.0, 45.0], ..ViewCell::default() }, tint: [1.0, 0.9, 0.8] });
+    }}
+    let cam = Camera { centre: [24, 24, 10], scale: 1 };
+    // Two renderers in step (the eye eases from frame to frame, so each
+    // frame is compared with the same frame of the other).
+    let mut fresh = Renderer::new_headless(200, 150).expect("a GPU adapter (try lavapipe, see the file header)");
+    let mut kept = Renderer::new_headless(200, 150).unwrap();
+    let mut step = |view: &fv_core::view::View, version: u64| {
+        let mut k = dup(view);
+        k.blocks_version = version;
+        let (a, b) = (fresh.render(view, &cam), kept.render(&k, &cam));
+        (a, b, fresh.stats.blocks, kept.stats.blocks)
+    };
+    for _ in 0..3 {
+        let (a, b, na, nb) = step(&view, 7);
+        assert!(a == b, "kept blocks draw differently");
+        assert_eq!(na, nb);
+    }
+    // Same version, different blocks: the kept ones still show; a new
+    // version shows the new ones.
+    let full = dup(&view);
+    view.blocks.truncate(10);
+    let (_, stale, _, n_stale) = step(&view, 7);
+    // (After that stale frame the two eyes have seen different light, so
+    // compare what is drawn, not pixels.)
+    let (_, _, na, nb) = step(&view, 8);
+    assert_eq!(na, nb, "a new version draws the new blocks");
+    assert!(n_stale > nb, "the same version kept the old blocks ({n_stale} vs {nb})");
+    let _ = (stale, full);
+}
+
+fn dup(v: &fv_core::view::View) -> fv_core::view::View {
+    fv_core::view::View { nx: v.nx, ny: v.ny, nz: v.nz, cells: v.cells.clone(), colours: v.colours.clone(), tick: v.tick, bodies: v.bodies.clone(), at: v.at, blocks: v.blocks.clone(), blocks_version: v.blocks_version, tint: v.tint }
+}

@@ -1,7 +1,7 @@
 //! The page-facing screen (WebAssembly only).
 
-use crate::{compose_world, decode_frame, pick, turn_xy, unturn_dir, unturn_xy};
-use fv_core::view::{Block, View};
+use crate::{compose_world, decode_frame, pick, turn_blocks, turn_xy, unturn_dir, unturn_xy, Blocks};
+use fv_core::view::View;
 use fv_render::{Camera, Renderer};
 use wasm_bindgen::prelude::*;
 
@@ -17,10 +17,14 @@ pub struct Screen {
     backend: String,
     prev: Option<View>,
     next: Option<View>,
-    /// The world's size in cells, and its coarser blocks with their levels
-    /// (sent only when they change).
+    /// The world's size in cells, and a valley's coarse blocks (patched as
+    /// they change), and for which (blocks version, turns, tint) the last
+    /// frame's turned blocks were made.
     world: [usize; 3],
-    blocks: (Vec<Block>, Vec<u8>),
+    blocks: Blocks,
+    turned_for: Option<(u64, u8, bool)>,
+    /// Frames since the turned blocks were last made.
+    since_turned: u32,
     /// Tint everything by its level.
     tint: bool,
     /// What was last drawn (turned), and where, for picking.
@@ -53,7 +57,7 @@ pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -
     if !caps.alpha_modes.contains(&config.alpha_mode) { config.alpha_mode = caps.alpha_modes[0] }
     surface.configure(&device, &config);
     let renderer = Renderer::new(device.clone(), queue.clone(), w, h, config.format);
-    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: (Vec::new(), Vec::new()), tint: false, last: None })
+    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), turned_for: None, since_turned: 0, tint: false, last: None })
 }
 
 #[wasm_bindgen]
@@ -79,7 +83,7 @@ impl Screen {
     pub fn push_view(&mut self, bytes: &[u8]) -> Result<(), JsError> {
         let f = decode_frame(bytes).map_err(err)?;
         self.world = f.world;
-        if let Some(b) = f.blocks { self.blocks = b }
+        if let Some(p) = f.patch { self.blocks.apply(f.bricks, p) }
         self.prev = self.next.replace(f.view);
         Ok(())
     }
@@ -89,7 +93,8 @@ impl Screen {
         self.prev = None;
         self.next = None;
         self.last = None;
-        self.blocks = (Vec::new(), Vec::new());
+        self.blocks.clear();
+        self.turned_for = None;
         self.rebuild();
     }
 
@@ -110,7 +115,23 @@ impl Screen {
         // worked out yet, and the eye (fv-render's exposure) would adapt
         // to that dark and take seconds to come back. Wait for a tick.
         if next.tick == 0 { return Ok(()) }
-        let v = compose_world(self.prev.as_ref(), next, self.world, &self.blocks.0, &self.blocks.1, self.tint, t, turns);
+        let mut v = compose_world(self.prev.as_ref(), next, self.world, &[], &[], self.tint, t, turns);
+        // The coarse blocks, turned: the last frame's unless they, the turn
+        // or the tint changed (a valley holds tens of thousands).
+        // While a valley is filling in, patches come every frame: remake
+        // them at most every 15 frames then (a turn or the tint at once).
+        let mut key = (self.blocks.version, turns, self.tint);
+        self.since_turned += 1;
+        if let Some(old) = self.turned_for {
+            if old.0 != key.0 && old.1 == key.1 && old.2 == key.2 && self.since_turned < 15 && self.last.is_some() { key = old }
+        }
+        v.blocks = match self.last.as_mut() {
+            Some(last) if self.turned_for == Some(key) => std::mem::take(&mut last.0.blocks),
+            _ => { self.since_turned = 0; let (bs, ls) = self.blocks.all(); turn_blocks(&bs, &ls, self.world, self.tint, turns) }
+        };
+        self.turned_for = Some(key);
+        // The renderer keeps the block sprites while this stays the same.
+        v.blocks_version = (key.0 << 3 | (key.1 as u64) << 1 | key.2 as u64) + 1;
         let (nx, ny) = (self.world[0] as i32, self.world[1] as i32);
         let (tx, ty, _, _) = turn_xy(cx.clamp(0, nx - 1) as usize, cy.clamp(0, ny - 1) as usize, nx as usize, ny as usize, turns);
         let centre = [tx as i32, ty as i32, cz];

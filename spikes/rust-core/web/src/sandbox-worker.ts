@@ -22,6 +22,7 @@ export type ToWorker =
   | { type: 'put'; box: [number, number, number, number, number, number]; kind: 'solid' | 'air' | 'water'; substance: number; bonded: boolean; um: number; tempC: number }
   | { type: 'hold'; at: [number, number, number] | null; joules: number; waterUm: number }
   | { type: 'bench'; options: BenchOptions }
+  | { type: 'focus'; x: number; y: number }
 
 export type FromWorker =
   | { type: 'ready'; build: 'st' | 'mt'; threads: number; substances: string; hardwareConcurrency: number; why: string }
@@ -102,7 +103,14 @@ function loop() {
     due = behind ? performance.now() + period : due + wanted * period
     send(wanted, ms / wanted, behind)
   }
-  const wait = paused ? 20 : Math.max(0, due - performance.now())
+  let wait = paused ? 20 : Math.max(0, due - performance.now())
+  // Spare time before the next tick fills in the valley's view (nearest
+  // the camera first); then the new blocks go to the page.
+  if (sim && wait > 6 && sim.unsummarised() > 0) {
+    sim.fill(Math.min(wait - 3, 30))
+    send(0, 0, false)
+    wait = paused ? 20 : Math.max(0, due - performance.now())
+  }
   setTimeout(loop, Math.min(wait, 20))
 }
 
@@ -124,6 +132,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
       }
       case 'run': paused = data.paused; speed = data.speed; due = performance.now(); break
       case 'step': stepOnce = true; break
+      case 'focus': sim?.set_focus(data.x, data.y); break
       case 'put': {
         if (!sim) break
         const [x0, y0, z0, x1, y1, z1] = data.box

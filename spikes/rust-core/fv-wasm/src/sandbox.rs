@@ -233,7 +233,7 @@ impl Sandbox {
     /// The generated valley (see [`crate::valley`]): about `metres`
     /// across, two levels, the generator's terrain, river and forest.
     pub fn generated(metres: u32, seed: u32) -> Result<Sandbox, JsError> {
-        if !(8..=200).contains(&metres) { return Err(err("the valley is 8–200 m across")) }
+        if !(8..=256).contains(&metres) { return Err(err("the valley is 8–256 m across")) }
         let (sim, v) = crate::valley::build(metres, seed as u64);
         let mut s = Sandbox::from_sim(sim);
         s.valley = Some(Box::new(v));
@@ -257,6 +257,21 @@ impl Sandbox {
             c.substance != NONE && c.solid_mass().0 > 0
         }).map_or(-1, |z| z as i32)
     }
+
+    /// Where the camera centres (cells): the valley summarises the
+    /// columns nearest it first.
+    pub fn set_focus(&mut self, x: i32, y: i32) {
+        if let Some(v) = self.valley.as_mut() { v.focus = [x.div_euclid(8), y.div_euclid(8)] }
+    }
+
+    /// Spend about `ms` filling in the valley's view (view only); the next
+    /// `view` carries what it drew.
+    pub fn fill(&mut self, ms: f64) {
+        if let Some(v) = self.valley.as_mut() { v.fill(&self.sim, ms) }
+    }
+
+    /// Valley columns not yet summarised for the view (0 when whole).
+    pub fn unsummarised(&self) -> u32 { self.valley.as_ref().map_or(0, |v| v.unsummarised() as u32) }
 
     pub fn size(&self) -> Vec<u32> { let w = &self.sim.world; vec![w.nx as u32, w.ny as u32, w.nz as u32] }
     pub fn tick(&self) -> f64 { self.sim.world.tick as f64 }
@@ -316,7 +331,7 @@ impl Sandbox {
         let (awake, levels) = match self.valley.as_deref() {
             Some(v) => {
                 let (f, c, n) = v.counts(&self.sim);
-                (f * BRICK_CELLS, format!("{{\"fine\":{f},\"coarse\":{c},\"absent\":{n},\"pending\":{}}}", v.pending.len()))
+                (f * BRICK_CELLS, format!("{{\"fine\":{f},\"coarse\":{c},\"absent\":{n},\"pending\":{},\"unsummarised\":{}}}", v.pending.len(), v.unsummarised()))
             }
             None => ((0..w.bricks()).filter(|b| !w.sleep.enabled || w.sleep.is_awake(*b)).count() * BRICK_CELLS, "null".into()),
         };
@@ -335,8 +350,8 @@ impl Sandbox {
     pub fn view(&mut self) -> Vec<u8> {
         self.sim.sync();
         if let Some(valley) = self.valley.as_mut() {
-            let (v, blocks) = valley.view(&self.sim);
-            return crate::valley::encode(&self.sim.world, &v, blocks.as_ref());
+            let (v, patch) = valley.view(&self.sim);
+            return crate::valley::encode(&self.sim.world, valley.nb, &v, patch.as_ref());
         }
         let v = self.viewer.view_sim(&self.sim);
         view_wire::encode(&v)
@@ -352,7 +367,7 @@ pub fn memory_bytes() -> f64 {
     { 0.0 }
 }
 
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     #[cfg(target_arch = "wasm32")]
     { perf_now() }
     #[cfg(not(target_arch = "wasm32"))]

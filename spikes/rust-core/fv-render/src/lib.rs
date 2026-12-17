@@ -238,6 +238,8 @@ pub struct Renderer {
     /// The native image and its depth, rebuilt when the scale changes.
     native: Option<Native>,
     instances: Option<(wgpu::Buffer, u64)>,
+    /// The last versioned view's coarse blocks, as sprites on the GPU.
+    block_cache: Option<BlockCache>,
     /// Headless only: the image we draw into and read back.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     target: Option<wgpu::Texture>,
@@ -365,7 +367,7 @@ impl Renderer {
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe,
-            native: None, instances: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
+            native: None, instances: None, block_cache: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(),
         }
     }
@@ -447,8 +449,28 @@ impl Renderer {
     pub fn draw(&mut self, view: &View, camera: &Camera, target: &wgpu::TextureView) {
         let scale = camera.scale.max(1);
         let frame = self.build(view);
-        let (exposure, day) = self.choose_exposure(&frame, view.tick);
-        self.stats = Stats { blocks: frame.blocks.len(), tufts: frame.tufts.len(), smoke: frame.smoke.len(), flames: frame.flames.len(), exposure };
+        // Versioned coarse blocks: made into sprites and uploaded only when
+        // their version changes.
+        if view.blocks_version != 0 {
+            if self.block_cache.as_ref().is_none_or(|c| c.version != view.blocks_version) {
+                let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
+                let b = block_sprites(view, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH));
+                let all: Vec<Sprite> = b.solid.iter().chain(&b.tufts).copied().collect();
+                let bytes: &[u8] = bytemuck::cast_slice(&all);
+                let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("blocks"), size: (bytes.len() as u64).max(64), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                if !bytes.is_empty() { self.queue.write_buffer(&buf, 0, bytes) }
+                // Their light, sorted once, for this frame's exposure and
+                // every frame's until they change.
+                let (mut lit, mut top) = (b.lit, b.top);
+                lit.sort_unstable_by(|a, b| a.total_cmp(b));
+                top.sort_unstable_by(|a, b| a.total_cmp(b));
+                self.block_cache = Some(BlockCache { version: view.blocks_version, buf, solid: b.solid.len() as u32, tufts: b.tufts.len() as u32, lit, top });
+            }
+        }
+        let cached = if view.blocks_version != 0 { self.block_cache.as_ref().map(|c| (c.buf.clone(), c.solid, c.tufts)) } else { None };
+        let (exposure, day) = self.choose_exposure(&frame, view.tick, view.blocks_version != 0);
+        let kept = self.block_cache.as_ref().filter(|_| view.blocks_version != 0).map_or((0, 0), |c| (c.solid as usize, c.tufts as usize));
+        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure };
 
         let native_size = [self.width.div_ceil(scale), self.height.div_ceil(scale)];
         self.ensure_native(native_size);
@@ -523,11 +545,22 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.sprite_group, &[]);
-            pass.set_vertex_buffer(0, buf.slice(..));
-            for (pipe, range) in [&self.block_pipe, &self.tuft_pipe, &self.smoke_pipe, &self.flame_pipe].into_iter().zip(ranges) {
-                if range.is_empty() { continue }
-                pass.set_pipeline(pipe);
-                pass.draw(0..6, range);
+            for (k, (pipe, range)) in [&self.block_pipe, &self.tuft_pipe, &self.smoke_pipe, &self.flame_pipe].into_iter().zip(ranges).enumerate() {
+                if !range.is_empty() {
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.set_pipeline(pipe);
+                    pass.draw(0..6, range);
+                }
+                // The kept coarse blocks, after this frame's own blocks and
+                // tufts, with the same pipelines.
+                if let (Some((cb, solid, tufts)), true) = (&cached, k < 2) {
+                    let r = if k == 0 { 0..*solid } else { *solid..*solid + *tufts };
+                    if !r.is_empty() {
+                        pass.set_vertex_buffer(0, cb.slice(..));
+                        pass.set_pipeline(pipe);
+                        pass.draw(0..6, r);
+                    }
+                }
             }
         }
         {
@@ -590,10 +623,13 @@ impl Renderer {
     /// Exposure: a high percentile of the lit surfaces, never below the gain
     /// cap, held higher at night (`night_hold`), then eased toward over about
     /// a second of simulated time and limited in speed, like an eye.
-    fn choose_exposure(&mut self, frame: &Frame, tick: u64) -> (f32, f32) {
+    fn choose_exposure(&mut self, frame: &Frame, tick: u64, kept: bool) -> (f32, f32) {
         let e = self.exposure;
-        let key = percentile(&frame.lit_light, e.percentile);
-        let middle = percentile(&frame.top_light, 0.5);
+        // With kept blocks, their (sorted) light counts too: the same
+        // percentiles as over all of it, without walking it each frame.
+        let (lit, top): (&[f32], &[f32]) = match self.block_cache.as_ref().filter(|_| kept) { Some(c) => (&c.lit, &c.top), None => (&[], &[]) };
+        let key = percentile_with(&frame.lit_light, lit, e.percentile);
+        let middle = percentile_with(&frame.top_light, top, 0.5);
         let guess = if key > 0.0 { ((middle / key - 0.05) / 0.25).clamp(0.0, 1.0) } else { 0.0 };
         // A sky of 200 W/m² or more is full day.
         let day_now = e.sky_w_m2.map_or(guess, |sky| (sky / 200.0).clamp(0.0, 1.0));
@@ -738,25 +774,14 @@ impl Renderer {
             let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
             list.push(sprite);
         }
-        // Coarser parts of the world, one sprite a block (all three faces
-        // drawn: the depth test hides what's covered), lit as the caller says.
-        for b in &view.blocks {
-            let c = &b.cell;
-            let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
-            let a = surface_colour(colours[c.substance as usize], c, char_lin, ash_lin);
-            let albedo = [a[0] * b.tint[0], a[1] * b.tint[1], a[2] * b.tint[2]];
-            let sprite = Sprite {
-                cell: [b.at[0], b.at[1], b.at[2], OPEN_X | OPEN_Y | OPEN_Z | pattern << 8 | (b.size.max(1) as i32) << 16],
-                albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
-                light: [c.light[0], c.light[1], c.light[2], 0.0],
-                glow: [0.0; 4],
-                mirror: [0.0; 4],
-            };
-            let lsum: f32 = c.light.iter().sum();
-            if lsum > LIT_MIN { f.lit_light.push(lsum) }
-            f.top_light.push(lsum);
-            let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
-            list.push(sprite);
+        // Coarser parts of the world, one sprite a block, unless the caller
+        // versions them: then `draw` keeps them between frames.
+        if view.blocks_version == 0 {
+            let b = block_sprites(view, &colours, char_lin, ash_lin);
+            f.blocks.extend(b.solid);
+            f.tufts.extend(b.tufts);
+            f.lit_light.extend(b.lit);
+            f.top_light.extend(b.top);
         }
         for (&i, light) in gases.iter().zip(&gas_light) {
             let c = &view.cells[i];
@@ -768,6 +793,36 @@ impl Renderer {
         f
     }
 }
+
+/// A view's coarse blocks as sprites (all three faces drawn: the depth
+/// test hides what's covered), lit as the caller says, and their light for
+/// the exposure.
+struct BlockSprites { solid: Vec<Sprite>, tufts: Vec<Sprite>, lit: Vec<f32>, top: Vec<f32> }
+
+fn block_sprites(view: &View, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3]) -> BlockSprites {
+    let mut out = BlockSprites { solid: Vec::new(), tufts: Vec::new(), lit: Vec::new(), top: Vec::new() };
+    for b in &view.blocks {
+        let c = &b.cell;
+        let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
+        let a = surface_colour(colours[c.substance as usize], c, char_lin, ash_lin);
+        let albedo = [a[0] * b.tint[0], a[1] * b.tint[1], a[2] * b.tint[2]];
+        let sprite = Sprite {
+            cell: [b.at[0], b.at[1], b.at[2], OPEN_X | OPEN_Y | OPEN_Z | pattern << 8 | (b.size.max(1) as i32) << 16],
+            albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
+            light: [c.light[0], c.light[1], c.light[2], 0.0],
+            glow: [0.0; 4],
+            mirror: [0.0; 4],
+        };
+        let lsum: f32 = c.light.iter().sum();
+        if lsum > LIT_MIN { out.lit.push(lsum) }
+        out.top.push(lsum);
+        if c.kind == POROUS { out.tufts.push(sprite) } else { out.solid.push(sprite) }
+    }
+    out
+}
+
+/// A view's coarse blocks kept on the GPU between frames ([`View::blocks_version`]).
+struct BlockCache { version: u64, buf: wgpu::Buffer, solid: u32, tufts: u32, lit: Vec<f32>, top: Vec<f32> }
 
 /// Clamp each listed cell's light to `SPECKLE_RATIO` × the mean of its listed
 /// neighbours, but never below `floor` (W/m²).
@@ -987,10 +1042,54 @@ fn srgb_to_linear(c: [u8; 3]) -> [f32; 3] {
 }
 
 /// The value below which `q` of the samples fall (0 for none).
+/// [`percentile`] of `samples` and `sorted` together (`sorted` already in
+/// order): the same value, found by binary search in `sorted`.
+fn percentile_with(samples: &[f32], sorted: &[f32], q: f32) -> f32 {
+    if sorted.is_empty() { return percentile(samples, q) }
+    let mut small = samples.to_vec();
+    small.sort_unstable_by(|a, b| a.total_cmp(b));
+    let total = small.len() + sorted.len();
+    let k = ((total - 1) as f32 * q.clamp(0.0, 1.0)) as usize;
+    // The k-th smallest of two sorted lists: take i from `sorted` and
+    // k + 1 − i from `small`, the largest i whose last taken isn't above
+    // the first left in `small`.
+    let (mut lo, mut hi) = ((k + 1).saturating_sub(small.len()), (k + 1).min(sorted.len()));
+    while lo < hi {
+        let i = (lo + hi).div_ceil(2);
+        let j = k + 1 - i;
+        if j < small.len() && sorted[i - 1].total_cmp(&small[j]).is_gt() { hi = i - 1 } else { lo = i }
+    }
+    let (i, j) = (lo, k + 1 - lo);
+    match (i, j) {
+        (0, j) => small[j - 1],
+        (i, 0) => sorted[i - 1],
+        (i, j) => if sorted[i - 1].total_cmp(&small[j - 1]).is_gt() { sorted[i - 1] } else { small[j - 1] },
+    }
+}
+
 fn percentile(samples: &[f32], q: f32) -> f32 {
     if samples.is_empty() { return 0.0 }
     let mut v = samples.to_vec();
     let k = ((v.len() - 1) as f32 * q.clamp(0.0, 1.0)) as usize;
     let (_, at, _) = v.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
     *at
+}
+
+#[cfg(test)]
+mod percentile_tests {
+    use super::*;
+    #[test]
+    fn percentile_with_sorted_equals_percentile_of_all() {
+        let mut seed = 7u64;
+        let mut r = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 40) as f32 / 1000.0 };
+        for (n, m) in [(0, 5), (5, 0), (1, 1), (3, 17), (40, 9), (200, 1000), (7, 7)] {
+            let a: Vec<f32> = (0..n).map(|_| r()).collect();
+            let mut b: Vec<f32> = (0..m).map(|_| if m % 2 == 0 { r() } else { (r() * 10.0).round() }).collect();
+            b.sort_unstable_by(|x, y| x.total_cmp(y));
+            let all: Vec<f32> = a.iter().chain(&b).copied().collect();
+            for q in [0.0, 0.1, 0.5, 0.75, 0.9, 1.0] {
+                assert_eq!(percentile_with(&a, &b, q).to_bits(), percentile(&all, q).to_bits(), "n {n} m {m} q {q}");
+            }
+        }
+    }
 }

@@ -77,13 +77,21 @@ function fitCanvas() {
 }
 new ResizeObserver(fitCanvas).observe(canvas)
 
+/** The column the worker fills the view in from first (the camera's). */
+let focusSent = [NaN, NaN]
 function frame() {
   requestAnimationFrame(frame)
   if (!screen || !size) return
+  if (Math.abs(centre[0] - focusSent[0]) >= 8 || Math.abs(centre[1] - focusSent[1]) >= 8 || Number.isNaN(focusSent[0])) {
+    focusSent = [centre[0], centre[1]]
+    send({ type: 'focus', x: Math.round(centre[0]), y: Math.round(centre[1]) })
+  }
   const t0 = performance.now()
   const t = paused ? 1 : Math.min(1, (t0 - lastViewAt) / tickPeriod)
   try { screen.draw(t, turns, Math.round(centre[0]), Math.round(centre[1]), Math.round(centre[2]), scaleOf()) } catch (e) { fail(`draw: ${e}`) }
-  drawMs = drawMs * 0.9 + (performance.now() - t0) * 0.1
+  const took = performance.now() - t0
+  drawMs = drawMs * 0.9 + took * 0.1
+  api.lastDrawMs = took
   frames++
   if (t0 - fpsAt > 500) { fps = frames * 1000 / (t0 - fpsAt); frames = 0; fpsAt = t0; showOverlay() }
 }
@@ -101,7 +109,7 @@ function showOverlay() {
   lines.push('  ' + Object.entries(s.phases as Record<string, number>).map(([k, v]) => `${k.replace('structure+bodies', 'struct')} ${v.toFixed(1)}`).join(' · '))
   if (s.levels) {
     const l = s.levels
-    lines.push(`bricks: 10 cm ${l.fine.toLocaleString()} · 40 cm ${l.coarse.toLocaleString()} · not resident ${l.absent.toLocaleString()}${l.pending ? ` · edits waiting to refine ${l.pending}` : ''}${tint ? ' (tint: warm 10 cm, blue 40 cm, grey not resident)' : ' (L: tint by level)'}`)
+    lines.push(`bricks: 10 cm ${l.fine.toLocaleString()} · 40 cm ${l.coarse.toLocaleString()} · not resident ${l.absent.toLocaleString()}${l.pending ? ` · edits waiting to refine ${l.pending}` : ''}${l.unsummarised ? ` · view filling in (${l.unsummarised.toLocaleString()} columns to go)` : ''}${tint ? ' (tint: warm 10 cm, blue 40 cm, grey not resident)' : ' (L: tint by level)'}`)
     lines.push(`active cells ${s.active_cells.toLocaleString()} (the 10 cm bricks) · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
   } else lines.push(`active cells ${s.active_cells.toLocaleString()} / ${s.cells.toLocaleString()} · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
   lines.push(`gaps: energy ${ok(s.energy_gap)} µJ · mass ${ok(s.mass_gap)} mg · impossible ${s.first_impossible === null ? '<span class="good">none</span>' : `<span class="bad">${s.first_impossible}</span>`}`)
@@ -134,6 +142,7 @@ function startWorker() {
           setZoom(params.get('zoom') !== null ? +params.get('zoom')! : fit >= 1 ? Math.min(8, Math.floor(fit)) : 2 - Math.ceil(1 / fit))
         }
         screen?.clear()
+        focusSent = [NaN, NaN]
         break
       case 'tick':
         screen?.push_view(new Uint8Array(data.view))

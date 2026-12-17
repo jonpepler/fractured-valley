@@ -68,6 +68,10 @@ pub struct View {
     pub at: [i32; 3],
     /// Parts of the world drawn coarser than 10 cm, each one block.
     pub blocks: Vec<Block>,
+    /// The caller's version of `blocks` (as turned and tinted): a renderer
+    /// may keep what it made of them while this stays the same. 0: no
+    /// version, use them afresh every frame.
+    pub blocks_version: u64,
     /// A colour to multiply `cells`' surfaces by (view only: which level
     /// they're on), or none.
     pub tint: Option<[f32; 3]>,
@@ -122,7 +126,7 @@ impl Viewer {
             for k in 0..3 { self.light[o][k] += (l[k] as f32 * TO_W_M2 - self.light[o][k]) * b }
             cells[o] = view_cell(c, &w.subs, self.light[o].map(|v| v * flicker), g.map(|v| v as f32 * TO_W));
         }}}
-        View { nx: w.nx, ny: w.ny, nz: w.nz, cells, colours: w.subs.iter().map(|s| s.colour).collect(), tick: w.tick, bodies: Vec::new(), at: [0; 3], blocks: Vec::new(), tint: None }
+        View { nx: w.nx, ny: w.ny, nz: w.nz, cells, colours: w.subs.iter().map(|s| s.colour).collect(), tick: w.tick, bodies: Vec::new(), at: [0; 3], blocks: Vec::new(), blocks_version: 0, tint: None }
     }
 
     /// The same, with the pieces that are falling.
