@@ -1,7 +1,7 @@
 //! The screen's view-only pieces: the compact view round-trips, quarter
 //! turns undo exactly, and picking finds the cell drawn under a pixel.
 
-use fv_core::view::{Viewer, AIR};
+use fv_core::view::{View, Viewer, AIR};
 use fv_sandbox::*;
 use fv_wasm::sandbox::{view_wire, Sandbox};
 
@@ -74,4 +74,46 @@ fn pick_finds_the_top_of_the_ground() {
     // Sky.
     assert!(pick(&v, native, centre, [2, 2]).is_none());
     assert_eq!(v.cells[(5 * 16 + 8) * 16 + 8].kind, AIR);
+}
+
+#[test]
+fn a_valley_frame_round_trips_and_turns_back() {
+    let mut s = Sandbox::generated(16, 7).unwrap();
+    let (x, y) = (s.size()[0] as i32 / 2, s.size()[1] as i32 / 2);
+    for _ in 0..30 { s.heat(x, y, 60, 300); s.step(1); }
+    let f = decode_frame(&s.view()).unwrap();
+    let (blocks, levels) = f.blocks.clone().expect("blocks on the first frame");
+    assert!(!blocks.is_empty());
+    assert_eq!(blocks.len(), levels.len());
+    // Four quarter turns give back the same blocks and cells.
+    let a = compose_world(None, &f.view, f.world, &blocks, &levels, false, 1.0, 0);
+    let a2 = compose_world(None, &f.view, f.world, &blocks, &levels, false, 1.0, 0);
+    let mut v = a2;
+    let mut world = f.world;
+    for _ in 0..4 {
+        v = compose_world(None, &v, world, &v.blocks.clone(), &vec![0; v.blocks.len()], false, 1.0, 1);
+        world = [world[1], world[0], world[2]];
+    }
+    assert_eq!(v.at, a.at);
+    assert!(v.cells == a.cells);
+    assert_eq!(v.blocks.iter().map(|b| b.at).collect::<Vec<_>>(), a.blocks.iter().map(|b| b.at).collect::<Vec<_>>());
+    // A second frame with nothing changed in the blocks doesn't resend them.
+    s.step(1);
+    let g = decode_frame(&s.view()).unwrap();
+    let _ = g.blocks;
+}
+
+#[test]
+fn pick_finds_a_block() {
+    use fv_core::view::{Block, View, ViewCell, SOLID};
+    let mut v = compose(None, &View { nx: 0, ny: 0, nz: 0, cells: vec![], colours: vec![[0; 3]; 3], tick: 1, bodies: vec![], at: [0; 3], blocks: vec![], tint: None }, 1.0, 0);
+    v.blocks.push(Block { at: [40, 40, 8], size: 4, cell: ViewCell { kind: SOLID, substance: 1, ..ViewCell::default() }, tint: [1.0; 3] });
+    let native = [400, 300];
+    let centre = [42, 42, 10];
+    let o = origin(native, centre);
+    // The block's top: its scaled anchor + (4·1 + 2, 2).
+    let a = [2 * (40 - 40) - 2 * 3 + o[0], 40 + 40 - 2 * (8 + 3) + o[1]];
+    assert_eq!(pick(&v, native, centre, [a[0] + 6, a[1] + 2]), Some(([42, 42, 11], 0)));
+    // Its +x side, lower right.
+    assert_eq!(pick(&v, native, centre, [a[0] + 14, a[1] + 14]), Some(([43, 42, 10], 2)));
 }

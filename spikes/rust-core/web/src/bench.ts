@@ -13,7 +13,38 @@ export type BenchOptions = { threads: number; quick?: boolean }
 
 export type BenchRow = { scene: string; size: [number, number, number]; cells: number; threads: number; msPerTick: number; phases: Record<string, number>; gaps: [string, string] }
 
-export type BenchResult = { text: string; json: { ua: string; build: string; threads: number; hardwareConcurrency: number; budgetMs: number; rows: BenchRow[]; largest: Record<string, BenchRow | null>; at: string } }
+export type ValleyRun = { metres: number; size: [number, number, number]; threads: number; windows: { ticks: number; msPerTick: number; fine: number; coarse: number }[]; peakResident: number; peakMemoryMB: number; gaps: [string, string] }
+
+export type BenchResult = { text: string; json: { ua: string; build: string; threads: number; hardwareConcurrency: number; budgetMs: number; rows: BenchRow[]; largest: Record<string, BenchRow | null>; valley?: ValleyRun; at: string } }
+
+/** The generated valley with one grass fire started at a fixed spot (its
+ *  middle column, 4×4 cells held at 400 J a tick for 60 ticks): ms/tick
+ *  over time as the fire spreads and bricks refine, the most bricks
+ *  resident, and the WebAssembly memory's size. On every worker. */
+async function valleyFire(fv: FvModule, threads: number, metres: number, ticks: number, progress: (line: string) => void): Promise<ValleyRun> {
+  const s = fv.Sandbox.generated(metres, 7)
+  const size = Array.from(s.size()) as [number, number, number]
+  const cx = size[0] >> 1, cy = size[1] >> 1
+  const gz = s.ground(cx, cy)
+  const windows: ValleyRun['windows'] = []
+  let peakResident = 0, peakMemory = 0, sum = 0, n = 0
+  let st: any = null
+  for (let t = 0; t < ticks; t++) {
+    if (t < 60) for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 4; dx++) s.heat(cx + dx, cy + dy, gz, 400)
+    sum += s.step(1); n++
+    st = JSON.parse(s.stats())
+    peakResident = Math.max(peakResident, st.levels.fine + st.levels.coarse)
+    peakMemory = Math.max(peakMemory, fv.memory_bytes())
+    if (n === 20 || t === ticks - 1) {
+      windows.push({ ticks: t + 1, msPerTick: sum / n, fine: st.levels.fine, coarse: st.levels.coarse })
+      progress(`valley ${metres} m, fire, ticks to ${t + 1}: ${(sum / n).toFixed(1)} ms/tick, bricks 10 cm ${st.levels.fine} / 40 cm ${st.levels.coarse}`)
+      sum = 0; n = 0
+      await pause()
+    }
+  }
+  s.free()
+  return { metres, size, threads, windows, peakResident, peakMemoryMB: peakMemory / 1048576, gaps: [st.energy_gap, st.mass_gap] }
+}
 
 export const BUDGET_MS = 50
 
@@ -55,6 +86,7 @@ export async function runBench(fv: FvModule, build: string, threads: number, o: 
     }
   }
   fv.set_threads(threads > 1 ? 0 : 1)
+  const valley = await valleyFire(fv, configs[configs.length - 1], o.quick ? 16 : 50, o.quick ? 30 : 200, progress)
   const largest: Record<string, BenchRow | null> = {}
   for (const scene of Object.keys(plans)) for (const t of configs) {
     const ok = rows.filter(r => r.scene === scene && r.threads === t && r.msPerTick <= BUDGET_MS)
@@ -76,8 +108,12 @@ export async function runBench(fv: FvModule, build: string, threads: number, o: 
     '',
     `${'scene'.padEnd(9)} ${'size'.padEnd(12)} ${pad('cells', 8)} ${pad('thr', 3)} ${pad('ms/tick', 8)}  ${phaseNames.map(p => pad(p.replace('structure+bodies', 'struct'), 7)).join(' ')}  gaps`,
     ...rows.map(r => `${r.scene.padEnd(9)} ${r.size.join('×').padEnd(12)} ${pad(r.cells, 8)} ${pad(r.threads, 3)} ${pad(r.msPerTick.toFixed(2), 8)}  ${phaseNames.map(p => pad((r.phases[p] ?? 0).toFixed(2), 7)).join(' ')}  ${r.gaps.join('/')}`),
+    '',
+    `generated valley, ${valley.metres} m (${valley.size.join('×')} cells, two levels), one grass fire, ${valley.threads} thread${valley.threads > 1 ? 's' : ''}:`,
+    ...valley.windows.map(w => `  to tick ${pad(w.ticks, 4)}: ${pad(w.msPerTick.toFixed(1), 7)} ms/tick   bricks at 10 cm ${pad(w.fine, 5)}, at 40 cm ${pad(w.coarse, 6)}`),
+    `  most bricks resident ${valley.peakResident}; WebAssembly memory ${valley.peakMemoryMB.toFixed(0)} MB; gaps ${valley.gaps.join('/')}`,
   ]
-  return { text: lines.join('\n'), json: { ua, build, threads, hardwareConcurrency: navigator.hardwareConcurrency, budgetMs: BUDGET_MS, rows, largest, at: new Date().toISOString() } }
+  return { text: lines.join('\n'), json: { ua, build, threads, hardwareConcurrency: navigator.hardwareConcurrency, budgetMs: BUDGET_MS, rows, largest, valley, at: new Date().toISOString() } }
 }
 
 /** Estimated ms/tick for a scene and size, from a saved benchmark: the

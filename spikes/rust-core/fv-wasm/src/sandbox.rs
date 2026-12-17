@@ -149,6 +149,8 @@ pub struct Sandbox {
     /// The phase clock when the last `step` began, and the last step's means.
     phase_ms: [f64; PHASES],
     pub(crate) edits: u64,
+    /// The generated valley's state, for that scene.
+    valley: Option<Box<crate::valley::Valley>>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -176,9 +178,27 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0 }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
+
+    /// A tool's edit: on the valley, a `Put` aimed at a brick that isn't at
+    /// 10 cm is sent now (fv-core refuses it and refines the brick) and
+    /// held, to be sent again once the brick is refined.
+    fn edit(&mut self, command: Command) {
+        if let (Some(v), Command::Put { x, y, z, .. }) = (self.valley.as_mut(), command) {
+            if !crate::valley::fine(&self.sim, crate::valley::key_of(x, y, z)) { v.pending.push(command) }
+        }
+        self.schedule(command)
+    }
+
+    /// Held edits whose bricks are refined now go in this tick.
+    fn release(&mut self) {
+        let Some(v) = self.valley.as_mut() else { return };
+        let (ready, wait): (Vec<Command>, Vec<Command>) = v.pending.drain(..).partition(|c| { let (x, y, z) = c.at(); crate::valley::fine(&self.sim, crate::valley::key_of(x, y, z)) });
+        v.pending = wait;
+        for c in ready { self.schedule(c) }
+    }
 
     fn schedule(&mut self, command: Command) {
         let tick = self.sim.world.tick;
@@ -210,6 +230,34 @@ impl Sandbox {
         Ok(Sandbox::from_sim(scene(scene_name, nx as usize, ny as usize, nz as usize, seed as u64).map_err(err)?))
     }
 
+    /// The generated valley (see [`crate::valley`]): about `metres`
+    /// across, two levels, the generator's terrain, river and forest.
+    pub fn generated(metres: u32, seed: u32) -> Result<Sandbox, JsError> {
+        if !(8..=200).contains(&metres) { return Err(err("the valley is 8–200 m across")) }
+        let (sim, v) = crate::valley::build(metres, seed as u64);
+        let mut s = Sandbox::from_sim(sim);
+        s.valley = Some(Box::new(v));
+        Ok(s)
+    }
+
+    /// The top solid cell of column (x, y) (resident or still the
+    /// generator's), or −1 for none.
+    pub fn ground(&self, x: i32, y: i32) -> i32 {
+        let w = &self.sim.world;
+        if x < 0 || y < 0 || x as usize >= w.nx || y as usize >= w.ny { return -1 }
+        let (x, y) = (x as usize, y as usize);
+        (0..w.nz).rev().find(|&z| {
+            let c = match w.try_idx(x, y, z) {
+                Some(i) => w.cells[i],
+                None => match w.gen.as_ref() {
+                    Some(g) => *g.cells([(x / 8) as i32, (y / 8) as i32, (z / 8) as i32]).cell(((z % 8) * 8 + y % 8) * 8 + x % 8),
+                    None => return false,
+                },
+            };
+            c.substance != NONE && c.solid_mass().0 > 0
+        }).map_or(-1, |z| z as i32)
+    }
+
     pub fn size(&self) -> Vec<u32> { let w = &self.sim.world; vec![w.nx as u32, w.ny as u32, w.nz as u32] }
     pub fn tick(&self) -> f64 { self.sim.world.tick as f64 }
     pub fn hash(&self) -> String { crate::hex(self.sim.hash()) }
@@ -235,7 +283,7 @@ impl Sandbox {
             if !self.inside(x, y, z) { continue }
             let bonds = if bonded { Self::block_bonds(i, j, k, d) } else { 0 };
             let fill = fill_of(kind, substance, bonds, um).map_err(err)?;
-            self.schedule(Command::Put { x: x as u16, y: y as u16, z: z as u16, fill, t });
+            self.edit(Command::Put { x: x as u16, y: y as u16, z: z as u16, fill, t });
             n += 1;
         }}}
         Ok(n)
@@ -253,7 +301,7 @@ impl Sandbox {
         #[cfg(feature = "phase-timing")]
         let before = self.sim.clock.ns;
         let t0 = now_ms();
-        for _ in 0..n { self.sim.step() }
+        for _ in 0..n { self.release(); self.sim.step() }
         let ms = (now_ms() - t0) / n.max(1) as f64;
         #[cfg(feature = "phase-timing")]
         for k in 0..PHASES { self.phase_ms[k] = (self.sim.clock.ns[k] - before[k]) as f64 / 1e6 / n.max(1) as f64 }
@@ -265,24 +313,43 @@ impl Sandbox {
     /// all cells, pieces, ms per phase over the last `step`, edits so far.
     pub fn stats(&self) -> String {
         let w = &self.sim.world;
-        let awake = (0..w.bricks()).filter(|b| !w.sleep.enabled || w.sleep.is_awake(*b)).count() * BRICK_CELLS;
+        let (awake, levels) = match self.valley.as_deref() {
+            Some(v) => {
+                let (f, c, n) = v.counts(&self.sim);
+                (f * BRICK_CELLS, format!("{{\"fine\":{f},\"coarse\":{c},\"absent\":{n},\"pending\":{}}}", v.pending.len()))
+            }
+            None => ((0..w.bricks()).filter(|b| !w.sleep.enabled || w.sleep.is_awake(*b)).count() * BRICK_CELLS, "null".into()),
+        };
         let imp = self.sim.first_impossible().map(|i| { let s = format!("{i:?}"); s.chars().take(160).collect::<String>() });
         let names = ["diffuse", "flow", "advect", "react", "radiate", "structure+bodies", "other"];
         let phases: Vec<String> = names.iter().zip(self.phase_ms).map(|(k, v)| format!("\"{k}\":{v:.3}")).collect();
         format!(
-            "{{\"tick\":{},\"hash\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{},\"active_cells\":{},\"cells\":{},\"pieces\":{},\"in_flight\":{},\"edits\":{},\"phases\":{{{}}}}}",
+            "{{\"tick\":{},\"hash\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{},\"active_cells\":{},\"cells\":{},\"pieces\":{},\"in_flight\":{},\"edits\":{},\"levels\":{},\"phases\":{{{}}}}}",
             w.tick, crate::hex(self.sim.hash()), self.sim.energy_gap(), self.sim.mass_gap(),
             match imp { Some(s) => format!("{:?}", s), None => "null".into() },
-            awake, w.cells.len(), self.sim.bodies.pieces.len(), self.sim.bodies.in_flight(), self.edits, phases.join(","),
+            awake, w.cells.len(), self.sim.bodies.pieces.len(), self.sim.bodies.in_flight(), self.edits, levels, phases.join(","),
         )
     }
 
     /// This tick's view in the compact form ([`view_wire`]).
     pub fn view(&mut self) -> Vec<u8> {
         self.sim.sync();
+        if let Some(valley) = self.valley.as_mut() {
+            let (v, blocks) = valley.view(&self.sim);
+            return crate::valley::encode(&self.sim.world, &v, blocks.as_ref());
+        }
         let v = self.viewer.view_sim(&self.sim);
         view_wire::encode(&v)
     }
+}
+
+/// The WebAssembly memory's size in bytes (0 natively).
+#[wasm_bindgen]
+pub fn memory_bytes() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    { (core::arch::wasm32::memory_size(0) * 65536) as f64 }
+    #[cfg(not(target_arch = "wasm32"))]
+    { 0.0 }
 }
 
 fn now_ms() -> f64 {

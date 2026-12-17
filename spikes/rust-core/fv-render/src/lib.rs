@@ -190,7 +190,8 @@ struct Globals {
     encode_srgb: u32,
     outline: [f32; 4],
     light_curve: f32,
-    _pad: [f32; 3],
+    depth_off: f32,
+    _pad: [f32; 2],
 }
 
 /// The sprites of one frame, sorted into the passes that draw them.
@@ -456,6 +457,14 @@ impl Renderer {
         let origin = [native_size[0] as i32 / 2 - 2 * (cx - cy) - 2, native_size[1] as i32 / 2 - (cx + cy - 2 * cz) - 2];
         let encode_srgb = !self.out_format.has_srgb_suffix();
         let outline = srgb_to_linear(OUTLINE);
+        // The depth key (x + y + z of a sprite's nearest cell) spans the
+        // dense cells and any blocks: a whole box gives 0 … nx + ny + nz.
+        let (depth_off, depth_div) = {
+            let a = view.at;
+            let (mut lo, mut hi) = (a[0] + a[1] + a[2], a[0] + a[1] + a[2] + (view.nx + view.ny + view.nz) as i32);
+            for b in &view.blocks { let k = b.at[0] + b.at[1] + b.at[2]; lo = lo.min(k); hi = hi.max(k + 3 * b.size as i32) }
+            (lo as f32, (hi - lo + 4) as f32)
+        };
         let globals = Globals {
             origin,
             native_size,
@@ -464,13 +473,14 @@ impl Renderer {
             tick: view.tick as u32,
             inv_exposure: 1.0 / exposure,
             day,
-            depth_div: (view.nx + view.ny + view.nz + 4) as f32,
+            depth_div,
             encode_srgb: encode_srgb as u32,
             // The outline darkens with the backdrop, so it never shows as a
             // pale line against a night sky.
             outline: [outline[0] * day, outline[1] * day, outline[2] * day, 1.0],
             light_curve: self.light_curve,
-            _pad: [0.0; 3],
+            depth_off,
+            _pad: [0.0; 2],
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -665,6 +675,10 @@ impl Renderer {
         // blue 23 % of it), else the scene's average light as a stand-in.
         let sky = match self.sky_light_w_m2 { Some(w) => [0.15 * w, 0.17 * w, 0.23 * w], None => mean_light };
         let mut f = Frame::default();
+        // A whole box (no blocks, not offset): its far edges are cuts through
+        // the ground, drawn as such.
+        let at = view.at;
+        let whole = view.blocks.is_empty() && at == [0; 3];
         for (&(i, open), light) in surfaces.iter().zip(&surface_light) {
             let c = &view.cells[i];
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
@@ -674,10 +688,11 @@ impl Renderer {
             let flags = [
                 (open[0], OPEN_X), (open[1], OPEN_Y), (open[2], OPEN_Z),
                 (open[2] && behind_above, TOP_AO), (open[2] && front_open, LEDGE),
-                (x + 1 == nx, SECTION_X), (y + 1 == ny, SECTION_Y),
+                (whole && x + 1 == nx, SECTION_X), (whole && y + 1 == ny, SECTION_Y),
             ].iter().filter(|(on, _)| *on).fold(0, |acc, (_, bit)| acc | bit);
             let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
             let mut albedo = surface_colour(colours[c.substance as usize], c, char_lin, ash_lin);
+            if let Some(t) = view.tint { albedo = [albedo[0] * t[0], albedo[1] * t[1], albedo[2] * t[2]] }
             // Open water lying on this top face (all of it in the column above).
             let water_mm = if open[2] && c.kind == SOLID { (z + 1..nz).map(|k| view.cells[idx(x, y, k)].water_mm).take_while(|&d| d > 0.0).sum::<f32>() } else { 0.0 };
             let (mut flags, mut reflect, mut mirror) = (flags, 0.0, [0.0f32; 3]);
@@ -692,7 +707,7 @@ impl Renderer {
             let faces = open.iter().filter(|o| **o).count() as f32;
             let glow = glow_colour(c).map(|w| w / (0.01 * faces));
             let sprite = Sprite {
-                cell: [x as i32, y as i32, z as i32, flags | pattern << 8],
+                cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags | pattern << 8],
                 albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
                 light: [light[0], light[1], light[2], 0.0],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
@@ -709,7 +724,7 @@ impl Renderer {
         // turned partway shows as quarter-turn pixel art), lit like the
         // scene's surfaces on average.
         for (pos, c) in &view.bodies {
-            let xyz = [pos[0].floor() as i32, pos[1].floor() as i32, pos[2].floor() as i32];
+            let xyz = [pos[0].floor() as i32 + at[0], pos[1].floor() as i32 + at[1], pos[2].floor() as i32 + at[2]];
             let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
             let albedo = surface_colour(colours[c.substance as usize], c, char_lin, ash_lin);
             let glow = glow_colour(c).map(|w| w / 0.03);
@@ -723,9 +738,29 @@ impl Renderer {
             let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
             list.push(sprite);
         }
+        // Coarser parts of the world, one sprite a block (all three faces
+        // drawn: the depth test hides what's covered), lit as the caller says.
+        for b in &view.blocks {
+            let c = &b.cell;
+            let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
+            let a = surface_colour(colours[c.substance as usize], c, char_lin, ash_lin);
+            let albedo = [a[0] * b.tint[0], a[1] * b.tint[1], a[2] * b.tint[2]];
+            let sprite = Sprite {
+                cell: [b.at[0], b.at[1], b.at[2], OPEN_X | OPEN_Y | OPEN_Z | pattern << 8 | (b.size.max(1) as i32) << 16],
+                albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
+                light: [c.light[0], c.light[1], c.light[2], 0.0],
+                glow: [0.0; 4],
+                mirror: [0.0; 4],
+            };
+            let lsum: f32 = c.light.iter().sum();
+            if lsum > LIT_MIN { f.lit_light.push(lsum) }
+            f.top_light.push(lsum);
+            let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
+            list.push(sprite);
+        }
         for (&i, light) in gases.iter().zip(&gas_light) {
             let c = &view.cells[i];
-            let xyz = [(i % nx) as i32, (i / nx % ny) as i32, (i / (nx * ny)) as i32];
+            let xyz = [(i % nx) as i32 + at[0], (i / nx % ny) as i32 + at[1], (i / (nx * ny)) as i32 + at[2]];
             gas_sprites(c, xyz, *light, &mut f);
         }
         // Smoke is blended, so draw it far to near (nearer = larger x + y + z).

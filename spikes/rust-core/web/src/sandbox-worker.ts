@@ -25,7 +25,7 @@ export type ToWorker =
 
 export type FromWorker =
   | { type: 'ready'; build: 'st' | 'mt'; threads: number; substances: string; hardwareConcurrency: number; why: string }
-  | { type: 'world'; size: [number, number, number] }
+  | { type: 'world'; size: [number, number, number]; ground: number }
   | { type: 'tick'; view: ArrayBuffer; stats: string; msPerTick: number; ticks: number; behind: boolean }
   | { type: 'bench-progress'; line: string }
   | { type: 'bench-done'; text: string; json: unknown }
@@ -114,8 +114,10 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         sim?.free()
         sim = null
         const [x, y, z] = data.size
-        sim = new fv.Sandbox(data.scene, x, y, z, data.seed)
-        post({ type: 'world', size: Array.from(sim.size()) as [number, number, number] })
+        // The generated valley: size[0] is its width in metres.
+        sim = data.scene === 'generated' ? fv.Sandbox.generated(x, data.seed) : new fv.Sandbox(data.scene, x, y, z, data.seed)
+        const size = Array.from(sim.size()) as [number, number, number]
+        post({ type: 'world', size, ground: sim.ground(size[0] >> 1, size[1] >> 1) })
         due = performance.now()
         send(0, 0, false)
         break

@@ -97,10 +97,12 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: spikes/rust-core/web
         run: node tests/peers.mjs
-      - name: Sandbox smoke test (place, ignite, 100 ticks, gaps 0; quick benchmark, Chromium)
+      - name: Sandbox smoke test (place, ignite, 100 ticks, gaps 0; the generated valley; quick benchmark; Chromium and WebKit)
         if: runner.os == 'Linux'
         working-directory: spikes/rust-core/web
-        run: node tests/sandbox.mjs --out ../../../results
+        run: |
+          node tests/sandbox.mjs --out ../../../results
+          BROWSER=webkit node tests/sandbox.mjs --out ../../../results
       - name: Sandbox tests (screen decode, turns, picking)
         if: runner.os == 'Linux'
         working-directory: spikes/rust-core

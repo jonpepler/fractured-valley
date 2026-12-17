@@ -38,10 +38,22 @@ struct Globals {
     // Tone curve on light: shows (light / exposure) ^ curve. Below 1 it lifts
     // shadows and tames highlights, like a photographer's grade.
     light_curve: f32,
-    _pad0: f32,
+    // Subtracted from the depth key first (a view whose blocks reach
+    // below the dense cells' corner).
+    depth_off: f32,
     _pad1: f32,
     _pad2: f32,
 };
+
+// A sprite's size in cells (bits 16–23 of `cell.w`): 1 for a cell, more
+// for a block drawn as one (a coarse part of the world).
+fn size_of(w: i32) -> i32 { return max(1, (w >> 16) & 0xff); }
+
+// A pixel's place in its sprite, in that sprite's own pixels: divided by
+// the size, rounding down (rows above a sprite are negative).
+fn sprite_px(a: vec2<i32>, s: i32) -> vec2<i32> {
+    return vec2<i32>(select(a.x / s, (a.x - s + 1) / s, a.x < 0), select(a.y / s, (a.y - s + 1) / s, a.y < 0));
+}
 
 @group(0) @binding(0) var<uniform> g: Globals;
 
@@ -132,12 +144,18 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     let x = inst.cell.x;
     let y = inst.cell.y;
     let z = inst.cell.z;
-    let anchor = vec2<i32>(2 * (x - y), x + y - 2 * z) + g.origin;
-    let px = vec2<f32>(anchor) + vec2<f32>(c.x * 4.0, -8.0 + c.y * 12.0);
+    // A block of s cells: the s-times sprite of its back top cell, so its
+    // silhouette is exactly that of its s³ cells.
+    let s = size_of(inst.cell.w);
+    let anchor = vec2<i32>(2 * (x - y) - 2 * (s - 1), x + y - 2 * (z + s - 1)) + g.origin;
+    let fs = f32(s);
+    let px = vec2<f32>(anchor) + vec2<f32>(c.x * 4.0 * fs, (-8.0 + c.y * 12.0) * fs);
     let size = vec2<f32>(g.native_size);
     var out: VOut;
-    // Nearer cells (larger x + y + z) get a larger depth; ties go to the higher cell.
-    let depth = (f32(x + y + z) + f32(z) / 4096.0 + 1.0) / g.depth_div;
+    // Nearer cells (larger x + y + z) get a larger depth; ties go to the
+    // higher cell. A block takes its nearest cell's.
+    let n = s - 1;
+    let depth = (f32(x + y + z + 3 * n) - g.depth_off + f32(z + n) / 4096.0 + 1.0) / g.depth_div;
     out.pos = vec4<f32>(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0, depth, 1.0);
     out.cell = inst.cell;
     out.anchor = anchor;
@@ -203,7 +221,7 @@ fn pattern_shade(v: VOut, p: vec2<i32>, face: i32, h: u32) -> f32 {
 
 @fragment
 fn fs_block(v: VOut) -> @location(0) vec4<f32> {
-    let p = vec2<i32>(floor(v.pos.xy)) - v.anchor;
+    let p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
     if p.y < 0 || p.y > 3 || p.x < 0 || p.x > 3 { discard; }
     let face = FACE[p.y * 4 + p.x];
     if face < 0 { discard; }
@@ -243,7 +261,7 @@ fn fs_block(v: VOut) -> @location(0) vec4<f32> {
 // Grass and leaves: a sparse tuft of blades, so what's under it shows through.
 @fragment
 fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
-    let p = vec2<i32>(floor(v.pos.xy)) - v.anchor;
+    let p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
     if p.x < 0 || p.x > 3 || p.y < -1 || p.y > 3 { discard; }
     let h = hash4(v.cell.x * 32 + p.x + (p.y + 1) * 4, v.cell.y, v.cell.z, 23);
     let r = unit(h >> 8u);
@@ -272,7 +290,7 @@ fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
 // the light in that cell. `albedo.w` is the optical depth through the cell.
 @fragment
 fn fs_smoke(v: VOut) -> @location(0) vec4<f32> {
-    let p = vec2<i32>(floor(v.pos.xy)) - v.anchor;
+    let p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
     if p.y < 0 || p.y > 3 || p.x < 0 || p.x > 3 { discard; }
     if FACE[p.y * 4 + p.x] < 0 { discard; }
     // Clumpy texture drifting upward, in screen space so it flows across cells.
@@ -293,7 +311,7 @@ fn fs_smoke(v: VOut) -> @location(0) vec4<f32> {
 // flame and what it lights flicker together.
 @fragment
 fn fs_flame(v: VOut) -> @location(0) vec4<f32> {
-    let p = vec2<i32>(floor(v.pos.xy)) - v.anchor;
+    let p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
     if p.x < 0 || p.x > 3 || p.y > 3 { discard; }
     let sp = vec2<f32>(floor(v.pos.xy) - vec2<f32>(g.origin));
     // Tongues: noise stretched upright and scrolling up fast.

@@ -80,6 +80,28 @@ try {
   check(png.length > 5000, `canvas drawn (${png.length} bytes of PNG)`)
   if (out) { mkdirSync(out, { recursive: true }); writeFileSync(join(out, 'sandbox.png'), png) }
 
+  // The generated valley on two levels: a flame held where the canvas's
+  // middle points refines the bricks round it; the books stay exact.
+  await page.goto(`${server.url}index.html?autostart=1&scene=generated&metres=16&threads=2&webgl=1&speed=4`)
+  s = await until('valley: first view', s => s.tick >= 1 && s.levels, 180_000)
+  check(s.levels.absent > 0, `valley: most bricks not resident at the start (${JSON.stringify(s.levels)})`)
+  await page.waitForTimeout(500)
+  await page.click('button[data-tool="ignite"]')
+  const vb = await page.locator('#screen').boundingBox()
+  await page.mouse.move(vb.x + vb.width / 2, vb.y + vb.height / 2)
+  await page.mouse.down()
+  await page.waitForTimeout(3000)
+  await page.mouse.up()
+  await page.click('#tint')
+  s = await until('valley: 100 ticks', s => s.tick >= 100, 900_000)
+  check(s.energy_gap === '0' && s.mass_gap === '0', `valley: gaps 0 at tick ${s.tick} (${s.energy_gap}/${s.mass_gap})`)
+  check(s.first_impossible === null, `valley: nothing impossible (${s.first_impossible})`)
+  check(s.levels.fine > 0, `valley: bricks refined round the flame (${JSON.stringify(s.levels)})`)
+  const vpng = await page.locator('#screen').screenshot()
+  check(vpng.length > 5000, `valley: drawn (${vpng.length} bytes)`)
+  if (out) writeFileSync(join(out, `sandbox-valley-${engine}.png`), vpng)
+  console.log(`  valley: tick ${s.tick}, ${JSON.stringify(s.levels)}, phases ${JSON.stringify(s.phases)}`)
+
   // The benchmark, headless and quick.
   await page.goto(`${server.url}index.html?bench=1&quick=1&threads=2`)
   await page.waitForFunction(() => window.benchResult || window.error, null, { timeout: 600_000, polling: 250 })

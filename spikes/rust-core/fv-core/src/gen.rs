@@ -787,8 +787,10 @@ impl Generator {
         };
         let mut hs: Vec<Vec<(i16, i16)>> = vec![Vec::new(); ny];
         // Plain threads, not rayon: a rayon worker waiting here could pick up
-        // a brick that waits on this very tile.
-        #[cfg(feature = "parallel")]
+        // a brick that waits on this very tile. (Not in the browser: plain
+        // threads can't start there, so its rows go one by one; each row is
+        // worked out alone, so the result is the same.)
+        #[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
         {
             let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16);
             let per = ny.div_ceil(threads).max(1);
@@ -797,7 +799,7 @@ impl Generator {
                 s.spawn(move || for (k, r) in chunk.iter_mut().enumerate() { *r = row_of(c * per + k) });
             });
         }
-        #[cfg(not(feature = "parallel"))]
+        #[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
         for (j, r) in hs.iter_mut().enumerate() { *r = row_of(j) }
         let mut ground = Vec::with_capacity(nx * ny);
         let mut river = Vec::with_capacity(nx * ny);

@@ -6,6 +6,8 @@
 //   ?autostart=1          start at once with the settings below
 //   &scene=ground&size=24,24,16&threads=4&speed=1
 //   &webgl=1              draw with WebGL2 even if WebGPU is there
+//   &zoom=N               start at this zoom (1…12 pixel scale; 0…−3 out)
+//   &metres=50            the generated valley's width
 //   &bench=1              run the benchmark at load; &quick=1 small sizes
 //                         (results on window.benchResult, as for CI)
 
@@ -15,7 +17,7 @@ import { estimate, type BenchResult } from './bench'
 type Screen = {
   backend(): string; resize(w: number, h: number): void; push_view(b: Uint8Array): void; clear(): void
   draw(t: number, turns: number, cx: number, cy: number, cz: number, scale: number): void
-  pick(px: number, py: number): Int32Array; stats(): string
+  pick(px: number, py: number): Int32Array; stats(): string; set_tint(on: boolean): void
 }
 
 declare global { interface Window { sandbox?: unknown; benchResult?: unknown; error?: string } }
@@ -36,7 +38,13 @@ let behind = false
 let paused = false
 let speed = Number(params.get('speed') ?? 1)
 let turns = 0
-let scale = 4
+// Zoom: 1…12 is the pixel scale; 0, −1, −2, −3 zoom out by drawing on a
+// canvas 2, 3, 4, 5 times the screen's size, which the browser shrinks.
+let zoom = 4
+const scaleOf = () => Math.max(1, zoom)
+const multOf = () => (zoom >= 1 ? 1 : 2 - zoom)
+function setZoom(z: number) { zoom = Math.max(-3, Math.min(12, z)); fitCanvas() }
+let tint = false
 let centre: [number, number, number] = [0, 0, 0]
 let tool = 'place'
 let lastViewAt = 0
@@ -63,8 +71,8 @@ async function openScreen() {
 }
 
 function fitCanvas() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2)
-  const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr))
+  const dpr = Math.min(window.devicePixelRatio || 1, 2) * multOf()
+  const w = Math.min(8192, Math.max(1, Math.round(canvas.clientWidth * dpr))), h = Math.min(8192, Math.max(1, Math.round(canvas.clientHeight * dpr)))
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; screen?.resize(w, h) }
 }
 new ResizeObserver(fitCanvas).observe(canvas)
@@ -74,7 +82,7 @@ function frame() {
   if (!screen || !size) return
   const t0 = performance.now()
   const t = paused ? 1 : Math.min(1, (t0 - lastViewAt) / tickPeriod)
-  try { screen.draw(t, turns, Math.round(centre[0]), Math.round(centre[1]), Math.round(centre[2]), scale) } catch (e) { fail(`draw: ${e}`) }
+  try { screen.draw(t, turns, Math.round(centre[0]), Math.round(centre[1]), Math.round(centre[2]), scaleOf()) } catch (e) { fail(`draw: ${e}`) }
   drawMs = drawMs * 0.9 + (performance.now() - t0) * 0.1
   frames++
   if (t0 - fpsAt > 500) { fps = frames * 1000 / (t0 - fpsAt); frames = 0; fpsAt = t0; showOverlay() }
@@ -87,10 +95,15 @@ function showOverlay() {
   if (!ready || !s) { overlay.innerHTML = lines.concat(['loading…']).join('\n'); return }
   const ok = (v: string) => v === '0' ? `<span class="good">${v}</span>` : `<span class="bad">${v}</span>`
   lines.push(`${screen?.backend() ?? '?'} · ${ready.build === 'mt' ? `${ready.threads} workers` : `1 thread${ready.why ? ` (${ready.why.slice(0, 80)})` : ''}`} · ${size?.join('×')} cells`)
-  lines.push(`fps ${fps.toFixed(0)} (draw ${drawMs.toFixed(1)} ms) · tick ${s.tick} · ${paused ? 'paused' : `${speed}×`}${behind ? ' <span class="bad">(slower than real time)</span>' : ''}`)
+  const slow = msPerTick > 50 / speed
+  lines.push(`fps ${fps.toFixed(0)} (draw ${drawMs.toFixed(1)} ms) · tick ${s.tick} · ${paused ? 'paused' : `${speed}×`}${!paused && (slow || behind) ? ` <span class="bad">· slower than real time (${(msPerTick / (50 / speed)).toFixed(1)}× too slow)</span>` : ''}`)
   lines.push(`ms/tick ${msPerTick.toFixed(1)}  (budget ${(50 / speed).toFixed(1)})`)
   lines.push('  ' + Object.entries(s.phases as Record<string, number>).map(([k, v]) => `${k.replace('structure+bodies', 'struct')} ${v.toFixed(1)}`).join(' · '))
-  lines.push(`active cells ${s.active_cells.toLocaleString()} / ${s.cells.toLocaleString()} · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
+  if (s.levels) {
+    const l = s.levels
+    lines.push(`bricks: 10 cm ${l.fine.toLocaleString()} · 40 cm ${l.coarse.toLocaleString()} · not resident ${l.absent.toLocaleString()}${l.pending ? ` · edits waiting to refine ${l.pending}` : ''}${tint ? ' (tint: warm 10 cm, blue 40 cm, grey not resident)' : ' (L: tint by level)'}`)
+    lines.push(`active cells ${s.active_cells.toLocaleString()} (the 10 cm bricks) · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
+  } else lines.push(`active cells ${s.active_cells.toLocaleString()} / ${s.cells.toLocaleString()} · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
   lines.push(`gaps: energy ${ok(s.energy_gap)} µJ · mass ${ok(s.mass_gap)} mg · impossible ${s.first_impossible === null ? '<span class="good">none</span>' : `<span class="bad">${s.first_impossible}</span>`}`)
   lines.push(`edits ${s.edits} · hash ${s.hash}`)
   overlay.innerHTML = lines.join('\n')
@@ -111,10 +124,15 @@ function startWorker() {
       }
       case 'world':
         size = data.size
-        centre = [size[0] / 2, size[1] / 2, Math.min(6, size[2] / 3)]
+        centre = [size[0] / 2, size[1] / 2, data.ground >= 0 ? data.ground : Math.min(6, size[2] / 3)]
         // Fit the whole world: it spans 2(nx + ny) native pixels across and
         // (nx + ny) + 2nz down.
-        scale = Math.max(1, Math.min(8, Math.floor(Math.min(canvas.width / (2 * (size[0] + size[1]) + 8), canvas.height / (size[0] + size[1] + 2 * size[2] + 8)))))
+        {
+          // Fit the whole world: 2(nx + ny) native pixels across, (nx + ny) + 2nz down.
+          const dpr = Math.min(window.devicePixelRatio || 1, 2)
+          const fit = Math.min(canvas.clientWidth * dpr / (2 * (size[0] + size[1]) + 8), canvas.clientHeight * dpr / (size[0] + size[1] + 2 * size[2] + 8))
+          setZoom(params.get('zoom') !== null ? +params.get('zoom')! : fit >= 1 ? Math.min(8, Math.floor(fit)) : 2 - Math.ceil(1 / fit))
+        }
         screen?.clear()
         break
       case 'tick':
@@ -147,6 +165,15 @@ function chosenSize(): [number, number, number] {
 }
 function showEstimate() {
   const scene = $<HTMLSelectElement>('scene').value
+  const gen = scene === 'generated'
+  $('metresRow').hidden = !gen; $('presetRow').hidden = gen; $('xyzRow').hidden = gen
+  if (gen) {
+    const m = +$<HTMLSelectElement>('metres').value
+    const v = bench?.valley
+    $('estimate').textContent = `about ${m} × ${m} m of generated valley, its full height` +
+      (v ? ` · last benchmark (${v.metres} m, one fire): ${v.windows[0].msPerTick.toFixed(0)} ms/tick at first, ${v.windows[v.windows.length - 1].msPerTick.toFixed(0)} as the fire spread` : ' · run the benchmark for timings')
+    return
+  }
   const s = chosenSize()
   const cells = s[0] * s[1] * s[2]
   const ms = estimate(bench, scene, cells)
@@ -161,6 +188,7 @@ $<HTMLSelectElement>('preset').onchange = e => {
 }
 for (const id of ['sx', 'sy', 'sz']) $(id).oninput = () => { $<HTMLSelectElement>('preset').value = 'custom'; showEstimate() }
 $('scene').onchange = () => useDefaultSize()
+$('metres').onchange = showEstimate
 // Workers: two cores left for the page and the browser, at most 6 (more
 // lost to fewer on a busy 14-core M4 in Chrome; Safari reports 8).
 $<HTMLInputElement>('threads').value = String(params.get('threads') ?? Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 2)))
@@ -188,8 +216,9 @@ function start() {
   error = ''
   const s = chosenSize()
   const scene = $<HTMLSelectElement>('scene').value
-  if (scene !== 'ground') { s[1] = s[0] }
-  send({ type: 'start', scene, size: s, seed: 1, threads: +$<HTMLInputElement>('threads').value })
+  if (scene === 'generated') { s[0] = +$<HTMLSelectElement>('metres').value; s[1] = s[2] = 0 }
+  else if (scene !== 'ground') { s[1] = s[0] }
+  send({ type: 'start', scene, size: s, seed: scene === 'generated' ? 7 : 1, threads: +$<HTMLInputElement>('threads').value })
   send({ type: 'run', paused, speed })
 }
 $('start').onclick = start
@@ -230,6 +259,14 @@ function useTool(e: MouseEvent, first: boolean) {
   }
 }
 
+/** Centre the camera on the cell drawn under a page point. */
+function centreOn(clientX: number, clientY: number) {
+  const a = aim({ clientX, clientY } as MouseEvent)
+  if (a) centre = [a.cell[0], a.cell[1], a.cell[2]]
+}
+api.centreOn = centreOn
+canvas.addEventListener('dblclick', e => centreOn(e.clientX, e.clientY))
+
 let down = false, panning: { x: number; y: number; c: [number, number, number] } | null = null
 let lastCell = ''
 canvas.addEventListener('contextmenu', e => e.preventDefault())
@@ -243,7 +280,7 @@ canvas.addEventListener('pointerdown', e => {
 canvas.addEventListener('pointermove', e => {
   if (panning) {
     const r = canvas.getBoundingClientRect()
-    const k = canvas.width / r.width / scale
+    const k = canvas.width / r.width / scaleOf()
     pan(-(e.clientX - panning.x) * k, -(e.clientY - panning.y) * k, panning.c)
     return
   }
@@ -268,7 +305,7 @@ function pan(du: number, dv: number, from: [number, number, number]) {
   centre = [Math.max(0, Math.min(size[0] - 1, from[0] + dx)), Math.max(0, Math.min(size[1] - 1, from[1] + dy)), from[2]]
 }
 
-canvas.addEventListener('wheel', e => { e.preventDefault(); scale = Math.max(1, Math.min(12, scale + (e.deltaY < 0 ? 1 : -1))) }, { passive: false })
+canvas.addEventListener('wheel', e => { e.preventDefault(); setZoom(zoom + (e.deltaY < 0 ? 1 : -1)) }, { passive: false })
 
 // ---- time and camera controls -------------------------------------------------
 const setPaused = (p: boolean) => { paused = p; $('pause').classList.toggle('on', p); $('pause').textContent = p ? 'run' : 'pause'; send({ type: 'run', paused, speed }) }
@@ -279,18 +316,22 @@ $<HTMLSelectElement>('speed').onchange = e => { speed = +(e.target as HTMLSelect
 tickPeriod = 50 / speed
 $('turnL').onclick = () => { turns = (turns + 3) % 4 }
 $('turnR').onclick = () => { turns = (turns + 1) % 4 }
-$('zoomIn').onclick = () => { scale = Math.min(12, scale + 1) }
-$('zoomOut').onclick = () => { scale = Math.max(1, scale - 1) }
+$('zoomIn').onclick = () => setZoom(zoom + 1)
+$('zoomOut').onclick = () => setZoom(zoom - 1)
+$('tint').onclick = () => { tint = !tint; screen?.set_tint(tint); $('tint').classList.toggle('on', tint) }
 window.addEventListener('keydown', e => {
   if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'TEXTAREA') return
-  const step = 8 / Math.max(1, scale) * 4
+  const step = 32 / scaleOf() * multOf()
   switch (e.key) {
     case ' ': e.preventDefault(); setPaused(!paused); break
     case '.': $('step').click(); break
     case 'q': case 'Q': turns = (turns + 3) % 4; break
     case 'e': case 'E': turns = (turns + 1) % 4; break
-    case '+': case '=': scale = Math.min(12, scale + 1); break
-    case '-': scale = Math.max(1, scale - 1); break
+    case '+': case '=': setZoom(zoom + 1); break
+    case '-': setZoom(zoom - 1); break
+    case 'l': case 'L': $('tint').click(); break
+    case 'r': case 'R': centre = [centre[0], centre[1], centre[2] + 2]; break
+    case 'f': case 'F': centre = [centre[0], centre[1], Math.max(0, centre[2] - 2)]; break
     case 'w': case 'ArrowUp': pan(0, -step, centre); break
     case 's': case 'ArrowDown': pan(0, step, centre); break
     case 'a': case 'ArrowLeft': pan(-step, 0, centre); break
@@ -322,6 +363,11 @@ async function main() {
   }
   if (params.get('scene')) $<HTMLSelectElement>('scene').value = params.get('scene')!
   useDefaultSize()
+  if (params.get('metres')) {
+    const sel = $<HTMLSelectElement>('metres'), m = params.get('metres')!
+    if (![...sel.options].some(o => o.value === m)) sel.add(new Option(`${m} m`, m))
+    sel.value = m
+  }
   if (params.get('size')) {
     const [x, y, z] = params.get('size')!.split(',')
     $<HTMLInputElement>('sx').value = x; $<HTMLInputElement>('sy').value = y; $<HTMLInputElement>('sz').value = z

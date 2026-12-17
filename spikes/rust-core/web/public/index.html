@@ -9,6 +9,7 @@
   <style>
     :root { --bg: #15131a; --panel: #211e28; --line: #3a3544; --text: #e9e4da; --dim: #9a93a6; --accent: #e0a252; --bad: #ff6b5b; --good: #7fd18b }
     * { box-sizing: border-box }
+    [hidden] { display: none !important }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace }
     #app { display: grid; grid-template-columns: 1fr 280px; height: 100% }
     #stage { position: relative; overflow: hidden }
@@ -37,7 +38,7 @@
   <div id="stage">
     <canvas id="screen"></canvas>
     <pre id="overlay">loading…</pre>
-    <div id="hint">click: use tool · right-drag / WASD: pan · wheel / + −: zoom · Q / E: turn · space: pause · . : step</div>
+    <div id="hint">click: use tool · double-click: centre · right-drag / WASD: pan · R / F: up / down · wheel / + −: zoom · Q / E: turn · L: levels · space: pause · . : step</div>
   </div>
   <aside>
     <h1>Fractured Valley sandbox</h1>
@@ -46,8 +47,15 @@
       <option value="ground">ground (flat, any size)</option>
       <option value="campfire">campfire (being lit)</option>
       <option value="valley">valley (log crib burning)</option>
+      <option value="generated">generated valley (two levels: 10 cm where it happens, 40 cm elsewhere)</option>
     </select></label>
-    <label>Size <select id="preset">
+    <label id="metresRow" hidden>Valley width <select id="metres">
+      <option value="25">25 m</option>
+      <option value="50" selected>50 m</option>
+      <option value="75">75 m</option>
+      <option value="100">100 m</option>
+    </select></label>
+    <label id="presetRow">Size <select id="preset">
       <option value="24,24,16">2 × 2 × 1 m (small)</option>
       <option value="32,32,24" selected>3.2 × 3.2 × 2.4 m</option>
       <option value="48,48,32">4.8 × 4.8 × 3.2 m</option>
@@ -56,7 +64,7 @@
       <option value="128,128,48">12.8 × 12.8 × 4.8 m</option>
       <option value="custom">custom…</option>
     </select></label>
-    <div class="row">x <input id="sx" type="number" min="8" max="512" step="8" value="32"> y <input id="sy" type="number" min="8" max="512" step="8" value="32"> z <input id="sz" type="number" min="8" max="256" step="8" value="24"> cells</div>
+    <div class="row" id="xyzRow">x <input id="sx" type="number" min="8" max="512" step="8" value="32"> y <input id="sy" type="number" min="8" max="512" step="8" value="32"> z <input id="sz" type="number" min="8" max="256" step="8" value="24"> cells</div>
     <div id="estimate"></div>
     <label>Workers <input id="threads" type="number" min="1" max="32" value="4"></label>
     <button id="start">Start</button>
@@ -82,6 +90,7 @@
     <div class="row">
       <button id="turnL">⟲ Q</button><button id="turnR">E ⟳</button>
       <button id="zoomOut">−</button><button id="zoomIn">+</button>
+      <button id="tint" title="Tint every part of the world by the level it runs at (L)">levels</button>
     </div>
 
     <h2>Benchmark</h2>

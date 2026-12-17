@@ -1,7 +1,7 @@
 //! The page-facing screen (WebAssembly only).
 
-use crate::{compose, decode, pick, turn_xy, unturn_dir, unturn_xy};
-use fv_core::view::View;
+use crate::{compose_world, decode_frame, pick, turn_xy, unturn_dir, unturn_xy};
+use fv_core::view::{Block, View};
 use fv_render::{Camera, Renderer};
 use wasm_bindgen::prelude::*;
 
@@ -17,6 +17,12 @@ pub struct Screen {
     backend: String,
     prev: Option<View>,
     next: Option<View>,
+    /// The world's size in cells, and its coarser blocks with their levels
+    /// (sent only when they change).
+    world: [usize; 3],
+    blocks: (Vec<Block>, Vec<u8>),
+    /// Tint everything by its level.
+    tint: bool,
     /// What was last drawn (turned), and where, for picking.
     last: Option<(View, [u32; 2], [i32; 3], u32, u8)>,
 }
@@ -47,11 +53,14 @@ pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -
     if !caps.alpha_modes.contains(&config.alpha_mode) { config.alpha_mode = caps.alpha_modes[0] }
     surface.configure(&device, &config);
     let renderer = Renderer::new(device.clone(), queue.clone(), w, h, config.format);
-    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, last: None })
+    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: (Vec::new(), Vec::new()), tint: false, last: None })
 }
 
 #[wasm_bindgen]
 impl Screen {
+    /// Tint by level (10 cm, 40 cm, not resident) or not.
+    pub fn set_tint(&mut self, on: bool) { self.tint = on }
+
     /// "BrowserWebGpu" or "Gl".
     pub fn backend(&self) -> String { self.backend.clone() }
 
@@ -68,8 +77,10 @@ impl Screen {
     /// A new tick's view (bytes from the worker): it becomes the one drawn
     /// at t = 1, and the last one the one at t = 0.
     pub fn push_view(&mut self, bytes: &[u8]) -> Result<(), JsError> {
-        let v = decode(bytes).map_err(err)?;
-        self.prev = self.next.replace(v);
+        let f = decode_frame(bytes).map_err(err)?;
+        self.world = f.world;
+        if let Some(b) = f.blocks { self.blocks = b }
+        self.prev = self.next.replace(f.view);
         Ok(())
     }
 
@@ -78,6 +89,7 @@ impl Screen {
         self.prev = None;
         self.next = None;
         self.last = None;
+        self.blocks = (Vec::new(), Vec::new());
         self.rebuild();
     }
 
@@ -98,8 +110,8 @@ impl Screen {
         // worked out yet, and the eye (fv-render's exposure) would adapt
         // to that dark and take seconds to come back. Wait for a tick.
         if next.tick == 0 { return Ok(()) }
-        let v = compose(self.prev.as_ref(), next, t, turns);
-        let (nx, ny) = (next.nx as i32, next.ny as i32);
+        let v = compose_world(self.prev.as_ref(), next, self.world, &self.blocks.0, &self.blocks.1, self.tint, t, turns);
+        let (nx, ny) = (self.world[0] as i32, self.world[1] as i32);
         let (tx, ty, _, _) = turn_xy(cx.clamp(0, nx - 1) as usize, cy.clamp(0, ny - 1) as usize, nx as usize, ny as usize, turns);
         let centre = [tx as i32, ty as i32, cz];
         let scale = scale.max(1);
@@ -123,12 +135,11 @@ impl Screen {
         let Some((v, native, centre, scale, turns)) = self.last.as_ref() else { return vec![] };
         let p = [(px / *scale as f64).floor() as i32, (py / *scale as f64).floor() as i32];
         let Some((c, face)) = pick(v, *native, *centre, p) else { return vec![] };
-        // The view is turned: the world's dims are the turned ones swapped
-        // back after an odd number of turns.
-        let (wx, wy) = if turns % 2 == 1 { (v.ny, v.nx) } else { (v.nx, v.ny) };
-        let (x, y) = unturn_xy(c[0], c[1], wx, wy, *turns);
+        // The view is turned: undo that in the world's frame.
+        if c[0] < 0 || c[1] < 0 { return vec![] }
+        let (x, y) = unturn_xy(c[0] as usize, c[1] as usize, self.world[0], self.world[1], *turns);
         let (n, nz) = match face { 0 => ((0, 0), 1), 1 => (unturn_dir(0, 1, *turns), 0), _ => (unturn_dir(1, 0, *turns), 0) };
-        vec![x as i32, y as i32, c[2] as i32, n.0, n.1, nz]
+        vec![x as i32, y as i32, c[2], n.0, n.1, nz]
     }
 
     /// The renderer's counts from the last frame, as JSON.

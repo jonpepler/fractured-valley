@@ -63,6 +63,25 @@ pub struct View {
     /// Cells riding falling pieces: where each cell's centre is (in cells,
     /// so (x + 0.5, y + 0.5, z + 0.5) is the middle of grid cell x, y, z).
     pub bodies: Vec<([f32; 3], ViewCell)>,
+    /// Where `cells`' (0, 0, 0) is, in cells: a view of part of a larger
+    /// world (with `blocks` for the rest). [0, 0, 0] for a whole box.
+    pub at: [i32; 3],
+    /// Parts of the world drawn coarser than 10 cm, each one block.
+    pub blocks: Vec<Block>,
+    /// A colour to multiply `cells`' surfaces by (view only: which level
+    /// they're on), or none.
+    pub tint: Option<[f32; 3]>,
+}
+
+/// A block of the world drawn as one: `size` cells on a side from its
+/// least corner `at` (in cells), looking like `cell` (its kind, substance
+/// and the light on it), its surface colour multiplied by `tint`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Block {
+    pub at: [i32; 3],
+    pub size: u8,
+    pub cell: ViewCell,
+    pub tint: [f32; 3],
 }
 
 /// Keeps the smoothed light between frames (view only).
@@ -103,7 +122,7 @@ impl Viewer {
             for k in 0..3 { self.light[o][k] += (l[k] as f32 * TO_W_M2 - self.light[o][k]) * b }
             cells[o] = view_cell(c, &w.subs, self.light[o].map(|v| v * flicker), g.map(|v| v as f32 * TO_W));
         }}}
-        View { nx: w.nx, ny: w.ny, nz: w.nz, cells, colours: w.subs.iter().map(|s| s.colour).collect(), tick: w.tick, bodies: Vec::new() }
+        View { nx: w.nx, ny: w.ny, nz: w.nz, cells, colours: w.subs.iter().map(|s| s.colour).collect(), tick: w.tick, bodies: Vec::new(), at: [0; 3], blocks: Vec::new(), tint: None }
     }
 
     /// The same, with the pieces that are falling.
@@ -118,6 +137,17 @@ impl Viewer {
 }
 
 impl Default for Viewer { fn default() -> Self { Self::new() } }
+
+/// One cell of the world as the renderer sees it, with this tick's light
+/// as it is (no smoothing: for views of part of a world, which
+/// [`Viewer`] doesn't keep averages for). Cell `i` is a world index.
+pub fn cell_view(w: &World, light: &Light, i: usize) -> ViewCell {
+    const TO_W_M2: f32 = 2e-5 * 1e6 / crate::substance::FACE_MM2 as f32;
+    const TO_W: f32 = 2e-5;
+    let l = light.incident.get(i).copied().unwrap_or([0; 3]);
+    let g = light.glow.get(i).copied().unwrap_or([0; 3]);
+    view_cell(&w.cells[i], &w.subs, l.map(|v| v as f32 * TO_W_M2), g.map(|v| v as f32 * TO_W))
+}
 
 fn view_cell(c: &Cell, subs: &[Substance], light: [f32; 3], glow: [f32; 3]) -> ViewCell {
     let s = &subs[c.substance as usize];
