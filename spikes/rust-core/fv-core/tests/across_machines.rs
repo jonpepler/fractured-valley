@@ -12,6 +12,10 @@
 //! Pinned, both from Linux x86: the loose-piece set the structure check
 //! finds, and the world's hash once everything has landed. If a machine
 //! disagrees, the test prints both values.
+//!
+//! A second scene pins a generated valley with a grass fire on two levels,
+//! its windows split (the sparse pool, the generator, refluxing, the
+//! regrid and split windows' flows): its hash after 60 ticks.
 
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
@@ -98,4 +102,41 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
     let landed = sim.hash();
     println!("across machines: loose {loose:#018x} ({} pieces, {cells} cells), landed {landed:#018x} after {ticks} ticks", report.loose.len());
     assert_eq!((loose, landed), (LOOSE, LANDED), "this machine's structure check or falling pieces differ from Linux x86");
+}
+
+/// The generated valley's fire on two levels with split windows (see the top).
+const VALLEY_FIRE: u64 = 0x8813_a2ae_2f1e_4dd8;
+
+#[test]
+fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {
+    use fv_core::gen::{Edits, Generator, Params as GenParams};
+    use fv_core::levels::Params;
+    use fv_core::sim::{Command, Scheduled};
+    use fv_core::world::B;
+    let g = Generator::new(7, GenParams::default());
+    // The first grass east of the valley floor on row 160, and a box of 16 x 16 bricks round it.
+    let f = (0..400i64).map(|d| { let (x, y) = (g.params().valley_x + 30 + d, 160); [x, y, g.height(x, y) + 1] })
+        .find(|p| { let key = [p[0].div_euclid(8) as i32, p[1].div_euclid(8) as i32, p[2].div_euclid(8) as i32]; let l = ((p[2].rem_euclid(8) * 8 + p[1].rem_euclid(8)) * 8 + p[0].rem_euclid(8)) as usize; g.brick(key).cell(l).substance == GRASS }).expect("grass");
+    let n = 16;
+    let (x0, y0) = ((f[0] / 8) as i32 - n / 2, (f[1] / 8) as i32 - n / 2);
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for by in y0..y0 + n { for bx in x0..x0 + n { let (a, b) = g.column_span(bx, by); lo = lo.min(a); hi = hi.max(b) } }
+    let corner = [x0, y0, lo];
+    let w = g.pool(Edits::new(), corner, [n as usize, n as usize, (hi - lo + 3) as usize], (g.params().floor_z / 8) as i32);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let p = [f[0] - corner[0] as i64 * 8, f[1] - corner[1] as i64 * 8, f[2] - corner[2] as i64 * 8].map(|v| v as usize);
+    let (mut seq, mut fine) = (0, Vec::new());
+    for t in 0..60 { for dy in 0..4 { for dx in 0..4 {
+        seq += 1;
+        sim.schedule(Scheduled { tick: t, peer: 0, seq, command: Command::Heat { x: (p[0] + dx) as u16, y: (p[1] + dy) as u16, z: p[2] as u16, energy: joules(400) } });
+    }}}
+    for dy in 0..4 { for dx in 0..4 { let k = [((p[0] + dx) / B) as i32, ((p[1] + dy) / B) as i32, (p[2] / B) as i32]; if !fine.contains(&k) { fine.push(k) } } }
+    sim.enable_levels_gen(Params { split: 99, ..Params::default() }, &fine);
+    let mut most = 0;
+    for _ in 0..60 { sim.step(); most = most.max(sim.levels.as_ref().unwrap().windows.len()) }
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
+    assert!(most > 1, "the windows split");
+    let h = sim.hash();
+    println!("across machines: valley fire {h:#018x} after 60 ticks, at most {most} windows");
+    assert_eq!(h, VALLEY_FIRE, "this machine's valley fire differs from Linux x86");
 }

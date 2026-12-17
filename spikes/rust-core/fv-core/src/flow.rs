@@ -153,6 +153,11 @@ pub struct FlowEdge {
     /// The other windows' flows (the sparse pool's other clusters), each
     /// with its own edge; held by the first window's.
     pub others: Vec<Flow>,
+    /// Split windows: the cells (lo, hi exclusive, in the box) whose faces
+    /// this flow gives the transport, its window; the flow itself is
+    /// solved over its window and a margin into its neighbours' (so a
+    /// window's side meets the fine flow, not the coarse). None: its whole box.
+    pub core: Option<[[i64; 3]; 2]>,
 }
 
 impl FlowEdge {
@@ -1069,8 +1074,11 @@ impl Flow {
     fn window_face(&self, x: i64, y: i64, z: i64, axis: usize) -> Option<i64> {
         let e = self.edge.as_ref()?;
         let l = [x - e.origin[0], y - e.origin[1], z - e.origin[2]];
-        let n = [self.cx as i64 * FR as i64, self.cy as i64 * FR as i64, self.cz as i64 * FR as i64];
-        let ok = (0..3).all(|k| if k == axis { l[k] >= -1 && l[k] < n[k] } else { l[k] >= 0 && l[k] < n[k] });
+        let (lo, n) = match e.core {
+            Some([a, b]) => ([a[0] - e.origin[0], a[1] - e.origin[1], a[2] - e.origin[2]], [b[0] - e.origin[0], b[1] - e.origin[1], b[2] - e.origin[2]]),
+            None => ([0; 3], [self.cx as i64 * FR as i64, self.cy as i64 * FR as i64, self.cz as i64 * FR as i64]),
+        };
+        let ok = (0..3).all(|k| if k == axis { l[k] >= lo[k] - 1 && l[k] < n[k] } else { l[k] >= lo[k] && l[k] < n[k] });
         ok.then(|| self.face_local(l[0], l[1], l[2], axis))
     }
 }

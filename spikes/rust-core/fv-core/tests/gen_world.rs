@@ -936,3 +936,85 @@ fn quiet_kept_ground_keeps_the_coarse_air_near_its_background() {
         assert!(worst <= 160, "{name}: the coarse air drifts {worst} mK off its background");
     }
 }
+
+/// Split windows (`Params::split`, here at any fill short of full, so a
+/// small valley's fire splits from its first ticks): the books stay exact
+/// every tick; the windows depend only on the world (the same bits on one
+/// thread and in any brick order); they share out the resident bricks,
+/// each in exactly one window; and a save mid-split carries on identically.
+#[test]
+fn split_windows_are_exact_deterministic_and_saved() {
+    let ticks = 60;
+    let split = |order: Order| Params { split: 99, order, ..Params::default() };
+    let run = |order: Order, threads: usize| {
+        fv_core::world::THREADS.store(threads, core::sync::atomic::Ordering::Relaxed);
+        let mut sim = valley_with(16, true, split(order), |_, _| Edits::new()).0;
+        let (mut hashes, mut most) = (Vec::new(), 0);
+        for t in 0..ticks {
+            sim.step();
+            check(&sim, t);
+            hashes.push(sim.hash());
+            let l = sim.levels.as_ref().unwrap();
+            let wins = l.clusters(&sim.world);
+            most = most.max(wins.len());
+            for k in &sim.world.index.keys {
+                let n = wins.iter().filter(|b| (0..3).all(|a| k[a] >= b[0][a] && k[a] <= b[1][a])).count();
+                assert_eq!(n, 1, "tick {t}: resident brick {k:?} in {n} windows");
+            }
+        }
+        fv_core::world::THREADS.store(0, core::sync::atomic::Ordering::Relaxed);
+        (hashes, most)
+    };
+    let (a, most) = run(Order::Canonical, 0);
+    assert!(most >= 3, "the fire's windows split (at most {most})");
+    assert_eq!(run(Order::Canonical, 1).0, a, "single-threaded");
+    assert_eq!(run(Order::Reverse, 0).0, a, "reverse brick order");
+    assert_eq!(run(Order::Shuffled(9), 0).0, a, "shuffled brick order");
+
+    let mut s = valley_with(16, true, split(Order::Canonical), |_, _| Edits::new()).0;
+    for t in 0..ticks {
+        s.step();
+        if t == 49 || t == 54 {
+            assert!(s.levels.as_ref().unwrap().windows.len() > 1, "tick {t}: saved with split windows");
+            let bytes = checkpoint::export(&s);
+            let mut b = checkpoint::import(&bytes);
+            assert_eq!(b.hash(), s.hash(), "tick {t}: imported");
+            assert_eq!(checkpoint::export(&b), bytes, "tick {t}: the same bytes again");
+            let mut b2 = checkpoint::import(&bytes);
+            for u in 0..10 {
+                b.step();
+                b2.step();
+                assert_eq!(b.hash(), b2.hash(), "tick {t} + {u}");
+                check(&b, u);
+            }
+        }
+    }
+}
+
+/// Split windows never meet at a plane a bond crosses (the structure check
+/// sees each window's sides as the box's, so a piece held only through the
+/// bond would come loose), except between ground standing on the floor:
+/// open air may be cut, a bonded wooden beam or a floating bonded stone may not.
+#[test]
+fn split_windows_never_cut_through_a_beam() {
+    use fv_core::cell::{Cell, BOND_X};
+    use fv_core::substance::{NONE, STONE, WOOD};
+    let mut sim = valley_with(16, true, Params { split: 99, ..Params::default() }, |_, _| Edits::new()).0;
+    for _ in 0..12 { sim.step() }
+    let w = &sim.world;
+    let air = |k: [i32; 3]| w.index.slot(k).is_some_and(|s| w.cells[s * fv_core::world::BRICK_CELLS..(s + 1) * fv_core::world::BRICK_CELLS].iter().all(|c| c.substance == NONE));
+    let k = *w.index.keys.iter().find(|&&k| air(k) && air([k[0] + 1, k[1], k[2]])).expect("two resident bricks of open air side by side");
+    let keys = [k, [k[0] + 1, k[1], k[2]]];
+    let p = [k[0] as usize * B + B - 1, k[1] as usize * B + 3, k[2] as usize * B + 3];
+    let at = |sim: &Sim| sim.levels.as_ref().unwrap().cut_holds(&sim.world, &keys, 0, k[0] + 1);
+    assert!(at(&sim), "open air may be cut");
+    for s in [WOOD, STONE] {
+        let mut c = Cell::solid_of(s, 1000, 0, celsius(15), &sim.world.subs);
+        c.bonds = BOND_X;
+        let mut d = c;
+        d.bonds = 0;
+        sim.world.set(p[0], p[1], p[2], c);
+        sim.world.set(p[0] + 1, p[1], p[2], d);
+        assert!(!at(&sim), "a bond of substance {s} across the plane, not ground standing on the floor");
+    }
+}

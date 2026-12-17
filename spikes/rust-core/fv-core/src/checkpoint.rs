@@ -103,6 +103,20 @@ fn put_light(w: &mut W, light: &Light) {
     }
 }
 
+/// A window flow's sides (box edge or not), and a split window's core
+/// (cells, lo..hi): the first side's byte carries 2 when a core follows,
+/// so a save without split windows is as before.
+fn put_domain(w: &mut W, e: &crate::flow::FlowEdge) {
+    for (i, d) in e.domain.iter().enumerate() { w.u8(*d as u8 | if i == 0 && e.core.is_some() { 2 } else { 0 }) }
+    if let Some(c) = e.core { for v in c.iter().flatten() { w.i64(*v) } }
+}
+
+fn get_domain(r: &mut R) -> ([bool; 6], Option<[[i64; 3]; 2]>) {
+    let bytes: [u8; 6] = core::array::from_fn(|_| r.u8());
+    let core = (bytes[0] & 2 != 0).then(|| { let mut c = [[0i64; 3]; 2]; for v in c.iter_mut().flatten() { *v = r.i64() } c });
+    (bytes.map(|b| b & 1 != 0), core)
+}
+
 fn get_light(r: &mut R, light_cells: usize, light_bricks: usize) -> Light {
     let mut light = Light::new(light_cells);
     match r.u8() {
@@ -177,7 +191,7 @@ fn export_now(sim: &Sim) -> Vec<u8> {
         for v in [sim.flow.cx, sim.flow.cy, sim.flow.cz] { w.u64(v as u64) }
         let e = sim.flow.edge.as_ref().expect("a sparse pool's flow has a window");
         for v in e.origin { w.i64(v) }
-        for d in e.domain { w.u8(d as u8) }
+        put_domain(&mut w, e);
     }
     for v in &sim.flow.vel { for a in v { w.i64(*a as i64) } }
     for v in &sim.flow.pressure { w.i64(*v) }
@@ -258,7 +272,7 @@ fn export_now(sim: &Sim) -> Vec<u8> {
             for v in [o.cx, o.cy, o.cz] { w.u64(v as u64) }
             let e = o.edge.as_ref().expect("a window's flow");
             for v in e.origin { w.i64(v) }
-            for d in e.domain { w.u8(d as u8) }
+            put_domain(&mut w, e);
             for v in o.wind { w.i64(v) }
             for v in &o.vel { for a in v { w.i64(*a as i64) } }
             for v in &o.pressure { w.i64(*v) }
@@ -371,9 +385,9 @@ pub fn import(bytes: &[u8]) -> Sim {
     if sparse {
         let (cx, cy, cz) = (r.u64() as usize, r.u64() as usize, r.u64() as usize);
         let origin = [r.i64(), r.i64(), r.i64()];
-        let domain = core::array::from_fn(|_| r.u8() != 0);
+        let (domain, core) = get_domain(&mut r);
         // (The coarse flow beyond the window is the levels', set below.)
-        let edge = crate::flow::FlowEdge { origin, domain, coarse: crate::levels::CoarseFlow::new([0; 3]), others: Vec::new() };
+        let edge = crate::flow::FlowEdge { origin, domain, coarse: crate::levels::CoarseFlow::new([0; 3]), others: Vec::new(), core };
         flow = Flow { cx, cy, cz, vel: vec![[0; 3]; cx * cy * cz], pressure: vec![0; cx * cy * cz], edge: Some(Box::new(edge)), ..flow };
     }
     for v in flow.vel.iter_mut() { for a in v.iter_mut() { *a = r.i64() as i32 } }
@@ -471,13 +485,15 @@ pub fn import(bytes: &[u8]) -> Sim {
         for _ in 0..r.u64() {
             let (cx, cy, cz) = (r.u64() as usize, r.u64() as usize, r.u64() as usize);
             let origin = [r.i64(), r.i64(), r.i64()];
-            let domain = core::array::from_fn(|_| r.u8() != 0);
-            let edge = crate::flow::FlowEdge { origin, domain, coarse: crate::levels::CoarseFlow::new([0; 3]), others: Vec::new() };
+            let (domain, core) = get_domain(&mut r);
+            let edge = crate::flow::FlowEdge { origin, domain, coarse: crate::levels::CoarseFlow::new([0; 3]), others: Vec::new(), core };
             let wind = [r.i64(), r.i64()];
             let vel = (0..cx * cy * cz).map(|_| [r.i64() as i32, r.i64() as i32, r.i64() as i32]).collect();
             let pressure = (0..cx * cy * cz).map(|_| r.i64()).collect();
             let o = Flow { cx, cy, cz, vel, pressure, wind, wind_mean: flow.wind_mean, edge: Some(Box::new(edge)), exposure: Default::default(), agg: Default::default() };
-            let bricks = cx * cy * cz * crate::flow::FR.pow(3) / crate::world::BRICK_CELLS;
+            // (Its light covers its window: the core of a split window's flow.)
+            let cells = match core { Some([a, b]) => (0..3).map(|k| (b[k] - a[k]) as usize).product(), None => cx * cy * cz * crate::flow::FR.pow(3) };
+            let bricks = cells / crate::world::BRICK_CELLS;
             let l = get_light(&mut r, bricks * crate::world::BRICK_CELLS, bricks);
             others.push((o, l));
         }

@@ -250,6 +250,10 @@ pub struct Params {
     /// ([`Levels::deviation`]): each gas in µg per litre of gas room, then
     /// the gas temperature in mK. Zero: exact.
     pub tol: Fields,
+    /// Sparse pool: split a window whose resident bricks fill less than
+    /// this percentage of its box into smaller boxes (0: never; see
+    /// "Split windows" below).
+    pub split: u32,
 }
 
 /// [`Params::tol`]'s default, measured, not tuned, in intensive terms (µg
@@ -273,7 +277,7 @@ pub struct Params {
 pub const DEFAULT_TOL: Fields = [25, 82, 1, 1, 1, 1, 1, 1];
 
 impl Default for Params {
-    fn default() -> Params { Params { reflux: true, regrid_every: 2, keep: 3, buffer: 1, tags: Tags::default(), fixed: None, order: Order::Canonical, sparse: false, ring: 1, tol: DEFAULT_TOL } }
+    fn default() -> Params { Params { reflux: true, regrid_every: 2, keep: 3, buffer: 1, tags: Tags::default(), fixed: None, order: Order::Canonical, sparse: false, ring: 1, tol: DEFAULT_TOL, split: 0 } }
 }
 
 /// One face between a refined cell and a ghost, seen from the refined
@@ -2732,7 +2736,8 @@ impl Levels {
         put(self.flow.wind[0]); put(self.flow.wind[1]);
         // The sparse pool: its ring, window and coarse cells' kept solids.
         if self.p.sparse {
-            put(1); put(self.p.ring as i64);
+            // (Ring r with splitting at s %: -1 - r, then s; without: r, as before.)
+            put(1); if self.p.split == 0 { put(self.p.ring as i64) } else { put(-1 - self.p.ring as i64); put(self.p.split as i64) }
             put(self.windows.len() as i64);
             for k in self.windows.iter().flatten().flatten() { put(*k as i64) }
             for &c in &cells { let g = &self.geo[c]; put(g.room); put(g.permeable as i64); put(g.drag); put(g.fuel as i64) }
@@ -2754,7 +2759,7 @@ impl Levels {
         let tags = Tags { t_spread: get(), soot_spread: get(), fuel_gas: get(), rise: get(), hot_solid: Temperature(get()) };
         let fixed = match get() { -1 => None, n => Some((0..n).map(|_| get() != 0).collect()) };
         let order = match (get(), get()) { (0, _) => Order::Canonical, (1, _) => Order::Reverse, (_, s) => Order::Shuffled(s as u64) };
-        let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order, sparse: false, ring: 1, tol: DEFAULT_TOL };
+        let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order, sparse: false, ring: 1, tol: DEFAULT_TOL, split: 0 };
         let bricks = w.bx * w.by * w.bz;
         let mut lv = if w.index.full { Levels::new(w, p, &vec![false; bricks]) } else { Levels::blank(w, p) };
         lv.sub = get() as u64;
@@ -2779,7 +2784,8 @@ impl Levels {
         if sparse {
             assert_eq!(get(), 1, "a sparse pool's level state");
             lv.p.sparse = true;
-            lv.p.ring = get() as i32;
+            let r = get();
+            if r < 0 { lv.p.ring = (-1 - r) as i32; lv.p.split = get() as u32 } else { lv.p.ring = r as i32 }
             let n = get() as usize;
             lv.windows = (0..n).map(|_| { let mut win = [[0i32; 3]; 2]; for k in win.iter_mut().flatten() { *k = get() as i32 } win }).collect();
             lv.geo = vec![Geo::default(); lv.coarse.len()];
@@ -2835,6 +2841,20 @@ impl Levels {
 ///   neither shades nor shines);
 /// - the structure check sees the window's sides as the box's; coarse
 ///   bricks inside it are fixed anchors (`structure::settle_with`).
+///
+/// **Split windows** ([`Params::split`]): a cluster's box that its
+/// resident bricks fill less than `split` % is cut in two at the upright
+/// plane between bricks leaving the least volume, again while a part is
+/// under it, so a fire's window follows the fire, not the ground it has
+/// burnt. Never within [`SPLIT_CLEAR`] bricks of a fire, nor through a
+/// bond unless both cells are ground standing on the floor
+/// ([`Levels::cut_holds`]): the structure check sees the same either side.
+/// Each part's fine flow is solved over it and [`SPLIT_FLOW_PAD`] bricks
+/// into its neighbours', so where two parts meet the flow is fine on both
+/// sides (with the coarse flow there, soot rose and left through the top
+/// more slowly: +9 % in a 3 m/s valley fire); the transport takes each
+/// face from the part holding its cell. Radiation and the structure check
+/// run over the parts themselves. Depends only on the world.
 ///
 /// Falling pieces move in the box's own coordinates on the pool (so the
 /// windows may move while they fall); the bricks around and below them are
@@ -3018,6 +3038,16 @@ impl Levels {
             }}
             break;
         }
+        if self.p.split > 0 {
+            let keys = &w.index.keys;
+            let fire = self.fire_bricks(w);
+            let mut out = Vec::new();
+            for b in boxes {
+                let inside: Vec<[i32; 3]> = keys.iter().copied().filter(|k| (0..3).all(|a| k[a] >= b[0][a] && k[a] <= b[1][a])).collect();
+                self.split_box(w, &fire, inside, &mut out);
+            }
+            boxes = out;
+        }
         boxes.sort_by_key(|b| (b[0][2], b[0][1], b[0][0], b[1][2], b[1][1], b[1][0]));
         boxes
     }
@@ -3044,12 +3074,18 @@ impl Levels {
         let mut flows = Vec::new();
         let mut new_lights = Vec::new();
         for win in &wins {
-            let [lo, hi] = *win;
+            let [wlo, whi] = *win;
+            let wdims: [usize; 3] = core::array::from_fn(|a| ((whi[a] - wlo[a] + 1).max(0) as usize) * B);
+            // Split windows: the flow over the window and a margin round it.
+            let pad = if self.p.split > 0 && wins.len() > 1 { SPLIT_FLOW_PAD } else { 0 };
+            let lo: [i32; 3] = core::array::from_fn(|a| (wlo[a] - pad).max(0));
+            let hi: [i32; 3] = core::array::from_fn(|a| (whi[a] + pad).min(self.nb[a] as i32 - 1));
             let dims: [usize; 3] = core::array::from_fn(|a| ((hi[a] - lo[a] + 1).max(0) as usize) * B);
             let origin: [i64; 3] = core::array::from_fn(|a| lo[a] as i64 * B as i64);
             let domain = [lo[0] == 0, hi[0] as usize == self.nb[0] - 1, lo[1] == 0, hi[1] as usize == self.nb[1] - 1, lo[2] == 0, hi[2] as usize == self.nb[2] - 1];
             let (cx, cy, cz) = (dims[0] / fr, dims[1] / fr, dims[2] / fr);
-            let edge = crate::flow::FlowEdge { origin, domain, coarse: self.flow.clone(), others: Vec::new() };
+            let core = (pad > 0).then(|| [wlo.map(|v| v as i64 * B as i64), whi.map(|v| (v as i64 + 1) * B as i64)]);
+            let edge = crate::flow::FlowEdge { origin, domain, coarse: self.flow.clone(), others: Vec::new(), core };
             let mut vel = vec![[0i32; 3]; cx * cy * cz];
             let mut pressure = vec![0i64; cx * cy * cz];
             for z in 0..cz { for y in 0..cy { for x in 0..cx {
@@ -3073,10 +3109,10 @@ impl Levels {
             }}}
             flows.push(crate::flow::Flow { cx, cy, cz, vel, wind, wind_mean, pressure, edge: Some(Box::new(edge)), exposure: Default::default(), agg: Default::default() });
             let kept = old_wins.iter().position(|o| o == win).and_then(|j| old_lights.get_mut(j).and_then(|l| l.take()));
-            new_lights.push(kept.unwrap_or_else(|| { let mut l = crate::rad::Light::new(dims[0] * dims[1] * dims[2]); l.record_bands = bands; l }));
+            new_lights.push(kept.unwrap_or_else(|| { let mut l = crate::rad::Light::new(wdims[0] * wdims[1] * wdims[2]); l.record_bands = bands; l }));
         }
         if flows.is_empty() {
-            let edge = crate::flow::FlowEdge { origin: [0; 3], domain: [true; 6], coarse: self.flow.clone(), others: Vec::new() };
+            let edge = crate::flow::FlowEdge { origin: [0; 3], domain: [true; 6], coarse: self.flow.clone(), others: Vec::new(), core: None };
             flows.push(crate::flow::Flow { cx: 0, cy: 0, cz: 0, vel: Vec::new(), wind, wind_mean, pressure: Vec::new(), edge: Some(Box::new(edge)), exposure: Default::default(), agg: Default::default() });
             new_lights.push(crate::rad::Light::new(0));
         }
@@ -3470,6 +3506,10 @@ impl Levels {
     /// A coarse cell of a brick the levels don't cover: background air.
     fn untracked_cell(&self, w: &World, c3: [usize; 3]) -> (Fields, Geo) { self.bg_geo(w, c3) }
 
+    /// What coarse cell `c` would hold if the levels didn't cover it
+    /// (the background air of a brick the levels don't cover): for measuring what a run added.
+    pub fn untracked_fields(&self, w: &World, c: usize) -> Fields { self.bg_geo(w, self.cxyz(c)).0 }
+
     /// Brick `k`'s kept solids' totals (as the world reads them).
     fn kept_totals_of(w: &World, k: [i32; 3]) -> Totals {
         let mut t = Totals::default();
@@ -3790,7 +3830,8 @@ impl Levels {
         fn zig(out: &mut Vec<u8>, v: i64) { var(out, ((v << 1) ^ (v >> 63)) as u64) }
         let p = &self.p;
         for v in p.tol { zig(out, v) }
-        zig(out, p.ring as i64);
+        // (Ring r with splitting at s %: -1 - r, then s; without: r, as before.)
+        if p.split == 0 { zig(out, p.ring as i64) } else { zig(out, -1 - p.ring as i64); zig(out, p.split as i64) }
         let t = &self.edge_tally;
         zig(out, t.energy_in); for v in t.gas_in { zig(out, v) } zig(out, t.radiation_in); zig(out, t.radiation_out);
         zig(out, self.flow.wind[0]); zig(out, self.flow.wind[1]);
@@ -3839,8 +3880,8 @@ impl Levels {
         let var = |r: &mut (&[u8], usize)| { let (mut v, mut s) = (0u64, 0); loop { let b = r.0[r.1]; r.1 += 1; v |= ((b & 0x7f) as u64) << s; if b < 0x80 { return v } s += 7 } };
         let zig = |r: &mut (&[u8], usize)| { let v = var(r); ((v >> 1) as i64) ^ -((v & 1) as i64) };
         let tol: Fields = core::array::from_fn(|_| zig(&mut r));
-        let ring = zig(&mut r) as i32;
-        let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order, sparse: true, ring, tol };
+        let (ring, split) = match zig(&mut r) { v if v < 0 => ((-1 - v) as i32, zig(&mut r) as u32), v => (v as i32, 0) };
+        let p = Params { reflux, regrid_every, keep, buffer, tags, fixed, order, sparse: true, ring, tol, split };
         let mut lv = Levels::new_gen_bare(w, p);
         lv.sub = sub;
         lv.steps = steps;
@@ -3934,3 +3975,82 @@ mod tests {
 }
 
 fn var128(out: &mut Vec<u8>, mut v: u128) { while v >= 0x80 { out.push(v as u8 | 0x80); v >>= 7 } out.push(v as u8) }
+
+/// Bricks either side of a window's cut kept clear of fire (split windows).
+pub const SPLIT_CLEAR: i32 = 2;
+
+/// Bricks of margin a split window's flow reaches into its neighbours'.
+pub const SPLIT_FLOW_PAD: i32 = 1;
+
+/// The bounding box of `keys` (not empty).
+fn bbox(keys: &[[i32; 3]]) -> [[i32; 3]; 2] {
+    let (mut lo, mut hi) = (keys[0], keys[0]);
+    for k in keys { for a in 0..3 { lo[a] = lo[a].min(k[a]); hi[a] = hi[a].max(k[a]) } }
+    [lo, hi]
+}
+
+fn volume(b: &[[i32; 3]; 2]) -> i64 { (0..3).map(|a| (b[1][a] - b[0][a] + 1) as i64).product() }
+
+impl Levels {
+    /// Splits the bounding box of resident bricks `keys` while its fill is
+    /// under `p.split` %: at the plane (between whole bricks) that leaves
+    /// the smallest total volume, if that is smaller than the box's, and
+    /// only where the structure check sees the same on both sides
+    /// ([`Levels::cut_holds`]). Ties go to the lower axis, then the lower
+    /// plane. Depends only on the world.
+    fn split_box(&self, w: &World, fire: &[bool], keys: Vec<[i32; 3]>, out: &mut Vec<[[i32; 3]; 2]>) {
+        let b = bbox(&keys);
+        let vol = volume(&b);
+        if keys.len() as i64 * 100 >= self.p.split as i64 * vol { out.push(b); return }
+        let mut cuts: Vec<(i64, usize, i32)> = Vec::new();
+        for a in 0..2 { // upright planes only: a plume keeps its column
+            for c in b[0][a] + 1..=b[1][a] {
+                let (l, r): (Vec<[i32; 3]>, Vec<[i32; 3]>) = keys.iter().partition(|k| k[a] < c);
+                if l.is_empty() || r.is_empty() { continue }
+                let v = volume(&bbox(&l)) + volume(&bbox(&r));
+                if v < vol { cuts.push((v, a, c)) }
+            }
+        }
+        cuts.sort_unstable();
+        // No cut within SPLIT_CLEAR bricks of a fire: radiation sees still
+        // air beyond a window's sides, so a fire and the fuel it heats stay
+        // in one window.
+        let clear = |a: usize, c: i32| !keys.iter().any(|k| k[a] >= c - SPLIT_CLEAR && k[a] < c + SPLIT_CLEAR && w.index.slot(*k).is_some_and(|s| fire[s]));
+        match cuts.into_iter().find(|&(_, a, c)| clear(a, c) && self.cut_holds(w, &keys, a, c)) {
+            Some((_, a, c)) => {
+                let (l, r): (Vec<[i32; 3]>, Vec<[i32; 3]>) = keys.into_iter().partition(|k| k[a] < c);
+                self.split_box(w, fire, l, out);
+                self.split_box(w, fire, r, out);
+            }
+            None => out.push(b),
+        }
+    }
+
+    /// Whether windows may meet at the plane before brick `c` along `a`:
+    /// no bond crosses it between resident bricks, other than between two
+    /// ground cells each standing on bonded ground down to the floor. Each
+    /// window's structure check sees its sides as the box's, so a piece
+    /// held only through a bond across the plane would come loose; ground
+    /// standing on the floor is held on either side by itself.
+    pub fn cut_holds(&self, w: &World, keys: &[[i32; 3]], a: usize, c: i32) -> bool {
+        let bit = [crate::cell::BOND_X, crate::cell::BOND_Y, crate::cell::BOND_Z][a];
+        for k in keys.iter().filter(|k| k[a] == c - 1) {
+            let mut n = *k;
+            n[a] += 1;
+            if w.index.slot(n).is_none() { continue }
+            let o = [k[0] as usize * B, k[1] as usize * B, k[2] as usize * B];
+            for i in 0..B { for j in 0..B {
+                let mut p = o;
+                p[a] += B - 1;
+                p[(a + 1) % 3] += i;
+                p[(a + 2) % 3] += j;
+                if w.get(p[0], p[1], p[2]).bonds & bit == 0 { continue }
+                let mut q = p;
+                q[a] += 1;
+                let standing = |p: [usize; 3]| is_ground(w.get(p[0], p[1], p[2])) && self.floor_below(w, p[0], p[1], p[2], None);
+                if !(standing(p) && standing(q)) { return false }
+            }}
+        }
+        true
+    }
+}
