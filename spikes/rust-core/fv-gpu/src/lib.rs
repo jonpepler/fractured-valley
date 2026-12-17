@@ -160,11 +160,23 @@ fn dispatch(pass: &mut wgpu::ComputePass, threads: usize) {
     pass.dispatch_workgroups(x, y, 1);
 }
 
+/// The wgpu instance every device here is made from: the environment's
+/// settings (`WGPU_BACKEND` and the rest), and on Windows DXC as the
+/// Direct3D 12 shader compiler unless `WGPU_DX12_COMPILER` says otherwise
+/// (FXC, the default, can't compile the pool shader).
+pub fn instance() -> wgpu::Instance {
+    #[allow(unused_mut)]
+    let mut d = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    #[cfg(windows)]
+    if std::env::var_os("WGPU_DX12_COMPILER").is_none() { d.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::StaticDxc }
+    wgpu::Instance::new(d)
+}
+
 impl GpuDiffusion {
     /// A device (a real GPU if there is one, else a software one) and the
     /// buffers for worlds the size of `w`.
     pub fn new(w: &World) -> Result<GpuDiffusion, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,

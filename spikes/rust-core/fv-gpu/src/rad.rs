@@ -187,7 +187,7 @@ pub fn trace_threads_for(info: &wgpu::AdapterInfo) -> u32 {
 
 /// A device for the radiation alone (a real GPU if there is one, else a software one).
 pub(crate) fn device() -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo), String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let instance = crate::instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: None, ..Default::default()
     })).map_err(|e| format!("no GPU adapter: {e}"))?;

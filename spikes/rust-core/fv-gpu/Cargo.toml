@@ -15,3 +15,9 @@ pollster = "0.4"
 
 [dev-dependencies]
 fv-core = { path = "../fv-core" }
+
+# On Windows (Direct3D 12), the shaders are compiled with DXC built in: the
+# default compiler, FXC, can't compile the pool shader (it rejects writing a
+# local array at a computed index, "not natively addressable").
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["static-dxc"] }
