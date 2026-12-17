@@ -95,12 +95,22 @@ pub const PRESSURE_UNIT: i64 = 16;
 /// level as fast as an open one's (#49). The coarse level keeps four of
 /// its own steps (`levels::OVER_STEPS`).
 pub const OVER_TICKS: i64 = 6;
-/// The fastest the transport can carry: [`ADVECT_STEPS`] sub-steps of one
-/// cell each are 4 m/s at any cell size; a little under it.
-pub const MAX_SPEED: i64 = 3_800;
-/// Sub-steps of air motion per tick: two of 10 cm, so a smaller cell takes
-/// more (each carries at most one cell's worth: speed·dt/dx ≤ 1).
-pub const ADVECT_STEPS: i64 = 2 * 100 / crate::substance::CELL_MM;
+/// The fastest a face of the flow carries air, mm/s: a 5 m/s wind's gusts
+/// (±40 %, 7 m/s) with room. (At 3.8 m/s, the box's sides took a 5 m/s
+/// wind's gusts while the faces inside were held under them, and the air
+/// piled up at the windward side; #36b.)
+pub const MAX_SPEED: i64 = 7_600;
+/// The most sub-steps of air motion a tick takes: eight of 10 cm, 16 m/s of
+/// outflow from a cell (two faces at [`MAX_SPEED`]), so a smaller cell takes
+/// more (each carries at most one cell's worth: speed·dt/dx ≤ 1). A tick
+/// takes as few as its flow allows (`transport::advect_steps`): one or two
+/// in a breeze or a fire's plume.
+pub const ADVECT_STEPS: i64 = 8 * 100 / crate::substance::CELL_MM;
+/// The most the wind at the box's sides changes its average in a tick, mm/s
+/// along each axis (#36b): 0.5 m/s², so 0.5 to 5 m/s comes in over 9 s.
+/// At once, the air inside, still at the old wind, was pushed by the new
+/// wind's pressure at the sides and piled up there (10 % at 5 m/s).
+pub const WIND_RAMP: i64 = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Flow {
@@ -113,6 +123,11 @@ pub struct Flow {
     pub wind: [i64; 2],
     /// The wind's average, mm/s [x, y]: the scene sets it.
     pub wind_mean: [i64; 2],
+    /// The average as the box's sides have it (#36b): it eases toward
+    /// `wind_mean` by at most [`WIND_RAMP`] a tick ([`Flow::tick_wind`]),
+    /// so a change of wind comes in over seconds; `None` before the first
+    /// tick (the box starts in `wind_mean` itself).
+    pub wind_now: Option<[i64; 2]>,
     /// Last tick's pressure per block, where this tick's solve starts.
     pub pressure: Vec<i64>,
     /// A window of the world instead of the whole box (the sparse pool,
@@ -179,7 +194,7 @@ impl Flow {
     pub fn new(w: &World) -> Flow {
         // A pool's flow covers its windows, set by the levels (none yet).
         let (cx, cy, cz) = if w.index.full { (w.nx / FR, w.ny / FR, w.nz / FR) } else { (0, 0, 0) };
-        Flow { cx, cy, cz, vel: vec![[0; 3]; cx * cy * cz], wind: [0, 0], wind_mean: [500, 120], pressure: vec![0; cx * cy * cz], edge: None, exposure: Exposure::default(), agg: Aggregates::default() }
+        Flow { cx, cy, cz, vel: vec![[0; 3]; cx * cy * cz], wind: [0, 0], wind_mean: [500, 120], wind_now: None, pressure: vec![0; cx * cy * cz], edge: None, exposure: Exposure::default(), agg: Aggregates::default() }
     }
 
     #[inline]
@@ -315,13 +330,35 @@ impl Flow {
     }
 
     /// One tick of air motion, from the cells' temperatures and solidity.
-    pub fn step(&mut self, w: &World) { self.step_with(w, |x, y, z| *w.get(x, y, z)) }
+    pub fn step(&mut self, w: &World) { self.tick_wind(w); self.step_with(w, |x, y, z| *w.get(x, y, z)) }
 
-    /// Every window's flow (a sparse pool's), each from `cell`.
+    /// Every window's flow (a sparse pool's), each from `cell`, all in
+    /// this tick's wind (a change of wind reaches every window at once).
     pub fn step_windows<F: Fn(usize, usize, usize) -> crate::cell::Cell + Sync>(&mut self, w: &World, cell: F) {
+        self.tick_wind(w);
         self.step_with(w, &cell);
-        if let Some(e) = self.edge.as_mut() { for o in e.others.iter_mut() { o.step_with(w, &cell) } }
+        let (wind, wind_mean, wind_now) = (self.wind, self.wind_mean, self.wind_now);
+        if let Some(e) = self.edge.as_mut() { for o in e.others.iter_mut() { (o.wind, o.wind_mean, o.wind_now) = (wind, wind_mean, wind_now); o.step_with(w, &cell) } }
     }
+
+    /// This tick's wind at the box's sides (`wind`, from `wind_now`): the
+    /// average eases toward `wind_mean` by at most [`WIND_RAMP`] along each
+    /// axis, then slow gusts of ±40 %. Once a tick, before the flow's step
+    /// (`step` and `step_windows` call it; fv-gpu's flow too).
+    pub fn tick_wind(&mut self, w: &World) -> [i64; 2] {
+        let now = match self.wind_now {
+            None => self.wind_mean,
+            Some(n) => core::array::from_fn(|k| n[k] + (self.wind_mean[k] - n[k]).clamp(-WIND_RAMP, WIND_RAMP)),
+        };
+        self.wind_now = Some(now);
+        let g = (hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
+        self.wind = [now[0] + now[0] * g / 1000, now[1] + now[1] * g / 1000];
+        self.wind
+    }
+
+    /// The average wind the box's sides have now (`wind_now`, or before the
+    /// first tick `wind_mean`).
+    pub fn wind_base(&self) -> [i64; 2] { self.wind_now.unwrap_or(self.wind_mean) }
 
     /// [`Flow::step`] with the cells given by `cell(x, y, z)` (cells of
     /// the box; a window's are offset by its origin), for a sparse pool
@@ -333,9 +370,7 @@ impl Flow {
         let free_top = self.edge.as_ref().is_none_or(|e| e.domain[5]);
         // Each block's (x, y, z), so the loops below needn't divide for it.
         let xyz = self.coordinates();
-        // Wind: the scene's breeze, with slow gusts of ±40 %.
-        let g = (hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
-        self.wind = [self.wind_mean[0] + self.wind_mean[0] * g / 1000, self.wind_mean[1] + self.wind_mean[1] * g / 1000];
+        // Wind: this tick's, as `tick_wind` left it.
         // Gather each block's mean temperature over its open cells, openness,
         // and how much gas it holds beyond what fits (as a volume, mL), and
         // the drag of the fuel beds in it, 1/m × 1000 (see `bed_drag`).
@@ -577,11 +612,13 @@ impl Flow {
         const Q: i64 = 1_024;
         let block_mm = FR as i64 * crate::substance::CELL_MM;
         let n = [self.cx as i64, self.cy as i64, self.cz as i64];
+        // (Each block face worked out once, so the trace reads an array.)
+        let table = self.face_table();
         // One component's velocity at a face index, clamped to the box.
         let at = |p: [i64; 3], a: usize| -> i64 {
             let mut q = p;
             for k in 0..3 { q[k] = if k == a { q[k].clamp(-1, n[k] - 1) } else { q[k].clamp(0, n[k] - 1) } }
-            self.block_face(q[0], q[1], q[2], a)
+            table.get(q, a)
         };
         self.per_block(xyz, |_, x, y, z| {
             let mut out = [0i32; 3];
@@ -622,6 +659,45 @@ impl Flow {
             }
             out
         })
+    }
+
+    /// Every block face ([`Flow::block_face`]), worked out once: along its
+    /// axis from −1 (the box's lower edge) to the last block.
+    fn face_table(&self) -> FaceTable {
+        let n = [self.cx as i64, self.cy as i64, self.cz as i64];
+        let faces = core::array::from_fn(|a| {
+            let mut m = n;
+            m[a] += 1;
+            let mut v = Vec::with_capacity((m[0] * m[1] * m[2]) as usize);
+            for z in 0..m[2] { for y in 0..m[1] { for x in 0..m[0] {
+                let mut q = [x, y, z];
+                q[a] -= 1;
+                v.push(self.block_face(q[0], q[1], q[2], a));
+            }}}
+            v
+        });
+        FaceTable { n, faces }
+    }
+
+    /// [`FaceVelocity::face`] on every cell's + faces, in cell index order
+    /// (as `World::map_cells`), for a flow over the whole box: each block
+    /// face worked out once. `None` for a window.
+    pub fn cell_faces(&self, w: &World) -> Option<Vec<[i64; 3]>> {
+        if self.edge.is_some() || self.vel.is_empty() || !w.index.full || [w.nx, w.ny, w.nz] != [self.cx * FR, self.cy * FR, self.cz * FR] { return None }
+        let t = self.face_table();
+        let fr = FR as i64;
+        Some(w.map_cells(|x, y, z, _| {
+            let p = [x as i64, y as i64, z as i64];
+            let b = p.map(|v| v.div_euclid(fr));
+            core::array::from_fn(|axis| {
+                // As `face_local`: on a block face, its value; inside, linear between.
+                let k = (p[axis] + 1).rem_euclid(fr);
+                if k == 0 { return t.get(b, axis) }
+                let mut lo = b;
+                lo[axis] -= 1;
+                (t.get(b, axis) * k + t.get(lo, axis) * (fr - k)) / fr
+            })
+        }))
     }
 
     /// Each block's open cells (bit `x + 2y + 4z`, as [`balance_block`]
@@ -737,6 +813,20 @@ impl Flow {
         for v in &self.vel { for a in v { e += (*a as i128) * (*a as i128) } }
         let block_mg = 1_200 * FR3 as i128 * crate::substance::CELL_VOLUME_ML as i128 / 1_000;
         (e * block_mg / 2 / 1_000_000) as i64 // mg·(mm/s)² = 10⁻¹² J → µJ
+    }
+}
+
+/// [`Flow::face_table`]: the + face of each block along each axis, the
+/// block along that axis from −1 on.
+struct FaceTable { n: [i64; 3], faces: [Vec<i64>; 3] }
+impl FaceTable {
+    #[inline]
+    fn get(&self, q: [i64; 3], a: usize) -> i64 {
+        let n = self.n;
+        let (m0, m1) = (n[0] + (a == 0) as i64, n[1] + (a == 1) as i64);
+        let mut q = q;
+        q[a] += 1;
+        self.faces[a][((q[2] * m1 + q[1]) * m0 + q[0]) as usize]
     }
 }
 
@@ -868,6 +958,9 @@ pub fn open_area(masks: &[u64], n: [usize; 3], p: [usize; 3], open_floor: bool) 
     a
 }
 
+/// Gauss-Seidel sweeps of [`balance_block`]'s potential (#55).
+pub const BALANCE_SWEEPS: usize = 8;
+
 /// A block's 12 inner cell faces (slot `axis·4 + the other two bits of the
 /// lower cell`), balanced so that each open cell's net outflow is its share
 /// of the block's, or `None` for a block whose cells and faces are all
@@ -883,8 +976,9 @@ pub fn open_area(masks: &[u64], n: [usize; 3], p: [usize; 3], open_floor: bool) 
 /// background at the foot of a ramp. So each inner open face starts at
 /// that mean; each connected set of the block's open cells takes the net
 /// of its outer faces, shared by cells (the remainder to the first in
-/// breadth-first order); and what a cell is off passes to its parent along
-/// a breadth-first spanning tree of the open inner faces, leaves first.
+/// breadth-first order); what a cell is off is spread over the set's open
+/// inner faces by a potential (#55); and what is left passes to its parent
+/// along a breadth-first spanning tree of the open inner faces, leaves first.
 /// Integers, per block: any order or split gives the same.
 ///
 /// `mask(b)`: block `b`'s open cells (bit `x + 2y + 4z`), any block of the
@@ -954,6 +1048,31 @@ pub fn balance_block(n: [usize; 3], p: [usize; 3], open_floor: bool, mask: &dyn 
         let mut r = [0i64; 8];
         for &d in order { r[d] = out[d] - share }
         r[root] -= net - share * len as i64;
+        // Spread over every open inner face of the set (#55): each is one
+        // cell face, so in proportion to their open areas, as the solve
+        // shares a block's flow among its faces. A potential φ with
+        // Σₑ (φ_d − φₑ) = r_d over each cell's open neighbours,
+        // `BALANCE_SWEEPS` Gauss-Seidel sweeps in breadth-first order;
+        // each inner face carries φ_upper − φ_lower more. (Along the tree
+        // alone, a cell beside a trunk sent its whole excess through one
+        // face: 1.8 m/s in a 0.5 m/s wind.) What's left (rounding, and the
+        // sweeps not having converged) goes along the tree, exactly.
+        let mut phi = [0i64; 8];
+        for _ in 0..BALANCE_SWEEPS {
+            for &d in order {
+                let (mut sum, mut deg) = (r[d], 0i64);
+                for axis in 0..3 { let e = d ^ (1 << axis); if open(e) { sum += phi[e]; deg += 1 } }
+                if deg > 0 { phi[d] = sum.div_euclid(deg) }
+            }
+        }
+        for &d in order { for axis in 0..3 {
+            let bit = 1 << axis;
+            if d & bit != 0 || !open(d | bit) { continue }
+            let f = phi[d | bit] - phi[d];
+            g[slot(axis, d)] += f;
+            r[d] += f;
+            r[d | bit] -= f;
+        }}
         for &d in order.iter().skip(1).rev() {
             let (pa, lo, axis) = parent[d];
             // Change d's net outflow by −r[d] through the face to its parent.

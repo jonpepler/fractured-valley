@@ -78,7 +78,11 @@ const LOOSE: u64 = 0xee68_2399_9aa5_b261;
 // ground is moved back out, so the pieces land on slightly different
 // paths and come to rest sooner (34 ticks, from 45); the loose pieces
 // don't change.)
-const LANDED: u64 = 0x88b2_e33a_c29c_6521;
+// (Re-pinned for issue #55: a partly open block's imbalance now leaves
+// through all its open inner faces in proportion to their area, not along
+// a tree of them, so the air around the post differs; the loose pieces
+// don't. Without it the hash is unchanged.)
+const LANDED: u64 = 0x9346_b636_53ce_ec81;
 
 #[test]
 fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
@@ -105,7 +109,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 }
 
 /// The generated valley's fire on two levels with split windows (see the top).
-const VALLEY_FIRE: u64 = 0x8813_a2ae_2f1e_4dd8;
+/// (Re-pinned for issue #36b, where the 40 cm level carries air in as many
+/// sub-steps as its fastest face needs and air may reach 7.6 m/s, giving
+/// 0x86e9_00eb_89ee_e7d8; and for issue #55, see `LANDED`.)
+const VALLEY_FIRE: u64 = 0x9b58_e14d_fbcb_6818;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

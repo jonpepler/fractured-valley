@@ -39,7 +39,9 @@ const RUN: Run = Run { ticks: 40, resident: false, sync_every: 1, rounds: None, 
 /// Steps a CPU sim and a GPU one (`GpuTick` installed) side by side: the
 /// flow, the edge tallies and the books every tick; the whole state (cells,
 /// light, the sim's hash) every `sync_every` ticks, after `Sim::sync`.
-/// Returns the GPU sim and its reruns.
+/// Returns the GPU sim and its reruns. Every tick checks the pressure
+/// solve's coarse correction on the GPU instead of waiting for the open
+/// cells each tick: none is ever run again for it.
 fn compare(make: impl Fn() -> Sim, r: Run) -> Option<(Sim, [u64; 2])> {
     let (mut a, mut b) = (make(), make());
     let n = b.world.bricks();
@@ -66,7 +68,9 @@ fn compare(make: impl Fn() -> Sim, r: Run) -> Option<(Sim, [u64; 2])> {
             assert_eq!(b.first_impossible(), None, "tick {t}: a store went negative");
         }
     }
-    let reruns = g.lock().unwrap().reruns;
+    let (reruns, agg) = { let g = g.lock().unwrap(); (g.reruns, g.pool.agg_events) };
+    eprintln!("coarse correction: rebuilt after {} ticks, for the CPU's edits before {}, ticks run again {}", agg[0], agg[1], agg[2]);
+    assert_eq!(agg[2], 0, "a tick ran with a coarse correction for other open cells");
     Some((b, reruns))
 }
 
@@ -228,7 +232,7 @@ fn a_falling_post_is_the_same_with_the_state_kept_on_the_gpu() {
     let pool = match PoolDiffusion::with_mode(&b.world, shuffled(n, 5), Mode::Scratch, true) { Ok(p) => p, Err(e) => return no_gpu(e) };
     let mut g = GpuTick::new(&b.world, pool);
     g.resident = true;
-    let _g = g.install(&mut b);
+    let g = g.install(&mut b);
     let mut flew = 0;
     for t in start..(landed + 6).min(start + 120) {
         burn_foot(&mut a, t);
@@ -254,6 +258,13 @@ fn a_falling_post_is_the_same_with_the_state_kept_on_the_gpu() {
     b.sync();
     assert_eq!(a.hash(), b.hash(), "the end: sim hash differs");
     assert!(flew > 0, "the post fell while the GPU kept the state");
+    // The open cells changed (the post left the grid and came back) without
+    // a tick waiting to read them: the CPU's edits were looked at, the GPU's
+    // own changes flagged at each tick's end, and no tick ran again for it.
+    let agg = g.lock().unwrap().pool.agg_events;
+    eprintln!("coarse correction: rebuilt after {} ticks, for the CPU's edits before {}, ticks run again {}", agg[0], agg[1], agg[2]);
+    assert!(agg[0] + agg[1] > 0, "the open cells changed");
+    assert_eq!(agg[2], 0, "a tick ran with a coarse correction for other open cells");
 }
 
 // ── the steady sources' cache across a checkpoint ───────────────────────

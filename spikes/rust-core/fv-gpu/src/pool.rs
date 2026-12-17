@@ -111,14 +111,24 @@ const AGG_SCRATCH: usize = 43;
 pub struct PoolDiffusion {
     /// The pressure solve's coarse correction: where its hierarchy sits in
     /// the table (`Aggregates::to_words`), its room, and the open-cell masks
-    /// it was built from.
+    /// it was built from (also on the GPU, at `agg_base + agg_words`, for
+    /// `agg_changed` to check against).
     agg_base: usize,
     agg_words: usize,
     agg_key: Vec<u32>,
+    /// `agg_key` is the open cells of the state the next one-submit tick
+    /// starts from, but for the bricks the CPU edits before it: checked on
+    /// the GPU at the end of each such tick (see `agg_after_tick`).
+    agg_known: bool,
+    /// One-submit ticks after which the open cells had changed (the
+    /// hierarchy rebuilt from them, read back), ticks before which the CPU's
+    /// edits changed them (rebuilt without a read-back), and ticks run again
+    /// because the hierarchy didn't match the cells they started from.
+    pub agg_events: [u64; 3],
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_info: wgpu::AdapterInfo,
-    pipelines: [wgpu::ComputePipeline; 40],
+    pipelines: [wgpu::ComputePipeline; 41],
     bind_group: wgpu::BindGroup,
     /// Every job's parameter blocks (bindings 0, 9 and 10, dynamic offsets).
     jobs: wgpu::Buffer,
@@ -205,10 +215,11 @@ impl PoolDiffusion {
         // The table, then the coarse correction's hierarchy (`Aggregates::to_words`).
         let table_len = Self::table_words(w, slots, &slot_of).0.len();
         let agg_words = 96 * (cells / 8) + 64;
-        let table = buf("table", table_len + agg_words, U::STORAGE | U::COPY_DST);
+        let table = buf("table", table_len + agg_words + cells / 8, U::STORAGE | U::COPY_DST);
         // Atomic scratch for the flame patches: 6 words a cell.
-        // Then the control words: round flags and the carrying sub-steps.
-        let aux = buf("acc", cells * 6 + CTL_FLAGS + 1, U::STORAGE | U::COPY_DST | U::COPY_SRC);
+        // Then the control words: round flags, the carrying sub-steps, and
+        // the blocks whose open cells changed (at the tick's start and end).
+        let aux = buf("acc", cells * 6 + CTL_FLAGS + 3, U::STORAGE | U::COPY_DST | U::COPY_SRC);
         let lim = buf("limits", cells * 2, U::STORAGE | U::COPY_SRC);
         // The face scratch also holds the flow's block arrays (41 words per
         // block), each block's residual (2) and the coarse correction's
@@ -237,13 +248,13 @@ impl PoolDiffusion {
         let names = ["limits_pass", "apply_pass", "faces_scratch", "limits_scratch", "apply_scratch", "carry_prepare", "carry_apply", "carry_prepare2", "carry_faces", "carry_apply2", "react_main",
             "flow_gather", "flow_carried", "flow_forced", "flow_div", "flow_pressure", "flow_project", "sides_main", "reach_init", "reach_round", "brick_hash_main",
             "label_init", "label_round", "release_sum", "dstar_root", "eddy_scale", "flow_vel", "cfl_steps", "fill_settle", "flow_mask", "flow_area", "flow_balance", "flow_expose_init", "flow_expose_round",
-            "agg_r0", "agg_restrict", "agg_sor", "agg_resid", "agg_prolong", "agg_apply"];
+            "agg_r0", "agg_restrict", "agg_sor", "agg_resid", "agg_prolong", "agg_apply", "agg_changed"];
         let pipelines = names.map(|e| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&layout), module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: None }));
         let bge: Vec<wgpu::BindGroupEntry> = (0..11).map(|b| wgpu::BindGroupEntry { binding: b as u32, resource: if uni(b as u32) {
             wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: all[b], offset: 0, size: std::num::NonZeroU64::new(64) })
         } else { all[b].as_entire_binding() } }).collect();
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("pool"), layout: &bgl, entries: &bge });
-        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, jobs, flow_in, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS, agg_base: table_len, agg_words, agg_key: Vec::new() };
+        let mut p = PoolDiffusion { device, queue, adapter_info: info, pipelines, bind_group, jobs, flow_in, state, sides: sides_b, vel, table, tallies, limits: lim.clone(), faces, read, slot_of, slots, copy_words, mode, compact, last: Timings::default(), kernel_ms: Vec::new(), resident: None, carry_once: true, aux, fp: [0; 16], gpu_sides: true, rp: [0; 16], reach_rounds: 0, lazy: false, newest: None, last_steps: 0, tick_rounds: TICK_ROUNDS, agg_base: table_len, agg_words, agg_key: Vec::new(), agg_known: false, agg_events: [0; 3] };
         p.write_table(w);
         Ok(p)
     }
@@ -822,8 +833,10 @@ impl PoolDiffusion {
     }
 
     /// The coarse correction's hierarchy for this tick: the blocks' open
-    /// cells from state copy `cur` (read back), and, if they changed, the
-    /// hierarchy rebuilt from them as `Flow::step` builds it and uploaded.
+    /// cells from state copy `cur` (read back, waited for), and, if they
+    /// changed, the hierarchy rebuilt from them as `Flow::step` builds it
+    /// and uploaded. (For the phase-by-phase paths; a one-submit tick
+    /// checks on the GPU instead, `prepare_agg_tick`.)
     pub(crate) fn prepare_agg(&mut self, w: &World, flow: &fv_core::flow::Flow, cur: u32) {
         let nb = flow.vel.len();
         let p = self.params(w, cur, 1, false);
@@ -831,14 +844,90 @@ impl PoolDiffusion {
         self.submit(&items);
         self.wait();
         let masks = self.read_words(nb);
-        if masks == self.agg_key { return }
+        self.agg_known = false;
+        if masks != self.agg_key { self.set_agg(masks, flow) }
+    }
+
+    /// The hierarchy built from the blocks' open cells `masks`, and `masks`
+    /// as its key, uploaded (written at the next submit's start).
+    fn set_agg(&mut self, masks: Vec<u32>, flow: &fv_core::flow::Flow) {
+        let nb = flow.vel.len();
         let m64: Vec<u64> = masks.iter().map(|&m| m as u64).collect();
         let agg = fv_core::flow::aggregates_of(&m64, [flow.cx, flow.cy, flow.cz]);
         assert!(AGG_SCRATCH * nb + agg.scratch_words() <= nb * (AGG_SCRATCH + 18), "the coarse correction's scratch fits");
         let words = agg.to_words((AGG_SCRATCH * nb) as u32);
         assert!(words.len() <= self.agg_words, "the coarse correction's hierarchy fits");
         self.queue.write_buffer(&self.table, (self.agg_base * 4) as u64, bytemuck::cast_slice(&words));
+        self.queue.write_buffer(&self.table, ((self.agg_base + self.agg_words) * 4) as u64, bytemuck::cast_slice(&masks));
         self.agg_key = masks;
+    }
+
+    /// The hierarchy for a one-submit tick, without waiting for the GPU:
+    /// the last tick's end left `agg_key` matching the state (checked on
+    /// the GPU, `agg_after_tick`), so only the bricks the CPU has edited
+    /// since (`edited`, whose cells in `w` are current) are looked at here,
+    /// and the hierarchy is rebuilt if their blocks' open cells changed.
+    /// Otherwise (the first tick, or after one run phase by phase), the
+    /// open cells are read back as `prepare_agg` does. The tick checks the
+    /// key again against the cells it starts from (`agg_stale`).
+    pub(crate) fn prepare_agg_tick(&mut self, w: &World, flow: &fv_core::flow::Flow, start: u32, edited: &[usize]) {
+        let nb = flow.vel.len();
+        if !self.agg_known || self.agg_key.len() != nb { return self.prepare_agg(w, flow, start) }
+        let fr = fv_core::flow::FR;
+        let b = fv_core::world::B;
+        let mut key = self.agg_key.clone();
+        let mut changed = false;
+        for &br in edited {
+            let (ox, oy, oz) = w.brick_origin(br);
+            for z in (oz..oz + b).step_by(fr) { for y in (oy..oy + b).step_by(fr) { for x in (ox..ox + b).step_by(fr) {
+                let mut m = 0u32;
+                for d in 0..8 { if fv_core::transport::carries(w.get(x + (d & 1), y + (d >> 1 & 1), z + (d >> 2)), &w.subs) { m |= 1 << d } }
+                let i = ((z / fr) * flow.cy + y / fr) * flow.cx + x / fr;
+                if key[i] != m { key[i] = m; changed = true }
+            }}}
+        }
+        if changed { self.agg_events[1] += 1; self.set_agg(key, flow) }
+    }
+
+    /// The checks of a one-submit tick's open cells against the key, at its
+    /// start (state copy `start`; added to `items` after the start's
+    /// `flow_mask`) or its end (`end`: the copy the tick leaves; runs
+    /// `flow_mask` on it first).
+    fn agg_check_items(&self, w: &World, flow: &fv_core::flow::Flow, copy: u32, end: bool, items: &mut Vec<Item>) {
+        let groups = ((flow.vel.len() as u32).div_ceil(64), 1);
+        let p = self.params(w, copy, 1, false);
+        if end { items.push(Item::Run(Job { k: 29, p, rp: self.rp, fp: self.fp, groups })) }
+        let mut fp = Self::flow_params(w, flow, end as u32);
+        fp[14] = (self.agg_base + self.agg_words) as u32;
+        items.push(Item::Run(Job { k: 40, p, rp: self.rp, fp, groups }));
+    }
+
+    /// Whether a one-submit tick ran with a hierarchy that didn't match the
+    /// cells it started from (`flags`: the two words `flag_items` copies
+    /// after the five): it has to be run again, phase by phase. (Only when
+    /// the CPU changed cells without noting them in `World::sleep`.)
+    pub(crate) fn agg_stale(&mut self, flags: &[u32]) -> bool {
+        if flags[0] == 0 { return false }
+        self.agg_events[2] += 1;
+        self.agg_known = false;
+        true
+    }
+
+    /// After a one-submit tick that held: if the open cells it left differ
+    /// from the key (`flags[1]`), they are read back (from the face
+    /// scratch, where the end's `flow_mask` left them) and the hierarchy is
+    /// rebuilt for the next tick. Either way the key now matches them.
+    pub(crate) fn agg_after_tick(&mut self, flow: &fv_core::flow::Flow, flags: &[u32]) {
+        let nb = flow.vel.len();
+        if flags[1] != 0 {
+            self.agg_events[0] += 1;
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(&self.faces, (14 * nb * 4) as u64, &self.read, 0, (nb * 4) as u64);
+            self.queue.submit([enc.finish()]);
+            let masks = self.read_words(nb);
+            self.set_agg(masks, flow);
+        }
+        self.agg_known = true;
     }
 
     /// One tick of the flow as items, reading state copy `cur`: the wind and
@@ -847,8 +936,7 @@ impl PoolDiffusion {
     /// rounds and project. The result is velocities B (3 words a block from
     /// 3·nb) and the pressure (2 words a block from 21·nb).
     fn flow_items(&mut self, w: &World, flow: &mut fv_core::flow::Flow, cur: u32, items: &mut Vec<Item>) {
-        let g = (fv_core::rng::hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
-        flow.wind = [flow.wind_mean[0] + flow.wind_mean[0] * g / 1000, flow.wind_mean[1] + flow.wind_mean[1] * g / 1000];
+        flow.tick_wind(w);
         self.upload_flow(flow);
         let nb = flow.vel.len();
         items.push(Item::Copy(Buf::FlowIn, 0, Buf::Faces, 0, 3 * nb));
@@ -940,7 +1028,7 @@ impl PoolDiffusion {
         let r = self.tick_rounds as usize;
         assert!(4 * r <= CTL_FLAGS, "tick_rounds");
         let mut items = vec![
-            Item::Clear(Buf::Acc, ctl, CTL_FLAGS + 1),
+            Item::Clear(Buf::Acc, ctl, CTL_FLAGS + 3),
             Item::Clear(Buf::Tallies, self.slots * 8 * 16, 1),
         ];
         // The face velocities diffusion reads: last tick's flow, as it stands.
@@ -950,7 +1038,11 @@ impl PoolDiffusion {
         items.push(Item::Copy(Buf::FlowIn, 3 * nb, Buf::Faces, 21 * nb, 2 * nb));
         // (Its inner faces against the cells as they are now.)
         let groups = ((nb as u32).div_ceil(64), 1);
-        for k in [29, 31] { items.push(Item::Run(Job { k, p: self.params(w, start, 1, false), rp: self.rp, fp: self.fp, groups })) }
+        items.push(Item::Run(Job { k: 29, p: self.params(w, start, 1, false), rp: self.rp, fp: self.fp, groups }));
+        // (The key the coarse correction's hierarchy was built from, checked
+        // against them: `agg_stale`.)
+        self.agg_check_items(w, flow, start, false, &mut items);
+        items.push(Item::Run(Job { k: 31, p: self.params(w, start, 1, false), rp: self.rp, fp: self.fp, groups }));
         items.push(Item::Run(self.job(26, self.params(w, start, 1, false))));
         // Diffusion: the flame reach, each cell's side, then faces, limiters, apply (start → the other copy).
         self.reach_items(w, start, 0, &mut items);
@@ -976,15 +1068,18 @@ impl PoolDiffusion {
         // The reaction: the flame reach again, then react (cur → 1 − cur).
         self.reach_items(w, cur, 2 * r, &mut items);
         items.push(Item::Run(self.job(10, self.params(w, cur, 1, false))));
+        // The open cells the tick leaves, checked against the key (`agg_after_tick`).
+        self.agg_check_items(w, flow, 1 - cur, true, &mut items);
         (items, 1 - cur)
     }
 
-    /// Copies each fill's last flag (must be clear), then the carrying
-    /// sub-steps, to word `at` of the read-back (5 words).
+    /// Copies each fill's last flag (must be clear), the carrying sub-steps,
+    /// then the blocks whose open cells differ from the coarse correction's
+    /// key at the tick's start and end, to word `at` of the read-back (7 words).
     pub(crate) fn flag_items(&self, at: usize, items: &mut Vec<Item>) {
         let (ctl, r) = (self.ctl(), self.tick_rounds as usize);
         for (f, slot) in [r - 1, 2 * r - 1, 3 * r - 1, 4 * r - 1].into_iter().enumerate() { items.push(Item::Copy(Buf::Acc, ctl + slot, Buf::Read, at + f, 1)) }
-        items.push(Item::Copy(Buf::Acc, ctl + CTL_FLAGS, Buf::Read, at + 4, 1));
+        items.push(Item::Copy(Buf::Acc, ctl + CTL_FLAGS, Buf::Read, at + 4, 3));
     }
 
     pub fn tick(&mut self, w: &mut World, flow: &mut fv_core::flow::Flow, max_steps: i64) -> bool {
@@ -999,7 +1094,8 @@ impl PoolDiffusion {
         let nb = flow.vel.len();
         let tb = self.copy_words + self.slots * BRICK_CELLS * SOLID_WORDS;
         let fl = tb + self.slots * 8 * 16 + 1;
-        self.prepare_agg(w, flow, 0);
+        let edited = w.sleep.take_edited();
+        self.prepare_agg_tick(w, flow, 0, &edited);
         let (mut items, out) = self.tick_items(w, flow, max_steps, 0, fl);
         // Read back: the state, the solid group, the tallies, the flow, then each fill's last flag.
         items.push(Item::Copy(Buf::State, out as usize * self.copy_words, Buf::Read, 0, self.copy_words));
@@ -1010,12 +1106,13 @@ impl PoolDiffusion {
         t.prepare += ms(t0);
         let t0 = Instant::now();
         self.submit(&items);
-        let data = self.read_words(fg + 5);
+        let data = self.read_words(fg + 7);
         t.compute = ms(t0);
         self.kernel_ms.push(t.compute);
         self.reach_rounds = self.tick_rounds;
-        if data[fg..fg + 4].iter().any(|&f| f != 0) {
-            // A fill hadn't stood still: the tick again, phase by phase.
+        if data[fg..fg + 4].iter().any(|&f| f != 0) || self.agg_stale(&data[fg + 5..fg + 7]) {
+            // A fill hadn't stood still, or the coarse correction was built
+            // for other open cells: the tick again, phase by phase.
             self.diffuse(w, flow);
             self.flow_step(w, flow);
             let steps = fv_core::transport::advect_steps(w, flow, max_steps);
@@ -1024,6 +1121,7 @@ impl PoolDiffusion {
             return false;
         }
         self.last_steps = data[fg + 4].max(1);
+        self.agg_after_tick(flow, &data[fg + 5..fg + 7]);
         Self::unpack_flow(&data[fl..fg], flow);
         self.unpack_state(w, &data, &mut t, true, true);
         self.newest = Some(out);

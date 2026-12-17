@@ -312,9 +312,7 @@ impl TwoRes {
     /// One tick: both flows, then the result into the sim's `Flow`.
     pub fn step(&mut self, w: &World, out: &mut Flow) {
         let world_n = [w.nx, w.ny, w.nz];
-        let g = (hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
-        let wind = [out.wind_mean[0] + out.wind_mean[0] * g / 1000, out.wind_mean[1] + out.wind_mean[1] * g / 1000];
-        out.wind = wind;
+        let wind = out.tick_wind(w);
         let box_edge = Outer { wind, coarse: None, world_n };
         if w.tick % REGRID == 0 {
             let next = match self.window(w) { Some((o, n)) => FlowR::new(2, o, n), None => FlowR::new(2, [0; 3], [0, 0, 0]) };

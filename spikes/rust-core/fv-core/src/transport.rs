@@ -614,11 +614,18 @@ pub struct CellVelocity<'a> {
     /// The faces on the box's lower edges (cell −1 along the axis), indexed
     /// as in [`Faces`].
     lower: [Vec<i64>; 3],
+    /// Each cell's outflow share for one and for two sub-steps, kept by
+    /// [`advect_steps_cv`] for [`advect_totals_cv`] (most ticks take one or two).
+    totals12: std::sync::OnceLock<[Vec<u64>; 2]>,
 }
 
 impl<'a> CellVelocity<'a> {
     pub fn new(w: &World, src: &'a dyn FaceVelocity) -> CellVelocity<'a> {
-        let mut plus = w.map_cells(|x, y, z, _| { let (x, y, z) = (x as i64, y as i64, z as i64); [src.face(x, y, z, 0), src.face(x, y, z, 1), src.face(x, y, z, 2)] });
+        // (A whole box's flow: its block faces worked out once.)
+        let mut plus = match src.as_flow().and_then(|f| f.cell_faces(w)) {
+            Some(p) => p,
+            None => w.map_cells(|x, y, z, _| { let (x, y, z) = (x as i64, y as i64, z as i64); [src.face(x, y, z, 0), src.face(x, y, z, 1), src.face(x, y, z, 2)] }),
+        };
         // A flow's faces inside blocks that aren't all open: balanced, so
         // each cell's air in is its air out (`flow::balance_block`).
         if let Some(f) = src.as_flow() {
@@ -633,7 +640,7 @@ impl<'a> CellVelocity<'a> {
         // A sparse pool asks its source for the box's lower edges (the
         // same values, without arrays the size of the box's sides).
         if !w.kept.is_empty() || !w.index.full {
-            return CellVelocity { src, n: [nx, ny, nz], slots: Vec::new(), pool: Some(w.index.clone()), bricks: [w.bx, w.by], plus, lower: [Vec::new(), Vec::new(), Vec::new()] };
+            return CellVelocity { src, n: [nx, ny, nz], slots: Vec::new(), pool: Some(w.index.clone()), bricks: [w.bx, w.by], plus, lower: [Vec::new(), Vec::new(), Vec::new()], totals12: Default::default() };
         }
         let lower = [
             (0..ny * nz).map(|k| src.face(-1, (k % ny) as i64, (k / ny) as i64, 0)).collect(),
@@ -641,7 +648,7 @@ impl<'a> CellVelocity<'a> {
             (0..nx * ny).map(|k| src.face((k % nx) as i64, (k / nx) as i64, -1, 2)).collect(),
         ];
         let slots = if w.index.full { Vec::new() } else { (0..w.bz).flat_map(|z| (0..w.by).flat_map(move |y| (0..w.bx).map(move |x| (x, y, z)))).map(|(x, y, z)| w.index.slot_from_corner(x, y, z)).collect() };
-        CellVelocity { src, n: [nx, ny, nz], slots, pool: None, bricks: [w.bx, w.by], plus, lower }
+        CellVelocity { src, n: [nx, ny, nz], slots, pool: None, bricks: [w.bx, w.by], plus, lower, totals12: Default::default() }
     }
 }
 
@@ -692,8 +699,23 @@ pub fn advect(world: &mut World, vel: &dyn FaceVelocity, steps: i64) {
 /// simulation gathers them once for the sub-step count too).
 pub fn advect_cv(world: &mut World, vel: &CellVelocity, steps: i64) { advect_with(world, vel, steps) }
 
-/// [`advect_steps`] with the cells' face velocities already gathered.
-pub fn advect_steps_cv(world: &World, vel: &CellVelocity, max_steps: i64) -> i64 { advect_steps_for(world, vel, max_steps) }
+/// [`advect_steps`] with the cells' face velocities already gathered. Keeps
+/// each cell's outflow share for one and two sub-steps in `vel`, for
+/// [`advect_totals_cv`] (worked out in the same pass).
+pub fn advect_steps_cv(world: &World, vel: &CellVelocity, max_steps: i64) -> i64 {
+    let both = world.map_cells(|x, y, z, _| outflow_share12(vel, x, y, z));
+    let worst = (0..both.len()).filter(|&i| carries(&world.cells[i], &world.subs)).map(|i| both[i][0]).max().unwrap_or(0);
+    let _ = vel.totals12.set([both.iter().map(|b| b[0]).collect(), both.iter().map(|b| b[1]).collect()]);
+    (worst.div_ceil(Fraction::ONE.0) as i64).clamp(1, max_steps.max(1))
+}
+
+/// [`advect_totals`], from what [`advect_steps_cv`] kept when it can.
+pub fn advect_totals_cv(world: &World, vel: &CellVelocity, steps: i64) -> Vec<u64> {
+    match vel.totals12.get() {
+        Some(t) if steps == 1 || steps == 2 => t[steps as usize - 1].clone(),
+        _ => advect_totals(world, vel, steps),
+    }
+}
 
 pub fn advect_steps(world: &World, vel: &dyn FaceVelocity, max_steps: i64) -> i64 {
     let vel = CellVelocity::new(world, vel);
@@ -702,7 +724,7 @@ pub fn advect_steps(world: &World, vel: &dyn FaceVelocity, max_steps: i64) -> i6
 
 fn advect_with(world: &mut World, vel: &CellVelocity, steps: i64) {
     // Each cell's total outflow share: the flow is the same for every sub-step.
-    let total = advect_totals(world, vel, steps);
+    let total = advect_totals_cv(world, vel, steps);
     for _ in 0..steps {
         let air = advect_air(world);
         advect_substep(world, vel, steps, &total, &air);
@@ -732,18 +754,33 @@ pub fn advect_substep(world: &mut World, vel: &dyn FaceVelocity, steps: i64, tot
     world.run_phase(|w, b, out, tally| {
         let (ox, oy, oz) = w.brick_origin(b);
         let base = b * BRICK_CELLS;
+        // A face between two cells of the brick is worked out once, from its
+        // lower cell, and kept for the upper (cells in index order, so the
+        // lower comes first): `advect_face` gives both sides the same. Kept
+        // until the upper cell: the last cell's + x face, the last row's + y
+        // faces and the last layer's + z faces.
+        let mut kx: Option<Flux> = None;
+        let mut ky: [Option<Flux>; B] = [None; B];
+        let mut kz: [Option<Flux>; B * B] = [None; B * B];
         for l in 0..BRICK_CELLS {
             let (lx, ly, lz) = World::local_xyz(l);
+            let lp = [lx, ly, lz];
             let (x, y, z) = (ox + lx, oy + ly, oz + lz);
             let i = base + l;
             let mut next = w.cells[i];
+            // The − faces inside the brick, as the cells below left them
+            // (taken whatever this cell is, so none is left for another).
+            let mut below = [kx.take(), ky[lx].take(), kz[lx + B * ly].take()];
             // Nothing is carried into or out of a cell air can't pass through.
             if air[i].permeable {
                 for axis in 0..3 {
                     for dir in [-1i64, 1] {
-                        let Some((flux, edge)) = advect_face(w, vel, total, air, steps, outside_t, i, x, y, z, axis, dir) else { continue };
+                        let inner = if dir < 0 { lp[axis] > 0 } else { lp[axis] + 1 < B };
+                        let got = if dir < 0 && inner { below[axis].take().map(|f| (f, false)) } else { advect_face(w, vel, total, air, steps, outside_t, i, x, y, z, axis, dir) };
+                        let Some((flux, edge)) = got else { continue };
                         carry_apply(&mut next, &flux, -dir);
                         if edge { tally_edge(tally, &flux, -dir) }
+                        if dir > 0 && inner { *[&mut kx, &mut ky[lx], &mut kz[lx + B * ly]][axis] = Some(flux) }
                     }
                 }
             }
@@ -819,6 +856,22 @@ fn advect_steps_for(w: &World, vel: &dyn FaceVelocity, max_steps: i64) -> i64 {
     let courant = w.map_cells(|x, y, z, i| if carries(&w.cells[i], &w.subs) { outflow_share(vel, 1, x, y, z) } else { 0 });
     let worst = courant.into_iter().max().unwrap_or(0);
     (worst.div_ceil(Fraction::ONE.0) as i64).clamp(1, max_steps.max(1))
+}
+
+/// [`outflow_share`] for one and for two sub-steps, from one look at the faces.
+fn outflow_share12(vel: &dyn FaceVelocity, x: usize, y: usize, z: usize) -> [u64; 2] {
+    let mut total = [0u64; 2];
+    for axis in 0..3 {
+        let plus = vel.face(x as i64, y as i64, z as i64, axis);
+        let mut p = [x as i64, y as i64, z as i64];
+        p[axis] -= 1;
+        let minus = vel.face(p[0], p[1], p[2], axis);
+        for (k, t) in total.iter_mut().enumerate() {
+            if plus > 0 { *t += share_of_speed(plus, k as i64 + 1) }
+            if minus < 0 { *t += share_of_speed(-minus, k as i64 + 1) }
+        }
+    }
+    total
 }
 
 /// Share (of 2³²) of a cell's gas that leaves through all its outflow faces

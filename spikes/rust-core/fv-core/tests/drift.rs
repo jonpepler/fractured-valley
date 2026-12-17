@@ -6,8 +6,8 @@
 //! Interim gate: while the wind blows, N₂ in every open cell stays within
 //! 2 % of its background, and within 0.2 % on average over the open cells
 //! (a breeze's own pressure, ρv²/2, is ~10⁻⁶ of it). The books stay exact
-//! and nothing goes negative. A 5 m/s wind is measured and logged only
-//! (its gate is #36b's).
+//! and nothing goes negative. A 5 m/s wind has looser regression gates
+//! for now (#36b; #36c brings it to the interim gate).
 //!
 //! `cargo test --release -p fv-core --test drift -- --nocapture` prints the measurements.
 
@@ -76,6 +76,32 @@ fn fine_drift(sim: &Sim) -> (f64, f64, bool) {
     (mx, sum / n.max(1.0), neg)
 }
 
+/// The local wind peak (#55): the fastest air across any 10 cm cell face,
+/// as carrying moves it (a face inside a partly closed block balanced), over
+/// the wind at the box's sides this tick, with gusts. Also where it is.
+/// Standing gate: at most [`PEAK_GATE`] in a steady wind.
+fn peak_ratio(sim: &Sim) -> (f64, [usize; 3], usize) {
+    let w = &sim.world;
+    let wind = ((sim.flow.wind[0] as f64).powi(2) + (sim.flow.wind[1] as f64).powi(2)).sqrt().max(1.0);
+    let (mut best, mut at) = (0i64, ([0; 3], 0));
+    for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+        if !w.get(x, y, z).permeable(&w.subs) { continue }
+        for axis in 0..3 {
+            let mut q = [x, y, z];
+            q[axis] += 1;
+            if q[axis] >= [w.nx, w.ny, w.nz][axis] || !w.get(q[0], q[1], q[2]).permeable(&w.subs) { continue }
+            let v = sim.flow.face_in(w, x as i64, y as i64, z as i64, axis).abs();
+            if v > best { best = v; at = ([x, y, z], axis) }
+        }
+    }}}
+    (best as f64 / wind, at.0, at.1)
+}
+
+/// [`peak_ratio`]'s standing gate (#55, the lead): ideal flow round a
+/// cylinder already doubles the wind at its sides and a square trunk's
+/// corners go higher, so 2.5×; the 6× jet of #36's tree-only balance fails.
+const PEAK_GATE: f64 = 2.5;
+
 /// The same over the coarse level's open 40 cm cells (64 open children).
 fn coarse_drift(sim: &Sim) -> (f64, f64, bool) {
     let lv = sim.levels.as_ref().unwrap();
@@ -97,20 +123,32 @@ fn coarse_drift(sim: &Sim) -> (f64, f64, bool) {
 
 /// Worst max and worst mean drift (%) over `ticks` ticks, at 10 cm or with
 /// every brick coarse; checks the books stay exact and nothing goes negative.
-fn run(label: &str, g: Ground, wind: [i64; 2], ticks: u64, coarse: bool) -> (f64, f64) {
+fn run(label: &str, g: Ground, wind: [i64; 2], ticks: u64, coarse: bool) -> (f64, f64) { run_change(label, g, wind, None, ticks, coarse) }
+
+/// [`run`], the wind changing to `change.1` at tick `change.0` (it eases in,
+/// `flow::WIND_RAMP`).
+fn run_change(label: &str, g: Ground, wind: [i64; 2], change: Option<(u64, [i64; 2])>, ticks: u64, coarse: bool) -> (f64, f64) {
     let mut sim = scene(g, wind);
     if coarse {
         let n = sim.world.bricks();
         sim.enable_levels(Params { regrid_every: 0, ..Params::default() }, &vec![true; n]);
     }
     let (mut worst, mut worst_mean, mut at) = (0f64, 0f64, 0);
+    let mut peak = (0f64, [0usize; 3], 0usize, 0u64);
     for t in 1..=ticks {
+        if let Some((at, to)) = change { if t == at { sim.flow.wind_mean = to } }
         sim.step();
         let (mx, mean, neg) = if coarse { coarse_drift(&sim) } else { fine_drift(&sim) };
         assert!(!neg, "{label}: negative gas at tick {t}");
         if mx > worst { worst = mx; at = t }
         worst_mean = worst_mean.max(mean);
+        if !coarse && t > 30 && t % 10 == 0 {
+            let (r, p, axis) = peak_ratio(&sim);
+            if r > peak.0 { peak = (r, p, axis, t) }
+        }
     }
+    if !coarse { eprintln!("{label}: wind peak {:.2}× at {:?} axis {} tick {}", peak.0, peak.1, peak.2, peak.3) }
+    if !coarse { assert!(peak.0 <= PEAK_GATE, "{label}: local wind peak {:.2}× the wind at {:?} (axis {}), over {PEAK_GATE}×", peak.0, peak.1, peak.2) }
     assert_eq!(sim.mass_gap(), 0, "{label}: mass books");
     assert_eq!(sim.energy_gap(), 0, "{label}: energy books");
     eprintln!("{label}: {ticks} ticks, worst max {worst:.4} % (tick {at}), worst mean {worst_mean:.4} %");
@@ -337,14 +375,41 @@ fn the_far_half_of_a_room_with_an_open_door_stays_nearly_still() {
     assert!(bad.is_empty(), "the far half of a room with a door: {bad:?}");
 }
 
-/// 5 m/s (gusts to 7 m/s, past the carrying's 3.8 m/s): measured and
-/// logged only, its drift gated in #36b; the books stay exact and nothing
-/// goes negative.
+/// #36b's 5 m/s regression gates (the lead, 17 Dec): at 40 cm, worst
+/// [`FIVE_COARSE`]; at 10 cm, in a wind that rises to 5 m/s (it eases in),
+/// [`FIVE_FINE_RAMPED`]. Worst cell % and mean %. Today's level and a
+/// margin, not the interim 2 % / 0.2 %: the 40 cm drift at 5 m/s (8.7 % on
+/// the floor, 11 % on the ramp; a 5 m/s wind's own pressure is ~0.015 %)
+/// is #36c, to be fixed in the N-level refactor to 2 % / 0.2 %.
+const FIVE_COARSE: (f64, f64) = (12.0, 3.0);
+const FIVE_FINE_RAMPED: (f64, f64) = (8.0, 0.6);
+
+/// 5 m/s from still air (gusts to 7 m/s): at 40 cm within
+/// [`FIVE_COARSE`]; at 10 cm the wind starting at once (9.6–11.3 % at tick
+/// 1, the box's sides pushing still air) is logged only (see the ramped
+/// test). The books stay exact and nothing goes negative.
 #[test]
 fn a_five_metre_wind_is_measured() {
     for g in [Ground::Floor, Ground::Ramp] {
         for coarse in [false, true] {
-            run(&format!("{g:?}, 5 m/s ({})", if coarse { "40 cm" } else { "10 cm" }), g, [5_000, 1_200], 300, coarse);
+            let l = format!("{g:?}, 5 m/s ({})", if coarse { "40 cm" } else { "10 cm" });
+            let (mx, mean) = run(&l, g, [5_000, 1_200], 300, coarse);
+            if coarse { assert!(mx <= FIVE_COARSE.0 && mean <= FIVE_COARSE.1, "{l}: max {mx:.4} %, mean {mean:.4} %, over {FIVE_COARSE:?}") }
+        }
+    }
+}
+
+/// The wind rising from 0.5 to 5 m/s at tick 30 (#36b's ramped change: it
+/// eases in over 9 s, `flow::WIND_RAMP`): within [`FIVE_FINE_RAMPED`] at
+/// 10 cm and [`FIVE_COARSE`] at 40 cm.
+#[test]
+fn a_wind_rising_to_five_metres_stays_near_its_background() {
+    for g in [Ground::Floor, Ground::Ramp] {
+        for coarse in [false, true] {
+            let l = format!("{g:?}, 0.5 to 5 m/s ({})", if coarse { "40 cm" } else { "10 cm" });
+            let (mx, mean) = run_change(&l, g, [500, 120], Some((30, [5_000, 1_200])), 330, coarse);
+            let gate = if coarse { FIVE_COARSE } else { FIVE_FINE_RAMPED };
+            assert!(mx <= gate.0 && mean <= gate.1, "{l}: max {mx:.4} %, mean {mean:.4} %, over {gate:?}");
         }
     }
 }
@@ -386,7 +451,9 @@ fn opening_series(door: Door, ticks: u64, steady: bool) -> ([i64; 3], [i64; 3]) 
             let w = &sim.world;
             let g = (fv_core::rng::hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
             let m = (300..1_000).find(|&m| m + m * g / 1000 >= ROOM_WIND[0]).unwrap();
+            // Held there, not ramped to (`flow::WIND_RAMP`).
             sim.flow.wind_mean = [m, 0];
+            sim.flow.wind_now = Some([m, 0]);
         }
         sim.step();
         let b = (t / third) as usize;
@@ -491,7 +558,9 @@ fn ring_down(door: Door, ticks: u64) -> RingDown {
         let w = &sim.world;
         let g = (fv_core::rng::hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
         let m = (300..1_000).find(|&m| m + m * g / 1000 >= ROOM_WIND[0]).unwrap();
+        // Held there, not ramped to (`flow::WIND_RAMP`).
         sim.flow.wind_mean = [m, 0];
+        sim.flow.wind_now = Some([m, 0]);
         sim.step();
         let cv = fv_core::transport::CellVelocity::new(&sim.world, &sim.flow);
         let f = |x: i64, y: i64, z: i64| fv_core::transport::FaceVelocity::face(&cv, x, y, z, 0);
@@ -537,7 +606,9 @@ fn hut_lag() {
         let w = &sim.world;
         let g = (fv_core::rng::hash(w.seed, w.tick / 40, 0, 0x91) % 801) as i64 - 400;
         let m = (300..1_000).find(|&m| m + m * g / 1000 >= ROOM_WIND[0]).unwrap();
+        // Held there, not ramped to (`flow::WIND_RAMP`).
         sim.flow.wind_mean = [m, 0];
+        sim.flow.wind_now = Some([m, 0]);
         sim.step();
         if t < 400 { continue }
         gas.push((17..47).flat_map(|x| (9..23).flat_map(move |y| (5..23).map(move |z| (x, y, z)))).map(|(x, y, z)| sim.world.get(x, y, z).gas_mass().0).sum::<i64>() as f64);
@@ -571,4 +642,54 @@ fn after_the_wind() {
         }
         eprintln!("{g:?}: worst {during:.3} % with wind; after it stops, every 25 ticks: {after:?} %");
     }
+}
+
+/// The golden valley (seed 5, 32³, unlit) in its 0.5 m/s breeze: the wind
+/// beside the trees' trunks (#55). Before #55 a cell beside a trunk carried
+/// 2.6–3.5 m/s, a jet through one inner face of a partly closed block.
+#[test]
+fn the_breeze_past_the_valley_trees_makes_no_jet() {
+    let v = fv_core::scene::valley(5, 32, 32, 60);
+    let mut sim = Sim::new(v.world, Sky::afternoon());
+    let mut peak = (0f64, [0usize; 3], 0usize, 0u64);
+    let mut wind_then = [0i64; 2];
+    for t in 1..=120u64 {
+        sim.step();
+        if t > 30 && t % 10 == 0 {
+            let (r, p, axis) = peak_ratio(&sim);
+            if r > peak.0 { peak = (r, p, axis, t); wind_then = sim.flow.wind }
+        }
+    }
+    let [x, y, z] = peak.1;
+    let what: Vec<String> = [(1i64, 0i64, 0i64), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().filter_map(|&(dx, dy, dz)| {
+        let q = [x as i64 + dx, y as i64 + dy, z as i64 + dz];
+        let w = &sim.world;
+        (q.iter().all(|&c| c >= 0) && (q[0] as usize) < w.nx && (q[1] as usize) < w.ny && (q[2] as usize) < w.nz).then(|| {
+            if w.get(q[0] as usize, q[1] as usize, q[2] as usize).permeable(&w.subs) { "air".to_string() } else { "solid".to_string() }
+        })
+    }).collect();
+    eprintln!("valley: wind peak {:.2}× at {:?} axis {} tick {} (neighbours {:?}), wind then {:?} mm/s, mean {:?}", peak.0, peak.1, peak.2, peak.3, what, wind_then, sim.flow.wind_mean);
+    assert!(peak.0 <= PEAK_GATE, "valley: local wind peak {:.2}× the wind at {:?} (axis {}), over {PEAK_GATE}×", peak.0, peak.1, peak.2);
+}
+
+/// A save taken while the wind eases toward a new one carries on with the
+/// same bits (the ramp is in the checkpoint, `Flow::wind_now`), and the
+/// ramp reaches the new wind in its time and stays there.
+#[test]
+fn a_save_while_the_wind_changes_carries_on_identically() {
+    let mut sim = scene(Ground::Floor, [500, 120]);
+    for t in 1..=40u64 {
+        if t == 10 { sim.flow.wind_mean = [5_000, 1_200] }
+        sim.step();
+    }
+    let now = sim.flow.wind_now.expect("ramping");
+    assert!(now != sim.flow.wind_mean && now[0] > 500, "mid-ramp at tick 40: {now:?}");
+    let mut copy = fv_core::checkpoint::import(&fv_core::checkpoint::export(&sim));
+    assert_eq!(copy.hash(), sim.hash(), "the save's own hash");
+    for t in 41..=80u64 {
+        sim.step();
+        copy.step();
+        assert_eq!(copy.hash(), sim.hash(), "tick {t}");
+    }
+    assert_eq!(sim.flow.wind_now, Some([5_000, 1_200]), "the ramp reaches the new wind (45 ticks at 100 mm/s)");
 }

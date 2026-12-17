@@ -16,7 +16,9 @@ struct FlowParams {
 const FR: u32 = 2u;
 const KEEP: i32 = 245;
 const G_MM: i32 = 9807;
-const MAX_SPEED: i32 = 3800;
+const MAX_SPEED: i32 = 7600;
+// flow::BALANCE_SWEEPS.
+const BALANCE_SWEEPS: u32 = 8u;
 const Q: i32 = 1024;
 
 // Block arrays in `faces` (words): velocities in (A) and out (B), 3 per
@@ -529,6 +531,37 @@ fn flow_balance(@builtin(global_invocation_id) id: vec3<u32>) {
         var r: array<i32, 8>;
         for (var t = 0u; t < len; t++) { r[order[t]] = out[order[t]] - share; }
         r[root] -= net - share * l;
+        // flow::balance_block's potential (#55): BALANCE_SWEEPS Gauss-Seidel
+        // sweeps in breadth-first order, floor division as div_euclid.
+        var phi: array<i32, 8>;
+        for (var d = 0u; d < 8u; d++) { phi[d] = 0; }
+        for (var sw = 0u; sw < BALANCE_SWEEPS; sw++) {
+            for (var t = 0u; t < len; t++) {
+                let d = order[t];
+                var sum = r[d];
+                var deg = 0;
+                for (var axis = 0u; axis < 3u; axis++) {
+                    let e = d ^ (1u << axis);
+                    if (((m >> e) & 1u) == 1u) { sum += phi[e]; deg += 1; }
+                }
+                if (deg > 0) {
+                    var q = sum / deg;
+                    if (sum % deg != 0 && sum < 0) { q -= 1; }
+                    phi[d] = q;
+                }
+            }
+        }
+        for (var t = 0u; t < len; t++) {
+            let d = order[t];
+            for (var axis = 0u; axis < 3u; axis++) {
+                let bit = 1u << axis;
+                if ((d & bit) != 0u || ((m >> (d | bit)) & 1u) == 0u) { continue; }
+                let f = phi[d | bit] - phi[d];
+                g[inner_slot(axis, d)] += f;
+                r[d] += f;
+                r[d | bit] -= f;
+            }
+        }
         for (var t = len - 1u; t >= 1u; t--) {
             let d = order[t];
             let s = inner_slot(pax[d], plo[d]);
@@ -698,4 +731,16 @@ fn agg_apply(@builtin(global_invocation_id) id: vec3<u32>) {
     if (p == 0xffffffffu) { return; }
     let o = o_p() + 2u * i;
     fput(o, add(fget(o), fget(lx(0u) + 2u * p)));
+}
+
+// Whether the open cells (flow_mask's, at o_open()) differ from those the
+// coarse correction's hierarchy was built from (the key, `FP.pad0` words
+// into the table): each block that differs adds one to control word
+// CTL_FLAGS + 1 + FP.p_in (0: the tick's start, 1: its end). The CPU reads
+// the masks back only when one is set.
+@compute @workgroup_size(64)
+fn agg_changed(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    if (i >= FP.nb) { return; }
+    if (faces[o_open() + i] != table[FP.pad0 + i]) { atomicAdd(&acc[ctl(CTL_FLAGS + 1u + FP.p_in)], 1u); }
 }

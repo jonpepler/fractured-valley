@@ -583,6 +583,9 @@ impl Sim {
         for v in &self.flow.pressure { h.u64(*v as u64) }
         // A sparse pool's other windows' flows.
         if let Some(e) = self.flow.edge.as_ref() { for o in &e.others { for v in &o.vel { for a in v { h.u64(*a as u64) } } for v in &o.pressure { h.u64(*v as u64) } } }
+        // The wind while it eases toward a new one (#36b); a box in its own
+        // wind hashes as before.
+        if let Some(n) = self.flow.wind_now.filter(|&n| n != self.flow.wind_mean) { for v in n { h.u64(v as u64) } }
         for (pos, rot, c) in self.bodies.cells() {
             for v in pos.iter().chain(rot.iter()) { h.u64(v.to_bits() as u64) }
             h.cell(c);

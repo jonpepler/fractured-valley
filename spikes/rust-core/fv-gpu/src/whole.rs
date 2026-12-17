@@ -119,7 +119,7 @@ impl GpuTick {
         let tb = if self.resident { 0 } else { sw };
         let fl = tb + tw;
         let fg = fl + 5 * nb;
-        self.pool.prepare_agg(w, flow, start);
+        self.pool.prepare_agg_tick(w, flow, start, &edited);
         let (items, out) = self.pool.tick_items(w, flow, max_steps, start, fl);
         self.rad.write_params(w, mask, Some(out));
         let mut back = Vec::new();
@@ -169,14 +169,15 @@ impl GpuTick {
         t.compute += waited;
         let t0 = Instant::now();
         self.pool.queue.submit([enc.finish()]);
-        let mut data = self.pool.read_words(fg + 5);
+        let mut data = self.pool.read_words(fg + 7);
         let mut rdata = map_words(&self.pool.device, self.rad.read_buffer(), rwords);
         t.compute += ms(t0);
         if self.profile { self.stage_ms[2] = ms(t1) }
-        self.last_words = fg + 5 + rwords;
-        if data[fg..fg + 4].iter().any(|&f| f != 0) {
-            // A fill hadn't stood still: the tick again, phase by phase,
-            // from the state it started from.
+        self.last_words = fg + 7 + rwords;
+        if data[fg..fg + 4].iter().any(|&f| f != 0) || self.pool.agg_stale(&data[fg + 5..fg + 7]) {
+            // A fill hadn't stood still, or the coarse correction was built
+            // for other open cells: the tick again, phase by phase, from the
+            // state it started from.
             self.reruns[0] += 1;
             if self.resident {
                 let mut enc = self.pool.device.create_command_encoder(&Default::default());
@@ -213,12 +214,13 @@ impl GpuTick {
             let again = self.rad.encode_read(&mut enc, mask, what, !self.resident);
             assert_eq!(again, rwords);
             self.pool.queue.submit([enc.finish()]);
-            data = self.pool.read_words(fg + 5);
+            data = self.pool.read_words(fg + 7);
             rdata = map_words(&self.pool.device, self.rad.read_buffer(), rwords);
             t.compute += ms(t0);
         }
         let t0 = Instant::now();
         self.pool.last_steps = data[fg + 4].max(1);
+        self.pool.agg_after_tick(flow, &data[fg + 5..fg + 7]);
         PoolDiffusion::unpack_flow(&data[fl..fg], flow);
         self.pool.add_tallies(w, &data[tb..tb + tw]);
         if !self.resident { self.unpack_cells(w, &data, 0) }

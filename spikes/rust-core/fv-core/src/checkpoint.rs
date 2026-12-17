@@ -12,7 +12,11 @@ use crate::substance::GASES;
 use crate::units::*;
 use crate::world::World;
 
-const MAGIC: &[u8; 4] = b"FVRA";
+const MAGIC: &[u8; 4] = b"FVRB";
+/// The version before (FVRA, FVS7): the same less the wind's ramp, read as
+/// a box in `wind_mean` itself (there was no ramp then).
+const MAGIC_OLD: &[u8; 4] = b"FVRA";
+const MAGIC_SPARSE_OLD: &[u8; 4] = b"FVS7";
 /// A world on the sparse pool ([`crate::levels`]): the same, plus the fine
 /// flow's window, the resident bricks' keys and the kept solids of the rest.
 /// The sparse pool's checkpoint, version 4 (a generated world's save, its
@@ -29,8 +33,11 @@ const MAGIC: &[u8; 4] = b"FVRA";
 /// not told from one lying in new matter. Version 7 (and FVRA): the
 /// sleeping pieces each sleeping piece leans on (`Asleep::leans`, in
 /// `BOD2`); FVS6 and FVR9 saves are refused, a piece in them resting on
-/// another not woken when that one goes.
-const MAGIC_SPARSE: &[u8; 4] = b"FVS7";
+/// another not woken when that one goes. Version 8 (and FVRB): the wind's
+/// average as the box's sides have it while it eases toward a new wind
+/// (`Flow::wind_now`, #36b); FVS7 and FVRA saves still read, their wind
+/// already where it was going.
+const MAGIC_SPARSE: &[u8; 4] = b"FVS8";
 
 fn put_cell(w: &mut W, c: &Cell) {
     w.u8(c.substance);
@@ -186,6 +193,7 @@ fn export_now(sim: &Sim) -> Vec<u8> {
     w.i64(sim.advect_steps);
     for v in sim.flow.wind_mean { w.i64(v) }
     for v in sim.flow.wind { w.i64(v) }
+    match sim.flow.wind_now { None => w.u8(0), Some(n) => { w.u8(1); for v in n { w.i64(v) } } }
     if sparse {
         // The window's flow: its size and place (the coarse flow beyond it is the levels').
         for v in [sim.flow.cx, sim.flow.cy, sim.flow.cz] { w.u64(v as u64) }
@@ -362,14 +370,15 @@ fn export_now(sim: &Sim) -> Vec<u8> {
 }
 
 pub fn import(bytes: &[u8]) -> Sim {
-    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS7 and FVRA only");
-    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS7 and FVRA only");
-    assert!(&bytes[..4] != b"FVS3" && &bytes[..4] != b"FVR6", "an FVS3 or FVR6 checkpoint (its flow from before issue #36's pressure units): this build reads FVS7 and FVRA only");
-    assert!(&bytes[..4] != b"FVS4" && &bytes[..4] != b"FVR7", "an FVS4 or FVR7 checkpoint (from before settled pieces' resting poses and the kept piece id): this build reads FVS7 and FVRA only");
-    assert!(&bytes[..4] != b"FVS5" && &bytes[..4] != b"FVR8", "an FVS5 or FVR8 checkpoint (from before matter new in cells pieces lie in was kept): this build reads FVS7 and FVRA only");
-    assert!(&bytes[..4] != b"FVS6" && &bytes[..4] != b"FVR9", "an FVS6 or FVR9 checkpoint (from before sleeping pieces kept what they lean on): this build reads FVS7 and FVRA only");
-    let sparse = &bytes[..4] == MAGIC_SPARSE;
-    assert!(sparse || &bytes[..4] == MAGIC, "not a checkpoint");
+    assert!(&bytes[..4] != b"FVS1", "an FVS1 checkpoint (a sparse pool from before generated worlds): this build reads FVS7, FVS8, FVRA and FVRB only");
+    assert!(&bytes[..4] != b"FVS2", "an FVS2 checkpoint (an edit log from before edit regions): this build reads FVS7, FVS8, FVRA and FVRB only");
+    assert!(&bytes[..4] != b"FVS3" && &bytes[..4] != b"FVR6", "an FVS3 or FVR6 checkpoint (its flow from before issue #36's pressure units): this build reads FVS7, FVS8, FVRA and FVRB only");
+    assert!(&bytes[..4] != b"FVS4" && &bytes[..4] != b"FVR7", "an FVS4 or FVR7 checkpoint (from before settled pieces' resting poses and the kept piece id): this build reads FVS7, FVS8, FVRA and FVRB only");
+    assert!(&bytes[..4] != b"FVS5" && &bytes[..4] != b"FVR8", "an FVS5 or FVR8 checkpoint (from before matter new in cells pieces lie in was kept): this build reads FVS7, FVS8, FVRA and FVRB only");
+    assert!(&bytes[..4] != b"FVS6" && &bytes[..4] != b"FVR9", "an FVS6 or FVR9 checkpoint (from before sleeping pieces kept what they lean on): this build reads FVS7, FVS8, FVRA and FVRB only");
+    let old = &bytes[..4] == MAGIC_OLD || &bytes[..4] == MAGIC_SPARSE_OLD;
+    let sparse = &bytes[..4] == MAGIC_SPARSE || &bytes[..4] == MAGIC_SPARSE_OLD;
+    assert!(sparse || &bytes[..4] == MAGIC || old, "not a checkpoint");
     let mut r = R(bytes, 4);
     let (nx, ny, nz) = (r.u64() as usize, r.u64() as usize, r.u64() as usize);
     let seed = r.u64();
@@ -382,6 +391,7 @@ pub fn import(bytes: &[u8]) -> Sim {
     let mut flow = Flow::new(&world);
     flow.wind_mean = [r.i64(), r.i64()];
     flow.wind = [r.i64(), r.i64()];
+    flow.wind_now = if old || r.u8() == 0 { None } else { Some([r.i64(), r.i64()]) };
     if sparse {
         let (cx, cy, cz) = (r.u64() as usize, r.u64() as usize, r.u64() as usize);
         let origin = [r.i64(), r.i64(), r.i64()];
@@ -490,7 +500,7 @@ pub fn import(bytes: &[u8]) -> Sim {
             let wind = [r.i64(), r.i64()];
             let vel = (0..cx * cy * cz).map(|_| [r.i64() as i32, r.i64() as i32, r.i64() as i32]).collect();
             let pressure = (0..cx * cy * cz).map(|_| r.i64()).collect();
-            let o = Flow { cx, cy, cz, vel, pressure, wind, wind_mean: flow.wind_mean, edge: Some(Box::new(edge)), exposure: Default::default(), agg: Default::default() };
+            let o = Flow { cx, cy, cz, vel, pressure, wind, wind_mean: flow.wind_mean, wind_now: flow.wind_now, edge: Some(Box::new(edge)), exposure: Default::default(), agg: Default::default() };
             // (Its light covers its window: the core of a split window's flow.)
             let cells = match core { Some([a, b]) => (0..3).map(|k| (b[k] - a[k]) as usize).product(), None => cx * cy * cz * crate::flow::FR.pow(3) };
             let bricks = cells / crate::world::BRICK_CELLS;

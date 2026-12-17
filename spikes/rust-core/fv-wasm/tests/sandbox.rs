@@ -108,4 +108,6 @@ fn golden_session_hash_with_or_without_timing() {
     let (hashes, _) = session(80);
     assert_eq!(hashes.last().unwrap(), GOLDEN, "timing {}", cfg!(feature = "phase-timing"));
 }
-const GOLDEN: &str = "df34b6d354330fac";
+/// (Re-pinned for issue #55: a partly open block's imbalance leaves through
+/// all its open inner faces, so the air differs.)
+const GOLDEN: &str = "d321f070e6775e7e";
