@@ -251,7 +251,7 @@ pub struct Params {
     /// the gas temperature in mK. Zero: exact.
     pub tol: Fields,
     /// Sparse pool: split a window whose resident bricks fill less than
-    /// this percentage of its box into smaller boxes (0: never; see
+    /// this percentage of its box into smaller boxes (0: never, the default is 50; see
     /// "Split windows" below).
     pub split: u32,
 }
@@ -277,7 +277,7 @@ pub struct Params {
 pub const DEFAULT_TOL: Fields = [25, 82, 1, 1, 1, 1, 1, 1];
 
 impl Default for Params {
-    fn default() -> Params { Params { reflux: true, regrid_every: 2, keep: 3, buffer: 1, tags: Tags::default(), fixed: None, order: Order::Canonical, sparse: false, ring: 1, tol: DEFAULT_TOL, split: 0 } }
+    fn default() -> Params { Params { reflux: true, regrid_every: 2, keep: 3, buffer: 1, tags: Tags::default(), fixed: None, order: Order::Canonical, sparse: false, ring: 1, tol: DEFAULT_TOL, split: 50 } }
 }
 
 /// One face between a refined cell and a ghost, seen from the refined
