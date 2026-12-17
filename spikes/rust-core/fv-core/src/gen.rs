@@ -1559,8 +1559,14 @@ fn parse_index(bytes: &[u8]) -> Result<BTreeMap<RKey, Entry>, StoreError> {
     Ok(index)
 }
 
+/// Flushes the directory's entries (renames and removals) to disk. Windows
+/// can't open a directory as a file (Access is denied) and has no such
+/// flush: NTFS journals renames itself, so there it does nothing.
 fn sync_dir(dir: &std::path::Path) -> Result<(), StoreError> {
-    std::fs::File::open(dir).and_then(|f| f.sync_all()).map_err(io_err(dir))
+    #[cfg(windows)]
+    { let _ = dir; Ok(()) }
+    #[cfg(not(windows))]
+    { std::fs::File::open(dir).and_then(|f| f.sync_all()).map_err(io_err(dir)) }
 }
 
 /// Writes `bytes` to `dir/name` whole or not at all: a temporary file,
