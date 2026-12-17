@@ -643,7 +643,7 @@ impl Ground {
             let in_lake = lake.is_some_and(|l| {
                 let sl = size_log(l.k as usize);
                 let (lx, ly) = ((l.i << sl) + (1i64 << sl) / 2, (l.j << sl) + (1i64 << sl) / 2);
-                let rad = if l.terminal { (1i64 << sl) * 12 / 100 } else { (1i64 << sl) * 35 / 100 } * 115 / 100;
+                let rad = lake_rad(seed, self.plan.period(), l.k as usize, l.i, l.j, l.terminal, qx - lx, qy - ly) * 115 / 100;
                 let (dx, dy) = ((qx - lx) as i128, (qy - ly) as i128);
                 dx * dx + dy * dy < (rad as i128) * (rad as i128) && czp > l.water + 1_000
             });

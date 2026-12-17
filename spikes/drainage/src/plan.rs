@@ -68,6 +68,7 @@ const S_CLOSED: u64 = 0x636c_6f73;
 const S_EXIT: u64 = 0x6578_6974;
 const S_W: u64 = 0x7765_6967;
 const S_LAKE: u64 = 0x6c61_6b65;
+const S_LAKE_R: u64 = 0x6c61_6b72;
 const S_PDOWN: u64 = 0x7064_6f77;
 const S_JIT: u64 = 0x6a69_7474;
 const S_UP: u64 = 0x7570_6c69;
@@ -209,6 +210,38 @@ pub fn jit_noise_p(seed: u64, x: i64, y: i64, l: u32, per: i64) -> (i64, i64) {
     (blend(54), blend(44))
 }
 
+/// A lake bowl's radius in the direction (dx, dy) from its cell's middle:
+/// 0.35 of the cell (0.12 for a closed basin's terminal lake), times
+/// 0.78 + Σ a_n cos(nθ + φ_n) over n = 2..5, amplitudes and phases seeded per
+/// lake (at most 0.16 together), so shores are irregular, not circles, and
+/// owe nothing to any lattice (value noise sampled on the rim made rounded
+/// squares). 0.62–0.94 of the round radius: never past it, so the lake's own
+/// cell (whose nodes alone are lowered) doesn't clip the shore straight.
+/// Integers: cos nθ, sin nθ by the angle-addition recurrence from dx/d, dy/d.
+pub fn lake_rad(seed: u64, per: i64, lk: usize, li: i64, lj: i64, terminal: bool, dx: i64, dy: i64) -> i64 {
+    let _ = per;
+    let sl = size_log(lk);
+    let r = if terminal { (1i64 << sl) * 12 / 100 } else { (1i64 << sl) * 35 / 100 };
+    if OLD_ROUTING { return r }
+    let d = isqrt(((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128)) as u128) as i64;
+    if d == 0 { return r }
+    let (c1, s1) = ((dx as i128 * 1024 / d as i128) as i64, (dy as i128 * 1024 / d as i128) as i64);
+    let h = hash(seed ^ S_LAKE_R, lk as u64, li as u64, lj as u64);
+    // Total amplitude 0.16 (×1024 = 164), split 5:4:3:2 over n = 2..5, each
+    // scaled by a seeded 50–100 %.
+    let (mut cn, mut sn) = (c1, s1);
+    let mut f = 0i64;
+    for n in 2..=5u32 {
+        (cn, sn) = ((cn * c1 - sn * s1) / 1024, (sn * c1 + cn * s1) / 1024);
+        let hb = h >> (16 * (n - 2));
+        let ph = (hb & 1023) as i64;
+        let amp = [0, 0, 59, 47, 35, 23][n as usize] * (512 + ((hb >> 10) & 511) as i64) / 1024;
+        let (cp, sp) = (sin1024(ph + 256), sin1024(ph));
+        f += amp * ((cp * cn - sp * sn) / 1024) / 1024;
+    }
+    r * (799 + f) / 1024
+}
+
 /// Squared distance (cells²) from a point to a segment.
 fn seg_dist2(px: i64, py: i64, ax: i64, ay: i64, bx: i64, by: i64) -> i128 {
     let (vx, vy) = ((bx - ax) as i128, (by - ay) as i128);
@@ -279,6 +312,21 @@ const RIDGE_E_K: usize = 3;
 /// this share (per cent) of their own parent's (0: never), from level MOVE_K.
 const MOVE_PCT: i64 = 80;
 const MOVE_K: usize = 1;
+/// Whether edge children may also move across edges a river crosses (the
+/// exit and inflow children, which carry it, never move).
+const MOVE_FLOW: bool = false;
+/// A lake's hillside fade spans at least this many cells of each level.
+const FADE_CELLS: i64 = 3;
+/// Big rivers' valleys (see `build_block`), OFF (`VALE_ACC` = never): they soften
+/// the hard banks, but at 1.64 km and 409.6 m the step across cells' edges at
+/// 409.6 m reached 1.26, and at 1.64 km alone their flat floors held a shallow
+/// hollow that spilled beyond the tile margin on seed 2 (test 3). At level VALE_K,
+/// courses draining
+/// VALE_ACC fine cells or more, a rise of VALE_PPM out to VALE_R (cells of 10 cm).
+const VALE_K: usize = 3;
+const VALE_ACC: u64 = u64::MAX; // on: 1 << 16
+const VALE_PPM: i64 = 30_000;
+const VALE_R: i64 = 20_000;
 /// River points: the share of their offset (per cent) that is a wave along
 /// their column or row (see `cell_pt`), the rest seeded jitter.
 const WAVE_PCT: i64 = 90;
@@ -998,7 +1046,21 @@ impl Plan {
         }
         if cands.is_empty() { return p }
         let pc = self.cell(k - 1, p.0, p.1);
-        let still = |x: &Cell| x.sea || x.down >= 8 || x.closed || x.lake_h > 0 || x.lake.is_some();
+        // A lake's own cell and closed basins stay whole. Cells inside a
+        // lake's cell move like any other where c lies clear of the water
+        // (beyond the widest ring by one cell of this level): else the divide
+        // beside them stayed on their straight edge, a wall along the lake's
+        // inflows. Under the ring they stay, or the bowl (lowered only in the
+        // lake's cells) clipped the shore straight along the moved cells.
+        let near_water = |x: &Cell| x.lake.is_some_and(|l| {
+            let (sl, cl) = (size_log(l.k as usize), size_log(k));
+            let per = self.period();
+            let wrapd = |d: i64| if per > 0 { let d = d.rem_euclid(per); if d > per / 2 { d - per } else { d } } else { d };
+            let (dx, dy) = (wrapd((c.0 << cl) + (1i64 << cl) / 2 - (l.i << sl) - (1i64 << sl) / 2) as i128, wrapd((c.1 << cl) + (1i64 << cl) / 2 - (l.j << sl) - (1i64 << sl) / 2) as i128);
+            let r = (if l.terminal { (1i64 << sl) * 12 / 100 } else { (1i64 << sl) * 35 / 100 } * 115 / 100 + (1i64 << cl)) as i128;
+            dx * dx + dy * dy < r * r
+        });
+        let still = |x: &Cell| x.sea || x.down >= 8 || x.closed || x.lake_h > 0 || near_water(x);
         if still(&pc) { return p }
         // Exit and inflow children stay (their pairs are worked out from the
         // geometric children, on both sides).
@@ -1010,7 +1072,7 @@ impl Plan {
             let qc = self.cell(k - 1, q.0, q.1);
             if still(&qc) { continue }
             let q_to_p = (self.canon(k - 1, q.0 + DX[qc.down as usize]), self.canon(k - 1, q.1 + DY[qc.down as usize])) == p;
-            if t == q || q_to_p { continue }
+            if !MOVE_FLOW && (t == q || q_to_p) { continue }
             let dq = self.course_dist(k, q, c);
             if dq as i128 * 100 >= dp as i128 * MOVE_PCT as i128 { continue }
             if best.map_or(true, |b| dq < b.1) { best = Some((q, dq)) }
@@ -1386,20 +1448,30 @@ impl Plan {
         // The lakes whose bowls may lie here (this cell's and its neighbours',
         // a closed basin's, or an ancestor's): their beds and shores keep the
         // parent's surface, the
-        // hillside fading in from its bowl's edge to 1.25 times that, inside
-        // the lake's cell (lifted
+        // hillside fading in from its bowl's edge to twice that (lifted
         // hillsides made islands and dents along the shore).
         let lake_of = |c: &Cell, i: i64, j: i64| if c.lake_h > 0 { Some((k - 1, self.canon(k - 1, i), self.canon(k - 1, j), false)) } else if c.closed { Some((0, self.canon(0, i), self.canon(0, j), true)) } else { c.lake.map(|l| (l.k as usize, l.i, l.j, l.terminal)) };
+        // Found from the lakes' own levels (partitions' closed basins, 6.55
+        // km and 1.64 km lakes): the 3 × 3 cells round this cell's ancestor
+        // there, so every block near a lake sees it, however deep, and the
+        // fade carries on across cells' edges.
+        let _ = &lake_of;
         let mut bowls: Vec<(usize, i64, i64, bool)> = Vec::new();
-        if newrel { for b in -1..=1i64 { for a in -1..=1i64 {
-            let q = if (a, b) == (0, 0) { p } else { self.cell(k - 1, pi + a, pj + b) };
-            if q.sea { continue }
-            if let Some(l) = lake_of(&q, pi + a, pj + b) { if !bowls.contains(&l) { bowls.push(l) } }
-        }}}
-        let bowls: Vec<(i64, i64, i64)> = bowls.into_iter().map(|(lk, li, lj, term)| {
+        if newrel { for lk in [0usize, 2, 3] {
+            if lk > k - 1 { continue }
+            let (ai, aj) = self.ancestor(k - 1, pi, pj, lk);
+            for b in -1..=1i64 { for a in -1..=1i64 {
+                let (qi, qj) = (self.canon(lk, ai + a), self.canon(lk, aj + b));
+                let q = self.cell(lk, qi, qj);
+                if q.sea { continue }
+                let l = if lk == 0 { if q.closed { Some((0, qi, qj, true)) } else { None } } else if q.lake_h > 0 { Some((lk, qi, qj, false)) } else { None };
+                if let Some(l) = l { if !bowls.contains(&l) { bowls.push(l) } }
+            }}
+        }}
+        let bowls: Vec<(i64, i64, i64, usize, i64, i64, bool)> = bowls.into_iter().map(|(lk, li, lj, term)| {
             let sl = size_log(lk);
             let r = if term { (1i64 << sl) * 12 / 100 } else { (1i64 << sl) * 35 / 100 } * 115 / 100;
-            ((li << sl) + (1i64 << sl) / 2, (lj << sl) + (1i64 << sl) / 2, r)
+            ((li << sl) + (1i64 << sl) / 2, (lj << sl) + (1i64 << sl) / 2, r, lk, li, lj, term)
         }).collect();
         // Only the parents the B-spline reaches from the children (and the
         // points half a child beyond them) are read: the outer ring only
@@ -1422,6 +1494,17 @@ impl Plan {
             if da < lo.0 - 1 || da > hi.0 + 1 || db < lo.1 - 1 || db > hi.1 + 1 { return 0 }
             let c = self.cell(k - 1, pi + da, pj + db);
             if c.sea { 0 } else { c.level }
+        }));
+        // For the children's lift only: a higher lake cell beside this one is
+        // a plateau at its level right to its edge (its sill holds the water),
+        // so the surface here reaches that level at the edge (the lake's level
+        // mirrored), and falls away inside this cell instead of in a step.
+        let plift: [[i64; 5]; 5] = core::array::from_fn(|b| core::array::from_fn(|a| {
+            let (da, db) = (a as i64 - 2, b as i64 - 2);
+            let v = psurf[b][a];
+            if OLD_ROUTING || p.sea || (da, db) == (0, 0) || da.abs() > 1 || db.abs() > 1 { return v }
+            let c = self.cell(k - 1, pi + da, pj + db);
+            if c.sea || c.lake_h == 0 || c.level <= p.level { v } else { 2 * c.level - p.level }
         }));
         // Where a river crosses from parent `up` into `dn` (a child pair, the
         // crossing at (x, y)): the parents' smooth surface there, kept
@@ -1514,6 +1597,7 @@ impl Plan {
         // cell it drains into. For the hillsides' rise, below.
         let hill = drop_mm(k, 1u64 << (2 * (5 - k as u32))) * match k { 1 => HILL_PCT_1, 2 => HILL_PCT_2, _ => HILL_PCT } / 100;
         let mut vcurves: Vec<[(i64, i64); 9]> = Vec::new();
+        let mut vinfo: Vec<(u64, i64, i64, i64)> = Vec::new();
         if newrel {
             for b in -VC_R..=VC_R { for a in -VC_R..=VC_R {
                 let (qi, qj) = (pi + a, pj + b);
@@ -1521,6 +1605,21 @@ impl Plan {
                 // Cached for the canonical cell; moved next to this one.
                 let (ox, oy) = ((qi - ci) << size_log(k - 1), (qj - cj) << size_log(k - 1));
                 for cv in self.course_curves(k - 1, ci, cj).iter() { vcurves.push(core::array::from_fn(|t| (cv[t].0 + ox, cv[t].1 + oy))) }
+                // Each curve's catchment and levels (start, middle, end), in
+                // the order `course_curves` gives them: one per inflow, or one.
+                let q = self.cell(k - 1, ci, cj);
+                if !q.sea && q.down < 8 {
+                    let dn = self.cell(k - 1, ci + DX[q.down as usize], cj + DY[q.down as usize]);
+                    let z1 = if dn.sea { q.level.min(SHORE) } else { (q.level + dn.level) / 2 };
+                    let mut any = false;
+                    for d in 0..8usize {
+                        let u = self.cell(k - 1, ci + DX[d], cj + DY[d]);
+                        if u.sea || u.down as usize != (d ^ 1) { continue }
+                        any = true;
+                        vinfo.push((q.acc, (u.level + q.level) / 2, q.level, z1));
+                    }
+                    if !any { vinfo.push((q.acc, q.level, q.level, z1)) }
+                }
             }}
         }
         let vbox: Vec<(i64, i64, i64, i64)> = vcurves.iter().map(|cv| cv.iter().fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)))).collect();
@@ -1546,7 +1645,7 @@ impl Plan {
             while let Some(c) = q.pop_front() { for d in 0..4 { if let Some(m) = sibs[c][d] { if edist[m] > edist[c] + 1 { edist[m] = edist[c] + 1; q.push_back(m) } } } }
         }
         let gsurf: Vec<i64> = (0..n).map(|c| {
-            let lift = self.parent_surface(k, kids[c], &psurf, pi, pj);
+            let lift = self.parent_surface(k, kids[c], &plift, pi, pj);
             if !newrel { return lift }
             let (cx, cy) = centre(c);
             let up = uplift_pct(seed, cx, cy, self.period());
@@ -1562,19 +1661,51 @@ impl Plan {
             let f = f * f * (3072 - 2 * f) >> 20;
             // Faded out over a lake's bowl and shore.
             let mut f = f;
-            for &(lx, ly, r) in &bowls {
+            for &(lx, ly, r, lk, li, lj, term) in &bowls {
                 let per = self.period();
                 let wrapd = |d: i64| if per > 0 { let d = d.rem_euclid(per); if d > per / 2 { d - per } else { d } } else { d };
                 let (dx, dy) = (wrapd(cx - lx) as i128, wrapd(cy - ly) as i128);
                 let dl = isqrt((dx * dx + dy * dy) as u128) as i64;
-                let g = (dl - r).clamp(0, r / 4) * 1024 / (r / 4).max(1);
+                // From one cell (of this level) beyond the water's own irregular
+                // ring, as the ground draws it (a cell centred just past the ring
+                // lifted water out of its whole footprint, clipping the shore
+                // straight along cells' edges), over at least FADE_CELLS children: a round bowl wider than
+                // the water left a flat dry ring round it, and a fade narrower
+                // than two cells a step between them.
+                let rs = lake_rad(seed, per, lk, li, lj, term, dx as i64, dy as i64) * 115 / 100 + (1i64 << size_log(k));
+                let fw = r.max((1i64 << size_log(k)) * FADE_CELLS);
+                let g = (dl - rs).clamp(0, fw) * 1024 / fw.max(1);
                 f = f * (g * g * (3072 - 2 * g) >> 20) / 1024;
             }
             // The divide's ridge: whole on the edge's children, half one step in.
             let e = (edist[c].min(RIDGE_E_W) * 1024 / RIDGE_E_W) as i64;
             let ridge = 1024 - (e * e * (3072 - 2 * e) >> 20);
             let ridge = if bowls.is_empty() { ridge } else { ridge * f.min(1024) / 1024 };
-            lift + hill * up / 100 * f / 1024 + hill * up / 100 * RIDGE_E_PCT / 100 * ridge / 1024
+            let g = lift + hill * up / 100 * f / 1024 + hill * up / 100 * RIDGE_E_PCT / 100 * ridge / 1024;
+            // Valleys of big rivers: near a course draining VALE_ACC or more,
+            // the ground the children follow is no higher than the river's
+            // level there plus VALE_PPM of the distance (out to VALE_R), so
+            // plains and hills dip toward big rivers instead of standing
+            // over them in a hard bank.
+            if k != VALE_K || vinfo.len() != vcurves.len() { return g }
+            let mut g = g;
+            for ((cv, bb), &(acc, z0, zm, z1)) in vcurves.iter().zip(&vbox).zip(&vinfo) {
+                if acc < VALE_ACC { continue }
+                // Within what every block sees (its 3 × 3 parents' courses,
+                // children moved up to one cell), so the floor is the same on
+                // both sides of a cell's edge.
+                let r = VALE_R.min((1i64 << size_log(k - 1)) - 2 * (1i64 << size_log(k)));
+                if cx < bb.0 - r || cx > bb.2 + r || cy < bb.1 - r || cy > bb.3 + r { continue }
+                for t in 0..8usize {
+                    let d2 = seg_dist2(cx, cy, cv[t].0, cv[t].1, cv[t + 1].0, cv[t + 1].1);
+                    if d2 >= (r as i128) * (r as i128) { continue }
+                    let d = isqrt(d2 as u128) as i64;
+                    let tt = 2 * t as i64 + 1; // 1..15 of 16
+                    let z = if tt <= 8 { z0 + (zm - z0) * tt / 8 } else { zm + (z1 - zm) * (tt - 8) / 8 };
+                    g = g.min(z + d * MM * VALE_PPM / 1_000_000);
+                }
+            }
+            g
         }).collect();
         let per = self.period();
         let step_cost = |c: usize, m: usize, d: u8| -> u64 {
@@ -1628,6 +1759,8 @@ impl Plan {
         for &c in &order { if !root[c] { let m = sib_down(c, &down); acc[m] += acc[c] } }
         // Caps from inflows: a linear share of each inflow's height above its root.
         // The parent level's node levels around this parent (sea: 0), for the lift.
+        // The lake this cell's children lie in, with its water (for the shore).
+        let shore = if p.lake_h > 0 { Some((k - 1, pi, pj, false, p.level + p.lake_h - carve_mm(p.acc))) } else if p.closed { Some((0, pi, pj, true, p.level)) } else { p.lake.map(|l| (l.k as usize, l.i, l.j, l.terminal, l.water)) };
         let mut capmin = vec![i64::MAX; n];
         for &(e, lu, _) in &inflows {
             let r = rootof(e, &down);
@@ -1650,6 +1783,16 @@ impl Plan {
             // parents' nodes), so neighbouring basins meet at a divide instead
             // of a cliff; never below the step down, never above the caps.
             let lift = gsurf[c];
+            // In a lake's cell, ground outside its water ring stands above the
+            // water, so the shore is the ring's irregular outline, not the
+            // cell's straight edge (low ground there flooded out to it).
+            let lift = match shore { Some((lk, li, lj, term, water)) if newrel => {
+                let sl = size_log(lk);
+                let (cx, cy) = centre(c);
+                let (dx, dy) = (cx - ((li << sl) + (1i64 << sl) / 2), cy - ((lj << sl) + (1i64 << sl) / 2));
+                let rr = lake_rad(seed, self.period(), lk, li, lj, term, dx, dy) * 115 / 100 + (1i64 << size_log(k)) / 2;
+                if (dx as i128) * (dx as i128) + (dy as i128) * (dy as i128) > (rr as i128) * (rr as i128) { lift.max(water + 1_000) } else { lift }
+            } _ => lift };
             level[c] = (level[m] + drop_mm(k, acc[c]) * up / 100 / if newrel { DROP_DIV } else { 1 }).max(lift).min(capmin[c]);
         }
         // Lakes (levels 2–4), never nested, never by the sea or in a closed basin.
@@ -1724,7 +1867,8 @@ impl Plan {
                 let (nx, ny) = (i * FINE + FINE / 2, j * FINE + FINE / 2);
                 let (dx, dy) = (nx - lx, ny - ly);
                 let r2 = (dx * dx + dy * dy) as i128;
-                let (rad, depth) = if l.terminal { ((1i64 << sl) * 12 / 100, 30_000) } else { ((1i64 << sl) * 35 / 100, [0, 0, 20_000, 10_000, 5_000, 0][l.k as usize]) };
+                let depth = if l.terminal { 30_000 } else { [0, 0, 20_000, 10_000, 5_000, 0][l.k as usize] };
+                let rad = lake_rad(self.cfg.seed, self.period(), l.k as usize, l.i, l.j, l.terminal, dx, dy);
                 let rr = (rad as i128) * (rad as i128);
                 if r2 < rr {
                     let bowl = l.water - 100 - (depth as i128 * (rr - r2) / rr) as i64;
