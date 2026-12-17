@@ -23,11 +23,16 @@ async function shot(page) {
   await page.waitForTimeout(500)
   const n = await page.evaluate(() => window.sandbox.drawn ?? 0)
   await page.evaluate(() => window.sandbox.requestDraw())
+  const t1 = Date.now()
   await page.waitForFunction(n => (window.sandbox.drawn ?? 0) > n, n, { timeout: 120_000, polling: 50 })
+  const t2 = Date.now()
+  const drawMs = await page.evaluate(() => window.sandbox.lastDrawMs)
   await page.waitForTimeout(500)
+  const t3 = Date.now()
   const png = await page.locator('#screen').screenshot({ timeout: 120_000 })
+  const t4 = Date.now()
   await page.evaluate(() => window.sandbox.setManualFrames(false))
-  console.log(`  screenshot: a frame drawn and taken in ${Date.now() - t0} ms`)
+  console.log(`  screenshot: a frame drawn and taken in ${t4 - t0} ms (wait for frame ${t2 - t1} ms, page's draw ${Math.round(drawMs)} ms, screenshot ${t4 - t3} ms)`)
   return png
 }
 
