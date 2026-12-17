@@ -6,86 +6,224 @@
 //! Everything about the world is fv-core's: this file builds the box,
 //! holds a tool's edit until its brick is at 10 cm (a `Put` on a coarse
 //! brick is refused and asks for the brick to be refined), and makes the
-//! view: 10 cm cells for refined bricks, and one 40 cm block for each
-//! eighth of the other bricks, summarised from their cells.
+//! view.
+//!
+//! **Levels don't show.** The solid world is 10 cm everywhere (a coarse
+//! brick keeps its solids cell by cell; a brick that isn't resident is what
+//! the generator says, plus edits), so the view draws it at 10 cm
+//! everywhere: the refined bricks from the simulation each tick, the rest
+//! from their cells here, kept per brick. How fine the view draws follows
+//! the zoom, never the simulation ([`Valley::set_detail`]): 10 cm, or
+//! 40 cm blocks summarised from the cells (refined bricks too) once a
+//! 10 cm cell is too small to see.
+//!
+//! **Light for the quiet land.** The simulation lights only its refined
+//! bricks at 10 cm. The rest is lit here, view only, by [`QuietLight`]:
+//! the same sun and sky (direction, strength, colour), on the cell's faces
+//! that see the sun, through whatever stands in the way toward the sun
+//! (traced cell by cell: a solid stops it, grass and leaves let some
+//! through), plus the sky it sees. Its constants are fitted to what the
+//! simulation gives the same cells at 10 cm (example `valley_light`, test
+//! `quiet_light_matches_the_simulation`). A refined cell the simulation's
+//! light never reached gets it too.
 //!
 //! The view costs what changes, not what the box holds:
-//! - a brick's looks change only when its level does (a coarse brick's
-//!   solids are frozen, a non-resident one is the generator's plus edits,
-//!   which only a refined brick makes), and only bricks resident now or
-//!   last frame can change level;
-//! - each brick keeps its own drawn blocks, re-drawn with its neighbours
-//!   and the bricks below it when it changes;
-//! - a column is summarised the first time it's wanted, nearest the
-//!   camera's focus first, a time budget a frame, so a big valley's first
-//!   frame is quick and the rest fills in; only the layers the generator
-//!   says aren't uniform stone or air (`Generator::column_span`) are
-//!   generated;
-//! - the screen gets only the changed bricks' blocks.
+//! - a quiet brick is drawn again only when it, a neighbour, or what's
+//!   above it or between it and the sun changes: its level, or a refined
+//!   brick's solids (checked each view by a signature);
+//! - each brick keeps its own drawn cells;
+//! - columns are worked through nearest the camera's focus first, within a
+//!   time budget a frame, so a big valley's first frame is quick and the
+//!   rest fills in; only the layers the generator says aren't uniform
+//!   stone or air (`Generator::column_span`) are generated;
+//! - the screen gets only the changed bricks.
 
-use fv_core::cell::Cell;
+use fv_core::cell::{Cell, CHAR, MINERAL, VOLATILE};
 use fv_core::gen::{Edits, Generator, Params as GenParams};
 use fv_core::rad::Sky;
 use fv_core::sim::{Command, Sim};
-use fv_core::substance::NONE;
-use fv_core::view::{cell_view, View, ViewCell, AIR, POROUS, SOLID};
+use fv_core::substance::{Substance, GRASS, LEAVES, NONE, STONE, WOOD};
+use fv_core::substance::Gas;
+use fv_core::view::{cell_view, Haze, View, ViewCell, AIR, POROUS, SOLID};
 use fv_core::world::{World, B, BRICK_CELLS};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
-/// Cells on a side of a drawn block: 40 cm, the coarse level's cell.
+/// Cells on a side of a coarse drawn block: 40 cm, the coarse level's cell.
 pub const BLOCK: usize = 4;
 /// A brick's level, as the view reports it (room for coarser levels).
 pub const LEVEL_NONE: u8 = 0;
 pub const LEVEL_40CM: u8 = 1;
 pub const LEVEL_10CM: u8 = 2;
+/// How fine the view draws: cells on a side of what it draws.
+pub const DETAIL_10CM: u8 = 1;
+pub const DETAIL_40CM: u8 = BLOCK as u8;
+
+/// [`Drawn::faces`], in the world's frame (the screen turns them): which
+/// sides are open (not against an opaque cell), which of the four cells
+/// beside the one above are opaque (for the top's shading), porous, wet
+/// (open water on its top), open to the sky.
+pub const OPEN_PX: u16 = 1;
+pub const OPEN_NX: u16 = 2;
+pub const OPEN_PY: u16 = 4;
+pub const OPEN_NY: u16 = 8;
+pub const OPEN_PZ: u16 = 16;
+pub const ABOVE_NX: u16 = 32;
+pub const ABOVE_PX: u16 = 64;
+pub const ABOVE_NY: u16 = 128;
+pub const ABOVE_PY: u16 = 256;
+pub const IS_POROUS: u16 = 512;
+pub const IS_WET: u16 = 1024;
+pub const SKY: u16 = 2048;
 
 /// What a 40 cm block looks like: nothing, or a kind and substance
 /// (`water` for open water, a substance id past the table's).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub struct Look { pub kind: u8, pub substance: u8 }
 
-/// A brick whose column hasn't been summarised yet.
+/// A brick whose column hasn't been worked through yet.
 const UNKNOWN: u8 = u8::MAX;
 
-/// One drawn 40 cm block: which eighth of its brick (x fastest), how it
-/// looks, its brick's level, and whether it's open to the sky.
+/// One drawn cell (10 cm: `l` its index in its brick) or block (40 cm:
+/// `l` which eighth of its brick, x fastest): its faces ([`OPEN_PX`] …),
+/// substance, how charred and how much is left (as [`ViewCell`]), the light
+/// on it ([`light_q`]) and the open water on its top (tenths of a mm).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Drawn { pub q: u8, pub look: Look, pub level: u8, pub sky: bool }
+pub struct Drawn { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub light: [u16; 3], pub water: u16 }
+
+/// Light (W/m²) to 16 bits: 2048 steps a doubling from 1/1024 W/m² (0:
+/// none), so a drawn cell's light compares exactly.
+pub fn light_q(v: f32) -> u16 { if v <= 1.0 / 1024.0 { 0 } else { ((v.log2() + 10.0) * 2048.0).round().clamp(1.0, 65535.0) as u16 } }
+/// [`light_q`]'s inverse.
+pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 2048.0 - 10.0).exp2() } }
+
+/// The view's light for cells the simulation doesn't light at 10 cm (view
+/// only), from the same [`Sky`]: the sun (its visible bands, as fv-core
+/// splits sunlight) on the faces that see it, the sky's diffuse light (as
+/// fv-core splits it: red 15 %, green 17 %, blue 23 %), and a floor for
+/// light bounced from round about. Constants fitted to the simulation's
+/// light on the same cells (see the module notes).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct QuietLight {
+    /// Sunlight on a face square to it, W/m² per visible band.
+    pub sun: [f32; 3],
+    /// The direction toward the sun (unit).
+    pub to_sun: [f32; 3],
+    /// Skylight on an open flat face, W/m² per band.
+    pub sky: [f32; 3],
+}
+
+/// Share of the sky's light an open top catches (the rest of the sky's
+/// light fv-core sends lands elsewhere: sides, the air, below the grass).
+const SKY_OPEN: f32 = 0.15;
+/// Light bounced round about, as a share of the sun's (each band).
+const BOUNCE: f32 = 0.012;
+
+impl QuietLight {
+    pub fn of(sky: &Sky) -> QuietLight {
+        let shares = fv_core::tables::tables().bands[5_778].map(|f| f as f64 / (1u64 << 32) as f64);
+        // The light's colour as it arrives (fitted: what bounces off the
+        // grass and leaves greens it a little).
+        let tint = [1.0, 1.1, 0.91];
+        let sun = [1, 2, 3].map(|b| (sky.sun_w_m2 as f64 * shares[b] * tint[b - 1]) as f32);
+        let to_sun = sky.sun_dir.map(|v| -(v as f32) / 65536.0);
+        let s = sky.sky_w_m2 as f32;
+        QuietLight { sun, to_sun, sky: [0.15 * s, 0.17 * s, 0.23 * s] }
+    }
+
+    /// The light on a cell: `sun_cos` the sum over its open faces of how
+    /// square each is to the sun, `sun_through` the share of sunlight that
+    /// gets to it, `sky_through` the share of the sky above it it sees,
+    /// `catch` how much of what arrives a cell of its substance catches.
+    pub fn light(&self, sun_cos: f32, sun_through: f32, sky_through: f32, catch: f32) -> [f32; 3] {
+        [0, 1, 2].map(|b| catch * (self.sun[b] * (sun_cos * sun_through + BOUNCE) + self.sky[b] * SKY_OPEN * sky_through))
+    }
+}
+
+/// How much light gets through a cell of porous `substance` (grass, leaves).
+fn porous_through(substance: u8) -> f32 { match substance { GRASS => 0.6, LEAVES => 0.78, _ => 0.7 } }
+/// How much of the light arriving a cell of `substance` catches (leaves
+/// fill a cell sparsely).
+fn catch_of(substance: u8, porous: bool) -> f32 { if porous && substance == LEAVES { 0.6 } else { 1.0 } }
+
+/// How charred a cell is and how much of its solid is left, 0 … 255 (as
+/// fv-core's view has them).
+fn char_left(c: &Cell, subs: &[Substance]) -> (u8, u8) {
+    let s = &subs[c.substance as usize];
+    let full_volatile = s.full_mass.0 * s.composition[VOLATILE] / 1000;
+    let char = if full_volatile > 0 { (255 - c.solid[VOLATILE].0 * 255 / full_volatile).clamp(0, 255) as u8 } else { 0 };
+    let left = if s.full_mass.0 > 0 { ((c.solid[VOLATILE].0 + c.solid[CHAR].0 + c.solid[MINERAL].0) * 255 / s.full_mass.0).clamp(0, 255) as u8 } else { 0 };
+    (char, left)
+}
+
+/// A cell's look in a byte: 0 air, else its substance, with bit 7 for
+/// porous; [`WATER_CODE`] for open water.
+type Code = u8;
+const POROUS_CODE: u8 = 0x80;
+const WATER_CODE: u8 = 0x7f;
+fn code_of(c: &Cell, subs: &[Substance]) -> Code {
+    if c.substance == NONE || c.solid_mass().0 == 0 { return if c.open_water() { WATER_CODE } else { 0 } }
+    (c.substance & 0x7f) | if c.opaque(subs) { 0 } else { POROUS_CODE }
+}
+/// Where a brick's cells come from: uniform air or stone (outside its
+/// column's span, never resident), the generator, or the world.
+const SRC_AIR: u8 = 0;
+const SRC_STONE: u8 = 1;
+const SRC_GEN: u8 = 2;
+const SRC_RES: u8 = 3;
+fn opaque(c: Code) -> bool { c != 0 && c != WATER_CODE && c & POROUS_CODE == 0 }
+fn porous(c: Code) -> bool { c != WATER_CODE && c & POROUS_CODE != 0 }
+fn solid(c: Code) -> bool { c != 0 && c != WATER_CODE }
 
 pub struct Valley {
     /// Box bricks per side.
     pub nb: [usize; 3],
-    /// Each box brick's level when its looks were worked out (`UNKNOWN`
-    /// before its column is), and them (8 blocks, x fastest).
+    /// How fine the view draws ([`DETAIL_10CM`], [`DETAIL_40CM`]).
+    pub detail: u8,
+    /// Each box brick's level when last drawn (`UNKNOWN` before its column
+    /// is worked through), and (40 cm) its looks (8 blocks, x fastest).
     level: Vec<u8>,
     looks: Vec<[Look; 8]>,
     /// Per column: the first and last box layers that may hold anything but
-    /// uniform stone (below) or air (above).
+    /// uniform stone (below) or air (above); the top of everything solid in
+    /// the box (cells).
     span: Vec<(i32, i32)>,
-    /// Columns not summarised yet, the nearest the focus last.
+    top: i64,
+    /// Columns not worked through yet, the nearest the focus last.
     todo: Vec<u32>,
     /// The column the camera centres on (box bricks), and the focus `todo`
     /// was sorted for.
     pub focus: [i32; 2],
     sorted_for: [i32; 2],
-    /// The bricks resident last frame, and every brick ever seen resident
-    /// (only those can hold edits: a `Put` needs its brick at 10 cm).
+    /// The bricks resident last frame, and each refined brick's solids'
+    /// signature when last seen.
     resident: Vec<u32>,
-    ever: std::collections::HashSet<u32>,
-    /// Each brick's drawn blocks (only bricks that draw any).
+    sig: HashMap<u32, u64>,
+    /// Where each brick's cells come from ([`SRC_AIR`] …), a resident
+    /// one's slot in the world, and the cell codes of those the generator
+    /// holds (made when first wanted).
+    src: Vec<u8>,
+    slot: Vec<u32>,
+    codes: RefCell<Vec<Option<Box<[Code; BRICK_CELLS]>>>>,
+    /// Each brick's drawn cells or blocks (only bricks that draw any).
     drawn: HashMap<u32, Vec<Drawn>>,
-    /// Bricks to draw again, and bricks whose blocks changed since the
-    /// screen last heard.
+    /// Bricks to draw again, and bricks whose drawing changed since the
+    /// screen last heard; whether the screen should drop all it holds.
     dirty: BTreeSet<u32>,
     changed: BTreeSet<u32>,
-    /// The sun last sent (quantised): blocks are lit by it on the screen.
-    sun_sent: Option<[i64; 3]>,
+    reset: bool,
+    /// The light for quiet land, and the sky it's from.
+    light: QuietLight,
+    sky: Sky,
     /// Edits waiting for their brick to be refined.
     pub pending: Vec<Command>,
     /// The id drawn for open water (one past the substance table).
     pub water: u8,
-    /// Milliseconds a view may spend summarising columns (at least one).
+    /// Milliseconds a view may spend working through the valley.
     pub budget_ms: f64,
+    /// The last view's ms: bringing the drawing up to date, the refined
+    /// cells, the haze.
+    pub took_ms: [f64; 3],
 }
 
 /// A valley box about `metres` across (x and y; whole bricks), centred on
@@ -101,17 +239,12 @@ pub fn build(metres: u32, seed: u64) -> (Sim, Valley) {
     let size = [n as usize, n as usize, (hi - lo + 3) as usize];
     let w = g.pool(Edits::new(), [x0, y0, lo], size, (g.params().floor_z / B as i64) as i32);
     let water = w.subs.len() as u8;
-    let mut sim = Sim::new(w, Sky::afternoon());
+    let sky = Sky::afternoon();
+    let mut sim = Sim::new(w, sky);
     sim.enable_levels_gen(fv_core::levels::Params::default(), &[]);
-    let bricks = size[0] * size[1] * size[2];
-    let span = spans.into_iter().map(|(a, b)| (a - lo, b - lo)).collect();
-    let focus = [n / 2, n / 2];
-    let v = Valley {
-        nb: size, level: vec![UNKNOWN; bricks], looks: vec![[Look::default(); 8]; bricks], span,
-        todo: (0..(n * n) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), ever: Default::default(),
-        drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), sun_sent: None,
-        pending: Vec::new(), water, budget_ms: 12.0,
-    };
+    let span: Vec<(i32, i32)> = spans.into_iter().map(|(a, b)| (a - lo, b - lo)).collect();
+    let top = ((hi - lo + 1) as i64 + 1) * B as i64;
+    let v = Valley::empty(size, span, top, [n / 2, n / 2], water, sky);
     (sim, v)
 }
 
@@ -127,7 +260,7 @@ pub fn key_of(x: u16, y: u16, z: u16) -> [i32; 3] { [(x as usize / B) as i32, (y
 /// kind from its bulk (solid if half its cells are; a tuft if a quarter of
 /// it is porous, as a grass layer and leaves are), its colour from the
 /// top layer of what fills it (grass over soil looks like grass).
-fn summarise(cells: &dyn Fn(usize) -> Cell, subs: &[fv_core::substance::Substance], water: u8) -> [Look; 8] {
+fn summarise(cells: &dyn Fn(usize) -> Cell, subs: &[Substance], water: u8) -> [Look; 8] {
     let mut out = [Look::default(); 8];
     for (q, look) in out.iter_mut().enumerate() {
         let (qx, qy, qz) = (q & 1, q >> 1 & 1, q >> 2);
@@ -146,8 +279,8 @@ fn summarise(cells: &dyn Fn(usize) -> Cell, subs: &[fv_core::substance::Substanc
         let top = layers.iter().rev().find(|l| l.iter().sum::<u16>() >= 4);
         let most = top.and_then(|l| l.iter().enumerate().max_by_key(|(i, n)| (**n, usize::MAX - *i)).map(|(i, _)| i as u8)).unwrap_or(0);
         // A trunk or a post (wood a cell or two wide) still shows from afar.
-        let wood: u16 = layers.iter().map(|l| l[fv_core::substance::WOOD as usize]).sum();
-        let most = if solid < 32 && wood >= 4 { fv_core::substance::WOOD } else { most };
+        let wood: u16 = layers.iter().map(|l| l[WOOD as usize]).sum();
+        let most = if solid < 32 && wood >= 4 { WOOD } else { most };
         *look = if solid >= 32 || wood >= 4 { Look { kind: SOLID, substance: most } }
             else if porous >= 16 || (porous >= 8 && solid < 16) { Look { kind: POROUS, substance: most } }
             else if wet >= 32 { Look { kind: SOLID, substance: water } }
@@ -156,95 +289,324 @@ fn summarise(cells: &dyn Fn(usize) -> Cell, subs: &[fv_core::substance::Substanc
     out
 }
 
+/// A cheap signature of a brick's cell codes (has anything solid changed?).
+fn signature(codes: impl Iterator<Item = Code>) -> u64 {
+    codes.fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// The faces of box cell (x, y, z) open toward ±x, ±y and +z, by `code`.
+fn open_faces(code: &dyn Fn(i64, i64, i64) -> Code, x: i64, y: i64, z: i64) -> u16 {
+    let mut faces = 0;
+    for (bit, (dx, dy, dz)) in [(OPEN_PX, (1, 0, 0)), (OPEN_NX, (-1, 0, 0)), (OPEN_PY, (0, 1, 0)), (OPEN_NY, (0, -1, 0)), (OPEN_PZ, (0, 0, 1))] {
+        if !opaque(code(x + dx, y + dy, z + dz)) { faces |= bit }
+    }
+    faces
+}
+
 impl Valley {
+    fn empty(nb: [usize; 3], span: Vec<(i32, i32)>, top: i64, focus: [i32; 2], water: u8, sky: Sky) -> Valley {
+        let bricks = nb[0] * nb[1] * nb[2];
+        let src = (0..bricks).map(|b| {
+            let (x, y, z) = (b % nb[0], b / nb[0] % nb[1], (b / (nb[0] * nb[1])) as i32);
+            let (first, last) = span[y * nb[0] + x];
+            if z < first { SRC_STONE } else if z > last { SRC_AIR } else { SRC_GEN }
+        }).collect();
+        Valley {
+            nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: vec![[Look::default(); 8]; bricks], span, top,
+            todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), sig: HashMap::new(),
+            src, slot: vec![u32::MAX; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
+            light: QuietLight::of(&sky), sky, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3],
+        }
+    }
+
+    /// A valley drawing for a world all of whose bricks are resident (a
+    /// box at 10 cm throughout, for checking the quiet light against the
+    /// simulation's).
+    pub fn for_dense(w: &World, sky: Sky) -> Valley {
+        let nb = [w.nx / B, w.ny / B, w.nz / B];
+        let mut v = Valley::empty(nb, vec![(0, nb[2] as i32 - 1); nb[0] * nb[1]], w.nz as i64, [0, 0], w.subs.len() as u8, sky);
+        for k in &w.index.keys {
+            let b = v.bi(k.map(|c| c as usize));
+            v.src[b] = SRC_RES;
+            v.slot[b] = w.index.slot(*k).expect("resident") as u32;
+        }
+        v
+    }
+
     fn bi(&self, k: [usize; 3]) -> usize { (k[2] * self.nb[1] + k[1]) * self.nb[0] + k[0] }
     fn key(&self, b: usize) -> [usize; 3] { [b % self.nb[0], b / self.nb[0] % self.nb[1], b / (self.nb[0] * self.nb[1])] }
+
+    /// Draw at `detail` ([`DETAIL_10CM`] or [`DETAIL_40CM`]) from now on:
+    /// the valley is worked through again, and the screen drops what it
+    /// holds.
+    pub fn set_detail(&mut self, detail: u8) {
+        let detail = if detail >= DETAIL_40CM { DETAIL_40CM } else { DETAIL_10CM };
+        if detail == self.detail { return }
+        let fresh = Valley::empty(self.nb, std::mem::take(&mut self.span), self.top, self.focus, self.water, self.sky);
+        let (pending, budget, src, slot, resident) = (std::mem::take(&mut self.pending), self.budget_ms, std::mem::take(&mut self.src), std::mem::take(&mut self.slot), std::mem::take(&mut self.resident));
+        // Where cells come from carries over (the world hasn't changed).
+        *self = Valley { detail, pending, budget_ms: budget, src, slot, resident, ..fresh };
+    }
 
     /// A brick's level now, from the world.
     fn level_now(sim: &Sim, k: [i32; 3]) -> u8 {
         if sim.world.index.slot(k).is_none() { LEVEL_NONE } else if fine(sim, k) { LEVEL_10CM } else { LEVEL_40CM }
     }
 
-    /// The looks of brick `k` (not at 10 cm) from its cells: the world's if
-    /// resident, else the generator's (with edits), or uniform stone or air
-    /// outside its column's span.
-    fn looks_of(&self, sim: &Sim, k: [i32; 3]) -> [Look; 8] {
+    /// Run `f` on the cells of brick `k`: the world's if resident, else the
+    /// generator's (with edits).
+    fn with_cells<R>(&self, sim: &Sim, k: [i32; 3], f: impl FnOnce(&dyn Fn(usize) -> Cell) -> R) -> R {
         let w = &sim.world;
-        if let Some(s) = w.index.slot(k) { return summarise(&|l| w.cells[s * BRICK_CELLS + l], &w.subs, self.water) }
-        let (first, last) = self.span[k[1] as usize * self.nb[0] + k[0] as usize];
-        let g = w.gen.as_ref().expect("a generated pool");
-        // Edits only come from refined bricks, so a brick outside its span
-        // that never was resident is as generated; one that was is read in
-        // full.
-        let b = self.bi(k.map(|v| v as usize)) as u32;
-        if (k[2] < first || k[2] > last) && !self.ever.contains(&b) {
-            return if k[2] < first { [Look { kind: SOLID, substance: fv_core::substance::STONE }; 8] } else { [Look::default(); 8] };
+        if let Some(s) = w.index.slot(k) { return f(&|l| w.cells[s * BRICK_CELLS + l]) }
+        let cells = w.gen.as_ref().expect("a generated pool").cells(k);
+        f(&|l| *cells.cell(l))
+    }
+
+    /// Is brick `k` (not resident) uniform stone or air by its column's
+    /// span? Edits only come from refined bricks, so a brick that never was
+    /// resident is as generated.
+    fn uniform(&self, k: [i32; 3]) -> Option<Code> {
+        match self.src[self.bi(k.map(|v| v as usize))] { SRC_AIR => Some(0), SRC_STONE => Some(STONE), _ => None }
+    }
+
+    /// The looks of brick `k`.
+    fn looks_of(&self, sim: &Sim, k: [i32; 3]) -> [Look; 8] {
+        if sim.world.index.slot(k).is_none() {
+            if let Some(u) = self.uniform(k) { return if u == 0 { [Look::default(); 8] } else { [Look { kind: SOLID, substance: u }; 8] } }
         }
-        let cells = g.cells(k);
-        summarise(&|l| *cells.cell(l), &w.subs, self.water)
+        self.with_cells(sim, k, |c| summarise(c, &sim.world.subs, self.water))
+    }
+
+    /// The code of box cell (x, y, z): outside the box's sides and top is
+    /// air, below it stone.
+    fn code(&self, sim: &Sim, x: i64, y: i64, z: i64) -> Code {
+        if z < 0 { return STONE }
+        if x < 0 || y < 0 || x >= (self.nb[0] * B) as i64 || y >= (self.nb[1] * B) as i64 || z >= (self.nb[2] * B) as i64 || z >= self.top { return 0 }
+        let (x, y, z) = (x as usize, y as usize, z as usize);
+        let l = ((z % B) * B + y % B) * B + x % B;
+        let b = self.bi([x / B, y / B, z / B]);
+        match self.src[b] {
+            SRC_AIR => return 0,
+            SRC_STONE => return STONE,
+            SRC_RES => { let w = &sim.world; return code_of(&w.cells[self.slot[b] as usize * BRICK_CELLS + l], &w.subs) }
+            _ => {}
+        }
+        if let Some(c) = &self.codes.borrow()[b] { return c[l] }
+        let w = &sim.world;
+        let cells = w.gen.as_ref().expect("a generated pool").cells([(x / B) as i32, (y / B) as i32, (z / B) as i32]);
+        let mut c = Box::new([0u8; BRICK_CELLS]);
+        for (i, v) in c.iter_mut().enumerate() { *v = code_of(cells.cell(i), &w.subs) }
+        let out = c[l];
+        self.codes.borrow_mut()[b] = Some(c);
+        out
+    }
+
+    /// The share of light from direction `d` (unit, upward) that reaches
+    /// the face of box cell (x, y, z) whose outward normal is `n`, through
+    /// the cells on the way: an opaque cell stops it, a porous one lets
+    /// [`porous_through`] through. Cell by cell (Amanatides & Woo) from the
+    /// face's middle, up to the top of everything solid.
+    fn through(&self, sim: &Sim, x: i64, y: i64, z: i64, n: [i64; 3], d: [f32; 3]) -> f32 {
+        if d[2] <= 0.0 { return 0.0 }
+        let p = [0, 1, 2].map(|a| [x, y, z][a] as f32 + 0.5 + 0.5 * n[a] as f32);
+        let mut c = [x + n[0], y + n[1], z + n[2]];
+        let step = d.map(|v| if v > 0.0 { 1i64 } else { -1 });
+        let inv = d.map(|v| if v.abs() < 1e-9 { f32::INFINITY } else { 1.0 / v.abs() });
+        // To each axis's first boundary (none along the face's own axis:
+        // it starts on one).
+        let mut next = [0, 1, 2].map(|a| {
+            if inv[a].is_infinite() { return f32::INFINITY }
+            let to = if n[a] != 0 { 1.0 } else if d[a] > 0.0 { c[a] as f32 + 1.0 - p[a] } else { p[a] - c[a] as f32 };
+            to * inv[a]
+        });
+        let (wx, wy) = ((self.nb[0] * B) as i64, (self.nb[1] * B) as i64);
+        let mut t = 1.0f32;
+        loop {
+            if c[2] >= self.top || c[0] < 0 || c[1] < 0 || c[0] >= wx || c[1] >= wy { return t }
+            let k = self.code(sim, c[0], c[1], c[2]);
+            if opaque(k) { return 0.0 }
+            if porous(k) { t *= porous_through(k & 0x7f); if t < 0.002 { return 0.0 } }
+            let a = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
+            c[a] += step[a];
+            next[a] += inv[a];
+        }
     }
 
     /// Brick `b` changed: it and everything whose drawing depends on it
-    /// (its six neighbours, and the bricks below it, whose sky it may cover)
-    /// are drawn again.
+    /// (its neighbours, the bricks below it whose sky it may cover, and the
+    /// bricks it may shade from the sun) are drawn again.
     fn touch(&mut self, b: usize) {
-        let [x, y, z] = self.key(b);
-        self.dirty.insert(b as u32);
-        for (dx, dy, dz) in [(1i64, 0i64, 0i64), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1)] {
-            let (a, c, d) = (x as i64 + dx, y as i64 + dy, z as i64 + dz);
-            if a < 0 || c < 0 || a >= self.nb[0] as i64 || c >= self.nb[1] as i64 || d >= self.nb[2] as i64 { continue }
-            let n = self.bi([a as usize, c as usize, d as usize]);
-            self.dirty.insert(n as u32);
+        let [x, y, z] = self.key(b).map(|v| v as i64);
+        let n = self.nb.map(|v| v as i64);
+        let add = |a: i64, c: i64, d: i64, s: &mut BTreeSet<u32>| {
+            if a < 0 || c < 0 || d < 0 || a >= n[0] || c >= n[1] || d >= n[2] { return }
+            s.insert(((d * n[1] + c) * n[0] + a) as u32);
+        };
+        let mut s = std::mem::take(&mut self.dirty);
+        // Itself, its six neighbours, and the four beside the one below (a
+        // top's shading looks at the cells beside the one above it).
+        for (dx, dy, dz) in [(0i64, 0i64, 0i64), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1), (1, 0, -1), (-1, 0, -1), (0, 1, -1), (0, -1, -1)] { add(x + dx, y + dy, z + dz, &mut s) }
+        for zz in 0..z { add(x, y, zz, &mut s) }
+        // Down-sun: every brick a sunbeam through this one may reach. A
+        // brick `f` layers lower is shifted f × (sx, sy) bricks; a beam can
+        // cross a layer anywhere in its height, so take f − 1 … f + 1, and
+        // the four corners of the brick's footprint.
+        let d = self.light.to_sun;
+        if d[2] > 0.0 {
+            let (sx, sy) = (-d[0] / d[2], -d[1] / d[2]);
+            for dz in 0..=z {
+                for f in [dz - 1, dz, dz + 1] {
+                    if f < 0 { continue }
+                    let (cx, cy) = (x as f32 + 0.5 + sx * f as f32, y as f32 + 0.5 + sy * f as f32);
+                    for (ox, oy) in [(-0.5f32, -0.5f32), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
+                        add((cx + ox).floor() as i64, (cy + oy).floor() as i64, z - dz, &mut s);
+                    }
+                }
+            }
         }
-        for zz in 0..z { let n = self.bi([x, y, zz]); self.dirty.insert(n as u32); }
+        self.dirty = s;
     }
 
-    /// Summarise column `c` (every layer), and draw it and round it again.
+    /// Work through column `c`: each brick's level (and looks), and draw it
+    /// and round it again.
     fn summarise_column(&mut self, sim: &Sim, c: usize) {
         let (x, y) = (c % self.nb[0], c / self.nb[0]);
         for z in 0..self.nb[2] {
             let k = [x as i32, y as i32, z as i32];
             let b = self.bi([x, y, z]);
-            let level = Self::level_now(sim, k);
-            self.level[b] = level;
-            self.looks[b] = if level == LEVEL_10CM { [Look::default(); 8] } else { self.looks_of(sim, k) };
-            self.touch(b);
+            self.level[b] = Self::level_now(sim, k);
+            // At 10 cm a brick's drawing reads only cells, whatever has been
+            // worked through: just its own. At 40 cm the blocks round it
+            // read its looks.
+            if self.detail == DETAIL_40CM { self.looks[b] = self.looks_of(sim, k); self.touch(b) } else { self.dirty.insert(b as u32); }
         }
     }
 
-    /// The look and level of 40 cm block (x, y, z) of the box (`None`:
-    /// its column isn't summarised yet).
-    fn block(&self, x: usize, y: usize, z: usize) -> Option<(Look, u8)> {
+    /// The look of 40 cm block (x, y, z) of the box (`None`: its column
+    /// isn't worked through yet).
+    fn block(&self, x: usize, y: usize, z: usize) -> Option<Look> {
         let b = self.bi([x / 2, y / 2, z / 2]);
-        let l = self.level[b];
-        if l == UNKNOWN { return None }
-        Some((if l == LEVEL_10CM { Look::default() } else { self.looks[b][(x & 1) | (y & 1) << 1 | (z & 1) << 2] }, l))
+        if self.level[b] == UNKNOWN { return None }
+        Some(self.looks[b][(x & 1) | (y & 1) << 1 | (z & 1) << 2])
     }
 
-    /// Brick `b`'s drawn blocks: its eighths that aren't air and have an
-    /// open side (not the bottom): beside air or a tuft, a 10 cm brick, or
-    /// the box's side or top. A neighbour not summarised yet counts as
-    /// closed (it is drawn again once it is).
-    fn draw_brick(&self, b: usize) -> Vec<Drawn> {
-        let l = self.level[b];
-        if l == UNKNOWN || l == LEVEL_10CM { return Vec::new() }
+    /// Brick `b`'s drawing, at the view's detail.
+    fn draw_brick(&self, sim: &Sim, b: usize) -> Vec<Drawn> {
+        if self.level[b] == UNKNOWN { return Vec::new() }
+        if self.detail == DETAIL_40CM { self.draw_blocks(b) } else { self.draw_cells(sim, b) }
+    }
+
+    /// Brick `b`'s 10 cm cells that show (not air, a side or the top open),
+    /// unless it's refined (the simulation's view draws those).
+    fn draw_cells(&self, sim: &Sim, b: usize) -> Vec<Drawn> {
+        if self.level[b] == LEVEL_10CM { return Vec::new() }
+        let k = self.key(b);
+        let ki = k.map(|v| v as i32);
+        if sim.world.index.slot(ki).is_none() && self.uniform(ki) == Some(0) { return Vec::new() }
+        let o = k.map(|v| (v * B) as i64);
+        let subs = &sim.world.subs;
+        self.with_cells(sim, ki, |cells| {
+            let mut out = Vec::new();
+            for l in 0..BRICK_CELLS {
+                let (x, y, z) = (o[0] + (l % B) as i64, o[1] + (l / B % B) as i64, o[2] + (l / (B * B)) as i64);
+                let cell = cells(l);
+                let me = code_of(&cell, subs);
+                if !solid(me) { continue }
+                if let Some(d) = self.draw_cell(sim, x, y, z, me, &cell) { out.push(Drawn { l: l as u16, ..d }) }
+            }
+            out
+        })
+    }
+
+    /// Box cell (x, y, z), solid or porous (code `me`), drawn: `None` if
+    /// no side or top is open.
+    fn draw_cell(&self, sim: &Sim, x: i64, y: i64, z: i64, me: Code, cell: &Cell) -> Option<Drawn> {
+        let at = |dx: i64, dy: i64, dz: i64| self.code(sim, x + dx, y + dy, z + dz);
+        let mut faces = open_faces(&|a, b, c| self.code(sim, a, b, c), x, y, z);
+        if faces == 0 { return None }
+        for (bit, (dx, dy)) in [(ABOVE_NX, (-1, 0)), (ABOVE_PX, (1, 0)), (ABOVE_NY, (0, -1)), (ABOVE_PY, (0, 1))] {
+            if opaque(at(dx, dy, 1)) { faces |= bit }
+        }
+        let p = porous(me);
+        if p { faces |= IS_POROUS }
+        // Open water lying on the top: the water cells above.
+        let mut water_mm = 0.0f32;
+        if faces & OPEN_PZ != 0 && !p {
+            let mut zz = 1;
+            while at(0, 0, zz) == WATER_CODE { water_mm += 100.0; zz += 1 }
+            if water_mm > 0.0 { faces |= IS_WET }
+        }
+        let (light, sky) = self.light_at(sim, x, y, z, faces, me);
+        if sky >= 0.999 { faces |= SKY }
+        let (char, left) = char_left(cell, &sim.world.subs);
+        Some(Drawn { l: 0, faces, substance: me & 0x7f, char, left, light: light.map(light_q), water: (water_mm * 10.0).min(65535.0) as u16 })
+    }
+
+    /// The quiet light on box cell (x, y, z) with open `faces`, and how
+    /// much of the sky above its top it sees. A solid catches the sun on
+    /// each open face toward it; a tuft (grass, leaves) by its cross-section
+    /// seen from above, as fv-core's sunbeams come down the columns.
+    fn light_at(&self, sim: &Sim, x: i64, y: i64, z: i64, faces: u16, me: Code) -> ([f32; 3], f32) {
+        let d = self.light.to_sun;
+        let mut sun = 0.0;
+        if porous(me) {
+            if faces & OPEN_PZ != 0 && d[2] > 0.0 { sun = d[2] * self.through(sim, x, y, z, [0, 0, 1], d) }
+        } else {
+            for (n, cos) in sun_faces(d, faces) { sun += cos * self.through(sim, x, y, z, n, d) }
+        }
+        let sky = if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]) } else { 0.0 };
+        (self.light.light(sun, 1.0, sky, catch_of(me & 0x7f, porous(me))), sky)
+    }
+
+    /// Brick `b`'s 40 cm blocks that show (not air, an open side or top:
+    /// beside air or a tuft, or the box's side or top), lit as quiet land.
+    fn draw_blocks(&self, b: usize) -> Vec<Drawn> {
         let g = [self.nb[0] * 2, self.nb[1] * 2, self.nb[2] * 2];
-        let open = |x: i64, y: i64, z: i64| -> bool {
-            if z < 0 { return false }
-            if x < 0 || y < 0 || x >= g[0] as i64 || y >= g[1] as i64 || z >= g[2] as i64 { return true }
-            match self.block(x as usize, y as usize, z as usize) { None => false, Some((lk, lv)) => lk.kind != SOLID || lv == LEVEL_10CM }
+        let look = |x: i64, y: i64, z: i64| -> Option<Look> {
+            if z < 0 { return Some(Look { kind: SOLID, substance: STONE }) }
+            if x < 0 || y < 0 || x >= g[0] as i64 || y >= g[1] as i64 || z >= g[2] as i64 { return Some(Look::default()) }
+            self.block(x as usize, y as usize, z as usize)
         };
+        // A block not worked through yet counts as closed (it's drawn again
+        // once it is).
+        let open = |x: i64, y: i64, z: i64| look(x, y, z).is_some_and(|l| l.kind != SOLID);
         let k = self.key(b);
         let mut out = Vec::new();
         for q in 0..8usize {
-            let look = self.looks[b][q];
-            if look.kind == AIR { continue }
-            let (x, y, z) = (k[0] * 2 + (q & 1), k[1] * 2 + (q >> 1 & 1), k[2] * 2 + (q >> 2));
-            let (xi, yi, zi) = (x as i64, y as i64, z as i64);
-            if !(open(xi + 1, yi, zi) || open(xi - 1, yi, zi) || open(xi, yi + 1, zi) || open(xi, yi - 1, zi) || open(xi, yi, zi + 1)) { continue }
-            // Open to the sky: nothing solid above in its column.
-            let sky = (z + 1..g[2]).all(|zz| self.block(x, y, zz).is_none_or(|(lk, _)| lk.kind != SOLID));
-            out.push(Drawn { q: q as u8, look, level: l, sky });
+            let lk = self.looks[b][q];
+            if lk.kind == AIR { continue }
+            let (x, y, z) = ((k[0] * 2 + (q & 1)) as i64, (k[1] * 2 + (q >> 1 & 1)) as i64, (k[2] * 2 + (q >> 2)) as i64);
+            let mut faces = 0u16;
+            for (bit, (dx, dy, dz)) in [(OPEN_PX, (1, 0, 0)), (OPEN_NX, (-1, 0, 0)), (OPEN_PY, (0, 1, 0)), (OPEN_NY, (0, -1, 0)), (OPEN_PZ, (0, 0, 1))] {
+                if open(x + dx, y + dy, z + dz) { faces |= bit }
+            }
+            if faces == 0 { continue }
+            if lk.kind == POROUS { faces |= IS_POROUS }
+            // Light as for a cell, traced through the blocks in half-block
+            // steps (a tuft 40 cm deep lets through what four cells would:
+            // two steps of two).
+            let through = |d: [f32; 3]| -> f32 {
+                let mut t = 1.0f32;
+                let mut s = 0.0f32;
+                loop {
+                    s += 0.5;
+                    let c = [x as f32 + 0.5 + d[0] * s, y as f32 + 0.5 + d[1] * s, z as f32 + 0.5 + d[2] * s].map(|v| v.floor() as i64);
+                    if c == [x, y, z] { continue }
+                    if c[2] >= g[2] as i64 || c[0] < 0 || c[1] < 0 || c[0] >= g[0] as i64 || c[1] >= g[1] as i64 { return t }
+                    match look(c[0], c[1], c[2]) {
+                        Some(l) if l.kind == SOLID => return 0.0,
+                        Some(l) if l.kind == POROUS => { t *= porous_through(l.substance).powi(2); if t < 0.002 { return 0.0 } }
+                        _ => {}
+                    }
+                }
+            };
+            let d = self.light.to_sun;
+            let cos = if lk.kind == POROUS { if faces & OPEN_PZ != 0 { d[2].max(0.0) } else { 0.0 } } else { sun_cos(d, faces) };
+            let sun = if cos > 0.0 && d[2] > 0.0 { through(d) } else { 0.0 };
+            let sky = if faces & OPEN_PZ != 0 { through([0.0, 0.0, 1.0]) } else { 0.0 };
+            if sky >= 0.999 { faces |= SKY }
+            let light = self.light.light(cos, sun, sky, catch_of(lk.substance, lk.kind == POROUS));
+            out.push(Drawn { l: q as u16, faces, substance: lk.substance, char: 0, left: 255, light: light.map(light_q), water: 0 });
         }
         out
     }
@@ -257,75 +619,104 @@ impl Valley {
         (fine_n, resident - fine_n, self.nb[0] * self.nb[1] * self.nb[2] - resident)
     }
 
-    /// Columns still to summarise.
-    pub fn unsummarised(&self) -> usize { self.todo.len() }
+    /// Work still to do before the valley is all drawn: columns not worked
+    /// through, and bricks to draw again.
+    pub fn unsummarised(&self) -> usize { self.todo.len() + self.dirty.len() }
 
-    /// Bring the blocks up to date: levels of bricks resident now or last
-    /// frame, then columns nearest the focus within the time budget, then
-    /// draw every dirty brick again.
+    /// Bring the drawing up to date: the levels and solids of bricks
+    /// resident now or last frame, then work within the time budget.
     fn update(&mut self, sim: &Sim) {
         let w = &sim.world;
-        // Bricks that may have changed level.
-        let now: Vec<u32> = w.index.keys.iter().map(|k| self.bi([k[0] as usize, k[1] as usize, k[2] as usize]) as u32).collect();
+        if sim.sky != self.sky {
+            self.sky = sim.sky;
+            self.light = QuietLight::of(&sim.sky);
+            for b in 0..self.level.len() { if self.level[b] != UNKNOWN { self.dirty.insert(b as u32); } }
+        }
+        let now = self.sync(sim);
         let mut maybe: BTreeSet<u32> = now.iter().copied().collect();
         maybe.extend(self.resident.iter().copied());
-        self.ever.extend(now.iter().copied());
         self.resident = now;
         for b in maybe {
             let b = b as usize;
-            if self.level[b] == UNKNOWN { continue }
             let k = self.key(b).map(|v| v as i32);
             let level = Self::level_now(sim, k);
-            if level == self.level[b] { continue }
+            // A refined brick's solids change as they burn: its signature,
+            // every tenth tick (half a second: what's round it lags that
+            // much at most).
+            let sig = if level == LEVEL_10CM && w.tick % 10 == 0 {
+                let s = w.index.slot(k).expect("resident");
+                Some(signature(w.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS].iter().map(|c| code_of(c, &w.subs))))
+            } else { None };
+            let sig_changed = match sig {
+                Some(s) => self.sig.insert(b as u32, s).is_some_and(|old| old != s),
+                None if level != LEVEL_10CM => { self.sig.remove(&(b as u32)); false }
+                None => false,
+            };
+            if self.level[b] == UNKNOWN { continue }
+            if level == self.level[b] && !sig_changed { continue }
             self.level[b] = level;
-            self.looks[b] = if level == LEVEL_10CM { [Look::default(); 8] } else { self.looks_of(sim, k) };
+            self.codes.borrow_mut()[b] = None;
+            if self.detail == DETAIL_40CM { self.looks[b] = self.looks_of(sim, k) }
             self.touch(b);
         }
-        self.summarise_for(sim, self.budget_ms);
-        self.redraw();
+        self.work_for(sim, self.budget_ms);
     }
 
-    /// Summarise columns, nearest the focus first, for about `ms` (at
-    /// least one), and draw what that changed: spare time between ticks
-    /// fills the valley in (view only).
-    pub fn fill(&mut self, sim: &Sim, ms: f64) {
-        self.summarise_for(sim, ms);
-        self.redraw();
+    /// Where each brick's cells come from now: the resident bricks from the
+    /// world (their slots), a brick that was resident and isn't from the
+    /// generator (it may hold edits). Returns the resident bricks.
+    fn sync(&mut self, sim: &Sim) -> Vec<u32> {
+        let w = &sim.world;
+        let now: Vec<u32> = w.index.keys.iter().map(|k| self.bi([k[0] as usize, k[1] as usize, k[2] as usize]) as u32).collect();
+        for &b in &self.resident { if self.src[b as usize] == SRC_RES { self.src[b as usize] = SRC_GEN; self.slot[b as usize] = u32::MAX } }
+        for (k, &b) in w.index.keys.iter().zip(&now) {
+            self.src[b as usize] = SRC_RES;
+            self.slot[b as usize] = w.index.slot(*k).expect("resident") as u32;
+        }
+        now
     }
 
-    fn summarise_for(&mut self, sim: &Sim, budget_ms: f64) {
-        if !self.todo.is_empty() {
+    /// Spend about `ms` working through the valley, nearest the focus first
+    /// (view only): spare time between ticks fills it in.
+    pub fn fill(&mut self, sim: &Sim, ms: f64) { self.work_for(sim, ms) }
+
+    /// Draw dirty bricks, then work through columns (each making its bricks
+    /// and round them dirty), for about `ms` (at least one brick or column).
+    fn work_for(&mut self, sim: &Sim, ms: f64) {
+        let t0 = crate::sandbox::now_ms();
+        let mut first = true;
+        loop {
+            if !first && crate::sandbox::now_ms() - t0 > ms { break }
+            first = false;
+            if let Some(b) = self.dirty.pop_first() { self.redraw(sim, b); continue }
+            if self.todo.is_empty() { break }
             if self.sorted_for != self.focus {
                 let (fx, fy, nx) = (self.focus[0] as i64, self.focus[1] as i64, self.nb[0] as i64);
                 self.todo.sort_by_key(|c| { let (x, y) = (*c as i64 % nx, *c as i64 / nx); std::cmp::Reverse((x - fx).pow(2) + (y - fy).pow(2)) });
                 self.sorted_for = self.focus;
             }
-            let t0 = crate::sandbox::now_ms();
-            while let Some(c) = self.todo.pop() {
-                self.summarise_column(sim, c as usize);
-                if crate::sandbox::now_ms() - t0 > budget_ms { break }
-            }
+            let c = self.todo.pop().unwrap();
+            self.summarise_column(sim, c as usize);
         }
     }
 
-    fn redraw(&mut self) {
-        for b in std::mem::take(&mut self.dirty) {
-            let d = self.draw_brick(b as usize);
-            let old = self.drawn.get(&b);
-            if old.map_or(d.is_empty(), |o| *o == d) { continue }
-            if d.is_empty() { self.drawn.remove(&b); } else { self.drawn.insert(b, d); }
-            self.changed.insert(b);
-        }
+    fn redraw(&mut self, sim: &Sim, b: u32) {
+        let d = self.draw_brick(sim, b as usize);
+        let old = self.drawn.get(&b);
+        if old.map_or(d.is_empty(), |o| *o == d) { return }
+        if d.is_empty() { self.drawn.remove(&b); } else { self.drawn.insert(b, d); }
+        self.changed.insert(b);
     }
 
     /// The view: 10 cm cells over the refined bricks' bounding box (the
-    /// rest of it air), and the bricks whose 40 cm blocks changed since the
-    /// last view (`None` if none did and the light is as before). Blocks are
-    /// lit by the refined ground's mean top light, a third of it under cover.
+    /// rest of it air), and the bricks whose drawing changed since the
+    /// last view (`None` if none did). At 40 cm the refined cells' solids
+    /// are left out (the blocks draw them); their gas and flames stay.
     pub fn view(&mut self, sim: &Sim) -> (View, Option<Patch>) {
+        let t0 = crate::sandbox::now_ms();
         self.update(sim);
+        let t1 = crate::sandbox::now_ms();
         let w = &sim.world;
-        let nb = self.nb;
         // The refined bricks' bounding box.
         let (mut lo, mut hi) = ([usize::MAX; 3], [0usize; 3]);
         for k in &w.index.keys {
@@ -334,109 +725,331 @@ impl Valley {
         }
         let any = lo[0] != usize::MAX;
         let (at, dims) = if any { (lo.map(|v| v * B), [0, 1, 2].map(|a| (hi[a] - lo[a] + 1) * B)) } else { ([0; 3], [0; 3]) };
-        let mut cells = vec![ViewCell::default(); dims[0] * dims[1] * dims[2]];
-        let (mut top_sum, mut top_n) = ([0f32; 3], 0f32);
+        // Its size grows as a fire does: room for the next power of two,
+        // so WebAssembly's allocator can reuse the block a later frame
+        // frees (sizes a little bigger each frame never fit the hole the
+        // last one left, and its memory never shrinks).
+        let n = dims[0] * dims[1] * dims[2];
+        let mut cells = Vec::with_capacity(n.next_power_of_two());
+        cells.resize(n, ViewCell::default());
+        // The simulation's light is per window (the first window's in
+        // `sim.light`, the others' in `sim.lights`), each indexed as the
+        // window's own box of bricks: the light on and from world cell
+        // (x, y, z), or `None` outside every window.
+        let windows = sim.levels.as_deref().map(|l| l.windows.clone()).unwrap_or_default();
+        let window_light = |x: usize, y: usize, z: usize| -> Option<([f32; 3], [f32; 3])> {
+            let k = [(x / B) as i32, (y / B) as i32, (z / B) as i32];
+            let j = windows.iter().position(|w| (0..3).all(|a| k[a] >= w[0][a] && k[a] <= w[1][a]))?;
+            let [lo, hi] = windows[j];
+            let d = [0, 1, 2].map(|a| (hi[a] - lo[a] + 1) as usize);
+            let b = [0, 1, 2].map(|a| (k[a] - lo[a]) as usize);
+            let i = ((b[2] * d[1] + b[1]) * d[0] + b[0]) * BRICK_CELLS + ((z % B) * B + y % B) * B + x % B;
+            let light = if j == 0 { &sim.light } else { sim.lights.get(j - 1)? };
+            // µJ per tick on a face → W/m²; µJ per tick → W.
+            const TO_W_M2: f32 = 2e-5 * 1e6 / fv_core::substance::FACE_MM2 as f32;
+            const TO_W: f32 = 2e-5;
+            let l = light.incident.get(i)?;
+            let g = light.glow.get(i)?;
+            Some((l.map(|v| v as f32 * TO_W_M2), g.map(|v| v as f32 * TO_W)))
+        };
+        let no_light = fv_core::rad::Light::new(0);
         if any {
             for z in 0..dims[2] { for y in 0..dims[1] { for x in 0..dims[0] {
                 let (gx, gy, gz) = (at[0] + x, at[1] + y, at[2] + z);
                 if !fine(sim, [(gx / B) as i32, (gy / B) as i32, (gz / B) as i32]) { continue }
                 let Some(i) = w.try_idx(gx, gy, gz) else { continue };
-                cells[(z * dims[1] + y) * dims[0] + x] = cell_view(w, &sim.light, i);
-            }}}
-            // The refined ground's light on top faces open to the sky.
-            for y in 0..dims[1] { for x in 0..dims[0] {
-                for z in (0..dims[2]).rev() {
-                    let c = &cells[(z * dims[1] + y) * dims[0] + x];
-                    if c.kind == AIR { continue }
-                    if c.glow.iter().sum::<f32>() == 0.0 { for k in 0..3 { top_sum[k] += c.light[k] } top_n += 1.0 }
-                    break;
+                let mut c = cell_view(w, &no_light, i);
+                let wl = window_light(gx, gy, gz);
+                if let Some((l, g)) = wl { c.light = l; c.glow = g }
+                if c.kind != AIR {
+                    if self.detail == DETAIL_40CM { c.kind = AIR }
+                    // A refined cell outside the simulation's light windows
+                    // (it lights only those): the quiet land's light.
+                    else if wl.is_none() {
+                        let me = code_of(&w.cells[i], &w.subs);
+                        let (x, y, z) = (gx as i64, gy as i64, gz as i64);
+                        let faces = open_faces(&|a, b, c| self.code(sim, a, b, c), x, y, z);
+                        if faces != 0 { c.light = self.light_at(sim, x, y, z, faces, me).0 }
+                    }
                 }
-            }}
-        }
-        let sun = if top_n > 0.0 { top_sum.map(|v| v / top_n) } else { [60.0, 65.0, 70.0] };
-        // The refined part's sides: where its ground stands above the 40 cm
-        // blocks round it (they round the ground to whole blocks), cells
-        // the light never reached show; give them the shade the blocks'
-        // own sides get (view only).
-        for c in cells.iter_mut() {
-            if c.kind != AIR && c.light == [0.0; 3] && c.glow == [0.0; 3] { c.light = sun.map(|v| v / 3.0) }
+                cells[(z * dims[1] + y) * dims[0] + x] = c;
+            }}}
         }
         let mut bodies = Vec::new();
         for (pos, _rot, c) in sim.bodies.cells() {
-            let vc = fv_core::view::ViewCell { kind: if c.opaque(&w.subs) { SOLID } else { POROUS }, substance: c.substance, left: 255, ..Default::default() };
+            let vc = ViewCell { kind: if c.opaque(&w.subs) { SOLID } else { POROUS }, substance: c.substance, left: 255, ..Default::default() };
             bodies.push(([pos[0] * 10.0 - at[0] as f32, pos[1] * 10.0 - at[1] as f32, pos[2] * 10.0 - at[2] as f32], vc));
         }
         let mut colours: Vec<[u8; 3]> = w.subs.iter().map(|s| s.colour).collect();
         colours.push([0x3c, 0x6a, 0x86]);
-        let view = View { nx: dims[0], ny: dims[1], nz: dims[2], cells, colours, tick: w.tick, bodies, at: at.map(|v| v as i32), blocks: Vec::new(), blocks_version: 0, tint: None };
-
-        // The light quantised to tenths of a stop, so it's only sent when
-        // it changes visibly.
-        let q = |v: f32| (v.max(1e-6).log2() * 10.0).round() as i64;
-        let sun_q = sun.map(q);
-        let sun_changed = self.sun_sent != Some(sun_q);
-        if self.changed.is_empty() && !sun_changed { return (view, None) }
-        self.sun_sent = Some(sun_q);
-        let bricks = std::mem::take(&mut self.changed).into_iter().map(|b| (b, self.drawn.get(&b).cloned().unwrap_or_default())).collect();
-        let _ = nb;
-        (view, Some(Patch { sun, bricks }))
+        let t2 = crate::sandbox::now_ms();
+        let haze = self.haze(sim);
+        self.took_ms = [t1 - t0, t2 - t1, crate::sandbox::now_ms() - t2];
+        let view = View { nx: dims[0], ny: dims[1], nz: dims[2], cells, colours, tick: w.tick, bodies, at: at.map(|v| v as i32), blocks: Vec::new(), blocks_version: 0, tint: None, haze };
+        if self.changed.is_empty() && !self.reset { return (view, None) }
+        let bricks = std::mem::take(&mut self.changed).into_iter().map(|b| (b, self.level[b as usize], self.drawn.get(&b).cloned().unwrap_or_default())).collect();
+        let reset = std::mem::take(&mut self.reset);
+        (view, Some(Patch { detail: self.detail, reset, bricks }))
     }
 
-    /// Every drawn block now, worked out from scratch the old way (every
-    /// brick of the box, every look summarised): for tests, which hold the
-    /// incremental blocks to it.
-    pub fn reference(&self, sim: &Sim) -> Vec<(u32, Drawn)> {
-        let mut v = Valley { nb: self.nb, level: vec![UNKNOWN; self.level.len()], looks: vec![[Look::default(); 8]; self.level.len()], span: self.span.clone(), todo: Vec::new(), focus: self.focus, sorted_for: self.focus, resident: Vec::new(), ever: Default::default(), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), sun_sent: None, pending: Vec::new(), water: self.water, budget_ms: 0.0 };
+    /// The smoke and mist in the coarse bricks, at 10 cm: each coarse
+    /// cell's soot and drops per litre of its gas room, interpolated
+    /// between coarse cells' middles (trilinear; a refined brick's coarse
+    /// cells by their cells' gas, so it joins the refined smoke smoothly;
+    /// a brick that isn't resident has none), for the cells of coarse
+    /// bricks round any coarse cell with some, where it's thick enough to
+    /// show. Lit by the sun and sky reaching each coarse cell's middle.
+    fn haze(&self, sim: &Sim) -> Vec<Haze> {
+        let Some(lv) = sim.levels.as_deref() else { return Vec::new() };
         let w = &sim.world;
+        let g = [(self.nb[0] * 2) as i64, (self.nb[1] * 2) as i64, (self.nb[2] * 2) as i64];
+        let inside = |c: [i64; 3]| c.iter().zip(&g).all(|(v, n)| *v >= 0 && v < n);
+        let key = |c: [i64; 3]| [(c[0] / 2) as i32, (c[1] / 2) as i32, (c[2] / 2) as i32];
+        let mut memo: HashMap<[i64; 3], (f32, f32)> = HashMap::new();
+        let mut conc = |c: [i64; 3]| -> (f32, f32) {
+            if let Some(v) = memo.get(&c) { return *v }
+            let r = if !inside(c) || w.index.slot(key(c)).is_none() { (0.0, 0.0) } else {
+                let (mut soot, mut mist, mut ml) = (0i64, 0i64, 0i64);
+                for l in 0..BLOCK * BLOCK * BLOCK {
+                    let (x, y, z) = (c[0] as usize * BLOCK + l % BLOCK, c[1] as usize * BLOCK + l / BLOCK % BLOCK, c[2] as usize * BLOCK + l / (BLOCK * BLOCK));
+                    let cell = lv.window_cell(w, x, y, z);
+                    soot += cell.gas[Gas::Soot as usize].0;
+                    mist += cell.gas[Gas::Droplets as usize].0;
+                    ml += cell.gas_volume_ml(&w.subs);
+                }
+                if ml > 0 { (soot as f32 / ml as f32, mist as f32 / ml as f32) } else { (0.0, 0.0) }
+            };
+            memo.insert(c, r);
+            r
+        };
+        // How thick smoke looks (fv-render's: optical depth per cell).
+        let tau = |(s, m): (f32, f32)| s * 0.25 + m * 0.008;
+        let coarse = |c: [i64; 3]| inside(c) && w.index.slot(key(c)).is_some() && !fine(sim, key(c));
+        let mut near: BTreeSet<[i64; 3]> = BTreeSet::new();
+        for k in &w.index.keys {
+            if fine(sim, *k) { continue }
+            for q in 0..8i64 {
+                let c = [k[0] as i64 * 2 + (q & 1), k[1] as i64 * 2 + (q >> 1 & 1), k[2] as i64 * 2 + (q >> 2)];
+                if tau(conc(c)) < 0.01 { continue }
+                for d in 0..27i64 {
+                    let n = [c[0] + d % 3 - 1, c[1] + d / 3 % 3 - 1, c[2] + d / 9 - 1];
+                    if coarse(n) { near.insert(n); }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let d = self.light.to_sun;
+        for c in near {
+            let mid = [c[0] * 4 + 2, c[1] * 4 + 2, c[2] * 4 + 2];
+            let light = self.light.light(1.0, self.through(sim, mid[0], mid[1], mid[2], [0, 0, 0], d), self.through(sim, mid[0], mid[1], mid[2], [0, 0, 0], [0.0, 0.0, 1.0]), 1.0);
+            for l in 0..64i64 {
+                let p = [c[0] * 4 + l % 4, c[1] * 4 + l / 4 % 4, c[2] * 4 + l / 16];
+                if solid(self.code(sim, p[0], p[1], p[2])) { continue }
+                // Trilinear between the coarse cells' middles.
+                let u = p.map(|v| (v as f32 + 0.5) / BLOCK as f32 - 0.5);
+                let i0 = u.map(|v| v.floor() as i64);
+                let f = [0, 1, 2].map(|a| u[a] - i0[a] as f32);
+                let (mut soot, mut mist) = (0.0, 0.0);
+                for corner in 0..8i64 {
+                    let o = [corner & 1, corner >> 1 & 1, corner >> 2];
+                    let wgt: f32 = (0..3).map(|a| if o[a] == 1 { f[a] } else { 1.0 - f[a] }).product();
+                    if wgt == 0.0 { continue }
+                    let (s, m) = conc([i0[0] + o[0], i0[1] + o[1], i0[2] + o[2]]);
+                    soot += wgt * s;
+                    mist += wgt * m;
+                }
+                if tau((soot, mist)) <= 0.03 { continue }
+                out.push(Haze { at: [p[0] as i32, p[1] as i32, p[2] as i32], soot, mist, light });
+            }
+        }
+        out
+    }
+
+    /// Every drawn cell or block now, worked out from scratch (every brick
+    /// of the box): for tests, which hold the incremental drawing to it.
+    pub fn reference(&self, sim: &Sim) -> Vec<(u32, Drawn)> {
+        let mut v = Valley::empty(self.nb, self.span.clone(), self.top, self.focus, self.water, self.sky);
+        v.detail = self.detail;
+        v.src = self.src.clone();
+        v.slot = self.slot.clone();
         for b in 0..v.level.len() {
             let k = v.key(b).map(|x| x as i32);
-            let level = Self::level_now(sim, k);
-            v.level[b] = level;
-            if level == LEVEL_10CM { continue }
-            v.looks[b] = match w.index.slot(k) {
-                Some(s) => summarise(&|l| w.cells[s * BRICK_CELLS + l], &w.subs, v.water),
-                None => { let c = w.gen.as_ref().unwrap().cells(k); summarise(&|l| *c.cell(l), &w.subs, v.water) }
-            };
+            v.level[b] = Self::level_now(sim, k);
+            if v.detail == DETAIL_40CM { v.looks[b] = v.looks_of(sim, k) }
         }
-        (0..v.level.len()).flat_map(|b| v.draw_brick(b).into_iter().map(move |d| (b as u32, d))).collect()
+        (0..v.level.len()).flat_map(|b| v.draw_brick(sim, b).into_iter().map(move |d| (b as u32, d))).collect()
     }
 
-    /// Every drawn block now, as the screen holds them after every patch.
+    /// Every drawn cell or block now, as the screen holds them after every
+    /// patch.
     pub fn current(&self) -> Vec<(u32, Drawn)> {
         let mut out: Vec<(u32, Drawn)> = self.drawn.iter().flat_map(|(b, ds)| ds.iter().map(move |d| (*b, *d))).collect();
-        out.sort_by_key(|(b, d)| (*b, d.q));
+        out.sort_by_key(|(b, d)| (*b, d.l));
         out
+    }
+
+    /// The quiet light the view would give box cell (x, y, z) (for
+    /// checking it against the simulation's).
+    pub fn quiet_light(&self, sim: &Sim, x: i64, y: i64, z: i64) -> Option<[f32; 3]> {
+        let me = self.code(sim, x, y, z);
+        if !solid(me) { return None }
+        let faces = open_faces(&|a, b, c| self.code(sim, a, b, c), x, y, z);
+        Some(self.light_at(sim, x, y, z, faces, me).0)
     }
 }
 
-/// The blocks that changed: the light they're lit by, and each changed
-/// brick's drawn blocks now (empty: it draws none).
-pub struct Patch { pub sun: [f32; 3], pub bricks: Vec<(u32, Vec<Drawn>)> }
+/// How square to the sun (unit `to_sun`) the open `faces` are, summed.
+fn sun_cos(d: [f32; 3], faces: u16) -> f32 { sun_faces(d, faces).iter().map(|f| f.1).sum() }
 
-/// Bytes for the screen: `"FVV3"`, the box's size in cells and in bricks
+/// The open `faces` toward the sun (unit `to_sun`): each one's outward
+/// normal and how square it is to the sun.
+fn sun_faces(d: [f32; 3], faces: u16) -> Vec<([i64; 3], f32)> {
+    let mut out = Vec::new();
+    for (p, n, a) in [(OPEN_PX, OPEN_NX, 0), (OPEN_PY, OPEN_NY, 1)] {
+        let mut v = [0i64; 3];
+        if d[a] > 0.0 && faces & p != 0 { v[a] = 1; out.push((v, d[a])) } else if d[a] < 0.0 && faces & n != 0 { v[a] = -1; out.push((v, -d[a])) }
+    }
+    if d[2] > 0.0 && faces & OPEN_PZ != 0 { out.push(([0, 0, 1], d[2])) }
+    out
+}
+
+/// What changed in the drawing: the detail it's at, whether the screen
+/// should drop all it holds first, and each changed brick's level and
+/// drawing now (empty: it draws nothing).
+pub struct Patch { pub detail: u8, pub reset: bool, pub bricks: Vec<(u32, u8, Vec<Drawn>)> }
+
+/// Bytes for the screen: `"FVV4"`, the box's size in cells and in bricks
 /// (u32 ×3 each), the 10 cm part's corner (i32 ×3) and body (as
-/// [`crate::sandbox::view_wire`]), then 0 for no block change, or 1, the
-/// sun (f32 ×3), the number of changed bricks (u32), and per brick its
-/// index (u32), its blocks' count (u8) and per block: which eighth with
-/// the sky bit (bit 3), kind, substance, level (u8 ×4).
+/// [`crate::sandbox::view_wire`]), the haze (its count, u32, and per cell
+/// its place u16 ×3, soot and mist f32 ×2, light u16 ×3), then 0 for no
+/// change, or 1, the detail
+/// (u8), reset (u8), the number of changed bricks (u32), and per brick its
+/// index (u32), level (u8), count (u32) and per drawn cell or block: `l`
+/// and `faces` (u16 ×2), substance, char and left (u8 ×3), light (u16 ×3),
+/// water (u16); 15 bytes.
 pub fn encode(world: &World, nb: [usize; 3], v: &View, patch: Option<&Patch>) -> Vec<u8> {
-    let mut o = Vec::new();
-    o.extend_from_slice(b"FVV3");
+    let body = crate::sandbox::view_wire::encode(v);
+    let drawn: usize = patch.map_or(0, |p| p.bricks.iter().map(|b| 9 + b.2.len() * 15).sum());
+    // A power of two: see `Valley::view`.
+    let mut o = Vec::with_capacity((64 + body.len() + v.haze.len() * 20 + drawn).next_power_of_two());
+    o.extend_from_slice(b"FVV4");
     for d in [world.nx, world.ny, world.nz, nb[0], nb[1], nb[2]] { o.extend_from_slice(&(d as u32).to_le_bytes()) }
     for a in v.at { o.extend_from_slice(&a.to_le_bytes()) }
-    o.extend_from_slice(&crate::sandbox::view_wire::encode(v));
+    o.extend_from_slice(&body);
+    drop(body);
+    o.extend_from_slice(&(v.haze.len() as u32).to_le_bytes());
+    for h in &v.haze {
+        for a in h.at { o.extend_from_slice(&(a as u16).to_le_bytes()) }
+        o.extend_from_slice(&h.soot.to_le_bytes());
+        o.extend_from_slice(&h.mist.to_le_bytes());
+        for l in h.light { o.extend_from_slice(&light_q(l).to_le_bytes()) }
+    }
     match patch {
         None => o.push(0),
         Some(p) => {
-            o.push(1);
-            for f in p.sun { o.extend_from_slice(&f.to_le_bytes()) }
+            o.extend_from_slice(&[1, p.detail, p.reset as u8]);
             o.extend_from_slice(&(p.bricks.len() as u32).to_le_bytes());
-            for (b, ds) in &p.bricks {
+            for (b, level, ds) in &p.bricks {
                 o.extend_from_slice(&b.to_le_bytes());
-                o.push(ds.len() as u8);
-                for d in ds { o.extend_from_slice(&[d.q | (d.sky as u8) << 3, d.look.kind, d.look.substance, d.level]) }
+                o.push(*level);
+                o.extend_from_slice(&(ds.len() as u32).to_le_bytes());
+                for d in ds {
+                    o.extend_from_slice(&d.l.to_le_bytes());
+                    o.extend_from_slice(&d.faces.to_le_bytes());
+                    o.extend_from_slice(&[d.substance, d.char, d.left]);
+                    for q in d.light { o.extend_from_slice(&q.to_le_bytes()) }
+                    o.extend_from_slice(&d.water.to_le_bytes());
+                }
             }
         }
     }
     o
+}
+
+/// One kind of surface cell in [`light_check`]: how many, the
+/// simulation's mean light on them and the view's (W/m² per band).
+pub struct LightRow { pub what: String, pub n: usize, pub sim: [f64; 3], pub view: [f64; 3] }
+
+impl std::fmt::Display for LightRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (s, v) = (self.sim.iter().sum::<f64>(), self.view.iter().sum::<f64>());
+        write!(f, "{:44} n {:6}  simulation {:6.1} {:6.1} {:6.1} (sum {s:6.1})  view {:6.1} {:6.1} {:6.1} (sum {v:6.1})  ×{:.2}",
+            self.what, self.n, self.sim[0], self.sim[1], self.sim[2], self.view[0], self.view[1], self.view[2], if s > 0.0 { v / s } else { 0.0 })
+    }
+}
+
+/// A box of the generated valley `metres` across round its first tree
+/// near the river, all at 10 cm, run `ticks` ticks under the afternoon
+/// sky; then every surface cell away from the box's sides, grouped by
+/// substance, open top, and how much sun and sky reach it (as the view
+/// traces them), with the simulation's light and the view's.
+pub fn light_check(metres: f64, ticks: usize) -> (Sim, Vec<LightRow>) {
+    let g = Generator::new(7, GenParams::default());
+    let n = (metres * 10.0 / B as f64).ceil() as i32;
+    let (vx, vy) = (g.params().valley_x, 160i64);
+    let t = g.trees(vx - 400, vy - 400, vx + 400, vy + 400)[0];
+    let (cx, cy) = ((t[0] / B as i64) as i32, (t[1] / B as i64) as i32);
+    let (x0, y0) = (cx - n / 2, cy - n / 2);
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for by in y0..y0 + n { for bx in x0..x0 + n { let (s, t) = g.column_span(bx, by); lo = lo.min(s); hi = hi.max(t) } }
+    let w = g.world(&Edits::new(), [x0, y0, lo - 1], [n as usize, n as usize, (hi - lo + 4) as usize]);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    for _ in 0..ticks { sim.step() }
+    let v = Valley::for_dense(&sim.world, sim.sky);
+    let w = &sim.world;
+    let mut rows: std::collections::BTreeMap<String, (usize, [f64; 3], [f64; 3])> = Default::default();
+    let m = 30i64;
+    for z in 0..w.nz as i64 { for y in m..w.ny as i64 - m { for x in m..w.nx as i64 - m {
+        let me = v.code(&sim, x, y, z);
+        if !solid(me) { continue }
+        let faces = open_faces(&|a, b, c| v.code(&sim, a, b, c), x, y, z);
+        if faces == 0 { continue }
+        let i = w.idx(x as usize, y as usize, z as usize);
+        let s = cell_view(w, &sim.light, i).light;
+        let (view, sky) = v.light_at(&sim, x, y, z, faces, me);
+        let d = v.light.to_sun;
+        let sun = sun_faces(d, faces).iter().map(|(n, cos)| cos * v.through(&sim, x, y, z, *n, d)).sum::<f32>() / sun_cos(d, faces).max(1e-6);
+        let bucket = |t: f32| if t >= 0.999 { "all" } else if t > 0.3 { "some" } else if t > 0.0 { "little" } else { "none" };
+        let name = w.subs[(me & 0x7f) as usize].name;
+        let key = format!("{name:7} top {} sun {:6} sky {:6}", if faces & OPEN_PZ != 0 { "open" } else { "shut" }, bucket(sun), bucket(sky));
+        let e = rows.entry(key).or_insert((0, [0.0; 3], [0.0; 3]));
+        e.0 += 1;
+        for k in 0..3 { e.1[k] += s[k] as f64; e.2[k] += view[k] as f64 }
+    }}}
+    let out = rows.into_iter().filter(|(_, r)| r.0 >= 30).map(|(what, (n, s, vv))| LightRow { what, n, sim: s.map(|x| x / n as f64), view: vv.map(|x| x / n as f64) }).collect();
+    (sim, out)
+}
+
+/// The generated valley `metres` across, a grass fire lit in its middle and
+/// run `ticks` ticks; then, over the refined bricks' surface cells away from
+/// the fire (not glowing, below 60 °C, top open), by substance: how many,
+/// the light the view draws them with (the simulation's) and the quiet
+/// light it would give them, W/m² summed over the bands. The seam between
+/// refined and quiet land shows if these differ.
+pub fn seam_check(metres: u32, ticks: u64) -> Vec<(String, usize, f64, f64)> {
+    use fv_core::sim::Scheduled;
+    let (mut sim, mut v) = build(metres, 7);
+    let n = v.nb;
+    let (x, y) = (n[0] * 4, n[1] * 4);
+    let z = (0..sim.world.nz).rev().find(|&z| solid(v.code(&sim, x as i64, y as i64, z as i64))).unwrap();
+    for t in 0..ticks {
+        if t < 40 { for d in 0..16u32 { sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: d, command: Command::Heat { x: (x + d as usize % 4) as u16, y: (y + d as usize / 4) as u16, z: z as u16, energy: fv_core::units::joules(400) } }) } }
+        sim.step();
+    }
+    let (view, _) = v.view(&sim);
+    let mut rows: std::collections::BTreeMap<String, (usize, f64, f64)> = Default::default();
+    for zz in 0..view.nz { for yy in 0..view.ny { for xx in 0..view.nx {
+        let c = &view.cells[(zz * view.ny + yy) * view.nx + xx];
+        if c.kind == AIR || c.glow.iter().sum::<f32>() > 0.0 || c.temp_c > 60.0 { continue }
+        let (gx, gy, gz) = ((view.at[0] as usize + xx) as i64, (view.at[1] as usize + yy) as i64, (view.at[2] as usize + zz) as i64);
+        let me = v.code(&sim, gx, gy, gz);
+        let faces = open_faces(&|a, b, c| v.code(&sim, a, b, c), gx, gy, gz);
+        if faces & OPEN_PZ == 0 { continue }
+        let q = v.light_at(&sim, gx, gy, gz, faces, me).0;
+        let e = rows.entry(sim.world.subs[(me & 0x7f) as usize].name.to_string()).or_insert((0, 0.0, 0.0));
+        e.0 += 1;
+        e.1 += c.light.iter().sum::<f32>() as f64;
+        e.2 += q.iter().sum::<f32>() as f64;
+    }}}
+    rows.into_iter().map(|(k, (n, s, q))| (k, n, s / n as f64, q / n as f64)).collect()
 }

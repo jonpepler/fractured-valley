@@ -79,6 +79,13 @@ new ResizeObserver(fitCanvas).observe(canvas)
 
 /** The column the worker fills the view in from first (the camera's). */
 let focusSent = [NaN, NaN]
+/** How fine the valley is drawn (cells on a side): by the zoom alone, 10 cm
+ * until a cell is about a pixel or less, then 40 cm; `&detail=` fixes it. */
+let detailSent = 0
+const manualFrames = params.get('frames') === 'manual'
+let drawWanted = false
+api.requestDraw = () => { drawWanted = true }
+const detailOf = () => (params.get('detail') !== null ? +params.get('detail')! : multOf() >= 4 ? 4 : 1)
 function frame() {
   requestAnimationFrame(frame)
   if (!screen || !size) return
@@ -86,12 +93,16 @@ function frame() {
     focusSent = [centre[0], centre[1]]
     send({ type: 'focus', x: Math.round(centre[0]), y: Math.round(centre[1]) })
   }
+  if (detailOf() !== detailSent) { detailSent = detailOf(); send({ type: 'detail', cells: detailSent }) }
+  // `&frames=manual`: draw only when asked (recordings on a slow GPU).
+  if (manualFrames) { if (!drawWanted) return; drawWanted = false }
   const t0 = performance.now()
   const t = paused ? 1 : Math.min(1, (t0 - lastViewAt) / tickPeriod)
   try { screen.draw(t, turns, Math.round(centre[0]), Math.round(centre[1]), Math.round(centre[2]), scaleOf()) } catch (e) { fail(`draw: ${e}`) }
   const took = performance.now() - t0
   drawMs = drawMs * 0.9 + took * 0.1
   api.lastDrawMs = took
+  api.drawn = ((api.drawn as number) || 0) + 1
   frames++
   if (t0 - fpsAt > 500) { fps = frames * 1000 / (t0 - fpsAt); frames = 0; fpsAt = t0; showOverlay() }
 }
@@ -109,7 +120,7 @@ function showOverlay() {
   lines.push('  ' + Object.entries(s.phases as Record<string, number>).map(([k, v]) => `${k.replace('structure+bodies', 'struct')} ${v.toFixed(1)}`).join(' · '))
   if (s.levels) {
     const l = s.levels
-    lines.push(`bricks: 10 cm ${l.fine.toLocaleString()} · 40 cm ${l.coarse.toLocaleString()} · not resident ${l.absent.toLocaleString()}${l.pending ? ` · edits waiting to refine ${l.pending}` : ''}${l.unsummarised ? ` · view filling in (${l.unsummarised.toLocaleString()} columns to go)` : ''}${tint ? ' (tint: warm 10 cm, blue 40 cm, grey not resident)' : ' (L: tint by level)'}`)
+    lines.push(`bricks: 10 cm ${l.fine.toLocaleString()} · 40 cm ${l.coarse.toLocaleString()} · not resident ${l.absent.toLocaleString()}${l.pending ? ` · edits waiting to refine ${l.pending}` : ''}${l.unsummarised ? ` · view filling in (${l.unsummarised.toLocaleString()} to go)` : ''} · drawn at ${detailSent === 4 ? '40 cm (zoomed out)' : '10 cm'}${tint ? ' (tint: warm 10 cm, blue 40 cm, grey not resident)' : ' (L: tint by level)'}`)
     lines.push(`active cells ${s.active_cells.toLocaleString()} (the 10 cm bricks) · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
   } else lines.push(`active cells ${s.active_cells.toLocaleString()} / ${s.cells.toLocaleString()} · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
   lines.push(`gaps: energy ${ok(s.energy_gap)} µJ · mass ${ok(s.mass_gap)} mg · impossible ${s.first_impossible === null ? '<span class="good">none</span>' : `<span class="bad">${s.first_impossible}</span>`}`)
@@ -143,6 +154,7 @@ function startWorker() {
         }
         screen?.clear()
         focusSent = [NaN, NaN]
+        detailSent = 0
         break
       case 'tick':
         screen?.push_view(new Uint8Array(data.view))
@@ -150,7 +162,7 @@ function startWorker() {
         if (data.ticks > 0) msPerTick = data.msPerTick
         behind = data.behind
         lastViewAt = performance.now()
-        Object.assign(api, { stats, backend: screen?.backend(), build: ready?.build, threads: ready?.threads, why: ready?.why })
+        Object.assign(api, { stats, backend: screen?.backend(), build: ready?.build, threads: ready?.threads, why: ready?.why, memoryMB: data.memoryMB })
         break
       case 'bench-progress': $('benchStatus').textContent = data.line; break
       case 'bench-done': {
@@ -249,7 +261,8 @@ function aim(e: MouseEvent): { cell: [number, number, number]; normal: [number, 
 
 function useTool(e: MouseEvent, first: boolean) {
   const a = aim(e)
-  if (!a || !size) { if (first) send({ type: 'hold', at: null, joules: 0, waterUm: 0 }); return }
+  if (!a || !size) { if (first) send({ type: 'hold', at: null, joules: 0, waterUm: 0, brush: 0 }); return }
+  api.aimed = a.cell
   const b = (+$<HTMLSelectElement>('brush').value - 1) / 2
   const sub = +$<HTMLSelectElement>('substance').value
   const [x, y, z] = a.cell
@@ -259,10 +272,12 @@ function useTool(e: MouseEvent, first: boolean) {
   switch (tool) {
     case 'place': send({ type: 'put', box: box(out), kind: 'solid', substance: sub, bonded: true, um: 0, tempC: 15 }); break
     case 'erase': send({ type: 'put', box: box(a.cell), kind: 'air', substance: 0, bonded: false, um: 0, tempC: 15 }); break
-    // A torch: 500 J a tick (10 kW) while the button is held.
-    case 'ignite': send({ type: 'hold', at: a.cell, joules: 500, waterUm: 0 }); break
-    // Pouring: 2 mm of water a tick on the cell above the surface.
-    case 'water': send({ type: 'hold', at: out, joules: 0, waterUm: 2000 }); break
+    // A torch: 500 J a tick (10 kW) on each cell under the brush while the
+    // button is held.
+    case 'ignite': send({ type: 'hold', at: a.cell, joules: 500, waterUm: 0, brush: b }); break
+    // Pouring: 2 mm of water a tick on each cell above the surface under
+    // the brush.
+    case 'water': send({ type: 'hold', at: out, joules: 0, waterUm: 2000, brush: b }); break
     // A bonded 3×3×3 block of the substance, 1.2 m above the surface.
     case 'drop': if (first) { const c: [number, number, number] = [out[0], out[1], Math.min(size[2] - 3, out[2] + 12)]; send({ type: 'put', box: [c[0] - 1, c[1] - 1, c[2], c[0] + 1, c[1] + 1, c[2] + 2], kind: 'solid', substance: sub, bonded: true, um: 0, tempC: 15 }) } break
   }
@@ -274,6 +289,7 @@ function centreOn(clientX: number, clientY: number) {
   if (a) centre = [a.cell[0], a.cell[1], a.cell[2]]
 }
 api.centreOn = centreOn
+api.centreAt = (c: [number, number, number]) => { centre = [c[0], c[1], c[2]] }
 canvas.addEventListener('dblclick', e => centreOn(e.clientX, e.clientY))
 
 let down = false, panning: { x: number; y: number; c: [number, number, number] } | null = null
@@ -300,7 +316,7 @@ canvas.addEventListener('pointermove', e => {
   lastCell = key
   if (tool === 'place' || tool === 'erase' || tool === 'ignite' || tool === 'water') useTool(e, false)
 })
-const release = () => { if (down && (tool === 'ignite' || tool === 'water')) send({ type: 'hold', at: null, joules: 0, waterUm: 0 }); down = false; panning = null }
+const release = () => { if (down && (tool === 'ignite' || tool === 'water')) send({ type: 'hold', at: null, joules: 0, waterUm: 0, brush: 0 }); down = false; panning = null }
 canvas.addEventListener('pointerup', release)
 canvas.addEventListener('pointercancel', release)
 

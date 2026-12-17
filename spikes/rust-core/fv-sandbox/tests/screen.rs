@@ -90,27 +90,39 @@ fn a_valley_frame_round_trips_and_turns_back() {
         last = Some((f.view, f.world));
     }
     let (view, world) = last.unwrap();
-    let (blocks, levels) = store.all();
-    assert!(!blocks.is_empty());
-    assert_eq!(blocks.len(), levels.len());
-    // Four quarter turns give back the same blocks and cells.
-    let a = compose_world(None, &view, world, &blocks, &levels, false, 1.0, 0);
-    let mut v = compose_world(None, &view, world, &blocks, &levels, false, 1.0, 0);
+    // Every turn draws the quiet land: each cell inside the turned world,
+    // with a face toward the viewer open; a cell drawn at a turn sits where
+    // its world cell turns to.
+    let all: std::collections::HashSet<[i32; 3]> = store.turned(world, false, 0).iter().map(|b| b.at).collect();
+    assert!(!all.is_empty());
+    for r in 0..4u8 {
+        let bs = store.turned(world, false, r);
+        assert!(!bs.is_empty());
+        let (_, _, tx, ty) = turn_xy(0, 0, world[0], world[1], r);
+        for b in &bs {
+            assert!(b.faces & 7 != 0 && b.size == 1);
+            assert!(b.at[0] >= 0 && (b.at[0] as usize) < tx && b.at[1] >= 0 && (b.at[1] as usize) < ty);
+            let (x, y) = unturn_xy(b.at[0] as usize, b.at[1] as usize, world[0], world[1], r);
+            if r == 0 { assert!(all.contains(&[x as i32, y as i32, b.at[2]])) }
+        }
+    }
+    // Four quarter turns give back the same cells.
+    let a = compose_world(None, &view, world, &[], &[], false, 1.0, 0);
+    let mut v = compose_world(None, &view, world, &[], &[], false, 1.0, 0);
     let mut w = world;
     for _ in 0..4 {
-        v = compose_world(None, &v, w, &v.blocks.clone(), &vec![0; v.blocks.len()], false, 1.0, 1);
+        v = compose_world(None, &v, w, &[], &[], false, 1.0, 1);
         w = [w[1], w[0], w[2]];
     }
     assert_eq!(v.at, a.at);
     assert!(v.cells == a.cells);
-    assert_eq!(v.blocks.iter().map(|b| b.at).collect::<Vec<_>>(), a.blocks.iter().map(|b| b.at).collect::<Vec<_>>());
 }
 
 #[test]
 fn pick_finds_a_block() {
     use fv_core::view::{Block, View, ViewCell, SOLID};
-    let mut v = compose(None, &View { nx: 0, ny: 0, nz: 0, cells: vec![], colours: vec![[0; 3]; 3], tick: 1, bodies: vec![], at: [0; 3], blocks: vec![], blocks_version: 0, tint: None }, 1.0, 0);
-    v.blocks.push(Block { at: [40, 40, 8], size: 4, cell: ViewCell { kind: SOLID, substance: 1, ..ViewCell::default() }, tint: [1.0; 3] });
+    let mut v = compose(None, &View { nx: 0, ny: 0, nz: 0, cells: vec![], colours: vec![[0; 3]; 3], tick: 1, bodies: vec![], at: [0; 3], blocks: vec![], blocks_version: 0, tint: None, haze: vec![] }, 1.0, 0);
+    v.blocks.push(Block { at: [40, 40, 8], size: 4, faces: fv_core::view::ALL_FACES, cell: ViewCell { kind: SOLID, substance: 1, ..ViewCell::default() }, tint: [1.0; 3] });
     let native = [400, 300];
     let centre = [42, 42, 10];
     let o = origin(native, centre);

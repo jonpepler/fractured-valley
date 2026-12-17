@@ -20,14 +20,15 @@ export type ToWorker =
   | { type: 'run'; paused: boolean; speed: number }
   | { type: 'step' }
   | { type: 'put'; box: [number, number, number, number, number, number]; kind: 'solid' | 'air' | 'water'; substance: number; bonded: boolean; um: number; tempC: number }
-  | { type: 'hold'; at: [number, number, number] | null; joules: number; waterUm: number }
+  | { type: 'hold'; at: [number, number, number] | null; joules: number; waterUm: number; brush: number }
   | { type: 'bench'; options: BenchOptions }
   | { type: 'focus'; x: number; y: number }
+  | { type: 'detail'; cells: number }
 
 export type FromWorker =
   | { type: 'ready'; build: 'st' | 'mt'; threads: number; substances: string; hardwareConcurrency: number; why: string }
   | { type: 'world'; size: [number, number, number]; ground: number }
-  | { type: 'tick'; view: ArrayBuffer; stats: string; msPerTick: number; ticks: number; behind: boolean }
+  | { type: 'tick'; view: ArrayBuffer; stats: string; msPerTick: number; ticks: number; behind: boolean; memoryMB: number }
   | { type: 'bench-progress'; line: string }
   | { type: 'bench-done'; text: string; json: unknown }
   | { type: 'error'; message: string }
@@ -40,7 +41,7 @@ let sim: Sandbox | null = null
 let paused = false
 let speed = 1
 let stepOnce = false
-let hold: { at: [number, number, number]; joules: number; waterUm: number } | null = null
+let hold: { at: [number, number, number]; joules: number; waterUm: number; brush: number } | null = null
 let busy = false
 /** When the next tick is due (ms, performance.now()). */
 let due = 0
@@ -73,14 +74,15 @@ function send(ticks: number, ms: number, behind: boolean) {
   if (!sim) return
   const view = sim.view()
   const buf = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer
-  post({ type: 'tick', view: buf, stats: sim.stats(), msPerTick: ms, ticks, behind }, [buf])
+  post({ type: 'tick', view: buf, stats: sim.stats(), msPerTick: ms, ticks, behind, memoryMB: fv ? fv.memory_bytes() / 1e6 : 0 }, [buf])
 }
 
 function applyHold() {
   if (!sim || !hold) return
   const [x, y, z] = hold.at
-  if (hold.joules > 0) sim.heat(x, y, z, hold.joules)
-  if (hold.waterUm > 0) sim.put_box(x, y, z, x, y, z, 'water', 0, false, hold.waterUm, 15)
+  const b = hold.brush ?? 0
+  if (hold.joules > 0) for (let j = -b; j <= b; j++) for (let i = -b; i <= b; i++) sim.heat(x + i, y + j, z, hold.joules)
+  if (hold.waterUm > 0) sim.put_box(x - b, y - b, z, x + b, y + b, z, 'water', 0, false, hold.waterUm, 15)
 }
 
 /** Run whatever ticks are due, then come back. */
@@ -133,13 +135,14 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
       case 'run': paused = data.paused; speed = data.speed; due = performance.now(); break
       case 'step': stepOnce = true; break
       case 'focus': sim?.set_focus(data.x, data.y); break
+      case 'detail': sim?.set_detail(data.cells); break
       case 'put': {
         if (!sim) break
         const [x0, y0, z0, x1, y1, z1] = data.box
         sim.put_box(x0, y0, z0, x1, y1, z1, data.kind, data.substance, data.bonded, data.um, data.tempC)
         break
       }
-      case 'hold': hold = data.at ? { at: data.at, joules: data.joules, waterUm: data.waterUm } : null; break
+      case 'hold': hold = data.at ? { at: data.at, joules: data.joules, waterUm: data.waterUm, brush: data.brush ?? 0 } : null; break
       case 'bench': {
         if (!fv) await init(data.options.threads)
         busy = true

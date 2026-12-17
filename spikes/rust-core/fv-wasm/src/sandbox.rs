@@ -106,7 +106,8 @@ pub mod view_wire {
 
     pub fn encode(v: &View) -> Vec<u8> {
         let n = v.nx * v.ny * v.nz;
-        let mut o = Vec::with_capacity(64 + n * 2 + n / 4 * 48);
+        // A power of two: see `valley::Valley::view`.
+        let mut o = Vec::with_capacity((64 + n * 2 + n / 4 * 48).next_power_of_two());
         o.extend_from_slice(MAGIC);
         for d in [v.nx, v.ny, v.nz] { o.extend_from_slice(&(d as u32).to_le_bytes()) }
         o.extend_from_slice(&v.tick.to_le_bytes());
@@ -264,11 +265,21 @@ impl Sandbox {
         if let Some(v) = self.valley.as_mut() { v.focus = [x.div_euclid(8), y.div_euclid(8)] }
     }
 
+    /// How fine the valley's view draws, cells on a side (1: 10 cm, 4:
+    /// 40 cm; set from the zoom, view only). A change draws it afresh.
+    pub fn set_detail(&mut self, cells: u32) {
+        if let Some(v) = self.valley.as_mut() { v.set_detail(cells.min(255) as u8) }
+    }
+
     /// Spend about `ms` filling in the valley's view (view only); the next
     /// `view` carries what it drew.
     pub fn fill(&mut self, ms: f64) {
         if let Some(v) = self.valley.as_mut() { v.fill(&self.sim, ms) }
     }
+
+    /// The valley's last view's ms: updating the drawing, the refined
+    /// cells, the haze.
+    pub fn view_parts_ms(&self) -> Vec<f64> { self.valley.as_ref().map_or(vec![0.0; 3], |v| v.took_ms.to_vec()) }
 
     /// Valley columns not yet summarised for the view (0 when whole).
     pub fn unsummarised(&self) -> u32 { self.valley.as_ref().map_or(0, |v| v.unsummarised() as u32) }

@@ -11,7 +11,7 @@
 //! Everything here is view only: nothing flows back into the simulation
 //! except the cell a tool is aimed at, which the page turns into commands.
 
-use fv_core::view::{Block, View, ViewCell, AIR, SOLID};
+use fv_core::view::{Block, View, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
 
 pub const MAGIC: &[u8; 4] = b"FVV1";
 
@@ -77,22 +77,40 @@ fn body(r: &mut Reader, parts: bool) -> Result<View, String> {
         r.floats(&mut c)?;
         bodies.push((p, c));
     }
-    Ok(View { nx, ny, nz, cells, colours, tick, bodies, at: [0; 3], blocks: Vec::new(), blocks_version: 0, tint: None })
+    Ok(View { nx, ny, nz, cells, colours, tick, bodies, at: [0; 3], blocks: Vec::new(), blocks_version: 0, tint: None, haze: Vec::new() })
 }
 
-/// One drawn coarse block as a valley frame carries it: which eighth of
-/// its brick, open to the sky or not, kind, substance and level.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct PatchBlock { pub q: u8, pub sky: bool, pub kind: u8, pub substance: u8, pub level: u8 }
+/// One drawn cell (10 cm: `l` its index in its brick, x fastest) or block
+/// (40 cm: `l` which eighth of its brick) as a valley frame carries it:
+/// its faces in the world's frame (`fv_wasm::valley::OPEN_PX` …),
+/// substance, char, what's left, the light on it (W/m² per band) and the
+/// open water on its top (mm).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct PatchItem { pub l: u16, pub faces: u16, pub substance: u8, pub char: u8, pub left: u8, pub light: [f32; 3], pub water_mm: f32 }
 
-/// The coarse blocks that changed: the light they're lit by, and each
-/// changed brick's blocks now (none: it draws none).
+/// [`PatchItem::faces`] bits (as fv-wasm's valley sets them).
+pub const OPEN_PX: u16 = 1;
+pub const OPEN_NX: u16 = 2;
+pub const OPEN_PY: u16 = 4;
+pub const OPEN_NY: u16 = 8;
+pub const OPEN_PZ: u16 = 16;
+pub const ABOVE_NX: u16 = 32;
+pub const ABOVE_PX: u16 = 64;
+pub const ABOVE_NY: u16 = 128;
+pub const ABOVE_PY: u16 = 256;
+pub const IS_POROUS: u16 = 512;
+pub const IS_WET: u16 = 1024;
+pub const SKY: u16 = 2048;
+
+/// The valley's drawing that changed: its detail (cells on a side of what's
+/// drawn: 1 or 4), whether to drop all held first, and each changed brick's
+/// level and drawing now (empty: it draws nothing).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Patch { pub sun: [f32; 3], pub bricks: Vec<(u32, Vec<PatchBlock>)> }
+pub struct Patch { pub detail: u8, pub reset: bool, pub bricks: Vec<(u32, u8, Vec<PatchItem>)> }
 
 /// What a worker sends each tick: the 10 cm part of the world (all of a
 /// small box; the refined bricks of a valley), the world's size (cells,
-/// and bricks for a valley), and a valley's changed coarse blocks.
+/// and bricks for a valley), and what changed of a valley's drawing.
 pub struct Frame {
     pub view: View,
     pub world: [usize; 3],
@@ -100,91 +118,131 @@ pub struct Frame {
     pub patch: Option<Patch>,
 }
 
-/// A frame from either form: `"FVV1"` (a whole box) or `"FVV3"` (a valley:
-/// world size in cells and bricks, the 10 cm part's corner and body, the
-/// changed blocks).
+/// Light from 16 bits (fv-wasm's `valley::light_q`).
+pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 2048.0 - 10.0).exp2() } }
+
+/// A frame from either form: `"FVV1"` (a whole box) or `"FVV4"` (a valley:
+/// world size in cells and bricks, the 10 cm part's corner and body, what
+/// changed of its drawing).
 pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
     if b.get(..4) == Some(MAGIC) {
         let v = decode(b)?;
         return Ok(Frame { world: [v.nx, v.ny, v.nz], bricks: [0; 3], view: v, patch: None });
     }
     let mut r = Reader { b, at: 0 };
-    if r.take(4)? != b"FVV3" { return Err("not a sandbox view".into()) }
+    if r.take(4)? != b"FVV4" { return Err("not a sandbox view".into()) }
     let world = [r.u32()? as usize, r.u32()? as usize, r.u32()? as usize];
     let bricks = [r.u32()? as usize, r.u32()? as usize, r.u32()? as usize];
     let at = [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32];
     let mut view = body(&mut r, true)?;
     view.at = at;
+    let n = r.u32()? as usize;
+    if n > b.len() / 20 { return Err("too much haze".into()) }
+    for _ in 0..n {
+        let h = r.take(20)?;
+        let u = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
+        let f = |i: usize| f32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
+        view.haze.push(fv_core::view::Haze { at: [u(0) as i32, u(2) as i32, u(4) as i32], soot: f(6), mist: f(10), light: [light_of(u(14)), light_of(u(16)), light_of(u(18))] });
+    }
     let patch = match r.take(1)?[0] {
         0 => None,
         _ => {
-            let sun = [r.f32()?, r.f32()?, r.f32()?];
+            let h = r.take(2)?;
+            let (detail, reset) = (h[0], h[1] != 0);
+            if detail != 1 && detail != 4 { return Err("unknown detail".into()) }
             let n = r.u32()? as usize;
             let all = bricks[0] * bricks[1] * bricks[2];
-            let mut out = Vec::with_capacity(n);
+            let per = if detail == 1 { 512 } else { 8 };
+            let mut out = Vec::with_capacity(n.min(all));
             for _ in 0..n {
                 let id = r.u32()?;
                 if id as usize >= all { return Err("brick out of range".into()) }
-                let m = r.take(1)?[0] as usize;
+                let level = r.take(1)?[0];
+                let m = r.u32()? as usize;
+                if m > per { return Err("too many drawn in a brick".into()) }
                 let mut ds = Vec::with_capacity(m);
                 for _ in 0..m {
-                    let h = r.take(4)?;
-                    if (h[2] as usize) >= view.colours.len() { return Err("block of an unknown substance".into()) }
-                    ds.push(PatchBlock { q: h[0] & 7, sky: h[0] & 8 != 0, kind: h[1], substance: h[2], level: h[3] });
+                    let h = r.take(15)?;
+                    let u = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
+                    let (l, faces) = (u(0), u(2));
+                    if l as usize >= per { return Err("drawn outside its brick".into()) }
+                    if (h[4] as usize) >= view.colours.len() { return Err("drawn of an unknown substance".into()) }
+                    ds.push(PatchItem { l, faces, substance: h[4], char: h[5], left: h[6], light: [light_of(u(7)), light_of(u(9)), light_of(u(11))], water_mm: u(13) as f32 / 10.0 });
                 }
-                out.push((id, ds));
+                out.push((id, level, ds));
             }
-            Some(Patch { sun, bricks: out })
+            Some(Patch { detail, reset, bricks: out })
         }
     };
     if r.at != b.len() { return Err("trailing bytes in view".into()) }
     Ok(Frame { view, world, bricks, patch })
 }
 
-/// The screen's copy of a valley's coarse blocks, kept up to date by
-/// patches: each brick's blocks, and the light. `version` changes with
+/// The screen's copy of a valley's drawing, kept up to date by patches:
+/// each brick's level and drawn cells or blocks. `version` changes with
 /// every patch that changes anything.
 #[derive(Default)]
 pub struct Blocks {
     bricks: [usize; 3],
-    by_brick: std::collections::HashMap<u32, Vec<PatchBlock>>,
-    sun: [f32; 3],
+    detail: u8,
+    by_brick: std::collections::HashMap<u32, (u8, Vec<PatchItem>)>,
     pub version: u64,
+}
+
+/// The world direction (±x or ±y) of a turned view's +x and +y after `r`
+/// quarter turns, as [`PatchItem::faces`] bits: (open, above).
+fn turned_bits(r: u8) -> [(u16, u16); 2] {
+    let bits = |d: (i32, i32)| match d { (1, 0) => (OPEN_PX, ABOVE_PX), (-1, 0) => (OPEN_NX, ABOVE_NX), (0, 1) => (OPEN_PY, ABOVE_PY), _ => (OPEN_NY, ABOVE_NY) };
+    [bits(unturn_dir(1, 0, r)), bits(unturn_dir(0, 1, r))]
 }
 
 impl Blocks {
     pub fn clear(&mut self) { self.by_brick.clear(); self.version += 1 }
 
     pub fn apply(&mut self, bricks: [usize; 3], p: Patch) {
-        if bricks != self.bricks { self.by_brick.clear(); self.bricks = bricks }
-        self.sun = p.sun;
-        for (id, ds) in p.bricks { if ds.is_empty() { self.by_brick.remove(&id); } else { self.by_brick.insert(id, ds); } }
+        if bricks != self.bricks || p.reset || p.detail != self.detail { self.by_brick.clear(); self.bricks = bricks; self.detail = p.detail }
+        for (id, level, ds) in p.bricks { if ds.is_empty() { self.by_brick.remove(&id); } else { self.by_brick.insert(id, (level, ds)); } }
         self.version += 1;
     }
 
-    /// How many blocks it holds.
-    pub fn len(&self) -> usize { self.by_brick.values().map(|v| v.len()).sum() }
+    /// How many cells or blocks it holds.
+    pub fn len(&self) -> usize { self.by_brick.values().map(|v| v.1.len()).sum() }
     pub fn is_empty(&self) -> bool { self.by_brick.is_empty() }
+    /// Cells on a side of what it holds (1 or 4; 0 before any patch).
+    pub fn detail(&self) -> u8 { self.detail }
 
-    /// Every block, placed and lit (the sun on those open to the sky, a
-    /// third of it on the rest), with its level; in brick order.
-    pub fn all(&self) -> (Vec<Block>, Vec<u8>) {
+    /// Every cell or block that shows after `r` quarter turns (a face
+    /// toward the viewer open), placed and faced in the turned view of a
+    /// `world`-sized world, tinted by level when `tint`; in brick order.
+    pub fn turned(&self, world: [usize; 3], tint: bool, r: u8) -> Vec<Block> {
         let [nx, ny, _] = self.bricks;
+        let [(ox, ax), (oy, ay)] = turned_bits(r);
         let mut ids: Vec<&u32> = self.by_brick.keys().collect();
         ids.sort_unstable();
-        let (mut bs, mut ls) = (Vec::new(), Vec::new());
+        let s = self.detail.max(1) as i32;
+        let mut out = Vec::with_capacity(self.len());
         for id in ids {
             let b = *id as usize;
-            let k = [b % nx, b / nx % ny, b / (nx * ny)];
-            for d in &self.by_brick[id] {
-                let q = d.q as usize;
-                let at = [(k[0] * 8 + (q & 1) * 4) as i32, (k[1] * 8 + (q >> 1 & 1) * 4) as i32, (k[2] * 8 + (q >> 2) * 4) as i32];
-                let light = if d.sky { self.sun } else { self.sun.map(|v| v / 3.0) };
-                bs.push(Block { at, size: 4, cell: ViewCell { kind: d.kind, substance: d.substance, left: 255, light, ..ViewCell::default() }, tint: [1.0; 3] });
-                ls.push(d.level);
+            let k = [(b % nx) as i32 * 8, (b / nx % ny) as i32 * 8, (b / (nx * ny)) as i32 * 8];
+            let (level, ds) = &self.by_brick[id];
+            let t = if tint { level_tint(*level) } else { [1.0; 3] };
+            for d in ds {
+                let mut faces = 0;
+                if d.faces & ox != 0 { faces |= FACE_X }
+                if d.faces & oy != 0 { faces |= FACE_Y }
+                if d.faces & OPEN_PZ != 0 { faces |= FACE_Z }
+                if faces == 0 { continue }
+                if d.faces & OPEN_PZ != 0 && d.faces & (ax | ay) != 0 { faces |= FACE_TOP_SHADED }
+                let l = d.l as i32;
+                let at = if s == 1 { [k[0] + l % 8, k[1] + l / 8 % 8, k[2] + l / 64] } else { [k[0] + (l & 1) * 4, k[1] + (l >> 1 & 1) * 4, k[2] + (l >> 2) * 4] };
+                let (x, y) = turn_box(at[0], at[1], s, s, world, r);
+                let kind = if d.faces & IS_POROUS != 0 { POROUS } else { SOLID };
+                let water_mm = if d.faces & IS_WET != 0 { d.water_mm } else { 0.0 };
+                let cell = ViewCell { kind, substance: d.substance, char: d.char, left: d.left, light: d.light, water_mm, ..ViewCell::default() };
+                out.push(Block { at: [x, y, at[2]], size: s as u8, faces, cell, tint: t });
             }
         }
-        (bs, ls)
+        out
     }
 }
 
@@ -295,7 +353,8 @@ pub fn compose_world(prev: Option<&View>, next: &View, world: [usize; 3], blocks
         ([px - ax as f32, py - ay as f32, pos[2]], *c)
     }).collect();
     let turned = turn_blocks(blocks, levels, world, tint, r);
-    View { nx: tnx, ny: tny, nz: next.nz, cells, colours: next.colours.clone(), tick: next.tick, bodies, at: [ax, ay, a[2]], blocks: turned, blocks_version: 0, tint: tint.then(|| level_tint(2)) }
+    let haze = next.haze.iter().map(|h| { let (x, y) = turn_i(h.at[0], h.at[1], world, r); fv_core::view::Haze { at: [x, y, h.at[2]], ..*h } }).collect();
+    View { nx: tnx, ny: tny, nz: next.nz, cells, colours: next.colours.clone(), tick: next.tick, bodies, at: [ax, ay, a[2]], blocks: turned, blocks_version: 0, tint: tint.then(|| level_tint(2)), haze }
 }
 
 /// The native-image origin fv-render uses for a camera centred on `centre`

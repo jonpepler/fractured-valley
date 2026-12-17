@@ -75,18 +75,42 @@ pub struct View {
     /// A colour to multiply `cells`' surfaces by (view only: which level
     /// they're on), or none.
     pub tint: Option<[f32; 3]>,
+    /// Smoke and mist outside `cells` (in world cells), each cell drawn as
+    /// the gas of a `cells` cell is.
+    pub haze: Vec<Haze>,
 }
 
+/// A cell of smoke or mist drawn outside a view's `cells` (where the
+/// simulation holds gas coarser than 10 cm, interpolated to 10 cm): at
+/// `at` (world cells), soot and water drops (mg per litre, as
+/// [`ViewCell`]), lit by `light` (the light passing through it, W/m² per
+/// band).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Haze { pub at: [i32; 3], pub soot: f32, pub mist: f32, pub light: [f32; 3] }
+
 /// A block of the world drawn as one: `size` cells on a side from its
-/// least corner `at` (in cells), looking like `cell` (its kind, substance
-/// and the light on it), its surface colour multiplied by `tint`.
+/// least corner `at` (in cells), looking like `cell` (its kind, substance,
+/// char, what's left, the light on it and any open water on its top), its
+/// surface colour multiplied by `tint`. `faces` says which of its faces
+/// toward the viewer are open ([`FACE_X`], [`FACE_Y`], [`FACE_Z`]; all three
+/// for a coarse block), and whether something stands just behind and above
+/// its top ([`FACE_TOP_SHADED`]).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Block {
     pub at: [i32; 3],
     pub size: u8,
+    pub faces: u8,
     pub cell: ViewCell,
     pub tint: [f32; 3],
 }
+
+/// [`Block::faces`]: the +x, +y and top faces are open, something stands
+/// just behind-above the top face.
+pub const FACE_X: u8 = 1;
+pub const FACE_Y: u8 = 2;
+pub const FACE_Z: u8 = 4;
+pub const FACE_TOP_SHADED: u8 = 8;
+pub const ALL_FACES: u8 = FACE_X | FACE_Y | FACE_Z;
 
 /// Keeps the smoothed light between frames (view only).
 pub struct Viewer {
@@ -126,7 +150,7 @@ impl Viewer {
             for k in 0..3 { self.light[o][k] += (l[k] as f32 * TO_W_M2 - self.light[o][k]) * b }
             cells[o] = view_cell(c, &w.subs, self.light[o].map(|v| v * flicker), g.map(|v| v as f32 * TO_W));
         }}}
-        View { nx: w.nx, ny: w.ny, nz: w.nz, cells, colours: w.subs.iter().map(|s| s.colour).collect(), tick: w.tick, bodies: Vec::new(), at: [0; 3], blocks: Vec::new(), blocks_version: 0, tint: None }
+        View { nx: w.nx, ny: w.ny, nz: w.nz, cells, colours: w.subs.iter().map(|s| s.colour).collect(), tick: w.tick, bodies: Vec::new(), at: [0; 3], blocks: Vec::new(), blocks_version: 0, tint: None, haze: Vec::new() }
     }
 
     /// The same, with the pieces that are falling.

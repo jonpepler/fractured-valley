@@ -39,7 +39,7 @@ fn valley_tools_book_and_refine() {
     s.put_box(x as i32, y as i32, z as i32 + 1, x as i32, y as i32, z as i32 + 1, "solid", WOOD, false, 0, 15.0).unwrap();
     assert!(stats(&s).pending >= 1, "held");
     let first = s.view();
-    assert_eq!(&first[..4], b"FVV3");
+    assert_eq!(&first[..4], b"FVV4");
     let mut landed = None;
     for t in 0..120 {
         if t < 60 { s.heat(x as i32, y as i32, z as i32, 400); }
@@ -62,16 +62,22 @@ fn valley_tools_book_and_refine() {
 /// everything out from scratch draws: after the first frames, and through
 /// a fire that refines bricks and lets them go coarse again.
 #[test]
-fn incremental_blocks_equal_a_full_redraw() {
+fn incremental_drawing_equals_a_full_redraw() {
+    for detail in [fv_wasm::valley::DETAIL_10CM, fv_wasm::valley::DETAIL_40CM] { incremental_at(detail) }
+}
+
+fn incremental_at(detail: u8) {
     use fv_core::sim::{Command, Scheduled};
     let (mut sim, mut v) = fv_wasm::valley::build(16, 7);
+    v.set_detail(detail);
     // A small budget: the first frames fill in bit by bit.
     v.budget_ms = 0.0;
     let mut frames = 0;
-    while v.unsummarised() > 0 { v.view(&sim); frames += 1; assert!(frames < 100_000) }
-    eprintln!("filled in over {frames} frames");
+    while v.unsummarised() > 0 { v.view(&sim); frames += 1; assert!(frames < 5_000_000) }
+    eprintln!("detail {detail}: filled in over {frames} frames, {} drawn", v.current().len());
     v.view(&sim);
-    assert_eq!(v.current(), v.reference(&sim), "after filling in");
+    while v.unsummarised() > 0 { v.fill(&sim, 1e9) }
+    assert!(v.current() == v.reference(&sim), "detail {detail}: after filling in");
     // A fire in the middle.
     let n = v.nb;
     let (x, y) = (n[0] * 4, n[1] * 4);
@@ -82,6 +88,46 @@ fn incremental_blocks_equal_a_full_redraw() {
         if t < 60 { for d in 0..16u32 { sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: d, command: Command::Heat { x: (x + d as usize % 4) as u16, y: (y + d as usize / 4) as u16, z: z as u16, energy: fv_core::units::joules(400) } }) } }
         sim.step();
         v.view(&sim);
-        if t % 40 == 39 { assert_eq!(v.current(), v.reference(&sim), "at tick {t}") }
+        if t % 40 == 39 {
+            while v.unsummarised() > 0 { v.fill(&sim, 1e9) }
+            assert!(v.current() == v.reference(&sim), "detail {detail}: at tick {t}")
+        }
     }
+}
+
+/// The view's light for quiet land matches what the simulation gives the
+/// same cells at 10 cm (a box round a tree, all refined, under the
+/// afternoon sun): each well-lit kind of surface cell within a quarter,
+/// all of them together within a tenth.
+#[test]
+fn quiet_light_matches_the_simulation() {
+    let (_, rows) = fv_wasm::valley::light_check(10.0, 40);
+    let (mut sim, mut view) = (0.0, 0.0);
+    for r in &rows {
+        eprintln!("{r}");
+        let (s, v) = (r.sim.iter().sum::<f64>(), r.view.iter().sum::<f64>());
+        sim += s * r.n as f64;
+        view += v * r.n as f64;
+        if r.n >= 300 && s >= 20.0 { assert!((0.75..=1.33).contains(&(v / s)), "{r}") }
+    }
+    eprintln!("all: view / simulation {:.3}", view / sim);
+    assert!((0.9..=1.1).contains(&(view / sim)));
+}
+
+/// No seam: the refined ground away from a fire is drawn with about the
+/// light the quiet land round it gets (the simulation's light, read from
+/// its light windows, against the view's quiet light for the same cells),
+/// kind by kind: grass tufts and the soil between them.
+#[test]
+fn refined_ground_is_lit_like_the_quiet_land() {
+    let rows = fv_wasm::valley::seam_check(24, 60);
+    let mut checked = 0;
+    for (what, n, sim, quiet) in &rows {
+        eprintln!("refined {what} tops: {n}, the simulation's light {sim:.1} W/m², the quiet light {quiet:.1} W/m²");
+        if *n >= 300 {
+            assert!((0.8..=1.25).contains(&(quiet / sim)), "{what}: ×{:.2}", quiet / sim);
+            checked += 1;
+        }
+    }
+    assert!(checked >= 2, "too few refined tops to check");
 }

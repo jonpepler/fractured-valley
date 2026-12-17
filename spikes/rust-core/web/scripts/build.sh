@@ -40,9 +40,12 @@ if [ "${1:-all}" != js ]; then
     # Atomics + shared memory, and std rebuilt with them (the shipped std is
     # built without). The --export flags let wasm-bindgen set up each
     # worker's thread-local storage. Kept in a separate target dir so these
-    # flags never mix with the stable build's.
+    # flags never mix with the stable build's. Shared memory has a fixed
+    # maximum: 4 GiB, WebAssembly's most (a big valley's fire passed 1 GiB:
+    # the memory never shrinks, and the threads each keep their own).
+    # Browsers reserve address space for it, not memory.
     (cd "$CORE" && CARGO_TARGET_DIR=$TARGET/threads \
-      RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--max-memory=1073741824 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base' \
+      RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--max-memory=4294967296 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base' \
       cargo +"${FV_NIGHTLY:-nightly}" build --release -p fv-wasm --features threads,phase-timing --target wasm32-unknown-unknown -Z build-std=panic_abort,std)
     wasm-bindgen --target web --out-dir dist/pkg-mt "$TARGET/threads/wasm32-unknown-unknown/release/fv_wasm.wasm"
   fi

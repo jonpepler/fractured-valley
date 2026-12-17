@@ -26,7 +26,7 @@ pub mod layers;
 pub mod overlay;
 
 use bytemuck::{Pod, Zeroable};
-use fv_core::view::{View, ViewCell, AIR, POROUS, SOLID};
+use fv_core::view::{View, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
 
 /// What the camera looks at: the cell at the centre of the image, and how
 /// many screen pixels each sprite pixel becomes.
@@ -209,6 +209,8 @@ struct Frame {
     /// Light on every visible top face that doesn't glow, lit or not, for
     /// telling day from night.
     top_light: Vec<f32>,
+    /// The sky open water mirrors.
+    sky: [f32; 3],
 }
 
 /// Counts from the last frame, for logging.
@@ -454,7 +456,7 @@ impl Renderer {
         if view.blocks_version != 0 {
             if self.block_cache.as_ref().is_none_or(|c| c.version != view.blocks_version) {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
-                let b = block_sprites(view, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH));
+                let b = block_sprites(view, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky);
                 let all: Vec<Sprite> = b.solid.iter().chain(&b.tufts).copied().collect();
                 let bytes: &[u8] = bytemuck::cast_slice(&all);
                 let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("blocks"), size: (bytes.len() as u64).max(64), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -684,8 +686,12 @@ impl Renderer {
         // distant wall at night) would smooth into a coloured blob: clamp
         // each cell to a few times what its neighbours got.
         let floor = self.current_exposure.unwrap_or(self.exposure.min_w_m2) * SPECKLE_FLOOR;
-        let raw = despeckle(view, &surface_cells, raw, floor);
-        let surface_light = smooth_colour(view, &surface_cells, raw);
+        // Part of a larger world (drawn beside land lit cell by cell, not
+        // smoothed): smooth only among cells of the same kind, so tufts
+        // aren't darkened by the soil under them. A whole box as always.
+        let part = !view.blocks.is_empty() || view.blocks_version != 0 || view.at != [0; 3];
+        let raw = despeckle(view, &surface_cells, raw, floor, part);
+        let surface_light = smooth_colour(view, &surface_cells, raw, part);
         // Gas records only the light it caught, and thin gas catches a packet
         // rarely (so most smoke cells caught nothing this tick, a few caught a
         // lot). The light passing through is about (light caught nearby) ÷
@@ -702,15 +708,15 @@ impl Renderer {
             let sum: f32 = mean_light.iter().sum();
             if sum > 0.0 { mean_light.map(|v| v / sum) } else { [1.0 / 3.0; 3] }
         };
-        let caught = smooth(view, &gases, gases.iter().map(|&i| [view.cells[i].light.iter().sum(); 3]).collect(), GAS_SMOOTH_PASSES);
-        let share = smooth(view, &gases, gases.iter().map(|&i| [1.0 - (-gas_tau_sim(&view.cells[i])).exp(); 3]).collect(), GAS_SMOOTH_PASSES);
+        let caught = smooth(view, &gases, gases.iter().map(|&i| [view.cells[i].light.iter().sum(); 3]).collect(), GAS_SMOOTH_PASSES, false);
+        let share = smooth(view, &gases, gases.iter().map(|&i| [1.0 - (-gas_tau_sim(&view.cells[i])).exp(); 3]).collect(), GAS_SMOOTH_PASSES, false);
         let gas_light: Vec<[f32; 3]> = caught.iter().zip(&share).map(|(c, s)| scene_tint.map(|t| t * c[0] / s[0].max(0.02))).collect();
 
         // The sky a water surface mirrors: the skylight the caller gave, split
         // into visible bands as fv-core's skylight is (red 15 %, green 17 %,
         // blue 23 % of it), else the scene's average light as a stand-in.
         let sky = match self.sky_light_w_m2 { Some(w) => [0.15 * w, 0.17 * w, 0.23 * w], None => mean_light };
-        let mut f = Frame::default();
+        let mut f = Frame { sky, ..Frame::default() };
         // A whole box (no blocks, not offset): its far edges are cuts through
         // the ground, drawn as such.
         let at = view.at;
@@ -777,7 +783,7 @@ impl Renderer {
         // Coarser parts of the world, one sprite a block, unless the caller
         // versions them: then `draw` keeps them between frames.
         if view.blocks_version == 0 {
-            let b = block_sprites(view, &colours, char_lin, ash_lin);
+            let b = block_sprites(view, &colours, char_lin, ash_lin, sky);
             f.blocks.extend(b.solid);
             f.tufts.extend(b.tufts);
             f.lit_light.extend(b.lit);
@@ -787,6 +793,9 @@ impl Renderer {
             let c = &view.cells[i];
             let xyz = [(i % nx) as i32 + at[0], (i / nx % ny) as i32 + at[1], (i / (nx * ny)) as i32 + at[2]];
             gas_sprites(c, xyz, *light, &mut f);
+        }
+        for h in &view.haze {
+            gas_sprites(&ViewCell { soot: h.soot, mist: h.mist, ..ViewCell::default() }, h.at, h.light, &mut f);
         }
         // Smoke is blended, so draw it far to near (nearer = larger x + y + z).
         f.smoke.sort_by_key(|s| s.cell[0] + s.cell[1] + s.cell[2]);
@@ -799,23 +808,37 @@ impl Renderer {
 /// the exposure.
 struct BlockSprites { solid: Vec<Sprite>, tufts: Vec<Sprite>, lit: Vec<f32>, top: Vec<f32> }
 
-fn block_sprites(view: &View, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3]) -> BlockSprites {
+fn block_sprites(view: &View, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3]) -> BlockSprites {
     let mut out = BlockSprites { solid: Vec::new(), tufts: Vec::new(), lit: Vec::new(), top: Vec::new() };
     for b in &view.blocks {
         let c = &b.cell;
         let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
         let a = surface_colour(colours[c.substance as usize], c, char_lin, ash_lin);
-        let albedo = [a[0] * b.tint[0], a[1] * b.tint[1], a[2] * b.tint[2]];
+        let mut albedo = [a[0] * b.tint[0], a[1] * b.tint[1], a[2] * b.tint[2]];
+        let open = [b.faces & FACE_X != 0, b.faces & FACE_Y != 0, b.faces & FACE_Z != 0];
+        let mut flags = [(open[0], OPEN_X), (open[1], OPEN_Y), (open[2], OPEN_Z), (open[2] && b.faces & FACE_TOP_SHADED != 0, TOP_AO), (open[2] && (open[0] || open[1]), LEDGE)]
+            .iter().filter(|(on, _)| *on).fold(0, |acc, (_, bit)| acc | bit);
+        // Open water on its top: wet, mirroring the sky.
+        let (mut reflect, mut mirror) = (0.0, [0.0f32; 3]);
+        if open[2] && c.kind == SOLID && c.water_mm > 0.0 {
+            let (wet, r) = wet_surface(albedo, c.water_mm);
+            albedo = wet;
+            reflect = r;
+            mirror = sky;
+            flags |= WET;
+        }
+        let faces = open.iter().filter(|o| **o).count().max(1) as f32;
+        let glow = glow_colour(c).map(|w| w / (0.01 * faces));
         let sprite = Sprite {
-            cell: [b.at[0], b.at[1], b.at[2], OPEN_X | OPEN_Y | OPEN_Z | pattern << 8 | (b.size.max(1) as i32) << 16],
+            cell: [b.at[0], b.at[1], b.at[2], flags | pattern << 8 | (b.size.max(1) as i32) << 16],
             albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
             light: [c.light[0], c.light[1], c.light[2], 0.0],
-            glow: [0.0; 4],
-            mirror: [0.0; 4],
+            glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
+            mirror: [mirror[0], mirror[1], mirror[2], reflect],
         };
         let lsum: f32 = c.light.iter().sum();
         if lsum > LIT_MIN { out.lit.push(lsum) }
-        out.top.push(lsum);
+        if open[2] { out.top.push(lsum) }
         if c.kind == POROUS { out.tufts.push(sprite) } else { out.solid.push(sprite) }
     }
     out
@@ -826,7 +849,7 @@ struct BlockCache { version: u64, buf: wgpu::Buffer, solid: u32, tufts: u32, lit
 
 /// Clamp each listed cell's light to `SPECKLE_RATIO` × the mean of its listed
 /// neighbours, but never below `floor` (W/m²).
-fn despeckle(view: &View, cells: &[usize], values: Vec<[f32; 3]>, floor: f32) -> Vec<[f32; 3]> {
+fn despeckle(view: &View, cells: &[usize], values: Vec<[f32; 3]>, floor: f32, by_kind: bool) -> Vec<[f32; 3]> {
     let (nx, ny, nz) = (view.nx as isize, view.ny as isize, view.nz as isize);
     let mut slot = vec![u32::MAX; view.cells.len()];
     for (k, &i) in cells.iter().enumerate() { slot[i] = k as u32 }
@@ -836,8 +859,9 @@ fn despeckle(view: &View, cells: &[usize], values: Vec<[f32; 3]>, floor: f32) ->
         for dz in -1..=1 { for dy in -1..=1 { for dx in -1..=1 {
             let (a, b, c) = (x + dx, y + dy, z + dz);
             if (dx, dy, dz) == (0, 0, 0) || a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz { continue }
-            let s = slot[((c * ny + b) * nx + a) as usize];
-            if s == u32::MAX { continue }
+            let j = ((c * ny + b) * nx + a) as usize;
+            let s = slot[j];
+            if s == u32::MAX || (by_kind && view.cells[j].kind != view.cells[i].kind) { continue }
             sum += values[s as usize].iter().sum::<f32>();
             n += 1.0;
         }}}
@@ -851,9 +875,9 @@ fn despeckle(view: &View, cells: &[usize], values: Vec<[f32; 3]>, floor: f32) ->
 /// Smooth light in two parts: its brightness over a small neighbourhood (so
 /// shadow edges stay sharp), its colour over a wider one. Dim corners get only
 /// the odd packet, each of one colour, so their colour is the noisiest part.
-fn smooth_colour(view: &View, cells: &[usize], raw: Vec<[f32; 3]>) -> Vec<[f32; 3]> {
-    let near = smooth(view, cells, raw.clone(), SMOOTH_PASSES);
-    let wide = smooth(view, cells, raw, COLOUR_SMOOTH_PASSES);
+fn smooth_colour(view: &View, cells: &[usize], raw: Vec<[f32; 3]>, by_kind: bool) -> Vec<[f32; 3]> {
+    let near = smooth(view, cells, raw.clone(), SMOOTH_PASSES, by_kind);
+    let wide = smooth(view, cells, raw, COLOUR_SMOOTH_PASSES, by_kind);
     near.iter().zip(&wide).map(|(n, w)| {
         let (bright, wsum) = (n.iter().sum::<f32>(), w.iter().sum::<f32>());
         if wsum <= 0.0 { return *n }
@@ -863,8 +887,9 @@ fn smooth_colour(view: &View, cells: &[usize], raw: Vec<[f32; 3]>) -> Vec<[f32; 
 
 /// Average a per-cell light over each listed cell and those of its 26
 /// neighbours that are also listed (the cell itself counts twice), `passes`
-/// times over. `values[k]` belongs to `cells[k]`.
-fn smooth(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, passes: usize) -> Vec<[f32; 3]> {
+/// times over; `by_kind`: only those of its own kind (a tuft's light isn't
+/// the soil's under it). `values[k]` belongs to `cells[k]`.
+fn smooth(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, passes: usize, by_kind: bool) -> Vec<[f32; 3]> {
     let (nx, ny, nz) = (view.nx as isize, view.ny as isize, view.nz as isize);
     // Where each listed cell's value sits in `values`.
     let mut slot = vec![u32::MAX; view.cells.len()];
@@ -877,8 +902,9 @@ fn smooth(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, passes: usize
             for dz in -1..=1 { for dy in -1..=1 { for dx in -1..=1 {
                 let (a, b, c) = (x + dx, y + dy, z + dz);
                 if (dx, dy, dz) == (0, 0, 0) || a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz { continue }
-                let s = slot[((c * ny + b) * nx + a) as usize];
-                if s == u32::MAX { continue }
+                let j = ((c * ny + b) * nx + a) as usize;
+                let s = slot[j];
+                if s == u32::MAX || (by_kind && view.cells[j].kind != view.cells[i].kind) { continue }
                 for band in 0..3 { sum[band] += values[s as usize][band] }
                 n += 1.0;
             }}}

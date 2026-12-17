@@ -84,7 +84,7 @@ fn kept_blocks_draw_what_fresh_blocks_draw() {
         if (2..9).contains(&i) && (2..9).contains(&j) { continue }
         let kind = if (i + j) % 5 == 0 { POROUS } else { SOLID };
         let substance = if kind == POROUS { GRASS } else { STONE };
-        view.blocks.push(Block { at: [i * 4, j * 4, 8 + (i % 3) * 4], size: 4, cell: ViewCell { kind, substance, left: 255, light: [40.0, 42.0, 45.0], ..ViewCell::default() }, tint: [1.0, 0.9, 0.8] });
+        view.blocks.push(Block { at: [i * 4, j * 4, 8 + (i % 3) * 4], size: 4, faces: fv_core::view::ALL_FACES, cell: ViewCell { kind, substance, left: 255, light: [40.0, 42.0, 45.0], ..ViewCell::default() }, tint: [1.0, 0.9, 0.8] });
     }}
     let cam = Camera { centre: [24, 24, 10], scale: 1 };
     // Two renderers in step (the eye eases from frame to frame, so each
@@ -116,5 +116,5 @@ fn kept_blocks_draw_what_fresh_blocks_draw() {
 }
 
 fn dup(v: &fv_core::view::View) -> fv_core::view::View {
-    fv_core::view::View { nx: v.nx, ny: v.ny, nz: v.nz, cells: v.cells.clone(), colours: v.colours.clone(), tick: v.tick, bodies: v.bodies.clone(), at: v.at, blocks: v.blocks.clone(), blocks_version: v.blocks_version, tint: v.tint }
+    fv_core::view::View { nx: v.nx, ny: v.ny, nz: v.nz, cells: v.cells.clone(), colours: v.colours.clone(), tick: v.tick, bodies: v.bodies.clone(), at: v.at, blocks: v.blocks.clone(), blocks_version: v.blocks_version, tint: v.tint, haze: v.haze.clone() }
 }
