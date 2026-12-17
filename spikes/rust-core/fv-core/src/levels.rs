@@ -322,7 +322,7 @@ pub struct Slots {
     /// The box, in bricks.
     pub nb: [usize; 3],
     /// Some: only some bricks (slot by key). None: every brick of the box.
-    map: Option<std::collections::HashMap<[i32; 3], u32>>,
+    map: Option<rustc_hash::FxHashMap<[i32; 3], u32>>,
 }
 
 impl PartialEq for Slots { fn eq(&self, o: &Slots) -> bool { self.nb == o.nb && self.keys == o.keys } }
@@ -2956,6 +2956,30 @@ impl Levels {
         cell
     }
 
+    /// [`Levels::ghost_cell`] for every cell of box brick `k`, into `out`
+    /// (the same cells: its brick and each of its coarse cells looked up
+    /// once).
+    pub fn ghost_brick(&self, w: &World, k: [i32; 3], out: &mut [Cell]) {
+        let brick = w.brick_ref(k[0] as usize, k[1] as usize, k[2] as usize);
+        let o = [k[0] as usize * B, k[1] as usize * B, k[2] as usize * B];
+        const _: () = assert!(B % R == 0);
+        for cz in 0..B / R { for cy in 0..B / R { for cx in 0..B / R {
+            let c3 = [o[0] / R + cx, o[1] / R + cy, o[2] / R + cz];
+            let (fields, total) = match self.cidx_opt(c3[0], c3[1], c3[2]) {
+                Some(c) => (self.coarse[c], self.geo[c].room as i128),
+                None => { let (f, g) = self.untracked_cell(w, c3); (f, g.room as i128) }
+            };
+            for dz in 0..R { for dy in 0..R { for dx in 0..R {
+                let l = ((cz * R + dz) * B + cy * R + dy) * B + cx * R + dx;
+                let mut cell = crate::world::kept_of(brick.cell(l));
+                let room = cell.gas_volume_ml(&w.subs) as i128;
+                for g in 0..GASES { cell.gas[g] = Mass(if total > 0 { (fields[g] as i128 * room / total) as i64 } else { 0 }) }
+                cell.energy = Energy(if total > 0 { (fields[ENERGY] as i128 * room / total) as i64 } else { 0 });
+                out[l] = cell;
+            }}}
+        }}}
+    }
+
     /// The cell at (x, y, z) as the window sees it: a resident cell (a
     /// coarse brick's is its ghost), or a ghost made from kept solids.
     #[inline]
@@ -3098,10 +3122,7 @@ impl Levels {
                     match w.index.slot(k) {
                         Some(ws) => out.copy_from_slice(&w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS]),
                         None => {
-                            for (l, o) in out.iter_mut().enumerate() {
-                                let (lx, ly, lz) = World::local_xyz(l);
-                                *o = self.ghost_cell(w, k[0] as usize * B + lx, k[1] as usize * B + ly, k[2] as usize * B + lz);
-                            }
+                            self.ghost_brick(w, k, out);
                             at[s] = saved.len();
                             saved.extend_from_slice(out);
                         }

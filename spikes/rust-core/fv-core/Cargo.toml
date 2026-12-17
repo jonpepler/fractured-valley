@@ -14,6 +14,10 @@ phys = { path = "../phys" }
 # Exact integers past i128 for the statics check (fraction-free simplex).
 num-bigint = { version = "0.4", default-features = false }
 num-traits = { version = "0.2", default-features = false }
+# A fixed (not randomly seeded), fast hasher for brick-key lookups in
+# per-tick paths (lookups only: nothing iterates these maps in a way that
+# could change results).
+rustc-hash = "1.1"
 
 [dev-dependencies]
 # Running the same scene on thread pools of different sizes (tests).

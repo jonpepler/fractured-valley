@@ -106,7 +106,7 @@ pub struct BrickIndex {
     pub full: bool,
     /// A sparse pool's keys spread far apart (their bounding box much
     /// larger than the pool): the slots by key instead of `lookup`.
-    map: Option<std::collections::HashMap<[i32; 3], u32>>,
+    map: Option<rustc_hash::FxHashMap<[i32; 3], u32>>,
 }
 
 impl BrickIndex {
@@ -204,6 +204,18 @@ impl BrickIndex {
         // A full box's slots are in key order, which is its own order.
         if self.full { return ((z * self.dims[1] + y) * self.dims[0] + x) as u32 }
         self.slot([x as i32, y as i32, z as i32]).map_or(NO_SLOT, |s| s as u32)
+    }
+}
+
+/// A brick's cells as [`World::brick_ref`] finds them: resident, kept
+/// solids, or outside air.
+pub enum BrickRef<'a> { Cells(&'a [Cell]), Kept(&'a Kept), Air(&'a Cell) }
+
+impl BrickRef<'_> {
+    /// Cell `l` of the brick (index `(z * B + y) * B + x`).
+    #[inline]
+    pub fn cell(&self, l: usize) -> &Cell {
+        match self { BrickRef::Cells(c) => &c[l], BrickRef::Kept(k) => k.cell(l), BrickRef::Air(a) => a }
     }
 }
 
@@ -377,7 +389,7 @@ pub struct GenSource {
     /// The generator's key of the box's brick (0, 0, 0).
     pub corner: [i32; 3],
     pub edits: crate::gen::Edits,
-    cache: std::sync::RwLock<std::collections::HashMap<[i32; 3], Box<Kept>>>,
+    cache: std::sync::RwLock<rustc_hash::FxHashMap<[i32; 3], Box<Kept>>>,
 }
 
 impl Clone for GenSource {
@@ -621,6 +633,18 @@ impl World {
 
     pub fn inside(&self, x: i64, y: i64, z: i64) -> bool {
         x >= 0 && y >= 0 && z >= 0 && (x as usize) < self.nx && (y as usize) < self.ny && (z as usize) < self.nz
+    }
+
+    /// Brick (bx, by, bz)'s cells, looked up once for reading many of them
+    /// ([`BrickRef::cell`] gives what [`World::get`] would, cell by cell).
+    pub fn brick_ref(&self, bx: usize, by: usize, bz: usize) -> BrickRef<'_> {
+        let s = self.index.slot_from_corner(bx, by, bz);
+        if s != NO_SLOT { return BrickRef::Cells(&self.cells[s as usize * BRICK_CELLS..(s as usize + 1) * BRICK_CELLS]) }
+        let key = [bx as i32, by as i32, bz as i32];
+        match self.kept.get(&key) {
+            Some(k) => BrickRef::Kept(k),
+            None => match &self.gen { Some(g) => BrickRef::Kept(g.kept(key)), None => BrickRef::Air(&self.outside_air) },
+        }
     }
 
     /// The cell at (x, y, z): for a brick of a sparse pool that isn't

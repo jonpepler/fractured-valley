@@ -623,10 +623,16 @@ impl Flow {
     /// reads them): those air is carried through, from the world's cells.
     fn masks_in(&self, w: &World, xyz: &[[u16; 3]]) -> Vec<u64> {
         let o = self.edge.as_ref().map_or([0; 3], |e| e.origin.map(|v| v as usize));
+        // (A block lies inside one brick, B being a multiple of FR: its
+        // brick is looked up once.)
+        const _: () = assert!(crate::world::B % FR == 0);
         self.per_block(xyz, |_, x, y, z| {
+            let c0 = [o[0] + x * FR, o[1] + y * FR, o[2] + z * FR];
+            let brick = w.brick_ref(c0[0] / crate::world::B, c0[1] / crate::world::B, c0[2] / crate::world::B);
             let mut m = 0u64;
             for d in 0..FR3 as usize {
-                let c = w.get(o[0] + x * FR + d % FR, o[1] + y * FR + d / FR % FR, o[2] + z * FR + d / (FR * FR));
+                let (lx, ly, lz) = (c0[0] % crate::world::B + d % FR, c0[1] % crate::world::B + d / FR % FR, c0[2] % crate::world::B + d / (FR * FR));
+                let c = brick.cell((lz * crate::world::B + ly) * crate::world::B + lx);
                 if crate::transport::carries(c, &w.subs) { m |= 1 << d }
             }
             m
