@@ -19,11 +19,16 @@ import { pw, serve } from './lib.mjs'
 // it, give the GPU a moment to finish it, take the shot, draw on again.
 async function shot(page) {
   const t0 = Date.now()
-  // Pause the world meanwhile: on a runner with a few cores, Chromium's
-  // software GPU takes its picture slowly (12–30 s) while the world's
-  // threads keep every core busy; the drawing itself takes milliseconds.
+  // Pause the world meanwhile: on a runner with a few cores, Chromium
+  // takes its picture slowly (12–30 s) while the world's threads keep
+  // every core busy; the drawing itself takes milliseconds.
   const running = (await page.textContent('#pause')) === 'pause'
   if (running) await page.click('#pause')
+  // And let the valley's view finish filling in: until it has, the worker
+  // sends the page a new part of it every 20 ms.
+  const f0 = Date.now()
+  await page.waitForFunction(() => (window.sandbox.stats.levels?.unsummarised ?? 0) === 0, null, { timeout: 120_000, polling: 100 })
+  const filled = Date.now() - f0
   await page.evaluate(() => window.sandbox.setManualFrames(true))
   await page.waitForTimeout(500)
   const n = await page.evaluate(() => window.sandbox.drawn ?? 0)
@@ -38,7 +43,7 @@ async function shot(page) {
   const t4 = Date.now()
   await page.evaluate(() => window.sandbox.setManualFrames(false))
   if (running) await page.click('#pause')
-  console.log(`  screenshot: a frame drawn and taken in ${t4 - t0} ms (wait for frame ${t2 - t1} ms, page's draw ${Math.round(drawMs)} ms, screenshot ${t4 - t3} ms${running ? ', the world paused meanwhile' : ''})`)
+  console.log(`  screenshot: a frame drawn and taken in ${t4 - t0} ms (wait for frame ${t2 - t1} ms, page's draw ${Math.round(drawMs)} ms, screenshot ${t4 - t3} ms${running ? ', the world paused meanwhile' : ''}, after ${filled} ms waiting for the view to fill in)`)
   return png
 }
 
