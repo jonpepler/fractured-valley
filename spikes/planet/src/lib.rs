@@ -90,6 +90,8 @@ pub struct Fixed {
     pub ocean_k: i64,
     /// The cloud brightness (permille) for this level, see [`cloud_pm`].
     pub cloud_max: i64,
+    /// The evaporation gust floor (mm/s) for this level, see [`evap_gust`].
+    pub evap_gust: i64,
     pub land: Vec<bool>,
     pub zs: Vec<i64>,
     /// River step: the neighbouring cell a land cell drains to (towards the
@@ -167,7 +169,7 @@ impl Planet {
             86_400 + md(9 * 86_400, md(w, w, fixed::Q30), fixed::Q30)
         }).collect();
         let fx = Fixed { n, r, dt, tpd: 86_400 / dt, dx_mm: DX_MM / r, dx_um: DX_MM * 1000 / r,
-            visc: NU * dt * 10_000 * r * r / 10_995_116_278, k_ln43: 287 * 287_682 * dt, k_ln2: 287 * 693_147 * dt, ocean_k: OCEAN_K * r * r, cloud_max: cloud_max(r), land, zs, next, fu, fv, tau_v, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
+            visc: NU * dt * 10_000 * r * r / 10_995_116_278, k_ln43: 287 * 287_682 * dt, k_ln2: 287 * 693_147 * dt, ocean_k: OCEAN_K * r * r, cloud_max: cloud_max(r), evap_gust: evap_gust(r), land, zs, next, fu, fv, tau_v, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
 
         // a start near equilibrium: temperature by latitude, air at rest, 60 % humid
         let mut s = State { tick: 0, m1: vec![0; nn], m2: vec![0; nn], h1: vec![0; nn], h2: vec![0; nn], q: vec![0; nn], hs: vec![0; nn],
@@ -427,7 +429,12 @@ pub const SHEAR_PM: i64 = 300;
 /// Gustiness floor (mm/s) in the wind speed that drives evaporation and
 /// sensible heat. WO18b lowered it from 5 m/s, which kept evaporation high
 /// in calm air and the water cycle about 1.7× Earth's; models use 1–2 m/s.
+/// The 26 km level keeps 5 m/s: there the lower floor let the world absorb
+/// ~8 W/m² more sunlight and warm 2.4 K in the WO18b gate, with its cloud
+/// already at full brightness.
 pub const EVAP_GUST: i64 = 2_000;
+pub const EVAP_GUST_FINE: i64 = 5_000;
+pub fn evap_gust(r: i64) -> i64 { if r >= 4 { EVAP_GUST_FINE } else { EVAP_GUST } }
 
 #[inline(always)]
 fn drag(f: &Fixed, w: i64, w_up: i64, tau: i64) -> i64 {
@@ -590,11 +597,13 @@ pub fn eps_vapour(dry: i64, q: i64, a: i64, cap: i64) -> i64 {
 /// The brightness depends on the level, as the floor did, because the
 /// 26 km lower layer is drier and patchier than 105 km's (16 % of cells
 /// saturated against 30 %; 45 % raining against 54 % of the sunlit area,
-/// `examples/cloudscreen.rs`). It needs full brightness at 26 km to keep
-/// its balance: a known gap.
+/// `examples/cloudscreen.rs`). With the 5 m/s gust floor kept at 26 km
+/// ([`evap_gust`]), 930 balances there: year-long runs from the WO18 gate
+/// state gave net +2.1 W/m² at 900 and +9.1 at 800. Earth's thick cloud
+/// reflects 50–80 %, so 26 km still needs brighter cloud than Earth's.
 pub const CLOUD_SIGMA: i64 = 500;
 pub const CLOUD_MAX: i64 = 840;
-pub const CLOUD_MAX_FINE: i64 = 1000;
+pub const CLOUD_MAX_FINE: i64 = 930;
 pub fn cloud_max(r: i64) -> i64 { if r >= 4 { CLOUD_MAX_FINE } else { CLOUD_MAX } }
 /// Cloud reflection (permille) from the lower layer's relative humidity.
 #[inline(always)]
@@ -757,7 +766,7 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     h2 += rad2;
 
     // surface wind speed (mm/s), with a gustiness floor
-    let speed = EVAP_GUST + ((u1[c].abs() + u1[e].abs() + v1[c].abs() + v1[no].abs()) / 2) / 1000;
+    let speed = f.evap_gust + ((u1[c].abs() + u1[e].abs() + v1[c].abs() + v1[no].abs()) / 2) / 1000;
 
     // sensible heat between the ground and the lower layer, which is
     // extrapolated down to the ground at 6.5 K/km
