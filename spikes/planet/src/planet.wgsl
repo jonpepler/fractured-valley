@@ -87,15 +87,19 @@ fn advect(w: I, w_back: I, w_fwd: I, w_side_back: I, w_side_fwd: I, ua: I, ub: I
     return neg_(add(mul_div(ua, mul(dx, c_(DT)), K_DXUM), mul_div(ub, mul(dy, c_(DT)), K_DXUM)));
 }
 
-fn finish(w: I, accel: I, cor: I, adv: I, lap: I, tau: i32) -> I {
+fn finish(w: I, accel: I, cor: I, adv: I, lap: I, tau: i32, w_up: I) -> I {
     let visc = mul_div(lap, c_(VISC), c_(10000));
     var drag = div(mul(w, c_(DT)), c_(tau));
-    if (tau < 0) { drag = mul_div(w, mul(c_(DT), add(abs_(w), c_(U_GUST))), mul(c_(-tau), c_(1000000))); }
+    if (tau < 0) {
+        // the drag's speed is the ground wind: w extrapolated down along the shear (lib.rs drag)
+        let ground = sub(w, div(mul(sub(w_up, w), c_(SHEAR_PM)), c_(1000)));
+        drag = mul_div(w, mul(c_(DT), add(abs_(ground), c_(U_GUST))), mul(c_(-tau), c_(1000000)));
+    }
     return sub(add(add4(w, accel, cor, adv), visc), drag);
 }
 
 // one layer's new u at the west face of cell c (fields: ku = u, kv = v)
-fn u_face(ku: u32, kv: u32, c: u32, accel: I, tau: i32) -> I {
+fn u_face(ku: u32, kv: u32, c: u32, accel: I, tau: i32, w_up: I) -> I {
     let i = c % N; let j = c / N;
     let w = fsi(ku, c);
     let vbar = div(add4(fsi(kv, idx(i + N - 1u, j)), fsi(kv, c), fsi(kv, idx(i + N - 1u, j + 1u)), fsi(kv, idx(i, j + 1u))), c_(4));
@@ -103,10 +107,10 @@ fn u_face(ku: u32, kv: u32, c: u32, accel: I, tau: i32) -> I {
     let un = fsi(ku, idx(i, j + 1u)); let us = fsi(ku, idx(i, j + N - 1u));
     let cor = mul_div(vbar, fxi(OFF_FU, j), c_(1 << 24u));
     let adv = advect(w, uw, ue, us, un, w, vbar);
-    return finish(w, accel, cor, adv, sub(add4(ue, uw, un, us), mul(w, c_(4))), tau);
+    return finish(w, accel, cor, adv, sub(add4(ue, uw, un, us), mul(w, c_(4))), tau, w_up);
 }
 
-fn v_face(ku: u32, kv: u32, c: u32, accel: I, tau: i32) -> I {
+fn v_face(ku: u32, kv: u32, c: u32, accel: I, tau: i32, w_up: I) -> I {
     let i = c % N; let j = c / N;
     let w = fsi(kv, c);
     let s = idx(i, j + N - 1u);
@@ -117,7 +121,7 @@ fn v_face(ku: u32, kv: u32, c: u32, accel: I, tau: i32) -> I {
     let vn = fsi(kv, idx(i, j + 1u)); let vs = fsi(kv, s); let ve = fsi(kv, e); let vw = fsi(kv, idx(i + N - 1u, j));
     let cor = neg_(mul_div(ubar_new, fxi(OFF_FV, j), c_(1 << 24u)));
     let adv = advect(w, vs, vn, vw, ve, w, ubar);
-    return finish(w, accel, cor, adv, sub(add4(vn, vs, ve, vw), mul(w, c_(4))), tau);
+    return finish(w, accel, cor, adv, sub(add4(vn, vs, ve, vw), mul(w, c_(4))), tau, w_up);
 }
 
 // divergence × dx of cell c from the old faces, and the damping between cells c and a
@@ -138,8 +142,8 @@ fn upass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mix = div(mul(sub(fsi(U2, c), fsi(U1, c)), c_(DT)), fxi(OFF_TAUV, 2u * j + 1u));
     let dd1 = ddamp(U1, V1, c, a);
     let dd2 = ddamp(U2, V2, c, a);
-    put_fs(U1, c, u_face(U1, V1, c, add(add(acc.a1, mix), dd1), tau));
-    put_fs(U2, c, u_face(U2, V2, c, add(sub(acc.a2, mix), dd2), TAU_UP));
+    put_fs(U1, c, u_face(U1, V1, c, add(add(acc.a1, mix), dd1), tau, fsi(U2, c)));
+    put_fs(U2, c, u_face(U2, V2, c, add(sub(acc.a2, mix), dd2), TAU_UP, c_(0)));
 }
 
 @compute @workgroup_size(64)
@@ -153,8 +157,8 @@ fn vpass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mix = div(mul(sub(fsi(V2, c), fsi(V1, c)), c_(DT)), fxi(OFF_TAUV, 2u * j));
     let dd1 = ddamp(U1, V1, c, a);
     let dd2 = ddamp(U2, V2, c, a);
-    put_fs(V1, c, v_face(U1, V1, c, add(add(acc.a1, mix), dd1), tau));
-    put_fs(V2, c, v_face(U2, V2, c, add(sub(acc.a2, mix), dd2), TAU_UP));
+    put_fs(V1, c, v_face(U1, V1, c, add(add(acc.a1, mix), dd1), tau, fsi(V2, c)));
+    put_fs(V2, c, v_face(U2, V2, c, add(sub(acc.a2, mix), dd2), TAU_UP, c_(0)));
 }
 
 // ── transport and column physics ─────────────────────────────────────────
@@ -292,7 +296,7 @@ fn cell(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // surface wind speed (mm/s)
     let spd_um = div(add4(abs_(fso(U1, c)), abs_(fso(U1, e)), abs_(fso(V1, c)), abs_(fso(V1, no))), c_(2));
-    let speed = add(c_(5000), div(spd_um, c_(1000)));
+    let speed = add(c_(EVAP_GUST), div(spd_um, c_(1000)));
 
     // sensible heat
     let ta = add(t1, div(mul(c_(6500), sub(c_(2800), zs(c))), c_(1000)));

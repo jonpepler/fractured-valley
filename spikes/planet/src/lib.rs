@@ -414,10 +414,25 @@ pub fn pgf(f: &Fixed, s: &State, d: &Diag, a: usize, b: usize) -> (i64, i64) {
 pub const TAU_SEA: i64 = -604_800;
 pub const TAU_LAND: i64 = -302_400;
 pub const U_GUST: i64 = 2_000_000; // µm/s
+/// The drag's speed is the wind at the ground, not the lower layer's mean
+/// (1000–500 hPa): the layer's wind extrapolated down along the shear
+/// between the layers, w − SHEAR_PM/1000 × (w_up − w), as the air
+/// temperature is extrapolated down along a lapse rate (WO18b gap 2). Where
+/// the wind grows with height (the mid-latitude westerlies) the ground
+/// wind is weaker than the layer's and the drag lighter; under a shallow
+/// easterly with westerlies above it (the trades) it is stronger. 0.3 puts
+/// Earth's ground winds near both (+10 at 750 hPa and +25 at 250 give +5.5;
+/// −3 and +10 give −6.9). The drag still always opposes the layer's wind.
+pub const SHEAR_PM: i64 = 300;
+/// Gustiness floor (mm/s) in the wind speed that drives evaporation and
+/// sensible heat.
+pub const EVAP_GUST: i64 = 5_000;
 
 #[inline(always)]
-fn drag(f: &Fixed, w: i64, tau: i64) -> i64 {
-    if tau > 0 { w * f.dt / tau } else { md(w, f.dt * (w.abs() + U_GUST), -tau * 1_000_000) }
+fn drag(f: &Fixed, w: i64, w_up: i64, tau: i64) -> i64 {
+    if tau > 0 { return w * f.dt / tau }
+    let ground = w - (w_up - w) * SHEAR_PM / 1000;
+    md(w, f.dt * (ground.abs() + U_GUST), -tau * 1_000_000)
 }
 pub const TAU_UP: i64 = 2_592_000; // 30 days aloft
 /// Momentum viscosity ν (m²/s); [`Fixed::visc`] is ν dt / dx² in 1e-4.
@@ -437,7 +452,7 @@ fn idx(n: usize, i: usize, j: usize) -> usize { (j % n) * n + (i % n) }
 
 /// One layer's new u at the west face of cell c.
 #[inline(always)]
-fn u_face(f: &Fixed, u: &[i64], v: &[i64], c: usize, accel: i64, tau: i64) -> i64 {
+fn u_face(f: &Fixed, u: &[i64], v: &[i64], c: usize, accel: i64, tau: i64, w_up: i64) -> i64 {
     let n = f.n;
     let (i, j) = (c % n, c / n);
     let w = u[c];
@@ -446,13 +461,13 @@ fn u_face(f: &Fixed, u: &[i64], v: &[i64], c: usize, accel: i64, tau: i64) -> i6
     let cor = md(vbar, f.fu[j], 1 << 24);
     let adv = advect(f, w, uw, ue, us, un, w, vbar);
     let visc = md(ue + uw + un + us - 4 * w, f.visc, 10_000);
-    let drag = drag(f, w, tau);
+    let drag = drag(f, w, w_up, tau);
     w + accel + cor + adv + visc - drag
 }
 
 /// One layer's new v at the south face of cell c, using the new u for Coriolis.
 #[inline(always)]
-fn v_face(f: &Fixed, u_old: &[i64], u_new: &[i64], v: &[i64], c: usize, accel: i64, tau: i64) -> i64 {
+fn v_face(f: &Fixed, u_old: &[i64], u_new: &[i64], v: &[i64], c: usize, accel: i64, tau: i64, w_up: i64) -> i64 {
     let n = f.n;
     let (i, j) = (c % n, c / n);
     let w = v[c];
@@ -465,7 +480,7 @@ fn v_face(f: &Fixed, u_old: &[i64], u_new: &[i64], v: &[i64], c: usize, accel: i
     let cor = -md(ubar_new, f.fv[j], 1 << 24);
     let adv = advect(f, w, vs, vn, vw, ve, w, ubar);
     let visc = md(vn + vs + ve + vw - 4 * w, f.visc, 10_000);
-    let drag = drag(f, w, tau);
+    let drag = drag(f, w, w_up, tau);
     w + accel + cor + adv + visc - drag
 }
 
@@ -494,7 +509,7 @@ fn u_pass(f: &Fixed, s: &State, d: &Diag) -> (Vec<i64>, Vec<i64>) {
         let mix = (s.u2[c] - s.u1[c]) * f.dt / f.tau_v[2 * j + 1];
         let dd1 = (divg(n, &s.u1, &s.v1, c) - divg(n, &s.u1, &s.v1, a)) * KDIV / 1000;
         let dd2 = (divg(n, &s.u2, &s.v2, c) - divg(n, &s.u2, &s.v2, a)) * KDIV / 1000;
-        (u_face(f, &s.u1, &s.v1, c, a1 + mix + dd1, tau), u_face(f, &s.u2, &s.v2, c, a2 - mix + dd2, TAU_UP))
+        (u_face(f, &s.u1, &s.v1, c, a1 + mix + dd1, tau, s.u2[c]), u_face(f, &s.u2, &s.v2, c, a2 - mix + dd2, TAU_UP, 0))
     }).unzip()
 }
 
@@ -508,7 +523,7 @@ fn v_pass(f: &Fixed, s: &State, d: &Diag, u1: &[i64], u2: &[i64]) -> (Vec<i64>, 
         let mix = (s.v2[c] - s.v1[c]) * f.dt / f.tau_v[2 * j];
         let dd1 = (divg(n, &s.u1, &s.v1, c) - divg(n, &s.u1, &s.v1, a)) * KDIV / 1000;
         let dd2 = (divg(n, &s.u2, &s.v2, c) - divg(n, &s.u2, &s.v2, a)) * KDIV / 1000;
-        (v_face(f, &s.u1, u1, &s.v1, c, a1 + mix + dd1, tau), v_face(f, &s.u2, u2, &s.v2, c, a2 - mix + dd2, TAU_UP))
+        (v_face(f, &s.u1, u1, &s.v1, c, a1 + mix + dd1, tau, s.v2[c]), v_face(f, &s.u2, u2, &s.v2, c, a2 - mix + dd2, TAU_UP, 0))
     }).unzip()
 }
 
@@ -731,7 +746,7 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     h2 += rad2;
 
     // surface wind speed (mm/s), with a gustiness floor
-    let speed = 5_000 + ((u1[c].abs() + u1[e].abs() + v1[c].abs() + v1[no].abs()) / 2) / 1000;
+    let speed = EVAP_GUST + ((u1[c].abs() + u1[e].abs() + v1[c].abs() + v1[no].abs()) / 2) / 1000;
 
     // sensible heat between the ground and the lower layer, which is
     // extrapolated down to the ground at 6.5 K/km
