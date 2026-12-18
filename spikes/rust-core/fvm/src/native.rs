@@ -50,14 +50,23 @@ fn chk<T>((v, over): (T, bool), op: &str) -> T {
 
 #[inline] pub fn widen(a: I) -> W { W(a.0 as i128) }
 #[inline] pub fn narrow(a: W) -> I { I(a.0 as i64) }
-#[inline] pub fn mulw(a: I, b: I) -> W { W(a.0 as i128 * b.0 as i128) }
+/// a × b exactly. In WebAssembly a 64 × 64 → 128-bit multiply is a slow
+/// library call, so there it multiplies in 64 bits when the product surely
+/// fits (the operands' sizes in bits sum to at most 63): the same result.
+#[inline]
+fn wmul(a: i64, b: i64) -> i128 {
+    #[cfg(target_arch = "wasm32")]
+    if a.unsigned_abs().leading_zeros() + b.unsigned_abs().leading_zeros() >= 65 { return a.wrapping_mul(b) as i128 }
+    a as i128 * b as i128
+}
+#[inline] pub fn mulw(a: I, b: I) -> W { W(wmul(a.0, b.0)) }
 #[inline] pub fn wadd(a: W, b: W) -> W { W(chk(a.0.overflowing_add(b.0), "+")) }
 #[inline] pub fn wsub(a: W, b: W) -> W { W(chk(a.0.overflowing_sub(b.0), "-")) }
 #[inline] pub fn wdiv(a: W, b: W) -> W { W(div128(a.0, b.0)) }
 /// a × b / d through 128 bits, narrowed to 64 (units::mul_div).
-#[inline] pub fn mul_div(a: I, b: I, d: I) -> I { I(div128(a.0 as i128 * b.0 as i128, d.0 as i128) as i64) }
+#[inline] pub fn mul_div(a: I, b: I, d: I) -> I { I(div128(wmul(a.0, b.0), d.0 as i128) as i64) }
 /// a × b / d1 / d2, each step truncating.
-#[inline] pub fn mul_div2(a: I, b: I, d1: I, d2: I) -> I { I(div128(div128(a.0 as i128 * b.0 as i128, d1.0 as i128), d2.0 as i128) as i64) }
+#[inline] pub fn mul_div2(a: I, b: I, d1: I, d2: I) -> I { I(div128(div128(wmul(a.0, b.0), d1.0 as i128), d2.0 as i128) as i64) }
 
 /// fv-core's `div_i128`: 64-bit division when both fit (same result).
 #[inline]

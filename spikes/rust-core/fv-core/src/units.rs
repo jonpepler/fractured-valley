@@ -44,9 +44,33 @@ pub fn div_u128(n: u128, d: u128) -> u128 {
     n / d
 }
 
+/// Whether `a × b` surely fits in an i64: the operands' sizes in bits sum
+/// to at most 63.
+#[inline]
+pub fn product_fits(a: i64, b: i64) -> bool { a.unsigned_abs().leading_zeros() + b.unsigned_abs().leading_zeros() >= 65 }
+
+/// `a × b` exactly, in 128 bits. In WebAssembly a 64 × 64 → 128-bit
+/// multiply is a slow library call, so there it multiplies in 64 bits when
+/// the product surely fits (the same result).
+#[inline]
+pub fn wide_mul(a: i64, b: i64) -> i128 {
+    #[cfg(target_arch = "wasm32")]
+    if product_fits(a, b) { return a.wrapping_mul(b) as i128 }
+    a as i128 * b as i128
+}
+
+/// `a.checked_mul(b)`, without WebAssembly's 128-bit library call when the
+/// product surely fits (the same result).
+#[inline]
+pub fn checked_mul(a: i64, b: i64) -> Option<i64> {
+    #[cfg(target_arch = "wasm32")]
+    if product_fits(a, b) { return Some(a.wrapping_mul(b)) }
+    a.checked_mul(b)
+}
+
 /// `a × b / d` through 128 bits (no overflow), rounding toward zero.
 #[inline]
-pub fn mul_div(a: i64, b: i64, d: i64) -> i128 { div_i128(a as i128 * b as i128, d as i128) }
+pub fn mul_div(a: i64, b: i64, d: i64) -> i128 { div_i128(wide_mul(a, b), d as i128) }
 
 macro_rules! quantity {
     ($(#[$m:meta])* $name:ident, $unit:literal) => {
@@ -162,13 +186,13 @@ impl Temperature {
 /// mass × specific heat = heat capacity (µg × J/(kg·K) = nJ/K, exactly).
 impl Mul<SpecificHeat> for Mass {
     type Output = HeatCapacity;
-    fn mul(self, c: SpecificHeat) -> HeatCapacity { HeatCapacity(self.0.checked_mul(c.0).expect("heat capacity overflow")) }
+    fn mul(self, c: SpecificHeat) -> HeatCapacity { HeatCapacity(checked_mul(self.0, c.0).expect("heat capacity overflow")) }
 }
 
 /// mass × specific energy = energy (µg × kJ/kg = µJ, exactly).
 impl Mul<SpecificEnergy> for Mass {
     type Output = Energy;
-    fn mul(self, e: SpecificEnergy) -> Energy { Energy(self.0.checked_mul(e.0).expect("energy overflow")) }
+    fn mul(self, e: SpecificEnergy) -> Energy { Energy(checked_mul(self.0, e.0).expect("energy overflow")) }
 }
 
 /// heat capacity × absolute temperature = the thermal energy above absolute zero.
@@ -218,10 +242,13 @@ pub struct Fraction(pub u64);
 impl Fraction {
     pub const ONE: Fraction = Fraction(1 << 32);
     pub const ZERO: Fraction = Fraction(0);
+    /// `v × self` exactly, in 128 bits (see [`wide_mul`]).
+    #[inline]
+    fn times(self, v: i64) -> i128 { if let Ok(f) = i64::try_from(self.0) { wide_mul(v, f) } else { v as i128 * self.0 as i128 } }
     pub fn from_f64(v: f64) -> Fraction { Fraction((v.clamp(0.0, 1.0) * (1u64 << 32) as f64) as u64) }
     /// This share of a mass, rounding toward zero.
-    pub fn of_mass(self, m: Mass) -> Mass { Mass((m.0 as i128 * self.0 as i128 >> 32) as i64) }
-    pub fn of_energy(self, e: Energy) -> Energy { Energy((e.0 as i128 * self.0 as i128 >> 32) as i64) }
-    pub fn of(self, v: i64) -> i64 { (v as i128 * self.0 as i128 >> 32) as i64 }
+    pub fn of_mass(self, m: Mass) -> Mass { Mass((self.times(m.0) >> 32) as i64) }
+    pub fn of_energy(self, e: Energy) -> Energy { Energy((self.times(e.0) >> 32) as i64) }
+    pub fn of(self, v: i64) -> i64 { (self.times(v) >> 32) as i64 }
     pub fn min(self, o: Fraction) -> Fraction { if self.0 < o.0 { self } else { o } }
 }
