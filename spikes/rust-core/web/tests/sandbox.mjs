@@ -108,8 +108,11 @@ try {
   check(s.mass_gap === '0', `mass gap 0 (${s.mass_gap})`)
   check(s.first_impossible === null, `nothing impossible (${s.first_impossible})`)
   console.log(`  tick ${s.tick}, hash ${s.hash}, phases ${JSON.stringify(s.phases)}`)
-  const overlay = await page.textContent('#overlay')
-  check(/gaps: energy 0/.test(overlay) && /fps \d+/.test(overlay), 'overlay shows fps and the gaps')
+  // The page writes its overlay after drawing a frame (at most twice a
+  // second): on a slow software GPU the first can be late. Wait for it.
+  const o0 = Date.now()
+  const shown = await page.waitForFunction(() => { const t = document.getElementById('overlay')?.textContent ?? ''; return /gaps: energy 0/.test(t) && /fps \d+/.test(t) }, null, { timeout: 120_000, polling: 100 }).then(() => true, () => false)
+  check(shown, `overlay shows fps and the gaps${shown ? ` (after ${Date.now() - o0} ms)` : `: ${JSON.stringify(await page.textContent('#overlay'))}`}`)
   // Something was drawn: the canvas isn't one flat colour.
   const png = await shot(page)
   check(png.length > 5000, `canvas drawn (${png.length} bytes of PNG)`)
