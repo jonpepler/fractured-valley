@@ -24,6 +24,10 @@
 //! total (Gregory) is the cloud's response plus the change in the vertical
 //! temperature profile.
 //!
+//! Every global mean is given twice: over cells (the torus, area uniform
+//! in latitude) and weighted by cos(latitude), as a sphere would weigh it
+//! (columns ending `_cos`; net_cos is the day's last tick only).
+//!
 //! The kernels are written as W/m² per K, positive = amplifying (more net
 //! heat in when warmer). Nothing here changes the model.
 use planet::fixed::md;
@@ -65,7 +69,12 @@ fn main() {
     let nn = n * n;
     let tpd = p.tpd();
     let mut w = std::io::BufWriter::new(std::fs::File::create(&out).unwrap());
-    writeln!(w, "day,ts_k,net_wm2,sun_wm2,olr_wm2,check_sun,check_olr,k_planck,k_vapour,k_albedo,ice_share").unwrap();
+    writeln!(w, "day,ts_k,net_wm2,sun_wm2,olr_wm2,check_sun,check_olr,k_planck,k_vapour,k_albedo,ice_share,ts_cos,net_cos,k_planck_cos,k_vapour_cos,k_albedo_cos").unwrap();
+    // a sphere's area weights: cos(latitude) of each row (rows rise from the
+    // equator to the pole at n/4, back to the equator at n/2, then the south)
+    let q4 = n / 4;
+    let wrow: Vec<f64> = (0..n).map(|j| { let k = j % (2 * q4); let x = if k < q4 { k as f64 + 0.5 } else { (2 * q4 - k) as f64 - 0.5 }; (x / q4 as f64 * std::f64::consts::FRAC_PI_2).cos() }).collect();
+    let wsum: f64 = wrow.iter().sum::<f64>() * n as f64;
     const KDT: i64 = 3_600; // the kernels' time step: an hour, so integer rounding is small
     for d in 0..days {
         let (s0, o0) = (p.sun_total, p.olr_total);
@@ -83,6 +92,7 @@ fn main() {
         // the tick's own sunlight and infrared against this copy at the tick's dt (on the state after the tick: a check, not exact)
         let (mut cs, mut co) = (0i64, 0i64);
         let (mut pl, mut vp, mut al) = (0i64, 0i64, 0i64);
+        let (mut tsw, mut netw, mut plw, mut vpw, mut alw) = (0f64, 0f64, 0f64, 0f64, 0f64);
         let mut ice_n = 0usize;
         let mut sea_n = 0usize;
         for c in 0..nn {
@@ -98,20 +108,26 @@ fn main() {
             // planck: all temperatures +1 K, vapour and reflection as they were
             let pk = rad(f, q, cl, t1 + 1000, t2 + 1000, ts + 1000, ts, ice, land, j, day, KDT);
             pl += (pk.0 - pk.1) - (base.0 - base.1);
+            let wr = wrow[j] / KDT as f64;
+            plw += ((pk.0 - pk.1) - (base.0 - base.1)) as f64 * wr;
+            tsw += ts as f64 / 1e3 * wrow[j];
+            netw += (p.out.sun[c] - p.out.olr[c]) as f64 / f.dt as f64 * wrow[j];
             // vapour: keep the lower layer's relative humidity at +1 K
             let q2 = md(q, qs_at(&f.qs, t1 + 1000), qs_at(&f.qs, t1).max(1));
             let vk = rad(f, q2, cl, t1, t2, ts, ts, ice, land, j, day, KDT);
             vp += (vk.0 - vk.1) - (base.0 - base.1);
+            vpw += ((vk.0 - vk.1) - (base.0 - base.1)) as f64 * wr;
             // albedo: snow on land at +1 K; sea ice given 1 K of open-water heat
             let (ts_a, ice_a) = if land { (ts + 1000, false) } else { (ts, surface_t(s.hs[c] + C_SEA, false) < T_FREEZE) };
             let ak = rad(f, q, cl, t1, t2, ts, ts_a, ice_a, land, j, day, KDT);
             al += (ak.0 - ak.1) - (base.0 - base.1);
+            alw += ((ak.0 - ak.1) - (base.0 - base.1)) as f64 * wr;
         }
         let kw = |x: i64| x as f64 / KDT as f64 / nn as f64;
         let ts_mean = dg.ts.iter().sum::<i64>() as f64 / nn as f64 / 1e3;
         let cw = |x: i64| x as f64 / f.dt as f64 / nn as f64;
-        writeln!(w, "{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4},{:.4},{:.4}", d + 1, ts_mean, sun - olr, sun, olr, cw(cs), cw(co),
-            kw(pl), kw(vp), kw(al), ice_n as f64 / sea_n.max(1) as f64).unwrap();
+        writeln!(w, "{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4},{:.4},{:.4},{:.3},{:.3},{:.4},{:.4},{:.4}", d + 1, ts_mean, sun - olr, sun, olr, cw(cs), cw(co),
+            kw(pl), kw(vp), kw(al), ice_n as f64 / sea_n.max(1) as f64, tsw / wsum, netw / wsum, plw / wsum, vpw / wsum, alw / wsum).unwrap();
         if (d + 1) % 30 == 0 { w.flush().unwrap(); eprintln!("day {}: Ts {:.2} net {:+.2} planck {:+.3} vapour {:+.3} albedo {:+.3}", d + 1, ts_mean, sun - olr, kw(pl), kw(vp), kw(al)) }
     }
 }
