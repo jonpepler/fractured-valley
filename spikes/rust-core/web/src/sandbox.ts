@@ -90,12 +90,21 @@ api.requestDraw = () => { drawWanted = true }
  * (`drawn` counts frames) before taking a screenshot. */
 api.setManualFrames = (on: boolean) => { manualFrames = on }
 const detailOf = () => (params.get('detail') !== null ? +params.get('detail')! : multOf() >= 4 ? 4 : 1)
+/** What the screen shows, as last told the worker (zoomed in, only that is
+ * drawn at 10 cm): centre, turns, native image size. */
+let screenSent: number[] = []
+const screenNow = () => [Math.round(centre[0]), Math.round(centre[1]), Math.round(centre[2]), turns, Math.ceil(canvas.width / scaleOf()), Math.ceil(canvas.height / scaleOf())]
 function frame() {
   requestAnimationFrame(frame)
   if (!screen || !size) return
   if (Math.abs(centre[0] - focusSent[0]) >= 8 || Math.abs(centre[1] - focusSent[1]) >= 8 || Number.isNaN(focusSent[0])) {
     focusSent = [centre[0], centre[1]]
     send({ type: 'focus', x: Math.round(centre[0]), y: Math.round(centre[1]) })
+  }
+  const sc = screenNow()
+  if (screenSent.length === 0 || sc.some((v, i) => (i < 3 ? Math.abs(v - screenSent[i]) >= 4 : v !== screenSent[i]))) {
+    screenSent = sc
+    send({ type: 'screen', at: [sc[0], sc[1], sc[2]], turns: sc[3], size: [sc[4], sc[5]] })
   }
   if (detailOf() !== detailSent) { detailSent = detailOf(); send({ type: 'detail', cells: detailSent }) }
   // `&frames=manual`: draw only when asked (recordings on a slow GPU).
@@ -159,6 +168,7 @@ function startWorker() {
         screen?.clear()
         focusSent = [NaN, NaN]
         detailSent = 0
+        screenSent = []
         break
       case 'tick':
         screen?.push_view(new Uint8Array(data.view))

@@ -279,6 +279,13 @@ impl Sandbox {
         if let Some(v) = self.valley.as_mut() { v.set_detail(cells.min(255) as u8) }
     }
 
+    /// What the screen shows (view only): the camera's centre (world
+    /// cells), quarter turns, and the native image's size (sprite pixels).
+    /// Zoomed in, only that is drawn at 10 cm.
+    pub fn set_screen(&mut self, cx: i32, cy: i32, cz: i32, turns: u8, width: u32, height: u32) {
+        if let Some(v) = self.valley.as_mut() { v.set_screen(crate::valley::Screen { centre: [cx, cy, cz], turns, half: [(width / 2) as i32, (height / 2) as i32] }) }
+    }
+
     /// Spend about `ms` filling in the valley's view (view only); the next
     /// `view` carries what it drew.
     pub fn fill(&mut self, ms: f64) {

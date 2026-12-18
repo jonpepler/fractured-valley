@@ -103,8 +103,9 @@ pub const IS_WET: u16 = 1024;
 pub const SKY: u16 = 2048;
 
 /// The valley's drawing that changed: its detail (cells on a side of what's
-/// drawn: 1 or 4), whether to drop all held first, and each changed brick's
-/// level and drawing now (empty: it draws nothing).
+/// drawn when zoomed so: 1 or 4), whether to drop all held first, and each
+/// changed brick's level (with [`DRAWN_40CM`] when it's drawn in 40 cm
+/// blocks, else 10 cm cells) and drawing now (empty: it draws nothing).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Patch { pub detail: u8, pub reset: bool, pub bricks: Vec<(u32, u8, Vec<PatchItem>)> }
 
@@ -117,6 +118,9 @@ pub struct Frame {
     pub bricks: [usize; 3],
     pub patch: Option<Patch>,
 }
+
+/// A brick's level byte with this bit: drawn in 40 cm blocks.
+pub const DRAWN_40CM: u8 = 0x80;
 
 /// Light from 16 bits (fv-wasm's `valley::light_q`).
 pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 2048.0 - 10.0).exp2() } }
@@ -152,12 +156,12 @@ pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
             if detail != 1 && detail != 4 { return Err("unknown detail".into()) }
             let n = r.u32()? as usize;
             let all = bricks[0] * bricks[1] * bricks[2];
-            let per = if detail == 1 { 512 } else { 8 };
             let mut out = Vec::with_capacity(n.min(all));
             for _ in 0..n {
                 let id = r.u32()?;
                 if id as usize >= all { return Err("brick out of range".into()) }
                 let level = r.take(1)?[0];
+                let per = if level & DRAWN_40CM != 0 { 8 } else { 512 };
                 let m = r.u32()? as usize;
                 if m > per { return Err("too many drawn in a brick".into()) }
                 let mut ds = Vec::with_capacity(m);
@@ -200,7 +204,8 @@ impl Blocks {
     pub fn clear(&mut self) { self.by_brick.clear(); self.version += 1 }
 
     pub fn apply(&mut self, bricks: [usize; 3], p: Patch) {
-        if bricks != self.bricks || p.reset || p.detail != self.detail { self.by_brick.clear(); self.bricks = bricks; self.detail = p.detail }
+        if bricks != self.bricks || p.reset { self.by_brick.clear(); self.bricks = bricks }
+        self.detail = p.detail;
         for (id, level, ds) in p.bricks { if ds.is_empty() { self.by_brick.remove(&id); } else { self.by_brick.insert(id, (level, ds)); } }
         self.version += 1;
     }
@@ -208,7 +213,8 @@ impl Blocks {
     /// How many cells or blocks it holds.
     pub fn len(&self) -> usize { self.by_brick.values().map(|v| v.1.len()).sum() }
     pub fn is_empty(&self) -> bool { self.by_brick.is_empty() }
-    /// Cells on a side of what it holds (1 or 4; 0 before any patch).
+    /// Cells on a side of what it holds when zoomed so (1 or 4; 0 before
+    /// any patch); zoomed in, bricks off screen are still drawn at 4.
     pub fn detail(&self) -> u8 { self.detail }
 
     /// Every cell or block that shows after `r` quarter turns (a face
@@ -219,13 +225,13 @@ impl Blocks {
         let [(ox, ax), (oy, ay)] = turned_bits(r);
         let mut ids: Vec<&u32> = self.by_brick.keys().collect();
         ids.sort_unstable();
-        let s = self.detail.max(1) as i32;
         let mut out = Vec::with_capacity(self.len());
         for id in ids {
             let b = *id as usize;
             let k = [(b % nx) as i32 * 8, (b / nx % ny) as i32 * 8, (b / (nx * ny)) as i32 * 8];
             let (level, ds) = &self.by_brick[id];
-            let t = if tint { level_tint(*level) } else { [1.0; 3] };
+            let s = if level & DRAWN_40CM != 0 { 4 } else { 1 };
+            let t = if tint { level_tint(level & !DRAWN_40CM) } else { [1.0; 3] };
             for d in ds {
                 let mut faces = 0;
                 if d.faces & ox != 0 { faces |= FACE_X }

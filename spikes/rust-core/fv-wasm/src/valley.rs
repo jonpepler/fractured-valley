@@ -36,7 +36,11 @@
 //!   time budget a frame, so a big valley's first frame is quick and the
 //!   rest fills in; only the layers the generator says aren't uniform
 //!   stone or air (`Generator::column_span`) are generated;
-//! - the screen gets only the changed bricks.
+//! - the screen gets only the changed bricks;
+//! - zoomed in, only what's on screen ([`Valley::set_screen`]) is drawn at
+//!   10 cm; the rest stays at 40 cm (drawn at 10 cm when it comes on
+//!   screen), so zooming in redraws the screen, not the valley, and the
+//!   40 cm drawing shows until then.
 
 use fv_core::cell::{Cell, CHAR, MINERAL, VOLATILE};
 use fv_core::gen::{Edits, Generator, Params as GenParams};
@@ -58,6 +62,9 @@ pub const LEVEL_10CM: u8 = 2;
 /// How fine the view draws: cells on a side of what it draws.
 pub const DETAIL_10CM: u8 = 1;
 pub const DETAIL_40CM: u8 = BLOCK as u8;
+/// In a [`Patch`], a brick's level with this bit set: drawn at 40 cm
+/// (blocks), else at 10 cm (cells).
+pub const DRAWN_40CM: u8 = 0x80;
 
 /// [`Drawn::faces`], in the world's frame (the screen turns them): which
 /// sides are open (not against an opaque cell), which of the four cells
@@ -231,7 +238,22 @@ pub struct Valley {
     pub took_ms: [f64; 3],
     /// Bricks drawn so far (one drawn twice counts twice): wasted work shows.
     pub draws: u64,
+    /// What the screen shows (`None`: draw everything at `detail`), and
+    /// per column whether it's on it.
+    screen: Option<Screen>,
+    shown: Vec<bool>,
+    /// The detail each brick was last drawn at (0: not yet).
+    drawn_at: Vec<u8>,
+    /// Bricks to draw again once nothing else waits: gone off screen, back
+    /// to 40 cm.
+    later: BTreeSet<u32>,
 }
+
+/// What the screen shows, for drawing only that at 10 cm: the camera's
+/// centre (world cells), the view's quarter turns, and half the native
+/// image's width and height (sprite pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Screen { pub centre: [i32; 3], pub turns: u8, pub half: [i32; 2] }
 
 /// A valley box about `metres` across (x and y; whole bricks), centred on
 /// the river at row 160, its full height span. Seed of the generator.
@@ -323,6 +345,7 @@ impl Valley {
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), sig: HashMap::new(),
             src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
             light: QuietLight::of(&sky), sky, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], draws: 0,
+            screen: None, shown: vec![true; nb[0] * nb[1]], drawn_at: vec![0; bricks], later: BTreeSet::new(),
         }
     }
 
@@ -344,16 +367,88 @@ impl Valley {
     fn bi(&self, k: [usize; 3]) -> usize { (k[2] * self.nb[1] + k[1]) * self.nb[0] + k[0] }
     fn key(&self, b: usize) -> [usize; 3] { [b % self.nb[0], b / self.nb[0] % self.nb[1], b / (self.nb[0] * self.nb[1])] }
 
-    /// Draw at `detail` ([`DETAIL_10CM`] or [`DETAIL_40CM`]) from now on:
-    /// the valley is worked through again, and the screen drops what it
-    /// holds.
+    /// Draw at `detail` ([`DETAIL_10CM`] or [`DETAIL_40CM`]) from now on
+    /// (zoomed in: only what's on screen, see [`Valley::set_screen`]). The
+    /// drawing stays; bricks that should now be drawn otherwise are drawn
+    /// again, the screen's first.
     pub fn set_detail(&mut self, detail: u8) {
         let detail = if detail >= DETAIL_40CM { DETAIL_40CM } else { DETAIL_10CM };
         if detail == self.detail { return }
-        let fresh = Valley::empty(self.nb, std::mem::take(&mut self.span), self.top, self.focus, self.water, self.sky);
-        let (pending, budget, src, slot, was_res, resident) = (std::mem::take(&mut self.pending), self.budget_ms, std::mem::take(&mut self.src), std::mem::take(&mut self.slot), std::mem::take(&mut self.was_res), std::mem::take(&mut self.resident));
-        // Where cells come from carries over (the world hasn't changed).
-        *self = Valley { detail, pending, budget_ms: budget, src, slot, was_res, resident, ..fresh };
+        self.detail = detail;
+        let mut bricks: Vec<usize> = (0..self.drawn_at.len()).filter(|&b| self.drawn_at[b] == DETAIL_10CM).collect();
+        if detail == DETAIL_10CM {
+            let cols = self.nb[0] * self.nb[1];
+            for c in (0..cols).filter(|&c| self.shown[c]) { bricks.extend((0..self.nb[2]).map(|z| z * cols + c)) }
+            bricks.extend(self.resident.iter().map(|&b| b as usize));
+        }
+        for b in bricks { self.retarget(b, false) }
+    }
+
+    /// Tell the view what the screen shows: zoomed in, columns coming on
+    /// screen are drawn at 10 cm (first), those gone off it at 40 cm (once
+    /// nothing else waits).
+    pub fn set_screen(&mut self, screen: Screen) {
+        if self.screen == Some(screen) { return }
+        self.screen = Some(screen);
+        let cols = self.nb[0] * self.nb[1];
+        let shown: Vec<bool> = (0..cols).map(|c| self.on_screen(&screen, c)).collect();
+        let old = std::mem::replace(&mut self.shown, shown);
+        if self.detail != DETAIL_10CM { return }
+        let moved: Vec<usize> = (0..cols).filter(|&c| old[c] != self.shown[c]).collect();
+        for c in moved {
+            let gone = !self.shown[c];
+            for z in 0..self.nb[2] { self.retarget(z * cols + c, gone) }
+        }
+    }
+
+    /// Whether any of column `c` (the layers that may hold anything, and
+    /// the one under them) lands on `screen`, with a margin.
+    fn on_screen(&self, screen: &Screen, c: usize) -> bool {
+        let n = [self.nb[0] * B, self.nb[1] * B];
+        let turn = |x: usize, y: usize| -> (i64, i64) {
+            let (mut x, mut y, mut nx, mut ny) = (x, y, n[0], n[1]);
+            for _ in 0..screen.turns % 4 { (x, y, nx, ny) = (ny - 1 - y, x, ny, nx) }
+            (x as i64, y as i64)
+        };
+        let (bx, by) = (c % self.nb[0] * B, c / self.nb[0] * B);
+        let corners = [turn(bx, by), turn(bx + B - 1, by), turn(bx, by + B - 1), turn(bx + B - 1, by + B - 1)];
+        let (x0, x1) = (corners.iter().map(|p| p.0).min().unwrap(), corners.iter().map(|p| p.0).max().unwrap() + 1);
+        let (y0, y1) = (corners.iter().map(|p| p.1).min().unwrap(), corners.iter().map(|p| p.1).max().unwrap() + 1);
+        let (first, last) = self.span[c];
+        let (z0, z1) = (((first - 1).max(0) * B as i32) as i64, ((last + 1).max(0) * B as i32) as i64);
+        let ctr = turn(screen.centre[0].clamp(0, n[0] as i32 - 1) as usize, screen.centre[1].clamp(0, n[1] as i32 - 1) as usize);
+        let (cx, cy) = (2 * (ctr.0 - ctr.1), ctr.0 + ctr.1 - 2 * screen.centre[2] as i64);
+        // Half as much again, and a brick's worth, round the screen.
+        let (hw, hh) = (screen.half[0] as i64 * 3 / 2 + 16, screen.half[1] as i64 * 3 / 2 + 16);
+        let (sx0, sx1) = (2 * (x0 - y1), 2 * (x1 - y0));
+        let (sy0, sy1) = (x0 + y0 - 2 * z1, x1 + y1 - 2 * z0);
+        sx1 >= cx - hw && sx0 <= cx + hw && sy1 >= cy - hh && sy0 <= cy + hh
+    }
+
+    /// The detail brick `b` should be drawn at: 40 cm zoomed out; zoomed
+    /// in, 10 cm on screen (and a refined brick anywhere: the simulation's
+    /// view draws its cells), else 40 cm.
+    fn want(&self, b: usize) -> u8 {
+        if self.detail == DETAIL_40CM { return DETAIL_40CM }
+        if self.shown[b % (self.nb[0] * self.nb[1])] || self.level[b] == LEVEL_10CM { DETAIL_10CM } else { DETAIL_40CM }
+    }
+
+    /// Draw brick `b` again if it's drawn at another detail than it should
+    /// be and may draw anything (`later`: once nothing else waits).
+    fn retarget(&mut self, b: usize, later: bool) {
+        if self.level[b] == UNKNOWN || self.want(b) == self.drawn_at[b] { return }
+        if !self.drawn.contains_key(&(b as u32)) && (self.src[b] == SRC_AIR || (self.src[b] == SRC_STONE && self.buried(self.key(b)))) { return }
+        if later { self.later.insert(b as u32); } else { self.dirty.insert(b as u32); }
+    }
+
+    /// Stone with stone on every side a face of it could open toward
+    /// (inside the box): nothing of it shows.
+    fn buried(&self, k: [usize; 3]) -> bool {
+        let n = self.nb.map(|v| v as i64);
+        [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1)].iter().all(|&(dx, dy, dz)| {
+            let (x, y, z) = (k[0] as i64 + dx, k[1] as i64 + dy, k[2] as i64 + dz);
+            x >= 0 && y >= 0 && x < n[0] && y < n[1] && z < n[2] && self.src[self.bi([x as usize, y as usize, z as usize])] == SRC_STONE
+        })
     }
 
     /// A brick's level now, from the world.
@@ -516,7 +611,7 @@ impl Valley {
             // out when first read), whatever has been worked through: just
             // its own. (A resident brick may have changed since a neighbour
             // read its looks: if so, round it too.)
-            if self.detail == DETAIL_40CM && self.src[b] == SRC_RES {
+            if self.want(b) == DETAIL_40CM && self.src[b] == SRC_RES {
                 let fresh = self.looks_of(sim, k);
                 let old = self.looks.borrow_mut()[b].replace(fresh);
                 if old.is_some_and(|o| o != fresh) { self.touch(b) }
@@ -538,10 +633,10 @@ impl Valley {
         self.looks_at(sim, self.bi([x / 2, y / 2, z / 2]))[(x & 1) | (y & 1) << 1 | (z & 1) << 2]
     }
 
-    /// Brick `b`'s drawing, at the view's detail.
-    fn draw_brick(&self, sim: &Sim, b: usize) -> Vec<Drawn> {
+    /// Brick `b`'s drawing, at `detail`.
+    fn draw_brick(&self, sim: &Sim, b: usize, detail: u8) -> Vec<Drawn> {
         if self.level[b] == UNKNOWN { return Vec::new() }
-        if self.detail == DETAIL_40CM { self.draw_blocks(sim, b) } else { self.draw_cells(sim, b) }
+        if detail == DETAIL_40CM { self.draw_blocks(sim, b) } else { self.draw_cells(sim, b) }
     }
 
     /// Brick `b`'s 10 cm cells that show (not air, a side or the top open),
@@ -553,14 +648,7 @@ impl Valley {
         if sim.world.index.slot(ki).is_none() && self.uniform(ki) == Some(0) { return Vec::new() }
         // Stone with stone on every side a face of it could open toward
         // (inside the box): nothing shows.
-        if sim.world.index.slot(ki).is_none() && self.uniform(ki) == Some(STONE) {
-            let n = self.nb.map(|v| v as i64);
-            let buried = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1)].iter().all(|&(dx, dy, dz)| {
-                let (x, y, z) = (k[0] as i64 + dx, k[1] as i64 + dy, k[2] as i64 + dz);
-                x >= 0 && y >= 0 && x < n[0] && y < n[1] && z < n[2] && self.src[self.bi([x as usize, y as usize, z as usize])] == SRC_STONE
-            });
-            if buried { return Vec::new() }
-        }
+        if sim.world.index.slot(ki).is_none() && self.uniform(ki) == Some(STONE) && self.buried(k) { return Vec::new() }
         let o = k.map(|v| (v * B) as i64);
         let subs = &sim.world.subs;
         let b_ = self.bi(k);
@@ -700,7 +788,7 @@ impl Valley {
 
     /// Work still to do before the valley is all drawn: columns not worked
     /// through, and bricks to draw again.
-    pub fn unsummarised(&self) -> usize { self.todo.len() + self.dirty.len() }
+    pub fn unsummarised(&self) -> usize { self.todo.len() + self.dirty.len() + self.later.len() }
 
     /// Bring the drawing up to date: the levels and solids of bricks
     /// resident now or last frame, then work within the time budget.
@@ -769,7 +857,9 @@ impl Valley {
             if !first && crate::sandbox::now_ms() - t0 > ms { break }
             first = false;
             if let Some(b) = self.dirty.pop_first() { self.redraw(sim, b); continue }
-            if self.todo.is_empty() { break }
+            if self.todo.is_empty() {
+                match self.later.pop_first() { Some(b) => { self.redraw(sim, b); continue } None => break }
+            }
             if self.sorted_for != self.focus {
                 let (fx, fy, nx) = (self.focus[0] as i64, self.focus[1] as i64, self.nb[0] as i64);
                 self.todo.sort_by_key(|c| { let (x, y) = (*c as i64 % nx, *c as i64 / nx); std::cmp::Reverse((x - fx).pow(2) + (y - fy).pow(2)) });
@@ -782,9 +872,11 @@ impl Valley {
 
     fn redraw(&mut self, sim: &Sim, b: u32) {
         self.draws += 1;
-        let d = self.draw_brick(sim, b as usize);
+        let detail = self.want(b as usize);
+        let d = self.draw_brick(sim, b as usize, detail);
+        let moved = std::mem::replace(&mut self.drawn_at[b as usize], detail) != detail;
         let old = self.drawn.get(&b);
-        if old.map_or(d.is_empty(), |o| *o == d) { return }
+        if !moved && old.map_or(d.is_empty(), |o| *o == d) { return }
         if d.is_empty() { self.drawn.remove(&b); } else { self.drawn.insert(b, d); }
         self.changed.insert(b);
     }
@@ -868,7 +960,11 @@ impl Valley {
         self.took_ms = [t1 - t0, t2 - t1, crate::sandbox::now_ms() - t2];
         let view = View { nx: dims[0], ny: dims[1], nz: dims[2], cells, colours, tick: w.tick, bodies, at: at.map(|v| v as i32), blocks: Vec::new(), blocks_version: 0, tint: None, haze };
         if self.changed.is_empty() && !self.reset { return (view, None) }
-        let bricks = std::mem::take(&mut self.changed).into_iter().map(|b| (b, self.level[b as usize], self.drawn.get(&b).cloned().unwrap_or_default())).collect();
+        // Each brick's level, with [`DRAWN_40CM`] when it's drawn at 40 cm.
+        let bricks = std::mem::take(&mut self.changed).into_iter().map(|b| {
+            let at40 = if self.drawn_at[b as usize] == DETAIL_40CM { DRAWN_40CM } else { 0 };
+            (b, self.level[b as usize] | at40, self.drawn.get(&b).cloned().unwrap_or_default())
+        }).collect();
         let reset = std::mem::take(&mut self.reset);
         (view, Some(Patch { detail: self.detail, reset, bricks }))
     }
@@ -948,9 +1044,11 @@ impl Valley {
 
     /// Every drawn cell or block now, worked out from scratch (every brick
     /// of the box): for tests, which hold the incremental drawing to it.
-    pub fn reference(&self, sim: &Sim) -> Vec<(u32, Drawn)> {
+    pub fn reference(&self, sim: &Sim) -> Vec<(u32, u8, Drawn)> {
         let mut v = Valley::empty(self.nb, self.span.clone(), self.top, self.focus, self.water, self.sky);
         v.detail = self.detail;
+        v.screen = self.screen;
+        v.shown = self.shown.clone();
         v.src = self.src.clone();
         v.slot = self.slot.clone();
         v.was_res = self.was_res.clone();
@@ -958,14 +1056,14 @@ impl Valley {
             let k = v.key(b).map(|x| x as i32);
             v.level[b] = Self::level_now(sim, k);
         }
-        (0..v.level.len()).flat_map(|b| v.draw_brick(sim, b).into_iter().map(move |d| (b as u32, d))).collect()
+        (0..v.level.len()).flat_map(|b| { let at = v.want(b); v.draw_brick(sim, b, at).into_iter().map(move |d| (b as u32, at, d)) }).collect()
     }
 
     /// Every drawn cell or block now, as the screen holds them after every
     /// patch.
-    pub fn current(&self) -> Vec<(u32, Drawn)> {
-        let mut out: Vec<(u32, Drawn)> = self.drawn.iter().flat_map(|(b, ds)| ds.iter().map(move |d| (*b, *d))).collect();
-        out.sort_by_key(|(b, d)| (*b, d.l));
+    pub fn current(&self) -> Vec<(u32, u8, Drawn)> {
+        let mut out: Vec<(u32, u8, Drawn)> = self.drawn.iter().flat_map(|(b, ds)| { let at = self.drawn_at[*b as usize]; ds.iter().map(move |d| (*b, at, *d)) }).collect();
+        out.sort_by_key(|(b, _, d)| (*b, d.l));
         out
     }
 

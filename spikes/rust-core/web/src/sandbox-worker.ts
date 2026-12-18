@@ -24,6 +24,7 @@ export type ToWorker =
   | { type: 'bench'; options: BenchOptions }
   | { type: 'focus'; x: number; y: number }
   | { type: 'detail'; cells: number }
+  | { type: 'screen'; at: [number, number, number]; turns: number; size: [number, number] }
 
 export type FromWorker =
   | { type: 'ready'; build: 'st' | 'mt'; threads: number; substances: string; hardwareConcurrency: number; why: string }
@@ -136,6 +137,7 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
       case 'step': stepOnce = true; break
       case 'focus': sim?.set_focus(data.x, data.y); break
       case 'detail': sim?.set_detail(data.cells); break
+      case 'screen': sim?.set_screen(data.at[0], data.at[1], data.at[2], data.turns, data.size[0], data.size[1]); break
       case 'put': {
         if (!sim) break
         const [x0, y0, z0, x1, y1, z1] = data.box

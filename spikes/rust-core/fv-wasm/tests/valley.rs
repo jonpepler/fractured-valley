@@ -95,6 +95,48 @@ fn incremental_at(detail: u8) {
     }
 }
 
+/// Zoomed in, only what's on screen is drawn at 10 cm, the rest at 40 cm;
+/// panning, turning and zooming out and in keep the drawing exactly what
+/// working it out from scratch gives, and zooming in redraws only what's
+/// on screen.
+#[test]
+fn only_the_screen_is_drawn_at_10cm() {
+    use fv_wasm::valley::{Screen, DETAIL_10CM, DETAIL_40CM};
+    let (sim, mut v) = fv_wasm::valley::build(16, 7);
+    let fill = |v: &mut fv_wasm::valley::Valley| { v.view(&sim); while v.unsummarised() > 0 { v.fill(&sim, 1e9) } v.view(&sim); };
+    let mix = |v: &fv_wasm::valley::Valley| { let c = v.current(); (c.iter().filter(|d| d.1 == DETAIL_10CM).count(), c.iter().filter(|d| d.1 == DETAIL_40CM).count()) };
+    let n = [v.nb[0] as i32 * 8, v.nb[1] as i32 * 8];
+    // Zoomed out first, all at 40 cm.
+    v.set_detail(DETAIL_40CM);
+    v.set_screen(Screen { centre: [n[0] / 4, n[1] / 4, 80], turns: 0, half: [30, 20] });
+    fill(&mut v);
+    assert_eq!(mix(&v).0, 0);
+    assert!(v.current() == v.reference(&sim), "zoomed out");
+    // Zoom in: only the screen's bricks are drawn again.
+    let before = v.fill_counts().1;
+    v.set_detail(DETAIL_10CM);
+    fill(&mut v);
+    let redrawn = v.fill_counts().1 - before;
+    let (fine, coarse) = mix(&v);
+    eprintln!("zoomed in: {redrawn} bricks drawn again of {}; drawn 10 cm {fine}, 40 cm {coarse}", v.fill_counts().0);
+    assert!(fine > 0 && coarse > 0, "both details show: {fine} {coarse}");
+    assert!(redrawn * 4 < v.fill_counts().0 as u64, "zooming in redrew {redrawn} bricks");
+    assert!(v.current() == v.reference(&sim), "zoomed in");
+    // Pan to the other corner, turn, zoom out and in again.
+    for (centre, turns) in [([n[0] * 3 / 4, n[1] * 3 / 4, 80], 0), ([n[0] * 3 / 4, n[1] / 4, 80], 1), ([n[0] / 2, n[1] / 2, 80], 3)] {
+        v.set_screen(Screen { centre, turns, half: [30, 20] });
+        fill(&mut v);
+        assert!(v.current() == v.reference(&sim), "at {centre:?}, {turns} turns");
+    }
+    v.set_detail(DETAIL_40CM);
+    fill(&mut v);
+    assert_eq!(mix(&v).0, 0);
+    assert!(v.current() == v.reference(&sim), "zoomed out again");
+    v.set_detail(DETAIL_10CM);
+    fill(&mut v);
+    assert!(v.current() == v.reference(&sim), "zoomed in again");
+}
+
 /// The view's light for quiet land matches what the simulation gives the
 /// same cells at 10 cm (a box round a tree, all refined, under the
 /// afternoon sun): each well-lit kind of surface cell within a quarter,
