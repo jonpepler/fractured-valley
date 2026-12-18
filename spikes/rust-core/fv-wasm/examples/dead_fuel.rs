@@ -43,7 +43,7 @@ fn main() {
     let mid = w / 2;
     trees.sort_by_key(|t| (t[0] - mid).pow(2) + (t[1] - mid).pow(2));
     let t = trees[0];
-    let mut s = Sandbox::generated_in(m as u32, 7, dryness.clamp(0, 1_000) as u32).unwrap();
+    let mut s = Sandbox::generated_in(m as u32, 7, dryness.clamp(-1, 1_000) as i32).unwrap();
     // On open grass at the tree's level (not down in the river's cut): the
     // first such spot round a circle `up` cells from the trunk, starting
     // upwind (−x) and working round both ways.
@@ -80,9 +80,14 @@ fn main() {
     let start = s.sim().totals();
     let mut last = start;
     let mut front = Vec::new();
-    for k in 0..ticks {
-        if k < 120 { for d in 0..9 { s.heat(fx + d % 3 - 1, fy + d / 3 - 1, fz, 500); } }
-        s.step(1);
+    let mut k = 0;
+    while k < ticks {
+        // The flame's ticks one at a time, then on to the next report in one
+        // step (so the phase times, with `--features phase-timing`, are its mean).
+        let n = if k < 120 { for d in 0..9 { s.heat(fx + d % 3 - 1, fy + d / 3 - 1, fz, 500); } 1 } else { ((k / 200 + 1) * 200).min(ticks) - k };
+        s.step(n as u32);
+        k += n;
+        let k = k - 1;
         if (k + 1) % 200 == 0 || k + 1 == ticks {
             let now = s.sim().totals();
             let kw = (last.chemical - now.chemical) as f64 / 1e6 / (200.0 * 0.05) / 1e3;
@@ -110,6 +115,7 @@ fn main() {
             let field = |k: &str| st.split(&format!("\"{k}\":")).nth(1).map(|v| v.split([',', '}']).next().unwrap_or("").trim_matches('"').to_string()).unwrap_or_default();
             let rss_mb = std::fs::read_to_string("/proc/self/statm").ok().and_then(|v| v.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok())).map_or(0, |p| p * 4096 / 1_000_000);
             println!("           world: fine {} coarse {} cells {} active cells {}; resident memory {rss_mb} MB", field("fine"), field("coarse"), field("cells"), field("active_cells"));
+            if cfg!(feature = "phase-timing") || st.contains("\"phases\":{\"") { println!("           ms a tick by phase: {}", st.split("\"phases\":").nth(1).unwrap_or("").trim_end_matches('}')) }
             front.push((secs, far));
             println!("  {secs:6.0} s: {kw:7.1} kW; ground burnt {} cells ({:.1} m²), reaching {far:.1} m ({downwind:.1} m toward the tree); crown cells burnt {crowns}; gaps {} {}; impossible {:?}",
                 ground.len(), area as f64 / 100.0, s.sim().energy_gap(), s.sim().mass_gap(), s.sim().first_impossible().is_some());

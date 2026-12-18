@@ -249,10 +249,11 @@ impl Sandbox {
 
     /// [`Sandbox::generated`] in a season `dryness` per mille dry: 1 000
     /// the height of a dry season (dead grass, litter and twigs at 8 %
-    /// moisture), 0 a wet one (40 %: they don't carry a fire).
-    pub fn generated_in(metres: u32, seed: u32, dryness: u32) -> Result<Sandbox, JsError> {
+    /// moisture), 0 a wet one (40 %: they don't carry a fire); negative,
+    /// no dead fuel at all (the valley before seasons).
+    pub fn generated_in(metres: u32, seed: u32, dryness: i32) -> Result<Sandbox, JsError> {
         if !(8..=256).contains(&metres) { return Err(err("the valley is 8–256 m across")) }
-        let (sim, v) = crate::valley::build_in(metres, seed as u64, dryness.min(1_000) as i64);
+        let (sim, v) = crate::valley::build_in(metres, seed as u64, if dryness < 0 { -1 } else { dryness.min(1_000) as i64 });
         let mut s = Sandbox::from_sim(sim);
         s.valley = Some(Box::new(v));
         Ok(s)
