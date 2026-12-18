@@ -108,10 +108,53 @@ fn main() {
                 let bin = if t > 1000.0 { 3 } else if t > 600.0 { 2 } else if t > 300.0 { 1 } else { 0 };
                 if c.substance == fv_core::substance::NONE { gas[bin] += 1; if t > 300.0 { top_hot = top_hot.max(dz) } } else { solid[bin] += 1 }
             }}}
+            measure_glow(&mut s, at, z);
             println!("  round the crib: gas cells ≤300/300–600/600–1000/>1000 °C {gas:?}, solid {solid:?}; hottest {tmax:.0} °C; gas over 300 °C reaches {:.1} m above the bed", top_hot as f64 / 10.0);
         }
         let st = s.stats();
         let gaps = st.split("\"first_impossible\"").next().unwrap_or("").rsplit("\"energy_gap\"").next().unwrap_or("").to_string();
         println!("{name} at {:?}, held {hold} ticks: chemical energy released, per 2.5 s:{line}  gaps{gaps}", [at[0], at[1], z]);
+    }
+}
+
+/// The crib's glow against the light on the land round it, as the
+/// renderer gets them: W/m² of exitance (gas: over the cube's shown area;
+/// solids: over their open faces) against a high percentile of the lit
+/// surfaces (the exposure's key).
+fn measure_glow(s: &mut Sandbox, at: [i32; 3], _z: i32) {
+    use fv_core::view::{AIR, SOLID};
+    s.set_focus(at[0], at[1]);
+    s.set_detail(1);
+    while s.unsummarised() > 0 { s.fill(1000.0) }
+    let Some(v) = s.valley_view() else { return };
+    let (nx, ny, nz) = (v.nx, v.ny, v.nz);
+    let mut lit: Vec<f32> = Vec::new();
+    let (mut gas, mut solid): (Vec<([f32; 3], f32, f32)>, Vec<([f32; 3], f32, f32)>) = (Vec::new(), Vec::new());
+    for zz in 0..nz { for y in 0..ny { for x in 0..nx {
+        let c = &v.cells[(zz * ny + y) * nx + x];
+        let g: f32 = c.glow.iter().sum();
+        if c.kind == AIR {
+            if g > 0.005 { gas.push((c.glow.map(|w| w / (4.0 * 0.0173)), g / (4.0 * 0.0173), c.temp_c)) }
+            continue;
+        }
+        let open_top = zz + 1 >= nz || v.cells[((zz + 1) * ny + y) * nx + x].kind != SOLID;
+        let l: f32 = c.light.iter().sum();
+        if g > 0.0 && c.kind == SOLID { solid.push((c.glow.map(|w| w / 0.02), g / 0.02, c.temp_c)) }
+        else if open_top && l > 0.0 { lit.push(l) }
+    }}}
+    let visible: f32 = v.cells.iter().map(|c| c.glow.iter().sum::<f32>()).sum();
+    println!("  visible light given off in the view: {visible:.1} W");
+    lit.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let key = lit.get(lit.len() * 3 / 4).copied().unwrap_or(0.0);
+    println!("  view at {:?}: {} lit tops, key (75th pct) {:.1} W/m², median {:.1}", v.at, lit.len(), key, lit.get(lit.len() / 2).copied().unwrap_or(0.0));
+    for (name, mut list) in [("flame gas", gas), ("glowing solid", solid)] {
+        list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        let n = list.len();
+        if n == 0 { println!("  {name}: none"); continue }
+        let pct = |q: usize| list[(n * q / 100).min(n - 1)].1;
+        let tot: [f32; 3] = list.iter().fold([0.0; 3], |a, c| [a[0] + c.0[0], a[1] + c.0[1], a[2] + c.0[2]]);
+        let sum: f32 = tot.iter().sum();
+        println!("  {name}: {n} cells, exitance max {:.2} / p10 {:.2} / p50 {:.3} W/m² (×key: {:.3} / {:.3} / {:.4}); band split r:g:b {:.3}:{:.3}:{:.3}; hottest {:.0} °C",
+            list[0].1, pct(10), pct(50), list[0].1 / key, pct(10) / key, pct(50) / key, tot[0] / sum, tot[1] / sum, tot[2] / sum, list.iter().map(|c| c.2).fold(f32::MIN, f32::max));
     }
 }

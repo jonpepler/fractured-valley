@@ -1,5 +1,6 @@
 // Renders the campfire at tick 40 and prints a hash of the pixels (a check
-// that whole-box drawing is unchanged).
+// that whole-box drawing is unchanged). With a path argument, also saves
+// the picture there as a PNG.
 fn main() {
     let f = fv_core::scene::campfire(24, 16);
     let mut sim = fv_core::sim::Sim::new(f.world, fv_core::rad::Sky::afternoon());
@@ -12,4 +13,11 @@ fn main() {
     let mut h: u64 = 1469598103934665603;
     for b in &px { h = (h ^ *b as u64).wrapping_mul(1099511628211) }
     println!("pixels {h:016x}");
+    if let Some(path) = std::env::args().nth(1) {
+        let file = std::io::BufWriter::new(std::fs::File::create(&path).expect("create png"));
+        let mut enc = png::Encoder::new(file, 320, 200);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().and_then(|mut w| w.write_image_data(&px)).expect("write png");
+    }
 }

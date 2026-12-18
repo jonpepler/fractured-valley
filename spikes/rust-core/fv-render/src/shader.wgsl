@@ -14,8 +14,12 @@
 // pixel, which the last pass blows up by an integer scale, so the result is
 // exact pixel art.
 //
-// Colours here are linear light, already divided by the exposure:
-//   surface = albedo × light / exposure + glow / exposure.
+// Colours here are linear light, already divided by the exposure, through
+// one tone curve for all light, reflected or emitted (an eye can't tell
+// them apart):
+//   surface = albedo × curve(light / exposure) + curve(glow / exposure).
+// Flames are added up linearly in their own image and the last pass puts
+// the sum through the curve.
 
 struct Globals {
     // Camera offset added to every sprite anchor, in native pixels.
@@ -169,6 +173,12 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
 // Brightness steps per stop (doubling) of light.
 const LIGHT_STEPS: f32 = 3.0;
 
+// Light given off as it shows: divided by the exposure, through the same
+// curve as reflected light (no pixel-art steps: its flicker is the sim's).
+fn shown_glow(glow: vec3<f32>) -> vec3<f32> {
+    return pow(max(glow * g.inv_exposure, vec3<f32>(0.0)), vec3<f32>(g.light_curve));
+}
+
 // Light as it shows: divided by the exposure, through the tone curve.
 fn shown(light: vec3<f32>) -> vec3<f32> {
     // Day and night alike: an eye adapted to firelight still sees the dim
@@ -254,7 +264,7 @@ fn fs_block(v: VOut) -> @location(0) vec4<f32> {
     // How bright they are, and how it flickers, is the simulation's: the
     // glow is what this cell emitted this tick.
     let crack = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, 5));
-    col += v.glow.rgb * g.inv_exposure * (0.25 + 2.25 * crack * crack);
+    col += shown_glow(v.glow.rgb * (0.25 + 2.25 * crack * crack));
     return vec4<f32>(col, 1.0);
 }
 
@@ -282,7 +292,7 @@ fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
     var col = v.albedo.rgb * shown(v.light.rgb) * shade;
     // Glowing blades: a fixed pattern averaging 1, brightness from the sim.
     let ember = unit(hash4(v.cell.x * 32 + p.x, v.cell.y + p.y, v.cell.z, 9));
-    col += v.glow.rgb * g.inv_exposure * (3.0 * ember * ember);
+    col += shown_glow(v.glow.rgb * (3.0 * ember * ember));
     return vec4<f32>(col, 1.0);
 }
 
@@ -306,9 +316,10 @@ fn fs_smoke(v: VOut) -> @location(0) vec4<f32> {
 }
 
 // Flames: hot gas giving off light. Drawn additively as tongues that rise from
-// the cell. The tongues' shape moves (a view choice) but their brightness is
-// the light the simulation's flame sent out from this cell this tick, so the
-// flame and what it lights flicker together.
+// the cell, into the flames image (summed linearly, put through the light
+// curve at the end). The tongues' shape moves (a view choice) but their
+// brightness is the light the simulation's flame sent out from this cell
+// this tick, so the flame and what it lights flicker together.
 @fragment
 fn fs_flame(v: VOut) -> @location(0) vec4<f32> {
     let p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
@@ -330,6 +341,15 @@ fn fs_flame(v: VOut) -> @location(0) vec4<f32> {
 // Final pass: scale the native image up, tone-map, outline, encode.
 
 @group(0) @binding(1) var native: texture_2d<f32>;
+// Flames' light, linear (see fs_flame).
+@group(0) @binding(2) var flames: texture_2d<f32>;
+
+// What a native pixel shows before the filmic curve: the sprites, plus the
+// flames' summed light through the light curve.
+fn scene_at(q: vec2<i32>) -> vec3<f32> {
+    let f = max(textureLoad(flames, q, 0).rgb, vec3<f32>(0.0));
+    return max(textureLoad(native, q, 0).rgb, vec3<f32>(0.0)) + pow(f, vec3<f32>(g.light_curve));
+}
 
 @vertex
 fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -362,7 +382,7 @@ fn bloom(p: vec2<i32>) -> vec3<f32> {
             weight += w;
             let q = p + vec2<i32>(dx, dy);
             if q.x < 0 || q.y < 0 || q.x >= s.x || q.y >= s.y { continue; }
-            sum += w * max(textureLoad(native, q, 0).rgb - vec3<f32>(BLOOM_FROM), vec3<f32>(0.0));
+            sum += w * max(scene_at(q) - vec3<f32>(BLOOM_FROM), vec3<f32>(0.0));
         }
     }
     return sum / weight * BLOOM_STRENGTH;
@@ -384,7 +404,7 @@ fn coverage(p: vec2<i32>) -> f32 {
 fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(floor(pos.xy)) / i32(g.scale);
     let c = textureLoad(native, p, 0);
-    var rgb = tonemap(max(c.rgb, vec3<f32>(0.0)) + bloom(p));
+    var rgb = tonemap(scene_at(p) + bloom(p));
     // A dark outline where the world meets the backdrop (alpha 1 = solid).
     let edge = c.a < 0.5 && max(max(coverage(p + vec2(1, 0)), coverage(p - vec2(1, 0))),
                                 max(coverage(p + vec2(0, 1)), coverage(p - vec2(0, 1)))) > 0.5;

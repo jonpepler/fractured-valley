@@ -129,6 +129,8 @@ const SPECKLE_FLOOR: f32 = 0.05;
 const COLOUR_SMOOTH_PASSES: usize = 6;
 /// Gas catches light more rarely, so its light is averaged wider.
 const GAS_SMOOTH_PASSES: usize = 4;
+/// How many times a glow's colour is averaged with its neighbours'.
+const GLOW_SMOOTH_PASSES: usize = 2;
 /// Gas glowing less than this (W) isn't drawn as flame.
 const FLAME_MIN_W: f32 = 0.005;
 
@@ -264,6 +266,9 @@ pub struct Renderer {
 struct Native {
     size: [u32; 2],
     colour: wgpu::TextureView,
+    /// Flames' light, added up linearly; the last pass puts the sum through
+    /// the same tone curve as reflected light.
+    flames: wgpu::TextureView,
     depth: wgpu::TextureView,
     group: wgpu::BindGroup,
 }
@@ -296,6 +301,11 @@ impl Renderer {
             label: Some("composite"),
             entries: &[uniform_entry, wgpu::BindGroupLayoutEntry {
                 binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            }, wgpu::BindGroupLayoutEntry {
+                binding: 2,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
                 count: None,
@@ -547,7 +557,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.sprite_group, &[]);
-            for (k, (pipe, range)) in [&self.block_pipe, &self.tuft_pipe, &self.smoke_pipe, &self.flame_pipe].into_iter().zip(ranges).enumerate() {
+            for (k, (pipe, range)) in [&self.block_pipe, &self.tuft_pipe, &self.smoke_pipe].into_iter().zip(ranges.clone()).enumerate() {
                 if !range.is_empty() {
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.set_pipeline(pipe);
@@ -563,6 +573,34 @@ impl Renderer {
                         pass.draw(0..6, r);
                     }
                 }
+            }
+        }
+        {
+            // Flames on their own: their light adds up linearly behind the
+            // nearest solid (depth tested, not written).
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("flames"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &native.flames,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &native.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let range = ranges[3].clone();
+            if !range.is_empty() {
+                pass.set_bind_group(0, &self.sprite_group, &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.set_pipeline(&self.flame_pipe);
+                pass.draw(0..6, range);
             }
         }
         {
@@ -601,6 +639,7 @@ impl Renderer {
             texture_binding_view_dimension: None,
         }).create_view(&Default::default());
         let colour = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let flames = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let depth = texture(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("composite"),
@@ -608,9 +647,10 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&colour) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&flames) },
             ],
         });
-        self.native = Some(Native { size, colour, depth, group });
+        self.native = Some(Native { size, colour, flames, depth, group });
     }
 
     /// Pick this frame's exposure and how much like day the scene is.
@@ -692,6 +732,8 @@ impl Renderer {
         let part = !view.blocks.is_empty() || view.blocks_version != 0 || view.at != [0; 3];
         let raw = despeckle(view, &surface_cells, raw, floor, part);
         let surface_light = smooth_colour(view, &surface_cells, raw, part);
+        let surface_glow = glow_split(view, &surface_cells);
+        let gas_glow = glow_split(view, &gases);
         // Gas records only the light it caught, and thin gas catches a packet
         // rarely (so most smoke cells caught nothing this tick, a few caught a
         // lot). The light passing through is about (light caught nearby) ÷
@@ -721,7 +763,7 @@ impl Renderer {
         // the ground, drawn as such.
         let at = view.at;
         let whole = view.blocks.is_empty() && at == [0; 3];
-        for (&(i, open), light) in surfaces.iter().zip(&surface_light) {
+        for ((&(i, open), light), own_glow) in surfaces.iter().zip(&surface_light).zip(&surface_glow) {
             let c = &view.cells[i];
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
             // Shading hints for the top face.
@@ -747,7 +789,7 @@ impl Renderer {
             }
             // A glowing solid shines from its open faces (0.01 m² each).
             let faces = open.iter().filter(|o| **o).count() as f32;
-            let glow = glow_colour(c).map(|w| w / (0.01 * faces));
+            let glow = own_glow.map(|w| w / (0.01 * faces));
             let sprite = Sprite {
                 cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags | pattern << 8],
                 albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
@@ -769,7 +811,7 @@ impl Renderer {
             let xyz = [pos[0].floor() as i32 + at[0], pos[1].floor() as i32 + at[1], pos[2].floor() as i32 + at[2]];
             let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
             let albedo = surface_colour(colours[c.substance as usize], c, char_lin, ash_lin);
-            let glow = glow_colour(c).map(|w| w / 0.03);
+            let glow = c.glow.map(|w| w / 0.03);
             let sprite = Sprite {
                 cell: [xyz[0], xyz[1], xyz[2], OPEN_X | OPEN_Y | OPEN_Z | pattern << 8],
                 albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
@@ -789,8 +831,8 @@ impl Renderer {
             f.lit_light.extend(b.lit);
             f.top_light.extend(b.top);
         }
-        for (&i, light) in gases.iter().zip(&gas_light) {
-            let c = &view.cells[i];
+        for ((&i, light), glow) in gases.iter().zip(&gas_light).zip(&gas_glow) {
+            let c = &ViewCell { glow: *glow, ..view.cells[i] };
             let xyz = [(i % nx) as i32 + at[0], (i / nx % ny) as i32 + at[1], (i / (nx * ny)) as i32 + at[2]];
             gas_sprites(c, xyz, *light, &mut f);
         }
@@ -828,7 +870,7 @@ fn block_sprites(view: &View, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin:
             flags |= WET;
         }
         let faces = open.iter().filter(|o| **o).count().max(1) as f32;
-        let glow = glow_colour(c).map(|w| w / (0.01 * faces));
+        let glow = c.glow.map(|w| w / (0.01 * faces));
         let sprite = Sprite {
             cell: [b.at[0], b.at[1], b.at[2], flags | pattern << 8 | (b.size.max(1) as i32) << 16],
             albedo: [albedo[0], albedo[1], albedo[2], c.left as f32 / 255.0],
@@ -914,32 +956,19 @@ fn smooth(view: &View, cells: &[usize], mut values: Vec<[f32; 3]>, passes: usize
     values
 }
 
-/// The colour of hot matter's glow by its temperature (°C), as shares of the
-/// red, green and blue bands (Planck's law through the three bands, roughly):
-/// dull red at 600 °C, orange at 1000 °C, yellow-white past 1500 °C.
-const GLOW_RAMP: [(f32, [f32; 3]); 6] = [
-    (600.0, [1.0, 0.06, 0.0]),
-    (800.0, [1.0, 0.20, 0.02]),
-    (1000.0, [1.0, 0.36, 0.07]),
-    (1200.0, [1.0, 0.52, 0.18]),
-    (1500.0, [1.0, 0.70, 0.40]),
-    (2000.0, [1.0, 0.84, 0.68]),
-];
-
-/// A cell's glow (W per band) with its total kept but its colour taken from
-/// its temperature. The per-band glow the simulation reports comes from a few
-/// random packets, so its colour flickers between bands; the temperature
-/// gives the same physics (the Planck split) without the noise.
-fn glow_colour(c: &ViewCell) -> [f32; 3] {
-    let total: f32 = c.glow.iter().sum();
-    if total <= 0.0 { return [0.0; 3] }
-    let t = c.temp_c;
-    let hi = GLOW_RAMP.iter().position(|(at, _)| *at >= t).unwrap_or(GLOW_RAMP.len() - 1).max(1);
-    let ((t0, c0), (t1, c1)) = (GLOW_RAMP[hi - 1], GLOW_RAMP[hi]);
-    let f = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
-    let rgb: [f32; 3] = std::array::from_fn(|k| c0[k] + (c1[k] - c0[k]) * f);
-    let sum: f32 = rgb.iter().sum();
-    rgb.map(|v| v / sum * total)
+/// Each listed cell's glow (W per band) in the simulation's own colour:
+/// its band split averaged with its glowing neighbours' (packets are one
+/// band each, so a single cell's split is noisy; the average is the same
+/// physics, Planck's law and soot's spectrum through the bands), its total
+/// its own. A view-only smoothing, like the light's.
+fn glow_split(view: &View, cells: &[usize]) -> Vec<[f32; 3]> {
+    let own: Vec<[f32; 3]> = cells.iter().map(|&i| view.cells[i].glow).collect();
+    if own.iter().all(|g| g.iter().sum::<f32>() <= 0.0) { return own }
+    let near = smooth(view, cells, own.clone(), GLOW_SMOOTH_PASSES, false);
+    own.iter().zip(&near).map(|(g, n)| {
+        let (total, sum) = (g.iter().sum::<f32>(), n.iter().sum::<f32>());
+        if total <= 0.0 || sum <= 0.0 { *g } else { n.map(|v| v / sum * total) }
+    }).collect()
 }
 
 /// Optical depth of the gas in one cell, as drawn.
@@ -966,7 +995,7 @@ fn gas_sprites(c: &ViewCell, xyz: [i32; 3], light: [f32; 3], f: &mut Frame) {
     }
     let total: f32 = c.glow.iter().sum();
     if total > FLAME_MIN_W {
-        let g = glow_colour(c).map(|w| w * FLAME_W_TO_W_M2);
+        let g = c.glow.map(|w| w * FLAME_W_TO_W_M2);
         f.flames.push(Sprite { cell: [xyz[0], xyz[1], xyz[2], 0], albedo: [0.0; 4], light: [0.0; 4], glow: [g[0], g[1], g[2], total], mirror: [0.0; 4] });
     }
 }

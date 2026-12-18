@@ -184,6 +184,12 @@ impl Sandbox {
     pub fn sim(&self) -> &Sim { &self.sim }
     /// The valley's bricks, and bricks drawn so far (see [`crate::valley::Valley::fill_counts`]).
     pub fn fill_counts(&self) -> (usize, u64) { self.valley.as_ref().map_or((0, 0), |v| v.fill_counts()) }
+    /// The valley's view as the renderer gets it (examples and tests).
+    pub fn valley_view(&mut self) -> Option<fv_core::view::View> {
+        self.sim.sync();
+        let v = self.valley.as_mut()?;
+        Some(v.view(&self.sim).0)
+    }
 
     /// A tool's edit: on the valley, a `Put` aimed at a brick that isn't at
     /// 10 cm is sent now (fv-core refuses it and refines the brick) and
