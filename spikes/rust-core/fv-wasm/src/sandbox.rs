@@ -138,7 +138,9 @@ pub mod view_wire {
 }
 
 /// Mean ms per phase over a span of ticks, from fv-core's phase clock.
-const PHASES: usize = 7;
+pub(crate) const PHASES: usize = 7;
+/// The phases' names, as `stats` reports them.
+pub(crate) const PHASE_NAMES: [&str; PHASES] = ["diffuse", "flow", "advect", "react", "radiate", "structure+bodies", "other"];
 
 #[wasm_bindgen]
 pub struct Sandbox {
@@ -182,6 +184,8 @@ impl Sandbox {
         Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
+    /// Mean ms per phase over the last `step` (zeros without `phase-timing`).
+    pub fn phase_ms(&self) -> [f64; PHASES] { self.phase_ms }
     /// The valley's bricks, and bricks drawn so far (see [`crate::valley::Valley::fill_counts`]).
     pub fn fill_counts(&self) -> (usize, u64) { self.valley.as_ref().map_or((0, 0), |v| v.fill_counts()) }
     /// The valley's view as the renderer gets it (examples and tests).
@@ -362,7 +366,7 @@ impl Sandbox {
             None => ((0..w.bricks()).filter(|b| !w.sleep.enabled || w.sleep.is_awake(*b)).count() * BRICK_CELLS, "null".into()),
         };
         let imp = self.sim.first_impossible().map(|i| { let s = format!("{i:?}"); s.chars().take(160).collect::<String>() });
-        let names = ["diffuse", "flow", "advect", "react", "radiate", "structure+bodies", "other"];
+        let names = PHASE_NAMES;
         let phases: Vec<String> = names.iter().zip(self.phase_ms).map(|(k, v)| format!("\"{k}\":{v:.3}")).collect();
         format!(
             "{{\"tick\":{},\"hash\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{},\"active_cells\":{},\"cells\":{},\"pieces\":{},\"in_flight\":{},\"edits\":{},\"levels\":{},\"phases\":{{{}}}}}",

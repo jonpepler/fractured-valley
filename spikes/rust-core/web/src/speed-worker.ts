@@ -5,8 +5,26 @@
 
 import { load } from './fv'
 
-self.onmessage = async ({ data }: MessageEvent<{ threads: number; ticks: number }>) => {
+type Crib = { metres: number; warm: number; st: boolean }
+
+self.onmessage = async ({ data }: MessageEvent<{ threads: number; ticks: number; crib?: Crib }>) => {
   try {
+    if (data.crib) {
+      // The crib fire (fv-wasm/src/bench.rs), as `crib_bench` natively:
+      // threaded on `threads` workers, and single-threaded if asked.
+      const c = data.crib
+      const mt = await load('mt')
+      if (!mt.threaded()) throw new Error('pkg-mt is not the threaded build')
+      await mt.initThreadPool!(data.threads)
+      mt.set_threads(0)
+      const t0 = performance.now()
+      const b = JSON.parse(mt.crib_bench(c.metres, c.warm, data.ticks))
+      b.wallS = (performance.now() - t0) / 1000
+      let a = null
+      if (c.st) { const st = await load('st'); a = JSON.parse(st.crib_bench(c.metres, c.warm, data.ticks)) }
+      postMessage({ threads: data.threads, hardwareConcurrency: navigator.hardwareConcurrency, ticks: data.ticks, crib: c, st: a, mt: b })
+      return
+    }
     const time = (e: { run(n: number): string }, ticks: number) => {
       const t0 = performance.now()
       const hashes = e.run(ticks).split(',')

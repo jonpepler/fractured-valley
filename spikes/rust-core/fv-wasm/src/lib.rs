@@ -26,6 +26,7 @@ use wasm_bindgen::prelude::*;
 #[cfg(all(feature = "threads", target_arch = "wasm32"))]
 pub use wasm_bindgen_rayon::init_thread_pool;
 
+pub mod bench;
 pub mod probe;
 pub mod sandbox;
 pub mod valley;
