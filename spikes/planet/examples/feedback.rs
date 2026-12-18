@@ -101,7 +101,7 @@ fn main() {
             let (q, m1, t1, t2, ts) = (s.q[c], s.m1[c], dg.t1[c], dg.t2[c], dg.ts[c]);
             let ice = !land && ts < T_FREEZE;
             if !land { sea_n += 1; if ice { ice_n += 1 } }
-            let cl = f.cloud0 + CLOUD1 * (rh_pm(f, q, m1, t1) - 500).clamp(0, 500) / 500; // cloud as the tick makes it, held fixed below
+            let cl = cloud_pm(f, rh_pm(f, q, m1, t1)); // cloud as the tick makes it, held fixed below
             let (x, y) = rad(f, q, cl, t1, t2, ts, ts, ice, land, j, day, f.dt);
             cs += x; co += y;
             let base = rad(f, q, cl, t1, t2, ts, ts, ice, land, j, day, KDT);

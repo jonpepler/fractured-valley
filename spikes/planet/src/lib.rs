@@ -88,8 +88,8 @@ pub struct Fixed {
     /// Ocean heat conductance between neighbouring sea cells (W/m²/K), scaled
     /// with r² so the diffusivity is the same at every level.
     pub ocean_k: i64,
-    /// The dry-air cloud reflection floor (permille) for this level.
-    pub cloud0: i64,
+    /// The cloud brightness (permille) for this level, see [`cloud_pm`].
+    pub cloud_max: i64,
     pub land: Vec<bool>,
     pub zs: Vec<i64>,
     /// River step: the neighbouring cell a land cell drains to (towards the
@@ -167,7 +167,7 @@ impl Planet {
             86_400 + md(9 * 86_400, md(w, w, fixed::Q30), fixed::Q30)
         }).collect();
         let fx = Fixed { n, r, dt, tpd: 86_400 / dt, dx_mm: DX_MM / r, dx_um: DX_MM * 1000 / r,
-            visc: NU * dt * 10_000 * r * r / 10_995_116_278, k_ln43: 287 * 287_682 * dt, k_ln2: 287 * 693_147 * dt, ocean_k: OCEAN_K * r * r, cloud0: cloud0(r), land, zs, next, fu, fv, tau_v, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
+            visc: NU * dt * 10_000 * r * r / 10_995_116_278, k_ln43: 287 * 287_682 * dt, k_ln2: 287 * 693_147 * dt, ocean_k: OCEAN_K * r * r, cloud_max: cloud_max(r), land, zs, next, fu, fv, tau_v, insol: fixed::insolation(n, p.tilt_mdeg), qs: fixed::qsat_table() };
 
         // a start near equilibrium: temperature by latitude, air at rest, 60 % humid
         let mut s = State { tick: 0, m1: vec![0; nn], m2: vec![0; nn], h1: vec![0; nn], h2: vec![0; nn], q: vec![0; nn], hs: vec![0; nn],
@@ -425,8 +425,9 @@ pub const U_GUST: i64 = 2_000_000; // µm/s
 /// −3 and +10 give −6.9). The drag still always opposes the layer's wind.
 pub const SHEAR_PM: i64 = 300;
 /// Gustiness floor (mm/s) in the wind speed that drives evaporation and
-/// sensible heat.
-pub const EVAP_GUST: i64 = 5_000;
+/// sensible heat. WO18b lowered it from 5 m/s, which kept evaporation high
+/// in calm air and the water cycle about 1.7× Earth's; models use 1–2 m/s.
+pub const EVAP_GUST: i64 = 2_000;
 
 #[inline(always)]
 fn drag(f: &Fixed, w: i64, w_up: i64, tau: i64) -> i64 {
@@ -578,18 +579,28 @@ pub fn log2_fx(x: i64) -> i64 {
 pub fn eps_vapour(dry: i64, q: i64, a: i64, cap: i64) -> i64 {
     (dry + a * (log2_fx(q + Q0) - log2_fx(Q0)) / 1024).min(cap)
 }
-/// Cloud reflection (permille): [`Fixed::cloud0`] below 50 % humidity, plus
-/// up to CLOUD1 at saturation. The floor depends on the level. At 26 km the
-/// resolved storms and convection dry the lower layer between them, so the
-/// same humidity rule gives thinner cloud (+9.3 W/m² net, still warming,
-/// in WO18's first gate year). The finer level takes a higher floor to
-/// keep the 105 km level's energy balance. WO18b lowered the 105 km floor
-/// from 60 when it set the dry emissivities for the 26 km balance (the levels
-/// hold their vapour differently, about 30 permille of emissivity apart).
-pub const CLOUD0: i64 = 45;
-pub const CLOUD0_FINE: i64 = 95;
-pub fn cloud0(r: i64) -> i64 { if r >= 4 { CLOUD0_FINE } else { CLOUD0 } }
-pub const CLOUD1: i64 = 300;
+/// Cloud reflection (WO18b cloud option C): the share of the cell whose
+/// humidity is above saturation, for humidity spread evenly ±CLOUD_SIGMA
+/// (permille of saturation) about the cell's mean, times the level's
+/// brightness [`Fixed::cloud_max`]. No cloud below half saturation, half
+/// the brightness at saturation. It replaced WO18's flat floor plus a ramp
+/// (45 or 95 permille everywhere, +300 from 50 % to saturation), which put
+/// cloud into dry subtropical air and kept the tropics cool.
+///
+/// The brightness depends on the level, as the floor did, because the
+/// 26 km lower layer is drier and patchier than 105 km's (16 % of cells
+/// saturated against 30 %; 45 % raining against 54 % of the sunlit area,
+/// `examples/cloudscreen.rs`). It needs full brightness at 26 km to keep
+/// its balance: a known gap.
+pub const CLOUD_SIGMA: i64 = 500;
+pub const CLOUD_MAX: i64 = 840;
+pub const CLOUD_MAX_FINE: i64 = 1000;
+pub fn cloud_max(r: i64) -> i64 { if r >= 4 { CLOUD_MAX_FINE } else { CLOUD_MAX } }
+/// Cloud reflection (permille) from the lower layer's relative humidity.
+#[inline(always)]
+pub fn cloud_pm(f: &Fixed, rh: i64) -> i64 {
+    f.cloud_max * (rh - (1000 - CLOUD_SIGMA)).clamp(0, 2 * CLOUD_SIGMA) / (2 * CLOUD_SIGMA)
+}
 /// Surface albedos (permille).
 pub const ALB_LAND: i64 = 200;
 pub const ALB_SNOW: i64 = 650;
@@ -714,7 +725,7 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     // clear); 8 % is absorbed aloft and 12 % below
     let dt = f.dt;
     let rh = rh_pm(f, q, m1, t1);
-    let cloud = f.cloud0 + CLOUD1 * (rh - 500).clamp(0, 500) / 500;
+    let cloud = cloud_pm(f, rh);
     let sun_top = f.insol[day * n + j] * dt / 1000;
     let a2 = sun_top * 8 / 100;
     let a1 = sun_top * 12 / 100;

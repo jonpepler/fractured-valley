@@ -264,7 +264,8 @@ fn cell(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // sunlight
     let rh = rh_pm(q, m1, t1);
-    let cloud = add(c_(CLOUD0), div(mul(c_(CLOUD1), clamp_(sub(rh, c_(500)), 0, 500)), c_(500)));
+    // cloud: the share above saturation for humidity spread ±CLOUD_SIGMA, times the level's brightness (lib.rs cloud_pm)
+    let cloud = div(mul(c_(CLOUD_MAX), clamp_(sub(rh, c_(1000 - CLOUD_SIGMA)), 0, 2 * CLOUD_SIGMA)), c_(2 * CLOUD_SIGMA));
     let sun_top = div(mul(fxi(OFF_INSOL, P.day * N + j), c_(DT)), c_(1000));
     let a2 = div(mul(sun_top, c_(8)), c_(100));
     let a1 = div(mul(sun_top, c_(12)), c_(100));
