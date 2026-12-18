@@ -174,29 +174,86 @@ impl Ck for Sim {
 
 fn spec_ck(s: &mut Spec, c: &mut Cx) { s.mode.ck(c); s.seed.ck(c); s.days.ck(c); }
 
-fn check(b: &[u8]) -> u64 {
-    let mut h = mix(0x3a1d_c4ec_0b17_f11e ^ b.len() as u64);
-    for ch in b.chunks(8) { let mut w = [0u8; 8]; w[..ch.len()].copy_from_slice(ch); h = mix(h ^ u64::from_le_bytes(w)); }
-    h
+fn check(b: &[u8]) -> u64 { let mut k = Check::new(b.len() as u64); k.feed(b); k.finish() }
+
+/// `check`, fed as the bytes go by (the total length is known first, from a sizing pass).
+struct Check { h: u64, part: [u8; 8], n: usize }
+impl Check {
+    fn new(len: u64) -> Check { Check { h: mix(0x3a1d_c4ec_0b17_f11e ^ len), part: [0; 8], n: 0 } }
+    fn feed(&mut self, mut b: &[u8]) {
+        while !b.is_empty() {
+            let k = (8 - self.n).min(b.len());
+            self.part[self.n..self.n + k].copy_from_slice(&b[..k]);
+            self.n += k; b = &b[k..];
+            if self.n == 8 { self.h = mix(self.h ^ u64::from_le_bytes(self.part)); self.part = [0; 8]; self.n = 0; }
+        }
+    }
+    fn finish(mut self) -> u64 { if self.n > 0 { self.h = mix(self.h ^ u64::from_le_bytes(self.part)); } self.h }
 }
 
-/// Save a run between ticks, with the caller's own numbers.
-pub fn save(s: &mut Sim, extra: &[i64]) -> Vec<u8> {
-    let mut c = Cx::writer();
-    let mut sp = s.spec.clone(); spec_ck(&mut sp, &mut c);
-    let mut t = s.w.t; t.ck(&mut c);
-    s.ck(&mut c);
-    let mut ex = extra.to_vec(); ex.ck(&mut c);
-    let body = c.buf;
-    let mut out = Vec::with_capacity(body.len() + 36);
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
-    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
-    out.extend_from_slice(&body);
-    out.extend_from_slice(&s.state_hash().to_le_bytes());
-    let ch = check(&out);
-    out.extend_from_slice(&ch.to_le_bytes());
-    out
+/// The body (spec, time, state, the caller's numbers) through a writer.
+fn body(s: &mut Sim, extra: &[i64], c: &mut Cx) {
+    let mut sp = s.spec.clone(); spec_ck(&mut sp, c);
+    let mut t = s.w.t; t.ck(c);
+    s.studies_in();
+    s.ck(c);
+    s.studies_out();
+    let mut ex = extra.to_vec(); ex.ck(c);
+    c.finish();
+}
+
+/// Save a run between ticks, with the caller's own numbers, as a stream into `out`: the file is
+/// never held whole (R4 S1). The body is written twice: once to size it (the header gives its
+/// length, and the check starts from the total), then into `out`, `SPILL` bytes at a time. No
+/// tick runs in between, so both passes write the same state. Returns the writer and the bytes
+/// written.
+pub fn save_to<W: std::io::Write + 'static>(s: &mut Sim, extra: &[i64], out: W) -> std::io::Result<(W, u64)> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let mut sizing = Cx::streaming(Box::new(|_| {}));
+    body(s, extra, &mut sizing);
+    let n = sizing.spilled;
+    drop(sizing);
+    let total = 8 + 4 + 8 + n + 8;
+    let hash = s.state_hash();
+    // (The writer, the check, and the first error, shared with the body writer's hand-on.)
+    let sink: Rc<RefCell<(W, Check, Option<std::io::Error>)>> = Rc::new(RefCell::new((out, Check::new(total), None)));
+    let put = |k: &Rc<RefCell<(W, Check, Option<std::io::Error>)>>, b: &[u8]| {
+        let mut k = k.borrow_mut();
+        k.1.feed(b);
+        if k.2.is_none() { if let Err(e) = k.0.write_all(b) { k.2 = Some(e); } }
+    };
+    let mut head = Vec::with_capacity(20);
+    head.extend_from_slice(MAGIC); head.extend_from_slice(&VERSION.to_le_bytes()); head.extend_from_slice(&n.to_le_bytes());
+    put(&sink, &head);
+    let k2 = sink.clone();
+    let mut c = Cx::streaming(Box::new(move |b: &[u8]| put(&k2, b)));
+    body(s, extra, &mut c);
+    let got = c.spilled;
+    drop(c);
+    if got != n { return Err(std::io::Error::other(format!("the body came out {got} bytes, sized at {n}"))); }
+    put(&sink, &hash.to_le_bytes());
+    let (mut w, k, e) = Rc::try_unwrap(sink).ok().expect("the hand-on is gone").into_inner();
+    if let Some(e) = e { return Err(e); }
+    w.write_all(&k.finish().to_le_bytes())?;
+    Ok((w, total + 8))
+}
+
+/// Save a run between ticks, with the caller's own numbers (the whole file, as `save_to` writes it).
+pub fn save(s: &mut Sim, extra: &[i64]) -> Vec<u8> { save_to(s, extra, Vec::new()).expect("writing to memory").0 }
+
+/// Save into a file as `save_to` streams it, through a temporary file renamed into place (so a
+/// crash leaves the old file or the new one, never half of one). Returns the bytes written.
+pub fn save_file(s: &mut Sim, extra: &[i64], path: &std::path::Path) -> std::io::Result<u64> {
+    let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    let f = std::io::BufWriter::with_capacity(1 << 16, std::fs::File::create(&tmp)?);
+    let (f, n) = save_to(s, extra, f)?;
+    let f = f.into_inner().map_err(|e| e.into_error())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    if let Some(d) = path.parent() { if let Ok(d) = std::fs::File::open(d) { let _ = d.sync_all(); } }
+    Ok(n)
 }
 
 /// A loaded checkpoint.
@@ -206,7 +263,10 @@ pub struct Loaded { pub sim: Sim, pub extra: Vec<i64>, pub hash: u64 }
 pub struct Refused(pub String);
 impl std::fmt::Display for Refused { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "checkpoint refused: {}", self.0) } }
 
-pub fn load(b: &[u8]) -> Result<Loaded, Refused> {
+pub fn load(b: &[u8]) -> Result<Loaded, Refused> { load_owned(b.to_vec()) }
+
+/// `load`, taking the file (its body is read in place, not copied out).
+pub fn load_owned(b: Vec<u8>) -> Result<Loaded, Refused> {
     let no = |s: &str| Err(Refused(s.to_string()));
     if b.len() < 36 { return no("shorter than a header"); }
     if &b[..8] != MAGIC { return no("not a stand-in world checkpoint"); }
@@ -217,7 +277,7 @@ pub fn load(b: &[u8]) -> Result<Loaded, Refused> {
     let end = b.len() - 8;
     if check(&b[..end]) != u64::from_le_bytes(b[end..].try_into().unwrap()) { return no("its check doesn't match (corrupted)"); }
     let hash = u64::from_le_bytes(b[end - 8..end].try_into().unwrap());
-    let mut c = Cx::reader(b[20..end - 8].to_vec());
+    let mut c = Cx::reader_in(b, 20, end - 8);
     let mut spec = Spec::new("", 0, 0);
     spec_ck(&mut spec, &mut c);
     if c.bad() { return Err(Refused(format!("the spec doesn't read: {}", c.error().unwrap_or("")))); }
@@ -226,6 +286,7 @@ pub fn load(b: &[u8]) -> Result<Loaded, Refused> {
     let built = std::panic::catch_unwind(|| Sim::build(&spec));
     let Ok(mut sim) = built else { return no("its spec doesn't build") };
     sim.ck(&mut c);
+    sim.studies_out();
     let mut extra: Vec<i64> = vec![]; extra.ck(&mut c);
     if c.bad() { return Err(Refused(format!("the state doesn't read: {}", c.error().unwrap_or("")))); }
     if !c.at_end() { return no("bytes left over after the state"); }

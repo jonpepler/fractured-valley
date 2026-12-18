@@ -315,7 +315,7 @@ impl Person {
             let Some(pi) = self.m.place_index_at(e.x, e.y) else { continue };
             let ex = &self.m.expect[pi];
             let k = key(e.kind, false);
-            if (ex[k] as i32) < crate::mind::IGNORE_BELOW || (0..ex.len()).any(|j| ex[j] > ex[k]) { continue; }
+            if (ex[k] as i32) < crate::mind::IGNORE_BELOW || { let xk = ex[k]; ex.any(|v| v > xk) } { continue; }
             if self.place_xy(pi) == (e.x, e.y) { continue; }
             self.m.store.set_anchor(self.m.place_nodes[pi], Anchor::Place { x: e.x as i16, y: e.y as i16 });
             for q in 0..self.m.place_nodes.len() { self.m.link_near(pi, q); }
@@ -432,8 +432,8 @@ impl Person {
         if c.dry {
             // "No water there": the expectation falls, and if this same teller later says it holds
             // water, that contradicts what they said before.
-            let e = &mut self.m.expect[pi][key(Kind::Water.k(), false)];
-            *e = (*e as i32 - c.conf * trust / 1000).max(0) as i16;
+            let (r, k) = (&mut self.m.expect[pi], key(Kind::Water.k(), false));
+            r.set(k, (r[k] as i32 - c.conf * trust / 1000).max(0) as i16);
             strengthen(&mut self.m, pn, ids.dry, lt::ASSOC, tf, None);
         } else {
             // The same teller said this place was dry: one of the two claims is false. That is
@@ -461,8 +461,8 @@ impl Person {
             let won = told > own;
             if own > 0 { self.told[idx].conflict = Some((told, own)); }
             if won {
-                let e = &mut self.m.expect[pi][key(Kind::Water.k(), false)];
-                *e = (*e as i32).max(told - own) as i16;
+                let (r, k) = (&mut self.m.expect[pi], key(Kind::Water.k(), false));
+                r.set(k, (r[k] as i32).max(told - own) as i16);
                 if own > 0 { let v = (200 * (told - own) / told.max(1)) as i16; if self.m.store.val(s) < v as i32 { self.m.store.set_val(s, v); } }
             }
         }
@@ -757,7 +757,7 @@ impl Person {
                 for (u, v, ty) in [(s_node, ids.water, lt::KIND), (ids.water, s_node, lt::ASSOC), (s_node, pn, lt::AT), (pn, s_node, lt::HOLDS)] {
                     if let Some(k) = self.m.store.find(u, v, ty) { let w0 = self.m.store.slow(k); self.m.store.set_slow(k, w0.max(800)); }
                 }
-                self.m.expect[pi][key(Kind::Water.k(), false)] = 900;
+                self.m.expect[pi].set(key(Kind::Water.k(), false), 900);
                 for k in 0..self.told.len() { if self.told[k].thing == s_node && self.told[k].confirmed.is_none() { self.told[k].confirmed = Some(tick); } }
                 if let Some(a) = from_t {
                     self.feel_evidence(a, EV_CONFIRM, 0, EV_THANKS, 0);
@@ -779,7 +779,7 @@ impl Person {
                 // been back would both leave behind: no evidence either way.
                 strengthen(&mut self.m, s_node, ids.mistake, lt::ASSOC, if fresh { 700 } else { 500 }, None);
                 strengthen(&mut self.m, s_node, ids.lie, lt::ASSOC, if fresh { 200 } else { 500 }, None);
-                let e = &mut self.m.expect[pi][key(Kind::Water.k(), false)]; *e = 0;
+                self.m.expect[pi].set(key(Kind::Water.k(), false), 0);
                 if let Some(a) = self.told[t].from { self.told[t].trust_before = self.trust(a); }
                 self.reappraise(s_node);
             }

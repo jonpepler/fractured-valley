@@ -133,7 +133,7 @@ tom_hits_where,tom_miss_where,tom_hits_next,tom_miss_next,tom_hits_knows,tom_mis
                 let belt_b: usize = s5s.iter().map(|x| x.belt.as_ref().map_or(0, |b| b.bytes())).sum();
                 let s5_b: usize = s5s.iter().map(|x| x.bytes()).sum();
                 let mut th = [0u64; CHANNELS]; let mut tm = [0u64; CHANNELS];
-                for x in &s5s { for m in &x.models { for c in 0..CHANNELS { th[c] += m.hits[c] as u64; tm[c] += m.misses[c] as u64; } } }
+                for x in &s5s { for m in x.models.iter() { for c in 0..CHANNELS { th[c] += m.hits[c] as u64; tm[c] += m.misses[c] as u64; } } }
                 let tells: u32 = v.folk.iter().map(|p| p.said[SAID_TELL]).sum(); let reminds: u32 = v.folk.iter().map(|p| p.said[SAID_REMIND]).sum();
                 let (mut joiners, mut breaches) = (0u32, 0u32); let mut bpairs: Vec<(usize, u8)> = vec![];
                 for p in &v.folk { if let Some(h) = p.hunt.as_ref() {

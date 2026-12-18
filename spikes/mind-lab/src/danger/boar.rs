@@ -116,7 +116,7 @@ pub fn forager(sp: &Boars, w: &World, b: usize, hx: i32, hy: i32, bushes: &[(i32
         let pi = m.add_place(&format!("bush {}", bi + 1), x, y, None);
         let pn = m.place_nodes[pi];
         for (a, c, ty, ab) in [(pn, sp.ids.food, lt::HOLDS, 700), (sp.ids.food, pn, lt::ASSOC, 500)] { m.store.add_link(a, c, ty, ab, 0); }
-        m.expect[pi][crate::mind::key(Kind::Berry.k(), false)] = 900;
+        m.expect[pi].set(crate::mind::key(Kind::Berry.k(), false), 900);
     }
     m.young_from = m.store.len() as u32;
     m

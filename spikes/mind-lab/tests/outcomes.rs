@@ -123,7 +123,7 @@ fn o2_fire_in_the_meadow_interrupts_within_a_tick_the_campfire_does_not() {
     let mut c = scenarios::meadow_fire(SEED);
     c.run(DAY2);
     let meadow = c.w.place_index("meadow");
-    c.m.expect[meadow][key(Kind::Fire.k(), false)] = 950;
+    c.m.expect[meadow].set(key(Kind::Fire.k(), false), 950);
     while c.w.tick < FIRE_AT { c.step(); }
     let acts: Vec<Action> = c.run(6);
     println!("control (fire expected in the meadow): actions over 6 ticks {:?}", acts);

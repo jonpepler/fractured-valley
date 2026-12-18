@@ -58,6 +58,8 @@ impl Spec { pub fn new(mode: &str, seed: u64, days: u32) -> Spec { Spec { mode: 
 pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub bridge: BridgeCfg, pub map: (i32, i32), pub vcap: usize, pub per: Option<usize>, pub wanderers: Option<usize>, pub sw: world::Switches,
     /// 12.37: a desperate need takes any source (`mind::Config::desperate`), mode part `desperate`.
     pub desperate: bool,
+    /// R4 S2 (`nostudy`): keep no habit-study counters (measures only).
+    pub nostudy: bool,
     /// Note 04 (12.41): the floor yields to tiredness (`mind::Config::desperate_rest`, part
     /// `rest`); a source found empty stays empty until seen full (`empty_memory`, part `empty`).
     pub rest: bool, pub empty: bool,
@@ -132,7 +134,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -160,6 +162,8 @@ impl Setup {
                 "dark" => s.dark = true,
                 "rest2" => s.rest2 = true,
                 "fedsplit" => s.fedsplit = true,
+                // (R4 S2: keep no habit-study counters; nothing a mind does changes.)
+                "nostudy" => s.nostudy = true,
                 "births" => s.sw.births = true,
                 "bfast" => s.sw.bfast = true,
                 "winter" => { s.sw.winter = true; s.bridge.winter = true; }
@@ -336,6 +340,16 @@ pub struct Sim {
     /// Note 17 (`uses17`): what each village ate by season and part of the day (hashed and saved
     /// only then).
     pub x17: Ext17,
+    /// The made places `measure` looks at (huts and hearths), in place order, and how far into
+    /// `w.places` that list has been brought up to date. Derived from the places (they are only
+    /// ever appended, and never change what they are): never saved or hashed.
+    pub warm_places: (Vec<usize>, usize),
+    /// Measure the old way, every made place for every body (the check that the indexed way gives
+    /// the same measures). Never saved or hashed.
+    pub measure_full: bool,
+    /// The habit studies' counters, one per slot, held outside the minds (R4 S2; see
+    /// `studies_out`). Never hashed; saved inside each mind's record, where they always were.
+    pub study: Vec<Option<Box<crate::people::chains::Study>>>,
 }
 
 /// Note 16 (a measure, never read by a mind): per village, living villagers' ticks in the evening
@@ -689,10 +703,42 @@ impl Sim {
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
-        Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default() }
+let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), warm_places: (vec![], 0), measure_full: false, study: vec![] };
+        sim.studies_out();
+        sim
     }
 
     pub fn day(&self) -> u32 { ((self.w.t - world::START) / DAY_S) as u32 }
+    /// Put the study counters back into the minds, where a checkpoint holds them (R4 S2).
+    pub fn studies_in(&mut self) {
+        for (i, v) in self.folk.iter_mut().enumerate() {
+            if let Some(c) = v.p.s5.as_mut().and_then(|x| x.chains.as_mut()) { if c.study.is_none() { c.study = self.study.get_mut(i).and_then(|x| x.take()); } }
+        }
+    }
+    /// Take the study counters out of the minds (R4 S2): the run keeps them, one per slot, and
+    /// takes each night's choices from the minds after every tick; with `nostudy`, it keeps none.
+    pub fn studies_out(&mut self) {
+        if self.study.len() < self.folk.len() { self.study.resize_with(self.folk.len(), || None); }
+        let keep = !self.setup.nostudy;
+        for (i, v) in self.folk.iter_mut().enumerate() {
+            if let Some(c) = v.p.s5.as_mut().and_then(|x| x.chains.as_mut()) {
+                let st = c.study.take();
+                c.held_out = keep;
+                if keep && st.is_some() { self.study[i] = st; }
+            }
+        }
+    }
+    /// After a tick: each mind's nights waiting for its study, into the study the run keeps (each
+    /// slot's own, so the order of minds can't matter).
+    fn take_studies(&mut self) {
+        for (i, v) in self.folk.iter_mut().enumerate() {
+            let Some(c) = v.p.s5.as_mut().and_then(|x| x.chains.as_mut()) else { continue };
+            if c.out.is_empty() { continue; }
+            for (night, s2, done) in std::mem::take(&mut c.out) {
+                if let Some(st) = self.study.get_mut(i).and_then(|x| x.as_mut()) { st.absorb(&done, night, s2); }
+            }
+        }
+    }
     /// Every death so far: (world day, `Cause::ix`, home village or `u8::MAX`). With `births`,
     /// from the log (slots are reused); otherwise from the bodies.
     pub fn deaths(&self) -> Vec<(u32, usize, u8)> {
@@ -738,6 +784,7 @@ impl Sim {
         if self.setup.sw.range9 { for (i, x) in self.w.fetched_now.iter_mut().enumerate() { if std::mem::take(x) { let e = &mut self.folk[i].ext5; e.refused.clear(); e.held = false; } } }
         if self.setup.sw.births { self.people_rules(); }
         let t3 = std::time::Instant::now();
+        self.take_studies();
         self.measure(&fs);
         if self.setup.sw.hstats { self.hunger_stats(); }
         if self.setup.uses16() { self.evening_stats(); }
@@ -809,6 +856,16 @@ impl Sim {
     }
 
     fn measure(&mut self, fs: &[Feed]) {
+        // (Only huts and hearths count below, and made places are only ever appended, so the list
+        // of them is brought up to date with the places made since the last tick.)
+        {
+            let (list, upto) = &mut self.warm_places;
+            if *upto < self.w.made0 || *upto > self.w.places.len() { list.clear(); *upto = self.w.made0; }
+            for k in *upto..self.w.places.len() { if matches!(self.w.places[k].what, What::Hearth(_) | What::Hut(_)) { list.push(k); } }
+            *upto = self.w.places.len();
+        }
+        let all: Vec<usize>;
+        let warm: &[usize] = if self.measure_full { all = (self.w.made0..self.w.places.len()).collect(); &all } else { &self.warm_places.0 };
         let w = &self.w;
         let m = &mut self.meas;
         let day = w.day();
@@ -858,7 +915,7 @@ impl Sim {
             }
             if !b.alive { continue; }
             // Warmth at a fire, shelter for the night.
-            for k in w.made0..w.places.len() {
+            for &k in warm {
                 let q = &w.places[k];
                 let d = dist((q.x - b.x) as i64, (q.y - b.y) as i64);
                 match q.what {
@@ -992,6 +1049,10 @@ impl Sim {
         let (gl, gp) = belief_gap(&child, &self.folk[mother]);
         if let Some(r) = self.w.ext3.births.last_mut() { r.gap_links = gl; r.gap_places = gp; }
         self.folk[slot] = child;
+        // (Its study: a new one, held outside it as the others are.)
+        if let Some(x) = self.study.get_mut(slot) { *x = None; }
+        let keep = !self.setup.nostudy;
+        if let Some(c) = self.folk[slot].p.s5.as_mut().and_then(|x| x.chains.as_mut()) { let st = c.study.take(); c.held_out = keep; if keep && slot < self.study.len() { self.study[slot] = st; } }
         // Everyone else forgets whoever had the slot, and knows the newborn's face: its village
         // as one of their own (as warmly as they feel towards its mother), the rest as a stranger.
         let new_face = self.w.bodies[slot].face;
@@ -1193,7 +1254,7 @@ fn forget(v: &mut Villager, j: usize, old_face: u32, new_face: u32, warm: i32, t
         p.seen_d[j] = -1;
         let node = p.pnode[j];
         if let Some(s5) = p.s5.as_mut() {
-            if let Some(m) = s5.models.get_mut(j) { *m = Default::default(); }
+            s5.models.reset(j);
             if let Some(t) = s5.told.get_mut(j) { *t = (i32::MIN, 0); }
             if let Some(w) = s5.wondered.get_mut(j) { *w = false; }
             if let Some(e) = s5.ev_about.get_mut(j) { *e = [0; 5]; }
@@ -1211,7 +1272,7 @@ fn forget(v: &mut Villager, j: usize, old_face: u32, new_face: u32, warm: i32, t
 fn forget_more(v: &mut Villager, j: usize, old_face: u32) {
     let kind = pw::person_kind(j);
     for e in v.p.m.expect.iter_mut() {
-        for a in [false, true] { if let Some(x) = e.get_mut(key(kind, a)) { *x = 0; } }
+        for a in [false, true] { let k = key(kind, a); if k < e.len() { e.set(k, 0); } }
     }
     v.mental.known.retain(|k| !(k.look.stuff == Stuff::Skin && k.look.face == old_face));
 }
@@ -1266,7 +1327,7 @@ fn add_far(p: &mut Person, mental_st: &mut Mental, h: Handle, x: i32, y: i32, kd
         for (a, b2, ty, wt) in [(node, concept, lt::KIND, 700), (concept, node, lt::ASSOC, 600), (node, pn, lt::AT, 800), (pn, node, lt::HOLDS, 700)] { m.store.add_link(a, b2, ty, wt, 0); }
         m.entity_nodes.push((id, node)); m.entity_kinds.push(kd.k());
     }
-    p.m.expect[pi][key(kd.k(), false)] = expect;
+    p.m.expect[pi].set(key(kd.k(), false), expect);
     mental_st.found(h, id, x as i64 * CELL, y as i64 * CELL, kd.k(), u32::MAX, u32::MAX);
 }
 

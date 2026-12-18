@@ -22,7 +22,7 @@
 use super::api::{self, Entities, TOD_CUE, TOD_N};
 use super::person::Person;
 use super::talk::Say;
-use super::tom::{self, Model};
+use super::tom;
 use super::world::{Kind, Utterance, World, PLACE_RADIUS};
 use crate::habits::belt::{Belt, HabitConfig, Reach};
 use crate::habits::cost::Brain;
@@ -189,7 +189,7 @@ pub struct Stage5 {
     pub cfg: S5Config,
     pub tod: [u32; TOD_N],
     pub ents: Entities,
-    pub models: Vec<Model>,
+    pub models: super::tom::Models,
     pub belt: Option<Box<Belt>>,
     /// Per person: the place and tick of the last sighting told to the belt.
     pub told: Vec<(i32, u32)>,
@@ -231,7 +231,7 @@ pub struct Stage5 {
 }
 impl Hash for Stage5 {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        self.cfg.hash(h); self.tod.hash(h); self.ents.hash(h); h.write_u64(self.models.len() as u64); for m in &self.models { m.hash(h); }
+        self.cfg.hash(h); self.tod.hash(h); self.ents.hash(h); h.write_u64(self.models.len() as u64); for m in self.models.iter() { m.hash(h); }
         if let Some(b) = &self.belt { h.write_u64(b.state_hash()); }
         self.told.hash(h); self.wondered.hash(h); self.asked_at.hash(h); self.cues.hash(h); self.answer.hash(h);
         if self.cfg.fluency_bound { self.flu.hash(h); }
@@ -251,13 +251,13 @@ impl Stage5 {
     pub fn new(p: &Person, cfg: S5Config) -> Stage5 {
         let n = p.pnode.len();
         let belt = cfg.habits.then(|| Box::new(Belt::with_maker(HabitConfig { on: true, day_len: DAY_LEN, ..HabitConfig::default() }, &village_maker())));
-        Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: vec![Model::default(); n], belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(), ev_about: vec![[0; 5]; n],
+        Stage5 { cfg, tod: p.ids.tod, ents: Entities::default(), models: super::tom::Models::new(n), belt, told: vec![(i32::MIN, 0); n], asked_at: None, cues: vec![], answer: vec![], wondered: vec![false; n], stats: S5Stats::default(), ev_about: vec![[0; 5]; n],
             flu: if cfg.fluency_bound { vec![tom::Flu::default(); n] } else { vec![] }, flu_stats: [0; 4], big: None, chains: cfg.chains.then(|| { let mut c = super::chains::Chains::new(); c.ext_on = cfg.rhythms || cfg.grow; if cfg.grow { c.grow = Some(Box::new(super::grow::Grow { null_key: cfg.grow_null.then_some(p.m.who), ..Default::default() })); } Box::new(c) }),
             rh_floor: if cfg.rhythms { p.rel.iter().map(|r| if r.base_w > 0 { r.base_w / 2 } else { r.base_w }).collect() } else { vec![] }, met_today: if cfg.rhythms { vec![false; n] } else { vec![] }, cons: cfg.consequences.then(|| Box::new(super::rhythms::Cons { smelt_today: vec![false; n], fire_tonight: vec![false; n], fire_evenings: vec![0; n], ..Default::default() })),
             judged: cfg.judged.then(|| Box::new(super::judged::Judged { seen: vec![false; n], came: vec![false; n], ..Default::default() })), seeds: None,
             clear: None, distance: cfg.distance.then(|| Box::new(super::stagee::Distance::default())), clock: None, mimic: cfg.mimic.then(|| Box::new(super::stagee::Mimic::default())) }
     }
-    pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.iter().map(|m| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) + self.big.as_ref().map_or(0, |b| b.bytes()) + self.chains.as_ref().map_or(0, |c| c.bytes()) }
+    pub fn bytes(&self) -> usize { self.ents.bytes() + self.models.held().map(|(_, m)| m.bytes()).sum::<usize>() + self.belt.as_ref().map_or(0, |b| b.bytes()) + self.big.as_ref().map_or(0, |b| b.bytes()) + self.chains.as_ref().map_or(0, |c| c.bytes()) }
 }
 
 impl Person {
@@ -498,7 +498,8 @@ impl Person {
     pub fn s5_night(&mut self, tick: u32) {
         let day = self.day();
         let Some(s5) = self.s5.as_mut() else { return };
-        for m in s5.models.iter_mut() { m.night(); }
+        s5.models.night();
+        s5.models.shrink();
         for f in s5.flu.iter_mut() { f.night(super::person::REP_KEEP); }
         if let Some(b) = s5.belt.as_mut() {
             b.clock = Some((day, api::NIGHT_TOD as i32));

@@ -235,7 +235,7 @@ pub fn found_in(p: &People, w: &World, i: usize, t: Temperament, f: &Founding) -
     let camp = m.add_place("camp", hut.x, hut.y, None);
     let cn = m.place_nodes[camp];
     m.store.set_val(cn, 400);
-    m.expect[camp][key(Kind::Hut.k(), false)] = 900;
+    m.expect[camp].set(key(Kind::Hut.k(), false), 900);
     for (a, b2, ab, ba) in [(cn, ids.rest, 600, 600), (cn, ids.comfort, 700, 500)] { m.store.add_link(a, b2, lt::ASSOC, ab, 0); m.store.add_link(b2, a, lt::ASSOC, ba, 0); }
     lex.push((CAMP, cn));
     for &wd in &f.knows {
@@ -250,16 +250,16 @@ pub fn found_in(p: &People, w: &World, i: usize, t: Temperament, f: &Founding) -
             let n = m.store.add_node(&th.name, if dry { -100 } else { 200 }, tag::FOOD, Some(Anchor::Entity { id: th.id, x: x as i16, y: y as i16 }), m.who);
             for (a, b2, ty, wt) in [(n, ids.water, lt::KIND, 700), (ids.water, n, lt::ASSOC, 600), (n, pn, lt::AT, 800), (pn, n, lt::HOLDS, 700)] { m.store.add_link(a, b2, ty, wt, 0); }
             m.entity_nodes.push((th.id, n)); m.entity_kinds.push(Kind::Water.k());
-            if dry { m.expect[pi][key(Kind::DryOld.k(), false)] = f.dry_conf as i16; m.store.add_link(n, ids.dry, lt::KIND, f.dry_conf.min(1000), 0); } else { m.expect[pi][key(Kind::Water.k(), false)] = 900; }
+            if dry { m.expect[pi].set(key(Kind::DryOld.k(), false), f.dry_conf as i16); m.store.add_link(n, ids.dry, lt::KIND, f.dry_conf.min(1000), 0); } else { m.expect[pi].set(key(Kind::Water.k(), false), 900); }
         } else if th.kind == Kind::Berry && ids.food != u32::MAX {
             // Stage 5: a berry bush the person knows, held as water is: a thing of its own at its
             // place, an instance of food.
             let n = m.store.add_node(&th.name, 200, tag::FOOD, Some(Anchor::Entity { id: th.id, x: x as i16, y: y as i16 }), m.who);
             for (a, b2, ty, wt) in [(n, ids.food, lt::KIND, 700), (ids.food, n, lt::ASSOC, 600), (n, pn, lt::AT, 800), (pn, n, lt::HOLDS, 700)] { m.store.add_link(a, b2, ty, wt, 0); }
             m.entity_nodes.push((th.id, n)); m.entity_kinds.push(Kind::Berry.k());
-            m.expect[pi][key(Kind::Berry.k(), false)] = 900;
+            m.expect[pi].set(key(Kind::Berry.k(), false), 900);
         } else {
-            m.expect[pi][key(th.kind.k(), false)] = 900;
+            m.expect[pi].set(key(th.kind.k(), false), 900);
         }
     }
     let mut pnode = vec![u32::MAX; w.people.len()];

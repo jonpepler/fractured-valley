@@ -206,7 +206,7 @@ fn know_far(p: &mut Person, seed: u64, th: &Thing) {
     let n = m.store.add_node(&th.name, 200, tag::FOOD, Some(Anchor::Entity { id: th.id, x: x as i16, y: y as i16 }), m.who);
     for (a, b2, ty, wt) in [(n, concept, lt::KIND, 700), (concept, n, lt::ASSOC, 600), (n, pn, lt::AT, 800), (pn, n, lt::HOLDS, 700)] { m.store.add_link(a, b2, ty, wt, 0); }
     m.entity_nodes.push((th.id, n)); m.entity_kinds.push(k.k());
-    m.expect[pi][key(k.k(), false)] = 900;
+    m.expect[pi].set(key(k.k(), false), 900);
 }
 
 pub fn build(s: &YearSetup) -> (Valley, Info) {
@@ -476,7 +476,7 @@ pub fn overlay_items(p: &Person) -> Vec<(u64, u64, u32)> {
     for (k, &v) in ov.slow.keys.iter().zip(&ov.slow.vals) { let e = hs(&|h| { 2u8.hash(h); k.hash(h); v.hash(h); }); let c = hs(&|h| { 2u8.hash(h); k.hash(h); q(v as i32, true).hash(h); }); out.push((e, c, 8)); }
     for (k, &v) in ov.lval.keys.iter().zip(&ov.lval.vals) { let e = hs(&|h| { 3u8.hash(h); k.hash(h); v.hash(h); }); let c = hs(&|h| { 3u8.hash(h); k.hash(h); q(v as i32, true).hash(h); }); out.push((e, c, 8)); }
     let lb = std::mem::size_of::<crate::store::Added>() as u32;
-    for a in &ov.added {
+    for a in &ov.added_vec() {
         let e = hs(&|h| { 4u8.hash(h); canon(a.src, false).hash(h); canon(a.to, false).hash(h); a.ty.hash(h); a.w.hash(h); a.lval.hash(h); });
         let c = hs(&|h| { 4u8.hash(h); canon(a.src, true).hash(h); canon(a.to, true).hash(h); a.ty.hash(h); q(a.w as i32, true).hash(h); q(a.lval as i32, true).hash(h); });
         out.push((e, c, lb));
@@ -745,7 +745,7 @@ fn night_measures(v: &Valley, info: &Info, day: &mut [DayV; VILLAGES], prev: &mu
             let total = shared / n.max(1) + o + f + st + lay;
             tb += total; d.bytes_max = d.bytes_max.max(total); own += o; state += st + f; layer += lay; s5b += s5; cold += p.m.cold_bytes(); told += p.told.len();
             places += (0..p.m.place_nodes.len()).filter(|&pi| p.m.place_learnt(pi)).count();
-            sources += p.m.store.ov.added.iter().filter(|a| a.ty == lt::SOURCE).count();
+            sources += p.m.store.ov.added_vec().iter().filter(|a| a.ty == lt::SOURCE).count();
             let s5m = p.s5();
             for j in 0..n {
                 if j == i { continue; }

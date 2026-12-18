@@ -24,7 +24,7 @@
 //! broken ones weaken it; it fades each night). The words and the card come from the language.
 //!
 //! The tallies are the mind's own (bounded: `CAP` entries) and part of its state when growing is
-//! on; an uncapped copy (`Chains::tod_full`) is kept for the measures only.
+//! on; an uncapped copy (`chains::Study::tod_full`) is kept for the measures only.
 
 use super::bighabit::{Origin, START};
 use super::chains::{Ep, DRIVE_AT, NEEDS};

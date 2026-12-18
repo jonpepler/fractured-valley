@@ -318,3 +318,25 @@ cargo run --release --example wild_deaths -- CHECKPOINT [FROM_DAY]  # every deat
 
 A bit-identical speed-up came with it: `Runtime::find` no longer builds every link of a node, so
 relinking a corrected place to every other place (most of a think in big maps) costs about half.
+
+## Memory: R4's lossless stages 1 and 2
+
+Decision 22.8 in the store. Every change keeps behaviour: the daily state hash, every pin and the
+checkpoint bytes are as before (the hash is not redefined; sparse forms feed it the dense stream).
+
+| Step | What changed |
+|---|---|
+| `Sim::measure` | Looks only at huts and hearths among the made places (an index kept as places are added), not every carcass for every body every tick. `measure_full` runs the old loop, for checking. |
+| S1 | `wild::save::save_to` / `save_file` write a checkpoint as a stream (a sizing pass, then 64 kB at a time, the check computed as it goes); `load_owned` reads the body in place. The harness uses both. |
+| S2 | The habit studies' counters (`chains::Study`: the exact table, the months, the uncapped tallies) are out of the mind's record: a stand-in run keeps them per slot (`Sim::study`), takes each night's choices after every tick, and puts them back where the file always held them for a save. Mode part `nostudy` keeps none. |
+| S3 | Expectation rows (`mind::Row`), live and dormant, hold only their non-zero values. |
+| S4 | Models of others (`tom::Models`) hold only the ones touched; an untouched model reads as `UNTOUCHED`. |
+| S5 | `Mind::trim` gives back vector slack once a night; think-cache patches are allocated to size. |
+| L1 | Own links (`store::OwnLinks`): a distance link whose weight is the near formula over its two anchors now, with no valence, keeps only its target (2 bytes) and type (1 byte). Before an anchor moves or goes, the computed links touching it are stored at their current values; relinking makes them computed again. |
+| L2 | Dormant nodes (`mind::Dormant`) keep node, anchor, place and night plain and the rest as one varint blob (gap-coded link targets). |
+| L3 | Think-cache edges are 8 bytes (target and the GPU's packed word); positions are worked out again for traces. The patch order (weight descending, then position) was already a total order. |
+
+Checks: `tests/memory_fuzz.rs` (differential fuzzing of each structure against its plain form,
+and of whole minds on both forms through dormancy, wakes, anchor moves and saves); a shadow build
+(`--features shadow`) keeps the old flat list of own links beside the new one and asserts every
+read agrees. Write-up: `research/mind-lab/memory-stages-1-2.md` in the store.

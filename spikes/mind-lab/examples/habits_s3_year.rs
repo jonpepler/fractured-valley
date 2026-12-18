@@ -50,7 +50,7 @@ fn main() {
                 let mut tl = String::new();
                 for p in &v.folk {
                     if let Some(c) = p.s5().and_then(|x| x.chains.as_ref()) {
-                        let g = &c.tod_full;
+                        let g = &c.study.as_ref().expect("studies kept").tod_full;
                         for d in 0..NEEDS {
                             if g.dn[d] == 0 { continue; }
                             let (mut ctxs, mut sig, mut both) = (0, 0, 0);

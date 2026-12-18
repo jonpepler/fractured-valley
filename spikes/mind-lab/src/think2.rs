@@ -38,21 +38,45 @@ pub const NONE: u32 = u32::MAX;
 /// identical either way (tests check it); the switch exists to measure what the stop saves.
 pub static PRUNE: AtomicBool = AtomicBool::new(true);
 
-/// One link as v2 stores it: target, weight (1..1000), gain class, link valence, and its position
-/// among the source's links (its `LinkKey`, for traces only).
+/// One link as v2 stores it: target, and one word of weight (1..1000, 10 bits), gain class (7
+/// bits) and link valence + 1024 (11 bits): the word the GPU reads (R4 L3: 8 bytes, was 12). Its
+/// position among the source's links is not kept: it only breaks ties when sorting, and a trace
+/// that wants it works it out again (`positions`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct CEdge { pub to: u32, pub w: u16, pub class: u8, pub lval: i16, pub pos: u16 }
+pub struct CEdge { pub to: u32, word: u32 }
 impl CEdge {
+    #[inline] pub fn new(to: u32, w: u16, class: u8, lval: i16) -> CEdge {
+        assert!(w <= 1000 && class < 128 && (-1000..=1000).contains(&lval), "a link outside v2's ranges");
+        CEdge { to, word: w as u32 | (class as u32) << 10 | ((lval as i32 + 1024) as u32) << 17 }
+    }
+    #[inline] pub fn w(&self) -> u16 { (self.word & 1023) as u16 }
+    #[inline] pub fn class(&self) -> u8 { ((self.word >> 10) & 127) as u8 }
+    #[inline] pub fn lval(&self) -> i16 { ((self.word >> 17) as i32 - 1024) as i16 }
     /// The GPU's second word: weight (10 bits), class (7 bits), link valence + 1024 (11 bits).
-    #[inline] pub fn packed(&self) -> u32 { self.w as u32 | (self.class as u32) << 10 | ((self.lval as i32 + 1024) as u32) << 17 }
+    #[inline] pub fn packed(&self) -> u32 { self.word }
 }
 
-/// Sort a node's links heaviest first (then by position), and give their sum and type mask.
-fn finish(e: &mut [CEdge]) -> (u32, u16) {
-    e.sort_unstable_by_key(|x| (std::cmp::Reverse(x.w), x.pos));
-    let sum: u32 = e.iter().map(|x| x.w as u32).sum();
-    let mask = e.iter().fold(0u16, |m, x| m | 1 << (x.class / 8));
-    (sum.max(1000), mask)
+/// Sort a node's links heaviest first, then by position (a total order: a position is unique
+/// among a source's links, so no sort, stable or not, can order two links differently), and give
+/// them with their sum and type mask.
+fn finish(mut e: Vec<(CEdge, u16)>) -> (Vec<CEdge>, u32, u16) {
+    e.sort_unstable_by_key(|x| (std::cmp::Reverse(x.0.w()), x.1));
+    let sum: u32 = e.iter().map(|x| x.0.w() as u32).sum();
+    let mask = e.iter().fold(0u16, |m, x| m | 1 << (x.0.class() / 8));
+    // (A fresh list of exactly its length: collecting in place would keep the wider list's
+    // allocation, and a patch lives until its node changes.)
+    let mut out = Vec::with_capacity(e.len());
+    out.extend(e.iter().map(|x| x.0));
+    (out, sum.max(1000), mask)
+}
+
+/// The positions of `u`'s links in the order v2 holds them (for traces: the same sort of the same
+/// links as built the patch or the sorted base).
+pub fn positions<F: Form + ?Sized>(f: &F, u: u32) -> Vec<u16> {
+    let mut buf = vec![]; f.edges(u, &mut buf);
+    let mut e: Vec<(u16, u16)> = buf.iter().filter(|x| x.w > 0).map(|x| (x.w as u16, link_pos(x.link) as u16)).collect();
+    e.sort_unstable_by_key(|x| (std::cmp::Reverse(x.0), x.1));
+    e.into_iter().map(|x| x.1).collect()
 }
 
 /// A node's links in v2's form.
@@ -60,11 +84,11 @@ fn finish(e: &mut [CEdge]) -> (u32, u16) {
 pub struct Patch { pub e: Vec<CEdge>, pub den: u32, pub tmask: u16 }
 impl Patch {
     pub fn from_edges<F: Form + ?Sized>(f: &F, edges: &[Edge]) -> Patch {
-        let mut e: Vec<CEdge> = edges.iter().filter(|x| x.w > 0).map(|x| CEdge { to: x.to, w: x.w as u16, class: (x.ty as usize * 8 + tagclass(f.tags(x.to))) as u8, lval: x.val.clamp(-1000, 1000) as i16, pos: link_pos(x.link) as u16 }).collect();
-        let (den, tmask) = finish(&mut e);
+        let e: Vec<(CEdge, u16)> = edges.iter().filter(|x| x.w > 0).map(|x| (CEdge::new(x.to, x.w as u16, (x.ty as usize * 8 + tagclass(f.tags(x.to))) as u8, x.val.clamp(-1000, 1000) as i16), link_pos(x.link) as u16)).collect();
+        let (e, den, tmask) = finish(e);
         Patch { e, den, tmask }
     }
-    pub fn bytes(&self) -> usize { self.e.len() * 8 + 8 }
+    pub fn bytes(&self) -> usize { self.e.len() * std::mem::size_of::<CEdge>() + 8 }
 }
 
 /// A species base in v2's form, built once and shared by every mind of the species: each node's
@@ -80,8 +104,8 @@ impl SortedBase {
         let mut sb = SortedBase { off: vec![0], uid: next_uid(), keys: b.keys.clone(), ..Default::default() };
         for u in 0..n as u32 {
             let mut e = vec![];
-            b.decode(u, |k, l| if l.w > 0 { e.push(CEdge { to: l.to, w: l.w as u16, class: (l.ty as usize * 8 + tagclass(b.tags[l.to as usize])) as u8, lval: l.lval, pos: k as u16 }) });
-            let (den, tmask) = finish(&mut e);
+            b.decode(u, |k, l| if l.w > 0 { e.push((CEdge::new(l.to, l.w as u16, (l.ty as usize * 8 + tagclass(b.tags[l.to as usize])) as u8, l.lval), k as u16)) });
+            let (e, den, tmask) = finish(e);
             sb.e.extend(e); sb.off.push(sb.e.len() as u32); sb.den.push(den); sb.tmask.push(tmask);
         }
         sb
@@ -369,12 +393,13 @@ pub fn think_in<F: Form + ?Sized>(f: &F, view: Option<&View>, st: &mut Activatio
             visits += edges.len() as u32;
             let b = boost.bound(&k, tmask);
             let a = a as u32;
+            let pos = if trace.is_some() { positions(f, u) } else { vec![] };
             for (i, e) in edges.iter().enumerate() {
-                let q = a * e.w as u32 / den;
+                let q = a * e.w() as u32 / den;
                 if prune && q * b < lim { s.stopped += (edges.len() - i) as u64; break; }
                 s.evaluated += 1;
-                let v = (f.val(e.to) + e.lval as i32).clamp(-1000, 1000);
-                let raw = k.factor(e.class as usize, v);
+                let v = (f.val(e.to) + e.lval() as i32).clamp(-1000, 1000);
+                let raw = k.factor(e.class() as usize, v);
                 let fac = boost.apply(raw, e.to);
                 if fac > F_CAP { flags |= SAT_FACTOR; }
                 let fac = fac.min(F_CAP);
@@ -385,7 +410,7 @@ pub fn think_in<F: Form + ?Sized>(f: &F, view: Option<&View>, st: &mut Activatio
                 if *slot == 0 { st.touched.push(e.to); }
                 if *slot + fl > INC_CAP { flags |= SAT_INC; }
                 *slot = (*slot + fl).min(INC_CAP);
-                if trace.is_some() { flows.push((u, e.to, link_key(u, e.pos as usize), fl)); }
+                if trace.is_some() { flows.push((u, e.to, link_key(u, pos[i] as usize), fl)); }
             }
         }
         let mut next: Vec<(u32, i32)> = Vec::with_capacity(st.touched.len());

@@ -716,7 +716,7 @@ pub struct Mind<S: Store = Runtime> {
     pub entity_nodes: Vec<(u32, u32)>,
     pub entity_kinds: Vec<u8>,
     /// Per place, per key (kind × approaching): how much the mind expects to see it there.
-    pub expect: Vec<Vec<i16>>,
+    pub expect: Vec<Row>,
     pub episodes: Vec<Episode>,
     pub goal: Option<u32>,
     pub flee_left: i32,
@@ -864,26 +864,138 @@ pub struct ProcState {
     pub no_context: bool,
 }
 
+/// What a mind expects at one place, per key (kind × approaching): a row of `width` values, held
+/// sparse (R4 S3). Almost every value is 0 (each person slot is a kind), so only the others are
+/// kept, sorted by key, and a value back at 0 is dropped (one state, one form). Reads, hashing and
+/// checkpoints see the dense row: a key not held reads 0.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Row { width: u16, e: Vec<(u16, i16)> }
+static ZERO: i16 = 0;
+impl Row {
+    pub fn zeros(width: usize) -> Row { Row { width: u16::try_from(width).expect("an expectation row's width fits u16"), e: vec![] } }
+    /// The dense length.
+    pub fn len(&self) -> usize { self.width as usize }
+    pub fn is_empty(&self) -> bool { self.width == 0 }
+    /// Values held (not 0).
+    pub fn held(&self) -> usize { self.e.len() }
+    /// As a slice's `get`: `None` past the row's width.
+    pub fn get(&self, k: usize) -> Option<&i16> {
+        if k >= self.len() { return None; }
+        Some(match self.e.binary_search_by_key(&(k as u16), |x| x.0) { Ok(i) => &self.e[i].1, Err(_) => &ZERO })
+    }
+    pub fn set(&mut self, k: usize, v: i16) {
+        assert!(k < self.len(), "an expectation key past the row");
+        match (self.e.binary_search_by_key(&(k as u16), |x| x.0), v) {
+            (Ok(i), 0) => { self.e.remove(i); }
+            (Ok(i), v) => self.e[i].1 = v,
+            (Err(_), 0) => {}
+            (Err(i), v) => self.e.insert(i, (k as u16, v)),
+        }
+    }
+    /// Every value to 0.
+    pub fn clear(&mut self) { self.e.clear(); }
+    /// The dense values, in key order.
+    pub fn iter(&self) -> impl Iterator<Item = &i16> + '_ { (0..self.len()).map(move |k| &self[k]) }
+    /// Apply `f` to every value; `f(0)` must be 0 (it is checked), so only held values are visited.
+    pub fn map(&mut self, mut f: impl FnMut(usize, i16) -> i16) {
+        self.e.retain_mut(|x| { x.1 = f(x.0 as usize, x.1); x.1 != 0 });
+    }
+    /// Does `f` hold for any value (zeros included, as the dense row would be read)?
+    pub fn any(&self, f: impl Fn(i16) -> bool) -> bool { self.e.iter().any(|x| f(x.1)) || (self.e.len() < self.len() && f(0)) }
+    pub fn shrink(&mut self) { self.e.shrink_to_fit(); }
+    pub fn bytes(&self) -> usize { 2 + self.e.len() * 4 }
+}
+impl std::ops::Index<usize> for Row {
+    type Output = i16;
+    fn index(&self, k: usize) -> &i16 { self.get(k).expect("an expectation key past the row") }
+}
+impl Hash for Row {
+    // As `Vec<i16>` hashes: its length, then its values' bytes in one write.
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        h.write_usize(self.len());
+        let mut b = vec![0u8; self.len() * 2];
+        for &(k, v) in &self.e { b[k as usize * 2..k as usize * 2 + 2].copy_from_slice(&v.to_ne_bytes()); }
+        h.write(&b);
+    }
+}
+
 /// Round 2 (9.8): a node in cold storage: everything that tied it into the graph, kept so a cue
 /// can bring it back. It costs storage and no runtime: no links, no anchor, nothing to perceive.
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+///
+/// R4 L2: what is only read when it wakes (its valence, expectations, entity record and links) is
+/// held as one varint blob (`Cold`); the node, anchor, place index and night stay plain, for the
+/// searches that never wake it. The values, their order and the hash are as the plain record's.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dormant {
     pub node: u32,
     pub anchor: Option<Anchor>,
-    pub val: i16,
-    /// Its place index and expectations, if it is a place.
+    /// Its place index, if it is a place.
     pub place: Option<u32>,
-    pub expect: Vec<i16>,
-    /// Its entity record (id, kind), if it stood for a thing.
-    pub entity: Option<(u32, u8)>,
-    /// Links from it and links into it: (other node, type, slow weight, link valence).
-    pub out: Vec<(u32, u8, i16, i16)>,
-    pub inl: Vec<(u32, u8, i16, i16)>,
     /// The night it went cold.
     pub since: u32,
+    blob: Box<[u8]>,
 }
+/// A dormant node's record unpacked (`Dormant::thaw`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cold {
+    pub val: i16,
+    /// Its expectations, if it is a place.
+    pub expect: Row,
+    /// Its entity record (id, kind), if it stood for a thing.
+    pub entity: Option<(u32, u8)>,
+    /// Links from it and links into it: (other node, type, slow weight, link valence), in order.
+    pub out: Vec<(u32, u8, i16, i16)>,
+    pub inl: Vec<(u32, u8, i16, i16)>,
+}
+fn put_v(b: &mut Vec<u8>, x: i64) { let mut z = ((x << 1) ^ (x >> 63)) as u64; loop { let c = (z & 127) as u8; z >>= 7; if z == 0 { b.push(c); break; } b.push(c | 128); } }
+fn get_v(b: &[u8], i: &mut usize) -> i64 { let (mut z, mut sh) = (0u64, 0); loop { let c = b[*i]; *i += 1; z |= ((c & 127) as u64) << sh; sh += 7; if c < 128 { break; } } (z >> 1) as i64 ^ -((z & 1) as i64) }
 impl Dormant {
-    pub fn bytes(&self) -> usize { 4 + 12 + 2 + 4 + self.expect.len() * 2 + 5 + (self.out.len() + self.inl.len()) * 9 + 4 }
+    pub fn new(node: u32, anchor: Option<Anchor>, place: Option<u32>, since: u32, c: &Cold) -> Dormant {
+        let mut b = vec![];
+        put_v(&mut b, c.val as i64);
+        // Expectations: width, then (key gap, value) for each held value.
+        put_v(&mut b, c.expect.len() as i64); put_v(&mut b, c.expect.held() as i64);
+        let mut prev = 0i64;
+        for k in 0..c.expect.len() { let v = c.expect[k]; if v != 0 { put_v(&mut b, k as i64 - prev); put_v(&mut b, v as i64); prev = k as i64; } }
+        match c.entity { None => put_v(&mut b, 0), Some((id, k)) => { put_v(&mut b, 1); put_v(&mut b, id as i64); put_v(&mut b, k as i64); } }
+        // Links: count, then each as (gap from the last other node, from the node itself first;
+        // type; weight; valence). Distance links among neighbouring places have small gaps.
+        for l in [&c.out, &c.inl] {
+            put_v(&mut b, l.len() as i64);
+            let mut prev = node as i64;
+            for &(o, ty, w, lv) in l.iter() { put_v(&mut b, o as i64 - prev); prev = o as i64; put_v(&mut b, ty as i64); put_v(&mut b, w as i64); put_v(&mut b, lv as i64); }
+        }
+        Dormant { node, anchor, place, since, blob: b.into_boxed_slice() }
+    }
+    /// Its record, unpacked.
+    pub fn thaw(&self) -> Cold {
+        let (b, mut i) = (&self.blob[..], 0usize);
+        let val = get_v(b, &mut i) as i16;
+        let width = get_v(b, &mut i) as usize; let held = get_v(b, &mut i) as usize;
+        let mut expect = Row::zeros(width);
+        let mut k = 0i64;
+        for _ in 0..held { k += get_v(b, &mut i); let v = get_v(b, &mut i) as i16; expect.set(k as usize, v); }
+        let entity = match get_v(b, &mut i) { 0 => None, _ => { let id = get_v(b, &mut i) as u32; let k = get_v(b, &mut i) as u8; Some((id, k)) } };
+        let mut ls = [vec![], vec![]];
+        for l in ls.iter_mut() {
+            let n = get_v(b, &mut i) as usize;
+            l.reserve_exact(n);
+            let mut prev = self.node as i64;
+            for _ in 0..n { prev += get_v(b, &mut i); let ty = get_v(b, &mut i) as u8; let w = get_v(b, &mut i) as i16; let lv = get_v(b, &mut i) as i16; l.push((prev as u32, ty, w, lv)); }
+        }
+        let [out, inl] = ls;
+        Cold { val, expect, entity, out, inl }
+    }
+    /// Bytes as held: the plain part and the blob.
+    pub fn bytes(&self) -> usize { 4 + 12 + 8 + 4 + 16 + self.blob.len() }
+    pub fn blob_len(&self) -> usize { self.blob.len() }
+}
+impl Hash for Dormant {
+    // As the plain record hashed, field by field.
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        let c = self.thaw();
+        self.node.hash(h); self.anchor.hash(h); c.val.hash(h); self.place.hash(h); c.expect.hash(h); c.entity.hash(h); c.out.hash(h); c.inl.hash(h); self.since.hash(h);
+    }
 }
 
 impl<S: Store> Hash for Mind<S> {
@@ -952,14 +1064,15 @@ impl<S: Store> Mind<S> {
             store, who, st: Parked::default(), mods: Mods::default(), params: Params::default(), cfg: Config::default(), roles: sp.roles, kinds: sp.kinds.clone(),
             geo: sp.geo, unlearnt: sp.unlearnt, spare_places: sp.spare_places, near_weight: sp.near_weight,
             place_nodes: sp.place_nodes.clone(), entity_nodes: sp.entity_nodes.clone(), entity_kinds: sp.entity_kinds.clone(),
-            expect: vec![vec![0i16; nk * 2]; sp.place_nodes.len()], episodes: vec![], goal: None, flee_left: 0, flee_from: (0, 0), prev_pain: 0,
+            expect: vec![Row::zeros(nk * 2); sp.place_nodes.len()], episodes: vec![], goal: None, flee_left: 0, flee_from: (0, 0), prev_pain: 0,
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
             every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(),
         };
         m.young_from = m.store.len() as u32;
-        for &(pi, k) in &sp.expect { m.expect[pi][key(k, false)] = 900; }
+        m.store.set_near(Some(sp.near_weight));
+        for &(pi, k) in &sp.expect { m.expect[pi].set(key(k, false), 900); }
         m
     }
     /// Stage 5: habituation (`Config::habituate`): each kind of moving thing seen this tick grows
@@ -995,7 +1108,7 @@ impl<S: Store> Mind<S> {
     pub fn bytes(&self) -> (usize, usize, usize, usize) {
         let b = self.store.bytes();
         let ep: usize = self.episodes.iter().map(|e| 20 + e.ws.len() * 8).sum();
-        let state = self.st.bytes() + self.expect.iter().map(|e| e.len() * 2).sum::<usize>() + ep + self.volatility.len() * 2
+        let state = self.st.bytes() + self.expect.iter().map(|e| e.bytes()).sum::<usize>() + ep + self.volatility.len() * 2
             + std::mem::size_of::<Mods>() + 64 + self.place_nodes.len() * 4 + self.entity_nodes.len() * 9
             // The last tick's report, kept for traces (could be dropped outside debugging).
             + std::mem::size_of::<Report>() + self.last.ws.len() * 4 + self.last.percepts.len() * std::mem::size_of::<Percept>()
@@ -1206,7 +1319,7 @@ impl<S: Store> Mind<S> {
             for (a, b) in [(pn, q), (q, pn)] { if let Some(l) = self.store.find(a, b, lt::NEAR) { self.store.set_slow(l, wgt); } }
         }
         let nk = self.kinds.len();
-        self.expect[pi] = vec![0; nk * 2];
+        self.expect[pi] = Row::zeros(nk * 2);
         Some(pi)
     }
 
@@ -1223,7 +1336,7 @@ impl<S: Store> Mind<S> {
         let pi = self.place_nodes.len();
         let others: Vec<usize> = match near { Some(v) => v.to_vec(), None => (0..pi).filter(|&q| self.place_learnt(q)).collect() };
         self.place_nodes.push(pn);
-        self.expect.push(vec![0; self.kinds.len() * 2]);
+        self.expect.push(Row::zeros(self.kinds.len() * 2));
         for qi in others { self.link_near(pi, qi); }
         pi
     }
@@ -2499,8 +2612,8 @@ impl<S: Store> Mind<S> {
             seen.sort_unstable(); seen.dedup();
             let e = &mut self.expect[pi];
             // (`Config::dark_no_evidence`: only where I can see now; not seeing it in the dark says nothing.)
-            if d <= 16 && (!self.cfg.dark_no_evidence || self.seeing.covers(d)) { for (k, x) in e.iter_mut().enumerate() { if seen.binary_search(&k).is_err() { *x -= *x / 64; } } }
-            for &k in &seen { e[k] += (1000 - e[k]) / 32; }
+            if d <= 16 && (!self.cfg.dark_no_evidence || self.seeing.covers(d)) { e.map(|k, x| if seen.binary_search(&k).is_err() { x - x / 64 } else { x }); }
+            for &k in &seen { let x = e[k]; e.set(k, x + (1000 - x) / 32); }
         }
     }
 
@@ -2554,6 +2667,17 @@ impl<S: Store> Mind<S> {
         self.goal = None; self.flee_left = 0; self.search_wp = None;
     }
 
+    /// R4 S5: give back what the mind's growing lists hold beyond what they use (vector slack),
+    /// once a night. Capacity is never read, so nothing a mind does can change.
+    pub fn trim(&mut self) {
+        self.store.trim();
+        for r in self.expect.iter_mut() { r.shrink(); }
+        self.expect.shrink_to_fit();
+        self.cold.shrink_to_fit();
+        self.place_nodes.shrink_to_fit(); self.place_seen.shrink_to_fit(); self.episodes.shrink_to_fit();
+        self.entity_nodes.shrink_to_fit(); self.entity_kinds.shrink_to_fit();
+    }
+
     /// Sleep: a night's consolidation budget spent on the backlog, then a rested mind.
     pub fn sleep(&mut self) {
         self.consol.last_units = 0;
@@ -2564,6 +2688,7 @@ impl<S: Store> Mind<S> {
         if !self.spent.is_empty() { self.fade_spent(); }
         if self.cfg.prune_places { self.prune_places(); }
         if self.cfg.dormancy { self.fade_expectations(); self.go_dormant(); }
+        self.trim();
         self.nights += 1;
         self.st.clear();
         self.mods.arousal = 0;
@@ -2631,7 +2756,7 @@ impl<S: Store> Mind<S> {
                 for l in self.store.links_vec(u).into_iter().skip(bd) { if u == pn || l.to == pn { gone.push(l.key); } }
             }
             self.store.set_anchor(pn, Anchor::Place { x: self.unlearnt, y: self.unlearnt });
-            for e in self.expect[pi].iter_mut() { *e = 0; }
+            self.expect[pi].clear();
         }
         gone.sort_unstable(); gone.dedup();
         let n = gone.len() as u32;
@@ -2683,7 +2808,7 @@ impl<S: Store> Mind<S> {
         if self.place_seen.len() < self.place_nodes.len() { self.place_seen.resize(self.place_nodes.len(), self.nights); }
         for pi in 0..self.place_nodes.len() {
             if self.place_nodes[pi] < self.young_from || self.place_seen[pi] >= self.nights { continue; }
-            for e in self.expect[pi].iter_mut() { if *e > 0 { *e -= ((*e as i32 * r + 999) / 1000) as i16; } }
+            self.expect[pi].map(|_, e| if e > 0 { e - ((e as i32 * r + 999) / 1000) as i16 } else { e });
         }
     }
     /// Move one node to cold storage (see `go_dormant`).
@@ -2701,16 +2826,16 @@ impl<S: Store> Mind<S> {
         for k in keys.into_iter().rev() { self.store.remove_link(k); }
         let anchor = self.store.anchor(x);
         let place = self.place_nodes.iter().position(|&p| p == x);
-        let mut expect = vec![];
+        let mut expect = Row::default();
         match place {
-            Some(pi) => { expect = std::mem::replace(&mut self.expect[pi], vec![0; self.kinds.len() * 2]); self.store.set_anchor(x, Anchor::Place { x: self.unlearnt, y: self.unlearnt }); }
+            Some(pi) => { expect = std::mem::replace(&mut self.expect[pi], Row::zeros(self.kinds.len() * 2)); self.store.set_anchor(x, Anchor::Place { x: self.unlearnt, y: self.unlearnt }); }
             None => self.store.remove_anchor(x),
         }
         let entity = self.entity_nodes.iter().position(|e| e.1 == x).map(|k| { let id = self.entity_nodes.remove(k).0; (id, self.entity_kinds.remove(k)) });
         let val = self.store.val(x) as i16;
         self.store.set_val(x, 0);
         self.spent.retain(|&s| s != x);
-        let d = Dormant { node: x, anchor, val, place: place.map(|p| p as u32), expect, entity, out, inl, since: self.nights };
+        let d = Dormant::new(x, anchor, place.map(|p| p as u32), self.nights, &Cold { val, expect, entity, out, inl });
         let at = self.cold.partition_point(|c| c.node < x);
         self.cold.insert(at, d);
         self.dormancy.0 += 1;
@@ -2723,10 +2848,11 @@ impl<S: Store> Mind<S> {
     /// was dormant.
     pub fn revive(&mut self, x: u32) -> bool {
         let Ok(i) = self.cold.binary_search_by_key(&x, |d| d.node) else { return false };
-        let d = self.cold.remove(i);
+        let dd = self.cold.remove(i);
+        let d = dd.thaw();
         self.dormancy.1 += 1;
         self.store.set_val(x, d.val);
-        match (d.place, d.anchor) {
+        match (dd.place, dd.anchor) {
             (Some(pi), Some(a)) => { self.store.set_anchor(x, a); self.expect[pi as usize] = d.expect.clone(); self.place_seen.resize(self.place_nodes.len().max(self.place_seen.len()), self.nights); self.place_seen[pi as usize] = self.nights; }
             (None, Some(a)) => self.store.set_anchor(x, a),
             _ => {}

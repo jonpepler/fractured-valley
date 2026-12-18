@@ -518,7 +518,7 @@ pub fn storage(p: &Person, sharers: usize) -> Storage {
     let is_plan = |n: u32| plan_nodes.contains(&n) || (n as usize >= st.base.len() && st.name(n).starts_with("plan"));
     let is_note = |n: u32| p.notes.iter().any(|x| x.1 == n);
     let mut s = Storage { base_share: shared / sharers.max(1), fast, state, ..Storage::default() };
-    for a in &st.ov.added {
+    for a in &st.ov.added_vec() {
         let (u, v) = (a.src, a.to);
         let place = st.tags(u) & tag::PLACE != 0 || st.tags(v) & tag::PLACE != 0;
         if a.ty == lt::SOURCE { s.sources += link_b; s.source_links += 1; }

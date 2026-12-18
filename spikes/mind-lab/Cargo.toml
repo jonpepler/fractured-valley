@@ -5,6 +5,10 @@ edition = "2021"
 publish = false
 description = "Spike: one shared mind library (species base + per-mind overlay) for the mind-lab scenarios"
 
+[features]
+# Shadow build: keep the old structures beside the new ones and assert that every read agrees.
+shadow = []
+
 [dependencies]
 
 [profile.release]

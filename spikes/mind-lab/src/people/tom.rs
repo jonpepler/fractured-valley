@@ -105,9 +105,54 @@ pub struct Model {
     pub close: [u32; 2],
 }
 pub const WATER: u32 = u32::MAX - 1;
+/// A model of someone never seen, asked about or checked: every model starts so.
+pub static UNTOUCHED: Model = Model { sched: [[(-1, 0); 3]; TOD_N], next: Vec::new(), want: [[(-1, 0); 3]; TOD_N], place: -1, voted: 0, seen: false, checked: [0; TOD_N], asked: Vec::new(), hits: [0; CHANNELS], misses: [0; CHANNELS], odd: 0, close: [0; 2] };
 impl Default for Model {
-    fn default() -> Self { Model { sched: [[(-1, 0); 3]; TOD_N], next: vec![], want: [[(-1, 0); 3]; TOD_N], place: -1, voted: 0, seen: false, checked: [0; TOD_N], asked: vec![], hits: [0; CHANNELS], misses: [0; CHANNELS], odd: 0, close: [0; 2] } }
+    fn default() -> Self { UNTOUCHED.clone() }
 }
+
+/// One mind's models of everyone (a slot each), held sparse (R4 S4): most stay untouched for a
+/// whole run, so only the others are kept, by slot. An untouched model is a fixed point of every
+/// update that runs on all of them (`Model::night`), so leaving it out changes nothing; reads of
+/// one not held give `UNTOUCHED`. Hashing and checkpoints see every slot, as the dense list.
+#[derive(Clone, Debug, Default)]
+pub struct Models { n: usize, held: Vec<(u32, Model)> }
+impl Models {
+    pub fn new(n: usize) -> Models { Models { n, held: vec![] } }
+    pub fn len(&self) -> usize { self.n }
+    pub fn is_empty(&self) -> bool { self.n == 0 }
+    /// Models held (touched).
+    pub fn touched(&self) -> usize { self.held.len() }
+    fn at(&self, j: usize) -> Result<usize, usize> { self.held.binary_search_by_key(&(j as u32), |x| x.0) }
+    pub fn get(&self, j: usize) -> Option<&Model> { if j >= self.n { return None; } Some(match self.at(j) { Ok(i) => &self.held[i].1, Err(_) => &UNTOUCHED }) }
+    /// The model of slot `j`, held from now on (`None` past the end).
+    pub fn get_mut(&mut self, j: usize) -> Option<&mut Model> {
+        if j >= self.n { return None; }
+        let i = match self.at(j) { Ok(i) => i, Err(i) => { self.held.insert(i, (j as u32, UNTOUCHED.clone())); i } };
+        Some(&mut self.held[i].1)
+    }
+    /// Slot `j`'s model back to untouched.
+    pub fn reset(&mut self, j: usize) { if let Ok(i) = self.at(j) { self.held.remove(i); } }
+    /// Every slot's model, in slot order (untouched ones too).
+    pub fn iter(&self) -> impl Iterator<Item = &Model> + '_ { (0..self.n).map(move |j| &self[j]) }
+    /// The models held, as (slot, model), in slot order.
+    pub fn held(&self) -> impl Iterator<Item = (usize, &Model)> + '_ { self.held.iter().map(|(j, m)| (*j as usize, m)) }
+    /// A night for every model (an untouched one stays untouched, and one faded back to untouched
+    /// is let go).
+    pub fn night(&mut self) { for (_, m) in self.held.iter_mut() { m.night(); } self.held.retain(|x| x.1 != UNTOUCHED); }
+    /// From a dense list (every slot).
+    pub fn from_dense(v: Vec<Model>) -> Models { let n = v.len(); Models { n, held: v.into_iter().enumerate().filter(|x| x.1 != UNTOUCHED).map(|(j, m)| (j as u32, m)).collect() } }
+    pub fn shrink(&mut self) { self.held.shrink_to_fit(); for (_, m) in self.held.iter_mut() { m.next.shrink_to_fit(); m.asked.shrink_to_fit(); } }
+}
+impl std::ops::Index<usize> for Models {
+    type Output = Model;
+    fn index(&self, j: usize) -> &Model { self.get(j).expect("a model past the last slot") }
+}
+impl std::ops::IndexMut<usize> for Models {
+    fn index_mut(&mut self, j: usize) -> &mut Model { self.get_mut(j).expect("a model past the last slot") }
+}
+impl PartialEq for Models { fn eq(&self, o: &Models) -> bool { self.n == o.n && self.iter().eq(o.iter()) } }
+impl Eq for Models {}
 impl Hash for Model {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.sched.hash(h); h.write_u64(self.next.len() as u64); for x in &self.next { x.hash(h); } self.want.hash(h);
@@ -150,9 +195,10 @@ impl Model {
 
 /// "People in general" at a time of day: the sum of my schedules for everyone (the back-off for
 /// someone I have no schedule for yet).
-pub fn pooled(models: &[Model], t: usize, skip: usize) -> Votes {
+pub fn pooled(models: &Models, t: usize, skip: usize) -> Votes {
     let mut acc: Vec<(i16, i32)> = vec![];
-    for (j, m) in models.iter().enumerate() {
+    // (An untouched model has no votes: only the held ones can add any, in slot order.)
+    for (j, m) in models.held() {
         if j == skip { continue; }
         for &(p, w) in &m.sched[t] { if w > 0 { match acc.iter_mut().find(|x| x.0 == p) { Some(x) => x.1 += w as i32, None => acc.push((p, w as i32)) } } }
     }
@@ -167,7 +213,7 @@ pub fn pooled(models: &[Model], t: usize, skip: usize) -> Votes {
 
 /// Where I predict person `j` to be at time of day `t`: their own schedule if I have one for that
 /// time, else people in general. (place, from their own schedule?)
-pub fn predict_where(models: &[Model], j: usize, t: usize) -> Option<(i16, bool)> {
+pub fn predict_where(models: &Models, j: usize, t: usize) -> Option<(i16, bool)> {
     let own = &models[j].sched[t];
     if total(own) >= MIN_VOTES { return confident(own).map(|p| (p, true)); }
     confident(&pooled(models, t, j)).filter(|&p| p != i16::MIN).map(|p| (p, false))

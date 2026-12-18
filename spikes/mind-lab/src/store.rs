@@ -47,6 +47,11 @@ pub trait Store: Form + Clone + Send + Sync {
     fn set_anchor(&mut self, n: u32, a: Anchor);
     /// Round 2 (9.8): forget where a node is (a dormant thing has no anchor in the running graph).
     fn remove_anchor(&mut self, n: u32);
+    /// The species' near-link weight, so a form may compute distance links rather than store
+    /// them (the runtime form does; values read are the same either way).
+    fn set_near(&mut self, _f: Option<fn(i32) -> i32>) {}
+    /// Give back vector slack (R4 S5; capacity only, never values).
+    fn trim(&mut self) {}
     /// Every link of `u`, in key order, appended to `out`.
     fn links(&self, u: u32, out: &mut Vec<Link>);
     fn link(&self, key: LinkKey) -> Link;
@@ -223,8 +228,94 @@ impl Base {
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct Added { pub src: u32, pub to: u32, pub ty: u8, pub w: i16, pub lval: i16 }
 
+/// Targets of the mind's own links: two bytes while every node id fits, four after.
+#[derive(Clone, Debug)]
+enum Targets { N(Vec<u16>), W(Vec<u32>) }
+impl Default for Targets { fn default() -> Self { Targets::N(vec![]) } }
+impl Targets {
+    #[inline] fn get(&self, i: usize) -> u32 { match self { Targets::N(v) => v[i] as u32, Targets::W(v) => v[i] } }
+    fn insert(&mut self, i: usize, t: u32) {
+        if let Targets::N(v) = self { if t >= u16::MAX as u32 { *self = Targets::W(v.iter().map(|&x| x as u32).collect()); } }
+        match self { Targets::N(v) => v.insert(i, t as u16), Targets::W(v) => v.insert(i, t) }
+    }
+    fn remove(&mut self, i: usize) { match self { Targets::N(v) => { v.remove(i); } Targets::W(v) => { v.remove(i); } } }
+    fn bytes(&self) -> usize { match self { Targets::N(v) => v.len() * 2, Targets::W(v) => v.len() * 4 } }
+    fn shrink(&mut self) { match self { Targets::N(v) => v.shrink_to_fit(), Targets::W(v) => v.shrink_to_fit() } }
+}
+
+/// The type byte's flag: this link's weight and valence are stored (in `OwnLinks::vals`). Without
+/// it the link is a distance link whose weight is the near formula over its two anchors as they
+/// stand, with valence 0 (`Overlay::near_w`).
+const EXPLICIT: u8 = 0x80;
+
+/// The links a mind added itself, grouped by source, each source's in the order they were added
+/// (so a link's position, and its key, are as in a flat list sorted by source). A distance link
+/// (`NEAR`) whose weight is exactly what the near formula gives from its two anchors now, with no
+/// valence, keeps only its target and type: the weight is computed when read. Every other link
+/// keeps its weight and valence. Which links are computed is encoding only: never hashed or saved
+/// (a checkpoint holds every link's values, as before), and every read gives the stored value.
+#[derive(Clone, Debug, Default)]
+pub struct OwnLinks {
+    /// Per node `u`: its links are at `start[u]..start[u + 1]` (dense over nodes; grown on use).
+    start: Vec<u32>,
+    /// Per node `u`: the index in `vals` of its first stored link.
+    vstart: Vec<u32>,
+    to: Targets,
+    /// Link type, and `EXPLICIT`.
+    ty: Vec<u8>,
+    /// (weight, valence) of the stored links, in link order.
+    vals: Vec<(i16, i16)>,
+    /// Per node: computed links into it (so an anchor that moves knows whether any link elsewhere
+    /// depends on it).
+    imp_in: Vec<u32>,
+}
+impl OwnLinks {
+    pub fn len(&self) -> usize { self.ty.len() }
+    pub fn is_empty(&self) -> bool { self.ty.is_empty() }
+    /// Links computed from the formula, and stored.
+    pub fn counts(&self) -> (usize, usize) { (self.ty.len() - self.vals.len(), self.vals.len()) }
+    #[inline] pub fn range(&self, u: u32) -> std::ops::Range<usize> {
+        let u = u as usize;
+        if u + 1 >= self.start.len() { let e = self.start.last().copied().unwrap_or(0) as usize; return e..e; }
+        self.start[u] as usize..self.start[u + 1] as usize
+    }
+    fn grow(&mut self, n: usize) {
+        if self.start.len() < n + 1 {
+            let (e, ve) = (self.start.last().copied().unwrap_or(0), self.vstart.last().copied().unwrap_or(0));
+            self.start.resize(n + 1, e); self.vstart.resize(n + 1, ve);
+        }
+        if self.imp_in.len() < n { self.imp_in.resize(n, 0); }
+    }
+    /// The index in `vals` of global link `i` of node `u` (which must be stored).
+    fn vix(&self, u: u32, i: usize) -> usize {
+        let r = self.range(u);
+        self.vstart[u as usize] as usize + self.ty[r.start..i].iter().filter(|&&t| t & EXPLICIT != 0).count()
+    }
+    /// Bytes as held: the per-node offsets, two or four bytes of target and one of type a link,
+    /// four of values a stored link.
+    pub fn bytes(&self) -> usize { (self.start.len() + self.vstart.len() + self.imp_in.len()) * 4 + self.to.bytes() + self.ty.len() + self.vals.len() * 4 }
+    pub fn shrink(&mut self) { self.start.shrink_to_fit(); self.vstart.shrink_to_fit(); self.to.shrink(); self.ty.shrink_to_fit(); self.vals.shrink_to_fit(); self.imp_in.shrink_to_fit(); }
+}
+
+/// A node's anchor position, if it has one (`Overlay::xy`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Xy { x: i16, y: i16, on: bool }
+
+/// Squared distances (as `mind::dist` takes them) that the near table covers.
+const NEAR_TAB: usize = 1 << 14;
+/// The near formula over every squared distance below `NEAR_TAB`: f(isqrt(d²)), built once per
+/// formula and shared.
+fn near_table(f: fn(i32) -> i32) -> &'static [i16] {
+    static TABLES: std::sync::Mutex<Vec<(usize, &'static [i16])>> = std::sync::Mutex::new(Vec::new());
+    let mut t = TABLES.lock().unwrap();
+    if let Some(&(_, tab)) = t.iter().find(|x| x.0 == f as usize) { return tab; }
+    let tab: &'static [i16] = Box::leak((0..NEAR_TAB as u32).map(|d2| f(d2.isqrt() as i32) as i16).collect::<Vec<_>>().into_boxed_slice());
+    t.push((f as usize, tab));
+    tab
+}
+
 /// One mind's difference from its species base.
-#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Overlay {
     /// Node valence, dense, for every node (base and own).
     pub val: Vec<i16>,
@@ -238,15 +329,222 @@ pub struct Overlay {
     pub new_tags: Vec<u8>,
     pub new_keys: Vec<u32>,
     pub new_names: Vec<String>,
-    /// Added links, sorted by source; among one source, in the order they were added.
-    pub added: Vec<Added>,
+    /// Added links, by source; among one source, in the order they were added.
+    pub added: OwnLinks,
+    /// The species' near-link weight by distance in cells (`Species::near_weight`), if its distance
+    /// links may be computed rather than stored. Set when the mind is made; not state.
+    pub near: Option<fn(i32) -> i32>,
+    /// `near` by squared distance, for squared distances below `NEAR_TAB` (shared by every mind
+    /// with the same formula).
+    near_tab: Option<&'static [i16]>,
+    /// Each node's anchor position, dense (derived from `anchors`; kept with it).
+    xy: Vec<Xy>,
+    /// (Shadow builds) the added links as the flat list they were, kept beside `added` and checked
+    /// against it on every read.
+    #[cfg(feature = "shadow")]
+    pub shadow: Vec<Added>,
 }
 impl Overlay {
-    /// Bytes as stored (names are debug only): 2 per node of valence, anchors, 8 per sparse
-    /// entry (as held), 5 per own node, 16 per added link (as held).
+    /// Bytes as stored (names are debug only): 2 per node of valence, anchors, 10 per sparse
+    /// entry (as held), 5 per own node, and the added links as held (`OwnLinks::bytes`).
     pub fn bytes(&self) -> usize {
         self.val.len() * 2 + self.anchors.len() * std::mem::size_of::<(u32, Anchor)>() + self.slow.bytes() + self.lval.bytes()
-            + self.new_tags.len() * 5 + self.added.len() * std::mem::size_of::<Added>()
+            + self.new_tags.len() * 5 + self.added.bytes() + self.xy.len() * std::mem::size_of::<Xy>()
+    }
+    #[inline] pub fn anchor(&self, n: u32) -> Option<Anchor> { self.anchors.binary_search_by_key(&n, |a| a.0).ok().map(|i| self.anchors[i].1) }
+    #[inline] fn pos(&self, n: u32) -> Option<(i32, i32)> { self.xy.get(n as usize).filter(|p| p.on).map(|p| (p.x as i32, p.y as i32)) }
+    /// Rebuild the dense positions from `anchors` (after they were set wholesale).
+    pub fn sync_xy(&mut self) {
+        self.xy.clear();
+        if let Some(&(n, _)) = self.anchors.last() { self.xy.resize(n as usize + 1, Xy::default()); }
+        for &(n, a) in &self.anchors { let (x, y) = a.xy(); self.xy[n as usize] = Xy { x: x as i16, y: y as i16, on: true }; }
+    }
+    /// The near formula between two positions, exactly as `Mind::link_near` computes it.
+    #[inline] fn formula(&self, (ax, ay): (i32, i32), (bx, by): (i32, i32)) -> i16 {
+        let d2 = crate::mind::d2(ax, ay, bx, by) as u32;
+        match self.near_tab { Some(t) if (d2 as usize) < NEAR_TAB => t[d2 as usize], _ => (self.near.unwrap())((d2.isqrt()) as i32) as i16 }
+    }
+    /// The near formula's weight between two nodes' anchors as they stand (as `Mind::link_near`
+    /// computes it), if both have one and this mind computes distance links.
+    #[inline] pub fn near_w(&self, a: u32, b: u32) -> Option<i16> {
+        self.near?;
+        Some(self.formula(self.pos(a)?, self.pos(b)?))
+    }
+    /// Use (or stop using) a near formula: every added link is classified afresh.
+    pub fn set_near(&mut self, f: Option<fn(i32) -> i32>) {
+        let all = self.added_vec();
+        self.near = f;
+        self.near_tab = f.map(near_table);
+        self.sync_xy();
+        self.set_added(&all);
+    }
+    /// Would this link be computed (rather than stored)?
+    #[inline] fn computes(&self, src: u32, to: u32, ty: u8, w: i16, lval: i16) -> bool {
+        ty == crate::graph::lt::NEAR && lval == 0 && self.near.is_some() && self.near_w(src, to) == Some(w)
+    }
+    /// Global own link `i` (of node `u`).
+    #[inline] fn own_at(&self, u: u32, i: usize) -> Added {
+        let a = &self.added;
+        let (to, t) = (a.to.get(i), a.ty[i]);
+        if t & EXPLICIT != 0 { let (w, lval) = a.vals[a.vix(u, i)]; Added { src: u, to, ty: t & !EXPLICIT, w, lval } }
+        else { Added { src: u, to, ty: t, w: self.near_w(u, to).expect("a computed link has both anchors"), lval: 0 } }
+    }
+    /// Node `u`'s own links in order, each as its values.
+    #[inline] pub fn own_links(&self, u: u32, mut f: impl FnMut(Added)) {
+        let r = self.added.range(u);
+        if r.is_empty() { return; }
+        let a = &self.added;
+        let mut vi = a.vstart[u as usize] as usize;
+        // (The source's anchor once, for its computed links.)
+        let here = self.pos(u);
+        for i in r {
+            let (to, t) = (a.to.get(i), a.ty[i]);
+            if t & EXPLICIT != 0 { let (w, lval) = a.vals[vi]; vi += 1; f(Added { src: u, to, ty: t & !EXPLICIT, w, lval }); }
+            else {
+                let w = self.formula(here.expect("a computed link has both anchors"), self.pos(to).expect("a computed link has both anchors"));
+                f(Added { src: u, to, ty: t, w, lval: 0 });
+            }
+        }
+    }
+    /// How many links `u` added.
+    #[inline] pub fn own_degree(&self, u: u32) -> usize { self.added.range(u).len() }
+    /// Every added link in order (source, then position): the list as it was held before
+    /// distance links were computed.
+    pub fn added_vec(&self) -> Vec<Added> {
+        let mut v = Vec::with_capacity(self.added.len());
+        for u in 0..self.added.start.len().saturating_sub(1) as u32 { self.own_links(u, |a| v.push(a)); }
+        v
+    }
+    pub fn added_len(&self) -> usize { self.added.len() }
+    /// Sources with links of their own, in id order.
+    pub fn own_sources(&self) -> Vec<u32> {
+        let s = &self.added.start;
+        (0..s.len().saturating_sub(1)).filter(|&u| s[u + 1] > s[u]).map(|u| u as u32).collect()
+    }
+    /// Append a link after `u`'s others (returns its index among `u`'s own links).
+    pub fn push_own(&mut self, a: Added) -> usize {
+        let comp = self.computes(a.src, a.to, a.ty, a.w, a.lval);
+        let u = a.src as usize;
+        let o = &mut self.added;
+        o.grow(u.max(a.to as usize) + 1);
+        let i = o.start[u + 1] as usize;
+        let j = i - o.start[u] as usize;
+        o.to.insert(i, a.to);
+        if comp { o.ty.insert(i, a.ty); o.imp_in[a.to as usize] += 1; }
+        else {
+            o.ty.insert(i, a.ty | EXPLICIT);
+            let q = o.vstart[u + 1] as usize;
+            o.vals.insert(q, (a.w, a.lval));
+            for x in &mut o.vstart[u + 1..] { *x += 1; }
+        }
+        for x in &mut o.start[u + 1..] { *x += 1; }
+        #[cfg(feature = "shadow")] { let e = self.shadow.partition_point(|x| x.src <= a.src); self.shadow.insert(e, a); }
+        j
+    }
+    /// Set the values of `u`'s own link `j`.
+    pub fn set_own(&mut self, u: u32, j: usize, w: i16, lval: i16) {
+        let i = self.added.range(u).start + j;
+        let (to, t) = (self.added.to.get(i), self.added.ty[i]);
+        let ty = t & !EXPLICIT;
+        let comp = self.computes(u, to, ty, w, lval);
+        let was = t & EXPLICIT == 0;
+        let o = &mut self.added;
+        match (was, comp) {
+            (true, true) => {}
+            (false, false) => { let q = o.vix(u, i); o.vals[q] = (w, lval); }
+            (false, true) => {
+                let q = o.vix(u, i);
+                o.vals.remove(q); o.ty[i] = ty; o.imp_in[to as usize] += 1;
+                for x in &mut o.vstart[u as usize + 1..] { *x -= 1; }
+            }
+            (true, false) => {
+                let q = o.vix(u, i);
+                o.vals.insert(q, (w, lval)); o.ty[i] = ty | EXPLICIT; o.imp_in[to as usize] -= 1;
+                for x in &mut o.vstart[u as usize + 1..] { *x += 1; }
+            }
+        }
+        #[cfg(feature = "shadow")] { let s = self.shadow.partition_point(|x| x.src < u); self.shadow[s + j].w = w; self.shadow[s + j].lval = lval; }
+    }
+    /// Remove `u`'s own link `j`.
+    pub fn remove_own(&mut self, u: u32, j: usize) {
+        let i = self.added.range(u).start + j;
+        let o = &mut self.added;
+        let t = o.ty[i];
+        if t & EXPLICIT != 0 { let q = o.vix(u, i); o.vals.remove(q); for x in &mut o.vstart[u as usize + 1..] { *x -= 1; } }
+        else { o.imp_in[o.to.get(i) as usize] -= 1; }
+        o.to.remove(i); o.ty.remove(i);
+        for x in &mut o.start[u as usize + 1..] { *x -= 1; }
+        #[cfg(feature = "shadow")] { let s = self.shadow.partition_point(|x| x.src < u); self.shadow.remove(s + j); }
+    }
+    /// Store (rather than compute) global own link `i` of `u`, at the value it has now.
+    fn pin(&mut self, u: u32, i: usize) {
+        let a = self.own_at(u, i);
+        let o = &mut self.added;
+        let q = o.vix(u, i);
+        o.vals.insert(q, (a.w, a.lval)); o.ty[i] |= EXPLICIT; o.imp_in[a.to as usize] -= 1;
+        for x in &mut o.vstart[u as usize + 1..] { *x += 1; }
+    }
+    /// Before node `n`'s anchor changes or goes: every computed link from or into it is stored at
+    /// the value it has now, so no link's weight moves with the anchor. (Relinking a moved place
+    /// writes its distance links afresh, and those that fit the formula then are computed again.)
+    fn pin_touching(&mut self, n: u32) {
+        let mut near: Vec<u32> = vec![];
+        for i in self.added.range(n) { near.push(self.added.to.get(i)); if self.added.ty[i] & EXPLICIT == 0 { self.pin(n, i); } }
+        if self.added.imp_in.get(n as usize).copied().unwrap_or(0) == 0 { return; }
+        // (Distance links come in pairs, so the links back from n's own targets first; then any
+        // other source, if a computed link into n is still unaccounted for.)
+        near.sort_unstable(); near.dedup();
+        for &u in &near {
+            if u == n { continue; }
+            for i in self.added.range(u) { if self.added.ty[i] & EXPLICIT == 0 && self.added.to.get(i) == n { self.pin(u, i); } }
+            if self.added.imp_in[n as usize] == 0 { return; }
+        }
+        for u in 0..self.added.start.len().saturating_sub(1) as u32 {
+            if u == n { continue; }
+            for i in self.added.range(u) { if self.added.ty[i] & EXPLICIT == 0 && self.added.to.get(i) == n { self.pin(u, i); } }
+            if self.added.imp_in[n as usize] == 0 { break; }
+        }
+    }
+    pub fn set_anchor(&mut self, n: u32, a: Anchor) {
+        match self.anchors.binary_search_by_key(&n, |a| a.0) {
+            Ok(i) => { if self.anchors[i].1.xy() != a.xy() { self.pin_touching(n); } self.anchors[i].1 = a }
+            Err(i) => self.anchors.insert(i, (n, a)),
+        }
+        if self.xy.len() <= n as usize { self.xy.resize(n as usize + 1, Xy::default()); }
+        let (x, y) = a.xy();
+        self.xy[n as usize] = Xy { x: x as i16, y: y as i16, on: true };
+    }
+    pub fn remove_anchor(&mut self, n: u32) {
+        if let Ok(i) = self.anchors.binary_search_by_key(&n, |a| a.0) { self.pin_touching(n); self.anchors.remove(i); self.xy[n as usize].on = false; }
+    }
+    /// (Shadow builds) check `u`'s links against the flat list.
+    #[cfg(feature = "shadow")]
+    pub fn shadow_check(&self, u: u32) {
+        let s = self.shadow.partition_point(|x| x.src < u);
+        let e = self.shadow.partition_point(|x| x.src <= u);
+        let mut got = vec![]; self.own_links(u, |a| got.push(a));
+        assert_eq!(&got[..], &self.shadow[s..e], "shadow: node {u}'s own links differ");
+    }
+    #[cfg(feature = "shadow")]
+    pub fn shadow_check_all(&self) { assert_eq!(self.added_vec(), self.shadow, "shadow: own links differ"); }
+    /// Read the added links of a checkpoint (or any list in source order), classifying each by the
+    /// anchors already in place.
+    pub fn set_added(&mut self, list: &[Added]) {
+        self.added = OwnLinks::default();
+        #[cfg(feature = "shadow")] { self.shadow.clear(); }
+        for a in list { self.push_own(*a); }
+    }
+}
+impl PartialEq for Overlay {
+    fn eq(&self, o: &Overlay) -> bool {
+        self.val == o.val && self.anchors == o.anchors && self.slow == o.slow && self.lval == o.lval && self.new_tags == o.new_tags && self.new_keys == o.new_keys
+            && self.new_names == o.new_names && self.added_vec() == o.added_vec()
+    }
+}
+impl Eq for Overlay {}
+impl Hash for Overlay {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.val.hash(h); self.anchors.hash(h); self.slow.hash(h); self.lval.hash(h); self.new_tags.hash(h); self.new_keys.hash(h); self.new_names.hash(h); self.added_vec().hash(h);
     }
 }
 
@@ -262,20 +560,15 @@ pub struct Runtime { pub base: Arc<Base>, pub ov: Overlay, pub fast: Sparse, pub
 impl Runtime {
     /// A new mind of a species, exactly its founding graph.
     pub fn new(base: Arc<Base>) -> Runtime {
-        let ov = Overlay { val: base.val.clone(), anchors: base.anchors.clone(), ..Default::default() };
+        let mut ov = Overlay { val: base.val.clone(), anchors: base.anchors.clone(), ..Default::default() };
+        ov.sync_xy();
         Runtime { base, ov, fast: Sparse::default(), cache: crate::think2::Compiled::new() }
     }
-    /// The index in `ov.added` of link `k` of `u`, which must be one of u's added links.
+    /// Which of `u`'s added links link `k` of `u` is (it must be one of them).
     fn added_index(&self, u: u32, k: usize) -> usize {
-        let r = self.added_range(u);
         let j = k.checked_sub(self.base.degree(u)).expect("not an added link");
-        assert!(j < r.len(), "link key past the end of node {u}'s links");
-        r.start + j
-    }
-    fn added_range(&self, u: u32) -> std::ops::Range<usize> {
-        let s = self.ov.added.partition_point(|a| a.src < u);
-        let e = self.ov.added.partition_point(|a| a.src <= u);
-        s..e
+        assert!(j < self.ov.own_degree(u), "link key past the end of node {u}'s links");
+        j
     }
     /// Expand into the inspectable form (every value spelled out).
     pub fn expand(&self) -> Expanded {
@@ -310,7 +603,7 @@ impl Runtime {
         if u as usize >= self.base.len() { return true; }
         let (lo, hi) = ((u as u64) << LINK_BITS, ((u as u64) + 1) << LINK_BITS);
         let has = |sp: &Sparse| { let i = sp.start(u); i < sp.keys.len() && sp.keys[i] >= lo && sp.keys[i] < hi };
-        has(&self.ov.slow) || has(&self.ov.lval) || has(&self.fast) || !self.added_range(u).is_empty()
+        has(&self.ov.slow) || has(&self.ov.lval) || has(&self.fast) || self.ov.own_degree(u) > 0
     }
     fn compile_node(&self, c: &mut crate::think2::Inner, u: u32, buf: &mut Vec<Edge>) {
         if self.differs(u) {
@@ -361,14 +654,15 @@ impl Form for Runtime {
                 deg = k + 1;
             });
         }
-        for a in &self.ov.added[self.added_range(u)] {
+        self.ov.own_links(u, |a| {
             let key = link_key(u, deg);
             deg += 1;
             let mut w = a.w as i32;
             if iff < fk.len() && fk[iff] == key { w += self.fast.vals[iff] as i32; iff += 1; }
             let w = w.min(1000);
             if w > 0 { out.push(Edge { to: a.to, w, ty: a.ty, val: a.lval as i32, link: key }); }
-        }
+        });
+        #[cfg(feature = "shadow")] self.ov.shadow_check(u);
     }
     fn sorted_view(&self) -> Option<crate::think2::View<'_>> {
         let base = self.base.sorted.get_or_init(|| crate::think2::SortedBase::build(&self.base));
@@ -382,10 +676,14 @@ impl Store for Runtime {
     fn name(&self, n: u32) -> &str { let b = &self.base; if (n as usize) < b.len() { &b.names[n as usize] } else { &self.ov.new_names[n as usize - b.len()] } }
     fn set_val(&mut self, n: u32, v: i16) { if self.ov.val[n as usize] != v { self.cache.bump(); } self.ov.val[n as usize] = v; }
     fn anchor(&self, n: u32) -> Option<Anchor> { self.ov.anchors.binary_search_by_key(&n, |a| a.0).ok().map(|i| self.ov.anchors[i].1) }
-    fn set_anchor(&mut self, n: u32, a: Anchor) {
-        match self.ov.anchors.binary_search_by_key(&n, |a| a.0) { Ok(i) => self.ov.anchors[i].1 = a, Err(i) => self.ov.anchors.insert(i, (n, a)) }
+    fn set_anchor(&mut self, n: u32, a: Anchor) { self.ov.set_anchor(n, a); }
+    fn remove_anchor(&mut self, n: u32) { self.ov.remove_anchor(n); }
+    fn set_near(&mut self, f: Option<fn(i32) -> i32>) { self.ov.set_near(f); }
+    fn trim(&mut self) {
+        self.ov.added.shrink(); self.ov.anchors.shrink_to_fit(); self.ov.xy.shrink_to_fit(); self.ov.val.shrink_to_fit();
+        self.ov.new_tags.shrink_to_fit(); self.ov.new_keys.shrink_to_fit(); self.ov.new_names.shrink_to_fit();
+        self.ov.slow.keys.shrink_to_fit(); self.ov.slow.vals.shrink_to_fit(); self.fast.keys.shrink_to_fit(); self.fast.vals.shrink_to_fit();
     }
-    fn remove_anchor(&mut self, n: u32) { if let Ok(i) = self.ov.anchors.binary_search_by_key(&n, |a| a.0) { self.ov.anchors.remove(i); } }
     fn links(&self, u: u32, out: &mut Vec<Link>) {
         let mut deg = 0;
         if (u as usize) < self.base.len() {
@@ -395,11 +693,12 @@ impl Store for Runtime {
                 deg = k + 1;
             });
         }
-        for a in &self.ov.added[self.added_range(u)] {
+        self.ov.own_links(u, |a| {
             let key = link_key(u, deg);
             deg += 1;
             out.push(Link { key, to: a.to, ty: a.ty, slow: a.w, lval: a.lval, fast: self.fast.get(key).unwrap_or(0) });
-        }
+        });
+        #[cfg(feature = "shadow")] self.ov.shadow_check(u);
     }
     /// The first link from `u` to `v` of type `ty`, as the trait's `find` (same order, same key),
     /// without building every link (note 07: relinking a moved place to every other place called
@@ -412,10 +711,9 @@ impl Store for Runtime {
             self.base.decode(u, |k, b| { if hit.is_none() && b.to == v && b.ty == ty { hit = Some(link_key(u, k)); } deg = k + 1; });
         }
         if hit.is_some() { return hit; }
-        for a in &self.ov.added[self.added_range(u)] {
-            if a.to == v && a.ty == ty { return Some(link_key(u, deg)); }
-            deg += 1;
-        }
+        // (Only targets and types: no weight is read, so none is computed.)
+        let (r, a) = (self.ov.added.range(u), &self.ov.added);
+        for i in r { if a.to.get(i) == v && a.ty[i] & !EXPLICIT == ty { return Some(link_key(u, deg)); } deg += 1; }
         None
     }
     fn link(&self, key: LinkKey) -> Link {
@@ -424,7 +722,9 @@ impl Store for Runtime {
         if let Some(b) = self.base.base_link(u, k) {
             return Link { key, to: b.to, ty: b.ty, slow: self.ov.slow.get(key).unwrap_or(b.w), lval: self.ov.lval.get(key).unwrap_or(b.lval), fast };
         }
-        let a = self.ov.added[self.added_index(u, k)];
+        let j = self.added_index(u, k);
+        let a = self.ov.own_at(u, self.ov.added.range(u).start + j);
+        #[cfg(feature = "shadow")] self.ov.shadow_check(u);
         Link { key, to: a.to, ty: a.ty, slow: a.w, lval: a.lval, fast }
     }
     fn set_slow(&mut self, key: LinkKey, w: i16) {
@@ -432,7 +732,7 @@ impl Store for Runtime {
         self.cache.touch(u);
         match self.base.base_link(u, k) {
             Some(b) => self.ov.slow.set(key, if w == b.w { None } else { Some(w) }),
-            None => { let i = self.added_index(u, k); self.ov.added[i].w = w; }
+            None => { let j = self.added_index(u, k); let a = self.ov.own_at(u, self.ov.added.range(u).start + j); self.ov.set_own(u, j, w, a.lval); }
         }
     }
     fn set_lval(&mut self, key: LinkKey, v: i16) {
@@ -440,7 +740,7 @@ impl Store for Runtime {
         self.cache.touch(u);
         match self.base.base_link(u, k) {
             Some(b) => self.ov.lval.set(key, if v == b.lval { None } else { Some(v) }),
-            None => { let i = self.added_index(u, k); self.ov.added[i].lval = v; }
+            None => { let j = self.added_index(u, k); let a = self.ov.own_at(u, self.ov.added.range(u).start + j); self.ov.set_own(u, j, a.w, v); }
         }
     }
     fn set_fast(&mut self, key: LinkKey, f: i16) { if self.fast.get(key).unwrap_or(0) != f { self.cache.touch(link_src(key)); } self.fast.set(key, if f == 0 { None } else { Some(f) }); }
@@ -466,22 +766,21 @@ impl Store for Runtime {
         id
     }
     fn add_link(&mut self, u: u32, v: u32, ty: u8, w: i32, lval: i32) -> LinkKey {
-        let r = self.added_range(u);
-        let k = self.base.degree(u) + r.len();
+        let k = self.base.degree(u) + self.ov.own_degree(u);
         assert!(k < 1 << LINK_BITS);
         self.cache.touch(u);
-        self.ov.added.insert(r.end, Added { src: u, to: v, ty, w: w.clamp(0, 1000) as i16, lval: lval.clamp(-1000, 1000) as i16 });
+        self.ov.push_own(Added { src: u, to: v, ty, w: w.clamp(0, 1000) as i16, lval: lval.clamp(-1000, 1000) as i16 });
         link_key(u, k)
     }
     fn bytes(&self) -> Bytes { Bytes { shared: self.base.bytes(), own: self.ov.bytes(), fast: self.fast.bytes() } }
-    fn link_count(&self) -> usize { self.base.links + self.ov.added.len() }
+    fn link_count(&self) -> usize { self.base.links + self.ov.added_len() }
     fn base_degree(&self, u: u32) -> usize { self.base.degree(u) }
-    fn own_sources(&self) -> Vec<u32> { let mut v: Vec<u32> = self.ov.added.iter().map(|a| a.src).collect(); v.dedup(); v }
+    fn own_sources(&self) -> Vec<u32> { self.ov.own_sources() }
     fn remove_link(&mut self, key: LinkKey) {
         let (u, k) = (link_src(key), link_pos(key));
-        let i = self.added_index(u, k);
+        let j = self.added_index(u, k);
         self.cache.touch(u);
-        self.ov.added.remove(i);
+        self.ov.remove_own(u, j);
         let (s, e) = (self.fast.start(u), self.fast.start(u + 1));
         let mut moved = Sparse::default();
         for j in s..e {
@@ -529,6 +828,7 @@ impl Expanded {
         let mut r = Runtime::new(base.clone());
         r.ov.val = self.val.clone();
         r.ov.anchors = self.anchors.clone();
+        r.ov.sync_xy();
         for u in 0..self.len() as u32 {
             let rg = self.range(u);
             let bd = self.base_deg[u as usize] as usize;
@@ -543,7 +843,7 @@ impl Expanded {
             } else {
                 r.ov.new_tags.push(self.tags[u as usize]); r.ov.new_keys.push(self.keys[u as usize]); r.ov.new_names.push(self.names[u as usize].clone());
             }
-            for l in rg.start + bd..rg.end { r.ov.added.push(Added { src: u, to: self.targets[l], ty: self.ltype[l], w: self.slow[l], lval: self.lval[l] }); }
+            for l in rg.start + bd..rg.end { r.ov.push_own(Added { src: u, to: self.targets[l], ty: self.ltype[l], w: self.slow[l], lval: self.lval[l] }); }
             for (k, l) in rg.enumerate() { if self.fast[l] != 0 { r.fast.set(link_key(u, k), Some(self.fast[l])); } }
         }
         r

@@ -24,30 +24,51 @@ pub struct Cx {
     pub reading: bool,
     pub buf: Vec<u8>,
     pub pos: usize,
+    /// Reading: where the body ends in `buf` (a reader may hold the whole file).
+    end: usize,
     err: Option<String>,
     descs: Vec<Arc<Desc>>,
     desc_ix: HashMap<u64, Vec<usize>>,
+    /// Writing as a stream: written bytes are handed on (and `buf` emptied) every `SPILL` bytes,
+    /// so a save never holds the whole file. `spilled` counts what was handed on.
+    spill: Option<Box<dyn FnMut(&[u8])>>,
+    pub spilled: u64,
 }
 
+/// Bytes a streaming writer holds before handing them on.
+pub const SPILL: usize = 1 << 16;
+
 impl Cx {
-    pub fn writer() -> Cx { Cx { reading: false, buf: Vec::new(), pos: 0, err: None, descs: vec![], desc_ix: HashMap::new() } }
-    pub fn reader(buf: Vec<u8>) -> Cx { Cx { reading: true, buf, pos: 0, err: None, descs: vec![], desc_ix: HashMap::new() } }
+    pub fn writer() -> Cx { Cx { reading: false, buf: Vec::new(), pos: 0, end: 0, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0 } }
+    /// A writer that hands its bytes to `f` as it goes (`finish` hands on the rest).
+    pub fn streaming(f: Box<dyn FnMut(&[u8])>) -> Cx { Cx { spill: Some(f), ..Cx::writer() } }
+    pub fn reader(buf: Vec<u8>) -> Cx { let end = buf.len(); Cx { reading: true, buf, pos: 0, end, err: None, descs: vec![], desc_ix: HashMap::new(), spill: None, spilled: 0 } }
+    /// A reader over `buf[from..to]` (the body of a whole file, without copying it out).
+    pub fn reader_in(buf: Vec<u8>, from: usize, to: usize) -> Cx { let mut c = Cx::reader(buf); c.pos = from; c.end = to; c }
     pub fn fail(&mut self, why: &str) { if self.err.is_none() { self.err = Some(format!("{why} (at byte {})", self.pos)); } }
     pub fn bad(&self) -> bool { self.err.is_some() }
     pub fn error(&self) -> Option<&str> { self.err.as_deref() }
-    pub fn at_end(&self) -> bool { self.pos == self.buf.len() }
+    pub fn at_end(&self) -> bool { self.pos == self.end }
+    /// Bytes written so far (handed on and held).
+    pub fn written(&self) -> u64 { self.spilled + self.buf.len() as u64 }
+    #[inline] fn spill_if_full(&mut self) {
+        if self.buf.len() >= SPILL { if let Some(f) = self.spill.as_mut() { f(&self.buf); self.spilled += self.buf.len() as u64; self.buf.clear(); } }
+    }
+    /// A streaming writer: hand on what is still held.
+    pub fn finish(&mut self) { if let Some(f) = self.spill.as_mut() { if !self.buf.is_empty() { f(&self.buf); } self.spilled += self.buf.len() as u64; self.buf.clear(); } }
 
     /// One integer: written (and returned) when saving; read (and returned) when loading.
     pub fn v(&mut self, x: i64) -> i64 {
         if !self.reading {
             let mut z = ((x << 1) ^ (x >> 63)) as u64;
             loop { let b = (z & 127) as u8; z >>= 7; if z == 0 { self.buf.push(b); break; } self.buf.push(b | 128); }
+            self.spill_if_full();
             return x;
         }
         if self.bad() { return 0; }
         let (mut z, mut shift) = (0u64, 0u32);
         loop {
-            let Some(&b) = self.buf.get(self.pos) else { self.fail("the file ends early"); return 0 };
+            let Some(&b) = self.buf[..self.end].get(self.pos) else { self.fail("the file ends early"); return 0 };
             self.pos += 1;
             if shift >= 64 { self.fail("a number too long"); return 0; }
             z |= ((b & 127) as u64) << shift;
@@ -60,12 +81,12 @@ impl Cx {
     pub fn len(&mut self, n: usize) -> usize {
         let v = self.v(n as i64);
         if !self.reading { return n; }
-        if v < 0 || v as u64 > (self.buf.len() - self.pos) as u64 { self.fail("a length past the end"); return 0; }
+        if v < 0 || v as u64 > (self.end - self.pos) as u64 { self.fail("a length past the end"); return 0; }
         v as usize
     }
     pub fn bytes(&mut self, b: &mut Vec<u8>) {
         let n = self.len(b.len());
-        if !self.reading { self.buf.extend_from_slice(b); return; }
+        if !self.reading { self.buf.extend_from_slice(b); self.spill_if_full(); return; }
         if self.bad() { return; }
         b.clear(); b.extend_from_slice(&self.buf[self.pos..self.pos + n]); self.pos += n;
     }
@@ -286,7 +307,24 @@ impl Ck for crate::mind::Action {
 }
 fresh!(crate::store::Sparse { keys, vals });
 fresh!(crate::store::Added { src, to, ty, w, lval });
-fresh!(crate::store::Overlay { val, anchors, slow, lval, new_tags, new_keys, new_names, added });
+impl Ck for crate::store::Overlay {
+    // The same stream as when the added links were a flat list (so files are unchanged): each
+    // added link's values. Read back, they are classified by the anchors read before them.
+    fn ck(&mut self, c: &mut Cx) {
+        self.val.ck(c); self.anchors.ck(c); if c.reading { self.sync_xy(); } self.slow.ck(c); self.lval.ck(c); self.new_tags.ck(c); self.new_keys.ck(c); self.new_names.ck(c);
+        if !c.reading {
+            c.len(self.added_len());
+            for u in self.own_sources() { let mut bad = false; self.own_links(u, |mut a| if !bad { a.ck(c); bad = c.bad(); }); if bad { return; } }
+            return;
+        }
+        let mut list: Vec<crate::store::Added> = vec![];
+        list.ck(c);
+        if c.bad() { return; }
+        if list.windows(2).any(|w| w[0].src > w[1].src) { c.fail("added links out of order"); return; }
+        self.set_added(&list);
+    }
+    fn blank() -> Option<Self> { None }
+}
 impl Ck for crate::store::Runtime {
     fn ck(&mut self, c: &mut Cx) {
         let crate::store::Runtime { base: _, ov, fast, cache } = self;
@@ -317,7 +355,28 @@ fresh!(crate::mind::Episode { tick, place, ws, valence, arousal });
 fresh!(crate::mind::Consol { last_units, total_units, idle_ticks, replays, moved, lost, forced });
 fresh!(crate::mind::Puzzle { place, kind, strength, since });
 fresh!(crate::mind::Percept { entity, kind, x, y, place, approaching, node, expected, error, moved });
-fresh!(crate::mind::Dormant { node, anchor, val, place, expect, entity, out, inl, since });
+impl Ck for crate::mind::Row {
+    // As the dense `Vec<i16>` it was: its length, then every value (zeros too).
+    fn ck(&mut self, c: &mut Cx) {
+        let n = c.len(self.len());
+        if !c.reading { for k in 0..n { c.v(self[k] as i64); } return; }
+        if c.bad() { return; }
+        if n > u16::MAX as usize { c.fail("an expectation row too wide"); return; }
+        *self = crate::mind::Row::zeros(n);
+        for k in 0..n { let mut x = 0i16; x.ck(c); if c.bad() { return; } self.set(k, x); }
+    }
+    fn blank() -> Option<Self> { Some(crate::mind::Row::default()) }
+}
+impl Ck for crate::mind::Dormant {
+    // As the plain record it was: node, anchor, valence, place, expectations, entity, links, night.
+    fn ck(&mut self, c: &mut Cx) {
+        let mut x = self.thaw();
+        let (mut node, mut anchor, mut place, mut since) = (self.node, self.anchor, self.place, self.since);
+        node.ck(c); anchor.ck(c); x.val.ck(c); place.ck(c); x.expect.ck(c); x.entity.ck(c); x.out.ck(c); x.inl.ck(c); since.ck(c);
+        if c.reading && !c.bad() { *self = crate::mind::Dormant::new(node, anchor, place, since, &x); }
+    }
+    fn blank() -> Option<Self> { Some(crate::mind::Dormant::new(0, None, None, 0, &crate::mind::Cold::default())) }
+}
 fresh!(crate::mind::Report { ws, hops, percepts, inject, scores, action, why, gate, glance_on, glance_ratio, skipped, lead_at, hops_run, frontier_cap, visits, absent, learnt, backlog, consolidated, searching, in_sight, option, contest });
 fresh!(crate::small::SmallStats { trained, asked, acted, empty, unreachable, agree, disagree, no_answer, carry_agree, carry_disagree, fuel });
 fresh!(crate::small::Small { table, bound, ceilings, stride, shadow, key, last_code, stats });
@@ -428,6 +487,16 @@ fresh!(crate::people::person::Rel { base_t, base_w, rt, st, rw, sw });
 fresh!(crate::people::api::Entity { node, id, first, last, at, seen, cells, gaps });
 fresh!(crate::people::api::Entities { list });
 fresh!(crate::people::tom::Flu { r, s, day, n });
+impl Ck for crate::people::tom::Models {
+    // As the dense list it was: every slot's model, untouched ones too.
+    fn ck(&mut self, c: &mut Cx) {
+        if !c.reading { c.len(self.len()); for j in 0..self.len() { let mut m = self[j].clone(); m.ck(c); } return; }
+        let mut v: Vec<crate::people::tom::Model> = vec![];
+        v.ck(c);
+        if !c.bad() { *self = crate::people::tom::Models::from_dense(v); }
+    }
+    fn blank() -> Option<Self> { Some(crate::people::tom::Models::default()) }
+}
 fresh!(crate::people::tom::Model { sched, next, want, place, voted, seen, checked, asked, hits, misses, odd, close });
 fresh!(crate::people::stage5::S5Stats { questions, by_habit, thought, refused, think_visits, habit_fuel, tell_fuel, sleep_fuel, right_think, scored_think, right_habit, scored_habit, came, right_shadow, scored_shadow, right_last, scored_last });
 fresh!(crate::people::bighabit::Origin { grown, night, drive, tod, target, good, n });
@@ -438,9 +507,24 @@ fresh!(crate::people::bighabit::BigHabits { habits, bounds, push_bound, at_bound
 fresh!(crate::people::chains::EpExt { tod, rd, warmed, met, washed, good_at, hashed, arr_at });
 fresh!(crate::people::chains::Ep { start, ctx, chain, drives, absent, from, from_water, kind, target, arrived, ate, drank, slept, saw, surprised, end, toward, ext });
 fresh!(crate::people::chains::Tally { p, target, who, n, good, first, last });
-fresh!(crate::people::chains::ChainStats { eps, dropped, units, max_day_bytes, day_bytes_sum, days, ctx, ctx_good, months, generic_rep5, full, toward_in, pairs_in, toward_out, pairs_out });
+
 fresh!(crate::people::grow::Grow { dn, ctx, hit, out, out_any, all, made, units, billed, billed_rec, null_key });
-fresh!(crate::people::chains::Chains { cur, done, back, table, body, stats, rbody, ext_on, grow, tod_full });
+// (The study counters sit in the file where they sat in the mind, so files are unchanged; a mind
+// whose study is held outside it has it put back before a save, `wild::Sim::studies_in`.)
+impl Ck for crate::people::chains::Chains {
+    fn ck(&mut self, c: &mut Cx) {
+        if c.reading && self.study.is_none() { self.study = Some(Box::default()); }
+        let mut none = crate::people::chains::Study::default();
+        let crate::people::chains::Chains { cur, done, back, table, body, stats, rbody, ext_on, grow, study, out: _, held_out: _ } = self;
+        let st: &mut crate::people::chains::Study = match study { Some(b) => b, None => &mut none };
+        cur.ck(c); done.ck(c); back.ck(c); table.ck(c); body.ck(c);
+        let crate::people::chains::ChainStats { eps, dropped, units, max_day_bytes, day_bytes_sum, days, ctx, ctx_good, generic_rep5, toward_in, pairs_in, toward_out, pairs_out } = stats;
+        eps.ck(c); dropped.ck(c); units.ck(c); max_day_bytes.ck(c); day_bytes_sum.ck(c); days.ck(c); ctx.ck(c); ctx_good.ck(c); st.months.ck(c); generic_rep5.ck(c); st.full.ck(c);
+        toward_in.ck(c); pairs_in.ck(c); toward_out.ck(c); pairs_out.ck(c);
+        rbody.ck(c); ext_on.ck(c); grow.ck(c); st.tod_full.ck(c);
+    }
+    fn blank() -> Option<Self> { Some(crate::people::chains::Chains::new()) }
+}
 fresh!(crate::people::rhythms::Cons { smelt_today, fire_tonight, fire_evenings, at_fire_tonight, smelt, met_at_fire, missed });
 fresh!(crate::people::judged::Judged { seen, came, last_xy, close_kept, close_broken, null_kept, null_broken, talk_kept, talk_broken });
 fresh!(crate::people::seeds::Seeds { fire, smell, nap, others_min, rates, levels, pace, start, napped });

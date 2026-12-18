@@ -282,7 +282,7 @@ flags_real,flags_shuf,yf_n,yf_dw,yf_dt,yf_dodd,yf_gossip,yf_came,yf_days,yn_n,yn
                 let ms: Vec<(usize, i32, &fv_mind_lab::people::chains::Chains)> = v.folk.iter().filter_map(|p| p.s5().and_then(|s| s.chains.as_deref()).map(|c| (p.i, p.m.temperament.reactivity, c))).collect();
                 if !ms.is_empty() {
                     let mut tl = String::new();
-                    for (i, _, c) in &ms { for d in 0..NEEDS { if c.tod_full.dn[d] > 0 { tl.push_str(&format!("{seed},{mode},{i},{}\n", tod_row(&c.tod_full, d))); } } }
+                    for (i, _, c) in &ms { for d in 0..NEEDS { if let Some(st) = c.study.as_ref() { if st.tod_full.dn[d] > 0 { tl.push_str(&format!("{seed},{mode},{i},{}\n", tod_row(&st.tod_full, d))); } } } }
                     todf.lock().unwrap().write_all(tl.as_bytes()).unwrap();
                     let (cl, ml) = fv_mind_lab::people::chains::csv_rows(seed, &mode, &ms);
                     chainsf.lock().unwrap().write_all(cl.as_bytes()).unwrap();

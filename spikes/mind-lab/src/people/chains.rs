@@ -129,19 +129,28 @@ pub struct ChainStats {
     pub eps: u64, pub dropped: u64, pub units: u64, pub max_day_bytes: usize, pub day_bytes_sum: u64, pub days: u64,
     /// Per pattern kind: choices whose context matched; of them, good.
     pub ctx: [u64; 5], pub ctx_good: [u64; 5],
-    /// Good repeats per (pattern kind, target, who) per month (for windows in a year): (key, month, good).
-    pub months: Vec<((u8, i32, i32), u16, u32)>,
     /// The generic key's recurrence: choices whose key had already come up at least 4 times before.
     pub generic_rep5: u64,
+    /// (Review finding 3) walks towards someone's last-seen place: (towards, pairs) for people on
+    /// the mind and out of sight, and for people not on the mind and out of sight.
+    pub toward_in: u64, pub pairs_in: u64, pub toward_out: u64, pub pairs_out: u64,
+}
+/// The habit studies' counters (measures only: never hashed, never read by a mind), kept apart
+/// from the mind's own record (R4 S2): a run may hold them outside its minds, or not at all.
+/// They grow without bound, so in a long run they were the largest thing a mind held.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Study {
+    /// Good repeats per (pattern kind, target, who) per month (for windows in a year): (key, month, good).
+    pub months: Vec<((u8, i32, i32), u16, u32)>,
     /// (Review finding 2) exact counts, never capped, for the null model: per key, (choices, good).
     /// Keys: (pattern, target, who) in its context, for patterns 0–4; (T_ALL, target, −1) every
     /// choice of the target and how many met any need; (T_ATE / T_SLEPT / T_DRANK, target, −1)
     /// choices of the target that ate / slept / drank, in any context; (T_KEY, −1, generic key)
     /// choices with that context key; (T_N, −1, −1) choices tallied for patterns 1–4.
     pub full: std::collections::BTreeMap<(u8, i32, i32), (u32, u32)>,
-    /// (Review finding 3) walks towards someone's last-seen place: (towards, pairs) for people on
-    /// the mind and out of sight, and for people not on the mind and out of sight.
-    pub toward_in: u64, pub pairs_in: u64, pub toward_out: u64, pub pairs_out: u64,
+    /// S3's tallies by need and part of day, for the null models with rhythms on and off
+    /// (`grow::Grow`, uncapped).
+    pub tod_full: super::grow::Grow,
 }
 pub const T_ALL: u8 = 9;
 pub const T_ATE: u8 = 10;
@@ -175,7 +184,44 @@ pub fn binom_tail(n: u32, k: u32, p: f64) -> f64 {
     sum.min(1.0)
 }
 
-impl ChainStats {
+impl Study {
+    fn month(&mut self, p: u8, target: i32, who: i32, good: bool, night: u32) {
+        if good {
+            let month = (night / 30) as u16;
+            match self.months.iter_mut().find(|m| m.0 == (p, target, who) && m.1 == month) { Some(m) => m.2 += 1, None => self.months.push(((p, target, who), month, 1)) }
+        }
+    }
+    /// A night's choices into the counters (`s2`: S2's table was tallied, so its months are kept).
+    pub fn absorb(&mut self, done: &[Ep], night: u32, s2: bool) {
+        for e in done.iter().filter(|_| s2) {
+            let gk = Chains::generic_key(&e.ctx);
+            self.month(P_GENERIC, e.target, gk, e.good(), night);
+            if e.kind == 4 || e.target < 0 { continue; }
+            if e.drives[D_HUNGER] as i32 >= DRIVE_AT { self.month(P_FED, e.target, -1, e.ate, night); }
+            for &j in &e.absent { self.month(P_WHERE, e.target, j as i32, e.saw.contains(&j), night); }
+            if [D_EVENING, D_NIGHT, D_FATIGUE].iter().any(|&d| e.drives[d] as i32 >= DRIVE_AT) { self.month(P_HOME, e.target, -1, e.slept, night); }
+            if e.drives[D_THIRST] as i32 >= DRIVE_AT && !e.from_water && e.target != e.from { self.month(P_WATER, e.target, -1, e.drank, night); }
+        }
+        let f = &mut self.full;
+        let mut add = |k: (u8, i32, i32), good: bool| { let v = f.entry(k).or_insert((0, 0)); v.0 += 1; v.1 += good as u32; };
+        for e in done {
+            let gk = Chains::generic_key(&e.ctx);
+            add((P_GENERIC, e.target, gk), e.good());
+            add((T_ALL, e.target, -1), e.good());
+            add((T_KEY, -1, gk), false);
+            if e.kind == 4 || e.target < 0 { continue; }
+            add((T_N, -1, -1), false);
+            if e.ate { add((T_ATE, e.target, -1), true); }
+            if e.slept { add((T_SLEPT, e.target, -1), true); }
+            if e.drank { add((T_DRANK, e.target, -1), true); }
+            if e.drives[D_HUNGER] as i32 >= DRIVE_AT { add((P_FED, e.target, -1), e.ate); add((P_FED, -1, -1), false); }
+            for &j in &e.absent { add((P_WHERE, e.target, j as i32), e.saw.contains(&j)); }
+            if !e.absent.is_empty() { add((P_WHERE, -1, -1), false); }
+            if [D_EVENING, D_NIGHT, D_FATIGUE].iter().any(|&d| e.drives[d] as i32 >= DRIVE_AT) { add((P_HOME, e.target, -1), e.slept); add((P_HOME, -1, -1), false); }
+            if e.drives[D_THIRST] as i32 >= DRIVE_AT && !e.from_water && e.target != e.from { add((P_WATER, e.target, -1), e.drank); add((P_WATER, -1, -1), false); }
+        }
+        for e in done { if e.kind != 4 && e.target >= 0 { self.tod_full.tally(e, u32::MAX); } }
+    }
     fn get(&self, k: (u8, i32, i32)) -> (u32, u32) { self.full.get(&k).copied().unwrap_or((0, 0)) }
     /// The recurrence of pattern `p` (1–4, or 0 generic) in this mind, against the null.
     pub fn recur(&self, p: u8) -> Recur {
@@ -220,9 +266,14 @@ pub struct Chains {
     pub rbody: [i32; 3], pub ext_on: bool,
     /// Habits S3: the grower's tallies (`grow`), with growing on.
     pub grow: Option<Box<super::grow::Grow>>,
-    /// (Measures only, never hashed) S3's tallies by need and part of day, for the null models
-    /// with rhythms on and off (`grow::Grow`, uncapped).
-    pub tod_full: super::grow::Grow,
+    /// The habit studies' counters (`Study`), when this mind holds them (as every mind did).
+    /// `None`: held outside the mind (`out` carries each night's choices there), or not kept.
+    pub study: Option<Box<Study>>,
+    /// With `study` held outside: each night's choices, (night, S2's table tallied, choices),
+    /// until the run takes them (after every tick, so never at a save).
+    pub out: Vec<(u32, bool, Vec<Ep>)>,
+    /// The run holds this mind's study outside it (else, with no `study`, none is kept).
+    pub held_out: bool,
 }
 impl Hash for Chains {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -232,9 +283,9 @@ impl Hash for Chains {
     }
 }
 impl Chains {
-    pub fn new() -> Chains { Chains { body: (-1, -1), rbody: [-1; 3], ..Chains::default() } }
+    pub fn new() -> Chains { Chains { body: (-1, -1), rbody: [-1; 3], study: Some(Box::default()), ..Chains::default() } }
     pub fn bytes(&self) -> usize { self.grow.as_ref().map_or(0, |g| g.bytes()) + self.cur.as_ref().map_or(0, |e| e.bytes()) + self.done.iter().map(|e| e.bytes()).sum::<usize>() + self.back.iter().map(|b| 4 * b.len()).sum::<usize>() + self.table.len() * 21 + 8 }
-    fn generic_key(ctx: &[u32]) -> i32 {
+    pub fn generic_key(ctx: &[u32]) -> i32 {
         let mut t: Vec<u32> = ctx.iter().take(3).copied().collect();
         t.sort_unstable();
         let mut h = StateHasher::new(0xc4a1);
@@ -254,10 +305,7 @@ impl Chains {
                 self.table.push(Tally { p, target, who, n: 1, good: good as u32, first: night, last: night });
             }
         }
-        if good {
-            let month = (night / 30) as u16;
-            match self.stats.months.iter_mut().find(|m| m.0 == (p, target, who) && m.1 == month) { Some(m) => m.2 += 1, None => self.stats.months.push(((p, target, who), month, 1)) }
-        }
+        let _ = (good, night);
     }
     /// Sleep: tally the day's choices, then clear the day's record.
     pub fn night(&mut self, night: u32) {
@@ -278,27 +326,8 @@ impl Chains {
             if [D_EVENING, D_NIGHT, D_FATIGUE].iter().any(|&d| e.drives[d] as i32 >= DRIVE_AT) { self.stats.ctx[3] += 1; self.stats.ctx_good[3] += e.slept as u64; self.bump(P_HOME, e.target, -1, e.slept, night); }
             if e.drives[D_THIRST] as i32 >= DRIVE_AT && !e.from_water && e.target != e.from { self.stats.ctx[4] += 1; self.stats.ctx_good[4] += e.drank as u64; self.bump(P_WATER, e.target, -1, e.drank, night); }
         }
-        // (Measures only) exact counts for the null model.
-        let f = &mut self.stats.full;
-        let mut add = |k: (u8, i32, i32), good: bool| { let v = f.entry(k).or_insert((0, 0)); v.0 += 1; v.1 += good as u32; };
-        for e in &done {
-            let gk = Self::generic_key(&e.ctx);
-            add((P_GENERIC, e.target, gk), e.good());
-            add((T_ALL, e.target, -1), e.good());
-            add((T_KEY, -1, gk), false);
-            if e.kind == 4 || e.target < 0 { continue; }
-            add((T_N, -1, -1), false);
-            if e.ate { add((T_ATE, e.target, -1), true); }
-            if e.slept { add((T_SLEPT, e.target, -1), true); }
-            if e.drank { add((T_DRANK, e.target, -1), true); }
-            if e.drives[D_HUNGER] as i32 >= DRIVE_AT { add((P_FED, e.target, -1), e.ate); add((P_FED, -1, -1), false); }
-            for &j in &e.absent { add((P_WHERE, e.target, j as i32), e.saw.contains(&j)); }
-            if !e.absent.is_empty() { add((P_WHERE, -1, -1), false); }
-            if [D_EVENING, D_NIGHT, D_FATIGUE].iter().any(|&d| e.drives[d] as i32 >= DRIVE_AT) { add((P_HOME, e.target, -1), e.slept); add((P_HOME, -1, -1), false); }
-            if e.drives[D_THIRST] as i32 >= DRIVE_AT && !e.from_water && e.target != e.from { add((P_WATER, e.target, -1), e.drank); add((P_WATER, -1, -1), false); }
-        }
-        // Habits S3: the tallies by need and part of day (measures; and the grower's own, if on).
-        for e in &done { if e.kind != 4 && e.target >= 0 { self.tod_full.tally(e, u32::MAX); } }
+        // (Measures only) the studies' counters, in the mind or outside it.
+        match self.study.as_mut() { Some(st) => st.absorb(&done, night, s2), None => if self.held_out { self.out.push((night, s2, done.clone())); } }
         if let Some(g) = self.grow.as_mut() { for e in &done { if e.kind != 4 && e.target >= 0 { g.tally(e, super::grow::CAP); } } }
         self.back.clear();
         self.body = (-1, -1);
@@ -420,9 +449,12 @@ pub fn csv_rows(seed: u64, mode: &str, minds: &[(usize, i32, &Chains)]) -> (Stri
     let (mut cl, mut ml) = (String::new(), String::new());
     for (pk, pname) in P_NAMES.iter().enumerate() {
         let pk = pk as u8;
-        let rs: Vec<Recur> = minds.iter().map(|m| m.2.stats.recur(pk)).collect();
+        fn st<'a>(c: &'a Chains, none: &'a Study) -> &'a Study { c.study.as_deref().unwrap_or(none) }
+        let none = Study::default();
+        let st = |c| st(c, &none);
+        let rs: Vec<Recur> = minds.iter().map(|m| st(m.2).recur(pk)).collect();
         for ((i, r, c), x) in minds.iter().zip(&rs) {
-            let bm = c.stats.months.iter().filter(|m| (m.0).0 == pk).map(|m| m.2).max().unwrap_or(0);
+            let bm = st(c).months.iter().filter(|m| (m.0).0 == pk).map(|m| m.2).max().unwrap_or(0);
             ml.push_str(&format!("{seed},{mode},{i},{r},{pname},{},{},{},{:.4},{:.2},{:.4},{},{:.3},{bm}\n", x.good_in, x.n_in, x.good_all, x.share, x.expected, x.p, x.targets, x.top_share));
         }
         let med = |mut v: Vec<f64>| { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v.get(v.len() / 2).copied().unwrap_or(0.0) };

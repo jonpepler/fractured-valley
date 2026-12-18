@@ -3,7 +3,7 @@
 //! small `status.json`. The same rules as `long::harness` (kill-safe writes, refused checkpoints
 //! named, a directory holding another run refused).
 
-use super::save::{load, save};
+use super::save::load_owned;
 use super::sim::{Sim, Spec};
 use crate::long::harness::{checkpoints, write_atomic, MONTH};
 use std::fs;
@@ -56,7 +56,7 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
     let mut refused = vec![];
     let mut start: Option<(u32, Sim, Vec<i64>)> = None;
     for (day, path) in checkpoints(&o.dir) {
-        match fs::read(&path).map_err(|e| e.to_string()).and_then(|b| load(&b).map_err(|e| e.0)) {
+        match fs::read(&path).map_err(|e| e.to_string()).and_then(|b| load_owned(b).map_err(|e| e.0)) {
             Ok(l) if l.sim.spec == spec && l.sim.day() == day => { start = Some((day, l.sim, l.extra)); break; }
             Ok(_) => refused.push((day, "another run's checkpoint, or the wrong day".to_string())),
             Err(e) => refused.push((day, e)),
@@ -90,8 +90,7 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
         day += 1;
         if day % o.every == 0 || day == spec.days {
             let l = live(&s);
-            let b = save(&mut s, &[l.meals as i64, l.drinks as i64, day as i64]);
-            write_atomic(&o.dir.join(ck_name(day)), &b).map_err(|e| format!("checkpoint at day {day}: {e}"))?;
+            let blen = super::save::save_file(&mut s, &[l.meals as i64, l.drinks as i64, day as i64], &o.dir.join(ck_name(day))).map_err(|e| format!("checkpoint at day {day}: {e}"))?;
             for (_, old) in checkpoints(&o.dir).into_iter().skip(o.keep.max(1)) { let _ = fs::remove_file(old); }
             last_ck = Some((day, s.state_hash()));
             status(&s, day, last_ck, month0);
@@ -99,7 +98,7 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
             let mem = |k: &str| fs::read_to_string("/proc/self/status").ok().and_then(|t| t.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|x| x.parse::<u64>().ok())).unwrap_or(0);
             let path = o.dir.join("months.csv");
             let head = if path.exists() { "" } else { "day,alive,wall_s,process_cpu_s,threads,rss_kb,peak_rss_kb,checkpoint_bytes,started_at_day\n" };
-            let line = format!("{head}{day},{},{:.1},{:.1},{},{},{},{},{}\n", l.alive, t0.elapsed().as_secs_f64(), super::sim::process_cpu_ns() as f64 / 1e9, o.threads, mem("VmRSS:"), mem("VmHWM:"), b.len(), day0);
+            let line = format!("{head}{day},{},{:.1},{:.1},{},{},{},{},{}\n", l.alive, t0.elapsed().as_secs_f64(), super::sim::process_cpu_ns() as f64 / 1e9, o.threads, mem("VmRSS:"), mem("VmHWM:"), blen, day0);
             if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) { use std::io::Write; let _ = f.write_all(line.as_bytes()); }
             month0 = (l.meals, l.drinks, day);
         } else { status(&s, day, last_ck, month0); }

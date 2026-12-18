@@ -14,7 +14,7 @@ use fv_mind_lab::think::Form;
 use std::time::Instant;
 
 fn own(p: &Person) -> usize { p.m.store.bytes().own }
-fn links(p: &Person) -> usize { p.m.store.ov.added.len() }
+fn links(p: &Person) -> usize { p.m.store.ov.added_len() }
 
 #[test]
 fn what_teaching_costs_a_mind() {
@@ -24,7 +24,7 @@ fn what_teaching_costs_a_mind() {
         let (b0, l0, n0) = (own(&v.folk[BRYN]), links(&v.folk[BRYN]), v.folk[BRYN].m.store.len());
         v.run(3);
         let b = &v.folk[BRYN];
-        let src = b.m.store.ov.added.iter().filter(|a| a.ty == lt::SOURCE).count();
+        let src = b.m.store.ov.added_vec().iter().filter(|a| a.ty == lt::SOURCE).count();
         let note = v.w.notes.first().map(|n| std::mem::size_of::<Note>() + n.content.refs.len() * std::mem::size_of::<Ref>() + n.content.drawn.len() * std::mem::size_of::<Drawn>()).unwrap_or(0);
         let drawn = v.w.notes.first().map(|n| n.content.drawn.len()).unwrap_or(0);
         println!("{name:10}: +{} B in Bryn's own mind ({} nodes, {} links, of which {src} source links at 16 B each); the told record (people layer) {} B; the note itself in the world {note} B ({drawn} drawn landmarks)",
@@ -54,7 +54,7 @@ fn year(fade: bool) -> (Vec<(u32, usize, usize, usize)>, usize) {
         }
         p.m.sleep();
         if day % 30 == 29 || day == 364 {
-            let src = p.m.store.ov.added.iter().filter(|a| a.ty == lt::SOURCE).count();
+            let src = p.m.store.ov.added_vec().iter().filter(|a| a.ty == lt::SOURCE).count();
             out.push((day + 1, src, links(&p), own(&p)));
         }
     }

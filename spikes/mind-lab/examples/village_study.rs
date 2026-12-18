@@ -80,7 +80,7 @@ fn main() {
                         let wo = (0..n).filter(|&j| j != i).map(|j| p.warmth(j) as i64).sum::<i64>() / (n as i64 - 1);
                         let to = (0..n).filter(|&j| j != i).map(|j| p.trust(j) as i64).sum::<i64>() / (n as i64 - 1);
                         let wi = v.folk.iter().filter(|q| q.i != i).map(|q| q.warmth(i) as i64).sum::<i64>() / (n as i64 - 1);
-                        let sl = p.m.store.ov.added.iter().filter(|l| l.ty == lt::SOURCE).count();
+                        let sl = p.m.store.ov.added_vec().iter().filter(|l| l.ty == lt::SOURCE).count();
                         writeln!(pf, "{seed},{mode},{i},{},{},{},{},{pl},{wa},{bu},{},{},{},{},{},{},{},{bf},{bc},{wo},{to},{wi},{},{},{},{},{sl}",
                             p.m.temperament.reactivity, p.m.temperament.aggression, p.traits.honesty, p.traits.helpful,
                             rec.at[i].iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","), rec.walked[i], rec.said[i].iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","),
