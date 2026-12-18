@@ -831,7 +831,17 @@ pub struct World {
     /// `shore4`, within a tick only (never saved or hashed): bodies standing within reach of the
     /// nearest place of the lake they were sent to.
     pub at_shore: Vec<bool>,
+    /// A measure (`sim::Walks`; never saved, hashed or read by the world): when on, each tick's
+    /// walking per body, as `step` leaves it (`WalkTick`).
+    pub walk_log: Option<Vec<WalkTick>>,
 }
+
+/// One body's walking in one tick (a measure only): metres walked on its own legs (the sub-steps'
+/// sum, as the body's energy is billed for), what it walked for (`key`: the handle of the thing
+/// walked to or used, 0 for a walk on a bearing, 1 for a flight, 2 for anything else), and whether
+/// that was water (a drink, or a walk to a lake, stream, spring, well or water store).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WalkTick { pub m: i64, pub key: u64, pub water: bool }
 
 pub const BUCKET: i32 = 8;
 
@@ -914,7 +924,7 @@ impl World {
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), fetched_now: vec![], at_shore: vec![] }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), fetched_now: vec![], at_shore: vec![], walk_log: None }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -1834,6 +1844,8 @@ impl World {
                 self.burn_sub(i);
             }
         }
+        // (A measure, when on: the tick's walking and what it was for, before the acts are used.)
+        if let Some(mut log) = self.walk_log.take() { self.log_walks(&mut log, &walked); self.walk_log = Some(log); }
         // Acts that use something, at the tick's end.
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.use_act(i); } }
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.body_tick(i, walked[i]); } }
@@ -2096,6 +2108,22 @@ impl World {
         let (nx, ny) = ((bx as i64 + sx) as i32, (by as i64 + sy) as i32);
         if self.terrain.water[self.terrain.patch_of(nx, ny)] == 2 { self.x11.shore_failed += 1; return self.walk_failed(i); }
         self.moved_to(i, bx, by, nx, ny)
+    }
+    /// `walk_log`: each body's walking this tick (read only; a measure).
+    fn log_walks(&self, log: &mut Vec<WalkTick>, walked: &[i64]) {
+        log.clear();
+        log.extend(walked.iter().zip(&self.bodies).map(|(&m, b)| {
+            if m <= 0 { return WalkTick::default(); }
+            let (key, water) = match b.act {
+                Act::Drink(h) => (h.0, true),
+                Act::WalkTo(h) => (h.0, matches!(self.resolve(h), Some(Target::Place(k)) if self.places[k].what.water())),
+                Act::Eat(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => (h.0, false),
+                Act::Walk { .. } => (0, false),
+                Act::Flee { .. } => (1, false),
+                _ => (2, false),
+            };
+            WalkTick { m, key, water }
+        }));
     }
     /// A walk that can't go on: its outcome is a failure, and the body stays.
     fn walk_failed(&mut self, i: usize) -> i64 {

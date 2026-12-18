@@ -267,7 +267,11 @@ cargo run --release --example wild_months -- RUN_DIR                          # 
 ```
 
 `long_run --world wild` also appends a line a checkpoint to `months.csv` in the run directory
-(alive, wall and process CPU seconds, threads, memory, checkpoint size).
+(alive, wall and process CPU seconds, threads, memory, checkpoint size), and, unless `nostudy`,
+one to `walks.csv`: metres walked a person-day since the last checkpoint (mean, median, 90th and
+99th percentiles) and walks to water (`wild::walks`, a measure held by the run like `Sim::study`:
+never hashed, never in a checkpoint, counted afresh from the one a run resumes from). `status.json`
+shows the same so far (`walked`), and `wild_gen` prints it as a monthly table.
 
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:

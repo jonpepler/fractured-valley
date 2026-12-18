@@ -488,7 +488,39 @@ fn harness_resumes_in_a_fresh_process() {
     let again = out(&["--dir", &format!("{d}/b"), "--every", "1"]);
     assert!(again.contains("resumed_from Some(2)"), "{again}");
     assert_eq!(h(&again), h(&unbroken));
+    // The distance walked (`walks.csv`, a line a checkpoint): not in the checkpoints, so counted
+    // afresh from the one resumed; its person-days, cut at checkpoints, are the unbroken run's.
+    let walks = |r: &str| std::fs::read_to_string(format!("{d}/{r}/walks.csv")).unwrap().lines().skip(1).map(|l| { let v: Vec<String> = l.split(',').map(|x| x.to_string()).collect(); (v[0].clone(), v[2..8].join(",")) }).collect::<Vec<_>>();
+    let (wa, wb) = (walks("a"), walks("b"));
+    assert_eq!(wa.len(), 3, "{wa:?}");
+    for r in &wb { assert!(wa.contains(r), "{r:?} not in {wa:?}"); }
+    assert!(status.contains("\"walked\": {\"person_days\""), "{status}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn walking_is_counted_and_changes_nothing() {
+    // The counter (`Sim::walks`) is a measure: a run without it has the same hashes and the same
+    // checkpoint files.
+    let mut a = small(MODE);
+    let mut b = small(MODE);
+    b.walks = None; b.w.walk_log = None;
+    assert!(small(&format!("{MODE}+nostudy")).walks.is_none());
+    let order: Vec<usize> = (0..a.people()).collect();
+    for _ in 0..(fv_mind_lab::wild::world::DAY_S / TICK) as usize {
+        a.step(1, &order); b.step(1, &order);
+        assert_eq!(a.state_hash(), b.state_hash());
+    }
+    assert_eq!(save(&mut a, &[1]), save(&mut b, &[1]));
+    let w = a.walks.as_mut().unwrap().take();
+    let alive = a.w.bodies.iter().filter(|x| x.alive).count() as u64;
+    println!("a day: {}", w.line());
+    assert_eq!(w.person_days, alive, "{w:?}");
+    assert!(w.mean > 0.0 && w.p50 <= w.p90 && w.p90 <= w.p99 && w.p99 <= w.max && w.walks > 0, "{w:?}");
+    assert!(w.water <= w.walks && w.water_m <= w.walks_m, "{w:?}");
+    // A new stretch starts empty.
+    let none = a.walks.as_mut().unwrap().take();
+    assert_eq!(none.person_days, 0);
 }
 
 #[test]

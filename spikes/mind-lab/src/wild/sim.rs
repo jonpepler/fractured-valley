@@ -288,7 +288,9 @@ impl Hash for Measures {
 /// Wall-clock costs (never saved or hashed), nanoseconds; and the minds' CPU time (on one thread
 /// only, where it can be read: `thread_cpu_ns`), which a loaded machine doesn't inflate as much.
 #[derive(Clone, Debug, Default)]
-pub struct Cost { pub feeds: u64, pub minds: u64, pub world: u64, pub measures: u64, pub ticks: u64, pub minds_cpu: u64 }
+pub struct Cost { pub feeds: u64, pub minds: u64, pub world: u64, pub measures: u64, pub ticks: u64, pub minds_cpu: u64,
+    /// The distance-walked counter's share of `measures` (`Sim::walks`).
+    pub walks: u64 }
 
 /// CPU time this thread has run (ns), from the C library's per-thread clock on Linux; 0 elsewhere.
 /// (A measure only: never saved, hashed or read by the run.)
@@ -350,6 +352,9 @@ pub struct Sim {
     /// The habit studies' counters, one per slot, held outside the minds (R4 S2; see
     /// `studies_out`). Never hashed; saved inside each mind's record, where they always were.
     pub study: Vec<Option<Box<crate::people::chains::Study>>>,
+    /// Distance walked per person-day, and walks to water (`walks::Walks`): a measure held by the
+    /// run, as `study` is; never saved, hashed or read by a mind. `None` with `nostudy`.
+    pub walks: Option<Box<super::walks::Walks>>,
 }
 
 /// Note 16 (a measure, never read by a mind): per village, living villagers' ticks in the evening
@@ -703,8 +708,9 @@ impl Sim {
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
-let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), warm_places: (vec![], 0), measure_full: false, study: vec![] };
+let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], walks: None };
         sim.studies_out();
+        if !sim.setup.nostudy { sim.walks = Some(Box::default()); sim.w.walk_log = Some(vec![]); }
         sim
     }
 
@@ -785,6 +791,7 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.sw.births { self.people_rules(); }
         let t3 = std::time::Instant::now();
         self.take_studies();
+        if let Some(wk) = self.walks.as_mut() { let t = std::time::Instant::now(); wk.tick(&self.w); self.cost.walks += t.elapsed().as_nanos() as u64; }
         self.measure(&fs);
         if self.setup.sw.hstats { self.hunger_stats(); }
         if self.setup.uses16() { self.evening_stats(); }

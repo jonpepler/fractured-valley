@@ -1,6 +1,7 @@
 //! `long_run` for the stand-in world (`long_run --world wild`): a run in its own directory, a
 //! checkpoint every in-game month (`ck-DDDDDD.bin`), resumed from the latest one that loads, and a
-//! small `status.json`. The same rules as `long::harness` (kill-safe writes, refused checkpoints
+//! small `status.json`; unless `nostudy`, `walks.csv` too (the distance walked a person-day, a
+//! line a checkpoint). The same rules as `long::harness` (kill-safe writes, refused checkpoints
 //! named, a directory holding another run refused).
 
 use super::save::load_owned;
@@ -77,8 +78,10 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
         let pd = ((day - month0.2).max(1) * l.alive.max(1)) as f64;
         let ck = last_ck.map_or("null".to_string(), |(d, h)| format!("{{\"day\": {d}, \"hash\": \"{h:#018x}\"}}"));
         let rf: Vec<String> = refused.iter().map(|(d, e)| format!("{{\"day\": {d}, \"why\": \"{}\"}}", e.replace('"', "'"))).collect();
+        // (The distance walked since the last checkpoint, when counted: `walks`.)
+        let walked = s.walks.as_ref().map_or(String::new(), |w| format!(", \"walked\": {}", w.summary().json()));
         let gen = if s.setup.sw.births { format!("  \"births\": {}, \"old_age\": {}, \"births_blocked\": {}, \"slots\": {},\n", l.births, l.deaths[5], s.w.ext3.blocked, s.folk.len()) } else { String::new() };
-        let txt = format!("{{\n  \"world\": \"wild\", \"mode\": \"{}\", \"seed\": {}, \"days\": {},\n  \"day\": {day}, \"date\": \"year {}, month {} ({} days done)\", \"done\": {},\n  \"hash\": \"{:#018x}\",\n  \"last_checkpoint\": {ck},\n  \"resumed_from\": {},\n  \"refused\": [{}],\n  \"game_days_per_hour\": {:.1}, \"hours_left\": {:.1},\n  \"people\": {}, \"alive\": {}, \"deaths\": {{\"cold\": {}, \"hunger\": {}, \"thirst\": {}, \"fire\": {}, \"predator\": {}}},\n{gen}  \"meals\": {}, \"drinks\": {}, \"warm_hours\": {}, \"thinks\": {}, \"trips\": {}, \"strangers_met\": {}, \"flights\": {},\n  \"since_last_checkpoint\": {{\"meals_per_person_day\": {:.2}, \"drinks_per_person_day\": {:.2}}}\n}}\n",
+        let txt = format!("{{\n  \"world\": \"wild\", \"mode\": \"{}\", \"seed\": {}, \"days\": {},\n  \"day\": {day}, \"date\": \"year {}, month {} ({} days done)\", \"done\": {},\n  \"hash\": \"{:#018x}\",\n  \"last_checkpoint\": {ck},\n  \"resumed_from\": {},\n  \"refused\": [{}],\n  \"game_days_per_hour\": {:.1}, \"hours_left\": {:.1},\n  \"people\": {}, \"alive\": {}, \"deaths\": {{\"cold\": {}, \"hunger\": {}, \"thirst\": {}, \"fire\": {}, \"predator\": {}}},\n{gen}  \"meals\": {}, \"drinks\": {}, \"warm_hours\": {}, \"thinks\": {}, \"trips\": {}, \"strangers_met\": {}, \"flights\": {},\n  \"since_last_checkpoint\": {{\"meals_per_person_day\": {:.2}, \"drinks_per_person_day\": {:.2}{walked}}}\n}}\n",
             spec.mode, spec.seed, spec.days, day / 360 + 1, day % 360 / MONTH + 1, day, day >= spec.days, s.state_hash(), resumed_from.map_or("null".to_string(), |d| d.to_string()), rf.join(", "), rate, eta,
             l.people, l.alive, l.deaths[0], l.deaths[1], l.deaths[2], l.deaths[3], l.deaths[4], l.meals, l.drinks, l.warm_hours, l.thinks, l.trips, l.strangers, l.flights,
             (l.meals - month0.0) as f64 / pd, (l.drinks - month0.1) as f64 / pd);
@@ -100,6 +103,14 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
             let head = if path.exists() { "" } else { "day,alive,wall_s,process_cpu_s,threads,rss_kb,peak_rss_kb,checkpoint_bytes,started_at_day\n" };
             let line = format!("{head}{day},{},{:.1},{:.1},{},{},{},{},{}\n", l.alive, t0.elapsed().as_secs_f64(), super::sim::process_cpu_ns() as f64 / 1e9, o.threads, mem("VmRSS:"), mem("VmHWM:"), blen, day0);
             if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) { use std::io::Write; let _ = f.write_all(line.as_bytes()); }
+            // (`walks.csv`: the distance walked a person-day, and walks to water, since the last
+            // checkpoint, when counted; a measure, never read back.)
+            if let Some(w) = s.walks.as_mut() {
+                let path = o.dir.join("walks.csv");
+                let head = if path.exists() { String::new() } else { format!("day,from_day,{}\n", super::walks::WalkSum::CSV_HEAD) };
+                let line = format!("{head}{day},{},{}\n", month0.2, w.take().csv());
+                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) { use std::io::Write; let _ = f.write_all(line.as_bytes()); }
+            }
             month0 = (l.meals, l.drinks, day);
         } else { status(&s, day, last_ck, month0); }
     }

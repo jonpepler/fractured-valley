@@ -12,6 +12,7 @@
 //! - `sim`: building a world and its people, stepping both, measures, the state hash.
 //! - `save`, `harness`: checkpoints of a stand-in run, resumed exactly (damaged files refused),
 //!   and `long_run --world wild`.
+//! - `walks`: distance walked per person-day and walks to water (a measure held by the run).
 //!
 //! Nothing here is used by any earlier stage; every earlier pin is untouched.
 
@@ -23,4 +24,5 @@ pub mod save;
 pub mod sense;
 pub mod sim;
 pub mod terrain;
+pub mod walks;
 pub mod world;
