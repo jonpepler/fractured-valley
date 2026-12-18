@@ -169,6 +169,20 @@ fn face(ma: I, mb: I, ha: I, hb: I, qa: I, qb: I, w: I) -> Flux {
     if (!isneg(fm)) { return Flux(fm, mul_div(fm, ha, ma), mul_div(fm, qa, ma)); }
     return Flux(fm, mul_div(fm, hb, mb), mul_div(fm, qb, mb));
 }
+// log2(x) in 1/1024ths for 2^11 <= x < 2^42 (lib.rs log2_fx)
+fn log2_fx(x: I) -> I {
+    let k = 63u - clz64(x);
+    let r = sub(x, shl64(c_(1), k));
+    let s = k - 10u; // 1..31 here
+    let lo = (r.x >> s) | (r.y << (32u - s));
+    return add(c_(i32(k) * 1024), I(lo, r.y >> s));
+}
+// a layer's emissivity: dry + a per doubling of (vapour + Q0) above Q0 (lib.rs eps_vapour)
+fn eps_vapour(dry: I, q: I, a: i32, cap: I) -> I {
+    let d = sub(log2_fx(add(q, c_(Q0))), log2_fx(c_(Q0)));
+    return mn(add(dry, div(mul(c_(a), d), c_(1024))), cap);
+}
+
 fn emit(t_mk: I, eps: I) -> I {
     let t = div(t_mk, c_(100));
     let t2 = mul(t, t);
@@ -260,8 +274,8 @@ fn cell(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sun = add3(a1, a2, a_s);
 
     // infrared
-    let eps1 = mn(add(c_(EPS1), div(q, c_(20000))), c_(960));
-    let eps2 = mn(add(c_(EPS2), div(q, c_(25000))), c_(900));
+    let eps1 = eps_vapour(c_(EPS1), q, EPS_A1, c_(960));
+    let eps2 = eps_vapour(c_(EPS2), q, EPS_A2, c_(900));
     let up0 = emit(ts, c_(1000));
     let e1 = emit(t1, eps1);
     let e2 = emit(t2, eps2);

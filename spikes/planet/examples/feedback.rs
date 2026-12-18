@@ -44,8 +44,8 @@ fn rad(f: &Fixed, q: i64, cloud: i64, t1: i64, t2: i64, ts: i64, ts_alb: i64, ic
     let at_ground = sun_top - md(sun_top, cloud, 1000) - a1 - a2;
     let albedo = if land { ALB_LAND + (ALB_SNOW - ALB_LAND) * (273_000 - ts_alb).clamp(0, 5_000) / 5_000 } else if ice { ALB_ICE } else { ALB_SEA };
     let sun = a1 + a2 + at_ground * (1000 - albedo) / 1000;
-    let eps1 = (EPS1 + q / 20_000).min(960);
-    let eps2 = (EPS2 + q / 25_000).min(900);
+    let eps1 = eps_vapour(EPS1, q, EPS_A1, 960);
+    let eps2 = eps_vapour(EPS2, q, EPS_A2, 900);
     let up0 = emit(ts, 1000, dt);
     let e1 = emit(t1, eps1, dt);
     let e2 = emit(t2, eps2, dt);

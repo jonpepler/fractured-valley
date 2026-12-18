@@ -536,14 +536,42 @@ pub fn emit(t_mk: i64, eps: i64, dt: i64) -> i64 {
     md(md(t2, t2 * 567 * dt, 100_000_000_000_000), eps, 1000)
 }
 
-pub const EPS1: i64 = 520;
+/// The lower layer's emissivity in dry air (permille). It rises with the
+/// column's vapour, see [`eps_vapour`].
+pub const EPS1: i64 = 600;
+/// How each layer's emissivity rises with the column's vapour (WO18b):
+/// `a` permille per doubling of (vapour + Q0), as a real vapour greenhouse
+/// rises with the log of the vapour path once its bands saturate. The
+/// straight line before it (1 per 20 000 units below, 1 per 25 000 above)
+/// made the vapour feedback about twice Earth's, +2.8 to +3.9 W/m²/K, which
+/// cancelled nearly all of the Planck cooling and let the climate drift.
+/// This gives about +1.8 to +2.0 at both levels.
+pub const Q0: i64 = 2_500_000; // 5 kg/m²
+pub const EPS_A1: i64 = 160;
+pub const EPS_A2: i64 = 128;
+/// log2(x) in 1/1024ths, for x ≥ 1024: the top bit's position, plus a
+/// straight line between powers of two (exact at each power, at most 0.088
+/// below the true log2 in between).
+#[inline(always)]
+pub fn log2_fx(x: i64) -> i64 {
+    let k = 63 - x.leading_zeros() as i64;
+    1024 * k + ((x - (1 << k)) >> (k - 10))
+}
+/// A layer's emissivity (permille): `dry` plus `a` per doubling of
+/// (vapour + Q0) above Q0, capped at `cap`.
+#[inline(always)]
+pub fn eps_vapour(dry: i64, q: i64, a: i64, cap: i64) -> i64 {
+    (dry + a * (log2_fx(q + Q0) - log2_fx(Q0)) / 1024).min(cap)
+}
 /// Cloud reflection (permille): [`Fixed::cloud0`] below 50 % humidity, plus
 /// up to CLOUD1 at saturation. The floor depends on the level. At 26 km the
 /// resolved storms and convection dry the lower layer between them, so the
 /// same humidity rule gives thinner cloud (+9.3 W/m² net, still warming,
 /// in WO18's first gate year). The finer level takes a higher floor to
-/// keep the 105 km level's energy balance. 105 km is unchanged.
-pub const CLOUD0: i64 = 60;
+/// keep the 105 km level's energy balance. WO18b lowered the 105 km floor
+/// from 60 when it set the dry emissivities for the 26 km balance (the levels
+/// hold their vapour differently, about 30 permille of emissivity apart).
+pub const CLOUD0: i64 = 45;
 pub const CLOUD0_FINE: i64 = 95;
 pub fn cloud0(r: i64) -> i64 { if r >= 4 { CLOUD0_FINE } else { CLOUD0 } }
 pub const CLOUD1: i64 = 300;
@@ -559,8 +587,9 @@ pub const ALB_SEA: i64 = 60;
 pub fn rh_pm(f: &Fixed, q: i64, m1: i64, t1: i64) -> i64 { md(q, 1000, md(qs_at(&f.qs, t1) * 4 / 3, m1, 19_620).max(1)) }
 /// The upper layer's emissivity: EPS2 in dry air, rising with the column's
 /// vapour to 0.9 (the water-vapour greenhouse aloft: the moist tropics trap
-/// more infrared than the dry poles). WO17 had a fixed 0.52.
-pub const EPS2: i64 = 300;
+/// more infrared than the dry poles). WO17 had a fixed 0.52; WO18b made the
+/// rise logarithmic, see [`eps_vapour`].
+pub const EPS2: i64 = 380;
 pub const OCEAN_K: i64 = 10; // W/m²/K between neighbouring sea cells (ocean heat transport)
 pub const KSH: i64 = 6; // W/m²/K base sensible-heat coefficient
 pub const TAU_C: i64 = 10_800; // convective relaxation (3 h)
@@ -685,8 +714,8 @@ pub fn cell(f: &Fixed, s: &State, d: &Diag, u1: &[i64], v1: &[i64], u2: &[i64], 
     let sun = a1 + a2 + a_s;
 
     // infrared: grey two-layer, the lower layer's emissivity rising with vapour
-    let eps1 = (EPS1 + q / 20_000).min(960);
-    let eps2 = (EPS2 + q / 25_000).min(900);
+    let eps1 = eps_vapour(EPS1, q, EPS_A1, 960);
+    let eps2 = eps_vapour(EPS2, q, EPS_A2, 900);
     let up0 = emit(ts, 1000, dt);
     let e1 = emit(t1, eps1, dt);
     let e2 = emit(t2, eps2, dt);

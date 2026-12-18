@@ -37,10 +37,10 @@ fn main() {
         let ground = top * (1.0 - cloud as f64 / 1000.0 - 0.20);
         let alb = (ALB_LAND + (ALB_SNOW - ALB_LAND) * (273_000 - ts).clamp(0, 5_000) / 5_000) as f64 / 1000.0;
         let sun = ground * (1.0 - alb);
-        let eps1 = (EPS1 + q / 20_000).min(960);
+        let eps1 = eps_vapour(EPS1, q, EPS_A1, 960);
         let up0 = emit(ts, 1000, f.dt) as f64 / dt;
         let e1 = emit(t1, eps1, f.dt) as f64 / dt;
-        let e2 = emit(t2, (EPS2 + q / 25_000).min(900), f.dt) as f64 / dt;
+        let e2 = emit(t2, eps_vapour(EPS2, q, EPS_A2, 900), f.dt) as f64 / dt;
         let dn = e2 * (1.0 - eps1 as f64 / 1000.0) + e1;
         let ta = t1 + 6_500 * (2_800 - f.zs[c]) / 1000;
         let i = c % n;
