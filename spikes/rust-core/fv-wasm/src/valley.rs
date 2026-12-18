@@ -181,9 +181,11 @@ pub struct Valley {
     /// How fine the view draws ([`DETAIL_10CM`], [`DETAIL_40CM`]).
     pub detail: u8,
     /// Each box brick's level when last drawn (`UNKNOWN` before its column
-    /// is worked through), and (40 cm) its looks (8 blocks, x fastest).
+    /// is worked through), and (40 cm) its looks (8 blocks, x fastest),
+    /// worked out from its cells when first needed (so a brick's drawing
+    /// never waits on its neighbours' columns, and is drawn once).
     level: Vec<u8>,
-    looks: Vec<[Look; 8]>,
+    looks: RefCell<Vec<Option<[Look; 8]>>>,
     /// Per column: the first and last box layers that may hold anything but
     /// uniform stone (below) or air (above); the top of everything solid in
     /// the box (cells).
@@ -204,6 +206,9 @@ pub struct Valley {
     /// holds (made when first wanted).
     src: Vec<u8>,
     slot: Vec<u32>,
+    /// Bricks that were ever resident (generated cells, but maybe edited:
+    /// burnt).
+    was_res: Vec<bool>,
     codes: RefCell<Vec<Option<Box<[Code; BRICK_CELLS]>>>>,
     /// Each brick's drawn cells or blocks (only bricks that draw any).
     drawn: HashMap<u32, Vec<Drawn>>,
@@ -224,6 +229,8 @@ pub struct Valley {
     /// The last view's ms: bringing the drawing up to date, the refined
     /// cells, the haze.
     pub took_ms: [f64; 3],
+    /// Bricks drawn so far (one drawn twice counts twice): wasted work shows.
+    pub draws: u64,
 }
 
 /// A valley box about `metres` across (x and y; whole bricks), centred on
@@ -312,10 +319,10 @@ impl Valley {
             if z < first { SRC_STONE } else if z > last { SRC_AIR } else { SRC_GEN }
         }).collect();
         Valley {
-            nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: vec![[Look::default(); 8]; bricks], span, top,
+            nb, detail: DETAIL_10CM, level: vec![UNKNOWN; bricks], looks: RefCell::new(vec![None; bricks]), span, top,
             todo: (0..(nb[0] * nb[1]) as u32).collect(), focus, sorted_for: [i32::MIN; 2], resident: Vec::new(), sig: HashMap::new(),
-            src, slot: vec![u32::MAX; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
-            light: QuietLight::of(&sky), sky, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3],
+            src, slot: vec![u32::MAX; bricks], was_res: vec![false; bricks], codes: RefCell::new(vec![None; bricks]), drawn: HashMap::new(), dirty: BTreeSet::new(), changed: BTreeSet::new(), reset: true,
+            light: QuietLight::of(&sky), sky, pending: Vec::new(), water, budget_ms: 12.0, took_ms: [0.0; 3], draws: 0,
         }
     }
 
@@ -328,6 +335,7 @@ impl Valley {
         for k in &w.index.keys {
             let b = v.bi(k.map(|c| c as usize));
             v.src[b] = SRC_RES;
+            v.was_res[b] = true;
             v.slot[b] = w.index.slot(*k).expect("resident") as u32;
         }
         v
@@ -343,9 +351,9 @@ impl Valley {
         let detail = if detail >= DETAIL_40CM { DETAIL_40CM } else { DETAIL_10CM };
         if detail == self.detail { return }
         let fresh = Valley::empty(self.nb, std::mem::take(&mut self.span), self.top, self.focus, self.water, self.sky);
-        let (pending, budget, src, slot, resident) = (std::mem::take(&mut self.pending), self.budget_ms, std::mem::take(&mut self.src), std::mem::take(&mut self.slot), std::mem::take(&mut self.resident));
+        let (pending, budget, src, slot, was_res, resident) = (std::mem::take(&mut self.pending), self.budget_ms, std::mem::take(&mut self.src), std::mem::take(&mut self.slot), std::mem::take(&mut self.was_res), std::mem::take(&mut self.resident));
         // Where cells come from carries over (the world hasn't changed).
-        *self = Valley { detail, pending, budget_ms: budget, src, slot, resident, ..fresh };
+        *self = Valley { detail, pending, budget_ms: budget, src, slot, was_res, resident, ..fresh };
     }
 
     /// A brick's level now, from the world.
@@ -423,6 +431,35 @@ impl Valley {
         let mut t = 1.0f32;
         loop {
             if c[2] >= self.top || c[0] < 0 || c[1] < 0 || c[0] >= wx || c[1] >= wy { return t }
+            // An all-air brick: on through it without looking at its cells
+            // (the same cells, in the same order).
+            let bb = [c[0] / B as i64, c[1] / B as i64, c[2] / B as i64];
+            if self.src[self.bi(bb.map(|v| v as usize))] == SRC_AIR {
+                loop {
+                    let a = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
+                    c[a] += step[a];
+                    next[a] += inv[a];
+                    if c[a].div_euclid(B as i64) != bb[a] { break }
+                }
+                continue;
+            }
+            // A generated brick: its codes, read straight while in it.
+            let bi = self.bi(bb.map(|v| v as usize));
+            if self.src[bi] == SRC_GEN {
+                self.code(sim, c[0], c[1], c[2]);
+                let codes = self.codes.borrow();
+                let here = codes[bi].as_ref().expect("cached");
+                loop {
+                    let k = here[(((c[2] % B as i64) * B as i64 + c[1] % B as i64) * B as i64 + c[0] % B as i64) as usize];
+                    if opaque(k) { return 0.0 }
+                    if porous(k) { t *= porous_through(k & 0x7f); if t < 0.002 { return 0.0 } }
+                    let a = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
+                    c[a] += step[a];
+                    next[a] += inv[a];
+                    if c[a].div_euclid(B as i64) != bb[a] { break }
+                }
+                continue;
+            }
             let k = self.code(sim, c[0], c[1], c[2]);
             if opaque(k) { return 0.0 }
             if porous(k) { t *= porous_through(k & 0x7f); if t < 0.002 { return 0.0 } }
@@ -475,25 +512,36 @@ impl Valley {
             let k = [x as i32, y as i32, z as i32];
             let b = self.bi([x, y, z]);
             self.level[b] = Self::level_now(sim, k);
-            // At 10 cm a brick's drawing reads only cells, whatever has been
-            // worked through: just its own. At 40 cm the blocks round it
-            // read its looks.
-            if self.detail == DETAIL_40CM { self.looks[b] = self.looks_of(sim, k); self.touch(b) } else { self.dirty.insert(b as u32); }
+            // A brick's drawing reads cells (10 cm) or looks (40 cm, worked
+            // out when first read), whatever has been worked through: just
+            // its own. (A resident brick may have changed since a neighbour
+            // read its looks: if so, round it too.)
+            if self.detail == DETAIL_40CM && self.src[b] == SRC_RES {
+                let fresh = self.looks_of(sim, k);
+                let old = self.looks.borrow_mut()[b].replace(fresh);
+                if old.is_some_and(|o| o != fresh) { self.touch(b) }
+            }
+            self.dirty.insert(b as u32);
         }
     }
 
-    /// The look of 40 cm block (x, y, z) of the box (`None`: its column
-    /// isn't worked through yet).
-    fn block(&self, x: usize, y: usize, z: usize) -> Option<Look> {
-        let b = self.bi([x / 2, y / 2, z / 2]);
-        if self.level[b] == UNKNOWN { return None }
-        Some(self.looks[b][(x & 1) | (y & 1) << 1 | (z & 1) << 2])
+    /// Brick `b`'s looks (worked out now if not yet).
+    fn looks_at(&self, sim: &Sim, b: usize) -> [Look; 8] {
+        if let Some(l) = self.looks.borrow()[b] { return l }
+        let l = self.looks_of(sim, self.key(b).map(|v| v as i32));
+        self.looks.borrow_mut()[b] = Some(l);
+        l
+    }
+
+    /// The look of 40 cm block (x, y, z) of the box.
+    fn block(&self, sim: &Sim, x: usize, y: usize, z: usize) -> Look {
+        self.looks_at(sim, self.bi([x / 2, y / 2, z / 2]))[(x & 1) | (y & 1) << 1 | (z & 1) << 2]
     }
 
     /// Brick `b`'s drawing, at the view's detail.
     fn draw_brick(&self, sim: &Sim, b: usize) -> Vec<Drawn> {
         if self.level[b] == UNKNOWN { return Vec::new() }
-        if self.detail == DETAIL_40CM { self.draw_blocks(b) } else { self.draw_cells(sim, b) }
+        if self.detail == DETAIL_40CM { self.draw_blocks(sim, b) } else { self.draw_cells(sim, b) }
     }
 
     /// Brick `b`'s 10 cm cells that show (not air, a side or the top open),
@@ -503,8 +551,38 @@ impl Valley {
         let k = self.key(b);
         let ki = k.map(|v| v as i32);
         if sim.world.index.slot(ki).is_none() && self.uniform(ki) == Some(0) { return Vec::new() }
+        // Stone with stone on every side a face of it could open toward
+        // (inside the box): nothing shows.
+        if sim.world.index.slot(ki).is_none() && self.uniform(ki) == Some(STONE) {
+            let n = self.nb.map(|v| v as i64);
+            let buried = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1)].iter().all(|&(dx, dy, dz)| {
+                let (x, y, z) = (k[0] as i64 + dx, k[1] as i64 + dy, k[2] as i64 + dz);
+                x >= 0 && y >= 0 && x < n[0] && y < n[1] && z < n[2] && self.src[self.bi([x as usize, y as usize, z as usize])] == SRC_STONE
+            });
+            if buried { return Vec::new() }
+        }
         let o = k.map(|v| (v * B) as i64);
         let subs = &sim.world.subs;
+        let b_ = self.bi(k);
+        if self.src[b_] == SRC_GEN && !self.was_res[b_] {
+            // As generated, never edited: its codes say all (a generated
+            // cell is whole: not charred, nothing gone).
+            self.code(sim, o[0], o[1], o[2]);
+            let codes: Box<[Code; BRICK_CELLS]> = self.codes.borrow()[b_].clone().expect("cached");
+            #[cfg(debug_assertions)]
+            self.with_cells(sim, ki, |cells| for l in 0..BRICK_CELLS {
+                let c = cells(l);
+                debug_assert_eq!(code_of(&c, subs), codes[l]);
+                if solid(codes[l]) { debug_assert_eq!(char_left(&c, subs), (0, 255), "a generated cell is whole") }
+            });
+            let mut out = Vec::new();
+            for (l, &me) in codes.iter().enumerate() {
+                if !solid(me) { continue }
+                let (x, y, z) = (o[0] + (l % B) as i64, o[1] + (l / B % B) as i64, o[2] + (l / (B * B)) as i64);
+                if let Some(d) = self.draw_cell(sim, x, y, z, me, (0, 255)) { out.push(Drawn { l: l as u16, ..d }) }
+            }
+            return out;
+        }
         self.with_cells(sim, ki, |cells| {
             let mut out = Vec::new();
             for l in 0..BRICK_CELLS {
@@ -512,7 +590,7 @@ impl Valley {
                 let cell = cells(l);
                 let me = code_of(&cell, subs);
                 if !solid(me) { continue }
-                if let Some(d) = self.draw_cell(sim, x, y, z, me, &cell) { out.push(Drawn { l: l as u16, ..d }) }
+                if let Some(d) = self.draw_cell(sim, x, y, z, me, char_left(&cell, subs)) { out.push(Drawn { l: l as u16, ..d }) }
             }
             out
         })
@@ -520,7 +598,7 @@ impl Valley {
 
     /// Box cell (x, y, z), solid or porous (code `me`), drawn: `None` if
     /// no side or top is open.
-    fn draw_cell(&self, sim: &Sim, x: i64, y: i64, z: i64, me: Code, cell: &Cell) -> Option<Drawn> {
+    fn draw_cell(&self, sim: &Sim, x: i64, y: i64, z: i64, me: Code, (char, left): (u8, u8)) -> Option<Drawn> {
         let at = |dx: i64, dy: i64, dz: i64| self.code(sim, x + dx, y + dy, z + dz);
         let mut faces = open_faces(&|a, b, c| self.code(sim, a, b, c), x, y, z);
         if faces == 0 { return None }
@@ -538,7 +616,6 @@ impl Valley {
         }
         let (light, sky) = self.light_at(sim, x, y, z, faces, me);
         if sky >= 0.999 { faces |= SKY }
-        let (char, left) = char_left(cell, &sim.world.subs);
         Some(Drawn { l: 0, faces, substance: me & 0x7f, char, left, light: light.map(light_q), water: (water_mm * 10.0).min(65535.0) as u16 })
     }
 
@@ -560,20 +637,19 @@ impl Valley {
 
     /// Brick `b`'s 40 cm blocks that show (not air, an open side or top:
     /// beside air or a tuft, or the box's side or top), lit as quiet land.
-    fn draw_blocks(&self, b: usize) -> Vec<Drawn> {
+    fn draw_blocks(&self, sim: &Sim, b: usize) -> Vec<Drawn> {
         let g = [self.nb[0] * 2, self.nb[1] * 2, self.nb[2] * 2];
         let look = |x: i64, y: i64, z: i64| -> Option<Look> {
             if z < 0 { return Some(Look { kind: SOLID, substance: STONE }) }
             if x < 0 || y < 0 || x >= g[0] as i64 || y >= g[1] as i64 || z >= g[2] as i64 { return Some(Look::default()) }
-            self.block(x as usize, y as usize, z as usize)
+            Some(self.block(sim, x as usize, y as usize, z as usize))
         };
-        // A block not worked through yet counts as closed (it's drawn again
-        // once it is).
         let open = |x: i64, y: i64, z: i64| look(x, y, z).is_some_and(|l| l.kind != SOLID);
         let k = self.key(b);
         let mut out = Vec::new();
+        let looks = self.looks_at(sim, b);
         for q in 0..8usize {
-            let lk = self.looks[b][q];
+            let lk = looks[q];
             if lk.kind == AIR { continue }
             let (x, y, z) = ((k[0] * 2 + (q & 1)) as i64, (k[1] * 2 + (q >> 1 & 1)) as i64, (k[2] * 2 + (q >> 2)) as i64);
             let mut faces = 0u16;
@@ -612,6 +688,9 @@ impl Valley {
     }
 
     /// Bricks at each level: (10 cm, 40 cm resident, not resident).
+    /// Bricks in the box, and bricks drawn so far.
+    pub fn fill_counts(&self) -> (usize, u64) { (self.level.len(), self.draws) }
+
     pub fn counts(&self, sim: &Sim) -> (usize, usize, usize) {
         let w = &sim.world;
         let fine_n = w.index.keys.iter().filter(|k| fine(sim, **k)).count();
@@ -656,7 +735,7 @@ impl Valley {
             if level == self.level[b] && !sig_changed { continue }
             self.level[b] = level;
             self.codes.borrow_mut()[b] = None;
-            if self.detail == DETAIL_40CM { self.looks[b] = self.looks_of(sim, k) }
+            self.looks.borrow_mut()[b] = None;
             self.touch(b);
         }
         self.work_for(sim, self.budget_ms);
@@ -672,6 +751,7 @@ impl Valley {
         for (k, &b) in w.index.keys.iter().zip(&now) {
             self.src[b as usize] = SRC_RES;
             self.slot[b as usize] = w.index.slot(*k).expect("resident") as u32;
+            self.was_res[b as usize] = true;
         }
         now
     }
@@ -701,6 +781,7 @@ impl Valley {
     }
 
     fn redraw(&mut self, sim: &Sim, b: u32) {
+        self.draws += 1;
         let d = self.draw_brick(sim, b as usize);
         let old = self.drawn.get(&b);
         if old.map_or(d.is_empty(), |o| *o == d) { return }
@@ -872,10 +953,10 @@ impl Valley {
         v.detail = self.detail;
         v.src = self.src.clone();
         v.slot = self.slot.clone();
+        v.was_res = self.was_res.clone();
         for b in 0..v.level.len() {
             let k = v.key(b).map(|x| x as i32);
             v.level[b] = Self::level_now(sim, k);
-            if v.detail == DETAIL_40CM { v.looks[b] = v.looks_of(sim, k) }
         }
         (0..v.level.len()).flat_map(|b| v.draw_brick(sim, b).into_iter().map(move |d| (b as u32, d))).collect()
     }
@@ -1053,3 +1134,4 @@ pub fn seam_check(metres: u32, ticks: u64) -> Vec<(String, usize, f64, f64)> {
     }}}
     rows.into_iter().map(|(k, (n, s, q))| (k, n, s / n as f64, q / n as f64)).collect()
 }
+

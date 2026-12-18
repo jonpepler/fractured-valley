@@ -182,6 +182,8 @@ impl Sandbox {
         Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
+    /// The valley's bricks, and bricks drawn so far (see [`crate::valley::Valley::fill_counts`]).
+    pub fn fill_counts(&self) -> (usize, u64) { self.valley.as_ref().map_or((0, 0), |v| v.fill_counts()) }
 
     /// A tool's edit: on the valley, a `Put` aimed at a brick that isn't at
     /// 10 cm is sent now (fv-core refuses it and refines the brick) and
