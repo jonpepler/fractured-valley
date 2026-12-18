@@ -53,6 +53,6 @@ fi
 
 echo "== pages"
 cp public/* dist/
-npx esbuild src/determinism.ts src/threads.ts src/threads-worker.ts src/peers.ts src/speed.ts src/speed-worker.ts src/sandbox.ts src/sandbox-worker.ts \
+npx esbuild src/determinism.ts src/threads.ts src/threads-worker.ts src/memory.ts src/memory-worker.ts src/peers.ts src/speed.ts src/speed-worker.ts src/sandbox.ts src/sandbox-worker.ts \
   --bundle --format=esm --splitting --target=es2022 --outdir=dist/js --log-level=warning
 echo "built $WEB/dist"
