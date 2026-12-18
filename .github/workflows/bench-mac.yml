@@ -1,0 +1,41 @@
+# A ready-to-run fire speed test for Apple silicon Macs (fv-gpu's
+# examples/bench: CPU 1 / 4 / all threads against the GPU through Metal).
+# Run by hand from the Actions tab ("Run workflow"); the build is the
+# artifact fv-bench-macos-arm64 (see spikes/rust-core/fv-gpu/BENCH.md).
+# By hand only: macOS minutes cost ~10x Linux on a private repo.
+name: bench-mac
+
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+      - name: Build the bench
+        working-directory: spikes/rust-core
+        env:
+          FV_COMMIT: ${{ github.sha }}
+        run: cargo build --release -p fv-gpu --features phase-timing --example bench
+      - name: Check it starts (CPU only, a few ticks)
+        working-directory: spikes/rust-core
+        run: SIZES=48 BOX_WARM=2 BOX_TICKS=2 GPU=0 VALLEY=0 ./target/release/examples/bench
+      - name: Pack (a tarball keeps it executable)
+        run: |
+          mkdir out
+          cp spikes/rust-core/target/release/examples/bench out/fv-bench
+          cp spikes/rust-core/fv-gpu/BENCH.md out/
+          tar -czf fv-bench-macos-arm64.tar.gz -C out fv-bench BENCH.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fv-bench-macos-arm64
+          path: fv-bench-macos-arm64.tar.gz
