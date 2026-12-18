@@ -354,6 +354,13 @@ fn compare_ticks_with(scene: fn() -> Sim, ticks: u64, rounds: u32) -> u32 {
 #[test]
 fn a_tick_whose_flame_reach_overruns_is_run_again_exactly() { compare_ticks_with(burning_campfire, 30, 1); }
 
+/// As above while the wind ramps up (`Flow::tick_wind`): a tick run again
+/// moves the ramp one step, as the CPU does, not two.
+#[test]
+fn a_tick_run_again_while_the_wind_rises_ramps_it_once() {
+    compare_ticks_with(|| { let mut sim = burning_campfire(); sim.flow.wind_now = Some([0, 0]); sim.flow.wind_mean = [3_000, 0]; sim }, 30, 1);
+}
+
 #[test]
 fn a_campfire_burns_the_same_with_one_submit_a_tick() { compare_ticks(burning_campfire, 60); }
 

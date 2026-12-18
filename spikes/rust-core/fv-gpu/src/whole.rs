@@ -120,6 +120,8 @@ impl GpuTick {
         let fl = tb + tw;
         let fg = fl + 5 * nb;
         self.pool.prepare_agg_tick(w, flow, start, &edited);
+        // The wind as it was (see `PoolDiffusion::tick`).
+        let wind = (flow.wind, flow.wind_now);
         let (items, out) = self.pool.tick_items(w, flow, max_steps, start, fl);
         self.rad.write_params(w, mask, Some(out));
         let mut back = Vec::new();
@@ -186,6 +188,7 @@ impl GpuTick {
                 let raw = self.pool.read_words(self.backup_words());
                 self.unpack_cells(w, &raw, 0);
             }
+            (flow.wind, flow.wind_now) = wind;
             self.pool.diffuse(w, flow);
             self.pool.flow_step(w, flow);
             let steps = fv_core::transport::advect_steps(w, flow, max_steps);

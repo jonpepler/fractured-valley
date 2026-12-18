@@ -1096,6 +1096,10 @@ impl PoolDiffusion {
         let fl = tb + self.slots * 8 * 16 + 1;
         let edited = w.sleep.take_edited();
         self.prepare_agg_tick(w, flow, 0, &edited);
+        // The wind as it was: `tick_items` moves it on a tick (the ramp, the
+        // gust), and a tick run again diffuses in last tick's wind and
+        // moves it from here, once, as the CPU does.
+        let wind = (flow.wind, flow.wind_now);
         let (mut items, out) = self.tick_items(w, flow, max_steps, 0, fl);
         // Read back: the state, the solid group, the tallies, the flow, then each fill's last flag.
         items.push(Item::Copy(Buf::State, out as usize * self.copy_words, Buf::Read, 0, self.copy_words));
@@ -1113,6 +1117,7 @@ impl PoolDiffusion {
         if data[fg..fg + 4].iter().any(|&f| f != 0) || self.agg_stale(&data[fg + 5..fg + 7]) {
             // A fill hadn't stood still, or the coarse correction was built
             // for other open cells: the tick again, phase by phase.
+            (flow.wind, flow.wind_now) = wind;
             self.diffuse(w, flow);
             self.flow_step(w, flow);
             let steps = fv_core::transport::advect_steps(w, flow, max_steps);
