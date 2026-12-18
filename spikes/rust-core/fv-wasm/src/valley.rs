@@ -149,6 +149,20 @@ impl QuietLight {
 
 /// How much light gets through a cell of porous `substance` (grass, leaves).
 fn porous_through(substance: u8) -> f32 { match substance { GRASS => 0.6, LEAVES => 0.78, _ => 0.7 } }
+/// How deep a sparse porous cell (half a cell's fuel, as a dry season's
+/// cured grass) is for light, in full cells: fit to the simulation (as a
+/// full cell, the view lit cured grass tops ×1.39; as half, the soil
+/// beside them ×1.29).
+const SPARSE_DEPTH: f32 = 0.6;
+/// What a porous cell's code lets through: its substance's, through
+/// [`SPARSE_DEPTH`] of it if sparse.
+fn through_of(k: Code) -> f32 { let t = porous_through(k & SUBSTANCE_BITS); if k & SPARSE_CODE != 0 { t.powf(SPARSE_DEPTH) } else { t } }
+/// The catch of a cell's code: [`catch_of`], and for a sparse porous cell
+/// the share of it that its depth takes.
+fn catch_code(k: Code) -> f32 {
+    let c = catch_of(k & SUBSTANCE_BITS, porous(k));
+    if porous(k) && k & SPARSE_CODE != 0 { let t = porous_through(k & SUBSTANCE_BITS); c * (1.0 - t.powf(SPARSE_DEPTH)) / (1.0 - t) } else { c }
+}
 /// How much of the light arriving a cell of `substance` catches (leaves
 /// fill a cell sparsely).
 fn catch_of(substance: u8, porous: bool) -> f32 { if porous && substance == LEAVES { 0.6 } else { 1.0 } }
@@ -157,10 +171,22 @@ fn catch_of(substance: u8, porous: bool) -> f32 { if porous && substance == LEAV
 /// fv-core's view has them).
 fn char_left(c: &Cell, subs: &[Substance]) -> (u8, u8) {
     let s = &subs[c.substance as usize];
-    let full_volatile = s.full_mass.0 * s.composition[VOLATILE] / 1000;
+    // Against the cell as it was whole (a sparse one, as cured grass, held less).
+    let whole = s.full_mass.0 * whole_permille(c, subs) / 1000;
+    let full_volatile = whole * s.composition[VOLATILE] / 1000;
     let char = if full_volatile > 0 { (255 - c.solid[VOLATILE].0 * 255 / full_volatile).clamp(0, 255) as u8 } else { 0 };
-    let left = if s.full_mass.0 > 0 { ((c.solid[VOLATILE].0 + c.solid[CHAR].0 + c.solid[MINERAL].0) * 255 / s.full_mass.0).clamp(0, 255) as u8 } else { 0 };
+    let left = if whole > 0 { ((c.solid[VOLATILE].0 + c.solid[CHAR].0 + c.solid[MINERAL].0) * 255 / whole).clamp(0, 255) as u8 } else { 0 };
     (char, left)
+}
+
+/// How much of a full cell of its substance a cell held when whole, per
+/// mille: its mineral (ash) against a full cell's, since burning leaves
+/// the mineral (1 000 for a substance without one).
+fn whole_permille(c: &Cell, subs: &[Substance]) -> i64 {
+    let s = &subs[c.substance as usize];
+    let full_mineral = s.full_mass.0 * s.composition[MINERAL] / 1000;
+    if full_mineral <= 0 { return 1000 }
+    (c.solid[MINERAL].0 * 1000 / full_mineral).clamp(1, 1000)
 }
 
 /// A cell's look in a byte: 0 air, else its substance, with bit 7 for
@@ -170,8 +196,14 @@ const POROUS_CODE: u8 = 0x80;
 const WATER_CODE: u8 = 0x7f;
 fn code_of(c: &Cell, subs: &[Substance]) -> Code {
     if c.substance == NONE || c.solid_mass().0 == 0 { return if c.open_water() { WATER_CODE } else { 0 } }
-    (c.substance & 0x7f) | if c.opaque(subs) { 0 } else { POROUS_CODE }
+    if c.opaque(subs) { return c.substance & SUBSTANCE_BITS }
+    // A porous cell that held under three quarters of a full cell's solid when whole is sparse.
+    let sparse = whole_permille(c, subs) < 750;
+    (c.substance & SUBSTANCE_BITS) | POROUS_CODE | if sparse { SPARSE_CODE } else { 0 }
 }
+/// A code's substance, and the bit marking a sparse porous cell.
+const SUBSTANCE_BITS: u8 = 0x3f;
+const SPARSE_CODE: u8 = 0x40;
 /// Where a brick's cells come from: uniform air or stone (outside its
 /// column's span, never resident), the generator, or the world.
 const SRC_AIR: u8 = 0;
@@ -257,8 +289,12 @@ pub struct Screen { pub centre: [i32; 3], pub turns: u8, pub half: [i32; 2] }
 
 /// A valley box about `metres` across (x and y; whole bricks), centred on
 /// the river at row 160, its full height span. Seed of the generator.
-pub fn build(metres: u32, seed: u64) -> (Sim, Valley) {
-    let g = Generator::new(seed, GenParams::default());
+pub fn build(metres: u32, seed: u64) -> (Sim, Valley) { build_in(metres, seed, GenParams::default().dryness) }
+
+/// [`build`] in a season `dryness` per mille dry (`gen::Params::dryness`:
+/// 1 000 the height of a dry season, the default; 0 a wet one).
+pub fn build_in(metres: u32, seed: u64, dryness: i64) -> (Sim, Valley) {
+    let g = Generator::new(seed, GenParams { dryness, ..GenParams::default() });
     let n = ((metres as usize * 10).div_ceil(B)).max(4) as i32;
     let (cx, cy) = ((g.params().valley_x / B as i64) as i32, 160 / B as i32);
     let (x0, y0) = (cx - n / 2, cy - n / 2);
@@ -547,7 +583,7 @@ impl Valley {
                 loop {
                     let k = here[(((c[2] % B as i64) * B as i64 + c[1] % B as i64) * B as i64 + c[0] % B as i64) as usize];
                     if opaque(k) { return 0.0 }
-                    if porous(k) { t *= porous_through(k & 0x7f); if t < 0.002 { return 0.0 } }
+                    if porous(k) { t *= through_of(k); if t < 0.002 { return 0.0 } }
                     let a = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
                     c[a] += step[a];
                     next[a] += inv[a];
@@ -557,7 +593,7 @@ impl Valley {
             }
             let k = self.code(sim, c[0], c[1], c[2]);
             if opaque(k) { return 0.0 }
-            if porous(k) { t *= porous_through(k & 0x7f); if t < 0.002 { return 0.0 } }
+            if porous(k) { t *= through_of(k); if t < 0.002 { return 0.0 } }
             let a = if next[0] < next[1] { if next[0] < next[2] { 0 } else { 2 } } else if next[1] < next[2] { 1 } else { 2 };
             c[a] += step[a];
             next[a] += inv[a];
@@ -704,7 +740,7 @@ impl Valley {
         }
         let (light, sky) = self.light_at(sim, x, y, z, faces, me);
         if sky >= 0.999 { faces |= SKY }
-        Some(Drawn { l: 0, faces, substance: me & 0x7f, char, left, light: light.map(light_q), water: (water_mm * 10.0).min(65535.0) as u16 })
+        Some(Drawn { l: 0, faces, substance: me & SUBSTANCE_BITS, char, left, light: light.map(light_q), water: (water_mm * 10.0).min(65535.0) as u16 })
     }
 
     /// The quiet light on box cell (x, y, z) with open `faces`, and how
@@ -720,7 +756,7 @@ impl Valley {
             for (n, cos) in sun_faces(d, faces) { sun += cos * self.through(sim, x, y, z, n, d) }
         }
         let sky = if faces & OPEN_PZ != 0 { self.through(sim, x, y, z, [0, 0, 1], [0.0, 0.0, 1.0]) } else { 0.0 };
-        (self.light.light(sun, 1.0, sky, catch_of(me & 0x7f, porous(me))), sky)
+        (self.light.light(sun, 1.0, sky, catch_code(me)), sky)
     }
 
     /// Brick `b`'s 40 cm blocks that show (not air, an open side or top:
@@ -1189,7 +1225,7 @@ pub fn light_check(metres: f64, ticks: usize) -> (Sim, Vec<LightRow>) {
         let d = v.light.to_sun;
         let sun = sun_faces(d, faces).iter().map(|(n, cos)| cos * v.through(&sim, x, y, z, *n, d)).sum::<f32>() / sun_cos(d, faces).max(1e-6);
         let bucket = |t: f32| if t >= 0.999 { "all" } else if t > 0.3 { "some" } else if t > 0.0 { "little" } else { "none" };
-        let name = w.subs[(me & 0x7f) as usize].name;
+        let name = w.subs[(me & SUBSTANCE_BITS) as usize].name;
         let key = format!("{name:7} top {} sun {:6} sky {:6}", if faces & OPEN_PZ != 0 { "open" } else { "shut" }, bucket(sun), bucket(sky));
         let e = rows.entry(key).or_insert((0, [0.0; 3], [0.0; 3]));
         e.0 += 1;
@@ -1225,7 +1261,7 @@ pub fn seam_check(metres: u32, ticks: u64) -> Vec<(String, usize, f64, f64)> {
         let faces = open_faces(&|a, b, c| v.code(&sim, a, b, c), gx, gy, gz);
         if faces & OPEN_PZ == 0 { continue }
         let q = v.light_at(&sim, gx, gy, gz, faces, me).0;
-        let e = rows.entry(sim.world.subs[(me & 0x7f) as usize].name.to_string()).or_insert((0, 0.0, 0.0));
+        let e = rows.entry(sim.world.subs[(me & SUBSTANCE_BITS) as usize].name.to_string()).or_insert((0, 0.0, 0.0));
         e.0 += 1;
         e.1 += c.light.iter().sum::<f32>() as f64;
         e.2 += q.iter().sum::<f32>() as f64;

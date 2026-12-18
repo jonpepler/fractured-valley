@@ -111,8 +111,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// The generated valley's fire on two levels with split windows (see the top).
 /// (Re-pinned for issue #36b, where the 40 cm level carries air in as many
 /// sub-steps as its fastest face needs and air may reach 7.6 m/s, giving
-/// 0x86e9_00eb_89ee_e7d8; and for issue #55, see `LANDED`.)
-const VALLEY_FIRE: u64 = 0x9b58_e14d_fbcb_6818;
+/// 0x86e9_00eb_89ee_e7d8; for issue #55, see `LANDED`, giving
+/// 0x9b58_e14d_fbcb_6818; and for the dry season's dead fuel, `gen::Params::dryness`:
+/// the grass lit here is now cured, a fifth of it living.)
+const VALLEY_FIRE: u64 = 0x861b_31a7_890a_026a;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

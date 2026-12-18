@@ -28,11 +28,17 @@ fn rw_old_saves_are_refused() {
     old.extend_from_slice(&tail);
     let m = message(std::panic::catch_unwind(|| Save::import(&old)));
     assert!(m.contains("FVG1") && m.contains("FVG2 only"), "{m}");
-    let mut short = b"FVG2".to_vec(); put(&mut short, seed); put(&mut short, (n - 1) as u64);
-    for w in &words[..n - 1] { put(&mut short, *w) }
+    // One word short is a save from before dead fuel: it reads as a world
+    // without it (`Params::dryness` −1). Two short is refused.
+    let mut short = b"FVG2".to_vec(); put(&mut short, seed); put(&mut short, (n - 2) as u64);
+    for w in &words[..n - 2] { put(&mut short, *w) }
     short.extend_from_slice(&tail);
     let m = message(std::panic::catch_unwind(|| Save::import(&short)));
     assert!(m.contains("parameters"), "{m}");
+    let live = Save { gen: Generator::new(3, Params { dryness: -1, ..Params::default() }), edits: Edits::new(), coarse: Coarse::new(16) };
+    let lb = live.export();
+    let mut i = 4; let _ = var(&lb, &mut i); assert_eq!(var(&lb, &mut i) as usize, n - 1, "a world without dead fuel saves as before it");
+    assert_eq!(Save::import(&lb).gen.params().dryness, -1);
     assert_eq!(Save::import(&b).hash(), s.hash());
 }
 

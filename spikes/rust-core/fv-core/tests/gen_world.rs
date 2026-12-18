@@ -851,7 +851,10 @@ fn a_burnt_refined_patch_has_one_background() {
     let (mut sim, _) = held_patch(&g, corner, size, f);
     sim.flow.wind_mean = [0, 0];
     let p = [f[0] - corner[0] as i64 * 8, f[1] - corner[1] as i64 * 8, f[2] - corner[2] as i64 * 8].map(|v| v as usize);
-    let fuel = |sim: &Sim| -> i64 { sim.world.cells.iter().map(|c| c.solid[VOLATILE].0 + c.solid[CHAR].0).sum() };
+    // The fuel in the cells resident at the start (more bricks come in as the
+    // fire spreads, each bringing its own fuel).
+    let held: Vec<[usize; 3]> = { let w = &sim.world; (0..w.nz).flat_map(|z| (0..w.ny).flat_map(move |y| (0..w.nx).map(move |x| [x, y, z]))).filter(|q| w.try_idx(q[0], q[1], q[2]).is_some_and(|i| { let c = &w.cells[i]; c.solid[VOLATILE].0 + c.solid[CHAR].0 > 0 })).collect() };
+    let fuel = |sim: &Sim| -> i64 { held.iter().map(|q| sim.world.try_idx(q[0], q[1], q[2]).map_or(0, |i| { let c = &sim.world.cells[i]; c.solid[VOLATILE].0 + c.solid[CHAR].0 })).sum() };
     let fuel0 = fuel(&sim);
     let mut seq = 0;
     for t in 0..60 { for dy in 0..4 { for dx in 0..4 {
@@ -913,7 +916,11 @@ fn a_burnt_refined_patch_has_one_background() {
 /// growing.
 #[test]
 fn quiet_kept_ground_keeps_the_coarse_air_near_its_background() {
-    let g = Generator::new(11, GenParams::default());
+    // Without dead fuel (the lead's ruling, 18 Dec): plants dry into air
+    // short of saturation with no equilibrium moisture, so a dry season's
+    // cured grass and litter cool the air over quiet ground by 459 mK here
+    // (a known gap: dead fuel should hold 8–15 % with the humidity).
+    let g = Generator::new(11, GenParams { dryness: -1, ..GenParams::default() });
     let (corner, size, sites) = patch_sites(&g);
     for (name, f) in sites {
         let (mut sim, _) = held_patch(&g, corner, size, f);
@@ -971,11 +978,13 @@ fn split_windows_are_exact_deterministic_and_saved() {
     assert_eq!(run(Order::Reverse, 0).0, a, "reverse brick order");
     assert_eq!(run(Order::Shuffled(9), 0).0, a, "shuffled brick order");
 
+    // Saved twice mid-split: at the first two ticks from 40 on with split windows.
     let mut s = valley_with(16, true, split(Order::Canonical), |_, _| Edits::new()).0;
+    let mut saves = 0;
     for t in 0..ticks {
         s.step();
-        if t == 49 || t == 54 {
-            assert!(s.levels.as_ref().unwrap().windows.len() > 1, "tick {t}: saved with split windows");
+        if t >= 40 && saves < 2 && s.levels.as_ref().unwrap().windows.len() > 1 {
+            saves += 1;
             let bytes = checkpoint::export(&s);
             let mut b = checkpoint::import(&bytes);
             assert_eq!(b.hash(), s.hash(), "tick {t}: imported");
@@ -989,6 +998,7 @@ fn split_windows_are_exact_deterministic_and_saved() {
             }
         }
     }
+    assert_eq!(saves, 2, "saved twice with split windows");
 }
 
 /// Split windows never meet at a plane a bond crosses (the structure check

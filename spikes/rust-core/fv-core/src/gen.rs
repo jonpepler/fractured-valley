@@ -107,6 +107,12 @@ pub struct Params {
     pub crown_radius: i64,
     /// Moisture per mille of the solid: grass, soil, living wood and leaves (as in `scene`).
     pub moisture: [i64; 4],
+    /// How dry the season is, per mille: 1 000 the height of a dry season,
+    /// 0 a wet one. It sets the dead fuel's moisture and how much of the
+    /// grass has cured ([`Params::dead_fuel`]); the weather may drive it
+    /// later. Negative: no dead fuel, every plant living (saves from before
+    /// it, which have no such word, read so).
+    pub dryness: i64,
 }
 
 impl Default for Params {
@@ -122,6 +128,7 @@ impl Default for Params {
             soil: (6, 12), soil_scale: 200,
             tree_grid: 80, tree_one_in: 12, trunk_height: 40, crown_radius: 15,
             moisture: [1_200, 150, 900, 1_400],
+            dryness: 1_000,
         }
     }
 }
@@ -135,13 +142,15 @@ impl Params {
         v.extend(self.moisture);
         v.extend([self.fall, self.river_flow, self.river_n_milli]);
         v.extend([self.lake_tile, self.tile_margin]);
+        // Written only when there is dead fuel, so a world without it saves as before.
+        if self.dryness >= 0 { v.push(self.dryness) }
         v
     }
-    /// How many words [`Params::to_words`] gives.
+    /// How many words [`Params::to_words`] gives (with dead fuel).
     fn words() -> usize { Params::default().to_words().len() }
 
     fn from_words(v: &[i64]) -> Params {
-        assert_eq!(v.len(), Params::words(), "a save's generator has {} parameters; this build's has {}", v.len(), Params::words());
+        assert!(v.len() == Params::words() || v.len() == Params::words() - 1, "a save's generator has {} parameters; this build's has {}", v.len(), Params::words());
         let mut i = 0;
         let mut n = || { i += 1; v[i - 1] };
         Params {
@@ -152,7 +161,22 @@ impl Params {
             tree_grid: n(), tree_one_in: n(), trunk_height: n(), crown_radius: n(),
             moisture: [n(), n(), n(), n()],
             fall: n(), river_flow: n(), river_n_milli: n(), lake_tile: n(), tile_margin: n(),
+            dryness: if v.len() == Params::words() { n() } else { -1 },
         }
+    }
+
+    /// The dead fuel's moisture (per mille of its solid) and the share of
+    /// the grass that has cured (per mille), from [`Params::dryness`]:
+    /// 80 ‰ and 800 ‰ at the height of a dry season, 400 ‰ and 200 ‰ in a
+    /// wet one. Dead fine fuel comes to equilibrium with the air within
+    /// hours: 5–10 % on a dry summer afternoon, over 30 % (above where litter
+    /// and cured grass stop carrying a fire, ~25–35 %) after rain (Rothermel
+    /// 1972; Anderson 1982). By late summer annual grassland is fully cured
+    /// and perennial pasture mostly so (Cheney & Sullivan 2008).
+    pub fn dead_fuel(&self) -> Option<(i64, i64)> {
+        if self.dryness < 0 { return None }
+        let d = self.dryness.min(1_000);
+        Some((400 - d * 320 / 1_000, 200 + d * 600 / 1_000))
     }
 }
 
@@ -537,14 +561,27 @@ const M_GRASS: u8 = 3;
 const M_WOOD: u8 = 4;
 const M_LEAVES: u8 = 5;
 const M_WATER: u8 = 6;
-const MATERIALS: usize = 7;
-const SUBSTANCE_OF: [u8; MATERIALS] = [NONE, STONE, SOIL, GRASS, WOOD, LEAVES, NONE];
+/// Dead fuel, at the dead fuel's moisture ([`Params::dead_fuel`]): cured
+/// grass (two cells tall, half a grass cell's fuel in each: 0.5 kg/m²);
+/// dead foliage and fine twigs in a crown and along its trunk below it
+/// (bonded as leaves are); leaf litter and fallen twigs two cells deep on
+/// the ground under a crown (0.6 kg/m²; loose: bonded to nothing).
+const M_GRASS_DEAD: u8 = 7;
+const M_LEAVES_DEAD: u8 = 8;
+const M_LITTER: u8 = 9;
+const MATERIALS: usize = 10;
+const SUBSTANCE_OF: [u8; MATERIALS] = [NONE, STONE, SOIL, GRASS, WOOD, LEAVES, NONE, GRASS, LEAVES, LEAVES];
+/// Of a crown's foliage, the share dead (per mille): the dead needles and
+/// twigs a living crown holds.
+const CROWN_DEAD: u64 = 150;
+
 
 // Salts for the generator's hashes, one per feature.
 const S_MEANDER: u64 = 0x6d65_616e;
 const S_OCTAVE: u64 = 0x6f63_7400;
 const S_SOIL: u64 = 0x736f_696c;
 const S_TREE: u64 = 0x7472_6565;
+const S_DEAD: u64 = 0x6465_6164;
 
 #[derive(Copy, Clone, Debug)]
 struct Tree { x: i64, y: i64, crown_z: i64 }
@@ -660,6 +697,12 @@ impl Generator {
             M_GRASS => Cell::solid_of(GRASS, 1000, mo[0], t, s),
             M_WOOD => Cell::solid_of(WOOD, 1000, mo[2], t, s),
             M_LEAVES => Cell::solid_of(LEAVES, 1000, mo[3], t, s),
+            M_GRASS_DEAD | M_LEAVES_DEAD | M_LITTER => {
+                let dead = self.params.dead_fuel().map_or(mo[0], |d| d.0);
+                // Cured grass stands two cells tall, half a grass cell's fuel in each.
+                let share = if m == M_GRASS_DEAD { 500 } else { 1000 };
+                Cell::solid_of(SUBSTANCE_OF[m as usize], share, dead, t, s)
+            }
             _ => Cell::puddle(CELL_MM, t, s),
         };
         self.quiet(&raw, z)
@@ -967,15 +1010,43 @@ impl Generator {
         if z <= h - soil { return M_STONE }
         if z <= h { return M_SOIL }
         let r = self.params.crown_radius;
+        let dead = self.params.dead_fuel();
+        let roll = |share: u64| hash(self.seed ^ S_DEAD, x as u64, y as u64, z as u64) % 1_000 < share;
         for t in trees {
             if (x == t.x || x == t.x + 1) && (y == t.y || y == t.y + 1) && z <= t.crown_z { return M_WOOD }
             let (dx, dy, dz) = (2 * (x - t.x) - 1, 2 * (y - t.y) - 1, 2 * (z - t.crown_z));
-            if z > h + 1 && dx * dx + dy * dy + dz * dz <= 4 * r * r { return M_LEAVES }
+            if z > h + 1 && dx * dx + dy * dy + dz * dz <= 4 * r * r { return if dead.is_some() && roll(CROWN_DEAD) { M_LEAVES_DEAD } else { M_LEAVES } }
+            // Dead lower branches round the trunk, from above the litter at
+            // the trunk's foot (and above the litter where they stand) to the
+            // crown, out of any water: every cell within one of the trunk,
+            // and half of those one further out but the corners, 0.6 kg a
+            // metre: the ladder a surface fire climbs. (On a slope an outer
+            // one may rest on litter, unbonded.)
+            let foot = t.crown_z - self.params.trunk_height;
+            if dead.is_some() && z > foot.max(h) + 2 && z > wet && z < t.crown_z - r {
+                let (ax, ay) = (dx.abs(), dy.abs());
+                if ax.max(ay) == 3 || (ax.max(ay) == 5 && ax.min(ay) <= 3 && roll(500)) { return M_LEAVES_DEAD }
+            }
         }
         if z <= wet { return M_WATER }
-        if z == h + 1 { return M_GRASS }
+        if z == h + 1 {
+            let Some((_, cured)) = dead else { return M_GRASS };
+            // Leaf litter on the ground under a crown; elsewhere grass, part cured.
+            if trees.iter().any(|t| { let (dx, dy) = (2 * (x - t.x) - 1, 2 * (y - t.y) - 1); dx * dx + dy * dy <= 4 * r * r }) { return M_LITTER }
+            return if roll(cured as u64) { M_GRASS_DEAD } else { M_GRASS };
+        }
+        // The upper half of a cured tuft, or of the litter under a crown.
+        if z == h + 2 && z - 1 > wet {
+            let Some((_, cured)) = dead else { return M_AIR };
+            if trees.iter().any(|t| { let (dx, dy) = (2 * (x - t.x) - 1, 2 * (y - t.y) - 1); dx * dx + dy * dy <= 4 * r * r }) { return M_LITTER }
+            if hash(self.seed ^ S_DEAD, x as u64, y as u64, (z - 1) as u64) % 1_000 < cured as u64 { return M_GRASS_DEAD }
+        }
         M_AIR
     }
+
+    /// How far above the ground (cells) the grass reaches: cured grass
+    /// stands two cells tall.
+    fn grass_top(&self) -> i64 { if self.params.dead_fuel().is_some() { 2 } else { 1 } }
 
     /// Brick layers (inclusive) that a brick column may hold anything but
     /// uniform stone or air in: below the first every brick is uniform
@@ -986,7 +1057,7 @@ impl Generator {
         // A layer is uniform stone when its top cell is sure to be stone
         // (see `brick`), and uniform air when it starts above everything.
         let first = (lo - self.params.soil.1 - (BI - 1)).div_euclid(BI) + 1;
-        let last = top.max(hi + 1).max(wet).div_euclid(BI);
+        let last = top.max(hi + self.grass_top()).max(wet).div_euclid(BI);
         (first as i32, last as i32)
     }
 
@@ -1022,7 +1093,7 @@ impl Generator {
         let trees = self.trees_near(x0, y0, x0 + BI, y0 + BI);
         let (lo, hi, top, wet) = self.patch_bounds(x0, y0, &trees);
         // Above everything: air.
-        if z0 > hi + 1 && z0 > wet && z0 > top { return GenBrick::Uniform(self.prototype(M_AIR, z0)) }
+        if z0 > hi + self.grass_top() && z0 > wet && z0 > top { return GenBrick::Uniform(self.prototype(M_AIR, z0)) }
         // Deep: stone, bonded on all three + faces (the cells beyond are stone or soil).
         if z0 + BI - 1 <= lo - self.params.soil.1 {
             let mut c = self.prototype(M_STONE, z0);
@@ -1058,10 +1129,10 @@ impl Generator {
             let m = mat[(z * P + y) * P + x];
             let mut c = protos[m as usize];
             let a = SUBSTANCE_OF[m as usize];
-            if a != NONE {
+            if a != NONE && m != M_LITTER {
                 for (n, bit) in [(mat[(z * P + y) * P + x + 1], BOND_X), (mat[(z * P + y + 1) * P + x], BOND_Y), (mat[((z + 1) * P + y) * P + x], BOND_Z)] {
                     let b = SUBSTANCE_OF[n as usize];
-                    if b != NONE && natural_bonds(a, b) { c.bonds |= bit }
+                    if b != NONE && n != M_LITTER && natural_bonds(a, b) { c.bonds |= bit }
                 }
             }
             cells[(z * B + y) * B + x] = c;

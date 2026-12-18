@@ -245,9 +245,14 @@ impl Sandbox {
 
     /// The generated valley (see [`crate::valley`]): about `metres`
     /// across, two levels, the generator's terrain, river and forest.
-    pub fn generated(metres: u32, seed: u32) -> Result<Sandbox, JsError> {
+    pub fn generated(metres: u32, seed: u32) -> Result<Sandbox, JsError> { Sandbox::generated_in(metres, seed, 1_000) }
+
+    /// [`Sandbox::generated`] in a season `dryness` per mille dry: 1 000
+    /// the height of a dry season (dead grass, litter and twigs at 8 %
+    /// moisture), 0 a wet one (40 %: they don't carry a fire).
+    pub fn generated_in(metres: u32, seed: u32, dryness: u32) -> Result<Sandbox, JsError> {
         if !(8..=256).contains(&metres) { return Err(err("the valley is 8–256 m across")) }
-        let (sim, v) = crate::valley::build(metres, seed as u64);
+        let (sim, v) = crate::valley::build_in(metres, seed as u64, dryness.min(1_000) as i64);
         let mut s = Sandbox::from_sim(sim);
         s.valley = Some(Box::new(v));
         Ok(s)
@@ -340,6 +345,10 @@ impl Sandbox {
         self.schedule(Command::Heat { x: x as u16, y: y as u16, z: z as u16, energy: joules(joules_ as i64) });
         true
     }
+
+    /// The mean wind the box sits in, mm/s along x and y (gusts and the
+    /// ramp to it as `fv_core::flow::Flow`'s; 500, 120 by default).
+    pub fn set_wind(&mut self, x: i32, y: i32) { self.sim.flow.wind_mean = [x as i64, y as i64] }
 
     /// Run `n` ticks. Returns the mean ms per tick.
     pub fn step(&mut self, n: u32) -> f64 {
