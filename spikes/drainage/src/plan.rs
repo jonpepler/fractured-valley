@@ -335,6 +335,16 @@ const VALE_R: i64 = 20_000;
 const WAVE_PCT: i64 = 90;
 /// A turn's cost within a block, per cent of a straight step (see `build_block`).
 const TURN_PCT: u64 = 35;
+/// Nodes inside a lake's ring but outside its cell join it (see `raw_node`).
+const LAKE_JOIN: bool = true;
+/// 102.4 m cells beside a lake, out to LIFT_OUT past 1.15 × its ring, stand at
+/// least LIFT_MM above its water (flat to LIFT_FLAT, then falling at LIFT_PPM),
+/// so no lake stands above lower dry land beside it (0: off). Never on its
+/// outlet (flow ≥ the lake's). See `build_block`.
+const LIFT_MM: i64 = 300;
+const LIFT_OUT: i64 = 4 * FINE;
+const LIFT_FLAT: i64 = 2 * FINE;
+const LIFT_PPM: i64 = 50_000;
 const S_WAVE: u64 = 0x7761_7665;
 
 /// sin(2π t / 1024) × 1024 (integers; a quarter-wave table, interpolated).
@@ -417,6 +427,9 @@ pub struct Cell {
     /// Its own area, in fine cells: its parent's, shared among the children
     /// (a partition: 2^20), so areas always add up exactly.
     pub own: u64,
+    /// 102.4 m cells: within reach of a 6.55 km or 1.64 km lake's ring (only
+    /// these may join a lake; saves looking for one everywhere else).
+    pub near_lake: bool,
 }
 
 const SHARDS: usize = 64;
@@ -1781,6 +1794,12 @@ impl Plan {
         // The parent level's node levels around this parent (sea: 0), for the lift.
         // The lake this cell's children lie in, with its water (for the shore).
         let shore = if p.lake_h > 0 { Some((k - 1, pi, pj, false, p.level + p.lake_h - carve_mm(p.acc))) } else if p.closed { Some((0, pi, pj, true, p.level)) } else { p.lake.map(|l| (l.k as usize, l.i, l.j, l.terminal, l.water)) };
+        // The lakes (6.55 km and 1.64 km) among the bowls, for their rims:
+        // (water, flow, centre, level, i, j).
+        let rims: Vec<(i64, u64, i64, i64, usize, i64, i64)> = if k == 5 { bowls.iter().filter(|b| !b.6 && b.3 >= 2).map(|&(lx, ly, _, lk, li, lj, _)| {
+            let q = self.cell(lk, li, lj);
+            (q.level + q.lake_h - carve_mm(q.acc), q.acc, lx, ly, lk, li, lj)
+        }).collect() } else { Vec::new() };
         let mut capmin = vec![i64::MAX; n];
         for &(e, lu, _) in &inflows {
             let r = rootof(e, &down);
@@ -1813,6 +1832,28 @@ impl Plan {
                 let rr = lake_rad(seed, self.period(), lk, li, lj, term, dx, dy) * 115 / 100 + (1i64 << size_log(k)) / 2;
                 if (dx as i128) * (dx as i128) + (dy as i128) * (dy as i128) > (rr as i128) * (rr as i128) { lift.max(water + 1_000) } else { lift }
             } _ => lift };
+            // Beside another lake (6.55 km or 1.64 km), out to LIFT_OUT past
+            // 1.15 × its ring, ground stands LIFT_MM above its water, falling
+            // away at LIFT_PPM past LIFT_FLAT, so no lake stands above lower
+            // dry land beside it; never on its outlet (flow ≥ the lake's).
+            // Set here, on the level the drainage keeps falling from, so water
+            // still runs downhill past the rim.
+            let mut lift = lift;
+            if k == 5 && newrel && LIFT_MM > 0 {
+                let (cx, cy) = centre(c);
+                for &(water, lacc, lx, ly, lk, li, lj) in &rims {
+                    if acc[c] >= lacc || matches!(shore, Some((sk, si, sj, false, _)) if (sk, si, sj) == (lk, li, lj)) { continue }
+                    let per = self.period();
+                    let wrapd = |d: i64| if per > 0 { let d = d.rem_euclid(per); if d > per / 2 { d - per } else { d } } else { d };
+                    let (dx, dy) = (wrapd(cx - lx), wrapd(cy - ly));
+                    let rad = lake_rad(seed, per, lk, li, lj, false, dx, dy) * 115 / 100;
+                    let ro = (rad + LIFT_OUT) as i128;
+                    let r2 = (dx as i128) * (dx as i128) + (dy as i128) * (dy as i128);
+                    if r2 >= ro * ro { continue }
+                    let d = isqrt(r2 as u128) as i64 - rad;
+                    lift = lift.max(water + carve_mm(acc[c]) + LIFT_MM - (d - LIFT_FLAT).max(0) * MM * LIFT_PPM / 1_000_000);
+                }
+            }
             level[c] = (level[m] + drop_mm(k, acc[c]) * up / 100 / if newrel { DROP_DIV } else { 1 }).max(lift).min(capmin[c]);
         }
         // Lakes (levels 2–4), never nested, never by the sea or in a closed basin.
@@ -1822,7 +1863,19 @@ impl Plan {
             Some(LakeRef { k: 0, i: pi, j: pj, water: p.level, terminal: true })
         } else { p.lake };
         for c in 0..n {
+            let near_lake = !rims.is_empty() && {
+                let (cx, cy) = centre(c);
+                let per = self.period();
+                let wrapd = |d: i64| if per > 0 { let d = d.rem_euclid(per); if d > per / 2 { d - per } else { d } } else { d };
+                bowls.iter().any(|&(lx, ly, r, lk, _, _, term)| {
+                    if term || lk < 2 { return false }
+                    let (dx, dy) = (wrapd(cx - lx) as i128, wrapd(cy - ly) as i128);
+                    let ro = (r + 2 * FINE) as i128;
+                    dx * dx + dy * dy < ro * ro
+                })
+            };
             let o = &mut out[c];
+            o.near_lake = near_lake;
             o.down = down[c];
             o.level = level[c];
             o.acc = acc[c];
@@ -1871,22 +1924,32 @@ impl Plan {
         if c.sea { return Node { z: -self.sea_depth(i, j), down: NONE, acc: 0, sea: true, lake: None, slope: 0, terminal: false, hw: 0, carve: 0, ring: false } }
         let mut z = c.level;
         let mut ring = false;
-        if let Some(l) = c.lake {
-            ring = (0..4).any(|d| self.ancestor(5, i + DX[d], j + DY[d], l.k as usize) != (l.i, l.j));
-            if ring {
-                // The exit node is the lake's sill, at its water exactly; the rest of
-                // the ring stays as planned (the lake is its round bowl, not its cell).
-                if c.on_exit { z = l.water + carve_mm(c.acc) }
-            } else {
-                // The lake's bowl: inside 0.35 of its cell (0.12 of a closed
-                // partition) the floor is lowered, at most to `depth` below the
-                // water at the middle. Only ever under water, so drainage over
-                // the water's surface is unchanged.
+        // A node outside every lake's cell but inside a lake's ring, on land
+        // at or above its water, joins that lake (LAKE_JOIN): the shore is the
+        // ring, not the cell's (warped, straight-edged) outline.
+        // (Its 8 neighbours too, unless they are in the lake: a rim at or above
+        // the water always stands between the lake and lower land.)
+        let lake = c.lake.or_else(|| if LAKE_JOIN && c.near_lake { self.lake_near(i, j).filter(|l| c.level >= l.water && (0..8).all(|d| {
+            let m = self.cell(5, i + DX[d], j + DY[d]);
+            m.sea || m.level >= l.water || matches!(m.lake, Some(ml) if (ml.k, ml.i, ml.j) == (l.k, l.i, l.j))
+        })) } else { None });
+        if let Some(l) = lake {
+            let member = c.lake.is_some();
+            ring = member && (0..4).any(|d| self.ancestor(5, i + DX[d], j + DY[d], l.k as usize) != (l.i, l.j));
+            if ring && c.on_exit {
+                // The exit node is the lake's sill, at its water exactly.
+                z = l.water + carve_mm(c.acc);
+            } else if !ring || LAKE_JOIN {
+                // The lake's bowl: inside its ring the floor is lowered, at most
+                // to `depth` below the water at the middle. Only ever under
+                // water, so drainage over the water's surface is unchanged.
                 let sl = size_log(l.k as usize);
                 let (lx, ly) = ((l.i << sl) + (1i64 << sl) / 2, (l.j << sl) + (1i64 << sl) / 2);
+                let per = self.period();
+                let wrapd = |d: i64| if per > 0 { let d = d.rem_euclid(per); if d > per / 2 { d - per } else { d } } else { d };
                 let (nx, ny) = (i * FINE + FINE / 2, j * FINE + FINE / 2);
-                let (dx, dy) = (nx - lx, ny - ly);
-                let r2 = (dx * dx + dy * dy) as i128;
+                let (dx, dy) = (wrapd(nx - lx), wrapd(ny - ly));
+                let r2 = (dx as i128) * (dx as i128) + (dy as i128) * (dy as i128);
                 let depth = if l.terminal { 30_000 } else { [0, 0, 20_000, 10_000, 5_000, 0][l.k as usize] };
                 let rad = lake_rad(self.cfg.seed, self.period(), l.k as usize, l.i, l.j, l.terminal, dx, dy);
                 let rr = (rad as i128) * (rad as i128);
@@ -1896,7 +1959,48 @@ impl Plan {
                 }
             }
         }
-        Node { z, down: c.down, acc: c.acc, sea: false, lake: c.lake, slope: slope_ppm(c.acc), terminal: c.down == NONE, hw: half_width_mm(c.acc) / MM, carve: carve_mm(c.acc), ring }
+        // Under the water but beside lower dry land the rim couldn't raise (a
+        // river passing below the lake, a block's exit): dry shore at the
+        // water, so the lake never stands above lower land beside it.
+        if let Some(l) = lake { if z - carve_mm(c.acc) < l.water && !c.on_exit {
+            let same = |m: &Cell| matches!(m.lake, Some(ml) if (ml.k, ml.i, ml.j) == (l.k, l.i, l.j));
+            let low = (0..8).any(|d| {
+                let (mi, mj) = (i + DX[d], j + DY[d]);
+                let m = self.cell(5, mi, mj);
+                if m.sea || same(&m) || m.level - carve_mm(m.acc) >= l.water || m.on_exit { return false }
+                // An inflow's mouth. (Beside its outlet below the exit, and a
+                // bigger river passing, the shore is dry too.)
+                !(m.down < 8 && same(&self.cell(5, mi + DX[m.down as usize], mj + DY[m.down as usize])))
+            });
+            if low { z = l.water + carve_mm(c.acc) }
+        }}
+        Node { z, down: c.down, acc: c.acc, sea: false, lake, slope: slope_ppm(c.acc), terminal: c.down == NONE, hw: half_width_mm(c.acc) / MM, carve: carve_mm(c.acc), ring }
+    }
+
+    /// The planned lake (6.55 km or 1.64 km) whose ring contains fine node
+    /// (i, j), if any: the 3 × 3 cells round the node's ancestor at each lake
+    /// level. Rings of different lakes never overlap (lakes are at most 0.4 of
+    /// a cell across, never in neighbouring cells' rings at the same level,
+    /// and never nested).
+    pub fn lake_near(&self, i: i64, j: i64) -> Option<LakeRef> {
+        let per = self.period();
+        let wrapd = |d: i64| if per > 0 { let d = d.rem_euclid(per); if d > per / 2 { d - per } else { d } } else { d };
+        let (nx, ny) = (i * FINE + FINE / 2, j * FINE + FINE / 2);
+        for lk in [2usize, 3] {
+            let (ai, aj) = self.ancestor(5, i, j, lk);
+            for b in -1..=1i64 { for a in -1..=1i64 {
+                let (qi, qj) = (self.canon(lk, ai + a), self.canon(lk, aj + b));
+                let q = self.cell(lk, qi, qj);
+                if q.sea || q.lake_h <= 0 { continue }
+                let sl = size_log(lk);
+                let (dx, dy) = (wrapd(nx - ((qi << sl) + (1i64 << sl) / 2)), wrapd(ny - ((qj << sl) + (1i64 << sl) / 2)));
+                let rad = lake_rad(self.cfg.seed, per, lk, qi, qj, false, dx, dy) as i128;
+                if (dx as i128) * (dx as i128) + (dy as i128) * (dy as i128) < rad * rad {
+                    return Some(LakeRef { k: lk as u8, i: qi, j: qj, water: q.level + q.lake_h - carve_mm(q.acc), terminal: false });
+                }
+            }}
+        }
+        None
     }
 
     /// Depth (mm) of the sea at a fine node: 3 m, plus 0.1 % of the distance
@@ -1923,7 +2027,8 @@ impl Plan {
 /// The middle node of a 3 × 3 of raw nodes, smoothed (see [`Plan::node`]).
 pub fn smooth(nb: &[[Node; 3]; 3]) -> Node {
     let n = nb[1][1];
-    if n.sea || n.lake.is_some() { return n }
+    // Nor beside a lake: its rim stays above the water.
+    if n.sea || n.lake.is_some() || nb.iter().flatten().any(|m| m.lake.is_some()) { return n }
     let mean = nb.iter().flatten().map(|m| m.z).sum::<i64>() / 9;
     let lo = if n.down < 8 { let d = &nb[(1 + DY[n.down as usize]) as usize][(1 + DX[n.down as usize]) as usize]; n.z - (n.z - d.z) / 2 } else { n.z };
     let mut hi = i64::MAX;

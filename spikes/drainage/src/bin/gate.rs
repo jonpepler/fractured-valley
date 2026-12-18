@@ -14,8 +14,8 @@ fn hist(areas_m2: &[f64]) -> String {
 }
 
 fn wrap(seeds: &[u64]) {
-    println!("| seed | land partitions | test 7: worst steps to sea (bound 4) | test 8 coarse, levels 0–3: cells / failures | test 8 at 102.4 m across both seams: nodes / failures | plan equal at i and i + n·4^k |");
-    println!("|---|---|---|---|---|---|");
+    println!("| seed | land partitions | test 7: worst steps to sea (bound 4) | test 8 coarse, levels 0–3: cells / failures | test 8 at 102.4 m across both seams: nodes / failures | plan equal at i and i + n·4^k | lakes spilling into lower land beside them (partitions (−1..1)²): lakes / spilling / nodes |");
+    println!("|---|---|---|---|---|---|---|");
     for &seed in seeds {
         let p = Plan::new(Config::wrapped(seed, 8));
         let (land, worst, fails) = continent_bound(&p, 0, 0);
@@ -25,7 +25,8 @@ fn wrap(seeds: &[u64]) {
         let (n, f, _, _) = monotone_fine(&p, -128, -128, 128, 128);
         let period5 = 8i64 << 10;
         let same = (0..2000).all(|t| { let (i, j) = ((t * 37) % 512 - 256, (t * 91) % 512 - 256); p.node(i, j) == p.node(i + period5, j - period5) });
-        println!("| {seed} | {land} | {worst}{} | {cn} / {cf} | {n} / {f} | {} |", if fails > 0 { format!(" ({fails} over)") } else { String::new() }, if same { "yes" } else { "NO" });
+        let (ln, ls, lnodes) = lake_spills(&p, -1, -1, 2);
+        println!("| {seed} | {land} | {worst}{} | {cn} / {cf} | {n} / {f} | {} | {ln} / {ls} / {lnodes} |", if fails > 0 { format!(" ({fails} over)") } else { String::new() }, if same { "yes" } else { "NO" });
     }
 }
 
@@ -40,8 +41,8 @@ fn main() {
     let args: Vec<String> = if costs_only { args[1..].to_vec() } else { args };
     let seeds: Vec<u64> = if args.is_empty() { (1..=6).collect() } else { args.iter().map(|s| s.parse().unwrap()).collect() };
     if !costs_only {
-    println!("| seed | test 2: samples / differences | test 3: samples / differences | dry hollows ≥ 100 m³ (largest) | test 7: land partitions, worst steps (bound 4); land turned to inland sea by the bound | test 8 coarse 0–3: cells / failures | test 8 at 102.4 m: nodes / failures | pits | test 1: plan equal (orders, threads) | lakes in the 26.2 km cell (km²) | largest lake (km²) | pools in 4 km (m³): count, largest | step across cells' edges / within, levels 2, 3 (continent), 4, 5 (26.2 km cell) |");
-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("| seed | test 2: samples / differences | test 3: samples / differences | dry hollows ≥ 100 m³ (largest) | test 7: land partitions, worst steps (bound 4); land turned to inland sea by the bound | test 8 coarse 0–3: cells / failures | test 8 at 102.4 m: nodes / failures | pits | test 1: plan equal (orders, threads) | lakes in the 26.2 km cell (km²) | largest lake (km²) | pools in 4 km (m³): count, largest | step across cells' edges / within, levels 2, 3 (continent), 4, 5 (26.2 km cell) | lakes spilling into lower land beside them (the continent's first 4 partitions with lakes): lakes / spilling / nodes |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     }
     let mut costs = Vec::new();
     for &seed in &seeds {
@@ -107,9 +108,10 @@ fn main() {
             edge_ratio(&plan, 4, &cell_cells(4)),
             edge_ratio(&plan, 5, &cell_cells(5)),
         ];
+        let (_, ln, ls, lnodes) = lake_spills_continent(&plan, sx, sy, 4);
         let largest = areas.first().copied().unwrap_or(0.0) / 1e6;
         let largest_t = terminal.iter().copied().fold(0.0, f64::max);
-        println!("| {seed} | {n2} / {d2} | {} / {} | {dry_big} ({:.1} m³) | {land}, {worst}{}; {} converted | {cn} / {cf} | {fnn} / {ff} | {pits} | {} | {} lakes; {} | {:.3} in the cell; terminal: {} | {}, {:.1} | {} |",
+        println!("| {seed} | {n2} / {d2} | {} / {} | {dry_big} ({:.1} m³) | {land}, {worst}{}; {} converted | {cn} / {cf} | {fnn} / {ff} | {pits} | {} | {} lakes; {} | {:.3} in the cell; terminal: {} | {}, {:.1} | {} | {ln} / {ls} / {lnodes} |",
             sp.n, sp.diff, sp.dry.first().copied().unwrap_or(0.0), if over > 0 { format!(" ({over} over)") } else { String::new() }, plan.converted(sx, sy), if t1 { "yes" } else { "NO" },
             areas.len(), hist(&areas), largest, if terminal.is_empty() { "none on this continent".to_string() } else { terminal.iter().map(|a| format!("{a:.0}")).collect::<Vec<_>>().join(", ") + &format!(" (largest {largest_t:.0})") },
             sp.pools.len(), sp.pools.first().copied().unwrap_or(0.0), er.iter().map(|r| format!("{r:.2}")).collect::<Vec<_>>().join(", "));

@@ -98,3 +98,11 @@ fn cells_edges_dont_show_as_steps_in_the_relief() {
         assert!(r < 1.25, "level {k}: step across cells' edges {r:.2} × the step within");
     }
 }
+
+#[test]
+fn no_lake_spills_into_lower_land_beside_it() {
+    let (plan, _, sx, sy, _, _) = setup(1);
+    let (_, lakes, spilling, nodes) = lake_spills_continent(&plan, sx, sy, 1);
+    assert!(lakes > 0, "no lakes to check");
+    assert_eq!((spilling, nodes), (0, 0), "{spilling} of {lakes} lakes spill");
+}

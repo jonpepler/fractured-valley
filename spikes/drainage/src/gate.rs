@@ -95,6 +95,69 @@ pub fn lake_exit(p: &Plan, l: &LakeRef) -> (i64, i64) {
     (p.canon(5, i), p.canon(5, j))
 }
 
+/// Lakes spilling into lower land beside them: for every planned lake (6.55
+/// km and 1.64 km) whose cell is in the level-0 partitions [pi0, pi0 + n) ×
+/// [pj0, pj0 + n), no 102.4 m node under its water (ground less channel below
+/// the water, inside 1.15 × its ring, where the ground draws the water) may
+/// touch (8 neighbours) a node outside the lake whose ground is below the
+/// water, other than its outlet (12 nodes down from its exit node) and the
+/// mouths of rivers draining into it. Returns (lakes, lakes that spill, nodes
+/// touching lower land).
+pub fn lake_spills(p: &Plan, pi0: i64, pj0: i64, n: i64) -> (usize, usize, usize) {
+    use rayon::prelude::*;
+    let seed = p.cfg.seed;
+    let mut lakes = Vec::new();
+    for k in [2usize, 3] {
+        let per = 1i64 << (2 * k);
+        for j in pj0 * per..(pj0 + n) * per { for i in pi0 * per..(pi0 + n) * per {
+            let c = p.cell(k, i, j);
+            if c.lake_h > 0 { lakes.push((k, p.canon(k, i), p.canon(k, j), i, j, c.level + c.lake_h - carve_mm(c.acc))) }
+        }}
+    }
+    let res: Vec<usize> = lakes.par_iter().map(|&(k, ci, cj, i, j, water)| {
+        let sl = size_log(k);
+        let r = ((1i64 << sl) * 35 / 100 * 115 / 100 >> FINE_LOG) + 3;
+        let (lx, ly) = ((i << sl) + (1i64 << sl) / 2, (j << sl) + (1i64 << sl) / 2);
+        let (ni, nj) = (lx >> FINE_LOG, ly >> FINE_LOG);
+        let is_l = |nd: &Node| matches!(nd.lake, Some(l) if l.k as usize == k && l.i == ci && l.j == cj);
+        let lr = LakeRef { k: k as u8, i: ci, j: cj, water, terminal: false };
+        let mut outlet = std::collections::HashSet::new();
+        { let (mut a, mut b) = lake_exit(p, &lr); for _ in 0..12 { outlet.insert((p.canon(5, a), p.canon(5, b))); let nd = p.node(a, b); if nd.sea || nd.down >= 8 { break } a += DX[nd.down as usize]; b += DY[nd.down as usize]; } }
+        let mut low = 0;
+        for b in -r..=r { for a in -r..=r {
+            let (u, v) = (ni + a, nj + b);
+            let nd = p.node(u, v);
+            if nd.sea || !is_l(&nd) || nd.z - nd.carve >= water { continue }
+            let (dx, dy) = (u * FINE + FINE / 2 - lx, v * FINE + FINE / 2 - ly);
+            let rr = lake_rad(seed, p.period(), k, ci, cj, false, dx, dy) * 115 / 100;
+            if (dx as i128) * (dx as i128) + (dy as i128) * (dy as i128) >= (rr as i128) * (rr as i128) { continue }
+            for d in 0..8 {
+                let (mi, mj) = (u + DX[d], v + DY[d]);
+                let m = p.node(mi, mj);
+                if m.sea || is_l(&m) || m.z - m.carve >= water || outlet.contains(&(p.canon(5, mi), p.canon(5, mj))) { continue }
+                if m.down < 8 && is_l(&p.node(mi + DX[m.down as usize], mj + DY[m.down as usize])) { continue }
+                low += 1;
+            }
+        }}
+        low
+    }).collect();
+    (lakes.len(), res.iter().filter(|&&l| l > 0).count(), res.iter().sum())
+}
+
+/// `lake_spills` over the first `max` level-0 partitions of continent square
+/// (sx, sy) that hold planned lakes. Returns (partitions, lakes, spilling,
+/// nodes).
+pub fn lake_spills_continent(p: &Plan, sx: i64, sy: i64, max: usize) -> (usize, usize, usize, usize) {
+    let mut t = (0, 0, 0, 0);
+    for ly in 0..p.cfg.sc { for lx in 0..p.cfg.sc {
+        if t.0 >= max { return t }
+        let (pi, pj) = p.partition_of(sx, sy, lx, ly);
+        let (l, s, n) = lake_spills(p, pi, pj, 1);
+        if l > 0 { t = (t.0 + 1, t.1 + l, t.2 + s, t.3 + n) }
+    }}
+    t
+}
+
 /// Test 8 at 102.4 m: from every fine node in [i0, i1) × [j0, j1), a path on
 /// the water's surface at rest (planned lakes crossed at their level) that
 /// never rises ends at sea or a terminal lake. Returns (nodes, failures,
