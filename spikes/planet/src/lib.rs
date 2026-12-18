@@ -598,12 +598,13 @@ pub fn eps_vapour(dry: i64, q: i64, a: i64, cap: i64) -> i64 {
 /// 26 km lower layer is drier and patchier than 105 km's (16 % of cells
 /// saturated against 30 %; 45 % raining against 54 % of the sunlit area,
 /// `examples/cloudscreen.rs`). With the 5 m/s gust floor kept at 26 km
-/// ([`evap_gust`]), 930 balances there: year-long runs from the WO18 gate
-/// state gave net +2.1 W/m² at 900 and +9.1 at 800. Earth's thick cloud
+/// ([`evap_gust`]), 912 balances there. Year-long runs from the WO18 gate
+/// state gave net +2.1 W/m² at 900 and +9.1 at 800. The 3-year gate at 930
+/// ended at −1.27 W/m², still cooling 0.25 K a year. Earth's thick cloud
 /// reflects 50–80 %, so 26 km still needs brighter cloud than Earth's.
 pub const CLOUD_SIGMA: i64 = 500;
 pub const CLOUD_MAX: i64 = 840;
-pub const CLOUD_MAX_FINE: i64 = 930;
+pub const CLOUD_MAX_FINE: i64 = 912;
 pub fn cloud_max(r: i64) -> i64 { if r >= 4 { CLOUD_MAX_FINE } else { CLOUD_MAX } }
 /// Cloud reflection (permille) from the lower layer's relative humidity.
 #[inline(always)]
