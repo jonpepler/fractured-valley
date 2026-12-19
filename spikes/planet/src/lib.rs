@@ -602,8 +602,15 @@ pub fn eps_vapour(dry: i64, q: i64, a: i64, cap: i64) -> i64 {
 /// state gave net +2.1 W/m² at 900 and +9.1 at 800. The 3-year gate at 930
 /// ended at −1.27 W/m², still cooling 0.25 K a year. Earth's thick cloud
 /// reflects 50–80 %, so 26 km still needs brighter cloud than Earth's.
+///
+/// At 105 km, 796 puts the equilibrium where 26 km's is (285.3 against
+/// ~285.5 K). 8- and 10-year runs extrapolated by regressing net on Ts gave
+/// 287.4 K at 770, 285.9 at 790, 285.0 at 800 and 281.0 at 840. The levels
+/// settle about 5 years after a change, so hand over after a long spin-up.
+/// 105 km is icier at the poles and warmer in the tropics than 26 km at the
+/// same mean (no resolved eddy heat transport): a known gap.
 pub const CLOUD_SIGMA: i64 = 500;
-pub const CLOUD_MAX: i64 = 840;
+pub const CLOUD_MAX: i64 = 796;
 pub const CLOUD_MAX_FINE: i64 = 912;
 pub fn cloud_max(r: i64) -> i64 { if r >= 4 { CLOUD_MAX_FINE } else { CLOUD_MAX } }
 /// Cloud reflection (permille) from the lower layer's relative humidity.
