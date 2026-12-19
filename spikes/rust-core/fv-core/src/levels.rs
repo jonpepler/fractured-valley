@@ -1032,6 +1032,10 @@ pub struct Levels {
     pub regrids_changed: u64,
     /// The first coarse cell found negative after a coarse step: (step, cell).
     pub first_negative: Option<(u64, usize)>,
+    /// Windows hold every brick of their box (a test switch: the sparse
+    /// windows, which leave out coarse bricks of clear air, give the same
+    /// bits). Not state.
+    pub dense_windows: bool,
     /// Sparse pool: what each coarse cell's kept solids give its faces and
     /// the regrid (gas room, openness, drag, solid fuel), worked out when
     /// its brick went coarse (kept solids don't change while coarse).
@@ -1105,7 +1109,7 @@ impl Levels {
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: coarse.to_vec(), age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
-            saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None,
+            saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None, dense_windows: dense_windows_asked(),
             geo: Vec::new(), windows: vec![[[0; 3], [nb[0] as i32 - 1, nb[1] as i32 - 1, nb[2] as i32 - 1]]], hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
         };
         for b in 0..bricks { assert!(!coarse[b] || lv.may_coarsen(w, b), "brick {b} holds bonded solids or a fire: it can't be coarse") }
@@ -1127,7 +1131,7 @@ impl Levels {
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: vec![false; bricks], age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
             edge_tally: Tally::default(), touched: vec![false; bricks], edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
-            saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None,
+            saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None, dense_windows: dense_windows_asked(),
             geo: vec![Geo::default(); n], windows: vec![[[0; 3], [nb[0] as i32 - 1, nb[1] as i32 - 1, nb[2] as i32 - 1]]], hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
         }
     }
@@ -3212,7 +3216,9 @@ impl Levels {
         let [lo, _] = self.windows[i];
         let key_of = |ww: &World, s: usize| { let lk = ww.index.keys[s]; [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]] };
         match cache {
-            Some(c) if c.key == key => {
+            // A sparse box holds no light from decay: a pool brick that gained
+            // a nuclear store since it was built rebuilds it (as a full box).
+            Some(c) if c.key == key && (c.world.index.full || !c.keys.iter().any(|k| w.index.slot(key_of_k(lo, *k)).is_some_and(|ws| w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS].iter().any(|x| x.nuclear.0 != 0)))) => {
                 let ww = &mut c.world;
                 ww.tick = w.tick;
                 ww.tallies.iter_mut().for_each(|t| *t = Tally::default());
@@ -3225,7 +3231,8 @@ impl Levels {
                 }
             }
             _ => {
-                let same_box = cache.as_ref().is_some_and(|c| c.key.0 == key.0);
+                // A sparse window's bricks follow its ghosts: built afresh.
+                let same_box = cache.as_ref().is_some_and(|c| c.key.0 == key.0 && c.world.index.full);
                 let mut ww = if same_box { let mut c = cache.take().unwrap(); c.world.tick = w.tick; c.world.tallies.iter_mut().for_each(|t| *t = Tally::default()); c.world } else { self.window_world(w, i) };
                 let mut saved = Vec::new();
                 let mut at = vec![usize::MAX; ww.bricks()];
@@ -3273,6 +3280,38 @@ impl Levels {
     pub fn window_world(&self, w: &World, i: usize) -> World {
         let [lo, hi] = self.windows[i];
         let d: [usize; 3] = core::array::from_fn(|a| (hi[a] - lo[a] + 1) as usize);
+        if !self.dense_windows {
+            // Sparse: the pool's bricks, and the coarse ghosts light meets
+            // something in; the rest is clear air, which radiation crosses
+            // and sources as the full box's (`rad::held`). Light from decay
+            // (ionising, which clear air stops too) keeps the full box.
+            let mut held: Vec<[i32; 3]> = Vec::new();
+            let mut cells: Vec<Cell> = Vec::new();
+            let mut buf = vec![w.outside_air; BRICK_CELLS];
+            let mut ionising = false;
+            for z in 0..d[2] { for y in 0..d[1] { for x in 0..d[0] {
+                let lk = [x as i32, y as i32, z as i32];
+                let k = [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]];
+                let pool = w.index.slot(k);
+                match pool {
+                    Some(ws) => buf.copy_from_slice(&w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS]),
+                    None => for (l, o) in buf.iter_mut().enumerate() {
+                        let (lx, ly, lz) = World::local_xyz(l);
+                        *o = self.ghost_cell(w, k[0] as usize * B + lx, k[1] as usize * B + ly, k[2] as usize * B + lz);
+                    },
+                }
+                ionising |= buf.iter().any(|c| c.nuclear.0 != 0);
+                if pool.is_some() || !buf.iter().all(|c| crate::rad::clear_cell(c, &w.subs)) { held.push(lk); cells.extend_from_slice(&buf) }
+            } } }
+            if !ionising {
+                let at: std::collections::HashMap<[i32; 3], usize> = held.iter().enumerate().map(|(j, k)| (*k, j)).collect();
+                let mut ww = World::new_pool(d[0] * B, d[1] * B, d[2] * B, w.seed, w.ambient);
+                ww.repool(held, |_, k| { let j = at[&k] * BRICK_CELLS; cells[j..j + BRICK_CELLS].to_vec() });
+                ww.tick = w.tick;
+                ww.next = Vec::new();
+                return ww;
+            }
+        }
         let mut ww = World::new(d[0] * B, d[1] * B, d[2] * B, w.seed, w.ambient);
         ww.tick = w.tick;
         for s in 0..ww.bricks() {
@@ -3296,13 +3335,17 @@ impl Levels {
     /// refined bricks' cells as they are; whatever changed a coarse
     /// brick's cells goes to its coarse cells' registers (energy only:
     /// radiation moves no mass, and coarse bricks hold no bonds).
-    pub fn window_back(&mut self, w: &mut World, wb: &WindowBox, i: usize) {
+    pub fn window_back(&mut self, w: &mut World, wb: &WindowBox, i: usize, implicit: &[(u32, i64)]) {
         let ww = &wb.world;
         let [lo, _] = self.windows[i];
-        for s in 0..ww.bricks() {
-            let lk = ww.index.keys[s];
+        // Every brick of the box in order (x fastest, as a full box's), held
+        // or not: the levels track each.
+        for db in 0..ww.dense_bricks() {
+            let lk = [(db % ww.bx) as i32, (db / ww.bx % ww.by) as i32, (db / (ww.bx * ww.by)) as i32];
             let k = [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]];
             let g = match self.slot_of(k) { Some(g) => g, None => self.track(w, k) };
+            let Some(s) = (if ww.index.full { Some(db) } else { ww.try_idx(lk[0] as usize * B, lk[1] as usize * B, lk[2] as usize * B).map(|i| i / BRICK_CELLS) }) else { continue };
+            debug_assert_eq!(ww.index.keys[s], lk);
             let now = &ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
             let ws = w.index.slot(k);
             if !self.is_coarse[g] {
@@ -3351,6 +3394,23 @@ impl Levels {
                 self.register[cc][ENERGY] += d
             }
         }
+        // What radiation left in the box's cells the window doesn't hold
+        // (clear coarse air, by dense index: `rad::Light::implicit`) goes to
+        // the coarse cell's register, as a held ghost's change would.
+        // Summed per cell, in cell order, as a held ghost's one change would be.
+        let mut by_cell = implicit.to_vec();
+        by_cell.sort_unstable_by_key(|p| p.0);
+        by_cell.dedup_by(|b, a| if a.0 == b.0 { a.1 += b.1; true } else { false });
+        for &(d, e) in &by_cell {
+            if e == 0 { continue }
+            let (db, l) = (d as usize / BRICK_CELLS, d as usize % BRICK_CELLS);
+            let (bx, by, bz) = (db % ww.bx, db / ww.bx % ww.by, db / (ww.bx * ww.by));
+            let (lx, ly, lz) = World::local_xyz(l);
+            let at = |b: usize, o: i32, l: usize| (b as i64 + o as i64) as usize * B + l;
+            let cc = self.coarse_of(at(bx, lo[0], lx), at(by, lo[1], ly), at(bz, lo[2], lz));
+            if self.gen.is_some() && self.coarse[cc][ENERGY] + self.dc[cc][ENERGY] + self.register[cc][ENERGY] + e < 0 { self.to_climate += e as i128; continue }
+            self.register[cc][ENERGY] += e
+        }
     }
 
     /// Bytes the level state holds (for memory reports): the coarse level's arrays.
@@ -3375,9 +3435,18 @@ pub struct WindowBox {
     key: ([[i32; 3]; 2], u64, u64),
 }
 
+impl WindowBox {
+    /// Bytes of the coarse ghosts it keeps to compare against (memory reports).
+    pub fn saved_bytes(&self) -> usize { self.saved.capacity() * core::mem::size_of::<Cell>() + self.at.capacity() * 8 + self.keys.capacity() * 12 }
+}
+
 #[inline]
 fn ww_key(keys: &[[i32; 3]], s: usize) -> [i32; 3] { keys[s] }
 #[inline]
+/// `FV_DENSE_WINDOWS` set: windows hold every brick of their box (the test
+/// switch [`Levels::dense_windows`], for comparing runs; never on in a browser).
+fn dense_windows_asked() -> bool { std::env::var_os("FV_DENSE_WINDOWS").is_some() }
+
 fn key_of_k(lo: [i32; 3], lk: [i32; 3]) -> [i32; 3] { [lk[0] + lo[0], lk[1] + lo[1], lk[2] + lo[2]] }
 
 fn is_ground(c: &Cell) -> bool { c.substance == STONE || c.substance == SOIL || c.substance == ORE }
@@ -3519,7 +3588,7 @@ impl Levels {
             p, nc, nb, coarse: Vec::new(), is_coarse: Vec::new(), age: Vec::new(), last_t: Vec::new(),
             flow, sub: 0, steps: 0, register: Vec::new(), pulled: Vec::new(), dc: Vec::new(),
             edge_tally: Tally::default(), touched: Vec::new(), edges: Vec::new(), ghosts_of: Vec::new(), beside: Vec::new(),
-            saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None,
+            saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None, dense_windows: dense_windows_asked(),
             geo: Vec::new(), windows: Vec::new(), hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
         };
         lv

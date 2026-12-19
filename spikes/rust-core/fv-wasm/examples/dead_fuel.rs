@@ -81,16 +81,20 @@ fn main() {
     let mut last = start;
     let mut front = Vec::new();
     let mut k = 0;
+    // Ticks between reports (`REPORT_EVERY`, default 200).
+    let every: i64 = std::env::var("REPORT_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+    // From tick `REPORT_FROM` on, a report every tick.
+    let from: i64 = std::env::var("REPORT_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(i64::MAX);
     while k < ticks {
         // The flame's ticks one at a time, then on to the next report in one
         // step (so the phase times, with `--features phase-timing`, are its mean).
-        let n = if k < 120 { for d in 0..9 { s.heat(fx + d % 3 - 1, fy + d / 3 - 1, fz, 500); } 1 } else { ((k / 200 + 1) * 200).min(ticks) - k };
+        let n = if k < 120 { for d in 0..9 { s.heat(fx + d % 3 - 1, fy + d / 3 - 1, fz, 500); } 1 } else if k >= from { 1 } else { ((k / every + 1) * every).min(ticks).min(from) - k };
         s.step(n as u32);
         k += n;
         let k = k - 1;
-        if (k + 1) % 200 == 0 || k + 1 == ticks {
+        if (k + 1) % every == 0 || k + 1 == ticks || k + 1 >= from {
             let now = s.sim().totals();
-            let kw = (last.chemical - now.chemical) as f64 / 1e6 / (200.0 * 0.05) / 1e3;
+            let kw = (last.chemical - now.chemical) as f64 / 1e6 / (every as f64 * 0.05) / 1e3;
             last = now;
             // Only loaded bricks can have burnt (the rest are as generated).
             let w = &s.sim().world;
@@ -119,6 +123,60 @@ fn main() {
             front.push((secs, far));
             println!("  {secs:6.0} s: {kw:7.1} kW; ground burnt {} cells ({:.1} m²), reaching {far:.1} m ({downwind:.1} m toward the tree); crown cells burnt {crowns}; gaps {} {}; impossible {:?}",
                 ground.len(), area as f64 / 100.0, s.sim().energy_gap(), s.sim().mass_gap(), s.sim().first_impossible().is_some());
+            println!("           state hash {:#018x}", s.sim().hash());
+            // Where the air is fast: faces at the flow's clamp (MAX_SPEED) or
+            // above 5 m/s, by axis; the clamped ones by distance from the spot
+            // and height above the ground; and how many refined bricks hold one.
+            {
+                let sim = s.sim();
+                let fr = fv_core::flow::FR as i64;
+                let clamp_v = fv_core::flow::MAX_SPEED as i32;
+                let flows: Vec<&fv_core::flow::Flow> = std::iter::once(&sim.flow).chain(sim.flow.edge.iter().flat_map(|e| e.others.iter())).collect();
+                let (mut clamp, mut fast, mut faces, mut wmax, mut wmin) = ([0usize; 3], [0usize; 3], 0usize, 0i32, 0i32);
+                let (mut near, mut hgt) = ([[0usize; 3]; 4], [[0usize; 3]; 4]);
+                let mut bricks = std::collections::BTreeSet::new();
+                for f in &flows {
+                    let o = f.edge.as_ref().map_or([0; 3], |e| e.origin);
+                    for (b, v) in f.vel.iter().enumerate() {
+                        let (bx, by, bz) = ((b % f.cx) as i64, (b / f.cx % f.cy) as i64, (b / (f.cx * f.cy)) as i64);
+                        let c = [o[0] + bx * fr, o[1] + by * fr, o[2] + bz * fr];
+                        faces += 3;
+                        wmax = wmax.max(v[2]);
+                        wmin = wmin.min(v[2]);
+                        for a in 0..3 {
+                            if v[a].abs() >= 5_000 { fast[a] += 1 }
+                            if v[a].abs() < clamp_v { continue }
+                            clamp[a] += 1;
+                            let d = (((c[0] - fx as i64).pow(2) + (c[1] - fy as i64).pow(2)) as f64).sqrt() / 10.0;
+                            near[if d < 1.0 { 0 } else if d < 3.0 { 1 } else if d < 10.0 { 2 } else { 3 }][a] += 1;
+                            let h = (c[2] - s.ground(c[0] as i32, c[1] as i32) as i64) as f64 / 10.0;
+                            hgt[if h < 0.5 { 0 } else if h < 2.0 { 1 } else if h < 5.0 { 2 } else { 3 }][a] += 1;
+                            bricks.insert([c[0].div_euclid(8) as i32, c[1].div_euclid(8) as i32, c[2].div_euclid(8) as i32]);
+                        }
+                    }
+                }
+                let lv = sim.levels.as_ref().unwrap();
+                let fine: Vec<&[i32; 3]> = sim.world.index.keys.iter().filter(|k| !lv.is_coarse_key(**k)).collect();
+                let fine_clamped = fine.iter().filter(|k| bricks.contains(**k)).count();
+                let mut cclamp = [0usize; 3];
+                for v in &lv.flow.vel { for a in 0..3 { if v[a].abs() >= clamp_v { cclamp[a] += 1 } } }
+                let pmax = flows.iter().flat_map(|f| f.pressure.iter()).map(|p| p.abs()).max().unwrap_or(0);
+                let vmax = flows.iter().flat_map(|f| f.vel.iter()).flat_map(|v| v.iter()).map(|v| v.abs()).max().unwrap_or(0);
+                println!("           flows {} (windows {}); |v| at most {vmax} mm/s; |pressure| at most {pmax}", flows.len(), lv.windows.len());
+                // Where the pressure is largest: its flow, block, height and distance from the spot.
+                if let Some((fi, bi, p)) = flows.iter().enumerate().flat_map(|(fi, f)| f.pressure.iter().enumerate().map(move |(bi, p)| (fi, bi, p.abs()))).max_by_key(|t| t.2) {
+                    let f = flows[fi];
+                    let o = f.edge.as_ref().map_or([0; 3], |e| e.origin);
+                    let (bx, by, bz) = ((bi % f.cx) as i64, (bi / f.cx % f.cy) as i64, (bi / (f.cx * f.cy)) as i64);
+                    let c = [o[0] + bx * fr, o[1] + by * fr, o[2] + bz * fr];
+                    let d = (((c[0] - fx as i64).pow(2) + (c[1] - fy as i64).pow(2)) as f64).sqrt() / 10.0;
+                    let h = (c[2] - s.ground(c[0] as i32, c[1] as i32) as i64) as f64 / 10.0;
+                    let t = sim.world.try_idx(c[0] as usize, c[1] as usize, c[2] as usize).map(|i| sim.world.cells[i].clone());
+                    println!("           pressure peak {p} in flow {fi} ({} x {} x {} blocks, origin {o:?}) at block [{bx}, {by}, {bz}] = cell {c:?}: {d:.1} m from the spot, {h:.1} m up; v there {:?}; cell {:?}", f.cx, f.cy, f.cz, f.vel[bi], t.map(|c| (c.substance, c.solid_mass().0, c.energy.0, c.gas_mass().0)));
+                }
+                println!("           fast air: {faces} fine faces; at the clamp [x, y, z] {clamp:?}, over 5 m/s {fast:?}; w from {wmin} to {wmax} mm/s; coarse faces at the clamp {cclamp:?}");
+                println!("           clamped by distance <1, 1-3, 3-10, >10 m: {near:?}; by height <0.5, 0.5-2, 2-5, >5 m: {hgt:?}; {} bricks hold one, {fine_clamped} of the {} refined", bricks.len(), fine.len());
+            }
             if rss_mb > 12_000 { println!("  stopped: over 12 GB resident"); break }
         }
     }

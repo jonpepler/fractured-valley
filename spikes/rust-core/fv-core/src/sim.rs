@@ -454,6 +454,8 @@ impl Sim {
             // Radiation and structure over each window (see `levels`).
             let mut wws = core::mem::take(&mut self.window_boxes);
             wws.resize_with(lv.windows.len(), || None);
+            // The field method reads every cell of a box: its windows hold every brick.
+            if self.radiation != rad::Radiation::Packets { lv.dense_windows = true }
             for (i, c) in wws.iter_mut().enumerate() { lv.refresh_window(w, i, c) }
             timed!(self, 4, for (i, wb) in wws.iter_mut().enumerate() {
                 // A window's box has no next-cell buffer: radiation settles
@@ -493,7 +495,7 @@ impl Sim {
                         loose.extend(report.loose.into_iter().map(|piece| piece.into_iter().map(|p| [p[0] + o[0], p[1] + o[1], p[2] + o[2]]).collect::<Vec<_>>()));
                     }
                     for t in &ww.tallies { self.books.record(t) }
-                    lv.window_back(w, wb, i);
+                    lv.window_back(w, wb, i, &if i == 0 { &self.light } else { &self.lights[i - 1] }.implicit);
                 }
                 self.window_boxes = wws;
                 if !broke_at.is_empty() { self.bodies.forget_chain(&broke_at) }

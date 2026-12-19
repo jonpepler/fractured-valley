@@ -154,6 +154,11 @@ pub struct Light {
     /// parts deposited every tick (packet method; see [`STEADY_EVERY`]).
     /// Part of the state.
     pub steady: Option<Box<Steady>>,
+    /// What cells of the full box a sparse world doesn't hold (clear air)
+    /// absorbed this tick, µJ to their gas, by dense index (in no order):
+    /// light that stopped there at the step cap. The window gives it to the
+    /// coarse cell holding it (`Levels::window_back`). Empty in a full box.
+    pub implicit: Vec<(u32, i64)>,
 }
 
 /// Sunlight, moonlight, skylight, the sky's heat and the surroundings' heat
@@ -267,7 +272,7 @@ impl Steady {
 }
 
 impl Light {
-    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Default::default(), field: None, steady: None } }
+    pub fn new(n: usize) -> Light { Light { incident: vec![[0; 3]; n], glow: vec![[0; 3]; n], dose: vec![0; n], absorbed: Vec::new(), record_bands: false, steady_bands: Default::default(), field: None, steady: None, implicit: Vec::new() } }
 }
 
 /// How radiation travels. Both keep the same books and give the same kind
@@ -288,7 +293,8 @@ pub enum Radiation {
 pub fn radiate_by(mode: Radiation, w: &mut World, sky: &Sky, light: &mut Light) {
     match mode {
         Radiation::Packets => radiate(w, sky, light),
-        Radiation::Field => crate::field::radiate(w, sky, light),
+        // (Its windows hold every brick: nothing stops outside them.)
+        Radiation::Field => { light.implicit.clear(); crate::field::radiate(w, sky, light) }
     }
 }
 
@@ -524,7 +530,7 @@ fn emit(w: &World, i: usize, x: usize, y: usize, z: usize, out: &mut Vec<Packet>
     let subs = &w.subs;
     let opaque = c.opaque(subs);
     let faces = if opaque { exposed(w, x, y, z) } else { 6 };
-    let mut stream = Stream(hash(w.seed, w.tick, i as u64, 0x5ad));
+    let mut stream = Stream(hash(w.seed, w.tick, w.dense_index(x, y, z) as u64, 0x5ad));
     let mut glow = [0i64; 3];
     // Decay: heat where it happens, the penetrating share as ionising packets.
     let mut local_decay = 0;
@@ -657,9 +663,15 @@ fn push_split(out: &mut Vec<Packet>, energy: i64, band: u8, s: &mut Stream, mut 
     }
 }
 
-struct Deposits { gas: Vec<AtomicI64>, solid: Vec<AtomicI64>, light: Vec<[AtomicI64; 3]>, dose: Vec<AtomicI64>, bands: Option<Vec<[AtomicI64; 2]>> }
+struct Deposits { gas: Vec<AtomicI64>, solid: Vec<AtomicI64>, light: Vec<[AtomicI64; 3]>, dose: Vec<AtomicI64>, bands: Option<Vec<[AtomicI64; 2]>>, implicit: std::sync::Mutex<Vec<(u32, i64)>> }
 
 impl Deposits {
+    /// `e` µJ to the gas of the full box's cell at `cell`, which a sparse
+    /// world doesn't hold (clear air: what stops there stops in its gas).
+    #[cold]
+    fn to_implicit(&self, w: &World, cell: [i64; 3], e: i64) {
+        if e != 0 { self.implicit.lock().unwrap().push((w.dense_index(cell[0] as usize, cell[1] as usize, cell[2] as usize) as u32, e)) }
+    }
     /// View only: book `e` µJ absorbed in cell `i` from band `b` (see [`Light::absorbed`]).
     #[inline]
     fn band(&self, i: usize, b: usize, e: i64) {
@@ -726,17 +738,32 @@ fn optics(w: &World) -> Optics {
     Optics { cell, clear_brick }
 }
 
+/// Where cell `c` (inside the box) is held, or `None` for a cell of the
+/// full box a sparse world doesn't hold: clear air at its background, which
+/// a walk crosses as a clear brick and which is never opaque.
+#[inline]
+fn held(w: &World, c: [i64; 3]) -> Option<usize> {
+    let (x, y, z) = (c[0] as usize, c[1] as usize, c[2] as usize);
+    if w.index.full { Some(w.idx(x, y, z)) } else { w.try_idx(x, y, z) }
+}
+
+/// A held cell's (clear brick, clear cell) flags; both for one not held.
+#[inline]
+fn clear_at(optic: &Optics, i: Option<usize>) -> (bool, bool) {
+    match i { Some(i) => (optic.clear_brick[i / BRICK_CELLS], optic.cell[i] & OPTIC_CLEAR != 0), None => (true, true) }
+}
+
 /// The most cells a walk crosses in one brick-wide step.
 const BRICK_STEP_MOST: usize = 3 * B;
 
-/// One step of a walk from `pos` (in `cell`, index `i`) along `dir`: across
-/// the cell, or, when `may_cross_brick` and the cell's brick is all clear,
+/// One step of a walk from `pos` (in `cell`) along `dir`: across the cell,
+/// or, when `may_cross_brick` and the cell's brick is all clear (`clear_brick`),
 /// across the whole brick. Returns the step's length (Q16 cell lengths, at
 /// least 1), the axis it leaves by, and the box crossed (first and last
 /// cell, inclusive). The ray is the same straight line either way; a brick
 /// crossed in one step rounds its position once instead of once a cell.
-fn step_box(optic: &Optics, i: usize, cell: [i64; 3], pos: [i64; 3], dir: [i64; 3], may_cross_brick: bool) -> (i64, usize, [i64; 3], [i64; 3]) {
-    let (lo, hi) = if may_cross_brick && optic.clear_brick[i / BRICK_CELLS] {
+fn step_box(clear_brick: bool, cell: [i64; 3], pos: [i64; 3], dir: [i64; 3], may_cross_brick: bool) -> (i64, usize, [i64; 3], [i64; 3]) {
+    let (lo, hi) = if may_cross_brick && clear_brick {
         let lo = cell.map(|c| c.div_euclid(B as i64) * B as i64);
         (lo, lo.map(|c| c + B as i64 - 1))
     } else { (cell, cell) };
@@ -764,16 +791,25 @@ fn step_on(pos: &mut [i64; 3], dir: [i64; 3], cell: [i64; 3], t_exit: i64, exit_
     (next, (0..3).map(|a| (next[a] - cell[a]).unsigned_abs() as usize).sum())
 }
 
+/// A cell's optics flags (see [`Optics`]).
+fn optic_flag(c: &Cell, subs: &[Substance]) -> u8 {
+    if c.opaque(subs) { return OPTIC_OPAQUE }
+    let sub = &subs[c.substance as usize];
+    let share = c.solid_share(subs).0 as i64;
+    let k_solid = sub.surface_per_volume * share / Fraction::ONE.0 as i64 * ONE / 4;
+    let k_drop = c.gas[Gas::Droplets as usize].0 * ONE * 15 / (100 * CELL_VOLUME_ML);
+    if k_solid == 0 && k_drop == 0 && c.gas[Gas::Soot as usize].0 == 0 && !c.open_water() { OPTIC_CLEAR } else { 0 }
+}
+
+/// Light that isn't ionising crosses cell `c` meeting nothing, it emits
+/// none, and the structure check finds nothing there (no solid at all, no
+/// soot, drops, open water or decay): a sparse window needn't hold a brick
+/// of such cells (see [`held`]).
+pub(crate) fn clear_cell(c: &Cell, subs: &[Substance]) -> bool { optic_flag(c, subs) == OPTIC_CLEAR && c.nuclear.0 == 0 && c.substance == NONE && !c.has_solid() }
+
 fn cell_optics(w: &World) -> Vec<u8> {
     let subs = &w.subs;
-    let flag = |c: &Cell| -> u8 {
-        if c.opaque(subs) { return OPTIC_OPAQUE }
-        let sub = &subs[c.substance as usize];
-        let share = c.solid_share(subs).0 as i64;
-        let k_solid = sub.surface_per_volume * share / Fraction::ONE.0 as i64 * ONE / 4;
-        let k_drop = c.gas[Gas::Droplets as usize].0 * ONE * 15 / (100 * CELL_VOLUME_ML);
-        if k_solid == 0 && k_drop == 0 && c.gas[Gas::Soot as usize].0 == 0 && !c.open_water() { OPTIC_CLEAR } else { 0 }
-    };
+    let flag = |c: &Cell| -> u8 { optic_flag(c, subs) };
     #[cfg(feature = "parallel")]
     {
         use rayon::prelude::*;
@@ -803,11 +839,14 @@ fn trace_capped(w: &World, optic: &Optics, mut p: Packet, dep: &Deposits, tally:
         n += 1;
         *steps += 1;
         if !w.inside(cell[0], cell[1], cell[2]) { tally.radiation_out += p.energy; return }
-        let i = w.idx(cell[0] as usize, cell[1] as usize, cell[2] as usize);
+        let at = held(w, cell);
+        let (clear_brick, clear) = clear_at(optic, at);
         // Ionising light interacts in clear cells too: it never skips a brick.
-        let (t_exit, exit_axis, lo, hi) = step_box(optic, i, cell, p.pos, p.dir, p.band as usize != IONISING && n + BRICK_STEP_MOST <= max_steps);
+        let (t_exit, exit_axis, lo, hi) = step_box(clear_brick, cell, p.pos, p.dir, p.band as usize != IONISING && n + BRICK_STEP_MOST <= max_steps);
         // Does it interact inside this cell? (Not in clear air.)
-        if optic.cell[i] & OPTIC_CLEAR == 0 || p.band as usize == IONISING {
+        if !clear || p.band as usize == IONISING {
+        // (A window with ionising sources keeps its full box.)
+        let i = at.expect("ionising light in a sparse world");
         let c = &w.cells[i];
         let (k, mut meets, mut albedo) = volume_optics(c, subs, p.band as usize, p.kelvin as usize, &mut p.stream);
         // Open water lying in the cell's bottom: only the path below its surface.
@@ -842,8 +881,7 @@ fn trace_capped(w: &World, optic: &Optics, mut p: Packet, dep: &Deposits, tally:
         let step = if p.dir[exit_axis] > 0 { 1 } else { -1 };
         // An opaque cell ahead stops light at its surface (ionising passes into it).
         if p.band as usize != IONISING && w.inside(next[0], next[1], next[2]) {
-            let j = w.idx(next[0] as usize, next[1] as usize, next[2] as usize);
-            if optic.cell[j] & OPTIC_OPAQUE != 0 {
+            if let Some(j) = held(w, next).filter(|&j| optic.cell[j] & OPTIC_OPAQUE != 0) {
                 let n = &w.cells[j];
                 let sub = &subs[n.substance as usize];
                 if (1..=3).contains(&(p.band as usize)) { dep.light[j][p.band as usize - 1].fetch_add(p.energy, Relaxed); }
@@ -866,7 +904,7 @@ fn trace_capped(w: &World, optic: &Optics, mut p: Packet, dep: &Deposits, tally:
     }
     // Still travelling after its longest path: it stops where it is.
     if w.inside(cell[0], cell[1], cell[2]) {
-        let i = w.idx(cell[0] as usize, cell[1] as usize, cell[2] as usize);
+        let Some(i) = held(w, cell) else { dep.to_implicit(w, cell, p.energy); return };
         let meets = if optic.cell[i] & OPTIC_OPAQUE != 0 { Meets::Solid } else { Meets::Gas };
         absorb(dep, i, &p, meets);
         return;
@@ -918,9 +956,11 @@ fn trace_beam(w: &World, optic: &Optics, beam: &Beam, dep: &Deposits, tally: &mu
         if e.iter().all(|&v| v == 0) { return }
         walk.steps += 1;
         if !w.inside(cell[0], cell[1], cell[2]) { tally.radiation_out += e.iter().sum::<i64>(); return }
-        let i = w.idx(cell[0] as usize, cell[1] as usize, cell[2] as usize);
-        let (t_exit, exit_axis, lo, hi) = step_box(optic, i, cell, pos, dir, n + BRICK_STEP_MOST <= MAX_STEPS);
-        if optic.cell[i] & OPTIC_CLEAR == 0 {
+        let at = held(w, cell);
+        let (clear_brick, clear) = clear_at(optic, at);
+        let (t_exit, exit_axis, lo, hi) = step_box(clear_brick, cell, pos, dir, n + BRICK_STEP_MOST <= MAX_STEPS);
+        if !clear {
+            let i = at.expect("a cell that isn't clear is held");
             walk.busy += 1;
             let c = &w.cells[i];
             let sub = &subs[c.substance as usize];
@@ -957,8 +997,7 @@ fn trace_beam(w: &World, optic: &Optics, beam: &Beam, dep: &Deposits, tally: &mu
         let step = if dir[exit_axis] > 0 { 1 } else { -1 };
         // An opaque cell ahead takes what is left at its surface.
         if w.inside(next[0], next[1], next[2]) {
-            let j = w.idx(next[0] as usize, next[1] as usize, next[2] as usize);
-            if optic.cell[j] & OPTIC_OPAQUE != 0 {
+            if let Some(j) = held(w, next).filter(|&j| optic.cell[j] & OPTIC_OPAQUE != 0) {
                 let sub = &subs[w.cells[j].substance as usize];
                 let mut from = pos;
                 from[exit_axis] = if step > 0 { next[exit_axis] * ONE - 1 } else { next[exit_axis] * ONE + ONE };
@@ -978,7 +1017,7 @@ fn trace_beam(w: &World, optic: &Optics, beam: &Beam, dep: &Deposits, tally: &mu
     }
     // Still travelling after its longest path: it stops where it is.
     if w.inside(cell[0], cell[1], cell[2]) {
-        let i = w.idx(cell[0] as usize, cell[1] as usize, cell[2] as usize);
+        let Some(i) = held(w, cell) else { dep.to_implicit(w, cell, e.iter().sum::<i64>()); return };
         let store = if optic.cell[i] & OPTIC_OPAQUE != 0 { &dep.solid[i] } else { &dep.gas[i] };
         store.fetch_add(e.iter().sum::<i64>(), Relaxed);
         for b in 0..4 { dep.band(i, b, e[b]) }
@@ -1054,15 +1093,14 @@ fn sky_packets(w: &World, sky: &Sky, x: usize, y: usize, out: &mut Vec<Packet>, 
 /// travel in; an opaque cell absorbs its share (its emissivity) at its
 /// face, returned as the second value. Returns (energy sent in as packets,
 /// energy absorbed at faces).
-fn surroundings(w: &World, sky: &Sky, i: usize, x: usize, y: usize, z: usize, out: &mut Vec<Packet>) -> (i64, i64) {
+fn surroundings(w: &World, sky: &Sky, c: &Cell, x: usize, y: usize, z: usize, out: &mut Vec<Packet>) -> (i64, i64) {
     let edge_faces: [(usize, i64); 4] = [(0, -1), (0, 1), (1, -1), (1, 1)];
-    let c = &w.cells[i];
     let opaque = c.opaque(&w.subs);
     let e_face = (Power(tables().sigma_t4[k_index(w.ambient.0)] * FACE_MM2 / 1_000_000) * TICK).0;
     let t_sky = sky_temperature(sky, w.ambient);
     let e_sky = (Power(tables().sigma_t4[k_index(t_sky.0)] * FACE_MM2 / 1_000_000) * TICK).0;
     let (mut sent, mut absorbed) = (0, 0);
-    let mut stream = Stream(hash(w.seed, w.tick, i as u64, 0x5d6));
+    let mut stream = Stream(hash(w.seed, w.tick, w.dense_index(x, y, z) as u64, 0x5d6));
     for (axis, dir) in edge_faces {
         let p = [x as i64, y as i64][axis] + dir;
         if p >= 0 && p < [w.nx, w.ny][axis] as i64 { continue }
@@ -1103,7 +1141,7 @@ pub fn moon_split(sky: &Sky, cos: i64, mut roll: impl FnMut(usize) -> u64) -> [i
 
 /// Moonlight entering through a side face of the box, like [`side_sun`].
 fn side_moon(w: &World, sky: &Sky, x: usize, y: usize, z: usize, axis: usize, beams: &mut Vec<Beam>) -> i64 {
-    let mut stream = Stream(hash(w.seed, w.tick, w.idx(x, y, z) as u64, 0x5cf + axis as u64));
+    let mut stream = Stream(hash(w.seed, w.tick, w.dense_index(x, y, z) as u64, 0x5cf + axis as u64));
     let e = moon_split(sky, sky.moon_dir[axis].abs(), |_| stream.below(1_000)).map(|e| e.max(0));
     let mut pos = [x as i64 * ONE + ONE / 2, y as i64 * ONE + ONE / 2, z as i64 * ONE + ONE / 2];
     pos[axis] = if sky.moon_dir[axis] > 0 { 1 } else { [w.nx, w.ny][axis] as i64 * ONE - 2 };
@@ -1116,7 +1154,7 @@ fn side_moon(w: &World, sky: &Sky, x: usize, y: usize, z: usize, axis: usize, be
 /// cell on the sunward edge): W/m² × face × the sun's angle to that face.
 fn side_sun(w: &World, sky: &Sky, x: usize, y: usize, z: usize, axis: usize, beams: &mut Vec<Beam>) -> i64 {
     if sky.sun_w_m2 == 0 { return 0 }
-    let stream = Stream(hash(w.seed, w.tick, w.idx(x, y, z) as u64, 0x5ce + axis as u64));
+    let stream = Stream(hash(w.seed, w.tick, w.dense_index(x, y, z) as u64, 0x5ce + axis as u64));
     let cos = sky.sun_dir[axis].abs();
     let e_total = (Power(sky.sun_w_m2 * FACE_MM2 * cos / ONE) * TICK).0;
     let mut pos = [x as i64 * ONE + ONE / 2, y as i64 * ONE + ONE / 2, z as i64 * ONE + ONE / 2];
@@ -1132,10 +1170,49 @@ fn side_sun(w: &World, sky: &Sky, x: usize, y: usize, z: usize, axis: usize, bea
 #[derive(Default)]
 struct SteadyWork { packets: [Vec<Packet>; STEADY_PARTS], beams: [Vec<Beam>; STEADY_PARTS], sky_in: [i64; STEADY_PARTS] }
 
+/// The steady sources at cell (x, y, z), holding `c`, of part `part`: the
+/// surroundings' heat through the box's sides, the sky on the top layer, and
+/// low sun and moon through the sunward sides. Returns what the cell
+/// absorbed at its outward faces.
+fn steady_sources(w: &World, sky: &Sky, c: &Cell, x: usize, y: usize, z: usize, part: usize, sw: &mut SteadyWork) -> i64 {
+    let (sl, bl, skyin) = (&mut sw.packets[part], &mut sw.beams[part], &mut sw.sky_in[part]);
+    // The surroundings' heat radiation through the box's sides.
+    let (sent_in, absorbed) = if x == 0 || y == 0 || x == w.nx - 1 || y == w.ny - 1 { surroundings(w, sky, c, x, y, z, sl) } else { (0, 0) };
+    *skyin += sent_in + absorbed;
+    if z == w.nz - 1 { *skyin += sky_packets(w, sky, x, y, sl, bl) }
+    // Low sun also crosses the box's sunward sides through open air.
+    if !c.opaque(&w.subs) {
+        for axis in 0..2 {
+            let toward = sky.sun_dir[axis];
+            let at_edge = [x, y][axis] == if toward > 0 { 0 } else { [w.nx, w.ny][axis] - 1 };
+            if toward != 0 && at_edge { *skyin += side_sun(w, sky, x, y, z, axis, bl) }
+            let toward = sky.moon_dir[axis];
+            let at_edge = [x, y][axis] == if toward > 0 { 0 } else { [w.nx, w.ny][axis] - 1 };
+            if sky.moon_uw_m2 > 0 && toward != 0 && at_edge { *skyin += side_moon(w, sky, x, y, z, axis, bl) }
+        }
+    }
+    absorbed
+}
+
+/// The bricks of the full box a sparse world doesn't hold (clear air at its
+/// background) that touch its sides or top, by dense brick: their cells
+/// there are steady sources as a held clear cell would be. None in a full box.
+fn implicit_edge_bricks(w: &World) -> Vec<usize> {
+    if w.index.full { return Vec::new() }
+    let mut out = Vec::new();
+    for bz in 0..w.bz { for by in 0..w.by { for bx in 0..w.bx {
+        let edge = bx == 0 || by == 0 || bx == w.bx - 1 || by == w.by - 1 || bz == w.bz - 1;
+        if edge && w.try_idx(bx * B, by * B, bz * B).is_none() { out.push((bz * w.by + by) * w.bx + bx) }
+    } } }
+    out
+}
+
 /// Which parts of the steady sources tick `w.tick` traces: the one whose
 /// turn it is, or all of them if `light` has no cache for this world yet.
 pub fn steady_parts(w: &World, light: &Light) -> u8 {
-    let valid = light.steady.as_ref().is_some_and(|s| s.cells() == w.cells.len() && s.parts.iter().all(|p| p.edge.len() == w.bricks()));
+    // Keyed by the full box (a split window holding only some bricks still
+    // keeps its cache: it is the full box's).
+    let valid = light.steady.as_ref().is_some_and(|s| s.cells() == w.dense_cells() && s.parts.iter().all(|p| p.edge.len() == w.dense_bricks()));
     if valid { 1 << (w.tick % STEADY_EVERY) } else { (1 << STEADY_PARTS) - 1 }
 }
 
@@ -1187,6 +1264,9 @@ fn in_shares<T: Sync>(items: &[T], par: bool, f: impl Fn(&T) -> (u32, i64) + Syn
 pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
     let n = w.cells.len();
     let bricks = w.bricks();
+    // The light's per-cell arrays are the held cells' (a split window's
+    // light comes back from a save at its full box's size).
+    if light.glow.len() != n { light.glow.resize(n, [0; 3]) }
     // On the thread pool unless asked not to (`world::THREADS`). Every
     // split below gives the same bits: deposits are integer atomic sums,
     // tallies integer sums, and gathers keep cell order.
@@ -1216,24 +1296,8 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
                 // The steady sources, of the parts traced this tick.
                 let part = steady_part(x, y, z);
                 if mask & 1 << part == 0 { continue }
-                let (sl, bl, skyin) = (&mut sw.packets[part], &mut sw.beams[part], &mut sw.sky_in[part]);
-                // The surroundings' heat radiation through the box's sides.
-                let (sent_in, absorbed) = if x == 0 || y == 0 || x == wr.nx - 1 || y == wr.ny - 1 { surroundings(wr, sky, i, x, y, z, sl) } else { (0, 0) };
-                *skyin += sent_in + absorbed;
                 // Absorbed at the face: the surface gains it.
-                sabs[l] = absorbed;
-                if z == wr.nz - 1 { *skyin += sky_packets(wr, sky, x, y, sl, bl) }
-                // Low sun also crosses the box's sunward sides through open air.
-                if !wr.cells[i].opaque(&wr.subs) {
-                    for axis in 0..2 {
-                        let toward = sky.sun_dir[axis];
-                        let at_edge = [x, y][axis] == if toward > 0 { 0 } else { [wr.nx, wr.ny][axis] - 1 };
-                        if toward != 0 && at_edge { *skyin += side_sun(wr, sky, x, y, z, axis, bl) }
-                        let toward = sky.moon_dir[axis];
-                        let at_edge = [x, y][axis] == if toward > 0 { 0 } else { [wr.nx, wr.ny][axis] - 1 };
-                        if sky.moon_uw_m2 > 0 && toward != 0 && at_edge { *skyin += side_moon(wr, sky, x, y, z, axis, bl) }
-                    }
-                }
+                sabs[l] = steady_sources(wr, sky, &wr.cells[i], x, y, z, part, sw);
             }
         };
         #[cfg(feature = "parallel")]
@@ -1248,6 +1312,24 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
                 .zip(light.glow.chunks_mut(BRICK_CELLS)).enumerate() { work(b, list, sw, sa, em, dh, g) }
         }
     }
+    // The full box's edge bricks a sparse world doesn't hold: clear air at
+    // its background, so steady sources only (it emits nothing and absorbs
+    // nothing at a face), as such a held brick's. They follow the held
+    // bricks in `steady_work`.
+    let implicit = implicit_edge_bricks(w);
+    for &d in &implicit {
+        let mut sw = SteadyWork::default();
+        let (ox, oy, oz) = (d % w.bx * B, d / w.bx % w.by * B, d / (w.bx * w.by) * B);
+        for l in 0..BRICK_CELLS {
+            let (lx, ly, lz) = World::local_xyz(l);
+            let (x, y, z) = (ox + lx, oy + ly, oz + lz);
+            if !(x == 0 || y == 0 || x == w.nx - 1 || y == w.ny - 1 || z == w.nz - 1) { continue }
+            let part = steady_part(x, y, z);
+            if mask & 1 << part == 0 { continue }
+            steady_sources(w, sky, &w.outside_air, x, y, z, part, &mut sw);
+        }
+        steady_work.push(sw);
+    }
     // 2. Trace every packet; deposits are integer sums, so any order gives the same totals.
     let record_bands = light.record_bands;
     let deposits = || Deposits {
@@ -1256,6 +1338,7 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         light: zeros(n, par, || [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]),
         dose: zeros(n, par, || AtomicI64::new(0)),
         bands: record_bands.then(|| zeros(n, par, || [AtomicI64::new(0), AtomicI64::new(0)])),
+        implicit: Default::default(),
     };
     let dep = deposits();
     let mut traced = vec![Tally::default(); bricks];
@@ -1272,12 +1355,12 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
     // that part's last result; the others as last traced.
     let mut st = match light.steady.take() {
         Some(s) if mask.count_ones() == 1 => s,
-        _ => Box::new(Steady::empty(n, bricks, w.tick)),
+        _ => Box::new(Steady::empty(w.dense_cells(), w.dense_bricks(), w.tick)),
     };
     for part in 0..STEADY_PARTS {
         if mask & 1 << part == 0 { continue }
         let sdep = deposits();
-        let mut straced = vec![Tally::default(); bricks];
+        let mut straced = vec![Tally::default(); steady_work.len()];
         {
             let wr: &World = w;
             // In even shares, as this tick's packets (sky beams start only
@@ -1296,10 +1379,25 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
             if steady_part(ox + lx, oy + ly, oz + lz) == part { steady_absorbed[i] } else { 0 }
         };
         st.traced[part] = w.tick;
-        st.parts[part] = SteadyPart::gather_par(n, par, |i| {
+        // Kept by the full box's cells and bricks (the held ones in a full box).
+        let mut edge = vec![(0i64, 0i64); w.dense_bricks()];
+        for b in 0..bricks { edge[w.dense_brick_of(b)] = (steady_work[b].sky_in[part], straced[b].radiation_out) }
+        for (k, &d) in implicit.iter().enumerate() { edge[d] = (steady_work[bricks + k].sky_in[part], straced[bricks + k].radiation_out) }
+        let mut sp = SteadyPart::gather_par(n, par, |i| {
             let l = &sdep.light[i];
             [sdep.solid[i].load(Relaxed) + own(i), sdep.gas[i].load(Relaxed), l[0].load(Relaxed), l[1].load(Relaxed), l[2].load(Relaxed)]
-        }, (0..bricks).map(|b| (steady_work[b].sky_in[part], straced[b].radiation_out)).collect());
+        }, edge);
+        // In dense order, as the full box's (the hash and `get` read it so),
+        // with what stopped in cells the world doesn't hold (to their gas).
+        if !w.index.full {
+            let mut pairs: Vec<(u32, [i64; 5])> = sp.cells.iter().map(|&c| w.dense_of(c as usize) as u32).zip(sp.deposits.iter().copied()).collect();
+            pairs.extend(sdep.implicit.into_inner().unwrap().into_iter().map(|(d, e)| (d, [0, e, 0, 0, 0])));
+            pairs.sort_unstable_by_key(|p| p.0);
+            pairs.dedup_by(|b, a| if a.0 == b.0 { a.1[1] += b.1[1]; true } else { false });
+            pairs.retain(|p| p.1 != [0; 5]);
+            (sp.cells, sp.deposits) = pairs.into_iter().unzip();
+        }
+        st.parts[part] = sp;
         // View only: this part's absorbed light by band (the surroundings'
         // heat absorbed at the box's sides is infrared).
         light.steady_bands[part] = match &sdep.bands {
@@ -1313,8 +1411,12 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
     let mut to_solid: Vec<i64> = map_n(n, par, |i| dep.solid[i].load(Relaxed));
     light.incident = map_n(n, par, |i| [dep.light[i][0].load(Relaxed), dep.light[i][1].load(Relaxed), dep.light[i][2].load(Relaxed)]);
     light.dose = map_n(n, par, |i| dep.dose[i].load(Relaxed));
+    // What stopped in cells the world doesn't hold goes to their gas, by
+    // way of the window (see `Light::implicit`).
+    light.implicit = dep.implicit.into_inner().unwrap();
     for p in &st.parts {
-        for (i, d) in p.iter() {
+        for (d_i, d) in p.iter() {
+            let Some(i) = w.held_of(d_i) else { light.implicit.push((d_i as u32, d[0] + d[1])); continue };
             to_solid[i] += d[0];
             to_gas[i] += d[1];
             for b in 0..3 { light.incident[i][b] += d[2 + b] }
@@ -1327,7 +1429,17 @@ pub fn radiate(w: &mut World, sky: &Sky, light: &mut Light) {
         }
         None => light.absorbed.clear(),
     }
-    let edge: Vec<(i64, i64)> = (0..bricks).map(|b| { let (i, o) = st.edge(b); (i, traced[b].radiation_out + o) }).collect();
+    let mut edge: Vec<(i64, i64)> = (0..bricks).map(|b| { let (i, o) = st.edge(w.dense_brick_of(b)); (i, traced[b].radiation_out + o) }).collect();
+    // What crossed the box's edge at bricks it doesn't hold is booked with
+    // its first brick: the books take the window's tallies as one sum.
+    if !w.index.full && bricks > 0 {
+        for d in 0..w.dense_bricks() {
+            if w.held_of(d * BRICK_CELLS).is_some() { continue }
+            let (i, o) = st.edge(d);
+            edge[0].0 += i;
+            edge[0].1 += o;
+        }
+    }
     light.steady = Some(st);
     settle(w, &to_solid, &to_gas, &emitted, &decay_heat, &edge);
 }
@@ -1351,7 +1463,7 @@ pub fn walks(w: &World, sky: &Sky, light: &Light, slots: u32) -> Walks {
             let i = b * BRICK_CELLS + l;
             emit(w, i, x, y, z, &mut packets);
             if mask & 1 << steady_part(x, y, z) == 0 { continue }
-            if x == 0 || y == 0 || x == w.nx - 1 || y == w.ny - 1 { surroundings(w, sky, i, x, y, z, &mut steady); }
+            if x == 0 || y == 0 || x == w.nx - 1 || y == w.ny - 1 { surroundings(w, sky, &w.cells[i], x, y, z, &mut steady); }
             if z == w.nz - 1 { sky_packets(w, sky, x, y, &mut steady, &mut beams); }
             if !w.cells[i].opaque(&w.subs) {
                 for axis in 0..2 {
@@ -1365,7 +1477,7 @@ pub fn walks(w: &World, sky: &Sky, light: &Light, slots: u32) -> Walks {
     }
     let dep = Deposits {
         gas: (0..n).map(|_| AtomicI64::new(0)).collect(), solid: (0..n).map(|_| AtomicI64::new(0)).collect(),
-        light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: (0..n).map(|_| AtomicI64::new(0)).collect(), bands: None,
+        light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: (0..n).map(|_| AtomicI64::new(0)).collect(), bands: None, implicit: Default::default(),
     };
     let optic = optics(w);
     let mut t = Tally::default();
@@ -1472,7 +1584,7 @@ mod tests {
                 let p = Packet { pos, dir: lambert(&mut s, 0, 1), energy: 1_000_000, band: IR as u8, bounces: 0, kelvin: 1_000, stream: Stream(s.next()) };
                 let dep = Deposits {
                     gas: (0..n).map(|_| AtomicI64::new(0)).collect(), solid: (0..n).map(|_| AtomicI64::new(0)).collect(),
-                    light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: (0..n).map(|_| AtomicI64::new(0)).collect(), bands: None,
+                    light: (0..n).map(|_| [AtomicI64::new(0), AtomicI64::new(0), AtomicI64::new(0)]).collect(), dose: (0..n).map(|_| AtomicI64::new(0)).collect(), bands: None, implicit: Default::default(),
                 };
                 let (mut t, mut k) = (Tally::default(), 0);
                 trace_capped(&w, &optic, p, &dep, &mut t, &mut k, cap);

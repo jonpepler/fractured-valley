@@ -54,6 +54,22 @@ fn main() {
     for wb in sim.window_boxes.iter().flatten() { wn += 1; wbricks += wb.world.bricks(); wcells += wb.world.cells.capacity() * cell; wnext += wb.world.next.capacity() * cell; }
     let lights: usize = sim.lights.iter().map(|l| (l.incident.capacity() + l.glow.capacity()) * 24 + l.dose.capacity() * 8 + l.absorbed.capacity() * 16).sum();
     println!("  window boxes: {wn} of {} windows, {wbricks} bricks: cells {:.0} MB, next {:.0} MB, other windows' light {:.0} MB; levels' own report {:.0} MB", lv.windows.len(), mb(wcells), mb(wnext), mb(lights), mb(lv.bytes()));
+    // What the windows hold: pool bricks, coarse ghosts with opaque cells
+    // (ground), other ghosts (smoke, soot, drops, grass); and what they leave out.
+    let (mut dense, mut pool, mut ground, mut other, mut saved, mut steady) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    for (i, wb) in sim.window_boxes.iter().enumerate() {
+        let Some(wb) = wb else { continue };
+        let ww = &wb.world;
+        dense += ww.dense_bricks();
+        saved += wb.saved_bytes();
+        let lo = lv.windows[i][0];
+        for (s, k) in ww.index.keys.iter().enumerate() {
+            if w.index.slot([k[0] + lo[0], k[1] + lo[1], k[2] + lo[2]]).is_some() { pool += 1; continue }
+            if ww.cells[s * 512..(s + 1) * 512].iter().any(|c| c.opaque(&ww.subs)) { ground += 1 } else { other += 1 }
+        }
+    }
+    for l in std::iter::once(&sim.light).chain(sim.lights.iter()) { if let Some(st) = l.steady.as_deref() { for p in &st.parts { steady += p.cells.capacity() * 4 + p.deposits.capacity() * 40 + p.edge.capacity() * 16 } } }
+    println!("  windows' bricks: {wbricks} held of {dense} in their boxes: {pool} the pool's, {ground} coarse ghosts with ground, {other} other coarse ghosts; saved ghosts {:.0} MB; steady light {:.0} MB", mb(saved), mb(steady));
     println!("after {ticks} ticks: {bricks} resident bricks ({} at 10 cm); held {:.0} MB between ticks, {:.0} MB at most in the next tick; resident {:.0} MB",
         w.index.keys.iter().filter(|k| !lv.is_coarse_key(**k)).count(), mb(held), mb(peak), mb(rss()));
     println!("  cells and next: {:.0} MB ({cell} B a cell, {:.2} MB a brick); light {:.0} MB; coarse fields, register, dc {:.0} MB ({} coarse cells × {nf} B); fine flow {:.0} MB; the rest held {:.0} MB ({:.2} MB a resident brick)",

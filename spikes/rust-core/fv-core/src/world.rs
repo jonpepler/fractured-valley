@@ -614,6 +614,43 @@ impl World {
         }
     }
 
+    /// Cell (x, y, z)'s index as a full box of this size holds it (bricks in
+    /// key order): what [`World::idx`] gives in a full box, whether or not
+    /// this world holds the cell. Seeds per-cell random streams, so a world
+    /// holding only some of its bricks draws as the full box would.
+    #[inline]
+    pub fn dense_index(&self, x: usize, y: usize, z: usize) -> usize {
+        ((z / B * self.by + y / B) * self.bx + x / B) * BRICK_CELLS + ((z % B) * B + y % B) * B + x % B
+    }
+
+    /// Cells and bricks in the full box (held or not).
+    pub fn dense_cells(&self) -> usize { self.dense_bricks() * BRICK_CELLS }
+    pub fn dense_bricks(&self) -> usize { self.bx * self.by * self.bz }
+
+    /// Held cell `i`'s [`World::dense_index`] (itself in a full box). Held
+    /// bricks are in key order, as the full box's are, so this keeps order.
+    #[inline]
+    pub fn dense_of(&self, i: usize) -> usize {
+        if self.index.full { return i }
+        let (ox, oy, oz) = self.brick_origin(i / BRICK_CELLS);
+        let (lx, ly, lz) = World::local_xyz(i % BRICK_CELLS);
+        self.dense_index(ox + lx, oy + ly, oz + lz)
+    }
+
+    /// Held brick `b`'s place in the full box (itself in a full box).
+    #[inline]
+    pub fn dense_brick_of(&self, b: usize) -> usize { if self.index.full { b } else { self.dense_of(b * BRICK_CELLS) / BRICK_CELLS } }
+
+    /// The held cell at dense index `d`, if its brick is held (itself in a full box).
+    #[inline]
+    pub fn held_of(&self, d: usize) -> Option<usize> {
+        if self.index.full { return Some(d) }
+        let (db, l) = (d / BRICK_CELLS, d % BRICK_CELLS);
+        let (bx, by, bz) = (db % self.bx, db / self.bx % self.by, db / (self.bx * self.by));
+        let (lx, ly, lz) = World::local_xyz(l);
+        self.try_idx(bx * B + lx, by * B + ly, bz * B + lz)
+    }
+
     #[inline]
     pub fn idx(&self, x: usize, y: usize, z: usize) -> usize {
         // The box starts at brick (0, 0, 0), the lookup grid's corner.

@@ -141,11 +141,17 @@ fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {
     }}}
     for dy in 0..4 { for dx in 0..4 { let k = [((p[0] + dx) / B) as i32, ((p[1] + dy) / B) as i32, (p[2] / B) as i32]; if !fine.contains(&k) { fine.push(k) } } }
     sim.enable_levels_gen(Params { split: 99, ..Params::default() }, &fine);
-    let mut most = 0;
-    for _ in 0..60 { sim.step(); most = most.max(sim.levels.as_ref().unwrap().windows.len()) }
+    let (mut most, mut left_out) = (0, 0);
+    for _ in 0..60 {
+        sim.step();
+        most = most.max(sim.levels.as_ref().unwrap().windows.len());
+        // The windows leave out bricks of clear coarse air (the same bits).
+        left_out = left_out.max(sim.window_boxes.iter().flatten().map(|wb| wb.world.dense_bricks() - wb.world.bricks()).sum::<usize>());
+    }
     assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
     assert!(most > 1, "the windows split");
+    assert!(left_out > 0, "the windows hold every brick of their boxes");
     let h = sim.hash();
-    println!("across machines: valley fire {h:#018x} after 60 ticks, at most {most} windows");
+    println!("across machines: valley fire {h:#018x} after 60 ticks, at most {most} windows, at most {left_out} bricks left out");
     assert_eq!(h, VALLEY_FIRE, "this machine's valley fire differs from Linux x86");
 }
