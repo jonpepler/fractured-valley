@@ -92,9 +92,19 @@ jobs:
         env:
           VK_LOADER_DEBUG: error,warn,driver
         run: cargo test --release -p fv-gpu --test matches_cpu a_tick_whose_flame_reach_overruns_is_run_again_exactly -- --nocapture
-      - name: fv-core tests
+      # fv-core's five longest test files run in the fv-core-heavy job,
+      # beside this one; this runs every other test (the library's, the
+      # examples', the docs', and each other file in tests/, found here so
+      # a new one is never missed).
+      - name: fv-core tests (all but the five longest, which fv-core-heavy runs)
         working-directory: spikes/rust-core
-        run: cargo test --release -p fv-core
+        run: |
+          heavy=" levels drift reality gen_world falls "
+          args=()
+          for f in fv-core/tests/*.rs; do n=$(basename "$f" .rs); case "$heavy" in *" $n "*) ;; *) args+=(--test "$n");; esac; done
+          echo "test files here: ${args[*]}"
+          cargo test --release -p fv-core --lib --bins --examples "${args[@]}"
+          cargo test --release -p fv-core --doc
       - name: fv-wasm tests (a tick in parts == Sim::step; the sandbox's tools are booked)
         working-directory: spikes/rust-core
         run: |
@@ -159,6 +169,31 @@ jobs:
         with:
           name: rust-core-results-${{ matrix.os }}
           path: results
+
+  # fv-core's five longest test files, in two shards beside `run` (they
+  # took ~40 of its 65 min one after another): every test still runs on
+  # every push. The `heavy` list in `run` must name the same five.
+  fv-core-heavy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        shard: ['--test levels --test drift --test reality', '--test gen_world --test falls']
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: heavy
+      - name: fv-core tests (${{ matrix.shard }})
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-core ${{ matrix.shard }}
 
   # Every machine's native and browser hashes must also agree with each other.
   compare:
