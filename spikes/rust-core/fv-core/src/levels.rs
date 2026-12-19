@@ -3287,7 +3287,8 @@ impl Levels {
                 },
             }
         }
-        ww.next.copy_from_slice(&ww.cells);
+        // No next-cell copy: it is made only while the window radiates (`Sim::step`).
+        ww.next = Vec::new();
         ww
     }
 
