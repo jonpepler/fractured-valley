@@ -64,6 +64,9 @@ fn trial19_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+fast4
 /// The walking fix on R12 in the small world: each part alone, T3-base2 (`want2+hunters4`), and
 /// every part together.
 fn walk2_modes() -> [String; 6] { let b = &r12_modes()[0]; [format!("{b}+seen2"), format!("{b}+search2"), format!("{b}+hunters4"), format!("{b}+want2"), format!("{b}+want2+hunters4"), format!("{b}+seen2+search2+want2+hunters4")] }
+/// Decision 22.11 on R12 in the small world: `forage1` alone, each limit alone (`huntcap` with
+/// `hunters4`, whose practice it limits), and T3-base3 (T3-base2 with `FORAGE1`).
+fn forage_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+forage1"), format!("{b}+hunters4+huntcap"), format!("{b}+woodnear"), format!("{b}+want2+hunters4+{}", fv_mind_lab::wild::sim::FORAGE1)] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -155,6 +158,11 @@ fn named_modes_never_change() {
     assert_eq!(fv_mind_lab::wild::sim::WALK2, "want2+hunters4");
     { let s = fv_mind_lab::wild::sim::Setup::of(fv_mind_lab::wild::sim::WALK2); assert!(s.want2 && s.bridge.hunters4 && !s.seen2 && !s.search2); }
     { let s = fv_mind_lab::wild::sim::Setup::of("seen2+search2"); assert!(s.seen2 && s.search2 && s.bridge.seeing && !s.want2 && !s.bridge.hunters4); }
+    // Decision 22.11's arm: T3-base2 with `FORAGE1`.
+    assert_eq!(x("T3-base3"), format!("{}+forage1+seen2+search2+huntcap+woodnear", x("T3-base2")));
+    assert_eq!(fv_mind_lab::wild::sim::FORAGE1, "forage1+seen2+search2+huntcap+woodnear");
+    { let s = fv_mind_lab::wild::sim::Setup::of(fv_mind_lab::wild::sim::FORAGE1); assert!(s.bridge.forage1 && s.bridge.huntcap && s.bridge.woodnear && s.seen2 && s.search2 && !s.want2 && !s.bridge.hunters4 && s.uses_forage()); }
+    { let s = fv_mind_lab::wild::sim::Setup::of("huntcap+woodnear"); assert!(!s.bridge.forage1 && !s.uses_forage()); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -289,6 +297,11 @@ fn minds_read_only_the_interface() {
     for bad in ["super::world", "super::terrain", "super::feed", "super::sim", "wild::world", "wild::terrain", "World as Truth"] {
         assert!(!src.contains(bad), "the bridge reads {bad}");
     }
+    // (`forage1`'s layer, on the mind side, likewise.)
+    let src = include_str!("../src/wild/forage.rs");
+    for bad in ["super::world", "super::terrain", "super::feed", "super::sim", "wild::world", "wild::terrain", "World as Truth"] {
+        assert!(!src.contains(bad), "the forage layer reads {bad}");
+    }
     // Handles can't be read from outside the crate's interface (a private field).
     let s = include_str!("../src/wild/sense.rs");
     assert!(s.contains("pub struct Handle(pub(crate) u64)"));
@@ -335,6 +348,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(trial18_modes());
     ms.extend(trial19_modes());
     ms.extend(walk2_modes());
+    ms.extend(forage_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -369,6 +383,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(trial18_modes());
     modes.extend(trial19_modes());
     modes.extend(walk2_modes());
+    modes.extend(forage_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -427,7 +442,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -670,7 +685,18 @@ fn pinned() {
         assert_ne!(p[61 + k].1, p[40].1, "{what} is hashed when on");
         assert_eq!(p[61 + k].1, pin, "the walking fix's {what} pin");
     }
+    // Decision 22.11's parts (on R12), each hashed when on; each alone and T3-base3 pinned.
+    for part in ["forage1", "woodnear"] { assert_ne!(run(&format!("{r12}+{part}")), run(&r12), "{part} is hashed when on"); }
+    assert_ne!(run(&format!("{r12}+hunters4+huntcap")), run(&format!("{r12}+hunters4")), "huntcap is hashed when on");
+    for (k, (pin, what)) in [(PIN_F_FORAGE1, "R12+forage1"), (PIN_F_HUNTCAP, "R12+hunters4+huntcap"), (PIN_F_WOODNEAR, "R12+woodnear"), (PIN_T3_BASE3, "T3-base3")].into_iter().enumerate() {
+        assert_ne!(p[66 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[66 + k].1, pin, "decision 22.11's {what} pin");
+    }
 }
+const PIN_F_FORAGE1: u64 = 0x7a9249bd9b936664;
+const PIN_F_HUNTCAP: u64 = 0x9074f92dcfb3f17b;
+const PIN_F_WOODNEAR: u64 = 0xfb727d785dbdb732;
+const PIN_T3_BASE3: u64 = 0x38aef94a752339e3;
 const PIN_W_SEEN2: u64 = 0x222da66aee8d978a;
 const PIN_W_SEARCH2: u64 = 0x80967531a7f22a6c;
 const PIN_W_HUNTERS4: u64 = 0xbf447e35a5d6b489;
@@ -2157,4 +2183,41 @@ fn belief_fast4_holds_a_link_whose_ideas_are_on_the_mind_out_of_season() {
     println!("food → morning after ten out-of-season days on the mind: ({}, {}), seeded ({w0}, {l0}); food → midday {:?}", kept.slow, kept.lval, link(&v, ls[1]).map(|l| l.slow));
     assert_eq!((kept.slow, kept.lval, kept.fast), (w0, l0, 0), "kept: neither faded nor fed, the feeling unmoved");
     for l in &ls[1..] { assert!(link(&v, *l).map_or(0, |x| x.slow) < w0, "not on the mind with food: it fades"); }
+}
+
+#[test]
+fn forage_minds_know_food_only_by_their_routes() {
+    // Decision 22.11 (`forage1`): every food place a mind holds came by one of the three routes:
+    // its own visit, sighting of fruit or finding it empty (remembered), others' word or eating
+    // there (told or seen); a place only told of carries a told count. A guessed place isn't held
+    // at all (it is worked out when choosing). The season band is the mind's own, from the light.
+    let m = forage_modes()[3].clone();
+    let mut s = small(&m);
+    s.run_days(2, 2);
+    let mut held = 0;
+    for v in &s.folk {
+        for p in &v.ext10.patches {
+            held += 1;
+            let own = p.own_n.iter().any(|&n| n > 0) || p.fruit_day > 0;
+            let soc = p.soc_n.iter().any(|&n| n > 0);
+            assert!(own || soc, "{m}: a food place held with no route: {p:?}");
+            if p.tol > 0 { assert!(soc, "{m}: a place only told of with no told count: {p:?}"); }
+        }
+        assert!(v.ext10.lens.len() <= fv_mind_lab::wild::forage::LENS);
+    }
+    assert!(held > 0, "{m}: some food places are known after 2 days");
+    let n = &s.xf.n;
+    use fv_mind_lab::wild::forage::*;
+    assert!(n[EV_TRIP] + n[EV_TRIP + 1] + n[EV_TRIP + 2] + n[EV_TRIP + 3] > 0, "{m}: forage trips are made");
+    // Season bands from day lengths: long and lengthening, long and shortening, short and
+    // shortening, short and lengthening.
+    // (From any band before; each half changes only past `BAND_MARGIN_MIN`.)
+    for prev in 0..4u8 {
+        assert_eq!(next_band(&[700, 704, 708, 712, 716, 720, 724, 728], prev), 0);
+        assert_eq!(next_band(&[800, 796, 792, 788, 784, 780, 776, 772], prev), 1);
+        assert_eq!(next_band(&[690, 686, 682, 678, 674, 670, 666, 662], prev), 2);
+        assert_eq!(next_band(&[600, 604, 608, 612, 616, 620, 624, 628], prev), 3);
+        // Near a solstice the trend is within the margin: the band keeps its trend.
+        assert_eq!(next_band(&[840, 841, 840, 842, 841, 840, 842, 841], prev), if prev == 1 || prev == 2 { 1 } else { 0 });
+    }
 }

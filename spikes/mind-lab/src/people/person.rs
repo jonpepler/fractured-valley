@@ -594,6 +594,8 @@ impl Person {
                 // Stage 4: plans, answers, signals and warnings are heard by the hunting layer;
                 // stage 5's gossip by the village layer.
                 Say::Propose(_) | Say::Agree(_) | Say::Decline(_) | Say::Signal | Say::Caught | Say::Warn(_) | Say::Gossip { .. } => {}
+                // (The stand-in world's `forage1` talk is heard by its forage layer, `wild::forage`.)
+                Say::AskFood | Say::TellFood(_) => {}
                 Say::TellOther(wd, c) => {
                     // A landmark I asked about: a place of my own where my map puts it.
                     if *to_me && self.lex_place(*wd).is_none() {

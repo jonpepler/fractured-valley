@@ -288,6 +288,20 @@ walking further but starve people in their first spring (the searches they cut w
 people found food), so no arm uses them. All four are pinned and in the threads, resume and books
 tests.
 
+**Hungry foraging** (decision 22.11; `research/mind-lab/forage1.md` in the store). Three more parts,
+each off by default and hashed only when on; earlier modes, pins and checkpoints are unchanged:
+
+| Part | Where | What |
+|---|---|---|
+| `forage1` | the forage layer (`wild::forage`, `BridgeCfg::forage1`) | by day, a mind at hunger `FORAGE_AT` or more, free of other acts, walks to the food place with the most expected food per felt second of walking, and holds to it. Places come only by three routes: **remembered** (its own visits: what it ate or gathered, finding a place bare, fruit it saw there lately; scored per season band), **told or seen** (it asks someone in talking distance, `Say::AskFood`; the answer, `Say::TellFood`, names the place and landmarks near it and is grounded in the listener's own map, so it can be misplaced or out of date; seeing someone eat at a plant counts too; own and observed counts are kept apart and weighed 2 : 1, R7 §2.2) and **guessed** (a plant seen but not tried: half what its own plants of that look and setting gave in this band, or a small prior). A search for a food plant found missing becomes a trip or a stay. The season band is the mind's own, from the length of its days |
+| `huntcap` | hunting practice (with `hunters4`) | an idle hunter goes only to a herd ground whose round trip from home is within `HUNT_ROUND_S`, and walks towards a herd in view only within it |
+| `woodnear` | fire-tenders' practice (with `hearth2`) | wood from the stand with the shortest way there and home, a full load there, and a wood run held to until the stand is reached (a tender went to and fro between a stand and the mind's place, a tick each way) |
+
+**T3-base3** (`wild::sim::FORAGE1`) is T3-base2 + `forage1` + `seen2` + `search2` + `huntcap` +
+`woodnear`. The forage layer's state (`bridge::MentalExt10`) and its measures (`sim::ExtF`) are saved
+and hashed only in a mode with `forage1`. All three parts and T3-base3 are pinned and in the threads,
+resume and books tests.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

@@ -18,9 +18,9 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, Patch, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
-use super::sim::{Ext8, Measures, Sim, Spec};
+use super::sim::{Ext8, ExtF, Measures, Sim, Spec};
 use super::world::{DeathAt, Ext4, Follow, BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Ext9, Ext11, Ext12, Ext13, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
 use crate::long::ck::{fresh, inplace, units, Ck, Cx};
 use crate::rng::mix;
@@ -120,7 +120,7 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9 });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10 });
 fresh!(MentalExt5 { refused, going, mind_going, held });
 fresh!(Ext11 { turned, brought, shore, shore_failed, floor, older });
 fresh!(Ext12 { larder, plant, none, opened });
@@ -131,6 +131,9 @@ fresh!(super::sim::Ext16 { eve });
 fresh!(MentalExt8 { weighed, refused, outweighed, desperate, ate });
 fresh!(super::sim::Ext17 { ate });
 fresh!(MentalExt9 { time, held, fasting, harmed, used, relief, seen, n_relief, n_seen, n_guilt, tact, tn, ton });
+fresh!(Patch { h, x, y, tol, own, own_n, soc, soc_n, soc_src, soc_by, fruit, fruit_day, skip_day, soc_day, stored });
+fresh!(MentalExt10 { lit, set_at, lens, band, patches, going, route, visit, asked, asks, bite, ev });
+fresh!(ExtF { n });
 fresh!(Ext9 { shore, refused, held, run, run_max, back, back_ticks, fetch, fetches, fetched });
 fresh!(MentalExt4 { told, goal, joins, ver });
 fresh!(Ext8 { pool, ver, day });
@@ -168,6 +171,8 @@ impl Ck for Sim {
         if self.setup.uses17() { self.x17.ck(c); for v in self.folk.iter_mut() { v.ext8.ck(c); } }
         // Note 18's added state (belief-fast3), only then.
         if self.setup.uses18() { for v in self.folk.iter_mut() { v.ext9.ck(c); } }
+        // Decision 22.11's added state (`forage1`), only for a mode that uses it.
+        if self.setup.uses_forage() { self.xf.ck(c); for v in self.folk.iter_mut() { v.ext10.ck(c); } }
     }
     fn blank() -> Option<Self> { None }
 }

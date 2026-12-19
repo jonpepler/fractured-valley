@@ -59,7 +59,20 @@ pub enum Say {
     /// Stage 5: gossip, "X is good to know" or "watch out for X": a feeling about a third person,
     /// by name. What the hearer makes of it is its own (`village::life`).
     Gossip { about: u8, good: bool },
+    /// The stand-in world's `forage1` (`wild::forage`): "Where is there food now?", asked of one
+    /// person.
+    AskFood,
+    /// `forage1`: an answer to `AskFood`: a food place as the teller knows it (`FoodTell`).
+    TellFood(FoodTell),
 }
+
+/// `forage1` (`wild::forage`): a food place described by the teller. `place` and each landmark are
+/// names of things as the world names them (a handle's value: the listener can only compare them
+/// with the things it knows, as a word is grounded in `talk`); each landmark comes with the compass
+/// point and distance band (`band_dir`) from it to the place, in the teller's own map. `kj`: what
+/// the teller expects there in this part of the year; `via`: the teller has it only from others.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct FoodTell { pub place: u64, pub refs: Vec<(u64, u8, u8)>, pub kj: i32, pub via: bool }
 
 /// Stage 4: a role in a plan.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -140,6 +153,8 @@ impl Say {
             Say::Caught => "Got it!".into(),
             Say::Warn(p) => format!("(whispers) They have a plan: {}.", p.render()),
             Say::Gossip { about, good } => if *good { format!("{} is good to know.", super::world::name(*about as usize)) } else { format!("Watch out for {}.", super::world::name(*about as usize)) },
+            Say::AskFood => "Where is there food now?".into(),
+            Say::TellFood(t) => format!("There's food at place {} ({} landmarks; about {} kJ){}.", t.place, t.refs.len(), t.kj, if t.via { ", so I'm told" } else { "" }),
         }
     }
     /// The content of a claim, if this is one.

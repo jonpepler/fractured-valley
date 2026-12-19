@@ -29,7 +29,10 @@
 //!   both its ideas are on the mind (`mind::Fast::v4`).
 //! - the walking fix (`WALK2`, arm T3-base2): `want2` (`mind::Config::search_wanted`) and
 //!   `hunters4` (`bridge::BridgeCfg::hunters4`); `seen2` (`mind::Config::absence_by_sight`) and
-//!   `search2` (`mind::Config::search_near`) exist but are in no arm.
+//!   `search2` (`mind::Config::search_near`) are in T3-base3 only (with `forage1`).
+//! - decision 22.11 (`FORAGE1`, arm T3-base3): `forage1` (`wild::forage`, a hungry mind goes where
+//!   it expects food: remembered, told or seen, or guessed), with the limits `huntcap` and
+//!   `woodnear` (`bridge::BridgeCfg`).
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -138,6 +141,8 @@ impl Setup {
     pub fn uses17(&self) -> bool { self.fast2 || self.fast3 }
     /// Does this mode use note 18's added state (belief-fast3; saved and hashed only then)?
     pub fn uses18(&self) -> bool { self.fast3 }
+    /// Does this mode use decision 22.11's added state (`forage1`; saved and hashed only then)?
+    pub fn uses_forage(&self) -> bool { self.bridge.forage1 }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
@@ -232,6 +237,9 @@ impl Setup {
                 "search2" => s.search2 = true,
                 "want2" => s.want2 = true,
                 "hunters4" => s.bridge.hunters4 = true,
+                "forage1" => s.bridge.forage1 = true,
+                "huntcap" => s.bridge.huntcap = true,
+                "woodnear" => s.bridge.woodnear = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -354,6 +362,8 @@ pub struct Sim {
     /// Note 17 (`uses17`): what each village ate by season and part of the day (hashed and saved
     /// only then).
     pub x17: Ext17,
+    /// Decision 22.11 (`forage1`): the forage layer's measures, totalled (hashed and saved only then).
+    pub xf: ExtF,
     /// The made places `measure` looks at (huts and hearths), in place order, and how far into
     /// `w.places` that list has been brought up to date. Derived from the places (they are only
     /// ever appended, and never change what they are): never saved or hashed.
@@ -408,6 +418,9 @@ pub fn fast3_mixed_holds(seed: u64, home: &[u8], k: usize, i: usize) -> bool {
 /// in it] × [not by day, by day] (as `bridge::MentalExt8::ate`).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct Ext17 { pub ate: Vec<[[u64; 2]; 2]> }
+/// Decision 22.11 (`forage1`): the forage layer's measures over all minds (`forage::EV_*`).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct ExtF { pub n: [u64; super::forage::NEV] }
 /// Note 17 (12.47): the fasting season's first day of the year, and its length (about a month a
 /// year: days 60–89, the second month after the spring equinox, outside the winter scaffolding's
 /// season).
@@ -641,19 +654,25 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// (+`fast4+fastmix`).
 ///
 /// The walking fix (`research/mind-lab/walking-fix.md`): **T3-base2** is T3-base + `WALK2`.
+/// Decision 22.11 (`research/mind-lab/forage1.md`): **T3-base3** is T3-base2 + `FORAGE1`.
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
         "T3-fast2" => "+fast2", "T3-all2" => "+fear+bfire+fast2",
         "T3-fast3" => "+fast3", "T3-all3" => "+fear+bfire+fast3", "T3-fast3mix" => "+fast3+fastmix",
         "T3-fast4" => "+fast4", "T3-all4" => "+fear+bfire+fast4", "T3-fast4mix" => "+fast4+fastmix",
-        "T3-base2" => "+want2+hunters4", _ => return None };
+        "T3-base2" => "+want2+hunters4", "T3-base3" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// The walking fix: the parts in the arm, `want2` (I look for what I want) and `hunters4` (an idle
 /// hunter rests in the afternoon). T3-base2 is T3-base + these. `seen2` and `search2` walk less
-/// still but starve people in their first spring (the walking fix's note), so no arm uses them.
+/// still but starve people in their first spring (the walking fix's note): only T3-base3, with
+/// `forage1`, uses them.
 pub const WALK2: &str = "want2+hunters4";
+/// Decision 22.11: the parts T3-base3 adds to T3-base2: the hungry-forage rule (`forage1`), the
+/// two cuts to false searches it makes safe (`seen2`, `search2`), and the limits (`huntcap`,
+/// `woodnear`).
+pub const FORAGE1: &str = "forage1+seen2+search2+huntcap+woodnear";
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
@@ -727,7 +746,7 @@ impl Sim {
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
-let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], walks: None };
+let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), xf: ExtF::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], walks: None };
         sim.studies_out();
         if !sim.setup.nostudy { sim.walks = Some(Box::default()); sim.w.walk_log = Some(vec![]); }
         sim
@@ -790,7 +809,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         let alive: Vec<bool> = self.w.bodies.iter().map(|b| b.alive).collect();
         // (Note 18, `fast3`: what each body is seen doing: eating this tick (the world's outcomes, as
         // this tick's feed carries them), and fasting at its last think.)
-        let social: Vec<u8> = if self.setup.fast3 { fs.iter().zip(&self.folk).zip(&alive).map(|((f, v), &a)| if !a { 0 } else {
+        // (`forage1`: the same, for someone seen eating at a plant.)
+        let social: Vec<u8> = if self.setup.fast3 || self.setup.bridge.forage1 { fs.iter().zip(&self.folk).zip(&alive).map(|((f, v), &a)| if !a { 0 } else {
             (f.outcomes.iter().any(|o| matches!(o, super::sense::Outcome::Ate { kj, .. } if *kj > 0)) as u8 * bridge::SOC_ATE) | (v.ext9.fasting as u8 * bridge::SOC_FASTING) }).collect() } else { vec![] };
         let (fsr, soc) = (&fs, &social);
         let c1 = if threads <= 1 { thread_cpu_ns() } else { 0 };
@@ -800,6 +820,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if cfg.refused { for v in self.folk.iter_mut() { if std::mem::take(&mut v.ext5.held) { self.w.x9.held += 1; } } }
         // (Note 11, `floor3`: acts the action layer gave to a desperate floor's source.)
         if cfg.floor3 { for v in self.folk.iter_mut() { if std::mem::take(&mut v.ext6.fired) { self.w.x11.floor += 1; } } }
+        // (`forage1`: the forage layer's measures, gathered.)
+        if cfg.forage1 { for v in self.folk.iter_mut() { for (t, e) in self.xf.n.iter_mut().zip(v.ext10.ev.iter_mut()) { *t += std::mem::take(e) as u64; } } }
         let t2 = std::time::Instant::now();
         for (i, d) in dos.iter().enumerate() { if let Some(Do { act: Act::Flee { .. }, .. }) = d { self.meas.flee_mind[i] += 1; } }
         let folk = &mut self.folk;
@@ -977,6 +999,10 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         // (The walking fix: `hunters4`, a part of the hunting practice, when on; `seen2`, `search2`
         // and `want2` are in each mind's settings.)
         if self.setup.bridge.hunters4 { 0xe4u8.hash(&mut h); }
+        // (Decision 22.11: `forage1` and its measures, `huntcap` and `woodnear`, each only when on.)
+        if self.setup.uses_forage() { 0xf1u8.hash(&mut h); self.xf.hash(&mut h); }
+        if self.setup.bridge.huntcap { 0xf2u8.hash(&mut h); }
+        if self.setup.bridge.woodnear { 0xf4u8.hash(&mut h); }
         h.finish()
     }
 }
@@ -1549,6 +1575,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
         if s.fast2 && belief_villages(seed, nv, SALT_BFAST).get(k).copied().unwrap_or(false) { add.extend(bridge::fast2_links(&p).into_iter().map(|l| (l, BFAST_VAL))); }
         for ((u, v, ty), val) in add { if p.m.store.find(u, v, ty).is_none() { p.m.store.add_link(u, v, ty, NIGHT_SEED, val); } }
     }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9 }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default() }
 }
 
