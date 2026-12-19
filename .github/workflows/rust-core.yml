@@ -53,6 +53,96 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # fv-core's five longest test files run in the fv-core-heavy job,
+      # beside this one; this runs every other test (the library's, the
+      # examples', the docs', and each other file in tests/, found here so
+      # a new one is never missed).
+      - name: fv-core tests (all but the five longest, which fv-core-heavy runs)
+        working-directory: spikes/rust-core
+        run: |
+          heavy=" levels drift reality gen_world falls "
+          args=()
+          for f in fv-core/tests/*.rs; do n=$(basename "$f" .rs); case "$heavy" in *" $n "*) ;; *) args+=(--test "$n");; esac; done
+          echo "test files here: ${args[*]}"
+          cargo test --release -p fv-core --lib --bins --examples "${args[@]}"
+          cargo test --release -p fv-core --doc
+      - name: fv-wasm tests (a tick in parts == Sim::step; the sandbox's tools are booked)
+        working-directory: spikes/rust-core
+        run: |
+          cargo test --release -p fv-wasm
+          # Phase timing reads the wall clock and must not change the world:
+          # the same golden hash with it on (the browser builds have it on).
+          cargo test --release -p fv-wasm --features phase-timing --test sandbox golden
+      - name: Build the WebAssembly and the pages
+        working-directory: spikes/rust-core/web
+        run: |
+          npm ci --no-audit --no-fund
+          bash scripts/build.sh
+      - name: Install browsers
+        working-directory: spikes/rust-core/web
+        run: npx playwright install --with-deps chromium firefox webkit
+      - name: Determinism (Chromium, Firefox, WebKit vs native)
+        working-directory: spikes/rust-core/web
+        run: node tests/determinism.mjs --out ../../../results
+      - name: Threads (4 workers via the service worker, Chromium)
+        if: runner.os == 'Linux'
+        working-directory: spikes/rust-core/web
+        run: node tests/threads.mjs
+      - name: Peers (late join + split ticks + spot-check, Chromium)
+        if: runner.os == 'Linux'
+        working-directory: spikes/rust-core/web
+        run: node tests/peers.mjs
+      - name: Sandbox smoke test (place, ignite, 100 ticks, gaps 0; the generated valley; quick benchmark; Chromium and WebKit)
+        if: runner.os == 'Linux'
+        working-directory: spikes/rust-core/web
+        run: |
+          node tests/sandbox.mjs --out ../../../results
+          BROWSER=webkit node tests/sandbox.mjs --out ../../../results
+      - name: Sandbox tests (screen decode, turns, picking)
+        if: runner.os == 'Linux'
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-sandbox
+      # (The software Vulkan as the fv-gpu job sets it up: the browser's
+      # WebGPU check ran after it when both were in this job.)
+      - name: Software Vulkan for the GPU path in the browser (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers
+          echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
+      - name: GPU path in the browser (Chromium WebGPU equals the CPU, word for word)
+        # Last, so a failure here can't hide the threads and peers results.
+        if: runner.os == 'Linux'
+        working-directory: spikes/rust-core
+        run: |
+          mkdir -p fv-gpu/web/data
+          SCENE=campfire cargo run --release -p fv-gpu --example dump_phase -- fv-gpu/web/data
+          QUERY='?reps=1' NODE_PATH=web/node_modules node fv-gpu/web/test.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-core-results-${{ matrix.os }}
+          path: results
+
+  # fv-gpu's tests (the GPU path equals the CPU every tick), beside `run`
+  # on the same machines: every test still runs on every push.
+  fv-gpu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: gpu
       # Windows runs the GPU path on Mesa's lavapipe too (Vulkan, from the
       # mesa-dist-win build). The runner's own Direct3D 12 software adapter
       # (WARP) hung for 53 min on the first fv-gpu test and then corrupted the
@@ -92,26 +182,6 @@ jobs:
         env:
           VK_LOADER_DEBUG: error,warn,driver
         run: cargo test --release -p fv-gpu --test matches_cpu a_tick_whose_flame_reach_overruns_is_run_again_exactly -- --nocapture
-      # fv-core's five longest test files run in the fv-core-heavy job,
-      # beside this one; this runs every other test (the library's, the
-      # examples', the docs', and each other file in tests/, found here so
-      # a new one is never missed).
-      - name: fv-core tests (all but the five longest, which fv-core-heavy runs)
-        working-directory: spikes/rust-core
-        run: |
-          heavy=" levels drift reality gen_world falls "
-          args=()
-          for f in fv-core/tests/*.rs; do n=$(basename "$f" .rs); case "$heavy" in *" $n "*) ;; *) args+=(--test "$n");; esac; done
-          echo "test files here: ${args[*]}"
-          cargo test --release -p fv-core --lib --bins --examples "${args[@]}"
-          cargo test --release -p fv-core --doc
-      - name: fv-wasm tests (a tick in parts == Sim::step; the sandbox's tools are booked)
-        working-directory: spikes/rust-core
-        run: |
-          cargo test --release -p fv-wasm
-          # Phase timing reads the wall clock and must not change the world:
-          # the same golden hash with it on (the browser builds have it on).
-          cargo test --release -p fv-wasm --features phase-timing --test sandbox golden
       # The GPU path (fv-gpu) must equal the CPU bit for bit. On Linux it runs
       # on Mesa's lavapipe (software Vulkan) and must not be skipped; on the
       # full check's macOS runner it runs on that machine's GPU (Metal) where
@@ -127,48 +197,6 @@ jobs:
       - name: fv-gpu tests (the GPU path equals the CPU every tick)
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-gpu
-      - name: Build the WebAssembly and the pages
-        working-directory: spikes/rust-core/web
-        run: |
-          npm ci --no-audit --no-fund
-          bash scripts/build.sh
-      - name: Install browsers
-        working-directory: spikes/rust-core/web
-        run: npx playwright install --with-deps chromium firefox webkit
-      - name: Determinism (Chromium, Firefox, WebKit vs native)
-        working-directory: spikes/rust-core/web
-        run: node tests/determinism.mjs --out ../../../results
-      - name: Threads (4 workers via the service worker, Chromium)
-        if: runner.os == 'Linux'
-        working-directory: spikes/rust-core/web
-        run: node tests/threads.mjs
-      - name: Peers (late join + split ticks + spot-check, Chromium)
-        if: runner.os == 'Linux'
-        working-directory: spikes/rust-core/web
-        run: node tests/peers.mjs
-      - name: Sandbox smoke test (place, ignite, 100 ticks, gaps 0; the generated valley; quick benchmark; Chromium and WebKit)
-        if: runner.os == 'Linux'
-        working-directory: spikes/rust-core/web
-        run: |
-          node tests/sandbox.mjs --out ../../../results
-          BROWSER=webkit node tests/sandbox.mjs --out ../../../results
-      - name: Sandbox tests (screen decode, turns, picking)
-        if: runner.os == 'Linux'
-        working-directory: spikes/rust-core
-        run: cargo test --release -p fv-sandbox
-      - name: GPU path in the browser (Chromium WebGPU equals the CPU, word for word)
-        # Last, so a failure here can't hide the threads and peers results.
-        if: runner.os == 'Linux'
-        working-directory: spikes/rust-core
-        run: |
-          mkdir -p fv-gpu/web/data
-          SCENE=campfire cargo run --release -p fv-gpu --example dump_phase -- fv-gpu/web/data
-          QUERY='?reps=1' NODE_PATH=web/node_modules node fv-gpu/web/test.cjs
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rust-core-results-${{ matrix.os }}
-          path: results
 
   # fv-core's five longest test files, in two shards beside `run` (they
   # took ~40 of its 65 min one after another): every test still runs on
