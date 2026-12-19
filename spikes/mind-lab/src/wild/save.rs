@@ -18,7 +18,7 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, NutNews, Patch, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, NutNews, Patch, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Ext8, ExtF, Measures, Sim, Spec};
 use super::world::{DeathAt, Ext4, Follow, BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Ext9, Ext11, Ext12, Ext13, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
@@ -120,7 +120,7 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11 });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12 });
 fresh!(MentalExt5 { refused, going, mind_going, held });
 fresh!(Ext11 { turned, brought, shore, shore_failed, floor, older });
 fresh!(Ext12 { larder, plant, none, opened });
@@ -136,6 +136,8 @@ fresh!(MentalExt10 { lit, set_at, lens, band, patches, going, route, visit, aske
 fresh!(NutNews { h, nuts, day, x, y, src });
 fresh!(MentalExt11 { nuts, given, nut_day, gsrc, gnext, asked, asks, kids, taught, told_at, ev });
 fresh!(super::sim::ExtT { n });
+fresh!(MentalExt12 { shown, learned, ev });
+fresh!(super::sim::ExtW { n });
 fresh!(ExtF { n });
 fresh!(Ext9 { shore, refused, held, run, run_max, back, back_ticks, fetch, fetches, fetched });
 fresh!(MentalExt4 { told, goal, joins, ver });
@@ -178,6 +180,8 @@ impl Ck for Sim {
         if self.setup.uses_forage() { self.xf.ck(c); for v in self.folk.iter_mut() { v.ext10.ck(c); } }
         // The follow-ups' added state (`nuttell`, `herdtell`, `teach`), only for a mode that uses it.
         if self.setup.uses_teach() { self.xt.ck(c); for v in self.folk.iter_mut() { v.ext11.ck(c); } }
+        // `words2`'s added state, only for a mode that uses it.
+        if self.setup.bridge.words2 { self.xw.ck(c); for v in self.folk.iter_mut() { v.ext12.ck(c); } }
     }
     fn blank() -> Option<Self> { None }
 }

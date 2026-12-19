@@ -329,6 +329,18 @@ part, off by default and hashed only when on; it adds no state:
 **T3-base5** is T3-base4 + `wood2`. `wood2` and T3-base5 are pinned and in the threads, resume and
 books tests; `tests/wild.rs::wood2_wood_on_the_way_home_and_runs_only_when_low` checks the rule.
 
+**Place words by showing** (`research/mind-lab/place-words.md` in the store; audit path 7). One more
+part, off by default and hashed only when on. Its state (`bridge::MentalExt12`) and measures
+(`sim::ExtW`) are saved and hashed only with it:
+
+| Part | Where | What |
+|---|---|---|
+| `words2` | `wild::words`; newborns in `sim::found` | a newborn's word list holds the hut's words only (`CAMP`, and the larder `BUSH0`); a mother names a landmark she knows by word, in her view and within 60 s, to her child of 1–6 years awake in talking distance, pointing (`Say::Name`); the child binds the word to the thing in its own view nearest the spot pointed at (it can be the wrong thing), at its own place for it |
+
+**T3-base6** is T3-base4 + `words2` (not T3-base5: `wood2` stays out of the confirmation run).
+`words2` and T3-base6 are pinned and in the threads, resume and books tests;
+`tests/wild.rs::words2_place_words_only_by_showing` checks the routes.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

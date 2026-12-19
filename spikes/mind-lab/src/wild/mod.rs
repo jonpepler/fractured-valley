@@ -20,6 +20,7 @@ pub mod bridge;
 pub mod feed;
 pub mod forage;
 pub mod teach;
+pub mod words;
 pub mod harness;
 pub mod fixed;
 pub mod save;

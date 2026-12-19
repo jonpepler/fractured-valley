@@ -265,7 +265,11 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// of home if it knows one; any other adult walking home with hands free picks up dead wood it
     /// passes and brings it to the hearth (`wood_home`). Nobody adds to a stack last seen at three
     /// days' burning or more (`WOOD2_FULL_KG`).
-    pub wood2: bool }
+    pub wood2: bool,
+    /// Place words learned by being shown (`wild::words`; `research/mind-lab/place-words.md`): a
+    /// newborn starts with the hut's words only; a mother names a landmark in view to her child of
+    /// 1–6 years, and the child binds the word to what it sees nearest her.
+    pub words2: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: i64 = 3 * 3600;
@@ -616,6 +620,19 @@ pub struct Mental {
     pub ext: MentalExt,
 }
 
+/// `words2` (`wild::words`): the state it adds to a mind (empty, and hashing nothing, in other
+/// modes): words I showed, to whom and when (face, word, felt day), to space showings; words I
+/// learned by being shown (word, the thing I bound it to, felt day); measures drained by the run
+/// each tick (`words::W_*`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt12 { pub shown: Vec<(u32, u32, u16)>, pub learned: Vec<(u32, u64, u16)>, pub ev: [u32; super::words::NW] }
+impl Hash for MentalExt12 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt12::default() { return; }
+        0xacu8.hash(h); self.shown.hash(h); self.learned.hash(h); self.ev.hash(h);
+    }
+}
+
 /// A villager: its mind (the people layer), its scene and its senses' bookkeeping.
 #[derive(Clone, Debug)]
 pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
@@ -638,10 +655,12 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// Decision 22.11's added state (`MentalExt10`: `forage1`).
     pub ext10: MentalExt10,
     /// The follow-ups to decision 22.11 (`MentalExt11`: `nuttell`, `herdtell`, `teach`).
-    pub ext11: MentalExt11 }
+    pub ext11: MentalExt11,
+    /// Place words by showing (`MentalExt12`: `words2`).
+    pub ext12: MentalExt12 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
-fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
+pub(crate) fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
 
 /// What a sensed thing is believed to be (a kind index of the people species), or none.
 pub fn believe(l: &Look) -> u8 {
@@ -784,7 +803,7 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flame
             Sensed::Heard { at, effort, voice, words, to_me, .. } => {
                 let Some(say) = words else { if *effort >= 85 { call(W_HEARD, &mut why); } continue };
                 // (`forage1`'s talk is heard by the forage layer, `forage::sense`.)
-                if matches!(say, crate::people::talk::Say::AskFood | crate::people::talk::Say::TellFood(_) | crate::people::talk::Say::AskPlace(_) | crate::people::talk::Say::TellPlace(_)) { call(W_HEARD, &mut why); continue; }
+                if matches!(say, crate::people::talk::Say::AskFood | crate::people::talk::Say::TellFood(_) | crate::people::talk::Say::AskPlace(_) | crate::people::talk::Say::TellPlace(_) | crate::people::talk::Say::Name(..)) { call(W_HEARD, &mut why); continue; }
                 let Some(j) = m.who(*voice) else { continue };
                 let (dx, dy) = offset(*at);
                 let vol = if *effort >= 75 { SHOUT } else if *effort >= 58 { SPEAK } else if *effort >= 45 { LOW } else { WHISPER };
@@ -958,6 +977,8 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     if cfg.forage1 { super::forage::sense(v, f, social); }
     // (The follow-ups to 22.11: what this feed tells `wild::teach`.)
     if cfg.nuttell || cfg.herdtell || cfg.teach { super::teach::sense(v, f, cfg); }
+    // (`words2`: a word shown to me.)
+    if cfg.words2 { super::words::sense(v, f); }
     // (`arousal2`: an arrival a world-side rule walked to doesn't make a route familiar.)
     if cfg.sched == Sched::Arousal && !(cfg.arousal2 && v.ext2.rule_act) { count_trips(v, f); }
     let light = light_of(f);
@@ -1180,6 +1201,8 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     if cfg.forage1 { let (a, s2) = super::forage::act(v, act, f, say); act = a; say = s2; }
     // (The follow-ups to 22.11: a ground answered, a child taught, nut news told, a ground asked.)
     if cfg.nuttell || cfg.herdtell || cfg.teach { say = super::teach::act(v, f, say, cfg); }
+    // (`words2`: with nothing else to say, a landmark named to my child.)
+    if cfg.words2 { say = super::words::act(v, say); }
     let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
     if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5, cfg.woodnear, cfg.wood2); }
@@ -2002,6 +2025,7 @@ impl Villager {
         self.ext9.hash(&mut h);
         self.ext10.hash(&mut h);
         self.ext11.hash(&mut h);
+        self.ext12.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

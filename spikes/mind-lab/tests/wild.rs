@@ -72,6 +72,9 @@ fn forage_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+forage
 fn follow_modes() -> [String; 6] { let b = &r12_modes()[0]; [format!("{b}+wander2"), format!("{b}+nuttell"), format!("{b}+herdtell"), format!("{b}+forage1+teach"), format!("{b}+found2"), format!("{b}+want2+hunters4+{}+{}", fv_mind_lab::wild::sim::FORAGE1, fv_mind_lab::wild::sim::FOLLOW1)] }
 /// The wood rule on R12 in the small world: `wood2` alone, and T3-base5 (T3-base4 with `wood2`).
 fn wood_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+wood2"), format!("{b}+want2+hunters4+{}+{}+wood2", fv_mind_lab::wild::sim::FORAGE1, fv_mind_lab::wild::sim::FOLLOW1)] }
+/// Place words by showing on R12 in the small world: `words2` alone, and T3-base6 (T3-base4 with
+/// `words2`).
+fn words_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+words2"), format!("{b}+want2+hunters4+{}+{}+words2", fv_mind_lab::wild::sim::FORAGE1, fv_mind_lab::wild::sim::FOLLOW1)] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -178,6 +181,10 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-base5"), format!("{}+wood2", x("T3-base4")));
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base5")); assert!(s.bridge.wood2 && s.bridge.hearth2 && s.bridge.woodnear); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base4")); assert!(!s.bridge.wood2 && s.bridge.hearth2); }
+    // Place words by showing: T3-base6 is T3-base4 with `words2` (not T3-base5: no `wood2`).
+    assert_eq!(x("T3-base6"), format!("{}+words2", x("T3-base4")));
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base6")); assert!(s.bridge.words2 && !s.bridge.wood2 && s.uses_teach()); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base5")); assert!(!s.bridge.words2); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -366,6 +373,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(forage_modes());
     ms.extend(follow_modes());
     ms.extend(wood_modes());
+    ms.extend(words_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -403,6 +411,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(forage_modes());
     modes.extend(follow_modes());
     modes.extend(wood_modes());
+    modes.extend(words_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -461,7 +470,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -726,7 +735,16 @@ fn pinned() {
         assert_eq!(p[76 + k].1, pin, "the wood rule's {what} pin");
     }
     assert_ne!(p[77].1, p[75].1, "T3-base5 is not T3-base4");
+    // Place words by showing (on R12), hashed when on; it alone and T3-base6 pinned.
+    assert_ne!(run(&format!("{r12}+words2")), run(&r12), "words2 is hashed when on");
+    for (k, (pin, what)) in [(PIN_H_WORDS2, "R12+words2"), (PIN_T3_BASE6, "T3-base6")].into_iter().enumerate() {
+        assert_ne!(p[78 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[78 + k].1, pin, "place words' {what} pin");
+    }
+    assert_ne!(p[79].1, p[75].1, "T3-base6 is not T3-base4");
 }
+const PIN_H_WORDS2: u64 = 0xf54ca915dd6f0225;
+const PIN_T3_BASE6: u64 = 0x827c734a5ffc11b3;
 const PIN_H_WOOD2: u64 = 0xc4991761e8000a7c;
 const PIN_T3_BASE5: u64 = 0xc6d1a6a078f6c322;
 const PIN_G_WANDER2: u64 = 0x3b67489304348373;
@@ -2347,5 +2365,53 @@ fn wood2_wood_on_the_way_home_and_runs_only_when_low() {
         }
         if on { assert!(got > 0 && fed > 0, "wood picked up ({got}) and fed ({fed}) on the way home"); assert_eq!(runs_high, 0, "tenders' wood runs ({runs}) only while the stack is low"); }
         else { assert_eq!((got, fed), (0, 0), "T3-base4: no wood on the way home"); }
+    }
+}
+
+#[test]
+fn words2_place_words_only_by_showing() {
+    // Place words by showing (`words2`, audit path 7), in T3-base6 over 4 days of the small world:
+    // (a) a newborn's word list holds the hut's words only (`CAMP`, the larder `BUSH0`); (b) a
+    // landmark word that a newborn, or a child whose landmark words were cleared as a newborn's
+    // are, holds was bound in a showing heard (`MentalExt12::learned`), to a thing in its own map;
+    // (c) mothers show words, children hear them and bind some; (d) without `words2` (T3-base4), a
+    // newborn starts with its village's words.
+    use fv_mind_lab::people::world::{CAMP, OAK, ROCK, SPRING, STREAM};
+    use fv_mind_lab::village::runs::BUSH0;
+    use fv_mind_lab::wild::words::*;
+    const MARKS: [u32; 4] = [STREAM, SPRING, ROCK, OAK];
+    for (m, on) in [(words_modes()[1].clone(), true), (follow_modes()[5].clone(), false)] {
+        let mut s = small(&m);
+        let n = s.people(); let order: Vec<usize> = (0..n).collect();
+        // Children of a mother, 1–6 years old: their landmark words cleared, as a newborn's are.
+        let kids: Vec<u32> = s.folk.iter().flat_map(|v| v.ext11.kids.iter().map(|k| k.0)).collect();
+        let mut watch: Vec<usize> = (0..n).filter(|&i| s.w.bodies[i].alive && kids.contains(&s.w.bodies[i].face) && (365..7 * 365).contains(&s.w.age(i))).collect();
+        if on { assert!(!watch.is_empty(), "{m}: children to show words to"); }
+        for &i in &watch { s.folk[i].p.lex.retain(|l| !MARKS.contains(&l.0)); s.folk[i].p.sync_named(); }
+        let mut seen = s.w.ext3.births.len();
+        let (mut born, mut born_words) = (0, 0);
+        for _ in 0..4 * 86_400 / TICK {
+            s.step(2, &order);
+            while seen < s.w.ext3.births.len() {
+                let c = s.w.ext3.births[seen].slot as usize; seen += 1;
+                born += 1;
+                let lex = &s.folk[c].p.lex;
+                born_words += lex.iter().filter(|l| MARKS.contains(&l.0)).count();
+                if on { assert!(lex.iter().all(|l| l.0 == CAMP || l.0 == BUSH0), "{m}: a newborn holds only the hut's words: {lex:?}"); watch.push(c); }
+            }
+        }
+        assert!(born > 0, "{m}: births");
+        if !on { assert!(born_words > 0, "{m}: without words2 a newborn holds its village's words"); continue; }
+        for &i in &watch {
+            let v = &s.folk[i];
+            for l in v.p.lex.iter().filter(|l| MARKS.contains(&l.0)) {
+                let Some(e) = v.ext12.learned.iter().find(|e| e.0 == l.0) else { panic!("{m}: {i} holds word {} without being shown it", l.0) };
+                assert!(v.mental.known.iter().any(|k| k.h == fv_mind_lab::wild::sense::Handle::from_raw(e.1) && k.fixed), "{m}: {i} bound word {} to a thing not in its map", l.0);
+            }
+            assert_eq!(v.ext12.learned.len(), v.p.lex.iter().filter(|l| MARKS.contains(&l.0)).count(), "{m}: {i}: each word learned once");
+        }
+        let x = &s.xw.n;
+        assert!(x[W_SHOWN] > 0 && x[W_HEARD] > 0 && x[W_BOUND] > 0, "{m}: words shown, heard and bound: {x:?}");
+        assert!(x[W_HEARD] <= x[W_SHOWN] && x[W_BOUND] + x[W_HAD] + x[W_NONE] == x[W_HEARD], "{m}: every hearing accounted for: {x:?}");
     }
 }

@@ -70,6 +70,11 @@ pub enum Say {
     /// The follow-ups: a place told of, unasked (nut trees at the hut, a mother's food places to her
     /// child) or as an answer to `AskPlace` (a herd's ground).
     TellPlace(PlaceTell),
+    /// `words2` (`wild::words`): a mother names a landmark in view to her child ("the rock"),
+    /// pointing: the word, the world handle of the thing she means, the bearing she points along
+    /// (4096ths of a turn) and how far she looks (felt seconds). The hearer binds the word to what it sees itself along her point; the
+    /// handle is read only by a measure (wrong bindings).
+    Name(u32, u64, u16, u16),
 }
 
 /// `forage1` (`wild::forage`): a food place described by the teller. `place` and each landmark are
@@ -170,6 +175,7 @@ impl Say {
             Say::AskFood => "Where is there food now?".into(),
             Say::AskPlace(_) => "Where does the herd keep?".into(),
             Say::TellPlace(t) => format!("I know a place ({}, {} landmarks, {}).", t.what, t.refs.len(), t.n),
+            Say::Name(w, ..) => format!("(points) That's thing {w}."),
             Say::TellFood(t) => format!("There's food at place {} ({} landmarks; about {} kJ){}.", t.place, t.refs.len(), t.kj, if t.via { ", so I'm told" } else { "" }),
         }
     }

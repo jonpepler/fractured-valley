@@ -470,7 +470,7 @@ pub const SAY_NAMES: [&str; SAY_KINDS] = ["ask water", "tell / remind", "thanks"
 
 pub fn say_kind(s: &crate::people::talk::Say) -> usize {
     use crate::people::talk::Say::*;
-    match s { AskWater => 0, Tell(_) | Remind(_) | TellOther(..) => 1, Thanks => 2, Correct(_) => 3, Help => 4, Propose(_) | Agree(_) | Decline(_) | Signal | Caught | Warn(_) => 5, Gossip { .. } => 6, AskOther(_) | AskFood | TellFood(_) | AskPlace(_) | TellPlace(_) => 7 }
+    match s { AskWater => 0, Tell(_) | Remind(_) | TellOther(..) => 1, Thanks => 2, Correct(_) => 3, Help => 4, Propose(_) | Agree(_) | Decline(_) | Signal | Caught | Warn(_) => 5, Gossip { .. } => 6, AskOther(_) | AskFood | TellFood(_) | AskPlace(_) | TellPlace(_) | Name(..) => 7 }
 }
 
 /// The place class of a cell (for measures only: this reads the world, a mind never does).
