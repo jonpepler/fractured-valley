@@ -406,17 +406,19 @@ impl Ck for crate::people::talk::Target {
 }
 fresh!(crate::people::talk::Plan { rev, by, target, at, roles, via });
 fresh!(crate::people::talk::FoodTell { place, refs, kj, via });
+fresh!(crate::people::talk::PlaceTell { what, place, refs, n, age, band });
 impl Ck for crate::people::talk::Say {
     fn ck(&mut self, c: &mut Cx) {
         use crate::people::talk::{Content, Plan, Say as S, Target};
         let blank_c = || Content { refs: vec![], drawn: vec![], conf: 0, via: None, dry: false };
         let blank_p = || Plan { rev: 0, by: 0, target: Target::Deer, at: vec![], roles: vec![], via: None };
         let k = c.v(match self { S::AskWater => 0, S::Tell(_) => 1, S::Remind(_) => 2, S::Thanks => 3, S::Correct(_) => 4, S::AskOther(_) => 5, S::TellOther(..) => 6, S::Help => 7, S::Propose(_) => 8,
-            S::Agree(_) => 9, S::Decline(_) => 10, S::Signal => 11, S::Caught => 12, S::Warn(_) => 13, S::Gossip { .. } => 14, S::AskFood => 15, S::TellFood(_) => 16 });
+            S::Agree(_) => 9, S::Decline(_) => 10, S::Signal => 11, S::Caught => 12, S::Warn(_) => 13, S::Gossip { .. } => 14, S::AskFood => 15, S::TellFood(_) => 16, S::AskPlace(_) => 17, S::TellPlace(_) => 18 });
         if c.reading {
             *self = match k { 0 => S::AskWater, 1 => S::Tell(blank_c()), 2 => S::Remind(blank_c()), 3 => S::Thanks, 4 => S::Correct(blank_c()), 5 => S::AskOther(0), 6 => S::TellOther(0, blank_c()), 7 => S::Help,
                 8 => S::Propose(blank_p()), 9 => S::Agree(0), 10 => S::Decline(0), 11 => S::Signal, 12 => S::Caught, 13 => S::Warn(blank_p()), 14 => S::Gossip { about: 0, good: false }, 15 => S::AskFood,
-                16 => S::TellFood(crate::people::talk::FoodTell { place: 0, refs: vec![], kj: 0, via: false }), _ => { c.fail("an unknown utterance"); return; } };
+                16 => S::TellFood(crate::people::talk::FoodTell { place: 0, refs: vec![], kj: 0, via: false }), 17 => S::AskPlace(0),
+                18 => S::TellPlace(crate::people::talk::PlaceTell { what: 0, place: 0, refs: vec![], n: 0, age: 0, band: 0 }), _ => { c.fail("an unknown utterance"); return; } };
         }
         match self {
             S::Tell(x) | S::Remind(x) | S::Correct(x) => x.ck(c),
@@ -426,6 +428,8 @@ impl Ck for crate::people::talk::Say {
             S::Agree(r) | S::Decline(r) => r.ck(c),
             S::Gossip { about, good } => { about.ck(c); good.ck(c); }
             S::TellFood(t) => t.ck(c),
+            S::AskPlace(w) => w.ck(c),
+            S::TellPlace(t) => t.ck(c),
             _ => {}
         }
     }

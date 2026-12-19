@@ -33,9 +33,12 @@
 //! - decision 22.11 (`FORAGE1`, arm T3-base3): `forage1` (`wild::forage`, a hungry mind goes where
 //!   it expects food: remembered, told or seen, or guessed), with the limits `huntcap` and
 //!   `woodnear` (`bridge::BridgeCfg`).
+//! - its follow-ups (`FOLLOW1`, arm T3-base4): `wander2`, `nuttell`, `herdtell` and `teach`
+//!   (`bridge::BridgeCfg`, `wild::teach`), and `found2` (`founding_walk`).
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
+use super::forage;
 use super::fixed::{dist, roll};
 use super::sense::{Act, Do, Feed, Handle, Outcome, Stuff};
 use super::world::{self, What, World, DAY_S, HEARTH_M, SHELTER_M, TICK};
@@ -99,7 +102,11 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// seeing isn't missing (`seen2`, `mind::Config::absence_by_sight`), a nearer search that gives
     /// up sooner (`search2`, `mind::Config::search_near`), I look for what I want (`want2`,
     /// `mind::Config::search_wanted`); with the bridge's `hunters4`.
-    pub seen2: bool, pub search2: bool, pub want2: bool }
+    pub seen2: bool, pub search2: bool, pub want2: bool,
+    /// A follow-up to decision 22.11 (`found2`): founders know only what they were shown on a
+    /// founding walk with their village (`founding_walk`): its places, and what they saw on a walk
+    /// to each neighbouring village, in place of places drawn at random near those villages.
+    pub found2: bool }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
 /// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
 /// - `knowfood`: everyone knows all the village's food places (25 nearest plant patches);
@@ -143,11 +150,14 @@ impl Setup {
     pub fn uses18(&self) -> bool { self.fast3 }
     /// Does this mode use decision 22.11's added state (`forage1`; saved and hashed only then)?
     pub fn uses_forage(&self) -> bool { self.bridge.forage1 }
+    /// Does this mode use the follow-ups' added state (`nuttell`, `herdtell`, `teach`; saved and
+    /// hashed only then)?
+    pub fn uses_teach(&self) -> bool { self.bridge.nuttell || self.bridge.herdtell || self.bridge.teach }
     pub fn uses4(&self) -> bool { self.rest || self.empty || self.sw.hunt2 || self.sw.fire3 || self.sw.larder2 || self.sw.hunters || self.bridge.arousal2 || self.bridge.flee2 || self.bridge.night2 }
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -240,6 +250,11 @@ impl Setup {
                 "forage1" => s.bridge.forage1 = true,
                 "huntcap" => s.bridge.huntcap = true,
                 "woodnear" => s.bridge.woodnear = true,
+                "wander2" => s.bridge.wander2 = true,
+                "nuttell" => s.bridge.nuttell = true,
+                "herdtell" => s.bridge.herdtell = true,
+                "teach" => s.bridge.teach = true,
+                "found2" => s.found2 = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -364,6 +379,8 @@ pub struct Sim {
     pub x17: Ext17,
     /// Decision 22.11 (`forage1`): the forage layer's measures, totalled (hashed and saved only then).
     pub xf: ExtF,
+    /// The follow-ups' measures, totalled (hashed and saved only with `nuttell`, `herdtell` or `teach`).
+    pub xt: ExtT,
     /// The made places `measure` looks at (huts and hearths), in place order, and how far into
     /// `w.places` that list has been brought up to date. Derived from the places (they are only
     /// ever appended, and never change what they are): never saved or hashed.
@@ -418,6 +435,9 @@ pub fn fast3_mixed_holds(seed: u64, home: &[u8], k: usize, i: usize) -> bool {
 /// in it] × [not by day, by day] (as `bridge::MentalExt8::ate`).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct Ext17 { pub ate: Vec<[[u64; 2]; 2]> }
+/// The follow-ups to decision 22.11: `wild::teach`'s measures over all minds (`teach::T_*`).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct ExtT { pub n: [u64; super::teach::NT] }
 /// Decision 22.11 (`forage1`): the forage layer's measures over all minds (`forage::EV_*`).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct ExtF { pub n: [u64; super::forage::NEV] }
@@ -655,13 +675,15 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 ///
 /// The walking fix (`research/mind-lab/walking-fix.md`): **T3-base2** is T3-base + `WALK2`.
 /// Decision 22.11 (`research/mind-lab/forage1.md`): **T3-base3** is T3-base2 + `FORAGE1`.
+/// Its follow-ups (the addendum there): **T3-base4** is T3-base3 + `FOLLOW1`.
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
         "T3-fast2" => "+fast2", "T3-all2" => "+fear+bfire+fast2",
         "T3-fast3" => "+fast3", "T3-all3" => "+fear+bfire+fast3", "T3-fast3mix" => "+fast3+fastmix",
         "T3-fast4" => "+fast4", "T3-all4" => "+fear+bfire+fast4", "T3-fast4mix" => "+fast4+fastmix",
-        "T3-base2" => "+want2+hunters4", "T3-base3" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear", _ => return None };
+        "T3-base2" => "+want2+hunters4", "T3-base3" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear",
+        "T3-base4" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// The walking fix: the parts in the arm, `want2` (I look for what I want) and `hunters4` (an idle
@@ -673,6 +695,12 @@ pub const WALK2: &str = "want2+hunters4";
 /// two cuts to false searches it makes safe (`seen2`, `search2`), and the limits (`huntcap`,
 /// `woodnear`).
 pub const FORAGE1: &str = "forage1+seen2+search2+huntcap+woodnear";
+/// The follow-ups to decision 22.11: the parts T3-base4 adds to T3-base3: wanderers walk to the
+/// camp they know (`wander2`); nut trees by sight and telling at the hut (`nuttell`); herd grounds
+/// told by an older hunter or seen (`herdtell`); children told their mother's places over
+/// childhood, nothing copied at birth (`teach`); and founders' far knowledge from a founding walk
+/// (`found2`).
+pub const FOLLOW1: &str = "wander2+nuttell+herdtell+teach+found2";
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
@@ -733,6 +761,8 @@ impl Sim {
         if s.sw.ages && s.sw.births { found_kin(&mut w, &starts, &sizes, &mut fv); }
         let mut folk: Vec<Villager> = (0..n).map(|i| found(&w, &s, seed, i, i, &home, &starts, &sizes, &fv, &faces, &sp, None)).collect();
         for i in founders..n { home[i] = UNBORN; folk[i].mental.dead = true; }
+        // (`teach`: a founding mother knows her children, as a mother knows a newborn.)
+        if s.bridge.teach { for i in 0..founders { let c = w.ext3.carer.get(i).copied().unwrap_or(u32::MAX) as usize; if c < founders && !w.adult(i) && home[i] != u8::MAX { let d = forage::today(&folk[c]) as i32 - w.age(i); folk[c].ext11.kids.push((w.bodies[i].face, d, 0)); } } }
         // Water-carriers carry a skin (in a village that carries its water).
         if s.sw.wells != 0 { for i in 0..n { w.ext.skin[i] = folk[i].mental.ext.job == bridge::JOB_CARRIER; } }
         let meas = Measures { uses: vec![vec![]; n], bites: vec![0; n], meals: vec![0; n], drinks: vec![0; n], warm: vec![0; n], ate_last: vec![false; n], met: vec![], stranger_days: vec![0; n],
@@ -746,7 +776,7 @@ impl Sim {
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
-let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), xf: ExtF::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], walks: None };
+let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), xf: ExtF::default(), xt: ExtT::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], walks: None };
         sim.studies_out();
         if !sim.setup.nostudy { sim.walks = Some(Box::default()); sim.w.walk_log = Some(vec![]); }
         sim
@@ -822,6 +852,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if cfg.floor3 { for v in self.folk.iter_mut() { if std::mem::take(&mut v.ext6.fired) { self.w.x11.floor += 1; } } }
         // (`forage1`: the forage layer's measures, gathered.)
         if cfg.forage1 { for v in self.folk.iter_mut() { for (t, e) in self.xf.n.iter_mut().zip(v.ext10.ev.iter_mut()) { *t += std::mem::take(e) as u64; } } }
+        // (The follow-ups' measures, gathered.)
+        if self.setup.uses_teach() { for v in self.folk.iter_mut() { for (t, e) in self.xt.n.iter_mut().zip(v.ext11.ev.iter_mut()) { *t += std::mem::take(e) as u64; } } }
         let t2 = std::time::Instant::now();
         for (i, d) in dos.iter().enumerate() { if let Some(Do { act: Act::Flee { .. }, .. }) = d { self.meas.flee_mind[i] += 1; } }
         let folk = &mut self.folk;
@@ -1003,6 +1035,13 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.uses_forage() { 0xf1u8.hash(&mut h); self.xf.hash(&mut h); }
         if self.setup.bridge.huntcap { 0xf2u8.hash(&mut h); }
         if self.setup.bridge.woodnear { 0xf4u8.hash(&mut h); }
+        // (The follow-ups to decision 22.11, each only when on; their state only then.)
+        if self.setup.bridge.wander2 { 0xf5u8.hash(&mut h); }
+        if self.setup.bridge.nuttell { 0xf6u8.hash(&mut h); }
+        if self.setup.bridge.herdtell { 0xf7u8.hash(&mut h); }
+        if self.setup.bridge.teach { 0xf8u8.hash(&mut h); }
+        if self.setup.found2 { 0xf9u8.hash(&mut h); }
+        if self.setup.uses_teach() { 0xfau8.hash(&mut h); self.xt.hash(&mut h); }
         h.finish()
     }
 }
@@ -1061,7 +1100,10 @@ impl Sim {
         };
         self.folk[i].mental.ext.job = job;
         if s.sw.wells != 0 { self.w.ext.skin[i] = job == bridge::JOB_CARRIER; }
-        if s.bridge.hunters && job == bridge::JOB_HUNTER {
+        // (`herdtell`: none read from the world; an older hunter tells them, or the herd is seen,
+        // `wild::teach`.)
+        if s.bridge.hunters && job == bridge::JOB_HUNTER && s.bridge.herdtell { self.folk[i].ext2.grounds = vec![]; self.folk[i].ext11.gsrc = vec![]; }
+        else if s.bridge.hunters && job == bridge::JOB_HUNTER {
             let (hut, _) = self.w.huts[v];
             let o = (self.w.places[hut].x, self.w.places[hut].y);
             let herd = (0..self.w.herds.len()).min_by_key(|&q| (dist((self.w.herds[q].winter.0 - o.0) as i64, (self.w.herds[q].winter.1 - o.1) as i64), q)).unwrap();
@@ -1090,7 +1132,8 @@ impl Sim {
         let faces: Vec<(u32, u32)> = (0..n).map(|j| (self.w.bodies[j].face, j as u32)).collect();
         let sp = crate::people::species::village_people_rh2(n, true, self.setup.cfg.rhythms, !self.setup.cfg.rh_bare);
         let mut child = found(&self.w, &self.setup, seed, slot, uid as usize, &self.home, &[], &self.sizes, &[], &faces, &sp, Some(&over));
-        inherit(&mut child, &self.folk[mother], self.w.bodies[slot].pace, self.w.bodies[mother].pace);
+        // (`teach`: her general beliefs only; her places are told over the child's childhood.)
+        if self.setup.bridge.teach { inherit_links(&mut child, &self.folk[mother]); } else { inherit(&mut child, &self.folk[mother], self.w.bodies[slot].pace, self.w.bodies[mother].pace); }
         // (Note 16: and her seeded beliefs' links, as they stand in her mind now.)
         if self.setup.bfire || self.setup.bfasting { inherit_beliefs(&mut child, &self.folk[mother], self.setup.bfire, self.setup.bfasting); }
         // (Note 17: and belief-fast2's, likewise.)
@@ -1104,6 +1147,8 @@ impl Sim {
         let (gl, gp) = belief_gap(&child, &self.folk[mother]);
         if let Some(r) = self.w.ext3.births.last_mut() { r.gap_links = gl; r.gap_places = gp; }
         self.folk[slot] = child;
+        // (`teach`: she knows her child.)
+        if self.setup.bridge.teach { let d = forage::today(&self.folk[mother]) as i32; let face = self.w.bodies[slot].face; self.folk[mother].ext11.kids.push((face, d, 0)); }
         // (Its study: a new one, held outside it as the others are.)
         if let Some(x) = self.study.get_mut(slot) { *x = None; }
         let keep = !self.setup.nostudy;
@@ -1165,6 +1210,13 @@ impl Sim {
             let v = self.home[i] as usize;
             if v >= nv || !self.w.bodies[i].alive { continue; }
             if !daily && self.folk[i].ext4.ver == self.x8.ver[v] { continue; }
+            // (`nuttell`: the pool isn't read; a villager's list is its own news, `wild::teach`.)
+            if self.setup.bridge.nuttell {
+                let joins = self.setup.sw.store4 || (self.setup.sw.wells != 0 && !world::village_well(self.spec.seed, self.setup.sw.wells, v));
+                let x = &mut self.folk[i].ext4;
+                x.goal = alive[v] * if self.setup.sw.store4 { STORE4_PER } else { STORE3_PER }; x.joins = joins; x.ver = self.x8.ver[v];
+                continue;
+            }
             let (hut, _) = self.w.huts[v];
             let o = (self.w.places[hut].x, self.w.places[hut].y);
             let pace = self.w.bodies[i].pace;
@@ -1238,6 +1290,11 @@ pub const KIN_TRUST: i32 = 800;
 /// is (in the child's own felt frame), expecting what she expects there. Not passed down: her
 /// habits, episodes, feelings about places, notes of empty sources, and what she knows of people.
 pub fn inherit(child: &mut Villager, mother: &Villager, child_pace: i32, mother_pace: i32) {
+    inherit_links(child, mother);
+    inherit_places(child, mother, child_pace, mother_pace);
+}
+/// `inherit`'s general beliefs.
+pub fn inherit_links(child: &mut Villager, mother: &Villager) {
     let (cm, mm) = (&mut child.p.m.store, &mother.p.m.store);
     let mut keys: Vec<u64> = mm.ov.slow.keys.iter().chain(cm.ov.slow.keys.iter()).copied().collect();
     keys.sort_unstable(); keys.dedup();
@@ -1246,6 +1303,9 @@ pub fn inherit(child: &mut Villager, mother: &Villager, child_pace: i32, mother_
     keys.sort_unstable(); keys.dedup();
     for k in keys { let lv = mm.link(k).lval; cm.set_lval(k, lv); }
     for n in 0..mm.base.len() as u32 { let v = mm.ov.val[n as usize]; if cm.ov.val[n as usize] != v { cm.set_val(n, v); } }
+}
+/// `inherit`'s places.
+pub fn inherit_places(child: &mut Villager, mother: &Villager, child_pace: i32, mother_pace: i32) {
     // Places.
     let conv = |x: i64| ORIGIN * CELL + (x - ORIGIN * CELL) * mother_pace as i64 / child_pace as i64;
     let kinds = [Kind::Water, Kind::Berry, Kind::Hut];
@@ -1386,6 +1446,28 @@ fn add_far(p: &mut Person, mental_st: &mut Mental, h: Handle, x: i32, y: i32, kd
     mental_st.found(h, id, x as i64 * CELL, y as i64 * CELL, kd.k(), u32::MAX, u32::MAX);
 }
 
+/// A follow-up to decision 22.11 (`found2`): **the founding walk**. Founders lived in the valley
+/// before the run starts; what they know of places away from home is what they saw on a walk from
+/// their hut (`o`) to a neighbouring village's (`to`) and about it: water and plants within
+/// `WALK_SEE_M` of the way, or within `VISIT_M` of that village's hut, each remembered with a
+/// founder's own chance (`WALK_KEEP`: lasting water, other water, plants). It takes the place of
+/// places drawn at random within 8 km of the neighbours' huts.
+pub fn founding_walk(w: &World, seed: u64, uid: usize, o: (i32, i32), to: (i32, i32)) -> Vec<(usize, Kind)> {
+    let mut out = vec![];
+    for q in 0..w.made0 {
+        let pl = &w.places[q];
+        let keep = match pl.what { x if x.lasting() => WALK_KEEP[0], x if x.water() => WALK_KEEP[1], What::Plant(_) => WALK_KEEP[2], _ => continue };
+        let near = world::to_segment(pl.x, pl.y, o.0, o.1, to.0, to.1) <= WALK_SEE_M || dist((pl.x - to.0) as i64, (pl.y - to.1) as i64) <= VISIT_M;
+        if near && dist((pl.x - o.0) as i64, (pl.y - o.1) as i64) > 3_000 && hash(seed, uid as u64, pl.key, 0xfa2) % 1000 < keep { out.push((q, if pl.what.water() { Kind::Water } else { Kind::Berry })); }
+    }
+    out
+}
+/// `found2`: places this near the way to a neighbouring village (m) are seen on the founding walk,
+/// and those this near its hut; each kept (per mille) by kind: lasting water, other water, plants.
+pub const WALK_SEE_M: i64 = 300;
+pub const VISIT_M: i64 = 1_000;
+pub const WALK_KEEP: [u64; 3] = [800, 500, 250];
+
 /// Note 06: how a newborn's founding differs from a founder's: its number (for its chances), its
 /// feelings towards each person, and its job.
 pub struct Over { pub warm: Vec<i32>, pub trust: Vec<i32>, pub job: u8 }
@@ -1464,6 +1546,11 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     let mut others: Vec<(i64, usize)> = (0..w.huts.len()).filter(|&v| v != k).map(|v| { let q = &w.places[w.huts[v].0]; (dist((q.x - o.0) as i64, (q.y - o.1) as i64), v) }).collect();
     others.sort_unstable();
     let mut far: Vec<(usize, Kind)> = vec![];
+    // (`found2`: what this founder saw on its walks to the two nearest villages; a newborn has
+    // walked nowhere yet.)
+    if s.found2 {
+        if over.is_none() { for &(_, v) in others.iter().take(2) { let q = &w.places[w.huts[v].0]; far.extend(founding_walk(w, seed, uid, o, (q.x, q.y))); } }
+    } else {
     for &(_, v) in others.iter().take(2) {
         let vo = (w.places[w.huts[v].0].x, w.places[w.huts[v].0].y);
         for q in 0..w.made0 {
@@ -1472,6 +1559,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
             let chance = match pl.what { x if x.lasting() => 200, x if x.water() => 100, What::Plant(_) => 20, _ => continue };
             if hash(seed, uid as u64, pl.key, 0xfa1) % 1000 < chance { far.push((q, if pl.what.water() { Kind::Water } else { Kind::Berry })); }
         }
+    }
     }
     if wanderer {
         let mut camps = vec![(ORIGIN * CELL, ORIGIN * CELL)];
@@ -1575,6 +1663,9 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
         if s.fast2 && belief_villages(seed, nv, SALT_BFAST).get(k).copied().unwrap_or(false) { add.extend(bridge::fast2_links(&p).into_iter().map(|l| (l, BFAST_VAL))); }
         for ((u, v, ty), val) in add { if p.m.store.find(u, v, ty).is_none() { p.m.store.add_link(u, v, ty, NIGHT_SEED, val); } }
     }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default() }
+    // (`herdtell`: a founding hunter's grounds are its founding walk's.)
+    let mut ext11 = bridge::MentalExt11::default();
+    if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11 }
 }
 

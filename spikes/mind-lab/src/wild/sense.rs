@@ -22,6 +22,10 @@ use crate::people::talk::Say;
 /// A stable, opaque name for something sensed.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct Handle(pub(crate) u64);
+impl Handle {
+    /// A handle from its value (tests and measures: a handle a mind's state names by value).
+    pub fn from_raw(v: u64) -> Handle { Handle(v) }
+}
 
 /// Where something is, as felt: walking time at my own pace (seconds), and its bearing (4096ths
 /// of a turn, 0 towards the pole star, clockwise), to 1/256 of a turn.

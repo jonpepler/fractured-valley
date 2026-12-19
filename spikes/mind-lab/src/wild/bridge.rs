@@ -243,7 +243,21 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// `woodnear` (with `hearth2`): a fire-tender fetches wood from the stand it knows with the
     /// shortest way there and home (not the one nearest where it stands), holds to a wood run until
     /// it is there, and fills its load there (`WOOD_LOAD_G`) before going home.
-    pub huntcap: bool, pub woodnear: bool }
+    pub huntcap: bool, pub woodnear: bool,
+    /// Follow-ups to decision 22.11 (`research/mind-lab/forage1.md`, addendum). `wander2`: a
+    /// wanderer walks to the camp it knows (the hut, by name) rather than on a bearing, so a way
+    /// round water is found to the camp itself; a leg the world refused ends (the wanderer waits a
+    /// day and goes on to the next camp).
+    pub wander2: bool,
+    /// `nuttell` (with `store3`): the village's nut trees reach a villager only by its own sightings
+    /// and by tellings at the hut (`wild::teach`), not by the village's pool.
+    pub nuttell: bool,
+    /// `herdtell` (with `hunters`): a hunter who comes of age learns the herd's grounds from an
+    /// older hunter's telling at the hut, or by seeing the herd (`wild::teach`).
+    pub herdtell: bool,
+    /// `teach` (with `forage1`): a child's mother tells it of her food places, one a day, at the
+    /// hut (`wild::teach`); nothing of her map is copied at birth.
+    pub teach: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: i64 = 3 * 3600;
@@ -435,6 +449,32 @@ impl Hash for MentalExt10 {
         0xaau8.hash(h); self.lit.hash(h); self.set_at.hash(h); self.lens.hash(h); self.band.hash(h); self.patches.hash(h); self.going.hash(h); self.route.hash(h); self.visit.hash(h); self.asked.hash(h); self.asks.hash(h); self.bite.hash(h); self.ev.hash(h);
     }
 }
+/// The follow-ups to decision 22.11 (`wild::teach`): a nut tree's news as I have it: its name, the
+/// nuts seen on it, the felt day they were seen, where it is in my map, and how I have it
+/// (`teach::NUT_OWN` seen myself, `NUT_TOLD` told and not yet seen where it was said to be,
+/// `NUT_CHECKED` told and found there).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct NutNews { pub h: u64, pub nuts: u16, pub day: u16, pub x: i64, pub y: i64, pub src: u8 }
+/// The follow-ups to decision 22.11 (`wild::teach`): the state their parts add to a mind (empty,
+/// and hashing nothing, in other modes):
+/// - `nuttell`: nut trees' news (sorted by name), and the news I have told, to whom (face, tree,
+///   felt day seen), the latest last; the felt day the store's list was last rebuilt;
+/// - `herdtell`: how I came by each herd ground (`teach::G_*`, beside `MentalExt2::grounds`), the
+///   next of mine to tell, when I last asked, and asks to me not yet answered (face, felt time);
+/// - `teach`: my children (face, felt day born, the next of my places to tell), and the felt day I
+///   last told one;
+/// - measures drained by the run each tick (`teach::T_*`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt11 { pub nuts: Vec<NutNews>, pub given: Vec<(u32, u64, u16)>, pub nut_day: u16,
+    pub gsrc: Vec<u8>, pub gnext: u8, pub asked: u64, pub asks: Vec<(u32, u64)>,
+    pub kids: Vec<(u32, i32, u64)>, pub taught: u16, pub told_at: u64,
+    pub ev: [u32; super::teach::NT] }
+impl Hash for MentalExt11 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt11::default() { return; }
+        0xabu8.hash(h); self.nuts.hash(h); self.given.hash(h); self.nut_day.hash(h); self.gsrc.hash(h); self.gnext.hash(h); self.asked.hash(h); self.asks.hash(h); self.kids.hash(h); self.taught.hash(h); self.told_at.hash(h); self.ev.hash(h);
+    }
+}
 /// Note 18, **the world's fasting landmark (scaffolding)**: in the fasting window each think is
 /// cued with the fasting time at this strength, as the light cues the part of the day (`TOD_CUE`).
 /// It stands for a shared calendar sign (a moon, a day count) that the stand-in world doesn't model.
@@ -577,7 +617,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// Note 18's added state (`MentalExt9`: belief-fast3).
     pub ext9: MentalExt9,
     /// Decision 22.11's added state (`MentalExt10`: `forage1`).
-    pub ext10: MentalExt10 }
+    pub ext10: MentalExt10,
+    /// The follow-ups to decision 22.11 (`MentalExt11`: `nuttell`, `herdtell`, `teach`).
+    pub ext11: MentalExt11 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -723,7 +765,7 @@ pub fn take_in_with(v: &mut Villager, f: &Feed, touch: bool, shore5: bool, flame
             Sensed::Heard { at, effort, voice, words, to_me, .. } => {
                 let Some(say) = words else { if *effort >= 85 { call(W_HEARD, &mut why); } continue };
                 // (`forage1`'s talk is heard by the forage layer, `forage::sense`.)
-                if matches!(say, crate::people::talk::Say::AskFood | crate::people::talk::Say::TellFood(_)) { call(W_HEARD, &mut why); continue; }
+                if matches!(say, crate::people::talk::Say::AskFood | crate::people::talk::Say::TellFood(_) | crate::people::talk::Say::AskPlace(_) | crate::people::talk::Say::TellPlace(_)) { call(W_HEARD, &mut why); continue; }
                 let Some(j) = m.who(*voice) else { continue };
                 let (dx, dy) = offset(*at);
                 let vol = if *effort >= 75 { SHOUT } else if *effort >= 58 { SPEAK } else if *effort >= 45 { LOW } else { WHISPER };
@@ -895,6 +937,8 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     if cfg.floor3 { note_floor(v, f); }
     // (`forage1`: what this feed tells the forage layer.)
     if cfg.forage1 { super::forage::sense(v, f, social); }
+    // (The follow-ups to 22.11: what this feed tells `wild::teach`.)
+    if cfg.nuttell || cfg.herdtell || cfg.teach { super::teach::sense(v, f, cfg); }
     // (`arousal2`: an arrival a world-side rule walked to doesn't make a route familiar.)
     if cfg.sched == Sched::Arousal && !(cfg.arousal2 && v.ext2.rule_act) { count_trips(v, f); }
     let light = light_of(f);
@@ -1115,6 +1159,8 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (`forage1`: a hungry mind free to forage walks to where it expects food; it answers an ask.)
     let mut say = say;
     if cfg.forage1 { let (a, s2) = super::forage::act(v, act, f, say); act = a; say = s2; }
+    // (The follow-ups to 22.11: a ground answered, a child taught, nut news told, a ground asked.)
+    if cfg.nuttell || cfg.herdtell || cfg.teach { say = super::teach::act(v, f, say, cfg); }
     let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
     if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5, cfg.woodnear); }
@@ -1126,11 +1172,11 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
         JOB_CARRIER if cfg.carry2 => f.body.water_ml == 0 && home_store(&v.mental).is_none_or(|k| v.mental.known[k].look.water.is_some_and(|x| x >= 500)),
         JOB_CARRIER => f.body.water_ml == 0 && v.mental.known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0).all(|k| k.look.water.is_some_and(|x| x >= 500)),
         JOB_HUNTER => true, _ => false };
-    if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5))) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5); }
+    if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5))) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell); }
     // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
     if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f, cfg.yield5, cfg.carry2); }
     if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5, cfg.hunters4, cfg.huntcap); }
-    act = wander(v, act, f);
+    act = wander(v, act, f, cfg.wander2, cfg.refused);
     // (`refused`: a walk the world refused lately is held back: the body stays.)
     if cfg.refused {
         let k = walk_key4(act, cfg.floor4);
@@ -1431,7 +1477,7 @@ fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool, near: bool) -> 
 /// sightings; I go to the nearest such tree.)
 /// (`yield5`, note 14: while thirst or hunger is pressing and nothing is in hand to deliver, the
 /// mind's act stands, whatever it is.)
-fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, four: bool, yield5: bool) -> Act {
+fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, four: bool, yield5: bool, nuttell: bool) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST;
     if yield5 && pressing && f.body.nuts_kj == 0 { return act; }
     let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
@@ -1486,6 +1532,10 @@ fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, four
         }
         let Some((_, h)) = best else { return act };
         m.stats.chores += 1;
+        // (`nuttell`: a told tree not in my map is walked to on a bearing, to where I was told.)
+        if nuttell && m.find(h).is_none() {
+            if let Ok(q) = told.binary_search_by_key(&h, |x| x.0) { let (dx, dy) = (told[q].2 - me.0, told[q].3 - me.1); return Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 }; }
+        }
         return Act::WalkTo(h);
     }
     if !m.known.iter().filter(tree).any(|k| last(k).is_some_and(|x| x > 0)) { return act; }
@@ -1603,21 +1653,36 @@ pub const STALK_SECS: i64 = 500;
 
 /// A wanderer's round (hand-written travel): after some days at a camp, set off by day for the
 /// next one, keeping to the mind's own choices only to eat, drink, flee or sleep on the way.
-fn wander(v: &mut Villager, act: Act, f: &Feed) -> Act {
+/// (`wander2`: to the camp's hut as the mind knows it, by name, so the world's way round water is
+/// found to the camp itself. On a bearing the walk's goal moved with every turn on the way round a
+/// lake, the way found was dropped and the body followed the shore back: wanderers walked 30–70 km
+/// a day round lakes. A leg whose walk the world refused, held back by `refused`, ends: the
+/// wanderer waits a day and then goes on to the next camp.)
+fn wander(v: &mut Villager, act: Act, f: &Feed, two: bool, refused: bool) -> Act {
     let me = v.mental.me;
     let day = (v.mental.clock / 86_400) as u32;
+    let camp = |m: &Mental, at: (i64, i64)| -> Option<(Handle, i64, i64)> {
+        m.known.iter().filter(|k| k.fixed && k.kind == Kind::Hut.k()).map(|k| (dist(k.x - at.0, k.y - at.1), k)).filter(|x| x.0 <= 6 * CELL).min_by_key(|x| (x.0, x.1.h)).map(|x| (x.1.h, x.1.x, x.1.y))
+    };
+    let target = if two { v.mental.round.as_ref().filter(|r| r.going && !r.camps.is_empty()).and_then(|r| camp(&v.mental, r.camps[r.next])) } else { None };
+    let held = two && refused && target.is_some_and(|t| { let now = v.mental.clock; v.ext5.refused.iter().any(|x| x.0 == t.0 .0 && now < x.1 + REFUSED_S) });
     let Some(r) = v.mental.round.as_mut() else { return act };
     if r.camps.is_empty() { return act; }
+    if held { r.going = false; r.leave_day = day + 1; return act; }
     if !r.going && day >= r.leave_day && f.light.level >= 400 { r.going = true; r.next = (r.next + 1) % r.camps.len(); }
     if !r.going { return act; }
     let (tx, ty) = r.camps[r.next];
     let (dx, dy) = (tx - me.0, ty - me.1);
-    if dist(dx, dy) <= CELL {
+    let there = target.is_some_and(|t| dist(t.1 - me.0, t.2 - me.1) <= CELL);
+    if dist(dx, dy) <= CELL || there {
         r.going = false;
         r.leave_day = day + 3 + (crate::rng::hash(v.p.m.who, day as u64, r.next as u64, 0x3a4d) % 8) as u32;
         return act;
     }
-    if matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_) | Act::Wash(_)) && f.light.level >= 200 { return Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 }; }
+    if matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_) | Act::Wash(_)) && f.light.level >= 200 {
+        if let Some((h, _, _)) = target { return Act::WalkTo(h); }
+        return Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 };
+    }
     act
 }
 
@@ -1859,6 +1924,7 @@ impl Villager {
         self.ext8.hash(&mut h);
         self.ext9.hash(&mut h);
         self.ext10.hash(&mut h);
+        self.ext11.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

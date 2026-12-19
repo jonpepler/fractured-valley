@@ -67,6 +67,9 @@ fn walk2_modes() -> [String; 6] { let b = &r12_modes()[0]; [format!("{b}+seen2")
 /// Decision 22.11 on R12 in the small world: `forage1` alone, each limit alone (`huntcap` with
 /// `hunters4`, whose practice it limits), and T3-base3 (T3-base2 with `FORAGE1`).
 fn forage_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+forage1"), format!("{b}+hunters4+huntcap"), format!("{b}+woodnear"), format!("{b}+want2+hunters4+{}", fv_mind_lab::wild::sim::FORAGE1)] }
+/// The follow-ups to decision 22.11 on R12 in the small world: each part alone (`teach` with
+/// `forage1`, whose layer hears it), and T3-base4 (T3-base3 with `FOLLOW1`).
+fn follow_modes() -> [String; 6] { let b = &r12_modes()[0]; [format!("{b}+wander2"), format!("{b}+nuttell"), format!("{b}+herdtell"), format!("{b}+forage1+teach"), format!("{b}+found2"), format!("{b}+want2+hunters4+{}+{}", fv_mind_lab::wild::sim::FORAGE1, fv_mind_lab::wild::sim::FOLLOW1)] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -163,6 +166,12 @@ fn named_modes_never_change() {
     assert_eq!(fv_mind_lab::wild::sim::FORAGE1, "forage1+seen2+search2+huntcap+woodnear");
     { let s = fv_mind_lab::wild::sim::Setup::of(fv_mind_lab::wild::sim::FORAGE1); assert!(s.bridge.forage1 && s.bridge.huntcap && s.bridge.woodnear && s.seen2 && s.search2 && !s.want2 && !s.bridge.hunters4 && s.uses_forage()); }
     { let s = fv_mind_lab::wild::sim::Setup::of("huntcap+woodnear"); assert!(!s.bridge.forage1 && !s.uses_forage()); }
+    // The follow-ups' arm: T3-base3 with `FOLLOW1`.
+    assert_eq!(x("T3-base4"), format!("{}+wander2+nuttell+herdtell+teach+found2", x("T3-base3")));
+    assert_eq!(fv_mind_lab::wild::sim::FOLLOW1, "wander2+nuttell+herdtell+teach+found2");
+    { let s = fv_mind_lab::wild::sim::Setup::of(fv_mind_lab::wild::sim::FOLLOW1); assert!(s.bridge.wander2 && s.bridge.nuttell && s.bridge.herdtell && s.bridge.teach && s.found2 && s.uses_teach() && !s.bridge.forage1); }
+    { let s = fv_mind_lab::wild::sim::Setup::of("wander2+found2"); assert!(!s.uses_teach()); }
+    { let s = fv_mind_lab::wild::sim::Setup::of("T3-base3"); assert!(!s.bridge.wander2 && !s.bridge.nuttell && !s.bridge.herdtell && !s.bridge.teach && !s.found2 && !s.uses_teach()); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -349,6 +358,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(trial19_modes());
     ms.extend(walk2_modes());
     ms.extend(forage_modes());
+    ms.extend(follow_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -384,6 +394,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(trial19_modes());
     modes.extend(walk2_modes());
     modes.extend(forage_modes());
+    modes.extend(follow_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -442,7 +453,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -692,7 +703,21 @@ fn pinned() {
         assert_ne!(p[66 + k].1, p[40].1, "{what} is hashed when on");
         assert_eq!(p[66 + k].1, pin, "decision 22.11's {what} pin");
     }
+    // The follow-ups' parts (on R12), each hashed when on; each alone and T3-base4 pinned.
+    for part in ["wander2", "nuttell", "herdtell", "found2"] { assert_ne!(run(&format!("{r12}+{part}")), run(&r12), "{part} is hashed when on"); }
+    assert_ne!(run(&format!("{r12}+forage1+teach")), run(&format!("{r12}+forage1")), "teach is hashed when on");
+    for (k, (pin, what)) in [(PIN_G_WANDER2, "R12+wander2"), (PIN_G_NUTTELL, "R12+nuttell"), (PIN_G_HERDTELL, "R12+herdtell"), (PIN_G_TEACH, "R12+forage1+teach"), (PIN_G_FOUND2, "R12+found2"), (PIN_T3_BASE4, "T3-base4")].into_iter().enumerate() {
+        assert_ne!(p[70 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[70 + k].1, pin, "the follow-ups' {what} pin");
+    }
+    assert_ne!(p[75].1, p[69].1, "T3-base4 is not T3-base3");
 }
+const PIN_G_WANDER2: u64 = 0x3b67489304348373;
+const PIN_G_NUTTELL: u64 = 0x44b72f175777425f;
+const PIN_G_HERDTELL: u64 = 0xc695b446d635314b;
+const PIN_G_TEACH: u64 = 0x8497b93c9155c168;
+const PIN_G_FOUND2: u64 = 0x21cb5f2802c4596d;
+const PIN_T3_BASE4: u64 = 0xcbdae45d682b12d6;
 const PIN_F_FORAGE1: u64 = 0x7a9249bd9b936664;
 const PIN_F_HUNTCAP: u64 = 0x9074f92dcfb3f17b;
 const PIN_F_WOODNEAR: u64 = 0xfb727d785dbdb732;
@@ -2219,5 +2244,53 @@ fn forage_minds_know_food_only_by_their_routes() {
         assert_eq!(next_band(&[600, 604, 608, 612, 616, 620, 624, 628], prev), 3);
         // Near a solstice the trend is within the margin: the band keeps its trend.
         assert_eq!(next_band(&[840, 841, 840, 842, 841, 840, 842, 841], prev), if prev == 1 || prev == 2 { 1 } else { 0 });
+    }
+}
+
+#[test]
+fn followup_minds_know_places_only_by_telling_showing_and_learning() {
+    // The follow-ups to decision 22.11 (`wild::teach`), in T3-base4: (a) a nut tree in the store's
+    // list is one the mind saw itself or was told of, never the village's pool; (b) a hunter who
+    // comes of age holds no ground until told one or it sees the herd, and every ground has its
+    // source; (c) a newborn holds none of its mother's places (her map isn't copied), and mothers
+    // tell children of their places; (d) founders' far places are from the founding walk.
+    use fv_mind_lab::wild::bridge::JOB_HUNTER;
+    use fv_mind_lab::wild::teach::*;
+    let m = follow_modes()[5].clone();
+    let mut s = small(&m);
+    // A hunter just come of age, as `come_of_age` leaves one under `herdtell`.
+    let young = (0..s.people()).find(|&i| s.w.bodies[i].alive && s.folk[i].mental.ext.job == JOB_HUNTER).expect("a hunter");
+    s.folk[young].ext2.grounds.clear(); s.folk[young].ext11.gsrc.clear();
+    s.run_days(2, 2);
+    let mut news = 0;
+    for (i, v) in s.folk.iter().enumerate() {
+        if !s.w.bodies[i].alive { continue; }
+        for t in &v.ext4.told { assert!(v.ext11.nuts.iter().any(|e| fv_mind_lab::wild::sense::Handle::from_raw(e.h) == t.0 && e.nuts == t.1 && (e.x, e.y) == (t.2, t.3)), "{m}: {i} has a nut tree in the store's list with no news of it: {t:?}"); }
+        for e in &v.ext11.nuts {
+            news += 1;
+            if e.src == NUT_OWN { assert!(v.mental.known.binary_search_by_key(&fv_mind_lab::wild::sense::Handle::from_raw(e.h), |k| k.h).is_ok(), "{m}: {i}'s own news of a tree it never saw"); }
+        }
+        assert_eq!(v.ext2.grounds.len(), v.ext11.gsrc.len(), "{m}: {i}: a herd ground with no source");
+        if i == young { assert!(v.ext11.gsrc.iter().all(|&g| g == G_SEEN || g == G_TOLD), "{m}: a young hunter's grounds were told or seen"); }
+    }
+    assert!(news > 0, "{m}: nut news is held");
+    let n = &s.xt.n;
+    assert!(n[T_NUT_TOLD] > 0 && n[T_NUT_HEARD] > 0, "{m}: nut news is told at the hut and heard");
+    assert!(n[T_TEACH_TOLD] > 0 && n[T_TEACH_HEARD] > 0, "{m}: mothers tell their children of places");
+    // (c) Newborns: their places at birth, against their mothers' (`BirthRec::gap_places`), far
+    // apart with `teach`, close without it.
+    assert!(!s.w.ext3.births.is_empty(), "{m}: births");
+    let gap = |s: &Sim| { let b = &s.w.ext3.births; b.iter().map(|r| r.gap_places as i64).sum::<i64>() / b.len().max(1) as i64 };
+    let mut o = small(&format!("{}+want2+hunters4+{}", r12_modes()[0], fv_mind_lab::wild::sim::FORAGE1));
+    o.run_days(2, 2);
+    assert!(!o.w.ext3.births.is_empty());
+    assert!(gap(&s) > gap(&o) + 200, "{m}: a newborn starts with far fewer of its mother's places ({} against {})", gap(&s), gap(&o));
+    // (d) The founding walk: a founder's far places lie near its way to a neighbouring village, or
+    // near that village's hut.
+    let w = &s.w;
+    for i in 0..3 {
+        let o0 = { let q = &w.places[w.huts[w.bodies[i].village as usize].0]; (q.x, q.y) };
+        let walk: Vec<usize> = (0..w.huts.len()).filter(|&v| v != w.bodies[i].village as usize).flat_map(|v| { let q = &w.places[w.huts[v].0]; fv_mind_lab::wild::sim::founding_walk(w, 3, i, o0, (q.x, q.y)) }).map(|x| x.0).collect();
+        for q in walk { let p = &w.places[q]; let near = (0..w.huts.len()).any(|v| { let h = &w.places[w.huts[v].0]; fv_mind_lab::wild::world::to_segment(p.x, p.y, o0.0, o0.1, h.x, h.y) <= fv_mind_lab::wild::sim::WALK_SEE_M || fv_mind_lab::wild::fixed::dist((p.x - h.x) as i64, (p.y - h.y) as i64) <= fv_mind_lab::wild::sim::VISIT_M }); assert!(near, "a founding-walk place off the walk"); }
     }
 }

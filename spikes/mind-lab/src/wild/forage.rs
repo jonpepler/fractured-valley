@@ -115,7 +115,7 @@ pub const EV_NAMES: [&str; NEV] = ["trip own", "trip told", "trip seen", "trip g
 const SOC_ATE: u8 = super::bridge::SOC_ATE;
 
 /// The felt day (1-based, so 0 means never).
-fn today(v: &Villager) -> u16 { (v.mental.clock / 86_400) as u16 + 1 }
+pub fn today(v: &Villager) -> u16 { (v.mental.clock / 86_400) as u16 + 1 }
 
 /// This mind's season band (0 long and lengthening, 1 long and shortening, 2 short and shortening,
 /// 3 short and lengthening), from the day lengths it has felt.
@@ -139,7 +139,7 @@ pub fn next_band(lens: &[u16], prev: u8) -> u8 {
 pub const BAND_MARGIN_MIN: i32 = 6;
 
 /// Is this a leafy plant (a bush, a leafy tree, or the stored food that looks like one)?
-fn leafy(k: &Known) -> bool { k.fixed && k.look.stuff == Stuff::Leaf }
+pub fn leafy(k: &Known) -> bool { k.fixed && k.look.stuff == Stuff::Leaf }
 /// A plant's look class for guessing: 1 a bush (size 2), 2 a leafy tree (size 3); 0 none (stored
 /// food, or not seen as a plant).
 fn look_class(k: &Known) -> u8 { if !leafy(k) { 0 } else { match k.look.size { 2 => 1, 3 => 2, _ => 0 } } }
@@ -155,8 +155,8 @@ fn class_of(k: &Known, wet: &[(i64, i64)]) -> u8 {
     c * 2 - 1 + by as u8
 }
 
-fn find_known(v: &Villager, h: u64) -> Option<usize> { v.mental.known.binary_search_by_key(&h, |k| k.h.0).ok() }
-fn find_patch(x: &MentalExt10, h: u64) -> Option<usize> { x.patches.binary_search_by_key(&h, |p| p.h.0).ok() }
+pub fn find_known(v: &Villager, h: u64) -> Option<usize> { v.mental.known.binary_search_by_key(&h, |k| k.h.0).ok() }
+pub fn find_patch(x: &MentalExt10, h: u64) -> Option<usize> { x.patches.binary_search_by_key(&h, |p| p.h.0).ok() }
 /// The patch for a place I know (made if new).
 fn patch_mut<'a>(x: &'a mut MentalExt10, k: &Known) -> &'a mut Patch {
     let i = match x.patches.binary_search_by_key(&k.h.0, |p| p.h.0) {
@@ -326,6 +326,31 @@ fn typical_visit(x: &MentalExt10) -> i32 {
 fn hear_tell(v: &mut Villager, t: &FoodTell, face: u32) {
     if t.kj <= 0 { return; }
     let s = season(&v.ext10);
+    hear_tell_in(v, t, face, s);
+}
+/// A place described by its name and landmarks, put where my own map has it: the place itself if I
+/// know it (`tol` 0), else where my landmarks put it, with a tolerance from the bands and how far
+/// the landmarks disagree; `None` if I know none of them.
+pub fn ground(v: &Villager, place: u64, refs: &[(u64, u8, u8)]) -> Option<(i64, i64, i64)> {
+    if place != 0 { if let Some(k) = find_known(v, place) { return Some((v.mental.known[k].x, v.mental.known[k].y, 0)); } }
+    let mut ests: Vec<(i64, i64, i64)> = vec![];
+    for &(lh, dir, band) in refs {
+        let Some(k) = find_known(v, lh) else { continue };
+        let kn = &v.mental.known[k];
+        if !kn.fixed { continue; }
+        let (_, c, hw) = BANDS[(band as usize).min(BANDS.len() - 1)];
+        let (dx, dy) = DIRS[(dir as usize) % 8];
+        ests.push((kn.x + dx as i64 * c as i64 * CELL / 1000, kn.y + dy as i64 * c as i64 * CELL / 1000, (hw as i64 + c as i64 * 383 / 1000) * CELL));
+    }
+    if ests.is_empty() { return None; }
+    let n = ests.len() as i64;
+    let (ex, ey) = (ests.iter().map(|e| e.0).sum::<i64>() / n, ests.iter().map(|e| e.1).sum::<i64>() / n);
+    let spread = ests.iter().map(|e| dist(e.0 - ex, e.1 - ey)).max().unwrap_or(0);
+    Some((ex, ey, (ests.iter().map(|e| e.2).sum::<i64>() / n + spread / 2).max(CELL / 2)))
+}
+/// `hear_tell` for season band `s` (the follow-ups' `teach`: the band the teller names).
+pub fn hear_tell_in(v: &mut Villager, t: &FoodTell, face: u32, s: usize) {
+    if t.kj <= 0 { return; }
     let (x, y, tol) = if let Some(k) = find_known(v, t.place) { (v.mental.known[k].x, v.mental.known[k].y, 0) } else {
         let mut ests: Vec<(i64, i64, i64)> = vec![];
         for &(lh, dir, band) in &t.refs {

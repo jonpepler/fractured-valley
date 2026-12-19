@@ -302,6 +302,23 @@ each off by default and hashed only when on; earlier modes, pins and checkpoints
 and hashed only in a mode with `forage1`. All three parts and T3-base3 are pinned and in the threads,
 resume and books tests.
 
+**The follow-ups to 22.11** ("never just know"; the addendum to `research/mind-lab/forage1.md` in
+the store). Five more parts, each off by default and hashed only when on; earlier modes, pins and
+checkpoints are unchanged:
+
+| Part | Where | What |
+|---|---|---|
+| `wander2` | wanderers' travel (`bridge::wander`) | a wanderer walks to the camp's hut as it knows it, by name, not on a bearing, so the world's way round water is found to the camp itself; a leg the world refused ends (it waits a day, then goes on). On a bearing the walk's goal moved with every turn round a lake: the way found was dropped and the body followed the shore back, 30–70 km a day |
+| `nuttell` | the store practice (with `store3`; `wild::teach`) | a villager knows a nut tree's nuts by its own sightings and by tellings at the hut (`Say::TellPlace`, `teach::W_NUTS`: the tree, landmarks near it, the nuts and how many days ago), grounded in the listener's map; the village's pool, which gave everyone every tree's true place daily, isn't read. A told tree not in the mind's map is walked to on a bearing |
+| `herdtell` | hunting practice (with `hunters`; `wild::teach`) | a hunter who comes of age holds no herd grounds: it asks at the hut (`Say::AskPlace`) and a hunter answers with one of its grounds by landmarks, or it takes a place where it sees the herd |
+| `teach` | births (with `forage1`; `wild::teach`) | nothing of a mother's map is copied at birth (her general beliefs still are); from its third year she tells her child of one of her food places a day, heard by its forage layer as a telling |
+| `found2` | founding (`sim::founding_walk`) | founders' far places are what they saw on a walk to each of the two nearest villages (near the way, or near that village's hut), not places drawn at random near those villages; a newborn has none |
+
+**T3-base4** (`wild::sim::FOLLOW1`) is T3-base3 + all five. Their state (`bridge::MentalExt11`) and
+measures (`sim::ExtT`) are saved and hashed only in a mode with `nuttell`, `herdtell` or `teach`. All
+five parts and T3-base4 are pinned and in the threads, resume and books tests;
+`tests/wild.rs::followup_minds_know_places_only_by_telling_showing_and_learning` checks the routes.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

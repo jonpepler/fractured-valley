@@ -64,6 +64,12 @@ pub enum Say {
     AskFood,
     /// `forage1`: an answer to `AskFood`: a food place as the teller knows it (`FoodTell`).
     TellFood(FoodTell),
+    /// The follow-ups to decision 22.11 (`wild::teach`): "Where does the herd keep?" (`what`:
+    /// `PlaceTell::what`), asked of one person.
+    AskPlace(u8),
+    /// The follow-ups: a place told of, unasked (nut trees at the hut, a mother's food places to her
+    /// child) or as an answer to `AskPlace` (a herd's ground).
+    TellPlace(PlaceTell),
 }
 
 /// `forage1` (`wild::forage`): a food place described by the teller. `place` and each landmark are
@@ -73,6 +79,14 @@ pub enum Say {
 /// the teller expects there in this part of the year; `via`: the teller has it only from others.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct FoodTell { pub place: u64, pub refs: Vec<(u64, u8, u8)>, pub kj: i32, pub via: bool }
+
+/// The follow-ups to decision 22.11 (`wild::teach`): a place described by the teller as `FoodTell`
+/// describes one: what it is (`what`: 1 a nut tree, 2 a herd's ground, 3 a food place a mother
+/// tells her child of), the place's name (0 for a ground, which is a spot, not a thing), the
+/// landmarks near it, a number (nuts seen; for a food place, the kJ the teller got there), how many
+/// days ago the teller saw it (nuts), and the season band the number is for (a food place).
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct PlaceTell { pub what: u8, pub place: u64, pub refs: Vec<(u64, u8, u8)>, pub n: i32, pub age: u16, pub band: u8 }
 
 /// Stage 4: a role in a plan.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -154,6 +168,8 @@ impl Say {
             Say::Warn(p) => format!("(whispers) They have a plan: {}.", p.render()),
             Say::Gossip { about, good } => if *good { format!("{} is good to know.", super::world::name(*about as usize)) } else { format!("Watch out for {}.", super::world::name(*about as usize)) },
             Say::AskFood => "Where is there food now?".into(),
+            Say::AskPlace(_) => "Where does the herd keep?".into(),
+            Say::TellPlace(t) => format!("I know a place ({}, {} landmarks, {}).", t.what, t.refs.len(), t.n),
             Say::TellFood(t) => format!("There's food at place {} ({} landmarks; about {} kJ){}.", t.place, t.refs.len(), t.kj, if t.via { ", so I'm told" } else { "" }),
         }
     }
