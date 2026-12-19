@@ -45,6 +45,11 @@ A block between ``` lines. Paste all of it back. It has:
   phases on the GPU in one go; structure and falling pieces stay on the CPU.
 - **valley 50 m**: the same crib in the generated valley, as the browser runs
   it. This one is CPU only: the valley's two levels have no GPU path yet.
+- **valley sweep**: the valley saved at one moment, then the same ticks run
+  from there at 1, 4, 10 and 14 threads (those this computer has, and all
+  of them). One window for every count, so the counts compare; each row
+  says how many ticks came out the same as the first. Its flow column is
+  what to look at: it shouldn't get slower with more threads.
 
 ## Settings (optional)
 
@@ -57,3 +62,5 @@ Put these before the command, e.g. `SIZES=48 ./fv-bench`:
 | `VALLEY=0` | on | Skip the valley |
 | `VALLEY_WARM` | `300` | Ticks before the valley's timed ones |
 | `GPU=0` | on | Skip the GPU |
+| `SWEEP` | `1,4,10,14` | Thread counts for the valley sweep (`SWEEP=0` skips it) |
+| `SWEEP_TICKS` | `20` | Ticks timed per count in the sweep |

@@ -14,8 +14,13 @@
 //!   two levels, which stay on the CPU (there is no GPU path for them yet),
 //!   so CPU only.
 //!
+//! - **valley sweep**: the same valley from one saved moment, the same
+//!   ticks timed at each thread count in `SWEEP` (one fixed window, so
+//!   the counts compare), every tick's hash checked against the first.
 //! Env: SIZES=48,96; BOX_WARM=30; BOX_TICKS=20; VALLEY_WARM=300;
-//! VALLEY_TICKS=10; VALLEY=0 to skip it; GPU=0 to skip the GPU.
+//! VALLEY_TICKS=10; VALLEY=0 to skip it; GPU=0 to skip the GPU;
+//! SWEEP=1,4,10,14 (thread counts; those over this machine's are left out,
+//! and all of its threads added); SWEEP_TICKS=20; SWEEP=0 to skip it.
 use fv_core::rad::Sky;
 use fv_core::scene::crib_and_tree;
 use fv_core::sim::{Command, Scheduled, Sim};
@@ -175,6 +180,32 @@ fn main() {
         let st = s.stats();
         let gaps = st.split("\"energy_gap\"").nth(1).map(|r| r.split(",\"first").next().unwrap_or("")).unwrap_or("").to_string();
         println!("  books after: energy_gap{gaps}");
+        // The sweep: from this moment, saved, the same ticks at each count.
+        if std::env::var("SWEEP").map_or(true, |v| v != "0") {
+            let mut counts: Vec<usize> = std::env::var("SWEEP").unwrap_or("1,4,10,14".into()).split(',').filter_map(|v| v.trim().parse().ok()).filter(|&n| n >= 1 && n <= all).collect();
+            if !counts.contains(&all) { counts.push(all) }
+            let ticks = env("SWEEP_TICKS", 20) as u32;
+            let saved = fv_core::checkpoint::export(s.sim());
+            println!("\nvalley sweep: the same {ticks} ticks from tick {k}, at each thread count (one window, so the counts compare):");
+            println!("{}", header());
+            let mut first: Option<Vec<u64>> = None;
+            for &n in &counts {
+                let c = if n == 1 { Cpu { name: "CPU 1 thread".into(), pool: None } } else { Cpu { name: format!("CPU {n} threads"), pool: Some(rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap()) } };
+                let mut sim = fv_core::checkpoint::import(&saved);
+                let before = clock(&sim);
+                let (mut ms, mut hashes) = (0.0, Vec::new());
+                for _ in 0..ticks {
+                    let t = Instant::now();
+                    c.run(|| sim.step());
+                    ms += t.elapsed().as_secs_f64() * 1e3;
+                    hashes.push(sim.hash());
+                }
+                let same = first.as_ref().map_or("first".to_string(), |f| { let k = f.iter().zip(&hashes).filter(|(a, b)| a == b).count(); format!("same as the first: {k}/{ticks}") });
+                println!("{}", row(&c.name, ms / ticks as f64, &phases(&sim, before, ticks as u64), &same));
+                if first.is_none() { first = Some(hashes) }
+                quiet(sim);
+            }
+        }
         std::mem::forget(s);
     }
     println!("```");
