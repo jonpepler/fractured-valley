@@ -455,30 +455,12 @@ impl Sim {
             let mut wws = core::mem::take(&mut self.window_boxes);
             wws.resize_with(lv.windows.len(), || None);
             for (i, c) in wws.iter_mut().enumerate() { lv.refresh_window(w, i, c) }
-            timed!(self, 4, {
-                // Radiation's next-cell buffer (its settle steps into it) is
-                // one for all the windows, made for the tick at the largest
-                // window's size and freed after, so the windows don't each
-                // hold a second copy of their box between ticks. Settle
-                // writes every cell of every awake brick, and a window's
-                // bricks are all awake, so it needn't start as the cells (it
-                // does if one ever isn't); the result goes back into the
-                // window's own buffer. The same result either way.
-                let most = wws.iter().map(|wb| wb.as_ref().map_or(0, |b| b.world.cells.len())).max().unwrap_or(0);
-                let mut scratch: Vec<crate::cell::Cell> = Vec::with_capacity(most);
-                for (i, wb) in wws.iter_mut().enumerate() {
-                    let light = if i == 0 { &mut self.light } else { &mut self.lights[i - 1] };
-                    let ww = &mut wb.as_mut().unwrap().world;
-                    let n = ww.cells.len();
-                    scratch.resize(n, crate::cell::Cell::default());
-                    if !ww.sleep.all_awake || ww.any_skip { scratch.copy_from_slice(&ww.cells) }
-                    ww.next = core::mem::take(&mut scratch);
-                    rad::radiate_by(self.radiation, ww, &self.sky, light);
-                    // Now `cells` is the scratch, holding the result, and `next` the window's own.
-                    ww.next.copy_from_slice(&ww.cells);
-                    core::mem::swap(&mut ww.cells, &mut ww.next);
-                    scratch = core::mem::take(&mut ww.next);
-                }
+            timed!(self, 4, for (i, wb) in wws.iter_mut().enumerate() {
+                // A window's box has no next-cell buffer: radiation settles
+                // it in place (`rad::settle`), so the windows hold no second
+                // copy of their cells.
+                let light = if i == 0 { &mut self.light } else { &mut self.lights[i - 1] };
+                rad::radiate_by(self.radiation, &mut wb.as_mut().unwrap().world, &self.sky, light);
             });
             timed!(self, 5, {
                 // Structure over the windows; what comes loose falls in the

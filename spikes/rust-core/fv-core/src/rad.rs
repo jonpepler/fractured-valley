@@ -1382,22 +1382,45 @@ pub fn walks(w: &World, sky: &Sky, light: &Light, slots: u32) -> Walks {
 /// indices), decay is taken from the nuclear store, the flame is spent, and
 /// `edge[brick]` = (came in, went out) is booked on that brick's tally.
 pub(crate) fn settle(w: &mut World, to_solid: &[i64], to_gas: &[i64], emitted: &[[i64; 2]], decay_heat: &[i64], edge: &[(i64, i64)]) {
+    // Each cell's new state depends only on itself and its own entries, so
+    // a world without a next-cell buffer (a split window's box) is settled
+    // in place: the same arithmetic, with no second copy of its cells. One
+    // with a buffer, or with watched bricks (which compare old and new),
+    // steps into it as every phase does.
+    if w.next.is_empty() && !w.sleep.any_watched {
+        let subs = w.subs.clone();
+        let (all_awake, any_skip) = (w.sleep.all_awake, w.any_skip);
+        let awake = core::mem::take(&mut w.sleep.awake);
+        let skip = core::mem::take(&mut w.skip);
+        let mut tallies = core::mem::take(&mut w.tallies);
+        let run = |b: usize, cells: &mut [Cell], tally: &mut Tally| {
+            if !all_awake && !awake[b] { return }
+            if any_skip && skip[b] { return }
+            for (l, c) in cells.iter_mut().enumerate() { settle_cell(c, b * BRICK_CELLS + l, &subs, to_solid, to_gas, emitted, decay_heat) }
+            if let Some(&(i, o)) = edge.get(b) {
+                tally.radiation_out += o;
+                tally.radiation_in += i;
+            }
+        };
+        #[cfg(feature = "parallel")]
+        if crate::world::parallel() {
+            use rayon::prelude::*;
+            w.cells.par_chunks_mut(BRICK_CELLS).zip(tallies.par_iter_mut()).enumerate().for_each(|(b, (c, t))| run(b, c, t));
+        } else {
+            for (b, (c, t)) in w.cells.chunks_mut(BRICK_CELLS).zip(tallies.iter_mut()).enumerate() { run(b, c, t) }
+        }
+        #[cfg(not(feature = "parallel"))]
+        for (b, (c, t)) in w.cells.chunks_mut(BRICK_CELLS).zip(tallies.iter_mut()).enumerate() { run(b, c, t) }
+        w.sleep.awake = awake;
+        w.skip = skip;
+        w.tallies = tallies;
+        return;
+    }
     w.run_phase(|wr, b, out, tally| {
         let base = b * BRICK_CELLS;
         for l in 0..BRICK_CELLS {
-            let i = base + l;
-            let mut c = wr.cells[i];
-            let s = &wr.subs[c.substance as usize];
-            if c.nuclear.0 > 0 {
-                let decayed = ((c.nuclear.0 as u128 * s.decay_per_tick as u128) >> 64) as i64;
-                c.nuclear -= Energy(decayed);
-            }
-            // Surfaces (opaque cells' outer layer, or airy cells' solid) take
-            // what arrived and give what they sent; decay heat stays inside.
-            *c.surface_store(&wr.subs) += Energy(to_solid[i] - emitted[i][0]);
-            if c.has_solid() { c.solid_energy += Energy(decay_heat[i]) } else { c.energy += Energy(decay_heat[i]) }
-            c.energy += Energy(to_gas[i] - emitted[i][1]);
-            c.flame = Energy::ZERO;
+            let mut c = wr.cells[base + l];
+            settle_cell(&mut c, base + l, &wr.subs, to_solid, to_gas, emitted, decay_heat);
             out[l] = c;
         }
         if let Some(&(i, o)) = edge.get(b) {
@@ -1405,6 +1428,22 @@ pub(crate) fn settle(w: &mut World, to_solid: &[i64], to_gas: &[i64], emitted: &
             tally.radiation_in += i;
         }
     });
+}
+
+/// One cell's end of the tick's radiation (see [`settle`]).
+#[inline]
+fn settle_cell(c: &mut Cell, i: usize, subs: &[crate::substance::Substance], to_solid: &[i64], to_gas: &[i64], emitted: &[[i64; 2]], decay_heat: &[i64]) {
+    let s = &subs[c.substance as usize];
+    if c.nuclear.0 > 0 {
+        let decayed = ((c.nuclear.0 as u128 * s.decay_per_tick as u128) >> 64) as i64;
+        c.nuclear -= Energy(decayed);
+    }
+    // Surfaces (opaque cells' outer layer, or airy cells' solid) take
+    // what arrived and give what they sent; decay heat stays inside.
+    *c.surface_store(subs) += Energy(to_solid[i] - emitted[i][0]);
+    if c.has_solid() { c.solid_energy += Energy(decay_heat[i]) } else { c.energy += Energy(decay_heat[i]) }
+    c.energy += Energy(to_gas[i] - emitted[i][1]);
+    c.flame = Energy::ZERO;
 }
 
 #[cfg(test)]

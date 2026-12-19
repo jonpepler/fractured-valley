@@ -3287,7 +3287,7 @@ impl Levels {
                 },
             }
         }
-        // No next-cell copy: it is made only while the window radiates (`Sim::step`).
+        // No next-cell buffer: radiation settles a window in place (`rad::settle`).
         ww.next = Vec::new();
         ww
     }
