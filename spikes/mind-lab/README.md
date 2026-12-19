@@ -273,6 +273,21 @@ one to `walks.csv`: metres walked a person-day since the last checkpoint (mean, 
 never hashed, never in a checkpoint, counted afresh from the one a run resumes from). `status.json`
 shows the same so far (`walked`), and `wild_gen` prints it as a monthly table.
 
+**The walking fix** (`research/mind-lab/walking-fix.md` in the store). Four more parts, each off by
+default and hashed only when on; earlier modes, pins and checkpoints are unchanged:
+
+| Part | Where | What |
+|---|---|---|
+| `want2` | mind (`Config::search_wanted`) | a missing thing still surprises, but its puzzle (which drives a search) grows only while I need what it is (an edible kind, its need at `EAT_AT` or more) |
+| `hunters4` | hunting practice (`BridgeCfg::hunters4`) | an idle hunter with no herd in view goes out to one of the herd's grounds only in the morning, one ground a day in turn, and waits there; in the afternoon the mind's own act stands |
+| `seen2` | mind (`Config::absence_by_sight`) | a landmark is missing only where I can see now (not in the dark), and not when one of its kind is seen within the place's radius |
+| `search2` | mind (`Config::search_near`) | search waypoints at 3 + 2n cells up to 10 (not 4 + 3n up to 30), and the puzzle fades 4 times as fast |
+
+**T3-base2** (`wild::sim::WALK2`) is T3-base + `want2` + `hunters4`. `seen2` and `search2` cut
+walking further but starve people in their first spring (the searches they cut were how hungry
+people found food), so no arm uses them. All four are pinned and in the threads, resume and books
+tests.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

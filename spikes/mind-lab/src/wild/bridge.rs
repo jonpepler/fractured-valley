@@ -132,6 +132,12 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     pub store4: bool,
     /// Note 08 (`hunters3`): the hunting practice works by any daylight (`DAYLIGHT`).
     pub hunters3: bool,
+    /// The walking fix (`hunters4`, the labelled hunting practice): an idle hunter with no herd
+    /// in view goes out to one of the herd's grounds only in the morning (the light from the east),
+    /// one ground a day in turn, and waits there; in the afternoon it rests (the mind's own act
+    /// stands). A herd in view is still stalked, and meat still taken home, at any hour of
+    /// daylight. Off: it walks from ground to ground all day.
+    pub hunters4: bool,
     /// Note 09 (`refused`, a labelled world rule like `hearth2`'s "found bare"; with the world's
     /// `lakes3`): a walk the world refused (`Outcome::Refused`, which the mind is told of as an
     /// act's end) isn't tried again for `REFUSED_S` felt seconds: asked for again, the body stays
@@ -1073,7 +1079,7 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5))) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5); }
     // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
     if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f, cfg.yield5, cfg.carry2); }
-    if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5); }
+    if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5, cfg.hunters4); }
     act = wander(v, act, f);
     // (`refused`: a walk the world refused lately is held back: the body stays.)
     if cfg.refused {
@@ -1478,7 +1484,7 @@ fn home_store(m: &Mental) -> Option<usize> {
 /// (`hunters3`, note 08: by any daylight, `DAYLIGHT`, as the other practices.)
 /// (`yield5`, note 14: while thirst or hunger is pressing and nothing is in hand to deliver, the
 /// mind's act stands, whatever it is.)
-fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, yield5: bool) -> Act {
+fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, yield5: bool, four: bool) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || (two && v.mental.needs[1] >= HUNT_THIRST);
     if yield5 && (v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST) && f.body.meat_kj == 0 { return act; }
     let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
@@ -1497,7 +1503,16 @@ fn hunt_practice(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, y
     if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= STALK_SECS).filter(herd).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return Act::Strike(k.h); }
     if act != Act::Stay { return act; }
     let me = m.me;
-    let to = if let Some(k) = m.known.iter().filter(|k| k.view).filter(herd).min_by_key(|k| (k.secs, k.h)) { (k.x, k.y) } else {
+    let to = if let Some(k) = m.known.iter().filter(|k| k.view).filter(herd).min_by_key(|k| (k.secs, k.h)) { (k.x, k.y) } else if four {
+        // (`hunters4`: in the morning, today's ground, and there wait; in the afternoon, rest.)
+        if !light_of(f).east { return act; }
+        let x = &v.ext2;
+        if x.grounds.is_empty() { return act; }
+        let day = (v.mental.clock / 86_400) as usize;
+        let g = x.grounds[day % x.grounds.len()];
+        if dist(g.0 - me.0, g.1 - me.1) <= CELL { return act; }
+        g
+    } else {
         // Nothing in view: the herd's grounds, in turn (at one with no herd in sight, try the other).
         let x = &mut v.ext2;
         if x.grounds.is_empty() { return act; }

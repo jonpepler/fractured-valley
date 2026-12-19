@@ -61,6 +61,9 @@ fn trial18_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+fast3
 /// Note 19's arms on R12 in the small world (fix A, `fast4`): T3-fast4, T3-all4 and T3-fast4mix,
 /// each with the fasting time from day 0, and T3-fast4 as it is (the window not reached).
 fn trial19_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+fast4+fastfrom0"), format!("{b}+fear+bfire+fast4+fastfrom0"), format!("{b}+fast4+fastmix+fastfrom0"), format!("{b}+fast4")] }
+/// The walking fix on R12 in the small world: each part alone, T3-base2 (`want2+hunters4`), and
+/// every part together.
+fn walk2_modes() -> [String; 6] { let b = &r12_modes()[0]; [format!("{b}+seen2"), format!("{b}+search2"), format!("{b}+hunters4"), format!("{b}+want2"), format!("{b}+want2+hunters4"), format!("{b}+seen2+search2+want2+hunters4")] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -147,6 +150,11 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-all4"), format!("{}+fear+bfire+fast4", x("R12")));
     assert_eq!(x("T3-fast4mix"), format!("{}+fast4+fastmix", x("R12")));
     { let s = fv_mind_lab::wild::sim::Setup::of("fast4+fastmix"); assert!(s.fast3 && s.bridge.fast3 && s.fast4 && s.bridge.fast4 && s.mix && !s.fast2 && s.uses17() && s.uses18()); }
+    // The walking fix's arm; T3-base keeps R12 (above).
+    assert_eq!(x("T3-base2"), format!("{}+want2+hunters4", x("R12")));
+    assert_eq!(fv_mind_lab::wild::sim::WALK2, "want2+hunters4");
+    { let s = fv_mind_lab::wild::sim::Setup::of(fv_mind_lab::wild::sim::WALK2); assert!(s.want2 && s.bridge.hunters4 && !s.seen2 && !s.search2); }
+    { let s = fv_mind_lab::wild::sim::Setup::of("seen2+search2"); assert!(s.seen2 && s.search2 && s.bridge.seeing && !s.want2 && !s.bridge.hunters4); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -326,6 +334,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(trial17_modes());
     ms.extend(trial18_modes());
     ms.extend(trial19_modes());
+    ms.extend(walk2_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -359,6 +368,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(trial17_modes());
     modes.extend(trial18_modes());
     modes.extend(trial19_modes());
+    modes.extend(walk2_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -417,7 +427,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -654,7 +664,18 @@ fn pinned() {
         assert_ne!(p[57 + k].1, p[53 + k].1, "{what} differs from note 18's");
         assert_eq!(p[57 + k].1, pin, "note 19 {what} pin");
     }
+    // The walking fix's parts (on R12), each hashed when on; each lever alone and T3-base2 pinned.
+    for part in ["seen2", "search2", "want2", "hunters4"] { assert_ne!(run(&format!("{r12}+{part}")), run(&r12), "{part} is hashed when on"); }
+    for (k, (pin, what)) in [(PIN_W_SEEN2, "R12+seen2"), (PIN_W_SEARCH2, "R12+search2"), (PIN_W_HUNTERS4, "R12+hunters4"), (PIN_W_WANT2, "R12+want2"), (PIN_T3_BASE2, "T3-base2")].into_iter().enumerate() {
+        assert_ne!(p[61 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[61 + k].1, pin, "the walking fix's {what} pin");
+    }
 }
+const PIN_W_SEEN2: u64 = 0x222da66aee8d978a;
+const PIN_W_SEARCH2: u64 = 0x80967531a7f22a6c;
+const PIN_W_HUNTERS4: u64 = 0xbf447e35a5d6b489;
+const PIN_W_WANT2: u64 = 0x33de4cbdf35e195b;
+const PIN_T3_BASE2: u64 = 0x600b446d4c88b648;
 const PIN_T3_FAST3: u64 = 0x9ad489bc13333c49;
 const PIN_T3_ALL3: u64 = 0x2dcf227ddb353539;
 const PIN_T3_FAST3_IN: u64 = 0xc5fe4554911624d5;

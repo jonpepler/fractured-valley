@@ -122,6 +122,13 @@ pub const NOVELTY_PULL: i32 = 600;
 pub const PRUNE_BELOW: i16 = 8;
 /// Unresolved prediction error at which the mind searches.
 pub const SEARCH_AT: i32 = 300;
+/// `Config::search_near` (the walking fix): the first search waypoint's distance from the puzzle's
+/// place, the step out per waypoint and the farthest (cells, about 290 m each: 0.9 km, then 1.5 km,
+/// out to 2.9 km), and how many times as fast the puzzle fades.
+pub const SEARCH2_R0: i32 = 3;
+pub const SEARCH2_STEP: i32 = 2;
+pub const SEARCH2_MAX: i32 = 10;
+pub const SEARCH2_FADE: i32 = 4;
 
 // ------------------------------------------------------------------- stage 3: danger and intent
 /// A held intent is topped up to this activation each tick it is in the workspace (rehearsal:
@@ -358,6 +365,21 @@ pub struct Config {
     /// its nap) when the body has fewer than `LETHAL_HOURS` hours before its nearest lethal limit
     /// (`Mind::life_h`). For every need alike. Off: note 05's rule.
     pub lethal_wakes: bool,
+    /// Walking fix (part `seen2`): **not seeing isn't missing.** An expected landmark is missing
+    /// from a place only when the place lies within the sight I have now (`Seeing::sight`: in the
+    /// dark or at dusk, a bush I can't see isn't gone), and only when no thing of that kind is
+    /// seen within the place's radius (a bush seen there but put at the place next door is there).
+    /// `dark_no_evidence`'s rule, applied to surprise and puzzles. Off: within half of the daylight
+    /// sight, light or dark, and only percepts put at that place count.
+    pub absence_by_sight: bool,
+    /// Walking fix (part `search2`): **a nearer search that gives up sooner.** Waypoints at
+    /// `SEARCH2_R0` + `SEARCH2_STEP` × n cells from the puzzle's place, at most `SEARCH2_MAX`, and
+    /// the puzzle fades `SEARCH2_FADE` times as fast. Off: 4 + 3n cells up to 30, and 1/400 a tick.
+    pub search_near: bool,
+    /// Walking fix (part `want2`): **I look for what I want.** A missing thing still surprises,
+    /// but its puzzle (which drives a search) grows only while I need what it is (an edible kind,
+    /// its need at `EAT_AT` or more). Off: any missing landmark grows the puzzle.
+    pub search_wanted: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -385,12 +407,16 @@ impl std::hash::Hash for Config {
         if self.dark_no_evidence { 0x85u8.hash(h); }
         if self.exhausted_sleeps { 0x86u8.hash(h); }
         if self.lethal_wakes { 0x87u8.hash(h); }
+        // The walking fix's, only when on.
+        if self.absence_by_sight { 0x91u8.hash(h); }
+        if self.search_near { 0x92u8.hash(h); }
+        if self.search_wanted { 0x93u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1432,10 +1458,17 @@ impl<S: Store> Mind<S> {
         for pi in 0..self.place_nodes.len() {
             if !self.place_learnt(pi) { continue; }
             let (px, py) = self.place_xy(pi);
-            if d2(s.body.x, s.body.y, px, py) > half * half { continue; }
+            let d = d2(s.body.x, s.body.y, px, py);
+            if d > half * half { continue; }
+            // (`Config::absence_by_sight`: only where I can see now.)
+            let sight = self.cfg.absence_by_sight;
+            if sight && !self.seeing.covers(d) { continue; }
+            let r2 = self.geo.place_radius * self.geo.place_radius;
+            let at = |p: &Percept| p.place == Some(pi) || (sight && d2(p.x, p.y, px, py) <= r2);
             for k in (0..self.kinds.len() as u8).filter(|&k| self.kinds[k as usize].landmark) {
                 let e = self.expect[pi][key(k, false)] as i32;
-                if e >= IGNORE_BELOW && !percepts.iter().any(|p| p.kind == k && p.place == Some(pi)) { out.push((pi, k, e)); }
+                if e < IGNORE_BELOW || percepts.iter().any(|p| p.kind == k && at(p)) { continue; }
+                out.push((pi, k, e));
             }
         }
         out
@@ -1782,6 +1815,8 @@ impl<S: Store> Mind<S> {
             if nv > 0 { inject.push((self.roles.loss, e * nv / 600)); }
             surprise += e / 2 * self.calm_factor(k) / 1000;
             max_error = max_error.max(e);
+            // (`Config::search_wanted`: no puzzle about what I don't want now.)
+            if self.cfg.search_wanted && !(self.kinds[k as usize].edible && self.need_for(&fx, k) >= EAT_AT) { continue; }
             let fresh = self.puzzle.is_none_or(|pz| pz.place != pi || pz.kind != k);
             if fresh { self.volatile_event(k); }
             let gain = e / 8 * (1000 + self.volatility[k as usize] as i32 * 2) / 1000 * dt as i32;
@@ -1797,7 +1832,8 @@ impl<S: Store> Mind<S> {
             let elsewhere = percepts.iter().any(|p| p.kind == pz.kind && p.place != Some(pz.place) && in_now(p)) as usize
                 + b_seen.iter().filter(|t| t.iter().any(|&(k, pl)| k == pz.kind && pl != Some(pz.place))).count();
             for _ in 0..elsewhere { pz.strength -= pz.strength / 8 + 20; }
-            for _ in 0..dt { pz.strength -= pz.strength / 400 + 1; }
+            let fade = if self.cfg.search_near { SEARCH2_FADE } else { 1 };
+            for _ in 0..dt { pz.strength -= (pz.strength / 400 + 1) * fade; }
             if pz.strength <= 0 { self.puzzle = None; self.search_wp = None; self.search_n = 0; }
         }
         let absent_now = absent.clone();
@@ -2564,7 +2600,7 @@ impl<S: Store> Mind<S> {
     fn next_waypoint(&self, s: &Sense, pz: Puzzle) -> (i32, i32) {
         let (px, py) = self.place_xy(pz.place);
         let n = self.search_n as i32;
-        let r = (4 + n * 3).min(30);
+        let r = if self.cfg.search_near { (SEARCH2_R0 + n * SEARCH2_STEP).min(SEARCH2_MAX) } else { (4 + n * 3).min(30) };
         let h = hash(s.seed, pz.since as u64, n as u64, 0x5ea2c);
         const DIRS: [(i32, i32); 16] = [(1000, 0), (924, 383), (707, 707), (383, 924), (0, 1000), (-383, 924), (-707, 707), (-924, 383),
             (-1000, 0), (-924, -383), (-707, -707), (-383, -924), (0, -1000), (383, -924), (707, -707), (924, -383)];

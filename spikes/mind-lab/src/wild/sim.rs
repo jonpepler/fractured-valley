@@ -27,6 +27,9 @@
 //!   founders, `fast3_villages`).
 //! - long-sims note 19 (12.48, fix A): `fast4`, belief-fast3 with a belief link held on any day
 //!   both its ideas are on the mind (`mind::Fast::v4`).
+//! - the walking fix (`WALK2`, arm T3-base2): `want2` (`mind::Config::search_wanted`) and
+//!   `hunters4` (`bridge::BridgeCfg::hunters4`); `seen2` (`mind::Config::absence_by_sight`) and
+//!   `search2` (`mind::Config::search_near`) exist but are in no arm.
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -88,7 +91,12 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     pub fast3: bool, pub mix: bool,
     /// Note 19 (12.48, fix A): `fast4`, belief-fast3 (`fast3` on too) with a belief link held on
     /// any day both its ideas are on the mind (`bridge::BridgeCfg::fast4`).
-    pub fast4: bool }
+    pub fast4: bool,
+    /// The walking fix (`research/mind-lab/walking-fix.md` in the private store), mind parts: not
+    /// seeing isn't missing (`seen2`, `mind::Config::absence_by_sight`), a nearer search that gives
+    /// up sooner (`search2`, `mind::Config::search_near`), I look for what I want (`want2`,
+    /// `mind::Config::search_wanted`); with the bridge's `hunters4`.
+    pub seen2: bool, pub search2: bool, pub want2: bool }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
 /// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
 /// - `knowfood`: everyone knows all the village's food places (25 nearest plant patches);
@@ -134,7 +142,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -220,6 +228,10 @@ impl Setup {
                 "fast3" => { s.fast3 = true; s.bridge.fast3 = true; }
                 "fast4" => { s.fast3 = true; s.bridge.fast3 = true; s.fast4 = true; s.bridge.fast4 = true; }
                 "fastmix" => s.mix = true,
+                "seen2" => s.seen2 = true,
+                "search2" => s.search2 = true,
+                "want2" => s.want2 = true,
+                "hunters4" => s.bridge.hunters4 = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -243,7 +255,7 @@ impl Setup {
         }
         if s.know.night { s.bridge.no_night = true; }
         s.bridge.jobs = s.know.jobs;
-        s.bridge.seeing = s.judge || s.dark;
+        s.bridge.seeing = s.judge || s.dark || s.seen2;
         s
     }
 }
@@ -627,14 +639,21 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// Note 19 (12.48, fix A): **T3-fast4** (+`fast4`: belief-fast3 with a link held on any day both
 /// its ideas are on the mind), **T3-all4** (+`fear+bfire+fast4`) and **T3-fast4mix**
 /// (+`fast4+fastmix`).
+///
+/// The walking fix (`research/mind-lab/walking-fix.md`): **T3-base2** is T3-base + `WALK2`.
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
         "T3-fast2" => "+fast2", "T3-all2" => "+fear+bfire+fast2",
         "T3-fast3" => "+fast3", "T3-all3" => "+fear+bfire+fast3", "T3-fast3mix" => "+fast3+fastmix",
-        "T3-fast4" => "+fast4", "T3-all4" => "+fear+bfire+fast4", "T3-fast4mix" => "+fast4+fastmix", _ => return None };
+        "T3-fast4" => "+fast4", "T3-all4" => "+fear+bfire+fast4", "T3-fast4mix" => "+fast4+fastmix",
+        "T3-base2" => "+want2+hunters4", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
+/// The walking fix: the parts in the arm, `want2` (I look for what I want) and `hunters4` (an idle
+/// hunter rests in the afternoon). T3-base2 is T3-base + these. `seen2` and `search2` walk less
+/// still but starve people in their first spring (the walking fix's note), so no arm uses them.
+pub const WALK2: &str = "want2+hunters4";
 /// A mode label's first part may name a combined mode: `R` (note 03), `R2` and `R2A` (note 04,
 /// coarse and with the arousal schedule), `R3` (note 05, with the arousal schedule) and `R3C`
 /// (R3 on the coarse tick); the rest is added as parts.
@@ -955,6 +974,9 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.fast4 { 0xd9u8.hash(&mut h); }
         // (Note 11: `floor3`, a part of the action layer, is in the hash when on.)
         if self.setup.bridge.floor3 { 0xf3u8.hash(&mut h); }
+        // (The walking fix: `hunters4`, a part of the hunting practice, when on; `seen2`, `search2`
+        // and `want2` are in each mind's settings.)
+        if self.setup.bridge.hunters4 { 0xe4u8.hash(&mut h); }
         h.finish()
     }
 }
@@ -1447,6 +1469,9 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.dark_no_evidence = s.dark;
     p.m.cfg.exhausted_sleeps = s.rest2;
     p.m.cfg.lethal_wakes = s.rest3;
+    p.m.cfg.absence_by_sight = s.seen2;
+    p.m.cfg.search_near = s.search2;
+    p.m.cfg.search_wanted = s.want2;
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
     // (`ages`: a founder still a child has no job yet; adults take jobs in turn.)
     let job = if let Some(o) = over { o.job } else if s.sw.ages && !wanderer && !w.adult(i) { bridge::JOB_CHILD } else if !s.know.jobs || wanderer { bridge::JOB_NONE } else {
