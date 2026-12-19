@@ -35,6 +35,7 @@
 //!   `woodnear` (`bridge::BridgeCfg`).
 //! - its follow-ups (`FOLLOW1`, arm T3-base4): `wander2`, `nuttell`, `herdtell` and `teach`
 //!   (`bridge::BridgeCfg`, `wild::teach`), and `found2` (`founding_walk`).
+//! - the wood rule (arm T3-base5): `wood2` (`bridge::BridgeCfg`).
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -255,6 +256,7 @@ impl Setup {
                 "herdtell" => s.bridge.herdtell = true,
                 "teach" => s.bridge.teach = true,
                 "found2" => s.found2 = true,
+                "wood2" => s.bridge.wood2 = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -676,6 +678,7 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// The walking fix (`research/mind-lab/walking-fix.md`): **T3-base2** is T3-base + `WALK2`.
 /// Decision 22.11 (`research/mind-lab/forage1.md`): **T3-base3** is T3-base2 + `FORAGE1`.
 /// Its follow-ups (the addendum there): **T3-base4** is T3-base3 + `FOLLOW1`.
+/// The wood rule (the second addendum): **T3-base5** is T3-base4 + `wood2`.
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
@@ -683,7 +686,8 @@ pub fn trial3(name: &str) -> Option<String> {
         "T3-fast3" => "+fast3", "T3-all3" => "+fear+bfire+fast3", "T3-fast3mix" => "+fast3+fastmix",
         "T3-fast4" => "+fast4", "T3-all4" => "+fear+bfire+fast4", "T3-fast4mix" => "+fast4+fastmix",
         "T3-base2" => "+want2+hunters4", "T3-base3" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear",
-        "T3-base4" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2", _ => return None };
+        "T3-base4" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2",
+        "T3-base5" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+wood2", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// The walking fix: the parts in the arm, `want2` (I look for what I want) and `hunters4` (an idle
@@ -1042,6 +1046,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.bridge.teach { 0xf8u8.hash(&mut h); }
         if self.setup.found2 { 0xf9u8.hash(&mut h); }
         if self.setup.uses_teach() { 0xfau8.hash(&mut h); self.xt.hash(&mut h); }
+        // (The wood rule, `wood2`, only when on.)
+        if self.setup.bridge.wood2 { 0xfbu8.hash(&mut h); }
         h.finish()
     }
 }

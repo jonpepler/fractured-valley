@@ -70,6 +70,8 @@ fn forage_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+forage
 /// The follow-ups to decision 22.11 on R12 in the small world: each part alone (`teach` with
 /// `forage1`, whose layer hears it), and T3-base4 (T3-base3 with `FOLLOW1`).
 fn follow_modes() -> [String; 6] { let b = &r12_modes()[0]; [format!("{b}+wander2"), format!("{b}+nuttell"), format!("{b}+herdtell"), format!("{b}+forage1+teach"), format!("{b}+found2"), format!("{b}+want2+hunters4+{}+{}", fv_mind_lab::wild::sim::FORAGE1, fv_mind_lab::wild::sim::FOLLOW1)] }
+/// The wood rule on R12 in the small world: `wood2` alone, and T3-base5 (T3-base4 with `wood2`).
+fn wood_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+wood2"), format!("{b}+want2+hunters4+{}+{}+wood2", fv_mind_lab::wild::sim::FORAGE1, fv_mind_lab::wild::sim::FOLLOW1)] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -172,6 +174,10 @@ fn named_modes_never_change() {
     { let s = fv_mind_lab::wild::sim::Setup::of(fv_mind_lab::wild::sim::FOLLOW1); assert!(s.bridge.wander2 && s.bridge.nuttell && s.bridge.herdtell && s.bridge.teach && s.found2 && s.uses_teach() && !s.bridge.forage1); }
     { let s = fv_mind_lab::wild::sim::Setup::of("wander2+found2"); assert!(!s.uses_teach()); }
     { let s = fv_mind_lab::wild::sim::Setup::of("T3-base3"); assert!(!s.bridge.wander2 && !s.bridge.nuttell && !s.bridge.herdtell && !s.bridge.teach && !s.found2 && !s.uses_teach()); }
+    // The wood rule's arm: T3-base4 with `wood2`; T3-base4 keeps its meaning.
+    assert_eq!(x("T3-base5"), format!("{}+wood2", x("T3-base4")));
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base5")); assert!(s.bridge.wood2 && s.bridge.hearth2 && s.bridge.woodnear); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base4")); assert!(!s.bridge.wood2 && s.bridge.hearth2); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -359,6 +365,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(walk2_modes());
     ms.extend(forage_modes());
     ms.extend(follow_modes());
+    ms.extend(wood_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -395,6 +402,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(walk2_modes());
     modes.extend(forage_modes());
     modes.extend(follow_modes());
+    modes.extend(wood_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -453,7 +461,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -711,7 +719,16 @@ fn pinned() {
         assert_eq!(p[70 + k].1, pin, "the follow-ups' {what} pin");
     }
     assert_ne!(p[75].1, p[69].1, "T3-base4 is not T3-base3");
+    // The wood rule (on R12), hashed when on; it alone and T3-base5 pinned.
+    assert_ne!(run(&format!("{r12}+wood2")), run(&r12), "wood2 is hashed when on");
+    for (k, (pin, what)) in [(PIN_H_WOOD2, "R12+wood2"), (PIN_T3_BASE5, "T3-base5")].into_iter().enumerate() {
+        assert_ne!(p[76 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[76 + k].1, pin, "the wood rule's {what} pin");
+    }
+    assert_ne!(p[77].1, p[75].1, "T3-base5 is not T3-base4");
 }
+const PIN_H_WOOD2: u64 = 0xc4991761e8000a7c;
+const PIN_T3_BASE5: u64 = 0xc6d1a6a078f6c322;
 const PIN_G_WANDER2: u64 = 0x3b67489304348373;
 const PIN_G_NUTTELL: u64 = 0x44b72f175777425f;
 const PIN_G_HERDTELL: u64 = 0xc695b446d635314b;
@@ -2292,5 +2309,43 @@ fn followup_minds_know_places_only_by_telling_showing_and_learning() {
         let o0 = { let q = &w.places[w.huts[w.bodies[i].village as usize].0]; (q.x, q.y) };
         let walk: Vec<usize> = (0..w.huts.len()).filter(|&v| v != w.bodies[i].village as usize).flat_map(|v| { let q = &w.places[w.huts[v].0]; fv_mind_lab::wild::sim::founding_walk(w, 3, i, o0, (q.x, q.y)) }).map(|x| x.0).collect();
         for q in walk { let p = &w.places[q]; let near = (0..w.huts.len()).any(|v| { let h = &w.places[w.huts[v].0]; fv_mind_lab::wild::world::to_segment(p.x, p.y, o0.0, o0.1, h.x, h.y) <= fv_mind_lab::wild::sim::WALK_SEE_M || fv_mind_lab::wild::fixed::dist((p.x - h.x) as i64, (p.y - h.y) as i64) <= fv_mind_lab::wild::sim::VISIT_M }); assert!(near, "a founding-walk place off the walk"); }
+    }
+}
+
+#[test]
+fn wood2_wood_on_the_way_home_and_runs_only_when_low() {
+    // The wood rule (`wood2`), in T3-base5 against T3-base4 over 4 days of the small world: (a) adults
+    // other than tenders and gatherers pick up dead wood and feed it to the hearth only under
+    // `wood2`; (b) under `wood2`, a fire-tender's practice begins a walk to a wood stand, with
+    // nothing in hand, only while the stack it last saw is under a day's burning (walks to a stand
+    // its own mind chose, such as the founding tree, are the mind's, not the practice's).
+    use fv_mind_lab::wild::bridge::{JOB_FIRE, JOB_WOOD, WOOD2_RUN_KG};
+    use fv_mind_lab::wild::sense::{Act, Outcome, Stuff};
+    let modes = wood_modes();
+    let t3b4 = follow_modes()[5].clone();
+    for (mode, on) in [(&t3b4, false), (&modes[1], true)] {
+        let mut s = small(mode);
+        let n = s.folk.len(); let order: Vec<usize> = (0..n).collect();
+        let mut prev: Vec<Act> = s.w.bodies.iter().map(|b| b.act).collect();
+        let (mut got, mut fed, mut runs, mut runs_high) = (0, 0, 0, 0);
+        for _ in 0..4 * 86_400 / TICK {
+            s.step(1, &order);
+            for i in 0..n {
+                let (b, v) = (&s.w.bodies[i], &s.folk[i]);
+                if !b.alive { continue; }
+                let job = v.mental.ext.job;
+                let wood = |h| v.mental.known.iter().any(|k| k.h == h && k.look.stuff == Stuff::Wood);
+                for o in &b.outcomes { match *o {
+                    Outcome::Got { h, g } if g > 0 && job != JOB_FIRE && job != JOB_WOOD && wood(h) => got += 1,
+                    Outcome::Fed { h, .. } if job != JOB_FIRE && job != JOB_WOOD && v.mental.known.iter().any(|k| k.h == h && k.look.stuff == Stuff::Stone) => fed += 1,
+                    _ => {} } }
+                if job == JOB_FIRE && b.carry == 0 && v.ext2.rule_act {
+                    if let Act::WalkTo(h) = b.act { if prev[i] != b.act && wood(h) { runs += 1; if v.ext3.stack >= WOOD2_RUN_KG { runs_high += 1; } } }
+                }
+                prev[i] = b.act;
+            }
+        }
+        if on { assert!(got > 0 && fed > 0, "wood picked up ({got}) and fed ({fed}) on the way home"); assert_eq!(runs_high, 0, "tenders' wood runs ({runs}) only while the stack is low"); }
+        else { assert_eq!((got, fed), (0, 0), "T3-base4: no wood on the way home"); }
     }
 }

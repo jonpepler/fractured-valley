@@ -257,12 +257,31 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     pub herdtell: bool,
     /// `teach` (with `forage1`): a child's mother tells it of her food places, one a day, at the
     /// hut (`wild::teach`); nothing of her map is copied at birth.
-    pub teach: bool }
+    pub teach: bool,
+    /// The wood rule (with `hearth2`; `research/mind-lab/forage1.md`, second addendum): wood is
+    /// gathered mostly near camp, picked up on the way home from other trips, and fetched on a
+    /// dedicated run only when the stack is low. A fire-tender makes a wood run only while the
+    /// stack it last saw is under a day of burning (`WOOD2_RUN_KG`), to a stand within `WOOD2_NEAR`
+    /// of home if it knows one; any other adult walking home with hands free picks up dead wood it
+    /// passes and brings it to the hearth (`wood_home`). Nobody adds to a stack last seen at three
+    /// days' burning or more (`WOOD2_FULL_KG`).
+    pub wood2: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: i64 = 3 * 3600;
 /// `woodnear`: a full load of wood (g), as much as a body carries.
 pub const WOOD_LOAD_G: u32 = 10_000;
+/// `wood2`: a day of a hearth's burning (kg: 80 g a 4-minute tick), below which a tender makes a
+/// dedicated wood run; three days of it, at or above which nobody adds to the stack; and the reach
+/// of "near camp" (m) for a tender's wood run, used first. (Two days, or a day and a half, kept
+/// hearths lit more but made tenders walk more than T3-base4: the second addendum.)
+pub const WOOD2_DAY_KG: i32 = 29;
+pub const WOOD2_RUN_KG: i32 = WOOD2_DAY_KG;
+pub const WOOD2_FULL_KG: i32 = 3 * WOOD2_DAY_KG;
+pub const WOOD2_NEAR: i64 = 1_000;
+/// `wood2`: dead wood is "passed" on the way home if going by it adds at most this much (m) to the
+/// way.
+pub const WOOD2_DETOUR: i64 = 250;
 /// Note 15 (`carry2`): the village's own store is the known store within this many metres of home
 /// in the mind's map (stores stand at the hut).
 pub const HOME_STORE: i64 = 2 * CELL;
@@ -1163,7 +1182,7 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     if cfg.nuttell || cfg.herdtell || cfg.teach { say = super::teach::act(v, f, say, cfg); }
     let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
-    if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5, cfg.woodnear); }
+    if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5, cfg.woodnear, cfg.wood2); }
     // (`store3`: in a village without a well, carriers, while the hut's water store was last seen
     // at least half full, and hunters join the store; a hunter's practice still goes for a herd
     // close enough to stalk.)
@@ -1176,6 +1195,8 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
     if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f, cfg.yield5, cfg.carry2); }
     if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5, cfg.hunters4, cfg.huntcap); }
+    // (`wood2`: dead wood picked up on the way home, and brought to the hearth.)
+    if cfg.wood2 && cfg.hearth2 { act = wood_home(v, act, f); }
     act = wander(v, act, f, cfg.wander2, cfg.refused);
     // (`refused`: a walk the world refused lately is held back: the body stays.)
     if cfg.refused {
@@ -1419,7 +1440,9 @@ fn knows_way(v: &Villager, f: &Feed) -> bool {
 /// sleep and a walk while thirst or hunger is pressing come first.
 /// (`yield5`, note 14: while thirst or hunger is pressing and nothing is in hand to deliver, the
 /// mind's act stands, whatever it is.)
-fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool, near: bool) -> Act {
+/// (`wood2`: the stack's goal is three days' burning, a dedicated run is made only while it is
+/// under a day's, and to a stand within `WOOD2_NEAR` of home first.)
+fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool, near: bool, wood2: bool) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST;
     if yield5 && pressing && f.body.carrying_g == 0 && f.body.water_ml == 0 && f.body.meat_kj == 0 && f.body.nuts_kj == 0 { return act; }
     let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
@@ -1441,11 +1464,14 @@ fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool, near: bool) -> 
         return if at { if glow == 0 { Act::LightFire(hh) } else { Act::Tend(hh) } } else { Act::WalkTo(hh) };
     }
     if at && glow == 0 && stack > 0 { m.stats.chores += 1; return Act::LightFire(hh); }
-    if (f.light.level as i32) < DAYLIGHT || stack >= HEARTH_GOAL { return act; }
+    if (f.light.level as i32) < DAYLIGHT || stack >= if wood2 { WOOD2_FULL_KG } else { HEARTH_GOAL } { return act; }
     let bare = &v.ext3.bare;
     let ok = |k: &Known| bare.binary_search_by_key(&k.h, |x| x.0).map_or(true, |q| day >= bare[q].1 + 3);
     let wood = |k: &&Known| k.fixed && k.look.stuff == Stuff::Wood && k.look.size >= 4 && dist(k.x - home.0, k.y - home.1) <= STORE_REACH;
-    if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= 20).filter(wood).filter(|k| ok(k)).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return Act::PickUp(k.h); }
+    // (`wood2`: wood in reach is taken while the stack is under a day's burning, or on the way home;
+    // otherwise it would turn a walk elsewhere into a walk home.)
+    let take = !wood2 || stack < WOOD2_RUN_KG || homeward(m, act);
+    if take { if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= 20).filter(wood).filter(|k| ok(k)).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return Act::PickUp(k.h); } }
     // (`woodnear`: a wood run under way is held to until the stand is reached, rather than given up
     // for the mind's walk elsewhere and taken up again when it stays: a tender went to and fro
     // between a stand and the mind's place, a tick each way, for hours.)
@@ -1456,10 +1482,61 @@ fn tend_home(v: &mut Villager, act: Act, f: &Feed, yield5: bool, near: bool) -> 
         }
     }
     if !matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) { return act; }
+    // (`wood2`: a dedicated run only while the stack is under a day's burning.)
+    if wood2 && stack >= WOOD2_RUN_KG { return act; }
     let me = m.me;
     // (`woodnear`: the stand with the shortest way there and home.)
     let cost = |k: &Known| if near { dist(k.x - me.0, k.y - me.1) + dist(k.x - home.0, k.y - home.1) } else { dist(k.x - me.0, k.y - me.1) };
-    if let Some(k) = m.known.iter().filter(wood).filter(|k| ok(k)).min_by_key(|k| (cost(k), k.h)) { m.stats.chores += 1; return Act::WalkTo(k.h); }
+    // (`wood2`: near camp first.)
+    let pick = |r: i64| m.known.iter().filter(wood).filter(|k| ok(k) && dist(k.x - home.0, k.y - home.1) <= r).min_by_key(|k| (cost(k), k.h)).map(|k| k.h);
+    let got = if wood2 { pick(WOOD2_NEAR).or_else(|| pick(STORE_REACH)) } else { pick(STORE_REACH) };
+    if let Some(h) = got { m.stats.chores += 1; return Act::WalkTo(h); }
+    act
+}
+
+/// `wood2`: is this act a walk home (to a place the mind knows within two cells of its hut)?
+fn homeward(m: &Mental, act: Act) -> bool {
+    let home = (ORIGIN * CELL, ORIGIN * CELL);
+    match act { Act::WalkTo(h) => m.find(h).is_some_and(|j| dist(m.known[j].x - home.0, m.known[j].y - home.1) <= 2 * CELL), _ => false }
+}
+
+/// `wood2`: wood on the way home (a hand-written world-side rule, like the tenders' practice:
+/// today's minds have no idea of fire). An adult of a village other than a fire-tender (whose
+/// practice does this itself), walking home from elsewhere by day with hands free, while the stack
+/// it last saw is under `WOOD2_FULL_KG`, picks up dead wood it passes (a stand it knows that adds
+/// at most `WOOD2_DETOUR` to its way, not found bare in the last 3 days). With wood in hand,
+/// walking home or staying near home, it takes it to the home hearth and feeds it (lighting it if
+/// it is out), first filling its load at a stand in reach. Fleeing, eating, drinking, sleep
+/// and a walk for a pressing need other than home come first.
+fn wood_home(v: &mut Villager, act: Act, f: &Feed) -> Act {
+    if v.mental.round.is_some() || matches!(v.mental.ext.job, JOB_CHILD | JOB_FIRE) { return act; }
+    if !matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_)) { return act; }
+    let home = (ORIGIN * CELL, ORIGIN * CELL);
+    let day = (v.mental.clock / 86_400) as u16;
+    let stack = v.ext3.stack;
+    let bare = &v.ext3.bare;
+    let m = &mut v.mental;
+    let pressing = m.needs[0] >= HUNT_THIRST || m.needs[1] >= HUNT_THIRST;
+    let Some(hk) = m.known.iter().filter(|k| k.fixed && hearthlike(&k.look) && dist(k.x - home.0, k.y - home.1) <= 2 * CELL).min_by_key(|k| (dist(k.x - home.0, k.y - home.1), k.h)) else { return act };
+    let (hh, at, glow) = (hk.h, hk.view && (hk.secs as i64) <= 20, hk.look.glow);
+    let homeward = homeward(m, act);
+    let me = m.me;
+    let from_home = dist(me.0 - home.0, me.1 - home.1);
+    let ok = |k: &Known| bare.binary_search_by_key(&k.h, |x| x.0).map_or(true, |q| day >= bare[q].1 + 3);
+    let stand = |k: &&Known| k.fixed && k.look.stuff == Stuff::Wood && k.look.size >= 4 && ok(k);
+    if f.body.carrying_g > 0 {
+        if pressing && !homeward { return act; }
+        if at { m.stats.chores += 1; return if glow == 0 { Act::LightFire(hh) } else { Act::Tend(hh) }; }
+        if homeward && f.body.carrying_g < WOOD_LOAD_G {
+            if let Some(k) = m.known.iter().filter(stand).filter(|k| k.view && (k.secs as i64) <= 20).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return Act::PickUp(k.h); }
+        }
+        if homeward || (matches!(act, Act::Stay | Act::Walk { .. }) && from_home <= 2 * CELL) { m.stats.chores += 1; return Act::WalkTo(hh); }
+        return act;
+    }
+    if !homeward || pressing || stack >= WOOD2_FULL_KG || (f.light.level as i32) < DAYLIGHT || from_home <= 2 * CELL { return act; }
+    if f.body.water_ml > 0 || f.body.meat_kj > 0 || f.body.nuts_kj > 0 { return act; }
+    let detour = |k: &Known| dist(k.x - me.0, k.y - me.1) + dist(k.x - home.0, k.y - home.1) - from_home;
+    if let Some(k) = m.known.iter().filter(stand).filter(|k| detour(k) <= WOOD2_DETOUR).min_by_key(|k| (detour(k), k.h)) { m.stats.chores += 1; return Act::PickUp(k.h); }
     act
 }
 

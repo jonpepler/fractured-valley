@@ -319,6 +319,16 @@ measures (`sim::ExtT`) are saved and hashed only in a mode with `nuttell`, `herd
 five parts and T3-base4 are pinned and in the threads, resume and books tests;
 `tests/wild.rs::followup_minds_know_places_only_by_telling_showing_and_learning` checks the routes.
 
+**The wood rule** (the second addendum to `research/mind-lab/forage1.md` in the store). One more
+part, off by default and hashed only when on; it adds no state:
+
+| Part | Where | What |
+|---|---|---|
+| `wood2` | the tenders' practice (with `hearth2`; `bridge::tend_home`) and a new world-side rule for everyone else (`bridge::wood_home`) | a fire-tender makes a dedicated wood run only while the stack it last saw is under a day's burning (`WOOD2_RUN_KG`, 29 kg), to a stand within 1 km of home first (`WOOD2_NEAR`); any other adult walking home by day with hands free picks up dead wood at a stand it knows that adds at most 250 m to its way (`WOOD2_DETOUR`) and feeds it to the hearth; nobody adds to a stack last seen at three days' burning (`WOOD2_FULL_KG`) |
+
+**T3-base5** is T3-base4 + `wood2`. `wood2` and T3-base5 are pinned and in the threads, resume and
+books tests; `tests/wild.rs::wood2_wood_on_the_way_home_and_runs_only_when_low` checks the rule.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and
