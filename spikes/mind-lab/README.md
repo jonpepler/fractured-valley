@@ -341,6 +341,19 @@ part, off by default and hashed only when on. Its state (`bridge::MentalExt12`) 
 `words2` and T3-base6 are pinned and in the threads, resume and books tests;
 `tests/wild.rs::words2_place_words_only_by_showing` checks the routes.
 
+**Their fixes** (the addenda to `place-words.md` and `cold-hearths.md` in the store). Two more
+parts, off by default and hashed only when on. `words3`'s state (`bridge::MentalExt13`) and measures
+(`sim::ExtW3`) are saved and hashed only with it:
+
+| Part | Where | What |
+|---|---|---|
+| `store6` | `bridge::step_with` (with `store5`) | a fire-tender joins the autumn store only when the hearth needs nothing: the tenders' practice left its act alone, and the stack it last saw is at its goal (`HEARTH_GOAL`, or `WOOD2_FULL_KG` with `wood2`); nuts in hand still go to the larder. Under `store5` the store overrode the tenders' wood walks |
+| `words3` | `wild::words` (`see`, `sense3`, `act`); brings `words2` | the point is followed in the child's view, not on its map: the speaker is where her voice is, things are where they are seen now (`MentalExt13::view`), and the mother points where she sees the landmark; a lake's or river's water, a wood stand and a ridge's rock are matched on the stretch between a piece and the nearest like piece in view; each showing adds one to its thing's count in the word's tally (at most `TALLY_N` = 3 candidates, counts under `TALLY_CAP` = 15, halved there), and a word learned by showing moves to a thing whose count passes the bound thing's |
+
+**T3-base7** is T3-base6 + `store6` + `words3`. Both parts and T3-base7 are pinned and in the
+threads, resume and books tests; `tests/wild.rs::store6_tenders_store_only_when_the_hearth_needs_nothing`
+and `words3_place_words_corrected_over_showings` check them.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

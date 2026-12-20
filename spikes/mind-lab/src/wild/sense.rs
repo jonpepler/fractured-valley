@@ -25,6 +25,8 @@ pub struct Handle(pub(crate) u64);
 impl Handle {
     /// A handle from its value (tests and measures: a handle a mind's state names by value).
     pub fn from_raw(v: u64) -> Handle { Handle(v) }
+    /// Its value (tests and measures: a mind's state names some handles by value).
+    pub fn raw(self) -> u64 { self.0 }
 }
 
 /// Where something is, as felt: walking time at my own pace (seconds), and its bearing (4096ths

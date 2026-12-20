@@ -269,7 +269,20 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// Place words learned by being shown (`wild::words`; `research/mind-lab/place-words.md`): a
     /// newborn starts with the hut's words only; a mother names a landmark in view to her child of
     /// 1–6 years, and the child binds the word to what it sees nearest her.
-    pub words2: bool }
+    pub words2: bool,
+    /// The store's order fix (with `store5`; `research/mind-lab/cold-hearths.md`): a fire-tender
+    /// joins the autumn store only when the hearth needs nothing, as `store5`'s note says: the
+    /// tenders' practice left its act alone this tick, and the stack it last saw is at its goal
+    /// (`HEARTH_GOAL`, or `WOOD2_FULL_KG` with `wood2`). Under `store5` alone the store ran after
+    /// the tenders' practice and turned its walks to wood into walks to nut trees. Nuts already in
+    /// hand still go to the larder.
+    pub store6: bool,
+    /// Place words, corrected over showings and matched by extent (`wild::words`, with `words2`;
+    /// `research/mind-lab/place-words.md`, addendum): a child keeps a small tally of the things it
+    /// saw near the spot each time a word was shown, and holds the word at the one that recurs, so
+    /// a wrong first binding can be replaced; and a stretch of water is matched by the run of
+    /// water it sees, not by its one nearest point.
+    pub words3: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: i64 = 3 * 3600;
@@ -633,6 +646,20 @@ impl Hash for MentalExt12 {
     }
 }
 
+/// `words3` (`wild::words`): the state it adds to a mind (empty, and hashing nothing, in other
+/// modes): the fixed things in my view now and where I see them (felt from me, kept from the feed's
+/// changes, sorted by handle), so a point is followed in my view rather than on my map; the tally
+/// of candidate things for each word shown to me (word, thing, count: at most `words::TALLY_N` a
+/// word, each at most `words::TALLY_CAP`); measures drained by the run each tick (`words::X_*`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt13 { pub view: Vec<(Handle, Felt)>, pub tally: Vec<(u32, u64, u8)>, pub ev: [u32; super::words::NX] }
+impl Hash for MentalExt13 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt13::default() { return; }
+        0xadu8.hash(h); self.view.hash(h); self.tally.hash(h); self.ev.hash(h);
+    }
+}
+
 /// A villager: its mind (the people layer), its scene and its senses' bookkeeping.
 #[derive(Clone, Debug)]
 pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
@@ -657,7 +684,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// The follow-ups to decision 22.11 (`MentalExt11`: `nuttell`, `herdtell`, `teach`).
     pub ext11: MentalExt11,
     /// Place words by showing (`MentalExt12`: `words2`).
-    pub ext12: MentalExt12 }
+    pub ext12: MentalExt12,
+    /// Place words corrected over showings (`MentalExt13`: `words3`).
+    pub ext13: MentalExt13 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 pub(crate) fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -682,7 +711,7 @@ pub fn believe(l: &Look) -> u8 {
 /// landmark, edible to nobody). Its concept starts with no link to danger: only harm teaches it.
 pub fn flame_kind() -> u8 { Kind::Fox.k() }
 /// Does it stay put (a place, not a creature)?
-fn fixed(l: &Look) -> bool { !matches!(l.stuff, Stuff::Skin | Stuff::Fur | Stuff::Flame) }
+pub(crate) fn fixed(l: &Look) -> bool { !matches!(l.stuff, Stuff::Skin | Stuff::Fur | Stuff::Flame) }
 /// A hearth, as sensed: a small stone ring that glows or smokes, or once did.
 fn hearthlike(l: &Look) -> bool { l.stuff == Stuff::Stone && l.size <= 1 }
 
@@ -693,7 +722,7 @@ impl Mental {
             asleep_since: 0, cold: 0, lonely: 0, wake: false, round: None, stats: MStats::default(), dead: false, dark_since: 0, ext: MentalExt::default() }
     }
     pub fn tick(&self) -> u32 { (self.clock / CELL as u64) as u32 }
-    fn find(&self, h: Handle) -> Option<usize> { self.known.binary_search_by_key(&h, |k| k.h).ok() }
+    pub(crate) fn find(&self, h: Handle) -> Option<usize> { self.known.binary_search_by_key(&h, |k| k.h).ok() }
     fn by_id(&self, id: u32) -> Option<usize> { self.known.iter().position(|k| k.id == id || (k.dry_id == id && id != 0)) }
     fn who(&self, face: u32) -> Option<usize> { self.faces.binary_search_by_key(&face, |f| f.0).ok().map(|k| self.faces[k].1 as usize) }
     /// Add something known from founding (its handle, its scene id, where in my map, what it is).
@@ -978,7 +1007,7 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     // (The follow-ups to 22.11: what this feed tells `wild::teach`.)
     if cfg.nuttell || cfg.herdtell || cfg.teach { super::teach::sense(v, f, cfg); }
     // (`words2`: a word shown to me.)
-    if cfg.words2 { super::words::sense(v, f); }
+    if cfg.words2 { if cfg.words3 { super::words::see(v, f); super::words::sense3(v, f); } else { super::words::sense(v, f); } }
     // (`arousal2`: an arrival a world-side rule walked to doesn't make a route familiar.)
     if cfg.sched == Sched::Arousal && !(cfg.arousal2 && v.ext2.rule_act) { count_trips(v, f); }
     let light = light_of(f);
@@ -1202,10 +1231,15 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (The follow-ups to 22.11: a ground answered, a child taught, nut news told, a ground asked.)
     if cfg.nuttell || cfg.herdtell || cfg.teach { say = super::teach::act(v, f, say, cfg); }
     // (`words2`: with nothing else to say, a landmark named to my child.)
-    if cfg.words2 { say = super::words::act(v, say); }
+    if cfg.words2 { say = super::words::act(v, say, cfg.words3); }
     let mind_act = act;
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
+    let before_tend = act;
     if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5, cfg.woodnear, cfg.wood2); }
+    // (`store6`: a fire-tender joins the store only when the hearth needs nothing: its practice
+    // left the act alone, and the stack it last saw is at its goal; nuts in hand still go home.)
+    let tender_free = !(cfg.store6 && cfg.hearth2 && v.mental.ext.job == JOB_FIRE) || f.body.nuts_kj > 0
+        || (act == before_tend && v.ext3.stack >= if cfg.wood2 { WOOD2_FULL_KG } else { HEARTH_GOAL });
     // (`store3`: in a village without a well, carriers, while the hut's water store was last seen
     // at least half full, and hunters join the store; a hunter's practice still goes for a herd
     // close enough to stalk.)
@@ -1214,7 +1248,7 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
         JOB_CARRIER if cfg.carry2 => f.body.water_ml == 0 && home_store(&v.mental).is_none_or(|k| v.mental.known[k].look.water.is_some_and(|x| x >= 500)),
         JOB_CARRIER => f.body.water_ml == 0 && v.mental.known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0).all(|k| k.look.water.is_some_and(|x| x >= 500)),
         JOB_HUNTER => true, _ => false };
-    if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5))) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell); }
+    if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5) && tender_free)) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell); }
     // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
     if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f, cfg.yield5, cfg.carry2); }
     if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5, cfg.hunters4, cfg.huntcap); }
@@ -2026,6 +2060,7 @@ impl Villager {
         self.ext10.hash(&mut h);
         self.ext11.hash(&mut h);
         self.ext12.hash(&mut h);
+        self.ext13.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

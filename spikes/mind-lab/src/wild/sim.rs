@@ -38,6 +38,9 @@
 //! - the wood rule (arm T3-base5): `wood2` (`bridge::BridgeCfg`).
 //! - place words by showing (arm T3-base6, T3-base4 + `words2`): `words2` (`bridge::BridgeCfg`,
 //!   `wild::words`; newborns' words in `found`).
+//! - their fixes (arm T3-base7, T3-base6 + `store6` + `words3`): `store6` (tenders join the autumn
+//!   store only when the hearth needs nothing) and `words3` (place words corrected over showings,
+//!   water matched by its extent; implies `words2`), both `bridge::BridgeCfg`.
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -260,6 +263,8 @@ impl Setup {
                 "found2" => s.found2 = true,
                 "wood2" => s.bridge.wood2 = true,
                 "words2" => s.bridge.words2 = true,
+                "store6" => s.bridge.store6 = true,
+                "words3" => { s.bridge.words2 = true; s.bridge.words3 = true; }
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -388,6 +393,8 @@ pub struct Sim {
     pub xt: ExtT,
     /// `words2`'s measures, totalled (hashed and saved only with `words2`).
     pub xw: ExtW,
+    /// `words3`'s measures, totalled (hashed and saved only with `words3`).
+    pub xw3: ExtW3,
     /// The made places `measure` looks at (huts and hearths), in place order, and how far into
     /// `w.places` that list has been brought up to date. Derived from the places (they are only
     /// ever appended, and never change what they are): never saved or hashed.
@@ -448,6 +455,9 @@ pub struct ExtT { pub n: [u64; super::teach::NT] }
 /// `words2`: `wild::words`' measures over all minds (`words::W_*`).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct ExtW { pub n: [u64; super::words::NW] }
+/// `words3`: its measures over all minds (`words::X_*`).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct ExtW3 { pub n: [u64; super::words::NX] }
 /// Decision 22.11 (`forage1`): the forage layer's measures over all minds (`forage::EV_*`).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct ExtF { pub n: [u64; super::forage::NEV] }
@@ -689,6 +699,9 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// The wood rule (the second addendum): **T3-base5** is T3-base4 + `wood2`.
 /// Place words by showing (`research/mind-lab/place-words.md`): **T3-base6** is T3-base4 + `words2`
 /// (not T3-base5: `wood2` stays out of the confirmation run).
+/// Its fixes (the addenda to `place-words.md` and `cold-hearths.md`): **T3-base7** is T3-base6 +
+/// `store6` (tenders join the store only when the hearth needs nothing) + `words3` (place words
+/// corrected over showings, water matched by its extent).
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
@@ -698,7 +711,8 @@ pub fn trial3(name: &str) -> Option<String> {
         "T3-base2" => "+want2+hunters4", "T3-base3" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear",
         "T3-base4" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2",
         "T3-base5" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+wood2",
-        "T3-base6" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2", _ => return None };
+        "T3-base6" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2",
+        "T3-base7" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// The walking fix: the parts in the arm, `want2` (I look for what I want) and `hunters4` (an idle
@@ -791,7 +805,7 @@ impl Sim {
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
-let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), xf: ExtF::default(), xt: ExtT::default(), xw: ExtW::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], walks: None };
+let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), xf: ExtF::default(), xt: ExtT::default(), xw: ExtW::default(), xw3: ExtW3::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], walks: None };
         sim.studies_out();
         if !sim.setup.nostudy { sim.walks = Some(Box::default()); sim.w.walk_log = Some(vec![]); }
         sim
@@ -871,6 +885,7 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.uses_teach() { for v in self.folk.iter_mut() { for (t, e) in self.xt.n.iter_mut().zip(v.ext11.ev.iter_mut()) { *t += std::mem::take(e) as u64; } } }
         // (`words2`'s measures, gathered.)
         if self.setup.bridge.words2 { for v in self.folk.iter_mut() { for (t, e) in self.xw.n.iter_mut().zip(v.ext12.ev.iter_mut()) { *t += std::mem::take(e) as u64; } } }
+        if self.setup.bridge.words3 { for v in self.folk.iter_mut() { for (t, e) in self.xw3.n.iter_mut().zip(v.ext13.ev.iter_mut()) { *t += std::mem::take(e) as u64; } } }
         let t2 = std::time::Instant::now();
         for (i, d) in dos.iter().enumerate() { if let Some(Do { act: Act::Flee { .. }, .. }) = d { self.meas.flee_mind[i] += 1; } }
         let folk = &mut self.folk;
@@ -1063,6 +1078,10 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.bridge.wood2 { 0xfbu8.hash(&mut h); }
         // (Place words by showing, `words2`, only when on; its measures only then.)
         if self.setup.bridge.words2 { 0xfcu8.hash(&mut h); self.xw.hash(&mut h); }
+        // (The store's order fix, `store6`, and place words corrected over showings, `words3`, each
+        // only when on.)
+        if self.setup.bridge.store6 { 0xfdu8.hash(&mut h); }
+        if self.setup.bridge.words3 { 0xfeu8.hash(&mut h); self.xw3.hash(&mut h); }
         h.finish()
     }
 }
@@ -1690,6 +1709,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default() }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default() }
 }
 

@@ -75,6 +75,9 @@ fn wood_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+wood2"),
 /// Place words by showing on R12 in the small world: `words2` alone, and T3-base6 (T3-base4 with
 /// `words2`).
 fn words_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+words2"), format!("{b}+want2+hunters4+{}+{}+words2", fv_mind_lab::wild::sim::FORAGE1, fv_mind_lab::wild::sim::FOLLOW1)] }
+/// The fixes on R12 in the small world: `store6` alone, `words3` alone, and T3-base7 (T3-base6 with
+/// `store6` and `words3`).
+fn fix_modes() -> [String; 3] { let b = &r12_modes()[0]; [format!("{b}+store6"), format!("{b}+words3"), format!("{}+store6+words3", words_modes()[1])] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -185,6 +188,11 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-base6"), format!("{}+words2", x("T3-base4")));
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base6")); assert!(s.bridge.words2 && !s.bridge.wood2 && s.uses_teach()); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base5")); assert!(!s.bridge.words2); }
+    // Their fixes: T3-base7 is T3-base6 with `store6` and `words3` (`words3` brings `words2`).
+    assert_eq!(x("T3-base7"), format!("{}+store6+words3", x("T3-base6")));
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base7")); assert!(s.bridge.words2 && s.bridge.words3 && s.bridge.store6 && s.bridge.store5 && !s.bridge.wood2); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base6")); assert!(!s.bridge.words3 && !s.bridge.store6); }
+    { let s = fv_mind_lab::wild::sim::Setup::of("words3"); assert!(s.bridge.words2 && s.bridge.words3 && !s.bridge.store6); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -374,6 +382,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(follow_modes());
     ms.extend(wood_modes());
     ms.extend(words_modes());
+    ms.extend(fix_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -412,6 +421,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(follow_modes());
     modes.extend(wood_modes());
     modes.extend(words_modes());
+    modes.extend(fix_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -470,7 +480,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -742,7 +752,19 @@ fn pinned() {
         assert_eq!(p[78 + k].1, pin, "place words' {what} pin");
     }
     assert_ne!(p[79].1, p[75].1, "T3-base6 is not T3-base4");
+    // The fixes (on R12), each hashed when on; each alone and T3-base7 pinned.
+    assert_ne!(run(&format!("{r12}+store6")), run(&r12), "store6 is hashed when on");
+    assert_ne!(run(&format!("{r12}+words3")), run(&format!("{r12}+words2")), "words3 is hashed when on");
+    for (k, (pin, what)) in [(PIN_X_STORE6, "R12+store6"), (PIN_X_WORDS3, "R12+words3"), (PIN_T3_BASE7, "T3-base7")].into_iter().enumerate() {
+        assert_ne!(p[80 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[80 + k].1, pin, "the fixes' {what} pin");
+    }
+    assert_ne!(p[81].1, p[78].1, "R12+words3 is not R12+words2");
+    assert_ne!(p[82].1, p[79].1, "T3-base7 is not T3-base6");
 }
+const PIN_X_STORE6: u64 = 0xf86257ce5e176ee0;
+const PIN_X_WORDS3: u64 = 0xf89b2b8cc36b8421;
+const PIN_T3_BASE7: u64 = 0xa9c64c48fa549b23;
 const PIN_H_WORDS2: u64 = 0xf54ca915dd6f0225;
 const PIN_T3_BASE6: u64 = 0x827c734a5ffc11b3;
 const PIN_H_WOOD2: u64 = 0xc4991761e8000a7c;
@@ -2414,4 +2436,109 @@ fn words2_place_words_only_by_showing() {
         assert!(x[W_SHOWN] > 0 && x[W_HEARD] > 0 && x[W_BOUND] > 0, "{m}: words shown, heard and bound: {x:?}");
         assert!(x[W_HEARD] <= x[W_SHOWN] && x[W_BOUND] + x[W_HAD] + x[W_NONE] == x[W_HEARD], "{m}: every hearing accounted for: {x:?}");
     }
+}
+
+#[test]
+fn store6_tenders_store_only_when_the_hearth_needs_nothing() {
+    // The store's order fix (`store6`; `cold-hearths.md`): in autumn (2 days of the full map, seed 1,
+    // from day 245 of the year, nut trees half full; every tender's last sight of its stack held
+    // bare, so the hearth always needs wood), under T3-base7 no fire-tender's practice walks to or
+    // picks at a nut tree with nothing in hand; under T3-base6 (`store5` alone) the store takes
+    // tenders from their wood walks.
+    use fv_mind_lab::wild::bridge::{HEARTH_GOAL, JOB_FIRE};
+    use fv_mind_lab::wild::sense::{Act, Stuff};
+    use fv_mind_lab::wild::world::{What, DAY_S};
+    let mut counts = vec![];
+    for (mode, on) in [("T3-base6", false), ("T3-base7", true)] {
+        let mut s = Sim::build(&Spec::new(&fv_mind_lab::wild::sim::expand_mode(mode), 1, 300));
+        s.w.t = 245 * DAY_S - TICK;
+        let trees: Vec<usize> = (0..s.w.places.len()).filter(|&p| s.w.places[p].what == What::Plant(2)).collect();
+        for &p in &trees { s.w.places[p].amount = s.w.places[p].cap / 2; }
+        let n = s.folk.len(); let order: Vec<usize> = (0..n).collect();
+        let (mut store, mut store_low) = (0, 0);
+        let mut tend = (0, 0, 0); let mut anyone = 0;
+        for _ in 0..2 * 86_400 / TICK {
+            // (A lab hold: every tender last saw its stack bare, so the hearth always needs wood.)
+            for v in s.folk.iter_mut() { if v.mental.ext.job == JOB_FIRE { v.ext3.stack = 0; } }
+            s.step(4, &order);
+            for i in 0..n {
+                let (b, v) = (&s.w.bodies[i], &s.folk[i]);
+                if b.alive && v.ext2.rule_act { if let Act::WalkTo(h) | Act::PickUp(h) = b.act { if v.mental.known.iter().any(|k| k.h == h && k.look.stuff == Stuff::Leaf && k.look.size == 3) { anyone += 1; } } }
+                if b.alive && v.mental.ext.job == JOB_FIRE { tend.0 += 1; if v.ext3.stack < HEARTH_GOAL { tend.1 += 1; } if v.ext2.rule_act { tend.2 += 1; } }
+                if !b.alive || v.mental.ext.job != JOB_FIRE || !v.ext2.rule_act || b.carry > 0 || s.w.ext3.nuts.get(i).copied().unwrap_or(0) > 0 { continue; }
+                let nut_tree = |h| v.mental.known.iter().any(|k| k.h == h && k.look.stuff == Stuff::Leaf && k.look.size == 3);
+                if let Act::WalkTo(h) | Act::PickUp(h) = b.act { if nut_tree(h) { store += 1; if v.ext3.stack < HEARTH_GOAL { store_low += 1; } } }
+            }
+        }
+        println!("{}: tenders' store acts {store}, with the stack under its goal {store_low}; tender-ticks, low, practice {tend:?}; anyone's store acts {anyone}", if on { "T3-base7" } else { "T3-base6" });
+        if on { assert_eq!(store_low, 0, "T3-base7: tenders store only when the hearth needs nothing"); }
+        counts.push(store_low);
+    }
+    assert!(counts[0] > 0, "T3-base6: the store takes tenders away from a low hearth");
+}
+
+#[test]
+fn words3_place_words_corrected_over_showings() {
+    // Place words corrected over showings (`words3`), in T3-base7 over 4 days of the small world.
+    // Children of 1–6 years have their landmark words cleared, as a newborn's are, and some are
+    // given a wrong first binding (the spring word at the hut, tallied once), as a showing could.
+    // (a) A newborn holds only the hut's words. (b) Every landmark word a watched child holds was
+    // bound in a showing (`MentalExt12::learned`), once, to a thing in its own map, and that thing
+    // leads the word's tally. (c) Tallies are bounded: at most `TALLY_N` candidates a word, each
+    // under `TALLY_CAP`. (d) Every hearing is accounted for, by the words2 measures and by words3's.
+    // (e) A wrong first binding is replaced: some words move, and moved words sit on their leader.
+    use fv_mind_lab::people::world::{CAMP, OAK, ROCK, SPRING, STREAM};
+    use fv_mind_lab::village::runs::BUSH0;
+    use fv_mind_lab::wild::words::*;
+    const MARKS: [u32; 4] = [STREAM, SPRING, ROCK, OAK];
+    let m = fix_modes()[2].clone();
+    let mut s = small(&m);
+    let n = s.people(); let order: Vec<usize> = (0..n).collect();
+    let kids: Vec<u32> = s.folk.iter().flat_map(|v| v.ext11.kids.iter().map(|k| k.0)).collect();
+    let mut watch: Vec<usize> = (0..n).filter(|&i| s.w.bodies[i].alive && kids.contains(&s.w.bodies[i].face) && (365..7 * 365).contains(&s.w.age(i))).collect();
+    assert!(!watch.is_empty(), "children to show words to");
+    let mut wrong = 0;
+    for &i in &watch {
+        let v = &mut s.folk[i];
+        v.p.lex.retain(|l| !MARKS.contains(&l.0));
+        // A wrong first binding: the spring word at the hut.
+        if let (Some(hut), Some(pn)) = (v.mental.known.iter().find(|k| k.id == CAMP).map(|k| k.h), v.p.lex_place(CAMP)) {
+            let h = hut.raw();
+            v.p.lex.push((SPRING, pn)); v.ext12.learned.push((SPRING, h, 0)); v.ext13.tally.push((SPRING, h, 1)); wrong += 1;
+        }
+        v.p.sync_named();
+    }
+    assert!(wrong > 0, "wrong first bindings given");
+    let mut seen = s.w.ext3.births.len();
+    for _ in 0..4 * 86_400 / TICK {
+        s.step(2, &order);
+        while seen < s.w.ext3.births.len() {
+            let c = s.w.ext3.births[seen].slot as usize; seen += 1;
+            let lex = &s.folk[c].p.lex;
+            assert!(lex.iter().all(|l| l.0 == CAMP || l.0 == BUSH0), "a newborn holds only the hut's words: {lex:?}");
+            watch.push(c);
+        }
+    }
+    for &i in &watch {
+        let v = &s.folk[i];
+        for l in v.p.lex.iter().filter(|l| MARKS.contains(&l.0)) {
+            let Some(e) = v.ext12.learned.iter().find(|e| e.0 == l.0) else { panic!("{i} holds word {} without being shown it", l.0) };
+            assert!(v.mental.known.iter().any(|k| k.h == fv_mind_lab::wild::sense::Handle::from_raw(e.1) && k.fixed), "{i} bound word {} to a thing not in its map", l.0);
+            let top = v.ext13.tally.iter().filter(|t| t.0 == l.0).map(|t| t.2).max().unwrap_or(0);
+            let mine = v.ext13.tally.iter().find(|t| t.0 == l.0 && t.1 == e.1).map_or(0, |t| t.2);
+            assert_eq!(mine, top, "{i}: word {} sits on the thing that leads its tally: {:?}", l.0, v.ext13.tally);
+        }
+        assert_eq!(v.ext12.learned.len(), v.p.lex.iter().filter(|l| MARKS.contains(&l.0)).count(), "{i}: each word learned once");
+    }
+    for v in &s.folk {
+        for &wd in &MARKS { assert!(v.ext13.tally.iter().filter(|t| t.0 == wd).count() <= TALLY_N, "tally bounded"); }
+        assert!(v.ext13.tally.iter().all(|t| t.2 < TALLY_CAP), "counts bounded");
+    }
+    let (x, y) = (&s.xw.n, &s.xw3.n);
+    println!("words2 {x:?}\nwords3 {y:?}");
+    assert!(x[W_SHOWN] > 0 && y[X_HEARD] > 0 && y[X_BOUND] > 0, "words shown, heard and bound: {y:?}");
+    assert!(x[W_BOUND] + x[W_HAD] + x[W_NONE] == x[W_HEARD] && x[W_HEARD] == y[X_HEARD], "every hearing accounted for: {x:?}");
+    assert_eq!(y[X_POINT] + y[X_EXTENT] + y[X_NONE], y[X_HEARD], "every hearing matched or not: {y:?}");
+    assert!(y[X_AGAIN] + y[X_NEW] <= y[X_POINT] + y[X_EXTENT] && y[X_BOUND] <= y[X_NEW], "tallies: {y:?}");
+    assert!(y[X_MOVED] > 0 && y[X_MOVED_ON] > 0, "wrong first bindings are replaced: {y:?}");
 }
