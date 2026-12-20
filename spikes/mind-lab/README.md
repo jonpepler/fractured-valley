@@ -354,6 +354,18 @@ parts, off by default and hashed only when on. `words3`'s state (`bridge::Mental
 threads, resume and books tests; `tests/wild.rs::store6_tenders_store_only_when_the_hearth_needs_nothing`
 and `words3_place_words_corrected_over_showings` check them.
 
+**The store recruits** (the second addendum to `cold-hearths.md` in the store). One more part, off
+by default and hashed only when on; its measures (`bridge::MentalExt14`, `sim::ExtS7`, recruited
+ticks by job) are saved and hashed only with it:
+
+| Part | Where | What |
+|---|---|---|
+| `store7` | `bridge::step_with` (`recruit`, `store_food7`) | the autumn store's shortfall (the larder last seen under the village's goal) is taken up by any adult whose own job's stock needs nothing, by `store6`'s rule for tenders: the hearth stack last seen at its goal (fire-tenders and wood-gatherers), the village's water store last seen at least half full, or none known (carriers: an empty store looks like bare earth, so a drained store drops out of its carriers' maps, and water they can't pour doesn't hold them); hunters and those with no job have no stock of their own. Recruited, the store runs before the job's practice; a load with somewhere to go is delivered first, and nuts in hand always go home. No new constants |
+
+**T3-base8** is T3-base7 + `store7`. `store7` and T3-base8 are pinned and in the threads, resume
+and books tests; `tests/wild.rs::store7_store_recruits_only_adults_whose_own_stock_needs_nothing`
+checks the routes.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

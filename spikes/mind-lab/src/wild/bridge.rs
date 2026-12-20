@@ -282,7 +282,21 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// saw near the spot each time a word was shown, and holds the word at the one that recurs, so
     /// a wrong first binding can be replaced; and a stretch of water is matched by the run of
     /// water it sees, not by its one nearest point.
-    pub words3: bool }
+    pub words3: bool,
+    /// The store recruits (with `store6`; `research/mind-lab/cold-hearths.md`, second addendum):
+    /// the autumn store's shortfall (the larder last seen under the village's goal, as the store
+    /// reads it) is a demand that any adult takes up ahead of its own job's practice whenever that
+    /// practice's own stock is at its goal, by the rule `store6` gives the fire-tenders: the hearth
+    /// stack for fire-tenders and wood-gatherers (`HEARTH_GOAL`, or `WOOD2_FULL_KG` with `wood2`),
+    /// the village's water store for carriers (low under half, carrying's own test; a carrier
+    /// that knows no store of its own has none to fill, and water it can't pour doesn't hold it).
+    /// While its own stock is under its goal, the job's practice comes first, as before.
+    /// Recruited, the store runs before the job's practice, so that practice's fetching (a wood
+    /// pick-up, a skin filled at water in reach) can't turn the walk to a nut tree aside; a load
+    /// with somewhere to go is delivered first; nuts in hand always go to the larder. When the
+    /// store has nothing to do (the larder is at its goal, no nuts are about, too dark, a pressing
+    /// need), everything is as before.
+    pub store7: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: i64 = 3 * 3600;
@@ -660,6 +674,17 @@ impl Hash for MentalExt13 {
     }
 }
 
+/// `store7`: the ticks the store recruited me ahead of my job's practice, in all, and since the run
+/// last drained them (`sim::ExtS7`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt14 { pub ticks: u32, pub ev: u32 }
+impl Hash for MentalExt14 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt14::default() { return; }
+        0xaeu8.hash(h); self.ticks.hash(h); self.ev.hash(h);
+    }
+}
+
 /// A villager: its mind (the people layer), its scene and its senses' bookkeeping.
 #[derive(Clone, Debug)]
 pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
@@ -686,7 +711,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// Place words by showing (`MentalExt12`: `words2`).
     pub ext12: MentalExt12,
     /// Place words corrected over showings (`MentalExt13`: `words3`).
-    pub ext13: MentalExt13 }
+    pub ext13: MentalExt13,
+    /// `store7`'s measures (`MentalExt14`).
+    pub ext14: MentalExt14 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 pub(crate) fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -1233,6 +1260,13 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (`words2`: with nothing else to say, a landmark named to my child.)
     if cfg.words2 { say = super::words::act(v, say, cfg.words3); }
     let mind_act = act;
+    // (`store7`: the store's shortfall recruits an adult whose own practice's stock is at its goal;
+    // the store then goes before that practice.)
+    let mut recruited = false;
+    if cfg.store7 && cfg.winter && v.mental.round.is_none() && recruit(v, f, cfg) {
+        let a = store_food7(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell, true);
+        if a != act { act = a; recruited = true; v.ext14.ticks += 1; v.ext14.ev += 1; }
+    }
     if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
     let before_tend = act;
     if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5, cfg.woodnear, cfg.wood2); }
@@ -1248,9 +1282,9 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
         JOB_CARRIER if cfg.carry2 => f.body.water_ml == 0 && home_store(&v.mental).is_none_or(|k| v.mental.known[k].look.water.is_some_and(|x| x >= 500)),
         JOB_CARRIER => f.body.water_ml == 0 && v.mental.known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0).all(|k| k.look.water.is_some_and(|x| x >= 500)),
         JOB_HUNTER => true, _ => false };
-    if cfg.winter && v.mental.round.is_none() && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5) && tender_free)) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell); }
+    if cfg.winter && v.mental.round.is_none() && !recruited && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5) && tender_free)) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell); }
     // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
-    if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) { act = carry_water(v, act, f, cfg.yield5, cfg.carry2); }
+    if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) && !recruited { act = carry_water(v, act, f, cfg.yield5, cfg.carry2); }
     if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5, cfg.hunters4, cfg.huntcap); }
     // (`wood2`: dead wood picked up on the way home, and brought to the hearth.)
     if cfg.wood2 && cfg.hearth2 { act = wood_home(v, act, f); }
@@ -1611,11 +1645,15 @@ fn wood_home(v: &mut Villager, act: Act, f: &Feed) -> Act {
 /// sightings; I go to the nearest such tree.)
 /// (`yield5`, note 14: while thirst or hunger is pressing and nothing is in hand to deliver, the
 /// mind's act stands, whatever it is.)
-fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, four: bool, yield5: bool, nuttell: bool) -> Act {
+fn store_food(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, four: bool, yield5: bool, nuttell: bool) -> Act { store_food7(v, act, f, two, three, four, yield5, nuttell, false) }
+/// `store_food`; `water_ok` (`store7`): water in the skin that has no store to go to doesn't keep
+/// the carrier from the store.
+#[allow(clippy::too_many_arguments)]
+fn store_food7(v: &mut Villager, act: Act, f: &Feed, two: bool, three: bool, four: bool, yield5: bool, nuttell: bool, water_ok: bool) -> Act {
     let pressing = v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST;
     if yield5 && pressing && f.body.nuts_kj == 0 { return act; }
     let free = matches!(act, Act::Stay | Act::Walk { .. } | Act::Wash(_)) || (matches!(act, Act::WalkTo(_)) && !pressing);
-    if !free || f.body.carrying_g > 0 || f.body.water_ml > 0 || f.body.meat_kj > 0 { return act; }
+    if !free || f.body.carrying_g > 0 || (f.body.water_ml > 0 && !water_ok) || f.body.meat_kj > 0 { return act; }
     let m = &mut v.mental;
     let seen = &v.ext3.nuts_seen;
     // (`store3`: a tree the village told of is near home, wherever my map puts it.)
@@ -1684,6 +1722,37 @@ pub const STORE_REACH: i64 = 4_000;
 pub const NUT_LOAD_KJ: i32 = 30_000;
 /// `store4`: a storer's load, as the world's `STORE4_LOAD`.
 pub const STORE4_LOAD_KJ: i32 = 60_000;
+
+/// `store7`: is this adult free for the store's demand? By the rule `store6` gives the
+/// fire-tenders, its own job's practice comes first while that practice has a shortfall of its
+/// own, and a load in hand is delivered first:
+/// - fire-tenders and wood-gatherers (with `hearth2`): the hearth stack it last saw is under the
+///   stack's goal;
+/// - carriers: the village's water store, as it last saw it, is low (under half, carrying's own
+///   test). A carrier that knows no store of its own (an empty store looks like bare earth, so a
+///   store once drained drops out of its map as a store) has no stock to fill, and water in its
+///   skin has nowhere to go: neither holds it back;
+/// - hunters and those with no job have no stock of their own.
+/// Nuts in hand always go home. Whether the larder is short is the store's own test
+/// (`store_food`), so nothing here duplicates it.
+fn recruit(v: &Villager, f: &Feed, cfg: &BridgeCfg) -> bool {
+    let m = &v.mental;
+    if m.ext.job == JOB_CHILD { return false; }
+    if f.body.nuts_kj > 0 { return true; }
+    let water_to = water_home(m, cfg.carry2);
+    if f.body.carrying_g > 0 || f.body.meat_kj > 0 || (f.body.water_ml > 0 && water_to.is_some()) { return false; }
+    let own_short = match m.ext.job {
+        JOB_FIRE | JOB_WOOD => cfg.hearth2 && v.ext3.stack < if cfg.wood2 { WOOD2_FULL_KG } else { HEARTH_GOAL },
+        JOB_CARRIER => f.body.skin && water_to.is_some_and(|k| m.known[k].look.water.is_none_or(|x| x < 500)),
+        _ => false };
+    !own_short
+}
+/// `store7`: the water store a carrier's water goes to, as `carry_water` finds it: with `carry2`,
+/// the village's own (`home_store`); else the known store last seen closest (index into `known`).
+fn water_home(m: &Mental, carry2: bool) -> Option<usize> {
+    if carry2 { return home_store(m); }
+    m.known.iter().enumerate().filter(|(_, k)| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0).min_by_key(|(_, k)| (k.secs, k.h)).map(|(j, _)| j)
+}
 
 /// Carrying water home (a hand-written practice, note 03; today's minds have no idea of carrying):
 /// a water-carrier with an empty skin, by day, fills it at water within reach, or, when idle and
@@ -2061,6 +2130,7 @@ impl Villager {
         self.ext11.hash(&mut h);
         self.ext12.hash(&mut h);
         self.ext13.hash(&mut h);
+        self.ext14.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

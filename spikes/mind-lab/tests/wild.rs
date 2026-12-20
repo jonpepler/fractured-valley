@@ -78,6 +78,9 @@ fn words_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+words2"
 /// The fixes on R12 in the small world: `store6` alone, `words3` alone, and T3-base7 (T3-base6 with
 /// `store6` and `words3`).
 fn fix_modes() -> [String; 3] { let b = &r12_modes()[0]; [format!("{b}+store6"), format!("{b}+words3"), format!("{}+store6+words3", words_modes()[1])] }
+/// The store recruits, on R12 in the small world: `store7` alone, and T3-base8 (T3-base7 with
+/// `store7`).
+fn recruit_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+store7"), format!("{}+store7", fix_modes()[2])] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -193,6 +196,10 @@ fn named_modes_never_change() {
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base7")); assert!(s.bridge.words2 && s.bridge.words3 && s.bridge.store6 && s.bridge.store5 && !s.bridge.wood2); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base6")); assert!(!s.bridge.words3 && !s.bridge.store6); }
     { let s = fv_mind_lab::wild::sim::Setup::of("words3"); assert!(s.bridge.words2 && s.bridge.words3 && !s.bridge.store6); }
+    // The store recruits: T3-base8 is T3-base7 with `store7`.
+    assert_eq!(x("T3-base8"), format!("{}+store7", x("T3-base7")));
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base8")); assert!(s.bridge.store7 && s.bridge.store6 && s.bridge.words3 && !s.bridge.wood2); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base7")); assert!(!s.bridge.store7); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -383,6 +390,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(wood_modes());
     ms.extend(words_modes());
     ms.extend(fix_modes());
+    ms.extend(recruit_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -422,6 +430,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(wood_modes());
     modes.extend(words_modes());
     modes.extend(fix_modes());
+    modes.extend(recruit_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -480,7 +489,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -761,7 +770,16 @@ fn pinned() {
     }
     assert_ne!(p[81].1, p[78].1, "R12+words3 is not R12+words2");
     assert_ne!(p[82].1, p[79].1, "T3-base7 is not T3-base6");
+    // The store recruits (on R12), hashed when on; alone and T3-base8 pinned.
+    assert_ne!(run(&format!("{r12}+store7")), run(&r12), "store7 is hashed when on");
+    for (k, (pin, what)) in [(PIN_R_STORE7, "R12+store7"), (PIN_T3_BASE8, "T3-base8")].into_iter().enumerate() {
+        assert_ne!(p[83 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[83 + k].1, pin, "the store recruits' {what} pin");
+    }
+    assert_ne!(p[84].1, p[82].1, "T3-base8 is not T3-base7");
 }
+const PIN_R_STORE7: u64 = 0x56a790f91446f158;
+const PIN_T3_BASE8: u64 = 0x1525753cd47565d2;
 const PIN_X_STORE6: u64 = 0xf86257ce5e176ee0;
 const PIN_X_WORDS3: u64 = 0xf89b2b8cc36b8421;
 const PIN_T3_BASE7: u64 = 0xa9c64c48fa549b23;
@@ -2475,6 +2493,82 @@ fn store6_tenders_store_only_when_the_hearth_needs_nothing() {
         counts.push(store_low);
     }
     assert!(counts[0] > 0, "T3-base6: the store takes tenders away from a low hearth");
+}
+
+#[test]
+fn store7_store_recruits_only_adults_whose_own_stock_needs_nothing() {
+    // The store recruits (`store7`; `cold-hearths.md`, second addendum): in autumn (2 days of the
+    // full map, seed 1, from day 245 of the year, nut trees half full), with lab holds: the water
+    // stores of even villages kept full and of odd villages kept empty (an empty store looks like
+    // bare earth, so it drops out of its carriers' maps as a store), and the hearth stack every
+    // fire-tender and wood-gatherer of an even village last saw held bare.
+    // (a) Under T3-base8 the store recruits carriers, and the run's measures account for every
+    //     recruited tick (`MentalExt14`, `sim::ExtS7`).
+    // (b) Every recruited tick, by what the decision saw: nuts in hand; or no other load to deliver
+    //     (wood or meat, or water with a store of its own to pour it into) and its own job's stock
+    //     not short: a carrier's own store last seen at least half full, or none known; a
+    //     fire-tender's or wood-gatherer's stack last seen at `HEARTH_GOAL` or more.
+    // (c) Under T3-base7 nothing is recruited, and carriers gather fewer nuts than under T3-base8.
+    use fv_mind_lab::wild::bridge::{Known, CELL, HEARTH_GOAL, HOME_STORE, JOB_CARRIER, JOB_FIRE, JOB_WOOD, ORIGIN};
+    use fv_mind_lab::wild::fixed::dist;
+    use fv_mind_lab::wild::sense::Stuff;
+    use fv_mind_lab::wild::world::{What, DAY_S};
+    let home_store = |known: &[Known]| -> Option<Option<u16>> {
+        let home = (ORIGIN * CELL, ORIGIN * CELL);
+        known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0 && dist(k.x - home.0, k.y - home.1) <= HOME_STORE)
+            .min_by_key(|k| (dist(k.x - home.0, k.y - home.1), k.h)).map(|k| k.look.water)
+    };
+    let mut gathered = vec![];
+    for (mode, on) in [("T3-base7", false), ("T3-base8", true)] {
+        let mut s = Sim::build(&Spec::new(&fv_mind_lab::wild::sim::expand_mode(mode), 1, 300));
+        s.w.t = 245 * DAY_S - TICK;
+        let trees: Vec<usize> = (0..s.w.places.len()).filter(|&p| s.w.places[p].what == What::Plant(2)).collect();
+        for &p in &trees { s.w.places[p].amount = s.w.places[p].cap / 2; }
+        let stores: Vec<(usize, u8)> = (0..s.w.places.len()).filter_map(|p| if let What::Store(k) = s.w.places[p].what { Some((p, k)) } else { None }).collect();
+        assert!(!stores.is_empty(), "villages with water stores");
+        let n = s.folk.len(); let order: Vec<usize> = (0..n).collect();
+        let (mut recruited, mut bad, mut gather) = ([0u64; 6], 0, 0);
+        for _ in 0..2 * 86_400 / TICK {
+            // (The lab holds.)
+            for &(p, k) in &stores { s.w.places[p].amount = if k % 2 == 0 { s.w.places[p].cap } else { 0 }; }
+            for i in 0..n { if s.home[i] % 2 == 0 && matches!(s.folk[i].mental.ext.job, JOB_FIRE | JOB_WOOD) { s.folk[i].ext3.stack = 0; } }
+            // (What the decision will see: the body's loads before the step.)
+            let nuts0: Vec<i32> = (0..n).map(|i| s.w.ext3.nuts.get(i).copied().unwrap_or(0)).collect();
+            let water0: Vec<i32> = (0..n).map(|i| s.w.ext.water.get(i).copied().unwrap_or(0)).collect();
+            let other0: Vec<bool> = (0..n).map(|i| s.w.bodies[i].carry > 0 || s.w.ext2.meat.get(i).is_some_and(|&m| m > 0)).collect();
+            let ticks0: Vec<u32> = s.folk.iter().map(|v| v.ext14.ticks).collect();
+            s.step(4, &order);
+            for i in 0..n {
+                let (b, v) = (&s.w.bodies[i], &s.folk[i]);
+                if !b.alive { continue; }
+                let job = v.mental.ext.job;
+                if job == JOB_CARRIER && s.w.ext3.nuts.get(i).copied().unwrap_or(0) > nuts0[i] { gather += 1; }
+                if v.ext14.ticks == ticks0[i] { continue; }
+                assert_eq!(v.ext14.ticks, ticks0[i] + 1, "one recruited tick at a time");
+                recruited[(job as usize).min(5)] += 1;
+                if nuts0[i] > 0 { continue; }
+                let own = home_store(&v.mental.known);
+                let ok = !other0[i] && !(water0[i] > 0 && own.is_some()) && match job {
+                    JOB_CARRIER => own.is_none_or(|w| w.is_some_and(|x| x >= 500)),
+                    JOB_FIRE | JOB_WOOD => v.ext3.stack >= HEARTH_GOAL,
+                    _ => true };
+                if !ok { bad += 1; }
+            }
+        }
+        let rec = s.xs7.n;
+        println!("{mode}: recruited ticks by job {recruited:?} (the run's measures {rec:?}), against the rule {bad}; carriers' gathering ticks {gather}");
+        if on {
+            assert!(recruited[JOB_CARRIER as usize] > 0, "T3-base8: the store recruits carriers");
+            assert_eq!(bad, 0, "T3-base8: the store recruits only adults whose own stock needs nothing");
+            assert!(s.folk.iter().all(|v| v.ext14.ev == 0), "measures drained each tick");
+            assert_eq!(recruited, rec, "every recruited tick is in the run's measures");
+        } else {
+            assert_eq!(rec, [0; 6], "T3-base7 recruits nobody");
+            assert_eq!(recruited, [0; 6], "T3-base7 recruits nobody");
+        }
+        gathered.push(gather);
+    }
+    assert!(gathered[1] > gathered[0], "carriers gather more nuts under T3-base8: {gathered:?}");
 }
 
 #[test]
