@@ -554,6 +554,7 @@ pub fn diffuse_brick(w: &World, p: &Prepared, b: usize, out: &mut [Cell], tally:
             let lean = lean.min(1_000);
             if lean > 0 {
                 let g = Conductance(my.fuel_g * lean / 1_000);
+                debug_assert!(me.energy >= me.latent(), "gas below 0 K: energy {} µJ, latent {} µJ", me.energy.0, me.latent().0);
                 let q = ((g * (my.t_skin - my.t)) * TICK).0.min(((me.energy - me.latent()).0 / 4).max(0));
                 next.energy -= Energy(q);
                 next.skin += Energy(q);

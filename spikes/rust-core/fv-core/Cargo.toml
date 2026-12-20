@@ -35,10 +35,6 @@ cell-5cm = ["phys/cell-5cm"]
 # Time each phase of every tick and print the means when a Sim is dropped
 # (wall clock; never read by the simulation, so results are unchanged).
 phase-timing = []
-# Test only, until energy travels with its gas everywhere (R1): count gas
-# with less energy than its vapour's latent heat (below 0 K) as an impossible
-# state, and stop where the flows would measure it.
-strict-latent = []
 # Experiment: wind on coarse blocks with a fine window around activity
 # (`src/wind2.rs`), switched on per run by `FV_WIND2=1`.
 wind-two-res = []

@@ -486,6 +486,8 @@ pub(crate) fn emitters(c: &Cell, subs: &[Substance], faces: i64, ambient: Temper
     let surface_store = if c.skin_capacity(subs).0 > 0 { c.skin } else { c.solid_energy };
     let _ = (surface_cap, ambient);
     let solid_most = (surface_store.0 / 2).max(0);
+    // Never below 0: gas below 0 K is an impossible state (`World::impossible`).
+    debug_assert!(c.energy >= c.latent(), "gas below 0 K: energy {} µJ, latent {} µJ", c.energy.0, c.latent().0);
     let gas_most = ((c.energy - c.latent()).0 / 4).max(0);
     let one = Fraction::ONE.0 as i128;
     let solid_albedo = [0, 1, 2, 3].map(|b| band_albedo(s, b));
@@ -552,7 +554,9 @@ fn emit(w: &World, i: usize, x: usize, y: usize, z: usize, out: &mut Vec<Packet>
     }
     // A flame's own light, set from the heat it released (see chem).
     if c.flame.0 > 0 {
-        // At most the gas's heat, less what its soot and drops already sent.
+        // At most the gas's heat, less what its soot and drops already sent
+        // (a quarter of it at most, so never below 0 while the gas is above 0 K).
+        debug_assert!(c.energy >= c.latent(), "gas below 0 K at ({x}, {y}, {z}): energy {} µJ, latent {} µJ", c.energy.0, c.latent().0);
         let flame = c.flame.0.min(((c.energy - c.latent()).0 - from_gas).max(0));
         from_gas += send(w, x, y, z, Start::Volume, flame, (c.energy - c.latent()).0.max(0) / 2, soot_shares(crate::chem::FLAME_GLOW), [0; 4], kelvin(crate::chem::FLAME_GLOW), &mut stream, &mut glow, out);
     }

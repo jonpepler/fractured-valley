@@ -563,8 +563,8 @@ impl CoarseFlow {
                 sum += t;
                 cnt += 1;
                 let mass: i64 = fields[c][..GASES].iter().sum();
-                // (Below 0 K is impossible: a `strict-latent` debug build stops here, as the 10 cm flow's `measure`.)
-                debug_assert!(!cfg!(feature = "strict-latent") || s.t > 0 || mass == 0, "coarse flow measured gas at {} mK: an impossible state", s.t);
+                // (Below 0 K is impossible: a debug build stops here, as the 10 cm flow's `measure`.)
+                debug_assert!(s.t >= 0 || mass == 0, "coarse flow measured gas at {} mK: an impossible state", s.t);
                 // (No gas, so no temperature: it holds fresh air's mass for
                 // its room, as `Levels::start_step` counts it. At "1 mK" an
                 // emptied cell asked for 10⁵ × its air and the flow poured in
@@ -1099,6 +1099,33 @@ const KEPT_H: i64 = 10 * FACE_MM2;
 /// Each field's budget for the fine level's pulls over a coarse step, and
 /// what the coarse faces may take, of 16ths of the old content.
 const EDGE_SHARE_16: i64 = 7;
+
+/// The coarse limiter's slot for a cell's sensible heat (after the gases).
+const SENSIBLE: usize = GASES;
+
+/// What a coarse cell's gas holds as sensible heat (its energy less its
+/// vapour's latent heat), not below 0.
+fn sensible(f: &Fields) -> i64 {
+    (f[ENERGY] - (Mass(f[Gas::Vapour as usize].max(0)) * LATENT_HEAT_VAPOUR).0).max(0)
+}
+
+/// `v × ppm / FULL`, rounded toward 0.
+fn scaled_toward_0(v: i64, ppm: i64) -> i64 { v.signum() * mul_div(v.abs(), ppm, FULL) as i64 }
+
+/// A coarse face scaled by the limiter: its gas by `p`, the heat its gas
+/// carries latent heat first (the scaled vapour's, exactly) and its
+/// sensible heat by `p`, its conduction by `ph`. Sensible heat rounds toward
+/// 0, so a face never takes more of a cell's sensible heat than `p` (or
+/// `ph`) of what it would have, nor turns from giving to taking.
+fn scale_face(f: &mut Flux, p: i64, ph: i64) {
+    if p < FULL {
+        let vap = Gas::Vapour as usize;
+        let sensible = f.carried.0 - (f.gas[vap] * LATENT_HEAT_VAPOUR).0;
+        for k in 0..GASES { f.gas[k] = Mass(mul_div(f.gas[k].0, p, FULL) as i64) }
+        f.carried = Energy(scaled_toward_0(sensible, p) + (f.gas[vap] * LATENT_HEAT_VAPOUR).0);
+    }
+    if ph < FULL { f.energy = Energy(scaled_toward_0(f.energy.0, ph)) }
+}
 
 impl Levels {
     /// The levels over `w`, with the bricks in `coarse` held coarse (their
@@ -1861,29 +1888,50 @@ impl Levels {
         // fields as the sub-steps leave them). Returns each cell's gross
         // outflow as scaled.
         let covered: Vec<bool> = (0..n).map(|c| self.covered(c)).collect();
-        let mut limit = |faces: Vec<(usize, usize, Flux)>, can: &dyn Fn(usize, usize) -> i64, state: Option<&mut Vec<Fields>>| -> Vec<[i64; GASES]> {
-            let mut leaving = vec![[0i64; GASES]; n];
+        // Slot `SENSIBLE` of `can`, `leaving` and `gone`: a cell's sensible
+        // heat (its gas's energy less its vapour's latent heat), budgeted as
+        // each gas is, so no cell gives more than it holds. A face's sensible
+        // heat out of a cell is what it carries (less the latent heat of the
+        // vapour it carries) and what it conducts, each counted when it
+        // leaves: net of the background's own exchange (a generated world),
+        // a face's energy need not go with its gas.
+        // (A face is scaled latent heat first, `scale_face`: its sensible
+        // heat never grows or changes sign.)
+        let sensible_out = |f: &Flux, side: i64| -> i64 {
+            let carry = side * (f.carried.0 - (f.gas[Gas::Vapour as usize] * LATENT_HEAT_VAPOUR).0);
+            carry.max(0) + (side * f.energy.0).max(0)
+        };
+        let mut limit = |faces: Vec<(usize, usize, Flux)>, can: &dyn Fn(usize, usize) -> i64, state: Option<&mut Vec<Fields>>| -> Vec<[i64; SENSIBLE + 1]> {
+            let mut leaving = vec![[0i64; SENSIBLE + 1]; n];
             for (lo, hi, f) in &faces {
                 for k in 0..GASES {
                     let g = f.gas[k].0;
                     if g > 0 && *lo != usize::MAX { leaving[*lo][k] += g }
                     if g < 0 && *hi != usize::MAX { leaving[*hi][k] -= g }
                 }
+                if *lo != usize::MAX { leaving[*lo][SENSIBLE] += sensible_out(f, 1) }
+                if *hi != usize::MAX { leaving[*hi][SENSIBLE] += sensible_out(f, -1) }
             }
-            let ppm: Vec<i64> = (0..n).map(|c| {
-                if covered[c] { return FULL }
-                let mut p = FULL;
-                for k in 0..GASES {
-                    let can = can(c, k);
-                    if leaving[c][k] > can { p = p.min(mul_div(can, FULL, leaving[c][k]) as i64) }
-                }
-                p
+            let share = |c: usize, k: usize| { let can = can(c, k); if leaving[c][k] > can { mul_div(can, FULL, leaving[c][k]) as i64 } else { FULL } };
+            // Each cell's scale for its gases, and for its sensible heat.
+            let ppm: Vec<(i64, i64)> = (0..n).map(|c| {
+                if covered[c] { return (FULL, FULL) }
+                ((0..GASES).map(|k| share(c, k)).min().unwrap_or(FULL), share(c, SENSIBLE))
             }).collect();
-            let mut gone = vec![[0i64; GASES]; n];
+            let mut gone = vec![[0i64; SENSIBLE + 1]; n];
             let mut state = state;
             for (lo, hi, mut f) in faces {
-                let p = match (lo, hi) { (usize::MAX, h) => ppm[h], (l, usize::MAX) => ppm[l], (l, h) => ppm[l].min(ppm[h]) };
-                scale_gas(&mut f, p);
+                // A face's gas by both cells' gas scales; its heat by the scale
+                // of each cell it takes sensible heat from (not of one it
+                // gives to, so a drained cell still fills), and its gas and
+                // carried heat by that too (energy goes with its gas).
+                let heat = |c: usize, side: i64| if c != usize::MAX && sensible_out(&f, side) > 0 { ppm[c].1 } else { FULL };
+                let ph = heat(lo, 1).min(heat(hi, -1));
+                let gas = |c: usize| if c != usize::MAX { ppm[c].0 } else { FULL };
+                let p = gas(lo).min(gas(hi)).min(ph);
+                scale_face(&mut f, p, ph);
+                if lo != usize::MAX { gone[lo][SENSIBLE] += sensible_out(&f, 1) }
+                if hi != usize::MAX { gone[hi][SENSIBLE] += sensible_out(&f, -1) }
                 let e = f.energy.0 + f.carried.0;
                 for k in 0..GASES {
                     let g = f.gas[k].0;
@@ -1907,7 +1955,7 @@ impl Levels {
         let beside = &self.beside;
         // What a cell may give in the coarse step: 7/8 of each gas, or 7/16
         // beside the fine level (whose faces pull the rest through the ghosts).
-        let can0 = |c: usize, k: usize| if beside[c] { coarse[c][k].max(0) * EDGE_SHARE_16 / 16 } else { coarse[c][k].max(0) * 7 / 8 };
+        let can0 = |c: usize, k: usize| { let v = if k == SENSIBLE { sensible(&coarse[c]) } else { coarse[c][k].max(0) }; if beside[c] { v * EDGE_SHARE_16 / 16 } else { v * 7 / 8 } };
         let first = fluxes(coarse, sides, false);
         if steps == 1 {
             limit(first, &can0, None);
@@ -1916,14 +1964,14 @@ impl Levels {
             let gone = limit(first, &can0, Some(&mut state));
             // Beside the fine level, the rest of the budget over the later
             // sub-steps; elsewhere 7/8 of what each sub-step starts with.
-            let mut left: Vec<[i64; GASES]> = (0..n).map(|c| core::array::from_fn(|k| (can0(c, k) - gone[c][k]).max(0))).collect();
+            let mut left: Vec<[i64; SENSIBLE + 1]> = (0..n).map(|c| core::array::from_fn(|k| (can0(c, k) - gone[c][k]).max(0))).collect();
             for _ in 1..steps {
                 // Each donor's gas at its temperature as the last sub-step left it.
                 let now: Vec<CSide> = (0..n).map(|c| { let s = sides[c]; CSide { t: if covered[c] { s.t } else { coarse_side(&state[c], s.room, s.permeable, s.drag, amb).t }, ..s } }).collect();
                 let faces = fluxes(&state, &now, true);
-                let can: Vec<[i64; GASES]> = (0..n).map(|c| core::array::from_fn(|k| if beside[c] { left[c][k] } else { state[c][k].max(0) * 7 / 8 })).collect();
+                let can: Vec<[i64; SENSIBLE + 1]> = (0..n).map(|c| core::array::from_fn(|k| if beside[c] { left[c][k] } else if k == SENSIBLE { sensible(&state[c]) * 7 / 8 } else { state[c][k].max(0) * 7 / 8 })).collect();
                 let gone = limit(faces, &|c, k| can[c][k], Some(&mut state));
-                for c in 0..n { for k in 0..GASES { left[c][k] = (left[c][k] - gone[c][k]).max(0) } }
+                for c in 0..n { for k in 0..=SENSIBLE { left[c][k] = (left[c][k] - gone[c][k]).max(0) } }
             }
         }
     }
@@ -2447,7 +2495,7 @@ impl Levels {
                 if v < 0 && self.first_negative.is_none() { self.first_negative = Some((self.steps, c)) }
             }
             // Gas below 0 K (less energy than its vapour's latent heat) is as impossible.
-            if cfg!(feature = "strict-latent") && self.coarse[c][ENERGY] < (Mass(self.coarse[c][Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0 && self.first_negative.is_none() { self.first_negative = Some((self.steps, c)) }
+            if self.coarse[c][ENERGY] < (Mass(self.coarse[c][Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0 && self.first_negative.is_none() { self.first_negative = Some((self.steps, c)) }
         }
         self.kept_heat(w);
         books.record(&self.edge_tally);
@@ -2737,14 +2785,13 @@ impl Levels {
     }
 
     /// The first uncovered coarse cell holding a negative amount, or gas
-    /// with less energy than its vapour's latent heat (below 0 K; with
-    /// `strict-latent`), now with
+    /// with less energy than its vapour's latent heat (below 0 K), now with
     /// the register so far; or the first found after any coarse step.
     pub fn first_impossible(&self) -> Option<usize> {
         if let Some((_, c)) = self.first_negative { return Some(c) }
         (0..self.coarse.len()).find(|&c| !self.covered(c) && {
             let now: [i64; NF] = core::array::from_fn(|f| self.coarse[c][f] + self.register[c][f]);
-            now.iter().any(|&v| v < 0) || (cfg!(feature = "strict-latent") && now[ENERGY] < (Mass(now[Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0)
+            now.iter().any(|&v| v < 0) || now[ENERGY] < (Mass(now[Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0
         })
     }
 
@@ -4243,3 +4290,4 @@ impl Levels {
         true
     }
 }
+

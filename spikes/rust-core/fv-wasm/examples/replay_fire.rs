@@ -11,6 +11,11 @@ fn main() {
     if let Some(v) = std::env::var("REPLAY_SPLIT").ok().and_then(|v| v.parse().ok()) { sim.levels.as_mut().unwrap().p.split = v }
     let fr = fv_core::flow::FR as i64;
     for _ in 0..ticks {
+        // `REPLAY_SAVE_AT=tick`: save the simulation there (to `REPLAY_SAVE_FILE`) and stop.
+        if std::env::var("REPLAY_SAVE_AT").ok().and_then(|v| v.parse::<u64>().ok()) == Some(sim.world.tick) {
+            std::fs::write(std::env::var("REPLAY_SAVE_FILE").unwrap_or("replay.fvsave".into()), fv_core::checkpoint::export(&sim)).unwrap();
+            return;
+        }
         sim.step();
         let flows: Vec<&fv_core::flow::Flow> = std::iter::once(&sim.flow).chain(sim.flow.edge.iter().flat_map(|e| e.others.iter())).collect();
         let lv = sim.levels.as_ref().unwrap();

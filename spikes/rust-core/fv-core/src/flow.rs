@@ -379,11 +379,9 @@ impl Flow {
         // of a cell's gas room of `ml` mL: its temperature (at least 1 mK) and
         // the gas beyond what fits at it, as millilitres of fresh air.
         let measure = |t: i64, mass: i64, ml: i64, (t_ref, fresh_ref): (crate::units::Temperature, i64)| -> (i64, i64) {
-            // Gas below 0 K is impossible (`World::first_impossible`): in a
-            // `strict-latent` debug build it stops here; otherwise it is
-            // measured at 1 mK as a guard (which hid a drained coarse cell's children
-            // until they ran a window's flow away).
-            debug_assert!(!cfg!(feature = "strict-latent") || t > 0 || mass == 0, "flow measured gas at {t} mK: an impossible state (see first_impossible)");
+            // Gas below 0 K is impossible (`World::first_impossible`): a
+            // debug build stops here. Under 1 mK it is measured at 1 mK.
+            debug_assert!(t >= 0 || mass == 0, "flow measured gas at {t} mK: an impossible state (see first_impossible)");
             let t = t.max(1);
             let fits = crate::units::div_i128(fresh_ref as i128 * ml as i128 * t_ref.0 as i128, crate::substance::CELL_VOLUME_ML as i128 * t as i128) as i64;
             (t, (mass - fits) * crate::substance::CELL_VOLUME_ML / fresh.max(1))
