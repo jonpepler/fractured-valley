@@ -296,7 +296,16 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// with somewhere to go is delivered first; nuts in hand always go to the larder. When the
     /// store has nothing to do (the larder is at its goal, no nuts are about, too dark, a pressing
     /// need), everything is as before.
-    pub store7: bool }
+    pub store7: bool,
+    /// Made places stay known when empty (`research/mind-lab/cold-hearths.md`, third addendum):
+    /// a mind that has seen a thing holding water in a jar (the look of a village's water store)
+    /// remembers it as a store (`MentalExt15::stores`), and the practices that look for a store
+    /// (carrying, the store's carriers, `store7`'s recruiting) find it by that memory as well as
+    /// by its look. An empty store looks like bare earth, so before, a drained store dropped out
+    /// of its carriers' maps: nobody poured into it again, and its carriers held full skins. How
+    /// full it is still comes from its last sighting. Hearths and larders keep their look when
+    /// empty, and a well that runs dry has no water to give, so only the store needs this.
+    pub made1: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: i64 = 3 * 3600;
@@ -685,6 +694,18 @@ impl Hash for MentalExt14 {
     }
 }
 
+/// `made1`: the things I remember as a water store (seen holding water in a jar), sorted by
+/// handle; and the ticks the water-carrying practice went to or poured into a store I knew only
+/// by that memory (it looked empty), in all and since the run last drained them (`sim::ExtM1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt15 { pub stores: Vec<Handle>, pub ticks: u32, pub ev: u32 }
+impl Hash for MentalExt15 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt15::default() { return; }
+        0xafu8.hash(h); self.stores.hash(h); self.ticks.hash(h); self.ev.hash(h);
+    }
+}
+
 /// A villager: its mind (the people layer), its scene and its senses' bookkeeping.
 #[derive(Clone, Debug)]
 pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
@@ -713,7 +734,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// Place words corrected over showings (`MentalExt13`: `words3`).
     pub ext13: MentalExt13,
     /// `store7`'s measures (`MentalExt14`).
-    pub ext14: MentalExt14 }
+    pub ext14: MentalExt14,
+    /// `made1`'s memory of stores and its measures (`MentalExt15`).
+    pub ext15: MentalExt15 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 pub(crate) fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -1027,6 +1050,8 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     let why = take_in_with(v, f, cfg.touch, cfg.shore5, cfg.fear > 0);
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }
+    // (`made1`: a store seen holding water is remembered as a store.)
+    if cfg.made1 { note_made(v, f); }
     if cfg.refused || cfg.onway { note_refused(v, f, cfg); }
     if cfg.floor3 { note_floor(v, f); }
     // (`forage1`: what this feed tells the forage layer.)
@@ -1279,12 +1304,13 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // close enough to stalk.)
     let joins = cfg.store3 && v.ext4.joins && match v.mental.ext.job {
         // (`carry2`: by the village's own store alone.)
-        JOB_CARRIER if cfg.carry2 => f.body.water_ml == 0 && home_store(&v.mental).is_none_or(|k| v.mental.known[k].look.water.is_some_and(|x| x >= 500)),
-        JOB_CARRIER => f.body.water_ml == 0 && v.mental.known.iter().filter(|k| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0).all(|k| k.look.water.is_some_and(|x| x >= 500)),
+        // (`made1`: a store is known by memory as well as by its look.)
+        JOB_CARRIER if cfg.carry2 => f.body.water_ml == 0 && home_store(&v.mental, made(v, cfg)).is_none_or(|k| v.mental.known[k].look.water.is_some_and(|x| x >= 500)),
+        JOB_CARRIER => f.body.water_ml == 0 && v.mental.known.iter().filter(|k| storelike(k, made(v, cfg))).all(|k| k.look.water.is_some_and(|x| x >= 500)),
         JOB_HUNTER => true, _ => false };
     if cfg.winter && v.mental.round.is_none() && !recruited && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5) && tender_free)) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell); }
     // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
-    if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) && !recruited { act = carry_water(v, act, f, cfg.yield5, cfg.carry2); }
+    if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) && !recruited { act = carry_water(v, act, f, cfg.yield5, cfg.carry2, cfg.made1); }
     if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5, cfg.hunters4, cfg.huntcap); }
     // (`wood2`: dead wood picked up on the way home, and brought to the hearth.)
     if cfg.wood2 && cfg.hearth2 { act = wood_home(v, act, f); }
@@ -1731,7 +1757,8 @@ pub const STORE4_LOAD_KJ: i32 = 60_000;
 /// - carriers: the village's water store, as it last saw it, is low (under half, carrying's own
 ///   test). A carrier that knows no store of its own (an empty store looks like bare earth, so a
 ///   store once drained drops out of its map as a store) has no stock to fill, and water in its
-///   skin has nowhere to go: neither holds it back;
+///   skin has nowhere to go: neither holds it back. (With `made1` a drained store stays known,
+///   so this is left to a carrier that has never seen its store hold water.)
 /// - hunters and those with no job have no stock of their own.
 /// Nuts in hand always go home. Whether the larder is short is the store's own test
 /// (`store_food`), so nothing here duplicates it.
@@ -1739,7 +1766,7 @@ fn recruit(v: &Villager, f: &Feed, cfg: &BridgeCfg) -> bool {
     let m = &v.mental;
     if m.ext.job == JOB_CHILD { return false; }
     if f.body.nuts_kj > 0 { return true; }
-    let water_to = water_home(m, cfg.carry2);
+    let water_to = water_home(m, cfg.carry2, made(v, cfg));
     if f.body.carrying_g > 0 || f.body.meat_kj > 0 || (f.body.water_ml > 0 && water_to.is_some()) { return false; }
     let own_short = match m.ext.job {
         JOB_FIRE | JOB_WOOD => cfg.hearth2 && v.ext3.stack < if cfg.wood2 { WOOD2_FULL_KG } else { HEARTH_GOAL },
@@ -1749,9 +1776,24 @@ fn recruit(v: &Villager, f: &Feed, cfg: &BridgeCfg) -> bool {
 }
 /// `store7`: the water store a carrier's water goes to, as `carry_water` finds it: with `carry2`,
 /// the village's own (`home_store`); else the known store last seen closest (index into `known`).
-fn water_home(m: &Mental, carry2: bool) -> Option<usize> {
-    if carry2 { return home_store(m); }
-    m.known.iter().enumerate().filter(|(_, k)| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0).min_by_key(|(_, k)| (k.secs, k.h)).map(|(j, _)| j)
+/// (`made1`: a store known by memory as well as by its look, `made`.)
+fn water_home(m: &Mental, carry2: bool, made: &[Handle]) -> Option<usize> {
+    if carry2 { return home_store(m, made); }
+    m.known.iter().enumerate().filter(|(_, k)| storelike(k, made)).min_by_key(|(_, k)| (k.secs, k.h)).map(|(j, _)| j)
+}
+/// `made1`: the stores I remember (empty, so nothing is found by memory, without `made1`).
+fn made<'a>(v: &'a Villager, cfg: &BridgeCfg) -> &'a [Handle] { if cfg.made1 { &v.ext15.stores } else { &[] } }
+/// A water store as I know it: a thing that looks like water in a jar, or (`made1`, `made`) one
+/// I remember as a store, whatever it looks like now.
+fn storelike(k: &Known, made: &[Handle]) -> bool { k.fixed && ((k.look.stuff == Stuff::Water && k.look.size == 0) || made.binary_search(&k.h).is_ok()) }
+/// `made1`: remember as a store each thing this feed shows holding water in a jar.
+fn note_made(v: &mut Villager, f: &Feed) {
+    for e in &f.events {
+        let (h, look) = match e { Sensed::Appeared { h, look, .. } | Sensed::Changed { h, look } => (*h, *look), _ => continue };
+        if look.stuff != Stuff::Water || look.size != 0 { continue; }
+        let s = &mut v.ext15.stores;
+        if let Err(k) = s.binary_search(&h) { s.insert(k, h); }
+    }
 }
 
 /// Carrying water home (a hand-written practice, note 03; today's minds have no idea of carrying):
@@ -1762,18 +1804,23 @@ fn water_home(m: &Mental, carry2: bool) -> Option<usize> {
 /// (`yield5`, note 14: while thirst or hunger is pressing and nothing is in hand to deliver, the
 /// mind's act stands, whatever it is.)
 /// (`carry2`, note 15: to the village's own store only, `home_store`, and low by it alone.)
-fn carry_water(v: &mut Villager, act: Act, f: &Feed, yield5: bool, carry2: bool) -> Act {
+/// (`made1`: a store is known by memory as well as by its look; a store found only by memory
+/// is counted.)
+fn carry_water(v: &mut Villager, act: Act, f: &Feed, yield5: bool, carry2: bool, made1: bool) -> Act {
     if yield5 && (v.mental.needs[0] >= HUNT_THIRST || v.mental.needs[1] >= HUNT_THIRST) && f.body.water_ml == 0 { return act; }
     if !matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_) | Act::Wash(_)) { return act; }
+    let made: &[Handle] = if made1 { &v.ext15.stores } else { &[] };
     let m = &mut v.mental;
-    let store = |k: &&Known| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0;
+    let store = |k: &&Known| storelike(k, made);
     let source = |k: &&Known| k.fixed && k.kind == Kind::Water.k() && k.look.size > 0 && k.look.water.is_some_and(|x| x > 0);
-    let own = if carry2 { home_store(m).map(|k| m.known[k].h) } else { None };
+    let own = if carry2 { home_store(m, made).map(|k| m.known[k].h) } else { None };
     if f.body.water_ml > 0 {
         let st = if carry2 { own.and_then(|h| m.find(h)).map(|k| &m.known[k]) } else { m.known.iter().filter(store).min_by_key(|k| (k.secs, k.h)) };
         let Some(st) = st else { return act };
         m.stats.chores += 1;
-        return if st.view && (st.secs as i64) <= 20 { Act::PutDown } else { Act::WalkTo(st.h) };
+        let a = if st.view && (st.secs as i64) <= 20 { Act::PutDown } else { Act::WalkTo(st.h) };
+        if st.look.stuff != Stuff::Water { v.ext15.ticks += 1; v.ext15.ev += 1; }
+        return a;
     }
     if f.light.level < 300 { return act; }
     if let Some(k) = m.known.iter().filter(|k| k.view && (k.secs as i64) <= 20).filter(source).min_by_key(|k| (k.secs, k.h)) { m.stats.chores += 1; return Act::PickUp(k.h); }
@@ -1786,9 +1833,10 @@ fn carry_water(v: &mut Villager, act: Act, f: &Feed, yield5: bool, carry2: bool)
 
 /// Note 15 (`carry2`): the village's own water store in my map: the known store (water, size 0)
 /// nearest home (`ORIGIN`), within `HOME_STORE` of it (index into `known`).
-fn home_store(m: &Mental) -> Option<usize> {
+/// (`made1`: or one I remember as a store, `made`.)
+fn home_store(m: &Mental, made: &[Handle]) -> Option<usize> {
     let home = (ORIGIN * CELL, ORIGIN * CELL);
-    m.known.iter().enumerate().filter(|(_, k)| k.fixed && k.look.stuff == Stuff::Water && k.look.size == 0 && dist(k.x - home.0, k.y - home.1) <= HOME_STORE)
+    m.known.iter().enumerate().filter(|(_, k)| storelike(k, made) && dist(k.x - home.0, k.y - home.1) <= HOME_STORE)
         .min_by_key(|(_, k)| (dist(k.x - home.0, k.y - home.1), k.h)).map(|(j, _)| j)
 }
 
@@ -2131,6 +2179,7 @@ impl Villager {
         self.ext12.hash(&mut h);
         self.ext13.hash(&mut h);
         self.ext14.hash(&mut h);
+        self.ext15.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

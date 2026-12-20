@@ -366,6 +366,18 @@ ticks by job) are saved and hashed only with it:
 and books tests; `tests/wild.rs::store7_store_recruits_only_adults_whose_own_stock_needs_nothing`
 checks the routes.
 
+**Made places stay known when empty** (the third addendum to `cold-hearths.md` in the store). One
+more part, off by default and hashed only when on; its state and measures (`bridge::MentalExt15`:
+the stores a mind remembers, and carry acts to a store known only by memory; `sim::ExtM1`, those
+acts by job) are saved and hashed only with it:
+
+| Part | Where | What |
+|---|---|---|
+| `made1` | `bridge::step_with` (`note_made`, `storelike`, `home_store`, `water_home`, `carry_water`) | a mind that has seen a thing holding water in a jar (a village's water store) remembers it as a store, and carrying water, the carriers' joining the store and `store7`'s recruiting find a store by that memory as well as by its look. An empty store looks like bare earth, so before, a drained store dropped out of its carriers' maps for good: they held full skins and nobody refilled it. How full it is still comes from its last sighting. Hearths and larders keep their look when empty, and a dry well has nothing to give, so only the store needed it. `store7`'s carriers' clause is kept: it now applies only to a carrier that has never seen its store hold water. No new constants |
+
+**T3-base9** is T3-base8 + `made1`. `made1` and T3-base9 are pinned and in the threads, resume and
+books tests; `tests/wild.rs::made1_a_drained_store_stays_known_and_is_refilled` checks the routes.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

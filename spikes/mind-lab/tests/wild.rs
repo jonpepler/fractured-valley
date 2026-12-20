@@ -81,6 +81,9 @@ fn fix_modes() -> [String; 3] { let b = &r12_modes()[0]; [format!("{b}+store6"),
 /// The store recruits, on R12 in the small world: `store7` alone, and T3-base8 (T3-base7 with
 /// `store7`).
 fn recruit_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+store7"), format!("{}+store7", fix_modes()[2])] }
+/// Made places stay known when empty, on R12 in the small world: `made1` alone, and T3-base9
+/// (T3-base8 with `made1`).
+fn made_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+made1"), format!("{}+made1", recruit_modes()[1])] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -200,6 +203,10 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-base8"), format!("{}+store7", x("T3-base7")));
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base8")); assert!(s.bridge.store7 && s.bridge.store6 && s.bridge.words3 && !s.bridge.wood2); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base7")); assert!(!s.bridge.store7); }
+    // Made places stay known when empty: T3-base9 is T3-base8 with `made1`.
+    assert_eq!(x("T3-base9"), format!("{}+made1", x("T3-base8")));
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base9")); assert!(s.bridge.made1 && s.bridge.store7 && s.bridge.carry2 && !s.bridge.wood2); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base8")); assert!(!s.bridge.made1); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -391,6 +398,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(words_modes());
     ms.extend(fix_modes());
     ms.extend(recruit_modes());
+    ms.extend(made_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -431,6 +439,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(words_modes());
     modes.extend(fix_modes());
     modes.extend(recruit_modes());
+    modes.extend(made_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -489,7 +498,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -777,7 +786,16 @@ fn pinned() {
         assert_eq!(p[83 + k].1, pin, "the store recruits' {what} pin");
     }
     assert_ne!(p[84].1, p[82].1, "T3-base8 is not T3-base7");
+    // Made places stay known when empty (on R12), hashed when on; alone and T3-base9 pinned.
+    assert_ne!(run(&format!("{r12}+made1")), run(&r12), "made1 is hashed when on");
+    for (k, (pin, what)) in [(PIN_M_MADE1, "R12+made1"), (PIN_T3_BASE9, "T3-base9")].into_iter().enumerate() {
+        assert_ne!(p[85 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[85 + k].1, pin, "made places' {what} pin");
+    }
+    assert_ne!(p[86].1, p[84].1, "T3-base9 is not T3-base8");
 }
+const PIN_M_MADE1: u64 = 0x1d0ac3bf52d9b910;
+const PIN_T3_BASE9: u64 = 0x60c37fbe866d7c59;
 const PIN_R_STORE7: u64 = 0x56a790f91446f158;
 const PIN_T3_BASE8: u64 = 0x1525753cd47565d2;
 const PIN_X_STORE6: u64 = 0xf86257ce5e176ee0;
@@ -2569,6 +2587,71 @@ fn store7_store_recruits_only_adults_whose_own_stock_needs_nothing() {
         gathered.push(gather);
     }
     assert!(gathered[1] > gathered[0], "carriers gather more nuts under T3-base8: {gathered:?}");
+}
+
+#[test]
+fn made1_a_drained_store_stays_known_and_is_refilled() {
+    // Made places stay known when empty (`made1`; `cold-hearths.md`, third addendum): on the full
+    // map (seed 1, from day 100 of the year), a day with the water stores as they are, then every
+    // store drained at once and held empty for a day, then a day left free. An empty store looks
+    // like bare earth.
+    // (a) Under T3-base9 every carrier of a village with a store knows that store as its own
+    //     (`carry2`'s test: by its look or, with `made1`, by memory) at the end of each day;
+    //     carriers pour into the stores on the free day and the stores hold water at its end; the
+    //     run's measures count every carry act to a store known only by memory, and there are some.
+    // (b) Under T3-base8 the drained stores drop out of their carriers' maps: nobody pours into a
+    //     store on the free day, and the stores are still empty at its end.
+    // (c) Hearths and larders keep their look when empty: every adult still knows its own.
+    use fv_mind_lab::wild::bridge::{Known, CELL, HOME_STORE, JOB_CARRIER, ORIGIN};
+    use fv_mind_lab::wild::fixed::dist;
+    use fv_mind_lab::wild::sense::{Handle, Stuff};
+    use fv_mind_lab::wild::world::{What, DAY_S};
+    let home = (ORIGIN * CELL, ORIGIN * CELL);
+    let near = |k: &Known| dist(k.x - home.0, k.y - home.1) <= HOME_STORE;
+    let knows_store = |known: &[Known], made: &[Handle]| known.iter().any(|k| k.fixed && near(k) && ((k.look.stuff == Stuff::Water && k.look.size == 0) || made.binary_search(&k.h).is_ok()));
+    let mut poured_free = vec![];
+    for (mode, on) in [("T3-base8", false), ("T3-base9", true)] {
+        let mut s = Sim::build(&Spec::new(&fv_mind_lab::wild::sim::expand_mode(mode), 1, 300));
+        s.w.t = 100 * DAY_S - TICK;
+        let stores: Vec<usize> = (0..s.w.places.len()).filter(|&p| matches!(s.w.places[p].what, What::Store(_))).collect();
+        assert!(!stores.is_empty(), "villages with water stores");
+        let n = s.folk.len(); let order: Vec<usize> = (0..n).collect();
+        let carriers = |s: &Sim| -> Vec<usize> { (0..n).filter(|&i| s.w.bodies[i].alive && !s.w.bodies[i].wanderer && s.w.adult(i) && s.folk[i].mental.ext.job == JOB_CARRIER && s.w.ext.skin[i]).collect() };
+        let mut unknown = vec![];
+        for day in 0..3 {
+            if day == 1 { for &p in &stores { s.w.places[p].amount = 0; } }
+            let poured0 = s.w.ext.poured;
+            for _ in 0..86_400 / TICK {
+                if day == 1 { for &p in &stores { s.w.places[p].amount = 0; } }
+                s.step(4, &order);
+            }
+            let cs = carriers(&s);
+            unknown.push(cs.iter().filter(|&&i| !knows_store(&s.folk[i].mental.known, if on { &s.folk[i].ext15.stores } else { &[] })).count());
+            if day == 2 { poured_free.push(s.w.ext.poured - poured0); }
+            // (c) Hearths and larders.
+            for i in 0..n {
+                if !s.w.bodies[i].alive || s.w.bodies[i].wanderer || !s.w.adult(i) { continue; }
+                let m = &s.folk[i].mental;
+                assert!(m.known.iter().any(|k| k.fixed && k.look.stuff == Stuff::Stone && k.look.size <= 1 && dist(k.x - home.0, k.y - home.1) <= 2 * CELL), "{mode}: an adult knows its hearth");
+                assert!(m.known.iter().any(|k| k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 1 && k.id == fv_mind_lab::village::runs::BUSH0), "{mode}: an adult knows its larder");
+            }
+        }
+        let held: i64 = stores.iter().map(|&p| s.w.places[p].amount as i64).sum();
+        let by_memory: u64 = s.folk.iter().map(|v| v.ext15.ticks as u64).sum();
+        println!("{mode}: carriers not knowing their store at the end of each day {unknown:?}; poured on the free day {} ml; stores at its end {held} ml; carry acts to a store known only by memory {by_memory} (the run's measures {:?})", poured_free.last().unwrap(), s.xm1.n);
+        if on {
+            assert_eq!(unknown, vec![0, 0, 0], "T3-base9: every carrier knows its store");
+            assert!(*poured_free.last().unwrap() > 0 && held > 0, "T3-base9: the drained stores are refilled");
+            assert!(by_memory > 0, "T3-base9: carriers go to stores known only by memory");
+            assert_eq!(s.xm1.n.iter().sum::<u64>(), by_memory, "every such act is in the run's measures");
+            assert!(s.folk.iter().all(|v| v.ext15.ev == 0), "measures drained each tick");
+        } else {
+            assert_eq!(*poured_free.last().unwrap(), 0, "T3-base8: nobody pours into a drained store");
+            assert_eq!(held, 0, "T3-base8: the drained stores stay empty");
+            assert!(unknown[2] > 0, "T3-base8: drained stores drop out of carriers' maps");
+            assert_eq!(s.xm1.n, [0; 6], "T3-base8 has no made1 measures");
+        }
+    }
 }
 
 #[test]
