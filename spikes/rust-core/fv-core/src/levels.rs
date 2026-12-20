@@ -563,6 +563,8 @@ impl CoarseFlow {
                 sum += t;
                 cnt += 1;
                 let mass: i64 = fields[c][..GASES].iter().sum();
+                // (Below 0 K is impossible: a `strict-latent` debug build stops here, as the 10 cm flow's `measure`.)
+                debug_assert!(!cfg!(feature = "strict-latent") || s.t > 0 || mass == 0, "coarse flow measured gas at {} mK: an impossible state", s.t);
                 // (No gas, so no temperature: it holds fresh air's mass for
                 // its room, as `Levels::start_step` counts it. At "1 mK" an
                 // emptied cell asked for 10⁵ × its air and the flow poured in
@@ -630,7 +632,11 @@ impl CoarseFlow {
             let d = f(xi, yi, zi, 0, 1) - f(xi - 1, yi, zi, 0, 0)
                 + f(xi, yi, zi, 1, 3) - f(xi, yi - 1, zi, 1, 2)
                 + f(xi, yi, zi, 2, 5) - f(xi, yi, zi - 1, 2, 4);
-            d - gathered[i].2 * 1_000_000 * FLOW_FACES / (OVER_STEPS * dt * BLOCK_FACE_MM2)
+            let want = gathered[i].2 * 1_000_000 * FLOW_FACES / (OVER_STEPS * dt * BLOCK_FACE_MM2);
+            // At most what its open faces carry at the clamp (as the 10 cm
+            // flow's, `Flow::step_with`).
+            let most = crate::flow::MAX_SPEED * area[i].iter().sum::<i64>();
+            d - want.clamp(-most, most)
         }).collect();
         let mut p = core::mem::take(&mut self.pressure);
         if p.len() != len { p = vec![0; len] }
@@ -1970,6 +1976,15 @@ impl Levels {
     /// (as [`Levels::diffuse`] and [`Levels::advect`] do).
     pub fn book_edge(&mut self, c: usize, d: &Cell) { self.book(c, d) }
 
+    /// The least energy coarse cell `c` may hold once this step's change and
+    /// register so far are in: its vapour's latent heat (its gas at 0 K).
+    /// An energy-only booking (radiation, a ghost's heat) that would take it
+    /// lower goes elsewhere: the gas can't give heat it doesn't hold.
+    fn energy_floor(&self, c: usize, add: i64) -> bool {
+        let now = |f: usize| self.coarse[c][f] + self.dc[c][f] + self.register[c][f];
+        now(ENERGY) + add < (Mass(now(Gas::Vapour as usize).max(0)) * LATENT_HEAT_VAPOUR).0
+    }
+
     /// Each gas's budget left for pulls from coarse cell `c`, per ghost cell.
     fn allowance(&self, c: usize) -> [i64; GASES] {
         let g = self.ghosts_of[c].max(1) as i64;
@@ -2153,7 +2168,8 @@ impl Levels {
                     let (ox, oy, oz) = w.brick_origin(b);
                     let (lx, ly, lz) = World::local_xyz(l);
                     let c = self.coarse_of(ox + lx, oy + ly, oz + lz);
-                    self.register[c][ENERGY] += d;
+                    // (Below its contents' need: to the climate store, as `window_back`.)
+                    if self.gen.is_some() && d < 0 && self.energy_floor(c, d) { self.to_climate += d as i128 } else { self.register[c][ENERGY] += d }
                 }
                 w.cells[i] = was;
                 w.next[i] = was;
@@ -2430,6 +2446,8 @@ impl Levels {
                 self.coarse[c][f] = v;
                 if v < 0 && self.first_negative.is_none() { self.first_negative = Some((self.steps, c)) }
             }
+            // Gas below 0 K (less energy than its vapour's latent heat) is as impossible.
+            if cfg!(feature = "strict-latent") && self.coarse[c][ENERGY] < (Mass(self.coarse[c][Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0 && self.first_negative.is_none() { self.first_negative = Some((self.steps, c)) }
         }
         self.kept_heat(w);
         books.record(&self.edge_tally);
@@ -2718,11 +2736,16 @@ impl Levels {
         }
     }
 
-    /// The first uncovered coarse cell holding a negative amount (now, with
-    /// the register so far), or the first found after any coarse step.
+    /// The first uncovered coarse cell holding a negative amount, or gas
+    /// with less energy than its vapour's latent heat (below 0 K; with
+    /// `strict-latent`), now with
+    /// the register so far; or the first found after any coarse step.
     pub fn first_impossible(&self) -> Option<usize> {
         if let Some((_, c)) = self.first_negative { return Some(c) }
-        (0..self.coarse.len()).find(|&c| !self.covered(c) && (0..NF).any(|f| self.coarse[c][f] + self.register[c][f] < 0))
+        (0..self.coarse.len()).find(|&c| !self.covered(c) && {
+            let now: [i64; NF] = core::array::from_fn(|f| self.coarse[c][f] + self.register[c][f]);
+            now.iter().any(|&v| v < 0) || (cfg!(feature = "strict-latent") && now[ENERGY] < (Mass(now[Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0)
+        })
     }
 
     /// A hash of the level state (folded into `Sim::hash` while any brick is coarse).
@@ -3067,7 +3090,12 @@ impl Levels {
         for cz in 0..B / R { for cy in 0..B / R { for cx in 0..B / R {
             let c3 = [o[0] / R + cx, o[1] / R + cy, o[2] / R + cz];
             let (fields, total) = match self.cidx_opt(c3[0], c3[1], c3[2]) {
-                Some(c) => (self.coarse[c], self.geo[c].room as i128),
+                // Its energy with what the register holds so far this step:
+                // the windows' radiation books a ghost's heat there, and a
+                // ghost made from the step's start gave the same heat again
+                // every tick (a drained cell's down below 0 K; derived from
+                // saved state, so a save carries on identically).
+                Some(c) => { let mut f = self.coarse[c]; f[ENERGY] += self.register[c][ENERGY]; (f, self.geo[c].room as i128) }
                 None => { let (f, g) = self.untracked_cell(w, c3); (f, g.room as i128) }
             };
             for dz in 0..R { for dy in 0..R { for dx in 0..R {
@@ -3169,16 +3197,25 @@ impl Levels {
             let edge = crate::flow::FlowEdge { origin, domain, coarse: self.flow.clone(), others: Vec::new(), core };
             let mut vel = vec![[0i32; 3]; cx * cy * cz];
             let mut pressure = vec![0i64; cx * cy * cz];
+            // An old flow over this very box (a window that hasn't changed)
+            // gives it all, its pressure included. Otherwise each block's
+            // velocity comes from the first old flow holding it, and the
+            // pressure starts at 0: last tick's, solved with other open
+            // sides, is wrong for this box.
+            let twin = olds.iter().find(|o| o.edge.as_ref().map_or([0i64; 3], |e| e.origin) == origin && [o.cx, o.cy, o.cz] == [cx, cy, cz] && o.vel.len() == cx * cy * cz);
             for z in 0..cz { for y in 0..cy { for x in 0..cx {
                 let i = (z * cy + y) * cx + x;
                 let gb = [origin[0] / fr as i64 + x as i64, origin[1] / fr as i64 + y as i64, origin[2] / fr as i64 + z as i64];
                 // The old flow holding this block (a whole box's flow, or a window's).
-                let from = olds.iter().find_map(|o| {
-                    let oo = o.edge.as_ref().map_or([0i64; 3], |e| e.origin);
-                    let ob = [gb[0] - oo[0] / fr as i64, gb[1] - oo[1] / fr as i64, gb[2] - oo[2] / fr as i64];
-                    let on = [o.cx as i64, o.cy as i64, o.cz as i64];
-                    ((0..3).all(|a| ob[a] >= 0 && ob[a] < on[a]) && o.vel.len() == o.cx * o.cy * o.cz).then(|| { let j = ((ob[2] as usize * o.cy) + ob[1] as usize) * o.cx + ob[0] as usize; (o.vel[j], o.pressure[j]) })
-                });
+                let from = match twin {
+                    Some(o) => Some((o.vel[i], o.pressure.get(i).copied().unwrap_or(0))),
+                    None => olds.iter().find_map(|o| {
+                        let oo = o.edge.as_ref().map_or([0i64; 3], |e| e.origin);
+                        let ob = [gb[0] - oo[0] / fr as i64, gb[1] - oo[1] / fr as i64, gb[2] - oo[2] / fr as i64];
+                        let on = [o.cx as i64, o.cy as i64, o.cz as i64];
+                        ((0..3).all(|a| ob[a] >= 0 && ob[a] < on[a]) && o.vel.len() == o.cx * o.cy * o.cz).then(|| { let j = ((ob[2] as usize * o.cy) + ob[1] as usize) * o.cx + ob[0] as usize; (o.vel[j], 0) })
+                    }),
+                };
                 match from {
                     Some((v, p)) => { vel[i] = v; pressure[i] = p }
                     None => for a in 0..3 {
@@ -3223,10 +3260,15 @@ impl Levels {
                 ww.tick = w.tick;
                 ww.tallies.iter_mut().for_each(|t| *t = Tally::default());
                 for s in 0..ww.bricks() {
+                    let k = key_of_k(lo, ww_key(&c.keys, s));
                     let out = &mut ww.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
-                    match w.index.slot(key_of_k(lo, ww_key(&c.keys, s))) {
+                    match w.index.slot(k) {
                         Some(ws) => out.copy_from_slice(&w.cells[ws * BRICK_CELLS..(ws + 1) * BRICK_CELLS]),
-                        None => out.copy_from_slice(&c.saved[c.at[s]..c.at[s] + BRICK_CELLS]),
+                        // The ghosts as the register has them now (`ghost_brick`).
+                        None => {
+                            self.ghost_brick(w, k, out);
+                            c.saved[c.at[s]..c.at[s] + BRICK_CELLS].copy_from_slice(out);
+                        }
                     }
                 }
             }
@@ -3389,7 +3431,7 @@ impl Levels {
                     // A generated world: what the air of a brick without
                     // cells can't take (ground without pores) goes to the
                     // climate store (the deep ground).
-                    if self.coarse[cc][ENERGY] + self.dc[cc][ENERGY] + self.register[cc][ENERGY] + d < 0 { self.to_climate += d as i128; continue }
+                    if d < 0 && self.energy_floor(cc, d) { self.to_climate += d as i128; continue }
                 }
                 self.register[cc][ENERGY] += d
             }
@@ -3408,7 +3450,7 @@ impl Levels {
             let (lx, ly, lz) = World::local_xyz(l);
             let at = |b: usize, o: i32, l: usize| (b as i64 + o as i64) as usize * B + l;
             let cc = self.coarse_of(at(bx, lo[0], lx), at(by, lo[1], ly), at(bz, lo[2], lz));
-            if self.gen.is_some() && self.coarse[cc][ENERGY] + self.dc[cc][ENERGY] + self.register[cc][ENERGY] + e < 0 { self.to_climate += e as i128; continue }
+            if self.gen.is_some() && e < 0 && self.energy_floor(cc, e) { self.to_climate += e as i128; continue }
             self.register[cc][ENERGY] += e
         }
     }

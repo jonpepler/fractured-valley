@@ -113,8 +113,11 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// sub-steps as its fastest face needs and air may reach 7.6 m/s, giving
 /// 0x86e9_00eb_89ee_e7d8; for issue #55, see `LANDED`, giving
 /// 0x9b58_e14d_fbcb_6818; and for the dry season's dead fuel, `gen::Params::dryness`:
-/// the grass lit here is now cured, a fifth of it living.)
-const VALLEY_FIRE: u64 = 0x861b_31a7_890a_026a;
+/// the grass lit here is now cured, a fifth of it living; was
+/// 0x861b_31a7_890a_026a before a changed window's flow started its pressure
+/// afresh and the windows' ghosts took their coarse cell's heat as booked so
+/// far this coarse step.)
+const VALLEY_FIRE: u64 = 0x1d62_1de0_8952_bc38;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

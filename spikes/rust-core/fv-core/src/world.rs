@@ -459,12 +459,18 @@ pub fn impossible(c: &Cell, subs: &[Substance]) -> bool {
     c.gas.iter().any(|m| m.0 < 0) || c.solid.iter().any(|m| m.0 < 0) || c.water.0 < 0
         || c.energy.0 < 0 || c.solid_energy.0 < 0 || c.skin.0 < 0 || c.nuclear.0 < 0
         || c.water.0 > c.water_capacity(subs).0
+        // Gas colder than absolute zero: less energy than its vapour's
+        // latent heat (the gas's energy holds both). Test only for now
+        // (`strict-latent`): transport and the levels' splits can still
+        // leave a cell drained to a few µg just under it.
+        || (cfg!(feature = "strict-latent") && c.energy < c.latent())
 }
 
 impl World {
     /// The first cell holding an impossible amount (a negative mass or a
-    /// negative energy store, or more water than its pores, or the cell,
-    /// can hold), if any. The books can balance with energy in the wrong
+    /// negative energy store, gas with less energy than its vapour's latent
+    /// heat (below 0 K; with `strict-latent`), or more water than its pores, or the cell, can
+    /// hold), if any. The books can balance with energy in the wrong
     /// place; this catches the worst of that.
     pub fn first_impossible(&self) -> Option<(usize, usize, usize)> {
         let subs = &self.subs;

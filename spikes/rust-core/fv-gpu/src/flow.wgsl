@@ -287,7 +287,10 @@ fn flow_div(@builtin(global_invocation_id) id: vec3<u32>) {
         + block_face(base, p, 1u, false) * area_of(i, 3u) - block_face(base, p - vec3<i32>(0, 1, 0), 1u, false) * area_of(i, 2u)
         + block_face(base, p, 2u, false) * area_of(i, 5u) - block_face(base, p - vec3<i32>(0, 0, 1), 2u, false) * area_of(i, 4u);
     // d − over × 10⁶ × FR² / (2 × dt × block face)
-    let push = div(muli(muli(fget(o_over() + 2u * i), 1000000), 4), i_(OVER_TICKS * C_TICK * 4 * C_FACE_MM2));
+    let want = div(muli(muli(fget(o_over() + 2u * i), 1000000), 4), i_(OVER_TICKS * C_TICK * 4 * C_FACE_MM2));
+    // At most what its open faces carry at MAX_SPEED (flow::Flow::step_with).
+    let most = MAX_SPEED * (area_of(i, 0u) + area_of(i, 1u) + area_of(i, 2u) + area_of(i, 3u) + area_of(i, 4u) + area_of(i, 5u));
+    let push = mn(mx(want, i_(-most)), i_(most));
     fput(o_div() + 2u * i, sub(i_(d), push));
 }
 

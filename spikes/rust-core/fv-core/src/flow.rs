@@ -379,6 +379,11 @@ impl Flow {
         // of a cell's gas room of `ml` mL: its temperature (at least 1 mK) and
         // the gas beyond what fits at it, as millilitres of fresh air.
         let measure = |t: i64, mass: i64, ml: i64, (t_ref, fresh_ref): (crate::units::Temperature, i64)| -> (i64, i64) {
+            // Gas below 0 K is impossible (`World::first_impossible`): in a
+            // `strict-latent` debug build it stops here; otherwise it is
+            // measured at 1 mK as a guard (which hid a drained coarse cell's children
+            // until they ran a window's flow away).
+            debug_assert!(!cfg!(feature = "strict-latent") || t > 0 || mass == 0, "flow measured gas at {t} mK: an impossible state (see first_impossible)");
             let t = t.max(1);
             let fits = crate::units::div_i128(fresh_ref as i128 * ml as i128 * t_ref.0 as i128, crate::substance::CELL_VOLUME_ML as i128 * t as i128) as i64;
             (t, (mass - fits) * crate::substance::CELL_VOLUME_ML / fresh.max(1))
@@ -520,7 +525,13 @@ impl Flow {
             // `OVER_TICKS`th of it each tick, through a block face of (2 cells)²:
             // v [mm/s] = mL × 10³ mm³ / (OVER_TICKS × dt [s] × A [mm²]),
             // counted in cell faces as `d` is (× FR²).
-            d - over_ml[i] * 1_000_000 * (FR * FR) as i64 / (OVER_TICKS * TICK.0 * BLOCK_FACE_MM2)
+            let want = over_ml[i] * 1_000_000 * (FR * FR) as i64 / (OVER_TICKS * TICK.0 * BLOCK_FACE_MM2);
+            // At most what its open faces carry at [`MAX_SPEED`]: the flow
+            // can't do more. (Asked for more, the solve's faces were cut at
+            // the clamp, the rest piled up in the next blocks, and they asked
+            // for more again, until the whole window ran at the clamp.)
+            let most = MAX_SPEED * area[i].iter().sum::<i64>();
+            d - want.clamp(-most, most)
         });
         if p.len() != div.len() { p = vec![0; div.len()] }
         // Red-black over-relaxed Gauss-Seidel (`red_black_sor`): each

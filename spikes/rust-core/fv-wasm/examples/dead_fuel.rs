@@ -91,6 +91,13 @@ fn main() {
         let n = if k < 120 { for d in 0..9 { s.heat(fx + d % 3 - 1, fy + d / 3 - 1, fz, 500); } 1 } else if k >= from { 1 } else { ((k / every + 1) * every).min(ticks).min(from) - k };
         s.step(n as u32);
         k += n;
+        // `SAVE_AT` ticks: save the simulation to `SAVE_FILE` and stop (see the `replay_fire` example).
+        if std::env::var("SAVE_AT").ok().and_then(|v| v.parse::<i64>().ok()) == Some(k as i64) {
+            let path = std::env::var("SAVE_FILE").unwrap_or("fire.fvsave".into());
+            std::fs::write(&path, fv_core::checkpoint::export(s.sim())).unwrap();
+            println!("  saved tick {k} to {path}");
+            return;
+        }
         let k = k - 1;
         if (k + 1) % every == 0 || k + 1 == ticks || k + 1 >= from {
             let now = s.sim().totals();
