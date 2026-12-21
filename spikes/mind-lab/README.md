@@ -270,7 +270,8 @@ cargo run --release --example wild_months -- RUN_DIR                          # 
 (alive, wall and process CPU seconds, threads, memory, checkpoint size), and, unless `nostudy`,
 one to `walks.csv`: metres walked a person-day since the last checkpoint (mean, median, 90th and
 99th percentiles) and walks to water (`wild::walks`, a measure held by the run like `Sim::study`:
-never hashed, never in a checkpoint, counted afresh from the one a run resumes from). After the
+never hashed, never in the saved state, counted afresh from the one a run resumes from, except
+the stand-stills under way, below). After the
 first ten columns come the same figures for adults (villagers 12 and over, whom the ~30 km budget
 is for), children and wanderers apart, and the count of person-days of 30 km or more; each such
 day is also a line in `long-walks.csv` (run day, id, slot, age in days and years, job, village,
@@ -430,7 +431,10 @@ truly can't move:
 | the sleeper's wake, the night rule | a need past the cap by the body wakes a sleeper, and spares a walk at any hour |
 
 `walks::Walks` also counts standing still past the cap (for any arm: person-hours past the cap, of
-them still, and stretches of 12 hours or more; `walks.csv`'s last four columns). **T3-base12** is
+them still, and stretches of 12 hours or more; `walks.csv`'s last six columns). The stretches
+under way are kept in the harness's checkpoints with its own numbers (`Walks::carry`, never in the
+state or the hash), so a stretch over a checkpoint is counted once, whole, as in an unbroken run
+(`tests/wild.rs::a_stand_still_over_a_checkpoint_is_counted_once_whole`). **T3-base12** is
 T3-base11 + `harm2` (T3-base10 + `harm1` + `harm2`); R12+`harm1`+`harm2` and T3-base12 are pinned
 and in the threads, resume and books tests; `tests/wild.rs::a_need_past_the_cap_never_stands_still`.
 

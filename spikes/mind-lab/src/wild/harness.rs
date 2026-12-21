@@ -1,7 +1,8 @@
 //! `long_run` for the stand-in world (`long_run --world wild`): a run in its own directory, a
 //! checkpoint every in-game month (`ck-DDDDDD.bin`), resumed from the latest one that loads, and a
 //! small `status.json`; unless `nostudy`, `walks.csv` too (the distance walked a person-day, a
-//! line a checkpoint, all people and then adults, children and wanderers apart) and
+//! line a checkpoint, all people and then adults, children and wanderers apart; its stand-stills
+//! under way kept in the checkpoints after the caller's numbers, `walks::Walks::carry`) and
 //! `long-walks.csv` (each person-day of 30 km or more: who, age, job, village). The same rules as
 //! `long::harness` (kill-safe writes, refused checkpoints named, a directory holding another run
 //! refused).
@@ -67,6 +68,8 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
     }
     let resumed_from = start.as_ref().map(|s| s.0);
     let (mut day, mut s, extra) = start.unwrap_or_else(|| (0, Sim::build(&spec), vec![]));
+    // (`walks`: the stand-stills under way at the checkpoint go on, after the caller's three numbers.)
+    if let Some(w) = s.walks.as_mut() { w.resume(extra.get(3..).unwrap_or(&[])); }
     let mut month0 = if extra.len() >= 3 { (extra[0] as u64, extra[1] as u64, extra[2] as u32) } else { let l = live(&s); (l.meals, l.drinks, day) };
     let end = o.stop_at.map_or(spec.days, |x| x.min(spec.days));
     let t0 = std::time::Instant::now();
@@ -95,7 +98,10 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
         day += 1;
         if day % o.every == 0 || day == spec.days {
             let l = live(&s);
-            let blen = super::save::save_file(&mut s, &[l.meals as i64, l.drinks as i64, day as i64], &o.dir.join(ck_name(day))).map_err(|e| format!("checkpoint at day {day}: {e}"))?;
+            let mut extra = vec![l.meals as i64, l.drinks as i64, day as i64];
+            // (`walks`: and the stand-stills under way, a measure's, never hashed; none with `nostudy`.)
+            if let Some(w) = s.walks.as_ref() { extra.extend(w.carry()); }
+            let blen = super::save::save_file(&mut s, &extra, &o.dir.join(ck_name(day))).map_err(|e| format!("checkpoint at day {day}: {e}"))?;
             for (_, old) in checkpoints(&o.dir).into_iter().skip(o.keep.max(1)) { let _ = fs::remove_file(old); }
             last_ck = Some((day, s.state_hash()));
             status(&s, day, last_ck, month0);

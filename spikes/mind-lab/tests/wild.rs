@@ -657,6 +657,55 @@ fn walking_is_counted_and_changes_nothing() {
 }
 
 #[test]
+fn a_stand_still_over_a_checkpoint_is_counted_once_whole() {
+    // The stand-still measure (`walks::Walks`, the `still12` columns): a stretch under way at a
+    // checkpoint goes on in the run resumed from it (`Walks::carry` in the caller's numbers, as the
+    // harness keeps them), so each stretch is counted once, whole, as in an unbroken run. Without
+    // the carry it was cut in two and missed. Still a measure: the hashes are the unbroken run's.
+    use fv_mind_lab::wild::walks::WalkSum;
+    let still = |w: &WalkSum| (w.harm_h.to_bits(), w.harm_still_h.to_bits(), w.still_long, w.still_long_awake, w.still_long_w, w.still_long_w_awake);
+    // (Adults put 6.8 l short in the afternoon: in these minds some stand still past the cap through
+    // the night, and the checkpoint at tick 250 falls inside those stretches before they reach 12 h.)
+    let run = |s: &mut Sim, from: u64, to: u64| {
+        let order: Vec<usize> = (0..s.people()).collect();
+        for t in from..to {
+            if t == 150 { for i in 0..s.people() { if s.w.bodies[i].alive && s.w.size(i) == 1000 { s.w.bodies[i].dry = 6_800; } } }
+            s.step(1, &order);
+        }
+    };
+    let (k, end) = (250, 500);
+    let mut a = small(MODE);
+    run(&mut a, 0, k);
+    let a1 = a.walks.as_mut().unwrap().take();
+    run(&mut a, k, end);
+    let a2 = a.walks.as_mut().unwrap().take();
+    for carry in [true, false] {
+        let mut b = small(MODE);
+        run(&mut b, 0, k);
+        let b1 = b.walks.as_mut().unwrap().take();
+        let mut extra = vec![1, 2, 3];
+        if carry { extra.extend(b.walks.as_ref().unwrap().carry()); }
+        let bytes = save(&mut b, &extra);
+        let mut l = load(&bytes).expect("loads");
+        assert_eq!(l.extra, extra);
+        l.sim.walks.as_mut().unwrap().resume(&l.extra[3..]);
+        run(&mut l.sim, k, end);
+        let b2 = l.sim.walks.as_mut().unwrap().take();
+        assert_eq!(l.sim.state_hash(), a.state_hash(), "resumed against unbroken");
+        println!("carry {carry}: still12 before {} / after {} (unbroken {} / {}); thirst {} / {} (unbroken {} / {})", b1.still_long, b2.still_long, a1.still_long, a2.still_long, b1.still_long_w, b2.still_long_w, a1.still_long_w, a2.still_long_w);
+        assert_eq!(still(&b1), still(&a1));
+        if carry { assert_eq!(still(&b2), still(&a2), "a stretch over the checkpoint counted once, whole"); }
+        else { assert!(b2.still_long_w < a2.still_long_w, "the scene has a stretch over the checkpoint (cut without the carry)"); }
+    }
+    assert!(a2.still_long_w >= 1, "{a2:?}");
+    // A checkpoint written before the carry (the caller's numbers alone), or with nothing under
+    // way, resumes with the stretches afresh.
+    let mut w = fv_mind_lab::wild::walks::Walks::default();
+    w.resume(&[]); w.resume(&[7, 8]);
+    assert_eq!(w.carry(), vec![fv_mind_lab::wild::walks::CARRY_TAG]);
+}
+
+#[test]
 fn pinned() {
     let p = fv_mind_lab::hashes::wild_runs();
     for (name, h) in &p { println!("{h:#018x}  {name}"); }

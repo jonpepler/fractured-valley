@@ -5,9 +5,13 @@
 //! (`Sim::study`); off with the mode part `nostudy`.
 //!
 //! A day here is a run day (`Sim::day`, from 6 in the morning), so a checkpoint, always between
-//! run days, closes one. The counter is not in checkpoints (their files are unchanged): a run
-//! resumed from one starts it afresh there, so a month counted from a month's checkpoint is whole;
-//! only a walk under way at the checkpoint is cut in two (its part after is a walk of its own).
+//! run days, closes one. The counter is not in the saved state (`save::save` writes the same
+//! bytes with it or without it, and it is never hashed): a run resumed from one starts it afresh
+//! there, so a month counted from a month's checkpoint is whole; only a walk under way at the
+//! checkpoint is cut in two (its part after is a walk of its own). The stand-stills under way are
+//! the exception: the harness keeps them with the caller's numbers in its checkpoints
+//! (`Walks::carry`, `Walks::resume`), so a stretch over a checkpoint is counted once, whole, as in
+//! an unbroken run.
 //!
 //! **A walk** is a run of ticks in which the body moved, for one thing (the handle walked to or
 //! used; a walk on a bearing; a flight): it ends at the first tick without moving, or when what
@@ -78,6 +82,8 @@ impl Default for Walks { fn default() -> Walks { Walks { day: u32::MAX, today: v
 /// long (all its ticks; and, apart, when its awake ticks alone do); and the same for thirst alone
 /// past the cap.
 pub const STILL_LONG_S: u64 = 12 * 3600;
+/// `Walks::carry`'s first number, so a checkpoint's caller's numbers are known to hold it.
+pub const CARRY_TAG: i64 = 0x5717_1c0d;
 
 /// A group's person-days and their metres (mean, and nearest-rank median, 90th and 99th
 /// percentiles, the most).
@@ -197,6 +203,30 @@ impl Walks {
             walks: self.walks, walks_m: self.walks_m, water: self.water, water_m: self.water_m,
             adult: Spread::of(&self.by[Group::Adult as usize]), child: Spread::of(&self.by[Group::Child as usize]), wanderer: Spread::of(&self.by[Group::Wanderer as usize]), long_days: self.long.len() as u64,
             harm_h: self.harm_ticks as f64 * super::world::TICK as f64 / 3600.0, harm_still_h: self.still_ticks as f64 * super::world::TICK as f64 / 3600.0, still_long: self.still_long, still_long_awake: self.still_long_awake, still_long_w: self.still_long_w, still_long_w_awake: self.still_long_w_awake }
+    }
+    /// The stand-stills under way (`Still`), for a checkpoint's caller's numbers, so a stretch over
+    /// the checkpoint goes on when the run is resumed from it (`resume`): `CARRY_TAG`, then for
+    /// each slot with one under way, the slot and its two stretches (all needs, thirst alone), each
+    /// as its ticks and awake ticks packed in one number.
+    pub fn carry(&self) -> Vec<i64> {
+        let pack = |(a, b): (u32, u32)| ((a as i64) << 32) | b as i64;
+        let mut v = vec![CARRY_TAG];
+        for i in 0..self.still.len().max(self.still_w.len()) {
+            let (a, w) = (self.still.get(i).copied().unwrap_or((0, 0)), self.still_w.get(i).copied().unwrap_or((0, 0)));
+            if a != (0, 0) || w != (0, 0) { v.extend([i as i64, pack(a), pack(w)]); }
+        }
+        v
+    }
+    /// Take up the stand-stills under way that `carry` kept (anything else, as from a checkpoint
+    /// written before it, is left: the stretches start afresh).
+    pub fn resume(&mut self, v: &[i64]) {
+        if v.first() != Some(&CARRY_TAG) || (v.len() - 1) % 3 != 0 { return; }
+        let unpack = |x: i64| ((x >> 32) as u32, x as u32);
+        for r in v[1..].chunks_exact(3) {
+            let i = r[0] as usize;
+            if self.still.len() <= i { self.still.resize(i + 1, (0, 0)); self.still_w.resize(i + 1, (0, 0)); }
+            self.still[i] = unpack(r[1]); self.still_w[i] = unpack(r[2]);
+        }
     }
     /// The person-days of `LONG_M` or more since the last `take`.
     pub fn long_days(&self) -> &[LongDay] { &self.long }
