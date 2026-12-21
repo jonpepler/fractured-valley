@@ -387,6 +387,13 @@ pub struct Config {
     /// appetite's tint on thought, `Mods`) read the old one, capped at 1000; a need past the cap
     /// counts as close to killing (`harmed`), as `lethal_near` does.
     pub harm1: bool,
+    /// The pull past the cap (`harm2`, set by the stand-in world, only with `harm1`): (a) a place
+    /// where I stand while a need is past the cap, and see nothing there that answers it, stops
+    /// counting as a source of it (its centre noted empty, `note_empties`) until I see something
+    /// there that does; (b) `knows_way` is the desperate floors' own test: the places the floors
+    /// would give a source (`floor_target`), whose source is within the walking time left
+    /// (`knows_way_in`).
+    pub harm2: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -420,12 +427,13 @@ impl std::hash::Hash for Config {
         if self.search_wanted { 0x93u8.hash(h); }
         // The thirst fix's, only when on.
         if self.harm1 { 0x94u8.hash(h); }
+        if self.harm2 { 0x95u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1183,6 +1191,56 @@ impl<S: Store> Mind<S> {
             (dist(px, py, x, y) as i64) <= reach
                 && kinds.iter().any(|&k| self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !(mem && need < 2 && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - px).abs().max((e.2 - py).abs()) <= self.geo.place_radius)))
         })
+    }
+    /// The pull past the cap (`Config::harm2`): `knows_way` by the desperate floors' own test. Does
+    /// this mind know a place the floors would give a source of the need (an appetite's object,
+    /// 0 or 1; shelter, 2) by what it knows (`floor_target`: a learnt place where it expects such
+    /// a kind, not its puzzle's, not seen empty since it was last seen holding some), whose source
+    /// is within `reach` cells of (x, y) (the walking time left, at a cell a coarse tick)?
+    pub fn knows_way_in(&self, need: u8, reach: i64, x: i32, y: i32) -> bool {
+        let want = match need { 0 => self.roles.food, 1 => self.roles.food2, _ => u32::MAX };
+        let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| if need >= 2 { self.kinds[k].shelter } else { want != u32::MAX && self.kinds[k].concept == want && self.kinds[k].edible }).collect();
+        if kinds.is_empty() { return false; }
+        let places = self.learnt_places();
+        let things = self.floor_things(&kinds, &places, x, y, need < 2);
+        places.iter().any(|&(pi, px, py)| self.floor_target(pi, px, py, &kinds, &things, need < 2).is_some_and(|(tx, ty)| dist(tx, ty, x, y) as i64 <= reach))
+    }
+    /// The desperate floors' sources by place (`desperate_floors`, `knows_way_in`): the things of
+    /// these kinds I remember, by place, nearest to (x, y) first: (place, distance, x, y, found
+    /// empty). (`empties`: whether found-empty notes count, `Config::empty_memory`.)
+    fn floor_things(&self, kinds: &[usize], places: &[(usize, i32, i32)], x: i32, y: i32, empties: bool) -> Vec<(usize, i32, i32, i32, bool)> {
+        let mem = self.cfg.empty_memory && empties;
+        let mut things: Vec<(usize, i32, i32, i32, bool)> = vec![];
+        for (k, &(_, n)) in self.entity_nodes.iter().enumerate() {
+            let kd = self.entity_kinds[k] as usize;
+            if !kinds.contains(&kd) { continue; }
+            let Some(a) = self.store.anchor(n) else { continue };
+            let (tx, ty) = a.xy();
+            if let Some(pi) = Self::place_in(places, self.geo.place_radius, tx, ty) { things.push((pi, dist(tx, ty, x, y), tx, ty, mem && self.noted_empty(kd, tx, ty))); }
+        }
+        things.sort_unstable();
+        things
+    }
+    /// Is a source of this kind at (x, y) noted empty (`Config::empty_memory`)?
+    fn noted_empty(&self, k: usize, x: i32, y: i32) -> bool { self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - x).abs().max((e.2 - y).abs()) <= 1) }
+    /// The desperate floors' rule for one learnt place, by what the mind knows (not by this tick's
+    /// sight): where it would go for one of these kinds there, or none. The place of the mind's
+    /// puzzle is in doubt and gives none; nor does a place where it expects none of the kinds. With
+    /// `Config::empty_memory` a place is judged by its remembered sources (`things`), the nearest
+    /// not found empty, or, knowing none there, its centre unless that was found empty.
+    /// (`Config::harm2`, (a): a place whose centre is noted empty for every kind it expects
+    /// gives none, whatever sources I remember there.)
+    fn floor_target(&self, pi: usize, px: i32, py: i32, kinds: &[usize], things: &[(usize, i32, i32, i32, bool)], empties: bool) -> Option<(i32, i32)> {
+        let mem = self.cfg.empty_memory && empties;
+        if self.puzzle.is_some_and(|z| z.place == pi) { return None; }
+        let expects = |k: usize| self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW);
+        if !kinds.iter().any(|&k| expects(k)) { return None; }
+        if self.cfg.harm2 && mem && kinds.iter().all(|&k| !expects(k) || self.noted_empty(k, px, py)) { return None; }
+        if mem {
+            let mut at = things.iter().filter(|t| t.0 == pi).peekable();
+            if at.peek().is_none() { if kinds.iter().any(|&k| self.noted_empty(k, px, py)) { return None; } Some((px, py)) }
+            else { at.find(|t| !t.4).map(|t| (t.2, t.3)) }
+        } else { Some(things.iter().find(|t| t.0 == pi).map_or((px, py), |t| (t.2, t.3))) }
     }
     pub fn appetite(&self, b: &Body) -> i32 { if self.roles.hunger2 == u32::MAX { b.hunger } else { b.hunger.max(b.hunger2) } }
     /// Stage 5: the drive a food-tagged node answers: the second appetite for the second food (its
@@ -2245,8 +2303,6 @@ impl<S: Store> Mind<S> {
         // (`Config::desperate_rest`: the floor yields to tiredness.)
         let rest = if self.cfg.desperate_rest { 1000 - ((self.mods.fatigue - REST_YIELD_FROM) as i64 * 1000 / (REST_YIELD_FULL - REST_YIELD_FROM) as i64).clamp(0, 1000) } else { 1000 };
         if rest == 0 { return out; }
-        let mem = self.cfg.empty_memory;
-        let found_empty = |k: usize, x: i32, y: i32| mem && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - x).abs().max((e.2 - y).abs()) <= 1);
         for (need, want) in [(fx.hunger, r.food), (fx.hunger2, r.food2)] {
             if want == u32::MAX || need < DESPERATE_AT { continue; }
             // (`harm1`: past the old cap the floor goes on rising by the same rule, so the need
@@ -2256,25 +2312,11 @@ impl<S: Store> Mind<S> {
             let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| self.kinds[k].concept == want && self.kinds[k].edible).collect();
             // Things of the kind I remember, by place.
             // (With `Config::empty_memory`, each thing carries whether it was found empty.)
-            let mut things: Vec<(usize, i32, i32, i32, bool)> = vec![];
-            for (k, &(_, n)) in self.entity_nodes.iter().enumerate() {
-                let kd = self.entity_kinds[k] as usize;
-                if !kinds.contains(&kd) { continue; }
-                let Some(a) = self.store.anchor(n) else { continue };
-                let (x, y) = a.xy();
-                if let Some(pi) = Self::place_in(&places, self.geo.place_radius, x, y) { things.push((pi, dist(x, y, fx.x, fx.y), x, y, found_empty(kd, x, y))); }
-            }
-            things.sort_unstable();
+            let things = self.floor_things(&kinds, &places, fx.x, fx.y, true);
             for &(pi, px, py) in &places {
-                if self.puzzle.is_some_and(|z| z.place == pi) { continue; }
-                if !kinds.iter().any(|&k| self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW)) { continue; }
-                let (tx, ty) = if mem {
-                    // A place is judged by all its remembered sources: the nearest not found empty;
-                    // none left, the place gives nothing (its centre, if it has no sources I know).
-                    let mut at = things.iter().filter(|t| t.0 == pi).peekable();
-                    if at.peek().is_none() { if kinds.iter().any(|&k| found_empty(k, px, py)) { continue; } (px, py) }
-                    else { match at.find(|t| !t.4) { Some(t) => (t.2, t.3), None => continue } }
-                } else { things.iter().find(|t| t.0 == pi).map_or((px, py), |t| (t.2, t.3)) };
+                // A place is judged by all its remembered sources: the nearest not found empty;
+                // none left, the place gives nothing (its centre, if it has no sources I know).
+                let Some((tx, ty)) = self.floor_target(pi, px, py, &kinds, &things, true) else { continue };
                 // (`Config::judge_by_sight`: only what can be judged from here counts.)
                 let judge = self.cfg.judge_by_sight;
                 let at = |e: &Seen| kinds.contains(&(e.kind as usize)) && (e.x - tx).abs().max((e.y - ty).abs()) <= 1 && !(judge && self.seeing.unclear(e.id));
@@ -2319,9 +2361,30 @@ impl<S: Store> Mind<S> {
             let (x, y) = a.xy();
             if near(x, y, fx.x, fx.y) && !ok_here(kd, x, y) && judged_spot(kd, x, y) { add.push((kd as u8, x, y)); }
         }
-        for (pi, px, py) in self.learnt_places() {
+        let places = self.learnt_places();
+        for &(pi, px, py) in &places {
             if !near(px, py, fx.x, fx.y) { continue; }
             for &k in &kinds { if self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) && !ok_here(k, px, py) && judged_spot(k, px, py) { add.push((k as u8, px, py)); } }
+        }
+        // (`Config::harm2`, (a): while a need is past the old cap, the place I stand at (by my own
+        // map, `place_index_at`) stops counting as a source of it when I see nothing there that
+        // answers it (judged: with sight now, and nothing there I can't make out): its centre is
+        // noted empty; and seeing such a thing there, available, drops that note.)
+        if self.cfg.harm2 {
+            let r = self.geo.place_radius;
+            let place_of = |x: i32, y: i32| Self::place_in(&places, r, x, y);
+            for e in s.seen.iter().filter(|e| kinds.contains(&(e.kind as usize)) && e.available && !unclear(e.id)) {
+                if let Some(pi) = place_of(e.x, e.y) { let (px, py) = self.place_xy(pi); self.found_empty.retain(|f| !(f.0 == e.kind && near(f.1, f.2, px, py))); }
+            }
+            if let Some(pi) = self.place_index_at(fx.x, fx.y) {
+                let (px, py) = self.place_xy(pi);
+                let sees = !judge || seeing.sight > 0;
+                for &k in &kinds {
+                    if self.need_for(&fx, k as u8) <= 1000 || !self.expect[pi].get(key(k as u8, false)).is_some_and(|&e| e as i32 >= IGNORE_BELOW) { continue; }
+                    let there = |e: &Seen| e.kind as usize == k && place_of(e.x, e.y) == Some(pi);
+                    if sees && !s.seen.iter().any(|e| there(e) && (e.available || unclear(e.id))) { add.push((k as u8, px, py)); }
+                }
+            }
         }
         for f in add {
             if self.found_empty.iter().any(|g| g.0 == f.0 && near(g.1, g.2, f.1, f.2)) { continue; }
@@ -2619,11 +2682,15 @@ impl<S: Store> Mind<S> {
 
     /// The next search waypoint: a hashed bearing from the puzzle's place, at a radius that
     /// grows with each waypoint tried.
-    fn next_waypoint(&self, s: &Sense, pz: Puzzle) -> (i32, i32) {
-        let (px, py) = self.place_xy(pz.place);
-        let n = self.search_n as i32;
+    fn next_waypoint(&self, s: &Sense, pz: Puzzle) -> (i32, i32) { self.search_point(s.seed, pz.since, self.search_n, self.place_xy(pz.place)) }
+    /// The search's waypoint rule (`next_waypoint`), from any origin: the `n`th waypoint of a
+    /// search begun at tick `since` round (px, py), a hashed bearing at a radius that grows with
+    /// each waypoint tried (`Config::search_near`'s radii, or the old ones). The pull past the cap
+    /// (`harm2`, `wild::bridge`) searches by it too.
+    pub fn search_point(&self, seed: u64, since: u32, n: u32, (px, py): (i32, i32)) -> (i32, i32) {
+        let n = n as i32;
         let r = if self.cfg.search_near { (SEARCH2_R0 + n * SEARCH2_STEP).min(SEARCH2_MAX) } else { (4 + n * 3).min(30) };
-        let h = hash(s.seed, pz.since as u64, n as u64, 0x5ea2c);
+        let h = hash(seed, since as u64, n as u64, 0x5ea2c);
         const DIRS: [(i32, i32); 16] = [(1000, 0), (924, 383), (707, 707), (383, 924), (0, 1000), (-383, 924), (-707, 707), (-924, 383),
             (-1000, 0), (-924, -383), (-707, -707), (-383, -924), (0, -1000), (383, -924), (707, -707), (924, -383)];
         let (dx, dy) = DIRS[(h % 16) as usize];

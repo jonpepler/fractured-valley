@@ -415,6 +415,25 @@ No new hand constants and no saved state. **T3-base11** is T3-base10 + `harm1`. 
 T3-base11 are pinned and in the threads, resume and books tests;
 `tests/wild.rs::thirst_harm_scale_tracks_the_body_to_lethal` checks the scale against the deficit.
 
+**The pull past the cap** (the addendum to `research/mind-lab/thirst-time-to-harm.md` in the store).
+One mode part, `harm2` (`wild::sim::HARM2`), off by default, hashed only when on, and only with
+`harm1` (without it the part is turned off, so `R12+harm2` is R12). A mind with a need past the cap
+(by the body: `BodyState::harm` over 1000) never stands still unless it is drinking, eating or
+truly can't move:
+
+| Where | What |
+|---|---|
+| (a) `Mind::note_empties` | while a need is past the cap, the place the mind stands at (its own map) stops counting as a source of it when it sees none there: the place's centre is noted empty until it sees one there again; the floors and `knows_way_in` give such a place nothing (`Mind::floor_target`) |
+| (b) `bridge::pull`, `pull_source` | the nearest thing in the mind side's map (`Mental::known`) of a kind that answers the need (the mind's own kinds: water, food, shelter) that it believes holds some (its last look: water in it and not cracked, or never seen into, as a far lake from the founding walk; food seen on it; a hut always), not tried in vain lately, within the walking time left (`BodyState::harm_w`, `World::harm_walk_secs`: the body's resting sums at its walking rates, `WALK_EXTRA_ML`, `WALK_BURN_W`): drink, eat or walk there; an act already going to such a source stands; a flight, strike or brace stands |
+| (c) `bridge::pull`, `Mind::search_point` | knowing none, an act that moves, eats or drinks stands (practices, foraging, the mind's own walks); one that keeps the body still gives way to a search round where it began, by the mind's own waypoint rule for a missing landmark (`MentalExt16`, saved and hashed only with the part) |
+| `Mind::knows_way_in` | `harm1`'s gate (a need weighs past the cap only with a way to meet it) uses the desperate floors' own candidates (`floor_target`), within the walking time left |
+| the sleeper's wake, the night rule | a need past the cap by the body wakes a sleeper, and spares a walk at any hour |
+
+`walks::Walks` also counts standing still past the cap (for any arm: person-hours past the cap, of
+them still, and stretches of 12 hours or more; `walks.csv`'s last four columns). **T3-base12** is
+T3-base11 + `harm2` (T3-base10 + `harm1` + `harm2`); R12+`harm1`+`harm2` and T3-base12 are pinned
+and in the threads, resume and books tests; `tests/wild.rs::a_need_past_the_cap_never_stands_still`.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

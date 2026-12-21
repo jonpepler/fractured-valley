@@ -89,6 +89,9 @@ fn made_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+made1"),
 fn vital_modes() -> [String; 5] { let b = &r12_modes()[0]; [format!("{b}+handover"), format!("{b}+senesce"), format!("{b}+fecund"), format!("{b}+unshield"), format!("{}+{}", made_modes()[1], fv_mind_lab::wild::sim::VITAL1)] }
 /// The thirst fix, on R12 in the small world: `harm1` alone, and T3-base11 (T3-base10 with it).
 fn harm_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+harm1"), format!("{}+harm1", vital_modes()[4])] }
+/// The pull past the cap, on R12 in the small world: `harm1` and `harm2`, and T3-base12 (T3-base11
+/// with `harm2`).
+fn harm2_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+harm1+harm2"), format!("{}+harm2", harm_modes()[1])] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -220,6 +223,11 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-base11"), format!("{}+harm1", x("T3-base10")));
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base11")); assert!(s.sw.harm1 && s.bridge.harm1 && s.sw.handover && s.sw.unshield); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base10")); assert!(!s.sw.harm1 && !s.bridge.harm1); }
+    // The pull past the cap: T3-base12 is T3-base11 with `harm2`; without `harm1` the part is off.
+    assert_eq!(x("T3-base12"), format!("{}+harm2", x("T3-base11")));
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base12")); assert!(s.sw.harm2 && s.bridge.harm2 && s.sw.harm1 && s.bridge.harm1); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base11")); assert!(!s.sw.harm2 && !s.bridge.harm2); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+harm2", x("T3-base10"))); assert!(!s.sw.harm2 && !s.bridge.harm2, "harm2 needs harm1"); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -414,6 +422,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(made_modes());
     ms.extend(vital_modes());
     ms.extend(harm_modes());
+    ms.extend(harm2_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -457,6 +466,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(made_modes());
     modes.extend(vital_modes());
     modes.extend(harm_modes());
+    modes.extend(harm2_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -515,7 +525,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()).chain(harm2_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -849,7 +859,18 @@ fn pinned() {
         assert_eq!(p[92 + k].1, pin, "the thirst fix's {what} pin");
     }
     assert_ne!(p[93].1, p[91].1, "T3-base11 is not T3-base10");
+    // The pull past the cap (on R12 with harm1), hashed when on; alone it does nothing (it reads
+    // harm1's scale); with harm1, and T3-base12, pinned.
+    assert_eq!(run(&format!("{r12}+harm2")), run(&r12), "harm2 alone does nothing");
+    assert_ne!(run(&format!("{r12}+harm1+harm2")), run(&format!("{r12}+harm1")), "harm2 is hashed when on");
+    for (k, (pin, what)) in [(PIN_H_HARM2, "R12+harm1+harm2"), (PIN_T3_BASE12, "T3-base12")].into_iter().enumerate() {
+        assert_ne!(p[94 + k].1, p[92].1, "{what} is hashed when on");
+        assert_eq!(p[94 + k].1, pin, "the pull past the cap's {what} pin");
+    }
+    assert_ne!(p[95].1, p[93].1, "T3-base12 is not T3-base11");
 }
+const PIN_H_HARM2: u64 = 0xe5957696d2a10c0c;
+const PIN_T3_BASE12: u64 = 0x1b01621b6f39a650;
 const PIN_H_HARM1: u64 = 0x843a7d1ff6bf15f8;
 const PIN_T3_BASE11: u64 = 0xb64f29589bcf2576;
 const PIN_V_HANDOVER: u64 = 0xc8fd98d02bcd4726;
@@ -2887,5 +2908,64 @@ fn thirst_harm_scale_tracks_the_body_to_lethal() {
             if t > 100 && s.w.bodies[i].alive { top = top.max(s.folk[i].mental.needs[0]); }
         }
         if on { assert!(top > 1000, "harm1: felt thirst past the cap ({top})"); } else { assert_eq!(top, 1000); }
+    }
+}
+
+#[test]
+fn a_need_past_the_cap_never_stands_still() {
+    // The pull past the cap (`harm2`, the addendum to `research/mind-lab/thirst-time-to-harm.md`).
+    use fv_mind_lab::wild::walks::STILL_LONG_S;
+    use fv_mind_lab::wild::world::{HARM_H_S, REST_BURN_W, REST_LOSS_ML, WALK_BURN_W, WALK_EXTRA_ML};
+    // (1) The walking time left: the resting time's sums at the body's walking rates, so an adult
+    //     7 l short has 7/10 of its resting time to walk in, and on 5 MJ 95/280 of it.
+    let mut s = small(&harm2_modes()[0]);
+    let i = (0..s.people()).find(|&i| s.w.bodies[i].alive && s.w.size(i) == 1000 && !s.w.bodies[i].wanderer).unwrap();
+    s.w.bodies[i].dry = 7_000; s.w.bodies[i].fed = 0; s.w.bodies[i].fat = 5_000_000;
+    let (rest, walk) = (s.w.harm_hours(i), s.w.harm_walk_secs(i));
+    let rest_s = |dry: i64| (9_000 - dry) * 1000 * TICK as i64 / (REST_LOSS_ML * 1000);
+    assert_eq!(walk[0] as i64, (9_000 - 7_000) * TICK as i64 / (REST_LOSS_ML + WALK_EXTRA_ML), "water: walking loss, 2 l at 10 ml a tick");
+    assert_eq!(walk[1] as i64, 5_000_000 * 1000 / (WALK_BURN_W * 1000), "energy: walking burn");
+    assert!((walk[0] as i64) < rest_s(7_000) && (walk[1] as i64) < 5_000_000 * 1000 / (REST_BURN_W * 1000), "{rest:?} {walk:?}");
+    assert!((rest[0] as i64) * 3600 < HARM_H_S);
+    // (2) `knows_way` shares the floors' candidates: a mind that knows a water place in reach knows
+    //     a way; once every water place's centre is noted empty (seen empty, not since seen
+    //     holding water), none counts; and no place counts beyond the reach.
+    let m = &s.folk[i].p.m;
+    let (x, y) = (fv_mind_lab::wild::bridge::cell(s.folk[i].mental.me.0), fv_mind_lab::wild::bridge::cell(s.folk[i].mental.me.1));
+    assert!(m.cfg.harm2 && m.knows_way_in(0, 10_000, x, y), "a water place known");
+    let far = m.learnt_places().iter().map(|&(_, px, py)| (px - x).abs().max((py - y).abs())).max().unwrap();
+    let water: Vec<u8> = (0..m.kinds.len()).filter(|&k| m.kinds[k].edible && m.kinds[k].concept == m.roles.food).map(|k| k as u8).collect();
+    let notes: Vec<(u8, i32, i32)> = m.learnt_places().iter().flat_map(|&(_, px, py)| water.iter().map(move |&k| (k, px, py))).collect();
+    let mut m2 = m.clone();
+    m2.found_empty = notes;
+    assert!(!m2.knows_way_in(0, 10_000, x, y), "every water place noted empty: no way");
+    assert!(!m.knows_way_in(0, -1, x, y) && m.knows_way_in(0, 2 * far as i64 + 2, x, y), "reach");
+    // (3) Without `harm2` its state is never touched; alone it does nothing.
+    let s0 = small(&format!("{}+harm2", r12_modes()[0]));
+    assert!(!s0.setup.sw.harm2 && s0.folk.iter().all(|v| !v.p.m.cfg.harm2));
+    // (4) In a run: a body put 8 l short (past the cap) is never still for long (it walks to water
+    //     or searches, at any hour); it drinks. The longest stretch it stood still past the cap,
+    //     not drinking or eating, is counted as `walks::Walks` counts it.
+    for mode in harm2_modes() {
+        let mut s = small(&mode);
+        let order: Vec<usize> = (0..s.people()).collect();
+        let i = (0..s.people()).find(|&i| s.w.bodies[i].alive && s.w.size(i) == 1000 && !s.w.bodies[i].wanderer).unwrap();
+        let (mut run, mut longest, mut drank, mut moved) = (0u64, 0u64, false, 0u64);
+        for t in 0..600 {
+            if t == 100 { s.w.bodies[i].dry = 8_000; }
+            let at = (s.w.bodies[i].x, s.w.bodies[i].y);
+            s.step(1, &order);
+            if t < 100 || !s.w.bodies[i].alive { continue; }
+            let b = &s.w.bodies[i];
+            let past = s.w.harm_felt(i)[0] > 1000;
+            let d = b.outcomes.iter().any(|o| matches!(o, fv_mind_lab::wild::sense::Outcome::Drank { .. }));
+            drank |= d;
+            if (b.x, b.y) != at { moved += 1; }
+            if past && (b.x, b.y) == at && !d { run += 1; longest = longest.max(run); } else { run = 0; }
+        }
+        assert!(s.w.bodies[i].alive, "{mode}: alive");
+        assert!(drank && moved > 0, "{mode}: walked and drank");
+        assert!(longest * TICK < STILL_LONG_S, "{mode}: stood still past the cap {} h", longest * TICK / 3600);
+        println!("{mode}: longest still past the cap {:.1} h, moved {moved} ticks", (longest * TICK) as f64 / 3600.0);
     }
 }

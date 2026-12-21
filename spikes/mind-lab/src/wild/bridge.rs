@@ -316,7 +316,18 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// past the cap (`harmed`) is close to killing: it wakes a sleeper (with `wake2`, if the mind
     /// knows a way to meet it), the labelled practices leave the mind's act alone whatever is in
     /// hand, and the night rule spares a walk at any hour.
-    pub harm1: bool }
+    pub harm1: bool,
+    /// The pull past the cap (`harm2`, the addendum to `research/mind-lab/thirst-time-to-harm.md`;
+    /// with the world's `harm2` and the mind's `Config::harm2`; only with `harm1`): a mind with a
+    /// need past its old cap (by the body, `BodyState::harm`) never stands still unless it is
+    /// drinking, eating or truly can't move (`pull`). In order: (a) the place it stands at stops
+    /// counting as a source when it sees none there (the mind's own, `Mind::note_empties`); (b) it
+    /// goes to the nearest source of the need its map believes holding some and can reach in the
+    /// walking time left (`BodyState::harm_w`); (c) knowing none, it searches as for a missing
+    /// landmark (`Mind::search_point`), except hunger, which rests. Whether the need weighs past the cap is `harm1`'s test
+    /// with the floors' own candidates and the walking time left (`Mind::knows_way_in`); a sleeper
+    /// is woken by a need past the cap; the night rule spares the pull's walks.
+    pub harm2: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: i64 = 3 * 3600;
@@ -717,6 +728,23 @@ impl Hash for MentalExt15 {
     }
 }
 
+/// `harm2`: the pull past the cap's own state (empty, and hashing nothing, in other modes): the
+/// search under way for a need's object (`HarmSearch`), the walk or source this layer gave last
+/// (`walk_key`, 0 none) and the sources it gave that failed or were refused lately (`walk_key`,
+/// felt time; kept `REFUSED_S`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt16 { pub search: Option<HarmSearch>, pub going: u64, pub tried: Vec<(u64, u64)> }
+/// `harm2`: a search for a need's object: the need (0 water, 1 food, 2 shelter), where it began
+/// (a cell of my map), the tick it began, how many waypoints were tried, and the waypoint now.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub struct HarmSearch { pub need: u8, pub x: i32, pub y: i32, pub since: u32, pub n: u32, pub wp: (i32, i32) }
+impl Hash for MentalExt16 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt16::default() { return; }
+        0xc0u8.hash(h); self.search.hash(h); self.going.hash(h); self.tried.hash(h);
+    }
+}
+
 /// A villager: its mind (the people layer), its scene and its senses' bookkeeping.
 #[derive(Clone, Debug)]
 pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
@@ -747,7 +775,8 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// `store7`'s measures (`MentalExt14`).
     pub ext14: MentalExt14,
     /// `made1`'s memory of stores and its measures (`MentalExt15`).
-    pub ext15: MentalExt15 }
+    pub ext15: MentalExt15,
+    pub ext16: MentalExt16 }
 
 pub fn cell(v: i64) -> i32 { (v + CELL / 2).div_euclid(CELL) as i32 }
 pub(crate) fn offset(f: Felt) -> (i64, i64) { along(f.bearing as i32, f.secs as i64) }
@@ -1024,7 +1053,8 @@ fn needs(v: &Villager) -> [i32; 6] {
 fn felt_harm(v: &mut Villager, f: &Feed) {
     let (i, mut h) = (v.p.i, f.body.harm);
     let (x, y) = (cell(v.mental.me.0), cell(v.mental.me.1));
-    for k in 0..3 { if h[k] > 0 && !v.p.m.knows_way(k as u8, f.body.harm_h[k], x, y) { h[k] = 0; } }
+    // (`harm2`: the floors' own candidates, within the walking time left, at a cell a coarse tick.)
+    for k in 0..3 { if h[k] > 0 && !(if v.p.m.cfg.harm2 { v.p.m.knows_way_in(k as u8, f.body.harm_w[k] as i64 / CELL, x, y) } else { v.p.m.knows_way(k as u8, f.body.harm_h[k], x, y) }) { h[k] = 0; } }
     let s = &mut v.scene;
     s.people[i].thirst = s.people[i].thirst.max(h[0] as i32);
     if let Some(vs) = s.village.as_mut() { vs.hunger[i] = vs.hunger[i].max(h[1] as i32); }
@@ -1033,6 +1063,114 @@ fn felt_harm(v: &mut Villager, f: &Feed) {
 /// The thirst fix (`harm1`): is a felt need (thirst, hunger, cold) past the old cap, that is, a
 /// lethal limit within the horizon? (Never without `harm1`: the needs are capped at 1000 then.)
 pub fn harmed(n: &[i32; 6]) -> bool { n[..3].iter().any(|&x| x > 1000) }
+/// `harm2`: is a need past the old cap by the body (`BodyState::harm`), whether or not the mind
+/// knows a way to meet it, that the pull acts on: thirst or cold; hunger only with a source in
+/// reach (`pull_source`), since hunger is never searched for (`pull`)?
+fn harmed_body(v: &Villager, f: &Feed) -> bool {
+    let h = f.body.harm;
+    h[0] > 1000 || h[2] > 1000 || (h[1] > 1000 && pull_source(v, 1, f).is_some())
+}
+
+/// `harm2`: take note of the source this layer gave last: done when eaten or drunk from or arrived
+/// at; failed or refused, not given again for `REFUSED_S` (old notes dropped).
+fn note_pull(v: &mut Villager, f: &Feed) {
+    let now = v.mental.clock;
+    let x = &mut v.ext16;
+    x.tried.retain(|r| now < r.1 + REFUSED_S);
+    if x.going == 0 || x.going >> 62 != 0 { return; }
+    for o in &f.outcomes {
+        match *o {
+            Outcome::Ate { h, .. } | Outcome::Drank { h, .. } | Outcome::Arrived(h) if h.0 == x.going => { x.going = 0; }
+            Outcome::Failed(h) | Outcome::Refused(h) if h.0 == x.going || h.0 == 0 => {
+                let k = x.going;
+                match x.tried.iter_mut().find(|r| r.0 == k) { Some(r) => r.1 = now, None => x.tried.push((k, now)) }
+                x.going = 0;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `harm2`, (b): the nearest source of a need (0 water, 1 food, 2 shelter) in my map that I believe
+/// holds some, within the walking time left (`pull_source_ok`), as (felt seconds away, handle).
+/// Ties to the lower handle.
+fn pull_source(v: &Villager, need: usize, f: &Feed) -> Option<(i64, Handle)> {
+    let m = &v.mental;
+    m.known.iter().filter(|k| pull_source_ok(v, need, f, k.h)).map(|k| (dist(k.x - m.me.0, k.y - m.me.1), k.h)).min()
+}
+
+/// `harm2`: a mind with a need past its old cap (by the body) never stands still unless it is
+/// drinking, eating or truly can't move. For the needs past the cap, the nearest to its limit
+/// first (ties: water, food, shelter): (b) the nearest source its map believes holding some that it
+/// can reach in the walking time left (`pull_source`): an act already going to such a source, or
+/// drinking or eating from one, stands; any other act gives way to it, unless it is a flight or a
+/// strike or brace against a threat. (c) With no such source for any of them, an act that moves
+/// the body or eats or drinks stands (the old movers, the mind's own walks); one that keeps the
+/// body still gives way to a search for the nearest need's object, as for a missing landmark: the
+/// mind's waypoint rule (`Mind::search_point`) round where the search began. Hunger is never
+/// searched for: walking burns three times the resting rate (`WALK_BURN_W`), and a starving body
+/// with no food it believes in within reach lives longest at rest (in the first build it searched,
+/// and the traced hungry-gap deaths spent their last reserves on searches that found nothing).
+fn pull(v: &mut Villager, act: Act, f: &Feed) -> Act {
+    let h = f.body.harm;
+    let mut order: Vec<usize> = (0..3).filter(|&k| h[k] > 1000).collect();
+    // (A body that truly can't move, the world holds still: its walks are refused.)
+    if order.is_empty() { v.ext16.search = None; v.ext16.going = 0; return act; }
+    if matches!(act, Act::Flee { .. } | Act::Strike(_) | Act::Brace) { return act; }
+    order.sort_by_key(|&k| (std::cmp::Reverse(h[k]), k));
+    // (b)
+    let srcs: Vec<(usize, i64, Handle)> = order.iter().filter_map(|&k| pull_source(v, k, f).map(|(d, hd)| (k, d, hd))).collect();
+    if let Some(&(k, d, hd)) = srcs.first() {
+        v.ext16.search = None;
+        // (An act already for a believed source of a need past the cap, within reach, stands.)
+        let ok = |g: Handle| order.iter().any(|&j| pull_source_ok(v, j, f, g));
+        if let Act::WalkTo(g) | Act::Drink(g) | Act::Eat(g) = act { if ok(g) { v.ext16.going = 0; return act; } }
+        let a = match k { 0 => Act::Drink(hd), 1 => Act::Eat(hd), _ => if d <= NEAR_S as i64 { act } else { Act::WalkTo(hd) } };
+        v.ext16.going = walk_key(a);
+        return a;
+    }
+    // (c)
+    let still = match act { Act::Walk { secs, .. } => secs == 0, Act::WalkTo(g) => v.mental.find(g).is_none_or(|i| dist(v.mental.known[i].x - v.mental.me.0, v.mental.known[i].y - v.mental.me.1) <= NEAR_S as i64), Act::Eat(g) | Act::Drink(g) => v.ext16.tried.iter().any(|t| t.0 == g.0), _ => true };
+    if !still { v.ext16.going = 0; return act; }
+    // (Not for hunger: with nothing known in reach, a starving body rests.)
+    let Some(&need) = order.iter().find(|&&k| k != 1) else { v.ext16.search = None; v.ext16.going = 0; return act };
+    let need = need as u8;
+    let me = (cell(v.mental.me.0), cell(v.mental.me.1));
+    let tick = v.mental.tick();
+    let seed = v.scene.seed;
+    let mut st = match v.ext16.search { Some(x) if x.need == need => x, _ => HarmSearch { need, x: me.0, y: me.1, since: tick, n: 0, wp: v.p.m.search_point(seed, tick, 0, me) } };
+    // (A waypoint reached, or a walk to it that went nowhere or was refused: the next.)
+    let stuck = v.ext16.going >> 62 != 0 && (f.body.walked.secs == 0 || f.outcomes.iter().any(|o| matches!(o, Outcome::Refused(g) if g.0 == 0)));
+    let mut tries = 0;
+    while ((st.wp.0 - me.0).abs().max((st.wp.1 - me.1).abs()) <= 1 || (stuck && tries == 0)) && tries < 16 {
+        st.n += 1; st.wp = v.p.m.search_point(seed, st.since, st.n, (st.x, st.y)); tries += 1;
+    }
+    v.ext16.search = Some(st);
+    let (dx, dy) = (st.wp.0 as i64 * CELL - v.mental.me.0, st.wp.1 as i64 * CELL - v.mental.me.1);
+    let a = Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 };
+    v.ext16.going = walk_key(a);
+    a
+}
+/// `harm2`: is this handle a source of the need (0 water, 1 food, 2 shelter) that I believe holds
+/// some, within the walking time left? A thing in my map that stays put, of a kind that answers
+/// the need (the mind's own kinds: an appetite's edible object, or shelter), whose last look shows
+/// some: water in it and not cracked, or nothing of what it holds (water believed by its kind, as
+/// the founding walk's far lakes are); food seen on it; a shelter always. Not one this layer gave
+/// in vain lately (`MentalExt16`), nor a walk the world refused lately; no further away (felt
+/// seconds of walking) than the walking time left (`BodyState::harm_w`).
+fn pull_source_ok(v: &Villager, need: usize, f: &Feed, g: Handle) -> bool {
+    let (m, mind) = (&v.mental, &v.p.m);
+    let r = &mind.roles;
+    let want = match need { 0 => r.food, 1 => r.food2, _ => u32::MAX };
+    let Some(i) = m.find(g) else { return false };
+    let k = &m.known[i];
+    if !k.fixed || k.kind == NO_KIND || (k.kind as usize) >= mind.kinds.len() { return false; }
+    let kd = &mind.kinds[k.kind as usize];
+    let answers = if need == 2 { kd.shelter } else { want != u32::MAX && kd.edible && kd.concept == want };
+    let holds = match need { 0 => k.look.water.is_none_or(|x| x > 0) && !k.look.cracked, 1 => k.look.fruit.is_some_and(|x| x > 0), _ => true };
+    let now = m.clock;
+    answers && holds && !v.ext16.tried.iter().any(|t| t.0 == g.0) && !v.ext5.refused.iter().any(|t| t.0 == g.0 && now < t.1 + REFUSED_S) && dist(k.x - m.me.0, k.y - m.me.1) <= f.body.harm_w[need] as i64
+}
 
 /// The danger channel's reflex: get away from heat or thick, growing smoke. Read at every
 /// hazard sub-step; a reflex also makes the mind think at its next chance.
@@ -1080,6 +1218,8 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     let why = take_in_with(v, f, cfg.touch, cfg.shore5, cfg.fear > 0);
     // (`harm1`: past their old cap the felt needs follow the body to its lethal limits.)
     if cfg.harm1 { felt_harm(v, f); }
+    // (`harm2`: what became of the source or walk the pull gave last.)
+    if cfg.harm2 { note_pull(v, f); }
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }
     // (`made1`: a store seen holding water is remembered as a store.)
@@ -1106,7 +1246,9 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
             // (`rest3`: a need close to killing wakes me.)
             || (cfg.lethal && (f.body.life_h as i32) < crate::mind::LETHAL_HOURS && (!cfg.wake2 || knows_way(v, f)))
             // (`harm1`: so does a felt need past its old cap.)
-            || (cfg.harm1 && harmed(&needs(v)) && (!cfg.wake2 || knows_way(v, f)));
+            || (cfg.harm1 && harmed(&needs(v)) && (!cfg.wake2 || knows_way(v, f)))
+            // (`harm2`: and a need past its old cap by the body, known way or not: it never stands still.)
+            || (cfg.harm2 && harmed_body(v, f));
         if !woken { v.mental.stats.skipped += 1; return None; }
         if slept >= 3 * 3600 {
             SENSED_LIGHT.with(|c| c.set(Some(light)));
@@ -1352,6 +1494,10 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (`wood2`: dead wood picked up on the way home, and brought to the hearth.)
     if !harm && cfg.wood2 && cfg.hearth2 { act = wood_home(v, act, f); }
     if !harm { act = wander(v, act, f, cfg.wander2, cfg.refused); }
+    // (`harm2`: a need past its old cap never stands still: (b) the nearest believed source in
+    // reach, else (c) a search.)
+    let raw = cfg.harm2 && harmed_body(v, f);
+    if cfg.harm2 { act = pull(v, act, f); }
     // (`refused`: a walk the world refused lately is held back: the body stays.)
     if cfg.refused {
         let k = walk_key4(act, cfg.floor4);
@@ -1366,7 +1512,8 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     let m = &v.mental;
     // (`night2`: a walk is spared only in the first hours of darkness.)
     // (`harm1`: while a need is past its old cap, any walk is spared, at any hour.)
-    let walk_spared = (matches!(act, Act::WalkTo(_)) && !(cfg.night2 && m.clock >= m.dark_since + NIGHT_WALK_MAX)) || (harm && matches!(act, Act::Walk { .. } | Act::WalkTo(_)));
+    // (`harm2`: so, by the body, whether or not the mind knows a way.)
+    let walk_spared = (matches!(act, Act::WalkTo(_)) && !(cfg.night2 && m.clock >= m.dark_since + NIGHT_WALK_MAX)) || ((harm || raw) && matches!(act, Act::Walk { .. } | Act::WalkTo(_)));
     if !cfg.no_night && m.dark_since > 0 && m.clock >= m.dark_since + NIGHT_AFTER && !walk_spared && !matches!(act, Act::Flee { .. } | Act::Eat(_) | Act::Drink(_) | Act::Strike(_)) { act = Act::Sleep; }
     Do { act, say }
 }
@@ -2218,6 +2365,7 @@ impl Villager {
         self.ext13.hash(&mut h);
         self.ext14.hash(&mut h);
         self.ext15.hash(&mut h);
+        self.ext16.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

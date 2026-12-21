@@ -54,6 +54,9 @@
 //! - the thirst fix (`HARM1`, arm T3-base11, T3-base10 + it): `harm1` (the felt needs go on past
 //!   their old cap as a lethal limit nears, on one scale of time left at rest, and the readers that
 //!   weigh needs read it), `world::Switches`, `bridge::BridgeCfg` and `mind::Config`.
+//! - the pull past the cap (`HARM2`, arm T3-base12, T3-base11 + it): `harm2` (only with `harm1`: a
+//!   need past the cap never stands still; a place seen empty stops counting, the nearest believed
+//!   source in the walking time left, else a search), the same three.
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -285,6 +288,7 @@ impl Setup {
                 "fecund" => s.sw.fecund = true,
                 "unshield" => s.sw.unshield = true,
                 "harm1" => { s.sw.harm1 = true; s.bridge.harm1 = true; }
+                "harm2" => { s.sw.harm2 = true; s.bridge.harm2 = true; }
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -307,6 +311,8 @@ impl Setup {
             }
         }
         if s.know.night { s.bridge.no_night = true; }
+        // (`harm2` reads `harm1`'s scale: without it, the part does nothing and isn't hashed.)
+        if !s.sw.harm1 { s.sw.harm2 = false; s.bridge.harm2 = false; }
         s.bridge.jobs = s.know.jobs;
         s.bridge.seeing = s.judge || s.dark || s.seen2;
         s
@@ -711,6 +717,12 @@ pub const VITAL1: &str = "handover+senesce+fecund+unshield";
 /// `bridge::BridgeCfg`, `mind::Config`): the felt needs track the body to its lethal limits, on
 /// one scale of time left past the old cap, and every reader that weighs needs reads it.
 pub const HARM1: &str = "harm1";
+/// The pull past the cap (arm T3-base12 = T3-base11 + this): `harm2` (`world::Switches`,
+/// `bridge::BridgeCfg`, `mind::Config`; only with `harm1`): a mind with a need past the cap never
+/// stands still unless drinking, eating or unable to move: (a) a place it stands at and sees no
+/// source at stops counting; (b) the nearest believed source in the walking time left; (c) else a
+/// search as for a missing landmark; `knows_way` shares the floors' candidates and the walking time.
+pub const HARM2: &str = "harm2";
 pub fn r12() -> String { format!("{}+{FIXES15}+cap242", r8b()) }
 pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// Note 15, the 20-year trials rebuilt on R12 (the `T-` names keep R10B, the `T2-` names R11):
@@ -748,7 +760,7 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// The vital-rate fixes (`research/mind-lab/vital-rates-fixes.md`): **T3-base10** is T3-base9 +
 /// `VITAL1`.
 /// The thirst fix (`research/mind-lab/thirst-time-to-harm.md`): **T3-base11** is T3-base10 +
-/// `HARM1`.
+/// `HARM1`; its addendum's pull past the cap: **T3-base12** is T3-base11 + `HARM2`.
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
@@ -763,7 +775,8 @@ pub fn trial3(name: &str) -> Option<String> {
         "T3-base8" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7",
         "T3-base9" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1",
         "T3-base10" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield",
-        "T3-base11" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1", _ => return None };
+        "T3-base11" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1",
+        "T3-base12" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// The walking fix: the parts in the arm, `want2` (I look for what I want) and `hunters4` (an idle
@@ -1690,6 +1703,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.search_near = s.search2;
     p.m.cfg.search_wanted = s.want2;
     p.m.cfg.harm1 = s.sw.harm1;
+    p.m.cfg.harm2 = s.sw.harm2;
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
     // (`ages`: a founder still a child has no job yet; adults take jobs in turn.)
     let job = if let Some(o) = over { o.job } else if s.sw.ages && !wanderer && !w.adult(i) { bridge::JOB_CHILD } else if !s.know.jobs || wanderer { bridge::JOB_NONE } else {
@@ -1770,6 +1784,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default() }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default() }
 }
 

@@ -123,6 +123,10 @@ pub struct BodyState {
     /// ... and the hours left at rest before each of those limits, where `harm` is past 1000 (0
     /// otherwise).
     pub harm_h: [u16; 3],
+    /// `harm2`: the seconds left before each of those limits for a body walking the whole time, at
+    /// its walking rates (`World::harm_walk_secs`; all 0 without the switch): how far, in walking
+    /// time, a source can be and still be reached.
+    pub harm_w: [u32; 3],
     /// How far and which way the body walked since the last feed (proprioception).
     pub walked: Felt,
 }

@@ -49,6 +49,11 @@ pub const DEAD_DRY: i32 = 9_000;
 /// (W, an adult's), as `life_hours` counts them.
 pub const REST_LOSS_ML: i64 = 7;
 pub const REST_BURN_W: i64 = 95;
+/// The body's walking rates (`body_tick`'s): water lost walking (ml a tick, an adult's, over the
+/// resting loss; sweat in the heat aside, as at rest) and the burn walking (W, an adult's).
+/// `harm2` reads them for the time left while walking (`World::harm_walk_secs`).
+pub const WALK_EXTRA_ML: i64 = 3;
+pub const WALK_BURN_W: i64 = 280;
 /// `harm1`: the felt needs' horizon (seconds at rest): how long the body has left at rest when
 /// felt thirst reaches its old cap (`bridge::THIRST_ML` × 1000 ml short) — the time the old
 /// scale left unfelt, about 38 hours. Derived: (`DEAD_DRY` − 1000 × `THIRST_ML`) at `REST_LOSS_ML`.
@@ -399,8 +404,13 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// The thirst fix (`research/mind-lab/thirst-time-to-harm.md`): `harm1`: the body's senses also
     /// say how near each lethal limit is (`sense::BodyState::harm`, `World::harm_felt`), on the
     /// felt needs' scale past their old cap, so the felt needs track the body to lethal.
-    pub harm1: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false } } }
+    pub harm1: bool,
+    /// The pull past the cap (`research/mind-lab/thirst-time-to-harm.md`, addendum): `harm2`: the
+    /// body's senses also say how long it has before each lethal limit while walking
+    /// (`sense::BodyState::harm_w`, `World::harm_walk_secs`). Only with `harm1` (`sim::Setup::of`
+    /// turns it off without).
+    pub harm2: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -418,7 +428,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f), (self.handover, 0x50), (self.senesce, 0x51), (self.fecund, 0x52), (self.unshield, 0x53), (self.harm1, 0x54)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f), (self.handover, 0x50), (self.senesce, 0x51), (self.fecund, 0x52), (self.unshield, 0x53), (self.harm1, 0x54), (self.harm2, 0x55)] { if on { tag.hash(h); } }
     }
 }
 
@@ -1522,6 +1532,21 @@ impl World {
     pub fn harm_felt(&self, i: usize) -> [u16; 3] { self.harm_secs(i).map(harm_felt_of) }
     /// `harm1`: the hours left at rest before each lethal limit within the horizon (0 beyond it).
     pub fn harm_hours(&self, i: usize) -> [u16; 3] { self.harm_secs(i).map(|t| if t < HARM_H_S { (t.max(0) / HOUR as i64) as u16 } else { 0 }) }
+    /// `harm2`: the seconds left before each lethal limit (water, energy, the core's heat) for a
+    /// body that walks the whole time: the same sums as `harm_secs`, at the body's walking rates
+    /// (`REST_LOSS_ML` + `WALK_EXTRA_ML` of water a tick, `WALK_BURN_W`; the core's heat at the
+    /// walking burn). How far a source may be, in walking time, for the body to reach it before
+    /// the limit. (Capped at `u32::MAX`; read only past the old cap.)
+    pub fn harm_walk_secs(&self, i: usize) -> [u32; 3] {
+        let b = &self.bodies[i];
+        let size = self.size(i).max(1);
+        let sw = size.max(250);
+        let dry_s = ((DEAD_DRY as i64 * sw / 1000 - b.dry as i64).max(0)) * 1000 * TICK as i64 / ((REST_LOSS_ML + WALK_EXTRA_ML) * sw);
+        let food_s = (b.fed + b.fat).max(0) * 1000 / (WALK_BURN_W * size);
+        let net = WALK_BURN_W + 300 + b.skin_w as i64;
+        let cold_s = if net < 0 { (b.core - DEAD_COLD).max(0) as i64 * 7 * TICK as i64 / (-net * 8) } else { u32::MAX as i64 };
+        [dry_s, food_s, cold_s].map(|t| t.clamp(0, u32::MAX as i64) as u32)
+    }
     /// `harm1`: the seconds left at rest before each lethal limit (water, energy, the core's heat).
     fn harm_secs(&self, i: usize) -> [i64; 3] {
         let b = &self.bodies[i];
@@ -2486,7 +2511,7 @@ impl World {
         let held_w = if self.sw.unshield { self.held_w.get(i).copied().unwrap_or(0) } else { 0 };
         let b = &mut self.bodies[i];
         let running = matches!(b.act, Act::Flee { run: true, .. }) && walked > 0;
-        let mut m: i64 = if b.asleep { 70 } else if running { 650 } else if walked > 0 { 280 } else { 95 };
+        let mut m: i64 = if b.asleep { 70 } else if running { 650 } else if walked > 0 { WALK_BURN_W } else { 95 };
         if b.carry > 0 && walked > 0 { m += 60; }
         m += kid_w;
         if b.core < 36_800 { m += ((36_800 - b.core) as i64 * 600 / 1000).min(300); }
@@ -2515,7 +2540,7 @@ impl World {
             if mv > 0 { b.fed -= mv; b.fat += mv; }
         }
         // Water.
-        let loss_ml = ((7 + sweat + if running { 10 } else if walked > 0 { 3 } else { 0 }) as i64 * sw / 1000) as i32;
+        let loss_ml = ((REST_LOSS_ML as i32 + sweat + if running { 10 } else if walked > 0 { WALK_EXTRA_ML as i32 } else { 0 }) as i64 * sw / 1000) as i32;
         b.dry += loss_ml; b.lost += loss_ml as i64;
         if let Some(x) = self.spent_now.get_mut(i) { *x = (j, loss_ml); }
         // Wet, dirt, pain.
