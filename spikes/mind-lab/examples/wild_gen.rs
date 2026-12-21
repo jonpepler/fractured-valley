@@ -46,7 +46,8 @@
 //! and the fasting time's node (mean activation at thinks by day, in and out of the window, and the
 //! share of thinks in the window it was on the mind).
 //! Per month (from the run's `walks.csv`, when it has one): metres walked a person-day (mean,
-//! median, 90th and 99th percentiles) and walks to water (how many, km, and metres a walk).
+//! median, 90th and 99th percentiles) and walks to water (how many, km, and metres a walk); and,
+//! from a file the newer counter began, adults' person-days apart and the days of 30 km or more.
 //! `cargo run --release --example wild_gen -- RUN_DIR [--baseline]`
 use fv_mind_lab::wild::save::load;
 use fv_mind_lab::wild::sim::{belief_gap, belief_villages, Sim, SALT_BFAST, SALT_BFIRE};
@@ -526,10 +527,13 @@ fn main() {
         .map(|l| l.split(',').map(|x| x.to_string()).collect::<Vec<_>>()).filter(|v| v.len() >= 12).map(|v| (v[0].parse().unwrap_or(0), v)).collect();
     let rows: Vec<&Vec<String>> = cks.iter().skip(base_first as usize).filter_map(|(d, _)| walks.get(d)).collect();
     if !rows.is_empty() {
-        println!("\n| month (days) | person-days | walked m a person-day: mean | median | p90 | p99 | walks to water | km | m a walk to water |\n|---|---|---|---|---|---|---|---|---|");
+        println!("\n| month (days) | person-days | walked m a person-day: mean | median | p90 | p99 | walks to water | km | m a walk to water | adults: person-days | median | p90 | p99 | days of 30 km or more |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         for v in rows {
             let (n, km): (f64, f64) = (v[10].parse().unwrap_or(0.0), v[11].parse().unwrap_or(0.0));
-            println!("| {} ({}–{}) | {} | {} | {} | {} | {} | {} | {} | {:.0} |", v[0].parse::<u32>().unwrap_or(0) / 30, v[1], v[0], v[2], v[3], v[4], v[5], v[6], v[10], v[11], if n > 0.0 { km * 1e3 / n } else { 0.0 });
+            // (Adults apart and long days: columns 12–17 and 26, from a file the newer counter began.)
+            let a = |k: usize| v.get(k).cloned().unwrap_or_else(|| "–".to_string());
+            println!("| {} ({}–{}) | {} | {} | {} | {} | {} | {} | {} | {:.0} | {} | {} | {} | {} | {} |", v[0].parse::<u32>().unwrap_or(0) / 30, v[1], v[0], v[2], v[3], v[4], v[5], v[6], v[10], v[11], if n > 0.0 { km * 1e3 / n } else { 0.0 },
+                a(12), a(14), a(15), a(16), a(26));
         }
     }
     let Some(s) = last else { return };

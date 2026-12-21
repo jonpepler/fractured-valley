@@ -576,6 +576,25 @@ fn harness_resumes_in_a_fresh_process() {
     assert_eq!(wa.len(), 3, "{wa:?}");
     for r in &wb { assert!(wa.contains(r), "{r:?} not in {wa:?}"); }
     assert!(status.contains("\"walked\": {\"person_days\""), "{status}");
+    // Adults, children and wanderers apart: columns added after the first ten, each line as long as
+    // the header; the groups' person-days sum to all. `long-walks.csv` has its header.
+    let text = std::fs::read_to_string(format!("{d}/a/walks.csv")).unwrap();
+    let head: Vec<&str> = text.lines().next().unwrap().split(',').collect();
+    assert_eq!(head[..12].join(","), "day,from_day,person_days,mean_m,median_m,p90_m,p99_m,max_m,walks,walks_km,water_walks,water_km");
+    let col = |k: &str| head.iter().position(|h| *h == k).unwrap();
+    for l in text.lines().skip(1) {
+        let v: Vec<u64> = l.split(',').map(|x| x.parse::<f64>().unwrap() as u64).collect();
+        assert_eq!(v.len(), head.len(), "{l}");
+        assert_eq!(v[col("adult_person_days")] + v[col("child_person_days")] + v[col("wanderer_person_days")], v[col("person_days")], "{l}");
+    }
+    assert!(std::fs::read_to_string(format!("{d}/a/long-walks.csv")).unwrap().starts_with("day,uid,slot,age_d,age_y,job,village,wanderer,m"));
+    // A `walks.csv` begun by an older build keeps its header and gets lines of its columns.
+    std::fs::create_dir_all(format!("{d}/c")).unwrap();
+    let old = "day,from_day,person_days,mean_m,median_m,p90_m,p99_m,max_m,walks,walks_km,water_walks,water_km\n";
+    std::fs::write(format!("{d}/c/walks.csv"), old).unwrap();
+    out(&["--world", "wild", "--dir", &format!("{d}/c"), "--mode", MODE, "--seed", "3", "--days", "1", "--every", "1"]);
+    let text = std::fs::read_to_string(format!("{d}/c/walks.csv")).unwrap();
+    assert!(text.starts_with(old) && text.lines().count() == 2 && text.lines().all(|l| l.split(',').count() == 12), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -593,12 +612,18 @@ fn walking_is_counted_and_changes_nothing() {
         assert_eq!(a.state_hash(), b.state_hash());
     }
     assert_eq!(save(&mut a, &[1]), save(&mut b, &[1]));
+    let long = a.walks.as_ref().unwrap().long_days().to_vec();
     let w = a.walks.as_mut().unwrap().take();
     let alive = a.w.bodies.iter().filter(|x| x.alive).count() as u64;
     println!("a day: {}", w.line());
     assert_eq!(w.person_days, alive, "{w:?}");
     assert!(w.mean > 0.0 && w.p50 <= w.p90 && w.p90 <= w.p99 && w.p99 <= w.max && w.walks > 0, "{w:?}");
     assert!(w.water <= w.walks && w.water_m <= w.walks_m, "{w:?}");
+    // By group: adults, children and wanderers make up all; long days are only those of 30 km or more.
+    assert_eq!(w.adult.person_days + w.child.person_days + w.wanderer.person_days, w.person_days, "{w:?}");
+    assert!(w.adult.person_days > 0 && w.adult.p99 <= w.max, "{w:?}");
+    assert_eq!(w.long_days as usize, long.len());
+    assert!(long.iter().all(|x| x.m >= fv_mind_lab::wild::walks::LONG_M && x.m <= w.max), "{long:?}");
     // A new stretch starts empty.
     let none = a.walks.as_mut().unwrap().take();
     assert_eq!(none.person_days, 0);

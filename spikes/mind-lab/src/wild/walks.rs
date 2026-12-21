@@ -14,9 +14,36 @@
 //! it moves for changes. **A walk to water** is one for a drink or to a water place (lake, stream,
 //! spring, well, water store), or one that ends in drinking (a drink in its last moving tick or
 //! the tick after).
+//!
+//! **Who walked** (the 20-year confirmation's follow-up): each closed person-day is also counted in
+//! its group, adults (villagers of `ADULT_D` and over, the people the walking budget is for),
+//! children (villagers under it) and wanderers, and a person-day of `LONG_M` or more is kept with
+//! the walker's id, age, job and village (`LongDay`, `long-walks.csv`). Still a measure only.
 
+use super::bridge::{JOB_CARRIER, JOB_CHILD, JOB_FIRE, JOB_HUNTER, JOB_NONE, JOB_WOOD};
 use super::sense::Outcome;
 use super::world::{WalkTick, World, DAY_S, START};
+
+/// A person-day this long or longer (m) is kept whole (`LongDay`): the adult budget's ~30 km.
+pub const LONG_M: u32 = 30_000;
+
+/// A job's name, as the files write it.
+pub fn job_name(job: u8) -> &'static str {
+    match job { JOB_NONE => "none", JOB_HUNTER => "hunter", JOB_WOOD => "wood", JOB_FIRE => "fire", JOB_CARRIER => "carrier", JOB_CHILD => "child", _ => "other" }
+}
+
+/// Whose person-day: an adult villager, a child villager, a wanderer (`WalkSum`'s groups).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group { Adult, Child, Wanderer }
+
+/// One person-day of `LONG_M` or more: the run day, the person (`Ext3::uid`, and its slot), age
+/// (days) and job at the day's end, home village (a wanderer's is where it was founded), metres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LongDay { pub day: u32, pub uid: u32, pub slot: u32, pub age_d: i32, pub job: u8, pub village: u8, pub wanderer: bool, pub m: u32 }
+impl LongDay {
+    pub const CSV_HEAD: &'static str = "day,uid,slot,age_d,age_y,job,village,wanderer,m";
+    pub fn csv(&self) -> String { format!("{},{},{},{},{},{},{},{},{}", self.day, self.uid, self.slot, self.age_d, self.age_d.div_euclid(365), job_name(self.job), self.village, self.wanderer as u8, self.m) }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Seg { m: i64, key: u64, water: bool, drank: bool }
@@ -30,23 +57,49 @@ pub struct Walks {
     today: Vec<i64>,
     seg: Vec<Seg>,
     days: Vec<u32>,
+    /// The same person-days by group (`Group`: adults, children, wanderers).
+    by: [Vec<u32>; 3],
+    long: Vec<LongDay>,
     walks: u64, walks_m: i64, water: u64, water_m: i64,
 }
-impl Default for Walks { fn default() -> Walks { Walks { day: u32::MAX, today: vec![], seg: vec![], days: vec![], walks: 0, walks_m: 0, water: 0, water_m: 0 } } }
+impl Default for Walks { fn default() -> Walks { Walks { day: u32::MAX, today: vec![], seg: vec![], days: vec![], by: [vec![], vec![], vec![]], long: vec![], walks: 0, walks_m: 0, water: 0, water_m: 0 } } }
+
+/// A group's person-days and their metres (mean, and nearest-rank median, 90th and 99th
+/// percentiles, the most).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spread { pub person_days: u64, pub mean: f64, pub p50: u32, pub p90: u32, pub p99: u32, pub max: u32 }
+impl Spread {
+    fn of(days: &[u32]) -> Spread {
+        let mut v = days.to_vec();
+        v.sort_unstable();
+        let n = v.len();
+        let rank = |p: u64| if n == 0 { 0 } else { v[((p as usize * n).div_ceil(100)).clamp(1, n) - 1] };
+        Spread { person_days: n as u64, mean: if n == 0 { 0.0 } else { v.iter().map(|&x| x as f64).sum::<f64>() / n as f64 }, p50: rank(50), p90: rank(90), p99: rank(99), max: v.last().copied().unwrap_or(0) }
+    }
+}
 
 /// A stretch's summary (`Walks::summary`): person-days and their metres (mean, and nearest-rank
-/// median, 90th and 99th percentiles), walks, and walks to water (how many, metres).
+/// median, 90th and 99th percentiles), walks, and walks to water (how many, metres); then the
+/// person-days of adults, children and wanderers apart (`Spread`), and how many were `LONG_M` or more.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct WalkSum { pub person_days: u64, pub mean: f64, pub p50: u32, pub p90: u32, pub p99: u32, pub max: u32, pub walks: u64, pub walks_m: i64, pub water: u64, pub water_m: i64 }
+pub struct WalkSum { pub person_days: u64, pub mean: f64, pub p50: u32, pub p90: u32, pub p99: u32, pub max: u32, pub walks: u64, pub walks_m: i64, pub water: u64, pub water_m: i64,
+    pub adult: Spread, pub child: Spread, pub wanderer: Spread, pub long_days: u64 }
 impl WalkSum {
-    pub const CSV_HEAD: &'static str = "person_days,mean_m,median_m,p90_m,p99_m,max_m,walks,walks_km,water_walks,water_km";
-    pub fn csv(&self) -> String { format!("{},{:.0},{},{},{},{},{},{:.1},{},{:.1}", self.person_days, self.mean, self.p50, self.p90, self.p99, self.max, self.walks, self.walks_m as f64 / 1e3, self.water, self.water_m as f64 / 1e3) }
+    /// The columns, the first ten as the counter first wrote them (later ones only added after).
+    pub const CSV_HEAD: &'static str = "person_days,mean_m,median_m,p90_m,p99_m,max_m,walks,walks_km,water_walks,water_km,adult_person_days,adult_mean_m,adult_median_m,adult_p90_m,adult_p99_m,adult_max_m,child_person_days,child_median_m,child_p90_m,child_p99_m,wanderer_person_days,wanderer_median_m,wanderer_p90_m,wanderer_p99_m,long_days";
+    pub fn csv(&self) -> String {
+        let (a, c, w) = (&self.adult, &self.child, &self.wanderer);
+        format!("{},{:.0},{},{},{},{},{},{:.1},{},{:.1},{},{:.0},{},{},{},{},{},{},{},{},{},{},{},{},{}", self.person_days, self.mean, self.p50, self.p90, self.p99, self.max, self.walks, self.walks_m as f64 / 1e3, self.water, self.water_m as f64 / 1e3,
+            a.person_days, a.mean, a.p50, a.p90, a.p99, a.max, c.person_days, c.p50, c.p90, c.p99, w.person_days, w.p50, w.p90, w.p99, self.long_days)
+    }
     pub fn line(&self) -> String {
-        format!("person-days {} walked m a person-day: mean {:.0} median {} p90 {} p99 {} max {}; walks {} ({:.1} km); to water {} ({:.1} km, mean {:.0} m)", self.person_days, self.mean, self.p50, self.p90, self.p99, self.max,
-            self.walks, self.walks_m as f64 / 1e3, self.water, self.water_m as f64 / 1e3, if self.water > 0 { self.water_m as f64 / self.water as f64 } else { 0.0 })
+        format!("person-days {} walked m a person-day: mean {:.0} median {} p90 {} p99 {} max {}; walks {} ({:.1} km); to water {} ({:.1} km, mean {:.0} m); adults {} median {} p90 {} p99 {}; {} days of {} km or more", self.person_days, self.mean, self.p50, self.p90, self.p99, self.max,
+            self.walks, self.walks_m as f64 / 1e3, self.water, self.water_m as f64 / 1e3, if self.water > 0 { self.water_m as f64 / self.water as f64 } else { 0.0 },
+            self.adult.person_days, self.adult.p50, self.adult.p90, self.adult.p99, self.long_days, LONG_M / 1000)
     }
     pub fn json(&self) -> String {
-        format!("{{\"person_days\": {}, \"mean_m\": {:.0}, \"median_m\": {}, \"p90_m\": {}, \"p99_m\": {}, \"walks_to_water\": {}, \"water_km\": {:.1}}}", self.person_days, self.mean, self.p50, self.p90, self.p99, self.water, self.water_m as f64 / 1e3)
+        format!("{{\"person_days\": {}, \"mean_m\": {:.0}, \"median_m\": {}, \"p90_m\": {}, \"p99_m\": {}, \"walks_to_water\": {}, \"water_km\": {:.1}, \"adult_person_days\": {}, \"adult_median_m\": {}, \"adult_p90_m\": {}, \"adult_p99_m\": {}, \"long_days\": {}}}",
+            self.person_days, self.mean, self.p50, self.p90, self.p99, self.water, self.water_m as f64 / 1e3, self.adult.person_days, self.adult.p50, self.adult.p90, self.adult.p99, self.long_days)
     }
 }
 
@@ -58,8 +111,8 @@ impl Walks {
         if s.water || s.drank { self.water += 1; self.water_m += s.m; }
     }
     /// After a world tick: its walking (`World::walk_log`) into the counts, and a run day that
-    /// has ended closed for every living body.
-    pub fn tick(&mut self, w: &World) {
+    /// has ended closed for every living body (`job`: a slot's job, read only then).
+    pub fn tick(&mut self, w: &World, job: impl Fn(usize) -> u8) {
         let Some(log) = w.walk_log.as_ref() else { return };
         let n = w.bodies.len();
         if self.today.len() < n { self.today.resize(n, 0); self.seg.resize(n, Seg::default()); }
@@ -83,7 +136,15 @@ impl Walks {
         let now = day(w.t);
         if now != self.day {
             for (i, b) in w.bodies.iter().enumerate() {
-                if b.alive { self.days.push(self.today[i].clamp(0, u32::MAX as i64) as u32); }
+                if b.alive {
+                    let m = self.today[i].clamp(0, u32::MAX as i64) as u32;
+                    self.days.push(m);
+                    let g = if b.wanderer { Group::Wanderer } else if w.adult(i) { Group::Adult } else { Group::Child };
+                    self.by[g as usize].push(m);
+                    if m >= LONG_M {
+                        self.long.push(LongDay { day: self.day, uid: w.ext3.uid.get(i).copied().unwrap_or(i as u32), slot: i as u32, age_d: w.age(i), job: job(i), village: b.village, wanderer: b.wanderer, m });
+                    }
+                }
                 self.today[i] = 0;
             }
             self.day = now;
@@ -91,17 +152,17 @@ impl Walks {
     }
     /// The person-days and walks since the last `take` (or the start).
     pub fn summary(&self) -> WalkSum {
-        let mut v = self.days.clone();
-        v.sort_unstable();
-        let n = v.len();
-        let rank = |p: u64| if n == 0 { 0 } else { v[((p as usize * n).div_ceil(100)).clamp(1, n) - 1] };
-        WalkSum { person_days: n as u64, mean: if n == 0 { 0.0 } else { v.iter().map(|&x| x as f64).sum::<f64>() / n as f64 }, p50: rank(50), p90: rank(90), p99: rank(99), max: v.last().copied().unwrap_or(0),
-            walks: self.walks, walks_m: self.walks_m, water: self.water, water_m: self.water_m }
+        let all = Spread::of(&self.days);
+        WalkSum { person_days: all.person_days, mean: all.mean, p50: all.p50, p90: all.p90, p99: all.p99, max: all.max,
+            walks: self.walks, walks_m: self.walks_m, water: self.water, water_m: self.water_m,
+            adult: Spread::of(&self.by[Group::Adult as usize]), child: Spread::of(&self.by[Group::Child as usize]), wanderer: Spread::of(&self.by[Group::Wanderer as usize]), long_days: self.long.len() as u64 }
     }
+    /// The person-days of `LONG_M` or more since the last `take`.
+    pub fn long_days(&self) -> &[LongDay] { &self.long }
     /// `summary`, then start a new stretch (walks under way and today's metres carry on).
     pub fn take(&mut self) -> WalkSum {
         let s = self.summary();
-        self.days.clear(); self.walks = 0; self.walks_m = 0; self.water = 0; self.water_m = 0;
+        self.days.clear(); for v in &mut self.by { v.clear(); } self.long.clear(); self.walks = 0; self.walks_m = 0; self.water = 0; self.water_m = 0;
         s
     }
 }

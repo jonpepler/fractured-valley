@@ -270,8 +270,13 @@ cargo run --release --example wild_months -- RUN_DIR                          # 
 (alive, wall and process CPU seconds, threads, memory, checkpoint size), and, unless `nostudy`,
 one to `walks.csv`: metres walked a person-day since the last checkpoint (mean, median, 90th and
 99th percentiles) and walks to water (`wild::walks`, a measure held by the run like `Sim::study`:
-never hashed, never in a checkpoint, counted afresh from the one a run resumes from). `status.json`
-shows the same so far (`walked`), and `wild_gen` prints it as a monthly table.
+never hashed, never in a checkpoint, counted afresh from the one a run resumes from). After the
+first ten columns come the same figures for adults (villagers 12 and over, whom the ~30 km budget
+is for), children and wanderers apart, and the count of person-days of 30 km or more; each such
+day is also a line in `long-walks.csv` (run day, id, slot, age in days and years, job, village,
+wanderer, metres). Columns are only added: a `walks.csv` begun by an older build keeps its header
+and its lines keep its columns. `status.json` shows the same so far (`walked`, adults' median,
+p90 and p99 included), and `wild_gen` prints it as a monthly table.
 
 **The walking fix** (`research/mind-lab/walking-fix.md` in the store). Four more parts, each off by
 default and hashed only when on; earlier modes, pins and checkpoints are unchanged:

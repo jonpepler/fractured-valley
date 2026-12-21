@@ -926,7 +926,7 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         if self.setup.sw.births { self.people_rules(); }
         let t3 = std::time::Instant::now();
         self.take_studies();
-        if let Some(wk) = self.walks.as_mut() { let t = std::time::Instant::now(); wk.tick(&self.w); self.cost.walks += t.elapsed().as_nanos() as u64; }
+        if let Some(wk) = self.walks.as_mut() { let t = std::time::Instant::now(); let folk = &self.folk; wk.tick(&self.w, |i| folk.get(i).map_or(bridge::JOB_NONE, |v| v.mental.ext.job)); self.cost.walks += t.elapsed().as_nanos() as u64; }
         self.measure(&fs);
         if self.setup.sw.hstats { self.hunger_stats(); }
         if self.setup.uses16() { self.evening_stats(); }

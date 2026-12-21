@@ -1,8 +1,10 @@
 //! `long_run` for the stand-in world (`long_run --world wild`): a run in its own directory, a
 //! checkpoint every in-game month (`ck-DDDDDD.bin`), resumed from the latest one that loads, and a
 //! small `status.json`; unless `nostudy`, `walks.csv` too (the distance walked a person-day, a
-//! line a checkpoint). The same rules as `long::harness` (kill-safe writes, refused checkpoints
-//! named, a directory holding another run refused).
+//! line a checkpoint, all people and then adults, children and wanderers apart) and
+//! `long-walks.csv` (each person-day of 30 km or more: who, age, job, village). The same rules as
+//! `long::harness` (kill-safe writes, refused checkpoints named, a directory holding another run
+//! refused).
 
 use super::save::load_owned;
 use super::sim::{Sim, Spec};
@@ -105,11 +107,20 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
             if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) { use std::io::Write; let _ = f.write_all(line.as_bytes()); }
             // (`walks.csv`: the distance walked a person-day, and walks to water, since the last
             // checkpoint, when counted; a measure, never read back.)
+            // Columns are only ever added: a file begun by an older build keeps its header, and
+            // its lines keep its columns. (`long-walks.csv`: each person-day of `LONG_M` or more.)
             if let Some(w) = s.walks.as_mut() {
+                use std::io::Write;
+                let path = o.dir.join("long-walks.csv");
+                let head = if path.exists() { String::new() } else { format!("{}\n", super::walks::LongDay::CSV_HEAD) };
+                let lines: String = w.long_days().iter().map(|x| format!("{}\n", x.csv())).collect();
+                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) { let _ = f.write_all(format!("{head}{lines}").as_bytes()); }
                 let path = o.dir.join("walks.csv");
-                let head = if path.exists() { String::new() } else { format!("day,from_day,{}\n", super::walks::WalkSum::CSV_HEAD) };
-                let line = format!("{head}{day},{},{}\n", month0.2, w.take().csv());
-                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) { use std::io::Write; let _ = f.write_all(line.as_bytes()); }
+                let cols = fs::read_to_string(&path).ok().and_then(|t| t.lines().next().map(|h| h.split(',').count()));
+                let head = if cols.is_some() { String::new() } else { format!("day,from_day,{}\n", super::walks::WalkSum::CSV_HEAD) };
+                let row = format!("{day},{},{}", month0.2, w.take().csv());
+                let row = match cols { Some(n) => row.split(',').take(n).collect::<Vec<_>>().join(","), None => row };
+                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) { let _ = f.write_all(format!("{head}{row}\n").as_bytes()); }
             }
             month0 = (l.meals, l.drinks, day);
         } else { status(&s, day, last_ck, month0); }
