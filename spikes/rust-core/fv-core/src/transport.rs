@@ -340,11 +340,31 @@ pub fn sides(world: &World) -> Vec<Side> {
 /// One per million: a face's gas flows at full strength.
 pub const FULL: i64 = 1_000_000;
 
-/// Scales a face's gas flow (and the heat it carries) by `ppm` per million.
+/// Scales a face's whole flux by `ppm` per million: its gas, the heat its
+/// gas carries (latent heat first: the scaled vapour's exactly, then the
+/// sensible heat), its conduction and its flame contact. Every part rounds
+/// toward 0, so no part grows or changes sign: a face never takes more of a
+/// cell's sensible heat than `ppm` of what it would have.
 pub fn scale_gas(f: &mut Flux, ppm: i64) {
     if ppm >= FULL { return }
+    let vap = Gas::Vapour as usize;
+    let sensible = f.carried.0 - (f.gas[vap] * LATENT_HEAT_VAPOUR).0;
     for k in 0..GASES { f.gas[k] = Mass(mul_div(f.gas[k].0, ppm, FULL) as i64) }
-    f.carried = Energy(mul_div(f.carried.0, ppm, FULL) as i64);
+    f.carried = Energy(mul_div(sensible, ppm, FULL) as i64 + (f.gas[vap] * LATENT_HEAT_VAPOUR).0);
+    f.energy = Energy(mul_div(f.energy.0, ppm, FULL) as i64);
+    f.flame = Energy(mul_div(f.flame.0, ppm, FULL) as i64);
+}
+
+/// The sensible heat (gas energy less its vapour's latent heat) a face's
+/// flux takes from the gas of the cell on its `sign` side (`sign` as in
+/// [`apply`]): the heat its gas carries less that gas's latent heat, its
+/// conduction where that goes to the cell's gas (a permeable, dry cell),
+/// and its flame contact where the cell is the giver; each counted where
+/// it leaves.
+pub fn sensible_out(f: &Flux, me: &Side, sign: i64) -> i64 {
+    let carry = -sign * (f.carried.0 - (f.gas[Gas::Vapour as usize] * LATENT_HEAT_VAPOUR).0);
+    let conducted = if !me.wet && me.permeable { (-sign * f.energy.0).max(0) } else { 0 };
+    carry.max(0) + conducted + (-sign * f.flame.0).max(0)
 }
 
 /// Every face's raw flux (before the limiter), each worked out once and read
@@ -454,16 +474,19 @@ impl Faces {
 /// every thread and peer gets the same numbers; a face then flows at the
 /// smaller of its two cells' factors, so both sides still agree exactly.
 /// Almost every cell gets the full factor and is untouched.
-pub fn gas_limits(w: &World, faces: &Faces) -> Vec<i64> {
-    w.map_cells(|x, y, z, i| gas_limit(w, faces, i, x, y, z))
+pub fn gas_limits(w: &World, faces: &Faces, sides: &[Side]) -> Vec<i64> {
+    w.map_cells(|x, y, z, i| gas_limit(w, faces, sides, i, x, y, z))
 }
 
-/// [`gas_limits`] of one cell, `i` at (x, y, z).
-pub fn gas_limit(w: &World, faces: &Faces, i: usize, x: usize, y: usize, z: usize) -> i64 {
+/// [`gas_limits`] of one cell, `i` at (x, y, z): the scale of its faces
+/// that keeps each gas, and its gas's sensible heat, within what it may give.
+pub fn gas_limit(w: &World, faces: &Faces, sides: &[Side], i: usize, x: usize, y: usize, z: usize) -> i64 {
     let mut leaving = [0i64; GASES];
+    let mut heat = 0i64;
     for axis in 0..3 { for dir in [-1i64, 1] {
         if let Some((f, _)) = faces.get(w, i, x, y, z, axis, dir) {
             for k in 0..GASES { let change = f.gas[k].0 * -dir; if change < 0 { leaving[k] -= change } }
+            heat += sensible_out(&f, &sides[i], -dir);
         }
     }}
     let c = &w.cells[i];
@@ -473,6 +496,10 @@ pub fn gas_limit(w: &World, faces: &Faces, i: usize, x: usize, y: usize, z: usiz
         let can = c.gas[k].0.max(0) * 7 / 8;
         if leaving[k] > can { ppm = ppm.min(mul_div(can, FULL, leaving[k]) as i64) }
     }
+    // Its sensible heat: five eighths of it (an eighth back, and a quarter
+    // for its fuel's warming in the same phase, `diffuse_brick`).
+    let can = (c.energy.0 - c.latent().0).max(0) * 5 / 8;
+    if heat > can { ppm = ppm.min(mul_div(can, FULL, heat) as i64) }
     ppm
 }
 
@@ -505,7 +532,7 @@ pub fn prepare(world: &World, vel: &dyn FaceVelocity) -> Prepared {
     let outside = side(&world.outside_air, &world.subs, world.ambient);
     let vel = CellVelocity::new(world, vel);
     let faces = Faces::new(world, &sides, &outside, &vel);
-    let limits = gas_limits(world, &faces);
+    let limits = gas_limits(world, &faces, &sides);
     Prepared { sides, faces, limits }
 }
 

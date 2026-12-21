@@ -213,7 +213,7 @@ impl GpuDiffusion {
         let all = [&params, &cells, &sides, &vel, &faces, &lim, &out, &edge];
         let names = ["faces_main", "limits_main", "brick_main", "tally_main"];
         // Which bindings each entry point uses (the default layout has only those).
-        let uses: [&[u32]; 4] = [&[0, 1, 2, 3, 4], &[0, 1, 4, 5], &[0, 1, 2, 4, 5, 6, 7], &[0, 7]];
+        let uses: [&[u32]; 4] = [&[0, 1, 2, 3, 4], &[0, 1, 2, 4, 5], &[0, 1, 2, 4, 5, 6, 7], &[0, 7]];
         let pipelines = names.map(|e| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(e), layout: None, module: &module, entry_point: Some(e), compilation_options: Default::default(), cache: None,
         }));

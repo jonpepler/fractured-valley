@@ -1025,6 +1025,9 @@ pub struct Levels {
     pub edge_tally: Tally,
     /// Per brick: a command reached it while coarse.
     pub touched: Vec<bool>,
+    /// Why each brick was wanted at 10 cm at the last regrid (`WHY_*` bits,
+    /// by brick key, sorted): a diagnostic only, never read by the step.
+    pub why: Vec<([i32; 3], u8)>,
     // Derived within a coarse step.
     edges: Vec<Edge>,
     ghosts_of: Vec<u32>,
@@ -1066,6 +1069,9 @@ pub struct Levels {
     /// A generated world: heat this tick that coarse air without room
     /// couldn't take, booked to the climate store at the tick's end.
     pub to_climate: i128,
+    /// Diagnostics, never read by the step: the coarse faces moved so far,
+    /// and those the limiter scaled.
+    pub limiter_counts: [u64; 2],
     /// What small sources' columns have handed to the climate store this
     /// tick, by top coarse cell ([`SMALL_RISE`]); empty between ticks.
     rose: Vec<(usize, i64)>,
@@ -1099,6 +1105,17 @@ const KEPT_H: i64 = 10 * FACE_MM2;
 /// Each field's budget for the fine level's pulls over a coarse step, and
 /// what the coarse faces may take, of 16ths of the old content.
 const EDGE_SHARE_16: i64 = 7;
+
+/// Why a brick was wanted at 10 cm (`Levels::why`): flames, burning fuel or
+/// fuel gas; a spread of temperature (or fuel warming up); a spread of soot;
+/// within the buffer of a tagged brick; kept by the hysteresis; other
+/// (edited, pinned, fallen ground).
+pub const WHY_FLAME: u8 = 1;
+pub const WHY_HEAT: u8 = 2;
+pub const WHY_SMOKE: u8 = 4;
+pub const WHY_BUFFER: u8 = 8;
+pub const WHY_KEPT: u8 = 16;
+pub const WHY_OTHER: u8 = 32;
 
 /// The coarse limiter's slot for a cell's sensible heat (after the gases).
 const SENSIBLE: usize = GASES;
@@ -1138,10 +1155,10 @@ impl Levels {
         let bricks = nb[0] * nb[1] * nb[2];
         assert_eq!(coarse.len(), bricks);
         let mut lv = Levels {
-            slots: Slots::dense(nb), gen: None, to_climate: 0, rose: Vec::new(),
+            slots: Slots::dense(nb), gen: None, to_climate: 0, limiter_counts: [0; 2], rose: Vec::new(),
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: coarse.to_vec(), age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
-            edge_tally: Tally::default(), touched: vec![false; bricks], edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
+            edge_tally: Tally::default(), touched: vec![false; bricks], why: Vec::new(), edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
             saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None, dense_windows: dense_windows_asked(),
             geo: Vec::new(), windows: vec![[[0; 3], [nb[0] as i32 - 1, nb[1] as i32 - 1, nb[2] as i32 - 1]]], hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
         };
@@ -1160,10 +1177,10 @@ impl Levels {
         let n = nc[0] * nc[1] * nc[2];
         let bricks = nb[0] * nb[1] * nb[2];
         Levels {
-            slots: Slots::dense(nb), gen: None, to_climate: 0, rose: Vec::new(),
+            slots: Slots::dense(nb), gen: None, to_climate: 0, limiter_counts: [0; 2], rose: Vec::new(),
             p, nc, nb, coarse: vec![[0; NF]; n], is_coarse: vec![false; bricks], age: vec![u32::MAX / 2; bricks], last_t: vec![0; n],
             flow: CoarseFlow::new(nc), sub: 0, steps: 0, register: vec![[0; NF]; n], pulled: vec![[0; GASES]; n], dc: vec![[0; NF]; n],
-            edge_tally: Tally::default(), touched: vec![false; bricks], edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
+            edge_tally: Tally::default(), touched: vec![false; bricks], why: Vec::new(), edges: Vec::new(), ghosts_of: vec![0; n], beside: vec![false; n],
             saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None, dense_windows: dense_windows_asked(),
             geo: vec![Geo::default(); n], windows: vec![[[0; 3], [nb[0] as i32 - 1, nb[1] as i32 - 1, nb[2] as i32 - 1]]], hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
         }
@@ -1765,13 +1782,14 @@ impl Levels {
     fn coarse_fluxes(&mut self, w: &World, sides: &[CSide], bg_sides: &[CSide], masks: &[u64], faces16: &[[i64; 6]], gas16: &[[i64; 6]]) {
         let mut dc = core::mem::take(&mut self.dc);
         let mut edge_tally = core::mem::take(&mut self.edge_tally);
-        self.coarse_fluxes_into(w, sides, bg_sides, masks, faces16, gas16, &mut dc, &mut edge_tally);
+        let counts = self.coarse_fluxes_into(w, sides, bg_sides, masks, faces16, gas16, &mut dc, &mut edge_tally);
+        for i in 0..2 { self.limiter_counts[i] += counts[i] }
         self.dc = dc;
         self.edge_tally = edge_tally;
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn coarse_fluxes_into(&self, w: &World, sides: &[CSide], bg_sides: &[CSide], masks: &[u64], faces16: &[[i64; 6]], gas16: &[[i64; 6]], dc: &mut [Fields], edge_tally: &mut Tally) {
+    fn coarse_fluxes_into(&self, w: &World, sides: &[CSide], bg_sides: &[CSide], masks: &[u64], faces16: &[[i64; 6]], gas16: &[[i64; 6]], dc: &mut [Fields], edge_tally: &mut Tally) -> [u64; 2] {
         let n = self.coarse.len();
         let nc = self.nc;
         let amb = w.ambient;
@@ -1901,6 +1919,7 @@ impl Levels {
             let carry = side * (f.carried.0 - (f.gas[Gas::Vapour as usize] * LATENT_HEAT_VAPOUR).0);
             carry.max(0) + (side * f.energy.0).max(0)
         };
+        let mut counts = [0u64; 2];
         let mut limit = |faces: Vec<(usize, usize, Flux)>, can: &dyn Fn(usize, usize) -> i64, state: Option<&mut Vec<Fields>>| -> Vec<[i64; SENSIBLE + 1]> {
             let mut leaving = vec![[0i64; SENSIBLE + 1]; n];
             for (lo, hi, f) in &faces {
@@ -1929,7 +1948,10 @@ impl Levels {
                 let ph = heat(lo, 1).min(heat(hi, -1));
                 let gas = |c: usize| if c != usize::MAX { ppm[c].0 } else { FULL };
                 let p = gas(lo).min(gas(hi)).min(ph);
-                scale_face(&mut f, p, ph);
+                // One scale for the whole face, its conduction too.
+                scale_face(&mut f, p, p);
+                counts[0] += 1;
+                if p < FULL { counts[1] += 1 }
                 if lo != usize::MAX { gone[lo][SENSIBLE] += sensible_out(&f, 1) }
                 if hi != usize::MAX { gone[hi][SENSIBLE] += sensible_out(&f, -1) }
                 let e = f.energy.0 + f.carried.0;
@@ -1974,6 +1996,8 @@ impl Levels {
                 for c in 0..n { for k in 0..=SENSIBLE { left[c][k] = (left[c][k] - gone[c][k]).max(0) } }
             }
         }
+        drop(limit);
+        counts
     }
 
     /// Writes each coarse brick's ghost cells: the kept solids, with the
@@ -2033,6 +2057,13 @@ impl Levels {
         now(ENERGY) + add < (Mass(now(Gas::Vapour as usize).max(0)) * LATENT_HEAT_VAPOUR).0
     }
 
+    /// Coarse cell `c`'s gas's sensible heat as its coarse step will leave
+    /// it so far (its change and register so far in), not below 0.
+    fn live_sensible(&self, c: usize) -> i64 {
+        let now = |f: usize| self.coarse[c][f] + self.dc[c][f] + self.register[c][f];
+        (now(ENERGY) - (Mass(now(Gas::Vapour as usize).max(0)) * LATENT_HEAT_VAPOUR).0).max(0)
+    }
+
     /// Each gas's budget left for pulls from coarse cell `c`, per ghost cell.
     fn allowance(&self, c: usize) -> [i64; GASES] {
         let g = self.ghosts_of[c].max(1) as i64;
@@ -2076,18 +2107,29 @@ impl Levels {
                 redo.insert((e.fine as usize, fxyz));
                 redo.insert((e.ghost as usize, gxyz));
             }
-            for (i, q) in redo { p.limits[i] = transport::gas_limit(w, &p.faces, i, q[0], q[1], q[2]) }
-            // Tighten each ghost's limiter to what its coarse cell has left.
-            let mut gross: std::collections::BTreeMap<u32, ([i64; GASES], u32)> = Default::default();
+            for (i, q) in redo { p.limits[i] = transport::gas_limit(w, &p.faces, &p.sides, i, q[0], q[1], q[2]) }
+            // Tighten each ghost's limiter to what its coarse cell has left:
+            // each gas's edge budget, and its sensible heat (half of what it
+            // holds now, its coarse step's change and register so far in,
+            // shared by its ghosts: drawn tick by tick, never all of it).
+            let mut gross: std::collections::BTreeMap<u32, ([i64; GASES], i64, u32)> = Default::default();
             for e in &self.edges {
                 let Some((f, _)) = p.faces.get(w, e.fine as usize, e.x as usize, e.y as usize, e.z as usize, e.axis as usize, e.dir as i64) else { continue };
-                let g = gross.entry(e.ghost).or_insert(([0; GASES], e.c));
+                let g = gross.entry(e.ghost).or_insert(([0; GASES], 0, e.c));
                 for k in 0..GASES { let ch = f.gas[k].0 * e.dir as i64; if ch < 0 { g.0[k] -= ch } }
+                // As `book` takes it from the coarse air: conduction too where
+                // it lands in the ghost's solid but goes to the coarse air (not
+                // a generated world's, nor an opaque ghost's, which keep it).
+                let gs = &p.sides[e.ghost as usize];
+                let to_air = self.gen.is_none() && !w.cells[e.ghost as usize].opaque(&w.subs) && !(gs.permeable && !gs.wet);
+                g.1 += transport::sensible_out(&f, gs, e.dir as i64) + if to_air { (-(e.dir as i64) * f.energy.0).max(0) } else { 0 };
             }
-            for (ghost, (gr, c)) in gross {
+            for (ghost, (gr, heat, c)) in gross {
                 let allow = self.allowance(c as usize);
                 let mut ppm = FULL;
                 for k in 0..GASES { if gr[k] > allow[k] { ppm = ppm.min(mul_div(allow[k], FULL, gr[k]) as i64) } }
+                let can = self.live_sensible(c as usize) / 2 / self.ghosts_of[c as usize].max(1) as i64;
+                if heat > can { ppm = ppm.min(mul_div(can, FULL, heat) as i64) }
                 let l = &mut p.limits[ghost as usize];
                 *l = (*l).min(ppm);
             }
@@ -2545,6 +2587,7 @@ impl Levels {
         let sides = self.sides(w);
         let reach = crate::chem::flame_reach(w);
         let mut tag = vec![false; nbk];
+        let mut why = vec![0u8; nbk];
         let mut pinned = vec![false; nbk];
         let density = |m: i64, room: i64| if room > 0 { div_i128(m as i128 * 1_000, room as i128) as i64 } else { 0 };
         // The spreads are the air's. On the sparse pool the gas in the pores
@@ -2555,7 +2598,7 @@ impl Levels {
         let open_coarse = if self.p.sparse { CELL_VOLUME_ML * KIDS as i64 / 4 } else { 1 };
         let soot = Gas::Soot as usize;
         for b in self.order(nbk) {
-            if self.touched[b] { tag[b] = true }
+            if self.touched[b] { tag[b] = true; why[b] |= WHY_OTHER }
             if !self.is_coarse[b] {
                 let s = w.index.slot(self.gkey(b)).expect("a refined brick is resident");
                 let cells = &w.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS];
@@ -2571,7 +2614,8 @@ impl Levels {
                     let fuel_gas = density(c.gas[Gas::Fuel as usize].0, room) > t.fuel_gas;
                     if c.lit || c.flame.0 != 0 || (reach[s * BRICK_CELLS + l] > 0 && fuel_gas) || fuel_gas
                         || (fuel_solid && (c.surface_temperature(subs) >= t.hot_solid || c.solid_temperature(subs) >= t.hot_solid)) {
-                        tag[b] = true
+                        tag[b] = true;
+                        why[b] |= WHY_FLAME;
                     }
                     if room >= open_fine {
                         let tg = c.gas_temperature().0;
@@ -2580,7 +2624,9 @@ impl Levels {
                     }
                 }
                 if tmax > tmin && (tmax - tmin > t.t_spread || smax - smin > t.soot_spread) {
-                    tag[b] = true
+                    tag[b] = true;
+                    if tmax - tmin > t.t_spread { why[b] |= WHY_HEAT }
+                    if smax - smin > t.soot_spread { why[b] |= WHY_SMOKE }
                 }
             }
         }
@@ -2613,21 +2659,25 @@ impl Levels {
                         let Some(nn) = self.cidx_opt(q[0] as usize, q[1] as usize, q[2] as usize) else { continue };
                         let o = &sides[nn];
                         if o.room < open_coarse { continue }
-                        if (me.t - o.t).abs() > t.t_spread || (density(self.coarse[c][soot], me.room) - density(self.coarse[nn][soot], o.room)).abs() > t.soot_spread {
-                            tag[b] = true
+                        let heat = (me.t - o.t).abs() > t.t_spread;
+                        let smoke = (density(self.coarse[c][soot], me.room) - density(self.coarse[nn][soot], o.room)).abs() > t.soot_spread;
+                        if heat || smoke {
+                            tag[b] = true;
+                            if heat { why[b] |= WHY_HEAT }
+                            if smoke { why[b] |= WHY_SMOKE }
                         }
                     }
                 }
             }
             if self.is_coarse[b] {
                 if let Some(ts) = solid_t[c] {
-                    if ts - self.last_t[c] > t.rise && ts > ambient + RISE_ABOVE_AMBIENT { tag[b] = true }
+                    if ts - self.last_t[c] > t.rise && ts > ambient + RISE_ABOVE_AMBIENT { tag[b] = true; why[b] |= WHY_HEAT }
                 }
             }
         }
         for c in 0..self.coarse.len() { self.last_t[c] = solid_t[c].unwrap_or(sides[c].t) }
         self.touched.fill(false);
-        if self.p.sparse { for g in self.fallen_ground(w) { tag[g] = true } }
+        if self.p.sparse { for g in self.fallen_ground(w) { tag[g] = true; why[g] |= WHY_OTHER } }
         // Buffer, then the hysteresis.
         let bf = self.p.buffer;
         let mut dil = vec![false; nbk];
@@ -2639,7 +2689,15 @@ impl Levels {
             }}}
         }
         for b in 0..nbk { if dil[b] { self.age[b] = 0 } else { self.age[b] = self.age[b].saturating_add(1) } }
-        (0..nbk).map(|b| pinned[b] || self.age[b] < self.p.keep.max(1)).collect()
+        let want: Vec<bool> = (0..nbk).map(|b| pinned[b] || self.age[b] < self.p.keep.max(1)).collect();
+        for b in 0..nbk {
+            if pinned[b] { why[b] |= WHY_OTHER }
+            if dil[b] && !tag[b] { why[b] |= WHY_BUFFER }
+            if !dil[b] && want[b] { why[b] |= WHY_KEPT }
+        }
+        self.why = (0..nbk).filter(|&b| why[b] != 0).map(|b| (self.gkey(b), why[b])).collect();
+        self.why.sort_unstable();
+        want
     }
 
     /// Regrid now (at a coarse step's end).
@@ -2785,12 +2843,14 @@ impl Levels {
     }
 
     /// The first uncovered coarse cell holding a negative amount, or gas
-    /// with less energy than its vapour's latent heat (below 0 K), now with
-    /// the register so far; or the first found after any coarse step.
+    /// with less energy than its vapour's latent heat (below 0 K), as the
+    /// coarse step will leave it so far (its own change `dc` and the
+    /// register so far, as the reflux sums them); or the first found after
+    /// any coarse step.
     pub fn first_impossible(&self) -> Option<usize> {
         if let Some((_, c)) = self.first_negative { return Some(c) }
         (0..self.coarse.len()).find(|&c| !self.covered(c) && {
-            let now: [i64; NF] = core::array::from_fn(|f| self.coarse[c][f] + self.register[c][f]);
+            let now: [i64; NF] = core::array::from_fn(|f| self.coarse[c][f] + self.dc[c][f] + if self.p.reflux { self.register[c][f] } else { 0 });
             now.iter().any(|&v| v < 0) || now[ENERGY] < (Mass(now[Gas::Vapour as usize]) * LATENT_HEAT_VAPOUR).0
         })
     }
@@ -3673,10 +3733,10 @@ impl Levels {
         let slots = Slots::sparse(nb);
         let flow = CoarseFlow { n: nb, vel: Vec::new(), pressure: Vec::new(), wind: [0, 0], slots: std::sync::Arc::new(slots.clone()), exposure: CoarseExposure::default() };
         let lv = Levels {
-            slots, gen: Some(Box::default()), to_climate: 0, rose: Vec::new(),
+            slots, gen: Some(Box::default()), to_climate: 0, limiter_counts: [0; 2], rose: Vec::new(),
             p, nc, nb, coarse: Vec::new(), is_coarse: Vec::new(), age: Vec::new(), last_t: Vec::new(),
             flow, sub: 0, steps: 0, register: Vec::new(), pulled: Vec::new(), dc: Vec::new(),
-            edge_tally: Tally::default(), touched: Vec::new(), edges: Vec::new(), ghosts_of: Vec::new(), beside: Vec::new(),
+            edge_tally: Tally::default(), touched: Vec::new(), why: Vec::new(), edges: Vec::new(), ghosts_of: Vec::new(), beside: Vec::new(),
             saved: Vec::new(), coarse_list: Vec::new(), fine_cell_steps: 0, coarse_cell_steps: 0, regrids_changed: 0, first_negative: None, dense_windows: dense_windows_asked(),
             geo: Vec::new(), windows: Vec::new(), hold: Vec::new(), refine_soon: Vec::new(), deferred: 0,
         };

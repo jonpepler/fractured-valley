@@ -184,6 +184,8 @@ impl Sandbox {
         Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
+    /// The simulation, to set up a run outside the browser (examples).
+    pub fn sim_mut(&mut self) -> &mut Sim { &mut self.sim }
     /// Mean ms per phase over the last `step` (zeros without `phase-timing`).
     pub fn phase_ms(&self) -> [f64; PHASES] { self.phase_ms }
     /// The valley's bricks, and bricks drawn so far (see [`crate::valley::Valley::fill_counts`]).

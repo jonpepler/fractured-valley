@@ -152,6 +152,8 @@ fn limits_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = xyz(i);
     var leaving: array<I, 7>;
     for (var k = 0u; k < 7u; k++) { leaving[k] = I(0u, 0u); }
+    var heat = I(0u, 0u);
+    let me = side(i);
     for (var axis = 0u; axis < 3u; axis++) {
         for (var d = 0u; d < 2u; d++) {
             let up = d == 1u;
@@ -164,6 +166,7 @@ fn limits_main(@builtin(global_invocation_id) id: vec3<u32>) {
                 let change = select(g, neg_(g), up);
                 if (isneg(change)) { leaving[k] = sub(leaving[k], change); }
             }
+            heat = add(heat, sensible_out(load_flux(fs.x), me.permeable, me.wet, up));
         }
     }
     var ppm = i_(FULL);
@@ -171,15 +174,13 @@ fn limits_main(@builtin(global_invocation_id) id: vec3<u32>) {
         let can = divi(muli(mx(gas(i, k), I(0u, 0u)), 7), 8);
         if (lt(can, leaving[k])) { ppm = mn(ppm, mul_div(can, i_(FULL), leaving[k])); }
     }
+    let can = heat_can(ldc(i * CS + ENERGY), gas(i, C_VAPOUR));
+    if (lt(can, heat)) { ppm = mn(ppm, mul_div(can, i_(FULL), heat)); }
     limits[2u * i] = ppm.x; limits[2u * i + 1u] = ppm.y;
 }
 
 fn limit(i: u32) -> I { return I(limits[2u * i], limits[2u * i + 1u]); }
-fn scale_gas(f: ptr<function, Flux>, ppm: I) {
-    if (!lt(ppm, i_(FULL))) { return; }
-    for (var k = 0u; k < 7u; k++) { (*f).gas[k] = mul_div_1e6((*f).gas[k], ppm); }
-    (*f).carried = mul_div_1e6((*f).carried, ppm);
-}
+fn scale_gas(f: ptr<function, Flux>, ppm: I) { scale_flux(f, ppm); }
 
 // transport::diffuse_brick, one thread per cell: the cell's new gas and
 // energy stores, and what crossed the box's edge through its faces.

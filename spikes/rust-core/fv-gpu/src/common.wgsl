@@ -246,6 +246,33 @@ fn gas_mass(c: u32) -> I { var m = I(0u, 0u); for (var k = 0u; k < 7u; k++) { m 
 
 struct Flux { energy: I, carried: I, gas: array<I, 7>, flame: I, film: bool }
 
+// transport::scale_gas: a face's whole flux by ppm per million, the heat its
+// gas carries latent heat first, every part toward 0.
+fn scale_flux(f: ptr<function, Flux>, ppm: I) {
+    if (!lt(ppm, i_(1000000))) { return; }
+    let sensible = sub((*f).carried, muli((*f).gas[C_VAPOUR], C_LATENT));
+    for (var k = 0u; k < 7u; k++) { (*f).gas[k] = mul_div_1e6((*f).gas[k], ppm); }
+    (*f).carried = add(mul_div_1e6(sensible, ppm), muli((*f).gas[C_VAPOUR], C_LATENT));
+    (*f).energy = mul_div_1e6((*f).energy, ppm);
+    (*f).flame = mul_div_1e6((*f).flame, ppm);
+}
+// transport::sensible_out: the sensible heat a face's flux takes from the
+// gas of one of its cells; `lower`: the cell is the face's lower one (it
+// gives what flows up, sign −1).
+fn sensible_out(f: Flux, permeable: bool, wet: bool, lower: bool) -> I {
+    return sensible_parts_out(sub(f.carried, muli(f.gas[C_VAPOUR], C_LATENT)), f.energy, f.flame, permeable, wet, lower);
+}
+// The same from the face's parts: its carried heat less its vapour's latent
+// heat, its conduction, its flame contact.
+fn sensible_parts_out(carry: I, energy: I, flame: I, permeable: bool, wet: bool, lower: bool) -> I {
+    let z = I(0u, 0u);
+    var out = mx(select(neg_(carry), carry, lower), z);
+    if (!wet && permeable) { out = add(out, mx(select(neg_(energy), energy, lower), z)); }
+    return add(out, mx(select(neg_(flame), flame, lower), z));
+}
+// The sensible heat a cell's faces may take: five eighths of its gas's.
+fn heat_can(energy: I, vapour: I) -> I { return divi(muli(mx(sub(energy, muli(vapour, C_LATENT)), I(0u, 0u)), 5), 8); }
+
 // Energy carried by gas k of mass m at temperature t.
 fn carried(k: u32, m: I, t: I) -> I {
     var e = mul_div_1e6(muli(m, C_GAS_SH[k]), t);

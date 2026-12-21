@@ -44,6 +44,17 @@ fn main() {
     trees.sort_by_key(|t| (t[0] - mid).pow(2) + (t[1] - mid).pow(2));
     let t = trees[0];
     let mut s = Sandbox::generated_in(m as u32, 7, dryness.clamp(-1, 1_000) as i32).unwrap();
+    // `FV_DENSE=1`: the dense reference. Every brick of the box at 10 cm
+    // from the start and never coarsened, so no coarse level and none of
+    // its netting against the background.
+    if std::env::var("FV_DENSE").is_ok_and(|v| v == "1") {
+        let sim = s.sim_mut();
+        let nb = sim.levels.as_ref().unwrap().nb;
+        let all: Vec<[i32; 3]> = (0..nb[2]).flat_map(|z| (0..nb[1]).flat_map(move |y| (0..nb[0]).map(move |x| [x as i32, y as i32, z as i32]))).collect();
+        sim.levels = None;
+        sim.enable_levels_gen(fv_core::levels::Params { regrid_every: 0, ..fv_core::levels::Params::default() }, &all);
+        println!("  dense reference: {} bricks, all at 10 cm", all.len());
+    }
     // On open grass at the tree's level (not down in the river's cut): the
     // first such spot round a circle `up` cells from the trunk, starting
     // upwind (−x) and working round both ways.
@@ -126,6 +137,33 @@ fn main() {
             let field = |k: &str| st.split(&format!("\"{k}\":")).nth(1).map(|v| v.split([',', '}']).next().unwrap_or("").trim_matches('"').to_string()).unwrap_or_default();
             let rss_mb = std::fs::read_to_string("/proc/self/statm").ok().and_then(|v| v.split_whitespace().nth(1).and_then(|p| p.parse::<u64>().ok())).map_or(0, |p| p * 4096 / 1_000_000);
             println!("           world: fine {} coarse {} cells {} active cells {}; resident memory {rss_mb} MB", field("fine"), field("coarse"), field("cells"), field("active_cells"));
+            { let (bn, half, tenth, hot) = thin_blocks(s.sim()); println!("           40 cm blocks resident: {bn}; gas under 50 % of the outside air's density {half}, under 10 % {tenth}; hottest block's gas {hot:.0} K"); }
+            // The refined bricks by why the last regrid wanted them (T1): the
+            // first that applies of flame; heat and soot (a smoke plume); heat
+            // alone; soot alone; another's buffer; the hysteresis; near the
+            // fire only (decision 10.2); other; no record.
+            if let Some(lv) = s.sim().levels.as_ref() {
+                use fv_core::levels::*;
+                let near = lv.near_fire(&s.sim().world);
+                let mut n = [0usize; 9];
+                let mut bits = [0usize; 6];
+                for g in 0..lv.box_bricks() {
+                    if lv.is_coarse[g] { continue }
+                    let why = lv.why.binary_search_by_key(&lv.gkey(g), |e| e.0).map_or(0, |i| lv.why[i].1);
+                    for (i, bit) in [WHY_FLAME, WHY_HEAT, WHY_SMOKE, WHY_BUFFER, WHY_KEPT, WHY_OTHER].iter().enumerate() { if why & bit != 0 { bits[i] += 1 } }
+                    let class = if why & WHY_FLAME != 0 { 0 } else if why & WHY_HEAT != 0 && why & WHY_SMOKE != 0 { 1 } else if why & WHY_HEAT != 0 { 2 }
+                        else if why & WHY_SMOKE != 0 { 3 } else if why & WHY_BUFFER != 0 { 4 } else if why & WHY_KEPT != 0 { 5 } else if near[g] { 6 } else if why != 0 { 7 } else { 8 };
+                    n[class] += 1;
+                }
+                let (cn, half, tenth, least) = emptied(lv);
+                println!("           coarse cells: {cn}; under 50 % of their background's air {half}, under 10 % {tenth}; the emptiest {least:.2} %");
+                let (bands, worst) = off_background(lv, s.sim().world.ambient);
+                println!("           coarse cells off their background (× tolerance): within {}, ≤2× {}, 2–10× {}, >10× {}; worst field of those off (7 gases, energy): {:?}", bands[0], bands[1], bands[2], bands[3], worst);
+                let lc = lv.limiter_counts;
+                println!("           coarse limiter so far: {} faces moved, {} scaled ({:.3} %)", lc[0], lc[1], lc[1] as f64 * 100.0 / lc[0].max(1) as f64);
+                println!("           refined bricks by why: flame {}, heat+soot {}, heat {}, soot {}, buffer {}, kept {}, near fire {}, other {}, no record {} (any flame {}, heat {}, soot {}, buffer {}, kept {}, other {})",
+                    n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], bits[0], bits[1], bits[2], bits[3], bits[4], bits[5]);
+            }
             if cfg!(feature = "phase-timing") || st.contains("\"phases\":{\"") { println!("           ms a tick by phase: {}", st.split("\"phases\":").nth(1).unwrap_or("").trim_end_matches('}')) }
             front.push((secs, far));
             println!("  {secs:6.0} s: {kw:7.1} kW; ground burnt {} cells ({:.1} m²), reaching {far:.1} m ({downwind:.1} m toward the tree); crown cells burnt {crowns}; gaps {} {}; impossible {:?}",
@@ -190,4 +228,73 @@ fn main() {
     // Spread rate: the front's advance over its last half, m/min.
     let (a, b) = (front[front.len() / 2], front[front.len() - 1]);
     if b.0 > a.0 { println!("  spread over the last half: {:.2} m/min ({:.1} m in {:.0} s)", (b.1 - a.1) / (b.0 - a.0) * 60.0, b.1 - a.1, b.0 - a.0) }
+}
+
+/// Coarse cells uncovered, and those holding under 50 % and under 10 % of
+/// their background's air (a generated world), with the emptiest.
+pub fn emptied(lv: &fv_core::levels::Levels) -> (usize, usize, usize, f64) {
+    let Some(g) = lv.gen.as_ref() else { return (0, 0, 0, 0.0) };
+    let gases = fv_core::substance::GASES;
+    let (mut n, mut half, mut tenth, mut least) = (0, 0, 0, f64::MAX);
+    for c in 0..lv.coarse.len() {
+        if lv.covered(c) { continue }
+        let bg: i64 = g.bg[c][..gases].iter().sum();
+        if bg <= 0 { continue }
+        let now: i64 = lv.coarse[c][..gases].iter().sum();
+        let r = now as f64 / bg as f64;
+        n += 1;
+        if r < 0.5 { half += 1 }
+        if r < 0.1 { tenth += 1 }
+        least = least.min(r);
+    }
+    (n, half, tenth, least * 100.0)
+}
+
+/// The resident 40 cm blocks (4³ cells) with gas room, and those whose gas
+/// is under 50 % and under 10 % of the outside air's density, with the
+/// hottest block's gas temperature (K): the same measure on any scheme.
+pub fn thin_blocks(sim: &fv_core::sim::Sim) -> (usize, usize, usize, f64) {
+    let w = &sim.world;
+    let subs = &w.subs;
+    let out = &w.outside_air;
+    let fresh = out.gas_mass().0 as i128 * 1_000_000 / out.gas_volume_ml(subs).max(1) as i128;
+    let (mut n, mut half, mut tenth, mut hottest) = (0, 0, 0, 0i64);
+    for b in 0..w.bricks() {
+        let (ox, oy, oz) = w.brick_origin(b);
+        for q in 0..8 {
+            let (bx, by, bz) = (ox + (q & 1) * 4, oy + (q >> 1 & 1) * 4, oz + (q >> 2) * 4);
+            let (mut mass, mut room, mut e, mut cap, mut lat) = (0i128, 0i128, 0i128, 0i128, 0i128);
+            for z in bz..bz + 4 { for y in by..by + 4 { for x in bx..bx + 4 {
+                let Some(i) = w.try_idx(x, y, z) else { continue };
+                let c = &w.cells[i];
+                mass += c.gas_mass().0 as i128; room += c.gas_volume_ml(subs) as i128;
+                e += c.energy.0 as i128; cap += c.gas_capacity().0 as i128; lat += c.latent().0 as i128;
+            }}}
+            if room < 16_000 { continue }
+            n += 1;
+            let d = mass * 1_000_000 / room;
+            if d * 2 < fresh { half += 1 }
+            if d * 10 < fresh { tenth += 1 }
+            if cap > 0 { hottest = hottest.max(((e - lat) * 1_000_000 / cap) as i64) }
+        }
+    }
+    (n, half, tenth, hottest as f64 / 1_000.0)
+}
+
+/// The uncovered coarse cells by how far off their background they are, as
+/// a multiple of the release tolerance (the worst field): within it, up to
+/// 2×, 2–10×, over 10×; and for those off it, which field is the worst.
+pub fn off_background(lv: &fv_core::levels::Levels, ambient: fv_core::units::Temperature) -> ([usize; 4], [usize; 8]) {
+    let (mut bands, mut worst) = ([0usize; 4], [0usize; 8]);
+    if lv.gen.is_none() { return (bands, worst) }
+    let tol = lv.p.tol;
+    for c in 0..lv.coarse.len() {
+        if lv.covered(c) { continue }
+        let d = lv.deviation(c, ambient);
+        let (mut r, mut f) = (0.0f64, 0);
+        for k in 0..d.len() { let x = if d[k] == i64::MAX { f64::MAX } else { d[k] as f64 / tol[k].max(1) as f64 }; if x > r { r = x; f = k } }
+        bands[if r <= 1.0 { 0 } else if r <= 2.0 { 1 } else if r <= 10.0 { 2 } else { 3 }] += 1;
+        if r > 1.0 { worst[f.min(7)] += 1 }
+    }
+    (bands, worst)
 }

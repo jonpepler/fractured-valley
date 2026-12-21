@@ -18,7 +18,7 @@ fn main() {
     let sides_t = best(&mut || { std::hint::black_box(sides(&w)); });
     let p = prepare(&w, &sim.flow);
     let prep = best(&mut || { std::hint::black_box(prepare(&w, &sim.flow)); });
-    let limits = best(&mut || { std::hint::black_box(gas_limits(&w, &p.faces)); });
+    let limits = best(&mut || { std::hint::black_box(gas_limits(&w, &p.faces, &p.sides)); });
     let whole = best(&mut || { let mut w2 = w.clone(); diffuse(&mut w2, &sim.flow) });
     let clone = best(&mut || { std::hint::black_box(w.clone()); });
     println!("cells {} | flame_reach {reach:.1} | sides (incl. reach) {sides_t:.1} | prepare (sides+vel+faces+limits) {prep:.1} | limits {limits:.1} | whole diffuse {:.1} (clone {clone:.1} removed)", w.cells.len(), whole - clone);

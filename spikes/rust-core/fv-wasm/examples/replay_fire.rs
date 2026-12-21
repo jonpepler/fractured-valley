@@ -9,6 +9,7 @@ fn main() {
     let mut sim = fv_core::checkpoint::import(&bytes);
     // `REPLAY_SPLIT`: the levels' window split setting from here on (0: one window).
     if let Some(v) = std::env::var("REPLAY_SPLIT").ok().and_then(|v| v.parse().ok()) { sim.levels.as_mut().unwrap().p.split = v }
+    { let (cn, half, tenth, least) = emptied(sim.levels.as_ref().unwrap()); println!("as saved, tick {}: coarse cells {cn}; under 50 % of their background's air {half}, under 10 % {tenth}; the emptiest {least:.2} %", sim.world.tick); }
     let fr = fv_core::flow::FR as i64;
     for _ in 0..ticks {
         // `REPLAY_SAVE_AT=tick`: save the simulation there (to `REPLAY_SAVE_FILE`) and stop.
@@ -58,4 +59,24 @@ fn main() {
             println!("  heaviest gas cell {:?}: {} µg, energy {} µJ", [ox + l % 8, oy + l / 8 % 8, oz + l / 64], c.gas_mass().0, c.energy.0);
         }
     }
+}
+
+/// Coarse cells uncovered, and those holding under 50 % and under 10 % of
+/// their background's air (a generated world), with the emptiest.
+pub fn emptied(lv: &fv_core::levels::Levels) -> (usize, usize, usize, f64) {
+    let Some(g) = lv.gen.as_ref() else { return (0, 0, 0, 0.0) };
+    let gases = fv_core::substance::GASES;
+    let (mut n, mut half, mut tenth, mut least) = (0, 0, 0, f64::MAX);
+    for c in 0..lv.coarse.len() {
+        if lv.covered(c) { continue }
+        let bg: i64 = g.bg[c][..gases].iter().sum();
+        if bg <= 0 { continue }
+        let now: i64 = lv.coarse[c][..gases].iter().sum();
+        let r = now as f64 / bg as f64;
+        n += 1;
+        if r < 0.5 { half += 1 }
+        if r < 0.1 { tenth += 1 }
+        least = least.min(r);
+    }
+    (n, half, tenth, least * 100.0)
 }

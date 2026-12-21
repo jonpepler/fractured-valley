@@ -166,6 +166,7 @@ fn stride(axis: u32) -> u32 { return select(select(16u, 4u, axis == 1u), 1u, axi
 
 // ── pass 1: the limiters ─────────────────────────────────────────────────
 var<workgroup> wgas: array<array<vec2<u32>, 7>, 80>;
+var<workgroup> wheat: array<array<vec2<u32>, 3>, 80>;
 var<workgroup> wpresent: array<u32, 80>;
 
 const FULL: i32 = 1000000;
@@ -176,20 +177,24 @@ fn limits_pass(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     let live = w < P.slots * 8u;
     var c = 0u;
     var perm = false;
-    if (live) { c = my_cell(wg, t); perm = side(c).permeable; }
+    var wet = false;
+    if (live) { c = my_cell(wg, t); let me = side(c); perm = me.permeable; wet = me.wet; }
     var leaving: array<I, 7>;
     for (var k = 0u; k < 7u; k++) { leaving[k] = I(0u, 0u); }
+    var heat = I(0u, 0u);
     for (var axis = 0u; axis < 3u; axis++) {
         if (live) {
             let up = step(c, axis, true, perm);
             let f = face(c, up, vplus(c, axis), axis);
             for (var k = 0u; k < 7u; k++) { wgas[t][k] = f.f.gas[k]; }
+            wheat[t][0] = sub(f.f.carried, muli(f.f.gas[C_VAPOUR], C_LATENT)); wheat[t][1] = f.f.energy; wheat[t][2] = f.f.flame;
             wpresent[t] = select(0u, 1u, f.present);
             if (tile_pos(t, axis) == 0u) {
                 let dn = step(c, axis, false, perm);
                 let g = face(dn, c, vminus(c, axis, dn), axis);
                 let s = low_slot(t, axis);
                 for (var k = 0u; k < 7u; k++) { wgas[s][k] = g.f.gas[k]; }
+                wheat[s][0] = sub(g.f.carried, muli(g.f.gas[C_VAPOUR], C_LATENT)); wheat[s][1] = g.f.energy; wheat[s][2] = g.f.flame;
                 wpresent[s] = select(0u, 1u, g.present);
             }
         }
@@ -199,10 +204,12 @@ fn limits_pass(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
             // + face: this cell is the lower one, it sends what flows up.
             if (wpresent[t] != 0u) {
                 for (var k = 0u; k < 7u; k++) { let g = wgas[t][k]; if (gt0(g)) { leaving[k] = add(leaving[k], g); } }
+                heat = add(heat, sensible_parts_out(wheat[t][0], wheat[t][1], wheat[t][2], perm, wet, true));
             }
             // − face: it sends what flows down.
             if (wpresent[dn_s] != 0u) {
                 for (var k = 0u; k < 7u; k++) { let g = wgas[dn_s][k]; if (isneg(g)) { leaving[k] = sub(leaving[k], g); } }
+                heat = add(heat, sensible_parts_out(wheat[dn_s][0], wheat[dn_s][1], wheat[dn_s][2], perm, wet, false));
             }
         }
         workgroupBarrier();
@@ -213,6 +220,8 @@ fn limits_pass(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
         let can = divi(muli(mx(gas(c, k), I(0u, 0u)), 7), 8);
         if (lt(can, leaving[k])) { ppm = mn(ppm, mul_div(can, i_(FULL), leaving[k])); }
     }
+    let can = heat_can(heat_at(P.in_copy, c, 0u), gas(c, C_VAPOUR));
+    if (lt(can, heat)) { ppm = mn(ppm, mul_div(can, i_(FULL), heat)); }
     limits[2u * c] = ppm.x; limits[2u * c + 1u] = ppm.y;
 }
 
@@ -234,11 +243,7 @@ fn take(s: u32) -> Flux {
     return f;
 }
 fn limit(c: u32) -> I { return I(limits[2u * c], limits[2u * c + 1u]); }
-fn scale_gas(f: ptr<function, Flux>, ppm: I) {
-    if (!lt(ppm, i_(FULL))) { return; }
-    for (var k = 0u; k < 7u; k++) { (*f).gas[k] = mul_div_1e6((*f).gas[k], ppm); }
-    (*f).carried = mul_div_1e6((*f).carried, ppm);
-}
+fn scale_gas(f: ptr<function, Flux>, ppm: I) { scale_flux(f, ppm); }
 
 @compute @workgroup_size(64)
 fn apply_pass(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
@@ -394,9 +399,11 @@ fn faces_scratch(@builtin(global_invocation_id) id: vec3<u32>) {
 fn limits_scratch(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cell_of(id);
     if (c >= P.slots * 512u) { return; }
-    let perm = side(c).permeable;
+    let me = side(c);
+    let perm = me.permeable;
     var leaving: array<I, 7>;
     for (var k = 0u; k < 7u; k++) { leaving[k] = I(0u, 0u); }
+    var heat = I(0u, 0u);
     for (var axis = 0u; axis < 3u; axis++) {
         for (var d = 0u; d < 2u; d++) {
             let up = d == 1u;
@@ -407,6 +414,7 @@ fn limits_scratch(@builtin(global_invocation_id) id: vec3<u32>) {
                 if (up && gt0(g)) { leaving[k] = add(leaving[k], g); }
                 if (!up && isneg(g)) { leaving[k] = sub(leaving[k], g); }
             }
+            heat = add(heat, sensible_out(load_face(fs.x), me.permeable, me.wet, up));
         }
     }
     var ppm = i_(FULL);
@@ -414,6 +422,8 @@ fn limits_scratch(@builtin(global_invocation_id) id: vec3<u32>) {
         let can = divi(muli(mx(gas(c, k), I(0u, 0u)), 7), 8);
         if (lt(can, leaving[k])) { ppm = mn(ppm, mul_div(can, i_(FULL), leaving[k])); }
     }
+    let can = heat_can(heat_at(P.in_copy, c, 0u), gas(c, C_VAPOUR));
+    if (lt(can, heat)) { ppm = mn(ppm, mul_div(can, i_(FULL), heat)); }
     limits[2u * c] = ppm.x; limits[2u * c + 1u] = ppm.y;
 }
 
