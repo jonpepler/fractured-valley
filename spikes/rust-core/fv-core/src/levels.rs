@@ -2036,7 +2036,9 @@ impl Levels {
     /// What [`Levels::allowance`] is made of for coarse cell `c`: its gas
     /// the edge may take (`coarse × EDGE_SHARE_16 / 16`, not below 0), what
     /// the edge has pulled from it this coarse step, and its ghosts (at
-    /// least 1). The allowance is `max(share − pulled, 0) / ghosts`.
+    /// least 1). The allowance is `max(min(share − pulled, live / 2), 0) / ghosts`,
+    /// where `live` (the cell's gas now: coarse, step change and register) is
+    /// not among these parts.
     pub fn allowance_parts(&self, c: usize) -> ([i64; GASES], [i64; GASES], i64) {
         (core::array::from_fn(|k| self.coarse[c][k].max(0) * EDGE_SHARE_16 / 16), self.pulled[c], self.ghosts_of[c].max(1) as i64)
     }
@@ -2065,9 +2067,15 @@ impl Levels {
     }
 
     /// Each gas's budget left for pulls from coarse cell `c`, per ghost cell.
+    /// (Also never more, a tick, than half of what the cell holds now, its
+    /// coarse step's change and register so far in: the coarse step can
+    /// have taken air from it before the fine level pulls.)
     fn allowance(&self, c: usize) -> [i64; GASES] {
         let g = self.ghosts_of[c].max(1) as i64;
-        core::array::from_fn(|k| ((self.coarse[c][k].max(0) * EDGE_SHARE_16 / 16 - self.pulled[c][k]).max(0)) / g)
+        core::array::from_fn(|k| {
+            let live = self.coarse[c][k] + self.dc[c][k] + self.register[c][k];
+            ((self.coarse[c][k].max(0) * EDGE_SHARE_16 / 16 - self.pulled[c][k]).min(live / 2)).max(0) / g
+        })
     }
 
     /// Books the ghost side of an edge face's flux: gas to the register,

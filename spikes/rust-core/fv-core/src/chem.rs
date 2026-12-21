@@ -692,7 +692,10 @@ fn react_inner(mut c: Cell, subs: &[Substance], t: &Tables, ambient: Temperature
         c.gas[drops] += dm;
     }
     if c.gas[drops].0 > 0 && c.gas[vap].0 < sat {
-        let dm = Mass(((sat - c.gas[vap].0) / 2).min(c.gas[drops].0));
+        // Evaporating drops take their latent heat from the gas: no more
+        // than its sensible heat pays for (the gas at most down to 0 K).
+        let pays = (c.energy - c.latent()).0.max(0) / (Mass(1) * LATENT_HEAT_VAPOUR).0;
+        let dm = Mass(((sat - c.gas[vap].0) / 2).min(c.gas[drops].0).min(pays));
         c.gas[drops] -= dm;
         c.gas[vap] += dm;
     }

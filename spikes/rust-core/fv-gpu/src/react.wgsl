@@ -435,7 +435,9 @@ fn react_inner(x: ptr<function, C>, s: S, ambient: I, reach: u32, wind: I) {
         (*x).gas[DROPS] = add((*x).gas[DROPS], dm);
     }
     if (gt0((*x).gas[DROPS]) && lt((*x).gas[VAP], sat)) {
-        let dm = mn(divi(sub(sat, (*x).gas[VAP]), 2), (*x).gas[DROPS]);
+        // chem::react_cell: no more than the gas's sensible heat pays for.
+        let pays = divi(mx(sub((*x).energy, latent(*x)), I(0u, 0u)), C_LATENT);
+        let dm = mn(mn(divi(sub(sat, (*x).gas[VAP]), 2), (*x).gas[DROPS]), pays);
         (*x).gas[DROPS] = sub((*x).gas[DROPS], dm);
         (*x).gas[VAP] = add((*x).gas[VAP], dm);
     }
