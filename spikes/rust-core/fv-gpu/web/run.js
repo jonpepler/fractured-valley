@@ -30,7 +30,7 @@ async function main() {
   const read = buf(n * 20 + bricks * 16, U.MAP_READ | U.COPY_DST);
   const all = [B.params, B.cells, B.sides, B.vel, B.faces, B.limits, B.out, B.edge];
   const names = ['faces_main', 'limits_main', 'brick_main', 'tally_main'];
-  const uses = [[0, 1, 2, 3, 4], [0, 1, 4, 5], [0, 1, 2, 4, 5, 6, 7], [0, 7]];
+  const uses = [[0, 1, 2, 3, 4], [0, 1, 2, 4, 5], [0, 1, 2, 4, 5, 6, 7], [0, 7]];
   const threads = [3 * n + nlower, n, n, bricks];
   const pipes = await Promise.all(names.map((e) => device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: e } })));
   const groups = pipes.map((p, k) => device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: uses[k].map((b) => ({ binding: b, resource: { buffer: all[b] } })) }));
