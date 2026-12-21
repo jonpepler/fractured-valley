@@ -399,6 +399,22 @@ so old checkpoints load and replay as before. Curves are fitted offline and bake
 threads, resume and books tests; `tests/wild.rs::vital_fixes_follow_their_fitted_curves_and_real_causes`
 checks the curves and the held heat.
 
+**The thirst fix** (`research/mind-lab/thirst-time-to-harm.md` in the store). One mode part, `harm1`
+(`wild::sim::HARM1`), off by default and hashed only when on (`world::Switches`, `bridge::BridgeCfg`,
+`mind::Config`). Felt thirst used to stop at 1000 about 5 litres short, though the body dies 9 litres
+short, and the needs were compared on that capped scale. Now:
+
+| Where | What |
+|---|---|
+| `World::harm_felt`, `harm_felt_of`, `HARM_H_S`; `BodyState::harm` | the body says how near each lethal limit is (water, energy, the core's heat), counted at rest as `life_hours` counts it, on one scale past the old cap: 0 while the limit is more than `HARM_H_S` away (the time left at rest when old felt thirst reaches 1000, about 38 hours, derived from `DEAD_DRY`, `THIRST_ML` and the resting loss), else 1000 at that horizon rising to 2000 at the limit |
+| `bridge::felt_harm` | the scene's thirst, hunger and cold are raised to it (never lowered: at or under 1000 every felt need means what it did), so the needs every reader sees track the body to lethal, and equal values past the cap mean equal time left; as `wake2` counts a need close to killing, only for a need the mind knows a way to meet in the hours left (`Mind::knows_way`, `BodyState::harm_h`), else it stays at the old cap |
+| the readers that weigh needs | read the new scale: the mind's injection of each need, its desperate floors, and which thing in reach it eats or in sight it goes to (`mind::Config::harm1`), foraging (`forage::act`), `onway`, the course hold, `shore5`; thresholds (all at or under 1000) answer as before; the mind's moods read the old scale, capped |
+| a need past the cap (`bridge::harmed`, `Mind::harmed`) | is close to killing: it wakes a sleeper (with `wake2`, if the mind knows a way to meet it) and beats exhaustion's sleep, the labelled practices leave the mind's act alone whatever is in hand, and the night rule spares a walk at any hour |
+
+No new hand constants and no saved state. **T3-base11** is T3-base10 + `harm1`. `harm1` and
+T3-base11 are pinned and in the threads, resume and books tests;
+`tests/wild.rs::thirst_harm_scale_tracks_the_body_to_lethal` checks the scale against the deficit.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

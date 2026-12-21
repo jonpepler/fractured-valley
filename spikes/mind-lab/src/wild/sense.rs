@@ -115,6 +115,14 @@ pub struct BodyState {
     pub nuts_kj: u32, pub life_h: u16,
     /// Note 07 (`lethal2`): which limit that is (0 water, 1 energy, 2 the core's heat; 0 without).
     pub life_need: u8,
+    /// The thirst fix (`harm1`): how near each lethal limit is (water, energy, the core's heat), on
+    /// the felt needs' scale past their old cap: 0 while a limit is more than the horizon away at
+    /// rest (about 38 hours), else 1000 at the horizon rising to 2000 at the limit (all 0 without
+    /// the switch).
+    pub harm: [u16; 3],
+    /// ... and the hours left at rest before each of those limits, where `harm` is past 1000 (0
+    /// otherwise).
+    pub harm_h: [u16; 3],
     /// How far and which way the body walked since the last feed (proprioception).
     pub walked: Felt,
 }

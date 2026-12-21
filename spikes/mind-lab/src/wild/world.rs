@@ -45,6 +45,21 @@ pub const FED_CAP: i64 = 32_000_000;
 /// Death: core below this (m°C); water short by this much (ml); a burn dose this high.
 pub const DEAD_COLD: i32 = 30_000;
 pub const DEAD_DRY: i32 = 9_000;
+/// The body's water loss at rest (ml a tick, an adult's: `body_tick`'s floor) and its burn at rest
+/// (W, an adult's), as `life_hours` counts them.
+pub const REST_LOSS_ML: i64 = 7;
+pub const REST_BURN_W: i64 = 95;
+/// `harm1`: the felt needs' horizon (seconds at rest): how long the body has left at rest when
+/// felt thirst reaches its old cap (`bridge::THIRST_ML` × 1000 ml short) — the time the old
+/// scale left unfelt, about 38 hours. Derived: (`DEAD_DRY` − 1000 × `THIRST_ML`) at `REST_LOSS_ML`.
+pub const HARM_H_S: i64 = (DEAD_DRY as i64 - 1000 * super::bridge::THIRST_ML as i64) * TICK as i64 / REST_LOSS_ML;
+/// `harm1`: a time to a lethal limit (seconds at rest) on the felt needs' scale past the old cap:
+/// 0 at `HARM_H_S` or more (the old scale says it all), else 1000 + the share of the horizon used
+/// up, per mille: 1000 at the horizon, 2000 at the limit. One scale for every need, so equal
+/// values mean equal time left.
+pub fn harm_felt_of(secs: i64) -> u16 {
+    if secs >= HARM_H_S { 0 } else { (1000 + (HARM_H_S - secs.max(0)) * 1000 / HARM_H_S) as u16 }
+}
 pub const DEAD_BURN: i32 = 40;
 
 /// What a place is (the world's own label).
@@ -380,8 +395,12 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     ///   longer set to its carer's; it is warmed by her body through the part of its skin held
     ///   against her (`HOLD`), heat she loses (`held_heat`); a predator's strike kills a child in
     ///   fewer strikes the smaller it is (`strikes_to_kill`), so an unguarded child can be taken.
-    pub handover: bool, pub senesce: bool, pub fecund: bool, pub unshield: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false } } }
+    pub handover: bool, pub senesce: bool, pub fecund: bool, pub unshield: bool,
+    /// The thirst fix (`research/mind-lab/thirst-time-to-harm.md`): `harm1`: the body's senses also
+    /// say how near each lethal limit is (`sense::BodyState::harm`, `World::harm_felt`), on the
+    /// felt needs' scale past their old cap, so the felt needs track the body to lethal.
+    pub harm1: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -399,7 +418,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f), (self.handover, 0x50), (self.senesce, 0x51), (self.fecund, 0x52), (self.unshield, 0x53)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f), (self.handover, 0x50), (self.senesce, 0x51), (self.fecund, 0x52), (self.unshield, 0x53), (self.harm1, 0x54)] { if on { tag.hash(h); } }
     }
 }
 
@@ -1492,6 +1511,28 @@ impl World {
         let net = 95 + 300 + b.skin_w as i64;
         let cold_ticks = if net < 0 { (b.core - DEAD_COLD).max(0) as i64 * 7 / (-net * 8) } else { i64::MAX / 2 };
         (dry_ticks.min(food_ticks).min(cold_ticks) * TICK as i64 / HOUR as i64).clamp(0, u16::MAX as i64 - 1) as u16
+    }
+
+    /// `harm1`: how near each lethal limit the body is, as felt (water, energy, the core's heat).
+    /// Each limit's time at rest, counted as `life_hours` counts it (water short of the limit at a
+    /// resting loss; energy stores at a resting burn; the core above the cold limit at its present
+    /// cooling once shivering is spent), read on the felt needs' scale past their old cap
+    /// (`harm_felt_of`): 0 while the limit is `HARM_H_S` or more away, else 1000 (at that horizon)
+    /// rising evenly to 2000 at the limit.
+    pub fn harm_felt(&self, i: usize) -> [u16; 3] { self.harm_secs(i).map(harm_felt_of) }
+    /// `harm1`: the hours left at rest before each lethal limit within the horizon (0 beyond it).
+    pub fn harm_hours(&self, i: usize) -> [u16; 3] { self.harm_secs(i).map(|t| if t < HARM_H_S { (t.max(0) / HOUR as i64) as u16 } else { 0 }) }
+    /// `harm1`: the seconds left at rest before each lethal limit (water, energy, the core's heat).
+    fn harm_secs(&self, i: usize) -> [i64; 3] {
+        let b = &self.bodies[i];
+        let size = self.size(i).max(1);
+        let sw = size.max(250);
+        // (In seconds, at rest: the same sums as `life_hours`, kept to the second.)
+        let dry_s = ((DEAD_DRY as i64 * sw / 1000 - b.dry as i64).max(0)) * 1000 * TICK as i64 / (REST_LOSS_ML * sw);
+        let food_s = (b.fed + b.fat).max(0) * 1000 / (REST_BURN_W * size);
+        let net = REST_BURN_W + 300 + b.skin_w as i64;
+        let cold_s = if net < 0 { (b.core - DEAD_COLD).max(0) as i64 * 7 * TICK as i64 / (-net * 8) } else { i64::MAX / 4 };
+        [dry_s, food_s, cold_s]
     }
 
     pub fn day(&self) -> u32 { (self.t / DAY_S) as u32 }

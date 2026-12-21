@@ -380,6 +380,13 @@ pub struct Config {
     /// but its puzzle (which drives a search) grows only while I need what it is (an edible kind,
     /// its need at `EAT_AT` or more). Off: any missing landmark grows the puzzle.
     pub search_wanted: bool,
+    /// The thirst fix (`harm1`, set by the stand-in world): the felt needs reach past 1000 when a
+    /// lethal limit is within the horizon (1000 at it, 2000 at the limit; one scale for every
+    /// need). Where the mind weighs needs against each other (what it injects, the desperate
+    /// floors, which of two things in reach it eats first) it reads that scale; its moods (the
+    /// appetite's tint on thought, `Mods`) read the old one, capped at 1000; a need past the cap
+    /// counts as close to killing (`harmed`), as `lethal_near` does.
+    pub harm1: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -411,12 +418,14 @@ impl std::hash::Hash for Config {
         if self.absence_by_sight { 0x91u8.hash(h); }
         if self.search_near { 0x92u8.hash(h); }
         if self.search_wanted { 0x93u8.hash(h); }
+        // The thirst fix's, only when on.
+        if self.harm1 { 0x94u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1154,6 +1163,9 @@ impl<S: Store> Mind<S> {
     /// appetites when the species has a second (stage 5).
     /// Note 06 (`Config::lethal_wakes`): is the body within `LETHAL_HOURS` of a lethal limit?
     pub fn lethal_near(&self) -> bool { self.cfg.lethal_wakes && (self.life_h as i32) < LETHAL_HOURS }
+    /// The thirst fix (`Config::harm1`): a felt need past the old cap (thirst, hunger, cold): a
+    /// lethal limit is within the horizon. Never without the setting.
+    pub fn harmed(&self, b: &Body) -> bool { self.cfg.harm1 && (b.hunger > 1000 || b.hunger2 > 1000 || b.rh[0] > 1000) }
     /// Long sims, note 07 (12.44): does this mind know a way to meet a need, one it believes it
     /// can reach within `hours` from cell (x, y)? The need is an appetite (0: `Roles::food`'s,
     /// 1: `Roles::food2`'s) or the body's heat (2), met by a kind that can be slept in (shelter).
@@ -1656,9 +1668,11 @@ impl<S: Store> Mind<S> {
             merged = m; &merged
         };
         let fx = s.body;
-        self.mods.hunger = fx.hunger;
+        // (`harm1`: the moods read the old scale, capped.)
+        let cap = if self.cfg.harm1 { 1000 } else { i32::MAX };
+        self.mods.hunger = fx.hunger.min(cap);
         if self.roles.hunger2 != u32::MAX {
-            self.mods.hunger2 = fx.hunger2;
+            self.mods.hunger2 = fx.hunger2.min(cap);
             let f2 = self.roles.food2;
             self.food2 = self.entity_nodes.iter().zip(&self.entity_kinds).filter(|(_, &k)| self.kinds[k as usize].concept == f2).map(|(&(_, n), _)| n).collect();
             self.food2.sort_unstable(); self.food2.dedup();
@@ -1673,7 +1687,7 @@ impl<S: Store> Mind<S> {
         // Round 2 (9.8): standing somewhere it knows no place, at a dormant place: revisiting is a cue.
         if self.learn && !self.cold.is_empty() && self.place_index_at(fx.x, fx.y).is_none() { self.revive_place_at(fx.x, fx.y); }
         if self.napping {
-            let exhausted = self.cfg.exhausted_sleeps && self.mods.fatigue >= REST_YIELD_FULL && !self.lethal_near();
+            let exhausted = self.cfg.exhausted_sleeps && self.mods.fatigue >= REST_YIELD_FULL && !self.lethal_near() && !self.harmed(&fx);
             let woken = self.perceive(s).iter().any(|p| p.error >= IGNORE_BELOW) || fx.pain > self.prev_pain || (self.appetite(&fx) >= WAKE_HUNGER && !exhausted);
             if woken || self.mods.fatigue < WAKE_AT { self.napping = false; } else {
                 self.consol.last_units = 0;
@@ -2235,7 +2249,9 @@ impl<S: Store> Mind<S> {
         let found_empty = |k: usize, x: i32, y: i32| mem && self.found_empty.iter().any(|e| e.0 as usize == k && (e.1 - x).abs().max((e.2 - y).abs()) <= 1);
         for (need, want) in [(fx.hunger, r.food), (fx.hunger2, r.food2)] {
             if want == u32::MAX || need < DESPERATE_AT { continue; }
-            let ramp = ((need.min(1000) - DESPERATE_AT) as i64 * 1000 / (1000 - DESPERATE_AT) as i64).max(1);
+            // (`harm1`: past the old cap the floor goes on rising by the same rule, so the need
+            // nearer a lethal limit pulls harder.)
+            let ramp = ((need.min(if self.cfg.harm1 { i32::MAX } else { 1000 }) - DESPERATE_AT) as i64 * 1000 / (1000 - DESPERATE_AT) as i64).max(1);
             let fl = (DESPERATE_PULL * ramp / 1000 * rest / 1000).max(1);
             let kinds: Vec<usize> = (0..self.kinds.len()).filter(|&k| self.kinds[k].concept == want && self.kinds[k].edible).collect();
             // Things of the kind I remember, by place.
@@ -2362,6 +2378,9 @@ impl<S: Store> Mind<S> {
                 let wanted = if self.roles.hunger2 == u32::MAX { ws.contains(&self.roles.food) } else { ws.contains(&self.concept(p.kind)) };
                 // (And the need is this thing's: water for thirst, food for hunger.)
                 let need = self.need_for(&fx, p.kind);
+                // (`harm1`: not while the other need is past the old cap and greater: the need
+                // nearer a lethal limit goes first.)
+                if self.cfg.harm1 && self.appetite(&fx) > 1000 && need < self.appetite(&fx) { continue; }
                 // (12.37: a desperate need eats what answers it whether or not it is on the mind.)
                 let desperate = self.cfg.desperate && need >= DESPERATE_AT;
                 if need >= EAT_AT && self.kinds[p.kind as usize].edible && (p.x - fx.x).abs().max((p.y - fx.y).abs()) <= 1
@@ -2381,7 +2400,7 @@ impl<S: Store> Mind<S> {
         }
         // (`Config::exhausted_sleeps`, 12.42: exhausted while a need presses, sleep wins over
         // going for it. Danger and what is within reach to eat or drink come first, above.)
-        if self.cfg.exhausted_sleeps && !self.skip_sleep && self.mods.fatigue >= REST_YIELD_FULL && self.appetite(&fx) >= WAKE_HUNGER && !self.lethal_near() {
+        if self.cfg.exhausted_sleeps && !self.skip_sleep && self.mods.fatigue >= REST_YIELD_FULL && self.appetite(&fx) >= WAKE_HUNGER && !self.lethal_near() && !self.harmed(&fx) {
             return (Action::Sleep, format!("exhausted (fatigue {}) with a pressing need: sleep wins", self.mods.fatigue), vec![]);
         }
         let here = self.place_nodes.iter().copied().find(|&p| f.anchor(p).is_some_and(|a| { let (x, y) = a.xy(); (x - fx.x).abs().max((y - fx.y).abs()) <= 1 }));
@@ -2432,6 +2451,9 @@ impl<S: Store> Mind<S> {
             for p in percepts {
                 // (In sight now and available: `s.seen` is this tick's sight.)
                 if !self.kinds[p.kind as usize].edible || self.need_for(&fx, p.kind) < EAT_AT || !s.seen.iter().any(|e| e.id == p.entity && e.available) { continue; }
+                // (`harm1`: not while the other need is past the old cap and greater, as for a
+                // bite in reach: the need nearer a lethal limit goes first.)
+                if self.cfg.harm1 && self.appetite(&fx) > 1000 && self.need_for(&fx, p.kind) < self.appetite(&fx) { continue; }
                 // On the mind: the thing's own node, or what it is (as the eat branch asks).
                 let n = if ws.contains(&p.node) { p.node } else if ws.contains(&self.concept(p.kind)) { self.concept(p.kind) } else { continue };
                 let a = act(n) as i64;

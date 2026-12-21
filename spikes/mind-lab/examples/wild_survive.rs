@@ -121,7 +121,7 @@ fn main() {
     let kills = s.w.stats.hunts_hit;
     println!("mode {label} ({mode}) seed {seed} days {days}: {n} people, {:.0} person-days", pd);
     println!("  alive at {:?}", alive_at);
-    println!("  deaths: cold {} hunger {} thirst {} fire {} predator {} old age {}", causes[0], causes[1], causes[2], causes[3], causes[4], causes[5]);
+    println!("  deaths: cold {} hunger {} thirst {} fire {} predator {} {} {}", causes[0], causes[1], causes[2], causes[3], causes[4], if s.setup.sw.senesce { "senescence" } else { "old age" }, causes[5]);
     if s.setup.sw.births {
         let x = &s.w.ext3;
         let infants = x.deaths.iter().filter(|d| d.age < 365).count();

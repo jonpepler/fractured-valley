@@ -51,6 +51,9 @@
 //!   fed less and less from 8 to 14, no cliff at 12), `senesce` (old age a fitted Gompertz hazard),
 //!   `fecund` (a fitted fertility curve by age, times energy status) and `unshield` (care without
 //!   rule-made immunity), `world::Switches`.
+//! - the thirst fix (`HARM1`, arm T3-base11, T3-base10 + it): `harm1` (the felt needs go on past
+//!   their old cap as a lethal limit nears, on one scale of time left at rest, and the readers that
+//!   weigh needs read it), `world::Switches`, `bridge::BridgeCfg` and `mind::Config`.
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -281,6 +284,7 @@ impl Setup {
                 "senesce" => s.sw.senesce = true,
                 "fecund" => s.sw.fecund = true,
                 "unshield" => s.sw.unshield = true,
+                "harm1" => { s.sw.harm1 = true; s.bridge.harm1 = true; }
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -703,6 +707,10 @@ pub const FIXES15: &str = "range6+shore4+floor3+range7+range8+heal2+store4+range
 /// The vital-rate fixes (arm T3-base10 = T3-base9 + these): `handover`, `senesce`, `fecund`,
 /// `unshield` (`world::Switches`).
 pub const VITAL1: &str = "handover+senesce+fecund+unshield";
+/// The thirst fix (arm T3-base11 = T3-base10 + this): `harm1` (`world::Switches`,
+/// `bridge::BridgeCfg`, `mind::Config`): the felt needs track the body to its lethal limits, on
+/// one scale of time left past the old cap, and every reader that weighs needs reads it.
+pub const HARM1: &str = "harm1";
 pub fn r12() -> String { format!("{}+{FIXES15}+cap242", r8b()) }
 pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// Note 15, the 20-year trials rebuilt on R12 (the `T-` names keep R10B, the `T2-` names R11):
@@ -739,6 +747,8 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// T3-base8 + `made1`.
 /// The vital-rate fixes (`research/mind-lab/vital-rates-fixes.md`): **T3-base10** is T3-base9 +
 /// `VITAL1`.
+/// The thirst fix (`research/mind-lab/thirst-time-to-harm.md`): **T3-base11** is T3-base10 +
+/// `HARM1`.
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
@@ -752,7 +762,8 @@ pub fn trial3(name: &str) -> Option<String> {
         "T3-base7" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3",
         "T3-base8" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7",
         "T3-base9" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1",
-        "T3-base10" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield", _ => return None };
+        "T3-base10" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield",
+        "T3-base11" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// The walking fix: the parts in the arm, `want2` (I look for what I want) and `hunters4` (an idle
@@ -1678,6 +1689,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.absence_by_sight = s.seen2;
     p.m.cfg.search_near = s.search2;
     p.m.cfg.search_wanted = s.want2;
+    p.m.cfg.harm1 = s.sw.harm1;
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
     // (`ages`: a founder still a child has no job yet; adults take jobs in turn.)
     let job = if let Some(o) = over { o.job } else if s.sw.ages && !wanderer && !w.adult(i) { bridge::JOB_CHILD } else if !s.know.jobs || wanderer { bridge::JOB_NONE } else {

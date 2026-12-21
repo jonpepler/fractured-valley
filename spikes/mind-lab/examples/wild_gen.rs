@@ -286,7 +286,9 @@ fn main() {
             if w.sw.wstats {
                 let new: Vec<_> = x.deaths.iter().zip(w.ext4.died_at.iter()).skip(deaths_seen8).collect();
                 deaths_seen8 = x.deaths.len().min(w.ext4.died_at.len());
-                for (c, nm) in [(1u8, "hunger"), (2, "thirst"), (0, "cold"), (4, "predator"), (5, "old")] {
+                // (`senesce`: its old-age deaths are labelled senescence.)
+                let old = if w.sw.senesce { "senescence" } else { "old" };
+                for (c, nm) in [(1u8, "hunger"), (2, "thirst"), (0, "cold"), (4, "predator"), (5, old)] {
                     let mut km: Vec<f64> = new.iter().filter(|d| d.0.cause == c).map(|d| d.1.dist_m as f64 / 1000.0).collect();
                     if !km.is_empty() { cause += &format!("{nm} {} ({:.1} km) ", km.len(), med(&mut km)); }
                 }
@@ -556,7 +558,7 @@ fn main() {
     let bands = [(0, 365, "under 1"), (365, 3 * 365, "1–3"), (3 * 365, 12 * 365, "3–12"), (12 * 365, 40 * 365, "12–40"), (40 * 365, 60 * 365, "40–60"), (60 * 365, i32::MAX, "60+")];
     // (Note 09: founders, founded at any age, against people born in the run.)
     let slots = s.folk.len() as u32;
-    println!("\n| age at death | cold | hunger | thirst | fire | predator | old age | of them founders |\n|---|---|---|---|---|---|---|---|");
+    println!("\n| age at death | cold | hunger | thirst | fire | predator | {} | of them founders |\n|---|---|---|---|---|---|---|---|", if s.w.sw.senesce { "senescence" } else { "old age" });
     for (lo, hi, nm) in bands {
         let mut c = [0; 6];
         for d in x.deaths.iter().filter(|d| d.age >= lo && d.age < hi) { c[d.cause as usize] += 1; }

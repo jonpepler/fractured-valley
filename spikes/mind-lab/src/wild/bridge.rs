@@ -305,7 +305,18 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// of its carriers' maps: nobody poured into it again, and its carriers held full skins. How
     /// full it is still comes from its last sighting. Hearths and larders keep their look when
     /// empty, and a well that runs dry has no water to give, so only the store needs this.
-    pub made1: bool }
+    pub made1: bool,
+    /// The thirst fix (`harm1`, `research/mind-lab/thirst-time-to-harm.md`; with the world's
+    /// `harm1` and the mind's `Config::harm1`): the felt needs go on past their old cap of 1000 as
+    /// the body nears a lethal limit (`BodyState::harm`: 1000 at about 38 hours left at rest, 2000
+    /// at the limit; one scale of time left for thirst, hunger and cold; at or under 1000 they mean
+    /// what they did), for a need the mind knows a way to meet in the time left (as `wake2`).
+    /// Every reader that weighs one need against another reads that scale: the
+    /// mind's own weighing, foraging (`forage::act`), `onway`, the course hold, `shore5`. And a need
+    /// past the cap (`harmed`) is close to killing: it wakes a sleeper (with `wake2`, if the mind
+    /// knows a way to meet it), the labelled practices leave the mind's act alone whatever is in
+    /// hand, and the night rule spares a walk at any hour.
+    pub harm1: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: i64 = 3 * 3600;
@@ -1004,6 +1015,25 @@ fn needs(v: &Villager) -> [i32; 6] {
     [s.people[i].thirst, s.village.as_ref().map_or(0, |x| x.hunger[i]), r[0], r[1], r[2], s.people[i].pain]
 }
 
+/// The thirst fix (`harm1`): the felt needs past their old cap follow the body's nearness to each
+/// lethal limit (`BodyState::harm`): thirst, hunger and cold in the scene are raised to it (never
+/// lowered: at or under 1000 they are as before; the lagging cold the mind keeps is untouched).
+/// As `wake2` counts a need close to killing: only a need the mind knows a way to meet, that it can
+/// reach in the hours left (`Mind::knows_way`); with none, it stays at the old cap, and weighs as
+/// it did before.
+fn felt_harm(v: &mut Villager, f: &Feed) {
+    let (i, mut h) = (v.p.i, f.body.harm);
+    let (x, y) = (cell(v.mental.me.0), cell(v.mental.me.1));
+    for k in 0..3 { if h[k] > 0 && !v.p.m.knows_way(k as u8, f.body.harm_h[k], x, y) { h[k] = 0; } }
+    let s = &mut v.scene;
+    s.people[i].thirst = s.people[i].thirst.max(h[0] as i32);
+    if let Some(vs) = s.village.as_mut() { vs.hunger[i] = vs.hunger[i].max(h[1] as i32); }
+    if let Some(r) = s.rhythms.as_mut() { if let Some(c) = r.cold.get_mut(i) { *c = (*c).max(h[2] as i32); } }
+}
+/// The thirst fix (`harm1`): is a felt need (thirst, hunger, cold) past the old cap, that is, a
+/// lethal limit within the horizon? (Never without `harm1`: the needs are capped at 1000 then.)
+pub fn harmed(n: &[i32; 6]) -> bool { n[..3].iter().any(|&x| x > 1000) }
+
 /// The danger channel's reflex: get away from heat or thick, growing smoke. Read at every
 /// hazard sub-step; a reflex also makes the mind think at its next chance.
 pub fn reflex(v: &mut Villager, d: &Danger) -> Option<Act> { reflex_with(v, d, &BridgeCfg::default()) }
@@ -1048,6 +1078,8 @@ pub const SOC_FASTING: u8 = 2;
 pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> Option<Do> {
     if v.mental.dead { return None; }
     let why = take_in_with(v, f, cfg.touch, cfg.shore5, cfg.fear > 0);
+    // (`harm1`: past their old cap the felt needs follow the body to its lethal limits.)
+    if cfg.harm1 { felt_harm(v, f); }
     if cfg.flee2 { v.ext2.wind_from = f.air.from; v.ext2.wind = f.air.wind; }
     if cfg.store2 || cfg.hearth2 { judge_sightings(v, f, cfg); }
     // (`made1`: a store seen holding water is remembered as a store.)
@@ -1072,7 +1104,9 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
         let nap = slept <= CELL as u64 && day;
         let woken = nap || (day && slept >= 4 * 3600) || slept >= 12 * 3600 || f.events.iter().any(|e| matches!(e, Sensed::Heard { .. })) || f.body.pain > 100 || f.body.core_mc < 35_500 || v.mental.wake
             // (`rest3`: a need close to killing wakes me.)
-            || (cfg.lethal && (f.body.life_h as i32) < crate::mind::LETHAL_HOURS && (!cfg.wake2 || knows_way(v, f)));
+            || (cfg.lethal && (f.body.life_h as i32) < crate::mind::LETHAL_HOURS && (!cfg.wake2 || knows_way(v, f)))
+            // (`harm1`: so does a felt need past its old cap.)
+            || (cfg.harm1 && harmed(&needs(v)) && (!cfg.wake2 || knows_way(v, f)));
         if !woken { v.mental.stats.skipped += 1; return None; }
         if slept >= 3 * 3600 {
             SENSED_LIGHT.with(|c| c.set(Some(light)));
@@ -1285,16 +1319,19 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (`words2`: with nothing else to say, a landmark named to my child.)
     if cfg.words2 { say = super::words::act(v, say, cfg.words3); }
     let mind_act = act;
+    // (`harm1`: a need past its old cap leaves the mind's act to the mind: no practice takes the
+    // body elsewhere, whatever is in hand.)
+    let harm = cfg.harm1 && harmed(&v.mental.needs);
     // (`store7`: the store's shortfall recruits an adult whose own practice's stock is at its goal;
     // the store then goes before that practice.)
     let mut recruited = false;
-    if cfg.store7 && cfg.winter && v.mental.round.is_none() && recruit(v, f, cfg) {
+    if !harm && cfg.store7 && cfg.winter && v.mental.round.is_none() && recruit(v, f, cfg) {
         let a = store_food7(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell, true);
         if a != act { act = a; recruited = true; v.ext14.ticks += 1; v.ext14.ev += 1; }
     }
-    if cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
+    if !harm && cfg.chores && (!cfg.jobs || matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE)) { act = chores(v, act, f); }
     let before_tend = act;
-    if cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5, cfg.woodnear, cfg.wood2); }
+    if !harm && cfg.hearth2 && v.mental.ext.job == JOB_FIRE { act = tend_home(v, act, f, cfg.yield5, cfg.woodnear, cfg.wood2); }
     // (`store6`: a fire-tender joins the store only when the hearth needs nothing: its practice
     // left the act alone, and the stack it last saw is at its goal; nuts in hand still go home.)
     let tender_free = !(cfg.store6 && cfg.hearth2 && v.mental.ext.job == JOB_FIRE) || f.body.nuts_kj > 0
@@ -1308,13 +1345,13 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
         JOB_CARRIER if cfg.carry2 => f.body.water_ml == 0 && home_store(&v.mental, made(v, cfg)).is_none_or(|k| v.mental.known[k].look.water.is_some_and(|x| x >= 500)),
         JOB_CARRIER => f.body.water_ml == 0 && v.mental.known.iter().filter(|k| storelike(k, made(v, cfg))).all(|k| k.look.water.is_some_and(|x| x >= 500)),
         JOB_HUNTER => true, _ => false };
-    if cfg.winter && v.mental.round.is_none() && !recruited && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5) && tender_free)) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell); }
+    if !harm && cfg.winter && v.mental.round.is_none() && !recruited && (joins || (matches!(v.mental.ext.job, JOB_WOOD | JOB_FIRE | JOB_NONE) && !(cfg.hearth2 && v.mental.ext.job == JOB_FIRE && !cfg.store5) && tender_free)) { act = store_food(v, act, f, cfg.store2, cfg.store3, cfg.store4, cfg.yield5, cfg.nuttell); }
     // (`store3`: nuts in hand go home before water is fetched or game is hunted.)
-    if f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) && !recruited { act = carry_water(v, act, f, cfg.yield5, cfg.carry2, cfg.made1); }
-    if cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5, cfg.hunters4, cfg.huntcap); }
+    if !harm && f.body.skin && !(cfg.store3 && f.body.nuts_kj > 0) && !recruited { act = carry_water(v, act, f, cfg.yield5, cfg.carry2, cfg.made1); }
+    if !harm && cfg.hunters && v.mental.ext.job == JOB_HUNTER && !(cfg.store3 && f.body.nuts_kj > 0) { act = hunt_practice(v, act, f, cfg.hunters2, cfg.hunters3, cfg.yield5, cfg.hunters4, cfg.huntcap); }
     // (`wood2`: dead wood picked up on the way home, and brought to the hearth.)
-    if cfg.wood2 && cfg.hearth2 { act = wood_home(v, act, f); }
-    act = wander(v, act, f, cfg.wander2, cfg.refused);
+    if !harm && cfg.wood2 && cfg.hearth2 { act = wood_home(v, act, f); }
+    if !harm { act = wander(v, act, f, cfg.wander2, cfg.refused); }
     // (`refused`: a walk the world refused lately is held back: the body stays.)
     if cfg.refused {
         let k = walk_key4(act, cfg.floor4);
@@ -1328,7 +1365,8 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // lies down where it is (today's minds had a world that put everyone to sleep at night).
     let m = &v.mental;
     // (`night2`: a walk is spared only in the first hours of darkness.)
-    let walk_spared = matches!(act, Act::WalkTo(_)) && !(cfg.night2 && m.clock >= m.dark_since + NIGHT_WALK_MAX);
+    // (`harm1`: while a need is past its old cap, any walk is spared, at any hour.)
+    let walk_spared = (matches!(act, Act::WalkTo(_)) && !(cfg.night2 && m.clock >= m.dark_since + NIGHT_WALK_MAX)) || (harm && matches!(act, Act::Walk { .. } | Act::WalkTo(_)));
     if !cfg.no_night && m.dark_since > 0 && m.clock >= m.dark_since + NIGHT_AFTER && !walk_spared && !matches!(act, Act::Flee { .. } | Act::Eat(_) | Act::Drink(_) | Act::Strike(_)) { act = Act::Sleep; }
     Do { act, say }
 }

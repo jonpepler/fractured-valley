@@ -87,6 +87,8 @@ fn made_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+made1"),
 /// The vital-rate fixes, on R12 in the small world: `handover`, `senesce`, `fecund` and `unshield`
 /// each alone, and T3-base10 (T3-base9 with all four).
 fn vital_modes() -> [String; 5] { let b = &r12_modes()[0]; [format!("{b}+handover"), format!("{b}+senesce"), format!("{b}+fecund"), format!("{b}+unshield"), format!("{}+{}", made_modes()[1], fv_mind_lab::wild::sim::VITAL1)] }
+/// The thirst fix, on R12 in the small world: `harm1` alone, and T3-base11 (T3-base10 with it).
+fn harm_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+harm1"), format!("{}+harm1", vital_modes()[4])] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -214,6 +216,10 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-base10"), format!("{}+handover+senesce+fecund+unshield", x("T3-base9")));
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base10")); assert!(s.sw.handover && s.sw.senesce && s.sw.fecund && s.sw.unshield && s.bridge.made1); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base9")); assert!(!s.sw.handover && !s.sw.senesce && !s.sw.fecund && !s.sw.unshield); }
+    // The thirst fix: T3-base11 is T3-base10 with `harm1`.
+    assert_eq!(x("T3-base11"), format!("{}+harm1", x("T3-base10")));
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base11")); assert!(s.sw.harm1 && s.bridge.harm1 && s.sw.handover && s.sw.unshield); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base10")); assert!(!s.sw.harm1 && !s.bridge.harm1); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -407,6 +413,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(recruit_modes());
     ms.extend(made_modes());
     ms.extend(vital_modes());
+    ms.extend(harm_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -449,6 +456,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(recruit_modes());
     modes.extend(made_modes());
     modes.extend(vital_modes());
+    modes.extend(harm_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -507,7 +515,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -834,7 +842,16 @@ fn pinned() {
         assert_eq!(p[87 + k].1, pin, "the vital-rate fixes' {what} pin");
     }
     assert_ne!(p[91].1, p[86].1, "T3-base10 is not T3-base9");
+    // The thirst fix (on R12), hashed when on; it alone and T3-base11 pinned.
+    assert_ne!(run(&format!("{r12}+harm1")), run(&r12), "harm1 is hashed when on");
+    for (k, (pin, what)) in [(PIN_H_HARM1, "R12+harm1"), (PIN_T3_BASE11, "T3-base11")].into_iter().enumerate() {
+        assert_ne!(p[92 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[92 + k].1, pin, "the thirst fix's {what} pin");
+    }
+    assert_ne!(p[93].1, p[91].1, "T3-base11 is not T3-base10");
 }
+const PIN_H_HARM1: u64 = 0x843a7d1ff6bf15f8;
+const PIN_T3_BASE11: u64 = 0xb64f29589bcf2576;
 const PIN_V_HANDOVER: u64 = 0xc8fd98d02bcd4726;
 const PIN_V_SENESCE: u64 = 0x8a91c9b6f586a60c;
 const PIN_V_FECUND: u64 = 0x55370f73c0f25d55;
@@ -2817,4 +2834,58 @@ fn vital_fixes_follow_their_fitted_curves_and_real_causes() {
     assert!(flowed > 0 && own > 0, "held children are warmed by, not set to, their carers");
     assert_eq!(s.w.birth_gap(), (0, 0), "what carers and keepers gave, children got");
     for (i, b) in s.w.bodies.iter().enumerate() { assert_eq!(b.energy_gap(), 0, "body {i}: energy books"); }
+}
+
+#[test]
+fn thirst_harm_scale_tracks_the_body_to_lethal() {
+    // The thirst fix (`harm1`, `research/mind-lab/thirst-time-to-harm.md` in the store).
+    use fv_mind_lab::wild::bridge::THIRST_ML;
+    use fv_mind_lab::wild::world::{harm_felt_of, DEAD_DRY, HARM_H_S, REST_LOSS_ML};
+    // (a) The horizon is derived: the time left at rest when old felt thirst reaches its cap.
+    assert_eq!(HARM_H_S, (DEAD_DRY as i64 - 1000 * THIRST_ML as i64) * TICK as i64 / REST_LOSS_ML);
+    assert!((37 * 3600..39 * 3600).contains(&HARM_H_S), "about 38 hours: {HARM_H_S} s");
+    // The scale past the cap: nothing at or beyond the horizon, 1000 at it, 2000 at the limit,
+    // rising as time left falls.
+    assert_eq!((harm_felt_of(HARM_H_S), harm_felt_of(HARM_H_S * 10), harm_felt_of(0), harm_felt_of(-5)), (0, 0, 2000, 2000));
+    assert_eq!(harm_felt_of(HARM_H_S - 1), 1000);
+    assert!((0..HARM_H_S).step_by(997).all(|t| harm_felt_of(t) >= harm_felt_of(t + 997).max(1000)));
+    // (b) An adult's felt thirst against its water short: the old scale (`THIRST_ML` a per mille,
+    //     capped at 1000) and the new (the larger of the old and the scale past the cap); at or under
+    //     the old cap they agree; past it the new goes on rising to 2000 at `DEAD_DRY`. Hunger past
+    //     its cap reads the same scale from the energy left, so thirst 7 l short beats hunger with
+    //     the short-term store empty and 200 MJ of reserves, and a starving body's hunger passes 1000.
+    let mut s = small(&harm_modes()[0]);
+    let i = (0..s.people()).find(|&i| s.w.bodies[i].alive && s.w.size(i) == 1000).unwrap();
+    let mut prev = 0;
+    for dry in (0..=DEAD_DRY).step_by(250) {
+        s.w.bodies[i].dry = dry;
+        let old = (dry / THIRST_ML).clamp(0, 1000);
+        let new = old.max(s.w.harm_felt(i)[0] as i32);
+        if dry <= 1000 * THIRST_ML { assert_eq!(new, old, "{dry} ml short: as before"); } else { assert!(new > 1000, "{dry} ml short: past the cap"); }
+        assert!(new >= prev, "never falls as the deficit grows"); prev = new;
+        println!("thirst: {dry} ml short: old {old}, new {new}");
+    }
+    assert_eq!(prev, 2000, "2000 at the lethal deficit");
+    s.w.bodies[i].dry = 7_000; s.w.bodies[i].fed = 0; s.w.bodies[i].fat = 200_000_000; s.w.bodies[i].skin_w = 0;
+    let h = s.w.harm_felt(i);
+    assert!(h[0] as i32 > 1000 && h[1] == 0 && h[2] == 0, "thirst 7 l short is past the cap, hunger on 200 MJ isn't: {h:?}");
+    s.w.bodies[i].fat = 5_000_000;
+    assert!(s.w.harm_felt(i)[1] > 1000, "5 MJ left: hunger past the cap");
+    // (c) In a run: the needs the minds hear are never over 1000 without the part; with it, a body
+    //     put 8 l short feels thirst past 1000 at its next think, while its mind's moods stay on the
+    //     old scale. (Its water was taken by hand, so the water books aren't read here; the books
+    //     test runs the part.)
+    for (mode, on) in [(r12_modes()[0].clone(), false), (harm_modes()[0].clone(), true)] {
+        let mut s = small(&mode);
+        let order: Vec<usize> = (0..s.people()).collect();
+        let i = (0..s.people()).find(|&i| s.w.bodies[i].alive && s.w.size(i) == 1000 && !s.w.bodies[i].wanderer).unwrap();
+        let mut top = 0;
+        for t in 0..300 {
+            if t == 100 { s.w.bodies[i].dry = 8_000; }
+            s.step(1, &order);
+            for v in &s.folk { assert!(v.p.m.mods.hunger <= 1000 && v.p.m.mods.hunger2 <= 1000, "moods on the old scale"); if !on { assert!(v.mental.needs.iter().all(|&n| n <= 1000), "{mode}: capped"); } }
+            if t > 100 && s.w.bodies[i].alive { top = top.max(s.folk[i].mental.needs[0]); }
+        }
+        if on { assert!(top > 1000, "harm1: felt thirst past the cap ({top})"); } else { assert_eq!(top, 1000); }
+    }
 }

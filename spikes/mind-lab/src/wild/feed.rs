@@ -178,6 +178,8 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
         skin: w.ext.skin.get(i).copied().unwrap_or(false), water_ml: w.ext.water.get(i).copied().unwrap_or(0) as u32, meat_kj: w.ext2.meat.get(i).copied().unwrap_or(0) as u32,
         nuts_kj: w.ext3.nuts.get(i).copied().unwrap_or(0) as u32, life_h: if w.sw.lethal && b.alive { w.life_hours(i) } else { 0 },
         life_need: if w.sw.lethal2 && b.alive { w.life_need(i) } else { 0 },
+        harm: if w.sw.harm1 && b.alive { w.harm_felt(i) } else { [0; 3] },
+        harm_h: if w.sw.harm1 && b.alive { w.harm_hours(i) } else { [0; 3] },
         walked: Felt { secs: (md * 1000 / b.pace as i64) as u32, bearing: if md > 0 { bearing(mx, my) as u16 } else { 0 } },
     };
     let lit = w.places[w.made0..].iter().any(|q| matches!(q.what, What::Hearth(_)) && q.lit && dist((q.x - b.x) as i64, (q.y - b.y) as i64) < 30);
