@@ -84,6 +84,9 @@ fn recruit_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+store
 /// Made places stay known when empty, on R12 in the small world: `made1` alone, and T3-base9
 /// (T3-base8 with `made1`).
 fn made_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+made1"), format!("{}+made1", recruit_modes()[1])] }
+/// The vital-rate fixes, on R12 in the small world: `handover`, `senesce`, `fecund` and `unshield`
+/// each alone, and T3-base10 (T3-base9 with all four).
+fn vital_modes() -> [String; 5] { let b = &r12_modes()[0]; [format!("{b}+handover"), format!("{b}+senesce"), format!("{b}+fecund"), format!("{b}+unshield"), format!("{}+{}", made_modes()[1], fv_mind_lab::wild::sim::VITAL1)] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -207,6 +210,10 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-base9"), format!("{}+made1", x("T3-base8")));
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base9")); assert!(s.bridge.made1 && s.bridge.store7 && s.bridge.carry2 && !s.bridge.wood2); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base8")); assert!(!s.bridge.made1); }
+    // The vital-rate fixes: T3-base10 is T3-base9 with the four.
+    assert_eq!(x("T3-base10"), format!("{}+handover+senesce+fecund+unshield", x("T3-base9")));
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base10")); assert!(s.sw.handover && s.sw.senesce && s.sw.fecund && s.sw.unshield && s.bridge.made1); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base9")); assert!(!s.sw.handover && !s.sw.senesce && !s.sw.fecund && !s.sw.unshield); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -399,6 +406,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(fix_modes());
     ms.extend(recruit_modes());
     ms.extend(made_modes());
+    ms.extend(vital_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -440,6 +448,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(fix_modes());
     modes.extend(recruit_modes());
     modes.extend(made_modes());
+    modes.extend(vital_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -498,7 +507,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -818,7 +827,19 @@ fn pinned() {
         assert_eq!(p[85 + k].1, pin, "made places' {what} pin");
     }
     assert_ne!(p[86].1, p[84].1, "T3-base9 is not T3-base8");
+    // The vital-rate fixes (on R12), each hashed when on; each alone and T3-base10 pinned.
+    for part in ["handover", "senesce", "fecund", "unshield"] { assert_ne!(run(&format!("{r12}+{part}")), run(&r12), "{part} is hashed when on"); }
+    for (k, (pin, what)) in [(PIN_V_HANDOVER, "R12+handover"), (PIN_V_SENESCE, "R12+senesce"), (PIN_V_FECUND, "R12+fecund"), (PIN_V_UNSHIELD, "R12+unshield"), (PIN_T3_BASE10, "T3-base10")].into_iter().enumerate() {
+        assert_ne!(p[87 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[87 + k].1, pin, "the vital-rate fixes' {what} pin");
+    }
+    assert_ne!(p[91].1, p[86].1, "T3-base10 is not T3-base9");
 }
+const PIN_V_HANDOVER: u64 = 0xc8fd98d02bcd4726;
+const PIN_V_SENESCE: u64 = 0x8a91c9b6f586a60c;
+const PIN_V_FECUND: u64 = 0x55370f73c0f25d55;
+const PIN_V_UNSHIELD: u64 = 0x328ce436f9900e47;
+const PIN_T3_BASE10: u64 = 0x2d11d23b61d7ab8f;
 const PIN_M_MADE1: u64 = 0x1d0ac3bf52d9b910;
 const PIN_T3_BASE9: u64 = 0x60c37fbe866d7c59;
 const PIN_R_STORE7: u64 = 0x56a790f91446f158;
@@ -2743,4 +2764,57 @@ fn words3_place_words_corrected_over_showings() {
     assert_eq!(y[X_POINT] + y[X_EXTENT] + y[X_NONE], y[X_HEARD], "every hearing matched or not: {y:?}");
     assert!(y[X_AGAIN] + y[X_NEW] <= y[X_POINT] + y[X_EXTENT] && y[X_BOUND] <= y[X_NEW], "tallies: {y:?}");
     assert!(y[X_MOVED] > 0 && y[X_MOVED_ON] > 0, "wrong first bindings are replaced: {y:?}");
+}
+
+#[test]
+fn vital_fixes_follow_their_fitted_curves_and_real_causes() {
+    // The vital-rate fixes (`research/mind-lab/vital-rates-fixes.md` in the store).
+    use fv_mind_lab::wild::world::{fecund_energy, handover_share, senesce_life, strikes_to_kill, FAT_SET, FECUND_Q, HANDOVER_FROM, HANDOVER_TO, LEAN_H, SENESCE_S};
+    // (a) `senesce`: lifespans drawn from the baked Gompertz survival match it, have no wall, and a
+    //     founder's is drawn given the age it has reached.
+    let n = 40_000u64;
+    let lives: Vec<i32> = (0..n).map(|u| senesce_life(9, u, 0)).collect();
+    let share = |y: i32| lives.iter().filter(|&&d| d >= y * 365).count() as i64 * 1000 / n as i64;
+    for y in [45, 60, 70, 80, 90] {
+        let want = SENESCE_S[y as usize] * 1000 >> 30;
+        assert!((share(y) - want).abs() <= 8, "S({y}): drawn {} per mille, the table {want}", share(y));
+    }
+    assert!(lives.iter().any(|&d| d >= 90 * 365), "no wall at 80: some reach 90");
+    let mean = lives.iter().map(|&d| d as i64).sum::<i64>() / n as i64;
+    assert!((mean - 67 * 365).abs() < 365, "mean lifespan about 67.5 years: {}", mean / 365);
+    for from in [20 * 365, 70 * 365, 95 * 365] { assert!((0..2000).all(|u| senesce_life(9, u, from) > from), "lives on past {from}"); }
+    // (b) `fecund`: the curve rises from 15, peaks in the early 20s, is 0 from 42; it sums to the
+    //     fitted fertility of a woman always past the gap; energy status is 0 at lean, 1000 at the
+    //     set point.
+    assert!(FECUND_Q[..15].iter().all(|&q| q == 0) && FECUND_Q[42..].iter().all(|&q| q == 0));
+    let peak = (0..50).max_by_key(|&a| FECUND_Q[a]).unwrap();
+    assert!((20..26).contains(&peak), "peak at {peak}");
+    assert_eq!(fecund_energy(FAT_SET), 1000);
+    assert_eq!(fecund_energy(95 * LEAN_H * 3600), 0);
+    assert!((1..1000).contains(&fecund_energy(FAT_SET * 3 / 4)));
+    // (c) `handover`: all at 8, half at 11, none at 14.
+    assert_eq!((handover_share(HANDOVER_FROM - 1), handover_share(11 * 365), handover_share(HANDOVER_TO)), (1000, 500, 0));
+    // (d) `unshield`: an adult is killed by the strike after it is down; a small child by the first.
+    assert_eq!((strikes_to_kill(1000), strikes_to_kill(100), strikes_to_kill(400)), (4, 1, 2));
+    // (e) In a run (R12 + `unshield` + `handover`, births every other day): what carers lose is
+    //     the heat held children get, scaled by each child's size (as its burn is), some flows,
+    //     and children's cores are their own, not their carers'; the books stay exact.
+    let mode = format!("{}+unshield+handover", r12_modes()[0]);
+    let mut s = small(&mode);
+    let order: Vec<usize> = (0..s.people()).collect();
+    let (mut flowed, mut own) = (0i64, 0u32);
+    for _ in 0..3 * 86_400 / TICK as usize {
+        s.step(2, &order);
+        let given: i64 = (0..s.w.bodies.len()).filter(|&i| s.w.held_w[i] > 0).map(|i| s.w.held_w[i] * s.w.size(i) / 1000).sum();
+        assert_eq!(given, -s.w.held_w.iter().filter(|&&w| w < 0).sum::<i64>(), "carers lose what held children get, by size");
+        flowed += s.w.held_w.iter().filter(|&&w| w > 0).sum::<i64>();
+        for i in 0..s.w.bodies.len() {
+            let c = s.w.ext3.carer[i];
+            if s.w.bodies[i].alive && s.w.carried(i) && c != u32::MAX && s.w.bodies[c as usize].alive && s.w.bodies[i].core < s.w.bodies[c as usize].core { own += 1; }
+        }
+    }
+    println!("unshield: held heat {flowed} W-ticks; child-ticks colder than the carer {own}");
+    assert!(flowed > 0 && own > 0, "held children are warmed by, not set to, their carers");
+    assert_eq!(s.w.birth_gap(), (0, 0), "what carers and keepers gave, children got");
+    for (i, b) in s.w.bodies.iter().enumerate() { assert_eq!(b.energy_gap(), 0, "body {i}: energy books"); }
 }

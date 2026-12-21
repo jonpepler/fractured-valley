@@ -361,8 +361,27 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// - `blocked2` (the births rule's measure): a birth that finds no free person slot counts as
     ///   her birth for the gap (`last_birth` is set), so `Ext3::blocked` counts births lost, at most
     ///   one a woman each `BIRTH_GAP`, not every day's draw.
-    pub carry2: bool, pub shore5: bool, pub blocked2: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false } } }
+    pub carry2: bool, pub shore5: bool, pub blocked2: bool,
+    /// The vital-rate fixes (`research/mind-lab/vital-rates-fixes.md` in the private store), each
+    /// a labelled world rule, off by default and hashed only when on:
+    /// - `handover` (with `births`): no cliff at `ADULT_D`: from `HANDOVER_FROM` (8) to
+    ///   `HANDOVER_TO` (14) a child's keeper gives it a falling share of what it burns and loses
+    ///   (`handover_share`: all of it at 8, none at 14), so it must forage the rest, unless it is in
+    ///   need (starving or very thirsty: then what it lacks, as before); under 8 as before;
+    ///   children of 12 to 13 (engine adults) keep a keeper (`keeper`) for that share;
+    /// - `senesce` (with `births`): old age is a hazard, not a uniform lifespan: a lifespan is drawn
+    ///   from the Gompertz (senescent) term of the average forager's Siler fit (`SENESCE_S`), and a
+    ///   founder's is drawn given the age it starts at (`senesce_life`); no wall;
+    /// - `fecund` (with `births`): a woman's daily chance of a birth by her age (`FECUND_Q`, a
+    ///   fitted natural-fertility curve), times her energy status (`fecund_energy`: her reserves
+    ///   between lean, `LEAN_H` at rest, and the set point `FAT_SET`), past `BIRTH_GAP` since her
+    ///   last; the `BIRTH_FAT`, `VILLAGE_FED`, 16-to-42 and `BIRTH_CHANCE` gates are not used;
+    /// - `unshield` (with `births`): care without rule-made immunity: a carried child's core is no
+    ///   longer set to its carer's; it is warmed by her body through the part of its skin held
+    ///   against her (`HOLD`), heat she loses (`held_heat`); a predator's strike kills a child in
+    ///   fewer strikes the smaller it is (`strikes_to_kill`), so an unguarded child can be taken.
+    pub handover: bool, pub senesce: bool, pub fecund: bool, pub unshield: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -380,7 +399,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f), (self.handover, 0x50), (self.senesce, 0x51), (self.fecund, 0x52), (self.unshield, 0x53)] { if on { tag.hash(h); } }
     }
 }
 
@@ -834,6 +853,12 @@ pub struct World {
     /// A measure (`sim::Walks`; never saved, hashed or read by the world): when on, each tick's
     /// walking per body, as `step` leaves it (`WalkTick`).
     pub walk_log: Option<Vec<WalkTick>>,
+    /// `handover`, within a tick only (never saved or hashed): each body's energy burnt (J) and
+    /// water lost (ml) in this tick's `body_tick`, for its keeper's share (`keep_fed`).
+    pub spent_now: Vec<(i64, i32)>,
+    /// `unshield`, within a tick only (never saved or hashed): heat (W) each body gains (a held
+    /// child) or gives (its carer) through the child's skin held against her (`held_heat`).
+    pub held_w: Vec<i64>,
 }
 
 /// One body's walking in one tick (a measure only): metres walked on its own legs (the sub-steps'
@@ -924,7 +949,7 @@ impl World {
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), fetched_now: vec![], at_shore: vec![], walk_log: None }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), fetched_now: vec![], at_shore: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -963,12 +988,15 @@ impl World {
             // Founders: adults of 16 to 50, a lifespan of 55 to 80 years, women with a last child
             // up to 3.5 years ago (so births start at the steady rate, not all at once).
             let u = i as u64;
+            let (seed, sen) = (self.seed, self.sw.senesce);
             let x = &mut self.ext3;
             x.uid.push(i as u32); x.female.push(hash(self.seed, u, 0, 0x5e8) % 2 == 0);
             match age {
                 // (`ages`: an elder lives on for 1 to 10 years more at least, whatever the draw.)
-                Some(a) => { x.born.push(-a); x.life.push(lifespan(self.seed, u).max(a + 365 + roll(self.seed, u, 0, 0x11ff, 9 * 365) as i32)); }
-                None => { x.born.push(-(16 * 365 + roll(self.seed, u, 0, 0xa9e, 34 * 365) as i32)); x.life.push(lifespan(self.seed, u)); }
+                // (`senesce`: a lifespan by the old-age hazard, given the age the founder starts at.)
+                Some(a) if sen => { x.born.push(-a); x.life.push(senesce_life(seed, u, a)); }
+                Some(a) => { x.born.push(-a); x.life.push(lifespan(seed, u).max(a + 365 + roll(seed, u, 0, 0x11ff, 9 * 365) as i32)); }
+                None => { let a = 16 * 365 + roll(seed, u, 0, 0xa9e, 34 * 365) as i32; x.born.push(-a); x.life.push(if sen { senesce_life(seed, u, a) } else { lifespan(seed, u) }); }
             }
             x.last_birth.push(-(roll(self.seed, u, 0, 0xb1c, 1278) as i32)); x.carer.push(NOBODY); x.mother.push(NOBODY); x.logged.push(false);
             x.next_uid = x.next_uid.max(i as u32 + 1);
@@ -1001,6 +1029,16 @@ impl World {
         if !self.sw.births { return vec![]; }
         let day = self.day() as i32;
         let nv = self.huts.len();
+        // (`fecund`: by her age's chance and her energy status, past the gap; no other gate.)
+        if self.sw.fecund {
+            return (0..self.bodies.len()).filter(|&i| {
+                let b = &self.bodies[i]; let x = &self.ext3;
+                let a = self.age(i);
+                if !(b.alive && !b.wanderer && x.female[i] && (0..50 * 365).contains(&a) && day - x.last_birth[i] >= BIRTH_GAP) { return false; }
+                let q = if self.sw.bfast { 500_000 } else { FECUND_Q[(a / 365) as usize] as i64 * fecund_energy(b.fat) / 1000 };
+                (roll(self.seed, day as u64, x.uid[i] as u64, 0xb1b, 1_000_000) as i64) < q
+            }).collect();
+        }
         let fed: Vec<bool> = (0..nv).map(|v| self.village_fed(v as u8)).collect();
         (0..self.bodies.len()).filter(|&i| {
             let b = &self.bodies[i]; let x = &self.ext3;
@@ -1037,7 +1075,7 @@ impl World {
             asleep: false, slept_at: 0, carry: 0, act: Act::Stay, moved: (0, 0), posture: super::sense::Posture::Lying, skin_w: 0, danger: Danger::default(), peak: Danger::default(), outcomes: vec![], seen: vec![], smelt: [0; 4], fed_at: self.t,
             eaten: 0, burnt_j: 0, drunk: 0, lost: 0, got_g: 0, fed_g: 0, e0: give, w0: 0 };
         let x = &mut self.ext3;
-        x.uid[slot] = uid; x.female[slot] = hash(self.seed, u, 0, 0x5e8) % 2 == 0; x.born[slot] = day as i32; x.life[slot] = lifespan(self.seed, u);
+        x.uid[slot] = uid; x.female[slot] = hash(self.seed, u, 0, 0x5e8) % 2 == 0; x.born[slot] = day as i32; x.life[slot] = if self.sw.senesce { senesce_life(self.seed, u, 0) } else { lifespan(self.seed, u) };
         x.last_birth[slot] = day as i32; x.carer[slot] = mother as u32; x.mother[slot] = x.uid[mother]; x.logged[slot] = false;
         x.last_birth[mother] = day as i32;
         x.births.push(BirthRec { day, uid, slot: slot as u32, mother: x.uid[mother], mother_slot: mother as u32, village: v, gap_links: 0, gap_places: 0 });
@@ -1090,8 +1128,9 @@ impl World {
             let b = &mut self.bodies[i];
             b.moved.0 += (cx - b.x) as i64; b.moved.1 += (cy - b.y) as i64; b.x = cx; b.y = cy;
             b.asleep = asleep; b.slept_at = slept_at; b.act = Act::Stay;
-            // (Held against her body, the child is as warm as she is.)
-            b.core = b.core.max(ccore);
+            // (Held against her body, the child is as warm as she is; `unshield`: warmed through
+            // its skin held against hers instead, `held_heat`.)
+            if !self.sw.unshield { b.core = b.core.max(ccore); }
             b.fed += j; b.eaten += j;
             b.dry -= ml; b.drunk += ml as i64;
             let x = &mut self.ext3;
@@ -1379,9 +1418,11 @@ impl World {
             if !self.bodies[i].alive || self.bodies[i].wanderer { continue; }
             let a = self.age(i);
             // (`range7`: founder children of 8 to 11 too; `range10`: every child of 8 to 11.)
-            let top = if self.sw.range7 && (self.ext3.born[i] < 0 || self.sw.range10) { ADULT_D } else { KEEP_D };
+            let older = self.sw.range7 && (self.ext3.born[i] < 0 || self.sw.range10);
+            let top = if self.sw.handover { HANDOVER_TO } else if older { ADULT_D } else { KEEP_D };
             if a < CARE_D || a >= top { continue; }
-            let c = self.ext3.carer[i];
+            // (`handover`: a child the range rules don't keep, up to 14, is fed by its keeper too.)
+            let c = if a < KEEP_D || (older && a < ADULT_D) { self.ext3.carer[i] } else { self.keeper(i).0 };
             if c == NOBODY || !self.bodies[c as usize].alive { continue; }
             let c = c as usize;
             let (b, cb) = (&self.bodies[i], &self.bodies[c]);
@@ -1393,6 +1434,13 @@ impl World {
             let j = if cb.fed + cb.fat > floor { room.min(cb.fed + cb.fat - floor) } else { 0 };
             // (Water only while the keeper isn't thirsty itself.)
             let ml = if cb.dry < KEEP_DRY { b.dry.clamp(0, NURSE_ML).min(KEEP_DRY - cb.dry) } else { 0 };
+            // (`handover`: from 8, at most the keeper's share of what the child spent this tick; a
+            // child in need, starving or very thirsty, is given what it lacks, as a younger one is.)
+            let (j, ml) = if self.sw.handover && a >= HANDOVER_FROM {
+                let p = handover_share(a);
+                let (sj, sml) = self.spent_now.get(i).copied().unwrap_or((0, 0));
+                (if self.starving(i) { j } else { j.min(sj * p / 1000) }, if self.very_thirsty(i) { ml } else { ml.min((sml as i64 * p / 1000) as i32) })
+            } else { (j, ml) };
             let cb = &mut self.bodies[c];
             let from_fed = j.min(cb.fed); cb.fed -= from_fed; cb.fat -= j - from_fed; cb.burnt_j += j;
             cb.dry += ml; cb.lost += ml as i64;
@@ -1848,6 +1896,9 @@ impl World {
         if let Some(mut log) = self.walk_log.take() { self.log_walks(&mut log, &walked); self.walk_log = Some(log); }
         // Acts that use something, at the tick's end.
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.use_act(i); } }
+        // (`unshield`: heat through held children's skin; `handover`: what each body spends.)
+        if self.sw.unshield && self.sw.births { self.held_heat(); }
+        if self.sw.handover { self.spent_now.clear(); self.spent_now.resize(self.bodies.len(), (0, 0)); }
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.body_tick(i, walked[i]); } }
         if self.sw.births { self.care(); }
         if self.sw.range2 || self.sw.range3 { self.keep_fed(); }
@@ -2343,6 +2394,33 @@ impl World {
     }
 
     /// A body's tick: energy and heat, water, wetness, dirt, pain, death.
+    /// `unshield`: the heat (W) a carried child held by its carer gets through the part of its skin
+    /// against hers (`HOLD`), which she loses: that part of its skin faces her skin (taken as her
+    /// core less 4 °C) in place of the air, so the child gains its conductance there times the
+    /// difference (its conductance as `body_tick` reckons it). A child's heat terms in `body_tick`
+    /// are an adult's (its burn is scaled by its size, its heat flows are not), so in an adult's
+    /// watts what she loses is that gain scaled by the child's size, as its burn is. A child
+    /// waiting to be fetched (`orphans`) isn't held.
+    fn held_heat(&mut self) {
+        let n = self.bodies.len();
+        self.held_w.clear(); self.held_w.resize(n, 0);
+        for i in 0..n {
+            if !self.bodies[i].alive || !self.carried(i) { continue; }
+            let c = self.ext3.carer[i];
+            if c == NOBODY || c as usize >= n || !self.bodies[c as usize].alive { continue; }
+            if self.sw.orphans && self.x9.fetch[i] != NOBODY { continue; }
+            let c = c as usize;
+            let b = &self.bodies[i];
+            let p = self.terrain.patch_of(b.x, b.y);
+            let sheltered = self.huts.iter().any(|&(h, _)| { let q = &self.places[h]; dist((q.x - b.x) as i64, (q.y - b.y) as i64) <= SHELTER_M as i64 });
+            let (air, wind) = if sheltered { (self.temp_dc(p) + 40, 0) } else { (self.temp_dc(p), self.wind_at(p, 0)) };
+            let mut k = 3_500i64 * (1000 + wind as i64 * 8) / 1000 * (1000 + b.wet as i64 / 2) / 1000;
+            if b.asleep { k = k * 8 / 10; }
+            let skin = (self.bodies[c].core / 100 - 40) as i64;
+            let w = if skin > air as i64 { k * HOLD / 1000 * (skin - air as i64) / 10_000 } else { 0 };
+            self.held_w[i] += w; self.held_w[c] -= w * self.size(i) / 1000;
+        }
+    }
     fn body_tick(&mut self, i: usize, walked: i64) {
         // (`births`: a child burns and loses water by its size; its water limit is by its size too.)
         let size = self.size(i);
@@ -2363,6 +2441,8 @@ impl World {
             if d >= HEARTH_M as i64 { 0 } else { hearth_power(q) / 30 * (HEARTH_M as i64 - d) / HEARTH_M as i64 }
         }).sum();
         let fire_w = self.bodies[i].danger.heat as i64 * 3 / 10;
+        // (`unshield`: a held child's heat from its carer's body, and what she gives it.)
+        let held_w = if self.sw.unshield { self.held_w.get(i).copied().unwrap_or(0) } else { 0 };
         let b = &mut self.bodies[i];
         let running = matches!(b.act, Act::Flee { run: true, .. }) && walked > 0;
         let mut m: i64 = if b.asleep { 70 } else if running { 650 } else if walked > 0 { 280 } else { 95 };
@@ -2375,7 +2455,7 @@ impl World {
         if b.asleep { c = c * 8 / 10; }
         let loss = c * (330 - air as i64) / 10_000;
         let sun = if sheltered { 0 } else { (sky.level as i64 * 120 / 1000).max(0) };
-        let gain = sun + hearth_w + fire_w;
+        let gain = sun + hearth_w + fire_w + held_w;
         let net = m + gain - loss;
         b.skin_w = (gain - loss) as i32;
         // Heat: a warm body sheds a surplus by loosening clothes (up to twice the loss again), and
@@ -2396,6 +2476,7 @@ impl World {
         // Water.
         let loss_ml = ((7 + sweat + if running { 10 } else if walked > 0 { 3 } else { 0 }) as i64 * sw / 1000) as i32;
         b.dry += loss_ml; b.lost += loss_ml as i64;
+        if let Some(x) = self.spent_now.get_mut(i) { *x = (j, loss_ml); }
         // Wet, dirt, pain.
         if !sheltered && wetting > 0 { b.wet = (b.wet + wetting / 20).min(1000); }
         b.wet = (b.wet - 8 - (wind / 10) - (hearth_w / 20) as i32).max(0);
@@ -2627,8 +2708,10 @@ impl World {
                 if let Some(i) = lone {
                     let (bx, by) = (self.bodies[i].x, self.bodies[i].y);
                     if dist((bx - px) as i64, (by - py) as i64) <= 60 {
+                        // (`unshield`: a child is killed in fewer strikes the smaller it is.)
+                        let kill = if self.sw.unshield { self.bodies[i].wounds + 1 >= strikes_to_kill(self.size(i)) } else { self.bodies[i].down() };
                         let b = &mut self.bodies[i];
-                        if b.down() { b.alive = false; b.died = Some(((self.t / DAY_S) as u32, Cause::Predator)); }
+                        if kill { b.alive = false; b.died = Some(((self.t / DAY_S) as u32, Cause::Predator)); }
                         else { b.pain = (b.pain + 450).min(1000); b.wounds += 1; b.asleep = false; b.slept_at = 0; }
                         self.packs[k].hunger -= 300; self.packs[k].calm_until = self.t + 2 * HOUR; self.packs[k].attacks += 1; self.stats.attacks += 1;
                         said.push(Sound { x: px, y: py, db10: 950, voice: self.packs[k].face, words: None, to: 0, by: 0 });
@@ -2802,6 +2885,101 @@ pub const CARE_D: i32 = 3 * 365;
 pub const ADULT_D: i32 = 12 * 365;
 /// A lifespan (days): 55 to 80 years (foragers who reach adulthood mostly die at 55–80).
 pub fn lifespan(seed: u64, uid: u64) -> i32 { 55 * 365 + roll(seed, uid, 0, 0x11fe, 25 * 365) as i32 }
+/// `senesce`: the old-age hazard, the senescent (Gompertz) term of Gurven and Kaplan's Siler fit
+/// for the average forager ("Longevity among hunter-gatherers", *Population and Development
+/// Review* 33, 2007, Table 2): h(x) = a3·e^(b3·x) a year, a3 = 1.47e-4, b3 = 0.086. Its other
+/// terms (infant, a1 and b1; and the constant a2 = 0.013 a year) are left to the engine's other
+/// causes. Baked offline as survival from birth to each whole year of age, S(x) = exp(−a3/b3 ·
+/// (e^(b3·x) − 1)), times 2^30 (`research/mind-lab/vital-rates-fixes.md` shows the fit). Alone it
+/// gives a median of 69.9 years, a mode of 74.1, S(80) = 0.19, S(100) = 0.0001; with a2 it gives
+/// e15 = 37.5 and e45 = 21.0 (the paper: 37.7 and 20.7) and a modal adult age at death of 69.3.
+pub const SENESCE_S: [i64; 121] = [
+    1073741824, 1073577011, 1073397425, 1073201745, 1072988533, 1072756221, 1072503104, 1072227323,
+    1071926855, 1071599500, 1071242860, 1070854327, 1070431061, 1069969974, 1069467705, 1068920597,
+    1068324674, 1067675612, 1066968709, 1066198855, 1065360495, 1064447596, 1063453603, 1062371401,
+    1061193264, 1059910811, 1058514950, 1056995825, 1055342756, 1053544174, 1051587559, 1049459365,
+    1047144950, 1044628498, 1041892938, 1038919865, 1035689451, 1032180363, 1028369673, 1024232779,
+    1019743313, 1014873071, 1009591934, 1003867807, 997666567, 990952032, 983685938, 975827960,
+    967335749, 958165020, 948269678, 937602007, 926112923, 913752304, 900469411, 886213412,
+    870934023, 854582278, 837111442, 818478088, 798643331, 777574247, 755245465, 731640938,
+    706755877, 680598831, 653193869, 624582827, 594827530, 564011916, 532243936, 499657098,
+    466411483, 432694071, 398718164, 364721723, 330964447, 297723419, 265287266, 233948799,
+    203996260, 175703430, 149318994, 125055757, 103080429, 83504817, 66379309, 51689477,
+    39356443, 29241369, 21154020, 14864864, 10119703, 6655451, 4215445, 2562699,
+    1489843, 824953, 433175, 214671, 99885, 43390, 17489, 6497,
+    2208, 681, 189, 47, 10, 2, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0,
+];
+/// `senesce`: a lifespan (days) by the old-age hazard, given that the person has lived `from`
+/// days: a draw `u` (1..=2^30) scaled into what survival is left at `from`, then the age where
+/// survival falls to it (straight lines within a year). Integers only; no wall below 120 years.
+pub fn senesce_life(seed: u64, uid: u64, from: i32) -> i32 {
+    let s = &SENESCE_S;
+    let from = from.max(0);
+    let at = |d: i32| { let k = (d / 365).clamp(0, 119) as usize; let r = (d - k as i32 * 365).clamp(0, 365) as i64; s[k] - (s[k] - s[k + 1]) * r / 365 };
+    let u = ((1 + roll(seed, uid, 0, 0x11fd, 1 << 30) as i64) * at(from)) >> 30;
+    // (The last whole year whose survival is still at or above `u`.)
+    let k = (0..120).rev().find(|&k| s[k] >= u).unwrap_or(0);
+    let d = k as i32 * 365 + if s[k] > s[k + 1] { ((s[k] - u) * 365 / (s[k] - s[k + 1])) as i32 } else { 365 };
+    d.max(from + 1).min(120 * 365)
+}
+/// `fecund`: a woman's chance of a birth a day (per million), by her whole year of age (0..49),
+/// once `BIRTH_GAP` has passed since her last: q(a) = s · shape(a). shape: Coale and Trussell's
+/// natural-fertility schedule (1974, *Population Index* 40: n(a) of 0.460, 0.431, 0.396, 0.321,
+/// 0.167, 0.024 for 20–24 to 45–49, joined at the groups' middles, 0 from 50), its ages after 22.5
+/// compressed by k, and a straight rise from 0 at A0 to 0.460 at 22.5. Fitted offline (exact daily
+/// renewal) to three forager figures: mean age at first birth 19.1 (Walker et al., "Growth rates
+/// and life histories in twenty-two small-scale societies", *Am. J. Human Biology* 18, 2006,
+/// Table 2: Ache, Agta, Hadza, Hiwi, Ju/'hoansi), total fertility 5.7 (Gurven and Kaplan 2007, the
+/// forager average), and a mean birth interval of 3.5 years for mothers of 20 to 34 (forager
+/// intervals 3–4 years): A0 = 15.20 years, s = 4,538 per million a day, k = 1.422. It gives age
+/// rates of 0.162, 0.295, 0.288, 0.252, 0.136, 0.007 for 15–19 to 40–44, and a last birth at 35.6
+/// on average.
+pub const FECUND_Q: [i32; 50] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 85, 371, 657, 943, 1229,
+    1515, 1802, 2088, 2050, 2013, 1975, 1934, 1889, 1844, 1799,
+    1704, 1607, 1510, 1368, 1169, 970, 772, 586, 402, 217,
+    83, 21, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+/// `fecund`: a woman's energy status for conception, per mille: her reserves between lean (as
+/// many as `LEAN_H` hours at rest, the hunger measure's lean, 164 MJ) and the body's set point
+/// (`FAT_SET`), 0 at or below lean and 1000 at the set point. Ovarian function in women is graded
+/// by energy status, not switched at a threshold (Ellison, "Energetics and reproductive effort",
+/// *Am. J. Human Biology* 15, 2003): reserves stand in for the balance that built them.
+pub fn fecund_energy(fat: i64) -> i64 {
+    let lean = 95 * LEAN_H * HOUR as i64;
+    ((fat - lean).max(0) * 1000 / (FAT_SET - lean)).min(1000)
+}
+/// `handover`: the keeper's share falls from all at `HANDOVER_FROM` to none at `HANDOVER_TO`.
+/// Forager children feed themselves step by step through late childhood: Hadza children of 5 to
+/// 10 already gather much of their own food in good seasons (Hawkes, O'Connell and Blurton Jones
+/// 1995, under `OLDER_RANGE`), while !Kung and Ache children forage little before their teens
+/// (Blurton Jones, Hawkes and Draper 1994, under `CHILD_RANGE`; Kaplan, Hill, Lancaster and
+/// Hurtado, "A theory of human life history evolution", *Evolutionary Anthropology* 9, 2000). With
+/// childhood compressed to 12 here, the handover runs from 8 to 14, straight. Sharing follows need,
+/// not age alone (Gurven, "To give and to give not: the behavioral ecology of human food
+/// transfers", *Behavioral and Brain Sciences* 27, 2004): a child in need (starving, `starving`;
+/// very thirsty, `very_thirsty`) is given what it lacks, as a younger one is, while its keeper has
+/// food to spare.
+pub const HANDOVER_FROM: i32 = 8 * 365;
+pub const HANDOVER_TO: i32 = 14 * 365;
+/// `handover`: the keeper's share (per mille) of what a child of this age (days) burns and loses.
+pub fn handover_share(age: i32) -> i64 {
+    if age < HANDOVER_FROM { 1000 } else if age >= HANDOVER_TO { 0 } else { (HANDOVER_TO - age) as i64 * 1000 / (HANDOVER_TO - HANDOVER_FROM) as i64 }
+}
+/// `unshield`: the part of a carried child's skin held against its carer (per mille), exchanging
+/// heat with her skin rather than the air. A carried infant rides front to front, in a sling or a
+/// cloak: skin-to-skin carrying keeps a newborn as warm as an incubator does (WHO, *Kangaroo
+/// mother care: a practical guide*, 2003). Half is a stand-in figure.
+pub const HOLD: i64 = 500;
+/// `unshield`: strikes a predator needs to kill a body of this size (per mille of an adult's): an
+/// adult is killed by the strike after it is down (`DOWN` + 1); a child by as many as its size
+/// allows, at least one, so a small child alone is taken at the first. Large carnivores take
+/// children far more readily than adults (Treves and Naughton-Treves, "Risk and opportunity for
+/// humans coexisting with large carnivores", *J. Human Evolution* 36, 1999).
+pub fn strikes_to_kill(size: i64) -> u8 { (((DOWN as i64 + 1) * size + 999) / 1000).clamp(1, DOWN as i64 + 1) as u8 }
 /// Note 08 (`digest`): reserves are refilled from the short-term store up to this (J, at adult
 /// size: about 8 kg of body fat at 37 MJ a kg, a lean forager's), at up to `DIGEST_J_H` a hour
 /// (about 6 MJ a day at most; the store refills by eating, which hunger then asks for).

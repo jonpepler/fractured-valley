@@ -47,6 +47,10 @@
 //! - made places stay known when empty (arm T3-base9, T3-base8 + `made1`): `made1` (a store seen
 //!   holding water is remembered as a store, so a drained store stays in its carriers' maps),
 //!   `bridge::BridgeCfg`.
+//! - the vital-rate fixes (`VITAL1`, arm T3-base10, T3-base9 + the four): `handover` (children
+//!   fed less and less from 8 to 14, no cliff at 12), `senesce` (old age a fitted Gompertz hazard),
+//!   `fecund` (a fitted fertility curve by age, times energy status) and `unshield` (care without
+//!   rule-made immunity), `world::Switches`.
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -273,6 +277,10 @@ impl Setup {
                 "words3" => { s.bridge.words2 = true; s.bridge.words3 = true; }
                 "store7" => s.bridge.store7 = true,
                 "made1" => s.bridge.made1 = true,
+                "handover" => s.sw.handover = true,
+                "senesce" => s.sw.senesce = true,
+                "fecund" => s.sw.fecund = true,
+                "unshield" => s.sw.unshield = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -692,6 +700,9 @@ pub fn trial2(name: &str) -> Option<String> {
 /// (a birth with no free slot counts once a birth gap; the births rule's measure). **R12** is
 /// R11 + these; `R12C` on the coarse tick. R11 keeps its meaning.
 pub const FIXES15: &str = "range6+shore4+floor3+range7+range8+heal2+store4+range9+open4+floor4+store5+yield5+range10+sight5+floor5+hstats+carry2+shore5+blocked2";
+/// The vital-rate fixes (arm T3-base10 = T3-base9 + these): `handover`, `senesce`, `fecund`,
+/// `unshield` (`world::Switches`).
+pub const VITAL1: &str = "handover+senesce+fecund+unshield";
 pub fn r12() -> String { format!("{}+{FIXES15}+cap242", r8b()) }
 pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// Note 15, the 20-year trials rebuilt on R12 (the `T-` names keep R10B, the `T2-` names R11):
@@ -726,6 +737,8 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// `store7`.
 /// Made places stay known when empty (the third addendum to `cold-hearths.md`): **T3-base9** is
 /// T3-base8 + `made1`.
+/// The vital-rate fixes (`research/mind-lab/vital-rates-fixes.md`): **T3-base10** is T3-base9 +
+/// `VITAL1`.
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
@@ -738,7 +751,8 @@ pub fn trial3(name: &str) -> Option<String> {
         "T3-base6" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2",
         "T3-base7" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3",
         "T3-base8" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7",
-        "T3-base9" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1", _ => return None };
+        "T3-base9" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1",
+        "T3-base10" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// The walking fix: the parts in the arm, `want2` (I look for what I want) and `hunters4` (an idle

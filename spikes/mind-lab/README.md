@@ -383,6 +383,22 @@ acts by job) are saved and hashed only with it:
 **T3-base9** is T3-base8 + `made1`. `made1` and T3-base9 are pinned and in the threads, resume and
 books tests; `tests/wild.rs::made1_a_drained_store_stays_known_and_is_refilled` checks the routes.
 
+**The vital-rate fixes** (`research/mind-lab/vital-rates-fixes.md` in the store). Four world rules,
+each a mode part, off by default and hashed only when on (`world::Switches`). They add no saved
+state: what they keep within a tick (`World::spent_now`, `World::held_w`) is never saved or hashed,
+so old checkpoints load and replay as before. Curves are fitted offline and baked as integer tables:
+
+| Part | Where | What |
+|---|---|---|
+| `handover` | `World::keep_fed`, `handover_share` | no cliff at 12: from 8 to 14 a child's keeper gives it a falling share of the energy it burnt and the water it lost this tick (all at 8, none at 14), so it must find the rest, unless it is in need (starving or very thirsty: then it is given what it lacks, as a younger child is); under 8 as before; children of 12 and 13 (engine adults) keep a keeper for that share |
+| `senesce` | `senesce_life`, `SENESCE_S` | old age is the senescent (Gompertz) term of Gurven and Kaplan's (2007) Siler fit for the average forager (a3 = 1.47e-4, b3 = 0.086 a year), drawn as a lifespan at birth from its survival baked at whole years (times 2^30); a founder's is drawn given its age; no wall |
+| `fecund` | `World::births_due`, `FECUND_Q`, `fecund_energy` | a woman's daily chance of a birth past `BIRTH_GAP` is her age's (per million a day: Coale and Trussell's natural-fertility shape, fitted to forager age at first birth 19.1, total fertility 5.7 and a 3.5-year interval at 20–34), times her energy status (reserves from lean, `LEAN_H` at rest, to `FAT_SET`); the old 16–42 window, `BIRTH_FAT`, `VILLAGE_FED` and `BIRTH_CHANCE` are not used |
+| `unshield` | `World::care`, `held_heat`, `predators`, `strikes_to_kill` | a carried child's core is its own, no longer set to its carer's: half its skin (`HOLD`) faces her skin instead of the air, the heat she loses (scaled by its size, as its burn is); a predator kills a body in strikes by its size (an adult the strike after it is down, as before; a small child at the first) |
+
+**T3-base10** is T3-base9 + `VITAL1` (all four). The four parts and T3-base10 are pinned and in the
+threads, resume and books tests; `tests/wild.rs::vital_fixes_follow_their_fitted_curves_and_real_causes`
+checks the curves and the held heat.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and
