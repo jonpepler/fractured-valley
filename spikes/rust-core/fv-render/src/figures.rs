@@ -286,6 +286,10 @@ fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[
 
 /// The top of the first thing below `p` that isn't air (z, world cells),
 /// within `depth` cells, if the view holds it.
+/// How far above the ground (cells) a figure counts as in the air, its
+/// shadow then on the ground below it.
+const AIRBORNE_CELLS: f32 = 1.5;
+
 fn ground_below(view: &View, p: [f32; 3], depth: i32) -> Option<f32> {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
     let (x, y) = (p[0].floor() as i32 - view.at[0], p[1].floor() as i32 - view.at[1]);
@@ -405,10 +409,16 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
             Plan::Bird => Some((0.3 * size, 0.22 * size)),
             Plan::Fish => None,
         };
-        let ground = if flying { ground_below(view, f.at, 200) } else { Some(f.at[2]) };
+        // On the ground below whatever is in the air: a bird in flight, or
+        // anything falling or leaping more than a hand clear of the ground
+        // (a person dropping off a ledge reads as in front of its face, not
+        // in it). What stands on the ground has its shadow where it stands.
+        let below = if foot.is_some() { ground_below(view, f.at, 200) } else { None };
+        let airborne = flying || below.is_some_and(|g| f.at[2] - g > AIRBORNE_CELLS);
+        let ground = if airborne { below } else { Some(f.at[2]) };
         if let (Some((along, across)), Some(gz)) = (foot, ground) {
             let r = along.max(across);
-            let (core, edge) = if flying { (0.72, 0.86) } else { (0.5, 0.72) };
+            let (core, edge) = if airborne { (0.72, 0.86) } else { (0.5, 0.72) };
             shadows.push(Bone { a: [f.at[0], f.at[1], gz, along], b: [f.at[0], f.at[1], gz, across.min(r)], albedo: [core, edge, 0.0, 0.0], alt: [0.0; 4], light: [0.0; 4], facing, patch: [0.0; 4], patch_dir: [0.0; 4] });
         }
         let girth = f.shape.girth.max(20) as f32 / 100.0;

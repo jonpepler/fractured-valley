@@ -196,3 +196,34 @@ fn held_things_are_drawn_in_a_persons_hands_only() {
     let nothing = Held { size: 0.0, ..lump };
     assert_eq!(draw(Figure { held: [Some(nothing), None], ..person.clone() }).1, n);
 }
+
+/// Someone in the air (falling off a ledge, leaping) casts their shadow on
+/// the ground below, apart from them, so they read as in the air in front
+/// of what's behind, not stuck to it.
+#[test]
+fn a_person_in_the_air_casts_a_shadow_on_the_ground_below() {
+    let mut sim = Sim::new(field(), Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..3 { sim.step(); viewer.view_sim(&sim); }
+    let view = viewer.view_sim(&sim);
+    let draw = |living: Living| {
+        let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
+        r.exposure.fixed = Some(300.0);
+        r.set_living(living);
+        r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 })
+    };
+    let bare = draw(Living::default());
+    let c = standin::person_colours(4);
+    // The ground's top is z 4: standing, then 8 cells up (in front of the wall).
+    let rows = |z: f32| {
+        let px = draw(Living { figures: vec![standin::stand(1, [6.0, 18.0, z], 0.0, 0.0, c)], ..Living::default() });
+        let mut rows: Vec<usize> = bare.chunks(4).zip(px.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i / 240).collect();
+        rows.dedup();
+        rows
+    };
+    let gaps = |rows: &[usize]| rows.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+    let (standing, aloft) = (rows(4.0), rows(12.0));
+    assert!(!standing.is_empty() && !aloft.is_empty());
+    assert!(gaps(&standing) <= 1, "a standing person's shadow is at their feet");
+    assert!(gaps(&aloft) >= 8, "a person 80 cm up has their shadow on the ground below, apart (largest gap {} rows)", gaps(&aloft));
+}
