@@ -80,13 +80,18 @@ pub fn run(w: &World, s: Spec) {
             Want::Pose(p) => { bodies.act(*id, Act::Posture(p), &mut sim); }
         }
     }
-    // The hearth: a flame held to the kindling (~2 kW over its cells) for the first 6 s.
-    let lit_ticks = 200u64;
+    // The hearth: lit as fv-core's campfire probe lights one (probe_campfire.rs):
+    // a flame of 400 J a tick (8 kW) held to three kindling cells at the
+    // bottom middle for 100 ticks (5 s).
     let t_start = sim.world.tick;
-    for c in &s.light {
+    let low = s.light.iter().map(|c| c[2]).min().unwrap_or(0);
+    let mid = |c: &&[usize; 3]| { let (sx, sy) = (s.light.iter().map(|c| c[0]).sum::<usize>() as f32 / s.light.len().max(1) as f32, s.light.iter().map(|c| c[1]).sum::<usize>() as f32 / s.light.len().max(1) as f32); ((c[0] as f32 - sx).powi(2) + (c[1] as f32 - sy).powi(2)) as i64 };
+    let mut bottom: Vec<&[usize; 3]> = s.light.iter().filter(|c| c[2] == low).collect();
+    bottom.sort_by_key(|c| mid(c));
+    for c in bottom.iter().take(3) {
         let (x, y) = (c[0] - s.corner[0], c[1] - s.corner[1]);
-        for k in 0..lit_ticks {
-            sim.schedule(Scheduled { tick: t_start + k, peer: 0, seq: ((x as u32) << 8) | y as u32, command: Command::Heat { x: x as u16, y: y as u16, z: c[2] as u16, energy: joules(300) } });
+        for k in 0..100 {
+            sim.schedule(Scheduled { tick: t_start + k, peer: 0, seq: ((x as u32) << 8) | y as u32, command: Command::Heat { x: x as u16, y: y as u16, z: c[2] as u16, energy: joules(400) } });
         }
     }
     sim.flames = Some(vec![]);
@@ -94,7 +99,7 @@ pub fn run(w: &World, s: Spec) {
     for _ in 0..s.preroll { step(&mut sim, &mut bodies) }
     let preroll_s = t.elapsed().as_secs_f64();
     let burning = |w: &World| { let mut n = 0; for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { if w.get(x, y, z).lit { n += 1 } } } } n };
-    println!("clip: {} kindling cells heated; {} cells burning after the preroll", s.light.len(), burning(&sim.world));
+    println!("clip: 3 of {} kindling cells heated; {} cells burning after the preroll", s.light.len(), burning(&sim.world));
     // Film.
     let band = 24 * s.scale;
     let (width, height) = ((s.view[0] as u32 * s.scale).next_multiple_of(2), (s.view[1] as u32 * s.scale).next_multiple_of(2));
