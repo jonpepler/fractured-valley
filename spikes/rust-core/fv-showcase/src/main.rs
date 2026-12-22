@@ -78,6 +78,8 @@ struct Args {
     /// The wildlife lab's valley, tiles of 8 m a side (the patch sits in its middle), and its open edge.
     wild_tiles: i32,
     wild_edge: bool,
+    /// Days the wildlife lab runs before the film starts, so its minds have lived a while.
+    wild_burn: u32,
     /// Close framing: the camera's centre cell (x, y) and the native view size (px).
     centre: Option<[usize; 2]>,
     view: [usize; 2],
@@ -90,7 +92,7 @@ fn args() -> Args {
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
         mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, wild_tiles: 13, wild_edge: true, centre: None, view: [320, 180],
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, wild_tiles: 13, wild_edge: true, wild_burn: 0, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
@@ -112,6 +114,7 @@ fn args() -> Args {
             "--stills" => a.stills = v.parse().unwrap(),
             "--wild-tiles" => a.wild_tiles = v.parse().unwrap(),
             "--wild-edge" => a.wild_edge = on(),
+            "--wild-burn" => a.wild_burn = v.parse().unwrap(),
             "--look" => a.look = match v { "A" => Look::Current, "B" => Look::Pixel, "B1" => Look::PixelSoft, "B2" => Look::PixelBare, "B3" => Look::PixelMin, _ => panic!("--look is A, B, B1, B2 or B3") },
             "--plants" => a.plants = on(),
             "--rot" => a.rot = on(),
@@ -176,12 +179,41 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
     let soil = Cell::solid_of(SOIL, 1000, 200, t, &subs);
     let grass = Cell::solid_of(GRASS, 1000, 1_200, t, &subs);
+    let litter = Cell::solid_of(LEAVES, 1000, 400, t, &subs);
+    let h = |x: usize, y: usize, salt: u64| fv_core::rng::hash(a.seed, x as u64, y as u64, salt);
+    let noise = |x: usize, y: usize, salt: u64, scale: f32| {
+        // Smooth value noise from hashed lattice points (view of the layout only; no sim state).
+        let (fx, fy) = (x as f32 / scale, y as f32 / scale);
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let v = |i: f32, j: f32| (fv_core::rng::hash(a.seed, i as u64, j as u64, salt) % 1000) as f32 / 1000.0;
+        let (tx, ty) = (fx - x0, fy - y0);
+        let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
+        let top = v(x0, y0) * (1.0 - sx) + v(x0 + 1.0, y0) * sx;
+        let bot = v(x0, y0 + 1.0) * (1.0 - sx) + v(x0 + 1.0, y0 + 1.0) * sx;
+        top * (1.0 - sy) + bot * sy
+    };
+    // A pond in a hollow on the meadow's low side: 1.8 m across, 40 cm deep.
+    let pond = [n * 72 / 100, n * 70 / 100];
+    let pond_r = 9.0f32;
+    let in_pond = |x: usize, y: usize| { let (dx, dy) = (x as f32 - pond[0] as f32, (y as f32 - pond[1] as f32) * 1.3); (dx * dx + dy * dy).sqrt() < pond_r + 3.0 * noise(x, y, 0x90d, 4.0) };
+    let pond_top = (0..n * n).filter(|&i| in_pond(i % n, i / n)).map(|i| ground[i]).min().unwrap_or(base);
+    // The wood edge: leaf litter on the ground where the oaks and birches stand (the low-x, high-y corner).
+    let wooded = |x: usize, y: usize| (x as f32 / n as f32) < 0.3 && (y as f32 / n as f32) > 0.72 || noise(x, y, 0x1ea, 22.0) > 0.78;
     for y in 0..n { for x in 0..n {
-        let top = ground[y * n + x];
+        let mut top = ground[y * n + x];
+        if in_pond(x, y) { top = pond_top.saturating_sub(4).max(4); ground[y * n + x] = top }
         for z in 0..=top { w.set(x, y, z, if z + 3 <= top { stone } else { soil }) }
-        // Grass everywhere but the camp's trodden floor.
-        let trodden = x.abs_diff(hut[0] + 15) < 22 && y.abs_diff(hut[1] - 4) < 18;
-        if !trodden && top + 1 < a.nz { w.set(x, y, top + 1, grass) }
+        if in_pond(x, y) { for z in top + 1..=pond_top { w.set(x, y, z, Cell::puddle(100, t, &subs)) } continue }
+        // The camp's trodden floor, ragged at its edge, and a path from the door down the meadow.
+        let (cdx, cdy) = (x as f32 - (hut[0] + 15) as f32, y as f32 - (hut[1] as f32 - 4.0));
+        let ragged = 3.0 * noise(x, y, 0x7d, 5.0);
+        let trodden = cdx.abs() < 19.0 + ragged && cdy.abs() < 15.0 + ragged;
+        let path = { let (px, py) = (x as f32 - (hut[0] + 30) as f32, y as f32 - (hut[1] as f32 - 10.0)); px > 0.0 && py < 0.0 && (px + py * 0.6).abs() < 2.5 + 1.5 * noise(x, y, 0x9a, 3.0) && px < 110.0 };
+        if top + 1 >= a.nz { continue }
+        if trodden || path { continue }
+        // Stones: a few low boulders and scattered cobbles on the meadow.
+        if h(x, y, 0x570) % 1_500 == 0 || (noise(x, y, 0x5701, 9.0) > 0.9 && h(x, y, 0x5702) % 4 == 0) { w.set(x, y, top + 1, stone); continue }
+        if wooded(x, y) && h(x, y, 0x1ea7) % 3 != 0 { w.set(x, y, top + 1, litter) } else { w.set(x, y, top + 1, grass) }
     }}
     // The hut: dead-wood walls 1.6 m high round a 2.4 × 2 m floor, a door on
     // the +x side (toward the hearth), a flat roof of dead wood.
@@ -202,15 +234,27 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
         else if r2 <= 4 { w.set(x, y, cz, Cell::solid_of(WOOD, 1000, 100, t, &subs)) }
     }}
     for dx in -2i64..=2 { w.set((cx + dx) as usize, cy as usize, cz + 1, dry) }
-    // The fallen roe deer: about 24 kg of flesh, 6 × 2 × 2 cells on the meadow.
-    let gz = (0..6).flat_map(|dx| (0..2).map(move |dy| (dx, dy))).map(|(dx, dy)| ground[(carcass[1] + dy) * n + carcass[0] + dx]).max().unwrap();
-    for dx in 0..6 { for dy in 0..2 { for dz in 0..2 {
-        let (x, y) = (carcass[0] + dx, carcass[1] + dy);
+    // The fallen roe deer, lying on its side: a torso 80 × 30 cm and 20 cm
+    // high, neck and head, and four legs out to one side (WO22's flesh
+    // cells; ~30 kg, a full cell being ~1 kg of tissue and water).
+    let body: Vec<[usize; 3]> = {
+        let mut v = Vec::new();
+        for dx in 0..8usize { for dy in 0..3usize { for dz in 0..2usize {
+            let corner = (dx == 0 || dx == 7) && (dy != 1 || dz == 1);
+            if !corner { v.push([dx + 3, dy + 1, dz]) }
+        }}}
+        v.extend([[2, 2, 0], [1, 2, 0], [1, 2, 1], [0, 3, 0], [0, 2, 0]]); // neck and head
+        for lx in [4usize, 5, 9, 10] { v.extend([[lx, 4, 0], [lx, 5, 0], [lx, 6, 0]]) } // legs
+        v
+    };
+    let gz = body.iter().map(|c| ground[(carcass[1] + c[1]) * n + carcass[0] + c[0]]).max().unwrap();
+    for c in &body {
+        let (x, y) = (carcass[0] + c[0], carcass[1] + c[1]);
         // Fill any gap under it so it lies on the ground.
         for z in ground[y * n + x] + 1..=gz { w.set(x, y, z, soil) }
-        w.set(x, y, gz + 1 + dz, Cell::solid_of(flesh, 1000, 2_300, t, &subs));
-    }}}
-    for dx in 0..6 { for dy in 0..2 { ground[(carcass[1] + dy) * n + carcass[0] + dx] = gz } }
+        w.set(x, y, gz + 1 + c[2], Cell::solid_of(flesh, 1000, 2_300, t, &subs));
+    }
+    for c in &body { ground[(carcass[1] + c[1]) * n + carcass[0] + c[0]] = gz }
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
     let forage = vec![[n * 15 / 100, n * 20 / 100], [n * 55 / 100, n * 80 / 100], [n * 80 / 100, n * 60 / 100], [n * 45 / 100, n * 35 / 100]];
     (w, Layout { ground, n, off_cm, hut, hearth, carcass, forage })
@@ -222,11 +266,27 @@ fn stock(wild: &mut WildSim, n: usize, off_cm: [f32; 2]) {
     for (k, (fx, fy)) in [(0.25, 0.75), (0.3, 0.8), (0.8, 0.8)].iter().enumerate() {
         wild.place(ROE_I, k != 2, 900 + 300 * k as u32, cm((n as f64 * fx) as usize), cm((n as f64 * fy) as usize));
     }
-    wild.place(FOX_I, true, 800, cm(n * 85 / 100), cm(n * 15 / 100));
+    // The vixen starts at the far corner of the lab valley, not among the hares.
+    let far = (wild.valley.w * TILE_CM - 1_500, wild.valley.h * TILE_CM - 1_500);
+    wild.place(FOX_I, true, 800, far.0, 1_500);
+    let _ = far.1;
     for (k, (fx, fy)) in [(0.5, 0.5), (0.55, 0.45), (0.6, 0.7), (0.2, 0.3)].iter().enumerate() {
         wild.place(HARE_I, k % 2 == 0, 300, cm((n as f64 * fx) as usize), cm((n as f64 * fy) as usize));
     }
     wild.close_books();
+}
+
+/// Clothes of hide, wool and plant dyes (the scene's choice, not WO30's lab):
+/// tanned and smoked hide, undyed and walnut-dyed wool, ochre, a muted
+/// green and grey; hair dark brown to black, greying with age.
+fn earthy(seed: u64) -> [[u8; 3]; 7] {
+    const CLOTH: [[u8; 3]; 7] = [[0x7a, 0x5a, 0x3c], [0x5c, 0x46, 0x32], [0xa8, 0x98, 0x78], [0x6e, 0x5a, 0x48], [0x9a, 0x72, 0x3c], [0x5e, 0x64, 0x48], [0x70, 0x6c, 0x64]];
+    const HAIR: [[u8; 3]; 4] = [[0x1e, 0x16, 0x12], [0x2e, 0x22, 0x18], [0x4a, 0x34, 0x22], [0x80, 0x7a, 0x72]];
+    let mut c = fv_draw::standin::person_colours(seed);
+    let r = fv_core::rng::hash(seed, 0xc10, 0, 1);
+    c[1] = CLOTH[(r % 7) as usize];
+    c[2] = HAIR[((r >> 8) % 4) as usize];
+    c
 }
 
 /// The scripted villagers (a stand-in until mind-lab drives them): four
@@ -239,7 +299,7 @@ fn villagers(lay: &Layout, day: u64, hour: f32, seed: u64) -> Vec<Figure> {
     let winter = !(60..305).contains(&doy);
     let hz = lay.surface(lay.hearth[0] as f32, lay.hearth[1] as f32);
     for p in 0..4u64 {
-        let colours = fv_draw::standin::person_colours(seed ^ (p * 7919));
+        let colours = earthy(seed ^ (p * 7919));
         let id = 1_000 + p;
         let t = hour * 3600.0;
         let out = p < 2 && (8.0..17.0).contains(&hour) && !(winter && (day + p) % 3 != 0);
@@ -288,7 +348,7 @@ fn mind_villagers(camp: &camp::Camp, lay: &Layout, t_s: f32, seed: u64) -> (Vec<
         let in_hut = (lay.hut[0] as f32..lay.hut[0] as f32 + 24.0).contains(&x) && (lay.hut[1] as f32..lay.hut[1] as f32 + 20.0).contains(&y);
         if in_hut || (p.doing == Doing::Sleep && p.x_m.hypot(p.y_m) < 4.0) { inside += 1; continue }
         if x < 1.0 || y < 1.0 || x >= lay.n as f32 - 1.0 || y >= lay.n as f32 - 1.0 { away += 1; continue }
-        let colours = fv_draw::standin::person_colours(seed ^ (p.idx as u64 * 7919));
+        let colours = earthy(seed ^ (p.idx as u64 * 7919));
         let at = [x, y, lay.surface(x, y)];
         let id = 1_000 + p.idx as u64;
         let mut f = match p.doing {
@@ -345,6 +405,31 @@ fn animals(wild: &WildSim, lay: &Layout, radii: &mut std::collections::HashMap<u
         }
         Some(f)
     }).collect()
+}
+
+/// How the grass and the leaf litter look (WO28's `Leafy`, view only):
+/// grass from green to straw by fv-plants' live share of each column, and
+/// fallen leaves brown. Also the wind for the sway.
+fn foliage(flora: &Flora, sim: &Sim) -> Vec<fv_draw::Leafy> {
+    let w = &sim.world;
+    let mut v = Vec::new();
+    for col in &flora.columns {
+        let g = col.grass_at();
+        if g[2] >= w.nz || w.get(g[0], g[1], g[2]).substance != GRASS { continue }
+        let live = col.live(w).clamp(0, 1000);
+        // 0 fresh green … 128 autumn … 255 dead brown: dead grass reads as straw near 200.
+        let hue = (200 - live * 200 / 1000) as u8;
+        v.push(fv_draw::Leafy { at: [g[0] as i32, g[1] as i32, g[2] as i32], hue, stress: 0, fill: 255 });
+    }
+    for y in 0..w.ny { for x in 0..w.nx {
+        // Leaves lying on the ground (the cell below holds solid that isn't a plant).
+        for z in 1..w.nz.min(40) {
+            if w.get(x, y, z).substance == LEAVES && !matches!(w.get(x, y, z - 1).substance, NONE | LEAVES | WOOD) {
+                v.push(fv_draw::Leafy { at: [x as i32, y as i32, z as i32], hue: 230, stress: 120, fill: 200 });
+            }
+        }
+    }}
+    v
 }
 
 fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize; 3], i64>) {
@@ -409,7 +494,8 @@ fn main() {
     // The wildlife lab, sized to cover the patch, at the run's start (midnight of start_doy).
     let tiles = a.wild_tiles.max(((a.size as i32 * 10) + TILE_CM - 1) / TILE_CM);
     let mut wild = WildSim::new(a.seed, tiles, tiles);
-    wild.tick = EPOCH + a.start_doy * DAY;
+    // Start `wild_burn` days early; the minds live those days before the film.
+    wild.tick = EPOCH + 365 * DAY + a.start_doy * DAY - a.wild_burn * DAY;
     let mut brain = fv_wildlife::brain::MindBrain::new();
     let (world, lay) = build(&a, &wild);
     if a.wildlife { wild.sw.open_edge = a.wild_edge; stock(&mut wild, a.size, lay.off_cm); brain.adopt(&wild); }
@@ -439,7 +525,7 @@ fn main() {
 
     // The whole patch, framed as record.rs's --focus world.
     // (or, with --centre, a close view of --view native pixels round that cell).
-    let (native_w, native_h) = match a.centre { Some(_) => (a.view[0], a.view[1]), None => (2 * (nx + ny) + 16, nx + ny + nz + 24) };
+    let (native_w, native_h) = match a.centre { Some(_) => (a.view[0], a.view[1]), None => ((2 * (nx + ny) + 16) * 4 / 5, (nx + ny + nz + 24) * 4 / 5) };
     let band = 24 * a.scale.max(1);
     let (width, height) = ((native_w as u32 * a.scale).next_multiple_of(2), (native_h as u32 * a.scale).next_multiple_of(2));
     let camera = match a.centre {
@@ -490,7 +576,7 @@ fn main() {
         // Wildlife up to this frame's hour.
         if a.wildlife {
             let t = Instant::now();
-            let want = EPOCH + a.start_doy * DAY + day as u32 * DAY + (hour / 24.0 * DAY as f32) as u32;
+            let want = EPOCH + 365 * DAY + a.start_doy * DAY + day as u32 * DAY + (hour / 24.0 * DAY as f32) as u32;
             while wild.tick < want { wild.step(&mut brain) }
             t_wild += t.elapsed().as_secs_f64();
         }
@@ -534,7 +620,9 @@ fn main() {
         let covers = if a.rot { rot.covers(&sim) } else { Vec::new() };
         renderer.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
         renderer.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
-        renderer.set_living(Living { tick: f as u64, figures, covers, ..Default::default() });
+        let leafy = if a.plants { foliage(&flora, &sim) } else { Vec::new() };
+        let wind = if a.weather { let m = wx.wind_world_mm_s(); fv_draw::Wind { xy: [m[0] as f32 / 1000.0, m[1] as f32 / 1000.0], gust: 0.3 } } else { fv_draw::Wind::default() };
+        renderer.set_living(Living { tick: f as u64, figures, covers, foliage: leafy, wind });
         let mut px = renderer.render(&view, &camera);
         let snow = wx.snowing(doy, hour);
         if a.weather && wx.wet { precipitation(&mut px, width, height, f as u64, wx.rain, snow, wx.wind_world_mm_s()) }
