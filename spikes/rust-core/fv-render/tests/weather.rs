@@ -13,7 +13,7 @@ fn cam(centre: [i32; 3], scale: u32) -> Camera { Camera { centre, scale } }
 
 fn rain(rate: f32, wind: [f32; 2]) -> Weather { Weather { kind: Kind::Rain, rate_mm_h: rate, wind_mm_s: wind, cloud_permille: 0, flash: None } }
 
-fn drawn(weather: &Weather, camera: &Camera, t: f32) -> Vec<u8> {
+fn drawn(weather: &Weather, camera: &Camera, t: f64) -> Vec<u8> {
     let mut px = grey();
     overlay(&mut px, W, H, camera, weather, t);
     px
@@ -75,7 +75,7 @@ fn more_rain_draws_more_drops() {
         let mut last = 0;
         for rate in [0.5, 2.0, 8.0, 30.0] {
             // Over several moments, so one lucky frame doesn't decide it.
-            let n: usize = (0..6).map(|k| covered(&drawn(&Weather { kind, ..rain(rate, [1000.0, 0.0]) }, &c, k as f32 * 0.37))).sum();
+            let n: usize = (0..6).map(|k| covered(&drawn(&Weather { kind, ..rain(rate, [1000.0, 0.0]) }, &c, k as f64 * 0.37))).sum();
             assert!(n > last, "{kind:?}: {rate} mm/h covers {n} px, no more than {last} at less");
             last = n;
         }
@@ -165,9 +165,9 @@ fn odd_inputs_do_not_panic() {
             for scale in [0, 1, 7, 1000] {
                 for centre in [[0, 0, 0], [i32::MAX, i32::MIN, i32::MAX], [-5000, 9000, -3]] {
                     let o = Weather { kind, rate_mm_h: v, wind_mm_s: [v, -v], cloud_permille: u16::MAX, flash: Some(v) };
-                    overlay(&mut px, W, H, &cam(centre, scale), &o, v);
+                    overlay(&mut px, W, H, &cam(centre, scale), &o, v as f64);
                     overlay(&mut px, W, H, &cam(centre, scale), &Weather { rate_mm_h: 5.0, ..o }, 1.0);
-                    overlay(&mut px, W, H, &cam(centre, scale), &Weather { wind_mm_s: [1e9, f32::NAN], ..w }, v);
+                    overlay(&mut px, W, H, &cam(centre, scale), &Weather { wind_mm_s: [1e9, f32::NAN], ..w }, v as f64);
                 }
             }
         }
@@ -176,5 +176,39 @@ fn odd_inputs_do_not_panic() {
     for (w_, h_) in [(1, 1), (1, 7), (5, 1)] {
         let mut px = vec![50u8; (w_ * h_ * 4) as usize];
         overlay(&mut px, w_, h_, &c, &w, 3.0);
+    }
+}
+
+/// How many pixels differ between two frames.
+fn differ(a: &[u8], b: &[u8]) -> usize { a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(p, q)| p != q).count() }
+
+#[test]
+fn a_small_change_of_wind_moves_drops_a_little_not_all_anew() {
+    let c = cam([30, 30, 8], 2);
+    // Winds strong enough that only part of each drop's life is drawn.
+    for (kind, wind) in [(Kind::Rain, [6000.0, 0.0]), (Kind::Snow, [3000.0, 0.0]), (Kind::Sleet, [5000.0, 2000.0])] {
+        for t in [1000.0, 1e5] {
+            let w = Weather { kind, ..rain(8.0, wind) };
+            let a = drawn(&w, &c, t);
+            let step = differ(&a, &drawn(&w, &c, t + 1.0 / 30.0));
+            let nudged = differ(&a, &drawn(&Weather { wind_mm_s: [wind[0] + 1.0, wind[1]], ..w }, &c, t));
+            assert!(nudged * 10 < step, "{kind:?} at {t}: 1 mm/s more wind changed {nudged} px, a frame step {step}");
+        }
+    }
+}
+
+#[test]
+fn long_films_move_smoothly() {
+    let c = cam([30, 30, 8], 2);
+    for kind in [Kind::Rain, Kind::Snow, Kind::Sleet] {
+        let w = Weather { kind, ..rain(8.0, [1500.0, 0.0]) };
+        let step = |t: f64| differ(&drawn(&w, &c, t), &drawn(&w, &c, t + 1.0 / 30.0));
+        let early = step(10.0);
+        for t in [1e6, 1e7] {
+            let late = step(t);
+            assert!(late * 2 > early && late < early * 2, "{kind:?}: a frame step at {t} s changed {late} px, at 10 s {early}");
+        }
+        // And a step at 10⁶ s is a step: no repeated frames.
+        assert_ne!(drawn(&w, &c, 1e6), drawn(&w, &c, 1e6 + 1.0 / 30.0));
     }
 }

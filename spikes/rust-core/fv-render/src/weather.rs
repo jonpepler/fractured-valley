@@ -13,7 +13,7 @@
 //!   the drops with the ground rather than sliding them across it.
 //! - **Deterministic.** The same pixels, size, camera, weather and
 //!   `t_seconds` give the same bytes. Each emitter lets one drop fall at a
-//!   time, for a short life (half a second for rain, a few seconds for
+//!   time, for a short life (half a second for rain, two seconds for
 //!   snow), fading in and out at its ends; whether a drop falls in a given
 //!   life is a hash of the emitter and the life, at the odds the rate sets.
 //! - **Crisp.** Streaks and flakes are one pixel wide at the native
@@ -117,7 +117,7 @@ struct Layer {
 /// Draw `weather` over `px` (RGBA8, `w`×`h`, row-major, drawn for `cam`)
 /// at `t_seconds`. Returns without drawing if `px` isn't `w`×`h`×4 bytes or
 /// either side is 0. Alpha is left as it is.
-pub fn overlay(px: &mut [u8], w: u32, h: u32, cam: &Camera, weather: &Weather, t_seconds: f32) {
+pub fn overlay(px: &mut [u8], w: u32, h: u32, cam: &Camera, weather: &Weather, t_seconds: f64) {
     let len_ok = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)) == Some(px.len());
     if w == 0 || h == 0 || !len_ok { return }
     let scale = cam.scale.max(1);
@@ -135,7 +135,7 @@ pub fn overlay(px: &mut [u8], w: u32, h: u32, cam: &Camera, weather: &Weather, t
 
     // The drops, onto a native-size coverage image (opacity per colour).
     let rate = if weather.rate_mm_h.is_finite() { weather.rate_mm_h.clamp(0.0, 500.0) } else { 0.0 };
-    let t = t_seconds as f64;
+    let t = t_seconds;
     let mut cover: Vec<[u8; 2]> = Vec::new();
     if rate > 0.0 && t.is_finite() {
         cover = vec![[0u8; 2]; (nw * nh) as usize];
@@ -209,7 +209,7 @@ fn layers(kind: Kind, rate: f32, wind: [f32; 2]) -> Vec<Layer> {
     let snow_busy = rate / (rate + 1.0);
     match kind {
         Kind::Rain => vec![rain(busy)],
-        Kind::Snow => vec![Layer { grid: 5, v: vel(10.0, 1.0), life: 4.0, odds: 0.1 + 0.85 * snow_busy, len: 1, alpha: 0.9, wobble: (1.6, 2.6), colour: 1, salt: 2 }],
+        Kind::Snow => vec![Layer { grid: 5, v: vel(10.0, 1.0), life: 2.0, odds: 0.1 + 0.85 * snow_busy, len: 1, alpha: 0.9, wobble: (1.6, 2.6), colour: 1, salt: 2 }],
         Kind::Sleet => vec![
             rain(0.6 * busy),
             Layer { grid: 6, v: vel(30.0, 1.0), life: 1.0, odds: 0.15 + 0.6 * busy, len: 1, alpha: 0.85, wobble: (0.0, 0.0), colour: 1, salt: 3 },
@@ -220,16 +220,21 @@ fn layers(kind: Kind, rate: f32, wind: [f32; 2]) -> Vec<Layer> {
 /// Lay one layer's drops at time `t` onto `cover`.
 fn fall(cover: &mut [[u8; 2]], nw: i64, nh: i64, origin: [i64; 2], l: &Layer, t: f64) {
     let speed = (l.v[0] * l.v[0] + l.v[1] * l.v[1]).sqrt();
-    // A fierce wind would carry a drop across the whole frame in a life:
-    // shorten the life so a drop travels at most 120 px.
-    let life = if speed * l.life > 120.0 { 120.0 / speed } else { l.life } as f64;
+    // Each emitter's lives are a fixed length whatever the wind, so a
+    // change of wind never re-picks which drops fall. A fierce wind would
+    // carry a drop across the whole frame in a life: then only the middle
+    // of each life is drawn, so a drop shows for at most 120 px of travel,
+    // and proportionally more lives drop something, so the density holds.
+    let life = l.life as f64;
+    let shown = if speed * l.life > 120.0 { 120.0 / speed } else { l.life };
+    let odds = (l.odds * l.life / shown).min(1.0);
     let dir = if speed > 0.0 { [l.v[0] / speed, l.v[1] / speed] } else { [0.0, 1.0] };
     // Step the streak's tail one whole pixel at a time along its longer axis.
     let major = dir[0].abs().max(dir[1].abs()).max(1e-6);
     let step = [dir[0] / major, dir[1] / major];
     // How far a drop gets from its emitter, along x and y: half a life's
     // travel, plus the streak, the wobble and the grid cell.
-    let reach = l.v.map(|v| (v.abs() * life as f32 * 0.5 + l.len as f32 + l.wobble.0 + 2.0).ceil() as i64 + l.grid);
+    let reach = l.v.map(|v| (v.abs() * shown * 0.5 + l.len as f32 + l.wobble.0 + 2.0).ceil() as i64 + l.grid);
     let g = l.grid;
     // Emitters (relative to the origin) whose drops can reach the frame.
     let (i0, i1) = ((-origin[0] - reach[0]).div_euclid(g), (nw - origin[0] + reach[0]).div_euclid(g));
@@ -239,7 +244,8 @@ fn fall(cover: &mut [[u8; 2]], nw: i64, nh: i64, origin: [i64; 2], l: &Layer, t:
     let lives_f = (t / life).floor();
     let (lives, phase) = (lives_f.rem_euclid(4294967296.0) as u32, (t / life - lives_f) as f32);
     let life = life as f32;
-    let fade = 0.15 * life;
+    let fade = 0.15 * shown;
+    let (from, to) = (0.5 * (life - shown), 0.5 * (life + shown));
     let tail: Vec<f32> = (0..l.len).map(|k| (l.len - k) as f32 / l.len as f32).collect();
     for j in j0..=j1 {
         for i in i0..=i1 {
@@ -251,8 +257,9 @@ fn fall(cover: &mut [[u8; 2]], nw: i64, nh: i64, origin: [i64; 2], l: &Layer, t:
             let n = lives.wrapping_add(x as u32);
             let age = x.fract() * life;
             let hn = hash(e ^ hash(n ^ 0x5bd1_e995));
-            if unit(hn) >= l.odds { continue }
-            let alpha = l.alpha * (age / fade).min((life - age) / fade).min(1.0);
+            if unit(hn) >= odds { continue }
+            if age <= from || age >= to { continue }
+            let alpha = l.alpha * ((age - from) / fade).min((to - age) / fade).min(1.0);
             if alpha <= 0.02 { continue }
             // Where the drop is, from its emitter's corner: its spot in the
             // cell this life, moved on by its age (centred, so a change of

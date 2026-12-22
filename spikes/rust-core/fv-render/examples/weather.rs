@@ -150,7 +150,7 @@ fn main() {
             let mut px = wide.render(&view, &cam);
             let weather = Weather { flash: flash(name, t), ..weather };
             let start = Instant::now();
-            overlay(&mut px, w, h, &cam, &weather, clock);
+            overlay(&mut px, w, h, &cam, &weather, clock as f64);
             overlay_s += start.elapsed().as_secs_f64();
             overlaid += 1;
             video.stdin.as_mut().unwrap().write_all(&px).expect("write to ffmpeg");
@@ -161,7 +161,7 @@ fn main() {
                 close.set_living(living);
                 let ccam = Camera { centre: [30, 36, 6], scale: 4 };
                 let mut cpx = close.render(&view, &ccam);
-                overlay(&mut cpx, cw, ch, &ccam, &weather, clock);
+                overlay(&mut cpx, cw, ch, &ccam, &weather, clock as f64);
                 write_png(&format!("{out}/weather-{name}-f{:02}.png", k - frames / 2), cw, ch, &cpx);
             }
             clock += 1.0 / fps as f32;
@@ -187,7 +187,7 @@ fn bench() {
             let mut px = base.clone();
             let reps = 40;
             let start = Instant::now();
-            for k in 0..reps { overlay(&mut px, bw, bh, &cam, &Weather { flash: flash(name, k as f32 * 0.05), ..weather }, k as f32 * 0.05) }
+            for k in 0..reps { overlay(&mut px, bw, bh, &cam, &Weather { flash: flash(name, k as f32 * 0.05), ..weather }, k as f64 * 0.05) }
             line += &format!(" {name} {:.2} ms", start.elapsed().as_secs_f64() * 1000.0 / reps as f64);
         }
         println!("{line}");
