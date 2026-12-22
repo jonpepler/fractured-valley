@@ -10,12 +10,12 @@
 //! ground between tile centres interpolated by [`ground_cm`] (a renderer drawing the valley's
 //! ground should use the same function, so feet meet it).
 
-use crate::body::{Animal, Intent};
+use crate::body::{Animal, Food, Intent};
 use crate::sim::Sim;
 use crate::species::{Plan, ALL, FOX_I, HARE_I, ROE_I, TIT_I};
 use crate::units::*;
 use crate::world::{Carcass, Valley};
-use fv_draw::{Figure, Hint};
+use fv_draw::{Figure, Hint, Mark, Shape};
 
 /// Centimetres per world cell.
 pub const CELL_CM: f32 = 10.0;
@@ -25,6 +25,9 @@ pub const CARCASS_ID: u64 = 1 << 32;
 pub const DECAY_DAYS: u32 = 30;
 /// Above this ground speed (cm per tick) a bird is drawn flying, not hopping: 2 m/s.
 pub const BIRD_FLY_CM: i32 = 3_000;
+/// A bird in flight is drawn this high above the ground (cm), its own height picked from its id
+/// so it holds a steady height from tick to tick: great tits fly low between bushes and trees.
+pub const FLY_CM: std::ops::RangeInclusive<u32> = 150..=600;
 
 /// Adult nose-to-rump length (cm), the figure's `size`: roe 1.1 m, hare 0.6 m, fox 0.7 m (its
 /// tail, another 0.4 m, isn't counted: see the module notes), great tit 0.14 m beak to tail [U].
@@ -51,27 +54,93 @@ pub fn at_cells(v: &Valley, x: i32, y: i32) -> [f32; 3] {
 }
 
 /// Colours per [`fv_draw::Part`] (skin, cloth, hair, fur, feather, scale, horn), sRGB, for a
-/// species on a day of the year. `fv_draw` has one colour per part, so markings go where a
-/// renderer could pick them up later: the fox's white tail tip and the tit's black head are in
-/// the `hair` slot, the tit's green back in `skin` (none of the bird's bones use either yet).
+/// species on a day of the year: the body's main colour and its hooves, claws, beak and legs
+/// (`horn`). Patches of other colours are [`marks`]. Slots a plan doesn't use keep
+/// `Figure::default()`'s colours.
 pub fn colours(sp: u8, doy: u32) -> [[u8; 3]; 7] {
-    const NONE: [u8; 3] = [0, 0, 0];
-    match sp {
-        // Roe: red-brown summer coat from about mid-May to September, grey-brown winter coat [U].
-        ROE_I => {
-            let summer = (135..275).contains(&doy);
-            let fur = if summer { [0x9a, 0x4b, 0x24] } else { [0x6b, 0x5e, 0x50] };
-            [NONE, NONE, [0xf0, 0xec, 0xe4], fur, NONE, NONE, [0x2a, 0x24, 0x20]]
-        }
+    let mut c = Figure::default().colours;
+    let (fur, feather, horn) = match sp {
+        // Roe: red-brown summer coat from about mid-May to September, grey-brown winter coat [U];
+        // dark hooves.
+        ROE_I => (if summer(doy) { [0x9a, 0x4b, 0x24] } else { [0x6b, 0x5e, 0x50] }, c[4], [0x2a, 0x24, 0x20]),
         // Hare: brown, grizzled; dark claws.
-        HARE_I => [NONE, NONE, [0xf2, 0xee, 0xe6], [0x8c, 0x6a, 0x46], NONE, NONE, [0x3a, 0x30, 0x2a]],
-        // Fox: orange; white tail tip (hair slot); black feet ("stockings").
-        FOX_I => [NONE, NONE, [0xf4, 0xf2, 0xee], [0xc8, 0x62, 0x1e], NONE, NONE, [0x22, 0x1c, 0x1a]],
-        // Great tit: yellow breast (feather), black head and bib (hair), green back (skin), blue-grey
-        // legs and beak (horn).
-        TIT_I => [[0x7a, 0x8c, 0x3c], NONE, [0x14, 0x14, 0x18], NONE, [0xe4, 0xd0, 0x3c], NONE, [0x5c, 0x66, 0x74]],
-        _ => [[0x80; 3]; 7],
+        HARE_I => ([0x8c, 0x6a, 0x46], c[4], [0x3a, 0x30, 0x2a]),
+        // Fox: orange-red; dark claws (the black "stockings" are a mark).
+        FOX_I => ([0xc8, 0x62, 0x1e], c[4], [0x22, 0x1c, 0x1a]),
+        // Great tit: olive-green body (most of it is marked over), blue-grey legs and beak.
+        TIT_I => (c[3], [0x7a, 0x8c, 0x3c], [0x5c, 0x66, 0x74]),
+        _ => (c[3], c[4], c[6]),
+    };
+    (c[3], c[4], c[6]) = (fur, feather, horn);
+    c
+}
+
+/// The roe's summer coat: about mid-May to September [U].
+fn summer(doy: u32) -> bool { (135..275).contains(&doy) }
+
+/// Patches of other colours on a species, on a day of the year.
+pub fn marks(sp: u8, doy: u32) -> Vec<(Mark, [u8; 3])> {
+    const WHITE: [u8; 3] = [0xf2, 0xf0, 0xea];
+    const BLACK: [u8; 3] = [0x18, 0x16, 0x16];
+    match sp {
+        // Roe: the rump patch is buff and small in the summer coat and a large bright white
+        // "target" in winter (it is flared when alarmed); a black nose and muzzle.
+        ROE_I => vec![(Mark::Rump, if summer(doy) { [0xe0, 0xcc, 0xa4] } else { WHITE }), (Mark::Face, BLACK)],
+        // Hare: black ear tips (drawn as Head; fv-draw has no ear mark), white belly.
+        HARE_I => vec![(Mark::Head, BLACK), (Mark::Belly, [0xee, 0xe8, 0xdc])],
+        // Fox: white tail tip, throat and belly; black "stockings" on the legs.
+        FOX_I => vec![(Mark::TailTip, WHITE), (Mark::Throat, WHITE), (Mark::Belly, [0xec, 0xe6, 0xdc]), (Mark::Legs, [0x26, 0x1e, 0x1a])],
+        // Great tit: black cap and a black stripe down the throat and breast, white cheeks,
+        // yellow breast and belly, olive-green back, blue-grey wings.
+        TIT_I => vec![
+            (Mark::Head, [0x14, 0x14, 0x18]), (Mark::Throat, [0x14, 0x14, 0x18]), (Mark::Face, [0xf4, 0xf4, 0xf0]),
+            (Mark::Breast, [0xe4, 0xd0, 0x3c]), (Mark::Belly, [0xe8, 0xd8, 0x50]), (Mark::Back, [0x7a, 0x8c, 0x3c]),
+            (Mark::Wings, [0x6c, 0x7c, 0x92]),
+        ],
+        _ => Vec::new(),
     }
+}
+
+/// Proportions per species as shares of fv-draw's usual body of the plan (100). The usual
+/// quadruped, as `examples/record.rs` poses it, stands 0.55 of its nose-to-rump length at the
+/// shoulder, has a tail 0.3 of it, a neck 0.2 of it and ears 0.08 of it; antlers 100 span 0.2 of
+/// it. Lengths [U, handbook values]:
+/// - Roe: 0.7 m at the withers over 1.1 m → 0.64 → legs 116; tail 2–3 cm (all but hidden) → 8;
+///   ears ~13 cm → 0.12 → 150; a long neck, a slender body.
+/// - Hare: long hind legs but crouched, back about 0.3 m up over 0.6 m → 100 (the long hind feet
+///   show when it sits); ears ~11 cm from the notch → 0.18 → 230; tail (the scut) 7–11 cm → 50;
+///   a short neck.
+/// - Fox: 0.35–0.4 m at the shoulder over 0.7 m → 90 (short-legged next to the roe); the brush
+///   ~0.4 m → 0.57 → 190, bushy; pointed ears ~9 cm → 160; slim.
+/// - Great tit: short legs, no neck to speak of, a round body, tail ~6 cm of 14 cm (usual).
+pub fn shape(sp: u8) -> Shape {
+    match sp {
+        ROE_I => Shape { legs: 116, neck: 120, tail: 8, ears: 150, antlers: 0, girth: 90, bushy_tail: false },
+        HARE_I => Shape { legs: 100, neck: 70, tail: 50, ears: 230, antlers: 0, girth: 95, bushy_tail: false },
+        FOX_I => Shape { legs: 90, neck: 90, tail: 190, ears: 160, antlers: 0, girth: 85, bushy_tail: true },
+        TIT_I => Shape { legs: 80, neck: 60, tail: 100, ears: 0, antlers: 0, girth: 115, bushy_tail: false },
+        _ => Shape::default(),
+    }
+}
+
+/// A roe buck's antler spread (0 = none) on a day of the year (0 = 1 January). Roe cast in
+/// November–December (older bucks first), regrow in velvet over winter and have cleaned them by
+/// April–May; hard antlers through the July–August rut (British Deer Society, "Deer antler
+/// cycles"; wildlifeonline.me.uk, "Antler development summary"). So: none from mid-November
+/// (day 320) to 1 December (335), growing from there to full by mid-April (day 105), full until
+/// mid-November. Roe antlers stand ~20–25 cm on a 1.1 m body → 100 (see [`shape`]); a yearling's
+/// (under two years) are short spikes, 50.
+pub fn roe_antlers(doy: u32, age_d: u32) -> u8 {
+    const CAST: u32 = 320;
+    const REGROW: u32 = 335;
+    const CLEAN: u32 = 105;
+    let doy = doy % YEAR_D;
+    let grown = if (CLEAN..CAST).contains(&doy) { 1.0 } else if (CAST..REGROW).contains(&doy) { 0.0 } else {
+        // In velvet: days since regrowth began, over the days it takes.
+        ((doy + YEAR_D - REGROW) % YEAR_D) as f32 / (CLEAN + YEAR_D - REGROW) as f32
+    };
+    let full = if age_d < 2 * YEAR_D { 50.0 } else { 100.0 };
+    (full * grown).round() as u8
 }
 
 fn plan(sp: u8) -> fv_draw::Plan {
@@ -110,34 +179,54 @@ fn rest_facing(a: &Animal) -> [f32; 2] {
     [r.cos(), r.sin()]
 }
 
-/// What the body is doing, as a drawing hint.
+/// What the body is doing, as a drawing hint. Birds: flying above [`BIRD_FLY_CM`] a tick (or
+/// fleeing or chasing), hopping when they move slower on the ground.
 pub fn hint(a: &Animal) -> Hint {
     let bird = a.species().plan == Plan::Bird;
     if bird && a.moved > BIRD_FLY_CM { return Hint::Fly; }
     match a.intent {
-        Intent::Rest | Intent::Sleep => Hint::Rest,
+        Intent::Sleep => Hint::Sleep,
+        Intent::Rest => Hint::Rest,
         Intent::Alert => Hint::Alert,
-        Intent::Forage { .. } => if bird && a.moved > 0 { Hint::Walk } else { Hint::Graze },
-        Intent::Walk { .. } => if a.moved > 0 { Hint::Walk } else { Hint::Stand },
+        Intent::Forage { food: Food::Carcass(_), .. } => if a.moved > 0 && !bird { Hint::Walk } else { Hint::Eat },
+        Intent::Forage { .. } => if bird && a.moved > 0 { Hint::Hop } else { Hint::Graze },
+        Intent::Walk { .. } => if a.moved == 0 { Hint::Stand } else if bird { Hint::Hop } else { Hint::Walk },
         Intent::Flee { .. } => if bird { Hint::Fly } else { Hint::Flee },
         Intent::Chase { .. } => if bird { Hint::Fly } else { Hint::Run },
     }
 }
 
+/// How high (cm) above the ground a bird with this id flies: in [`FLY_CM`], fixed per bird.
+pub fn fly_cm(id: u32) -> f32 {
+    let r = (id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
+    (*FLY_CM.start() + (r % (*FLY_CM.end() - *FLY_CM.start() + 1) as u64) as u32) as f32
+}
+
+/// A living animal's shape: its species' ([`shape`]), with antlers on a mature roe buck in season.
+pub fn animal_shape(sim: &Sim, a: &Animal) -> Shape {
+    let mut s = shape(a.sp);
+    if a.sp == ROE_I && !a.female && a.mature(sim.tick) { s.antlers = roe_antlers(sim.doy(), a.age_d(sim.tick)); }
+    s
+}
+
 /// One figure for a living animal.
 pub fn animal_figure(sim: &Sim, a: &Animal) -> Figure {
+    let hint = hint(a);
+    let mut at = at_cells(&sim.valley, a.x, a.y);
+    if hint == Hint::Fly { at[2] += fly_cm(a.id) / CELL_CM; }
     Figure {
         id: a.id as u64,
         plan: plan(a.sp),
-        at: at_cells(&sim.valley, a.x, a.y),
+        at,
         joints: Vec::new(),
-        hint: hint(a),
+        hint,
         phase: (a.phase >> 8) as u8,
         size: size_cells(a.sp, a.lean),
         colours: colours(a.sp, sim.doy()),
         facing: facing_of(sim, a).unwrap_or_else(|| rest_facing(a)),
         dead: 0,
-        ..Figure::default()
+        shape: animal_shape(sim, a),
+        marks: marks(a.sp, sim.doy()),
     }
 }
 
@@ -158,7 +247,9 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
         colours: colours(c.species, sim.doy()),
         facing: [r.cos(), r.sin()],
         dead,
-        ..Figure::default()
+        // A carcass doesn't record its sex or age, so a dead buck is drawn without antlers.
+        shape: shape(c.species),
+        marks: marks(c.species, sim.doy()),
     }
 }
 
@@ -201,5 +292,60 @@ mod tests {
         for g in &f { assert!((g.facing[0].hypot(g.facing[1]) - 1.0).abs() < 1e-4); }
         // On the ground: z is the interpolated tile height.
         assert!((f[1].at[2] * CELL_CM - ground_cm(&s.valley, 4_400.0, 3_000.0)).abs() < 1e-3);
+        // Markings and shape travel with the figure, the carcass's too.
+        assert!(f[1].marks.iter().any(|m| m.0 == Mark::Breast) && f[1].shape.ears == 0);
+        assert!(roe.marks.iter().any(|m| m.0 == Mark::Rump) && roe.shape.legs > 100);
+        assert!(f[0].shape.ears > 200);
+    }
+
+    #[test]
+    fn hints_and_flight() {
+        let mut s = Sim::new(3, 10, 8);
+        let tit = s.place(TIT_I, true, 500, 4_400, 3_000);
+        let roe = s.place(ROE_I, false, 1_000, 4_000, 3_000);
+        let fox = s.place(FOX_I, true, 900, 3_000, 3_000);
+        s.close_books();
+        let (ti, ri, fi) = (s.index_of(tit).unwrap(), s.index_of(roe).unwrap(), s.index_of(fox).unwrap());
+        let ground = ground_cm(&s.valley, 4_400.0, 3_000.0) / CELL_CM;
+        // On the ground, slower than 2 m/s: hopping, feet on the ground.
+        s.animals[ti].intent = Intent::Walk { x: 5_000, y: 3_000 };
+        s.animals[ti].moved = 500;
+        let f = animal_figure(&s, &s.animals[ti]);
+        assert_eq!(f.hint, Hint::Hop);
+        assert!((f.at[2] - ground).abs() < 1e-3);
+        // Faster: flying, 1.5–6 m up, the same height every tick.
+        s.animals[ti].moved = 5_000;
+        let f = animal_figure(&s, &s.animals[ti]);
+        assert_eq!(f.hint, Hint::Fly);
+        let up = (f.at[2] - ground) * CELL_CM;
+        assert!((150.0..=600.0).contains(&up), "{up}");
+        assert_eq!(animal_figure(&s, &s.animals[ti]).at, f.at);
+        s.animals[ri].intent = Intent::Sleep;
+        assert_eq!(hint(&s.animals[ri]), Hint::Sleep);
+        s.animals[ri].intent = Intent::Rest;
+        assert_eq!(hint(&s.animals[ri]), Hint::Rest);
+        s.animals[fi].intent = Intent::Forage { x: 3_000, y: 3_000, food: Food::Carcass(9) };
+        s.animals[fi].moved = 0;
+        assert_eq!(hint(&s.animals[fi]), Hint::Eat);
+        let f = animal_figure(&s, &s.animals[fi]);
+        assert!(f.shape.bushy_tail && f.marks.iter().any(|m| m.0 == Mark::TailTip));
+    }
+
+    #[test]
+    fn roe_antler_cycle() {
+        // Full in summer (rut), none just after casting, half grown in velvet mid-winter.
+        assert_eq!(roe_antlers(200, 1_500), 100);
+        assert_eq!(roe_antlers(200, 500), 50);
+        assert_eq!(roe_antlers(325, 1_500), 0);
+        let jan = roe_antlers(10, 1_500);
+        assert!(jan > 10 && jan < 60, "{jan}");
+        // Only on mature bucks.
+        let mut s = Sim::new(3, 10, 8);
+        s.tick = crate::sim::EPOCH + 200 * DAY;
+        let buck = s.place(ROE_I, false, 1_500, 4_000, 3_000);
+        let doe = s.place(ROE_I, true, 1_500, 4_200, 3_000);
+        let kid = s.place(ROE_I, false, 60, 4_400, 3_000);
+        let sh = |id| animal_shape(&s, &s.animals[s.index_of(id).unwrap()]).antlers;
+        assert_eq!((sh(buck), sh(doe), sh(kid)), (100, 0, 0));
     }
 }

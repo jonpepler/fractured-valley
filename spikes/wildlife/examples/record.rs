@@ -16,9 +16,10 @@
 //! Drawing: `fv-render` needs a GPU (none here: no Vulkan driver) and doesn't draw figures yet, so
 //! this draws on the CPU in the same 2:1 projection (screen x = k(x − y), y = k(x + y)/2 − kz,
 //! nearer = larger x + y + z): the ground as 10 cm columns coloured by habitat and lit by a fixed
-//! sun, each figure posed from its hint, phase, size and facing (a stand-in for the renderer's
-//! own posing, using `fv_draw::Plan::bones` radii and part colours as given), with a blob
-//! shadow and a dark outline. Close-ups in the empty corners follow the roe doe (top right) and
+//! sun, each figure posed from its hint, phase, size, shape and facing (a stand-in for the
+//! renderer's own posing, using `fv_draw::Plan::bones` radii and part colours as given, with ears,
+//! antlers and `marks` drawn as patches over the bones), with a blob shadow and a dark outline.
+//! A bird in flight is drawn at its `at` (above the ground), its shadow on the ground below. Close-ups in the empty corners follow the roe doe (top right) and
 //! the vixen (bottom left) at 7 px per cell.
 //!
 //! `--relief F` scales the tiles' heights (relative to the lowest tile): `Tile::z` spans
@@ -26,7 +27,7 @@
 //! valley still rises a few metres across).
 //! The figures' `at.z` is scaled the same way, so feet stay on the ground.
 
-use fv_draw::{bird, quadruped as q, Figure, Hint, Part, Plan};
+use fv_draw::{bird, quadruped as q, Figure, Hint, Mark, Part, Plan};
 use fv_wildlife::body::Intent;
 use fv_wildlife::draw::{self, ground_cm, CELL_CM};
 use fv_wildlife::drivers::Grazer;
@@ -270,13 +271,16 @@ fn draw_ground(img: &mut Img, g: &Ground, cam: Cam) {
 
 // ---------------------------------------------------------------- posing (a stand-in for WO28's)
 
-/// Joints for a figure with none, from its hint, phase, size and facing: generic proportions per
-/// plan (fv-draw has no per-species shape beyond size).
+/// Joints for a figure with none, from its hint, phase, size, shape and facing. The usual
+/// proportions (shape 100) are the plan's: a quadruped stands 0.55 of its length at the shoulder,
+/// with a tail 0.3 and a neck 0.2 of it (see `fv_wildlife::draw::shape`).
 fn pose(f: &Figure, t_s: f32) -> Vec<[f32; 3]> {
     let l = f.size;
     let fw = [f.facing[0], f.facing[1]];
     let sd = [-fw[1], fw[0]];
     let th = f.phase as f32 / 256.0 * std::f32::consts::TAU;
+    let s = |v: u8| v as f32 / 100.0;
+    let (legs, neck, tail) = (s(f.shape.legs), s(f.shape.neck), s(f.shape.tail));
     // Local (forward, left, up) to world; a dead body lies on its side.
     let dead = f.dead > 0;
     let w = |a: f32, b: f32, c: f32| -> [f32; 3] {
@@ -288,9 +292,10 @@ fn pose(f: &Figure, t_s: f32) -> Vec<[f32; 3]> {
         Plan::Quadruped => {
             let mut j = vec![[0.0; 3]; q::COUNT];
             let fast = matches!(hint, Hint::Run | Hint::Flee);
-            let moving = matches!(hint, Hint::Walk | Hint::Run | Hint::Flee);
-            let rest = hint == Hint::Rest;
-            let leg = if rest { 0.16 * l } else { 0.55 * l };
+            let moving = matches!(hint, Hint::Walk | Hint::Run | Hint::Flee | Hint::Hop);
+            let sleep = hint == Hint::Sleep;
+            let rest = hint == Hint::Rest || sleep;
+            let leg = if rest { 0.16 * l } else { 0.55 * l * legs };
             let bob = if fast { 0.06 * l * (2.0 * th).sin().abs() } else if moving { 0.015 * l * (2.0 * th).sin() } else { 0.0 };
             // Bounding: the back flexes, so shoulders and hips rise and fall in turn.
             let pitch = if fast { 0.05 * l * th.sin() } else { 0.0 };
@@ -300,33 +305,53 @@ fn pose(f: &Figure, t_s: f32) -> Vec<[f32; 3]> {
             j[q::HIPS] = w(hip.0, 0.0, hip.1);
             j[q::SHOULDERS] = w(sh.0, 0.0, sh.1);
             j[q::MID] = w((hip.0 + sh.0) / 2.0, 0.0, (hip.1 + sh.1) / 2.0 + 0.02 * l);
-            let (neck, head) = match hint {
-                Hint::Graze => ((sh.0 + 0.20 * l, sh.1 - 0.12 * l), (sh.0 + 0.30 * l, 0.10 * l + 0.02 * l * (t_s * 5.0 + f.id as f32).sin().abs())),
-                Hint::Alert => ((sh.0 + 0.06 * l, sh.1 + 0.30 * l), (sh.0 + 0.12 * l, sh.1 + 0.40 * l)),
-                Hint::Run | Hint::Flee => ((sh.0 + 0.20 * l, sh.1 + 0.08 * l), (sh.0 + 0.34 * l, sh.1 + 0.10 * l)),
-                Hint::Rest => ((sh.0 + 0.10 * l, sh.1 + 0.18 * l), (sh.0 + 0.18 * l, sh.1 + 0.22 * l)),
-                _ => ((sh.0 + 0.12 * l, sh.1 + 0.20 * l), (sh.0 + 0.20 * l, sh.1 + 0.26 * l)),
+            let low = matches!(hint, Hint::Graze | Hint::Eat);
+            let nod = 0.02 * l * (t_s * 5.0 + f.id as f32).sin().abs();
+            // Neck and head as offsets from the shoulders (scaled by the neck's length), except a
+            // grazing head, which is at the ground.
+            let (nk, hd, hz_abs) = match hint {
+                Hint::Graze | Hint::Eat => ((0.20, -0.12), (0.30, 0.0), Some(0.10 * l + nod)),
+                Hint::Alert => ((0.06, 0.30), (0.12, 0.40), None),
+                Hint::Run | Hint::Flee => ((0.20, 0.08), (0.34, 0.10), None),
+                Hint::Rest => ((0.10, 0.18), (0.18, 0.22), None),
+                _ => ((0.12, 0.20), (0.20, 0.26), None),
             };
-            j[q::NECK] = w(neck.0, 0.0, neck.1);
-            j[q::HEAD] = w(head.0, 0.0, head.1);
-            let down = if hint == Hint::Graze { -0.08 * l } else { -0.04 * l };
-            j[q::SNOUT] = w(head.0 + 0.12 * l, 0.0, head.1 + down);
+            let mut side = (0.0, 0.0);
+            let (neck_p, head_p) = if sleep {
+                // Curled: head turned back along the flank, chin near the ground.
+                side = (0.10 * l, 0.16 * l);
+                ((sh.0 - 0.02 * l, 0.14 * l), (sh.0 - 0.16 * l, 0.10 * l))
+            } else {
+                let n = (sh.0 + nk.0 * l * neck, sh.1 + nk.1 * l * neck);
+                (n, (sh.0 + hd.0 * l * neck.max(0.8), hz_abs.unwrap_or(sh.1 + hd.1 * l * neck)))
+            };
+            j[q::NECK] = w(neck_p.0, side.0, neck_p.1);
+            j[q::HEAD] = w(head_p.0, side.1, head_p.1);
+            j[q::SNOUT] = if sleep { w(head_p.0 - 0.12 * l, side.1 + 0.03 * l, 0.06 * l) } else {
+                w(head_p.0 + 0.12 * l, 0.0, head_p.1 + if low { -0.08 * l } else { -0.04 * l })
+            };
             let streams = if fast { 0.0 } else { 1.0 };
             j[q::TAIL_ROOT] = w(hip.0 - 0.06 * l, 0.0, hip.1 + 0.02 * l);
-            j[q::TAIL_MID] = w(hip.0 - 0.18 * l, 0.0, hip.1 - 0.06 * l * streams);
-            j[q::TAIL_TIP] = w(hip.0 - 0.30 * l, 0.0, hip.1 - 0.16 * l * streams + 0.03 * l * (1.0 - streams));
+            if sleep {
+                // Wrapped round the body (a fox's brush over its nose).
+                j[q::TAIL_MID] = w(hip.0 - 0.06 * l - 0.10 * l * tail, 0.10 * l * tail, 0.07 * l);
+                j[q::TAIL_TIP] = w(hip.0 + 0.10 * l * tail, 0.18 * l * tail, 0.05 * l);
+            } else {
+                j[q::TAIL_MID] = w(hip.0 - 0.06 * l - 0.12 * l * tail, 0.0, hip.1 - 0.06 * l * streams * tail);
+                j[q::TAIL_TIP] = w(hip.0 - 0.06 * l - 0.24 * l * tail, 0.0, hip.1 + (-0.16 * streams + 0.03 * (1.0 - streams)) * l * tail);
+            }
             // Gait: walk is a lateral sequence (BL, FL, BR, FR a quarter apart); running bounds
             // (front pair together, back pair together, half a cycle apart).
             let offs: [f32; 4] = if fast { [0.0, 0.08, 0.5, 0.58] } else { [0.25, 0.75, 0.0, 0.5] }; // FL FR BL BR
-            let (stride, lift) = if fast { (0.42 * l, 0.16 * l) } else if moving { (0.20 * l, 0.06 * l) } else { (0.0, 0.0) };
+            let (stride, lift) = if fast { (0.42 * l, 0.16 * l) } else if moving { (0.20 * l * legs, 0.06 * l * legs) } else { (0.0, 0.0) };
             for (n, (legj, front, side)) in [(q::FL, true, 1.0f32), (q::FR, true, -1.0), (q::BL, false, 1.0), (q::BR, false, -1.0)].into_iter().enumerate() {
                 let (ta, tz) = if front { sh } else { hip };
                 let b = side * if front { 0.08 } else { 0.09 } * l;
                 let ph = th + offs[n] * std::f32::consts::TAU;
                 let (fa, fz) = if rest {
-                    // Folded: forefeet stretched ahead, hind feet tucked under.
-                    if front { (ta + 0.22 * l, 0.02 * l) } else { (ta + 0.10 * l, 0.02 * l) }
-                } else if hint == Hint::Graze && front { (ta + 0.04 * l, 0.0) } else {
+                    // Folded: forefeet stretched ahead (tucked when asleep), hind feet under.
+                    if front { (ta + if sleep { 0.08 } else { 0.22 } * l, 0.02 * l) } else { (ta + 0.10 * l, 0.02 * l) }
+                } else if low && front { (ta + 0.04 * l, 0.0) } else {
                     (ta + stride * ph.sin(), lift * ph.cos().max(0.0))
                 };
                 let lerp = |s: f32| (ta + (fa - ta) * s, tz + (fz - tz) * s);
@@ -344,15 +369,25 @@ fn pose(f: &Figure, t_s: f32) -> Vec<[f32; 3]> {
         Plan::Bird => {
             let mut j = vec![[0.0; 3]; bird::COUNT];
             let fly = matches!(hint, Hint::Fly | Hint::Glide);
-            // In the air: about 1.5 m up, rising and falling with the wingbeat (great tits fly in
-            // bounds). `at` is the ground under it, so the height is the renderer's to choose.
-            let hgt = if fly { 15.0 + 2.0 * (th * 0.25).sin() } else if hint == Hint::Rest { 0.18 * l } else { 0.32 * l + if hint == Hint::Walk { 0.25 * l * (2.0 * th).sin().abs() } else { 0.0 } };
+            let down = matches!(hint, Hint::Rest | Hint::Sleep);
+            let stand = 0.32 * l * legs;
+            // In the air `at` is the bird itself (the producer sets its height); great tits fly in
+            // bounds, so it rises and falls a little with the wingbeat.
+            let hgt = if fly { 1.0 * (th * 0.25).sin() } else if down { 0.18 * l } else {
+                stand + if matches!(hint, Hint::Walk | Hint::Hop) { 0.25 * l * (2.0 * th).sin().abs() } else { 0.0 }
+            };
             j[bird::BODY] = w(0.0, 0.0, hgt);
-            let (hd, hz) = match hint { Hint::Graze => (0.36 * l, -0.18 * l), Hint::Alert => (0.26 * l, 0.30 * l), _ => (0.32 * l, 0.18 * l) };
-            j[bird::NECK] = w(0.2 * l, 0.0, hgt + hz * 0.5);
+            let (hd, hz) = match hint {
+                Hint::Graze | Hint::Eat => (0.36 * l, -0.18 * l),
+                Hint::Alert => (0.26 * l, 0.30 * l),
+                // Asleep: head sunk into the shoulders.
+                Hint::Sleep => (0.12 * l, 0.12 * l),
+                _ => (0.32 * l * neck.max(0.7), 0.18 * l),
+            };
+            j[bird::NECK] = w(0.2 * l * neck.max(0.6), 0.0, hgt + hz * 0.5);
             j[bird::HEAD] = w(hd, 0.0, hgt + hz);
             j[bird::BEAK] = w(hd + 0.12 * l, 0.0, hgt + hz - 0.02 * l);
-            j[bird::TAIL] = w(-0.5 * l, 0.0, hgt + if fly { 0.0 } else { 0.08 * l });
+            j[bird::TAIL] = w(-0.5 * l * tail, 0.0, hgt + if fly { 0.0 } else { 0.08 * l });
             for (wing, side) in [(bird::L_WING, 1.0f32), (bird::R_WING, -1.0)] {
                 let s0 = (0.05 * l, side * 0.12 * l, hgt + 0.06 * l);
                 j[wing[0]] = w(s0.0, s0.1, s0.2);
@@ -377,41 +412,170 @@ fn pose(f: &Figure, t_s: f32) -> Vec<[f32; 3]> {
 
 fn part_index(p: Part) -> usize { match p { Part::Skin => 0, Part::Cloth => 1, Part::Hair => 2, Part::Fur => 3, Part::Feather => 4, Part::Scale => 5, Part::Horn => 6 } }
 
-fn draw_figure(img: &mut Img, cam: Cam, f: &Figure, t_s: f32) {
-    let joints = if f.joints.is_empty() { pose(f, t_s) } else { f.joints.clone() };
+/// A colour as drawn on this figure: toward a dull grey-brown, darker, as a dead body ages.
+fn tint(f: &Figure, c: [u8; 3]) -> [f32; 3] {
+    let c = lin(c);
+    if f.dead == 0 { return c }
     let pale = f.dead as f32 / 255.0;
-    for &(a, b, ra, rb, part) in f.plan.bones() {
-        let mut c = lin(f.colours[part_index(part)]);
-        if f.dead > 0 {
-            // Pallor: toward a dull grey-brown, darker, as it ages.
-            let g = (c[0] + c[1] + c[2]) / 3.0;
-            c = c.map(|v| (v * (0.75 - 0.4 * pale) + g * (0.25 + 0.4 * pale)) * (0.8 - 0.3 * pale));
-        }
-        let (pa, pb) = (joints[a], joints[b]);
-        let (sa, sb) = (cam.px(pa), cam.px(pb));
-        let len = ((sb.0 - sa.0).powi(2) + (sb.1 - sa.1).powi(2)).sqrt();
-        let n = (len / 0.5).ceil().max(1.0) as usize;
-        for s in 0..=n {
-            let u = s as f32 / n as f32;
-            let p = [0, 1, 2].map(|k| pa[k] + (pb[k] - pa[k]) * u);
-            let (x, y) = cam.px(p);
-            let r = (ra + (rb - ra) * u) * f.size * cam.k;
-            img.disc(x, y, r, p[0] + p[1] + p[2] + 0.5, c);
-        }
+    let g = (c[0] + c[1] + c[2]) / 3.0;
+    c.map(|v| (v * (0.75 - 0.4 * pale) + g * (0.25 + 0.4 * pale)) * (0.8 - 0.3 * pale))
+}
+
+fn mix3(a: [f32; 3], b: [f32; 3], u: f32) -> [f32; 3] { [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * u) }
+fn add3(a: [f32; 3], b: [f32; 3], s: f32) -> [f32; 3] { [0, 1, 2].map(|k| a[k] + b[k] * s) }
+fn unit3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { let d = [0, 1, 2].map(|k| b[k] - a[k]); let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6); d.map(|v| v / n) }
+
+/// A tube of discs from `pa` (radius `ra`, cells) to `pb` (`rb`), `bias` cells nearer than its
+/// surface (so a patch sits on the bone it marks).
+fn tube(img: &mut Img, cam: Cam, pa: [f32; 3], pb: [f32; 3], ra: f32, rb: f32, c: [f32; 3], bias: f32) {
+    let (sa, sb) = (cam.px(pa), cam.px(pb));
+    let len = ((sb.0 - sa.0).powi(2) + (sb.1 - sa.1).powi(2)).sqrt();
+    let n = (len / 0.5).ceil().max(1.0) as usize;
+    for s in 0..=n {
+        let u = s as f32 / n as f32;
+        let p = mix3(pa, pb, u);
+        let (x, y) = cam.px(p);
+        img.disc(x, y, (ra + (rb - ra) * u) * cam.k, p[0] + p[1] + p[2] + 0.5 + bias, c);
     }
 }
 
-/// A soft shadow on the ground under a figure (a flat ellipse along its facing).
-fn draw_shadow(img: &mut Img, cam: Cam, f: &Figure) {
+fn draw_figure(img: &mut Img, cam: Cam, f: &Figure, t_s: f32) {
+    let joints = if f.joints.is_empty() { pose(f, t_s) } else { f.joints.clone() };
+    let l = f.size;
+    let s = |v: u8| v as f32 / 100.0;
+    let (girth, tail) = (s(f.shape.girth), s(f.shape.tail));
+    // A bushy tail is drawn much thicker; a short one (a roe's) as a stub.
+    let tail_r = if f.shape.bushy_tail { 2.4 } else { tail.clamp(0.5, 1.0) };
+    let bone_r = |a: usize, b: usize| -> f32 {
+        match f.plan {
+            Plan::Quadruped if [q::TAIL_ROOT, q::TAIL_MID].contains(&a) => tail_r,
+            Plan::Quadruped if [(q::HIPS, q::MID), (q::MID, q::SHOULDERS)].contains(&(a, b)) => girth,
+            Plan::Bird if (a, b) == (bird::BODY, bird::BODY) => girth,
+            _ => 1.0,
+        }
+    };
+    for &(a, b, ra, rb, part) in f.plan.bones() {
+        let k = bone_r(a, b) * l;
+        tube(img, cam, joints[a], joints[b], ra * k, rb * k, tint(f, f.colours[part_index(part)]), 0.0);
+    }
+    let fur = tint(f, f.colours[part_index(Part::Fur)]);
+    let mark = |m: Mark| f.marks.iter().find(|x| x.0 == m).map(|x| tint(f, x.1));
+    // A patch sits a little nearer than the bone under it; the small ones nearer still.
+    let bias = 0.10 * l;
+    let up = [0.0, 0.0, 1.0];
+    match f.plan {
+        Plan::Quadruped => {
+            let (hips, sh, head) = (joints[q::HIPS], joints[q::SHOULDERS], joints[q::HEAD]);
+            let back = unit3(sh, hips);
+            let fwd = unit3(head, joints[q::SNOUT]);
+            let asleep = f.hint == Hint::Sleep || f.dead > 0;
+            // Ears: two cones from the top of the head, laid back when running or asleep (fv-draw
+            // has no ear joints, so they're drawn here). A Head mark colours their tips: fv-draw
+            // has no ear-tip mark, and the hare's black tips are the only head marking here.
+            let ear = 0.08 * l * s(f.shape.ears);
+            if ear > 0.0 {
+                let laid = asleep || matches!(f.hint, Hint::Run | Hint::Flee | Hint::Rest);
+                let sd = { let s = [-fwd[1], fwd[0], 0.0]; let n = s[0].hypot(s[1]).max(1e-6); s.map(|v| v / n) };
+                for side in [1.0f32, -1.0] {
+                    // "Up" for the head: square to the snout, so a grazing head's ears lie back
+                    // along the neck instead of standing straight up into it.
+                    let hu = { let d = fwd[2]; let v = [-fwd[0] * d, -fwd[1] * d, 1.0 - fwd[2] * d]; let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6); v.map(|x| x / n) };
+                    let base = add3(add3(head, hu, 0.06 * l), sd, side * 0.035 * l);
+                    let dir = if laid { add3(add3(hu, fwd, -1.0), sd, side * 0.15) } else { add3(add3(hu, fwd, -0.4), sd, side * 0.4) };
+                    let dn = { let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt(); dir.map(|v| v / n) };
+                    let tip = add3(base, dn, ear);
+                    let (r0, r1) = (0.022 * l * s(f.shape.ears).sqrt().min(1.3), 0.008 * l);
+                    tube(img, cam, base, tip, r0, r1, fur, 0.0);
+                    if let Some(c) = mark(Mark::Head) { tube(img, cam, add3(base, dn, ear * 0.72), tip, r0 * 0.55, r1 * 1.1, c, 0.02 * l) }
+                }
+            }
+            // Antlers: two beams up and a little out, each with a tine forward (a roe's three
+            // points), 0.2 of the body length at 100.
+            let ant = 0.2 * l * s(f.shape.antlers);
+            if ant > 0.0 {
+                let c = tint(f, [0x7a, 0x66, 0x4c]);
+                let sd = [-fwd[1], fwd[0], 0.0];
+                for side in [1.0f32, -1.0] {
+                    let base = add3(add3(head, up, 0.07 * l), sd, side * 0.02 * l);
+                    let top = add3(add3(add3(base, up, ant), sd, side * 0.15 * ant), fwd, -0.1 * ant);
+                    tube(img, cam, base, top, 0.012 * l, 0.006 * l, c, 0.0);
+                    let mid = mix3(base, top, 0.55);
+                    tube(img, cam, mid, add3(add3(mid, fwd, 0.3 * ant), up, 0.1 * ant), 0.008 * l, 0.005 * l, c, 0.0);
+                }
+            }
+            for &(m, _) in &f.marks {
+                let c = mark(m).unwrap();
+                match m {
+                    Mark::Rump => { let p = add3(add3(hips, back, 0.11 * l * girth), up, -0.01 * l); tube(img, cam, p, p, 0.10 * l * girth, 0.10 * l * girth, c, bias) }
+                    Mark::Belly => {
+                        let (a, b) = (add3(mix3(hips, sh, 0.15), up, -0.09 * l * girth), add3(mix3(hips, sh, 0.85), up, -0.09 * l * girth));
+                        tube(img, cam, a, b, 0.09 * l * girth, 0.09 * l * girth, c, bias)
+                    }
+                    Mark::Back => tube(img, cam, add3(hips, up, 0.08 * l), add3(sh, up, 0.08 * l), 0.1 * l, 0.1 * l, c, bias),
+                    Mark::Breast => { let p = add3(add3(sh, fwd, 0.08 * l), up, -0.06 * l); tube(img, cam, p, p, 0.09 * l, 0.09 * l, c, bias) }
+                    Mark::Throat => {
+                        let (a, b) = (add3(mix3(sh, joints[q::NECK], 0.2), up, -0.04 * l), add3(joints[q::HEAD], up, -0.035 * l));
+                        tube(img, cam, a, b, 0.055 * l, 0.04 * l, c, bias)
+                    }
+                    Mark::Face => { let p = joints[q::SNOUT]; tube(img, cam, p, p, 0.03 * l, 0.03 * l, c, bias + 0.02 * l) }
+                    Mark::Head => {}
+                    Mark::TailTip => {
+                        let (a, b) = (mix3(joints[q::TAIL_MID], joints[q::TAIL_TIP], 0.45), joints[q::TAIL_TIP]);
+                        tube(img, cam, a, b, 0.021 * l * tail_r, 0.016 * l * tail_r, c, 0.03 * l)
+                    }
+                    Mark::Legs => for leg in [q::FL, q::FR, q::BL, q::BR] {
+                        tube(img, cam, mix3(joints[leg[1]], joints[leg[2]], 0.3), joints[leg[2]], 0.026 * l, 0.024 * l, c, 0.01 * l);
+                        tube(img, cam, joints[leg[2]], joints[leg[3]], 0.022 * l, 0.02 * l, c, 0.01 * l);
+                    },
+                    Mark::Wings => {}
+                }
+            }
+        }
+        Plan::Bird => {
+            let (body, head, neck) = (joints[bird::BODY], joints[bird::HEAD], joints[bird::NECK]);
+            let fwd = unit3(joints[bird::TAIL], body);
+            // The side toward the camera (nearer = larger x + y), for the cheek patch.
+            let sd = { let s = [-fwd[1], fwd[0], 0.0]; let k = if s[0] + s[1] >= 0.0 { 1.0 } else { -1.0 }; let n = s[0].hypot(s[1]).max(1e-6); s.map(|v| v * k / n) };
+            let r = 0.22 * l * girth;
+            for &(m, _) in &f.marks {
+                let c = mark(m).unwrap();
+                match m {
+                    Mark::Back => { let p = add3(add3(body, up, 0.09 * l), fwd, -0.04 * l); tube(img, cam, p, p, r * 0.75, r * 0.75, c, 0.05 * l) }
+                    Mark::Belly => { let p = add3(body, up, -0.09 * l); tube(img, cam, p, p, r * 0.75, r * 0.75, c, 0.05 * l) }
+                    Mark::Breast => { let p = add3(add3(body, fwd, 0.1 * l), up, -0.02 * l); tube(img, cam, p, p, r * 0.7, r * 0.7, c, 0.07 * l) }
+                    Mark::Wings => for wing in [bird::L_WING, bird::R_WING] {
+                        tube(img, cam, joints[wing[0]], joints[wing[1]], 0.08 * l, 0.07 * l, c, 0.03 * l);
+                        tube(img, cam, joints[wing[1]], joints[wing[2]], 0.07 * l, 0.03 * l, c, 0.03 * l);
+                    },
+                    Mark::Head => { let p = add3(head, up, 0.02 * l); tube(img, cam, p, p, 0.105 * l, 0.105 * l, c, 0.06 * l) }
+                    Mark::Face => { let p = add3(add3(head, sd, 0.06 * l), up, -0.025 * l); tube(img, cam, p, p, 0.06 * l, 0.06 * l, c, 0.08 * l) }
+                    Mark::Throat => {
+                        // A stripe from the chin down the breast to the belly.
+                        let a = add3(head, up, -0.06 * l);
+                        let b = add3(add3(body, fwd, 0.17 * l), up, -0.06 * l);
+                        tube(img, cam, a, mix3(neck, b, 0.5), 0.05 * l, 0.045 * l, c, 0.1 * l);
+                        tube(img, cam, mix3(neck, b, 0.5), b, 0.045 * l, 0.035 * l, c, 0.12 * l);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A soft shadow on the ground under a figure (a flat ellipse along its facing), at `gz` (cells).
+fn draw_shadow(img: &mut Img, cam: Cam, f: &Figure, gz: f32) {
     let (len, wid) = match f.plan { Plan::Bird => (0.45 * f.size, 0.3 * f.size), _ => (0.55 * f.size, 0.2 * f.size) };
-    let (cx, cy) = cam.px(f.at);
+    let at = [f.at[0], f.at[1], gz];
+    let (cx, cy) = cam.px(at);
     let r = (len.max(wid) * cam.k * 1.2).max(1.5);
     for y in ((cy - r).floor() as i32)..=((cy + r).ceil() as i32) {
         for x in ((cx - r).floor() as i32)..=((cx + r).ceil() as i32) {
             if x < 0 || y < 0 || x as usize >= img.w || y as usize >= img.h { continue }
-            // Back to the ground plane at the figure's height.
-            let (u, v) = ((x as f32 + 0.5 - cam.ox) / cam.k, (y as f32 + 0.5 - cam.oy + cam.k * f.at[2]) / cam.k * 2.0);
-            let (wx, wy) = ((u + v) / 2.0 - f.at[0], (v - u) / 2.0 - f.at[1]);
+            // Back to the ground plane at the shadow's height.
+            let (u, v) = ((x as f32 + 0.5 - cam.ox) / cam.k, (y as f32 + 0.5 - cam.oy + cam.k * at[2]) / cam.k * 2.0);
+            let (wx, wy) = ((u + v) / 2.0 - at[0], (v - u) / 2.0 - at[1]);
             let a = wx * f.facing[0] + wy * f.facing[1];
             let b = -wx * f.facing[1] + wy * f.facing[0];
             let q = (a / len).powi(2) + (b / wid).powi(2);
@@ -423,9 +587,15 @@ fn draw_shadow(img: &mut Img, cam: Cam, f: &Figure) {
     }
 }
 
+/// The ground's height (cells) under a point.
+fn ground_z(g: &Ground, x: f32, y: f32) -> f32 {
+    let (i, j) = ((x.max(0.0) as usize).min(g.nx - 1), (y.max(0.0) as usize).min(g.ny - 1));
+    g.z[j * g.nx + i] as f32
+}
+
 fn draw_scene(img: &mut Img, g: &Ground, cam: Cam, figs: &[Figure], t_s: f32) {
     draw_ground(img, g, cam);
-    for f in figs { draw_shadow(img, cam, f) }
+    for f in figs { draw_shadow(img, cam, f, if f.hint == Hint::Fly { ground_z(g, f.at[0], f.at[1]) } else { f.at[2] }) }
     for f in figs { draw_figure(img, cam, f, t_s) }
     img.outline();
 }
@@ -467,8 +637,14 @@ fn main() {
     let (mw, mh) = (((K_MAIN * (nx + ny) + 2.0 * margin) as usize).next_multiple_of(2), ((K_MAIN * (nx + ny) / 2.0 + K_MAIN * zmax + 2.0 * margin + 8.0) as usize).next_multiple_of(2));
     let main_cam = Cam { k: K_MAIN, ox: K_MAIN * ny + margin, oy: K_MAIN * zmax + margin + 8.0 };
     let (vw, vh) = (mw, mh);
-    let scaled = |f: &Figure| { let mut f = f.clone(); f.at[2] = (f.at[2] * CELL_CM - base) * a.relief / CELL_CM; f };
-    let snapshot = |sim: &Sim, prev: &[Figure]| { let mut v = draw::figures(sim); draw::carry_facing(sim, prev, &mut v); v.iter().map(scaled).collect::<Vec<_>>() };
+    // Scale the ground under a figure, keeping its height above it (a bird in flight).
+    let scaled = |sim: &Sim, f: &Figure| {
+        let mut f = f.clone();
+        let gcm = ground_cm(&sim.valley, f.at[0] * CELL_CM, f.at[1] * CELL_CM);
+        f.at[2] = (gcm - base) * a.relief / CELL_CM + (f.at[2] - gcm / CELL_CM);
+        f
+    };
+    let snapshot = |sim: &Sim, prev: &[Figure]| { let mut v = draw::figures(sim); draw::carry_facing(sim, prev, &mut v); v.iter().map(|f| scaled(sim, f)).collect::<Vec<_>>() };
     let mut cur = snapshot(&sim, &[]);
 
     std::fs::create_dir_all(std::path::Path::new(&a.out).parent().unwrap()).unwrap();
