@@ -273,3 +273,41 @@ fn decision24_all_parts_resume_exactly_on_any_threads() {
     c.run_days(6, 2);
     assert_eq!(a.state_hash(), c.state_hash(), "unbroken on 2 threads equals the same");
 }
+
+#[test]
+fn decision24_distance_rules_fire_just_inside_their_metres_and_not_beyond() {
+    use fv_mind_lab::wild::vital::{by_hearth, Metres, FAR_M, HEARTH_NEAR_M, NEAR_M, NOTICE_M};
+    use fv_mind_lab::wild::world::{World, REACH};
+    // Positions are in metres (reach 25 m), and so are the ranges: rounds 1–6 read them as mm.
+    assert_eq!(REACH, 25);
+    assert_eq!((NEAR_M, NOTICE_M, FAR_M, HEARTH_NEAR_M), (Metres(15), Metres(100), Metres(1_000), Metres(3)));
+    let mut s = Sim::build(&Spec::new(&format!("{}+ill24+accid24", r12()), 3, 1));
+    let w = &mut s.w;
+    let folk: Vec<usize> = (0..w.bodies.len()).filter(|&i| w.bodies[i].alive && !w.bodies[i].wanderer).collect();
+    let (a, b) = (folk[0], folk[1]);
+    fn put(w: &mut World, j: usize, x: i32, y: i32) { w.bodies[j].x = x; w.bodies[j].y = y; }
+    let (x0, y0) = (w.bodies[a].x, w.bodies[a].y);
+    // Contact: 15 m of one who sheds, along either axis; not 16 m, and never a kilometre.
+    for (dx, dy, near) in [(15, 0, true), (16, 0, false), (0, -15, true), (0, -16, false), (1_000, 0, false)] {
+        put(w, b, x0 + dx, y0 + dy);
+        assert_eq!(w.contact_near(a, b), near, "contact at ({dx}, {dy}) m");
+    }
+    // Noticing a case: 100 m; not 101 m.
+    for (dx, near) in [(100, true), (101, false), (15_000, false)] {
+        put(w, b, x0 + dx, y0);
+        assert_eq!(w.notice_near(a, b), near, "noticing at {dx} m");
+    }
+    // Away from home: beyond 1,000 m of the hut; a wanderer always is.
+    let hut = w.places[w.huts[w.bodies[a].village as usize].0].clone();
+    for (dx, far) in [(0, false), (1_000, false), (1_001, true), (5_000, true)] {
+        put(w, a, hut.x + dx, hut.y);
+        assert_eq!(w.far_from_home(a), far, "{dx} m from the hut");
+    }
+    put(w, a, hut.x, hut.y);
+    w.bodies[a].wanderer = true;
+    assert!(w.far_from_home(a), "a wanderer is away from home");
+    // A small child by a burning hearth: 3 m; not 4 m.
+    let h = [(hut.x, hut.y)];
+    assert!(by_hearth(hut.x + 3, hut.y, &h) && by_hearth(hut.x, hut.y - 3, &h));
+    assert!(!by_hearth(hut.x + 4, hut.y, &h) && !by_hearth(hut.x + 3_000, hut.y, &h));
+}
