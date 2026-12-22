@@ -147,7 +147,10 @@ try {
   console.log(`  valley: tick ${s.tick}, ${JSON.stringify(s.levels)}, phases ${JSON.stringify(s.phases)}`)
 
   // The benchmark, headless and quick.
-  await page.goto(`${server.url}index.html?bench=1&quick=1&threads=2`)
+  // Wait only for the navigation to start: the page runs the benchmark as
+  // it loads, so its load event can take longer than goto's 30 s on a busy
+  // runner (8a76cff). The wait below for the result is the real limit.
+  await page.goto(`${server.url}index.html?bench=1&quick=1&threads=2`, { waitUntil: 'commit', timeout: 120_000 })
   await page.waitForFunction(() => window.benchResult || window.error, null, { timeout: 600_000, polling: 250 })
   const b = await page.evaluate(() => ({ r: window.benchResult, e: window.error, why: window.sandbox?.why }))
   if (b.why) console.log(`  benchmark single-threaded: ${b.why}`)
