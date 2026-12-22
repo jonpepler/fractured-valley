@@ -29,6 +29,7 @@
 
 mod bodies;
 mod camp;
+mod clip;
 mod weather;
 
 use fv_core::cell::Cell;
@@ -77,6 +78,14 @@ struct Args {
     villagers: String,
     weather: bool,
     stills: u32,
+    /// A real-time clip instead of the time-lapse: its name (morning, night, storm),
+    /// the time-lapse frame it starts at, seconds filmed, ticks before filming,
+    /// and the side of the camp window (cells).
+    clip: Option<String>,
+    clip_frame: u32,
+    clip_seconds: u32,
+    clip_preroll: u32,
+    clip_side: usize,
     /// Only frames FROM..TO are lit, drawn and encoded.
     render: [u32; 2],
     /// The wildlife lab's valley, tiles of 8 m a side (the patch sits in its middle), and its open edge.
@@ -98,7 +107,7 @@ fn args() -> Args {
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
         mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
@@ -118,6 +127,11 @@ fn args() -> Args {
             "--light-ticks" => a.light_ticks = v.parse::<u32>().unwrap().max(1),
             "--relief" => a.relief = v.parse().unwrap(),
             "--stills" => a.stills = v.parse().unwrap(),
+            "--clip" => a.clip = Some(v.into()),
+            "--clip-frame" => a.clip_frame = v.parse().unwrap(),
+            "--clip-seconds" => a.clip_seconds = v.parse().unwrap(),
+            "--clip-preroll" => a.clip_preroll = v.parse().unwrap(),
+            "--clip-side" => a.clip_side = v.parse().unwrap(),
             "--render" => { let p: Vec<u32> = v.split(',').map(|t| t.parse().unwrap()).collect(); a.render = [p[0], p[1]] }
             "--wild-tiles" => a.wild_tiles = v.parse().unwrap(),
             "--wild-edge" => a.wild_edge = on(),
@@ -183,7 +197,15 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     let carcass = [n * 7 / 10, n * 3 / 10];
     let camp: Vec<usize> = (0..n * n).filter(|i| { let (x, y) = (i % n, i / n); x.abs_diff(hut[0] + 15) < 30 && y.abs_diff(hut[1]) < 30 }).collect();
     let mean = camp.iter().map(|&i| ground[i]).sum::<usize>() / camp.len().max(1);
-    for &i in &camp { ground[i] = mean }
+    // Level the camp, easing back to the natural ground over 20 cells round it
+    // (no step at its edge).
+    for i in 0..n * n {
+        let (x, y) = ((i % n) as f32, (i / n) as f32);
+        let (dx, dy) = ((x - (hut[0] + 15) as f32).abs() - 30.0, (y - hut[1] as f32).abs() - 30.0);
+        let d = dx.max(dy);
+        let k = if d <= 0.0 { 1.0 } else { (1.0 - d / 20.0).max(0.0) };
+        if k > 0.0 { ground[i] = (ground[i] as f32 * (1.0 - k) + mean as f32 * k).round() as usize }
+    }
     let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
     let soil = Cell::solid_of(SOIL, 1000, 200, t, &subs);
     let grass = Cell::solid_of(GRASS, 1000, 1_200, t, &subs);
@@ -535,7 +557,8 @@ fn main() {
     // (or, with --centre, a close view of --view native pixels round that cell).
     let (native_w, native_h) = match a.centre { Some(_) => (a.view[0], a.view[1]), None => ((2 * (nx + ny) + 16) * 4 / 5, (nx + ny + nz + 24) * 4 / 5) };
     let band = 24 * a.scale.max(1);
-    let (width, height) = ((native_w as u32 * a.scale).next_multiple_of(2), (native_h as u32 * a.scale).next_multiple_of(2));
+    // (A clip draws with its own renderer; the year one is then a token size.)
+    let (width, height) = if a.clip.is_some() { (64, 64) } else { ((native_w as u32 * a.scale).next_multiple_of(2), (native_h as u32 * a.scale).next_multiple_of(2)) };
     let camera = match a.centre {
         Some([x, y]) => Camera { centre: [x as i32, y as i32, lay.g(x, y) as i32 + 6], scale: a.scale },
         None => Camera { centre: [nx as i32 / 2, ny as i32 / 2, lay.g(nx / 2, ny / 2) as i32 / 2], scale: a.scale },
@@ -603,6 +626,39 @@ fn main() {
             wx = Weather { block: m.block, wet: m.wet, rain: m.rain, wind_from: m.wind_from, wind: m.wind, cloud: m.cloud, snap: m.snap };
         } else if a.weather { wx.advance_to(a.seed, a.start_doy, day * 24 + hour as u64) }
         let air = wx.air_mc(doy, hour);
+        if let (Some(name), true) = (a.clip.as_ref(), f == a.clip_frame) {
+            // The real-time clip, from the year's world as it stands now.
+            sim.sync();
+            let sky = if a.weather { weather::sky_at(doy, hour, &wx) } else { Sky::afternoon() };
+            let mut radii = Vec::new();
+            let mut actors = Vec::new();
+            if a.wildlife { actors.extend(wild_actors(&wild, &lay, &mut radii).0) }
+            if let Some(c) = camp.as_ref() { actors.extend(village_actors(c, &lay, a.seed).0) }
+            let side = a.clip_side.min(a.size);
+            let centre = [lay.hearth[0] - 10, lay.hearth[1] + 6];
+            let corner = [centre[0].saturating_sub(side / 2).min(a.size - side), centre[1].saturating_sub(side / 2).min(a.size - side)];
+            // The hearth's kindling and logs: dead wood within 3 cells of its middle.
+            let mut light = Vec::new();
+            for z in 0..sim.world.nz { for dy in 0..7 { for dx in 0..7 {
+                let (x, y) = (lay.hearth[0] + dx - 3, lay.hearth[1] + dy - 3);
+                if sim.world.get(x, y, z).substance == WOOD { light.push([x, y, z]) }
+            }}}
+            let fire = name != "storm";
+            let m = wx.wind_world_mm_s();
+            let snow = wx.snowing(doy, hour);
+            let w8 = (a.weather && wx.wet).then(|| fv_render::weather::Weather { kind: if snow { fv_render::weather::Kind::Snow } else { fv_render::weather::Kind::Rain }, rate_mm_h: 0.5 + wx.rain as f32 / 1000.0 * 8.0, wind_mm_s: [m[0] as f32, m[1] as f32], cloud_permille: wx.cloud.clamp(0, 1000) as u16, flash: None });
+            let dom = doy - MONTH_START[month(doy)] + 1;
+            let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
+            let cap2 = "sim: ground, light, air, fire, bodies (fv-body), real time | composited: village (mind-lab), wildlife (WO26 lab) | *overlay";
+            clip::run(&sim.world, clip::Spec {
+                name: format!("showcase_clip_{name}_d{day}_h{:02}_look{look_name}", hour as u32), out: a.out.clone(), corner, side, sky, wind_mm_s: m, weather: w8,
+                light: if fire { light } else { Vec::new() }, preroll: a.clip_preroll, seconds: a.clip_seconds, scale: a.scale, view: a.view, centre, look: a.look, radii, actors,
+                caption: format!("{} {}  {:02}:{:02}  {:+.0}C  real time, camp window {:.1} m", dom, MONTHS[month(doy)], hour as u32, (hour.fract() * 60.0) as u32, air as f32 / 1000.0, side as f32 / 10.0),
+                caption2: cap2,
+            });
+            println!("command: {}", a.cmd);
+            return;
+        }
         // Frames outside --render FROM,TO only advance the slow clocks (to
         // resume a long film in pieces: the run is deterministic).
         if f < a.render[0] || f >= a.render[1] {

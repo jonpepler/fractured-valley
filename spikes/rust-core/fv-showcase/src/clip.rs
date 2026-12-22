@@ -1,0 +1,150 @@
+//! Real-time clips: a window of the year's world round the camp, ticked at
+//! the engine's own 50 ms (one frame per tick, so 20 frames a second is real
+//! time), with every person and animal an fv-body body stepped in that same
+//! world and the hearth lit by holding a flame to its kindling.
+//!
+//! The window is cut from the year run's world at the clip's day (its plants,
+//! rot and ground as the slow clocks left them), and run on its own: nothing
+//! goes back to the year run. Bodies are placed where the minds and the lab
+//! put them at the clip's start, given what they are doing, and stepped every
+//! tick; over a clip of seconds the minds (240 s and 15 s ticks) don't move on.
+
+use crate::bodies::{Actor, Want};
+use fv_body::{Act, Bodies};
+use fv_core::rad::Sky;
+use fv_core::sim::{Command, Scheduled, Sim};
+use fv_core::units::joules;
+use fv_core::view::Viewer;
+use fv_core::world::World;
+use fv_render::{Camera, FigureLook, Renderer};
+use std::io::Write;
+use std::time::Instant;
+
+pub struct Spec<'a> {
+    pub name: String,
+    pub out: String,
+    /// The window: corner cell (x, y) in the year world, and its side.
+    pub corner: [usize; 2],
+    pub side: usize,
+    pub sky: Sky,
+    pub wind_mm_s: [i64; 2],
+    pub weather: Option<fv_render::weather::Weather>,
+    /// Kindling cells to hold a flame to (year-world cells), if the fire is lit.
+    pub light: Vec<[usize; 3]>,
+    /// Ticks before filming (the fire catching, bodies settling).
+    pub preroll: u32,
+    pub seconds: u32,
+    pub scale: u32,
+    pub view: [usize; 2],
+    pub centre: [usize; 2],
+    pub look: FigureLook,
+    pub radii: Vec<(u64, Vec<(f32, f32)>)>,
+    pub actors: Vec<Actor>,
+    pub caption: String,
+    pub caption2: &'a str,
+}
+
+pub fn run(w: &World, s: Spec) {
+    let t0 = Instant::now();
+    let side = s.side;
+    let nz = w.nz;
+    let mut b = World::new(side, side, nz, w.seed, fv_core::units::celsius(10));
+    b.subs = w.subs.clone();
+    for z in 0..nz { for y in 0..side { for x in 0..side {
+        b.set(x, y, z, *w.get(s.corner[0] + x, s.corner[1] + y, z));
+    }}}
+    let mut sim = Sim::new(b, s.sky);
+    sim.flow.wind_mean = s.wind_mm_s;
+    let mut bodies = Bodies::default();
+    let (cx, cy) = (s.corner[0] as f32, s.corner[1] as f32);
+    let mut ids = Vec::new();
+    for a in &s.actors {
+        let (x, y) = (a.at[0] - cx, a.at[1] - cy);
+        if x < 2.0 || y < 2.0 || x >= side as f32 - 2.0 || y >= side as f32 - 2.0 { continue }
+        let id = bodies.place(x as i64, y as i64, nz as i64 - 2, a.build, &sim.world);
+        if let Some(body) = bodies.get_mut(id) { body.facing = [(a.heading.cos() * 1000.0) as i64, (a.heading.sin() * 1000.0) as i64] }
+        ids.push((id, a.clone()));
+    }
+    let step = |sim: &mut Sim, bodies: &mut Bodies| { bodies.write_loads(&mut sim.world); sim.step(); bodies.step(sim); };
+    for _ in 0..4 { step(&mut sim, &mut bodies) }
+    let um = fv_body::units::CELL as f32;
+    for (id, a) in &ids {
+        match a.want {
+            Want::Stand => { bodies.act(*id, Act::Stand, &mut sim); }
+            Want::Move(v) => {
+                // Walk on along the mind's heading, to the window's edge at most.
+                let (x, y) = (a.at[0] - cx, a.at[1] - cy);
+                let goal = [((x + a.heading.cos() * 60.0).clamp(2.0, side as f32 - 3.0) * um) as i64, ((y + a.heading.sin() * 60.0).clamp(2.0, side as f32 - 3.0) * um) as i64];
+                bodies.act(*id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v) }, &mut sim);
+            }
+            Want::Pose(p) => { bodies.act(*id, Act::Posture(p), &mut sim); }
+        }
+    }
+    // The hearth: a flame held to the kindling (~2 kW over its cells) for the first 6 s.
+    let lit_ticks = 120u64;
+    let t_start = sim.world.tick;
+    for c in &s.light {
+        let (x, y) = (c[0] - s.corner[0], c[1] - s.corner[1]);
+        for k in 0..lit_ticks {
+            sim.schedule(Scheduled { tick: t_start + k, peer: 0, seq: ((x as u32) << 8) | y as u32, command: Command::Heat { x: x as u16, y: y as u16, z: c[2] as u16, energy: joules(100) } });
+        }
+    }
+    sim.flames = Some(vec![]);
+    let t = Instant::now();
+    for _ in 0..s.preroll { step(&mut sim, &mut bodies) }
+    let preroll_s = t.elapsed().as_secs_f64();
+    // Film.
+    let band = 24 * s.scale;
+    let (width, height) = ((s.view[0] as u32 * s.scale).next_multiple_of(2), (s.view[1] as u32 * s.scale).next_multiple_of(2));
+    let mut r = Renderer::new_headless(width, height).expect("GPU");
+    r.set_figure_look(s.look);
+    r.min_figure_px = 0.0;
+    r.set_sky(&s.sky);
+    for (id, rad) in &s.radii {
+        // Radii are keyed by the lab's ids; bodies take the actors' keys below.
+        r.set_figure_radii(*id, Some(rad.clone()));
+    }
+    let (lx, ly) = (s.centre[0] - s.corner[0], s.centre[1] - s.corner[1]);
+    let gz = (0..nz).rev().find(|&z| sim.world.get(lx, ly, z).substance != fv_core::substance::NONE).unwrap_or(0);
+    let cam = Camera { centre: [lx as i32, ly as i32, gz as i32 + 6], scale: s.scale };
+    let path = format!("{}/{}.mp4", s.out, s.name);
+    let mut video = crate::encoder(&path, width, height + band, 20);
+    let mut viewer = Viewer::new();
+    let frames = s.seconds * 20;
+    let (mut t_sim, mut t_draw) = (0.0, 0.0);
+    for f in 0..frames {
+        let t = Instant::now();
+        step(&mut sim, &mut bodies);
+        let view = viewer.view_sim(&sim);
+        t_sim += t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let mut figs = bodies.figures(Some(&sim.world), sim.world.tick, 0.0);
+        for (fig, (_, a)) in figs.iter_mut().zip(&ids) {
+            fig.id = a.key;
+            if let Some(c) = a.colours { fig.colours = c }
+            if !a.marks.is_empty() { fig.marks = a.marks.clone() }
+        }
+        r.set_living(fv_draw::Living { tick: sim.world.tick, figures: figs, ..Default::default() });
+        let mut px = r.render(&view, &cam);
+        if let Some(wx) = &s.weather { fv_render::weather::overlay(&mut px, width, height, &cam, wx, f as f64 / 20.0) }
+        let mut img = vec![0u8; (width * (height + band) * 4) as usize];
+        img[..px.len()].copy_from_slice(&px);
+        for p in img[px.len()..].chunks_mut(4) { p.copy_from_slice(&[14, 14, 18, 255]) }
+        let k = s.scale as i32;
+        let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
+        c.text(4 * k, height as i32 + 3 * k, &format!("{}  +{:.2} s", s.caption, f as f32 / 20.0), [235, 235, 235], k);
+        c.text(4 * k, height as i32 + 13 * k, s.caption2, [150, 150, 150], k);
+        video.stdin.as_mut().unwrap().write_all(&c.px).expect("ffmpeg");
+        if f == 0 || f == frames / 2 || f + 1 == frames { crate::write_png(&format!("{}/{}-t{:04}.png", s.out, s.name, f), width, height + band, &c.px) }
+        t_draw += t.elapsed().as_secs_f64();
+    }
+    drop(video.stdin.take());
+    assert!(video.wait().expect("ffmpeg").success(), "ffmpeg failed");
+    assert_eq!(sim.energy_gap(), 0, "clip: energy gap");
+    assert_eq!(sim.mass_gap(), 0, "clip: mass gap");
+    assert!(sim.first_impossible().is_none(), "clip: impossible {:?}", sim.first_impossible());
+    for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "clip: body {} books", b.id) }
+    println!("{path}");
+    println!("clip: {} bodies, {}×{}×{} window, preroll {} ticks {:.0} s; {} frames: sim {:.2} s, draw {:.2} s a frame; books exact (window and bodies); wall {:.0} s",
+             ids.len(), side, side, nz, s.preroll, preroll_s, frames, t_sim / frames as f64, t_draw / frames as f64, t0.elapsed().as_secs_f64());
+}
