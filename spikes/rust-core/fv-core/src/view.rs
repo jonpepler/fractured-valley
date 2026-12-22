@@ -180,8 +180,7 @@ pub fn cell_view(w: &World, light: &Light, i: usize) -> ViewCell {
 fn view_cell(c: &Cell, subs: &[Substance], light: [f32; 3], glow: [f32; 3]) -> ViewCell {
     let s = &subs[c.substance as usize];
     let kind = if c.substance == NONE || c.solid_mass().0 == 0 { AIR } else if c.opaque(subs) { SOLID } else { POROUS };
-    let full_volatile = s.full_mass.0 * s.composition[VOLATILE] / 1000;
-    let char = if full_volatile > 0 { (255 - c.solid[VOLATILE].0 * 255 / full_volatile).clamp(0, 255) as u8 } else { 0 };
+    let char = char_shown(c, s);
     let left = if s.full_mass.0 > 0 { ((c.solid[VOLATILE].0 + c.solid[CHAR].0 + c.solid[MINERAL].0) * 255 / s.full_mass.0).clamp(0, 255) as u8 } else { 0 };
     let ml = c.gas_volume_ml(subs).max(1) as f32;
     ViewCell {
@@ -192,6 +191,34 @@ fn view_cell(c: &Cell, subs: &[Substance], light: [f32; 3], glow: [f32; 3]) -> V
         // 1 mm over a face is FACE_MM2 mg.
         water_mm: if c.open_water() { c.water.0 as f32 / 1_000.0 / crate::substance::FACE_MM2 as f32 } else { 0.0 },
     }
+}
+
+/// How charred a cell looks, 0 (fresh) … 255 (all its volatile gone): the
+/// share of the volatile it started with that has pyrolysed, whatever its
+/// fill. A partly filled cell (a thin twig, a sparse crown, young grass)
+/// is fresh, not charred.
+///
+/// The volatile a cell started with is read from its mineral, which burning
+/// doesn't take: volatile₀ = mineral × (the substance's volatile ÷ mineral).
+/// With no mineral to go by, from char against volatile beyond the
+/// substance's own char share. A cell with nothing burnable left shows 255
+/// (burnt to ash), one of a substance that never had volatile 0. Integer
+/// only; view only.
+fn char_shown(c: &Cell, s: &Substance) -> u8 {
+    let [v0, c0, m0] = s.composition.map(|k| k as i128);
+    if v0 <= 0 { return 0 }
+    let (v, ch, m) = (c.solid[VOLATILE].0 as i128, c.solid[CHAR].0 as i128, c.solid[MINERAL].0 as i128);
+    let shown = if m0 > 0 && m > 0 {
+        // Volatile gone, out of what the mineral says it started with.
+        let start = m * v0;
+        255 - v * m0 * 255 / start
+    } else if v + ch > 0 {
+        // Char's share beyond the fresh substance's, out of what it can reach.
+        (ch * v0 - v * c0) * 255 / ((ch + v) * v0)
+    } else {
+        return if c.solid_mass().0 > 0 { 255 } else { 0 }
+    };
+    shown.clamp(0, 255) as u8
 }
 
 /// One cell's numbers for the renderer's layer views (heat, wind, light,
@@ -322,6 +349,35 @@ pub fn probe(sim: &crate::sim::Sim) -> Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cell_of(sub: u8, parts: [i64; 3]) -> Cell {
+        Cell { substance: sub, solid: parts.map(crate::units::Mass), ..Cell::default() }
+    }
+
+    /// Partly filled fresh plant cells look fresh; half-pyrolysed ones look
+    /// half charred whatever their fill; fully burnt ones fully.
+    #[test]
+    fn char_reads_what_burnt_not_how_full() {
+        use crate::substance::{GRASS, LEAVES, WOOD, SOIL, STONE};
+        let subs = crate::substance::table();
+        for sub in [GRASS, LEAVES, WOOD, SOIL] {
+            let s = &subs[sub as usize];
+            let [v0, c0, m0] = s.composition;
+            for fill in [30, 330, 1000] {
+                let full = s.full_mass.0 * fill / 1000;
+                let fresh = cell_of(sub, [full * v0 / 1000, full * c0 / 1000, full * m0 / 1000]);
+                assert_eq!(char_shown(&fresh, s), 0, "fresh {sub} at fill {fill}");
+                // Half the volatile gone, a quarter of it turned to char.
+                let half = cell_of(sub, [full * v0 / 2000, full * c0 / 1000 + full * v0 / 8000, full * m0 / 1000]);
+                let h = char_shown(&half, s) as i32;
+                assert!((h - 128).abs() <= 2, "half-burnt {sub} at fill {fill}: {h}");
+                let done = cell_of(sub, [0, full * c0 / 1000 + 1, full * m0 / 1000]);
+                assert_eq!(char_shown(&done, s), 255, "burnt {sub} at fill {fill}");
+            }
+        }
+        assert_eq!(char_shown(&cell_of(STONE, [0, 0, 1000]), &subs[STONE as usize]), 0);
+        assert_eq!(char_shown(&cell_of(GRASS, [0, 0, 0]), &subs[GRASS as usize]), 0);
+    }
     use crate::rad::{Radiation, Sky};
     use crate::sim::{Command, Scheduled, Sim};
 
