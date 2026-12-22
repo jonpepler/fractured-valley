@@ -264,9 +264,10 @@ pub struct Patch {
     /// step every few steps on the fast clock and catch up the time since;
     /// see [`Rot::step_in`]).
     pub last: u8,
-    /// Short of O₂ at its last step: stepped every step until it isn't, so
-    /// the O₂ it uses is never taken in one large gulp.
-    pub eager: bool,
+    /// Bit 0: short of O₂ at its last step (stepped every step until it
+    /// isn't). Bit 1: the plant layer has said how much here is alive
+    /// (`set_live`), so the water-based guess for grass is not used.
+    pub flags: u8,
     /// Flesh: the blowfly larvae's clock, degree-days above 9 °C since the
     /// eggs were laid (0 = none yet; see [`Params::insects`]).
     pub larvae: u8,
@@ -290,6 +291,7 @@ pub struct Work {
     pub mould: i32,
     pub last: u8,
     pub eager: bool,
+    pub reported: bool,
     /// Flesh: the larvae's clock in degree-days × 2¹⁵ (stored as the
     /// patch's `larvae` byte, whole degree-days, and its otherwise unused
     /// `mould` as the fraction, so even minute steps advance it exactly).
@@ -311,7 +313,7 @@ impl Patch {
             nh4: self.nh4 as i64, no3: self.no3 as i64, start: self.start as i64, n_short: self.n_short as i64, live_target: self.live_target as i64,
             load: self.load as i32,
             mould: if self.kind == Kind::Flesh { 0 } else { self.mould as i32 },
-            last: self.last, eager: self.eager,
+            last: self.last, eager: self.flags & 1 != 0, reported: self.flags & 2 != 0,
             larvae: if self.kind == Kind::Flesh { (self.larvae as i64) << 15 | self.mould as i64 } else { 0 },
             gate: 0, n_mid: 0,
         }
@@ -322,7 +324,7 @@ impl Patch {
             kind: w.kind, pool: w.pool.map(u), n: [u(w.n[0]), u(w.n[1]), u(w.n[2]), u(w.n[3])], nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
             n_short: u(w.n_short), live_target: u(w.live_target), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
             mould: if w.kind == Kind::Flesh { (w.larvae.clamp(0, (255 << 15) | 0x7FFF) & 0x7FFF) as i16 } else { w.mould.clamp(0, i16::MAX as i32) as i16 },
-            last: w.last, eager: w.eager, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { 0 },
+            last: w.last, flags: w.eager as u8 | (w.reported as u8) << 1, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { 0 },
         }
     }
     pub fn organic(&self) -> i64 { self.pool.iter().map(|&v| v as i64).sum() }
@@ -488,6 +490,7 @@ impl Rot {
             // A new patch owes no time yet (counted from the end of the last
             // step); one already tracked keeps what it is owed.
             last: self.patches.get(&at).map_or(self.steps.wrapping_sub(1) as u8, |p| p.last), eager: false,
+            reported: self.patches.get(&at).is_some_and(|q| q.flags & 2 != 0),
             larvae: self.patches.get(&at).filter(|q| q.kind == Kind::Flesh && kind == Kind::Flesh).map_or(0, |q| q.work().larvae) }));
         true
     }
@@ -628,7 +631,7 @@ impl Rot {
         // took: they exchange N, fluids with the soil under them below.
         let mut due: Vec<([usize; 3], i64, i64, i64)> = Vec::new();
         self.patches.retain(|&at, p| {
-            let quiet = !p.eager && !matches!(p.kind, Kind::Flesh | Kind::Food);
+            let quiet = p.flags & 1 == 0 && !matches!(p.kind, Kind::Flesh | Kind::Food);
             if quiet && lazy > 1 && (step.wrapping_add(dither(key(at), 0, 50) as u64) % lazy) != 0 { return true }
             let owed = (now - ends[p.last as usize]).max(0);
             let rt = match rates.iter().find(|(d, _)| *d == owed) {
@@ -985,8 +988,10 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let f_lit = match p.kind {
             Kind::Soil => env,
             Kind::Flesh | Kind::Food => mul(env, gate),
-            // Grass stands live and dead in one cell: only the dead part rots.
-            Kind::Litter if c.substance == GRASS => mul(mul(env, sat), dead_share(&c)),
+            // Grass stands live and dead in one cell: the plant layer says
+            // how much is alive (`set_live`, held in the live pool, which
+            // never decays); until it has, a guess from its water.
+            Kind::Litter if c.substance == GRASS && !p.reported => mul(mul(env, sat), dead_share(&c)),
             _ => mul(env, sat),
         };
 
@@ -1117,7 +1122,8 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         }
 
         // Litter that has become humus turns into soil where it lies.
-        if p.kind == Kind::Litter {
+        // (Never while it holds live tissue: a meadow cell stays grass.)
+        if p.kind == Kind::Litter && p.pool[LIVE] == 0 && p.live_target == 0 {
             let org = p.organic();
             let org = org - p.pool[LIVE];
             if org > 0 && p.pool[LIT_S] * 1_000 < org * prm.humified_below {
@@ -1178,16 +1184,18 @@ impl Rot {
         // already in it is labelled live at once, so roots that grew before
         // this call (or before rot came along) don't rot.
         let fresh = !self.patches.contains_key(&at);
-        // Only soil is adopted here: a live tree or meadow cell named by
-        // mistake must not start to rot, and nothing live needs no patch.
+        // Only soil and grass are adopted here (with the live share named, a
+        // meadow's dead grass rots and its live grass doesn't); a live
+        // tree's wood must not start to rot, and nothing live needs no patch.
         if fresh {
             let c = sim.world.get(at[0], at[1], at[2]);
-            if live_ug <= 0 || c.substance != SOIL || !self.adopt(sim, at) { return }
+            if live_ug <= 0 || !(c.substance == SOIL || c.substance == GRASS) || !self.adopt(sim, at) { return }
         }
         let live_ug = live_ug.min(sim.world.get(at[0], at[1], at[2]).solid[VOLATILE].0);
         let Some(stored) = self.patches.get_mut(&at) else { return };
         let mut p = stored.work();
         p.live_target = live_ug.max(0);
+        p.reported = true;
         // Matter added since the last step is filed first (filling the live
         // pool up to the new figure), as the step would.
         if !fresh { let c = *sim.world.get(at[0], at[1], at[2]); reconcile(&mut p, &c, &self.params) }
@@ -1196,6 +1204,27 @@ impl Rot {
         // In a cell rot already tracks, it was filed as fresh litter at the
         // last step, so it comes from litter first; in a cell just adopted,
         // from what adoption filed as humus.
+        // Litter (grass standing live and dead) holds its live tissue as
+        // the same mix of metabolic and structural matter as its dead: take
+        // it from both in proportion first, so what's left still reads as
+        // fresh litter (not as structural-free humus, which would turn the
+        // cell to soil).
+        if p.kind == Kind::Litter {
+            let want = (p.live_target - p.pool[LIVE]).max(0);
+            let lit = p.pool[LIT_M] + p.pool[LIT_S];
+            if want > 0 && lit > 0 {
+                let take = want.min(lit);
+                let m_m = (take as i128 * p.pool[LIT_M] as i128 / lit as i128) as i64;
+                for (k, m) in [(LIT_M, m_m), (LIT_S, take - m_m)] {
+                    let m = m.min(p.pool[k]);
+                    if m == 0 { continue }
+                    let n = if p.pool[k] > 0 { (p.n[k] as i128 * m as i128 / p.pool[k] as i128) as i64 } else { 0 };
+                    p.pool[k] -= m;
+                    p.n[k] -= n;
+                    p.pool[LIVE] += m;
+                }
+            }
+        }
         let order = if fresh { [SOM, LIT_S, LIT_M, MIC] } else { [LIT_M, LIT_S, SOM, MIC] };
         for k in order {
             let want = (p.live_target - p.pool[LIVE]).max(0);
@@ -1430,7 +1459,9 @@ fn reconcile(p: &mut Work, c: &Cell, prm: &Params) {
         let dead = excess - gone;
         if dead > 0 {
             p.pool[LIVE] -= dead;
-            let (lig, cn) = (200, 45); // fine roots (WO25: C:N 45, lignin 20 %)
+            // Dead live tissue: fine roots in soil (WO25: C:N 45, lignin
+            // 20 %), grass shoots standing in a grass cell.
+            let (lig, cn) = if p.kind == Kind::Litter { quality(GRASS) } else { (200, 45) };
             let m = dead * metabolic_share(lig, cn) / 1_000;
             p.pool[LIT_M] += m;
             p.pool[LIT_S] += dead - m;

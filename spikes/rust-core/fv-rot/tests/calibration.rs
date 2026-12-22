@@ -212,3 +212,42 @@ fn set_live_adopts_only_soil_and_never_more_than_is_there() {
     assert_eq!(rot.live([2, 1, 1]), vol);
     rot.check(&sim).unwrap();
 }
+
+#[test]
+fn grass_named_live_by_the_plants_keeps_and_its_dead_share_rots() {
+    // WO25's Flora::grass_live_at handed to set_live on the grass cell:
+    // that much is kept, the rest (standing dead grass) rots as litter.
+    let t = celsius(18);
+    let mut w = World::new(4, 4, 4, 1, t);
+    w.set(1, 1, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+    // Wet (after rain): the dead share's wetness is read from the whole
+    // cell, live tissue's water included (a known gap: standing dead grass
+    // dries between rains).
+    w.set(1, 1, 1, Cell::solid_of(GRASS, 1000, 2_000, t, &w.subs));
+    let sim0 = Sim::new(w, Sky::NIGHT);
+    let total = sim0.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
+    let mut sim = sim0;
+    let mut rot = Rot::new();
+    let live = total * 6 / 10;
+    rot.set_live([1, 1, 1], live, &sim);
+    assert_eq!(rot.live([1, 1, 1]), live, "adopted, its live share labelled at once");
+    rot.advance(&mut sim, 180 * DAY_MS);
+    rot.check(&sim).unwrap();
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
+    let left = sim.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
+    eprintln!("grass: {} mg, {} mg named live; after 180 days {} mg (live kept {})", total / 1000, live / 1000, left / 1000, rot.live([1, 1, 1]) / 1000);
+    assert_eq!(rot.live([1, 1, 1]), live, "the live grass is kept");
+    assert!(left < total && left >= live, "the dead share rots, the live doesn't");
+    assert!(total - left > (total - live) / 5, "a fair part of the dead share is gone in half a year");
+    // Then the plants say it has all died: it all rots as grass litter, not
+    // held back by the water-based guess for unreported grass.
+    rot.set_live([1, 1, 1], 0, &sim);
+    let before = sim.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
+    rot.advance(&mut sim, 90 * DAY_MS);
+    rot.check(&sim).unwrap();
+    let after = sim.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
+    eprintln!("all dead: {} mg → {} mg in 90 days", before / 1000, after / 1000);
+    assert_eq!(rot.live([1, 1, 1]), 0);
+    assert!(before - after > before / 10, "dead grass rots once the plants say so");
+}
