@@ -1,0 +1,32 @@
+# WO32 living-valley showcase: every system in one scene, filmed. Its own
+# workspace (like fv-figure-lab), so nothing in spikes/rust-core's workspace
+# or CI changes; it only reads the other crates.
+[workspace]
+members = ["."]
+resolver = "2"
+
+[package]
+name = "fv-showcase"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "WO32: a camp-and-meadow valley with every system on (terrain, light, plants, rot, fire, bodies, wildlife, villagers, seasons, weather), filmed headless"
+
+[dependencies]
+fv-core = { path = "../fv-core" }
+fv-draw = { path = "../fv-draw" }
+fv-plants = { path = "../fv-plants" }
+fv-rot = { path = "../fv-rot" }
+# WO30's fork of fv-render: the same renderer with the figure look as a switch (B, B1, B2, B3).
+fv-render-lab = { path = "../fv-figure-lab/render-fork" }
+# WO26's wildlife lab (its own 2D valley; positions are mapped onto this world).
+fv-wildlife = { path = "../../wildlife" }
+# mind-lab: the weather rule's constants and hash.
+fv-mind-lab = { path = "../../mind-lab" }
+png = "0.17"
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 1
+lto = "thin"

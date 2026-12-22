@@ -1,0 +1,476 @@
+//! WO32: the living-valley showcase. One engine world with every system on,
+//! filmed headless. See `fractured-valley-store/research/showcase-2026-12-22/design.md`.
+//!
+//!   cd spikes/rust-core/fv-showcase && CARGO_TARGET_DIR=../target cargo build --release
+//!   VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ../target/release/fv-showcase year \
+//!       --size 256 --frames 100 --days-per-frame 3.65 --out DIR
+//!
+//! What is real and what is composited (said on screen too):
+//! - **Engine world** (fv-core): terrain, air, the engine's light; per frame a
+//!   copy is lit for a few ticks and drawn, as fv-plants' time-lapse does.
+//! - **Plants** (fv-plants): grass and trees grow on the growth clock.
+//! - **Rot** (fv-rot): a fallen roe deer (flesh cells) and the dead litter rot
+//!   on the slow clock; live plant matter is handed over as in fv-rot's
+//!   plants test.
+//! - **Wildlife** (fv-wildlife, WO26): its own 2D valley of 8 m tiles, stepped
+//!   alongside; positions mapped onto this world. The engine's terrain is
+//!   built from that valley's own heights, so feet meet the ground. Animals
+//!   eat the lab's food, not the engine's grass.
+//! - **Villagers**: a scripted stand-in (hut, hearth, two foragers) until the
+//!   brains worker says how to run a small mind-lab camp here.
+//! - **Weather**: mind-lab's 3-hour rule (see `weather.rs`); the sun from
+//!   fv-plants' calendar. Rain and snow are drawn as a labelled overlay
+//!   (fv-render has no precipitation).
+//! - **Fire**: the hearth is laid but unlit on the year clock; it burns in
+//!   the real-time clips (50 ms ticks).
+//!
+//! Switches: `--plants 0`, `--rot 0`, `--wildlife 0`, `--villagers 0`,
+//! `--weather 0` turn a system off; `--look B|B1|B2|B3` picks the figure look.
+
+mod weather;
+
+use fv_core::cell::Cell;
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::celsius;
+use fv_core::view::Viewer;
+use fv_core::world::World;
+use fv_draw::{Figure, Hint, Living};
+use fv_plants::flora::Flora;
+use fv_render_lab::{Camera, Look, Renderer};
+use fv_rot::Rot;
+use fv_wildlife::sim::{Sim as WildSim, EPOCH};
+use fv_wildlife::species::{FOX_I, HARE_I, ROE_I};
+use fv_wildlife::units::{DAY, TILE_CM};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::time::Instant;
+use weather::Weather;
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH_START: [u32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+fn month(doy: u32) -> usize { MONTH_START.iter().rposition(|&d| doy >= d).unwrap_or(0) }
+
+struct Args {
+    mode: String,
+    size: usize,
+    nz: usize,
+    seed: u64,
+    frames: u32,
+    days_per_frame: f64,
+    start_doy: u32,
+    hour: f32,
+    scale: u32,
+    fps: u32,
+    light_ticks: u32,
+    relief: usize,
+    look: Look,
+    plants: bool,
+    rot: bool,
+    wildlife: bool,
+    villagers: bool,
+    weather: bool,
+    stills: u32,
+    /// Close framing: the camera's centre cell (x, y) and the native view size (px).
+    centre: Option<[usize; 2]>,
+    view: [usize; 2],
+    out: String,
+    cmd: String,
+}
+
+fn args() -> Args {
+    let raw: Vec<String> = std::env::args().collect();
+    let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
+    let mut a = Args {
+        mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 60, hour: 12.0,
+        scale: 1, fps: 10, light_ticks: 4, relief: 14, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: true, weather: true, stills: 4, centre: None, view: [320, 180],
+        out: "render".into(), cmd,
+    };
+    let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
+    for pair in rest.chunks(2) {
+        let (k, v) = (pair[0].as_str(), pair.get(1).map(String::as_str).unwrap_or(""));
+        let on = || v != "0" && v != "off";
+        match k {
+            "--size" => a.size = v.parse().unwrap(),
+            "--height" => a.nz = v.parse().unwrap(),
+            "--seed" => a.seed = v.parse().unwrap(),
+            "--frames" => a.frames = v.parse().unwrap(),
+            "--days-per-frame" => a.days_per_frame = v.parse().unwrap(),
+            "--start-doy" => a.start_doy = v.parse::<u32>().unwrap() % 365,
+            "--hour" => a.hour = v.parse().unwrap(),
+            "--scale" => a.scale = v.parse().unwrap(),
+            "--fps" => a.fps = v.parse().unwrap(),
+            "--light-ticks" => a.light_ticks = v.parse::<u32>().unwrap().max(1),
+            "--relief" => a.relief = v.parse().unwrap(),
+            "--stills" => a.stills = v.parse().unwrap(),
+            "--look" => a.look = match v { "A" => Look::Current, "B" => Look::Pixel, "B1" => Look::PixelSoft, "B2" => Look::PixelBare, "B3" => Look::PixelMin, _ => panic!("--look is A, B, B1, B2 or B3") },
+            "--plants" => a.plants = on(),
+            "--rot" => a.rot = on(),
+            "--wildlife" => a.wildlife = on(),
+            "--villagers" => a.villagers = on(),
+            "--weather" => a.weather = on(),
+            "--centre" => { let p: Vec<usize> = v.split(',').map(|t| t.parse().unwrap()).collect(); a.centre = Some([p[0], p[1]]) }
+            "--view" => { let p: Vec<usize> = v.split(',').map(|t| t.parse().unwrap()).collect(); a.view = [p[0], p[1]] }
+            "--out" => a.out = v.into(),
+            _ => panic!("unknown option {k}"),
+        }
+    }
+    a
+}
+
+/// The scene's fixed places, in cells.
+struct Layout {
+    /// Ground top (highest solid cell) per column, x fastest.
+    ground: Vec<usize>,
+    n: usize,
+    hut: [usize; 2],
+    hearth: [usize; 2],
+    carcass: [usize; 2],
+    /// Where the foragers go (meadow and wood edge).
+    forage: Vec<[usize; 2]>,
+}
+
+impl Layout {
+    fn g(&self, x: usize, y: usize) -> usize { self.ground[y.min(self.n - 1) * self.n + x.min(self.n - 1)] }
+    /// Ground surface height (cells) under a point, bilinear.
+    fn surface(&self, x: f32, y: f32) -> f32 {
+        let (x0, y0) = (x.floor().max(0.0) as usize, y.floor().max(0.0) as usize);
+        self.g(x0, y0) as f32 + 1.0
+    }
+}
+
+/// Builds the engine world: terrain from the wildlife valley's heights, soil
+/// and grass, a hut of dead wood, a laid hearth, and a fallen roe deer.
+fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
+    let n = a.size;
+    let t = celsius(8);
+    let mut w = World::new(n, n, a.nz, a.seed, t);
+    let (flesh, _) = fv_rot::subs::add_local(&mut w.subs);
+    let subs = w.subs.clone();
+    // Heights from the wildlife valley, rescaled so the patch spans `relief` cells.
+    let raw: Vec<f32> = (0..n * n).map(|i| fv_wildlife::draw::ground_cm(&wild.valley, (i % n) as f32 * 10.0 + 5.0, (i / n) as f32 * 10.0 + 5.0)).collect();
+    let (lo, hi) = raw.iter().fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+    let span = (hi - lo).max(1.0);
+    let base = 8usize;
+    let mut ground: Vec<usize> = raw.iter().map(|&v| base + ((v - lo) / span * a.relief as f32).round() as usize).collect();
+    // Level the camp (hut and hearth) a little: the ground there takes the camp's mean.
+    let hut = [n * 3 / 10, n * 6 / 10];
+    let hearth = [hut[0] + 32, hut[1] - 14];
+    let carcass = [n * 7 / 10, n * 3 / 10];
+    let camp: Vec<usize> = (0..n * n).filter(|i| { let (x, y) = (i % n, i / n); x.abs_diff(hut[0] + 15) < 30 && y.abs_diff(hut[1]) < 30 }).collect();
+    let mean = camp.iter().map(|&i| ground[i]).sum::<usize>() / camp.len().max(1);
+    for &i in &camp { ground[i] = mean }
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    let soil = Cell::solid_of(SOIL, 1000, 200, t, &subs);
+    let grass = Cell::solid_of(GRASS, 1000, 1_200, t, &subs);
+    for y in 0..n { for x in 0..n {
+        let top = ground[y * n + x];
+        for z in 0..=top { w.set(x, y, z, if z + 3 <= top { stone } else { soil }) }
+        // Grass everywhere but the camp's trodden floor.
+        let trodden = x.abs_diff(hut[0] + 15) < 22 && y.abs_diff(hut[1] - 4) < 18;
+        if !trodden && top + 1 < a.nz { w.set(x, y, top + 1, grass) }
+    }}
+    // The hut: dead-wood walls 1.6 m high round a 2.4 × 2 m floor, a door on
+    // the +x side (toward the hearth), a flat roof of dead wood.
+    let dry = Cell::solid_of(WOOD, 1000, 120, t, &subs);
+    let (hx, hy, hz) = (hut[0], hut[1], mean + 1);
+    for x in hx..hx + 24 { for y in hy..hy + 20 {
+        let edge = x == hx || x == hx + 23 || y == hy || y == hy + 19;
+        let door = x == hx + 23 && (hy + 8..hy + 12).contains(&y);
+        for z in hz..hz + 16 { if edge && !(door && z < hz + 13) { w.set(x, y, z, dry) } }
+        w.set(x, y, hz + 16, dry);
+    }}
+    // The hearth: a ring of stones, kindling and two logs laid inside.
+    let (cx, cy, cz) = (hearth[0] as i64, hearth[1] as i64, mean + 1);
+    for dy in -4i64..=4 { for dx in -4i64..=4 {
+        let r2 = dx * dx + dy * dy;
+        let (x, y) = ((cx + dx) as usize, (cy + dy) as usize);
+        if (10..=20).contains(&r2) { w.set(x, y, cz, stone) }
+        else if r2 <= 4 { w.set(x, y, cz, Cell::solid_of(WOOD, 1000, 100, t, &subs)) }
+    }}
+    for dx in -2i64..=2 { w.set((cx + dx) as usize, cy as usize, cz + 1, dry) }
+    // The fallen roe deer: about 24 kg of flesh, 6 × 2 × 2 cells on the meadow.
+    let gz = (0..6).flat_map(|dx| (0..2).map(move |dy| (dx, dy))).map(|(dx, dy)| ground[(carcass[1] + dy) * n + carcass[0] + dx]).max().unwrap();
+    for dx in 0..6 { for dy in 0..2 { for dz in 0..2 {
+        let (x, y) = (carcass[0] + dx, carcass[1] + dy);
+        // Fill any gap under it so it lies on the ground.
+        for z in ground[y * n + x] + 1..=gz { w.set(x, y, z, soil) }
+        w.set(x, y, gz + 1 + dz, Cell::solid_of(flesh, 1000, 2_300, t, &subs));
+    }}}
+    for dx in 0..6 { for dy in 0..2 { ground[(carcass[1] + dy) * n + carcass[0] + dx] = gz } }
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    let forage = vec![[n * 15 / 100, n * 20 / 100], [n * 55 / 100, n * 80 / 100], [n * 80 / 100, n * 60 / 100], [n * 45 / 100, n * 35 / 100]];
+    (w, Layout { ground, n, hut, hearth, carcass, forage })
+}
+
+/// Places the wildlife: three roe, a fox and four hares.
+fn stock(wild: &mut WildSim, n: usize) {
+    let cm = |c: usize| (c * 10) as i32;
+    for (k, (fx, fy)) in [(0.25, 0.75), (0.3, 0.8), (0.8, 0.8)].iter().enumerate() {
+        wild.place(ROE_I, k != 2, 900 + 300 * k as u32, cm((n as f64 * fx) as usize), cm((n as f64 * fy) as usize));
+    }
+    wild.place(FOX_I, true, 800, cm(n * 85 / 100), cm(n * 15 / 100));
+    for (k, (fx, fy)) in [(0.5, 0.5), (0.55, 0.45), (0.6, 0.7), (0.2, 0.3)].iter().enumerate() {
+        wild.place(HARE_I, k % 2 == 0, 300, cm((n as f64 * fx) as usize), cm((n as f64 * fy) as usize));
+    }
+    wild.close_books();
+}
+
+/// The scripted villagers (a stand-in until mind-lab drives them): four
+/// people; asleep in the hut at night, at the hearth morning and evening,
+/// two out foraging by day (fewer days out in winter).
+fn villagers(lay: &Layout, day: u64, hour: f32, seed: u64) -> Vec<Figure> {
+    let mut v = Vec::new();
+    if !(6.0..21.0).contains(&hour) { return v }
+    let doy = (day % 365) as u32;
+    let winter = !(60..305).contains(&doy);
+    let hz = lay.surface(lay.hearth[0] as f32, lay.hearth[1] as f32);
+    for p in 0..4u64 {
+        let colours = fv_draw::standin::person_colours(seed ^ (p * 7919));
+        let id = 1_000 + p;
+        let t = hour * 3600.0;
+        let out = p < 2 && (8.0..17.0).contains(&hour) && !(winter && (day + p) % 3 != 0);
+        if out {
+            // Walking between two forage spots, or stooped at one.
+            let k = lay.forage.len() as u64;
+            let (i, j) = (((day + p) % k) as usize, ((day + p + 1) % k) as usize);
+            let (a, b) = (lay.forage[i], lay.forage[j]);
+            let leg = ((hour - 8.0) / 9.0 * 6.0) as u32;
+            let f = (hour - 8.0) / 9.0 * 6.0 - leg as f32;
+            let (s, e) = if leg % 2 == 0 { (a, b) } else { (b, a) };
+            let walking = f < 0.35;
+            let q = if walking { f / 0.35 } else { 1.0 };
+            let x = s[0] as f32 + (e[0] as f32 - s[0] as f32) * q + p as f32 * 6.0;
+            let y = s[1] as f32 + (e[1] as f32 - s[1] as f32) * q;
+            let heading = (e[1] as f32 - s[1] as f32).atan2(e[0] as f32 - s[0] as f32);
+            let at = [x, y, lay.surface(x, y)];
+            let mut fig = if walking { fv_draw::standin::walker(id, at, heading, t, colours) } else { fv_draw::standin::stand(id, at, heading, t, colours) };
+            if !walking { fig.hint = Hint::Graze }
+            fig.at = at;
+            v.push(fig);
+        } else {
+            // At the hearth, round it.
+            let ang = p as f32 * 1.6 + 0.4;
+            let (x, y) = (lay.hearth[0] as f32 + 7.0 * ang.cos(), lay.hearth[1] as f32 + 7.0 * ang.sin());
+            let heading = (lay.hearth[1] as f32 - y).atan2(lay.hearth[0] as f32 - x);
+            let mut fig = fv_draw::standin::stand(id, [x, y, hz], heading, t, colours);
+            if p % 2 == 1 { fig.hint = Hint::Rest }
+            v.push(fig);
+        }
+    }
+    v
+}
+
+/// Wildlife figures on this world: the lab's positions (cm) in cells, on
+/// the engine's ground; those off the patch are left out.
+fn animals(wild: &WildSim, lay: &Layout) -> Vec<Figure> {
+    let n = lay.n as f32;
+    fv_wildlife::draw::figures(wild).into_iter().filter_map(|mut f| {
+        if f.at[0] < 0.0 || f.at[1] < 0.0 || f.at[0] >= n || f.at[1] >= n { return None }
+        let lab_ground = fv_wildlife::draw::ground_cm(&wild.valley, f.at[0] * 10.0, f.at[1] * 10.0) / 10.0;
+        let above = (f.at[2] - lab_ground).max(0.0);
+        let z = lay.surface(f.at[0], f.at[1]) + above;
+        // Joints (a carcass's lying pose) move with it.
+        let dz = z - f.at[2];
+        for j in &mut f.joints { j[2] += dz }
+        f.at[2] = z;
+        Some(f)
+    }).collect()
+}
+
+fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize; 3], i64>) {
+    let now: BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
+    for (&c, _) in last.iter() { if !now.contains_key(&c) { rot.set_live(c, 0, sim) } }
+    for (&c, &m) in &now { rot.set_live(c, m, sim) }
+    *last = now;
+}
+
+fn exact(sim: &Sim, wild: &WildSim, what: &str) {
+    assert_eq!(sim.energy_gap(), 0, "{what}: engine energy gap");
+    assert_eq!(sim.mass_gap(), 0, "{what}: engine mass gap");
+    assert!(sim.first_impossible().is_none(), "{what}: engine impossible store {:?}", sim.first_impossible());
+    assert_eq!(wild.mass_gap(), 0, "{what}: wildlife mass gap");
+    assert_eq!(wild.energy_gap(), 0, "{what}: wildlife energy gap");
+    assert!(wild.first_impossible().is_none(), "{what}: wildlife impossible {:?}", wild.first_impossible());
+}
+
+/// Rain or snow over the frame (view only, labelled on screen: fv-render
+/// draws no precipitation yet). Streaks for rain, flakes for snow, density by
+/// intensity, slanted by the wind's screen direction.
+fn precipitation(px: &mut [u8], w: u32, h: u32, frame: u64, intensity: i32, snow: bool, wind: [i64; 2]) {
+    let count = (w as u64 * h as u64 / 900) * intensity.max(0) as u64 / 1000;
+    let slant = ((wind[0] - wind[1]) as f32 / 4000.0).clamp(-1.0, 1.0);
+    for k in 0..count {
+        let r = fv_core::rng::hash(frame, k, 0x5a1, 1);
+        let x0 = (r % w as u64) as i32;
+        let y0 = ((r >> 20) % h as u64) as i32;
+        let (len, col, alpha) = if snow { (2, [240u8, 244, 250], 0.85f32) } else { (9, [190u8, 205, 225], 0.45f32) };
+        for i in 0..len {
+            let (x, y) = (x0 + (slant * i as f32) as i32, y0 + i);
+            for dx in 0..if snow { 2 } else { 1 } {
+                let (x, y) = (x + dx, y);
+                if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 { continue }
+                let p = ((y as u32 * w + x as u32) * 4) as usize;
+                for c in 0..3 { px[p + c] = (px[p + c] as f32 * (1.0 - alpha) + col[c] as f32 * alpha) as u8 }
+            }
+        }
+    }
+}
+
+fn encoder(out: &str, w: u32, h: u32, fps: u32) -> std::process::Child {
+    Command::new("ffmpeg").args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "veryfast", "-movflags", "+faststart", out])
+        .stdin(Stdio::piped()).spawn().expect("start ffmpeg")
+}
+
+fn write_png(path: &str, w: u32, h: u32, px: &[u8]) {
+    let f = std::fs::File::create(path).expect("create png");
+    let mut e = png::Encoder::new(std::io::BufWriter::new(f), w, h);
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header().unwrap().write_image_data(px).unwrap();
+}
+
+fn main() {
+    let a = args();
+    assert_eq!(a.mode, "year", "only `year` (the time-lapse) so far; the real-time clips come next");
+    std::fs::create_dir_all(&a.out).expect("make output directory");
+    let started = Instant::now();
+
+    // The wildlife lab, sized to cover the patch, at the run's start (midnight of start_doy).
+    let tiles = ((a.size as i32 * 10) + TILE_CM - 1) / TILE_CM;
+    let mut wild = WildSim::new(a.seed, tiles, tiles);
+    wild.tick = EPOCH + a.start_doy * DAY;
+    let mut brain = fv_wildlife::brain::MindBrain::new();
+    let (world, lay) = build(&a, &wild);
+    if a.wildlife { stock(&mut wild, a.size); brain.adopt(&wild); }
+    let (nx, ny, nz) = (world.nx, world.ny, world.nz);
+    let mut sim = Sim::new(world, Sky::afternoon());
+    let mut flora = Flora::new(&sim, a.seed, a.start_doy);
+    flora.rot_on = a.rot;
+    // Saplings: two oaks and three birches, and a birch by the hut.
+    if a.plants {
+        for &(fx, fy, sp) in &[(0.12, 0.85, fv_plants::species::OAK), (0.2, 0.92, fv_plants::species::OAK), (0.85, 0.85, fv_plants::species::BIRCH), (0.9, 0.7, fv_plants::species::BIRCH), (0.62, 0.12, fv_plants::species::BIRCH)] {
+            flora.plant_tree(&mut sim, (a.size as f64 * fx) as usize, (a.size as f64 * fy) as usize, sp);
+        }
+        flora.plant_tree(&mut sim, lay.hut[0] - 6, lay.hut[1] + 24, fv_plants::species::BIRCH);
+    }
+    let mut rot = Rot::new();
+    let mut live = BTreeMap::new();
+    if a.rot { rot.adopt_all(&sim); if a.plants { hand_over(&flora, &mut rot, &sim, &mut live) } }
+    exact(&sim, &wild, "start");
+
+    // The whole patch, framed as record.rs's --focus world.
+    // (or, with --centre, a close view of --view native pixels round that cell).
+    let (native_w, native_h) = match a.centre { Some(_) => (a.view[0], a.view[1]), None => (2 * (nx + ny) + 16, nx + ny + nz + 24) };
+    let band = 24 * a.scale.max(1);
+    let (width, height) = ((native_w as u32 * a.scale).next_multiple_of(2), (native_h as u32 * a.scale).next_multiple_of(2));
+    let camera = match a.centre {
+        Some([x, y]) => Camera { centre: [x as i32, y as i32, lay.g(x, y) as i32 + 6], scale: a.scale },
+        None => Camera { centre: [nx as i32 / 2, ny as i32 / 2, lay.g(nx / 2, ny / 2) as i32 / 2], scale: a.scale },
+    };
+    let mut renderer = Renderer::new_headless(width, height).expect("GPU");
+    renderer.look = a.look;
+    renderer.min_figure_px = 0.0;
+    let info = renderer.device().adapter_info();
+    let look_name = match a.look { Look::Pixel => "B", Look::PixelSoft => "B1", Look::PixelBare => "B2", Look::PixelMin => "B3", _ => "A" };
+    let tag = format!("showcase_year_s{}_f{}_look{look_name}{}", a.size, a.frames, a.centre.map_or(String::new(), |c| format!("_at{}-{}", c[0], c[1])));
+    let path = format!("{}/{tag}.mp4", a.out);
+    println!("{nx}×{ny}×{nz} cells ({:.1} m), wildlife {tiles}×{tiles} tiles, {} animals; image {width}×{height}+{band}; GPU {} ({:?}); → {path}",
+             a.size as f64 / 10.0, wild.animals.len(), info.name, info.backend);
+    let mut video = encoder(&path, width, height + band, a.fps);
+
+    let mut wx = Weather::new();
+    let (mut t_grow, mut t_rot, mut t_wild, mut t_light, mut t_draw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let mut done_days = 0.0f64;
+    let still_every = (a.frames / a.stills.max(1)).max(1);
+    for f in 0..a.frames {
+        // Advance to this frame's day.
+        let target = f as f64 * a.days_per_frame;
+        let whole = (target.floor() - done_days.floor()) as u32;
+        if whole > 0 {
+            if a.plants {
+                let t = Instant::now();
+                flora.grow_days(&mut sim, whole);
+                t_grow += t.elapsed().as_secs_f64();
+                exact(&sim, &wild, &format!("frame {f}, growth"));
+            }
+            if a.rot {
+                let t = Instant::now();
+                rot.advance(&mut sim, whole as i64 * fv_rot::kin::DAY_MS);
+                rot.adopt_all(&sim);
+                if a.plants { hand_over(&flora, &mut rot, &sim, &mut live) }
+                rot.check(&sim).unwrap();
+                t_rot += t.elapsed().as_secs_f64();
+                exact(&sim, &wild, &format!("frame {f}, rot"));
+            }
+        }
+        done_days = target;
+        let day = target.floor() as u64;
+        let doy = ((a.start_doy as u64 + day) % 365) as u32;
+        let hour = a.hour;
+        // Wildlife up to this frame's hour.
+        if a.wildlife {
+            let t = Instant::now();
+            let want = EPOCH + a.start_doy * DAY + day as u32 * DAY + (hour / 24.0 * DAY as f32) as u32;
+            while wild.tick < want { wild.step(&mut brain) }
+            t_wild += t.elapsed().as_secs_f64();
+        }
+        if a.weather { wx.advance_to(a.seed, a.start_doy, day * 24 + hour as u64) }
+        let sky = if a.weather { weather::sky_at(doy, hour, &wx) } else { Sky::afternoon() };
+        let air = wx.air_mc(doy, hour);
+        // Light a copy for a few ticks and draw it (the run stays on the slow clocks).
+        let t = Instant::now();
+        sim.sync();
+        let mut lit = Sim::new(sim.world.clone(), sky);
+        if a.weather { lit.flow.wind_mean = wx.wind_world_mm_s() }
+        let mut viewer = Viewer::new();
+        viewer.blend = 1.0 / a.light_ticks as f32;
+        let mut view = None;
+        for _ in 0..a.light_ticks { lit.step(); view = Some(viewer.view_sim(&lit)) }
+        let view = view.unwrap();
+        t_light += t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let mut figures = Vec::new();
+        if a.wildlife { figures.extend(animals(&wild, &lay)) }
+        if a.villagers { figures.extend(villagers(&lay, day, hour, a.seed)) }
+        let covers = if a.rot { rot.covers(&sim) } else { Vec::new() };
+        renderer.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
+        renderer.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
+        renderer.set_living(Living { tick: f as u64, figures, covers, ..Default::default() });
+        let mut px = renderer.render(&view, &camera);
+        let snow = wx.snowing(doy, hour);
+        if a.weather && wx.wet { precipitation(&mut px, width, height, f as u64, wx.rain, snow, wx.wind_world_mm_s()) }
+        // Caption band under the picture.
+        let mut img = vec![0u8; (width * (height + band) * 4) as usize];
+        img[..px.len()].copy_from_slice(&px);
+        for p in img[px.len()..].chunks_mut(4) { p.copy_from_slice(&[14, 14, 18, 255]) }
+        let k = a.scale.max(1) as i32;
+        let mut c = fv_render_lab::layers::Canvas { w: width, h: height + band, px: img };
+        let dom = doy - MONTH_START[month(doy)] + 1;
+        let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s", wx.cloud / 10, wx.wind as f32 / 10.0) };
+        let cap = format!("{} {}  {:02}:00  {:+.0}C  {wtxt}", dom, MONTHS[month(doy)], hour as u32, air as f32 / 1000.0);
+        c.text(4 * k, height as i32 + 3 * k, &cap, [235, 235, 235], k);
+        c.text(4 * k, height as i32 + 13 * k, "villagers scripted; animals: WO26 lab; *overlay", [150, 150, 150], k);
+        video.stdin.as_mut().unwrap().write_all(&c.px).expect("write to ffmpeg");
+        if f % still_every == 0 || f + 1 == a.frames {
+            write_png(&format!("{}/{tag}-t{:04}-{}{}.png", a.out, f, dom, MONTHS[month(doy)]), width, height + band, &c.px);
+        }
+        t_draw += t.elapsed().as_secs_f64();
+        if f % 10 == 0 || f + 1 == a.frames {
+            println!("frame {f:4} day {day:3} {cap} | trees {} grass {} g, rot patches {}, roe/hare/fox {}/{}/{} (lab: births {:?} deaths {:?} left {:?}) | {:.0} s", flora.trees.len(), flora.grass_mass(&sim) / 1_000_000,
+                     rot.patches.len(), wild.count(ROE_I), wild.count(HARE_I), wild.count(FOX_I), wild.stats.births, wild.stats.deaths, wild.stats.left, started.elapsed().as_secs_f64());
+        }
+    }
+    drop(video.stdin.take());
+    assert!(video.wait().expect("ffmpeg").success(), "ffmpeg failed");
+    exact(&sim, &wild, "end");
+    let days = (done_days.floor()).max(1.0);
+    println!("{path}");
+    println!("books exact (engine and wildlife); engine hash {:016x}, wildlife hash {:016x}", sim.hash(), wild.state_hash());
+    println!("wall {:.0} s for {} frames, {:.0} simulated days. Per simulated day: growth {:.2} s, rot {:.2} s, wildlife {:.2} s. Per frame: light {:.2} s, draw+encode {:.2} s",
+             started.elapsed().as_secs_f64(), a.frames, days, t_grow / days, t_rot / days, t_wild / days, t_light / a.frames as f64, t_draw / a.frames as f64);
+    println!("command: {}", a.cmd);
+}
