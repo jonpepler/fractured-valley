@@ -16,7 +16,7 @@ import { estimate, type BenchResult } from './bench'
 
 type Screen = {
   backend(): string; resize(w: number, h: number): void; push_view(b: Uint8Array): void; push_living(b: Uint8Array): void; clear(): void
-  draw(t: number, turns: number, cx: number, cy: number, cz: number, scale: number): void
+  draw(t: number, turns: number, cx: number, cy: number, cz: number, scale: number): boolean
   pick(px: number, py: number): Int32Array; stats(): string; set_tint(on: boolean): void
 }
 
@@ -90,11 +90,17 @@ let focusSent = [NaN, NaN]
 let detailSent = 0
 let manualFrames = params.get('frames') === 'manual'
 let drawWanted = false
+/** What a frame really costs the page: from a draw to the next animation
+ * frame (the browser presents it on this thread; on a software GPU that can
+ * take seconds). When frames are slow, the next draw waits as long again,
+ * so at least half the time is free for input. */
+let frameCost = 0, drawnAt = 0, drewLast = false
 api.requestDraw = () => { drawWanted = true }
 /** Draw only when asked from now on (or again every frame): a test can
  * stop the drawing, ask for one frame and wait for it to be drawn
  * (`drawn` counts frames) before taking a screenshot. */
 api.setManualFrames = (on: boolean) => { manualFrames = on }
+api.frameCost = () => frameCost
 const detailOf = () => (params.get('detail') !== null ? +params.get('detail')! : multOf() >= 4 ? 4 : 1)
 /** What the screen shows, as last told the worker (zoomed in, only that is
  * drawn at 10 cm): centre, turns, native image size. */
@@ -102,6 +108,8 @@ let screenSent: number[] = []
 const screenNow = () => [Math.round(centre[0]), Math.round(centre[1]), Math.round(centre[2]), turns, Math.ceil(canvas.width / scaleOf()), Math.ceil(canvas.height / scaleOf())]
 function frame() {
   requestAnimationFrame(frame)
+  const now = performance.now()
+  if (drewLast) { frameCost = frameCost === 0 ? now - drawnAt : frameCost * 0.7 + (now - drawnAt) * 0.3; drewLast = false }
   if (!screen || !size) return
   if (Math.abs(centre[0] - focusSent[0]) >= 8 || Math.abs(centre[1] - focusSent[1]) >= 8 || Number.isNaN(focusSent[0])) {
     focusSent = [centre[0], centre[1]]
@@ -114,10 +122,18 @@ function frame() {
   }
   if (detailOf() !== detailSent) { detailSent = detailOf(); send({ type: 'detail', cells: detailSent }) }
   // `&frames=manual`: draw only when asked (recordings on a slow GPU).
-  if (manualFrames) { if (!drawWanted) return; drawWanted = false }
+  if (manualFrames && !drawWanted) return
+  // Slow frames (over 50 ms): leave as long again free before the next.
+  if (frameCost > 50 && now - drawnAt < 2 * frameCost) return
   const t0 = performance.now()
   const t = paused ? 1 : Math.min(1, (t0 - lastViewAt) / tickPeriod)
-  try { screen.draw(t, turns, Math.round(centre[0]), Math.round(centre[1]), Math.round(centre[2]), scaleOf()) } catch (e) { fail(`draw: ${e}`) }
+  let drew = false
+  try { drew = screen.draw(t, turns, Math.round(centre[0]), Math.round(centre[1]), Math.round(centre[2]), scaleOf()) } catch (e) { fail(`draw: ${e}`) }
+  // Not drawn: the GPU is still on the last frame (or nothing to draw yet).
+  if (!drew) return
+  drawWanted = false
+  drawnAt = performance.now()
+  drewLast = true
   const took = performance.now() - t0
   drawMs = drawMs * 0.9 + took * 0.1
   api.lastDrawMs = took

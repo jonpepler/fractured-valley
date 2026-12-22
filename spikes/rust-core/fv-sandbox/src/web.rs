@@ -42,6 +42,11 @@ pub struct Screen {
     /// view drawn, which is made (and its sprites) only when that changes.
     view_seq: u64,
     drawn_key: Option<u64>,
+    /// The last frame's GPU work is still running (and since when, ms):
+    /// a new frame waits for it, so frames never queue up behind a slow
+    /// GPU and hold up the page.
+    in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    submitted_at: f64,
 }
 
 /// Open a screen on a canvas: WebGPU when the browser can, else WebGL2.
@@ -73,7 +78,7 @@ pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -
     if !caps.alpha_modes.contains(&config.alpha_mode) { config.alpha_mode = caps.alpha_modes[0] }
     surface.configure(&device, &config);
     let renderer = Renderer::new(device.clone(), queue.clone(), w, h, config.format);
-    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), blocks_drawn: None, tint: false, last: None, living_prev: None, living_next: None, view_seq: 0, drawn_key: None })
+    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), blocks_drawn: None, tint: false, last: None, living_prev: None, living_next: None, view_seq: 0, drawn_key: None, in_flight: Default::default(), submitted_at: 0.0 })
 }
 
 #[wasm_bindgen]
@@ -143,12 +148,19 @@ impl Screen {
     /// Draw `t` of the way from the last tick's view to this tick's,
     /// turned `turns` quarter turns, centred on world cell (cx, cy, cz),
     /// each sprite pixel `scale` screen pixels. Returns the ms it took.
-    pub fn draw(&mut self, t: f32, turns: u8, cx: i32, cy: i32, cz: i32, scale: u32) -> Result<(), JsError> {
-        let Some(next) = self.next.as_ref() else { return Ok(()) };
+    /// Draw a frame; false when none was drawn (nothing to draw yet, or the
+    /// GPU still busy with the last frame: at most one frame is in flight,
+    /// so a slow GPU never builds a queue that starves the page's input).
+    pub fn draw(&mut self, t: f32, turns: u8, cx: i32, cy: i32, cz: i32, scale: u32) -> Result<bool, JsError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        // A frame whose "done" never comes (a lost context) waits a second.
+        if self.in_flight.load(Relaxed) && date_now() - self.submitted_at < 1000.0 { return Ok(false) }
+        let Some(next) = self.next.as_ref() else { return Ok(false) };
         // A world's first view comes before any tick: no light has been
         // worked out yet, and the eye (fv-render's exposure) would adapt
         // to that dark and take seconds to come back. Wait for a tick.
-        if next.tick == 0 { return Ok(()) }
+        if next.tick == 0 { return Ok(false) }
         // The cells are drawn as the last tick left them, and made into a
         // view (and sprites) once per tick, turn or tint: not again every
         // frame between ticks. Figures still move smoothly between ticks.
@@ -179,7 +191,7 @@ impl Screen {
         let scale = scale.max(1);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(false),
             other => { self.surface.configure(&self.device, &self.config); return Err(err(format!("surface: {other:?}"))) }
         };
         let target = frame.texture.create_view(&Default::default());
@@ -189,10 +201,14 @@ impl Screen {
             self.renderer.set_living(compose_living(self.living_prev.as_ref(), next, self.world, t, turns));
         }
         self.renderer.draw(&v, &Camera { centre, scale }, &target);
+        self.in_flight.store(true, Relaxed);
+        self.submitted_at = date_now();
+        let done = self.in_flight.clone();
+        self.queue.on_submitted_work_done(move || done.store(false, Relaxed));
         self.queue.present(frame);
         let native = [self.config.width.div_ceil(scale), self.config.height.div_ceil(scale)];
         self.last = Some((v, native, centre, scale, turns));
-        Ok(())
+        Ok(true)
     }
 
     /// The cell under canvas pixel (px, py) (device pixels) in the last
