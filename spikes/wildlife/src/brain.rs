@@ -378,15 +378,24 @@ impl MindBrain {
         }
     }
 
-    /// Animals within `r` cm of (x, y) (indices into `sim.animals`), in index order, into `out`.
-    fn near(&self, sim: &Sim, x: i32, y: i32, r: i32, out: &mut Vec<usize>) {
+    /// Animals other than `i` within `r` cm of it (indices into `sim.animals`), in index order.
+    fn near_within(&self, sim: &Sim, i: usize, r: i32, out: &mut Vec<usize>) {
         let (gw, gh) = Self::grid_dims(sim);
+        let a = &sim.animals[i];
+        let (x, y) = (a.x, a.y);
         let (c0x, c1x) = ((((x - r).max(0)) / GRID_CM).min(gw - 1), ((x + r).max(0) / GRID_CM).min(gw - 1));
         let (c0y, c1y) = ((((y - r).max(0)) / GRID_CM).min(gh - 1), ((y + r).max(0) / GRID_CM).min(gh - 1));
+        let lim = (r as i64 + 1) * (r as i64 + 1);
         out.clear();
         for cy in c0y..=c1y {
             let (lo, hi) = (self.cells[(cy * gw + c0x) as usize] as usize, self.cells[(cy * gw + c1x) as usize + 1] as usize);
-            out.extend(self.items[lo..hi].iter().map(|&j| j as usize));
+            for &j in &self.items[lo..hi] {
+                let j = j as usize;
+                if j == i { continue; }
+                let b = &sim.animals[j];
+                let (dx, dy) = ((b.x - x) as i64, (b.y - y) as i64);
+                if dx * dx + dy * dy < lim { out.push(j); }
+            }
         }
         out.sort_unstable();
     }
@@ -421,12 +430,12 @@ impl MindBrain {
         let mut dists = std::mem::take(&mut self.dists_buf);
         dists.clear();
         let mut near = std::mem::take(&mut self.near_buf);
-        self.near(sim, a.x, a.y, sight, &mut near);
+        // (Perf: those within sight by squared distance first, and only they are sorted into id
+        // order; `isqrt` floors, so d > sight exactly when the square is at least (sight + 1)².)
+        self.near_within(sim, i, sight, &mut near);
         for &j in &near {
-            if j == i { continue; }
             let b = &sim.animals[j];
             let d = dist(a.x, a.y, b.x, b.y) as i32;
-            if d > sight { continue; }
             let cov = COVER[sim.valley.tile_at(b.x, b.y).hab as usize];
             let moving = b.moved > 0;
             let reach = sight as i64 * (1000 - cov as i64 * if moving { 4 } else { 8 } / 10) / 1000;
@@ -487,28 +496,35 @@ impl MindBrain {
         let mut top: [(i64, Seen); 4] = [(i64::MIN, Seen { id: u32::MAX, kind: 0, x: 0, y: 0, approaching: false, available: false }); 4];
         let mut n_top = 0usize;
         let mut cover_best: Option<(i32, Seen)> = None;
+        // (Perf: the foods this species eats, once; a candidate's score is compared with the
+        // fourth best's before its record is built, and divided by a constant per ring.)
+        let mut fks = [0usize; 5];
+        let mut n_fk = 0;
+        for fk in 0..5 { if diet[fk] != 0 { fks[n_fk] = fk; n_fk += 1; } }
+        let fks = &fks[..n_fk];
+        let tiles = &sim.valley.tiles;
         for py in (pcy - r).max(0)..=(pcy + r).min(p.ph - 1) {
             for px in (pcx - r).max(0)..=(pcx + r).min(p.pw - 1) {
                 let pi = (py * p.pw + px) as usize;
                 let dpx = (px - pcx).abs().max((py - pcy).abs());
                 let here = dpx == 0;
-                for fk in 0..5 {
-                    if diet[fk] == 0 { continue; }
-                    let (ti, mg) = p.best[pi][fk];
+                let best = &p.best[pi];
+                for &fk in fks {
+                    let (ti, mg) = best[fk];
                     if mg <= 0 { continue; }
                     // Live amount on the best tile (the cache may be stale by up to a day).
-                    let t = &sim.valley.tiles[ti as usize];
-                    let live = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk];
-                    let score = live * diet[fk] as i64 / (1 + dpx as i64);
-                    let kindk = kind::GRASS + fk as u8;
-                    let c = (if here { i64::MAX - fk as i64 } else { score }, Seen { id: PATCH_BASE + (pi as u32) * 8 + fk as u32, kind: kindk, x: px, y: py, approaching: false, available: live > gud_kind(sp, fk) * fear / 1000 });
+                    let t = &tiles[ti as usize];
+                    let live = match fk { 0 => t.veg[0], 1 => t.veg[1] + t.veg[2] + t.veg[3], 2 => t.veg[4], 3 => t.voles, _ => t.insects };
+                    let score = if here { i64::MAX - fk as i64 } else { div_small(live * diet[fk] as i64, 1 + dpx) };
+                    let id = PATCH_BASE + (pi as u32) * 8 + fk as u32;
+                    // Best first: score down, then id up.
+                    if n_top == 4 && !(score > top[3].0 || (score == top[3].0 && id < top[3].1.id)) { continue; }
+                    let c = (score, Seen { id, kind: kind::GRASS + fk as u8, x: px, y: py, approaching: false, available: live > gud_kind(sp, fk) * fear / 1000 });
                     let better = |a: &(i64, Seen), b: &(i64, Seen)| a.0 > b.0 || (a.0 == b.0 && a.1.id < b.1.id);
-                    if n_top < 4 || better(&c, &top[3]) {
-                        let mut j = n_top.min(3);
-                        while j > 0 && better(&c, &top[j - 1]) { top[j] = top[j - 1]; j -= 1; }
-                        top[j] = c;
-                        n_top = (n_top + 1).min(4);
-                    }
+                    let mut j = n_top.min(3);
+                    while j > 0 && better(&c, &top[j - 1]) { top[j] = top[j - 1]; j -= 1; }
+                    top[j] = c;
+                    n_top = (n_top + 1).min(4);
                 }
                 let c = p.cover[pi];
                 if c >= 600 && cover_best.as_ref().is_none_or(|(d, _)| dpx < *d) {
@@ -543,10 +559,27 @@ impl MindBrain {
     /// The mind's present fear (per mille) from its danger node's activation.
     fn fear(&self, k: usize) -> i64 {
         let m = &self.minds[k].mind;
-        let ws = wild_species(0); // the danger node's id is the same position in every species' base
-        let _ = ws;
         m.mods.stress.clamp(0, 1000) as i64
     }
+}
+
+/// `dist(..) / TILE_CM` without the square root: the largest k with (k · TILE_CM)² ≤ d².
+#[inline]
+fn tiles_apart(ax: i32, ay: i32, bx: i32, by: i32) -> i64 {
+    let (dx, dy) = ((ax - bx) as i64, (ay - by) as i64);
+    let d2 = dx * dx + dy * dy;
+    let t = TILE_CM as i64;
+    if d2 >= (16 * t) * (16 * t) { return isqrt(d2) / t; }
+    let mut k = 0i64;
+    while ((k + 1) * t) * ((k + 1) * t) <= d2 { k += 1; }
+    k
+}
+
+/// `x / d` for a small positive `d` (a ring of patches in sight), by constant divisors (the
+/// same quotient as `/`, without a hardware divide).
+#[inline]
+fn div_small(x: i64, d: i32) -> i64 {
+    match d { 1 => x, 2 => x / 2, 3 => x / 3, 4 => x / 4, 5 => x / 5, 6 => x / 6, 7 => x / 7, 8 => x / 8, 9 => x / 9, 10 => x / 10, 11 => x / 11, 12 => x / 12, _ => x / d as i64 }
 }
 
 /// Hunger (per mille) from how empty the fat store is and how full the gut (both per mille).
@@ -764,7 +797,7 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                             _ => (t.insects, Food::Insects),
                         };
                         // Prefer near tiles a little (a forager doesn't cross the patch for a crumb more).
-                        let dd = dist(a.x, a.y, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2) / TILE_CM as i64;
+                        let dd = tiles_apart(a.x, a.y, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2);
                         let v = amt - dd * 64;
                         if v > best.0 { best = (v, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); }
                     }
