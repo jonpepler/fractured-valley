@@ -24,7 +24,7 @@ fn exact(sim: &Sim) {
 #[test]
 fn a_big_fermentation_on_the_fast_clock_is_exact() {
     let mut sim = one(LEAVES, 1500);
-    let ch = Change { respired: 0, fermented: 1_000_000, mineralised: 0 };
+    let ch = Change { respired: 0, fermented: 1_000_000, mineralised: 0, coin: 0 };
     book::edit(&mut sim.world, &mut sim.books, [1, 1, 1], ch, Clock::Local).expect("edit");
     exact(&sim);
 }
@@ -33,10 +33,10 @@ fn a_big_fermentation_on_the_fast_clock_is_exact() {
 fn every_kind_of_edit_is_exact_on_both_clocks() {
     for clock in [Clock::Local, Clock::Climate] {
         for ch in [
-            Change { respired: 50_000, fermented: 0, mineralised: 0 },
-            Change { respired: 0, fermented: 500_000, mineralised: 0 },
-            Change { respired: 20_000, fermented: 20_000, mineralised: 5_000 },
-            Change { respired: 10_000, fermented: 0, mineralised: -3_000 },
+            Change { respired: 50_000, fermented: 0, mineralised: 0, coin: 0 },
+            Change { respired: 0, fermented: 500_000, mineralised: 0, coin: 0 },
+            Change { respired: 20_000, fermented: 20_000, mineralised: 5_000, coin: 0 },
+            Change { respired: 10_000, fermented: 0, mineralised: -3_000, coin: 0 },
         ] {
             let mut sim = one(LEAVES, 1500);
             if book::edit(&mut sim.world, &mut sim.books, [1, 1, 1], ch, clock).is_some() { exact(&sim) }

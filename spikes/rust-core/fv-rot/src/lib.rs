@@ -666,13 +666,17 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
 
         // N in what decays, at each pool's own C:N.
         // dm·n fits i64 for pools under ~3 kg (a hardware divide); larger in i128.
-        let n_of = |k: usize, dm: i64| if p.pool[k] <= 0 { 0 } else if dm < (1 << 31) && p.n[k] < (1 << 31) { dm * p.n[k] / p.pool[k] } else { (dm as i128 * p.n[k] as i128 / p.pool[k] as i128) as i64 };
+        // Every split below is rounded by the seeded coin, not floored: with
+        // small steps (the fast clock) the amounts are a few µg, and flooring
+        // starved the microbes (lead's equivalence gate, 22 Dec).
+        let coin = |flow: u64| dither(dk, step, flow);
+        let n_of = |k: usize, dm: i64| if p.pool[k] <= 0 { 0 } else { kin::round(dm as i128 * p.n[k] as i128, p.pool[k] as i128, coin(20 + k as u64)) as i64 };
         // N limitation: microbes can't build more biomass than the N in what
         // they decay plus the mineral N here allows; the carbon they can't
         // use is respired (overflow; CUE falls as substrate C:N rises,
         // Manzoni & Porporato 2009). No N is ever made.
         let avail = p.nh4 + p.no3;
-        let mut fluxes = Fluxes::new(&d, death, &prm, avail, n_of);
+        let mut fluxes = Fluxes::new(&d, death, &prm, avail, n_of, coin);
         // O₂ limitation on the fast clock: never respire more than the cell's O₂ feeds.
         let aerobic = |r: i64| mul(r, aer_share);
         if clock == Clock::Local {
@@ -680,15 +684,15 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
             if aerobic(fluxes.respired) > can {
                 let r = aerobic(fluxes.respired).max(1);
                 for k in [LIT_M, LIT_S, SOM] { d[k] = (d[k] as i128 * can as i128 / r as i128) as i64 }
-                fluxes = Fluxes::new(&d, death, &prm, avail, n_of);
+                fluxes = Fluxes::new(&d, death, &prm, avail, n_of, coin);
                 if aerobic(fluxes.respired) > can || fluxes.surplus < -avail { return true }
             }
         }
         if fluxes.respired < 0 { tally.refused += 1; return true }
 
         let aer = aerobic(fluxes.respired);
-        let ch = Change { respired: aer, fermented: fluxes.respired - aer, mineralised: fluxes.surplus };
-        if ch != Change::default() && book::edit(w, books, at, ch, clock).is_none() { tally.refused += 1; return true }
+        let ch = Change { respired: aer, fermented: fluxes.respired - aer, mineralised: fluxes.surplus, coin: dither(dk, step, 40) };
+        if (ch.respired, ch.fermented, ch.mineralised) != (0, 0, 0) && book::edit(w, books, at, ch, clock).is_none() { tally.refused += 1; return true }
 
         // Labels follow the matter.
         for k in [LIT_M, LIT_S, SOM] { p.pool[k] -= d[k]; p.n[k] -= fluxes.n[k] }
@@ -697,8 +701,11 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         // Dead microbes: in soil and litter half become humus; in flesh and
         // food there is no humus to form, and they rot with the rest.
         let share = if matches!(p.kind, Kind::Flesh | Kind::Food) { 0 } else { prm.death_to_som };
-        let to_som = death * share / 1_000;
-        let n_to_som = fluxes.n_death * share / 1_000;
+        let to_som = kin::round((death * share) as i128, 1_000, dither(dk, step, 33)) as i64;
+        // The N follows the mass split actually made (N ≤ mass on both sides,
+        // since the dead microbes' N is no more than their mass).
+        let n_to_lit = if death > 0 { (fluxes.n_death as i128 * (death - to_som) as i128 / death as i128) as i64 } else { 0 };
+        let n_to_som = fluxes.n_death - n_to_lit;
         p.pool[SOM] += to_som;
         p.n[SOM] += n_to_som;
         p.pool[LIT_M] += death - to_som;
@@ -957,24 +964,34 @@ struct Fluxes {
 }
 
 impl Fluxes {
-    fn new(d: &[i64; POOLS], death: i64, prm: &Params, avail: i64, n_of: impl Fn(usize, i64) -> i64) -> Fluxes {
+    fn new(d: &[i64; POOLS], death: i64, prm: &Params, avail: i64, n_of: impl Fn(usize, i64) -> i64, coin: impl Fn(u64) -> u32) -> Fluxes {
         let mut n = [0i64; POOLS];
         for k in [LIT_M, LIT_S, SOM] { n[k] = n_of(k, d[k]) }
         let n_in = n[LIT_M] + n[LIT_S] + n[SOM];
         let decayed = d[LIT_M] + d[LIT_S] + d[SOM];
         // Growth at the carbon-use efficiencies, capped by the N there is
         // (microbes are built at their own C:N).
-        let by_cue = (d[LIT_M] * prm.cue[0] + d[LIT_S] * prm.cue[1] + d[SOM] * prm.cue[2]) / 1_000;
+        let by_cue = kin::round((d[LIT_M] * prm.cue[0] + d[LIT_S] * prm.cue[1] + d[SOM] * prm.cue[2]) as i128, 1_000, coin(30)) as i64;
         let cn = prm.cn_mic.max(1);
         let n_cap = n_in + avail.max(0);
         let by_n = n_cap * cn * 1_000 / C_PERMILLE;
         let growth = by_cue.min(by_n).min(decayed).max(0);
-        let short = (by_cue - growth).max(0) * C_PERMILLE / (1_000 * cn);
-        let n_growth = growth * C_PERMILLE / (1_000 * cn);
+        let short = kin::round(((by_cue - growth).max(0) * C_PERMILLE) as i128, (1_000 * cn) as i128, coin(31)) as i64;
+        let n_growth = kin::round((growth * C_PERMILLE) as i128, (1_000 * cn) as i128, coin(32)) as i64;
         let n_growth = n_growth.min(n_cap);
         let n_death = n_of(MIC, death);
-        let surplus = n_in - n_growth;
-        let respired = decayed - growth - surplus;
+        let (mut growth, mut n_growth) = (growth, n_growth);
+        let mut surplus = n_in - n_growth;
+        let mut respired = decayed - growth - surplus;
+        // Rounding up a few µg can make that −1 or −2: grow that much less
+        // (microbial N stays within microbial mass), never respire less
+        // than nothing.
+        if respired < 0 {
+            growth = (growth + respired).max(0);
+            n_growth = n_growth.min(growth);
+            surplus = n_in - n_growth;
+            respired = decayed - growth - surplus;
+        }
         Fluxes { n, growth, n_growth, n_death, surplus, respired, short }
     }
 }

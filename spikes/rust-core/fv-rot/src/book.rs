@@ -47,10 +47,15 @@ impl Gases {
 }
 
 /// Respiring `dm` µg of organic matter: `dm + o2 == co2 + vapour` exactly.
-pub fn respiration(dm: i64) -> Gases {
-    let o2 = dm * O2_PER_FUEL / 1_000;
+pub fn respiration(dm: i64) -> Gases { respiration_with(dm, 1 << 31) }
+
+/// [`respiration`] with its splits rounded by a seeded coin (see
+/// `kin::round`) rather than floored: a few µg at a time, flooring would
+/// shortchange CO₂ in favour of vapour.
+pub fn respiration_with(dm: i64, coin: u32) -> Gases {
+    let o2 = crate::kin::round((dm * O2_PER_FUEL) as i128, 1_000, coin) as i64;
     let products = dm + o2;
-    let co2 = products * CO2_SHARE / 1_000;
+    let co2 = crate::kin::round((products * CO2_SHARE) as i128, 1_000, coin.rotate_left(16)) as i64;
     Gases { o2, co2, vapour: products - co2, fuel: 0 }
 }
 
@@ -64,13 +69,18 @@ pub fn respiration(dm: i64) -> Gases {
 pub const FERMENT_FUEL_PERMILLE: i64 = 926;
 
 /// Fermenting `dm` µg: no O₂, `dm == fuel + co2` exactly.
-pub fn fermentation(dm: i64) -> Gases {
-    let fuel = dm * FERMENT_FUEL_PERMILLE / 1_000;
+pub fn fermentation(dm: i64) -> Gases { fermentation_with(dm, 1 << 31) }
+
+/// [`fermentation`] with its split rounded by a seeded coin.
+pub fn fermentation_with(dm: i64, coin: u32) -> Gases {
+    let fuel = crate::kin::round((dm * FERMENT_FUEL_PERMILLE) as i128, 1_000, coin) as i64;
     Gases { o2: 0, co2: dm - fuel, vapour: 0, fuel }
 }
 
 /// The largest dm whose respiration the O₂ `o2` µg can feed.
-pub fn respirable(o2: i64) -> i64 { if o2 <= 0 { 0 } else { o2 * 1_000 / O2_PER_FUEL } }
+/// (One µg less than the exact share, since the O₂ split is rounded by a
+/// coin and may round up.)
+pub fn respirable(o2: i64) -> i64 { if o2 <= 0 { 0 } else { (o2 * 1_000 / O2_PER_FUEL - 1).max(0) } }
 
 /// A mass change to one cell, as the rot step asks for it.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -82,6 +92,9 @@ pub struct Change {
     /// Organic N mineralised into the mineral part (µg; negative: mineral N
     /// immobilised into organic matter).
     pub mineralised: i64,
+    /// The coin that rounds the gas splits (`kin::dither`); any value is
+    /// exact, a seeded one is also unbiased.
+    pub coin: u32,
 }
 
 /// What a booked edit did.
@@ -184,7 +197,7 @@ pub fn edit(w: &mut World, books: &mut Books, at: [usize; 3], ch: Change, clock:
     let to_gas = ch.respired + ch.fermented;
     let organic_out = to_gas + ch.mineralised;
     if organic_out > before.solid[VOLATILE].0 || -ch.mineralised > before.solid[MINERAL].0 { return None }
-    let g = respiration(ch.respired).add(fermentation(ch.fermented));
+    let g = respiration_with(ch.respired, ch.coin).add(fermentation_with(ch.fermented, ch.coin.rotate_left(8)));
     if clock == Clock::Local && g.o2 > before.gas[Gas::Oxygen as usize].0 { return None }
     let s = &subs[before.substance as usize];
 
