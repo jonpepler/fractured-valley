@@ -25,7 +25,12 @@ pub const JOINT_STEPS: f32 = 64.0;
 
 /// Bytes for `l`; its covers and foliage only when `covers` and `foliage`
 /// (else marked unchanged).
-pub fn encode(l: &Living, covers: bool, foliage: bool) -> Vec<u8> {
+pub fn encode(l: &Living, covers: bool, foliage: bool) -> Vec<u8> { encode_with_sky(l, covers, foliage, None) }
+
+/// [`encode`], with the sky the world is lit by (for the renderer's light
+/// and colour): a 0/1 flag, then sun W/m², sun direction (3), sky W/m²,
+/// moon µW/m², moon direction (3) as i64, and clear (u8).
+pub fn encode_with_sky(l: &Living, covers: bool, foliage: bool, sky: Option<&fv_core::rad::Sky>) -> Vec<u8> {
     let mut o = Vec::with_capacity(32 + l.figures.len() * 64 + if covers { l.covers.len() * 17 } else { 0 });
     o.extend_from_slice(MAGIC);
     o.extend_from_slice(&l.tick.to_le_bytes());
@@ -48,6 +53,14 @@ pub fn encode(l: &Living, covers: bool, foliage: bool) -> Vec<u8> {
         }
     } else {
         o.push(0);
+    }
+    match sky {
+        Some(k) => {
+            o.push(1);
+            for v in [k.sun_w_m2, k.sun_dir[0], k.sun_dir[1], k.sun_dir[2], k.sky_w_m2, k.moon_uw_m2, k.moon_dir[0], k.moon_dir[1], k.moon_dir[2]] { o.extend_from_slice(&v.to_le_bytes()) }
+            o.push(k.clear as u8);
+        }
+        None => o.push(0),
     }
     o
 }

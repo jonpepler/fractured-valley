@@ -13,6 +13,8 @@ pub struct LivingFrame {
     pub covers: Option<Vec<Cover>>,
     /// The foliage's looks if they changed (`None`: keep the last ones).
     pub foliage: Option<Vec<Leafy>>,
+    /// The sky the world is lit by, when the worker sent it.
+    pub sky: Option<fv_core::rad::Sky>,
 }
 
 const JOINT_STEPS: f32 = 64.0;
@@ -101,8 +103,18 @@ pub fn decode_living(b: &[u8]) -> Result<LivingFrame, String> {
         }
         _ => return Err("bad foliage flag".into()),
     };
+    let sky = match r.u8()? {
+        0 => None,
+        1 => {
+            let mut v = [0i64; 9];
+            for x in &mut v { *x = i64::from_le_bytes(r.take(8)?.try_into().unwrap()) }
+            let clear = r.u8()? != 0;
+            Some(fv_core::rad::Sky { sun_w_m2: v[0], sun_dir: [v[1], v[2], v[3]], sky_w_m2: v[4], moon_uw_m2: v[5], moon_dir: [v[6], v[7], v[8]], clear })
+        }
+        _ => return Err("bad sky flag".into()),
+    };
     if r.at != b.len() { return Err("trailing bytes in living things".into()) }
-    Ok(LivingFrame { tick, wind, figures, covers, foliage })
+    Ok(LivingFrame { tick, wind, figures, covers, foliage, sky })
 }
 
 /// A point of a `world`-sized world (continuous, in cells) after `r`
@@ -193,7 +205,10 @@ mod tests {
         // Joint-less figures pack to exactly 52 bytes each (the guard's size).
         let many = Living { figures: (0..100).map(|i| Figure { id: i, joints: Vec::new(), marks: Vec::new(), ..walker(i, 1.0) }).collect(), ..Default::default() };
         assert_eq!(decode_living(&fv_wasm::living::encode(&many, true, true)).unwrap().figures.len(), 100);
-        assert_eq!(fv_wasm::living::encode(&many, false, false).len(), 4 + 8 + 12 + 4 + 100 * 60 + 1 + 1);
+        assert_eq!(fv_wasm::living::encode(&many, false, false).len(), 4 + 8 + 12 + 4 + 100 * 60 + 1 + 1 + 1);
+        // The sky round-trips.
+        let sky = fv_core::rad::Sky::afternoon();
+        assert_eq!(decode_living(&fv_wasm::living::encode_with_sky(&l, false, false, Some(&sky))).unwrap().sky, Some(sky));
         // Unchanged covers aren't sent again.
         let f2 = decode_living(&fv_wasm::living::encode(&l, false, false)).unwrap();
         assert_eq!((f2.covers, f2.foliage), (None, None));

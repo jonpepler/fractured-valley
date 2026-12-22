@@ -43,6 +43,9 @@ pub struct Screen {
     /// view drawn, which is made (and its sprites) only when that changes.
     view_seq: u64,
     drawn_key: Option<u64>,
+    /// The sky the world is lit by, as the worker last sent it (for the
+    /// renderer's light, WO28's lighting pass).
+    sky: Option<fv_core::rad::Sky>,
     /// The last frame's GPU work is still running (and since when, ms):
     /// a new frame waits for it, so frames never queue up behind a slow
     /// GPU and hold up the page.
@@ -79,7 +82,7 @@ pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -
     if !caps.alpha_modes.contains(&config.alpha_mode) { config.alpha_mode = caps.alpha_modes[0] }
     surface.configure(&device, &config);
     let renderer = Renderer::new(device.clone(), queue.clone(), w, h, config.format);
-    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), blocks_drawn: None, tint: false, last: None, living_prev: None, living_next: None, view_seq: 0, drawn_key: None, in_flight: Default::default(), submitted_at: 0.0 })
+    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), blocks_drawn: None, tint: false, last: None, living_prev: None, living_next: None, view_seq: 0, drawn_key: None, sky: None, in_flight: Default::default(), submitted_at: 0.0 })
 }
 
 #[wasm_bindgen]
@@ -117,6 +120,7 @@ impl Screen {
     /// Covers the worker didn't send again stay as they were.
     pub fn push_living(&mut self, bytes: &[u8]) -> Result<(), JsError> {
         let f = decode_living(bytes).map_err(err)?;
+        if f.sky.is_some() { self.sky = f.sky }
         let covers = match f.covers { Some(c) => c, None => self.living_next.as_ref().map(|l| l.covers.clone()).unwrap_or_default() };
         let foliage = match f.foliage { Some(v) => v, None => self.living_next.as_ref().map(|l| l.foliage.clone()).unwrap_or_default() };
         let next = fv_draw::Living { tick: f.tick, figures: f.figures, covers, foliage, wind: f.wind };

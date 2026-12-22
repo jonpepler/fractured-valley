@@ -536,7 +536,7 @@ impl Sandbox {
         if covers { self.covers_sent = Some(l.covers.clone()) }
         let foliage = self.foliage_sent.as_ref() != Some(&l.foliage);
         if foliage { self.foliage_sent = Some(l.foliage.clone()) }
-        crate::living::encode(&l, covers, foliage)
+        crate::living::encode_with_sky(&l, covers, foliage, Some(&self.sim.sky))
     }
 
     /// Skip `seconds` ahead for rot and mould (WO22's slow clock): dead
