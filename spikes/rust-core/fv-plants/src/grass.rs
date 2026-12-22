@@ -45,7 +45,10 @@ pub const ROOT_TURNOVER_PER_100K: i64 = 274;
 /// is respired at this rate so it doesn't pile up for ever.
 pub const LITTER_DECAY_PER_100K: i64 = 274;
 /// Root reserve moved up to start regrowth in spring, µg per day.
-pub const REGROW_UG_PER_DAY: i64 = 30_000;
+pub const REGROW_UG_PER_DAY: i64 = 150_000;
+/// A grass cell holding less than this, all dead, falls entirely to litter
+/// and becomes air (no wisps of a few milligrams left standing).
+pub const MIN_SHOOT_UG: i64 = 50_000;
 
 /// Temperature response, per mille: none below 3 °C, full at 15–25 °C, none at 35 °C.
 pub fn f_temp(mc: i64) -> i64 {
@@ -185,9 +188,9 @@ pub fn step_column(w: &mut World, col: &mut Column, doy: u32, days: i64, seed: u
     // Senescence in the cold, regrowth from roots when warm.
     if mc < 5_000 {
         col.live = col.live.saturating_sub((20 * days).min(1_000) as u16);
-    } else if (col.live as i64) * shoot / 1_000 < full / 10 {
+    } else if (col.live as i64) * shoot / 1_000 < full / 4 {
         // Move root reserve up into new shoots (matter moves soil → grass cell).
-        let want = (REGROW_UG_PER_DAY * days).min(col.roots / 4);
+        let want = (REGROW_UG_PER_DAY * days).min(col.roots / 3);
         if want > 0 && move_tissue(w, top, g, GRASS, want) {
             col.roots -= want;
             let live_mass = (col.live as i64) * shoot / 1_000 + want;
@@ -228,6 +231,17 @@ pub fn step_column(w: &mut World, col: &mut Column, doy: u32, days: i64, seed: u
         col.litter += fall;
         let shoot2 = shoot - fall;
         col.live = if shoot2 > 0 { ((col.live as i64 * shoot / 1_000) * 1_000 / shoot2).min(1_000) as u16 } else { 0 };
+    }
+    // A wisp of dead grass falls whole.
+    let shoot = w.get(g[0], g[1], g[2]).solid_mass().0;
+    if shoot > 0 && shoot < MIN_SHOOT_UG && col.live < 100 {
+        let s = w.get(g[0], g[1], g[2]).solid;
+        let t = w.get_mut(top[0], top[1], top[2]);
+        for k in 0..3 { t.solid[k].0 += s[k].0 }
+        let c = w.get_mut(g[0], g[1], g[2]);
+        c.solid = [fv_core::units::Mass(0); 3];
+        col.litter += shoot;
+        col.live = 0;
     }
     // Fine roots turn over into litter (~1/yr).
     let turn = col.roots * ROOT_TURNOVER_PER_100K * days / 100_000;

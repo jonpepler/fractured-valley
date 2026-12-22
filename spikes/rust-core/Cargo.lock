@@ -355,6 +355,7 @@ name = "fv-plants"
 version = "0.0.0"
 dependencies = [
  "fv-core",
+ "fv-render",
 ]
 
 [[package]]

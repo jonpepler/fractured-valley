@@ -94,14 +94,17 @@ impl Flora {
         let full = sim.world.subs[GRASS as usize].full_mass.0;
         for i in 0..self.columns.len() {
             let c = self.columns[i];
-            if c.live < 800 || !c.has_grass(&sim.world) { continue }
+            if c.live < 600 || !c.has_grass(&sim.world) { continue }
             let g = c.grass_at();
-            if sim.world.get(g[0], g[1], g[2]).solid_mass().0 < full * 6 / 10 { continue }
-            // About once in 20 days per full column.
+            if sim.world.get(g[0], g[1], g[2]).solid_mass().0 < full * 4 / 10 { continue }
+            // About once in 8 days per full column: a runner to a neighbour,
+            // or (one time in four) seed landing up to 3 cells away.
             let h = hash(self.seed, self.day, i as u64, 0x5eed);
-            if h % 20 >= days as u64 { continue }
-            let dir = (h >> 8) % 4;
-            let (dx, dy): (i64, i64) = [(1, 0), (-1, 0), (0, 1), (0, -1)][dir as usize];
+            if h % 8 >= days as u64 { continue }
+            let (dx, dy): (i64, i64) = if (h >> 8) % 4 == 0 {
+                (((h >> 12) % 7) as i64 - 3, ((h >> 16) % 7) as i64 - 3)
+            } else { [(1, 0), (-1, 0), (0, 1), (0, -1)][((h >> 20) % 4) as usize] };
+            if dx == 0 && dy == 0 { continue }
             let (x2, y2) = (c.x as i64 + dx, c.y as i64 + dy);
             if x2 < 0 || y2 < 0 || x2 >= nx as i64 || y2 >= ny as i64 { continue }
             let j = idx[at(x2 as usize, y2 as usize)];
@@ -111,8 +114,8 @@ impl Flora {
             let tg = t.grass_at();
             if tg[2] >= sim.world.nz || sim.world.get(tg[0], tg[1], tg[2]).substance != NONE { continue }
             // Only onto ground no more than one cell higher or lower.
-            if (t.top as i64 - c.top as i64).abs() > 1 { continue }
-            let m = full / 50;
+            if (t.top as i64 - c.top as i64).abs() > 2 { continue }
+            let m = full / 25;
             if clock_edit(sim, &[g, tg], 0, |w| grass::spread(w, g, tg, m)).is_ok() {
                 self.columns[j].live = 1_000;
             }

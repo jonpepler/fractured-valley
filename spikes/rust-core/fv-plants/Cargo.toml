@@ -7,3 +7,7 @@ description = "Spike (WO25): plants, trees, moss and lichen grown as booked engi
 
 [dependencies]
 fv-core = { path = "../fv-core" }
+
+[dev-dependencies]
+# The time-lapse example draws the world with the pixel-art renderer.
+fv-render = { path = "../fv-render" }
