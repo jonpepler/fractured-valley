@@ -349,6 +349,7 @@ dependencies = [
  "bytemuck",
  "font8x8",
  "fv-core",
+ "fv-draw",
  "png",
  "pollster",
  "wgpu",

@@ -261,6 +261,10 @@ pub struct Renderer {
     /// Unset: the scene's average light stands in.
     pub sky_light_w_m2: Option<f32>,
     pub stats: Stats,
+    /// Living things to draw beside the view's cells (WO28), set with
+    /// [`Renderer::set_living`]. Empty draws exactly what the renderer drew
+    /// before them. View only: nothing flows back into the simulation.
+    living: fv_draw::Living,
 }
 
 struct Native {
@@ -380,7 +384,7 @@ impl Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe,
             native: None, instances: None, block_cache: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
-            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(),
+            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(),
         }
     }
 
@@ -418,6 +422,13 @@ impl Renderer {
 
     /// Which GPU this renderer runs on.
     pub fn device(&self) -> &wgpu::Device { &self.device }
+
+    /// Living things (bodies, animals, moss and mould, the wind for
+    /// foliage) to draw from the next frame on, until set again.
+    pub fn set_living(&mut self, living: fv_draw::Living) { self.living = living }
+
+    /// The living things being drawn.
+    pub fn living(&self) -> &fv_draw::Living { &self.living }
 
     /// Render a view and read the image back: RGBA8, `width`×`height`, rows
     /// top to bottom. Needs a renderer from [`Renderer::new_headless`].
