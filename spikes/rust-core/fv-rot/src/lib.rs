@@ -725,23 +725,49 @@ impl Rot {
             // Drains the step's mean mineral N (`step_patch`), not the step-end pool.
             let down = decay_at(n_mid.clamp(0, p.nh4 + p.no3), leach, wet, dither(key(at), self.steps, 5));
             let up = (p.n_short as i128 * prm.draw_up as i128 / 1_000).min(soil_n as i128 / 10) as i64;
-            let net = down - up;
+            let mut side = 0;
             // A carcass's purge fluids drain into the soil as it rots (the
             // cadaver decomposition island: organic matter and N, Carter et
             // al. 2007), as labile litter with its own N.
             if p.kind == Kind::Flesh {
                 // The step's own averaged gate (`step_patch`), not the step-end count's.
                 let purge = decay_at(p.pool[LIT_M], purge_rate, gate, dither(key(at), self.steps, 11));
-                if purge > 0 && book::move_organic(w, at, below, purge) {
-                    let n = if p.pool[LIT_M] > 0 { purge * p.n[LIT_M] / p.pool[LIT_M] } else { 0 };
-                    p.pool[LIT_M] -= purge;
+                // The fluid spreads sideways as it soaks in: the island is
+                // wider than the body (Carter et al. 2007). Each side
+                // takes 1/8 and the rest goes straight down (half with four
+                // soil sides).
+                let spread = self.spread(below);
+                let sides = side_shares(purge, spread.len(), key(at), self.steps, 40);
+                let mut left = purge;
+                for (i, &to) in spread.iter().chain(std::iter::once(&below)).enumerate() {
+                    let share = if to == below { left } else { sides[i] };
+                    let share = share.min(left).min(p.pool[LIT_M]);
+                    if share <= 0 || !book::move_organic(w, at, to, share) { continue }
+                    left -= share;
+                    let n = if p.pool[LIT_M] > 0 { kin::round(share as i128 * p.n[LIT_M] as i128, p.pool[LIT_M] as i128, dither(key(at), self.steps, 50 + i as u64)) as i64 } else { 0 };
+                    p.pool[LIT_M] -= share;
                     p.n[LIT_M] -= n;
-                    let mut s = self.patches[&below].work();
-                    s.pool[LIT_M] += purge;
+                    let mut s = self.patches[&to].work();
+                    s.pool[LIT_M] += share;
                     s.n[LIT_M] += n;
-                    self.patches.insert(below, Patch::store(&s));
+                    self.patches.insert(to, Patch::store(&s));
+                }
+                // Mineral N leached from the body spreads the same way.
+                let down_net = down - up;
+                if down_net > 0 {
+                    let sides = side_shares(down_net, spread.len(), key(at), self.steps, 60);
+                    for (i, &to) in spread.iter().enumerate() {
+                        let share = sides[i].min(p.nh4 + p.no3);
+                        if share <= 0 || !book::move_mineral(w, books, at, to, share, clock) { continue }
+                        move_n(&mut p, -share);
+                        let mut s = self.patches[&to].work();
+                        move_n(&mut s, share);
+                        self.patches.insert(to, Patch::store(&s));
+                        side += share;
+                    }
                 }
             }
+            let net = down - up - side;
             if net == 0 { self.patches.insert(at, Patch::store(&p)); continue }
             if !book::move_mineral(w, books, at, below, net, clock) { tally.refused += 1; self.patches.insert(at, Patch::store(&p)); continue }
             // Labels: down takes nitrate first (it moves with water), up
@@ -753,6 +779,39 @@ impl Rot {
             move_n(&mut s, net);
             self.patches.insert(below, Patch::store(&s));
         }
+    }
+}
+
+/// Each side cell under a carcass takes 1/8 of what drains from it.
+const SPREAD_DEN: i128 = 8;
+
+/// Splits `total` for `n` side cells, 1/8 each: the sides' sum is coin
+/// rounded once (never more than `total`), and the odd units go round the
+/// sides from a coin-chosen start, so no side is favoured and the expected
+/// shares don't depend on the step.
+fn side_shares(total: i64, n: usize, cell: u64, step: u64, flow: u64) -> [i64; 4] {
+    let mut out = [0; 4];
+    if n == 0 || total <= 0 { return out }
+    let sum = (kin::round(total as i128 * n as i128, SPREAD_DEN, dither(cell, step, flow)) as i64).min(total);
+    let (base, odd) = (sum / n as i64, (sum % n as i64) as usize);
+    let start = dither(cell, step, flow + 1) as usize % n;
+    for (i, o) in out.iter_mut().enumerate().take(n) { *o = base + ((i + n - start) % n < odd) as i64 }
+    out
+}
+
+impl Rot {
+    /// The soil cells beside `below` (same layer, four sides) that a
+    /// carcass's fluids can spread into.
+    fn spread(&self, below: [usize; 3]) -> Vec<[usize; 3]> {
+        let [x, y, z] = below;
+        let mut out = Vec::with_capacity(4);
+        for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+            let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+            if nx < 0 || ny < 0 { continue }
+            let to = [nx as usize, ny as usize, z];
+            if self.patches.get(&to).is_some_and(|q| q.kind == Kind::Soil) { out.push(to) }
+        }
+        out
     }
 }
 

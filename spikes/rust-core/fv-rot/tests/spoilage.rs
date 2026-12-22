@@ -165,10 +165,14 @@ fn a_carcass_makes_a_decomposition_island_in_the_soil_under_it() {
     assert_eq!(sim.energy_gap(), 0);
     assert_eq!(sim.mass_gap(), 0);
     rot.check(&sim).unwrap();
-    let (under, beside) = (rot.soil_n([2, 2, 1]), rot.soil_n([4, 4, 1]));
-    eprintln!("soil mineral N after 60 days at 20 °C: under the carcass {} mg (from {} mg), beside it {} mg", under / 1_000, under0 / 1_000, beside / 1_000);
+    let (under, side, beside) = (rot.soil_n([2, 2, 1]), rot.soil_n([3, 2, 1]), rot.soil_n([4, 4, 1]));
+    eprintln!("soil mineral N after 60 days at 20 °C: under the carcass {} mg (from {} mg), at its edge {} mg, beside it {} mg", under / 1_000, under0 / 1_000, side / 1_000, beside / 1_000);
     // Carter et al. 2007: NH₄ under a carcass rises sharply.
     assert!(under > 10 * beside, "an N pulse under the carcass");
+    // The fluids spread sideways as they soak in: the island is wider than
+    // the body, strongest under it.
+    assert!(side > 5 * beside && under > side, "the island spreads past the body's edge");
+    for to in [[1, 2, 1], [2, 1, 1], [2, 3, 1]] { assert!(rot.soil_n(to) > 5 * beside, "all four sides") }
 }
 
 #[test]
