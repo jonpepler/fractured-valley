@@ -77,6 +77,8 @@ struct Args {
     villagers: String,
     weather: bool,
     stills: u32,
+    /// Only frames FROM..TO are lit, drawn and encoded.
+    render: [u32; 2],
     /// The wildlife lab's valley, tiles of 8 m a side (the patch sits in its middle), and its open edge.
     wild_tiles: i32,
     wild_edge: bool,
@@ -96,7 +98,7 @@ fn args() -> Args {
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
         mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, wild_tiles: 13, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
@@ -116,6 +118,7 @@ fn args() -> Args {
             "--light-ticks" => a.light_ticks = v.parse::<u32>().unwrap().max(1),
             "--relief" => a.relief = v.parse().unwrap(),
             "--stills" => a.stills = v.parse().unwrap(),
+            "--render" => { let p: Vec<u32> = v.split(',').map(|t| t.parse().unwrap()).collect(); a.render = [p[0], p[1]] }
             "--wild-tiles" => a.wild_tiles = v.parse().unwrap(),
             "--wild-edge" => a.wild_edge = on(),
             "--wild-burn" => a.wild_burn = v.parse().unwrap(),
@@ -599,7 +602,7 @@ fn main() {
     renderer.min_figure_px = 0.0;
     let info = renderer.device().adapter_info();
     let look_name = match a.look { Look::Pixel => "B", Look::PixelSoft => "B1", Look::PixelBare => "B2", Look::PixelMin => "B3", _ => "A" };
-    let tag = format!("showcase_year_s{}_f{}_look{look_name}{}", a.size, a.frames, a.centre.map_or(String::new(), |c| format!("_at{}-{}", c[0], c[1])));
+    let tag = format!("showcase_year_s{}_f{}_look{look_name}{}{}", a.size, a.frames, a.centre.map_or(String::new(), |c| format!("_at{}-{}", c[0], c[1])), if a.render == [0, u32::MAX] { String::new() } else { format!("_r{}-{}", a.render[0], a.render[1].min(a.frames)) });
     let path = format!("{}/{tag}.mp4", a.out);
     println!("{nx}×{ny}×{nz} cells ({:.1} m), wildlife {tiles}×{tiles} tiles, {} animals; image {width}×{height}+{band}; GPU {} ({:?}); → {path}",
              a.size as f64 / 10.0, wild.animals.len(), info.name, info.backend);
@@ -609,6 +612,8 @@ fn main() {
     let (mut t_grow, mut t_rot, mut t_wild, mut t_light, mut t_draw, mut t_camp) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let mut clips = 0usize;
     let mut t_bodies = 0.0f64;
+    let mut held: Option<(u64, fv_core::view::View, Sky)> = None;
+    let mut lit_days = 0u32;
     let mut done_days = 0.0f64;
     let still_every = (a.frames / a.stills.max(1)).max(1);
     for f in 0..a.frames {
@@ -635,7 +640,9 @@ fn main() {
         done_days = target;
         let day = target.floor() as u64;
         let doy = ((a.start_doy as u64 + day) % 365) as u32;
-        let hour = a.hour;
+        // With several frames a day, the figures and weather move through the
+        // working day (08:00–16:00) while the light, lit once at --hour, is held.
+        let hour = if a.days_per_frame < 1.0 { 8.0 + 8.0 * (target - target.floor()) as f32 } else { a.hour };
         // Wildlife up to this frame's hour.
         if a.wildlife {
             let t = Instant::now();
@@ -652,18 +659,37 @@ fn main() {
             let m = &c.s.w.weather;
             wx = Weather { block: m.block, wet: m.wet, rain: m.rain, wind_from: m.wind_from, wind: m.wind, cloud: m.cloud, snap: m.snap };
         } else if a.weather { wx.advance_to(a.seed, a.start_doy, day * 24 + hour as u64) }
-        let sky = if a.weather { weather::sky_at(doy, hour, &wx) } else { Sky::afternoon() };
         let air = wx.air_mc(doy, hour);
-        // Light a copy for a few ticks and draw it (the run stays on the slow clocks).
+        // Frames outside --render FROM,TO only advance the slow clocks (to
+        // resume a long film in pieces: the run is deterministic).
+        if f < a.render[0] || f >= a.render[1] {
+            if f % 10 == 0 {
+                let live_pm = { let cols: Vec<i64> = flora.columns.iter().filter(|c| c.has_grass(&sim.world)).map(|c| c.live(&sim.world)).collect(); if cols.is_empty() { 0 } else { cols.iter().sum::<i64>() / cols.len() as i64 } };
+                println!("frame {f:4} day {day:3} doy {doy} (not drawn) | grass {} g (live {live_pm} ‰), {} grass columns, trees {} | roe/hare/fox {}/{}/{} | {:.0} s", flora.grass_mass(&sim) / 1_000_000,
+                    flora.columns.iter().filter(|c| c.has_grass(&sim.world)).count(), flora.trees.len(), wild.count(ROE_I), wild.count(HARE_I), wild.count(FOX_I), started.elapsed().as_secs_f64());
+            }
+            continue;
+        }
+        // Light a copy for a few ticks and draw it (the run stays on the slow
+        // clocks). Lit once a simulated day, at --hour, and held for that day's frames.
         let t = Instant::now();
-        sim.sync();
-        let mut lit = Sim::new(sim.world.clone(), sky);
-        if a.weather { lit.flow.wind_mean = wx.wind_world_mm_s() }
-        let mut viewer = Viewer::new();
-        viewer.blend = 1.0 / a.light_ticks as f32;
-        let mut view = None;
-        for _ in 0..a.light_ticks { lit.step(); view = Some(viewer.view_sim(&lit)) }
-        let view = view.unwrap();
+        if held.as_ref().is_none_or(|h: &(u64, fv_core::view::View, Sky)| h.0 != day) {
+            let sky = if a.weather { weather::sky_at(doy, a.hour, &wx) } else { Sky::afternoon() };
+            sim.sync();
+            let mut lit = Sim::new(sim.world.clone(), sky);
+            if a.weather { lit.flow.wind_mean = wx.wind_world_mm_s() }
+            // A low sun takes more ticks to settle (the lead's ruling, 21:37).
+            let low = -sky.sun_dir[2] < 22_400 && sky.sun_w_m2 > 0;
+            let ticks = if low { a.light_ticks.max(6) } else { a.light_ticks };
+            let mut viewer = Viewer::new();
+            viewer.blend = 1.0 / ticks as f32;
+            let mut view = None;
+            for _ in 0..ticks { lit.step(); view = Some(viewer.view_sim(&lit)) }
+            held = Some((day, view.unwrap(), sky));
+            lit_days += 1;
+        }
+        let h = held.as_ref().unwrap();
+        let (view, sky) = (&h.1, h.2);
         t_light += t.elapsed().as_secs_f64();
         let t = Instant::now();
         let mut figures = Vec::new();
@@ -712,7 +738,7 @@ fn main() {
         let mut c = fv_render_lab::layers::Canvas { w: width, h: height + band, px: img };
         let dom = doy - MONTH_START[month(doy)] + 1;
         let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s", wx.cloud / 10, wx.wind as f32 / 10.0) };
-        let cap = format!("{} {}  {:02}:00  {:+.0}C  {wtxt}", dom, MONTHS[month(doy)], hour as u32, air as f32 / 1000.0);
+        let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 { format!("  (lit at {:02}:00, held for the day)", a.hour as u32) } else { String::new() });
         c.text(4 * k, height as i32 + 3 * k, &cap, [235, 235, 235], k);
 // The caption rule: what is simulated, scripted, composited or overlaid.
         let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
@@ -724,7 +750,8 @@ fn main() {
         }
         t_draw += t.elapsed().as_secs_f64();
         if f % 10 == 0 || f + 1 == a.frames {
-            println!("frame {f:4} day {day:3} {cap} | trees {} grass {} g, {camp_note} | rot patches {}, roe/hare/fox {}/{}/{} (lab: births {:?} deaths {:?} left {:?}) | {:.0} s", flora.trees.len(), flora.grass_mass(&sim) / 1_000_000,
+            let live_pm = { let cols: Vec<i64> = flora.columns.iter().filter(|c| c.has_grass(&sim.world)).map(|c| c.live(&sim.world)).collect(); if cols.is_empty() { 0 } else { cols.iter().sum::<i64>() / cols.len() as i64 } };
+            println!("frame {f:4} day {day:3} {cap} | trees {} grass {} g (live {live_pm} ‰), {camp_note} | rot patches {}, roe/hare/fox {}/{}/{} (lab: births {:?} deaths {:?} left {:?}) | {:.0} s", flora.trees.len(), flora.grass_mass(&sim) / 1_000_000,
                      rot.patches.len(), wild.count(ROE_I), wild.count(HARE_I), wild.count(FOX_I), wild.stats.births, wild.stats.deaths, wild.stats.left, started.elapsed().as_secs_f64());
         }
     }
@@ -736,7 +763,7 @@ fn main() {
     println!("books exact (engine and wildlife); engine hash {:016x}, wildlife hash {:016x}", sim.hash(), wild.state_hash());
     println!("wall {:.0} s for {} frames, {:.0} simulated days. Per simulated day: growth {:.2} s, rot {:.2} s, wildlife {:.2} s, village {:.2} s. Per frame: light {:.2} s, bodies {:.2} s, draw+encode {:.2} s",
              started.elapsed().as_secs_f64(), a.frames, days, t_grow / days, t_rot / days, t_wild / days, t_camp / days, t_light / a.frames as f64, t_bodies / a.frames as f64, t_draw / a.frames as f64);
-    println!("clipping: {clips} figure-frames in solid matter");
+    println!("clipping: {clips} figure-frames in solid matter; lit {lit_days} distinct days");
     if let Some(c) = &camp { println!("village: mode {} ({}), {} people alive, hash {:016x}", camp::ARM, c.mode.len(), c.people().len(), c.s.state_hash()) }
     println!("command: {}", a.cmd);
 }
