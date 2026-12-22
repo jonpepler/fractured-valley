@@ -110,8 +110,8 @@ pub const LEAVE_PM: i64 = 1000;
 /// A forager stays on the tile underfoot while it feeds at least this share (per mille) of the
 /// patch's best tile [U].
 pub const TILE_STAY_PM: i64 = 800;
-/// Feeding grounds remembered per animal [U].
-pub const FED_MAX: usize = 6;
+/// Feeding grounds remembered per animal [U: 16; with 6 a roe deer's list was full within a week].
+pub const FED_MAX: usize = 16;
 
 /// **Searching when nothing in reach is worth eating (`Switches::patch_foraging`; 22.11).** A
 /// hungry animal in its waking hours whose mind settles on staying put while no food in reach is
@@ -163,8 +163,24 @@ fn patch_worth(sim: &Sim, p: &Patches, a: &crate::body::Animal, pi: usize, reach
         worth_fr(a.sp, fk, d, diet[fk] as i64) } }).max().unwrap_or(0)
 }
 
-/// The span of the running mean of the rate (foraging and travelling ticks) [U: two hours].
-pub const AVG_TICKS: i64 = 480;
+/// The span of the running mean of the rate (foraging and travelling ticks): a sixteenth of the
+/// species' fasting endurance (`full_hours`): roe deer about 26 h, hare 14 h, fox 22 h, great tit
+/// 1.8 h [U: a forager judges its habitat over a span it can afford to be wrong for]. With a span
+/// of two hours for every species, a roe deer's average followed the one patch it was grazing
+/// down, so the patch never fell below it: it stayed for days, finding less and less (a bite found
+/// 590‰ of a full one on day 1 and 230‰ on day 30), and lost condition.
+pub fn avg_ticks(sp: u8) -> i64 {
+    static T: OnceLock<[i64; 4]> = OnceLock::new();
+    T.get_or_init(|| [0usize, 1, 2, 3].map(|s| (full_hours(&ALL[s]) * 3600 / TICK_S / 16).max(1)))[sp as usize]
+}
+/// The rate a patch must give to be worth eating at: `LEAVE_PM` of the remembered average; past
+/// the old cap of hunger (harm), anything above the giving-up density. (Lowering the bar as hunger
+/// rises, as Brown 1988 [S] predicts for a forager in poor state, was tried and starved great
+/// tits: with their short average, a lower bar held them on patches they had searched out.)
+fn quit_bar(avg: i64, hunger: i32) -> i64 {
+    if hunger > 1000 { return 0; }
+    avg * LEAVE_PM / 1000
+}
 /// Worth of patch food `fk` at `d` mg on a tile, by intake rate: diet weight × functional response.
 #[inline]
 fn worth_fr(sp: u8, fk: usize, d: i64, diet: i64) -> i64 { diet * species::intake_pm(sp, fk, d) }
@@ -450,7 +466,7 @@ pub struct Wild {
     /// The tick its body lay down to sleep, while asleep (for the night's consolidation).
     pub slept_from: Option<u32>,
     /// The intake rate it remembers getting while foraging, travel between patches included
-    /// (worth per tick, `worth_fr`; a running mean over `AVG_TICKS`): the marginal value theorem's
+    /// (worth per tick, `worth_fr`; a running mean over `avg_ticks`): the marginal value theorem's
     /// habitat average, from its own experience (`Switches::patch_foraging`; 0 otherwise).
     pub rate_avg: i64,
     /// Feeding grounds it remembers (`Switches::patch_foraging`): up to `FED_MAX` patches where it
@@ -670,7 +686,7 @@ impl MindBrain {
                     let live = if sim.sw.patch_foraging { found_in_patch(sim, p, a, pi, fk) } else { live };
                     // (With patch foraging: and still worth the remembered average, `quit_by_mvt`.)
                     mg > 0 && live > gud_kind(sp, fk) * fear / 1000
-                        && (!sim.sw.patch_foraging || worth_fr(a.sp, fk, live, diet_of(sp)[fk] as i64) >= w.rate_avg * LEAVE_PM / 1000)
+                        && (!sim.sw.patch_foraging || worth_fr(a.sp, fk, live, diet_of(sp)[fk] as i64) >= quit_bar(w.rate_avg, hunger))
                 };
                 seen.push(e);
             }
@@ -757,7 +773,7 @@ impl MindBrain {
             if x0 >= 0 { for py in cy0..=cy1 { consider(&mut top, &mut n_top, x0, py, d); } }
             if x1 < p.pw { for py in cy0..=cy1 { consider(&mut top, &mut n_top, x1, py, d); } }
         }
-        if fr { quit_by_mvt(sim, p, a, self.minds[k].rate_avg, &mut top[..n_top], pcx, pcy); }
+        if fr { quit_by_mvt(sim, p, a, quit_bar(self.minds[k].rate_avg, s.body.hunger), &mut top[..n_top], pcx, pcy); }
         for (_, s) in &top[..n_top] { seen.push(*s); }
         // Cover: the nearest patch with cover ≥ 600 in sight (by distance, then patch index); with
         // none within `r`, the nearest within `LANDMARK_CM`, a wood or thicket standing out far
@@ -800,14 +816,13 @@ impl MindBrain {
     }
 }
 
-/// Patch leaving (`LEAVE_PM`): keep "available" only on the food patches in sight worth at least
-/// `LEAVE_PM` of the remembered average rate `avg`, net of the walk to them.
-fn quit_by_mvt(sim: &Sim, p: &Patches, a: &crate::body::Animal, avg: i64, top: &mut [(i64, Seen)], pcx: i32, pcy: i32) {
+/// Patch leaving: keep "available" only on the food patches in sight worth at least `bar`
+/// (`quit_bar`), net of the walk to them.
+fn quit_by_mvt(sim: &Sim, p: &Patches, a: &crate::body::Animal, bar: i64, top: &mut [(i64, Seen)], pcx: i32, pcy: i32) {
     let sp = a.species();
     let diet = diet_of(sp);
     let p_cm = (PATCH * TILE_CM) as i64;
     let walk = sp.walk_cm.max(1) as i64;
-    let bar = avg * LEAVE_PM / 1000;
     for (_, e) in top.iter_mut() {
         if !e.available { continue; }
         let fk = (e.kind - kind::GRASS) as usize;
@@ -964,7 +979,7 @@ impl Brain for MindBrain {
         if sim.sw.patch_foraging {
             let w = &mut self.minds[k];
             if let Some(x) = felt_rate(sim, a, !w.sated) {
-                w.rate_avg += (x - w.rate_avg) / AVG_TICKS;
+                w.rate_avg += (x - w.rate_avg) / avg_ticks(a.sp);
                 if matches!(a.intent, Intent::Forage { .. }) {
                     let (tx, ty) = sim.valley.tile_of(a.x, a.y);
                     let pw = (sim.valley.w + PATCH - 1) / PATCH;

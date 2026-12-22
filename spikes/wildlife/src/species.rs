@@ -192,15 +192,17 @@ pub fn intake_pm(sp: u8, fk: usize, d: i64) -> i64 {
 /// **How fast a forager searches out a tile (`world::Searched`, with `Switches::patch_foraging`):**
 /// ticks of foraging on one 8 m tile to find about two thirds of its easy food, per species and
 /// patch food (GRASS, BROWSE, SEED, VOLES, INSECTS):
-/// - roe deer: browse 1 h, grass and seed 2 h [U; roe are selective feeders taking a few bites from
-///   a plant and moving on (Duncan et al. 1998 [S], Tixier & Duncan 1996 [S])];
+/// - roe deer: browse 10 min, seed and mast 20 min, grass and herbs 30 min [U; roe are concentrate
+///   selectors that take a few bites from a plant and move on, browsing many plants lightly (Duncan
+///   et al. 1998 [S], Tixier & Duncan 1996 [S]). At 1–2 h a tile, a roe deer worked through one
+///   32 m patch for a day or two and kept a range of 1–4 ha]
 /// - hare: grass 2 h, browse and seed 1 h [U];
 /// - fox: voles 10 min, insects 30 min [U: a mousing fox listens, pounces and moves on; voles
 ///   that escape a pounce keep to cover (Macdonald 1987 [S], qualitative)];
 /// - great tit: seed and insects 15 min [U: tits search a tree's twigs, bark and leaf litter for
 ///   minutes, then move on with the flock (Gibb 1954 [S], qualitative)].
 pub const SEARCH_TICKS: [[i64; 5]; 4] = [
-    [480, 240, 480, 1, 1],
+    [120, 40, 80, 1, 1],
     [480, 240, 240, 1, 1],
     [1, 1, 1, 40, 120],
     [1, 1, 60, 1, 60],
