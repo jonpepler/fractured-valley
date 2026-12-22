@@ -25,7 +25,11 @@ pub trait Brain {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Cause { Hunger, Age, Killed, Left }
+pub enum Cause { Hunger, Age, Killed, Left,
+    /// Killed by agents the valley does not model (raptors, mustelids, cats, corvids, weather,
+    /// disease: `species::BG_DEATH_PPM`, ruling R1). Booked in `Stats::deaths[sp][3]` (a slot
+    /// `Left` never used: leaving is counted in `Stats::left`).
+    Other }
 
 /// Counts for measures and tests.
 #[derive(Clone, Debug, Default, Hash)]
@@ -58,10 +62,15 @@ pub struct Switches {
 /// fox). Cached: what was buried, by food; from caches: what was eaten from caches, by its owner
 /// (0) and by others (1).
 #[derive(Clone, Debug, Default)]
-pub struct Diag { pub eaten: [[i64; NDIAG]; 4], pub carried: [[i64; 2]; 4], pub cached: [[i64; NDIAG]; 4], pub from_cache: [[i64; 2]; 4] }
+pub struct Diag { pub eaten: [[i64; NDIAG]; 4], pub carried: [[i64; 2]; 4], pub cached: [[i64; NDIAG]; 4], pub from_cache: [[i64; 2]; 4], pub life: Vec<LifeEvent> }
 pub const NDIAG: usize = 10;
 /// The `Diag` food class of rabbits.
 pub const RABBIT_CLS: u8 = 9;
+
+/// A birth or death, for the demography measures (`Diag::life`, drained by whoever reads it):
+/// `cause` is `None` for a birth.
+#[derive(Clone, Copy, Debug)]
+pub struct LifeEvent { pub day: u32, pub id: u32, pub sp: u8, pub age_d: u32, pub cause: Option<Cause> }
 
 pub struct Sim {
     pub seed: u64,
@@ -263,6 +272,7 @@ impl Sim {
             // Conception (a labelled stand-in until mate-finding is a mind act): each day, each
             // female that can conceive and has met a male does.
             for i in 0..self.animals.len() { self.try_conceive(i); }
+            self.background_deaths(brain);
             // Wounds heal: one every five days [U].
             if self.doy() % 5 == 0 { for a in self.animals.iter_mut() { a.wounds = a.wounds.saturating_sub(1); } }
         }
@@ -571,6 +581,7 @@ impl Sim {
             p.0[Sub::Lean as usize] -= lean_each; p.0[Sub::Fat as usize] -= fat_each;
             self.animals.push(young);
             self.stats.births[sp as usize] += 1;
+            self.diag.life.push(LifeEvent { day: self.day(), id, sp, age_d: 0, cause: None });
             let _ = k;
             brain.born(self, id);
         }
@@ -636,9 +647,20 @@ impl Sim {
         // and `body::digest` keeps 950‰ of a 1 mg pass, rounded to 0, so no milk was ever kept
         // and every fox cub starved within two days of birth.
         const BOUT: u32 = DAY / 24;
-        if (self.tick + a.id) % BOUT != 0 { return; }
-        let want = (sp.burn_mj_tick(a.lean) * 2 * BOUT as i64 / Sub::Fat.energy()).max(1);
-        let room = (sp.gut_mg * a.lean / sp.lean_mg - a.gut.total()).max(0);
+        // A young that lies up (`species::lies_up`: leverets) is suckled once a day, at dusk, when
+        // its mother comes to it (`brain::dusk_nursing`): it drinks the day's milk, its stomach
+        // filling to `milk_ration` [U].
+        let daily = crate::species::lies_up(a.sp);
+        let (want, room) = if daily {
+            let tod = (self.tick - EPOCH) % DAY;
+            if !crate::brain::dusk_nursing(self.doy(), tod) { return; }
+            let r = milk_ration(a);
+            ((r - a.gut.get(Sub::Fat)).max(0), (r - a.gut.total()).max(0))
+        } else {
+            if (self.tick + a.id) % BOUT != 0 { return; }
+            ((sp.burn_mj_tick(a.lean) * 2 * BOUT as i64 / Sub::Fat.energy()).max(1), (sp.gut_mg * a.lean / sp.lean_mg - a.gut.total()).max(0))
+        };
+        if want == 0 { return; }
         let reach = if crate::species::dens(sp) && a.age_d(self.tick) < DEN_D { DEN_CM } else { 2_000 };
         let near = dist(a.x, a.y, self.animals[m].x, self.animals[m].y) <= reach;
         if !near { return; }
@@ -648,6 +670,18 @@ impl Sim {
         let give = want.min(room).min(self.animals[m].fat);
         self.animals[m].fat -= give;
         self.animals[i].gut.0[Sub::Fat as usize] += give;
+    }
+
+    /// **Deaths to agents not modelled** (`species::BG_DEATH_PPM`, ruling R1): once a day each
+    /// animal dies of them with its species' and age class's chance, by a hash draw. Its body is
+    /// left as a carcass (`Cause::Other`).
+    fn background_deaths(&mut self, brain: &mut dyn Brain) {
+        let (tick, day) = (self.tick, self.day());
+        let dead: Vec<u32> = self.animals.iter().filter(|a| {
+            let p = crate::species::bg_death_ppm(a.sp, a.age_d(tick));
+            p > 0 && (hash(self.seed, day as u64, a.id as u64, 0xb9d0) % 1_000_000) < p as u64
+        }).map(|a| a.id).collect();
+        for id in dead { self.kill(id, Cause::Other, brain); }
     }
 
     /// Conception: a mature female in condition, in season, meets a mature male of her kind
@@ -667,7 +701,9 @@ impl Sim {
         let (x, y, s) = (a.x, a.y, a.sp);
         let male = self.animals.iter().any(|b| b.sp == s && !b.female && b.mature(tick) && dist(b.x, b.y, x, y) <= MATE_CM);
         if !male { return false; }
-        let (lo, hi) = sp.litter;
+        // The first birth of the year is smaller (`Species::first_litter`).
+        let first = a.brood_year != year || a.broods == 0;
+        let (lo, hi) = if first { sp.first_litter } else { sp.litter };
         let id = a.id;
         let n = lo + (hash(self.seed, tick as u64, id as u64, 0x11e7) % (hi - lo + 1) as u64) as u8;
         let a = &mut self.animals[i];
@@ -706,7 +742,9 @@ impl Sim {
         // Hares and roe sleep lightly, in a form or a bed with an open view, and bolt as from rest
         // [U: lagomorphs and deer rest alert; most of their sleep is light]; others sleep deeply.
         let asleep = matches!(bi, Intent::Sleep) && !LIGHT_SLEEPER[b.sp as usize];
-        let flush = if asleep { REACH_CM } else { FLUSH_CM };
+        // A hiding young (a leveret in its form, a fawn in its bed) sits tight until the hunter is
+        // on it (`brain::hiding_young`) [U: leverets and fawns rely on staying still].
+        let flush = if asleep || crate::brain::hiding_young(b, self.tick) { REACH_CM } else { FLUSH_CM };
         let (wcm, hcm) = (self.valley.width_cm() as i64, self.valley.height_cm() as i64);
         for t in 0..sub {
             let d = isqrt((bx - ax).pow(2) + (by - ay).pow(2));
@@ -776,7 +814,8 @@ impl Sim {
             let body = m.take_all();
             self.valley.add_carcass(a.x, a.y, a.sp, t, body);
         }
-        let by = match cause { Cause::Hunger => 0, Cause::Age => 1, Cause::Killed => 2, Cause::Left => 3 };
+        let by = match cause { Cause::Hunger => 0, Cause::Age => 1, Cause::Killed => 2, Cause::Left | Cause::Other => 3 };
+        if cause != Cause::Left { self.diag.life.push(LifeEvent { day: self.day(), id, sp: a.sp, age_d: a.age_d(self.tick), cause: Some(cause) }); }
         if cause == Cause::Left { self.stats.left[a.sp as usize] += 1; } else { self.stats.deaths[a.sp as usize][by] += 1; }
         brain.died(id, cause);
     }
@@ -907,4 +946,14 @@ pub fn flee_step(x: i64, y: i64, fx: i64, fy: i64, run: i64, w: i64, h: i64) -> 
         dx = if dx != 0 { dx.signum() * run } else if x * 2 < w { run } else { -run };
     }
     (dx, dy)
+}
+
+/// The day's milk for a young that is suckled once a day (`species::lies_up`): twice its resting
+/// burn for a day, as fat (as the hourly bouts give a den or follower young), up to what its
+/// stomach takes at one feed, twice its gut's size-scaled room [U: a suckling's stomach stretches
+/// for the one daily feed].
+pub fn milk_ration(a: &Animal) -> i64 {
+    let sp = a.species();
+    let day = sp.burn_mj_tick(a.lean) * 2 * DAY as i64 / Sub::Fat.energy();
+    day.min(sp.gut_mg * a.lean / sp.lean_mg.max(1) * 2).max(1)
 }

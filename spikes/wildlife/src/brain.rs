@@ -714,7 +714,9 @@ impl MindBrain {
             let cov = COVER[sim.valley.tile_at(b.x, b.y).hab as usize];
             let moving = b.moved > 0;
             let reach = sight as i64 * (1000 - cov as i64 * if moving { 4 } else { 8 } / 10) / 1000;
-            if d as i64 > reach { continue; }
+            // (A hunter smells hiding young close by, in cover or the dark: `SCENT_CM`.)
+            let smelt = d <= SCENT_CM && ALL[a.sp as usize].diet.prey[b.sp as usize] > 0 && hiding_young(b, sim.tick);
+            if d as i64 > reach && !smelt { continue; }
             let approaching = prev.iter().any(|&(id, pd)| id == b.id && d + 50 < pd);
             let (bx, by) = sim.valley.tile_of(b.x, b.y);
             let (bx, by) = (bx / PATCH, by / PATCH);
@@ -1062,6 +1064,55 @@ pub fn dark_for(sim: &Sim, a: &crate::body::Animal) -> bool {
     a.sp == TIT_I && sim.sw.patch_foraging && day_drowsy(sim.doy(), ((sim.tick - crate::sim::EPOCH) % DAY) as i64) > 820
 }
 
+/// **Hiding young** (`species::lies_up`; and roe fawns, which lie still in a bed): a young hare or
+/// roe deer under its weaning age, lying still (resting or asleep). A fox finds one by scent
+/// within `SCENT_CM`, in cover or the dark; one sits tight until a hunter is on it (`Sim::catch`).
+pub fn hiding_young(b: &crate::body::Animal, tick: u32) -> bool {
+    (b.sp == HARE_I || b.sp == ROE_I) && b.mother.is_some() && b.age_d(tick) < b.species().wean_d && matches!(b.intent, Intent::Rest | Intent::Sleep)
+}
+
+/// How near a fox smells a hiding young (cm) [U: no measured distance found; foxes find
+/// ground nests and leverets largely by scent, and does keep visits to their leverets short,
+/// which is thought to limit scent at the form].
+pub const SCENT_CM: i32 = 2_000;
+
+/// **The dusk feed** (`species::lies_up`): from sunset for an hour and a half (solar time, as
+/// `day_drowsy`), the hour in which a hare doe comes to her leverets to suckle them [S: Voigt &
+/// Siebert 2020, nursing once a day around dusk; U: the window's length].
+pub fn dusk_nursing(doy: u32, tick_of_day: u32) -> bool {
+    let l = DAYLEN_10[crate::world::month_of(doy)] * DAY as i64 / 240;
+    let set = DAY as i64 / 2 + l / 2;
+    let t = tick_of_day as i64;
+    t >= set && t < set + DAY as i64 * 3 / 48
+}
+
+/// A young that lies up (a leveret before weaning) stays in its form: it rests where it is
+/// whatever its mind chose (it may sleep), and from `species::HIDE_GRAZE_D` may graze within a
+/// tile or two of it. Fleeing is left to the looming instinct. `None` for any other animal.
+fn lie_up(sim: &Sim, a: &crate::body::Animal, intent: Intent) -> Option<Intent> {
+    a.mother?;
+    let age = a.age_d(sim.tick);
+    if age >= a.species().wean_d { return None; }
+    Some(match intent {
+        Intent::Sleep => Intent::Sleep,
+        Intent::Forage { x, y, .. } if age >= species::HIDE_GRAZE_D && dist(a.x, a.y, x, y) <= 2 * TILE_CM as i64 => intent,
+        _ => Intent::Rest,
+    })
+}
+
+/// A doe with leverets goes to them at dusk (`dusk_nursing`) to suckle them: to the nearest of
+/// her unweaned young whose stomach holds under half its day's milk (`sim::milk_ration`), and
+/// stays by it while it drinks (`Sim::nurse` feeds a young within 20 m). An instinct [U]: the
+/// mind sees where its body went. `None` when there is none to feed or it is not dusk.
+fn visit_young(sim: &Sim, a: &crate::body::Animal) -> Option<Intent> {
+    if !a.female || !dusk_nursing(sim.doy(), (sim.tick - crate::sim::EPOCH) % DAY) { return None; }
+    let wean = a.species().wean_d;
+    let (_, x, y) = sim.animals.iter()
+        .filter(|b| b.mother == Some(a.id) && b.age_d(sim.tick) < wean && b.gut.get(Sub::Fat) * 2 < crate::sim::milk_ration(b))
+        .map(|b| (dist(a.x, a.y, b.x, b.y), b.x, b.y)).min()?;
+    Some(if dist(a.x, a.y, x, y) <= 1_000 { Intent::Rest } else { Intent::Walk { x, y } })
+}
+
 /// Drowsiness by hour (per mille): roe crepuscular, hare and fox nocturnal, tit diurnal [U].
 const DROWSY: [[u16; 24]; 4] = [
     [600, 700, 700, 600, 300, 100, 100, 300, 500, 600, 700, 700, 700, 700, 600, 500, 300, 100, 100, 200, 300, 400, 500, 600],
@@ -1179,6 +1230,7 @@ impl Brain for MindBrain {
         let fid = FLIGHT_CM[a.sp as usize];
         if fid > 0 && !matches!(intent, Intent::Flee { .. }) {
             let w = &self.minds[k];
+            let hiding = hiding_young(a, sim.tick);
             let looming = w.last_seen.iter().filter(|&&(_, d)| d <= fid).filter_map(|&(oid, d)| {
                 let j = sim.index_of(oid)?;
                 let b = &sim.animals[j];
@@ -1192,6 +1244,8 @@ impl Brain for MindBrain {
                 // close in a form or bed, then bolt at close range; Stankowich 2008 review].
                 let grown = a.lean * 2 >= a.species().lean_mg;
                 let close = grown && dist(b.x, b.y, a.x, a.y) <= fid as i64 / 4;
+                // A leveret in its form bolts only from a rush that is right on it.
+                let rushing = rushing && (!hiding || dist(b.x, b.y, a.x, a.y) <= fid as i64 / 4);
                 (big && (rushing || close)).then_some((d, b.x, b.y))
             }).min();
             if let Some((_, hx, hy)) = looming { intent = Intent::Flee { from_x: hx, from_y: hy }; }
@@ -1211,10 +1265,15 @@ impl Brain for MindBrain {
             }
         }
         self.seen_buf = std::mem::take(&mut s.seen);
+        // Hiding young and their mothers (`species::lies_up`; see `lie_up` and `visit_young`).
+        if crate::species::lies_up(a.sp) && !matches!(intent, Intent::Flee { .. }) {
+            if let Some(t) = lie_up(sim, a, intent).or_else(|| visit_young(sim, a)) { intent = t; }
+        }
         // A young animal not yet weaned keeps close to its mother unless fleeing or eating: it is
-        // shown the places she uses (22.11.2).
+        // shown the places she uses (22.11.2). (A young that lies up, from weaning.)
         if let Some(mid) = a.mother {
-            if a.age_d(sim.tick) < a.species().wean_d * 2 {
+            let from = if crate::species::lies_up(a.sp) { a.species().wean_d } else { 0 };
+            if a.age_d(sim.tick) >= from && a.age_d(sim.tick) < a.species().wean_d * 2 {
                 if let Some(mi) = sim.index_of(mid) {
                     let m = &sim.animals[mi];
                     let far = dist(a.x, a.y, m.x, m.y) > 1_500;

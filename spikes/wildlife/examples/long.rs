@@ -17,19 +17,22 @@
 //!   day's first tick): `D,day,` living juveniles and adults per species (roe, hare, fox, tit),
 //!   fox live g, prey live g (hares, roe young, voles; `measure::biomass`), animal-ticks so far,
 //!   then `sim.stats` so far: births ×4, deaths ×16 (species-major, causes hunger, age, killed,
-//!   left), arrived ×4, left ×4, kills ×4. Then one `F,id,species,adult,x,y` row per living animal
+//!   other: agents not modelled), arrived ×4, left ×4, kills ×4. Then one `F,id,species,adult,x,y` row per living animal
 //!   (cm), all taken at one tick of the day chosen by the seed ([`fix_tick`]): a fix per animal
 //!   per day for home ranges.
 //! - `out/rec-meta.csv`: the valley's area and each species' suitable habitat (km², as
 //!   `measure::Areas`).
 //! - `out/cost.csv`: per checkpointed stretch, game days, wall seconds stepping, animal-ticks.
+//! - `out/life.csv`: each birth and death (not leaving), `day,id,species,age_d,cause` (cause
+//!   `born`, `hunger`, `age`, `killed`, `other`), written at each checkpoint (a measure: a run
+//!   resumed from a checkpoint repeats the rows of the stretch it steps again).
 //!
 //! Records are flushed and synced before each checkpoint. On a resume from day D everything after
 //! day D's `D` row is cut, so a stopped-and-resumed run writes the same bytes as an unbroken one.
 //! `WILD_STOP_DAY=<day>` stops (with a checkpoint) at that day, for testing resumes.
 use fv_wildlife::brain::MindBrain;
 use fv_wildlife::save::{load_run, save_run};
-use fv_wildlife::sim::Sim;
+use fv_wildlife::sim::{Cause, Sim};
 use fv_wildlife::species::*;
 use fv_wildlife::units::*;
 use std::fs;
@@ -124,6 +127,13 @@ fn main() -> std::io::Result<()> {
     let goal = (years * YEAR_D as f64).round() as u32;
     let end = std::env::var("WILD_STOP_DAY").ok().and_then(|v| v.parse().ok()).map_or(goal, |d: u32| d.min(goal));
     let mut rec = Rec::open(&dir, &s)?;
+    // On a fresh start the life log starts empty; on a resume it keeps only events before the
+    // checkpoint's day, so events written after the checkpoint and before a stop aren't doubled.
+    if s.day() == 0 { let _ = fs::remove_file(dir.join("life.csv")); } else if let Ok(t) = fs::read_to_string(dir.join("life.csv")) {
+        let d0 = s.day();
+        let kept: String = t.lines().filter(|l| l.split(',').next().and_then(|d| d.parse::<u32>().ok()).is_some_and(|d| d < d0)).map(|l| format!("{l}\n")).collect();
+        fs::write(dir.join("life.csv"), kept)?;
+    }
     let mut eaten0 = s.diag.eaten[FOX_I as usize];
     let mut carried0 = s.diag.carried[FOX_I as usize];
     let mut cached0 = s.diag.cached[FOX_I as usize];
@@ -134,6 +144,14 @@ fn main() -> std::io::Result<()> {
         let (d0, at0) = (s.day(), rec.animal_ticks);
         for _ in s.day()..to.min(end) { for _ in 0..DAY { rec.tick(&s)?; s.step(&mut b); } rec.day_row(&s)?; }
         rec.sync()?;
+        {
+            let mut f = BufWriter::new(fs::OpenOptions::new().create(true).append(true).open(dir.join("life.csv"))?);
+            for e in s.diag.life.drain(..) {
+                let c = match e.cause { None => "born", Some(c) => match c { Cause::Hunger => "hunger", Cause::Age => "age", Cause::Killed => "killed", Cause::Left => "left", Cause::Other => "other" } };
+                writeln!(f, "{},{},{},{},{c}", e.day, e.id, e.sp, e.age_d)?;
+            }
+            f.flush()?;
+        }
         let step_s = t.elapsed().as_secs_f64();
         rec.cost(d0, s.day(), step_s, rec.animal_ticks - at0)?;
         let t = Instant::now();
@@ -157,13 +175,14 @@ fn main() -> std::io::Result<()> {
         let year_start = fv_wildlife::sim::EPOCH + s.year() * YEAR;
         let cubs = foxes.iter().filter(|a| a.mother.is_some() && a.born >= year_start).count();
         let kg = |f: &dyn Fn(&fv_wildlife::world::Tile) -> i64| s.valley.tiles.iter().map(f).sum::<i64>() / 1_000_000;
-        eprintln!("  fox: adults {adults} young {} cubs-this-year alive {cubs} | ate g: plant {} fruit {} voles {} insects {} worms {} carc roe {} hare {} fox {} tit {} rabbits {} | carried to young {} to vixen {} | cached {} eaten from caches own {} others' {} (caches now {}, carcasses {}) | births {} deaths hunger {} age {} killed {} left {} arrived {} | kg voles {} worms {} fruit {} rabbits {}",
-            foxes.len() - adults, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], (c[0] - carried0[0]) / 1000, (c[1] - carried0[1]) / 1000,
+        let cond: Vec<String> = foxes.iter().map(|a| format!("{}", a.condition())).collect();
+        eprintln!("  fox: adults {adults} young {} cubs-this-year alive {cubs} condition‰ [{}] | ate g: plant {} fruit {} voles {} insects {} worms {} carc roe {} hare {} fox {} tit {} rabbits {} | carried to young {} to vixen {} | cached {} eaten from caches own {} others' {} (caches now {}, carcasses {}) | births {} deaths hunger {} age {} killed {} left {} arrived {} | kg voles {} worms {} fruit {} rabbits {}",
+            foxes.len() - adults, cond.join(" "), d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], (c[0] - carried0[0]) / 1000, (c[1] - carried0[1]) / 1000,
             cached, (s.diag.from_cache[fx][0] - fc0[0]) / 1000, (s.diag.from_cache[fx][1] - fc0[1]) / 1000, s.valley.caches.len(), s.valley.carcasses.len(),
             s.stats.births[fx], s.stats.deaths[fx][0], s.stats.deaths[fx][1], s.stats.deaths[fx][2], s.stats.left[fx], s.stats.arrived[fx],
             kg(&|t| t.voles), kg(&|t| t.worms), kg(&|t| t.veg[5]), kg(&|t| t.rabbits));
         let hi = HARE_I as usize;
-        eprintln!("  hare: {} | births {} deaths hunger {} age {} killed {} left {} arrived {} (totals)", s.count(HARE_I), s.stats.births[hi], s.stats.deaths[hi][0], s.stats.deaths[hi][1], s.stats.deaths[hi][2], s.stats.left[hi], s.stats.arrived[hi]);
+        eprintln!("  hare: {} | births {} deaths hunger {} age {} killed {} other {} left {} arrived {} (totals)", s.count(HARE_I), s.stats.births[hi], s.stats.deaths[hi][0], s.stats.deaths[hi][1], s.stats.deaths[hi][2], s.stats.deaths[hi][3], s.stats.left[hi], s.stats.arrived[hi]);
         eaten0 = e; carried0 = c; cached0 = ca; fc0 = s.diag.from_cache[fx];
     }
     let wall = t0.elapsed().as_secs_f64();

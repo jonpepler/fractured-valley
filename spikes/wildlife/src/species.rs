@@ -67,8 +67,10 @@ pub struct Species {
     pub mature_d: u32,
     pub max_age_d: u32,
     /// Young per birth (min, max), births per season (max), gestation (days), first day of the
-    /// year a birth can happen, last day.
+    /// year a birth can happen, last day. `first_litter` is the young of a female's first birth of
+    /// the year (the same as `litter` where no seasonal difference is known).
     pub litter: (u8, u8),
+    pub first_litter: (u8, u8),
     pub broods: u8,
     pub gestation_d: u32,
     pub birth_from_d: u32,
@@ -112,13 +114,21 @@ pub const ROE: Species = Species {
     gut_mg: 1_200_000, bite_mg: 800, gut_half_ticks: 2_400,
     diet: Diet { grass: 300, browse: 700, shoot: 800, bark: 100, seed: 600, voles: 0, insects: 0, worms: 0, rabbits: 0, fruit: 200, carrion: 0, prey: [0; 4] },
     walk_cm: 1_500, forage_cm: 300, run_cm: 22_500, sight_cm: 30_000, hear_cm: 30_000,
-    mature_d: 425, max_age_d: 15 * 365, litter: (1, 3), broods: 1, gestation_d: 290, birth_from_d: 130, birth_to_d: 175,
+    mature_d: 425, max_age_d: 15 * 365, litter: (1, 3), first_litter: (1, 3), broods: 1, gestation_d: 290, birth_from_d: 130, birth_to_d: 175,
     born_lean_mg: 375_000, born_fat_mg: 30_000, wean_d: 90, breed_fat: 400, territorial: false, social: false,
 };
 
 /// Brown hare, *Lepus europaeus*. 3.8 kg [U]; FMR 2050 kJ/d [D]; COT 7.1 J/(kg·m) → 27 J/m [D];
-/// a grazer; 2–4 leverets per litter, up to 4 litters from February to September, 42 days'
-/// gestation [U]; mature at 7–8 months [U]; top speed 70 km/h [V, Hirt 2017].
+/// a grazer; up to 4 litters a year, 42 days' gestation [U]; mature at 7–8 months [U]; top speed
+/// 70 km/h [V, Hirt 2017].
+///
+/// **Breeding by season** (sources in the store's `research/wildlife-2026-12-22/
+/// hare-demography-sources.md`): the first litter of the year averages 1.37–1.64 leverets, the
+/// second and third 2.39–2.67, the fourth 1.4–2.0, range 1–5 (Hansen 1992, *Acta Theriol.* 37:
+/// 27–40, Table 3, 208 litters, Funen [S]): first litter 1–2 (mean 1.5), later 2–3 (mean 2.5).
+/// First births mid-February, last by the end of September (Hansen 1992 [S]): days 45–273. At
+/// most 3–4 litters a year, 1.9–2.5 per female on average (Hansen 1992 [S]): `broods` 4 is the
+/// cap; the mean comes from condition (`breed_fat`, no source: unchanged) and the season.
 pub const HARE: Species = Species {
     name: "brown hare", plan: Plan::Quadruped, mass_g: 3_800,
     lean_mg: 950_000, fat_min_mg: 40_000, fat_max_mg: 380_000, starve_lean: 750,
@@ -126,7 +136,7 @@ pub const HARE: Species = Species {
     gut_mg: 150_000, bite_mg: 200, gut_half_ticks: 600,
     diet: Diet { grass: 900, browse: 100, shoot: 400, bark: 300, seed: 500, voles: 0, insects: 0, worms: 0, rabbits: 0, fruit: 0, carrion: 0, prey: [0; 4] },
     walk_cm: 1_500, forage_cm: 200, run_cm: 27_000, sight_cm: 20_000, hear_cm: 30_000,
-    mature_d: 225, max_age_d: 12 * 365, litter: (2, 4), broods: 4, gestation_d: 42, birth_from_d: 40, birth_to_d: 260,
+    mature_d: 225, max_age_d: 12 * 365, litter: (2, 3), first_litter: (1, 2), broods: 4, gestation_d: 42, birth_from_d: 45, birth_to_d: 273,
     born_lean_mg: 30_000, born_fat_mg: 3_000, wean_d: 30, breed_fat: 300, territorial: false, social: false,
 };
 
@@ -153,7 +163,7 @@ pub const FOX: Species = Species {
     gut_mg: 300_000, bite_mg: 1_000, gut_half_ticks: 1_000,
     diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 0, voles: 900, insects: 300, worms: 700, rabbits: 900, fruit: 500, carrion: 800, prey: [400, 600, 0, 50] },
     walk_cm: 1_800, forage_cm: 600, run_cm: 19_500, sight_cm: 15_000, hear_cm: 20_000,
-    mature_d: 300, max_age_d: 10 * 365, litter: (3, 6), broods: 1, gestation_d: 52, birth_from_d: 75, birth_to_d: 110,
+    mature_d: 300, max_age_d: 10 * 365, litter: (3, 6), first_litter: (3, 6), broods: 1, gestation_d: 52, birth_from_d: 75, birth_to_d: 110,
     born_lean_mg: 25_000, born_fat_mg: 2_000, wean_d: 60, breed_fat: 300, territorial: true, social: false,
 };
 
@@ -167,7 +177,7 @@ pub const TIT: Species = Species {
     gut_mg: 1_500, bite_mg: 20, gut_half_ticks: 120,
     diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 700, voles: 0, insects: 900, worms: 0, rabbits: 0, fruit: 0, carrion: 0, prey: [0; 4] },
     walk_cm: 13_500, forage_cm: 300, run_cm: 13_500, sight_cm: 5_000, hear_cm: 10_000,
-    mature_d: 300, max_age_d: 9 * 365, litter: (6, 12), broods: 1, gestation_d: 14, birth_from_d: 120, birth_to_d: 150,
+    mature_d: 300, max_age_d: 9 * 365, litter: (6, 12), first_litter: (6, 12), broods: 1, gestation_d: 14, birth_from_d: 120, birth_to_d: 150,
     born_lean_mg: 400, born_fat_mg: 20, wean_d: 35, breed_fat: 300, territorial: true, social: false,
 };
 
@@ -285,6 +295,54 @@ pub fn food_weight(sp: u8, fk: usize, hab: crate::world::Habitat, diet: i64, mon
 /// What a forager can find of `d` mg with `searched` per mille searched out.
 #[inline]
 pub fn findable(d: i64, searched: i64) -> i64 { d.max(0) * (1000 - searched.clamp(0, 1000)) / 1000 }
+
+/// **Deaths to agents the valley does not model (ruling R1: a labelled stand-in).** Raptors
+/// (buzzard, owls, goshawk), mustelids (marten, stoat, weasel), domestic cats, corvids, weather
+/// (hypothermia, wet springs) and disease kill animals the sim has no agent for. Each animal dies
+/// of them (`sim::Cause::Other`, its body left as a carcass for scavengers) with a daily chance by
+/// species and age class, drawn once a day by a hash (deterministic): per million a day, for ages
+/// below `BG_AGE_D[sp][0]` days, below `BG_AGE_D[sp][1]`, and older. The rates are field rates of
+/// all deaths **less the red fox's share**, since the valley's foxes kill for themselves.
+///
+/// Brown hare (sources: store `research/wildlife-2026-12-22/hare-demography-sources.md`):
+/// - leverets, 0–30 days: 22 900 [D]. Survival to day 28 is 0.37 (Voigt & Siebert 2020, *Eur. J.
+///   Wildl. Res.* 66: 67, 229 radio-tagged leverets [S]): a hazard of 0.0356 a day. Of known
+///   deaths 79 % were predation, 12 % farm machinery, 10 % unknown (disease, hypothermia) [S];
+///   the fox made 5 of 16 identified kills (marten 3, buzzard 3, cat 2, crow, two owls) [S]. Less
+///   the fox's share of predation and the machinery (the valley has none): 0.0356 × (0.79 × 11/16
+///   + 0.10) = 0.0229 a day, 28-day survival 0.53 from these causes alone. (Karp & Gehr 2020,
+///   *Wildl. Biol.* wlb.00645 [V], found 0.94 a day, a higher hazard: this is the milder figure.)
+/// - juveniles, 30–120 days: 4 100 [D]. Birth-to-autumn survival is 0.11–0.29 (Marboutin et al.
+///   2003 [V]; Schai-Braun et al. 2019 [S]; Goszczyński & Wasilewski 1992 [S]), about 0.2: with
+///   0.37 to day 28, 0.54 from then to autumn (about 120 days on, D), 0.0051 a day; the fox made
+///   20 % of young hares' deaths (Goszczyński & Wasilewski 1992 [S]): 0.0041 a day less it. From
+///   2–3 months juveniles survive about as adults do (Voigt & Siebert 2020, reviewing Marboutin
+///   et al. 1990 [S]).
+/// - adults (and juveniles from 120 days): 1 260 [D]. Adult annual survival without hunting is
+///   0.51–0.59 (Olesen & Asferg 2006 review [S]; Marboutin & Hansen 1998 [V]): 0.55, a hazard of
+///   0.0016 a day; the fox made 23 % of all annual deaths (Goszczyński & Wasilewski 1992 [S]):
+///   0.0013 a day less it, about 3.7 % a month.
+///
+/// Roe deer: 0. Fawn deaths in the first months are mostly red fox and (where present) lynx
+/// predation, then mowing (Aanes & Andersen 1996; Jarnemo & Liberg 2005 [U, not read]), so a
+/// share for other agents is small and not sourced yet. Red fox and great tit: 0 (no rate read).
+pub const BG_DEATH_PPM: [[u32; 3]; 4] = [[0; 3], [22_900, 4_100, 1_260], [0; 3], [0; 3]];
+pub const BG_AGE_D: [[u32; 2]; 4] = [[0; 2], [30, 120], [0; 2], [0; 2]];
+/// The daily chance (per million) of dying of agents not modelled, for species `sp` at `age_d`.
+#[inline]
+pub fn bg_death_ppm(sp: u8, age_d: u32) -> u32 {
+    let (r, a) = (&BG_DEATH_PPM[sp as usize], &BG_AGE_D[sp as usize]);
+    if age_d < a[0] { r[0] } else if age_d < a[1] { r[1] } else { r[2] }
+}
+
+/// **Hiding young (hare and roe: a leveret lies up in its form, a fawn in its bed).** A young
+/// of these species under its weaning age hides by keeping still. A hare's leverets lie up
+/// (`lies_up`): they stay where they are, and the doe comes to suckle them once a day, around
+/// dusk (`brain::dusk_nursing`), weaning them at about 4 weeks [S: Voigt & Siebert 2020; U:
+/// Broekhuizen & Maaskamp 1980, *J. Zool.* 191, not read]. Leverets live on milk alone at first
+/// and take solid food from about 2–3 weeks [U]: from `HIDE_GRAZE_D` they may graze near the form.
+pub fn lies_up(sp: u8) -> bool { sp == HARE_I }
+pub const HIDE_GRAZE_D: u32 = 18;
 
 pub fn dens(s: &Species) -> bool { s.plan == Plan::Quadruped && s.diet.prey.iter().any(|&p| p > 0) }
 

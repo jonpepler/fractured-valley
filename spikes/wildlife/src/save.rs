@@ -37,7 +37,8 @@
 //!   `4 × i64`, young `u8`, due `u32`, broods `u8`, brood year `u32`, mother (`bool` then `u32`,
 //!   0 when none), intent (below), moved `i32`, phase `u16`, heading `i32`, wounds `u8`; then the
 //!   next animal id `u32`.
-//! - `STAT`: births `4 × u32`, deaths `4 × 4 × u32` (species-major), arrived, left, kills `4 × u32`.
+//! - `STAT`: births `4 × u32`, deaths `4 × 4 × u32` (species-major; causes hunger, age, killed,
+//!   and (version 8) other, agents not modelled), arrived, left, kills `4 × u32`.
 //!
 //! An intent is a tag `u8` and its fields: 0 rest; 1 sleep; 2 walk x, y `i32`; 3 forage x, y `i32`
 //! and food; 4 flee from x, y `i32`; 5 chase target `u32`; 6 alert. A food is a tag `u8` and a
@@ -60,7 +61,7 @@ use crate::units::{Mass, SUBS};
 use crate::world::{Books, Cache, Carcass, Habitat, Searched, Tile, Valley, HABITATS, NT};
 
 pub const MAGIC: &[u8; 8] = b"FVWILDK1";
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// A section beyond the world's own: a four-byte tag and its payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,7 +428,7 @@ pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
 pub const BRAIN_FORMAT: i64 = 5;
 
-const CAUSES: [Cause; 4] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left];
+const CAUSES: [Cause; 5] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left, Cause::Other];
 
 /// Save a run: the sim and its brain (every animal's mind).
 pub fn save_run(sim: &Sim, brain: &MindBrain) -> Vec<u8> {
