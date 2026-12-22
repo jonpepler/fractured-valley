@@ -1,0 +1,9 @@
+[package]
+name = "fv-plants"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "Spike (WO25): plants, trees, moss and lichen grown as booked engine matter"
+
+[dependencies]
+fv-core = { path = "../fv-core" }

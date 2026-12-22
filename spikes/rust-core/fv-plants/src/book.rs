@@ -1,0 +1,231 @@
+//! Booking: every gram a plant gains or loses is a transfer, counted exactly.
+//!
+//! Plant tissue is ordinary engine matter (see the crate docs). A plant
+//! step changes a handful of cells. [`clock_edit`] snapshots them, lets the
+//! step change their masses, puts each cell back at the temperatures it had,
+//! and books everything that crossed into or out of the world against the
+//! [`fv_core::ledger::Books`] stores that already exist:
+//!
+//! - CO₂ taken from the air, O₂ given back, water transpired or rained:
+//!   `climate_gas` (the atmosphere at large; positive = the world lost it);
+//! - the chemical energy new tissue stores: `radiation_in` (sunlight, capped
+//!   by what the leaves absorbed);
+//! - every other energy change (sensible heat of moved matter, respiration
+//!   heat): `climate_thermal`, so cells keep their temperatures while the
+//!   fine physics is held (the growth clock, design note §3.2).
+//!
+//! Mass is checked exactly: the cells' mass change must equal the flows the
+//! step declared, or the step is undone and reported as a bug.
+
+use fv_core::cell::*;
+use fv_core::ledger::Totals;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::world::World;
+
+/// Matter a step exchanged with the atmosphere (µg; positive as named).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flows {
+    /// CO₂ taken from the air into tissue.
+    pub co2_in: i64,
+    /// O₂ given back to the air (negative: taken, as respiration does).
+    pub o2_out: i64,
+    /// Water given to the air as vapour (negative: rain received).
+    pub vapour_out: i64,
+}
+
+impl Flows {
+    /// The net mass the world gained.
+    pub fn net_in(&self) -> i64 { self.co2_in - self.o2_out - self.vapour_out }
+    pub fn add(&mut self, o: Flows) { self.co2_in += o.co2_in; self.o2_out += o.o2_out; self.vapour_out += o.vapour_out }
+}
+
+/// Organic matter (volatile + char) of mass `d` µg made from CO₂ and water
+/// as CH₂O: CO₂ 44, H₂O 18 → CH₂O 30 + O₂ 32 per mole. The O₂ is the
+/// remainder, so the masses balance exactly whatever the rounding.
+pub fn fixation(d: i64) -> Flows {
+    let co2 = d * 22 / 15;
+    let h2o = d * 9 / 15;
+    // H₂O comes from the soil, not the air: the caller removes it from a cell.
+    Flows { co2_in: co2, o2_out: co2 + h2o - d, vapour_out: 0 }
+}
+/// The water `fixation(d)` uses (taken from soil by the caller).
+pub fn fixation_water(d: i64) -> i64 { d * 9 / 15 }
+
+/// Respiring organic matter of mass `d` (the exact reverse of [`fixation`]):
+/// takes O₂, gives CO₂ and water vapour. All three cross to the air.
+pub fn respiration(d: i64) -> Flows {
+    let f = fixation(d);
+    let h2o = fixation_water(d);
+    Flows { co2_in: -f.co2_in, o2_out: -f.o2_out, vapour_out: h2o }
+}
+
+/// A dry mass of tissue of `substance`, split by the engine's own
+/// composition into [volatile, char, mineral] (mineral takes the rounding).
+pub fn tissue_parts(subs: &[Substance], substance: u8, dry: i64) -> [i64; 3] {
+    let c = subs[substance as usize].composition;
+    let v = dry * c[VOLATILE] / 1000;
+    let ch = dry * c[CHAR] / 1000;
+    [v, ch, dry - v - ch]
+}
+
+/// The temperatures a cell had: gas, surface, core.
+#[derive(Copy, Clone, Debug)]
+pub struct Temps { pub gas: Temperature, pub skin: Temperature, pub core: Temperature }
+
+pub fn temps_of(c: &Cell, subs: &[Substance], fallback: Temperature) -> Temps {
+    let gas = if c.gas_capacity().0 > 0 { c.gas_temperature() } else { fallback };
+    if c.solid_capacity(subs).0 <= 0 { return Temps { gas, skin: gas, core: gas } }
+    let core = if c.core_capacity(subs).0 > 0 { c.solid_temperature(subs) } else { c.surface_temperature(subs) };
+    let skin = if c.skin_capacity(subs).0 > 0 { c.surface_temperature(subs) } else { core };
+    Temps { gas, skin, core }
+}
+
+/// Set a cell's stores so it sits at `t` with whatever it now holds.
+pub fn set_temps(c: &mut Cell, subs: &[Substance], t: Temps) {
+    c.energy = c.gas_capacity() * t.gas + c.latent();
+    c.skin = c.skin_capacity(subs) * t.skin;
+    c.solid_energy = c.core_capacity(subs) * t.core;
+}
+
+/// What a booked step did, for tallies.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Booked {
+    pub flows: Flows,
+    /// Chemical energy stored (µJ): taken from sunlight.
+    pub stored: i128,
+    /// Every other energy change, given to (or, negative, taken from) the climate.
+    pub to_climate: i128,
+}
+
+/// Why a step was undone.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Undone {
+    /// It would store more chemical energy than the light it was allowed.
+    NotEnoughLight,
+    /// It left a store impossible (negative, or pores over-full).
+    Impossible,
+}
+
+/// Runs `step` on the growth clock: the cells at `at` (distinct) may change
+/// their masses; `step` returns what it exchanged with the air. The cells are
+/// put back at their temperatures and every flow is booked (module docs).
+/// Storing more than `light_cap` µJ of chemical energy undoes the step.
+///
+/// Panics if the cells' mass change differs from the declared flows: that is
+/// a bug in the step, never a condition to recover from.
+pub fn clock_edit(sim: &mut Sim, at: &[[usize; 3]], light_cap: i128, step: impl FnOnce(&mut World) -> Flows) -> Result<Booked, Undone> {
+    let idx: Vec<usize> = at.iter().map(|p| sim.world.idx(p[0], p[1], p[2])).collect();
+    debug_assert!({ let mut s = idx.clone(); s.sort_unstable(); s.windows(2).all(|w| w[0] != w[1]) }, "cells must be distinct");
+    let subs = sim.world.subs.clone();
+    let ambient = sim.world.ambient;
+    let saved: Vec<Cell> = idx.iter().map(|&i| sim.world.cells[i]).collect();
+    let before = totals(&saved, &subs);
+
+    let flows = step(&mut sim.world);
+
+    for (k, &i) in idx.iter().enumerate() {
+        let t = temps_of(&saved[k], &subs, ambient);
+        set_temps(&mut sim.world.cells[i], &subs, t);
+    }
+    let now: Vec<Cell> = idx.iter().map(|&i| sim.world.cells[i]).collect();
+    let after = totals(&now, &subs);
+    assert_eq!(after.mass() - before.mass(), flows.net_in() as i128, "a plant step's masses don't match its flows");
+
+    let undo = |sim: &mut Sim| for (k, &i) in idx.iter().enumerate() { sim.world.cells[i] = saved[k] };
+    if now.iter().any(|c| fv_core::world::impossible(c, &subs)) { undo(sim); return Err(Undone::Impossible) }
+    let stored = (after.chemical - before.chemical).max(0);
+    if stored > light_cap { undo(sim); return Err(Undone::NotEnoughLight) }
+    let de = after.energy() - before.energy();
+    let to_climate = stored - de;
+    let b = &mut sim.books;
+    b.radiation_in += stored;
+    b.climate_thermal += to_climate;
+    b.climate_gas[Gas::CarbonDioxide as usize] -= flows.co2_in as i128;
+    b.climate_gas[Gas::Oxygen as usize] += flows.o2_out as i128;
+    b.climate_gas[Gas::Vapour as usize] += flows.vapour_out as i128;
+    Ok(Booked { flows, stored, to_climate })
+}
+
+fn totals(cells: &[Cell], subs: &[Substance]) -> Totals {
+    let mut t = Totals::default();
+    for c in cells { t.add(c, subs) }
+    t
+}
+
+/// Adds `dry` µg of tissue of `substance` to `c` (the cell's own substance
+/// becomes `substance` if it had none). Returns the flows for the organic
+/// part; the mineral part is taken from `mineral_from` (a soil cell), and
+/// the water fixation needs from `water_from`. Returns None (changing
+/// nothing) if the sources are short.
+pub fn add_tissue(w: &mut World, at: [usize; 3], substance: u8, dry: i64, mineral_from: [usize; 3], water_from: [usize; 3]) -> Option<Flows> {
+    if dry <= 0 { return Some(Flows::default()) }
+    let parts = tissue_parts(&w.subs, substance, dry);
+    let organic = parts[VOLATILE] + parts[CHAR];
+    let water = fixation_water(organic);
+    {
+        let m = w.get(mineral_from[0], mineral_from[1], mineral_from[2]);
+        if m.solid[MINERAL].0 < parts[MINERAL] { return None }
+        let s = w.get(water_from[0], water_from[1], water_from[2]);
+        if s.water.0 < water { return None }
+    }
+    w.get_mut(mineral_from[0], mineral_from[1], mineral_from[2]).solid[MINERAL].0 -= parts[MINERAL];
+    w.get_mut(water_from[0], water_from[1], water_from[2]).water.0 -= water;
+    let c = w.get_mut(at[0], at[1], at[2]);
+    if c.substance == NONE { c.substance = substance }
+    c.solid[VOLATILE].0 += parts[VOLATILE];
+    c.solid[CHAR].0 += parts[CHAR];
+    c.solid[MINERAL].0 += parts[MINERAL];
+    Some(fixation(organic))
+}
+
+/// Takes up to `dry` µg of tissue out of `c` in its composition's
+/// proportions (never more than is there in any part), respiring the organic
+/// part to the air and returning the mineral part to `mineral_to`. Returns
+/// the flows and the dry mass actually removed.
+pub fn respire_tissue(w: &mut World, at: [usize; 3], dry: i64, mineral_to: [usize; 3]) -> (Flows, i64) {
+    let sub = w.get(at[0], at[1], at[2]).substance;
+    respire_as(w, at, sub, dry, mineral_to)
+}
+
+/// [`respire_tissue`] for tissue of substance `as_sub` held in another
+/// cell (roots and litter of `as_sub` in a soil cell).
+pub fn respire_as(w: &mut World, at: [usize; 3], as_sub: u8, dry: i64, mineral_to: [usize; 3]) -> (Flows, i64) {
+    if dry <= 0 { return (Flows::default(), 0) }
+    let have = w.get(at[0], at[1], at[2]).solid;
+    let want = tissue_parts(&w.subs, as_sub, dry);
+    let take = [want[0].min(have[0].0), want[1].min(have[1].0), want[2].min(have[2].0)];
+    let c = w.get_mut(at[0], at[1], at[2]);
+    for k in 0..3 { c.solid[k].0 -= take[k] }
+    w.get_mut(mineral_to[0], mineral_to[1], mineral_to[2]).solid[MINERAL].0 += take[MINERAL];
+    (respiration(take[VOLATILE] + take[CHAR]), take[0] + take[1] + take[2])
+}
+
+/// Moves `m` µg of liquid water from one cell to another (capped by what
+/// `from` holds and the room `to` has). Returns what moved.
+pub fn move_water(w: &mut World, from: [usize; 3], to: [usize; 3], m: i64) -> i64 {
+    let subs = &w.subs;
+    let have = w.get(from[0], from[1], from[2]).water.0;
+    let t = w.get(to[0], to[1], to[2]);
+    let room = (t.water_capacity(subs).0 - t.water.0).max(0);
+    let m = m.min(have).min(room).max(0);
+    w.get_mut(from[0], from[1], from[2]).water.0 -= m;
+    w.get_mut(to[0], to[1], to[2]).water.0 += m;
+    m
+}
+
+/// Moves `dry` µg of tissue of `as_sub`'s composition from one cell to
+/// another (litter falling, roots sending reserves up). Moves nothing and
+/// returns false if `from` lacks any part.
+pub fn move_tissue(w: &mut World, from: [usize; 3], to: [usize; 3], as_sub: u8, dry: i64) -> bool {
+    if dry <= 0 { return true }
+    let parts = tissue_parts(&w.subs, as_sub, dry);
+    let have = w.get(from[0], from[1], from[2]).solid;
+    if (0..3).any(|k| have[k].0 < parts[k]) { return false }
+    let f = w.get_mut(from[0], from[1], from[2]);
+    for k in 0..3 { f.solid[k].0 -= parts[k] }
+    let t = w.get_mut(to[0], to[1], to[2]);
+    for k in 0..3 { t.solid[k].0 += parts[k] }
+    true
+}
