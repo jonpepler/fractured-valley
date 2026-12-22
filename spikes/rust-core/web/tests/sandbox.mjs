@@ -113,6 +113,16 @@ try {
     await page.click('button[data-tool="place"]')
   }
 
+  // A tree (when this build has plants): planted by a click on the grass.
+  if (await page.locator('button[data-tool="plant"]').isVisible()) {
+    const planted = s.edits
+    await page.click('button[data-tool="plant"]')
+    await page.mouse.click(mid.x + box.width / 6, mid.y + box.height / 10)
+    s = await until('tree planted', s => s.edits > planted, 20_000)
+    check(s.edits > planted, 'plant: a seedling from a click')
+    await page.click('button[data-tool="place"]')
+  }
+
   // Skip a season (when this build has rot or growth): the soil and litter
   // move on 91 days in one go; the gaps below still have to be 0.
   if (await page.locator('#skipSeason').isVisible()) {

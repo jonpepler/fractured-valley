@@ -195,6 +195,9 @@ pub struct Sandbox {
     /// tick. With the edit count it last took in new dead matter at.
     #[cfg(feature = "rot")]
     rot: Option<(fv_rot::Rot, u64)>,
+    /// Plants (WO25), from the first tree planted or day grown.
+    #[cfg(feature = "plants")]
+    flora: Option<fv_plants::flora::Flora>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -222,12 +225,15 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None, #[cfg(feature = "plants")] flora: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
     #[cfg(feature = "rot")]
     pub fn rot(&self) -> Option<&fv_rot::Rot> { self.rot.as_ref().map(|r| &r.0) }
+    /// The plants, once started (see [`Sandbox::grow_days`]).
+    #[cfg(feature = "plants")]
+    pub fn flora(&self) -> Option<&fv_plants::flora::Flora> { self.flora.as_ref() }
     /// The living things to draw now (see [`Sandbox::living`]). Nothing makes
     /// figures or covers yet (bodies, animals and colonies land with WO24,
     /// WO26 and WO22/25); the wind is the sim's mean wind.
@@ -431,9 +437,51 @@ impl Sandbox {
     /// ramp to it as `fv_core::flow::Flow`'s; 500, 120 by default).
     pub fn set_wind(&mut self, x: i32, y: i32) { self.sim.flow.wind_mean = [x as i64, y as i64] }
 
-    /// What can be placed, by kind (JSON lists): `{"bodies": [...]}`.
-    #[cfg(feature = "bodies")]
-    pub fn living_kinds(&self) -> String { "{\"bodies\":[\"person\"]}".into() }
+    /// What can be placed, by kind (JSON lists): `{"bodies": [...],
+    /// "plants": [...]}`, as this build has them.
+    pub fn living_kinds(&self) -> String {
+        #[allow(unused_mut)]
+        let mut parts: Vec<String> = Vec::new();
+        #[cfg(feature = "bodies")]
+        parts.push("\"bodies\":[\"person\"]".into());
+        #[cfg(feature = "plants")]
+        parts.push(format!("\"plants\":[{}]", fv_plants::species::SPECIES.iter().map(|s| format!("\"{}\"", s.name)).collect::<Vec<_>>().join(",")));
+        format!("{{{}}}", parts.join(","))
+    }
+
+    /// A seedling of `kind` (a species' name) on the ground column under
+    /// cell (x, y). Its id + 1, or 0 when it can't grow there (no soil, or
+    /// the valley, not yet). Between ticks, from a click.
+    #[cfg(feature = "plants")]
+    pub fn plant(&mut self, x: i32, y: i32, _z: i32, kind: &str) -> u32 {
+        if self.valley.is_some() || x < 0 || y < 0 { return 0 }
+        let Some(species) = fv_plants::species::SPECIES.iter().position(|s| s.name == kind) else { return 0 };
+        let flora = self.flora.get_or_insert_with(|| new_flora(&self.sim));
+        let Some(k) = flora.plant_tree(&mut self.sim, x as usize, y as usize, species as u8) else { return 0 };
+        self.edits += 1;
+        k as u32 + 1
+    }
+
+    /// Grow the plants `days` days on the slow clock (the fine physics held):
+    /// grass and trees take up light, water and air, all booked. Starts
+    /// the flora on the first call. With rot on, rot owns decay, and dead
+    /// wood the plants let go of starts rotting. False in the valley.
+    #[cfg(feature = "plants")]
+    pub fn grow_days(&mut self, days: u32) -> bool {
+        if self.valley.is_some() || days == 0 { return false }
+        self.sim.sync();
+        let flora = self.flora.get_or_insert_with(|| new_flora(&self.sim));
+        #[cfg(feature = "rot")]
+        { flora.rot_on = self.rot.is_some(); }
+        flora.grow_days(&mut self.sim, days);
+        #[cfg(feature = "rot")]
+        if let Some((r, _)) = self.rot.as_mut() {
+            for at in flora.dead_wood_cells(&self.sim) { if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); } }
+        }
+        self.edits += 1;
+        true
+    }
+
 
     /// A person (WO24's fv-body) standing on the ground under cell
     /// (x, y, z). Returns its id. Between ticks, from a click: deterministic
@@ -584,3 +632,7 @@ fn adopt_new(r: &mut fv_rot::Rot, sim: &Sim) {
         if !r.patches.contains_key(&at) && fv_rot::Rot::dead_for_sure(sim, at) { r.adopt(sim, at); }
     }}}
 }
+
+/// The sandbox's flora: seeded from the world, starting in spring (day 100).
+#[cfg(feature = "plants")]
+fn new_flora(sim: &Sim) -> fv_plants::flora::Flora { fv_plants::flora::Flora::new(sim, sim.world.seed, 100) }

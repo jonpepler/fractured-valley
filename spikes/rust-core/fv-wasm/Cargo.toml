@@ -22,6 +22,9 @@ bodies = ["dep:fv-body"]
 # Rot and mould (WO22's fv-rot): off until the first skip ahead in time,
 # then dead matter rots every tick. The browser builds turn it on.
 rot = ["dep:fv-rot"]
+# Plants (WO25's fv-plants): trees placed by hand, and the grass and trees
+# grown on the slow clock by "skip a season". The browser builds turn it on.
+plants = ["dep:fv-plants"]
 
 [dependencies]
 fv-core = { path = "../fv-core", default-features = false }
@@ -29,6 +32,7 @@ fv-core = { path = "../fv-core", default-features = false }
 fv-draw = { path = "../fv-draw" }
 fv-body = { path = "../fv-body", optional = true }
 fv-rot = { path = "../fv-rot", optional = true }
+fv-plants = { path = "../fv-plants", optional = true }
 # Pinned exactly: wasm-bindgen-cli must be the same version.
 wasm-bindgen = "=0.2.130"
 

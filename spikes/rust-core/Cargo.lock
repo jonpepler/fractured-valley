@@ -405,6 +405,7 @@ dependencies = [
  "fv-body",
  "fv-core",
  "fv-draw",
+ "fv-plants",
  "fv-rot",
  "wasm-bindgen",
  "wasm-bindgen-rayon",
