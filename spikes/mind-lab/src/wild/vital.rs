@@ -516,9 +516,13 @@ pub const ACC_STRIKE: usize = 2;
 pub const ACC_FIRE: usize = 3;
 pub const ACC_WATER: usize = 4;
 pub const ACC_CHILD: usize = 5;
-/// Away from home beyond `FAR_M`; a small child by a burning hearth within `HEARTH_NEAR_M`.
+/// Away from home beyond `FAR_M`; a small child by a burning hearth within `HEARTH_NEAR_M`. The
+/// world places no one closer to a place than its arrival distance allows (`world::ARRIVE`, 10 m):
+/// awake children of 3–5 were never within 3 m of a hearth (or of their hut) in 60 days of seed 5,
+/// but were within 10 m of a lit one 14 % of their waking time, about 2 h a day. So "by the fire"
+/// is within 10 m, at the world's own resolution.
 pub const FAR_M: Metres = Metres(1_000);
-pub const HEARTH_NEAR_M: Metres = Metres(3);
+pub const HEARTH_NEAR_M: Metres = Metres(10);
 /// Hazard per hour of each kind, per billion (labelled stand-in, fitted on 8 seeds × 2 years to
 /// the forager accident share by age: 8.1 % of deaths under 15, 12.9 % at 15–59, 10.3 % after;
 /// Gurven and Kaplan 2007, Table 5; Hiwi rates per 1,000 a year: infants 13–37, children 2–7,
@@ -538,9 +542,9 @@ pub const HEARTH_NEAR_M: Metres = Metres(3);
 /// rate gave 18 accidents outside infancy where foragers would have ~3.4. Round 8: far 2,200 a
 /// billion an hour (near 1,500, the rest unchanged) gives adults about 2.4 a 1,000 a year (near
 /// 0.2, far 1.35, striking 0.3, fire 0.2, water 0.4) and children of 3–11 about 4.9. A small
-/// child awake within 3 m of a burning hearth is now rare (about 2 h a child-year), so its rate is
-/// raised to 100,000 an hour: about 0.4 a 1,000 a year at 3–5, a stand-in for burns.
-pub const ACC_PPB_H: [i64; 6] = [1_500, 2_200, 50_000, 1_500, 6_000, 100_000];
+/// child awake by a burning hearth (within `HEARTH_NEAR_M`, about 2 h a day, 780 h a year) at 300
+/// an hour (×2 for age) adds about 0.5 a 1,000 a year at 3–5, a stand-in for burns.
+pub const ACC_PPB_H: [i64; 6] = [1_500, 2_200, 50_000, 1_500, 6_000, 300];
 /// A carried infant (under a year): drops, burns and smothering while held, per billion a day.
 pub const ACC_INFANT_PPB_D: i64 = 40_000;
 /// Children of 1–11 are more exposed for the same act (inexperience), per mille.
@@ -580,7 +584,7 @@ impl World {
             };
             let mut ppb = kind.map_or(0, |k| ACC_PPB_H[k] * if matches!(b.act, Act::Flee { .. }) { 3 } else { 1 });
             // A child of 3–5 (younger ones are carried) awake and out of its carer's arms, by a
-            // burning hearth (within 3 m).
+            // burning hearth (within `HEARTH_NEAR_M`).
             let a = self.age(i);
             if a < 6 * 365 && !b.asleep && by_hearth(b.x, b.y, &hearths) { ppb += ACC_PPB_H[ACC_CHILD]; self.d24.accid.ticks[ACC_CHILD] += 1; }
             if let Some(k) = kind { self.d24.accid.ticks[k] += 1; }

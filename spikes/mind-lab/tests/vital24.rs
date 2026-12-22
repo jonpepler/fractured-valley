@@ -14,9 +14,9 @@ fn r12() -> String { format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES
 const PIN_R12_BIRTH24: u64 = 0x3f86ea4978d712be;
 const PIN_T3_D24_BIRTH: u64 = 0xc48ca5b1e919f28e;
 const PIN_R12_ILL24: u64 = 0xa3517b37003e7bef;
-const PIN_R12_ACCID24: u64 = 0x54d95b02d1807c6b;
+const PIN_R12_ACCID24: u64 = 0x29988aeb3befce3e;
 const PIN_R12_EMIG24: u64 = 0x25af5e03c05ad1bb;
-const PIN_T3_D24: u64 = 0xc8524d172fa7afda;
+const PIN_T3_D24: u64 = 0x15fb237458ac2c84;
 
 fn pin(prefix: &str) -> u64 {
     let runs = fv_mind_lab::hashes::wild_runs();
@@ -280,7 +280,7 @@ fn decision24_distance_rules_fire_just_inside_their_metres_and_not_beyond() {
     use fv_mind_lab::wild::world::{World, REACH};
     // Positions are in metres (reach 25 m), and so are the ranges: rounds 1–6 read them as mm.
     assert_eq!(REACH, 25);
-    assert_eq!((NEAR_M, NOTICE_M, FAR_M, HEARTH_NEAR_M), (Metres(15), Metres(100), Metres(1_000), Metres(3)));
+    assert_eq!((NEAR_M, NOTICE_M, FAR_M, HEARTH_NEAR_M), (Metres(15), Metres(100), Metres(1_000), Metres(10)));
     let mut s = Sim::build(&Spec::new(&format!("{}+ill24+accid24", r12()), 3, 1));
     let w = &mut s.w;
     let folk: Vec<usize> = (0..w.bodies.len()).filter(|&i| w.bodies[i].alive && !w.bodies[i].wanderer).collect();
@@ -306,8 +306,8 @@ fn decision24_distance_rules_fire_just_inside_their_metres_and_not_beyond() {
     put(w, a, hut.x, hut.y);
     w.bodies[a].wanderer = true;
     assert!(w.far_from_home(a), "a wanderer is away from home");
-    // A small child by a burning hearth: 3 m; not 4 m.
+    // A small child by a burning hearth: 10 m (the world's arrival distance); not 11 m.
     let h = [(hut.x, hut.y)];
-    assert!(by_hearth(hut.x + 3, hut.y, &h) && by_hearth(hut.x, hut.y - 3, &h));
-    assert!(!by_hearth(hut.x + 4, hut.y, &h) && !by_hearth(hut.x + 3_000, hut.y, &h));
+    assert!(by_hearth(hut.x + 10, hut.y, &h) && by_hearth(hut.x, hut.y - 10, &h));
+    assert!(!by_hearth(hut.x + 11, hut.y, &h) && !by_hearth(hut.x + 10_000, hut.y, &h));
 }
