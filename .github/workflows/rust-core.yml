@@ -223,6 +223,30 @@ jobs:
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-core ${{ matrix.shard }}
 
+  # The body spike (WO24, fv-body; off by default, nothing in fv-core calls
+  # it): every body's books and the world's stay exact while people walk,
+  # fall, climb, eat, hug and carry.
+  fv-body:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+          key: body
+      - name: fv-body tests
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-body
+
   # Every machine's native and browser hashes must also agree with each other.
   compare:
     needs: run
