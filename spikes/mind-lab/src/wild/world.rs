@@ -2076,7 +2076,7 @@ impl World {
             Act::Walk { bearing: br, secs } => { if secs == 0 { (None, false) } else { let (dx, dy) = fixed::along(br as i32, 10_000); (Some((bx + dx as i32, by + dy as i32)), false) } }
             Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) | Act::Shove(h) | Act::Attack(h) => {
                 // (WO23, `aggr`: a shove or blow at a person walks in to arm's reach, or weapon's.)
-                let near = if matches!(b.act, Act::WalkTo(_)) { ARRIVE } else if self.sw.aggr && matches!(b.act, Act::Strike(_) | Act::Shove(_) | Act::Attack(_)) && matches!(self.resolve(h), Some(Target::Body(_))) { if matches!(b.act, Act::Attack(_)) { WEAPON_REACH } else { ARM_REACH } } else { REACH - 5 };
+                let near = if matches!(b.act, Act::WalkTo(_)) { ARRIVE } else if self.sw.aggr && matches!(b.act, Act::Strike(_) | Act::Shove(_) | Act::Attack(_)) && matches!(self.resolve(h), Some(Target::Body(_))) { touch_reach(matches!(b.act, Act::Attack(_))).0 as i32 } else { REACH - 5 };
                 match self.resolve(h) { Some(t) if self.can_walk_to(i, h, t) => { let (tx, ty) = self.target_xy(t); if dist((tx - bx) as i64, (ty - by) as i64) <= near as i64 { (None, false) } else { (Some((tx, ty)), false) } } _ => (None, false) }
             }
             Act::Flee { from, run } => { let (dx, dy) = fixed::along(from as i32 + 2048, 10_000); (Some((bx + dx as i32, by + dy as i32)), run) }
@@ -2095,7 +2095,7 @@ impl World {
         let d = dist(dx, dy).max(1);
         // (WO23, `aggr`: a shove or blow at a person stops at arm's or weapon's reach, as above.)
         let at_person = self.sw.aggr && matches!(b.act, Act::Strike(h) | Act::Shove(h) | Act::Attack(h) if matches!(self.resolve(h), Some(Target::Body(_))));
-        let near = if side.is_some() { SHORE5_M } else { match b.act { Act::WalkTo(_) => ARRIVE as i64, Act::Walk { .. } | Act::Flee { .. } => 0, Act::Attack(_) if at_person => WEAPON_REACH as i64, Act::Strike(_) | Act::Shove(_) if at_person => ARM_REACH as i64, _ => (REACH - 5) as i64 } };
+        let near = if side.is_some() { SHORE5_M } else { match b.act { Act::WalkTo(_) => ARRIVE as i64, Act::Walk { .. } | Act::Flee { .. } => 0, Act::Attack(_) if at_person => WEAPON_REACH.0, Act::Strike(_) | Act::Shove(_) if at_person => ARM_REACH.0, _ => (REACH - 5) as i64 } };
         // Uphill is slower.
         let p0 = tr.patch_of(bx, by);
         let (ax, ay) = (bx as i64 + dx * step / d, by as i64 + dy * step / d);
@@ -2336,6 +2336,8 @@ impl World {
             Target::Body(j) if ((self.sw.range || self.sw.range2 || self.sw.range3) && self.ext3.carer[i] == j as u32) || (self.sw.orphans && self.x9.fetch.get(j) == Some(&(i as u32))) => true,
             _ => self.bodies[i].seen.binary_search_by_key(&h, |s| s.0).is_ok() }
     }
+    /// WO23: is body `j` within touching reach of body `i` (a weapon's if `armed`)? Whole metres, inclusive.
+    pub fn in_touch(&self, i: usize, j: usize, armed: bool) -> bool { let (a, b) = (&self.bodies[i], &self.bodies[j]); super::vital::within(a.x, a.y, b.x, b.y, touch_reach(armed)) }
     fn within(&self, i: usize, t: Target, r: i32) -> bool { let b = &self.bodies[i]; let (x, y) = self.target_xy(t); dist((x - b.x) as i64, (y - b.y) as i64) <= r as i64 }
     /// Acts that take or give something, if the body is within reach.
     fn use_act(&mut self, i: usize) {
@@ -2397,7 +2399,7 @@ impl World {
         let Some(t) = self.resolve(h) else { self.bodies[i].outcomes.push(Outcome::Failed(h)); self.bodies[i].act = Act::Stay; return };
         // (WO23, `aggr`: a shove or a blow at a person needs arm's reach; a weapon a little more.)
         let at_person = self.sw.aggr && matches!(self.resolve(h), Some(Target::Body(_)));
-        let reach = if at_person { if kind == 8 { WEAPON_REACH } else { ARM_REACH } } else if kind == 6 || kind == 8 { 40 } else { REACH };
+        let reach = if at_person { touch_reach(kind == 8).0 as i32 } else if kind == 6 || kind == 8 { 40 } else { REACH };
         // (`shore4`: by the nearest place of the lake I was sent to, I drink or wash from the lake there.)
         let shore = self.sw.shore4 && matches!(kind, 1 | 2) && std::mem::take(&mut self.at_shore[i]);
         if !shore && !self.within(i, t, reach) { return; }
@@ -2593,7 +2595,7 @@ impl World {
         // (WO23, `aggr`: is this body shoving or striking at a person?)
         // (Only within arm's reach of a living person: a body walking after someone, or unable to
         // reach them, isn't seen to strike.)
-        let at_body = self.sw.aggr && match self.bodies[i].act { Act::Shove(h) | Act::Strike(h) | Act::Attack(h) => matches!(self.resolve(h), Some(Target::Body(j)) if self.bodies[j].alive && self.within(i, Target::Body(j), if matches!(self.bodies[i].act, Act::Attack(_)) { WEAPON_REACH } else { ARM_REACH })), _ => false };
+        let at_body = self.sw.aggr && match self.bodies[i].act { Act::Shove(h) | Act::Strike(h) | Act::Attack(h) => matches!(self.resolve(h), Some(Target::Body(j)) if self.bodies[j].alive && self.in_touch(i, j, matches!(self.bodies[i].act, Act::Attack(_)))), _ => false };
         // (`births`: a child burns and loses water by its size; its water limit is by its size too.)
         let size = self.size(i);
         let sw = size.max(250);
@@ -3013,8 +3015,10 @@ pub const SHOVE_PAIN: i32 = 60;
 /// Reach (metres, the world's unit) for a contest's touch: a shove or a fist blow at arm's length
 /// (1 m, the nearest whole metre to 0.7–0.8 m), and a blow with a club or a spear thrust (2 m). The
 /// body walks in to exactly that distance before acting.
-pub const ARM_REACH: i32 = 1;
-pub const WEAPON_REACH: i32 = 2;
+pub const ARM_REACH: super::vital::Metres = super::vital::Metres(1);
+pub const WEAPON_REACH: super::vital::Metres = super::vital::Metres(2);
+/// The reach for a touch at a person under `aggr`: a weapon's if `armed`, else arm's reach.
+pub fn touch_reach(armed: bool) -> super::vital::Metres { if armed { WEAPON_REACH } else { ARM_REACH } }
 pub const BLOW_PAIN: i32 = 220;
 pub const BLOW_WOUND: i32 = 300;
 /// A blow with a weapon to hand (a club or spear; WO23's armed rung): a predator's strike's pain,

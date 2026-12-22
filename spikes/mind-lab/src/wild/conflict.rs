@@ -44,7 +44,7 @@ pub const KINDS: usize = 4;
 pub const KIND_NAMES: [&str; KINDS] = ["food", "revenge", "defence", "sanction"];
 
 /// Measures, drained by the run each tick (`EV_*` indexes).
-pub const NEV: usize = 24;
+pub const NEV: usize = 25;
 /// Contests started, by kind (4).
 pub const EV_START: usize = 0;
 /// Contests ended, by the highest rung reached (5).
@@ -72,6 +72,8 @@ pub const EV_FELT: usize = 20;
 /// Kin or friends seen struck (a grudge formed); ambushes begun (proactive attacks).
 pub const EV_KIN: usize = 22;
 pub const EV_AMBUSH: usize = 23;
+/// The mind's own anger snaps at a person (`mind::choose`), each at most a contest's opening.
+pub const EV_SNAP: usize = 24;
 
 /// Who is in reach for a contest: face to face, a minute's walk (a quarter of a cell, about 80 m).
 const NEAR: i64 = super::bridge::CELL / 4;
@@ -342,9 +344,14 @@ fn end(v: &mut Villager, won: bool, mode: u8) {
     }
 }
 
+/// Is this act a shove or blow at a person (a body this mind knows as one)?
+fn at_person(v: &Villager, a: Act) -> bool {
+    match a { Act::Strike(h) | Act::Shove(h) | Act::Attack(h) => v.mental.known.iter().any(|k| k.h == h && k.look.stuff == Stuff::Skin), _ => false }
+}
+
 /// The act for a rung, at the rival.
 fn rung_act(r: u8, h: Handle) -> Act {
-    match r { core::DISPLAY => Act::Display(h), core::THREAT => Act::Threaten(h), core::CONTACT => Act::Shove(h), core::FIGHT => Act::Strike(h), _ => Act::Attack(h) }
+    match r { core::DISPLAY => Act::Display(h), core::THREAT => Act::Threaten(h), core::CONTACT => Act::Shove(h), core::FIGHT => Act::Strike(h), core::ARMED => Act::Attack(h), _ => Act::Stay }
 }
 
 /// What a food contest is worth to me: hunger, against how warm I feel to the rival (kin and
@@ -368,8 +375,14 @@ fn food_stake(v: &Villager, f: &Feed, last: Act, o: &Other, hunger: i32) -> i32 
 
 /// The last step of a mind's choice under `aggr`: a contest under way goes on (or ends), or one
 /// starts from a want; otherwise the act stands.
-pub fn act(v: &mut Villager, f: &Feed, mode: u8, act: Act, say: Option<Speech>, hunger: i32, seed: u64) -> (Act, Option<Speech>) {
+pub fn act(v: &mut Villager, f: &Feed, mode: u8, act0: Act, say: Option<Speech>, hunger: i32, seed: u64) -> (Act, Option<Speech>) {
     let tick = v.mental.tick();
+    // Under `aggr` only a contest's round strikes a person: the mind's own anger reflex (a snap at
+    // someone, `mind::choose`) is at most a contest's opening (below), never a blow of its own, in
+    // every path out of here (a child's, an unseen target's, a contest just ended).
+    let snap = at_person(v, act0);
+    if snap { v.ext_aggr.ev[EV_SNAP] += 1; }
+    let act = if snap { Act::Stay } else { act0 };
     // Confidence fades by the day.
     let day = tick / 300;
     while v.ext_aggr.day < day { v.ext_aggr.conf = core::decay_day(&PARAMS, v.ext_aggr.conf); v.ext_aggr.day += 1; }
@@ -386,7 +399,7 @@ pub fn act(v: &mut Villager, f: &Feed, mode: u8, act: Act, say: Option<Speech>, 
         let mut best: Option<(i32, u8, usize)> = None;
         // The mind's own anger reflex (a snap at someone, `mind::choose`): under `aggr` it is a
         // contest's opening, not a blow, so every blow is a contest's choice.
-        if let Act::Strike(h) | Act::Shove(h) | Act::Attack(h) = act {
+        if let Act::Strike(h) | Act::Shove(h) | Act::Attack(h) = act0 {
             if let Some(o) = os.iter().find(|o| o.h == h) {
                 let s = (anger.min(1000)).max(200);
                 start(v, o.j as u32, o.h, K_REVENGE, s, tick);

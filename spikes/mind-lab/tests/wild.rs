@@ -3294,3 +3294,93 @@ fn wood3_wood_brought_by_passers_and_runs_wait_for_it() {
         } else { assert_eq!((got, fed), (0, 0), "T3-base13: no wood on the way home"); assert_eq!(s.xwd3, Default::default()); }
     }
 }
+
+/// WO23's null arm never lands a shove or a blow, and under `aggr` no blow is a mind's own: the
+/// mind's anger snap at a person (`mind::choose`) is at most a contest's opening. 3a17a0c let a snap
+/// through on the early ways out (a child, one asleep or down, a target out of sight, a contest just
+/// ended): 2 blows in the null arm's 20-year runs. Here every villager snaps at every person it
+/// knows, on every one of those paths, in both arms.
+#[test]
+fn aggr_snap_at_a_person_is_never_a_blow_of_its_own() {
+    use fv_mind_lab::wild::bridge::JOB_CHILD;
+    use fv_mind_lab::wild::conflict::{act, AGGR_NULL, AGGR_ON, EV_ARMED, EV_BLOWS, EV_SHOVES, EV_SNAP};
+    use fv_mind_lab::wild::sense::{Act, Feed, Stuff};
+    use fv_mind_lab::wild::world::DOWN;
+    let mut s = Sim::build(&Spec::new(&format!("{}+aggr", r12_modes()[0]), 3, 3));
+    s.run_days(2, 2);
+    let (mut snaps, mut tried) = (0u64, 0u32);
+    for v0 in s.folk.iter().take(12) {
+        let people: Vec<_> = v0.mental.known.iter().filter(|k| k.look.stuff == Stuff::Skin).map(|k| k.h).take(6).collect();
+        for h in people {
+            for snap in [Act::Strike(h), Act::Shove(h), Act::Attack(h)] {
+                for (path, mode) in (0..4).flat_map(|p| [(p, AGGR_NULL), (p, AGGR_ON)]) {
+                    let mut v = v0.clone();
+                    let mut f = Feed::default();
+                    match path { 1 => v.mental.ext.job = JOB_CHILD, 2 => f.body.asleep = true, 3 => f.body.wounds = DOWN, _ => {} }
+                    v.ext_aggr.ev = Default::default();
+                    let (out, _) = act(&mut v, &f, mode, snap, None, 0, 7);
+                    tried += 1;
+                    snaps += v.ext_aggr.ev[EV_SNAP] as u64;
+                    let touch = matches!(out, Act::Strike(x) | Act::Shove(x) | Act::Attack(x) if x == h);
+                    // (Under `aggr` a touch may only be a contest round's own choice, counted as one; the null arm never touches.)
+                    let chosen = [EV_SHOVES, EV_BLOWS, EV_ARMED].iter().any(|&e| v.ext_aggr.ev[e] > 0);
+                    assert!(!touch || (mode == AGGR_ON && chosen), "a snap at a person came out as {out:?} (path {path}, mode {mode})");
+                }
+            }
+        }
+    }
+    assert!(tried > 100 && snaps == tried as u64, "every snap tried and counted: {snaps} of {tried}");
+}
+
+/// WO23's reach is in the world's unit, whole metres: a shove or a fist lands at arm's reach (1 m),
+/// a club or spear at 2 m, and not a metre beyond; a body sent to touch someone walks in to exactly
+/// that distance and lands it (3a17a0c's first reach read the metres as decimetres: 25 m and 40 m).
+#[test]
+fn aggr_reach_is_one_metre_by_hand_and_two_armed() {
+    use fv_mind_lab::wild::sense::{Act, Do};
+    use fv_mind_lab::wild::vital::Metres;
+    use fv_mind_lab::wild::world::{touch_reach, World, ARM_REACH, WEAPON_REACH};
+    assert_eq!((ARM_REACH, WEAPON_REACH, touch_reach(false), touch_reach(true)), (Metres(1), Metres(2), Metres(1), Metres(2)));
+    let fresh = || { let s = Sim::build(&Spec::new(&format!("{}+aggr", r12_modes()[0]), 3, 1)); s };
+    let pick = |w: &World| { let f: Vec<usize> = (0..w.bodies.len()).filter(|&i| w.bodies[i].alive && !w.bodies[i].wanderer && !w.bodies[i].asleep).collect(); (f[0], f[1]) };
+    fn put(w: &mut World, j: usize, x: i32, y: i32) { w.bodies[j].x = x; w.bodies[j].y = y; }
+    {
+        let mut s = fresh();
+        let w = &mut s.w;
+        let (a, b) = pick(w);
+        let (x0, y0) = (w.bodies[a].x, w.bodies[a].y);
+        for (dx, dy, hand, armed) in [(0, 0, true, true), (1, 0, true, true), (0, -1, true, true), (2, 0, false, true), (0, 2, false, true), (3, 0, false, false), (-3, 0, false, false), (25, 0, false, false), (40, 0, false, false)] {
+            put(w, b, x0 + dx, y0 + dy);
+            assert_eq!(w.in_touch(a, b, false), hand, "by hand at ({dx}, {dy}) m");
+            assert_eq!(w.in_touch(a, b, true), armed, "armed at ({dx}, {dy}) m");
+        }
+    }
+    // Sent from 10 m off, the body closes to its reach, not nearer and not farther, and the touch lands.
+    for (act, reach, what) in [(0u8, 1i32, "a shove"), (1, 2, "an armed blow")] {
+        let mut s = fresh();
+        let w = &mut s.w;
+        let (a, b) = pick(w);
+        let (x0, y0) = (w.bodies[a].x, w.bodies[a].y);
+        put(w, b, x0 + 10, y0);
+        w.bodies[b].act = Act::Stay;
+        let h = w.handle_of_body(b);
+        let mut dos: Vec<Option<Do>> = (0..w.bodies.len()).map(|_| None).collect();
+        dos[a] = Some(Do { act: if act == 0 { Act::Shove(h) } else { Act::Attack(h) }, say: None });
+        let before = (w.x_aggr.shoves, w.x_aggr.blows);
+        let mut struck = false;
+        for _ in 0..6 {
+            let p = (w.bodies[b].x, w.bodies[b].y);
+            // (A body walks only to what it sees: the world's sight would see b, standing in the open 10 m off.)
+            if let Err(k) = w.bodies[a].seen.binary_search_by_key(&h, |x| x.0) { w.bodies[a].seen.insert(k, (h, Default::default(), Default::default())); }
+            w.step(&mut dos, &mut |_, _| None);
+            put(w, b, p.0, p.1);
+            w.bodies[b].act = Act::Stay;
+            if w.bodies[a].outcomes.iter().any(|o| matches!(o, fv_mind_lab::wild::sense::Outcome::Struck { h: x, .. } if *x == h)) { struck = true; break; }
+        }
+        let d = (w.bodies[a].x - w.bodies[b].x).abs().max((w.bodies[a].y - w.bodies[b].y).abs());
+        assert_eq!(d, reach, "{what}: the body stops at its reach");
+        // (The touch is made there: a shove always lands; a blow lands or misses by its roll.)
+        assert!(struck, "{what} is made at {reach} m");
+        if act == 0 { assert_eq!((w.x_aggr.shoves, w.x_aggr.blows), (before.0 + 1, before.1), "a shove lands at 1 m"); }
+    }
+}
