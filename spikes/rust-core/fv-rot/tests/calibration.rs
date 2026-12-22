@@ -144,3 +144,71 @@ fn roots_that_grew_before_rot_was_on_are_kept_live() {
     rot.check(&sim).unwrap();
     assert_eq!(rot.patches[&[1, 1, 1]].work().pool[fv_rot::LIVE], 3_000_000);
 }
+
+#[test]
+fn roots_reported_after_a_rot_step_are_still_kept_live() {
+    // The plants grow, rot steps (filing the new matter as litter), then the
+    // plants report: the roots must still be labelled live, not rot.
+    use fv_core::cell::VOLATILE;
+    let t = celsius(20);
+    let mut w = World::new(4, 4, 4, 1, t);
+    w.set(1, 1, 1, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt(&sim, [1, 1, 1]);
+    let roots = 3_000_000;
+    sim.world.get_mut(1, 1, 1).solid[VOLATILE].0 += roots;
+    sim.books.commands_mass += roots as i128;
+    sim.books.commands += (Mass(roots) * sim.world.subs[SOIL as usize].volatile_chemical).0 as i128;
+    rot.advance(&mut sim, DAY_MS);
+    let litter = |rot: &Rot| { let p = rot.patches[&[1, 1, 1]].work(); p.pool[LIT_M] + p.pool[LIT_S] };
+    assert!(litter(&rot) > 0, "the step filed the new matter as litter");
+    rot.set_live([1, 1, 1], roots, &sim);
+    assert_eq!(rot.live([1, 1, 1]), roots, "relabelled live at once");
+    rot.advance(&mut sim, 365 * DAY_MS);
+    rot.check(&sim).unwrap();
+    assert_eq!(rot.live([1, 1, 1]), roots, "and kept for a year");
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
+}
+
+#[test]
+fn a_fall_reported_before_the_next_step_is_matter_leaving_not_roots_dying() {
+    use fv_core::cell::VOLATILE;
+    let t = celsius(20);
+    let mut w = World::new(4, 4, 4, 1, t);
+    let mut soil = Cell::solid_of(SOIL, 1000, 250, t, &w.subs);
+    soil.solid[VOLATILE].0 += 3_000_000;
+    w.set(1, 1, 1, soil);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.set_live([1, 1, 1], 3_000_000, &sim);
+    let dead0 = { let p = rot.patches[&[1, 1, 1]].work(); p.organic() - p.pool[LIVE] };
+    // Reserves move up out of the cell, and the plants say so at once.
+    sim.world.get_mut(1, 1, 1).solid[VOLATILE].0 -= 1_000_000;
+    sim.books.commands_mass -= 1_000_000;
+    sim.books.commands -= (Mass(1_000_000) * sim.world.subs[SOIL as usize].volatile_chemical).0 as i128;
+    rot.set_live([1, 1, 1], 2_000_000, &sim);
+    let p = rot.patches[&[1, 1, 1]].work();
+    assert_eq!(p.pool[LIVE], 2_000_000);
+    assert_eq!(p.organic() - p.pool[LIVE], dead0, "no root litter, no dead matter lost");
+    rot.check(&sim).unwrap();
+}
+
+#[test]
+fn set_live_adopts_only_soil_and_never_more_than_is_there() {
+    let t = celsius(15);
+    let mut w = World::new(4, 4, 4, 1, t);
+    w.set(1, 1, 1, Cell::solid_of(WOOD, 1000, 600, t, &w.subs));
+    w.set(2, 1, 1, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+    let sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.set_live([1, 1, 1], 1_000, &sim);
+    assert!(rot.patches.is_empty(), "a live tree's wood is not adopted");
+    rot.set_live([2, 1, 1], 0, &sim);
+    assert!(rot.patches.is_empty(), "nothing live, no patch");
+    rot.set_live([2, 1, 1], i64::MAX / 4, &sim);
+    let vol = sim.world.get(2, 1, 1).solid[fv_core::cell::VOLATILE].0;
+    assert_eq!(rot.live([2, 1, 1]), vol);
+    rot.check(&sim).unwrap();
+}

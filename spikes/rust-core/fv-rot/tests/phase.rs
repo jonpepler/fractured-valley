@@ -1,5 +1,5 @@
 //! Rot run inside the engine's tick (fv-core's CPU phase slot) keeps the
-//! books exact and rots as fast as rot run after each tick.
+//! books exact and rots exactly as rot run after each tick does.
 
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
@@ -29,8 +29,9 @@ fn ground(t: Temperature) -> Sim {
         w.set(x, y, 3, leaves);
     }}
     for x in 2..6 { w.set(x, 4, 4, wood) }
-    w.set(5, 1, 4, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs));
-    w.set(5, 1, 5, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs));
+    w.set(5, 1, 4, Cell::solid_of(flesh, 600, 2_300, t, &w.subs));
+    // The top of it mostly gone, so it slumps into the cell below.
+    w.set(5, 1, 5, Cell::solid_of(flesh, 300, 2_300, t, &w.subs));
     Sim::new(w, Sky::NIGHT)
 }
 
@@ -47,26 +48,42 @@ fn fresh(t: Temperature) -> (Sim, Rot) {
 
 #[test]
 fn rot_in_the_engines_tick_is_booked_exactly_and_matches_rot_after_it() {
-    let ticks = 4_000;
+    // Not a multiple of the cadence, so an off-by-one tick would show.
+    let ticks = 4_050;
     let (mut a, mut after) = fresh(celsius(22));
-    for _ in 0..ticks { a.step(); after.after_tick(&mut a) }
+    for tick in 0..ticks {
+        a.step();
+        after.after_tick(&mut a);
+        if tick % 250 == 249 { after.set_live([0, 0, 2], 1_000_000, &a) }
+    }
     exact(&a, &after, "after each tick");
 
     let (mut b, rot) = fresh(celsius(22));
     let rot: Shared = Arc::new(Mutex::new(rot));
     Rot::install(&mut b, rot.clone());
+    let mut rebuilt = 0;
     for tick in 0..ticks {
+        b.bodies.dirty = false;
         b.step();
-        if tick % 250 == 249 { exact(&b, &rot.lock().unwrap(), &format!("in the tick, tick {tick}")) }
+        if b.bodies.dirty { rebuilt += 1 }
+        if tick % 250 == 249 {
+            let mut r = rot.lock().unwrap();
+            exact(&b, &r, &format!("in the tick, tick {tick}"));
+            // Between ticks the handle is the caller's: say some soil holds roots.
+            r.set_live([0, 0, 2], 1_000_000, &b);
+        }
     }
     let inside = rot.lock().unwrap();
+    eprintln!("slumps: after {} inside {}; ticks with bodies dirty {rebuilt}", after.settled, inside.settled);
+    assert!(rebuilt > 0, "a slump told the engine to rebuild its bodies");
     let (ra, rb) = (after.sums().respired, inside.sums().respired);
     eprintln!("respired: after each tick {ra} µg, inside the tick {rb} µg; refused {} / {}", after.refused, inside.refused);
     assert!(ra > 0 && rb > 0, "something rotted");
     assert_eq!(inside.refused, 0);
     assert_eq!(inside.steps, after.steps, "same cadence");
-    let off = (ra - rb).abs() * 1_000 / ra;
-    assert!(off <= 10, "the two ways rot within 1 % of each other ({off} ‰)");
+    assert!(inside.settled > 0, "the carcass slumped");
+    assert_eq!(inside.live([0, 0, 2]), 1_000_000);
+    assert_eq!(ra, rb, "the two ways rot exactly alike");
 }
 
 #[test]

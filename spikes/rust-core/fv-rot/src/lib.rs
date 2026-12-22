@@ -429,14 +429,25 @@ impl Rot {
     /// Runs rot inside the engine's tick, in fv-core's CPU phase slot (after
     /// bodies, before the books close), on the same cadence as
     /// [`Rot::after_tick`]. The engine keeps a handle on `rot`; lock it
-    /// between ticks to adopt cells, read covers or set live roots. When
+    /// between ticks to adopt cells, read covers or set live roots, and
+    /// drop the guard before the next `Sim::step`. If the world's cells are
+    /// kept elsewhere (a GPU cells hook), sync them into `sim.world` before
+    /// `adopt` or `set_live`, which read it. When
     /// rot takes or slumps solid matter, the phase tells the engine to
     /// rebuild its bodies. The slot is refused while levels are on.
     pub fn install(sim: &mut Sim, rot: Shared) {
         sim.cpu_phase = Some(Box::new(move |w, books| {
-            let mut r = rot.lock().unwrap_or_else(|e| e.into_inner());
+            // A guard still held across `Sim::step` would deadlock here; and
+            // a rot that panicked mid-step must not carry on half-booked.
+            let mut r = match rot.try_lock() {
+                Ok(r) => r,
+                Err(std::sync::TryLockError::WouldBlock) => panic!("unlock rot before Sim::step"),
+                Err(std::sync::TryLockError::Poisoned(_)) => panic!("rot panicked in an earlier step"),
+            };
             let every = r.params.every;
-            if every == 0 || w.tick % every != 0 { return false }
+            // The slot runs before the tick count moves on; `after_tick` sees
+            // it after, so this is the same cadence.
+            if every == 0 || (w.tick + 1) % every != 0 { return false }
             let dt = every as i64 * fv_core::world::TICK.0;
             r.step_in(w, books, dt, Clock::Local);
             std::mem::take(&mut r.solid_changed)
@@ -796,13 +807,22 @@ impl Rot {
     /// figure falls, live tissue whose matter has left the cell (reserves
     /// moved up) leaves the pool, and the rest has died and becomes root
     /// litter at the next rot step. A rise is labelled live at once, out of
-    /// the cell's dead matter (never more than is there).
+    /// the cell's dead matter (never more than is there). Report a fall
+    /// before the next rot step (straight after the plants move matter):
+    /// a loss rot has already stepped over was taken from the dead pools,
+    /// so a fall reported after it reads as roots dying.
     pub fn set_live(&mut self, at: [usize; 3], live_ug: i64, sim: &Sim) {
         // A cell not yet tracked is adopted here. Either way the live tissue
         // already in it is labelled live at once, so roots that grew before
         // this call (or before rot came along) don't rot.
         let fresh = !self.patches.contains_key(&at);
-        if fresh && !self.adopt(sim, at) { return }
+        // Only soil is adopted here: a live tree or meadow cell named by
+        // mistake must not start to rot, and nothing live needs no patch.
+        if fresh {
+            let c = sim.world.get(at[0], at[1], at[2]);
+            if live_ug <= 0 || c.substance != SOIL || !self.adopt(sim, at) { return }
+        }
+        let live_ug = live_ug.min(sim.world.get(at[0], at[1], at[2]).solid[VOLATILE].0);
         let Some(stored) = self.patches.get_mut(&at) else { return };
         let mut p = stored.work();
         p.live_target = live_ug.max(0);
