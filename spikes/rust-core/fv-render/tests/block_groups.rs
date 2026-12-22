@@ -71,9 +71,9 @@ fn kept_groups_take_new_plant_looks() {
     let mut sim = Sim::new(v.world, Sky::afternoon());
     sim.step();
     let mut view = Viewer::new().view(&sim.world, &sim.light);
-    // (Offset, and blocks inside the view's box: kept groups neither make
-    // the view a part of a larger world nor widen its depth range, as the
-    // view's own blocks do.)
+    // (Offset, and blocks inside the view's box, so the list and the kept
+    // groups are drawn as the same part of a larger world over the same
+    // depth range.)
     view.at = [1, 1, 0];
     let (mut rows, mut dead) = (vec![Vec::new(); 6], Vec::new());
     for i in 0..6 { for j in 0..6 {
