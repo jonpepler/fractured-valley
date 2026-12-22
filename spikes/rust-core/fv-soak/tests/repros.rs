@@ -91,3 +91,25 @@ fn meta_small_piece_overheats_in_sun() {
 fn wet_wood_above_boiling_freezes_its_gas() {
     play("scene ground 8 8 8 1\nput lo3 lo3 -1 1x1x1 solid:5 150\nstep 4\n");
 }
+
+/// WO25 (bug 4's family): a day's growth skipped straight after a 3 s
+/// flame on grass leaves liquid water at ~990 °C in it, above water's
+/// critical point. At f80ec85.
+#[test]
+fn grow_on_burning_grass_superheats_water() {
+    play("scene ground 8 8 8 1\nheat lo3 lo3 0 500 60\ngrow 1\n");
+}
+
+/// Engine (the flash, bug 3's family): stone put in at 150 °C flashes its
+/// 2 ‰ pore water to 5.3 g of vapour held in 10 ml of pores. At f80ec85.
+#[test]
+fn hot_stone_traps_its_flashed_vapour() {
+    play("scene ground 8 8 8 1\nstep 1\nput hi22 hi9 3 1x1x1 solid:1 150\nstep 1\n");
+}
+
+/// Ruling pending (lead): the engine has no ice, so ground placed at
+/// −20 °C keeps liquid water at −20 °C. At f80ec85.
+#[test]
+fn water_below_freezing_stays_liquid() {
+    play("scene ground 8 8 8 1\nput lo3 lo3 1 1x1x1 solid:3 -20\nstep 1\n");
+}
