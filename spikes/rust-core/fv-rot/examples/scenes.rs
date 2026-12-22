@@ -5,7 +5,7 @@
 //!   cargo run -p fv-rot --example scenes -- --scene carcass
 //!
 //! Scenes (`--scene`):
-//!   carcass  a 4×3×2 carcass of flesh on soil at 20 °C for 60 days; flesh
+//!   carcass  a 4×3×2 carcass of flesh on soil at 20 °C for 30 days, open to blowflies (the larvae stand-in); flesh
 //!            drawn from fresh red to dark brown, then dried tan hide, as its organic
 //!            matter falls, pale bone where its mineral share has risen, and
 //!            the soil stained dark by the purge fluid and mineral N drained
@@ -97,7 +97,7 @@ fn carcass() -> Scene {
     for x in 5..9 { for y in 4..7 { for z in 2..4 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)); cells.push([x, y, z]) } } }
     let sim = Sim::new(w, Sky::NIGHT);
     let g = group(&sim, cells);
-    Scene { sim, title: "carcass", days: 60.0, per_frame: 0.5, groups: vec![g], temps: vec![20], centre: [7, 5, 2], scale: 15 }
+    Scene { sim, title: "carcass", days: 30.0, per_frame: 0.25, groups: vec![g], temps: vec![20], centre: [7, 5, 2], scale: 15 }
 }
 
 fn food() -> Scene {
@@ -225,7 +225,7 @@ fn level(f: f32) -> u8 { ((f.clamp(0.0, 1.0) * (LEVELS - 1) as f32).round() as u
 /// matter short of a full cell, so rot would look burnt); leaf litter and
 /// wood take a colour by how much is left; litter turned to soil is drawn
 /// as dark humus, a full cell; flesh is drawn flat grey for the overlay.
-fn tint(view: &mut View, rot: &Rot) {
+fn tint(view: &mut View, rot: &Rot, world: &World) {
     let litter_base = view.colours.len() as u8;
     for k in 0..LEVELS { view.colours.push(ramp(LITTER_RAMP, k as f32 / (LEVELS - 1) as f32)) }
     let wood_base = view.colours.len() as u8;
@@ -235,6 +235,16 @@ fn tint(view: &mut View, rot: &Rot) {
     let grey = view.colours.len() as u8;
     view.colours.push(REF);
     let (nx, ny) = (view.nx, view.ny);
+    // Every flesh cell is drawn grey for the overlay, including remains rot
+    // no longer tracks (bone and dried hide with no organic matter left),
+    // which would otherwise show the substance's raw palette colour.
+    for (i, c) in view.cells.iter_mut().enumerate() {
+        let at = [i % nx, (i / nx) % ny, i / (nx * ny)];
+        // Drawn solid (a thin remnant would otherwise count as porous and be
+        // drawn as a pale airy block the overlay can't see), and as big as
+        // the solid it still holds, so the remains shrink as they go.
+        if c.kind != fv_core::view::AIR && subs::is_flesh(&world.subs, world.get(at[0], at[1], at[2]).substance) { c.kind = fv_core::view::SOLID; c.substance = grey; c.char = 0 }
+    }
     for (at, p) in &rot.patches {
         let c = &mut view.cells[(at[2] * ny + at[1]) * nx + at[0]];
         if c.kind == fv_core::view::AIR { continue }
@@ -247,7 +257,7 @@ fn tint(view: &mut View, rot: &Rot) {
             Kind::Food => { c.char = 0; c.left = 255 }
             // Flesh is drawn whole (a low "left" reads as ash and smoke to the
             // renderer); the carcass sinks by slumping, cell by cell.
-            Kind::Flesh => { c.substance = grey; c.char = 0; c.left = 255 }
+            Kind::Flesh => { c.kind = fv_core::view::SOLID; c.substance = grey; c.char = 0 }
         }
     }
 }
@@ -552,12 +562,17 @@ fn main() {
         // Light a throwaway copy for a few ticks; the run stays on the slow clock.
         s.sim.sync();
         let mut lit = Sim::new(s.sim.world.clone(), sky);
+        // View only: the copy is lit, not run. Its structure check would
+        // start a thin, half-slumped flesh cell falling as a loose piece,
+        // which the renderer draws away from its cell (a pale block over
+        // the carcass); the run itself settles the carcass by slumping.
+        lit.structure_every = u64::MAX;
         let mut viewer = Viewer::new();
         viewer.blend = 0.25;
         let mut view = None;
         for _ in 0..4 { lit.step(); view = Some(viewer.view_sim(&lit)) }
         let mut view = view.unwrap();
-        tint(&mut view, &rot);
+        tint(&mut view, &rot, &s.sim.world);
         // Mould on leaf litter is the renderer's; on wood and food the overlay draws it.
         let (mut mine, mut theirs) = (std::collections::HashMap::new(), Vec::new());
         for cv in rot.covers(&s.sim) {
@@ -596,7 +611,10 @@ fn main() {
         }
         // With flesh in the scene, a second image with it taken out: what shows through holes.
         let behind = if a.scene == "carcass" {
-            for (at, p) in &rot.patches { if p.kind == Kind::Flesh { let c = &mut view.cells[(at[2] * ny + at[1]) * nx + at[0]]; *c = fv_core::view::ViewCell { light: c.light, ..Default::default() } } }
+            for i in 0..view.cells.len() {
+                let at = [i % nx, (i / nx) % ny, i / (nx * ny)];
+                if subs::is_flesh(&s.sim.world.subs, s.sim.world.get(at[0], at[1], at[2]).substance) { let c = &mut view.cells[i]; *c = fv_core::view::ViewCell { light: c.light, ..Default::default() } }
+            }
             Some(renderer.render(&view, &camera))
         } else { None };
         let ctx = Ctx { sim: &s.sim, rot: &rot, start: &start, view: &view, covers: mine, stain };
