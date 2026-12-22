@@ -37,12 +37,34 @@ pub fn q_of_uj(uj: i64) -> i128 { uj as i128 * Q_PER_UJ }
 /// Joules (for display only) of an amount in q.
 pub fn joules(q: i128) -> f64 { q as f64 * 2e-19 }
 
-/// ⌊√n⌋ for n ≥ 0, exact.
+/// ⌊√n⌋ for n ≥ 0 (0 for n < 0), exact: integer Newton from a seed at or
+/// above the root (a power of two from the bit length), which falls
+/// monotonically to the floor root. No floats.
 pub fn isqrt(n: i128) -> i128 {
     if n <= 0 { return 0 }
-    let mut x = (n as f64).sqrt() as i128;
-    while x * x > n { x -= 1 }
-    while (x + 1) * (x + 1) <= n { x += 1 }
+    if n < 1 << 62 { return isqrt_u64(n as u64) as i128 }
+    let n = n as u128;
+    let bits = 128 - n.leading_zeros();
+    let mut x: u128 = 1 << bits.div_ceil(2);
+    loop {
+        let y = (x + n / x) >> 1;
+        if y >= x { break }
+        x = y;
+    }
+    x as i128
+}
+
+/// ⌊√n⌋ in 64-bit arithmetic (the same method as [`isqrt`]).
+#[inline]
+pub fn isqrt_u64(n: u64) -> u64 {
+    if n == 0 { return 0 }
+    let bits = 64 - n.leading_zeros();
+    let mut x: u64 = 1 << bits.div_ceil(2);
+    loop {
+        let y = (x + n / x) >> 1;
+        if y >= x { break }
+        x = y;
+    }
     x
 }
 

@@ -42,3 +42,97 @@ pub fn clear(w: &World, x: i64, y: i64, z: i64, height: i64) -> bool {
 
 /// The top of a support cell, µm.
 pub fn top_um(z: i64) -> i64 { (z + 1) * CELL }
+
+/// Whether column (x, y) is inside the box. The box's side edges are walls
+/// to a body: nothing walks, falls or is set down out of it.
+pub fn inside_xy(w: &World, x: i64, y: i64) -> bool { x >= 0 && y >= 0 && x < w.nx as i64 && y < w.ny as i64 }
+
+/// Every column a straight move from `a` to `b` (µm, x y) passes through,
+/// in order, starting with `a`'s (an integer grid walk, Amanatides & Woo).
+/// Through a corner exactly, the x neighbour is visited before the
+/// diagonal, so a move never slips between two blocked columns.
+pub fn columns(a: [i64; 2], b: [i64; 2]) -> Vec<[i64; 2]> {
+    let mut c = [a[0].div_euclid(CELL), a[1].div_euclid(CELL)];
+    let end = [b[0].div_euclid(CELL), b[1].div_euclid(CELL)];
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let s = [d[0].signum(), d[1].signum()];
+    let mut out = vec![c];
+    let n = (end[0] - c[0]).abs() + (end[1] - c[1]).abs();
+    for _ in 0..n {
+        // Distance along each axis to the next column boundary, µm (the
+        // move enters the next column there), as a fraction of the move:
+        // num / |d|. Compared by cross-multiplication, exactly.
+        let num = |k: usize| -> i128 {
+            if s[k] > 0 { ((c[k] + 1) * CELL - a[k]) as i128 } else { (a[k] - c[k] * CELL + 1) as i128 }
+        };
+        let step_x = if c[0] == end[0] { false } else if c[1] == end[1] { true } else {
+            num(0) * d[1].unsigned_abs() as i128 <= num(1) * d[0].unsigned_abs() as i128
+        };
+        if step_x { c[0] += s[0] } else { c[1] += s[1] }
+        out.push(c);
+    }
+    out
+}
+
+/// The point where a straight move from `a` to `b` leaves column `col`
+/// for its neighbour `next` (consecutive in [`columns`]), pulled back
+/// inside `col`: where a body stopped at `next`'s edge stands.
+pub fn exit_point(a: [i64; 2], b: [i64; 2], col: [i64; 2], next: [i64; 2]) -> [i64; 2] {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let k = if next[0] != col[0] { 0 } else { 1 };
+    let s = next[k] - col[k];
+    let den: i128 = 1 << 24;
+    let at = |t: i128, i: usize| a[i] + (d[i] as i128 * t / den) as i64;
+    // Not yet past `col` along the axis it leaves by: monotone in t.
+    let before = |t: i128| s * at(t, k).div_euclid(CELL) <= s * col[k];
+    let (mut lo, mut hi) = (0i128, den);
+    if before(hi) { lo = hi } else {
+        while hi - lo > 1 { let m = (lo + hi) / 2; if before(m) { lo = m } else { hi = m } }
+    }
+    let p = [at(lo, 0), at(lo, 1)];
+    [p[0].clamp(col[0] * CELL, col[0] * CELL + CELL - 1), p[1].clamp(col[1] * CELL, col[1] * CELL + CELL - 1)]
+}
+
+/// How far a body can go along a straight move: what [`trace`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trace {
+    /// Where the body ends up (x, y µm): `b`, or the edge of the last
+    /// column it can stand in.
+    pub to: [i64; 2],
+    /// The support cell row under it there.
+    pub z: i64,
+    /// Why it stopped short, if it did.
+    pub stop: Option<Stop>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// A wall (or the box's side), a step too high, or too little head room.
+    Wall,
+    /// A drop deeper than a step down: the body would step off.
+    Edge,
+}
+
+/// Trace a body standing on support row `z0` moving from `a` to `b`
+/// through every column on the way: each must have standing room
+/// (`support` within `up` / `down` rows of the last, and `height` rows
+/// clear above it), else the move stops at the edge of the last good one.
+pub fn trace(w: &World, a: [i64; 2], b: [i64; 2], z0: i64, up: i64, down: i64, height: i64) -> Trace {
+    let cols = columns(a, b);
+    let mut z = z0;
+    for k in 1..cols.len() {
+        let c = cols[k];
+        let stop = if !inside_xy(w, c[0], c[1]) { Some(Stop::Wall) } else {
+            match support(w, c[0], c[1], z, up, down) {
+                Some(s) if clear(w, c[0], c[1], s, height) => { z = s; None }
+                Some(_) => Some(Stop::Wall),
+                None => {
+                    let fz = z + 1;
+                    if solid(w, [c[0], c[1], fz]) || solid(w, [c[0], c[1], fz + 1]) { Some(Stop::Wall) } else { Some(Stop::Edge) }
+                }
+            }
+        };
+        if let Some(s) = stop { return Trace { to: exit_point(a, b, cols[k - 1], c), z, stop: Some(s) } }
+    }
+    Trace { to: b, z, stop: None }
+}

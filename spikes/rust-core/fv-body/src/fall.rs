@@ -35,19 +35,32 @@ pub fn harm(v: i64) -> u32 {
 /// One tick of falling. Returns `Fell` on landing.
 pub fn step(b: &mut Body, w: &World, from_z: i64) -> Option<Outcome> {
     let m = b.mass();
-    // Sideways: into a wall stops the sideways motion (to heat).
-    let nx = [b.pos[0] + b.vel[0], b.pos[1] + b.vel[1]];
-    let c = [nx[0].div_euclid(CELL), nx[1].div_euclid(CELL)];
+    // Sideways: through every column on the way (an integer grid walk);
+    // a wall, or the box's side, stops the sideways motion at its face (to
+    // heat).
+    let here = [b.pos[0], b.pos[1]];
+    let to = [here[0] + b.vel[0], here[1] + b.vel[1]];
     let fz = b.feet_cell()[2];
-    let blocked = (0..b.build.height.min(4)).any(|k| ground::solid(w, [c[0], c[1], fz + k]));
-    if blocked {
-        let before = kinetic(m, b.vel);
-        b.vel[0] = 0;
-        b.vel[1] = 0;
-        b.heat += before - kinetic(m, b.vel);
-    } else {
-        b.pos[0] = nx[0];
-        b.pos[1] = nx[1];
+    let rows = b.build.height.min(4);
+    let cols = ground::columns(here, to);
+    let mut stop = None;
+    for k in 1..cols.len() {
+        let c = cols[k];
+        if !ground::inside_xy(w, c[0], c[1]) || (0..rows).any(|r| ground::solid(w, [c[0], c[1], fz + r])) {
+            stop = Some(ground::exit_point(here, to, cols[k - 1], c));
+            break;
+        }
+    }
+    match stop {
+        Some(p) => {
+            b.pos[0] = p[0];
+            b.pos[1] = p[1];
+            let before = kinetic(m, b.vel);
+            b.vel[0] = 0;
+            b.vel[1] = 0;
+            b.heat += before - kinetic(m, b.vel);
+        }
+        None => { b.pos[0] = to[0]; b.pos[1] = to[1] }
     }
     let v = b.vel[2];
     let dz = v - G / 2;

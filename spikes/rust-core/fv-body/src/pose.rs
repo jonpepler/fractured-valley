@@ -820,7 +820,7 @@ mod tests {
             k
         };
         for m in [Mode::Climb(climbing),
-                  Mode::Eat(crate::eat::Eating { hand: 1, tick: 7, bites: 0, mass: 0, energy: 0 }),
+                  Mode::Eat(crate::eat::Eating { tick: 7, ..crate::eat::Eating::new(1) }),
                   Mode::Joint(j(Role::Hug)), Mode::Joint(j(Role::Carrier)), Mode::Joint(j(Role::Carried))] {
             b.mode = m;
             for t in 0..40 {

@@ -1,0 +1,338 @@
+//! Bodies save and restore exactly: every mode round-trips through bytes,
+//! bad input is refused, and a world checkpointed mid-scene (walking,
+//! climbing, eating, hugging, carrying, falling) and restored with its
+//! bodies steps tick for tick the same as the original.
+
+use fv_body::body::*;
+use fv_body::climb::{Climbing, Grip, Hold, Phase};
+use fv_body::eat::Eating;
+use fv_body::joint::{Joint, Role, Stage};
+use fv_body::save::{decode, encode};
+use fv_body::units::*;
+use fv_body::*;
+use fv_core::cell::Cell;
+use fv_core::rad::Sky;
+use fv_core::scene::{bond_all, natural_bonds};
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::world::World;
+
+const KG: i64 = 1_000_000_000;
+const STORE: i64 = 50_000_000_000;
+/// The climbing wall: x ≥ WALL, y < 6, ground top z 4 to TOP, a ledge
+/// every 6 rows.
+const WALL: usize = 18;
+const TOP: usize = 34;
+const FOOD: [usize; 3] = [10, 10, 4];
+
+/// Stone ground; a rough stone wall at one end; a piece of wood to eat.
+fn scene() -> World {
+    let (nx, ny, nz) = (24, 16, 53);
+    let mut w = World::new(nx, ny, nz, 7, celsius(15));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+    for z in 0..4 { for y in 0..ny { for x in 0..nx { w.set(x, y, z, stone) } } }
+    for z in 4..TOP { for y in 0..6 { for x in WALL..nx { w.set(x, y, z, stone) } } }
+    for z in (10..TOP - 4).step_by(6) { for y in 0..6 { w.set(WALL - 1, y, z, stone) } }
+    w.set(FOOD[0], FOOD[1], FOOD[2], Cell::solid_of(WOOD, 100, 120, celsius(15), &subs));
+    bond_all(&mut w, natural_bonds);
+    w
+}
+
+fn um(x10: i64) -> i64 { x10 * CELL / 10 + 5_000 }
+
+// Body ids.
+const WALKER: u64 = 1;
+const HUG_A: u64 = 2;
+const HUG_B: u64 = 3;
+const CLIMBER: u64 = 4;
+const EATER: u64 = 5;
+const CARRIER: u64 = 6;
+const CARRIED: u64 = 7;
+const FALLER: u64 = 8;
+
+fn walk_goal(back: bool) -> [i64; 2] { [if back { um(25) } else { um(160) }, um(75)] }
+const CARRY_GOAL: [i64; 2] = [215 * CELL / 10, 13 * CELL + 50_000];
+
+fn bodies() -> Bodies {
+    let mut b = Bodies::default();
+    let p = |id, frame, pos| Body::new(id, Build::PERSON, frame, pos, STORE);
+    b.add(p(WALKER, 70 * KG, [um(20), um(75), 4 * CELL]));
+    b.add(p(HUG_A, 70 * KG, [um(30), um(40), 4 * CELL]));
+    b.add(p(HUG_B, 60 * KG, [um(34), um(40), 4 * CELL]));
+    b.add(p(CLIMBER, 70 * KG, [WALL as i64 * CELL - 250_000, 3 * CELL, 4 * CELL]));
+    b.add(p(EATER, 70 * KG, [9 * CELL + 50_000, 10 * CELL + 50_000, 4 * CELL]));
+    b.add(p(CARRIER, 70 * KG, [55 * CELL / 10, 13 * CELL + 50_000, 4 * CELL]));
+    b.add(p(CARRIED, 60 * KG, [60 * CELL / 10, 13 * CELL + 50_000, 4 * CELL]));
+    let mut f = p(FALLER, 65 * KG, [um(120), um(20), 20 * CELL]);
+    f.mode = Mode::Fall { from_z: f.pos[2] };
+    b.add(f);
+    b
+}
+
+/// What the scene asks of its bodies: by tick, and in answer to last
+/// tick's outcomes. Deterministic, so a restored copy gets the same calls.
+fn drive(tick: u64, sim: &mut Sim, b: &mut Bodies, last: &[(u64, Outcome)]) {
+    let walk = |b: &mut Bodies, sim: &mut Sim, back| { b.act(WALKER, Act::WalkTo { goal: walk_goal(back), speed: mm_s(1_400) }, sim); };
+    match tick {
+        0 => walk(b, sim, false),
+        1 => { b.act(CLIMBER, Act::ClimbTo { goal: [(WALL as i64 + 2) * CELL + 50_000, 3 * CELL, TOP as i64 * CELL] }, sim); }
+        2 => { assert_eq!(b.act(CARRIER, Act::Carry { partner: CARRIED }, sim), None) }
+        3 => { assert_eq!(b.act(HUG_A, Act::Hug { partner: HUG_B }, sim), None) }
+        5 => {
+            assert!(matches!(b.act(EATER, Act::Take { cell: FOOD.map(|v| v as i64), hand: 0 }, sim), Some(Outcome::Took { .. })));
+            assert_eq!(b.act(EATER, Act::Eat { hand: 0 }, sim), None);
+        }
+        _ => {}
+    }
+    for (id, o) in last {
+        match (*id, o) {
+            (WALKER, Outcome::Arrived) => { let back = b.list[0].pos[0] > um(100); walk(b, sim, back) }
+            (HUG_A, Outcome::Hugged) => { b.act(HUG_A, Act::Hug { partner: HUG_B }, sim); }
+            (CARRIER, Outcome::Lifted { .. }) => { b.act(CARRIER, Act::WalkTo { goal: CARRY_GOAL, speed: mm_s(1_400) }, sim); }
+            (CARRIER, Outcome::Arrived) => { b.act(CARRIER, Act::Stand, sim); }
+            _ => {}
+        }
+    }
+}
+
+fn check(sim: &Sim, bodies: &Bodies, tick: u64, who: &str) {
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "{who}: world books at tick {tick}");
+    assert!(sim.first_impossible().is_none(), "{who}: impossible at tick {tick}");
+    for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "{who}: body {} books at tick {tick}", b.id) }
+}
+
+fn same(a: &Bodies, b: &Bodies) -> bool { a.list == b.list && a.loads == b.loads && a.pending == b.pending }
+
+/// The modes seen so far, by name.
+#[derive(Default, Debug)]
+struct Seen { stand: bool, walk: bool, fall: bool, lie: bool, climb_move: bool, climb_idle: bool, eat_mid: bool, hug: bool, carrier: bool, carried: bool, held: bool, carry_hold: bool }
+impl Seen {
+    fn note(&mut self, bs: &Bodies) {
+        for b in &bs.list {
+            match &b.mode {
+                Mode::Stand => self.stand = true,
+                Mode::Walk { .. } => self.walk = true,
+                Mode::Fall { .. } => self.fall = true,
+                Mode::Lie { .. } => self.lie = true,
+                Mode::Climb(c) => match c.phase { Phase::Move { .. } => self.climb_move = true, Phase::Idle { .. } => self.climb_idle = true, _ => {} },
+                Mode::Eat(e) => if e.bites > 0 && e.tick > 0 { self.eat_mid = true },
+                Mode::Joint(j) => match j.role { Role::Hug => self.hug = true, Role::Carrier => self.carrier = true, Role::Carried => self.carried = true },
+            }
+            if b.hands.iter().any(|h| h.is_some()) { self.held = true }
+        }
+    }
+    /// Right now: climbing mid-move, eating mid-bite, carrying (held up),
+    /// walking.
+    fn busy(bs: &Bodies) -> bool {
+        let m = |id: u64| &bs.list.iter().find(|b| b.id == id).unwrap().mode;
+        matches!(m(CLIMBER), Mode::Climb(Climbing { phase: Phase::Move { .. }, .. }))
+            && matches!(m(EATER), Mode::Eat(e) if e.bites > 0 && e.tick > 0)
+            && matches!(m(CARRIER), Mode::Joint(j) if j.stage == Stage::Hold && j.goal.is_some())
+            && matches!(m(WALKER), Mode::Walk { .. })
+    }
+}
+
+/// (a) Every tick of the scene, the bodies round-trip through bytes
+/// exactly; by the end every mode has been through.
+#[test]
+fn every_mode_round_trips_exactly() {
+    let mut sim = Sim::new(scene(), Sky::NIGHT);
+    let mut bodies = bodies();
+    let mut seen = Seen::default();
+    let mut last = Vec::new();
+    let mut max_bytes = (0, 0);
+    for tick in 0..260u64 {
+        sim.step();
+        drive(tick, &mut sim, &mut bodies, &last);
+        // After the acts, before the step: mid-tick state round-trips too.
+        let bytes = encode(&bodies);
+        assert!(same(&decode(&bytes).unwrap(), &bodies), "tick {tick} after acts");
+        last = bodies.step(&mut sim);
+        let bytes = encode(&bodies);
+        let back = decode(&bytes).unwrap();
+        assert!(same(&back, &bodies), "tick {tick}");
+        assert_eq!(encode(&back), bytes, "re-encodes to the same bytes, tick {tick}");
+        if bytes.len() > max_bytes.0 { max_bytes = (bytes.len(), tick) }
+        seen.note(&bodies);
+        check(&sim, &bodies, tick, "scene");
+    }
+    eprintln!("seen {seen:?}; largest save {} bytes (8 bodies) at tick {}", max_bytes.0, max_bytes.1);
+    let Seen { stand, walk, fall, lie, climb_move, climb_idle, eat_mid, hug, carrier, carried, held, carry_hold: _ } = seen;
+    assert!(stand && walk && fall && lie && climb_move && climb_idle && eat_mid && hug && carrier && carried && held, "{seen:?}");
+}
+
+/// Sizes per body, by mode (for the report).
+#[test]
+fn bytes_per_body() {
+    let one = |b: Body| { let mut bs = Bodies::default(); bs.add(b); encode(&bs).len() - 4 - 4 - 4 - 4 };
+    let base = Body::new(1, Build::PERSON, 70 * KG, [0, 0, 4 * CELL], STORE);
+    let with = |m: Mode| { let mut b = base.clone(); b.mode = m; b };
+    let mut climb = climbing();
+    let mut full = base.clone();
+    full.feet = [Some(Plant { cell: [1, 2, 3], at: [4, 5, 6] }); 2];
+    full.hands = [Some(Held { substance: 3, solid: [1, 2, 3], water: 4, energy: 5 }); 2];
+    eprintln!("stand, no feet: {}", one(base.clone()));
+    eprintln!("stand, both feet and both hands full: {}", one(full));
+    eprintln!("walk: {}", one(with(Mode::Walk { goal: [1, 2], speed: 3 })));
+    eprintln!("eat: {}", one(with(Mode::Eat(Eating { hand: 1, tick: 2, bites: 3, mass: 4, energy: 5, mouth_mass: 6, mouth: -7, chew: 8 }))));
+    eprintln!("joint: {}", one(with(Mode::Joint(joint()))));
+    eprintln!("climb (4 holds, moving, 1 broken + 1 tabu): {}", one(with(Mode::Climb(climb.clone()))));
+    climb.broken.clear();
+    climb.tabu.clear();
+    eprintln!("climb (4 holds, moving, no lists): {}", one(with(Mode::Climb(climb))));
+}
+
+fn hold(k: i64) -> Hold { Hold { cell: [k, k + 1, k + 2], face: (k % 6) as u8, at: [k * 7, -k, i64::MAX - k], desc: (k * 37) as u8 } }
+
+fn climbing() -> Climbing {
+    Climbing {
+        goal: [1, -2, 3], into: [1000, 0],
+        limbs: [Some(hold(1)), Some(hold(2)), None, Some(hold(4))],
+        phase: Phase::Move { limb: 2, from: Some(hold(3)), to: hold(5), t: 7, start: [8, 9, 10], mid: [11, 12], z1: 13 },
+        grip: [Grip { ma: 1 << 40, mf: -3 }, Grip { ma: 5, mf: 6 }],
+        load: [1, 2, 3, i64::MIN], hand_force: [9, 10], floor_z: 40_000, stuck: true,
+        broken: vec![([1, 2, 3], 4)], rem_up: i128::MAX, rem_down: -7, best_z: 99, tabu: vec![([5, 6, 7], 1)],
+    }
+}
+
+fn joint() -> Joint {
+    Joint { partner: 7, start: 1234, role: Role::Carried, anchor: [1, 2, 3], t: 4, stage: Stage::Lower, goal: Some([5, 6]), speed: 7, rise: 8 }
+}
+
+/// Every variant and option, including ones the scene doesn't reach
+/// (a mantle, a lowering carry, extreme values), round-trips exactly.
+#[test]
+fn every_variant_round_trips_exactly() {
+    let base = Body::new(9, Build { height: 1, leg: 2, arm: 3, step_up: 4, step_down: 5 }, 70 * KG, [-1, -2, -3], STORE);
+    let mut modes = vec![
+        Mode::Stand, Mode::Walk { goal: [-5, 6], speed: 7 }, Mode::Fall { from_z: -8 }, Mode::Lie { ticks: u32::MAX },
+        Mode::Eat(Eating { hand: 1, tick: 9, bites: 10, mass: 11, energy: 12, mouth_mass: i64::MAX, mouth: i128::MIN, chew: u32::MAX }),
+    ];
+    let c = climbing();
+    for phase in [Phase::Idle { wait: 3 }, c.phase.clone(), Phase::Move { limb: 0, from: None, to: hold(6), t: 0, start: [0; 3], mid: [0; 2], z1: 0 },
+                  Phase::Mantle { t: 5, start: [1, 2, 3], end: [4, 5, 6] }] {
+        modes.push(Mode::Climb(Climbing { phase, ..c.clone() }));
+    }
+    for role in [Role::Hug, Role::Carrier, Role::Carried] {
+        for stage in [Stage::Lift, Stage::Hold, Stage::Lower] {
+            for goal in [None, Some([-1, i64::MIN])] { modes.push(Mode::Joint(Joint { role, stage, goal, ..joint() })) }
+        }
+    }
+    let mut bs = Bodies::default();
+    for (k, m) in modes.into_iter().enumerate() {
+        let mut b = base.clone();
+        b.id = 100 + k as u64;
+        b.mode = m;
+        b.swing = k % 2;
+        b.feet = [None, Some(Plant { cell: [k as i64, -1, 2], at: [3, 4, 5] })];
+        b.hands = [Some(Held { substance: k as u8, solid: [1, 2, 3], water: 4, energy: -(k as i128) }), None];
+        b.harm = k as u32;
+        b.heat = i128::MIN + k as i128;
+        bs.add(b);
+    }
+    bs.loads = vec![([1, 2, 3], 4), ([-5, 6, 7], i64::MAX)];
+    bs.pending = vec![
+        (1, Outcome::Arrived), (2, Outcome::Stopped), (3, Outcome::Interrupted), (4, Outcome::Exhausted), (5, Outcome::SetDown),
+        (6, Outcome::Blocked), (7, Outcome::Slipped { caught: true }), (8, Outcome::Slipped { caught: false }),
+        (9, Outcome::Fell { drop: -1, speed: i64::MAX, harm: u32::MAX }), (10, Outcome::Up), (11, Outcome::Climbed), (12, Outcome::Hugged),
+        (13, Outcome::Ate { mass: i64::MIN, energy: 5 }), (14, Outcome::Took { mass: 6 }), (15, Outcome::Lifted { mass: 7 }), (u64::MAX, Outcome::Refused),
+    ];
+    let bytes = encode(&bs);
+    let back = decode(&bytes).unwrap();
+    assert!(same(&back, &bs));
+    assert_eq!(encode(&back), bytes);
+    // Empty.
+    assert!(same(&decode(&encode(&Bodies::default())).unwrap(), &Bodies::default()));
+}
+
+/// Anything else is refused cleanly, never a panic.
+#[test]
+fn bad_input_is_refused() {
+    let mut bs = Bodies::default();
+    let mut b = Body::new(1, Build::PERSON, 70 * KG, [0, 0, 0], STORE);
+    b.mode = Mode::Climb(climbing());
+    bs.add(b);
+    let mut b = Body::new(2, Build::PERSON, 70 * KG, [0, 0, 0], STORE);
+    b.mode = Mode::Eat(Eating { hand: 1, tick: 2, bites: 3, mass: 4, energy: 5, mouth_mass: 6, mouth: -7, chew: 8 });
+    bs.add(b);
+    bs.loads = vec![([1, 2, 3], 4)];
+    bs.pending = vec![(2, Outcome::Interrupted), (2, Outcome::Ate { mass: 4, energy: 5 })];
+    let bytes = encode(&bs);
+    assert_eq!(&bytes[..4], b"FVB1");
+    // Every truncation.
+    for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
+    // A trailing byte.
+    let mut long = bytes.clone();
+    long.push(0);
+    assert!(decode(&long).unwrap_err().contains("trailing"));
+    // A future version, and not a save at all.
+    let mut v2 = bytes.clone();
+    v2[3] = b'2';
+    assert!(decode(&v2).unwrap_err().contains("unknown version"));
+    assert!(decode(b"FVR8....").is_err());
+    // Every single byte flipped: refused or decoded, never a panic; and a
+    // decoded result always re-encodes to exactly those bytes.
+    for i in 0..bytes.len() {
+        let mut x = bytes.clone();
+        x[i] ^= 0xff;
+        if let Ok(d) = decode(&x) { assert_eq!(encode(&d), x, "byte {i}") }
+    }
+    // A bad mode tag; an eating hand out of range.
+    let mode_at = 4 + 4 + 8 + 5 * 8 + 8 + 3 * 8 * 2 + 2 * 8;
+    let mut x = bytes.clone();
+    assert_eq!(x[mode_at], 4, "the first body's mode tag (climb)");
+    x[mode_at] = 7;
+    assert!(decode(&x).unwrap_err().contains("bad mode tag"));
+}
+
+/// (b) The engine's test: mid-scene, checkpoint the world (fv-core) and the
+/// bodies (this module); restore both into a second sim; step both on and
+/// they stay the same to the bit, tick for tick, books exact.
+#[test]
+fn a_world_and_its_bodies_restored_from_a_checkpoint_step_the_same() {
+    let mut sim = Sim::new(scene(), Sky::NIGHT);
+    let mut bodies = bodies();
+    let mut last = Vec::new();
+    let mut tick = 0u64;
+    // Run until the climber is mid-move, the eater mid-bite, the carrier
+    // walking with its load and the walker walking, all at once.
+    loop {
+        sim.step();
+        drive(tick, &mut sim, &mut bodies, &last);
+        last = bodies.step(&mut sim);
+        check(&sim, &bodies, tick, "original");
+        tick += 1;
+        if Seen::busy(&bodies) && tick > 25 { break }
+        assert!(tick < 400, "never all busy at once");
+    }
+    let n = tick;
+    let world = fv_core::checkpoint::export(&sim);
+    let saved = encode(&bodies);
+    let mut copy = fv_core::checkpoint::import(&world);
+    let mut cbodies = decode(&saved).unwrap();
+    let mut clast = last.clone();
+    assert_eq!(copy.hash(), sim.hash(), "the same world at the save");
+    assert_eq!(encode(&cbodies), saved);
+    check(&copy, &cbodies, n, "copy");
+    eprintln!("saved at tick {n}: world {} bytes, bodies {} bytes ({} bodies)", world.len(), saved.len(), bodies.list.len());
+    let mut seen = Seen::default();
+    for t in n..n + 160 {
+        sim.step();
+        drive(t, &mut sim, &mut bodies, &last);
+        last = bodies.step(&mut sim);
+        copy.step();
+        drive(t, &mut copy, &mut cbodies, &clast);
+        clast = cbodies.step(&mut copy);
+        assert_eq!(clast, last, "outcomes at tick {t}");
+        assert_eq!(copy.hash(), sim.hash(), "world hash at tick {t}");
+        assert_eq!(encode(&cbodies), encode(&bodies), "bodies at tick {t}");
+        check(&sim, &bodies, t, "original");
+        check(&copy, &cbodies, t, "copy");
+        seen.note(&bodies);
+        if matches!(&bodies.list[CARRIER as usize - 1].mode, Mode::Joint(j) if j.stage == Stage::Hold) { seen.carry_hold = true }
+    }
+    eprintln!("after the save: {seen:?}");
+    assert!(seen.walk && seen.climb_move && seen.eat_mid && seen.carrier && seen.carried, "{seen:?}");
+}

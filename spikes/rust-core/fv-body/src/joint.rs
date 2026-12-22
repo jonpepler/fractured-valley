@@ -158,7 +158,9 @@ pub fn hug(list: &mut [Body], id: u64, partner: u64, tick: u64) -> Option<Outcom
 }
 
 /// `id` picks `partner` up (both on the ground and still; the partner may
-/// be lying). The carrier gets `Took { mass }` when the lift is done.
+/// be lying). The carrier gets `Lifted { mass }` when the lift is done, and
+/// `SetDown` when it has set the load down again (`Act::Stand`). Refused
+/// if the carrier's store can't pay for the lift.
 pub fn carry(list: &mut [Body], id: u64, partner: u64, tick: u64) -> Option<Outcome> {
     let (Some(i), Some(j)) = (index(list, id), index(list, partner)) else { return Some(Outcome::Refused) };
     if i == j { return Some(Outcome::Refused) }
@@ -167,6 +169,10 @@ pub fn carry(list: &mut [Body], id: u64, partner: u64, tick: u64) -> Option<Outc
     let ok_b = matches!(b.mode, Mode::Stand | Mode::Lie { .. }) && b.vel == [0; 3];
     if a.mode != Mode::Stand || a.vel != [0; 3] || !ok_b || d > CARRY_REACH || dz > LEVEL
         || b.mass() as i128 * 1000 > a.mass() as i128 * CARRY_MAX_PERMILLE as i128 { return Some(Outcome::Refused) }
+    // The whole lift, paid ahead: to the carrier's level, then up over the
+    // shoulder at 25 %.
+    let need = potential(b.mass(), (a.pos[2] - b.pos[2]).max(0)) + 4 * potential(b.mass(), CARRY_RISE);
+    if a.store < need { return Some(Outcome::Refused) }
     // The carried body comes over to the carrier's shoulder (horizontal
     // moves of a still body cost nothing in these books) and to its level.
     b.pos[0] = a.pos[0];
@@ -183,17 +189,28 @@ pub fn carry(list: &mut [Body], id: u64, partner: u64, tick: u64) -> Option<Outc
 
 /// An act asked of a body already in a joint act. A carrier holding its
 /// load can walk (`WalkTo`, at most [`CARRY_SPEED`]) or set it down
-/// (`Stand`); everything else is refused until the act ends.
-pub fn act(list: &mut [Body], id: u64, act: &crate::Act) -> Option<Outcome> {
+/// (`Stand`: `SetDown` when done); everything else is refused until the act
+/// ends. A carry walk replaced by another act ends `Interrupted` (queued in
+/// `pending`).
+pub fn act(list: &mut [Body], id: u64, act: &crate::Act, w: &World, pending: &mut Vec<(u64, Outcome)>) -> Option<Outcome> {
     let Some(i) = index(list, id) else { return Some(Outcome::Refused) };
     let Mode::Joint(mut j) = list[i].mode.clone() else { return Some(Outcome::Refused) };
     if j.role != Role::Carrier || j.stage != Stage::Hold { return Some(Outcome::Refused) }
     match *act {
-        crate::Act::WalkTo { goal, speed } => { j.goal = Some(goal); j.speed = speed.clamp(1, CARRY_SPEED); list[i].mode = Mode::Joint(j); None }
+        crate::Act::WalkTo { goal, speed } => {
+            if speed <= 0 { return Some(Outcome::Refused) }
+            if j.goal.is_some() { pending.push((id, Outcome::Interrupted)) }
+            j.goal = Some(goal);
+            j.speed = speed.min(CARRY_SPEED);
+            list[i].mode = Mode::Joint(j);
+            None
+        }
         crate::Act::Stand => {
             let Some(k) = index(list, j.partner) else { return Some(Outcome::Refused) };
+            if j.goal.is_some() { pending.push((id, Outcome::Interrupted)) }
             let (a, b) = pair(list, i, k);
             move_both(a, b, [0; 3]);
+            walk::stand_feet(a, w);
             j.goal = None;
             j.stage = Stage::Lower;
             j.t = 0;
@@ -235,30 +252,55 @@ pub fn borne(list: &[Body], b: &Body) -> i64 {
 /// Whether a body is being carried (its weight is on its carrier's feet).
 pub fn carried(b: &Body) -> bool { matches!(&b.mode, Mode::Joint(j) if j.role == Role::Carried) }
 
+/// A body whose footing has gone falls (its joint act ends).
+fn drop(b: &mut Body) {
+    b.feet = [None, None];
+    b.mode = Mode::Fall { from_z: b.pos[2] };
+}
+
 /// One tick of every joint act, in body-id order (each pair is driven by
 /// its hugger or carrier). Returns outcomes as (body id, outcome).
+///
+/// Every tick each body on its feet is checked for support: a hugger whose
+/// ground goes falls (its partner is let go: `Interrupted`); a carrier
+/// whose ground goes falls with its load, both let go.
 pub fn step_all(list: &mut [Body], w: &World) -> Vec<(u64, Outcome)> {
     let mut out = Vec::new();
     for i in 0..list.len() {
         let Mode::Joint(j) = list[i].mode.clone() else { continue };
+        let id = list[i].id;
         match j.role {
             Role::Hug => {
                 let b = &mut list[i];
+                if !crate::supported(b, w) { drop(b); continue }
+                // The partner still hugs it (or let go this tick at the hug's end).
+                let held = index(list, j.partner).is_some_and(|k| match &list[k].mode {
+                    Mode::Joint(p) => p.role == Role::Hug && p.partner == id,
+                    Mode::Stand => j.t + 1 >= HUG_TICKS,
+                    _ => false,
+                });
+                let b = &mut list[i];
+                if !held { b.set_velocity_muscle([0; 3]); b.mode = Mode::Stand; out.push((id, Outcome::Interrupted)); continue }
                 if b.store >= HUG_Q { b.burn(HUG_Q) }
                 let mut j = j;
                 j.t += 1;
                 if j.t >= HUG_TICKS { b.mode = Mode::Stand; out.push((b.id, Outcome::Hugged)) } else { b.mode = Mode::Joint(j) }
             }
             Role::Carrier => {
-                let Some(k) = index(list, j.partner) else { list[i].mode = Mode::Stand; continue };
+                let Some(k) = index(list, j.partner) else { walk::stop(&mut list[i], w); continue };
                 let (a, b) = pair(list, i, k);
+                if !crate::supported(a, w) { drop(a); drop(b); continue }
                 carrier_step(a, b, j, w, &mut out);
             }
             Role::Carried => {
                 // Driven by its carrier; if that carrier has let go (gone,
-                // or no longer carrying it), it stands where it is.
-                let held = index(list, j.partner).is_some_and(|k| matches!(&list[k].mode, Mode::Joint(c) if c.role == Role::Carrier && c.partner == list[i].id));
-                if !held { let b = &mut list[i]; b.mode = Mode::Stand; walk::stand_feet(b, w) }
+                // or no longer carrying it), it stands where it is if
+                // there's ground under it, else falls.
+                let held = index(list, j.partner).is_some_and(|k| matches!(&list[k].mode, Mode::Joint(c) if c.role == Role::Carrier && c.partner == id));
+                if !held {
+                    let b = &mut list[i];
+                    if ground::solid(w, { let c = b.feet_cell(); [c[0], c[1], c[2] - 1] }) { walk::stop(b, w) } else { drop(b) }
+                }
             }
         }
     }
@@ -269,30 +311,48 @@ fn carrier_step(a: &mut Body, b: &mut Body, mut j: Joint, w: &World, out: &mut V
     let step = CARRY_RISE / LIFT_TICKS;
     match j.stage {
         Stage::Lift => {
-            raise(a, b, step);
-            // Muscles at 25 %: three times the lift's work again as heat.
-            a.burn(3 * potential(b.mass(), step));
-            j.rise += step;
-            j.t += 1;
-            if j.rise >= CARRY_RISE { j.stage = Stage::Hold; j.t = 0; out.push((a.id, Outcome::Lifted { mass: b.mass() })) }
+            if a.store < 4 * potential(b.mass(), step) {
+                // Too tired to go on lifting: set it back down.
+                j.stage = Stage::Lower;
+                j.t = 0;
+                out.push((a.id, Outcome::Exhausted));
+            } else {
+                raise(a, b, step);
+                // Muscles at 25 %: three times the lift's work again as heat.
+                a.burn(3 * potential(b.mass(), step));
+                j.rise += step;
+                j.t += 1;
+                if j.rise >= CARRY_RISE { j.stage = Stage::Hold; j.t = 0; out.push((a.id, Outcome::Lifted { mass: b.mass() })) }
+            }
         }
         Stage::Lower => {
             let dz = step.min(j.rise);
             raise(a, b, -dz);
-            // Lowering under control costs |ΔPE| ÷ 1.2 (R9, Minetti).
-            a.burn(potential(b.mass(), dz) * 5 / 6);
+            // Lowering under control costs |ΔPE| ÷ 1.2 (R9, Minetti), as far
+            // as the store goes.
+            a.burn((potential(b.mass(), dz) * 5 / 6).min(a.store.max(0)));
             j.rise -= dz;
             j.t += 1;
             if j.rise == 0 {
                 set_down(a, b, w);
                 a.mode = Mode::Stand;
+                out.push((a.id, Outcome::SetDown));
                 out.push((b.id, Outcome::Up));
                 return;
             }
         }
         Stage::Hold => {
             if let Some(goal) = j.goal {
-                if let Some(o) = carry_walk(a, b, &mut j, w, goal) { out.push((a.id, o)) }
+                let snap = (a.clone(), b.clone(), j.clone());
+                let o = carry_walk(a, b, &mut j, w, goal);
+                if a.store < 0 {
+                    // The tick the store can't pay for doesn't happen: stop.
+                    (*a, *b, j) = snap;
+                    move_both(a, b, [0; 3]);
+                    walk::stand_feet(a, w);
+                    j.goal = None;
+                    out.push((a.id, Outcome::Exhausted));
+                } else if let Some(o) = o { out.push((a.id, o)) }
             }
         }
     }
@@ -302,84 +362,69 @@ fn carrier_step(a: &mut Body, b: &mut Body, mut j: Joint, w: &World, out: &mut V
 }
 
 /// Put the carried body on its feet just in front of the carrier if there
-/// is level standing room there, else where the carrier stands.
+/// is level standing room there and on the way to it, else where the
+/// carrier stands.
 fn set_down(a: &Body, b: &mut Body, w: &World) {
+    let here = [a.pos[0], a.pos[1]];
     let ahead = [a.pos[0] + a.facing[0] * 400, a.pos[1] + a.facing[1] * 400];
-    let col = [ahead[0].div_euclid(CELL), ahead[1].div_euclid(CELL)];
     let z = a.feet_cell()[2] - 1;
-    if ground::support(w, col[0], col[1], z, 0, 0) == Some(z) && ground::clear(w, col[0], col[1], z, b.build.height) {
-        b.pos[0] = ahead[0];
-        b.pos[1] = ahead[1];
-    } else {
-        b.pos[0] = a.pos[0];
-        b.pos[1] = a.pos[1];
-    }
+    let t = ground::trace(w, here, ahead, z, 0, 0, b.build.height);
+    let to = if t.stop.is_none() && t.z == z { ahead } else { here };
+    b.pos[0] = to[0];
+    b.pos[1] = to[1];
     b.facing = [-a.facing[0], -a.facing[1]];
     b.mode = Mode::Stand;
     walk::stand_feet(b, w);
 }
 
 /// One tick of walking with a body on the shoulders: walk.rs's step, for
-/// two. Never walks off an edge (a carrier stops: `Blocked`).
+/// two, through every column on the way. Never walks off an edge (a
+/// carrier stops: `Blocked`).
 fn carry_walk(a: &mut Body, b: &mut Body, j: &mut Joint, w: &World, goal: [i64; 2]) -> Option<Outcome> {
     let here = [a.pos[0], a.pos[1]];
-    let (dir, dist) = walk::toward(here, goal, 1000);
     let speed = j.speed;
-    let stop = |a: &mut Body, b: &mut Body, j: &mut Joint| { move_both(a, b, [0; 3]); walk::stand_feet(a, w); j.goal = None };
-    if dist <= speed.max(1) {
-        let support = ground::support(w, goal[0].div_euclid(CELL), goal[1].div_euclid(CELL), a.feet_cell()[2] - 1, a.build.step_up, a.build.step_down);
-        if let Some(z) = support {
-            let dz = ground::top_um(z) - a.pos[2];
-            a.pos[0] = goal[0];
-            a.pos[1] = goal[1];
-            b.pos[0] = goal[0];
-            b.pos[1] = goal[1];
-            if dz != 0 { a.lift(dz); raise(a, b, dz) }
-        }
-        stop(a, b, j);
-        return Some(Outcome::Arrived);
-    }
+    let (v, dir, _, arrive) = walk::velocity(here, goal, speed);
     if dir != [0, 0] { a.facing = dir; b.facing = dir }
-    let v = [dir[0] * speed / 1000, dir[1] * speed / 1000];
     let next = [here[0] + v[0], here[1] + v[1]];
-    let col = [next[0].div_euclid(CELL), next[1].div_euclid(CELL)];
-    let feet_z = a.feet_cell()[2];
-    match ground::support(w, col[0], col[1], feet_z - 1, a.build.step_up, a.build.step_down) {
-        Some(z) if ground::clear(w, col[0], col[1], z, a.build.height + CARRY_HEADROOM) => {
-            move_both(a, b, [v[0], v[1], 0]);
-            let dz = ground::top_um(z) - a.pos[2];
-            let d = isqrt(v[0] as i128 * v[0] as i128 + v[1] as i128 * v[1] as i128) as i64;
-            let grade = if d > 0 { (dz as i128 * 1000 / d as i128) as i64 } else { 0 };
-            // Net cost of walking (Minetti) for the carrier's own mass,
-            // times the LCDA load factor for the load ÷ body mass.
-            let (wa, wb) = (a.mass(), b.mass());
-            let lf = load_factor_q12((wb as i128 * 1000 / wa as i128) as i64);
-            let met = (walk::minetti_walk(grade).max(0) as i128) * wa as i128 * d as i128 * 5 * lf as i128 / 4096;
-            let up = potential(wa + wb, dz);
-            let met = met.max(up);
-            a.pos[0] = next[0];
-            a.pos[1] = next[1];
-            b.pos[0] = next[0];
-            b.pos[1] = next[1];
-            a.lift(dz);
-            raise(a, b, dz);
-            a.burn((met - up.max(0)).max(0));
-            // Gait: as walk.rs, a stride a tenth shorter under load
-            // (prior-art §9).
-            let half = walk::stride(speed, a.build.leg) * 9 / 20;
-            a.phase += d;
-            if a.phase >= half || a.feet.iter().any(|f| f.is_none()) {
-                a.phase %= half.max(1);
-                let side = [-a.facing[1], a.facing[0]];
-                let s = if a.swing == 0 { 1 } else { -1 };
-                let at = [next[0] + dir[0] * half / 2000 + side[0] * s * 100, next[1] + dir[1] * half / 2000 + side[1] * s * 100];
-                let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
-                let fz = ground::support(w, c[0], c[1], z, 2, 2).unwrap_or(z);
-                a.feet[a.swing] = Some(Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
-                a.swing ^= 1;
-            }
-            None
-        }
-        _ => { stop(a, b, j); Some(Outcome::Blocked) }
+    let t = ground::trace(w, here, next, a.feet_cell()[2] - 1, a.build.step_up, a.build.step_down, a.build.height + CARRY_HEADROOM);
+    move_both(a, b, [v[0], v[1], 0]);
+    let to = t.to;
+    let z = t.z;
+    let d = [to[0] - here[0], to[1] - here[1]];
+    let d = isqrt(d[0] as i128 * d[0] as i128 + d[1] as i128 * d[1] as i128) as i64;
+    let dz = ground::top_um(z) - a.pos[2];
+    let grade = if d > 0 { (dz as i128 * 1000 / d as i128) as i64 } else { 0 };
+    // Net cost of walking (Minetti) for the carrier's own mass, times the
+    // LCDA load factor for the load ÷ body mass.
+    let (wa, wb) = (a.mass(), b.mass());
+    let lf = load_factor_q12((wb as i128 * 1000 / wa as i128) as i64);
+    let met = (walk::minetti_walk(grade).max(0) as i128) * wa as i128 * d as i128 * 5 * lf as i128 / 4096;
+    let up = potential(wa + wb, dz);
+    let met = met.max(up);
+    a.pos[0] = to[0];
+    a.pos[1] = to[1];
+    b.pos[0] = to[0];
+    b.pos[1] = to[1];
+    a.lift(dz);
+    raise(a, b, dz);
+    a.burn((met - up.max(0)).max(0));
+    // Gait: as walk.rs, a stride a tenth shorter under load (prior-art §9).
+    let half = walk::stride(speed, a.build.leg) * 9 / 20;
+    a.phase += d;
+    if a.phase >= half || a.feet.iter().any(|f| f.is_none()) {
+        a.phase %= half.max(1);
+        let side = [-a.facing[1], a.facing[0]];
+        let s = if a.swing == 0 { 1 } else { -1 };
+        let at = [to[0] + a.facing[0] * half / 2000 + side[0] * s * 100, to[1] + a.facing[1] * half / 2000 + side[1] * s * 100];
+        let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
+        a.feet[a.swing] = ground::support(w, c[0], c[1], z, 2, 2).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
+        a.swing ^= 1;
     }
+    if t.stop.is_some() || arrive {
+        move_both(a, b, [0; 3]);
+        walk::stand_feet(a, w);
+        j.goal = None;
+        return Some(if t.stop.is_some() { Outcome::Blocked } else { Outcome::Arrived });
+    }
+    None
 }

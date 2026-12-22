@@ -50,7 +50,8 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     let mut eat_ticks = 0;
     let mut stomach_peak = 0i128;
     let mut at_mouth = Vec::new();
-    for tick in 0..600u64 {
+    let mut chew_ticks = 0;
+    for tick in 0..4000u64 {
         sim.step();
         if tick == 5 {
             // Out of reach first: a cell across the box.
@@ -63,7 +64,11 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
         }
         for (_, o) in bodies.step(&mut sim) { if let Outcome::Ate { .. } = o { ate = Some((tick, o)) } }
         let b = &bodies.list[0];
-        if let Mode::Eat(e) = &b.mode { eat_ticks += 1; if tick < 60 { at_mouth.push(eat::hand_at_mouth(e)) } }
+        if let Mode::Eat(e) = &b.mode {
+            eat_ticks += 1;
+            if tick < 60 { at_mouth.push(eat::hand_at_mouth(e)) }
+            if eat::chewing(e) { chew_ticks += 1 }
+        }
         stomach_peak = stomach_peak.max(b.stomach);
         check(&sim, &bodies, tick);
         if ate.is_some() { break }
@@ -81,15 +86,29 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     let b = &bodies.list[0];
     assert_eq!(b.stomach_mass, food_mass);
     assert!(b.hands[0].is_none());
-    // 7 bites of 8 g, 2.5 s each (the last tick is back to standing).
-    assert_eq!(eat_ticks + 1, 7 * eat::CYCLE as usize);
+    // 7 bites of 8 g (the last a little less), each a reach (0.7 s) and
+    // chewing to the swallow: 28 chews of wood at 1.2 a second, ~23 s. The
+    // last tick is back to standing.
+    let mut left = food_mass;
+    let mut expect = 0;
+    let mut bites = 0;
+    while left > 0 {
+        let bite = left.min(eat::BITE);
+        left -= bite;
+        bites += 1;
+        expect += eat::BITE_AT as usize + eat::chew_ticks(WOOD, bite) as usize;
+    }
+    assert_eq!(bites, 7);
+    assert_eq!(eat::chew_ticks(WOOD, eat::BITE), 28 * 200 / 12);
+    assert_eq!(eat_ticks + 1, expect);
+    assert!(chew_ticks > 6 * 400, "chewing most of the time: {chew_ticks} of {eat_ticks}");
     // Digestion moves its food energy to the store at 200 W: the stomach
     // never held it all at once (digestion ran alongside), and the store
     // has gained what left it.
     assert!(stomach_peak > 0 && stomach_peak < q_of_uj(food_uj));
     // The hand rises to the mouth over 0.7 s and back.
     assert_eq!(at_mouth[eat::REACH as usize - 1], 1000);
-    assert_eq!(at_mouth[0], eat::hand_at_mouth(&Eating { hand: 0, tick: 1, bites: 0, mass: 0, energy: 0 }));
+    assert_eq!(at_mouth[0], eat::hand_at_mouth(&Eating { tick: 1, ..Eating::new(0) }));
     // ~0.62 MJ of "food" in 50 g of wood (15.6 MJ/kg volatile, 32.8 char).
     let chem = before.solid[VOLATILE].0 * 15_600 + before.solid[CHAR].0 * 32_800;
     assert_eq!(chem, food_uj);

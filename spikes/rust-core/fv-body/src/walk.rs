@@ -1,10 +1,12 @@
 //! Walking and running over cells.
 //!
 //! - The body moves in a straight line toward its goal at its speed.
-//! - Each tick it looks for footing in the column ahead: the nearest
-//!   standable cell top within a step up or down (`ground::support`), with
-//!   its whole height clear. None: a wall (Blocked) or an edge (it steps off
-//!   and falls).
+//! - Each tick it looks for footing in every column its way crosses
+//!   (`ground::trace`, an integer grid walk, so no speed skips a column):
+//!   the nearest standable cell top within a step up or down of the last
+//!   (`ground::support`), with its whole height clear. None: a wall, or the
+//!   box's side (it stops at the wall's edge: Blocked), or an edge (it steps
+//!   off and falls). It is `Arrived` only standing at the goal.
 //! - Feet are planted on cell tops for a whole stance and don't slide. The
 //!   gait phase advances with distance, not time, so the stride matches the
 //!   ground covered (Rosen 2014; R2 Q5).
@@ -29,16 +31,11 @@ fn div(a: i128, b: i128) -> i128 {
     a / b
 }
 
-/// ⌊√n⌋, exactly [`isqrt`], in 64-bit arithmetic when `n` < 2⁶².
+/// ⌊√n⌋, exactly [`isqrt`] (integer only), in 64-bit arithmetic when
+/// `n` < 2⁶².
 #[inline]
-fn sqrt_floor(n: i128) -> i128 {
-    if n > 0 && n < 1 << 62 {
-        let n = n as u64;
-        let mut x = (n as f64).sqrt() as u64;
-        while x * x > n { x -= 1 }
-        while (x + 1) * (x + 1) <= n { x += 1 }
-        return x as i128;
-    }
+pub fn sqrt_floor(n: i128) -> i128 {
+    if n > 0 && n < 1 << 62 { return isqrt_u64(n as u64) as i128 }
     isqrt(n)
 }
 
@@ -89,84 +86,100 @@ pub fn toward(a: [i64; 2], b: [i64; 2], len: i64) -> ([i64; 2], i64) {
 }
 
 /// Plant both feet under a standing body, side by side across its heading.
+/// A foot with no support under it (within a row of the soles) isn't
+/// planted: the other carries the weight.
 pub fn stand_feet(b: &mut Body, w: &World) {
     let c = b.feet_cell();
     let side = [-b.facing[1], b.facing[0]];
     for (k, s) in [(0usize, 1i64), (1, -1)] {
         let at = [b.pos[0] + side[0] * s * 100, b.pos[1] + side[1] * s * 100, b.pos[2]];
         let cell = cell_of([at[0], at[1], at[2] - 1]);
-        let z = ground::support(w, cell[0], cell[1], c[2] - 1, 1, 1).unwrap_or(c[2] - 1);
-        b.feet[k] = Some(Plant { cell: [cell[0], cell[1], z], at: [at[0], at[1], ground::top_um(z)] });
+        b.feet[k] = ground::support(w, cell[0], cell[1], c[2] - 1, 1, 1)
+            .map(|z| Plant { cell: [cell[0], cell[1], z], at: [at[0], at[1], ground::top_um(z)] });
     }
+}
+
+/// Stop: motion to heat (through the legs), feet planted, standing.
+pub fn stop(b: &mut Body, w: &World) {
+    b.set_velocity_muscle([0; 3]);
+    stand_feet(b, w);
+    b.mode = Mode::Stand;
+}
+
+/// This tick's way toward `goal` at `speed` (µm/tick, > 0): the velocity,
+/// the heading (scaled to 1000), the distance left, and whether the goal
+/// is reached this tick. A speed too small to move along the heading moves
+/// at least 1 µm along its larger axis, so every walk ends.
+pub fn velocity(here: [i64; 2], goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 2], i64, bool) {
+    let (dir, dist) = toward(here, goal, 1000);
+    if dist <= speed.max(1) { return ([goal[0] - here[0], goal[1] - here[1]], dir, dist, true) }
+    let d = [goal[0] - here[0], goal[1] - here[1]];
+    let mut v = [div(d[0] as i128 * speed as i128, dist as i128) as i64, div(d[1] as i128 * speed as i128, dist as i128) as i64];
+    if v == [0, 0] { if d[0].abs() >= d[1].abs() { v[0] = d[0].signum() } else { v[1] = d[1].signum() } }
+    (v, dir, dist, false)
+}
+
+/// The metabolic cost (q) of covering `d` µm with a rise of `dz` µm at
+/// `speed` for a body of `mass` (Minetti's polynomials), at least the
+/// work against gravity.
+pub fn cost(b: &Body, d: i64, dz: i64, speed: i64) -> i128 {
+    let grade = if d > 0 { div(dz as i128 * 1000, d as i128) as i64 } else { 0 };
+    let cost_mj = if speed >= run_speed(b.build.leg) { minetti_run(grade) } else { minetti_walk(grade) };
+    // q = mJ/kg/m × kg × m: mJ·µg·µm × 1e-3·1e-9·1e-6 J / 2e-19 = ×5.
+    let met = (cost_mj.max(0) as i128) * b.mass() as i128 * d as i128 * 5;
+    // The legs never do more work against gravity than the cost pays for.
+    met.max(potential(b.mass(), dz))
 }
 
 /// One tick of walking. Returns an outcome when the walk ends.
 pub fn step(b: &mut Body, w: &World, goal: [i64; 2], speed: i64) -> Option<Outcome> {
     let here = [b.pos[0], b.pos[1]];
-    let (dir, dist) = toward(here, goal, 1000);
-    if dist <= speed.max(1) {
-        // Arrive: the last bit of way, then stop (motion to heat).
-        let support = ground::support(w, goal[0].div_euclid(CELL), goal[1].div_euclid(CELL), b.feet_cell()[2] - 1, b.build.step_up, b.build.step_down);
-        if let Some(z) = support {
-            let dz = ground::top_um(z) - b.pos[2];
-            b.pos[0] = goal[0];
-            b.pos[1] = goal[1];
-            if dz != 0 { b.lift(dz) }
-        }
-        b.set_velocity_muscle([0; 3]);
-        stand_feet(b, w);
-        b.mode = Mode::Stand;
-        return Some(Outcome::Arrived);
-    }
+    let (v, dir, _, arrive) = velocity(here, goal, speed);
     if dir != [0, 0] { b.facing = dir }
-    let v = [dir[0] * speed / 1000, dir[1] * speed / 1000];
     let next = [here[0] + v[0], here[1] + v[1]];
-    let col = [next[0].div_euclid(CELL), next[1].div_euclid(CELL)];
-    let feet_z = b.feet_cell()[2];
-    match ground::support(w, col[0], col[1], feet_z - 1, b.build.step_up, b.build.step_down) {
-        Some(z) if ground::clear(w, col[0], col[1], z, b.build.height) => {
-            b.set_velocity_muscle([v[0], v[1], 0]);
-            let dz = ground::top_um(z) - b.pos[2];
-            let d = sqrt_floor(v[0] as i128 * v[0] as i128 + v[1] as i128 * v[1] as i128) as i64;
-            // The gradient over this tick's way, ‰.
-            let grade = if d > 0 { div(dz as i128 * 1000, d as i128) as i64 } else { 0 };
-            let cost_mj = if speed >= run_speed(b.build.leg) { minetti_run(grade) } else { minetti_walk(grade) };
-            // q = mJ/kg/m × kg × m: mJ·µg·µm × 1e-3·1e-9·1e-6 J / 2e-19 = ×5.
-            let met = (cost_mj.max(0) as i128) * b.mass() as i128 * d as i128 * 5;
-            let up = potential(b.mass(), dz);
-            // The legs never do more work against gravity than the cost
-            // pays for (an efficiency of at most 1 even on a crude table).
-            let met = met.max(up);
-            b.pos[0] = next[0];
-            b.pos[1] = next[1];
-            b.lift(dz); // store pays the vertical work (or heat takes it going down)
-            b.burn((met - up.max(0)).max(0));
-            // Gait: plant the swing foot each half stride.
-            let half = stride(speed, b.build.leg) / 2;
-            b.phase += d;
-            if b.phase >= half || b.feet.iter().any(|f| f.is_none()) {
-                b.phase %= half.max(1);
-                let side = [-b.facing[1], b.facing[0]];
-                let s = if b.swing == 0 { 1 } else { -1 };
-                // Plant ahead of the pelvis by a quarter stride.
-                let at = [next[0] + dir[0] * half / 2000 + side[0] * s * 100, next[1] + dir[1] * half / 2000 + side[1] * s * 100];
-                let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
-                let fz = ground::support(w, c[0], c[1], z, 2, 2).unwrap_or(z);
-                b.feet[b.swing] = Some(Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
-                b.swing ^= 1;
-            }
-            None
-        }
-        Some(_) => { b.set_velocity_muscle([0; 3]); stand_feet(b, w); b.mode = Mode::Stand; Some(Outcome::Blocked) }
-        None => {
-            // No footing within a step down. If it's a wall, blocked;
-            // if it's a drop, the body walks off and falls.
-            let wall = ground::solid(w, [col[0], col[1], feet_z]) || ground::solid(w, [col[0], col[1], feet_z + 1]);
-            if wall { b.set_velocity_muscle([0; 3]); stand_feet(b, w); b.mode = Mode::Stand; return Some(Outcome::Blocked) }
-            b.set_velocity_muscle([v[0], v[1], 0]);
+    let z0 = b.feet_cell()[2] - 1;
+    let t = ground::trace(w, here, next, z0, b.build.step_up, b.build.step_down, b.build.height);
+    // Move as far as the way allows (with this tick's velocity, booked).
+    b.set_velocity_muscle([v[0], v[1], 0]);
+    advance(b, w, t.to, t.z, speed);
+    match t.stop {
+        None if arrive => { stop(b, w); Some(Outcome::Arrived) }
+        None => None,
+        Some(ground::Stop::Wall) => { stop(b, w); Some(Outcome::Blocked) }
+        Some(ground::Stop::Edge) => {
+            // Over the edge: it steps off and falls, moving on as it was.
             b.feet = [None, None];
             b.mode = Mode::Fall { from_z: b.pos[2] };
             None
         }
+    }
+}
+
+/// Move a walking body to `to` (x, y), standing on support row `z`: the
+/// way and the rise paid for, the gait advanced.
+fn advance(b: &mut Body, w: &World, to: [i64; 2], z: i64, speed: i64) {
+    let d = [to[0] - b.pos[0], to[1] - b.pos[1]];
+    let d = sqrt_floor(d[0] as i128 * d[0] as i128 + d[1] as i128 * d[1] as i128) as i64;
+    let dz = ground::top_um(z) - b.pos[2];
+    let met = cost(b, d, dz, speed);
+    let up = potential(b.mass(), dz);
+    b.pos[0] = to[0];
+    b.pos[1] = to[1];
+    b.lift(dz); // store pays the vertical work (or heat takes it going down)
+    b.burn((met - up.max(0)).max(0));
+    // Gait: plant the swing foot each half stride.
+    let half = stride(speed, b.build.leg) / 2;
+    b.phase += d;
+    if b.phase >= half || b.feet.iter().any(|f| f.is_none()) {
+        b.phase %= half.max(1);
+        let dir = b.facing;
+        let side = [-dir[1], dir[0]];
+        let s = if b.swing == 0 { 1 } else { -1 };
+        // Plant ahead of the pelvis by a quarter stride, on support there;
+        // none (over an edge): that foot stays up.
+        let at = [to[0] + dir[0] * half / 2000 + side[0] * s * 100, to[1] + dir[1] * half / 2000 + side[1] * s * 100];
+        let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
+        b.feet[b.swing] = ground::support(w, c[0], c[1], z, 2, 2).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
+        b.swing ^= 1;
     }
 }

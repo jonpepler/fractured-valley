@@ -1,0 +1,433 @@
+//! Save and restore every body exactly, as bytes, for the engine's shared
+//! checkpoint slot (tag BODIES).
+//!
+//! The encoding is deterministic: a fixed field order, integers only,
+//! little-endian, no floats and no map iteration. `decode(encode(b))` gives
+//! back the same state to the bit, so a run restored from a checkpoint
+//! steps exactly as the original would have.
+//!
+//! ## Layout (version 1)
+//!
+//! ```text
+//! "FVB1"                       magic: "FVB" + version byte b'1'
+//! u32 n, then n × Body          in list order
+//! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
+//! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
+//! ```
+//!
+//! A body is its fields in declaration order (see [`put_body`]). Integers
+//! are little-endian at their own width; `usize` is written as u64; `bool`
+//! and `Option` tags are one byte (0 or 1, anything else is refused); enum
+//! variants are one tag byte then their fields; a `Vec` is a u32 length
+//! then its items. Decoding refuses an unknown version, a bad tag, an index
+//! out of range (hand, swing, limb), short input and trailing bytes.
+//!
+//! Every struct is destructured exhaustively when written, so a new field
+//! anywhere in the body's state fails to compile here until it is saved.
+
+use crate::body::*;
+use crate::climb::{Climbing, Grip, Hold, Phase};
+use crate::eat::Eating;
+use crate::joint::{Joint, Role, Stage};
+use crate::Bodies;
+
+/// The format's magic: "FVB" and the version.
+pub const MAGIC: &[u8; 4] = b"FVB1";
+
+/// Every body and the loads, as bytes.
+pub fn encode(b: &Bodies) -> Vec<u8> {
+    let Bodies { list, loads, pending } = b;
+    let mut w = W(Vec::with_capacity(16 + list.len() * 400));
+    w.0.extend_from_slice(MAGIC);
+    w.len(list.len());
+    for body in list { put_body(&mut w, body) }
+    w.len(loads.len());
+    for (c, f) in loads { w.i64s(c); w.i64(*f) }
+    w.len(pending.len());
+    for (id, o) in pending { w.u64(*id); put_outcome(&mut w, o) }
+    w.0
+}
+
+/// The bodies saved by [`encode`]. Refuses (never panics on) any input it
+/// didn't write: another version, a bad tag or index, too few or too many
+/// bytes.
+pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
+    if bytes.len() < 4 || &bytes[..3] != b"FVB" { return Err("fv-body save: not a bodies save (no FVB magic)".into()) }
+    if bytes[3] != MAGIC[3] { return Err(format!("fv-body save: unknown version {:?} (this build reads {:?})", bytes[3] as char, MAGIC[3] as char)) }
+    let mut r = R { b: bytes, at: 4 };
+    let n = r.len()?;
+    let mut list = Vec::with_capacity(n.min(1 << 16));
+    for _ in 0..n { list.push(get_body(&mut r)?) }
+    let m = r.len()?;
+    let mut loads = Vec::with_capacity(m.min(1 << 16));
+    for _ in 0..m { loads.push((r.i64s()?, r.i64()?)) }
+    let k = r.len()?;
+    let mut pending = Vec::with_capacity(k.min(1 << 16));
+    for _ in 0..k { pending.push((r.u64()?, get_outcome(&mut r)?)) }
+    if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
+    Ok(Bodies { list, loads, pending })
+}
+
+// ── Writing ───────────────────────────────────────────────────────────────
+
+struct W(Vec<u8>);
+impl W {
+    fn u8(&mut self, v: u8) { self.0.push(v) }
+    fn u32(&mut self, v: u32) { self.0.extend_from_slice(&v.to_le_bytes()) }
+    fn u64(&mut self, v: u64) { self.0.extend_from_slice(&v.to_le_bytes()) }
+    fn i64(&mut self, v: i64) { self.0.extend_from_slice(&v.to_le_bytes()) }
+    fn i128(&mut self, v: i128) { self.0.extend_from_slice(&v.to_le_bytes()) }
+    fn bool(&mut self, v: bool) { self.u8(v as u8) }
+    fn usize(&mut self, v: usize) { self.u64(v as u64) }
+    fn len(&mut self, n: usize) { self.u32(u32::try_from(n).expect("fewer than 2³² items")) }
+    fn i64s<const N: usize>(&mut self, v: &[i64; N]) { for x in v { self.i64(*x) } }
+    fn opt<T>(&mut self, v: &Option<T>, f: impl FnOnce(&mut W, &T)) {
+        match v { None => self.u8(0), Some(x) => { self.u8(1); f(self, x) } }
+    }
+}
+
+fn put_body(w: &mut W, b: &Body) {
+    let Body {
+        id, build, frame, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, harm,
+        start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving,
+    } = b;
+    w.u64(*id);
+    put_build(w, build);
+    w.i64(*frame);
+    w.i64s(pos);
+    w.i64s(vel);
+    w.i64s(facing);
+    put_mode(w, mode);
+    for f in feet { w.opt(f, put_plant) }
+    w.i64(*phase);
+    w.usize(*swing);
+    for h in hands { w.opt(h, put_held) }
+    w.i128(*store);
+    w.i128(*heat);
+    w.i64(*stomach_mass);
+    w.i128(*stomach);
+    w.u32(*harm);
+    w.i128(*start_energy);
+    w.i64(*start_mass);
+    w.i128(*taken);
+    w.i128(*given);
+    w.i64(*taken_mass);
+    w.i64(*given_mass);
+    w.i128(*gravity_work);
+    w.u64(*starving);
+}
+
+fn put_build(w: &mut W, b: &Build) {
+    let Build { height, leg, arm, step_up, step_down } = b;
+    for v in [height, leg, arm, step_up, step_down] { w.i64(*v) }
+}
+
+fn put_plant(w: &mut W, p: &Plant) {
+    let Plant { cell, at } = p;
+    w.i64s(cell);
+    w.i64s(at);
+}
+
+fn put_held(w: &mut W, h: &Held) {
+    let Held { substance, solid, water, energy } = h;
+    w.u8(*substance);
+    w.i64s(solid);
+    w.i64(*water);
+    w.i128(*energy);
+}
+
+fn put_mode(w: &mut W, m: &Mode) {
+    match m {
+        Mode::Stand => w.u8(0),
+        Mode::Walk { goal, speed } => { w.u8(1); w.i64s(goal); w.i64(*speed) }
+        Mode::Fall { from_z } => { w.u8(2); w.i64(*from_z) }
+        Mode::Lie { ticks } => { w.u8(3); w.u32(*ticks) }
+        Mode::Climb(c) => { w.u8(4); put_climbing(w, c) }
+        Mode::Joint(j) => { w.u8(5); put_joint(w, j) }
+        Mode::Eat(e) => { w.u8(6); put_eating(w, e) }
+    }
+}
+
+fn put_hold(w: &mut W, h: &Hold) {
+    let Hold { cell, face, at, desc } = h;
+    w.i64s(cell);
+    w.u8(*face);
+    w.i64s(at);
+    w.u8(*desc);
+}
+
+fn put_grip(w: &mut W, g: &Grip) {
+    let Grip { ma, mf } = g;
+    w.i64(*ma);
+    w.i64(*mf);
+}
+
+fn put_phase(w: &mut W, p: &Phase) {
+    match p {
+        Phase::Idle { wait } => { w.u8(0); w.u32(*wait) }
+        Phase::Move { limb, from, to, t, start, mid, z1 } => {
+            w.u8(1);
+            w.usize(*limb);
+            w.opt(from, put_hold);
+            put_hold(w, to);
+            w.u32(*t);
+            w.i64s(start);
+            w.i64s(mid);
+            w.i64(*z1);
+        }
+        Phase::Mantle { t, start, end } => { w.u8(2); w.u32(*t); w.i64s(start); w.i64s(end) }
+    }
+}
+
+fn put_cell_faces(w: &mut W, v: &[([i64; 3], u8)]) {
+    w.len(v.len());
+    for (c, f) in v { w.i64s(c); w.u8(*f) }
+}
+
+fn put_climbing(w: &mut W, c: &Climbing) {
+    let Climbing { goal, into, limbs, phase, grip, load, hand_force, floor_z, stuck, broken, rem_up, rem_down, best_z, tabu } = c;
+    w.i64s(goal);
+    w.i64s(into);
+    for l in limbs { w.opt(l, put_hold) }
+    put_phase(w, phase);
+    for g in grip { put_grip(w, g) }
+    w.i64s(load);
+    w.i64s(hand_force);
+    w.i64(*floor_z);
+    w.bool(*stuck);
+    put_cell_faces(w, broken);
+    w.i128(*rem_up);
+    w.i128(*rem_down);
+    w.i64(*best_z);
+    put_cell_faces(w, tabu);
+}
+
+fn put_joint(w: &mut W, j: &Joint) {
+    let Joint { partner, start, role, anchor, t, stage, goal, speed, rise } = j;
+    w.u64(*partner);
+    w.u64(*start);
+    w.u8(match role { Role::Hug => 0, Role::Carrier => 1, Role::Carried => 2 });
+    w.i64s(anchor);
+    w.u32(*t);
+    w.u8(match stage { Stage::Lift => 0, Stage::Hold => 1, Stage::Lower => 2 });
+    w.opt(goal, |w, g| w.i64s(g));
+    w.i64(*speed);
+    w.i64(*rise);
+}
+
+fn put_eating(w: &mut W, e: &Eating) {
+    let Eating { hand, tick, bites, mass, energy, mouth_mass, mouth, chew } = e;
+    w.usize(*hand);
+    w.u32(*tick);
+    w.u32(*bites);
+    w.i64(*mass);
+    w.i64(*energy);
+    w.i64(*mouth_mass);
+    w.i128(*mouth);
+    w.u32(*chew);
+}
+
+fn put_outcome(w: &mut W, o: &Outcome) {
+    match o {
+        Outcome::Arrived => w.u8(0),
+        Outcome::Stopped => w.u8(1),
+        Outcome::Interrupted => w.u8(2),
+        Outcome::Exhausted => w.u8(3),
+        Outcome::SetDown => w.u8(4),
+        Outcome::Blocked => w.u8(5),
+        Outcome::Slipped { caught } => { w.u8(6); w.bool(*caught) }
+        Outcome::Fell { drop, speed, harm } => { w.u8(7); w.i64(*drop); w.i64(*speed); w.u32(*harm) }
+        Outcome::Up => w.u8(8),
+        Outcome::Climbed => w.u8(9),
+        Outcome::Hugged => w.u8(10),
+        Outcome::Ate { mass, energy } => { w.u8(11); w.i64(*mass); w.i64(*energy) }
+        Outcome::Took { mass } => { w.u8(12); w.i64(*mass) }
+        Outcome::Lifted { mass } => { w.u8(13); w.i64(*mass) }
+        Outcome::Refused => w.u8(14),
+    }
+}
+
+// ── Reading ───────────────────────────────────────────────────────────────
+
+struct R<'a> { b: &'a [u8], at: usize }
+impl R<'_> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], String> {
+        let end = self.at.checked_add(N).filter(|&e| e <= self.b.len())
+            .ok_or_else(|| format!("fv-body save: ends early (need {N} bytes at {})", self.at))?;
+        let v = self.b[self.at..end].try_into().unwrap();
+        self.at = end;
+        Ok(v)
+    }
+    fn u8(&mut self) -> Result<u8, String> { Ok(self.take::<1>()?[0]) }
+    fn u32(&mut self) -> Result<u32, String> { Ok(u32::from_le_bytes(self.take()?)) }
+    fn u64(&mut self) -> Result<u64, String> { Ok(u64::from_le_bytes(self.take()?)) }
+    fn i64(&mut self) -> Result<i64, String> { Ok(i64::from_le_bytes(self.take()?)) }
+    fn i128(&mut self) -> Result<i128, String> { Ok(i128::from_le_bytes(self.take()?)) }
+    fn tag(&mut self, what: &str, max: u8) -> Result<u8, String> {
+        let t = self.u8()?;
+        if t > max { return Err(format!("fv-body save: bad {what} tag {t} at {}", self.at - 1)) }
+        Ok(t)
+    }
+    fn bool(&mut self) -> Result<bool, String> { Ok(self.tag("bool", 1)? == 1) }
+    /// A usize index below `n`.
+    fn index(&mut self, what: &str, n: usize) -> Result<usize, String> {
+        let v = self.u64()?;
+        if v >= n as u64 { return Err(format!("fv-body save: {what} {v} out of range (< {n})")) }
+        Ok(v as usize)
+    }
+    fn len(&mut self) -> Result<usize, String> { Ok(self.u32()? as usize) }
+    fn i64s<const N: usize>(&mut self) -> Result<[i64; N], String> {
+        let mut v = [0; N];
+        for x in v.iter_mut() { *x = self.i64()? }
+        Ok(v)
+    }
+    fn opt<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<Option<T>, String> {
+        if self.tag("option", 1)? == 0 { Ok(None) } else { f(self).map(Some) }
+    }
+}
+
+fn get_body(r: &mut R) -> Result<Body, String> {
+    Ok(Body {
+        id: r.u64()?,
+        build: get_build(r)?,
+        frame: r.i64()?,
+        pos: r.i64s()?,
+        vel: r.i64s()?,
+        facing: r.i64s()?,
+        mode: get_mode(r)?,
+        feet: [r.opt(get_plant)?, r.opt(get_plant)?],
+        phase: r.i64()?,
+        swing: r.index("swing foot", 2)?,
+        hands: [r.opt(get_held)?, r.opt(get_held)?],
+        store: r.i128()?,
+        heat: r.i128()?,
+        stomach_mass: r.i64()?,
+        stomach: r.i128()?,
+        harm: r.u32()?,
+        start_energy: r.i128()?,
+        start_mass: r.i64()?,
+        taken: r.i128()?,
+        given: r.i128()?,
+        taken_mass: r.i64()?,
+        given_mass: r.i64()?,
+        gravity_work: r.i128()?,
+        starving: r.u64()?,
+    })
+}
+
+fn get_build(r: &mut R) -> Result<Build, String> {
+    Ok(Build { height: r.i64()?, leg: r.i64()?, arm: r.i64()?, step_up: r.i64()?, step_down: r.i64()? })
+}
+
+fn get_plant(r: &mut R) -> Result<Plant, String> { Ok(Plant { cell: r.i64s()?, at: r.i64s()? }) }
+
+fn get_held(r: &mut R) -> Result<Held, String> {
+    Ok(Held { substance: r.u8()?, solid: r.i64s()?, water: r.i64()?, energy: r.i128()? })
+}
+
+fn get_mode(r: &mut R) -> Result<Mode, String> {
+    Ok(match r.tag("mode", 6)? {
+        0 => Mode::Stand,
+        1 => Mode::Walk { goal: r.i64s()?, speed: r.i64()? },
+        2 => Mode::Fall { from_z: r.i64()? },
+        3 => Mode::Lie { ticks: r.u32()? },
+        4 => Mode::Climb(get_climbing(r)?),
+        5 => Mode::Joint(get_joint(r)?),
+        _ => Mode::Eat(get_eating(r)?),
+    })
+}
+
+fn get_hold(r: &mut R) -> Result<Hold, String> {
+    Ok(Hold { cell: r.i64s()?, face: r.u8()?, at: r.i64s()?, desc: r.u8()? })
+}
+
+fn get_grip(r: &mut R) -> Result<Grip, String> { Ok(Grip { ma: r.i64()?, mf: r.i64()? }) }
+
+fn get_phase(r: &mut R) -> Result<Phase, String> {
+    Ok(match r.tag("climb phase", 2)? {
+        0 => Phase::Idle { wait: r.u32()? },
+        1 => Phase::Move {
+            limb: r.index("limb", 4)?,
+            from: r.opt(get_hold)?,
+            to: get_hold(r)?,
+            t: r.u32()?,
+            start: r.i64s()?,
+            mid: r.i64s()?,
+            z1: r.i64()?,
+        },
+        _ => Phase::Mantle { t: r.u32()?, start: r.i64s()?, end: r.i64s()? },
+    })
+}
+
+fn get_cell_faces(r: &mut R) -> Result<Vec<([i64; 3], u8)>, String> {
+    let n = r.len()?;
+    let mut v = Vec::with_capacity(n.min(1 << 16));
+    for _ in 0..n { v.push((r.i64s()?, r.u8()?)) }
+    Ok(v)
+}
+
+fn get_climbing(r: &mut R) -> Result<Climbing, String> {
+    Ok(Climbing {
+        goal: r.i64s()?,
+        into: r.i64s()?,
+        limbs: [r.opt(get_hold)?, r.opt(get_hold)?, r.opt(get_hold)?, r.opt(get_hold)?],
+        phase: get_phase(r)?,
+        grip: [get_grip(r)?, get_grip(r)?],
+        load: r.i64s()?,
+        hand_force: r.i64s()?,
+        floor_z: r.i64()?,
+        stuck: r.bool()?,
+        broken: get_cell_faces(r)?,
+        rem_up: r.i128()?,
+        rem_down: r.i128()?,
+        best_z: r.i64()?,
+        tabu: get_cell_faces(r)?,
+    })
+}
+
+fn get_joint(r: &mut R) -> Result<Joint, String> {
+    Ok(Joint {
+        partner: r.u64()?,
+        start: r.u64()?,
+        role: match r.tag("joint role", 2)? { 0 => Role::Hug, 1 => Role::Carrier, _ => Role::Carried },
+        anchor: r.i64s()?,
+        t: r.u32()?,
+        stage: match r.tag("carry stage", 2)? { 0 => Stage::Lift, 1 => Stage::Hold, _ => Stage::Lower },
+        goal: r.opt(|r| r.i64s())?,
+        speed: r.i64()?,
+        rise: r.i64()?,
+    })
+}
+
+fn get_eating(r: &mut R) -> Result<Eating, String> {
+    Ok(Eating {
+        hand: r.index("eating hand", 2)?,
+        tick: r.u32()?,
+        bites: r.u32()?,
+        mass: r.i64()?,
+        energy: r.i64()?,
+        mouth_mass: r.i64()?,
+        mouth: r.i128()?,
+        chew: r.u32()?,
+    })
+}
+
+fn get_outcome(r: &mut R) -> Result<Outcome, String> {
+    Ok(match r.tag("outcome", 14)? {
+        0 => Outcome::Arrived,
+        1 => Outcome::Stopped,
+        2 => Outcome::Interrupted,
+        3 => Outcome::Exhausted,
+        4 => Outcome::SetDown,
+        5 => Outcome::Blocked,
+        6 => Outcome::Slipped { caught: r.bool()? },
+        7 => Outcome::Fell { drop: r.i64()?, speed: r.i64()?, harm: r.u32()? },
+        8 => Outcome::Up,
+        9 => Outcome::Climbed,
+        10 => Outcome::Hugged,
+        11 => Outcome::Ate { mass: r.i64()?, energy: r.i64()? },
+        12 => Outcome::Took { mass: r.i64()? },
+        13 => Outcome::Lifted { mass: r.i64()? },
+        _ => Outcome::Refused,
+    })
+}

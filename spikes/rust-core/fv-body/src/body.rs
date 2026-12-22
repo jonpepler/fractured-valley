@@ -67,7 +67,19 @@ impl Held {
 /// tries, the world decides). Sent back to whoever drives the body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// At the goal (a walk, or a carry's walk).
     Arrived,
+    /// Stopped where it stood when asked to (`Act::Stand`), or stepped off
+    /// a wall onto the ground below.
+    Stopped,
+    /// A new act replaced this body's walk, eat or climb before it ended
+    /// (an eat also reports what it ate so far, as `Ate`).
+    Interrupted,
+    /// The store couldn't pay for the next tick of walking, running or
+    /// carrying: the body stopped (or a lift was abandoned).
+    Exhausted,
+    /// A carrier has set its load down and stands free.
+    SetDown,
     /// The way ahead is a wall higher than a step, or too low to pass under.
     Blocked,
     /// A foot or hand lost its hold; `caught` if the rest held.
@@ -142,6 +154,9 @@ pub struct Body {
     pub taken_mass: i64,
     pub given_mass: i64,
     pub gravity_work: i128,
+    /// Ticks on which basal metabolism went unpaid (store and stomach
+    /// empty): the body is starving.
+    pub starving: u64,
 }
 
 impl Body {
@@ -151,7 +166,7 @@ impl Body {
         let mut b = Body {
             id, build, frame, pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
             hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, harm: 0,
-            start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0,
+            start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
         };
         b.start_energy = b.energy();
         b.start_mass = b.mass();
@@ -160,12 +175,17 @@ impl Body {
 
     /// Everything the body moves with, µg.
     pub fn mass(&self) -> i64 {
-        self.frame + self.stomach_mass + self.hands.iter().flatten().map(|h| h.mass()).sum::<i64>()
+        self.frame + self.stomach_mass + self.mouth().0 + self.hands.iter().flatten().map(|h| h.mass()).sum::<i64>()
+    }
+
+    /// What's in the mouth (a bite being chewed): mass µg, food energy q.
+    pub fn mouth(&self) -> (i64, i128) {
+        match &self.mode { Mode::Eat(e) => (e.mouth_mass, e.mouth), _ => (0, 0) }
     }
 
     /// Every store of energy, q.
     pub fn energy(&self) -> i128 {
-        self.store + self.heat + self.stomach + self.hands.iter().flatten().map(|h| h.energy).sum::<i128>() + kinetic(self.mass(), self.vel)
+        self.store + self.heat + self.stomach + self.mouth().1 + self.hands.iter().flatten().map(|h| h.energy).sum::<i128>() + kinetic(self.mass(), self.vel)
     }
 
     /// (energy gap q, mass gap µg): both zero, always.

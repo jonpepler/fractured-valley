@@ -79,7 +79,7 @@ fn carry_run(carry: bool) -> (i128, u64) {
     bodies.add(Body::new(1, Build::PERSON, 70 * KG, at(55), STORE));
     bodies.add(Body::new(2, Build::PERSON, 60 * KG, at(60), STORE));
     let goal = [215 * CELL / 10, 6 * CELL + 50_000];
-    let (mut took, mut arrived, mut up) = (None, None, None);
+    let (mut took, mut arrived, mut up, mut set_down) = (None, None, None, None);
     let mut store0 = 0;
     let mut spent = (0, 0);
     for tick in 0..200u64 {
@@ -93,6 +93,7 @@ fn carry_run(carry: bool) -> (i128, u64) {
                 Outcome::Lifted { mass } => { assert_eq!((id, mass), (1, 60 * KG)); took = Some(tick) }
                 Outcome::Arrived => { arrived = Some(tick); spent = (store0 - bodies.list[0].store, tick - took.unwrap()) }
                 Outcome::Up => { assert_eq!(id, 2); up = Some(tick) }
+                Outcome::SetDown => { assert_eq!(id, 1); set_down = Some(tick) }
                 o => panic!("{o:?}"),
             }
         }
@@ -124,6 +125,7 @@ fn carry_run(carry: bool) -> (i128, u64) {
     if carry {
         let up = up.expect("set down");
         assert_eq!(up - arrived.unwrap(), joint::LIFT_TICKS as u64);
+        assert_eq!(set_down, Some(up), "the carrier hears it's done as the load stands");
         let (a, b) = (&bodies.list[0], &bodies.list[1]);
         assert_eq!((a.mode.clone(), b.mode.clone()), (Mode::Stand, Mode::Stand));
         assert_eq!(b.pos[2], 4 * CELL, "back on the ground");
@@ -151,6 +153,8 @@ fn carrying_sixty_kilograms_costs_more_than_walking_alone() {
     eprintln!("carrying 60 kg: {pl:.0} W, {jl:.0} J/m; alone (1.4 m/s): {pa:.0} W, {ja:.0} J/m");
     assert!(jl > 1.8 * ja, "per metre: {jl} vs {ja}");
     // Pandolf's 70 kg + 60 kg at 1 m/s on the level: ≈ 490 W (prior-art §9);
-    // this model (Minetti × LCDA load factor + 80 W basal) ≈ 500 W.
-    assert!((430.0..570.0).contains(&pl), "{pl} W");
+    // this model (Minetti × LCDA load factor + 80 W basal) ≈ 530 W, plus
+    // getting both bodies up to speed (130 kg at 1 m/s, 65 J) over this
+    // short 1.6 s walk, ≈ 40 W more: ≈ 575 W.
+    assert!((430.0..600.0).contains(&pl), "{pl} W");
 }

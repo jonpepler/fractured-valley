@@ -103,12 +103,106 @@ fn a_person_climbs_a_rough_stone_wall_with_ledges_and_tops_out() {
     assert!(!r.outcomes.iter().any(|(_, o)| matches!(o, Outcome::Slipped { caught: false })), "{:?}", r.outcomes);
 }
 
+/// Smooth iron has no hold a hand can use (every face is drawn smooth:
+/// hand quality 0), so the climber finds no first move and is refused on
+/// the ground, never leaving it.
 #[test]
 fn a_sheer_iron_wall_is_refused() {
     let r = climb(scene(IRON, 0, 0, 7), 600);
     eprintln!("{:?} in {} ticks", r.outcomes, r.ticks);
-    assert!(!r.outcomes.iter().any(|(_, o)| *o == Outcome::Climbed), "{:?}", r.outcomes);
-    assert!(r.outcomes.iter().any(|(_, o)| matches!(o, Outcome::Refused | Outcome::Slipped { .. })), "{:?}", r.outcomes);
+    assert_eq!(r.outcomes.iter().map(|o| o.1.clone()).collect::<Vec<_>>(), vec![Outcome::Refused], "{:?}", r.outcomes);
+    assert_eq!(r.final_z, 4 * CELL);
+}
+
+/// A person on a stone wall partway up: drive it tick by tick with `f`
+/// (tick, sim, bodies, outcomes so far).
+fn on_wall(w: World, ticks: u64, mut f: impl FnMut(u64, &mut Sim, &mut Bodies, &[(u64, Outcome)])) -> (Vec<(u64, Outcome)>, Bodies) {
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * CELL - 250_000, 3 * CELL, 4 * CELL], 50_000_000_000));
+    sim.step();
+    bodies.step(&mut sim);
+    let goal = [(WALL as i64 + 2) * CELL + 50_000, 3 * CELL, TOP as i64 * CELL];
+    assert_eq!(bodies.act(1, Act::ClimbTo { goal }, &mut sim), None);
+    let mut outcomes = Vec::new();
+    for tick in 1..ticks {
+        f(tick, &mut sim, &mut bodies, &outcomes);
+        sim.step();
+        for (_, o) in bodies.step(&mut sim) { outcomes.push((tick, o)) }
+        check(&sim, &bodies, tick);
+    }
+    (outcomes, bodies)
+}
+
+/// Dig out one cell (booked, as a player's edit).
+fn dig(sim: &mut Sim, c: [i64; 3]) {
+    use fv_core::sim::{Command, Fill, Scheduled};
+    let command = Command::Put { x: c[0] as u16, y: c[1] as u16, z: c[2] as u16, fill: Fill::Air, t: celsius(15) };
+    sim.schedule(Scheduled { tick: sim.world.tick, peer: 0, seq: 0, command });
+}
+
+/// A hand's hold is dug out from under it: that contact fails at once (the
+/// climber is caught by the other three, or falls).
+#[test]
+fn a_climber_whose_hold_is_taken_slips() {
+    let mut dug = None;
+    let (out, _) = on_wall(scene(STONE, 2, 6, 7), 600, |tick, sim, bodies, _| {
+        let b = &bodies.list[0];
+        let Mode::Climb(c) = &b.mode else { return };
+        if dug.is_none() && b.pos[2] > 4 * CELL + 800_000 && matches!(c.phase, climb::Phase::Idle { .. }) {
+            if let Some(h) = c.limbs[0] { dig(sim, h.cell); dug = Some((tick, h.cell)) }
+        }
+    });
+    let (t, cell) = dug.expect("got 0.8 m up");
+    eprintln!("dug {cell:?} at {t}: {out:?}");
+    let next = out.iter().find(|o| o.0 >= t).expect("an outcome after");
+    assert_eq!(next.0, t, "at once");
+    assert!(matches!(next.1, Outcome::Slipped { .. }), "{next:?}");
+}
+
+/// Low on the wall, `Stand` steps off onto the ground (`Stopped`); high
+/// up, it's refused, and `LetGo` drops the climber (`Fell`).
+#[test]
+fn a_climber_can_step_off_low_or_let_go_high() {
+    let mut asked = (None, None, None);
+    let (out, bodies) = on_wall(scene(STONE, 2, 6, 7), 40, |_, sim, bodies, _| {
+        let b = &bodies.list[0];
+        if asked.0.is_none() && matches!(&b.mode, Mode::Climb(c) if c.limbs[0].is_some() && b.pos[2] < 4 * CELL + 300_000) {
+            asked.0 = Some(bodies.act(1, Act::Stand, sim));
+        }
+    });
+    eprintln!("{asked:?} {out:?}");
+    assert_eq!(asked.0, Some(Some(Outcome::Stopped)));
+    assert!(out.iter().any(|o| o.1 == Outcome::Interrupted));
+    assert_eq!((bodies.list[0].mode.clone(), bodies.list[0].pos[2]), (Mode::Stand, 4 * CELL));
+    let (out, bodies) = on_wall(scene(STONE, 2, 6, 7), 900, |_, sim, bodies, _| {
+        let b = &bodies.list[0];
+        if asked.1.is_none() && matches!(&b.mode, Mode::Climb(c) if matches!(c.phase, climb::Phase::Idle { .. })) && b.pos[2] > 4 * CELL + 1_000_000 {
+            asked.1 = Some(bodies.act(1, Act::Stand, sim));
+            asked.2 = Some(bodies.act(1, Act::LetGo, sim));
+        }
+    });
+    eprintln!("{asked:?} {out:?}");
+    assert_eq!((asked.1, asked.2), (Some(Some(Outcome::Refused)), Some(None)));
+    assert!(out.iter().any(|o| matches!(o.1, Outcome::Fell { .. })), "{out:?}");
+    assert_eq!(bodies.list[0].pos[2], 4 * CELL);
+}
+
+/// Stone with ledges for 1.5 m, then sheer iron: the climber gets up the
+/// stone and is stuck. It says `Blocked` each time it re-plans and fails,
+/// no more often than every 20 ticks.
+#[test]
+fn a_stuck_climber_says_blocked_again_and_again() {
+    let mut w = scene(STONE, 2, 6, 7);
+    let subs = w.subs.clone();
+    let iron = Cell::solid_of(IRON, 1000, 0, celsius(15), &subs);
+    for z in 18..TOP { for y in 0..w.ny { for x in WALL - 1..w.nx { if x >= WALL || w.get(x, y, z).substance != NONE { w.set(x, y, z, iron) } } } }
+    bond_all(&mut w, natural_bonds);
+    let (out, _) = on_wall(w, 1500, |_, _, _, _| {});
+    let blocked: Vec<u64> = out.iter().filter(|o| o.1 == Outcome::Blocked).map(|o| o.0).collect();
+    eprintln!("{out:?}");
+    assert!(blocked.len() >= 2, "{out:?}");
+    assert!(blocked.windows(2).all(|p| p[1] - p[0] >= climb::BLOCKED_EVERY as u64), "{blocked:?}");
 }
 
 /// Stone walls with ledges, dry and then soaked (every pore full): the

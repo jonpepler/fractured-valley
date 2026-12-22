@@ -169,7 +169,8 @@ pub struct Climbing {
     pub hand_force: [i64; 2],
     /// The soles' height when the climb began, µm.
     pub floor_z: i64,
-    /// Reported Blocked for the current stance already.
+    /// Planning has failed since the last move (it reports `Blocked` each
+    /// time it re-plans and fails, every [`BLOCKED_EVERY`] ticks).
     pub stuck: bool,
     /// Holds that crumbled under this climber (cell, face), in order.
     pub broken: Vec<([i64; 3], u8)>,
@@ -186,6 +187,8 @@ pub struct Climbing {
 /// Moves that don't gain height, to get out of a dead end, before the
 /// climber gives up (Refused on the ground, Blocked on the wall).
 pub const MAX_REPOSITION: usize = 12;
+/// A stuck climber re-plans (and says `Blocked` again) every this many ticks.
+pub const BLOCKED_EVERY: u32 = 20;
 
 // ── Frames ────────────────────────────────────────────────────────────────
 
@@ -208,15 +211,8 @@ fn dist2(a: [i64; 3], b: [i64; 3]) -> i128 { (0..3).map(|i| { let d = (a[i] - b[
 fn lerp(a: i64, b: i64, k: i64, n: i64) -> i64 { a + ((b - a) as i128 * k as i128 / n as i128) as i64 }
 fn in_box(w: &World, c: [i64; 3]) -> bool { c.iter().all(|&v| v >= 0) && c[0] < w.nx as i64 && c[1] < w.ny as i64 && c[2] < w.nz as i64 }
 
-/// ⌊√n⌋, integer Newton.
-pub fn isqrt(n: i128) -> i128 {
-    if n <= 0 { return 0 }
-    let mut x: i128 = 1 << ((128 - n.leading_zeros()) / 2 + 1);
-    loop { let y = (x + n / x) / 2; if y >= x { break } x = y }
-    while x * x > n { x -= 1 }
-    while (x + 1) * (x + 1) <= n { x += 1 }
-    x
-}
+/// ⌊√n⌋, integer Newton ([`crate::units::isqrt`]).
+pub fn isqrt(n: i128) -> i128 { crate::units::isqrt(n) }
 
 // ── Hold descriptor (R9 Q3) ───────────────────────────────────────────────
 
@@ -574,8 +570,8 @@ pub fn start(b: &mut Body, w: &World, goal: [i64; 3]) -> Option<Outcome> {
     b.facing = [into[0] * 1000, into[1] * 1000];
     let mut limbs = [None; 4];
     for k in 0..2 {
-        let p = b.feet[k].unwrap();
-        limbs[2 + k] = Some(Hold { cell: p.cell, face: 4, at: p.at, desc: descriptor(w, p.cell, 4) });
+        // A foot over an edge (unplanted) starts off the ground.
+        limbs[2 + k] = b.feet[k].map(|p| Hold { cell: p.cell, face: 4, at: p.at, desc: descriptor(w, p.cell, 4) });
     }
     b.mode = Mode::Climb(Climbing {
         goal, into, limbs, phase: Phase::Idle { wait: 0 }, grip: [Grip::default(); 2], load: [0; 4], hand_force: [0; 2],
@@ -758,8 +754,9 @@ pub fn step(b: &mut Body, w: &World) -> Option<Outcome> {
             crate::walk::stand_feet(b, w);
             return Some(Outcome::Refused);
         } else {
-            if !c.stuck { c.stuck = true; out = Some(Outcome::Blocked) }
-            c.phase = Phase::Idle { wait: MOVE_TICKS };
+            c.stuck = true;
+            out = Some(Outcome::Blocked);
+            c.phase = Phase::Idle { wait: BLOCKED_EVERY - 1 };
         }
     }
     // Motion.
@@ -796,6 +793,29 @@ pub fn step(b: &mut Body, w: &World) -> Option<Outcome> {
         b.mode = Mode::Stand;
         crate::walk::stand_feet(b, w);
         return Some(Outcome::Climbed);
+    }
+    // A hold whose cell has gone (taken, burnt, fallen) holds nothing: that
+    // contact fails first.
+    let mut lost = false;
+    for l in 0..4 {
+        if c.limbs[l].is_some_and(|h| !ground::solid(w, h.cell)) {
+            c.limbs[l] = None;
+            if l >= 2 { b.feet[l - 2] = None }
+            lost = true;
+        }
+    }
+    if let Phase::Move { to, .. } = &c.phase { if !ground::solid(w, to.cell) { c.phase = Phase::Idle { wait: 0 }; lost = true } }
+    if matches!(c.phase, Phase::Mantle { .. }) && c.limbs[LH].is_none() && c.limbs[RH].is_none() { c.phase = Phase::Idle { wait: 0 } }
+    if lost {
+        if matches!(c.phase, Phase::Move { .. }) { c.phase = Phase::Idle { wait: 0 } }
+        let left = c.limbs.iter().flatten().count();
+        if left >= 3 && split(b, &c, w, &c.limbs.clone(), b.pos, true, true).ok {
+            out = Some(Outcome::Slipped { caught: true });
+        } else {
+            b.feet = [None, None];
+            b.mode = Mode::Fall { from_z: b.pos[2] };
+            return Some(Outcome::Slipped { caught: false });
+        }
     }
     // The world decides: the real check on the contacts as they are.
     let mut e = if matches!(c.phase, Phase::Mantle { .. }) {
@@ -837,6 +857,26 @@ pub fn step(b: &mut Body, w: &World) -> Option<Outcome> {
     }
     b.mode = Mode::Climb(c);
     out
+}
+
+/// Step off the wall onto the ground (`Act::Stand` while climbing): only
+/// if there is standing room under the body within a step down of its
+/// soles (or a step up). Then it stands there (the drop paid as `lift`
+/// does: to heat, the legs brake). False if not: the climber stays on.
+pub fn step_off(b: &mut Body, w: &World) -> bool {
+    let Mode::Climb(c) = &b.mode else { return false };
+    let fc = b.feet_cell();
+    let Some(z) = ground::support(w, fc[0], fc[1], fc[2] - 1, 1, b.build.step_down) else { return false };
+    if !ground::clear(w, fc[0], fc[1], z, b.build.height) { return false }
+    let _ = c;
+    let dz = ground::top_um(z) - b.pos[2];
+    // A step up is paid from the store; with nothing to pay, stay on.
+    if dz > 0 && b.store < potential(b.mass(), dz) { return false }
+    b.set_velocity_muscle([0; 3]);
+    b.lift(dz);
+    b.mode = Mode::Stand;
+    crate::walk::stand_feet(b, w);
+    true
 }
 
 // ── For the world and the renderer ────────────────────────────────────────
