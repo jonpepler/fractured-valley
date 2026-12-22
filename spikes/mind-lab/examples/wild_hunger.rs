@@ -10,6 +10,7 @@
 use fv_mind_lab::wild::fixed::dist;
 use fv_mind_lab::wild::sense::Act;
 use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec};
+use fv_mind_lab::wild::vital::{within, Metres};
 use fv_mind_lab::wild::world::{winter_season, Cause, What, DAY_S, TICK};
 use std::collections::VecDeque;
 
@@ -18,11 +19,12 @@ use std::collections::VecDeque;
 struct Day { day: u32, doy: i32, fat_kj: i64, fed_kj: i64, ate_kj: i64, burnt_kj: i64, sick: u8, wounds: u8, pain: i32,
     home_m: i64, far_m: i64, eat: u32, walk: u32, stay: u32, sleep: u32, other: u32, job: u8 }
 
-/// A village's food near its hut (within `NEAR_MM`).
+/// A village's food near its hut (within `NEAR`).
 #[derive(Clone, Copy, Default)]
 struct Food { larder_kj: i64, plant_mouthfuls: i64, plants_ripe: i64, meat_kj: i64 }
 
-const NEAR_MM: i64 = 3_000_000;
+/// Positions are in metres: food counts as near within 3 km of the hut.
+const NEAR: Metres = Metres(3_000);
 const KEEP: usize = 30;
 
 fn village_food(s: &Sim, v: usize) -> Food {
@@ -34,7 +36,7 @@ fn village_food(s: &Sim, v: usize) -> Food {
         if !p.on { continue; }
         match p.what {
             What::Larder(u) if u as usize == v => f.larder_kj += p.amount as i64,
-            What::Plant(_) | What::Carcass if dist(p.x as i64 - hx, p.y as i64 - hy) <= NEAR_MM => {
+            What::Plant(_) | What::Carcass if within(p.x, p.y, hx as i32, hy as i32, NEAR) => {
                 if matches!(p.what, What::Carcass) { f.meat_kj += p.amount as i64 } else if p.amount > 0 { f.plant_mouthfuls += p.amount as i64; f.plants_ripe += 1; }
             }
             _ => {}
@@ -70,7 +72,7 @@ fn main() {
                 let c = &mut cur[i];
                 if b.asleep { c.sleep += 1 } else { match b.act { Act::Eat(_) => c.eat += 1, Act::Walk { .. } | Act::WalkTo(_) => c.walk += 1, Act::Stay => c.stay += 1, _ => c.other += 1 } }
                 if let Some(&(hut, _)) = s.w.huts.get(b.village as usize) {
-                    let m = dist(b.x as i64 - s.w.places[hut].x as i64, b.y as i64 - s.w.places[hut].y as i64) / 1000;
+                    let m = dist(b.x as i64 - s.w.places[hut].x as i64, b.y as i64 - s.w.places[hut].y as i64);
                     c.far_m = c.far_m.max(m); c.home_m = m;
                 }
             }
@@ -128,7 +130,7 @@ fn report(s: &Sim, i: usize, dd: u32, r: &VecDeque<Day>, food: &[VecDeque<Food>]
     if let Some(h) = food.get(v) {
         let (now, then) = (h.back().copied().unwrap_or_default(), h.front().copied().unwrap_or_default());
         println!("  village {v} food within {} km of hut: now larder {} kJ, ripe plants {} ({} mouthfuls), meat {} kJ; {} days before: larder {} kJ, ripe plants {} ({} mouthfuls), meat {} kJ",
-            NEAR_MM / 1_000_000, now.larder_kj, now.plants_ripe, now.plant_mouthfuls, now.meat_kj, h.len() - 1, then.larder_kj, then.plants_ripe, then.plant_mouthfuls, then.meat_kj);
+            NEAR.0 / 1_000, now.larder_kj, now.plants_ripe, now.plant_mouthfuls, now.meat_kj, h.len() - 1, then.larder_kj, then.plants_ripe, then.plant_mouthfuls, then.meat_kj);
     }
     let mut mates: Vec<(i64, usize)> = (0..w.bodies.len()).filter(|&j| j != i && w.bodies[j].alive && w.bodies[j].village as usize == v).map(|j| (w.bodies[j].fat / 1000, j)).collect();
     mates.sort();
