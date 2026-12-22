@@ -220,9 +220,8 @@ fn grass_named_live_by_the_plants_keeps_and_its_dead_share_rots() {
     let t = celsius(18);
     let mut w = World::new(4, 4, 4, 1, t);
     w.set(1, 1, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
-    // Wet (after rain): the dead share's wetness is read from the whole
-    // cell, live tissue's water included (a known gap: standing dead grass
-    // dries between rains).
+    // Wet (after rain): more water than the live share holds, so the dead
+    // share is wet too.
     w.set(1, 1, 1, Cell::solid_of(GRASS, 1000, 2_000, t, &w.subs));
     let sim0 = Sim::new(w, Sky::NIGHT);
     let total = sim0.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
@@ -250,4 +249,38 @@ fn grass_named_live_by_the_plants_keeps_and_its_dead_share_rots() {
     eprintln!("all dead: {} mg → {} mg in 90 days", before / 1000, after / 1000);
     assert_eq!(rot.live([1, 1, 1]), 0);
     assert!(before - after > before / 10, "dead grass rots once the plants say so");
+}
+
+#[test]
+fn standing_dead_grass_is_as_dry_as_its_own_water_says() {
+    // The live share holds its own water (1 200 ‰ of its dry mass); dead
+    // grass beside it that's air-dry (150 ‰) barely rots, however much
+    // water the living grass holds.
+    // `dead_pm`: the dead share's own water, per mille of its dry mass.
+    let run = |dead_pm: i64| {
+        let t = celsius(18);
+        let mut w = World::new(4, 4, 4, 1, t);
+        w.set(1, 1, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+        // (Made twice: the second time with the water, at its temperature.)
+        let c0 = Cell::solid_of(GRASS, 1000, 0, t, &w.subs);
+        let (total, dry) = (c0.solid[fv_core::cell::VOLATILE].0, c0.solid_mass().0);
+        let live = total * 6 / 10;
+        let water = live * 1_200 / 1_000 + (dry - live) * dead_pm / 1_000;
+        w.set(1, 1, 1, Cell::solid_of(GRASS, 1000, water * 1_000 / dry, t, &w.subs));
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.set_live([1, 1, 1], total * 6 / 10, &sim);
+        rot.advance(&mut sim, 90 * DAY_MS);
+        rot.check(&sim).unwrap();
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+        let dead = total - total * 6 / 10;
+        let gone = total - sim.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
+        gone * 1_000 / dead
+    };
+    // 60 % live at 1 200 ‰; the dead 40 % air-dry (150 ‰) or soaked.
+    let (dry, damp, wet) = (run(150), run(600), run(1_500));
+    eprintln!("dead grass lost in 90 days at 18 °C: {dry} ‰ air-dry beside live grass, {damp} ‰ damp, {wet} ‰ wet");
+    assert!(0 < damp && damp < wet, "decay scales with the dead share's own wetness");
+    assert!(dry * 5 < wet, "air-dry standing dead grass rots far slower than wet");
+    assert!(dry < 30, "air-dry dead grass barely rots ({dry} ‰)");
 }

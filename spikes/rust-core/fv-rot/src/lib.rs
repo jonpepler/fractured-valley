@@ -373,6 +373,20 @@ pub fn dead_share(c: &Cell) -> i64 {
     ((dry - live) as i128 * kin::ONE as i128 / dry as i128) as i64
 }
 
+/// The cell as its dead matter alone sees it: `live` µg of live tissue
+/// taken out with the water it holds (1 200 ‰ of its dry mass, as
+/// [`dead_share`]), so the dead share's wetness isn't the living grass's.
+/// With no dead organic matter left (all of it live), it reads dry: there
+/// is nothing dead to be wet.
+fn dead_view(c: &Cell, live: i64) -> Cell {
+    let mut d = *c;
+    let live = live.min(d.solid[VOLATILE].0).max(0);
+    if live > 0 && live == d.solid[VOLATILE].0 { d.water.0 = 0; return d }
+    d.solid[VOLATILE].0 -= live;
+    d.water.0 -= (live as i128 * 1_200 / 1_000).min(d.water.0.max(0) as i128) as i64;
+    d
+}
+
 /// CENTURY's metabolic share of fresh litter, Fm = 0.85 − 0.018·(L/N) with
 /// L and N in % of dry mass, per mille, at least 0 (Parton et al. 1987).
 pub fn metabolic_share(lignin_pm: i64, cn: i64) -> i64 {
@@ -721,7 +735,8 @@ impl Rot {
             let soil_n = soil.nh4 as i64 + soil.no3 as i64;
             let mut p = self.patches[&at].work();
             let c = *w.get(at[0], at[1], at[2]);
-            let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&c), _ => ONE };
+            // Standing grass: water held in live blades doesn't percolate.
+            let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&dead_view(&c, p.pool[LIVE])), _ => ONE };
             // Drains the step's mean mineral N (`step_patch`), not the step-end pool.
             let down = decay_at(n_mid.clamp(0, p.nh4 + p.no3), leach, wet, dither(key(at), self.steps, 5));
             let up = (p.n_short as i128 * prm.draw_up as i128 / 1_000).min(soil_n as i128 / 10) as i64;
@@ -1000,16 +1015,19 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         // Modifiers.
         let t = mean_solid_temperature(&c, subs);
         let ft = f_temp(t);
+        // Standing grass: the live share holds its own water (WO25's
+        // 1 200 ‰), so the dead share's wetness is what's left over it.
+        let dead = if p.kind == Kind::Litter && p.pool[LIVE] > 0 { dead_view(&c, p.pool[LIVE]) } else { c };
         let fw = match p.kind {
             Kind::Wood => f_wood_moisture(&c),
-            Kind::Litter => f_litter_moisture(&c),
+            Kind::Litter => f_litter_moisture(&dead),
             Kind::Soil => f_wet(wfps(&c, subs)),
             Kind::Flesh | Kind::Food => spoil::f_water(spoil::guild(p.kind), &c),
         };
         // Visible mould on wood and litter (VTT index): from the surface's
         // own temperature and wetness, whatever the decay is doing.
         if matches!(p.kind, Kind::Wood | Kind::Litter) {
-            p.mould = mould::step(p.mould, t, mould::moisture(&c), dt, dither(key(at), step, 6));
+            p.mould = mould::step(p.mould, t, mould::moisture(&dead), dt, dither(key(at), step, 6));
         }
         // Flesh and food: the spoilage organisms grow first (their count is
         // a label, not mass), and the matter rots as they bloom.
@@ -1390,7 +1408,7 @@ impl Rot {
             };
             if amount == 0 { continue }
             let c = w.get(at[0], at[1], at[2]);
-            let wet = (mould::moisture(c) * 255 / 1_500).clamp(0, 255) as u8;
+            let wet = (mould::moisture(&dead_view(c, p.pool[LIVE])) * 255 / 1_500).clamp(0, 255) as u8;
             let faces = [(Face::Top, [0i64, 0, 1]), (Face::Bottom, [0, 0, -1]), (Face::PlusX, [1, 0, 0]), (Face::MinusX, [-1, 0, 0]), (Face::PlusY, [0, 1, 0]), (Face::MinusY, [0, -1, 0])];
             for (face, d) in faces {
                 let n = [at[0] as i64 + d[0], at[1] as i64 + d[1], at[2] as i64 + d[2]];
