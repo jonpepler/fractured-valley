@@ -521,6 +521,38 @@ fn day_label(d: f64) -> String {
     if d >= 365.0 { format!("year {:.1} (day {:.0})", d / 365.0, d) } else if d < 20.0 { format!("day {d:.1}") } else { format!("day {d:.0}") }
 }
 
+/// The on-screen caption: what each scene simulates, what it scripts, and
+/// what is painted over the renderer's image.
+fn caption(scene: &str) -> Vec<&'static str> {
+    match scene {
+        "carcass" => vec![
+            "SIMULATED (fv-rot, books exact): decay, spoilage organisms, drying,",
+            "  evaporative cooling, ammonia, blowfly-larvae stand-in, slumping,",
+            "  purge fluid and nitrogen into the soil.",
+            "SCRIPTED: the scene's set-up, air held at 20C, fixed camera.",
+            "OVERLAID from rot's state: flesh colour, fur, bone, soil stain.",
+        ],
+        "food" => vec![
+            "SIMULATED (fv-rot, books exact): spoilage organisms, decay, drying,",
+            "  mould growth.",
+            "SCRIPTED: the scene's set-up, cells held at 4C and 25C, fixed camera.",
+            "OVERLAID from rot's state: mould colonies.",
+        ],
+        "litter" => vec![
+            "SIMULATED (fv-rot, books exact): litter and wood decay, mould, humus,",
+            "  soil nitrogen.",
+            "SCRIPTED: the scene's set-up, air held steady, fixed camera.",
+            "OVERLAID from rot's state: litter and wood tones, mould, crusts.",
+        ],
+        _ => vec![
+            "SIMULATED (fv-rot, books exact): leaf litter decay in the pond.",
+            "SCRIPTED: the scene's set-up, air held steady, fixed camera.",
+            "  Algae and oxygen are not modelled yet.",
+            "OVERLAID from rot's state: litter tones.",
+        ],
+    }
+}
+
 fn main() {
     let a = args();
     std::fs::create_dir_all(&a.out).expect("make output directory");
@@ -545,7 +577,11 @@ fn main() {
     let (rw, rh) = (720u32, 480u32);
     let k = 2;
     let band = (3 * 12 * k + 8) as u32;
-    let (width, height) = (rw.max(720).next_multiple_of(2), (rh + band).next_multiple_of(2));
+    // A caption under the picture: what's simulated, scripted and overlaid.
+    let caption = caption(&a.scene);
+    // (+14: the contact sheet writes the day in the bottom corner.)
+    let foot = (12 * caption.len() + 6 + 14) as u32;
+    let (width, height) = (rw.max(720).next_multiple_of(2), (rh + band + foot).next_multiple_of(2));
     let camera = Camera { centre: s.centre, scale };
     let sky = Sky::afternoon();
     let mut renderer = Renderer::new_headless(rw, rh).expect("GPU");
@@ -660,6 +696,7 @@ fn main() {
             }
         }
         for (i, l) in lines.iter().enumerate() { c.text(4 * k, (2 + 12 * i as i32) * k, l, [235, 235, 235], k) }
+        for (i, l) in caption.iter().enumerate() { c.text(4, (band + rh) as i32 + 3 + 12 * i as i32, l, [190, 190, 196], 1) }
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("write to ffmpeg");
         if sheet_at.contains(&f) { sheet.push((c.px.clone(), day_label(day))) }
         if f % 20 == 0 || f == frames {
