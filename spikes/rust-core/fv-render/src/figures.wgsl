@@ -32,6 +32,18 @@ struct Globals {
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
+// The depth of the block or tuft surface each native pixel shows
+// (shader.wgsl `fs_block`), 0 where none. The depth buffer holds one key
+// per sprite, up to 2 cells behind the face a pixel shows (3s for a
+// coarse block of s): a figure, or its shadow or outline, just behind a
+// face would pass that test and show through it.
+@group(0) @binding(2) var surface: texture_2d<f32>;
+
+// Is depth `d` behind the block surface drawn at native pixel `p`?
+// (A thousandth of a cell's slack, so a foot on a top face stays.)
+fn behind_surface(p: vec4<f32>, d: f32) -> bool {
+    return textureLoad(surface, vec2<i32>(floor(p.xy)), 0).r > d + 0.001 / g.depth_div;
+}
 
 // Brightness steps per stop of light (as shader.wgsl's).
 const LIGHT_STEPS: f32 = 3.0;
@@ -186,6 +198,8 @@ fn fs_bone(v: VOut) -> FOut {
     let p = ro + rd * hit.x;
     let n = hit.yzw;
     let key = dot(p, vec3<f32>(1.0));
+    let depth = clamp((key - g.depth_off) / g.depth_div, 0.0, 1.0);
+    if behind_surface(v.pos, depth) { discard; }
     let flags = u32(v.albedo.w + 0.5);
 
     if (flags & PATCH) != 0u {
@@ -224,7 +238,6 @@ fn fs_bone(v: VOut) -> FOut {
         if along < 0.3 && abs(dot(n, left)) > 0.7 && n.z > 0.0 { col = col * 0.25; }
     }
     var out: FOut;
-    let depth = clamp((key - g.depth_off) / g.depth_div, 0.0, 1.0);
     out.colour = vec4<f32>(col, 1.0);
     out.mask = vec4<f32>(v.alt.w, depth, 0.0, 1.0);
     out.depth = depth;
@@ -252,6 +265,7 @@ fn fs_shadow(v: VOut) -> FOut {
     out.mask = vec4<f32>(1.0);
     // A little above the ground, so the grass blades it lies among darken too.
     out.depth = clamp((dot(p, vec3<f32>(1.0)) + 1.2 - g.depth_off) / g.depth_div, 0.0, 1.0);
+    if behind_surface(v.pos, out.depth) { discard; }
     return out;
 }
 
@@ -277,6 +291,9 @@ fn mask_at(p: vec2<i32>) -> vec4<f32> {
 // A limb this many cells (of depth key) in front of what's behind it gets
 // a line along its edge.
 const LIMB_STEP: f32 = 2.5;
+// How far (cells of depth key) a block face may stand in front of the
+// figure beside it and still take its outline.
+const OUTLINE_SLACK: f32 = 1.5;
 
 struct OOut {
     @location(0) colour: vec4<f32>,
@@ -301,6 +318,10 @@ fn fs_outline(@builtin(position) pos: vec4<f32>) -> OOut {
         if here.r <= 0.0 || m.g > here.g + step { best = max(best, m.g); }
     }
     if best < 0.0 { discard; }
+    // Not over a block face well in front of the figure beside it (one
+    // that hides the figure's own edge here). A floor is a cell of key
+    // nearer a row down: a foot standing on it keeps its line below.
+    if behind_surface(pos, best + OUTLINE_SLACK / g.depth_div) { discard; }
     var out: OOut;
     // Alpha 0: the final pass then keeps this as outline and draws no
     // second line beside it against the sky.

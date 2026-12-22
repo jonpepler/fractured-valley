@@ -55,12 +55,21 @@ pub(crate) struct Figures {
     pipe: wgpu::RenderPipeline,
     shadow_pipe: wgpu::RenderPipeline,
     outline_pipe: wgpu::RenderPipeline,
-    group: wgpu::BindGroup,
+    layout: wgpu::BindGroupLayout,
     outline_layout: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
-    /// Which figure covers each native pixel, and its depth there.
-    mask: Option<([u32; 2], wgpu::TextureView, wgpu::BindGroup)>,
+    /// For this native image (`forget_targets` drops them when it's made
+    /// again): which figure covers each native pixel and its depth there
+    /// (the mask), and the bind groups of the figures and their outlines.
+    targets: Option<Targets>,
     instances: Option<(wgpu::Buffer, u64)>,
+}
+
+struct Targets {
+    size: [u32; 2],
+    mask: wgpu::TextureView,
+    group: wgpu::BindGroup,
+    outline_group: wgpu::BindGroup,
 }
 
 impl Figures {
@@ -72,17 +81,18 @@ impl Figures {
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
             count: None,
         };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("figures"), entries: &[uniform_entry] });
+        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        // Binding 2: the blocks' surface depth (lib.rs `Native::surface`).
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("figures"), entries: &[uniform_entry, texture_entry(2)] });
         let outline_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("figure outlines"),
-            entries: &[uniform_entry, wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
-                count: None,
-            }],
+            entries: &[uniform_entry, texture_entry(1), texture_entry(2)],
         });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("figures"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }] });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let opl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&outline_layout)], immediate_size: 0 });
         let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
@@ -167,15 +177,17 @@ impl Figures {
             multiview_mask: None,
             cache: None,
         });
-        Figures { pipe, shadow_pipe, outline_pipe, group, outline_layout, globals: globals.clone(), mask: None, instances: None }
+        Figures { pipe, shadow_pipe, outline_pipe, layout, outline_layout, globals: globals.clone(), targets: None, instances: None }
     }
 
     /// Draw `bones` into the native colour and depth (after the blocks and
     /// tufts, before smoke): the first `shadows` are ground shadows, drawn
-    /// first; then the bones and their outlines.
-    pub(crate) fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, size: [u32; 2], colour: &wgpu::TextureView, depth: &wgpu::TextureView, bones: &[Bone], shadows: usize) {
+    /// first; then the bones and their outlines. `surface`: the depth of
+    /// the block surface each pixel shows (lib.rs `Native::surface`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, size: [u32; 2], colour: &wgpu::TextureView, depth: &wgpu::TextureView, surface: &wgpu::TextureView, bones: &[Bone], shadows: usize) {
         if bones.is_empty() { return }
-        if self.mask.as_ref().is_none_or(|m| m.0 != size) {
+        if self.targets.as_ref().is_none_or(|t| t.size != size) {
             let view = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("figure mask"),
                 size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
@@ -187,15 +199,24 @@ impl Figures {
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             }).create_view(&Default::default());
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let outline_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("figure outlines"),
                 layout: &self.outline_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(surface) },
                 ],
             });
-            self.mask = Some((size, view, group));
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("figures"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(surface) },
+                ],
+            });
+            self.targets = Some(Targets { size, mask: view, group, outline_group });
         }
         let bytes: &[u8] = bytemuck::cast_slice(bones);
         let need = bytes.len() as u64;
@@ -205,7 +226,7 @@ impl Figures {
         }
         let (buf, _) = self.instances.as_ref().unwrap();
         queue.write_buffer(buf, 0, bytes);
-        let (_, mask, outline_group) = self.mask.as_ref().unwrap();
+        let Targets { mask, group, outline_group, .. } = self.targets.as_ref().unwrap();
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("figures"),
@@ -218,7 +239,7 @@ impl Figures {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.group, &[]);
+            pass.set_bind_group(0, group, &[]);
             pass.set_vertex_buffer(0, buf.slice(..));
             if shadows > 0 {
                 pass.set_pipeline(&self.shadow_pipe);
@@ -241,6 +262,12 @@ impl Figures {
             pass.draw(0..3, 0..1);
         }
     }
+}
+
+impl Figures {
+    /// The native image was made again: make the bind groups that read it
+    /// again too.
+    pub(crate) fn forget_targets(&mut self) { self.targets = None }
 }
 
 /// Joints this far out (cells) aren't drawn: well inside i32 for the cell

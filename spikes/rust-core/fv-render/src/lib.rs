@@ -368,6 +368,11 @@ struct Native {
     /// the same tone curve as reflected light.
     flames: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// The depth (as the depth buffer's, 0 … 1) of the block or tuft
+    /// surface each pixel shows: on a block's face, the point under the
+    /// pixel, where the depth buffer has one key for the whole sprite.
+    /// Figures test against both.
+    surface: wgpu::TextureView,
     /// The bloom blurred across, then down (the finished bloom).
     bloom_across: wgpu::TextureView,
     bloom: wgpu::TextureView,
@@ -380,6 +385,7 @@ struct Native {
 
 const NATIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
 impl Renderer {
     /// A renderer on a device the caller already has (e.g. a web page's
@@ -442,7 +448,11 @@ impl Renderer {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
         }), false);
-        let sprite_pipe = |entry: &str, (blend, write): (Option<wgpu::BlendState>, bool)| {
+        // Blocks and tufts also write the depth of the surface each pixel
+        // shows, for the figures (`Native::surface`); smoke and flames,
+        // blended, draw into the colour alone, in passes of their own
+        // (WebGL2 can't blend one target and not another).
+        let sprite_pipe = |entry: &str, (blend, write): (Option<wgpu::BlendState>, bool), surface: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&sprite_pl),
@@ -460,16 +470,19 @@ impl Renderer {
                     module: &module,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: NATIVE_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[
+                        Some(wgpu::ColorTargetState { format: NATIVE_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL }),
+                        surface.then_some(wgpu::ColorTargetState { format: SURFACE_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL }),
+                    ][..1 + surface as usize],
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let block_pipe = sprite_pipe("fs_block", opaque);
-        let tuft_pipe = sprite_pipe("fs_tuft", opaque);
-        let smoke_pipe = sprite_pipe("fs_smoke", over);
-        let flame_pipe = sprite_pipe("fs_flame", add);
+        let block_pipe = sprite_pipe("fs_block", opaque, true);
+        let tuft_pipe = sprite_pipe("fs_tuft", opaque, true);
+        let smoke_pipe = sprite_pipe("fs_smoke", over, false);
+        let flame_pipe = sprite_pipe("fs_flame", add, false);
         let full_pipe = |entry: &str, format: wgpu::TextureFormat| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
             layout: Some(&composite_pl),
@@ -764,13 +777,18 @@ impl Renderer {
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sprites"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &native.colour,
-                    depth_slice: None,
-                    resolve_target: None,
-                    // Alpha 0 marks "nothing drawn here" for the outline.
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: bg[0], g: bg[1], b: bg[2], a: 0.0 }), store: wgpu::StoreOp::Store },
-                })],
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &native.colour,
+                        depth_slice: None,
+                        resolve_target: None,
+                        // Alpha 0 marks "nothing drawn here" for the outline.
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: bg[0], g: bg[1], b: bg[2], a: 0.0 }), store: wgpu::StoreOp::Store },
+                    }),
+                    // No surface: as far as the depth goes (the figures show).
+                    // Kept only for figures to read.
+                    Some(wgpu::RenderPassColorAttachment { view: &native.surface, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: if bones.is_empty() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } } }),
+                ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &native.depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
@@ -783,10 +801,12 @@ impl Renderer {
             pass.set_bind_group(0, &self.sprite_group, &[]);
             for (k, (pipe, range)) in [&self.block_pipe, &self.tuft_pipe, &self.smoke_pipe].into_iter().zip(ranges.clone()).enumerate() {
                 // Living figures between the tufts and the smoke, in their own
-                // passes (empty: nothing changes).
-                if k == 2 && !bones.is_empty() {
+                // passes (none: nothing changes); the smoke in a pass of its
+                // own, without the surface target (if there is any).
+                if k == 2 && bones.is_empty() && range.is_empty() { break }
+                if k == 2 {
                     drop(pass);
-                    self.figures.encode(&self.device, &self.queue, &mut enc, native_size, &native.colour, &native.depth, &bones, shadows);
+                    self.figures.encode(&self.device, &self.queue, &mut enc, native_size, &native.colour, &native.depth, &native.surface, &bones, shadows);
                     pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("smoke"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &native.colour, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
@@ -907,6 +927,8 @@ impl Renderer {
         let colour = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let flames = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let depth = texture(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let surface = texture(SURFACE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        self.figures.forget_targets();
         let bloom_across = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let bloom = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         // Binding 3 is never the image the pass draws into.
@@ -923,7 +945,7 @@ impl Renderer {
         let across_group = group_reading("bloom across", &bloom);
         let down_group = group_reading("bloom down", &bloom_across);
         let group = group_reading("composite", &bloom);
-        self.native = Some(Native { size, colour, flames, depth, bloom_across, bloom, across_group, down_group, group });
+        self.native = Some(Native { size, colour, flames, depth, surface, bloom_across, bloom, across_group, down_group, group });
     }
 
     /// Pick this frame's exposure and how much like day the scene is.

@@ -45,14 +45,17 @@ fn no_figures_draws_the_campfire_as_before() {
 }
 
 /// A 24×24 field of soil with a stone wall 2 m tall across it at y 12–13.
-fn field() -> fv_core::world::World {
+fn field() -> fv_core::world::World { field_with_wall(12..14) }
+
+/// The field with its wall on rows `ys`.
+fn field_with_wall(ys: std::ops::Range<usize>) -> fv_core::world::World {
     let t = fv_core::units::celsius(15);
     let mut w = fv_core::world::World::new(24, 24, 28, 3, t);
     let subs = w.subs.clone();
     let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
     let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
     for y in 0..24 { for x in 0..24 { for z in 0..4 { w.set(x, y, z, soil) } } }
-    for y in 12..14 { for x in 0..24 { for z in 4..24 { w.set(x, y, z, stone) } } }
+    for y in ys { for x in 0..24 { for z in 4..24 { w.set(x, y, z, stone) } } }
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
     w
 }
@@ -92,6 +95,52 @@ fn figures_show_in_front_and_hide_behind_a_wall() {
     }
     let diff: Vec<(usize, usize)> = bare.chunks(4).zip(behind.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| (i % 240, i / 240)).collect();
     assert!(diff.is_empty(), "figures behind the wall show through it at {:?}", &diff[..diff.len().min(40)]);
+}
+
+/// A person walking along the back of a wall one cell (10 cm) thick, close
+/// by, the near hand swinging into it: all of them is hidden (the line of
+/// sight from every point of the body toward the camera, along (1, 1, 1),
+/// meets the wall below its top). The hand is within 2 cells of depth key
+/// behind the face in front of it, but in front of the key of the face's
+/// cell, which is all the depth buffer holds: tested against that alone,
+/// it shows through.
+#[test]
+fn a_person_just_behind_a_wall_does_not_show_through_it() {
+    let mut sim = Sim::new(field_with_wall(12..13), Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..3 { sim.step(); viewer.view_sim(&sim); }
+    let view = viewer.view_sim(&sim);
+    let draw = |living: Living| {
+        let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
+        r.exposure.fixed = Some(300.0);
+        r.set_living(living);
+        r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 })
+    };
+    let bare = draw(Living::default());
+    // Walking along +x, clear of the wall's end (where it would show).
+    let mut f = standin::walker(1, [0.0, 0.0, 4.0], 0.0, 0.6, standin::person_colours(4));
+    assert!(!f.joints.is_empty());
+    // The body's reach (balls and round cones: the hull of their end
+    // balls) toward +y, the trunk's and all of it, and in z − y, which a
+    // line of sight keeps.
+    let (mut trunk, mut reach, mut over) = (f32::MIN, f32::MIN, f32::MIN);
+    for (i, &(a, b, ra, rb, _)) in f.plan.bones().iter().enumerate() {
+        let k = if i <= 1 { f.shape.girth as f32 / 100.0 } else { 1.0 };
+        for (j, r) in [(a, ra * f.size * k), (b, rb * f.size * k)] {
+            let p = f.joints[j];
+            if i <= 1 { trunk = trunk.max(p[1] + r) }
+            reach = reach.max(p[1] + r);
+            over = over.max(p[2] - p[1] + r * std::f32::consts::SQRT_2);
+        }
+    }
+    // The hand 0.7 cells into the wall (y 12 … 13), 0.3 from its front.
+    let dy = 12.7 - reach;
+    for p in f.joints.iter_mut().chain(std::iter::once(&mut f.at)) { p[1] += dy }
+    assert!(trunk + dy < 12.0, "the trunk is behind the wall");
+    assert!(over - dy + 12.0 < 24.0, "no part of the body can be seen over the wall");
+    let px = draw(Living { figures: vec![f], ..Living::default() });
+    let diff: Vec<(usize, usize)> = bare.chunks(4).zip(px.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| (i % 240, i / 240)).collect();
+    assert!(diff.is_empty(), "{} pixels of a person just behind the wall show through it, at {:?}", diff.len(), &diff[..diff.len().min(40)]);
 }
 
 #[test]

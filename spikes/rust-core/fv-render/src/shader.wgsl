@@ -516,8 +516,7 @@ fn turf_px(v: VOut, q: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(albedo, shade);
 }
 
-@fragment
-fn fs_block(v: VOut) -> @location(0) vec4<f32> {
+fn block_colour(v: VOut) -> vec4<f32> {
     let px = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
     let q = vec2<i32>(floor(v.pos.xy)) - g.origin;
     // Drawn smaller: which step, and the pixel as the top face sees it (its
@@ -673,8 +672,7 @@ fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32>
 }
 
 // Grass and leaves: a sparse tuft of blades, so what's under it shows through.
-@fragment
-fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
+fn tuft_colour(v: VOut) -> vec4<f32> {
     var p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
     // In the wind: drawn from a little upwind (rows higher up the stem move
     // more), and grass bent over by a gust shows its paler blade sides: a
@@ -757,6 +755,68 @@ fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
     let ember = unit(hash4(v.cell.x * 32 + p.x, v.cell.y + p.y, v.cell.z, 9));
     col += shown_glow(v.glow.rgb * (3.0 * ember * ember));
     return vec4<f32>(col, 1.0);
+}
+
+// What a block or tuft pixel writes: its colour, and (into a second
+// target) the depth of the surface it shows. The depth buffer keeps one
+// key per sprite (its nearest cell's back corner: what orders sprites
+// among themselves), but a block's faces run from that key to 2 cells
+// nearer (3 for each cell more of a coarse block), so a figure tested
+// only against it shows through a face it is just behind. Figures test
+// against the surface's own depth as well (figures.wgsl).
+struct SpriteOut {
+    @location(0) colour: vec4<f32>,
+    @location(1) surface: f32,
+};
+
+// Rows a smaller (partly gone) solid's top came down, by `shrink_step`
+// (see SHRUNK): its top's height drops half a cell a row.
+const SHRUNK_TOP = array<i32, 4>(1, 1, 2, 2);
+
+// The depth key (x + y + z, as figures.wgsl's) of the point of a block
+// that pixel `v.pos` shows: on the face that pixel draws (FACE), where
+// its line of sight, along (1, 1, 1), meets that face's plane. The
+// native pixel (px, py) sees W(s) = (a, b, 0) + s (1, 1, 1) with
+// 2(a - b) = px', a + b = py' (relative to the camera, less the 2-pixel
+// offset to a sprite's top vertex), so on the plane z = Z the key is
+// py' + 3Z, on x = X it is 3X - 3px'/4 - py'/2, on y = Y 3Y + 3px'/4 - py'/2.
+// A block of s cells shows the faces of its s³ cells' hull. Pixels above
+// the sprite (cushions, blade tips) take the top's plane.
+fn surface_key(v: VOut) -> f32 {
+    let s = size_of(v.cell.w);
+    let q = v.pos.xy - vec2<f32>(g.origin) - vec2<f32>(2.0);
+    let front = vec3<f32>(v.cell.xyz + vec3<i32>(s));
+    let px = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, s);
+    var face = 0;
+    var top = front.z;
+    if px.x >= 0 && px.x <= 3 && px.y >= 0 && px.y <= 3 {
+        face = FACE[px.y * 4 + px.x];
+        if flag(v, SHRINK) {
+            let step = shrink_step(v.albedo.w);
+            face = SHRUNK[step * 16 + px.y * 4 + px.x];
+            top -= 0.5 * f32(SHRUNK_TOP[step]);
+        }
+    }
+    if face == 1 { return 3.0 * front.y + 0.75 * q.x - 0.5 * q.y; }
+    if face == 2 { return 3.0 * front.x - 0.75 * q.x - 0.5 * q.y; }
+    return q.y + 3.0 * top;
+}
+
+@fragment
+fn fs_block(v: VOut) -> SpriteOut {
+    var out: SpriteOut;
+    out.colour = block_colour(v);
+    out.surface = (surface_key(v) - g.depth_off) / g.depth_div;
+    return out;
+}
+
+// A tuft's blades stand somewhere in its cell: they keep the sprite's key.
+@fragment
+fn fs_tuft(v: VOut) -> SpriteOut {
+    var out: SpriteOut;
+    out.colour = tuft_colour(v);
+    out.surface = v.pos.z;
+    return out;
 }
 
 // Smoke: soot (dark) and mist (white) in one cell, as a translucent cube lit by
