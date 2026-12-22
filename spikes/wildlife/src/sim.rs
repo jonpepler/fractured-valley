@@ -66,14 +66,14 @@ pub const EPOCH: u32 = 20 * YEAR;
 /// [S]); hare: D 20, f 0.2 [U], L 1.7 km [U], juveniles July–October (Avril et al. 2014 [V]); fox:
 /// D 1.5, f 0.6, L 5 km, young (2 males to 1 female) September–February (Harris & Trewhella 1988
 /// [S]); great tit: D·f 39 (fitted to Wytham's 40–47 % immigrant breeders, Szulkin & Sheldon 2008
-/// [V]), L 0.66 km, juveniles July–October. Leaving is what animals do themselves: walking off the
-/// edge.
-pub struct Edge { pub df_milli: i64, pub l_m: i64, pub from_d: u32, pub to_d: u32, pub age_d: u32, pub male_pm: i64 }
+/// [V]), L 0.66 km, juveniles July–October (density outside assumed 200/km² in breeding season
+/// [U]). Leaving mirrors arriving (`Sim::edge_day`).
+pub struct Edge { pub density_milli: i64, pub df_milli: i64, pub l_m: i64, pub from_d: u32, pub to_d: u32, pub age_d: u32, pub male_pm: i64 }
 pub const EDGE: [Edge; 4] = [
-    Edge { df_milli: 1_300, l_m: 4_000, from_d: 90, to_d: 181, age_d: 365, male_pm: 500 },
-    Edge { df_milli: 4_000, l_m: 1_700, from_d: 182, to_d: 304, age_d: 120, male_pm: 600 },
-    Edge { df_milli: 900, l_m: 5_000, from_d: 244, to_d: 59, age_d: 200, male_pm: 667 },
-    Edge { df_milli: 39_000, l_m: 660, from_d: 182, to_d: 304, age_d: 60, male_pm: 450 },
+    Edge { density_milli: 10_000, df_milli: 1_300, l_m: 4_000, from_d: 90, to_d: 181, age_d: 365, male_pm: 500 },
+    Edge { density_milli: 20_000, df_milli: 4_000, l_m: 1_700, from_d: 182, to_d: 304, age_d: 120, male_pm: 600 },
+    Edge { density_milli: 1_500, df_milli: 900, l_m: 5_000, from_d: 244, to_d: 59, age_d: 200, male_pm: 667 },
+    Edge { density_milli: 200_000, df_milli: 39_000, l_m: 660, from_d: 182, to_d: 304, age_d: 60, male_pm: 450 },
 ];
 
 /// e^(−x/1e6) × 1e6 for x ≥ 0, in integers: (1 − x/2^20/1e6)^(2^20) by repeated squaring.
@@ -246,9 +246,9 @@ impl Sim {
         if d > 0 {
             a.x += (dx * step / d) as i32; a.y += (dy * step / d) as i32;
         }
-        // The edge: with the open edge on, walking off it leaves the valley (handled daily by
-        // `edge_day`); otherwise the edge is a wall.
-        if !self.sw.open_edge { a.x = a.x.clamp(0, wcm - 1); a.y = a.y.clamp(0, hcm - 1); }
+        // The edge holds a body in the valley: an adult whose range runs past it would come back,
+        // so leaving is a fixed, logged dispersal rate (`edge_day`, ruling R2), not a walk off.
+        a.x = a.x.clamp(0, wcm - 1); a.y = a.y.clamp(0, hcm - 1);
         a.moved = step as i32;
         // Stride phase advances by distance over stride length; stride ~ 2.3·Fr^0.3·h (movement
         // note): here a fixed 1.2 m stride at walk for tier 1 (phase only feeds the renderer).
@@ -494,9 +494,28 @@ impl Sim {
     /// leave.
     fn edge_day(&mut self, brain: &mut dyn Brain) {
         let (wcm, hcm) = (self.valley.width_cm(), self.valley.height_cm());
-        let gone: Vec<u32> = self.animals.iter().filter(|a| a.x < 0 || a.y < 0 || a.x >= wcm || a.y >= hcm).map(|a| a.id).collect();
-        for id in gone { self.kill(id, Cause::Left, brain); }
         let (doy, year) = (self.doy(), self.year());
+        // Leaving, as arriving: on each day of a species' dispersal window, the valley's own
+        // dispersers leave at the same expected rate the land around sends in, scaled by how full
+        // the valley is against the density assumed outside (ruling R2). Dispersers are young of
+        // dispersal age (half to twice it), chosen in a seeded order.
+        for sp in 0..4u8 {
+            let e = &EDGE[sp as usize];
+            let len = (e.to_d + YEAR_D - e.from_d) % YEAR_D + 1;
+            let k = (doy + YEAR_D - e.from_d) % YEAR_D;
+            if k >= len { continue; }
+            let expect_n = (e.density_milli * self.valley.w as i64 * self.valley.h as i64 * TILE_M2 / 1_000_000).max(1);
+            let n_now = self.count(sp) as i64 * 1000;
+            let n_milli = edge_arrivals_milli(e, self.valley.w, self.valley.h) * n_now / expect_n;
+            let n_today = (n_milli * (k as i64 + 1) / len as i64) / 1000 - (n_milli * k as i64 / len as i64) / 1000;
+            if n_today <= 0 { continue; }
+            let tick = self.tick;
+            let mut cands: Vec<(u64, u32)> = self.animals.iter()
+                .filter(|a| a.sp == sp && a.age_d(tick) * 2 >= e.age_d && a.age_d(tick) <= e.age_d * 2)
+                .map(|a| (hash(self.seed, (year * YEAR_D + doy) as u64, a.id as u64, 0xe417), a.id)).collect();
+            cands.sort_unstable();
+            for &(_, id) in cands.iter().take(n_today as usize) { self.kill(id, Cause::Left, brain); }
+        }
         for sp in 0..4u8 {
             let e = &EDGE[sp as usize];
             // Arrivals spread evenly over the species' dispersal window: on the k-th day of a
