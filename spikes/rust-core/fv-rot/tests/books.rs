@@ -98,3 +98,35 @@ fn a_spoiled_carcass_ferments_inside_and_books_every_step() {
     eprintln!("carcass, 5 sim-minutes: respired {respired} µg, of which fermented {fermented} µg (fuel gas in cells at start {fuel0})");
     assert!(fermented > 0, "a carcass short of O₂ ferments");
 }
+
+#[test]
+fn a_year_on_the_slow_clock_with_a_carcass_drying_and_giving_off_ammonia_is_exact() {
+    // Every slow-clock exchange at once, every day for 365 days: litter and
+    // a log rotting, a carcass rotting, slumping, drying (its water and the
+    // heat it carries leave to the air at large, which supplies the latent
+    // heat) and giving off ammonia, purge and N into the soil.
+    let t = celsius(20);
+    let mut w = World::new(8, 8, 8, 1, t);
+    let (flesh, _) = fv_rot::subs::add_local(&mut w.subs);
+    let soil = Cell::solid_of(SOIL, 1000, 250, t, &w.subs);
+    let leaves = Cell::solid_of(LEAVES, 1000, 1500, t, &w.subs);
+    let wood = Cell::solid_of(WOOD, 1000, 600, t, &w.subs);
+    for y in 0..8 { for x in 0..8 {
+        for z in 0..3 { w.set(x, y, z, soil) }
+        w.set(x, y, 3, leaves);
+    }}
+    for x in 2..6 { w.set(x, 4, 4, wood) }
+    // A carcass two cells high on the litter.
+    for x in 5..7 { for y in 1..3 { for z in 4..6 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)) } } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    for x in 2..6 { rot.adopt(&sim, [x, 4, 4]); }
+    exact(&sim, &rot, "start");
+    for day in 0..365 {
+        rot.advance(&mut sim, DAY_MS);
+        exact(&sim, &rot, &format!("day {day}"));
+    }
+    eprintln!("a year: dried {} g, ammonia {} mg N, slumped {}, refused {}", rot.dried / 1_000_000, rot.volatilised / 1_000, rot.settled, rot.refused);
+    assert!(rot.dried > 0 && rot.volatilised > 0 && rot.settled > 0);
+}
