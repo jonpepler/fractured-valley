@@ -178,10 +178,9 @@ pub fn f_oxygen(c: &Cell, subs: &[Substance]) -> i64 {
     let k = fresh / 20;
     // o2 / (o2 + k), scaled so fresh air gives 1 (o2 and fresh are under
     // 1 g a cell, so these fit 64 bits).
-    let num = o2 * (fresh + k) / fresh.max(1) * ONE;
-    let den = o2 + k;
+    let den = (o2 + k) as i128 * fresh.max(1) as i128;
     if den <= 0 { return 0 }
-    (num / den).min(ONE)
+    ((o2 as i128 * (fresh + k) as i128 * ONE as i128) / den).min(ONE as i128) as i64
 }
 
 /// Product of Q16 factors.

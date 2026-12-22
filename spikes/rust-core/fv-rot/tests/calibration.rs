@@ -61,3 +61,26 @@ fn live_grass_does_not_rot() {
     // either air-dry (too dry to rot) or wet (and then reads as live), so
     // standing dead grass never rots until dead mass is held explicitly.
 }
+
+#[test]
+fn thatch_falling_into_soil_rots_as_litter() {
+    // WO25 drops dead grass into the top soil cell as organic matter.
+    let t = celsius(15);
+    let mut w = World::new(4, 4, 4, 1, t);
+    w.set(1, 1, 1, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt(&sim, [1, 1, 1]);
+    let thatch = 2_000_000; // 2 g of dead grass
+    sim.world.get_mut(1, 1, 1).solid[fv_core::cell::VOLATILE].0 += thatch;
+    sim.books.commands_mass += thatch as i128;
+    sim.books.commands += (Mass(thatch) * sim.world.subs[SOIL as usize].volatile_chemical).0 as i128;
+    rot.advance(&mut sim, DAY_MS);
+    let p = rot.patches[&[1, 1, 1]].work();
+    assert!(p.pool[fv_rot::LIT_M] + p.pool[fv_rot::LIT_S] > thatch * 9 / 10, "thatch arrives as litter, not humus: {p:?}");
+    rot.advance(&mut sim, 365 * DAY_MS);
+    rot.check(&sim).unwrap();
+    let p = rot.patches[&[1, 1, 1]].work();
+    eprintln!("thatch a year on at 15 °C: litter {} µg of {thatch}", p.pool[fv_rot::LIT_M] + p.pool[fv_rot::LIT_S]);
+    assert!(p.pool[fv_rot::LIT_M] + p.pool[fv_rot::LIT_S] < thatch / 2, "and rots within a year");
+}

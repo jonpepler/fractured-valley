@@ -148,10 +148,13 @@ pub fn sensible(c: &Cell, subs: &[Substance], dm: i64, sh: i64) -> i64 {
     let cap = c.solid_capacity(subs).0;
     let e = c.skin.0 + c.solid_energy.0;
     if cap <= 0 || e <= 0 || dm <= 0 { return 0 }
-    // share = dm·sh / cap in Q32; dm·sh < 2⁴³ (dm < 4 kg, sh < 5 kJ/kg·K).
-    let part = dm.saturating_mul(sh);
-    let share_q32 = if part < (1 << 31) { (part << 32) / cap } else { part / (cap >> 32).max(1) };
-    ((e as i128 * share_q32.min(1 << 32) as i128) >> 32) as i64
+    // e · (dm·sh) / cap, in 128 bits: exact to a µJ, and all of the heat
+    // when the whole solid goes (review, 22 Dec: a 64-bit shortcut was 19 %
+    // off for large changes to small solids).
+    let part = dm as i128 * sh as i128;
+    // Never more than the solid holds (char's specific heat is lower than
+    // the volatile part's, so dm·sh can exceed the capacity).
+    (e as i128 * part.min(cap as i128) / cap as i128).min(e as i128) as i64
 }
 
 /// Adds `e` µJ (negative: takes) to a cell's solid, shared between its
@@ -212,7 +215,8 @@ pub fn edit(w: &mut World, books: &mut Books, at: [usize; 3], ch: Change, clock:
             // if no solid is left to hold it).
             let latent = Mass(g.vapour) * LATENT_HEAT_VAPOUR;
             c.energy.0 += sens.0 + latent.0;
-            let rest = heat.0 - latent.0;
+            // The fuel gas keeps its own chemical energy: only the rest is heat.
+            let rest = heat.0 - latent.0 - g.fuel * GAS_CHEMICAL[Gas::Fuel as usize].0;
             if c.solid_capacity(subs).0 > 0 && c.skin.0 as i128 + c.solid_energy.0 as i128 + rest as i128 > 0 { shift_solid_heat(&mut c, rest as i128) } else { c.energy.0 += rest }
         }
         Clock::Climate => {}

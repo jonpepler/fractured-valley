@@ -255,8 +255,8 @@ pub fn mean_solid_temperature(c: &Cell, subs: &[Substance]) -> Temperature {
     let cap = c.solid_capacity(subs).0;
     if cap <= 0 { return c.gas_temperature() }
     let e = c.skin.0 + c.solid_energy.0;
-    // T [mK] = e·10⁶ / cap; e·10⁶ overflows i64, so divide cap first.
-    if cap >= 1_000_000 { Temperature(e / (cap / 1_000_000)) } else { Temperature(((e as i128 * 1_000_000) / cap as i128) as i64) }
+    // T [mK] = e·10⁶ / cap (128-bit: dividing cap first was off for small solids).
+    Temperature(((e as i128 * 1_000_000) / cap as i128) as i64)
 }
 
 /// The dead share of a GRASS cell, Q16, from its water (WO25's rule,
@@ -594,8 +594,8 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let death = decay_at(p.pool[MIC], k_d, env, dither(dk, step, 3));
 
         // N in what decays, at each pool's own C:N.
-        // dm ≤ pool ≤ 2³², n ≤ pool: the product fits i64 (a hardware divide).
-        let n_of = |k: usize, dm: i64| if p.pool[k] > 0 { dm * p.n[k] / p.pool[k] } else { 0 };
+        // dm·n fits i64 for pools under ~3 kg (a hardware divide); larger in i128.
+        let n_of = |k: usize, dm: i64| if p.pool[k] <= 0 { 0 } else if dm < (1 << 31) && p.n[k] < (1 << 31) { dm * p.n[k] / p.pool[k] } else { (dm as i128 * p.n[k] as i128 / p.pool[k] as i128) as i64 };
         // N limitation: microbes can't build more biomass than the N in what
         // they decay plus the mineral N here allows; the carbon they can't
         // use is respired (overflow; CUE falls as substrate C:N rises,
@@ -889,7 +889,15 @@ fn reconcile(p: &mut Work, c: &Cell, prm: &Params) {
     if vol > org {
         let add = vol - org;
         match p.kind {
-            Kind::Soil => p.pool[SOM] += add,
+            // New organic matter in soil is fresh litter: thatch of dead
+            // grass falling in (WO25) and dead roots, at grass quality.
+            Kind::Soil => {
+                let (lig, cn) = quality(GRASS);
+                let m = add * metabolic_share(lig, cn) / 1_000;
+                p.pool[LIT_M] += m;
+                p.pool[LIT_S] += add - m;
+                p.n[LIT_M] += n_of_dry(add, cn).min(m);
+            }
             _ => {
                 let (lig, cn) = quality(c.substance);
                 let fm = if p.kind == Kind::Wood { 0 } else { metabolic_share(lig, cn) };
