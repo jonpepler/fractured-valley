@@ -18,6 +18,12 @@
 //!    curve (the fire's core clips to white while the surroundings keep
 //!    their shading) and draw a dark outline where the world meets the sky.
 //!
+//! Living things (WO28, [`Renderer::set_living`]): with wind, grass and leaf
+//! tufts sway by whole pixels (more the farther they stand from solid
+//! support, in gusts that run downwind); moss, lichen, mould and algae are
+//! drawn on the faces they cover, lit like the surface beneath. Calm air and
+//! no covers draw exactly what was drawn without them.
+//!
 //! Light is physical: a surface shows as its colour × the light the simulation
 //! says reached it, plus any light it gives off, divided by the exposure.
 //! Everything here is view only; nothing flows back into the simulation.
@@ -176,6 +182,13 @@ struct Sprite {
     /// camera (W/m² per band, as if it were light arriving); w = the
     /// surface's reflectance.
     mirror: [f32; 4],
+    /// Living things on this cell (WO28, view only; all 0 without wind or
+    /// covers, which draws exactly what was drawn before):
+    /// x = sway: how far the tuft stands from solid support, in cells
+    /// through porous cells (1 = on the ground, up to `SWAY_CAP`), 0 = still;
+    /// y, z, w = a cover on the top, +y and +x face (the faces the shader
+    /// calls 0, 1, 2), packed by `pack_cover`, 0 = bare.
+    living: [u32; 4],
 }
 
 #[repr(C)]
@@ -194,6 +207,9 @@ struct Globals {
     light_curve: f32,
     depth_off: f32,
     _pad: [f32; 2],
+    /// The wind for swaying foliage: x, y (m/s), gust (0 … 1), and the time
+    /// in seconds (wrapping hourly) its waves run on.
+    wind: [f32; 4],
 }
 
 /// The sprites of one frame, sorted into the passes that draw them.
@@ -265,6 +281,9 @@ pub struct Renderer {
     /// [`Renderer::set_living`]. Empty draws exactly what the renderer drew
     /// before them. View only: nothing flows back into the simulation.
     living: fv_draw::Living,
+    /// Seconds of simulated time past the view's tick, for frames drawn
+    /// between ticks (0 … 0.05): foliage keeps swaying smoothly. View only.
+    pub time_offset_s: f32,
 }
 
 struct Native {
@@ -323,7 +342,7 @@ impl Renderer {
         let sprite_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&sprite_layout)], immediate_size: 0 });
         let composite_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&composite_layout)], immediate_size: 0 });
 
-        let attrs = wgpu::vertex_attr_array![0 => Sint32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
+        let attrs = wgpu::vertex_attr_array![0 => Sint32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Uint32x4];
         let instance_layout = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Sprite>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs };
         // The three ways a sprite pass treats colour and depth.
         let opaque = (None, true);
@@ -384,7 +403,7 @@ impl Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe,
             native: None, instances: None, block_cache: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
-            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(),
+            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0,
         }
     }
 
@@ -429,6 +448,9 @@ impl Renderer {
 
     /// The living things being drawn.
     pub fn living(&self) -> &fv_draw::Living { &self.living }
+
+    /// The wind's speed near the ground, m/s (0 = foliage stands still).
+    fn wind_speed(&self) -> f32 { let w = self.living.wind.xy; (w[0] * w[0] + w[1] * w[1]).sqrt() }
 
     /// Render a view and read the image back: RGBA8, `width`×`height`, rows
     /// top to bottom. Needs a renderer from [`Renderer::new_headless`].
@@ -526,6 +548,11 @@ impl Renderer {
             light_curve: self.light_curve,
             depth_off,
             _pad: [0.0; 2],
+            wind: {
+                let w = self.living.wind;
+                let t = (view.tick % 72_000) as f32 * TICK_SECONDS + self.time_offset_s;
+                if self.wind_speed() > 0.0 { [w.xy[0], w.xy[1], w.gust.clamp(0.0, 1.0), t] } else { [0.0; 4] }
+            },
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -774,9 +801,14 @@ impl Renderer {
         // the ground, drawn as such.
         let at = view.at;
         let whole = view.blocks.is_empty() && at == [0; 3];
+        // Living things (WO28): how far each tuft stands from its support,
+        // only when there's wind to sway it, and the covers by cell.
+        let sway = (self.wind_speed() > 0.0).then(|| sway_heights(view));
+        let covers = cover_map(&self.living.covers);
         for ((&(i, open), light), own_glow) in surfaces.iter().zip(&surface_light).zip(&surface_glow) {
             let c = &view.cells[i];
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
+            let cover = if c.kind == SOLID { covers.get(&[x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]]).copied().unwrap_or([0; 3]) } else { [0; 3] };
             // Shading hints for the top face.
             let behind_above = (x > 0 && solid(x - 1, y, z + 1)) || (y > 0 && solid(x, y - 1, z + 1));
             let front_open = open[0] || open[1];
@@ -807,6 +839,7 @@ impl Renderer {
                 light: [light[0], light[1], light[2], 0.0],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
                 mirror: [mirror[0], mirror[1], mirror[2], reflect],
+                living: [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { 0 }, cover[0], cover[1], cover[2]],
             };
             let lsum: f32 = light.iter().sum();
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
@@ -829,6 +862,7 @@ impl Renderer {
                 light: [mean_light[0], mean_light[1], mean_light[2], 0.0],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
                 mirror: [0.0; 4],
+                living: [0; 4],
             };
             let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
             list.push(sprite);
@@ -854,6 +888,63 @@ impl Renderer {
         f.smoke.sort_by_key(|s| s.cell[0] + s.cell[1] + s.cell[2]);
         f
     }
+}
+
+/// Tufts more than this many cells from solid support sway as much as at it.
+const SWAY_CAP: u8 = 6;
+
+/// For every cell: how far it stands from solid support, counted in steps
+/// (6-neighbour) through porous cells: 1 for a tuft touching a solid (grass
+/// on soil, leaves on a branch), more out toward a crown's edge, capped at
+/// [`SWAY_CAP`]; porous cells cut off from any solid get the cap. 0 for
+/// everything not porous. View only.
+fn sway_heights(view: &View) -> Vec<u8> {
+    let (nx, ny, nz) = (view.nx, view.ny, view.nz);
+    let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+    let mut d = vec![0u8; view.cells.len()];
+    let mut queue = std::collections::VecDeque::new();
+    let near = |x: usize, y: usize, z: usize| -> [Option<usize>; 6] {
+        [
+            (x > 0).then(|| idx(x - 1, y, z)), (x + 1 < nx).then(|| idx(x + 1, y, z)),
+            (y > 0).then(|| idx(x, y - 1, z)), (y + 1 < ny).then(|| idx(x, y + 1, z)),
+            (z > 0).then(|| idx(x, y, z - 1)), (z + 1 < nz).then(|| idx(x, y, z + 1)),
+        ]
+    };
+    for z in 0..nz { for y in 0..ny { for x in 0..nx {
+        let i = idx(x, y, z);
+        if view.cells[i].kind != POROUS { continue }
+        d[i] = SWAY_CAP;
+        if near(x, y, z).iter().flatten().any(|&j| view.cells[j].kind == SOLID) { d[i] = 1; queue.push_back(i) }
+    }}}
+    while let Some(i) = queue.pop_front() {
+        let next = d[i] + 1;
+        if next >= SWAY_CAP { continue }
+        for j in near(i % nx, i / nx % ny, i / (nx * ny)).into_iter().flatten() {
+            if view.cells[j].kind == POROUS && d[j] > next { d[j] = next; queue.push_back(j) }
+        }
+    }
+    d
+}
+
+/// A cover packed for the shader: amount (bits 0–7), depth (8–15), wet
+/// (16–23), growth + 1 (24–31: 1 moss, 2 lichen, 3 mould, 4 algae).
+fn pack_cover(c: &fv_draw::Cover) -> u32 {
+    let g = match c.growth { fv_draw::Growth::Moss => 1, fv_draw::Growth::Lichen => 2, fv_draw::Growth::Mould => 3, fv_draw::Growth::Algae => 4 };
+    c.amount as u32 | (c.depth as u32) << 8 | (c.wet as u32) << 16 | g << 24
+}
+
+/// The covers by world cell, on the faces this camera sees (top, +y, +x,
+/// in the shader's face order); bottom, −x and −y faces never show. Two on
+/// one face: the one covering more.
+fn cover_map(covers: &[fv_draw::Cover]) -> std::collections::HashMap<[i32; 3], [u32; 3]> {
+    let mut m: std::collections::HashMap<[i32; 3], [u32; 3]> = std::collections::HashMap::new();
+    for c in covers {
+        let slot = match c.face { fv_draw::Face::Top => 0, fv_draw::Face::PlusY => 1, fv_draw::Face::PlusX => 2, _ => continue };
+        if c.amount == 0 { continue }
+        let e = m.entry(c.at).or_default();
+        if e[slot] & 0xff < c.amount as u32 { e[slot] = pack_cover(c) }
+    }
+    m
 }
 
 /// A view's coarse blocks as sprites (all three faces drawn: the depth
@@ -888,6 +979,7 @@ fn block_sprites(view: &View, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin:
             light: [c.light[0], c.light[1], c.light[2], 0.0],
             glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
             mirror: [mirror[0], mirror[1], mirror[2], reflect],
+            living: [0; 4],
         };
         let lsum: f32 = c.light.iter().sum();
         if lsum > LIT_MIN { out.lit.push(lsum) }
@@ -1002,12 +1094,13 @@ fn gas_sprites(c: &ViewCell, xyz: [i32; 3], light: [f32; 3], f: &mut Frame) {
             light: [light[0], light[1], light[2], 0.0],
             glow: [0.0; 4],
             mirror: [0.0; 4],
+            living: [0; 4],
         });
     }
     let total: f32 = c.glow.iter().sum();
     if total > FLAME_MIN_W {
         let g = c.glow.map(|w| w * FLAME_W_TO_W_M2);
-        f.flames.push(Sprite { cell: [xyz[0], xyz[1], xyz[2], 0], albedo: [0.0; 4], light: [0.0; 4], glow: [g[0], g[1], g[2], total], mirror: [0.0; 4] });
+        f.flames.push(Sprite { cell: [xyz[0], xyz[1], xyz[2], 0], albedo: [0.0; 4], light: [0.0; 4], glow: [g[0], g[1], g[2], total], mirror: [0.0; 4], living: [0; 4] });
     }
 }
 

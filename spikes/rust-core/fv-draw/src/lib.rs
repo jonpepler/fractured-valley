@@ -15,6 +15,8 @@
 //!   `fv_core::view::View` (so `View::at` + the cell index), z up.
 //! - Empty [`Living`] draws exactly what the renderer drew before WO28.
 
+pub mod standin_covers;
+
 /// Everything living to draw this frame, besides the cells themselves.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Living {

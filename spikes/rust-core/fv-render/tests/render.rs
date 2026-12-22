@@ -118,3 +118,70 @@ fn kept_blocks_draw_what_fresh_blocks_draw() {
 fn dup(v: &fv_core::view::View) -> fv_core::view::View {
     fv_core::view::View { nx: v.nx, ny: v.ny, nz: v.nz, cells: v.cells.clone(), colours: v.colours.clone(), tick: v.tick, bodies: v.bodies.clone(), at: v.at, blocks: v.blocks.clone(), blocks_version: v.blocks_version, tint: v.tint, haze: v.haze.clone() }
 }
+
+/// A small world with grass, a leafy bush on a wooden stem and bare stone,
+/// lit by the afternoon sun for a few ticks.
+fn garden() -> (Sim, Viewer) {
+    use fv_core::cell::Cell;
+    use fv_core::substance::{GRASS, LEAVES, SOIL, STONE, WOOD};
+    use fv_core::units::celsius;
+    use fv_core::world::World;
+    let t = celsius(15);
+    let mut w = World::new(16, 16, 12, 1, t);
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    let grass = Cell::solid_of(GRASS, 1000, 600, t, &subs);
+    let wood = Cell::solid_of(WOOD, 1000, 600, t, &subs);
+    let leaves = Cell::solid_of(LEAVES, 1000, 1200, t, &subs);
+    for y in 0..16 { for x in 0..16 { for z in 0..3 { w.set(x, y, z, soil) } w.set(x, y, 3, if x < 6 { stone } else { grass }) } }
+    for z in 3..7 { w.set(10, 8, z, wood) }
+    for z in 6..9 { for y in 7..10 { for x in 9..12 { if w.get(x, y, z).substance == 0 { w.set(x, y, z, leaves) } } } }
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..4 { sim.step(); viewer.view_sim(&sim); }
+    (sim, viewer)
+}
+
+#[test]
+fn calm_and_bare_living_draws_exactly_what_was_drawn() {
+    // No wind (however gusty) and no covers: pixel for pixel the picture
+    // without any living things. Wind sways the grass and leaves; a cover
+    // changes only its own faces' pixels.
+    use fv_draw::{Cover, Face, Growth, Living, Wind};
+    let (sim, mut viewer) = garden();
+    let view = viewer.view_sim(&sim);
+    let camera = Camera { centre: [8, 8, 4], scale: 1 };
+    let mut r = Renderer::new_headless(96, 72).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(200.0);
+    let plain = r.render(&view, &camera);
+    r.set_living(Living { wind: Wind { xy: [0.0, 0.0], gust: 0.9 }, covers: vec![], ..Living::default() });
+    r.time_offset_s = 0.03;
+    assert!(r.render(&view, &camera) == plain, "calm air changed the picture");
+    r.set_living(Living { wind: Wind { xy: [5.0, 1.0], gust: 0.5 }, ..Living::default() });
+    let windy: Vec<Vec<u8>> = (0..6).map(|k| { r.time_offset_s = 0.0; let mut v = viewer.view_sim(&sim); v.tick = view.tick + 3 * k; r.render(&v, &camera) }).collect();
+    assert!(windy.iter().any(|w| *w != plain), "wind moved nothing");
+    assert!(windy.windows(2).any(|w| w[0] != w[1]), "the foliage stands still in the wind");
+    // Moss on the top of a stone cell in the open.
+    r.time_offset_s = 0.0;
+    r.set_living(Living { covers: vec![Cover { at: [3, 8, 3], face: Face::Top, growth: Growth::Moss, amount: 255, depth: 120, wet: 255 }], ..Living::default() });
+    let mossy = r.render(&view, &camera);
+    let changed = plain.chunks(4).zip(mossy.chunks(4)).filter(|(a, b)| a != b).count();
+    assert!((4..=20).contains(&changed), "moss covers its one face: {changed} pixels changed");
+}
+
+#[test]
+fn drawing_never_changes_the_sim() {
+    use fv_draw::{Cover, Face, Growth, Living, Wind};
+    let (mut a, mut va) = garden();
+    let (mut b, _) = garden();
+    let mut r = Renderer::new_headless(64, 48).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.set_living(Living { wind: Wind { xy: [4.0, -2.0], gust: 0.8 }, covers: vec![Cover { at: [2, 2, 3], face: Face::PlusX, growth: Growth::Lichen, amount: 200, depth: 10, wet: 10 }], ..Living::default() });
+    for _ in 0..5 {
+        a.step();
+        b.step();
+        r.render(&va.view_sim(&a), &Camera { centre: [8, 8, 4], scale: 1 });
+    }
+    assert_eq!(a.hash(), b.hash(), "drawing changed the world");
+}
