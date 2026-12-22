@@ -258,6 +258,8 @@ fn named_modes_never_change() {
     assert_eq!(x("T3-base13nw"), format!("{}+forage2+wood3", x("T3-base13")));
     assert_eq!(x("T3-base13t"), format!("{}+forage3", x("T3-base13")));
     assert_eq!(x("T3-base13tw"), format!("{}+forage3+wood3", x("T3-base13")));
+    // WO29: T3-base14 is T3-base13t with `maphold`.
+    assert_eq!(x("T3-base14"), format!("{}+maphold", x("T3-base13t")));
     { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+forage3", x("T3-base2"))); assert!(!s.bridge.forage3, "forage3 needs forage1"); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base13nw")); assert!(s.bridge.forage2 && s.bridge.wood3); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base13")); assert!(!s.bridge.forage2 && !s.bridge.wood3); }
@@ -3522,3 +3524,15 @@ fn near3_a_small_child_is_kept_within_100_m_of_an_adult() {
     assert!(worst < fv_mind_lab::wild::world::CHILD_RANGE / 2, "never far from an adult: {worst} m ({away} of {kids} ticks beyond {NEAR3_M} m)");
     println!("near3: {away} of {kids} child-ticks beyond {NEAR3_M} m, the farthest {worst} m");
 }
+/// WO29 (`maphold`, `Config::map_hold`): map corrections without the flip-flop. Hashed when on;
+/// T3-base14 (T3-base13t + maphold) pinned. Entries are found by name, as others keep adding them.
+#[test]
+fn maphold_pinned() {
+    let p = fv_mind_lab::hashes::wild_runs();
+    let by = |name: &str| p.iter().find(|x| x.0.contains(name)).unwrap_or_else(|| panic!("no entry {name}")).1;
+    let b14 = by("trial arm T3-base14 (T3-base13t with maphold)");
+    let b13t = by("trial arm T3-base13t (T3-base13 with forage3)");
+    assert_ne!(b14, b13t, "maphold is hashed when on");
+    assert_eq!(b14, PIN_T3_BASE14, "the T3-base14 pin");
+}
+const PIN_T3_BASE14: u64 = 0xd6364643305fcf77;

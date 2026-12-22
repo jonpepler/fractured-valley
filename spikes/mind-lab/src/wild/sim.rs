@@ -142,7 +142,10 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     /// A follow-up to decision 22.11 (`found2`): founders know only what they were shown on a
     /// founding walk with their village (`founding_walk`): its places, and what they saw on a walk
     /// to each neighbouring village, in place of places drawn at random near those villages.
-    pub found2: bool }
+    pub found2: bool,
+    /// WO29 (`maphold`, `mind::Config::map_hold`): map corrections hold a place on a landmark of
+    /// its kind, else move it to the nearest.
+    pub maphold: bool }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
 /// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
 /// - `knowfood`: everyone knows all the village's food places (25 nearest plant patches);
@@ -195,7 +198,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -282,6 +285,7 @@ impl Setup {
                 "fast4" => { s.fast3 = true; s.bridge.fast3 = true; s.fast4 = true; s.bridge.fast4 = true; }
                 "fastmix" => s.mix = true,
                 "seen2" => s.seen2 = true,
+                "maphold" => s.maphold = true,
                 "search2" => s.search2 = true,
                 "want2" => s.want2 = true,
                 "hunters4" => s.bridge.hunters4 = true,
@@ -804,6 +808,8 @@ pub const HARM2: &str = "harm2";
 /// holds until its need is back under the cap or a source of it is seen; only a drink or meal in
 /// reach and a flight, strike or brace interrupt it, not the mind's ordinary walks.
 pub const HARM3: &str = "harm3";
+/// WO29: map corrections without the flip-flop (`mind::Config::map_hold`).
+pub const MAPHOLD: &str = "maphold";
 /// The walking fixes (arms T3-base13n, T3-base13w and T3-base13nw): `forage2` (`bridge::BridgeCfg`,
 /// only with `forage1`): the forage layer goes where it expects the most net return per second of
 /// the trip there and home; `wood3` (`bridge::BridgeCfg`, with `hearth2`): any adult walking home
@@ -879,6 +885,8 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// **T3-base13c** is T3-base13 + `larder8`, **T3-base13s** is T3-base13 + `stage2`,
 /// **T3-base13cs** is T3-base13 + both; **T3-base13k** is T3-base13 + `near3` (a child of 3 to 5
 /// kept near an adult), **T3-base13ck** T3-base13c + `near3`.
+/// **T3-base14** (WO29, lead 22 Dec) is T3-base13t + `maphold` (map corrections hold a place on a
+/// landmark of its kind, else move it to the nearest).
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
@@ -899,6 +907,7 @@ pub fn trial3(name: &str) -> Option<String> {
         "T3-base13n" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+forage2",
         "T3-base13w" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+wood3",
         "T3-base13t" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+forage3",
+        "T3-base14" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+forage3+maphold",
         "T3-base13tw" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+forage3+wood3",
         "T3-base13nw" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+forage2+wood3",
         "T3-aggr" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+aggr",
@@ -1867,6 +1876,7 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.search_wanted = s.want2;
     p.m.cfg.harm1 = s.sw.harm1;
     p.m.cfg.harm2 = s.sw.harm2;
+    p.m.cfg.map_hold = s.maphold;
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
     // (`ages`: a founder still a child has no job yet; adults take jobs in turn.)
     let job = if let Some(o) = over { o.job } else if s.sw.ages && !wanderer && !w.adult(i) { bridge::JOB_CHILD } else if !s.know.jobs || wanderer { bridge::JOB_NONE } else {

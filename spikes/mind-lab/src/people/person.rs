@@ -310,6 +310,7 @@ impl Person {
     /// Seeing a landmark corrects where the mind had put its place: a place whose main expected
     /// landmark is seen within the place radius is moved onto it (and its distances relinked).
     fn correct_map(&mut self, s: &Sense) {
+        if self.m.cfg.map_hold { self.correct_map_hold(s); return; }
         for e in &s.seen {
             if !self.m.kinds[e.kind as usize].landmark { continue; }
             let Some(pi) = self.m.place_index_at(e.x, e.y) else { continue };
@@ -318,6 +319,40 @@ impl Person {
             if (ex[k] as i32) < crate::mind::IGNORE_BELOW || { let xk = ex[k]; ex.any(|v| v > xk) } { continue; }
             if self.place_xy(pi) == (e.x, e.y) { continue; }
             self.m.store.set_anchor(self.m.place_nodes[pi], Anchor::Place { x: e.x as i16, y: e.y as i16 });
+            for q in 0..self.m.place_nodes.len() { self.m.link_near(pi, q); }
+        }
+    }
+
+    /// `Config::map_hold` (WO29, phase 2): the same correction without the flip-flop. A place
+    /// that already sits on a landmark of the kind it expects (one in view now, or a thing of
+    /// that kind the mind still believes is there) stays. Otherwise it moves onto the nearest such
+    /// landmark in view (ties to the lower x, then y), not onto whichever was seen first. Before,
+    /// a place between two springs moved to one and back on every look (55% of moves undid the
+    /// one before, ~12% of the village's cost).
+    fn correct_map_hold(&mut self, s: &Sense) {
+        // (place, kind, x, y) for every landmark that would have corrected its place.
+        let mut cand: Vec<(usize, u8, i32, i32)> = vec![];
+        for e in &s.seen {
+            if !self.m.kinds[e.kind as usize].landmark { continue; }
+            let Some(pi) = self.m.place_index_at(e.x, e.y) else { continue };
+            let ex = &self.m.expect[pi];
+            let k = key(e.kind, false);
+            if (ex[k] as i32) < crate::mind::IGNORE_BELOW || { let xk = ex[k]; ex.any(|v| v > xk) } { continue; }
+            cand.push((pi, e.kind, e.x, e.y));
+        }
+        cand.sort_unstable();
+        let mut i = 0;
+        while i < cand.len() {
+            let pi = cand[i].0;
+            let j = i + cand[i..].iter().take_while(|c| c.0 == pi).count();
+            let group = &cand[i..j];
+            i = j;
+            let (px, py) = self.place_xy(pi);
+            let on_one = group.iter().any(|c| (c.2, c.3) == (px, py))
+                || self.m.entity_nodes.iter().zip(&self.m.entity_kinds).any(|(&(_, n), &k)| group.iter().any(|c| c.1 == k) && self.m.store.anchor(n).map(|a| a.xy()) == Some((px, py)));
+            if on_one { continue; }
+            let &(_, _, x, y) = group.iter().min_by_key(|c| (crate::mind::d2(c.2, c.3, px, py), c.2, c.3)).unwrap();
+            self.m.store.set_anchor(self.m.place_nodes[pi], Anchor::Place { x: x as i16, y: y as i16 });
             for q in 0..self.m.place_nodes.len() { self.m.link_near(pi, q); }
         }
     }
