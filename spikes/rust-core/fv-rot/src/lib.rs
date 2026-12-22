@@ -769,37 +769,51 @@ impl Rot {
 
     // ---- Interfaces for other workers (design note §5) ----
 
-    /// Plant-available mineral N in a soil cell (µg N).
     /// Tells rot how much of a cell's organic matter is live plant tissue
     /// (roots, reserves, seeds: WO25's `live_soil_organic`), so it is never
     /// decayed. Call it whenever the figure changes. New organic matter in
     /// the cell fills the live pool first, up to this figure; when the
     /// figure falls, live tissue whose matter has left the cell (reserves
     /// moved up) leaves the pool, and the rest has died and becomes root
-    /// litter. Takes effect at the next rot step.
+    /// litter at the next rot step. A rise is labelled live at once, out of
+    /// the cell's dead matter (never more than is there).
     pub fn set_live(&mut self, at: [usize; 3], live_ug: i64, sim: &Sim) {
-        // A cell not yet tracked is adopted here, and the live tissue already
-        // in it is labelled live at once (out of what adoption filed as humus
-        // and microbes), so roots that grew before rot came along don't rot.
+        // A cell not yet tracked is adopted here. Either way the live tissue
+        // already in it is labelled live at once, so roots that grew before
+        // this call (or before rot came along) don't rot.
         let fresh = !self.patches.contains_key(&at);
         if fresh && !self.adopt(sim, at) { return }
         let Some(stored) = self.patches.get_mut(&at) else { return };
         let mut p = stored.work();
         p.live_target = live_ug.max(0);
-        if fresh {
-            for k in [SOM, LIT_S, LIT_M, MIC] {
-                let want = (p.live_target - p.pool[LIVE]).max(0);
-                let m = want.min(p.pool[k]);
-                if m == 0 { continue }
-                let n = if p.pool[k] > 0 { (p.n[k] as i128 * m as i128 / p.pool[k] as i128) as i64 } else { 0 };
-                p.pool[k] -= m;
-                p.n[k] -= n;
-                p.pool[LIVE] += m;
-            }
+        // Matter added since the last step is filed first (filling the live
+        // pool up to the new figure), as the step would.
+        if !fresh { let c = *sim.world.get(at[0], at[1], at[2]); reconcile(&mut p, &c, &self.params) }
+        // Live tissue the plants report beyond what is labelled live is
+        // already in the cell (the plants grow, then report): relabel it.
+        // In a cell rot already tracks, it was filed as fresh litter at the
+        // last step, so it comes from litter first; in a cell just adopted,
+        // from what adoption filed as humus.
+        let order = if fresh { [SOM, LIT_S, LIT_M, MIC] } else { [LIT_M, LIT_S, SOM, MIC] };
+        for k in order {
+            let want = (p.live_target - p.pool[LIVE]).max(0);
+            let m = want.min(p.pool[k]);
+            if m == 0 { continue }
+            let n = if p.pool[k] > 0 { (p.n[k] as i128 * m as i128 / p.pool[k] as i128) as i64 } else { 0 };
+            p.pool[k] -= m;
+            p.n[k] -= n;
+            p.pool[LIVE] += m;
         }
         *stored = Patch::store(&p);
     }
 
+    /// Live plant tissue rot holds labelled live in a cell (µg): what the
+    /// plant layer last reported, less what has since left the cell. With
+    /// rot on, the soil's own humus decays slowly, so "organic matter above
+    /// the soil's base share" undercounts roots; this is the figure to read.
+    pub fn live(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| p.work().pool[LIVE] as i64) }
+
+    /// Plant-available mineral N in a soil cell (µg N).
     pub fn soil_n(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| p.nh4 as i64 + p.no3 as i64) }
 
     /// Takes up to `want` µg of mineral N out of the patch's labels (ammonium
