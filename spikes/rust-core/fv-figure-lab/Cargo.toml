@@ -1,0 +1,29 @@
+# WO30 "figure looks": a lab for how people and animals are drawn. Its own
+# workspace, so nothing in spikes/rust-core changes while it explores.
+[workspace]
+members = [".", "render-fork"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+publish = false
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 1
+lto = "thin"
+
+[package]
+name = "fv-figure-lab"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "WO30 lab: animation reels of people and animals drawn in several looks, side by side"
+
+[dependencies]
+fv-core = { path = "../fv-core" }
+fv-draw = { path = "../fv-draw" }
+fv-render-lab = { path = "render-fork" }
+png = "0.17"
+font8x8 = { version = "0.3", default-features = false }

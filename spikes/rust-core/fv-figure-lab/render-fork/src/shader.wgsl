@@ -1,0 +1,911 @@
+// Pixel-art iso sprites for fv-core cells, drawn on the GPU.
+//
+// Every cell is a 4 px wide sprite (2:1 dimetric), anchored at
+//   screen x = 2·(x − y),  screen y = x + y − 2·z   (plus the camera offset):
+//
+//    . T T .      T = top face
+//    T T T T      L = the +y face (lower left)
+//    L L R R      R = the +x face (lower right)
+//    L L R R
+//
+// The quad drawn for each cell is taller than the sprite (rows −8 … 3) so grass
+// blades and flames can poke above it; pixels a sprite doesn't use are thrown
+// away. Everything is drawn into a small "native" image, one texel per sprite
+// pixel, which the last pass blows up by an integer scale, so the result is
+// exact pixel art.
+//
+// Colours here are linear light, already divided by the exposure, through
+// one tone curve for all light, reflected or emitted (an eye can't tell
+// them apart):
+//   surface = albedo × curve(light / exposure) + curve(glow / exposure).
+// Flames are added up linearly in their own image and the last pass puts
+// the sum through the curve.
+
+struct Globals {
+    // Camera offset added to every sprite anchor, in native pixels.
+    origin: vec2<i32>,
+    // Size of the native image.
+    native_size: vec2<u32>,
+    // Size of the output image and the pixel scale between the two.
+    out_size: vec2<u32>,
+    scale: u32,
+    tick: u32,
+    // 1 / exposure (W/m² that shows as "full brightness").
+    inv_exposure: f32,
+    // 0 at night … 1 in daylight: how bright the backdrop is.
+    day: f32,
+    // Divides the depth key into 0..1.
+    depth_div: f32,
+    // 1 = the output is a plain unorm texture, so encode sRGB here.
+    encode_srgb: u32,
+    outline: vec4<f32>,
+    // Tone curve on light: shows (light / exposure) ^ curve. Below 1 it lifts
+    // shadows and tames highlights, like a photographer's grade.
+    light_curve: f32,
+    // Subtracted from the depth key first (a view whose blocks reach
+    // below the dense cells' corner).
+    depth_off: f32,
+    _pad1: f32,
+    _pad2: f32,
+    // Wind for swaying foliage (WO28): x, y in m/s, gust 0..1, and the time
+    // in seconds its waves run on. All 0: nothing sways.
+    wind: vec4<f32>,
+};
+
+// A sprite's size in cells (bits 16–23 of `cell.w`): 1 for a cell, more
+// for a block drawn as one (a coarse part of the world).
+fn size_of(w: i32) -> i32 { return max(1, (w >> 16) & 0xff); }
+
+// A pixel's place in its sprite, in that sprite's own pixels: divided by
+// the size, rounding down (rows above a sprite are negative).
+fn sprite_px(a: vec2<i32>, s: i32) -> vec2<i32> {
+    return vec2<i32>(select(a.x / s, (a.x - s + 1) / s, a.x < 0), select(a.y / s, (a.y - s + 1) / s, a.y < 0));
+}
+
+@group(0) @binding(0) var<uniform> g: Globals;
+
+// One sprite. `cell.w` holds packed flags (see lib.rs, `flags`).
+struct Inst {
+    @location(0) cell: vec4<i32>,
+    @location(1) albedo: vec4<f32>,
+    @location(2) light: vec4<f32>,
+    @location(3) glow: vec4<f32>,
+    @location(4) mirror: vec4<f32>,
+    // Living things (lib.rs `Sprite::living`): x = sway (cells from solid
+    // support, 0 = still); y, z, w = covers on faces 0, 1, 2 (packed).
+    @location(5) living: vec4<u32>,
+};
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) cell: vec4<i32>,
+    @location(1) @interpolate(flat) anchor: vec2<i32>,
+    @location(2) @interpolate(flat) albedo: vec4<f32>,
+    @location(3) @interpolate(flat) light: vec4<f32>,
+    @location(4) @interpolate(flat) glow: vec4<f32>,
+    @location(5) @interpolate(flat) mirror: vec4<f32>,
+    @location(6) @interpolate(flat) living: vec4<u32>,
+};
+
+// Flag bits (keep in step with lib.rs).
+const OPEN_X: i32 = 1;      // +x neighbour lets light through
+const OPEN_Y: i32 = 2;
+const OPEN_Z: i32 = 4;
+const TOP_AO: i32 = 8;      // something stands just behind-above the top face
+const LEDGE: i32 = 16;      // the top face is on a front edge (catches light)
+const SECTION_X: i32 = 32;  // the +x face is the box edge: a cut through the ground
+const SECTION_Y: i32 = 64;
+const WET: i32 = 128;       // open water lies on the top face (see `mirror`)
+const WET_RIM_X: i32 = 16777216;  // 1 << 24: dry ground behind it on −x (the far shore)
+const WET_RIM_Y: i32 = 33554432;  // 1 << 25: … on −y
+const WATER: i32 = 67108864;      // 1 << 26: a cell of standing water (see `water_px`)
+const SHRINK: i32 = 1073741824;   // 1 << 30: partly gone, drawn smaller (see `SHRUNK`)
+
+// Which face each pixel of the 4×4 sprite belongs to: -1 none, 0 top, 1 left, 2 right.
+const FACE = array<i32, 16>(
+    -1, 0, 0, -1,
+     0, 0, 0,  0,
+     1, 1, 2,  2,
+     1, 1, 2,  2,
+);
+// A solid partly gone (eaten, rotted, burnt away) is drawn smaller, in
+// whole pixels, sitting on its floor: the top comes down a row at a time,
+// the sides shortening under it, to a low slab. Rows from the top, by the
+// share left (`shrink_step`):
+//   ⅞ … ⅝    ⅝ … ⅜    ⅜ … 0.175  below
+//   . . . .  . . . .  . . . .  . . . .
+//   T T T T  . T T .  . . . .  . . . .
+//   L L R R  T T T T  T T T T  . T T .
+//   L L R R  L L R R  L L R R  L L R R
+// (12, 10, 8 and 6 pixels, the full cell's being 14; below a quarter left
+// the ash flecks thin it further, as before).
+const SHRUNK = array<i32, 64>(
+    -1, -1, -1, -1,   0,  0,  0,  0,   1,  1,  2,  2,   1,  1,  2,  2,
+    -1, -1, -1, -1,  -1,  0,  0, -1,   0,  0,  0,  0,   1,  1,  2,  2,
+    -1, -1, -1, -1,  -1, -1, -1, -1,   0,  0,  0,  0,   1,  1,  2,  2,
+    -1, -1, -1, -1,  -1, -1, -1, -1,  -1,  0,  0, -1,   1,  1,  2,  2,
+);
+// How many rows the top came down, so its pixels shade as the full top's
+// rows they stand for (its front row catches the light as a ledge).
+const SHRUNK_DROP = array<i32, 4>(0, 1, 1, 2);
+
+// Which step of `SHRUNK` a cell with `left` (0 … 1) of its solid shows.
+fn shrink_step(left: f32) -> i32 {
+    if left > 0.625 { return 0; }
+    if left > 0.375 { return 1; }
+    if left > 0.175 { return 2; }
+    return 3;
+}
+
+// Per-face shading, kept small: the physical light already makes tops brighter.
+const FACE_SHADE = array<f32, 3>(1.0, 0.82, 0.66);
+// Texture: brightness steps picked per pixel, dark → light.
+const RAMP = array<f32, 8>(0.80, 0.87, 0.93, 0.97, 1.0, 1.03, 1.08, 1.14);
+// Ground cut by the edge of the box, dark purple (linear).
+const SECTION = vec3<f32>(0.040, 0.026, 0.044);
+
+// Surface patterns (bits 8..15 of the flags), chosen per substance in lib.rs.
+const PLAIN: i32 = 0;
+const STONE: i32 = 1;
+const WOOD: i32 = 2;
+const SOIL: i32 = 3;
+const GRASS: i32 = 4;
+const LEAVES: i32 = 5;
+const METAL: i32 = 6;
+
+// Integer hash (PCG-style): the same cell, pixel and tick always give the same value.
+fn hash(a: u32) -> u32 {
+    var s = a * 747796405u + 2891336453u;
+    s = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (s >> 22u) ^ s;
+}
+fn hash4(a: i32, b: i32, c: i32, d: i32) -> u32 {
+    return hash(u32(a) ^ hash(u32(b) ^ hash(u32(c) ^ hash(u32(d)))));
+}
+fn unit(h: u32) -> f32 { return f32(h & 0xffffu) / 65535.0; }
+
+// Smooth noise on a grid, 0..1, for smoke and flames (screen space, so it is
+// continuous from one cell's sprite to the next).
+fn value_noise(p: vec2<f32>, seed: i32) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = unit(hash4(i.x, i.y, seed, 0));
+    let b = unit(hash4(i.x + 1, i.y, seed, 0));
+    let c = unit(hash4(i.x, i.y + 1, seed, 0));
+    let d = unit(hash4(i.x + 1, i.y + 1, seed, 0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// 4×4 ordered dither, 0..1.
+const BAYER = array<f32, 16>(0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
+fn bayer(p: vec2<i32>) -> f32 { return (BAYER[(p.y & 3) * 4 + (p.x & 3)] + 0.5) / 16.0; }
+
+
+// ---------------------------------------------------------------------------
+// Living things on cells (WO28, view only): foliage swaying in the wind and
+// moss, lichen, mould and algae on faces.
+
+// The most a swaying tuft is drawn off its place, native pixels.
+const SWAY_MAX: f32 = 3.0;
+
+// How far (whole native pixels) the pixel of a swaying tuft at sprite row
+// `row` (-1 blade tips … 3 base) is drawn off its place. The tuft stands
+// `living.x` cells from its solid support (1 = grass on soil, more toward
+// a crown's edge), so its tips are that high up a bending stem.
+//  - It leans downwind with the square of the wind's speed and oscillates
+//    at its own frequency: grass about 1.6 Hz, a crown's outer twigs slower.
+//  - Gusts are patches a few metres across carried downwind at the wind's
+//    speed: they strengthen the lean and swing where they pass, so you see
+//    them sweep across a field (gust 0: steady wind, 1: very patchy).
+//  - The swing's phase travels with the wind too, plus a little per cell.
+fn sway_shift(v: VOut, row: i32) -> vec2<i32> {
+    let d = sway(v, row);
+    return vec2<i32>(round(d.x * d.yz));
+}
+
+// The sway at sprite row `row`: x = how far downwind (native pixels, + is
+// downwind), yz = the downwind direction on screen. 0 without wind.
+fn sway(v: VOut, row: i32) -> vec3<f32> {
+    let h = v.living.x;
+    let speed = length(g.wind.xy);
+    if h == 0u || speed <= 0.0 { return vec3<f32>(0.0); }
+    let dir = g.wind.xy / speed;
+    let t = g.wind.w;
+    let cell = vec2<f32>(f32(v.cell.x), f32(v.cell.y));
+    // Along and across the wind, in cells (10 cm); the wind covers 10 cells per m.
+    let along = dot(cell, dir);
+    let across = dot(cell, vec2<f32>(-dir.y, dir.x));
+    let env = gust_at(along, across, speed, t);
+    // This pixel's height up the stem, cells.
+    let hf = f32(h - 1u) + clamp(f32(3 - row) / 4.0, 0.0, 1.0);
+    let jitter = unit(hash4(v.cell.x, v.cell.y, v.cell.z, 41));
+    let s = min(speed / 6.0, 1.6);
+    var d = 0.0;
+    if pattern(v) == GRASS {
+        // Blades: lean with the gusts and swing at about 1.6 Hz, in a wave
+        // running downwind, tips most.
+        let phase = 6.2831853 * 1.6 * (t - along / (speed * 10.0)) + jitter * 0.7;
+        d = 1.6 * pow(hf, 0.85) * (0.6 * s * s * env + s * (0.3 + 0.7 * env) * sin(phase));
+    } else {
+        // A crown: the whole of it sways slowly and only a little (the
+        // tree is stiff), its outer twigs more; on top of that each leafy
+        // cell flutters on its own, fast and small, more in a gust.
+        let freq = 0.5 + 0.3 / f32(h);
+        let phase = 6.2831853 * freq * (t - along / (speed * 10.0)) + jitter * 0.6;
+        let sway = 0.22 * pow(hf, 0.8) * (0.6 * s * s * env + s * (0.3 + 0.7 * env) * sin(phase));
+        let flutter_f = 1.2 + 1.2 * unit(hash4(v.cell.x, v.cell.y, v.cell.z, 43));
+        let flutter = 0.75 * s * env * min(hf / 2.0, 1.0) * sin(6.2831853 * (flutter_f * t + jitter));
+        d = sway + flutter;
+    }
+    d = clamp(d, -SWAY_MAX, SWAY_MAX);
+    // Downwind on screen: world (x, y) shows as (2(x − y), x + y).
+    let sdir = normalize(vec2<f32>(2.0 * (dir.x - dir.y), dir.x + dir.y));
+    return vec3<f32>(d, sdir);
+}
+
+// How strong the wind is here and now, as a share of its mean (mean 1):
+// gusts are patches a few metres across carried downwind at the wind's
+// speed (gust 0: steady, 1: very patchy).
+fn gust_at(along: f32, across: f32, speed: f32, t: f32) -> f32 {
+    let travel = speed * 10.0 * t;
+    let n = value_noise(vec2<f32>((along - travel) / 22.0, across / 36.0), 31);
+    return max(0.0, 1.0 - g.wind.z + g.wind.z * 2.2 * (n - 0.05));
+}
+
+// A cover's look at one pixel of a face.
+struct CoverPx {
+    hit: bool,
+    albedo: vec3<f32>,
+    shade: f32,
+};
+
+fn srgb(c: vec3<f32>) -> vec3<f32> { return pow(c / 255.0, vec3<f32>(2.2)); }
+
+// `cv` the packed cover (lib.rs `pack_cover`), `face` 0 top / 1 / 2 sides,
+// `p` the pixel in its sprite, `q` the native pixel (world-anchored, so
+// clumps run on from cell to cell), `under` the surface's own albedo.
+// Coverage: a clumpy noise below a threshold that rises with `amount`, so
+// colonies grow out of patches rather than as salt and pepper.
+fn cover_px(cv: u32, face: i32, p: vec2<i32>, q: vec2<i32>, under: vec3<f32>, edge: bool, joint: bool, cell_r: f32) -> CoverPx {
+    var out = CoverPx(false, under, 1.0);
+    let kind = cv >> 24u;
+    let amount = f32(cv & 0xffu) / 255.0;
+    let depth = f32((cv >> 8u) & 0xffu) / 255.0;
+    let wet = f32((cv >> 16u) & 0xffu) / 255.0;
+    let sp = vec2<f32>(q);
+    // The noises below sit mostly in 0.2 … 0.8 (mean 0.5), so this maps
+    // amount roughly onto the share covered.
+    let thr = 0.14 + 0.74 * amount;
+    let px_hash = hash4(q.x, q.y, i32(kind), 77);
+    if kind == 1u {
+        // Moss: cushions. Wet moss is plump and rich green; dry moss (it
+        // dries out and goes dormant) is dull olive-brown and flatter.
+        // Cushions (2–4 px) within larger patches, so partial cover reads
+        // as separate cushions on bare stone, not a tint. Each cell carries
+        // a little more or less (stable), joints and a side face's lower
+        // row more, its upper row less.
+        let n = value_noise(sp / 2.2, 51) * 0.55 + value_noise(sp / 7.0, 54) * 0.35 + value_noise(sp / 1.1, 52) * 0.1;
+        var t = thr + (cell_r - 0.5) * 0.16;
+        if face > 0 { t += select(-0.05, 0.05, p.y == 3); }
+        if joint { t += 0.2; }
+        if n > t { return out; }
+        let inner = t - n;
+        let base = mix(srgb(vec3(116., 112., 70.)), srgb(vec3(54., 98., 26.)), wet);
+        let dark = mix(srgb(vec3(84., 80., 52.)), srgb(vec3(30., 62., 18.)), wet);
+        let light = mix(srgb(vec3(140., 134., 90.)), srgb(vec3(104., 150., 42.)), wet);
+        let plump = (0.35 + 0.65 * wet) * (0.4 + 0.6 * depth);
+        out.hit = true;
+        out.albedo = base;
+        // Clump edges sink into shade, dithered.
+        if inner < 0.1 && bayer(q) < 0.6 { out.albedo = dark; }
+        // Cushion tops catch the light; plumper moss shows more of them.
+        let bump = value_noise(sp / 1.6, 53);
+        if inner > 0.08 && bump > 0.72 - 0.22 * plump { out.albedo = light; out.shade = 1.0 + 0.12 * plump; }
+        // A cushion rolling over the top edge of a face.
+        if edge && inner > 0.05 && bump > 0.5 - 0.2 * plump { out.albedo = light; out.shade = 1.0 + 0.1 * plump; }
+        return out;
+    }
+    if kind == 2u {
+        // Lichen: small scattered rosettes (a paler rim at the growing
+        // edge), mostly grey-green, some pale yellow-orange; scarcer where
+        // it's wet (moss and algae win there).
+        let n = value_noise(sp / 1.6, 61) * 0.75 + unit(px_hash) * 0.25;
+        let t = (0.1 + 0.45 * amount) * (1.0 - 0.6 * wet);
+        if n > t { return out; }
+        let inner = t - n;
+        let yellow = value_noise(sp / 6.0, 62) > 0.68;
+        var base = srgb(vec3(146., 170., 120.));
+        var rim = srgb(vec3(184., 200., 156.));
+        if yellow { base = srgb(vec3(198., 168., 104.)); rim = srgb(vec3(216., 196., 140.)); }
+        out.hit = true;
+        out.albedo = select(base, rim, inner < 0.05);
+        // Crust: thin, so a little of the rock's own tone shows through.
+        out.albedo = mix(out.albedo, under, 0.2);
+        return out;
+    }
+    if kind == 3u {
+        // Mould: fuzzy pale spots, white in the middle going grey-green at
+        // the edge; deeper mould is fuzzier (stray hyphae past the edge).
+        let fuzz = (unit(px_hash) - 0.5) * (0.1 + 0.4 * depth);
+        let n = value_noise(sp / 1.4, 71) * 0.6 + value_noise(sp / 4.0, 72) * 0.4 + fuzz;
+        if n > thr { return out; }
+        let inner = thr - n;
+        out.hit = true;
+        // Old colonies sporulate grey-green; young growth at the edge is white.
+        let old = value_noise(sp / 6.0, 73) > 0.55;
+        let centre = select(srgb(vec3(214., 216., 204.)), srgb(vec3(138., 156., 120.)), old);
+        out.albedo = mix(srgb(vec3(180., 186., 170.)), centre, clamp(inner * 5.0, 0.0, 1.0));
+        out.shade = 1.0 + 0.08 * depth;
+        return out;
+    }
+    if kind == 4u {
+        // Algae: a thin green film, darker and slick where wet.
+        let n = value_noise(sp / 5.0, 81) * 0.8 + value_noise(sp / 2.0, 82) * 0.2;
+        if n > thr { return out; }
+        let inner = thr - n;
+        let film = srgb(vec3(50., 96., 36.));
+        out.hit = true;
+        out.albedo = mix(under, film, clamp(0.5 + inner * 2.0, 0.5, 0.85)) * (1.0 - 0.15 * wet);
+        // Slick: the odd glint, moving about once a second.
+        let glint = unit(hash4(q.x, q.y, 83, i32(g.tick / 20u)));
+        if wet > 0.4 && glint < 0.12 * wet { out.shade = 1.6; }
+        return out;
+    }
+    return out;
+}
+
+// Moss cushions and mould fuzz standing proud of a top face, drawn just
+// above its edge (row -1) and in its empty corners (row 0).
+fn cover_bump(v: VOut, p: vec2<i32>, q: vec2<i32>) -> CoverPx {
+    var out = CoverPx(false, vec3<f32>(0.0), 1.0);
+    let cv = v.living.y;
+    let kind = cv >> 24u;
+    if !flag(v, OPEN_Z) || !(kind == 1u || kind == 3u) { return out; }
+    let depth = f32((cv >> 8u) & 0xffu) / 255.0;
+    let wet = f32((cv >> 16u) & 0xffu) / 255.0;
+    // Only plump moss (deep and wet) or deep mould stands up.
+    let proud = select(depth, depth * (0.3 + 0.7 * wet), kind == 1u);
+    if proud < 0.35 { return out; }
+    // Stand on a covered pixel of the top face just below.
+    let below = q + vec2<i32>(0, 1);
+    let c = cover_px(cv, 0, vec2<i32>(p.x, p.y + 1), below, vec3<f32>(0.0), true, false, unit(hash4(v.cell.x, v.cell.y, v.cell.z, 57)));
+    if !c.hit { return out; }
+    let r = unit(hash4(q.x, q.y, 91, 0));
+    if r > (proud - 0.35) * 1.6 { return out; }
+    out.hit = true;
+    out.albedo = c.albedo;
+    out.shade = 1.1;
+    return out;
+}
+
+@vertex
+fn vs_sprite(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
+    var corners = array<vec2<f32>, 6>(vec2(0., 0.), vec2(1., 0.), vec2(0., 1.), vec2(1., 0.), vec2(1., 1.), vec2(0., 1.));
+    let c = corners[vi];
+    let x = inst.cell.x;
+    let y = inst.cell.y;
+    let z = inst.cell.z;
+    // A block of s cells: the s-times sprite of its back top cell, so its
+    // silhouette is exactly that of its s³ cells.
+    let s = size_of(inst.cell.w);
+    let anchor = vec2<i32>(2 * (x - y) - 2 * (s - 1), x + y - 2 * (z + s - 1)) + g.origin;
+    let fs = f32(s);
+    var px = vec2<f32>(anchor) + vec2<f32>(c.x * 4.0 * fs, (-8.0 + c.y * 12.0) * fs);
+    // A swaying tuft may be drawn up to SWAY_MAX pixels off its place: a
+    // wider quad (only then, so still frames are drawn exactly as before).
+    // (Its low byte: a coarse plant block's `living.x` holds its fill above.)
+    if (inst.living.x & 0xffu) != 0u {
+        let m = SWAY_MAX * fs;
+        px += vec2<f32>((2.0 * c.x - 1.0) * m, (2.0 * c.y - 1.0) * m);
+    }
+    let size = vec2<f32>(g.native_size);
+    var out: VOut;
+    // Nearer cells (larger x + y + z) get a larger depth; ties go to the
+    // higher cell. A block takes its nearest cell's.
+    let n = s - 1;
+    let depth = (f32(x + y + z + 3 * n) - g.depth_off + f32(z + n) / 4096.0 + 1.0) / g.depth_div;
+    out.pos = vec4<f32>(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0, depth, 1.0);
+    out.cell = inst.cell;
+    out.anchor = anchor;
+    out.albedo = inst.albedo;
+    out.light = inst.light;
+    out.glow = inst.glow;
+    out.mirror = inst.mirror;
+    out.living = inst.living;
+    return out;
+}
+
+// Brightness steps per stop (doubling) of light.
+const LIGHT_STEPS: f32 = 3.0;
+
+// Light given off as it shows: divided by the exposure, through the same
+// curve as reflected light (no pixel-art steps: its flicker is the sim's).
+fn shown_glow(glow: vec3<f32>) -> vec3<f32> {
+    return pow(max(glow * g.inv_exposure, vec3<f32>(0.0)), vec3<f32>(g.light_curve));
+}
+
+// Light as it shows: divided by the exposure, through the tone curve.
+fn shown(light: vec3<f32>) -> vec3<f32> {
+    // Day and night alike: an eye adapted to firelight still sees the dim
+    // ground a few metres off, compressed the way vision compresses
+    // brightness (a power law, Stevens), not black.
+    let s = pow(max(light * g.inv_exposure, vec3<f32>(0.0)), vec3<f32>(g.light_curve));
+    // Pixel art shades in steps, not smooth ramps: snap the brightness to
+    // steps of 1/LIGHT_STEPS of a stop (colour kept).
+    let l = dot(s, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if l <= 0.0 { return s; }
+    let snapped = exp2(round(log2(l) * LIGHT_STEPS) / LIGHT_STEPS);
+    return s * (snapped / l);
+}
+
+fn flag(v: VOut, bit: i32) -> bool { return (v.cell.w & bit) != 0; }
+fn pattern(v: VOut) -> i32 { return (v.cell.w >> 8) & 0xff; }
+
+// How a surface pattern changes the brightness of one pixel of a face.
+// p = pixel in the sprite, face = 0/1/2.
+fn pattern_shade(v: VOut, p: vec2<i32>, face: i32, h: u32) -> f32 {
+    let pat = pattern(v);
+    let x = v.cell.x;
+    let y = v.cell.y;
+    let z = v.cell.z;
+    var k = 1.0;
+    if pat == STONE {
+        // Dressed stone: courses 2 cells (20 cm) high, blocks 3 cells long,
+        // staggered course to course. Joints are dark pixels on the side faces.
+        let course = z / 2;
+        let bottom_row = p.y == 3 && (z % 2) == 0;
+        let along = select(y, x, face == 1) + (course % 2) * 2;
+        let joint_col = select(2, 0, face == 1);
+        let vertical = (along % 3) == 0 && p.x == joint_col;
+        if face > 0 && (bottom_row || vertical) { k = 0.62; }
+        // Faint joints on top too, so outcrops read as blocks.
+        if face == 0 && ((x + (y / 3)) % 3) == 0 && p.y == 1 && p.x == 0 { k = 0.8; }
+    }
+    if pat == WOOD && face > 0 {
+        // Grain: alternate columns along the log, lighter and darker.
+        k = select(0.9, 1.05, (p.x & 1) == 0);
+    }
+    if pat == METAL {
+        // Smooth, with a highlight along the top edge.
+        k = select(1.0, 1.15, face == 0 && p.y == 0);
+        return k;
+    }
+    // Everything else: a per-pixel brightness step from the ramp.
+    return k * RAMP[h & 7u];
+}
+
+// A block of grass (or leaves) standing for many cells, seen from afar:
+// drawn at the screen's own pixels, as turf, not as one cell's pixels
+// blown up.
+fn coarse_plant(v: VOut) -> bool {
+    return size_of(v.cell.w) > 1 && (pattern(v) == GRASS || pattern(v) == LEAVES);
+}
+
+// Is native pixel `a` (from the sprite's anchor) on a block's top face?
+fn on_top(a: vec2<i32>, s: i32) -> bool {
+    let p = sprite_px(a, s);
+    return p.x >= 0 && p.x <= 3 && p.y >= 0 && p.y <= 3 && FACE[p.y * 4 + p.x] == 0;
+}
+
+// A coarse plant block's top, pixel `q` (native, from the origin): clumps
+// in three tones and a few shadowed gaps (as the near turf), and its
+// colour and shade.
+fn turf_px(v: VOut, q: vec2<i32>) -> vec4<f32> {
+    let qs = vec2<f32>(q);
+    let hn = hash4(q.x, q.y, 23, 1);
+    var albedo = v.albedo.rgb;
+    let leaves = pattern(v) == LEAVES;
+    let blob = value_noise(qs / select(3.0, 2.0, leaves), 101);
+    var tone = 1.0;
+    if blob < 0.4 { tone = 0.86; albedo *= vec3<f32>(0.94, 0.98, 1.06); }
+    if blob > 0.62 { tone = 1.12; albedo *= vec3<f32>(1.06, 1.03, 0.9); }
+    // Each clump lit on its upper side, shaded below.
+    let e = value_noise((qs + vec2<f32>(0.0, 1.0)) / 3.0, 101) - value_noise((qs - vec2<f32>(0.0, 1.0)) / 3.0, 101);
+    var shade = tone * (1.0 + clamp(e * 1.8, -0.14, 0.14)) * mix(1.0, RAMP[hn & 7u], 0.3);
+    // Gaps between clumps, in shadow; a sparse or drought-curled sward
+    // (lib.rs: its plants' mean fill and stress in `living.x`, bits 8–23,
+    // marked by bits 24–31) shows more of the dark ground, as near by.
+    let gap = value_noise(qs / 2.0, 103) * 0.6 + unit(hn >> 8u) * 0.4;
+    var keep = select(0.8, 0.84, leaves);
+    if (v.living.x >> 24u) == 0xffu {
+        let fill = f32((v.living.x >> 8u) & 0xffu) / 255.0 * (1.0 - 0.3 * f32((v.living.x >> 16u) & 0xffu) / 255.0);
+        keep = min(keep, 0.12 + 0.76 * fill);
+    }
+    if gap > keep { shade *= select(0.62, 0.4, gap > 0.84); }
+    return vec4<f32>(albedo, shade);
+}
+
+@fragment
+fn fs_block(v: VOut) -> @location(0) vec4<f32> {
+    let px = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
+    let q = vec2<i32>(floor(v.pos.xy)) - g.origin;
+    // Drawn smaller: which step, and the pixel as the top face sees it (its
+    // rows counted from where the top now is).
+    let shrunk = flag(v, SHRINK);
+    let step = shrink_step(v.albedo.w);
+    var p = px;
+    if shrunk { p.y -= SHRUNK_DROP[step]; }
+    // Moss cushions and mould fuzz just above a covered top face (not on
+    // a smaller cell: the cover still colours its faces).
+    if !shrunk && v.living.y != 0u && ((p.y == -1 && (p.x == 1 || p.x == 2)) || (p.y == 0 && (p.x == 0 || p.x == 3))) {
+        let b = cover_bump(v, p, q);
+        if !b.hit { discard; }
+        return vec4<f32>(b.albedo * shown(v.light.rgb) * b.shade, 1.0);
+    }
+    // A coarse plant block: blade tips stand a pixel or two above its top
+    // edge, as the near tufts' do.
+    let plant = coarse_plant(v) && !shrunk && v.living.y == 0u;
+    if plant {
+        let s = size_of(v.cell.w);
+        let a = vec2<i32>(floor(v.pos.xy)) - v.anchor;
+        if !on_top(a, s) && (px.y < 0 || FACE[clamp(px.y, 0, 3) * 4 + clamp(px.x, 0, 3)] < 0) {
+            let hn = hash4(q.x, q.y, 29, 1);
+            let one = on_top(a + vec2<i32>(0, 1), s);
+            let two = !one && on_top(a + vec2<i32>(0, 2), s);
+            let keep = select(select(0.0, 0.16, two), 0.42, one);
+            if unit(hn) >= keep { discard; }
+            let t = turf_px(v, q);
+            return vec4<f32>(t.rgb * shown(v.light.rgb) * t.a * select(1.18, 1.1, two), 1.0);
+        }
+    }
+    if px.y < 0 || px.y > 3 || px.x < 0 || px.x > 3 { discard; }
+    var face = FACE[px.y * 4 + px.x];
+    if shrunk {
+        face = SHRUNK[step * 16 + px.y * 4 + px.x];
+        // Side faces keep their own rows (stone courses, grain).
+        if face > 0 { p = px; }
+    }
+    if face < 0 { discard; }
+    let h = hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, 11);
+    // Almost burnt away: only a few grey flecks of ash remain.
+    let left = v.albedo.w;
+    if left < 0.25 && unit(h >> 8u) > left * 4.0 { discard; }
+
+    // The cut through the ground at the edge of the box.
+    if (face == 2 && flag(v, SECTION_X)) || (face == 1 && flag(v, SECTION_Y)) {
+        let s = SECTION * (0.9 + 0.2 * unit(h)) * max(g.day, 0.15);
+        return vec4<f32>(s, 1.0);
+    }
+    if flag(v, WATER) { return vec4<f32>(water_px(v, p, q, face, h), 1.0); }
+    var shade = FACE_SHADE[face] * pattern_shade(v, p, face, h);
+    var albedo = v.albedo.rgb;
+    if plant {
+        if face == 0 {
+            let t = turf_px(v, q);
+            albedo = t.rgb;
+            shade = FACE_SHADE[0] * t.a;
+        } else {
+            // Its sides: the same texture at the screen's pixels.
+            shade = FACE_SHADE[face] * RAMP[hash4(q.x, q.y, 31, 1) & 7u];
+        }
+    }
+    if face == 0 && flag(v, TOP_AO) { shade *= 0.88; }
+    if face == 0 && !flag(v, TOP_AO) && flag(v, LEDGE) && p.y == 0 { shade *= 1.08; }
+    // A cover (moss, lichen, mould, algae) swaps the surface's colour for
+    // its own, lit by the same light; the stone's joints and grain are
+    // grown over (only the face's own shading is kept).
+    let cv = select(select(v.living.w, v.living.z, face == 1), v.living.y, face == 0);
+    if cv != 0u {
+        // The top row of a side face, or a top face's front edge: where
+        // cushions roll over.
+        let edge = (face > 0 && p.y == 2) || (face == 0 && flag(v, LEDGE) && p.y == 1);
+        // Mortar joints and cracks (dark pixels of the stone pattern) hold
+        // water and grit: moss starts there.
+        let joint = pattern(v) == STONE && face > 0 && pattern_shade(v, p, face, h) < 0.75;
+        let c = cover_px(cv, face, p, q, albedo, edge, joint, unit(hash4(v.cell.x, v.cell.y, v.cell.z, 57)));
+        if c.hit {
+            albedo = c.albedo;
+            shade = FACE_SHADE[face] * c.shade * mix(1.0, RAMP[h & 7u], 0.4);
+            if face == 0 && flag(v, TOP_AO) { shade *= 0.88; }
+        }
+    }
+    var col = albedo * shown(v.light.rgb) * shade;
+    if face == 0 && flag(v, WET) {
+        // Under water the bed's texture is softened, and the surface mirrors
+        // what lies in the mirror direction (sky or a lit wall), at its
+        // reflectance (both from lib.rs). Ripples gather that reflection into
+        // glints: one pixel in six, moving about once a second, holding the
+        // same average.
+        // (The water's own cool tint, view only, so a puddle on pale stone
+        // reads as water, not as more stone.)
+        col = albedo * shown(v.light.rgb) * mix(1.0, shade, 0.3) * vec3<f32>(0.76, 0.83, 0.94);
+        let ripple = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, i32(g.tick / 20u)));
+        let glint = select(0.7, 2.5, ripple < 1.0 / 6.0);
+        col += v.mirror.w * glint * shown(v.mirror.rgb);
+        // The far shore: the meniscus along the water's back edge catches
+        // the sky at a grazing angle, a pale line that outlines the puddle
+        // (view only).
+        let rim_x = flag(v, WET_RIM_X) && ((p.y == 0 && p.x == 1) || (p.y == 1 && p.x == 0));
+        let rim_y = flag(v, WET_RIM_Y) && ((p.y == 0 && p.x == 2) || (p.y == 1 && p.x == 3));
+        if rim_x || rim_y {
+            col = col + 0.4 * shown(v.mirror.rgb) + 0.18 * shown(v.light.rgb) * vec3<f32>(0.85, 0.92, 1.0);
+        }
+    }
+    // Glowing embers: brighter in the cracks (a fixed pattern, averaging 1).
+    // How bright they are, and how it flickers, is the simulation's: the
+    // glow is what this cell emitted this tick.
+    let crack = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, 5));
+    col += shown_glow(v.glow.rgb * (0.25 + 2.25 * crack * crack));
+    return vec4<f32>(col, 1.0);
+}
+
+// Standing water (a pond): the surface at the water's level, and its sides
+// where the box cuts it. Flat tones and dither, view only (lib.rs
+// `water_column` gives the colours):
+// - the bed shows through as a dither of its own (darkened, tinted)
+//   colour among the water's, as many pixels as light gets back up from it
+//   (glow.w), so the shallows show their floor and deep water doesn't;
+// - the surface mirrors the sky or the bank (mirror) at Fresnel's
+//   reflectance, gathered by ripples into glints and short bright streaks
+//   that drift with time;
+// - the far shore gets the puddle's pale meniscus line;
+// - a side darkens a step per cell below the surface, with a pale line
+//   where the surface meets it.
+fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32> {
+    let lit = shown(v.light.rgb);
+    if face == 0 {
+        if !flag(v, OPEN_Z) { discard; }
+        let bed = bayer(q) < v.glow.w;
+        var col = select(v.albedo.rgb, v.glow.rgb * RAMP[h & 7u], bed) * lit;
+        let sky = shown(v.mirror.rgb);
+        let ripple = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, i32(g.tick / 20u)));
+        col += v.mirror.w * select(1.0, 3.0, ripple < 1.0 / 12.0) * sky;
+        // Streaks: two pixels of a row catching the sky together, a few per
+        // cell's worth of surface, drifting about once a second.
+        let streak = unit(hash4(q.x >> 1u, q.y, 77, i32(g.tick / 20u) + (q.x >> 3u)));
+        if streak < 0.03 { col = col + 0.3 * sky + 0.05 * lit; }
+        let rim_x = flag(v, WET_RIM_X) && ((p.y == 0 && p.x == 1) || (p.y == 1 && p.x == 0));
+        let rim_y = flag(v, WET_RIM_Y) && ((p.y == 0 && p.x == 2) || (p.y == 1 && p.x == 3));
+        if rim_x || rim_y { col = col + 0.3 * sky + 0.22 * lit * vec3<f32>(0.85, 0.92, 1.0); }
+        return col;
+    }
+    if (face == 2 && !flag(v, OPEN_X)) || (face == 1 && !flag(v, OPEN_Y)) { discard; }
+    let below = (v.cell.w >> 27) & 7;
+    // (Seen from the side, light scattered in the water comes back through
+    // all of it, not only from below the surface: lighter than the top.)
+    var col = 1.8 * v.albedo.rgb * lit * FACE_SHADE[face] * pow(0.85, f32(below));
+    // Each cell's bottom row half dithered toward the next step down, so
+    // the darkening reads as layers.
+    if p.y == 3 && bayer(q) < 0.5 { col *= 0.85; }
+    if below == 0 && p.y == 2 { col = col + 0.25 * shown(v.mirror.rgb) + 0.12 * lit; }
+    return col;
+}
+
+// Grass and leaves: a sparse tuft of blades, so what's under it shows through.
+@fragment
+fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
+    var p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
+    // In the wind: drawn from a little upwind (rows higher up the stem move
+    // more), and grass bent over by a gust shows its paler blade sides: a
+    // sheen that runs across a field with the gusts.
+    var sheen = 1.0;
+    if v.living.x != 0u {
+        p -= sway_shift(v, p.y);
+        if pattern(v) == GRASS { sheen = 1.0 + 0.16 * clamp(sway(v, -1).x / 2.5, 0.0, 1.0); }
+    }
+    if p.x < 0 || p.x > 3 || p.y < -1 || p.y > 3 { discard; }
+    // A tuft block standing for many cells (a crown or tall grass seen
+    // from afar): its blades and gaps at the screen's own pixels, its
+    // shading running smoothly down it, not one tuft's pixels blown up.
+    let s = size_of(v.cell.w);
+    let qn = vec2<i32>(floor(v.pos.xy)) - g.origin;
+    var h = hash4(v.cell.x * 32 + p.x + (p.y + 1) * 4, v.cell.y, v.cell.z, 23);
+    if s > 1 { h = hash4(qn.x, qn.y, 23, 2); }
+    let r = unit(h >> 8u);
+    let leaves = pattern(v) == LEAVES;
+    // How much of each row the tuft fills: blade tips above, dense on top, sparse at the sides.
+    var cover = array<f32, 5>(0.22, 0.62, 0.72, 0.30, 0.18);
+    if leaves { cover = array<f32, 5>(0.15, 0.85, 0.95, 0.9, 0.8); }
+    // Blade tips only stand in the middle two columns.
+    if p.y == -1 && (p.x == 0 || p.x == 3) { discard; }
+    // (Grass: its corners are thinned with its gaps, below, so they don't
+    // line up from cell to cell as dotted columns.)
+    if leaves && p.y == 0 && (p.x == 0 || p.x == 3) && r > 0.5 * cover[1] { discard; }
+    var keep = cover[p.y + 1];
+    // Burnt down to almost nothing: thinner still.
+    keep *= min(1.0, v.albedo.w * 2.0);
+    // Grass reads as turf: clumps with a few shadowed gaps, not every
+    // pixel on its own. Its gaps follow a smooth noise anchored to the
+    // world (so they gather into a few holes), with a little per-pixel
+    // raggedness.
+    var qs = vec2<f32>(v.anchor - g.origin + p);
+    if s > 1 { qs = vec2<f32>(qn); }
+    var gap = r;
+    if !leaves {
+        var turf = array<f32, 5>(0.30, 0.86, 0.88, 0.45, 0.25);
+        keep = turf[p.y + 1] * min(1.0, v.albedo.w * 2.0);
+        if p.y == 0 && (p.x == 0 || p.x == 3) { keep = 0.62; }
+        gap = value_noise(qs / 2.0, 103) * 0.6 + r * 0.4;
+    }
+    if gap > keep { discard; }
+    // A plant cell (lib.rs `pack_leafy`, living.y): only as full as its
+    // fill (less when drought curls it), thinned in clumps that run on from
+    // cell to cell (world-anchored), so a sparse crown shows the sky
+    // through gaps and sparse grass shows the soil.
+    if (v.living.y >> 24u) == 0xffu {
+        let fill = f32(v.living.y & 0xffu) / 255.0 * (1.0 - 0.3 * f32((v.living.y >> 8u) & 0xffu) / 255.0);
+        let q = vec2<f32>(vec2<i32>(floor(v.pos.xy)) - g.origin);
+        let n = value_noise(q / 2.5, 95) * 0.7 + unit(h >> 16u) * 0.3;
+        if fill < 1.0 && n > 0.12 + 0.76 * fill { discard; }
+    }
+    // Tips catch the light; lower blades sit in the tuft's shade.
+    var row_shade = array<f32, 5>(1.18, 1.06, 0.96, 0.80, 0.72);
+    var row = row_shade[p.y + 1];
+    if s > 1 {
+        // Down the block a native row at a time.
+        let a = vec2<i32>(floor(v.pos.xy)) - v.anchor;
+        let f = f32(a.y - p.y * s) / f32(s);
+        row = mix(row, row_shade[min(p.y + 2, 4)], f);
+    }
+    var shade = row * RAMP[h & 7u] * sheen;
+    var albedo = v.albedo.rgb;
+    if !leaves {
+        // Turf: three greens in blobs of 2–4 pixels (the light ones a
+        // little yellower, the dark ones bluer), each clump lit on its
+        // upper (sunward) side and shaded below, and only a trace of
+        // per-pixel speckle.
+        let blob = value_noise(qs / 3.0, 101);
+        var tone = 1.0;
+        if blob < 0.4 { tone = 0.86; albedo *= vec3<f32>(0.94, 0.98, 1.06); }
+        if blob > 0.62 { tone = 1.12; albedo *= vec3<f32>(1.06, 1.03, 0.9); }
+        let e = value_noise((qs + vec2<f32>(0.0, 1.0)) / 3.0, 101) - value_noise((qs - vec2<f32>(0.0, 1.0)) / 3.0, 101);
+        shade = row * tone * (1.0 + clamp(e * 1.8, -0.14, 0.14)) * mix(1.0, RAMP[h & 7u], 0.3) * sheen;
+    }
+    var col = albedo * shown(v.light.rgb) * shade;
+    // Glowing blades: a fixed pattern averaging 1, brightness from the sim.
+    let ember = unit(hash4(v.cell.x * 32 + p.x, v.cell.y + p.y, v.cell.z, 9));
+    col += shown_glow(v.glow.rgb * (3.0 * ember * ember));
+    return vec4<f32>(col, 1.0);
+}
+
+// Smoke: soot (dark) and mist (white) in one cell, as a translucent cube lit by
+// the light in that cell. `albedo.w` is the optical depth through the cell.
+@fragment
+fn fs_smoke(v: VOut) -> @location(0) vec4<f32> {
+    let p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
+    if p.y < 0 || p.y > 3 || p.x < 0 || p.x > 3 { discard; }
+    if FACE[p.y * 4 + p.x] < 0 { discard; }
+    // Clumpy texture drifting upward, in screen space so it flows across cells.
+    let s = vec2<f32>(floor(v.pos.xy) - vec2<f32>(g.origin)) + vec2<f32>(0.0, f32(g.tick) * 0.35);
+    let n = value_noise(s / 5.0, 3) * 0.65 + value_noise(s / 2.0, 4) * 0.35;
+    let tau = v.albedo.w * (0.2 + 1.6 * n);
+    var a = 1.0 - exp(-tau);
+    // Pixel art: opacity in a few steps, dithered.
+    a = clamp(floor(a * 6.0 + bayer(vec2<i32>(floor(v.pos.xy)))) / 6.0, 0.0, 0.75);
+    if a <= 0.0 { discard; }
+    let col = v.albedo.rgb * shown(v.light.rgb) * (0.9 + 0.2 * n);
+    return vec4<f32>(col, a);
+}
+
+// Flames: hot gas giving off light. Drawn additively as tongues that rise from
+// the cell, into the flames image (summed linearly, put through the light
+// curve at the end). The tongues' shape moves (a view choice) but their
+// brightness is the light the simulation's flame sent out from this cell
+// this tick, so the flame and what it lights flicker together.
+@fragment
+fn fs_flame(v: VOut) -> @location(0) vec4<f32> {
+    let p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
+    if p.x < 0 || p.x > 3 || p.y > 3 { discard; }
+    let sp = vec2<f32>(floor(v.pos.xy) - vec2<f32>(g.origin));
+    // Tongues: noise stretched upright and scrolling up fast.
+    let n = value_noise(vec2<f32>(sp.x / 1.5, (sp.y + f32(g.tick) * 2.0) / 4.0), 7);
+    // Height above the sprite's bottom, 0 … 11; flames thin out with height.
+    let up = f32(3 - p.y);
+    // How tall this cell's flames reach grows with how bright it is.
+    let reach = clamp(2.0 + 2.5 * log2(1.0 + v.glow.w), 2.0, 11.0);
+    let f = n - up / reach;
+    if f < 0.05 { discard; }
+    let w = clamp(f * 2.2, 0.0, 1.6);
+    return vec4<f32>(v.glow.rgb * g.inv_exposure * w, 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// Final pass: scale the native image up, tone-map, outline, encode.
+
+@group(0) @binding(1) var native: texture_2d<f32>;
+// Flames' light, linear (see fs_flame).
+@group(0) @binding(2) var flames: texture_2d<f32>;
+
+// What a native pixel shows before the filmic curve: the sprites, plus the
+// flames' summed light through the light curve.
+fn scene_at(q: vec2<i32>) -> vec3<f32> {
+    let f = max(textureLoad(flames, q, 0).rgb, vec3<f32>(0.0));
+    return max(textureLoad(native, q, 0).rgb, vec3<f32>(0.0)) + pow(f, vec3<f32>(g.light_curve));
+}
+
+@vertex
+fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    var pts = array<vec2<f32>, 3>(vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.));
+    return vec4<f32>(pts[vi], 0.0, 1.0);
+}
+
+// Filmic tone curve (the ACES fit of Narkowicz 2015), per channel: a toe that
+// keeps the darks dark, near-linear midtones, and a long shoulder, so a lit
+// surface at the exposure shows bright but not white, and the fire, many
+// times brighter, rolls off to yellow-white without the rest losing shape.
+fn tonemap(c: vec3<f32>) -> vec3<f32> {
+    let x = c * 0.9;
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Bloom: light far above the exposure spills into the pixels around it, as
+// it does in an eye or a lens (view only). Only what is over BLOOM_FROM
+// spreads, with a Gaussian of BLOOM_RADIUS native pixels. The Gaussian is
+// separable, so it runs as two 11-tap blurs at native size (across into
+// one image, then down into another) before the final pass, which reads
+// the result once per native pixel: its cost no longer grows with the
+// upscale. Taps off the image count as dark, as before.
+const BLOOM_FROM: f32 = 1.5;
+const BLOOM_RADIUS: i32 = 5;
+const BLOOM_STRENGTH: f32 = 0.12;
+// The blur's input: the across-blur for the down-blur, the finished bloom
+// for the final pass.
+@group(0) @binding(3) var bloom_in: texture_2d<f32>;
+
+fn bloom_w(d: i32) -> f32 {
+    return exp(-f32(d * d) / (0.5 * f32(BLOOM_RADIUS * BLOOM_RADIUS)));
+}
+
+// The 1D weights' sum; the 2D kernel's is its square.
+fn bloom_weight() -> f32 {
+    var weight = 0.0;
+    for (var d = -BLOOM_RADIUS; d <= BLOOM_RADIUS; d += 1) { weight += bloom_w(d); }
+    return weight;
+}
+
+@fragment
+fn fs_bloom_across(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(floor(pos.xy));
+    let s = vec2<i32>(g.native_size);
+    var sum = vec3<f32>(0.0);
+    for (var dx = -BLOOM_RADIUS; dx <= BLOOM_RADIUS; dx += 1) {
+        let q = p + vec2<i32>(dx, 0);
+        if q.x < 0 || q.x >= s.x { continue; }
+        sum += bloom_w(dx) * max(scene_at(q) - vec3<f32>(BLOOM_FROM), vec3<f32>(0.0));
+    }
+    // Normalised here, so the image between the passes stays small.
+    return vec4<f32>(sum / bloom_weight(), 0.0);
+}
+
+@fragment
+fn fs_bloom_down(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(floor(pos.xy));
+    let s = vec2<i32>(g.native_size);
+    var sum = vec3<f32>(0.0);
+    for (var dy = -BLOOM_RADIUS; dy <= BLOOM_RADIUS; dy += 1) {
+        let q = p + vec2<i32>(0, dy);
+        if q.y < 0 || q.y >= s.y { continue; }
+        sum += bloom_w(dy) * textureLoad(bloom_in, q, 0).rgb;
+    }
+    return vec4<f32>(sum / bloom_weight() * BLOOM_STRENGTH, 0.0);
+}
+
+fn bloom(p: vec2<i32>) -> vec3<f32> {
+    return textureLoad(bloom_in, p, 0).rgb;
+}
+
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
+fn coverage(p: vec2<i32>) -> f32 {
+    let s = vec2<i32>(g.native_size);
+    if p.x < 0 || p.y < 0 || p.x >= s.x || p.y >= s.y { return 0.0; }
+    return textureLoad(native, p, 0).a;
+}
+
+@fragment
+fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(floor(pos.xy)) / i32(g.scale);
+    let c = textureLoad(native, p, 0);
+    var rgb = tonemap(scene_at(p) + bloom(p));
+    // A dark outline where the world meets the backdrop (alpha 1 = solid).
+    let edge = c.a < 0.5 && max(max(coverage(p + vec2(1, 0)), coverage(p - vec2(1, 0))),
+                                max(coverage(p + vec2(0, 1)), coverage(p - vec2(0, 1)))) > 0.5;
+    if edge { rgb = g.outline.rgb; }
+    if g.encode_srgb == 1u { rgb = to_srgb(rgb); }
+    return vec4<f32>(rgb, 1.0);
+}
