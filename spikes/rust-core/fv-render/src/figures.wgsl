@@ -42,7 +42,10 @@ struct Globals {
 // Is depth `d` behind the block surface drawn at native pixel `p`?
 // (A thousandth of a cell's slack, so a foot on a top face stays.)
 fn behind_surface(p: vec4<f32>, d: f32) -> bool {
-    return textureLoad(surface, vec2<i32>(floor(p.xy)), 0).r > d + 0.001 / g.depth_div;
+    // Unpacked from three bytes (shader.wgsl's pack_depth); 0 where nothing.
+    let b = vec3<u32>(round(textureLoad(surface, vec2<i32>(floor(p.xy)), 0).rgb * 255.0));
+    let s = f32(b.x | (b.y << 8u) | (b.z << 16u)) / 16777215.0;
+    return s > d + 0.001 / g.depth_div;
 }
 
 // Brightness steps per stop of light (as shader.wgsl's).

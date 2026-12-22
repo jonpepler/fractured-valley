@@ -766,8 +766,16 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
 // against the surface's own depth as well (figures.wgsl).
 struct SpriteOut {
     @location(0) colour: vec4<f32>,
-    @location(1) surface: f32,
+    @location(1) surface: vec4<f32>,
 };
+
+// The surface depth (0 … 1) as 24-bit fixed point in three bytes of an
+// RGBA8 target: renderable on every WebGL2 device, where a float target
+// needs an extension. Unpacked in figures.wgsl.
+fn pack_depth(d: f32) -> vec4<f32> {
+    let u = u32(round(clamp(d, 0.0, 1.0) * 16777215.0));
+    return vec4<f32>(f32(u & 255u), f32((u >> 8u) & 255u), f32((u >> 16u) & 255u), 255.0) / 255.0;
+}
 
 // Rows a smaller (partly gone) solid's top came down, by `shrink_step`
 // (see SHRUNK): its top's height drops half a cell a row.
@@ -806,7 +814,7 @@ fn surface_key(v: VOut) -> f32 {
 fn fs_block(v: VOut) -> SpriteOut {
     var out: SpriteOut;
     out.colour = block_colour(v);
-    out.surface = (surface_key(v) - g.depth_off) / g.depth_div;
+    out.surface = pack_depth((surface_key(v) - g.depth_off) / g.depth_div);
     return out;
 }
 
@@ -815,7 +823,7 @@ fn fs_block(v: VOut) -> SpriteOut {
 fn fs_tuft(v: VOut) -> SpriteOut {
     var out: SpriteOut;
     out.colour = tuft_colour(v);
-    out.surface = v.pos.z;
+    out.surface = pack_depth(v.pos.z);
     return out;
 }
 

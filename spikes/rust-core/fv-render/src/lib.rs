@@ -385,7 +385,9 @@ struct Native {
 
 const NATIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// Packed surface depth (shader.wgsl `pack_depth`): RGBA8, which every
+/// WebGL2 device can draw to (R32Float needs EXT_color_buffer_float).
+const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 impl Renderer {
     /// A renderer on a device the caller already has (e.g. a web page's
