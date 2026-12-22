@@ -322,6 +322,17 @@ name = "fv-draw"
 version = "0.0.0"
 
 [[package]]
+name = "fv-figure-lab"
+version = "0.0.0"
+dependencies = [
+ "font8x8",
+ "fv-core",
+ "fv-draw",
+ "fv-render-lab",
+ "png",
+]
+
+[[package]]
 name = "fv-mind-lab"
 version = "0.0.0"
 
@@ -359,6 +370,7 @@ version = "0.0.0"
 dependencies = [
  "fv-core",
  "fv-draw",
+ "fv-figure-lab",
  "fv-mind-lab",
  "fv-plants",
  "fv-render-lab",

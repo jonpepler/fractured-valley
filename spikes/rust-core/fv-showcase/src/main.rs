@@ -317,10 +317,17 @@ fn clipped(figs: &[Figure], w: &World) -> usize {
 
 /// Wildlife figures on this world: the lab's positions (cm) in cells, on
 /// the engine's ground; those off the patch are left out.
-fn animals(wild: &WildSim, lay: &Layout) -> Vec<Figure> {
+///
+/// Deer, foxes and hares are re-posed with WO30's real proportions
+/// (`fv_figure_lab::species`), legs on the engine's ground, and their bone
+/// radii handed to the renderer.
+fn animals(wild: &WildSim, lay: &Layout, radii: &mut std::collections::HashMap<u64, Vec<(f32, f32)>>) -> Vec<Figure> {
     let n = lay.n as f32;
     let (ox, oy) = (lay.off_cm[0] / 10.0, lay.off_cm[1] / 10.0);
-    fv_wildlife::draw::figures(wild).into_iter().filter_map(|mut f| {
+    // Species per figure: animals first, then carcasses (draw::figures' order).
+    let species: Vec<u8> = wild.animals.iter().map(|a| a.sp).chain(wild.valley.carcasses.iter().map(|c| c.species)).collect();
+    let ground = |x: f32, y: f32| lay.surface(x, y);
+    fv_wildlife::draw::figures(wild).into_iter().zip(species).filter_map(|(mut f, sp)| {
         let lab_ground = fv_wildlife::draw::ground_cm(&wild.valley, f.at[0] * 10.0, f.at[1] * 10.0) / 10.0;
         let above = (f.at[2] - lab_ground).max(0.0);
         // Lab cells to patch cells.
@@ -332,6 +339,10 @@ fn animals(wild: &WildSim, lay: &Layout) -> Vec<Figure> {
         let dz = z - f.at[2];
         for j in &mut f.joints { j[2] += dz }
         f.at[2] = z;
+        if let Some(name) = fv_figure_lab::species::wo26_name(sp) {
+            if let Some(r) = fv_figure_lab::species::radii(name, &f) { radii.insert(f.id, r); }
+            f = fv_figure_lab::species::repose(&f, name, &ground);
+        }
         Some(f)
     }).collect()
 }
@@ -507,7 +518,12 @@ fn main() {
         t_light += t.elapsed().as_secs_f64();
         let t = Instant::now();
         let mut figures = Vec::new();
-        if a.wildlife { figures.extend(animals(&wild, &lay)) }
+        if a.wildlife {
+            renderer.radii.clear();
+            let v = animals(&wild, &lay, &mut renderer.radii);
+            if std::env::var("FV_SHOW_ANIMALS").is_ok() { for g in &v { println!("frame {f}: animal {} {:?} at ({:.0}, {:.0}) dead {}", g.id, g.hint, g.at[0], g.at[1], g.dead) } }
+            figures.extend(v)
+        }
         match (a.villagers.as_str(), camp.as_ref()) {
             ("mind", Some(c)) => { let (v, inside, away) = mind_villagers(c, &lay, hour * 3600.0, a.seed); camp_note = format!("village: {} drawn, {inside} in the hut, {away} out of frame", v.len()); figures.extend(v) }
             ("script", _) => figures.extend(villagers(&lay, day, hour, a.seed)),
