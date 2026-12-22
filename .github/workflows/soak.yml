@@ -95,6 +95,8 @@ jobs:
           n=$([ "${{ github.event_name }}" = push ] && echo 12 || echo 60)
           cargo build --release -p fv-soak --lib --no-default-features --target wasm32-unknown-unknown
           wasm-bindgen --target nodejs --out-dir target/pkg-soak target/wasm32-unknown-unknown/release/fv_soak.wasm
+          # wasm-bindgen's Node output is CommonJS; the repo root says "type": "module".
+          echo '{"type": "commonjs"}' > target/pkg-soak/package.json
           cargo run --release -p fv-soak -- seed-hashes 0 "$n" short > native.tsv
           node ../../ci/soak/wasm-hashes.mjs target/pkg-soak 0 "$n" short > wasm.tsv
           diff native.tsv wasm.tsv

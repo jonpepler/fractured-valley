@@ -1,5 +1,6 @@
 // WO31: the same scenarios on wasm32 (Node) as natively, hash for hash.
 // usage: node ci/soak/wasm-hashes.mjs <pkg dir from wasm-bindgen --target nodejs> FROM TO [short] > wasm.tsv
+// (the pkg dir needs a package.json saying {"type": "commonjs"}, as the repo root is ESM)
 // then diff against: cargo run --release -p fv-soak -- seed-hashes FROM TO [short]
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
