@@ -24,7 +24,9 @@
 //! **Turbulent fluxes**, bulk (Garratt 1992): H = ρc_p·C_h·U·(T_s − T_a −
 //! g z₁/c_p) and E = ρ·C_h·U·β·(q_s(T_s) − q_a), with C_h the neutral
 //! (κ/ln(z₁/z₀))² of the lowest air cell, U = √(|V|² + (2 m/s)²) (a
-//! convective gust floor, Beljaars 1995), with Louis's stability functions
+//! constant gust floor, day and night: a stand-in, not Beljaars 1995's
+//! form, whose gust is 1.2·w* and so 0 in stable air; the planet's
+//! sphere.rs has that form), with Louis's stability functions
 //! (Louis 1979; constants b = c = d = 5 of Louis, Tiedtke & Geleyn 1982)
 //! stability correction, β the soil's wetness ((θ − θ_r)/(θ_fc − θ_r))
 //! through a surface resistance r_s,min/β (none over water and snow). E < 0 is dew (frost below 0 °C): vapour leaves
@@ -159,8 +161,10 @@ impl Ground {
             let (x, y) = (c % nx, c / nx);
             let ub = (air.u[air.ui(x, y, k)] + air.u[air.ui(x + 1, y, k)]) / 2;
             let vb = if ny > 1 { (air.v[air.vi(x, y, k)] + air.v[air.vi(x, y + 1, k)]) / 2 } else { 0 };
-            // Wind plus convective gustiness (Beljaars 1995, *Q. J. R.
-            // Meteorol. Soc.* 121, 255–270: 1.2·w*, here w* ≈ 1.7 m/s): mm/s.
+            // Wind plus a constant 2 m/s gust floor, day and night: mm/s.
+            // (A stand-in. Beljaars 1995, *Q. J. R. Meteorol. Soc.* 121,
+            // 255–270, scales it as 1.2·w*, 0 in stable air; this spike
+            // keeps one value, about a daytime w* of 1.7 m/s.)
             let speed = crate::mix3d::isqrt((ub as i128 * ub as i128 + vb as i128 * vb as i128 + 4_000_000) as u128) as i64;
             let rho_milli = (air.m[i] as i128 * 1_000 / (a_mm2 * air.dz[k] as i128)) as i64; // µg/mm³ = kg/m³; ·10³
             let z1 = air.dz[k] / 2; // mm above the ground
