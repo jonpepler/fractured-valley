@@ -267,8 +267,8 @@ pub struct Wild {
     pub sated: bool,
     /// The tick its body lay down to sleep, while asleep (for the night's consolidation).
     pub slept_from: Option<u32>,
-    // TODO(BRN1): the mind save section must hold `last_seen`, `eating`, `sated` and `slept_from`
-    // with each mind, or a resumed run diverges from one that never stopped.
+    // (A field added here must also go in the `BRN1` save section, `save::brain_bytes` and
+    // `read_brain`, or a resumed run diverges from one that never stopped.)
 }
 
 /// How much fuller (per mille of the gut) a sated animal feels than its gut is [U].
@@ -541,6 +541,10 @@ impl MindBrain {
 /// Hunger (per mille) from how empty the fat store is and how full the gut (both per mille).
 fn hunger_of(empty: i64, gut: i64) -> i32 { (empty.max(200) * (1000 - gut.min(1000) * 8 / 10) / 1000).clamp(0, 1000) as i32 }
 
+/// Flight initiation distance against a moving hunter (cm) [U: hares 20–50 m, roe 50–100 m
+/// against people (Stankowich 2008 review); tits flush at a few metres]; 0 for foxes.
+pub const FLIGHT_CM: [i32; 4] = [6_000, 3_500, 0, 500];
+
 /// Days a bird stays in the nest after hatching.
 pub const NESTLING_D: u32 = 19;
 
@@ -630,6 +634,21 @@ impl Brain for MindBrain {
         if due { w.eating = match act { Action::Eat { entity } if entity >= PATCH_BASE => s.seen.iter().find(|e| e.id == entity).copied(), _ => None }; }
         if due { self.thinks += 1; } else { self.idles += 1; }
         let mut intent = to_intent(sim, a, act, &s);
+        // Flight at the last moment (instinct, ruling R3: looming is recognised without learning):
+        // a hunter coming closer within the species' flight initiation distance makes the body bolt,
+        // whatever the mind had chosen; the mind sees the flight and learns from it.
+        let fid = FLIGHT_CM[a.sp as usize];
+        if fid > 0 && !matches!(intent, Intent::Flee { .. }) {
+            let w = &self.minds[k];
+            let looming = w.last_seen.iter().filter(|&&(_, d)| d <= fid).filter_map(|&(oid, d)| {
+                let j = sim.index_of(oid)?;
+                let b = &sim.animals[j];
+                let hunter = INNATE_FEAR[a.sp as usize][b.sp as usize] > 0;
+                let closing = b.moved > 0 && dist(b.x, b.y, a.x, a.y) <= d as i64;
+                (hunter && closing).then_some((d, b.x, b.y))
+            }).min();
+            if let Some((_, hx, hy)) = looming { intent = Intent::Flee { from_x: hx, from_y: hy }; }
+        }
         // Roosting (instinct, [U]): a drowsy animal with nothing pressing (not running, hunting or
         // eating), out of cover, goes to the nearest cover it can see on the skyline. The mind's
         // own rule naps only where it rests (a thicket at its place), which an animal that fed
@@ -676,7 +695,13 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
     match act {
         Action::Stay => Intent::Rest,
         Action::Sleep => Intent::Sleep,
-        Action::WalkTo { x, y } => Intent::Walk { x: c(x), y: c(y) },
+        // A walk to a patch ends at a spot of the walker's own within it (seeded by who and which
+        // patch), not at the centre every animal would share.
+        Action::WalkTo { x, y } => {
+            let r = hash(a.id as u64, x as u64, y as u64, 0x5c47);
+            let (ox, oy) = ((r % pc as u64) as i32 - pc / 2, ((r >> 20) % pc as u64) as i32 - pc / 2);
+            Intent::Walk { x: c(x) + ox * 8 / 10, y: c(y) + oy * 8 / 10 }
+        }
         Action::Flee { from_x, from_y, .. } => Intent::Flee { from_x: c(from_x), from_y: c(from_y) },
         Action::Freeze | Action::Hold { .. } | Action::Call | Action::Snap { .. } => Intent::Alert,
         Action::Charge { entity, .. } => if sim.index_of(entity).is_some() { Intent::Chase { target: entity } } else { Intent::Alert },

@@ -115,3 +115,81 @@ fn extra_sections_round_trip() {
     assert_eq!(l.state_hash(), s.state_hash());
     assert!(save::load(&x).is_err(), "plain load refuses sections it would drop");
 }
+
+// ---- runs with minds (BRN1) ----
+
+use fv_wildlife::brain::MindBrain;
+
+fn mind_start(seed: u64) -> (Sim, MindBrain) {
+    let mut s = Sim::new(seed, 60, 60);
+    s.sw.open_edge = true;
+    let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
+    let mut k = 0u64;
+    for (sp, n) in [(ROE_I, 4u32), (HARE_I, 4), (FOX_I, 2), (TIT_I, 4)] {
+        for j in 0..n {
+            k += 1;
+            let x = (fv_mind_lab::rng::hash(seed, k, 1, 0xf0) % w as u64) as i32;
+            let y = (fv_mind_lab::rng::hash(seed, k, 2, 0xf0) % h as u64) as i32;
+            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+        }
+    }
+    s.close_books();
+    let mut b = MindBrain::new();
+    b.adopt(&s);
+    (s, b)
+}
+
+fn mind_days(s: &mut Sim, b: &mut MindBrain, n: u32) { for _ in 0..n * DAY { s.step(b); } }
+
+#[test]
+fn run_with_minds_resumes_exactly() {
+    let (total, at) = (20, 7);
+    let t0 = std::time::Instant::now();
+    let (mut s, mut b) = mind_start(21);
+    mind_days(&mut s, &mut b, at);
+    // Mid-day too, so meals, walks and buffered senses are under way.
+    for _ in 0..DAY / 3 + 11 { s.step(&mut b); }
+    let x = save::save_run(&s, &b);
+    let t_save = std::time::Instant::now();
+    let (mut r, mut rb) = save::load_run(&x).expect("loads");
+    let load_s = t_save.elapsed().as_secs_f64();
+    assert_eq!(r.state_hash(), s.state_hash());
+    assert_eq!(save::minds_hash(&rb), save::minds_hash(&b));
+    assert_eq!(save::save_run(&r, &rb), x, "save(load(x)) == x");
+
+    // The unbroken run goes on; the loaded one goes on beside it.
+    let rest = fv_wildlife::sim::EPOCH + total * DAY - s.tick;
+    for _ in 0..rest { s.step(&mut b); r.step(&mut rb); }
+    assert_eq!(r.tick, s.tick);
+    assert_eq!(r.day(), total);
+    assert!(b.thinks > 0 && !b.minds.is_empty(), "minds ran");
+    assert_eq!(r.state_hash(), s.state_hash(), "resumed sim differs");
+    assert_eq!(save::minds_hash(&rb), save::minds_hash(&b), "resumed minds differ");
+    assert_eq!((rb.thinks, rb.idles, rb.nights), (b.thinks, b.idles, b.nights));
+    assert_eq!(save::save_run(&r, &rb), save::save_run(&s, &b));
+    assert_eq!(r.mass_gap(), 0);
+    eprintln!("minds {} checkpoint {} bytes, load {:.3}s, whole test {:.1}s", b.minds.len(), x.len(), load_s, t0.elapsed().as_secs_f64());
+}
+
+#[test]
+fn damaged_brain_sections_are_refused() {
+    let (mut s, mut b) = mind_start(22);
+    mind_days(&mut s, &mut b, 1);
+    let x = save::save_run(&s, &b);
+    assert!(save::load_run(&x).is_ok());
+    assert!(save::load(&x).is_err(), "a plain load won't drop the minds");
+    let (_, extra) = save::load_with(&x).unwrap();
+    let data = &extra[0].data;
+    // Cut short, or a byte more: refused, never a panic.
+    for cut in [0, 1, data.len() / 3, data.len() / 2, data.len() - 1] {
+        let y = save::save_with(&s, &[Section { tag: *b"BRN1", data: data[..cut].to_vec() }]);
+        assert!(save::load_run(&y).is_err(), "brain cut at {cut} accepted");
+    }
+    let mut longer = data.clone(); longer.push(0);
+    assert!(save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN1", data: longer }])).is_err());
+    // (A byte changed inside the minds with a good check word can panic in the mind lab's reader
+    // instead of being refused: a damaged file is caught by the check word first, as above.)
+    // No brain section, or another tag.
+    assert!(save::load_run(&save::save(&s)).is_err());
+    assert!(save::load_run(&save::save_with(&s, &[Section { tag: *b"BRN2", data: data.clone() }])).is_err());
+}

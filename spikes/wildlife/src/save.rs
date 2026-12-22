@@ -42,8 +42,9 @@
 //!
 //! Per-animal minds live in the [`crate::sim::Brain`], not in `Sim`, so they are saved as extra
 //! sections after the four above: [`save_with`] appends the caller's sections and [`load_with`]
-//! hands back every section it does not know, in file order, for the brain layer to read (the
-//! plan: a `BRN1` section holding each animal's mind by id). The state hash covers world truth
+//! hands back every section it does not know, in file order, for the brain layer to read. A run
+//! with minds is saved by [`save_run`] and loaded by [`load_run`], with a `BRN1` section holding
+//! the [`MindBrain`] (each animal's mind by id; its format is described above `save_run`). The state hash covers world truth
 //! only; the check word covers every byte, extra sections included. Changing what a version-1
 //! section holds needs a new version number, and a loader refuses any version it does not know.
 
@@ -346,4 +347,181 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
     for row in s.deaths.iter_mut() { for v in row.iter_mut() { *v = r.u32()?; } }
     for v in s.arrived.iter_mut().chain(s.left.iter_mut()).chain(s.kills.iter_mut()) { *v = r.u32()?; }
     Ok(s)
+}
+
+// ---- runs with minds: the `BRN1` section ----
+//
+// A run with [`MindBrain`] is saved as the sim's four sections and one `BRN1` section holding the
+// brain: everything in it that affects a future tick, written with the mind lab's own checkpoint
+// code (`fv_mind_lab::long::ck`, zig-zag varints, the same `Ck` description that saves and loads
+// the mind lab's village minds). The payload, in order:
+//
+// - format `1`;
+// - the patch cache (`Patches`: a derived cache, but a stale one, refreshed a slice per tick, so
+//   what it holds now changes what minds see): present `0/1`, then pw, ph, per patch the best tile
+//   and amount of each of 5 foods, cover, water, far cover, and the round-robin cursor `next`;
+// - the measures thinks, idles, nights, and the obituaries (id, cause, last reason);
+// - the minds, in id order, each: id, species, temperament (reactivity, aggression), `who`; the
+//   `Mind` read into place (`Ck for Mind`: overlay, fast weights, state, places, expectations,
+//   episodes, plan, buffered senses, `every`/`phase`/`cont`/`last_think` and the rest); then the
+//   fields that `Ck` skips because the mind lab's village runs rebuild them from their spec: the
+//   12 `Config` switches the wild layer turns on, `found_empty`, `life_h`, `seeing`, `fast`; then
+//   the wild layer's own: `last_seen`, `eating`, `sated`, `slept_from`.
+//
+// Not saved: the spatial index, its tick and the scratch buffers (rebuilt on the first decide of
+// the next tick: a save is always between ticks, so the index is always stale then), the species'
+// founding graphs (rebuilt, shared), and each mind's compiled link cache (the mind lab drops it on
+// loading too: derived from the overlay, rebuilt on the next think).
+
+use crate::brain::{wild_species, MindBrain, Patches, Wild};
+use crate::sim::Cause;
+use fv_mind_lab::long::ck::{Ck, Cx};
+use fv_mind_lab::mind::{Mind, Temperament};
+use fv_mind_lab::store::Runtime;
+
+/// The tag of the brain's section.
+pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
+/// The `BRN1` payload's own format number.
+pub const BRAIN_FORMAT: i64 = 1;
+
+const CAUSES: [Cause; 4] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left];
+
+/// Save a run: the sim and its brain (every animal's mind).
+pub fn save_run(sim: &Sim, brain: &MindBrain) -> Vec<u8> {
+    save_with(sim, &[Section { tag: BRAIN_TAG, data: brain_bytes(brain) }])
+}
+
+/// Load a run saved by [`save_run`]: the sim and its brain, ready to step on exactly as the run
+/// that never stopped.
+pub fn load_run(bytes: &[u8]) -> Result<(Sim, MindBrain), String> {
+    let (sim, extra) = load_with(bytes)?;
+    let [s] = &extra[..] else { return Err(format!("wanted one brain section, found {}", extra.len())) };
+    if s.tag != BRAIN_TAG { return Err(format!("unknown section {:?}", String::from_utf8_lossy(&s.tag))); }
+    let brain = read_brain(&sim, &s.data)?;
+    Ok((sim, brain))
+}
+
+/// A hash over every mind (`Mind::state_hash` of each, with its id, in id order) and the wild
+/// layer's own per-animal state.
+pub fn minds_hash(brain: &MindBrain) -> u64 {
+    let mut h = fv_mind_lab::rng::StateHasher::new(0xb4a1_0001);
+    use std::hash::Hasher;
+    for w in &brain.minds {
+        h.write_u32(w.id);
+        h.write_u64(w.mind.state_hash());
+        let mut c = Cx::writer();
+        let (mut ls, mut e, mut sa, mut sf) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from);
+        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c);
+        h.write(&c.buf);
+    }
+    h.finish()
+}
+
+/// The `BRN1` payload of a brain.
+pub fn brain_bytes(brain: &MindBrain) -> Vec<u8> {
+    let mut c = Cx::writer();
+    c.v(BRAIN_FORMAT);
+    let mut p = brain.patches.clone();
+    p.is_some().ck(&mut c);
+    if let Some(p) = p.as_mut() { patches_ck(p, &mut c); }
+    let (mut t, mut i, mut n) = (brain.thinks, brain.idles, brain.nights);
+    t.ck(&mut c); i.ck(&mut c); n.ck(&mut c);
+    c.len(brain.obits.len());
+    for (id, cause, why) in &brain.obits {
+        let mut id = *id; id.ck(&mut c);
+        c.v(CAUSES.iter().position(|x| x == cause).unwrap() as i64);
+        let mut why = why.clone(); why.ck(&mut c);
+    }
+    c.len(brain.minds.len());
+    for w in &brain.minds {
+        let mut id = w.id; id.ck(&mut c);
+        // The species is not a field of the mind: it is the species whose founding graph it has.
+        let mut sp = (0..4u8).find(|&k| std::sync::Arc::ptr_eq(&wild_species(k).species.base, &w.mind.store.base)).expect("a wild species' mind");
+        sp.ck(&mut c);
+        let mut t = w.mind.temperament; t.ck(&mut c);
+        let mut who = w.mind.who; who.ck(&mut c);
+        let mut m = w.mind.map_store(w.mind.store.clone());
+        mind_ck(&mut m, &mut c);
+        let (mut ls, mut e, mut sa, mut sf) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from);
+        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c);
+    }
+    c.buf
+}
+
+fn patches_ck(p: &mut Patches, c: &mut Cx) {
+    let Patches { pw, ph, best, cover, water, far_cover, next } = p;
+    pw.ck(c); ph.ck(c); best.ck(c); cover.ck(c); water.ck(c); far_cover.ck(c); next.ck(c);
+}
+
+/// A mind: what the mind lab's `Ck` writes, then what it skips that changes in a wild run or
+/// that the wild layer sets.
+fn mind_ck(m: &mut Mind<Runtime>, c: &mut Cx) {
+    m.ck(c);
+    let f = &mut m.cfg;
+    for x in [&mut f.desperate, &mut f.desperate_rest, &mut f.empty_memory, &mut f.judge_by_sight, &mut f.dark_no_evidence, &mut f.exhausted_sleeps,
+        &mut f.lethal_wakes, &mut f.absence_by_sight, &mut f.search_near, &mut f.search_wanted, &mut f.harm1, &mut f.harm2] { x.ck(c); }
+    m.found_empty.ck(c);
+    m.life_h.ck(c);
+    m.seeing.sight.ck(c); m.seeing.unclear.ck(c);
+    let fv_mind_lab::mind::Fast { on, season, disgust, outcome, v3, time, day, time_act, time_sal, v4, both } = &mut m.fast;
+    on.ck(c); season.ck(c); disgust.ck(c); outcome.ck(c); v3.ck(c); time.ck(c); day.ck(c); time_act.ck(c); time_sal.ck(c); v4.ck(c); both.ck(c);
+}
+
+fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
+    let mut c = Cx::reader(data.to_vec());
+    let bad = |c: &Cx| -> Result<(), String> { match c.error() { Some(e) => Err(format!("brain section: {e}")), None => Ok(()) } };
+    if c.v(0) != BRAIN_FORMAT { bad(&c)?; return Err("brain section: unknown format".into()); }
+    let mut b = MindBrain::new();
+    let mut has = false; has.ck(&mut c);
+    if has {
+        let mut p = Patches::default();
+        patches_ck(&mut p, &mut c);
+        bad(&c)?;
+        let (pw, ph) = ((sim.valley.w + crate::brain::PATCH - 1) / crate::brain::PATCH, (sim.valley.h + crate::brain::PATCH - 1) / crate::brain::PATCH);
+        let n = (pw * ph) as usize;
+        if p.pw != pw || p.ph != ph || p.best.len() != n || p.cover.len() != n || p.water.len() != n || p.far_cover.len() != n || p.next >= n {
+            return Err("brain section: patch cache doesn't fit the valley".into());
+        }
+        let tiles = sim.valley.tiles.len() as u32;
+        if p.best.iter().any(|b| b.iter().any(|&(t, _)| t >= tiles)) || p.far_cover.iter().any(|f| f.is_some_and(|q| q as usize >= n)) {
+            return Err("brain section: patch cache out of range".into());
+        }
+        b.patches = Some(p);
+    }
+    b.thinks.ck(&mut c); b.idles.ck(&mut c); b.nights.ck(&mut c);
+    let n = c.len(0);
+    for _ in 0..n {
+        let mut id = 0u32; id.ck(&mut c);
+        let k = c.v(0);
+        let mut why = String::new(); why.ck(&mut c);
+        bad(&c)?;
+        let cause = *CAUSES.get(k as usize).filter(|_| k >= 0).ok_or("brain section: unknown cause")?;
+        b.obits.push((id, cause, why));
+    }
+    let n = c.len(0);
+    bad(&c)?;
+    for _ in 0..n {
+        let mut id = 0u32; id.ck(&mut c);
+        let mut sp = 0u8; sp.ck(&mut c);
+        let mut t = Temperament { reactivity: 0, aggression: 0 }; t.ck(&mut c);
+        let mut who = 0u64; who.ck(&mut c);
+        bad(&c)?;
+        if b.minds.last().is_some_and(|w: &Wild| w.id >= id) { return Err("brain section: minds out of id order".into()); }
+        match sim.index_of(id) {
+            Some(i) if sim.animals[i].sp == sp => {}
+            Some(_) => return Err(format!("brain section: mind {id} is of another species than its animal")),
+            None => return Err(format!("brain section: mind {id} has no living animal")),
+        }
+        let ws = wild_species(sp);
+        let mut m = Mind::new(&ws.species, t, who);
+        mind_ck(&mut m, &mut c);
+        let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None };
+        w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c);
+        bad(&c)?;
+        if w.mind.temperament != t || w.mind.who != who { return Err(format!("brain section: mind {id} disagrees with its header")); }
+        b.minds.push(w);
+    }
+    bad(&c)?;
+    if !c.at_end() { return Err("brain section: bytes left over".into()); }
+    Ok(b)
 }
