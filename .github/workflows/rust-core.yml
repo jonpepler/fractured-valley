@@ -73,8 +73,8 @@ jobs:
           # Phase timing reads the wall clock and must not change the world:
           # the same golden hash with it on (the browser builds have it on).
           cargo test --release -p fv-wasm --features phase-timing --test sandbox golden
-          # People (the browser builds have them on): placed, drawn, walking, booked.
-          cargo test --release -p fv-wasm --features bodies --test bodies --test sandbox
+          # People and rot (the browser builds have them on): booked, repeatable.
+          cargo test --release -p fv-wasm --features bodies,rot --test bodies --test rot --test sandbox
       - name: Build the WebAssembly and the pages
         working-directory: spikes/rust-core/web
         run: |

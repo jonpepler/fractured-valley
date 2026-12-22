@@ -166,6 +166,10 @@ pub struct Sandbox {
     /// The person placed last: the one "walk here" sends.
     #[cfg(feature = "bodies")]
     last_body: Option<u64>,
+    /// Rot and mould (WO22), from the first skip ahead; stepped after every
+    /// tick. With the edit count it last took in new dead matter at.
+    #[cfg(feature = "rot")]
+    rot: Option<(fv_rot::Rot, u64)>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -193,9 +197,12 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
+    /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
+    #[cfg(feature = "rot")]
+    pub fn rot(&self) -> Option<&fv_rot::Rot> { self.rot.as_ref().map(|r| &r.0) }
     /// The living things to draw now (see [`Sandbox::living`]). Nothing makes
     /// figures or covers yet (bodies, animals and colonies land with WO24,
     /// WO26 and WO22/25); the wind is the sim's mean wind.
@@ -205,7 +212,11 @@ impl Sandbox {
         let mut figures = Vec::new();
         #[cfg(feature = "bodies")]
         if let Some(b) = self.bodies.as_ref() { figures = b.figures(Some(&self.sim.world), self.sim.world.tick, 0.0) }
-        fv_draw::Living { tick: self.sim.world.tick, figures, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
+        #[allow(unused_mut)]
+        let mut covers = Vec::new();
+        #[cfg(feature = "rot")]
+        if let Some((r, _)) = self.rot.as_ref() { covers = r.covers(&self.sim) }
+        fv_draw::Living { tick: self.sim.world.tick, figures, covers, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
     }
 
     /// One tick of the world, and of the people in it (their loads on the
@@ -216,6 +227,13 @@ impl Sandbox {
         self.sim.step();
         #[cfg(feature = "bodies")]
         if let Some(b) = self.bodies.as_mut() { b.step(&mut self.sim); }
+        #[cfg(feature = "rot")]
+        if let Some((r, seen)) = self.rot.as_mut() {
+            // Dead matter placed since (an edit lands on the tick after it's
+            // made): start rotting it too.
+            if *seen != self.edits { adopt_new(r, &self.sim); *seen = self.edits }
+            r.after_tick(&mut self.sim);
+        }
     }
     /// Forget which covers the screen has (a new screen).
     pub fn resend_covers(&mut self) { self.covers_sent = None; self.foliage_sent = None }
@@ -428,6 +446,22 @@ impl Sandbox {
         crate::living::encode(&l, covers, foliage)
     }
 
+    /// Skip `seconds` ahead for rot and mould (WO22's slow clock): dead
+    /// matter decays, soil takes up what it leaves. Starts rot on the first
+    /// call, and from then on every tick rots too. False in the valley
+    /// (not yet) or for nothing to skip. Between ticks, from a button.
+    #[cfg(feature = "rot")]
+    pub fn advance_rot(&mut self, seconds: f64) -> bool {
+        if self.valley.is_some() || !(seconds > 0.0) { return false }
+        self.sim.sync();
+        let edits = self.edits;
+        let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
+        if *seen != edits { adopt_new(r, &self.sim); *seen = edits }
+        r.advance(&mut self.sim, (seconds * 1000.0) as i64);
+        self.edits += 1;
+        true
+    }
+
     /// Run `n` ticks. Returns the mean ms per tick.
     pub fn step(&mut self, n: u32) -> f64 {
         #[cfg(feature = "phase-timing")]
@@ -513,4 +547,15 @@ pub(crate) fn now_ms() -> f64 {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1e3
     }
+}
+
+/// Start rotting the dead matter rot doesn't track yet (as
+/// `Rot::adopt_all`, without restarting what's already rotting).
+#[cfg(feature = "rot")]
+fn adopt_new(r: &mut fv_rot::Rot, sim: &Sim) {
+    let w = &sim.world;
+    for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+        let at = [x, y, z];
+        if !r.patches.contains_key(&at) && fv_rot::Rot::dead_for_sure(sim, at) { r.adopt(sim, at); }
+    }}}
 }
