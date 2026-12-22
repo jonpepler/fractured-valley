@@ -10,7 +10,11 @@
 //!                 grass-field (close on a field, video), covers (stone wall,
 //!                 boulders, a rotting log and a puddle with moss, lichen,
 //!                 mould and algae: stills and a video of them growing),
-//!                 moss-wet-dry (the same moss dry and soaked, side by side)
+//!                 moss-wet-dry (the same moss dry and soaked, side by side),
+//!                 seasons (the tree's crown from spring green through autumn
+//!                 colour to bare and dead, thinning as it goes, and the
+//!                 grass from lush through drought to dead straw, in a light
+//!                 breeze: video and stills)
 //!   --sky day|moon
 //!   --wind M      wind speed, m/s (default 4)
 //!   --gust G      0 steady … 1 very gusty (default 0.7)
@@ -30,7 +34,7 @@ use fv_core::units::celsius;
 use fv_core::view::{View, Viewer, SOLID};
 use fv_core::world::World;
 use fv_draw::standin_covers as sc;
-use fv_draw::{Cover, Growth, Living, Wind};
+use fv_draw::{Cover, Growth, Leafy, Living, Wind};
 use fv_render::{Camera, Renderer};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -151,16 +155,16 @@ fn covers_for(view: &View, pc: [f32; 2], pr: f32, wet: u8) -> Vec<Cover> {
     // Moss on shaded stone (not the ground's own top).
     out.extend(sc::moss_on_shaded_faces([0, 0, 4], hi, |p| stone(p), sun, 230, 200, wet));
     // Lichen on open stone tops above the ground.
-    out.extend(sc::lichen_on_open_tops([0, 0, 4], hi, |p| stone(p), 200));
+    out.extend(sc::lichen_on_open_tops([0, 0, 4], hi, |p| stone(p), 190));
     // The log: mould on its near (high-x) third, moss on the rest.
     let split = (nx - 8) - (nx - 26) / 3;
     out.extend(sc::on_cells(lo, hi, |p| wood(p), |p| p[0] >= split, Growth::Mould, 170, 200, 160));
     out.extend(sc::on_cells(lo, hi, |p| wood(p), |p| p[0] < split, Growth::Moss, 200, 170, wet));
-    // Algae on the stone under and just round the puddle.
+    // Algae on the stone round the puddle's edge (in the shallows and just out).
     out.extend(sc::on_cells(lo, hi, solid, |p| {
         let d = ((p[0] as f32 + 0.5 - pc[0]).powi(2) + (p[1] as f32 + 0.5 - pc[1]).powi(2)).sqrt();
-        stone(p) && p[2] == 3 && d < pr + 1.5
-    }, Growth::Algae, 255, 30, 230));
+        stone(p) && p[2] == 3 && (pr - 1.5..pr + 1.5).contains(&d)
+    }, Growth::Algae, 190, 30, 230));
     out
 }
 
@@ -169,7 +173,7 @@ fn main() {
     std::fs::create_dir_all(&a.out).unwrap();
     let sky = match a.sky.as_str() { "moon" => Sky::moon(), _ => Sky::afternoon() };
     let (world, centre, native, covers_scene) = match a.scene.as_str() {
-        "grass-tree" => {
+        "grass-tree" | "seasons" => {
             let (w, _) = fv_core::scene::crib_and_tree(7, 48, 48, false);
             (w, [24, 24, 16], (2 * 96 + 16, 96 + 48 + 24), None)
         }
@@ -198,6 +202,54 @@ fn main() {
     let mut render_ms = Vec::new();
 
     match covers_scene {
+        None if a.scene == "seasons" => {
+            // Every grass and leaf cell, as a plant at season `t` (0 spring
+            // … 1 dead): the crown turns from fresh green through summer
+            // to autumn colour and dead brown, thinning from early autumn;
+            // the grass dries out through a drought and dies to straw.
+            let (nx, ny) = (view.nx, view.ny);
+            let plants: Vec<([i32; 3], u8)> = view.cells.iter().enumerate().filter(|(_, c)| c.kind == fv_core::view::POROUS)
+                .map(|(i, c)| ([(i % nx) as i32, (i / nx % ny) as i32, (i / (nx * ny)) as i32], c.substance)).collect();
+            let season = |t: f32| -> Vec<Leafy> {
+                plants.iter().map(|&(at, sub)| {
+                    let k = |a: f32, b: f32, x: f32| a + (b - a) * x.clamp(0.0, 1.0);
+                    if sub == LEAVES {
+                        let hue = k(0.0, 255.0, t) as u8;
+                        let fill = if t < 0.45 { 255.0 } else { k(255.0, 8.0, (t - 0.45) / 0.5) } as u8;
+                        Leafy { at, hue, stress: 0, fill }
+                    } else {
+                        // Lush, then drought (dull, curling, thinner), then dead.
+                        let stress = k(0.0, 255.0, (t - 0.25) / 0.35) as u8;
+                        let hue = if t < 0.6 { k(20.0, 70.0, t / 0.6) } else { k(70.0, 255.0, (t - 0.6) / 0.3) } as u8;
+                        let fill = k(255.0, 150.0, (t - 0.3) / 0.6) as u8;
+                        Leafy { at, hue, stress, fill }
+                    }
+                }).collect()
+            };
+            let tag = format!("foliage_seasons-{sky_tag}");
+            let wind = Wind { xy: [2.0, 0.8], gust: 0.4 };
+            let path = format!("{}/{tag}.mp4", a.out);
+            let mut video = encoder(&path, width, height, a.fps);
+            let stills = [0.0f32, 0.25, 0.5, 0.62, 0.75, 0.9, 1.0];
+            let mut next = 0;
+            for f in 0..frames {
+                let t = f as f32 / (frames - 1).max(1) as f32;
+                r.set_living(Living { foliage: season(t), wind, ..Living::default() });
+                view.tick = start + f;
+                let tm = Instant::now();
+                let px = r.render(&view, &camera);
+                render_ms.push(tm.elapsed().as_secs_f64() * 1000.0);
+                video.stdin.as_mut().unwrap().write_all(&px).unwrap();
+                while next < stills.len() && t >= stills[next] - 1e-4 {
+                    write_png(&format!("{}/{tag}-t{:03}.png", a.out, (stills[next] * 100.0) as u32), width, height, &px);
+                    next += 1;
+                }
+            }
+            drop(video.stdin.take());
+            video.wait().unwrap();
+            println!("{path}");
+            println!("frames {:.0} ms on average ({} plant cells)", render_ms.iter().sum::<f64>() / render_ms.len().max(1) as f64, plants.len());
+        }
         None => {
             // Wind from the west-southwest, a little toward the camera.
             let dir = [0.93f32, 0.37];

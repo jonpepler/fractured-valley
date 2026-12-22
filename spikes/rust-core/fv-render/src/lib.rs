@@ -157,6 +157,10 @@ const SECTION_X: i32 = 32;
 const SECTION_Y: i32 = 64;
 /// Open water lies on this top face (light.w = its surface reflectance).
 const WET: i32 = 128;
+/// The water's far edge: dry ground just behind it on −x / −y (bits 24, 25;
+/// bits 16–23 hold a block's size).
+const WET_RIM_X: i32 = 1 << 24;
+const WET_RIM_Y: i32 = 1 << 25;
 
 /// Water's refractive index for visible light.
 const WATER_N: f32 = 1.333;
@@ -806,6 +810,7 @@ impl Renderer {
         // only when there's wind to sway it, and the covers by cell.
         let sway = (self.wind_speed() > 0.0).then(|| sway_heights(view));
         let covers = cover_map(&self.living.covers);
+        let leafy: std::collections::HashMap<[i32; 3], fv_draw::Leafy> = self.living.foliage.iter().map(|l| (l.at, *l)).collect();
         for ((&(i, open), light), own_glow) in surfaces.iter().zip(&surface_light).zip(&surface_glow) {
             let c = &view.cells[i];
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
@@ -819,7 +824,20 @@ impl Renderer {
                 (whole && x + 1 == nx, SECTION_X), (whole && y + 1 == ny, SECTION_Y),
             ].iter().filter(|(on, _)| *on).fold(0, |acc, (_, bit)| acc | bit);
             let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
-            let mut albedo = surface_colour(colours[c.substance as usize], c, char_lin, ash_lin);
+            let world_at = [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]];
+            let plant = if c.kind == POROUS { leafy.get(&world_at).copied() } else { None };
+            let mut albedo = match plant {
+                None => surface_colour(colours[c.substance as usize], c, char_lin, ash_lin),
+                Some(l) => {
+                    // Workaround until fv-core's `view_cell` is fixed: it
+                    // reads a partly filled grass or leaf cell's missing
+                    // volatile mass as charring, so a plant cell that isn't
+                    // hot or glowing is drawn uncharred.
+                    let burning = c.temp_c > LEAFY_CHAR_C || c.glow.iter().sum::<f32>() > FLAME_MIN_W;
+                    let shown = if burning { *c } else { ViewCell { char: 0, ..*c } };
+                    surface_colour(leafy_colour(colours[c.substance as usize], c.substance, &l, &self.grade), &shown, char_lin, ash_lin)
+                }
+            };
             if let Some(t) = view.tint { albedo = [albedo[0] * t[0], albedo[1] * t[1], albedo[2] * t[2]] }
             // Open water lying on this top face (all of it in the column above).
             let water_mm = if open[2] && c.kind == SOLID { (z + 1..nz).map(|k| view.cells[idx(x, y, k)].water_mm).take_while(|&d| d > 0.0).sum::<f32>() } else { 0.0 };
@@ -830,6 +848,11 @@ impl Renderer {
                 reflect = r;
                 mirror = mirrored(view, &colours, [x, y, z], sky);
                 flags |= WET;
+                // The far shore: a bright rim where the water meets dry
+                // ground behind it (−x, −y), so a puddle's edge reads.
+                let dry = |a: usize, b: usize| view.cells[idx(a, b, z)].kind == SOLID && z + 1 < nz && view.cells[idx(a, b, z + 1)].kind != SOLID && view.cells[idx(a, b, z + 1)].water_mm <= 0.0;
+                if x > 0 && dry(x - 1, y) { flags |= WET_RIM_X }
+                if y > 0 && dry(x, y - 1) { flags |= WET_RIM_Y }
             }
             // A glowing solid shines from its open faces (0.01 m² each).
             let faces = open.iter().filter(|o| **o).count() as f32;
@@ -840,7 +863,7 @@ impl Renderer {
                 light: [light[0], light[1], light[2], 0.0],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
                 mirror: [mirror[0], mirror[1], mirror[2], reflect],
-                living: [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { 0 }, cover[0], cover[1], cover[2]],
+                living: [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { 0 }, plant.map_or(cover[0], |l| pack_leafy(&l)), cover[1], cover[2]],
             };
             let lsum: f32 = light.iter().sum();
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
@@ -925,6 +948,45 @@ fn sway_heights(view: &View) -> Vec<u8> {
         }
     }
     d
+}
+
+/// A grass or leaf cell hotter than this (°C) keeps the charring the view
+/// reports, even with a [`fv_draw::Leafy`] entry (see `build`).
+const LEAFY_CHAR_C: f32 = 120.0;
+
+/// A plant cell packed for the shader (tufts only, in `living.y`, where a
+/// solid's top-face cover goes): fill (bits 0–7), drought stress (8–15),
+/// and bit 24 set to say it's there. Hue is applied on the CPU (`leafy_colour`).
+fn pack_leafy(l: &fv_draw::Leafy) -> u32 { l.fill as u32 | (l.stress as u32) << 8 | 1 << 24 }
+
+/// A grass or leaf cell's colour (linear) as a plant: `base` (the
+/// substance's own, graded) is its summer green.
+/// - hue 0 → 48: fresh spring green → summer; 48 → 128: into autumn
+///   (leaves: yellow, orange or red, picked per cell; grass: straw yellow);
+///   128 → 255: to dead brown (leaves) or bleached straw (grass). Each cell
+///   runs a little ahead or behind (±14 hue), so a crown turns unevenly.
+/// - stress (drought): duller, olive-tan and a little darker.
+fn leafy_colour(base: [f32; 3], substance: u8, l: &fv_draw::Leafy, grade: &Grade) -> [f32; 3] {
+    let h = {
+        let mut s = (l.at[0] as u32).wrapping_mul(0x9E37_79B1) ^ (l.at[1] as u32).wrapping_mul(0x85EB_CA77) ^ (l.at[2] as u32).wrapping_mul(0xC2B2_AE3D);
+        s ^= s >> 15; s = s.wrapping_mul(0x2C1B_3C6D); s ^= s >> 13; s
+    };
+    let lin = |c: [u8; 3]| srgb_to_linear(grade.apply(c));
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t.clamp(0.0, 1.0)) };
+    let grass = substance == fv_core::substance::GRASS;
+    let spring = lin(if grass { [124, 176, 62] } else { [118, 168, 58] });
+    let autumn = if grass { lin([186, 164, 82]) } else {
+        lin(match h % 7 { 0 | 1 | 2 => [206, 166, 44], 3 | 4 => [206, 112, 36], 5 => [170, 56, 34], _ => [150, 150, 52] })
+    };
+    let dead = lin(if grass { [184, 158, 96] } else { [112, 80, 50] });
+    let hue = (l.hue as f32 + ((h >> 8) % 29) as f32 - 14.0).clamp(0.0, 255.0);
+    let c = if hue < 48.0 { mix(spring, base, hue / 48.0) } else if hue < 128.0 { mix(base, autumn, (hue - 48.0) / 80.0) } else { mix(autumn, dead, (hue - 128.0) / 127.0) };
+    let s = l.stress as f32 / 255.0;
+    let grey = (c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722) * 0.95;
+    // Drought: towards a dull olive-tan (chlorophyll fading, the leaf's
+    // pale underside showing as it curls), a little darker.
+    let dull = mix(c, [grey * 1.15, grey, grey * 0.6], 0.6 * s);
+    dull.map(|v| v * (1.0 - 0.1 * s))
 }
 
 /// A cover packed for the shader: amount (bits 0–7), depth (8–15), wet

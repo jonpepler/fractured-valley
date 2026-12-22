@@ -70,7 +70,16 @@ pub fn moss_on_shaded_faces(lo: [i32; 3], hi: [i32; 3], solid: impl Fn([i32; 3])
             _ => n[0] as f32 * sun_xy[0] + n[1] as f32 * sun_xy[1] < 0.0,
         }
     }).collect();
-    cover_faces(&faces, Growth::Moss, amount, depth, wet, 1)
+    // Densest at a wall's foot (splash, run-off, shade), thinning upward:
+    // a side face's amount falls with its height above the ground in front.
+    cover_faces(&faces, Growth::Moss, amount, depth, wet, 1).into_iter().map(|mut c| {
+        if c.face != Face::Top {
+            let n = normal(c.face);
+            let up = (1..=16).take_while(|k| !solid([c.at[0] + n[0], c.at[1] + n[1], c.at[2] - k])).count() as f32;
+            c.amount = (c.amount as f32 * (1.1 - 0.13 * up).clamp(0.15, 1.0)).round() as u8;
+        }
+        c
+    }).collect()
 }
 const OVERHANG: i32 = 6;
 
@@ -103,7 +112,16 @@ mod tests {
         let mut faces: Vec<_> = moss.iter().map(|c| c.face).collect();
         faces.sort_by_key(|f| *f as u8);
         assert_eq!(faces, vec![Face::PlusX, Face::PlusY]);
-        assert!(moss.iter().all(|c| (100..=200).contains(&c.amount)));
+        assert!(moss.iter().all(|c| c.amount > 0 && c.amount <= 200));
         assert_eq!(lichen_on_open_tops([0; 3], [3; 3], solid, 100).len(), 1);
+    }
+
+    #[test]
+    fn moss_is_thickest_at_a_walls_foot() {
+        // Ground at z 0, a wall at y 0 from z 1 to 8; its +y face is shaded.
+        let solid = |p: [i32; 3]| p[2] == 0 || (p[1] == 0 && p[2] <= 8);
+        let moss = moss_on_shaded_faces([0, 0, 1], [8, 4, 9], solid, [0.0, -1.0], 255, 100, 200);
+        let at = |z: i32| moss.iter().filter(|c| c.face == Face::PlusY && c.at[2] == z).map(|c| c.amount as u32).sum::<u32>();
+        assert!(at(1) > 2 * at(8), "foot {} against top {}", at(1), at(8));
     }
 }

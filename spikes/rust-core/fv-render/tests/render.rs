@@ -163,6 +163,14 @@ fn calm_and_bare_living_draws_exactly_what_was_drawn() {
     let windy: Vec<Vec<u8>> = (0..6).map(|k| { r.time_offset_s = 0.0; let mut v = viewer.view_sim(&sim); v.tick = view.tick + 3 * k; r.render(&v, &camera) }).collect();
     assert!(windy.iter().any(|w| *w != plain), "wind moved nothing");
     assert!(windy.windows(2).any(|w| w[0] != w[1]), "the foliage stands still in the wind");
+    // Plants: an empty list draws as before; grass with no blades left
+    // (fill 0) shows the ground under it.
+    r.set_living(Living { foliage: vec![], ..Living::default() });
+    assert!(r.render(&view, &camera) == plain, "an empty plant list changed the picture");
+    let bare: Vec<fv_draw::Leafy> = (6..16).flat_map(|x| (0..16).map(move |y| fv_draw::Leafy { at: [x, y, 3], hue: 40, stress: 0, fill: 0 })).collect();
+    r.set_living(Living { foliage: bare, ..Living::default() });
+    let mown = r.render(&view, &camera);
+    assert!(plain.chunks(4).zip(mown.chunks(4)).filter(|(a, b)| a != b).count() > 100, "fill 0 left the grass standing");
     // Moss on the top of a stone cell in the open.
     r.time_offset_s = 0.0;
     r.set_living(Living { covers: vec![Cover { at: [3, 8, 3], face: Face::Top, growth: Growth::Moss, amount: 255, depth: 120, wet: 255 }], ..Living::default() });
