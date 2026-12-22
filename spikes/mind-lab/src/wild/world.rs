@@ -3190,10 +3190,12 @@ pub fn strikes_to_kill(size: i64) -> u8 { (((DOWN as i64 + 1) * size + 999) / 10
 pub const FAT_SET: i64 = 300_000_000;
 pub const DIGEST_J_H: i64 = 250_000;
 /// Note 08 (`ages`): the founding age pyramid, as bands of years and the share of people in each
-/// (per mille). Foragers' populations are young: about 40% under 15, about 5% over 60 (Howell,
-/// *Demography of the Dobe !Kung*, 1979, ch. 2; Gurven and Kaplan, "Longevity among
-/// hunter-gatherers", *Population and Development Review* 33, 2007, tables 1 and 3; Hill and
-/// Hurtado, *Ache Life History*, 1996, ch. 4). Here 39% are under 15 and 5% are 60 to 69.
+/// (per mille). Foragers' populations are young. The stable population of Gurven and Kaplan's
+/// average-forager mortality ("Longevity among hunter-gatherers", *Population and Development
+/// Review* 33, 2007, Table 2: the Siler fit, e0 30.8) growing 1 % a year has 38 % under 15 and
+/// 4 % at 60–69 (6 % over 60); growing 0.5 % a year, 35 % and 5 %. Here 39 % are under 15 and 5 %
+/// are 60 to 69: the young end of that, for a population at the top of its 0–1 % growth. (Until
+/// 22 Dec 2026 this cited that paper's tables 1 and 3, which hold no age structure.)
 pub const AGE_BANDS: [(i32, i32, i32); 7] = [(0, 5, 140), (5, 12, 190), (12, 16, 80), (16, 30, 220), (30, 45, 200), (45, 60, 120), (60, 70, 50)];
 /// `ages`: the age (days) of the `j`th of `n` founders of a village: spread evenly through the
 /// pyramid by its place (so every village has its shape), the exact age within the band by chance.

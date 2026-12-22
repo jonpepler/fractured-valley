@@ -349,13 +349,17 @@ pub const NEAR_M: Metres = Metres(15);
 pub const NOTICE_M: Metres = Metres(100);
 /// The background (`IllOther`, labelled): illness not yet modelled (fevers, vector-borne and
 /// "other" in Gurven and Kaplan's Table 5), 30 % of the forager illness hazard by age (Siler fit,
-/// non-senescent part × the illness share 65.3 % under 15, 70.1 % after), per million a day.
+/// non-senescent part × Gurven and Kaplan's Table 5 illness share by age: 65.3 % under 15, 60.5 %
+/// at 15–59, 54.6 % from 60), per billion a day. (Until round 9 adults took 70.1 %, which is the
+/// table's all-ages total, not the adult share: the citation audit of 22 Dec 2026. Adults'
+/// background falls by 14 % at 15–59 and 22 % from 60.) Per billion, not per million, since
+/// round 9: an adult's 6.5 a million a day lost a tenth of itself to rounding.
 pub const BG_SHARE: i64 = 300;
-pub fn bg_ppm_day(age_d: i32) -> i64 {
+pub fn bg_ppb_day(age_d: i32) -> i64 {
     // The forager non-senescent hazard per 1,000 a year by age (Siler, Gurven and Kaplan 2007).
     let h = match age_d / 365 { 0 => 266, 1..=2 => 67, 3..=7 => 16, 8..=14 => 13, _ => 13 };
-    let ill = if age_d < 15 * 365 { 653 } else { 701 };
-    h * ill * BG_SHARE / 365 / 1000
+    let ill = match age_d / 365 { 0..=14 => 653, 15..=59 => 605, _ => 546 };
+    h * ill * BG_SHARE / 365
 }
 /// Contact sickness arrives from outside the valley: a daily chance per village, per million (a
 /// labelled seed, standing in for visitors and the wider region).
@@ -502,7 +506,7 @@ impl World {
                 }
             }
             // The background, labelled.
-            if (roll(self.seed, uid, day as u64, 0xd25f, 1_000_000) as i64) < bg_ppm_day(self.age(i)) * bg_cond_factor(self.bodies[i].fat, self.size(i)) / 1000 {
+            if (roll(self.seed, uid, day as u64, 0xd25f, 1_000_000_000) as i64) < bg_ppb_day(self.age(i)) * bg_cond_factor(self.bodies[i].fat, self.size(i)) / 1000 {
                 let b = &mut self.bodies[i]; b.alive = false; b.died = Some((day as u32, Cause::IllOther));
             }
         }
@@ -533,9 +537,14 @@ pub const ACC_CHILD: usize = 5;
 pub const FAR_M: Metres = Metres(1_000);
 pub const HEARTH_NEAR_M: Metres = Metres(10);
 /// Hazard per hour of each kind, per billion (labelled stand-in, fitted on 8 seeds × 2 years to
-/// the forager accident share by age: 8.1 % of deaths under 15, 12.9 % at 15–59, 10.3 % after;
-/// Gurven and Kaplan 2007, Table 5; Hiwi rates per 1,000 a year: infants 13–37, children 2–7,
-/// adults 0–4, men about twice women; Hill et al. 2007). Fleeing counts as far travel ×3.
+/// the accident share by age: 8.1 % of deaths under 15, 12.9 % at 15–59, 10.3 % after; Gurven and
+/// Kaplan 2007, Table 5, whose total pools 13 groups, horticulturalists and acculturated groups
+/// with foragers. The foragers' own all-ages shares scatter widely (Hadza 0.8 %, Agta 2.7 %,
+/// Hiwi 12.9 %, Ache in the forest 13.1 %), so the pooled 8–13 % stands as the target. Hiwi
+/// rates per 1,000 a year: infants 13–37, children 2–7, adults 0–4; Hill et al. 2007, Table 5,
+/// where infant girls die of accidents at about twice boys' rate before contact; the male excess
+/// it reports is in disease and violence, not accidents. No sex difference is modelled here.)
+/// Fleeing counts as far travel ×3.
 /// Round 1: children by a lit hearth all night died at about 40 a 1,000 a year; now awake only, at
 /// a seventh of the rate. Far travel raised by half (adults' accidents ran low). Round 2: adults'
 /// accidents still ran at about 1 a 1,000 a year against 2–3, so far travel, striking and water

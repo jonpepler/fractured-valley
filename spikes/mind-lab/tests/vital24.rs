@@ -138,10 +138,12 @@ fn birth24_resumes_exactly() {
 
 #[test]
 fn ill24_follows_its_routes_courses_and_books() {
-    use fv_mind_lab::wild::vital::{bg_cond_factor, bg_ppm_day, ill_age_factor, ill_cond_factor, Loads, CONTACT, LOADS, SHED_D};
+    use fv_mind_lab::wild::vital::{bg_cond_factor, bg_ppb_day, ill_age_factor, ill_cond_factor, Loads, CONTACT, LOADS, SHED_D};
     // (a) The background is 30 % of the forager illness hazard: infants about 52 per 1,000 a year.
-    assert_eq!(bg_ppm_day(0), 266 * 653 * 300 / 365 / 1000);
-    assert!(bg_ppm_day(30 * 365) < bg_ppm_day(2 * 365) && bg_ppm_day(2 * 365) < bg_ppm_day(100));
+    assert_eq!(bg_ppb_day(0), 266 * 653 * 300 / 365);
+    assert!(bg_ppb_day(30 * 365) < bg_ppb_day(2 * 365) && bg_ppb_day(2 * 365) < bg_ppb_day(100));
+    // Adults take Gurven and Kaplan's adult illness shares, 60.5 % at 15–59 and 54.6 % from 60.
+    assert_eq!((bg_ppb_day(30 * 365), bg_ppb_day(65 * 365)), (13 * 605 * 300 / 365, 13 * 546 * 300 / 365));
     assert_eq!((ill_age_factor(100), ill_age_factor(30 * 365), ill_age_factor(70 * 365)), (16_000, 1500, 5000));
     assert_eq!(ill_cond_factor(FAT_SET, 1000), 1000);
     assert_eq!(ill_cond_factor(95 * LEAN_H * 3600, 1000), 3000);
