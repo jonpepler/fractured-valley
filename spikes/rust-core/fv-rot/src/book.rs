@@ -23,7 +23,8 @@
 use fv_core::cell::*;
 use fv_core::chem::{CO2_SHARE, O2_PER_FUEL};
 use fv_core::ledger::Totals;
-use fv_core::sim::Sim;
+use fv_core::ledger::Books;
+use fv_core::world::World;
 use fv_core::substance::*;
 use fv_core::units::*;
 
@@ -144,15 +145,15 @@ fn place_heat(c: &mut Cell, subs: &[Substance], e: i128) -> i128 {
 /// `respired` no larger than [`respirable`] of it. Returns None, changing
 /// nothing, if the change is impossible (not enough organic or mineral
 /// matter, or not enough O₂ for a local step).
-pub fn edit(sim: &mut Sim, at: [usize; 3], ch: Change, clock: Clock) -> Option<Booked> {
-    let subs = &sim.world.subs;
-    let before = *sim.world.get(at[0], at[1], at[2]);
+pub fn edit(w: &mut World, books: &mut Books, at: [usize; 3], ch: Change, clock: Clock) -> Option<Booked> {
+    let subs = &w.subs;
+    let before = *w.get(at[0], at[1], at[2]);
     if ch.respired < 0 || ch.fermented < 0 { return None }
     let organic_out = ch.respired + ch.fermented + ch.mineralised;
     if organic_out > before.solid[VOLATILE].0 || -ch.mineralised > before.solid[MINERAL].0 { return None }
     let g = respiration(ch.respired).add(fermentation(ch.fermented));
     if clock == Clock::Local && g.o2 > before.gas[Gas::Oxygen as usize].0 { return None }
-    let ambient = sim.world.ambient;
+    let ambient = w.ambient;
     let t = temps_of(&before, subs, ambient);
     let e0 = energy_of(&before, subs);
 
@@ -179,7 +180,7 @@ pub fn edit(sim: &mut Sim, at: [usize; 3], ch: Change, clock: Clock) -> Option<B
             // ledger counts through `climate_gas` × `GAS_CHEMICAL`: only the
             // rest is heat given to the climate.
             let carried = g.fuel as i128 * GAS_CHEMICAL[Gas::Fuel as usize].0 as i128;
-            let b = &mut sim.books;
+            let b = &mut *books;
             b.climate_thermal += left - carried;
             b.climate_gas[Gas::Oxygen as usize] -= g.o2 as i128;
             b.climate_gas[Gas::CarbonDioxide as usize] += g.co2 as i128;
@@ -187,7 +188,7 @@ pub fn edit(sim: &mut Sim, at: [usize; 3], ch: Change, clock: Clock) -> Option<B
             b.climate_gas[Gas::Fuel as usize] += g.fuel as i128;
         }
     }
-    sim.world.set(at[0], at[1], at[2], c);
+    w.set(at[0], at[1], at[2], c);
     Some(Booked { gases: g, heat })
 }
 
@@ -195,10 +196,10 @@ pub fn edit(sim: &mut Sim, at: [usize; 3], ch: Change, clock: Clock) -> Option<B
 /// into soil), keeping its masses and temperatures. A new substance has a
 /// different heat capacity, so the energy that leaves over is placed in the
 /// solid (`Local`) or booked to the climate.
-pub fn convert(sim: &mut Sim, at: [usize; 3], to: u8, clock: Clock) -> bool {
-    let subs = &sim.world.subs;
-    let before = *sim.world.get(at[0], at[1], at[2]);
-    let t = temps_of(&before, subs, sim.world.ambient);
+pub fn convert(w: &mut World, books: &mut Books, at: [usize; 3], to: u8, clock: Clock) -> bool {
+    let subs = &w.subs;
+    let before = *w.get(at[0], at[1], at[2]);
+    let t = temps_of(&before, subs, w.ambient);
     let e0 = energy_of(&before, subs);
     let mut c = before;
     c.substance = to;
@@ -209,8 +210,8 @@ pub fn convert(sim: &mut Sim, at: [usize; 3], to: u8, clock: Clock) -> bool {
     let left = e0 - energy_of(&c, subs);
     if clock == Clock::Local && place_heat(&mut c, subs, left) != 0 { return false }
     if fv_core::world::impossible(&c, subs) { return false }
-    if clock == Clock::Climate { sim.books.climate_thermal += left }
-    sim.world.set(at[0], at[1], at[2], c);
+    if clock == Clock::Climate { books.climate_thermal += left }
+    w.set(at[0], at[1], at[2], c);
     true
 }
 
@@ -220,20 +221,20 @@ pub fn convert(sim: &mut Sim, at: [usize; 3], to: u8, clock: Clock) -> bool {
 /// every joule it carried (chemical and sensible) leave the world as a
 /// command (`Books.commands`, `Books.commands_mass`), the way fv-core
 /// books matter a command places. Returns what was taken.
-pub fn take_matter(sim: &mut Sim, at: [usize; 3], dm: i64) -> i64 {
-    let subs = &sim.world.subs;
-    let before = *sim.world.get(at[0], at[1], at[2]);
+pub fn take_matter(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> i64 {
+    let subs = &w.subs;
+    let before = *w.get(at[0], at[1], at[2]);
     let dm = dm.max(0).min(before.solid[VOLATILE].0);
     if dm == 0 { return 0 }
-    let t = temps_of(&before, subs, sim.world.ambient);
+    let t = temps_of(&before, subs, w.ambient);
     let mut c = before;
     c.solid[VOLATILE].0 -= dm;
     set_temps(&mut c, subs, t);
     if fv_core::world::impossible(&c, subs) { return 0 }
     let de = energy_of(&c, subs) - energy_of(&before, subs);
-    sim.books.commands += de;
-    sim.books.commands_mass -= dm as i128;
-    sim.world.set(at[0], at[1], at[2], c);
+    books.commands += de;
+    books.commands_mass -= dm as i128;
+    w.set(at[0], at[1], at[2], c);
     dm
 }
 
@@ -243,13 +244,13 @@ pub fn take_matter(sim: &mut Sim, at: [usize; 3], dm: i64) -> i64 {
 /// the sensible heat the matter carried is placed in the receiving cell's
 /// solid (`Local`) or given to the climate. Returns false, changing
 /// nothing, if either cell can't take it.
-pub fn move_mineral(sim: &mut Sim, from: [usize; 3], to: [usize; 3], dm: i64, clock: Clock) -> bool {
+pub fn move_mineral(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3], dm: i64, clock: Clock) -> bool {
     if dm == 0 { return true }
     let (from, to, dm) = if dm < 0 { (to, from, -dm) } else { (from, to, dm) };
-    let subs = &sim.world.subs;
-    let (a0, b0) = (*sim.world.get(from[0], from[1], from[2]), *sim.world.get(to[0], to[1], to[2]));
+    let subs = &w.subs;
+    let (a0, b0) = (*w.get(from[0], from[1], from[2]), *w.get(to[0], to[1], to[2]));
     if a0.solid[MINERAL].0 < dm || b0.substance == NONE { return false }
-    let amb = sim.world.ambient;
+    let amb = w.ambient;
     let (ta, tb) = (temps_of(&a0, subs, amb), temps_of(&b0, subs, amb));
     let e0 = energy_of(&a0, subs) + energy_of(&b0, subs);
     let (mut a, mut b) = (a0, b0);
@@ -260,8 +261,8 @@ pub fn move_mineral(sim: &mut Sim, from: [usize; 3], to: [usize; 3], dm: i64, cl
     let left = e0 - energy_of(&a, subs) - energy_of(&b, subs);
     if clock == Clock::Local && place_heat(&mut b, subs, left) != 0 { return false }
     if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return false }
-    if clock == Clock::Climate { sim.books.climate_thermal += left }
-    sim.world.set(from[0], from[1], from[2], a);
-    sim.world.set(to[0], to[1], to[2], b);
+    if clock == Clock::Climate { books.climate_thermal += left }
+    w.set(from[0], from[1], from[2], a);
+    w.set(to[0], to[1], to[2], b);
     true
 }

@@ -23,7 +23,9 @@ pub mod subs;
 
 use book::{Change, Clock};
 use fv_core::cell::*;
+use fv_core::ledger::Books;
 use fv_core::sim::Sim;
+use fv_core::world::World;
 use fv_core::substance::*;
 use kin::*;
 use std::collections::BTreeMap;
@@ -333,12 +335,16 @@ impl Rot {
     }
 
     /// One step of `dt` ms over every patch.
-    pub fn step(&mut self, sim: &mut Sim, dt: i64, clock: Clock) {
+    pub fn step(&mut self, sim: &mut Sim, dt: i64, clock: Clock) { self.step_in(&mut sim.world, &mut sim.books, dt, clock) }
+
+    /// [`Rot::step`] on a world and its books directly (what fv-core's
+    /// CPU phase slot hands a phase).
+    pub fn step_in(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock) {
         let prm = &self.params;
         let mut tally = Tally::default();
         let step = self.steps;
-        self.patches.retain(|&at, p| step_patch(prm, &mut tally, sim, at, p, dt, clock, step));
-        self.exchange(sim, dt, clock, &mut tally);
+        self.patches.retain(|&at, p| step_patch(prm, &mut tally, w, books, at, p, dt, clock, step));
+        self.exchange(w, books, dt, clock, &mut tally);
         self.refused += tally.refused;
         self.humified += tally.humified;
         self.steps += 1;
@@ -350,7 +356,7 @@ impl Rot {
     /// below it: leaching down from wet litter, wood and carcasses (a
     /// carcass's decomposition island: an NH₄ pulse under it, Carter et al.
     /// 2007), and fungi drawing up what the litter's microbes lacked.
-    fn exchange(&mut self, sim: &mut Sim, dt: i64, clock: Clock, tally: &mut Tally) {
+    fn exchange(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock, tally: &mut Tally) {
         let prm = &self.params;
         let keys: Vec<[usize; 3]> = self.patches.iter().filter(|(_, p)| p.kind != Kind::Soil).map(|(k, _)| *k).collect();
         for at in keys {
@@ -360,13 +366,13 @@ impl Rot {
             if soil.kind != Kind::Soil { continue }
             let soil_n = soil.nh4 + soil.no3;
             let p = self.patches.get_mut(&at).unwrap();
-            let c = *sim.world.get(at[0], at[1], at[2]);
+            let c = *w.get(at[0], at[1], at[2]);
             let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&c), _ => ONE };
             let down = decay(p.nh4 + p.no3, prm.k_leach, wet, dt, dither(key(at), self.steps, 5));
             let up = (p.n_short as i128 * prm.draw_up as i128 / 1_000).min(soil_n as i128 / 10) as i64;
             let net = down - up;
             if net == 0 { continue }
-            if !book::move_mineral(sim, at, below, net, clock) { tally.refused += 1; continue }
+            if !book::move_mineral(w, books, at, below, net, clock) { tally.refused += 1; continue }
             // Labels: down takes nitrate first (it moves with water), up
             // arrives as ammonium.
             move_n(p, -net);
@@ -392,12 +398,12 @@ struct Tally { refused: u64, humified: u64 }
 
 /// Steps one patch. Returns whether it is still worth tracking.
 #[allow(clippy::too_many_arguments)]
-fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p: &mut Patch, dt: i64, clock: Clock, step: u64) -> bool {
+fn step_patch(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Patch, dt: i64, clock: Clock, step: u64) -> bool {
     {
-        let c = *sim.world.get(at[0], at[1], at[2]);
+        let c = *w.get(at[0], at[1], at[2]);
         if c.solid[VOLATILE].0 <= 0 && p.nh4 + p.no3 <= 0 { return false }
         reconcile(p, &c, &prm);
-        let subs = &sim.world.subs;
+        let subs = &w.subs;
 
         // Modifiers.
         let t = if c.solid_capacity(subs).0 > 0 { c.solid_temperature(subs) } else { c.gas_temperature() };
@@ -475,7 +481,7 @@ fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p:
 
         let aer = aerobic(fluxes.respired);
         let ch = Change { respired: aer, fermented: fluxes.respired - aer, mineralised: fluxes.surplus };
-        if ch != Change::default() && book::edit(sim, at, ch, clock).is_none() { tally.refused += 1; return true }
+        if ch != Change::default() && book::edit(w, books, at, ch, clock).is_none() { tally.refused += 1; return true }
 
         // Labels follow the matter.
         for k in [LIT_M, LIT_S, SOM] { p.pool[k] -= d[k]; p.n[k] -= fluxes.n[k] }
@@ -511,7 +517,7 @@ fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p:
         if p.kind == Kind::Litter {
             let org = p.organic();
             if org > 0 && p.pool[LIT_S] * 1_000 < org * prm.humified_below {
-                if book::convert(sim, at, SOIL, clock) {
+                if book::convert(w, books, at, SOIL, clock) {
                     p.kind = Kind::Soil;
                     p.pool[SOM] += p.pool[LIT_S];
                     p.n[SOM] += p.n[LIT_S];
@@ -599,7 +605,7 @@ impl Rot {
         let Some(p) = self.patches.get(&at) else { return 0 };
         let want = want.max(0).min(p.pool[LIT_M] + p.pool[MIC]);
         if want == 0 { return 0 }
-        let got = book::take_matter(sim, at, want);
+        let got = book::take_matter(&mut sim.world, &mut sim.books, at, want);
         if let Some(p) = self.patches.get_mut(&at) { let c = *sim.world.get(at[0], at[1], at[2]); reconcile(p, &c, &self.params) }
         got
     }
