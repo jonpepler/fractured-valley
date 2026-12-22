@@ -215,6 +215,14 @@ mod tests {
         // Unchanged covers aren't sent again.
         let f2 = decode_living(&fv_wasm::living::encode(&l, false, false)).unwrap();
         assert_eq!((f2.covers, f2.foliage), (None, None));
+        // A fur cover's 3 coat bytes keep what follows in step: changed,
+        // unchanged, then changed covers again, each with the sky after them
+        // (`push_living` keeps the last covers across the unchanged frame).
+        for (covers, foliage) in [(true, true), (false, false), (true, false), (true, true)] {
+            let f = decode_living(&fv_wasm::living::encode_with_sky(&l, covers, foliage, Some(&sky))).unwrap();
+            assert_eq!((f.covers.as_ref(), f.foliage.as_ref(), f.sky), (covers.then_some(&l.covers), foliage.then_some(&l.foliage), Some(sky)));
+            assert_eq!(f.figures.len(), l.figures.len());
+        }
         assert!(decode_living(&fv_wasm::living::encode(&l, true, true)[..40]).is_err());
     }
 
