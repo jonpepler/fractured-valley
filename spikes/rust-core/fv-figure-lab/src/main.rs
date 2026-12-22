@@ -37,8 +37,9 @@ const N: usize = 256;
 const NZ: usize = 14;
 /// The soil's top: feet stand here.
 const GROUND: f32 = 4.0;
-/// The wall for climbing: 2.6 m high, 0.7 m thick, its near face this
-/// many cells ahead of where the climb move starts.
+/// The wall for climbing: 2.6 m high, 0.7 m thick, 3 m wide, its face
+/// toward the camera and the afternoon light (+y) this many cells ahead
+/// (−y) of where the climb move starts, so the climber's back is seen.
 const WALL_AHEAD: f32 = 14.0;
 const WALL_TOP: usize = 4 + 26;
 
@@ -51,7 +52,7 @@ fn hash(x: usize, y: usize, k: u64) -> u64 {
 
 /// A meadow: soil, short grass in drifts with bare earth between, a few
 /// stones, and (for people) a stone wall to climb.
-fn world(wall: Option<usize>) -> fv_core::world::World {
+fn world(wall: Option<[usize; 2]>) -> fv_core::world::World {
     let t = fv_core::units::celsius(15);
     let mut w = fv_core::world::World::new(N, N, if wall.is_some() { WALL_TOP + 6 } else { NZ }, 7, t);
     let subs = w.subs.clone();
@@ -66,8 +67,8 @@ fn world(wall: Option<usize>) -> fv_core::world::World {
             if hash(x, y, 4) % 211 == 0 { w.set(x, y, 4, stone) }
         }
     }
-    if let Some(wx) = wall {
-        for y in 40..220 { for x in wx..wx + 7 { for z in 4..WALL_TOP { w.set(x, y, z, stone) } } }
+    if let Some([face, cy]) = wall {
+        for x in cy - 15..cy + 15 { for y in face - 7..face { for z in 4..WALL_TOP { w.set(x, y, z, stone) } } }
     }
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
     w
@@ -305,10 +306,11 @@ impl Reel {
         Reel { kind, segs, dist, starts, turn_at, r, start }
     }
 
-    /// Where the wall's near face is (x), if the reel climbs.
-    fn wall_x(&self) -> usize {
+    /// Where the wall's face is (y) and its middle (x), if the reel climbs.
+    fn wall_at(&self) -> [usize; 2] {
         let i = self.segs.iter().position(|s| s.mv == Move::Climb).unwrap_or(0);
-        (self.path(self.dist[i]).0[0] + WALL_AHEAD).round() as usize
+        let p = self.path(self.dist[i]).0;
+        [(p[1] - WALL_AHEAD).round() as usize, p[0].round() as usize]
     }
 
     fn duration(&self) -> f32 { self.starts.last().unwrap() + self.segs.last().unwrap().dur }
@@ -408,22 +410,22 @@ impl Reel {
     fn climb(&self, d0: f32, dt: f32) -> Figure {
         let k = &self.kind;
         let (xy, _) = self.path(d0);
-        let face_x = self.wall_x() as f32;
-        let wall = [face_x, xy[1], GROUND];
-        let approach = (face_x - 0.16 * k.size - xy[0]).max(0.0);
+        let face_y = self.wall_at()[0] as f32;
+        let wall = [xy[0], face_y, GROUND];
+        let approach = (xy[1] - face_y - 0.16 * k.size).max(0.0);
         let walk_speed = speed(k, Move::Go(Hint::Walk));
         let t_walk = approach / walk_speed;
         if dt < t_walk {
             let flat = |_: f32, _: f32| GROUND;
-            let mut f = pose::moving_shaped_on(1, k.plan, [xy[0], xy[1], GROUND], 0.0, dt, k.size, Hint::Walk, k.shape, k.colours, &flat);
+            let mut f = pose::moving_shaped_on(1, k.plan, [xy[0], xy[1], GROUND], -PI / 2.0, dt, k.size, Hint::Walk, k.shape, k.colours, &flat);
             f.marks = k.marks.clone();
             return f;
         }
         let ct = dt - t_walk;
         let rise = 0.3 * k.size * (ct / 1.2);
-        let joints = pose::biped_climb(wall, 0.0, k.size, rise, ct / 1.2);
+        let joints = pose::biped_climb(wall, -PI / 2.0, k.size, rise, ct / 1.2);
         let at = [joints[0][0], joints[0][1], GROUND + rise];
-        Figure { id: 1, plan: k.plan, at, joints, hint: Hint::Stand, size: k.size, colours: k.colours, facing: [1.0, 0.0], ..Figure::default() }
+        Figure { id: 1, plan: k.plan, at, joints, hint: Hint::Stand, size: k.size, colours: k.colours, facing: [0.0, -1.0], ..Figure::default() }
     }
 }
 
@@ -495,7 +497,7 @@ fn main() {
     let k = reel.kind.clone();
     let climbs = reel.segs.iter().any(|s| s.mv == Move::Climb);
     let sky = Sky::afternoon();
-    let mut sim = Sim::new(world(climbs.then(|| reel.wall_x())), sky);
+    let mut sim = Sim::new(world(climbs.then(|| reel.wall_at())), sky);
     let mut viewer = Viewer::new();
     for _ in 0..10 { sim.step() }
     let view = viewer.view_sim(&sim);
@@ -531,12 +533,13 @@ fn main() {
     let sw = cw * looks.len() as u32;
     let mut sheet: Vec<u8> = Vec::new();
     let mut sheet_rows = 0u32;
-    let mids: Vec<f32> = reel.starts.iter().zip(&reel.segs).map(|(s, g)| s + g.dur * 0.5).collect();
+    // The frame for each move's row: its middle (a fall's late, mid-tumble).
+    let mids: Vec<u32> = reel.starts.iter().zip(&reel.segs).map(|(s, g)| ((s + g.dur * if g.mv == Move::Fall { 0.8 } else { 0.5 }) * fps as f32).round() as u32).collect();
     let mut cam_at = reel.at(0.0).0.at;
     for n in 0..frames {
         let t = n as f32 / fps as f32;
         let (fig, label) = reel.at(t);
-        let row_here = mids.iter().any(|&m| m >= t && m < t + 1.0 / fps as f32);
+        let row_here = mids.contains(&n);
         // D: poses held at 8 a second.
         let (held_fig, _) = reel.at((t * 8.0).floor() / 8.0);
         // The camera follows in whole cells, with some slack.

@@ -757,7 +757,7 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
         let flick = if bounding { 0.6 } else { 0.15 * ((TAU * phase * 2.0).sin()).max(0.0) };
         let droop = if matches!(hint, Hint::Run | Hint::Flee) { 0.3 } else { 1.0 } * if build().is_some() { 0.5 } else { 1.0 };
         let tr = bfr.at(hips, -0.15 * l, 0.0, 0.03 * l);
-        let (tr, kt) = match q { Some(q) => (bfr.at(hips, -0.6 * q.half, 0.0, 0.1 * q.half), q.tail / (0.065 * l)), None => (tr, kt) };
+        let (tr, kt) = match q { Some(q) => (bfr.at(hips, -0.6 * q.half, 0.0, 0.1 * q.half), q.tail / (0.12 * l)), None => (tr, kt) };
         j[quadruped::TAIL_ROOT] = tr;
         j[quadruped::TAIL_MID] = bfr.at(tr, -0.05 * l * kt, 0.0, (-0.04 * droop + 0.08 * flick) * l * kt);
         j[quadruped::TAIL_TIP] = bfr.at(j[quadruped::TAIL_MID], -0.04 * l * kt, 0.0, (-0.04 * droop + 0.07 * flick) * l * kt);
