@@ -510,6 +510,9 @@ impl MindBrain {
 /// Hunger (per mille) from how empty the fat store is and how full the gut (both per mille).
 fn hunger_of(empty: i64, gut: i64) -> i32 { (empty.max(200) * (1000 - gut.min(1000) * 8 / 10) / 1000).clamp(0, 1000) as i32 }
 
+/// Days a bird stays in the nest after hatching.
+pub const NESTLING_D: u32 = 19;
+
 /// Hunger's horizon (hours left before starving, at rest) past which it is felt beyond the cap.
 pub const HARM_H: i64 = 48;
 
@@ -535,6 +538,9 @@ impl Brain for MindBrain {
         self.index(sim);
         let a = &sim.animals[i];
         let id = a.id;
+        // A nestling stays in the nest until it fledges (great tit: about 19 days [U]); it does not
+        // think yet, which costs nothing.
+        if a.species().plan == crate::species::Plan::Bird && a.age_d(sim.tick) < NESTLING_D { return Intent::Rest; }
         let k = match self.minds.binary_search_by_key(&id, |w| w.id) { Ok(k) => k, Err(_) => { self.add(sim, id); self.minds.binary_search_by_key(&id, |w| w.id).unwrap() } };
         // A cheap sense first (creatures, and the food being eaten); the full sense only if a think
         // is due.

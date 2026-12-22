@@ -55,13 +55,44 @@ pub struct Sim {
     pub sw: Switches,
 }
 
-/// Immigration per species, animals per year into the whole valley edge [U: a labelled boundary
-/// condition sized to a few per cent of the expected population; ruling R2].
 /// The first tick of a run. Ticks count from here so founders can be born before the run starts
 /// (their `born` tick is earlier); `Sim::day` counts from it.
 pub const EPOCH: u32 = 20 * YEAR;
 
-pub const EDGE_IN_PER_YEAR: [u32; 4] = [4, 6, 2, 20];
+/// **The open edge (ruling R2; `rulings-sources.md` R2).** Dispersers cross into the valley from
+/// land around it at the same density. Arrivals a year = D·f·A·(1 − exp(−P·L/(π·A))): D density
+/// (per km²), f the share dispersing a year, A the valley's area, P its perimeter, L the mean
+/// dispersal distance. Roe: D 10, f 0.13, L 4 km, yearlings in April–June (Wahlström & Liberg 1995
+/// [S]); hare: D 20, f 0.2 [U], L 1.7 km [U], juveniles July–October (Avril et al. 2014 [V]); fox:
+/// D 1.5, f 0.6, L 5 km, young (2 males to 1 female) September–February (Harris & Trewhella 1988
+/// [S]); great tit: D·f 39 (fitted to Wytham's 40–47 % immigrant breeders, Szulkin & Sheldon 2008
+/// [V]), L 0.66 km, juveniles July–October. Leaving is what animals do themselves: walking off the
+/// edge.
+pub struct Edge { pub df_milli: i64, pub l_m: i64, pub from_d: u32, pub to_d: u32, pub age_d: u32, pub male_pm: i64 }
+pub const EDGE: [Edge; 4] = [
+    Edge { df_milli: 1_300, l_m: 4_000, from_d: 90, to_d: 181, age_d: 365, male_pm: 500 },
+    Edge { df_milli: 4_000, l_m: 1_700, from_d: 182, to_d: 304, age_d: 120, male_pm: 600 },
+    Edge { df_milli: 900, l_m: 5_000, from_d: 244, to_d: 59, age_d: 200, male_pm: 667 },
+    Edge { df_milli: 39_000, l_m: 660, from_d: 182, to_d: 304, age_d: 60, male_pm: 450 },
+];
+
+/// e^(−x/1e6) × 1e6 for x ≥ 0, in integers: (1 − x/2^20/1e6)^(2^20) by repeated squaring.
+pub fn exp_neg_micro(x: i64) -> i64 {
+    if x >= 30_000_000 { return 0; }
+    const ONE: i128 = 1 << 40;
+    let mut v: i128 = ONE - (x as i128 * ONE) / (1_000_000i128 << 20);
+    for _ in 0..20 { v = v * v / ONE; }
+    (v * 1_000_000 / ONE) as i64
+}
+
+/// Expected arrivals a year (thousandths) for a valley of `w × h` tiles.
+pub fn edge_arrivals_milli(e: &Edge, w: i32, h: i32) -> i64 {
+    let a_m2 = w as i64 * h as i64 * TILE_M2;
+    let p_m = 2 * (w as i64 + h as i64) * (TILE_CM as i64 / 100);
+    // x = P·L/(π·A), in millionths (π as 355/113).
+    let x = (p_m as i128 * e.l_m as i128 * 113 * 1_000_000 / (355 * a_m2 as i128)) as i64;
+    e.df_milli * a_m2 / 1_000_000 * (1_000_000 - exp_neg_micro(x)) / 1_000_000
+}
 
 impl Sim {
     pub fn new(seed: u64, w: i32, h: i32) -> Sim {
@@ -246,7 +277,12 @@ impl Sim {
                 got
             }
         };
-        self.animals[i].gut.add(got);
+        // A bird with nestlings carries what it catches to the hungriest of them (labelled: the
+        // nest is wherever the young are, and a carry within `PROVISION_CM` is taken as made).
+        match self.provision_target(i) {
+            Some(j) => self.animals[j].gut.add(got),
+            None => self.animals[i].gut.add(got),
+        }
     }
 
     /// Build the young from the mother's fat while pregnant; note births that are due.
@@ -304,8 +340,31 @@ impl Sim {
     }
 
     /// A mother feeds each unweaned young of hers milk from her fat (as gut fat for the young).
+    /// A parent bird feeding young: the unweaned young of animal `i` within `PROVISION_CM` in the
+    /// worst condition (then the emptiest gut, then id), while the parent itself is in fair condition [U: great tit
+    /// parents make several hundred feeding visits a day, mostly caterpillars].
+    fn provision_target(&self, i: usize) -> Option<usize> {
+        const PROVISION_CM: i64 = 20_000;
+        let a = &self.animals[i];
+        if a.species().plan != crate::species::Plan::Bird || a.condition() < 250 { return None; }
+        let mut best: Option<(i64, u32, usize)> = None;
+        for (j, b) in self.animals.iter().enumerate() {
+            if b.mother != Some(a.id) || b.age_d(self.tick) >= b.species().wean_d { continue; }
+            if dist(a.x, a.y, b.x, b.y) > PROVISION_CM { continue; }
+            let cap = (b.species().gut_mg * b.lean / b.species().lean_mg.max(1)).max(1);
+            let fill = b.gut.total() * 1000 / cap;
+            if fill >= 900 { continue; }
+            // The chick that begs hardest: the leanest store first, then the emptiest gut.
+            let need = b.condition() * 1000 + fill;
+            if best.is_none_or(|x| (need, b.id) < (x.0, x.1)) { best = Some((need, b.id, j)); }
+        }
+        best.map(|x| x.2)
+    }
+
     fn nurse(&mut self, i: usize, _air: &mut i64, _heat: &mut i64) {
         let a = &self.animals[i];
+        // Birds don't nurse: their young are fed by `provision_target`.
+        if a.species().plan == crate::species::Plan::Bird { return; }
         let Some(mid) = a.mother else { return };
         if a.age_d(self.tick) >= a.species().wean_d { return; }
         let Some(m) = self.index_of(mid) else { return };
@@ -386,25 +445,30 @@ impl Sim {
         let (wcm, hcm) = (self.valley.width_cm(), self.valley.height_cm());
         let gone: Vec<u32> = self.animals.iter().filter(|a| a.x < 0 || a.y < 0 || a.x >= wcm || a.y >= hcm).map(|a| a.id).collect();
         for id in gone { self.kill(id, Cause::Left, brain); }
-        let day = self.day();
+        let (doy, year) = (self.doy(), self.year());
         for sp in 0..4u8 {
-            let rate = EDGE_IN_PER_YEAR[sp as usize] as u64;
-            // A daily chance of rate/365 (in parts per 365,000).
-            if hash(self.seed, day as u64, sp as u64, 0xed9e) % 365_000 >= rate * 1000 { continue; }
-            let r = hash(self.seed, day as u64, sp as u64, 0xed9f);
-            let along = (r % 1000) as i64;
-            let (x, y) = match (r >> 10) % 4 {
-                0 => ((wcm as i64 * along / 1000) as i32, 0),
-                1 => ((wcm as i64 * along / 1000) as i32, hcm - 1),
-                2 => (0, (hcm as i64 * along / 1000) as i32),
-                _ => (wcm - 1, (hcm as i64 * along / 1000) as i32),
-            };
-            let female = (r >> 20) % 2 == 0;
-            // Arrivals are young adults (dispersers).
-            let age = ALL[sp as usize].mature_d;
-            let id = self.place(sp, female, age, x, y);
-            self.stats.arrived[sp as usize] += 1;
-            brain.born(self, id);
+            let e = &EDGE[sp as usize];
+            // Arrivals spread evenly over the species' dispersal window: on the k-th day of a
+            // window of `len` days, floor(N(k+1)/len) − floor(Nk/len) arrive (no chance needed).
+            let len = (e.to_d + YEAR_D - e.from_d) % YEAR_D + 1;
+            let k = (doy + YEAR_D - e.from_d) % YEAR_D;
+            if k >= len { continue; }
+            let n_milli = edge_arrivals_milli(e, self.valley.w, self.valley.h);
+            let n_today = (n_milli * (k as i64 + 1) / len as i64) / 1000 - (n_milli * k as i64 / len as i64) / 1000;
+            for j in 0..n_today {
+                let r = hash(self.seed, (year * YEAR_D + doy) as u64, sp as u64 | ((j as u64) << 8), 0xed9f);
+                let along = (r % 1000) as i64;
+                let (x, y) = match (r >> 10) % 4 {
+                    0 => ((wcm as i64 * along / 1000) as i32, 0),
+                    1 => ((wcm as i64 * along / 1000) as i32, hcm - 1),
+                    2 => (0, (hcm as i64 * along / 1000) as i32),
+                    _ => (wcm - 1, (hcm as i64 * along / 1000) as i32),
+                };
+                let female = ((r >> 20) % 1000) as i64 >= e.male_pm;
+                let id = self.place(sp, female, e.age_d, x, y);
+                self.stats.arrived[sp as usize] += 1;
+                brain.born(self, id);
+            }
         }
     }
 
@@ -436,4 +500,19 @@ pub fn best_tissue(s: &Species, v: &Valley, x: i32, y: i32) -> Option<Tissue> {
     let mut best = None; let mut bv = 0i64;
     for k in 0..5 { let v = t.veg[k] * w[k] as i64; if v > bv { bv = v; best = Some(TISSUES[k]); } }
     best
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+    #[test]
+    fn edge_rates_match_the_note() {
+        // rulings-sources.md R2: a 4×4 km valley gets about 15 roe, 27 hares, 11 foxes, 120 tits a
+        // year; a 1×1 km valley about 1.3, 3.5, 0.9, 20.
+        let big: Vec<i64> = EDGE.iter().map(|e| edge_arrivals_milli(e, 500, 500)).collect();
+        let small: Vec<i64> = EDGE.iter().map(|e| edge_arrivals_milli(e, 125, 125)).collect();
+        for (got, want) in big.iter().zip([15_000, 27_000, 11_000, 120_000]) { assert!((*got - want).abs() * 10 < want * 2, "{big:?}"); }
+        for (got, want) in small.iter().zip([1_300, 3_500, 900, 20_000]) { assert!((*got - want).abs() * 10 < want * 2, "{small:?}"); }
+        assert!((exp_neg_micro(1_000_000) - 367_879).abs() < 50);
+    }
 }

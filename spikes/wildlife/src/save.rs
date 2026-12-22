@@ -53,7 +53,7 @@ use crate::units::{Mass, SUBS};
 use crate::world::{Books, Carcass, Habitat, Tile, Valley, HABITATS, NT};
 
 pub const MAGIC: &[u8; 8] = b"FVWILDK1";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// A section beyond the world's own: a four-byte tag and its payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,9 +232,9 @@ fn intent(w: &mut Vec<u8>, i: Intent) {
 }
 
 fn animal(w: &mut Vec<u8>, a: &Animal) {
-    let Animal { id, sp, female, born, x, y, gut, fat, lean, lean_peak, owed_mj, preg, preg_n, preg_due, broods, brood_year, mother, intent: it, moved, phase, heading, wounds } = a;
+    let Animal { id, sp, female, born, x, y, gut, absorbed, fat, lean, lean_peak, owed_mj, preg, preg_n, preg_due, broods, brood_year, mother, intent: it, moved, phase, heading, wounds } = a;
     put_u32(w, *id); put_u8(w, *sp); put_u8(w, *female as u8); put_u32(w, *born); put_i32(w, *x); put_i32(w, *y);
-    put_mass(w, gut); put_i64(w, *fat); put_i64(w, *lean); put_i64(w, *lean_peak); put_i64(w, *owed_mj);
+    put_mass(w, gut); put_mass(w, absorbed); put_i64(w, *fat); put_i64(w, *lean); put_i64(w, *lean_peak); put_i64(w, *owed_mj);
     put_mass(w, preg); put_u8(w, *preg_n); put_u32(w, *preg_due); put_u8(w, *broods); put_u32(w, *brood_year);
     put_u8(w, mother.is_some() as u8); put_u32(w, mother.unwrap_or(0));
     intent(w, *it);
@@ -329,7 +329,7 @@ fn read_intent(r: &mut Reader) -> Result<Intent, String> {
 fn read_animal(r: &mut Reader) -> Result<Animal, String> {
     let id = r.u32()?; let sp = r.species()?; let female = r.bool()?; let born = r.u32()?;
     let (x, y) = (r.i32()?, r.i32()?);
-    let gut = r.mass()?;
+    let gut = r.mass()?; let absorbed = r.mass()?;
     let (fat, lean, lean_peak, owed_mj) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?);
     let preg = r.mass()?; let preg_n = r.u8()?; let preg_due = r.u32()?; let broods = r.u8()?; let brood_year = r.u32()?;
     let has_mother = r.bool()?; let m = r.u32()?;
@@ -337,7 +337,7 @@ fn read_animal(r: &mut Reader) -> Result<Animal, String> {
     let mother = has_mother.then_some(m);
     let intent = read_intent(r)?;
     let moved = r.i32()?; let phase = r.u16()?; let heading = r.i32()?; let wounds = r.u8()?;
-    Ok(Animal { id, sp, female, born, x, y, gut, fat, lean, lean_peak, owed_mj, preg, preg_n, preg_due, broods, brood_year, mother, intent, moved, phase, heading, wounds })
+    Ok(Animal { id, sp, female, born, x, y, gut, absorbed, fat, lean, lean_peak, owed_mj, preg, preg_n, preg_due, broods, brood_year, mother, intent, moved, phase, heading, wounds })
 }
 
 fn read_stats(r: &mut Reader) -> Result<Stats, String> {

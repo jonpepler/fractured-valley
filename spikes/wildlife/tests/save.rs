@@ -97,7 +97,7 @@ fn damaged_files_are_refused() {
     let reseal = |mut y: Vec<u8>| { let n = y.len() - 8; let c = save::check_word(&y[..n]); y[n..].copy_from_slice(&c.to_le_bytes()); y };
     let mut y = x.clone(); y[7] = b'2';
     assert!(save::load(&reseal(y)).err().unwrap().contains("magic"));
-    let mut y = x.clone(); y[8] = 2;
+    let mut y = x.clone(); y[8] = 99;
     assert!(save::load(&reseal(y)).err().unwrap().contains("version"));
     // A changed field with a good check word is caught by the state hash.
     let mut y = x.clone(); let i = x.len() / 2; y[i] ^= 1;

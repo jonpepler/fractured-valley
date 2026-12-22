@@ -39,6 +39,10 @@ pub struct Animal {
     pub y: i32,
     /// Matter in the gut, not yet digested.
     pub gut: Mass,
+    /// Digested matter absorbed but not yet burnt or laid down as fat (any food substance). It is
+    /// burnt first, and laid down as fat in batches, so small bodies don't lose their food to
+    /// rounding.
+    pub absorbed: Mass,
     pub fat: i64,
     pub lean: i64,
     /// The most lean this body has had (starvation is judged against it).
@@ -69,6 +73,7 @@ impl Animal {
     /// All matter in this body.
     pub fn mass(&self) -> Mass {
         let mut m = self.gut;
+        m.add(self.absorbed);
         m.0[Sub::Fat as usize] += self.fat;
         m.0[Sub::Lean as usize] += self.lean;
         m.add(self.preg);
@@ -90,8 +95,13 @@ pub struct Flows {
     pub dung: Mass,
 }
 
-/// Move `owed` energy out of the body's pools: fat first, then lean. Returns flows.
+/// Move `owed` energy out of the body's pools: what was just absorbed first, then fat, then lean.
 fn burn(a: &mut Animal, f: &mut Flows) {
+    for sub in FOOD_SUBS {
+        let e = sub.energy();
+        let take = (a.owed_mj / e).min(a.absorbed.get(sub));
+        a.absorbed.0[sub as usize] -= take; a.owed_mj -= take * e; f.air += take; f.heat += take * e;
+    }
     let ef = Sub::Fat.energy();
     let take = (a.owed_mj / ef).min(a.fat);
     a.fat -= take; a.owed_mj -= take * ef; f.air += take; f.heat += take * ef;
@@ -102,27 +112,39 @@ fn burn(a: &mut Animal, f: &mut Flows) {
     }
 }
 
-/// Digest one tick's share of the gut: assimilated plant and meat energy is laid down as fat;
-/// the rest leaves as dung; the cost of conversion is respired.
+/// The least the gut passes in a tick (mg).
+pub const MIN_PASS: i64 = 10;
+
+/// Absorbed matter is laid down as fat once it holds this many mg of fat's worth of energy (the
+/// rounding lost in a batch is then under 5 %).
+pub const STORE_BATCH: i64 = 20;
+
+/// Digest one tick's share of the gut: the assimilated share of each food is absorbed as it is
+/// (`Animal::absorbed`), the rest leaves as dung. Absorbed matter beyond a batch is laid down as
+/// fat; the cost of conversion (rounding included) is respired.
 pub fn digest(a: &mut Animal, f: &mut Flows) {
     let sp = a.species();
     let ef = Sub::Fat.energy();
     for sub in FOOD_SUBS {
         let g = a.gut.get(sub);
         if g == 0 { continue; }
-        // Half of the gut passes in `gut_half_ticks`: 693/1000 of g per half-life, at least 1 mg.
-        let passed = (g * 693 / 1000 / sp.gut_half_ticks).max(1).min(g);
+        // Half of the gut passes in `gut_half_ticks`: 693/1000 of g per half-life, and at least
+        // `MIN_PASS` mg (so the kept share of a small body's meal isn't rounded away).
+        let passed = (g * 693 / 1000 / sp.gut_half_ticks).max(MIN_PASS).min(g);
         a.gut.0[sub as usize] -= passed;
         // Fat (milk, and the fat of meat) is digested almost whole by any mammal or bird [U: 95 %].
         let assim = match sub { Sub::Plant => sp.assim_plant, Sub::Fat => 950, _ => sp.assim_meat };
-        let e = sub.energy();
-        let dung = passed * (1000 - assim) / 1000;
-        let kept_e = passed * e * assim / 1000;
-        let fat = kept_e / ef;
+        let kept = passed * assim / 1000;
+        a.absorbed.0[sub as usize] += kept;
+        f.dung.0[sub as usize] += passed - kept;
+    }
+    if a.absorbed.energy() >= STORE_BATCH * ef {
+        let m = a.absorbed.take_all();
+        let e = m.energy();
+        let fat = e / ef;
         a.fat += fat;
-        f.dung.0[sub as usize] += dung;
-        f.air += passed - dung - fat;
-        f.heat += passed * e - dung * e - fat * ef;
+        f.air += m.total() - fat;
+        f.heat += e - fat * ef;
     }
     // Fat above the species' most is respired (a body can't store more).
     if a.fat > sp.fat_max_mg { let x = a.fat - sp.fat_max_mg; a.fat -= x; f.air += x; f.heat += x * ef; }
@@ -164,6 +186,6 @@ pub fn starved(a: &Animal) -> bool {
 
 /// A newborn's body, built from matter taken out of the mother's pregnancy pool.
 pub fn newborn(id: u32, sp: u8, female: bool, tick: u32, x: i32, y: i32, mother: u32, lean: i64, fat: i64) -> Animal {
-    Animal { id, sp, female, born: tick, x, y, gut: Mass::ZERO, fat, lean, lean_peak: lean, owed_mj: 0, preg: Mass::ZERO, preg_n: 0, preg_due: 0,
+    Animal { id, sp, female, born: tick, x, y, gut: Mass::ZERO, absorbed: Mass::ZERO, fat, lean, lean_peak: lean, owed_mj: 0, preg: Mass::ZERO, preg_n: 0, preg_due: 0,
         broods: 0, brood_year: 0, mother: Some(mother), intent: Intent::Rest, moved: 0, phase: 0, heading: 0, wounds: 0 }
 }
