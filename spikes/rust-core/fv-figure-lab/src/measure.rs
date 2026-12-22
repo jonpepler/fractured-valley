@@ -65,14 +65,18 @@ pub fn run(name: &str, out: &str) {
         pose::set_build(k.build);
         // Standing four-square (a walk's stance would bend the legs).
         let j = pose::pose_shaped(k.plan, [0.0, 0.0, 0.0], 0.0, k.size, Hint::Stand, 0.0, &k.shape, &|_, _| 0.0);
+        // Length as it travels (a hare sits hunched when still).
+        let moving = pose::pose_shaped(k.plan, [0.0, 0.0, 0.0], 0.0, k.size, if name == "hare" { Hint::Hop } else { Hint::Walk }, 0.0, &k.shape, &|_, _| 0.0);
         pose::set_build(None);
         let f = Figure { plan: k.plan, size: k.size, shape: k.shape, joints: j.clone(), ..Figure::default() };
         let r = k.radii.clone().unwrap_or_else(|| old_radii(&f));
-        rows.push((if old { "now" } else { "new" }, numbers(&j, &r)));
+        let mut v = numbers(&j, &r);
+        v[3] = numbers(&moving, &r)[3];
+        rows.push((if old { "now" } else { "new" }, v));
         shapes.push((j, r));
     }
     let refr = reference(name).unwrap();
-    println!("{name}: cm        withers  chest-bottom  trunk  head-body  head");
+    println!("{name}: cm        withers  chest-bottom  trunk  head-body(walking)  head");
     for (l, v) in rows.iter().chain([("reference", refr)].iter()) {
         println!("  {l:<10} {:>7.0} {:>13.0} {:>6.0} {:>10.0} {:>5.0}", v[0], v[1], v[2], v[3], v[4]);
     }

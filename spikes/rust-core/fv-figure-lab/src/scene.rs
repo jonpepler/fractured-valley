@@ -1,0 +1,93 @@
+//! `scene`: every creature side by side in a valley corner with a tree and a
+//! hut, for scale, once per look (a 2 × 2 still). Writes
+//! figure_lab-scene[-<sky>].png.
+
+use crate::{kind, sky_of, text, write_png, pose, LOOKS, GROUND};
+use fv_core::cell::Cell;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::view::Viewer;
+use fv_draw::{Figure, Hint, Plan};
+use fv_render_lab::{Camera, Renderer};
+
+const N: usize = 72;
+
+fn world() -> fv_core::world::World {
+    let t = fv_core::units::celsius(15);
+    let mut w = fv_core::world::World::new(N, N, 60, 7, t);
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+    let grass = Cell::solid_of(GRASS, 1000, 400, t, &subs);
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    let wood = Cell::solid_of(WOOD, 1000, 120, t, &subs);
+    let leaves = Cell::solid_of(LEAVES, 1000, 400, t, &subs);
+    for y in 0..N { for x in 0..N {
+        for z in 0..4 { w.set(x, y, z, soil) }
+        if (x * 7 + y * 13) % 5 != 0 && !(20..60).contains(&x) || !(34..50).contains(&y) { w.set(x, y, 4, grass) }
+    } }
+    // A hut, 3 × 2.4 m, walls 2 m (stone) under a wooden roof, door toward the camera.
+    let (hx, hy) = (8, 8);
+    for x in hx..hx + 30 { for y in hy..hy + 24 {
+        let edge = x == hx || x == hx + 29 || y == hy || y == hy + 23;
+        for z in 4..24 { if edge && !(y == hy + 23 && (hx + 12..hx + 18).contains(&x) && z < 22) { w.set(x, y, z, stone) } }
+        // A ridged roof along x.
+        let d = (y as i32 - (hy as i32 + 11)).abs().min((y as i32 - (hy as i32 + 12)).abs());
+        let zr = 24 + (12 - d).max(0) as usize / 2;
+        for z in 24..=zr { if z == zr || z == 24 { w.set(x, y, z, wood) } }
+    } }
+    // A young tree, ~4.5 m: a trunk and a round crown.
+    let (tx, ty) = (54usize, 14usize);
+    for z in 4..30 { for x in tx..tx + 2 { for y in ty..ty + 2 { w.set(x, y, z, wood) } } }
+    for x in tx - 10..tx + 12 { for y in ty - 10..ty + 12 { for z in 22..46 {
+        let (dx, dy, dz) = (x as f32 - tx as f32 - 0.5, y as f32 - ty as f32 - 0.5, (z as f32 - 34.0) * 1.2);
+        if dx * dx + dy * dy + dz * dz < 100.0 && (x * 31 + y * 17 + z * 7) % 4 != 0 { w.set(x, y, z, leaves) }
+    } } }
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    w
+}
+
+pub fn run(out: &str, sky_name: &str, scale: u32) {
+    let sky = sky_of(sky_name);
+    let mut sim = Sim::new(world(), sky);
+    for _ in 0..10 { sim.step() }
+    let view = Viewer::new().view_sim(&sim);
+    let (pw, ph) = (220 * scale, 150 * scale);
+    let mut r = Renderer::new_headless(pw, ph).expect("GPU");
+    r.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
+    r.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
+    r.min_figure_px = 0.0;
+    // In a row in front of the hut, facing across the screen.
+    let cast = [("human", Hint::Stand, 22.0, 42.0), ("child", Hint::Stand, 27.0, 44.0), ("roe", Hint::Alert, 34.0, 41.0), ("fox", Hint::Stand, 43.0, 44.0), ("hare", Hint::Alert, 50.0, 45.0), ("tit", Hint::Stand, 55.0, 46.0)];
+    let heading = -std::f32::consts::PI / 4.0;
+    let mut figs = Vec::new();
+    for (i, &(name, hint, x, y)) in cast.iter().enumerate() {
+        let k = kind(name, false);
+        let id = i as u64 + 1;
+        pose::set_build(k.build);
+        let flat = |_: f32, _: f32| GROUND;
+        let mut f = pose::moving_shaped_on(id, k.plan, [x, y, GROUND], heading, 1.3, k.size, hint, k.shape, k.colours, &flat);
+        pose::set_build(None);
+        f.marks = k.marks.clone();
+        if let Some(rad) = &k.radii { r.radii.insert(id, rad.clone()); }
+        figs.push(f);
+    }
+    let _ = Plan::Biped;
+    let cam = Camera { centre: [36, 36, 14], scale };
+    let (strip, title) = (20, 30);
+    let (w, h) = (pw * 2, title + 2 * (ph + strip));
+    let mut img = vec![0u8; (w * h * 4) as usize];
+    for p in img.chunks_mut(4) { p.copy_from_slice(&[0x16, 0x14, 0x1a, 255]) }
+    text(&mut img, w, 8, 7, &format!("For scale: person 1.75 m, child 1.22 m, roe, fox, hare, great tit; hut walls 2 m ({sky_name} light)"), 2, [0xf0, 0xe8, 0xd8]);
+    for (q, &(look, lname)) in LOOKS.iter().enumerate() {
+        r.look = look;
+        r.voxel = 1.0;
+        r.set_living(fv_draw::Living { tick: 0, figures: figs.iter().map(|f: &Figure| f.clone()).collect(), ..Default::default() });
+        let px = r.render(&view, &cam);
+        let (x0, y0) = ((q % 2) as u32 * pw, title + (q / 2) as u32 * (ph + strip));
+        text(&mut img, w, x0 + 6, y0 + 6, lname, 1, [0xe0, 0xe0, 0xe0]);
+        crate::blit(&mut img, w, &px, pw, ph, x0, y0 + strip);
+    }
+    let path = format!("{out}/figure_lab-scene{}.png", if sky_name == "clear" { String::new() } else { format!("-{sky_name}") });
+    write_png(&path, w, h, &img);
+    println!("{path}");
+}

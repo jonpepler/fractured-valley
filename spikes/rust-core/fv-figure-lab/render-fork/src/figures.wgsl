@@ -260,15 +260,19 @@ const KEY = vec3<f32>(0.205, 0.504, 0.840);
 
 @fragment
 fn fs_bone(v: VOut) -> FOut {
+    let flags = u32(v.albedo.w + 0.5);
+    // The pixel look draws in art pixels of 2 × 2: every pixel of a block
+    // sees what the block's centre sees.
+    var px = v.pos.xy;
+    if (flags & LOOK_PIXEL) != 0u { px = floor(px * 0.5) * 2.0 + vec2<f32>(1.0); }
     // This pixel's centre, relative to the camera, as a world line.
-    let s = v.pos.xy - vec2<f32>(g.origin) - vec2<f32>(2.0);
+    let s = px - vec2<f32>(g.origin) - vec2<f32>(2.0);
     let w0 = vec3<f32>((s.x * 0.5 + s.y) * 0.5, (s.y - s.x * 0.5) * 0.5, 0.0);
     // Start the ray in front of the bone (larger key) and cast it away from
     // the camera.
     let top = max(dot(v.a.xyz, vec3<f32>(1.0)), dot(v.b.xyz, vec3<f32>(1.0))) + 2.0 * max(v.a.w, v.b.w) + 1.0;
     let ro = w0 + vec3<f32>((top - s.y) / 3.0);
     let rd = -vec3<f32>(0.57735027);
-    let flags = u32(v.albedo.w + 0.5);
     var p = vec3<f32>(0.0);
     // `n`: the smooth surface direction (marks, hair, eyes); `face`: what
     // the shading sees.
@@ -317,22 +321,6 @@ fn fs_bone(v: VOut) -> FOut {
         p = ro + rd * t_enter;
         face = vec3<f32>(0.0);
         face[axis] = 1.0;
-    } else if (flags & LOOK_PIXEL) != 0u {
-        // Sphere-trace the squared-off box.
-        let fr = bone_frame(v.a.xyz, v.b.xyz, vec3<f32>(v.facing.zw, 0.0));
-        let reach = length(v.b.xyz - v.a.xyz) + 4.0 * max(v.a.w, v.b.w) + 4.0;
-        var t = 0.0;
-        var found = false;
-        for (var k = 0; k < 64; k += 1) {
-            let d = sd_bone_box(ro + rd * t, v.a.xyz, v.b.xyz, v.a.w, v.b.w, fr);
-            if d < 0.01 { found = true; break; }
-            t += d * 0.9;
-            if t > reach { break; }
-        }
-        if !found { discard; }
-        p = ro + rd * t;
-        n = bone_normal(p, v.a.xyz, v.b.xyz);
-        face = box_face(p, v.a.xyz, v.b.xyz, v.a.w, v.b.w, fr);
     } else {
         let hit = round_cone(ro, rd, v.a.xyz, v.b.xyz, v.a.w, v.b.w);
         if hit.x < 0.0 || hit.x > 1e19 { discard; }
@@ -369,17 +357,18 @@ fn fs_bone(v: VOut) -> FOut {
         let tone = select(select(0.66, 0.82, face.y > 0.5), 1.0, face.z > 0.5);
         col = albedo * shown(v.light.rgb) * tone * (0.97 + 0.06 * grain);
     } else if (flags & LOOK_PIXEL) != 0u {
-        // Three tones by face, hue-shifted: lit faces warmer, shade cooler.
-        let l = dot(face, KEY);
+        // Three tones, hue-shifted: lit warmer, shade cooler; no gradient.
+        let l = dot(n, KEY);
         let lit = shown(v.light.rgb);
         if l > 0.6 { col = albedo * lit * 1.08 * vec3<f32>(1.06, 1.0, 0.9); }
         else if l > 0.2 { col = albedo * lit * 0.8; }
         else { col = albedo * lit * 0.55 * vec3<f32>(0.88, 0.95, 1.12); }
     } else if (flags & LOOK_FLAT) != 0u {
         // One tone, and a lit rim toward the light.
-        // Two tones with a hard edge between: lit, and a cool shade.
-        let lit = dot(n, KEY) > 0.25;
-        col = albedo * shown(v.light.rgb) * select(0.5 * vec3<f32>(0.85, 0.92, 1.15), vec3<f32>(1.05), lit);
+        // A silhouette: near black in the body's hue, its colour only on
+        // the rim that faces the light (one bit of shading).
+        let rim = dot(n, KEY) > 0.8;
+        col = select(albedo * 0.1 + vec3<f32>(0.012, 0.01, 0.016), albedo * shown(v.light.rgb) * 1.1, rim);
     } else {
         var shade = 0.55 + 0.536 * dot(n, KEY);
         // Pixel art: shade in a few flat steps.
@@ -399,7 +388,7 @@ fn fs_bone(v: VOut) -> FOut {
     var out: FOut;
     let depth = clamp((key - g.depth_off) / g.depth_div, 0.0, 1.0);
     out.colour = vec4<f32>(col, 1.0);
-    out.mask = vec4<f32>(v.alt.w, depth, 0.0, 1.0);
+    out.mask = vec4<f32>(v.alt.w, depth, select(0.0, 1.0, (flags & LOOK_PIXEL) != 0u), 1.0);
     out.depth = depth;
     return out;
 }
@@ -468,10 +457,14 @@ fn fs_outline(@builtin(position) pos: vec4<f32>) -> OOut {
         if k == 2 { d = vec2<i32>(0, 1); }
         if k == 3 { d = vec2<i32>(0, -1); }
         let m = mask_at(p + d);
-        if m.r <= 0.0 { continue; }
-        // Outside a figure, or on a farther part of one (another figure,
-        // or its own body behind a limb).
-        if here.r <= 0.0 || m.g > here.g + step { best = max(best, m.g); }
+        if m.r > 0.0 {
+            // Outside a figure, or on a farther part of one (another figure,
+            // or its own body behind a limb).
+            if here.r <= 0.0 || m.g > here.g + step { best = max(best, m.g); }
+        }
+        // The pixel look's outline is an art pixel (2 px) wide, outside it.
+        let m2 = mask_at(p + 2 * d);
+        if here.r <= 0.0 && m2.r > 0.0 && m2.b > 0.5 { best = max(best, m2.g); }
     }
     if best < 0.0 { discard; }
     var out: OOut;

@@ -71,6 +71,10 @@ pub struct QuadBuild {
     /// head's length to the nose tip.
     pub neck: f32,
     pub head: f32,
+    /// How far the neck and head reach forward and up, as shares of
+    /// fv-draw's carriage (1, 1: as fv-draw holds them).
+    pub neck_fwd: f32,
+    pub neck_up: f32,
     /// Tail length.
     pub tail: f32,
     /// Spine height lying down.
@@ -745,8 +749,11 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
         let reach = if hint == Hint::Eat { 0.08 * l } else { 0.0 };
         let nod = match hint { Hint::Walk => 0.03 * l * (TAU * 2.0 * phase).sin(), Hint::Run => 0.012 * l * (TAU * 2.0 * phase).sin(), _ => 0.0 };
         // Grazing: the muzzle reaches the ground whatever the neck's length.
-        let neck = bfr.at(shoulders, (0.1 + 0.07 * lower - 0.03 * raise) * nl + reach * 0.5, 0.0, ((0.2 + 0.06 * raise) * (1.0 - lower) - 0.06 * lower) * nl);
-        let head = fr.at(neck, (0.05 + 0.05 * lower) * nl + reach, 0.0, ((0.12 + 0.04 * raise) * (1.0 - lower) - 0.3 * lower) * nl + nod);
+        let (kf, ku) = q.map_or((1.0, 1.0), |q| (q.neck_fwd, q.neck_up));
+        // Grazing reaches the ground whatever the carriage: blend toward 1.
+        let (kf, ku) = (kf + (1.0 - kf) * lower, ku + (1.0 - ku) * lower);
+        let neck = bfr.at(shoulders, (0.1 + 0.07 * lower - 0.03 * raise) * nl * kf + reach * 0.5, 0.0, ((0.2 + 0.06 * raise) * (1.0 - lower) * ku - 0.06 * lower) * nl);
+        let head = fr.at(neck, (0.05 + 0.05 * lower) * nl * kf + reach, 0.0, ((0.12 + 0.04 * raise) * (1.0 - lower) * ku - 0.3 * lower) * nl + nod);
         let head = if lower > 0.0 { [head[0], head[1], head[2].max(gz(head) + 0.1 * l)] } else { head };
         let snout_dir = norm([fr.fwd[0], fr.fwd[1], -0.75 - 2.0 * lower + 0.25 * raise]);
         j[quadruped::NECK] = neck;

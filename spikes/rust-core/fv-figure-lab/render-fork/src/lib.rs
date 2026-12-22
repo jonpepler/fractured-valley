@@ -45,14 +45,15 @@ pub enum Look {
     /// A: ray-cast round cones, shaded in flat steps (fv-render today).
     #[default]
     Current,
-    /// B: pixel sprite: bones as squared-off boxes, sampled per pixel,
-    /// shaded in a three-tone hue-shifted ramp by face.
+    /// B: chunky sprite: drawn in art pixels of 2 × 2 screen pixels, three
+    /// hue-shifted tones per colour, a 2 px outline (the caller also holds
+    /// poses for a few frames each).
     Pixel,
-    /// C: built of 5 cm voxels on the world's axes, each face shaded as
-    /// the cells' faces are (top, +y, +x).
+    /// C: built of voxels on the world's axes (`Renderer::voxel`; 10 cm
+    /// is the world's cell), each face shaded as the cells' faces are.
     Voxel,
-    /// D: flat cel: one tone per part and a lit rim, no modelling (the
-    /// caller also holds poses for a few frames each).
+    /// D: silhouette: near black in the body's hue, colour only on the
+    /// rim facing the light.
     Flat,
 }
 

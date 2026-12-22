@@ -20,6 +20,7 @@
 
 mod measure;
 mod pose;
+mod scene;
 
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
@@ -36,7 +37,7 @@ use std::process::{Command, Stdio};
 const N: usize = 256;
 const NZ: usize = 14;
 /// The soil's top: feet stand here.
-const GROUND: f32 = 4.0;
+pub(crate) const GROUND: f32 = 4.0;
 /// The wall for climbing: 2.6 m high, 0.7 m thick, 3 m wide, its face
 /// toward the camera and the afternoon light (+y) this many cells ahead
 /// (−y) of where the climb move starts, so the climber's back is seen.
@@ -120,7 +121,7 @@ fn person_radii(h: f32, head: f32, limb: f32, trunk: f32) -> Vec<(f32, f32)> {
 /// The creatures, with measurements from
 /// fractured-valley-store/research/figure-looks-2026-12-22/proportions.md
 /// (typical adults; cm ÷ 10 = cells). `old`: as fv-draw and WO26 draw them now.
-fn kind(name: &str, old: bool) -> Kind {
+pub(crate) fn kind(name: &str, old: bool) -> Kind {
     let mut k = match name {
         // Roe: 70 cm at the withers, 74 at the hip, chest 29 deep, trunk
         // 65, neck 25, head 20 × 10, legs below the chest 41 (59 %), thin
@@ -130,7 +131,7 @@ fn kind(name: &str, old: bool) -> Kind {
             shape: Shape { legs: 100, neck: 100, tail: 8, ears: 160, antlers: 0, girth: 100, bushy_tail: false },
             colours: [[0; 3], [0; 3], [0; 3], [0x80, 0x5e, 0x44], [0; 3], [0; 3], [0x2a, 0x24, 0x20]],
             marks: vec![(Mark::Rump, rgb(0xe0cca4)), (Mark::Face, rgb(0x181616))],
-            build: Some(QuadBuild { shoulder_z: 5.55, hip_z: 5.75, half: 2.05, fore: [1.45, 1.85, 1.7], hind: [1.9, 2.2, 1.9], top_drop: 0.5, top_side: 0.5, neck: 11.0, head: 1.75, tail: 0.25, lie_z: 1.45 }),
+            build: Some(QuadBuild { shoulder_z: 5.55, hip_z: 5.75, half: 2.05, fore: [1.45, 1.85, 1.7], hind: [1.9, 2.2, 1.9], top_drop: 0.5, top_side: 0.5, neck: 11.0, neck_fwd: 2.3, neck_up: 0.95, head: 1.9, tail: 0.25, lie_z: 1.45 }),
             radii: Some(quad_radii([(1.2, 1.4), (1.4, 1.35)], [(0.75, 0.45), (0.42, 0.48)], (0.5, 0.26), [(0.18, 0.12), (0.12, 0.08)],
                 [(0.5, 0.28), (0.24, 0.15), (0.13, 0.12)], [(0.72, 0.36), (0.3, 0.16), (0.14, 0.12)])),
             cam_z: 6, panel: (120, 76),
@@ -142,7 +143,7 @@ fn kind(name: &str, old: bool) -> Kind {
             shape: Shape { legs: 100, neck: 70, tail: 50, ears: 230, antlers: 0, girth: 100, bushy_tail: false },
             colours: [[0; 3], [0; 3], [0; 3], [0x8c, 0x6a, 0x46], [0; 3], [0; 3], [0x3a, 0x30, 0x2a]],
             marks: vec![(Mark::Belly, rgb(0xeee8dc)), (Mark::TailTip, rgb(0xf4f4f0))],
-            build: Some(QuadBuild { shoulder_z: 1.95, hip_z: 2.35, half: 1.05, fore: [0.6, 0.75, 0.45], hind: [0.95, 1.15, 1.2], top_drop: 0.3, top_side: 0.32, neck: 2.2, head: 1.0, tail: 0.55, lie_z: 0.65 }),
+            build: Some(QuadBuild { shoulder_z: 1.95, hip_z: 2.35, half: 1.35, fore: [0.6, 0.75, 0.45], hind: [0.95, 1.15, 1.2], top_drop: 0.3, top_side: 0.32, neck: 2.2, neck_fwd: 2.4, neck_up: 0.9, head: 1.0, tail: 0.55, lie_z: 0.65 }),
             radii: Some(quad_radii([(0.78, 0.72), (0.72, 0.62)], [(0.48, 0.38), (0.36, 0.4)], (0.4, 0.24), [(0.32, 0.32), (0.32, 0.26)],
                 [(0.17, 0.12), (0.1, 0.08), (0.08, 0.07)], [(0.4, 0.2), (0.16, 0.1), (0.1, 0.08)])),
             cam_z: 4, panel: (92, 60),
@@ -155,7 +156,7 @@ fn kind(name: &str, old: bool) -> Kind {
             shape: Shape { legs: 100, neck: 100, tail: 190, ears: 190, antlers: 0, girth: 100, bushy_tail: true },
             colours: [[0; 3], [0; 3], [0; 3], [0xc8, 0x62, 0x1e], [0; 3], [0; 3], [0x22, 0x1c, 0x1a]],
             marks: vec![(Mark::TailTip, rgb(0xf2f0ea)), (Mark::Throat, rgb(0xf2f0ea)), (Mark::Belly, rgb(0xece6dc)), (Mark::Legs, rgb(0x261e1a))],
-            build: Some(QuadBuild { shoulder_z: 2.8, hip_z: 2.8, half: 1.3, fore: [0.95, 1.0, 0.72], hind: [1.05, 1.1, 0.78], top_drop: 0.35, top_side: 0.34, neck: 5.5, head: 1.3, tail: 3.9, lie_z: 0.8 }),
+            build: Some(QuadBuild { shoulder_z: 2.8, hip_z: 2.8, half: 1.3, fore: [0.95, 1.0, 0.72], hind: [1.05, 1.1, 0.78], top_drop: 0.35, top_side: 0.34, neck: 5.5, neck_fwd: 2.8, neck_up: 0.85, head: 1.3, tail: 3.9, lie_z: 0.8 }),
             radii: Some(quad_radii([(0.8, 0.9), (0.9, 0.88)], [(0.55, 0.38), (0.36, 0.42)], (0.42, 0.16), [(0.38, 0.56), (0.56, 0.26)],
                 [(0.3, 0.17), (0.13, 0.1), (0.1, 0.09)], [(0.45, 0.22), (0.16, 0.11), (0.1, 0.09)])),
             cam_z: 4, panel: (100, 64),
@@ -228,8 +229,8 @@ fn moves(name: &str) -> Vec<Seg> {
             s("climb", Climb, 6.0),
         ],
         "hare" => vec![
-            s("walk (lope)", Go(Hint::Hop), 3.5), s("turn", Go(Hint::Hop), 2.5), s("run", Go(Hint::Flee), 2.5), s("idle", Still(Hint::Alert), 2.5),
-            s("graze", Still(Hint::Graze), 3.5), s("fall", Fall, 0.8), s("lie", Lie, 1.0), s("get up", GetUp, 1.6), s("rest", Still(Hint::Rest), 2.0),
+            s("walk (lope)", Go(Hint::Hop), 3.5), s("turn", Go(Hint::Hop), 2.5), s("run", Go(Hint::Flee), 2.5), s("stumble & fall", Fall, 1.1), s("lie", Lie, 1.0),
+            s("get up", GetUp, 1.8), s("idle", Still(Hint::Alert), 2.5), s("graze", Still(Hint::Graze), 3.5), s("rest", Still(Hint::Rest), 2.0),
         ],
         "tit" => vec![
             s("hop", Go(Hint::Hop), 3.0), s("turn", Go(Hint::Hop), 2.5), s("peck", Still(Hint::Graze), 3.0), s("idle", Still(Hint::Alert), 2.5),
@@ -237,8 +238,8 @@ fn moves(name: &str) -> Vec<Seg> {
         ],
         _ => vec![
             s("walk", Go(Hint::Walk), 4.0), s("turn", Go(Hint::Walk), 3.5), s("run (trot)", Go(Hint::Run), 2.5), s("gallop", Go(Hint::Flee), 1.5),
-            s("walk", Go(Hint::Walk), 1.0), s("idle", Still(Hint::Alert), 2.5), s("graze", Still(Hint::Graze), 3.5),
-            s("fall", Fall, 0.8), s("lie", Lie, 1.0), s("get up", GetUp, 1.8), s("walk", Go(Hint::Walk), 1.5),
+            s("stumble & fall", Fall, 1.2), s("lie", Lie, 1.2), s("get up", GetUp, 2.0), s("walk", Go(Hint::Walk), 1.0),
+            s("idle", Still(Hint::Alert), 2.5), s("graze", Still(Hint::Graze), 3.5),
         ],
     }
 }
@@ -285,6 +286,9 @@ struct Reel {
     start: [f32; 2],
 }
 
+/// How far a stumbling animal slides on, as a share of its length.
+const SLIDE: f32 = 0.22;
+
 fn ease(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
 impl Reel {
@@ -298,7 +302,7 @@ impl Reel {
             if s.label == "turn" && turn_at.is_infinite() { turn_at = d }
             dist.push(d);
             starts.push(t);
-            d += speed(&kind, s.mv) * s.dur;
+            d += speed(&kind, s.mv) * s.dur + if s.mv == Move::Fall && kind.plan == Plan::Quadruped { SLIDE * kind.size } else { 0.0 };
             t += s.dur;
         }
         let r = (kind.size * if kind.plan == Plan::Biped { 0.25 } else { 0.5 }).max(2.5);
@@ -387,11 +391,55 @@ impl Reel {
         let left = [-heading.sin(), heading.cos()];
         let wide = k.build.map_or(0.07 * k.size, |b| b.top_side) + 0.1;
         let pivot = [stand.at[0] + left[0] * wide, stand.at[1] + left[1] * wide, GROUND];
-        let full = 1.45;
+        let full = 1.5;
+        // Joints of the front and the back half (the middle goes with both).
+        use fv_draw::quadruped as qj;
+        let front: Vec<usize> = [qj::SHOULDERS, qj::NECK, qj::HEAD, qj::SNOUT].into_iter().chain(qj::FL).chain(qj::FR).collect();
+        // Blend joint sets between two poses: `kf` for the front, `kb` for the back.
+        let mix2 = |a: &Figure, b: &Figure, kf: f32, kb: f32| {
+            let mut f = a.clone();
+            for i in 0..f.joints.len() {
+                let k = if i == qj::MID { 0.5 * (kf + kb) } else if front.contains(&i) { kf } else { kb };
+                f.joints[i] = [0, 1, 2].map(|c| a.joints[i][c] + (b.joints[i][c] - a.joints[i][c]) * k);
+            }
+            f
+        };
         let (base, angle) = match mv {
-            Move::Fall => (stand.lerp(&rest, 0.55 * u), full * u * u),
-            Move::Lie => { let kick = 0.1 * (u * PI * 3.0).sin().max(0.0); (stand.lerp(&rest, 0.55 + kick), full) }
-            _ => if u < 0.5 { (stand.lerp(&rest, 0.55 + 0.45 * ease(u / 0.5)), full * (1.0 - ease(u / 0.5))) } else { (rest.lerp(&stand, ease((u - 0.5) / 0.5)), 0.0) },
+            // Stumble: the forelegs give and the front drops; then it goes
+            // over onto its side, legs still half straight, accelerating.
+            Move::Fall => if u < 0.35 {
+                let k = ease(u / 0.35);
+                (mix2(&stand, &rest, 0.6 * k, 0.15 * k), 0.12 * k)
+            } else {
+                let v = (u - 0.35) / 0.65;
+                (mix2(&stand, &rest, 0.6, 0.15 + 0.25 * v), 0.12 + (full - 0.12) * v * v)
+            },
+            // On its side, legs paddling a little, then folding.
+            Move::Lie => { let kick = 0.15 * (u * PI * 4.0).sin(); (mix2(&stand, &rest, 0.6 + kick, 0.4 - kick + 0.3 * u), full) }
+            // Rolls up onto its chest, legs folded under; then the hind end
+            // rises first, then the front.
+            _ => if u < 0.4 {
+                let k = ease(u / 0.4);
+                (mix2(&stand, &rest, 0.6 + 0.4 * k, 0.7 + 0.3 * k), full * (1.0 - k))
+            } else {
+                (mix2(&rest, &stand, ease((u - 0.6) / 0.4), ease((u - 0.4) / 0.35)), 0.0)
+            },
+        };
+        // A stumble at speed: the body pitches nose-down over the forefeet
+        // and slides on a little, then settles level as it rolls.
+        let (pitch, slide) = match mv {
+            Move::Fall => (0.4 * (u / 0.4).min(1.0).powi(2) * (1.0 - ease((u - 0.4) / 0.6)), SLIDE * k.size * ease(u / 0.7)),
+            _ => (0.0, 0.0),
+        };
+        let nose = [stand.at[0] + fwd[0] * k.build.map_or(0.25 * k.size, |b| b.half), stand.at[1] + fwd[1] * k.build.map_or(0.25 * k.size, |b| b.half), GROUND];
+        let (pc, ps) = (pitch.cos(), pitch.sin());
+        let tip = |p: [f32; 3]| {
+            let q = [p[0] - nose[0], p[1] - nose[1], p[2] - nose[2]];
+            let along = q[0] * fwd[0] + q[1] * fwd[1];
+            let side = q[0] * left[0] + q[1] * left[1];
+            // Nose down: forward points go down, rump up.
+            let (al2, up2) = (along * pc + q[2] * ps, -along * ps + q[2] * pc);
+            [nose[0] + fwd[0] * (al2 + slide) + left[0] * side, nose[1] + fwd[1] * (al2 + slide) + left[1] * side, nose[2] + up2]
         };
         let (c, s) = (angle.cos(), angle.sin());
         let rot = |p: [f32; 3]| {
@@ -402,7 +450,17 @@ impl Reel {
             [pivot[0] + fwd[0] * along + left[0] * side2, pivot[1] + fwd[1] * along + left[1] * side2, pivot[2] + up2]
         };
         let mut f = base;
-        f.joints = f.joints.iter().map(|&p| rot(p)).collect();
+        f.joints = f.joints.iter().map(|&p| tip(rot(p))).collect();
+        f.at = [f.at[0] + fwd[0] * slide, f.at[1] + fwd[1] * slide, f.at[2]];
+        // Nothing sinks into the ground: lift so the lowest surface rests on it.
+        let radii = k.radii.clone().unwrap_or_default();
+        let low = Plan::Quadruped.bones().iter().enumerate().map(|(i, &(a, b, ..))| {
+            let (ra, rb) = radii.get(i).copied().unwrap_or((0.0, 0.0));
+            (f.joints[a][2] - ra).min(f.joints[b][2] - rb)
+        }).fold(f32::INFINITY, f32::min);
+        let lift = (GROUND - low).max(0.0);
+        for j in &mut f.joints { j[2] += lift }
+        if std::env::var("FIGDBG").is_ok() { eprintln!("{mv:?} u {u:.2} angle {angle:.2} lift {lift:.2} hips {:?} stand hips {:?} foot {:?}", f.joints[0], stand.joints[0], f.joints[12]); }
         f
     }
 
@@ -432,7 +490,7 @@ impl Reel {
 // ---------------------------------------------------------------------------
 // Drawing the reel.
 
-const LOOKS: [(Look, &str); 4] = [(Look::Current, "A  current"), (Look::Pixel, "B  pixel sprite"), (Look::Voxel, "C  voxels (5 cm)"), (Look::Flat, "D  flat cel, 8 fps")];
+pub(crate) const LOOKS: [(Look, &str); 4] = [(Look::Current, "A  current"), (Look::Pixel, "B  chunky sprite (2x2 px, 6 fps)"), (Look::Voxel, "C  10 cm voxels"), (Look::Flat, "D  silhouette")];
 
 /// Text into an RGBA image (8×8 font, scaled by `k`).
 pub(crate) fn text(img: &mut [u8], w: u32, x: u32, y: u32, s: &str, k: u32, c: [u8; 3]) {
@@ -451,11 +509,24 @@ pub(crate) fn text(img: &mut [u8], w: u32, x: u32, y: u32, s: &str, k: u32, c: [
     }
 }
 
-fn blit(dst: &mut [u8], dw: u32, src: &[u8], sw: u32, sh: u32, x: u32, y: u32) {
+pub(crate) fn blit(dst: &mut [u8], dw: u32, src: &[u8], sw: u32, sh: u32, x: u32, y: u32) {
     for r in 0..sh {
         let d = (((y + r) * dw + x) * 4) as usize;
         let s = (r * sw * 4) as usize;
         dst[d..d + (sw * 4) as usize].copy_from_slice(&src[s..s + (sw * 4) as usize]);
+    }
+}
+
+/// The light: `clear` (sun ~40° up behind the camera, lighting the faces it
+/// sees), `afternoon` (the valley clips' sun, from the far side) or `dusk`
+/// (the sun ~8° up, from the left, dim and long-shadowed).
+pub(crate) fn sky_of(name: &str) -> Sky {
+    let unit = |d: [f64; 3]| { let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt(); d.map(|v| (v / n * 65536.0) as i64) };
+    match name {
+        "clear" => Sky { sun_w_m2: 750, sun_dir: unit([-0.5, -0.45, -0.74]), sky_w_m2: 100, ..Sky::NIGHT },
+        "afternoon" => Sky::afternoon(),
+        "dusk" => Sky { sun_w_m2: 220, sun_dir: unit([0.35, -0.95, -0.15]), sky_w_m2: 25, ..Sky::NIGHT },
+        s => panic!("--sky is clear, afternoon or dusk, not {s}"),
     }
 }
 
@@ -471,6 +542,15 @@ pub(crate) fn write_png(path: &str, w: u32, h: u32, px: &[u8]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 && args[1] == "scene" {
+        let get = |k: &str, d: &str| args.iter().position(|a| a == k).map_or(d.to_string(), |i| args[i + 1].clone());
+        return scene::run(&get("--out", "."), &get("--sky", "clear"), get("--scale", "4").parse().unwrap());
+    }
+    if args.len() >= 3 && args[1] == "dbg" {
+        let r = Reel::new(&args[2], false);
+        for i in 0..80 { r.at(i as f32 * 0.3); }
+        return;
+    }
     if args.len() >= 3 && args[1] == "measure" {
         let out = args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone());
         return measure::run(&args[2], &out);
@@ -478,7 +558,8 @@ fn main() {
     assert!(args.len() >= 3 && args[1] == "reel", "usage: fv-figure-lab reel <human|child|roe|hare|fox|tit> [--out DIR] [--fps N] [--scale N] [--old] [--only A|B|C|D]");
     let name = args[2].clone();
     let (mut out, mut fps, mut scale, mut old, mut only) = (".".to_string(), 20u32, 4u32, false, None::<usize>);
-    let mut voxel = 0.5f32;
+    let mut voxel = 1.0f32;
+    let mut sky_name = "clear".to_string();
     let mut i = 3;
     while i < args.len() {
         match args[i].as_str() {
@@ -487,6 +568,7 @@ fn main() {
             "--scale" => { scale = args[i + 1].parse().unwrap(); i += 1 }
             "--old" => old = true,
             "--voxel" => { voxel = args[i + 1].parse().unwrap(); i += 1 }
+            "--sky" => { sky_name = args[i + 1].clone(); i += 1 }
             "--only" => { only = Some("ABCD".find(args[i + 1].as_str()).expect("--only A, B, C or D")); i += 1 }
             a => panic!("unknown option {a}"),
         }
@@ -496,7 +578,7 @@ fn main() {
     let reel = Reel::new(&name, old);
     let k = reel.kind.clone();
     let climbs = reel.segs.iter().any(|s| s.mv == Move::Climb);
-    let sky = Sky::afternoon();
+    let sky = sky_of(&sky_name);
     let mut sim = Sim::new(world(climbs.then(|| reel.wall_at())), sky);
     let mut viewer = Viewer::new();
     for _ in 0..10 { sim.step() }
@@ -519,7 +601,7 @@ fn main() {
     renderer.min_figure_px = 0.0;
     renderer.voxel = voxel;
     if let Some(r) = &k.radii { renderer.radii.insert(1, r.clone()); }
-    let tag = format!("figure_lab-reel-{name}{}{}", if old { "-old" } else { "" }, match only { Some(n) => format!("-{}", &"ABCD"[n..n + 1]), None => String::new() });
+    let tag = format!("figure_lab-reel-{name}{}{}{}", if old { "-old" } else { "" }, if sky_name == "clear" { String::new() } else { format!("-{sky_name}") }, match only { Some(n) => format!("-{}", &"ABCD"[n..n + 1]), None => String::new() });
     let path = format!("{out}/{tag}.mp4");
     let mut ff = Command::new("ffmpeg")
         .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-",
@@ -540,8 +622,8 @@ fn main() {
         let t = n as f32 / fps as f32;
         let (fig, label) = reel.at(t);
         let row_here = mids.contains(&n);
-        // D: poses held at 8 a second.
-        let (held_fig, _) = reel.at((t * 8.0).floor() / 8.0);
+        // B: a few key poses a second, held (6).
+        let (held_fig, _) = reel.at((t * 6.0).floor() / 6.0);
         // The camera follows in whole cells, with some slack.
         for a in 0..2 { let d = fig.at[a] - cam_at[a]; if d.abs() > 3.0 { cam_at[a] += d - 3.0 * d.signum() } }
         let lift = if k.plan == Plan::Bird { 0 } else { (fig.at[2] - GROUND).round() as i32 };
@@ -553,7 +635,7 @@ fn main() {
         text(&mut img, w, w.saturating_sub(8 + tl.len() as u32 * 16), 7, &tl, 2, [0xf0, 0xc8, 0x70]);
         for (q, &(look, lname)) in looks.iter().enumerate() {
             renderer.look = look;
-            let f = if look == Look::Flat { held_fig.clone() } else { fig.clone() };
+            let f = if look == Look::Pixel { held_fig.clone() } else { fig.clone() };
             renderer.set_living(fv_draw::Living { tick: n as u64, figures: vec![f], ..Default::default() });
             let px = renderer.render(&view, &cam);
             let px = if zoom == 1 { px } else {
