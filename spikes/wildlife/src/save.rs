@@ -373,7 +373,7 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 // founding graphs (rebuilt, shared), and each mind's compiled link cache (the mind lab drops it on
 // loading too: derived from the overlay, rebuilt on the next think).
 
-use crate::brain::{wild_species, MindBrain, Patches, Wild};
+use crate::brain::{wild_species_v, MindBrain, Patches, Wild};
 use crate::sim::Cause;
 use fv_mind_lab::long::ck::{Ck, Cx};
 use fv_mind_lab::mind::{Mind, Temperament};
@@ -382,7 +382,7 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 1;
+pub const BRAIN_FORMAT: i64 = 2;
 
 const CAUSES: [Cause; 4] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left];
 
@@ -421,6 +421,7 @@ pub fn minds_hash(brain: &MindBrain) -> u64 {
 pub fn brain_bytes(brain: &MindBrain) -> Vec<u8> {
     let mut c = Cx::writer();
     c.v(BRAIN_FORMAT);
+    let mut bounded = brain.bounded; bounded.ck(&mut c);
     let mut p = brain.patches.clone();
     p.is_some().ck(&mut c);
     if let Some(p) = p.as_mut() { patches_ck(p, &mut c); }
@@ -436,7 +437,7 @@ pub fn brain_bytes(brain: &MindBrain) -> Vec<u8> {
     for w in &brain.minds {
         let mut id = w.id; id.ck(&mut c);
         // The species is not a field of the mind: it is the species whose founding graph it has.
-        let mut sp = (0..4u8).find(|&k| std::sync::Arc::ptr_eq(&wild_species(k).species.base, &w.mind.store.base)).expect("a wild species' mind");
+        let mut sp = (0..8u8).find(|&k| std::sync::Arc::ptr_eq(&wild_species_v(k).species.base, &w.mind.store.base)).expect("a wild species' mind");
         sp.ck(&mut c);
         let mut t = w.mind.temperament; t.ck(&mut c);
         let mut who = w.mind.who; who.ck(&mut c);
@@ -472,6 +473,7 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
     let bad = |c: &Cx| -> Result<(), String> { match c.error() { Some(e) => Err(format!("brain section: {e}")), None => Ok(()) } };
     if c.v(0) != BRAIN_FORMAT { bad(&c)?; return Err("brain section: unknown format".into()); }
     let mut b = MindBrain::new();
+    b.bounded.ck(&mut c);
     let mut has = false; has.ck(&mut c);
     if has {
         let mut p = Patches::default();
@@ -506,13 +508,14 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
         let mut t = Temperament { reactivity: 0, aggression: 0 }; t.ck(&mut c);
         let mut who = 0u64; who.ck(&mut c);
         bad(&c)?;
+        if sp >= 8 { return Err("brain section: unknown species variant".into()); }
         if b.minds.last().is_some_and(|w: &Wild| w.id >= id) { return Err("brain section: minds out of id order".into()); }
         match sim.index_of(id) {
-            Some(i) if sim.animals[i].sp == sp => {}
+            Some(i) if sim.animals[i].sp == sp % 4 && (sp >= 4) == b.bounded => {}
             Some(_) => return Err(format!("brain section: mind {id} is of another species than its animal")),
             None => return Err(format!("brain section: mind {id} has no living animal")),
         }
-        let ws = wild_species(sp);
+        let ws = wild_species_v(sp);
         let mut m = Mind::new(&ws.species, t, who);
         mind_ck(&mut m, &mut c);
         let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None };

@@ -43,6 +43,7 @@ fn founders(seed: u64, size: i32) -> (Sim, MindBrain) {
     }
     s.close_books();
     let mut b = MindBrain::new();
+    b.bounded = std::env::var("WILD_BOUNDED").is_ok_and(|v| v == "1");
     b.adopt(&s);
     (s, b)
 }

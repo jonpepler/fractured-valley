@@ -25,6 +25,7 @@ fn main() {
     }
     s.close_books();
     let mut b = MindBrain::new();
+    b.bounded = args.get(5).is_some_and(|s| s == "bounded");
     b.adopt(&s);
     let mut step_s = 0f64;
     // Per species: animal-ticks, asleep, eating, moving (walk/flee/chase).

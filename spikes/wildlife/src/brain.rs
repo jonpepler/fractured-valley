@@ -107,12 +107,32 @@ fn diet_of(s: &species::Species) -> [u16; 6] {
 }
 
 /// The founding graph for wild species `sp` (built once).
-pub fn wild_species(sp: u8) -> Arc<WildSpecies> {
-    static S: OnceLock<[Arc<WildSpecies>; 4]> = OnceLock::new();
-    S.get_or_init(|| [0, 1, 2, 3].map(|k| Arc::new(build(k))))[sp as usize].clone()
+pub fn wild_species(sp: u8) -> Arc<WildSpecies> { wild_species_v(sp) }
+
+/// A founding graph by variant: 0..4 the species with unbounded place memory, 4..8 the same
+/// species with a bounded home range (`MindBrain::bounded`).
+pub fn wild_species_v(v: u8) -> Arc<WildSpecies> {
+    static S: OnceLock<[Arc<WildSpecies>; 8]> = OnceLock::new();
+    S.get_or_init(|| [0u8, 1, 2, 3, 4, 5, 6, 7].map(|k| Arc::new(build(k % 4, k >= 4))))[v as usize].clone()
 }
 
-fn build(spi: u8) -> WildSpecies {
+/// **Bounded home range (lead ruling, 22 Dec 07:49: approved for animals, provisional, behind
+/// `MindBrain::bounded`).** A mind links places only within its species' range and keeps at
+/// most `MAX_PLACES` places, forgetting the least-used (the mind lab's own rule in
+/// `Mind::learn_place`). Range radius in patches of 32 m, from home-range sizes
+/// (`allometry-and-life-history.md` §6.3; capped near 300 m): roe 300 m, hare 200 m, fox 300 m,
+/// great tit 100 m.
+pub const RANGE_PATCHES: [i32; 4] = [9, 6, 9, 3];
+pub const MAX_PLACES: usize = 24;
+/// Whether the bounded variant also caps places with fixed slots (measured: the slots' links make
+/// small minds dearer; off, the range alone bounds the links).
+const SLOTS: bool = false;
+fn near_bounded_roe(d: i32) -> i32 { (1000 - d * 1000 / RANGE_PATCHES[0]).max(0) }
+fn near_bounded_hare(d: i32) -> i32 { (1000 - d * 1000 / RANGE_PATCHES[1]).max(0) }
+fn near_bounded_fox(d: i32) -> i32 { (1000 - d * 1000 / RANGE_PATCHES[2]).max(0) }
+fn near_bounded_tit(d: i32) -> i32 { (1000 - d * 1000 / RANGE_PATCHES[3]).max(0) }
+
+fn build(spi: u8, bounded: bool) -> WildSpecies {
     let s = &ALL[spi as usize];
     let mut b = Builder::new(0x3d1d_0000 + spi as u64);
     let hunger = b.node("hunger", -200, tag::BODY, None);
@@ -183,9 +203,22 @@ fn build(spi: u8) -> WildSpecies {
         };
         kinds.push(ki);
     }
+    // Bounded: `MAX_PLACES` unlearnt place slots, each with empty feeling slots and near-links to
+    // every other slot (weights set when a place is learnt), as the mind lab's own fox founds.
+    let mut place_nodes = vec![];
+    if bounded && SLOTS {
+        let feel = [food, danger, pain, loss, comfort, rest];
+        place_nodes = (0..MAX_PLACES).map(|i| b.node(&format!("new place {}", i + 1), 0, tag::PLACE, Some(fv_mind_lab::graph::Anchor::Place { x: -999, y: -999 }))).collect();
+        for &p in &place_nodes {
+            for &c in &feel { b.both(p, c, lt::FEELS, 0, 0); }
+            for &q in &place_nodes { if q != p { b.link(p, q, lt::NEAR, 0); } }
+        }
+        b.canonical();
+    }
+    let nw: fn(i32) -> i32 = if !bounded { near_weight } else { [near_bounded_roe, near_bounded_hare, near_bounded_fox, near_bounded_tit][spi as usize] };
     let species = ml::Species {
-        base: Arc::new(Base::compile(b)), roles, kinds: Arc::new(kinds), place_nodes: vec![], spare_places: 0, unlearnt: -999,
-        near_weight: near_weight, entity_nodes: vec![], entity_kinds: vec![], expect: vec![],
+        base: Arc::new(Base::compile(b)), roles, kinds: Arc::new(kinds), spare_places: place_nodes.len(), place_nodes, unlearnt: -999,
+        near_weight: nw, entity_nodes: vec![], entity_kinds: vec![], expect: vec![],
         geo: Geometry { sight: (s.sight_cm / (TILE_CM * PATCH)).max(2), place_radius: 1, grid_w: 4096, grid_h: 4096 },
         temperament: fv_mind_lab::fox::found::temperament_links,
         feelings: vec![food, danger, pain, loss, comfort, rest],
@@ -310,6 +343,8 @@ pub struct MindBrain {
     pub nights: u64,
     /// The last reason each dead animal's mind gave (a measure, for diagnosis).
     pub obits: Vec<(u32, Cause, String)>,
+    /// Switch: minds with a bounded home range (`wild_species_v` 4..8). Off by default.
+    pub bounded: bool,
 }
 
 const GRID_CM: i32 = 6_400;
@@ -320,7 +355,7 @@ impl Default for MindBrain { fn default() -> Self { Self::new() } }
 
 impl MindBrain {
     pub fn new() -> MindBrain {
-        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![] }
+        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![], bounded: false }
     }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
@@ -330,7 +365,7 @@ impl MindBrain {
     fn add(&mut self, sim: &Sim, id: u32) {
         let Some(i) = sim.index_of(id) else { return };
         let a = &sim.animals[i];
-        let ws = wild_species(a.sp);
+        let ws = wild_species_v(a.sp + if self.bounded { 4 } else { 0 });
         let base = TEMPER[a.sp as usize];
         let r = hash(sim.seed, id as u64, 0, 0x7e3e);
         let t = Temperament {
