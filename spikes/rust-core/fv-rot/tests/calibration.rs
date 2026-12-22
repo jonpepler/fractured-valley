@@ -1,0 +1,52 @@
+//! Rot rates against the field: one-year litterbags at constant temperature
+//! and ideal moisture (decomposition note §3).
+
+use fv_core::cell::Cell;
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::world::World;
+use fv_rot::kin::DAY_MS;
+use fv_rot::*;
+
+/// k = −ln(dry mass left / start) per year, for a bag of `sub` held at `t_c`.
+fn bag(sub: u8, moisture: i64, t_c: i64, years: i64) -> f64 {
+    let mut w = World::new(4, 4, 4, 1, celsius(t_c));
+    w.set(1, 1, 1, Cell::solid_of(sub, 1000, moisture, celsius(t_c), &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    assert!(rot.adopt(&sim, [1, 1, 1]));
+    let m0 = sim.world.get(1, 1, 1).solid_mass().0 as f64;
+    rot.advance(&mut sim, years * 365 * DAY_MS + years * DAY_MS / 4);
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
+    rot.check(&sim).unwrap();
+    let m1 = sim.world.get(1, 1, 1).solid_mass().0 as f64;
+    -(m1 / m0).ln() / years as f64
+}
+
+#[test]
+fn leaf_litter_follows_zhang_2008_at_three_temperatures() {
+    for t in [5, 15, 25] {
+        let k = bag(LEAVES, 1500, t, 1);
+        let zhang = 0.0376 * t as f64 + 0.0819;
+        eprintln!("{t} °C: k {k:.3}/yr, Zhang {zhang:.3}");
+        assert!((k / zhang - 1.0).abs() < 0.25, "{t} °C: k {k:.3} vs {zhang:.3}");
+    }
+}
+
+#[test]
+fn wood_rots_slowly_and_only_when_wet() {
+    let k15 = bag(WOOD, 600, 15, 3);
+    eprintln!("wet wood at 15 °C: k {k15:.4}/yr");
+    // Harmon et al. 1986: temperate logs 0.003–0.52 yr⁻¹, most 0.01–0.1.
+    assert!((0.01..0.1).contains(&k15));
+    let dry = bag(WOOD, 150, 15, 3);
+    assert!(dry < k15 / 10.0, "dry wood (15 % moisture) barely rots: {dry:.5}");
+}
+
+#[test]
+fn frozen_litter_does_not_rot() {
+    assert!(bag(LEAVES, 1500, -10, 1) < 1e-4);
+}

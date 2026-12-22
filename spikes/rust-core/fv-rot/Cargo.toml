@@ -1,0 +1,11 @@
+[package]
+name = "fv-rot"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "Spike (WO22): decomposers, rot, spoilage and the soil's carbon and nitrogen as labels over booked engine matter"
+
+[dependencies]
+fv-core = { path = "../fv-core" }
+fv-draw = { path = "../fv-draw" }
+libm = "0.2"

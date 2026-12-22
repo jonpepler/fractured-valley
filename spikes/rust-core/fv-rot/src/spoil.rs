@@ -1,0 +1,133 @@
+//! Spoilage: the organisms that make flesh and food go off, as a count.
+//!
+//! Their mass is negligible (10⁹ cells per g is ~1 mg/g), so their count is
+//! a label, not matter: ln(cells per g) in 1/256 units, growing at a rate
+//! set by temperature (the square-root model) and water activity (the gamma
+//! concept). When they bloom, the matter itself rots (`lib.rs`: decay is
+//! gated by [`bloom`]). Guilds are generic: "bacteria on flesh", "mould on
+//! starch". No species, no pathogen: food-safety illness is WO21's
+//! abstract Food route, fed from this count (design note §6).
+//!
+//! Sources (decomposition note §2, §5):
+//! - Ratkowsky et al. 1982 (J. Bacteriol. 149:1): √μ = b(T − Tmin), so
+//!   μ(T) = μ_ref·((T − Tmin)/(T_ref − Tmin))².
+//! - Huss 1995 / Nixon 1971: fish keeping time ∝ 1/(1 + 0.1T)², i.e.
+//!   Tmin = −10 °C for psychrotrophic spoilage bacteria.
+//! - Zwietering et al. 1992 (J. Food Prot. 55:973) gamma concept: growth
+//!   scales with (a_w − a_w,min)/(1 − a_w,min).
+//! - Thresholds: flesh is spoiled at ~10⁷–10⁸ cells/g from 10³ (Nychas et
+//!   al. 2008; Gram & Huss 1996); bread shows mould at a few mm colony.
+
+use crate::kin::ONE;
+use crate::Kind;
+use crate::Stage;
+use fv_core::cell::Cell;
+use fv_core::units::*;
+
+/// ln(10) in 1/256 units.
+const LN10: i32 = 589;
+
+#[derive(Copy, Clone, Debug)]
+pub struct Guild {
+    /// Count when fresh, at spoilage, and at most (ln cells/g × 256).
+    pub start: i32,
+    pub spoiled: i32,
+    pub max: i32,
+    /// Growth rate at `t_ref`, ln-units per day × 256.
+    pub mu_ref: i64,
+    /// Cardinal temperatures, m°C: none below `t_min`, ref, none above `t_max`.
+    pub t_min: i64,
+    pub t_ref: i64,
+    pub t_max: i64,
+    /// Lowest water activity it grows at, per mille.
+    pub aw_min: i64,
+}
+
+/// Bacteria on flesh: 10³ → spoiled at 10^7.5 → 10^9.5 cells/g. μ at 0 °C
+/// set so spoilage takes 11.5 days at 0 °C (cod 9–15 d in ice, Huss Table
+/// 6.7), hence 5.9 d at 4 °C (meat 4–8 d), 1.8 d at 15 °C, 0.9 d at 25 °C.
+pub const FLESH: Guild = Guild {
+    start: 3 * LN10, spoiled: 15 * LN10 / 2, max: 19 * LN10 / 2,
+    // 4.5 decades (10.36 ln) in 11.5 days.
+    mu_ref: 10_362 * 256 / 11_500,
+    t_min: -10_000, t_ref: 0, t_max: 40_000,
+    aw_min: 910,
+};
+
+/// Mould on bread or cooked grain: 10 → visible at 10⁶ → 10⁸ (spores and
+/// hyphae per g, a progress measure). First visible mould in 5 days at
+/// 22 °C on fresh bread (a_w ≈ 0.96, so μ_ref is set for γ = 0.8; Legan
+/// 1993: 3–7 d); Tmin −2 °C (Penicillium's cardinal minimum, about −2 to
+/// +5 °C, Pitt & Hocking 2009) gives 2.8 d at 30 °C and ~16× slower at
+/// 4 °C [approx]. Moulds grow down to a_w 0.80.
+pub const FOOD: Guild = Guild {
+    start: LN10, spoiled: 6 * LN10, max: 8 * LN10,
+    mu_ref: 11_513 * 256 * 5 / (5_000 * 4),
+    t_min: -2_000, t_ref: 22_000, t_max: 40_000,
+    aw_min: 800,
+};
+
+pub fn guild(kind: Kind) -> Guild { if kind == Kind::Food { FOOD } else { FLESH } }
+
+/// Water activity from moisture (water per dry mass, per mille), a generic
+/// sorption isotherm for starchy and protein foods [approx: dry grain at
+/// 14 % ≈ 0.65, fresh bread at ~60 % of dry mass ≈ 0.96, flesh at ≥ 200 %
+/// ≈ 0.99].
+pub fn water_activity(mc_permille: i64) -> i64 {
+    let pts: [(i64, i64); 7] = [(0, 0), (100, 500), (140, 650), (200, 800), (300, 900), (600, 960), (2_000, 990)];
+    let m = mc_permille.max(0);
+    for k in 1..pts.len() {
+        let (x0, y0) = pts[k - 1];
+        let (x1, y1) = pts[k];
+        if m <= x1 { return y0 + (y1 - y0) * (m - x0) / (x1 - x0) }
+    }
+    990
+}
+
+/// The gamma factor for water, Q16.
+pub fn f_water(g: Guild, c: &Cell) -> i64 {
+    let dry = c.solid_mass().0;
+    if dry <= 0 { return 0 }
+    let aw = water_activity((c.water.0 as i128 * 1_000 / dry as i128) as i64);
+    ((aw - g.aw_min).max(0) * ONE / (1_000 - g.aw_min).max(1)).min(ONE)
+}
+
+/// The square-root temperature factor relative to `t_ref`, Q16 (can exceed 1).
+pub fn f_temp(g: Guild, t: Temperature) -> i64 {
+    let c = t.0 - 273_150; // m°C
+    if c <= g.t_min || c >= g.t_max + 5_000 { return 0 }
+    let c = c.min(g.t_max);
+    let x = (c - g.t_min) as i128;
+    let r = (g.t_ref - g.t_min).max(1) as i128;
+    (x * x * ONE as i128 / (r * r)) as i64
+}
+
+/// Grows the count over `dt` ms (with `fw` the water factor, Q16).
+pub fn grow(g: Guild, load: i32, t: Temperature, fw: i64, dt: i64, acc: &mut i128) -> i32 {
+    if load >= g.max { return g.max }
+    let rate = g.mu_ref as i128 * f_temp(g, t) as i128 * fw as i128; // ×2³² per day
+    let total = rate * dt as i128 + *acc;
+    let den = crate::kin::DAY_MS as i128 * (ONE as i128) * (ONE as i128);
+    let d = total / den;
+    *acc = total % den;
+    (load as i128 + d).min(g.max as i128) as i32
+}
+
+/// How far the bloom has gone, Q16: 0 until the count passes halfway to
+/// spoiled, 1 at the most (the matter rots as the organisms bloom).
+pub fn bloom(g: Guild, load: i32) -> i64 {
+    let from = (g.start + g.spoiled) / 2;
+    if load <= from { return 0 }
+    ((load - from) as i64 * ONE / (g.max - from).max(1) as i64).min(ONE)
+}
+
+/// A carcass's (or store's) stage from its count and the share left.
+pub fn stage(g: Guild, load: i32, left_permille: i64) -> Stage {
+    if load < g.spoiled { return Stage::Fresh }
+    match left_permille {
+        900.. => Stage::Bloat,
+        400..=899 => Stage::Active,
+        150..=399 => Stage::Advanced,
+        _ => Stage::Dry,
+    }
+}

@@ -374,6 +374,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-rot"
+version = "0.0.0"
+dependencies = [
+ "fv-core",
+ "fv-draw",
+ "libm",
+]
+
+[[package]]
 name = "fv-sandbox"
 version = "0.0.0"
 dependencies = [

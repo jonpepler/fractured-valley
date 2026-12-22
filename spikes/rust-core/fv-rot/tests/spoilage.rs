@@ -1,0 +1,91 @@
+//! Flesh and food spoil, and carcasses rot, on the literature's clocks
+//! (decomposition note §4–5).
+
+use fv_core::cell::Cell;
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
+use fv_core::units::*;
+use fv_core::world::World;
+use fv_rot::kin::DAY_MS;
+use fv_rot::*;
+
+/// A single cell of flesh or food held at `t_c`, on the slow clock.
+fn held(flesh: bool, moisture: i64, t_c: i64) -> (Sim, Rot) {
+    let mut w = World::new(4, 4, 4, 1, celsius(t_c));
+    let (fl, fo) = subs::add_local(&mut w.subs);
+    let s = if flesh { fl } else { fo };
+    w.set(1, 1, 1, Cell::solid_of(s, 1000, moisture, celsius(t_c), &w.subs));
+    let sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    assert!(rot.adopt(&sim, [1, 1, 1]));
+    (sim, rot)
+}
+
+/// Days until the store counts as spoiled (hour resolution), or None.
+fn days_to_spoil(flesh: bool, moisture: i64, t_c: i64, limit_days: i64) -> Option<f64> {
+    let (mut sim, mut rot) = held(flesh, moisture, t_c);
+    for h in 0..limit_days * 24 {
+        rot.advance(&mut sim, DAY_MS / 24);
+        if rot.rot_state([1, 1, 1]).unwrap().spoiled { return Some((h + 1) as f64 / 24.0) }
+    }
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
+    None
+}
+
+#[test]
+fn flesh_spoils_on_the_fish_and_meat_clock() {
+    // Huss 1995 (cod 9–15 d in ice); meat at 4 °C 4–8 d; ~2 d at 15 °C; ~1 d at 25 °C.
+    let bands = [(0, 9.0, 15.0), (4, 4.0, 8.0), (15, 1.4, 2.6), (25, 0.6, 1.3)];
+    for (t, lo, hi) in bands {
+        let d = days_to_spoil(true, 2_300, t, 30).expect("spoils");
+        eprintln!("flesh at {t} °C: spoiled after {d:.2} d (band {lo}–{hi})");
+        assert!((lo..=hi).contains(&d), "{t} °C: {d:.2} d");
+    }
+}
+
+#[test]
+fn bread_moulds_on_legans_clock_and_dry_grain_never_does() {
+    let bands = [(22, 3.0, 7.0), (30, 2.0, 3.5)];
+    for (t, lo, hi) in bands {
+        let d = days_to_spoil(false, 600, t, 30).expect("moulds");
+        eprintln!("bread at {t} °C: mould after {d:.2} d (band {lo}–{hi})");
+        assert!((lo..=hi).contains(&d), "{t} °C: {d:.2} d");
+    }
+    let d22 = days_to_spoil(false, 600, 22, 30).unwrap();
+    let d4 = days_to_spoil(false, 600, 4, 120).unwrap();
+    eprintln!("bread at 4 °C: mould after {d4:.1} d");
+    assert!(d4 > 3.0 * d22, "cold delays mould more than 3-fold");
+    // Grain dried to 14 % (a_w ≈ 0.65) never moulds.
+    assert_eq!(days_to_spoil(false, 140, 22, 60), None);
+}
+
+/// Dry soft tissue left (per mille) after `add` degree-days at `t_c`.
+fn carcass_left_after(t_c: i64, add: i64) -> i64 {
+    let (mut sim, mut rot) = held(true, 2_300, t_c);
+    rot.advance(&mut sim, add * DAY_MS / t_c.max(1));
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
+    rot.check(&sim).unwrap();
+    rot.rot_state([1, 1, 1]).unwrap().left_permille
+}
+
+#[test]
+fn a_carcass_rots_slowly_without_insects() {
+    for t in [10, 20, 30] {
+        let at300 = carcass_left_after(t, 300);
+        let at2000 = carcass_left_after(t, 2_000);
+        eprintln!("carcass at {t} °C: {at300} ‰ left at 300 ADD, {at2000} ‰ at 2 000 ADD");
+        // Microbes only: ≥ 50 % at 300 ADD (insect-excluded), but most soft
+        // tissue gone by ~2 000 ADD (Vass: soft tissue done by ~1 285 ADD with insects).
+        assert!(at300 >= 500, "{t} °C at 300 ADD: {at300}");
+        assert!(at2000 <= 400, "{t} °C at 2 000 ADD: {at2000}");
+    }
+    // Near freezing almost nothing happens in two weeks (< 60 ADD).
+    let (mut sim, mut rot) = held(true, 2_300, 3);
+    rot.advance(&mut sim, 14 * DAY_MS);
+    let st = rot.rot_state([1, 1, 1]).unwrap();
+    eprintln!("carcass at 3 °C after 14 d: {st:?}");
+    // "Almost no change" (< 60 ADD): under 5 % of the soft tissue gone, no active decay yet.
+    assert!(st.left_permille >= 950 && st.stage <= Stage::Bloat, "{st:?}");
+}

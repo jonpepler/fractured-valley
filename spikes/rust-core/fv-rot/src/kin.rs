@@ -1,0 +1,146 @@
+//! Kinetics: first-order decay with integer rates, and the modifiers that
+//! scale it (temperature, moisture, oxygen). All per-step arithmetic is
+//! integer; the modifier tables are built once with libm, as fv-core's own
+//! `tables` are (design note §3).
+
+use fv_core::cell::Cell;
+use fv_core::substance::*;
+use fv_core::units::*;
+use std::sync::OnceLock;
+
+/// Fixed point for modifiers: 1.0 = 2¹⁶.
+pub const ONE: i64 = 1 << 16;
+/// A Julian year in ms.
+pub const YEAR_MS: i128 = 31_557_600_000;
+/// A day in ms.
+pub const DAY_MS: i64 = 86_400_000;
+
+/// A rate per year, Q16 (1.0 / yr = 65 536).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PerYear(pub i64);
+pub const fn per_year_milli(k_milli: i64) -> PerYear { PerYear(k_milli * ONE / 1_000) }
+
+/// First-order decay of `pool` over `dt_ms` at `k` × `f` (f in Q16), with a
+/// remainder carried in `acc` so a small pool or a slow rate still decays
+/// on average at exactly its rate (no truncation stall). Never more than
+/// the pool.
+pub fn decay(pool: i64, k: PerYear, f: i64, dt_ms: i64, acc: &mut i128) -> i64 {
+    if pool <= 0 || f <= 0 || k.0 <= 0 || dt_ms <= 0 { return 0 }
+    let den: i128 = YEAR_MS * (ONE as i128) * (ONE as i128);
+    let total = pool as i128 * k.0 as i128 * f as i128 * dt_ms as i128 + *acc;
+    let flux = total / den;
+    if flux >= pool as i128 { *acc = 0; return pool }
+    *acc = total % den;
+    flux as i64
+}
+
+/// The share `k·f·dt` a step decays (Q16), to keep sub-steps small.
+pub fn step_share(k: PerYear, f: i64, dt_ms: i64) -> i64 {
+    (k.0 as i128 * f as i128 * dt_ms as i128 / (YEAR_MS * ONE as i128)) as i64
+}
+
+struct Tables {
+    /// Decomposer temperature response by whole kelvin from 200 K, Q16.
+    t_soil: Vec<i64>,
+}
+const T0: i64 = 200;
+const TN: usize = 200;
+
+fn tables() -> &'static Tables {
+    static T: OnceLock<Tables> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut t_soil = vec![0; TN];
+        for (i, v) in t_soil.iter_mut().enumerate() {
+            let c = (T0 + i as i64) as f64 - 273.15;
+            *v = (soil_temperature_response(c) * ONE as f64).round() as i64;
+        }
+        Tables { t_soil }
+    })
+}
+
+/// Decomposer activity against temperature, 1 at 25 °C: Lloyd & Taylor
+/// 1994 (Functional Ecology 8:315), exp(308.56·(1/56.02 − 1/(T − 227.13)))
+/// with T in kelvin, the standard fit to soil respiration; its apparent
+/// Q₁₀ rises in the cold (≈ 4.5 at 5–15 °C, ≈ 2.4 at 25–35 °C), as
+/// Kirschbaum 1995 found. None below −5 °C (frozen water), a plateau from
+/// 35 °C, falling to none at 55 °C (mesophiles die off; thermophilic
+/// compost phases are a labelled gap).
+pub fn soil_temperature_response(c: f64) -> f64 {
+    if c <= -5.0 { return 0.0 }
+    let lt = |c: f64| libm::exp(308.56 * (1.0 / 56.02 - 1.0 / (c + 273.15 - 227.13)));
+    let q = lt(c.min(35.0)) / lt(25.0);
+    // Fade in over the last degrees above freezing point of pore water.
+    let fade_in = ((c + 5.0) / 5.0).min(1.0);
+    let fade_out = if c <= 40.0 { 1.0 } else { ((55.0 - c) / 15.0).max(0.0) };
+    q * fade_in * fade_out
+}
+
+/// [`soil_temperature_response`] at temperature `t`, Q16.
+pub fn f_temp(t: Temperature) -> i64 {
+    let k = t.whole_kelvin() - T0;
+    if k < 0 { return 0 }
+    tables().t_soil[(k as usize).min(TN - 1)]
+}
+
+/// Decomposer activity against how wet the matter is, Q16, from the water
+/// held as a share of what the cell's pores could hold (water-filled pore
+/// space, WFPS, in per mille). Linn & Doran 1984: activity rises from
+/// nothing in dry matter to a peak around 60 % WFPS, then falls as water
+/// shuts out air (to 0.3 when saturated, the anaerobic part).
+pub fn f_wet(wfps_permille: i64) -> i64 {
+    let w = wfps_permille.clamp(0, 1_000);
+    let pts: [(i64, i64); 5] = [(0, 0), (50, 0), (550, 1_000), (650, 1_000), (1_000, 300)];
+    for k in 1..pts.len() {
+        let (x0, y0) = pts[k - 1];
+        let (x1, y1) = pts[k];
+        if w <= x1 { return (y0 + (y1 - y0) * (w - x0) / (x1 - x0).max(1)) * ONE / 1_000 }
+    }
+    300 * ONE / 1_000
+}
+
+/// Water-filled pore space of a cell, per mille.
+pub fn wfps(c: &Cell, subs: &[Substance]) -> i64 {
+    let cap = c.water_capacity(subs).0;
+    if cap <= 0 { return 0 }
+    (c.water.0 as i128 * 1_000 / cap as i128) as i64
+}
+
+/// Wood rots only when wet enough: almost no decay below about 20 % moisture
+/// on a dry-mass basis, full above about 40 % (fibre saturation is ~30 %:
+/// Carll & Highley 1999; Harmon et al. 1986). Q16.
+pub fn f_wood_moisture(c: &Cell) -> i64 {
+    let dry = c.solid_mass().0;
+    if dry <= 0 { return 0 }
+    let mc = (c.water.0 as i128 * 1_000 / dry as i128) as i64; // per mille of dry mass
+    ((mc - 200).clamp(0, 200) * ONE / 200).min(ONE)
+}
+
+/// Loose litter is mostly air, so its pores never fill: its moisture is
+/// read as water per dry mass instead. Decomposition is held back below
+/// ~30 % and runs fully from ~150 % (gravimetric; the range litterbag
+/// studies report, e.g. Prescott 2010 Biogeochemistry 101:133, and the
+/// moisture response used in litter models). Q16. [approx]
+pub fn f_litter_moisture(c: &Cell) -> i64 {
+    let dry = c.solid_mass().0;
+    if dry <= 0 { return 0 }
+    let mc = (c.water.0 as i128 * 1_000 / dry as i128) as i64;
+    ((mc - 300).clamp(0, 1_200) * ONE / 1_200).min(ONE)
+}
+
+/// Oxygen in the cell's gas against fresh air for the same gas room, Q16
+/// (Monod, half-saturation 5 % of fresh air's O₂).
+pub fn f_oxygen(c: &Cell, subs: &[Substance]) -> i64 {
+    let ml = c.gas_volume_ml(subs).max(0);
+    let fresh = FRESH_AIR[Gas::Oxygen as usize].0 * ml / CELL_VOLUME_ML;
+    if fresh <= 0 { return 0 }
+    let o2 = c.gas[Gas::Oxygen as usize].0.max(0) as i128;
+    let k = fresh as i128 / 20;
+    // o2 / (o2 + k), scaled so fresh air gives 1.
+    let num = o2 * (fresh as i128 + k) * ONE as i128;
+    let den = (o2 + k) * fresh as i128;
+    if den <= 0 { return 0 }
+    (num / den).min(ONE as i128) as i64
+}
+
+/// Product of Q16 factors.
+pub fn mul(a: i64, b: i64) -> i64 { ((a as i128 * b as i128) >> 16) as i64 }

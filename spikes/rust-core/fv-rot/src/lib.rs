@@ -1,0 +1,667 @@
+//! Spike (WO22): decomposers, rot and the soil's carbon and nitrogen.
+//!
+//! **Microbes are labels over matter the engine already books** (design
+//! note `research/microbiology-2026-12-22/design.md` in the store, §1).
+//! A cell's dry organic matter is its `solid[VOLATILE]`. This crate keeps a
+//! sparse table that partitions it into metabolic litter, structural
+//! litter, live decomposer biomass and humus, each with its nitrogen, plus
+//! mineral N (ammonium, nitrate) inside the cell's `solid[MINERAL]`.
+//! Every change of mass goes through [`book`], as an ordinary engine
+//! transfer: respiration (organic matter + O₂ → CO₂ + vapour + heat) and
+//! mineralisation (organic N → mineral N). So fv-core's books stay exact
+//! with no new store, and the table can only ever label, never make matter.
+//!
+//! Off by default: nothing in fv-core knows this crate. A run turns it on by
+//! holding a [`Rot`] and calling [`Rot::after_tick`] after each `Sim::step`
+//! (the fast clock), or [`Rot::advance`] to skip ahead (the slow clock).
+
+pub mod book;
+pub mod kin;
+pub mod spoil;
+pub mod subs;
+
+use book::{Change, Clock};
+use fv_core::cell::*;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use kin::*;
+use std::collections::BTreeMap;
+
+/// The pools of a patch, by index.
+pub const LIT_M: usize = 0;
+pub const LIT_S: usize = 1;
+pub const MIC: usize = 2;
+pub const SOM: usize = 3;
+pub const POOLS: usize = 4;
+
+/// What kind of substrate a patch is: sets its rates and what it becomes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// Leaves and grass lying as litter (fast, then slow; ends as humus).
+    Litter,
+    /// Dead wood (slow, needs to be wet).
+    Wood,
+    /// Soil: humus and the microbes in it, and its mineral N.
+    Soil,
+    /// A carcass's soft tissue (local substance `flesh`).
+    Flesh,
+    /// A food store, bread or cooked grain (local substance `food`).
+    Food,
+}
+
+/// Carbon share of the engine's organic matter (CH₁.₆O₀.₇: 12 / 24.8).
+pub const C_PERMILLE: i64 = 484;
+
+/// Parameters, with their sources (design note §3; research notes in the
+/// same folder). Rates are at 25 °C, moist, aerobic.
+#[derive(Clone, Debug)]
+pub struct Params {
+    /// Metabolic (labile) litter, at 25 °C. Fitted together with `k_lit_s`
+    /// so a one-year litterbag of leaves follows Zhang et al. 2008
+    /// (k = 0.0376·MAT + 0.0819 yr⁻¹) within 15 % at 5, 15 and 25 °C
+    /// (`cargo run --release -p fv-rot --example calibrate`; test
+    /// `calibration.rs`). Lower than CENTURY's 14.8–18.5 at optimum: here
+    /// microbial biomass, necromass and humus stay in the bag, as they do
+    /// in a real one.
+    pub k_lit_m: PerYear,
+    /// Structural (lignified) leaf litter, at 25 °C (fitted with `k_lit_m`).
+    pub k_lit_s: PerYear,
+    /// Dead wood, the structural pool of a `Wood` patch, at 25 °C: gives
+    /// k ≈ 0.01, 0.03, 0.07 yr⁻¹ at 5, 15, 25 °C for a wet 10 cm piece,
+    /// inside Harmon et al. 1986's temperate range (0.003–0.52 yr⁻¹).
+    pub k_wood: PerYear,
+    /// Soft tissue of a carcass once spoilage organisms have bloomed, at
+    /// 25 °C: microbes only, no insects (decomposition note §4: insect-
+    /// excluded carcasses keep ≥ 50 % at 300 ADD; Payne 1965, Simmons et al.
+    /// 2010). Fitted in `calibration.rs`.
+    pub k_flesh: PerYear,
+    /// A food store's matter once mould has bloomed, at 25 °C.
+    pub k_food: PerYear,
+    /// C:N of soft tissue (protein C:N ≈ 3.2; with fat ≈ 4) and of bread or
+    /// cooked grain (~2 % N: ≈ 25).
+    pub cn_flesh: i64,
+    pub cn_food: i64,
+    /// Humus (RothC HUM 0.02 yr⁻¹ at ~9 °C).
+    pub k_som: PerYear,
+    /// Microbial death (RothC BIO 0.66 yr⁻¹ at ~9 °C).
+    pub k_death: PerYear,
+    /// Microbial death on flesh and food, where a bloom of bacteria or
+    /// mould turns over in days, not a year (~0.1 day⁻¹) [approx].
+    pub k_death_bloom: PerYear,
+    /// Nitrification, NH₄ → NO₃ (DAYCENT-style, 0.1 day⁻¹).
+    pub k_nitrify: PerYear,
+    /// Carbon-use efficiency, per mille: of metabolic, structural, humus.
+    pub cue: [i64; 3],
+    /// Microbial biomass C:N (8; Cleveland & Liptzin 2007).
+    pub cn_mic: i64,
+    /// Humus C:N (10–12).
+    pub cn_som: i64,
+    /// Half-saturation of decay by microbial biomass, as a share of the
+    /// litter, per mille (`D = k·S·B/(B + K_B)`): a sterile substrate starts
+    /// slowly (colonisation lag), an established one decays at k.
+    pub mic_half: i64,
+    /// Microbes seeded on fresh litter or wood when adopted, per mille.
+    pub mic_seed: i64,
+    /// Dead microbes split: per mille to humus (the rest to metabolic litter).
+    pub death_to_som: i64,
+    /// A litter patch whose litter (metabolic + structural) falls below this
+    /// share of its organic matter, per mille, has become humus: its cell
+    /// turns into soil.
+    pub humified_below: i64,
+    /// Decay without oxygen, as a share of the aerobic rate, Q16 (~0.3:
+    /// soil note §5.2, Linn & Doran 1984's saturated end).
+    pub anaerobic: i64,
+    /// How often the fast clock steps, in ticks (1 200 = one sim-minute).
+    pub every: u64,
+    /// Largest share any pool may lose in one sub-step, Q16 (keeps explicit
+    /// steps accurate under big skips).
+    pub max_share: i64,
+}
+
+impl Default for Params {
+    fn default() -> Params {
+        Params {
+            k_lit_m: per_year_milli(4000),
+            k_lit_s: per_year_milli(2200),
+            k_wood: per_year_milli(150),
+            k_som: per_year_milli(55),
+            k_flesh: per_year_milli(20000),
+            k_food: per_year_milli(5_000),
+            cn_flesh: 4,
+            cn_food: 25,
+            k_death: per_year_milli(1_800),
+            k_death_bloom: per_year_milli(36_500),
+            k_nitrify: per_year_milli(36_500),
+            cue: [450, 300, 300],
+            cn_mic: 8,
+            cn_som: 11,
+            mic_half: 1,
+            mic_seed: 1,
+            death_to_som: 500,
+            humified_below: 150,
+            anaerobic: ONE * 3 / 10,
+            every: 1_200,
+            max_share: ONE / 5,
+        }
+    }
+}
+
+/// One active cell's labels. Holds no mass of its own: `pool` partitions
+/// the cell's `solid[VOLATILE]`, and `nh4 + no3` is part of its
+/// `solid[MINERAL]` (checked by [`Rot::check`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patch {
+    pub kind: Kind,
+    /// Dry mass per pool (µg).
+    pub pool: [i64; POOLS],
+    /// Organic N per pool (µg N), inside `pool`.
+    pub n: [i64; POOLS],
+    pub nh4: i64,
+    pub no3: i64,
+    /// Rounding carried per flow (see [`kin::decay`]).
+    acc: [i128; 6],
+    /// Rot that has happened here: dry mass gone to gas (µg), and the part
+    /// of it fermented without O₂.
+    pub respired: i64,
+    pub fermented: i64,
+    /// Organic matter when first adopted (µg): how far rot has gone.
+    pub start: i64,
+    /// Flesh and food: the spoilage organisms' count, ln(cells per g) in
+    /// 1/256 units (see [`spoil`]). Zero for litter and soil.
+    pub load: i32,
+    load_acc: i128,
+}
+
+impl Patch {
+    pub fn organic(&self) -> i64 { self.pool.iter().sum() }
+    pub fn litter(&self) -> i64 { self.pool[LIT_M] + self.pool[LIT_S] }
+}
+
+/// Litter quality per substance: lignin share of dry mass (per mille) and
+/// C:N by mass. From WO25 (note of 22 Dec 03:10; Aerts 1997, Melillo et al.
+/// 1982, Cornwell et al. 2008, Weedon et al. 2009): broadleaf litter C:N 50,
+/// lignin 18 %; grass litter C:N 45, lignin 8 %; wood C:N 350, lignin 25 %.
+pub fn quality(substance: u8) -> (i64, i64) {
+    match substance {
+        GRASS => (80, 45),
+        LEAVES => (180, 50),
+        WOOD | KINDLING => (250, 350),
+        _ => (180, 50),
+    }
+}
+
+/// N in `dry` µg of organic matter of C:N `cn` (by mass).
+pub fn n_of_dry(dry: i64, cn: i64) -> i64 { (dry as i128 * C_PERMILLE as i128 / (1_000 * cn.max(1) as i128)) as i64 }
+
+/// CENTURY's metabolic share of fresh litter, Fm = 0.85 − 0.018·(L/N) with
+/// L and N in % of dry mass, per mille, at least 0 (Parton et al. 1987).
+pub fn metabolic_share(lignin_pm: i64, cn: i64) -> i64 {
+    // L/N = lignin_pm / n_pm with n_pm = 484 / cn.
+    let l_over_n_x1000 = lignin_pm * cn.max(1) * 1_000 / C_PERMILLE;
+    (850 - 18 * l_over_n_x1000 / 1_000).clamp(0, 850)
+}
+
+/// The decomposers: a sparse table of active cells. Iterated in coordinate
+/// order, so a run is deterministic.
+#[derive(Clone, Debug, Default)]
+pub struct Rot {
+    pub params: Params,
+    pub patches: BTreeMap<[usize; 3], Patch>,
+    /// Steps refused by the books (should stay zero; counted, not hidden).
+    pub refused: u64,
+    /// Cells turned from litter into soil.
+    pub humified: u64,
+}
+
+impl Rot {
+    pub fn new() -> Rot { Rot { params: Params::default(), ..Rot::default() } }
+
+    /// Starts tracking the cell at `at` from what it holds now. Returns
+    /// whether it holds anything decomposers can live on.
+    pub fn adopt(&mut self, sim: &Sim, at: [usize; 3]) -> bool {
+        let c = *sim.world.get(at[0], at[1], at[2]);
+        let vol = c.solid[VOLATILE].0;
+        if vol <= 0 { return false }
+        let p = &self.params;
+        let table = &sim.world.subs;
+        let kind = match c.substance {
+            LEAVES | GRASS => Kind::Litter,
+            WOOD | KINDLING => Kind::Wood,
+            SOIL => Kind::Soil,
+            s if subs::is_flesh(table, s) => Kind::Flesh,
+            s if subs::is_food(table, s) => Kind::Food,
+            _ => return false,
+        };
+        let mut load = 0;
+        let mut pool = [0i64; POOLS];
+        let mut n = [0i64; POOLS];
+        let (mut nh4, mut no3) = (0, 0);
+        match kind {
+            Kind::Litter | Kind::Wood => {
+                let (lig, cn) = quality(c.substance);
+                let mic = (vol * p.mic_seed / 1_000).max(1).min(vol);
+                let rest = vol - mic;
+                let fm = if kind == Kind::Wood { 0 } else { metabolic_share(lig, cn) };
+                pool[LIT_M] = rest * fm / 1_000;
+                pool[LIT_S] = rest - pool[LIT_M];
+                pool[MIC] = mic;
+                // The fresh tissue's N, given more to the metabolic part
+                // (CENTURY: structural C:N 150, the rest metabolic).
+                let n_total = n_of_dry(vol, cn);
+                n[MIC] = (mic * C_PERMILLE / 1_000 / p.cn_mic).min(n_total);
+                let n_s = (pool[LIT_S] * C_PERMILLE / 1_000 / 150).min(n_total - n[MIC]);
+                n[LIT_S] = n_s;
+                n[LIT_M] = n_total - n[MIC] - n_s;
+            }
+            Kind::Flesh | Kind::Food => {
+                let sp = spoil::guild(kind);
+                load = sp.start;
+                let cn = if kind == Kind::Flesh { p.cn_flesh } else { p.cn_food };
+                let mic = (vol * p.mic_seed / 1_000).max(1).min(vol);
+                pool[MIC] = mic;
+                pool[LIT_M] = vol - mic;
+                n[MIC] = n_of_dry(mic, p.cn_mic).min(n_of_dry(vol, cn));
+                n[LIT_M] = n_of_dry(vol, cn) - n[MIC];
+            }
+            Kind::Soil => {
+                // Microbes ~2 % of soil organic C (Anderson & Domsch 1989).
+                pool[MIC] = vol * 20 / 1_000;
+                pool[SOM] = vol - pool[MIC];
+                n[MIC] = pool[MIC] * C_PERMILLE / 1_000 / p.cn_mic;
+                n[SOM] = pool[SOM] * C_PERMILLE / 1_000 / p.cn_som;
+                // ~5 mg NH₄-N and ~10 mg NO₃-N per kg of soil (soil note §3.3).
+                let soil_kg_milli = c.solid_mass().0 / 1_000_000; // grams
+                nh4 = (soil_kg_milli * 5).min(c.solid[MINERAL].0 / 4);
+                no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
+            }
+        }
+        self.patches.insert(at, Patch { kind, pool, n, nh4, no3, acc: [0; 6], respired: 0, fermented: 0, start: vol, load, load_acc: 0 });
+        true
+    }
+
+    /// Adopts every cell in the world that decomposers can live on.
+    pub fn adopt_all(&mut self, sim: &Sim) -> usize {
+        let w = &sim.world;
+        let mut n = 0;
+        for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+            if self.adopt(sim, [x, y, z]) { n += 1 }
+        }}}
+        n
+    }
+
+    /// Call after every `Sim::step`: steps the fast clock every
+    /// `params.every` ticks, booked locally.
+    pub fn after_tick(&mut self, sim: &mut Sim) {
+        if self.params.every == 0 || sim.world.tick % self.params.every != 0 { return }
+        let dt = self.params.every as i64 * fv_core::world::TICK.0;
+        self.step(sim, dt, Clock::Local);
+    }
+
+    /// Skips `ms` ahead on the slow clock (gases with the atmosphere at
+    /// large, cells kept at their temperatures), in sub-steps no longer than
+    /// a day and short enough that no pool loses more than `max_share`.
+    pub fn advance(&mut self, sim: &mut Sim, ms: i64) {
+        let mut left = ms;
+        while left > 0 {
+            let dt = left.min(self.max_dt(sim)).min(DAY_MS).max(1);
+            self.step(sim, dt, Clock::Climate);
+            left -= dt;
+        }
+    }
+
+    /// The longest step that keeps every rate's share under `max_share`
+    /// at the warmest a decomposer works.
+    fn max_dt(&self, _sim: &Sim) -> i64 {
+        let p = &self.params;
+        let fastest = [p.k_lit_m, p.k_nitrify, p.k_death, p.k_death_bloom, p.k_flesh, p.k_food].iter().map(|k| k.0).max().unwrap_or(1).max(1);
+        // At most 2× the 25 °C rate (35 °C plateau).
+        (p.max_share as i128 * YEAR_MS / (fastest as i128 * 2)).max(1) as i64
+    }
+
+    /// One step of `dt` ms over every patch.
+    pub fn step(&mut self, sim: &mut Sim, dt: i64, clock: Clock) {
+        let keys: Vec<[usize; 3]> = self.patches.keys().copied().collect();
+        for at in keys {
+            let mut p = self.patches.remove(&at).unwrap();
+            let keep = self.step_patch(sim, at, &mut p, dt, clock);
+            if keep { self.patches.insert(at, p); }
+        }
+    }
+
+    /// Steps one patch. Returns whether it is still worth tracking.
+    fn step_patch(&mut self, sim: &mut Sim, at: [usize; 3], p: &mut Patch, dt: i64, clock: Clock) -> bool {
+        let prm = self.params.clone();
+        let c = *sim.world.get(at[0], at[1], at[2]);
+        if c.solid[VOLATILE].0 <= 0 && p.nh4 + p.no3 <= 0 { return false }
+        reconcile(p, &c, &prm);
+        let subs = &sim.world.subs;
+
+        // Modifiers.
+        let t = if c.solid_capacity(subs).0 > 0 { c.solid_temperature(subs) } else { c.gas_temperature() };
+        let ft = f_temp(t);
+        let fw = match p.kind {
+            Kind::Wood => f_wood_moisture(&c),
+            Kind::Litter => f_litter_moisture(&c),
+            Kind::Soil => f_wet(wfps(&c, subs)),
+            Kind::Flesh | Kind::Food => spoil::f_water(spoil::guild(p.kind), &c),
+        };
+        // Flesh and food: the spoilage organisms grow first (their count is
+        // a label, not mass), and the matter rots as they bloom.
+        let mut gate = ONE;
+        if matches!(p.kind, Kind::Flesh | Kind::Food) {
+            let g = spoil::guild(p.kind);
+            p.load = spoil::grow(g, p.load, t, fw, dt, &mut p.load_acc);
+            gate = spoil::bloom(g, p.load);
+        }
+        // Oxygen: on the fast clock, the aerobic share runs at the O₂ the
+        // cell has; what lacks O₂ ferments at `anaerobic` of the rate.
+        let fo = if clock == Clock::Local { f_oxygen(&c, subs) } else { ONE };
+        let an = if clock == Clock::Local { mul(prm.anaerobic, ONE - fo) } else { 0 };
+        let env = mul(mul(ft, fw), fo + an);
+        let aer_share = if fo + an > 0 { fo * ONE / (fo + an) } else { 0 };
+        if env <= 0 { return true }
+        // Colonisation (humus in soil is always colonised).
+        let lit = p.litter().max(1);
+        // Biomass-saturated decay, D = k·S·B/(B + K_B) with K_B a share of
+        // the substrate (reverse Michaelis–Menten; decomposition note §8):
+        // a thinly colonised substrate starts slowly, an established one
+        // decays at k.
+        let kb = (lit as i128 * prm.mic_half as i128 / 1_000).max(1);
+        let sat = ((p.pool[MIC] as i128 * ONE as i128) / (p.pool[MIC] as i128 + kb)) as i64;
+        let f_lit = match p.kind {
+            Kind::Soil => env,
+            Kind::Flesh | Kind::Food => mul(env, gate),
+            _ => mul(env, sat),
+        };
+
+        let k_s = if p.kind == Kind::Wood { prm.k_wood } else { prm.k_lit_s };
+        let k_m = match p.kind { Kind::Flesh => prm.k_flesh, Kind::Food => prm.k_food, _ => prm.k_lit_m };
+        let mut acc = p.acc;
+        let mut d = [0i64; POOLS];
+        d[LIT_M] = decay(p.pool[LIT_M], k_m, f_lit, dt, &mut acc[0]);
+        d[LIT_S] = decay(p.pool[LIT_S], k_s, f_lit, dt, &mut acc[1]);
+        d[SOM] = decay(p.pool[SOM], prm.k_som, env, dt, &mut acc[2]);
+        let k_d = if matches!(p.kind, Kind::Flesh | Kind::Food) { prm.k_death_bloom } else { prm.k_death };
+        let death = decay(p.pool[MIC], k_d, env, dt, &mut acc[3]);
+
+        // N in what decays, at each pool's own C:N.
+        let n_of = |k: usize, dm: i64| if p.pool[k] > 0 { (dm as i128 * p.n[k] as i128 / p.pool[k] as i128) as i64 } else { 0 };
+        // N limitation: microbes can't build more biomass than the N in what
+        // they decay plus the mineral N here allows; the carbon they can't
+        // use is respired (overflow; CUE falls as substrate C:N rises,
+        // Manzoni & Porporato 2009). No N is ever made.
+        let avail = p.nh4 + p.no3;
+        let mut fluxes = Fluxes::new(&d, death, &prm, avail, n_of);
+        // O₂ limitation on the fast clock: never respire more than the cell's O₂ feeds.
+        let aerobic = |r: i64| mul(r, aer_share);
+        if clock == Clock::Local {
+            let can = book::respirable(c.gas[Gas::Oxygen as usize].0);
+            if aerobic(fluxes.respired) > can {
+                let r = aerobic(fluxes.respired).max(1);
+                for k in [LIT_M, LIT_S, SOM] { d[k] = (d[k] as i128 * can as i128 / r as i128) as i64 }
+                fluxes = Fluxes::new(&d, death, &prm, avail, n_of);
+                if aerobic(fluxes.respired) > can || fluxes.surplus < -avail { return true }
+            }
+        }
+        if fluxes.respired < 0 { if std::env::var("FV_ROT_DEBUG").is_ok() { eprintln!("refused: negative respiration {at:?} {:?} d={d:?}", p.kind) } self.refused += 1; return true }
+
+        let aer = aerobic(fluxes.respired);
+        let ch = Change { respired: aer, fermented: fluxes.respired - aer, mineralised: fluxes.surplus };
+        if book::edit(sim, at, ch, clock).is_none() { if std::env::var("FV_ROT_DEBUG").is_ok() { eprintln!("refused by books {at:?} {:?} {ch:?} vol={} min={}", p.kind, c.solid[VOLATILE].0, c.solid[MINERAL].0) } self.refused += 1; return true }
+        p.acc = acc;
+
+        // Labels follow the matter.
+        for k in [LIT_M, LIT_S, SOM] { p.pool[k] -= d[k]; p.n[k] -= fluxes.n[k] }
+        p.pool[MIC] += fluxes.growth - death;
+        p.n[MIC] += fluxes.n_growth - fluxes.n_death;
+        // Dead microbes: in soil and litter half become humus; in flesh and
+        // food there is no humus to form, and they rot with the rest.
+        let share = if matches!(p.kind, Kind::Flesh | Kind::Food) { 0 } else { prm.death_to_som };
+        let to_som = death * share / 1_000;
+        let n_to_som = (fluxes.n_death as i128 * share as i128 / 1_000) as i64;
+        p.pool[SOM] += to_som;
+        p.n[SOM] += n_to_som;
+        p.pool[LIT_M] += death - to_som;
+        p.n[LIT_M] += fluxes.n_death - n_to_som;
+        if fluxes.surplus >= 0 {
+            p.nh4 += fluxes.surplus;
+        } else {
+            let need = -fluxes.surplus;
+            let from_nh4 = need.min(p.nh4);
+            p.nh4 -= from_nh4;
+            p.no3 -= need - from_nh4;
+        }
+        p.respired += fluxes.respired;
+        p.fermented += fluxes.respired - aer;
+
+        // Nitrification: a label move within the mineral part.
+        let nit = decay(p.nh4, prm.k_nitrify, mul(ft, fw), dt, &mut p.acc[4]);
+        p.nh4 -= nit;
+        p.no3 += nit;
+
+        // Litter that has become humus turns into soil where it lies.
+        if p.kind == Kind::Litter {
+            let org = p.organic();
+            if org > 0 && p.litter() * 1_000 < org * prm.humified_below {
+                if book::convert(sim, at, SOIL, clock) {
+                    p.kind = Kind::Soil;
+                    p.pool[SOM] += p.pool[LIT_S];
+                    p.n[SOM] += p.n[LIT_S];
+                    p.pool[LIT_S] = 0;
+                    p.n[LIT_S] = 0;
+                    self.humified += 1;
+                }
+            }
+        }
+        true
+    }
+
+    /// Checks every patch's labels against its cell: the pools partition
+    /// the cell's organic matter exactly, mineral N fits in its mineral part,
+    /// and nothing is negative. Returns the first mismatch.
+    pub fn check(&self, sim: &Sim) -> Result<(), String> {
+        for (at, p) in &self.patches {
+            let c = sim.world.get(at[0], at[1], at[2]);
+            if p.organic() != c.solid[VOLATILE].0 {
+                return Err(format!("{at:?}: pools {} ≠ volatile {}", p.organic(), c.solid[VOLATILE].0));
+            }
+            if p.nh4 + p.no3 > c.solid[MINERAL].0 { return Err(format!("{at:?}: mineral N over the mineral part")) }
+            if p.pool.iter().chain(p.n.iter()).any(|&v| v < 0) || p.nh4 < 0 || p.no3 < 0 {
+                return Err(format!("{at:?}: a negative label {p:?}"));
+            }
+            for k in 0..POOLS { if p.n[k] > p.pool[k] { return Err(format!("{at:?}: pool {k} holds more N than mass")) } }
+        }
+        Ok(())
+    }
+
+    // ---- Interfaces for other workers (design note §5) ----
+
+    /// Plant-available mineral N in a soil cell (µg N).
+    pub fn soil_n(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| p.nh4 + p.no3) }
+
+    /// Takes up to `want` µg of mineral N out of the patch's labels (ammonium
+    /// first). The caller moves the same mass out of the cell's
+    /// `solid[MINERAL]` into its tissue in the same step (WO25), so the
+    /// books stay exact. Returns what it took.
+    pub fn soil_take_n(&mut self, at: [usize; 3], want: i64) -> i64 {
+        let Some(p) = self.patches.get_mut(&at) else { return 0 };
+        let a = want.max(0).min(p.nh4);
+        p.nh4 -= a;
+        let b = (want.max(0) - a).min(p.no3);
+        p.no3 -= b;
+        a + b
+    }
+
+    /// How busy the decomposers in a cell are, 0–255 (for mould and drawing).
+    pub fn decomposer_activity(&self, at: [usize; 3]) -> u8 {
+        let Some(p) = self.patches.get(&at) else { return 0 };
+        let org = p.organic().max(1);
+        (p.pool[MIC] as i128 * 255 * 1_000 / (org as i128 * 20)).min(255) as u8
+    }
+
+    /// What a carcass or food store looks and smells like now (WO26: what a
+    /// scavenger sees; WO21: a spoiled store).
+    pub fn rot_state(&self, at: [usize; 3]) -> Option<RotState> {
+        let p = self.patches.get(&at)?;
+        let remaining = p.organic();
+        let left_pm = if p.start > 0 { (remaining as i128 * 1_000 / p.start as i128) as i64 } else { 0 };
+        let stage = if p.kind == Kind::Flesh || p.kind == Kind::Food {
+            spoil::stage(spoil::guild(p.kind), p.load, left_pm)
+        } else { Stage::Active };
+        let g = spoil::guild(p.kind);
+        let load = if p.load <= 0 { 0 } else { ((p.load - g.start).max(0) as i64 * 255 / (g.max - g.start).max(1) as i64).min(255) as u8 };
+        Some(RotState { stage, remaining_ug: remaining, left_permille: left_pm, decomposer_load: load, spoiled: p.load >= g.spoiled })
+    }
+
+    /// A carcass or food the caller has placed (and booked) at `at` starts
+    /// rotting here (WO26 `rot_deposit`: the matter is the caller's to put
+    /// in the cell as `flesh` or `food`; this only starts the labels).
+    pub fn rot_deposit(&mut self, sim: &Sim, at: [usize; 3]) -> bool { self.adopt(sim, at) }
+
+    /// Takes up to `want` µg of a carcass's or store's organic matter for an
+    /// eater (scavenger, villager): moves it out of the cell into the
+    /// caller's hands, keeping its temperature, and returns the dry mass
+    /// taken. The caller books it into the eater in the same step, so the
+    /// books stay exact (the matter leaves the world here only through the
+    /// returned amount; see `take_matter`).
+    pub fn rot_take(&mut self, sim: &mut Sim, at: [usize; 3], want: i64) -> i64 {
+        let Some(p) = self.patches.get(&at) else { return 0 };
+        let want = want.max(0).min(p.pool[LIT_M] + p.pool[MIC]);
+        if want == 0 { return 0 }
+        let got = book::take_matter(sim, at, want);
+        if let Some(p) = self.patches.get_mut(&at) { let c = *sim.world.get(at[0], at[1], at[2]); reconcile(p, &c, &self.params) }
+        got
+    }
+
+    /// Totals over every patch, for reports.
+    pub fn sums(&self) -> Sums {
+        let mut s = Sums::default();
+        for p in self.patches.values() {
+            for k in 0..POOLS { s.pool[k] += p.pool[k] as i128; s.n[k] += p.n[k] as i128 }
+            s.nh4 += p.nh4 as i128;
+            s.no3 += p.no3 as i128;
+            s.respired += p.respired as i128;
+        }
+        s
+    }
+}
+
+/// A carcass's stage (Payne 1965; Anderson & VanLaerhoven 1996), or a food
+/// store's: Fresh, then Bloat (spoiled, little mass lost), Active, Advanced,
+/// Dry.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage { Fresh, Bloat, Active, Advanced, Dry }
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RotState {
+    pub stage: Stage,
+    pub remaining_ug: i64,
+    /// Organic matter left, per mille of what was there at the start.
+    pub left_permille: i64,
+    /// Spoilage organisms, 0 (fresh) … 255 (as many as there will be).
+    pub decomposer_load: u8,
+    /// Past the spoilage threshold (off-odours, slime, visible mould).
+    pub spoiled: bool,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sums { pub pool: [i128; POOLS], pub n: [i128; POOLS], pub nh4: i128, pub no3: i128, pub respired: i128 }
+
+/// What a step's decay does, worked out once so a throttle can redo it.
+struct Fluxes {
+    /// N leaving each pool with its decayed mass.
+    n: [i64; POOLS],
+    /// Dry mass the microbes gain, and its N.
+    growth: i64,
+    n_growth: i64,
+    /// N in microbes that died.
+    n_death: i64,
+    /// N released to (positive) or taken from (negative) the mineral pools.
+    surplus: i64,
+    /// Organic matter respired (µg).
+    respired: i64,
+}
+
+impl Fluxes {
+    fn new(d: &[i64; POOLS], death: i64, prm: &Params, avail: i64, n_of: impl Fn(usize, i64) -> i64) -> Fluxes {
+        let mut n = [0i64; POOLS];
+        for k in [LIT_M, LIT_S, SOM] { n[k] = n_of(k, d[k]) }
+        let n_in = n[LIT_M] + n[LIT_S] + n[SOM];
+        let decayed = d[LIT_M] + d[LIT_S] + d[SOM];
+        // Growth at the carbon-use efficiencies, capped by the N there is
+        // (microbes are built at their own C:N).
+        let by_cue = (d[LIT_M] * prm.cue[0] + d[LIT_S] * prm.cue[1] + d[SOM] * prm.cue[2]) / 1_000;
+        let cn = prm.cn_mic.max(1);
+        let n_cap = n_in + avail.max(0);
+        let by_n = (n_cap as i128 * cn as i128 * 1_000 / C_PERMILLE as i128) as i64;
+        let growth = by_cue.min(by_n).min(decayed).max(0);
+        let n_growth = (growth as i128 * C_PERMILLE as i128 / (1_000 * cn as i128)) as i64;
+        let n_growth = n_growth.min(n_cap);
+        let n_death = n_of(MIC, death);
+        let surplus = n_in - n_growth;
+        let respired = decayed - growth - surplus;
+        Fluxes { n, growth, n_growth, n_death, surplus, respired }
+    }
+}
+
+/// Brings the labels back in line with the cell when something else
+/// changed its organic matter (fire, a plant growing, a scavenger): the
+/// difference is shared over the pools in proportion, the last taking the
+/// remainder; new matter of the cell's own kind joins the litter.
+fn reconcile(p: &mut Patch, c: &Cell, prm: &Params) {
+    clamp_mineral_n(p, c);
+    let vol = c.solid[VOLATILE].0;
+    let org = p.organic();
+    if vol == org { return }
+    if vol > org {
+        let add = vol - org;
+        match p.kind {
+            Kind::Soil => p.pool[SOM] += add,
+            _ => {
+                let (lig, cn) = quality(c.substance);
+                let fm = if p.kind == Kind::Wood { 0 } else { metabolic_share(lig, cn) };
+                let m = add * fm / 1_000;
+                p.pool[LIT_M] += m;
+                p.pool[LIT_S] += add - m;
+                let n_add = n_of_dry(add, cn).min(m);
+                p.n[LIT_M] += n_add;
+            }
+        }
+        let _ = prm;
+        return;
+    }
+    // Less matter than labelled: take it from every pool in proportion.
+    let take = org - vol;
+    let mut taken = 0i64;
+    for k in 0..POOLS {
+        let t = if k == POOLS - 1 { take - taken } else { (take as i128 * p.pool[k] as i128 / org.max(1) as i128) as i64 };
+        let t = t.min(p.pool[k]);
+        let nt = if p.pool[k] > 0 { (p.n[k] as i128 * t as i128 / p.pool[k] as i128) as i64 } else { 0 };
+        p.pool[k] -= t;
+        p.n[k] -= nt;
+        taken += t;
+    }
+    // Any remainder left by a pool that ran dry comes from the largest.
+    let mut short = take - taken;
+    while short > 0 {
+        let k = (0..POOLS).max_by_key(|&k| p.pool[k]).unwrap();
+        let t = short.min(p.pool[k]);
+        if t == 0 { break }
+        p.pool[k] -= t;
+        short -= t;
+        if p.n[k] > p.pool[k] { p.n[k] = p.pool[k] }
+    }
+}
+
+/// Mineral N can't exceed the cell's mineral part (a plant or a scavenger
+/// may take mineral matter without telling us): the excess label goes,
+/// nitrate first.
+fn clamp_mineral_n(p: &mut Patch, c: &Cell) {
+    let min = c.solid[MINERAL].0;
+    if p.nh4 + p.no3 > min {
+        let over = p.nh4 + p.no3 - min;
+        let a = over.min(p.no3);
+        p.no3 -= a;
+        p.nh4 -= over - a;
+    }
+}
