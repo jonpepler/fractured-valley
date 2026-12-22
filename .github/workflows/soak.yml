@@ -7,6 +7,8 @@
 #   4-minute soak on the short profile.
 # - Nightly: a 45-minute soak on the full profile, continuing from the seed
 #   the last nightly reached (cached), with its repros uploaded.
+# - Both: the same scenarios natively and as wasm32 under Node, hash for
+#   hash after every action (12 seeds on push, 60 nightly).
 name: soak
 
 on:
@@ -19,7 +21,7 @@ on:
     - cron: '23 2 * * *'
   push:
     branches: [main]
-    paths: ['spikes/rust-core/fv-soak/**', '.github/workflows/soak.yml']
+    paths: ['spikes/rust-core/fv-soak/**', 'ci/soak/**', '.github/workflows/soak.yml']
 
 env:
   CARGO_TERM_COLOR: always
@@ -70,3 +72,30 @@ jobs:
           name: soak-${{ github.run_id }}
           path: soak-out
           if-no-files-found: ignore
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+      - name: wasm-bindgen-cli (must match the crate's pinned 0.2.130)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: native and wasm32 hashes, scenario by scenario
+        working-directory: spikes/rust-core
+        run: |
+          set -eu
+          n=$([ "${{ github.event_name }}" = push ] && echo 12 || echo 60)
+          cargo build --release -p fv-soak --lib --no-default-features --target wasm32-unknown-unknown
+          wasm-bindgen --target nodejs --out-dir target/pkg-soak target/wasm32-unknown-unknown/release/fv_soak.wasm
+          cargo run --release -p fv-soak -- seed-hashes 0 "$n" short > native.tsv
+          node ../../ci/soak/wasm-hashes.mjs target/pkg-soak 0 "$n" short > wasm.tsv
+          diff native.tsv wasm.tsv
+          echo "native and wasm32 agree on $(wc -l < native.tsv) scenarios"

@@ -577,3 +577,28 @@ pub fn test_source(name: &str, sc: &Scenario, f: &Failure, commit: &str) -> Stri
         text = sc.to_text(),
     )
 }
+
+// ---------------------------------------------------------------- builds compared
+
+/// One line per seed: the seed, then the hash after every action (comma
+/// separated), or the failure's kind. Checks run after each action only
+/// (no per-tick checks, no floats), on one thread, so native and wasm32
+/// can be compared line for line.
+pub fn seed_hashes(from: u64, to: u64, short: bool) -> String {
+    let prof = if short { Profile::SHORT } else { Profile::SOAK };
+    let fast = Opts { every_tick: false, floats: false, threads: 1 };
+    let mut out = String::new();
+    for seed in from..to {
+        let sc = generate(seed, prof);
+        match run(&sc, &fast) {
+            Ok(o) => writeln!(out, "{seed}\t{}", o.hashes.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(",")),
+            Err(f) => writeln!(out, "{seed}\tFAIL {} at action {} tick {}", f.kind, f.action as i64, f.tick),
+        }.unwrap();
+    }
+    out
+}
+
+/// [`seed_hashes`] from JavaScript (the wasm32 build, under Node).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn wasm_seed_hashes(from: u32, to: u32, short: bool) -> String { seed_hashes(from as u64, to as u64, short) }

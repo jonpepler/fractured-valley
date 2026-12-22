@@ -9,6 +9,7 @@
 //!       bug is open; logged in the profile).
 //!   fv-soak run FILE        Play one scenario file; exit 1 if it fails.
 //!   fv-soak hashes FILE     The hash after each action (native vs wasm32).
+//!   fv-soak seed-hashes A B [short]  Per-seed hash lists (ci/soak/wasm-hashes.mjs compares wasm32).
 //!   fv-soak shrink FILE     Shrink a failing scenario file; print the result.
 //!   fv-soak gen SEED [short|soak]  Print the scenario a seed makes.
 
@@ -47,6 +48,10 @@ fn main() {
                 Ok(o) => println!("ok: {} actions, {} ticks, final hash {:016x}, {:.1} s", sc.actions.len(), o.ticks, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64()),
                 Err(f) => { println!("FAIL {f:#?}"); std::process::exit(1) }
             }
+        }
+        "seed-hashes" => {
+            let n = |i: usize| args.get(i).and_then(|s| s.parse().ok()).expect("fv-soak seed-hashes FROM TO [short]");
+            print!("{}", seed_hashes(n(2), n(3), args.get(4).map(String::as_str) == Some("short")));
         }
         "hashes" => {
             // The hash after every action, one per line (no checks: for

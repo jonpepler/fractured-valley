@@ -405,6 +405,7 @@ dependencies = [
  "fv-core",
  "fv-draw",
  "fv-wasm",
+ "wasm-bindgen",
 ]
 
 [[package]]
