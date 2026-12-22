@@ -160,6 +160,33 @@ pub const TIT: Species = Species {
 /// suckle them, then the parents bring food (red fox:
 /// cubs stay below ground about 3–4 weeks, are fed solids from about 4 weeks and provisioned to
 /// about 3–4 months [U: Macdonald 1987; Harris & Baker 2001]).
+/// **Intake by food density (a Holling type II functional response; behind
+/// `Switches::patch_foraging`).** A bite takes `bite_mg × D / (D + D½)` of a food, D its
+/// amount on the tile: on sparse food an animal spends longer finding each mouthful, so intake per
+/// tick falls as a patch is grazed down. This is what makes leaving a patch pay (Charnov 1976's
+/// marginal value theorem needs a falling rate; with a constant bite until the tile is bare, the
+/// best a forager can do is stay put). Half-saturation density D½ per species and patch food
+/// (GRASS, BROWSE, SEED, VOLES, INSECTS), in mg per 8 m tile [U, fitted: chosen so that winter
+/// feeding time on the valley's January food falls within the published activity budgets (roe
+/// feeding 40–50 % of the day; a hare's night of feeding; a fox mousing most of its active night;
+/// a great tit foraging most of the winter daylight). Shape after Spalinger & Hobbs 1992 [S]
+/// (browsers' and grazers' intake saturates with plant density) and vole-hunting predators'
+/// type II responses (Holling 1959 [S])].
+pub const HALF_MG: [[i64; 5]; 4] = [
+    [40 * TILE_M2 * MG, 10 * TILE_M2 * MG, 10 * TILE_M2 * MG, 0, 0],  // roe
+    [20 * TILE_M2 * MG, 10 * TILE_M2 * MG, 10 * TILE_M2 * MG, 0, 0],  // hare
+    [0, 0, 0, 6_400, 3_200],                                          // fox: voles ~0.1 g/m², insects
+    [0, 0, 10 * TILE_M2 * MG, 0, 1_280],                              // great tit: mast, caterpillars
+];
+/// The functional response's share (per mille) of a full bite at `d` mg of patch food `fk`.
+#[inline]
+pub fn intake_pm(sp: u8, fk: usize, d: i64) -> i64 {
+    let h = HALF_MG[sp as usize][fk];
+    if h <= 0 { return 1000; }
+    let d = d.max(0);
+    d * 1000 / (d + h)
+}
+
 pub fn dens(s: &Species) -> bool { s.plan == Plan::Quadruped && s.diet.prey.iter().any(|&p| p > 0) }
 
 /// Species by index: the order `Diet::prey` uses.

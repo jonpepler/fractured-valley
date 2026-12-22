@@ -89,6 +89,82 @@ pub fn gud_mg(sp: &species::Species) -> i64 { sp.bite_mg * 40 }
 /// a tenth of one), so a forager works through tiles and leaves one below a quarter bite.
 pub fn gud_kind(sp: &species::Species, fk: usize) -> i64 { if fk >= 3 { sp.bite_mg / 4 } else { gud_mg(sp) } }
 
+/// **Patch leaving by the marginal value theorem (Charnov 1976; Brown 1988), with
+/// `Switches::patch_foraging`.** What a food patch is worth to a forager is the rate it would eat
+/// there: its diet weight × the functional response (`species::HALF_MG`) at the food on the
+/// patch's best tile, as seen. Each animal remembers the rate it has actually been getting while
+/// foraging, the ticks spent walking between patches counted at nothing (`Wild::rate_avg`): the
+/// habitat's average as it has lived it. A patch in sight is "available" only while it is worth at
+/// least `LEAVE_PM` of that average (a patch further off discounted by the walk to it) and above
+/// the giving-up density, so the meal on a patch grazed down below the average ends (the cheap
+/// sense checks it every tick), and the mind's own "eat what is in reach", "go to what I see" or
+/// its remembered places take the animal on. A poor habitat lowers the average, so the animal
+/// settles for less there. Only its own experience and what is in sight are used (22.11).
+/// The time a forager expects to feed at a patch it goes to (ticks), for the walk's discount [U: a
+/// feeding bout of about an hour; roe and hares feed in bouts of 1–2 h].
+pub const STAY_TICKS: i64 = 240;
+/// A patch reads as worth eating at while worth at least this share (per mille) of the remembered
+/// average (MVT: leave when the rate here falls below the habitat's average) [U: 1000, the
+/// theorem's own rule].
+pub const LEAVE_PM: i64 = 1000;
+/// A forager stays on the tile underfoot while it feeds at least this share (per mille) of the
+/// patch's best tile [U].
+pub const TILE_STAY_PM: i64 = 800;
+/// Feeding grounds remembered per animal [U].
+pub const FED_MAX: usize = 6;
+
+/// **Searching when nothing in sight is worth eating (`Switches::patch_foraging`; 22.11).** A
+/// hungry animal in its waking hours whose mind settles on staying put while no food in sight is
+/// worth its remembered average goes looking, from what it knows only: to the feeding ground it
+/// remembers best (`Wild::fed`, by the rate it got there, net of the walk) that is out of sight, or,
+/// with none, quarters new ground: a walk on a bearing of its own (seeded) to twice its sight away.
+/// A fox mousing works its known vole ground at dusk and night and ranges between patches of it
+/// (Macdonald 1987 [S]; red foxes travel some 5–10 km a night, Doncaster & Macdonald 1997 [S]).
+/// The mind still decides everything else: anything it chooses other than staying ends the search.
+fn quest_target(sim: &Sim, p: &Patches, a: &crate::body::Animal, w: &Wild) -> (i32, i32) {
+    let sp = a.species();
+    let pc = PATCH * TILE_CM;
+    let (pcx, pcy) = (a.x / pc, a.y / pc);
+    let r = (sp.sight_cm / pc).max(1);
+    let walk = sp.walk_cm.max(1) as i64;
+    let bar = w.rate_avg * LEAVE_PM / 1000;
+    let mut best: Option<(i64, u32)> = None;
+    for &(pi, rate) in &w.fed {
+        let (px, py) = (pi as i32 % p.pw, pi as i32 / p.pw);
+        let d = (px - pcx).abs().max((py - pcy).abs());
+        if d <= r || (rate as i64) < bar { continue; }
+        let net = rate as i64 * STAY_TICKS / (STAY_TICKS + d as i64 * pc as i64 / walk);
+        if best.is_none_or(|b| (net, std::cmp::Reverse(pi)) > (b.0, std::cmp::Reverse(b.1))) { best = Some((net, pi)); }
+    }
+    if let Some((_, pi)) = best { return ((pi as i32 % p.pw) * pc + pc / 2, (pi as i32 / p.pw) * pc + pc / 2); }
+    const DIRS: [(i32, i32); 8] = [(1000, 0), (707, 707), (0, 1000), (-707, 707), (-1000, 0), (-707, -707), (0, -1000), (707, -707)];
+    let (dx, dy) = DIRS[(hash(sim.seed, a.id as u64, sim.tick as u64, 0x9e57) % 8) as usize];
+    let reach = 2 * sp.sight_cm;
+    ((a.x + dx * reach / 1000).clamp(0, sim.valley.width_cm() - 1), (a.y + dy * reach / 1000).clamp(0, sim.valley.height_cm() - 1))
+}
+
+/// Remember feeding at patch `pi` at rate `x` (`Wild::fed`): a running value per patch, the
+/// least worth forgotten when full.
+fn note_fed(w: &mut Wild, pi: u32, x: i64) {
+    let x = x.clamp(0, i32::MAX as i64) as i32;
+    if let Some(e) = w.fed.iter_mut().find(|e| e.0 == pi) { e.1 = ((e.1 as i64 * 7 + x as i64) / 8) as i32; return; }
+    if w.fed.len() < FED_MAX { w.fed.push((pi, x)); return; }
+    let (j, low) = w.fed.iter().enumerate().min_by_key(|(j, e)| (e.1, *j)).map(|(j, e)| (j, e.1)).unwrap();
+    if x > low { w.fed[j] = (pi, x); }
+}
+
+/// What patch `pi` is worth to this species now (its best food), as seen.
+fn patch_worth(sim: &Sim, p: &Patches, sp: u8, pi: usize) -> i64 {
+    let diet = diet_of(&ALL[sp as usize]);
+    (0..5).filter(|&fk| diet[fk] != 0).map(|fk| { let (ti, mg) = p.best[pi][fk]; if mg <= 0 { 0 } else { worth_fr(sp, fk, live_of(&sim.valley.tiles[ti as usize], fk), diet[fk] as i64) } }).max().unwrap_or(0)
+}
+
+/// The span of the running mean of the rate (foraging and travelling ticks) [U: two hours].
+pub const AVG_TICKS: i64 = 480;
+/// Worth of patch food `fk` at `d` mg on a tile, by intake rate: diet weight × functional response.
+#[inline]
+fn worth_fr(sp: u8, fk: usize, d: i64, diet: i64) -> i64 { diet * species::intake_pm(sp, fk, d) }
+
 /// Node ids of a wild species' founding graph.
 #[derive(Clone, Copy, Debug)]
 pub struct Ids {
@@ -317,6 +393,8 @@ struct Bounds {
     wub: Vec<[i64; 4]>,
     /// Per species: the greatest `wub` over the valley.
     gmax: [i64; 4],
+    /// Whether the bounds are of worth by intake rate (`Switches::patch_foraging`).
+    fr: bool,
 }
 
 /// Diet weights of the five patch foods (GRASS..INSECTS) by species.
@@ -334,7 +412,7 @@ impl Bounds {
         }
         let mut w = [-1i64; 4];
         for (s, d) in diets5().iter().enumerate() {
-            for fk in 0..5 { if d[fk] != 0 && ub[fk] >= 0 { w[s] = w[s].max(ub[fk] * d[fk]); } }
+            for fk in 0..5 { if d[fk] != 0 && ub[fk] >= 0 { w[s] = w[s].max(if self.fr { worth_fr(s as u8, fk, ub[fk], d[fk]) } else { ub[fk] * d[fk] }); } }
             self.gmax[s] = self.gmax[s].max(w[s]);
         }
         self.ub[i] = ub; self.wub[i] = w;
@@ -342,6 +420,7 @@ impl Bounds {
     fn rebuild(&mut self, p: &Patches, sim: &Sim, day: u32) {
         let n = p.best.len();
         self.day = day;
+        self.fr = sim.sw.patch_foraging;
         self.ub.clear(); self.ub.resize(n, [-1; 5]);
         self.wub.clear(); self.wub.resize(n, [-1; 4]);
         self.gmax = [-1; 4];
@@ -366,6 +445,16 @@ pub struct Wild {
     pub sated: bool,
     /// The tick its body lay down to sleep, while asleep (for the night's consolidation).
     pub slept_from: Option<u32>,
+    /// The intake rate it remembers getting while foraging, travel between patches included
+    /// (worth per tick, `worth_fr`; a running mean over `AVG_TICKS`): the marginal value theorem's
+    /// habitat average, from its own experience (`Switches::patch_foraging`; 0 otherwise).
+    pub rate_avg: i64,
+    /// Feeding grounds it remembers (`Switches::patch_foraging`): up to `FED_MAX` patches where it
+    /// has fed, each with the rate it last got or saw there (patch index, worth per tick).
+    pub fed: Vec<(u32, i32)>,
+    /// A search under way (`Switches::patch_foraging`): the point (cm) it is walking to, to a
+    /// remembered feeding ground or quartering new ground, because nothing in sight is worth eating.
+    pub quest: Option<(i32, i32)>,
     // (A field added here must also go in the `BRN1` save section, `save::brain_bytes` and
     // `read_brain`, or a resumed run diverges from one that never stopped.)
 }
@@ -403,6 +492,8 @@ pub struct MindBrain {
     pub bounded: bool,
     /// Bounds for pruning the full sense's patch scan (perf; never saved, rebuilt when missing).
     bounds: Bounds,
+    /// (A measure, for diagnosis.) Whether the last full sense held food worth eating (available).
+    pub food_seen: bool,
     /// The felt hours `sense` worked out for the animal deciding now (used again by `decide`).
     felt_h: i64,
 }
@@ -415,7 +506,7 @@ impl Default for MindBrain { fn default() -> Self { Self::new() } }
 
 impl MindBrain {
     pub fn new() -> MindBrain {
-        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![], bounded: false, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0 }
+        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![], bounded: false, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false }
     }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
@@ -444,7 +535,7 @@ impl MindBrain {
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);
-        self.minds.insert(pos, Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None });
+        self.minds.insert(pos, Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, rate_avg: 0, fed: vec![], quest: None });
     }
 
     fn grid_dims(sim: &Sim) -> (i32, i32) { (sim.valley.width_cm() / GRID_CM + 1, sim.valley.height_cm() / GRID_CM + 1) }
@@ -475,7 +566,7 @@ impl MindBrain {
         let p = self.patches.as_ref().unwrap();
         let day = (sim.tick - crate::sim::EPOCH) / DAY;
         let b = &mut self.bounds;
-        if b.day != day || b.ub.len() != p.best.len() { b.rebuild(p, sim, day); }
+        if b.day != day || b.ub.len() != p.best.len() || b.fr != sim.sw.patch_foraging { b.rebuild(p, sim, day); }
         else { let n = p.best.len(); for j in 0..fresh.1 { b.set(p, sim, (fresh.0 + j) % n, true); } }
     }
 
@@ -562,7 +653,7 @@ impl MindBrain {
         if let (Some(Action::Eat { entity }), Some(mut e)) = (w.mind.cont, w.eating) {
             if e.id == entity {
                 let fear = 1000 + self.fear(k);
-                e.available = if e.id >= CARCASS_BASE {
+                e.available = if dark_for(sim, a) { false } else if e.id >= CARCASS_BASE {
                     sim.valley.carcasses.iter().find(|c| c.id == e.id - CARCASS_BASE).is_some_and(|c| c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > gud_mg(sp))
                 } else {
                     // As the full sense judges it: the patch's best tile (cached) and what is on it.
@@ -570,7 +661,10 @@ impl MindBrain {
                     let (pi, fk) = (((e.id - PATCH_BASE) / 8) as usize, ((e.id - PATCH_BASE) % 8) as usize);
                     let (ti, mg) = p.best[pi][fk];
                     let t = &sim.valley.tiles[ti as usize];
-                    mg > 0 && [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk] > gud_kind(sp, fk) * fear / 1000
+                    let live = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk];
+                    // (With patch foraging: and still worth the remembered average, `quit_by_mvt`.)
+                    mg > 0 && live > gud_kind(sp, fk) * fear / 1000
+                        && (!sim.sw.patch_foraging || worth_fr(a.sp, fk, live, diet_of(sp)[fk] as i64) >= w.rate_avg * LEAVE_PM / 1000)
                 };
                 seen.push(e);
             }
@@ -609,6 +703,7 @@ impl MindBrain {
         let b = &self.bounds;
         let spi = a.sp as usize;
         let gmax = b.gmax[spi];
+        let fr = sim.sw.patch_foraging;
         let consider = |top: &mut [(i64, Seen); 4], n_top: &mut usize, px: i32, py: i32, dpx: i32| {
             let pi = (py * p.pw + px) as usize;
             let here = dpx == 0;
@@ -621,7 +716,14 @@ impl MindBrain {
                 if mg <= 0 { continue; }
                 // Live amount on the best tile (the cache may be stale by up to a day).
                 let live = live_of(&tiles[ti as usize], fk);
-                let score = if here { i64::MAX - fk as i64 } else { div_small(live * diet[fk] as i64, 1 + dpx) };
+                // (With intake by density: worth by intake rate, and the foods underfoot best first,
+                // so the meal in reach is the best one, not the first food kind.)
+                let score = match (here, fr) {
+                    (true, false) => i64::MAX - fk as i64,
+                    (true, true) => i64::MAX / 2 + worth_fr(a.sp, fk, live, diet[fk] as i64),
+                    (false, false) => div_small(live * diet[fk] as i64, 1 + dpx),
+                    (false, true) => div_small(worth_fr(a.sp, fk, live, diet[fk] as i64), 1 + dpx),
+                };
                 let id = PATCH_BASE + (pi as u32) * 8 + fk as u32;
                 // Best first: score down, then id up.
                 if *n_top == 4 && !(score > top[3].0 || (score == top[3].0 && id < top[3].1.id)) { continue; }
@@ -633,12 +735,13 @@ impl MindBrain {
                 *n_top = (*n_top + 1).min(4);
             }
         };
-        consider(&mut top, &mut n_top, pcx, pcy, 0);
+        let dark = dark_for(sim, a);
+        if !dark { consider(&mut top, &mut n_top, pcx, pcy, 0); }
         let hi = (pcy * p.pw + pcx) as usize;
         if p.water[hi] {
             seen.push(Seen { id: PATCH_BASE + (hi as u32) * 8 + 7, kind: kind::WATER, x: pcx, y: pcy, approaching: false, available: false });
         }
-        for d in 1..=r {
+        for d in 1..=if dark { 0 } else { r } {
             if n_top == 4 && gmax < top[3].0.saturating_mul(1 + d as i64) { break; }
             let (x0, x1, y0, y1) = (pcx - d, pcx + d, pcy - d, pcy + d);
             let (cx0, cx1) = (x0.max(0), x1.min(p.pw - 1));
@@ -648,6 +751,7 @@ impl MindBrain {
             if x0 >= 0 { for py in cy0..=cy1 { consider(&mut top, &mut n_top, x0, py, d); } }
             if x1 < p.pw { for py in cy0..=cy1 { consider(&mut top, &mut n_top, x1, py, d); } }
         }
+        if fr { quit_by_mvt(sim, p, a, self.minds[k].rate_avg, &mut top[..n_top], pcx, pcy); }
         for (_, s) in &top[..n_top] { seen.push(*s); }
         // Cover: the nearest patch with cover ≥ 600 in sight (by distance, then patch index); with
         // none within `r`, the nearest within `LANDMARK_CM`, a wood or thicket standing out far
@@ -688,6 +792,43 @@ impl MindBrain {
         let m = &self.minds[k].mind;
         m.mods.stress.clamp(0, 1000) as i64
     }
+}
+
+/// Patch leaving (`LEAVE_PM`): keep "available" only on the food patches in sight worth at least
+/// `LEAVE_PM` of the remembered average rate `avg`, net of the walk to them.
+fn quit_by_mvt(sim: &Sim, p: &Patches, a: &crate::body::Animal, avg: i64, top: &mut [(i64, Seen)], pcx: i32, pcy: i32) {
+    let sp = a.species();
+    let diet = diet_of(sp);
+    let p_cm = (PATCH * TILE_CM) as i64;
+    let walk = sp.walk_cm.max(1) as i64;
+    let bar = avg * LEAVE_PM / 1000;
+    for (_, e) in top.iter_mut() {
+        if !e.available { continue; }
+        let fk = (e.kind - kind::GRASS) as usize;
+        // (What the full sense saw: the patch's cached best tile for this food, read live.)
+        let (ti, _) = p.best[((e.id - PATCH_BASE) / 8) as usize][fk];
+        let live = live_of(&sim.valley.tiles[ti as usize], fk);
+        let d = (e.x - pcx).abs().max((e.y - pcy).abs());
+        // (In reach, the patch underfoot or next to it: no walk.)
+        let walk_t = if d <= 1 { 0 } else { (d as i64 - 1) * p_cm / walk };
+        let net = worth_fr(a.sp, fk, live, diet[fk] as i64) * STAY_TICKS / (STAY_TICKS + walk_t);
+        if net < bar { e.available = false; }
+    }
+}
+
+/// The rate (worth per tick, `worth_fr`) the body is feeding at this tick, by its intent: patch
+/// food at its own tile, nothing while it walks (between patches); `None` for anything else
+/// (resting, sleeping, fleeing, a hunt or a carcass), which doesn't count towards the average.
+fn felt_rate(sim: &Sim, a: &crate::body::Animal, hungry: bool) -> Option<i64> {
+    let t = sim.valley.tile_at(a.x, a.y);
+    let (fk, d) = match a.intent {
+        Intent::Forage { food: Food::Tissue(k), .. } => ([0usize, 1, 1, 1, 2][k as usize], t.veg[k as usize]),
+        Intent::Forage { food: Food::Voles, .. } => (3, t.voles),
+        Intent::Forage { food: Food::Insects, .. } => (4, t.insects),
+        Intent::Walk { .. } if hungry => return Some(0),
+        _ => return None,
+    };
+    Some(worth_fr(a.sp, fk, d, diet_of(a.species())[fk] as i64))
 }
 
 /// `dist(..) / TILE_CM` without the square root: the largest k with (k · TILE_CM)² ≤ d².
@@ -764,6 +905,15 @@ pub fn day_drowsy(doy: u32, tick_of_day: i64) -> i32 {
     (900 - light * 8 / 10) as i32
 }
 
+/// **A diurnal bird sees no food in the dark (`Switches::patch_foraging`).** A great tit finds
+/// seeds and caterpillars by sight and does not feed at night [S: tits roost from dusk to dawn and
+/// feed only in daylight; winter days are spent almost wholly feeding (Gibb 1954, 1960)]. Dark:
+/// the sun's light (as `day_drowsy` reads it) below a tenth of day. Without it, once intake
+/// slowed with food density a tit never filled up enough to be sated and fed on through the night.
+pub fn dark_for(sim: &Sim, a: &crate::body::Animal) -> bool {
+    a.sp == TIT_I && sim.sw.patch_foraging && day_drowsy(sim.doy(), ((sim.tick - crate::sim::EPOCH) % DAY) as i64) > 820
+}
+
 /// Drowsiness by hour (per mille): roe crepuscular, hare and fox nocturnal, tit diurnal [U].
 const DROWSY: [[u16; 24]; 4] = [
     [600, 700, 700, 600, 300, 100, 100, 300, 500, 600, 700, 700, 700, 700, 600, 500, 300, 100, 100, 200, 300, 400, 500, 600],
@@ -781,6 +931,18 @@ impl Brain for MindBrain {
         // think yet, which costs nothing.
         if a.species().plan == crate::species::Plan::Bird && a.age_d(sim.tick) < NESTLING_D { return Intent::Rest; }
         let k = match self.minds.binary_search_by_key(&id, |w| w.id) { Ok(k) => k, Err(_) => { self.add(sim, id); self.minds.binary_search_by_key(&id, |w| w.id).unwrap() } };
+        // The remembered rate (`Wild::rate_avg`): last tick's feeding, or walking while hungry.
+        if sim.sw.patch_foraging {
+            let w = &mut self.minds[k];
+            if let Some(x) = felt_rate(sim, a, !w.sated) {
+                w.rate_avg += (x - w.rate_avg) / AVG_TICKS;
+                if matches!(a.intent, Intent::Forage { .. }) {
+                    let (tx, ty) = sim.valley.tile_of(a.x, a.y);
+                    let pw = (sim.valley.w + PATCH - 1) / PATCH;
+                    note_fed(w, ((ty / PATCH) * pw + tx / PATCH) as u32, x);
+                }
+            }
+        }
         // A cheap sense first (creatures, and the food being eaten); the full sense only if a think
         // is due.
         let mut s = self.sense(sim, i, k);
@@ -807,7 +969,7 @@ impl Brain for MindBrain {
         self.minds[k].mind.life_h = self.felt_h.clamp(0, u16::MAX as i64) as u16;
         let woken = night || (matches!(a.intent, Intent::Sleep) && self.minds[k].slept_from.is_none());
         let due = woken || self.minds[k].mind.due(&s);
-        if due { self.full_sense(sim, i, k, &mut s); }
+        if due { self.full_sense(sim, i, k, &mut s); self.food_seen = s.seen.iter().any(|e| e.available); }
         if night { self.minds[k].mind.night(&s); self.nights += 1; }
         // (A woken mind thinks now: `live` thinks only when `due`, and nothing else may be due.)
         if woken && !self.minds[k].mind.due(&s) { self.minds[k].mind.procs.wake = true; }
@@ -822,6 +984,26 @@ impl Brain for MindBrain {
         if due { w.eating = match act { Action::Eat { entity } if entity >= PATCH_BASE => s.seen.iter().find(|e| e.id == entity).copied(), _ => None }; }
         if due { self.thinks += 1; } else { self.idles += 1; }
         let mut intent = to_intent(sim, a, act, &s);
+        if sim.sw.patch_foraging {
+            let p = self.patches.as_ref().unwrap();
+            let w = &mut self.minds[k];
+            if due {
+                // What it sees of the grounds it remembers updates them (found grazed down, or not).
+                let r = (a.species().sight_cm / (PATCH * TILE_CM)).max(1);
+                for j in 0..w.fed.len() {
+                    let pi = w.fed[j].0 as usize;
+                    let (px, py) = (pi as i32 % p.pw, pi as i32 / p.pw);
+                    if (px - s.body.x).abs().max((py - s.body.y).abs()) <= r { w.fed[j].1 = patch_worth(sim, p, a.sp, pi).min(i32::MAX as i64) as i32; }
+                }
+                let food = s.seen.iter().any(|e| e.available);
+                w.quest = if act == Action::Stay && !w.mind.napping && !food && !w.sated && s.body.drowsy < ml::NAP_AT {
+                    Some(w.quest.unwrap_or_else(|| quest_target(sim, p, a, w)))
+                } else { None };
+            } else if act != Action::Stay || w.mind.napping { w.quest = None; }
+            if let Some((qx, qy)) = w.quest {
+                if dist(a.x, a.y, qx, qy) <= a.species().walk_cm as i64 { w.quest = None; } else { intent = Intent::Walk { x: qx, y: qy }; }
+            }
+        }
         // Flight at the last moment (instinct, ruling R3: looming is recognised without learning):
         // a hunter coming closer within the species' flight initiation distance makes the body bolt,
         // whatever the mind had chosen; the mind sees the flight and learns from it.
@@ -894,7 +1076,12 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
         }
         Action::Flee { from_x, from_y, .. } => Intent::Flee { from_x: c(from_x), from_y: c(from_y) },
         Action::Freeze | Action::Hold { .. } | Action::Call | Action::Snap { .. } => Intent::Alert,
-        Action::Charge { entity, .. } => if sim.index_of(entity).is_some() { Intent::Chase { target: entity } } else { Intent::Alert },
+        // A charge at something the body can kill is a rush; at anything else (a hare squaring up
+        // to a fox) it is a stand, not a pursuit: contests and defence come with WO23's core.
+        Action::Charge { entity, .. } => match sim.index_of(entity) {
+            Some(j) if ALL[a.sp as usize].diet.prey[sim.animals[j].sp as usize] > 0 => Intent::Chase { target: entity },
+            _ => Intent::Alert,
+        },
         Action::Eat { entity } => {
             if entity >= CARCASS_BASE {
                 let cid = entity - CARCASS_BASE;
@@ -929,6 +1116,22 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                         let dd = tiles_apart(a.x, a.y, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2);
                         let v = amt - dd * 64;
                         if v > best.0 { best = (v, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); }
+                    }
+                }
+                // (With patch foraging: the tile underfoot, if in this patch, is kept while it feeds
+                // at least `TILE_STAY_PM` of the best tile's rate, the theorem at the tile's grain:
+                // without it a forager crossed the patch for a tile a little richer at every think,
+                // some 8 km a day for a roe deer that never left one 32 m patch.)
+                if sim.sw.patch_foraging {
+                    let (tx, ty) = sim.valley.tile_of(a.x, a.y);
+                    if tx / PATCH == px && ty / PATCH == py {
+                        let t = &sim.valley.tiles[sim.valley.idx(tx, ty)];
+                        let food = best.3;
+                        let here_amt = match food { Food::Tissue(k) => t.veg[k as usize], Food::Voles => t.voles, Food::Insects => t.insects, Food::Carcass(_) => 0 };
+                        let best_amt = { let bt = sim.valley.tile_at(best.1, best.2); match food { Food::Tissue(k) => bt.veg[k as usize], Food::Voles => bt.voles, Food::Insects => bt.insects, Food::Carcass(_) => 0 } };
+                        if species::intake_pm(a.sp, fk, here_amt) * 1000 >= species::intake_pm(a.sp, fk, best_amt) * TILE_STAY_PM {
+                            best.1 = tx * TILE_CM + TILE_CM / 2; best.2 = ty * TILE_CM + TILE_CM / 2;
+                        }
                     }
                 }
                 // Each forager works its own part of the tile (seeded by who and where).

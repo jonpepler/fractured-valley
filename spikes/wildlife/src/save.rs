@@ -20,7 +20,7 @@
 //!
 //! Version 1 writes four sections, in this order, and needs all four:
 //!
-//! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; other bits refused).
+//! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; bit 1: patch foraging; other bits refused).
 //! - `VALY`: valley seed `u64`, w `i32`, h `i32`; then `w × h` tiles in row order, each: habitat
 //!   `u8`, z `i32`, veg `5 × i64`, reserve, voles, insects, voles taken today (version 3) `i64`, dung `4 × i64`, litter
 //!   `4 × i64` (a `Mass` is its four substances in `Sub` order); carcass count `u32` and each
@@ -137,8 +137,8 @@ pub fn load_with(bytes: &[u8]) -> Result<(Sim, Vec<Section>), String> {
     let seed = w.u64()?;
     let tick = w.u32()?;
     let bits = w.u32()?;
-    if bits & !1 != 0 { return Err(format!("unknown switches {bits:#x}")); }
-    let sw = Switches { open_edge: bits & 1 != 0 };
+    if bits & !3 != 0 { return Err(format!("unknown switches {bits:#x}")); }
+    let sw = Switches { open_edge: bits & 1 != 0, patch_foraging: bits & 2 != 0 };
     w.end("WRLD")?;
 
     let mut v = Reader { b: parts[1].1, at: 0 };
@@ -187,10 +187,10 @@ fn section(out: &mut Vec<u8>, tag: &[u8; 4], f: impl FnOnce(&mut Vec<u8>)) {
 }
 
 fn world_part(w: &mut Vec<u8>, sim: &Sim) {
-    let Switches { open_edge } = sim.sw;
+    let Switches { open_edge, patch_foraging } = sim.sw;
     put_u64(w, sim.seed);
     put_u32(w, sim.tick);
-    put_u32(w, open_edge as u32);
+    put_u32(w, open_edge as u32 | (patch_foraging as u32) << 1);
 }
 
 fn valley_part(w: &mut Vec<u8>, v: &Valley) {
@@ -382,7 +382,7 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 2;
+pub const BRAIN_FORMAT: i64 = 3;
 
 const CAUSES: [Cause; 4] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left];
 
@@ -410,8 +410,8 @@ pub fn minds_hash(brain: &MindBrain) -> u64 {
         h.write_u32(w.id);
         h.write_u64(w.mind.state_hash());
         let mut c = Cx::writer();
-        let (mut ls, mut e, mut sa, mut sf) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from);
-        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c);
+        let (mut ls, mut e, mut sa, mut sf, mut ra, mut fd, mut q) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.rate_avg, w.fed.clone(), w.quest);
+        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); ra.ck(&mut c); fd.ck(&mut c); q.ck(&mut c);
         h.write(&c.buf);
     }
     h.finish()
@@ -443,8 +443,8 @@ pub fn brain_bytes(brain: &MindBrain) -> Vec<u8> {
         let mut who = w.mind.who; who.ck(&mut c);
         let mut m = w.mind.map_store(w.mind.store.clone());
         mind_ck(&mut m, &mut c);
-        let (mut ls, mut e, mut sa, mut sf) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from);
-        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c);
+        let (mut ls, mut e, mut sa, mut sf, mut ra, mut fd, mut q) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.rate_avg, w.fed.clone(), w.quest);
+        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); ra.ck(&mut c); fd.ck(&mut c); q.ck(&mut c);
     }
     c.buf
 }
@@ -518,8 +518,8 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
         let ws = wild_species_v(sp);
         let mut m = Mind::new(&ws.species, t, who);
         mind_ck(&mut m, &mut c);
-        let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None };
-        w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c);
+        let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, rate_avg: 0, fed: vec![], quest: None };
+        w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c); w.rate_avg.ck(&mut c); w.fed.ck(&mut c); w.quest.ck(&mut c);
         bad(&c)?;
         if w.mind.temperament != t || w.mind.who != who { return Err(format!("brain section: mind {id} disagrees with its header")); }
         b.minds.push(w);

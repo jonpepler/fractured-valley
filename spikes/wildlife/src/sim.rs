@@ -43,6 +43,12 @@ pub struct Switches {
     /// Ruling R2: animals come in across the valley edge at a fixed, logged rate per species,
     /// and leave if they walk off it.
     pub open_edge: bool,
+    /// **Foraging by rate (WO26 travel).** The body: a bite of patch food shrinks as the tile's
+    /// food thins (a type II functional response, `species::HALF_MG`), so a grazed-down patch
+    /// feeds more slowly. The mind's senses (`brain`): a patch is worth its intake rate, and the
+    /// one underfoot stops reading as worth eating at when a better one is in sight
+    /// (`brain::LEAVE_PM`); a diurnal bird sees no food in the dark (`brain::dark_for`).
+    pub patch_foraging: bool,
 }
 
 pub struct Sim {
@@ -274,6 +280,12 @@ impl Sim {
         let bite = (sp.bite_mg * a.lean / sp.lean_mg.max(1)).max(1).min(room);
         if bite == 0 { return; }
         let (x, y) = (a.x, a.y);
+        // (Intake by density: the share of a full bite this tile's food gives, at least 1 mg.)
+        let bite = if !self.sw.patch_foraging { bite } else {
+            let t = self.valley.tile_at(x, y);
+            let (fk, d) = match food { Food::Tissue(k) => ([0, 1, 1, 1, 2][k as usize], t.veg[k as usize]), Food::Voles => (3, t.voles), Food::Insects => (4, t.insects), Food::Carcass(_) => (9, 0) };
+            if fk == 9 { bite } else { (bite * crate::species::intake_pm(a.sp, fk, d) / 1000).max(1) }
+        };
         let got = match food {
             Food::Tissue(k) => Mass::of(Sub::Plant, self.valley.take_tissue(x, y, TISSUES[k as usize], bite)),
             Food::Voles => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.voles); t.voles -= e; t.vole_taken += e; Mass::of(Sub::Lean, e) }
@@ -610,7 +622,8 @@ impl Sim {
         for a in &self.animals { a.hash(&mut h); }
         self.next_id.hash(&mut h);
         self.stats.hash(&mut h);
-        if self.sw.open_edge { self.sw.hash(&mut h); }
+        if self.sw.open_edge { self.sw.open_edge.hash(&mut h); }
+        if self.sw.patch_foraging { 0x1d5e_u32.hash(&mut h); }
         h.finish()
     }
 
