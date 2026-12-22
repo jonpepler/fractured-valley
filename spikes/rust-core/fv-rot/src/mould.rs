@@ -87,8 +87,8 @@ fn k2(m: i32, m_max: i32) -> i64 {
 }
 
 /// Steps the index `m` over `dt` ms at surface temperature `t` and moisture
-/// `mc` (per mille of dry mass); `acc` carries the remainder.
-pub fn step(m: i32, t: Temperature, mc_permille: i64, dt: i64, acc: &mut u32) -> i32 {
+/// `mc` (per mille of dry mass); `dither` rounds (see `kin::round`).
+pub fn step(m: i32, t: Temperature, mc_permille: i64, dt: i64, dither: u32) -> i32 {
     let tc = (t.0 - 273_150).div_euclid(1_000);
     let rh = surface_rh(mc_permille) / 10;
     let tb = table();
@@ -102,9 +102,7 @@ pub fn step(m: i32, t: Temperature, mc_permille: i64, dt: i64, acc: &mut u32) ->
         -(16 * M_UNIT as i128 * ONE as i128 / 1_000)
     };
     let den = crate::kin::DAY_MS as i128 * ONE as i128;
-    // Growth and dry-spell loss carry separate signs: carry works on
-    // magnitudes, so a loss uses no carry (−0.016 a day is coarse anyway).
-    let d = if per_day >= 0 { crate::kin::carry(per_day * dt as i128, den, acc) } else { *acc = 0; (per_day * dt as i128) / den };
+    let d = if per_day >= 0 { crate::kin::round(per_day * dt as i128, den, dither) } else { -crate::kin::round(-per_day * dt as i128, den, dither) };
     (m as i128 + d).clamp(0, M_MAX as i128) as i32
 }
 

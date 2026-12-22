@@ -168,8 +168,6 @@ pub struct Patch {
     pub n: [i64; POOLS],
     pub nh4: i64,
     pub no3: i64,
-    /// Rounding carried per flow (see [`kin::decay`]).
-    acc: [u32; 6],
     /// Rot that has happened here: dry mass gone to gas (µg), and the part
     /// of it fermented without O₂.
     pub respired: i64,
@@ -179,13 +177,11 @@ pub struct Patch {
     /// Flesh and food: the spoilage organisms' count, ln(cells per g) in
     /// 1/256 units (see [`spoil`]). Zero for litter and soil.
     pub load: i32,
-    load_acc: u32,
     /// N the microbes wanted last step and couldn't get (µg): what fungi
     /// would draw up from the soil below.
     pub n_short: i64,
     /// Wood and litter: the VTT mould index × 256 (see [`mould`]).
     pub mould: i32,
-    mould_acc: u32,
 }
 
 impl Patch {
@@ -227,6 +223,8 @@ pub struct Rot {
     pub refused: u64,
     /// Cells turned from litter into soil.
     pub humified: u64,
+    /// Steps taken (both clocks): the "when" of the rounding coin.
+    pub steps: u64,
 }
 
 impl Rot {
@@ -291,7 +289,7 @@ impl Rot {
                 no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
             }
         }
-        self.patches.insert(at, Patch { kind, pool, n, nh4, no3, acc: [0; 6], respired: 0, fermented: 0, start: vol, load, load_acc: 0, n_short: 0, mould: 0, mould_acc: 0 });
+        self.patches.insert(at, Patch { kind, pool, n, nh4, no3, respired: 0, fermented: 0, start: vol, load, n_short: 0, mould: 0 });
         true
     }
 
@@ -338,10 +336,12 @@ impl Rot {
     pub fn step(&mut self, sim: &mut Sim, dt: i64, clock: Clock) {
         let prm = &self.params;
         let mut tally = Tally::default();
-        self.patches.retain(|&at, p| step_patch(prm, &mut tally, sim, at, p, dt, clock));
+        let step = self.steps;
+        self.patches.retain(|&at, p| step_patch(prm, &mut tally, sim, at, p, dt, clock, step));
         self.exchange(sim, dt, clock, &mut tally);
         self.refused += tally.refused;
         self.humified += tally.humified;
+        self.steps += 1;
     }
 }
 
@@ -362,13 +362,11 @@ impl Rot {
             let p = self.patches.get_mut(&at).unwrap();
             let c = *sim.world.get(at[0], at[1], at[2]);
             let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&c), _ => ONE };
-            let mut acc = p.acc[5];
-            let down = decay(p.nh4 + p.no3, prm.k_leach, wet, dt, &mut acc);
+            let down = decay(p.nh4 + p.no3, prm.k_leach, wet, dt, dither(key(at), self.steps, 5));
             let up = (p.n_short as i128 * prm.draw_up as i128 / 1_000).min(soil_n as i128 / 10) as i64;
             let net = down - up;
-            if net == 0 { p.acc[5] = acc; continue }
+            if net == 0 { continue }
             if !book::move_mineral(sim, at, below, net, clock) { tally.refused += 1; continue }
-            p.acc[5] = acc;
             // Labels: down takes nitrate first (it moves with water), up
             // arrives as ammonium.
             move_n(p, -net);
@@ -393,7 +391,8 @@ fn move_n(p: &mut Patch, d: i64) {
 struct Tally { refused: u64, humified: u64 }
 
 /// Steps one patch. Returns whether it is still worth tracking.
-fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p: &mut Patch, dt: i64, clock: Clock) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p: &mut Patch, dt: i64, clock: Clock, step: u64) -> bool {
     {
         let c = *sim.world.get(at[0], at[1], at[2]);
         if c.solid[VOLATILE].0 <= 0 && p.nh4 + p.no3 <= 0 { return false }
@@ -412,14 +411,14 @@ fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p:
         // Visible mould on wood and litter (VTT index): from the surface's
         // own temperature and wetness, whatever the decay is doing.
         if matches!(p.kind, Kind::Wood | Kind::Litter) {
-            p.mould = mould::step(p.mould, c.surface_temperature(subs), mould::moisture(&c), dt, &mut p.mould_acc);
+            p.mould = mould::step(p.mould, c.surface_temperature(subs), mould::moisture(&c), dt, dither(key(at), step, 6));
         }
         // Flesh and food: the spoilage organisms grow first (their count is
         // a label, not mass), and the matter rots as they bloom.
         let mut gate = ONE;
         if matches!(p.kind, Kind::Flesh | Kind::Food) {
             let g = spoil::guild(p.kind);
-            p.load = spoil::grow(g, p.load, t, fw, dt, &mut p.load_acc);
+            p.load = spoil::grow(g, p.load, t, fw, dt, dither(key(at), step, 7));
             gate = spoil::bloom(g, p.load);
         }
         // Oxygen: on the fast clock, the aerobic share runs at the O₂ the
@@ -445,13 +444,13 @@ fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p:
 
         let k_s = if p.kind == Kind::Wood { prm.k_wood } else { prm.k_lit_s };
         let k_m = match p.kind { Kind::Flesh => prm.k_flesh, Kind::Food => prm.k_food, _ => prm.k_lit_m };
-        let mut acc = p.acc;
+        let dk = key(at);
         let mut d = [0i64; POOLS];
-        d[LIT_M] = decay(p.pool[LIT_M], k_m, f_lit, dt, &mut acc[0]);
-        d[LIT_S] = decay(p.pool[LIT_S], k_s, f_lit, dt, &mut acc[1]);
-        d[SOM] = decay(p.pool[SOM], prm.k_som, env, dt, &mut acc[2]);
+        d[LIT_M] = decay(p.pool[LIT_M], k_m, f_lit, dt, dither(dk, step, 0));
+        d[LIT_S] = decay(p.pool[LIT_S], k_s, f_lit, dt, dither(dk, step, 1));
+        d[SOM] = decay(p.pool[SOM], prm.k_som, env, dt, dither(dk, step, 2));
         let k_d = if matches!(p.kind, Kind::Flesh | Kind::Food) { prm.k_death_bloom } else { prm.k_death };
-        let death = decay(p.pool[MIC], k_d, env, dt, &mut acc[3]);
+        let death = decay(p.pool[MIC], k_d, env, dt, dither(dk, step, 3));
 
         // N in what decays, at each pool's own C:N.
         let n_of = |k: usize, dm: i64| if p.pool[k] > 0 { (dm as i128 * p.n[k] as i128 / p.pool[k] as i128) as i64 } else { 0 };
@@ -476,8 +475,7 @@ fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p:
 
         let aer = aerobic(fluxes.respired);
         let ch = Change { respired: aer, fermented: fluxes.respired - aer, mineralised: fluxes.surplus };
-        if book::edit(sim, at, ch, clock).is_none() { tally.refused += 1; return true }
-        p.acc = acc;
+        if ch != Change::default() && book::edit(sim, at, ch, clock).is_none() { tally.refused += 1; return true }
 
         // Labels follow the matter.
         for k in [LIT_M, LIT_S, SOM] { p.pool[k] -= d[k]; p.n[k] -= fluxes.n[k] }
@@ -505,7 +503,7 @@ fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p:
         p.fermented += fluxes.respired - aer;
 
         // Nitrification: a label move within the mineral part.
-        let nit = decay(p.nh4, prm.k_nitrify, mul(ft, fw), dt, &mut p.acc[4]);
+        let nit = decay(p.nh4, prm.k_nitrify, mul(ft, fw), dt, dither(dk, step, 4));
         p.nh4 -= nit;
         p.no3 += nit;
 

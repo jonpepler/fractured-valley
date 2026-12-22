@@ -103,11 +103,11 @@ pub fn f_temp(g: Guild, t: Temperature) -> i64 {
 }
 
 /// Grows the count over `dt` ms (with `fw` the water factor, Q16).
-pub fn grow(g: Guild, load: i32, t: Temperature, fw: i64, dt: i64, acc: &mut u32) -> i32 {
+pub fn grow(g: Guild, load: i32, t: Temperature, fw: i64, dt: i64, dither: u32) -> i32 {
     if load >= g.max { return g.max }
     let rate = g.mu_ref as i128 * f_temp(g, t) as i128 * fw as i128; // ×2³² per day
     let den = crate::kin::DAY_MS as i128 * (ONE as i128) * (ONE as i128);
-    let d = crate::kin::carry(rate * dt as i128, den, acc);
+    let d = crate::kin::round(rate * dt as i128, den, dither);
     (load as i128 + d).min(g.max as i128) as i32
 }
 

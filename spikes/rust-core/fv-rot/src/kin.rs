@@ -24,24 +24,34 @@ pub const fn per_year_milli(k_milli: i64) -> PerYear { PerYear(k_milli * ONE / 1
 /// remainder carried in `acc` so a small pool or a slow rate still decays
 /// on average at exactly its rate (no truncation stall). Never more than
 /// the pool.
-pub fn decay(pool: i64, k: PerYear, f: i64, dt_ms: i64, acc: &mut u32) -> i64 {
+pub fn decay(pool: i64, k: PerYear, f: i64, dt_ms: i64, dither: u32) -> i64 {
     if pool <= 0 || f <= 0 || k.0 <= 0 || dt_ms <= 0 { return 0 }
     let den: i128 = YEAR_MS * (ONE as i128) * (ONE as i128);
-    let flux = carry(pool as i128 * k.0 as i128 * f as i128 * dt_ms as i128, den, acc);
-    if flux >= pool as i128 { *acc = 0; return pool }
-    flux as i64
+    let flux = round(pool as i128 * k.0 as i128 * f as i128 * dt_ms as i128, den, dither);
+    flux.min(pool as i128) as i64
 }
 
-/// `total / den`, carrying the remainder from step to step as a 32-bit
-/// fraction of `den` (4 bytes a flow instead of 16; the carried part is
-/// exact to 2⁻³² of a unit, so a rate still averages out to itself).
-/// `total` ≥ 0.
-pub fn carry(total: i128, den: i128, acc: &mut u32) -> i128 {
-    let total = total + ((*acc as i128 * den) >> 32);
+/// `total / den` (both ≥ 0), rounded up with probability equal to the
+/// fraction left over, the coin being `dither` (a hash of where, when and
+/// which flow: [`dither`]). Unbiased, so a small pool or a slow rate still
+/// decays on average at exactly its rate, and it needs no stored remainder.
+pub fn round(total: i128, den: i128, dither: u32) -> i128 {
     let q = total / den;
-    *acc = (((total % den) << 32) / den) as u32;
-    q
+    let frac = (((total % den) << 32) / den) as u64;
+    q + (frac > dither as u64) as i128
 }
+
+/// A deterministic coin for [`round`]: splitmix64 of the cell, the step
+/// and the flow.
+pub fn dither(cell: u64, step: u64, flow: u64) -> u32 {
+    let mut z = cell.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ step.wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ flow.wrapping_mul(0x94D0_49BB_1331_11EB);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) >> 32) as u32
+}
+
+/// A cell's coordinates packed for [`dither`].
+pub fn key(at: [usize; 3]) -> u64 { (at[2] as u64) << 42 | (at[1] as u64) << 21 | at[0] as u64 }
 
 /// The share `k·f·dt` a step decays (Q16), to keep sub-steps small.
 pub fn step_share(k: PerYear, f: i64, dt_ms: i64) -> i64 {
