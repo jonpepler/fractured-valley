@@ -80,6 +80,10 @@ pub trait Form {
     /// Think v2: the links in v2's stored form (the shared sorted base and this mind's compiled
     /// patches), brought up to date. `None`: v2 sorts each sender's `edges` on the spot instead.
     fn sorted_view(&self) -> Option<crate::think2::View<'_>> { None }
+    /// The same links as `sorted_view` without bringing them up to date (cost only): only a node
+    /// `View::clean_node` answers for may be read from it. `None` when there is nothing compiled.
+    /// It holds the same lock as `sorted_view`: never take one while holding the other.
+    fn stale_view(&self) -> Option<crate::think2::View<'_>> { None }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,13 +298,15 @@ impl Activation {
     /// Make room for `n` nodes (a mind that grew a node in the middle of its step).
     pub fn ensure(&mut self, n: usize) { if self.act.len() < n { self.act.resize(n, 0); self.inc.resize(n, 0); } }
     /// Park the active list and give the scratch back to the thread, all zero again.
-    pub fn detach(mut self) -> Parked {
+    pub fn detach(self) -> Parked { let mut p = Parked::default(); self.detach_into(&mut p); p }
+    /// `detach` into `p`, reusing its list (cost only).
+    pub fn detach_into(mut self, p: &mut Parked) {
         self.active.sort_unstable();
-        let p = Parked { act: self.active.iter().filter(|&&n| self.act[n as usize] != 0).map(|&n| (n, self.act[n as usize])).collect() };
+        p.act.clear();
+        p.act.extend(self.active.iter().filter(|&&n| self.act[n as usize] != 0).map(|&n| (n, self.act[n as usize])));
         self.clear();
         self.visits = 0; self.hops_run = 0;
         SCRATCH.with(|s| *s.borrow_mut() = self);
-        p
     }
     /// Scale everything on the mind by a per-mille factor (a surprise interrupting a thought).
     pub fn damp(&mut self, per_mille: i32) {

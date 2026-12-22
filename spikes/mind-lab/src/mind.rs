@@ -1214,8 +1214,7 @@ impl<S: Store> Mind<S> {
         for (k, &(_, n)) in self.entity_nodes.iter().enumerate() {
             let kd = self.entity_kinds[k] as usize;
             if !kinds.contains(&kd) { continue; }
-            let Some(a) = self.store.anchor(n) else { continue };
-            let (tx, ty) = a.xy();
+            let Some((tx, ty)) = self.store.anchor_xy(n) else { continue };
             if let Some(pi) = Self::place_in(places, self.geo.place_radius, tx, ty) { things.push((pi, dist(tx, ty, x, y), tx, ty, mem && self.noted_empty(kd, tx, ty))); }
         }
         things.sort_unstable();
@@ -1337,8 +1336,8 @@ impl<S: Store> Mind<S> {
     }
     fn tk(&self, n: u32) -> u64 { tie(&self.store, &self.params, n) }
 
-    pub fn place_learnt(&self, pi: usize) -> bool { self.store.anchor(self.place_nodes[pi]).is_some_and(|a| a.xy().0 != self.unlearnt as i32) }
-    pub fn place_xy(&self, pi: usize) -> (i32, i32) { self.store.anchor(self.place_nodes[pi]).map(|a| a.xy()).unwrap_or((-999, -999)) }
+    pub fn place_learnt(&self, pi: usize) -> bool { self.store.anchor_xy(self.place_nodes[pi]).is_some_and(|a| a.0 != self.unlearnt as i32) }
+    pub fn place_xy(&self, pi: usize) -> (i32, i32) { self.store.anchor_xy(self.place_nodes[pi]).unwrap_or((-999, -999)) }
 
     /// The place a point is at, by the mind's own map: the nearest learnt place within the
     /// species' place radius, ties to the lower index.
@@ -1348,8 +1347,7 @@ impl<S: Store> Mind<S> {
         let r = self.geo.place_radius;
         let mut best: Option<(i32, usize)> = None;
         for pi in 0..self.place_nodes.len() {
-            let Some(a) = self.store.anchor(self.place_nodes[pi]) else { continue };
-            let (px, py) = a.xy();
+            let Some((px, py)) = self.store.anchor_xy(self.place_nodes[pi]) else { continue };
             if px == self.unlearnt as i32 { continue; }
             let d = d2(x, y, px, py);
             if d <= r * r && best.is_none_or(|(bd, _)| d < bd) { best = Some((d, pi)); }
@@ -1381,7 +1379,7 @@ impl<S: Store> Mind<S> {
         let top = ws.first().map(|&n| act[n as usize]).unwrap_or(1).max(1);
         places.max_by_key(|&p| (self.felt_in(&self.store, p, &tired, &|n| act[n as usize], top), std::cmp::Reverse(self.tk(p)))).unwrap()
     }
-    pub fn home_xy(&self) -> (i32, i32) { self.store.anchor(self.home()).unwrap().xy() }
+    pub fn home_xy(&self) -> (i32, i32) { self.store.anchor_xy(self.home()).unwrap() }
 
     /// Learn a new place at a cell: take a spare slot (or forget the learnt place that matters
     /// least), anchor it there, and link it by real distance to every place already known.
@@ -1457,7 +1455,7 @@ impl<S: Store> Mind<S> {
         let mut node: Vec<u32> = vis.iter().map(|e| self.concept(e.kind)).collect();
         for (i, &(_, n)) in self.entity_nodes.iter().enumerate() {
             let k = self.entity_kinds[i];
-            let (ax, ay) = self.store.anchor(n).map(|a| a.xy()).unwrap_or((0, 0));
+            let (ax, ay) = self.store.anchor_xy(n).unwrap_or((0, 0));
             let creature = self.store.tags(n) & tag::CREATURE != 0;
             let best = vis.iter().enumerate().filter(|(_, e)| e.kind == k)
                 .map(|(j, e)| (d2(e.x, e.y, ax, ay), e.id, j))
@@ -1487,13 +1485,13 @@ impl<S: Store> Mind<S> {
                 expected = expected.max((w * ia / INTENT_HOLD).min(900));
             }
             if self.kinds[e.kind as usize].tracked {
-                if let Some(a) = self.store.anchor(node) { let (ax, ay) = a.xy(); if d2(e.x, e.y, ax, ay) <= TRACK_NEAR * TRACK_NEAR { expected = expected.max(900); } }
+                if let Some((ax, ay)) = self.store.anchor_xy(node) { if d2(e.x, e.y, ax, ay) <= TRACK_NEAR * TRACK_NEAR { expected = expected.max(900); } }
             }
             // Stage 4: a held plan predicts where this one should be and how fast it should move;
             // that prediction replaces the others (a friend seen where it shouldn't be surprises).
             // (Review: this read the distance from the last sighting, however old, and the breach
             // check read it after the anchor had moved, so "too fast" never fired.)
-            let moved = if self.last.percepts.iter().any(|p| p.node == node) { self.store.anchor(node).map(|a| { let (ax, ay) = a.xy(); (ax - e.x).abs().max((ay - e.y).abs()) }).unwrap_or(0) } else { 0 };
+            let moved = if self.last.percepts.iter().any(|p| p.node == node) { self.store.anchor_xy(node).map(|(ax, ay)| (ax - e.x).abs().max((ay - e.y).abs())).unwrap_or(0) } else { 0 };
             if let Some(x) = self.plan_expect(s.tick, node) {
                 let off = (dist(e.x, e.y, x.x, x.y) - x.tol).max(0);
                 let mut ex = x.w * (1000 - (off * 150).min(1000)) / 1000;
@@ -1548,7 +1546,7 @@ impl<S: Store> Mind<S> {
         let (px, py) = self.place_xy(pi);
         let r2 = self.geo.place_radius * self.geo.place_radius;
         self.entity_nodes.iter().enumerate().find(|(i, (_, n))| self.entity_kinds[*i] == k
-            && self.store.anchor(*n).is_some_and(|a| { let (x, y) = a.xy(); d2(x, y, px, py) <= r2 }))
+            && self.store.anchor_xy(*n).is_some_and(|(x, y)| d2(x, y, px, py) <= r2))
             .map(|(_, (_, n))| *n).unwrap_or_else(|| self.concept(k))
     }
 
@@ -1563,8 +1561,7 @@ impl<S: Store> Mind<S> {
     pub fn episode_weight(&self, ep: &Episode) -> i64 {
         let nodes = self.episode_nodes(ep);
         let mut links = 0i64;
-        let mut ls = vec![];
-        for &(u, _) in &nodes { ls.clear(); self.store.links(u, &mut ls); for l in &ls { if nodes.iter().any(|x| x.0 == l.to) { links += 1; } } }
+        for &(u, _) in &nodes { self.store.targets(u, &mut |to| if nodes.iter().any(|x| x.0 == to) { links += 1; }); }
         links * ep.arousal as i64 / 6
     }
     /// Sleep pressure: fatigue (0..1000) read from the backlog.
@@ -1584,7 +1581,7 @@ impl<S: Store> Mind<S> {
         let t0 = if timed { Some(std::time::Instant::now()) } else { None };
         let mut a = Activation::attach(&self.st, self.store.len());
         let act = self.step_with(s, &mut a);
-        self.st = a.detach();
+        a.detach_into(&mut self.st);
         if let Some(t0) = t0 {
             // Stage 5 (measures only): a mind-step's cost, split by whether it was surprised.
             let dt = t0.elapsed().as_nanos() as u64;
@@ -2241,12 +2238,29 @@ impl<S: Store> Mind<S> {
         let need = fa.max(m.stress as i64).max(neg_mood).min(1000);
         let comfort = if self.cfg.comfort_gate || !self.cfg.needs_in_choice { self.roles.comfort } else { u32::MAX };
         let old = self.cfg.needs_in_choice;
+        // (Cost only: what a thing is a kind of is read from v2's compiled links when the form
+        // has them: the same targets and types of the links with a positive weight as `edges`
+        // gives, in another order, and only membership and maxima are read from them.)
+        // (A node touched since the last think is read with `edges`.)
+        let view = f.stale_view();
+        let kinds_of = |n: u32, out: &mut dyn FnMut(u32)| match view.as_ref().and_then(|v| v.clean_node(n)) {
+            Some(es) => {
+                #[cfg(debug_assertions)] {
+                    let (mut a, mut b) = (vec![], vec![]); f.edges(n, &mut a);
+                    a.retain(|k| k.ty == lt::KIND); let mut a: Vec<u32> = a.iter().map(|k| k.to).collect(); a.sort_unstable();
+                    b.extend(es.iter().filter(|e| e.class() / 8 == lt::KIND).map(|e| e.to)); b.sort_unstable();
+                    assert_eq!(a, b, "a clean compiled node disagrees with its links");
+                }
+                for e in es { if e.class() / 8 == lt::KIND { out(e.to); } }
+            }
+            None => { let mut ks = vec![]; f.edges(n, &mut ks); for k in ks.iter().filter(|k| k.ty == lt::KIND) { out(k.to); } }
+        };
         let good = |val: i64, tags: u8, n: u32| -> i64 {
             if !old {
                 // What answers a need counts by how much it, or what it is (its kind: the water a
                 // stream is, the food a bush is), is on the mind: a thirsty mind has "water"
                 // uppermost, and any place holding water answers it.
-                let sal = || { let mut a = act(n); let mut ks = vec![]; f.edges(n, &mut ks); for k in ks.iter().filter(|k| k.ty == lt::KIND && f.tags(k.to) & (tag::FOOD | tag::REST) != 0) { a = a.max(act(k.to)); } Self::salience(a, top) };
+                let sal = || { let mut a = act(n); kinds_of(n, &mut |k| if f.tags(k) & (tag::FOOD | tag::REST) != 0 { a = a.max(act(k)); }); Self::salience(a, top) };
                 return if tags & tag::FOOD != 0 || tags & tag::REST != 0 { val * 2 * sal() / 1000 } else if n == comfort { val * sal() / 1000 } else { val * (300 + a) / 1000 };
             }
             if tags & tag::FOOD != 0 { val * 2 * if self.roles.food2 == u32::MAX { h } else { self.food_drive(n, m) as i64 } / 1000 } else if tags & tag::REST != 0 { val * 2 * fa / 1000 } else if n == comfort { val * need / 1000 } else { val * (300 + a) / 1000 }
@@ -2271,12 +2285,21 @@ impl<S: Store> Mind<S> {
             let r = &self.roles;
             // (Round 3, cost only: what the place holds is `edges`, read once above, and one
             // scratch list serves every held thing's kinds; the same answers as before.)
-            let mut k: Vec<Edge> = vec![];
+            // (Cost only: each held thing's kinds are read once, for every need, rather than once
+            // a need.)
+            // (`kinds[off[i]..off[i + 1]]`: what `edges[i]`'s target is a kind of.)
+            let mut kinds: Option<(Vec<u32>, Vec<u32>)> = None;
             for (body, want) in [(r.hunger, r.food), (r.hunger2, r.food2), (r.fatigue, r.rest)] {
                 if body == u32::MAX || want == u32::MAX || f.val(body) >= 0 { continue; }
                 let s = Self::salience(act(want), top);
                 if s == 0 { continue; }
-                let answers = edges.iter().any(|e| e.to == want || { k.clear(); f.edges(e.to, &mut k); k.iter().any(|x| x.ty == lt::KIND && x.to == want) });
+                let (ks, off) = kinds.get_or_insert_with(|| {
+                    let (mut ks, mut off): (Vec<u32>, Vec<u32>) = (vec![], Vec::with_capacity(edges.len() + 1));
+                    off.push(0);
+                    for e in &edges { kinds_of(e.to, &mut |k| ks.push(k)); off.push(ks.len() as u32); }
+                    (ks, off)
+                });
+                let answers = edges.iter().enumerate().any(|(i, e)| e.to == want || ks[off[i] as usize..off[i + 1] as usize].contains(&want));
                 if !answers { v += f.val(body) as i64 * s / 1000; }
             }
         }
@@ -2357,8 +2380,7 @@ impl<S: Store> Mind<S> {
         for (k, &(_, n)) in self.entity_nodes.iter().enumerate() {
             let kd = self.entity_kinds[k] as usize;
             if !kinds.contains(&kd) { continue; }
-            let Some(a) = self.store.anchor(n) else { continue };
-            let (x, y) = a.xy();
+            let Some((x, y)) = self.store.anchor_xy(n) else { continue };
             if near(x, y, fx.x, fx.y) && !ok_here(kd, x, y) && judged_spot(kd, x, y) { add.push((kd as u8, x, y)); }
         }
         let places = self.learnt_places();
@@ -2705,13 +2727,13 @@ impl<S: Store> Mind<S> {
             if let Action::WalkTo { x, y } = a { if self.search_wp != Some((x, y)) { self.search_wp = Some((x, y)); self.search_n += 1; } }
         }
         match a {
-            Action::WalkTo { x, y } => { self.goal = self.place_nodes.iter().copied().find(|&p| self.store.anchor(p).map(|a| a.xy()) == Some((x, y))); }
+            Action::WalkTo { x, y } => { self.goal = self.place_nodes.iter().copied().find(|&p| self.store.anchor_xy(p) == Some((x, y))); }
             Action::Flee { .. } => { self.flee_left = (self.flee_left - 1).max(0); self.goal = None; }
             Action::Eat { .. } | Action::Snap { .. } => {}
             Action::Hold { .. } | Action::Freeze | Action::Call | Action::Charge { .. } => { self.goal = None; }
             Action::Stay => {
                 let fx = s.body;
-                if self.goal.is_some_and(|g| self.store.anchor(g).is_some_and(|a| { let (x, y) = a.xy(); (x - fx.x).abs().max((y - fx.y).abs()) <= 1 })) { self.goal = None; }
+                if self.goal.is_some_and(|g| self.store.anchor_xy(g).is_some_and(|(x, y)| (x - fx.x).abs().max((y - fx.y).abs()) <= 1)) { self.goal = None; }
             }
             Action::Sleep => { self.goal = None; if !s.body.asleep { self.napping = true; } }
         }

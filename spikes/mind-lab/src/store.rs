@@ -44,6 +44,8 @@ pub trait Store: Form + Clone + Send + Sync {
     fn name(&self, n: u32) -> &str;
     fn set_val(&mut self, n: u32, v: i16);
     fn anchor(&self, n: u32) -> Option<Anchor>;
+    /// Where a node is anchored, if it is: `anchor(n).map(|a| a.xy())` (cost only).
+    fn anchor_xy(&self, n: u32) -> Option<(i32, i32)> { self.anchor(n).map(|a| a.xy()) }
     fn set_anchor(&mut self, n: u32, a: Anchor);
     /// Round 2 (9.8): forget where a node is (a dormant thing has no anchor in the running graph).
     fn remove_anchor(&mut self, n: u32);
@@ -81,6 +83,9 @@ pub trait Store: Form + Clone + Send + Sync {
     fn slow(&self, key: LinkKey) -> i16 { self.link(key).slow }
     fn fast(&self, key: LinkKey) -> i16 { self.link(key).fast }
     fn links_vec(&self, u: u32) -> Vec<Link> { let mut v = vec![]; self.links(u, &mut v); v }
+    /// The target of every link of `u` (zero-weight slots included), in key order: `links`
+    /// without the weights (cost only).
+    fn targets(&self, u: u32, f: &mut dyn FnMut(u32)) { for l in self.links_vec(u) { f(l.to); } }
     /// The first link u → v of a type.
     fn find(&self, u: u32, v: u32, ty: u8) -> Option<LinkKey> { self.links_vec(u).into_iter().find(|l| l.to == v && l.ty == ty).map(|l| l.key) }
     fn id(&self, name: &str) -> u32 { (0..self.len() as u32).find(|&n| self.name(n) == name).unwrap_or_else(|| panic!("no node {name}")) }
@@ -598,6 +603,12 @@ impl Runtime {
         for (k, v) in self.fast.keys.iter().zip(&self.fast.vals) { r.fast.set(*k, Some(*v)); }
         r
     }
+    /// At least the number of `u`'s links (a base link takes 3 or more bytes of the stream), so
+    /// one reservation serves `links` and `edges` (cost only).
+    #[inline] fn degree_bound(&self, u: u32) -> usize {
+        let b = if (u as usize) < self.base.len() { (self.base.offsets[u as usize + 1] - self.base.offsets[u as usize]) as usize / 3 } else { 0 };
+        b + self.ov.own_degree(u)
+    }
     /// Does node `u` differ from the base (or is it the mind's own)? Then v2 keeps a patch for it.
     fn differs(&self, u: u32) -> bool {
         if u as usize >= self.base.len() { return true; }
@@ -605,25 +616,24 @@ impl Runtime {
         let has = |sp: &Sparse| { let i = sp.start(u); i < sp.keys.len() && sp.keys[i] >= lo && sp.keys[i] < hi };
         has(&self.ov.slow) || has(&self.ov.lval) || has(&self.fast) || self.ov.own_degree(u) > 0
     }
-    fn compile_node(&self, c: &mut crate::think2::Inner, u: u32, buf: &mut Vec<Edge>) {
+    fn compile_node(&self, c: &mut crate::think2::Inner, u: u32, buf: &mut Vec<Edge>, scratch: &mut Vec<(crate::think2::CEdge, u16)>) {
         if self.differs(u) {
             buf.clear(); self.edges(u, buf);
-            let p = crate::think2::Patch::from_edges(self, buf);
-            if u as usize >= self.base.len() && p.e.is_empty() { c.set(u, None); } else { c.set(u, Some(p)); }
+            crate::think2::Patch::compile_into(self, buf, scratch, c, u, u as usize >= self.base.len());
         } else { c.set(u, None); }
         c.recompiled += 1;
     }
     /// Bring think v2's compiled overlay up to date (every node the first time, then the dirty ones).
     pub fn refresh(&self, c: &mut crate::think2::Inner) {
-        let mut buf = vec![];
+        let (mut buf, mut scratch) = (vec![], vec![]);
         let n = self.len();
         if !c.ready {
             c.patch_of.clear(); c.patch_of.resize(n, crate::think2::NONE); c.patches.clear(); c.free.clear();
-            for u in 0..n as u32 { self.compile_node(c, u, &mut buf); }
+            for u in 0..n as u32 { self.compile_node(c, u, &mut buf, &mut scratch); }
             c.ready = true; c.dirty.clear(); c.is_dirty.clear(); c.is_dirty.resize(n, false);
         } else if !c.dirty.is_empty() {
             let d = std::mem::take(&mut c.dirty);
-            for &u in &d { c.is_dirty[u as usize] = false; if (u as usize) < n { self.compile_node(c, u, &mut buf); } }
+            for &u in &d { c.is_dirty[u as usize] = false; if (u as usize) < n { self.compile_node(c, u, &mut buf, &mut scratch); } }
             let mut d = d; d.clear(); c.dirty = d;
         }
         if c.patch_of.len() < n { c.patch_of.resize(n, crate::think2::NONE); }
@@ -638,6 +648,7 @@ impl Form for Runtime {
     #[inline] fn key(&self, n: u32) -> u32 { let b = &self.base; if (n as usize) < b.len() { b.keys[n as usize] } else { self.ov.new_keys[n as usize - b.len()] } }
     #[inline]
     fn edges(&self, u: u32, out: &mut Vec<Edge>) {
+        out.reserve(self.degree_bound(u));
         let (mut is, mut il, mut iff) = (self.ov.slow.start(u), self.ov.lval.start(u), self.fast.start(u));
         let (sk, lk, fk) = (&self.ov.slow.keys, &self.ov.lval.keys, &self.fast.keys);
         let mut deg = 0;
@@ -670,12 +681,20 @@ impl Form for Runtime {
         self.refresh(&mut c);
         Some(crate::think2::View { base, c })
     }
+    fn stale_view(&self) -> Option<crate::think2::View<'_>> {
+        let base = self.base.sorted.get()?;
+        let c = self.cache.0.lock().unwrap();
+        if !c.ready { return None; }
+        Some(crate::think2::View { base, c })
+    }
 }
 
 impl Store for Runtime {
     fn name(&self, n: u32) -> &str { let b = &self.base; if (n as usize) < b.len() { &b.names[n as usize] } else { &self.ov.new_names[n as usize - b.len()] } }
     fn set_val(&mut self, n: u32, v: i16) { if self.ov.val[n as usize] != v { self.cache.bump(); } self.ov.val[n as usize] = v; }
     fn anchor(&self, n: u32) -> Option<Anchor> { self.ov.anchors.binary_search_by_key(&n, |a| a.0).ok().map(|i| self.ov.anchors[i].1) }
+    /// (The dense positions kept with `anchors`.)
+    #[inline] fn anchor_xy(&self, n: u32) -> Option<(i32, i32)> { let p = self.ov.pos(n); debug_assert_eq!(p, self.anchor(n).map(|a| a.xy())); p }
     fn set_anchor(&mut self, n: u32, a: Anchor) { self.ov.set_anchor(n, a); }
     fn remove_anchor(&mut self, n: u32) { self.ov.remove_anchor(n); }
     fn set_near(&mut self, f: Option<fn(i32) -> i32>) { self.ov.set_near(f); }
@@ -685,18 +704,31 @@ impl Store for Runtime {
         self.ov.slow.keys.shrink_to_fit(); self.ov.slow.vals.shrink_to_fit(); self.fast.keys.shrink_to_fit(); self.fast.vals.shrink_to_fit();
     }
     fn links(&self, u: u32, out: &mut Vec<Link>) {
+        // (Cost only: one merge walk over each sorted override list, as `edges`, rather than a
+        // binary search per link and list; a key absent from a list reads as before.)
+        out.reserve(self.degree_bound(u));
+        let (mut is, mut il, mut iff) = (self.ov.slow.start(u), self.ov.lval.start(u), self.fast.start(u));
+        let (sk, lk, fk) = (&self.ov.slow.keys, &self.ov.lval.keys, &self.fast.keys);
         let mut deg = 0;
         if (u as usize) < self.base.len() {
             self.base.decode(u, |k, b| {
                 let key = link_key(u, k);
-                out.push(Link { key, to: b.to, ty: b.ty, slow: self.ov.slow.get(key).unwrap_or(b.w), lval: self.ov.lval.get(key).unwrap_or(b.lval), fast: self.fast.get(key).unwrap_or(0) });
+                while is < sk.len() && sk[is] < key { is += 1; }
+                while il < lk.len() && lk[il] < key { il += 1; }
+                while iff < fk.len() && fk[iff] < key { iff += 1; }
+                let slow = if is < sk.len() && sk[is] == key { self.ov.slow.vals[is] } else { b.w };
+                let lval = if il < lk.len() && lk[il] == key { self.ov.lval.vals[il] } else { b.lval };
+                let fast = if iff < fk.len() && fk[iff] == key { self.fast.vals[iff] } else { 0 };
+                out.push(Link { key, to: b.to, ty: b.ty, slow, lval, fast });
                 deg = k + 1;
             });
         }
         self.ov.own_links(u, |a| {
             let key = link_key(u, deg);
             deg += 1;
-            out.push(Link { key, to: a.to, ty: a.ty, slow: a.w, lval: a.lval, fast: self.fast.get(key).unwrap_or(0) });
+            while iff < fk.len() && fk[iff] < key { iff += 1; }
+            let fast = if iff < fk.len() && fk[iff] == key { self.fast.vals[iff] } else { 0 };
+            out.push(Link { key, to: a.to, ty: a.ty, slow: a.w, lval: a.lval, fast });
         });
         #[cfg(feature = "shadow")] self.ov.shadow_check(u);
     }
@@ -715,6 +747,11 @@ impl Store for Runtime {
         let (r, a) = (self.ov.added.range(u), &self.ov.added);
         for i in r { if a.to.get(i) == v && a.ty[i] & !EXPLICIT == ty { return Some(link_key(u, deg)); } deg += 1; }
         None
+    }
+    fn targets(&self, u: u32, f: &mut dyn FnMut(u32)) {
+        if (u as usize) < self.base.len() { self.base.decode(u, |_, b| f(b.to)); }
+        let (r, a) = (self.ov.added.range(u), &self.ov.added);
+        for i in r { f(a.to.get(i)); }
     }
     fn link(&self, key: LinkKey) -> Link {
         let (u, k) = (link_src(key), link_pos(key));

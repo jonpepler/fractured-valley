@@ -60,14 +60,21 @@ impl CEdge {
 /// among a source's links, so no sort, stable or not, can order two links differently), and give
 /// them with their sum and type mask.
 fn finish(mut e: Vec<(CEdge, u16)>) -> (Vec<CEdge>, u32, u16) {
-    e.sort_unstable_by_key(|x| (std::cmp::Reverse(x.0.w()), x.1));
-    let sum: u32 = e.iter().map(|x| x.0.w() as u32).sum();
-    let mask = e.iter().fold(0u16, |m, x| m | 1 << (x.0.class() / 8));
+    let (sum, mask) = order(&mut e);
     // (A fresh list of exactly its length: collecting in place would keep the wider list's
     // allocation, and a patch lives until its node changes.)
     let mut out = Vec::with_capacity(e.len());
     out.extend(e.iter().map(|x| x.0));
-    (out, sum.max(1000), mask)
+    (out, sum, mask)
+}
+
+/// Sort a node's links as v2 holds them (heaviest first, then by position) and return their
+/// weight sum (at least 1000) and the link types present.
+#[inline] fn order(e: &mut [(CEdge, u16)]) -> (u32, u16) {
+    e.sort_unstable_by_key(|x| (std::cmp::Reverse(x.0.w()), x.1));
+    let sum: u32 = e.iter().map(|x| x.0.w() as u32).sum();
+    let mask = e.iter().fold(0u16, |m, x| m | 1 << (x.0.class() / 8));
+    (sum.max(1000), mask)
 }
 
 /// The positions of `u`'s links in the order v2 holds them (for traces: the same sort of the same
@@ -83,6 +90,26 @@ pub fn positions<F: Form + ?Sized>(f: &F, u: u32) -> Vec<u16> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Patch { pub e: Vec<CEdge>, pub den: u32, pub tmask: u16 }
 impl Patch {
+    /// A node's patch from its links (as `from_edges`) written into `c`, reusing the patch it
+    /// replaces when that has as many links, and `scratch` for the sort (cost only).
+    pub fn compile_into<F: Form + ?Sized>(f: &F, edges: &[Edge], scratch: &mut Vec<(CEdge, u16)>, c: &mut Inner, u: u32, drop_empty: bool) {
+        scratch.clear();
+        scratch.extend(edges.iter().filter(|x| x.w > 0).map(|x| (CEdge::new(x.to, x.w as u16, (x.ty as usize * 8 + tagclass(f.tags(x.to))) as u8, x.val.clamp(-1000, 1000) as i16), link_pos(x.link) as u16)));
+        if drop_empty && scratch.is_empty() { c.set(u, None); return; }
+        let (den, tmask) = order(scratch);
+        match c.patch_of.get(u as usize).copied().unwrap_or(NONE) {
+            i if i != NONE && c.patches[i as usize].e.len() == scratch.len() => {
+                let p = &mut c.patches[i as usize];
+                for (d, x) in p.e.iter_mut().zip(scratch.iter()) { *d = x.0; }
+                p.den = den; p.tmask = tmask;
+            }
+            _ => {
+                let mut e = Vec::with_capacity(scratch.len());
+                e.extend(scratch.iter().map(|x| x.0));
+                c.set(u, Some(Patch { e, den, tmask }));
+            }
+        }
+    }
     pub fn from_edges<F: Form + ?Sized>(f: &F, edges: &[Edge]) -> Patch {
         let e: Vec<(CEdge, u16)> = edges.iter().filter(|x| x.w > 0).map(|x| (CEdge::new(x.to, x.w as u16, (x.ty as usize * 8 + tagclass(f.tags(x.to))) as u8, x.val.clamp(-1000, 1000) as i16), link_pos(x.link) as u16)).collect();
         let (e, den, tmask) = finish(e);
@@ -175,6 +202,14 @@ impl Compiled {
 /// What a think reads links through: the shared sorted base and the mind's patches.
 pub struct View<'a> { pub base: &'a SortedBase, pub c: std::sync::MutexGuard<'a, Inner> }
 impl View<'_> {
+    /// `u`'s links as `node` gives them, if its compiled form is up to date (it was compiled, or
+    /// is the base's, and nothing has touched it since); `None` if it waits to be compiled.
+    #[inline]
+    pub fn clean_node(&self, u: u32) -> Option<&[CEdge]> {
+        let i = u as usize;
+        if i >= self.c.patch_of.len() || self.c.is_dirty.get(i).copied().unwrap_or(false) { return None; }
+        Some(self.node(u).0)
+    }
     #[inline]
     pub fn node(&self, u: u32) -> (&[CEdge], u32, u16) {
         match self.c.patch_of.get(u as usize).copied().unwrap_or(NONE) {
@@ -200,11 +235,22 @@ impl Knots {
         let fk = 1000 - fa / 3;
         let mult = [1000 + 2 * (a + neg), 1000, 1000 + pos - neg];
         let mut k = Knots { f: [[0; 3]; CLASSES], bt: [0; lt::COUNT] };
-        for ty in 0..lt::COUNT {
+        let calmed = |t: u8| t == lt::NEAR || t == lt::LIKE || t == lt::ASSOC || t == lt::SOURCE || t == lt::TOLD;
+        'ty: for ty in 0..lt::COUNT {
+            // (Cost only: a type with the same gain and the same calming as an earlier one has
+            // the same factors, so they are copied rather than worked out again.)
+            for t2 in 0..ty {
+                if TYPE_GAIN[t2] == TYPE_GAIN[ty] && calmed(t2 as u8) == calmed(ty as u8) {
+                    let (src, dst) = (t2 * 8, ty * 8);
+                    k.f.copy_within(src..src + 8, dst);
+                    k.bt[ty] = k.bt[t2];
+                    continue 'ty;
+                }
+            }
             for tc in 0..8usize {
                 let mut x = TYPE_GAIN[ty];
                 let t = ty as u8;
-                if t == lt::NEAR || t == lt::LIKE || t == lt::ASSOC || t == lt::SOURCE || t == lt::TOLD { x = x * (1000 - a / 2) / 1000 * (1000 - s / 2) / 1000; }
+                if calmed(t) { x = x * (1000 - a / 2) / 1000 * (1000 - s / 2) / 1000; }
                 if tc & 4 != 0 { x += x * s * 2 / 1000 + x * fa / 1000; }
                 if tc & 1 != 0 { x += x * h / 1000; }
                 if tc & 2 != 0 { x += x * fa / 1000; }
