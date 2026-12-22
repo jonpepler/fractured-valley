@@ -185,6 +185,25 @@ fn shift_solid_heat(c: &mut Cell, e: i128) {
     c.solid_energy.0 += (e - to_skin) as i64;
 }
 
+/// A cell whose solid crosses the engine's 5 % line changes how its
+/// surface layer is sized (an opaque solid's outer tenth against a porous
+/// one's Rothermel share): left alone, the surface heat it held would sit in
+/// a layer a fraction of the size and read thousands of degrees (and
+/// ignite). When the sizing changes, the solid's heat is shared out again
+/// so surface and core are at one temperature.
+pub fn keep_surface(before: &Cell, c: &mut Cell, subs: &[Substance]) {
+    if c.substance == NONE { return }
+    let (cap, skin_cap) = (c.solid_capacity(subs).0 as i128, c.skin_capacity(subs).0 as i128);
+    // Also a cell whose solid is all gone but which still holds water: its
+    // surface layer has no capacity left, so heat there would be orphaned.
+    let orphaned = skin_cap == 0 && c.skin.0 != 0;
+    if !orphaned && before.opaque(subs) == c.opaque(subs) { return }
+    let total = c.skin.0 as i128 + c.solid_energy.0 as i128;
+    let skin = if cap > 0 { total * skin_cap.min(cap) / cap } else { 0 };
+    c.skin.0 = skin as i64;
+    c.solid_energy.0 = (total - skin) as i64;
+}
+
 /// Applies `ch` to the cell at `at` and books it (module docs).
 /// `Local` steps are limited by the cell's O₂: the caller passes a
 /// `respired` no larger than [`respirable`] of it. Returns None, changing
@@ -235,6 +254,7 @@ pub fn edit(w: &mut World, books: &mut Books, at: [usize; 3], ch: Change, clock:
         Clock::Climate => {}
     }
     // Check before booking anything, so a refusal leaves no partial entry.
+    keep_surface(&before, &mut c, subs);
     if fv_core::world::impossible(&c, subs) { return None }
     if clock == Clock::Climate {
         // The cell keeps its temperatures; the heat and the leaving matter's
@@ -270,6 +290,7 @@ pub fn convert(w: &mut World, books: &mut Books, at: [usize; 3], to: u8, clock: 
     set_temps(&mut c, subs, t);
     let left = e0 - energy_of(&c, subs);
     if clock == Clock::Local && place_heat(&mut c, subs, left) != 0 { return false }
+    keep_surface(&before, &mut c, subs);
     if fv_core::world::impossible(&c, subs) { return false }
     if clock == Clock::Climate { books.climate_thermal += left }
     w.set(at[0], at[1], at[2], c);
@@ -291,6 +312,7 @@ pub fn take_matter(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) ->
     let mut c = before;
     c.solid[VOLATILE].0 -= dm;
     set_temps(&mut c, subs, t);
+    keep_surface(&before, &mut c, subs);
     if fv_core::world::impossible(&c, subs) { return 0 }
     let de = energy_of(&c, subs) - energy_of(&before, subs);
     books.commands += de;
@@ -320,6 +342,8 @@ pub fn move_mineral(w: &mut World, books: &mut Books, from: [usize; 3], to: [usi
     shift_solid_heat(&mut a, -(sens.0 as i128));
     shift_solid_heat(&mut b, sens.0 as i128);
     let _ = clock;
+    keep_surface(&a0, &mut a, subs);
+    keep_surface(&b0, &mut b, subs);
     if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return false }
     let _ = books;
     w.set(from[0], from[1], from[2], a);
@@ -345,6 +369,8 @@ pub fn move_organic(w: &mut World, from: [usize; 3], to: [usize; 3], dm: i64) ->
     b.solid[VOLATILE].0 += dm;
     shift_solid_heat(&mut a, -(sens.0 as i128));
     shift_solid_heat(&mut b, sens.0 as i128);
+    keep_surface(&a0, &mut a, subs);
+    keep_surface(&b0, &mut b, subs);
     if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return false }
     w.set(from[0], from[1], from[2], a);
     w.set(to[0], to[1], to[2], b);
@@ -360,7 +386,10 @@ pub fn move_organic(w: &mut World, from: [usize; 3], to: [usize; 3], dm: i64) ->
 /// with no solid becomes air, its last solid heat going to its gas.
 /// Returns false, changing nothing, if `to` can't hold it (more than a full
 /// cell of solid, or pores over-full) or the substances differ.
-pub fn settle(w: &mut World, from: [usize; 3], to: [usize; 3], num: i64, den: i64) -> bool {
+pub fn settle(w: &mut World, books: &mut Books, from: [usize; 3], to: [usize; 3], num: i64, den: i64, clock: Clock) -> bool {
+    // The ground the fluid drains into is the cell under `to`, so `to` must
+    // be the cell directly under `from`.
+    debug_assert!(to[0] == from[0] && to[1] == from[1] && to[2] + 1 == from[2], "settle moves matter straight down");
     if num <= 0 || den <= 0 { return true }
     let subs = &w.subs;
     let (a0, b0) = (*w.get(from[0], from[1], from[2]), *w.get(to[0], to[1], to[2]));
@@ -383,6 +412,51 @@ pub fn settle(w: &mut World, from: [usize; 3], to: [usize; 3], num: i64, den: i6
     let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
     shift_solid_heat(&mut a, -heat);
     shift_solid_heat(&mut b, heat);
+    // A carcass collapsing releases the tissue water the cell below can't
+    // hold: it drains on into the ground under it (purge fluid soaking into
+    // the decomposition island), as far as the ground's pores take it,
+    // carrying its share of the heat. Only an emptied cell drains, so the
+    // fluid never leaves a slumping cell behind it.
+    let mut ground = None;
+    if a.solid_mass().0 == 0 && a.water.0 > 0 && to[2] > 0 {
+        let at = [to[0], to[1], to[2] - 1];
+        let mut g = *w.get(at[0], at[1], at[2]);
+        if g.substance != NONE {
+            // Up to 65 % of its pores, the wettest the decomposers still
+            // work at full rate (`kin::f_wet`, Linn & Doran 1984): the
+            // ground soaks it up without being waterlogged.
+            let dm = a.water.0.min((g.water_capacity(subs).0 * 650 / 1000 - g.water.0).max(0));
+            if dm > 0 {
+                let cap0 = a.solid_capacity(subs).0 as i128;
+                let e = (a.skin.0 + a.solid_energy.0) as i128;
+                a.water.0 -= dm;
+                g.water.0 += dm;
+                let cap1 = a.solid_capacity(subs).0 as i128;
+                let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
+                shift_solid_heat(&mut a, -heat);
+                shift_solid_heat(&mut g, heat);
+                ground = Some((at, g));
+            }
+        }
+    }
+    // On the slow clock, whatever the ground can't take dries off to the
+    // air at large over the step (a collapsed carcass drying out), with its
+    // heat booked to the climate, as the slow clock books the cells' other
+    // exchanges. As with the plants' transpiration (fv-plants book.rs), only
+    // the sensible heat leaves the world: the latent heat of evaporation is
+    // the air's at large to supply and stays off the ledger. On the fast
+    // clock it stays as a pool of fluid for the engine to move.
+    let mut dried = None;
+    if a.solid_mass().0 == 0 && a.water.0 > 0 && clock == Clock::Climate {
+        let cap0 = a.solid_capacity(subs).0 as i128;
+        let e = (a.skin.0 + a.solid_energy.0) as i128;
+        let dm = a.water.0;
+        a.water.0 = 0;
+        let cap1 = a.solid_capacity(subs).0 as i128;
+        let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
+        shift_solid_heat(&mut a, -heat);
+        dried = Some((dm, heat));
+    }
     if a.solid_mass().0 == 0 {
         // Nothing solid left: the cell is air (with any fluid left lying in
         // it as open water); the heat left in its solid stores (its water's
@@ -400,8 +474,17 @@ pub fn settle(w: &mut World, from: [usize; 3], to: [usize; 3], num: i64, den: i6
         a.substance = NONE;
         a.bonds = 0;
     }
+    keep_surface(&a0, &mut a, subs);
+    keep_surface(&b0, &mut b, subs);
     if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return false }
+    if let Some((_, g)) = &ground { if fv_core::world::impossible(g, subs) { return false } }
     w.set(from[0], from[1], from[2], a);
     w.set(to[0], to[1], to[2], b);
+    if let Some((at, g)) = ground { w.set(at[0], at[1], at[2], g) }
+    // Booked only once the move is sure to happen.
+    if let Some((dm, heat)) = dried {
+        books.climate_gas[Gas::Vapour as usize] += dm as i128;
+        books.climate_thermal += heat;
+    }
     true
 }

@@ -198,14 +198,25 @@ fn a_rotting_carcass_slumps_height_first_and_books_it() {
     let t = celsius(25);
     let mut w = World::new(6, 6, 6, 1, t);
     let (flesh, _) = subs::add_local(&mut w.subs);
-    for x in 0..6 { for y in 0..6 { w.set(x, y, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) } }
+    for x in 0..6 { for y in 0..6 { w.set(x, y, 0, Cell::solid_of(SOIL, 1000, 100, t, &w.subs)) } }
+    // (dry ground, so the purge fluid has somewhere to go)
     // A carcass two cells high.
     for z in 1..3 { w.set(2, 2, z, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)) }
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     rot.adopt_all(&sim);
-    for _ in 0..12 {
+    let ground0 = sim.world.get(2, 2, 0).water.0;
+    for k in 0..12 {
         rot.advance(&mut sim, 10 * DAY_MS);
+        // A half-slumped cell's surface heat is shared out again when its
+        // solid crosses the engine's 5 % line, so it never reads hot.
+        let w = &sim.world;
+        for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+            let c = w.get(x, y, z);
+            if c.substance == fv_core::substance::NONE { continue }
+            let t = c.surface_temperature(&w.subs);
+            assert!(t.0 < celsius(80).0, "day {}: surface of {:?} at {:.0} °C", (k + 1) * 10, [x, y, z], t.celsius_f64());
+        }}}
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
         assert!(sim.first_impossible().is_none());
@@ -215,10 +226,15 @@ fn a_rotting_carcass_slumps_height_first_and_books_it() {
     assert!(rot.settled > 0, "the carcass slumps");
     assert_eq!(sim.world.get(2, 2, 2).substance, fv_core::substance::NONE, "its top has settled into the cell below");
     assert!(sim.world.get(2, 2, 1).solid_mass().0 > 0, "the remains lie below");
-    // Any fluid left in the emptied cell is at a sane temperature, not 0 K.
-    let top = *sim.world.get(2, 2, 2);
-    if top.water.0 > 0 {
-        let tw = top.solid_temperature(&sim.world.subs);
-        assert!((celsius(0).0..celsius(60).0).contains(&tw.0), "fluid at {} °C", tw.celsius_f64());
-    }
+    let ground = sim.world.get(2, 2, 0);
+    let wet = ground.water.0 * 1_000 / ground.water_capacity(&sim.world.subs).0;
+    eprintln!("ground under it: water {} g (was {} g), {wet} ‰ of its pores", ground.water.0 / 1_000_000, ground0 / 1_000_000);
+    assert!(ground.water.0 > ground0, "the purge fluid soaked into the ground");
+    // The slump fills it to 65 % at most; purge and respiration water add
+    // a little after, but it is nowhere near waterlogged.
+    assert!(wet < 800, "without waterlogging it");
+    // On the slow clock the tissue water the cell below can't hold soaks
+    // into the ground or dries off: none is left lying in the air.
+    assert_eq!(sim.world.get(2, 2, 2).water.0, 0, "no pool of fluid left in the air");
+
 }

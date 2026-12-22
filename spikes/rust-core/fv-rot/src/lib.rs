@@ -133,7 +133,11 @@ pub struct Params {
     /// Carter et al. 2007].
     pub k_purge: PerYear,
     /// A flesh cell whose solid falls below this share of a full cell, per
-    /// mille, settles into the flesh cell below (the carcass slumps).
+    /// mille, settles into the flesh cell below (the carcass slumps). The
+    /// body deflates and collapses as soon as active decay begins, its
+    /// height falling well before its footprint (Payne 1965; Matuszewski et
+    /// al. 2008): 85 % makes a two-cell-high carcass one cell high by about
+    /// half its mass lost.
     pub slump_below: i64,
     /// Share of last step's unmet N demand fungi draw up from the soil below
     /// in a step, per mille (fungal translocation; Frey et al. 2000) [approx].
@@ -169,7 +173,7 @@ impl Default for Params {
             anaerobic: ONE * 3 / 10,
             k_leach: per_year_milli(36_500),
             k_purge: per_year_milli(6_000),
-            slump_below: 600,
+            slump_below: 850,
             draw_up: 1_000,
             every: 1_200,
             max_share: ONE / 5,
@@ -495,7 +499,7 @@ impl Rot {
             keep
         });
         self.exchange(w, books, dt, clock, &mut tally);
-        self.slump(w);
+        self.slump(w, books, clock);
         self.refused += tally.refused;
         self.humified += tally.humified;
         for k in 0..KINDS { self.respired[k] += tally.respired[k]; self.fermented[k] += tally.fermented[k] }
@@ -513,7 +517,7 @@ impl Rot {
     /// much as that cell has room for, so the remains flatten height first
     /// and then spread no further than they lie (book::settle). Labels move
     /// in the same proportion; an emptied cell's patch is dropped.
-    fn slump(&mut self, w: &mut World) {
+    fn slump(&mut self, w: &mut World, books: &mut Books, clock: Clock) {
         let keys: Vec<[usize; 3]> = self.patches.iter().filter(|(k, p)| p.kind == Kind::Flesh && k[2] > 0).map(|(k, _)| *k).collect();
         for at in keys {
             let below = [at[0], at[1], at[2] - 1];
@@ -526,7 +530,7 @@ impl Rot {
             let have = c.solid_mass().0;
             if room <= 0 || have <= 0 { continue }
             let (num, den) = if room >= have { (1, 1) } else { (room, have) };
-            if !book::settle(w, at, below, num, den) { continue }
+            if !book::settle(w, books, at, below, num, den, clock) { continue }
             self.settled += 1;
             // Labels: the moved share goes down with the matter.
             let mut p = self.patches[&at].work();

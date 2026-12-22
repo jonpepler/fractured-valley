@@ -73,3 +73,25 @@ fn a_tiny_residue_reads_its_real_temperature() {
     let read = fv_rot::mean_solid_temperature(&c, &sim.world.subs);
     assert!((read.0 - t.0).abs() < 1_000, "{} vs {}", read.0, t.0);
 }
+
+#[test]
+fn a_slump_that_thins_a_cell_past_the_engines_5_percent_line_keeps_it_cool() {
+    // Flesh is opaque until its solid is under 5 % of the cell; then the
+    // engine sizes its surface layer by Rothermel's share, far smaller. The
+    // surface heat must be shared out again, or it reads thousands of
+    // degrees and the engine sets the carcass alight.
+    let t = celsius(20);
+    let mut w = World::new(4, 4, 4, 1, t);
+    let (flesh, _) = fv_rot::subs::add_local(&mut w.subs);
+    w.set(1, 1, 0, Cell::solid_of(flesh, 900, 500, t, &w.subs));
+    w.set(1, 1, 1, Cell::solid_of(flesh, 250, 500, t, &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    assert!(sim.world.get(1, 1, 1).opaque(&sim.world.subs));
+    assert!(fv_rot::book::settle(&mut sim.world, &mut sim.books, [1, 1, 1], [1, 1, 0], 100, 250, fv_rot::book::Clock::Local));
+    let c = *sim.world.get(1, 1, 1);
+    assert!(!c.opaque(&sim.world.subs), "thinned past the line");
+    let ts = c.surface_temperature(&sim.world.subs);
+    assert!((ts.0 - t.0).abs() < celsius(1).0 - celsius(0).0, "surface at {:.1} °C", ts.celsius_f64());
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
+}
