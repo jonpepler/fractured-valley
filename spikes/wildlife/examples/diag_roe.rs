@@ -52,7 +52,7 @@ fn main() {
                     if bite == 0 { full += 1; }
                     let fk = [0usize, 1, 1, 1, 2][t as usize];
                     kinds[fk] += 1;
-                    let dd = findable(s.valley.tiles[ti].veg[t as usize], s.valley.searched_at(ti, fk, s.tick));
+                    let dd = findable(s.valley.tiles[ti].veg[t as usize], s.valley.searched_at(ti, search_slot(ROE_I, fk), s.tick));
                     let pm = intake_pm(ROE_I, fk, dd);
                     pm_sum += pm; est += bite * pm / 1000;
                 }

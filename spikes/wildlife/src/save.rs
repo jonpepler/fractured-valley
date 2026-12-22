@@ -28,7 +28,7 @@
 //!   carcass: id `u32`, x, y `i32`, species `u8`, died `u32`, body `4 × i64`; next carcass id
 //!   `u32`; air `i64`; books: sun in, heat out `i64`, edge in, edge out `4 × i64` each, mass0,
 //!   energy0 `i64`; (version 4) searched count `u32` (0, or one per tile) and each: shares
-//!   `5 × u16`, as of tick `u32` (`world::Searched`).
+//!   `5 × u16` (version 6: `7 × u16`, ground mast and roe forbs added), as of tick `u32` (`world::Searched`).
 //! - `ANIM`: count `u32`, then each animal in id order: id `u32`, species `u8`, female `bool`,
 //!   born `u32`, x, y `i32`, gut `4 × i64`, fat, lean, lean peak, owed `i64`, pregnancy
 //!   `4 × i64`, young `u8`, due `u32`, broods `u8`, brood year `u32`, mother (`bool` then `u32`,
@@ -56,7 +56,7 @@ use crate::units::{Mass, SUBS};
 use crate::world::{Books, Carcass, Habitat, Searched, Tile, Valley, HABITATS, NT};
 
 pub const MAGIC: &[u8; 8] = b"FVWILDK1";
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// A section beyond the world's own: a four-byte tag and its payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -308,7 +308,7 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
     if ns != 0 && ns != tiles.len() { return Err("searched shares don't fit the valley".into()); }
     let mut searched = Vec::with_capacity(ns);
     for _ in 0..ns {
-        let mut s = [0u16; 5];
+        let mut s = [0u16; crate::world::NS];
         for k in s.iter_mut() { *k = r.u16()?; if *k > 1000 { return Err("searched share past 1000".into()); } }
         searched.push(Searched { s, at: r.u32()? });
     }

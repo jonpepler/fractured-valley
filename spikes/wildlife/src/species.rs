@@ -206,18 +206,68 @@ pub fn intake_pm(sp: u8, fk: usize, d: i64) -> i64 {
 /// - roe deer: browse 10 min, seed and mast 20 min, grass and herbs 30 min [U; roe are concentrate
 ///   selectors that take a few bites from a plant and move on, browsing many plants lightly (Duncan
 ///   et al. 1998 [S], Tixier & Duncan 1996 [S]). At 1–2 h a tile, a roe deer worked through one
-///   32 m patch for a day or two and kept a range of 1–4 ha]
+///   32 m patch for a day or two and kept a range of 1–4 ha. Herbs 10 min too: roe take the forbs
+///   of the herb layer selectively, on their own searched share (`search_slot`), not the sward]
 /// - hare: grass 2 h, browse and seed 1 h [U];
 /// - fox: voles 10 min, insects 30 min [U: a mousing fox listens, pounces and moves on; voles
 ///   that escape a pounce keep to cover (Macdonald 1987 [S], qualitative)];
 /// - great tit: seed and insects 15 min [U: tits search a tree's twigs, bark and leaf litter for
 ///   minutes, then move on with the flock (Gibb 1954 [S], qualitative)].
 pub const SEARCH_TICKS: [[i64; 5]; 4] = [
-    [120, 40, 80, 1, 1],
+    [40, 40, 80, 1, 1],
     [480, 240, 240, 1, 1],
     [1, 1, 1, 40, 120],
     [1, 1, 60, 1, 60],
 ];
+/// **Forbs in the open herb layer (with `Switches::patch_foraging`).** The herb layer (`Tissue::
+/// Grass`, "grass and forbs") of meadow and open ground holds forbs (and, on the open ground's
+/// arable stand-in, crop and weed leaves) that roe deer select, while they take little grass:
+/// roe are concentrate selectors whose diet is browse and forbs, graminoids a small share
+/// (Tixier & Duncan 1996, Rev. Écol. (Terre Vie) 51: 3–17 [S]; field roe in farmland eat
+/// cereals, rape and weeds in winter and forbs and crops in summer, Abbas et al. 2011, Oecologia
+/// 167: 401–411 [S]). The herb layer there is worth to a roe deer `ROE_FORB_SHARE` per mille at
+/// its browse weight, the rest at its grass weight [U: forbs about 30 % of the standing crop of
+/// a lowland meadow or field margin]. Wood and scrub herb layers, and other species, are unchanged.
+pub const ROE_FORB_SHARE: i64 = 300;
+/// The diet weight of patch food `fk` on a tile of habitat `hab` for species `sp` (`diet` its
+/// general weight): `ROE_FORB_SHARE` for roe deer on the herb layer of meadow and open ground.
+#[inline]
+pub fn herb_weight(sp: u8, fk: usize, hab: crate::world::Habitat, diet: i64) -> i64 {
+    use crate::world::Habitat;
+    if sp == ROE_I && fk == 0 && matches!(hab, Habitat::Meadow | Habitat::Open) {
+        (diet * (1000 - ROE_FORB_SHARE) + ALL[ROE_I as usize].diet.browse as i64 * ROE_FORB_SHARE) / 1000
+    } else { diet }
+}
+/// The searched-out share (`world::Searched`) that species `sp` reads and raises for patch food
+/// `fk` (`usize::MAX` for foods past the five patch foods, fruit and worms, which are not
+/// searched out): seed is searched apart by birds (slot 2) and by mammals (ground mast, `MAST_SLOT`).
+#[inline]
+pub fn search_slot(sp: u8, fk: usize) -> usize {
+    if fk >= 5 { usize::MAX } else if fk == 2 && sp != TIT_I { crate::world::MAST_SLOT } else if fk == 0 && sp == ROE_I { crate::world::FORB_SLOT } else { fk }
+}
+/// **Forage quality by maturity, for the patch value (with `Switches::patch_foraging`; roe deer
+/// only).** Young leaves, shoots and forbs are more digestible than mature ones, and herbivores
+/// prefer forage at its younger stage (the forage maturation hypothesis, Fryxell 1991, Am. Nat.
+/// 138: 478–498 [S]); roe select the most digestible plant parts of the season (Tixier et al.
+/// 1997 [S]). Per patch food (GRASS (herb layer), BROWSE, SEED) and month from January, the share
+/// (per mille) of its diet weight a roe deer's mind sets on it: forbs and browse best at the
+/// spring flush (April–June), lowest in late summer and winter; mast best from its fall
+/// (September) through winter [U: the monthly values are a stand-in shape]. It changes what a
+/// patch is worth to the mind (`brain::worth_fr`), not the energy a bite gives.
+/// (A per-visit offtake cap for roe, 5 % of the browse or forbs on a tile, was tried with this:
+/// all year it starved roe in March and April; in the growing season only, in April and May.)
+pub const ROE_QUALITY_PM: [[i64; 12]; 3] = [
+    [500, 500, 700, 1000, 1000, 900, 700, 600, 600, 600, 500, 500],
+    [600, 600, 600, 800, 1000, 1000, 800, 700, 600, 500, 500, 600],
+    [1000, 900, 800, 700, 600, 600, 600, 700, 1000, 1000, 1000, 1000],
+];
+/// The weight a species' mind sets on patch food `fk` on a tile of habitat `hab` in `month`:
+/// the herb layer's (`herb_weight`) times, for roe deer, the season's quality (`ROE_QUALITY_PM`).
+#[inline]
+pub fn food_weight(sp: u8, fk: usize, hab: crate::world::Habitat, diet: i64, month: usize) -> i64 {
+    let w = herb_weight(sp, fk, hab, diet);
+    if sp == ROE_I && fk < 3 { w * ROE_QUALITY_PM[fk][month.min(11)] / 1000 } else { w }
+}
 /// What a forager can find of `d` mg with `searched` per mille searched out.
 #[inline]
 pub fn findable(d: i64, searched: i64) -> i64 { d.max(0) * (1000 - searched.clamp(0, 1000)) / 1000 }

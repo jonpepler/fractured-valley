@@ -175,7 +175,7 @@ fn patch_worth(sim: &Sim, p: &Patches, a: &crate::body::Animal, pi: usize, reach
     let diet = diet_of(a.species());
     (0..NFK).filter(|&fk| fk != CARRION_FK && diet[fk] != 0).map(|fk| { let (ti, mg) = p.best[pi][fk]; if mg <= 0 { 0 } else {
         let d = if reach { found_in_patch(sim, p, a, pi, fk) } else { live_of(&sim.valley.tiles[ti as usize], fk) };
-        worth_fr(a.sp, fk, d, diet[fk] as i64) } }).max().unwrap_or(0)
+        worth_fr(a.sp, fk, d, diet[fk] as i64, sim.valley.tiles[ti as usize].hab, crate::world::month_of(sim.doy())) } }).max().unwrap_or(0)
 }
 
 /// The span of the running mean of the rate (foraging and travelling ticks): a sixteenth of the
@@ -196,9 +196,11 @@ fn quit_bar(avg: i64, hunger: i32) -> i64 {
     if hunger > 1000 { return 0; }
     avg * LEAVE_PM / 1000
 }
-/// Worth of patch food `fk` at `d` mg on a tile, by intake rate: diet weight × functional response.
+/// Worth of patch food `fk` at `d` mg on a tile of habitat `hab`, by intake rate: diet weight
+/// (the herb layer's by habitat and the season's quality, `species::food_weight`) × functional
+/// response.
 #[inline]
-fn worth_fr(sp: u8, fk: usize, d: i64, diet: i64) -> i64 { diet * species::intake_pm(sp, fk, d) }
+fn worth_fr(sp: u8, fk: usize, d: i64, diet: i64, hab: crate::world::Habitat, month: usize) -> i64 { species::food_weight(sp, fk, hab, diet, month) * species::intake_pm(sp, fk, d) }
 
 /// Node ids of a wild species' founding graph.
 #[derive(Clone, Copy, Debug)]
@@ -457,7 +459,7 @@ impl Bounds {
         }
         let mut w = [-1i64; 4];
         for (s, d) in diets_patch().iter().enumerate() {
-            for fk in 0..NFK { if d[fk] != 0 && ub[fk] >= 0 { w[s] = w[s].max(if self.fr { worth_fr(s as u8, fk, ub[fk], d[fk]) } else { ub[fk] * d[fk] }); } }
+            for fk in 0..NFK { if d[fk] != 0 && ub[fk] >= 0 { w[s] = w[s].max(if self.fr { worth_fr(s as u8, fk, ub[fk], d[fk], sim.valley.tiles[p.best[i][fk].0 as usize].hab, crate::world::month_of(sim.doy())) } else { ub[fk] * d[fk] }); } }
             self.gmax[s] = self.gmax[s].max(w[s]);
         }
         self.ub[i] = ub; self.wub[i] = w;
@@ -712,7 +714,7 @@ impl MindBrain {
                     let live = if sim.sw.patch_foraging { found_in_patch(sim, p, a, pi, fk) } else { live };
                     // (With patch foraging: and still worth the remembered average, `quit_by_mvt`.)
                     mg > 0 && live > gud_kind(sp, fk) * fear / 1000
-                        && (!sim.sw.patch_foraging || worth_fr(a.sp, fk, live, diet_of(sp)[fk] as i64) >= quit_bar(w.rate_avg, hunger))
+                        && (!sim.sw.patch_foraging || worth_fr(a.sp, fk, live, diet_of(sp)[fk] as i64, t.hab, crate::world::month_of(sim.doy())) >= quit_bar(w.rate_avg, hunger))
                 };
                 seen.push(e);
             }
@@ -768,7 +770,7 @@ impl MindBrain {
                 // A patch below the giving-up density is worth little: ranked after any worth eating
                 // (else thin fruit, weighted by its bulk, filled a fox's view and hid the voles).
                 // (With intake by density: worth by intake rate.)
-                let score = if fr { div_small(worth_fr(a.sp, fk, live, diet[fk] as i64), 1 + dpx) } else { div_small(live * diet[fk] as i64, 1 + dpx) };
+                let score = if fr { div_small(worth_fr(a.sp, fk, live, diet[fk] as i64, tiles[ti as usize].hab, crate::world::month_of(sim.doy())), 1 + dpx) } else { div_small(live * diet[fk] as i64, 1 + dpx) };
                 let score = score / if available { 1 } else { 16 };
                 let id = PATCH_BASE + (pi as u32) * PATCH_STRIDE + fk as u32;
                 // Best first: score down, then id up.
@@ -794,7 +796,7 @@ impl MindBrain {
             let (ti, mg) = p.best[hi][fk];
             if mg <= 0 { continue; }
             let live = live_now(&tiles[ti as usize], fk, worms_out);
-            let worth = if fr { worth_fr(a.sp, fk, live, diet[fk] as i64) } else { 0 };
+            let worth = if fr { worth_fr(a.sp, fk, live, diet[fk] as i64, tiles[ti as usize].hab, crate::world::month_of(sim.doy())) } else { 0 };
             here[n_here] = (worth, Seen { id: PATCH_BASE + (hi as u32) * PATCH_STRIDE + fk as u32, kind: kind_of_fk(fk), x: pcx, y: pcy, approaching: false, available: live > gud_kind(sp, fk) * fear / 1000 });
             n_here += 1;
         }
@@ -878,7 +880,7 @@ fn quit_by_mvt(sim: &Sim, p: &Patches, a: &crate::body::Animal, bar: i64, top: &
         let live = if d <= 1 { found_in_patch(sim, p, a, pi, fk) } else { live_of(&sim.valley.tiles[p.best[pi][fk].0 as usize], fk) };
         // (In reach, the patch underfoot or next to it: no walk.)
         let walk_t = if d <= 1 { 0 } else { (d as i64 - 1) * p_cm / walk };
-        let net = worth_fr(a.sp, fk, live, diet[fk] as i64) * STAY_TICKS / (STAY_TICKS + walk_t);
+        let net = worth_fr(a.sp, fk, live, diet[fk] as i64, sim.valley.tiles[p.best[pi][fk].0 as usize].hab, crate::world::month_of(sim.doy())) * STAY_TICKS / (STAY_TICKS + walk_t);
         if net < bar { e.available = false; }
     }
 }
@@ -891,13 +893,13 @@ fn found_in_patch(sim: &Sim, p: &Patches, a: &crate::body::Animal, pi: usize, fk
     let (px, py) = (pi as i32 % p.pw, pi as i32 / p.pw);
     if tx / PATCH != px || ty / PATCH != py {
         let ti = p.best[pi][fk].0 as usize;
-        return species::findable(live_of(&v.tiles[ti], fk), v.searched_at(ti, fk, sim.tick));
+        return species::findable(live_of(&v.tiles[ti], fk), v.searched_at(ti, species::search_slot(a.sp, fk), sim.tick));
     }
     let mut best = 0;
     for y in py * PATCH..((py + 1) * PATCH).min(v.h) {
         for x in px * PATCH..((px + 1) * PATCH).min(v.w) {
             let ti = v.idx(x, y);
-            best = best.max(species::findable(live_of(&v.tiles[ti], fk), v.searched_at(ti, fk, sim.tick)));
+            best = best.max(species::findable(live_of(&v.tiles[ti], fk), v.searched_at(ti, species::search_slot(a.sp, fk), sim.tick)));
         }
     }
     best
@@ -917,8 +919,8 @@ fn felt_rate(sim: &Sim, a: &crate::body::Animal, hungry: bool) -> Option<i64> {
         _ => return None,
     };
     let (tx, ty) = sim.valley.tile_of(a.x, a.y);
-    let d = species::findable(d, sim.valley.searched_at(sim.valley.idx(tx, ty), fk, sim.tick));
-    Some(worth_fr(a.sp, fk, d, diet_of(a.species())[fk] as i64))
+    let d = species::findable(d, sim.valley.searched_at(sim.valley.idx(tx, ty), species::search_slot(a.sp, fk), sim.tick));
+    Some(worth_fr(a.sp, fk, d, diet_of(a.species())[fk] as i64, t.hab, crate::world::month_of(sim.doy())))
 }
 
 /// `dist(..) / TILE_CM` without the square root: the largest k with (k · TILE_CM)² ≤ d².
@@ -1214,7 +1216,7 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                             _ => (t.insects, Food::Insects),
                         };
                         // (With patch foraging: by what it can find there, `world::Searched`.)
-                        let amt = if sim.sw.patch_foraging { species::findable(amt, sim.valley.searched_at(sim.valley.idx(tx, ty), fk, sim.tick)) } else { amt };
+                        let amt = if sim.sw.patch_foraging { species::findable(amt, sim.valley.searched_at(sim.valley.idx(tx, ty), species::search_slot(a.sp, fk), sim.tick)) } else { amt };
                         // Prefer near tiles a little (a forager doesn't cross the patch for a crumb more).
                         let dd = tiles_apart(a.x, a.y, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2);
                         let v = amt - dd * 64;
@@ -1231,7 +1233,7 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                         let food = best.3;
                         let found = |x: i32, y: i32| { let (tx, ty) = sim.valley.tile_of(x, y); let ti = sim.valley.idx(tx, ty); let t = &sim.valley.tiles[ti];
                             let d = match food { Food::Tissue(k) => t.veg[k as usize], Food::Voles => t.voles, Food::Insects => t.insects, Food::Worms => Valley::worms_up(t), Food::Carcass(_) => 0 };
-                            species::findable(d, sim.valley.searched_at(ti, fk, sim.tick)) };
+                            species::findable(d, sim.valley.searched_at(ti, species::search_slot(a.sp, fk), sim.tick)) };
                         let (here_amt, best_amt) = (found(a.x, a.y), found(best.1, best.2));
                         if species::intake_pm(a.sp, fk, here_amt) * 1000 >= species::intake_pm(a.sp, fk, best_amt) * TILE_STAY_PM {
                             best.1 = tx * TILE_CM + TILE_CM / 2; best.2 = ty * TILE_CM + TILE_CM / 2;

@@ -304,9 +304,10 @@ impl Sim {
             if fk == 9 { bite } else {
                 let (tx, ty) = self.valley.tile_of(x, y);
                 let ti = self.valley.idx(tx, ty);
-                let d = crate::species::findable(d, self.valley.searched_at(ti, fk, self.tick));
+                let slot = crate::species::search_slot(a.sp, fk);
+                let d = crate::species::findable(d, self.valley.searched_at(ti, slot, self.tick));
                 let (sp_i, tick) = (a.sp, self.tick);
-                self.valley.search(ti, fk, tick, crate::species::SEARCH_TICKS[sp_i as usize][fk]);
+                self.valley.search(ti, slot, tick, crate::species::SEARCH_TICKS[sp_i as usize][fk]);
                 (bite * crate::species::intake_pm(sp_i, fk, d) / 1000).max(1)
             }
         };

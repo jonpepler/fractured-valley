@@ -154,19 +154,38 @@ pub struct Valley {
 /// half every `SEARCH_HALF_TICKS` (the easy items renewed: regrowth of a bitten sward, seeds and
 /// insects shifted or moved in, voles out of hiding). A bite finds `D × (1 − searched)`
 /// (`Sim::eat`). Stored lazily: the shares as of tick `at`, decayed when read.
+///
+/// Seed has two shares (`species::search_slot`): slot 2 as birds search it (small seeds and
+/// beech mast in the canopy and litter, great tit) and slot `MAST_SLOT` as mammals search it
+/// (fallen acorns, nuts and mast on the ground, roe deer and hare). The two look for different
+/// items at different scales, so one's search does not hide the other's food; both draw on the
+/// same tissue.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-pub struct Searched { pub s: [u16; 5], pub at: u32 }
+pub struct Searched { pub s: [u16; NS], pub at: u32 }
+/// Searched-out shares per tile: the five patch foods, ground mast (`MAST_SLOT`) and the herb
+/// layer as roe deer search it (forbs, `FORB_SLOT`; `species::search_slot`).
+pub const NS: usize = 7;
+pub const MAST_SLOT: usize = 5;
+pub const FORB_SLOT: usize = 6;
 
 /// Half-recovery of a searched-out tile (ticks), per patch food:
 /// - grass, 2 days [U: a bitten sward's preferred leaf regrows over days; grazers return to
 ///   grazed patches after days (Bailey et al. 1996 [S], grazing distribution)];
-/// - browse, 7 days [U: a browsed shoot does not regrow in winter; the share renews only as the
-///   forager's choice widens];
-/// - seed and mast, 2 days [U: seed redistributed by wind, rain and litter-fall];
+/// - browse, 7 days [U: a browsed shoot does not regrow outside the growing season (Danell,
+///   Bergström & Edenius 1994, J. Mammal. 75: 833–844 [S]); in season, renewal also comes from
+///   new growth (`Valley::day` dilutes the share by what grew). 28 days was tried: roe condition
+///   fell to about 610 in late winter];
+/// - seed as birds search it, 2 days [U: seed redistributed by wind, rain and litter-fall];
 /// - voles, 12 hours [U: voles disturbed by a hunting predator reduce activity for hours (predator
 ///   avoidance in microtines, e.g. Jędrzejewska & Jędrzejewski 1990 [S]; the hours are a guess)];
-/// - insects, 1 day [U: bark and foliage arthropods move in again; tits revisit trees over days].
-pub const SEARCH_HALF_TICKS: [u32; 5] = [2 * DAY, 7 * DAY, 2 * DAY, DAY / 2, DAY];
+/// - insects, 1 day [U: bark and foliage arthropods move in again; tits revisit trees over days];
+/// - ground mast as mammals search it, 7 days [U: fallen acorns and nuts are not replaced once
+///   picked over until the next seed fall (renewed then by `Valley::day`'s dilution); what is
+///   left lies under litter. With 2 days a roe deer lived all winter on the mast of one or two
+///   hectares; with 14 days roe condition fell to about 700 by March];
+/// - forbs as roe deer search them, 7 days [U: as browse: a forb whose leaves and flower heads a
+///   roe deer has bitten does not offer them again within days; new growth renews it].
+pub const SEARCH_HALF_TICKS: [u32; NS] = [2 * DAY, 7 * DAY, 2 * DAY, DAY / 2, DAY, 7 * DAY, 7 * DAY];
 
 impl Searched {
     /// The share of food `fk` searched out (per mille) at `tick`.
@@ -273,9 +292,14 @@ impl Valley {
             let r = (hash(seed, day_n, ti as u64, salt) % den as u64) as i128;
             ((num / den) + if num % den > r { 1 } else { 0 }) as i64
         };
+        // Midnight's tick, for the searched-out shares (`Searched`, kept only with patch foraging).
+        let tick = crate::sim::EPOCH + (year * YEAR_D + doy) * DAY;
+        let searched = &mut self.searched;
         for (ti, t) in self.tiles.iter_mut().enumerate() {
             let hi = t.hab as usize;
             if hi == 0 { continue; }
+            // Patch food (GRASS, BROWSE, SEED) before today's growth, and what grew.
+            let mut before = [0i64; 3]; let mut grown = [0i64; 3];
             for k in 0..NT {
                 let cap = PEAK_G_M2[hi][k] * TILE_M2 * MG;
                 if cap == 0 { continue; }
@@ -293,12 +317,31 @@ impl Valley {
                     (GROW_PM[k] * s / 1000) * base / 1000 * (cap - b).max(0) / cap
                 };
                 let g = g.max(0).min(air);
+                // (Fruit is not searched out, so it doesn't renew a searched share.)
+                if let Some(&fk) = [0usize, 1, 1, 1, 2].get(k) { before[fk] += t.veg[k]; grown[fk] += g; }
                 t.veg[k] += g; air -= g; sun += g * Sub::Plant.energy();
                 // Senescence: leaves, grass and shoots fall in autumn; seed rots over winter.
                 let fall_pm = match (k, autumn) { (0, true) | (1, true) => 25, (2, true) => 15, (0, false) if s == 0 => 4, (4, _) => 6, (5, _) => 20, _ => 0 };
                 if fall_pm > 0 {
                     let f = t.veg[k] * fall_pm / 1000;
                     t.veg[k] -= f; t.litter.0[Sub::Plant as usize] += f;
+                }
+            }
+            // New growth is unsearched (`Searched`): a tile's searched-out share of a food is
+            // diluted by what grew today, share × before / (before + grown). Fresh shoots, leaves
+            // and a new seed crop are found afresh, so a browsed patch renews with the season's
+            // growth, and fastest at the spring flush (May–June, `SEASON`): browsed woody plants
+            // put out new shoots only in the growing season (Danell, Bergström & Edenius 1994,
+            // J. Mammal. 75: 833–844 [S]).
+            if let Some(x) = searched.get_mut(ti) {
+                if grown.iter().any(|&g| g > 0) {
+                    let mut s = [0u16; NS];
+                    for (k, v) in s.iter_mut().enumerate() {
+                        let n = x.now(k, tick);
+                        let f = match k { MAST_SLOT => 2, FORB_SLOT => 0, _ => k };
+                        *v = if f < 3 && grown[f] > 0 { (n * before[f] / (before[f] + grown[f]).max(1)) as u16 } else { n as u16 };
+                    }
+                    *x = Searched { s, at: tick };
                 }
             }
             // The reserve: rebuilt in a good season from the air, lost when overgrazed.
@@ -409,8 +452,9 @@ impl Valley {
     /// The share (per mille) of patch food `fk` searched out on tile `ti` at `tick` (`Searched`).
     #[inline]
     pub fn searched_at(&self, ti: usize, fk: usize, tick: u32) -> i64 {
-        // (Only the five patch foods are searched out; fruit and worms are not tracked.)
-        if fk >= 5 { return 0; }
+        // (Only the patch foods' slots are searched out; fruit and worms are not tracked:
+        // `species::search_slot` gives them `usize::MAX`.)
+        if fk >= NS { return 0; }
         self.searched.get(ti).map_or(0, |x| x.now(fk, tick))
     }
     /// A tick of searching tile `ti` for food `fk`: the share searched rises by `1/ticks` of what
@@ -418,7 +462,7 @@ impl Valley {
     pub fn search(&mut self, ti: usize, fk: usize, tick: u32, ticks: i64) {
         if self.searched.is_empty() { self.searched = vec![Searched::default(); self.tiles.len()]; }
         let x = &mut self.searched[ti];
-        let mut s = [0u16; 5];
+        let mut s = [0u16; NS];
         for (k, v) in s.iter_mut().enumerate() { *v = x.now(k, tick) as u16; }
         let left = 1000 - s[fk] as i64;
         s[fk] += ((left + ticks.max(1) - 1) / ticks.max(1)).min(left) as u16;
