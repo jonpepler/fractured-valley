@@ -6,12 +6,13 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 2: v1 plus a build's mass and plan, and a body's
-//! fore feet and gait, for quadrupeds; a take in progress is mode tag 7,
-//! which a v2 reader from before it refuses as a bad mode tag)
+//! ## Layout (version 3: v2 with a quadruped's gait ladder and stride
+//! frequency cap in place of its two gait switches, the hare's hop (gait
+//! tag 8), postures and pounces (mode tags 8, 9; outcomes 15, 16). Version
+//! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVB2"                       magic: "FVB" + version byte b'2'
+//! "FVB3"                       magic: "FVB" + version byte b'3'
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -31,10 +32,11 @@ use crate::body::*;
 use crate::climb::{Climbing, Grip, Hold, Phase};
 use crate::eat::{Eating, Taking};
 use crate::joint::{Joint, Role, Stage};
+use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVB2";
+pub const MAGIC: &[u8; 4] = b"FVB3";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -133,13 +135,34 @@ fn put_gait(w: &mut W, g: &Gait) {
 fn gait_tag(k: GaitKind) -> u8 {
     match k {
         GaitKind::Walk => 0, GaitKind::Trot => 1, GaitKind::Pace => 2, GaitKind::Canter => 3,
-        GaitKind::Transverse => 4, GaitKind::Rotary => 5, GaitKind::Bound => 6, GaitKind::HalfBound => 7,
+        GaitKind::Transverse => 4, GaitKind::Rotary => 5, GaitKind::Bound => 6, GaitKind::HalfBound => 7, GaitKind::Hop => 8,
     }
 }
 
-const GAITS: [GaitKind; 8] = [
+const GAITS: [GaitKind; 9] = [
     GaitKind::Walk, GaitKind::Trot, GaitKind::Pace, GaitKind::Canter, GaitKind::Transverse, GaitKind::Rotary, GaitKind::Bound, GaitKind::HalfBound,
+    GaitKind::Hop,
 ];
+
+fn posture_tag(p: Posture) -> u8 {
+    match p { Posture::Graze => 0, Posture::Bedded => 1, Posture::Curled => 2, Posture::Crouch => 3, Posture::Alert => 4 }
+}
+
+fn put_posing(w: &mut W, p: &Posing) {
+    let Posing { posture, t, under } = p;
+    w.u8(posture_tag(*posture));
+    w.u32(*t);
+    for c in under { w.opt(c, |w, c| w.i64s(c)) }
+}
+
+fn put_pouncing(w: &mut W, p: &Pouncing) {
+    let Pouncing { target, stage, t, n, from_z } = p;
+    w.i64s(target);
+    w.u8(match stage { PStage::Crouch => 0, PStage::Flight => 1, PStage::Land => 2 });
+    w.u32(*t);
+    w.u32(*n);
+    w.i64(*from_z);
+}
 
 fn put_build(w: &mut W, b: &Build) {
     let Build { height, leg, arm, step_up, step_down, mass, plan } = b;
@@ -147,11 +170,19 @@ fn put_build(w: &mut W, b: &Build) {
     match plan {
         Plan::Biped => w.u8(0),
         Plan::Quadruped(q) => {
-            let Quad { body, half_width, trot_fr, gallop_fr, gallop, fore_share } = q;
+            let Quad { body, half_width, ladder, fore_share, max_hz } = q;
+            let Ladder { n, rungs } = ladder;
             w.u8(1);
-            for v in [body, half_width, trot_fr, gallop_fr] { w.i64(*v) }
-            w.u8(gait_tag(*gallop));
+            for v in [body, half_width] { w.i64(*v) }
+            w.u8(*n);
+            for r in rungs {
+                let Rung { kind, fr, duty } = r;
+                w.u8(gait_tag(*kind));
+                w.i64(*fr);
+                w.i64s(duty);
+            }
             w.i64(*fore_share);
+            w.i64(*max_hz);
         }
     }
 }
@@ -180,6 +211,8 @@ fn put_mode(w: &mut W, m: &Mode) {
         Mode::Joint(j) => { w.u8(5); put_joint(w, j) }
         Mode::Eat(e) => { w.u8(6); put_eating(w, e) }
         Mode::Take(t) => { w.u8(7); put_taking(w, t) }
+        Mode::Posture(p) => { w.u8(8); put_posing(w, p) }
+        Mode::Pounce(p) => { w.u8(9); put_pouncing(w, p) }
     }
 }
 
@@ -293,6 +326,8 @@ fn put_outcome(w: &mut W, o: &Outcome) {
         Outcome::Took { mass } => { w.u8(12); w.i64(*mass) }
         Outcome::Lifted { mass } => { w.u8(13); w.i64(*mass) }
         Outcome::Refused => w.u8(14),
+        Outcome::Posed(p) => { w.u8(15); w.u8(posture_tag(*p)) }
+        Outcome::Pounced { hit, miss } => { w.u8(16); w.bool(*hit); w.i64(*miss) }
     }
 }
 
@@ -362,7 +397,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         gravity_work: r.i128()?,
         starving: r.u64()?,
         fore: [r.opt(get_plant)?, r.opt(get_plant)?],
-        gait: Gait { kind: GAITS[r.tag("gait", 7)? as usize], cycle: r.i64()?, step: r.i64()?, offsets: r.i64s()?, duty: r.i64()? },
+        gait: Gait { kind: GAITS[r.tag("gait", 8)? as usize], cycle: r.i64()?, step: r.i64()?, offsets: r.i64s()?, duty: r.i64()? },
     })
 }
 
@@ -370,10 +405,14 @@ fn get_build(r: &mut R) -> Result<Build, String> {
     let (height, leg, arm, step_up, step_down, mass) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?);
     let plan = match r.tag("plan", 1)? {
         0 => Plan::Biped,
-        _ => Plan::Quadruped(Quad {
-            body: r.i64()?, half_width: r.i64()?, trot_fr: r.i64()?, gallop_fr: r.i64()?,
-            gallop: GAITS[r.tag("gait", 7)? as usize], fore_share: r.i64()?,
-        }),
+        _ => {
+            let (body, half_width) = (r.i64()?, r.i64()?);
+            let n = r.u8()?;
+            if !(1..=4).contains(&n) { return Err(format!("fv-body save: gait ladder of {n} rungs (1 to 4)")) }
+            let mut rungs = [Rung::NONE; 4];
+            for g in rungs.iter_mut() { *g = Rung { kind: GAITS[r.tag("gait", 8)? as usize], fr: r.i64()?, duty: r.i64s()? } }
+            Plan::Quadruped(Quad { body, half_width, ladder: Ladder { n, rungs }, fore_share: r.i64()?, max_hz: r.i64()? })
+        }
     };
     Ok(Build { height, leg, arm, step_up, step_down, mass, plan })
 }
@@ -385,7 +424,7 @@ fn get_held(r: &mut R) -> Result<Held, String> {
 }
 
 fn get_mode(r: &mut R) -> Result<Mode, String> {
-    Ok(match r.tag("mode", 7)? {
+    Ok(match r.tag("mode", 9)? {
         0 => Mode::Stand,
         1 => Mode::Walk { goal: r.i64s()?, speed: r.i64()? },
         2 => Mode::Fall { from_z: r.i64()? },
@@ -393,9 +432,17 @@ fn get_mode(r: &mut R) -> Result<Mode, String> {
         4 => Mode::Climb(get_climbing(r)?),
         5 => Mode::Joint(get_joint(r)?),
         6 => Mode::Eat(get_eating(r)?),
-        _ => Mode::Take(get_taking(r)?),
+        7 => Mode::Take(get_taking(r)?),
+        8 => Mode::Posture(Posing { posture: get_posture(r)?, t: r.u32()?, under: [r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?] }),
+        _ => Mode::Pounce(Pouncing {
+            target: r.i64s()?,
+            stage: match r.tag("pounce stage", 2)? { 0 => PStage::Crouch, 1 => PStage::Flight, _ => PStage::Land },
+            t: r.u32()?, n: r.u32()?, from_z: r.i64()?,
+        }),
     })
 }
+
+fn get_posture(r: &mut R) -> Result<Posture, String> { Ok(Posture::ALL[r.tag("posture", 4)? as usize]) }
 
 fn get_hold(r: &mut R) -> Result<Hold, String> {
     Ok(Hold { cell: r.i64s()?, face: r.u8()?, at: r.i64s()?, desc: r.u8()? })
@@ -488,7 +535,7 @@ fn get_taking(r: &mut R) -> Result<Taking, String> {
 }
 
 fn get_outcome(r: &mut R) -> Result<Outcome, String> {
-    Ok(match r.tag("outcome", 14)? {
+    Ok(match r.tag("outcome", 16)? {
         0 => Outcome::Arrived,
         1 => Outcome::Stopped,
         2 => Outcome::Interrupted,
@@ -503,6 +550,8 @@ fn get_outcome(r: &mut R) -> Result<Outcome, String> {
         11 => Outcome::Ate { mass: r.i64()?, energy: r.i64()? },
         12 => Outcome::Took { mass: r.i64()? },
         13 => Outcome::Lifted { mass: r.i64()? },
-        _ => Outcome::Refused,
+        14 => Outcome::Refused,
+        15 => Outcome::Posed(get_posture(r)?),
+        _ => Outcome::Pounced { hit: r.bool()?, miss: r.i64()? },
     })
 }

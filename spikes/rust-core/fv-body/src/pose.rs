@@ -53,6 +53,21 @@
 //!   two-bone IK to the leg's top, hind stifles bending forward (so the
 //!   hock points back), fore elbows back. The head nods with the stride and
 //!   drops to graze while eating; the tail hangs and sways.
+//! - **Postures** (`wild`): each blends in over its settle time. Graze:
+//!   the snout down to the ground in front, nibbling (`Hint::Graze`).
+//!   Alert: neck up, head level (`Hint::Alert`). Bedded: body down, legs
+//!   folded under, neck up (`Hint::Rest`). Crouch: pressed lower still,
+//!   head low and forward (`Hint::Rest`). Curled: the spine round a ring
+//!   on the ground, head to the hind legs, tail over the nose
+//!   (`Hint::Sleep`).
+//! - **Pounce**: the crouch lowers the body, head high, eyes on the spot
+//!   (`Hint::Alert`); in the air the body lies along its path (pitched at
+//!   most 50°), forelegs reaching forward and down, hind legs trailing,
+//!   tail streaming (`Hint::Strike`, phase 0 → 128 at landing); landing,
+//!   the front dips and the snout goes to the target, then up.
+//! - **Hares** ([`is_hare`]): long hind legs from Williams et al.'s bone
+//!   lengths, the long hind foot nearly flat, short neck, long ears
+//!   (`Shape::ears` 250), the tail up; tawny with a white belly.
 
 use crate::body::*;
 use crate::body::{LF, LH, RF, RH};
@@ -285,6 +300,8 @@ pub fn figure_in(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64,
         Mode::Climb(c) => (climb(b, &r, fr, t, c), Hint::Stand, 0),
         Mode::Eat(e) => (eat(b, &r, fr, t, frac, e), Hint::Graze, 0),
         Mode::Take(k) => (take(b, &r, t, frac, k), Hint::Stand, 0),
+        // Quadrupeds only (`Bodies::act` refuses them for people).
+        Mode::Posture(_) | Mode::Pounce(_) => (stand(b, &r, fr, t), Hint::Stand, 0),
         Mode::Joint(j) => joint(b, w, &r, fr, t, frac, j, partner.filter(|p| p.id == j.partner)),
     };
     let moving = matches!(b.mode, Mode::Walk { .. } | Mode::Fall { .. } | Mode::Joint(_));
@@ -492,7 +509,8 @@ fn fall(b: &Body, r: &Rig, fr: Frame, t: f32, frac: f32) -> Pose {
 }
 
 /// Flat on the ground along the facing, face down, head where it was
-/// going, arms out; breathing hard.
+/// going, one arm bent by the head, the other along the side; breathing
+/// hard.
 fn lie(b: &Body, r: &Rig, fr: Frame, t: f32) -> Pose {
     let g = cells(b.pos);
     let breath = 0.1 * (TAU * t / (BREATH * 0.5)).sin();
@@ -510,12 +528,14 @@ fn lie(b: &Body, r: &Rig, fr: Frame, t: f32) -> Pose {
         foot[2] = g[2] + 0.6;
         pose.leg(r, k, foot, comb(&[(UP, -1.0), (fr.l, s * 0.6)]));
     }
-    // Arms out on the ground, one ahead, one by the side.
+    // Arms on the ground: the left bent up by the head, the elbow out to
+    // the side; the right lying along the body. Elbows stay low.
     for k in 0..2 {
         let s = side(k);
-        let mut hand = comb(&[(pose.shoulder(k), 1.0), (fr.f, if k == 0 { 2.5 } else { -0.5 }), (fr.l, s * 4.0)]);
+        let (ahead, out) = if k == 0 { (1.6, 1.4) } else { (-r.arm_reach() * 0.9, 0.9) };
+        let mut hand = comb(&[(pose.shoulder(k), 1.0), (fr.f, ahead), (fr.l, s * out)]);
         hand[2] = g[2] + 0.5;
-        pose.arm(r, k, hand, comb(&[(UP, 1.0), (fr.f, -0.5)]));
+        pose.arm(r, k, hand, comb(&[(fr.l, s), (fr.f, -0.2), (UP, 0.1)]));
     }
     pose
 }
@@ -767,7 +787,7 @@ fn joint(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, t: f32, frac: f32, j: 
                 Some(c) => thigh_hold(&draped(&pose, &Rig::of(&c.build), fr, t), fr),
                 None => comb(&[(pose.shoulder(0), 1.0), (fr.f, 1.6), (UP, -0.8)]),
             };
-            pose.arm(r, 0, lerp(add(low, mul(fr.l, 0.8)), hold, rise), comb(&[(fr.f, -0.3), (UP, -1.0), (fr.l, 1.0)]));
+            pose.arm(r, 0, lerp(add(low, mul(fr.l, 0.8)), hold, rise), comb(&[(UP, -1.0), (fr.l, 1.0)]));
             let free = pose.0[R_HAND];
             pose.arm(r, 1, lerp(sub(low, mul(fr.l, 0.8)), free, rise), comb(&[(fr.f, -1.0), (fr.l, -0.4)]));
             (pose, hint, ph)
@@ -812,39 +832,45 @@ fn carrier_base(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, t: f32, frac: f
     (pose, hint, ph)
 }
 
-/// A fireman's carry: the carried body (rig `r`) folded at the waist over
-/// the carrier's left shoulder, its belly on it: head and arms hanging
-/// down the carrier's back, legs hanging down its front. `cf` is the
+/// A fireman's carry: the carried body (rig `r`) draped at the hips over
+/// the carrier's left shoulder, its belly on it: chest, head and arms
+/// hanging down the carrier's back, thighs and shins down its front. `cf` is the
 /// carrier's frame.
 fn draped(carrier: &Pose, r: &Rig, cf: Frame, t: f32) -> Pose {
     let sh = carrier.shoulder(0);
     let mut d = Pose::new();
-    // The pelvis just in front of and above the shoulder, a little out to
-    // the side, so the waist bends over it.
-    let pelvis = comb(&[(sh, 1.0), (UP, 1.0), (cf.f, 0.6), (cf.l, 0.4)]);
-    // Head end down the back, steeply.
-    let torso = norm(comb(&[(cf.f, -0.55), (UP, -0.83), (cf.l, 0.08)]));
+    // The pelvis on top of the shoulder, a little behind the neck line
+    // (the belly's and the shoulder's thickness above the joint).
+    let pelvis = comb(&[(sh, 1.0), (UP, 1.1), (cf.f, -0.35), (cf.l, -0.15)]);
+    // Chest, neck and head hang down the carrier's back, nearly straight
+    // down (clear of the back), the head about the carrier's buttocks.
+    let sway = 0.04 * (t * 0.4).sin();
+    let torso = norm(comb(&[(cf.f, -0.4), (UP, -1.0), (cf.l, 0.05 + sway)]));
     // Face down: its left is the carrier's right.
     let back = Frame { f: mul(cf.f, -1.0), l: mul(cf.l, -1.0) };
-    d.upper(r, pelvis, torso, back, 0.0, 0.0, torso);
+    d.upper(r, pelvis, torso, back, 0.0, 0.0, norm(comb(&[(torso, 1.0), (cf.f, 0.15)])));
     d.hips(r, back, 0.0);
     for k in 0..2 {
-        // Thighs out level over the front of the shoulder, knees bent, the
-        // shins hanging straight down in front of the carrier's chest.
-        let foot = comb(&[(d.hip(k), 1.0), (cf.f, r.thigh * 0.95), (UP, -r.shin * 0.97)]);
-        d.leg(r, k, foot, comb(&[(cf.f, 1.0), (UP, 0.8)]));
-        // Arms hanging down the carrier's back, a little bent, swaying.
-        let hand = comb(&[(d.shoulder(k), 1.0), (UP, -r.arm_reach() * 0.7), (cf.f, -1.1 + 0.15 * (t * 0.4 + k as f32).sin())]);
+        // Thighs down the carrier's front from the shoulder, forward and
+        // down over the chest; knees bent about its belly; shins hanging.
+        let knee = comb(&[(d.hip(k), 1.0), (cf.f, r.thigh * 0.5), (UP, -r.thigh * 0.87)]);
+        let foot = comb(&[(knee, 1.0), (cf.f, r.shin * 0.12), (UP, -r.shin * 0.99)]);
+        d.leg(r, k, foot, comb(&[(cf.f, 1.0), (UP, 0.3)]));
+        // Arms hanging down the carrier's back toward the ground, a little
+        // bent, swaying.
+        let hand = comb(&[(d.shoulder(k), 1.0), (UP, -r.arm_reach() * 0.9), (cf.f, -0.5 + 0.15 * (t * 0.4 + k as f32).sin())]);
         d.arm(r, k, hand, mul(cf.f, -1.0));
     }
     d
 }
 
 /// Where the carrier's near hand holds the carried legs: on the back of
-/// the thighs (their top side, toward the front), between the knees.
+/// the thighs (their front-facing side, since it lies face down), near
+/// the knees, the arm round the outside of the legs.
 fn thigh_hold(d: &Pose, cf: Frame) -> V {
-    let mid = mul(add(add(d.0[L_HIP], d.0[L_KNEE]), add(d.0[R_HIP], d.0[R_KNEE])), 0.25);
-    comb(&[(mid, 1.0), (cf.f, 0.4), (UP, 0.5)])
+    let hips = mul(add(d.0[L_HIP], d.0[R_HIP]), 0.5);
+    let knees = mul(add(d.0[L_KNEE], d.0[R_KNEE]), 0.5);
+    comb(&[(lerp(hips, knees, 0.8), 1.0), (cf.f, 0.8)])
 }
 
 // ── Quadrupeds ───────────────────────────────────────────────────────────
@@ -857,7 +883,8 @@ pub struct QRig {
     /// Hip joint to shoulder joint.
     pub body: f32,
     /// Leg bones: top to knee (stifle or elbow), knee to hock (or wrist),
-    /// hock to foot (the cannon).
+    /// hock to foot (the cannon). For deer and foxes the same fore and hind
+    /// (`hind`, `fore` hold them per pair).
     pub upper: f32,
     pub lower: f32,
     pub cannon: f32,
@@ -867,28 +894,86 @@ pub struct QRig {
     pub tail: f32,
     /// Each foot out from the midline.
     pub half_width: f32,
+    /// Each pair's bones, top to bottom.
+    pub hind: [f32; 3],
+    pub fore: [f32; 3],
+    /// A hare ([`is_hare`]): long hind legs, long flat hind feet.
+    pub hare: bool,
 }
+
+/// Whether a quadruped is drawn as a hare: its gait ladder starts with a
+/// hop (`Build::HARE`).
+pub fn is_hare(q: &crate::body::Quad) -> bool { q.ladder.rungs()[0].kind == GaitKind::Hop }
 
 impl QRig {
     pub fn of(b: &Build, q: &crate::body::Quad) -> QRig {
         let leg = b.leg as f32 / CELL as f32;
         let body = q.body as f32 / CELL as f32;
+        let (upper, lower, cannon) = (0.40 * leg, 0.36 * leg, 0.30 * leg);
+        let hw = q.half_width as f32 / CELL as f32;
+        if is_hare(q) {
+            // Femur 115 mm, tibia 137 mm (Williams et al. 2007), hind foot
+            // ~130 mm of its ~150 mm to the hock; forelegs ~0.25 m [U].
+            return QRig {
+                leg, body, upper, lower, cannon, neck: 0.32 * body, head: 0.30 * body, snout: 0.16 * body, tail: 0.18 * body,
+                half_width: hw, hind: [1.15, 1.37, 1.30], fore: [0.36 * leg, 0.42 * leg, 0.26 * leg], hare: true,
+            };
+        }
         QRig {
-            leg, body, upper: 0.40 * leg, lower: 0.36 * leg, cannon: 0.30 * leg,
+            leg, body, upper, lower, cannon,
             neck: 0.55 * body, head: 0.22 * body, snout: 0.20 * body, tail: 0.45 * body,
-            half_width: q.half_width as f32 / CELL as f32,
+            half_width: hw, hind: [upper, lower, cannon], fore: [upper, lower, cannon], hare: false,
         }
     }
 }
 
 const QSOLE: f32 = 0.1;
 
+/// How a quadruped's skeleton is shaped over its feet (for
+/// [`quad_assemble`]): a bob (cells), a spine flex (radians, gallop; or
+/// pitch with `falling`), a nod (cells the head drops), how far down lying
+/// (0 standing … 1 on the ground), and whole parts placed outright.
+#[derive(Copy, Clone, Debug, Default)]
+struct Look {
+    bob: f32,
+    flex: f32,
+    nod: f32,
+    lie: f32,
+    /// Hips and shoulders.
+    spine: Option<(V, V)>,
+    /// Neck, head, snout.
+    head: Option<[V; 3]>,
+    /// Tail root, middle, tip.
+    tail: Option<[V; 3]>,
+}
+
+/// Settling progress of a posture, 0 … 1 (minimum-jerk).
+fn settle(t: u32, of: u32, frac: f32) -> f32 {
+    if t >= of { 1.0 } else { min_jerk((t as f32 + frac) / of.max(1) as f32) }
+}
+
+fn lerp3(a: [V; 3], b: [V; 3], k: f32) -> [V; 3] { [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)] }
+
+/// A head down to the ground in front: neck, head, snout, the snout just
+/// over `ground_z` (or at `to`, if given).
+fn head_down(r: &QRig, fr: Frame, shoulders: V, ground_z: f32, to: Option<V>) -> [V; 3] {
+    let n = add(shoulders, mul(norm(comb(&[(fr.f, 0.75), (UP, -0.66)])), r.neck));
+    let h = add(n, mul(norm(comb(&[(fr.f, 0.3), (UP, -1.0)])), r.head));
+    let s = add(h, mul(norm(comb(&[(fr.f, 0.25), (UP, -1.0)])), r.snout));
+    let want = to.unwrap_or([s[0], s[1], ground_z + 0.05]);
+    // Move the head so the snout meets the ground point, the neck taking
+    // half of it.
+    let d = sub(want, s);
+    [add(n, mul(d, 0.5)), add(h, d), want]
+}
+
 /// A quadruped's figure: `fv_draw::Plan::Quadruped`, 25 joints (module docs).
 pub fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, frac: f32) -> Figure {
     let r = QRig::of(&b.build, q);
     let fr = frame_of(b.facing);
     let t = tick as f32 + frac;
-    let moving = matches!(b.mode, Mode::Walk { .. } | Mode::Fall { .. });
+    let flying = crate::wild::flying(b);
+    let moving = matches!(b.mode, Mode::Walk { .. } | Mode::Fall { .. }) || flying;
     let g0 = add(cells(b.pos), if moving { mul(cells(b.vel), frac) } else { [0.0; 3] });
     // The tops of the legs, at ground level for now: LH, LF, RH, RF.
     let top_xy = |k: usize| {
@@ -896,20 +981,18 @@ pub fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64
         let across = if k == LH || k == LF { r.half_width } else { -r.half_width };
         comb(&[(g0, 1.0), (fr.f, along), (fr.l, across)])
     };
+    let planted = |k: usize| b.foot(k).map(|p| cells(p.at)).unwrap_or_else(|| top_xy(k));
     let mut feet = [[0.0f32; 3]; 4];
-    let mut bob = 0.0;
-    let mut flex = 0.0;
-    let mut nod = 0.0;
+    let mut look = Look::default();
     let mut hint = Hint::Stand;
     let mut phase = 0u8;
-    let mut lie = 0.0f32;
     match &b.mode {
         Mode::Walk { speed, .. } => {
             let g = &b.gait;
             let pf = crate::walk::GAIT_P as f32;
             let cyc = (g.cycle as f32 + g.step as f32 * frac) / pf;
             let duty = (g.duty as f32 / pf).clamp(0.05, 0.95);
-            let stride = crate::walk::stride_q(*speed, b.build.leg) as f32 / CELL as f32;
+            let stride = crate::walk::stride_for(q, *speed, b.build.leg) as f32 / CELL as f32;
             let run = !g.kind.walking();
             for k in 0..4 {
                 let u = (cyc - g.offsets[k] as f32 / pf).rem_euclid(1.0);
@@ -931,10 +1014,10 @@ pub fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64
                 };
             }
             let a = TAU * 2.0 * cyc;
-            bob = if run { 0.05 } else { 0.02 } * r.leg * a.cos();
-            nod = if run { 0.04 } else { 0.08 } * r.neck * a.sin();
-            if !run { hint = Hint::Walk } else { hint = Hint::Run }
-            if !matches!(g.kind, GaitKind::Walk | GaitKind::Trot | GaitKind::Pace) { flex = 0.12 * (TAU * cyc).sin() }
+            look.bob = if run { 0.05 } else { 0.02 } * r.leg * a.cos();
+            look.nod = if run { 0.04 } else { 0.08 } * r.neck * a.sin();
+            hint = match g.kind { GaitKind::Walk => Hint::Walk, GaitKind::Hop => Hint::Hop, _ => Hint::Run };
+            if !matches!(g.kind, GaitKind::Walk | GaitKind::Trot | GaitKind::Pace) { look.flex = 0.12 * (TAU * cyc).sin() }
             phase = (cyc.rem_euclid(1.0) * 255.0) as u8;
         }
         Mode::Fall { .. } => {
@@ -944,25 +1027,154 @@ pub fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64
                 let kick = (t * 1.2 + k as f32 * 1.7).sin();
                 feet[k] = comb(&[(top_xy(k), 1.0), (UP, p[2] - g0[2] + 0.15 * r.leg), (fr.f, 0.3 * r.leg * kick)]);
             }
-            return quad_assemble(b, &r, fr, p, feet, 0.0, 0.0, 0.0, 0.0, Hint::Alert, 0, t);
+            return quad_assemble(b, &r, fr, p, feet, &look, Hint::Alert, 0, t);
         }
         Mode::Lie { ticks } => {
             hint = Hint::Rest;
             let up = 1.0 - (*ticks as f32 - frac) / GET_UP;
-            lie = 1.0 - min_jerk(up.clamp(0.0, 1.0));
-            for k in 0..4 { feet[k] = b.foot(k).map(|p| cells(p.at)).unwrap_or_else(|| top_xy(k)) }
+            look.lie = 1.0 - min_jerk(up.clamp(0.0, 1.0));
+            for k in 0..4 { feet[k] = planted(k) }
         }
         Mode::Eat(_) => {
             hint = Hint::Graze;
-            for k in 0..4 { feet[k] = b.foot(k).map(|p| cells(p.at)).unwrap_or_else(|| top_xy(k)) }
-            nod = -0.9 * r.neck + 0.05 * r.neck * (t * 0.7).sin();
+            for k in 0..4 { feet[k] = planted(k) }
+            look.nod = -0.9 * r.neck + 0.05 * r.neck * (t * 0.7).sin();
+        }
+        Mode::Posture(p) => {
+            use crate::wild::Posture as P;
+            for k in 0..4 { feet[k] = planted(k) }
+            let k = settle(p.t, p.posture.settle_ticks(), frac);
+            let ground = feet[LF][2].min(feet[RF][2]);
+            match p.posture {
+                P::Graze => {
+                    hint = Hint::Graze;
+                    let (_, sh) = quad_spine(b, &r, fr, g0, &feet, &look);
+                    let mut hd = head_down(&r, fr, sh, ground, None);
+                    // Nibbling: the snout works a little over the grass.
+                    hd[2] = add(hd[2], comb(&[(fr.f, 0.03 * (t * 0.9).sin()), (fr.l, 0.04 * (t * 0.37).sin())]));
+                    look.head = Some(lerp3(quad_head(&r, fr, sh, &quad_spine(b, &r, fr, g0, &feet, &look), &look), hd, k));
+                }
+                P::Alert => {
+                    hint = Hint::Alert;
+                    let sp = quad_spine(b, &r, fr, g0, &feet, &look);
+                    let spine = norm(sub(sp.1, sp.0));
+                    let n = add(sp.1, mul(norm(comb(&[(spine, 0.2), (UP, 1.0)])), r.neck * 1.05));
+                    let h = add(n, mul(norm(comb(&[(fr.f, 1.0), (UP, 0.1)])), r.head));
+                    let s = add(h, mul(norm(comb(&[(fr.f, 1.0), (UP, -0.3)])), r.snout));
+                    look.head = Some(lerp3(quad_head(&r, fr, sp.1, &sp, &look), [n, h, s], k));
+                }
+                P::Bedded | P::Crouch => {
+                    hint = Hint::Rest;
+                    look.lie = if p.posture == P::Crouch { 0.85 } else { 1.0 } * k;
+                    let sp = quad_spine(b, &r, fr, g0, &feet, &look);
+                    let tuck = if p.posture == P::Crouch {
+                        // Pressed flat, head low and forward along the ground.
+                        let n = add(sp.1, mul(norm(comb(&[(fr.f, 0.9), (UP, 0.15)])), r.neck * 0.8));
+                        let h = add(n, mul(norm(comb(&[(fr.f, 1.0), (UP, -0.25)])), r.head));
+                        [n, h, add(h, mul(norm(comb(&[(fr.f, 1.0), (UP, -0.45)])), r.snout))]
+                    } else {
+                        // A roe bedded: neck up, head level.
+                        let n = add(sp.1, mul(norm(comb(&[(fr.f, 0.35), (UP, 0.9)])), r.neck));
+                        let h = add(n, mul(norm(comb(&[(fr.f, 1.0), (UP, 0.05)])), r.head));
+                        [n, h, add(h, mul(norm(comb(&[(fr.f, 1.0), (UP, -0.35)])), r.snout))]
+                    };
+                    let stand = Look { lie: 0.0, ..look };
+                    let sp0 = quad_spine(b, &r, fr, g0, &feet, &stand);
+                    look.head = Some(lerp3(quad_head(&r, fr, sp0.1, &sp0, &stand), tuck, k));
+                }
+                P::Curled => {
+                    hint = Hint::Sleep;
+                    look.lie = k;
+                    let stand = Look::default();
+                    let sp0 = quad_spine(b, &r, fr, g0, &feet, &stand);
+                    let h0 = quad_head(&r, fr, sp0.1, &sp0, &stand);
+                    let t0 = quad_tail(&r, fr, sp0.0, &sp0, t);
+                    // Round a ring on the ground, nose to tail (module docs).
+                    let rad = r.body / 1.88;
+                    let o = comb(&[(g0, 1.0), (UP, 0.3 * r.leg), (fr.l, 0.2 * rad)]);
+                    let ring = |deg: f32, k: f32, up: f32| {
+                        let a = deg.to_radians();
+                        comb(&[(o, 1.0), (fr.f, rad * k * a.cos()), (fr.l, rad * k * a.sin()), (UP, up)])
+                    };
+                    let (hips, sh) = (ring(200.0, 1.0, 0.0), ring(340.0, 1.0, 0.0));
+                    look.spine = Some((lerp(sp0.0, hips, k), lerp(sp0.1, sh, k)));
+                    look.head = Some(lerp3(h0, [ring(40.0, 0.95, 0.0), ring(85.0, 0.8, -0.05), ring(120.0, 0.75, -0.1)], k));
+                    look.tail = Some(lerp3(t0, [ring(195.0, 1.1, 0.05), ring(150.0, 1.25, 0.12), ring(105.0, 1.2, 0.15)], k));
+                }
+            }
+        }
+        Mode::Pounce(p) => {
+            use crate::wild::{Stage, CROUCH_TICKS, LAND_TICKS};
+            let target = cells(p.target);
+            match p.stage {
+                Stage::Crouch => {
+                    hint = Hint::Alert;
+                    for k in 0..4 { feet[k] = planted(k) }
+                    let k = settle(p.t, CROUCH_TICKS, frac);
+                    look.lie = 0.35 * k;
+                    let sp = quad_spine(b, &r, fr, g0, &feet, &look);
+                    // Ears up, head high and over, eyes on the spot.
+                    let n = add(sp.1, mul(norm(comb(&[(fr.f, 0.5), (UP, 0.85)])), r.neck));
+                    let to = norm(sub(target, n));
+                    let h = add(n, mul(norm(comb(&[(to, 1.0), (fr.f, 0.3)])), r.head));
+                    look.head = Some(lerp3(quad_head(&r, fr, sp.1, &sp, &look), [n, h, add(h, mul(to, r.snout))], k));
+                }
+                Stage::Flight => {
+                    hint = Hint::Strike;
+                    phase = (128.0 * ((p.t as f32 + frac) / p.n.max(1) as f32).min(1.0)) as u8;
+                    let mut g = g0;
+                    g[2] -= 0.5 * crate::units::G as f32 / CELL as f32 * frac * frac;
+                    let vz = (b.vel[2] as f32 - crate::units::G as f32 * frac) / CELL as f32;
+                    let vh = (cells(b.vel)[0].powi(2) + cells(b.vel)[1].powi(2)).sqrt();
+                    // The body along its path (pitched at most 50°),
+                    // stretched, held clear of the ground under it.
+                    let pitch = vz.atan2(vh.max(0.05)).clamp(-0.87, 0.87);
+                    let spine = norm(comb(&[(fr.f, pitch.cos()), (UP, pitch.sin())]));
+                    let c = add(g, mul(UP, 0.45 * r.leg + 0.52 * r.body * pitch.sin().abs()));
+                    let (hips, sh) = (add(c, mul(spine, -0.52 * r.body)), add(c, mul(spine, 0.52 * r.body)));
+                    look.spine = Some((hips, sh));
+                    let reach = norm(comb(&[(spine, 1.0), (UP, -0.7)]));
+                    let trail = norm(comb(&[(spine, -1.0), (UP, -0.35)]));
+                    for k in 0..4 {
+                        let s = if k == LH || k == LF { 1.0 } else { -1.0 };
+                        feet[k] = if k == LF || k == RF {
+                            comb(&[(sh, 1.0), (reach, 0.9 * r.leg), (fr.l, s * r.half_width), (UP, -QSOLE)])
+                        } else {
+                            comb(&[(hips, 1.0), (trail, 0.95 * r.leg), (fr.l, s * r.half_width), (UP, -QSOLE)])
+                        };
+                    }
+                    let n = add(sh, mul(norm(comb(&[(spine, 1.0), (UP, 0.3)])), r.neck));
+                    let hd = norm(comb(&[(spine, 1.0), (UP, -0.35)]));
+                    let h = add(n, mul(hd, r.head));
+                    look.head = Some([n, h, add(h, mul(norm(comb(&[(hd, 1.0), (UP, -0.3)])), r.snout))]);
+                    let root = add(hips, mul(spine, -0.1 * r.body));
+                    let mid = comb(&[(root, 1.0), (spine, -0.5 * r.tail), (UP, 0.05 * r.tail)]);
+                    look.tail = Some([root, mid, comb(&[(mid, 1.0), (spine, -0.5 * r.tail), (UP, -0.05 * r.tail)])]);
+                    let mut f = quad_assemble(b, &r, fr, g, feet, &look, hint, phase, t);
+                    if let Some(w) = w { clear_of_cells(&mut f.joints, Plan::Quadruped, w) }
+                    return f;
+                }
+                Stage::Land => {
+                    hint = Hint::Strike;
+                    phase = 128 + (127.0 * ((p.t as f32 + frac) / LAND_TICKS as f32).min(1.0)) as u8;
+                    for k in 0..4 { feet[k] = planted(k) }
+                    // Front down, nose on the spot, then up again.
+                    let k = 1.0 - smooth((p.t as f32 + frac) / LAND_TICKS as f32);
+                    look.lie = 0.3 * k;
+                    look.flex = -0.25 * k;
+                    let sp = quad_spine(b, &r, fr, g0, &feet, &look);
+                    let gz = feet[LF][2].min(feet[RF][2]);
+                    let pin = [target[0], target[1], target[2].max(gz) + 0.05];
+                    look.head = Some(lerp3(quad_head(&r, fr, sp.1, &sp, &look), head_down(&r, fr, sp.1, gz, Some(pin)), k));
+                }
+            }
         }
         _ => {
-            for k in 0..4 { feet[k] = b.foot(k).map(|p| cells(p.at)).unwrap_or_else(|| top_xy(k)) }
-            bob = 0.01 * r.leg * (TAU * t / BREATH).sin();
+            for k in 0..4 { feet[k] = planted(k) }
+            look.bob = 0.01 * r.leg * (TAU * t / BREATH).sin();
         }
     }
-    let mut f = quad_assemble(b, &r, fr, g0, feet, bob, flex, nod, lie, hint, phase, t);
+    let mut f = quad_assemble(b, &r, fr, g0, feet, &look, hint, phase, t);
     if let Some(w) = w { clear_of_cells(&mut f.joints, Plan::Quadruped, w) }
     f
 }
@@ -1018,42 +1230,68 @@ pub fn clear_of_cells(j: &mut [V], plan: Plan, w: &World) {
     }
 }
 
-/// The skeleton over its four feet (`J` order), from the body's ground
-/// point `g0`, a bob (cells), a spine flex (radians, gallop), a nod (cells
-/// the head drops), how far down lying (0 standing … 1 on the ground).
-#[allow(clippy::too_many_arguments)]
-fn quad_assemble(b: &Body, r: &QRig, fr: Frame, g0: V, feet: [V; 4], bob: f32, flex: f32, nod: f32, lie: f32, hint: Hint, phase: u8, t: f32) -> Figure {
-    use fv_draw::quadruped as J;
+/// The hips and shoulders over the ground (the lower foot of each pair: a
+/// swinging foot is off the ground), or `look.spine`.
+fn quad_spine(b: &Body, r: &QRig, fr: Frame, g0: V, feet: &[V; 4], look: &Look) -> (V, V) {
+    if let Some(s) = look.spine { return s }
     let falling = matches!(b.mode, Mode::Fall { .. });
-    // The spine over the ground: hips over the hind feet's ground, the
-    // shoulders over the fore feet's (the lower of each pair: a swinging
-    // foot is off the ground).
     let gz = |a: usize, c: usize| if falling { g0[2] } else { feet[a][2].min(feet[c][2]) };
-    let height = r.leg * (1.0 - 0.62 * lie);
+    let (flex, bob) = (look.flex, look.bob);
+    let height = r.leg * (1.0 - 0.62 * look.lie);
     let hips = comb(&[(g0, 1.0), (fr.f, -0.5 * r.body * flex.cos())]);
     let hips = [hips[0], hips[1], gz(LH, RH) + height * 0.98 + bob - r.body * 0.5 * flex.sin()];
     let shoulders = comb(&[(g0, 1.0), (fr.f, 0.5 * r.body * flex.cos())]);
     let shoulders = [shoulders[0], shoulders[1], gz(LF, RF) + height * 0.97 + bob + r.body * 0.5 * flex.sin()];
-    let spine = norm(sub(shoulders, hips));
-    let mut j = vec![[0.0f32; 3]; J::COUNT];
-    j[J::HIPS] = hips;
-    j[J::SHOULDERS] = shoulders;
-    j[J::MID] = add(lerp(hips, shoulders, 0.5), mul(UP, 0.04 * r.leg));
-    // Neck up and forward, the head nodding; down to the ground grazing.
+    (hips, shoulders)
+}
+
+/// Neck, head and snout as walking and standing carry them (nodding;
+/// down to the ground grazing), or `look.head`.
+fn quad_head(r: &QRig, fr: Frame, shoulders: V, sp: &(V, V), look: &Look) -> [V; 3] {
+    if let Some(h) = look.head { return h }
+    let spine = norm(sub(sp.1, sp.0));
+    let (nod, lie) = (look.nod, look.lie);
     let neck_dir = norm(comb(&[(spine, 0.55), (UP, 0.8)]));
     let mut neck = add(shoulders, mul(neck_dir, r.neck));
     neck[2] -= nod;
     let neck = if lie > 0.0 { lerp(neck, comb(&[(shoulders, 1.0), (fr.f, r.neck * 0.8), (UP, r.neck * 0.3)]), lie) } else { neck };
-    j[J::NECK] = neck;
     let head_dir = norm(comb(&[(fr.f, 1.0), (UP, if nod < -0.3 * r.neck { -1.2 } else { -0.15 })]));
-    j[J::HEAD] = add(neck, mul(head_dir, r.head));
-    j[J::SNOUT] = add(j[J::HEAD], mul(norm(comb(&[(head_dir, 1.0), (UP, -0.35)])), r.snout));
-    // Tail: from the rump, hanging back and down, swaying.
+    let head = add(neck, mul(head_dir, r.head));
+    [neck, head, add(head, mul(norm(comb(&[(head_dir, 1.0), (UP, -0.35)])), r.snout))]
+}
+
+/// The tail from the rump, hanging back and down, swaying.
+fn quad_tail(r: &QRig, fr: Frame, hips: V, sp: &(V, V), t: f32) -> [V; 3] {
+    let spine = norm(sub(sp.1, sp.0));
     let sway = 0.25 * (t * 0.35).sin();
     let root = comb(&[(hips, 1.0), (spine, -0.12 * r.body), (UP, 0.04 * r.leg)]);
+    let mid = comb(&[(root, 1.0), (spine, -0.45 * r.tail), (UP, -0.25 * r.tail), (fr.l, 0.2 * sway * r.tail)]);
+    let (up, back) = if r.hare { (0.3, -0.3) } else { (-0.4, -0.35) };
+    [root, mid, comb(&[(mid, 1.0), (spine, back * r.tail), (UP, up * r.tail), (fr.l, 0.5 * sway * r.tail)])]
+}
+
+/// The skeleton over its four feet (`J` order), from the body's ground
+/// point `g0` and its [`Look`].
+#[allow(clippy::too_many_arguments)]
+fn quad_assemble(b: &Body, r: &QRig, fr: Frame, g0: V, feet: [V; 4], look: &Look, hint: Hint, phase: u8, t: f32) -> Figure {
+    use fv_draw::quadruped as J;
+    let lie = look.lie;
+    let height = r.leg * (1.0 - 0.62 * lie);
+    let sp = quad_spine(b, r, fr, g0, &feet, look);
+    let (hips, shoulders) = sp;
+    let flying = look.spine.is_some() && crate::wild::flying(b);
+    let mut j = vec![[0.0f32; 3]; J::COUNT];
+    j[J::HIPS] = hips;
+    j[J::SHOULDERS] = shoulders;
+    j[J::MID] = add(lerp(hips, shoulders, 0.5), mul(UP, 0.04 * r.leg));
+    let [neck, head, snout] = quad_head(r, fr, shoulders, &sp, look);
+    j[J::NECK] = neck;
+    j[J::HEAD] = head;
+    j[J::SNOUT] = snout;
+    let [root, mid, tip] = look.tail.unwrap_or_else(|| quad_tail(r, fr, hips, &sp, t));
     j[J::TAIL_ROOT] = root;
-    j[J::TAIL_MID] = comb(&[(root, 1.0), (spine, -0.45 * r.tail), (UP, -0.25 * r.tail), (fr.l, 0.2 * sway * r.tail)]);
-    j[J::TAIL_TIP] = comb(&[(j[J::TAIL_MID], 1.0), (spine, -0.35 * r.tail), (UP, -0.4 * r.tail), (fr.l, 0.5 * sway * r.tail)]);
+    j[J::TAIL_MID] = mid;
+    j[J::TAIL_TIP] = tip;
     // Legs.
     let tops = |k: usize| {
         let (base, s) = match k { LH => (hips, 1.0), RH => (hips, -1.0), LF => (shoulders, 1.0), _ => (shoulders, -1.0) };
@@ -1061,6 +1299,7 @@ fn quad_assemble(b: &Body, r: &QRig, fr: Frame, g0: V, feet: [V; 4], bob: f32, f
     };
     for (k, idx) in [(LH, J::BL), (RH, J::BR), (LF, J::FL), (RF, J::FR)] {
         let fore = k == LF || k == RF;
+        let [upper, lower, cannon] = if fore { r.fore } else { r.hind };
         let top = tops(k);
         let mut foot = add(feet[k], mul(UP, QSOLE));
         if lie > 0.0 {
@@ -1069,10 +1308,19 @@ fn quad_assemble(b: &Body, r: &QRig, fr: Frame, g0: V, feet: [V; 4], bob: f32, f
             foot = lerp(foot, tuck, lie);
         }
         // The cannon stands near-vertical from the foot; the hock (hind) sits
-        // back over it, the wrist (fore) just behind.
-        let hock_t = comb(&[(foot, 1.0), (UP, r.cannon * 0.95), (fr.f, if fore { -0.1 } else { -0.3 } * r.cannon)]);
+        // back over it, the wrist (fore) just behind. A hare's long hind
+        // foot lies nearly flat, its hock well back (not in the air).
+        let hock_t = if r.hare && !fore && !flying {
+            comb(&[(foot, 1.0), (UP, cannon * 0.45), (fr.f, -0.85 * cannon)])
+        } else if flying {
+            // Stretched out: the cannon along the leg.
+            let d = norm(sub(top, foot));
+            add(foot, mul(d, cannon))
+        } else {
+            comb(&[(foot, 1.0), (UP, cannon * 0.95), (fr.f, if fore { -0.1 } else { -0.3 } * cannon)])
+        };
         let pole = if fore { mul(fr.f, -1.0) } else { fr.f };
-        let (knee, hock) = two_bone(top, hock_t, r.upper, r.lower, pole);
+        let (knee, hock) = two_bone(top, hock_t, upper, lower, pole);
         // Out of reach: the foot comes with the hock.
         let foot = add(foot, sub(hock, hock_t));
         j[idx[0]] = top;
@@ -1081,11 +1329,18 @@ fn quad_assemble(b: &Body, r: &QRig, fr: Frame, g0: V, feet: [V; 4], bob: f32, f
         j[idx[3]] = foot;
     }
     let small = b.build.leg < 400_000;
-    let fur: [u8; 3] = if small { [176, 92, 42] } else { [138, 98, 62] };
     let mut colours = Figure::default().colours;
-    colours[3] = fur;
     colours[6] = [40, 34, 30];
-    let marks = if small { vec![(fv_draw::Mark::TailTip, [235, 232, 225]), (fv_draw::Mark::Legs, [45, 35, 30])] } else { vec![(fv_draw::Mark::Rump, [235, 230, 220])] };
+    let (fur, marks, shape) = if r.hare {
+        // A brown hare: tawny, white belly, the tail black above.
+        ([160, 122, 80], vec![(fv_draw::Mark::Belly, [226, 220, 204]), (fv_draw::Mark::TailTip, [32, 28, 26])],
+         fv_draw::Shape { ears: 250, tail: 30, legs: 140, ..fv_draw::Shape::default() })
+    } else if small {
+        ([176, 92, 42], vec![(fv_draw::Mark::TailTip, [235, 232, 225]), (fv_draw::Mark::Legs, [45, 35, 30])], fv_draw::Shape { bushy_tail: true, ..fv_draw::Shape::default() })
+    } else {
+        ([138, 98, 62], vec![(fv_draw::Mark::Rump, [235, 230, 220])], fv_draw::Shape::default())
+    };
+    colours[3] = fur;
     Figure {
         id: b.id,
         plan: Plan::Quadruped,
@@ -1097,7 +1352,7 @@ fn quad_assemble(b: &Body, r: &QRig, fr: Frame, g0: V, feet: [V; 4], bob: f32, f
         colours,
         facing: [fr.f[0], fr.f[1]],
         dead: if b.harm >= 1000 { 1 } else { 0 },
-        shape: fv_draw::Shape { bushy_tail: small, ..fv_draw::Shape::default() },
+        shape,
         marks,
         held: [None, None],
     }
@@ -1116,7 +1371,7 @@ pub struct Smoother {
 struct Track { id: u64, kind: u8, last: Vec<V>, offset: Vec<V>, since: f32, over: f32 }
 
 fn kind(m: &Mode) -> u8 {
-    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7 }
+    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9 }
 }
 
 /// How long a blend from one mode kind to another takes, ticks.

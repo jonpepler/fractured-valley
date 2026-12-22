@@ -15,7 +15,8 @@
 //!                  for slow motion
 //!   --scale N      screen pixels per sprite pixel, default 4
 //!   --no-stills    write no PNG stills
-//!   --scene NAME   walk-fall (the default), climb, eat, hug or carry (below)
+//!   --scene NAME   walk-fall (the default), climb, eat, hug, carry or
+//!                  animals (below)
 //!   --overlay      draw the figures with this example's interim overlay
 //!                  (below) instead of fv-render's own figures, to compare
 //!   --dry          run the scene without drawing it (no GPU, no video):
@@ -57,6 +58,12 @@
 //! **carry** (44 × 44 × 30): one person walks up to another, lifts them
 //! onto a shoulder (`Act::Carry`), carries them 3 m (`WalkTo`, 1 m/s at
 //! most), sets them down (`Stand`), and the one carried walks off.
+//!
+//! **animals** (80 × 80 × 24, a soil meadow; WO26): a roe deer grazes
+//! head down (`Act::Posture(Graze)`), looks up alert, and trots off; a
+//! brown hare hops (1 m/s) and then half-bounds away (3.5 m/s); a red fox
+//! stands alert, crouches and pounces on a spot 1.5 m ahead (`Act::Pounce`:
+//! a ~1 m high arc, forefeet first), then curls up to sleep.
 //!
 //! People in the new scenes move across the screen (along x − y) so their
 //! limbs are seen from the side.
@@ -393,23 +400,64 @@ fn carry_setup() -> Setup {
     let mut world = World::new(44, 44, 30, 7, celsius(15));
     ground(&mut world, 4);
     bond_all(&mut world, natural_bonds);
-    // Carried (2) stands waiting, facing the carrier coming (along (1, −1)).
-    let mut carried = Body::new(2, Build::PERSON, 60 * KG, [um(14.0), um(30.0), um(4.0)], 50_000_000_000);
-    carried.facing = [-707, 707];
-    let bodies = vec![Body::new(1, Build::PERSON, 70 * KG, [um(5.0), um(39.0), um(4.0)], 50_000_000_000), carried];
+    // Carried (3, so dressed in yellow against the carrier's red) stands
+    // waiting, facing the carrier coming (along (−1, 1)): the carry goes
+    // across the screen, seen side-on, the carried body on the far
+    // shoulder so it hangs out either side of the carrier's outline.
+    let mut carried = Body::new(3, Build::PERSON, 60 * KG, [um(30.0), um(14.0), um(4.0)], 50_000_000_000);
+    carried.facing = [707, -707];
+    let bodies = vec![Body::new(1, Build::PERSON, 70 * KG, [um(39.0), um(5.0), um(4.0)], 50_000_000_000), carried];
     let people = vec![
-        person(1, vec![Step::Wait(12), walk_to(10.5, 33.5, 1_100), Step::Wait(10), Step::Do(Act::Carry { partner: 2 }), Step::Wait(6),
-                       walk_to(31.7, 12.3, 1_000), Step::Wait(10), Step::Do(Act::Stand), Step::Wait(30), walk_to(26.0, 18.0, 900)]),
-        person(2, vec![Step::AfterJoint, Step::Wait(14), walk_to(41.0, 26.0, 1_200)]),
+        person(1, vec![Step::Wait(12), walk_to(33.5, 10.5, 1_100), Step::Wait(10), Step::Do(Act::Carry { partner: 3 }), Step::Wait(6),
+                       walk_to(12.3, 31.7, 1_000), Step::Wait(10), Step::Do(Act::Stand), Step::Wait(30), walk_to(18.0, 26.0, 900)]),
+        person(3, vec![Step::AfterJoint, Step::Wait(14), walk_to(3.0, 18.0, 1_200)]),
     ];
-    let (centre, native) = ([19, 24, 9], (160, 84));
+    let (centre, native) = ([25, 20, 9], (160, 84));
     let stage = |s: fv_body::joint::Stage, t: u32| move |bs: &Bodies| matches!(&bs.list[0].mode, Mode::Joint(j) if j.stage == s && j.t == t);
     Setup {
         world, bodies, people, ticks: 280, centre, native, legacy: false, sky: sky_behind_camera(),
         stills: vec![
             ("lift", Box::new(stage(fv_body::joint::Stage::Lift, 12))),
-            ("carry", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Joint(j) if j.goal.is_some()) && bs.list[0].pos[0] > um(21.0))),
+            ("carry", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Joint(j) if j.goal.is_some()) && bs.list[0].pos[0] < um(23.0))),
             ("set-down", Box::new(stage(fv_body::joint::Stage::Lower, 14))),
+        ],
+    }
+}
+
+fn animals_setup() -> Setup {
+    use fv_body::wild::{Posture, Stage};
+    let mut world = World::new(80, 80, 24, 7, celsius(15));
+    ground(&mut world, 4);
+    bond_all(&mut world, natural_bonds);
+    let z = um(4.0);
+    let diag = [707, -707];
+    let mut deer = Body::new(1, Build::DEER, 25 * KG, [um(22.0), um(34.0), z], 50_000_000_000);
+    deer.facing = diag;
+    let mut hare = Body::new(2, Build::HARE, 3_500_000_000, [um(12.0), um(62.0), z], 50_000_000_000);
+    hare.facing = diag;
+    let mut fox = Body::new(3, Build::FOX, 6 * KG, [um(36.0), um(55.0), z], 50_000_000_000);
+    fox.facing = diag;
+    let posture = |p: Posture| Step::Do(Act::Posture(p));
+    let people = vec![
+        person(1, vec![Step::Wait(12), posture(Posture::Graze), Step::Wait(70), posture(Posture::Alert), Step::Wait(30), walk_to(50.0, 6.0, 2_500)]),
+        person(2, vec![Step::Wait(20), walk_to(26.0, 48.0, 1_000), walk_to(66.0, 8.0, 3_500)]),
+        person(3, vec![Step::Wait(30), posture(Posture::Alert), Step::Wait(14),
+                       Step::Do(Act::Pounce { target: [um(47.0), um(44.0), z] }), Step::Wait(24), posture(Posture::Curled)]),
+    ];
+    let pounce = |s: Stage, t: u32| move |bs: &Bodies| matches!(&bs.list[2].mode, Mode::Pounce(p) if p.stage == s && p.t == t);
+    let posed = |k: usize, p: Posture| move |bs: &Bodies| matches!(&bs.list[k].mode, Mode::Posture(x) if x.posture == p && x.settled());
+    Setup {
+        world, bodies: vec![deer, hare, fox], people, ticks: 200, centre: [40, 40, 5], native: (220, 132), legacy: false, sky: sky_behind_camera(),
+        stills: vec![
+            ("graze", Box::new(posed(0, Posture::Graze))),
+            ("hop", Box::new(|bs: &Bodies| bs.list[1].gait.kind == GaitKind::Hop && matches!(bs.list[1].mode, Mode::Walk { .. }) && bs.list[1].pos[0] > um(18.0))),
+            ("alert", Box::new(posed(0, Posture::Alert))),
+            ("crouch", Box::new(pounce(Stage::Crouch, 5))),
+            ("leap", Box::new(pounce(Stage::Flight, 7))),
+            ("land", Box::new(pounce(Stage::Land, 1))),
+            ("half-bound", Box::new(|bs: &Bodies| bs.list[1].gait.kind == GaitKind::HalfBound && bs.list[1].gait.offsets == GaitKind::HalfBound.offsets().map(|o| o * 1000))),
+            ("trot", Box::new(|bs: &Bodies| bs.list[0].gait.kind == GaitKind::Trot && bs.list[0].pos[0] > um(33.0))),
+            ("curled", Box::new(posed(2, Posture::Curled))),
         ],
     }
 }
@@ -441,6 +489,7 @@ fn walk_fall_setup() -> Setup {
 fn idle(b: &Body) -> bool {
     match &b.mode {
         Mode::Stand => true,
+        Mode::Posture(p) => p.settled(),
         Mode::Joint(j) => j.role == fv_body::joint::Role::Carrier && j.stage == fv_body::joint::Stage::Hold && j.goal.is_none(),
         _ => false,
     }
@@ -686,6 +735,8 @@ fn mode_name(m: &Mode) -> String {
         Mode::Stand => "stand".into(), Mode::Walk { speed, .. } => if *speed >= walk::run_speed(Build::PERSON.leg) { "run".into() } else { "walk".into() },
         Mode::Fall { .. } => "fall".into(), Mode::Lie { ticks } => if (*ticks as f32) < pose::GET_UP { "get-up".into() } else { "lie".into() },
         Mode::Climb(_) => "climb".into(), Mode::Eat(_) => "eat".into(), Mode::Take(_) => "take".into(), Mode::Joint(j) => format!("{:?}", j.role).to_lowercase(),
+        Mode::Posture(p) => format!("{:?}", p.posture).to_lowercase(),
+        Mode::Pounce(p) => format!("pounce-{:?}", p.stage).to_lowercase(),
     }
 }
 
@@ -697,7 +748,8 @@ fn main() {
         "eat" => eat_setup(),
         "hug" => hug_setup(),
         "carry" => carry_setup(),
-        s => panic!("unknown scene {s:?} (walk-fall, climb, eat, hug, carry)"),
+        "animals" => animals_setup(),
+        s => panic!("unknown scene {s:?} (walk-fall, climb, eat, hug, carry, animals)"),
     };
     let Setup { world, bodies: list, people: mut ps, ticks, centre, native, stills, legacy, sky } = setup;
     let ticks = a.ticks.unwrap_or(ticks);

@@ -109,7 +109,7 @@ fn run(build: Build, w: World, speeds_mm_s: [i64; 3], ticks: u64) -> Seen {
         // Each foot whose stance began this tick was planted under its hip
         // or shoulder, (β/2 − u)·stride ahead, on solid support.
         let Mode::Walk { speed, .. } = b.mode else { unreachable!() };
-        let stride = walk::stride_q(speed, b.build.leg);
+        let stride = walk::stride_for(&q, speed, b.build.leg);
         for k in 0..4 {
             let (u, now) = foot_phase(&b.gait, k);
             if now && !stance[k] {
@@ -215,6 +215,18 @@ fn a_fox_walks_trots_and_gallops_over_rough_ground() {
     let w = (6 * KG as i128 * 980_665 / 100_000_000) as i64;
     assert_strides(&seen, w, &[GaitKind::Walk, GaitKind::Trot, GaitKind::Rotary]);
     assert_eq!(seen.gaits, vec![GaitKind::Walk, GaitKind::Trot, GaitKind::Rotary]);
+}
+
+#[test]
+fn a_hare_hops_half_bounds_and_gallops_over_rough_ground() {
+    // 1 m/s (Fr 0.42): hop; 2.5 m/s (Fr 2.7): half-bound; 6 m/s (Fr 15):
+    // rotary gallop (Build::HARE's ladder).
+    let seen = run(Build::HARE, scene(true), [1_000, 2_500, 6_000], 80);
+    let w = (3_500_000_000i128 * 980_665 / 100_000_000) as i64;
+    assert_strides(&seen, w, &[GaitKind::Hop, GaitKind::HalfBound, GaitKind::Rotary]);
+    assert_eq!(seen.gaits, vec![GaitKind::Hop, GaitKind::HalfBound, GaitKind::Rotary], "switched in order, no flicker");
+    // (No whole tick without a foot down: at 6 m/s a hare's stride is
+    // ~4 ticks, so every tick's stretch of it touches some stance.)
 }
 
 #[test]

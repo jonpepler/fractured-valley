@@ -118,6 +118,8 @@ impl Seen {
                 Mode::Eat(e) => if e.bites > 0 && e.tick > 0 { self.eat_mid = true },
                 Mode::Take(t) => if t.took > 0 { self.take_mid = true },
                 Mode::Joint(j) => match j.role { Role::Hug => self.hug = true, Role::Carrier => self.carrier = true, Role::Carried => self.carried = true },
+                // Quadrupeds' (tests/wildlife.rs runs them through a save).
+                Mode::Posture(_) | Mode::Pounce(_) => {}
             }
             if b.hands.iter().any(|h| h.is_some()) { self.held = true }
         }
@@ -219,6 +221,13 @@ fn every_variant_round_trips_exactly() {
         Mode::Eat(Eating { hand: 1, tick: 9, bites: 10, mass: 11, energy: 12, mouth_mass: i64::MAX, mouth: i128::MIN, chew: u32::MAX }),
         Mode::Take(taking()), Mode::Take(Taking { hand: 0, took: 0, ..taking() }),
     ];
+    // Postures and pounces (WO26).
+    for (k, p) in fv_body::wild::Posture::ALL.into_iter().enumerate() {
+        modes.push(Mode::Posture(fv_body::wild::Posing { posture: p, t: k as u32 * 7, under: [Some([1, -2, 3]), None, Some([i64::MIN, 0, k as i64])] }));
+    }
+    for (k, stage) in [fv_body::wild::Stage::Crouch, fv_body::wild::Stage::Flight, fv_body::wild::Stage::Land].into_iter().enumerate() {
+        modes.push(Mode::Pounce(fv_body::wild::Pouncing { target: [1, -2, i64::MAX], stage, t: k as u32, n: u32::MAX, from_z: -9 }));
+    }
     let c = climbing();
     for phase in [Phase::Idle { wait: 3 }, c.phase.clone(), Phase::Move { limb: 0, from: None, to: hold(6), t: 0, dur: [0; 3], start: [0; 3], mid: [0; 2], z1: 0 },
                   Phase::Mantle { t: 5, start: [1, 2, 3], end: [4, 5, 6] }] {
@@ -242,12 +251,15 @@ fn every_variant_round_trips_exactly() {
         bs.add(b);
     }
     // Quadrupeds: every gallop kind, fore feet, a gait mid-switch.
-    let gaits = [GaitKind::Walk, GaitKind::Trot, GaitKind::Pace, GaitKind::Canter, GaitKind::Transverse, GaitKind::Rotary, GaitKind::Bound, GaitKind::HalfBound];
+    let gaits = [GaitKind::Walk, GaitKind::Trot, GaitKind::Pace, GaitKind::Canter, GaitKind::Transverse, GaitKind::Rotary, GaitKind::Bound, GaitKind::HalfBound, GaitKind::Hop];
     for (k, g) in gaits.into_iter().enumerate() {
-        let q = Quad { body: 1, half_width: -2, trot_fr: 3, gallop_fr: i64::MAX, gallop: g, fore_share: 300 + k as i64 };
+        let mut ladder = Ladder::three(gaits[(k + 3) % 9], 3, g, i64::MAX);
+        ladder.n = 1 + (k % 4) as u8;
+        ladder.rungs[3] = Rung { kind: gaits[8 - k], fr: -(k as i64), duty: [k as i64, i64::MIN] };
+        let q = Quad { body: 1, half_width: -2, ladder, fore_share: 300 + k as i64, max_hz: k as i64 * 1000 };
         let mut b = Body::new(200 + k as u64, Build { plan: Plan::Quadruped(q), ..Build::DEER }, 25 * KG, [k as i64, 2, 3], STORE);
         b.fore = [Some(Plant { cell: [1, 2, k as i64], at: [4, 5, 6] }), None];
-        b.gait = Gait { kind: gaits[7 - k], cycle: k as i64 * 1000, step: -1, offsets: [1, 2, 3, i64::MIN], duty: 600_000 };
+        b.gait = Gait { kind: gaits[8 - k], cycle: k as i64 * 1000, step: -1, offsets: [1, 2, 3, i64::MIN], duty: 600_000 };
         bs.add(b);
     }
     bs.loads = vec![([1, 2, 3], 4), ([-5, 6, 7], i64::MAX)];
@@ -256,6 +268,8 @@ fn every_variant_round_trips_exactly() {
         (6, Outcome::Blocked), (7, Outcome::Slipped { caught: true }), (8, Outcome::Slipped { caught: false }),
         (9, Outcome::Fell { drop: -1, speed: i64::MAX, harm: u32::MAX }), (10, Outcome::Up), (11, Outcome::Climbed), (12, Outcome::Hugged),
         (13, Outcome::Ate { mass: i64::MIN, energy: 5 }), (14, Outcome::Took { mass: 6 }), (15, Outcome::Lifted { mass: 7 }), (u64::MAX, Outcome::Refused),
+        (16, Outcome::Posed(fv_body::wild::Posture::Curled)), (17, Outcome::Posed(fv_body::wild::Posture::Alert)),
+        (18, Outcome::Pounced { hit: true, miss: 0 }), (19, Outcome::Pounced { hit: false, miss: i64::MIN }),
     ];
     let bytes = encode(&bs);
     let back = decode(&bytes).unwrap();
@@ -278,10 +292,16 @@ fn bad_input_is_refused() {
     let mut b = Body::new(3, Build::PERSON, 70 * KG, [0, 0, 0], STORE);
     b.mode = Mode::Take(taking());
     bs.add(b);
+    let mut b = Body::new(4, Build::HARE, 3 * KG, [0, 0, 0], STORE);
+    b.mode = Mode::Posture(fv_body::wild::Posing { posture: fv_body::wild::Posture::Crouch, t: 3, under: [Some([1, 2, 3]), None, None] });
+    bs.add(b);
+    let mut b = Body::new(5, Build::FOX, 6 * KG, [0, 0, 0], STORE);
+    b.mode = Mode::Pounce(fv_body::wild::Pouncing { target: [1, 2, 3], stage: fv_body::wild::Stage::Flight, t: 4, n: 18, from_z: 5 });
+    bs.add(b);
     bs.loads = vec![([1, 2, 3], 4)];
-    bs.pending = vec![(2, Outcome::Interrupted), (2, Outcome::Ate { mass: 4, energy: 5 })];
+    bs.pending = vec![(2, Outcome::Interrupted), (2, Outcome::Ate { mass: 4, energy: 5 }), (4, Outcome::Posed(fv_body::wild::Posture::Crouch)), (5, Outcome::Pounced { hit: false, miss: 7 })];
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVB2");
+    assert_eq!(&bytes[..4], b"FVB3");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -290,7 +310,7 @@ fn bad_input_is_refused() {
     assert!(decode(&long).unwrap_err().contains("trailing"));
     // A future version, and not a save at all.
     let mut v2 = bytes.clone();
-    v2[3] = b'3';
+    v2[3] = b'4';
     assert!(decode(&v2).unwrap_err().contains("unknown version"));
     assert!(decode(b"FVR8....").is_err());
     // Every single byte flipped: refused or decoded, never a panic; and a
@@ -305,7 +325,7 @@ fn bad_input_is_refused() {
     let mode_at = 4 + 4 + 8 + 6 * 8 + 1 + 8 + 3 * 8 * 2 + 2 * 8;
     let mut x = bytes.clone();
     assert_eq!(x[mode_at], 4, "the first body's mode tag (climb)");
-    x[mode_at] = 8;
+    x[mode_at] = 10;
     assert!(decode(&x).unwrap_err().contains("bad mode tag"));
     // A taking hand out of range: a save of one taking body.
     let mut one = Bodies::default();

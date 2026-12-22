@@ -46,6 +46,11 @@ pub enum Mode {
     /// Reaching for a cell's matter, taking it, and bringing it back (see
     /// `eat`).
     Take(crate::eat::Taking),
+    /// A quadruped's still posture: grazing, bedded, curled, crouched or
+    /// alert (see `wild`).
+    Posture(crate::wild::Posing),
+    /// A quadruped's pounce: crouch, leap, land (see `wild`).
+    Pounce(crate::wild::Pouncing),
 }
 
 /// Where a foot is planted: the support cell and the point on its top face,
@@ -101,6 +106,12 @@ pub enum Outcome {
     /// Lifted another body (`mass` µg) and holds it, ready to carry.
     Lifted { mass: i64 },
     Refused,
+    /// A quadruped has settled into the posture it was asked for
+    /// (`Act::Posture`).
+    Posed(crate::wild::Posture),
+    /// A pounce has landed: the forefeet came down `miss` µm from the
+    /// target (3D); `hit` if within `wild::HIT_RADIUS`.
+    Pounced { hit: bool, miss: i64 },
 }
 
 /// The body's size and strength.
@@ -130,14 +141,45 @@ impl Build {
     /// Fr 2.5 (locomotion-body-plans.md §1.2–1.3).
     pub const DEER: Build = Build {
         height: 10, leg: 550_000, arm: 0, step_up: 5, step_down: 8, mass: 25_000_000_000,
-        plan: Plan::Quadruped(Quad { body: 600_000, half_width: 80_000, trot_fr: 400, gallop_fr: 2_500, gallop: GaitKind::Transverse, fore_share: 300 }),
+        plan: Plan::Quadruped(Quad { body: 600_000, half_width: 80_000, ladder: Ladder::three(GaitKind::Walk, 400, GaitKind::Transverse, 2_500), fore_share: 300, max_hz: 0 }),
     };
     /// A red fox (*Vulpes vulpes*): ~6 kg, 0.35–0.40 m at the shoulder (hip
     /// height ~0.3 m), head and body ~0.65 m, hip to shoulder ~0.35 m. Walk
     /// → trot at Fr 0.35 (its cruising gait), trot → rotary gallop at 2.5.
     pub const FOX: Build = Build {
         height: 5, leg: 300_000, arm: 0, step_up: 3, step_down: 6, mass: 6_000_000_000,
-        plan: Plan::Quadruped(Quad { body: 350_000, half_width: 50_000, trot_fr: 350, gallop_fr: 2_500, gallop: GaitKind::Rotary, fore_share: 300 }),
+        plan: Plan::Quadruped(Quad { body: 350_000, half_width: 50_000, ladder: Ladder::three(GaitKind::Walk, 350, GaitKind::Rotary, 2_500), fore_share: 300, max_hz: 0 }),
+    };
+    /// A brown hare (*Lepus europaeus*): 3.5 kg (8 hares, 3454 ± 500 g;
+    /// Williams, Payne & Wilson 2007, J Anat 210:472–490). Very long hind
+    /// legs: femur 115 mm and tibia 137 mm (their Table 4 means), hind foot
+    /// ~150 mm (142–161 mm, Animal Diversity Web), so the hind limb is
+    /// ~0.40 m extended but held folded: a hip height of ~0.24 m standing
+    /// [U]. Head and body 0.55–0.65 m, hip to shoulder ~0.3 m [U]. Hops
+    /// slowly (both hind feet together, [`GaitKind::Hop`]), half-bounds at
+    /// moderate speed, gallops fast (Hildebrand 1977 lists *Lepus* in
+    /// transverse and rotary gallops and the half-bound), to ~19–20 m/s
+    /// ([`HARE_TOP_SPEED`]; Garland 1983). Its own ladder: hop → half-bound
+    /// at Fr 1 (1.5 m/s), → rotary gallop at Fr 8 (4.3 m/s) [U]; duty
+    /// factors fall with speed (Abourachid 2003): hop 0.55 → 0.40,
+    /// half-bound 0.40 → 0.25, gallop 0.25 → 0.12 [U]. More weight on the
+    /// hind pair standing (fore 0.2 each) [U]. Stride frequency capped at
+    /// 4.5 Hz ([`Quad::max_hz`]): ~1.2 × the trot–gallop switch frequency
+    /// for 3.5 kg, 269·M^−0.14 strides/min = 3.8 Hz (Heglund, Taylor &
+    /// McMahon 1974), and gallop frequency barely rises with speed (Heglund
+    /// & Taylor 1988), so speed comes from longer strides.
+    pub const HARE: Build = Build {
+        height: 5, leg: 240_000, arm: 0, step_up: 3, step_down: 6, mass: 3_500_000_000,
+        plan: Plan::Quadruped(Quad {
+            body: 300_000, half_width: 45_000,
+            ladder: Ladder { n: 3, rungs: [
+                Rung { kind: GaitKind::Hop, fr: 0, duty: [550, 400] },
+                Rung { kind: GaitKind::HalfBound, fr: 1_000, duty: [400, 250] },
+                Rung { kind: GaitKind::Rotary, fr: 8_000, duty: [250, 120] },
+                Rung::NONE,
+            ] },
+            fore_share: 200, max_hz: 4_500,
+        }),
     };
 
     /// How many feet: 2 or 4.
@@ -176,19 +218,56 @@ pub struct Quad {
     pub body: i64,
     /// Each foot's distance out from the midline, µm.
     pub half_width: i64,
-    /// Froude number (v²/g·leg) × 1000 at which a walk becomes a trot, and
-    /// a trot a gallop; each switches back at 80 % of it (hysteresis).
-    pub trot_fr: i64,
-    pub gallop_fr: i64,
-    /// The fast gait: [`GaitKind::Transverse`] (deer, horse),
-    /// [`GaitKind::Rotary`] (dogs, foxes), `Bound`, `HalfBound` (hares) or
-    /// `Canter`.
-    pub gallop: GaitKind,
+    /// Its gaits, slowest first, each with the Froude number it starts at
+    /// (see [`Ladder`]).
+    pub ladder: Ladder,
     /// The share of the weight each forefoot carries over a stride, ‰ (the
     /// two hind feet share what's left: 300 → 0.3 each fore, 0.2 each hind,
     /// locomotion-body-plans.md §5.2).
     pub fore_share: i64,
+    /// The highest stride frequency, mHz (0: none). Above the speed where
+    /// Alexander's stride would need more, the stride grows to keep to it
+    /// (`walk::stride_for`). Deer and fox: 0, as before.
+    pub max_hz: i64,
 }
+
+/// A species' gait ladder (WO26): up to four [`Rung`]s, slowest first.
+/// It moves up a rung when the asked speed's Froude number reaches the
+/// next rung's `fr`, and down when it falls below 80 % of its own
+/// (hysteresis).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Ladder { pub n: u8, pub rungs: [Rung; 4] }
+
+/// One gait in a [`Ladder`]: its kind, the Froude number × 1000 it starts
+/// at (the first rung's is 0), and its duty factor β ‰ at that start and
+/// at the next rung's start (the last rung: at three times its own).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Rung { pub kind: GaitKind, pub fr: i64, pub duty: [i64; 2] }
+
+impl Rung {
+    /// An unused slot.
+    pub const NONE: Rung = Rung { kind: GaitKind::Walk, fr: i64::MAX, duty: [0, 0] };
+}
+
+impl Ladder {
+    /// Walk, trot at `trot_fr`, then `gallop` at `gallop_fr`, with the duty
+    /// factors deer and foxes had before ladders: walk 0.8 → 0.6, trot
+    /// 0.6 → 0.35, gallop 0.38 → 0.2 (Humphreys et al. 2023 Table I).
+    pub const fn three(walk: GaitKind, trot_fr: i64, gallop: GaitKind, gallop_fr: i64) -> Ladder {
+        Ladder { n: 3, rungs: [
+            Rung { kind: walk, fr: 0, duty: [800, 600] },
+            Rung { kind: GaitKind::Trot, fr: trot_fr, duty: [600, 350] },
+            Rung { kind: gallop, fr: gallop_fr, duty: [380, 200] },
+            Rung::NONE,
+        ] }
+    }
+    /// The rungs in use.
+    pub fn rungs(&self) -> &[Rung] { &self.rungs[..(self.n as usize).clamp(1, 4)] }
+}
+
+/// A brown hare's top speed, µm/tick: ~19–20 m/s (72 km/h, Garland 1983,
+/// J Zool 199:157–170; "20 m/s", Williams et al. 2007).
+pub const HARE_TOP_SPEED: i64 = crate::units::mm_s(19_000);
 
 /// Foot order in gait tables: left hind, left fore, right hind, right fore.
 pub const LH: usize = 0;
@@ -214,8 +293,11 @@ pub enum GaitKind {
     Rotary,
     /// Hind pair together, fore pair together.
     Bound,
-    /// Hares.
+    /// Hares at moderate speed.
     HalfBound,
+    /// A hare's slow hop: the fore feet down one after the other, then
+    /// both hind feet together ahead of them (a slow bound).
+    Hop,
 }
 
 impl GaitKind {
@@ -232,6 +314,7 @@ impl GaitKind {
             GaitKind::Rotary => [0, 600, 100, 500],
             GaitKind::Bound => [0, 500, 0, 500],
             GaitKind::HalfBound => [0, 500, 0, 600],
+            GaitKind::Hop => [0, 450, 0, 600],
         }
     }
     /// A walk (inverted pendulum), as against a run (spring-mass).
@@ -411,11 +494,16 @@ impl Body {
     /// Basal metabolic heat, q per tick: [`BASAL_Q`] (80 W) for a person; a
     /// quadruped by Kleiber's law, 3.39 W·kg^−0.75 × M^0.75 (Kleiber 1932;
     /// 70 kcal/day·kg^0.75), on its frame mass: a 25 kg deer 38 W, a 6 kg
-    /// fox 13 W.
+    /// fox 13 W. Taken as the standing resting rate: a quadruped lying in a
+    /// settled `Posture` pays [`crate::wild::LYING_PERMILLE`] of it.
     pub fn basal_q(&self) -> i128 {
         match self.build.plan {
             Plan::Biped => BASAL_Q,
-            Plan::Quadruped(_) => per_kg_tick_q(crate::walk::kleiber_mw_per_kg(self.frame), self.frame),
+            Plan::Quadruped(_) => {
+                let k = per_kg_tick_q(crate::walk::kleiber_mw_per_kg(self.frame), self.frame);
+                // Lying (settled) costs less than standing (`wild`).
+                if crate::wild::lying_settled(self) { k * crate::wild::LYING_PERMILLE / 1000 } else { k }
+            }
         }
     }
 

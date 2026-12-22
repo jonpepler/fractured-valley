@@ -28,16 +28,20 @@
 //!   a foot is planted on the support found under its hip or shoulder
 //!   projected forward by `(β/2 − u)·stride`, so it is under the joint at
 //!   mid-stance; it stays there (no sliding) until it lifts.
-//! - **Gait choice** by Froude number Fr = v²/(g·h) of the asked speed,
-//!   with hysteresis: walk → trot at `Quad::trot_fr` (horses switch at 0.35,
-//!   Griffin et al. 2004; 0.35–0.5 generally), trot → gallop at
-//!   `Quad::gallop_fr` (≈ 2.5, Alexander & Jayes 1983), each back down at 80 %.
+//! - **Gait choice** by Froude number Fr = v²/(g·h) of the asked speed, up
+//!   the species' gait ladder (`Quad::ladder`), with hysteresis: deer and
+//!   fox walk → trot at Fr 0.4 / 0.35 (horses switch at 0.35, Griffin et
+//!   al. 2004; 0.35–0.5 generally), trot → gallop at 2.5 (Alexander &
+//!   Jayes 1983); a hare hop → half-bound → gallop (`Build::HARE`); each
+//!   back down at 80 %.
 //!   A switch keeps the phase and moves each foot's offset toward the new
 //!   gait's by at most [`OFFSET_STEP`] a tick, the shorter way round the
 //!   circle, and β toward the new gait's by [`DUTY_STEP`]: no pop.
-//! - **β** by gait and Fr: walk 0.8 → 0.6 at the trot switch; trot 0.6 →
-//!   0.35 at the gallop switch; gallop 0.38 → 0.2 at three times it
-//!   (WO26's ranges; Humphreys et al. 2023 Table I).
+//! - **β** by rung and Fr ([`duty_for`]): deer and fox walk 0.8 → 0.6 at
+//!   the trot switch; trot 0.6 → 0.35 at the gallop switch; gallop 0.38 →
+//!   0.2 at three times it (WO26's ranges; Humphreys et al. 2023 Table I).
+//! - **Stride** [`stride_for`]: Alexander's, or longer where a species'
+//!   stride frequency cap (`Quad::max_hz`, the hare's) would be passed.
 //! - **Energy.** Taylor, Heglund & Maloiy (1982, J Exp Biol 97:1–21), 62
 //!   species: Ė/M = 10.7·M^−0.316·v + 6.03·M^−0.303 (W/kg, M in kg, v in
 //!   m/s; their 0.533 and 0.300 mL O₂ s⁻¹ kg⁻¹ at 20.1 J/mL). The speed
@@ -152,26 +156,40 @@ pub fn stride_q(v: i64, leg: i64) -> i64 {
     div(23 * leg as i128 * pow03(froude_permille(v, leg)) as i128, 10_000) as i64
 }
 
-/// The gait for Froude number `fr` (× 1000) from gait `cur`: up a level at
-/// each switch, down at 80 % of it.
+/// The gait for Froude number `fr` (× 1000) from gait `cur`, up the
+/// species' [`Ladder`]: up a rung at each rung's start, down at 80 % of
+/// it. A gait not on the ladder counts as its first rung.
 pub fn choose_gait(q: &Quad, cur: GaitKind, fr: i64) -> GaitKind {
-    let mut l = match cur { GaitKind::Walk => 0, GaitKind::Trot | GaitKind::Pace => 1, _ => 2 };
-    let up = |l: i32| match l { 0 => fr >= q.trot_fr, 1 => fr >= q.gallop_fr, _ => false };
-    let down = |l: i32| match l { 2 => fr < q.gallop_fr * 8 / 10, 1 => fr < q.trot_fr * 8 / 10, _ => false };
-    while up(l) { l += 1 }
-    while down(l) { l -= 1 }
-    match l { 0 => GaitKind::Walk, 1 => GaitKind::Trot, _ => q.gallop }
+    let r = q.ladder.rungs();
+    let mut l = r.iter().position(|g| g.kind == cur).unwrap_or(0);
+    while l + 1 < r.len() && fr >= r[l + 1].fr { l += 1 }
+    while l > 0 && fr < r[l].fr * 8 / 10 { l -= 1 }
+    r[l].kind
 }
 
-/// The duty factor β (in [`GAIT_P`] units) of gait `kind` at Froude `fr`.
+/// The duty factor β (in [`GAIT_P`] units) of gait `kind` at Froude `fr`:
+/// its rung's β, from `duty[0]` at the rung's start to `duty[1]` at the
+/// next rung's (the last rung: at three times its own), linear between.
+/// For deer and foxes ([`Ladder::three`]) exactly the old walk/trot/gallop
+/// formulas.
 pub fn duty_for(q: &Quad, kind: GaitKind, fr: i64) -> i64 {
-    let (t, g) = (q.trot_fr.max(1), q.gallop_fr.max(q.trot_fr + 1));
-    let pm = match kind {
-        GaitKind::Walk => 800 - fr.clamp(0, t) * 200 / t,
-        GaitKind::Trot | GaitKind::Pace => 600 - (fr - t).clamp(0, g - t) * 250 / (g - t),
-        _ => 380 - (fr - g).clamp(0, 2 * g) * 180 / (2 * g),
-    };
+    let r = q.ladder.rungs();
+    let l = r.iter().position(|g| g.kind == kind).unwrap_or(0);
+    let lo = r[l].fr;
+    let span = if l + 1 < r.len() { r[l + 1].fr - lo } else { 2 * lo }.max(1);
+    let [d0, d1] = r[l].duty;
+    let pm = d0 - (fr - lo).clamp(0, span) * (d0 - d1) / span;
     pm * (GAIT_P / 1000)
+}
+
+/// A quadruped's stride at speed `v` µm/tick: [`stride_q`], or longer
+/// where that would mean more than [`Quad::max_hz`] strides a second
+/// (stride = v / f).
+pub fn stride_for(q: &Quad, v: i64, leg: i64) -> i64 {
+    let s = stride_q(v, leg);
+    if q.max_hz <= 0 { return s }
+    // v µm/tick × 20 ticks/s ÷ (max_hz/1000) Hz.
+    s.max(div(v as i128 * 20_000, q.max_hz as i128) as i64)
 }
 
 /// Foot `k`'s stride phase `u` (0 … [`GAIT_P`]) and whether it is in stance.
@@ -431,7 +449,7 @@ pub fn biped_gait(b: &Body) -> Gait {
 fn gait_quad(b: &mut Body, w: &World, q: &Quad, d: i64, z: i64, speed: i64) {
     let was: [bool; 4] = std::array::from_fn(|k| foot_phase(&b.gait, k).1);
     let fr = froude_permille(speed, b.build.leg);
-    let stride = stride_q(speed, b.build.leg).max(1);
+    let stride = stride_for(q, speed, b.build.leg).max(1);
     let g = &mut b.gait;
     g.kind = choose_gait(q, g.kind, fr);
     let target = g.kind.offsets();
