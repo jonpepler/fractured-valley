@@ -145,7 +145,9 @@ pub struct Setup { pub cfg: S5Config, pub sight: bool, pub model: bool, pub brid
     pub found2: bool,
     /// WO29 (`maphold`, `mind::Config::map_hold`): map corrections hold a place on a landmark of
     /// its kind, else move it to the nearest.
-    pub maphold: bool }
+    pub maphold: bool,
+    /// WO29 (`walkonce`, `mind::Config::walk_once`; `approachown`, `mind::Config::approach_own`).
+    pub walkonce: bool, pub approachown: bool }
 /// Seeded know-how (12.36), each a mode part. **Mind content** (beliefs at founding):
 /// - `knowwater`: everyone knows the village's water, and its well or store (with `wells`);
 /// - `knowfood`: everyone knows all the village's food places (25 nearest plant patches);
@@ -198,7 +200,7 @@ impl Setup {
     pub fn of(mode: &str) -> Setup {
         let mut y = YearSetup::new(0, 1);
         y.apply_mode(mode);
-        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false };
+        let mut s = Setup { cfg: y.cfg, sight: y.sight, model: y.model, bridge: BridgeCfg::default(), map: world::MAP, vcap: 10, per: None, wanderers: None, sw: world::Switches::default(), desperate: false, nostudy: false, rest: false, empty: false, judge: false, dark: false, rest2: false, fedsplit: false, rest3: false, cap: 0, know: Know::default(), bfire: false, bfasting: false, fast2: false, fast_from: FAST_FROM, fast3: false, mix: false, fast4: false, seen2: false, search2: false, want2: false, found2: false, maphold: false, walkonce: false, approachown: false };
         for part in mode.split('+') {
             let num = |p: &str| p[1..].parse::<usize>().ok();
             match part {
@@ -286,6 +288,8 @@ impl Setup {
                 "fastmix" => s.mix = true,
                 "seen2" => s.seen2 = true,
                 "maphold" => s.maphold = true,
+                "walkonce" => s.walkonce = true,
+                "approachown" => s.approachown = true,
                 "search2" => s.search2 = true,
                 "want2" => s.want2 = true,
                 "hunters4" => s.bridge.hunters4 = true,
@@ -1877,6 +1881,8 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     p.m.cfg.harm1 = s.sw.harm1;
     p.m.cfg.harm2 = s.sw.harm2;
     p.m.cfg.map_hold = s.maphold;
+    p.m.cfg.walk_once = s.walkonce;
+    p.m.cfg.approach_own = s.approachown;
     // Note 03, `jobs`: a job by place in the village (fetching villages have two carriers in five).
     // (`ages`: a founder still a child has no job yet; adults take jobs in turn.)
     let job = if let Some(o) = over { o.job } else if s.sw.ages && !wanderer && !w.adult(i) { bridge::JOB_CHILD } else if !s.know.jobs || wanderer { bridge::JOB_NONE } else {

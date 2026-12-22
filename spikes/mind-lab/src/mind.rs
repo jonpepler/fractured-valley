@@ -403,6 +403,14 @@ pub struct Config {
     /// a landmark of its kind, else moves it to the nearest (`Person::correct_map_hold`). Off by
     /// default.
     pub map_hold: bool,
+    /// WO29 (phase 2, `walkonce`): a walk's arrival makes the mind think once. Before, a mind
+    /// that chose to walk to the cell it stood on (another place overlapping its own) thought
+    /// again every tick: ~23% of the valley's thinks. Off by default; not saved (set from the spec).
+    pub walk_once: bool,
+    /// WO29 (phase 2 A, `approachown`): the "something coming at the body within 2 cells"
+    /// reflex fires only for a thing closing by its own motion (`Mind::closing_by_itself`), not
+    /// one the body walks up to. Off by default; not saved (set from the spec).
+    pub approach_own: bool,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -439,12 +447,14 @@ impl std::hash::Hash for Config {
         if self.harm2 { 0x95u8.hash(h); }
         if self.place_cap != 0 { 0xa2u8.hash(h); self.place_cap.hash(h); }
         if self.map_hold { 0xa1u8.hash(h); }
+        if self.walk_once { 0xa5u8.hash(h); }
+        if self.approach_own { 0xa6u8.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, map_hold: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0, map_hold: false, walk_once: false, approach_own: false } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -1706,7 +1716,10 @@ impl<S: Store> Mind<S> {
     /// of reach, or a flight has run its course or lost sight of every creature.
     pub fn ended(&self, s: &Sense) -> bool {
         match self.cont {
-            Some(Action::WalkTo { x, y }) => s.body.x == x && s.body.y == y,
+            // (`Config::walk_once`: a walk chosen while already standing at its place, the
+            // goal cleared in `commit`, has nothing to report; it reported when it got there.)
+            Some(Action::WalkTo { x, y }) => s.body.x == x && s.body.y == y
+                && !(self.cfg.walk_once && self.goal.is_none() && self.place_nodes.iter().any(|&p| self.store.anchor_xy(p) == Some((x, y)))),
             Some(Action::Eat { entity }) => !self.can_eat(s, entity),
             Some(Action::Snap { entity }) => !s.seen.iter().any(|e| e.id == entity && (e.x - s.body.x).abs().max((e.y - s.body.y).abs()) <= 2),
             // (A flight reports back when its course is run, or when nothing it could be fleeing,
@@ -1723,7 +1736,7 @@ impl<S: Store> Mind<S> {
     /// them interrupts and makes the mind think now (stage 5's wake-up rules, for every mind).
     pub fn reflex(&self, s: &Sense) -> bool {
         if s.body.asleep { return false; }
-        if s.body.pain > self.prev_pain || s.seen.iter().any(|e| self.kinds.get(e.kind as usize).is_some_and(|k| k.creature) || (e.approaching && dist(e.x, e.y, s.body.x, s.body.y) <= 2)) { return true; }
+        if s.body.pain > self.prev_pain || s.seen.iter().any(|e| self.kinds.get(e.kind as usize).is_some_and(|k| k.creature) || (e.approaching && dist(e.x, e.y, s.body.x, s.body.y) <= 2 && (!self.cfg.approach_own || self.closing_by_itself(s, e)))) { return true; }
         // Stage 3 of round 2: **what a held intent is about, in sight.** A hunter whose plan is the
         // deer wakes when it sees the deer, as a frightened one does for the boar (the intent's
         // links, which also make it predict the thing: `perceive`). Without this a slow hunter
@@ -1738,6 +1751,20 @@ impl<S: Store> Mind<S> {
             });
         }
         false
+    }
+    /// `Config::approach_own` (WO29, phase 2 A): is `e` closing on the body by its own motion?
+    /// Its distance to where the body is now is compared with where it was last tick (from the
+    /// senses buffered since the last think, or the last think's percepts if that was last tick).
+    /// Walking up to a bush moves only the body, so the bush is not closing; a thing coming at the
+    /// body is. A thing not seen last tick counts as closing (it is new within reach).
+    pub fn closing_by_itself(&self, s: &Sense, e: &Seen) -> bool {
+        let t = s.tick.wrapping_sub(1);
+        let prev = match self.buffered.last() {
+            Some(b) if b.tick == t => b.seen.iter().find(|x| x.id == e.id).map(|x| (x.x, x.y)),
+            _ if self.last_think == Some(t) => self.last.percepts.iter().find(|p| p.entity == e.id).map(|p| (p.x, p.y)),
+            _ => None,
+        };
+        match prev { None => true, Some((px, py)) => d2(e.x, e.y, s.body.x, s.body.y) < d2(px, py, s.body.x, s.body.y) }
     }
     /// Round 2 (9.5): a tick without a think: the senses are buffered for the next think, the
     /// mind's upkeep runs, and the body goes on with what was last chosen (walking, running,
@@ -2794,7 +2821,11 @@ impl<S: Store> Mind<S> {
             if let Action::WalkTo { x, y } = a { if self.search_wp != Some((x, y)) { self.search_wp = Some((x, y)); self.search_n += 1; } }
         }
         match a {
-            Action::WalkTo { x, y } => { self.goal = self.place_nodes.iter().copied().find(|&p| self.store.anchor_xy(p) == Some((x, y))); }
+            Action::WalkTo { x, y } => {
+                self.goal = self.place_nodes.iter().copied().find(|&p| self.store.anchor_xy(p) == Some((x, y)));
+                // (`walk_once`: already there, so the goal is reached, as `Stay` clears it.)
+                if self.cfg.walk_once && (s.body.x, s.body.y) == (x, y) { self.goal = None; }
+            }
             Action::Flee { .. } => { self.flee_left = (self.flee_left - 1).max(0); self.goal = None; }
             Action::Eat { .. } | Action::Snap { .. } => {}
             Action::Hold { .. } | Action::Freeze | Action::Call | Action::Charge { .. } => { self.goal = None; }
