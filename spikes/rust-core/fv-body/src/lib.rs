@@ -97,11 +97,6 @@ impl Bodies {
         pose::figures(&self.list, w, tick, frac)
     }
 
-    /// Write this tick's body loads into the world for the structure check
-    /// (`World::body_loads`), before `Sim::step`. Cells outside the box are
-    /// skipped. (Until fv-core has `body_loads`, a no-op.)
-    pub fn write_loads(&self, _w: &mut fv_core::world::World) {}
-
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Body> { self.list.iter_mut().find(|b| b.id == id) }
 
     /// Start an act. Returns its outcome at once if it ends at once
@@ -169,6 +164,24 @@ impl Bodies {
             self.pending.push((id, Outcome::Interrupted));
         }
         r
+    }
+
+    /// Writes the bodies' weight on the cells under them into
+    /// `world.body_loads` for the next `Sim::step`'s structure check,
+    /// rebuilt from the bodies' own state (so a copy imported from a
+    /// checkpoint, with its bodies, writes the same). Call it before
+    /// **every** `Sim::step`: the step clears the map after its structure
+    /// check, and the check runs only every `Sim::structure_every` ticks,
+    /// on that tick's loads (not the peak since the last check). Cells
+    /// outside the box or in bricks not resident are left out.
+    pub fn write_loads(&self, world: &mut fv_core::world::World) {
+        let (nx, ny, nz) = (world.nx as i64, world.ny as i64, world.nz as i64);
+        let map: std::collections::BTreeMap<[usize; 3], i64> = loads(&self.list).into_iter()
+            .filter(|(c, f)| *f != 0 && c[0] >= 0 && c[1] >= 0 && c[2] >= 0 && c[0] < nx && c[1] < ny && c[2] < nz)
+            .map(|(c, f)| ([c[0] as usize, c[1] as usize, c[2] as usize], f))
+            .filter(|(c, _)| world.try_idx(c[0], c[1], c[2]).is_some())
+            .collect();
+        world.body_loads = map;
     }
 
     /// One tick for every body, after the world's tick. Returns what came of

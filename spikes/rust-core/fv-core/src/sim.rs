@@ -361,6 +361,8 @@ impl Sim {
             if !bricks.is_empty() { h(w, &mut self.light, Need::Bricks(&bricks)) }
         }
         for s in due { apply(w, &mut self.books, &mut self.bodies, s.command) }
+        // Bodies' loads this tick: their bricks wake (see `World::body_loads`).
+        w.begin_body_loads(None);
         // Whatever the commands (or edits since the last tick) touched wakes.
         w.sleep_after_commands();
     }
@@ -434,6 +436,8 @@ impl Sim {
                 if f(w, &mut self.books) { self.bodies.dirty = true }
             }
         });
+        // The bodies' loads are spent (the caller writes them each tick).
+        w.end_body_loads();
         for t in &w.tallies { self.books.record(t) }
         // Which bricks may sleep through the next tick.
         let flow = &self.flow;
@@ -458,6 +462,8 @@ impl Sim {
         self.queue = later;
         w.sleep_begin(false);
         for s in due { if !lv.command(w, &mut self.books, s.command) { apply(w, &mut self.books, &mut self.bodies, s.command) } }
+        // Bodies' loads: only on refined cells (the levels refine no brick for one).
+        { let l: &crate::levels::Levels = &lv; let b = crate::world::B; w.begin_body_loads(Some(&|p: [usize; 3]| l.is_coarse_key([(p[0] / b) as i32, (p[1] / b) as i32, (p[2] / b) as i32]))); }
         w.sleep_after_commands();
         timed!(self, 0, match self.level_hook.as_mut() { Some(h) => h.diffuse(&mut lv, w, &self.flow), None => lv.diffuse(w, &self.flow) });
         timed!(self, 1, if sparse { let l: &crate::levels::Levels = &lv; let wr: &World = w; self.flow.step_windows(wr, |x, y, z| l.window_cell(wr, x, y, z)) } else { self.flow.step(w) });
@@ -512,7 +518,11 @@ impl Sim {
                         let bodies = &self.bodies;
                         let settled = |c: &[[usize; 3]]| { let g: Vec<[usize; 3]> = c.iter().map(|p| [p[0] + o[0], p[1] + o[1], p[2] + o[2]]).collect(); bodies.is_settled(&g) };
                         let resting: std::collections::BTreeSet<[usize; 3]> = bodies.sleeping_cells().into_iter().filter_map(|p| (p[0] >= o[0] && p[1] >= o[1] && p[2] >= o[2]).then(|| [p[0] - o[0], p[1] - o[1], p[2] - o[2]])).collect();
+                        // The bodies' loads on the window's cells, in its coordinates.
+                        let (wn, wl) = ([ww.nx, ww.ny, ww.nz], &w.body_loads);
+                        ww.body_loads = wl.iter().filter(|(p, _)| (0..3).all(|a| p[a] >= o[a] && p[a] < o[a] + wn[a])).map(|(p, f)| ([p[0] - o[0], p[1] - o[1], p[2] - o[2]], *f)).collect();
                         let report = structure::settle_full(ww, Some(&fixed), floor, Some(&settled), Some(&|q: [usize; 3]| resting.contains(&q)));
+                        ww.body_loads.clear();
                         unheld.extend(report.unheld.iter().map(|p| [p[0] + o[0], p[1] + o[1], p[2] + o[2]]));
                         broke_at.extend(report.broke.iter().map(|b| [b.0[0] + o[0], b.0[1] + o[1], b.0[2] + o[2]]));
                         propped += report.propped as u64;
@@ -578,6 +588,8 @@ impl Sim {
             lv.hold = self.bodies.sleeping_cells().into_iter().collect();
         });
         }
+        // The bodies' loads are spent (the caller writes them each tick).
+        w.end_body_loads();
         for t in &w.tallies { self.books.record(t) }
         timed!(self, 6, lv.end_tick(w, &mut self.books));
         w.sleep_end(|_, _| false);

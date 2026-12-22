@@ -142,6 +142,13 @@ impl Sleep {
     #[inline]
     pub fn touch(&mut self, b: usize) { self.touched[b] = true; self.any_touched = true; self.edited[b] = true }
 
+    /// Wakes brick `b` for this tick without counting a cell of it as
+    /// changed from outside (no GPU re-upload: [`Sleep::take_edited`] doesn't
+    /// list it). For something that changes no cell but must be seen: a
+    /// body's load on it (`World::body_loads`).
+    #[inline]
+    pub fn wake(&mut self, b: usize) { self.touched[b] = true; self.any_touched = true }
+
     /// The bricks changed from outside the phases (`World::set`,
     /// `World::get_mut`) since the last call, in brick order; clears them.
     pub fn take_edited(&mut self) -> Vec<usize> {

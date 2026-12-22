@@ -283,3 +283,46 @@ fn a_dense_box_keeps_its_brick_order_and_table() {
     w2.rebuild_index();
     assert_eq!(w2.index, w.index);
 }
+
+/// A body's load (`World::body_loads`) on a cell of a sleeping brick wakes
+/// it before the tick's first phase, while it lasts and on the tick it
+/// ends; the world is the same as one stepping every brick throughout.
+#[test]
+fn a_body_load_wakes_a_sleeping_brick() {
+    let mut on = deep_fire();
+    let mut off = deep_fire();
+    off.world.sleep.enabled = false;
+    let b = brick_under_centre(&on.world);
+    let mut asleep_before = Vec::new();
+    for t in 1..=40u64 {
+        let load = (20..25).contains(&t);
+        for s in [&mut on, &mut off] { if load { s.world.body_loads.insert([25, 25, 4], 700_000_000); } }
+        asleep_before.push(!on.world.sleep.awake[b]);
+        on.step_before_diffuse();
+        if t == 20 { assert!(asleep_before[19], "the brick under the fire sleeps by tick 20") }
+        if (20..=25).contains(&t) { assert!(on.world.sleep.awake[b], "tick {t}: awake under a load, and as it ends") }
+        fv_core::transport::diffuse(&mut on.world, &on.flow);
+        on.step_after_diffuse();
+        off.step();
+        assert!(on.world.body_loads.is_empty(), "the step clears the loads");
+        assert_eq!(on.hash(), off.hash(), "tick {t}");
+        assert_eq!((on.energy_gap(), on.mass_gap(), on.first_impossible()), (0, 0, None), "tick {t}");
+    }
+    assert!(asleep_before[30..].iter().any(|&a| a), "it sleeps again once the load is gone");
+}
+
+/// A body's load wakes its brick but never reports it as edited on the CPU
+/// (a resident GPU would otherwise re-upload, or refuse, a brick nobody
+/// changed).
+#[test]
+fn a_body_load_does_not_mark_its_brick_edited() {
+    let mut s = deep_fire();
+    for _ in 0..5 { s.step() }
+    let _ = s.world.sleep.take_edited();
+    s.world.body_loads.insert([25, 25, 4], 700_000_000);
+    let b = s.world.idx(25, 25, 4) / fv_core::world::BRICK_CELLS;
+    s.step_before_diffuse();
+    assert!(!s.world.sleep.take_edited().contains(&b), "a load edits no cell of its brick");
+    fv_core::transport::diffuse(&mut s.world, &s.flow);
+    s.step_after_diffuse();
+}

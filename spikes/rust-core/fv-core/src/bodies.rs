@@ -200,6 +200,11 @@ fn around(w: &World, cells: &[[usize; 3]]) -> u64 {
         let (sub, bonds, mass) = if solid { (c.substance as u64, c.bonds as u64, c.solid_mass().0 as u64) } else { (0, 0, 0) };
         for v in [sub, bonds, mass] { h ^= v; h = h.wrapping_mul(0x100_0000_01b3) }
     }}}
+    // Bodies' loads round it (`World::body_loads`): one starting, ending or
+    // changing is a change. (None: the value as it always was.)
+    for (p, f) in &w.body_loads {
+        if (0..3).all(|a| p[a] >= lo[a] && p[a] <= hi[a]) { for v in [p[0] as u64, p[1] as u64, p[2] as u64, *f as u64] { h ^= v; h = h.wrapping_mul(0x100_0000_01b3) } }
+    }
     h
 }
 

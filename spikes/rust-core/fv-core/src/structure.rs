@@ -441,7 +441,9 @@ fn solve_piece(w: &World, cells: &[[usize; 3]], grounded: &[bool], report: &mut 
     // Gravity on each cell, N (downward).
     let weight: Vec<f64> = cells.iter().map(|p| {
         let c = w.get(p[0], p[1], p[2]);
-        (c.solid_mass().0 + c.water.0) as f64 * 1e-9 * G
+        let own = (c.solid_mass().0 + c.water.0) as f64 * 1e-9 * G;
+        // A body standing on it (`World::body_loads`, µN): weight only.
+        match w.body_loads.get(p) { Some(&f) if f != 0 => own + f as f64 * 1e-6, _ => own }
     }).collect();
     // Gravity only pulls down, so only the vertical displacement is loaded:
     // vertical bonds act as axial springs, horizontal ones carry vertical

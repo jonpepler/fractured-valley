@@ -329,6 +329,47 @@ impl Kept {
 
 #[derive(Clone)]
 pub struct World {
+    /// Extra downward force on cells from bodies standing on them (WO24,
+    /// `fv-body`): µN per cell, added to the cell's own weight in the
+    /// structure check. Empty unless bodies are used, and an empty map
+    /// changes nothing (every hash as before).
+    ///
+    /// The contract:
+    /// - **Written before every [`crate::sim::Sim::step`]** by whoever steps
+    ///   bodies (`fv_body::Bodies::write_loads`), rebuilt from the bodies'
+    ///   own state; the step clears it after the structure check and the
+    ///   falling pieces, so a load lasts one tick and the caller can't make
+    ///   it outlive its tick. Not saved in a checkpoint and not hashed: it
+    ///   is derived, so a world imported from a checkpoint gets it from the
+    ///   bodies before its first step, as the original did.
+    /// - **Read on structure ticks only** (every `Sim::structure_every`):
+    ///   the load that tick, not a peak since the last check. A body on a
+    ///   plank only between two checks is not seen.
+    /// - **A load wakes its brick**: at the start of the step, a nonzero
+    ///   load, and one that ended since last tick, touches its cell's brick
+    ///   ([`crate::sleep::Sleep::touch`]); a load starting, ending or
+    ///   changing counts as a change round a settled piece
+    ///   (`Bodies::forget_changed`).
+    /// - Only cells in resident bricks, inside the box, at the fine level,
+    ///   carry a load: other keys are dropped at the start of the step (a
+    ///   key outside the box or in a brick not resident is a caller's
+    ///   mistake: `debug_assert`; one in a coarse brick of the levels is
+    ///   dropped quietly, and the levels don't refine a brick for it). A
+    ///   load on an open cell, or on ground held as bulk, does nothing.
+    /// - A load adds weight only: it never changes which cells are solved or
+    ///   in what order (BTreeMap order throughout).
+    /// - On the sparse pool each window's structure runs on its own reused
+    ///   window world: the step assigns that world's `body_loads` (the
+    ///   loads on the window's cells, in its coordinates) just before its
+    ///   `settle_full` and clears it just after, and never uses its
+    ///   `body_loads_was`, so a reused window world starts each settle with
+    ///   both maps empty.
+    pub body_loads: std::collections::BTreeMap<[usize; 3], i64>,
+    /// The loads last tick (derived: for waking the bricks of loads that ended).
+    /// Never used on the sparse pool's window worlds (their `body_loads` is
+    /// assigned per window before `settle_full` and cleared after, so both
+    /// maps are empty at the start of every settle).
+    pub(crate) body_loads_was: std::collections::BTreeMap<[usize; 3], i64>,
     pub nx: usize,
     pub ny: usize,
     pub nz: usize,
@@ -503,7 +544,7 @@ impl World {
             cells: vec![outside_air; n], next: vec![outside_air; n], tallies: vec![Tally::default(); index.len()],
             seed, tick: 0, ambient, outside_air, sleep,
             skip: vec![false; index.len()], skip_needed: vec![true; index.len()], any_skip: false, index,
-            kept: Default::default(), needed_cells: Vec::new(), gen: None,
+            kept: Default::default(), needed_cells: Vec::new(), gen: None, body_loads: Default::default(), body_loads_was: Default::default(),
         }
     }
 
@@ -517,7 +558,7 @@ impl World {
         World {
             nx: bx * B, ny: by * B, nz: bz * B, bx, by, bz, subs, cells: Vec::new(), next: Vec::new(), tallies: Vec::new(),
             seed, tick: 0, ambient, outside_air, sleep: crate::sleep::Sleep::new(0),
-            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, index, kept: Default::default(), needed_cells: Vec::new(), gen: None,
+            skip: Vec::new(), skip_needed: Vec::new(), any_skip: false, index, kept: Default::default(), needed_cells: Vec::new(), gen: None, body_loads: Default::default(), body_loads_was: Default::default(),
         }
     }
 
@@ -597,6 +638,33 @@ impl World {
         self.sleep.enabled = enabled;
         self.index = index;
         self.wake_all();
+    }
+
+    /// Start of a step: drop the body loads no cell can carry (see
+    /// [`World::body_loads`]; `coarse(cell)`: in a coarse brick of the
+    /// levels), and wake the bricks of loads that are on or ended since
+    /// last tick.
+    pub(crate) fn begin_body_loads(&mut self, coarse: Option<&dyn Fn([usize; 3]) -> bool>) {
+        if self.body_loads.is_empty() && self.body_loads_was.is_empty() { return }
+        let (nx, ny, nz) = (self.nx, self.ny, self.nz);
+        let resident = |w: &World, p: &[usize; 3]| p[0] < nx && p[1] < ny && p[2] < nz && w.try_idx(p[0], p[1], p[2]).is_some();
+        debug_assert!(self.body_loads.keys().all(|p| resident(self, p)), "a body load outside the box's resident cells");
+        let keep: std::collections::BTreeMap<[usize; 3], i64> = core::mem::take(&mut self.body_loads).into_iter()
+            .filter(|(p, f)| *f > 0 && resident(self, p) && !coarse.is_some_and(|c| c(*p))).collect();
+        self.body_loads = keep;
+        let mut wake: Vec<usize> = self.body_loads.keys().copied()
+            .chain(self.body_loads_was.keys().filter(|p| !self.body_loads.contains_key(*p)).copied())
+            .filter_map(|p| if resident(self, &p) { self.try_idx(p[0], p[1], p[2]) } else { None })
+            .map(|i| i / BRICK_CELLS).collect();
+        wake.sort_unstable();
+        wake.dedup();
+        for b in wake { self.sleep.wake(b) }
+    }
+
+    /// End of a step's structure and falling pieces: the loads are spent.
+    pub(crate) fn end_body_loads(&mut self) {
+        if self.body_loads.is_empty() && self.body_loads_was.is_empty() { return }
+        self.body_loads_was = core::mem::take(&mut self.body_loads);
     }
 
     /// The cell index of (x, y, z) if its brick is resident.
