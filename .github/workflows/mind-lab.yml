@@ -36,12 +36,17 @@ jobs:
         working-directory: spikes/mind-lab
     steps:
       - uses: actions/checkout@v4
-      - name: Rust (stable)
-        run: rustup toolchain install stable --profile minimal
+      # The determinism tests build the hashes for wasm32-wasip1 and run them under node's WASI,
+      # and fail (not skip) without them.
+      - name: Rust (stable + wasm32-wasip1)
+        run: rustup toolchain install stable --profile minimal --target wasm32-wasip1
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: spikes/mind-lab
           shared-key: mind-lab-release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Tests
         run: |
           set -euo pipefail
