@@ -64,3 +64,22 @@ fn grow_on_burnt_grass_cold_surface() {
 fn ignite_tool_overheats_a_leaf() {
     play("scene ground 8 8 8 1\nplant lo1 lo8 birch\nheat hi15 lo16 0 400 15\n");
 }
+
+fn place(case: &str) {
+    if let Err(e) = fv_soak::meta::check_placement(&fv_soak::meta::Placement::parse(case).unwrap()) { panic!("{e}") }
+}
+
+/// Engine (its own find, generalised by the metamorphic check): a 1 g
+/// wood piece present from tick 0 gets no sun (stays 15.0 °C), placed at
+/// tick 2 it is at 412 °C two ticks later. At c64448e.
+#[test]
+fn meta_tick0_piece_gets_no_sun() {
+    place("meta-place 24 1 0 12 4 5 2 60 1000");
+}
+
+/// Engine: a 100 mg stone chip placed in the afternoon sun is at
+/// ~4 300 °C one tick later (sunlight on a 10 cm face is ~10 W). At c64448e.
+#[test]
+fn meta_small_piece_overheats_in_sun() {
+    place("meta-place 16 904142 3 6 4 1 1 60 100");
+}

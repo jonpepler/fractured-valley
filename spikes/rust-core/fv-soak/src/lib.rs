@@ -15,6 +15,8 @@ use fv_core::units::Temperature;
 use fv_wasm::sandbox::Sandbox;
 use std::fmt::Write as _;
 
+pub mod meta;
+
 /// Physical bounds every cell must stay within (see the design note for
 /// sources). Temperatures in mK.
 pub mod bounds {

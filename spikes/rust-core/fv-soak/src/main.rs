@@ -11,6 +11,7 @@
 //!   fv-soak run FILE        Play one scenario file; exit 1 if it fails.
 //!   fv-soak hashes FILE     The hash after each action (native vs wasm32).
 //!   fv-soak seed-hashes A B [short]  Per-seed hash lists (ci/soak/wasm-hashes.mjs compares wasm32).
+//!   fv-soak meta FROM [TO] | 'meta-place …'  Placement metamorphic check (tick 0 vs later).
 //!   fv-soak shrink FILE     Shrink a failing scenario file; print the result.
 //!   fv-soak gen SEED [short|soak]  Print the scenario a seed makes.
 
@@ -53,6 +54,17 @@ fn main() {
         "seed-hashes" => {
             let n = |i: usize| args.get(i).and_then(|s| s.parse().ok()).expect("fv-soak seed-hashes FROM TO [short]");
             print!("{}", seed_hashes(n(2), n(3), args.get(4).map(String::as_str) == Some("short")));
+        }
+        "meta" => {
+            // fv-soak meta SEED..   or   fv-soak meta 'meta-place ...'
+            let a = args.get(2).expect("fv-soak meta FROM [TO] | 'meta-place ...'");
+            let cases: Vec<meta::Placement> = match meta::Placement::parse(a) {
+                Some(p) => vec![p],
+                None => { let f: u64 = a.parse().unwrap(); let t: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(f + 1); (f..t).map(meta::gen_placement).collect() }
+            };
+            let mut bad = 0;
+            for p in cases { match meta::check_placement(&p) { Ok(()) => println!("ok   {}", p.text()), Err(e) => { bad += 1; println!("FAIL {e}") } } }
+            if bad > 0 { std::process::exit(1) }
         }
         "hashes" => {
             // The hash after every action, one per line (no checks: for
@@ -103,6 +115,11 @@ fn soak(args: &[String], opts: Opts) {
         let sc = generate(seed, prof);
         let t = Instant::now();
         let r = if threads { run_both(&sc, &opts) } else { run(&sc, &opts) };
+        // The placement metamorphic check (tick 0 vs later) on this seed too.
+        let r = r.and_then(|o| match meta::check_placement(&meta::gen_placement(seed)) {
+            Ok(()) => Ok(o),
+            Err(e) => Err(Failure { action: usize::MAX, tick: 0, kind: if e.contains(": arm ") { "meta_arm".into() } else { "meta_place".into() }, detail: e }),
+        });
         let secs = t.elapsed().as_secs_f64();
         match r {
             Ok(o) => { writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
@@ -118,7 +135,11 @@ fn soak(args: &[String], opts: Opts) {
                 eprintln!("seed {seed}: {} {}", f.kind, f.detail.chars().take(200).collect::<String>());
                 // One repro per kind of failure per run directory; later
                 // seeds of the same kind are logged only.
-                if seen.insert(s.clone()) {
+                if f.kind.starts_with("meta") && seen.insert(s.clone()) {
+                    let dir = out.join("repros").join(format!("{}-{s}", date()));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    std::fs::write(dir.join("failure.txt"), format!("fractured-valley commit: {commit}\nseed: {seed}\n{f:#?}\n\nreplay: cargo run --release -p fv-soak -- meta '{}'\n", f.detail.split(':').next().unwrap_or(""))).unwrap();
+                } else if seen.insert(s.clone()) {
                     let (small, g) = shrink(&sc, &f, &Opts { threads: if f.kind == "thread_hash" { 0 } else { 1 }, ..opts }, shrink_runs);
                     let dir = out.join("repros").join(format!("{}-{s}", date()));
                     std::fs::create_dir_all(&dir).unwrap();
