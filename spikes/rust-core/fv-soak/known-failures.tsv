@@ -11,3 +11,4 @@ ignite_tool_overheats_a_leaf	temp_range	surface |!surface -|lit: true|front: 655
 meta_tick0_piece_gets_no_sun	meta_place	rise 0.0 K vs	engine (fv-core light)	repros/2026-12-22-meta-tick0-piece-no-sun
 meta_small_piece_overheats_in_sun	meta_arm	arm B (put at tick|broke temp_range	engine (fv-core light, small pieces)	repros/2026-12-22-meta-small-piece-overheats
 meta_small_piece_overheats_in_sun	meta_arm	arm B (put at tick|broke impossible	engine (fv-core light, small pieces)	repros/2026-12-22-meta-small-piece-overheats
+wet_wood_above_boiling_freezes_its_gas	temp_range	gas -273.	engine (flash of superheated pore water)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow

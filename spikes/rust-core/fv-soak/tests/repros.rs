@@ -83,3 +83,11 @@ fn meta_tick0_piece_gets_no_sun() {
 fn meta_small_piece_overheats_in_sun() {
     place("meta-place 16 904142 3 6 4 1 1 60 100");
 }
+
+/// Engine (flash of superheated pore water; the lead asked to keep it, as
+/// fire next to wet wood can reach it in play): one wet wood cell put in
+/// at 150 °C has its gas at −273.1 °C four ticks later. At 89badc9.
+#[test]
+fn wet_wood_above_boiling_freezes_its_gas() {
+    play("scene ground 8 8 8 1\nput lo3 lo3 -1 1x1x1 solid:5 150\nstep 4\n");
+}
