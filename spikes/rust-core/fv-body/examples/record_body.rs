@@ -43,12 +43,13 @@
 //! proud along its front edge (see `climb_setup`).
 //!
 //! **eat** (28 × 28 × 30): a person walks to a stone block (a table, 0.8 m)
-//! with two handfuls of leaves on it (the stand-in for food: fv-core has
-//! none yet; 3.3 g each, one bite), takes one (`Act::Take`), eats it
-//! (`Act::Eat`: hand to mouth, chew, swallow), then the other. What a hand
-//! holds is drawn over the picture as a lump that shrinks as it is eaten
-//! (`Figure` has no held item), several times its size so it reads.
-//! Taking is instant in fv-body (no reach is drawn).
+//! with a handful of fresh grass on it (the stand-in for food: fv-core has
+//! none yet; 5 g dry and 10 g of water, two bites), turns to it, reaches
+//! out and takes it (`Act::Take`: the hand out to the cell over ~0.6 s, a
+//! grasp, back ~0.5 s), and eats it (`Act::Eat`: hand to mouth, chew with
+//! the hand resting at the chest holding the rest, swallow, the second
+//! bite), then walks off. What the hand holds is the figure's own
+//! `Figure::held` (fv-render draws it), sized from its matter.
 //!
 //! **hug** (36 × 36 × 24): two people walk toward each other, stop, hug
 //! for 3 s (`Act::Hug`) and walk away again.
@@ -318,10 +319,10 @@ fn climb_setup(seed: u64) -> Setup {
 }
 
 const FOOD: [usize; 3] = [17, 11, 11];
-/// How full the food cell is, ‰ (a small handful of leaves: two bites).
+/// The food: a full cell of grass (5 g dry), as fresh as cut grass is
+/// (twice its dry mass of water, ‰): 15 g, two bites.
 const FOOD_SHARE: i64 = 1000;
-/// A second handful beside it.
-const FOOD2: [usize; 3] = [16, 12, 11];
+const FOOD_WATER: i64 = 2000;
 
 fn eat_world() -> World {
     let (nx, ny, nz) = (28, 28, 30);
@@ -332,7 +333,7 @@ fn eat_world() -> World {
     ground(&mut w, 4);
     // A stone table, 0.7 m high, 0.3 × 0.3 m; the piece of wood on it.
     for x in FOOD[0] - 1..=FOOD[0] + 1 { for y in FOOD[1] - 1..=FOOD[1] + 1 { for z in 4..FOOD[2] { w.set(x, y, z, stone) } } }
-    for c in [FOOD, FOOD2] { w.set(c[0], c[1], c[2], Cell::solid_of(LEAVES, FOOD_SHARE, 120, t, &subs)) }
+    w.set(FOOD[0], FOOD[1], FOOD[2], Cell::solid_of(GRASS, FOOD_SHARE, FOOD_WATER, t, &subs));
     bond_all(&mut w, natural_bonds);
     w
 }
@@ -344,16 +345,22 @@ fn eat_setup() -> Setup {
     let stop = (fx - 3.4, fy + 3.4);
     let bodies = vec![Body::new(1, Build::PERSON, 70 * KG, [um(stop.0 - 7.0), um(stop.1 + 7.0), um(4.0)], 50_000_000_000)];
     let take = |c: [usize; 3]| Step::Do(Act::Take { cell: c.map(|v| v as i64), hand: 0 });
-    let people = vec![person(1, vec![Step::Wait(12), walk_to(stop.0, stop.1, 1_100), Step::Wait(10), take(FOOD), Step::Wait(8), Step::Do(Act::Eat { hand: 0 }),
-                                     Step::Wait(10), take(FOOD2), Step::Wait(8), Step::Do(Act::Eat { hand: 0 }), Step::Wait(14), walk_to(stop.0 - 6.0, stop.1 + 6.0, 1_100)])];
+    let people = vec![person(1, vec![Step::Wait(12), walk_to(stop.0, stop.1, 1_100), Step::Wait(8), take(FOOD), Step::Wait(6), Step::Do(Act::Eat { hand: 0 }),
+                                     Step::Wait(14), walk_to(stop.0 - 6.0, stop.1 + 6.0, 1_100)])];
     let (centre, native) = ([13, 16, 13], (100, 66));
     let eating = |at: u32, bites: u32| move |bs: &Bodies| matches!(&bs.list[0].mode, Mode::Eat(e) if e.tick == at && e.bites == bites);
+    let taking = |f: fn(&fv_body::eat::Taking) -> bool| move |bs: &Bodies| matches!(&bs.list[0].mode, Mode::Take(t) if f(t));
     Setup {
-        world, bodies, people, ticks: 400, centre, native, legacy: false, sky: sky_behind_camera(),
+        world, bodies, people, ticks: 520, centre, native, legacy: false, sky: sky_behind_camera(),
         stills: vec![
-            ("took", Box::new(|bs: &Bodies| bs.list[0].hands[0].is_some() && bs.list[0].mode == Mode::Stand)),
+            ("reach", Box::new(taking(|t| t.tick + 3 == t.reach))),
+            ("grasp", Box::new(taking(|t| t.tick == t.reach + 1))),
+            ("took", Box::new(taking(|t| t.tick + 3 == t.total()))),
+            ("raise", Box::new(eating(fv_body::eat::BITE_AT - 5, 0))),
             ("bite", Box::new(eating(fv_body::eat::BITE_AT + 1, 1))),
-            ("chew", Box::new(eating(fv_body::eat::BITE_AT + 60, 1))),
+            ("chew", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Eat(e) if e.bites == 1 && e.tick > fv_body::eat::BITE_AT + 40 && fv_body::eat::jaw(e) >= 900))),
+            ("chew-open", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Eat(e) if e.bites == 1 && e.tick > fv_body::eat::BITE_AT + 60 && fv_body::eat::jaw(e) == 0))),
+            ("bite2", Box::new(eating(fv_body::eat::BITE_AT + 1, 2))),
         ],
     }
 }
@@ -460,8 +467,9 @@ fn drive_plans(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: 
     }
 }
 
-/// What each hand holds, drawn as a lump at the hand (the overlay's; the
-/// figure plan has no held-item part): its size from its mass.
+/// What each hand holds, drawn as a lump at the hand, for the interim
+/// overlay only (fv-render draws `Figure::held` itself): its size from its
+/// mass.
 fn held(bodies: &Bodies, figs: &[Figure]) -> Vec<Capsule> {
     use fv_draw::biped::{L_HAND, R_HAND};
     let mut v = Vec::new();
@@ -677,7 +685,7 @@ fn mode_name(m: &Mode) -> String {
     match m {
         Mode::Stand => "stand".into(), Mode::Walk { speed, .. } => if *speed >= walk::run_speed(Build::PERSON.leg) { "run".into() } else { "walk".into() },
         Mode::Fall { .. } => "fall".into(), Mode::Lie { ticks } => if (*ticks as f32) < pose::GET_UP { "get-up".into() } else { "lie".into() },
-        Mode::Climb(_) => "climb".into(), Mode::Eat(_) => "eat".into(), Mode::Joint(j) => format!("{:?}", j.role).to_lowercase(),
+        Mode::Climb(_) => "climb".into(), Mode::Eat(_) => "eat".into(), Mode::Take(_) => "take".into(), Mode::Joint(j) => format!("{:?}", j.role).to_lowercase(),
     }
 }
 
@@ -751,7 +759,7 @@ fn main() {
             let frac = s as f32 / a.sub as f32;
             let figs: Vec<Figure> = pose::figures(&bodies.list, Some(&sim.world), sim.world.tick, frac)
                 .into_iter().zip(&bodies.list).map(|(f, b)| smoother.apply(b, sim.world.tick, frac, f)).collect();
-            let extra = held(&bodies, &figs);
+            let extra = if a.overlay { held(&bodies, &figs) } else { Vec::new() };
             let modes: Vec<String> = bodies.list.iter().map(|b| format!("{}:{}", b.id, mode_name(&b.mode))).collect();
             let line2 = format!("t {:.2} s  {}", (tick as f32 + frac) * 0.05, modes.join(" "));
             let mut px = if let Some(base) = &base {
@@ -760,12 +768,10 @@ fn main() {
                 label(&mut px, width, height, &["fv-body record_body - figures: interim overlay (fv-render doesn't draw Living yet)", &line2]);
                 px
             } else {
-                // fv-render draws the figures; only what a hand holds is
-                // drawn over the picture (Figure has no held item).
+                // fv-render draws the figures and what their hands hold.
                 renderer.set_living(Living { tick: sim.world.tick, figures: figs, ..Default::default() });
                 let mut px = renderer.render(&view, &camera);
-                let line1 = if extra.is_empty() { format!("fv-body record_body --scene {}: figures drawn by fv-render", a.scene) } else { format!("fv-body record_body --scene {}: fv-render; held food: overlay", a.scene) };
-                if !extra.is_empty() { draw_figures(&mut px, width, height, &proj, &[], extra, &sim.world) }
+                let line1 = format!("fv-body record_body --scene {}: figures drawn by fv-render", a.scene);
                 label(&mut px, width, height, &[&line1, &line2]);
                 px
             };

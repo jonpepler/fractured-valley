@@ -114,10 +114,13 @@ pub struct Joint {
     pub speed: i64,
     /// How far the carried body is raised now, µm.
     pub rise: i64,
+    /// Where this body's soles were when the act began, µm (a carried body
+    /// is drawn rising from there, not from under its carrier).
+    pub from: [i64; 3],
 }
 
 fn joint(partner: u64, start: u64, role: Role, anchor: [i64; 3], stage: Stage) -> Joint {
-    Joint { partner, start, role, anchor, t: 0, stage, goal: None, speed: 0, rise: 0 }
+    Joint { partner, start, role, anchor, t: 0, stage, goal: None, speed: 0, rise: 0, from: [0; 3] }
 }
 
 /// Chest height above the soles, µm.
@@ -152,8 +155,8 @@ pub fn hug(list: &mut [Body], id: u64, partner: u64, tick: u64) -> Option<Outcom
         b.facing = walk::toward([b.pos[0], b.pos[1]], [a.pos[0], a.pos[1]], 1000).0;
     }
     let anchor = [(a.pos[0] + b.pos[0]) / 2, (a.pos[1] + b.pos[1]) / 2, (a.pos[2] + chest(a) + b.pos[2] + chest(b)) / 2];
-    a.mode = Mode::Joint(joint(b.id, tick, Role::Hug, anchor, Stage::Hold));
-    b.mode = Mode::Joint(joint(a.id, tick, Role::Hug, anchor, Stage::Hold));
+    a.mode = Mode::Joint(Joint { from: a.pos, ..joint(b.id, tick, Role::Hug, anchor, Stage::Hold) });
+    b.mode = Mode::Joint(Joint { from: b.pos, ..joint(a.id, tick, Role::Hug, anchor, Stage::Hold) });
     None
 }
 
@@ -175,6 +178,7 @@ pub fn carry(list: &mut [Body], id: u64, partner: u64, tick: u64) -> Option<Outc
     if a.store < need { return Some(Outcome::Refused) }
     // The carried body comes over to the carrier's shoulder (horizontal
     // moves of a still body cost nothing in these books) and to its level.
+    let from = b.pos;
     b.pos[0] = a.pos[0];
     b.pos[1] = a.pos[1];
     let dz = a.pos[2] - b.pos[2];
@@ -182,8 +186,8 @@ pub fn carry(list: &mut [Body], id: u64, partner: u64, tick: u64) -> Option<Outc
     b.feet = [None, None];
     b.facing = a.facing;
     let anchor = [a.pos[0], a.pos[1], a.pos[2] + shoulder(a)];
-    a.mode = Mode::Joint(joint(b.id, tick, Role::Carrier, anchor, Stage::Lift));
-    b.mode = Mode::Joint(joint(a.id, tick, Role::Carried, anchor, Stage::Lift));
+    a.mode = Mode::Joint(Joint { from: a.pos, ..joint(b.id, tick, Role::Carrier, anchor, Stage::Lift) });
+    b.mode = Mode::Joint(Joint { from, ..joint(a.id, tick, Role::Carried, anchor, Stage::Lift) });
     None
 }
 
@@ -356,6 +360,8 @@ fn carrier_step(a: &mut Body, b: &mut Body, mut j: Joint, w: &World, out: &mut V
             }
         }
     }
+    // Not walking: no stride to show (a person's `gait` is otherwise unused).
+    if j.goal.is_none() { a.gait = Gait::default() }
     j.anchor = [a.pos[0], a.pos[1], a.pos[2] + shoulder(a)];
     if let Mode::Joint(c) = &mut b.mode { c.anchor = j.anchor; c.stage = j.stage; c.rise = j.rise; c.t = j.t }
     a.mode = Mode::Joint(j);
@@ -408,18 +414,11 @@ fn carry_walk(a: &mut Body, b: &mut Body, j: &mut Joint, w: &World, goal: [i64; 
     a.lift(dz);
     raise(a, b, dz);
     a.burn((met - up.max(0)).max(0));
-    // Gait: as walk.rs, a stride a tenth shorter under load (prior-art §9).
-    let half = walk::stride(speed, a.build.leg) * 9 / 20;
-    a.phase += d;
-    if a.phase >= half || a.feet.iter().any(|f| f.is_none()) {
-        a.phase %= half.max(1);
-        let side = [-a.facing[1], a.facing[0]];
-        let s = if a.swing == 0 { 1 } else { -1 };
-        let at = [to[0] + a.facing[0] * half / 2000 + side[0] * s * 100, to[1] + a.facing[1] * half / 2000 + side[1] * s * 100];
-        let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
-        a.feet[a.swing] = ground::support(w, c[0], c[1], z, 2, 2).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
-        a.swing ^= 1;
-    }
+    // Gait: walk.rs's steps, a stride a tenth shorter under load
+    // (prior-art §9; `walk::biped_half`). The carrier's `gait` shows its
+    // stride while it carries, as a quadruped's does.
+    walk::biped_steps(a, w, to, z, d, walk::biped_half(a).1);
+    a.gait = walk::biped_gait(a);
     if t.stop.is_some() || arrive {
         move_both(a, b, [0; 3]);
         walk::stand_feet(a, w);

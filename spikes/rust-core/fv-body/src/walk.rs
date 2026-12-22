@@ -14,6 +14,39 @@
 //! - Energy: Minetti et al. (2002) net cost of walking per metre and kg on a
 //!   gradient, as an integer table; vertical work is the part booked against
 //!   gravity, the rest is heat. Plus basal heat every tick (`body`).
+//!
+//! ## Four feet (WO26)
+//!
+//! A quadruped (`Plan::Quadruped`) moves its centre the same way (the same
+//! trace, the same footing rules), but its feet follow a gait table
+//! (locomotion-body-plans.md §1.2, after Hildebrand):
+//! - **Phase.** [`Gait::cycle`] runs 0 … [`GAIT_P`] over one stride and is
+//!   advanced by distance: `d · GAIT_P / stride`, the stride from
+//!   Alexander's λ = 2.3·h·Fr^0.3 ([`stride_q`], extended to Fr 20).
+//! - **Feet.** Foot k's stride phase is `u = (cycle − offset[k]) mod 1`;
+//!   it is in stance while `u < β` (duty factor). At the start of its stance
+//!   a foot is planted on the support found under its hip or shoulder
+//!   projected forward by `(β/2 − u)·stride`, so it is under the joint at
+//!   mid-stance; it stays there (no sliding) until it lifts.
+//! - **Gait choice** by Froude number Fr = v²/(g·h) of the asked speed,
+//!   with hysteresis: walk → trot at `Quad::trot_fr` (horses switch at 0.35,
+//!   Griffin et al. 2004; 0.35–0.5 generally), trot → gallop at
+//!   `Quad::gallop_fr` (≈ 2.5, Alexander & Jayes 1983), each back down at 80 %.
+//!   A switch keeps the phase and moves each foot's offset toward the new
+//!   gait's by at most [`OFFSET_STEP`] a tick, the shorter way round the
+//!   circle, and β toward the new gait's by [`DUTY_STEP`]: no pop.
+//! - **β** by gait and Fr: walk 0.8 → 0.6 at the trot switch; trot 0.6 →
+//!   0.35 at the gallop switch; gallop 0.38 → 0.2 at three times it
+//!   (WO26's ranges; Humphreys et al. 2023 Table I).
+//! - **Energy.** Taylor, Heglund & Maloiy (1982, J Exp Biol 97:1–21), 62
+//!   species: Ė/M = 10.7·M^−0.316·v + 6.03·M^−0.303 (W/kg, M in kg, v in
+//!   m/s; their 0.533 and 0.300 mL O₂ s⁻¹ kg⁻¹ at 20.1 J/mL). The speed
+//!   term is the cost per metre ([`cot_mj_per_kg_m`]); the intercept less
+//!   the basal rate the body already pays (Kleiber, [`Body::basal_q`]) is
+//!   paid as a postural cost each moving tick. On a slope the per-metre
+//!   cost is scaled by Minetti's curve (walk for a walk, run for the rest),
+//!   C(i)/C(0) — a person's slope shape, for now — and is never less than
+//!   the work against gravity.
 
 use crate::body::*;
 use crate::ground;
@@ -77,6 +110,138 @@ pub fn stride(v: i64, leg: i64) -> i64 {
     div(23 * leg as i128 * p as i128, 10_000) as i64
 }
 
+/// One stride in [`Gait`] units (phases, offsets, duty factors).
+pub const GAIT_P: i64 = 1_000_000;
+/// How far each foot's offset may move toward a new gait's in a tick
+/// (2.5 % of a stride: half a stride in 20 ticks, 1 s).
+pub const OFFSET_STEP: i64 = 25_000;
+/// How far β may move in a tick.
+pub const DUTY_STEP: i64 = 20_000;
+
+/// Froude number v²/(g·leg) × 1000 at `v` µm/tick for hip height `leg` µm.
+pub fn froude_permille(v: i64, leg: i64) -> i64 {
+    div(v as i128 * v as i128 * 1000, G as i128 * leg.max(1) as i128) as i64
+}
+
+/// Fr^0.3 × 1000 for Fr × 1000 = `fr`, from 0.05 to 20, linear between
+/// table points (0.05 apart to 2, then 0.5 apart).
+fn pow03(fr: i64) -> i64 {
+    const LO: [i64; 40] = [
+        407, 501, 566, 617, 660, 697, 730, 760, 787, 812, 836, 858, 879, 899, 917, 935, 952, 969, 985, 1000,
+        1015, 1029, 1043, 1056, 1069, 1082, 1094, 1106, 1118, 1129, 1141, 1151, 1162, 1173, 1183, 1193, 1203, 1212, 1222, 1231,
+    ];
+    const HI: [i64; 37] = [
+        1231, 1316, 1390, 1456, 1516, 1570, 1621, 1668, 1712, 1753, 1793, 1830, 1866, 1900, 1933, 1965, 1995, 2025, 2053,
+        2081, 2107, 2133, 2159, 2183, 2207, 2231, 2253, 2276, 2297, 2319, 2340, 2360, 2380, 2400, 2419, 2438, 2456,
+    ];
+    let fr = fr.clamp(50, 20_000);
+    if fr < 2_000 {
+        let (i, f) = ((fr / 50) as usize, fr % 50);
+        LO[i - 1] + (LO[i] - LO[i - 1]) * f / 50
+    } else if fr < 20_000 {
+        let (i, f) = (((fr - 2_000) / 500) as usize, (fr - 2_000) % 500);
+        HI[i] + (HI[i + 1] - HI[i]) * f / 500
+    } else { HI[36] }
+}
+
+/// A quadruped's stride at speed `v` µm/tick for hip height `leg` µm, µm:
+/// Alexander's λ = 2.3·h·Fr^0.3 (Alexander 1976; locomotion-body-plans.md
+/// §1.3), over Fr 0.05 … 20 (a gallop's long strides). Bipeds use
+/// [`stride`], unchanged.
+pub fn stride_q(v: i64, leg: i64) -> i64 {
+    div(23 * leg as i128 * pow03(froude_permille(v, leg)) as i128, 10_000) as i64
+}
+
+/// The gait for Froude number `fr` (× 1000) from gait `cur`: up a level at
+/// each switch, down at 80 % of it.
+pub fn choose_gait(q: &Quad, cur: GaitKind, fr: i64) -> GaitKind {
+    let mut l = match cur { GaitKind::Walk => 0, GaitKind::Trot | GaitKind::Pace => 1, _ => 2 };
+    let up = |l: i32| match l { 0 => fr >= q.trot_fr, 1 => fr >= q.gallop_fr, _ => false };
+    let down = |l: i32| match l { 2 => fr < q.gallop_fr * 8 / 10, 1 => fr < q.trot_fr * 8 / 10, _ => false };
+    while up(l) { l += 1 }
+    while down(l) { l -= 1 }
+    match l { 0 => GaitKind::Walk, 1 => GaitKind::Trot, _ => q.gallop }
+}
+
+/// The duty factor β (in [`GAIT_P`] units) of gait `kind` at Froude `fr`.
+pub fn duty_for(q: &Quad, kind: GaitKind, fr: i64) -> i64 {
+    let (t, g) = (q.trot_fr.max(1), q.gallop_fr.max(q.trot_fr + 1));
+    let pm = match kind {
+        GaitKind::Walk => 800 - fr.clamp(0, t) * 200 / t,
+        GaitKind::Trot | GaitKind::Pace => 600 - (fr - t).clamp(0, g - t) * 250 / (g - t),
+        _ => 380 - (fr - g).clamp(0, 2 * g) * 180 / (2 * g),
+    };
+    pm * (GAIT_P / 1000)
+}
+
+/// Foot `k`'s stride phase `u` (0 … [`GAIT_P`]) and whether it is in stance.
+pub fn foot_phase(g: &Gait, k: usize) -> (i64, bool) {
+    let u = (g.cycle - g.offsets[k]).rem_euclid(GAIT_P);
+    (u, u < g.duty)
+}
+
+/// `a` moved toward `b` round the [`GAIT_P`] circle by at most `step`, the
+/// shorter way (ties go forward).
+fn toward_circ(a: i64, b: i64, step: i64) -> i64 {
+    let d = (b - a).rem_euclid(GAIT_P);
+    let d = if d > GAIT_P / 2 { d - GAIT_P } else { d };
+    (a + d.clamp(-step, step)).rem_euclid(GAIT_P)
+}
+
+/// Linear interpolation in a table of values at masses 2^(k/4 − 6) kg,
+/// k = 0 … 72 (quarter octaves, 15.6 g … 4 t), for `mass` µg; clamped at
+/// the ends. Within 0.2 % of the power laws below.
+fn by_octave(t: &[i64; 73], mass: i64) -> i64 {
+    // 2^(j/4) × 10⁶.
+    const Q: [i128; 5] = [1_000_000, 1_189_207, 1_414_214, 1_681_793, 2_000_000];
+    // Mass in units of 2⁻¹⁶ kg: 2⁻⁶ kg is 2¹⁰ units.
+    let x = mass.max(0) as i128 * 65_536 / 1_000_000_000;
+    if x < 1 << 10 { return t[0] }
+    let oct = 127 - x.leading_zeros() as i64 - 10;
+    if oct >= 18 { return t[72] }
+    let base = 1i128 << (oct + 10);
+    let j = (0..4).rev().find(|&j| x * 1_000_000 >= base * Q[j]).unwrap_or(0);
+    let (lo, hi) = (base * Q[j], base * Q[j + 1]);
+    let k = (oct * 4) as usize + j;
+    t[k] + ((t[k + 1] - t[k]) as i128 * (x * 1_000_000 - lo) / (hi - lo)) as i64
+}
+
+/// Taylor, Heglund & Maloiy (1982) incremental cost of transport,
+/// 10.7·M^−0.316 J/kg/m, in mJ/kg/m (a 25 kg deer 3.9 J/kg/m, a 6 kg fox
+/// 6.1, a 30 g mouse 32).
+pub fn cot_mj_per_kg_m(mass: i64) -> i64 {
+    const T: [i64; 73] = [
+        39823, 37701, 35692, 33790, 31990, 30285, 28671, 27144, 25697, 24328, 23032, 21804, 20642, 19542, 18501, 17515, 16582, 15698, 14862,
+        14070, 13320, 12610, 11938, 11302, 10700, 10130, 9590, 9079, 8595, 8137, 7704, 7293, 6905, 6537, 6188, 5859, 5546, 5251,
+        4971, 4706, 4455, 4218, 3993, 3780, 3579, 3388, 3208, 3037, 2875, 2722, 2577, 2439, 2309, 2186, 2070, 1960, 1855,
+        1756, 1663, 1574, 1490, 1411, 1336, 1264, 1197, 1133, 1073, 1016, 962, 910, 862, 816, 772,
+    ];
+    by_octave(&T, mass)
+}
+
+/// Taylor, Heglund & Maloiy's zero-speed intercept, 6.03·M^−0.303 W/kg
+/// (postural and resting cost while moving), mW/kg.
+pub fn intercept_mw_per_kg(mass: i64) -> i64 {
+    const T: [i64; 73] = [
+        21261, 20174, 19142, 18163, 17234, 16352, 15516, 14722, 13969, 13254, 12576, 11933, 11323, 10744, 10194, 9673, 9178, 8708, 8263,
+        7840, 7439, 7059, 6698, 6355, 6030, 5722, 5429, 5151, 4888, 4638, 4400, 4175, 3962, 3759, 3567, 3384, 3211, 3047,
+        2891, 2743, 2603, 2470, 2343, 2224, 2110, 2002, 1900, 1802, 1710, 1623, 1540, 1461, 1386, 1315, 1248, 1184, 1124,
+        1066, 1012, 960, 911, 864, 820, 778, 738, 700, 665, 631, 598, 568, 539, 511, 485,
+    ];
+    by_octave(&T, mass)
+}
+
+/// Kleiber's basal rate, 3.39·M^−0.25 W/kg, mW/kg.
+pub fn kleiber_mw_per_kg(mass: i64) -> i64 {
+    const T: [i64; 73] = [
+        9588, 9182, 8793, 8420, 8063, 7721, 7394, 7080, 6780, 6493, 6217, 5954, 5701, 5460, 5228, 5006, 4794, 4591, 4396,
+        4210, 4031, 3860, 3697, 3540, 3390, 3246, 3109, 2977, 2851, 2730, 2614, 2503, 2397, 2295, 2198, 2105, 2016, 1930,
+        1848, 1770, 1695, 1623, 1554, 1488, 1425, 1365, 1307, 1252, 1199, 1148, 1099, 1052, 1008, 965, 924, 885, 848,
+        812, 777, 744, 713, 682, 654, 626, 599, 574, 550, 526, 504, 483, 462, 443, 424,
+    ];
+    by_octave(&T, mass)
+}
+
 /// The integer direction from `a` to `b`, scaled to `len`, and the distance.
 pub fn toward(a: [i64; 2], b: [i64; 2], len: i64) -> ([i64; 2], i64) {
     let d = [b[0] - a[0], b[1] - a[1]];
@@ -89,6 +254,7 @@ pub fn toward(a: [i64; 2], b: [i64; 2], len: i64) -> ([i64; 2], i64) {
 /// A foot with no support under it (within a row of the soles) isn't
 /// planted: the other carries the weight.
 pub fn stand_feet(b: &mut Body, w: &World) {
+    if let Plan::Quadruped(q) = b.build.plan { return stand_quad(b, w, &q) }
     let c = b.feet_cell();
     let side = [-b.facing[1], b.facing[0]];
     for (k, s) in [(0usize, 1i64), (1, -1)] {
@@ -97,6 +263,28 @@ pub fn stand_feet(b: &mut Body, w: &World) {
         b.feet[k] = ground::support(w, cell[0], cell[1], c[2] - 1, 1, 1)
             .map(|z| Plant { cell: [cell[0], cell[1], z], at: [at[0], at[1], ground::top_um(z)] });
     }
+}
+
+/// A standing quadruped: each foot under its hip or shoulder, on the
+/// support there within a step of the soles' row.
+fn stand_quad(b: &mut Body, w: &World, q: &Quad) {
+    let z = b.feet_cell()[2] - 1;
+    for k in 0..4 { let p = quad_plant(b, w, q, k, 0, z, 1, 1); b.set_foot(k, p) }
+}
+
+/// Where quadruped foot `k` goes: under its hip (hind) or shoulder (fore),
+/// `ahead` µm further along the heading, on the support within a step of
+/// row `z` (`up`, `down` rows).
+#[allow(clippy::too_many_arguments)]
+fn quad_plant(b: &Body, w: &World, q: &Quad, k: usize, ahead: i64, z: i64, up: i64, down: i64) -> Option<Plant> {
+    let f = b.facing;
+    let side = [-f[1], f[0]];
+    let along = if k == LF || k == RF { q.body / 2 } else { -q.body / 2 } + ahead;
+    let across = if k == LH || k == LF { q.half_width } else { -q.half_width };
+    let at = [b.pos[0] + div(f[0] as i128 * along as i128 + side[0] as i128 * across as i128, 1000) as i64,
+              b.pos[1] + div(f[1] as i128 * along as i128 + side[1] as i128 * across as i128, 1000) as i64];
+    let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
+    ground::support(w, c[0], c[1], z, up, down).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] })
 }
 
 /// Stop: motion to heat (through the legs), feet planted, standing.
@@ -124,11 +312,24 @@ pub fn velocity(here: [i64; 2], goal: [i64; 2], speed: i64) -> ([i64; 2], [i64; 
 /// work against gravity.
 pub fn cost(b: &Body, d: i64, dz: i64, speed: i64) -> i128 {
     let grade = if d > 0 { div(dz as i128 * 1000, d as i128) as i64 } else { 0 };
+    if b.build.plan != Plan::Biped { return cost_quad(b, d, dz, grade) }
     let cost_mj = if speed >= run_speed(b.build.leg) { minetti_run(grade) } else { minetti_walk(grade) };
     // q = mJ/kg/m × kg × m: mJ·µg·µm × 1e-3·1e-9·1e-6 J / 2e-19 = ×5.
     let met = (cost_mj.max(0) as i128) * b.mass() as i128 * d as i128 * 5;
     // The legs never do more work against gravity than the cost pays for.
     met.max(potential(b.mass(), dz))
+}
+
+/// A quadruped's cost of covering `d` µm with a rise of `dz` µm (module
+/// docs): Taylor et al.'s per-metre cost scaled by Minetti's slope curve,
+/// plus the postural cost of a moving tick, at least the work against
+/// gravity.
+fn cost_quad(b: &Body, d: i64, dz: i64, grade: i64) -> i128 {
+    let m = b.mass();
+    let (c0, ci) = if b.gait.kind.walking() { (minetti_walk(0), minetti_walk(grade)) } else { (minetti_run(0), minetti_run(grade)) };
+    let met = cot_mj_per_kg_m(m) as i128 * ci.max(0) as i128 * m as i128 * d as i128 * 5 / c0.max(1) as i128;
+    let postural = per_kg_tick_q(intercept_mw_per_kg(m) - kleiber_mw_per_kg(b.frame), m);
+    (met + postural).max(potential(m, dz))
 }
 
 /// One tick of walking. Returns an outcome when the walk ends.
@@ -148,7 +349,7 @@ pub fn step(b: &mut Body, w: &World, goal: [i64; 2], speed: i64) -> Option<Outco
         Some(ground::Stop::Wall) => { stop(b, w); Some(Outcome::Blocked) }
         Some(ground::Stop::Edge) => {
             // Over the edge: it steps off and falls, moving on as it was.
-            b.feet = [None, None];
+            b.lift_feet();
             b.mode = Mode::Fall { from_z: b.pos[2] };
             None
         }
@@ -167,19 +368,128 @@ fn advance(b: &mut Body, w: &World, to: [i64; 2], z: i64, speed: i64) {
     b.pos[1] = to[1];
     b.lift(dz); // store pays the vertical work (or heat takes it going down)
     b.burn((met - up.max(0)).max(0));
-    // Gait: plant the swing foot each half stride.
-    let half = stride(speed, b.build.leg) / 2;
+    if let Plan::Quadruped(q) = b.build.plan { return gait_quad(b, w, &q, d, z, speed) }
+    biped_steps(b, w, to, z, d, stride(speed, b.build.leg) / 2)
+}
+
+/// The half stride (one step) a person's gait is using now, µm, and the
+/// speed it is set for: walk.rs's [`stride`] / 2 walking, a tenth shorter
+/// carrying a body (`joint`, prior-art §9), else for the speed it moves at.
+pub fn biped_half(b: &Body) -> (i64, i64) {
+    let v = sqrt_floor(b.vel[0] as i128 * b.vel[0] as i128 + b.vel[1] as i128 * b.vel[1] as i128) as i64;
+    match &b.mode {
+        Mode::Walk { speed, .. } => (*speed, stride(*speed, b.build.leg) / 2),
+        Mode::Joint(j) => (j.speed.max(v), stride(j.speed.max(v), b.build.leg) * 9 / 20),
+        _ => (v, stride(v, b.build.leg) / 2),
+    }
+}
+
+/// A person's gait over `d` µm to `to` (x, y), standing on support row
+/// `z`, `half` (µm) a step: the step phase advanced by distance, and at
+/// each step's end (a foot's stance start) the swing foot planted a
+/// quarter stride ahead of the pelvis, on support there (none, over an
+/// edge: that foot stays up). Walking and carrying both step this way.
+pub fn biped_steps(b: &mut Body, w: &World, to: [i64; 2], z: i64, d: i64, half: i64) {
     b.phase += d;
     if b.phase >= half || b.feet.iter().any(|f| f.is_none()) {
         b.phase %= half.max(1);
         let dir = b.facing;
         let side = [-dir[1], dir[0]];
         let s = if b.swing == 0 { 1 } else { -1 };
-        // Plant ahead of the pelvis by a quarter stride, on support there;
-        // none (over an edge): that foot stays up.
         let at = [to[0] + dir[0] * half / 2000 + side[0] * s * 100, to[1] + dir[1] * half / 2000 + side[1] * s * 100];
         let c = [at[0].div_euclid(CELL), at[1].div_euclid(CELL)];
         b.feet[b.swing] = ground::support(w, c[0], c[1], z, 2, 2).map(|fz| Plant { cell: [c[0], c[1], fz], at: [at[0], at[1], ground::top_um(fz)] });
         b.swing ^= 1;
+    }
+}
+
+/// A person's stride as a [`Gait`] (two feet: left at offset 0, right at
+/// ½; `offsets[1]`, `[3]` unused): `cycle` is the left foot's stride
+/// phase, from the step phase (the foot planted last, `feet[swing ^ 1]`,
+/// is `phase / stride` into its stance, the other half a stride on), so
+/// it wraps once a stride, as the left foot is planted; `step` the last
+/// tick's stretch of stride at the speed it moves; `duty` [`biped_duty`].
+/// [`contacts`] reads a person's feet from it.
+pub fn biped_gait(b: &Body) -> Gait {
+    let v = sqrt_floor(b.vel[0] as i128 * b.vel[0] as i128 + b.vel[1] as i128 * b.vel[1] as i128) as i64;
+    let (speed, half) = biped_half(b);
+    let cyc = 2 * half.max(1) as i128;
+    let lead = (div(b.phase as i128 * GAIT_P as i128, cyc) as i64).rem_euclid(GAIT_P);
+    // The stance foot is `lead` in; the left foot is it, or half a stride on.
+    let cycle = if b.swing ^ 1 == 0 { lead } else { (lead + GAIT_P / 2).rem_euclid(GAIT_P) };
+    Gait {
+        kind: GaitKind::Walk, cycle,
+        step: (div(v as i128 * GAIT_P as i128, cyc) as i64).min(GAIT_P),
+        offsets: [0, 0, GAIT_P / 2, GAIT_P / 2],
+        duty: biped_duty(speed, b.build.leg) * (GAIT_P / 1000),
+    }
+}
+
+/// A quadruped's stride over `d` µm at the asked `speed`, standing on
+/// support row `z` (module docs): gait chosen and blended, phase advanced,
+/// each foot whose stance starts planted.
+fn gait_quad(b: &mut Body, w: &World, q: &Quad, d: i64, z: i64, speed: i64) {
+    let was: [bool; 4] = std::array::from_fn(|k| foot_phase(&b.gait, k).1);
+    let fr = froude_permille(speed, b.build.leg);
+    let stride = stride_q(speed, b.build.leg).max(1);
+    let g = &mut b.gait;
+    g.kind = choose_gait(q, g.kind, fr);
+    let target = g.kind.offsets();
+    for k in 0..4 { g.offsets[k] = toward_circ(g.offsets[k], target[k] * (GAIT_P / 1000), OFFSET_STEP) }
+    g.duty += (duty_for(q, g.kind, fr) - g.duty).clamp(-DUTY_STEP, DUTY_STEP);
+    let adv = div(d as i128 * GAIT_P as i128, stride as i128) as i64;
+    g.step = adv.min(GAIT_P);
+    g.cycle = (g.cycle + adv).rem_euclid(GAIT_P);
+    let duty = g.duty;
+    for (k, was) in was.into_iter().enumerate() {
+        let (u, now) = foot_phase(&b.gait, k);
+        if now && (!was || b.foot(k).is_none()) {
+            let ahead = div((duty / 2 - u) as i128 * stride as i128, GAIT_P as i128) as i64;
+            let p = quad_plant(b, w, q, k, ahead, z, b.build.step_up, b.build.step_down);
+            b.set_foot(k, p);
+        }
+    }
+}
+
+/// Where each foot is in its stride, for the loads (`crate::loads`) and
+/// the pose: feet in gait order ([`LH`], [`LF`], [`RH`], [`RF`]; a biped's
+/// left foot is 0 and right 2, 1 and 3 empty), each with its plant, stride
+/// phase `u` and weight share ‰, and the body's duty factor and last
+/// tick's stretch of stride, in [`GAIT_P`] units.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Contacts { pub plants: [Option<Plant>; 4], pub u: [i64; 4], pub share: [i64; 4], pub duty: i64, pub step: i64 }
+
+/// A person's duty factor at speed `v` µm/tick (‰): walking 0.70 slow →
+/// 0.55 at the run switch (Alexander 1989), running 0.40 → 0.25 by Fr 3
+/// (≈0.41 habitual runners; Alexander's 0.25 at 6 m/s): prior-art.md §6.
+pub fn biped_duty(v: i64, leg: i64) -> i64 {
+    let fr = froude_permille(v, leg);
+    if v >= run_speed(leg) { 400 - (fr - 500).clamp(0, 2_500) * 150 / 2_500 } else { 700 - fr.clamp(0, 500) * 150 / 500 }
+}
+
+/// Each foot's stride (see [`Contacts`]). A biped's comes from its step
+/// phase through [`biped_gait`].
+pub fn contacts(b: &Body) -> Contacts {
+    match b.build.plan {
+        Plan::Quadruped(q) => {
+            let g = &b.gait;
+            let fore = q.fore_share.clamp(0, 500);
+            let hind = 500 - fore;
+            Contacts {
+                plants: [b.foot(LH), b.foot(LF), b.foot(RH), b.foot(RF)],
+                u: std::array::from_fn(|k| foot_phase(g, k).0),
+                share: [hind, fore, hind, fore],
+                duty: g.duty, step: g.step,
+            }
+        }
+        Plan::Biped => {
+            let g = biped_gait(b);
+            Contacts {
+                plants: [b.feet[0], None, b.feet[1], None],
+                u: std::array::from_fn(|k| foot_phase(&g, k).0),
+                share: [500, 0, 500, 0],
+                duty: g.duty, step: g.step,
+            }
+        }
     }
 }

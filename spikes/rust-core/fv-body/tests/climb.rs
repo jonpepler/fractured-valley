@@ -61,7 +61,7 @@ fn check(sim: &Sim, bodies: &Bodies, tick: u64) {
     }
 }
 
-struct Run { outcomes: Vec<(u64, Outcome)>, ticks: u64, store_used: i128, rise: i64, mass: i64, final_z: i64 }
+struct Run { outcomes: Vec<(u64, Outcome)>, moves: u32, ticks: u64, store_used: i128, rise: i64, mass: i64, final_z: i64 }
 
 /// A person 25 cm from the wall climbs toward its top.
 fn climb(w: World, max_ticks: u64) -> Run {
@@ -77,11 +77,14 @@ fn climb(w: World, max_ticks: u64) -> Run {
     let mut outcomes = Vec::new();
     if let Some(o) = bodies.act(1, Act::ClimbTo { goal }, &mut sim) { outcomes.push((0, o)) }
     let mut ticks = 0;
+    let mut moves = 0;
     for tick in 1..max_ticks {
         sim.step();
         for (_, o) in bodies.step(&mut sim) { outcomes.push((tick, o)) }
         check(&sim, &bodies, tick);
         ticks = tick;
+        // A move begun: its first tick done.
+        if matches!(&bodies.list[0].mode, Mode::Climb(c) if matches!(c.phase, climb::Phase::Move { t: 1, .. })) { moves += 1 }
         let b = &bodies.list[0];
         // Done: on top, refused, or down and up again after a fall; or it
         // says it can't go on (it would hang there until its grip fails).
@@ -91,7 +94,7 @@ fn climb(w: World, max_ticks: u64) -> Run {
     let b = &bodies.list[0];
     // Net of basal metabolism (80 W, paid every tick by the store).
     let used = store0 - b.store - BASAL_Q * ticks as i128;
-    Run { outcomes, ticks, store_used: used, rise: b.pos[2] - z0, mass: b.mass(), final_z: b.pos[2] }
+    Run { outcomes, moves, ticks, store_used: used, rise: b.pos[2] - z0, mass: b.mass(), final_z: b.pos[2] }
 }
 
 #[test]
@@ -108,7 +111,7 @@ fn a_person_climbs_a_rough_stone_wall_with_ledges_and_tops_out() {
 /// the ground, never leaving it.
 #[test]
 fn a_sheer_iron_wall_is_refused() {
-    let r = climb(scene(IRON, 0, 0, 7), 600);
+    let r = climb(scene(IRON, 0, 0, 7), 2000);
     eprintln!("{:?} in {} ticks", r.outcomes, r.ticks);
     assert_eq!(r.outcomes.iter().map(|o| o.1.clone()).collect::<Vec<_>>(), vec![Outcome::Refused], "{:?}", r.outcomes);
     assert_eq!(r.final_z, 4 * CELL);
@@ -205,33 +208,208 @@ fn a_stuck_climber_says_blocked_again_and_again() {
     assert!(blocked.windows(2).all(|p| p[1] - p[0] >= climb::BLOCKED_EVERY as u64), "{blocked:?}");
 }
 
-/// Stone walls with ledges, dry and then soaked (every pore full): the
-/// wet ledges and polished faces lose their friction (R9 Q1: granite
-/// −0.2 for a hand, smooth rock 0.55 → 0.25 hand, 0.15 foot), so the
-/// hands need more load to pull in and the feet slide. Dry, every wall
-/// goes; soaked, most don't.
+/// Stone walls with ledges, dry and then soaked (every pore full), eight
+/// seeds: the wet ledges and polished faces lose their friction (R9 Q1:
+/// granite −0.2 for a hand, smooth rock 0.55 → 0.25 hand, 0.15 foot), so
+/// the hands need more load to pull in and the feet slide, and each move
+/// is placed and tested with more care (`climb::durations_of`). Dry, every
+/// wall goes; soaked, not every one does, and each that does takes at
+/// least a quarter longer than it did dry.
+///
+/// The climber plans with the friction it believes (`climb::mu_planned`:
+/// for a hold not yet felt, a share of the water film drawn per person and
+/// per judgement around half — people misjudge slippery footing as
+/// grippier than it is; a hold felt through a move, the true one), the
+/// world checks the real one, so on a soaked wall a stance resting on a
+/// hold just placed can slip when tried. Dry, belief and world agree.
+/// Slips (caught or not) per move begun, over the eight seeds: dry 0 in
+/// 109, soaked 6 in 90 (0.067 a move, on 6 of 8 walls). The soaked rate
+/// must beat the dry one by at least 0.04 a move (one slip in 25 moves:
+/// over ~90 soaked moves that is about four slips more than dry), with at
+/// least four soaked slips, so one or two unlucky slips can't pass it.
 #[test]
 fn a_wet_wall_fails_where_the_dry_one_holds() {
     let (mut dry_up, mut wet_up) = (0, 0);
-    for seed in 1..=4u64 {
-        let dry = climb(scene(STONE, 2, 6, seed), 800);
-        let wet = climb(soak(scene(STONE, 2, 6, seed)), 800);
+    // Moves and slips (caught or not), dry and soaked, over the seeds.
+    let slips = |r: &Run| r.outcomes.iter().filter(|(_, o)| matches!(o, Outcome::Slipped { .. })).count() as u32;
+    let (mut dm, mut ds, mut wm, mut ws) = (0u32, 0u32, 0u32, 0u32);
+    for seed in 1..=8u64 {
+        let dry = climb(scene(STONE, 2, 6, seed), 1500);
+        let wet = climb(soak(scene(STONE, 2, 6, seed)), 1500);
         eprintln!("seed {seed}\n  dry: {:?}\n  wet: {:?}", dry.outcomes, wet.outcomes);
-        dry_up += dry.outcomes.iter().any(|(_, o)| *o == Outcome::Climbed) as u32;
-        wet_up += wet.outcomes.iter().any(|(_, o)| *o == Outcome::Climbed) as u32;
+        let rate = |r: &Run| slips(r) as f64 / r.moves.max(1) as f64;
+        eprintln!("  dry: {} moves, {} slips, {:.3} a move; soaked: {} moves, {} slips, {:.3} a move", dry.moves, slips(&dry), rate(&dry), wet.moves, slips(&wet), rate(&wet));
+        (dm, ds, wm, ws) = (dm + dry.moves, ds + slips(&dry), wm + wet.moves, ws + slips(&wet));
+        let up = |r: &Run| r.outcomes.iter().find(|(_, o)| *o == Outcome::Climbed).map(|o| o.0);
+        dry_up += up(&dry).is_some() as u32;
+        wet_up += up(&wet).is_some() as u32;
+        if let (Some(d), Some(w)) = (up(&dry), up(&wet)) { assert!(4 * w >= 5 * d, "seed {seed}: wet {w} ticks vs dry {d}") }
     }
-    assert_eq!(dry_up, 4, "every dry wall goes");
-    assert!(wet_up <= 1, "{wet_up} of 4 soaked walls went");
+    eprintln!("all seeds: dry {ds} slips in {dm} moves ({:.3}), soaked {ws} in {wm} ({:.3})", ds as f64 / dm as f64, ws as f64 / wm as f64);
+    assert_eq!(dry_up, 8, "every dry wall goes");
+    assert!(wet_up < 8, "{wet_up} of 8 soaked walls went");
+    let (dry_rate, wet_rate) = (ds as f64 / dm.max(1) as f64, ws as f64 / wm.max(1) as f64);
+    assert!(ws >= 4 && wet_rate >= dry_rate + 0.04, "slips a move: dry {dry_rate:.3}, soaked {wet_rate:.3}");
 }
 
-/// R9 Q4: net cost ΔPE ÷ 0.245 plus 5.98 W/kg on the wall; at the measured
-/// 0.11–0.19 m/s that is 40–95 J per kg per vertical metre.
+/// How fast a person climbs (Kozma & Pontzer 2021: experienced climbers at
+/// self-selected speed, 0.16 ± 0.03 m/s on an easy 5.6 gym route, 0.11 ±
+/// 0.03 on a 5.10; R9's 0.11–0.19). A move's look, shift and reach come
+/// from the move (`climb::durations_of`), so an easy stone wall with
+/// ledges every 60 cm goes at 0.11–0.19 m/s, and the same wall soaked —
+/// or a wall of small edges — goes slower.
+#[test]
+fn climbing_speed_is_a_measured_climbers() {
+    let r = climb(scene(STONE, 2, 6, 7), 3000);
+    let speed = r.rise as f64 / 1e6 / (r.ticks as f64 * 0.05);
+    eprintln!("{speed:.3} m/s over {:.2} m in {} ticks", r.rise as f64 / 1e6, r.ticks);
+    assert_eq!(r.rise, 3_000_000);
+    assert!((0.11..=0.19).contains(&speed), "{speed} m/s");
+}
+
+/// Each part of a move against its hold, its water and the hands' fatigue:
+/// a smaller hold, a wet one or a tired climber takes longer; a longer
+/// reach takes longer.
+#[test]
+fn a_moves_length_follows_the_hold_the_water_and_fatigue() {
+    use climb::{durations_of, Hold};
+    let h = |desc: u8, face: u8| Hold { cell: [0; 3], face, at: [0; 3], desc };
+    let jug = h(7 | (1 << 3) | (1 << 5), 4);
+    let edge_30 = h(5 | (0 << 3) | (1 << 5), 0);
+    let edge_8 = h(2 | (0 << 3) | (1 << 5), 0);
+    let total = |d: [u32; 3]| d.iter().sum::<u32>();
+    let d = |to: &Hold, travel: i64, film: i64, mf: i64| durations_of(to, false, travel, 100_000, 300_000, film, mf, 0);
+    let one = 1i64 << 30;
+    eprintln!("jug {:?} 30 mm {:?} 8 mm {:?} 8 mm wet {:?} 8 mm tired {:?}", d(&jug, 500_000, 0, 0), d(&edge_30, 500_000, 0, 0), d(&edge_8, 500_000, 0, 0), d(&edge_8, 500_000, 255, 0), d(&edge_8, 500_000, 0, one / 2));
+    assert!(total(d(&jug, 500_000, 0, 0)) < total(d(&edge_30, 500_000, 0, 0)));
+    assert!(total(d(&edge_30, 500_000, 0, 0)) < total(d(&edge_8, 500_000, 0, 0)));
+    assert!(total(d(&edge_8, 500_000, 0, 0)) < total(d(&edge_8, 500_000, 255, 0)));
+    assert!(total(d(&edge_8, 500_000, 0, 0)) < total(d(&edge_8, 500_000, 0, one / 2)));
+    assert!(total(d(&edge_8, 200_000, 0, 0)) < total(d(&edge_8, 700_000, 0, 0)));
+    // The look is the hold's test; the reach is at least the rise at 0.3 m/s.
+    assert!(d(&jug, 500_000, 0, 0)[0] < d(&edge_8, 500_000, 0, 0)[0]);
+    assert!(d(&jug, 0, 0, 0)[2] >= 20);
+}
+
+/// Kozma & Pontzer 2021: net power on the wall is 40.1·v + 5.98 W/kg, so
+/// the net cost per vertical metre at mean vertical speed v is
+/// 40.1 + 5.98 / v J/kg. Over their measured self-selected speeds,
+/// 0.11–0.19 m/s, that is 71.6–94.5 J/kg/m: the band, rounded out to
+/// 71–95. And at this climb's own speed the cost is the formula's within
+/// 5 % (the lift is ΔPE ÷ 0.245 = 40.0 J/kg/m, not 40.1; the run also
+/// counts the ticks on the ground before the first move and the mantle).
 #[test]
 fn climbing_costs_per_metre_within_r9s_range() {
     let r = climb(scene(STONE, 2, 6, 7), 3000);
     let j_per_kg_m = fv_body::units::joules(r.store_used) / (r.mass as f64 / KG as f64) / (r.rise as f64 / 1e6);
     let speed = r.rise as f64 / 1e6 / (r.ticks as f64 * 0.05);
-    eprintln!("{j_per_kg_m:.1} J/kg/m over {:.2} m at {speed:.3} m/s", r.rise as f64 / 1e6);
+    let kp = 40.1 + 5.98 / speed;
+    eprintln!("{j_per_kg_m:.1} J/kg/m over {:.2} m at {speed:.3} m/s (Kozma & Pontzer: {kp:.1})", r.rise as f64 / 1e6);
     assert_eq!(r.rise, 3_000_000);
-    assert!((40.0..=95.0).contains(&j_per_kg_m), "{j_per_kg_m} J/kg/m");
+    assert!((71.0..=95.0).contains(&j_per_kg_m), "{j_per_kg_m} J/kg/m");
+    assert!((j_per_kg_m - kp).abs() <= 0.05 * kp, "{j_per_kg_m} J/kg/m vs {kp}");
+}
+
+/// The solid matter in the box: every grid cell and every falling or
+/// sleeping piece's cells, µg.
+fn solid_in_box(sim: &Sim) -> i128 {
+    let grid: i128 = sim.world.cells.iter().map(|c| c.solid_mass().0 as i128).sum();
+    let pieces: i128 = sim.bodies.cells().map(|(_, _, c)| c.solid_mass().0 as i128).sum();
+    grid + pieces
+}
+
+/// A sheer soil bank: a side hold on soil shears out at c_u × area
+/// (R9 Q3: tens of newtons), far under a hand's load. Each time one
+/// crumbles its clod really breaks off: the wall loses that matter, the
+/// clod falls (fv-core takes the loose cell as a piece), the solid matter
+/// in the box is the same every tick, and the books stay exact.
+#[test]
+fn a_soil_walls_holds_break_off_and_fall() {
+    let mut sim = Sim::new(scene(SOIL, 200, 0, 3), Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * CELL - 250_000, 3 * CELL, 4 * CELL], 50_000_000_000));
+    sim.step();
+    bodies.step(&mut sim);
+    let goal = [(WALL as i64 + 2) * CELL + 50_000, 3 * CELL, TOP as i64 * CELL];
+    bodies.act(1, Act::ClimbTo { goal }, &mut sim);
+    let wall = |sim: &Sim| -> i128 {
+        let w = &sim.world;
+        let mut m = 0i128;
+        for z in 4..TOP { for y in 0..w.ny { for x in WALL..w.nx { m += w.get(x, y, z).solid_mass().0 as i128 } } }
+        m
+    };
+    let (box0, wall0) = (solid_in_box(&sim), wall(&sim));
+    let mut outcomes = Vec::new();
+    let mut lost_at = None;
+    let mut pieces = 0;
+    for tick in 1..1500u64 {
+        sim.step();
+        for (_, o) in bodies.step(&mut sim) { outcomes.push((tick, o)) }
+        check(&sim, &bodies, tick);
+        assert_eq!(solid_in_box(&sim), box0, "solid matter in the box at tick {tick}");
+        if lost_at.is_none() && wall(&sim) < wall0 { lost_at = Some(tick) }
+        pieces = pieces.max(sim.bodies.pieces.len());
+        if lost_at.is_some_and(|t| tick > t + 200) { break }
+    }
+    eprintln!("{outcomes:?}\nwall lost {} µg first at {lost_at:?}; up to {pieces} pieces", wall0 - wall(&sim));
+    let t = lost_at.expect("a hold broke off");
+    assert!(outcomes.iter().any(|(k, o)| *k == t && matches!(o, Outcome::Slipped { .. })), "the climber's hold failed as it broke");
+    assert!(pieces >= 1, "the clod fell as a piece");
+}
+
+/// How much of a wet hold's film a climber takes in (`climb::film_seen_q8`)
+/// is drawn per person and per judgement: always within 5–95 %, centred
+/// near half over many people, and spread — some people read wet rock
+/// well (over 70 %), others badly (under 30 %). The same judgement drawn
+/// twice is the same; another tick's differs for some hold.
+#[test]
+fn people_misjudge_wet_holds_each_their_own_way() {
+    let w = World::new(4, 4, 4, 11, celsius(15));
+    let h = climb::Hold { cell: [1, 1, 1], face: 1, at: [0; 3], desc: 0 };
+    let v: Vec<i64> = (0..200u64).map(|id| climb::film_seen_q8(&w, id, &h)).collect();
+    let mean = v.iter().sum::<i64>() / v.len() as i64;
+    let (lo, hi) = (v.iter().filter(|&&k| k < 77).count(), v.iter().filter(|&&k| k > 179).count());
+    eprintln!("mean {mean}/256, {lo} under 30 %, {hi} over 70 %, min {} max {}", v.iter().min().unwrap(), v.iter().max().unwrap());
+    assert!(v.iter().all(|&k| (13..=243).contains(&k)));
+    assert!((112..=144).contains(&mean), "{mean}");
+    assert!(lo >= 5 && hi >= 5, "{lo} {hi}");
+    assert_eq!(climb::film_seen_q8(&w, 3, &h), climb::film_seen_q8(&w, 3, &h));
+    let mut w2 = World::new(4, 4, 4, 11, celsius(15));
+    w2.tick = 1;
+    assert!((0..20u64).any(|id| climb::film_seen_q8(&w, id, &h) != climb::film_seen_q8(&w2, id, &h)));
+}
+
+/// Touch corrects the judgement (Joh et al. 2007, Experiment 5): on a
+/// soaked wall, a hold that has borne a limb through a move (felt) and
+/// was then left is planned with the true friction (`climb::mu_planned` = `mu_q6`), while a wet hold not yet
+/// touched is planned with the friction the climber sees (`mu_seen`),
+/// which is more than the true one. The felt holds are a ring of
+/// `climb::FELT`.
+#[test]
+fn a_touched_hold_is_planned_with_its_true_friction() {
+    let mut checked = 0;
+    let (out, _) = on_wall(soak(scene(STONE, 2, 6, 3)), 900, |_, sim, bodies, _| {
+        let b = &bodies.list[0];
+        let Mode::Climb(c) = &b.mode else { return };
+        let w = &sim.world;
+        assert!(c.felt.len() <= climb::FELT);
+        for &(cell, face) in &c.felt {
+            if c.limbs.iter().flatten().any(|l| (l.cell, l.face) == (cell, face)) { continue }
+            // A hold left behind: true friction, and the eye alone would have got it wrong.
+            let h = climb::Hold { cell, face, at: [0; 3], desc: climb::descriptor(w, cell, face) };
+            if climb::film(w, cell, face) == 0 { continue }
+            assert_eq!(climb::mu_planned(w, b.id, c, &h, false), climb::mu_q6(w, &h, false));
+            assert!(climb::mu_seen(w, b.id, &h, false) > climb::mu_q6(w, &h, false));
+            checked += 1;
+        }
+        // A wet face nobody has touched, beside the wall's foot: seen, not true.
+        let cell = [WALL as i64, 0, 5];
+        if !c.felt.contains(&(cell, 1)) {
+            let h = climb::Hold { cell, face: 1, at: [0; 3], desc: climb::descriptor(w, cell, 1) };
+            assert_eq!(climb::mu_planned(w, b.id, c, &h, false), climb::mu_seen(w, b.id, &h, false));
+            assert!(climb::mu_planned(w, b.id, c, &h, false) > climb::mu_q6(w, &h, false));
+        }
+    });
+    eprintln!("{checked} checks of left holds; {out:?}");
+    assert!(checked > 0, "the climber left a hold it had been on");
 }

@@ -17,6 +17,32 @@
 //! body's books hold no potential energy of what it holds, so the lift's
 //! work is not stored).
 //!
+//! A take is not instant ([`Taking`], `Mode::Take`): the body turns to the
+//! cell (its feet replanted across the new heading), the hand travels out
+//! to the cell's near face over [`reach_ticks`], closes on the matter for
+//! [`GRASP`] ticks, and comes back over the return ticks. The matter moves
+//! into the hand **at contact** (the first tick of the grasp, booked as
+//! above, the lift paid then); the outcome comes **at the return**, when
+//! the hand is home and the body stands again: `Took { mass }`, or
+//! `Refused` if by contact there was nothing left to take (or the store
+//! could no longer pay for the lift). Everything that can be judged at the
+//! start (standing still, a free hand, in reach, matter there, a store that
+//! can pay for the lift) is judged then and refused at once. A `Stand` or
+//! `WalkTo` cuts a take short (`Interrupted`, and `Took` if the hand
+//! already holds the matter); so does the ground going (it falls, the
+//! matter in hand).
+//!
+//! Timing (Fitts 1954, in MacKenzie's 1992 Shannon form): the reach takes
+//! `a + b·log₂(D/W + 1)` with D the hand's travel from where it hangs to
+//! the cell's near face, W the cell (10 cm), a = 0.25 s and b = 0.15 s a
+//! bit ([`FITTS_A_MS`], [`FITTS_B_MS`]; ESTIMATE, in the range fitted to
+//! reach-to-grasp movements, whose times run ~0.5–1 s: Jeannerod 1984,
+//! Marteniuk et al. 1987); a target below the hips adds a stoop, up to
+//! [`STOOP_MS`] at the ground (DESIGN), out and back. The return is
+//! [`BACK_MS`] plus the stoop's rise. Clamped to 0.5–0.9 s out. A table
+//! 0.45 m ahead at 0.8 m: 0.6 s out, 0.2 s grasp, 0.5 s back; a cell at the
+//! feet: 0.9 s out, 0.7 s back.
+//!
 //! ## Eat
 //!
 //! Each bite is a cycle: the hand reaches to the mouth ([`REACH`] ticks,
@@ -71,6 +97,100 @@ pub const SHOULDER_HIGH: i64 = 1_400_000;
 pub const SHOULDER_LOW: i64 = 600_000;
 /// Where a hand holds a piece, above the soles, µm.
 pub const HAND_Z: i64 = 800_000;
+/// Fitts's law for the reach (module docs): ms, and ms per bit.
+pub const FITTS_A_MS: i64 = 250;
+pub const FITTS_B_MS: i64 = 150;
+/// The extra a stoop to the ground adds, ms (out, and again back up),
+/// scaled by how far below [`STOOP_FROM`] above the soles the target is.
+pub const STOOP_MS: i64 = 250;
+pub const STOOP_FROM: i64 = 700_000;
+/// The hand's return, ms, before any stoop.
+pub const BACK_MS: i64 = 500;
+/// The reach's bounds, ticks (0.5–0.9 s).
+pub const REACH_MIN: u32 = 10;
+pub const REACH_MAX: u32 = 18;
+/// Ticks the hand closes on the matter at the cell (0.2 s).
+pub const GRASP: u32 = 4;
+/// Ticks the body takes to turn to the cell (drawn only: the sim's facing
+/// changes at the start).
+pub const TURN: u32 = 6;
+
+/// A take in progress (module docs, "Take").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taking {
+    /// The cell reached for, and the hand reaching.
+    pub cell: [i64; 3],
+    pub hand: usize,
+    /// Ticks since the take began: contact at `reach`, home at [`Taking::total`].
+    pub tick: u32,
+    /// Ticks out to the cell, and back.
+    pub reach: u32,
+    pub back: u32,
+    /// The facing before the body turned to the cell (for drawing the turn).
+    pub from: [i64; 2],
+    /// µg taken at contact (0 before it, or if there was nothing to take).
+    pub took: i64,
+}
+
+impl Taking {
+    /// Ticks the whole take lasts: out, grasp, back.
+    pub fn total(&self) -> u32 { self.reach + GRASP + self.back }
+    /// How far the hand is out toward the cell, 0..=1000: a minimum-jerk
+    /// curve out, held through the grasp, the same back.
+    pub fn out(&self) -> u16 {
+        let t = self.tick;
+        let v = if t <= self.reach { min_jerk_permille(t, self.reach) }
+            else if t <= self.reach + GRASP { 1000 }
+            else { 1000 - min_jerk_permille(t - self.reach - GRASP, self.back) };
+        v.clamp(0, 1000) as u16
+    }
+}
+
+/// 10τ³ − 15τ⁴ + 6τ⁵ (Flash & Hogan 1985) at τ = t/n, in ‰.
+pub fn min_jerk_permille(t: u32, n: u32) -> i64 {
+    let tau = (t.min(n.max(1)) as i64) * 1000 / n.max(1) as i64;
+    (10 * tau.pow(3) * 1_000_000 - 15 * tau.pow(4) * 1000 + 6 * tau.pow(5)) / 1_000_000_000_000
+}
+
+/// log₂(x/y) ‰ for x ≥ y > 0, by repeated squaring (integer, exact to the ‰).
+pub fn log2_permille(x: i64, y: i64) -> i64 {
+    if y <= 0 || x <= y { return 0 }
+    let mut n = 0i64;
+    let (x, mut y) = (x as i128, y as i128);
+    while x >= 2 * y { y *= 2; n += 1 }
+    // x/y in [1, 2), as a 2^30 fixed point; ten fractional bits.
+    let one: i128 = 1 << 30;
+    let mut f = x * one / y;
+    let mut frac = 0i64;
+    for k in (0..10).rev() {
+        f = f * f / one;
+        if f >= 2 * one { f /= 2; frac |= 1 << k }
+    }
+    n * 1000 + frac * 1000 / 1024
+}
+
+/// Where the hand hangs before a reach, µm: under the shoulders, at
+/// [`HAND_Z`] above the soles.
+fn hand_home(b: &Body) -> [i64; 3] { [b.pos[0], b.pos[1], b.pos[2] + HAND_Z] }
+
+/// The point of cell `c` nearest the hanging hand, µm: where the hand
+/// meets it (its near face).
+pub fn near_point(b: &Body, c: [i64; 3]) -> [i64; 3] {
+    let h = hand_home(b);
+    [0, 1, 2].map(|k| h[k].clamp(c[k] * CELL, c[k] * CELL + CELL))
+}
+
+/// The reach out and back, ticks (module docs: Fitts, plus a stoop).
+pub fn reach_ticks(b: &Body, c: [i64; 3]) -> (u32, u32) {
+    let (h, p) = (hand_home(b), near_point(b, c));
+    let d = [0, 1, 2].map(|k| (p[k] - h[k]) as i128);
+    let dist = isqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) as i64;
+    let fitts = FITTS_A_MS + FITTS_B_MS * log2_permille(dist + CELL, CELL) / 1000;
+    let low = (STOOP_FROM - (p[2] - b.pos[2])).clamp(0, STOOP_FROM);
+    let stoop = STOOP_MS * low / STOOP_FROM;
+    let out = ((fitts + stoop + 25) / 50) as u32;
+    (out.clamp(REACH_MIN, REACH_MAX), ((BACK_MS + stoop + 25) / 50) as u32)
+}
 
 /// An eat in progress.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,47 +278,94 @@ pub fn reach2(b: &Body, c: [i64; 3]) -> i128 {
     dx * dx + dy * dy + dz * dz
 }
 
-/// Take matter from cell `c` into `hand` (module docs): `Took` or `Refused`.
-pub fn take(b: &mut Body, c: [i64; 3], hand: usize, sim: &mut Sim) -> Outcome {
-    if b.mode != Mode::Stand || b.vel != [0; 3] || hand > 1 || b.hands[hand].is_some() { return Outcome::Refused }
-    let w = &mut sim.world;
-    if c.iter().any(|&v| v < 0) || c[0] >= w.nx as i64 || c[1] >= w.ny as i64 || c[2] >= w.nz as i64 { return Outcome::Refused }
-    if reach2(b, c) > b.build.arm as i128 * b.build.arm as i128 { return Outcome::Refused }
+/// What a hand would take from cell `c` now, and the lift's cost (q), or
+/// `None` if there's nothing it can take there.
+struct Piece { parts: [i64; 3], water: i64, skin: i64, core: i64, nuclear: i64, chem: i64, mass: i64, lift: i128 }
+
+fn piece(b: &Body, c: [i64; 3], sim: &Sim) -> Option<Piece> {
+    let w = &sim.world;
+    if c.iter().any(|&v| v < 0) || c[0] >= w.nx as i64 || c[1] >= w.ny as i64 || c[2] >= w.nz as i64 { return None }
     let (x, y, z) = (c[0] as usize, c[1] as usize, c[2] as usize);
     // Only a resident cell can be changed (a sparse pool's other bricks
     // hold their kept solids, read-only).
-    if w.try_idx(x, y, z).is_none() { return Outcome::Refused }
-    let cell = *w.get(x, y, z);
+    w.try_idx(x, y, z)?;
+    let cell = w.get(x, y, z);
     let solid = cell.solid_mass().0;
-    if solid <= 0 { return Outcome::Refused }
+    if solid <= 0 { return None }
     let all = solid + cell.water.0;
     // Share num/den of everything: all of it, or a hand's load.
     let (num, den) = (all.min(HAND_LOAD) as i128, all as i128);
     let share = |v: i64| (v as i128 * num / den) as i64;
     let parts = cell.solid.map(|m| share(m.0));
     let water = share(cell.water.0);
-    let (skin, core, nuclear) = (share(cell.skin.0), share(cell.solid_energy.0), share(cell.nuclear.0));
     let chem = chemical(&w.subs[cell.substance as usize], parts);
     let mass = parts.iter().sum::<i64>() + water;
-    if mass <= 0 { return Outcome::Refused }
-    let uj = skin + core + nuclear + chem;
-    // Lifting it to the hand: muscle work at 25 % efficiency, to heat. The
-    // store must pay for it, or the hand can't lift it.
+    if mass <= 0 { return None }
+    // Lifting it to the hand: muscle work at 25 % efficiency, to heat.
     let lift = potential(mass, b.pos[2] + HAND_Z - (c[2] * CELL + CELL / 2));
-    if lift > 0 && b.store < 4 * lift { return Outcome::Refused }
-    let cm = w.get_mut(x, y, z);
-    for k in 0..3 { cm.solid[k].0 -= parts[k] }
-    cm.water.0 -= water;
-    cm.skin.0 -= skin;
-    cm.solid_energy.0 -= core;
-    cm.nuclear.0 -= nuclear;
+    Some(Piece { parts, water, skin: share(cell.skin.0), core: share(cell.solid_energy.0), nuclear: share(cell.nuclear.0), chem, mass, lift })
+}
+
+/// Start taking matter from cell `c` into `hand` (module docs): `Refused`
+/// at once, or `None` and the body reaches (`Mode::Take`); the outcome
+/// comes from [`take_step`].
+pub fn take(b: &mut Body, c: [i64; 3], hand: usize, sim: &mut Sim) -> Option<Outcome> {
+    if b.mode != Mode::Stand || b.vel != [0; 3] || hand > 1 || b.hands[hand].is_some() { return Some(Outcome::Refused) }
+    if reach2(b, c) > b.build.arm as i128 * b.build.arm as i128 { return Some(Outcome::Refused) }
+    let Some(p) = piece(b, c, sim) else { return Some(Outcome::Refused) };
+    // The store must pay for the lift, or the hand can't lift it.
+    if p.lift > 0 && b.store < 4 * p.lift { return Some(Outcome::Refused) }
+    let (reach, back) = reach_ticks(b, c);
+    let from = b.facing;
+    // Turn to the cell (unless it's under the body), feet replanted.
+    let to = crate::walk::toward([b.pos[0], b.pos[1]], [c[0] * CELL + CELL / 2, c[1] * CELL + CELL / 2], 1000);
+    if to.1 > CELL / 2 && to.0 != [0, 0] { b.facing = to.0; crate::walk::stand_feet(b, &sim.world) }
+    b.mode = Mode::Take(Taking { cell: c, hand, tick: 0, reach, back, from, took: 0 });
+    None
+}
+
+/// One tick of a take: at contact the matter moves into the hand; at the
+/// return, `Took` (or `Refused`, nothing taken) and the body stands.
+pub fn take_step(b: &mut Body, mut t: Taking, sim: &mut Sim) -> Option<Outcome> {
+    t.tick += 1;
+    if t.tick == t.reach { t.took = grasp(b, t.cell, t.hand, sim) }
+    if t.tick >= t.total() {
+        b.mode = Mode::Stand;
+        return Some(if t.took > 0 { Outcome::Took { mass: t.took } } else { Outcome::Refused });
+    }
+    b.mode = Mode::Take(t);
+    None
+}
+
+/// The hand closes on the matter: it moves from the cell into the hand,
+/// exact (module docs). Returns the µg taken (0: nothing there now, the
+/// hand full, or the store can't pay for the lift).
+fn grasp(b: &mut Body, c: [i64; 3], hand: usize, sim: &mut Sim) -> i64 {
+    if b.hands[hand].is_some() { return 0 }
+    let Some(p) = piece(b, c, sim) else { return 0 };
+    if p.lift > 0 && b.store < 4 * p.lift { return 0 }
+    let w = &mut sim.world;
+    let cm = w.get_mut(c[0] as usize, c[1] as usize, c[2] as usize);
+    let substance = cm.substance;
+    for k in 0..3 { cm.solid[k].0 -= p.parts[k] }
+    cm.water.0 -= p.water;
+    cm.skin.0 -= p.skin;
+    cm.solid_energy.0 -= p.core;
+    cm.nuclear.0 -= p.nuclear;
+    let uj = p.skin + p.core + p.nuclear + p.chem;
     sim.books.commands -= uj as i128;
-    sim.books.commands_mass -= mass as i128;
-    b.hands[hand] = Some(Held { substance: cell.substance, solid: parts, water, energy: q_of_uj(uj) });
+    sim.books.commands_mass -= p.mass as i128;
+    b.hands[hand] = Some(Held { substance, solid: p.parts, water: p.water, energy: q_of_uj(uj) });
     b.taken += q_of_uj(uj);
-    b.taken_mass += mass;
-    if lift > 0 { b.burn(4 * lift) }
-    Outcome::Took { mass }
+    b.taken_mass += p.mass;
+    if p.lift > 0 { b.burn(4 * p.lift) }
+    p.mass
+}
+
+/// End a take early (a new act, or a fall): `Took` if the hand already
+/// holds the matter. The body's mode is the caller's to set.
+pub fn stop_take(b: &Body) -> Option<Outcome> {
+    match &b.mode { Mode::Take(t) if t.took > 0 => Some(Outcome::Took { mass: t.took }), _ => None }
 }
 
 /// Start eating what `hand` holds. Refused if not standing, the hand is

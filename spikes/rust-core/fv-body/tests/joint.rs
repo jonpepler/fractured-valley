@@ -17,10 +17,10 @@ const KG: i64 = 1_000_000_000;
 const STORE: i64 = 50_000_000_000;
 
 fn scene() -> World {
-    let mut w = World::new(32, 12, 24, 7, celsius(15));
+    let mut w = World::new(64, 12, 24, 7, celsius(15));
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
-    for z in 0..4 { for y in 0..12 { for x in 0..32 { w.set(x, y, z, stone) } } }
+    for z in 0..4 { for y in 0..12 { for x in 0..64 { w.set(x, y, z, stone) } } }
     bond_all(&mut w, natural_bonds);
     w
 }
@@ -71,15 +71,19 @@ fn two_people_hug_face_each_other_and_stand_on_their_own_feet() {
     assert!(bodies.list.iter().all(|b| b.mode == Mode::Stand));
 }
 
-/// One person (70 kg) picks up another (60 kg), walks 1.6 m, sets them
+/// One person (70 kg) picks up another (60 kg), walks 4 m (several whole strides), sets them
 /// down. Returns the carrier's store spent while walking, and the ticks.
 fn carry_run(carry: bool) -> (i128, u64) {
     let mut sim = Sim::new(scene(), Sky::NIGHT);
     let mut bodies = Bodies::default();
     bodies.add(Body::new(1, Build::PERSON, 70 * KG, at(55), STORE));
     bodies.add(Body::new(2, Build::PERSON, 60 * KG, at(60), STORE));
-    let goal = [215 * CELL / 10, 6 * CELL + 50_000];
+    let goal = [455 * CELL / 10, 6 * CELL + 50_000];
     let (mut took, mut arrived, mut up, mut set_down) = (None, None, None, None);
+    let mut walked = (0i128, 0i128);
+    // (sum, ticks, last phase, whether this stride started on a wrap)
+    let mut stride: (i128, u64, i64, bool) = (0, 0, i64::MAX, false);
+    let mut strides: Vec<(i128, u64)> = Vec::new();
     let mut store0 = 0;
     let mut spent = (0, 0);
     for tick in 0..200u64 {
@@ -110,8 +114,29 @@ fn carry_run(carry: bool) -> (i128, u64) {
             }
         }
         if carry && took.is_some() && arrived.is_none() {
+            // Walking under the load: half-sine load peaks (lib.rs
+            // `loads`), a foot always down, averaging both weights.
             let total: i64 = bodies.loads.iter().map(|l| l.1).sum();
-            assert_eq!(total, weight(70) + weight(60), "tick {tick}");
+            let both = weight(70) + weight(60);
+            assert!(total > both / 2 && total < both * 3 / 2, "tick {tick}: {total} vs {both}");
+            walked.0 += total as i128;
+            walked.1 += 1;
+            // Whole strides: the half-sine peaks sum, stride by stride, to
+            // both weights × the stride's ticks. A stride ends when the
+            // carrier's gait phase wraps. Not to the µN: a stride is not a
+            // whole number of ticks (≈ 18.7 here), so a wrap-to-wrap run of
+            // ticks books up to one tick's stretch of stride twice or not at
+            // all, where the two feet's half-sines sum to within 18 % of the
+            // weight (β ≈ 0.67): within a fifth of a tick's weight. (Each
+            // foot's whole stance does telescope exactly: lib.rs `loads`.)
+            let cyc = bodies.list[0].gait.cycle;
+            if cyc < stride.2 && stride.1 > 0 {
+                if stride.3 { strides.push((stride.0, stride.1)) }
+                stride = (0, 0, cyc, true);
+            }
+            stride.0 += total as i128;
+            stride.1 += 1;
+            stride.2 = cyc;
             assert!(bodies.loads.iter().all(|l| l.0[0] >= 4), "all of it under the carrier: {:?}", bodies.loads);
             let (a, b) = (&bodies.list[0], &bodies.list[1]);
             assert_eq!([a.pos[0], a.pos[1], a.vel[0]], [b.pos[0], b.pos[1], b.vel[0]]);
@@ -122,6 +147,16 @@ fn carry_run(carry: bool) -> (i128, u64) {
         if up.is_some() || (!carry && arrived.is_some()) { break }
     }
     assert!(arrived.is_some(), "arrived");
+    if carry {
+        let mean = walked.0 as f64 / walked.1 as f64 / (weight(70) + weight(60)) as f64;
+        assert!((mean - 1.0).abs() < 0.1, "mean load carrying {mean}");
+        let both = (weight(70) + weight(60)) as i128;
+        assert!(!strides.is_empty(), "at least one whole stride carried");
+        for (sum, n) in &strides {
+            let want = both * *n as i128;
+            assert!((sum - want).abs() <= both / 5, "a whole stride's loads {sum} vs both weights × {n} ticks = {want}");
+        }
+    }
     if carry {
         let up = up.expect("set down");
         assert_eq!(up - arrived.unwrap(), joint::LIFT_TICKS as u64);
@@ -149,12 +184,12 @@ fn carrying_sixty_kilograms_costs_more_than_walking_alone() {
     let (loaded, lt) = carry_run(true);
     let (alone, at) = carry_run(false);
     let (pl, pa) = (fv_body::units::joules(loaded) / (lt as f64 * 0.05), fv_body::units::joules(alone) / (at as f64 * 0.05));
-    let (jl, ja) = (fv_body::units::joules(loaded) / 1.6, fv_body::units::joules(alone) / 1.6);
+    let (jl, ja) = (fv_body::units::joules(loaded) / 4.0, fv_body::units::joules(alone) / 4.0);
     eprintln!("carrying 60 kg: {pl:.0} W, {jl:.0} J/m; alone (1.4 m/s): {pa:.0} W, {ja:.0} J/m");
     assert!(jl > 1.8 * ja, "per metre: {jl} vs {ja}");
     // Pandolf's 70 kg + 60 kg at 1 m/s on the level: ≈ 490 W (prior-art §9);
     // this model (Minetti × LCDA load factor + 80 W basal) ≈ 530 W, plus
     // getting both bodies up to speed (130 kg at 1 m/s, 65 J) over this
-    // short 1.6 s walk, ≈ 40 W more: ≈ 575 W.
+    // 4 s walk, ≈ 16 W more: ≈ 546 W (it books 550 W).
     assert!((430.0..600.0).contains(&pl), "{pl} W");
 }

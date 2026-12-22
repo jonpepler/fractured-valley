@@ -28,15 +28,34 @@
 //! - **Lie**: flat on the ground along the facing; over the last
 //!   [`GET_UP`] ticks of lying it gets up through a kneel (minimum-jerk
 //!   keys), ending exactly on the standing pose.
-//! - **Eat**: the food hand to the mouth on `eat::hand_at_mouth`'s
-//!   minimum-jerk curve, the head dipping to meet it.
+//! - **Eat**: the food hand rests in front of the chest; each bite it
+//!   rises to the mouth on `eat::hand_at_mouth`'s minimum-jerk curve,
+//!   elbow up and forward, the head dipping to meet it; the head nods with
+//!   every chew (`eat::jaw`).
+//! - **Take**: the body turns to the cell, stoops as far as the target
+//!   needs (hips back, knees bent) while the hand goes out to the cell's
+//!   near face on a minimum-jerk path, closes, and comes back carrying.
+//! - **Held**: `Figure::held` from the hands' matter ([`held`]); a
+//!   standing body carries what it holds in front of the belly.
 //! - **Joint**: a hug puts both hands on the partner's back; a carrier
 //!   holds the carried body over its shoulder (walking if it walks); the
 //!   carried body drapes over the shoulder, head down behind.
 //! - **Climb**: facing the wall, hands and feet on their holds
 //!   (`climb::points`), the pelvis out from the wall over the contacts.
+//! - **Quadrupeds** (`Plan::Quadruped`, [`quad_figure`]): the 25 joints of
+//!   `fv_draw::quadruped`. Hips and shoulders over the hind and fore feet's
+//!   ground (the spine follows the slope), bobbing twice a stride walking,
+//!   more trotting and galloping, the spine flexing in a gallop. Each foot
+//!   on its plant through its stance (`walk::foot_phase`), and through its
+//!   swing on a raised arc from where it lifted to where it will land
+//!   (under its hip or shoulder at mid-stance, as `walk` plants it). Legs:
+//!   a near-vertical cannon from foot to hock (wrist on the forelegs), then
+//!   two-bone IK to the leg's top, hind stifles bending forward (so the
+//!   hock points back), fore elbows back. The head nods with the stride and
+//!   drops to graze while eating; the tail hangs and sways.
 
 use crate::body::*;
+use crate::body::{LF, LH, RF, RH};
 use crate::units::CELL;
 use fv_core::world::World;
 use fv_draw::biped::*;
@@ -245,6 +264,7 @@ pub fn figure(b: &Body, tick: u64, frac: f32) -> Figure { figure_in(b, None, Non
 /// A figure, looking at the world for where the swing foot will land and,
 /// for two-body acts, at the partner.
 pub fn figure_in(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64, frac: f32) -> Figure {
+    if let crate::body::Plan::Quadruped(q) = b.build.plan { return quad_figure(b, w, &q, tick, frac) }
     let r = Rig::of(&b.build);
     let fr = frame_of(b.facing);
     let t = tick as f32 + frac;
@@ -254,11 +274,17 @@ pub fn figure_in(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64,
         Mode::Fall { .. } => (fall(b, &r, fr, t, frac), Hint::Alert, 0),
         Mode::Lie { ticks } => {
             let up = 1.0 - (*ticks as f32 - frac) / GET_UP;
-            let p = if up <= 0.0 { lie(b, &r, fr, t) } else { get_up(b, &r, fr, t, up) };
+            // With a world: lie along a clear line, and out of the stone.
+            let (lf, sh) = w.map_or((fr, [0.0; 2]), |w| lie_frame(b, w, fr));
+            let mut bl = b.clone();
+            for k in 0..2 { bl.pos[k] += ((lf.f[k] * sh[0] + lf.l[k] * sh[1]) * CELL as f32) as i64 }
+            let mut p = if up <= 0.0 { lie(&bl, &r, lf, t) } else { get_up(&bl, b, &r, lf, fr, t, up) };
+            if let Some(w) = w { out_of_solids(&mut p, w, r.height) }
             (p, Hint::Rest, 0)
         }
         Mode::Climb(c) => (climb(b, &r, fr, t, c), Hint::Stand, 0),
-        Mode::Eat(e) => (eat(b, &r, fr, t, e), Hint::Graze, 0),
+        Mode::Eat(e) => (eat(b, &r, fr, t, frac, e), Hint::Graze, 0),
+        Mode::Take(k) => (take(b, &r, t, frac, k), Hint::Stand, 0),
         Mode::Joint(j) => joint(b, w, &r, fr, t, frac, j, partner.filter(|p| p.id == j.partner)),
     };
     let moving = matches!(b.mode, Mode::Walk { .. } | Mode::Fall { .. } | Mode::Joint(_));
@@ -267,16 +293,35 @@ pub fn figure_in(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64,
         id: b.id,
         plan: Plan::Biped,
         at,
-        joints: pose.0.to_vec(),
+        joints: { let mut j = pose.0.to_vec(); if let Some(w) = w { clear_of_cells(&mut j, Plan::Biped, w) } j },
         hint,
         phase,
         size: r.height,
         colours: colours(b.id),
         facing: [fr.f[0], fr.f[1]],
         dead: if b.harm >= 1000 { 1 } else { 0 },
+        held: [0, 1].map(|k| b.hands[k].map(|h| held(&h, w))),
         ..Figure::default()
     }
 }
+
+/// What a hand holds, as drawn (matter only, no kinds): a lump the size of
+/// its solid's volume at its substance's bulk density (the cube root, in
+/// cells; at least [`HELD_MIN`] so it reads), in the substance's colour.
+/// A piece's shape isn't in the matter (a cell is a cube and a hand takes a
+/// share of it), so everything is a lump.
+pub fn held(h: &Held, w: Option<&World>) -> fv_draw::Held {
+    static TABLE: std::sync::OnceLock<Vec<fv_core::substance::Substance>> = std::sync::OnceLock::new();
+    let subs = w.map_or_else(|| TABLE.get_or_init(fv_core::substance::table).as_slice(), |w| w.subs.as_slice());
+    let s = subs.get(h.substance as usize);
+    let full = s.map_or(0, |s| s.full_mass.0);
+    let solid: i64 = h.solid.iter().sum();
+    let size = if full > 0 { (solid.max(0) as f64 / full as f64).cbrt() as f32 } else { 0.0 };
+    fv_draw::Held { size: size.max(HELD_MIN), colour: s.map_or([150, 150, 150], |s| s.colour), shape: fv_draw::HeldShape::Lump }
+}
+
+/// The least size a held piece is drawn, cells.
+pub const HELD_MIN: f32 = 0.6;
 
 /// Every body's figure; two-body acts see their partner.
 pub fn figures(list: &[Body], w: Option<&World>, tick: u64, frac: f32) -> Vec<Figure> {
@@ -295,19 +340,43 @@ fn colours(id: u64) -> [[u8; 3]; 7] {
     [SKIN[i % 4], CLOTH[i % 5], HAIR[(i / 2 + i) % 4], [0; 3], [0; 3], [0; 3], [0; 3]]
 }
 
-/// Standing still, breathing.
+/// Standing still, breathing; a hand that holds something carries it in
+/// front of the belly ([`carry_hand`]).
 fn stand(b: &Body, r: &Rig, fr: Frame, t: f32) -> Pose {
+    let mut p = posture(b, r, fr, t, 0.0, 0.0);
+    for k in 0..2 { if b.hands[k].is_some() { p.arm(r, k, carry_hand(&p, r, fr, k), carry_pole(fr, k)) } }
+    p
+}
+
+/// Standing, stooped by `stoop` (0 upright … 1 bent well over a low
+/// target: the trunk forward ~70°, the hips back and down, the knees
+/// bent), the head tipped forward by `nod`, arms hanging. At 0, 0 the
+/// standing pose.
+fn posture(b: &Body, r: &Rig, fr: Frame, t: f32, stoop: f32, nod: f32) -> Pose {
     let mut p = Pose::new();
     let feet = [foot_at(b, fr, 0), foot_at(b, fr, 1)];
     let mid = lerp(feet[0], feet[1], 0.5);
     let breath = 0.06 * (TAU * t / BREATH).sin();
-    let pelvis = [mid[0], mid[1], mid[2] + r.leg - 0.12 + breath * 0.3];
-    p.upper(r, pelvis, norm(add(UP, mul(fr.f, 0.02))), fr, 0.0, breath, UP);
+    let k = stoop.clamp(0.0, 1.0);
+    let pelvis = comb(&[([mid[0], mid[1], mid[2] + r.leg - 0.12 + breath * 0.3], 1.0), (UP, -0.30 * r.leg * k), (fr.f, -0.22 * r.leg * k)]);
+    let th = 1.25 * k;
+    let torso = norm(comb(&[(UP, th.cos()), (fr.f, th.sin() + 0.02)]));
+    // The head looks a little further down than the trunk leans, and nods.
+    let hd = 0.6 * th + nod;
+    let head = norm(comb(&[(UP, hd.cos()), (fr.f, hd.sin())]));
+    p.upper(r, pelvis, torso, fr, 0.0, breath, if k == 0.0 && nod == 0.0 { UP } else { head });
     p.hips(r, fr, 0.0);
-    for k in 0..2 { p.leg(r, k, add(feet[k], mul(UP, SOLE)), add(fr.f, mul(fr.l, side(k) * 0.15))) }
-    p.arms_hang(r, fr, [0.03 + 0.1 * breath; 2], 0.97);
+    for j in 0..2 { p.leg(r, j, add(feet[j], mul(UP, SOLE)), add(fr.f, mul(fr.l, side(j) * 0.15))) }
+    p.arms_hang(r, fr, [0.03 + 0.1 * breath + 0.9 * k; 2], 0.97);
     p
 }
+
+/// Where a hand carries a held piece standing: in front of the belly, the
+/// forearm forward.
+fn carry_hand(p: &Pose, r: &Rig, fr: Frame, k: usize) -> V {
+    comb(&[(p.shoulder(k), 1.0), (UP, -0.62 * r.arm_reach()), (fr.f, 0.42 * r.arm_reach()), (fr.l, -side(k) * 0.4 * r.shoulders)])
+}
+fn carry_pole(fr: Frame, k: usize) -> V { comb(&[(UP, -1.0), (fr.f, -0.6), (fr.l, side(k) * 0.5)]) }
 
 /// Walking or running at `speed_um` (module docs), from the body's plants
 /// and phase. Returns the pose, the hint, and the cycle phase for
@@ -341,6 +410,8 @@ fn walk(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, speed_um: i64, frac: f3
     } else {
         swing[2] += (0.7 + 0.5 * rise) * (PI * u).sin();
     }
+    // Never through the ground under it (a step's edge on the way up).
+    if w.is_some() { swing[2] = swing[2].max(ground_z(w, b, swing)) }
     let mut stance_foot = stance;
     let stance_lift = if run { 1.6 * ((u - 0.55) / 0.45).max(0.0).powi(2) } else { 0.0 };
     stance_foot[2] += stance_lift;
@@ -473,9 +544,89 @@ fn kneel(b: &Body, r: &Rig, fr: Frame) -> Pose {
 
 /// Getting up: lie → kneel → stand as `up` goes 0 … 1, each half on a
 /// minimum-jerk curve.
-fn get_up(b: &Body, r: &Rig, fr: Frame, t: f32, up: f32) -> Pose {
+/// It lies and kneels as `bl` along `lf` (see [`lie_frame`]) and ends
+/// standing as `b` along its facing `fr`.
+fn get_up(bl: &Body, b: &Body, r: &Rig, lf: Frame, fr: Frame, t: f32, up: f32) -> Pose {
     let up = up.clamp(0.0, 1.0);
-    if up < 0.5 { lie(b, r, fr, t).blend(&kneel(b, r, fr), min_jerk(up * 2.0)) } else { kneel(b, r, fr).blend(&stand(b, r, fr, t), min_jerk(up * 2.0 - 1.0)) }
+    if up < 0.5 { lie(bl, r, lf, t).blend(&kneel(bl, r, lf), min_jerk(up * 2.0)) } else { kneel(bl, r, lf).blend(&stand(b, r, fr, t), min_jerk(up * 2.0 - 1.0)) }
+}
+
+/// The way a lying body lies, given the world: of its facing and the eight
+/// compass headings (the facing first, then the others nearest it), the
+/// first where the body fits — its line from 9 cells behind its soles'
+/// point to 8.5 ahead, and the same lines 2 cells to either side (hips,
+/// shoulders), all open in the row it lies in — slid by the least it needs
+/// (up to 9 cells along, 3 across; drawn only: a body that fell against a
+/// wall lies along it). Returns the frame and the slide (along, across),
+/// cells; nowhere fits: the facing, unslid.
+fn lie_frame(b: &Body, w: &World, fr: Frame) -> (Frame, [f32; 2]) {
+    let g = cells(b.pos);
+    let row = b.feet_cell()[2];
+    let open_at = |p: V| {
+        let c = [p[0].floor() as i64, p[1].floor() as i64, row];
+        crate::ground::inside_xy(w, c[0], c[1]) && crate::ground::open(w, c)
+    };
+    let fits = |f: &Frame, sh: [f32; 2]| [-2.0f32, 0.0, 2.0].iter().all(|&side| {
+        (-18..=17).all(|i| open_at(comb(&[(g, 1.0), (f.f, sh[0] + i as f32 * 0.5), (f.l, sh[1] + side)])))
+    });
+    let mut slides: Vec<[f32; 2]> = (-9..=9).flat_map(|a| (-3..=3).map(move |l| [a as f32, l as f32])).collect();
+    slides.sort_by(|x, y| (x[0] * x[0] + x[1] * x[1]).total_cmp(&(y[0] * y[0] + y[1] * y[1])));
+    let a0 = fr.f[1].atan2(fr.f[0]);
+    let mut dirs: Vec<(f32, Frame)> = (0..8).map(|k| {
+        let a = k as f32 * PI / 4.0;
+        let d = (a - a0).rem_euclid(TAU);
+        (d.min(TAU - d), frame_dir([a.cos(), a.sin(), 0.0]))
+    }).collect();
+    dirs.sort_by(|x, y| x.0.total_cmp(&y.0));
+    std::iter::once(fr).chain(dirs.into_iter().map(|d| d.1))
+        .find_map(|f| slides.iter().find(|&&sh| fits(&f, sh)).map(|&sh| (f, sh)))
+        .unwrap_or((fr, [0.0, 0.0]))
+}
+
+/// Each biped joint's drawn radius, cells: the largest bone end at it
+/// (`fv_draw::Plan::bones`, shares of the figure's `size`).
+fn joint_radii(size: f32) -> [f32; COUNT] {
+    let mut r = [0.0f32; COUNT];
+    for &(a, b, ra, rb, _) in Plan::Biped.bones() {
+        r[a] = r[a].max(ra * size);
+        r[b] = r[b].max(rb * size);
+    }
+    r
+}
+
+/// Keeps a lying body's joints out of the cells (render side): each joint
+/// at least its radius above the support top under it (a joint up to two
+/// cells into the ground comes up through it), and, as a last resort, a
+/// joint still inside a solid cell is moved out of it along the shortest
+/// axis way to an open cell (up to 4 cells).
+fn out_of_solids(p: &mut Pose, w: &World, size: f32) {
+    use crate::ground::{open, solid};
+    let rad = joint_radii(size);
+    for (j, v) in p.0.iter_mut().enumerate() {
+        let c = [v[0].floor() as i64, v[1].floor() as i64, v[2].floor() as i64];
+        // The support top: the first solid at or below the joint (climbing
+        // up through at most two solid cells), its top face.
+        let mut top = None;
+        if solid(w, c) {
+            if let Some(k) = (1..=2).find(|&k| open(w, [c[0], c[1], c[2] + k])) { top = Some(c[2] + k) }
+        } else if let Some(k) = (1..=3).find(|&k| solid(w, [c[0], c[1], c[2] - k])) { top = Some(c[2] - k + 1) }
+        if let Some(t) = top { v[2] = v[2].max(t as f32 + rad[j]) }
+        // Last resort.
+        let c = [v[0].floor() as i64, v[1].floor() as i64, v[2].floor() as i64];
+        if solid(w, c) {
+            let f = [v[0] - c[0] as f32, v[1] - c[1] as f32, v[2] - c[2] as f32];
+            let mut best: Option<(f32, usize, f32)> = None;
+            for ax in 0..3 {
+                for (dir, dist) in [(-1i64, f[ax]), (1, 1.0 - f[ax])] {
+                    // The nearest open cell this way, up to 4 cells on.
+                    let Some(k) = (1..=4).find(|&k| { let mut n = c; n[ax] += dir * k; open(w, n) }) else { continue };
+                    let dist = dist + (k - 1) as f32;
+                    if best.is_none_or(|b| dist < b.0) { best = Some((dist, ax, dir as f32)) }
+                }
+            }
+            if let Some((dist, ax, dir)) = best { v[ax] += dir * (dist + 0.02) }
+        }
+    }
 }
 
 /// Climbing: facing the wall (`Climbing::into`), each hand and foot on its
@@ -488,10 +639,14 @@ fn climb(b: &Body, r: &Rig, fr: Frame, t: f32, c: &crate::climb::Climbing) -> Po
     let fr = if c.into != [0, 0] { frame_dir([c.into[0] as f32, c.into[1] as f32, 0.0]) } else { fr };
     let pts: Vec<Option<V>> = crate::climb::points(c).iter().map(|p| p.map(cells)).collect();
     let on: Vec<V> = pts.iter().flatten().copied().collect();
-    // Where the wall is along the facing (the furthest contact), and the
-    // middle of the contacts across it.
+    // Where the wall face is along the facing: the furthest foot contact
+    // (feet are on the face), else the nearest contact (hands near the
+    // top can be on the flat top, well back from the face); and the middle
+    // of the contacts across it.
+    let feet: Vec<f32> = pts[2..].iter().flatten().map(|p| dot(*p, fr.f)).collect();
     let (wall, across) = if on.is_empty() { (dot(g, fr.f) + 2.0, dot(g, fr.l)) } else {
-        (on.iter().map(|p| dot(*p, fr.f)).fold(f32::MIN, f32::max), on.iter().map(|p| dot(*p, fr.l)).sum::<f32>() / on.len() as f32)
+        let wall = if feet.is_empty() { on.iter().map(|p| dot(*p, fr.f)).fold(f32::MAX, f32::min) } else { feet.iter().copied().fold(f32::MIN, f32::max) };
+        (wall, on.iter().map(|p| dot(*p, fr.l)).sum::<f32>() / on.len() as f32)
     };
     let mut pelvis = add(mul(fr.f, wall - 2.5), mul(fr.l, across));
     pelvis[2] = g[2] + 0.82 * r.leg;
@@ -509,17 +664,71 @@ fn climb(b: &Body, r: &Rig, fr: Frame, t: f32, c: &crate::climb::Climbing) -> Po
     pose
 }
 
-/// Eating: the hand with the food to the mouth and back on
-/// `eat::hand_at_mouth`'s minimum-jerk curve; the head dips to meet it.
-fn eat(b: &Body, r: &Rig, fr: Frame, t: f32, e: &crate::eat::Eating) -> Pose {
-    let mut pose = stand(b, r, fr, t);
+/// Eating (`eat`): the food hand rests in front of the chest holding the
+/// food; for each bite it rises to the mouth on `eat::hand_at_mouth`'s
+/// minimum-jerk curve (here at the frame's fraction of a tick), the elbow
+/// swinging up, out and forward, and the head dips forward to meet it.
+/// While a bite is chewed the head nods with every chew (`eat::jaw`).
+fn eat(b: &Body, r: &Rig, fr: Frame, t: f32, frac: f32, e: &crate::eat::Eating) -> Pose {
+    use crate::eat::{AT_MOUTH, REACH};
+    let tt = e.tick as f32 + frac;
+    let (n, m) = (REACH as f32, AT_MOUTH as f32);
+    let up = if tt <= n { min_jerk(tt / n) } else if tt <= n + m { 1.0 } else { 1.0 - min_jerk((tt - n - m) / n) };
+    let jaw = crate::eat::jaw(e) as f32 / 1000.0;
+    let mut pose = posture(b, r, fr, t, 0.0, 0.45 * up);
     let k = e.hand.min(1);
     let s = side(k);
-    let up = crate::eat::hand_at_mouth(e) as f32 / 1000.0;
-    let mouth = comb(&[(pose.0[HEAD], 1.0), (fr.f, 0.9), (UP, -0.5), (fr.l, s * 0.15)]);
-    let rest = comb(&[(pose.shoulder(k), 1.0), (UP, -r.arm_reach() * 0.6), (fr.f, 2.0)]);
-    pose.arm(r, k, lerp(rest, mouth, up), comb(&[(UP, -1.0), (fr.l, s)]));
-    pose.0[HEAD] = add(pose.0[HEAD], mul(fr.f, 0.25 * up));
+    // The chin works: the head drops and comes forward a little each chew.
+    pose.0[HEAD] = comb(&[(pose.0[HEAD], 1.0), (UP, -0.45 * jaw), (fr.f, 0.2 * jaw)]);
+    let mouth = comb(&[(pose.0[HEAD], 1.0), (fr.f, 1.0), (UP, -0.45), (fr.l, s * 0.1)]);
+    // The hand comes up just in front of and below the mouth, the elbow
+    // raised forward, so the forearm points up and back at the mouth and
+    // what it holds (drawn past the hand along the forearm) is at the lips.
+    let at_mouth = comb(&[(mouth, 1.0), (fr.f, 0.9), (UP, -0.6), (fr.l, s * 0.3)]);
+    let rest = comb(&[(pose.0[CHEST], 1.0), (fr.f, 2.4), (UP, -0.7), (fr.l, s * 0.7)]);
+    let pole = norm(lerp(comb(&[(UP, -1.0), (fr.f, -0.5), (fr.l, s * 0.6)]), comb(&[(fr.f, 1.0), (UP, 0.5), (fr.l, s * 0.6)]), up));
+    pose.arm(r, k, lerp(rest, at_mouth, up), pole);
+    let o = 1 - k;
+    if b.hands[o].is_some() { pose.arm(r, o, carry_hand(&pose, r, fr, o), carry_pole(fr, o)) }
+    pose
+}
+
+/// Taking (`eat::Taking`): the body turns to the cell over `eat::TURN`
+/// ticks; the hand goes out to the cell's near face on a minimum-jerk path
+/// (the body stooping, hips back and knees bent, as far as the target
+/// needs: a target below the reach of the standing shoulder), closes on it,
+/// and comes back to hang, or to carry what it took.
+fn take(b: &Body, r: &Rig, t: f32, frac: f32, tk: &crate::eat::Taking) -> Pose {
+    use crate::eat::{GRASP, TURN};
+    let tt = tk.tick as f32 + frac;
+    // The turn, the short way round.
+    let (a0, a1) = ((tk.from[1] as f32).atan2(tk.from[0] as f32), (b.facing[1] as f32).atan2(b.facing[0] as f32));
+    let mut da = a1 - a0;
+    while da > PI { da -= TAU }
+    while da < -PI { da += TAU }
+    let a = a0 + da * min_jerk(tt / TURN as f32);
+    let fr = frame_dir([a.cos(), a.sin(), 0.0]);
+    let (n, g, back) = (tk.reach as f32, GRASP as f32, tk.back.max(1) as f32);
+    let u = if tt <= n { min_jerk(tt / n) } else if tt <= n + g { 1.0 } else { 1.0 - min_jerk((tt - n - g) / back) };
+    let k = tk.hand.min(1);
+    let s = side(k);
+    // The cell's near face, from the standing shoulder; the hand just
+    // outside it, so what it closes on is at the face.
+    let lo = cells([tk.cell[0] * CELL, tk.cell[1] * CELL, tk.cell[2] * CELL]);
+    let sh0 = posture(b, r, fr, t, 0.0, 0.0).shoulder(k);
+    let near = [0, 1, 2].map(|i| sh0[i].clamp(lo[i], lo[i] + 1.0));
+    let target = add(near, mul(norm(sub(sh0, near)), 0.3));
+    // How far it must stoop for the shoulder to bring the hand there.
+    let need = (0..=20).map(|i| i as f32 / 20.0)
+        .find(|&q| len(sub(posture(b, r, fr, t, q, 0.0).shoulder(k), target)) <= 0.93 * r.arm_reach())
+        .unwrap_or(1.0);
+    let mut pose = posture(b, r, fr, t, need * u, 0.25 * u);
+    let carrying = tt > n && b.hands[k].is_some();
+    let home = if carrying { carry_hand(&pose, r, fr, k) } else { pose.0[if k == 0 { L_HAND } else { R_HAND }] };
+    let pole = norm(lerp(if carrying { carry_pole(fr, k) } else { comb(&[(fr.f, -1.0), (fr.l, s * 0.4)]) }, comb(&[(UP, -0.4), (fr.l, s * 0.9), (fr.f, -0.3)]), u));
+    pose.arm(r, k, lerp(home, target, u), pole);
+    let o = 1 - k;
+    if b.hands[o].is_some() { pose.arm(r, o, carry_hand(&pose, r, fr, o), carry_pole(fr, o)) }
     pose
 }
 
@@ -548,45 +757,349 @@ fn joint(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, t: f32, frac: f32, j: 
             (pose, Hint::Stand, 0)
         }
         Role::Carrier => {
-            let walking = b.vel[0] != 0 || b.vel[1] != 0;
-            let (mut pose, hint, ph) = if walking { walk(b, w, r, fr, j.speed.max(1), frac) } else { (stand(b, r, fr, t), Hint::Stand, 0) };
-            // The carried body lies over the left shoulder: the left hand on
-            // the back of its legs in front, the right on its back behind.
-            let rise = (j.rise as f32 / crate::joint::CARRY_RISE as f32).clamp(0.0, 1.0);
-            let sh = pose.shoulder(0);
-            let hold = [comb(&[(sh, 1.0), (fr.f, 1.4), (UP, 0.3)]), comb(&[(sh, 1.0), (fr.f, -1.0), (UP, 0.6), (fr.l, -0.5)])];
+            let (mut pose, hint, ph) = carrier_base(b, w, r, fr, t, frac, j);
+            let rise = min_jerk((j.rise as f32 / crate::joint::CARRY_RISE as f32).clamp(0.0, 1.0));
             // While lifting, the hands start low in front (under the
-            // partner) and come up.
+            // partner) and come up: the near (left) arm across the back of
+            // the carried legs, the other back to swinging free.
             let low = comb(&[(pose.0[PELVIS], 1.0), (fr.f, 2.2)]);
-            for k in 0..2 {
-                let hand = lerp(add(low, mul(fr.l, side(k) * 0.8)), hold[k], min_jerk(rise));
-                pose.arm(r, k, hand, comb(&[(fr.f, -0.5), (UP, -1.0), (fr.l, side(k))]));
-            }
+            let hold = match partner {
+                Some(c) => thigh_hold(&draped(&pose, &Rig::of(&c.build), fr, t), fr),
+                None => comb(&[(pose.shoulder(0), 1.0), (fr.f, 1.6), (UP, -0.8)]),
+            };
+            pose.arm(r, 0, lerp(add(low, mul(fr.l, 0.8)), hold, rise), comb(&[(fr.f, -0.3), (UP, -1.0), (fr.l, 1.0)]));
+            let free = pose.0[R_HAND];
+            pose.arm(r, 1, lerp(sub(low, mul(fr.l, 0.8)), free, rise), comb(&[(fr.f, -1.0), (fr.l, -0.4)]));
             (pose, hint, ph)
         }
         Role::Carried => {
-            let rise = (j.rise as f32 / crate::joint::CARRY_RISE as f32).clamp(0.0, 1.0);
-            let start = stand(b, r, fr, t);
-            let Some(c) = partner else { return (start, Hint::Rest, 0) };
-            // Over the carrier's shoulder: hips on it, head and arms down
-            // its back, legs down its front.
+            let rise = min_jerk((j.rise as f32 / crate::joint::CARRY_RISE as f32).clamp(0.0, 1.0));
+            // Where it stands before the lift (and after the set-down): where
+            // it stood (`Joint::from`), or, lowering, just in front of the
+            // carrier, where `joint` sets it down.
+            let mut on_ground = b.clone();
+            on_ground.feet = [None, None];
+            let Some(c) = partner else { return (stand(b, r, fr, t), Hint::Rest, 0) };
             let cf = frame_of(c.facing);
+            on_ground.pos = if j.stage == crate::joint::Stage::Lower {
+                [c.pos[0] + c.facing[0] * 400, c.pos[1] + c.facing[1] * 400, c.pos[2]]
+            } else { j.from };
+            let start = stand(&on_ground, r, fr, t);
+            let Mode::Joint(cj) = &c.mode else { return (start, Hint::Rest, 0) };
             let cr = Rig::of(&c.build);
-            let shoulder = add(comb(&[(cells(c.pos), 1.0), (cells(c.vel), frac), (UP, 0.82 * cr.height)]), mul(cf.l, cr.shoulders));
-            let mut d = Pose::new();
-            let pelvis = comb(&[(shoulder, 1.0), (UP, 1.2), (cf.f, 0.3)]);
-            let torso = norm(comb(&[(cf.f, -0.55), (UP, -0.85)]));
-            let back = Frame { f: mul(cf.f, -1.0), l: mul(cf.l, -1.0) };
-            d.upper(r, pelvis, torso, back, 0.0, 0.0, torso);
-            d.hips(r, back, 0.0);
-            for k in 0..2 {
-                let foot = comb(&[(d.hip(k), 1.0), (cf.f, 2.5), (UP, -r.leg_reach() * 0.75), (cf.l, -side(k) * 0.3)]);
-                d.leg(r, k, foot, comb(&[(cf.f, 1.0), (UP, 0.5)]));
-                let hand = comb(&[(d.shoulder(k), 1.0), (UP, -r.arm_reach() * 0.95), (cf.f, -0.5 + 0.3 * (t * 0.4 + k as f32).sin())]);
-                d.arm(r, k, hand, cf.f);
-            }
-            (start.blend(&d, min_jerk(rise)), Hint::Rest, 0)
+            let (carrier, _, _) = carrier_base(c, w, &cr, cf, t, frac, cj);
+            (start.blend(&draped(&carrier, r, cf, t), rise), Hint::Rest, 0)
         }
+    }
+}
+
+/// A carrier's pose before its arms are placed: walking or standing,
+/// leaning a little forward under the load (rotated rigidly about the
+/// pelvis, so every bone keeps its length).
+#[allow(clippy::too_many_arguments)]
+fn carrier_base(b: &Body, w: Option<&World>, r: &Rig, fr: Frame, t: f32, frac: f32, j: &crate::joint::Joint) -> (Pose, Hint, u8) {
+    let walking = b.vel[0] != 0 || b.vel[1] != 0;
+    let (mut pose, hint, ph) = if walking { walk(b, w, r, fr, j.speed.max(1), frac) } else { (stand(b, r, fr, t), Hint::Stand, 0) };
+    let lean = 0.14 * (j.rise as f32 / crate::joint::CARRY_RISE as f32).clamp(0.0, 1.0);
+    let (s, c) = lean.sin_cos();
+    let p = pose.0[PELVIS];
+    for i in [CHEST, NECK, HEAD, L_SHOULDER, L_ELBOW, L_HAND, R_SHOULDER, R_ELBOW, R_HAND] {
+        let v = sub(pose.0[i], p);
+        let (a, z) = (dot(v, fr.f), v[2]);
+        let rest = sub(v, add(mul(fr.f, a), mul(UP, z)));
+        pose.0[i] = comb(&[(p, 1.0), (rest, 1.0), (fr.f, a * c + z * s), (UP, z * c - a * s)]);
+    }
+    (pose, hint, ph)
+}
+
+/// A fireman's carry: the carried body (rig `r`) folded at the waist over
+/// the carrier's left shoulder, its belly on it: head and arms hanging
+/// down the carrier's back, legs hanging down its front. `cf` is the
+/// carrier's frame.
+fn draped(carrier: &Pose, r: &Rig, cf: Frame, t: f32) -> Pose {
+    let sh = carrier.shoulder(0);
+    let mut d = Pose::new();
+    // The pelvis just in front of and above the shoulder, a little out to
+    // the side, so the waist bends over it.
+    let pelvis = comb(&[(sh, 1.0), (UP, 1.0), (cf.f, 0.6), (cf.l, 0.4)]);
+    // Head end down the back, steeply.
+    let torso = norm(comb(&[(cf.f, -0.55), (UP, -0.83), (cf.l, 0.08)]));
+    // Face down: its left is the carrier's right.
+    let back = Frame { f: mul(cf.f, -1.0), l: mul(cf.l, -1.0) };
+    d.upper(r, pelvis, torso, back, 0.0, 0.0, torso);
+    d.hips(r, back, 0.0);
+    for k in 0..2 {
+        // Thighs out level over the front of the shoulder, knees bent, the
+        // shins hanging straight down in front of the carrier's chest.
+        let foot = comb(&[(d.hip(k), 1.0), (cf.f, r.thigh * 0.95), (UP, -r.shin * 0.97)]);
+        d.leg(r, k, foot, comb(&[(cf.f, 1.0), (UP, 0.8)]));
+        // Arms hanging down the carrier's back, a little bent, swaying.
+        let hand = comb(&[(d.shoulder(k), 1.0), (UP, -r.arm_reach() * 0.7), (cf.f, -1.1 + 0.15 * (t * 0.4 + k as f32).sin())]);
+        d.arm(r, k, hand, mul(cf.f, -1.0));
+    }
+    d
+}
+
+/// Where the carrier's near hand holds the carried legs: on the back of
+/// the thighs (their top side, toward the front), between the knees.
+fn thigh_hold(d: &Pose, cf: Frame) -> V {
+    let mid = mul(add(add(d.0[L_HIP], d.0[L_KNEE]), add(d.0[R_HIP], d.0[R_KNEE])), 0.25);
+    comb(&[(mid, 1.0), (cf.f, 0.4), (UP, 0.5)])
+}
+
+// ── Quadrupeds ───────────────────────────────────────────────────────────
+
+/// A quadruped's proportions in cells.
+#[derive(Copy, Clone, Debug)]
+pub struct QRig {
+    /// Hip height.
+    pub leg: f32,
+    /// Hip joint to shoulder joint.
+    pub body: f32,
+    /// Leg bones: top to knee (stifle or elbow), knee to hock (or wrist),
+    /// hock to foot (the cannon).
+    pub upper: f32,
+    pub lower: f32,
+    pub cannon: f32,
+    pub neck: f32,
+    pub head: f32,
+    pub snout: f32,
+    pub tail: f32,
+    /// Each foot out from the midline.
+    pub half_width: f32,
+}
+
+impl QRig {
+    pub fn of(b: &Build, q: &crate::body::Quad) -> QRig {
+        let leg = b.leg as f32 / CELL as f32;
+        let body = q.body as f32 / CELL as f32;
+        QRig {
+            leg, body, upper: 0.40 * leg, lower: 0.36 * leg, cannon: 0.30 * leg,
+            neck: 0.55 * body, head: 0.22 * body, snout: 0.20 * body, tail: 0.45 * body,
+            half_width: q.half_width as f32 / CELL as f32,
+        }
+    }
+}
+
+const QSOLE: f32 = 0.1;
+
+/// A quadruped's figure: `fv_draw::Plan::Quadruped`, 25 joints (module docs).
+pub fn quad_figure(b: &Body, w: Option<&World>, q: &crate::body::Quad, tick: u64, frac: f32) -> Figure {
+    let r = QRig::of(&b.build, q);
+    let fr = frame_of(b.facing);
+    let t = tick as f32 + frac;
+    let moving = matches!(b.mode, Mode::Walk { .. } | Mode::Fall { .. });
+    let g0 = add(cells(b.pos), if moving { mul(cells(b.vel), frac) } else { [0.0; 3] });
+    // The tops of the legs, at ground level for now: LH, LF, RH, RF.
+    let top_xy = |k: usize| {
+        let along = if k == LF || k == RF { r.body * 0.5 } else { -r.body * 0.5 };
+        let across = if k == LH || k == LF { r.half_width } else { -r.half_width };
+        comb(&[(g0, 1.0), (fr.f, along), (fr.l, across)])
+    };
+    let mut feet = [[0.0f32; 3]; 4];
+    let mut bob = 0.0;
+    let mut flex = 0.0;
+    let mut nod = 0.0;
+    let mut hint = Hint::Stand;
+    let mut phase = 0u8;
+    let mut lie = 0.0f32;
+    match &b.mode {
+        Mode::Walk { speed, .. } => {
+            let g = &b.gait;
+            let pf = crate::walk::GAIT_P as f32;
+            let cyc = (g.cycle as f32 + g.step as f32 * frac) / pf;
+            let duty = (g.duty as f32 / pf).clamp(0.05, 0.95);
+            let stride = crate::walk::stride_q(*speed, b.build.leg) as f32 / CELL as f32;
+            let run = !g.kind.walking();
+            for k in 0..4 {
+                let u = (cyc - g.offsets[k] as f32 / pf).rem_euclid(1.0);
+                let top = top_xy(k);
+                let ground = |p: V| { let mut p = p; p[2] = ground_z(w, b, p); p };
+                let planted = b.foot(k).map(|p| cells(p.at));
+                feet[k] = if u < duty {
+                    planted.unwrap_or_else(|| ground(comb(&[(top, 1.0), (fr.f, (duty * 0.5 - u) * stride)])))
+                } else {
+                    // Swing: from where it lifted to where it will land.
+                    let sw = (u - duty) / (1.0 - duty);
+                    let from = planted.unwrap_or_else(|| ground(comb(&[(top, 1.0), (fr.f, -duty * 0.5 * stride)])));
+                    let to = ground(comb(&[(top, 1.0), (fr.f, ((1.0 - sw) * (1.0 - duty) + duty * 0.5) * stride)]));
+                    let mut p = lerp(from, to, smooth(sw));
+                    p[2] = from[2] + (to[2] - from[2]) * smooth(sw * 1.4 - 0.2) + (if run { 0.3 } else { 0.2 }) * r.leg * (PI * sw).sin();
+                    // Never through the ground under it.
+                    if w.is_some() { p[2] = p[2].max(ground(p)[2]) }
+                    p
+                };
+            }
+            let a = TAU * 2.0 * cyc;
+            bob = if run { 0.05 } else { 0.02 } * r.leg * a.cos();
+            nod = if run { 0.04 } else { 0.08 } * r.neck * a.sin();
+            if !run { hint = Hint::Walk } else { hint = Hint::Run }
+            if !matches!(g.kind, GaitKind::Walk | GaitKind::Trot | GaitKind::Pace) { flex = 0.12 * (TAU * cyc).sin() }
+            phase = (cyc.rem_euclid(1.0) * 255.0) as u8;
+        }
+        Mode::Fall { .. } => {
+            let mut p = g0;
+            p[2] -= 0.5 * crate::units::G as f32 / CELL as f32 * frac * frac;
+            for k in 0..4 {
+                let kick = (t * 1.2 + k as f32 * 1.7).sin();
+                feet[k] = comb(&[(top_xy(k), 1.0), (UP, p[2] - g0[2] + 0.15 * r.leg), (fr.f, 0.3 * r.leg * kick)]);
+            }
+            return quad_assemble(b, &r, fr, p, feet, 0.0, 0.0, 0.0, 0.0, Hint::Alert, 0, t);
+        }
+        Mode::Lie { ticks } => {
+            hint = Hint::Rest;
+            let up = 1.0 - (*ticks as f32 - frac) / GET_UP;
+            lie = 1.0 - min_jerk(up.clamp(0.0, 1.0));
+            for k in 0..4 { feet[k] = b.foot(k).map(|p| cells(p.at)).unwrap_or_else(|| top_xy(k)) }
+        }
+        Mode::Eat(_) => {
+            hint = Hint::Graze;
+            for k in 0..4 { feet[k] = b.foot(k).map(|p| cells(p.at)).unwrap_or_else(|| top_xy(k)) }
+            nod = -0.9 * r.neck + 0.05 * r.neck * (t * 0.7).sin();
+        }
+        _ => {
+            for k in 0..4 { feet[k] = b.foot(k).map(|p| cells(p.at)).unwrap_or_else(|| top_xy(k)) }
+            bob = 0.01 * r.leg * (TAU * t / BREATH).sin();
+        }
+    }
+    let mut f = quad_assemble(b, &r, fr, g0, feet, bob, flex, nod, lie, hint, phase, t);
+    if let Some(w) = w { clear_of_cells(&mut f.joints, Plan::Quadruped, w) }
+    f
+}
+
+/// Keeps every bone's centre line out of solid cells (render side, with a
+/// world): bone by bone from the body out (`fv_draw::Plan::bones` order),
+/// the deepest buried point along a bone is found (every ≤ ¼ cell) and the
+/// bone's far joint moved so that point comes out of its cell the shortest
+/// way, to an open cell within two, plus 0.12 cell (a foot cutting a step's
+/// edge comes up onto it, a hand inside a ledge onto its top). Bones may
+/// stretch a little; a few passes.
+pub fn clear_of_cells(j: &mut [V], plan: Plan, w: &World) {
+    use crate::ground::{open, solid};
+    let cell = |p: V| [p[0].floor() as i64, p[1].floor() as i64, p[2].floor() as i64];
+    // The shortest way out of a solid cell to an open one (≤ 2 cells on).
+    let exit = |p: V| -> Option<(f32, V)> {
+        let c = cell(p);
+        let mut best: Option<(f32, V)> = None;
+        for ax in 0..3 {
+            for dir in [-1i64, 1] {
+                let Some(k) = (1..=2).find(|&k| { let mut n = c; n[ax] += dir * k; open(w, n) }) else { continue };
+                let f = p[ax] - c[ax] as f32;
+                let d = if dir < 0 { f + (k - 1) as f32 } else { 1.0 - f + (k - 1) as f32 } + 0.12;
+                if best.is_none_or(|b| d < b.0) { let mut v = [0.0; 3]; v[ax] = dir as f32 * d; best = Some((d, v)) }
+            }
+        }
+        best
+    };
+    for _ in 0..3 {
+        let mut moved = false;
+        for &(a, c, _, _, _) in plan.bones() {
+            if a == c {
+                if solid(w, cell(j[a])) { if let Some((_, v)) = exit(j[a]) { j[a] = add(j[a], v); moved = true } }
+                continue;
+            }
+            let (pa, pc) = (j[a], j[c]);
+            let n = (len(sub(pc, pa)) / 0.25).ceil().max(1.0) as usize;
+            // The deepest buried point (largest way out), weighted to the
+            // far joint by 1/t.
+            let mut worst: Option<(f32, V)> = None;
+            for i in 1..=n {
+                let t = i as f32 / n as f32;
+                let p = lerp(pa, pc, t);
+                if !solid(w, cell(p)) { continue }
+                if let Some((d, v)) = exit(p) {
+                    let v = mul(v, 1.0 / t);
+                    if worst.is_none_or(|x| d / t > x.0) { worst = Some((d / t, v)) }
+                }
+            }
+            if let Some((_, v)) = worst { j[c] = add(j[c], v); moved = true }
+        }
+        if !moved { break }
+    }
+}
+
+/// The skeleton over its four feet (`J` order), from the body's ground
+/// point `g0`, a bob (cells), a spine flex (radians, gallop), a nod (cells
+/// the head drops), how far down lying (0 standing … 1 on the ground).
+#[allow(clippy::too_many_arguments)]
+fn quad_assemble(b: &Body, r: &QRig, fr: Frame, g0: V, feet: [V; 4], bob: f32, flex: f32, nod: f32, lie: f32, hint: Hint, phase: u8, t: f32) -> Figure {
+    use fv_draw::quadruped as J;
+    let falling = matches!(b.mode, Mode::Fall { .. });
+    // The spine over the ground: hips over the hind feet's ground, the
+    // shoulders over the fore feet's (the lower of each pair: a swinging
+    // foot is off the ground).
+    let gz = |a: usize, c: usize| if falling { g0[2] } else { feet[a][2].min(feet[c][2]) };
+    let height = r.leg * (1.0 - 0.62 * lie);
+    let hips = comb(&[(g0, 1.0), (fr.f, -0.5 * r.body * flex.cos())]);
+    let hips = [hips[0], hips[1], gz(LH, RH) + height * 0.98 + bob - r.body * 0.5 * flex.sin()];
+    let shoulders = comb(&[(g0, 1.0), (fr.f, 0.5 * r.body * flex.cos())]);
+    let shoulders = [shoulders[0], shoulders[1], gz(LF, RF) + height * 0.97 + bob + r.body * 0.5 * flex.sin()];
+    let spine = norm(sub(shoulders, hips));
+    let mut j = vec![[0.0f32; 3]; J::COUNT];
+    j[J::HIPS] = hips;
+    j[J::SHOULDERS] = shoulders;
+    j[J::MID] = add(lerp(hips, shoulders, 0.5), mul(UP, 0.04 * r.leg));
+    // Neck up and forward, the head nodding; down to the ground grazing.
+    let neck_dir = norm(comb(&[(spine, 0.55), (UP, 0.8)]));
+    let mut neck = add(shoulders, mul(neck_dir, r.neck));
+    neck[2] -= nod;
+    let neck = if lie > 0.0 { lerp(neck, comb(&[(shoulders, 1.0), (fr.f, r.neck * 0.8), (UP, r.neck * 0.3)]), lie) } else { neck };
+    j[J::NECK] = neck;
+    let head_dir = norm(comb(&[(fr.f, 1.0), (UP, if nod < -0.3 * r.neck { -1.2 } else { -0.15 })]));
+    j[J::HEAD] = add(neck, mul(head_dir, r.head));
+    j[J::SNOUT] = add(j[J::HEAD], mul(norm(comb(&[(head_dir, 1.0), (UP, -0.35)])), r.snout));
+    // Tail: from the rump, hanging back and down, swaying.
+    let sway = 0.25 * (t * 0.35).sin();
+    let root = comb(&[(hips, 1.0), (spine, -0.12 * r.body), (UP, 0.04 * r.leg)]);
+    j[J::TAIL_ROOT] = root;
+    j[J::TAIL_MID] = comb(&[(root, 1.0), (spine, -0.45 * r.tail), (UP, -0.25 * r.tail), (fr.l, 0.2 * sway * r.tail)]);
+    j[J::TAIL_TIP] = comb(&[(j[J::TAIL_MID], 1.0), (spine, -0.35 * r.tail), (UP, -0.4 * r.tail), (fr.l, 0.5 * sway * r.tail)]);
+    // Legs.
+    let tops = |k: usize| {
+        let (base, s) = match k { LH => (hips, 1.0), RH => (hips, -1.0), LF => (shoulders, 1.0), _ => (shoulders, -1.0) };
+        add(base, mul(fr.l, s * r.half_width))
+    };
+    for (k, idx) in [(LH, J::BL), (RH, J::BR), (LF, J::FL), (RF, J::FR)] {
+        let fore = k == LF || k == RF;
+        let top = tops(k);
+        let mut foot = add(feet[k], mul(UP, QSOLE));
+        if lie > 0.0 {
+            // Folded under the body.
+            let tuck = comb(&[(top, 1.0), (UP, -height * 0.9), (fr.f, if fore { 0.2 } else { -0.1 } * r.body)]);
+            foot = lerp(foot, tuck, lie);
+        }
+        // The cannon stands near-vertical from the foot; the hock (hind) sits
+        // back over it, the wrist (fore) just behind.
+        let hock_t = comb(&[(foot, 1.0), (UP, r.cannon * 0.95), (fr.f, if fore { -0.1 } else { -0.3 } * r.cannon)]);
+        let pole = if fore { mul(fr.f, -1.0) } else { fr.f };
+        let (knee, hock) = two_bone(top, hock_t, r.upper, r.lower, pole);
+        // Out of reach: the foot comes with the hock.
+        let foot = add(foot, sub(hock, hock_t));
+        j[idx[0]] = top;
+        j[idx[1]] = knee;
+        j[idx[2]] = hock;
+        j[idx[3]] = foot;
+    }
+    let small = b.build.leg < 400_000;
+    let fur: [u8; 3] = if small { [176, 92, 42] } else { [138, 98, 62] };
+    let mut colours = Figure::default().colours;
+    colours[3] = fur;
+    colours[6] = [40, 34, 30];
+    let marks = if small { vec![(fv_draw::Mark::TailTip, [235, 232, 225]), (fv_draw::Mark::Legs, [45, 35, 30])] } else { vec![(fv_draw::Mark::Rump, [235, 230, 220])] };
+    Figure {
+        id: b.id,
+        plan: Plan::Quadruped,
+        at: g0,
+        joints: j,
+        hint,
+        phase,
+        size: r.body * 1.9,
+        colours,
+        facing: [fr.f[0], fr.f[1]],
+        dead: if b.harm >= 1000 { 1 } else { 0 },
+        shape: fv_draw::Shape { bushy_tail: small, ..fv_draw::Shape::default() },
+        marks,
+        held: [None, None],
     }
 }
 
@@ -603,7 +1116,7 @@ pub struct Smoother {
 struct Track { id: u64, kind: u8, last: Vec<V>, offset: Vec<V>, since: f32, over: f32 }
 
 fn kind(m: &Mode) -> u8 {
-    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6 }
+    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7 }
 }
 
 /// How long a blend from one mode kind to another takes, ticks.
@@ -784,6 +1297,36 @@ mod tests {
     }
 
     #[test]
+    fn a_body_lying_against_a_wall_has_no_joint_in_the_stone() {
+        // Stone floor to z 4; a wall from x 28 up to z 20; a ledge (two
+        // cells high) from y 28 beside where it lies: it has to lie along
+        // the wall, slid clear of the corner.
+        let t = fv_core::units::celsius(15);
+        let mut w = World::new(40, 40, 24, 7, t);
+        let subs = w.subs.clone();
+        let stone = fv_core::cell::Cell::solid_of(fv_core::substance::STONE, 1000, 2, t, &subs);
+        for x in 0..40 { for y in 0..40 {
+            for z in 0..4 { w.set(x, y, z, stone) }
+            if x >= 28 { for z in 4..20 { w.set(x, y, z, stone) } }
+            if y >= 28 && x < 28 { for z in 4..6 { w.set(x, y, z, stone) } }
+        } }
+        for (facing, ticks) in [([1000, 0], 30), ([0, 1000], 30), ([1000, 0], 4), ([707, 707], 30)] {
+            let mut b = person();
+            b.pos = [27 * CELL + 50_000, 27 * CELL + 50_000, 4 * CELL];
+            b.facing = facing;
+            b.mode = Mode::Lie { ticks };
+            for tick in 0..20 {
+                let f = figure_in(&b, Some(&w), None, tick, 0.5);
+                for (j, v) in f.joints.iter().enumerate() {
+                    let c = [v[0].floor() as i64, v[1].floor() as i64, v[2].floor() as i64];
+                    assert!(!crate::ground::solid(&w, c), "joint {j} at {v:?} in stone (facing {facing:?}, lie {ticks})");
+                    assert!(v[2] >= 4.0, "joint {j} below the floor top: {v:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_smoother_blends_a_mode_change_then_lets_go() {
         let mut b = walker(0.5);
         let mut s = Smoother::default();
@@ -797,6 +1340,65 @@ mod tests {
         assert_eq!(later, figure(&b, 20, 0.0));
     }
 
+    /// A deer standing on four plants under its hips and shoulders.
+    fn deer() -> Body {
+        let mut b = Body::new(1, Build::DEER, 25 * KG, [10 * CELL, 10 * CELL, 4 * CELL], 1_000_000);
+        let q = *b.build.quad().unwrap();
+        for k in 0..4 {
+            let along = if k == LF || k == RF { q.body / 2 } else { -q.body / 2 };
+            let across = if k == LH || k == LF { q.half_width } else { -q.half_width };
+            b.set_foot(k, Some(Plant { cell: [0, 0, 3], at: [b.pos[0] + along, b.pos[1] + across, 4 * CELL] }));
+        }
+        b
+    }
+
+    fn quad_bones(f: &Figure, r: &QRig) {
+        use fv_draw::quadruped as J;
+        for leg in [J::FL, J::FR, J::BL, J::BR] {
+            assert!((d(f.joints[leg[0]], f.joints[leg[1]]) - r.upper).abs() < 2e-3, "{leg:?}");
+            assert!((d(f.joints[leg[1]], f.joints[leg[2]]) - r.lower).abs() < 2e-3, "{leg:?}");
+        }
+        assert!(f.joints.iter().flatten().all(|c| c.is_finite()));
+    }
+
+    #[test]
+    fn a_quadruped_stands_on_four_feet_and_walks_with_its_stance_feet_planted() {
+        use fv_draw::quadruped as J;
+        let mut b = deer();
+        let r = QRig::of(&b.build, b.build.quad().unwrap());
+        let f = figure(&b, 0, 0.0);
+        assert_eq!((f.plan, f.joints.len()), (Plan::Quadruped, J::COUNT));
+        quad_bones(&f, &r);
+        for leg in [J::FL, J::FR, J::BL, J::BR] {
+            assert!((f.joints[leg[3]][2] - (4.0 + QSOLE)).abs() < 0.05, "foot on the ground: {:?}", f.joints[leg[3]]);
+            assert!(f.joints[leg[0]][2] > 4.0 + 0.9 * r.leg, "leg top at hip height");
+        }
+        // The head is up and ahead of the shoulders, the tail behind the hips.
+        assert!(f.joints[J::HEAD][2] > f.joints[J::SHOULDERS][2] && f.joints[J::SNOUT][0] > f.joints[J::SHOULDERS][0]);
+        assert!(f.joints[J::TAIL_TIP][0] < f.joints[J::HIPS][0]);
+        // Hind knees (stifles) forward of the hip–hock line, fore elbows behind.
+        let fwd = |leg: [usize; 4]| f.joints[leg[1]][0] - 0.5 * (f.joints[leg[0]][0] + f.joints[leg[2]][0]);
+        assert!(fwd(J::BL) > 0.0 && fwd(J::FL) < 0.0, "{} {}", fwd(J::BL), fwd(J::FL));
+        // Walking, 0.9 into the stride: LH (offset 0, β 0.8) swinging,
+        // LF (0.25) and RH (0.5) in stance on their plants.
+        let speed = mm_s(1_000);
+        b.mode = Mode::Walk { goal: [40 * CELL, 10 * CELL], speed };
+        b.vel = [speed, 0, 0];
+        b.gait.cycle = 900_000;
+        let f = figure(&b, 0, 0.0);
+        quad_bones(&f, &r);
+        assert_eq!(f.hint, Hint::Walk);
+        assert!(f.joints[J::BL[3]][2] > 4.0 + QSOLE + 0.3, "LH swinging: {:?}", f.joints[J::BL[3]]);
+        for (k, leg) in [(LF, J::FL), (RH, J::BR)] {
+            assert!(d(f.joints[leg[3]], add(cells(b.foot(k).unwrap().at), mul(UP, QSOLE))) < 0.05, "foot {k} on its plant");
+        }
+        // Lying and falling draw whole legs too.
+        for m in [Mode::Lie { ticks: 30 }, Mode::Lie { ticks: 4 }, Mode::Fall { from_z: 0 }, Mode::Stand] {
+            b.mode = m;
+            quad_bones(&figure(&b, 7, 0.4), &r);
+        }
+    }
+
     #[test]
     fn every_mode_draws_whole_bones() {
         use crate::joint::{Joint, Role, Stage};
@@ -805,7 +1407,7 @@ mod tests {
         let mut other = person();
         other.id = 2;
         other.pos[0] += 4 * CELL;
-        let j = |role| Joint { partner: 2, start: 0, role, anchor: [10 * CELL + 2 * CELL, 10 * CELL, 16 * CELL], t: 3, stage: Stage::Hold, goal: None, speed: 0, rise: crate::joint::CARRY_RISE };
+        let j = |role| Joint { partner: 2, start: 0, role, anchor: [10 * CELL + 2 * CELL, 10 * CELL, 16 * CELL], t: 3, stage: Stage::Hold, goal: None, speed: 0, rise: crate::joint::CARRY_RISE, from: [10 * CELL, 12 * CELL, 4 * CELL] };
         // A climb as `climb::start` begins one, at a wall 2 cells ahead.
         let climbing = {
             let t = fv_core::units::celsius(15);
@@ -821,6 +1423,7 @@ mod tests {
         };
         for m in [Mode::Climb(climbing),
                   Mode::Eat(crate::eat::Eating { tick: 7, ..crate::eat::Eating::new(1) }),
+                  Mode::Take(crate::eat::Taking { cell: [11, 10, 4], hand: 0, tick: 0, reach: 16, back: 12, from: [0, 1000], took: 0 }),
                   Mode::Joint(j(Role::Hug)), Mode::Joint(j(Role::Carrier)), Mode::Joint(j(Role::Carried))] {
             b.mode = m;
             for t in 0..40 {

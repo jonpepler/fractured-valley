@@ -1,6 +1,7 @@
-//! A person takes food from a cell and eats it all, bite by bite; mass is
-//! conserved world → hand → stomach to the µg and energy to the q, and the
-//! world's and the body's books stay exact every tick.
+//! A person reaches for food in a cell, takes it and eats it all, bite by
+//! bite; mass is conserved world → hand → stomach to the µg and energy to
+//! the q, and the world's and the body's books stay exact every tick. A
+//! take is a reach out, a grasp and a return, timed by the reach's length.
 
 use fv_body::body::*;
 use fv_body::eat::{self, Eating};
@@ -51,18 +52,39 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     let mut stomach_peak = 0i128;
     let mut at_mouth = Vec::new();
     let mut chew_ticks = 0;
+    let mut taking = None;
+    let (mut contact, mut took_at) = (0, 0);
+    let mut out = Vec::new();
     for tick in 0..4000u64 {
         sim.step();
         if tick == 5 {
             // Out of reach first: a cell across the box.
             assert_eq!(bodies.act(1, Act::Take { cell: [18, 1, 4], hand: 0 }, &mut sim), Some(Outcome::Refused));
-            // (Some of its water has dried off since the start.)
-            before = *sim.world.get(FOOD[0], FOOD[1], FOOD[2]);
-            took = bodies.act(1, Act::Take { cell: FOOD.map(|v| v as i64), hand: 0 }, &mut sim);
-            check(&sim, &bodies, tick);
-            assert_eq!(bodies.act(1, Act::Eat { hand: 0 }, &mut sim), None);
+            assert_eq!(bodies.act(1, Act::Take { cell: FOOD.map(|v| v as i64), hand: 0 }, &mut sim), None);
+            // Busy reaching: no eat (the hand is empty anyway), no second take.
+            assert_eq!(bodies.act(1, Act::Eat { hand: 0 }, &mut sim), Some(Outcome::Refused));
+            assert_eq!(bodies.act(1, Act::Take { cell: FOOD.map(|v| v as i64), hand: 1 }, &mut sim), Some(Outcome::Refused));
+            let Mode::Take(t) = &bodies.list[0].mode else { panic!("not taking") };
+            taking = Some(t.clone());
         }
-        for (_, o) in bodies.step(&mut sim) { if let Outcome::Ate { .. } = o { ate = Some((tick, o)) } }
+        if let Mode::Take(t) = &bodies.list[0].mode {
+            out.push(t.out());
+            // The cell as it is just before the hand closes on it (some of
+            // its water has dried off since the start).
+            if t.tick + 1 == t.reach { before = *sim.world.get(FOOD[0], FOOD[1], FOOD[2]); contact = tick }
+        }
+        for (_, o) in bodies.step(&mut sim) {
+            match o {
+                Outcome::Ate { .. } => ate = Some((tick, o)),
+                Outcome::Took { .. } => {
+                    took = Some(o);
+                    took_at = tick;
+                    assert_eq!(bodies.act(1, Act::Eat { hand: 0 }, &mut sim), None);
+                }
+                _ => {}
+            }
+        }
+        if tick == contact && contact > 0 { assert_eq!(cell_mass(&sim, FOOD), 0, "taken at contact") }
         let b = &bodies.list[0];
         if let Mode::Eat(e) = &b.mode {
             eat_ticks += 1;
@@ -77,8 +99,20 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     let food_mass = before.solid_mass().0 + before.water.0;
     let food_uj = before.chemical(&sim.world.subs).0;
     assert_eq!(took, Some(Outcome::Took { mass: food_mass }));
-    assert!((55_900_000..=56_000_000).contains(&food_mass));
+    assert!((55_800_000..=56_200_000).contains(&food_mass), "{food_mass}");
     assert_eq!(cell_mass(&sim, FOOD), 0, "the cell is empty");
+    // The reach: the body turned to the cell (it stood facing +x, the cell
+    // a step ahead and down at its feet), the hand went out over 0.5–0.9 s,
+    // closed on it for 0.2 s, came back; `Took` when the hand was home.
+    let t = taking.unwrap();
+    eprintln!("take: out {} ticks, back {} ticks; contact tick {contact}, took at {took_at}; hand out {out:?}", t.reach, t.back);
+    assert!((eat::REACH_MIN..=eat::REACH_MAX).contains(&t.reach));
+    assert_eq!(contact, 4 + t.reach as u64); // acted at tick 5, before its step
+    assert_eq!(took_at, 4 + t.total() as u64);
+    assert_eq!(out[0], 0);
+    assert_eq!(out[t.reach as usize], 1000);
+    assert!(out.windows(2).take(t.reach as usize).all(|w| w[1] >= w[0]), "out, steadily");
+    assert_eq!(bodies.list[0].facing, [1000, 0]);
     let (tick, o) = ate.expect("finished eating");
     eprintln!("ate {o:?} at tick {tick} over {eat_ticks} ticks; hand-to-mouth {at_mouth:?}");
     // Every µg went into the stomach, and all its food energy, to the µJ.
@@ -86,9 +120,9 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     let b = &bodies.list[0];
     assert_eq!(b.stomach_mass, food_mass);
     assert!(b.hands[0].is_none());
-    // 7 bites of 8 g (the last a little less), each a reach (0.7 s) and
-    // chewing to the swallow: 28 chews of wood at 1.2 a second, ~23 s. The
-    // last tick is back to standing.
+    // 7 bites of 8 g (the last a little less; an eighth crumb if the piece
+    // took up a little dew while the hand was on its way), each a reach (0.7 s) and
+    // chewing to the swallow: 28 chews of wood at 1.2 a second, ~23 s.
     let mut left = food_mass;
     let mut expect = 0;
     let mut bites = 0;
@@ -98,17 +132,21 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
         bites += 1;
         expect += eat::BITE_AT as usize + eat::chew_ticks(WOOD, bite) as usize;
     }
-    assert_eq!(bites, 7);
+    assert!(bites == 7 || (bites == 8 && food_mass - 7 * eat::BITE < 1_000), "{bites} bites of {food_mass} µg");
     assert_eq!(eat::chew_ticks(WOOD, eat::BITE), 28 * 200 / 12);
-    assert_eq!(eat_ticks + 1, expect);
+    // (The eat starts in answer to `Took`, after that tick's step, so that
+    // tick counts as eating; the last tick is back to standing.)
+    assert_eq!(eat_ticks, expect);
     assert!(chew_ticks > 6 * 400, "chewing most of the time: {chew_ticks} of {eat_ticks}");
     // Digestion moves its food energy to the store at 200 W: the stomach
     // never held it all at once (digestion ran alongside), and the store
     // has gained what left it.
     assert!(stomach_peak > 0 && stomach_peak < q_of_uj(food_uj));
     // The hand rises to the mouth over 0.7 s and back.
-    assert_eq!(at_mouth[eat::REACH as usize - 1], 1000);
-    assert_eq!(at_mouth[0], eat::hand_at_mouth(&Eating { tick: 1, ..Eating::new(0) }));
+    // (The first entry is the eat's tick 0, the tick it started.)
+    assert_eq!(at_mouth[0], 0);
+    assert_eq!(at_mouth[eat::REACH as usize], 1000);
+    assert_eq!(at_mouth[1], eat::hand_at_mouth(&Eating { tick: 1, ..Eating::new(0) }));
     // ~0.62 MJ of "food" in 50 g of wood (15.6 MJ/kg volatile, 32.8 char).
     let chem = before.solid[VOLATILE].0 * 15_600 + before.solid[CHAR].0 * 32_800;
     assert_eq!(chem, food_uj);
@@ -120,12 +158,24 @@ fn a_hand_takes_at_most_two_kilograms_and_stone_is_not_food() {
     let mut bodies = Bodies::default();
     bodies.add(Body::new(1, Build::PERSON, 70 * KG, [9 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], 50_000_000_000));
     sim.step();
-    let rock = cell_mass(&sim, ROCK);
-    let o = bodies.act(1, Act::Take { cell: ROCK.map(|v| v as i64), hand: 1 }, &mut sim);
-    let Some(Outcome::Took { mass }) = o else { panic!("{o:?}") };
+    assert_eq!(bodies.act(1, Act::Take { cell: ROCK.map(|v| v as i64), hand: 1 }, &mut sim), None);
+    // The rock is behind and to the left: the body turns to it.
+    let mut o = Vec::new();
+    let (mut rock, mut after) = (0, 0);
+    for tick in 1..40 {
+        sim.step();
+        if matches!(&bodies.list[0].mode, Mode::Take(t) if t.tick + 1 == t.reach) { rock = cell_mass(&sim, ROCK) }
+        o = bodies.step(&mut sim);
+        if matches!(&bodies.list[0].mode, Mode::Take(t) if t.tick == t.reach) { after = cell_mass(&sim, ROCK) }
+        check(&sim, &bodies, tick);
+        if !o.is_empty() { break }
+    }
+    let [(1, Outcome::Took { mass })] = o[..] else { panic!("{o:?}") };
+    assert!(bodies.list[0].facing[1] > 0 && bodies.list[0].facing[0] <= 0, "{:?}", bodies.list[0].facing);
     assert!(mass <= eat::HAND_LOAD && mass > eat::HAND_LOAD - 10, "{mass}");
-    assert_eq!(cell_mass(&sim, ROCK), rock - mass, "the rest stays in the cell");
+    assert_eq!(after, rock - mass, "the rest stays in the cell");
     check(&sim, &bodies, 0);
+    assert_eq!(bodies.list[0].mode, Mode::Stand);
     assert_eq!(bodies.act(1, Act::Eat { hand: 1 }, &mut sim), Some(Outcome::Refused));
     assert_eq!(bodies.act(1, Act::Take { cell: ROCK.map(|v| v as i64), hand: 1 }, &mut sim), Some(Outcome::Refused), "hand full");
     for tick in 1..40 { sim.step(); bodies.step(&mut sim); check(&sim, &bodies, tick) }
@@ -133,4 +183,74 @@ fn a_hand_takes_at_most_two_kilograms_and_stone_is_not_food() {
     let w: i64 = bodies.loads.iter().map(|l| l.1).sum();
     assert_eq!(w, bodies.list[0].weight_un());
     assert!(bodies.list[0].weight_un() > (72 * KG as i128 * 980_665 / 100_000_000) as i64 - 10);
+}
+
+/// The reach's time grows with its length (Fitts), and a stoop for a low
+/// target adds to it: a table-height cell beside the body is quick, one at
+/// the feet two cells off slow; both within 0.5–0.9 s, the return ~0.5 s.
+#[test]
+fn a_reach_takes_longer_the_further_and_lower_it_goes() {
+    let b = Body::new(1, Build::PERSON, 70 * KG, [9 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], 50_000_000_000);
+    let near_table = eat::reach_ticks(&b, [10, 6, 12]);
+    let far_table = eat::reach_ticks(&b, [13, 6, 12]);
+    let floor = eat::reach_ticks(&b, [11, 6, 4]);
+    eprintln!("table beside {near_table:?}, table 0.4 m off {far_table:?}, floor {floor:?} (ticks out, back)");
+    assert!(near_table.0 < far_table.0 && far_table.0 < floor.0);
+    assert!(near_table.0 >= eat::REACH_MIN && floor.0 <= eat::REACH_MAX);
+    assert_eq!(near_table.1, 10);
+    assert!(floor.1 > near_table.1);
+    assert_eq!(eat::log2_permille(8, 1), 3000);
+    assert_eq!(eat::log2_permille(3, 1), 1584);
+}
+
+/// A take cut short: before contact nothing moves (only `Interrupted`);
+/// after it the hand keeps what it took (`Interrupted`, then `Took`). And
+/// a take whose cell is emptied before the hand gets there ends `Refused`
+/// at the return. Books exact throughout.
+#[test]
+fn a_take_cut_short_or_beaten_to_the_food_ends_in_an_outcome() {
+    let start = || {
+        let mut sim = Sim::new(scene(), Sky::NIGHT);
+        let mut bodies = Bodies::default();
+        bodies.add(Body::new(1, Build::PERSON, 70 * KG, [9 * CELL + 50_000, 6 * CELL + 50_000, 4 * CELL], 50_000_000_000));
+        sim.step();
+        assert_eq!(bodies.act(1, Act::Take { cell: FOOD.map(|v| v as i64), hand: 0 }, &mut sim), None);
+        (sim, bodies)
+    };
+    let steps = |sim: &mut Sim, bodies: &mut Bodies, n: u64| { let mut v = Vec::new(); for t in 0..n { sim.step(); v.extend(bodies.step(sim)); check(sim, bodies, t) } v };
+    let reach = match &start().1.list[0].mode { Mode::Take(t) => t.reach as u64, m => panic!("{m:?}") };
+    // Before contact.
+    let (mut sim, mut bodies) = start();
+    let food = cell_mass(&sim, FOOD);
+    assert!(steps(&mut sim, &mut bodies, reach - 2).is_empty());
+    assert_eq!(bodies.act(1, Act::Stand, &mut sim), Some(Outcome::Stopped));
+    assert_eq!(steps(&mut sim, &mut bodies, 1), vec![(1, Outcome::Interrupted)]);
+    assert!(bodies.list[0].hands[0].is_none() && cell_mass(&sim, FOOD) > food - 100_000);
+    // After contact.
+    let (mut sim, mut bodies) = start();
+    assert!(steps(&mut sim, &mut bodies, reach + 1).is_empty());
+    let m = bodies.list[0].hands[0].unwrap().mass();
+    assert_eq!(bodies.act(1, Act::WalkTo { goal: [3 * CELL, 3 * CELL], speed: mm_s(1_000) }, &mut sim), None);
+    assert_eq!(steps(&mut sim, &mut bodies, 1)[..2], [(1, Outcome::Interrupted), (1, Outcome::Took { mass: m })]);
+    // Beaten to it: the cell is emptied mid-reach.
+    let (mut sim, mut bodies) = start();
+    steps(&mut sim, &mut bodies, 3);
+    let k = *sim.world.get(FOOD[0], FOOD[1], FOOD[2]);
+    let uj = k.skin.0 + k.solid_energy.0 + k.nuclear.0 + k.chemical(&sim.world.subs).0;
+    let mass = k.solid_mass().0 + k.water.0;
+    // Take it away as another taker would: write the cell, book it.
+    {
+        let c = sim.world.get_mut(FOOD[0], FOOD[1], FOOD[2]);
+        c.solid = [Mass(0); 3];
+        c.water = Mass(0);
+        c.skin = Energy(0);
+        c.solid_energy = Energy(0);
+        c.nuclear = Energy(0);
+    }
+    sim.books.commands -= uj as i128;
+    sim.books.commands_mass -= mass as i128;
+    let o = steps(&mut sim, &mut bodies, 60);
+    assert_eq!(o, vec![(1, Outcome::Refused)]);
+    assert!(bodies.list[0].hands[0].is_none());
+    assert_eq!(bodies.list[0].mode, Mode::Stand);
 }

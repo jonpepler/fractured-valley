@@ -58,7 +58,8 @@ pub enum Act {
     Hug { partner: u64 },
     Carry { partner: u64 },
     Eat { hand: usize },
-    /// Take matter from the cell at `cell` into `hand`.
+    /// Reach for the cell at `cell` and take matter from it into `hand`
+    /// (`eat`: `Took` when the hand is back).
     Take { cell: [i64; 3], hand: usize },
 }
 
@@ -77,13 +78,14 @@ pub struct Bodies {
 impl Bodies {
     pub fn add(&mut self, b: Body) { self.list.push(b); self.list.sort_by_key(|b| b.id) }
 
-    /// Place a new person (70 kg, 50 MJ of food energy in store) standing on
+    /// Place a new body of `build` (its `Build::mass`: a person 70 kg; 50 MJ
+    /// of food energy in store) standing on
     /// the top of the solid under cell (x, y, z), or in the air there if
     /// there's none (then it falls). Returns its id: one past the largest.
     pub fn place(&mut self, x: i64, y: i64, z: i64, build: Build, w: &fv_core::world::World) -> u64 {
         let id = self.list.iter().map(|b| b.id).max().unwrap_or(0) + 1;
         let sz = ground::support(w, x, y, z - 1, 0, z.max(0)).map(|s| s + 1).unwrap_or(z);
-        let mut b = Body::new(id, build, 70_000_000_000, [x * CELL + CELL / 2, y * CELL + CELL / 2, sz * CELL], 50_000_000_000);
+        let mut b = Body::new(id, build, build.mass, [x * CELL + CELL / 2, y * CELL + CELL / 2, sz * CELL], 50_000_000_000);
         if ground::solid(w, [x, y, sz - 1]) { walk::stand_feet(&mut b, w) } else { b.mode = Mode::Fall { from_z: b.pos[2] } }
         self.add(b);
         id
@@ -103,12 +105,20 @@ impl Bodies {
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Body> { self.list.iter_mut().find(|b| b.id == id) }
 
     /// Start an act. Returns its outcome at once if it ends at once
-    /// (`Refused`, `Took`, `Stopped`), else `None` and the outcome comes
-    /// from [`Bodies::step`]. A walk, eat or climb that the new act replaces
-    /// ends `Interrupted` (an eat also with its `Ate` so far), reported by
-    /// the next step.
+    /// (`Refused`, `Stopped`), else `None` and the outcome comes from
+    /// [`Bodies::step`] (a take's `Took` when the hand is back). A walk,
+    /// eat, take or climb that the new act replaces ends `Interrupted` (an
+    /// eat also with its `Ate` so far, a take with its `Took` if the hand
+    /// already holds the matter), reported by the next step.
     pub fn act(&mut self, id: u64, act: Act, sim: &mut Sim) -> Option<Outcome> {
         if let Act::WalkTo { speed, .. } = act { if speed <= 0 { return Some(Outcome::Refused) } }
+        // Four feet don't climb, hug or carry (yet).
+        let quad = |id: u64| self.list.iter().any(|b| b.id == id && b.build.plan != Plan::Biped);
+        match act {
+            Act::ClimbTo { .. } if quad(id) => return Some(Outcome::Refused),
+            Act::Hug { partner } | Act::Carry { partner } if quad(id) || quad(partner) => return Some(Outcome::Refused),
+            _ => {}
+        }
         let pending = &mut self.pending;
         let b = self.list.iter_mut().find(|b| b.id == id)?;
         if matches!(b.mode, Mode::Fall { .. } | Mode::Lie { .. }) { return Some(Outcome::Refused) }
@@ -132,18 +142,25 @@ impl Bodies {
         }
         let was_walk = matches!(b.mode, Mode::Walk { .. });
         let was_eat = matches!(b.mode, Mode::Eat(_));
-        // Only standing still or a new walk replaces an eat.
-        if was_eat && !matches!(act, Act::Stand | Act::WalkTo { .. }) { return Some(Outcome::Refused) }
+        let was_take = matches!(b.mode, Mode::Take(_));
+        // Only standing still or a new walk replaces an eat or a take.
+        if (was_eat || was_take) && !matches!(act, Act::Stand | Act::WalkTo { .. }) { return Some(Outcome::Refused) }
         if was_eat {
             pending.push((id, Outcome::Interrupted));
             if let Some(o) = eat::stop(b) { pending.push((id, o)) }
+        }
+        if was_take {
+            // The hand comes back at once, with whatever it holds.
+            pending.push((id, Outcome::Interrupted));
+            if let Some(o) = eat::stop_take(b) { pending.push((id, o)) }
+            b.mode = Mode::Stand;
         }
         let r = match act {
             Act::Stand => { b.set_velocity_muscle([0; 3]); walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; Some(Outcome::Stopped) }
             Act::WalkTo { goal, speed } => { b.mode = Mode::Walk { goal, speed }; None }
             Act::ClimbTo { goal } => climb::start(b, &sim.world, goal),
             Act::LetGo => Some(Outcome::Refused),
-            Act::Take { cell, hand } => Some(eat::take(b, cell, hand, sim)),
+            Act::Take { cell, hand } => eat::take(b, cell, hand, sim),
             Act::Eat { hand } => eat::start(b, hand, &sim.world.subs),
             Act::Hug { partner } => joint::hug(&mut self.list, id, partner, sim.world.tick),
             Act::Carry { partner } => joint::carry(&mut self.list, id, partner, sim.world.tick),
@@ -174,15 +191,25 @@ impl Bodies {
                     if !supported(b, &sim.world) { b.mode = Mode::Fall { from_z: b.pos[2] }; None }
                     else if ticks == 0 { walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; Some(Outcome::Up) } else { b.mode = Mode::Lie { ticks: ticks - 1 }; None }
                 }
-                Mode::Climb(_) => climb::step(b, &sim.world),
+                Mode::Climb(_) => climb::step_sim(b, sim),
                 Mode::Eat(e) => {
                     if supported(b, &sim.world) { eat::step(b, e, &sim.world.subs) } else {
                         // The ground went: it falls, food in hand.
                         out.push((b.id, Outcome::Interrupted));
                         let ate = eat::stop(b);
-                        b.feet = [None, None];
+                        b.lift_feet();
                         b.mode = Mode::Fall { from_z: b.pos[2] };
                         ate
+                    }
+                }
+                Mode::Take(t) => {
+                    if supported(b, &sim.world) { eat::take_step(b, t, sim) } else {
+                        // The ground went: it falls, with whatever is in hand.
+                        out.push((b.id, Outcome::Interrupted));
+                        let took = eat::stop_take(b);
+                        b.lift_feet();
+                        b.mode = Mode::Fall { from_z: b.pos[2] };
+                        took
                     }
                 }
                 // Joint acts run below, a pair at a time.
@@ -206,6 +233,8 @@ impl Bodies {
             };
             if matches!(o, Some(Outcome::Fell { .. })) { give_impact(b, sim, b.heat - heat0) }
             if let Some(o) = o { out.push((b.id, o)) }
+            // A falling body has no foot down (a quadruped's fore pair too).
+            if matches!(b.mode, Mode::Fall { .. }) { b.fore = [None, None] }
             if tick % HEAT_EVERY == 0 { give_heat(b, sim) }
         }
         out.extend(joint::step_all(&mut self.list, &sim.world));
@@ -215,32 +244,34 @@ impl Bodies {
     }
 }
 
-/// Basal metabolism: the store warms the body, [`BASAL_Q`] a tick. An
+/// Basal metabolism: the store warms the body, [`Body::basal_q`] a tick
+/// ([`BASAL_Q`] for a person). An
 /// empty store draws on the stomach directly; with both empty what's left
 /// is burnt and the tick is counted as starving.
 fn basal(b: &mut Body) {
-    if b.store < BASAL_Q {
-        let d = (BASAL_Q - b.store.max(0)).min(b.stomach).max(0);
+    let basal = b.basal_q();
+    if b.store < basal {
+        let d = (basal - b.store.max(0)).min(b.stomach).max(0);
         b.stomach -= d;
         b.store += d;
     }
-    let q = b.store.clamp(0, BASAL_Q);
+    let q = b.store.clamp(0, basal);
     b.burn(q);
-    if q < BASAL_Q { b.starving += 1 }
+    if q < basal { b.starving += 1 }
 }
 
 /// Whether the body has something under it: the cell under its soles, or
 /// a planted foot's cell, holds matter to stand on.
 pub fn supported(b: &Body, w: &fv_core::world::World) -> bool {
     let c = b.feet_cell();
-    ground::solid(w, [c[0], c[1], c[2] - 1]) || b.feet.iter().flatten().any(|f| ground::solid(w, f.cell))
+    ground::solid(w, [c[0], c[1], c[2] - 1]) || b.plants().any(|f| ground::solid(w, f.cell))
 }
 
 /// A standing body whose footing has gone (burnt, broken, fallen away)
 /// falls.
 fn support_check(b: &mut Body, w: &fv_core::world::World) -> Option<Outcome> {
     if supported(b, w) { return None }
-    b.feet = [None, None];
+    b.lift_feet();
     b.mode = Mode::Fall { from_z: b.pos[2] };
     None
 }
@@ -328,9 +359,33 @@ fn give_impact(b: &mut Body, sim: &mut Sim, q: i128) {
     spread(b, sim, &cells, uj);
 }
 
-/// Each body's weight on the cells under its feet: split between planted
-/// feet standing still; walking, all of it on the stance foot (the one
-/// planted last), none on the swinging one. Summed per cell.
+/// Each body's weight on the cells under its feet, µN, summed per cell
+/// and sorted by cell.
+///
+/// - **Standing** (not moving): its weight (and whatever it carries) split
+///   over its planted feet by their shares (a person ½ each; a quadruped
+///   `Quad::fore_share` each fore, the rest over the hind pair), to the µN
+///   with the remainder to the first feet in order: every tick sums to
+///   exactly the weight.
+/// - **Moving: load peaks** (R2 Q1; locomotion-body-plans.md §5.2). Each
+///   foot's vertical force over its stance is a half-sine,
+///   `F(s) = (π/2)·share·W/β · sin(π·s/β)`, so over a stride it averages
+///   `share·W` and all feet together average `W`. Each tick books every
+///   stance foot's *mean* force over the stretch of stride `Δ` the tick
+///   covered: `share·W·(cos(π·a/β) − cos(π·b/β)) / (2Δ)` for the stretch
+///   `[a, b]` of it inside the stance (an integer cosine table, [`cos_pi`]).
+///   Those telescope, so a stride's ticks sum to exactly what the half-sine
+///   gives: the stride average is `W` to rounding (a few µN), while a tick
+///   can carry ~1.1–1.5 W walking and ~2–3 W running, and **nothing in a
+///   flight phase** (no foot down: the body is ballistic for that moment;
+///   the cells feel it as the bigger peaks either side). A stance foot with
+///   no plant (over a gap) gives its share to the planted stance foot
+///   bearing most; with none, to the cell under the soles.
+/// - Falling and carried bodies book nothing; a climber books its holds
+///   (`climb::loads`).
+///
+/// For far bodies (WO26's point tier) [`far_load`] books the weight on one
+/// cell instead: the same stride average, no peaks.
 pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
     let mut v: Vec<([i64; 3], i64)> = Vec::new();
     for b in list {
@@ -338,19 +393,68 @@ pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
         // A climber's weight is on its holds (climb::loads).
         if let Mode::Climb(c) = &b.mode { v.extend(climb::loads(c)); continue }
         let w = b.weight_un() + joint::borne(list, b);
+        let under = { let c = b.feet_cell(); [c[0], c[1], c[2] - 1] };
         let moving = b.vel[0] != 0 || b.vel[1] != 0;
-        let stance = b.feet[b.swing ^ 1].or(b.feet[b.swing]);
-        let feet: Vec<[i64; 3]> = if moving { stance.map(|f| f.cell).into_iter().collect() } else { b.feet.iter().flatten().map(|f| f.cell).collect() };
-        if feet.is_empty() {
-            let c = b.feet_cell();
-            v.push(([c[0], c[1], c[2] - 1], w));
-        } else {
-            let n = feet.len() as i64;
-            for (k, c) in feet.iter().enumerate() { v.push((*c, w / n + if (k as i64) < w % n { 1 } else { 0 })) }
+        let c = walk::contacts(b);
+        if !moving {
+            let feet: Vec<(Plant, i64)> = (0..4).filter_map(|k| c.plants[k].map(|p| (p, c.share[k]))).collect();
+            if feet.is_empty() { v.push((under, w)); continue }
+            let total: i64 = feet.iter().map(|f| f.1).sum();
+            let parts: Vec<i64> = feet.iter().map(|f| (w as i128 * f.1 as i128 / total as i128) as i64).collect();
+            let rem = w - parts.iter().sum::<i64>();
+            for (k, (f, p)) in feet.iter().zip(&parts).enumerate() { v.push((f.0.cell, p + if (k as i64) < rem { 1 } else { 0 })) }
+            continue;
         }
+        let mut force = [0i64; 4];
+        for k in 0..4 { force[k] = stance_force(w, c.share[k], c.u[k], c.duty, c.step) }
+        let lost: i64 = (0..4).filter(|&k| c.plants[k].is_none()).map(|k| force[k]).sum();
+        let mut best: Option<usize> = None;
+        for k in 0..4 {
+            if c.plants[k].is_some() && force[k] > 0 && best.is_none_or(|j| force[k] > force[j]) { best = Some(k) }
+        }
+        for k in 0..4 { if let (Some(p), true) = (c.plants[k], force[k] > 0) { v.push((p.cell, force[k] + if best == Some(k) { lost } else { 0 })) } }
+        if best.is_none() && lost > 0 { v.push((under, lost)) }
     }
     v.sort();
     let mut out: Vec<([i64; 3], i64)> = Vec::new();
     for (c, f) in v { match out.last_mut() { Some(l) if l.0 == c => l.1 += f, _ => out.push((c, f)) } }
     out
+}
+
+/// The point tier's load (locomotion-body-plans.md §5.3 step 4): a body's
+/// whole weight on the cell under its soles, every tick. `None` while it
+/// falls, is carried or climbs.
+pub fn far_load(list: &[Body], b: &Body) -> Option<([i64; 3], i64)> {
+    if matches!(b.mode, Mode::Fall { .. } | Mode::Climb(_)) || joint::carried(b) { return None }
+    let c = b.feet_cell();
+    Some(([c[0], c[1], c[2] - 1], b.weight_un() + joint::borne(list, b)))
+}
+
+/// cos(π·x/`span`) × 2²⁰ for 0 ≤ x ≤ span, from a 65-entry quarter table
+/// (π/128 apart), linear between: exact at 0 (2²⁰) and at `span` (−2²⁰).
+pub fn cos_pi(x: i64, span: i64) -> i64 {
+    const C: [i64; 65] = [
+        1048576, 1048260, 1047313, 1045735, 1043527, 1040690, 1037227, 1033138, 1028428, 1023098, 1017151, 1010592, 1003425,
+        995652, 987281, 978314, 968758, 958618, 947901, 936614, 924761, 912352, 899394, 885893, 871859, 857300, 842224, 826641,
+        810560, 793991, 776944, 759428, 741455, 723036, 704181, 684901, 665210, 645117, 624636, 603779, 582558, 560986, 539076,
+        516841, 494295, 471452, 448324, 424926, 401273, 377377, 353255, 328919, 304386, 279669, 254783, 229744, 204567, 179267,
+        153858, 128357, 102778, 77138, 51451, 25733, 0,
+    ];
+    let at = |i: i64| if i <= 64 { C[i as usize] } else { -C[(128 - i) as usize] };
+    if span <= 0 { return 1 << 20 }
+    let pos = (x.clamp(0, span) as i128 * 128 * 1024 / span as i128) as i64;
+    let (i, f) = (pos >> 10, pos & 1023);
+    if i >= 128 { return -(1 << 20) }
+    at(i) + (at(i + 1) - at(i)) * f / 1024
+}
+
+/// A stance foot's mean force over the last tick, µN (see [`loads`]):
+/// weight `w` µN, `share` ‰, stride phase `u` now, duty factor `duty`, and
+/// the tick's stretch of stride `step` (all in `walk::GAIT_P` units).
+pub fn stance_force(w: i64, share: i64, u: i64, duty: i64, step: i64) -> i64 {
+    if step <= 0 || duty <= 0 || share <= 0 { return 0 }
+    let (a, b) = ((u - step).clamp(0, duty), u.clamp(0, duty));
+    if b <= a { return 0 }
+    let dc = (cos_pi(a, duty) - cos_pi(b, duty)) as i128;
+    (w as i128 * share as i128 * dc * walk::GAIT_P as i128 / (2_000 * step as i128 * (1 << 20))) as i64
 }

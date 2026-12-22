@@ -365,7 +365,7 @@ fn every_act_ends_in_an_outcome() {
 // ── 7. Loads ──────────────────────────────────────────────────────────────
 
 /// A person standing at an edge with one foot over the drop puts its
-/// weight only on solid cells; walking, only the stance foot bears it.
+/// weight only on solid cells; walking, only the stance feet bear it.
 #[test]
 fn loads_go_only_on_solid_cells_and_the_stance_foot() {
     let mut w = flat(24, 12, 30);
@@ -385,7 +385,9 @@ fn loads_go_only_on_solid_cells_and_the_stance_foot() {
         run(&mut sim, &mut bodies, 1, &mut out);
         for (c, _) in &bodies.loads { assert!(fv_body::ground::solid(&sim.world, *c), "load on {c:?}") }
         let walker: Vec<_> = bodies.loads.iter().filter(|l| l.0[2] == 3).collect();
-        if bodies.list[1].mode != Mode::Stand { assert_eq!(walker.len(), 1, "one stance foot: {walker:?}") }
+        // Walking: only feet in stance bear it (one, or two in double
+        // support; lib.rs `loads`).
+        if bodies.list[1].mode != Mode::Stand { assert!((1..=2).contains(&walker.len()), "stance feet: {walker:?}") }
     }
     assert_eq!(bodies.list[0].feet.iter().flatten().count(), 1, "one foot over the drop");
     let total: i64 = bodies.loads.iter().map(|l| l.1).sum();
