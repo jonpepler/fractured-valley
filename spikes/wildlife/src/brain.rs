@@ -1118,7 +1118,13 @@ impl Brain for MindBrain {
                 // it walks (instinct; no recognition needed).
                 let big = b.sp != a.sp && b.live_g() * 4 >= a.live_g();
                 let rushing = b.moved > b.species().walk_cm && dist(b.x, b.y, a.x, a.y) <= d as i64;
-                (big && rushing).then_some((d, b.x, b.y))
+                // Startle: a big other kind right on top of it (within a quarter of the flight
+                // distance), moving or not, makes a grown animal bolt; only the young sit tight
+                // (a leveret's or a fawn's defence is to hide) [U: hares and deer let a predator
+                // close in a form or bed, then bolt at close range; Stankowich 2008 review].
+                let grown = a.lean * 2 >= a.species().lean_mg;
+                let close = grown && dist(b.x, b.y, a.x, a.y) <= fid as i64 / 4;
+                (big && (rushing || close)).then_some((d, b.x, b.y))
             }).min();
             if let Some((_, hx, hy)) = looming { intent = Intent::Flee { from_x: hx, from_y: hy }; }
         }

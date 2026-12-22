@@ -257,9 +257,8 @@ impl Sim {
             Intent::Forage { x, y, .. } => (x, y, sp.forage_cm),
             Intent::Flee { from_x, from_y } => {
                 let a = &self.animals[i];
-                let (dx, dy) = ((a.x - from_x) as i64, (a.y - from_y) as i64);
-                let d = isqrt(dx * dx + dy * dy).max(1);
-                (a.x + (dx * sp.run_cm as i64 / d) as i32, a.y + (dy * sp.run_cm as i64 / d) as i32, sp.run_cm)
+                let (dx, dy) = flee_step(a.x as i64, a.y as i64, from_x as i64, from_y as i64, sp.run_cm as i64, wcm as i64, hcm as i64);
+                (a.x + dx as i32, a.y + dy as i32, sp.run_cm)
             }
             // A chase is run by `catch` in one-second steps after every body has moved: the
             // chaser's body is placed there, where the pursuit left it.
@@ -535,6 +534,7 @@ impl Sim {
         // [U: lagomorphs and deer rest alert; most of their sleep is light]; others sleep deeply.
         let asleep = matches!(bi, Intent::Sleep) && !LIGHT_SLEEPER[b.sp as usize];
         let flush = if asleep { REACH_CM } else { FLUSH_CM };
+        let (wcm, hcm) = (self.valley.width_cm() as i64, self.valley.height_cm() as i64);
         for t in 0..sub {
             let d = isqrt((bx - ax).pow(2) + (by - ay).pow(2));
             if d <= REACH_CM {
@@ -559,8 +559,8 @@ impl Sim {
                     let (dx, dy) = (bx - ax, by - ay);
                     let dd = isqrt(dx * dx + dy * dy).max(1);
                     let run = bs.run_cm as i64 * sqrt_pm / 1000 / sub * (sub - t);
-                    let (dx, dy) = if dd <= 1 { (run, 0) } else { (dx * run / dd, dy * run / dd) };
                     let (wcm, hcm) = (self.valley.width_cm() as i64, self.valley.height_cm() as i64);
+                    let (dx, dy) = if dd <= 1 { (run, 0) } else { flee_step(bx, by, bx - dx, by - dy, run, wcm, hcm) };
                     let b = &mut self.animals[j];
                     b.x = (bx + dx).clamp(0, wcm - 1) as i32; b.y = (by + dy).clamp(0, hcm - 1) as i32;
                 }
@@ -571,9 +571,8 @@ impl Sim {
             let step = va.min(d);
             ax += (bx - ax) * step / d.max(1); ay += (by - ay) * step / d.max(1);
             if running {
-                let (dx, dy) = (bx - ax, by - ay);
-                let dd = isqrt(dx * dx + dy * dy).max(1);
-                bx += dx * vb / dd; by += dy * vb / dd;
+                let (dx, dy) = flee_step(bx, by, ax, ay, vb, wcm, hcm);
+                bx += dx; by += dy;
             }
         }
         self.chaser_to(i, ax, ay, start[i]);
@@ -713,4 +712,23 @@ mod edge_tests {
         for (got, want) in small.iter().zip([1_300, 3_500, 900, 20_000]) { assert!((*got - want).abs() * 10 < want * 2, "{small:?}"); }
         assert!((exp_neg_micro(1_000_000) - 367_879).abs() < 50);
     }
+}
+
+/// One step of flight of `run` cm from (`x`, `y`) away from a hunter at (`fx`, `fy`), inside a
+/// valley `w` × `h` cm. Straight away, unless that runs into the valley's edge: then along the
+/// edge, away from the hunter's side, and out of a corner along the other edge. (A body that only
+/// ran straight away pinned itself against the edge, where the hunter caught it.)
+pub fn flee_step(x: i64, y: i64, fx: i64, fy: i64, run: i64, w: i64, h: i64) -> (i64, i64) {
+    let (dx, dy) = (x - fx, y - fy);
+    let d = isqrt(dx * dx + dy * dy);
+    let (mut dx, mut dy) = if d == 0 { (if x * 2 < w { run } else { -run }, 0) } else { (dx * run / d, dy * run / d) };
+    if x + dx < 0 || x + dx >= w {
+        dx = 0;
+        dy = if dy != 0 { dy.signum() * run } else if y * 2 < h { run } else { -run };
+    }
+    if y + dy < 0 || y + dy >= h {
+        dy = 0;
+        dx = if dx != 0 { dx.signum() * run } else if x * 2 < w { run } else { -run };
+    }
+    (dx, dy)
 }
