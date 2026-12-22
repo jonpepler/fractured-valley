@@ -156,6 +156,12 @@ pub const TIT: Species = Species {
     born_lean_mg: 400, born_fat_mg: 20, wean_d: 35, breed_fat: 300, territorial: true, social: false,
 };
 
+/// A mammal that hunts (takes live prey) raises its young at a den: the mother comes back to
+/// suckle them, then the parents bring food (red fox:
+/// cubs stay below ground about 3–4 weeks, are fed solids from about 4 weeks and provisioned to
+/// about 3–4 months [U: Macdonald 1987; Harris & Baker 2001]).
+pub fn dens(s: &Species) -> bool { s.plan == Plan::Quadruped && s.diet.prey.iter().any(|&p| p > 0) }
+
 /// Species by index: the order `Diet::prey` uses.
 pub const ALL: [Species; 4] = [ROE, HARE, FOX, TIT];
 pub const ROE_I: u8 = 0;

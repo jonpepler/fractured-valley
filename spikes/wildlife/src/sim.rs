@@ -55,6 +55,12 @@ pub struct Sim {
     pub sw: Switches,
 }
 
+/// Den-raising species (`species::dens`): for this many days a mother suckles her young from up
+/// to `DEN_CM` away (a labelled stand-in for her trips back to the earth) [U]; from then to twice
+/// the weaning age she brings them food (`provision_target`).
+pub const DEN_D: u32 = 28;
+pub const DEN_CM: i64 = 20_000;
+
 /// Species that sleep lightly enough to bolt as from rest: roe, hare.
 pub const LIGHT_SLEEPER: [bool; 4] = [true, true, false, false];
 
@@ -270,7 +276,7 @@ impl Sim {
         let (x, y) = (a.x, a.y);
         let got = match food {
             Food::Tissue(k) => Mass::of(Sub::Plant, self.valley.take_tissue(x, y, TISSUES[k as usize], bite)),
-            Food::Voles => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.voles); t.voles -= e; Mass::of(Sub::Lean, e) }
+            Food::Voles => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.voles); t.voles -= e; t.vole_taken += e; Mass::of(Sub::Lean, e) }
             Food::Insects => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.insects); t.insects -= e; Mass::of(Sub::Lean, e) }
             Food::Carcass(cid) => {
                 let mut got = Mass::ZERO;
@@ -354,10 +360,14 @@ impl Sim {
     fn provision_target(&self, i: usize) -> Option<usize> {
         const PROVISION_CM: i64 = 20_000;
         let a = &self.animals[i];
-        if a.species().plan != crate::species::Plan::Bird || a.condition() < 250 { return None; }
+        let den = crate::species::dens(a.species());
+        // A den-raiser carries food home only while in good condition [U: 500‰]: a bird while fair.
+        if !(a.species().plan == crate::species::Plan::Bird || den) || a.condition() < if den { 500 } else { 250 } { return None; }
+        // A den-raiser brings solids from the end of the den days to twice the weaning age.
+        let (from_d, to_d) = if den { (DEN_D, a.species().wean_d * 2) } else { (0, a.species().wean_d) };
         let mut best: Option<(i64, u32, usize)> = None;
         for (j, b) in self.animals.iter().enumerate() {
-            if b.mother != Some(a.id) || b.age_d(self.tick) >= b.species().wean_d { continue; }
+            if b.mother != Some(a.id) || b.age_d(self.tick) < from_d || b.age_d(self.tick) >= to_d { continue; }
             if dist(a.x, a.y, b.x, b.y) > PROVISION_CM { continue; }
             let cap = (b.species().gut_mg * b.lean / b.species().lean_mg.max(1)).max(1);
             let fill = b.gut.total() * 1000 / cap;
@@ -377,11 +387,20 @@ impl Sim {
         if a.age_d(self.tick) >= a.species().wean_d { return; }
         let Some(m) = self.index_of(mid) else { return };
         let sp = a.species();
-        // Milk to cover twice the young's resting burn, if it has room and the mother has fat.
-        let want = (sp.burn_mj_tick(a.lean) * 2 / Sub::Fat.energy()).max(1);
+        // Milk to cover twice the young's resting burn, if it has room and the mother has fat,
+        // given in hourly bouts (a young suckles in bouts [U]): a newborn's tick share was 1 mg,
+        // and `body::digest` keeps 950‰ of a 1 mg pass, rounded to 0, so no milk was ever kept
+        // and every fox cub starved within two days of birth.
+        const BOUT: u32 = DAY / 24;
+        if (self.tick + a.id) % BOUT != 0 { return; }
+        let want = (sp.burn_mj_tick(a.lean) * 2 * BOUT as i64 / Sub::Fat.energy()).max(1);
         let room = (sp.gut_mg * a.lean / sp.lean_mg - a.gut.total()).max(0);
-        let near = dist(a.x, a.y, self.animals[m].x, self.animals[m].y) <= 2_000;
+        let reach = if crate::species::dens(sp) && a.age_d(self.tick) < DEN_D { DEN_CM } else { 2_000 };
+        let near = dist(a.x, a.y, self.animals[m].x, self.animals[m].y) <= reach;
         if !near { return; }
+        // A mother in poor condition lets her milk fail rather than starve herself (the young
+        // die first, as a thin mother's pregnancy is resorbed) [U: 200‰].
+        if self.animals[m].condition() < 200 { return; }
         let give = want.min(room).min(self.animals[m].fat);
         self.animals[m].fat -= give;
         self.animals[i].gut.0[Sub::Fat as usize] += give;
@@ -535,7 +554,11 @@ impl Sim {
             let expect_n = (e.density_milli * self.valley.w as i64 * self.valley.h as i64 * TILE_M2 / 1_000_000).max(1);
             let n_now = self.count(sp) as i64 * 1000;
             let n_milli = edge_arrivals_milli(e, self.valley.w, self.valley.h) * n_now / expect_n;
-            let n_today = (n_milli * (k as i64 + 1) / len as i64) / 1000 - (n_milli * k as i64 / len as i64) / 1000;
+            // Expected n_milli / len thousandths today; the fraction by a seeded draw (a floor
+            // within the window dropped any rate under one a window: no fox ever left a 1 km² valley).
+            let den = 1000 * len as i64;
+            let r = (hash(self.seed, (year * YEAR_D + doy) as u64, sp as u64, 0x1ea7) % den as u64) as i64;
+            let n_today = n_milli / den + if n_milli % den > r { 1 } else { 0 };
             if n_today <= 0 { continue; }
             let tick = self.tick;
             let mut cands: Vec<(u64, u32)> = self.animals.iter()
@@ -552,7 +575,11 @@ impl Sim {
             let k = (doy + YEAR_D - e.from_d) % YEAR_D;
             if k >= len { continue; }
             let n_milli = edge_arrivals_milli(e, self.valley.w, self.valley.h);
-            let n_today = (n_milli * (k as i64 + 1) / len as i64) / 1000 - (n_milli * k as i64 / len as i64) / 1000;
+            // Counted over every window since the epoch, not within one: a floor per window dropped
+            // each window's fraction, so a rate under one a year (a fox into 1 km², 0.9) gave none.
+            let wins = ((year * YEAR_D + doy + YEAR_D - e.from_d) / YEAR_D) as i64;
+            let t = wins * len as i64 + k as i64;
+            let n_today = (n_milli * (t + 1) / len as i64) / 1000 - (n_milli * t / len as i64) / 1000;
             for j in 0..n_today {
                 let r = hash(self.seed, (year * YEAR_D + doy) as u64, sp as u64 | ((j as u64) << 8), 0xed9f);
                 let along = (r % 1000) as i64;

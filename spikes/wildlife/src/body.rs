@@ -154,7 +154,10 @@ pub fn digest(a: &mut Animal, f: &mut Flows) {
 /// lean at maturity, while condition allows.
 pub fn grow(a: &mut Animal, tick: u32, f: &mut Flows) {
     let sp = a.species();
-    if a.lean >= sp.lean_mg || a.condition() < 150 { return; }
+    // Condition judged against the most fat a body of this size holds: against the adult's, a
+    // young never reached 150‰ on milk (a fox cub needed 135 g of fat) and so never grew.
+    let cap = (sp.fat_max_mg * a.lean / sp.lean_mg.max(1)).max(1);
+    if a.lean >= sp.lean_mg || a.fat * 1000 / cap < 150 { return; }
     let per_tick = ((sp.lean_mg - sp.born_lean_mg) * 2 / (sp.mature_d as i64 * DAY as i64)).max(1);
     let lean_add = per_tick.min(sp.lean_mg - a.lean);
     let fat_need = (lean_add * Sub::Lean.energy() * 1000 / 750 + Sub::Fat.energy() - 1) / Sub::Fat.energy();

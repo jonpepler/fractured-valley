@@ -55,6 +55,9 @@ pub struct Tile {
     /// Small-prey fields (mg, `Sub::Lean`).
     pub voles: i64,
     pub insects: i64,
+    /// Voles taken by predators on this tile since the last day (mg): set against the field's own
+    /// deaths that day (`Valley::day`), since the measured vole mortality already includes predation.
+    pub vole_taken: i64,
     /// Dead matter: dung and plant litter (any substance).
     pub dung: Mass,
     pub litter: Mass,
@@ -120,7 +123,7 @@ impl Valley {
                         let woodiness = n1 + (d as i64 * 400 / w as i64);
                         if woodiness > 640 { Habitat::Wood } else if woodiness > 560 { Habitat::Scrub } else { Habitat::Open }
                     };
-                let mut t = Tile { hab, z, veg: [0; NT], reserve: 0, voles: 0, insects: 0, dung: Mass::ZERO, litter: Mass::ZERO };
+                let mut t = Tile { hab, z, veg: [0; NT], reserve: 0, voles: 0, insects: 0, vole_taken: 0, dung: Mass::ZERO, litter: Mass::ZERO };
                 let hi = hab as usize;
                 // Start in early January: winter standing stock (a third of peak grass, half of
                 // browse and bark, no shoots, some mast left), reserve equal to peak.
@@ -170,7 +173,14 @@ impl Valley {
         let mast = (hash(self.seed, year as u64, 0, 0x3a57) % 2001) as i64;
         let autumn = (270..330).contains(&doy);
         let mut sun = 0i64; let mut heat = 0i64; let mut air = self.air;
-        for t in self.tiles.iter_mut() {
+        let (seed, day_n) = (self.seed, (year * YEAR_D + doy) as u64);
+        // Fractions of a mg kept by a seeded dither: rounding them down froze a grazed-down vole
+        // field (below about 100 mg a tile, births and deaths both rounded to 0).
+        let dither = |num: i128, den: i128, ti: usize, salt: u64| -> i64 {
+            let r = (hash(seed, day_n, ti as u64, salt) % den as u64) as i128;
+            ((num / den) + if num % den > r { 1 } else { 0 }) as i64
+        };
+        for (ti, t) in self.tiles.iter_mut().enumerate() {
             let hi = t.hab as usize;
             if hi == 0 { continue; }
             for k in 0..NT {
@@ -213,7 +223,8 @@ impl Valley {
             if vk > 0 {
                 let breeding = (59..305).contains(&doy);
                 let b_pm = if breeding { 17 } else { 3 };
-                let born = (t.voles + vk / 200) * b_pm / 1000 * (vk - t.voles).max(0) / vk;
+                // The refuge seeding is 1 % of K (R1 table).
+                let born = dither((t.voles + vk / 100) as i128 * b_pm as i128 * (vk - t.voles).max(0) as i128, 1000 * vk as i128, ti, 0xb0e5);
                 let upkeep = t.voles * 600 / 1000;
                 let need = upkeep + born * 10;
                 let have = t.veg[0] + t.veg[4];
@@ -226,7 +237,15 @@ impl Valley {
                 air += got - made;
                 heat += got * Sub::Plant.energy() - made * Sub::Lean.energy();
                 let starve = if got < upkeep && upkeep > 0 { t.voles * (upkeep - got) / upkeep / 10 } else { 0 };
-                let d = (t.voles * if breeding { 10 } else { 8 } / 1000 + starve).min(t.voles);
+                // Natural deaths, less what predators took since yesterday: the measured rates
+                // (Kielder, Lambin et al. 2025) are of all deaths, most of them predation by a
+                // community that includes foxes, so a fox's take stands in for a death the field
+                // would have had that day, up to the whole day's (compensatory); beyond that it is
+                // additional [U: how far predation compensates in microtines is debated].
+                let natural = dither(t.voles as i128 * if breeding { 10 } else { 8 }, 1000, ti, 0xdea7);
+                let natural = (natural - t.vole_taken).max(0);
+                t.vole_taken = 0;
+                let d = (natural + starve).min(t.voles);
                 t.voles -= d; t.litter.0[Sub::Lean as usize] += d;
             }
             // **Caterpillars (R1).** Leaf-eating larvae tied to leaf-out: they grow 150 per mille a

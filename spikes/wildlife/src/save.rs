@@ -22,7 +22,7 @@
 //!
 //! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; other bits refused).
 //! - `VALY`: valley seed `u64`, w `i32`, h `i32`; then `w × h` tiles in row order, each: habitat
-//!   `u8`, z `i32`, veg `5 × i64`, reserve, voles, insects `i64`, dung `4 × i64`, litter
+//!   `u8`, z `i32`, veg `5 × i64`, reserve, voles, insects, voles taken today (version 3) `i64`, dung `4 × i64`, litter
 //!   `4 × i64` (a `Mass` is its four substances in `Sub` order); carcass count `u32` and each
 //!   carcass: id `u32`, x, y `i32`, species `u8`, died `u32`, body `4 × i64`; next carcass id
 //!   `u32`; air `i64`; books: sun in, heat out `i64`, edge in, edge out `4 × i64` each, mass0,
@@ -54,7 +54,7 @@ use crate::units::{Mass, SUBS};
 use crate::world::{Books, Carcass, Habitat, Tile, Valley, HABITATS, NT};
 
 pub const MAGIC: &[u8; 8] = b"FVWILDK1";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// A section beyond the world's own: a four-byte tag and its payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,10 +198,10 @@ fn valley_part(w: &mut Vec<u8>, v: &Valley) {
     let Valley { seed, w: vw, h, tiles, carcasses, next_carcass, air, books } = v;
     put_u64(w, *seed); put_i32(w, *vw); put_i32(w, *h);
     for t in tiles {
-        let Tile { hab, z, veg, reserve, voles, insects, dung, litter } = t;
+        let Tile { hab, z, veg, reserve, voles, insects, vole_taken, dung, litter } = t;
         put_u8(w, *hab as u8); put_i32(w, *z);
         for k in veg { put_i64(w, *k); }
-        put_i64(w, *reserve); put_i64(w, *voles); put_i64(w, *insects);
+        put_i64(w, *reserve); put_i64(w, *voles); put_i64(w, *insects); put_i64(w, *vole_taken);
         put_mass(w, dung); put_mass(w, litter);
     }
     put_u32(w, carcasses.len() as u32);
@@ -274,7 +274,7 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
     let seed = r.u64()?;
     let (w, h) = (r.i32()?, r.i32()?);
     if w <= 0 || h <= 0 { return Err("bad valley size".into()); }
-    const TILE_BYTES: usize = 1 + 4 + 8 * NT + 8 * 3 + 8 * SUBS * 2;
+    const TILE_BYTES: usize = 1 + 4 + 8 * NT + 8 * 4 + 8 * SUBS * 2;
     let n = (w as u64) * (h as u64);
     if n > (r.left() / TILE_BYTES) as u64 { return Err("tiles run past the section".into()); }
     let mut tiles = Vec::with_capacity(n as usize);
@@ -283,9 +283,9 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
         let z = r.i32()?;
         let mut veg = [0i64; NT];
         for k in veg.iter_mut() { *k = r.i64()?; }
-        let (reserve, voles, insects) = (r.i64()?, r.i64()?, r.i64()?);
+        let (reserve, voles, insects, vole_taken) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?);
         let (dung, litter) = (r.mass()?, r.mass()?);
-        tiles.push(Tile { hab, z, veg, reserve, voles, insects, dung, litter });
+        tiles.push(Tile { hab, z, veg, reserve, voles, insects, vole_taken, dung, litter });
     }
     let nc = r.u32()?;
     if nc as usize > r.left() / 49 { return Err("carcasses run past the section".into()); }
