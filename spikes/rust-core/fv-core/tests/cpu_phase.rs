@@ -18,12 +18,48 @@ fn room() -> World {
 }
 
 #[test]
-fn no_phase_runs_exactly_as_before() {
+fn a_phase_that_does_nothing_changes_nothing() {
+    // With no phase the tick is as before (the golden and across-machines
+    // tests pin that); a phase that touches nothing must leave the same
+    // world too, so the slot itself adds no effect.
     let (mut a, mut b) = (Sim::new(room(), Sky::afternoon()), Sim::new(room(), Sky::afternoon()));
-    b.cpu_phase = None;
+    b.cpu_phase = Some(Box::new(|_: &mut World, _: &mut Books| false));
     for _ in 0..40 { a.step(); b.step() }
     assert_eq!(a.hash(), b.hash());
     assert_eq!(fv_core::checkpoint::export(&a), fv_core::checkpoint::export(&b));
+}
+
+#[test]
+fn a_phase_that_removes_solid_rebuilds_the_ground() {
+    let mut sim = Sim::new(room(), Sky::afternoon());
+    sim.step();
+    sim.bodies.dirty = false;
+    let mut done = false;
+    sim.cpu_phase = Some(Box::new(move |w: &mut World, books: &mut Books| {
+        if done { return false }
+        done = true;
+        // Take the wood away, booked as a command taking it out of the world.
+        let c = *w.get(5, 5, 1);
+        let mut t = fv_core::ledger::Totals::default();
+        t.add(&c, &w.subs);
+        books.commands -= t.energy();
+        books.commands_mass -= t.mass();
+        let air = Cell::air(c.gas_temperature(), &w.subs);
+        let mut a = air;
+        a.gas = c.gas;
+        a.energy = c.energy;
+        let mut ta = fv_core::ledger::Totals::default();
+        ta.add(&a, &w.subs);
+        books.commands += ta.energy();
+        books.commands_mass += ta.mass();
+        w.set(5, 5, 1, a);
+        true
+    }));
+    sim.step();
+    assert!(sim.bodies.dirty, "solid vanished: the ground for falling bodies is rebuilt");
+    assert_eq!(sim.world.get(5, 5, 1).substance, NONE);
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
 }
 
 #[test]
@@ -47,12 +83,14 @@ fn a_phase_that_books_its_moves_keeps_the_books_exact() {
         pb.energy += e;
         false
     }));
+    let co2_0 = sim.world.get(4, 3, 4).gas[Gas::CarbonDioxide as usize].0;
     for tick in 0..60 {
         sim.step();
         assert_eq!(sim.energy_gap(), 0, "energy gap at tick {tick}");
         assert_eq!(sim.mass_gap(), 0, "mass gap at tick {tick}");
         assert!(sim.first_impossible().is_none(), "impossible store at tick {tick}");
     }
+    assert!(sim.world.get(4, 3, 4).gas[Gas::CarbonDioxide as usize].0 != co2_0, "the phase moved CO₂");
 }
 
 #[test]
