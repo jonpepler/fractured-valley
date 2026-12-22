@@ -484,12 +484,6 @@ impl Sandbox {
         if let Some((r, _)) = self.rot.as_mut() {
             hand_over_live(flora, r, &self.sim, &mut self.live_last);
             for at in flora.dead_wood_cells(&self.sim) { if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); } }
-            // Standing grass (WO22): rot decays only its dead share, so
-            // dead grass rots and the live meadow is left alone.
-            for c in &flora.columns {
-                let at = c.grass_at();
-                if flora.grass_live_at(&self.sim, at).is_some() && !r.patches.contains_key(&at) { r.adopt(&self.sim, at); }
-            }
         }
         self.edits += 1;
         true
@@ -660,12 +654,16 @@ fn new_flora(sim: &Sim) -> fv_plants::flora::Flora {
     f
 }
 
-/// Tells rot the plants' live soil matter (`Rot::set_live`): each live
-/// cell's figure, and 0 for cells live last time and not now (their roots
-/// died and become litter). As fv-rot's own plants test hands it over.
+/// Tells rot the plants' live matter (`Rot::set_live`): roots, reserves
+/// and seed in the soil, and the live share of each grass cell; 0 for cells
+/// live last time and not now (dead roots and grass become litter). As
+/// fv-rot's own plants test hands it over.
 #[cfg(all(feature = "plants", feature = "rot"))]
 fn hand_over_live(flora: &fv_plants::flora::Flora, rot: &mut fv_rot::Rot, sim: &Sim, last: &mut std::collections::BTreeMap<[usize; 3], i64>) {
-    let now: std::collections::BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
+    let mut now: std::collections::BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
+    // Standing grass too (WO22, e73e637): rot keeps its live share and
+    // rots the dead rest; a grass cell no longer live gets 0 (all dead).
+    for c in &flora.columns { let at = c.grass_at(); if let Some(live) = flora.grass_live_at(sim, at) { now.insert(at, live); } }
     for c in last.keys() { if !now.contains_key(c) { rot.set_live(*c, 0, sim) } }
     for (&c, &m) in &now { rot.set_live(c, m, sim) }
     *last = now;

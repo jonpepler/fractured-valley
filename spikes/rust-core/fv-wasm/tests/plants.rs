@@ -38,11 +38,14 @@ fn plants_and_rot_skip_a_season_together() {
     assert!(s.grow_days(91));
     check(&s, "a season");
     assert!(s.flora().unwrap().rot_on, "rot owns decay");
-    // The grass cells are in rot's care (it decays only their dead share).
+    // The grass cells are in rot's care, their live share labelled live.
     let (f, r) = (s.flora().unwrap(), s.rot().unwrap());
     let grass: Vec<_> = f.columns.iter().map(|c| c.grass_at()).filter(|&at| f.grass_live_at(s.sim(), at).is_some()).collect();
     assert!(!grass.is_empty());
-    assert!(grass.iter().all(|at| r.patches.contains_key(at)), "every grass cell adopted");
+    let off: Vec<_> = grass.iter().filter_map(|at| { let got = r.patches.get(at).map(|p| p.work().pool[fv_rot::LIVE]); let organic = s.sim().world.get(at[0], at[1], at[2]).solid[fv_core::cell::VOLATILE].0;
+        // Rot labels live at most what the cell holds.
+        let want = f.grass_live_at(s.sim(), *at).map(|l| l.min(organic)); (got != want).then(|| (*at, got, want, organic)) }).take(5).collect();
+    assert!(off.is_empty(), "grass cells whose live label differs (at, rot, plants, organic): {off:?} of {}", grass.len());
     for _ in 0..5 { s.step(1); check(&s, "after"); }
 }
 
