@@ -110,14 +110,15 @@ const FACE = array<i32, 16>(
 );
 // A solid partly gone (eaten, rotted, burnt away) is drawn smaller, in
 // whole pixels, sitting on its floor: the top comes down a row at a time,
-// the sides shortening under it, to a low mound. Rows from the top:
-//   7/8 …     ¾      ½      ¼     ⅒ and less
-//   . . . .  . . . .  . . . .  . . . .  . . . .
-//   T T T T  . T T .  . . . .  . . . .  . . . .
-//   L L R R  T T T T  T T T T  . T T .  . . . .
-//   L L R R  L L R R  L L R R  L L R R  . T T .
-// (from 14 pixels to 4, the full cell's being 14; below a quarter left the
-// ash flecks thin it further, as before).
+// the sides shortening under it, to a low slab. Rows from the top, by the
+// share left (`shrink_step`):
+//   ⅞ … ⅝    ⅝ … ⅜    ⅜ … 0.175  below
+//   . . . .  . . . .  . . . .  . . . .
+//   T T T T  . T T .  . . . .  . . . .
+//   L L R R  T T T T  T T T T  . T T .
+//   L L R R  L L R R  L L R R  L L R R
+// (12, 10, 8 and 6 pixels, the full cell's being 14; below a quarter left
+// the ash flecks thin it further, as before).
 const SHRUNK = array<i32, 64>(
     -1, -1, -1, -1,   0,  0,  0,  0,   1,  1,  2,  2,   1,  1,  2,  2,
     -1, -1, -1, -1,  -1,  0,  0, -1,   0,  0,  0,  0,   1,  1,  2,  2,
@@ -126,7 +127,7 @@ const SHRUNK = array<i32, 64>(
 );
 // How many rows the top came down, so its pixels shade as the full top's
 // rows they stand for (its front row catches the light as a ledge).
-const SHRUNK_DROP = array<i32, 4>(0, 1, 1, 3);
+const SHRUNK_DROP = array<i32, 4>(0, 1, 1, 2);
 
 // Which step of `SHRUNK` a cell with `left` (0 … 1) of its solid shows.
 fn shrink_step(left: f32) -> i32 {

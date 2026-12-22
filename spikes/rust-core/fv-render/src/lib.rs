@@ -913,7 +913,8 @@ impl Renderer {
             let (mut flags, mut reflect, mut mirror) = (flags, 0.0, [0.0f32; 3]);
             // Deeper than half a cell, the water stands in the cells above
             // the bed: its surface is drawn there (below).
-            let rise = (water_mm / fv_core::substance::CELL_MM as f32).round() as usize;
+            // (Water that isn't a finite depth is skipped; none rises past the box.)
+            let rise = if water_mm.is_finite() { ((water_mm / fv_core::substance::CELL_MM as f32).round() as usize).min(nz) } else { 0 };
             // Its surface is open to the sky, lit at least as well as the scene
             // on average, however shaded the bed is.
             if rise >= 1 { water_column(view, &colours, [x, y, z], rise, water_mm, albedo, std::array::from_fn(|k| light[k].max(mean_light[k])), sky, whole, &mut f.blocks) }
@@ -1272,7 +1273,10 @@ fn water_column(view: &View, colours: &[[f32; 3]], bed: [usize; 3], rise: usize,
     let (nx, ny, nz) = (view.nx, view.ny, view.nz);
     let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
     let [x, y, zb] = bed;
-    let top = (zb + rise).min(nz - 1);
+    // The surface: `rise` cells up, but never into a solid above (an
+    // overhang), whatever depth the view reports.
+    let top = (zb + 1..=(zb + rise).min(nz - 1)).take_while(|&z| view.cells[idx(x, y, z)].kind != SOLID).last().unwrap_or(zb);
+    if top == zb { return }
     // The bed as seen through the water: darkened and tinted by the water
     // (`wet_surface`), and how much of it shows through the murk.
     let (seen, _) = wet_surface(bed_albedo, water_mm);
@@ -1285,7 +1289,9 @@ fn water_column(view: &View, colours: &[[f32; 3]], bed: [usize; 3], rise: usize,
     let open_side = |a: usize, b: usize, z: usize| {
         if a >= nx || b >= ny { return whole }
         let c = &view.cells[idx(a, b, z)];
-        c.kind != SOLID && c.water_mm <= 0.0
+        // A solid drawn smaller (`shrinks`) no longer hides the water's side.
+        let above = (z + 1 < nz).then(|| view.cells[idx(a, b, z + 1)].kind);
+        (c.kind != SOLID || shrinks(c, above)) && c.water_mm <= 0.0
     };
     let at = view.at;
     for z in zb + 1..=top {
