@@ -94,6 +94,10 @@ impl Flora {
     /// every exchange with the air is booked (see [`crate::book`]).
     pub fn grow_days(&mut self, sim: &mut Sim, days: u32) {
         sim.sync();
+        // The world may have been edited or burnt since the last call: re-find
+        // the soil columns (plant state is kept where a column is unchanged),
+        // so the growth clock never treats a placed block as soil.
+        self.refresh_columns(sim);
         let mut left = days;
         while left > 0 {
             let d = self.step_days.min(left);

@@ -876,19 +876,33 @@ pub fn plant_through(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y
     let mut ok = false;
     let r = clock_edit(sim, &cells, 0, |w| {
         let mut f = Flows::default();
+        let mut kept_water = 0i64;
         if matches!(w.get(stem[0], stem[1], stem[2]).substance, GRASS | LEAVES) {
-            // Grass or litter under the seedling: its tissue into the soil, its water dries off.
+            // Grass or litter under the seedling: its tissue into the soil;
+            // its water stays for the new stem (a dry stem would cook in the
+            // sun, WO22/WO31 22 Dec) and only what the stem can't hold dries off.
             let parts = w.get(stem[0], stem[1], stem[2]).solid;
             let c = w.get_mut(stem[0], stem[1], stem[2]);
             c.solid = [Mass(0); 3];
-            f.vapour_out += c.water.0;
+            kept_water = c.water.0;
             c.water.0 = 0;
             c.substance = NONE;
             let b = w.get_mut(base[0], base[1], base[2]);
             for k in 0..3 { b.solid[k].0 += parts[k].0 }
         }
         w.get_mut(stem[0], stem[1], stem[2]).substance = wood_substance(&w.subs, twig);
-        if !move_tissue(w, base, stem, WOOD, twig) { w.get_mut(stem[0], stem[1], stem[2]).substance = NONE; return f }
+        if !move_tissue(w, base, stem, WOOD, twig) {
+            w.get_mut(stem[0], stem[1], stem[2]).substance = NONE;
+            f.vapour_out += kept_water;
+            return f
+        }
+        // The live stem holds wood's own moisture (900 ‰), first from the
+        // grass's water, then drawn from the soil below.
+        let want = twig * 900 / 1_000;
+        let keep = kept_water.min(want);
+        w.get_mut(stem[0], stem[1], stem[2]).water.0 += keep;
+        f.vapour_out += kept_water - keep;
+        if keep < want { crate::book::move_water(w, base, stem, want - keep); }
         for &(c, m) in &leaf_cells {
             w.get_mut(c[0], c[1], c[2]).substance = LEAVES;
             if !move_tissue(w, base, c, LEAVES, m) { w.get_mut(c[0], c[1], c[2]).substance = NONE }

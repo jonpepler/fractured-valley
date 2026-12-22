@@ -65,3 +65,21 @@ fn seedlings_at_the_box_edge_stay_possible() {
         }
     }
 }
+
+/// WO22's and WO31's repro: no growth step at all, just planting and
+/// ticking. Every species at edge spots, 60 ticks in afternoon sun.
+#[test]
+fn a_fresh_seedling_survives_its_first_minutes_in_sun() {
+    for species in 0..fv_plants::species::SPECIES.len() as u8 {
+        for &(x, y) in &[(23usize, 13usize), (0, 12), (6, 0), (12, 12)] {
+            let mut sim = Sim::new(ground(24, 24, 16, 1), Sky::afternoon());
+            sim.step();
+            let mut flora = Flora::new(&sim, sim.world.seed, 100);
+            let what = format!("species {species} at ({x},{y})");
+            flora.plant_tree(&mut sim, x, y, species).expect("planted");
+            for t in 0..60 { sim.step(); sound(&sim, &format!("{what}, tick {t} after planting")) }
+            let s = sim.world.get(x, y, 4);
+            assert!(s.water.0 > 0, "{what}: the stem is dry");
+        }
+    }
+}
