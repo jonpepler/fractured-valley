@@ -2,6 +2,9 @@
 //! person's last 30 days (reserves, what they ate and burnt, illness, wounds, how far from home,
 //! what they spent the day doing, their job) and their village's food on the death day and 30 days
 //! before (larder, ripe plants and meat near the hut), and how their village-mates were faring.
+//! Every 5 days it also prints each village's line (`food`): people alive, their mean fat, the
+//! larder and its dried part, ripe plants and meat near the hut, and the world's meat and nuts put
+//! into larders and larder food eaten so far.
 //! It changes nothing in the run: the same mode and seed give the same world as `long_run`.
 //! `cargo run --release --example wild_hunger -- MODE SEED [DAYS]`
 use fv_mind_lab::wild::fixed::dist;
@@ -74,7 +77,14 @@ fn main() {
         }
         let n = s.w.bodies.len();
         let day = s.w.day() as u32;
-        for v in 0..food_hist.len() { let f = village_food(&s, v); let h = &mut food_hist[v]; h.push_back(f); if h.len() > KEEP + 1 { h.pop_front(); } }
+        for v in 0..food_hist.len() { let f = village_food(&s, v); let h = &mut food_hist[v]; h.push_back(f); if h.len() > KEEP + 1 { h.pop_front(); }
+            if day % 5 == 0 {
+                let folk: Vec<i64> = s.w.bodies.iter().filter(|b| b.alive && !b.wanderer && b.village as usize == v).map(|b| b.fat / 1000).collect();
+                let mean = if folk.is_empty() { 0 } else { folk.iter().sum::<i64>() / folk.len() as i64 };
+                println!("food day {day} doy {} v {v} alive {} mean_fat_kJ {mean} larder_kJ {} dried_kJ {} ripe_plants {} mouthfuls {} meat_kJ {} | world meat_put {} nuts_put {} larder_eaten {}",
+                    s.w.doy(), folk.len(), f.larder_kj, s.w.ext3.dried.get(v).copied().unwrap_or(0), f.plants_ripe, f.plant_mouthfuls, f.meat_kj,
+                    s.w.ext2.meat_put, s.w.ext3.nuts_put, s.w.ext.larder_eaten);
+            } }
         for i in 0..n {
             let b = &s.w.bodies[i];
             if !b.alive && (b.died.is_none() || dead_seen[i]) { continue; }
