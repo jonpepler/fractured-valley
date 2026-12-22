@@ -27,6 +27,7 @@
 //! Switches: `--plants 0`, `--rot 0`, `--wildlife 0`, `--villagers 0`,
 //! `--weather 0` turn a system off; `--look B|B1|B2|B3` picks the figure look.
 
+mod camp;
 mod weather;
 
 use fv_core::cell::Cell;
@@ -70,7 +71,8 @@ struct Args {
     plants: bool,
     rot: bool,
     wildlife: bool,
-    villagers: bool,
+    /// mind (a mind-lab village, default), script (the stand-in) or off.
+    villagers: String,
     weather: bool,
     stills: u32,
     /// Close framing: the camera's centre cell (x, y) and the native view size (px).
@@ -84,8 +86,8 @@ fn args() -> Args {
     let raw: Vec<String> = std::env::args().collect();
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
-        mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 60, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 14, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: true, weather: true, stills: 4, centre: None, view: [320, 180],
+        mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
@@ -109,7 +111,7 @@ fn args() -> Args {
             "--plants" => a.plants = on(),
             "--rot" => a.rot = on(),
             "--wildlife" => a.wildlife = on(),
-            "--villagers" => a.villagers = on(),
+            "--villagers" => a.villagers = match v { "mind" | "script" => v.into(), "0" | "off" => "off".into(), _ => panic!("--villagers is mind, script or off") },
             "--weather" => a.weather = on(),
             "--centre" => { let p: Vec<usize> = v.split(',').map(|t| t.parse().unwrap()).collect(); a.centre = Some([p[0], p[1]]) }
             "--view" => { let p: Vec<usize> = v.split(',').map(|t| t.parse().unwrap()).collect(); a.view = [p[0], p[1]] }
@@ -263,6 +265,47 @@ fn villagers(lay: &Layout, day: u64, hour: f32, seed: u64) -> Vec<Figure> {
     v
 }
 
+/// The mind-lab village's people on this world: mind-lab metres from its
+/// hut, 10 cells a metre from the engine hut's door. People in the hut's
+/// footprint, or asleep within 4 m of it, are inside and not drawn; anyone
+/// off the patch is out of frame. Returns the figures and how many are
+/// inside, out of frame.
+fn mind_villagers(camp: &camp::Camp, lay: &Layout, t_s: f32, seed: u64) -> (Vec<Figure>, usize, usize) {
+    use camp::Doing;
+    let door = [lay.hut[0] as f32 + 25.0, lay.hut[1] as f32 + 10.0];
+    let (mut v, mut inside, mut away) = (Vec::new(), 0, 0);
+    for p in camp.people() {
+        let (x, y) = (door[0] + p.x_m * 10.0, door[1] + p.y_m * 10.0);
+        let in_hut = (lay.hut[0] as f32..lay.hut[0] as f32 + 24.0).contains(&x) && (lay.hut[1] as f32..lay.hut[1] as f32 + 20.0).contains(&y);
+        if in_hut || (p.doing == Doing::Sleep && p.x_m.hypot(p.y_m) < 4.0) { inside += 1; continue }
+        if x < 1.0 || y < 1.0 || x >= lay.n as f32 - 1.0 || y >= lay.n as f32 - 1.0 { away += 1; continue }
+        let colours = fv_draw::standin::person_colours(seed ^ (p.idx as u64 * 7919));
+        let at = [x, y, lay.surface(x, y)];
+        let id = 1_000 + p.idx as u64;
+        let mut f = match p.doing {
+            Doing::Walk | Doing::Run => fv_draw::standin::walker(id, at, p.heading, t_s, colours),
+            _ => fv_draw::standin::stand(id, at, p.heading, t_s, colours),
+        };
+        f.hint = match p.doing { Doing::Walk => Hint::Walk, Doing::Run => Hint::Run, Doing::Gather => Hint::Graze, Doing::Sit | Doing::Sleep => Hint::Rest, Doing::Stand => Hint::Stand };
+        if p.doing != Doing::Walk && p.doing != Doing::Run { f.joints.clear() }
+        f.at = at;
+        v.push(f);
+    }
+    (v, inside, away)
+}
+
+/// Figures standing in solid matter other than grass or leaves (the hut, a
+/// trunk, a stone): a clipping check like WO24's walk-fall check. Counts
+/// figures whose column from the feet to 60 % of their height meets such a cell.
+fn clipped(figs: &[Figure], w: &World) -> usize {
+    figs.iter().filter(|f| f.dead == 0).filter(|f| {
+        let (x, y) = (f.at[0].floor() as usize, f.at[1].floor() as usize);
+        if x >= w.nx || y >= w.ny { return false }
+        let (z0, z1) = (f.at[2].floor() as usize, (f.at[2] + f.size * 0.6).ceil() as usize);
+        (z0..z1.min(w.nz)).any(|z| { let s = w.get(x, y, z).substance; s != NONE && s != GRASS && s != LEAVES })
+    }).count()
+}
+
 /// Wildlife figures on this world: the lab's positions (cm) in cells, on
 /// the engine's ground; those off the patch are left out.
 fn animals(wild: &WildSim, lay: &Layout) -> Vec<Figure> {
@@ -357,6 +400,9 @@ fn main() {
         }
         flora.plant_tree(&mut sim, lay.hut[0] - 6, lay.hut[1] + 24, fv_plants::species::BIRCH);
     }
+    // The mind-lab village (also the weather's source), its day 0 put on day of year 79.
+    let mut camp = (a.villagers == "mind" || a.weather).then(|| camp::Camp::new(a.seed, (a.frames as f64 * a.days_per_frame) as u32 + 2));
+    let camp_offset_s = ((a.start_doy + 365 - camp::DAY0_DOY) % 365) as u64 * 86_400;
     let mut rot = Rot::new();
     let mut live = BTreeMap::new();
     if a.rot { rot.adopt_all(&sim); if a.plants { hand_over(&flora, &mut rot, &sim, &mut live) } }
@@ -383,7 +429,8 @@ fn main() {
     let mut video = encoder(&path, width, height + band, a.fps);
 
     let mut wx = Weather::new();
-    let (mut t_grow, mut t_rot, mut t_wild, mut t_light, mut t_draw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut t_grow, mut t_rot, mut t_wild, mut t_light, mut t_draw, mut t_camp) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let mut clips = 0usize;
     let mut done_days = 0.0f64;
     let still_every = (a.frames / a.stills.max(1)).max(1);
     for f in 0..a.frames {
@@ -418,7 +465,15 @@ fn main() {
             while wild.tick < want { wild.step(&mut brain) }
             t_wild += t.elapsed().as_secs_f64();
         }
-        if a.weather { wx.advance_to(a.seed, a.start_doy, day * 24 + hour as u64) }
+        let mut camp_note = String::new();
+        if let Some(c) = camp.as_mut() {
+            let t = Instant::now();
+            c.run_to(camp_offset_s + day * 86_400 + (hour * 3600.0) as u64);
+            t_camp += t.elapsed().as_secs_f64();
+            // The region's weather, from the village's own sim.
+            let m = &c.s.w.weather;
+            wx = Weather { block: m.block, wet: m.wet, rain: m.rain, wind_from: m.wind_from, wind: m.wind, cloud: m.cloud, snap: m.snap };
+        } else if a.weather { wx.advance_to(a.seed, a.start_doy, day * 24 + hour as u64) }
         let sky = if a.weather { weather::sky_at(doy, hour, &wx) } else { Sky::afternoon() };
         let air = wx.air_mc(doy, hour);
         // Light a copy for a few ticks and draw it (the run stays on the slow clocks).
@@ -435,7 +490,13 @@ fn main() {
         let t = Instant::now();
         let mut figures = Vec::new();
         if a.wildlife { figures.extend(animals(&wild, &lay)) }
-        if a.villagers { figures.extend(villagers(&lay, day, hour, a.seed)) }
+        match (a.villagers.as_str(), camp.as_ref()) {
+            ("mind", Some(c)) => { let (v, inside, away) = mind_villagers(c, &lay, hour * 3600.0, a.seed); camp_note = format!("village: {} drawn, {inside} in the hut, {away} out of frame", v.len()); figures.extend(v) }
+            ("script", _) => figures.extend(villagers(&lay, day, hour, a.seed)),
+            _ => {}
+        }
+        let clip = clipped(&figures, &sim.world);
+        if clip > 0 { clips += clip; println!("frame {f}: {clip} figure(s) clipping solid matter") }
         let covers = if a.rot { rot.covers(&sim) } else { Vec::new() };
         renderer.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
         renderer.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
@@ -453,14 +514,15 @@ fn main() {
         let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s", wx.cloud / 10, wx.wind as f32 / 10.0) };
         let cap = format!("{} {}  {:02}:00  {:+.0}C  {wtxt}", dom, MONTHS[month(doy)], hour as u32, air as f32 / 1000.0);
         c.text(4 * k, height as i32 + 3 * k, &cap, [235, 235, 235], k);
-        c.text(4 * k, height as i32 + 13 * k, "villagers scripted; animals: WO26 lab; *overlay", [150, 150, 150], k);
+        let who = match a.villagers.as_str() { "mind" => "villagers: mind-lab window", "script" => "villagers: scripted", _ => "no villagers" };
+        c.text(4 * k, height as i32 + 13 * k, &format!("{who}; animals: WO26 lab; *overlay"), [150, 150, 150], k);
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("write to ffmpeg");
         if f % still_every == 0 || f + 1 == a.frames {
             write_png(&format!("{}/{tag}-t{:04}-{}{}.png", a.out, f, dom, MONTHS[month(doy)]), width, height + band, &c.px);
         }
         t_draw += t.elapsed().as_secs_f64();
         if f % 10 == 0 || f + 1 == a.frames {
-            println!("frame {f:4} day {day:3} {cap} | trees {} grass {} g, rot patches {}, roe/hare/fox {}/{}/{} (lab: births {:?} deaths {:?} left {:?}) | {:.0} s", flora.trees.len(), flora.grass_mass(&sim) / 1_000_000,
+            println!("frame {f:4} day {day:3} {cap} | trees {} grass {} g, {camp_note} | rot patches {}, roe/hare/fox {}/{}/{} (lab: births {:?} deaths {:?} left {:?}) | {:.0} s", flora.trees.len(), flora.grass_mass(&sim) / 1_000_000,
                      rot.patches.len(), wild.count(ROE_I), wild.count(HARE_I), wild.count(FOX_I), wild.stats.births, wild.stats.deaths, wild.stats.left, started.elapsed().as_secs_f64());
         }
     }
@@ -470,7 +532,9 @@ fn main() {
     let days = (done_days.floor()).max(1.0);
     println!("{path}");
     println!("books exact (engine and wildlife); engine hash {:016x}, wildlife hash {:016x}", sim.hash(), wild.state_hash());
-    println!("wall {:.0} s for {} frames, {:.0} simulated days. Per simulated day: growth {:.2} s, rot {:.2} s, wildlife {:.2} s. Per frame: light {:.2} s, draw+encode {:.2} s",
-             started.elapsed().as_secs_f64(), a.frames, days, t_grow / days, t_rot / days, t_wild / days, t_light / a.frames as f64, t_draw / a.frames as f64);
+    println!("wall {:.0} s for {} frames, {:.0} simulated days. Per simulated day: growth {:.2} s, rot {:.2} s, wildlife {:.2} s, village {:.2} s. Per frame: light {:.2} s, draw+encode {:.2} s",
+             started.elapsed().as_secs_f64(), a.frames, days, t_grow / days, t_rot / days, t_wild / days, t_camp / days, t_light / a.frames as f64, t_draw / a.frames as f64);
+    println!("clipping: {clips} figure-frames in solid matter");
+    if let Some(c) = &camp { println!("village: mode {} ({}), {} people alive, hash {:016x}", camp::ARM, c.mode.len(), c.people().len(), c.s.state_hash()) }
     println!("command: {}", a.cmd);
 }
