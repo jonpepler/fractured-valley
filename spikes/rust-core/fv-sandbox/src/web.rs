@@ -205,6 +205,8 @@ impl Screen {
         if let Some(next) = self.living_next.as_ref() {
             self.renderer.set_living(compose_living(self.living_prev.as_ref(), next, self.world, t, turns));
         }
+        // The sky the world is lit by (WO28's colours follow the sun).
+        if let Some(sky) = self.sky.as_ref() { self.renderer.set_sky(sky) }
         self.renderer.draw(&v, &Camera { centre, scale }, &target);
         self.in_flight.store(true, Relaxed);
         self.submitted_at = perf_now();
