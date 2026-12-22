@@ -749,24 +749,58 @@ fn tonemap(c: vec3<f32>) -> vec3<f32> {
 
 // Bloom: light far above the exposure spills into the pixels around it, as
 // it does in an eye or a lens (view only). Only what is over BLOOM_FROM
-// spreads, with a Gaussian of BLOOM_RADIUS native pixels.
+// spreads, with a Gaussian of BLOOM_RADIUS native pixels. The Gaussian is
+// separable, so it runs as two 11-tap blurs at native size (across into
+// one image, then down into another) before the final pass, which reads
+// the result once per native pixel: its cost no longer grows with the
+// upscale. Taps off the image count as dark, as before.
 const BLOOM_FROM: f32 = 1.5;
 const BLOOM_RADIUS: i32 = 5;
 const BLOOM_STRENGTH: f32 = 0.12;
-fn bloom(p: vec2<i32>) -> vec3<f32> {
+// The blur's input: the across-blur for the down-blur, the finished bloom
+// for the final pass.
+@group(0) @binding(3) var bloom_in: texture_2d<f32>;
+
+fn bloom_w(d: i32) -> f32 {
+    return exp(-f32(d * d) / (0.5 * f32(BLOOM_RADIUS * BLOOM_RADIUS)));
+}
+
+// The 1D weights' sum; the 2D kernel's is its square.
+fn bloom_weight() -> f32 {
+    var weight = 0.0;
+    for (var d = -BLOOM_RADIUS; d <= BLOOM_RADIUS; d += 1) { weight += bloom_w(d); }
+    return weight;
+}
+
+@fragment
+fn fs_bloom_across(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(floor(pos.xy));
     let s = vec2<i32>(g.native_size);
     var sum = vec3<f32>(0.0);
-    var weight = 0.0;
-    for (var dy = -BLOOM_RADIUS; dy <= BLOOM_RADIUS; dy += 1) {
-        for (var dx = -BLOOM_RADIUS; dx <= BLOOM_RADIUS; dx += 1) {
-            let w = exp(-f32(dx * dx + dy * dy) / (0.5 * f32(BLOOM_RADIUS * BLOOM_RADIUS)));
-            weight += w;
-            let q = p + vec2<i32>(dx, dy);
-            if q.x < 0 || q.y < 0 || q.x >= s.x || q.y >= s.y { continue; }
-            sum += w * max(scene_at(q) - vec3<f32>(BLOOM_FROM), vec3<f32>(0.0));
-        }
+    for (var dx = -BLOOM_RADIUS; dx <= BLOOM_RADIUS; dx += 1) {
+        let q = p + vec2<i32>(dx, 0);
+        if q.x < 0 || q.x >= s.x { continue; }
+        sum += bloom_w(dx) * max(scene_at(q) - vec3<f32>(BLOOM_FROM), vec3<f32>(0.0));
     }
-    return sum / weight * BLOOM_STRENGTH;
+    // Normalised here, so the image between the passes stays small.
+    return vec4<f32>(sum / bloom_weight(), 0.0);
+}
+
+@fragment
+fn fs_bloom_down(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(floor(pos.xy));
+    let s = vec2<i32>(g.native_size);
+    var sum = vec3<f32>(0.0);
+    for (var dy = -BLOOM_RADIUS; dy <= BLOOM_RADIUS; dy += 1) {
+        let q = p + vec2<i32>(0, dy);
+        if q.y < 0 || q.y >= s.y { continue; }
+        sum += bloom_w(dy) * textureLoad(bloom_in, q, 0).rgb;
+    }
+    return vec4<f32>(sum / bloom_weight() * BLOOM_STRENGTH, 0.0);
+}
+
+fn bloom(p: vec2<i32>) -> vec3<f32> {
+    return textureLoad(bloom_in, p, 0).rgb;
 }
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {

@@ -13,10 +13,12 @@
 //!    sprite pixel) with a depth test, so nearer cells cover farther ones
 //!    exactly: blocks and tufts first, then smoke blended back to front, then
 //!    flames added on top.
-//! 4. Scale that image up by a whole number, add a little bloom around
-//!    what is far brighter than the exposure, tone-map it with a filmic
-//!    curve (the fire's core clips to white while the surroundings keep
-//!    their shading) and draw a dark outline where the world meets the sky.
+//! 4. Blur what is far brighter than the exposure into a bloom image, at
+//!    native size (two 11-tap blurs, across then down).
+//! 5. Scale the native image up by a whole number, add the bloom, tone-map
+//!    it with a filmic curve (the fire's core clips to white while the
+//!    surroundings keep their shading) and draw a dark outline where the
+//!    world meets the sky.
 //!
 //! Living things (WO28, [`Renderer::set_living`]): with wind, grass and leaf
 //! tufts sway by whole pixels (more the farther they stand from solid
@@ -311,6 +313,9 @@ pub struct Renderer {
     smoke_pipe: wgpu::RenderPipeline,
     flame_pipe: wgpu::RenderPipeline,
     composite_pipe: wgpu::RenderPipeline,
+    /// The bloom's two blurs at native size (across, then down).
+    bloom_across_pipe: wgpu::RenderPipeline,
+    bloom_down_pipe: wgpu::RenderPipeline,
     /// The native image and its depth, rebuilt when the scale changes.
     native: Option<Native>,
     instances: Option<(wgpu::Buffer, u64)>,
@@ -363,6 +368,13 @@ struct Native {
     /// the same tone curve as reflected light.
     flames: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// The bloom blurred across, then down (the finished bloom).
+    bloom_across: wgpu::TextureView,
+    bloom: wgpu::TextureView,
+    /// Bind groups for the bloom's two blurs and the final pass, which
+    /// differ only in the image they read at binding 3.
+    across_group: wgpu::BindGroup,
+    down_group: wgpu::BindGroup,
     group: wgpu::BindGroup,
 }
 
@@ -399,6 +411,11 @@ impl Renderer {
                 count: None,
             }, wgpu::BindGroupLayoutEntry {
                 binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            }, wgpu::BindGroupLayoutEntry {
+                binding: 3,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
                 count: None,
@@ -453,8 +470,8 @@ impl Renderer {
         let tuft_pipe = sprite_pipe("fs_tuft", opaque);
         let smoke_pipe = sprite_pipe("fs_smoke", over);
         let flame_pipe = sprite_pipe("fs_flame", add);
-        let composite_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("composite"),
+        let full_pipe = |entry: &str, format: wgpu::TextureFormat| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
             layout: Some(&composite_pl),
             vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
             primitive: wgpu::PrimitiveState::default(),
@@ -462,17 +479,20 @@ impl Renderer {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs_composite"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: out_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
         });
+        let composite_pipe = full_pipe("fs_composite", out_format);
+        let bloom_across_pipe = full_pipe("fs_bloom_across", NATIVE_FORMAT);
+        let bloom_down_pipe = full_pipe("fs_bloom_down", NATIVE_FORMAT);
         let figures = figures::Figures::new(&device, &globals);
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
-            block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe,
+            block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
             native: None, instances: None, block_cache: None, block_groups: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, frame_key: None, frame_cache: None, uploaded: None,
         }
@@ -811,6 +831,29 @@ impl Renderer {
                 pass.draw(0..6, range);
             }
         }
+        // Bloom, at native size: blur what's far over the exposure across,
+        // then down, so the final pass reads it once per native pixel.
+        for (label, view, pipe, group) in [
+            ("bloom across", &native.bloom_across, &self.bloom_across_pipe, &native.across_group),
+            ("bloom down", &native.bloom, &self.bloom_down_pipe, &native.down_group),
+        ] {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("composite"),
@@ -851,16 +894,23 @@ impl Renderer {
         let colour = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let flames = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let depth = texture(DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("composite"),
+        let bloom_across = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let bloom = texture(NATIVE_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        // Binding 3 is never the image the pass draws into.
+        let group_reading = |label, input: &wgpu::TextureView| self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
             layout: &self.composite_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&colour) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&flames) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(input) },
             ],
         });
-        self.native = Some(Native { size, colour, flames, depth, group });
+        let across_group = group_reading("bloom across", &bloom);
+        let down_group = group_reading("bloom down", &bloom_across);
+        let group = group_reading("composite", &bloom);
+        self.native = Some(Native { size, colour, flames, depth, bloom_across, bloom, across_group, down_group, group });
     }
 
     /// Pick this frame's exposure and how much like day the scene is.
