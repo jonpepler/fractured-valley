@@ -284,9 +284,13 @@ pub struct Tree {
     /// Seasons since planting (advances on 1 January).
     pub year: u16,
     pub nodes: Vec<Node>,
-    /// Root mass, µg (spread evenly over the root cells; the rest of their
-    /// organic surplus is reserves).
+    /// Root mass and reserve (starch) mass, µg: plant state, kept explicitly
+    /// (WO22's rot decays soil humus below any "base share", so they can't be
+    /// read as the soil's organic surplus). Both are organic mass of WOOD's
+    /// composition in the root cells, capped by the organic matter those
+    /// cells hold.
     pub roots: i64,
+    pub reserve: i64,
     /// Root cells: the first `next_root` of [`root_offsets`] that have soil,
     /// less those in `root_skip` (already someone's when reached).
     pub next_root: u32,
@@ -450,10 +454,15 @@ impl Tree {
         }
         v
     }
-    /// Its reserves: the organic surplus of its root cells beyond the roots, µg.
-    pub fn reserve(&self, w: &World, cols: &[Column], col_at: &[u32]) -> i64 {
+    /// Its reserves, µg (explicit state; the arguments are kept for callers).
+    pub fn reserve(&self, _w: &World, _cols: &[Column], _col_at: &[u32]) -> i64 { self.reserve }
+    /// Its root and reserve mass in each of its root cells (an even share;
+    /// remainder to the first), µg.
+    pub fn per_root_cell(&self, w: &World, cols: &[Column], col_at: &[u32]) -> Vec<([usize; 3], i64)> {
         let rc = self.root_cells(w, cols, col_at);
-        reserve_in(w, &rc, self.roots)
+        let n = rc.len().max(1) as i64;
+        let all = self.roots + self.reserve;
+        rc.iter().enumerate().map(|(k, c)| (*c, all / n + if k == 0 { all % n } else { 0 })).collect()
     }
     /// Bytes this tree takes in memory (struct and heap).
     pub fn memory_bytes(&self) -> usize {
@@ -488,8 +497,14 @@ impl Tree {
             self.leaf_cells(&starts, i, &mut v);
             for (c, p) in v { if mass_as(w, c, LEAVES) == 0 { self.nodes[i].leaf_skip |= 1 << p } }
         }
-        let have: i64 = rc.iter().map(|p| excess_dry(w, *p)).sum();
-        self.roots = self.roots.min(have);
+        // Roots and reserves can't exceed the organic matter their cells hold
+        // (rot or fire may have taken some): scale both down if they do.
+        let have: i64 = rc.iter().map(|p| organic_dry(w, *p)).sum();
+        let mine = self.roots + self.reserve;
+        if mine > have {
+            self.roots = (self.roots as i128 * have as i128 / mine as i128) as i64;
+            self.reserve = (self.reserve as i128 * have as i128 / mine as i128) as i64;
+        }
         self.apar_j = if self.leaves_on { self.nodes.iter().filter(|n| !n.dead()).map(|n| n.q as i64).sum() } else { 0 };
     }
 
@@ -542,6 +557,8 @@ impl Tree {
         self.apar_j = total;
         self.light_age = 0;
     }
+    /// Every cell its graph claims (world indices), holding its tissue or not.
+    pub fn claimed_cells(&self, w: &World) -> Vec<usize> { self.footprint(w, &self.starts()).0.into_keys().collect() }
     /// Its WOOD cells holding wood now.
     pub fn wood_cells_now(&self, w: &World) -> Vec<[usize; 3]> {
         self.tissue(w, &self.starts()).into_iter().filter(|(_, k)| *k == WOOD).map(|(c, _)| us(c)).collect()
@@ -561,7 +578,7 @@ impl Tree {
     pub fn encode(&self, out: &mut Vec<u8>) {
         let u16_ = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_le_bytes());
         let u32_ = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
-        out.push(3); // format version
+        out.push(4); // format version
         out.push(self.species);
         u32_(out, self.id);
         out.extend_from_slice(&self.seed.to_le_bytes());
@@ -571,6 +588,7 @@ impl Tree {
         u32_(out, self.age_days);
         u16_(out, self.year);
         out.extend_from_slice(&self.roots.to_le_bytes());
+        out.extend_from_slice(&self.reserve.to_le_bytes());
         u32_(out, self.next_root);
         out.push(self.root_skip.len() as u8);
         for b in &self.root_skip { out.extend_from_slice(&b.to_le_bytes()) }
@@ -604,7 +622,7 @@ impl Tree {
         let u16_ = |s: &[u8]| u16::from_le_bytes([s[0], s[1]]);
         let u32_ = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
         let i64_ = |s: &[u8]| i64::from_le_bytes(s.try_into().unwrap());
-        if take!(1)[0] != 3 { return None }
+        if take!(1)[0] != 4 { return None }
         let species = take!(1)[0];
         if species as usize >= SPECIES.len() { return None }
         let id = u32_(take!(4));
@@ -615,6 +633,7 @@ impl Tree {
         let age_days = u32_(take!(4));
         let year = u16_(take!(2));
         let roots = i64_(take!(8));
+        let reserve = i64_(take!(8));
         let next_root = u32_(take!(4));
         let nskip = take!(1)[0] as usize;
         let mut root_skip = Vec::with_capacity(nskip);
@@ -645,7 +664,7 @@ impl Tree {
             nodes.push(Node { parent, born, hops, dir, len, order, flags, low, rings, leaf_n, ring_skip, leaf_skip, q });
         }
         let apar_j = if leaves_on { nodes.iter().filter(|n| !n.dead()).map(|n| n.q as i64).sum() } else { 0 };
-        Some((Tree { species, id, seed, base, alive, death, age_days, year, nodes, roots, next_root, root_skip, pending, light_age, last_doy, leaves_on, flushed, checked, seeded, last_build, npp_year, stress_days, stress_years, q_doy, apar_j, stats: TreeStats::default() }, at))
+        Some((Tree { species, id, seed, base, alive, death, age_days, year, nodes, roots, reserve, next_root, root_skip, pending, light_age, last_doy, leaves_on, flushed, checked, seeded, last_build, npp_year, stress_days, stress_years, q_doy, apar_j, stats: TreeStats::default() }, at))
     }
 }
 
@@ -700,15 +719,23 @@ pub fn excess_organic(w: &World, p: [usize; 3]) -> i64 {
     let base = c.solid[MINERAL].0 * (comp[VOLATILE] + comp[CHAR]) / comp[MINERAL].max(1);
     (c.solid[VOLATILE].0 + c.solid[CHAR].0 - base).max(0)
 }
-/// Dry tissue of WOOD's composition a soil cell's organic surplus stands for, µg.
-fn excess_dry(w: &World, p: [usize; 3]) -> i64 {
-    let c = w.subs[WOOD as usize].composition;
-    excess_organic(w, p) * 1_000 / (c[VOLATILE] + c[CHAR]).max(1)
-}
 /// The root share of each of `n` root cells (remainder to the first).
 fn root_share(roots: i64, n: usize, k: usize) -> i64 { if n == 0 { 0 } else { roots / n as i64 + if k == 0 { roots % n as i64 } else { 0 } } }
-fn cell_reserve(w: &World, rc: &[[usize; 3]], roots: i64, k: usize) -> i64 { (excess_dry(w, rc[k]) - root_share(roots, rc.len(), k)).max(0) }
-fn reserve_in(w: &World, rc: &[[usize; 3]], roots: i64) -> i64 { (0..rc.len()).map(|k| cell_reserve(w, rc, roots, k)).sum() }
+/// All the organic matter (volatile + char) a cell holds, as dry tissue of
+/// WOOD's composition, µg.
+fn organic_dry(w: &World, p: [usize; 3]) -> i64 {
+    let c = w.get(p[0], p[1], p[2]);
+    let comp = w.subs[WOOD as usize].composition;
+    (c.solid[VOLATILE].0 + c.solid[CHAR].0).max(0) * 1_000 / (comp[VOLATILE] + comp[CHAR]).max(1)
+}
+/// What plain soil of this cell's mineral would hold as organic, as dry
+/// tissue (only a ceiling for how much a tree piles in: never read as roots).
+fn base_dry(w: &World, p: [usize; 3]) -> i64 {
+    let c = w.get(p[0], p[1], p[2]);
+    let s = w.subs[SOIL as usize].composition;
+    let comp = w.subs[WOOD as usize].composition;
+    c.solid[MINERAL].0 * (s[VOLATILE] + s[CHAR]) / s[MINERAL].max(1) * 1_000 / (comp[VOLATILE] + comp[CHAR]).max(1)
+}
 
 /// Whether adding `parts` to a soil cell keeps its water within its pores.
 fn fits(w: &World, at: [usize; 3], parts: [i64; 3]) -> bool {
@@ -774,6 +801,14 @@ struct Plan {
 /// the soil. Returns None if there is no room.
 #[allow(clippy::too_many_arguments)]
 pub fn plant(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y: usize, species: u8, id: u32, seed: u64, doy: u32) -> Option<Tree> {
+    plant_through(sim, cols, col_at, x, y, species, id, seed, doy, false)
+}
+
+/// [`plant`], also through loose leaf litter on the ground cell when
+/// `litter_ok` (the caller has checked no living tree holds it): the litter
+/// goes into the soil like grass does.
+#[allow(clippy::too_many_arguments)]
+pub fn plant_through(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y: usize, species: u8, id: u32, seed: u64, doy: u32, litter_ok: bool) -> Option<Tree> {
     let nx = sim.world.nx;
     let (_, col) = column_at(cols, col_at, nx, x as i64, y as i64)?;
     let col = *col;
@@ -783,7 +818,7 @@ pub fn plant(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y: usize,
     let stem = [x, y, base[2] + 1];
     {
         let c = sim.world.get(stem[0], stem[1], stem[2]);
-        if !(c.substance == GRASS || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0)) { return None }
+        if !(c.substance == GRASS || (litter_ok && c.substance == LEAVES) || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0)) { return None }
         let b = sim.world.get(base[0], base[1], base[2]);
         let parts = tissue_parts(&sim.world.subs, WOOD, sp.seed);
         if (0..3).any(|k| b.solid[k].0 < parts[k] * 2) { return None }
@@ -791,7 +826,7 @@ pub fn plant(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y: usize,
     let mut t = Tree {
         species, id, seed, base: [base[0] as u16, base[1] as u16, base[2] as u16], alive: true, death: None, age_days: 0, year: 0,
         nodes: vec![Node { parent: NIL, born: 0, hops: 0, dir: UP, len: 1, order: 0, flags: 0, low: 0, rings: 0, leaf_n: 0, ring_skip: 0, leaf_skip: 0, q: 0 }],
-        roots: 0, next_root: 0, root_skip: Vec::new(),
+        roots: 0, reserve: 0, next_root: 0, root_skip: Vec::new(),
         pending: 0, light_age: u32::MAX / 2, last_doy: doy, leaves_on: (60..250).contains(&doy), flushed: 1, checked: 0, seeded: 0, last_build: 0,
         npp_year: 0, stress_days: 0, stress_years: 0, q_doy: doy as u16, apar_j: 0, stats: TreeStats::default(),
     };
@@ -818,8 +853,8 @@ pub fn plant(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y: usize,
     let mut ok = false;
     let r = clock_edit(sim, &cells, 0, |w| {
         let mut f = Flows::default();
-        if w.get(stem[0], stem[1], stem[2]).substance == GRASS {
-            // The grass under the seedling: its tissue into the soil, its water dries off.
+        if matches!(w.get(stem[0], stem[1], stem[2]).substance, GRASS | LEAVES) {
+            // Grass or litter under the seedling: its tissue into the soil, its water dries off.
             let parts = w.get(stem[0], stem[1], stem[2]).solid;
             let c = w.get_mut(stem[0], stem[1], stem[2]);
             c.solid = [Mass(0); 3];
@@ -849,7 +884,7 @@ pub struct After { pub seed_mass: i64 }
 /// One tree-step for `days` days ending on day of year `doy`. Returns what
 /// the booked edit did (None if the tree didn't step: dead, or its days are
 /// still building up) and any seed to spread.
-pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32) -> (Option<Result<Booked, Undone>>, After) {
+pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32, rot_on: bool) -> (Option<Result<Booked, Undone>>, After) {
     let mut after = After::default();
     if !t.alive { return (None, after) }
     t.age_days += days;
@@ -875,7 +910,7 @@ pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u
     let backup = t.clone();
     let plan = make_plan(&sim.world, t, cols, col_at, rc, doy, flush, fall, check, build);
     let cap = t.apar_on(doy) as i128 * d as i128 * 1_000_000;
-    let r = clock_edit(sim, &plan.cells, cap, |w| exec(w, t, &plan, doy, d));
+    let r = clock_edit(sim, &plan.cells, cap, |w| exec(w, t, &plan, doy, d, rot_on));
     match r {
         Ok(_) => {
             tidy(t);
@@ -999,7 +1034,7 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
         }
         let (l, wd) = t.node_masses(w, &starts);
         let (leaf, wood): (i64, i64) = (l.iter().sum(), wd.iter().sum());
-        let spare = reserve_in(w, &plan.roots, t.roots) - Tree::rm_day(leaf, wood, t.roots) * 20;
+        let spare = t.reserve - Tree::rm_day(leaf, wood, t.roots) * 20;
         let spend = spare.max(0) * FLUSH_PERMILLE / 1_000;
         let deficit = leaf_deficit(t, &l, sp.deciduous);
         let cost_exist = deficit * 4 / 3;
@@ -1026,7 +1061,7 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
         // Keep winter upkeep, next spring's leaves, and the leaf share of this
         // season's production (capped at the leaf mass) for next spring's shoots.
         let upkeep = Tree::rm_day(leaf, wood, t.roots) * 30;
-        let reserve = reserve_in(w, &plan.roots, t.roots);
+        let reserve = t.reserve;
         // Fine roots are upkeep, not investment (functional balance, Brouwer
         // 1963): they are kept up to ROOT_PER_LEAF × the leaf mass from
         // reserves above winter upkeep, before next spring's leaves are set
@@ -1502,32 +1537,36 @@ fn shed_plan(w: &World, t: &mut Tree, starts: &[[i64; 3]], plan: &mut Plan, doy:
     }
 }
 
-/// Respires up to `m` µg of reserves (nearest root cells first).
-fn respire_reserves(w: &mut World, rc: &[[usize; 3]], roots: i64, m: i64, f: &mut Flows) -> i64 {
-    let mut left = m;
+/// Respires up to `m` µg of reserves out of the root cells (nearest first,
+/// never more than a cell's organic matter), lowering `reserve`.
+fn respire_reserves(w: &mut World, rc: &[[usize; 3]], reserve: &mut i64, m: i64, f: &mut Flows) -> i64 {
+    let mut left = m.min(*reserve);
     let mut got = 0;
-    for k in 0..rc.len() {
+    for &p in rc {
         if left <= 0 { break }
-        let c = left.min(cell_reserve(w, rc, roots, k));
+        let c = left.min(organic_dry(w, p));
         if c <= 0 { continue }
-        let (fl, gone) = respire_as(w, rc[k], WOOD, c, rc[k]);
+        let (fl, gone) = respire_as(w, p, WOOD, c, p);
         f.add(fl);
         left -= gone;
         got += gone;
     }
+    *reserve -= got;
     got
 }
 
-/// Moves up to `m` µg of reserves into cell `to` as wood (or seed).
-fn draw_reserves(w: &mut World, rc: &[[usize; 3]], roots: i64, to: [usize; 3], m: i64) -> i64 {
-    let mut left = m;
+/// Moves up to `m` µg of reserves out of the root cells into cell `to` as
+/// wood (or seed), lowering `reserve`.
+fn draw_reserves(w: &mut World, rc: &[[usize; 3]], reserve: &mut i64, to: [usize; 3], m: i64) -> i64 {
+    let mut left = m.min(*reserve);
     let mut got = 0;
-    for k in 0..rc.len() {
+    for &p in rc {
         if left <= 0 { break }
-        let c = left.min(cell_reserve(w, rc, roots, k));
+        let c = left.min(organic_dry(w, p));
         if c <= 0 { continue }
-        if move_tissue(w, rc[k], to, WOOD, c) { left -= c; got += c }
+        if move_tissue(w, p, to, WOOD, c) { left -= c; got += c }
     }
+    *reserve -= got;
     got
 }
 
@@ -1543,7 +1582,8 @@ fn pick(w: &World, zone: &[[usize; 3]], from: &mut usize, ok: impl Fn(&Cell) -> 
 
 /// Puts `m` µg of new assimilate into reserves: organic mass of WOOD's
 /// composition made from CO₂ and soil water in the root cells, taking new
-/// root cells (ones nobody's surplus is in yet) as it needs.
+/// root cells as it needs (each holds at most [`SPOT_CAP`] above what plain
+/// soil of its mineral would).
 fn deposit(w: &mut World, t: &mut Tree, rc: &mut Vec<[usize; 3]>, plan: &Plan, m: i64, rot: &mut usize, f: &mut Flows) -> i64 {
     let mut left = m;
     let mut got = 0;
@@ -1555,17 +1595,11 @@ fn deposit(w: &mut World, t: &mut Tree, rc: &mut Vec<[usize; 3]>, plan: &Plan, m
             cand += 1;
             if idx < t.next_root { continue }
             t.next_root = idx + 1;
-            if excess_dry(w, cell) > UG {
-                let (b, bit) = (idx as usize / 64, idx as usize % 64);
-                if t.root_skip.len() <= b { t.root_skip.resize(b + 1, 0) }
-                t.root_skip[b] |= 1 << bit;
-                continue;
-            }
             rc.push(cell);
         }
         let p = rc[k];
         k += 1;
-        let room = SPOT_CAP - excess_dry(w, p);
+        let room = SPOT_CAP + base_dry(w, p) - organic_dry(w, p);
         if room <= 0 { continue }
         let c = left.min(room);
         let parts = tissue_parts(&w.subs, WOOD, c);
@@ -1574,11 +1608,12 @@ fn deposit(w: &mut World, t: &mut Tree, rc: &mut Vec<[usize; 3]>, plan: &Plan, m
         let Some(src) = pick(w, &plan.zone, rot, |cell| cell.water.0 >= water) else { break };
         if let Some(fl) = add_tissue(w, p, WOOD, c, p, src) { f.add(fl); left -= c; got += c }
     }
+    t.reserve += got;
     got
 }
 
 /// The step itself, inside the booked edit.
-fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows {
+fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: bool) -> Flows {
     let sp = t.species();
     let mut f = Flows::default();
     let mc = calendar::air_mc(doy);
@@ -1593,15 +1628,17 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
     let leaf: i64 = if t.leaves_on { l.iter().sum() } else { 0 };
     let wood: i64 = wd.iter().sum();
     let rm = ((leaf as i128 * LEAF_RM as i128 + t.roots as i128 * ROOT_RM as i128 + wood as i128 * WOOD_RM as i128) * q10 as i128 * days as i128 / 100_000_000) as i64;
-    let got = respire_reserves(w, &rc, t.roots, rm, &mut f);
+    let got = respire_reserves(w, &rc, &mut t.reserve, rm, &mut f);
     t.stats.maint += got;
     if got < rm { t.stress_days += days as u32 }
-    // Fine roots die (respired: stand-in for decomposers), evenly over the root cells.
+    // Fine roots die. With rot on (WO22) the dead roots stay in the soil as
+    // its organic matter for the rotters; without it they are respired here
+    // (stand-in for decomposers), evenly over the root cells.
     let turn = t.roots * ROOT_TURN * days / 100_000;
-    if turn > 0 && !rc.is_empty() {
+    if rot_on { t.roots -= turn.min(t.roots) } else if turn > 0 && !rc.is_empty() {
         let mut gone_all = 0;
         for k in 0..rc.len() {
-            let d = root_share(turn, rc.len(), k).min(excess_dry(w, rc[k]));
+            let d = root_share(turn, rc.len(), k).min(organic_dry(w, rc[k]));
             if d <= 0 { continue }
             let (fl, gone) = respire_as(w, rc[k], WOOD, d, rc[k]);
             f.add(fl);
@@ -1646,7 +1683,7 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
     }
     // Building: twigs and leaves, then wood.
     for &(c, kind, d) in &plan.adds {
-        let total = reserve_in(w, &rc, t.roots);
+        let total = t.reserve;
         let p = us(c);
         let cell = *w.get(p[0], p[1], p[2]);
         if !(cell.substance == kind || (cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0)) { continue }
@@ -1654,8 +1691,8 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
         if d <= 0 { break }
         if kind == WOOD {
             w.get_mut(p[0], p[1], p[2]).substance = WOOD;
-            let moved = draw_reserves(w, &rc, t.roots, p, d);
-            let gr = respire_reserves(w, &rc, t.roots, moved / 3, &mut f);
+            let moved = draw_reserves(w, &rc, &mut t.reserve, p, d);
+            let gr = respire_reserves(w, &rc, &mut t.reserve, moved / 3, &mut f);
             t.stats.growth_resp += gr;
         } else {
             let parts = tissue_parts(&w.subs, LEAVES, d);
@@ -1665,7 +1702,7 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
             w.get_mut(p[0], p[1], p[2]).substance = LEAVES;
             if let Some(fl) = add_tissue(w, p, LEAVES, d, msrc, wsrc) {
                 f.add(fl);
-                let gr = respire_reserves(w, &rc, t.roots, d * 4 / 3, &mut f);
+                let gr = respire_reserves(w, &rc, &mut t.reserve, d * 4 / 3, &mut f);
                 t.stats.growth_resp += (gr - d).max(0);
             }
         }
@@ -1674,11 +1711,14 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
         if c.solid_mass().0 == 0 && c.water.0 == 0 { c.substance = NONE }
     }
     // Roots grow from reserves in place (25 % respired).
-    let want = plan.root_add.min(reserve_in(w, &rc, t.roots));
+    let want = plan.root_add.min(t.reserve);
     if want > 0 {
-        let gone = respire_reserves(w, &rc, t.roots, want / 4, &mut f);
+        let gone = respire_reserves(w, &rc, &mut t.reserve, want / 4, &mut f);
         t.stats.growth_resp += gone;
-        t.roots += want - want / 4;
+        // The rest of it becomes root where it lies.
+        let grow = (want - want / 4).min(t.reserve);
+        t.reserve -= grow;
+        t.roots += grow;
     }
     // Live tissue holds water from the soil (moisture of its substance).
     if !plan.moisten.is_empty() {
@@ -1729,7 +1769,7 @@ pub fn disperse(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], ba
     let sp = t.species();
     let w = &sim.world;
     let rc = t.root_cells(w, cols, col_at);
-    let mass = mass.min(reserve_in(w, &rc, t.roots) / 2);
+    let mass = mass.min(t.reserve / 2);
     let units = mass / sp.seed.max(1);
     if units <= 0 { return 0 }
     let cohorts = units.min(SEED_COHORTS);
@@ -1758,16 +1798,17 @@ pub fn disperse(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], ba
     keyed.sort_unstable_by_key(|k| k.0);
     keyed.dedup_by_key(|k| k.0);
     let cells: Vec<[usize; 3]> = keyed.into_iter().map(|k| k.1).collect();
-    let roots = t.roots;
+    let mut reserve = t.reserve;
     let mut moved: Vec<i64> = vec![0; lands.len()];
     let r = clock_edit(sim, &cells, 0, |w| {
         for (k, l) in lands.iter().enumerate() {
             if !fits(w, l.0, tissue_parts(&w.subs, WOOD, l.1)) { continue }
-            moved[k] = draw_reserves(w, &rc, roots, l.0, l.1);
+            moved[k] = draw_reserves(w, &rc, &mut reserve, l.0, l.1);
         }
         Flows::default()
     });
     if r.is_err() { return 0 }
+    t.reserve = reserve;
     let mut total = 0;
     for (k, l) in lands.iter().enumerate() {
         if moved[k] <= 0 { continue }
@@ -1786,15 +1827,26 @@ pub fn disperse(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], ba
 pub fn degree_days(doy: u32) -> i64 { (0..doy).map(|d| (calendar::air_mc(d) - 5_000).max(0)).sum::<i64>() / 1_000 }
 
 /// Whether a seed of `sp` in top soil cell `cell` can germinate now: the
-/// ground cell above is free, the soil holds at least half its field
-/// water, and the ground gets at least the species' share of open sky.
-pub fn can_germinate(w: &World, cell: [usize; 3], sp: &Species) -> bool {
+/// ground cell above is free (grass, air, or leaf litter not in `owned`, the
+/// cells living trees hold), the soil holds at least half its field water,
+/// and the ground gets at least the species' share of open sky.
+pub fn can_germinate(w: &World, cell: [usize; 3], sp: &Species, owned: &std::collections::HashSet<usize>) -> Germ {
     let g = [cell[0], cell[1], cell[2] + 1];
-    if g[2] + 3 >= w.nz { return false }
+    if g[2] + 3 >= w.nz { return Germ::Blocked }
     let gc = w.get(g[0], g[1], g[2]);
-    if !(gc.substance == GRASS || (gc.substance == NONE && gc.solid_mass().0 == 0 && gc.water.0 == 0)) { return false }
+    // Grass, open air, or loose leaf litter nobody living owns: a seedling
+    // comes up through it.
+    let open = gc.substance == GRASS || (gc.substance == NONE && gc.solid_mass().0 == 0 && gc.water.0 == 0)
+        || (gc.substance == LEAVES && !owned.contains(&w.idx(g[0], g[1], g[2])));
+    if !open { return Germ::Blocked }
     let s = w.get(cell[0], cell[1], cell[2]);
     let field = s.water_capacity(&w.subs).0 * grass::FIELD_PERMILLE / 1_000;
-    if s.water.0 * 2 < field { return false }
-    sky_permille(w, g) >= sp.germ_light
+    if s.water.0 * 2 < field { return Germ::Dry }
+    // Light at the seedling's height, above the litter layer.
+    if sky_permille(w, [g[0], g[1], g[2] + 1]) < sp.germ_light { return Germ::Dark }
+    Germ::Yes
 }
+
+/// Why a seed did or didn't come up.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Germ { Yes, Blocked, Dry, Dark }

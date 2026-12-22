@@ -156,7 +156,7 @@ fn hazels_seed_and_seedlings_come_up() {
     for y in 0..10 { flora.grow_days(&mut sim, 365); exact(&sim, &format!("seeds {y}")) }
     let set: i64 = flora.trees.iter().map(|t| t.stats.seed_set).sum();
     let alive = flora.trees.iter().filter(|t| t.alive).count();
-    eprintln!("seeds ({:.1} s): set {:.1} g, bank {} cohorts, recruits {}, trees {} alive of {}", s.elapsed().as_secs_f64(), set as f64 / 1e6, flora.seeds.len(), flora.recruits, alive, flora.trees.len());
+    eprintln!("seeds ({:.1} s): set {:.1} g, bank {} cohorts, recruits {}, trees {} alive of {}; germination tries [up, blocked, dry, dark, unplantable] {:?}", s.elapsed().as_secs_f64(), set as f64 / 1e6, flora.seeds.len(), flora.recruits, alive, flora.trees.len(), flora.germ_tally);
     for t in flora.trees.iter().take(3) { eprintln!("seeds: {}", describe(t, &sim, &flora)) }
     assert!(set > 0, "mature trees set seed");
     let mut b = Vec::new();
@@ -192,7 +192,12 @@ fn a_birch_stand_lifts_its_crowns() {
     let mean = if cb.is_empty() { 0 } else { cb.iter().sum::<i64>() / cb.len() as i64 };
     eprintln!("inner stand crown bases (cells) {cb:?}, mean {mean}; open {}; branches shed: stand {shed}, open {}", open.crown_base_cells(&osim.world), open.stats.shed_branches);
     eprintln!("PLAUSIBILITY stand crown base mean {mean} cells vs open {} (literature: clear boles in stands)", open.crown_base_cells(&osim.world));
-    assert!(alive >= 10);
+    // Self-thinning: at 1 m spacing (10 000 stems/ha) suppressed birches
+    // starve; some, not all, survive to 20 years.
+    let starved = flora.trees.iter().filter(|t| t.id < 25 && t.death == Some(fv_plants::tree::Death::Starvation)).count();
+    eprintln!("stand: {alive}/25 alive, {starved} starved");
+    assert!((3..=15).contains(&alive) && starved > 0, "self-thinning: {alive}/25 alive, {starved} starved");
+    assert!(mean > open.crown_base_cells(&osim.world), "stand crown base {mean} cells vs open {}", open.crown_base_cells(&osim.world));
     // Shading in the stand sheds far more branches than in the open.
     assert!(shed > 4 * open.stats.shed_branches.max(1), "stand sheds {shed}, open {}", open.stats.shed_branches);
 }
@@ -212,7 +217,7 @@ fn parents_seed_a_new_generation() {
         if (y + 1) % 5 == 0 {
             let alive = flora.trees.iter().filter(|t| t.alive).count();
             let bank: i64 = flora.seeds.iter().map(|s| s.mass as i64).sum();
-            eprintln!("regeneration y{}: trees {} alive of {}, recruits {}, seed bank {} cohorts {:.1} g", y + 1, alive, flora.trees.len(), flora.recruits, flora.seeds.len(), bank as f64 / 1e6);
+            eprintln!("regeneration y{}: trees {} alive of {}, recruits {}, seed bank {} cohorts {:.1} g, germination tries [up, blocked, dry, dark, unplantable] {:?}", y + 1, alive, flora.trees.len(), flora.recruits, flora.seeds.len(), bank as f64 / 1e6, flora.germ_tally);
         }
     }
     let secs = start.elapsed().as_secs_f64();
@@ -265,4 +270,27 @@ fn growth_is_deterministic_and_saves() {
         (sim.world.hash(), bytes)
     };
     assert_eq!(run(), run());
+}
+
+#[test]
+fn with_rot_on_roots_are_left_to_the_rotters() {
+    // Roots and reserves are explicit tree state; with rot on, dead fine
+    // roots stay in the soil (no respiring of them here), and the flora
+    // reports each root cell's live mass for the rotters.
+    let mut sim = flat(24, 64);
+    let mut flora = Flora::new(&sim, 7, START);
+    affordable(&mut flora);
+    flora.rot_on = true;
+    flora.plant_tree(&mut sim, 12, 12, OAK).unwrap();
+    for y in 0..3 { flora.grow_days(&mut sim, 365); exact(&sim, &format!("rot on {y}")) }
+    let t = &flora.trees[0];
+    let live = flora.live_soil_cells(&sim);
+    let reported: i64 = live.iter().map(|x| x.1).sum();
+    eprintln!("rot on: roots {:.1} g, reserve {:.1} g; live soil cells {} holding {:.1} g", t.roots as f64 / 1e6, t.reserve as f64 / 1e6, live.len(), reported as f64 / 1e6);
+    assert!(t.roots > 0 && t.reserve > 0);
+    assert!(reported >= (t.roots + t.reserve) * 9 / 10, "the rotters are told about the tree's roots and reserves");
+    let mut b = Vec::new();
+    t.encode(&mut b);
+    let (back, _) = Tree::decode(&b).unwrap();
+    assert_eq!((back.roots, back.reserve), (t.roots, t.reserve));
 }

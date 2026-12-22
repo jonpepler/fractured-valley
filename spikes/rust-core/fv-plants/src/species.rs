@@ -80,6 +80,10 @@ pub struct Species {
     /// Height (cells) below which the stem keeps strong apical control
     /// (an excurrent leader): oak ~3–5 m before it spreads.
     pub excurrent_cells: i64,
+    /// Mast years: one in `mast_every` (2–5) sets `mast_x` × the base seed
+    /// (Koenig & Knops 2000; oak masts every 2–4 years).
+    pub mast_every: i64,
+    pub mast_x: i64,
 }
 
 pub const OAK: u8 = 0;
@@ -91,12 +95,13 @@ pub static SPECIES: [Species; 4] = [
     Species {
         // Oak / beech: sympodial-ish, broad crown, mid–high shade tolerance.
         name: "oak", lambda: 125, angle: 0, buds: 1, grav_trunk: 12, grav_lateral: 2, photo: 6,
-        max_order: 4, seg_len: 2, shoot_max: 6, deciduous: true, leafy_years: 5,
+        max_order: 4, seg_len: 2, shoot_max: 8, deciduous: true, leafy_years: 5,
         lue_x10: 14, transpiration: 400, alloc: [77, 102, 77],
         leaf_per_cell: 1_500_000, clump_permille: 300, twig_per_cell: 1_000_000,
         shade_years: 3, starve_years: 4, max_age: 350, seed: 4 * UG, density_permille: 1_120,
         repro_age: 15, dispersal_u: 2_500, animal: true, germ_light: 50, seed_death: 500,
-        excurrent_cells: 60,
+        excurrent_cells: 90,
+        mast_every: 4, mast_x: 4,
     },
     Species {
         // Birch: pioneer, fast leader, light crown, sheds shaded branches quickly.
@@ -107,6 +112,7 @@ pub static SPECIES: [Species; 4] = [
         shade_years: 1, starve_years: 2, max_age: 100, seed: 2 * UG, density_permille: 1_020,
         repro_age: 8, dispersal_u: 40_000, animal: false, germ_light: 200, seed_death: 400,
         excurrent_cells: 60,
+        mast_every: 2, mast_x: 2,
     },
     Species {
         // Spruce: monopodial, strong leader, near-horizontal whorled laterals
@@ -118,6 +124,7 @@ pub static SPECIES: [Species; 4] = [
         shade_years: 4, starve_years: 4, max_age: 400, seed: 2 * UG, density_permille: 760,
         repro_age: 20, dispersal_u: 40_000, animal: false, germ_light: 20, seed_death: 300,
         excurrent_cells: 10000,
+        mast_every: 4, mast_x: 4,
     },
     Species {
         // Hazel: shrub, weak apical control, many short decussate shoots.
@@ -128,5 +135,6 @@ pub static SPECIES: [Species; 4] = [
         shade_years: 2, starve_years: 3, max_age: 50, seed: 3 * UG, density_permille: 1_100,
         repro_age: 7, dispersal_u: 2_500, animal: true, germ_light: 50, seed_death: 500,
         excurrent_cells: 0,
+        mast_every: 2, mast_x: 3,
     },
 ];
