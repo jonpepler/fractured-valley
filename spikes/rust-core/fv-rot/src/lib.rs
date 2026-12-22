@@ -282,7 +282,9 @@ impl Rot {
             }
             Kind::Flesh | Kind::Food => {
                 let sp = spoil::guild(kind);
-                load = sp.start;
+                // No two stores start alike: each cell's starting count is
+                // spread by up to half a decade, seeded from where it is.
+                load = sp.start + (dither(key(at), 0, 9) % (spoil::LN10 as u32 / 2)) as i32;
                 let cn = if kind == Kind::Flesh { p.cn_flesh } else { p.cn_food };
                 let mic = (vol * p.mic_seed / 1_000).max(1).min(vol);
                 pool[MIC] = mic;

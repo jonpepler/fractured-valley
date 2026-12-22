@@ -25,7 +25,7 @@ use fv_core::cell::Cell;
 use fv_core::units::*;
 
 /// ln(10) in 1/256 units.
-const LN10: i32 = 589;
+pub const LN10: i32 = 589;
 
 #[derive(Copy, Clone, Debug)]
 pub struct Guild {
