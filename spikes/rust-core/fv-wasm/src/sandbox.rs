@@ -262,7 +262,13 @@ impl Sandbox {
         let mut covers = Vec::new();
         #[cfg(feature = "rot")]
         if let Some((r, _)) = self.rot.as_ref() { covers = r.covers(&self.sim) }
-        fv_draw::Living { tick: self.sim.world.tick, figures, covers, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
+        // The grass and leaves as the plants see them (WO25): live share,
+        // wilting, autumn colour, litter. Sent only when they change.
+        #[allow(unused_mut)]
+        let mut foliage = Vec::new();
+        #[cfg(feature = "plants")]
+        if let Some(f) = self.flora.as_ref() { foliage = fv_plants::foliage::leafy(f, &self.sim) }
+        fv_draw::Living { tick: self.sim.world.tick, figures, covers, foliage, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
     }
 
     /// One tick of the world, and of the people in it (their loads on the

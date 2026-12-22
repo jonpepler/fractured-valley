@@ -23,6 +23,8 @@ fn a_planted_oak_grows_over_skipped_days() {
     check(&s, "30 days");
     let f = s.flora().unwrap();
     assert_eq!(f.trees.len(), 1);
+    // The plants' looks go to the screen: grass at least, once each change.
+    assert!(!s.living_now().foliage.is_empty(), "foliage for drawing");
     assert!(f.grass_mass(s.sim()) != grass0, "the grass grew or died back");
     for _ in 0..10 { s.step(1); check(&s, "ticks after"); }
 }
