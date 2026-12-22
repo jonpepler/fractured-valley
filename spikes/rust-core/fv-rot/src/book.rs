@@ -185,15 +185,48 @@ fn shift_solid_heat(c: &mut Cell, e: i128) {
     c.solid_energy.0 += (e - to_skin) as i64;
 }
 
-/// Water (`dm` µg) drying off a cell to the air at large on the slow clock,
-/// with its share of the solid's heat (by heat capacity) booked to the
-/// climate; the latent heat is the air's at large to supply, as for water
-/// that dries off a collapsed carcass in [`settle`]. Returns whether it was
-/// booked (nothing changes if not).
-pub fn dry_off(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> bool {
+/// The air at large warming a carcass cell back over `dt` ms on the slow
+/// clock, through its `faces` open to the air, after [`dry_off`] took
+/// `latent` µJ of evaporative cooling from it this step (`t0`: its solid's
+/// temperature before). Cooling and warming are solved together, exactly:
+/// the cell relaxes toward the temperature where the air's warming
+/// balances the evaporation, T_eq = T_air − L·E/(h·A), with a convective
+/// coefficient of 5 W m⁻² K⁻¹ (still air near the ground), so a wet
+/// carcass runs a degree or two cooler than the air whatever the step
+/// length. Booked to the climate.
+pub fn rewarm(w: &mut World, books: &mut Books, at: [usize; 3], faces: i64, dt: i64, t0: Temperature, latent: i128) {
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
-    if dm <= 0 || dm > before.water.0 { return false }
+    let cap = before.solid_capacity(subs).0 as i128; // nJ/K
+    if cap <= 0 || faces <= 0 || dt <= 0 { return }
+    // h·A = 5 W/K/m² × FACE_MM2 mm² per face = 5·FACE_MM2 nJ/(ms·K).
+    let ha = 5 * FACE_MM2 as i128 * faces as i128;
+    // T_eq (mK) = T_air − (latent/dt) / hA: latent µJ = 1e3 nJ.
+    let t_eq = w.ambient.0 as i128 - latent * 1_000 * 1_000 / (dt as i128 * ha);
+    let x_q32 = ((dt as i128 * ha) << 32) / cap;
+    let share = crate::kin::one_minus_exp_q32(x_q32) as i128;
+    // The cell's energy should change by C·(T_eq − t0)·share over the step;
+    // the evaporation already took `latent`, so the air gives the rest.
+    let want = (cap * (t_eq - t0.0 as i128) / 1_000_000) * share >> 32; // µJ
+    let q = want + latent;
+    if q == 0 { return }
+    let mut c = before;
+    if (c.skin.0 + c.solid_energy.0) as i128 + q <= 0 { return }
+    shift_solid_heat(&mut c, q);
+    keep_surface(&before, &mut c, subs);
+    if fv_core::world::impossible(&c, subs) { return }
+    books.climate_thermal -= q;
+    w.set(at[0], at[1], at[2], c);
+}
+
+/// Water (`dm` µg) drying off a cell to the air at large on the slow clock,
+/// with its share of the solid's heat (by heat capacity) and the latent
+/// heat of evaporation, taken from the cell, booked to the climate. Returns whether it was
+/// booked (nothing changes if not).
+pub fn dry_off(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> Option<i128> {
+    let subs = &w.subs;
+    let before = *w.get(at[0], at[1], at[2]);
+    if dm <= 0 || dm > before.water.0 { return None }
     let mut c = before;
     let cap0 = c.solid_capacity(subs).0 as i128;
     let e = (c.skin.0 + c.solid_energy.0) as i128;
@@ -201,12 +234,24 @@ pub fn dry_off(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> boo
     let cap1 = c.solid_capacity(subs).0 as i128;
     let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
     shift_solid_heat(&mut c, -heat);
+    // Evaporative cooling: the cell gives up the latent heat, which the
+    // vapour carries to the air at large ([`rewarm`] then lets the air warm
+    // the cell back toward its temperature, so a wet carcass runs cooler
+    // than the air, as one does).
+    // L(T) = L₀ − (c_w − c_v)·T (substance.rs): with the water's own
+    // sensible heat already moved out above, the vapour's energy is L₀ +
+    // c_v·T, so the cell gives up L₀ − (c_w − c_v)·T on top.
+    let t = before.solid_temperature(subs).0 as i128; // mK
+    let dc = (Mass(dm) * SpecificHeat(WATER_SPECIFIC_HEAT.0 - GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0)).0 as i128; // nJ/K
+    let latent = (Mass(dm) * LATENT_HEAT_VAPOUR).0 as i128 - dc * t / 1_000_000;
+    if (c.skin.0 + c.solid_energy.0) as i128 <= latent { return None }
+    shift_solid_heat(&mut c, -latent);
     keep_surface(&before, &mut c, subs);
-    if fv_core::world::impossible(&c, subs) { return false }
+    if fv_core::world::impossible(&c, subs) { return None }
     books.climate_gas[Gas::Vapour as usize] += dm as i128;
-    books.climate_thermal += heat;
+    books.climate_thermal += heat + latent;
     w.set(at[0], at[1], at[2], c);
-    true
+    Some(latent)
 }
 
 /// Ammonium (`dn` µg of N, part of the cell's `solid[MINERAL]`) escaping
@@ -366,10 +411,17 @@ pub fn take_matter(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) ->
     let before = *w.get(at[0], at[1], at[2]);
     let dm = dm.max(0).min(before.solid[VOLATILE].0);
     if dm == 0 { return 0 }
-    let t = temps_of(&before, subs, w.ambient);
+    // The matter takes its share of the solid's heat, by heat capacity, so
+    // the cell keeps its temperatures exactly (no round trip through a
+    // temperature, which lost up to a millikelvin a call: a carcass eaten a
+    // minute at a time cooled 5 K in a week).
     let mut c = before;
+    let cap0 = c.solid_capacity(subs).0 as i128;
+    let e = (c.skin.0 + c.solid_energy.0) as i128;
     c.solid[VOLATILE].0 -= dm;
-    set_temps(&mut c, subs, t);
+    let cap1 = c.solid_capacity(subs).0 as i128;
+    let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
+    shift_solid_heat(&mut c, -heat);
     keep_surface(&before, &mut c, subs);
     if fv_core::world::impossible(&c, subs) { return 0 }
     let de = energy_of(&c, subs) - energy_of(&before, subs);

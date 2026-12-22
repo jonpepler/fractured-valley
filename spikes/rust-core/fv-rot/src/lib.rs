@@ -28,7 +28,7 @@ use fv_core::ledger::Books;
 use fv_core::sim::Sim;
 use fv_core::world::World;
 use fv_core::substance::*;
-use fv_core::units::Temperature;
+use fv_core::units::{celsius, Temperature};
 use kin::*;
 use std::collections::BTreeMap;
 
@@ -160,6 +160,22 @@ pub struct Params {
     pub lazy_on_slow_clock: bool,
     /// Carcasses dry in the air on the slow clock ([`dry`]).
     pub carcass_drying: bool,
+    /// Blowfly larvae eat a carcass's soft tissue: a labelled stand-in
+    /// until the insect layer (WO26) supplies them through `rot_take`, when
+    /// this is switched off. Eggs are laid once the air is 10 °C or more;
+    /// the cohort's clock runs in degree-days above 9 °C; they hatch at 10,
+    /// feed fully from 30 to 90 and leave at 120, eating up to `larvae_rate` of the
+    /// carcass's starting tissue a day at 25 °C, scaled by (T − 9)/16.
+    /// A third of what they eat leaves with them as larvae (with ~10 % N);
+    /// the rest they respire, excreting its N as ammonium.
+    /// Calibration: Payne 1965 (open carrion 90 % gone in ~6 days at
+    /// ~25 °C; insect-excluded carrion mummifies), Woolf, Simmons & Singh
+    /// 2016 (larvae leave at ~240–270 ADD), Megyesi et al. 2005 (stage ADD).
+    pub insects: bool,
+    /// Per mille of the starting soft tissue a day at 25 °C, at the peak.
+    pub larvae_rate: i64,
+    /// Longest slow-clock sub-step while any carcass is tracked (ms).
+    pub flesh_step: i64,
     /// Food left open to the air dries too on the slow clock ([`dry`], no
     /// skin). Off by default: a store's food is wrapped or covered, and a
     /// loaf's crust slows drying far more than this bare-surface model
@@ -201,11 +217,14 @@ impl Default for Params {
             k_leach: per_year_milli(36_500),
             k_purge: per_year_milli(6_000),
             k_nh3_flesh: per_year_milli(36_500),
-            k_nh3_soil: per_year_milli(91_250),
+            k_nh3_soil: per_year_milli(3_650),
             slump_below: 850,
             lazy_max: 32,
             lazy_on_slow_clock: false,
             carcass_drying: true,
+            insects: true,
+            larvae_rate: 125,
+            flesh_step: 6 * 3_600_000,
             food_drying: false,
             draw_up: 1_000,
             every: 1_200,
@@ -248,6 +267,9 @@ pub struct Patch {
     /// Short of O₂ at its last step: stepped every step until it isn't, so
     /// the O₂ it uses is never taken in one large gulp.
     pub eager: bool,
+    /// Flesh: the blowfly larvae's clock, degree-days above 9 °C since the
+    /// eggs were laid (0 = none yet; see [`Params::insects`]).
+    pub larvae: u8,
 }
 
 /// A patch's labels in 64-bit, for a step's arithmetic.
@@ -268,6 +290,16 @@ pub struct Work {
     pub mould: i32,
     pub last: u8,
     pub eager: bool,
+    /// Flesh: the larvae's clock in degree-days × 2¹⁵ (stored as the
+    /// patch's `larvae` byte, whole degree-days, and its otherwise unused
+    /// `mould` as the fraction, so even minute steps advance it exactly).
+    pub larvae: i64,
+    /// Flesh and food: the bloom gate averaged over this step (Q16), for the
+    /// purge in [`Rot::exchange`] after it. Not stored.
+    pub gate: i64,
+    /// Mineral N (NH₄ + NO₃) averaged over this step, the mean of its start
+    /// and end: what leaching in [`Rot::exchange`] drains. Not stored.
+    pub n_mid: i64,
 }
 
 fn u(v: i64) -> u32 { debug_assert!((0..=u32::MAX as i64).contains(&v), "a label out of 32-bit range: {v}"); v.clamp(0, u32::MAX as i64) as u32 }
@@ -277,15 +309,20 @@ impl Patch {
         Work {
             kind: self.kind, pool: self.pool.map(|v| v as i64), n: [self.n[0] as i64, self.n[1] as i64, self.n[2] as i64, self.n[3] as i64, 0],
             nh4: self.nh4 as i64, no3: self.no3 as i64, start: self.start as i64, n_short: self.n_short as i64, live_target: self.live_target as i64,
-            load: self.load as i32, mould: self.mould as i32, last: self.last, eager: self.eager,
+            load: self.load as i32,
+            mould: if self.kind == Kind::Flesh { 0 } else { self.mould as i32 },
+            last: self.last, eager: self.eager,
+            larvae: if self.kind == Kind::Flesh { (self.larvae as i64) << 15 | self.mould as i64 } else { 0 },
+            gate: 0, n_mid: 0,
         }
     }
     pub fn store(w: &Work) -> Patch {
         debug_assert_eq!(w.n[LIVE], 0, "live tissue's N is the plant layer's, not a label here");
         Patch {
             kind: w.kind, pool: w.pool.map(u), n: [u(w.n[0]), u(w.n[1]), u(w.n[2]), u(w.n[3])], nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
-            n_short: u(w.n_short), live_target: u(w.live_target), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16, mould: w.mould.clamp(0, i16::MAX as i32) as i16,
-            last: w.last, eager: w.eager,
+            n_short: u(w.n_short), live_target: u(w.live_target), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            mould: if w.kind == Kind::Flesh { (w.larvae.clamp(0, (255 << 15) | 0x7FFF) & 0x7FFF) as i16 } else { w.mould.clamp(0, i16::MAX as i32) as i16 },
+            last: w.last, eager: w.eager, larvae: if w.kind == Kind::Flesh { (w.larvae.clamp(0, 255 << 15) >> 15) as u8 } else { 0 },
         }
     }
     pub fn organic(&self) -> i64 { self.pool.iter().map(|&v| v as i64).sum() }
@@ -371,6 +408,8 @@ pub struct Rot {
     pub dried: i64,
     /// N gone to the air as ammonia (µg N).
     pub volatilised: i64,
+    /// Soft tissue eaten by the blowfly larvae stand-in (µg).
+    pub eaten: i64,
     /// Time (ms) since rot started at the end of each of the last 256
     /// steps (indexed by step modulo 256): what a patch stepped less often
     /// is owed when its turn comes.
@@ -445,10 +484,11 @@ impl Rot {
                 no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
             }
         }
-        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start: vol, load, n_short: 0, live_target: 0, mould: 0,
+        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start: vol, load, n_short: 0, live_target: 0, mould: 0, gate: 0, n_mid: 0,
             // A new patch owes no time yet (counted from the end of the last
             // step); one already tracked keeps what it is owed.
-            last: self.patches.get(&at).map_or(self.steps.wrapping_sub(1) as u8, |p| p.last), eager: false }));
+            last: self.patches.get(&at).map_or(self.steps.wrapping_sub(1) as u8, |p| p.last), eager: false,
+            larvae: self.patches.get(&at).filter(|q| q.kind == Kind::Flesh && kind == Kind::Flesh).map_or(0, |q| q.work().larvae) }));
         true
     }
 
@@ -537,7 +577,11 @@ impl Rot {
         let p = &self.params;
         let fastest = [p.k_lit_m, p.k_nitrify, p.k_death, p.k_death_bloom, p.k_flesh, p.k_food, p.k_purge].iter().map(|k| k.0).max().unwrap_or(1).max(1);
         // At most 2× the 25 °C rate (35 °C plateau).
-        (p.max_share as i128 * YEAR_MS / (fastest as i128 * 2)).max(1) as i64
+        let dt = (p.max_share as i128 * YEAR_MS / (fastest as i128 * 2)).max(1) as i64;
+        // A carcass's ammonium is made and lost within the day (mineralised,
+        // nitrified, volatilised, leached into the soil below in turn):
+        // `flesh_step` keeps day-long and minute-long stepping within ~1 %.
+        if self.patches.values().any(|q| q.kind == Kind::Flesh) { dt.min(p.flesh_step) } else { dt }
     }
 
     /// One step of `dt` ms over every patch.
@@ -582,7 +626,7 @@ impl Rot {
         let mut rates: Vec<(i64, Rates)> = Vec::with_capacity(4);
         // Patches above the soil stepped this step, with the time they
         // took: they exchange N, fluids with the soil under them below.
-        let mut due: Vec<([usize; 3], i64)> = Vec::new();
+        let mut due: Vec<([usize; 3], i64, i64, i64)> = Vec::new();
         self.patches.retain(|&at, p| {
             let quiet = !p.eager && !matches!(p.kind, Kind::Flesh | Kind::Food);
             if quiet && lazy > 1 && (step.wrapping_add(dither(key(at), 0, 50) as u64) % lazy) != 0 { return true }
@@ -595,7 +639,7 @@ impl Rot {
             let keep = step_patch(prm, &rt, &mut tally, w, books, at, &mut q, owed, per, clock, step);
             q.last = step as u8;
             *p = Patch::store(&q);
-            if keep && q.kind != Kind::Soil { due.push((at, owed)) }
+            if keep && q.kind != Kind::Soil { due.push((at, owed, q.gate, q.n_mid)) }
             keep
         });
         self.exchange(w, books, &due, clock, &mut tally);
@@ -605,6 +649,7 @@ impl Rot {
         for k in 0..KINDS { self.respired[k] += tally.respired[k]; self.fermented[k] += tally.fermented[k] }
         self.dried += tally.dried;
         self.volatilised += tally.volatilised;
+        self.eaten += tally.eaten;
         self.steps += 1;
     }
 }
@@ -661,9 +706,9 @@ impl Rot {
         }
     }
 
-    fn exchange(&mut self, w: &mut World, books: &mut Books, due: &[([usize; 3], i64)], clock: Clock, tally: &mut Tally) {
+    fn exchange(&mut self, w: &mut World, books: &mut Books, due: &[([usize; 3], i64, i64, i64)], clock: Clock, tally: &mut Tally) {
         let prm = &self.params;
-        for &(at, dt) in due {
+        for &(at, dt, gate, n_mid) in due {
             let leach = Rate::of(prm.k_leach, dt);
             let purge_rate = Rate::of(prm.k_purge, dt);
             if at[2] == 0 { continue }
@@ -674,14 +719,15 @@ impl Rot {
             let mut p = self.patches[&at].work();
             let c = *w.get(at[0], at[1], at[2]);
             let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&c), _ => ONE };
-            let down = decay_at(p.nh4 + p.no3, leach, wet, dither(key(at), self.steps, 5));
+            // Drains the step's mean mineral N (`step_patch`), not the step-end pool.
+            let down = decay_at(n_mid.clamp(0, p.nh4 + p.no3), leach, wet, dither(key(at), self.steps, 5));
             let up = (p.n_short as i128 * prm.draw_up as i128 / 1_000).min(soil_n as i128 / 10) as i64;
             let net = down - up;
             // A carcass's purge fluids drain into the soil as it rots (the
             // cadaver decomposition island: organic matter and N, Carter et
             // al. 2007), as labile litter with its own N.
             if p.kind == Kind::Flesh {
-                let gate = spoil::bloom(spoil::FLESH, p.load);
+                // The step's own averaged gate (`step_patch`), not the step-end count's.
                 let purge = decay_at(p.pool[LIT_M], purge_rate, gate, dither(key(at), self.steps, 11));
                 if purge > 0 && book::move_organic(w, at, below, purge) {
                     let n = if p.pool[LIT_M] > 0 { purge * p.n[LIT_M] / p.pool[LIT_M] } else { 0 };
@@ -718,7 +764,7 @@ fn move_n(p: &mut Work, d: i64) {
 }
 
 #[derive(Default)]
-struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [i64; KINDS], dried: i64, volatilised: i64 }
+struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [i64; KINDS], dried: i64, volatilised: i64, eaten: i64 }
 
 /// Every rate over one step, worked out once (see [`kin::Rate`]).
 #[derive(Copy, Clone)]
@@ -729,6 +775,106 @@ impl Rates {
         let r = |k| Rate::of(k, dt);
         Rates { lit_m: r(p.k_lit_m), lit_s: r(p.k_lit_s), wood: r(p.k_wood), som: r(p.k_som), death: r(p.k_death), death_bloom: r(p.k_death_bloom), flesh: r(p.k_flesh), food: r(p.k_food), nitrify: r(p.k_nitrify), leach: r(p.k_leach), nh3_flesh: r(p.k_nh3_flesh), nh3_soil: r(p.k_nh3_soil) }
     }
+}
+
+/// The mean over [l0, l1] (degree-days × `dd`) of the larvae's feeding
+/// hump (Q16): 0 before 10, rising to 1 at 30, 1 to 90, falling to 0 at
+/// `LARVAE_LEAVE`; piecewise linear, so integrated exactly.
+fn hump_mean(l0: i64, l1: i64, dd: i64) -> i64 {
+    // ∫ of the hump from 0 to x (x in dd units), in Q16 × dd units.
+    let integral = |x: i64| -> i128 {
+        let x = x as i128; let dd = dd as i128; let one = ONE as i128;
+        let lv = LARVAE_LEAVE as i128;
+        let ramp_up = |a: i128| (a - 10 * dd).max(0).min(20 * dd);
+        let mut s = ramp_up(x) * ramp_up(x) * one / (2 * 20 * dd);
+        if x > 30 * dd { s += (x.min(90 * dd) - 30 * dd) * one }
+        if x > 90 * dd { let y = (x.min(lv * dd) - 90 * dd) as i128; let span = (lv - 90) * dd; s += (y * one) - y * y * one / (2 * span) }
+        s
+    };
+    if l1 <= l0 { return 0 }
+    ((integral(l1) - integral(l0)) / (l1 - l0) as i128) as i64
+}
+
+/// When the blowfly larvae stand-in's cohort leaves the carcass: degree-days
+/// above 9 °C since the eggs (~11 days at 20 °C, ~240 ADD; Woolf, Simmons &
+/// Singh 2016: migration at 237–267 ADD).
+const LARVAE_LEAVE: i64 = 120;
+
+/// The blowfly larvae stand-in ([`Params::insects`]) on one flesh patch:
+/// advances their clock and has them eat and respire soft tissue.
+#[allow(clippy::too_many_arguments)]
+fn larvae(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, t: Temperature, dt: i64, per: i64, clock: Clock, coin_b: u32) {
+    // Eggs: laid once the air is 10 °C or more (by day; a day is within a
+    // slow step, and the fast clock catches the first warm step).
+    const DD: i64 = 1 << 15;
+    // The larvae's temperature: the air's at least (a wet carcass's surface
+    // runs cooler than the air by evaporation, but a feeding maggot mass
+    // heats itself 10 °C or more above it: Turner & Howard 1992).
+    let air = w.ambient;
+    let t = Temperature(t.0.max(air.0));
+    if p.larvae == 0 {
+        // Laid at the start of the first step the air is warm enough;
+        // their clock runs from there (so a long step loses none of it).
+        if air.0 < celsius(10).0 { return }
+        p.larvae = 1;
+    }
+    // Their clock: degree-days above 9 °C (Lucilia sericata's lower
+    // threshold, Grassberger & Reiter 2001), exact to 1/32 768.
+    let warm = (t.0 - celsius(9).0).max(0) as i128;
+    let l0 = p.larvae;
+    let l1 = (l0 + kin::round(warm * dt as i128 * DD as i128, 1_000 * DAY_MS as i128, coin_b.rotate_left(16)) as i64).min(255 * DD);
+    p.larvae = l1;
+    if l0 >= LARVAE_LEAVE * DD || l1 <= 10 * DD { return }
+    // Feeding: a hump in their clock, from hatch (10) to full at 30, full
+    // to 90, falling to nothing when they leave (120): its exact mean over
+    // the step's span of the clock (so long and short steps eat alike).
+    let h = hump_mean(l0, l1, DD);
+    let temp = ((t.0 - celsius(9).0).max(0) as i128 * ONE as i128 / 16_000) as i64;
+    let soft = p.pool[LIT_M] + p.pool[LIT_S] + p.pool[MIC];
+    if soft <= 0 || h == 0 || temp == 0 { return }
+    let want = (p.start as i128 * prm.larvae_rate as i128 * h as i128 * temp as i128 * dt as i128
+        / (1_000 * ONE as i128 * ONE as i128 * DAY_MS as i128)) as i64;
+    let mut eat = want.min(soft);
+    if clock == Clock::Local {
+        let c = w.get(at[0], at[1], at[2]);
+        // The O₂ here, as if topped up over the time owed (as the microbes'
+        // step allows).
+        eat = eat.min((book::respirable(c.gas[Gas::Oxygen as usize].0) as i128 * dt as i128 / per.max(1) as i128) as i64);
+    }
+    if eat <= 0 { return }
+    // From the microbes and fast litter first, then the rest, each pool's
+    // N with it (rounded by the coin); the N is excreted as ammonium.
+    let mut d = [0i64; POOLS];
+    let mut n = [0i64; POOLS];
+    let mut left = eat;
+    for (j, k) in [MIC, LIT_M, LIT_S].into_iter().enumerate() {
+        let take = left.min(p.pool[k]);
+        if take == 0 { continue }
+        d[k] = take;
+        n[k] = kin::round(take as i128 * p.n[k] as i128, p.pool[k].max(1) as i128, coin_b.rotate_left(j as u32 * 8)) as i64;
+        left -= take;
+    }
+    let eaten = eat - left;
+    let n_in: i64 = n.iter().sum();
+    // A third of what they eat (dry) becomes larvae, which leave the
+    // carcass when they're done, carrying N at a larva's C:N of ~5 (Diptera
+    // larvae: ~10 % N dry): that matter leaves the world here, as a command
+    // (`book::take_matter`), the larvae being outside the cells. The rest
+    // they respire, excreting its N as ammonium.
+    let body = eaten / 3;
+    let body_n = (body / 10).min(n_in);
+    let n_out = n_in - body_n;
+    let ch = Change { respired: eaten - body - n_out, fermented: 0, mineralised: n_out, coin: coin_b };
+    if ch.respired < 0 { tally.refused += 1; return }
+    // The respiring first (it can refuse; taking the larvae away can't,
+    // once it has gone through), so a refusal leaves everything as it was.
+    if book::edit(w, books, at, ch, clock).is_none() { tally.refused += 1; return }
+    let gone = book::take_matter(w, books, at, body);
+    debug_assert_eq!(gone, body, "the larvae leave with what they built");
+    for k in [MIC, LIT_M, LIT_S] { p.pool[k] -= d[k]; p.n[k] -= n[k] }
+    p.nh4 += n_out;
+    tally.respired[Kind::Flesh as usize] += ch.respired;
+    tally.eaten += eaten;
 }
 
 /// How many fast-clock steps a quiet patch may let pass between its own
@@ -753,13 +899,40 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let drying = match p.kind { Kind::Flesh => prm.carcass_drying, Kind::Food => prm.food_drying, _ => false };
         if drying && clock == Clock::Climate {
             let c = *w.get(at[0], at[1], at[2]);
-            let skin_intact = p.kind == Kind::Flesh && p.load < spoil::FLESH.spoiled;
-            let dm = dry::water_lost(w, at, &c, skin_intact, dt, prm.max_share);
-            if dm > 0 && book::dry_off(w, books, at, dm) { tally.dried += dm }
+            // The skin slips when the count reaches spoiled: on a long step
+            // that may be partway through, so dry at the blend for the share
+            // of the step before (from the count's growth at this step's
+            // temperature and wetness), not as if intact all day.
+            let skin = if p.kind == Kind::Flesh {
+                let fw0 = spoil::f_water(spoil::FLESH, &c);
+                spoil::share_before(spoil::FLESH, p.load, spoil::FLESH.spoiled, mean_solid_temperature(&c, &w.subs), fw0, dt)
+            } else { 0 };
+            // Evaporative cooling and the air warming it back (lead's
+            // ruling, 22 Dec): a wet carcass settles a little cooler than the
+            // air. Evaporation falls as the surface cools, so the two are
+            // stepped together in sub-steps short enough to follow that
+            // feedback (x·(1 + s) ≤ 1 with s ≤ 5, the slope of evaporative
+            // cooling against the air's warming), whatever the step length.
+            let faces = dry::open_faces(w, at);
+            let cap = c.solid_capacity(&w.subs).0.max(1) as i128;
+            let x = dt as i128 * 5 * fv_core::substance::FACE_MM2 as i128 * faces as i128 / cap; // dt/τ
+            let n = (x * 6 + 1).clamp(1, 64) as i64;
+            let mut done = 0;
+            for k in 0..n {
+                let sub = dt * (k + 1) / n - done;
+                done += sub;
+                let c = *w.get(at[0], at[1], at[2]);
+                let dm = dry::water_lost(w, at, &c, skin, sub, prm.max_share);
+                let t0 = c.solid_temperature(&w.subs);
+                let latent = if dm > 0 { book::dry_off(w, books, at, dm).map(|l| { tally.dried += dm; l }).unwrap_or(0) } else { 0 };
+                book::rewarm(w, books, at, faces, sub, t0, latent);
+            }
         }
         let c = *w.get(at[0], at[1], at[2]);
         if c.solid[VOLATILE].0 <= 0 && p.nh4 + p.no3 <= 0 { return false }
         reconcile(p, &c, &prm);
+        let n_start = p.nh4 + p.no3;
+        p.n_mid = n_start;
         let subs = &w.subs;
 
         // Modifiers.
@@ -781,8 +954,12 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let mut gate = ONE;
         if matches!(p.kind, Kind::Flesh | Kind::Food) {
             let g = spoil::guild(p.kind);
+            let load0 = p.load;
             p.load = spoil::grow(g, p.load, t, fw, dt, dither(key(at), step, 7));
-            gate = spoil::bloom(g, p.load);
+            // The gate averaged over the step's growth, not the step-end
+            // count (see `spoil::bloom_over`).
+            gate = spoil::bloom_over(g, load0, p.load);
+            p.gate = gate;
             // Food: once mould is visible, its colonies spread outward
             // (`mould` holds their radius in 0.1 mm).
             if p.kind == Kind::Food && p.load >= g.spoiled {
@@ -878,6 +1055,9 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         p.n[SOM] += n_to_som;
         p.pool[LIT_M] += death - to_som;
         p.n[LIT_M] += fluxes.n_death - n_to_som;
+        let nh4_start = p.nh4;
+        // The larvae's excreted ammonium is this step's gain too.
+        if p.kind == Kind::Flesh && prm.insects { larvae(prm, tally, w, books, at, p, t, dt, per, clock, dither(dk, step, 37)) }
         if fluxes.surplus >= 0 {
             p.nh4 += fluxes.surplus;
         } else {
@@ -897,7 +1077,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let ph = match p.kind {
             Kind::Soil => {
                 let mg_per_kg = (p.nh4 as i128 * 1_000_000 / c.solid_mass().0.max(1) as i128) as i64;
-                (650 + 200 * mg_per_kg / 1_500).min(900)
+                (650 + 220 * mg_per_kg / 2_500).min(900)
             }
             Kind::Flesh => if p.load >= spoil::FLESH.spoiled { 860 } else { 680 },
             _ => 650,
@@ -907,9 +1087,19 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         // nitrifiers; nitrate under a carcass peaks only once the pH has
         // fallen, Keenan et al. 2019): full below pH 7.8, none above 8.8.
         let inhibit = ((880 - ph).clamp(0, 100) * ONE / 100).min(ONE);
-        let nit = decay_at(p.nh4, rt.nitrify, mul(mul(ft, fw), inhibit), dither(dk, step, 4));
+        // Ammonium's losses act on what the step held on average, the mean
+        // of before and after this step's mineralisation, not on the whole
+        // step's gain as if it had all been there from the start: on a
+        // carcass the pool grows 30–100 % a day, and losing from the
+        // step-end pool overstated nitrification, ammonia and leaching by
+        // ~20 % on day steps against minute steps (operator splitting:
+        // gain, then a whole step of loss).
+        let exposed = (nh4_start + p.nh4) / 2;
+        let nit = decay_at(exposed, rt.nitrify, mul(mul(ft, fw), inhibit), dither(dk, step, 4));
+        let nit = nit.min(p.nh4);
         p.nh4 -= nit;
         p.no3 += nit;
+        let exposed = (exposed - nit).max(0);
 
         // Ammonia: from a carcass and the soil, by the free-NH₃ share at
         // this pH and temperature, moist (`fw`: dry ground strands it).
@@ -918,7 +1108,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let k_v = match p.kind { Kind::Flesh => Some(rt.nh3_flesh), Kind::Soil => Some(rt.nh3_soil), _ => None };
         if let (Some(k_v), true) = (k_v, p.nh4 > 0) {
             {
-                let dn = kin::take(p.nh4, k_v, mul(kin::f_nh3(t, ph), fw), dither(dk, step, 35));
+                let dn = kin::take(exposed, k_v, mul(kin::f_nh3(t, ph), fw), dither(dk, step, 35)).min(p.nh4);
                 if dn > 0 && book::volatilise(w, books, at, dn, clock) {
                     p.nh4 -= dn;
                     tally.volatilised += dn;
@@ -941,6 +1131,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
                 }
             }
         }
+        p.n_mid = (n_start + p.nh4 + p.no3) / 2;
         true
     }
 

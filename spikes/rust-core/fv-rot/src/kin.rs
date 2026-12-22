@@ -161,6 +161,19 @@ pub fn f_nh3(t: Temperature, ph_centi: i64) -> i64 {
 
 const EXPM_N: usize = 16 * 256;
 
+/// 1 − e^(−x) for x in Q32 (from 0; 1 above 16), Q32, from a table built
+/// once and read linearly between points 1/256 apart.
+pub fn one_minus_exp_q32(x_q32: i128) -> u64 {
+    if x_q32 <= 0 { return 0 }
+    if x_q32 >= 16i128 << 32 { return 1 << 32 }
+    let x = x_q32 as u64;
+    let i = (x >> 24) as usize; // whole 1/256ths
+    let frac = x & 0xFF_FFFF;
+    let t = &tables().expm;
+    let (a, b) = (t[i], t[(i + 1).min(EXPM_N)]);
+    a + (((b - a) as u128 * frac as u128) >> 24) as u64
+}
+
 /// What a first-order loss at rate `r` (a [`Rate`] over the step) times
 /// `f` (Q16, any size) takes from `pool` over the step, exactly
 /// 1 − e^(−r·f) of it however long the step (so a fast loss on a long
@@ -170,12 +183,7 @@ const EXPM_N: usize = 16 * 256;
 pub fn take(pool: i64, r: Rate, f: i64, dither: u32) -> i64 {
     if pool <= 0 || f <= 0 || r.0 <= 0 { return 0 }
     // x = r·f in Q32 (r is Q48, f Q16).
-    let x = ((r.0 * f as i128) >> 32).min((16i128 << 32) - 1) as u64;
-    let i = (x >> 24) as usize; // whole 1/256ths
-    let frac = x & 0xFF_FFFF;
-    let t = &tables().expm;
-    let (a, b) = (t[i], t[(i + 1).min(EXPM_N)]);
-    let share = a + (((b - a) as u128 * frac as u128) >> 24) as u64;
+    let share = one_minus_exp_q32((r.0 * f as i128) >> 32);
     let q = pool as u128 * share as u128;
     let whole = (q >> 32) as i64;
     let rest = (q & 0xFFFF_FFFF) as u32;

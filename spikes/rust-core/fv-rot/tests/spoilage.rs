@@ -23,6 +23,8 @@ fn held(flesh: bool, moisture: i64, t_c: i64) -> (Sim, Rot) {
     // (wrapped meat; insect-excluded decay before it dries).
     rot.params.carcass_drying = false;
     rot.params.food_drying = false;
+    // Microbes alone: no insects (the curves are insect-excluded).
+    rot.params.insects = false;
     assert!(rot.adopt(&sim, [1, 1, 1]));
     (sim, rot)
 }
@@ -270,6 +272,8 @@ fn drying(t: Temperature, rh: i64, days: &[i64]) -> Vec<i64> {
     };
     let w0 = water(&sim);
     let mut rot = Rot::new();
+    // Drying alone, insects excluded (the literature figures are).
+    rot.params.insects = false;
     rot.adopt_all(&sim);
     let mut out = Vec::new();
     let mut done = 0;
@@ -307,7 +311,12 @@ fn a_carcass_dries_on_the_slow_clock_faster_in_warm_dry_air() {
 /// `days` at `t` (less what the same bare soil gives off on its own), and
 /// the soil under it: peak ammonium (mg N/kg). `minutes`: step by the
 /// minute on the slow clock's booking instead of by the day.
-fn ammonia(t: Temperature, days: i64, minutes: bool) -> (i64, i64) {
+/// Returns the share in ‰ and in ppm (the ‰ alone is too coarse to compare
+/// two runs to a few per cent), and the soil's peak.
+fn ammonia(t: Temperature, days: i64, minutes: bool) -> (i64, i64, i64) { let r = ammonia_run(t, days, minutes); (r.0, r.1, r.2) }
+
+/// [`ammonia`], with the carcass's respired matter and dried water (µg).
+fn ammonia_run(t: Temperature, days: i64, minutes: bool) -> (i64, i64, i64, i64, i64) {
     use fv_core::substance::SOIL;
     let run = |carcass: bool| {
         let mut w = World::new(10, 9, 6, 1, t);
@@ -329,20 +338,21 @@ fn ammonia(t: Temperature, days: i64, minutes: bool) -> (i64, i64) {
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
         rot.check(&sim).unwrap();
-        (rot.volatilised, n0, peak)
+        (rot.volatilised, n0, peak, rot.respired[Kind::Flesh as usize], rot.dried)
     };
-    let (with, n0, peak) = run(true);
-    let (bare, _, _) = run(false);
-    let share = ((with - bare) as i128 * 1_000 / n0 as i128) as i64;
-    eprintln!("{:.0} °C, {days} d{}: {share} ‰ of the carcass's N ({} g) gone as ammonia (bare soil alone {} mg); soil under it peaked at {peak} mg NH4-N/kg",
+    let (with, n0, peak, respired, dried) = run(true);
+    let (bare, _, _, _, _) = run(false);
+    let ppm = ((with - bare) as i128 * 1_000_000 / n0 as i128) as i64;
+    let share = ppm / 1_000;
+    eprintln!("{:.0} °C, {days} d{}: {share} ‰ ({ppm} ppm) of the carcass's N ({} g) gone as ammonia (bare soil alone {} mg); soil under it peaked at {peak} mg NH4-N/kg",
         t.celsius_f64(), if minutes { " by the minute" } else { "" }, n0 / 1_000_000, bare / 1_000);
-    (share, peak)
+    (share, ppm, peak, respired, dried)
 }
 
 #[test]
 fn a_carcass_loses_some_of_its_nitrogen_as_ammonia() {
-    let (warm, peak) = ammonia(celsius(20), 28, false);
-    let (cool, _) = ammonia(celsius(10), 28, false);
+    let (warm, _, peak) = ammonia(celsius(20), 28, false);
+    let (cool, _, _) = ammonia(celsius(10), 28, false);
     // Urine-patch and aerobic-manure analogues: 10–30 % within weeks.
     assert!((100..=300).contains(&warm), "20 °C: {warm} ‰");
     // Colder, much less (the analogues: about half or less; here ≤ 70 %).
@@ -350,4 +360,92 @@ fn a_carcass_loses_some_of_its_nitrogen_as_ammonia() {
     // The soil under it gets an ammonium pulse (Keenan et al. 2019: ~10 →
     // ~2 500 mg N/kg in the top 5 cm; this cell is 10 cm deep): ≥ 1 000.
     assert!(peak >= 1_000, "soil peak {peak} mg/kg");
+}
+#[test]
+fn ammonia_is_the_same_by_the_minute_or_by_the_day() {
+    // The exact first-order share: a week of minute steps against day steps.
+    // A carcass over a week, day steps against minute steps: what it
+    // respires, the water it dries off, its ammonia and the soil's peak
+    // ammonium agree within ~1 % (the lead's rule for step sizes).
+    let d = ammonia_run(celsius(20), 7, false);
+    let m = ammonia_run(celsius(20), 7, true);
+    for (what, a, b, tol) in [("ammonia (ppm)", d.1, m.1, 10), ("soil peak", d.2, m.2, 30), ("respired", d.3, m.3, 10), ("dried", d.4, m.4, 10)] {
+        eprintln!("{what}: by the day {a}, by the minute {b} ({:+.2} %)", (a - b) as f64 * 100.0 / b as f64);
+        assert!(b > 0 && (a - b).abs() * 1_000 <= b * tol, "{what}: by the day {a}, by the minute {b}");
+    }
+}
+
+/// A pig-sized carcass on soil at `t` in the open, insects (the blowfly
+/// larvae stand-in) on or off: the organic matter left (‰) after each day.
+fn open_carcass(t: Temperature, insects: bool, days: i64) -> Vec<i64> {
+    use fv_core::substance::SOIL;
+    let mut w = World::new(10, 9, 6, 1, t);
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    for y in 0..w.ny { for x in 0..w.nx { w.set(x, y, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) } }
+    for x in 3..7 { for y in 3..6 { for z in 1..3 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)) } } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let organic = |sim: &Sim| -> i64 { let w = &sim.world; let mut s = 0; for z in 1..3 { for y in 3..6 { for x in 3..7 { let c = w.get(x, y, z); if subs::is_flesh(&w.subs, c.substance) { s += c.solid[fv_core::cell::VOLATILE].0 } } } } s };
+    let o0 = organic(&sim);
+    let mut rot = Rot::new();
+    rot.params.insects = insects;
+    rot.adopt_all(&sim);
+    let mut out = Vec::new();
+    for _ in 0..days {
+        rot.advance(&mut sim, DAY_MS);
+        out.push(organic(&sim) * 1_000 / o0);
+    }
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
+    rot.check(&sim).unwrap();
+    eprintln!("{:.0} °C, insects {insects}: left ‰ by day {out:?}; eaten {} g", t.celsius_f64(), rot.eaten / 1_000_000);
+    out
+}
+
+#[test]
+fn blowfly_larvae_take_a_carcass_on_the_field_clock() {
+    // Insect access at 20 °C (20 ADD a day): half the soft tissue gone by
+    // ~140–180 ADD (days 7–9), 80 % by ~220–300 ADD (days 11–15), the
+    // larvae leaving at ~240–270 ADD (Payne 1965; Woolf, Simmons & Singh
+    // 2016; ±30 %). Insect-excluded, far slower (Payne: mummifies).
+    let with = open_carcass(celsius(20), true, 30);
+    let without = open_carcass(celsius(20), false, 30);
+    let day = |v: &[i64], left: i64| v.iter().position(|&x| x <= left).map(|d| d as i64 + 1);
+    let half = day(&with, 500).expect("half gone in 30 days");
+    let most = day(&with, 200).expect("80 % gone in 30 days");
+    assert!((6..=10).contains(&half), "half gone on day {half} (140–180 ADD: days 7–9)");
+    assert!((9..=16).contains(&most), "80 % gone on day {most} (220–300 ADD: days 11–15)");
+    assert!(without[14] > with[14] + 300, "without insects far more is left at day 15");
+}
+
+#[test]
+fn a_lone_exposed_piece_dries_and_cools_alike_by_the_minute_or_by_the_day() {
+    // One flesh cell on soil, five faces open (the case where evaporative
+    // cooling against the air's warming could ring or run away on long
+    // steps): a week by the minute against 6-hour sub-steps.
+    use fv_core::substance::SOIL;
+    let run = |minutes: bool| {
+        let t = celsius(20);
+        let mut w = World::new(5, 5, 4, 1, t);
+        let (flesh, _) = subs::add_local(&mut w.subs);
+        for y in 0..5 { for x in 0..5 { w.set(x, y, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) } }
+        w.set(2, 2, 1, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs));
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.params.insects = false;
+        rot.adopt_all(&sim);
+        let mut temps = Vec::new();
+        for _ in 0..7 {
+            if minutes { for _ in 0..1_440 { rot.step(&mut sim, 60_000, fv_rot::book::Clock::Climate) } } else { rot.advance(&mut sim, DAY_MS) }
+            temps.push(sim.world.get(2, 2, 1).solid_temperature(&sim.world.subs).0);
+        }
+        assert_eq!(sim.energy_gap(), 0);
+        assert_eq!(sim.mass_gap(), 0);
+        (rot.dried, temps)
+    };
+    let (d, td) = run(false);
+    let (m, tm) = run(true);
+    eprintln!("dried: by the day {d}, by the minute {m}; temperatures (mK) {td:?} / {tm:?}");
+    assert!((d - m).abs() * 100 <= m, "dried within 1 %");
+    for (a, b) in td.iter().zip(&tm) { assert!((a - b).abs() <= 300, "temperature within 0.3 K: {a} vs {b}") }
+    assert!(tm[6] < celsius(20).0 - 500, "a wet piece runs cooler than the air");
 }

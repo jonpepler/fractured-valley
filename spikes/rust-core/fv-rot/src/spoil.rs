@@ -119,13 +119,46 @@ pub fn bloom(g: Guild, load: i32) -> i64 {
     ((load - from) as i64 * ONE / (g.max - from).max(1) as i64).min(ONE)
 }
 
+/// The mean of [`bloom`] over a step in which the count grew from `from`
+/// to `to`, Q16. The count grows linearly in time within a step (constant
+/// temperature and wetness), so this is the exact time-average of the gate
+/// over the step, not its value at the step's end: the bloom ramp takes
+/// only a day or two at 20 °C, and gating a whole day-long step by the
+/// evening's count rotted a carcass ~half a day early (+10 % respired over
+/// a week against minute steps).
+pub fn bloom_over(g: Guild, from: i32, to: i32) -> i64 {
+    if to <= from { return bloom(g, to) }
+    let lo = (g.start + g.spoiled) / 2;
+    let r = (g.max - lo).max(1) as i64;
+    // ∫ clamp(u/r, 0, 1) du, × 2r: 0, u², 2ru − r².
+    let h = |load: i32| { let u = (load - lo) as i64; if u <= 0 { 0 } else if u < r { u * u } else { 2 * r * u - r * r } };
+    ((h(to) - h(from)) * ONE / (2 * r * (to - from) as i64)).clamp(0, ONE)
+}
+
+/// The share of a step of `dt` ms (Q16) before the count, growing from
+/// `load` as [`grow`] would, reaches `target`: ONE if it doesn't within the
+/// step, 0 if it is there already.
+pub fn share_before(g: Guild, load: i32, target: i32, t: Temperature, fw: i64, dt: i64) -> i64 {
+    if load >= target { return 0 }
+    let rate = g.mu_ref as i128 * f_temp(g, t) as i128 * fw as i128;
+    let d = rate * dt as i128; // load units × DAY_MS × 2³²
+    if d <= 0 { return ONE }
+    let need = (target - load) as i128 * crate::kin::DAY_MS as i128 * (ONE as i128) * (ONE as i128);
+    if need >= d { return ONE }
+    (need * ONE as i128 / d) as i64
+}
+
 /// A carcass's (or store's) stage from its count and the share left.
 pub fn stage(g: Guild, load: i32, left_permille: i64) -> Stage {
     if load < g.spoiled { return Stage::Fresh }
+    // By the soft tissue left, placed against Megyesi et al. 2005's stages
+    // (ADD base 0 °C) for a carcass open to insects at 20 °C: bloat to ~80
+    // ADD, active decay to ~190 ADD as the larvae feed, advanced decay
+    // (sagging, caved in) to ~700 ADD, then dry remains and bone.
     match left_permille {
-        900.. => Stage::Bloat,
-        400..=899 => Stage::Active,
-        150..=399 => Stage::Advanced,
+        750.. => Stage::Bloat,
+        250..=749 => Stage::Active,
+        60..=249 => Stage::Advanced,
         _ => Stage::Dry,
     }
 }
