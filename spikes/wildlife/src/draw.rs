@@ -137,6 +137,7 @@ pub fn animal_figure(sim: &Sim, a: &Animal) -> Figure {
         colours: colours(a.sp, sim.doy()),
         facing: facing_of(sim, a).unwrap_or_else(|| rest_facing(a)),
         dead: 0,
+        ..Figure::default()
     }
 }
 
@@ -157,6 +158,7 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
         colours: colours(c.species, sim.doy()),
         facing: [r.cos(), r.sin()],
         dead,
+        ..Figure::default()
     }
 }
 

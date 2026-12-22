@@ -31,5 +31,5 @@ pub fn figure(b: &Body) -> fv_draw::Figure {
 }
 
 fn figure_defaults() -> fv_draw::Figure {
-    fv_draw::Figure { id: 0, plan: fv_draw::Plan::Biped, joints: vec![], size: 17.0, colours: [[200, 160, 130], [90, 110, 150], [60, 40, 30], [0; 3], [0; 3], [0; 3], [0; 3]], facing: [1.0, 0.0], dead: 0 }
+    fv_draw::Figure { id: 0, plan: fv_draw::Plan::Biped, joints: vec![], size: 17.0, colours: [[200, 160, 130], [90, 110, 150], [60, 40, 30], [0; 3], [0; 3], [0; 3], [0; 3]], facing: [1.0, 0.0], dead: 0, ..fv_draw::Figure::default() }
 }

@@ -25,6 +25,10 @@ pub struct Living {
     pub figures: Vec<Figure>,
     /// Moss, lichen, mould, algae on cell faces (sparse).
     pub covers: Vec<Cover>,
+    /// How grass and leaf cells look as plants (sparse): live or dead,
+    /// autumn colour, drought, how full a crown is. Cells not listed draw
+    /// from their substance as before.
+    pub foliage: Vec<Leafy>,
     /// The wind near the ground, for swaying foliage (view only).
     pub wind: Wind,
 }
@@ -196,7 +200,9 @@ pub struct Figure {
     /// Stable while the body exists, for blending between ticks only.
     pub id: u64,
     pub plan: Plan,
-    /// Where the body is (world cells): the ground under its middle.
+    /// Where the body is (world cells): under its middle. On the ground
+    /// for walkers; above it for a bird in flight or a fish in water (z is
+    /// then its height, the body's own).
     pub at: [f32; 3],
     /// Joint positions, world cells, in [`Plan::joints`] order. Empty: the
     /// renderer poses the body itself from `hint` at `at` (far animals, or
@@ -218,7 +224,55 @@ pub struct Figure {
     pub facing: [f32; 2],
     /// 0 alive … 255 long dead (pallor, then the body's cells take over).
     pub dead: u8,
+    /// Proportions beyond size, so species of one plan differ in shape.
+    pub shape: Shape,
+    /// Patches of another colour (a fox's white tail tip, a roe's rump).
+    pub marks: Vec<(Mark, [u8; 3])>,
 }
+
+impl Default for Figure {
+    fn default() -> Self {
+        Figure {
+            id: 0,
+            plan: Plan::Biped,
+            at: [0.0; 3],
+            joints: Vec::new(),
+            hint: Hint::Stand,
+            phase: 0,
+            size: 17.0,
+            colours: [[200, 160, 130], [90, 110, 150], [60, 40, 30], [120, 90, 60], [150, 140, 120], [120, 130, 110], [60, 50, 40]],
+            facing: [1.0, 0.0],
+            dead: 0,
+            shape: Shape::default(),
+            marks: Vec::new(),
+        }
+    }
+}
+
+/// A body's proportions as shares of the plan's usual ones: 100 = usual
+/// (so 150 = half as long again). Fill with `..Shape::default()`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Shape {
+    pub legs: u8,
+    pub neck: u8,
+    pub tail: u8,
+    /// Ear length (0 = none drawn): a hare's long ears are ~250.
+    pub ears: u8,
+    /// Antler or horn spread (0 = none).
+    pub antlers: u8,
+    /// Girth of the body.
+    pub girth: u8,
+    /// A bushy tail (a fox's brush): drawn thicker and fluffier.
+    pub bushy_tail: bool,
+}
+
+impl Default for Shape {
+    fn default() -> Self { Shape { legs: 100, neck: 100, tail: 100, ears: 100, antlers: 0, girth: 100, bushy_tail: false } }
+}
+
+/// Where a patch of another colour sits.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Mark { Head, Face, Throat, Breast, Belly, Back, Rump, TailTip, Legs, Wings }
 
 /// What a body is doing, for drawing it from a tiny state.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -239,6 +293,28 @@ pub enum Hint {
     Fly,
     /// Wings held out (birds).
     Glide,
+    /// Hopping on the ground (birds, hares).
+    Hop,
+    /// Eating something on the ground in front of it (a carcass, a cache).
+    Eat,
+    /// Asleep, curled up.
+    Sleep,
+    /// Swimming (fish always; others in water).
+    Swim,
+}
+
+/// How a grass or leaf cell looks as a plant.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Leafy {
+    /// World cell.
+    pub at: [i32; 3],
+    /// 0 fresh green … 128 autumn … 255 dead brown.
+    pub hue: u8,
+    /// Drought stress, 0 … 255 (dull, greyer, curled).
+    pub stress: u8,
+    /// How full the cell is with leaves or blades, 0 … 255 (a sparse crown
+    /// shows through).
+    pub fill: u8,
 }
 
 /// Which face of a cell a [`Cover`] grows on.
@@ -312,7 +388,7 @@ mod tests {
 
     #[test]
     fn lerp_halfway() {
-        let a = Figure { id: 1, plan: Plan::Fish, at: [0.0; 3], joints: vec![[0.0; 3]; 6], hint: Hint::Fly, phase: 0, size: 4.0, colours: [[0; 3]; 7], facing: [1.0, 0.0], dead: 0 };
+        let a = Figure { id: 1, plan: Plan::Fish, joints: vec![[0.0; 3]; 6], hint: Hint::Swim, size: 4.0, ..Figure::default() };
         let b = Figure { joints: vec![[2.0, 4.0, 6.0]; 6], facing: [0.0, 1.0], ..a.clone() };
         let m = a.lerp(&b, 0.5);
         assert_eq!(m.joints[3], [1.0, 2.0, 3.0]);
