@@ -571,6 +571,10 @@ pub struct MindBrain {
     pub obits: Vec<(u32, Cause, String)>,
     /// Switch: minds with a bounded home range (`wild_species_v` 4..8). Off by default.
     pub bounded: bool,
+    /// The mind lab's `Config::walk_once` and `Config::approach_own` (WO29, off by default) for
+    /// every mind. Not saved: a loaded run gets them again from `set_cfg`.
+    pub walk_once: bool,
+    pub approach_own: bool,
     /// Bounds for pruning the full sense's patch scan (perf; never saved, rebuilt when missing).
     bounds: Bounds,
     /// (A measure, for diagnosis.) Whether the last full sense held food worth eating (available).
@@ -587,8 +591,14 @@ impl Default for MindBrain { fn default() -> Self { Self::new() } }
 
 impl MindBrain {
     pub fn new() -> MindBrain {
-        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![], bounded: false, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false }
+        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![], bounded: false, walk_once: false, approach_own: false, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0, food_seen: false }
     }
+    /// Set the WO29 mind settings on every living mind (after a load, or to switch them).
+    pub fn set_cfg(&mut self, walk_once: bool, approach_own: bool) {
+        self.walk_once = walk_once; self.approach_own = approach_own;
+        for w in &mut self.minds { w.mind.cfg.walk_once = walk_once; w.mind.cfg.approach_own = approach_own; }
+    }
+
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
     /// valley; they find it, 22.11).
@@ -614,6 +624,7 @@ impl MindBrain {
         c.exhausted_sleeps = true; c.lethal_wakes = true; c.absence_by_sight = true; c.search_near = true; c.search_wanted = true;
         c.harm1 = true; c.harm2 = true; c.integrate_window = true; c.sight_options = true;
         c.place_cap = place_cap(self.bounded);
+        c.walk_once = self.walk_once; c.approach_own = self.approach_own;
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);

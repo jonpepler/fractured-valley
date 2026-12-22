@@ -126,6 +126,8 @@ fn main() -> std::io::Result<()> {
     };
     let goal = (years * YEAR_D as f64).round() as u32;
     let end = std::env::var("WILD_STOP_DAY").ok().and_then(|v| v.parse().ok()).map_or(goal, |d: u32| d.min(goal));
+    // WO29's mind settings, off by default (not saved, so set again on every start).
+    b.set_cfg(std::env::var("WILD_WALK_ONCE").is_ok_and(|v| v == "1"), std::env::var("WILD_APPROACH_OWN").is_ok_and(|v| v == "1"));
     let mut rec = Rec::open(&dir, &s)?;
     // On a fresh start the life log starts empty; on a resume it keeps only events before the
     // checkpoint's day, so events written after the checkpoint and before a stop aren't doubled.
