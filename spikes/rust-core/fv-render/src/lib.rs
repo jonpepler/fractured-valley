@@ -167,6 +167,21 @@ const WET_RIM_Y: i32 = 1 << 25;
 /// bed shows; bits 27–29 = how many cells below the surface it is.
 const WATER: i32 = 1 << 26;
 const WATER_DEPTH_SHIFT: i32 = 27;
+/// A solid partly gone (eaten, rotted or burnt away) with nothing on top of
+/// it: drawn smaller, as much smaller as `albedo.w` (what's left) says (see
+/// `fs_block`). Only below `SHRINK_BELOW` left; a full cell draws as ever.
+const SHRINK: i32 = 1 << 30;
+/// Cells with less than this left (of 255) are drawn smaller: 7/8 full,
+/// the shader's first step down.
+const SHRINK_BELOW: u8 = 224;
+
+/// Whether a solid cell is drawn smaller: something is gone from it and
+/// nothing lies on it (`above`: the kind of the cell on top, if any). A cell
+/// carrying a solid stays full size, and so does one under a tuft, which
+/// would otherwise float (view only).
+fn shrinks(c: &ViewCell, above: Option<u8>) -> bool {
+    c.kind == SOLID && c.left < SHRINK_BELOW && above.map_or(true, |k| k == AIR)
+}
 
 /// Water's refractive index for visible light.
 const WATER_N: f32 = 1.333;
@@ -799,6 +814,10 @@ impl Renderer {
         let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
         // Does this neighbour block the view? Outside the box never does.
         let solid = |x: usize, y: usize, z: usize| x < nx && y < ny && z < nz && view.cells[idx(x, y, z)].kind == SOLID;
+        // A partly gone solid drawn smaller (see `shrinks`), and whether a
+        // neighbour hides the face against it: one drawn smaller doesn't.
+        let shrunk = |x: usize, y: usize, z: usize| shrinks(&view.cells[idx(x, y, z)], (z + 1 < nz).then(|| view.cells[idx(x, y, z + 1)].kind));
+        let hides = |x: usize, y: usize, z: usize| solid(x, y, z) && !shrunk(x, y, z);
         let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
         let (char_lin, ash_lin) = (srgb_to_linear(CHAR), srgb_to_linear(ASH));
 
@@ -810,7 +829,8 @@ impl Renderer {
             let i = idx(x, y, z);
             let c = &view.cells[i];
             if c.kind != AIR {
-                let open = [!solid(x + 1, y, z), !solid(x, y + 1, z), !solid(x, y, z + 1)];
+                // (A smaller cell still sits on all of its floor.)
+                let open = [!hides(x + 1, y, z), !hides(x, y + 1, z), !solid(x, y, z + 1)];
                 if open != [false; 3] { surfaces.push((i, open)) }
             }
             if c.kind != SOLID && (gas_tau(c) > SMOKE_MIN_TAU || c.glow.iter().sum::<f32>() > FLAME_MIN_W) { gases.push(i) }
@@ -879,6 +899,7 @@ impl Renderer {
                 (open[2] && behind_above, TOP_AO), (open[2] && front_open, LEDGE),
                 (whole && x + 1 == nx, SECTION_X), (whole && y + 1 == ny, SECTION_Y),
             ].iter().filter(|(on, _)| *on).fold(0, |acc, (_, bit)| acc | bit);
+            let flags = if shrunk(x, y, z) { flags | SHRINK } else { flags };
             let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
             let world_at = [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]];
             let plant = if c.kind == POROUS { leafy.get(&world_at).copied() } else { None };
@@ -1075,6 +1096,8 @@ fn block_sprites(view: &View, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin:
         let open = [b.faces & FACE_X != 0, b.faces & FACE_Y != 0, b.faces & FACE_Z != 0];
         let mut flags = [(open[0], OPEN_X), (open[1], OPEN_Y), (open[2], OPEN_Z), (open[2] && b.faces & FACE_TOP_SHADED != 0, TOP_AO), (open[2] && (open[0] || open[1]), LEDGE)]
             .iter().filter(|(on, _)| *on).fold(0, |acc, (_, bit)| acc | bit);
+        // Partly gone with its top open: smaller, as a cell is.
+        if open[2] && shrinks(c, None) { flags |= SHRINK }
         // Open water on its top: wet, mirroring the sky.
         let (mut reflect, mut mirror) = (0.0, [0.0f32; 3]);
         if open[2] && c.kind == SOLID && c.water_mm > 0.0 {

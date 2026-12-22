@@ -236,3 +236,41 @@ fn drawing_never_changes_the_sim() {
     }
     assert_eq!(a.hash(), b.hash(), "drawing changed the world");
 }
+
+/// A solid partly gone (eaten or burnt away) draws smaller the less is
+/// left, sitting on its floor; one carrying a solid stays full size; a full
+/// cell draws as ever.
+#[test]
+fn a_partly_gone_solid_draws_smaller() {
+    use fv_core::substance::{table, SOIL, STONE};
+    use fv_core::view::{View, ViewCell, AIR, SOLID};
+    let (n, nz) = (6, 4);
+    let lit = [60.0, 58.0, 52.0];
+    let cell = |sub: u8, left: u8| ViewCell { kind: SOLID, substance: sub, left, light: lit, ..ViewCell::default() };
+    // Stone floor, and on it cells of soil: `column` from the floor up.
+    let scene = |column: &[u8]| {
+        let mut cells = vec![ViewCell { kind: AIR, light: lit, ..ViewCell::default() }; n * n * nz];
+        for i in 0..n * n { cells[i] = cell(STONE, 255) }
+        for (k, &left) in column.iter().enumerate() { cells[((k + 1) * n + 2) * n + 2] = cell(SOIL, left) }
+        View { nx: n, ny: n, nz, cells, colours: table().iter().map(|s| s.colour).collect(), tick: 0, bodies: Vec::new(), at: [0; 3], blocks: Vec::new(), blocks_version: 0, tint: None, haze: Vec::new() }
+    };
+    let mut r = Renderer::new_headless(48, 40).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(60.0);
+    let camera = Camera { centre: [3, 3, 1], scale: 1 };
+    let bare = r.render(&scene(&[]), &camera);
+    let drawn = |r: &mut Renderer, column: &[u8]| {
+        let px = r.render(&scene(column), &camera);
+        (px.chunks(4).zip(bare.chunks(4)).filter(|(a, b)| a != b).count(), px)
+    };
+    let sizes: Vec<usize> = [255, 250, 191, 128, 64, 25].iter().map(|&l| drawn(&mut r, &[l]).0).collect();
+    assert!(sizes[0] == sizes[1], "nearly full draws full size: {sizes:?}");
+    for k in 1..5 { assert!(sizes[k + 1] < sizes[k], "less left, smaller: {sizes:?}") }
+    // Under a full cell, half gone, it holds it up: drawn as both full.
+    let (_, full) = drawn(&mut r, &[255, 255]);
+    let (_, held) = drawn(&mut r, &[128, 255]);
+    assert!(full == held, "a cell carrying another keeps its size");
+    // On top of the stack it comes down.
+    let (top, _) = drawn(&mut r, &[255, 128]);
+    let (both, _) = drawn(&mut r, &[255, 255]);
+    assert!(top < both, "{top} pixels, full {both}");
+}

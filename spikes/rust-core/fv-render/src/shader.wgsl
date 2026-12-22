@@ -99,6 +99,7 @@ const WET: i32 = 128;       // open water lies on the top face (see `mirror`)
 const WET_RIM_X: i32 = 16777216;  // 1 << 24: dry ground behind it on −x (the far shore)
 const WET_RIM_Y: i32 = 33554432;  // 1 << 25: … on −y
 const WATER: i32 = 67108864;      // 1 << 26: a cell of standing water (see `water_px`)
+const SHRINK: i32 = 1073741824;   // 1 << 30: partly gone, drawn smaller (see `SHRUNK`)
 
 // Which face each pixel of the 4×4 sprite belongs to: -1 none, 0 top, 1 left, 2 right.
 const FACE = array<i32, 16>(
@@ -107,6 +108,34 @@ const FACE = array<i32, 16>(
      1, 1, 2,  2,
      1, 1, 2,  2,
 );
+// A solid partly gone (eaten, rotted, burnt away) is drawn smaller, in
+// whole pixels, sitting on its floor: the top comes down a row at a time,
+// the sides shortening under it, to a low mound. Rows from the top:
+//   7/8 …     ¾      ½      ¼     ⅒ and less
+//   . . . .  . . . .  . . . .  . . . .  . . . .
+//   T T T T  . T T .  . . . .  . . . .  . . . .
+//   L L R R  T T T T  T T T T  . T T .  . . . .
+//   L L R R  L L R R  L L R R  L L R R  . T T .
+// (from 14 pixels to 4, the full cell's being 14; below a quarter left the
+// ash flecks thin it further, as before).
+const SHRUNK = array<i32, 64>(
+    -1, -1, -1, -1,   0,  0,  0,  0,   1,  1,  2,  2,   1,  1,  2,  2,
+    -1, -1, -1, -1,  -1,  0,  0, -1,   0,  0,  0,  0,   1,  1,  2,  2,
+    -1, -1, -1, -1,  -1, -1, -1, -1,   0,  0,  0,  0,   1,  1,  2,  2,
+    -1, -1, -1, -1,  -1, -1, -1, -1,  -1,  0,  0, -1,   1,  1,  2,  2,
+);
+// How many rows the top came down, so its pixels shade as the full top's
+// rows they stand for (its front row catches the light as a ledge).
+const SHRUNK_DROP = array<i32, 4>(0, 1, 1, 3);
+
+// Which step of `SHRUNK` a cell with `left` (0 … 1) of its solid shows.
+fn shrink_step(left: f32) -> i32 {
+    if left > 0.625 { return 0; }
+    if left > 0.375 { return 1; }
+    if left > 0.175 { return 2; }
+    return 3;
+}
+
 // Per-face shading, kept small: the physical light already makes tops brighter.
 const FACE_SHADE = array<f32, 3>(1.0, 0.82, 0.66);
 // Texture: brightness steps picked per pixel, dark → light.
@@ -446,16 +475,28 @@ fn pattern_shade(v: VOut, p: vec2<i32>, face: i32, h: u32) -> f32 {
 
 @fragment
 fn fs_block(v: VOut) -> @location(0) vec4<f32> {
-    let p = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
+    let px = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
     let q = vec2<i32>(floor(v.pos.xy)) - g.origin;
-    // Moss cushions and mould fuzz just above a covered top face.
-    if v.living.y != 0u && ((p.y == -1 && (p.x == 1 || p.x == 2)) || (p.y == 0 && (p.x == 0 || p.x == 3))) {
+    // Drawn smaller: which step, and the pixel as the top face sees it (its
+    // rows counted from where the top now is).
+    let shrunk = flag(v, SHRINK);
+    let step = shrink_step(v.albedo.w);
+    var p = px;
+    if shrunk { p.y -= SHRUNK_DROP[step]; }
+    // Moss cushions and mould fuzz just above a covered top face (not on
+    // a smaller cell: the cover still colours its faces).
+    if !shrunk && v.living.y != 0u && ((p.y == -1 && (p.x == 1 || p.x == 2)) || (p.y == 0 && (p.x == 0 || p.x == 3))) {
         let b = cover_bump(v, p, q);
         if !b.hit { discard; }
         return vec4<f32>(b.albedo * shown(v.light.rgb) * b.shade, 1.0);
     }
-    if p.y < 0 || p.y > 3 || p.x < 0 || p.x > 3 { discard; }
-    let face = FACE[p.y * 4 + p.x];
+    if px.y < 0 || px.y > 3 || px.x < 0 || px.x > 3 { discard; }
+    var face = FACE[px.y * 4 + px.x];
+    if shrunk {
+        face = SHRUNK[step * 16 + px.y * 4 + px.x];
+        // Side faces keep their own rows (stone courses, grain).
+        if face > 0 { p = px; }
+    }
     if face < 0 { discard; }
     let h = hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, 11);
     // Almost burnt away: only a few grey flecks of ash remain.
