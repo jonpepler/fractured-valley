@@ -29,3 +29,13 @@ fn bad_float_words_are_found() {
     assert!(bad_float_text("[1.0, -inf]").is_some());
     assert!(bad_float_text("information, infill, NaNo").is_none());
 }
+
+#[test]
+fn every_known_failure_names_a_repro_test() {
+    let tests = include_str!("repros.rs");
+    let list = known();
+    for k in &list {
+        assert!(tests.contains(&format!("fn {}()", k.test)), "known-failures.tsv names {} but tests/repros.rs has no such test", k.test);
+        assert!(!k.contains.is_empty() && k.contains.iter().all(|c| !c.is_empty()), "{}: empty match", k.test);
+    }
+}

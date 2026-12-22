@@ -3,8 +3,9 @@
 # hashes after every tick. Separate from rust-core so it never slows it.
 #
 # - Every push touching fv-soak: the harness's own tests, the known-bug
-#   repros (each fails until its owner's fix lands; never skipped), and a
-#   4-minute soak on the short profile.
+#   repros, and a 4-minute soak on the short profile. Policy (lead, 22 Dec):
+#   every repro test runs and every failure is reported, but only one not
+#   listed in fv-soak/known-failures.tsv (a filed, owned bug) fails the run.
 # - Nightly: a 45-minute soak on the full profile, continuing from the seed
 #   the last nightly reached (cached), with its repros uploaded.
 # - Both: the same scenarios natively and as wasm32 under Node, hash for
@@ -38,9 +39,8 @@ jobs:
       - name: harness tests
         working-directory: spikes/rust-core
         run: cargo test --release -p fv-soak --test harness
-      - name: known-bug repros (red until each owner's fix lands)
-        working-directory: spikes/rust-core
-        run: cargo test --release -p fv-soak --test repros
+      - name: repros (fails only on a failure not in fv-soak/known-failures.tsv)
+        run: ci/soak/repros.sh
 
   soak:
     runs-on: ubuntu-latest

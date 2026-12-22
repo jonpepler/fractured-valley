@@ -94,7 +94,8 @@ fn soak(args: &[String], opts: Opts) {
     use std::io::Write;
     let mut seen = std::collections::BTreeSet::new();
     for e in std::fs::read_dir(out.join("repros")).unwrap().flatten() { seen.insert(e.file_name().to_string_lossy().split_once('-').map(|x| x.1.to_string()).unwrap_or_default()); }
-    let (mut n, mut fails) = (0u64, 0u64);
+    let (mut n, mut fails, mut known_hits) = (0u64, 0u64, 0u64);
+    let known = known();
     let mut seed = from;
     // Quiet panics: they're caught and reported as failures.
     std::panic::set_hook(Box::new(|_| {}));
@@ -105,6 +106,11 @@ fn soak(args: &[String], opts: Opts) {
         let secs = t.elapsed().as_secs_f64();
         match r {
             Ok(o) => { writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
+            Err(f) if known_match(&f, &known).is_some() => {
+                let k = known_match(&f, &known).unwrap();
+                known_hits += 1;
+                writeln!(log, "{commit}\t{seed}\tKNOWN {} ({})\t{}\t{}\t{secs:.2}", k.test, k.owner, sc.actions.len(), sc.ticks()).unwrap();
+            }
             Err(f) => {
                 fails += 1;
                 let s = slug(&f);
@@ -131,8 +137,8 @@ fn soak(args: &[String], opts: Opts) {
         std::fs::write(&ckpt, seed.to_string()).unwrap();
     }
     let hours = t0.elapsed().as_secs_f64() / 3600.0;
-    println!("soak: {n} scenarios from seed {from} (next {seed}), {fails} failing, {hours:.3} soak-hours, commit {commit}");
-    writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out.join("hours.tsv")).unwrap(), "{commit}\t{from}\t{seed}\t{n}\t{fails}\t{hours:.4}").unwrap();
+    println!("soak: {n} scenarios from seed {from} (next {seed}), {fails} new failures, {known_hits} known (known-failures.tsv), {hours:.3} soak-hours, commit {commit}");
+    writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out.join("hours.tsv")).unwrap(), "{commit}\t{from}\t{seed}\t{n}\t{fails}\t{hours:.4}\t{known_hits}").unwrap();
     if fails > 0 && args.iter().any(|a| a == "--fail") { std::process::exit(1) }
 }
 

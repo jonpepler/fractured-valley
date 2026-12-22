@@ -610,3 +610,22 @@ pub fn seed_hashes(from: u64, to: u64, short: bool) -> String {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn wasm_seed_hashes(from: u32, to: u32, short: bool) -> String { seed_hashes(from as u64, to as u64, short) }
+
+// ---------------------------------------------------------------- known failures
+
+/// A filed bug the soak still hits (`known-failures.tsv`).
+#[derive(Clone, Debug)]
+pub struct Known { pub test: String, pub kind: String, pub contains: Vec<String>, pub owner: String, pub repro: String }
+
+/// The known-failure list, compiled in.
+pub fn known() -> Vec<Known> {
+    include_str!("../known-failures.tsv").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).filter_map(|l| {
+        let c: Vec<&str> = l.split('\t').collect();
+        (c.len() >= 5).then(|| Known { test: c[0].into(), kind: c[1].into(), contains: c[2].split('|').map(String::from).collect(), owner: c[3].into(), repro: c[4].into() })
+    }).collect()
+}
+
+/// The filed bug a failure is, if any.
+pub fn known_match<'a>(f: &Failure, list: &'a [Known]) -> Option<&'a Known> {
+    list.iter().find(|k| k.kind == f.kind && k.contains.iter().all(|c| f.detail.contains(c.as_str())))
+}

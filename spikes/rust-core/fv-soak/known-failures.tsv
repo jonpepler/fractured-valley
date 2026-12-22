@@ -1,0 +1,8 @@
+# Filed bugs the soak still hits (CI policy b, lead 22 Dec). Each run reports
+# them, but only a failure NOT listed here fails CI. Remove a line in the
+# commit that fixes its bug; never add one to get green without a filed,
+# owned bug and a repro test (the check itself is never loosened).
+# A soak failure matches when its kind is equal and its detail contains every
+# '|'-separated piece.
+# test	kind	detail contains	owner	repro (store research/soak-2026-12-22/)
+grow_on_burning_grass_overheats	temp_range	solid |(grass)|lit: true	WO25 plants	repros/2026-12-22-grow-on-burning-grass-3500C
