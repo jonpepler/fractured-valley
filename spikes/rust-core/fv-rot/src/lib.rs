@@ -373,17 +373,25 @@ pub fn dead_share(c: &Cell) -> i64 {
     ((dry - live) as i128 * kin::ONE as i128 / dry as i128) as i64
 }
 
-/// The cell as its dead matter alone sees it: `live` µg of live tissue
-/// taken out with the water it holds (1 200 ‰ of its dry mass, as
-/// [`dead_share`]), so the dead share's wetness isn't the living grass's.
+/// The cell as its dead matter alone sees it: `live` µg of live tissue's
+/// volatile part taken out, with the rest of that tissue and the water it
+/// holds (1 200 ‰ of its dry mass, as [`dead_share`]), so the dead share's wetness isn't the living grass's.
 /// With no dead organic matter left (all of it live), it reads dry: there
 /// is nothing dead to be wet.
-fn dead_view(c: &Cell, live: i64) -> Cell {
+fn dead_view(c: &Cell, live: i64, subs: &[Substance]) -> Cell {
     let mut d = *c;
     let live = live.min(d.solid[VOLATILE].0).max(0);
     if live > 0 && live == d.solid[VOLATILE].0 { d.water.0 = 0; return d }
+    // The live pool is the tissue's volatile part: its char and mineral
+    // parts (grass's make-up, WO25's) and its water go with it.
+    let [v, ch, mn] = subs[GRASS as usize].composition;
+    let v = v.max(1);
+    let part = |k: i64| (live as i128 * k as i128 / v as i128) as i64;
     d.solid[VOLATILE].0 -= live;
-    d.water.0 -= (live as i128 * 1_200 / 1_000).min(d.water.0.max(0) as i128) as i64;
+    d.solid[CHAR].0 -= part(ch).min(d.solid[CHAR].0.max(0));
+    d.solid[MINERAL].0 -= part(mn).min(d.solid[MINERAL].0.max(0));
+    let tissue = part(v + ch + mn);
+    d.water.0 -= (tissue as i128 * 1_200 / 1_000).min(d.water.0.max(0) as i128) as i64;
     d
 }
 
@@ -736,7 +744,7 @@ impl Rot {
             let mut p = self.patches[&at].work();
             let c = *w.get(at[0], at[1], at[2]);
             // Standing grass: water held in live blades doesn't percolate.
-            let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&dead_view(&c, p.pool[LIVE])), _ => ONE };
+            let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&dead_view(&c, p.pool[LIVE], &w.subs)), _ => ONE };
             // Drains the step's mean mineral N (`step_patch`), not the step-end pool.
             let down = decay_at(n_mid.clamp(0, p.nh4 + p.no3), leach, wet, dither(key(at), self.steps, 5));
             let up = (p.n_short as i128 * prm.draw_up as i128 / 1_000).min(soil_n as i128 / 10) as i64;
@@ -1017,7 +1025,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let ft = f_temp(t);
         // Standing grass: the live share holds its own water (WO25's
         // 1 200 ‰), so the dead share's wetness is what's left over it.
-        let dead = if p.kind == Kind::Litter && p.pool[LIVE] > 0 { dead_view(&c, p.pool[LIVE]) } else { c };
+        let dead = if p.kind == Kind::Litter && p.pool[LIVE] > 0 { dead_view(&c, p.pool[LIVE], subs) } else { c };
         let fw = match p.kind {
             Kind::Wood => f_wood_moisture(&c),
             Kind::Litter => f_litter_moisture(&dead),
@@ -1245,9 +1253,14 @@ impl Rot {
 
     // ---- Interfaces for other workers (design note §5) ----
 
-    /// Tells rot how much of a cell's organic matter is live plant tissue
-    /// (roots, reserves, seeds: WO25's `live_soil_organic`), so it is never
-    /// decayed. Call it whenever the figure changes. New organic matter in
+    /// Tells rot how much of a cell is live plant tissue (roots, reserves,
+    /// seeds, live grass: WO25's figures), so it is never decayed.
+    /// `live_ug` is dry tissue mass as the plants report it (volatile, char
+    /// and mineral parts), taken to be in grass's make-up (grass, grass
+    /// roots). Tissue of another make-up (tree roots, reserves and seeds are
+    /// wood's) goes through [`Rot::set_live_as`]; a cell mixing both is
+    /// exact through [`Rot::set_live_volatile`] with the volatile part
+    /// summed. Rot's live pool holds the volatile part, what it would rot. Call it whenever the figure changes. New organic matter in
     /// the cell fills the live pool first, up to this figure; when the
     /// figure falls, live tissue whose matter has left the cell (reserves
     /// moved up) leaves the pool, and the rest has died and becomes root
@@ -1257,6 +1270,20 @@ impl Rot {
     /// a loss rot has already stepped over was taken from the dead pools,
     /// so a fall reported after it reads as roots dying.
     pub fn set_live(&mut self, at: [usize; 3], live_ug: i64, sim: &Sim) {
+        let grass = sim.world.subs[GRASS as usize].composition;
+        self.set_live_as(at, live_ug, grass, sim)
+    }
+
+    /// [`Rot::set_live`] with the figure already the tissue's volatile part
+    /// (rot's own unit): exact for a cell holding tissue of mixed make-up.
+    pub fn set_live_volatile(&mut self, at: [usize; 3], volatile_ug: i64, sim: &Sim) {
+        self.set_live_as(at, volatile_ug, [1_000, 0, 0], sim)
+    }
+
+    /// [`Rot::set_live`] for live tissue of the given composition (parts per
+    /// thousand [volatile, char, mineral], as `Substance::composition`).
+    pub fn set_live_as(&mut self, at: [usize; 3], tissue_ug: i64, composition: [i64; 3], sim: &Sim) {
+        let live_ug = (tissue_ug.max(0) as i128 * composition[0].clamp(0, 1_000) as i128 / 1_000) as i64;
         // A cell not yet tracked is adopted here. Either way the live tissue
         // already in it is labelled live at once, so roots that grew before
         // this call (or before rot came along) don't rot.
@@ -1409,7 +1436,7 @@ impl Rot {
             };
             if amount == 0 { continue }
             let c = w.get(at[0], at[1], at[2]);
-            let wet = (mould::moisture(&dead_view(c, p.pool[LIVE])) * 255 / 1_500).clamp(0, 255) as u8;
+            let wet = (mould::moisture(&dead_view(c, p.pool[LIVE], &w.subs)) * 255 / 1_500).clamp(0, 255) as u8;
             let faces = [(Face::Top, [0i64, 0, 1]), (Face::Bottom, [0, 0, -1]), (Face::PlusX, [1, 0, 0]), (Face::MinusX, [-1, 0, 0]), (Face::PlusY, [0, 1, 0]), (Face::MinusY, [0, -1, 0])];
             for (face, d) in faces {
                 let n = [at[0] as i64 + d[0], at[1] as i64 + d[1], at[2] as i64 + d[2]];

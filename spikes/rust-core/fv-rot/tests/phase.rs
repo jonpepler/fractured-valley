@@ -54,7 +54,7 @@ fn rot_in_the_engines_tick_is_booked_exactly_and_matches_rot_after_it() {
     for tick in 0..ticks {
         a.step();
         after.after_tick(&mut a);
-        if tick % 250 == 249 { after.set_live([0, 0, 2], 1_000_000, &a) }
+        if tick % 250 == 249 { after.set_live_volatile([0, 0, 2], 1_000_000, &a) }
     }
     exact(&a, &after, "after each tick");
 
@@ -70,7 +70,7 @@ fn rot_in_the_engines_tick_is_booked_exactly_and_matches_rot_after_it() {
             let mut r = rot.lock().unwrap();
             exact(&b, &r, &format!("in the tick, tick {tick}"));
             // Between ticks the handle is the caller's: say some soil holds roots.
-            r.set_live([0, 0, 2], 1_000_000, &b);
+            r.set_live_volatile([0, 0, 2], 1_000_000, &b);
         }
     }
     let inside = rot.lock().unwrap();

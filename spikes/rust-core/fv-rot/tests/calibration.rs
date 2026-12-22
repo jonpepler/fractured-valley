@@ -26,6 +26,10 @@ fn bag(sub: u8, moisture: i64, t_c: i64, years: i64) -> f64 {
     -(m1 / m0).ln() / years as f64
 }
 
+
+/// Live figures given as the volatile part itself (rot's own unit).
+const VOLATILE_ONLY: [i64; 3] = [1_000, 0, 0];
+
 #[test]
 fn leaf_litter_follows_zhang_2008_at_three_temperatures() {
     for t in [5, 15, 25] {
@@ -103,7 +107,7 @@ fn live_roots_in_soil_never_rot_but_dead_ones_do() {
     };
     // 3 g of roots grow and the plant layer says so; 1 g of thatch falls.
     let roots = 3_000_000;
-    rot.set_live([1, 1, 1], roots, &sim);
+    rot.set_live_as([1, 1, 1], roots, VOLATILE_ONLY, &sim);
     grow(&mut sim, roots + 1_000_000);
     rot.advance(&mut sim, 365 * DAY_MS);
     rot.check(&sim).unwrap();
@@ -111,7 +115,7 @@ fn live_roots_in_soil_never_rot_but_dead_ones_do() {
     eprintln!("after a year: live {} µg (of {roots}), litter {} µg", p.pool[fv_rot::LIVE], p.pool[fv_rot::LIT_M] + p.pool[fv_rot::LIT_S]);
     assert_eq!(p.pool[fv_rot::LIVE], roots, "live roots don't rot");
     // The roots die: they become litter and start to rot.
-    rot.set_live([1, 1, 1], 0, &sim);
+    rot.set_live_as([1, 1, 1], 0, VOLATILE_ONLY, &sim);
     rot.advance(&mut sim, 365 * DAY_MS);
     rot.check(&sim).unwrap();
     assert_eq!(sim.energy_gap(), 0);
@@ -132,7 +136,7 @@ fn roots_that_grew_before_rot_was_on_are_kept_live() {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     // Not adopted yet: set_live adopts it and labels the roots live at once.
-    rot.set_live([1, 1, 1], 3_000_000, &sim);
+    rot.set_live_as([1, 1, 1], 3_000_000, VOLATILE_ONLY, &sim);
     rot.advance(&mut sim, 365 * DAY_MS);
     rot.check(&sim).unwrap();
     assert_eq!(rot.patches[&[1, 1, 1]].work().pool[fv_rot::LIVE], 3_000_000);
@@ -163,7 +167,7 @@ fn roots_reported_after_a_rot_step_are_still_kept_live() {
     rot.advance(&mut sim, DAY_MS);
     let litter = |rot: &Rot| { let p = rot.patches[&[1, 1, 1]].work(); p.pool[LIT_M] + p.pool[LIT_S] };
     assert!(litter(&rot) > 0, "the step filed the new matter as litter");
-    rot.set_live([1, 1, 1], roots, &sim);
+    rot.set_live_as([1, 1, 1], roots, VOLATILE_ONLY, &sim);
     assert_eq!(rot.live([1, 1, 1]), roots, "relabelled live at once");
     rot.advance(&mut sim, 365 * DAY_MS);
     rot.check(&sim).unwrap();
@@ -182,13 +186,13 @@ fn a_fall_reported_before_the_next_step_is_matter_leaving_not_roots_dying() {
     w.set(1, 1, 1, soil);
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
-    rot.set_live([1, 1, 1], 3_000_000, &sim);
+    rot.set_live_as([1, 1, 1], 3_000_000, VOLATILE_ONLY, &sim);
     let dead0 = { let p = rot.patches[&[1, 1, 1]].work(); p.organic() - p.pool[LIVE] };
     // Reserves move up out of the cell, and the plants say so at once.
     sim.world.get_mut(1, 1, 1).solid[VOLATILE].0 -= 1_000_000;
     sim.books.commands_mass -= 1_000_000;
     sim.books.commands -= (Mass(1_000_000) * sim.world.subs[SOIL as usize].volatile_chemical).0 as i128;
-    rot.set_live([1, 1, 1], 2_000_000, &sim);
+    rot.set_live_as([1, 1, 1], 2_000_000, VOLATILE_ONLY, &sim);
     let p = rot.patches[&[1, 1, 1]].work();
     assert_eq!(p.pool[LIVE], 2_000_000);
     assert_eq!(p.organic() - p.pool[LIVE], dead0, "no root litter, no dead matter lost");
@@ -203,11 +207,11 @@ fn set_live_adopts_only_soil_and_never_more_than_is_there() {
     w.set(2, 1, 1, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
     let sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
-    rot.set_live([1, 1, 1], 1_000, &sim);
+    rot.set_live_as([1, 1, 1], 1_000, VOLATILE_ONLY, &sim);
     assert!(rot.patches.is_empty(), "a live tree's wood is not adopted");
-    rot.set_live([2, 1, 1], 0, &sim);
+    rot.set_live_as([2, 1, 1], 0, VOLATILE_ONLY, &sim);
     assert!(rot.patches.is_empty(), "nothing live, no patch");
-    rot.set_live([2, 1, 1], i64::MAX / 4, &sim);
+    rot.set_live_as([2, 1, 1], i64::MAX / 4, VOLATILE_ONLY, &sim);
     let vol = sim.world.get(2, 1, 1).solid[fv_core::cell::VOLATILE].0;
     assert_eq!(rot.live([2, 1, 1]), vol);
     rot.check(&sim).unwrap();
@@ -228,7 +232,7 @@ fn grass_named_live_by_the_plants_keeps_and_its_dead_share_rots() {
     let mut sim = sim0;
     let mut rot = Rot::new();
     let live = total * 6 / 10;
-    rot.set_live([1, 1, 1], live, &sim);
+    rot.set_live_as([1, 1, 1], live, VOLATILE_ONLY, &sim);
     assert_eq!(rot.live([1, 1, 1]), live, "adopted, its live share labelled at once");
     rot.advance(&mut sim, 180 * DAY_MS);
     rot.check(&sim).unwrap();
@@ -241,7 +245,7 @@ fn grass_named_live_by_the_plants_keeps_and_its_dead_share_rots() {
     assert!(total - left > (total - live) / 5, "a fair part of the dead share is gone in half a year");
     // Then the plants say it has all died: it all rots as grass litter, not
     // held back by the water-based guess for unreported grass.
-    rot.set_live([1, 1, 1], 0, &sim);
+    rot.set_live_as([1, 1, 1], 0, VOLATILE_ONLY, &sim);
     let before = sim.world.get(1, 1, 1).solid[fv_core::cell::VOLATILE].0;
     rot.advance(&mut sim, 90 * DAY_MS);
     rot.check(&sim).unwrap();
@@ -264,12 +268,16 @@ fn standing_dead_grass_is_as_dry_as_its_own_water_says() {
         // (Made twice: the second time with the water, at its temperature.)
         let c0 = Cell::solid_of(GRASS, 1000, 0, t, &w.subs);
         let (total, dry) = (c0.solid[fv_core::cell::VOLATILE].0, c0.solid_mass().0);
+        // The plants' figure: dry tissue (grass's make-up), 60 % of the
+        // volatile part live.
         let live = total * 6 / 10;
-        let water = live * 1_200 / 1_000 + (dry - live) * dead_pm / 1_000;
+        let tissue = live * 1_000 / 760;
+        let water = tissue * 1_200 / 1_000 + (dry - tissue) * dead_pm / 1_000;
         w.set(1, 1, 1, Cell::solid_of(GRASS, 1000, water * 1_000 / dry, t, &w.subs));
         let mut sim = Sim::new(w, Sky::NIGHT);
         let mut rot = Rot::new();
-        rot.set_live([1, 1, 1], total * 6 / 10, &sim);
+        rot.set_live([1, 1, 1], tissue, &sim);
+        assert!((rot.live([1, 1, 1]) - live).abs() <= 1, "the plants' tissue figure is its volatile part in rot");
         rot.advance(&mut sim, 90 * DAY_MS);
         rot.check(&sim).unwrap();
         assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));

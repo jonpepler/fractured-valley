@@ -23,7 +23,9 @@ fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize
     let now: BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
     for (&c, _) in last.iter() { if !now.contains_key(&c) { rot.set_live(c, 0, sim) } }
     for (&c, &m) in &now { rot.set_live(c, m, sim) }
-    *last = now;
+    // Rot's live pool holds the tissue's volatile part (grass's make-up,
+    // as set_live takes the plants' dry tissue figure).
+    *last = now.into_iter().map(|(c, m)| (c, m * 760 / 1_000)).collect();
     last.values().sum()
 }
 
