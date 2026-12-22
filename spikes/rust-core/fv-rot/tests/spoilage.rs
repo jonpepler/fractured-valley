@@ -137,3 +137,53 @@ fn covers_show_mould_on_open_faces_only() {
     assert_eq!(covers.len(), 8);
     assert!(covers.iter().all(|c| c.amount > 0 && c.growth == fv_draw::Growth::Mould));
 }
+
+#[test]
+fn a_carcass_makes_a_decomposition_island_in_the_soil_under_it() {
+    use fv_core::substance::SOIL;
+    let t = celsius(20);
+    let mut w = World::new(6, 6, 6, 1, t);
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    for x in 0..6 { for y in 0..6 { for z in 0..2 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) } } }
+    w.set(2, 2, 2, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    let under0 = rot.soil_n([2, 2, 1]);
+    for _ in 0..6 { rot.advance(&mut sim, 10 * DAY_MS) }
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
+    rot.check(&sim).unwrap();
+    let (under, beside) = (rot.soil_n([2, 2, 1]), rot.soil_n([4, 4, 1]));
+    eprintln!("soil mineral N after 60 days at 20 °C: under the carcass {} mg (from {} mg), beside it {} mg", under / 1_000, under0 / 1_000, beside / 1_000);
+    // Carter et al. 2007: NH₄ under a carcass rises sharply.
+    assert!(under > 10 * beside, "an N pulse under the carcass");
+}
+
+#[test]
+fn leaf_litter_on_soil_draws_nitrogen_up_from_it() {
+    use fv_core::substance::{LEAVES, SOIL};
+    let t = celsius(15);
+    let run = |with_soil: bool| {
+        let mut w = World::new(4, 4, 4, 1, t);
+        if with_soil { w.set(1, 1, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) }
+        w.set(1, 1, 1, Cell::solid_of(LEAVES, 1000, 1500, t, &w.subs));
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        rot.advance(&mut sim, 365 * DAY_MS);
+        assert_eq!(sim.energy_gap(), 0);
+        assert_eq!(sim.mass_gap(), 0);
+        rot.check(&sim).unwrap();
+        (rot.rot_state([1, 1, 1]).unwrap().left_permille, rot.soil_n([1, 1, 0]), rot.patches[&[1, 1, 1]].n.iter().sum::<i64>())
+    };
+    let (on_soil, soil_n_after, litter_n) = run(true);
+    let (alone, _, litter_n_alone) = run(false);
+    eprintln!("leaf litter after a year at 15 °C: {on_soil} ‰ left on soil, {alone} ‰ alone; organic N {litter_n} vs {litter_n_alone} µg; soil mineral N now {soil_n_after} µg");
+    // Litter immobilises soil N: it holds more N on soil than alone.
+    assert!(litter_n > litter_n_alone);
+    // N addition does not speed litter decay much and can slow it late
+    // (Knorr, Frey & Curtis 2005, Ecology 86:3252): within ±25 %.
+    let r = on_soil as f64 / alone as f64;
+    assert!((0.8..1.25).contains(&r), "{r}");
+}

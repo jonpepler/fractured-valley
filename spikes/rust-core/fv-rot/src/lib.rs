@@ -112,6 +112,12 @@ pub struct Params {
     /// Decay without oxygen, as a share of the aerobic rate, Q16 (~0.3:
     /// soil note §5.2, Linn & Doran 1984's saturated end).
     pub anaerobic: i64,
+    /// Mineral N leaching from wet litter, wood or a carcass into the soil
+    /// below (per year at full wetness; ~0.1 day⁻¹) [approx].
+    pub k_leach: PerYear,
+    /// Share of last step's unmet N demand fungi draw up from the soil below
+    /// in a step, per mille (fungal translocation; Frey et al. 2000) [approx].
+    pub draw_up: i64,
     /// How often the fast clock steps, in ticks (1 200 = one sim-minute).
     pub every: u64,
     /// Largest share any pool may lose in one sub-step, Q16 (keeps explicit
@@ -141,6 +147,8 @@ impl Default for Params {
             death_to_som: 500,
             humified_below: 150,
             anaerobic: ONE * 3 / 10,
+            k_leach: per_year_milli(36_500),
+            draw_up: 1_000,
             every: 1_200,
             max_share: ONE / 5,
         }
@@ -171,6 +179,9 @@ pub struct Patch {
     /// 1/256 units (see [`spoil`]). Zero for litter and soil.
     pub load: i32,
     load_acc: u32,
+    /// N the microbes wanted last step and couldn't get (µg): what fungi
+    /// would draw up from the soil below.
+    pub n_short: i64,
     /// Wood and litter: the VTT mould index × 256 (see [`mould`]).
     pub mould: i32,
     mould_acc: u32,
@@ -279,7 +290,7 @@ impl Rot {
                 no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
             }
         }
-        self.patches.insert(at, Patch { kind, pool, n, nh4, no3, acc: [0; 6], respired: 0, fermented: 0, start: vol, load, load_acc: 0, mould: 0, mould_acc: 0 });
+        self.patches.insert(at, Patch { kind, pool, n, nh4, no3, acc: [0; 6], respired: 0, fermented: 0, start: vol, load, load_acc: 0, n_short: 0, mould: 0, mould_acc: 0 });
         true
     }
 
@@ -327,9 +338,54 @@ impl Rot {
         let prm = &self.params;
         let mut tally = Tally::default();
         self.patches.retain(|&at, p| step_patch(prm, &mut tally, sim, at, p, dt, clock));
+        self.exchange(sim, dt, clock, &mut tally);
         self.refused += tally.refused;
         self.humified += tally.humified;
     }
+}
+
+impl Rot {
+    /// Mineral N between each non-soil patch and the soil patch directly
+    /// below it: leaching down from wet litter, wood and carcasses (a
+    /// carcass's decomposition island: an NH₄ pulse under it, Carter et al.
+    /// 2007), and fungi drawing up what the litter's microbes lacked.
+    fn exchange(&mut self, sim: &mut Sim, dt: i64, clock: Clock, tally: &mut Tally) {
+        let prm = &self.params;
+        let keys: Vec<[usize; 3]> = self.patches.iter().filter(|(_, p)| p.kind != Kind::Soil).map(|(k, _)| *k).collect();
+        for at in keys {
+            if at[2] == 0 { continue }
+            let below = [at[0], at[1], at[2] - 1];
+            let Some(soil) = self.patches.get(&below) else { continue };
+            if soil.kind != Kind::Soil { continue }
+            let soil_n = soil.nh4 + soil.no3;
+            let p = self.patches.get_mut(&at).unwrap();
+            let c = *sim.world.get(at[0], at[1], at[2]);
+            let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&c), _ => ONE };
+            let mut acc = p.acc[5];
+            let down = decay(p.nh4 + p.no3, prm.k_leach, wet, dt, &mut acc);
+            let up = (p.n_short as i128 * prm.draw_up as i128 / 1_000).min(soil_n as i128 / 10) as i64;
+            let net = down - up;
+            if net == 0 { p.acc[5] = acc; continue }
+            if !book::move_mineral(sim, at, below, net, clock) { tally.refused += 1; continue }
+            p.acc[5] = acc;
+            // Labels: down takes nitrate first (it moves with water), up
+            // arrives as ammonium.
+            move_n(p, -net);
+            let s = self.patches.get_mut(&below).unwrap();
+            move_n(s, net);
+            if up > 0 { self.patches.get_mut(&at).unwrap().n_short = 0 }
+        }
+    }
+}
+
+/// Adds (positive) or removes (negative) mineral N labels: removals take
+/// nitrate first, additions arrive as ammonium.
+fn move_n(p: &mut Patch, d: i64) {
+    if d >= 0 { p.nh4 += d; return }
+    let take = -d;
+    let a = take.min(p.no3);
+    p.no3 -= a;
+    p.nh4 -= take - a;
 }
 
 #[derive(Default)]
@@ -444,6 +500,7 @@ fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p:
             p.no3 -= need - from_nh4;
         }
         p.respired += fluxes.respired;
+        p.n_short = fluxes.short;
         p.fermented += fluxes.respired - aer;
 
         // Nitrification: a label move within the mineral part.
@@ -631,6 +688,8 @@ struct Fluxes {
     surplus: i64,
     /// Organic matter respired (µg).
     respired: i64,
+    /// N the microbes would have used at full efficiency but couldn't get.
+    short: i64,
 }
 
 impl Fluxes {
@@ -646,12 +705,13 @@ impl Fluxes {
         let n_cap = n_in + avail.max(0);
         let by_n = (n_cap as i128 * cn as i128 * 1_000 / C_PERMILLE as i128) as i64;
         let growth = by_cue.min(by_n).min(decayed).max(0);
+        let short = (((by_cue - growth).max(0) as i128 * C_PERMILLE as i128) / (1_000 * cn as i128)) as i64;
         let n_growth = (growth as i128 * C_PERMILLE as i128 / (1_000 * cn as i128)) as i64;
         let n_growth = n_growth.min(n_cap);
         let n_death = n_of(MIC, death);
         let surplus = n_in - n_growth;
         let respired = decayed - growth - surplus;
-        Fluxes { n, growth, n_growth, n_death, surplus, respired }
+        Fluxes { n, growth, n_growth, n_death, surplus, respired, short }
     }
 }
 

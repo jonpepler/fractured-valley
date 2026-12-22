@@ -236,3 +236,32 @@ pub fn take_matter(sim: &mut Sim, at: [usize; 3], dm: i64) -> i64 {
     sim.world.set(at[0], at[1], at[2], c);
     dm
 }
+
+/// Moves `dm` µg of mineral matter (mineral N carried in it) from the cell
+/// at `from` to the cell at `to` (negative: the other way): fluids
+/// leaching down, or fungi drawing N up. Each cell keeps its temperatures;
+/// the sensible heat the matter carried is placed in the receiving cell's
+/// solid (`Local`) or given to the climate. Returns false, changing
+/// nothing, if either cell can't take it.
+pub fn move_mineral(sim: &mut Sim, from: [usize; 3], to: [usize; 3], dm: i64, clock: Clock) -> bool {
+    if dm == 0 { return true }
+    let (from, to, dm) = if dm < 0 { (to, from, -dm) } else { (from, to, dm) };
+    let subs = &sim.world.subs;
+    let (a0, b0) = (*sim.world.get(from[0], from[1], from[2]), *sim.world.get(to[0], to[1], to[2]));
+    if a0.solid[MINERAL].0 < dm || b0.substance == NONE { return false }
+    let amb = sim.world.ambient;
+    let (ta, tb) = (temps_of(&a0, subs, amb), temps_of(&b0, subs, amb));
+    let e0 = energy_of(&a0, subs) + energy_of(&b0, subs);
+    let (mut a, mut b) = (a0, b0);
+    a.solid[MINERAL].0 -= dm;
+    b.solid[MINERAL].0 += dm;
+    set_temps(&mut a, subs, ta);
+    set_temps(&mut b, subs, tb);
+    let left = e0 - energy_of(&a, subs) - energy_of(&b, subs);
+    if clock == Clock::Local && place_heat(&mut b, subs, left) != 0 { return false }
+    if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return false }
+    if clock == Clock::Climate { sim.books.climate_thermal += left }
+    sim.world.set(from[0], from[1], from[2], a);
+    sim.world.set(to[0], to[1], to[2], b);
+    true
+}
