@@ -4,7 +4,8 @@
 //! 1. Person-years, births, deaths, crude death and birth rates (per 1,000 a year), natural growth
 //!    (% a year), births blocked for want of a slot, alive at the end.
 //! 2. Infant and under-5 mortality (deaths under 1 and under 5 years / births with full follow-up).
-//! 3. A period life table (0, 1-4, 5-9, ..., 75-79, 80+): e0, l15, e15, e45.
+//! 3. A period life table (0, 1-4, 5-9, ..., 75-79, 80+): e0, l15, e15, e45; and e0, e15 with
+//!    hunger's deaths taken out (cause-deleted).
 //! 4. Deaths per 1,000 a year by age band and cause.
 //! 5. Cause shares: overall, under 15, 15-59 (ill_other and the illness total marked).
 //! 6. Births a woman-year by 5-year band 15-49, and the TFR.
@@ -58,6 +59,8 @@ struct Acc {
     /// Infants and under-5s: (births followed, deaths under the age).
     imr: (u64, u64), u5: (u64, u64),
     lt_py: Vec<f64>, lt_d: Vec<f64>,
+    /// Life-table deaths of hunger (for the table without them).
+    lt_hunger: Vec<f64>,
     cb_py: Vec<f64>, cb_d: Vec<Vec<u64>>,
     /// Deaths by cause: all, under 15, 15-59.
     by_cause: [Vec<u64>; 3],
@@ -68,13 +71,13 @@ struct Acc {
 }
 impl Acc {
     fn new() -> Acc {
-        Acc { blocked_exact: true, lt_py: vec![0.0; LT.len()], lt_d: vec![0.0; LT.len()], cb_py: vec![0.0; CB.len()], cb_d: vec![vec![0; NC]; CB.len()],
+        Acc { blocked_exact: true, lt_py: vec![0.0; LT.len()], lt_d: vec![0.0; LT.len()], lt_hunger: vec![0.0; LT.len()], cb_py: vec![0.0; CB.len()], cb_d: vec![vec![0; NC]; CB.len()],
             by_cause: [vec![0; NC], vec![0; NC], vec![0; NC]], w_py: vec![0.0; FB], w_b: vec![0; FB], ..Default::default() }
     }
     fn add(&mut self, o: &Acc) {
         self.runs += o.runs; self.py += o.py; self.births += o.births; self.deaths += o.deaths; self.blocked += o.blocked; self.blocked_exact &= o.blocked_exact;
         self.alive_end += o.alive_end; self.imr.0 += o.imr.0; self.imr.1 += o.imr.1; self.u5.0 += o.u5.0; self.u5.1 += o.u5.1;
-        for k in 0..LT.len() { self.lt_py[k] += o.lt_py[k]; self.lt_d[k] += o.lt_d[k]; }
+        for k in 0..LT.len() { self.lt_py[k] += o.lt_py[k]; self.lt_d[k] += o.lt_d[k]; self.lt_hunger[k] += o.lt_hunger[k]; }
         for k in 0..CB.len() { self.cb_py[k] += o.cb_py[k]; for c in 0..NC { self.cb_d[k][c] += o.cb_d[k][c]; } }
         for j in 0..3 { for c in 0..NC { self.by_cause[j][c] += o.by_cause[j][c]; } }
         for k in 0..FB { self.w_py[k] += o.w_py[k]; self.w_b[k] += o.w_b[k]; }
@@ -143,6 +146,7 @@ fn read_run(dir: &str, from: u32, to: u32) -> Result<(u32, u32, u64, Acc), Strin
                 let age = p.end - p.born;
                 a.deaths += 1;
                 a.lt_d[band(&LT, age)] += 1.0;
+                if c == Cause::Hunger.ix() { a.lt_hunger[band(&LT, age)] += 1.0; }
                 a.cb_d[band(&CB, age)][c] += 1;
                 a.by_cause[0][c] += 1;
                 if age < 15 * 365 { a.by_cause[1][c] += 1; } else if age < 60 * 365 { a.by_cause[2][c] += 1; }
@@ -185,11 +189,15 @@ fn per(n: f64, d: f64) -> f64 { if d > 0.0 { n / d } else { f64::NAN } }
 
 /// The life table: per band, (age, m, q, l, L), and e.
 struct Life { rows: Vec<(i32, f64, f64, f64, f64)>, e: Vec<f64> }
-fn life(a: &Acc) -> Life {
+fn life(a: &Acc) -> Life { life_of(a, &a.lt_d) }
+/// The life table without hunger's deaths (cause-deleted, the same person-years): what e0 would
+/// be if the stand-in world's hunger (the base arm's, not decision 24's) killed no one.
+fn life_no_hunger(a: &Acc) -> Life { let d: Vec<f64> = a.lt_d.iter().zip(&a.lt_hunger).map(|(d, h)| d - h).collect(); life_of(a, &d) }
+fn life_of(a: &Acc, deaths: &[f64]) -> Life {
     let k = LT.len();
     let mut rows = vec![]; let mut l = 1.0;
     for i in 0..k {
-        let m = per(a.lt_d[i], a.lt_py[i]);
+        let m = per(deaths[i], a.lt_py[i]);
         let m0 = if m.is_nan() { 0.0 } else { m };
         let (q, big_l) = if i + 1 < k {
             let n = (LT[i + 1] - LT[i]) as f64;
@@ -228,6 +236,7 @@ fn headline(a: &Acc) -> Vec<(&'static str, String)> {
         ("imr", f1(1000.0 * per(a.imr.1 as f64, a.imr.0 as f64))), ("imr_n", a.imr.0.to_string()),
         ("u5mr", f1(1000.0 * per(a.u5.1 as f64, a.u5.0 as f64))), ("u5_n", a.u5.0.to_string()),
         ("e0", f1(lf.e[0])), ("l15", f3(l15)), ("e15", f1(e15)), ("e45", f1(e45)), ("tfr", f2(tfr)),
+        ("e0_no_hunger", f1(life_no_hunger(a).e[0])), ("e15_no_hunger", f1(lt_at(&life_no_hunger(a), 15).1)),
     ];
     for c in Cause::ALL { v.push((c.name(), a.by_cause[0][c.ix()].to_string())); }
     v
@@ -256,6 +265,7 @@ fn report(label: &str, a: &Acc) {
         println!("   {:>6} {:>9.1} {:>6} {:>9} {:>7.4} {:>7.4} {:>6}", name, a.lt_py[i], a.lt_d[i], if r.1.is_nan() { "-".into() } else { format!("{:.5}", r.1) }, r.2, r.3, f1(lf.e[i]));
     }
     println!("   e0 {}  l15 {}  e15 {}  e45 {}", g("e0"), g("l15"), g("e15"), g("e45"));
+    println!("   without hunger's deaths (cause-deleted: the base arm's share): e0 {}  e15 {}", g("e0_no_hunger"), g("e15_no_hunger"));
     if a.lt_d[LT.len() - 1] == 0.0 { println!("   (no deaths at 80+: the open band's L is taken as 5 years a head)"); }
     // 4.
     let used: Vec<Cause> = Cause::ALL.iter().copied().filter(|c| a.by_cause[0][c.ix()] > 0).collect();
