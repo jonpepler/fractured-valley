@@ -336,6 +336,7 @@ fn main() {
     let mut r = Renderer::new_headless(vw, vh).expect("GPU (set VK_ICD_FILENAMES to lavapipe's icd)");
     r.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
     r.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
+    r.set_sky(&sky);
     eprintln!("GPU: {}", r.device().adapter_info().name);
 
     // Figures in valley cells, z on the flat ground: feet at GROUND, birds in flight their height above it.

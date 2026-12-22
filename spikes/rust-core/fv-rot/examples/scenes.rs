@@ -587,6 +587,7 @@ fn main() {
     let mut renderer = Renderer::new_headless(rw, rh).expect("GPU");
     renderer.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
     renderer.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
+    renderer.set_sky(&sky);
     println!("{}: {nx}×{ny}×{nz} cells, {adopted} patches, image {width}×{height}", s.title);
 
     // Named after the command that made it.

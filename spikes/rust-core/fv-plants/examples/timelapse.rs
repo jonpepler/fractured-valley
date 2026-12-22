@@ -187,6 +187,7 @@ fn main() {
     let mut renderer = Renderer::new_headless(width, height).expect("GPU");
     renderer.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
     renderer.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
+    renderer.set_sky(&sim.sky);
     let mut viewer = Viewer::new();
     viewer.blend = 1.0 / a.light_ticks as f32;
     let info = renderer.device().adapter_info();
