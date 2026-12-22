@@ -191,3 +191,34 @@ fn leaf_litter_on_soil_draws_nitrogen_up_from_it() {
     let r = on_soil as f64 / alone as f64;
     assert!((0.8..1.25).contains(&r), "{r}");
 }
+
+#[test]
+fn a_rotting_carcass_slumps_height_first_and_books_it() {
+    use fv_core::substance::SOIL;
+    let t = celsius(25);
+    let mut w = World::new(6, 6, 6, 1, t);
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    for x in 0..6 { for y in 0..6 { w.set(x, y, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) } }
+    // A carcass two cells high.
+    for z in 1..3 { w.set(2, 2, z, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)) }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    for _ in 0..12 {
+        rot.advance(&mut sim, 10 * DAY_MS);
+        assert_eq!(sim.energy_gap(), 0);
+        assert_eq!(sim.mass_gap(), 0);
+        assert!(sim.first_impossible().is_none());
+        rot.check(&sim).unwrap();
+    }
+    eprintln!("after 120 days at 25 °C: settled {} times; top cell substance {}", rot.settled, sim.world.get(2, 2, 2).substance);
+    assert!(rot.settled > 0, "the carcass slumps");
+    assert_eq!(sim.world.get(2, 2, 2).substance, fv_core::substance::NONE, "its top has settled into the cell below");
+    assert!(sim.world.get(2, 2, 1).solid_mass().0 > 0, "the remains lie below");
+    // Any fluid left in the emptied cell is at a sane temperature, not 0 K.
+    let top = *sim.world.get(2, 2, 2);
+    if top.water.0 > 0 {
+        let tw = top.solid_temperature(&sim.world.subs);
+        assert!((celsius(0).0..celsius(60).0).contains(&tw.0), "fluid at {} °C", tw.celsius_f64());
+    }
+}

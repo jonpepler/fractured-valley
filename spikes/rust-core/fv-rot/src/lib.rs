@@ -127,6 +127,9 @@ pub struct Params {
     /// large share of the soft tissue into a cadaver decomposition island,
     /// Carter et al. 2007].
     pub k_purge: PerYear,
+    /// A flesh cell whose solid falls below this share of a full cell, per
+    /// mille, settles into the flesh cell below (the carcass slumps).
+    pub slump_below: i64,
     /// Share of last step's unmet N demand fungi draw up from the soil below
     /// in a step, per mille (fungal translocation; Frey et al. 2000) [approx].
     pub draw_up: i64,
@@ -161,6 +164,7 @@ impl Default for Params {
             anaerobic: ONE * 3 / 10,
             k_leach: per_year_milli(36_500),
             k_purge: per_year_milli(6_000),
+            slump_below: 600,
             draw_up: 1_000,
             every: 1_200,
             max_share: ONE / 5,
@@ -290,6 +294,12 @@ pub struct Rot {
     pub humified: u64,
     /// Steps taken (both clocks): the "when" of the rounding coin.
     pub steps: u64,
+    /// Whether solid matter appeared in or vanished from a cell since this
+    /// was last cleared (a carcass's emptied cell became air): the engine's
+    /// ground for falling bodies must be rebuilt.
+    pub solid_changed: bool,
+    /// Carcass cells that settled into the cell below.
+    pub settled: u64,
     /// Dry organic matter gone to gas, by kind ([`Kind`] as index), and
     /// the part of it fermented without O₂ (µg).
     pub respired: [i64; KINDS],
@@ -425,7 +435,10 @@ impl Rot {
     }
 
     /// One step of `dt` ms over every patch.
-    pub fn step(&mut self, sim: &mut Sim, dt: i64, clock: Clock) { self.step_in(&mut sim.world, &mut sim.books, dt, clock) }
+    pub fn step(&mut self, sim: &mut Sim, dt: i64, clock: Clock) {
+        self.step_in(&mut sim.world, &mut sim.books, dt, clock);
+        if std::mem::take(&mut self.solid_changed) { sim.bodies.dirty = true }
+    }
 
     /// [`Rot::step`] on a world and its books directly (what fv-core's
     /// CPU phase slot hands a phase).
@@ -441,6 +454,7 @@ impl Rot {
             keep
         });
         self.exchange(w, books, dt, clock, &mut tally);
+        self.slump(w);
         self.refused += tally.refused;
         self.humified += tally.humified;
         for k in 0..KINDS { self.respired[k] += tally.respired[k]; self.fermented[k] += tally.fermented[k] }
@@ -453,6 +467,53 @@ impl Rot {
     /// below it: leaching down from wet litter, wood and carcasses (a
     /// carcass's decomposition island: an NH₄ pulse under it, Carter et al.
     /// 2007), and fungi drawing up what the litter's microbes lacked.
+    /// A carcass slumps as it rots: a flesh cell that has lost more than
+    /// `slump_below` of its solid settles into the flesh cell under it, as
+    /// much as that cell has room for, so the remains flatten height first
+    /// and then spread no further than they lie (book::settle). Labels move
+    /// in the same proportion; an emptied cell's patch is dropped.
+    fn slump(&mut self, w: &mut World) {
+        let keys: Vec<[usize; 3]> = self.patches.iter().filter(|(k, p)| p.kind == Kind::Flesh && k[2] > 0).map(|(k, _)| *k).collect();
+        for at in keys {
+            let below = [at[0], at[1], at[2] - 1];
+            let Some(bp) = self.patches.get(&below) else { continue };
+            if bp.kind != Kind::Flesh { continue }
+            let (c, b) = (*w.get(at[0], at[1], at[2]), *w.get(below[0], below[1], below[2]));
+            let full = w.subs[c.substance as usize].full_mass.0;
+            if full <= 0 || c.solid_mass().0 * 1_000 > full * self.params.slump_below { continue }
+            let room = (full - b.solid_mass().0).max(0);
+            let have = c.solid_mass().0;
+            if room <= 0 || have <= 0 { continue }
+            let (num, den) = if room >= have { (1, 1) } else { (room, have) };
+            if !book::settle(w, at, below, num, den) { continue }
+            self.settled += 1;
+            // Labels: the moved share goes down with the matter.
+            let mut p = self.patches[&at].work();
+            let mut q = self.patches[&below].work();
+            let share = |v: i64| if num >= den { v } else { (v as i128 * num as i128 / den as i128) as i64 };
+            for k in 0..POOLS {
+                let (m, n) = (share(p.pool[k]), share(p.n[k]));
+                p.pool[k] -= m; q.pool[k] += m;
+                p.n[k] -= n; q.n[k] += n;
+            }
+            let (a4, a3) = (share(p.nh4), share(p.no3));
+            p.nh4 -= a4; q.nh4 += a4;
+            p.no3 -= a3; q.no3 += a3;
+            q.start += share(p.start);
+            p.start -= share(p.start);
+            // Rounding per pool can leave a few µg between labels and matter.
+            reconcile(&mut q, w.get(below[0], below[1], below[2]), &self.params);
+            reconcile(&mut p, w.get(at[0], at[1], at[2]), &self.params);
+            self.patches.insert(below, Patch::store(&q));
+            if w.get(at[0], at[1], at[2]).substance == NONE {
+                self.patches.remove(&at);
+                self.solid_changed = true;
+            } else {
+                self.patches.insert(at, Patch::store(&p));
+            }
+        }
+    }
+
     fn exchange(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock, tally: &mut Tally) {
         let prm = &self.params;
         let leach = Rate::of(prm.k_leach, dt);

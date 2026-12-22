@@ -337,3 +337,58 @@ pub fn move_organic(w: &mut World, from: [usize; 3], to: [usize; 3], dm: i64) ->
     w.set(to[0], to[1], to[2], b);
     true
 }
+
+/// Moves the share `num/den` of everything solid in the cell at `from`
+/// (its volatile, char and mineral parts and the water they hold) into the
+/// cell at `to`, of the same substance: remains settling as a carcass
+/// slumps. Chemical energy moves with the masses (same substance, same
+/// heating values); the solid's heat moves in proportion to the heat
+/// capacity that moves, so each cell keeps its temperature. A cell left
+/// with no solid becomes air, its last solid heat going to its gas.
+/// Returns false, changing nothing, if `to` can't hold it (more than a full
+/// cell of solid, or pores over-full) or the substances differ.
+pub fn settle(w: &mut World, from: [usize; 3], to: [usize; 3], num: i64, den: i64) -> bool {
+    if num <= 0 || den <= 0 { return true }
+    let subs = &w.subs;
+    let (a0, b0) = (*w.get(from[0], from[1], from[2]), *w.get(to[0], to[1], to[2]));
+    if a0.substance != b0.substance || a0.substance == NONE { return false }
+    let all = num >= den;
+    let part = |v: i64| if all { v } else { (v as i128 * num as i128 / den as i128) as i64 };
+    let mv = [part(a0.solid[VOLATILE].0), part(a0.solid[CHAR].0), part(a0.solid[MINERAL].0)];
+    let (mut a, mut b) = (a0, b0);
+    for k in 0..3 { a.solid[k].0 -= mv[k]; b.solid[k].0 += mv[k] }
+    if b.solid_mass().0 > subs[b.substance as usize].full_mass.0 { return false }
+    // The water goes with it as far as the lower cell's pores take it; the
+    // rest stays where it was (a cell left with no solid holds it as a
+    // pool of fluid).
+    let water = part(a0.water.0).min((b.water_capacity(subs).0 - b.water.0).max(0));
+    a.water.0 -= water;
+    b.water.0 += water;
+    // The heat that goes is the moved share of the solid's heat capacity.
+    let (cap0, cap1) = (a0.solid_capacity(subs).0 as i128, a.solid_capacity(subs).0 as i128);
+    let e = (a0.skin.0 + a0.solid_energy.0) as i128;
+    let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
+    shift_solid_heat(&mut a, -heat);
+    shift_solid_heat(&mut b, heat);
+    if a.solid_mass().0 == 0 {
+        // Nothing solid left: the cell is air (with any fluid left lying in
+        // it as open water); the heat left in its solid stores (its water's
+        // share, and rounding) joins the gas.
+        if a.water.0 > 0 {
+            // The fluid left keeps the heat the solid stores still hold (by
+            // now its own capacity is all that's left in them); open water
+            // has no surface layer, so it all sits in the solid store.
+            a.solid_energy.0 += a.skin.0;
+        } else {
+            a.energy.0 += a.skin.0 + a.solid_energy.0;
+            a.solid_energy.0 = 0;
+        }
+        a.skin.0 = 0;
+        a.substance = NONE;
+        a.bonds = 0;
+    }
+    if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return false }
+    w.set(from[0], from[1], from[2], a);
+    w.set(to[0], to[1], to[2], b);
+    true
+}
