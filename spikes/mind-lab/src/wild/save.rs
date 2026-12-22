@@ -18,7 +18,7 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, MentalExt17, HarmSearch, NutNews, Patch, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, MentalExt17, MentalExt18, HarmSearch, NutNews, Patch, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Ext8, ExtF, Measures, Sim, Spec};
 use super::vital::{Accid, ExtD24, Ill, LeftRec};
@@ -130,7 +130,7 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, pm, ext_aggr });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, ext18, wl, pm, ext_aggr });
 fresh!(MentalExt5 { refused, going, mind_going, held });
 fresh!(Ext11 { turned, brought, shore, shore_failed, floor, older });
 fresh!(Ext12 { larder, plant, none, opened });
@@ -162,6 +162,9 @@ fresh!(super::conflict::Seen { j, tick, down, top, ran });
 fresh!(super::conflict::MentalExtAggr { conf, day, c, on, record, away, away_from, pain0, seen, ev });
 fresh!(super::sim::ExtA { n });
 fresh!(super::world::ExtAggr { blows, wounds, kills, shoves, armed });
+fresh!(MentalExt18 { fed_day, l8, walked, stopped, s2 });
+fresh!(super::sim::ExtL8 { n });
+fresh!(super::sim::ExtS2 { n });
 fresh!(HarmSearch { need, x, y, since, n, wp });
 fresh!(ExtF { n });
 fresh!(Ext9 { shore, refused, held, run, run_max, back, back_ticks, fetch, fetches, fetched });
@@ -225,6 +228,10 @@ impl Ck for Sim {
         if self.setup.bridge.wood3 { self.xwd3.ck(c); for v in self.folk.iter_mut() { v.ext17.ck(c); } }
         // (WO23: contests, only with `aggr`.)
         if self.setup.uses_aggr() { self.xa.ck(c); self.w.x_aggr.ck(c); for v in self.folk.iter_mut() { v.ext_aggr.ck(c); } }
+        // (`larder8`'s and `stage2`'s added state, each only for a mode that uses it.)
+        if self.setup.bridge.larder8 { self.xl8.ck(c); }
+        if self.setup.bridge.stage2 { self.xs2.ck(c); }
+        if self.setup.bridge.larder8 || self.setup.bridge.stage2 { for v in self.folk.iter_mut() { v.ext18.ck(c); } }
     }
     fn blank() -> Option<Self> { None }
 }

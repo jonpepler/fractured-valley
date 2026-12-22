@@ -103,6 +103,10 @@ fn walkfix_modes() -> [String; 8] { let b = &r12_modes()[0]; let t = &harm3_mode
 /// WO23's contests, on R12 in the small world: `aggr`, its null arm `aggrnull`, and the arm without
 /// norm learning; and T3-aggr (T3-base13 with `aggr`).
 fn aggr_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+aggr"), format!("{b}+aggrnull"), format!("{b}+aggrnorm0"), format!("{}+aggr", harm3_modes()[1])] }
+/// The child's larder and day stages, on R12 in the small world: `larder8`, `stage2` (with
+/// `wander2`, whose round it stages) and `near3` alone, and T3-base13c, T3-base13s, T3-base13cs,
+/// T3-base13k and T3-base13ck (T3-base13 with `larder8`, `stage2`, both, `near3`, `larder8` and `near3`).
+fn stage_modes() -> [String; 8] { let b = &r12_modes()[0]; let t = &harm3_modes()[1]; [format!("{b}+larder8"), format!("{b}+wander2+stage2"), format!("{b}+near3"), format!("{t}+larder8"), format!("{t}+stage2"), format!("{t}+larder8+stage2"), format!("{t}+near3"), format!("{t}+larder8+near3")] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -457,6 +461,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(harm3_modes());
     ms.extend(walkfix_modes());
     ms.extend(aggr_modes());
+    ms.extend(stage_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -504,6 +509,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(harm3_modes());
     modes.extend(walkfix_modes());
     modes.extend(aggr_modes());
+    modes.extend(stage_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -562,7 +568,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()).chain(harm2_modes()).chain(harm3_modes()).chain(walkfix_modes()).chain(aggr_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()).chain(harm2_modes()).chain(harm3_modes()).chain(walkfix_modes()).chain(aggr_modes()).chain(stage_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -990,7 +996,29 @@ fn pinned() {
     let hs: Vec<u64> = ["aggr", "aggrnull", "aggrnorm0"].iter().map(|x| run(&format!("{r12}+{x}"))).collect();
     for (h, x) in hs.iter().zip(["aggr", "aggrnull", "aggrnorm0"]) { assert_ne!(*h, run(&r12), "{x} is hashed when on"); }
     assert_ne!(hs[0], hs[1]); assert_ne!(hs[0], hs[2]); assert_ne!(hs[1], hs[2]);
+    // The child's larder and day stages (found by name), hashed when on: `stage2` without
+    // `wander2` does nothing; R12 with each part, and the five arms, pinned.
+    let cl = p.iter().position(|x| x.0.starts_with("stand-in world, the child's larder and day stages")).unwrap();
+    assert_eq!(run(&format!("{r12}+stage2")), run(&r12), "stage2 without wander2 does nothing");
+    assert_ne!(run(&format!("{r12}+larder8")), run(&r12), "larder8 is hashed when on");
+    assert_ne!(run(&format!("{r12}+wander2+stage2")), run(&format!("{r12}+wander2")), "stage2 is hashed when on");
+    assert_ne!(run(&format!("{r12}+near3")), run(&r12), "near3 is hashed when on");
+    for (k, (pin, what)) in [(PIN_C_LARDER8, "R12+larder8"), (PIN_C_STAGE2, "R12+wander2+stage2"), (PIN_T3_BASE13C, "T3-base13c"), (PIN_T3_BASE13S, "T3-base13s"), (PIN_T3_BASE13CS, "T3-base13cs"),
+        (PIN_C_NEAR3, "R12+near3"), (PIN_T3_BASE13K, "T3-base13k"), (PIN_T3_BASE13CK, "T3-base13ck")].into_iter().enumerate() {
+        assert_ne!(p[cl + k].1, p[40].1, "{what} is hashed when on");
+        assert_ne!(p[cl + k].1, p[97].1, "{what} is not T3-base13");
+        assert_eq!(p[cl + k].1, pin, "the child's larder and day stages' {what} pin");
+    }
+    for a in cl..cl + 8 { for b in a + 1..cl + 8 { assert_ne!(p[a].1, p[b].1, "{} and {} differ", p[a].0, p[b].0); } }
 }
+const PIN_C_LARDER8: u64 = 0xc7282faecb10693e;
+const PIN_C_STAGE2: u64 = 0xe589804eef5fdbda;
+const PIN_T3_BASE13C: u64 = 0x0d762cb1a4089411;
+const PIN_T3_BASE13S: u64 = 0x598eaf8fc7ab841a;
+const PIN_T3_BASE13CS: u64 = 0x8893acf5131ec1e7;
+const PIN_C_NEAR3: u64 = 0x35bc4461dc02f729;
+const PIN_T3_BASE13K: u64 = 0x168c2334be661a9f;
+const PIN_T3_BASE13CK: u64 = 0x04b910b2abac2f76;
 const PIN_W_FORAGE3: u64 = 0xc5cc0cba88ec6937;
 const PIN_T3_BASE13T: u64 = 0xed5230b30130ffcf;
 const PIN_T3_BASE13TW: u64 = 0xc43b0fb38a1c0b37;
@@ -3383,4 +3411,114 @@ fn aggr_reach_is_one_metre_by_hand_and_two_armed() {
         assert!(struck, "{what} is made at {reach} m");
         if act == 0 { assert_eq!((w.x_aggr.shoves, w.x_aggr.blows), (before.0 + 1, before.1), "a shove lands at 1 m"); }
     }
+}
+
+#[test]
+fn larder8_a_meal_from_the_kept_store_teaches_the_store_and_lapses() {
+    // `larder8`: a mind fed at its own larder when it showed nothing to eat holds that the store put
+    // by is food for it (its mind's larder shows what it sees put by), renewed by each such meal,
+    // lapsing `L8_DAYS` felt days after the last; a meal when food was on show teaches nothing.
+    use fv_mind_lab::village::runs::BUSH0;
+    use fv_mind_lab::wild::bridge::{larder8_meal, larder8_sense, Known, Villager, L8_DAYS, L8_FORMED, L8_LAPSED, L8_RENEWED};
+    use fv_mind_lab::wild::sense::{Feed, Outcome, Stuff};
+    let mut s = small(&stage_modes()[3]);
+    assert!(s.setup.bridge.larder8);
+    let id: Vec<usize> = (0..s.people()).collect();
+    ticks(&mut s, 30, 1, &id);
+    let larder = |k: &Known| k.fixed && k.id == BUSH0 && k.look.stuff == Stuff::Leaf && k.look.size == 1 && k.bi != u32::MAX;
+    let i = (0..s.folk.len()).find(|&i| s.folk[i].mental.known.iter().any(larder)).expect("a mind with its larder in its scene");
+    let mut v = s.folk[i].clone();
+    let k = v.mental.known.iter().position(larder).unwrap();
+    let (h, bi) = (v.mental.known[k].h, v.mental.known[k].bi as usize);
+    let serv = |v: &Villager| v.scene.village.as_ref().unwrap().bushes[bi].servings;
+    let ate = Feed { outcomes: vec![Outcome::Ate { h, kj: 800 }], ..Default::default() };
+    v.mental.known[k].look.water = Some(40);
+    // A meal while food was on show teaches nothing; nor does no meal.
+    v.mental.known[k].look.fruit = Some(3);
+    let m = larder8_meal(&v, &ate); larder8_sense(&mut v, m);
+    v.mental.known[k].look.fruit = Some(0);
+    let m = larder8_meal(&v, &Feed::default()); larder8_sense(&mut v, m);
+    assert_eq!(v.ext18.fed_day, 0, "nothing learnt without a meal from the kept store");
+    // Fed though it showed nothing: learnt; the mind's larder holds what it sees put by.
+    let m = larder8_meal(&v, &ate); larder8_sense(&mut v, m);
+    assert!(v.ext18.fed_day > 0);
+    assert_eq!(v.ext18.l8[L8_FORMED], 1);
+    assert_eq!(serv(&v), 9, "the store put by counts as food there (9 servings at most)");
+    // Renewed by another such meal a day on; held until L8_DAYS days after it.
+    v.mental.clock += 86_400;
+    let m = larder8_meal(&v, &ate); larder8_sense(&mut v, m);
+    assert_eq!(v.ext18.l8[L8_RENEWED], 1);
+    v.mental.clock += (L8_DAYS as u64 - 1) * 86_400;
+    larder8_sense(&mut v, None);
+    assert!(v.ext18.fed_day > 0 && serv(&v) == 9, "still held");
+    v.mental.clock += 86_400;
+    larder8_sense(&mut v, None);
+    assert_eq!((v.ext18.fed_day, v.ext18.l8[L8_LAPSED]), (0, 1), "lapsed");
+    assert_eq!(serv(&v), 0, "the larder shows only what is on show again");
+}
+
+#[test]
+fn stage2_a_wanderer_stops_its_leg_when_the_days_stage_is_walked() {
+    // `stage2`: on a leg, a wanderer whose day's stage is walked stops where it is; with the stage
+    // not walked, the same wanderer at the same moment walks on to its camp. A night resets it.
+    use fv_mind_lab::wild::bridge::{stage2_sense, S2_STOPS, STAGE_NIGHT_S, STAGE_S};
+    use fv_mind_lab::wild::sense::{Act, Feed};
+    let mode = &stage_modes()[4];
+    let mut s0 = small(mode);
+    assert!(s0.setup.bridge.stage2);
+    let id: Vec<usize> = (0..s0.people()).collect();
+    ticks(&mut s0, 75, 1, &id);
+    let i = (0..s0.w.bodies.len()).find(|&i| s0.w.bodies[i].wanderer && s0.w.bodies[i].alive && s0.folk[i].mental.round.as_ref().is_some_and(|r| r.camps.len() > 1)).expect("a wanderer with a round");
+    // (The leg: to the camp farthest from where it stands.)
+    let me = s0.folk[i].mental.me;
+    let far = { let r = s0.folk[i].mental.round.as_ref().unwrap(); (0..r.camps.len()).max_by_key(|&c| (r.camps[c].0 - me.0).abs() + (r.camps[c].1 - me.1).abs()).unwrap() };
+    let mut legs = [0usize; 2];
+    for (walked, k) in [(0u32, 0usize), (STAGE_S, 1)] {
+        let mut s = s0.clone();
+        { let v = &mut s.folk[i]; let r = v.mental.round.as_mut().unwrap(); r.going = true; r.next = far; v.ext18.walked = walked; v.mental.wake = true; }
+        for _ in 0..20 {
+            s.step(1, &id);
+            if matches!(s.w.bodies[i].act, Act::WalkTo(_) | Act::Walk { .. }) && s.folk[i].mental.round.as_ref().unwrap().going && !s.folk[i].ext18.stopped { legs[k] += 1; }
+        }
+        if k == 1 { assert!(s.folk[i].ext18.stopped && s.xs2.n[S2_STOPS] >= 1, "the stage was stopped"); }
+    }
+    assert!(legs[0] > 0, "the stage not walked, it walks on ({legs:?})");
+    assert_eq!(legs[1], 0, "the stage walked, it doesn't");
+    // A night ends the day's stage.
+    let mut v = s0.folk[i].clone();
+    v.ext18.walked = STAGE_S; v.ext18.stopped = true;
+    v.mental.dark_since = 1; v.mental.clock = 1 + STAGE_NIGHT_S;
+    stage2_sense(&mut v, &Feed::default());
+    assert_eq!((v.ext18.walked, v.ext18.stopped), (0, false));
+}
+
+#[test]
+fn near3_a_small_child_is_kept_within_100_m_of_an_adult() {
+    // `near3`: every waking child of 3 to 5 more than `NEAR3_M` from every adult of its village,
+    // not fleeing or down, is walking to the nearest adult, or being brought to food or water,
+    // after each world tick; and such a child is never far from one.
+    use fv_mind_lab::wild::sense::Act;
+    use fv_mind_lab::wild::world::{CARE_D, NEAR3_D, NEAR3_M};
+    let mut s = small(&stage_modes()[6]);
+    assert!(s.setup.sw.near3);
+    let id: Vec<usize> = (0..s.people()).collect();
+    let (mut kids, mut away, mut worst) = (0u64, 0u64, 0i64);
+    // (Positions after a tick: a child seen beyond `NEAR3_M` is walked back from the next tick on.)
+    let mut prev = vec![0i64; s.w.bodies.len()];
+    for _ in 0..2 * 86_400 / TICK {
+        s.step(1, &id);
+        let w = &s.w;
+        for (i, b) in w.bodies.iter().enumerate() {
+            if !b.alive || b.wanderer || b.asleep || !(CARE_D..NEAR3_D).contains(&w.age(i)) || b.down() || matches!(b.act, Act::Flee { .. }) { continue; }
+            kids += 1;
+            let d = (0..w.bodies.len()).filter(|&j| j != i && w.bodies[j].alive && !w.bodies[j].wanderer && w.bodies[j].village == b.village && w.adult(j))
+                .map(|j| fv_mind_lab::wild::fixed::dist((w.bodies[j].x - b.x) as i64, (w.bodies[j].y - b.y) as i64)).min().unwrap_or(0);
+            worst = worst.max(d);
+            if d > NEAR3_M { away += 1; if prev[i] > NEAR3_M { assert!(matches!(b.act, Act::WalkTo(_) | Act::Eat(_) | Act::Drink(_)), "a child {d} m from every adult is walked back: {:?}", b.act); } }
+            prev[i] = d;
+        }
+    }
+    assert!(kids > 0, "children of 3 to 5 in the small world");
+    assert!(worst < fv_mind_lab::wild::world::CHILD_RANGE / 2, "never far from an adult: {worst} m ({away} of {kids} ticks beyond {NEAR3_M} m)");
+    println!("near3: {away} of {kids} child-ticks beyond {NEAR3_M} m, the farthest {worst} m");
 }

@@ -434,6 +434,15 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// the world reads nothing of it; it is here to be hashed with the run (`bridge::BridgeCfg::harm3`
     /// does the work). Only with `harm1` and `harm2` (`sim::Setup::of` turns it off without).
     pub harm3: bool,
+    /// A small child kept near an adult (`near3`, `research/mind-lab/child-larder-and-day-stages.md`
+    /// in the store; a labelled world rule, with `range2` or `range3`): a child of 3 to 5
+    /// (`CARE_D` to `NEAR3_D`) more than `NEAR3_M` from every adult of its village is walked to
+    /// the nearest, until within half that (woken, if it lay down), while that adult goes no
+    /// faster than half the child's pace, as a parent waits for a child; that adult is its carer
+    /// (whom it may walk to unseen), and goes no faster than the child while it is near. Hunger and thirst
+    /// (`range9`, `range6`) still go first. Before, such a child was walked back only beyond
+    /// `CHILD_RANGE` of every adult and of home.
+    pub near3: bool,
     /// Decision 24 (`wild::vital`): its parts, one bit each (`vital::BIRTH24`, …); hashed under a
     /// two-byte tag only when any is on.
     pub d24: u8,
@@ -442,7 +451,7 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// strike at a person that can wound and kill (`Cause::Violence`), and people seen at their
     /// size (a child looks smaller).
     pub aggr: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, d24: 0, aggr: false } } }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, near3: false, d24: 0, aggr: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -460,7 +469,7 @@ impl Hash for Switches {
         if self.lethal { 0x25u8.hash(h); }
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
-            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f), (self.handover, 0x50), (self.senesce, 0x51), (self.fecund, 0x52), (self.unshield, 0x53), (self.harm1, 0x54), (self.harm2, 0x55), (self.harm3, 0x56)] { if on { tag.hash(h); } }
+            (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f), (self.handover, 0x50), (self.senesce, 0x51), (self.fecund, 0x52), (self.unshield, 0x53), (self.harm1, 0x54), (self.harm2, 0x55), (self.harm3, 0x56), (self.near3, 0x57)] { if on { tag.hash(h); } }
         if self.d24 != 0 { (0xd24u16, self.d24).hash(h); }
         // (WO23's tags are 0x70–0x7F, agreed with the brains worker.)
         if self.aggr { 0x70u8.hash(h); }
@@ -729,6 +738,11 @@ pub const KEEP_D: i32 = 8 * 365;
 /// adults they went 5–6 km (Blurton Jones, Hawkes and Draper 1994, above). A kilometre is a
 /// generous "in sight of camp", and within it of a carer is "with an adult".
 pub const CHILD_RANGE: i64 = 1_000;
+/// `near3`: a child under this age (days) is kept within `NEAR3_M` (m) of an adult, within sight
+/// and call (the lead's gate from WO21: a child of 3 to 5 is never alone more than about 100 m
+/// from an adult).
+pub const NEAR3_D: i32 = 6 * 365;
+pub const NEAR3_M: i64 = 100;
 /// Note 10 (`range4`): a village's nearest lasting water (`What::lasting`) among the natural
 /// places, from the hut at (`hx`, `hy`), on the hut's piece of land when `land` labels them (ties
 /// by place number; `usize::MAX`: none).
@@ -1305,6 +1319,28 @@ impl World {
             if self.sw.range8 && !self.sw.range9 && self.very_hungry(i) { self.x9.back[i] = false; continue; }
             // (`range6`: a very thirsty child is brought to water by its keeper, and drinks there.)
             if self.sw.range6 && self.very_thirsty(i) && self.bring_to_water(i, k, dk) { continue; }
+            // (`near3`: a child of 3 to 5 stays within `NEAR3_M` of the nearest adult of its village.)
+            if self.sw.near3 && a < NEAR3_D {
+                let b = &self.bodies[i];
+                let near = (0..self.bodies.len()).filter(|&j| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == b.village && self.adult(j))
+                    .map(|j| (dist((self.bodies[j].x - b.x) as i64, (self.bodies[j].y - b.y) as i64), j)).min();
+                if let Some((d, j)) = near {
+                    // (That adult keeps it: its carer, the one it may walk to unseen, `can_walk_to`.)
+                    self.ext3.carer[i] = j as u32;
+                    if self.x9.back[i] { if d <= NEAR3_M / 2 { self.x9.back[i] = false; } } else if d > NEAR3_M { self.x9.back[i] = true; }
+                    // (With the child, the adult goes no faster than it; waiting for it, half that.)
+                    let back = self.x9.back[i] && !matches!(b.act, Act::Flee { .. }) && !b.down();
+                    let cap = child_pace(self.bodies[i].pace, a) / if back { 2 } else { 1 };
+                    self.pace_cap[j] = if self.pace_cap[j] == 0 { cap } else { self.pace_cap[j].min(cap) };
+                    if !back { continue; }
+                    let to = self.handle_of_body(j);
+                    if self.sw.range6 { self.report_turned(i, to); }
+                    let b = &mut self.bodies[i];
+                    b.act = Act::WalkTo(to); b.asleep = false; b.slept_at = 0;
+                    self.x9.back_ticks += 1;
+                    continue;
+                }
+            }
             let v = self.bodies[i].village as usize;
             let Some(&(hut, _)) = self.huts.get(v) else { continue };
             let b = &self.bodies[i];

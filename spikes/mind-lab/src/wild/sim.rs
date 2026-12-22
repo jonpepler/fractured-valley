@@ -66,6 +66,11 @@
 //!   of the trip there and home, Charnov's rate) and `wood3` (with `hearth2`: wood brought home by
 //!   anyone passing it, and a tender's dedicated run only when the stack is low and nobody brought
 //!   any), both `bridge::BridgeCfg`.
+//! - the child's larder and the wanderers' day stages (`LARDER8`, `STAGE2`; arms T3-base13c,
+//!   T3-base13s, T3-base13cs): `larder8` (with `winter`, `store2` and `range9`: a child fed at its
+//!   larder from the store kept for winter learns, from that meal, that the store is food for it)
+//!   and `stage2` (with `wander2`: a wanderer walks a leg of its round in day stages of
+//!   `bridge::STAGE_S`, stopping where it is between them), both `bridge::BridgeCfg`.
 
 use super::bridge::{self, BridgeCfg, Mental, Round, Sched, Villager, CELL, GRID, ORIGIN};
 use super::feed;
@@ -316,6 +321,9 @@ impl Setup {
                 "aggr" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_ON; }
                 "aggrnull" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_NULL; }
                 "aggrnorm0" => { s.sw.aggr = true; s.bridge.aggr = super::conflict::AGGR_NORM0; }
+                "larder8" => s.bridge.larder8 = true,
+                "near3" => s.sw.near3 = true,
+                "stage2" => s.bridge.stage2 = true,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -351,6 +359,13 @@ impl Setup {
         // without them, each does nothing and isn't hashed.)
         if !s.bridge.forage1 { s.bridge.forage2 = false; s.bridge.forage3 = false; }
         if !s.bridge.hearth2 { s.bridge.wood3 = false; }
+        // (`larder8` is learnt from `range9`'s meals from the store kept for winter, `winter`, seen
+        // by `store2`'s look; `stage2` stages `wander2`'s round: without them, each does nothing
+        // and isn't hashed.)
+        if !(s.sw.winter && s.bridge.store2 && s.sw.range9) { s.bridge.larder8 = false; }
+        if !s.bridge.wander2 { s.bridge.stage2 = false; }
+        // (`near3` is a part of the range rules for children, `range2` or `range3`, with `births`.)
+        if !(s.sw.births && (s.sw.range2 || s.sw.range3)) { s.sw.near3 = false; }
         s.bridge.jobs = s.know.jobs;
         s.bridge.seeing = s.judge || s.dark || s.seen2;
         s
@@ -468,6 +483,10 @@ pub struct Sim {
     /// WO23's contest measures over all minds (`conflict::EV_*`), totalled (hashed and saved only
     /// with `aggr`).
     pub xa: ExtA,
+    /// `larder8`'s measures, totalled (hashed and saved only with `larder8`).
+    pub xl8: ExtL8,
+    /// `stage2`'s measures, totalled (hashed and saved only with `stage2`).
+    pub xs2: ExtS2,
     /// The made places `measure` looks at (huts and hearths), in place order, and how far into
     /// `w.places` that list has been brought up to date. Derived from the places (they are only
     /// ever appended, and never change what they are): never saved or hashed.
@@ -546,6 +565,13 @@ pub struct ExtWd3 { pub n: [u64; bridge::W3_N] }
 /// WO23 (`aggr`): the contest measures over all minds (`conflict::EV_*`).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct ExtA { pub n: [u64; super::conflict::NEV] }
+/// `larder8`: its measures over all minds (`bridge::L8_*`: beliefs begun, renewed, lapsed, and
+/// mind-ticks one was held).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct ExtL8 { pub n: [u64; bridge::L8_N] }
+/// `stage2`: its measures over all minds (`bridge::S2_*`: day stages stopped short of the camp).
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct ExtS2 { pub n: [u64; bridge::S2_N] }
 /// Decision 22.11 (`forage1`): the forage layer's measures over all minds (`forage::EV_*`).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct ExtF { pub n: [u64; super::forage::NEV] }
@@ -793,6 +819,19 @@ pub const WOOD3: &str = "wood3";
 /// (`aggrnull`), and the arm without norm learning (`aggrnorm0`). Arms: **T3-aggr**,
 /// **T3-aggrnull**, **T3-aggrnorm0** = T3-base13 + each.
 pub const AGGR: &str = "aggr";
+/// The child's larder (arm T3-base13c; `bridge::BridgeCfg`, with `winter`, `store2` and `range9`):
+/// a mind fed at its own larder when the larder showed it nothing to eat (a starving child,
+/// `range9`, from the store kept for winter) holds, from that meal, that the store put by is food
+/// for it, until `bridge::L8_DAYS` felt days pass without another such meal.
+pub const LARDER8: &str = "larder8";
+/// Day stages (arm T3-base13s; `bridge::BridgeCfg`, with `wander2`): a wanderer presses on along a
+/// leg of its round only until it has walked `bridge::STAGE_S` since the last night, then stops
+/// where it is until the next night is over.
+pub const STAGE2: &str = "stage2";
+/// A small child kept near an adult (arm T3-base13k; `world::Switches`, with `range2` or `range3`):
+/// a child of 3 to 5 more than `world::NEAR3_M` from every adult of its village is walked to the
+/// nearest, who waits for it.
+pub const NEAR3: &str = "near3";
 pub fn r12() -> String { format!("{}+{FIXES15}+cap242", r8b()) }
 pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// Note 15, the 20-year trials rebuilt on R12 (the `T-` names keep R10B, the `T2-` names R11):
@@ -836,6 +875,10 @@ pub fn r12_coarse() -> String { format!("{}+{FIXES15}+cap242", r8b_coarse()) }
 /// `forage2` (net-return foraging), **T3-base13w** is T3-base13 + `wood3` (wood brought home by
 /// anyone passing it), **T3-base13nw** is T3-base13 + both; **T3-base13t** is T3-base13 + `forage3`
 /// (net return there and back), **T3-base13tw** is T3-base13t + `wood3`.
+/// The child's larder and day stages (`research/mind-lab/child-larder-and-day-stages.md`):
+/// **T3-base13c** is T3-base13 + `larder8`, **T3-base13s** is T3-base13 + `stage2`,
+/// **T3-base13cs** is T3-base13 + both; **T3-base13k** is T3-base13 + `near3` (a child of 3 to 5
+/// kept near an adult), **T3-base13ck** T3-base13c + `near3`.
 pub fn trial3(name: &str) -> Option<String> {
     let extra = match name { "T3-base" => "", "T3-think" => "+clear", "T3-grownull" => "+grownull", "T3-shadow" => "+nopush+nocue",
         "T3-avoid" => "+fear", "T3-avoidnull" => "+fearnull", "T3-bfire" => "+bfire", "T3-bfast" => "+bfasting", "T3-all" => "+fear+bfire+bfasting",
@@ -860,7 +903,12 @@ pub fn trial3(name: &str) -> Option<String> {
         "T3-base13nw" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+forage2+wood3",
         "T3-aggr" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+aggr",
         "T3-aggrnull" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+aggrnull",
-        "T3-aggrnorm0" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+aggrnorm0", _ => return None };
+        "T3-aggrnorm0" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+aggrnorm0",
+        "T3-base13c" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+larder8",
+        "T3-base13s" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+stage2",
+        "T3-base13k" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+near3",
+        "T3-base13ck" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+larder8+near3",
+        "T3-base13cs" => "+want2+hunters4+forage1+seen2+search2+huntcap+woodnear+wander2+nuttell+herdtell+teach+found2+words2+store6+words3+store7+made1+handover+senesce+fecund+unshield+harm1+harm2+harm3+larder8+stage2", _ => return None };
     Some(format!("{}{extra}", r12()))
 }
 /// The walking fix: the parts in the arm, `want2` (I look for what I want) and `hunters4` (an idle
@@ -953,7 +1001,7 @@ impl Sim {
             t.sort_unstable(); t
         }).collect() } else { vec![] };
         let x8 = if s.sw.store3 { Ext8 { pool: vec![vec![]; nv], ver: vec![0; nv], day: u32::MAX } } else { Ext8::default() };
-let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), xf: ExtF::default(), xt: ExtT::default(), xw: ExtW::default(), xw3: ExtW3::default(), xs7: ExtS7::default(), xm1: ExtM1::default(), xwd3: ExtWd3::default(), xa: ExtA::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], walks: None };
+let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cost::default(), sizes, gen: Gen::default(), x8, vtrees, x13: world::Ext13::default(), x16: Ext16::default(), x17: Ext17::default(), xf: ExtF::default(), xt: ExtT::default(), xw: ExtW::default(), xw3: ExtW3::default(), xs7: ExtS7::default(), xm1: ExtM1::default(), xwd3: ExtWd3::default(), xa: ExtA::default(), xl8: ExtL8::default(), xs2: ExtS2::default(), warm_places: (vec![], 0), measure_full: false, study: vec![], walks: None };
         sim.studies_out();
         if !sim.setup.nostudy { sim.walks = Some(Box::default()); sim.w.walk_log = Some(vec![]); }
         sim
@@ -1041,6 +1089,9 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         // (`wood3`'s measures, gathered.)
         if self.setup.bridge.wood3 { for v in self.folk.iter_mut() { for (t, e) in self.xwd3.n.iter_mut().zip(v.ext17.ev.iter_mut()) { *t += std::mem::take(e) as u64; } } }
         if self.setup.uses_aggr() { for v in self.folk.iter_mut() { for (t, e) in self.xa.n.iter_mut().zip(v.ext_aggr.ev.iter_mut()) { *t += std::mem::take(e) as u64; } } }
+        // (`larder8`'s and `stage2`'s measures, gathered.)
+        if self.setup.bridge.larder8 { for v in self.folk.iter_mut() { for (t, e) in self.xl8.n.iter_mut().zip(v.ext18.l8.iter_mut()) { *t += std::mem::take(e) as u64; } } }
+        if self.setup.bridge.stage2 { for v in self.folk.iter_mut() { for (t, e) in self.xs2.n.iter_mut().zip(v.ext18.s2.iter_mut()) { *t += std::mem::take(e) as u64; } } }
         let t2 = std::time::Instant::now();
         for (i, d) in dos.iter().enumerate() { if let Some(Do { act: Act::Flee { .. }, .. }) = d { self.meas.flee_mind[i] += 1; } }
         let folk = &mut self.folk;
@@ -1058,6 +1109,8 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
             wk.tick(&self.w, |i| folk.get(i).map_or((bridge::JOB_NONE, false), |v| (v.mental.ext.job, foraging(i, v))));
             // (`harm2`'s counts, a measure: taken from the villagers each tick.)
             if self.setup.bridge.harm2 { for v in self.folk.iter_mut() { wk.pulls(std::mem::take(&mut v.pm)); } }
+            // (Wanderers' legs ended at their camp, a measure: taken from the villagers each tick.)
+            for v in self.folk.iter_mut() { wk.legs(std::mem::take(&mut v.wl)); }
             self.cost.walks += t.elapsed().as_nanos() as u64; }
         self.measure(&fs);
         if self.setup.sw.hstats { self.hunger_stats(); }
@@ -1257,6 +1310,9 @@ let mut sim = Sim { spec: spec.clone(), setup: s, w, folk, meas, home, cost: Cos
         // (WO23's contests, only when on: the mode and the run's counts. Its tags are
         // 0x0120–0x012F, agreed with the brains worker.)
         if self.setup.uses_aggr() { 0x0120u16.hash(&mut h); self.setup.bridge.aggr.hash(&mut h); self.xa.hash(&mut h); }
+        // (The child's larder and day stages, each only when on, with its measures.)
+        if self.setup.bridge.larder8 { 0x0104u16.hash(&mut h); self.xl8.hash(&mut h); }
+        if self.setup.bridge.stage2 { 0x0105u16.hash(&mut h); self.xs2.hash(&mut h); }
         h.finish()
     }
 }
@@ -1891,6 +1947,6 @@ fn found(w: &World, s: &Setup, seed: u64, i: usize, uid: usize, home: &[u8], sta
     // (`herdtell`: a founding hunter's grounds are its founding walk's.)
     let mut ext11 = bridge::MentalExt11::default();
     if s.bridge.herdtell { ext11.gsrc = vec![super::teach::G_FOUNDED; ext2.grounds.len()]; }
-    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), pm: [0; 4], ext_aggr: Default::default() }
+    Villager { p, scene: fw, mental: mental_st, ext2, ext3: bridge::MentalExt3::default(), ext4: bridge::MentalExt4::default(), ext5: bridge::MentalExt5::default(), ext6: bridge::MentalExt6::default(), ext7: bridge::MentalExt7::default(), ext8: bridge::MentalExt8::default(), ext9, ext10: bridge::MentalExt10::default(), ext11, ext12: bridge::MentalExt12::default(), ext13: bridge::MentalExt13::default(), ext14: bridge::MentalExt14::default(), ext15: bridge::MentalExt15::default(), ext16: bridge::MentalExt16::default(), ext17: bridge::MentalExt17::default(), ext18: bridge::MentalExt18::default(), wl: 0, pm: [0; 4], ext_aggr: Default::default() }
 }
 

@@ -471,6 +471,24 @@ counts adults' metres on a forage trip (`walks.csv`'s last two columns, `adult_k
 `adult_forage_km`), and `long_run --days-log` writes every closed person-day to `days.csv` (who,
 group, job, metres, forage metres): measures only.
 
+**The child's larder, day stages and small children kept near** (`research/mind-lab/child-larder-and-day-stages.md`
+in the store). Three mode parts, each off by default and hashed only when on (tags `0x0104`,
+`0x0105`; `world::Switches` `0x57`):
+
+| Part | Where | What |
+|---|---|---|
+| `larder8` | `bridge::larder8_meal`, `larder8_sense` (with `winter`, `store2`, `range9`) | a mind that eats at its own larder (`BUSH0`) when the larder last showed it nothing to eat (a starving child fed from the store kept for winter, `range9`) holds, from that meal, that the store put by is food for it: while held, its mind's larder (the people layer's bush) holds what it sees there to eat and what it sees put by (`store2`'s look), at most 9 servings. Renewed by each such meal; lapses `L8_DAYS` (5) felt days after the last. Never "just known" (22.11). The R9 clear of refused walks on being fed is kept |
+| `stage2` | `bridge::wander`, `stage2_sense` (with `wander2`) | a wanderer presses on along a leg only until it has walked `STAGE_S` (4 h of its own walking, about 17–19 km) since the last night (`STAGE_NIGHT_S`, 3 h of darkness, by the mind's own `dark_since`); then it stops where it is, its mind's own choices standing, and goes on after the night. Nothing shields it out there: the body model, shelter (only within `SHELTER_M` of a hut) and the packs treat it as anyone |
+| `near3` | `world::keep_close2` (with `range2` or `range3`; a labelled world rule) | a child of 3 to 5 more than `NEAR3_M` (100 m) from every adult of its village is walked to the nearest until within half that, while that adult waits (half the child's pace); hunger and thirst escorts go first. Before, a child of 3 to 7 was walked back only beyond `CHILD_RANGE` (1 km) of every adult and of home |
+
+`larder8`'s and `stage2`'s state is one slot, `MentalExt18`, saved and hashed only with either;
+their measures are `sim::ExtL8` and `sim::ExtS2`. **T3-base13c**, **T3-base13s**, **T3-base13cs**,
+**T3-base13k** and **T3-base13ck** are T3-base13 + `larder8`, + `stage2`, + both, + `near3`, +
+`larder8` and `near3`. R12 with each part (`stage2` with `wander2`) and the five arms are pinned and
+in the threads, resume and books tests (`stage_modes`); three tests check the rules. `walks.csv`
+gains wanderers' legs ended at their camp and wanderer-nights (all, camped out beyond 1 km of every
+hut, beyond a hut's shelter): measures only, in every mode.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

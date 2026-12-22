@@ -365,7 +365,21 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// WO23 (`aggr` 1, `aggrnull` 2, `aggrnorm0` 3; `wild::conflict`): contests between people,
     /// from what minds want, weighed by the contest core (`crate::conflict`), learnt from as fear,
     /// grudges, confidence and norms. 0 off.
-    pub aggr: u8 }
+    pub aggr: u8,
+    /// The child learns the larder is open to it (`larder8`,
+    /// `research/mind-lab/child-larder-and-day-stages.md` in the store; with `winter`, `store2` and
+    /// `range9`): a mind that eats at its own larder (`BUSH0`) when the larder last showed it
+    /// nothing to eat (what is there is kept for winter: `range9` feeds a starving child from it)
+    /// holds, from that meal, that the store put by is food for it: while it holds that, the
+    /// larder's stored food it sees (`store2`'s look) counts as food there for its mind (the
+    /// people layer's bush). The belief comes only from being fed there (22.11), is renewed by
+    /// each such meal and lapses `L8_DAYS` felt days after the last (`MentalExt18`).
+    pub larder8: bool,
+    /// Wanderers walk their round in day stages (`stage2`, the same note; with `wander2`): a
+    /// wanderer presses on along a leg only until it has walked `STAGE_S` felt seconds since the
+    /// last night (a night: `STAGE_NIGHT_S` of darkness); then it stops where it is and goes on
+    /// after the next night (`MentalExt18`). Before, a leg was walked whole in one day.
+    pub stage2: bool }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: i64 = 3 * 3600;
@@ -808,6 +822,39 @@ pub const W3_N: usize = 9;
 /// seen to the kg) was added to by someone else.
 pub const W3_MARGIN_G: i64 = 1_000;
 
+/// `larder8` and `stage2` (one slot for the two; empty, and hashing nothing, in other modes):
+/// `larder8`'s belief, the felt day (1-based; 0 none held) I last ate at my own larder when it
+/// had shown me nothing to eat (from the store kept for winter); `stage2`'s day stage, the felt
+/// seconds walked since the last night and whether today's stage was stopped short of the camp;
+/// and their measures (`L8_*`, `S2_*`, drained by the run each tick, never read by a mind).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentalExt18 { pub fed_day: u16, pub l8: [u32; L8_N], pub walked: u32, pub stopped: bool, pub s2: [u32; S2_N] }
+impl Hash for MentalExt18 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if *self == MentalExt18::default() { return; }
+        0xc2u8.hash(h); self.fed_day.hash(h); self.l8.hash(h); self.walked.hash(h); self.stopped.hash(h); self.s2.hash(h);
+    }
+}
+/// `MentalExt18::l8`: beliefs begun (a meal from the kept store with none held), renewed (one
+/// while held), lapsed, and ticks one was held.
+pub const L8_FORMED: usize = 0;
+pub const L8_RENEWED: usize = 1;
+pub const L8_LAPSED: usize = 2;
+pub const L8_HELD: usize = 3;
+pub const L8_N: usize = 4;
+/// `larder8`: the belief is held this many felt days after the last meal that taught it (as a
+/// place found bare is a guess again after `forage::RECHECK_DAYS`).
+pub const L8_DAYS: u32 = 5;
+/// `MentalExt18::s2`: day stages stopped short of the camp (the leg goes on after a night from
+/// where it stopped).
+pub const S2_STOPS: usize = 0;
+pub const S2_N: usize = 1;
+/// `stage2`: a day's stage is this much walking (felt seconds at the body's own pace: 4 hours,
+/// about 17–19 km at a wanderer's 1.2–1.3 m/s), the upper end of foragers' day ranges.
+pub const STAGE_S: u32 = 4 * 3600;
+/// `stage2`: this long dark (felt seconds) is a night, which ends a day's stage.
+pub const STAGE_NIGHT_S: u64 = 3 * 3600;
+
 /// A villager: its mind (the people layer), its scene and its senses' bookkeeping.
 #[derive(Clone, Debug)]
 pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
@@ -842,6 +889,11 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     pub ext16: MentalExt16,
     /// `wood3`'s view of the hearth and its measures (`MentalExt17`).
     pub ext17: MentalExt17,
+    /// `larder8`'s belief, `stage2`'s day stage, and their measures (`MentalExt18`).
+    pub ext18: MentalExt18,
+    /// A wanderer's legs that ended at their camp this tick, a measure only (never saved or
+    /// hashed; taken each tick into `walks::Walks`, in every mode).
+    pub wl: u32,
     /// `harm2`'s counts, a measure only (never saved or hashed; taken each tick into
     /// `walks::Walks`): `PM_STARTS` searches begun, `PM_SEARCH` thinks given a search walk,
     /// `PM_HELD` of them (`harm3`) in place of an act `harm2` would have let stand (a moving walk,
@@ -1318,7 +1370,11 @@ pub const SOC_FASTING: u8 = 2;
 /// this mind has in view; empty otherwise).
 pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> Option<Do> {
     if v.mental.dead { return None; }
+    // (`larder8`: a meal at my own larder in this feed, and what the larder showed me before it.)
+    let l8 = if cfg.larder8 { larder8_meal(v, f) } else { None };
     let why = take_in_with(v, f, cfg.touch, cfg.shore5, cfg.fear > 0);
+    if cfg.larder8 { larder8_sense(v, l8); }
+    if cfg.stage2 { stage2_sense(v, f); }
     // (`harm1`: past their old cap the felt needs follow the body to its lethal limits.)
     if cfg.harm1 { felt_harm(v, f); }
     // (`harm2`: what became of the source or walk the pull gave last.)
@@ -1601,7 +1657,7 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (`wood2`: dead wood picked up on the way home, and brought to the hearth.)
     // (`wood3`: by anyone passing, with room for it.)
     if !harm && (cfg.wood2 || cfg.wood3) && cfg.hearth2 { act = wood_home(v, act, f, cfg.wood3); }
-    if !harm { act = wander(v, act, f, cfg.wander2, cfg.refused); }
+    if !harm { act = wander(v, act, f, cfg.wander2, cfg.refused, cfg.stage2); }
     // (`harm2`: a need past its old cap never stands still: (b) the nearest believed source in
     // reach, else (c) a search.)
     let raw = cfg.harm2 && harmed_body(v, f);
@@ -2250,7 +2306,9 @@ pub const STALK_SECS: i64 = 500;
 /// lake, the way found was dropped and the body followed the shore back: wanderers walked 30–70 km
 /// a day round lakes. A leg whose walk the world refused, held back by `refused`, ends: the
 /// wanderer waits a day and then goes on to the next camp.)
-fn wander(v: &mut Villager, act: Act, f: &Feed, two: bool, refused: bool) -> Act {
+/// (`stage2`: a leg is pressed on only until the day's stage is walked, `MentalExt18`; then the
+/// wanderer stops where it is, its own mind's choices standing, and goes on after the night.)
+fn wander(v: &mut Villager, act: Act, f: &Feed, two: bool, refused: bool, stage: bool) -> Act {
     let me = v.mental.me;
     let day = (v.mental.clock / 86_400) as u32;
     let camp = |m: &Mental, at: (i64, i64)| -> Option<(Handle, i64, i64)> {
@@ -2269,13 +2327,69 @@ fn wander(v: &mut Villager, act: Act, f: &Feed, two: bool, refused: bool) -> Act
     if dist(dx, dy) <= CELL || there {
         r.going = false;
         r.leave_day = day + 3 + (crate::rng::hash(v.p.m.who, day as u64, r.next as u64, 0x3a4d) % 8) as u32;
+        // (A measure only: a leg ended at its camp.)
+        v.wl += 1;
         return act;
     }
     if matches!(act, Act::Stay | Act::Walk { .. } | Act::WalkTo(_) | Act::Wash(_)) && f.light.level >= 200 {
+        // (`stage2`: today's stage walked, it stops where it is until the night is over.)
+        if stage && (v.ext18.stopped || v.ext18.walked >= STAGE_S) {
+            if !v.ext18.stopped { v.ext18.stopped = true; v.ext18.s2[S2_STOPS] += 1; }
+            return act;
+        }
         if let Some((h, _, _)) = target { return Act::WalkTo(h); }
         return Act::Walk { bearing: bearing(dx, dy) as u16, secs: dist(dx, dy) as u32 };
     }
     act
+}
+
+/// `stage2`: the day's stage, from the body's own sense of walking (`Body::walked`, felt seconds at
+/// its pace). A night (`STAGE_NIGHT_S` of darkness, by the mind's own `dark_since`) ends it; the
+/// tick the stage is walked out on a leg the mind thinks again, so the leg stops then.
+pub fn stage2_sense(v: &mut Villager, f: &Feed) {
+    let m = &v.mental;
+    let Some(r) = m.round.as_ref() else { return };
+    let x = &mut v.ext18;
+    if m.dark_since > 0 && m.clock >= m.dark_since + STAGE_NIGHT_S { x.walked = 0; x.stopped = false; return; }
+    let was = x.walked;
+    x.walked = x.walked.saturating_add(f.body.walked.secs);
+    if r.going && was < STAGE_S && x.walked >= STAGE_S { v.mental.wake = true; }
+}
+
+/// `larder8`: is this my own larder (the one my founding named, `BUSH0`, as `sim::open_store` finds it)?
+fn own_larder(k: &Known) -> bool { k.fixed && k.look.stuff == Stuff::Leaf && k.look.size == 1 && k.id == crate::village::runs::BUSH0 }
+/// `larder8`, before this feed is taken in: a meal at my own larder in it (its handle), and the
+/// food the larder last showed me to eat (`Look::fruit`), as I knew it before this feed.
+pub fn larder8_meal(v: &Villager, f: &Feed) -> Option<(Handle, Option<u16>)> {
+    f.outcomes.iter().find_map(|o| match *o {
+        Outcome::Ate { h, kj } if kj > 0 => v.mental.find(h).filter(|&k| own_larder(&v.mental.known[k])).map(|k| (h, v.mental.known[k].look.fruit)),
+        _ => None,
+    })
+}
+/// `larder8`, after this feed is taken in: a meal at my own larder when it had shown me nothing to
+/// eat begins or renews the belief that the store put by there is food for me; it lapses
+/// `L8_DAYS` felt days after the last such meal. While it is held (and the tick it lapses), my
+/// mind's larder holds what I see there to eat and what I see put by (`store2`'s look), as far as
+/// the people layer counts (9 servings at most); otherwise what I see there to eat, as before.
+pub fn larder8_sense(v: &mut Villager, meal: Option<(Handle, Option<u16>)>) {
+    let today = (v.mental.clock / 86_400) as u32 + 1;
+    let x = &mut v.ext18;
+    if let Some((_, Some(0))) = meal {
+        x.l8[if x.fed_day == 0 { L8_FORMED } else { L8_RENEWED }] += 1;
+        x.fed_day = today.min(u16::MAX as u32) as u16;
+    }
+    let mut lapsed = false;
+    if x.fed_day != 0 && today >= x.fed_day as u32 + L8_DAYS { x.fed_day = 0; x.l8[L8_LAPSED] += 1; lapsed = true; }
+    let held = x.fed_day != 0;
+    if held { x.l8[L8_HELD] += 1; }
+    if !held && !lapsed { return; }
+    let m = &v.mental;
+    let Some(kn) = m.known.iter().find(|k| own_larder(k)) else { return };
+    let Some(fr) = kn.look.fruit else { return };
+    if kn.bi == NONE { return; }
+    let put_by = if held { kn.look.water.unwrap_or(0) as i32 } else { 0 };
+    let n = if kn.look.stuff == Stuff::Ash { 0 } else { (fr as i32 + put_by).min(9) };
+    if let Some(vs) = v.scene.village.as_mut() { if let Some(b) = vs.bushes.get_mut(kn.bi as usize) { b.servings = n; } }
 }
 
 /// Note 16 (`fear`): is this percept a candidate cause of a harm: a moving thing (not a landmark
@@ -2524,6 +2638,7 @@ impl Villager {
         self.ext16.hash(&mut h);
         self.ext17.hash(&mut h);
         self.ext_aggr.hash(&mut h);
+        self.ext18.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }

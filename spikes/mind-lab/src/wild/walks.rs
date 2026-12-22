@@ -29,6 +29,11 @@
 //! counted for adults (`WalkSum::adult_forage_km` against `adult_km`). And, when asked for
 //! (`Walks::log_days`, `long_run --days-log`), every closed person-day as a row (`DayRow`,
 //! `days.csv`): who, group, job, metres and forage metres.
+//!
+//! **Wanderers' legs and nights** (the day stages' measure, in every mode): legs of a wanderer's
+//! round ended at their camp (`bridge::Villager::wl`), and at 2 in the morning each living
+//! wanderer counted, and whether it is camped out (beyond `OUT_M` of every hut) and unsheltered
+//! (beyond the hut's shelter, `world::SHELTER_M`).
 
 use super::bridge::{JOB_CARRIER, JOB_CHILD, JOB_FIRE, JOB_HUNTER, JOB_NONE, JOB_WOOD};
 use super::sense::Outcome;
@@ -36,6 +41,8 @@ use super::world::{WalkTick, World, DAY_S, START};
 
 /// A person-day this long or longer (m) is kept whole (`LongDay`): the adult budget's ~30 km.
 pub const LONG_M: u32 = 30_000;
+/// A wanderer beyond this of every hut at night (m) is camped out (a village's range, `world::CHILD_RANGE`).
+pub const OUT_M: i64 = super::world::CHILD_RANGE;
 
 /// A job's name, as the files write it.
 pub fn job_name(job: u8) -> &'static str {
@@ -94,8 +101,11 @@ pub struct Walks {
     /// metres; and, when `log_days`, each closed person-day.
     forage_today: Vec<i64>, adult_m: i64, adult_forage_m: i64,
     pub log_days: bool, rows: Vec<DayRow>,
+    /// Since the last `take`: wanderers' legs ended at their camp; wanderer-nights, of them camped
+    /// out, and unsheltered.
+    legs: u64, nights: [u64; 3],
 }
-impl Default for Walks { fn default() -> Walks { Walks { day: u32::MAX, today: vec![], seg: vec![], days: vec![], by: [vec![], vec![], vec![]], long: vec![], walks: 0, walks_m: 0, water: 0, water_m: 0, still: vec![], harm_ticks: 0, still_ticks: 0, still_long: 0, still_long_awake: 0, still_w: vec![], still_long_w: 0, still_long_w_awake: 0, pulls: [0; 4], forage_today: vec![], adult_m: 0, adult_forage_m: 0, log_days: false, rows: vec![] } } }
+impl Default for Walks { fn default() -> Walks { Walks { day: u32::MAX, today: vec![], seg: vec![], days: vec![], by: [vec![], vec![], vec![]], long: vec![], walks: 0, walks_m: 0, water: 0, water_m: 0, still: vec![], harm_ticks: 0, still_ticks: 0, still_long: 0, still_long_awake: 0, still_w: vec![], still_long_w: 0, still_long_w_awake: 0, pulls: [0; 4], forage_today: vec![], adult_m: 0, adult_forage_m: 0, log_days: false, rows: vec![], legs: 0, nights: [0; 3] } } }
 
 /// **Standing still past the cap** (the pull past the cap's measure, for any arm): a body with a
 /// need past the old cap (`World::harm_felt`, by the body alone: a lethal limit within the
@@ -137,14 +147,17 @@ pub struct WalkSum { pub person_days: u64, pub mean: f64, pub p50: u32, pub p90:
     /// against a moving act (`harm3`), and drinks or meals in reach let go first.
     pub search_starts: u64, pub search_thinks: u64, pub search_held: u64, pub search_ate: u64,
     /// Adults' metres in all (km), and of them on a forage trip.
-    pub adult_km: f64, pub adult_forage_km: f64 }
+    pub adult_km: f64, pub adult_forage_km: f64,
+    /// Wanderers' legs ended at their camp; wanderer-nights, of them camped out (beyond `OUT_M` of
+    /// every hut) and unsheltered (beyond `world::SHELTER_M`).
+    pub wander_legs: u64, pub wander_nights: u64, pub wander_nights_out: u64, pub wander_nights_open: u64 }
 impl WalkSum {
     /// The columns, the first ten as the counter first wrote them (later ones only added after).
-    pub const CSV_HEAD: &'static str = "person_days,mean_m,median_m,p90_m,p99_m,max_m,walks,walks_km,water_walks,water_km,adult_person_days,adult_mean_m,adult_median_m,adult_p90_m,adult_p99_m,adult_max_m,child_person_days,child_median_m,child_p90_m,child_p99_m,wanderer_person_days,wanderer_median_m,wanderer_p90_m,wanderer_p99_m,long_days,harm_h,harm_still_h,still12,still12_awake,still12_thirst,still12_thirst_awake,search_starts,search_thinks,search_held,search_ate,adult_km,adult_forage_km";
+    pub const CSV_HEAD: &'static str = "person_days,mean_m,median_m,p90_m,p99_m,max_m,walks,walks_km,water_walks,water_km,adult_person_days,adult_mean_m,adult_median_m,adult_p90_m,adult_p99_m,adult_max_m,child_person_days,child_median_m,child_p90_m,child_p99_m,wanderer_person_days,wanderer_median_m,wanderer_p90_m,wanderer_p99_m,long_days,harm_h,harm_still_h,still12,still12_awake,still12_thirst,still12_thirst_awake,search_starts,search_thinks,search_held,search_ate,adult_km,adult_forage_km,wander_legs,wander_nights,wander_nights_out,wander_nights_open";
     pub fn csv(&self) -> String {
         let (a, c, w) = (&self.adult, &self.child, &self.wanderer);
-        format!("{},{:.0},{},{},{},{},{},{:.1},{},{:.1},{},{:.0},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{},{},{},{},{},{},{},{},{:.1},{:.1}", self.person_days, self.mean, self.p50, self.p90, self.p99, self.max, self.walks, self.walks_m as f64 / 1e3, self.water, self.water_m as f64 / 1e3,
-            a.person_days, a.mean, a.p50, a.p90, a.p99, a.max, c.person_days, c.p50, c.p90, c.p99, w.person_days, w.p50, w.p90, w.p99, self.long_days, self.harm_h, self.harm_still_h, self.still_long, self.still_long_awake, self.still_long_w, self.still_long_w_awake, self.search_starts, self.search_thinks, self.search_held, self.search_ate, self.adult_km, self.adult_forage_km)
+        format!("{},{:.0},{},{},{},{},{},{:.1},{},{:.1},{},{:.0},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{},{},{},{},{},{},{},{},{:.1},{:.1},{},{},{},{}", self.person_days, self.mean, self.p50, self.p90, self.p99, self.max, self.walks, self.walks_m as f64 / 1e3, self.water, self.water_m as f64 / 1e3,
+            a.person_days, a.mean, a.p50, a.p90, a.p99, a.max, c.person_days, c.p50, c.p90, c.p99, w.person_days, w.p50, w.p90, w.p99, self.long_days, self.harm_h, self.harm_still_h, self.still_long, self.still_long_awake, self.still_long_w, self.still_long_w_awake, self.search_starts, self.search_thinks, self.search_held, self.search_ate, self.adult_km, self.adult_forage_km, self.wander_legs, self.wander_nights, self.wander_nights_out, self.wander_nights_open)
     }
     pub fn line(&self) -> String {
         format!("person-days {} walked m a person-day: mean {:.0} median {} p90 {} p99 {} max {}; walks {} ({:.1} km); to water {} ({:.1} km, mean {:.0} m); adults {} median {} p90 {} p99 {}; {} days of {} km or more", self.person_days, self.mean, self.p50, self.p90, self.p99, self.max,
@@ -210,6 +223,15 @@ impl Walks {
                 self.close(i);
             }
         }
+        // (Wanderers at 2 in the morning.)
+        if (w.t.saturating_sub(START) % DAY_S) == 20 * 3600 {
+            for b in w.bodies.iter().filter(|b| b.alive && b.wanderer) {
+                let d = w.huts.iter().map(|&(h, _)| { let q = &w.places[h]; super::fixed::dist((q.x - b.x) as i64, (q.y - b.y) as i64) }).min().unwrap_or(i64::MAX);
+                self.nights[0] += 1;
+                if d > OUT_M { self.nights[1] += 1; }
+                if d > super::world::SHELTER_M as i64 { self.nights[2] += 1; }
+            }
+        }
         let now = day(w.t);
         if now != self.day {
             for (i, b) in w.bodies.iter().enumerate() {
@@ -240,7 +262,8 @@ impl Walks {
             adult: Spread::of(&self.by[Group::Adult as usize]), child: Spread::of(&self.by[Group::Child as usize]), wanderer: Spread::of(&self.by[Group::Wanderer as usize]), long_days: self.long.len() as u64,
             harm_h: self.harm_ticks as f64 * super::world::TICK as f64 / 3600.0, harm_still_h: self.still_ticks as f64 * super::world::TICK as f64 / 3600.0, still_long: self.still_long, still_long_awake: self.still_long_awake, still_long_w: self.still_long_w, still_long_w_awake: self.still_long_w_awake,
             search_starts: self.pulls[0], search_thinks: self.pulls[1], search_held: self.pulls[2], search_ate: self.pulls[3],
-            adult_km: self.adult_m as f64 / 1e3, adult_forage_km: self.adult_forage_m as f64 / 1e3 }
+            adult_km: self.adult_m as f64 / 1e3, adult_forage_km: self.adult_forage_m as f64 / 1e3,
+            wander_legs: self.legs, wander_nights: self.nights[0], wander_nights_out: self.nights[1], wander_nights_open: self.nights[2] }
     }
     /// The stand-stills under way (`Still`), for a checkpoint's caller's numbers, so a stretch over
     /// the checkpoint goes on when the run is resumed from it (`resume`): `CARRY_TAG`, then for
@@ -268,6 +291,8 @@ impl Walks {
     }
     /// Add one villager's `harm2` counts (`bridge::Villager::pm`, taken from it).
     pub fn pulls(&mut self, c: [u32; 4]) { for k in 0..4 { self.pulls[k] += c[k] as u64; } }
+    /// Add one villager's legs ended at their camp (`bridge::Villager::wl`, taken from it).
+    pub fn legs(&mut self, n: u32) { self.legs += n as u64; }
     /// The person-days of `LONG_M` or more since the last `take`.
     pub fn long_days(&self) -> &[LongDay] { &self.long }
     /// The person-days closed since the last `take`, when `log_days`.
@@ -277,7 +302,7 @@ impl Walks {
         let s = self.summary();
         self.days.clear(); for v in &mut self.by { v.clear(); } self.long.clear(); self.walks = 0; self.walks_m = 0; self.water = 0; self.water_m = 0;
         self.harm_ticks = 0; self.still_ticks = 0; self.still_long = 0; self.still_long_awake = 0; self.still_long_w = 0; self.still_long_w_awake = 0; self.pulls = [0; 4];
-        self.adult_m = 0; self.adult_forage_m = 0; self.rows.clear();
+        self.adult_m = 0; self.adult_forage_m = 0; self.rows.clear(); self.legs = 0; self.nights = [0; 3];
         s
     }
 }
