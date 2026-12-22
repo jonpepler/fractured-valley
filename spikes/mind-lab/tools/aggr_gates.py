@@ -197,7 +197,13 @@ def load_run(d, bin_path):
         except Exception as e:
             r["notes"].append(str(e))
     else:
-        r["notes"].append("no checkpoint")
+        # (A run pushed to the store carries no checkpoint, only aggr_report's text of its newest one.)
+        txt = next((os.path.join(d, f) for f in ("aggr_report.txt", "report.txt") if os.path.exists(os.path.join(d, f))), None)
+        if txt:
+            r.update(parse_report(open(txt).read()))
+            r["notes"].append(f"from {os.path.basename(txt)} (no checkpoint)")
+        else:
+            r["notes"].append("no checkpoint")
     if r.get("seed") is None:
         r["seed"] = seed
     r["rows"] = months(d)
