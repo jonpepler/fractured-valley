@@ -81,14 +81,14 @@ impl ContestParams {
     /// of that. Calibrated in the WO23 runs (design note §5).
     pub const PEOPLE: ContestParams = ContestParams {
         rungs: 0b1111,
-        cost: [0, 60, 220, 650],
+        cost: [0, 60, 220, 420],
         per_round: 40,
         margin: 30,
         noise: 120,
         settle: 3,
         hot: 750,
         doubt: 400,
-        persist: 120,
+        persist: 30,
         ally: 150,
         allies_max: 3,
         win_gain: 200,
@@ -277,8 +277,8 @@ mod tests {
         let base = yields(Feel::default());
         assert!(yields(Feel { fear: 800, ..Feel::default() }) > base, "{base}");
         // Two minds that have both learnt fighting brings harm go less far up the ladder.
-        let both = |f: Feel| (0..300u64).map(|s| contest([900, 900], [adult(), adult()], [f, f], s).0 as u32).sum::<u32>();
-        assert!(both(Feel { norm: 900, ..Feel::default() }) < both(Feel::default()));
+        let both = |f: Feel| (0..300u64).map(|s| contest([600, 600], [adult(), adult()], [f, f], s).0 as u32).sum::<u32>();
+        assert!(both(Feel { norm: 900, ..Feel::default() }) < both(Feel::default()), "{} {}", both(Feel { norm: 900, ..Feel::default() }), both(Feel::default()));
         assert!(both(Feel { norm: -600, ..Feel::default() }) >= both(Feel::default()));
     }
 
