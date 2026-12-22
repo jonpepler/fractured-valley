@@ -1,7 +1,7 @@
 # WO30 "figure looks": a lab for how people and animals are drawn. Its own
 # workspace, so nothing in spikes/rust-core changes while it explores.
 [workspace]
-members = [".", "render-fork"]
+members = ["."]
 resolver = "2"
 
 [workspace.package]

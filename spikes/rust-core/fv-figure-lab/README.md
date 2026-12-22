@@ -3,11 +3,10 @@
 A lab for how people and animals are drawn. The looks it tried (rounds 1–4)
 landed in fv-render as `FigureLook` (WO28, a6b5990), set with
 `Renderer::set_figure_look`, with per-figure bone radii from
-`set_figure_radii`. The lab draws through fv-render itself now.
+`set_figure_radii`. The lab draws through fv-render itself now; its old copy of the renderer
+(with the voxel, silhouette and soft-outline trials of rounds 1–3) is in git
+history before 2026-12-22 23:40.
 
-- `render-fork/`: the old copy of fv-render, with the voxel, silhouette and
-  soft-outline trials of rounds 1–3. Nothing here uses it. It stays only until
-  WO32's showcase has moved off it, then goes.
 - `src/species.rs` (library): real measurements per creature, and
   `repose` / `radii` to draw WO26's animals with them.
 - `src/pose.rs`: a copy of `fv-draw::standin` where a four-legged body can
