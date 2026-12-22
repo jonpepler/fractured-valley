@@ -644,8 +644,15 @@ fn adopt_new(r: &mut fv_rot::Rot, sim: &Sim) {
 }
 
 /// The sandbox's flora: seeded from the world, starting in spring (day 100).
+/// Set for play-testing (WO25's advice): grass steps a week at a time and
+/// light is measured with fewer beams, so a skipped season takes seconds.
 #[cfg(feature = "plants")]
-fn new_flora(sim: &Sim) -> fv_plants::flora::Flora { fv_plants::flora::Flora::new(sim, sim.world.seed, 100) }
+fn new_flora(sim: &Sim) -> fv_plants::flora::Flora {
+    let mut f = fv_plants::flora::Flora::new(sim, sim.world.seed, 100);
+    f.step_days = 7;
+    f.light_ticks = 4;
+    f
+}
 
 /// Tells rot the plants' live soil matter (`Rot::set_live`): each live
 /// cell's figure, and 0 for cells live last time and not now (their roots
