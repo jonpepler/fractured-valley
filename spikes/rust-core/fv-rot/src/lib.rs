@@ -292,6 +292,9 @@ pub fn metabolic_share(lignin_pm: i64, cn: i64) -> i64 {
     (850 - 18 * l_over_n_x1000 / 1_000).clamp(0, 850)
 }
 
+/// Rot shared with the engine's CPU phase (see [`Rot::install`]).
+pub type Shared = std::sync::Arc<std::sync::Mutex<Rot>>;
+
 /// The decomposers: a sparse table of active cells. Iterated in coordinate
 /// order, so a run is deterministic.
 #[derive(Clone, Debug, Default)]
@@ -421,6 +424,23 @@ impl Rot {
         if self.params.every == 0 || sim.world.tick % self.params.every != 0 { return }
         let dt = self.params.every as i64 * fv_core::world::TICK.0;
         self.step(sim, dt, Clock::Local);
+    }
+
+    /// Runs rot inside the engine's tick, in fv-core's CPU phase slot (after
+    /// bodies, before the books close), on the same cadence as
+    /// [`Rot::after_tick`]. The engine keeps a handle on `rot`; lock it
+    /// between ticks to adopt cells, read covers or set live roots. When
+    /// rot takes or slumps solid matter, the phase tells the engine to
+    /// rebuild its bodies. The slot is refused while levels are on.
+    pub fn install(sim: &mut Sim, rot: Shared) {
+        sim.cpu_phase = Some(Box::new(move |w, books| {
+            let mut r = rot.lock().unwrap_or_else(|e| e.into_inner());
+            let every = r.params.every;
+            if every == 0 || w.tick % every != 0 { return false }
+            let dt = every as i64 * fv_core::world::TICK.0;
+            r.step_in(w, books, dt, Clock::Local);
+            std::mem::take(&mut r.solid_changed)
+        }));
     }
 
     /// Skips `ms` ahead on the slow clock (gases with the atmosphere at

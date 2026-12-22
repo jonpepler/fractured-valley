@@ -1,0 +1,79 @@
+//! Rot run inside the engine's tick (fv-core's CPU phase slot) keeps the
+//! books exact and rots as fast as rot run after each tick.
+
+use fv_core::cell::Cell;
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::world::World;
+use fv_rot::*;
+use std::sync::{Arc, Mutex};
+
+fn exact(sim: &Sim, rot: &Rot, what: &str) {
+    assert_eq!(sim.energy_gap(), 0, "{what}: energy gap");
+    assert_eq!(sim.mass_gap(), 0, "{what}: mass gap");
+    assert!(sim.first_impossible().is_none(), "{what}: impossible store {:?}", sim.first_impossible());
+    rot.check(sim).unwrap_or_else(|e| panic!("{what}: labels: {e}"));
+}
+
+/// Soil, leaf litter on it, a wet log, and a small carcass.
+fn ground(t: Temperature) -> Sim {
+    let mut w = World::new(8, 8, 8, 1, t);
+    let (flesh, _) = fv_rot::subs::add_local(&mut w.subs);
+    let soil = Cell::solid_of(SOIL, 1000, 250, t, &w.subs);
+    let leaves = Cell::solid_of(LEAVES, 1000, 1500, t, &w.subs);
+    let wood = Cell::solid_of(WOOD, 1000, 600, t, &w.subs);
+    for y in 0..8 { for x in 0..8 {
+        for z in 0..3 { w.set(x, y, z, soil) }
+        w.set(x, y, 3, leaves);
+    }}
+    for x in 2..6 { w.set(x, 4, 4, wood) }
+    w.set(5, 1, 4, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs));
+    w.set(5, 1, 5, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs));
+    Sim::new(w, Sky::NIGHT)
+}
+
+fn fresh(t: Temperature) -> (Sim, Rot) {
+    let sim = ground(t);
+    let mut rot = Rot::new();
+    rot.params.every = 100;
+    rot.adopt_all(&sim);
+    for x in 2..6 { assert!(rot.adopt(&sim, [x, 4, 4])) }
+    // The carcass at its bloom, so it ferments and slumps within the run.
+    for p in rot.patches.values_mut() { if p.kind == Kind::Flesh { p.load = fv_rot::spoil::FLESH.max as i16 } }
+    (sim, rot)
+}
+
+#[test]
+fn rot_in_the_engines_tick_is_booked_exactly_and_matches_rot_after_it() {
+    let ticks = 4_000;
+    let (mut a, mut after) = fresh(celsius(22));
+    for _ in 0..ticks { a.step(); after.after_tick(&mut a) }
+    exact(&a, &after, "after each tick");
+
+    let (mut b, rot) = fresh(celsius(22));
+    let rot: Shared = Arc::new(Mutex::new(rot));
+    Rot::install(&mut b, rot.clone());
+    for tick in 0..ticks {
+        b.step();
+        if tick % 250 == 249 { exact(&b, &rot.lock().unwrap(), &format!("in the tick, tick {tick}")) }
+    }
+    let inside = rot.lock().unwrap();
+    let (ra, rb) = (after.sums().respired, inside.sums().respired);
+    eprintln!("respired: after each tick {ra} µg, inside the tick {rb} µg; refused {} / {}", after.refused, inside.refused);
+    assert!(ra > 0 && rb > 0, "something rotted");
+    assert_eq!(inside.refused, 0);
+    assert_eq!(inside.steps, after.steps, "same cadence");
+    let off = (ra - rb).abs() * 1_000 / ra;
+    assert!(off <= 10, "the two ways rot within 1 % of each other ({off} ‰)");
+}
+
+#[test]
+fn the_slot_is_off_until_rot_is_installed() {
+    let (mut sim, _) = fresh(celsius(22));
+    assert!(sim.cpu_phase.is_none());
+    let e0 = sim.world.get(3, 3, 3).solid;
+    for _ in 0..300 { sim.step() }
+    assert_eq!(sim.world.get(3, 3, 3).solid[fv_core::cell::VOLATILE], e0[fv_core::cell::VOLATILE], "nothing rots without rot");
+}
