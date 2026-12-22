@@ -17,6 +17,11 @@ fn held(flesh: bool, moisture: i64, t_c: i64) -> (Sim, Rot) {
     w.set(1, 1, 1, Cell::solid_of(s, 1000, moisture, celsius(t_c), &w.subs));
     let sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
+    // The spoilage and decay clocks on their own: a lone 10 cm cube in the
+    // air has six faces drying (a carcass's surface to volume is far
+    // smaller), and the curves these test are for tissue that stays moist
+    // (wrapped meat; insect-excluded decay before it dries).
+    rot.params.carcass_drying = false;
     assert!(rot.adopt(&sim, [1, 1, 1]));
     (sim, rot)
 }
@@ -204,6 +209,8 @@ fn a_rotting_carcass_slumps_height_first_and_books_it() {
     for z in 1..3 { w.set(2, 2, z, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)) }
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
+    // The slump's mechanics (a two-cell column dries too fast to rot that far).
+    rot.params.carcass_drying = false;
     rot.adopt_all(&sim);
     let ground0 = sim.world.get(2, 2, 0).water.0;
     for k in 0..12 {
@@ -237,4 +244,60 @@ fn a_rotting_carcass_slumps_height_first_and_books_it() {
     // into the ground or dries off: none is left lying in the air.
     assert_eq!(sim.world.get(2, 2, 2).water.0, 0, "no pool of fluid left in the air");
 
+}
+
+/// A pig-sized carcass (24 cells, ~16 kg of water) on soil, in air at `t`
+/// and relative humidity `rh` (per mille), dried on the slow clock: the
+/// share of its water left after each of `days`.
+fn drying(t: Temperature, rh: i64, days: &[i64]) -> Vec<i64> {
+    use fv_core::substance::{Gas, NONE, SOIL};
+    let mut w = World::new(10, 9, 6, 1, t);
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    let sat = fv_core::tables::tables().saturated_at(t);
+    for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+        let c = w.get_mut(x, y, z);
+        if c.substance == NONE { let ml = c.gas_volume_ml(&fv_core::substance::table()); c.gas[Gas::Vapour as usize].0 = sat * rh / 1_000 * ml / 1_000; c.set_temperature(t, &fv_core::substance::table()) }
+    }}}
+    for y in 0..w.ny { for x in 0..w.nx { w.set(x, y, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) } }
+    for x in 3..7 { for y in 3..6 { for z in 1..3 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)) } } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let water = |sim: &Sim| -> i64 {
+        let w = &sim.world;
+        let mut s = 0;
+        for z in 1..3 { for y in 3..6 { for x in 3..7 { let c = w.get(x, y, z); if subs::is_flesh(&w.subs, c.substance) { s += c.water.0 } } } }
+        s
+    };
+    let w0 = water(&sim);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    let mut out = Vec::new();
+    let mut done = 0;
+    for &d in days {
+        rot.advance(&mut sim, (d - done) * DAY_MS);
+        done = d;
+        assert_eq!(sim.energy_gap(), 0);
+        assert_eq!(sim.mass_gap(), 0);
+        rot.check(&sim).unwrap();
+        out.push(water(&sim) * 1_000 / w0);
+    }
+    eprintln!("{:.0} °C, RH {} %: water {:.1} kg at the start; left (‰) after {days:?} days: {out:?}; dried {} g", t.celsius_f64(), rh / 10, w0 as f64 / 1e9, rot.dried / 1_000_000);
+    out
+}
+
+#[test]
+fn a_carcass_dries_on_the_slow_clock_faster_in_warm_dry_air() {
+    // Adams et al. 2024: summer bodies desiccate, a 15 °C / 79 % RH one
+    // stalls wet. Literature expectation for a pig at 20 °C / 60 % RH in
+    // shade, insects excluded: 0.3–0.6 kg a day at first with the skin
+    // slipped, 40–60 % of the water gone by day 14–21 (×2 uncertain).
+    let warm = drying(celsius(20), 600, &[1, 14, 21]);
+    let cool = drying(celsius(15), 790, &[1, 14, 21]);
+    // The first day, skin still intact (× 0.3): 0.1–0.6 kg of ~16.6 kg,
+    // i.e. 5–40 ‰.
+    let first_day = 1_000 - warm[0];
+    assert!((5..=40).contains(&first_day), "first day: {first_day} ‰ of the water");
+    // 40–60 % by day 14–21, within the ×2 uncertainty: 20–80 %.
+    assert!((200..=800).contains(&(1_000 - warm[1])), "by day 14: {} ‰ gone", 1_000 - warm[1]);
+    assert!((200..=800).contains(&(1_000 - warm[2])), "by day 21: {} ‰ gone", 1_000 - warm[2]);
+    assert!(cool[2] > warm[2] + 100, "cool damp air dries it far less");
 }

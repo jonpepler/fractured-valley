@@ -364,7 +364,12 @@ impl Ctx<'_> {
             let thr = -0.05 + 0.6 * b;
             if nb < thr { return Look::Paint(rgb(if nb > thr - 0.05 { BONE_RIM } else { BONE })) }
             let lost = 1.0 - self.rot.rot_state(at).map_or(1000, |s| s.left_permille) as f32 / 1000.0;
-            let base = rgb(ramp(FLESH_RAMP, lost / 0.6));
+            // Flesh that has dried in the air goes leathery whatever it has
+            // lost (dried meat: dark red-brown, then tan hide), by how far its
+            // moisture has fallen from fresh (2.3 g/g dry) toward 0.3.
+            let mc = c.water.0 as f32 / solid;
+            let dried = ((2.3 - mc) / 2.0).clamp(0.0, 1.0);
+            let base = rgb(ramp(FLESH_RAMP, (lost / 0.6).max(0.5 * dried + 0.5 * dried * dried)));
             let mottle = 0.82 + 0.3 * noise3(p, 6.0, 3) + 0.08 * speck;
             return Look::Paint(base.map(|v| v * mottle));
         }

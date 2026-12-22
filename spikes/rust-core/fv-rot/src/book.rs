@@ -185,6 +185,30 @@ fn shift_solid_heat(c: &mut Cell, e: i128) {
     c.solid_energy.0 += (e - to_skin) as i64;
 }
 
+/// Water (`dm` µg) drying off a cell to the air at large on the slow clock,
+/// with its share of the solid's heat (by heat capacity) booked to the
+/// climate; the latent heat is the air's at large to supply, as for water
+/// that dries off a collapsed carcass in [`settle`]. Returns whether it was
+/// booked (nothing changes if not).
+pub fn dry_off(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> bool {
+    let subs = &w.subs;
+    let before = *w.get(at[0], at[1], at[2]);
+    if dm <= 0 || dm > before.water.0 { return false }
+    let mut c = before;
+    let cap0 = c.solid_capacity(subs).0 as i128;
+    let e = (c.skin.0 + c.solid_energy.0) as i128;
+    c.water.0 -= dm;
+    let cap1 = c.solid_capacity(subs).0 as i128;
+    let heat = if cap0 > 0 { (e * (cap0 - cap1) / cap0).min(e) } else { 0 };
+    shift_solid_heat(&mut c, -heat);
+    keep_surface(&before, &mut c, subs);
+    if fv_core::world::impossible(&c, subs) { return false }
+    books.climate_gas[Gas::Vapour as usize] += dm as i128;
+    books.climate_thermal += heat;
+    w.set(at[0], at[1], at[2], c);
+    true
+}
+
 /// A cell whose solid crosses the engine's 5 % line changes how its
 /// surface layer is sized (an opaque solid's outer tenth against a porous
 /// one's Rothermel share): left alone, the surface heat it held would sit in

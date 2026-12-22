@@ -16,6 +16,7 @@
 //! (the fast clock), or [`Rot::advance`] to skip ahead (the slow clock).
 
 pub mod book;
+pub mod dry;
 pub mod kin;
 pub mod mould;
 pub mod spoil;
@@ -146,6 +147,8 @@ pub struct Params {
     /// step brings every cell up to date; on only to test that lazy
     /// stepping is exact, free of the fast clock's O₂ and gas exchange).
     pub lazy_on_slow_clock: bool,
+    /// Carcasses dry in the air on the slow clock ([`dry`]).
+    pub carcass_drying: bool,
     /// Share of last step's unmet N demand fungi draw up from the soil below
     /// in a step, per mille (fungal translocation; Frey et al. 2000) [approx].
     pub draw_up: i64,
@@ -183,6 +186,7 @@ impl Default for Params {
             slump_below: 850,
             lazy_max: 32,
             lazy_on_slow_clock: false,
+            carcass_drying: true,
             draw_up: 1_000,
             every: 1_200,
             max_share: ONE / 5,
@@ -343,6 +347,8 @@ pub struct Rot {
     /// the part of it fermented without O₂ (µg).
     pub respired: [i64; KINDS],
     pub fermented: [i64; KINDS],
+    /// Water dried off carcasses on the slow clock (µg).
+    pub dried: i64,
     /// Time (ms) since rot started at the end of each of the last 256
     /// steps (indexed by step modulo 256): what a patch stepped less often
     /// is owed when its turn comes.
@@ -575,6 +581,7 @@ impl Rot {
         self.refused += tally.refused;
         self.humified += tally.humified;
         for k in 0..KINDS { self.respired[k] += tally.respired[k]; self.fermented[k] += tally.fermented[k] }
+        self.dried += tally.dried;
         self.steps += 1;
     }
 }
@@ -688,7 +695,7 @@ fn move_n(p: &mut Work, d: i64) {
 }
 
 #[derive(Default)]
-struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [i64; KINDS] }
+struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [i64; KINDS], dried: i64 }
 
 /// Every rate over one step, worked out once (see [`kin::Rate`]).
 #[derive(Copy, Clone)]
@@ -719,6 +726,13 @@ fn lazy_every(p: &Params, dt: i64) -> u64 {
 #[allow(clippy::too_many_arguments)]
 fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, per: i64, clock: Clock, step: u64) -> bool {
     {
+        // A carcass dries on the slow clock (the engine dries it on the fast).
+        if p.kind == Kind::Flesh && clock == Clock::Climate && prm.carcass_drying {
+            let c = *w.get(at[0], at[1], at[2]);
+            let skin_intact = p.load < spoil::FLESH.spoiled;
+            let dm = dry::water_lost(w, at, &c, skin_intact, dt, prm.max_share);
+            if dm > 0 && book::dry_off(w, books, at, dm) { tally.dried += dm }
+        }
         let c = *w.get(at[0], at[1], at[2]);
         if c.solid[VOLATILE].0 <= 0 && p.nh4 + p.no3 <= 0 { return false }
         reconcile(p, &c, &prm);
