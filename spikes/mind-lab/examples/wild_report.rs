@@ -34,7 +34,7 @@ fn main() {
     }
     let m = &s.meas;
     let sum = |v: &[u32]| v.iter().map(|&x| x as f64).sum::<f64>();
-    let mut deaths = [0usize; 6];
+    let mut deaths = [0usize; fv_mind_lab::wild::world::Cause::N];
     for b in &s.w.bodies { if let Some((_, c)) = b.died { deaths[c.ix()] += 1; } }
     let thinks: u64 = s.folk.iter().map(|v| v.mental.stats.thinks).sum();
     let reflex: u64 = s.folk.iter().map(|v| v.mental.stats.reflexes).sum();

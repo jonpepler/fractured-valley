@@ -108,11 +108,31 @@ pub struct Place {
 /// Why a body died.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Cause { Cold, Hunger, Thirst, Fire, Predator,
-    /// Note 06 (`births`): old age (a lifespan drawn at birth).
-    Old }
+    /// Note 06 (`births`): old age (a lifespan drawn at birth; "senescence" in tables).
+    Old,
+    /// Decision 24.2: a mother dying in or soon after childbirth.
+    Birth,
+    /// Decision 24.2: a newborn dying in its first 28 days of birth's own risks.
+    Newborn,
+    /// Decision 24.1: illness by route: dirty water, spoiled food, a wound gone bad, contact
+    /// with the sick, and the labelled background term for illness not yet modelled.
+    IllWater, IllFood, IllWound, IllContact, IllOther,
+    /// Decision 24.3: the labelled accident stand-in (removed when villages move to the engine).
+    Accident,
+    /// Decision 24.4: violence, from minds (WO23).
+    Violence }
 impl Cause {
-    /// A column for tables: cold, hunger, thirst, fire, predator, old age.
-    pub fn ix(self) -> usize { match self { Cause::Cold => 0, Cause::Hunger => 1, Cause::Thirst => 2, Cause::Fire => 3, Cause::Predator => 4, Cause::Old => 5 } }
+    /// How many causes there are (the width of a by-cause table).
+    pub const N: usize = 15;
+    /// Every cause, in `ix` order.
+    pub const ALL: [Cause; Cause::N] = [Cause::Cold, Cause::Hunger, Cause::Thirst, Cause::Fire, Cause::Predator, Cause::Old, Cause::Birth, Cause::Newborn,
+        Cause::IllWater, Cause::IllFood, Cause::IllWound, Cause::IllContact, Cause::IllOther, Cause::Accident, Cause::Violence];
+    /// A column for tables. The first six never change (saved logs and old tables use them).
+    pub fn ix(self) -> usize { match self { Cause::Cold => 0, Cause::Hunger => 1, Cause::Thirst => 2, Cause::Fire => 3, Cause::Predator => 4, Cause::Old => 5,
+        Cause::Birth => 6, Cause::Newborn => 7, Cause::IllWater => 8, Cause::IllFood => 9, Cause::IllWound => 10, Cause::IllContact => 11, Cause::IllOther => 12,
+        Cause::Accident => 13, Cause::Violence => 14 } }
+    /// A column header for tables and status files.
+    pub fn name(self) -> &'static str { ["cold", "hunger", "thirst", "fire", "predator", "old_age", "birth", "newborn", "ill_water", "ill_food", "ill_wound", "ill_contact", "ill_other", "accident", "violence"][self.ix()] }
 }
 
 /// A person's body.

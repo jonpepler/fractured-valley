@@ -42,7 +42,7 @@ units!(Stuff [Earth, Water, Stone, Wood, Leaf, Ash, Fur, Skin, Flame, Built, Mea
 units!(Posture [Still, Walking, Running, Lying]);
 fresh!(Look { stuff, size, posture, face, legs, fangs, fruit, water, cracked, glow, smoke, carrying, odour, roof });
 fresh!(Danger { heat, heat_ahead, smoke, from, growing, chill });
-units!(Cause [Cold, Hunger, Thirst, Fire, Predator, Old]);
+units!(Cause [Cold, Hunger, Thirst, Fire, Predator, Old, Birth, Newborn, IllWater, IllFood, IllWound, IllContact, IllOther, Accident, Violence]);
 
 /// An enum with a tag and up to two numbers (or a handle) per variant.
 impl Ck for Act {

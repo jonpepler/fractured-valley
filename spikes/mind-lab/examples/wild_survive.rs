@@ -89,7 +89,7 @@ fn main() {
     let wall = t0.elapsed().as_secs_f64();
     let cpu_all = thread_cpu_ns().saturating_sub(cpu0) as f64 / 1e9;
     let pd = person_days.max(1) as f64;
-    let mut causes = [0u32; 6];
+    let mut causes = [0u32; fv_mind_lab::wild::world::Cause::N];
     for (_, c, _) in s.deaths() { causes[c] += 1; }
     let m = &s.meas;
     let drinks: u64 = m.drinks.iter().map(|&x| x as u64).sum();
@@ -143,10 +143,10 @@ fn main() {
     {
         // Deaths by village (wanderers last), with the village's people.
         let nv = s.w.huts.len();
-        let mut by = vec![[0u32; 7]; nv + 1];
-        for i in 0..s.w.bodies.len() { if s.home[i] as usize <= nv || s.home[i] == u8::MAX { let v = if s.home[i] == u8::MAX { nv } else { s.home[i] as usize }; by[v][6] += 1; } }
+        let mut by = vec![[0u32; fv_mind_lab::wild::world::Cause::N + 1]; nv + 1];
+        for i in 0..s.w.bodies.len() { if s.home[i] as usize <= nv || s.home[i] == u8::MAX { let v = if s.home[i] == u8::MAX { nv } else { s.home[i] as usize }; by[v][fv_mind_lab::wild::world::Cause::N] += 1; } }
         for (_, c, h) in s.deaths() { let v = if h as usize >= nv { nv } else { h as usize }; by[v][c] += 1; }
-        println!("  deaths by village (of its people: cold/hunger/thirst/fire/predator): {}", by.iter().enumerate().map(|(v, x)| format!("{}{} of {}: {}/{}/{}/{}/{}", if v == nv { "wanderers" } else { "v" }, if v == nv { String::new() } else { v.to_string() }, x[6], x[0], x[1], x[2], x[3], x[4])).collect::<Vec<_>>().join("; "));
+        println!("  deaths by village (of its people: cold/hunger/thirst/fire/predator): {}", by.iter().enumerate().map(|(v, x)| format!("{}{} of {}: {}/{}/{}/{}/{}", if v == nv { "wanderers" } else { "v" }, if v == nv { String::new() } else { v.to_string() }, x[fv_mind_lab::wild::world::Cause::N], x[0], x[1], x[2], x[3], x[4])).collect::<Vec<_>>().join("; "));
     }
     println!("  thinks per person-day {:.0}; minds CPU {:.1} s (wall {:.1} s), run CPU {:.1} s, wall {:.1} s; minds CPU per person-year {:.2} s; load {load0} -> {}", thinks as f64 / pd, mind_cpu, mind_wall, cpu_all, wall, mind_cpu / pyears, load());
     if let Some((wpd, wth, wcpu, wwall)) = win {

@@ -9,6 +9,7 @@
 
 use super::save::load_owned;
 use super::sim::{Sim, Spec};
+use super::world::Cause;
 use crate::long::harness::{checkpoints, write_atomic, MONTH};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,11 +21,11 @@ impl Opts { pub fn new(dir: impl Into<PathBuf>) -> Opts { Opts { dir: dir.into()
 /// The live numbers the status file shows (cumulative).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Live { pub people: u32, pub alive: u32,
-    /// Deaths by `Cause::ix` (cold, hunger, thirst, fire, predator, old age); births (note 06).
-    pub deaths: [u32; 6], pub births: u32, pub meals: u64, pub drinks: u64, pub warm_hours: u64, pub thinks: u64, pub trips: u64, pub strangers: u64, pub flights: u64 }
+    /// Deaths by `Cause::ix` (`Cause::name`); births (note 06).
+    pub deaths: [u32; Cause::N], pub births: u32, pub meals: u64, pub drinks: u64, pub warm_hours: u64, pub thinks: u64, pub trips: u64, pub strangers: u64, pub flights: u64 }
 pub fn live(s: &Sim) -> Live {
     let m = &s.meas;
-    let mut deaths = [0u32; 6];
+    let mut deaths = [0u32; Cause::N];
     // (Note 06, `births`: slots are reused, so deaths are read from the log.)
     if s.setup.sw.births { for d in &s.w.ext3.deaths { deaths[d.cause as usize] += 1; } }
     else { for b in &s.w.bodies { if let Some((_, c)) = b.died { deaths[c.ix()] += 1; } } }
@@ -85,8 +86,11 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
         let rf: Vec<String> = refused.iter().map(|(d, e)| format!("{{\"day\": {d}, \"why\": \"{}\"}}", e.replace('"', "'"))).collect();
         // (The distance walked since the last checkpoint, when counted: `walks`.)
         let walked = s.walks.as_ref().map_or(String::new(), |w| format!(", \"walked\": {}", w.summary().json()));
+        // (Decision 24: the causes after old age, shown only once one has happened.)
+        let more: Vec<String> = Cause::ALL[6..].iter().filter(|c| l.deaths[c.ix()] > 0).map(|c| format!("\"{}\": {}", c.name(), l.deaths[c.ix()])).collect();
+        let more = if more.is_empty() { String::new() } else { format!("  \"more_deaths\": {{{}}},\n", more.join(", ")) };
         let gen = if s.setup.sw.births { format!("  \"births\": {}, \"old_age\": {}, \"births_blocked\": {}, \"slots\": {},\n", l.births, l.deaths[5], s.w.ext3.blocked, s.folk.len()) } else { String::new() };
-        let txt = format!("{{\n  \"world\": \"wild\", \"mode\": \"{}\", \"seed\": {}, \"days\": {},\n  \"day\": {day}, \"date\": \"year {}, month {} ({} days done)\", \"done\": {},\n  \"hash\": \"{:#018x}\",\n  \"last_checkpoint\": {ck},\n  \"resumed_from\": {},\n  \"refused\": [{}],\n  \"game_days_per_hour\": {:.1}, \"hours_left\": {:.1},\n  \"people\": {}, \"alive\": {}, \"deaths\": {{\"cold\": {}, \"hunger\": {}, \"thirst\": {}, \"fire\": {}, \"predator\": {}}},\n{gen}  \"meals\": {}, \"drinks\": {}, \"warm_hours\": {}, \"thinks\": {}, \"trips\": {}, \"strangers_met\": {}, \"flights\": {},\n  \"since_last_checkpoint\": {{\"meals_per_person_day\": {:.2}, \"drinks_per_person_day\": {:.2}{walked}}}\n}}\n",
+        let txt = format!("{{\n  \"world\": \"wild\", \"mode\": \"{}\", \"seed\": {}, \"days\": {},\n  \"day\": {day}, \"date\": \"year {}, month {} ({} days done)\", \"done\": {},\n  \"hash\": \"{:#018x}\",\n  \"last_checkpoint\": {ck},\n  \"resumed_from\": {},\n  \"refused\": [{}],\n  \"game_days_per_hour\": {:.1}, \"hours_left\": {:.1},\n  \"people\": {}, \"alive\": {}, \"deaths\": {{\"cold\": {}, \"hunger\": {}, \"thirst\": {}, \"fire\": {}, \"predator\": {}}},\n{more}{gen}  \"meals\": {}, \"drinks\": {}, \"warm_hours\": {}, \"thinks\": {}, \"trips\": {}, \"strangers_met\": {}, \"flights\": {},\n  \"since_last_checkpoint\": {{\"meals_per_person_day\": {:.2}, \"drinks_per_person_day\": {:.2}{walked}}}\n}}\n",
             spec.mode, spec.seed, spec.days, day / 360 + 1, day % 360 / MONTH + 1, day, day >= spec.days, s.state_hash(), resumed_from.map_or("null".to_string(), |d| d.to_string()), rf.join(", "), rate, eta,
             l.people, l.alive, l.deaths[0], l.deaths[1], l.deaths[2], l.deaths[3], l.deaths[4], l.meals, l.drinks, l.warm_hours, l.thinks, l.trips, l.strangers, l.flights,
             (l.meals - month0.0) as f64 / pd, (l.drinks - month0.1) as f64 / pd);

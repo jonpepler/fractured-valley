@@ -6,9 +6,9 @@ fn main() {
     let from: u32 = a.get(2).and_then(|x| x.parse().ok()).unwrap_or(0);
     let off = s.w.day() - s.day();
     // (`senesce`: its old-age deaths are labelled senescence.)
-    let c: [&str; 6] = ["cold", "hunger", "thirst", "fire", "predator", if s.w.sw.senesce { "senescence" } else { "old" }];
+    let c = |k: usize| if k == 5 && s.w.sw.senesce { "senescence" } else if k == 5 { "old" } else { fv_mind_lab::wild::world::Cause::ALL[k].name() };
     for (d, at) in s.w.ext3.deaths.iter().zip(s.w.ext4.died_at.iter()) {
         if d.day < from + off { continue; }
-        println!("day {} {} age {:.0} village {} {:.1} km wet {} asleep {} fat {} MJ", d.day - off, c[d.cause as usize], d.age as f64 / 365.0, d.village, at.dist_m as f64 / 1000.0, at.wet, at.asleep, at.fat_mj);
+        println!("day {} {} age {:.0} village {} {:.1} km wet {} asleep {} fat {} MJ", d.day - off, c(d.cause as usize), d.age as f64 / 365.0, d.village, at.dist_m as f64 / 1000.0, at.wet, at.asleep, at.fat_mj);
     }
 }

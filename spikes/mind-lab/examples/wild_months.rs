@@ -31,7 +31,7 @@ fn main() {
         let n = s.folk.len();
         let d0 = prev_day;
         let alive = s.w.bodies.iter().filter(|b| b.alive).count();
-        let mut deaths = [0u32; 6];
+        let mut deaths = [0u32; fv_mind_lab::wild::world::Cause::N];
         for b in &s.w.bodies { if let Some((d, c)) = b.died { if d >= d0 && d < *day { deaths[c.ix()] += 1; } } }
         // Within the month, per person alive all month.
         let mut inplay = [vec![], vec![], vec![], vec![]];

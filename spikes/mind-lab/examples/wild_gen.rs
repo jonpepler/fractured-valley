@@ -188,7 +188,7 @@ fn main() {
         let kids = alive.iter().filter(|&&i| s.w.age(i) < ADULT_D).count();
         let inf = alive.iter().filter(|&&i| s.w.age(i) < 365).count();
         let births = x.births.iter().filter(|b| wd(b.day)).count();
-        let mut dc = [0u32; 6]; let (mut di, mut dk) = (0, 0);
+        let mut dc = [0u32; fv_mind_lab::wild::world::Cause::N]; let (mut di, mut dk) = (0, 0);
         for d in x.deaths.iter().filter(|d| wd(d.day)) { dc[d.cause as usize] += 1; if d.age < 365 { di += 1; } if d.age < ADULT_D { dk += 1; } }
         let cpu = cpu_at.get(day).copied().unwrap_or(0.0);
         let now = snap(&s, cpu);
@@ -560,7 +560,7 @@ fn main() {
     let slots = s.folk.len() as u32;
     println!("\n| age at death | cold | hunger | thirst | fire | predator | {} | of them founders |\n|---|---|---|---|---|---|---|---|", if s.w.sw.senesce { "senescence" } else { "old age" });
     for (lo, hi, nm) in bands {
-        let mut c = [0; 6];
+        let mut c = [0; fv_mind_lab::wild::world::Cause::N];
         for d in x.deaths.iter().filter(|d| d.age >= lo && d.age < hi) { c[d.cause as usize] += 1; }
         let f = x.deaths.iter().filter(|d| d.age >= lo && d.age < hi && d.uid < slots).count();
         println!("| {nm} | {} | {} | {} | {} | {} | {} | {f} |", c[0], c[1], c[2], c[3], c[4], c[5]);
