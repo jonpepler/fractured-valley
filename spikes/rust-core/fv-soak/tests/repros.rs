@@ -20,3 +20,25 @@ fn edge_stem_impossible_after_plant() {
 fn edge_oak_impossible_before_any_skip() {
     play("scene ground 24 24 16 1\nstep 7\nplant lo0 lo12 oak\nstep 3\n");
 }
+
+/// WO24 bodies, with the engine's valley levels: a person walking in the
+/// generated valley, and a flame held 2 ticks anywhere, then the energy
+/// books are 145 J short 10 ticks later. Found at 75ac075 (seed 5).
+#[test]
+fn valley_walker_energy_gap_after_a_flame() {
+    play("scene valley 8 650316\nbody hi24 hi0\nwalk lo18 hi0 walk\nstep 48\nheat lo0 hi26 -1 500 2\nstep 20\n");
+}
+
+/// WO25, the edge stem one step earlier: its surface at −109 °C while the
+/// skin is still positive (fails the 173 K bound). Found by CI at 23994a8.
+#[test]
+fn edge_stem_surface_far_below_any_weather() {
+    play("scene ground 8 8 8 1\nstep 1\nplant hi40 lo5 oak\ngrow 91\nstep 2\n");
+}
+
+/// WO25 (plants' slow clock): a 300 °C wood cell at the box edge, any tree,
+/// grow 7 days: the cell's gas is at 1.2 K. Found by CI at 23994a8.
+#[test]
+fn edge_hot_block_gas_near_0k_after_grow() {
+    play("scene ground 8 8 8 1\nplant lo3 lo3 oak\nput hi4 lo26 -1 1x1x1 solid:5 300\nstep 48\ngrow 7\nstep 4\n");
+}

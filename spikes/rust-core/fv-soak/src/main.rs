@@ -8,6 +8,7 @@
 //!       --interior-plants: trees 3+ cells from the edges (while the edge-stem
 //!       bug is open; logged in the profile).
 //!   fv-soak run FILE        Play one scenario file; exit 1 if it fails.
+//!   fv-soak hashes FILE     The hash after each action (native vs wasm32).
 //!   fv-soak shrink FILE     Shrink a failing scenario file; print the result.
 //!   fv-soak gen SEED [short|soak]  Print the scenario a seed makes.
 
@@ -45,6 +46,16 @@ fn main() {
             match r {
                 Ok(o) => println!("ok: {} actions, {} ticks, final hash {:016x}, {:.1} s", sc.actions.len(), o.ticks, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64()),
                 Err(f) => { println!("FAIL {f:#?}"); std::process::exit(1) }
+            }
+        }
+        "hashes" => {
+            // The hash after every action, one per line (no checks: for
+            // comparing builds, e.g. native against wasm32).
+            let sc = Scenario::parse(&std::fs::read_to_string(args.get(2).expect("file")).unwrap()).unwrap();
+            let fast = Opts { every_tick: false, floats: false, threads: 1 };
+            match run(&sc, &fast) {
+                Ok(o) => for h in o.hashes { println!("{h:016x}") },
+                Err(f) => { println!("FAIL {f:?}"); std::process::exit(1) }
             }
         }
         "shrink" => {
