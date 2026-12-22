@@ -3,7 +3,7 @@
 // Pass 1 (fs_globe) draws into a small native image: per pixel, a ray from
 // an orthographic camera hits the unit sphere; the hit point picks the
 // nearest cube-face cell (equiangular map), whose colour, relief, cloud and
-// lights are lit by the sun in steps. Cloud cover, bilinear between cells,
+// lights are lit by the sun at the pixel's own sphere normal, in steps. Cloud cover, bilinear between cells,
 // thresholds a fixed noise pattern, so partial cover draws as broken cloud.
 // Alpha marks the ball (for the outline).
 // Pass 2 (fs_up) scales it up by a whole number and draws a dark outline
@@ -246,12 +246,11 @@ fn fs_globe(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let np = normalize(to_planet(vp));
     let cell = cell_of(np);
-    // Light each cell as one flat square (crisp pixel art close up): use
-    // the direction through the cell's centre, not the pixel's.
-    let k = 0.5 * PI / f32(g.size.z);
-    let ac = tan(-0.25 * PI + (f32(cell.x) + 0.5) * k);
-    let bc = tan(-0.25 * PI + (f32(cell.y) + 0.5) * k);
-    let n = normalize(face_n(cell.z) + ac * face_u(cell.z) + bc * face_v(cell.z));
+    // Colour, relief and lights are per cell (crisp pixel-art squares close
+    // up), but the light falls on the round ball: the sun's angle, the
+    // terminator's warmth and the twilight band use this pixel's own sphere
+    // normal, so the day–night line is smooth instead of stepping per cell.
+    let n = np;
     let s = textureLoad(surf, cell.xy, cell.z, 0);
     let rel = textureLoad(relief, cell.xy, cell.z, 0);
     let mat = u32(round(s.a * 255.0));

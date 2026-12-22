@@ -9,7 +9,8 @@
 //!   the ball into a small native image: each pixel's ray hits the unit
 //!   sphere, the hit point picks the nearest cell of its cube face (so
 //!   cells show as pixel-art squares close up), and the cell's colour,
-//!   relief, cloud and town lights are lit by the sun in steps of a third
+//!   relief, cloud and town lights are lit by the sun at the pixel's own
+//!   sphere normal (a smooth terminator) in steps of a third
 //!   of a stop, as fv-render's world is. A second pass scales it up by a
 //!   whole number and draws a dark outline round the ball.
 //!
