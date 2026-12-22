@@ -1,6 +1,6 @@
 //! Record people walking, stepping up, walking off a ledge, falling, lying,
 //! getting up (and hugging, if they can) to an mp4, drawn on fv-render's
-//! iso view.
+//! iso view (fv-render draws the figures from `fv_draw::Living`).
 //!
 //!   VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
 //!   cargo run --release -p fv-body --example record_body -- --out OUT.mp4
@@ -15,8 +15,15 @@
 //!                  for slow motion
 //!   --scale N      screen pixels per sprite pixel, default 4
 //!   --no-stills    write no PNG stills
+//!   --scene NAME   walk-fall (the default), climb, eat, hug or carry (below)
+//!   --overlay      draw the figures with this example's interim overlay
+//!                  (below) instead of fv-render's own figures, to compare
+//!   --dry          run the scene without drawing it (no GPU, no video):
+//!                  prints what each body did, to tune a scene quickly
 //!
-//! The scene (60 × 26 × 40 cells, 10 cm each; soil, wooden steps and
+//! `--ticks` defaults to each scene's own length.
+//!
+//! **walk-fall**, the default (60 × 26 × 40 cells, 10 cm each; soil, wooden steps and
 //! stone so the levels read): a terrace 0.8 m
 //! high, two 30 cm steps up to a 1.4 m ledge, a 1.2 m drop to a floor at
 //! 0.2 m, a back wall along the far side, and a 0.8 m wall at the far end.
@@ -24,9 +31,38 @@
 //! steps and off the ledge; they fall, land, lie, get up, walk on to the
 //! far wall (Blocked), and the two walkers then hug.
 //!
-//! **Interim figure drawing.** fv-render stores `Living` (`set_living`, set
-//! here every frame) but doesn't draw figures yet (WO28). Until it does,
-//! this example draws each `Figure` itself over the rendered frame: the
+//! **climb** (40 × 18 × 50): a rough stone wall 2.6 m high and 0.7 m
+//! thick along the far side, its face toward the camera, with one-cell
+//! ledges every 0.6 m. Its left half is dry, its right half soaked (every
+//! pore full, as `tests/climb.rs` soaks one). Two people walk up to it and
+//! climb (`Act::ClimbTo`, toward the camera's far side, so the face and the
+//! climbers' backs are seen): the one on the dry stone tops out and walks
+//! a step along the top; the one on the wet stone gets 1 m up, slips
+//! and falls (world seed 12; on many seeds the soaked wall is refused from
+//! the ground or climbed, as the test finds). The top has a coping 10 cm
+//! proud along its front edge (see `climb_setup`).
+//!
+//! **eat** (28 × 28 × 30): a person walks to a stone block (a table, 0.8 m)
+//! with two handfuls of leaves on it (the stand-in for food: fv-core has
+//! none yet; 3.3 g each, one bite), takes one (`Act::Take`), eats it
+//! (`Act::Eat`: hand to mouth, chew, swallow), then the other. What a hand
+//! holds is drawn over the picture as a lump that shrinks as it is eaten
+//! (`Figure` has no held item), several times its size so it reads.
+//! Taking is instant in fv-body (no reach is drawn).
+//!
+//! **hug** (36 × 36 × 24): two people walk toward each other, stop, hug
+//! for 3 s (`Act::Hug`) and walk away again.
+//!
+//! **carry** (44 × 44 × 30): one person walks up to another, lifts them
+//! onto a shoulder (`Act::Carry`), carries them 3 m (`WalkTo`, 1 m/s at
+//! most), sets them down (`Stand`), and the one carried walks off.
+//!
+//! People in the new scenes move across the screen (along x − y) so their
+//! limbs are seen from the side.
+//!
+//! **Interim figure drawing** (`--overlay`). Before fv-render drew
+//! `Living` (WO28), this example drew each `Figure` itself over the
+//! rendered frame, and still can, to compare: the
 //! plan's bones as shaded capsules (plus shoes and hair), projected with
 //! the renderer's iso projection, depth-sorted among themselves and hidden
 //! behind solid cells in front of them (a ray toward the camera through the
@@ -55,20 +91,23 @@ const NX: usize = 60;
 const NY: usize = 26;
 const NZ: usize = 40;
 
-struct Args { out: String, ticks: u64, sub: u32, fps: u32, scale: u32, stills: bool }
+struct Args { out: String, ticks: Option<u64>, sub: u32, fps: u32, scale: u32, stills: bool, scene: String, dry: bool, overlay: bool }
 
 fn args() -> Args {
-    let mut a = Args { out: String::new(), ticks: 230, sub: 2, fps: 0, scale: 4, stills: true };
+    let mut a = Args { out: String::new(), ticks: None, sub: 2, fps: 0, scale: 4, stills: true, scene: "walk-fall".into(), dry: false, overlay: false };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < raw.len() {
         let key = raw[i].as_str();
         if key == "--no-stills" { a.stills = false; i += 1; continue }
+        if key == "--dry" { a.dry = true; i += 1; continue }
+        if key == "--overlay" { a.overlay = true; i += 1; continue }
         let value = raw.get(i + 1).map(String::as_str).unwrap_or("");
         let num = || value.parse::<u64>().unwrap_or_else(|_| panic!("{key} needs a number, got {value:?}"));
         match key {
             "--out" => a.out = value.into(),
-            "--ticks" => a.ticks = num(),
+            "--ticks" => a.ticks = Some(num()),
+            "--scene" => a.scene = value.into(),
             "--sub" => a.sub = num().max(1) as u32,
             "--fps" => a.fps = num() as u32,
             "--scale" => a.scale = num().max(1) as u32,
@@ -76,7 +115,7 @@ fn args() -> Args {
         }
         i += 2;
     }
-    assert!(!a.out.is_empty(), "--out PATH.mp4 is needed");
+    assert!(!a.out.is_empty() || a.dry, "--out PATH.mp4 is needed");
     if a.fps == 0 { a.fps = 20 * a.sub }
     a
 }
@@ -110,9 +149,17 @@ fn scene() -> World {
 
 /// One thing a person does next, and when it counts as done.
 #[derive(Clone, Debug)]
-enum Step { Do(Act), Wait(u64) }
+enum Step {
+    Do(Act),
+    Wait(u64),
+    /// Until this body has been in a hug or a carry (another body started
+    /// it) and is out of it again.
+    AfterJoint,
+}
 
-struct Person { id: u64, plan: Vec<Step>, next: usize, busy: bool, wait_until: u64, down: bool }
+struct Person { id: u64, plan: Vec<Step>, next: usize, busy: bool, wait_until: u64, down: bool, joined: bool }
+
+fn person(id: u64, plan: Vec<Step>) -> Person { Person { id, plan, next: 0, busy: false, wait_until: 0, down: false, joined: false } }
 
 fn um(x: f64) -> i64 { (x * CELL as f64) as i64 }
 
@@ -125,7 +172,7 @@ fn people() -> (Vec<Body>, Vec<Person>) {
         bodies.push(Body::new(id, Build::PERSON, 70 * KG, [um(x0), um(y), um(top_at(x0 as usize) as f64)], 50_000_000_000));
         let mut plan = vec![Step::Wait(start), walk(58.0, y, speed), walk(58.0, y, 1_200)];
         if id == 2 { plan.extend([walk(52.0, 12.0, 1_000), Step::Do(Act::Hug { partner: 1 })]) }
-        ps.push(Person { id, plan, next: 0, busy: false, wait_until: 0, down: false });
+        ps.push(person(id, plan));
     }
     (bodies, ps)
 }
@@ -149,6 +196,7 @@ fn drive(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: &[(u64
         p.next += 1;
         match step {
             Step::Wait(n) => p.wait_until = tick + n,
+            Step::AfterJoint => {}
             Step::Do(act) => {
                 let r = bodies.act(p.id, act.clone(), sim);
                 log.push(format!("tick {tick}: body {} {:?} → {:?}", p.id, act, r));
@@ -163,6 +211,273 @@ fn drive(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: &[(u64
             }
         }
     }
+}
+
+// ------------------------------------------------------------ the other scenes
+
+/// A scene to record: its world, its people and their plans, how to frame
+/// it and when to take stills.
+struct Setup {
+    world: World,
+    bodies: Vec<Body>,
+    people: Vec<Person>,
+    ticks: u64,
+    /// The camera's centre (cells) and the picture's size (sprite pixels).
+    centre: [i32; 3],
+    native: (usize, usize),
+    stills: Vec<(&'static str, Box<dyn Fn(&Bodies) -> bool>)>,
+    /// walk-fall drives its people as it always has (`drive`); the others
+    /// by `drive_plans`.
+    legacy: bool,
+    sky: Sky,
+}
+
+/// The afternoon sky with the sun behind the camera: `Sky::afternoon`
+/// lights the −x and −y faces, the ones the iso view never sees, so a
+/// wall's face and people's fronts toward the camera were in shade.
+fn sky_behind_camera() -> Sky {
+    let d = [-0.47f64, -0.58, -0.66];
+    let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    Sky { sun_dir: d.map(|v| (v / n * 65_536.0) as i64), ..Sky::afternoon() }
+}
+
+
+fn walk_to(x: f64, y: f64, v: i64) -> Step { Step::Do(Act::WalkTo { goal: [um(x), um(y)], speed: mm_s(v) }) }
+
+/// Stone ground `depth` cells deep under a soil top, over the whole box.
+fn ground(w: &mut World, depth: usize) {
+    let t = celsius(15);
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+    for x in 0..w.nx { for y in 0..w.ny { for z in 0..depth { w.set(x, y, z, if z + 1 == depth { soil } else { stone }) } } }
+}
+
+/// A rough stone wall along the far side (y < CLIMB_FACE), its face toward
+/// the camera, with ledges; the right half soaked.
+const CLIMB_FACE: usize = 7;
+const CLIMB_TOP: usize = 30;
+const CLIMB_WET_X: usize = 20;
+/// The climb scene's world seed (the holds' draw); `CLIMB_SEED` overrides it.
+const CLIMB_SEED: u64 = 12;
+
+fn climb_world(seed: u64) -> World {
+    let (nx, ny, nz) = (40, 18, 50);
+    let t = celsius(15);
+    let mut w = World::new(nx, ny, nz, seed, t);
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    ground(&mut w, 4);
+    // A coping along the top's front edge, 10 cm proud of the rest of the
+    // top: a climber's hands take the lip, not the flat top behind it (see
+    // the note at `climb_setup`).
+    for x in 0..nx { for y in 0..CLIMB_FACE { for z in 4..CLIMB_TOP - if y + 1 < CLIMB_FACE { 1 } else { 0 } { w.set(x, y, z, stone) } } }
+    // One-cell ledges every 0.6 m, out from the face.
+    for z in (10..CLIMB_TOP - 4).step_by(6) { for x in 0..nx { w.set(x, CLIMB_FACE, z, stone) } }
+    // Soak the right half: every pore full.
+    for x in CLIMB_WET_X..nx { for y in 0..=CLIMB_FACE { for z in 4..CLIMB_TOP {
+        let c = w.get_mut(x, y, z);
+        if c.substance != NONE { c.water = c.water_capacity(&subs) }
+    } } }
+    bond_all(&mut w, natural_bonds);
+    w
+}
+
+/// Note: on a wall with a flat top, fv-body's climber can put its hands on
+/// the top up to half a metre back from the edge, and `pose::climb` then
+/// draws the pelvis 25 cm out from those hands, inside the stone (it
+/// measures the wall from the furthest contact). The coping keeps the
+/// hands on the lip until that is fixed.
+fn climb_setup(seed: u64) -> Setup {
+    let world = climb_world(seed);
+    let face = CLIMB_FACE as f64;
+    let mut bodies = Vec::new();
+    let mut people = Vec::new();
+    // Each walks in from the front, stops 25 cm from the face and climbs
+    // toward the far side, to stand 25 cm in from the top's edge.
+    for (id, x, start) in [(1u64, 10.5, 10u64), (2, 30.5, 30)] {
+        bodies.push(Body::new(id, Build::PERSON, 70 * KG, [um(x), um(16.0), um(4.0)], 50_000_000_000));
+        let goal = [um(x), um(face - 2.0) - 50_000, um(CLIMB_TOP as f64)];
+        let mut plan = vec![Step::Wait(start), walk_to(x, face + 2.5, 1_000), Step::Wait(6), Step::Do(Act::ClimbTo { goal })];
+        // On top: a step or two along it.
+        if id == 1 { plan.extend([Step::Wait(6), walk_to(x + 7.0, face - 2.5, 1_000)]) }
+        people.push(person(id, plan));
+    }
+    // Both climbers and the top, cropped close (screen: x = 2(x − y),
+    // y = x + y − 2z sprite pixels).
+    let (centre, native) = ([20, 9, 23], (112, 128));
+    let on_wall = |i: usize, z: f64| move |bs: &Bodies| matches!(bs.list[i].mode, Mode::Climb(_)) && bs.list[i].pos[2] > um(z);
+    Setup {
+        world, bodies, people, ticks: 270, centre, native, legacy: false, sky: sky_behind_camera(),
+        stills: vec![
+            ("climb", Box::new(on_wall(0, 16.0))),
+            ("top-out", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Climb(c) if matches!(c.phase, fv_body::climb::Phase::Mantle { t: 12, .. })))),
+            ("wet-slip", Box::new(|bs: &Bodies| matches!(bs.list[1].mode, Mode::Fall { .. }) && bs.list[1].vel[2] < -mm_s(1_500))),
+        ],
+    }
+}
+
+const FOOD: [usize; 3] = [17, 11, 11];
+/// How full the food cell is, ‰ (a small handful of leaves: two bites).
+const FOOD_SHARE: i64 = 1000;
+/// A second handful beside it.
+const FOOD2: [usize; 3] = [16, 12, 11];
+
+fn eat_world() -> World {
+    let (nx, ny, nz) = (28, 28, 30);
+    let t = celsius(15);
+    let mut w = World::new(nx, ny, nz, 7, t);
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    ground(&mut w, 4);
+    // A stone table, 0.7 m high, 0.3 × 0.3 m; the piece of wood on it.
+    for x in FOOD[0] - 1..=FOOD[0] + 1 { for y in FOOD[1] - 1..=FOOD[1] + 1 { for z in 4..FOOD[2] { w.set(x, y, z, stone) } } }
+    for c in [FOOD, FOOD2] { w.set(c[0], c[1], c[2], Cell::solid_of(LEAVES, FOOD_SHARE, 120, t, &subs)) }
+    bond_all(&mut w, natural_bonds);
+    w
+}
+
+fn eat_setup() -> Setup {
+    let world = eat_world();
+    // Walks in along (1, −1) and stops with the table just ahead.
+    let (fx, fy) = (FOOD[0] as f64 + 0.5, FOOD[1] as f64 + 0.5);
+    let stop = (fx - 3.4, fy + 3.4);
+    let bodies = vec![Body::new(1, Build::PERSON, 70 * KG, [um(stop.0 - 7.0), um(stop.1 + 7.0), um(4.0)], 50_000_000_000)];
+    let take = |c: [usize; 3]| Step::Do(Act::Take { cell: c.map(|v| v as i64), hand: 0 });
+    let people = vec![person(1, vec![Step::Wait(12), walk_to(stop.0, stop.1, 1_100), Step::Wait(10), take(FOOD), Step::Wait(8), Step::Do(Act::Eat { hand: 0 }),
+                                     Step::Wait(10), take(FOOD2), Step::Wait(8), Step::Do(Act::Eat { hand: 0 }), Step::Wait(14), walk_to(stop.0 - 6.0, stop.1 + 6.0, 1_100)])];
+    let (centre, native) = ([13, 16, 13], (100, 66));
+    let eating = |at: u32, bites: u32| move |bs: &Bodies| matches!(&bs.list[0].mode, Mode::Eat(e) if e.tick == at && e.bites == bites);
+    Setup {
+        world, bodies, people, ticks: 400, centre, native, legacy: false, sky: sky_behind_camera(),
+        stills: vec![
+            ("took", Box::new(|bs: &Bodies| bs.list[0].hands[0].is_some() && bs.list[0].mode == Mode::Stand)),
+            ("bite", Box::new(eating(fv_body::eat::BITE_AT + 1, 1))),
+            ("chew", Box::new(eating(fv_body::eat::BITE_AT + 60, 1))),
+        ],
+    }
+}
+
+fn hug_setup() -> Setup {
+    let mut world = World::new(36, 36, 24, 7, celsius(15));
+    ground(&mut world, 4);
+    bond_all(&mut world, natural_bonds);
+    // Along (1, −1), across the screen: they stop 0.4 m apart.
+    let bodies = vec![
+        Body::new(1, Build::PERSON, 70 * KG, [um(5.0), um(31.0), um(4.0)], 50_000_000_000),
+        Body::new(2, Build::PERSON, 60 * KG, [um(31.0), um(5.0), um(4.0)], 50_000_000_000),
+    ];
+    let people = vec![
+        person(1, vec![Step::Wait(12), walk_to(16.6, 19.4, 1_200), Step::Do(Act::Hug { partner: 2 }), Step::Wait(10), walk_to(4.0, 32.0, 1_200)]),
+        person(2, vec![Step::Wait(16), walk_to(19.4, 16.6, 1_100), Step::AfterJoint, Step::Wait(16), walk_to(30.0, 12.0, 1_100)]),
+    ];
+    let (centre, native) = ([18, 18, 11], (124, 80));
+    Setup {
+        world, bodies, people, ticks: 230, centre, native, legacy: false, sky: sky_behind_camera(),
+        stills: vec![
+            ("approach", Box::new(|bs: &Bodies| matches!(bs.list[1].mode, Mode::Walk { .. }) && bs.list[1].pos[0] < um(23.0))),
+            ("hug", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Joint(j) if j.t == 30))),
+            ("part", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Walk { .. }) && bs.list[0].vel[0] < 0 && bs.list[0].pos[0] < um(14.0))),
+        ],
+    }
+}
+
+fn carry_setup() -> Setup {
+    let mut world = World::new(44, 44, 30, 7, celsius(15));
+    ground(&mut world, 4);
+    bond_all(&mut world, natural_bonds);
+    // Carried (2) stands waiting, facing the carrier coming (along (1, −1)).
+    let mut carried = Body::new(2, Build::PERSON, 60 * KG, [um(14.0), um(30.0), um(4.0)], 50_000_000_000);
+    carried.facing = [-707, 707];
+    let bodies = vec![Body::new(1, Build::PERSON, 70 * KG, [um(5.0), um(39.0), um(4.0)], 50_000_000_000), carried];
+    let people = vec![
+        person(1, vec![Step::Wait(12), walk_to(10.5, 33.5, 1_100), Step::Wait(10), Step::Do(Act::Carry { partner: 2 }), Step::Wait(6),
+                       walk_to(31.7, 12.3, 1_000), Step::Wait(10), Step::Do(Act::Stand), Step::Wait(30), walk_to(26.0, 18.0, 900)]),
+        person(2, vec![Step::AfterJoint, Step::Wait(14), walk_to(41.0, 26.0, 1_200)]),
+    ];
+    let (centre, native) = ([19, 24, 9], (160, 84));
+    let stage = |s: fv_body::joint::Stage, t: u32| move |bs: &Bodies| matches!(&bs.list[0].mode, Mode::Joint(j) if j.stage == s && j.t == t);
+    Setup {
+        world, bodies, people, ticks: 280, centre, native, legacy: false, sky: sky_behind_camera(),
+        stills: vec![
+            ("lift", Box::new(stage(fv_body::joint::Stage::Lift, 12))),
+            ("carry", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Joint(j) if j.goal.is_some()) && bs.list[0].pos[0] > um(21.0))),
+            ("set-down", Box::new(stage(fv_body::joint::Stage::Lower, 14))),
+        ],
+    }
+}
+
+fn walk_fall_setup() -> Setup {
+    let (bodies, people) = people();
+    Setup {
+        world: scene(), bodies, people, ticks: 230,
+        // Framed to hold the whole box and a person standing on its highest
+        // ground, with room for the label above.
+        centre: [NX as i32 / 2, NY as i32 / 2, 5],
+        native: (2 * (NX + NY) + 12, NX + NY + 58),
+        legacy: true, sky: Sky::afternoon(),
+        // Stills: body 1 mid-walk, in the air, flat on the ground, kneeling;
+        // body 3 running; the hug.
+        stills: vec![
+            ("walk", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Walk { .. }) && bs.list[0].pos[0] > um(24.0))),
+            ("run", Box::new(|bs: &Bodies| matches!(bs.list[2].mode, Mode::Walk { .. }) && bs.list[2].pos[0] > um(16.0))),
+            ("fall", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Fall { .. }) && bs.list[0].pos[2] < um(9.0))),
+            ("lie", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Lie { ticks } if ticks == 15))),
+            ("get-up", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Lie { ticks } if ticks == 5))),
+            ("hug", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Joint(j) if j.t == 20))),
+        ],
+    }
+}
+
+/// Whether a body is free for its next step: standing, or a carrier
+/// holding its load still.
+fn idle(b: &Body) -> bool {
+    match &b.mode {
+        Mode::Stand => true,
+        Mode::Joint(j) => j.role == fv_body::joint::Role::Carrier && j.stage == fv_body::joint::Stage::Hold && j.goal.is_none(),
+        _ => false,
+    }
+}
+
+/// Drive each person through its plan, a step whenever its body is idle
+/// (the new scenes). A hug or carry the partner isn't ready for is tried
+/// again shortly.
+fn drive_plans(ps: &mut [Person], bodies: &mut Bodies, sim: &mut Sim, outcomes: &[(u64, Outcome)], tick: u64, log: &mut Vec<String>) {
+    for (id, o) in outcomes { log.push(format!("tick {tick}: body {id} {o:?}")) }
+    for p in ps.iter_mut() {
+        let Some(b) = bodies.list.iter().find(|b| b.id == p.id) else { continue };
+        if matches!(b.mode, Mode::Joint(_)) { p.joined = true }
+        if tick < p.wait_until || p.next >= p.plan.len() || !idle(b) { continue }
+        match p.plan[p.next].clone() {
+            Step::Wait(n) => { p.wait_until = tick + n; p.next += 1 }
+            Step::AfterJoint => if p.joined { p.next += 1 },
+            Step::Do(act) => {
+                let r = bodies.act(p.id, act.clone(), sim);
+                log.push(format!("tick {tick}: body {} {:?} → {:?}", p.id, act, r));
+                if r == Some(Outcome::Refused) && matches!(act, Act::Hug { .. } | Act::Carry { .. }) { p.wait_until = tick + 5 } else { p.next += 1 }
+            }
+        }
+    }
+}
+
+/// What each hand holds, drawn as a lump at the hand (the overlay's; the
+/// figure plan has no held-item part): its size from its mass.
+fn held(bodies: &Bodies, figs: &[Figure]) -> Vec<Capsule> {
+    use fv_draw::biped::{L_HAND, R_HAND};
+    let mut v = Vec::new();
+    for (b, f) in bodies.list.iter().zip(figs) {
+        for (k, joint) in [(0, L_HAND), (1, R_HAND)] {
+            let Some(h) = &b.hands[k] else { continue };
+            // A 3.3 g handful of leaves drawn 10 cm across (loose leaves are
+            // about that; drawn no smaller so it reads), scaling with mass.
+            let r = 0.5 * (h.mass() as f32 / 3.3e6).cbrt().clamp(0.8, 4.0);
+            let colour = match h.substance { LEAVES | GRASS => [80, 140, 60], WOOD | KINDLING => [168, 116, 62], _ => [150, 150, 150] };
+            let p = f.joints[joint];
+            let at = [p[0] + f.facing[0] * 0.35, p[1] + f.facing[1] * 0.35, p[2] + 0.2];
+            v.push(Capsule { a: at, b: at, ra: r, rb: r, colour });
+        }
+    }
+    v
 }
 
 // ------------------------------------------------------------ drawing
@@ -244,7 +559,7 @@ fn ground_under(w: &World, p: [f32; 3]) -> f32 {
 }
 
 /// Draw figures over an RGBA frame (the interim overlay; module docs).
-fn draw_figures(px: &mut [u8], width: u32, height: u32, proj: &Proj, figs: &[Figure], w: &World) {
+fn draw_figures(px: &mut [u8], width: u32, height: u32, proj: &Proj, figs: &[Figure], extra: Vec<Capsule>, w: &World) {
     let (wi, hi) = (width as i32, height as i32);
     let n = (width * height) as usize;
     let mut depth = vec![f32::NEG_INFINITY; n];
@@ -271,8 +586,9 @@ fn draw_figures(px: &mut [u8], width: u32, height: u32, proj: &Proj, figs: &[Fig
             }
         }
     }
-    for f in figs {
-        for c in capsules(f) {
+    let all = figs.iter().flat_map(capsules).chain(extra);
+    {
+        for c in all {
             let (sa, sb) = (proj.at(c.a), proj.at(c.b));
             let (da, db) = (c.a[0] + c.a[1] + c.a[2], c.b[0] + c.b[1] + c.b[2]);
             let rmax = c.ra.max(c.rb) * k;
@@ -367,13 +683,41 @@ fn mode_name(m: &Mode) -> String {
 
 fn main() {
     let a = args();
-    let world = scene();
-    // Framed to hold the whole box and a person standing on its highest
-    // ground, with room for the label above.
-    let camera = Camera { centre: [NX as i32 / 2, NY as i32 / 2, 5], scale: a.scale };
-    let native = (2 * (NX + NY) + 12, NX + NY + 58);
+    let setup = match a.scene.as_str() {
+        "walk-fall" => walk_fall_setup(),
+        "climb" => climb_setup(std::env::var("CLIMB_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(CLIMB_SEED)),
+        "eat" => eat_setup(),
+        "hug" => hug_setup(),
+        "carry" => carry_setup(),
+        s => panic!("unknown scene {s:?} (walk-fall, climb, eat, hug, carry)"),
+    };
+    let Setup { world, bodies: list, people: mut ps, ticks, centre, native, stills, legacy, sky } = setup;
+    let ticks = a.ticks.unwrap_or(ticks);
+    let mut sim = Sim::new(world, sky);
+    let mut bodies = Bodies::default();
+    for b in list { bodies.add(b) }
+    let mut log = Vec::new();
+    if a.dry {
+        for tick in 0..ticks {
+            sim.step();
+            let o = bodies.step(&mut sim);
+            if legacy { drive(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) } else { drive_plans(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) }
+            for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books at tick {tick}", b.id) }
+            if std::env::var("DUMP").map_or(false, |v| v.split(',').any(|t| t == tick.to_string())) {
+                let figs = pose::figures(&bodies.list, Some(&sim.world), sim.world.tick, 0.0);
+                for (f, b) in figs.iter().zip(&bodies.list) {
+                    println!("DUMP tick {tick} body {} pos {:?} mode {:?}", b.id, b.pos, b.mode);
+                    for (i, j) in f.joints.iter().enumerate() { println!("  j{i} {:.2?} hidden {}", j, hidden(&sim.world, *j)) }
+                }
+            }
+        }
+        for l in &log { println!("{l}") }
+        for b in &bodies.list { println!("body {} at {:?} µm, {}", b.id, b.pos, mode_name(&b.mode)) }
+        println!("world books: energy gap {}, mass gap {}", sim.energy_gap(), sim.mass_gap());
+        return;
+    }
+    let camera = Camera { centre, scale: a.scale };
     let (width, height) = ((native.0 as u32 * a.scale).next_multiple_of(2), (native.1 as u32 * a.scale).next_multiple_of(2));
-    let mut sim = Sim::new(world, Sky::afternoon());
     let mut renderer = Renderer::new_headless(width, height).expect("GPU");
     renderer.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
     renderer.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
@@ -382,9 +726,6 @@ fn main() {
     let mut viewer = Viewer::new();
     viewer.blend = 0.1;
     let proj = Proj::new(&camera, width, height);
-    let (list, mut ps) = people();
-    let mut bodies = Bodies::default();
-    for b in list { bodies.add(b) }
     let mut smoother = Smoother::default();
     if let Some(dir) = std::path::Path::new(&a.out).parent() { if !dir.as_os_str().is_empty() { std::fs::create_dir_all(dir).expect("output directory") } }
     let stem = a.out.trim_end_matches(".mp4").to_string();
@@ -392,45 +733,48 @@ fn main() {
         .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{width}x{height}"), "-r", &a.fps.to_string(), "-i", "-",
                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "veryfast", &a.out])
         .stdin(Stdio::piped()).spawn().expect("start ffmpeg");
-    let mut log = Vec::new();
-    // Stills: body 1 mid-walk, in the air, flat on the ground, kneeling;
-    // body 3 running; the hug.
-    let mut stills_left: Vec<(&str, Box<dyn Fn(&Bodies) -> bool>)> = vec![
-        ("walk", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Walk { .. }) && bs.list[0].pos[0] > um(24.0))),
-        ("run", Box::new(|bs: &Bodies| matches!(bs.list[2].mode, Mode::Walk { .. }) && bs.list[2].pos[0] > um(16.0))),
-        ("fall", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Fall { .. }) && bs.list[0].pos[2] < um(9.0))),
-        ("lie", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Lie { ticks } if ticks == 15))),
-        ("get-up", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Lie { ticks } if ticks == 5))),
-        ("hug", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Joint(j) if j.t == 20))),
-    ];
+    let mut stills_left = stills;
     let mut frames = 0;
     let t0 = std::time::Instant::now();
-    for tick in 0..a.ticks {
+    for tick in 0..ticks {
         sim.step();
         let o = bodies.step(&mut sim);
-        drive(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log);
+        if legacy { drive(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) } else { drive_plans(&mut ps, &mut bodies, &mut sim, &o, tick, &mut log) }
         for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books at tick {tick}", b.id) }
         let view = viewer.view_sim(&sim);
         if tick < 10 { continue } // the light settles
-        // The terrain changes only per tick: render it once, draw the
-        // figures over it `sub` times.
-        let base = renderer.render(&view, &camera);
+        // With the overlay, the terrain changes only per tick: render it
+        // once (no figures), draw the figures over it `sub` times.
+        let base = if a.overlay { renderer.set_living(Living::default()); Some(renderer.render(&view, &camera)) } else { None };
         let still = if a.stills { stills_left.iter().position(|(_, f)| f(&bodies)) } else { None };
         for s in 0..a.sub {
             let frac = s as f32 / a.sub as f32;
             let figs: Vec<Figure> = pose::figures(&bodies.list, Some(&sim.world), sim.world.tick, frac)
                 .into_iter().zip(&bodies.list).map(|(f, b)| smoother.apply(b, sim.world.tick, frac, f)).collect();
-            renderer.set_living(Living { tick: sim.world.tick, figures: figs.clone(), ..Default::default() });
-            let mut px = base.clone();
-            draw_figures(&mut px, width, height, &proj, &renderer.living().figures, &sim.world);
+            let extra = held(&bodies, &figs);
             let modes: Vec<String> = bodies.list.iter().map(|b| format!("{}:{}", b.id, mode_name(&b.mode))).collect();
             let line2 = format!("t {:.2} s  {}", (tick as f32 + frac) * 0.05, modes.join(" "));
-            label(&mut px, width, height, &["fv-body record_body - figures: interim overlay (fv-render doesn't draw Living yet)", &line2]);
-            ff.stdin.as_mut().unwrap().write_all(&px).expect("write to ffmpeg");
+            let mut px = if let Some(base) = &base {
+                let mut px = base.clone();
+                draw_figures(&mut px, width, height, &proj, &figs, extra, &sim.world);
+                label(&mut px, width, height, &["fv-body record_body - figures: interim overlay (fv-render doesn't draw Living yet)", &line2]);
+                px
+            } else {
+                // fv-render draws the figures; only what a hand holds is
+                // drawn over the picture (Figure has no held item).
+                renderer.set_living(Living { tick: sim.world.tick, figures: figs, ..Default::default() });
+                let mut px = renderer.render(&view, &camera);
+                let line1 = if extra.is_empty() { format!("fv-body record_body --scene {}: figures drawn by fv-render", a.scene) } else { format!("fv-body record_body --scene {}: fv-render; held food: overlay", a.scene) };
+                if !extra.is_empty() { draw_figures(&mut px, width, height, &proj, &[], extra, &sim.world) }
+                label(&mut px, width, height, &[&line1, &line2]);
+                px
+            };
+            let px = &mut px;
+            ff.stdin.as_mut().unwrap().write_all(px).expect("write to ffmpeg");
             frames += 1;
             if s == 0 { if let Some(k) = still {
                 let path = format!("{stem}-t{tick:04}-{}.png", stills_left[k].0);
-                write_png(&path, width, height, &px);
+                write_png(&path, width, height, px);
                 println!("still {path}");
             }}
         }
@@ -439,6 +783,6 @@ fn main() {
     drop(ff.stdin.take());
     ff.wait().expect("ffmpeg");
     for l in &log { println!("{l}") }
-    println!("{} ({frames} frames, {:.1} s of world time) in {:.0} s", a.out, a.ticks as f32 * 0.05, t0.elapsed().as_secs_f32());
+    println!("{} ({frames} frames, {:.1} s of world time) in {:.0} s", a.out, ticks as f32 * 0.05, t0.elapsed().as_secs_f32());
     println!("world books: energy gap {}, mass gap {}", sim.energy_gap(), sim.mass_gap());
 }
