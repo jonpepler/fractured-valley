@@ -62,7 +62,7 @@ pub fn colours(sp: u8, doy: u32) -> [[u8; 3]; 7] {
     let (fur, feather, horn) = match sp {
         // Roe: red-brown summer coat from about mid-May to September, grey-brown winter coat [U];
         // dark hooves.
-        ROE_I => (if summer(doy) { [0x80, 0x5e, 0x44] } else { [0x6b, 0x5e, 0x50] }, c[4], [0x2a, 0x24, 0x20]),
+        ROE_I => (if summer(doy) { [0x80, 0x5e, 0x44] } else { [0x8a, 0x7c, 0x6a] }, c[4], [0x2a, 0x24, 0x20]),
         // Hare: brown, grizzled; dark claws.
         HARE_I => ([0x8c, 0x6a, 0x46], c[4], [0x3a, 0x30, 0x2a]),
         // Fox: orange-red; dark claws (the black "stockings" are a mark).
@@ -189,7 +189,9 @@ pub fn hint(a: &Animal) -> Hint {
         Intent::Rest => Hint::Rest,
         Intent::Alert => Hint::Alert,
         Intent::Forage { food: Food::Carcass(_), .. } => if a.moved > 0 && !bird { Hint::Walk } else { Hint::Eat },
-        Intent::Forage { .. } => if bird && a.moved > 0 { Hint::Hop } else { Hint::Graze },
+        // Grazing is head-down in place; a forager moving more than half a metre this tick is
+        // walking between bites.
+        Intent::Forage { .. } => if bird && a.moved > 0 { Hint::Hop } else if a.moved > 50 { Hint::Walk } else { Hint::Graze },
         Intent::Walk { .. } => if a.moved == 0 { Hint::Stand } else if bird { Hint::Hop } else { Hint::Walk },
         Intent::Flee { .. } => if bird { Hint::Fly } else { Hint::Flee },
         Intent::Chase { .. } => if bird { Hint::Fly } else { Hint::Run },

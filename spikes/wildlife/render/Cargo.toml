@@ -1,0 +1,22 @@
+[package]
+name = "fv-wildlife-render"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Spike (WO26 × WO28): film a valley of minds through fv-render (GPU) instead of the CPU stand-in"
+
+# Its own workspace, so the wildlife library's `cargo test` never builds wgpu.
+[workspace]
+
+[[bin]]
+name = "render_minds"
+path = "src/main.rs"
+
+[dependencies]
+fv-wildlife = { path = ".." }
+fv-draw = { path = "../../rust-core/fv-draw" }
+fv-render = { path = "../../rust-core/fv-render" }
+fv-core = { path = "../../rust-core/fv-core" }
+
+[profile.release]
+debug = false
