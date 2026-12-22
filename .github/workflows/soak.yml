@@ -1,0 +1,72 @@
+# WO31: soak and fuzz the whole engine (fv-soak) with everything on, checking
+# the books, impossible stores, physical ranges, floats and thread-count
+# hashes after every tick. Separate from rust-core so it never slows it.
+#
+# - Every push touching fv-soak: the harness's own tests, the known-bug
+#   repros (each fails until its owner's fix lands; never skipped), and a
+#   4-minute soak on the short profile.
+# - Nightly: a 45-minute soak on the full profile, continuing from the seed
+#   the last nightly reached (cached), with its repros uploaded.
+name: soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: soak minutes
+        default: '45'
+  schedule:
+    - cron: '23 2 * * *'
+  push:
+    branches: [main]
+    paths: ['spikes/rust-core/fv-soak/**', '.github/workflows/soak.yml']
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+      - name: harness tests
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-soak --test harness
+      - name: known-bug repros (red until each owner's fix lands)
+        working-directory: spikes/rust-core
+        run: cargo test --release -p fv-soak --test repros
+
+  soak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/rust-core
+      - name: where the last nightly stopped
+        if: github.event_name != 'push'
+        uses: actions/cache@v4
+        with:
+          path: soak-out/checkpoint
+          key: soak-checkpoint-${{ github.run_id }}
+          restore-keys: soak-checkpoint-
+      - name: soak
+        working-directory: spikes/rust-core
+        run: |
+          if [ "${{ github.event_name }}" = push ]; then
+            cargo run --release -p fv-soak -- soak --out ../../soak-out --from $((GITHUB_RUN_NUMBER * 100000)) --minutes 4 --profile short --fail
+          else
+            cargo run --release -p fv-soak -- soak --out ../../soak-out --minutes "${{ inputs.minutes || 45 }}" --fail
+          fi
+      - name: log and repros
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-${{ github.run_id }}
+          path: soak-out
+          if-no-files-found: ignore

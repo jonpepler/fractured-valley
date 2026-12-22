@@ -1,0 +1,16 @@
+[package]
+name = "fv-soak"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "WO31: soak and fuzz the whole engine with everything on, check every tick, shrink failures to small repros"
+
+[features]
+default = ["parallel"]
+# Thread-count comparison needs fv-core's rayon path.
+parallel = ["fv-core/parallel"]
+
+[dependencies]
+fv-core = { path = "../fv-core", default-features = false }
+fv-draw = { path = "../fv-draw" }
+fv-wasm = { path = "../fv-wasm", features = ["rot", "plants", "bodies"] }

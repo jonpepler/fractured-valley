@@ -399,6 +399,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-soak"
+version = "0.0.0"
+dependencies = [
+ "fv-core",
+ "fv-draw",
+ "fv-wasm",
+]
+
+[[package]]
 name = "fv-wasm"
 version = "0.0.0"
 dependencies = [

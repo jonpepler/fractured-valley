@@ -1,0 +1,124 @@
+//! fv-soak: the WO31 soak and fuzz tester.
+//!
+//!   fv-soak soak --out DIR [--from N] [--minutes M] [--profile short|soak] [--no-threads] [--shrink-runs R]
+//!       Generate and play scenarios from seed N on (or from DIR/checkpoint),
+//!       until M minutes pass. Each failure is shrunk and written to
+//!       DIR/repros/<slug>/ (scenario.txt, shrunk.txt, failure.txt, test.rs);
+//!       DIR/log.tsv gets one line per scenario. Resumes from DIR/checkpoint.
+//!       --interior-plants: trees 3+ cells from the edges (while the edge-stem
+//!       bug is open; logged in the profile).
+//!   fv-soak run FILE        Play one scenario file; exit 1 if it fails.
+//!   fv-soak shrink FILE     Shrink a failing scenario file; print the result.
+//!   fv-soak gen SEED [short|soak]  Print the scenario a seed makes.
+
+use fv_soak::*;
+use std::time::Instant;
+
+fn arg(args: &[String], k: &str) -> Option<String> { args.iter().position(|a| a == k).and_then(|i| args.get(i + 1).cloned()) }
+
+fn commit() -> String {
+    std::process::Command::new("git").args(["rev-parse", "--short=10", "HEAD"]).output().ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).unwrap_or_else(|| "unknown".into())
+}
+
+fn slug(f: &Failure) -> String {
+    // The invariant plus what broke it, e.g. impossible-wood or temp_range-gas.
+    let what = f.detail.split(|c: char| !c.is_ascii_alphanumeric()).find(|w| ["WOOD", "GRASS", "SOIL", "STONE", "LEAVES", "gas", "solid", "surface", "Cell", "Coarse", "Piece"].contains(w)).unwrap_or("x");
+    let what = if f.kind == "panic" { f.detail.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| w.len() > 2).take(3).collect::<Vec<_>>().join("-") } else { what.to_lowercase() };
+    format!("{}-{}", f.kind, what.to_lowercase()).replace('_', "-")
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let cmd = args.get(1).map(String::as_str).unwrap_or("");
+    let opts = Opts::default();
+    match cmd {
+        "gen" => {
+            let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).expect("seed");
+            let p = if args.get(3).map(String::as_str) == Some("short") { Profile::SHORT } else { Profile::SOAK };
+            print!("{}", generate(seed, p).to_text());
+        }
+        "run" => {
+            let sc = Scenario::parse(&std::fs::read_to_string(args.get(2).expect("file")).unwrap()).unwrap();
+            let t = Instant::now();
+            let r = if args.iter().any(|a| a == "--threads") { run_both(&sc, &opts) } else { run(&sc, &opts) };
+            match r {
+                Ok(o) => println!("ok: {} actions, {} ticks, final hash {:016x}, {:.1} s", sc.actions.len(), o.ticks, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64()),
+                Err(f) => { println!("FAIL {f:#?}"); std::process::exit(1) }
+            }
+        }
+        "shrink" => {
+            let sc = Scenario::parse(&std::fs::read_to_string(args.get(2).expect("file")).unwrap()).unwrap();
+            let f = run_both(&sc, &opts).expect_err("the scenario passes; nothing to shrink");
+            let (s, g) = shrink(&sc, &f, &opts, 400);
+            print!("{}", s.to_text());
+            eprintln!("{g:#?}");
+        }
+        "soak" => soak(&args, opts),
+        _ => { eprintln!("usage: fv-soak soak|run|shrink|gen (see src/main.rs)"); std::process::exit(2) }
+    }
+}
+
+fn soak(args: &[String], opts: Opts) {
+    let out = std::path::PathBuf::from(arg(args, "--out").expect("--out DIR"));
+    std::fs::create_dir_all(out.join("repros")).unwrap();
+    let ckpt = out.join("checkpoint");
+    let from: u64 = arg(args, "--from").and_then(|s| s.parse().ok())
+        .or_else(|| std::fs::read_to_string(&ckpt).ok().and_then(|s| s.trim().parse().ok())).unwrap_or(0);
+    let minutes: f64 = arg(args, "--minutes").and_then(|s| s.parse().ok()).unwrap_or(5.0);
+    let mut prof = if arg(args, "--profile").as_deref() == Some("short") { Profile::SHORT } else { Profile::SOAK };
+    prof.interior_plants = args.iter().any(|a| a == "--interior-plants");
+    let threads = !args.iter().any(|a| a == "--no-threads");
+    let shrink_runs: usize = arg(args, "--shrink-runs").and_then(|s| s.parse().ok()).unwrap_or(300);
+    let commit = commit();
+    let t0 = Instant::now();
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(out.join("log.tsv")).unwrap();
+    use std::io::Write;
+    let mut seen = std::collections::BTreeSet::new();
+    for e in std::fs::read_dir(out.join("repros")).unwrap().flatten() { seen.insert(e.file_name().to_string_lossy().split_once('-').map(|x| x.1.to_string()).unwrap_or_default()); }
+    let (mut n, mut fails) = (0u64, 0u64);
+    let mut seed = from;
+    // Quiet panics: they're caught and reported as failures.
+    std::panic::set_hook(Box::new(|_| {}));
+    while t0.elapsed().as_secs_f64() < minutes * 60.0 {
+        let sc = generate(seed, prof);
+        let t = Instant::now();
+        let r = if threads { run_both(&sc, &opts) } else { run(&sc, &opts) };
+        let secs = t.elapsed().as_secs_f64();
+        match r {
+            Ok(o) => { writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
+            Err(f) => {
+                fails += 1;
+                let s = slug(&f);
+                writeln!(log, "{commit}\t{seed}\tFAIL {}\t{}\t{}\t{secs:.2}\t{}", f.kind, sc.actions.len(), sc.ticks(), f.detail.chars().take(200).collect::<String>().replace(['\t', '\n'], " ")).unwrap();
+                eprintln!("seed {seed}: {} {}", f.kind, f.detail.chars().take(200).collect::<String>());
+                // One repro per kind of failure per run directory; later
+                // seeds of the same kind are logged only.
+                if seen.insert(s.clone()) {
+                    let (small, g) = shrink(&sc, &f, &Opts { threads: if f.kind == "thread_hash" { 0 } else { 1 }, ..opts }, shrink_runs);
+                    let dir = out.join("repros").join(format!("{}-{s}", date()));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    std::fs::write(dir.join("scenario.txt"), sc.to_text()).unwrap();
+                    std::fs::write(dir.join("shrunk.txt"), small.to_text()).unwrap();
+                    std::fs::write(dir.join("failure.txt"), format!(
+                        "fractured-valley commit: {commit}\nseed: {seed} (profile {prof:?})\noriginal: {f:#?}\nshrunk: {g:#?}\n\nreplay:\n  cd spikes/rust-core && cargo run --release -p fv-soak -- run <this dir>/shrunk.txt\n  regenerate: cargo run --release -p fv-soak -- gen {seed}{}\n",
+                        if prof.max_side == Profile::SHORT.max_side { " short" } else { "" })).unwrap();
+                    std::fs::write(dir.join("test.rs"), test_source(&format!("soak_{}", s.replace('-', "_")), &small, &g, &commit)).unwrap();
+                    eprintln!("  shrunk to {} actions, {} ticks -> {}", small.actions.len(), small.ticks(), dir.display());
+                }
+            }
+        }
+        n += 1;
+        seed += 1;
+        std::fs::write(&ckpt, seed.to_string()).unwrap();
+    }
+    let hours = t0.elapsed().as_secs_f64() / 3600.0;
+    println!("soak: {n} scenarios from seed {from} (next {seed}), {fails} failing, {hours:.3} soak-hours, commit {commit}");
+    writeln!(std::fs::OpenOptions::new().create(true).append(true).open(out.join("hours.tsv")).unwrap(), "{commit}\t{from}\t{seed}\t{n}\t{fails}\t{hours:.4}").unwrap();
+    if fails > 0 && args.iter().any(|a| a == "--fail") { std::process::exit(1) }
+}
+
+fn date() -> String {
+    std::process::Command::new("date").args(["-u", "+%Y-%m-%d"]).output().ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).unwrap_or_else(|| "undated".into())
+}

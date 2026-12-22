@@ -1,0 +1,579 @@
+//! WO31: soak and fuzz the whole engine with everything on.
+//!
+//! A [`Scenario`] is a scene plus a list of [`Action`]s, the same calls the
+//! browser sandbox makes (`fv_wasm::sandbox::Sandbox`): ticks, planting,
+//! heat, boxes of matter, wind, rot and growth skips, people. [`generate`]
+//! draws one from a seed, biased toward box edges and corners and toward
+//! mixed step timings. [`run`] plays it and checks the invariants after
+//! every tick and every action ([`check`]). [`shrink`] cuts a failing
+//! scenario down to a minimal one. Scenarios print and parse as plain
+//! text ([`Scenario::to_text`], [`Scenario::parse`]), so a repro is a file.
+//!
+//! Design note: fractured-valley-store research/soak-2026-12-22/design.md.
+
+use fv_core::units::Temperature;
+use fv_wasm::sandbox::Sandbox;
+use std::fmt::Write as _;
+
+/// Physical bounds every cell must stay within (see the design note for
+/// sources). Temperatures in mK.
+pub mod bounds {
+    /// −100 °C: below the coldest air ever measured on Earth (−89.2 °C,
+    /// Vostok, 1983); nothing in the valley refrigerates.
+    pub const T_MIN_MK: i64 = 173_150;
+    /// 3 000 K: above the adiabatic flame temperature of wood or any
+    /// hydrocarbon burning in air (~2 000–2 300 K), the hottest a valley
+    /// fire can make anything.
+    pub const T_MAX_MK: i64 = 3_000_000;
+    /// 10 kg of solid in a 1-litre (10 cm) cell: denser than iron
+    /// (7.87 kg/L); the valley's densest matter is rock (~2.7–3 kg/L).
+    pub const SOLID_MAX_UG: i64 = 10_000_000_000;
+}
+
+// ---------------------------------------------------------------- rng
+
+/// SplitMix64: tiny, seedable, the same on every machine.
+#[derive(Clone)]
+pub struct Rng(u64);
+impl Rng {
+    pub fn new(seed: u64) -> Rng { Rng(seed ^ 0x5eed_50a6_0000_0031) }
+    pub fn u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    /// Uniform in lo..=hi.
+    pub fn range(&mut self, lo: i64, hi: i64) -> i64 { lo + (self.u64() % ((hi - lo + 1) as u64)) as i64 }
+    pub fn chance(&mut self, per_mille: u64) -> bool { self.u64() % 1000 < per_mille }
+    pub fn pick<T: Copy>(&mut self, xs: &[T]) -> T { xs[(self.u64() % xs.len() as u64) as usize] }
+}
+
+// ---------------------------------------------------------------- scenario
+
+/// A coordinate along one axis, counted from the low or the high edge, so
+/// shrinking the box keeps a corner a corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pos { pub hi: bool, pub off: u16 }
+impl Pos {
+    pub fn at(self, n: usize) -> i32 {
+        let off = (self.off as usize).min(n - 1);
+        (if self.hi { n - 1 - off } else { off }) as i32
+    }
+    fn text(self) -> String { format!("{}{}", if self.hi { "hi" } else { "lo" }, self.off) }
+    fn parse(s: &str) -> Option<Pos> {
+        let (hi, rest) = if let Some(r) = s.strip_prefix("hi") { (true, r) } else { (false, s.strip_prefix("lo")?) };
+        Some(Pos { hi, off: rest.parse().ok()? })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scene {
+    /// `Sandbox::new("ground", nx, ny, nz, seed)`: stone, soil, grass.
+    Ground { nx: u16, ny: u16, nz: u16, seed: u32 },
+    /// `Sandbox::new("campfire", n, n, nz, seed)`: a lit campfire.
+    Campfire { n: u16, nz: u16, seed: u32 },
+    /// `Sandbox::generated(metres, seed)`: the generated valley (no plants
+    /// or rot there yet; the sandbox refuses them).
+    Valley { metres: u16, seed: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill { Solid(u8), Water(u32), Air }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Run this many ticks (50 ms each), checking after every one.
+    Step(u32),
+    /// `plant(x, y, _, species)`.
+    Plant { x: Pos, y: Pos, species: u8 },
+    /// `heat(x, y, ground + dz, joules)` every tick for `ticks` ticks: a
+    /// flame held to a cell, as the sandbox's ignite tool does (500 J a tick).
+    Heat { x: Pos, y: Pos, dz: i8, joules: i32, ticks: u16 },
+    /// `put_box` from (x, y, ground + dz), `size` cells each way.
+    Put { x: Pos, y: Pos, dz: i8, size: [u8; 3], fill: Fill, temp_c: i16 },
+    /// `set_wind` (mm/s).
+    Wind(i32, i32),
+    /// `advance_rot(seconds)`.
+    Rot(u64),
+    /// `grow_days(days)`.
+    Grow(u32),
+    /// `place_body` on the ground at (x, y).
+    Body { x: Pos, y: Pos },
+    /// `walk_to` (the person placed last).
+    Walk { x: Pos, y: Pos, run: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scenario { pub scene: Scene, pub actions: Vec<Action> }
+
+pub const SPECIES: [&str; 4] = ["oak", "birch", "spruce", "hazel"];
+/// Substance ids a box can be filled with: 1..SUBSTANCES (0 is air).
+pub const SUBSTANCES: i64 = 11;
+
+impl Scenario {
+    pub fn to_text(&self) -> String {
+        let mut s = String::from("fv-soak 1\n");
+        match self.scene {
+            Scene::Ground { nx, ny, nz, seed } => writeln!(s, "scene ground {nx} {ny} {nz} {seed}"),
+            Scene::Campfire { n, nz, seed } => writeln!(s, "scene campfire {n} {nz} {seed}"),
+            Scene::Valley { metres, seed } => writeln!(s, "scene valley {metres} {seed}"),
+        }.unwrap();
+        for a in &self.actions {
+            match *a {
+                Action::Step(n) => writeln!(s, "step {n}"),
+                Action::Plant { x, y, species } => writeln!(s, "plant {} {} {}", x.text(), y.text(), SPECIES[species as usize % SPECIES.len()]),
+                Action::Heat { x, y, dz, joules, ticks } => writeln!(s, "heat {} {} {dz} {joules} {ticks}", x.text(), y.text()),
+                Action::Put { x, y, dz, size, fill, temp_c } => {
+                    let f = match fill { Fill::Solid(k) => format!("solid:{k}"), Fill::Water(um) => format!("water:{um}"), Fill::Air => "air".into() };
+                    writeln!(s, "put {} {} {dz} {}x{}x{} {f} {temp_c}", x.text(), y.text(), size[0], size[1], size[2])
+                }
+                Action::Wind(x, y) => writeln!(s, "wind {x} {y}"),
+                Action::Rot(secs) => writeln!(s, "rot {secs}"),
+                Action::Grow(d) => writeln!(s, "grow {d}"),
+                Action::Body { x, y } => writeln!(s, "body {} {}", x.text(), y.text()),
+                Action::Walk { x, y, run } => writeln!(s, "walk {} {} {}", x.text(), y.text(), if run { "run" } else { "walk" }),
+            }.unwrap();
+        }
+        s
+    }
+
+    pub fn parse(text: &str) -> Result<Scenario, String> {
+        let mut scene = None;
+        let mut actions = Vec::new();
+        for (ln, line) in text.lines().enumerate() {
+            let line = line.split('#').next().unwrap().trim();
+            if line.is_empty() || line.starts_with("fv-soak") { continue }
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let bad = || format!("line {}: {line}", ln + 1);
+            let n = |i: usize| -> Result<i64, String> { w.get(i).and_then(|v| v.parse().ok()).ok_or_else(bad) };
+            let p = |i: usize| -> Result<Pos, String> { w.get(i).and_then(|v| Pos::parse(v)).ok_or_else(bad) };
+            match w[0] {
+                "scene" => scene = Some(match *w.get(1).ok_or_else(bad)? {
+                    "ground" => Scene::Ground { nx: n(2)? as u16, ny: n(3)? as u16, nz: n(4)? as u16, seed: n(5)? as u32 },
+                    "campfire" => Scene::Campfire { n: n(2)? as u16, nz: n(3)? as u16, seed: n(4)? as u32 },
+                    "valley" => Scene::Valley { metres: n(2)? as u16, seed: n(3)? as u32 },
+                    _ => return Err(bad()),
+                }),
+                "step" => actions.push(Action::Step(n(1)? as u32)),
+                "plant" => actions.push(Action::Plant { x: p(1)?, y: p(2)?, species: SPECIES.iter().position(|s| Some(s) == w.get(3)).ok_or_else(bad)? as u8 }),
+                "heat" => actions.push(Action::Heat { x: p(1)?, y: p(2)?, dz: n(3)? as i8, joules: n(4)? as i32, ticks: n(5)? as u16 }),
+                "put" => {
+                    let size: Vec<u8> = w.get(4).ok_or_else(bad)?.split('x').filter_map(|v| v.parse().ok()).collect();
+                    if size.len() != 3 { return Err(bad()) }
+                    let f = *w.get(5).ok_or_else(bad)?;
+                    let fill = if f == "air" { Fill::Air } else if let Some(k) = f.strip_prefix("solid:") { Fill::Solid(k.parse().map_err(|_| bad())?) } else if let Some(um) = f.strip_prefix("water:") { Fill::Water(um.parse().map_err(|_| bad())?) } else { return Err(bad()) };
+                    actions.push(Action::Put { x: p(1)?, y: p(2)?, dz: n(3)? as i8, size: [size[0], size[1], size[2]], fill, temp_c: n(6)? as i16 })
+                }
+                "wind" => actions.push(Action::Wind(n(1)? as i32, n(2)? as i32)),
+                "rot" => actions.push(Action::Rot(n(1)? as u64)),
+                "grow" => actions.push(Action::Grow(n(1)? as u32)),
+                "body" => actions.push(Action::Body { x: p(1)?, y: p(2)? }),
+                "walk" => actions.push(Action::Walk { x: p(1)?, y: p(2)?, run: w.get(3) == Some(&"run") }),
+                _ => return Err(bad()),
+            }
+        }
+        Ok(Scenario { scene: scene.ok_or("no scene line")?, actions })
+    }
+
+    /// Ticks the scenario steps in all (skips not counted).
+    pub fn ticks(&self) -> u64 { self.actions.iter().map(|a| match a { Action::Step(n) => *n as u64, Action::Heat { ticks, .. } => *ticks as u64, _ => 0 }).sum() }
+}
+
+// ---------------------------------------------------------------- generator
+
+/// Knobs for [`generate`]: how big and how long.
+#[derive(Clone, Copy, Debug)]
+pub struct Profile { pub max_side: u16, pub actions: (i64, i64), pub max_ticks: u64, pub valley_per_mille: u64,
+    /// Trees only 3+ cells from the edges: set while the edge-stem bug
+    /// (repros/2026-12-22-edge-stem-impossible-after-plant) is open, so it
+    /// doesn't hide everything else. The checks are unchanged.
+    pub interior_plants: bool }
+impl Profile {
+    /// Seconds per scenario on one core: for CI's few-minute soak.
+    pub const SHORT: Profile = Profile { max_side: 24, actions: (6, 20), max_ticks: 120, valley_per_mille: 0, interior_plants: false };
+    /// The default soak.
+    pub const SOAK: Profile = Profile { max_side: 32, actions: (10, 40), max_ticks: 600, valley_per_mille: 80, interior_plants: false };
+}
+
+fn pos(r: &mut Rng) -> Pos {
+    // 45 % on the edge or one in (corners when both are), the rest anywhere.
+    if r.chance(450) { Pos { hi: r.chance(500), off: r.range(0, 1) as u16 } } else { Pos { hi: r.chance(500), off: r.range(2, 40) as u16 } }
+}
+
+/// Cells along x and y (sizes round up to whole 8-cell bricks).
+pub fn side_cells(s: Scene) -> (u16, u16) {
+    let up = |n: u16| n.div_ceil(8) * 8;
+    match s { Scene::Ground { nx, ny, .. } => (up(nx), up(ny)), Scene::Campfire { n, .. } => (up(n), up(n)), Scene::Valley { metres, .. } => (up(metres * 10), up(metres * 10)) }
+}
+
+/// A random scenario from `seed`.
+pub fn generate(seed: u64, prof: Profile) -> Scenario {
+    let mut r = Rng::new(seed);
+    let sides: Vec<u16> = [8u16, 16, 24, 32, 48].into_iter().filter(|&s| s <= prof.max_side).collect();
+    let scene = if r.chance(prof.valley_per_mille) {
+        Scene::Valley { metres: r.pick(&[8u16, 12, 16]), seed: r.range(1, 1 << 20) as u32 }
+    } else if r.chance(150) && prof.max_side >= 16 {
+        Scene::Campfire { n: r.pick(&sides[1..]).max(16), nz: 16, seed: r.range(1, 1 << 20) as u32 }
+    } else {
+        Scene::Ground { nx: r.pick(&sides), ny: r.pick(&sides), nz: r.pick(&[8u16, 16, 16, 24]), seed: r.range(1, 1 << 20) as u32 }
+    };
+    let n = r.range(prof.actions.0, prof.actions.1);
+    let mut ticks = 0u64;
+    let mut actions = Vec::new();
+    let mut has_body = false;
+    for _ in 0..n {
+        let k = r.range(0, 99);
+        let a = match k {
+            0..=29 => {
+                // Step timings: single ticks, a second, a few seconds, rarely a minute.
+                let t = *[1u32, 1, 2, 3, 5, 20, 20, 60, 200, 1200].get(r.range(0, 9) as usize).unwrap();
+                if ticks + t as u64 > prof.max_ticks { Action::Step(1) } else { Action::Step(t) }
+            }
+            30..=41 if prof.interior_plants => {
+                // 3+ cells in from every edge of this box (an 8-cell side: 3 or 4).
+                let (sx, sy) = side_cells(scene);
+                let mut inner = |n: u16| Pos { hi: r.chance(500), off: r.range(3, (n as i64 / 2).max(3)) as u16 };
+                Action::Plant { x: inner(sx), y: inner(sy), species: r.range(0, 3) as u8 }
+            }
+            30..=41 => Action::Plant { x: pos(&mut r), y: pos(&mut r), species: r.range(0, 3) as u8 },
+            // The page's ignite tool holds 500 J a tick to a cell (bench: 400).
+            42..=53 => Action::Heat { x: pos(&mut r), y: pos(&mut r), dz: r.range(-1, 2) as i8, joules: r.pick(&[250, 400, 500, 500]), ticks: r.pick(&[1, 5, 20, 60, 200]) },
+            54..=61 => Action::Put {
+                x: pos(&mut r), y: pos(&mut r), dz: r.range(-2, 3) as i8,
+                size: [r.range(1, 4) as u8, r.range(1, 4) as u8, r.range(1, 3) as u8],
+                fill: match r.range(0, 5) {
+                    0 => Fill::Air,
+                    1 => Fill::Water(r.pick(&[1_000, 20_000, 100_000])),
+                    // Wood, grass, soil, stone and anything else on the table.
+                    _ => Fill::Solid(r.range(1, SUBSTANCES - 1) as u8),
+                },
+                temp_c: r.pick(&[-20, 0, 15, 15, 40, 300, 900]),
+            },
+            62..=65 => Action::Wind(r.range(-3_000, 3_000) as i32, r.range(-3_000, 3_000) as i32),
+            // Skips: an hour, a day, a week, a season (rot then growth, as
+            // the sandbox's button does), a year.
+            66..=73 => Action::Rot(r.pick(&[3_600, 86_400, 7 * 86_400, 91 * 86_400, 365 * 86_400])),
+            74..=81 => Action::Grow(r.pick(&[1, 7, 30, 91, 91, 365])),
+            82..=87 => { has_body = true; Action::Body { x: pos(&mut r), y: pos(&mut r) } }
+            88..=91 if has_body => Action::Walk { x: pos(&mut r), y: pos(&mut r), run: r.chance(300) },
+            _ => {
+                // A season skip exactly as the sandbox's button.
+                actions.push(Action::Rot(91 * 86_400));
+                Action::Grow(91)
+            }
+        };
+        if let Action::Step(t) = a { ticks += t as u64 }
+        actions.push(a);
+        // Every action is followed by a few ticks, so effects play out.
+        if r.chance(600) { let t = r.range(1, 5) as u32; ticks += t as u64; actions.push(Action::Step(t)) }
+    }
+    Scenario { scene, actions }
+}
+
+// ---------------------------------------------------------------- run + checks
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// Index of the action during or after which the check failed
+    /// (`usize::MAX`: at the start).
+    pub action: usize,
+    pub tick: u64,
+    /// Which invariant: energy_gap, mass_gap, impossible, temp_range,
+    /// solid_mass, nan_view, nan_living, nan_stats, thread_hash, panic.
+    pub kind: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Opts {
+    /// Check after every tick (else only after each action).
+    pub every_tick: bool,
+    /// Check the renderer's and the reports' floats (costlier).
+    pub floats: bool,
+    /// `fv_core::world::THREADS` for this run (0: all cores).
+    pub threads: usize,
+}
+impl Default for Opts { fn default() -> Opts { Opts { every_tick: true, floats: true, threads: 0 } } }
+
+/// What a passing run leaves: the hash after every action, ticks run.
+#[derive(Clone, Debug)]
+pub struct Outcome { pub hashes: Vec<u64>, pub ticks: u64 }
+
+fn finite3(v: &[f32; 3]) -> bool { v.iter().all(|x| x.is_finite()) }
+
+/// A word "NaN" or "inf" in Debug or JSON text: a float gone bad.
+pub fn bad_float_text(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    for pat in ["NaN", "inf"] {
+        let mut from = 0;
+        while let Some(i) = s[from..].find(pat) {
+            let i = from + i;
+            let before = i == 0 || !b[i - 1].is_ascii_alphanumeric() && b[i - 1] != b'_';
+            let j = i + pat.len();
+            let after = j >= b.len() || !b[j].is_ascii_alphanumeric() && b[j] != b'_';
+            if before && after { return Some(i) }
+            from = j;
+        }
+    }
+    None
+}
+
+/// Every invariant on the sandbox as it is now. None when all hold.
+pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
+    let sim = s.sim();
+    let eg = sim.energy_gap();
+    if eg != 0 { return Some(("energy_gap".into(), format!("energy_gap {eg} µJ"))) }
+    let mg = sim.mass_gap();
+    if mg != 0 { return Some(("mass_gap".into(), format!("mass_gap {mg} µg"))) }
+    if let Some(i) = sim.first_impossible() {
+        let d = format!("{i:?}");
+        return Some(("impossible".into(), d.chars().take(600).collect()));
+    }
+    let w = &sim.world;
+    let subs = &w.subs;
+    // Resident cells only, slot by slot as World::first_impossible walks them
+    // (a sparse pool's other matter is checked by first_impossible).
+    for (b, brick) in w.cells.chunks(fv_core::world::BRICK_CELLS).enumerate() {
+        let (ox, oy, oz) = w.brick_origin(b);
+        for (l, c) in brick.iter().enumerate() {
+            let solid: i64 = c.solid.iter().map(|m| m.0).sum();
+            let gas: i64 = c.gas.iter().map(|m| m.0).sum();
+            let (lx, ly, lz) = fv_core::world::World::local_xyz(l);
+            let at = [ox + lx, oy + ly, oz + lz];
+            let mut temps: Vec<(&str, Temperature)> = Vec::new();
+            if gas > 0 { temps.push(("gas", c.gas_temperature())) }
+            if c.substance != fv_core::substance::NONE && solid > 0 {
+                temps.push(("solid", c.solid_temperature(subs)));
+                temps.push(("surface", c.surface_temperature(subs)));
+            }
+            for (what, t) in temps {
+                if t.0 < bounds::T_MIN_MK || t.0 > bounds::T_MAX_MK {
+                    return Some(("temp_range".into(), format!("{what} {:.1} °C at {at:?}, substance {} ({}), {c:?}", t.celsius_f64(), c.substance, subs[c.substance as usize].name)));
+                }
+            }
+            if solid > bounds::SOLID_MAX_UG { return Some(("solid_mass".into(), format!("{solid} µg solid at {at:?}, {c:?}"))) }
+        }
+    }
+    // The plain view (`Viewer::view_sim`) is for dense boxes; the generated
+    // valley is drawn by fv-wasm's own valley view (a gap: see the design note).
+    let dense = w.cells.len() == w.nx * w.ny * w.nz;
+    if opts.floats && dense {
+        let v = fv_core::view::Viewer::new().view_sim(sim);
+        let bad_cell = v.cells.iter().position(|c| !finite3(&c.light) || !finite3(&c.glow));
+        if let Some(i) = bad_cell { return Some(("nan_view".into(), format!("view cell {i}: {:?} {:?}", v.cells[i].light, v.cells[i].glow))) }
+        if let Some(h) = v.haze.iter().find(|h| !(h.soot.is_finite() && h.mist.is_finite() && finite3(&h.light))) { return Some(("nan_view".into(), format!("haze at {:?}", h.at))) }
+        if let Some(b) = v.bodies.iter().find(|b| !finite3(&b.0)) { return Some(("nan_view".into(), format!("body at {:?}", b.0))) }
+        if v.tint.is_some_and(|t| !finite3(&t)) { return Some(("nan_view".into(), format!("tint {:?}", v.tint))) }
+    }
+    if opts.floats {
+        let living = format!("{:?}", s.living_now());
+        if let Some(i) = bad_float_text(&living) { return Some(("nan_living".into(), living[i.saturating_sub(300)..(i + 100).min(living.len())].to_string())) }
+        let stats = s.stats();
+        if let Some(i) = bad_float_text(&stats) { return Some(("nan_stats".into(), stats[i.saturating_sub(200)..(i + 50).min(stats.len())].to_string())) }
+    }
+    None
+}
+
+/// Build the scene.
+pub fn start(scene: Scene) -> Result<Sandbox, String> {
+    let e = |_| "scene refused".to_string();
+    match scene {
+        Scene::Ground { nx, ny, nz, seed } => Sandbox::new("ground", nx as u32, ny as u32, nz as u32, seed).map_err(e),
+        Scene::Campfire { n, nz, seed } => Sandbox::new("campfire", n as u32, n as u32, nz as u32, seed).map_err(e),
+        Scene::Valley { metres, seed } => Sandbox::generated(metres as u32, seed).map_err(e),
+    }
+}
+
+fn apply(s: &mut Sandbox, a: Action) {
+    let (nx, ny) = { let w = &s.sim().world; (w.nx, w.ny) };
+    let ground = |s: &Sandbox, x: i32, y: i32| s.ground(x, y).max(0);
+    match a {
+        Action::Step(_) => {}
+        Action::Plant { x, y, species } => { s.plant(x.at(nx), y.at(ny), 0, SPECIES[species as usize % 4]); }
+        Action::Heat { .. } => {}
+        Action::Put { x, y, dz, size, fill, temp_c } => {
+            let (x, y) = (x.at(nx), y.at(ny));
+            let z = ground(s, x, y) + dz as i32;
+            let (kind, sub, um) = match fill { Fill::Solid(k) => ("solid", k, 0), Fill::Water(um) => ("water", 0, um), Fill::Air => ("air", 0, 0) };
+            let _ = s.put_box(x, y, z, x + size[0] as i32 - 1, y + size[1] as i32 - 1, z + size[2] as i32 - 1, kind, sub, true, um, temp_c as f64);
+        }
+        Action::Wind(x, y) => s.set_wind(x, y),
+        Action::Rot(secs) => { s.advance_rot(secs as f64); }
+        Action::Grow(d) => { s.grow_days(d); }
+        Action::Body { x, y } => { let (x, y) = (x.at(nx), y.at(ny)); let z = ground(s, x, y) + 1; s.place_body(x, y, z, "person"); }
+        Action::Walk { x, y, run } => { s.walk_to(x.at(nx), y.at(ny), run); }
+    }
+}
+
+/// Play `sc` with every check on. A panic is caught and reported as one.
+pub fn run(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
+    fv_core::world::THREADS.store(opts.threads, core::sync::atomic::Ordering::Relaxed);
+    let tick = std::cell::Cell::new(0u64);
+    let action = std::cell::Cell::new(usize::MAX);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Outcome, Failure> {
+        let fail = |action: usize, tick: u64, (kind, detail): (String, String)| Failure { action, tick, kind, detail };
+        let mut s = start(sc.scene).map_err(|d| fail(usize::MAX, 0, ("scene".into(), d)))?;
+        if let Some(f) = check(&s, opts) { return Err(fail(usize::MAX, 0, f)) }
+        let mut hashes = Vec::with_capacity(sc.actions.len());
+        let mut ticks = 0;
+        for (i, &a) in sc.actions.iter().enumerate() {
+            action.set(i);
+            let held = if let Action::Heat { x, y, dz, joules, .. } = a {
+                let (nx, ny) = { let w = &s.sim().world; (w.nx, w.ny) };
+                let (x, y) = (x.at(nx), y.at(ny));
+                Some((x, y, s.ground(x, y).max(0) + dz as i32, joules))
+            } else { None };
+            let n = match a { Action::Step(n) => Some(n), Action::Heat { ticks, .. } => Some(ticks as u32), _ => None };
+            if let Some(n) = n {
+                for k in 0..n {
+                    if let Some((x, y, z, j)) = held { s.heat(x, y, z, j); }
+                    s.step(1);
+                    ticks += 1;
+                    tick.set(s.sim().world.tick);
+                    if opts.every_tick || k + 1 == n {
+                        if let Some(f) = check(&s, opts) { return Err(fail(i, s.sim().world.tick, f)) }
+                    }
+                }
+            } else {
+                apply(&mut s, a);
+                if let Some(f) = check(&s, opts) { return Err(fail(i, s.sim().world.tick, f)) }
+            }
+            hashes.push(s.sim().hash());
+        }
+        Ok(Outcome { hashes, ticks })
+    }));
+    match r {
+        Ok(r) => r,
+        Err(p) => {
+            let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            Err(Failure { action: action.get(), tick: tick.get(), kind: "panic".into(), detail: msg })
+        }
+    }
+}
+
+/// [`run`] on one thread and on all, and the hashes compared after every
+/// action. Natively only (the browser build compares against these).
+pub fn run_both(sc: &Scenario, opts: &Opts) -> Result<Outcome, Failure> {
+    let one = run(sc, &Opts { threads: 1, ..*opts })?;
+    if !cfg!(feature = "parallel") { return Ok(one) }
+    let all = run(sc, &Opts { threads: 0, ..*opts })?;
+    if let Some(i) = one.hashes.iter().zip(&all.hashes).position(|(a, b)| a != b) {
+        return Err(Failure { action: i, tick: 0, kind: "thread_hash".into(), detail: format!("1 thread {:016x}, all {:016x}", one.hashes[i], all.hashes[i]) });
+    }
+    Ok(all)
+}
+
+// ---------------------------------------------------------------- shrinker
+
+/// Does `sc` still fail the same way?
+fn same(sc: &Scenario, kind: &str, opts: &Opts) -> Option<Failure> {
+    let r = if kind == "thread_hash" { run_both(sc, opts) } else { run(sc, opts) };
+    match r { Err(f) if f.kind == kind => Some(f), _ => None }
+}
+
+/// Smaller versions of one action, smallest first.
+fn smaller(a: Action) -> Vec<Action> {
+    match a {
+        Action::Step(n) if n > 1 => vec![Action::Step(1), Action::Step(n / 2), Action::Step(n - 1)],
+        Action::Grow(d) if d > 1 => [1, 7, 30, 91].into_iter().filter(|&v| v < d).map(Action::Grow).collect(),
+        Action::Rot(s) if s > 3_600 => [3_600, 86_400, 7 * 86_400, 91 * 86_400].into_iter().filter(|&v| v < s).map(Action::Rot).collect(),
+        Action::Heat { x, y, dz, joules, ticks } if ticks > 1 => vec![Action::Heat { x, y, dz, joules, ticks: 1 }, Action::Heat { x, y, dz, joules, ticks: ticks / 2 }],
+        Action::Put { x, y, dz, size, fill, temp_c } if size != [1, 1, 1] => vec![Action::Put { x, y, dz, size: [1, 1, 1], fill, temp_c }],
+        Action::Walk { x, y, run: true } => vec![Action::Walk { x, y, run: false }],
+        _ => vec![],
+    }
+}
+
+fn smaller_scenes(s: Scene) -> Vec<Scene> {
+    let mut v = Vec::new();
+    match s {
+        Scene::Ground { nx, ny, nz, seed } => {
+            if nx > 8 { v.push(Scene::Ground { nx: 8.max(nx / 2), ny, nz, seed }); v.push(Scene::Ground { nx: nx - 8, ny, nz, seed }) }
+            if ny > 8 { v.push(Scene::Ground { nx, ny: 8.max(ny / 2), nz, seed }); v.push(Scene::Ground { nx, ny: ny - 8, nz, seed }) }
+            if nz > 8 { v.push(Scene::Ground { nx, ny, nz: nz - 8, seed }) }
+            if seed != 1 { v.push(Scene::Ground { nx, ny, nz, seed: 1 }) }
+        }
+        Scene::Campfire { n, nz, seed } => {
+            v.push(Scene::Ground { nx: n, ny: n, nz, seed });
+            if n > 16 { v.push(Scene::Campfire { n: n - 8, nz, seed }) }
+        }
+        Scene::Valley { metres, seed } => {
+            let n = (metres * 10).min(64);
+            v.push(Scene::Ground { nx: n, ny: n, nz: 32, seed });
+            if metres > 8 { v.push(Scene::Valley { metres: metres - 4, seed }) }
+        }
+    }
+    v
+}
+
+/// Cut `sc` (which fails as `f`) down: drop actions (delta debugging over
+/// the list, Zeller & Hildebrandt 2002), then shrink each action, then the
+/// box, until nothing smaller still fails the same way. Stops early after
+/// `budget` runs.
+pub fn shrink(sc: &Scenario, f: &Failure, opts: &Opts, budget: usize) -> (Scenario, Failure) {
+    let kind = f.kind.clone();
+    let mut best = sc.clone();
+    let mut fail = f.clone();
+    let mut runs = 0usize;
+    let tryit = |cand: Scenario, best: &mut Scenario, fail: &mut Failure, runs: &mut usize| -> bool {
+        if *runs >= budget { return false }
+        *runs += 1;
+        if let Some(g) = same(&cand, &kind, opts) { *best = cand; *fail = g; true } else { false }
+    };
+    // 1. Nothing after the failing action matters.
+    if fail.action != usize::MAX && fail.action + 1 < best.actions.len() {
+        let mut c = best.clone();
+        c.actions.truncate(fail.action + 1);
+        tryit(c, &mut best, &mut fail, &mut runs);
+    }
+    loop {
+        let before = best.clone();
+        // 2. ddmin over the action list.
+        let mut chunk = best.actions.len().div_ceil(2).max(1);
+        loop {
+            let mut i = 0;
+            while i < best.actions.len() {
+                let mut c = best.clone();
+                let end = (i + chunk).min(c.actions.len());
+                c.actions.drain(i..end);
+                if !tryit(c, &mut best, &mut fail, &mut runs) { i += chunk }
+            }
+            if chunk == 1 { break }
+            chunk = chunk.div_ceil(2);
+        }
+        // 3. Each action smaller.
+        for i in 0..best.actions.len() {
+            if i >= best.actions.len() { break }
+            for a in smaller(best.actions[i]) {
+                let mut c = best.clone();
+                c.actions[i] = a;
+                if tryit(c, &mut best, &mut fail, &mut runs) { break }
+            }
+        }
+        // 4. A smaller, plainer box.
+        for s in smaller_scenes(best.scene) {
+            let c = Scenario { scene: s, actions: best.actions.clone() };
+            if tryit(c, &mut best, &mut fail, &mut runs) { break }
+        }
+        // 5. Fewer ticks at the end.
+        if fail.action != usize::MAX && fail.action + 1 < best.actions.len() {
+            let mut c = best.clone();
+            c.actions.truncate(fail.action + 1);
+            tryit(c, &mut best, &mut fail, &mut runs);
+        }
+        if best == before || runs >= budget { break }
+    }
+    (best, fail)
+}
+
+/// A native test that plays `sc` and fails while the bug is there.
+pub fn test_source(name: &str, sc: &Scenario, f: &Failure, commit: &str) -> String {
+    format!(
+        "/// WO31 repro: {kind} ({detail_short}). Found at fractured-valley {commit}.\n/// Fails until the bug is fixed; never loosen or skip it.\n#[test]\nfn {name}() {{\n    let sc = fv_soak::Scenario::parse(r#\"\n{text}\"#).unwrap();\n    if let Err(f) = fv_soak::run(&sc, &fv_soak::Opts::default()) {{ panic!(\"{{f:?}}\") }}\n}}\n",
+        kind = f.kind,
+        detail_short = f.detail.chars().take(100).collect::<String>().replace('\n', " "),
+        text = sc.to_text(),
+    )
+}

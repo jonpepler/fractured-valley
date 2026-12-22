@@ -18,7 +18,8 @@ on:
     - cron: '41 4 1 * *'
   push:
     branches: [main]
-    paths: ['spikes/rust-core/**', '.github/workflows/rust-core.yml']
+    # fv-soak (WO31's soak tester) has its own workflow, soak.yml.
+    paths: ['spikes/rust-core/**', '!spikes/rust-core/fv-soak/**', '.github/workflows/rust-core.yml']
 
 env:
   CARGO_TERM_COLOR: always
