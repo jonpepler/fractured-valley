@@ -1358,7 +1358,8 @@ impl Rot {
         } else { Stage::Active };
         let g = spoil::guild(p.kind);
         let load = if p.load <= 0 { 0 } else { ((p.load - g.start).max(0) as i64 * 255 / (g.max - g.start).max(1) as i64).min(255) as u8 };
-        Some(RotState { stage, remaining_ug: remaining, left_permille: left_pm, decomposer_load: load, spoiled: p.load >= g.spoiled })
+        let fur = if p.kind == Kind::Flesh { spoil::fur(left_pm) } else { 0 };
+        Some(RotState { stage, remaining_ug: remaining, left_permille: left_pm, decomposer_load: load, spoiled: p.load >= g.spoiled, fur })
     }
 
     /// A carcass or food the caller has placed (and booked) at `at` starts
@@ -1463,6 +1464,12 @@ pub struct RotState {
     pub decomposer_load: u8,
     /// Past the spoilage threshold (off-odours, slime, visible mould).
     pub spoiled: bool,
+    /// A carcass's outside still covered in hide and hair, 0 … 255: whole
+    /// while fresh and bloated, slipping off in patches through active
+    /// decay, tufts on the remains after. 0 for anything but flesh. (Hide
+    /// that dried early keeps its hair: a renderer can read that from the
+    /// cell's water.)
+    pub fur: u8,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]

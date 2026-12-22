@@ -148,6 +148,20 @@ pub fn share_before(g: Guild, load: i32, target: i32, t: Temperature, fw: i64, d
     (need * ONE as i128 / d) as i64
 }
 
+/// How much of a carcass's outside still shows hide and hair, 0 … 255, by
+/// the soft tissue left (per mille). Skin slippage and hair loss start in
+/// early decomposition, before or with bloat, and run through active decay
+/// (Megyesi et al. 2005's scoring), leaving patches of hide and tufts of
+/// hair on the remains. Simplified here: whole until a fifth is gone.
+pub fn fur(left_permille: i64) -> u8 {
+    const WHOLE: i64 = 800; // still whole above this
+    const BARE: i64 = 300; // patches only below this
+    const TUFTS: i64 = 40;
+    if left_permille >= WHOLE { return 255 }
+    if left_permille <= BARE { return TUFTS as u8 }
+    (TUFTS + (255 - TUFTS) * (left_permille - BARE) / (WHOLE - BARE)) as u8
+}
+
 /// A carcass's (or store's) stage from its count and the share left.
 pub fn stage(g: Guild, load: i32, left_permille: i64) -> Stage {
     if load < g.spoiled { return Stage::Fresh }

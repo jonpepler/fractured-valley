@@ -176,6 +176,9 @@ fn pond() -> Scene {
 /// then the dried hide goes a lighter tan-ochre (mummified skin), which
 /// keeps it apart from the near-black purge stain around it.
 const FLESH_RAMP: &[(f32, [u8; 3])] = &[(0.0, [170, 50, 46]), (0.25, [146, 72, 46]), (0.5, [100, 62, 42]), (0.75, [118, 84, 54]), (1.0, [138, 106, 72])];
+/// Hide and hair (a roe-deer-like grey-brown coat), going duller and
+/// darker as it mats with fluids.
+const FUR_RAMP: &[(f32, [u8; 3])] = &[(0.0, [152, 118, 80]), (0.6, [120, 92, 64]), (1.0, [92, 72, 54])];
 /// Bone (the mineral left as the organic matter goes).
 const BONE: [u8; 3] = [230, 220, 194];
 const BONE_RIM: [u8; 3] = [186, 172, 142];
@@ -373,11 +376,19 @@ impl Ctx<'_> {
             let nb = noise3(p, 2.4, 2) * 0.9 + speck * 0.1;
             let thr = -0.05 + 0.6 * b;
             if nb < thr { return Look::Paint(rgb(if nb > thr - 0.05 { BONE_RIM } else { BONE })) }
-            let lost = 1.0 - self.rot.rot_state(at).map_or(1000, |s| s.left_permille) as f32 / 1000.0;
+            let state = self.rot.rot_state(at);
+            let lost = 1.0 - state.map_or(1000, |s| s.left_permille) as f32 / 1000.0;
+            let mc = c.water.0 as f32 / solid;
+            // Hide and hair over the outside: whole while fresh, slipping
+            // off in patches as it rots; hide that dried early keeps it.
+            let fur = (state.map_or(0, |s| s.fur) as f32 / 255.0).max(((2.3 - mc) / 2.0).clamp(0.0, 1.0) * 0.7 * (1.0 - lost));
+            if noise3(p, 1.6, 7) * 0.85 + speck * 0.15 < fur * 1.15 - 0.08 {
+                let hair = 0.86 + 0.22 * noise3(p, 14.0, 8) + 0.1 * speck;
+                return Look::Paint(rgb(ramp(FUR_RAMP, (1.0 - fur).clamp(0.0, 1.0))).map(|v| v * hair));
+            }
             // Flesh that has dried in the air goes leathery whatever it has
             // lost (dried meat: dark red-brown, then tan hide), by how far its
             // moisture has fallen from fresh (2.3 g/g dry) toward 0.3.
-            let mc = c.water.0 as f32 / solid;
             let dried = ((2.3 - mc) / 2.0).clamp(0.0, 1.0);
             let base = rgb(ramp(FLESH_RAMP, (lost / 0.6).max(0.5 * dried + 0.5 * dried * dried)));
             let mottle = 0.82 + 0.3 * noise3(p, 6.0, 3) + 0.08 * speck;
