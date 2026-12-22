@@ -665,7 +665,7 @@ fn main() {
                     let d0 = base + ((r * sw + q as u32 * cw) * 4) as usize;
                     sheet[d0..d0 + (cw * 4) as usize].copy_from_slice(&px[s0..s0 + (cw * 4) as usize]);
                 }
-                let tag = format!("{} {}", &"ABCD"[looks_idx(look)..looks_idx(look) + 1], label);
+                let tag = format!("{} {}", LOOKS[looks_idx(look)].1.split_whitespace().next().unwrap_or(""), label);
                 let rows_img = &mut sheet[base..base + (sw * ch * 4) as usize];
                 text(rows_img, sw, q as u32 * cw + 4, 4, &tag, 1, [0xff, 0xff, 0xff]);
                 if q + 1 == looks.len() { sheet_rows += 1 }
