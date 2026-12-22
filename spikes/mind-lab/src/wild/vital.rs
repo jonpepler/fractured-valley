@@ -392,7 +392,7 @@ impl World {
             if !home {
                 // (Not everyone near sees or links a case: `NOTICE_PM` per mille of those within
                 // `NOTICE_M` do.)
-                if dist((self.bodies[j].x - sx) as i64, (self.bodies[j].y - sy) as i64) > NOTICE_M * 1000 { continue; }
+                if dist((self.bodies[j].x - sx) as i64, (self.bodies[j].y - sy) as i64) > NOTICE_M { continue; }
                 if roll(seed, u, t * 1024 + j as u64, 0xd25f1, 1000) as i64 >= NOTICE_PM { continue; }
             }
             let x = &mut self.d24.ill;
@@ -459,7 +459,7 @@ impl World {
             let load = self.loads().person(self, s);
             for j in 0..n {
                 if j == s || !self.bodies[j].alive { continue; }
-                if dist((self.bodies[j].x - sx) as i64, (self.bodies[j].y - sy) as i64) > NEAR_M * 1000 { continue; }
+                if dist((self.bodies[j].x - sx) as i64, (self.bodies[j].y - sy) as i64) > NEAR_M { continue; }
                 self.ill_roll(j, CONTACT, load, 1000, 8 + s as u64 * 16);
             }
         }
@@ -510,7 +510,10 @@ pub const ACC_STRIKE: usize = 2;
 pub const ACC_FIRE: usize = 3;
 pub const ACC_WATER: usize = 4;
 pub const ACC_CHILD: usize = 5;
+/// Distances here are in metres, as the world's positions are: away from home beyond `FAR_M`; a
+/// small child by a burning hearth within `HEARTH_NEAR_M`.
 pub const FAR_M: i64 = 1_000;
+pub const HEARTH_NEAR_M: i64 = 3;
 /// Hazard per hour of each kind, per billion (labelled stand-in, fitted on 8 seeds × 2 years to
 /// the forager accident share by age: 8.1 % of deaths under 15, 12.9 % at 15–59, 10.3 % after;
 /// Gurven and Kaplan 2007, Table 5; Hiwi rates per 1,000 a year: infants 13–37, children 2–7,
@@ -542,7 +545,7 @@ impl World {
             let b = &self.bodies[i];
             if !b.alive || self.carried(i) { continue; }
             let home = &self.places[self.huts[(b.village as usize).min(self.huts.len() - 1)].0];
-            let far = b.wanderer || dist((b.x - home.x) as i64, (b.y - home.y) as i64) > FAR_M * 1000;
+            let far = b.wanderer || dist((b.x - home.x) as i64, (b.y - home.y) as i64) > FAR_M;
             let at = |h: &super::sense::Handle, w: &World| w.resolve(*h).and_then(|t| match t { super::world::Target::Place(p) => Some(w.places[p].what), _ => None });
             let kind = match &b.act {
                 Act::Walk { .. } | Act::WalkTo(_) => Some(if far { ACC_FAR } else { ACC_NEAR }),
@@ -556,7 +559,7 @@ impl World {
             // A child of 3–5 (younger ones are carried) awake and out of its carer's arms, by a
             // burning hearth (within 3 m).
             let a = self.age(i);
-            if a < 6 * 365 && !b.asleep && hearths.iter().any(|&(x, y)| dist((b.x - x) as i64, (b.y - y) as i64) <= 3_000) { ppb += ACC_PPB_H[ACC_CHILD]; self.d24.accid.ticks[ACC_CHILD] += 1; }
+            if a < 6 * 365 && !b.asleep && hearths.iter().any(|&(x, y)| dist((b.x - x) as i64, (b.y - y) as i64) <= HEARTH_NEAR_M) { ppb += ACC_PPB_H[ACC_CHILD]; self.d24.accid.ticks[ACC_CHILD] += 1; }
             if let Some(k) = kind { self.d24.accid.ticks[k] += 1; }
             self.d24.accid.risk_ppb[i] += ppb * acc_age_factor(a) / 1000 * super::world::TICK as i64 / 3600;
         }
