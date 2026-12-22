@@ -159,6 +159,13 @@ fn odd_figures_are_skipped_not_fatal() {
             }
         }
     }
+    // Odd things held by an ordinary person.
+    for size in [f32::INFINITY, f32::NAN, -1.0, 1e30, 1e-10] {
+        for shape in [fv_draw::HeldShape::Lump, fv_draw::HeldShape::Stick, fv_draw::HeldShape::Body] {
+            let held = fv_draw::Held { size, colour: [200, 0, 0], shape };
+            figures.push(Figure { plan: Plan::Biped, size: 17.0, at: [8.0, 8.0, 4.0], held: [Some(held), Some(held)], ..Figure::default() });
+        }
+    }
     r.set_living(Living { figures, ..Living::default() });
     r.render(&view, &Camera { centre: [12, 12, 4], scale: 1 });
 }

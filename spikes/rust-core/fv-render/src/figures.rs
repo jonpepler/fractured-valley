@@ -245,6 +245,9 @@ impl Figures {
 
 /// Joints this far out (cells) aren't drawn: well inside i32 for the cell
 /// arithmetic below.
+/// The longest thing a figure holds, in its own heights.
+const HELD_MAX: f32 = 3.0;
+
 const FAR: f32 = 1.0e8;
 
 /// The light around a figure (W/m² per band): the mean light of the
@@ -516,6 +519,8 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 let Some(held) = held else { continue };
                 let len = held.size * k;
                 if !(len.is_finite() && len > 0.0) { continue }
+                // Nothing carried is longer than a few people are tall.
+                let len = len.min(HELD_MAX * size);
                 let c = tone(held.colour);
                 let (e, hp) = (joints[elbow], joints[hand]);
                 let arm = unit([hp[0] - e[0], hp[1] - e[1], hp[2] - e[2]]);
