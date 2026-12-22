@@ -8,8 +8,9 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_namespace = Date, js_name = now)]
-    fn date_now() -> f64;
+    /// A clock that never steps back (for the frame in flight).
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn perf_now() -> f64;
 }
 
 fn err(e: impl std::fmt::Display) -> JsError { JsError::new(&e.to_string()) }
@@ -155,7 +156,7 @@ impl Screen {
         use std::sync::atomic::Ordering::Relaxed;
         let _ = self.device.poll(wgpu::PollType::Poll);
         // A frame whose "done" never comes (a lost context) waits a second.
-        if self.in_flight.load(Relaxed) && date_now() - self.submitted_at < 1000.0 { return Ok(false) }
+        if self.in_flight.load(Relaxed) && perf_now() - self.submitted_at < 1000.0 { return Ok(false) }
         let Some(next) = self.next.as_ref() else { return Ok(false) };
         // A world's first view comes before any tick: no light has been
         // worked out yet, and the eye (fv-render's exposure) would adapt
@@ -202,7 +203,7 @@ impl Screen {
         }
         self.renderer.draw(&v, &Camera { centre, scale }, &target);
         self.in_flight.store(true, Relaxed);
-        self.submitted_at = date_now();
+        self.submitted_at = perf_now();
         let done = self.in_flight.clone();
         self.queue.on_submitted_work_done(move || done.store(false, Relaxed));
         self.queue.present(frame);

@@ -144,3 +144,37 @@ fn pick_finds_a_block() {
     // Its +x side, lower right.
     assert_eq!(pick(&v, native, centre, [a[0] + 14, a[1] + 14]), Some(([43, 42, 10], 2)));
 }
+
+/// Bad bytes are refused, without reserving room for what they claim.
+#[test]
+fn a_bad_view_is_refused_cheaply() {
+    let head = |nx: u32, ny: u32, nz: u32| {
+        let mut b = b"FVV2".to_vec();
+        for d in [nx, ny, nz] { b.extend_from_slice(&d.to_le_bytes()) }
+        b.extend_from_slice(&7u64.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b
+    };
+    // Too big, or overflowing.
+    assert!(decode(&head(1 << 12, 1 << 12, 1 << 12)).is_err());
+    assert!(decode(&head(u32::MAX, u32::MAX, 2)).is_err());
+    // 2^20 cells, one run of all of them, nothing seen: fine, and one more
+    // run past the end refused.
+    let (n, mut b) = (1u32 << 20, head(128, 128, 64));
+    b.extend_from_slice(&1u32.to_le_bytes());
+    b.extend_from_slice(&[0, 0, 0x80, 0x80, 0x40]);
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(decode(&b).map(|v| v.cells.len()), Ok(n as usize));
+    let mut over = head(4, 4, 4);
+    over.extend_from_slice(&2u32.to_le_bytes());
+    over.extend_from_slice(&[0, 0, 60, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+    assert!(decode(&over).is_err());
+    // A seen cell's gap far past the end.
+    let mut far = head(4, 4, 4);
+    far.extend_from_slice(&1u32.to_le_bytes());
+    far.extend_from_slice(&[0, 0, 64]);
+    far.extend_from_slice(&1u32.to_le_bytes());
+    far.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0x0f]);
+    assert!(decode(&far).is_err());
+}

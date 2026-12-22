@@ -66,25 +66,26 @@ fn body(r: &mut Reader, parts: bool) -> Result<View, String> {
     if r.take(4)? != MAGIC { return Err("not a sandbox view".into()) }
     let (nx, ny, nz) = (r.u32()? as usize, r.u32()? as usize, r.u32()? as usize);
     let empty = nx == 0 || ny == 0 || nz == 0;
-    if (empty && !parts) || nx * ny * nz > 1 << 26 { return Err("bad view size".into()) }
+    let n = nx.checked_mul(ny).and_then(|a| a.checked_mul(nz)).ok_or("bad view size")?;
+    if (empty && !parts) || n > 1 << 24 { return Err("bad view size".into()) }
     let tick = r.u64()?;
     let nc = r.u32()? as usize;
     let mut colours = Vec::with_capacity(nc);
     for _ in 0..nc { let c = r.take(3)?; colours.push([c[0], c[1], c[2]]) }
-    let n = nx * ny * nz;
-    let mut cells: Vec<ViewCell> = Vec::with_capacity(n);
+    // Room for what the bytes left could really hold (a run is 3 or more).
+    let mut cells: Vec<ViewCell> = Vec::with_capacity(n.min(r.b.len().saturating_sub(r.at) * 64));
     for _ in 0..r.u32()? {
         let h = r.take(2)?;
         let (kind, substance) = (h[0], h[1]);
         let len = r.leb()? as usize;
-        if cells.len() + len > n { return Err("view runs too long".into()) }
+        if len > n - cells.len() { return Err("view runs too long".into()) }
         cells.resize(cells.len() + len, ViewCell { kind, substance, ..ViewCell::default() });
     }
     if cells.len() != n { return Err("view runs too short".into()) }
     let mut last: i64 = -1;
     for _ in 0..r.u32()? {
         let i = last + 1 + r.leb()? as i64;
-        if i as usize >= n { return Err("seen cell out of range".into()) }
+        if i >= n as i64 { return Err("seen cell out of range".into()) }
         last = i;
         let i = i as usize;
         let h = r.take(2)?;

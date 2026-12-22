@@ -95,6 +95,8 @@ let drawWanted = false
  * take seconds). When frames are slow, the next draw waits as long again,
  * so at least half the time is free for input. */
 let frameCost = 0, drawnAt = 0, drewLast = false
+// Back from a hidden tab: the gap isn't a frame's cost.
+document.addEventListener('visibilitychange', () => { drewLast = false })
 api.requestDraw = () => { drawWanted = true }
 /** Draw only when asked from now on (or again every frame): a test can
  * stop the drawing, ask for one frame and wait for it to be drawn
@@ -109,7 +111,9 @@ const screenNow = () => [Math.round(centre[0]), Math.round(centre[1]), Math.roun
 function frame() {
   requestAnimationFrame(frame)
   const now = performance.now()
-  if (drewLast) { frameCost = frameCost === 0 ? now - drawnAt : frameCost * 0.7 + (now - drawnAt) * 0.3; drewLast = false }
+  // A frame's cost, capped at a second (a hidden tab or a one-off stall
+  // isn't what frames cost).
+  if (drewLast) { const c = Math.min(now - drawnAt, 1000); frameCost = frameCost === 0 ? c : frameCost * 0.7 + c * 0.3; drewLast = false }
   if (!screen || !size) return
   if (Math.abs(centre[0] - focusSent[0]) >= 8 || Math.abs(centre[1] - focusSent[1]) >= 8 || Number.isNaN(focusSent[0])) {
     focusSent = [centre[0], centre[1]]
@@ -124,7 +128,7 @@ function frame() {
   // `&frames=manual`: draw only when asked (recordings on a slow GPU).
   if (manualFrames && !drawWanted) return
   // Slow frames (over 50 ms): leave as long again free before the next.
-  if (frameCost > 50 && now - drawnAt < 2 * frameCost) return
+  if (frameCost > 50 && now - drawnAt < Math.min(2 * frameCost, 1000)) return
   const t0 = performance.now()
   const t = paused ? 1 : Math.min(1, (t0 - lastViewAt) / tickPeriod)
   let drew = false
