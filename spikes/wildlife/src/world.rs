@@ -33,10 +33,11 @@ pub const PEAK_G_M2: [[i64; NT]; 5] = [
 pub const GROW_PM: [i64; NT] = [60, 35, 40, 3, 0];
 /// Cover (per mille): how hidden an animal is.
 pub const COVER: [i32; 5] = [0, 150, 100, 700, 900];
-/// Vole and insect field capacity (mg per tile) [U]: field voles about 1200/km² at peak, 7.5 g dry
-/// each; leaf-eating insects about 0.3 g/m² dry in wood in early summer.
-pub const VOLE_K: [i64; 5] = [0, 600, 500, 400, 50];
-pub const INSECT_K: [i64; 5] = [0, 2_000, 1_500, 12_000, 20_000];
+/// Vole field capacity (mg dry per tile; `rulings-sources.md` R1): rough grass 200 voles/ha at
+/// 7.5 g dry each = 9,600 mg [V Kielder-range]; meadow and scrub [U]; wood stands in for wood mice
+/// [U]. Caterpillar peak per tile [U derivation, about 2 g dry/m² in broadleaf wood].
+pub const VOLE_K: [i64; 5] = [0, 1_900, 9_600, 2_900, 1_500];
+pub const INSECT_K: [i64; 5] = [0, 3_000, 2_000, 60_000, 120_000];
 
 /// Growing-season factor by month (per mille), January first [U: a temperate lowland year].
 pub const SEASON: [i64; 12] = [0, 0, 100, 500, 1000, 1000, 900, 700, 400, 100, 0, 0];
@@ -128,7 +129,7 @@ impl Valley {
                 }
                 t.reserve = PEAK_G_M2[hi].iter().sum::<i64>() * TILE_M2 * MG;
                 t.voles = VOLE_K[hi] / 4;
-                t.insects = INSECT_K[hi] / 20;
+                t.insects = INSECT_K[hi] / 200;
                 tiles.push(t);
             }
         }
@@ -198,41 +199,53 @@ impl Valley {
                 if edible * 4 < cap_all { let l = t.reserve * 5 / 1000; t.reserve -= l; t.litter.0[Sub::Plant as usize] += l; }
                 else if t.reserve < cap_all { let g = ((cap_all - t.reserve) * 5 / 1000).min(air); t.reserve += g; air -= g; sun += g * Sub::Plant.energy(); }
             }
-            // Voles eat grass and seed; insects eat browse. Ecological efficiency 10 % [U]; the
-            // rest of what they eat is respired. A floor stands in for refuges: growth is computed
-            // from the field plus 1 % of its capacity.
+            // **Voles (ruling R1; `rulings-sources.md` R1).** Field voles: births 17 per mille a day
+            // March to October and 3 in winter, scaled down as the field nears its capacity;
+            // deaths 10 per mille a day in season, 8 in winter (Kielder, Lambin et al. 2025 [V]:
+            // fastest monthly λ 1.24, winter survival 0.75–0.78 a month). Upkeep: they eat 600 per
+            // mille of their own dry mass a day of grass and seed, respired (from field metabolic
+            // rate [U]); new vole mass costs ten times its mass in food (production efficiency about
+            // 2 % of all intake [S]). Short of food, the shortfall's share dies.
             let vk = VOLE_K[hi];
             if vk > 0 {
-                let r = if s > 0 { 20 } else { 0 };
-                let grow = r * (t.voles + vk / 100) / 1000 * (vk - t.voles).max(0) / vk;
-                let need = grow * 10;
+                let breeding = (59..305).contains(&doy);
+                let b_pm = if breeding { 17 } else { 3 };
+                let born = (t.voles + vk / 200) * b_pm / 1000 * (vk - t.voles).max(0) / vk;
+                let upkeep = t.voles * 600 / 1000;
+                let need = upkeep + born * 10;
                 let have = t.veg[0] + t.veg[4];
-                let grow = if need > have { have / 10 } else { grow };
-                let mut eat = grow * 10;
-                for k in [0usize, 4] { let e = eat.min(t.veg[k]); t.veg[k] -= e; eat -= e; }
-                let eaten = grow * 10 - eat;
-                let made = eaten / 10;
+                let got = need.min(have);
+                let mut left = got;
+                for k in [0usize, 4] { let e = left.min(t.veg[k]); t.veg[k] -= e; left -= e; }
+                // What was eaten pays upkeep first, then births.
+                let made = if got >= need { born } else { (got - upkeep.min(got)) / 10 };
                 t.voles += made;
-                air += eaten - made;
-                heat += eaten * Sub::Plant.energy() - made * Sub::Lean.energy();
-                // Deaths: 3 per mille a day (more in winter) to litter.
-                let d = t.voles * if s == 0 { 6 } else { 3 } / 1000;
+                air += got - made;
+                heat += got * Sub::Plant.energy() - made * Sub::Lean.energy();
+                let starve = if got < upkeep && upkeep > 0 { t.voles * (upkeep - got) / upkeep / 10 } else { 0 };
+                let d = (t.voles * if breeding { 10 } else { 8 } / 1000 + starve).min(t.voles);
                 t.voles -= d; t.litter.0[Sub::Lean as usize] += d;
             }
-            let ik = INSECT_K[hi] * s / 1000;
+            // **Caterpillars (R1).** Leaf-eating larvae tied to leaf-out: they grow 150 per mille a
+            // day from day 110 to the peak near day 148 (Burgess et al. 2018 [V]: peak 27.6 days
+            // after oak first leaf; Macphie et al. [V]: peak about 25 days wide), eating ten times
+            // their gain in browse, then pupate and fall to the soil at 60 per mille a day; a small
+            // overwintering stock (eggs) is kept. Peak capacity per tile from a [U] derivation
+            // (about 2 g dry/m² in wood).
             if INSECT_K[hi] > 0 {
-                if ik > 0 {
-                    let grow = 80 * (t.insects + ik / 100) / 1000 * (ik - t.insects).max(0) / ik;
-                    let want = grow * 10;
-                    let e = want.min(t.veg[1]);
+                let ik = INSECT_K[hi];
+                let floor = ik / 100;
+                if (110..148).contains(&doy) {
+                    let grow = 150 * (t.insects + floor) / 1000 * (ik - t.insects).max(0) / ik;
+                    let e = (grow * 10).min(t.veg[1]);
                     t.veg[1] -= e;
                     let made = e / 10;
                     t.insects += made; air += e - made;
                     heat += e * Sub::Plant.energy() - made * Sub::Lean.energy();
+                } else if t.insects > floor {
+                    let d = ((t.insects - floor) * 60 / 1000).max(1).min(t.insects - floor);
+                    t.insects -= d; t.litter.0[Sub::Lean as usize] += d;
                 }
-                // Out of season the field dies back to overwintering eggs (2 % a day).
-                let d = t.insects * if ik == 0 { 20 } else { 5 } / 1000;
-                t.insects -= d; t.litter.0[Sub::Lean as usize] += d;
             }
             // Decay of dung and litter to the air (WO22 stand-in): 0.5 % a day of each substance.
             for bag in [&mut t.dung, &mut t.litter] {
