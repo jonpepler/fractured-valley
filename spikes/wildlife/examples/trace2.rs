@@ -21,7 +21,8 @@ fn main() {
     s.close_books();
     let mut b = MindBrain::new();
     b.adopt(&s);
-    let id = s.animals.iter().find(|a| a.sp == watch).unwrap().id;
+    let pick: u32 = std::env::args().nth(4).and_then(|s| s.parse().ok()).unwrap_or(u32::MAX);
+    let id = if pick != u32::MAX { pick } else { s.animals.iter().find(|a| a.sp == watch).unwrap().id };
     for t in 0..n {
         if t % every == 0 {
             if let Some(i) = s.index_of(id) {
@@ -30,7 +31,7 @@ fn main() {
                 let t_ = s.valley.tile_at(a.x, a.y);
                 println!("t{t} at ({},{}) {:?} gut {} fat {} lean {} intent {:?} | why: {} | veg {:?} | seen {:?}", a.x / 800, a.y / 800, t_.hab, a.gut.total(), a.fat, a.lean, a.intent, w.mind.last.why, t_.veg, w.mind.last.percepts.iter().map(|p| (p.kind, p.x, p.y)).collect::<Vec<_>>());
                 println!("   scores {:?} hunger-ish cond {}", w.mind.last.scores.iter().take(6).map(|(n, a, b)| (w.mind.name(*n), *a, *b)).collect::<Vec<_>>(), a.condition());
-            } else { println!("t{t} dead"); break; }
+            } else { println!("t{t} dead: {:?}", b.obits.iter().find(|o| o.0 == id)); break; }
         }
         s.step(&mut b);
     }

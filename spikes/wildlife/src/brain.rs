@@ -172,15 +172,15 @@ fn build(spi: u8) -> WildSpecies {
     let species = ml::Species {
         base: Arc::new(Base::compile(b)), roles, kinds: Arc::new(kinds), place_nodes: vec![], spare_places: 0, unlearnt: -999,
         near_weight: near_weight, entity_nodes: vec![], entity_kinds: vec![], expect: vec![],
-        geo: Geometry { sight: (s.sight_cm / TILE_CM).max(2), place_radius: PATCH, grid_w: 4096, grid_h: 4096 },
+        geo: Geometry { sight: (s.sight_cm / (TILE_CM * PATCH)).max(2), place_radius: 1, grid_w: 4096, grid_h: 4096 },
         temperament: fv_mind_lab::fox::found::temperament_links,
         feelings: vec![food, danger, pain, loss, comfort, rest],
     };
     WildSpecies { sp: spi, species, ids }
 }
 
-/// Near-link weight between places `d` tiles apart: 1000 adjacent, falling to 0 at 64 tiles (512 m).
-fn near_weight(d: i32) -> i32 { (1000 - d * 1000 / 64).max(0) }
+/// Near-link weight between places `d` patches apart: 1000 adjacent, falling to 0 at 16 patches (512 m).
+fn near_weight(d: i32) -> i32 { (1000 - d * 1000 / 16).max(0) }
 
 /// A cached summary of food per patch (a derived cache, never truth; 22.8 (3)): per patch, per
 /// food kind, the best tile and its amount. Rebuilt a slice of patches per tick.
@@ -245,6 +245,8 @@ pub struct MindBrain {
     /// Thinks taken (a measure).
     pub thinks: u64,
     pub idles: u64,
+    /// The last reason each dead animal's mind gave (a measure, for diagnosis).
+    pub obits: Vec<(u32, Cause, String)>,
 }
 
 const GRID_CM: i32 = 6_400;
@@ -252,7 +254,7 @@ const GRID_CM: i32 = 6_400;
 impl Default for MindBrain { fn default() -> Self { Self::new() } }
 
 impl MindBrain {
-    pub fn new() -> MindBrain { MindBrain { minds: vec![], patches: None, grid: vec![], grid_tick: u32::MAX, thinks: 0, idles: 0 } }
+    pub fn new() -> MindBrain { MindBrain { minds: vec![], patches: None, grid: vec![], grid_tick: u32::MAX, thinks: 0, idles: 0, obits: vec![] } }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
     /// valley; they find it, 22.11).
@@ -269,6 +271,14 @@ impl MindBrain {
             aggression: (base.aggression + ((r >> 16) % 301) as i32 - 150).clamp(0, 1000),
         };
         let mut m = Mind::new(&ws.species, t, hash(sim.seed, id as u64, a.sp as u64, 0x3d1d));
+        // The mind lab's current settings for minds living long lives in a world (as the stand-in
+        // world sets for its people, `wild::sim`): needs past the cap, desperate floors, sleep that
+        // yields when a need is close to killing, remembered empties, sight-judged absences.
+        let c = &mut m.cfg;
+        c.expect_at_edge = true; c.food_contingent = true; c.felt_without_sources = true; c.habituate = true;
+        c.desperate = true; c.desperate_rest = true; c.empty_memory = true; c.judge_by_sight = true; c.dark_no_evidence = true;
+        c.exhausted_sleeps = true; c.lethal_wakes = true; c.absence_by_sight = true; c.search_near = true; c.search_wanted = true;
+        c.harm1 = true; c.harm2 = true; c.integrate_window = true;
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);
@@ -318,14 +328,19 @@ impl MindBrain {
         let a = &sim.animals[i];
         let sp = a.species();
         let (tx, ty) = sim.valley.tile_of(a.x, a.y);
+        let (pcx, pcy) = (tx / PATCH, ty / PATCH);
         let hour = ((sim.tick - crate::sim::EPOCH) % DAY) * 24 / DAY;
         let drowsy = DROWSY[a.sp as usize][hour as usize] as i32;
         // Hunger: how empty the fat store is (the time left before starving, as a share of a full
         // store's), damped by a full gut (food still to come in).
         let gut = (a.gut.total() * 1000 / (sp.gut_mg * a.lean / sp.lean_mg.max(1)).max(1)).min(1000);
         let empty = 1000 - a.condition().clamp(0, 1000);
-        let hunger = (empty.max(200) * (1000 - gut * 8 / 10) / 1000).clamp(0, 1000) as i32;
-        let body = Body { x: tx, y: ty, hunger, pain: a.wounds as i32 * 333, asleep: matches!(a.intent, Intent::Sleep), drowsy, hunger2: 0, rh: [0; 3] };
+        let mut hunger = (empty.max(200) * (1000 - gut * 8 / 10) / 1000).clamp(0, 1000) as i32;
+        // Past the old cap (`harm1`): the time left before starving at rest, on the mind lab's one
+        // scale (1000 at `HARM_H` hours left, 2000 at none).
+        let hours = hours_left(a);
+        if hours < HARM_H { hunger = (1000 + (HARM_H - hours.max(0)) * 1000 / HARM_H) as i32; }
+        let body = Body { x: pcx, y: pcy, hunger, pain: a.wounds as i32 * 333, asleep: matches!(a.intent, Intent::Sleep), drowsy, hunger2: 0, rh: [0; 3] };
         let mut seen = vec![];
         // Creatures: in sight unless hidden by cover (cover at the other's tile cuts sight by up to
         // 80 %); a sleeping body sees nothing but what's within a few metres.
@@ -342,6 +357,7 @@ impl MindBrain {
             if d as i64 > reach { continue; }
             let approaching = prev.iter().any(|&(id, pd)| id == b.id && d + 50 < pd);
             let (bx, by) = sim.valley.tile_of(b.x, b.y);
+            let (bx, by) = (bx / PATCH, by / PATCH);
             let edible_now = ALL[a.sp as usize].diet.prey[b.sp as usize] > 0;
             seen.push(Seen { id: b.id, kind: b.sp, x: bx, y: by, approaching, available: edible_now });
             dists.push((b.id, d));
@@ -349,7 +365,6 @@ impl MindBrain {
         if full {
             let p = self.patches.as_ref().unwrap();
             let r = (sight / TILE_CM / PATCH).max(1);
-            let (pcx, pcy) = (tx / PATCH, ty / PATCH);
             let diet = diet_of(sp);
             let gud = gud_mg(sp) * (1000 + self.fear(a.id)) / 1000;
             // The best few food patches in sight by what this species wants of them, plus the patch
@@ -363,30 +378,21 @@ impl MindBrain {
                     let here = dpx == 0;
                     for fk in 0..5 {
                         if diet[fk] == 0 { continue; }
-                        let (mut ti, mg) = p.best[pi][fk];
-                        if mg <= 0 && !here { continue; }
-                        // In its own patch an animal sees the food underfoot first.
-                        if here {
-                            let own = sim.valley.idx(tx, ty);
-                            let t = &sim.valley.tiles[own];
-                            let amt = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk];
-                            if amt > gud { ti = own as u32; } else if mg <= 0 { continue; }
-                        }
-                        let (fx, fy) = ((ti as i32) % sim.valley.w, (ti as i32) / sim.valley.w);
+                        let (ti, mg) = p.best[pi][fk];
+                        if mg <= 0 { continue; }
                         // Live amount on the best tile (the cache may be stale by up to a day).
                         let t = &sim.valley.tiles[ti as usize];
                         let live = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk];
                         let score = live * diet[fk] as i64 / (1 + dpx as i64);
                         let kindk = kind::GRASS + fk as u8;
-                        cands.push((if here { i64::MAX - fk as i64 } else { score }, Seen { id: PATCH_BASE + (pi as u32) * 8 + fk as u32, kind: kindk, x: fx, y: fy, approaching: false, available: live > gud }));
+                        cands.push((if here { i64::MAX - fk as i64 } else { score }, Seen { id: PATCH_BASE + (pi as u32) * 8 + fk as u32, kind: kindk, x: px, y: py, approaching: false, available: live > gud }));
                     }
                     let c = p.cover[pi];
                     if c >= 600 && cover_best.as_ref().is_none_or(|(d, _)| dpx < *d) {
-                        let (cx, cy) = (px * PATCH + PATCH / 2, py * PATCH + PATCH / 2);
-                        cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * 8 + 6, kind: kind::COVER, x: cx.min(sim.valley.w - 1), y: cy.min(sim.valley.h - 1), approaching: false, available: false }));
+                        cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * 8 + 6, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
                     }
                     if here && p.water[pi] {
-                        seen.push(Seen { id: PATCH_BASE + (pi as u32) * 8 + 7, kind: kind::WATER, x: tx, y: ty, approaching: false, available: false });
+                        seen.push(Seen { id: PATCH_BASE + (pi as u32) * 8 + 7, kind: kind::WATER, x: px, y: py, approaching: false, available: false });
                     }
                 }
             }
@@ -399,7 +405,7 @@ impl MindBrain {
                 cs.sort_by_key(|(d, c)| (*d, c.id));
                 for (_, c) in cs.into_iter().take(2) {
                     let (cx, cy) = sim.valley.tile_of(c.x, c.y);
-                    seen.push(Seen { id: CARCASS_BASE + c.id, kind: kind::CARCASS, x: cx, y: cy, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > gud_mg(sp) });
+                    seen.push(Seen { id: CARCASS_BASE + c.id, kind: kind::CARCASS, x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > gud_mg(sp) });
                 }
             }
         }
@@ -415,6 +421,18 @@ impl MindBrain {
         let _ = ws;
         m.mods.stress.clamp(0, 1000) as i64
     }
+}
+
+/// Hunger's horizon (hours left before starving, at rest) past which it is felt beyond the cap.
+pub const HARM_H: i64 = 48;
+
+/// Hours this body has before it starves, at its resting burn: its fat, then its lean down to the
+/// starvation line.
+pub fn hours_left(a: &crate::body::Animal) -> i64 {
+    let sp = a.species();
+    let burn_h = (sp.burn_mj_tick(a.lean) * (3600 / TICK_S)).max(1);
+    let lean_spare = (a.lean - a.lean_peak * sp.starve_lean / 1000).max(0);
+    (a.fat * Sub::Fat.energy() + lean_spare * Sub::Lean.energy()) / burn_h
 }
 
 /// Drowsiness by hour (per mille): roe crepuscular, hare and fox nocturnal, tit diurnal [U].
@@ -436,6 +454,7 @@ impl Brain for MindBrain {
         let due = { let w = self.mind_mut(id).unwrap(); w.mind.due(&cheap) };
         let s = if due { self.sense(sim, i, true) } else { cheap };
         let w = self.mind_mut(id).unwrap();
+        w.mind.life_h = hours_left(a).clamp(0, u16::MAX as i64) as u16;
         let act = w.mind.live(&s);
         if due { self.thinks += 1; } else { self.idles += 1; }
         let mut intent = to_intent(sim, a, act, &s);
@@ -453,16 +472,20 @@ impl Brain for MindBrain {
         intent
     }
     fn born(&mut self, sim: &Sim, id: u32) { self.add(sim, id); }
-    fn died(&mut self, id: u32, _cause: Cause) {
-        if let Ok(k) = self.minds.binary_search_by_key(&id, |w| w.id) { self.minds.remove(k); }
+    fn died(&mut self, id: u32, cause: Cause) {
+        if let Ok(k) = self.minds.binary_search_by_key(&id, |w| w.id) {
+            let w = self.minds.remove(k);
+            self.obits.push((id, cause, w.mind.last.why.clone()));
+        }
     }
 }
 
-/// Turn a mind's action into a body intent (positions from tiles to cm, tile centres).
-fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, s: &Sense) -> Intent {
-    let c = |t: i32| t * TILE_CM + TILE_CM / 2;
-    // Where the thing to be eaten was seen (tiles), to eat from that tile.
-    let at = |e: u32| s.seen.iter().find(|q| q.id == e).map(|q| (c(q.x), c(q.y))).unwrap_or((a.x, a.y));
+/// Turn a mind's action into a body intent. A mind's cells are patches (32 m): a walk goes to the
+/// patch's centre; a meal is taken on the patch's best tile for that food (the body finds it by
+/// looking around the patch it has come to).
+fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Intent {
+    let pc = PATCH * TILE_CM;
+    let c = |p: i32| p * pc + pc / 2;
     match act {
         Action::Stay => Intent::Rest,
         Action::Sleep => Intent::Sleep,
@@ -471,25 +494,42 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, s: &Sense) -> Inte
         Action::Freeze | Action::Hold { .. } | Action::Call | Action::Snap { .. } => Intent::Alert,
         Action::Charge { entity, .. } => if sim.index_of(entity).is_some() { Intent::Chase { target: entity } } else { Intent::Alert },
         Action::Eat { entity } => {
-            let (ex, ey) = at(entity);
-            if entity >= CARCASS_BASE { return Intent::Forage { x: ex, y: ey, food: Food::Carcass(entity - CARCASS_BASE) }; }
-            if entity >= PATCH_BASE {
-                let fk = (entity - PATCH_BASE) % 8;
-                let food = match fk {
-                    0 => Food::Tissue(0),
-                    1 => {
-                        // Browse, shoot or bark: whichever the tile holds most of by preference.
-                        let t = sim.valley.tile_at(ex, ey);
-                        let d = a.species().diet;
-                        let w = [(1u8, d.browse), (2, d.shoot), (3, d.bark)];
-                        let best = w.iter().max_by_key(|(k, p)| (t.veg[*k as usize] * *p as i64, *k)).unwrap().0;
-                        Food::Tissue(best)
-                    }
-                    2 => Food::Tissue(4),
-                    3 => Food::Voles,
-                    _ => Food::Insects,
+            if entity >= CARCASS_BASE {
+                let cid = entity - CARCASS_BASE;
+                return match sim.valley.carcasses.iter().find(|c| c.id == cid) {
+                    Some(k) => Intent::Forage { x: k.x, y: k.y, food: Food::Carcass(cid) },
+                    None => Intent::Rest,
                 };
-                return Intent::Forage { x: ex, y: ey, food };
+            }
+            if entity >= PATCH_BASE {
+                let pi = ((entity - PATCH_BASE) / 8) as i32;
+                let fk = ((entity - PATCH_BASE) % 8) as usize;
+                let pw = (sim.valley.w + PATCH - 1) / PATCH;
+                let (px, py) = (pi % pw, pi / pw);
+                let d = a.species().diet;
+                // The best tile of the patch for this food, and which tissue to bite there.
+                let mut best = (i64::MIN, a.x, a.y, Food::Tissue(0));
+                for ty in py * PATCH..((py + 1) * PATCH).min(sim.valley.h) {
+                    for tx in px * PATCH..((px + 1) * PATCH).min(sim.valley.w) {
+                        let t = &sim.valley.tiles[sim.valley.idx(tx, ty)];
+                        let (amt, food) = match fk {
+                            0 => (t.veg[0], Food::Tissue(0)),
+                            1 => {
+                                let w = [(1u8, d.browse), (2, d.shoot), (3, d.bark)];
+                                let k = w.iter().max_by_key(|(k, p)| (t.veg[*k as usize] * *p as i64, *k)).unwrap().0;
+                                (t.veg[k as usize], Food::Tissue(k))
+                            }
+                            2 => (t.veg[4], Food::Tissue(4)),
+                            3 => (t.voles, Food::Voles),
+                            _ => (t.insects, Food::Insects),
+                        };
+                        // Prefer near tiles a little (a forager doesn't cross the patch for a crumb more).
+                        let dd = dist(a.x, a.y, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2) / TILE_CM as i64;
+                        let v = amt - dd * 64;
+                        if v > best.0 { best = (v, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); }
+                    }
+                }
+                return Intent::Forage { x: best.1, y: best.2, food: best.3 };
             }
             // A creature: a hunt.
             Intent::Chase { target: entity }

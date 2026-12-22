@@ -7,6 +7,8 @@ description = "Spike (WO26): wild animals with bodies, minds and ecology in a st
 
 [dependencies]
 fv-mind-lab = { path = "../mind-lab" }
+# What living things look like, for the renderer (WO28): plain data, no dependencies.
+fv-draw = { path = "../rust-core/fv-draw" }
 
 [profile.release]
 debug = false

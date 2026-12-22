@@ -34,6 +34,12 @@ fn main() {
                 line += &format!(" {}:{} c{}", &ALL[sp as usize].name[..3], v.len(), c);
             }
             let places: usize = b.minds.iter().map(|m| m.mind.place_nodes.len()).sum::<usize>() / b.minds.len().max(1);
+            let mut whys: std::collections::BTreeMap<(u8, String), u32> = Default::default();
+            for w in &b.minds { if let Some(i) = s.index_of(w.id) { let k: String = w.mind.last.why.split(|c: char| c == '(' || c.is_ascii_digit()).next().unwrap_or("").trim().to_string(); *whys.entry((s.animals[i].sp, k)).or_default() += 1; } }
+            println!("   whys {:?}", whys);
+            let mut ob: std::collections::BTreeMap<String, u32> = Default::default();
+            for (_, _, w) in &b.obits { let k: String = w.split(|c: char| c == '(' || c.is_ascii_digit()).next().unwrap_or("").trim().to_string(); *ob.entry(k).or_default() += 1; }
+            println!("   obits {:?} first ids {:?}", ob, b.obits.iter().take(12).map(|o| o.0).collect::<Vec<_>>());
             println!("{line} | thinks {} idles {} places/mind {} | births {:?} deaths {:?} | gap {} {}", b.thinks, b.idles, places, s.stats.births, s.stats.deaths, s.mass_gap(), s.energy_gap());
         }
     }
