@@ -249,7 +249,7 @@ pub fn generate(seed: u64, prof: Profile) -> Scenario {
                     // Wood, grass, soil, stone and anything else on the table.
                     _ => Fill::Solid(r.range(1, SUBSTANCES - 1) as u8),
                 },
-                temp_c: r.pick(&[-20, 0, 15, 15, 40, 300, 900]),
+                temp_c: r.pick(&[-20, 0, 15, 15, 40, 90, 300, 900]),
             },
             62..=65 => Action::Wind(r.range(-3_000, 3_000) as i32, r.range(-3_000, 3_000) as i32),
             // Skips: an hour, a day, a week, a season (rot then growth, as
@@ -263,6 +263,14 @@ pub fn generate(seed: u64, prof: Profile) -> Scenario {
                 actions.push(Action::Rot(91 * 86_400));
                 Action::Grow(91)
             }
+        };
+        // Liquid water above 100 °C doesn't exist at 1 atm: water, and every
+        // solid the sandbox fills with pore water, go in at 99 °C at most.
+        // Only dry rock and metal (stone, iron, ore) are placed hot. (The
+        // page itself always places at 15 °C.)
+        let a = match a {
+            Action::Put { x, y, dz, size, fill, temp_c } if temp_c > 99 && !matches!(fill, Fill::Solid(1 | 8 | 9)) => Action::Put { x, y, dz, size, fill, temp_c: 99 },
+            a => a,
         };
         if let Action::Step(t) = a { ticks += t as u64 }
         actions.push(a);

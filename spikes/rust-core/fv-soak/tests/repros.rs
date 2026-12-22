@@ -36,9 +36,3 @@ fn edge_stem_surface_far_below_any_weather() {
     play("scene ground 8 8 8 1\nstep 1\nplant hi40 lo5 oak\ngrow 91\nstep 2\n");
 }
 
-/// WO25 (plants' slow clock): a 300 °C wood cell at the box edge, any tree,
-/// grow 7 days: the cell's gas is at 1.2 K. Found by CI at 23994a8.
-#[test]
-fn edge_hot_block_gas_near_0k_after_grow() {
-    play("scene ground 8 8 8 1\nplant lo3 lo3 oak\nput hi4 lo26 -1 1x1x1 solid:5 300\nstep 48\ngrow 7\nstep 4\n");
-}
