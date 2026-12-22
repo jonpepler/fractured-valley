@@ -438,6 +438,23 @@ state or the hash), so a stretch over a checkpoint is counted once, whole, as in
 T3-base11 + `harm2` (T3-base10 + `harm1` + `harm2`); R12+`harm1`+`harm2` and T3-base12 are pinned
 and in the threads, resume and books tests; `tests/wild.rs::a_need_past_the_cap_never_stands_still`.
 
+**The search held** (the harm3 addendum to `research/mind-lab/thirst-time-to-harm.md` in the store).
+One mode part, `harm3` (`wild::sim::HARM3`), off by default, hashed only when on (`world::Switches`,
+tag `0x56`; the world reads nothing of it), and only with `harm1` and `harm2` (without either the
+part is turned off, so `R12+harm3` is R12 and `R12+harm1+harm3` is R12+`harm1`). It adds no state:
+the search under way is `harm2`'s (`MentalExt16::search`).
+
+| Where | What |
+|---|---|
+| `bridge::pull` (c), `sees_source` | once `harm2`'s search has begun, it holds until its need is back under the cap or the mind sees a source of it (in view, of a kind that answers it, its look showing some: then (b) takes it, or the mind's own walks stand as under `harm2`); waypoint after waypoint by the search's own rule (`Mind::search_point`, unchanged). Only a drink or meal in reach (in view, within `NEAR_S`, not tried in vain lately) and a flight, strike or brace go first; the mind's ordinary walks (a landmark, a forage trip, chores, the practices) don't. Under `harm2` an act that moved the body stood, so a walk to a landmark a cell off and the search's walk took turns and the body paced to and fro |
+| `bridge::Villager::pm`, `walks::Walks` | a measure for any `harm2` arm (never saved or hashed; taken each tick): searches begun, thinks given a search walk, of them held against an act `harm2` would have let stand, and drinks or meals in reach let go first; `walks.csv`'s last four columns |
+
+**T3-base13** is T3-base12 + `harm3`. R12+`harm1`+`harm2`+`harm3` and T3-base13 are pinned and in the
+threads, resume and books tests; `tests/wild.rs::a_held_search_finds_water_or_dies_walking_it` is the
+lost traveller (an adult 2 km from a spring it never saw, every water it knows seen empty, 8.3 l
+short; 7 adults, the spring on either side): under T3-base13 none paces, each finds the spring or
+dies walking the search.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and

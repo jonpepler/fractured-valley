@@ -71,8 +71,11 @@ pub struct Walks {
     still: Vec<(u32, u32)>, harm_ticks: u64, still_ticks: u64, still_long: u64, still_long_awake: u64,
     /// ... and the same for thirst alone past the cap.
     still_w: Vec<(u32, u32)>, still_long_w: u64, still_long_w_awake: u64,
+    /// `harm2`'s counts since the last `take` (`bridge::Villager::pm`: searches begun, thinks given
+    /// a search walk, of them held against a moving act (`harm3`), a drink or meal in reach let go first).
+    pulls: [u64; 4],
 }
-impl Default for Walks { fn default() -> Walks { Walks { day: u32::MAX, today: vec![], seg: vec![], days: vec![], by: [vec![], vec![], vec![]], long: vec![], walks: 0, walks_m: 0, water: 0, water_m: 0, still: vec![], harm_ticks: 0, still_ticks: 0, still_long: 0, still_long_awake: 0, still_w: vec![], still_long_w: 0, still_long_w_awake: 0 } } }
+impl Default for Walks { fn default() -> Walks { Walks { day: u32::MAX, today: vec![], seg: vec![], days: vec![], by: [vec![], vec![], vec![]], long: vec![], walks: 0, walks_m: 0, water: 0, water_m: 0, still: vec![], harm_ticks: 0, still_ticks: 0, still_long: 0, still_long_awake: 0, still_w: vec![], still_long_w: 0, still_long_w_awake: 0, pulls: [0; 4] } } }
 
 /// **Standing still past the cap** (the pull past the cap's measure, for any arm): a body with a
 /// need past the old cap (`World::harm_felt`, by the body alone: a lethal limit within the
@@ -109,14 +112,17 @@ pub struct WalkSum { pub person_days: u64, pub mean: f64, pub p50: u32, pub p90:
     /// that reached `STILL_LONG_S` (all, and by their awake ticks alone).
     pub harm_h: f64, pub harm_still_h: f64, pub still_long: u64, pub still_long_awake: u64,
     /// ... and the stretches of thirst alone past the cap.
-    pub still_long_w: u64, pub still_long_w_awake: u64 }
+    pub still_long_w: u64, pub still_long_w_awake: u64,
+    /// `harm2`'s searches (`bridge::Villager::pm`): begun, thinks given a search walk, of them held
+    /// against a moving act (`harm3`), and drinks or meals in reach let go first.
+    pub search_starts: u64, pub search_thinks: u64, pub search_held: u64, pub search_ate: u64 }
 impl WalkSum {
     /// The columns, the first ten as the counter first wrote them (later ones only added after).
-    pub const CSV_HEAD: &'static str = "person_days,mean_m,median_m,p90_m,p99_m,max_m,walks,walks_km,water_walks,water_km,adult_person_days,adult_mean_m,adult_median_m,adult_p90_m,adult_p99_m,adult_max_m,child_person_days,child_median_m,child_p90_m,child_p99_m,wanderer_person_days,wanderer_median_m,wanderer_p90_m,wanderer_p99_m,long_days,harm_h,harm_still_h,still12,still12_awake,still12_thirst,still12_thirst_awake";
+    pub const CSV_HEAD: &'static str = "person_days,mean_m,median_m,p90_m,p99_m,max_m,walks,walks_km,water_walks,water_km,adult_person_days,adult_mean_m,adult_median_m,adult_p90_m,adult_p99_m,adult_max_m,child_person_days,child_median_m,child_p90_m,child_p99_m,wanderer_person_days,wanderer_median_m,wanderer_p90_m,wanderer_p99_m,long_days,harm_h,harm_still_h,still12,still12_awake,still12_thirst,still12_thirst_awake,search_starts,search_thinks,search_held,search_ate";
     pub fn csv(&self) -> String {
         let (a, c, w) = (&self.adult, &self.child, &self.wanderer);
-        format!("{},{:.0},{},{},{},{},{},{:.1},{},{:.1},{},{:.0},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{},{},{},{}", self.person_days, self.mean, self.p50, self.p90, self.p99, self.max, self.walks, self.walks_m as f64 / 1e3, self.water, self.water_m as f64 / 1e3,
-            a.person_days, a.mean, a.p50, a.p90, a.p99, a.max, c.person_days, c.p50, c.p90, c.p99, w.person_days, w.p50, w.p90, w.p99, self.long_days, self.harm_h, self.harm_still_h, self.still_long, self.still_long_awake, self.still_long_w, self.still_long_w_awake)
+        format!("{},{:.0},{},{},{},{},{},{:.1},{},{:.1},{},{:.0},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{},{},{},{},{},{},{},{}", self.person_days, self.mean, self.p50, self.p90, self.p99, self.max, self.walks, self.walks_m as f64 / 1e3, self.water, self.water_m as f64 / 1e3,
+            a.person_days, a.mean, a.p50, a.p90, a.p99, a.max, c.person_days, c.p50, c.p90, c.p99, w.person_days, w.p50, w.p90, w.p99, self.long_days, self.harm_h, self.harm_still_h, self.still_long, self.still_long_awake, self.still_long_w, self.still_long_w_awake, self.search_starts, self.search_thinks, self.search_held, self.search_ate)
     }
     pub fn line(&self) -> String {
         format!("person-days {} walked m a person-day: mean {:.0} median {} p90 {} p99 {} max {}; walks {} ({:.1} km); to water {} ({:.1} km, mean {:.0} m); adults {} median {} p90 {} p99 {}; {} days of {} km or more", self.person_days, self.mean, self.p50, self.p90, self.p99, self.max,
@@ -202,7 +208,8 @@ impl Walks {
         WalkSum { person_days: all.person_days, mean: all.mean, p50: all.p50, p90: all.p90, p99: all.p99, max: all.max,
             walks: self.walks, walks_m: self.walks_m, water: self.water, water_m: self.water_m,
             adult: Spread::of(&self.by[Group::Adult as usize]), child: Spread::of(&self.by[Group::Child as usize]), wanderer: Spread::of(&self.by[Group::Wanderer as usize]), long_days: self.long.len() as u64,
-            harm_h: self.harm_ticks as f64 * super::world::TICK as f64 / 3600.0, harm_still_h: self.still_ticks as f64 * super::world::TICK as f64 / 3600.0, still_long: self.still_long, still_long_awake: self.still_long_awake, still_long_w: self.still_long_w, still_long_w_awake: self.still_long_w_awake }
+            harm_h: self.harm_ticks as f64 * super::world::TICK as f64 / 3600.0, harm_still_h: self.still_ticks as f64 * super::world::TICK as f64 / 3600.0, still_long: self.still_long, still_long_awake: self.still_long_awake, still_long_w: self.still_long_w, still_long_w_awake: self.still_long_w_awake,
+            search_starts: self.pulls[0], search_thinks: self.pulls[1], search_held: self.pulls[2], search_ate: self.pulls[3] }
     }
     /// The stand-stills under way (`Still`), for a checkpoint's caller's numbers, so a stretch over
     /// the checkpoint goes on when the run is resumed from it (`resume`): `CARRY_TAG`, then for
@@ -228,13 +235,15 @@ impl Walks {
             self.still[i] = unpack(r[1]); self.still_w[i] = unpack(r[2]);
         }
     }
+    /// Add one villager's `harm2` counts (`bridge::Villager::pm`, taken from it).
+    pub fn pulls(&mut self, c: [u32; 4]) { for k in 0..4 { self.pulls[k] += c[k] as u64; } }
     /// The person-days of `LONG_M` or more since the last `take`.
     pub fn long_days(&self) -> &[LongDay] { &self.long }
     /// `summary`, then start a new stretch (walks under way and today's metres carry on).
     pub fn take(&mut self) -> WalkSum {
         let s = self.summary();
         self.days.clear(); for v in &mut self.by { v.clear(); } self.long.clear(); self.walks = 0; self.walks_m = 0; self.water = 0; self.water_m = 0;
-        self.harm_ticks = 0; self.still_ticks = 0; self.still_long = 0; self.still_long_awake = 0; self.still_long_w = 0; self.still_long_w_awake = 0;
+        self.harm_ticks = 0; self.still_ticks = 0; self.still_long = 0; self.still_long_awake = 0; self.still_long_w = 0; self.still_long_w_awake = 0; self.pulls = [0; 4];
         s
     }
 }

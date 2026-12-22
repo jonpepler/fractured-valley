@@ -92,6 +92,9 @@ fn harm_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+harm1"),
 /// The pull past the cap, on R12 in the small world: `harm1` and `harm2`, and T3-base12 (T3-base11
 /// with `harm2`).
 fn harm2_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+harm1+harm2"), format!("{}+harm2", harm_modes()[1])] }
+/// The search held, on R12 in the small world: `harm1`, `harm2` and `harm3`, and T3-base13
+/// (T3-base12 with `harm3`).
+fn harm3_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+harm1+harm2+harm3"), format!("{}+harm3", harm2_modes()[1])] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -228,6 +231,12 @@ fn named_modes_never_change() {
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base12")); assert!(s.sw.harm2 && s.bridge.harm2 && s.sw.harm1 && s.bridge.harm1); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base11")); assert!(!s.sw.harm2 && !s.bridge.harm2); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+harm2", x("T3-base10"))); assert!(!s.sw.harm2 && !s.bridge.harm2, "harm2 needs harm1"); }
+    // The search held: T3-base13 is T3-base12 with `harm3`; without `harm1` and `harm2` the part is off.
+    assert_eq!(x("T3-base13"), format!("{}+harm3", x("T3-base12")));
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base13")); assert!(s.sw.harm3 && s.bridge.harm3 && s.sw.harm2 && s.bridge.harm2 && s.sw.harm1); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base12")); assert!(!s.sw.harm3 && !s.bridge.harm3); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+harm3", x("T3-base11"))); assert!(!s.sw.harm3 && !s.bridge.harm3, "harm3 needs harm2"); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+harm2+harm3", x("T3-base10"))); assert!(!s.sw.harm3 && !s.bridge.harm3, "harm3 needs harm1"); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -423,6 +432,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(vital_modes());
     ms.extend(harm_modes());
     ms.extend(harm2_modes());
+    ms.extend(harm3_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -467,6 +477,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(vital_modes());
     modes.extend(harm_modes());
     modes.extend(harm2_modes());
+    modes.extend(harm3_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -525,7 +536,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()).chain(harm2_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()).chain(harm2_modes()).chain(harm3_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -917,7 +928,19 @@ fn pinned() {
         assert_eq!(p[94 + k].1, pin, "the pull past the cap's {what} pin");
     }
     assert_ne!(p[95].1, p[93].1, "T3-base12 is not T3-base11");
+    // The search held (on R12 with harm1 and harm2), hashed when on; alone, or without harm1, it
+    // does nothing; with both, and T3-base13, pinned.
+    assert_eq!(run(&format!("{r12}+harm3")), run(&r12), "harm3 alone does nothing");
+    assert_eq!(run(&format!("{r12}+harm1+harm3")), run(&format!("{r12}+harm1")), "harm3 without harm2 does nothing");
+    assert_ne!(run(&format!("{r12}+harm1+harm2+harm3")), run(&format!("{r12}+harm1+harm2")), "harm3 is hashed when on");
+    for (k, (pin, what)) in [(PIN_H_HARM3, "R12+harm1+harm2+harm3"), (PIN_T3_BASE13, "T3-base13")].into_iter().enumerate() {
+        assert_ne!(p[96 + k].1, p[94].1, "{what} is hashed when on");
+        assert_eq!(p[96 + k].1, pin, "the search held's {what} pin");
+    }
+    assert_ne!(p[97].1, p[95].1, "T3-base13 is not T3-base12");
 }
+const PIN_H_HARM3: u64 = 0x16b28172786fcb8a;
+const PIN_T3_BASE13: u64 = 0x744e7e43ef8f1aca;
 const PIN_H_HARM2: u64 = 0xe5957696d2a10c0c;
 const PIN_T3_BASE12: u64 = 0x1b01621b6f39a650;
 const PIN_H_HARM1: u64 = 0x843a7d1ff6bf15f8;
@@ -3017,4 +3040,129 @@ fn a_need_past_the_cap_never_stands_still() {
         assert!(longest * TICK < STILL_LONG_S, "{mode}: stood still past the cap {} h", longest * TICK / 3600);
         println!("{mode}: longest still past the cap {:.1} h, moved {moved} ticks", (longest * TICK) as f64 / 3600.0);
     }
+}
+
+/// One lost traveller (`a_held_search_finds_water_or_dies_walking_it`): what became of it.
+#[derive(Debug, Default)]
+struct Lost { found: bool, ticks: u64, walked_m: i64, spring_m: i64, searching_at_end: bool, search_walk_at_end: bool,
+    /// Ticks after the search began on which the body walked back the way it came with the same
+    /// waypoint ahead (to and fro: pacing).
+    paced: u32,
+    /// Ticks after the search began, the search under way, on which the act wasn't the search's
+    /// walk: (eating or drinking in reach, anything else).
+    off_ate: u32, off_other: u32,
+    /// Ticks eating (an `Ate` outcome) with thirst past the cap: before the search began, and the
+    /// longest unbroken spell of them.
+    ate_before: u32, ate_during: u32, ate_spell: u32, ate_kj: i64,
+    /// The search's first waypoint: its height drop from where it began (m, world truth), the rank
+    /// of that drop among the 16 bearings at the same radius (0 the steepest way down), and its
+    /// bearing off the spring's (degrees).
+    first_drop: i32, first_rank: usize, first_off_deg: i64, started: bool }
+
+/// The lost-traveller scene (the harm2 addendum's probe): an adult of the small world (seed 3, the
+/// `skip`th adult villager), after 15 ticks moved `off` m east or west of a spring (place 529) it
+/// has never seen, 8.3 l short (past the cap; about 4.7 h of walking left), every water it knows
+/// marked seen empty in its map and in its mind. Run until it drinks or dies (at most 400 ticks).
+fn lost_traveller(mode: &str, skip: usize, off: i32) -> Lost {
+    use fv_mind_lab::wild::bridge::{cell, CELL};
+    use fv_mind_lab::wild::fixed::{bearing, dist};
+    use fv_mind_lab::wild::sense::{Act, Outcome};
+    let mut s = small(mode);
+    let order: Vec<usize> = (0..s.people()).collect();
+    let i = (0..s.people()).filter(|&i| s.w.bodies[i].alive && s.w.size(i) == 1000 && !s.w.bodies[i].wanderer).nth(skip).unwrap();
+    let sp = 529usize;
+    assert!(s.w.places[sp].what.water(), "place {sp} is the spring");
+    let (sx, sy) = (s.w.places[sp].x, s.w.places[sp].y);
+    let (dx0, dy0) = (sx + off, sy);
+    for _ in 0..15 { s.step(1, &order); }
+    let b = &mut s.w.bodies[i];
+    let (ox, oy) = (dx0 - b.x, dy0 - b.y);
+    let pace = b.pace as i64;
+    b.x = dx0; b.y = dy0; b.dry = 8_300;
+    s.folk[i].mental.me.0 += ox as i64 * 1000 / pace; s.folk[i].mental.me.1 += oy as i64 * 1000 / pace;
+    {
+        let m = &mut s.folk[i].mental;
+        let wk: Vec<_> = m.known.iter().filter(|kn| (0..s.w.places.len()).any(|k| s.w.handle_of_place(k) == kn.h && s.w.places[k].what.water())).map(|kn| kn.h).collect();
+        assert!(!m.known.iter().any(|kn| kn.h == s.w.handle_of_place(sp)), "the spring is unknown");
+        for kn in m.known.iter_mut() { if wk.contains(&kn.h) { kn.look.water = Some(0); } }
+        let mm = &mut s.folk[i].p.m;
+        let water: Vec<u8> = (0..mm.kinds.len()).filter(|&k| mm.kinds[k].edible && mm.kinds[k].concept == mm.roles.food).map(|k| k as u8).collect();
+        mm.found_empty = mm.learnt_places().iter().flat_map(|&(_, px, py)| water.iter().map(move |&k| (k, px, py))).collect();
+    }
+    let h = |s: &Sim, x: i64, y: i64| s.w.terrain.height[s.w.terrain.patch_of(x as i32, y as i32)] as i32;
+    let mut r = Lost::default();
+    let (mut prev, mut prev_n, mut spell) = ((0i64, 0i64), None::<u32>, 0u32);
+    for t in 0..400u64 {
+        let at = (s.w.bodies[i].x, s.w.bodies[i].y);
+        s.step(1, &order);
+        let (b, v) = (&s.w.bodies[i], &s.folk[i]);
+        let mv = ((b.x - at.0) as i64, (b.y - at.1) as i64);
+        r.walked_m += dist(mv.0, mv.1);
+        let drank = b.outcomes.iter().any(|o| matches!(o, Outcome::Drank { .. }));
+        let kj: i64 = b.outcomes.iter().map(|o| if let Outcome::Ate { kj, .. } = o { *kj as i64 } else { 0 }).sum();
+        let search = v.ext16.search;
+        if let Some(st) = search {
+            if !r.started {
+                // (The first waypoint, in the world: the map's offset from me, at my pace.)
+                r.started = true;
+                let me = v.mental.me;
+                let w = |(cx, cy): (i32, i32)| (b.x as i64 + (cx as i64 * CELL - me.0) * pace / 1000, b.y as i64 + (cy as i64 * CELL - me.1) * pace / 1000);
+                let (o, (fx, fy)) = (w((st.x, st.y)), w(st.wp));
+                r.first_drop = h(&s, o.0, o.1) - h(&s, fx, fy);
+                let rad = dist(fx - o.0, fy - o.1);
+                let mut drops: Vec<i32> = (0..16).map(|k| { let (ax, ay) = fv_mind_lab::wild::fixed::along(k * 256, rad); h(&s, o.0, o.1) - h(&s, o.0 + ax, o.1 + ay) }).collect();
+                drops.sort_unstable_by(|a, b| b.cmp(a));
+                r.first_rank = drops.iter().position(|&d| d == r.first_drop).unwrap_or(16);
+                let off = (bearing(fx - o.0, fy - o.1) - bearing(sx as i64 - o.0, sy as i64 - o.1)).rem_euclid(4096);
+                r.first_off_deg = off.min(4096 - off) as i64 * 360 / 4096;
+            }
+            if matches!(b.act, Act::Walk { .. }) && v.ext2.rule_act {} else if matches!(b.act, Act::Eat(_) | Act::Drink(_)) { r.off_ate += 1; } else { r.off_other += 1; }
+            // (To and fro: back the way it came, the same waypoint ahead.)
+            if prev_n == Some(st.n) && mv != (0, 0) && prev != (0, 0) && mv.0 * prev.0 + mv.1 * prev.1 < 0 { r.paced += 1; }
+        }
+        prev_n = search.map(|x| x.n); prev = mv;
+        if kj > 0 && s.w.harm_felt(i)[0] > 1000 { if r.started { r.ate_during += 1 } else { r.ate_before += 1 }; r.ate_kj += kj; spell += 1; r.ate_spell = r.ate_spell.max(spell); } else { spell = 0; }
+        r.ticks = t + 1;
+        r.spring_m = dist((b.x - sx) as i64, (b.y - sy) as i64);
+        if drank { r.found = true; break; }
+        if !b.alive { r.searching_at_end = search.is_some(); r.search_walk_at_end = matches!(b.act, Act::Walk { .. }) && v.ext2.rule_act; break; }
+    }
+    let _ = cell;
+    r
+}
+
+#[test]
+fn a_held_search_finds_water_or_dies_walking_it() {
+    // The search held (`harm3`, the harm3 addendum to `research/mind-lab/thirst-time-to-harm.md`).
+    // A traveller lost 2 km from a spring it never saw, every water it knows seen empty, 8.3 l
+    // short: 7 adults, the spring 2 km east or west. Under `harm2` the mind's own walk to a
+    // landmark a cell off and the search's walk took turns and the body paced to and fro (13 of
+    // the 14 died). Under `harm3` none paces: each finds the spring, or dies still walking the
+    // search; after the search begins, only eating or drinking in reach takes the body off it.
+    let arms = [("T3-base12", harm2_modes()[1].clone()), ("T3-base13", harm3_modes()[1].clone())];
+    let (mut paced, mut found_n) = ([0u32; 2], [0usize; 2]);
+    for (a, (name, mode)) in arms.iter().enumerate() {
+        let runs: Vec<(i32, usize, Lost)> = [-2000, 2000].into_iter().flat_map(|off| (0..7).map(move |k| (off, k))).map(|(off, k)| (off, k, lost_traveller(mode, k, off))).collect();
+        let found = runs.iter().filter(|r| r.2.found).count();
+        for (off, k, r) in &runs {
+            println!("{name} spring {} adult {k}: {} after {} ticks ({:.1} h), walked {:.1} km, {:.2} km from the spring; paced {}; off the search: ate/drank {} other {}; ate past the cap {} ticks before the search, {} during (spell {}, {:.1} MJ); first waypoint: drop {} m, rank {}/16 downhill, {}° off the spring",
+                if *off < 0 { "east" } else { "west" }, if r.found { "drank" } else { "died" }, r.ticks, (r.ticks * TICK) as f64 / 3600.0, r.walked_m as f64 / 1000.0, r.spring_m as f64 / 1000.0, r.paced, r.off_ate, r.off_other,
+                r.ate_before, r.ate_during, r.ate_spell, r.ate_kj as f64 / 1000.0, r.first_drop, r.first_rank, r.first_off_deg);
+        }
+        let died: Vec<&Lost> = runs.iter().map(|r| &r.2).filter(|r| !r.found).collect();
+        println!("{name}: found {found}/14; walked {:.1} km mean; died {:.1}–{:.1} km from the spring", runs.iter().map(|r| r.2.walked_m).sum::<i64>() as f64 / 14_000.0,
+            died.iter().map(|r| r.spring_m).min().unwrap_or(0) as f64 / 1000.0, died.iter().map(|r| r.spring_m).max().unwrap_or(0) as f64 / 1000.0);
+        paced[a] = runs.iter().map(|r| r.2.paced).sum();
+        found_n[a] = found;
+        if a == 1 {
+            for (off, k, r) in &runs {
+                assert!(r.started, "{name} {off} {k}: the search began");
+                assert_eq!(r.paced, 0, "{name} {off} {k}: paced to and fro");
+                assert_eq!(r.off_other, 0, "{name} {off} {k}: the search gave way to an ordinary act");
+                assert!(r.found || (r.searching_at_end && r.search_walk_at_end), "{name} {off} {k}: died, not walking the search");
+            }
+        }
+    }
+    assert!(paced[0] > 0, "the measure sees T3-base12's pacing");
+    assert!(found_n[1] > found_n[0], "held, the search finds the spring more often: {found_n:?}");
 }
