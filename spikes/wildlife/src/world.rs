@@ -128,7 +128,7 @@ impl Valley {
                     t.veg[k] = PEAK_G_M2[hi][k] * TILE_M2 * MG * frac / 1000;
                 }
                 t.reserve = PEAK_G_M2[hi].iter().sum::<i64>() * TILE_M2 * MG;
-                t.voles = VOLE_K[hi] / 4;
+                t.voles = VOLE_K[hi] / 2;
                 t.insects = INSECT_K[hi] / 200;
                 tiles.push(t);
             }

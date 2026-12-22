@@ -178,6 +178,10 @@ impl Sim {
         let n = self.animals.len();
         let mut intents = Vec::with_capacity(n);
         for i in 0..n { intents.push(brain.decide(self, i)); }
+        // Where everyone stood at the start of the tick: hunts are resolved from here, so a catch
+        // doesn't depend on whether the prey's id came before the hunter's (it moved first, and
+        // a hunter within a run's reach then landed on it exactly).
+        let start: Vec<(i32, i32)> = self.animals.iter().map(|a| (a.x, a.y)).collect();
         let mut dead: Vec<(u32, Cause)> = vec![];
         let mut births: Vec<(usize, u8)> = vec![];
         let (mut air, mut heat) = (0i64, 0i64);
@@ -206,7 +210,7 @@ impl Sim {
         // Hunts: a chaser within reach of its target may catch it (in id order).
         for i in 0..n {
             if let Intent::Chase { target } = self.animals[i].intent {
-                if let Some(id) = self.catch(i, target) { if !dead.iter().any(|d| d.0 == id) { dead.push((id, Cause::Killed)); } }
+                if let Some(id) = self.catch(i, target, &start, &intents) { if !dead.iter().any(|d| d.0 == id) { dead.push((id, Cause::Killed)); } }
             }
         }
         for (i, k) in births { self.give_birth(i, k, brain); }
@@ -405,20 +409,60 @@ impl Sim {
         true
     }
 
-    /// A chaser `i` within `REACH_CM` of its target: the catch succeeds with a chance that depends
-    /// on what the target is doing (asleep or unaware is easy, fleeing is hard) [U: fox success on
-    /// hares is low overall; Červený et al. 2011 give 18–73 % for mousing pounces]. Only prey up to
-    /// twice the chaser's live mass can be killed. Returns the killed id.
-    fn catch(&mut self, i: usize, target: u32) -> Option<u32> {
+    /// A hunt, resolved on 1 s sub-steps inside the tick from where hunter and prey stood at its
+    /// start (order-free). The hunter sprints at the prey; an unaware prey (asleep, lying up,
+    /// feeding) bolts only when the hunter is within its flight distance (`FLUSH_CM`, a sleeper
+    /// within `REACH_CM`: a pounce), an aware one (alert, fleeing) runs from the start. A young
+    /// body runs slower in proportion to its size (leverets). The hunter strikes once it is within
+    /// `REACH_CM`: success by the prey's state at that moment [Červený et al. 2011: 18–73 % for
+    /// mousing pounces; U for the rest]. Only prey up to twice the hunter's live mass can be
+    /// killed. Returns the killed id.
+    fn catch(&mut self, i: usize, target: u32, start: &[(i32, i32)], intents: &[Intent]) -> Option<u32> {
         const REACH_CM: i64 = 200;
+        const FLUSH_CM: i64 = 2_000;
         let j = self.index_of(target)?;
         let (a, b) = (&self.animals[i], &self.animals[j]);
         if ALL[a.sp as usize].diet.prey[b.sp as usize] == 0 { return None; }
-        if dist(a.x, a.y, b.x, b.y) > REACH_CM { return None; }
         if b.live_g() > a.live_g() * 2 { return None; }
-        let p = match b.intent { Intent::Sleep => 700, Intent::Rest => 450, Intent::Forage { .. } => 300, Intent::Alert => 120, Intent::Flee { .. } => 60, _ => 200 };
-        let r = hash(self.seed, self.tick as u64, a.id as u64 ^ ((b.id as u64) << 32), 0xca7c) % 1000;
-        if (r as i64) < p { self.stats.kills[a.sp as usize] += 1; Some(target) } else { None }
+        let sub = TICK_S;
+        let va = a.species().run_cm as i64 / sub;
+        let bs = b.species();
+        // A young body runs slower: speed scales with the square root of lean share [U], by a
+        // coarse table (no float).
+        let share = (b.lean * 1000 / bs.lean_mg.max(1)).clamp(0, 1000);
+        let sqrt_pm = { let mut r = 0i64; while (r + 1) * (r + 1) <= share * 1000 { r += 1; } r };
+        let vb = bs.run_cm as i64 * sqrt_pm / 1000 / sub;
+        let (mut ax, mut ay) = (start[i].0 as i64, start[i].1 as i64);
+        let (mut bx, mut by) = (start[j].0 as i64, start[j].1 as i64);
+        let bi = intents.get(j).copied().unwrap_or(b.intent);
+        let mut running = matches!(bi, Intent::Flee { .. } | Intent::Alert);
+        let asleep = matches!(bi, Intent::Sleep);
+        let flush = if asleep { REACH_CM } else { FLUSH_CM };
+        for _ in 0..sub {
+            let d = isqrt((bx - ax).pow(2) + (by - ay).pow(2));
+            if d <= REACH_CM {
+                // A bird takes wing: once flushed it is gone, and asleep it roosts out of reach
+                // (in a thicket or a hole); only one feeding on the ground can be pounced on [U].
+                let bird = bs.plan == crate::species::Plan::Bird;
+                let p = if bird { if running || asleep { 0 } else { 150 } }
+                    else if running { if vb < va { 400 } else { 60 } }
+                    // Unaware: a pounce. A grown body is harder to pin and kill than a young one
+                    // (×0.5 for an adult, up to ×1.5 for a newborn) [U].
+                    else { (if asleep { 700 } else { match bi { Intent::Rest => 500, Intent::Forage { .. } => 400, _ => 250 } }) * (1500 - share) / 1000 };
+                let r = hash(self.seed, self.tick as u64, a.id as u64 ^ ((b.id as u64) << 32), 0xca7c) % 1000;
+                if (r as i64) < p { self.stats.kills[a.sp as usize] += 1; return Some(target); }
+                return None;
+            }
+            if !running && d <= flush { running = true; }
+            let step = va.min(d);
+            ax += (bx - ax) * step / d.max(1); ay += (by - ay) * step / d.max(1);
+            if running {
+                let (dx, dy) = (bx - ax, by - ay);
+                let dd = isqrt(dx * dx + dy * dy).max(1);
+                bx += dx * vb / dd; by += dy * vb / dd;
+            }
+        }
+        None
     }
 
     /// Death: the body becomes a carcass where it lies.

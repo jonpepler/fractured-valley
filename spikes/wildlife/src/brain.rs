@@ -196,15 +196,34 @@ pub struct Patches {
     pub best: Vec<[(u32, i64); 5]>,
     pub cover: Vec<i32>,
     pub water: Vec<bool>,
+    /// Per patch: the nearest patch with cover ≥ 600 within `LANDMARK_CM` (habitat never changes,
+    /// so this is built once).
+    pub far_cover: Vec<Option<u32>>,
     pub next: usize,
 }
+
+/// How far a wood or thicket is seen (a landmark on the skyline) [U].
+pub const LANDMARK_CM: i32 = 30_000;
 
 impl Patches {
     fn new(sim: &Sim) -> Patches {
         let (pw, ph) = ((sim.valley.w + PATCH - 1) / PATCH, (sim.valley.h + PATCH - 1) / PATCH);
         let n = (pw * ph) as usize;
-        let mut p = Patches { pw, ph, best: vec![[(0, 0); 5]; n], cover: vec![0; n], water: vec![false; n], next: 0 };
+        let mut p = Patches { pw, ph, best: vec![[(0, 0); 5]; n], cover: vec![0; n], water: vec![false; n], far_cover: vec![None; n], next: 0 };
         for i in 0..n { p.refresh(sim, i); }
+        let r = LANDMARK_CM / (TILE_CM * PATCH);
+        for i in 0..n {
+            let (px, py) = (i as i32 % pw, i as i32 / pw);
+            let mut best: Option<(i32, u32)> = None;
+            for qy in (py - r).max(0)..=(py + r).min(ph - 1) {
+                for qx in (px - r).max(0)..=(px + r).min(pw - 1) {
+                    let q = (qy * pw + qx) as usize;
+                    let d = (qx - px).abs().max((qy - py).abs());
+                    if p.cover[q] >= 600 && best.is_none_or(|b| (d, q as u32) < b) { best = Some((d, q as u32)); }
+                }
+            }
+            p.far_cover[i] = best.map(|b| b.1);
+        }
         p
     }
     fn refresh(&mut self, sim: &Sim, i: usize) {
@@ -316,7 +335,7 @@ impl MindBrain {
         c.expect_at_edge = true; c.food_contingent = true; c.felt_without_sources = true; c.habituate = true;
         c.desperate = true; c.desperate_rest = true; c.empty_memory = true; c.judge_by_sight = true; c.dark_no_evidence = true;
         c.exhausted_sleeps = true; c.lethal_wakes = true; c.absence_by_sight = true; c.search_near = true; c.search_wanted = true;
-        c.harm1 = true; c.harm2 = true; c.integrate_window = true;
+        c.harm1 = true; c.harm2 = true; c.integrate_window = true; c.sight_options = true;
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);
@@ -378,7 +397,7 @@ impl MindBrain {
         let mut hunger = hunger_of(empty, gut + if self.minds[k].sated { SATED_BAND } else { 0 });
         // Past the old cap (`harm1`): the time left before starving at rest, on the mind lab's one
         // scale (1000 at `HARM_H` hours left, 2000 at none).
-        let hours = hours_left(a);
+        let hours = felt_hours(a);
         if hours < HARM_H { hunger = (1000 + (HARM_H - hours.max(0)) * 1000 / HARM_H) as i32; }
         let body = Body { x: pcx, y: pcy, hunger, pain: a.wounds as i32 * 333, asleep: false, drowsy, hunger2: 0, rh: [0; 3] };
         let mut seen = std::mem::take(&mut self.seen_buf);
@@ -405,7 +424,11 @@ impl MindBrain {
             let approaching = prev.iter().any(|&(id, pd)| id == b.id && d + 50 < pd);
             let (bx, by) = sim.valley.tile_of(b.x, b.y);
             let (bx, by) = (bx / PATCH, by / PATCH);
-            let edible_now = ALL[a.sp as usize].diet.prey[b.sp as usize] > 0;
+            // (Only prey it could kill: `Sim::catch` refuses prey over twice its live mass, so an
+            // adult roe deer was chased for days by a fox that starved.)
+            // (Nor a bird roosting or on the wing: `Sim::catch` never succeeds on one.)
+            let gone = b.species().plan == crate::species::Plan::Bird && matches!(b.intent, Intent::Sleep | Intent::Flee { .. });
+            let edible_now = ALL[a.sp as usize].diet.prey[b.sp as usize] > 0 && b.live_g() <= a.live_g() * 2 && !gone;
             seen.push(Seen { id: b.id, kind: b.sp, x: bx, y: by, approaching, available: edible_now });
             dists.push((b.id, d));
         }
@@ -486,6 +509,14 @@ impl MindBrain {
             }
         }
         for (_, s) in &top[..n_top] { seen.push(*s); }
+        // A wood or thicket stands out far beyond the sight that finds food or spots an animal:
+        // with none within `r`, the nearest within `LANDMARK_CM` is seen (precomputed per patch).
+        if cover_best.is_none() {
+            if let Some(ci) = p.far_cover[(pcy * p.pw + pcx) as usize] {
+                let (px, py) = (ci as i32 % p.pw, ci as i32 / p.pw);
+                cover_best = Some((0, Seen { id: PATCH_BASE + ci * 8 + 6, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
+            }
+        }
         if let Some((_, s)) = cover_best { seen.push(s); }
         // Carcasses in sight (for scavengers), up to two.
         if sp.diet.carrion > 0 {
@@ -523,6 +554,22 @@ pub fn hours_left(a: &crate::body::Animal) -> i64 {
     let burn_h = (sp.burn_mj_tick(a.lean) * (3600 / TICK_S)).max(1);
     let lean_spare = (a.lean - a.lean_peak * sp.starve_lean / 1000).max(0);
     (a.fat * Sub::Fat.energy() + lean_spare * Sub::Lean.energy()) / burn_h
+}
+
+/// Hours a full-fat adult of this species lasts at rest (its fasting endurance).
+pub fn full_hours(sp: &species::Species) -> i64 {
+    let burn_h = (sp.burn_mj_tick(sp.lean_mg) * (3600 / TICK_S)).max(1);
+    (sp.fat_max_mg * Sub::Fat.energy() + sp.lean_mg * (1000 - sp.starve_lean) / 1000 * Sub::Lean.energy()) / burn_h
+}
+
+/// Hours left before starving as the mind feels them, on the mind lab's scale (`HARM_H`,
+/// `LETHAL_HOURS`), which was set for large mammals that fast for days. A species whose full store
+/// lasts less than three horizons feels its hours stretched so that harm begins at a third of its
+/// fasting endurance: a great tit (29 h full) feels harm below about 10 h, not below 48 h (which
+/// it never has, so it was always past the cap, always eating and never sleeping).
+pub fn felt_hours(a: &crate::body::Animal) -> i64 {
+    let horizon = (full_hours(a.species()) / 3).clamp(1, HARM_H);
+    hours_left(a) * HARM_H / horizon
 }
 
 /// Drowsiness by hour (per mille): roe crepuscular, hare and fox nocturnal, tit diurnal [U].
@@ -565,7 +612,7 @@ impl Brain for MindBrain {
             (false, Some(t)) => { self.minds[k].slept_from = None; night = sim.tick - t >= NIGHT_MIN_TICKS; }
             (false, None) => {}
         }
-        self.minds[k].mind.life_h = hours_left(a).clamp(0, u16::MAX as i64) as u16;
+        self.minds[k].mind.life_h = felt_hours(a).clamp(0, u16::MAX as i64) as u16;
         let woken = night || (matches!(a.intent, Intent::Sleep) && self.minds[k].slept_from.is_none());
         let due = woken || self.minds[k].mind.due(&s);
         if due { self.full_sense(sim, i, k, &mut s); }
@@ -583,6 +630,20 @@ impl Brain for MindBrain {
         if due { w.eating = match act { Action::Eat { entity } if entity >= PATCH_BASE => s.seen.iter().find(|e| e.id == entity).copied(), _ => None }; }
         if due { self.thinks += 1; } else { self.idles += 1; }
         let mut intent = to_intent(sim, a, act, &s);
+        // Roosting (instinct, [U]): a drowsy animal with nothing pressing (not running, hunting or
+        // eating), out of cover, goes to the nearest cover it can see on the skyline. The mind's
+        // own rule naps only where it rests (a thicket at its place), which an animal that fed
+        // out in the open never reached: its open feeding place always out-scored the far wood.
+        if matches!(intent, Intent::Rest | Intent::Alert) && s.body.drowsy >= ml::NAP_AT && !self.minds[k].mind.napping {
+            let p = self.patches.as_ref().unwrap();
+            let pi = ((s.body.y) * p.pw + s.body.x) as usize;
+            if p.cover[pi] < 600 {
+                if let Some(ci) = p.far_cover[pi] {
+                    let pc = PATCH * TILE_CM;
+                    intent = Intent::Walk { x: (ci as i32 % p.pw) * pc + pc / 2, y: (ci as i32 / p.pw) * pc + pc / 2 };
+                }
+            }
+        }
         self.seen_buf = std::mem::take(&mut s.seen);
         // A young animal not yet weaned keeps close to its mother unless fleeing or eating: it is
         // shown the places she uses (22.11.2).
