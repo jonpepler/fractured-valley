@@ -478,6 +478,18 @@ fn value_noise(seed: u64, x: usize, y: usize, salt: u64, scale: f32) -> f32 {
     top * (1.0 - sy) + bot * sy
 }
 
+/// Splits a caption into lines that fit `w` pixels, breaking after " | " or
+/// a space.
+fn wrap(text: &str, w: i32, k: i32) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split(' ') {
+        let cur = lines.last_mut().unwrap();
+        let try_ = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if fv_render::layers::text_width(&try_, k) <= w || cur.is_empty() { *cur = try_ } else { lines.push(word.to_string()) }
+    }
+    lines
+}
+
 fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize; 3], i64>) {
     let now: BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
     for (&c, _) in last.iter() { if !now.contains_key(&c) { rot.set_live(c, 0, sim) } }
@@ -572,7 +584,7 @@ fn main() {
     // The whole patch, framed as record.rs's --focus world.
     // (or, with --centre, a close view of --view native pixels round that cell).
     let (native_w, native_h) = match a.centre { Some(_) => (a.view[0], a.view[1]), None => ((2 * (nx + ny) + 16) * 4 / 5, (nx + ny + nz + 24) * 4 / 5) };
-    let band = 24 * a.scale.max(1);
+    let band = 44 * a.scale.max(1);
     // (A clip draws with its own renderer; the year one is then a token size.)
     let (width, height) = if a.clip.is_some() { (64, 64) } else { ((native_w as u32 * a.scale).next_multiple_of(2), (native_h as u32 * a.scale).next_multiple_of(2)) };
     let camera = match a.centre {
@@ -651,7 +663,8 @@ fn main() {
             if a.wildlife { actors.extend(wild_actors(&wild, &lay, &mut radii).0) }
             if let Some(c) = camp.as_ref() { actors.extend(village_actors(c, &lay, a.seed).0) }
             let side = a.clip_side.min(a.size);
-            let centre = [lay.hearth[0] - 10, lay.hearth[1] + 6];
+            // Between the hearth and the hut door, so both are in the fire's light.
+            let centre = [lay.hearth[0] - 12, lay.hearth[1] + 12];
             let corner = [centre[0].saturating_sub(side / 2).min(a.size - side), centre[1].saturating_sub(side / 2).min(a.size - side)];
             // The hearth's kindling and logs: dead wood within 3 cells of its middle.
             let mut light = Vec::new();
@@ -665,12 +678,12 @@ fn main() {
             let w8 = (a.weather && wx.wet).then(|| fv_render::weather::Weather { kind: if snow { fv_render::weather::Kind::Snow } else { fv_render::weather::Kind::Rain }, rate_mm_h: 0.5 + wx.rain as f32 / 1000.0 * 8.0, wind_mm_s: [m[0] as f32, m[1] as f32], cloud_permille: wx.cloud.clamp(0, 1000) as u16, flash: None });
             let dom = doy - MONTH_START[month(doy)] + 1;
             let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
-            let cap2 = "sim: ground, light, air, fire, bodies (fv-body), real time | composited: village (mind-lab), wildlife (WO26 lab) | *overlay";
+            let cap2 = format!("real time, a {:.1} m window of the year's world | sim: ground, light, air, fire, bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab) | *overlay", a.clip_side.min(a.size) as f32 / 10.0);
             clip::run(&sim.world, clip::Spec {
                 name: format!("showcase_clip_{name}_d{day}_h{:02}_look{look_name}", hour as u32), out: a.out.clone(), corner, side, sky, wind_mm_s: m, weather: w8,
                 light: if fire { light } else { Vec::new() }, preroll: a.clip_preroll, seconds: a.clip_seconds, scale: a.scale, view: a.view, centre, look: a.look, radii, actors,
-                caption: format!("{} {}  {:02}:{:02}  {:+.0}C  real time, camp window {:.1} m", dom, MONTHS[month(doy)], hour as u32, (hour.fract() * 60.0) as u32, air as f32 / 1000.0, side as f32 / 10.0),
-                caption2: cap2,
+                caption: format!("{} {}  {:02}:{:02}  {:+.0}C", dom, MONTHS[month(doy)], hour as u32, (hour.fract() * 60.0) as u32, air as f32 / 1000.0),
+                caption2: &cap2,
             });
             println!("command: {}", a.cmd);
             return;
@@ -762,7 +775,9 @@ fn main() {
 // The caption rule: what is simulated, scripted, composited or overlaid.
         let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
         let line = format!("sim: ground, light, plants, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; hare numbers await a fix) | *overlay", if who.is_empty() { "" } else { ", " });
-        c.text(4 * k, height as i32 + 13 * k, &line, [150, 150, 150], k);
+        // The caption rule: the whole sentence on screen, wrapped at its bars.
+        let k2 = (k * 2 / 3).max(1);
+        for (i, part) in wrap(&line, width as i32 - 8 * k, k2).iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * i as i32, part, [150, 150, 150], k2) }
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("write to ffmpeg");
         if f % still_every == 0 || f + 1 == a.frames {
             write_png(&format!("{}/{tag}-t{:04}-{}{}.png", a.out, f, dom, MONTHS[month(doy)]), width, height + band, &c.px);

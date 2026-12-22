@@ -101,7 +101,10 @@ pub fn run(w: &World, s: Spec) {
     let burning = |w: &World| { let mut n = 0; for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { if w.get(x, y, z).lit { n += 1 } } } } n };
     println!("clip: 3 of {} kindling cells heated; {} cells burning after the preroll", s.light.len(), burning(&sim.world));
     // Film.
-    let band = 24 * s.scale;
+    // The caption: a first line at full size, the rule's sentence smaller and wrapped.
+    let (k, k2) = (s.scale as i32, (s.scale as i32 * 2 / 3).max(1));
+    let rule = crate::wrap(s.caption2, (s.view[0] as u32 * s.scale) as i32 - 8 * k, k2);
+    let band = (14 * k + rule.len() as i32 * 10 * k2) as u32;
     let (width, height) = ((s.view[0] as u32 * s.scale).next_multiple_of(2), (s.view[1] as u32 * s.scale).next_multiple_of(2));
     let mut r = Renderer::new_headless(width, height).expect("GPU");
     r.set_figure_look(s.look);
@@ -137,10 +140,9 @@ pub fn run(w: &World, s: Spec) {
         let mut img = vec![0u8; (width * (height + band) * 4) as usize];
         img[..px.len()].copy_from_slice(&px);
         for p in img[px.len()..].chunks_mut(4) { p.copy_from_slice(&[14, 14, 18, 255]) }
-        let k = s.scale as i32;
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
         c.text(4 * k, height as i32 + 3 * k, &format!("{}  +{:.2} s", s.caption, f as f32 / 20.0), [235, 235, 235], k);
-        c.text(4 * k, height as i32 + 13 * k, s.caption2, [150, 150, 150], k);
+        for (i, part) in rule.iter().enumerate() { c.text(4 * k, height as i32 + 13 * k + 10 * k2 * i as i32, part, [150, 150, 150], k2) }
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("ffmpeg");
         if f == 0 || f == frames / 2 || f + 1 == frames { crate::write_png(&format!("{}/{}-t{:04}.png", s.out, s.name, f), width, height + band, &c.px) }
         t_draw += t.elapsed().as_secs_f64();

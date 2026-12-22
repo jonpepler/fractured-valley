@@ -105,9 +105,21 @@ pub fn sky_at(doy: u32, hour: f32, w: &Weather) -> Sky {
     let up = d[2] as f64 / 65_536.0;
     let cloud = w.cloud as f64 / 1000.0;
     if up <= 0.02 {
+        // Twilight: after sunset the sky still lights the ground, falling about
+        // tenfold for every 3° the sun sinks (3 W/m² at the horizon, ~0.03 W/m²
+        // at civil twilight's end, 6° down; starlight by ~12°). fv-core's sky
+        // light is whole W/m², so below 1 W/m² it goes through the moon's
+        // µW/m² channel, from straight overhead (a seam, labelled in the design note).
+        let depth = -up.asin().to_degrees(); // degrees below the horizon
+        let tw = 3.0 * 10f64.powf(-depth / 3.0) * (1.0 - 0.7 * cloud);
         // Night: a moon on clear nights in the run's half of each month (a stand-in for its phase).
         let moonlit = cloud < 0.6 && (doy % 29) < 15;
-        return if moonlit { Sky::moon() } else { Sky::NIGHT };
+        let mut sky = if moonlit { Sky::moon() } else { Sky::NIGHT };
+        sky.clear = cloud < 0.85;
+        if tw >= 1.0 { sky.sky_w_m2 = tw.round() as i64 }
+        else if !moonlit && tw * 1e6 >= 1.0 { sky.moon_uw_m2 = (tw * 1e6) as i64; sky.moon_dir = [0, 0, -65_536] }
+        else if moonlit { sky.moon_uw_m2 += (tw * 1e6) as i64 }
+        return sky;
     }
     let g = geo_to_world([d[0] as f64 / 65_536.0, d[1] as f64 / 65_536.0]);
     let toward = [-g[0], -g[1], -up];
