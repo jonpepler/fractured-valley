@@ -531,7 +531,9 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 if !(len.is_finite() && len > 0.0) { continue }
                 // Nothing carried is longer than a few people are tall.
                 let len = len.min(HELD_MAX * size);
-                let c = tone(held.colour);
+                // What's held keeps its own colour (no pallor on a dead hand's
+                // stick).
+                let c = super::srgb_to_linear(grade.apply(held.colour));
                 let (e, hp) = (joints[elbow], joints[hand]);
                 let arm = unit([hp[0] - e[0], hp[1] - e[1], hp[2] - e[2]]);
                 let outward = [facing[2] * side, facing[3] * side, 0.0];
@@ -550,7 +552,9 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                     fv_draw::HeldShape::Body => {
                         // Along the facing, under the forearm, out from the hip.
                         let r = 0.3 * len;
-                        let mid = [hp[0] + outward[0] * 0.5 * r, hp[1] + outward[1] * 0.5 * r, hp[2] - 0.4 * r];
+                        // Never sunk into the ground under someone lying down.
+                        let floor = ground.unwrap_or(f.at[2]) + 0.8 * r;
+                        let mid = [hp[0] + outward[0] * 0.5 * r, hp[1] + outward[1] * 0.5 * r, (hp[2] - 0.4 * r).max(floor)];
                         push(&mut out, along(mid, fwd, -0.4 * len), along(mid, fwd, 0.3 * len), r, 0.8 * r, c, c, 0, [0.0; 4], [0.0; 3]);
                     }
                 }
@@ -569,7 +573,7 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
             let ears = f.shape.ears as f32 / 100.0;
             if ears > 0.0 {
                 // Laid back when fleeing or asleep, pricked when alert.
-                let up = match f.hint { Hint::Flee | Hint::Sleep | Hint::Swim => 0.35, Hint::Alert => 1.3, _ => 1.0 };
+                let up = match f.hint { Hint::Flee | Hint::Sleep | Hint::Swim => 0.35, Hint::Alert | Hint::Display | Hint::Threat | Hint::Strike => 1.3, _ => 1.0 };
                 // Long ears (a hare's) stand up straighter and closer
                 // together, and are broader to the tip, so they still show
                 // on a body a few pixels long.
