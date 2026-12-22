@@ -17,3 +17,4 @@ hot_stone_traps_its_flashed_vapour	gas_density	(stone)	engine (flash of superhea
 water_below_freezing_stays_liquid	water_unfrozen	below freezing	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice
 landed_block_keeps_air_in_no_pore_space	gas_density	µg of gas in 0 ml	engine (falling pieces)	repros/2026-12-22-landed-block-air
 wet_leaves_near_boiling_freeze_their_gas	temp_range	gas -|(leaves)	engine (evaporation)	repros/2026-12-22-wet-leaves-gas-cold
+landed_block_keeps_air_in_no_pore_space	gas_density	of gas in 10 ml|(radioactive ore)	engine (falling pieces)	repros/2026-12-22-landed-block-air
