@@ -55,6 +55,9 @@ pub struct Sim {
     pub sw: Switches,
 }
 
+/// Species that sleep lightly enough to bolt as from rest: roe, hare.
+pub const LIGHT_SLEEPER: [bool; 4] = [true, true, false, false];
+
 /// The first tick of a run. Ticks count from here so founders can be born before the run starts
 /// (their `born` tick is earlier); `Sim::day` counts from it.
 pub const EPOCH: u32 = 20 * YEAR;
@@ -233,10 +236,9 @@ impl Sim {
                 let d = isqrt(dx * dx + dy * dy).max(1);
                 (a.x + (dx * sp.run_cm as i64 / d) as i32, a.y + (dy * sp.run_cm as i64 / d) as i32, sp.run_cm)
             }
-            Intent::Chase { target } => match self.index_of(target) {
-                Some(j) => (self.animals[j].x, self.animals[j].y, sp.run_cm),
-                None => return 0,
-            },
+            // A chase is run by `catch` in one-second steps after every body has moved: the
+            // chaser's body is placed there, where the pursuit left it.
+            Intent::Chase { .. } => { self.animals[i].moved = 0; return 0; }
             _ => { self.animals[i].moved = 0; return 0; }
         };
         let a = &mut self.animals[i];
@@ -438,26 +440,40 @@ impl Sim {
         let (mut bx, mut by) = (start[j].0 as i64, start[j].1 as i64);
         let bi = intents.get(j).copied().unwrap_or(b.intent);
         let mut running = matches!(bi, Intent::Flee { .. } | Intent::Alert);
-        let asleep = matches!(bi, Intent::Sleep);
+        // Hares and roe sleep lightly, in a form or a bed with an open view, and bolt as from rest
+        // [U: lagomorphs and deer rest alert; most of their sleep is light]; others sleep deeply.
+        let asleep = matches!(bi, Intent::Sleep) && !LIGHT_SLEEPER[b.sp as usize];
         let flush = if asleep { REACH_CM } else { FLUSH_CM };
-        for _ in 0..sub {
+        for t in 0..sub {
             let d = isqrt((bx - ax).pow(2) + (by - ay).pow(2));
             if d <= REACH_CM {
                 // A bird takes wing: once flushed it is gone, and asleep it roosts out of reach
                 // (in a thicket or a hole); only one feeding on the ground can be pounced on [U].
                 let bird = bs.plan == crate::species::Plan::Bird;
-                let p = if bird { if running || asleep { 0 } else { 150 } }
+                let p = if bird { if running || asleep || b.age_d(self.tick) < crate::brain::NESTLING_D { 0 } else { 150 } }
                     else if running { if vb < va { 400 } else { 60 } }
                     // Unaware: a pounce. A grown body is harder to pin and kill than a young one
                     // (×0.5 for an adult, up to ×1.5 for a newborn) [U].
                     else { (if asleep { 700 } else { match bi { Intent::Rest => 500, Intent::Forage { .. } => 400, _ => 250 } }) * (1500 - share) / 1000 };
                 let r = hash(self.seed, self.tick as u64, a.id as u64 ^ ((b.id as u64) << 32), 0xca7c) % 1000;
-                if (r as i64) < p { self.stats.kills[a.sp as usize] += 1; return Some(target); }
+                if (r as i64) < p { self.stats.kills[a.sp as usize] += 1; self.chaser_to(i, ax, ay, start[i]); return Some(target); }
                 // A mammal that slips the strike may still be bitten (one in three [U]): the pain
                 // is how its mind learns what the hunter is (ruling R3: learning on top of instinct).
                 if bs.plan == crate::species::Plan::Quadruped && r % 3 == 0 {
                     let w = &mut self.animals[j].wounds; *w = (*w + 1).min(2);
                 }
+                // Missed: the prey bolts for the rest of the tick, away from the chaser, which
+                // pulls up (a fox gives up a failed rush [U: Červený et al. 2011]).
+                if bs.plan == crate::species::Plan::Quadruped {
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let dd = isqrt(dx * dx + dy * dy).max(1);
+                    let run = bs.run_cm as i64 * sqrt_pm / 1000 / sub * (sub - t);
+                    let (dx, dy) = if dd <= 1 { (run, 0) } else { (dx * run / dd, dy * run / dd) };
+                    let (wcm, hcm) = (self.valley.width_cm() as i64, self.valley.height_cm() as i64);
+                    let b = &mut self.animals[j];
+                    b.x = (bx + dx).clamp(0, wcm - 1) as i32; b.y = (by + dy).clamp(0, hcm - 1) as i32;
+                }
+                self.chaser_to(i, ax, ay, start[i]);
                 return None;
             }
             if !running && d <= flush { running = true; }
@@ -469,7 +485,19 @@ impl Sim {
                 bx += dx * vb / dd; by += dy * vb / dd;
             }
         }
+        self.chaser_to(i, ax, ay, start[i]);
         None
+    }
+
+    /// Put a chaser where its pursuit ended, and owe the running it did (paid at its next burn).
+    fn chaser_to(&mut self, i: usize, ax: i64, ay: i64, from: (i32, i32)) {
+        let (wcm, hcm) = (self.valley.width_cm(), self.valley.height_cm());
+        let a = &mut self.animals[i];
+        a.x = (ax as i32).clamp(0, wcm - 1); a.y = (ay as i32).clamp(0, hcm - 1);
+        let d = dist(from.0, from.1, a.x, a.y);
+        a.moved = d as i32;
+        let sp = a.species();
+        a.owed_mj += sp.cot_mj_cm * d * a.lean / sp.lean_mg.max(1);
     }
 
     /// Death: the body becomes a carcass where it lies.

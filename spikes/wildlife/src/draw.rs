@@ -62,7 +62,7 @@ pub fn colours(sp: u8, doy: u32) -> [[u8; 3]; 7] {
     let (fur, feather, horn) = match sp {
         // Roe: red-brown summer coat from about mid-May to September, grey-brown winter coat [U];
         // dark hooves.
-        ROE_I => (if summer(doy) { [0x9a, 0x4b, 0x24] } else { [0x6b, 0x5e, 0x50] }, c[4], [0x2a, 0x24, 0x20]),
+        ROE_I => (if summer(doy) { [0x80, 0x5e, 0x44] } else { [0x6b, 0x5e, 0x50] }, c[4], [0x2a, 0x24, 0x20]),
         // Hare: brown, grizzled; dark claws.
         HARE_I => ([0x8c, 0x6a, 0x46], c[4], [0x3a, 0x30, 0x2a]),
         // Fox: orange-red; dark claws (the black "stockings" are a mark).
@@ -87,7 +87,7 @@ pub fn marks(sp: u8, doy: u32) -> Vec<(Mark, [u8; 3])> {
         // "target" in winter (it is flared when alarmed); a black nose and muzzle.
         ROE_I => vec![(Mark::Rump, if summer(doy) { [0xe0, 0xcc, 0xa4] } else { WHITE }), (Mark::Face, BLACK)],
         // Hare: black ear tips (drawn as Head; fv-draw has no ear mark), white belly.
-        HARE_I => vec![(Mark::Head, BLACK), (Mark::Belly, [0xee, 0xe8, 0xdc])],
+        HARE_I => vec![(Mark::Belly, [0xee, 0xe8, 0xdc]), (Mark::TailTip, [0xf4, 0xf4, 0xf0])],
         // Fox: white tail tip, throat and belly; black "stockings" on the legs.
         FOX_I => vec![(Mark::TailTip, WHITE), (Mark::Throat, WHITE), (Mark::Belly, [0xec, 0xe6, 0xdc]), (Mark::Legs, [0x26, 0x1e, 0x1a])],
         // Great tit: black cap and a black stripe down the throat and breast, white cheeks,

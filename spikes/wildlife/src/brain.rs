@@ -399,7 +399,7 @@ impl MindBrain {
         let (tx, ty) = sim.valley.tile_of(a.x, a.y);
         let (pcx, pcy) = (tx / PATCH, ty / PATCH);
         let hour = ((sim.tick - crate::sim::EPOCH) % DAY) * 24 / DAY;
-        let drowsy = DROWSY[a.sp as usize][hour as usize] as i32;
+        let drowsy = if a.sp == crate::species::TIT_I { day_drowsy(sim.doy(), ((sim.tick - crate::sim::EPOCH) % DAY) as i64) } else { DROWSY[a.sp as usize][hour as usize] as i32 };
         // Hunger: how empty the fat store is (the time left before starving, as a share of a full
         // store's), damped by a full gut (food still to come in).
         let gut = (a.gut.total() * 1000 / (sp.gut_mg * a.lean / sp.lean_mg.max(1)).max(1)).min(1000);
@@ -437,7 +437,8 @@ impl MindBrain {
             // (Only prey it could kill: `Sim::catch` refuses prey over twice its live mass, so an
             // adult roe deer was chased for days by a fox that starved.)
             // (Nor a bird roosting or on the wing: `Sim::catch` never succeeds on one.)
-            let gone = b.species().plan == crate::species::Plan::Bird && matches!(b.intent, Intent::Sleep | Intent::Flee { .. });
+            // (Nor nestlings: great tits nest in tree holes, out of a fox's reach [U].)
+            let gone = b.species().plan == crate::species::Plan::Bird && (matches!(b.intent, Intent::Sleep | Intent::Flee { .. }) || b.age_d(sim.tick) < NESTLING_D);
             let edible_now = ALL[a.sp as usize].diet.prey[b.sp as usize] > 0 && b.live_g() <= a.live_g() * 2 && !gone;
             seen.push(Seen { id: b.id, kind: b.sp, x: bx, y: by, approaching, available: edible_now });
             dists.push((b.id, d));
@@ -584,6 +585,21 @@ pub fn full_hours(sp: &species::Species) -> i64 {
 pub fn felt_hours(a: &crate::body::Animal) -> i64 {
     let horizon = (full_hours(a.species()) / 3).clamp(1, HARM_H);
     hours_left(a) * HARM_H / horizon
+}
+
+/// Day length by month at about 52° N (hours ×10) [U: standard almanac values].
+const DAYLEN_10: [i64; 12] = [80, 100, 118, 136, 153, 164, 160, 144, 126, 107, 88, 76];
+
+/// A diurnal bird's drowsiness from the sun: low between sunrise and sunset, high in the dark,
+/// ramping over the hour around each (solar time; sunrise = 12 − L/2).
+pub fn day_drowsy(doy: u32, tick_of_day: i64) -> i32 {
+    let l = DAYLEN_10[crate::world::month_of(doy)] * DAY as i64 / 240; // ticks of daylight
+    let (rise, set) = (DAY as i64 / 2 - l / 2, DAY as i64 / 2 + l / 2);
+    let ramp = DAY as i64 / 24;
+    let t = tick_of_day;
+    let light = if t < rise - ramp || t > set + ramp { 0 } else if t < rise + ramp { (t - (rise - ramp)) * 1000 / (2 * ramp) }
+        else if t > set - ramp { ((set + ramp) - t) * 1000 / (2 * ramp) } else { 1000 };
+    (900 - light * 8 / 10) as i32
 }
 
 /// Drowsiness by hour (per mille): roe crepuscular, hare and fox nocturnal, tit diurnal [U].
@@ -753,7 +769,10 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                         if v > best.0 { best = (v, tx * TILE_CM + TILE_CM / 2, ty * TILE_CM + TILE_CM / 2, food); }
                     }
                 }
-                return Intent::Forage { x: best.1, y: best.2, food: best.3 };
+                // Each forager works its own part of the tile (seeded by who and where).
+                let r = hash(a.id as u64, best.1 as u64, best.2 as u64, 0xf0a9);
+                let (ox, oy) = ((r % 700) as i32 - 350, ((r >> 20) % 700) as i32 - 350);
+                return Intent::Forage { x: best.1 + ox, y: best.2 + oy, food: best.3 };
             }
             // A creature: a hunt.
             Intent::Chase { target: entity }

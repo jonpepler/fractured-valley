@@ -26,6 +26,22 @@
 //! kilometres (noise 0..1000 × 1500 cm), so the default 0.002 turns ~22 m per tile into ~4 cm (the
 //! valley still rises a few metres across).
 //! The figures' `at.z` is scaled the same way, so feet stay on the ground.
+//!
+//! **`--minds FILE`: real behaviour.** Loads a run saved by `save::save_run` (a valley of animals
+//! each driven by its own mind, `brain::MindBrain`, e.g. from `examples/minds_warm.rs`), steps it
+//! with the minds to tick `--at T`, and films `--seconds` of it with the camera centred on the
+//! animal `--follow ID` (no Grazer, no demo layer: every intent is the animal's mind's). The view
+//! is `--size WxH` at `--k` pixels per cell, dimmed by the time of day; a yellow marker is over
+//! the followed animal and a red one over the animal it is chasing or fleeing from. Text per tick
+//! (burnt in with ffmpeg's `ass` filter): game date and time, the followed animal's species, id,
+//! sex, age and intent, its mind's last `why` and how long ago it thought, the same for the other
+//! animal of a chase, and the command. `--fit`: while the followed animal is in a chase, the
+//! camera centres between the two and zooms out (to 0.6 px per cell at most) to keep both in view.
+//! Written to
+//! `…/videos/wildlife/wildlife-record_minds_<--scene>.mp4` unless `--out`.
+//!
+//!   cargo run --release --example record -- --minds RUN.bin --at T --follow ID --scene NAME
+//!       [--seconds N] [--fps N] [--frames-per-tick N] [--k PX] [--size WxH] [--title TEXT] [--fit]
 
 use fv_draw::{bird, quadruped as q, Figure, Hint, Mark, Part, Plan};
 use fv_wildlife::body::Intent;
@@ -48,16 +64,30 @@ const INSET: (usize, usize, f32) = (520, 280, 7.0);
 /// When the chase runs (ticks from the start of the clip).
 const CHASE: std::ops::Range<u32> = 8..12;
 
-struct Args { out: String, seconds: u32, fps: u32, fpt: u32, relief: f32, plain: bool }
+struct Args {
+    out: String, seconds: u32, fps: u32, fpt: u32, relief: f32, plain: bool,
+    // --minds mode
+    minds: Option<String>, at: u32, follow: u32, scene: String, k: f32, size: (usize, usize), title: String, out_set: bool, cmd: String, fit: bool,
+}
 
 fn args() -> Args {
-    let mut a = Args { out: "/home/user/fractured-valley-store/videos/wildlife/wildlife-record_meadow_day_cpu_grazer-chase.mp4".into(), seconds: 12, fps: 10, fpt: 6, relief: 0.002, plain: false };
+    let mut a = Args { out: "/home/user/fractured-valley-store/videos/wildlife/wildlife-record_meadow_day_cpu_grazer-chase.mp4".into(), seconds: 12, fps: 10, fpt: 6, relief: 0.002, plain: false,
+        minds: None, at: 0, follow: u32::MAX, scene: "scene".into(), k: 4.0, size: (960, 540), title: String::new(), out_set: false, cmd: String::new(), fit: false };
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    a.cmd = format!("cargo run --release --example record -- {}", raw.iter().map(|s| if s.contains(' ') { format!("'{s}'") } else { s.clone() }).collect::<Vec<_>>().join(" "));
     let mut i = 0;
     while i < raw.len() {
         let v = raw.get(i + 1).cloned().unwrap_or_default();
         match raw[i].as_str() {
-            "--out" => a.out = v,
+            "--out" => { a.out = v; a.out_set = true }
+            "--minds" => a.minds = Some(v),
+            "--at" => a.at = v.parse().expect("--at TICK"),
+            "--follow" => a.follow = v.parse().expect("--follow ID"),
+            "--scene" => a.scene = v,
+            "--k" => a.k = v.parse().expect("--k PX"),
+            "--size" => { let (w, h) = v.split_once('x').expect("--size WxH"); a.size = (w.parse().unwrap(), h.parse().unwrap()) }
+            "--title" => a.title = v,
+            "--fit" => { a.fit = true; i += 1; continue }
             "--seconds" => a.seconds = v.parse().expect("--seconds N"),
             "--fps" => a.fps = v.parse().expect("--fps N"),
             "--frames-per-tick" => a.fpt = v.parse::<u32>().expect("--frames-per-tick N").max(1),
@@ -196,7 +226,8 @@ impl Img {
 fn lin(c: [u8; 3]) -> [f32; 3] { c.map(|v| (v as f32 / 255.0).powf(2.2)) }
 
 /// The ground: a height (whole cells, after `relief`) and a colour per 10 cm column.
-struct Ground { nx: usize, ny: usize, z: Vec<i32>, top: Vec<[f32; 3]> }
+/// A window of it: cells `x0..x0 + nx`, `y0..y0 + ny` (the whole valley in the default mode).
+struct Ground { x0: usize, y0: usize, nx: usize, ny: usize, z: Vec<i32>, top: Vec<[f32; 3]> }
 
 /// Smooth value noise for blurring habitat edges (cells).
 fn vnoise(x: f32, y: f32, cell: f32, salt: u64) -> f32 {
@@ -213,20 +244,29 @@ fn vnoise(x: f32, y: f32, cell: f32, salt: u64) -> f32 {
 fn ground(sim: &Sim, relief: f32, base_cm: f32) -> Ground {
     let v = &sim.valley;
     let (nx, ny) = ((v.width_cm() as f32 / CELL_CM) as usize, (v.height_cm() as f32 / CELL_CM) as usize);
+    ground_window(sim, relief, base_cm, 0, 0, nx, ny)
+}
+
+/// The ground of cells `x0..x0 + nx`, `y0..y0 + ny` (clipped to the valley).
+fn ground_window(sim: &Sim, relief: f32, base_cm: f32, x0: usize, y0: usize, nx: usize, ny: usize) -> Ground {
+    let v = &sim.valley;
+    let (vx, vy) = ((v.width_cm() as f32 / CELL_CM) as usize, (v.height_cm() as f32 / CELL_CM) as usize);
+    let (x0, y0) = (x0.min(vx - 1), y0.min(vy - 1));
+    let (nx, ny) = (nx.min(vx - x0), ny.min(vy - y0));
     let zf = |x: f32, y: f32| (ground_cm(v, x * CELL_CM, y * CELL_CM) - base_cm) * relief / CELL_CM;
     let mut z = vec![0; nx * ny];
     let mut top = vec![[0.0; 3]; nx * ny];
     // Sun from the upper left (screen), fairly high.
     let sun = { let s = [-0.55f32, 0.25, 0.8]; let n = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt(); s.map(|c| c / n) };
     for y in 0..ny { for x in 0..nx {
-        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+        let (fx, fy) = ((x0 + x) as f32 + 0.5, (y0 + y) as f32 + 0.5);
         z[y * nx + x] = zf(fx, fy).round() as i32;
         // Habitat, with edges wobbled by noise (±1.6 m) so 8 m tiles don't show as squares.
         let jx = fx + (vnoise(fx, fy, 25.0, 1) - 0.5) * 32.0;
         let jy = fy + (vnoise(fx, fy, 25.0, 2) - 0.5) * 32.0;
         let (cx, cy) = ((jx * CELL_CM) as i32, (jy * CELL_CM) as i32);
         let t = v.tile_at(cx.clamp(0, v.width_cm() - 1), cy.clamp(0, v.height_cm() - 1));
-        let r = (h(SEED, x as u64, y as u64, 0x6a55) % 1000) as f32 / 1000.0;
+        let r = (h(SEED, (x0 + x) as u64, (y0 + y) as u64, 0x6a55) % 1000) as f32 / 1000.0;
         let patch = vnoise(fx, fy, 6.0, 3);
         let c = match t.hab {
             Habitat::Water => { let c = [0x3a, 0x62, 0x78]; lin(c).map(|v| v * (0.92 + 0.12 * vnoise(fx, fy * 0.3, 3.0, 4))) }
@@ -245,7 +285,7 @@ fn ground(sim: &Sim, relief: f32, base_cm: f32) -> Ground {
         let lit = (n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]).max(0.0) / sun[2];
         top[y * nx + x] = c.map(|v| v * (0.35 + 0.65 * lit));
     }}
-    Ground { nx, ny, z, top }
+    Ground { x0, y0, nx, ny, z, top }
 }
 
 fn draw_ground(img: &mut Img, g: &Ground, cam: Cam) {
@@ -253,7 +293,7 @@ fn draw_ground(img: &mut Img, g: &Ground, cam: Cam) {
     for y in 0..g.ny { for x in 0..g.nx {
         let i = y * g.nx + x;
         let z = g.z[i] as f32;
-        let (fx, fy) = (x as f32, y as f32);
+        let (fx, fy) = ((g.x0 + x) as f32, (g.y0 + y) as f32);
         let (sx, sy) = cam.px([fx, fy, z]);
         if sx < -2.0 * cam.k || sx > w + 2.0 * cam.k || sy < -2.0 * cam.k || sy > hgt + 40.0 * cam.k { continue }
         let d = fx + fy + z;
@@ -589,7 +629,7 @@ fn draw_shadow(img: &mut Img, cam: Cam, f: &Figure, gz: f32) {
 
 /// The ground's height (cells) under a point.
 fn ground_z(g: &Ground, x: f32, y: f32) -> f32 {
-    let (i, j) = ((x.max(0.0) as usize).min(g.nx - 1), (y.max(0.0) as usize).min(g.ny - 1));
+    let (i, j) = (((x - g.x0 as f32).max(0.0) as usize).min(g.nx - 1), ((y - g.y0 as f32).max(0.0) as usize).min(g.ny - 1));
     g.z[j * g.nx + i] as f32
 }
 
@@ -604,6 +644,7 @@ fn draw_scene(img: &mut Img, g: &Ground, cam: Cam, figs: &[Figure], t_s: f32) {
 
 fn main() {
     let a = args();
+    if a.minds.is_some() { return minds::run(a) }
     let mut sim = Sim::new(SEED, TILES.0, TILES.1);
     // 09:00 on 21 June (day 172): summer coats, young about.
     sim.tick = EPOCH + 172 * DAY + 9 * DAY / 24;
@@ -715,4 +756,270 @@ fn main() {
     hv.sort();
     println!("figure-ticks by hint: {hv:?}");
     println!("kills {:?}, carcasses {}; books: mass gap {}, energy gap {}; {} frames written to {}", sim.stats.kills, sim.valley.carcasses.len(), sim.mass_gap(), sim.energy_gap(), frame, a.out);
+}
+
+// ---------------------------------------------------------------- --minds: real behaviour
+
+mod minds {
+    use super::*;
+    use fv_wildlife::body::Food;
+    use fv_wildlife::brain::MindBrain;
+    use fv_wildlife::save::load_run;
+    use std::time::Instant;
+
+    const MONTHS: [(&str, u32); 12] = [("Jan", 31), ("Feb", 28), ("Mar", 31), ("Apr", 30), ("May", 31), ("Jun", 30), ("Jul", 31), ("Aug", 31), ("Sep", 30), ("Oct", 31), ("Nov", 30), ("Dec", 31)];
+
+    fn date(doy: u32) -> String {
+        let mut d = doy;
+        for (m, n) in MONTHS { if d < n { return format!("{} {m}", d + 1) } d -= n }
+        format!("doy {doy}")
+    }
+
+    /// Light on the picture (display only; the sim has no light): full by day, 0.22 at night,
+    /// ramping over 1.5 h round sunrise and sunset, with day length 12 h ± 4.3 h over the year
+    /// (about 51° N), noon at 12:00.
+    fn daylight(doy: u32, sec: f32) -> f32 {
+        let dl = 12.0 + 4.3 * ((doy as f32 - 80.0) / 365.0 * std::f32::consts::TAU).sin();
+        let hr = sec / 3600.0;
+        let (rise, set) = (12.0 - dl / 2.0, 12.0 + dl / 2.0);
+        let up = ((hr - (rise - 0.75)) / 1.5).clamp(0.0, 1.0).min((((set + 0.75) - hr) / 1.5).clamp(0.0, 1.0));
+        0.22 + 0.78 * up
+    }
+
+    const TISSUE: [&str; 5] = ["grass", "browse", "shoots", "bark", "seed and mast"];
+
+    fn who(sim: &Sim, id: u32) -> String {
+        match sim.index_of(id) {
+            Some(i) => {
+                let a = &sim.animals[i];
+                let age = a.age_d(sim.tick);
+                let age = if age >= 365 { format!("{:.1} y", age as f32 / 365.0) } else { format!("{age} d") };
+                format!("{} #{id} ({}, {age})", ALL[a.sp as usize].name, if a.female { "female" } else { "male" })
+            }
+            None => format!("#{id} (dead or gone)"),
+        }
+    }
+
+    fn intent_text(sim: &Sim, i: usize) -> String {
+        let a = &sim.animals[i];
+        let m = |x: i32, y: i32| dist(a.x, a.y, x, y) as f32 / 100.0;
+        match a.intent {
+            Intent::Rest => "Rest".into(),
+            Intent::Sleep => "Sleep".into(),
+            Intent::Alert => "Alert".into(),
+            Intent::Walk { x, y } => format!("Walk (to a point {:.0} m away)", m(x, y)),
+            Intent::Forage { x, y, food } => {
+                let f = match food { Food::Tissue(k) => TISSUE.get(k as usize).copied().unwrap_or("plants").to_string(), Food::Voles => "voles".into(), Food::Insects => "insects".into(), Food::Carcass(c) => format!("carcass {c}") };
+                let d = m(x, y);
+                if d < 1.0 { format!("Forage {f} (here)") } else { format!("Forage {f} (going to a patch {d:.0} m away)") }
+            }
+            Intent::Flee { from_x, from_y } => format!("Flee (from a point {:.0} m away)", m(from_x, from_y)),
+            Intent::Chase { target } => match sim.index_of(target) {
+                Some(j) => format!("Chase {} #{target}, {:.0} m away", ALL[sim.animals[j].sp as usize].name, m(sim.animals[j].x, sim.animals[j].y)),
+                None => format!("Chase #{target} (gone)"),
+            },
+        }
+    }
+
+    fn mind_text(sim: &Sim, b: &MindBrain, id: u32) -> String {
+        let nestling = sim.index_of(id).is_some_and(|i| { let a = &sim.animals[i]; a.species().plan == fv_wildlife::species::Plan::Bird && a.age_d(sim.tick) < fv_wildlife::brain::NESTLING_D });
+        if nestling { return "a nestling: its mind doesn't think until it fledges (brain::NESTLING_D)".into() }
+        match b.minds.iter().find(|w| w.id == id) {
+            Some(w) => {
+                // (`sim.tick` is after the step; the step's thinks are dated the tick before.)
+                let ago = w.mind.last_think.map(|t| sim.tick.saturating_sub(t + 1)).map(|t| match t { 0 => "this tick".to_string(), 1 => "1 tick ago".into(), t => format!("{t} ticks ago") }).unwrap_or_else(|| "never".into());
+                format!("mind's last why: \u{201c}{}\u{201d} (thought {ago})", w.mind.last.why)
+            }
+            None => "no mind".into(),
+        }
+    }
+
+    /// The other animal in a chase: the one followed is chasing, or one chasing it.
+    fn other(sim: &Sim, id: u32) -> Option<u32> {
+        let i = sim.index_of(id)?;
+        if let Intent::Chase { target } = sim.animals[i].intent { return sim.index_of(target).map(|_| target) }
+        sim.animals.iter().find(|b| b.intent == Intent::Chase { target: id }).map(|b| b.id)
+    }
+
+    fn ass_time(frame: u32, fps: u32) -> String {
+        let cs = frame as u64 * 100 / fps as u64;
+        format!("{}:{:02}:{:02}.{:02}", cs / 360_000, cs / 6000 % 60, cs / 100 % 60, cs % 100)
+    }
+    fn ass_esc(t: &str) -> String { t.replace('\\', "/").replace('{', "(").replace('}', ")").replace('\n', "\\N") }
+
+    fn marker(img: &mut Img, x: f32, y: f32, c: [f32; 3]) {
+        for r in 0..9i32 {
+            let half = (9 - r) as f32 * 0.6;
+            for dx in (-half.ceil() as i32)..=(half.ceil() as i32) {
+                let (px, py) = (x as i32 + dx, y as i32 - 14 - (9 - r));
+                if px < 0 || py < 0 || px as usize >= img.w || py as usize >= img.h { continue }
+                let edge = (dx as f32).abs() > half - 1.0 || r == 0;
+                img.rgb[py as usize * img.w + px as usize] = if edge { [0.0, 0.0, 0.0] } else { c };
+            }
+        }
+    }
+
+    pub fn run(a: Args) {
+        let t0 = Instant::now();
+        let path = a.minds.clone().unwrap();
+        let (mut sim, mut brain) = load_run(&std::fs::read(&path).expect("read the run")).expect("load the run");
+        assert!(a.at >= sim.tick, "--at {} is before the run's tick {}", a.at, sim.tick);
+        while sim.tick < a.at { sim.step(&mut brain); }
+        let pre_s = t0.elapsed().as_secs_f64();
+        let follow = a.follow;
+        assert!(sim.index_of(follow).is_some(), "animal {follow} is not in the valley at tick {}", sim.tick);
+        let out = if a.out_set { a.out.clone() } else { format!("/home/user/fractured-valley-store/videos/wildlife/wildlife-record_minds_{}.mp4", a.scene) };
+        std::fs::create_dir_all(std::path::Path::new(&out).parent().unwrap()).unwrap();
+        let (tmp, ass) = (format!("{out}.nosubs.mp4"), format!("{out}.ass"));
+
+        let base = sim.valley.tiles.iter().map(|t| t.z).min().unwrap() as f32;
+        let (vw, vh) = a.size;
+        let mut k = a.k;
+        // Cells round the centre that can be in view, and the slack before the ground is rebuilt.
+        let half_at = |k: f32| ((vw as f32 / (2.0 * k) + vh as f32 / k) / 2.0) as usize + 40;
+        let mut half = half_at(k);
+        let slack = 100usize;
+        let build = |sim: &Sim, c: [f32; 3], half: usize| {
+            let (cx, cy) = (c[0].max(0.0) as usize, c[1].max(0.0) as usize);
+            ground_window(sim, a.relief, base, cx.saturating_sub(half + slack), cy.saturating_sub(half + slack), 2 * (half + slack), 2 * (half + slack))
+        };
+        let scaled = |sim: &Sim, f: &Figure| {
+            let mut f = f.clone();
+            let gcm = ground_cm(&sim.valley, f.at[0] * CELL_CM, f.at[1] * CELL_CM);
+            f.at[2] = (gcm - base) * a.relief / CELL_CM + (f.at[2] - gcm / CELL_CM);
+            f
+        };
+        let snapshot = |sim: &Sim, prev: &[Figure]| { let mut v = draw::figures(sim); draw::carry_facing(sim, prev, &mut v); v.iter().map(|f| scaled(sim, f)).collect::<Vec<_>>() };
+        let mut cur = snapshot(&sim, &[]);
+        let mut centre = cur.iter().find(|f| f.id == follow as u64).unwrap().at;
+        let mut g = build(&sim, centre, half);
+        let mut g_at = centre;
+        let mut builds = 1;
+
+        let mut ff = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{vw}x{vh}"), "-r", &a.fps.to_string(), "-i", "-",
+                   "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-preset", "veryfast", &tmp])
+            .stdin(Stdio::piped()).spawn().expect("start ffmpeg");
+        let frames = a.seconds * a.fps;
+        let ticks = frames.div_ceil(a.fpt);
+        let speed = a.fps as f32 * TICK_S as f32 / a.fpt as f32;
+        println!("loaded {path} and stepped to tick {} (doy {}) in {pre_s:.1}s; {} animals; following {}; {ticks} ticks, {frames} frames {vw}×{vh} → {out}", sim.tick, sim.doy(), sim.animals.len(), who(&sim, follow));
+        let mut walked: HashMap<u64, f32> = HashMap::new();
+        let mut frame = 0u32;
+        let mut events: Vec<(u32, u32, String)> = vec![];
+        let mut log: Vec<String> = vec![];
+        let t1 = Instant::now();
+        'run: for _ in 0..ticks {
+            // Chick feeds this tick: the followed animal's unweaned young whose gut grew.
+            let young: Vec<(u32, i64)> = sim.animals.iter().filter(|c| c.mother == Some(follow) && c.age_d(sim.tick) < c.species().wean_d).map(|c| (c.id, c.gut.total())).collect();
+            let tick0 = sim.tick;
+            sim.step(&mut brain);
+            let fed = young.iter().filter(|(id, g0)| sim.index_of(*id).is_some_and(|i| sim.animals[i].gut.total() > *g0 + 5)).count();
+            let next = snapshot(&sim, &cur);
+            let oth = other(&sim, follow);
+            // The text for this tick.
+            let secs = (tick0 - EPOCH) % DAY * TICK_S as u32;
+            let mut lines = vec![];
+            if !a.title.is_empty() { lines.push(format!("{{\\b1}}{}{{\\b0}}", ass_esc(&a.title))) }
+            lines.push(ass_esc(&format!("{} (doy {}), {:02}:{:02}:{:02}, tick {}  ·  each 15 s tick = {} frames ({:.0}× real time)", date(sim.doy()), sim.doy(), secs / 3600, secs / 60 % 60, secs % 60, sim.tick, a.fpt, speed)));
+            let ftext = match sim.index_of(follow) {
+                Some(i) => format!("Following (yellow): {}: {}  [on {:?}]", who(&sim, follow), intent_text(&sim, i), sim.valley.tile_at(sim.animals[i].x, sim.animals[i].y).hab),
+                None => format!("Following (yellow): #{follow}: dead or gone"),
+            };
+            lines.push(ass_esc(&ftext));
+            lines.push(ass_esc(&format!("    {}", mind_text(&sim, &brain, follow))));
+            if !young.is_empty() {
+                let near = young.iter().filter_map(|(id, _)| sim.index_of(*id)).map(|j| dist(sim.animals[j].x, sim.animals[j].y, sim.animals[sim.index_of(follow).unwrap_or(j)].x, sim.animals[sim.index_of(follow).unwrap_or(j)].y)).min().unwrap_or(0);
+                lines.push(ass_esc(&format!("    its unweaned young: {} (nearest {:.0} m away); fed this tick: {fed}", young.len(), near as f32 / 100.0)));
+            }
+            if let Some(o) = oth {
+                let oi = sim.index_of(o).unwrap();
+                lines.push(ass_esc(&format!("Other (red): {}: {}", who(&sim, o), intent_text(&sim, oi))));
+                lines.push(ass_esc(&format!("    {}", mind_text(&sim, &brain, o))));
+            }
+            let text = lines.join("\\N");
+            let fi = sim.index_of(follow);
+            log.push(format!("tick {} {:02}:{:02} | {} | {}", sim.tick, secs / 3600, secs / 60 % 60, fi.map(|i| intent_text(&sim, i)).unwrap_or("gone".into()), mind_text(&sim, &brain, follow)));
+            let f0 = frame;
+            for j in 0..a.fpt {
+                if frame >= frames { break }
+                let t = j as f32 / a.fpt as f32;
+                let t_s = frame as f32 / a.fps as f32;
+                let mut figs: Vec<Figure> = Vec::new();
+                for n in &next {
+                    let Some(p) = cur.iter().find(|p| p.id == n.id) else { if t > 0.5 { figs.push(n.clone()) } continue };
+                    let mut f = p.lerp(n, t);
+                    f.hint = n.hint;
+                    let ft = (t * 3.0).min(1.0);
+                    let fc = [0, 1].map(|k| p.facing[k] + (n.facing[k] - p.facing[k]) * ft);
+                    let l = fc[0].hypot(fc[1]).max(1e-6);
+                    f.facing = if l > 0.05 { [fc[0] / l, fc[1] / l] } else { n.facing };
+                    let step = ((n.at[0] - p.at[0]).hypot(n.at[1] - p.at[1])) / a.fpt as f32;
+                    let d = walked.entry(f.id).or_default();
+                    *d += step;
+                    let stride = f.size * if matches!(f.hint, Hint::Run | Hint::Flee) { 1.6 } else if f.plan == Plan::Bird { 4.0 } else { 0.9 };
+                    f.phase = if f.hint == Hint::Fly { (t_s * 18.0 * 256.0) as u32 as u8 } else { (*d / stride.max(0.1) * 256.0) as u32 as u8 };
+                    figs.push(f);
+                }
+                let fp = figs.iter().find(|f| f.id == follow as u64).map(|f| f.at);
+                let op = oth.filter(|_| a.fit).and_then(|o| figs.iter().find(|f| f.id == o as u64)).map(|f| f.at);
+                match (fp, op) {
+                    // --fit: both animals of a chase in view: centre between them, zoomed out
+                    // as far as needed (eased a little each frame).
+                    (Some(p), Some(q)) => {
+                        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+                        let kt = a.k.min(0.8 * vw as f32 / (dx - dy).abs().max(1e-3)).min(1.4 * vh as f32 / (dx + dy).abs().max(1e-3)).max(0.6);
+                        let mid = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, (p[2] + q[2]) / 2.0];
+                        for j in 0..3 { centre[j] += (mid[j] - centre[j]) * 0.35 }
+                        k += (kt - k) * 0.35;
+                    }
+                    (Some(p), None) => {
+                        if a.fit { for j in 0..3 { centre[j] += (p[j] - centre[j]) * 0.35 } k += (a.k - k) * 0.35 } else { centre = p }
+                    }
+                    _ => {}
+                }
+                let need = half_at(k);
+                if need > half || (centre[0] - g_at[0]).abs() > slack as f32 * 0.8 || (centre[1] - g_at[1]).abs() > slack as f32 * 0.8 {
+                    half = half.max(need);
+                    g = build(&sim, centre, half); g_at = centre; builds += 1;
+                }
+                let lim = half as f32 + 20.0;
+                figs.retain(|f| (f.at[0] - centre[0]).abs() < lim && (f.at[1] - centre[1]).abs() < lim);
+                let cam = Cam { k, ox: vw as f32 / 2.0 - k * (centre[0] - centre[1]), oy: vh as f32 * 0.55 - k * (centre[0] + centre[1]) / 2.0 + k * centre[2] };
+                let mut img = Img::new(vw, vh, lin([0x9c, 0xb8, 0xc4]));
+                draw_scene(&mut img, &g, cam, &figs, t_s);
+                let light = daylight(sim.doy(), secs as f32 + t * TICK_S as f32);
+                for c in img.rgb.iter_mut() { *c = [c[0] * light, c[1] * light, c[2] * (light + (1.0 - light) * 0.3)] }
+                for (id, col) in [(Some(follow), [1.0, 0.85, 0.05]), (oth, [0.95, 0.08, 0.05])] {
+                    let Some(id) = id else { continue };
+                    if let Some(f) = figs.iter().find(|f| f.id == id as u64) {
+                        let (x, y) = cam.px([f.at[0], f.at[1], f.at[2] + f.size * 0.75]);
+                        marker(&mut img, x, y, col);
+                    }
+                }
+                ff.stdin.as_mut().unwrap().write_all(&img.bytes()).expect("write to ffmpeg");
+                frame += 1;
+            }
+            events.push((f0, frame, text));
+            cur = next;
+            if frame >= frames { break 'run }
+        }
+        drop(ff.stdin.take());
+        ff.wait().expect("ffmpeg");
+        let render_s = t1.elapsed().as_secs_f64();
+        // The text, burnt in.
+        let mut s = format!("[Script Info]\nScriptType: v4.00+\nPlayResX: {vw}\nPlayResY: {vh}\nWrapStyle: 0\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
+        s += "Style: Top,DejaVu Sans,14,&H00FFFFFF,&H000000FF,&H70000000,&H70000000,0,0,0,0,100,100,0,0,3,3,0,7,8,8,6,1\n";
+        s += "Style: Cmd,DejaVu Sans Mono,10,&H00E0E0E0,&H000000FF,&H70000000,&H70000000,0,0,0,0,100,100,0,0,3,2,0,1,8,8,6,1\n";
+        s += "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+        for (f0, f1, t) in &events { s += &format!("Dialogue: 0,{},{},Top,,0,0,0,,{t}\n", ass_time(*f0, a.fps), ass_time(*f1, a.fps)); }
+        s += &format!("Dialogue: 0,{},{},Cmd,,0,0,0,,{}\n", ass_time(0, a.fps), ass_time(frame, a.fps), ass_esc(&format!("{}\nanimals driven by their own minds (fv_wildlife::brain::MindBrain); CPU stand-in renderer; light dimmed by hour for display only", a.cmd)));
+        std::fs::write(&ass, s).unwrap();
+        let st = Command::new("ffmpeg").args(["-y", "-loglevel", "error", "-i", &tmp, "-vf", &format!("ass={ass}"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-preset", "veryfast", &out]).status().expect("ffmpeg (text)");
+        assert!(st.success(), "ffmpeg (text) failed");
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&ass);
+        for l in &log { println!("  {l}") }
+        println!("books: mass gap {}, energy gap {}; ground built {builds}×; {frame} frames in {render_s:.1}s render (+{pre_s:.1}s to load and step to --at), total {:.1}s → {out}", sim.mass_gap(), sim.energy_gap(), t0.elapsed().as_secs_f64());
+    }
 }
