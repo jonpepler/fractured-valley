@@ -3,7 +3,9 @@
 // Pass 1 (fs_globe) draws into a small native image: per pixel, a ray from
 // an orthographic camera hits the unit sphere; the hit point picks the
 // nearest cube-face cell (equiangular map), whose colour, relief, cloud and
-// lights are lit by the sun in steps. Alpha marks the ball (for the outline).
+// lights are lit by the sun in steps. Cloud cover, bilinear between cells,
+// thresholds a fixed noise pattern, so partial cover draws as broken cloud.
+// Alpha marks the ball (for the outline).
 // Pass 2 (fs_up) scales it up by a whole number and draws a dark outline
 // where the ball meets space.
 
@@ -125,9 +127,77 @@ fn sun_colour(d: f32) -> vec3<f32> {
     return mix(vec3<f32>(1.0, 0.45, 0.22), vec3<f32>(1.0, 0.97, 0.92), smoothstep(-0.02, 0.28, d));
 }
 
-fn cloud_at(d: vec3<f32>) -> f32 {
-    let c = cell_of(d);
+// Cloud cover (0–1) at a direction, bilinear between cell centres. A
+// neighbour centre past the face's edge is found by its direction, so the
+// cover runs on across face edges without a seam.
+fn cover_cell(f: i32, i: i32, j: i32) -> f32 {
+    let n = i32(g.size.z);
+    if i >= 0 && j >= 0 && i < n && j < n { return textureLoad(cloud, vec2<i32>(i, j), f, 0).r; }
+    let k = 0.5 * PI / f32(n);
+    let a = tan(-0.25 * PI + (f32(i) + 0.5) * k);
+    let b = tan(-0.25 * PI + (f32(j) + 0.5) * k);
+    let c = cell_of(normalize(face_n(f) + a * face_u(f) + b * face_v(f)));
     return textureLoad(cloud, c.xy, c.z, 0).r;
+}
+fn cover_at(d: vec3<f32>) -> f32 {
+    let f = face_of(d);
+    let dn = dot(d, face_n(f));
+    let k = f32(g.size.z) / (0.5 * PI);
+    let x = (atan(dot(d, face_u(f)) / dn) + 0.25 * PI) * k - 0.5;
+    let y = (atan(dot(d, face_v(f)) / dn) + 0.25 * PI) * k - 0.5;
+    let x0 = floor(x);
+    let y0 = floor(y);
+    let t = vec2<f32>(x - x0, y - y0);
+    let i = i32(x0);
+    let j = i32(y0);
+    let lo = mix(cover_cell(f, i, j), cover_cell(f, i + 1, j), t.x);
+    let hi = mix(cover_cell(f, i, j + 1), cover_cell(f, i + 1, j + 1), t.x);
+    return mix(lo, hi, t.y);
+}
+
+// A fixed cloud pattern on the sphere: value noise in 3D on the unit
+// sphere (no face seams), a few octaves, features several pixels across.
+fn hash3(p: vec3<i32>) -> f32 {
+    var h = u32(p.x) * 0x8da6b343u + u32(p.y) * 0xd8163841u + u32(p.z) * 0xcb1ab31fu + 0x9e3779b9u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h = h ^ (h >> 16u);
+    return f32(h & 0xffffu) / 65535.0;
+}
+fn vnoise(p: vec3<f32>) -> f32 {
+    let i = vec3<i32>(floor(p));
+    let f = p - floor(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let x00 = mix(hash3(i), hash3(i + vec3(1, 0, 0)), u.x);
+    let x10 = mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), u.x);
+    let x01 = mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), u.x);
+    let x11 = mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+const CLOUD_FREQ: f32 = 6.0;
+fn cloud_noise(d: vec3<f32>) -> f32 {
+    let v = vnoise(d * CLOUD_FREQ) + 0.5 * vnoise(d * (2.0 * CLOUD_FREQ) + vec3(17.3, -9.1, 4.7))
+          + 0.25 * vnoise(d * (4.0 * CLOUD_FREQ) + vec3(-5.9, 23.1, -13.3));
+    return v / 1.75;
+}
+// The pattern's value at eighths of its area (measured over the sphere), so
+// a cover c thresholds it to about a share c of cloud.
+fn cloud_rank(v: f32, w: f32) -> vec2<f32> {
+    let q = array<f32, 9>(0.104, 0.3537, 0.4106, 0.4563, 0.4960, 0.5350, 0.5777, 0.6348, 0.886);
+    var k = 0;
+    for (var m = 1; m < 8; m += 1) { if v >= q[m] { k = m; } }
+    let s = 0.125 / (q[k + 1] - q[k]);
+    return vec2<f32>(clamp((f32(k) + (v - q[k]) * s / 0.125) / 8.0, 0.0, 1.0), w * s);
+}
+// Broken cloud: how much of a pixel at direction d (sphere units per pixel
+// px) is cloud. A share `cover` of the area is cloud, with an edge about a
+// pixel wide; cover 0 is clear, cover 1 is all cloud.
+fn cloud_mask(d: vec3<f32>, px: f32) -> f32 {
+    let c = cover_at(d);
+    // The pattern's slope is about 10 per sphere unit per unit of CLOUD_FREQ / 6.
+    let r = cloud_rank(cloud_noise(d), 1.6 * CLOUD_FREQ * px);
+    let w = max(r.y, 1e-4);
+    let t = (1.0 - c) * (1.0 + w) - 0.5 * w;
+    return clamp((r.x - t) / w + 0.5, 0.0, 1.0);
 }
 
 struct Out { @location(0) colour: vec4<f32>, };
@@ -197,8 +267,10 @@ fn fs_globe(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let sc = sun_colour(d);
     // Cloud shadow: the cloud a little towards the sun.
     let delta = 0.5 * PI / f32(g.size.z);
-    let ns = normalize(n + (sun - d * n) * delta * 1.5);
-    let shade = 1.0 - 0.5 * cloud_at(ns) * g.light.w;
+    // Sphere units per native pixel here (wider towards the limb).
+    let pxs = 1.0 / (g.ball.z * max(vp.z, 0.25));
+    let ns = normalize(np + (sun - d * np) * delta * 1.5);
+    let shade = 1.0 - 0.5 * cloud_mask(ns, pxs) * g.light.w;
     let lit = max(dot(nn, sun), 0.0) * day * shade;
     var rgb = albedo * (sc * lit + vec3<f32>(0.35, 0.45, 0.8) * g.light.y);
     // Sun glint on open water.
@@ -209,7 +281,7 @@ fn fs_globe(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         rgb += sc * floor(spec * 2.0 + 0.5) / 2.0 * 0.05;
     }
     // Clouds, in dithered steps of opacity.
-    let c = textureLoad(cloud, cell.xy, cell.z, 0).r * g.light.w;
+    let c = cloud_mask(np, pxs) * g.light.w;
     let ca = clamp(floor(c * 5.0 + bayer(px) * 0.999) / 5.0, 0.0, 0.92);
     let cloud_light = max(d * 0.8 + 0.2, 0.0) * smoothstep(-0.10, 0.04, d);
     rgb = mix(rgb, vec3<f32>(0.92, 0.93, 0.95) * (sc * cloud_light + vec3<f32>(0.35, 0.45, 0.8) * g.light.y), ca);
