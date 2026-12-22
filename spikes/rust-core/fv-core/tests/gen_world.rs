@@ -193,6 +193,30 @@ fn a_generated_world_s_save_carries_on_identically() {
     }
 }
 
+/// A save from before the background's own coarse flow was kept (no
+/// `CBF1` section) still loads: that flow starts as the coarse flow, and
+/// the world carries on exact, deterministic and possible.
+#[test]
+fn a_save_without_the_background_flow_loads_and_carries_on() {
+    let mut a = valley(40, true, Order::Canonical);
+    for _ in 0..17 { a.step() }
+    let bytes = checkpoint::export(&a);
+    let at = bytes.windows(4).position(|w| w == b"CBF1").expect("a generated world's save has the background flow");
+    let n = u64::from_le_bytes(bytes[at + 4..at + 12].try_into().unwrap()) as usize;
+    assert!(n > 0, "the levels have blocks by tick 17");
+    let old: Vec<u8> = [&bytes[..at], &bytes[at + 12 + 16 + n * 32..]].concat();
+    let mut b = checkpoint::import(&old);
+    let bf = b.levels.as_ref().unwrap().bg_flow.as_ref().unwrap();
+    assert_eq!(bf.vel, b.levels.as_ref().unwrap().flow.vel, "seeded from the coarse flow");
+    let mut b2 = checkpoint::import(&old);
+    for u in 0..12 {
+        b.step();
+        b2.step();
+        assert_eq!(b.hash(), b2.hash(), "tick 17 + {u}");
+        check(&b, u);
+    }
+}
+
 /// Air off the background: a level brick within the tolerance is let go
 /// (what it held booked to the climate store, exactly; with no tolerance
 /// it stays), one beyond it stays and the levels cover its neighbours.
@@ -978,12 +1002,13 @@ fn split_windows_are_exact_deterministic_and_saved() {
     assert_eq!(run(Order::Reverse, 0).0, a, "reverse brick order");
     assert_eq!(run(Order::Shuffled(9), 0).0, a, "shuffled brick order");
 
-    // Saved twice mid-split: at the first two ticks from 40 on with split windows.
+    // Saved twice mid-split: at the first two ticks from 20 on with split
+    // windows (they split at ticks 24 to 26 since the background's own flow).
     let mut s = valley_with(16, true, split(Order::Canonical), |_, _| Edits::new()).0;
     let mut saves = 0;
     for t in 0..ticks {
         s.step();
-        if t >= 40 && saves < 2 && s.levels.as_ref().unwrap().windows.len() > 1 {
+        if t >= 20 && saves < 2 && s.levels.as_ref().unwrap().windows.len() > 1 {
             saves += 1;
             let bytes = checkpoint::export(&s);
             let mut b = checkpoint::import(&bytes);

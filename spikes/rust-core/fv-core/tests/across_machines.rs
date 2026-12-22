@@ -116,8 +116,10 @@ fn a_scripted_collapse_gives_the_same_bits_on_every_machine() {
 /// the grass lit here is now cured, a fifth of it living; was
 /// 0x861b_31a7_890a_026a before a changed window's flow started its pressure
 /// afresh and the windows' ghosts took their coarse cell's heat as booked so
-/// far this coarse step.)
-const VALLEY_FIRE: u64 = 0x1d62_1de0_8952_bc38;
+/// far this coarse step; and for the background's own coarse flow, which the
+/// 40 cm level nets each face with, and the limiter not scaling a drained
+/// cell's inflow by its own budget: was 0x1d62_1de0_8952_bc38.)
+const VALLEY_FIRE: u64 = 0xbc10_647c_b942_a89c;
 
 #[test]
 fn a_valley_fire_on_split_windows_gives_the_same_bits_on_every_machine() {

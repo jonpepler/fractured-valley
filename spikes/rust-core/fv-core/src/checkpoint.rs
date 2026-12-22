@@ -363,6 +363,8 @@ fn export_now(sim: &Sim) -> Vec<u8> {
         // back once the levels are.)
         w.0.extend_from_slice(b"CFK1");
         l.export_flow_key(&mut w.0);
+        // (A generated world's background flow, `Levels::bg_flow`.)
+        if l.bg_flow.is_some() { w.0.extend_from_slice(b"CBF1"); l.export_bg_flow(&mut w.0) }
         w.0.extend_from_slice(b"LVL1");
         l.export(&mut w.0);
     }
@@ -583,11 +585,18 @@ pub fn import(bytes: &[u8]) -> Sim {
         flow_key = Some(r.1 + 4);
         r.1 += 12 + n * 7;
     }
+    let mut bg_flow = None;
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"CBF1" {
+        let n = u64::from_le_bytes(bytes[r.1 + 4..r.1 + 12].try_into().unwrap()) as usize;
+        bg_flow = Some(r.1 + 4);
+        r.1 += 12 + if n == 0 { 0 } else { 16 + n * 32 };
+    }
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"LVL1" {
         sim.world.sleep.enabled = false;
         let mut lv = crate::levels::Levels::import_with(&bytes[r.1 + 4..], &mut sim.world, sparse);
         if let Some(rec) = record.as_ref() { lv.finish_import_gen(&mut sim.world, rec) }
         if let Some(at) = flow_key { lv.import_flow_key(&bytes[at..]); }
+        if let Some(at) = bg_flow { lv.import_bg_flow(&bytes[at..]) } else { lv.seed_bg_flow() }
         if let Some(e) = sim.flow.edge.as_mut() {
             e.coarse = lv.flow.clone();
             for o in e.others.iter_mut() { if let Some(oe) = o.edge.as_mut() { oe.coarse = lv.flow.clone() } }
