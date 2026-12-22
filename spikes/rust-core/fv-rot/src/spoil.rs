@@ -129,3 +129,21 @@ pub fn stage(g: Guild, load: i32, left_permille: i64) -> Stage {
         _ => Stage::Dry,
     }
 }
+
+/// The first visible spot of mould on food: 1 mm across (radius 0.5 mm,
+/// in 0.1 mm).
+pub const FIRST_SPOT: i32 = 5;
+
+/// Radial growth of mould colonies on food at `FOOD.t_ref` (22 °C), in
+/// 0.1 mm per day: ~3 mm a day [approx: Penicillium and Aspergillus on
+/// rich media grow 2–5 mm/day at 22–25 °C, Pitt & Hocking 2009], scaled
+/// by the same square-root temperature factor and water gamma as growth.
+pub const SPREAD_REF: i64 = 30;
+
+/// Grows a colony radius (0.1 mm) over `dt` ms.
+pub fn spread(r: i32, t: Temperature, fw: i64, dt: i64, dither: u32) -> i32 {
+    let rate = SPREAD_REF as i128 * f_temp(FOOD, t) as i128 * fw as i128; // 0.1 mm/day × 2³²
+    let den = crate::kin::DAY_MS as i128 * (ONE as i128) * (ONE as i128);
+    let d = crate::kin::round(rate * dt as i128, den, dither);
+    (r as i128 + d).min(i16::MAX as i128) as i32
+}

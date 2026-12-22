@@ -122,6 +122,11 @@ pub struct Params {
     /// Mineral N leaching from wet litter, wood or a carcass into the soil
     /// below (per year at full wetness; ~0.1 day⁻¹) [approx].
     pub k_leach: PerYear,
+    /// A carcass's soft tissue draining into the soil below as purge fluid
+    /// once it has bloomed, per year at full bloom [approx: fluids carry a
+    /// large share of the soft tissue into a cadaver decomposition island,
+    /// Carter et al. 2007].
+    pub k_purge: PerYear,
     /// Share of last step's unmet N demand fungi draw up from the soil below
     /// in a step, per mille (fungal translocation; Frey et al. 2000) [approx].
     pub draw_up: i64,
@@ -155,6 +160,7 @@ impl Default for Params {
             humified_below: 150,
             anaerobic: ONE * 3 / 10,
             k_leach: per_year_milli(36_500),
+            k_purge: per_year_milli(6_000),
             draw_up: 1_000,
             every: 1_200,
             max_share: ONE / 5,
@@ -413,7 +419,7 @@ impl Rot {
     /// at the warmest a decomposer works.
     fn max_dt(&self, _sim: &Sim) -> i64 {
         let p = &self.params;
-        let fastest = [p.k_lit_m, p.k_nitrify, p.k_death, p.k_death_bloom, p.k_flesh, p.k_food].iter().map(|k| k.0).max().unwrap_or(1).max(1);
+        let fastest = [p.k_lit_m, p.k_nitrify, p.k_death, p.k_death_bloom, p.k_flesh, p.k_food, p.k_purge].iter().map(|k| k.0).max().unwrap_or(1).max(1);
         // At most 2× the 25 °C rate (35 °C plateau).
         (p.max_share as i128 * YEAR_MS / (fastest as i128 * 2)).max(1) as i64
     }
@@ -450,6 +456,7 @@ impl Rot {
     fn exchange(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock, tally: &mut Tally) {
         let prm = &self.params;
         let leach = Rate::of(prm.k_leach, dt);
+        let purge_rate = Rate::of(prm.k_purge, dt);
         let keys: Vec<[usize; 3]> = self.patches.iter().filter(|(_, p)| p.kind != Kind::Soil).map(|(k, _)| *k).collect();
         for at in keys {
             if at[2] == 0 { continue }
@@ -463,8 +470,24 @@ impl Rot {
             let down = decay_at(p.nh4 + p.no3, leach, wet, dither(key(at), self.steps, 5));
             let up = (p.n_short as i128 * prm.draw_up as i128 / 1_000).min(soil_n as i128 / 10) as i64;
             let net = down - up;
-            if net == 0 { continue }
-            if !book::move_mineral(w, books, at, below, net, clock) { tally.refused += 1; continue }
+            // A carcass's purge fluids drain into the soil as it rots (the
+            // cadaver decomposition island: organic matter and N, Carter et
+            // al. 2007), as labile litter with its own N.
+            if p.kind == Kind::Flesh {
+                let gate = spoil::bloom(spoil::FLESH, p.load);
+                let purge = decay_at(p.pool[LIT_M], purge_rate, gate, dither(key(at), self.steps, 11));
+                if purge > 0 && book::move_organic(w, at, below, purge) {
+                    let n = if p.pool[LIT_M] > 0 { purge * p.n[LIT_M] / p.pool[LIT_M] } else { 0 };
+                    p.pool[LIT_M] -= purge;
+                    p.n[LIT_M] -= n;
+                    let mut s = self.patches[&below].work();
+                    s.pool[LIT_M] += purge;
+                    s.n[LIT_M] += n;
+                    self.patches.insert(below, Patch::store(&s));
+                }
+            }
+            if net == 0 { self.patches.insert(at, Patch::store(&p)); continue }
+            if !book::move_mineral(w, books, at, below, net, clock) { tally.refused += 1; self.patches.insert(at, Patch::store(&p)); continue }
             // Labels: down takes nitrate first (it moves with water), up
             // arrives as ammonium.
             move_n(&mut p, -net);
@@ -530,6 +553,12 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
             let g = spoil::guild(p.kind);
             p.load = spoil::grow(g, p.load, t, fw, dt, dither(key(at), step, 7));
             gate = spoil::bloom(g, p.load);
+            // Food: once mould is visible, its colonies spread outward
+            // (`mould` holds their radius in 0.1 mm).
+            if p.kind == Kind::Food && p.load >= g.spoiled {
+                if p.mould == 0 { p.mould = spoil::FIRST_SPOT }
+                p.mould = spoil::spread(p.mould, t, fw, dt, dither(key(at), step, 8));
+            }
         }
         // Oxygen: on the fast clock, the aerobic share runs at the O₂ the
         // cell has; what lacks O₂ ferments at `anaerobic` of the rate.
@@ -734,11 +763,15 @@ impl Rot {
             let (amount, depth) = match p.kind {
                 Kind::Wood | Kind::Litter => (mould::coverage(p.mould), (p.mould * 40 / mould::M_UNIT).min(255) as u8),
                 Kind::Food => {
-                    let g = spoil::FOOD;
-                    if p.load < g.spoiled { (0, 0) } else {
-                        let x = ((p.load - g.spoiled) as i64 * 230 / (g.max - g.spoiled).max(1) as i64) as u8;
-                        (20u8.saturating_add(x), 40u8.saturating_add(x / 2))
-                    }
+                    // A few colonies per face (2–4, seeded), each a disc of
+                    // radius `mould` (0.1 mm), over a face of CELL_MM².
+                    let spots = 2 + (dither(key(*at), 0, 10) % 3) as i64;
+                    let r = p.mould as i64; // 0.1 mm
+                    let face = (CELL_MM * 10) * (CELL_MM * 10);
+                    let area = spots * 355 * r * r / 113; // π ≈ 355/113
+                    let amount = (area * 255 / face).min(255) as u8;
+                    // Depth as maturity: young white fuzz, older green to black (WO28 colours it).
+                    (amount, (r / 2).clamp(0, 255) as u8)
                 }
                 _ => (0, 0),
             };
@@ -751,6 +784,17 @@ impl Rot {
                 let inside = n[0] >= 0 && n[1] >= 0 && n[2] >= 0 && (n[0] as usize) < w.nx && (n[1] as usize) < w.ny && (n[2] as usize) < w.nz;
                 let open = !inside || { let nc = w.get(n[0] as usize, n[1] as usize, n[2] as usize); nc.substance == NONE || nc.solid_mass().0 == 0 };
                 if open {
+                    // Wood and litter: the shaded, wet underside grows most,
+                    // the sides half, the sunlit top that dries between rains
+                    // little (a labelled rule of thumb until surface wetness
+                    // is read per face).
+                    let amount = match (p.kind, face) {
+                        (Kind::Wood | Kind::Litter, Face::Top) => (amount as u32 * 15 / 100) as u8,
+                        (Kind::Wood | Kind::Litter, Face::Bottom) => amount,
+                        (Kind::Wood | Kind::Litter, _) => amount / 2,
+                        _ => amount,
+                    };
+                    if amount == 0 { continue }
                     out.push(Cover { at: [at[0] as i32, at[1] as i32, at[2] as i32], face, growth: Growth::Mould, amount, depth, wet });
                 }
             }

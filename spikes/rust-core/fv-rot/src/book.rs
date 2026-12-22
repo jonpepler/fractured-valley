@@ -309,3 +309,27 @@ pub fn move_mineral(w: &mut World, books: &mut Books, from: [usize; 3], to: [usi
     w.set(to[0], to[1], to[2], b);
     true
 }
+
+/// Moves `dm` µg of organic matter (volatile) from the cell at `from` to the
+/// cell at `to`: a carcass's purge fluids draining into the soil. Its
+/// chemical energy moves with it, so both substances must hold organic
+/// matter at the same heating value (refused otherwise); its sensible heat
+/// moves as `move_mineral`'s does. Returns false, changing nothing, if
+/// either cell can't take it.
+pub fn move_organic(w: &mut World, from: [usize; 3], to: [usize; 3], dm: i64) -> bool {
+    if dm <= 0 { return true }
+    let subs = &w.subs;
+    let (a0, b0) = (*w.get(from[0], from[1], from[2]), *w.get(to[0], to[1], to[2]));
+    if a0.solid[VOLATILE].0 < dm || b0.substance == NONE { return false }
+    if subs[a0.substance as usize].volatile_chemical != subs[b0.substance as usize].volatile_chemical { return false }
+    let sens = Energy(sensible(&a0, subs, dm, subs[a0.substance as usize].specific_heat.0));
+    let (mut a, mut b) = (a0, b0);
+    a.solid[VOLATILE].0 -= dm;
+    b.solid[VOLATILE].0 += dm;
+    shift_solid_heat(&mut a, -(sens.0 as i128));
+    shift_solid_heat(&mut b, sens.0 as i128);
+    if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return false }
+    w.set(from[0], from[1], from[2], a);
+    w.set(to[0], to[1], to[2], b);
+    true
+}
