@@ -6,7 +6,7 @@
 //!
 //! Scenes (`--scene`):
 //!   carcass  a 4×3×2 carcass of flesh on soil at 20 °C for 60 days; flesh
-//!            drawn from fresh red to dark leathery brown as its organic
+//!            drawn from fresh red to dark brown, then dried tan hide, as its organic
 //!            matter falls, pale bone where its mineral share has risen, and
 //!            the soil stained dark by the purge fluid and mineral N drained
 //!            into it (spread a little sideways); caption in degree-days
@@ -172,9 +172,10 @@ fn pond() -> Scene {
     Scene { sim, title: "pond (organic loading only; algae and O2 drawdown to come)", days: 3.0 * 365.0, per_frame: 5.0, groups, temps: vec![15], centre: [12, 8, 3], scale: 8 }
 }
 
-/// Flesh as it rots to leathery remains: fresh red → brown → brown-black,
-/// by organic matter lost.
-const FLESH_RAMP: &[(f32, [u8; 3])] = &[(0.0, [170, 50, 46]), (0.25, [146, 72, 46]), (0.55, [104, 64, 44]), (1.0, [72, 50, 37])];
+/// Flesh as it rots to leathery remains: fresh red → dark brown while wet,
+/// then the dried hide goes a lighter tan-ochre (mummified skin), which
+/// keeps it apart from the near-black purge stain around it.
+const FLESH_RAMP: &[(f32, [u8; 3])] = &[(0.0, [170, 50, 46]), (0.25, [146, 72, 46]), (0.5, [100, 62, 42]), (0.75, [118, 84, 54]), (1.0, [138, 106, 72])];
 /// Bone (the mineral left as the organic matter goes).
 const BONE: [u8; 3] = [230, 220, 194];
 const BONE_RIM: [u8; 3] = [186, 172, 142];
@@ -193,7 +194,8 @@ const MOULD_RAMP: &[(f32, [u8; 3])] = &[(0.0, [238, 238, 228]), (0.25, [204, 218
 /// Mould on wood: cream cushions, and crusts/brackets on old wood.
 const CREAM: [u8; 3] = [248, 238, 204];
 const CREAM_EDGE: [u8; 3] = [208, 200, 174];
-const CRUST: [u8; 3] = [110, 82, 54];
+const CRUST: [u8; 3] = [150, 98, 52];
+const CRUST_BAND: [u8; 3] = [118, 80, 50];
 const CRUST_RIM: [u8; 3] = [198, 178, 140];
 /// Flesh is drawn by the renderer in this flat grey, which only carries the
 /// light: the overlay paints the remains over it.
@@ -243,6 +245,8 @@ fn tint(view: &mut View, rot: &Rot) {
             Kind::Litter => { c.substance = litter_base + level(lost / 0.75); c.char = 0; c.left = 255 }
             Kind::Wood => { c.substance = wood_base + level(lost / 0.15); c.char = 0; c.left = 255 }
             Kind::Food => { c.char = 0; c.left = 255 }
+            // Flesh is drawn whole (a low "left" reads as ash and smoke to the
+            // renderer); the carcass sinks by slumping, cell by cell.
             Kind::Flesh => { c.substance = grey; c.char = 0; c.left = 255 }
         }
     }
@@ -395,15 +399,26 @@ impl Ctx<'_> {
             return Look::Paint(rgb(ramp(MOULD_RAMP, age)).map(|v| v * fuzz));
         }
         if c.substance == WOOD {
+            let lost = 1.0 - self.rot.rot_state(at).map_or(1000, |s| s.left_permille) as f32 / 1000.0;
+            // Crusts and brackets on old wood: a few coarse,
+            // zoned patches (warm brown, banded, with a pale growing rim),
+            // where the decay is oldest.
+            let age = ((lost - 0.03) / 0.10).clamp(0.0, 1.0);
+            if age > 0.2 {
+                let b = noise3(p, 1.6, 11);
+                // Fewer on the top, which dries out; more on the sides.
+                let thr = 0.32 * (age - 0.2) / 0.8 * if face == 0 { 0.6 } else { 1.0 };
+                if b < thr {
+                    let band = ((thr - b) / thr.max(1e-4) * 3.0).fract();
+                    let colour = if thr - b < 0.025 { CRUST_RIM } else if band < 0.5 { CRUST } else { CRUST_BAND };
+                    return Look::Paint(rgb(colour).map(|v| v * (0.9 + 0.2 * speck)));
+                }
+            }
             // Cushions and spots: clumpy noise under a threshold set by `amount`.
             let n = 0.75 * noise3(p, 3.5, 6) + 0.25 * unit_hash(9, (p[0] * 5.0).floor() as i64, (p[1] * 5.0).floor() as i64, (p[2] * 5.0).floor() as i64);
             let thr = 0.08 + 0.85 * frac;
             if n >= thr { return Look::Base }
-            let lost = 1.0 - self.rot.rot_state(at).map_or(1000, |s| s.left_permille) as f32 / 1000.0;
-            let old = ((lost - 0.04) / 0.08).clamp(0.0, 1.0) * (depth as f32 / 160.0).clamp(0.0, 1.0);
-            let blob = unit_hash(10, (p[0] * 2.5).floor() as i64, (p[1] * 2.5).floor() as i64, (p[2] * 2.5).floor() as i64);
             let rim = thr - n < 0.05;
-            if blob < 0.45 * old { return Look::Paint(rgb(if rim { CRUST_RIM } else { CRUST }).map(|v| v * (0.9 + 0.2 * speck))) }
             return Look::Paint(rgb(if rim { CREAM_EDGE } else { CREAM }).map(|v| v * (0.93 + 0.1 * speck)));
         }
         Look::Base
@@ -589,7 +604,10 @@ fn main() {
         match a.scene.as_str() {
             "carcass" => {
                 lines.push(format!("{}  20C  {:.0} degree-days", day_label(day), day * 20.0));
-                let st = rot.rot_state([5, 4, 3]).map(|r| format!("{:?}", r.stage)).unwrap_or_default();
+                // The stage of the carcass's biggest remaining cell (cells
+                // that slumped away have no patch any more).
+                let st = rot.patches.iter().filter(|(_, p)| p.kind == Kind::Flesh).max_by_key(|(_, p)| p.organic())
+                    .and_then(|(at, _)| rot.rot_state(*at)).map(|r| format!("{:?}", r.stage)).unwrap_or_default();
                 lines.push(format!("organic matter left {:.0}%  stage {st}", pct(&s.groups[0])));
             }
             "food" => {
