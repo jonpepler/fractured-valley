@@ -472,33 +472,6 @@ fn animals(wild: &WildSim, lay: &Layout, radii: &mut std::collections::HashMap<u
     }).collect()
 }
 
-/// How the grass and the leaf litter look (WO28's `Leafy`, view only):
-/// grass from green to straw by fv-plants' live share of each column, and
-/// fallen leaves brown. Also the wind for the sway.
-fn foliage(flora: &Flora, sim: &Sim) -> Vec<fv_draw::Leafy> {
-    let w = &sim.world;
-    let mut v = Vec::new();
-    for col in &flora.columns {
-        let g = col.grass_at();
-        if g[2] >= w.nz || w.get(g[0], g[1], g[2]).substance != GRASS { continue }
-        let live = col.live(w).clamp(0, 1000);
-        // WO28's scale (0–48 green, 48–128 to straw, 128–255 bleached straw) and
-        // its suggested mapping from the dead share: a half-dead meadow ~150.
-        let dead = 1000 - live;
-        let hue = (48 + 207 * dead / 1000).min(255) as u8;
-        v.push(fv_draw::Leafy { at: [g[0] as i32, g[1] as i32, g[2] as i32], hue, stress: 0, fill: 255 });
-    }
-    for y in 0..w.ny { for x in 0..w.nx {
-        // Leaves lying on the ground (the cell below holds solid that isn't a plant).
-        for z in 1..w.nz.min(40) {
-            if w.get(x, y, z).substance == LEAVES && !matches!(w.get(x, y, z - 1).substance, NONE | LEAVES | WOOD) {
-                v.push(fv_draw::Leafy { at: [x as i32, y as i32, z as i32], hue: 240, stress: 0, fill: 200 });
-            }
-        }
-    }}
-    v
-}
-
 fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize; 3], i64>) {
     let now: BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
     for (&c, _) in last.iter() { if !now.contains_key(&c) { rot.set_live(c, 0, sim) } }
@@ -719,7 +692,8 @@ fn main() {
         let covers = if a.rot { rot.covers(&sim) } else { Vec::new() };
         renderer.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
         renderer.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
-        let leafy = if a.plants { foliage(&flora, &sim) } else { Vec::new() };
+        // WO25's own view of the plants: grass by live share, autumn leaves, litter.
+        let leafy = if a.plants { fv_plants::foliage::leafy(&flora, &sim) } else { Vec::new() };
         let wind = if a.weather { let m = wx.wind_world_mm_s(); fv_draw::Wind { xy: [m[0] as f32 / 1000.0, m[1] as f32 / 1000.0], gust: 0.3 } } else { fv_draw::Wind::default() };
         renderer.set_living(Living { tick: f as u64, figures, covers, foliage: leafy, wind });
         let mut px = renderer.render(&view, &camera);
@@ -744,7 +718,7 @@ fn main() {
         c.text(4 * k, height as i32 + 3 * k, &cap, [235, 235, 235], k);
 // The caption rule: what is simulated, scripted, composited or overlaid.
         let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
-        let line = format!("sim: ground, light, plants, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab) | *overlay", if who.is_empty() { "" } else { ", " });
+        let line = format!("sim: ground, light, plants, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; hare numbers await a fix) | *overlay", if who.is_empty() { "" } else { ", " });
         c.text(4 * k, height as i32 + 13 * k, &line, [150, 150, 150], k);
         video.stdin.as_mut().unwrap().write_all(&c.px).expect("write to ffmpeg");
         if f % still_every == 0 || f + 1 == a.frames {
