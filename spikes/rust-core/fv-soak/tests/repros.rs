@@ -107,7 +107,7 @@ fn hot_stone_traps_its_flashed_vapour() {
     play("scene ground 8 8 8 1\nstep 1\nput hi22 hi9 3 1x1x1 solid:1 150\nstep 1\n");
 }
 
-/// Ruling pending (lead): the engine has no ice, so ground placed at
+/// Engine (lead ruled 22:28: the engine adds freezing): it has no ice yet, so ground placed at
 /// −20 °C keeps liquid water at −20 °C. At f80ec85.
 #[test]
 fn water_below_freezing_stays_liquid() {
