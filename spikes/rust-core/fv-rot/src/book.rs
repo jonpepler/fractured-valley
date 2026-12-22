@@ -140,6 +140,35 @@ fn place_heat(c: &mut Cell, subs: &[Substance], e: i128) -> i128 {
     e
 }
 
+/// The sensible heat `dm` µg of a cell's solid (specific heat `sh`) holds
+/// at the solid's mean temperature, µJ: (dm·sh / solid capacity) of the
+/// solid's heat. 64-bit and close, not exact: the books stay exact whatever
+/// it returns, because exactly this amount is moved from store to store.
+pub fn sensible(c: &Cell, subs: &[Substance], dm: i64, sh: i64) -> i64 {
+    let cap = c.solid_capacity(subs).0;
+    let e = c.skin.0 + c.solid_energy.0;
+    if cap <= 0 || e <= 0 || dm <= 0 { return 0 }
+    // share = dm·sh / cap in Q32; dm·sh < 2⁴³ (dm < 4 kg, sh < 5 kJ/kg·K).
+    let part = dm.saturating_mul(sh);
+    let share_q32 = if part < (1 << 31) { (part << 32) / cap } else { part / (cap >> 32).max(1) };
+    ((e as i128 * share_q32.min(1 << 32) as i128) >> 32) as i64
+}
+
+/// Adds `e` µJ (negative: takes) to a cell's solid, shared between its
+/// surface layer and its core in proportion to the heat each holds, so their
+/// temperatures stay together (both into the core if the solid is cold to
+/// absolute zero, which can't happen in a live world).
+fn shift_solid_heat(c: &mut Cell, e: i128) {
+    let (skin, core) = (c.skin.0, c.solid_energy.0);
+    let total = skin + core;
+    // The surface's share in Q20, 64-bit (close is enough: e is split
+    // exactly between the two whatever the share).
+    let share = if total <= 0 { 0 } else if total < (1 << 43) { (skin << 20) / total } else { skin / (total >> 20).max(1) };
+    let to_skin = (e * share.clamp(0, 1 << 20) as i128) >> 20;
+    c.skin.0 += to_skin as i64;
+    c.solid_energy.0 += (e - to_skin) as i64;
+}
+
 /// Applies `ch` to the cell at `at` and books it (module docs).
 /// `Local` steps are limited by the cell's O₂: the caller passes a
 /// `respired` no larger than [`respirable`] of it. Returns None, changing
@@ -149,47 +178,62 @@ pub fn edit(w: &mut World, books: &mut Books, at: [usize; 3], ch: Change, clock:
     let subs = &w.subs;
     let before = *w.get(at[0], at[1], at[2]);
     if ch.respired < 0 || ch.fermented < 0 { return None }
-    let organic_out = ch.respired + ch.fermented + ch.mineralised;
+    let to_gas = ch.respired + ch.fermented;
+    let organic_out = to_gas + ch.mineralised;
     if organic_out > before.solid[VOLATILE].0 || -ch.mineralised > before.solid[MINERAL].0 { return None }
     let g = respiration(ch.respired).add(fermentation(ch.fermented));
     if clock == Clock::Local && g.o2 > before.gas[Gas::Oxygen as usize].0 { return None }
-    let ambient = w.ambient;
-    let t = temps_of(&before, subs, ambient);
-    let e0 = energy_of(&before, subs);
+    let s = &subs[before.substance as usize];
+
+    // Energy, as direct transfers (each exact; no store is recomputed):
+    // - the chemical energy that goes (`heat`, a higher heating value)
+    //   becomes thermal;
+    // - the matter that turns to gas takes its sensible heat out of the
+    //   solid at the solid's mean temperature (as `chem::solid_to_gas`);
+    // - mineralised N stays in the solid (volatile and mineral share the
+    //   substance's specific heat, so the solid's capacity doesn't move).
+    let heat = Mass(organic_out) * s.volatile_chemical;
+    let sens = Energy(sensible(&before, subs, to_gas, s.specific_heat.0));
 
     let mut c = before;
     c.solid[VOLATILE].0 -= organic_out;
     c.solid[MINERAL].0 += ch.mineralised;
-    if clock == Clock::Local {
-        c.gas[Gas::Oxygen as usize].0 -= g.o2;
-        c.gas[Gas::CarbonDioxide as usize].0 += g.co2;
-        c.gas[Gas::Vapour as usize].0 += g.vapour;
-        c.gas[Gas::Fuel as usize].0 += g.fuel;
+    // The leaving matter's sensible heat comes out of the surface and the
+    // core in proportion to the heat each holds (each keeps its temperature).
+    shift_solid_heat(&mut c, -(sens.0 as i128));
+    match clock {
+        Clock::Local => {
+            c.gas[Gas::Oxygen as usize].0 -= g.o2;
+            c.gas[Gas::CarbonDioxide as usize].0 += g.co2;
+            c.gas[Gas::Vapour as usize].0 += g.vapour;
+            c.gas[Gas::Fuel as usize].0 += g.fuel;
+            // The gas takes the products' sensible heat and the new vapour's
+            // latent heat; the rest of the heat warms the solid (or the gas,
+            // if no solid is left to hold it).
+            let latent = Mass(g.vapour) * LATENT_HEAT_VAPOUR;
+            c.energy.0 += sens.0 + latent.0;
+            let rest = heat.0 - latent.0;
+            if c.solid_capacity(subs).0 > 0 && c.skin.0 as i128 + c.solid_energy.0 as i128 + rest as i128 > 0 { shift_solid_heat(&mut c, rest as i128) } else { c.energy.0 += rest }
+        }
+        Clock::Climate => {}
     }
-    set_temps(&mut c, subs, t);
-    let e1 = energy_of(&c, subs);
-    let heat = (Mass(organic_out) * subs[before.substance as usize].volatile_chemical).0 as i128;
-    let left = e0 - e1;
-    if clock == Clock::Local && place_heat(&mut c, subs, left) != 0 { return None }
     // Check before booking anything, so a refusal leaves no partial entry.
     if fv_core::world::impossible(&c, subs) { return None }
-    match clock {
-        Clock::Local => {}
-        Clock::Climate => {
-            // The products leave with their own chemical energy, which the
-            // ledger counts through `climate_gas` × `GAS_CHEMICAL`: only the
-            // rest is heat given to the climate.
-            let carried = g.fuel as i128 * GAS_CHEMICAL[Gas::Fuel as usize].0 as i128;
-            let b = &mut *books;
-            b.climate_thermal += left - carried;
-            b.climate_gas[Gas::Oxygen as usize] -= g.o2 as i128;
-            b.climate_gas[Gas::CarbonDioxide as usize] += g.co2 as i128;
-            b.climate_gas[Gas::Vapour as usize] += g.vapour as i128;
-            b.climate_gas[Gas::Fuel as usize] += g.fuel as i128;
-        }
+    if clock == Clock::Climate {
+        // The cell keeps its temperatures; the heat and the leaving matter's
+        // sensible heat go to the climate. The products leave with their own
+        // chemical energy, which the ledger counts through `climate_gas` ×
+        // `GAS_CHEMICAL`, so that part isn't heat.
+        let carried = g.fuel as i128 * GAS_CHEMICAL[Gas::Fuel as usize].0 as i128;
+        let b = &mut *books;
+        b.climate_thermal += heat.0 as i128 + sens.0 as i128 - carried;
+        b.climate_gas[Gas::Oxygen as usize] -= g.o2 as i128;
+        b.climate_gas[Gas::CarbonDioxide as usize] += g.co2 as i128;
+        b.climate_gas[Gas::Vapour as usize] += g.vapour as i128;
+        b.climate_gas[Gas::Fuel as usize] += g.fuel as i128;
     }
     w.set(at[0], at[1], at[2], c);
-    Some(Booked { gases: g, heat })
+    Some(Booked { gases: g, heat: heat.0 as i128 })
 }
 
 /// Changes a cell's substance in place (litter that has become humus turns
@@ -250,18 +294,17 @@ pub fn move_mineral(w: &mut World, books: &mut Books, from: [usize; 3], to: [usi
     let subs = &w.subs;
     let (a0, b0) = (*w.get(from[0], from[1], from[2]), *w.get(to[0], to[1], to[2]));
     if a0.solid[MINERAL].0 < dm || b0.substance == NONE { return false }
-    let amb = w.ambient;
-    let (ta, tb) = (temps_of(&a0, subs, amb), temps_of(&b0, subs, amb));
-    let e0 = energy_of(&a0, subs) + energy_of(&b0, subs);
+    // The matter carries its sensible heat at the source solid's mean
+    // temperature, from the source's core (then skin) to the receiver's.
+    let sens = Energy(sensible(&a0, subs, dm, subs[a0.substance as usize].specific_heat.0));
     let (mut a, mut b) = (a0, b0);
     a.solid[MINERAL].0 -= dm;
     b.solid[MINERAL].0 += dm;
-    set_temps(&mut a, subs, ta);
-    set_temps(&mut b, subs, tb);
-    let left = e0 - energy_of(&a, subs) - energy_of(&b, subs);
-    if clock == Clock::Local && place_heat(&mut b, subs, left) != 0 { return false }
+    shift_solid_heat(&mut a, -(sens.0 as i128));
+    shift_solid_heat(&mut b, sens.0 as i128);
+    let _ = clock;
     if fv_core::world::impossible(&a, subs) || fv_core::world::impossible(&b, subs) { return false }
-    if clock == Clock::Climate { books.climate_thermal += left }
+    let _ = books;
     w.set(from[0], from[1], from[2], a);
     w.set(to[0], to[1], to[2], b);
     true

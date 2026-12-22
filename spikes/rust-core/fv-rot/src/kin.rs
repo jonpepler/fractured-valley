@@ -25,10 +25,32 @@ pub const fn per_year_milli(k_milli: i64) -> PerYear { PerYear(k_milli * ONE / 1
 /// on average at exactly its rate (no truncation stall). Never more than
 /// the pool.
 pub fn decay(pool: i64, k: PerYear, f: i64, dt_ms: i64, dither: u32) -> i64 {
-    if pool <= 0 || f <= 0 || k.0 <= 0 || dt_ms <= 0 { return 0 }
-    let den: i128 = YEAR_MS * (ONE as i128) * (ONE as i128);
-    let flux = round(pool as i128 * k.0 as i128 * f as i128 * dt_ms as i128, den, dither);
-    flux.min(pool as i128) as i64
+    decay_at(pool, Rate::of(k, dt_ms), f, dither)
+}
+
+/// A rate over one step: the share of a pool it takes at f = 1, in Q48
+/// (k·dt with k per year), worked out once per step so each cell's decay is
+/// multiplies and shifts only (no 128-bit division per cell).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rate(pub i128);
+
+impl Rate {
+    pub fn of(k: PerYear, dt_ms: i64) -> Rate {
+        if k.0 <= 0 || dt_ms <= 0 { return Rate(0) }
+        // k in Q16 per year: share = k/2¹⁶ · dt/YEAR; × 2⁴⁸.
+        Rate(((k.0 as i128 * dt_ms as i128) << 32) / YEAR_MS)
+    }
+}
+
+/// [`decay`] with a precomputed [`Rate`]: `pool · rate · f`, rounded by the
+/// coin (`f` in Q16, so the product is Q64; the low 64 bits are the
+/// fraction). Never more than the pool. Products stay under 2⁹⁷.
+pub fn decay_at(pool: i64, r: Rate, f: i64, dither: u32) -> i64 {
+    if pool <= 0 || f <= 0 || r.0 <= 0 { return 0 }
+    let q64 = pool as i128 * r.0 * f as i128;
+    let whole = q64 >> 64;
+    let frac = ((q64 >> 32) & 0xFFFF_FFFF) as u32;
+    (whole + (frac > dither) as i128).min(pool as i128) as i64
 }
 
 /// `total / den` (both ≥ 0), rounded up with probability equal to the
@@ -121,7 +143,7 @@ pub fn f_wet(wfps_permille: i64) -> i64 {
 pub fn wfps(c: &Cell, subs: &[Substance]) -> i64 {
     let cap = c.water_capacity(subs).0;
     if cap <= 0 { return 0 }
-    (c.water.0 as i128 * 1_000 / cap as i128) as i64
+    c.water.0 * 1_000 / cap
 }
 
 /// Wood rots only when wet enough: almost no decay below about 20 % moisture
@@ -130,7 +152,7 @@ pub fn wfps(c: &Cell, subs: &[Substance]) -> i64 {
 pub fn f_wood_moisture(c: &Cell) -> i64 {
     let dry = c.solid_mass().0;
     if dry <= 0 { return 0 }
-    let mc = (c.water.0 as i128 * 1_000 / dry as i128) as i64; // per mille of dry mass
+    let mc = c.water.0 * 1_000 / dry; // per mille of dry mass
     ((mc - 200).clamp(0, 200) * ONE / 200).min(ONE)
 }
 
@@ -142,7 +164,7 @@ pub fn f_wood_moisture(c: &Cell) -> i64 {
 pub fn f_litter_moisture(c: &Cell) -> i64 {
     let dry = c.solid_mass().0;
     if dry <= 0 { return 0 }
-    let mc = (c.water.0 as i128 * 1_000 / dry as i128) as i64;
+    let mc = c.water.0 * 1_000 / dry;
     ((mc - 300).clamp(0, 1_200) * ONE / 1_200).min(ONE)
 }
 
@@ -152,13 +174,14 @@ pub fn f_oxygen(c: &Cell, subs: &[Substance]) -> i64 {
     let ml = c.gas_volume_ml(subs).max(0);
     let fresh = FRESH_AIR[Gas::Oxygen as usize].0 * ml / CELL_VOLUME_ML;
     if fresh <= 0 { return 0 }
-    let o2 = c.gas[Gas::Oxygen as usize].0.max(0) as i128;
-    let k = fresh as i128 / 20;
-    // o2 / (o2 + k), scaled so fresh air gives 1.
-    let num = o2 * (fresh as i128 + k) * ONE as i128;
-    let den = (o2 + k) * fresh as i128;
+    let o2 = c.gas[Gas::Oxygen as usize].0.max(0);
+    let k = fresh / 20;
+    // o2 / (o2 + k), scaled so fresh air gives 1 (o2 and fresh are under
+    // 1 g a cell, so these fit 64 bits).
+    let num = o2 * (fresh + k) / fresh.max(1) * ONE;
+    let den = o2 + k;
     if den <= 0 { return 0 }
-    (num / den).min(ONE as i128) as i64
+    (num / den).min(ONE)
 }
 
 /// Product of Q16 factors.

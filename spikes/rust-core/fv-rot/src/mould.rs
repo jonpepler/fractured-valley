@@ -101,8 +101,12 @@ pub fn step(m: i32, t: Temperature, mc_permille: i64, dt: i64, dither: u32) -> i
         // Dry (or frozen) spell: −0.016 a day.
         -(16 * M_UNIT as i128 * ONE as i128 / 1_000)
     };
-    let den = crate::kin::DAY_MS as i128 * ONE as i128;
-    let d = if per_day >= 0 { crate::kin::round(per_day * dt as i128, den, dither) } else { -crate::kin::round(-per_day * dt as i128, den, dither) };
+    // per_day < 2²⁶ and dt ≤ a day: the product fits 64 bits.
+    let den = crate::kin::DAY_MS * ONE;
+    let mag = per_day.unsigned_abs() as i64 * dt;
+    let q = mag / den;
+    let frac = (((mag % den) as u128) << 32) / den as u128;
+    let d = (q + (frac > dither as u128) as i64) as i128 * per_day.signum();
     (m as i128 + d).clamp(0, M_MAX as i128) as i32
 }
 
@@ -122,5 +126,5 @@ pub fn coverage(m: i32) -> u8 {
 pub fn moisture(c: &Cell) -> i64 {
     let dry = c.solid_mass().0;
     if dry <= 0 { return 0 }
-    (c.water.0 as i128 * 1_000 / dry as i128) as i64
+    c.water.0 * 1_000 / dry
 }

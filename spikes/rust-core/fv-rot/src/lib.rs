@@ -27,6 +27,7 @@ use fv_core::ledger::Books;
 use fv_core::sim::Sim;
 use fv_core::world::World;
 use fv_core::substance::*;
+use fv_core::units::Temperature;
 use kin::*;
 use std::collections::BTreeMap;
 
@@ -207,6 +208,16 @@ pub fn quality(substance: u8) -> (i64, i64) {
 /// N in `dry` µg of organic matter of C:N `cn` (by mass).
 pub fn n_of_dry(dry: i64, cn: i64) -> i64 { (dry as i128 * C_PERMILLE as i128 / (1_000 * cn.max(1) as i128)) as i64 }
 
+/// A cell's solid's mean temperature (surface and core together), or its
+/// gas's if it holds no solid: 64-bit, close to a milli-kelvin.
+pub fn mean_solid_temperature(c: &Cell, subs: &[Substance]) -> Temperature {
+    let cap = c.solid_capacity(subs).0;
+    if cap <= 0 { return c.gas_temperature() }
+    let e = c.skin.0 + c.solid_energy.0;
+    // T [mK] = e·10⁶ / cap; e·10⁶ overflows i64, so divide cap first.
+    if cap >= 1_000_000 { Temperature(e / (cap / 1_000_000)) } else { Temperature(((e as i128 * 1_000_000) / cap as i128) as i64) }
+}
+
 /// The dead share of a GRASS cell, Q16, from its water (WO25's rule,
 /// `fv_plants::grass::live_mass`, copied to avoid a dependency): live
 /// tissue holds 1 200 ‰ of its dry mass as water, dead air-dry 150 ‰, so
@@ -377,7 +388,8 @@ impl Rot {
         let prm = &self.params;
         let mut tally = Tally::default();
         let step = self.steps;
-        self.patches.retain(|&at, p| step_patch(prm, &mut tally, w, books, at, p, dt, clock, step));
+        let rt = Rates::new(prm, dt);
+        self.patches.retain(|&at, p| step_patch(prm, &rt, &mut tally, w, books, at, p, dt, clock, step));
         self.exchange(w, books, dt, clock, &mut tally);
         self.refused += tally.refused;
         self.humified += tally.humified;
@@ -392,6 +404,7 @@ impl Rot {
     /// 2007), and fungi drawing up what the litter's microbes lacked.
     fn exchange(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock, tally: &mut Tally) {
         let prm = &self.params;
+        let leach = Rate::of(prm.k_leach, dt);
         let keys: Vec<[usize; 3]> = self.patches.iter().filter(|(_, p)| p.kind != Kind::Soil).map(|(k, _)| *k).collect();
         for at in keys {
             if at[2] == 0 { continue }
@@ -402,7 +415,7 @@ impl Rot {
             let p = self.patches.get_mut(&at).unwrap();
             let c = *w.get(at[0], at[1], at[2]);
             let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&c), _ => ONE };
-            let down = decay(p.nh4 + p.no3, prm.k_leach, wet, dt, dither(key(at), self.steps, 5));
+            let down = decay_at(p.nh4 + p.no3, leach, wet, dither(key(at), self.steps, 5));
             let up = (p.n_short as i128 * prm.draw_up as i128 / 1_000).min(soil_n as i128 / 10) as i64;
             let net = down - up;
             if net == 0 { continue }
@@ -430,9 +443,19 @@ fn move_n(p: &mut Patch, d: i64) {
 #[derive(Default)]
 struct Tally { refused: u64, humified: u64 }
 
+/// Every rate over one step, worked out once (see [`kin::Rate`]).
+struct Rates { lit_m: Rate, lit_s: Rate, wood: Rate, som: Rate, death: Rate, death_bloom: Rate, flesh: Rate, food: Rate, nitrify: Rate, leach: Rate }
+
+impl Rates {
+    fn new(p: &Params, dt: i64) -> Rates {
+        let r = |k| Rate::of(k, dt);
+        Rates { lit_m: r(p.k_lit_m), lit_s: r(p.k_lit_s), wood: r(p.k_wood), som: r(p.k_som), death: r(p.k_death), death_bloom: r(p.k_death_bloom), flesh: r(p.k_flesh), food: r(p.k_food), nitrify: r(p.k_nitrify), leach: r(p.k_leach) }
+    }
+}
+
 /// Steps one patch. Returns whether it is still worth tracking.
 #[allow(clippy::too_many_arguments)]
-fn step_patch(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Patch, dt: i64, clock: Clock, step: u64) -> bool {
+fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Patch, dt: i64, clock: Clock, step: u64) -> bool {
     {
         let c = *w.get(at[0], at[1], at[2]);
         if c.solid[VOLATILE].0 <= 0 && p.nh4 + p.no3 <= 0 { return false }
@@ -440,7 +463,7 @@ fn step_patch(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books,
         let subs = &w.subs;
 
         // Modifiers.
-        let t = if c.solid_capacity(subs).0 > 0 { c.solid_temperature(subs) } else { c.gas_temperature() };
+        let t = mean_solid_temperature(&c, subs);
         let ft = f_temp(t);
         let fw = match p.kind {
             Kind::Wood => f_wood_moisture(&c),
@@ -451,7 +474,7 @@ fn step_patch(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books,
         // Visible mould on wood and litter (VTT index): from the surface's
         // own temperature and wetness, whatever the decay is doing.
         if matches!(p.kind, Kind::Wood | Kind::Litter) {
-            p.mould = mould::step(p.mould, c.surface_temperature(subs), mould::moisture(&c), dt, dither(key(at), step, 6));
+            p.mould = mould::step(p.mould, t, mould::moisture(&c), dt, dither(key(at), step, 6));
         }
         // Flesh and food: the spoilage organisms grow first (their count is
         // a label, not mass), and the matter rots as they bloom.
@@ -474,8 +497,8 @@ fn step_patch(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books,
         // the substrate (reverse Michaelis–Menten; decomposition note §8):
         // a thinly colonised substrate starts slowly, an established one
         // decays at k.
-        let kb = (lit as i128 * prm.mic_half as i128 / 1_000).max(1);
-        let sat = ((p.pool[MIC] as i128 * ONE as i128) / (p.pool[MIC] as i128 + kb)) as i64;
+        let kb = (lit * prm.mic_half / 1_000).max(1);
+        let sat = p.pool[MIC] * ONE / (p.pool[MIC] + kb);
         let f_lit = match p.kind {
             Kind::Soil => env,
             Kind::Flesh | Kind::Food => mul(env, gate),
@@ -484,18 +507,19 @@ fn step_patch(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books,
             _ => mul(env, sat),
         };
 
-        let k_s = if p.kind == Kind::Wood { prm.k_wood } else { prm.k_lit_s };
-        let k_m = match p.kind { Kind::Flesh => prm.k_flesh, Kind::Food => prm.k_food, _ => prm.k_lit_m };
+        let k_s = if p.kind == Kind::Wood { rt.wood } else { rt.lit_s };
+        let k_m = match p.kind { Kind::Flesh => rt.flesh, Kind::Food => rt.food, _ => rt.lit_m };
         let dk = key(at);
         let mut d = [0i64; POOLS];
-        d[LIT_M] = decay(p.pool[LIT_M], k_m, f_lit, dt, dither(dk, step, 0));
-        d[LIT_S] = decay(p.pool[LIT_S], k_s, f_lit, dt, dither(dk, step, 1));
-        d[SOM] = decay(p.pool[SOM], prm.k_som, env, dt, dither(dk, step, 2));
-        let k_d = if matches!(p.kind, Kind::Flesh | Kind::Food) { prm.k_death_bloom } else { prm.k_death };
-        let death = decay(p.pool[MIC], k_d, env, dt, dither(dk, step, 3));
+        d[LIT_M] = decay_at(p.pool[LIT_M], k_m, f_lit, dither(dk, step, 0));
+        d[LIT_S] = decay_at(p.pool[LIT_S], k_s, f_lit, dither(dk, step, 1));
+        d[SOM] = decay_at(p.pool[SOM], rt.som, env, dither(dk, step, 2));
+        let k_d = if matches!(p.kind, Kind::Flesh | Kind::Food) { rt.death_bloom } else { rt.death };
+        let death = decay_at(p.pool[MIC], k_d, env, dither(dk, step, 3));
 
         // N in what decays, at each pool's own C:N.
-        let n_of = |k: usize, dm: i64| if p.pool[k] > 0 { (dm as i128 * p.n[k] as i128 / p.pool[k] as i128) as i64 } else { 0 };
+        // dm ≤ pool ≤ 2³², n ≤ pool: the product fits i64 (a hardware divide).
+        let n_of = |k: usize, dm: i64| if p.pool[k] > 0 { dm * p.n[k] / p.pool[k] } else { 0 };
         // N limitation: microbes can't build more biomass than the N in what
         // they decay plus the mineral N here allows; the carbon they can't
         // use is respired (overflow; CUE falls as substrate C:N rises,
@@ -527,7 +551,7 @@ fn step_patch(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books,
         // food there is no humus to form, and they rot with the rest.
         let share = if matches!(p.kind, Kind::Flesh | Kind::Food) { 0 } else { prm.death_to_som };
         let to_som = death * share / 1_000;
-        let n_to_som = (fluxes.n_death as i128 * share as i128 / 1_000) as i64;
+        let n_to_som = fluxes.n_death * share / 1_000;
         p.pool[SOM] += to_som;
         p.n[SOM] += n_to_som;
         p.pool[LIT_M] += death - to_som;
@@ -545,7 +569,7 @@ fn step_patch(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books,
         p.fermented += fluxes.respired - aer;
 
         // Nitrification: a label move within the mineral part.
-        let nit = decay(p.nh4, prm.k_nitrify, mul(ft, fw), dt, dither(dk, step, 4));
+        let nit = decay_at(p.nh4, rt.nitrify, mul(ft, fw), dither(dk, step, 4));
         p.nh4 -= nit;
         p.no3 += nit;
 
@@ -744,10 +768,10 @@ impl Fluxes {
         let by_cue = (d[LIT_M] * prm.cue[0] + d[LIT_S] * prm.cue[1] + d[SOM] * prm.cue[2]) / 1_000;
         let cn = prm.cn_mic.max(1);
         let n_cap = n_in + avail.max(0);
-        let by_n = (n_cap as i128 * cn as i128 * 1_000 / C_PERMILLE as i128) as i64;
+        let by_n = n_cap * cn * 1_000 / C_PERMILLE;
         let growth = by_cue.min(by_n).min(decayed).max(0);
-        let short = (((by_cue - growth).max(0) as i128 * C_PERMILLE as i128) / (1_000 * cn as i128)) as i64;
-        let n_growth = (growth as i128 * C_PERMILLE as i128 / (1_000 * cn as i128)) as i64;
+        let short = (by_cue - growth).max(0) * C_PERMILLE / (1_000 * cn);
+        let n_growth = growth * C_PERMILLE / (1_000 * cn);
         let n_growth = n_growth.min(n_cap);
         let n_death = n_of(MIC, death);
         let surplus = n_in - n_growth;
