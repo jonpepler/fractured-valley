@@ -518,8 +518,13 @@ pub const FAR_M: i64 = 1_000;
 /// Round 1: children by a lit hearth all night died at about 40 a 1,000 a year; now awake only, at
 /// a seventh of the rate. Far travel raised by half (adults' accidents ran low). Round 2: adults'
 /// accidents still ran at about 1 a 1,000 a year against 2–3, so far travel, striking and water
-/// about doubled (children's are mostly near home and unchanged).
-pub const ACC_PPB_H: [i64; 6] = [100, 2_000, 30_000, 300, 3_000, 400];
+/// about doubled (children's are mostly near home and unchanged). Round 3 showed that was far too
+/// little: the measured exposure per person-year is about 720 h walking near home, 22 h far, 6 h
+/// striking, 127 h at fire and 63 h at water (2 years × 4 seeds), which gave under 1 accident a
+/// 1,000 a year in all. Set from those hours instead: about 2.5 a 1,000 a year for adults (near
+/// 1.1, far 0.4, striking 0.3, water 0.4, fire 0.2) and, at ×2, about 4–5 for children of 3–11
+/// (Hiwi 2–7).
+pub const ACC_PPB_H: [i64; 6] = [1_500, 20_000, 50_000, 1_500, 6_000, 400];
 /// A carried infant (under a year): drops, burns and smothering while held, per billion a day.
 pub const ACC_INFANT_PPB_D: i64 = 40_000;
 /// Children of 1–11 are more exposed for the same act (inexperience), per mille.

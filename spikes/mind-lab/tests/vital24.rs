@@ -14,9 +14,9 @@ fn r12() -> String { format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES
 const PIN_R12_BIRTH24: u64 = 0x3f86ea4978d712be;
 const PIN_T3_D24_BIRTH: u64 = 0xc48ca5b1e919f28e;
 const PIN_R12_ILL24: u64 = 0xa3517b37003e7bef;
-const PIN_R12_ACCID24: u64 = 0x8e8506eb77587d08;
+const PIN_R12_ACCID24: u64 = 0x15596ff8f11563a4;
 const PIN_R12_EMIG24: u64 = 0x25af5e03c05ad1bb;
-const PIN_T3_D24: u64 = 0xf90d668fb7a85512;
+const PIN_T3_D24: u64 = 0x9468852fa092db15;
 
 fn pin(prefix: &str) -> u64 {
     let runs = fv_mind_lab::hashes::wild_runs();
