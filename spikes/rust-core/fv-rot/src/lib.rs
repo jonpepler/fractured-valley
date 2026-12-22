@@ -160,7 +160,7 @@ pub struct Patch {
     pub nh4: i64,
     pub no3: i64,
     /// Rounding carried per flow (see [`kin::decay`]).
-    acc: [i128; 6],
+    acc: [u32; 6],
     /// Rot that has happened here: dry mass gone to gas (µg), and the part
     /// of it fermented without O₂.
     pub respired: i64,
@@ -170,10 +170,10 @@ pub struct Patch {
     /// Flesh and food: the spoilage organisms' count, ln(cells per g) in
     /// 1/256 units (see [`spoil`]). Zero for litter and soil.
     pub load: i32,
-    load_acc: i128,
+    load_acc: u32,
     /// Wood and litter: the VTT mould index × 256 (see [`mould`]).
     pub mould: i32,
-    mould_acc: i128,
+    mould_acc: u32,
 }
 
 impl Patch {
@@ -324,17 +324,20 @@ impl Rot {
 
     /// One step of `dt` ms over every patch.
     pub fn step(&mut self, sim: &mut Sim, dt: i64, clock: Clock) {
-        let keys: Vec<[usize; 3]> = self.patches.keys().copied().collect();
-        for at in keys {
-            let mut p = self.patches.remove(&at).unwrap();
-            let keep = self.step_patch(sim, at, &mut p, dt, clock);
-            if keep { self.patches.insert(at, p); }
-        }
+        let prm = &self.params;
+        let mut tally = Tally::default();
+        self.patches.retain(|&at, p| step_patch(prm, &mut tally, sim, at, p, dt, clock));
+        self.refused += tally.refused;
+        self.humified += tally.humified;
     }
+}
 
-    /// Steps one patch. Returns whether it is still worth tracking.
-    fn step_patch(&mut self, sim: &mut Sim, at: [usize; 3], p: &mut Patch, dt: i64, clock: Clock) -> bool {
-        let prm = self.params.clone();
+#[derive(Default)]
+struct Tally { refused: u64, humified: u64 }
+
+/// Steps one patch. Returns whether it is still worth tracking.
+fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p: &mut Patch, dt: i64, clock: Clock) -> bool {
+    {
         let c = *sim.world.get(at[0], at[1], at[2]);
         if c.solid[VOLATILE].0 <= 0 && p.nh4 + p.no3 <= 0 { return false }
         reconcile(p, &c, &prm);
@@ -412,11 +415,11 @@ impl Rot {
                 if aerobic(fluxes.respired) > can || fluxes.surplus < -avail { return true }
             }
         }
-        if fluxes.respired < 0 { if std::env::var("FV_ROT_DEBUG").is_ok() { eprintln!("refused: negative respiration {at:?} {:?} d={d:?}", p.kind) } self.refused += 1; return true }
+        if fluxes.respired < 0 { tally.refused += 1; return true }
 
         let aer = aerobic(fluxes.respired);
         let ch = Change { respired: aer, fermented: fluxes.respired - aer, mineralised: fluxes.surplus };
-        if book::edit(sim, at, ch, clock).is_none() { if std::env::var("FV_ROT_DEBUG").is_ok() { eprintln!("refused by books {at:?} {:?} {ch:?} vol={} min={}", p.kind, c.solid[VOLATILE].0, c.solid[MINERAL].0) } self.refused += 1; return true }
+        if book::edit(sim, at, ch, clock).is_none() { tally.refused += 1; return true }
         p.acc = acc;
 
         // Labels follow the matter.
@@ -458,13 +461,16 @@ impl Rot {
                     p.n[SOM] += p.n[LIT_S];
                     p.pool[LIT_S] = 0;
                     p.n[LIT_S] = 0;
-                    self.humified += 1;
+                    tally.humified += 1;
                 }
             }
         }
         true
     }
 
+}
+
+impl Rot {
     /// Checks every patch's labels against its cell: the pools partition
     /// the cell's organic matter exactly, mineral N fits in its mineral part,
     /// and nothing is negative. Returns the first mismatch.
