@@ -14,7 +14,8 @@
 //!                 seasons (the tree's crown from spring green through autumn
 //!                 colour to bare and dead, thinning as it goes, and the
 //!                 grass from lush through drought to dead straw, in a light
-//!                 breeze: video and stills)
+//!                 breeze, without the grass-tree's campfire crib: video
+//!                 and stills)
 //!   --sky day|moon
 //!   --wind M      wind speed, m/s (default 4)
 //!   --gust G      0 steady … 1 very gusty (default 0.7)
@@ -77,6 +78,23 @@ fn write_png(path: &str, w: u32, h: u32, rgba: &[u8]) {
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header().and_then(|mut wr| wr.write_image_data(rgba)).expect("write png");
     println!("{path}");
+}
+
+/// Take away the campfire crib that `crib_and_tree` lays in front of the
+/// tree (a stack of logs and kindling for the fire scenes): through the
+/// seasons it only reads as an unexplained brown block at the tree's foot.
+fn clear_crib(w: &mut World, n: usize) {
+    let (tx, ty, g) = (n / 2, n / 2 + 3, 6);
+    let subs = w.subs.clone();
+    let air = Cell::air(celsius(18), &subs);
+    for z in g + 1..g + 11 { for y in ty - 8..ty { for x in tx - 4..tx + 6 {
+        if matches!(w.get(x, y, z).substance, WOOD | KINDLING) { w.set(x, y, z, air) }
+    }}}
+    // The crib's logs touched the trunk and held the tree up; root it in
+    // the ground instead (wood down to the floor under the trunk).
+    let root = *w.get(tx, ty, g + 1);
+    for z in 0..=g { for dy in 0..2 { for dx in 0..2 { w.set(tx + dx, ty + dy, z, root) } } }
+    fv_core::scene::bond_all(w, fv_core::scene::natural_bonds);
 }
 
 /// A grass field on soil, `n`×`n`, with a few taller clumps (two cells).
@@ -174,7 +192,8 @@ fn main() {
     let sky = match a.sky.as_str() { "moon" => Sky::moon(), _ => Sky::afternoon() };
     let (world, centre, native, covers_scene) = match a.scene.as_str() {
         "grass-tree" | "seasons" => {
-            let (w, _) = fv_core::scene::crib_and_tree(7, 48, 48, false);
+            let (mut w, _) = fv_core::scene::crib_and_tree(7, 48, 48, false);
+            if a.scene == "seasons" { clear_crib(&mut w, 48) }
             (w, [24, 24, 16], (2 * 96 + 16, 96 + 48 + 24), None)
         }
         "grass-field" => (grass_field(32, 16), [16, 16, 4], (2 * 64 + 16, 64 + 24), None),
