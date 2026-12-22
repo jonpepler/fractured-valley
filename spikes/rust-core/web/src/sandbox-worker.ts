@@ -18,6 +18,10 @@ type Sandbox = InstanceType<FvModule['Sandbox']>
 export type ToWorker =
   | { type: 'start'; scene: string; size: [number, number, number]; seed: number; threads: number }
   | { type: 'run'; paused: boolean; speed: number }
+  // Living things (WO24 bodies, WO26 animals, WO25 plants): only once the
+  // Sandbox has the function (see `livingCaps`).
+  | { type: 'living'; what: 'body' | 'animal' | 'plant'; at: [number, number, number]; kind: string }
+  | { type: 'grow'; days: number }
   | { type: 'step' }
   | { type: 'put'; box: [number, number, number, number, number, number]; kind: 'solid' | 'air' | 'water'; substance: number; bonded: boolean; um: number; tempC: number }
   | { type: 'hold'; at: [number, number, number] | null; joules: number; waterUm: number; brush: number }
@@ -28,8 +32,8 @@ export type ToWorker =
 
 export type FromWorker =
   | { type: 'ready'; build: 'st' | 'mt'; threads: number; substances: string; hardwareConcurrency: number; why: string }
-  | { type: 'world'; size: [number, number, number]; ground: number }
-  | { type: 'tick'; view: ArrayBuffer; stats: string; msPerTick: number; ticks: number; behind: boolean; memoryMB: number }
+  | { type: 'world'; size: [number, number, number]; ground: number; living: LivingCaps }
+  | { type: 'tick'; view: ArrayBuffer; living: ArrayBuffer; stats: string; msPerTick: number; ticks: number; behind: boolean; memoryMB: number }
   | { type: 'bench-progress'; line: string }
   | { type: 'bench-done'; text: string; json: unknown }
   | { type: 'error'; message: string }
@@ -41,6 +45,17 @@ let threads = 1
 let sim: Sandbox | null = null
 let paused = false
 let speed = 1
+/** The longest a fast-speed batch runs before its view goes to the page (ms). */
+const FAST_BATCH_MS = 200
+/** The least real time a fast batch covers (ms): about two frames. */
+const FAST_MIN_MS = 33
+/** At fast speeds, the view's fill-in time after each batch (ms). */
+const FILL_SHARE_MS = 30
+/** How often the costly stats are worked out while running (ms). */
+const BOOKS_MS = 400
+let booksAt = -Infinity
+/** Something changed the world since the books were last worked out. */
+let booksDirty = true
 let stepOnce = false
 let hold: { at: [number, number, number]; joules: number; waterUm: number; brush: number } | null = null
 let busy = false
@@ -75,7 +90,19 @@ function send(ticks: number, ms: number, behind: boolean) {
   if (!sim) return
   const view = sim.view()
   const buf = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer
-  post({ type: 'tick', view: buf, stats: sim.stats(), msPerTick: ms, ticks, behind, memoryMB: fv ? fv.memory_bytes() / 1e6 : 0 }, [buf])
+  // Bodies, animals and colonies, beside the cells (a few dozen bytes when there are none).
+  const lv = sim.living()
+  const living = lv.buffer.slice(lv.byteOffset, lv.byteOffset + lv.byteLength) as ArrayBuffer
+  // The world's hash, the books' gaps and the first impossible store cost
+  // ~100 ms on a burning valley: work them out at most every BOOKS_MS while
+  // running (always when paused or stepping); stats.books_tick says when.
+  const now = performance.now()
+  // Worked out again after anything changed the world between ticks (an
+  // edit, a step, a skip, a new world), and at most every BOOKS_MS while
+  // running; while paused the last ones stay exact.
+  const full = booksDirty || !paused && ticks > 0 && now - booksAt >= BOOKS_MS
+  if (full) { booksAt = now; booksDirty = false }
+  post({ type: 'tick', view: buf, living, stats: sim.stats_every(full), msPerTick: ms, ticks, behind, memoryMB: fv ? fv.memory_bytes() / 1e6 : 0 }, [buf, living])
 }
 
 function applyHold() {
@@ -86,31 +113,58 @@ function applyHold() {
   if (hold.waterUm > 0) sim.put_box(x - b, y - b, z, x + b, y + b, z, 'water', 0, false, hold.waterUm, 15)
 }
 
+/** Which living things this build of the sim can place or grow, and their
+ * kinds (WO24/25/26 add these to the Sandbox behind their switches; until
+ * then the page hides the tools). */
+export type LivingCaps = { body: boolean; animal: boolean; plant: boolean; grow: boolean; kinds: string }
+function livingCaps(s: Sandbox): LivingCaps {
+  const has = (k: string) => typeof (s as unknown as Record<string, unknown>)[k] === 'function'
+  const kinds = has('living_kinds') ? String((s as unknown as { living_kinds(): string }).living_kinds()) : '{}'
+  return { body: has('place_body'), animal: has('place_animal'), plant: has('plant'), grow: has('grow_days') || has('step_ecology') || has('advance_rot'), kinds }
+}
+
 /** Run whatever ticks are due, then come back. */
 function loop() {
   if (!sim || busy) { setTimeout(loop, 10); return }
   const now = performance.now()
-  const period = TICK_MS / speed
+  const period = speed === 0 ? 0 : TICK_MS / speed
   if (stepOnce) {
     stepOnce = false
+    booksDirty = true
     applyHold()
     const ms = sim.step(1)
     send(1, ms, false)
   } else if (!paused && now >= due) {
     // Catch up at most a few ticks per batch; if still behind, let the
     // clock slip (the world runs slower than real time, and says so).
-    const wanted = Math.min(4, 1 + Math.floor((now - due) / period))
-    let ms = 0
-    for (let k = 0; k < wanted; k++) { applyHold(); ms += sim.step(1) }
-    const behind = performance.now() - due > 4 * period
-    due = behind ? performance.now() + period : due + wanted * period
-    send(wanted, ms / wanted, behind)
+    // Fast speeds (over 4×, and "max", sent as 0) run as many ticks as are
+    // due, for up to FAST_BATCH_MS, and send one view for the batch: the
+    // page then draws a time-lapse instead of every tick.
+    const fast = speed === 0 || speed > 4
+    // A fast batch holds at least a frame's worth of the world's time
+    // (FAST_MIN_MS of it), so a sim that keeps up sends a view a frame,
+    // not one a tick.
+    const wanted = fast ? (speed === 0 ? Infinity : Math.max(1 + Math.floor((now - due) / period), Math.ceil(FAST_MIN_MS / period))) : Math.min(4, 1 + Math.floor((now - due) / period))
+    let ms = 0, n = 0
+    const t0 = performance.now()
+    while (n < wanted) {
+      applyHold(); ms += sim.step(1); n++
+      if (fast && performance.now() - t0 > FAST_BATCH_MS) break
+    }
+    // Behind: more than 4 ticks late (a fast batch: more than a batch late).
+    const late = performance.now() - due
+    const behind = speed !== 0 && (fast ? late - n * period > FAST_BATCH_MS : late > 4 * period)
+    due = speed === 0 || behind ? performance.now() + period : due + n * period
+    send(n, ms / n, behind)
   }
   let wait = paused ? 20 : Math.max(0, due - performance.now())
   // Spare time before the next tick fills in the valley's view (nearest
   // the camera first); then the new blocks go to the page.
-  if (sim && wait > 6 && sim.unsummarised() > 0) {
-    sim.fill(Math.min(wait - 3, 30))
+  // At fast speeds there is no spare time, so each batch gives the view a
+  // share of its own (FILL_SHARE_MS).
+  const fastNow = !paused && (speed === 0 || speed > 4)
+  if (sim && (wait > 6 || fastNow) && sim.unsummarised() > 0) {
+    sim.fill(fastNow ? FILL_SHARE_MS : Math.min(wait - 3, 30))
     send(0, 0, false)
     wait = paused ? 20 : Math.max(0, due - performance.now())
   }
@@ -128,12 +182,14 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         // The generated valley: size[0] is its width in metres.
         sim = data.scene === 'generated' ? fv.Sandbox.generated(x, data.seed) : new fv.Sandbox(data.scene, x, y, z, data.seed)
         const size = Array.from(sim.size()) as [number, number, number]
-        post({ type: 'world', size, ground: sim.ground(size[0] >> 1, size[1] >> 1) })
+        post({ type: 'world', size, ground: sim.ground(size[0] >> 1, size[1] >> 1), living: livingCaps(sim) })
         due = performance.now()
+        booksDirty = true
         send(0, 0, false)
         break
       }
-      case 'run': paused = data.paused; speed = data.speed; due = performance.now(); break
+      // Pausing or resuming sends the books worked out afresh at once.
+      case 'run': paused = data.paused; speed = data.speed; due = performance.now(); booksDirty = true; send(0, 0, false); break
       case 'step': stepOnce = true; break
       case 'focus': sim?.set_focus(data.x, data.y); break
       case 'detail': sim?.set_detail(data.cells); break
@@ -142,6 +198,24 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
         if (!sim) break
         const [x0, y0, z0, x1, y1, z1] = data.box
         sim.put_box(x0, y0, z0, x1, y1, z1, data.kind, data.substance, data.bonded, data.um, data.tempC)
+        booksDirty = true
+        break
+      }
+      case 'living': {
+        const f = sim && (sim as unknown as Record<string, unknown>)[{ body: 'place_body', animal: 'place_animal', plant: 'plant' }[data.what]]
+        if (typeof f === 'function') { f.call(sim, data.at[0], data.at[1], data.at[2], data.kind); booksDirty = true }
+        break
+      }
+      case 'grow': {
+        // Days on the slow clocks, the cell physics held: soil and litter
+        // (WO22's Sandbox::advance_rot, in seconds), plants (WO25's
+        // grow_days) and animal populations (WO26's step_ecology), whichever
+        // this build has, in that order; then a fresh view.
+        if (!sim) break
+        const rec = sim as unknown as Record<string, unknown>
+        const steps: [string, number][] = [['advance_rot', data.days * 86_400], ['grow_days', data.days], ['step_ecology', data.days]]
+        const due = steps.filter(([k]) => typeof rec[k] === 'function')
+        if (due.length) { busy = true; try { for (const [k, v] of due) (rec[k] as (n: number) => unknown).call(sim, v) } finally { busy = false }; booksDirty = true; send(0, 0, false) }
         break
       }
       case 'hold': hold = data.at ? { at: data.at, joules: data.joules, waterUm: data.waterUm, brush: data.brush ?? 0 } : null; break

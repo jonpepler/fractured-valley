@@ -154,6 +154,12 @@ pub struct Sandbox {
     pub(crate) edits: u64,
     /// The generated valley's state, for that scene.
     valley: Option<Box<crate::valley::Valley>>,
+    /// The covers last sent to the screen (they go again only when changed).
+    covers_sent: Option<Vec<fv_draw::Cover>>,
+    /// The foliage looks last sent (likewise).
+    foliage_sent: Option<Vec<fv_draw::Leafy>>,
+    /// The last costly part of [`Sandbox::stats_every`] (JSON fields).
+    books_cache: Option<String>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -181,9 +187,18 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
+    /// The living things to draw now (see [`Sandbox::living`]). Nothing makes
+    /// figures or covers yet (bodies, animals and colonies land with WO24,
+    /// WO26 and WO22/25); the wind is the sim's mean wind.
+    pub fn living_now(&self) -> fv_draw::Living {
+        let w = self.sim.flow.wind_mean;
+        fv_draw::Living { tick: self.sim.world.tick, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
+    }
+    /// Forget which covers the screen has (a new screen).
+    pub fn resend_covers(&mut self) { self.covers_sent = None; self.foliage_sent = None }
     /// The simulation, to set up a run outside the browser (examples).
     pub fn sim_mut(&mut self) -> &mut Sim { &mut self.sim }
     /// Mean ms per phase over the last `step` (zeros without `phase-timing`).
@@ -353,6 +368,19 @@ impl Sandbox {
     /// ramp to it as `fv_core::flow::Flow`'s; 500, 120 by default).
     pub fn set_wind(&mut self, x: i32, y: i32) { self.sim.flow.wind_mean = [x as i64, y as i64] }
 
+    /// The living things to draw now, as bytes for the screen
+    /// (`crate::living`): bodies and animals as poses, colonies on faces,
+    /// the wind near the ground. Covers go only when they changed since
+    /// the last call. View only.
+    pub fn living(&mut self) -> Vec<u8> {
+        let l = self.living_now();
+        let covers = self.covers_sent.as_ref() != Some(&l.covers);
+        if covers { self.covers_sent = Some(l.covers.clone()) }
+        let foliage = self.foliage_sent.as_ref() != Some(&l.foliage);
+        if foliage { self.foliage_sent = Some(l.foliage.clone()) }
+        crate::living::encode(&l, covers, foliage)
+    }
+
     /// Run `n` ticks. Returns the mean ms per tick.
     pub fn step(&mut self, n: u32) -> f64 {
         #[cfg(feature = "phase-timing")]
@@ -368,7 +396,30 @@ impl Sandbox {
     /// The overlay's numbers, as JSON: tick, hash, the books' gaps (µJ and
     /// mg, as strings), the first impossible store (or null), awake cells,
     /// all cells, pieces, ms per phase over the last `step`, edits so far.
-    pub fn stats(&self) -> String {
+    pub fn stats(&self) -> String { self.stats_with(&self.books_json()) }
+
+    /// [`Sandbox::stats`], with the costly part (the world's hash, the
+    /// books' gaps and the first impossible store: about 100 ms a call on
+    /// a burning 50 m valley) worked out only when `full`, or when it was
+    /// never worked out; otherwise the last one again, with `books_tick`
+    /// saying which tick it is for. Read only: nothing changes the sim.
+    pub fn stats_every(&mut self, full: bool) -> String {
+        if full || self.books_cache.is_none() { self.books_cache = Some(self.books_json()) }
+        self.stats_with(self.books_cache.as_deref().unwrap_or(""))
+    }
+
+    /// The costly part of the stats, as JSON fields.
+    fn books_json(&self) -> String {
+        let t = self.sim.totals();
+        let imp = self.sim.first_impossible().map(|i| { let s = format!("{i:?}"); s.chars().take(160).collect::<String>() });
+        format!(
+            "\"books_tick\":{},\"hash\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{}",
+            self.sim.world.tick, crate::hex(self.sim.hash()), self.sim.books.energy_gap(&t), self.sim.books.mass_gap(&t),
+            match imp { Some(s) => format!("{:?}", s), None => "null".into() },
+        )
+    }
+
+    fn stats_with(&self, books: &str) -> String {
         let w = &self.sim.world;
         let (awake, levels) = match self.valley.as_deref() {
             Some(v) => {
@@ -377,13 +428,11 @@ impl Sandbox {
             }
             None => ((0..w.bricks()).filter(|b| !w.sleep.enabled || w.sleep.is_awake(*b)).count() * BRICK_CELLS, "null".into()),
         };
-        let imp = self.sim.first_impossible().map(|i| { let s = format!("{i:?}"); s.chars().take(160).collect::<String>() });
         let names = PHASE_NAMES;
         let phases: Vec<String> = names.iter().zip(self.phase_ms).map(|(k, v)| format!("\"{k}\":{v:.3}")).collect();
         format!(
-            "{{\"tick\":{},\"hash\":\"{}\",\"energy_gap\":\"{}\",\"mass_gap\":\"{}\",\"first_impossible\":{},\"active_cells\":{},\"cells\":{},\"pieces\":{},\"in_flight\":{},\"edits\":{},\"levels\":{},\"phases\":{{{}}}}}",
-            w.tick, crate::hex(self.sim.hash()), self.sim.energy_gap(), self.sim.mass_gap(),
-            match imp { Some(s) => format!("{:?}", s), None => "null".into() },
+            "{{\"tick\":{},{},\"active_cells\":{},\"cells\":{},\"pieces\":{},\"in_flight\":{},\"edits\":{},\"levels\":{},\"phases\":{{{}}}}}",
+            w.tick, books,
             awake, w.cells.len(), self.sim.bodies.pieces.len(), self.sim.bodies.in_flight(), self.edits, levels, phases.join(","),
         )
     }

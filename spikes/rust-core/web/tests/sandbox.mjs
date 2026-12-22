@@ -104,6 +104,10 @@ try {
   // Run to tick 100 (and a bit, at 4×).
   await page.selectOption('#speed', '4')
   s = await until('100 ticks', s => s.tick >= 100, 600_000)
+  // While running, the books are worked out a few times a second
+  // (books_tick says which tick); paused, they're the tick's own.
+  await page.click('#pause')
+  s = await until('books at the paused tick', s => s.books_tick === s.tick, 60_000)
   check(s.energy_gap === '0', `energy gap 0 at tick ${s.tick} (${s.energy_gap})`)
   check(s.mass_gap === '0', `mass gap 0 (${s.mass_gap})`)
   check(s.first_impossible === null, `nothing impossible (${s.first_impossible})`)
@@ -111,7 +115,7 @@ try {
   // The page writes its overlay after drawing a frame (at most twice a
   // second): on a slow software GPU the first can be late. Wait for it.
   const o0 = Date.now()
-  const shown = await page.waitForFunction(() => { const t = document.getElementById('overlay')?.textContent ?? ''; return /gaps: energy 0/.test(t) && /fps \d+/.test(t) }, null, { timeout: 120_000, polling: 100 }).then(() => true, () => false)
+  const shown = await page.waitForFunction(() => { const t = document.getElementById('overlay')?.textContent ?? ''; return /gaps( \(at tick \d+\))?: energy 0/.test(t) && /fps \d+/.test(t) }, null, { timeout: 120_000, polling: 100 }).then(() => true, () => false)
   check(shown, `overlay shows fps and the gaps${shown ? ` (after ${Date.now() - o0} ms)` : `: ${JSON.stringify(await page.textContent('#overlay'))}`}`)
   // Something was drawn: the canvas isn't one flat colour.
   const png = await shot(page)
@@ -132,6 +136,8 @@ try {
   await page.mouse.up()
   await page.click('#tint')
   s = await until('valley: 100 ticks', s => s.tick >= 100, 900_000)
+  await page.click('#pause')
+  s = await until('valley: books at the paused tick', s => s.books_tick === s.tick, 60_000)
   check(s.energy_gap === '0' && s.mass_gap === '0', `valley: gaps 0 at tick ${s.tick} (${s.energy_gap}/${s.mass_gap})`)
   check(s.first_impossible === null, `valley: nothing impossible (${s.first_impossible})`)
   check(s.levels.fine > 0, `valley: bricks refined round the flame (${JSON.stringify(s.levels)})`)

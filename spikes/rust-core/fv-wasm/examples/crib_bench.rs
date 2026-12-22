@@ -1,7 +1,8 @@
 //! The crib fire timed natively, as `crib_bench` in a page.
-//!   cargo run --release -p fv-wasm --features phase-timing --example crib_bench -- 50 600 50
+//!   cargo run --release -p fv-wasm --features phase-timing,fv-core/parallel --example crib_bench -- 50 600 50
 //!   ... -- 50 curve 1200   ms per tick, every 50 ticks, from the start
-//! Threads: RAYON_NUM_THREADS.
+//! Threads: RAYON_NUM_THREADS, with `fv-core/parallel` (fv-wasm builds fv-core
+//! without it, so leaving it out runs everything on one thread).
 use fv_wasm::bench::{crib_at, crib_bench, crib_scene, tick};
 
 fn main() {

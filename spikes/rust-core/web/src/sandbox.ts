@@ -11,11 +11,11 @@
 //   &bench=1              run the benchmark at load; &quick=1 small sizes
 //                         (results on window.benchResult, as for CI)
 
-import type { FromWorker, ToWorker } from './sandbox-worker'
+import type { FromWorker, LivingCaps, ToWorker } from './sandbox-worker'
 import { estimate, type BenchResult } from './bench'
 
 type Screen = {
-  backend(): string; resize(w: number, h: number): void; push_view(b: Uint8Array): void; clear(): void
+  backend(): string; resize(w: number, h: number): void; push_view(b: Uint8Array): void; push_living(b: Uint8Array): void; clear(): void
   draw(t: number, turns: number, cx: number, cy: number, cz: number, scale: number): void
   pick(px: number, py: number): Int32Array; stats(): string; set_tint(on: boolean): void
 }
@@ -49,6 +49,12 @@ let centre: [number, number, number] = [0, 0, 0]
 let tool = 'place'
 let lastViewAt = 0
 let tickPeriod = 50
+/** The world's speed as run, in multiples of real time, and when it was last measured. */
+let realRate = 0, rateAt = 0, rateTick = 0
+/** Over 4×, or "max" (0): each view sums many ticks (a time-lapse). */
+const fastSpeed = () => speed === 0 || speed > 4
+const periodFor = (s: number) => s === 0 || s > 4 ? tickPeriod : 50 / s
+const speedName = (s: number) => s === 0 ? 'max' : `${s}×`
 let frames = 0, fps = 0, fpsAt = performance.now(), drawMs = 0
 let error = ''
 const BENCH_KEY = 'fv-sandbox-bench'
@@ -127,16 +133,19 @@ function showOverlay() {
   if (!ready || !s) { overlay.innerHTML = lines.concat(['loading…']).join('\n'); return }
   const ok = (v: string) => v === '0' ? `<span class="good">${v}</span>` : `<span class="bad">${v}</span>`
   lines.push(`${screen?.backend() ?? '?'} · ${ready.build === 'mt' ? `${ready.threads} workers` : `1 thread${ready.why ? ` (${ready.why.slice(0, 80)})` : ''}`} · ${size?.join('×')} cells`)
-  const slow = msPerTick > 50 / speed
-  lines.push(`fps ${fps.toFixed(0)} (draw ${drawMs.toFixed(1)} ms) · tick ${s.tick} · ${paused ? 'paused' : `${speed}×`}${!paused && (slow || behind) ? ` <span class="bad">· slower than real time (${(msPerTick / (50 / speed)).toFixed(1)}× too slow)</span>` : ''}`)
-  lines.push(`ms/tick ${msPerTick.toFixed(1)}  (budget ${(50 / speed).toFixed(1)})`)
+  const slow = speed !== 0 && msPerTick > 50 / speed
+  const ran = !paused && realRate > 0 ? ` · running ${realRate >= 10 ? realRate.toFixed(0) : realRate.toFixed(2)}× real time` : ''
+  lines.push(`fps ${fps.toFixed(0)} (draw ${drawMs.toFixed(1)} ms) · tick ${s.tick} · ${paused ? 'paused' : speedName(speed)}${ran}${!paused && (slow || behind) ? ` <span class="bad">· slower than asked (${(msPerTick / (50 / speed)).toFixed(1)}× too slow)</span>` : ''}`)
+  lines.push(`ms/tick ${msPerTick.toFixed(1)}${speed === 0 ? '' : `  (budget ${(50 / speed).toFixed(1)})`}`)
   lines.push('  ' + Object.entries(s.phases as Record<string, number>).map(([k, v]) => `${k.replace('structure+bodies', 'struct')} ${v.toFixed(1)}`).join(' · '))
   if (s.levels) {
     const l = s.levels
     lines.push(`bricks: 10 cm ${l.fine.toLocaleString()} · 40 cm ${l.coarse.toLocaleString()} · not resident ${l.absent.toLocaleString()}${l.pending ? ` · edits waiting to refine ${l.pending}` : ''}${l.unsummarised ? ` · view filling in (${l.unsummarised.toLocaleString()} to go)` : ''} · drawn at ${detailSent === 4 ? '40 cm (zoomed out)' : '10 cm'}${tint ? ' (tint: warm 10 cm, blue 40 cm, grey not resident)' : ' (L: tint by level)'}`)
     lines.push(`active cells ${s.active_cells.toLocaleString()} (the 10 cm bricks) · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
   } else lines.push(`active cells ${s.active_cells.toLocaleString()} / ${s.cells.toLocaleString()} · pieces ${s.pieces}${s.in_flight ? ' (falling)' : ''}`)
-  lines.push(`gaps: energy ${ok(s.energy_gap)} µJ · mass ${ok(s.mass_gap)} mg · impossible ${s.first_impossible === null ? '<span class="good">none</span>' : `<span class="bad">${s.first_impossible}</span>`}`)
+  // The books are checked a few times a second while running (stats_every).
+  const at = s.books_tick !== undefined && s.books_tick !== s.tick ? ` (at tick ${s.books_tick})` : ''
+  lines.push(`gaps${at}: energy ${ok(s.energy_gap)} µJ · mass ${ok(s.mass_gap)} mg · impossible ${s.first_impossible === null ? '<span class="good">none</span>' : `<span class="bad">${s.first_impossible}</span>`}`)
   lines.push(`edits ${s.edits} · hash ${s.hash}`)
   overlay.innerHTML = lines.join('\n')
 }
@@ -155,6 +164,7 @@ function startWorker() {
         break
       }
       case 'world':
+        showLiving(data.living)
         size = data.size
         centre = [size[0] / 2, size[1] / 2, data.ground >= 0 ? data.ground : Math.min(6, size[2] / 3)]
         // Fit the whole world: it spans 2(nx + ny) native pixels across and
@@ -172,10 +182,22 @@ function startWorker() {
         break
       case 'tick':
         screen?.push_view(new Uint8Array(data.view))
+        if (data.living) screen?.push_living(new Uint8Array(data.living))
         stats = JSON.parse(data.stats)
-        if (data.ticks > 0) msPerTick = data.msPerTick
+        if (data.ticks > 0) {
+          msPerTick = data.msPerTick
+          const now = performance.now()
+          // How fast the world really runs: ticks a second against 20, over
+          // a second or more (messages can arrive in bursts).
+          const tick = (stats as { tick: number }).tick
+          if (rateAt === 0 || tick < rateTick) { rateAt = now; rateTick = tick }
+          else if (now - rateAt >= 1000) { realRate = (tick - rateTick) * 50 / (now - rateAt); rateAt = now; rateTick = tick }
+          // At fast speeds a view sums many ticks: blend over the gap between views.
+          if (fastSpeed()) tickPeriod = Math.max(16, now - lastViewAt)
+        }
         behind = data.behind
-        lastViewAt = performance.now()
+        // A view that only filled in more of the same tick doesn't restart the blend.
+        if (data.ticks > 0) lastViewAt = performance.now()
         Object.assign(api, { stats, backend: screen?.backend(), build: ready?.build, threads: ready?.threads, why: ready?.why, memoryMB: data.memoryMB })
         break
       case 'bench-progress': $('benchStatus').textContent = data.line; break
@@ -260,7 +282,7 @@ $('start').onclick = start
 
 // ---- tools ------------------------------------------------------------------
 for (const b of $('tools').querySelectorAll('button')) {
-  b.addEventListener('click', () => { tool = b.dataset.tool!; for (const o of $('tools').querySelectorAll('button')) o.classList.toggle('on', o === b) })
+  b.addEventListener('click', () => { tool = b.dataset.tool!; for (const o of $('tools').querySelectorAll('button')) o.classList.toggle('on', o === b); fillKinds() })
 }
 
 /** The cell under a mouse event and the face's normal, in world cells. */
@@ -293,8 +315,29 @@ function useTool(e: MouseEvent, first: boolean) {
     // the brush.
     case 'water': send({ type: 'hold', at: out, joules: 0, waterUm: 2000, brush: b }); break
     // A bonded 3×3×3 block of the substance, 1.2 m above the surface.
+    // A person, an animal or a plant of the chosen kind, on the face clicked.
+    case 'body': case 'animal': case 'plant': if (first) send({ type: 'living', what: tool, at: out, kind: $<HTMLSelectElement>('kind').value }); break
     case 'drop': if (first) { const c: [number, number, number] = [out[0], out[1], Math.min(size[2] - 3, out[2] + 12)]; send({ type: 'put', box: [c[0] - 1, c[1] - 1, c[2], c[0] + 1, c[1] + 1, c[2] + 2], kind: 'solid', substance: sub, bonded: true, um: 0, tempC: 15 }) } break
   }
+}
+
+/** Show the living-thing tools this sim has, and fill the kind menu for
+ * the chosen one from its `living_kinds` ({bodies, animals, plants}). */
+let livingKinds: Record<string, string[]> = {}
+function showLiving(c: LivingCaps) {
+  try { livingKinds = JSON.parse(c.kinds || '{}') } catch { livingKinds = {} }
+  const show = { body: c.body, animal: c.animal, plant: c.plant }
+  for (const b of $('tools').querySelectorAll<HTMLButtonElement>('button[data-tool]')) {
+    const t = b.dataset.tool as keyof typeof show
+    if (t in show) b.hidden = !show[t]
+  }
+  $('skipSeason').hidden = $('skipYear').hidden = !c.grow
+  fillKinds()
+}
+function fillKinds() {
+  const list = { body: livingKinds.bodies, animal: livingKinds.animals, plant: livingKinds.plants }[tool as 'body' | 'animal' | 'plant']
+  $('kindRow').hidden = !list
+  if (list) $<HTMLSelectElement>('kind').innerHTML = list.map(k => `<option>${k}</option>`).join('')
 }
 
 /** Centre the camera on the cell drawn under a page point. */
@@ -350,9 +393,11 @@ canvas.addEventListener('wheel', e => { e.preventDefault(); setZoom(zoom + (e.de
 const setPaused = (p: boolean) => { paused = p; $('pause').classList.toggle('on', p); $('pause').textContent = p ? 'run' : 'pause'; send({ type: 'run', paused, speed }) }
 $('pause').onclick = () => setPaused(!paused)
 $('step').onclick = () => { if (!paused) setPaused(true); send({ type: 'step' }) }
+$('skipSeason').onclick = () => send({ type: 'grow', days: 91 })
+$('skipYear').onclick = () => send({ type: 'grow', days: 365 })
 $<HTMLSelectElement>('speed').value = String(speed)
-$<HTMLSelectElement>('speed').onchange = e => { speed = +(e.target as HTMLSelectElement).value; tickPeriod = 50 / speed; send({ type: 'run', paused, speed }) }
-tickPeriod = 50 / speed
+$<HTMLSelectElement>('speed').onchange = e => { speed = +(e.target as HTMLSelectElement).value; tickPeriod = periodFor(speed); realRate = 0; rateAt = 0; send({ type: 'run', paused, speed }) }
+tickPeriod = periodFor(speed)
 $('turnL').onclick = () => { turns = (turns + 3) % 4 }
 $('turnR').onclick = () => { turns = (turns + 1) % 4 }
 $('zoomIn').onclick = () => setZoom(zoom + 1)

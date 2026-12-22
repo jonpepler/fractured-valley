@@ -11,6 +11,8 @@
 //! Everything here is view only: nothing flows back into the simulation
 //! except the cell a tool is aimed at, which the page turns into commands.
 
+pub mod living;
+
 use fv_core::view::{Block, View, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
 
 pub const MAGIC: &[u8; 4] = b"FVV1";

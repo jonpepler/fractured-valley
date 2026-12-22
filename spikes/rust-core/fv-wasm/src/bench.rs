@@ -2,7 +2,7 @@
 //! generated valley with a dry log-cabin crib by its lone tree (as the
 //! page's stills put it), lit at its kindling bed by a held flame that moves
 //! round the bed. `warm` ticks run first, then `ticks` are timed, by phase.
-//!   natively: cargo run --release -p fv-wasm --features phase-timing --example crib_bench -- 50 600 50
+//!   natively: cargo run --release -p fv-wasm --features phase-timing,fv-core/parallel --example crib_bench -- 50 600 50
 //!   in a page: `crib_bench(50, 600, 50)` from either wasm build.
 use crate::sandbox::Sandbox;
 use wasm_bindgen::prelude::*;

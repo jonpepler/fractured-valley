@@ -1,7 +1,7 @@
 //! Memory allocations per tick in the crib fire (`fv_wasm::bench`): how
 //! many, how many bytes, and how many big ones (≥ 128 KiB: what glibc's
 //! malloc hands to mmap by default, each a fresh mapping and page faults).
-//!   RAYON_NUM_THREADS=3 cargo run --release -p fv-wasm --example crib_allocs -- 50 150 10
+//!   RAYON_NUM_THREADS=3 cargo run --release -p fv-wasm --features fv-core/parallel --example crib_allocs -- 50 150 10
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 

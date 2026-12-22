@@ -1022,15 +1022,21 @@ impl Valley {
         let mut conc = |c: [i64; 3]| -> (f32, f32) {
             if let Some(v) = memo.get(&c) { return *v }
             let r = if !inside(c) || w.index.slot(key(c)).is_none() { (0.0, 0.0) } else {
-                let (mut soot, mut mist, mut ml) = (0i64, 0i64, 0i64);
+                let at = |l: usize| (c[0] as usize * BLOCK + l % BLOCK, c[1] as usize * BLOCK + l / BLOCK % BLOCK, c[2] as usize * BLOCK + l / (BLOCK * BLOCK));
+                let (mut soot, mut mist) = (0i64, 0i64);
                 for l in 0..BLOCK * BLOCK * BLOCK {
-                    let (x, y, z) = (c[0] as usize * BLOCK + l % BLOCK, c[1] as usize * BLOCK + l / BLOCK % BLOCK, c[2] as usize * BLOCK + l / (BLOCK * BLOCK));
+                    let (x, y, z) = at(l);
                     let cell = lv.window_cell(w, x, y, z);
                     soot += cell.gas[Gas::Soot as usize].0;
                     mist += cell.gas[Gas::Droplets as usize].0;
-                    ml += cell.gas_volume_ml(&w.subs);
                 }
-                if ml > 0 { (soot as f32 / ml as f32, mist as f32 / ml as f32) } else { (0.0, 0.0) }
+                // No smoke or mist: none to show, whatever the room for gas
+                // (the costly part, so only worked out when there is some).
+                if soot == 0 && mist == 0 { (0.0, 0.0) } else {
+                    let mut ml = 0i64;
+                    for l in 0..BLOCK * BLOCK * BLOCK { let (x, y, z) = at(l); ml += lv.window_cell(w, x, y, z).gas_volume_ml(&w.subs) }
+                    if ml > 0 { (soot as f32 / ml as f32, mist as f32 / ml as f32) } else { (0.0, 0.0) }
+                }
             };
             memo.insert(c, r);
             r

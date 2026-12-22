@@ -1,7 +1,7 @@
 // node scripts/crib-bench.mjs [metres] [warm] [ticks] [threads]
 // The crib fire (fv-wasm/src/bench.rs) timed in Chromium on `threads`
 // workers, by phase; the same as natively:
-//   RAYON_NUM_THREADS=3 cargo run --release -p fv-wasm --features phase-timing --example crib_bench -- 50 600 50
+//   RAYON_NUM_THREADS=3 cargo run --release -p fv-wasm --features phase-timing,fv-core/parallel --example crib_bench -- 50 600 50
 // BROWSER=webkit for WebKit; ST=1 adds the single-threaded build.
 import { pw, serve } from '../tests/lib.mjs'
 

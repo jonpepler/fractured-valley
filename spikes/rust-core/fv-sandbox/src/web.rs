@@ -1,5 +1,6 @@
 //! The page-facing screen (WebAssembly only).
 
+use crate::living::{compose_living, decode_living};
 use crate::{compose_world, decode_frame, pick, turn_xy, unturn_dir, unturn_xy, Blocks};
 use fv_core::view::View;
 use fv_render::{Camera, Renderer};
@@ -35,6 +36,9 @@ pub struct Screen {
     tint: bool,
     /// What was last drawn (turned), and where, for picking.
     last: Option<(View, [u32; 2], [i32; 3], u32, u8)>,
+    /// The living things of the last two ticks (figures blend between them).
+    living_prev: Option<fv_draw::Living>,
+    living_next: Option<fv_draw::Living>,
 }
 
 /// Open a screen on a canvas: WebGPU when the browser can, else WebGL2.
@@ -63,7 +67,7 @@ pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -
     if !caps.alpha_modes.contains(&config.alpha_mode) { config.alpha_mode = caps.alpha_modes[0] }
     surface.configure(&device, &config);
     let renderer = Renderer::new(device.clone(), queue.clone(), w, h, config.format);
-    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), turned_for: None, turned_at: 0.0, tint: false, last: None })
+    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), turned_for: None, turned_at: 0.0, tint: false, last: None, living_prev: None, living_next: None })
 }
 
 #[wasm_bindgen]
@@ -90,7 +94,20 @@ impl Screen {
         let f = decode_frame(bytes).map_err(err)?;
         self.world = f.world;
         if let Some(p) = f.patch { self.blocks.apply(f.bricks, p) }
-        self.prev = self.next.replace(f.view);
+        // A second view of the same tick (the view filling in between
+        // ticks) replaces the last one, so a blend between ticks goes on.
+        if self.next.as_ref().is_some_and(|n| n.tick == f.view.tick) { self.next = Some(f.view) } else { self.prev = self.next.replace(f.view) }
+        Ok(())
+    }
+
+    /// A tick's living things (bytes from the worker's `Sandbox::living`).
+    /// Covers the worker didn't send again stay as they were.
+    pub fn push_living(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+        let f = decode_living(bytes).map_err(err)?;
+        let covers = match f.covers { Some(c) => c, None => self.living_next.as_ref().map(|l| l.covers.clone()).unwrap_or_default() };
+        let foliage = match f.foliage { Some(v) => v, None => self.living_next.as_ref().map(|l| l.foliage.clone()).unwrap_or_default() };
+        let next = fv_draw::Living { tick: f.tick, figures: f.figures, covers, foliage, wind: f.wind };
+        if self.living_next.as_ref().is_some_and(|n| n.tick == next.tick) { self.living_next = Some(next) } else { self.living_prev = self.living_next.replace(next) }
         Ok(())
     }
 
@@ -98,6 +115,8 @@ impl Screen {
     pub fn clear(&mut self) {
         self.prev = None;
         self.next = None;
+        self.living_prev = None;
+        self.living_next = None;
         self.last = None;
         self.blocks.clear();
         self.turned_for = None;
@@ -148,6 +167,11 @@ impl Screen {
             other => { self.surface.configure(&self.device, &self.config); return Err(err(format!("surface: {other:?}"))) }
         };
         let target = frame.texture.create_view(&Default::default());
+        // Living things blend and turn as the cells do. None sent: nothing
+        // new is drawn (fv-render draws an empty Living as before).
+        if let Some(next) = self.living_next.as_ref() {
+            self.renderer.set_living(compose_living(self.living_prev.as_ref(), next, self.world, t, turns));
+        }
         self.renderer.draw(&v, &Camera { centre, scale }, &target);
         self.queue.present(frame);
         let native = [self.config.width.div_ceil(scale), self.config.height.div_ceil(scale)];
