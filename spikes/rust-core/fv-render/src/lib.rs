@@ -286,6 +286,11 @@ pub struct Stats {
     pub figures: usize,
     pub bones: usize,
     pub figure_cpu_us: f32,
+    /// The sprites were the last frame's, kept under the same frame key.
+    pub kept_sprites: bool,
+    /// CPU time spent making the dense cells' sprites this frame, µs (0 on
+    /// the web, and when they were kept).
+    pub sprite_cpu_us: f32,
 }
 
 pub struct Renderer {
@@ -339,6 +344,12 @@ pub struct Renderer {
     /// scaled up to it about where they stand, so a small bird in a wide
     /// view still shows (0: true size).
     pub min_figure_px: f32,
+    /// The caller's key for the view drawn (see [`Renderer::set_frame_key`]),
+    /// the last frame's sprites made under it, and the key of the sprites
+    /// now in the instance buffer.
+    frame_key: Option<u64>,
+    frame_cache: Option<(u64, Frame)>,
+    uploaded: Option<u64>,
 }
 
 struct Native {
@@ -459,7 +470,7 @@ impl Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe,
             native: None, instances: None, block_cache: None, block_groups: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
-            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0,
+            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, frame_key: None, frame_cache: None, uploaded: None,
         }
     }
 
@@ -500,7 +511,25 @@ impl Renderer {
 
     /// Living things (bodies, animals, moss and mould, the wind for
     /// foliage) to draw from the next frame on, until set again.
-    pub fn set_living(&mut self, living: fv_draw::Living) { self.living = living }
+    pub fn set_living(&mut self, living: fv_draw::Living) {
+        // Covers, foliage and whether there's wind go into the sprites
+        // themselves (figures don't): a change makes them again.
+        let l = &self.living;
+        if l.covers != living.covers || l.foliage != living.foliage || (self.wind_speed() > 0.0) != (living.wind.xy != [0.0; 2]) { self.forget_frame() }
+        self.living = living
+    }
+
+    /// Promise that the views drawn while `key` stays the same are the same
+    /// view (the same cells, colours, bodies, blocks and haze), so the
+    /// sprites made for the first can be drawn again without making or
+    /// sending them: a sandbox redrawing one tick at 60 frames a second.
+    /// Give a new key when the view changes, or when `grade`, `exposure`,
+    /// `light_curve` or `sky_light_w_m2` are changed. None (the default)
+    /// makes the sprites every frame.
+    pub fn set_frame_key(&mut self, key: Option<u64>) { self.frame_key = key }
+
+    /// Make the sprites again on the next frame, whatever the key.
+    pub fn forget_frame(&mut self) { self.frame_cache = None; self.uploaded = None }
 
     /// Keep coarse blocks by group (a valley's bricks) instead of as one
     /// versioned list: `blocks` replaces the group's (empty removes it).
@@ -565,7 +594,19 @@ impl Renderer {
     /// format, e.g. a canvas's current texture). Works on the web too.
     pub fn draw(&mut self, view: &View, camera: &Camera, target: &wgpu::TextureView) {
         let scale = camera.scale.max(1);
-        let frame = self.build(view);
+        // The sprites: the last frame's again when the caller's key says the
+        // view is the same, else made afresh.
+        let key = self.frame_key;
+        #[cfg(not(target_arch = "wasm32"))]
+        let clock = std::time::Instant::now();
+        let (frame, kept_sprites) = match (key, self.frame_cache.take()) {
+            (Some(k), Some((was, f))) if k == was => (f, true),
+            _ => { self.uploaded = None; (self.build(view), false) }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let sprite_cpu_us = clock.elapsed().as_secs_f32() * 1e6;
+        #[cfg(target_arch = "wasm32")]
+        let sprite_cpu_us = 0.0;
         // Versioned coarse blocks: made into sprites and uploaded only when
         // their version changes.
         if view.blocks_version != 0 {
@@ -599,7 +640,7 @@ impl Renderer {
         };
         let (exposure, day) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0);
         let kept = chunks.iter().fold((0, 0), |a, c| (a.0 + c.1 as usize, a.1 + c.2 as usize));
-        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure, ..Stats::default() };
+        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure, kept_sprites, sprite_cpu_us, ..Stats::default() };
 
         let native_size = [self.width.div_ceil(scale), self.height.div_ceil(scale)];
         self.ensure_native(native_size);
@@ -640,21 +681,26 @@ impl Renderer {
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
-        // All sprites in one buffer: blocks, tufts, smoke, flames.
-        let all: Vec<Sprite> = [&frame.blocks, &frame.tufts, &frame.smoke, &frame.flames].into_iter().flatten().copied().collect();
+        // All sprites in one buffer: blocks, tufts, smoke, flames (sent
+        // again only when they were made again).
         let ranges = {
             let mut start = 0u32;
             [&frame.blocks, &frame.tufts, &frame.smoke, &frame.flames].map(|v| { let r = start..start + v.len() as u32; start = r.end; r })
         };
-        let bytes: &[u8] = bytemuck::cast_slice(&all);
-        let need = (bytes.len() as u64).max(64);
-        if self.instances.as_ref().is_none_or(|(_, cap)| *cap < need) {
-            let cap = need.next_power_of_two();
-            let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("sprites"), size: cap, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            self.instances = Some((buf, cap));
+        if key.is_none() || self.uploaded != key || self.instances.is_none() {
+            let all: Vec<Sprite> = [&frame.blocks, &frame.tufts, &frame.smoke, &frame.flames].into_iter().flatten().copied().collect();
+            let bytes: &[u8] = bytemuck::cast_slice(&all);
+            let need = (bytes.len() as u64).max(64);
+            if self.instances.as_ref().is_none_or(|(_, cap)| *cap < need) {
+                let cap = need.next_power_of_two();
+                let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("sprites"), size: cap, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                self.instances = Some((buf, cap));
+            }
+            let (buf, _) = self.instances.as_ref().unwrap();
+            if !bytes.is_empty() { self.queue.write_buffer(buf, 0, bytes) }
+            self.uploaded = key;
         }
         let (buf, _) = self.instances.as_ref().unwrap();
-        if !bytes.is_empty() { self.queue.write_buffer(buf, 0, bytes) }
 
         #[cfg(not(target_arch = "wasm32"))]
         let clock = std::time::Instant::now();
@@ -768,6 +814,8 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([enc.finish()]);
+        // Kept for the next frame under the same key.
+        self.frame_cache = key.map(|k| (k, frame));
     }
 
     /// (Re)make the native image when its size changes.

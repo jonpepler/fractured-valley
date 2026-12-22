@@ -38,6 +38,10 @@ pub struct Screen {
     /// The living things of the last two ticks (figures blend between them).
     living_prev: Option<fv_draw::Living>,
     living_next: Option<fv_draw::Living>,
+    /// Counts the views pushed: with the turns and tint, the key of the
+    /// view drawn, which is made (and its sprites) only when that changes.
+    view_seq: u64,
+    drawn_key: Option<u64>,
 }
 
 /// Open a screen on a canvas: WebGPU when the browser can, else WebGL2.
@@ -69,7 +73,7 @@ pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -
     if !caps.alpha_modes.contains(&config.alpha_mode) { config.alpha_mode = caps.alpha_modes[0] }
     surface.configure(&device, &config);
     let renderer = Renderer::new(device.clone(), queue.clone(), w, h, config.format);
-    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), blocks_drawn: None, tint: false, last: None, living_prev: None, living_next: None })
+    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), blocks_drawn: None, tint: false, last: None, living_prev: None, living_next: None, view_seq: 0, drawn_key: None })
 }
 
 #[wasm_bindgen]
@@ -99,6 +103,7 @@ impl Screen {
         // A second view of the same tick (the view filling in between
         // ticks) replaces the last one, so a blend between ticks goes on.
         if self.next.as_ref().is_some_and(|n| n.tick == f.view.tick) { self.next = Some(f.view) } else { self.prev = self.next.replace(f.view) }
+        self.view_seq += 1;
         Ok(())
     }
 
@@ -144,7 +149,17 @@ impl Screen {
         // worked out yet, and the eye (fv-render's exposure) would adapt
         // to that dark and take seconds to come back. Wait for a tick.
         if next.tick == 0 { return Ok(()) }
-        let v = compose_world(self.prev.as_ref(), next, self.world, &[], &[], self.tint, t, turns);
+        // The cells are drawn as the last tick left them, and made into a
+        // view (and sprites) once per tick, turn or tint: not again every
+        // frame between ticks. Figures still move smoothly between ticks.
+        let _ = t;
+        let key = (self.view_seq << 3) | ((turns as u64 & 3) << 1) | self.tint as u64;
+        let v = match self.last.take() {
+            Some(last) if self.drawn_key == Some(key) => last.0,
+            _ => compose_world(None, next, self.world, &[], &[], self.tint, 1.0, turns),
+        };
+        self.renderer.set_frame_key(Some(key));
+        self.drawn_key = Some(key);
         // The coarse blocks, kept by the renderer brick by brick: only the
         // bricks a patch changed are turned and sent again; a turn or the
         // tint sends them all.
