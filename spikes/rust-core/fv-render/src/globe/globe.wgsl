@@ -193,8 +193,9 @@ fn cloud_rank(v: f32, w: f32) -> vec2<f32> {
 // pixel wide; cover 0 is clear, cover 1 is all cloud.
 fn cloud_mask(d: vec3<f32>, px: f32) -> f32 {
     let c = cover_at(d);
-    // The pattern's slope is about 10 per sphere unit per unit of CLOUD_FREQ / 6.
-    let r = cloud_rank(cloud_noise(d), 1.6 * CLOUD_FREQ * px);
+    // The pattern's slope near the threshold is about 2.35 per sphere unit
+    // (measured over 2M points), so this makes the edge about 1.5 pixels.
+    let r = cloud_rank(cloud_noise(d), 0.6 * CLOUD_FREQ * px);
     let w = max(r.y, 1e-4);
     let t = (1.0 - c) * (1.0 + w) - 0.5 * w;
     return clamp((r.x - t) / w + 0.5, 0.0, 1.0);
