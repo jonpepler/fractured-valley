@@ -484,6 +484,12 @@ impl Sandbox {
         if let Some((r, _)) = self.rot.as_mut() {
             hand_over_live(flora, r, &self.sim, &mut self.live_last);
             for at in flora.dead_wood_cells(&self.sim) { if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); } }
+            // Standing grass (WO22): rot decays only its dead share, so
+            // dead grass rots and the live meadow is left alone.
+            for c in &flora.columns {
+                let at = c.grass_at();
+                if flora.grass_live_at(&self.sim, at).is_some() && !r.patches.contains_key(&at) { r.adopt(&self.sim, at); }
+            }
         }
         self.edits += 1;
         true

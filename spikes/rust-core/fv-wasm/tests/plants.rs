@@ -38,6 +38,11 @@ fn plants_and_rot_skip_a_season_together() {
     assert!(s.grow_days(91));
     check(&s, "a season");
     assert!(s.flora().unwrap().rot_on, "rot owns decay");
+    // The grass cells are in rot's care (it decays only their dead share).
+    let (f, r) = (s.flora().unwrap(), s.rot().unwrap());
+    let grass: Vec<_> = f.columns.iter().map(|c| c.grass_at()).filter(|&at| f.grass_live_at(s.sim(), at).is_some()).collect();
+    assert!(!grass.is_empty());
+    assert!(grass.iter().all(|at| r.patches.contains_key(at)), "every grass cell adopted");
     for _ in 0..5 { s.step(1); check(&s, "after"); }
 }
 
