@@ -36,6 +36,8 @@ pub const LIVE_MOISTURE: i64 = 1_200;
 pub const DEAD_MOISTURE: i64 = 150;
 /// Bare soil evaporation, µm of water per day at 10 °C and up.
 pub const SOIL_EVAP_UM: i64 = 700;
+/// Standing dead grass falling to the soil as thatch, per 100 000 a day.
+pub const THATCH_FALL_PER_100K: i64 = 1_500;
 /// Standing grass (live and dead) a cell may hold, in full cells' worth.
 pub const MAX_STANDING: i64 = 2;
 /// Fine roots dying into litter, per 100 000 a day (~1/yr, ecophysiology.md §7).
@@ -252,11 +254,14 @@ pub fn step_column(w: &mut World, col: &Column, day: calendar::Day, days: i64) -
         f.vapour_out += take_water(w, col, ROOT_CELLS, npp * TRANSPIRATION_RATIO);
     }
 
-    // Dead standing grass decays where it stands (stand-in for WO22).
+    // Standing dead grass falls into the top soil cell as thatch (~1.5 % a
+    // day), where it is soil organic matter that rot acts on (WO22's fv-rot
+    // adopts SOIL; until then the root-turnover stand-in above respires it).
+    // A GRASS cell then holds live tissue and a short-lived standing dead part.
     let shoot = w.get(g[0], g[1], g[2]).solid_mass().0;
     let dead = (shoot - live).max(0);
-    let decay = dead * LITTER_DECAY_PER_100K * days / 100_000;
-    if decay > 0 { let (fl, _) = respire_tissue(w, g, decay, top); f.add(fl) }
+    let fall = dead * THATCH_FALL_PER_100K * days / 100_000;
+    if fall > 0 { let _ = move_tissue(w, g, top, GRASS, fall); }
     let shoot = w.get(g[0], g[1], g[2]).solid_mass().0;
     // A wisp of dead grass falls whole into the soil.
     if shoot > 0 && shoot < MIN_SHOOT_UG && live * 10 < shoot {

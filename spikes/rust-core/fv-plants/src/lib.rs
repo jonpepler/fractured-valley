@@ -16,6 +16,7 @@
 pub mod book;
 pub mod calendar;
 pub mod flora;
+pub mod food;
 pub mod grass;
 pub mod light;
 pub mod live;

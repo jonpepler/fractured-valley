@@ -104,3 +104,397 @@ pub fn absorbed_j(w: &World, p: [usize; 3], beams: &[Beam]) -> i64 {
     }
     total
 }
+
+// ---------------------------------------------------------------------
+// The sweep: every cell's light from a beam in one pass over the box.
+// ---------------------------------------------------------------------
+
+/// Transmittance out of 2³² as the sweep carries it.
+const T_ONE: u64 = 1 << 32;
+/// A cell that stops light, in [`Optic::kappa`].
+const OPAQUE: i32 = -1;
+
+/// e^(−τ) out of 2³², τ in Q16, rounded to the table's nearest step (the
+/// sweep multiplies one per cell, so truncating would bias it).
+#[inline]
+fn transmit_round(tab: &[u64], tau_q16: i64) -> u64 {
+    let i = ((tau_q16 + 128) >> 8).clamp(0, 4095) as usize;
+    Fraction::ONE.0 - tab[i]
+}
+
+/// How the sweep turns the light reaching a cell into light it absorbs.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    /// `false`: as [`absorbed_j`] (the cube's cross-section along the beam,
+    /// lit by what reaches its centre). `true`: by the flux through the
+    /// cell's face across the sweep's axis, less what leaves through the
+    /// next layer — energy-conserving, so a uniform slab absorbs exactly
+    /// 1 − e^(−τ/sin h), as the engine's beams do.
+    pub layer: bool,
+    /// Absorptance weighted by sunlight's visible bands (as the engine
+    /// absorbs it) instead of the plain mean of R, G, B albedos.
+    pub sun_weighted: bool,
+    /// Of the light a permeable cell scatters, the share it takes back
+    /// itself (the engine's scattered packets are mostly caught by the
+    /// nearest leaves): r = 1 − e^(−κ·L) over this scatter length L, mm
+    /// (0: none), and its absorptance becomes a + (1 − a)·r.
+    pub recapture_mm: i64,
+}
+
+impl Model {
+    /// The march's model ([`absorbed_j`]), swept.
+    pub const MARCH: Model = Model { layer: false, sun_weighted: false, recapture_mm: 0 };
+    /// Calibrated against the engine's own light field (examples/light_check.rs).
+    pub const ENGINE: Model = Model { layer: true, sun_weighted: true, recapture_mm: 400 };
+}
+
+/// Visible absorptance out of 1000, weighted by the sun's red, green and blue shares.
+pub fn absorptance_sun_permille(s: &Substance) -> i64 {
+    let bands = fv_core::tables::tables().bands[fv_core::rad::SUN_K as usize];
+    let (mut num, mut den) = (0u128, 0u128);
+    for b in 1..4 {
+        num += bands[b] as u128 * (Fraction::ONE.0 - s.optics.albedo[b].0) as u128;
+        den += bands[b] as u128;
+    }
+    (num * 1_000 / Fraction::ONE.0 as u128 / den.max(1)) as i64
+}
+
+/// Each cell's optics as the sweep reads them, gathered once from the world
+/// (x fastest, then y, then z).
+pub struct Optic {
+    pub dims: [usize; 3],
+    /// κ, Q16 per metre ([`kappa`]); `OPAQUE` (−1) for a cell that stops light.
+    pub kappa: Vec<i32>,
+    /// Absorptance out of 1000 of a cell with matter in it; 0 for air.
+    pub ab: Vec<u16>,
+    pub model: Model,
+}
+
+impl Optic {
+    pub fn of(w: &World, model: Model) -> Optic {
+        let subs = &w.subs;
+        let abs: Vec<u16> = subs.iter().map(|s| if model.sun_weighted { absorptance_sun_permille(s) } else { absorptance_permille(s) }.clamp(0, 1_000) as u16).collect();
+        let tab = absorb_table();
+        let dims = [w.nx, w.ny, w.nz];
+        let n = dims[0] * dims[1] * dims[2];
+        let (mut ks, mut ab) = (vec![0i32; n], vec![0u16; n]);
+        let mut i = 0;
+        for z in 0..dims[2] { for y in 0..dims[1] { for x in 0..dims[0] {
+            let c = w.get(x, y, z);
+            if c.substance != NONE {
+                ab[i] = abs[c.substance as usize];
+                ks[i] = if c.opaque(subs) { OPAQUE } else { kappa(c, subs).clamp(0, i32::MAX as i64) as i32 };
+                if ks[i] > 0 && model.recapture_mm > 0 {
+                    let r = (T_ONE - transmit_round(tab, ks[i] as i64 * model.recapture_mm / 1_000)) as u128;
+                    let a = ab[i] as u128;
+                    ab[i] = (a + (((1_000 - a) * r) >> 32)) as u16;
+                }
+            } else if c.water.0 != 0 && c.opaque(subs) {
+                ks[i] = OPAQUE;
+            }
+            i += 1;
+        }}}
+        Optic { dims, kappa: ks, ab, model }
+    }
+    #[inline]
+    pub fn index(&self, p: [usize; 3]) -> usize { p[0] + self.dims[0] * (p[1] + self.dims[1] * p[2]) }
+}
+
+/// The day's absorbed PAR per cell, J (dense, [`Optic`] order).
+pub struct Field { pub dims: [usize; 3], pub j: Vec<i64> }
+
+impl Field {
+    #[inline]
+    pub fn at(&self, p: [usize; 3]) -> i64 { self.j[p[0] + self.dims[0] * (p[1] + self.dims[1] * p[2])] }
+    /// Every cell that absorbed something: (x, y, z) and J.
+    pub fn nonzero(&self) -> impl Iterator<Item = ([usize; 3], i64)> + '_ {
+        let [nx, ny, _] = self.dims;
+        self.j.iter().enumerate().filter(|(_, &e)| e != 0).map(move |(i, &e)| ([i % nx, i / nx % ny, i / (nx * ny)], e))
+    }
+}
+
+/// The PAR every cell absorbs over the day from `beams`, by the engine-
+/// calibrated [`Model::ENGINE`], in one sweep per beam instead of a march
+/// per cell per beam.
+pub fn sweep(w: &World, beams: &[Beam]) -> Field { sweep_optic(&Optic::of(w, Model::ENGINE), beams) }
+
+/// [`sweep`] with [`absorbed_j`]'s model ([`Model::MARCH`]).
+pub fn sweep_march(w: &World, beams: &[Beam]) -> Field { sweep_optic(&Optic::of(w, Model::MARCH), beams) }
+
+/// The sweep on optics already gathered (reuse them across days while the
+/// cells don't change).
+///
+/// For a beam, the box is cut into layers across its dominant axis and
+/// walked from the light's side. A cell's incoming transmittance is the
+/// previous layer's outgoing transmittance, sampled bilinearly where the
+/// ray from the cell's centre crosses that layer's centre plane (the
+/// lateral shift is the same for every cell, so the four weights are fixed
+/// per beam); its outgoing transmittance is that times e^(−κ·ℓ), ℓ the
+/// path across one layer, or 0
+/// if the cell is opaque. Outside the box's sides the light is unshaded, as
+/// in [`reach`]. Integers only; the result depends on nothing but the cells
+/// and the beams.
+///
+/// Cost: O(cells × beams), a few multiplies per cell. What it gives up
+/// against the march: the interpolation blurs a shadow's edge by about
+/// √(layers crossed)·(lateral shift) cells; a cell's total stays close.
+pub fn sweep_optic(o: &Optic, beams: &[Beam]) -> Field {
+    let dims = o.dims;
+    let m = o.model;
+    let mut out = vec![0i64; o.kappa.len()];
+    let tab = absorb_table();
+    let stride = [1usize, dims[0], dims[0] * dims[1]];
+    let area_m2_q16 = CELL_MM * CELL_MM * ONE / 1_000_000;
+    let mut prev: Vec<u64> = Vec::new();
+    let mut cur: Vec<u64> = Vec::new();
+    for b in beams {
+        let dir = b.dir;
+        let (ax, ay, az) = (dir[0].abs(), dir[1].abs(), dir[2].abs());
+        let a = if ax >= ay && ax >= az { 0 } else if ay >= az { 1 } else { 2 };
+        let len = dir[a].abs();
+        if len == 0 { continue }
+        let (u, v) = match a { 0 => (1, 2), 1 => (0, 2), _ => (0, 1) };
+        let (nu, nv, na) = (dims[u], dims[v], dims[a]);
+        let norm = crate::calendar::isqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).max(1);
+        // Path across one layer, m × Q16.
+        let layer_m_q16 = (CELL_MM * ONE / 1_000) * norm / len;
+        // What a cell intercepts, m² × Q16: the cube's cross-section and
+        // the opaque top face (march model), or the face across the axis.
+        let (proj_q16, opaque_q16) = if m.layer {
+            let f = area_m2_q16 * len / norm;
+            (f, f)
+        } else {
+            (area_m2_q16 * (ax + ay + az) / norm, area_m2_q16 * az / norm)
+        };
+        let path_m_q16 = if m.layer { layer_m_q16 } else { (CELL_MM * ONE / 1_000) * norm / (ax + ay + az).max(1) };
+        // J per unit transmittance per Q32 interception: j × m².
+        let jp = b.j_per_m2 as i128 * proj_q16 as i128;
+        let jo = b.j_per_m2 as i128 * opaque_q16 as i128;
+        // Lateral shift towards the light per layer, Q16 cells, split into
+        // a whole cell and the bilinear weight.
+        let split = |d: i64| -> (isize, u64) {
+            let off = d * ONE / len;
+            let i = if off >= ONE { 0 } else { off.div_euclid(ONE) };
+            (i as isize, (off - i * ONE) as u64)
+        };
+        let (iu, fu) = split(dir[u]);
+        let (iv, fv) = split(dir[v]);
+        let (gu, gv) = (ONE as u64 - fu, ONE as u64 - fv);
+        // Padded layers: a border of unshaded light all round.
+        let pw = nu + 2;
+        prev.clear(); prev.resize(pw * (nv + 2), T_ONE);
+        cur.clear(); cur.resize(pw * (nv + 2), T_ONE);
+        let toward = dir[a] > 0;
+        for k in 0..na {
+            let la = if toward { na - 1 - k } else { k };
+            for vv in 0..nv {
+                let row0 = ((vv as isize + iv + 1) as usize) * pw;
+                let row1 = row0 + pw;
+                let base = la * stride[a] + vv * stride[v];
+                let crow = (vv + 1) * pw;
+                for uu in 0..nu {
+                    let c0 = (uu as isize + iu + 1) as usize;
+                    let t_lo = (gu * prev[row0 + c0] + fu * prev[row0 + c0 + 1]) >> 16;
+                    let t_hi = (gu * prev[row1 + c0] + fu * prev[row1 + c0 + 1]) >> 16;
+                    let t_in = (gv * t_lo + fv * t_hi) >> 16;
+                    let i = base + uu * stride[u];
+                    let kap = o.kappa[i];
+                    let ab = o.ab[i] as u64;
+                    if kap == 0 {
+                        cur[crow + uu + 1] = t_in;
+                        continue;
+                    }
+                    if kap == OPAQUE {
+                        cur[crow + uu + 1] = 0;
+                        if ab != 0 && t_in != 0 {
+                            out[i] += (jo * t_in as i128 / ONE as i128 * ab as i128 / 1_000 / T_ONE as i128) as i64;
+                        }
+                        continue;
+                    }
+                    // Through one layer.
+                    let t = transmit_round(tab, kap as i64 * layer_m_q16 / ONE);
+                    cur[crow + uu + 1] = ((t_in as u128 * t as u128) >> 32) as u64;
+                    if ab == 0 || t_in == 0 { continue }
+                    let hit = if m.layer { T_ONE - t } else { Fraction::ONE.0 - transmit(kap as i64 * path_m_q16 / ONE) };
+                    // J = j × m² × intercepted × reach × absorptance.
+                    let e = jp * hit as i128 / ONE as i128 / T_ONE as i128;
+                    out[i] += (e * t_in as i128 / T_ONE as i128 * ab as i128 / 1_000) as i64;
+                }
+            }
+            core::mem::swap(&mut prev, &mut cur);
+        }
+    }
+    Field { dims, j: out }
+}
+
+/// The PAR the cells `ps` absorb over the day ([`sweep`] for the whole box,
+/// read at `ps`).
+pub fn absorbed_at(w: &World, ps: &[[usize; 3]], beams: &[Beam]) -> Vec<i64> {
+    let f = sweep(w, beams);
+    ps.iter().map(|&p| f.at(p)).collect()
+}
+
+// ---------------------------------------------------------------------
+// Plan A (ruling R2): the engine's own radiation in a measuring mode.
+// ---------------------------------------------------------------------
+
+/// The sun's power in the measuring sky, W/m² (any value: the result is
+/// scaled to each beam's energy; large enough for whole-µJ resolution).
+pub const MEASURE_SUN_W_M2: i64 = 1_000;
+
+/// Plan A: the PAR (J over the day) each of `cells` absorbs from `beams`,
+/// by the engine's own radiation. For each beam, a throwaway copy of the
+/// world (its heat is not kept) is lit by a sky of the sun alone, shining
+/// along the beam at [`MEASURE_SUN_W_M2`]; only the radiation phase runs,
+/// `ticks_per_beam` ticks after the steady cache fills, and what each cell
+/// absorbs of visible light (all scattering included) is averaged and
+/// scaled from µJ per tick to the beam's J/m² facing it.
+///
+/// The diffuse sky comes as beams too ([`crate::calendar::beams`]: six at
+/// 35° and the zenith), each run as a sun: the engine's own sky term is a
+/// fixed W/m² of random packets in a bluer band mix, with no way to say how
+/// much of it there is per day; directional sky beams keep it determinate.
+///
+/// Deterministic: the copy keeps the world's seed and each tick's number,
+/// so the same world and beams give the same answer (the engine's packets
+/// are seeded by both). Its sun beams start at column centres, so a single
+/// direction aliases per cell (±30 % in dense crowns); the day's spread of
+/// beam directions averages much of that out.
+pub fn engine_absorbed(sim: &fv_core::sim::Sim, cells: &[[usize; 3]], beams: &[Beam], ticks_per_beam: u32) -> Vec<i64> {
+    use fv_core::rad::{self, Light, Sky};
+    let bands = fv_core::tables::tables().bands[fv_core::rad::SUN_K as usize];
+    // Visible energy per tick on a m² facing the sun, µJ: W/m² × visible
+    // share × the tick in µs (TICK is in ms).
+    let vis = (bands[1] + bands[2] + bands[3]) as i128;
+    let per_m2_tick_uj = MEASURE_SUN_W_M2 as i128 * vis * (fv_core::world::TICK.0 as i128 * 1_000) / Fraction::ONE.0 as i128;
+    let ticks = ticks_per_beam.max(1) as u64;
+    let mut out = vec![0i64; cells.len()];
+    for b in beams {
+        let n = crate::calendar::isqrt(b.dir[0] * b.dir[0] + b.dir[1] * b.dir[1] + b.dir[2] * b.dir[2]);
+        if n == 0 || b.j_per_m2 <= 0 { continue }
+        let travel = b.dir.map(|v| -v * ONE / n);
+        let sky = Sky { sun_w_m2: MEASURE_SUN_W_M2, sun_dir: travel, sky_w_m2: 0, ..Sky::NIGHT };
+        let mut w = sim.world.clone();
+        w.wake_all();
+        let start = w.tick;
+        let mut light = Light::new(w.cells.len());
+        light.record_bands = true;
+        let ix: Vec<usize> = cells.iter().map(|p| w.idx(p[0], p[1], p[2])).collect();
+        let ab: Vec<i64> = cells.iter().map(|p| absorptance_sun_permille(&w.subs[w.get(p[0], p[1], p[2]).substance as usize])).collect();
+        let mut sum = vec![0i64; cells.len()];
+        let warm = rad::STEADY_EVERY;
+        for t in 0..warm + ticks {
+            w.tick = start + t;
+            rad::radiate_by(sim.radiation, &mut w, &sky, &mut light);
+            if t < warm { continue }
+            for (k, &i) in ix.iter().enumerate() {
+                // Absorbed visible light; or, if the method keeps no bands, incident × absorptance.
+                sum[k] += match light.absorbed.get(i) {
+                    Some(a) => a[1],
+                    None => (light.incident[i][0] + light.incident[i][1] + light.incident[i][2]) * ab[k] / 1_000,
+                };
+            }
+        }
+        // J = (µJ per tick, averaged) / (µJ per tick per m² facing) × J/m² facing.
+        for k in 0..cells.len() {
+            out[k] += (sum[k] as i128 * b.j_per_m2 as i128 / (ticks as i128 * per_m2_tick_uj).max(1)) as i64;
+        }
+    }
+    out
+}
+
+/// Test scenes for the light gate (ruling R2): built from engine matter
+/// only, shared by the tests and `examples/light_check.rs`.
+pub mod scenes {
+    use fv_core::cell::Cell;
+    use fv_core::rng::hash;
+    use fv_core::substance::*;
+    use fv_core::units::celsius;
+    use fv_core::world::World;
+
+    /// Ground at `g` (soil below, a grass layer on top) over a box.
+    pub fn ground(nx: usize, ny: usize, nz: usize, g: usize, seed: u64) -> World {
+        let mut w = World::new(nx, ny, nz, seed, celsius(18));
+        let subs = w.subs.clone();
+        let t = celsius(18);
+        let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+        let grass = Cell::solid_of(GRASS, 1000, 600, t, &subs);
+        for y in 0..w.ny { for x in 0..w.nx {
+            for z in 0..g { w.set(x, y, z, soil) }
+            w.set(x, y, g, grass);
+        }}
+        w
+    }
+
+    /// An ellipsoid crown of LEAVES at fill `fill_permille` (1000 = 3 kg/m³),
+    /// centre `c`, horizontal radius `r`, vertical radius `rz`; one cell in
+    /// five left open, as gaps between leaf clumps.
+    pub fn crown(w: &mut World, c: [i64; 3], r: i64, rz: i64, fill_permille: i64, seed: u64) -> usize {
+        let subs = w.subs.clone();
+        let leaves = Cell::solid_of(LEAVES, fill_permille, 1400, celsius(18), &subs);
+        let mut n = 0;
+        for z in (c[2] - rz).max(0)..=(c[2] + rz).min(w.nz as i64 - 1) {
+            for y in (c[1] - r).max(0)..=(c[1] + r).min(w.ny as i64 - 1) {
+                for x in (c[0] - r).max(0)..=(c[0] + r).min(w.nx as i64 - 1) {
+                    let (dx, dy, dz) = (x - c[0], y - c[1], z - c[2]);
+                    if dx * dx * rz * rz + dy * dy * rz * rz + dz * dz * r * r > r * r * rz * rz { continue }
+                    if hash(seed, x as u64, y as u64, z as u64) % 5 == 0 { continue }
+                    if w.get(x as usize, y as usize, z as usize).substance != NONE { continue }
+                    w.set(x as usize, y as usize, z as usize, leaves);
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// A 2×2 WOOD trunk from the ground at `g` up to `top`.
+    pub fn trunk(w: &mut World, x: usize, y: usize, g: usize, top: usize) {
+        let subs = w.subs.clone();
+        let wood = Cell::solid_of(WOOD, 1000, 900, celsius(18), &subs);
+        for z in g + 1..top { for dy in 0..2 { for dx in 0..2 { w.set(x + dx, y + dy, z, wood) } } }
+    }
+
+    /// A lone crown over bare soil-and-grass ground.
+    pub fn lone_crown(n: usize, nz: usize, fill_permille: i64) -> World {
+        let g = 3;
+        let mut w = ground(n, n, nz, g, 11);
+        let c = [n as i64 / 2, n as i64 / 2, 24];
+        trunk(&mut w, n / 2, n / 2, g, 24);
+        crown(&mut w, c, 9, 7, fill_permille, 11);
+        w
+    }
+
+    /// Grass under a crown (the same as [`lone_crown`]; the grass is the
+    /// layer at z = 3).
+    pub fn grass_under_crown(n: usize, nz: usize, fill_permille: i64) -> World { lone_crown(n, nz, fill_permille) }
+
+    /// An east–west stone wall, 2 cells thick and `h` high, across the box
+    /// at y = n/2: its north face looks north, so the grass at its north
+    /// foot is in its shadow from a southern sun.
+    pub fn north_wall(n: usize, nz: usize, h: usize) -> World {
+        let g = 3;
+        let mut w = ground(n, n, nz, g, 5);
+        let subs = w.subs.clone();
+        let stone = Cell::solid_of(STONE, 1000, 2, celsius(18), &subs);
+        for x in 0..w.nx { for y in n / 2..n / 2 + 2 { for z in g + 1..g + 1 + h { w.set(x, y, z, stone) } } }
+        w
+    }
+
+    /// A forest-sized box: `crowns` dense crowns on trunks over grass.
+    pub fn forest(nx: usize, ny: usize, nz: usize, crowns: usize, r: i64, fill_permille: i64) -> (World, usize) {
+        let g = 3;
+        let mut w = ground(nx, ny, nz, g, 3);
+        let mut cells = 0;
+        for k in 0..crowns {
+            let h = hash(3, k as u64, 1, 2);
+            let x = (r as u64 + h % (nx as u64 - 2 * r as u64)) as i64;
+            let y = (r as u64 + (h >> 20) % (ny as u64 - 2 * r as u64)) as i64;
+            let rz = r * 3 / 2;
+            let top = (nz as i64 - rz - 2 - (h >> 40) as i64 % 20).max(rz + 8);
+            trunk(&mut w, x as usize, y as usize, g, (top - r / 2) as usize);
+            cells += crown(&mut w, [x, y, top], r, rz, fill_permille, k as u64);
+        }
+        (w, cells)
+    }
+}

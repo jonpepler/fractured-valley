@@ -129,7 +129,7 @@ const STRAW: [u8; 3] = [178, 152, 98];
 /// palette), and not as charred: fv-core's view reads "char" from how much
 /// volatile matter a cell holds against a full cell, so grass short of a
 /// full cell would otherwise look burnt.
-fn tint_grass(view: &mut View, flora: &Flora) {
+fn tint_grass(view: &mut View, flora: &Flora, world: &fv_core::world::World) {
     let base = view.colours.len() as u8;
     let green = view.colours[GRASS as usize];
     for k in 0..LEVELS {
@@ -142,7 +142,7 @@ fn tint_grass(view: &mut View, flora: &Flora) {
         if g[2] >= view.nz { continue }
         let c = &mut view.cells[(g[2] * ny + g[1]) * nx + g[0]];
         if c.substance != GRASS { continue }
-        let level = (col.live(&sim.world) as usize * (LEVELS - 1) + 500) / 1_000;
+        let level = (col.live(world) as usize * (LEVELS - 1) + 500) / 1_000;
         c.substance = base + level.min(LEVELS - 1) as u8;
         c.char = 0;
     }
@@ -234,7 +234,7 @@ fn main() {
         tick_s += t.elapsed().as_secs_f64();
         let mut view = view.unwrap();
         let t = Instant::now();
-        if a.tint { tint_grass(&mut view, &flora) }
+        if a.tint { tint_grass(&mut view, &flora, &sim.world) }
         let px = renderer.render(&view, &camera);
         // Caption: year and month, and the live grass on the patch.
         let doy = flora.doy();
