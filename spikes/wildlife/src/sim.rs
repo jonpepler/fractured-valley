@@ -173,6 +173,8 @@ impl Sim {
             // Conception (a labelled stand-in until mate-finding is a mind act): each day, each
             // female that can conceive and has met a male does.
             for i in 0..self.animals.len() { self.try_conceive(i); }
+            // Wounds heal: one every five days [U].
+            if self.doy() % 5 == 0 { for a in self.animals.iter_mut() { a.wounds = a.wounds.saturating_sub(1); } }
         }
         // Minds decide, in id order, from the state at the start of the tick.
         let n = self.animals.len();
@@ -451,6 +453,11 @@ impl Sim {
                     else { (if asleep { 700 } else { match bi { Intent::Rest => 500, Intent::Forage { .. } => 400, _ => 250 } }) * (1500 - share) / 1000 };
                 let r = hash(self.seed, self.tick as u64, a.id as u64 ^ ((b.id as u64) << 32), 0xca7c) % 1000;
                 if (r as i64) < p { self.stats.kills[a.sp as usize] += 1; return Some(target); }
+                // A mammal that slips the strike may still be bitten (one in three [U]): the pain
+                // is how its mind learns what the hunter is (ruling R3: learning on top of instinct).
+                if bs.plan == crate::species::Plan::Quadruped && r % 3 == 0 {
+                    let w = &mut self.animals[j].wounds; *w = (*w + 1).min(2);
+                }
                 return None;
             }
             if !running && d <= flush { running = true; }

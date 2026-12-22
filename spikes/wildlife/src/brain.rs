@@ -65,11 +65,21 @@ pub const TEMPER: [Temperament; 4] = [
 ];
 /// How strongly each species fears each other species' kind from birth (instinct; per mille on
 /// the kind → danger link). Learnt fear adds to it.
+///
+/// **Ruling R3: the species' instinct, with learning on top** (`rulings-sources.md` R3). Newborn
+/// prey respond to generic cues (something looming or rushing at them, novelty, their own kind's
+/// alarm), not to a predator they have never met: roe deer avoided lynx urine no more than any new
+/// smell and hares ignored predator urine (Sunde et al. 2022 [S]); the hawk/goose effect is mostly
+/// novelty and habituation (Schleidt 1961 [S]); birds learn particular enemies from others'
+/// mobbing (Curio 1978 [U]). So the founding link from a carnivore's kind to danger is weak, the
+/// same for every prey species (novelty and size), and the body's flight at close range
+/// (`FLIGHT_CM`) answers anything big closing on it. Fear of a fox grows from experience: pain from
+/// a strike that missed, and the mind's own learning.
 pub const INNATE_FEAR: [[i32; 4]; 4] = [
-    [0, 0, 300, 0],    // roe fear foxes a little (they take kids)
-    [0, 0, 700, 0],    // hares fear foxes
-    [0, 0, 0, 0],      // foxes fear none of these
-    [0, 0, 500, 0],    // tits fear foxes (stand-in for all predators of tits)
+    [0, 0, 150, 0],    // roe: a carnivore is a novel, sizeable thing
+    [0, 0, 150, 0],    // hare
+    [0, 0, 0, 0],      // fox: no instinctive fear of these
+    [0, 0, 150, 0],    // tit
 ];
 /// Giving-up density (mg of the species' preferred food per tile) at no fear [U: tuned to bite
 /// size: a patch is left when a tile holds less than this many bites].
@@ -643,9 +653,11 @@ impl Brain for MindBrain {
             let looming = w.last_seen.iter().filter(|&&(_, d)| d <= fid).filter_map(|&(oid, d)| {
                 let j = sim.index_of(oid)?;
                 let b = &sim.animals[j];
-                let hunter = INNATE_FEAR[a.sp as usize][b.sp as usize] > 0;
-                let closing = b.moved > 0 && dist(b.x, b.y, a.x, a.y) <= d as i64;
-                (hunter && closing).then_some((d, b.x, b.y))
+                // Looming: any other kind, at least a quarter of my size, closing on me faster than
+                // it walks (instinct; no recognition needed).
+                let big = b.sp != a.sp && b.live_g() * 4 >= a.live_g();
+                let rushing = b.moved > b.species().walk_cm && dist(b.x, b.y, a.x, a.y) <= d as i64;
+                (big && rushing).then_some((d, b.x, b.y))
             }).min();
             if let Some((_, hx, hy)) = looming { intent = Intent::Flee { from_x: hx, from_y: hy }; }
         }

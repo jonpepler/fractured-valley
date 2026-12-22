@@ -136,7 +136,7 @@ pub const FOX: Species = Species {
     lean_mg: 1_500_000, fat_min_mg: 60_000, fat_max_mg: 900_000, starve_lean: 750,
     fmr_j_day: 2_860_000, cot_mj_cm: 360, assim_plant: 500, assim_meat: 850,
     gut_mg: 300_000, bite_mg: 1_000, gut_half_ticks: 1_000,
-    diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 0, voles: 900, insects: 300, carrion: 800, prey: [400, 600, 0, 300] },
+    diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 0, voles: 900, insects: 300, carrion: 800, prey: [400, 600, 0, 50] },
     walk_cm: 1_800, forage_cm: 600, run_cm: 19_500, sight_cm: 15_000, hear_cm: 20_000,
     mature_d: 300, max_age_d: 10 * 365, litter: (3, 6), broods: 1, gestation_d: 52, birth_from_d: 75, birth_to_d: 110,
     born_lean_mg: 25_000, born_fat_mg: 2_000, wean_d: 60, breed_fat: 300, territorial: true, social: false,
