@@ -75,6 +75,9 @@ struct Args {
     villagers: String,
     weather: bool,
     stills: u32,
+    /// The wildlife lab's valley, tiles of 8 m a side (the patch sits in its middle), and its open edge.
+    wild_tiles: i32,
+    wild_edge: bool,
     /// Close framing: the camera's centre cell (x, y) and the native view size (px).
     centre: Option<[usize; 2]>,
     view: [usize; 2],
@@ -87,7 +90,7 @@ fn args() -> Args {
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
         mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, centre: None, view: [320, 180],
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, wild_tiles: 13, wild_edge: true, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
@@ -107,6 +110,8 @@ fn args() -> Args {
             "--light-ticks" => a.light_ticks = v.parse::<u32>().unwrap().max(1),
             "--relief" => a.relief = v.parse().unwrap(),
             "--stills" => a.stills = v.parse().unwrap(),
+            "--wild-tiles" => a.wild_tiles = v.parse().unwrap(),
+            "--wild-edge" => a.wild_edge = on(),
             "--look" => a.look = match v { "A" => Look::Current, "B" => Look::Pixel, "B1" => Look::PixelSoft, "B2" => Look::PixelBare, "B3" => Look::PixelMin, _ => panic!("--look is A, B, B1, B2 or B3") },
             "--plants" => a.plants = on(),
             "--rot" => a.rot = on(),
@@ -127,6 +132,8 @@ struct Layout {
     /// Ground top (highest solid cell) per column, x fastest.
     ground: Vec<usize>,
     n: usize,
+    /// Where the patch's cell (0, 0) is in the wildlife lab's valley, cm.
+    off_cm: [f32; 2],
     hut: [usize; 2],
     hearth: [usize; 2],
     carcass: [usize; 2],
@@ -147,12 +154,14 @@ impl Layout {
 /// and grass, a hut of dead wood, a laid hearth, and a fallen roe deer.
 fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     let n = a.size;
+    let off = ((wild.valley.w * TILE_CM) as f32 - n as f32 * 10.0).max(0.0) / 2.0;
+    let off_cm = [off, off];
     let t = celsius(8);
     let mut w = World::new(n, n, a.nz, a.seed, t);
     let (flesh, _) = fv_rot::subs::add_local(&mut w.subs);
     let subs = w.subs.clone();
     // Heights from the wildlife valley, rescaled so the patch spans `relief` cells.
-    let raw: Vec<f32> = (0..n * n).map(|i| fv_wildlife::draw::ground_cm(&wild.valley, (i % n) as f32 * 10.0 + 5.0, (i / n) as f32 * 10.0 + 5.0)).collect();
+    let raw: Vec<f32> = (0..n * n).map(|i| fv_wildlife::draw::ground_cm(&wild.valley, off_cm[0] + (i % n) as f32 * 10.0 + 5.0, off_cm[1] + (i / n) as f32 * 10.0 + 5.0)).collect();
     let (lo, hi) = raw.iter().fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
     let span = (hi - lo).max(1.0);
     let base = 8usize;
@@ -204,12 +213,12 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     for dx in 0..6 { for dy in 0..2 { ground[(carcass[1] + dy) * n + carcass[0] + dx] = gz } }
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
     let forage = vec![[n * 15 / 100, n * 20 / 100], [n * 55 / 100, n * 80 / 100], [n * 80 / 100, n * 60 / 100], [n * 45 / 100, n * 35 / 100]];
-    (w, Layout { ground, n, hut, hearth, carcass, forage })
+    (w, Layout { ground, n, off_cm, hut, hearth, carcass, forage })
 }
 
 /// Places the wildlife: three roe, a fox and four hares.
-fn stock(wild: &mut WildSim, n: usize) {
-    let cm = |c: usize| (c * 10) as i32;
+fn stock(wild: &mut WildSim, n: usize, off_cm: [f32; 2]) {
+    let cm = |c: usize| off_cm[0] as i32 + (c * 10) as i32;
     for (k, (fx, fy)) in [(0.25, 0.75), (0.3, 0.8), (0.8, 0.8)].iter().enumerate() {
         wild.place(ROE_I, k != 2, 900 + 300 * k as u32, cm((n as f64 * fx) as usize), cm((n as f64 * fy) as usize));
     }
@@ -310,10 +319,14 @@ fn clipped(figs: &[Figure], w: &World) -> usize {
 /// the engine's ground; those off the patch are left out.
 fn animals(wild: &WildSim, lay: &Layout) -> Vec<Figure> {
     let n = lay.n as f32;
+    let (ox, oy) = (lay.off_cm[0] / 10.0, lay.off_cm[1] / 10.0);
     fv_wildlife::draw::figures(wild).into_iter().filter_map(|mut f| {
-        if f.at[0] < 0.0 || f.at[1] < 0.0 || f.at[0] >= n || f.at[1] >= n { return None }
         let lab_ground = fv_wildlife::draw::ground_cm(&wild.valley, f.at[0] * 10.0, f.at[1] * 10.0) / 10.0;
         let above = (f.at[2] - lab_ground).max(0.0);
+        // Lab cells to patch cells.
+        f.at[0] -= ox; f.at[1] -= oy;
+        for j in &mut f.joints { j[0] -= ox; j[1] -= oy }
+        if f.at[0] < 0.0 || f.at[1] < 0.0 || f.at[0] >= n || f.at[1] >= n { return None }
         let z = lay.surface(f.at[0], f.at[1]) + above;
         // Joints (a carcass's lying pose) move with it.
         let dz = z - f.at[2];
@@ -383,16 +396,21 @@ fn main() {
     let started = Instant::now();
 
     // The wildlife lab, sized to cover the patch, at the run's start (midnight of start_doy).
-    let tiles = ((a.size as i32 * 10) + TILE_CM - 1) / TILE_CM;
+    let tiles = a.wild_tiles.max(((a.size as i32 * 10) + TILE_CM - 1) / TILE_CM);
     let mut wild = WildSim::new(a.seed, tiles, tiles);
     wild.tick = EPOCH + a.start_doy * DAY;
     let mut brain = fv_wildlife::brain::MindBrain::new();
     let (world, lay) = build(&a, &wild);
-    if a.wildlife { stock(&mut wild, a.size); brain.adopt(&wild); }
+    if a.wildlife { wild.sw.open_edge = a.wild_edge; stock(&mut wild, a.size, lay.off_cm); brain.adopt(&wild); }
     let (nx, ny, nz) = (world.nx, world.ny, world.nz);
     let mut sim = Sim::new(world, Sky::afternoon());
     let mut flora = Flora::new(&sim, a.seed, a.start_doy);
     flora.rot_on = a.rot;
+    // WO25's advice for ~3.65 days a frame.
+    flora.step_days = 3;
+    flora.light_every = 7;
+    flora.tree_light_every = 30;
+    flora.light_ticks = 4;
     // Saplings: two oaks and three birches, and a birch by the hut.
     if a.plants {
         for &(fx, fy, sp) in &[(0.12, 0.85, fv_plants::species::OAK), (0.2, 0.92, fv_plants::species::OAK), (0.85, 0.85, fv_plants::species::BIRCH), (0.9, 0.7, fv_plants::species::BIRCH), (0.62, 0.12, fv_plants::species::BIRCH)] {
