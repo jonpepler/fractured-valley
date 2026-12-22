@@ -198,6 +198,9 @@ pub struct Sandbox {
     /// Plants (WO25), from the first tree planted or day grown.
     #[cfg(feature = "plants")]
     flora: Option<fv_plants::flora::Flora>,
+    /// The edit count the flora's columns were last fitted to.
+    #[cfg(feature = "plants")]
+    flora_edits: u64,
     /// The live soil matter last handed to rot (roots, reserves, seeds),
     /// by cell: rot leaves it alone.
     #[cfg(all(feature = "plants", feature = "rot"))]
@@ -229,7 +232,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None, #[cfg(feature = "plants")] flora: None, #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None, #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
@@ -238,6 +241,14 @@ impl Sandbox {
     /// The plants, once started (see [`Sandbox::grow_days`]).
     #[cfg(feature = "plants")]
     pub fn flora(&self) -> Option<&fv_plants::flora::Flora> { self.flora.as_ref() }
+    /// Start the flora if need be, and fit its columns again to the
+    /// ground if the world was edited since (a mound, a dug hole).
+    #[cfg(feature = "plants")]
+    fn ready_flora(&mut self) {
+        let edits = self.edits;
+        if self.flora.is_none() { self.flora = Some(new_flora(&self.sim)); self.flora_edits = edits }
+        if self.flora_edits != edits { self.flora.as_mut().unwrap().refresh_columns(&self.sim); self.flora_edits = edits }
+    }
     /// The living things to draw now (see [`Sandbox::living`]). Nothing makes
     /// figures or covers yet (bodies, animals and colonies land with WO24,
     /// WO26 and WO22/25); the wind is the sim's mean wind.
@@ -460,7 +471,8 @@ impl Sandbox {
     pub fn plant(&mut self, x: i32, y: i32, _z: i32, kind: &str) -> u32 {
         if self.valley.is_some() || x < 0 || y < 0 { return 0 }
         let Some(species) = fv_plants::species::SPECIES.iter().position(|s| s.name == kind) else { return 0 };
-        let flora = self.flora.get_or_insert_with(|| new_flora(&self.sim));
+        self.ready_flora();
+        let flora = self.flora.as_mut().unwrap();
         let Some(k) = flora.plant_tree(&mut self.sim, x as usize, y as usize, species as u8) else { return 0 };
         self.edits += 1;
         k as u32 + 1
@@ -474,7 +486,8 @@ impl Sandbox {
     pub fn grow_days(&mut self, days: u32) -> bool {
         if self.valley.is_some() || days == 0 { return false }
         self.sim.sync();
-        let flora = self.flora.get_or_insert_with(|| new_flora(&self.sim));
+        self.ready_flora();
+        let flora = self.flora.as_mut().unwrap();
         #[cfg(feature = "rot")]
         { flora.rot_on = self.rot.is_some(); }
         flora.grow_days(&mut self.sim, days);
@@ -663,7 +676,7 @@ fn hand_over_live(flora: &fv_plants::flora::Flora, rot: &mut fv_rot::Rot, sim: &
     let mut now: std::collections::BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
     // Standing grass too (WO22, e73e637): rot keeps its live share and
     // rots the dead rest; a grass cell no longer live gets 0 (all dead).
-    for c in &flora.columns { let at = c.grass_at(); if let Some(live) = flora.grass_live_at(sim, at) { now.insert(at, live); } }
+    for (at, live) in flora.grass_cells(sim) { now.insert(at, live); }
     for c in last.keys() { if !now.contains_key(c) { rot.set_live(*c, 0, sim) } }
     for (&c, &m) in &now { rot.set_live(c, m, sim) }
     *last = now;

@@ -89,3 +89,22 @@ fn rot_leaves_live_roots_alone() {
         check(&s, "after rot");
     }
 }
+
+/// Ground changed after the plants started (a soil mound built by hand):
+/// a tree can be planted on top, and it grows with the books exact.
+#[test]
+fn a_tree_grows_on_a_mound_built_after_the_plants_began() {
+    use fv_core::substance::SOIL;
+    let mut s = Sandbox::new("ground", 16, 16, 20, 5).unwrap();
+    s.step(2);
+    assert!(s.plant(12, 12, 5, "hazel") > 0, "the plants begin");
+    s.put_box(3, 3, 5, 6, 6, 6, "solid", SOIL, true, 0, 15.0).unwrap();
+    for _ in 0..3 { s.step(1); check(&s, "mound"); }
+    let k = s.plant(4, 4, 7, "oak");
+    assert!(k > 0, "an oak on the mound");
+    // Rooted in the mound's top soil (z 6), not at the old ground (z 3).
+    assert_eq!(s.flora().unwrap().trees[k as usize - 1].base[2], 6, "the oak stands on the mound");
+    assert!(s.grow_days(30));
+    check(&s, "grown");
+    assert_eq!(s.flora().unwrap().trees.len(), 2);
+}
