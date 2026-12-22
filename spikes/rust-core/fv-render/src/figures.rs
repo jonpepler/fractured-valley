@@ -250,7 +250,9 @@ const FAR: f32 = 1.0e8;
 /// The light around a figure (W/m² per band): the mean light of the
 /// surfaces at the top of the columns within a couple of cells of where it
 /// stands, if it stands near any; else the scene's mean (a bird high up).
-fn light_near(view: &View, f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [f32; 3] {
+/// Each surface's light is taken smoothed (`surface`, by cell index, as the
+/// cells are drawn), else the cell's own.
+fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [f32; 3] {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
     // The lowest joint: the feet, or the body of a fish or a bird.
     let low = joints.iter().fold([f.at[0], f.at[1], f32::MAX], |m, p| if p[2] < m[2] { *p } else { m });
@@ -263,9 +265,11 @@ fn light_near(view: &View, f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [
         // Down from a little above the feet to the first thing that isn't air.
         for z in (c[2] - 4..=c[2] + 1).rev() {
             if z < 0 || z >= nz { continue }
-            let cell = &view.cells[((z * ny + y) * nx + x) as usize];
+            let i = ((z * ny + y) * nx + x) as usize;
+            let cell = &view.cells[i];
             if cell.kind != AIR {
-                for k in 0..3 { sum[k] += cell.light[k] }
+                let light = surface.binary_search_by_key(&i, |p| p.0).map_or(cell.light, |k| surface[k].1);
+                for k in 0..3 { sum[k] += light[k] }
                 n += 1.0;
                 break;
             }
@@ -350,7 +354,7 @@ const PX_PER_CELL: f32 = 2.83;
 /// bird in flight). Figures smaller than `min_px` native pixels are drawn
 /// scaled up about their `at` to that size. Returns the bones and how many
 /// shadows lead them.
-pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_light: [f32; 3], min_px: f32) -> (Vec<Bone>, usize) {
+pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], min_px: f32) -> (Vec<Bone>, usize) {
     use fv_draw::Hint;
     let mut out = Vec::new();
     let mut shadows = Vec::new();
@@ -371,7 +375,7 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_
         let joints: &[[f32; 3]] = if k > 1.0 { scaled = joints.iter().map(|p| std::array::from_fn(|i| f.at[i] + (p[i] - f.at[i]) * k)).collect(); &scaled } else { joints };
         if !joints.iter().all(sane) { continue }
         let size = base * k;
-        let light = light_near(view, f, joints, mean_light);
+        let light = light_near(view, surface, f, joints, mean_light);
         // Long dead: pallor, toward a grey-green.
         let pale = f.dead as f32 / 255.0 * 0.7;
         let tone = |rgb: [u8; 3]| {

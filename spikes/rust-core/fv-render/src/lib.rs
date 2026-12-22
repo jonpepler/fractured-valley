@@ -271,6 +271,10 @@ struct Frame {
     /// The mean light on the seen surfaces (lights falling pieces and
     /// figures far from any surface).
     mean_light: [f32; 3],
+    /// The smoothed light on each seen surface cell, by cell index (sorted),
+    /// for lighting figures: a single cell's own light is a few random
+    /// packets, often none at all under moonlight.
+    surface_light: Vec<(usize, [f32; 3])>,
 }
 
 /// Counts from the last frame, for logging.
@@ -716,7 +720,7 @@ impl Renderer {
 
         #[cfg(not(target_arch = "wasm32"))]
         let clock = std::time::Instant::now();
-        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, frame.mean_light, self.min_figure_px);
+        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, &frame.surface_light, frame.mean_light, self.min_figure_px);
         self.stats.figures = self.living.figures.len();
         self.stats.bones = bones.len();
         #[cfg(not(target_arch = "wasm32"))]
@@ -974,6 +978,8 @@ impl Renderer {
         // blue 23 % of it), else the scene's average light as a stand-in.
         let sky = match self.sky_light_w_m2 { Some(w) => [0.15 * w, 0.17 * w, 0.23 * w], None => mean_light };
         let mut f = Frame { sky, mean_light, ..Frame::default() };
+        f.surface_light = surface_cells.iter().copied().zip(surface_light.iter().copied()).collect();
+        f.surface_light.sort_unstable_by_key(|p| p.0);
         // A whole box (no blocks, not offset): its far edges are cuts through
         // the ground, drawn as such.
         let at = view.at;
