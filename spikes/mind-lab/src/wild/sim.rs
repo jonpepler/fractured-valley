@@ -299,6 +299,9 @@ impl Setup {
                 "ill24" => s.sw.d24 |= super::vital::ILL24,
                 "accid24" => s.sw.d24 |= super::vital::ACCID24,
                 "emig24" => s.sw.d24 |= super::vital::EMIG24,
+                // (WO22, `wild::germs`.)
+                "germs22" => s.sw.d24 |= super::germs::GERMS22,
+                "germs22-standin" => s.sw.d24 |= super::germs::GERMS22 | super::germs::G22_STANDIN,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -328,6 +331,8 @@ impl Setup {
         // (Decision 24's parts act on births and ages: without them, they do nothing and aren't hashed.)
         // (`ill24` reads ages and slots: likewise.)
         if !s.sw.births { s.sw.d24 = 0; }
+        // (`germs22` supplies `ill24`'s loads: without it, it does nothing and isn't hashed.)
+        if s.sw.d24 & super::vital::ILL24 == 0 { s.sw.d24 &= !(super::germs::GERMS22 | super::germs::G22_STANDIN); }
         s.bridge.jobs = s.know.jobs;
         s.bridge.seeing = s.judge || s.dark || s.seen2;
         s

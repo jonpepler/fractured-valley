@@ -187,6 +187,7 @@ impl World {
     }
     /// Deaths birth's risks decided, on their day (the daily rules).
     pub fn d24_daily(&mut self) {
+        self.germs_daily();
         self.ill_daily();
         self.accid_daily();
         self.emig_daily();
@@ -358,7 +359,7 @@ impl World {
     /// Person `i` rolls for a sickness by `route` at `load` (per mille), scaled by `scale` (per mille).
     /// The loads the illness rules read: the stand-in, until WO22's microbe part is on (its mode
     /// part chooses its own `Loads` here; the rules don't change).
-    pub fn loads(&self) -> &'static dyn Loads { &LOADS }
+    pub fn loads(&self) -> &'static dyn Loads { if self.germs22() { &super::germs::GERMS } else { &LOADS } }
     fn ill_roll(&mut self, i: usize, route: usize, load: i64, scale: i64, salt: u64) {
         let day = self.day() as i32;
         let x = &self.d24.ill;

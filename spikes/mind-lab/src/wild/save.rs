@@ -105,7 +105,7 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, fetched_now, at_shore, walk_log, spent_now, held_w });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, fetched_now, at_shore, walk_log, spent_now, held_w });
 fresh!(BirthRec { day, uid, slot, mother, mother_slot, village, gap_links, gap_places });
 fresh!(DeathRec { day, uid, slot, cause, age, village });
 /// `birth24`'s part of decision 24's state (`ill24`'s is `Ill`, saved apart).
@@ -212,6 +212,7 @@ impl Ck for Sim {
         if self.setup.sw.d24 & super::vital::ILL24 != 0 { self.w.d24.ill.ck(c); }
         if self.setup.sw.d24 & super::vital::ACCID24 != 0 { self.w.d24.accid.ck(c); }
         if self.setup.sw.d24 & super::vital::EMIG24 != 0 { self.w.d24.left.ck(c); }
+        if self.setup.sw.d24 & super::germs::GERMS22 != 0 { self.w.g22.ck(c); }
     }
     fn blank() -> Option<Self> { None }
 }

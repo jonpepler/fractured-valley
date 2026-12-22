@@ -19,6 +19,7 @@
 pub mod bridge;
 pub mod feed;
 pub mod forage;
+pub mod germs;
 pub mod teach;
 pub mod words;
 pub mod harness;
