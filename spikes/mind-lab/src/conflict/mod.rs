@@ -287,6 +287,36 @@ mod tests {
         assert!(yields >= 200, "{yields}");
     }
 
+    /// Animals use the same core with their own parameters: a deer with no shove (antlers only),
+    /// a resident on its territory valuing it more than an intruder does. The resident mostly wins,
+    /// and most contests still end before a fight (Parker 1974's asymmetry; display first).
+    #[test]
+    fn a_resident_mostly_keeps_its_ground_and_animals_display_first() {
+        let deer = ContestParams { rungs: 0b1011, ..P };
+        let mut kept = 0; let mut fights = 0;
+        for seed in 0..300u64 {
+            let mut rung: [Option<u8>; 2] = [None, None];
+            let mut rounds = 0; let stake = [700, 350];
+            let mut loser = 2;
+            'c: for t in 0..80u32 {
+                let level = rung[0].max(rung[1]);
+                for i in 0..2 {
+                    let mut r = rival(adult()); r.matched = rung[1 - i].map_or(0, |x| x as i32 + 1);
+                    match choose(&deer, stake[i], rung[i], rung[1 - i], rounds, &adult(), &r, &Feel::default(), crate::rng::roll(seed, t, i as u32, 0xde)) {
+                        Choice::Yield => { loser = i; break 'c; }
+                        Choice::Hold => {}
+                        Choice::Escalate(n) => { assert!(deer.can(n)); rung[i] = Some(n); }
+                    }
+                }
+                if rung[0].max(rung[1]) == level { rounds += 1; } else { rounds = 0; }
+            }
+            if loser == 1 { kept += 1; }
+            if rung.iter().any(|r| *r == Some(FIGHT)) { fights += 1; }
+        }
+        assert!(kept >= 200, "{kept}");
+        assert!(fights <= 45, "{fights}");
+    }
+
     #[test]
     fn confidence_moves_and_fades() {
         let c = after_contest(&P, 0, true);
