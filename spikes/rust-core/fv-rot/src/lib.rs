@@ -36,7 +36,12 @@ pub const LIT_M: usize = 0;
 pub const LIT_S: usize = 1;
 pub const MIC: usize = 2;
 pub const SOM: usize = 3;
-pub const POOLS: usize = 4;
+pub const POOLS: usize = 5;
+/// Live plant tissue in the cell (roots, reserves, seeds: WO25's), never
+/// decayed; its N is the plant layer's own label, not ours.
+pub const LIVE: usize = 4;
+/// Pools with an N label (all but `LIVE`).
+pub const NPOOLS: usize = 4;
 
 /// What kind of substrate a patch is: sets its rates and what it becomes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -182,8 +187,8 @@ pub struct Patch {
     pub kind: Kind,
     /// Dry mass per pool (µg).
     pub pool: [u32; POOLS],
-    /// Organic N per pool (µg N), inside `pool`.
-    pub n: [u32; POOLS],
+    /// Organic N per pool (µg N), inside `pool` (none for `LIVE`).
+    pub n: [u32; NPOOLS],
     pub nh4: u32,
     pub no3: u32,
     /// Organic matter when first adopted (µg): how far rot has gone.
@@ -191,6 +196,9 @@ pub struct Patch {
     /// N the microbes wanted last step and couldn't get (µg): what fungi
     /// would draw up from the soil below.
     pub n_short: u32,
+    /// How much of the cell's organic matter the plant layer says is live
+    /// (µg; [`Rot::set_live`]).
+    pub live_target: u32,
     /// Flesh and food: the spoilage organisms' count, ln(cells per g) in
     /// 1/256 units (see [`spoil`]). Zero for litter and soil.
     pub load: i16,
@@ -208,6 +216,7 @@ pub struct Work {
     pub no3: i64,
     pub start: i64,
     pub n_short: i64,
+    pub live_target: i64,
     pub load: i32,
     pub mould: i32,
 }
@@ -217,15 +226,15 @@ fn u(v: i64) -> u32 { debug_assert!((0..=u32::MAX as i64).contains(&v), "a label
 impl Patch {
     pub fn work(&self) -> Work {
         Work {
-            kind: self.kind, pool: self.pool.map(|v| v as i64), n: self.n.map(|v| v as i64),
-            nh4: self.nh4 as i64, no3: self.no3 as i64, start: self.start as i64, n_short: self.n_short as i64,
+            kind: self.kind, pool: self.pool.map(|v| v as i64), n: [self.n[0] as i64, self.n[1] as i64, self.n[2] as i64, self.n[3] as i64, 0],
+            nh4: self.nh4 as i64, no3: self.no3 as i64, start: self.start as i64, n_short: self.n_short as i64, live_target: self.live_target as i64,
             load: self.load as i32, mould: self.mould as i32,
         }
     }
     pub fn store(w: &Work) -> Patch {
         Patch {
-            kind: w.kind, pool: w.pool.map(u), n: w.n.map(u), nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
-            n_short: u(w.n_short), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16, mould: w.mould.clamp(0, i16::MAX as i32) as i16,
+            kind: w.kind, pool: w.pool.map(u), n: [u(w.n[0]), u(w.n[1]), u(w.n[2]), u(w.n[3])], nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
+            n_short: u(w.n_short), live_target: u(w.live_target), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16, mould: w.mould.clamp(0, i16::MAX as i32) as i16,
         }
     }
     pub fn organic(&self) -> i64 { self.pool.iter().map(|&v| v as i64).sum() }
@@ -370,7 +379,7 @@ impl Rot {
                 no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
             }
         }
-        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start: vol, load, n_short: 0, mould: 0 }));
+        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start: vol, load, n_short: 0, live_target: 0, mould: 0 }));
         true
     }
 
@@ -752,6 +761,21 @@ impl Rot {
     // ---- Interfaces for other workers (design note §5) ----
 
     /// Plant-available mineral N in a soil cell (µg N).
+    /// Tells rot how much of a cell's organic matter is live plant tissue
+    /// (roots, reserves, seeds: WO25's `live_soil_organic`), so it is never
+    /// decayed. Call it whenever the figure changes. New organic matter in
+    /// the cell fills the live pool first, up to this figure; when the
+    /// figure falls, live tissue whose matter has left the cell (reserves
+    /// moved up) leaves the pool, and the rest has died and becomes root
+    /// litter. Takes effect at the next rot step.
+    pub fn set_live(&mut self, at: [usize; 3], live_ug: i64) {
+        if let Some(stored) = self.patches.get_mut(&at) {
+            let mut p = stored.work();
+            p.live_target = live_ug.max(0);
+            *stored = Patch::store(&p);
+        }
+    }
+
     pub fn soil_n(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| p.nh4 as i64 + p.no3 as i64) }
 
     /// Takes up to `want` µg of mineral N out of the patch's labels (ammonium
@@ -946,9 +970,32 @@ fn reconcile(p: &mut Work, c: &Cell, prm: &Params) {
     clamp_mineral_n(p, c);
     let vol = c.solid[VOLATILE].0;
     let org = p.organic();
+    // Live tissue the plant layer no longer counts: if the matter has gone
+    // too (reserves moved out), it leaves the LIVE pool first; what's left
+    // over has died, and becomes root litter.
+    let excess = (p.pool[LIVE] - p.live_target).max(0);
+    if excess > 0 {
+        let gone = (org - vol).clamp(0, excess);
+        p.pool[LIVE] -= gone;
+        let dead = excess - gone;
+        if dead > 0 {
+            p.pool[LIVE] -= dead;
+            let (lig, cn) = (200, 45); // fine roots (WO25: C:N 45, lignin 20 %)
+            let m = dead * metabolic_share(lig, cn) / 1_000;
+            p.pool[LIT_M] += m;
+            p.pool[LIT_S] += dead - m;
+            p.n[LIT_M] += n_of_dry(dead, cn).min(m);
+        }
+    }
+    let org = p.organic();
     if vol == org { return }
     if vol > org {
-        let add = vol - org;
+        let mut add = vol - org;
+        // New matter is live tissue first, up to what the plant layer says.
+        let to_live = add.min((p.live_target - p.pool[LIVE]).max(0));
+        p.pool[LIVE] += to_live;
+        add -= to_live;
+        if add == 0 { return }
         match p.kind {
             // New organic matter in soil is fresh litter: thatch of dead
             // grass falling in (WO25) and dead roots, at grass quality.

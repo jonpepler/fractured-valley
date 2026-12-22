@@ -84,3 +84,39 @@ fn thatch_falling_into_soil_rots_as_litter() {
     eprintln!("thatch a year on at 15 °C: litter {} µg of {thatch}", p.pool[fv_rot::LIT_M] + p.pool[fv_rot::LIT_S]);
     assert!(p.pool[fv_rot::LIT_M] + p.pool[fv_rot::LIT_S] < thatch / 2, "and rots within a year");
 }
+
+#[test]
+fn live_roots_in_soil_never_rot_but_dead_ones_do() {
+    // WO25: a soil cell holds live roots, reserves and seeds the plant layer
+    // counts; rot must leave them alone, and rot them once they die.
+    use fv_core::cell::VOLATILE;
+    let t = celsius(15);
+    let mut w = World::new(4, 4, 4, 1, t);
+    w.set(1, 1, 1, Cell::solid_of(SOIL, 1000, 250, t, &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt(&sim, [1, 1, 1]);
+    let grow = |sim: &mut Sim, dm: i64| {
+        sim.world.get_mut(1, 1, 1).solid[VOLATILE].0 += dm;
+        sim.books.commands_mass += dm as i128;
+        sim.books.commands += (Mass(dm) * sim.world.subs[SOIL as usize].volatile_chemical).0 as i128;
+    };
+    // 3 g of roots grow and the plant layer says so; 1 g of thatch falls.
+    let roots = 3_000_000;
+    rot.set_live([1, 1, 1], roots);
+    grow(&mut sim, roots + 1_000_000);
+    rot.advance(&mut sim, 365 * DAY_MS);
+    rot.check(&sim).unwrap();
+    let p = rot.patches[&[1, 1, 1]].work();
+    eprintln!("after a year: live {} µg (of {roots}), litter {} µg", p.pool[fv_rot::LIVE], p.pool[fv_rot::LIT_M] + p.pool[fv_rot::LIT_S]);
+    assert_eq!(p.pool[fv_rot::LIVE], roots, "live roots don't rot");
+    // The roots die: they become litter and start to rot.
+    rot.set_live([1, 1, 1], 0);
+    rot.advance(&mut sim, 365 * DAY_MS);
+    rot.check(&sim).unwrap();
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
+    let p = rot.patches[&[1, 1, 1]].work();
+    assert_eq!(p.pool[fv_rot::LIVE], 0);
+    assert!(sim.world.get(1, 1, 1).solid[VOLATILE].0 < 56_000_000 + roots, "dead roots rot");
+}
