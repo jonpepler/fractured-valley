@@ -172,9 +172,11 @@ pub const TIT: Species = Species {
 /// a great tit foraging most of the winter daylight). Shape after Spalinger & Hobbs 1992 [S]
 /// (browsers' and grazers' intake saturates with plant density) and vole-hunting predators'
 /// type II responses (Holling 1959 [S])].
+/// (Refitted with search depletion, `world::Searched`: roe and hare D½ cut to a quarter, so their
+/// winter feeding stays near the budgets once what they find on a tile is less than what stands.)
 pub const HALF_MG: [[i64; 5]; 4] = [
-    [40 * TILE_M2 * MG, 10 * TILE_M2 * MG, 10 * TILE_M2 * MG, 0, 0],  // roe
-    [20 * TILE_M2 * MG, 10 * TILE_M2 * MG, 10 * TILE_M2 * MG, 0, 0],  // hare
+    [10 * TILE_M2 * MG, 5 * TILE_M2 * MG / 2, 5 * TILE_M2 * MG / 2, 0, 0],  // roe
+    [5 * TILE_M2 * MG, 5 * TILE_M2 * MG / 2, 5 * TILE_M2 * MG / 2, 0, 0],   // hare
     [0, 0, 0, 6_400, 3_200],                                          // fox: voles ~0.1 g/m², insects
     [0, 0, 10 * TILE_M2 * MG, 0, 1_280],                              // great tit: mast, caterpillars
 ];
@@ -186,6 +188,26 @@ pub fn intake_pm(sp: u8, fk: usize, d: i64) -> i64 {
     let d = d.max(0);
     d * 1000 / (d + h)
 }
+
+/// **How fast a forager searches out a tile (`world::Searched`, with `Switches::patch_foraging`):**
+/// ticks of foraging on one 8 m tile to find about two thirds of its easy food, per species and
+/// patch food (GRASS, BROWSE, SEED, VOLES, INSECTS):
+/// - roe deer: browse 1 h, grass and seed 2 h [U; roe are selective feeders taking a few bites from
+///   a plant and moving on (Duncan et al. 1998 [S], Tixier & Duncan 1996 [S])];
+/// - hare: grass 2 h, browse and seed 1 h [U];
+/// - fox: voles 10 min, insects 30 min [U: a mousing fox listens, pounces and moves on; voles
+///   that escape a pounce keep to cover (Macdonald 1987 [S], qualitative)];
+/// - great tit: seed and insects 15 min [U: tits search a tree's twigs, bark and leaf litter for
+///   minutes, then move on with the flock (Gibb 1954 [S], qualitative)].
+pub const SEARCH_TICKS: [[i64; 5]; 4] = [
+    [480, 240, 480, 1, 1],
+    [480, 240, 240, 1, 1],
+    [1, 1, 1, 40, 120],
+    [1, 1, 60, 1, 60],
+];
+/// What a forager can find of `d` mg with `searched` per mille searched out.
+#[inline]
+pub fn findable(d: i64, searched: i64) -> i64 { d.max(0) * (1000 - searched.clamp(0, 1000)) / 1000 }
 
 pub fn dens(s: &Species) -> bool { s.plan == Plan::Quadruped && s.diet.prey.iter().any(|&p| p > 0) }
 

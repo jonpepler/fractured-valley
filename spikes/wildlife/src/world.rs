@@ -92,6 +92,48 @@ pub struct Valley {
     /// The air and the soil's minerals: where plants build from and respiration returns to (mg).
     pub air: i64,
     pub books: Books,
+    /// Per tile, how much of each patch food has been searched out (`Searched`); empty unless
+    /// `Switches::patch_foraging` (allocated at its first search).
+    pub searched: Vec<Searched>,
+}
+
+/// **Search depletion (resource depression; Charnov, Orians & Hyatt 1976 [S]), with
+/// `Switches::patch_foraging`.** What a forager can find on a tile is less than what stands there:
+/// the easy items go first (the best bites of a sward or bush, the exposed seeds and caterpillars),
+/// and prey that has been hunted hides (voles stay in their runs and burrows after a fox has
+/// pounced). Per tile and patch food (GRASS, BROWSE, SEED, VOLES, INSECTS): the share searched out
+/// (per mille), raised by every tick of foraging there (`species::SEARCH_TICKS`) and recovering by
+/// half every `SEARCH_HALF_TICKS` (the easy items renewed: regrowth of a bitten sward, seeds and
+/// insects shifted or moved in, voles out of hiding). A bite finds `D × (1 − searched)`
+/// (`Sim::eat`). Stored lazily: the shares as of tick `at`, decayed when read.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Searched { pub s: [u16; 5], pub at: u32 }
+
+/// Half-recovery of a searched-out tile (ticks), per patch food:
+/// - grass, 2 days [U: a bitten sward's preferred leaf regrows over days; grazers return to
+///   grazed patches after days (Bailey et al. 1996 [S], grazing distribution)];
+/// - browse, 7 days [U: a browsed shoot does not regrow in winter; the share renews only as the
+///   forager's choice widens];
+/// - seed and mast, 2 days [U: seed redistributed by wind, rain and litter-fall];
+/// - voles, 12 hours [U: voles disturbed by a hunting predator reduce activity for hours (predator
+///   avoidance in microtines, e.g. Jędrzejewska & Jędrzejewski 1990 [S]; the hours are a guess)];
+/// - insects, 1 day [U: bark and foliage arthropods move in again; tits revisit trees over days].
+pub const SEARCH_HALF_TICKS: [u32; 5] = [2 * DAY, 7 * DAY, 2 * DAY, DAY / 2, DAY];
+
+impl Searched {
+    /// The share of food `fk` searched out (per mille) at `tick`.
+    #[inline]
+    pub fn now(&self, fk: usize, tick: u32) -> i64 {
+        let s = self.s[fk] as i64;
+        if s == 0 { return 0; }
+        let half = SEARCH_HALF_TICKS[fk] as i64;
+        let dt = tick.saturating_sub(self.at) as i64;
+        let k = dt / half;
+        if k >= 16 { return 0; }
+        // Halved per whole half-life, then a straight line to the next half within one.
+        let s = s >> k;
+        s - s * (dt % half) / (2 * half)
+    }
 }
 
 /// Value noise in 0..1000 at `(x, y)` on a lattice of `cell` tiles.
@@ -136,7 +178,7 @@ impl Valley {
                 tiles.push(t);
             }
         }
-        let mut v = Valley { seed, w, h, tiles, carcasses: vec![], next_carcass: 0, air: 1_000_000_000_000_000, books: Books::default() };
+        let mut v = Valley { seed, w, h, tiles, carcasses: vec![], next_carcass: 0, air: 1_000_000_000_000_000, books: Books::default(), searched: vec![] };
         v.books.mass0 = 0; v.books.energy0 = 0;
         v
     }
@@ -294,6 +336,23 @@ impl Valley {
         self.air = air;
         self.books.sun_in += sun;
         self.books.heat_out += heat;
+    }
+
+    /// The share (per mille) of patch food `fk` searched out on tile `ti` at `tick` (`Searched`).
+    #[inline]
+    pub fn searched_at(&self, ti: usize, fk: usize, tick: u32) -> i64 {
+        self.searched.get(ti).map_or(0, |x| x.now(fk, tick))
+    }
+    /// A tick of searching tile `ti` for food `fk`: the share searched rises by `1/ticks` of what
+    /// is left unsearched (so `ticks` ticks search out about two thirds).
+    pub fn search(&mut self, ti: usize, fk: usize, tick: u32, ticks: i64) {
+        if self.searched.is_empty() { self.searched = vec![Searched::default(); self.tiles.len()]; }
+        let x = &mut self.searched[ti];
+        let mut s = [0u16; 5];
+        for (k, v) in s.iter_mut().enumerate() { *v = x.now(k, tick) as u16; }
+        let left = 1000 - s[fk] as i64;
+        s[fk] += ((left + ticks.max(1) - 1) / ticks.max(1)).min(left) as u16;
+        *x = Searched { s, at: tick };
     }
 
     /// Take up to `want` mg of tissue `k` at a point (a bite). Returns what was taken.

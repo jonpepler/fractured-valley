@@ -281,10 +281,19 @@ impl Sim {
         if bite == 0 { return; }
         let (x, y) = (a.x, a.y);
         // (Intake by density: the share of a full bite this tile's food gives, at least 1 mg.)
+        // (And search depletion, `world::Searched`: a bite finds what isn't searched out yet, and
+        // searching the tile leaves less to find.)
         let bite = if !self.sw.patch_foraging { bite } else {
             let t = self.valley.tile_at(x, y);
             let (fk, d) = match food { Food::Tissue(k) => ([0, 1, 1, 1, 2][k as usize], t.veg[k as usize]), Food::Voles => (3, t.voles), Food::Insects => (4, t.insects), Food::Carcass(_) => (9, 0) };
-            if fk == 9 { bite } else { (bite * crate::species::intake_pm(a.sp, fk, d) / 1000).max(1) }
+            if fk == 9 { bite } else {
+                let (tx, ty) = self.valley.tile_of(x, y);
+                let ti = self.valley.idx(tx, ty);
+                let d = crate::species::findable(d, self.valley.searched_at(ti, fk, self.tick));
+                let (sp_i, tick) = (a.sp, self.tick);
+                self.valley.search(ti, fk, tick, crate::species::SEARCH_TICKS[sp_i as usize][fk]);
+                (bite * crate::species::intake_pm(sp_i, fk, d) / 1000).max(1)
+            }
         };
         let got = match food {
             Food::Tissue(k) => Mass::of(Sub::Plant, self.valley.take_tissue(x, y, TISSUES[k as usize], bite)),
@@ -623,7 +632,7 @@ impl Sim {
         self.next_id.hash(&mut h);
         self.stats.hash(&mut h);
         if self.sw.open_edge { self.sw.open_edge.hash(&mut h); }
-        if self.sw.patch_foraging { 0x1d5e_u32.hash(&mut h); }
+        if self.sw.patch_foraging { 0x1d5e_u32.hash(&mut h); self.valley.searched.hash(&mut h); }
         h.finish()
     }
 

@@ -26,7 +26,8 @@
 //!   `4 × i64` (a `Mass` is its four substances in `Sub` order); carcass count `u32` and each
 //!   carcass: id `u32`, x, y `i32`, species `u8`, died `u32`, body `4 × i64`; next carcass id
 //!   `u32`; air `i64`; books: sun in, heat out `i64`, edge in, edge out `4 × i64` each, mass0,
-//!   energy0 `i64`.
+//!   energy0 `i64`; (version 4) searched count `u32` (0, or one per tile) and each: shares
+//!   `5 × u16`, as of tick `u32` (`world::Searched`).
 //! - `ANIM`: count `u32`, then each animal in id order: id `u32`, species `u8`, female `bool`,
 //!   born `u32`, x, y `i32`, gut `4 × i64`, fat, lean, lean peak, owed `i64`, pregnancy
 //!   `4 × i64`, young `u8`, due `u32`, broods `u8`, brood year `u32`, mother (`bool` then `u32`,
@@ -51,10 +52,10 @@
 use crate::body::{Animal, Food, Intent};
 use crate::sim::{Sim, Stats, Switches};
 use crate::units::{Mass, SUBS};
-use crate::world::{Books, Carcass, Habitat, Tile, Valley, HABITATS, NT};
+use crate::world::{Books, Carcass, Habitat, Searched, Tile, Valley, HABITATS, NT};
 
 pub const MAGIC: &[u8; 8] = b"FVWILDK1";
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// A section beyond the world's own: a four-byte tag and its payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,7 +196,7 @@ fn world_part(w: &mut Vec<u8>, sim: &Sim) {
 
 fn valley_part(w: &mut Vec<u8>, v: &Valley) {
     // Destructured so a new field fails to compile here until the format holds it.
-    let Valley { seed, w: vw, h, tiles, carcasses, next_carcass, air, books } = v;
+    let Valley { seed, w: vw, h, tiles, carcasses, next_carcass, air, books, searched } = v;
     put_u64(w, *seed); put_i32(w, *vw); put_i32(w, *h);
     for t in tiles {
         let Tile { hab, z, veg, reserve, voles, insects, vole_taken, dung, litter } = t;
@@ -213,6 +214,8 @@ fn valley_part(w: &mut Vec<u8>, v: &Valley) {
     put_i64(w, *air);
     let Books { sun_in, heat_out, edge_in, edge_out, mass0, energy0 } = books;
     put_i64(w, *sun_in); put_i64(w, *heat_out); put_mass(w, edge_in); put_mass(w, edge_out); put_i64(w, *mass0); put_i64(w, *energy0);
+    put_u32(w, searched.len() as u32);
+    for x in searched { for k in x.s { put_u16(w, k); } put_u32(w, x.at); }
 }
 
 fn food(w: &mut Vec<u8>, f: Food) {
@@ -300,7 +303,15 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
     let next_carcass = r.u32()?;
     let air = r.i64()?;
     let books = Books { sun_in: r.i64()?, heat_out: r.i64()?, edge_in: r.mass()?, edge_out: r.mass()?, mass0: r.i64()?, energy0: r.i64()? };
-    Ok(Valley { seed, w, h, tiles, carcasses, next_carcass, air, books })
+    let ns = r.u32()? as usize;
+    if ns != 0 && ns != tiles.len() { return Err("searched shares don't fit the valley".into()); }
+    let mut searched = Vec::with_capacity(ns);
+    for _ in 0..ns {
+        let mut s = [0u16; 5];
+        for k in s.iter_mut() { *k = r.u16()?; if *k > 1000 { return Err("searched share past 1000".into()); } }
+        searched.push(Searched { s, at: r.u32()? });
+    }
+    Ok(Valley { seed, w, h, tiles, carcasses, next_carcass, air, books, searched })
 }
 
 fn read_food(r: &mut Reader) -> Result<Food, String> {

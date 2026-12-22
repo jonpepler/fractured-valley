@@ -81,5 +81,6 @@ fn main() {
         for (w, n) in v.iter().take(14) { println!("  {:5.1}% {}", **n as f64 * 100.0 / tot as f64, w); }
         println!("  ctx {:?}", spy.ctx[sp]);
     }
+    for (id, c, why) in &spy.b.obits { println!("obit {id} {c:?}: {why}"); }
     for l in spy.samples.iter().take(120) { println!("{l}"); }
 }
