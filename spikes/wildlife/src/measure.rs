@@ -109,6 +109,8 @@ pub struct Recorder {
     /// A fix is kept every `fix_every` days (1 = daily, 2 = every other day).
     pub fix_every: u32,
     pub census_doy: u32,
+    /// Burn-in years left out of the statistics (default [`BURN_IN_YEARS`]).
+    pub burn_in: usize,
     pub areas: Areas,
     /// Day index (`Sim::day`) of the first recorded day, and counts for each recorded day.
     pub first_day: Option<u32>,
@@ -128,9 +130,17 @@ fn year_mut(years: &mut Vec<YearRec>, y: u32) -> &mut YearRec {
 impl Recorder {
     pub fn new(sim: &Sim) -> Recorder {
         Recorder {
-            fix_every: 1, census_doy: CENSUS_DOY, areas: Areas::of(sim), first_day: None,
+            fix_every: 1, census_doy: CENSUS_DOY, burn_in: BURN_IN_YEARS, areas: Areas::of(sim), first_day: None,
             days: vec![], years: vec![], ranges: vec![], tracks: HashMap::new(),
             last_stats: sim.stats.clone(), last_day: None,
+        }
+    }
+    /// A recorder rebuilt from a run's saved records (years and closed home ranges), for
+    /// [`Recorder::report`] without the sim (`examples/gate_report.rs`).
+    pub fn from_records(areas: Areas, years: Vec<YearRec>, ranges: Vec<HomeRange>) -> Recorder {
+        Recorder {
+            fix_every: 1, census_doy: CENSUS_DOY, burn_in: BURN_IN_YEARS, areas, first_day: None,
+            days: vec![], years, ranges, tracks: HashMap::new(), last_stats: Stats::default(), last_day: None,
         }
     }
     /// Keep a fix every `n` days (memory on long, crowded runs).
@@ -215,8 +225,8 @@ impl Recorder {
         for sp in 0..4u8 {
             let series = self.census(sp);
             let ns: Vec<f64> = series.iter().map(|p| p.1).collect();
-            let st = PopStats::of(&ns, n_star.map(|a| a[sp as usize]));
-            let w = stat_window(ns.len());
+            let st = PopStats::of_with(&ns, n_star.map(|a| a[sp as usize]), self.burn_in);
+            let w = stat_window(ns.len(), self.burn_in);
             let hab = self.areas.habitat_km2[sp as usize];
             // Tit gate is in breeding pairs; the others in individuals.
             let per = if sp == TIT_I { 0.5 } else { 1.0 };
@@ -253,7 +263,7 @@ impl Recorder {
     /// Fox biomass / prey biomass, mean over census years in the window (None if no prey).
     pub fn fox_prey_ratio(&self) -> Option<f64> {
         let ys: Vec<&YearRec> = self.years.iter().filter(|y| y.census.is_some()).collect();
-        let w = stat_window(ys.len());
+        let w = stat_window(ys.len(), self.burn_in);
         let r: Vec<f64> = ys[w].iter().filter(|y| y.prey_g > 0.0).map(|y| y.fox_g / y.prey_g).collect();
         mean(&r)
     }
@@ -276,9 +286,10 @@ pub fn biomass(sim: &Sim) -> (f64, f64) {
     (fox, prey)
 }
 
-/// The year indices statistics use: years 6.. (1-based) when at least 3 exist, else all.
-fn stat_window(n: usize) -> std::ops::Range<usize> {
-    if n >= BURN_IN_YEARS + 3 { BURN_IN_YEARS..n.min(20) } else { 0..n }
+/// The year indices statistics use: years after the burn-in (6.. 1-based with the default 5) when
+/// at least 3 exist, else all; at most up to year 20.
+pub fn stat_window(n: usize, burn_in: usize) -> std::ops::Range<usize> {
+    if n >= burn_in + 3 { burn_in..n.min(20) } else { 0..n }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -464,8 +475,9 @@ pub struct PopStats {
     pub dd: Option<Regression>,
 }
 impl PopStats {
-    pub fn of(series: &[f64], n_star: Option<f64>) -> PopStats {
-        let w = &series[stat_window(series.len())];
+    pub fn of(series: &[f64], n_star: Option<f64>) -> PopStats { Self::of_with(series, n_star, BURN_IN_YEARS) }
+    pub fn of_with(series: &[f64], n_star: Option<f64>, burn_in: usize) -> PopStats {
+        let w = &series[stat_window(series.len(), burn_in)];
         let mx = series.iter().cloned().fold(f64::NAN, f64::max);
         let (wmax, wmin) = (w.iter().cloned().fold(f64::NAN, f64::max), w.iter().cloned().fold(f64::NAN, f64::min));
         PopStats {

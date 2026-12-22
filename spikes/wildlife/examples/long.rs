@@ -11,12 +11,29 @@
 //! (day, animals per species, minds, wall seconds of this process and of the whole run) after each.
 //! A checkpoint is written to a temporary name and renamed, so a stop mid-write leaves the last
 //! good one; one that fails to load (damaged, or from other arguments) is skipped for an older one.
+//!
+//! **Records for the gates** (`examples/gate_report.rs` reads them), append-only and restart-safe:
+//! - `out/rec-YYYY.csv`, one per game year. A `D` row at the start of each day (the state at the
+//!   day's first tick): `D,day,` living juveniles and adults per species (roe, hare, fox, tit),
+//!   fox live g, prey live g (hares, roe young, voles; `measure::biomass`), animal-ticks so far,
+//!   then `sim.stats` so far: births ×4, deaths ×16 (species-major, causes hunger, age, killed,
+//!   left), arrived ×4, left ×4, kills ×4. Then one `F,id,species,adult,x,y` row per living animal
+//!   (cm), all taken at one tick of the day chosen by the seed ([`fix_tick`]): a fix per animal
+//!   per day for home ranges.
+//! - `out/rec-meta.csv`: the valley's area and each species' suitable habitat (km², as
+//!   `measure::Areas`).
+//! - `out/cost.csv`: per checkpointed stretch, game days, wall seconds stepping, animal-ticks.
+//!
+//! Records are flushed and synced before each checkpoint. On a resume from day D everything after
+//! day D's `D` row is cut, so a stopped-and-resumed run writes the same bytes as an unbroken one.
+//! `WILD_STOP_DAY=<day>` stops (with a checkpoint) at that day, for testing resumes.
 use fv_wildlife::brain::MindBrain;
 use fv_wildlife::save::{load_run, save_run};
 use fv_wildlife::sim::Sim;
 use fv_wildlife::species::*;
 use fv_wildlife::units::*;
 use std::fs;
+use std::io::{BufRead, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -104,20 +121,25 @@ fn main() -> std::io::Result<()> {
         Some(x) => { eprintln!("resumed at day {} ({:.2}s to load)", x.0.day(), t0.elapsed().as_secs_f64()); x }
         None => { eprintln!("fresh start: seed {seed}, {size}×{size} tiles"); founders(seed, size) }
     };
-    let end = (years * YEAR_D as f64).round() as u32;
+    let goal = (years * YEAR_D as f64).round() as u32;
+    let end = std::env::var("WILD_STOP_DAY").ok().and_then(|v| v.parse().ok()).map_or(goal, |d: u32| d.min(goal));
+    let mut rec = Rec::open(&dir, &s)?;
     let mut eaten0 = s.diag.eaten[FOX_I as usize];
     let mut carried0 = s.diag.carried[FOX_I as usize];
     while s.day() < end {
         let t = Instant::now();
         let to = (s.day() / MONTH_D + 1) * MONTH_D;
-        for _ in s.day()..to.min(end) { for _ in 0..DAY { s.step(&mut b); } }
+        let (d0, at0) = (s.day(), rec.animal_ticks);
+        for _ in s.day()..to.min(end) { for _ in 0..DAY { rec.tick(&s)?; s.step(&mut b); } rec.day_row(&s)?; }
+        rec.sync()?;
         let step_s = t.elapsed().as_secs_f64();
+        rec.cost(d0, s.day(), step_s, rec.animal_ticks - at0)?;
         let t = Instant::now();
         let bytes = save_run(&s, &b);
         write_atomic(&dir.join(format!("ckpt-{}.bin", s.day())), &bytes)?;
         for (_, p) in checkpoints(&dir).into_iter().skip(KEEP) { let _ = fs::remove_file(p); }
         let wall = t0.elapsed().as_secs_f64();
-        status(&dir, &s, &b, seed, size, years, wall, before + wall, s.day() >= end)?;
+        status(&dir, &s, &b, seed, size, years, wall, before + wall, s.day() >= goal)?;
         let counts: Vec<String> = (0..4u8).map(|sp| format!("{} {}", &ALL[sp as usize].name, s.count(sp))).collect();
         eprintln!("day {:5}: {} | minds {} | {:.1}s stepping, checkpoint {} kB in {:.2}s", s.day(), counts.join(", "), b.minds.len(), step_s, bytes.len() / 1000, t.elapsed().as_secs_f64());
         // Foxes this month (a measure; the diet counters start at zero on a resume): adults and
@@ -138,7 +160,131 @@ fn main() -> std::io::Result<()> {
         eaten0 = e; carried0 = c;
     }
     let wall = t0.elapsed().as_secs_f64();
-    status(&dir, &s, &b, seed, size, years, wall, before + wall, true)?;
+    status(&dir, &s, &b, seed, size, years, wall, before + wall, s.day() >= goal)?;
     println!("done: day {} state hash {:016x} minds hash {:016x}", s.day(), s.state_hash(), fv_wildlife::save::minds_hash(&b));
     Ok(())
+}
+
+/// The tick of game day `day` (0..DAY) at which every animal's position is fixed, chosen by the
+/// seed: one fix a day at a time that wanders over the whole day, as a collar schedule would.
+fn fix_tick(seed: u64, day: u32) -> u32 { (fv_mind_lab::rng::hash(seed, day as u64, 0, 0xf1c5) % DAY as u64) as u32 }
+
+/// The gate records in a run's directory (see the module comment).
+struct Rec { dir: PathBuf, seed: u64, out: Option<(u32, BufWriter<fs::File>)>, animal_ticks: u64 }
+
+fn rec_path(dir: &Path, year: u32) -> PathBuf { dir.join(format!("rec-{year:04}.csv")) }
+
+/// Record files in `dir` by year.
+fn rec_files(dir: &Path) -> Vec<(u32, PathBuf)> {
+    let mut v: Vec<(u32, PathBuf)> = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
+        let name = e.file_name().into_string().ok()?;
+        Some((name.strip_prefix("rec-")?.strip_suffix(".csv")?.parse().ok()?, e.path()))
+    }).collect();
+    v.sort();
+    v
+}
+
+impl Rec {
+    /// Open the records for a run at `s` (fresh at day 0, or resumed): cut what comes after the
+    /// state at `s.day()`, or start them with day 0's row.
+    fn open(dir: &Path, s: &Sim) -> std::io::Result<Rec> {
+        let a = fv_wildlife::measure::Areas::of(s);
+        let meta = format!("valley_km2,{}\nhabitat_km2,{},{},{},{}\nseed,{}\nsize,{}\n", a.valley_km2, a.habitat_km2[0], a.habitat_km2[1], a.habitat_km2[2], a.habitat_km2[3], s.seed, s.valley.w);
+        write_atomic(&dir.join("rec-meta.csv"), meta.as_bytes())?;
+        let day = s.day();
+        let mut r = Rec { dir: dir.to_path_buf(), seed: s.seed, out: None, animal_ticks: 0 };
+        // Cost rows past this day are from a stretch that will be stepped again.
+        let cost = fs::read_to_string(dir.join("cost.csv")).unwrap_or_default();
+        let kept: String = cost.lines().filter(|l| l.split(',').nth(1).and_then(|d| d.parse::<u32>().ok()).map_or(false, |d| d <= day)).map(|l| format!("{l}\n")).collect();
+        write_atomic(&dir.join("cost.csv"), kept.as_bytes())?;
+        for (y, p) in rec_files(dir) { if y > day / YEAR_D || day == 0 { fs::remove_file(p)?; } }
+        if day == 0 { r.day_row(s)?; return Ok(r); }
+        // Keep everything up to and including day `day`'s D row.
+        let p = rec_path(dir, day / YEAR_D);
+        let mut keep = 0u64; let mut found = None;
+        if let Ok(f) = fs::File::open(&p) {
+            let mut rd = std::io::BufReader::new(f);
+            let mut line = String::new();
+            let mut pos = 0u64;
+            loop {
+                line.clear();
+                let n = rd.read_line(&mut line)?;
+                if n == 0 || !line.ends_with('\n') { break; }
+                pos += n as u64;
+                let mut it = line.trim_end().split(',');
+                if it.next() == Some("D") {
+                    let d: u32 = it.next().and_then(|d| d.parse().ok()).unwrap_or(u32::MAX);
+                    if d > day { break; }
+                    keep = pos;
+                    if d == day { found = it.nth(10).and_then(|v| v.parse::<u64>().ok()); break; }
+                } else { keep = pos; }
+            }
+        }
+        let f = fs::OpenOptions::new().create(true).write(true).open(&p)?;
+        f.set_len(keep)?;
+        drop(f);
+        r.out = Some((day / YEAR_D, BufWriter::new(fs::OpenOptions::new().append(true).open(&p)?)));
+        match found {
+            Some(at) => r.animal_ticks = at,
+            None => {
+                // Records do not reach the checkpoint (lost or from an older build): a gap.
+                eprintln!("records: no row for day {day} in {}; the record has a gap here", p.display());
+                r.day_row(s)?;
+            }
+        }
+        Ok(r)
+    }
+
+    fn w(&mut self, year: u32) -> std::io::Result<&mut BufWriter<fs::File>> {
+        if self.out.as_ref().map(|o| o.0) != Some(year) {
+            if let Some((_, mut w)) = self.out.take() { w.flush()?; }
+            let p = rec_path(&self.dir, year);
+            let mut w = BufWriter::new(fs::OpenOptions::new().create(true).append(true).open(&p)?);
+            if fs::metadata(&p)?.len() == 0 {
+                writeln!(w, "# D,day,roe_j,roe_a,hare_j,hare_a,fox_j,fox_a,tit_j,tit_a,fox_g,prey_g,animal_ticks,births x4,deaths x16,arrived x4,left x4,kills x4 | F,id,species,adult,x_cm,y_cm")?;
+            }
+            self.out = Some((year, w));
+        }
+        Ok(&mut self.out.as_mut().unwrap().1)
+    }
+
+    /// The `D` row for the day `s` is at the start of.
+    fn day_row(&mut self, s: &Sim) -> std::io::Result<()> {
+        let mut c = [[0u32; 2]; 4];
+        for a in &s.animals { c[a.sp as usize][a.mature(s.tick) as usize] += 1; }
+        let (mut fox_g, mut prey_g) = (0i64, 0i64);
+        for a in &s.animals {
+            match a.sp { FOX_I => fox_g += a.live_g(), HARE_I => prey_g += a.live_g(), ROE_I if !a.mature(s.tick) => prey_g += a.live_g(), _ => {} }
+        }
+        prey_g += s.valley.tiles.iter().map(|t| t.voles).sum::<i64>() * 4 / MG;
+        let st = &s.stats;
+        let mut l = format!("D,{}", s.day());
+        for k in c { let _ = std::fmt::Write::write_fmt(&mut l, format_args!(",{},{}", k[0], k[1])); }
+        let _ = std::fmt::Write::write_fmt(&mut l, format_args!(",{fox_g},{prey_g},{}", self.animal_ticks));
+        let nums = st.births.iter().chain(st.deaths.iter().flatten()).chain(&st.arrived).chain(&st.left).chain(&st.kills);
+        for v in nums { let _ = std::fmt::Write::write_fmt(&mut l, format_args!(",{v}")); }
+        let y = s.day() / YEAR_D;
+        writeln!(self.w(y)?, "{l}")
+    }
+
+    /// Before each step: count animal-ticks, and take the day's fixes at its fix tick.
+    fn tick(&mut self, s: &Sim) -> std::io::Result<()> {
+        self.animal_ticks += s.animals.len() as u64;
+        let (day, t) = (s.day(), (s.tick - fv_wildlife::sim::EPOCH) % DAY);
+        if t != fix_tick(self.seed, day) { return Ok(()); }
+        let w = self.w(day / YEAR_D)?;
+        for a in &s.animals { writeln!(w, "F,{},{},{},{},{}", a.id, a.sp, a.mature(s.tick) as u8, a.x, a.y)?; }
+        Ok(())
+    }
+
+    /// Flush and sync (before a checkpoint, so the records always reach it).
+    fn sync(&mut self) -> std::io::Result<()> {
+        if let Some((_, w)) = self.out.as_mut() { w.flush()?; w.get_ref().sync_all()?; }
+        Ok(())
+    }
+
+    fn cost(&self, from: u32, to: u32, step_s: f64, animal_ticks: u64) -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("cost.csv"))?;
+        writeln!(f, "{from},{to},{step_s:.2},{animal_ticks}")
+    }
 }
