@@ -58,7 +58,7 @@ fn grow_on_burnt_grass_cold_surface() {
     play("scene ground 8 24 8 51077\nheat hi2 hi10 0 500 50\nstep 199\ngrow 1\nstep 3\n");
 }
 
-/// Ruling pending (lead): the ignite tool's fixed joules a tick heat a
+/// Engine (lead ruled 22:06: Heat becomes a ~1 500 K flame source): the ignite tool's fixed joules a tick heat a
 /// seedling's 0.16 g leaf cell to 3 289 °C, past any flame. Guard soak.
 #[test]
 fn ignite_tool_overheats_a_leaf() {

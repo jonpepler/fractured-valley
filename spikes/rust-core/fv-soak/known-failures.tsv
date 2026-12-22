@@ -7,7 +7,7 @@
 # test	kind	detail contains	owner	repro (store research/soak-2026-12-22/)
 grow_on_burning_grass_overheats	temp_range	solid |(grass)|lit: true	WO25 plants	repros/2026-12-22-grow-on-burning-grass-3500C
 grow_on_burnt_grass_cold_surface	temp_range	surface -|(grass)|solid: [Mass(0),	WO25 plants	repros/2026-12-22-grow-on-burnt-grass-cold-surface
-ignite_tool_overheats_a_leaf	temp_range	surface |!surface -|lit: true|front: 65535	ruling (lead), then engine or WO19	repros/2026-12-22-ignite-tool-overheats-tiny-cells
+ignite_tool_overheats_a_leaf	temp_range	surface |!surface -|lit: true|front: 65535	engine (ruled 22:06: Heat as a ~1 500 K flame source)	repros/2026-12-22-ignite-tool-overheats-tiny-cells
 meta_tick0_piece_gets_no_sun	meta_place	rise 0.0 K vs	engine (fv-core light)	repros/2026-12-22-meta-tick0-piece-no-sun
 meta_small_piece_overheats_in_sun	meta_arm	arm B (put at tick|broke temp_range	engine (fv-core light, small pieces)	repros/2026-12-22-meta-small-piece-overheats
 meta_small_piece_overheats_in_sun	meta_arm	arm B (put at tick|broke impossible	engine (fv-core light, small pieces)	repros/2026-12-22-meta-small-piece-overheats
