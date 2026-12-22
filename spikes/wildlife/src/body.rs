@@ -27,7 +27,7 @@ pub enum Intent {
 
 /// Something an animal can eat (the body's side of a mind's food concepts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Food { Tissue(u8), Voles, Insects, Carcass(u32) }
+pub enum Food { Tissue(u8), Voles, Insects, Carcass(u32), Worms }
 
 #[derive(Clone, Debug, Hash)]
 pub struct Animal {

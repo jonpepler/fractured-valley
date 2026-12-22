@@ -14,23 +14,32 @@ pub enum Habitat { Water = 0, Meadow = 1, Open = 2, Scrub = 3, Wood = 4 }
 pub const HABITATS: [Habitat; 5] = [Habitat::Water, Habitat::Meadow, Habitat::Open, Habitat::Scrub, Habitat::Wood];
 
 /// Plant tissues an animal can eat, WO25's summary: grass and forbs, browse (leaves 0–2 m),
-/// current-year shoots, bark on thin stems, seed and mast.
+/// current-year shoots, bark on thin stems, seed and mast; and fleshy fruit (blackberry, haws,
+/// sloes, hips, rowan: kept apart from seed and mast because other animals eat it: foxes, thrushes
+/// and roe take fruit, voles and tits take seed, and it ripens and rots on its own calendar).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Tissue { Grass = 0, Browse = 1, Shoot = 2, Bark = 3, Seed = 4 }
-pub const TISSUES: [Tissue; 5] = [Tissue::Grass, Tissue::Browse, Tissue::Shoot, Tissue::Bark, Tissue::Seed];
-pub const NT: usize = 5;
+pub enum Tissue { Grass = 0, Browse = 1, Shoot = 2, Bark = 3, Seed = 4, Fruit = 5 }
+pub const TISSUES: [Tissue; 6] = [Tissue::Grass, Tissue::Browse, Tissue::Shoot, Tissue::Bark, Tissue::Seed, Tissue::Fruit];
+pub const NT: usize = 6;
 
 /// Peak standing edible dry mass per habitat and tissue (g/m²) [U: WO25's literature figures —
 /// grassland ANPP 300–600 g/m²/yr, browse in reach 10–50 g/m², mast 0–100 g/m²].
+///
+/// **Fruit** (the last column) [U, no per-area crop read yet: bramble and hawthorn thickets carry
+/// a few hundred g of fresh fruit per m² of bush in a good year, fleshy fruit is about 15–20 %
+/// dry matter, and scrub is not all fruiting bush]: scrub 20 g dry/m² at the peak; hedges and
+/// field-edge bushes in open ground 2; wood (rowan, bramble and hawthorn in gaps and at the edge)
+/// 4; meadow none. Ripe fruit is on offer from late August into winter (Sorensen 1981, Wytham:
+/// ripe fruit available to birds from late August to early May [V abstract]).
 pub const PEAK_G_M2: [[i64; NT]; 5] = [
-    [0, 0, 0, 0, 0],          // water
-    [250, 5, 2, 0, 10],       // meadow
-    [180, 2, 1, 0, 15],       // open ground (rough grass, arable stand-in)
-    [80, 60, 25, 15, 25],     // scrub (bramble, hazel, berries)
-    [25, 35, 15, 30, 60],     // broadleaf wood (mast in good years)
+    [0, 0, 0, 0, 0, 0],          // water
+    [250, 5, 2, 0, 10, 0],       // meadow
+    [180, 2, 1, 0, 15, 2],       // open ground (rough grass, arable stand-in)
+    [80, 60, 25, 15, 25, 20],    // scrub (bramble, hazel, berries)
+    [25, 35, 15, 30, 60, 4],     // broadleaf wood (mast in good years)
 ];
 /// Daily relative growth at full season (per mille of standing mass + reserve term).
-pub const GROW_PM: [i64; NT] = [60, 35, 40, 3, 0];
+pub const GROW_PM: [i64; NT] = [60, 35, 40, 3, 0, 0];
 /// Cover (per mille): how hidden an animal is.
 pub const COVER: [i32; 5] = [0, 150, 100, 700, 900];
 /// Vole field capacity (mg dry per tile; `rulings-sources.md` R1): rough grass 200 voles/ha at
@@ -38,6 +47,41 @@ pub const COVER: [i32; 5] = [0, 150, 100, 700, 900];
 /// [U]. Caterpillar peak per tile [U derivation, about 2 g dry/m² in broadleaf wood].
 pub const VOLE_K: [i64; 5] = [0, 1_900, 9_600, 2_900, 1_500];
 pub const INSECT_K: [i64; 5] = [0, 3_000, 2_000, 60_000, 120_000];
+
+/// **Earthworms (ruling R1 allows invertebrate fields; `rulings-sources.md` §1.6).** Stock (mg dry
+/// per tile): Knight, Elliott, Anderson & Scholefield 1992 (*Soil Biol. Biochem.* 24: 1511–1517,
+/// Devon permanent pasture) measured 71 g/m² on unfertilised and 100 g/m² on fertilised plots
+/// [V abstract; fresh mass assumed, U]; at about 16 % dry matter [U] that is 11–16 g dry/m², so a
+/// meadow tile holds about 900 g dry; rough grass 600 g, scrub and wood 300 g [U, R1's
+/// recommendation].
+pub const WORM_K: [i64; 5] = [0, 900_000, 600_000, 300_000, 300_000];
+/// Net regrowth toward `WORM_K`, per mille a day at low stock (logistic; R1's 5 ‰ [U]: earthworms
+/// are long-lived and slow to replace). They are paid for from dead plant matter (litter, then
+/// dung), at ten times the mass made [U: detritivore production about a tenth of what they eat].
+pub const WORM_R_PM: i64 = 5;
+/// The share of the stock (per mille) out on the surface a damp night, within reach of a fox: R1's
+/// 0.5 % [U]. Only on short swards (meadow, open ground), where foxes hunt them by ear
+/// (Macdonald 1980, *Z. Tierpsychol.* 52: 171–200 [S: foxes locate surfacing *Lumbricus
+/// terrestris* by sound, and surface availability follows rainfall]). Booked per tile per night as
+/// `Tile::worms_taken` (reset at midnight, so a night's reach is the same each side of midnight).
+pub const WORM_UP_PM: i64 = 5;
+/// The chance (per mille) that a night is damp and mild enough for worms to come up, by month
+/// [U, a stand-in for weather, which the valley doesn't have: worms surface when the ground has
+/// been wet in the last day and is above about 3 °C (R1 [U]); lowland England has rain on about
+/// 12–17 days a month (an almanac average [U]); frost shuts the winter months, summer drought the
+/// high summer, so spring and autumn are the worming seasons]. In the Bristol fox study
+/// (Soulsbury, Iossa, Baker & Harris 2008, *Proc. R. Soc. B* 275: 2411 [V]) earthworms made 12.5 %
+/// of cub diet by mass in the driest Julys and 34.4 % in the wettest, and tracked rain in the 72 h
+/// before death.
+pub const DAMP_NIGHT_PM: [u64; 12] = [200, 250, 400, 450, 400, 300, 250, 300, 450, 550, 500, 250];
+/// Worms are on the surface from the first hours after dark to before dawn [U]: hours 20–05.
+pub fn worm_hour(hour: u32) -> bool { !(6..20).contains(&hour) }
+/// Fruit crop varies from year to year (per mille of the peak, seeded per year) [U: 500–1500].
+/// It sets from 1 August to 30 September (days 213–273) and is lost at 20 ‰ a day (half in about
+/// 35 days: blackberries rot within weeks, haws and hips hang on into winter, and thrushes,
+/// which are not modelled, take much of it; this loss stands in for theirs) [U].
+pub const FRUIT_FROM_D: u32 = 213;
+pub const FRUIT_TO_D: u32 = 274;
 
 /// Growing-season factor by month (per mille), January first [U: a temperate lowland year].
 pub const SEASON: [i64; 12] = [0, 0, 100, 500, 1000, 1000, 900, 700, 400, 100, 0, 0];
@@ -55,6 +99,10 @@ pub struct Tile {
     /// Small-prey fields (mg, `Sub::Lean`).
     pub voles: i64,
     pub insects: i64,
+    /// Earthworms (mg, `Sub::Lean`; ruling R1, `WORM_K`), and what foragers have taken of tonight's
+    /// surface share since midnight (mg): a tile's reach a night is `WORM_UP_PM` of the stock.
+    pub worms: i64,
+    pub worms_taken: i64,
     /// Voles taken by predators on this tile since the last day (mg): set against the field's own
     /// deaths that day (`Valley::day`), since the measured vole mortality already includes predation.
     pub vole_taken: i64,
@@ -165,16 +213,18 @@ impl Valley {
                         let woodiness = n1 + (d as i64 * 400 / w as i64);
                         if woodiness > 640 { Habitat::Wood } else if woodiness > 560 { Habitat::Scrub } else { Habitat::Open }
                     };
-                let mut t = Tile { hab, z, veg: [0; NT], reserve: 0, voles: 0, insects: 0, vole_taken: 0, dung: Mass::ZERO, litter: Mass::ZERO };
+                let mut t = Tile { hab, z, veg: [0; NT], reserve: 0, voles: 0, insects: 0, worms: 0, worms_taken: 0, vole_taken: 0, dung: Mass::ZERO, litter: Mass::ZERO };
                 let hi = hab as usize;
                 // Start in early January: winter standing stock (a third of peak grass, half of
-                // browse and bark, no shoots, some mast left), reserve equal to peak.
-                for (k, frac) in [(0, 333), (1, 200), (2, 0), (3, 1000), (4, 300)] {
+                // browse and bark, no shoots, some mast and a twentieth of the fruit left), reserve equal
+                // to peak.
+                for (k, frac) in [(0, 333), (1, 200), (2, 0), (3, 1000), (4, 300), (5, 50)] {
                     t.veg[k] = PEAK_G_M2[hi][k] * TILE_M2 * MG * frac / 1000;
                 }
                 t.reserve = PEAK_G_M2[hi].iter().sum::<i64>() * TILE_M2 * MG;
                 t.voles = VOLE_K[hi] / 2;
                 t.insects = INSECT_K[hi] / 200;
+                t.worms = WORM_K[hi];
                 tiles.push(t);
             }
         }
@@ -200,7 +250,7 @@ impl Valley {
         let mut m = Mass::ZERO;
         for t in &self.tiles {
             m.0[Sub::Plant as usize] += t.veg.iter().sum::<i64>() + t.reserve;
-            m.0[Sub::Lean as usize] += t.voles + t.insects;
+            m.0[Sub::Lean as usize] += t.voles + t.insects + t.worms;
             m.add(t.dung); m.add(t.litter);
         }
         for c in &self.carcasses { m.add(c.body); }
@@ -213,6 +263,7 @@ impl Valley {
         let s = SEASON[month_of(doy)];
         // Mast years: a seeded factor per year (0..2000 per mille), the same over the valley.
         let mast = (hash(self.seed, year as u64, 0, 0x3a57) % 2001) as i64;
+        let crop = 500 + (hash(self.seed, year as u64, 0, 0xf217) % 1001) as i64;
         let autumn = (270..330).contains(&doy);
         let mut sun = 0i64; let mut heat = 0i64; let mut air = self.air;
         let (seed, day_n) = (self.seed, (year * YEAR_D + doy) as u64);
@@ -232,6 +283,9 @@ impl Valley {
                 let g = if k == Tissue::Seed as usize {
                     // Seed and mast set in September and October, in proportion to the year.
                     if (244..305).contains(&doy) { cap * mast / 1000 / 61 } else { 0 }
+                } else if k == Tissue::Fruit as usize {
+                    // Fruit sets in August and September, in proportion to the year's crop.
+                    if (FRUIT_FROM_D..FRUIT_TO_D).contains(&doy) { cap * crop / 1000 / (FRUIT_TO_D - FRUIT_FROM_D) as i64 } else { 0 }
                 } else {
                     // Logistic regrowth from what stands plus a share of the reserve, so a grazed-out
                     // tile still regrows (no rounding to zero at low biomass).
@@ -241,7 +295,7 @@ impl Valley {
                 let g = g.max(0).min(air);
                 t.veg[k] += g; air -= g; sun += g * Sub::Plant.energy();
                 // Senescence: leaves, grass and shoots fall in autumn; seed rots over winter.
-                let fall_pm = match (k, autumn) { (0, true) | (1, true) => 25, (2, true) => 15, (0, false) if s == 0 => 4, (4, _) => 6, _ => 0 };
+                let fall_pm = match (k, autumn) { (0, true) | (1, true) => 25, (2, true) => 15, (0, false) if s == 0 => 4, (4, _) => 6, (5, _) => 20, _ => 0 };
                 if fall_pm > 0 {
                     let f = t.veg[k] * fall_pm / 1000;
                     t.veg[k] -= f; t.litter.0[Sub::Plant as usize] += f;
@@ -289,6 +343,20 @@ impl Valley {
                 t.vole_taken = 0;
                 let d = (natural + starve).min(t.voles);
                 t.voles -= d; t.litter.0[Sub::Lean as usize] += d;
+            }
+            // **Earthworms (R1).** Logistic net regrowth toward the habitat's stock, paid for from
+            // dead plant matter at ten times the mass made, the rest respired; tonight's surface share
+            // starts afresh.
+            t.worms_taken = 0;
+            let wk = WORM_K[hi];
+            if wk > 0 && t.worms < wk {
+                let grow = dither(t.worms.max(wk / 100) as i128 * WORM_R_PM as i128 * (wk - t.worms) as i128, 1000 * wk as i128, ti, 0x3f0a);
+                let mut left = grow * 10;
+                let mut eaten = 0i64;
+                for bag in [&mut t.litter, &mut t.dung] { let e = left.min(bag.get(Sub::Plant)); bag.0[Sub::Plant as usize] -= e; left -= e; eaten += e; }
+                let made = eaten / 10;
+                t.worms += made; air += eaten - made;
+                heat += eaten * Sub::Plant.energy() - made * Sub::Lean.energy();
             }
             // **Caterpillars (R1).** Leaf-eating larvae tied to leaf-out: they grow 150 per mille a
             // day from day 110 to the peak near day 148 (Burgess et al. 2018 [V]: peak 27.6 days
@@ -341,6 +409,8 @@ impl Valley {
     /// The share (per mille) of patch food `fk` searched out on tile `ti` at `tick` (`Searched`).
     #[inline]
     pub fn searched_at(&self, ti: usize, fk: usize, tick: u32) -> i64 {
+        // (Only the five patch foods are searched out; fruit and worms are not tracked.)
+        if fk >= 5 { return 0; }
         self.searched.get(ti).map_or(0, |x| x.now(fk, tick))
     }
     /// A tick of searching tile `ti` for food `fk`: the share searched rises by `1/ticks` of what
@@ -361,6 +431,23 @@ impl Valley {
         let e = want.min(t.veg[k as usize]).max(0);
         t.veg[k as usize] -= e;
         e
+    }
+
+    /// Whether worms are up on a meadow or open tile at `hour` of day `day` (days since the run's
+    /// start): a damp night, by a seeded draw per night by month (`DAMP_NIGHT_PM`). The night that
+    /// begins on the evening of day `d` runs to the morning of `d + 1`.
+    pub fn worms_out(&self, day: u32, hour: u32) -> bool {
+        if !worm_hour(hour) { return false; }
+        let night = if hour < 6 { day.wrapping_sub(1) } else { day };
+        let m = month_of(night % YEAR_D);
+        hash(self.seed, night as u64, 0, 0xda3b) % 1000 < DAMP_NIGHT_PM[m]
+    }
+
+    /// Worms within a forager's reach on a tile tonight (if out): the surface share of its stock,
+    /// less what was taken since midnight; none off a short sward.
+    pub fn worms_up(t: &Tile) -> i64 {
+        if !matches!(t.hab, Habitat::Meadow | Habitat::Open) { return 0; }
+        (t.worms * WORM_UP_PM / 1000 - t.worms_taken).max(0)
     }
 
     pub fn add_carcass(&mut self, x: i32, y: i32, species: u8, died: u32, body: Mass) -> u32 {

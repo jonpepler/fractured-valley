@@ -68,7 +68,7 @@ fn main() {
             *intents.entry(st(&f.intent)).or_default() += 1;
             let got = f.gut.total() - g0;
             if let Intent::Forage { food, .. } = f.intent {
-                let key = match food { Food::Voles => "voles".to_string(), Food::Insects => "insects".into(), Food::Tissue(t) => format!("plant{t}"), Food::Carcass(_) => "carcass".into() };
+                let key = match food { Food::Voles => "voles".to_string(), Food::Insects => "insects".into(), Food::Worms => "worms".into(), Food::Tissue(t) => format!("plant{t}"), Food::Carcass(_) => "carcass".into() };
                 if got > 0 { *diet.entry(key.clone()).or_default() += got; }
                 *diet.entry(format!("ticks foraging {key}")).or_default() += 1;
                 if got <= 0 { *diet.entry(format!("ticks foraging {key} with nothing got")).or_default() += 1; }

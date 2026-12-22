@@ -22,7 +22,7 @@ use crate::body::{Food, Intent};
 use crate::sim::{Brain, Cause, Sim};
 use crate::species::{self, ALL, FOX_I, HARE_I, ROE_I, TIT_I};
 use crate::units::*;
-use crate::world::{Habitat, COVER, NT};
+use crate::world::{Habitat, Valley, COVER, NT};
 use fv_mind_lab::graph::{lt, tag, Builder};
 use fv_mind_lab::mind::{self as ml, Action, Body, Geometry, KindInfo, Mind, Responses, Roles, Seen, Sense, Temperament};
 use fv_mind_lab::rng::hash;
@@ -43,9 +43,24 @@ pub mod kind {
     pub const CARCASS: u8 = 9;
     pub const COVER: u8 = 10;
     pub const WATER: u8 = 11;
-    pub const COUNT: usize = 12;
-    pub const NAMES: [&str; COUNT] = ["roe deer", "hare", "fox", "tit", "grass", "browse", "seed", "vole runs", "insects", "carcass", "thicket", "stream"];
+    pub const FRUIT: u8 = 12;
+    pub const WORMS: u8 = 13;
+    pub const COUNT: usize = 14;
+    pub const NAMES: [&str; COUNT] = ["roe deer", "hare", "fox", "tit", "grass", "browse", "seed", "vole runs", "insects", "carcass", "thicket", "stream", "fruit", "worms"];
 }
+
+/// Food kinds, as a mind's food concepts and the patch cache index them (`fk`): 0 grass, 1 browse
+/// (browse, shoots and bark), 2 seed and mast, 3 voles, 4 insects, 5 carrion (carcasses, never a
+/// patch food), 6 fruit, 7 earthworms.
+pub const NFK: usize = 8;
+const CARRION_FK: usize = 5;
+/// The seen kind of food kind `fk`.
+pub fn kind_of_fk(fk: usize) -> u8 { match fk { 6 => kind::FRUIT, 7 => kind::WORMS, _ => kind::GRASS + fk as u8 } }
+/// Patch entity ids: `PATCH_BASE + patch × PATCH_STRIDE + slot`, the slot a food kind, or cover or
+/// water.
+pub const PATCH_STRIDE: u32 = 16;
+const COVER_SLOT: u32 = 14;
+const WATER_SLOT: u32 = 15;
 
 /// A patch is 4 × 4 tiles (32 m): the grain at which food is seen and remembered.
 pub const PATCH: i32 = 4;
@@ -84,10 +99,10 @@ pub const INNATE_FEAR: [[i32; 4]; 4] = [
 /// Giving-up density (mg of the species' preferred food per tile) at no fear [U: tuned to bite
 /// size: a patch is left when a tile holds less than this many bites].
 pub fn gud_mg(sp: &species::Species) -> i64 { sp.bite_mg * 40 }
-/// The giving-up density for food kind `fk` (GRASS..INSECTS as 0..4): plants are left at 40
-/// bites a tile; voles and insects are thin on every tile (a vole is about 7.5 g dry, a tile holds
+/// The giving-up density for food kind `fk` (`NFK`): plants and fruit are left at 40 bites a
+/// tile; voles, insects and worms are thin on every tile (a vole is about 7.5 g dry, a tile holds
 /// a tenth of one), so a forager works through tiles and leaves one below a quarter bite.
-pub fn gud_kind(sp: &species::Species, fk: usize) -> i64 { if fk >= 3 { sp.bite_mg / 4 } else { gud_mg(sp) } }
+pub fn gud_kind(sp: &species::Species, fk: usize) -> i64 { if matches!(fk, 3 | 4 | 7) { sp.bite_mg / 4 } else { gud_mg(sp) } }
 
 /// **Patch leaving by the marginal value theorem (Charnov 1976; Brown 1988), with
 /// `Switches::patch_foraging`.** What a food patch is worth to a forager is the rate it would eat
@@ -158,7 +173,7 @@ fn note_fed(w: &mut Wild, pi: u32, x: i64) {
 /// (`found_in_patch`), as seen when further off.
 fn patch_worth(sim: &Sim, p: &Patches, a: &crate::body::Animal, pi: usize, reach: bool) -> i64 {
     let diet = diet_of(a.species());
-    (0..5).filter(|&fk| diet[fk] != 0).map(|fk| { let (ti, mg) = p.best[pi][fk]; if mg <= 0 { 0 } else {
+    (0..NFK).filter(|&fk| fk != CARRION_FK && diet[fk] != 0).map(|fk| { let (ti, mg) = p.best[pi][fk]; if mg <= 0 { 0 } else {
         let d = if reach { found_in_patch(sim, p, a, pi, fk) } else { live_of(&sim.valley.tiles[ti as usize], fk) };
         worth_fr(a.sp, fk, d, diet[fk] as i64) } }).max().unwrap_or(0)
 }
@@ -190,16 +205,16 @@ fn worth_fr(sp: u8, fk: usize, d: i64, diet: i64) -> i64 { diet * species::intak
 pub struct Ids {
     pub hunger: u32, pub fatigue: u32, pub pain: u32, pub food: u32, pub danger: u32, pub rest: u32, pub anger: u32, pub loss: u32, pub comfort: u32,
     pub flee: u32, pub fight: u32, pub freeze: u32, pub hold: u32, pub kin: u32, pub hunter: u32, pub prey: u32, pub thing: u32, pub cover: u32,
-    /// Food-type concepts, by kind GRASS..CARCASS (u32::MAX where the species doesn't eat it).
-    pub foods: [u32; 6],
+    /// Food-type concepts, by food kind (`NFK`; u32::MAX where the species doesn't eat it).
+    pub foods: [u32; NFK],
 }
 
 pub struct WildSpecies { pub sp: u8, pub species: ml::Species, pub ids: Ids }
 
-/// Diet weight of each food kind (GRASS..CARCASS) for a species, per mille.
-fn diet_of(s: &species::Species) -> [u16; 6] {
+/// Diet weight of each food kind (`NFK`) for a species, per mille.
+fn diet_of(s: &species::Species) -> [u16; NFK] {
     let d = s.diet;
-    [d.grass, d.browse.max(d.shoot).max(d.bark), d.seed, d.voles, d.insects, d.carrion]
+    [d.grass, d.browse.max(d.shoot).max(d.bark), d.seed, d.voles, d.insects, d.carrion, d.fruit, d.worms]
 }
 
 /// The founding graph for wild species `sp` (built once).
@@ -253,17 +268,17 @@ fn build(spi: u8, bounded: bool) -> WildSpecies {
     let fight = b.node("fight", -100, tag::ANGER, None);
     let freeze = b.node("keep still", -200, 0, None);
     let hold = b.node("stand", 100, 0, None);
-    let names = ["grass", "browse", "seed and mast", "voles", "insects", "carrion"];
+    let names = ["grass", "browse", "seed and mast", "voles", "insects", "carrion", "fruit", "earthworms"];
     let diet = diet_of(s);
-    let mut foods = [u32::MAX; 6];
-    for k in 0..6 { if diet[k] > 0 { foods[k] = b.node(names[k], 300, tag::FOOD, None); } }
+    let mut foods = [u32::MAX; NFK];
+    for k in 0..NFK { if diet[k] > 0 { foods[k] = b.node(names[k], 300, tag::FOOD, None); } }
     let roles0 = Roles { hunger, fatigue, pain, food, danger, rest, anger, loss, comfort, resp: None, hunger2: u32::MAX, food2: u32::MAX };
     let t = Temperament::MEDIUM;
     for (u, v, ty, w) in fv_mind_lab::fox::found::temperament_links(&roles0, &t) {
         if ty == lt::ASSOC && u == danger { b.both(danger, anger, lt::ASSOC, w, 300); } else { b.link(u, v, ty, w); }
     }
     b.link(hunger, food, lt::WANTS, 800);
-    for k in 0..6 { if foods[k] != u32::MAX { b.link(foods[k], food, lt::KIND, 700); b.link(food, foods[k], lt::ASSOC, diet[k] as i32 * 8 / 10); } }
+    for k in 0..NFK { if foods[k] != u32::MAX { b.link(foods[k], food, lt::KIND, 700); b.link(food, foods[k], lt::ASSOC, diet[k] as i32 * 8 / 10); } }
     if s.diet.prey.iter().any(|&p| p > 0) { b.link(prey, food, lt::KIND, 600); b.link(food, prey, lt::ASSOC, 500); }
     b.link(fatigue, rest, lt::WANTS, 800);
     b.link(pain, danger, lt::WANTS, 700);
@@ -292,8 +307,8 @@ fn build(spi: u8, bounded: bool) -> WildSpecies {
             let is_hunter = INNATE_FEAR[spi as usize][other as usize] > 0;
             let concept = if other == spi { kin } else if is_hunter { hunter } else if is_prey { prey } else { thing };
             KindInfo { name, concept, landmark: false, edible: is_prey, shelter: false, creature: is_hunter || is_prey, tracked: other == spi }
-        } else if (kind::GRASS..=kind::CARCASS).contains(&k) {
-            let fk = (k - kind::GRASS) as usize;
+        } else if (kind::GRASS..=kind::CARCASS).contains(&k) || k == kind::FRUIT || k == kind::WORMS {
+            let fk = match k { kind::FRUIT => 6, kind::WORMS => 7, _ => (k - kind::GRASS) as usize };
             let c = foods[fk];
             KindInfo { name, concept: if c == u32::MAX { thing } else { c }, landmark: k != kind::CARCASS, edible: c != u32::MAX, shelter: false, creature: false, tracked: false }
         } else if k == kind::COVER {
@@ -335,8 +350,9 @@ fn near_weight(d: i32) -> i32 { (1000 - d * 1000 / 16).max(0) }
 pub struct Patches {
     pub pw: i32,
     pub ph: i32,
-    /// Per patch: [(best tile index, mg)] for GRASS, BROWSE, SEED, VOLES, INSECTS; cover per mille.
-    pub best: Vec<[(u32, i64); 5]>,
+    /// Per patch: [(best tile index, mg)] by food kind (`NFK`; carrion's slot unused; worms by
+    /// tonight's surface share whether or not they are up); cover per mille.
+    pub best: Vec<[(u32, i64); NFK]>,
     pub cover: Vec<i32>,
     pub water: Vec<bool>,
     /// Per patch: the nearest patch with cover ≥ 600 within `LANDMARK_CM` (habitat never changes,
@@ -352,7 +368,7 @@ impl Patches {
     fn new(sim: &Sim) -> Patches {
         let (pw, ph) = ((sim.valley.w + PATCH - 1) / PATCH, (sim.valley.h + PATCH - 1) / PATCH);
         let n = (pw * ph) as usize;
-        let mut p = Patches { pw, ph, best: vec![[(0, 0); 5]; n], cover: vec![0; n], water: vec![false; n], far_cover: vec![None; n], next: 0 };
+        let mut p = Patches { pw, ph, best: vec![[(0, 0); NFK]; n], cover: vec![0; n], water: vec![false; n], far_cover: vec![None; n], next: 0 };
         for i in 0..n { p.refresh(sim, i); }
         let r = LANDMARK_CM / (TILE_CM * PATCH);
         for i in 0..n {
@@ -371,14 +387,13 @@ impl Patches {
     }
     fn refresh(&mut self, sim: &Sim, i: usize) {
         let (px, py) = ((i as i32) % self.pw, (i as i32) / self.pw);
-        let mut best = [(0u32, 0i64); 5];
+        let mut best = [(0u32, 0i64); NFK];
         let (mut cov, mut n, mut water) = (0i32, 0i32, false);
         for ty in py * PATCH..((py + 1) * PATCH).min(sim.valley.h) {
             for tx in px * PATCH..((px + 1) * PATCH).min(sim.valley.w) {
                 let ti = sim.valley.idx(tx, ty);
                 let t = &sim.valley.tiles[ti];
-                let amounts = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects];
-                for k in 0..5 { if amounts[k] > best[k].1 { best[k] = (ti as u32, amounts[k]); } }
+                for k in 0..NFK { let m = live_of(t, k); if m > best[k].1 { best[k] = (ti as u32, m); } }
                 cov += COVER[t.hab as usize]; n += 1;
                 water |= t.hab == Habitat::Water;
             }
@@ -393,11 +408,17 @@ impl Patches {
     fn of_tile(&self, tx: i32, ty: i32) -> usize { ((ty / PATCH) * self.pw + tx / PATCH) as usize }
 }
 
-/// The live amount of patch food `fk` (GRASS..INSECTS as 0..4) on a tile.
+/// The live amount of patch food `fk` (`NFK`) on a tile; for worms, tonight's surface share
+/// whether or not they are up now (`live_now` gates it), so it only falls between midnights.
 #[inline]
 fn live_of(t: &crate::world::Tile, fk: usize) -> i64 {
-    match fk { 0 => t.veg[0], 1 => t.veg[1] + t.veg[2] + t.veg[3], 2 => t.veg[4], 3 => t.voles, _ => t.insects }
+    match fk { 0 => t.veg[0], 1 => t.veg[1] + t.veg[2] + t.veg[3], 2 => t.veg[4], 3 => t.voles, 4 => t.insects, 6 => t.veg[5], 7 => Valley::worms_up(t), _ => 0 }
 }
+/// What a forager finds of food `fk` on a tile now: worms only while they are out (`worms_out`).
+#[inline]
+fn live_now(t: &crate::world::Tile, fk: usize, worms_out: bool) -> i64 { if fk == 7 && !worms_out { 0 } else { live_of(t, fk) } }
+/// Whether worms are out now on a short sward.
+fn worms_out_now(sim: &Sim) -> bool { sim.valley.worms_out(sim.day(), (sim.tick - crate::sim::EPOCH) % DAY * 24 / DAY) }
 
 /// **Upper bounds for the full sense's patch scan (perf; a derived cache, never truth, never
 /// saved).** Per patch, per food, a bound on the live amount on the patch's cached best tile:
@@ -412,7 +433,7 @@ struct Bounds {
     /// The day (ticks since `EPOCH` / `DAY`) the bounds were built for; `u32::MAX` when unbuilt.
     day: u32,
     /// Per patch, per food: the bound on the best tile's live amount; −1 where the cache holds none.
-    ub: Vec<[i64; 5]>,
+    ub: Vec<[i64; NFK]>,
     /// Per patch, per species: the bound on the best diet-weighted amount; −1 for nothing it eats.
     wub: Vec<[i64; 4]>,
     /// Per species: the greatest `wub` over the valley.
@@ -421,22 +442,22 @@ struct Bounds {
     fr: bool,
 }
 
-/// Diet weights of the five patch foods (GRASS..INSECTS) by species.
-fn diets5() -> &'static [[i64; 5]; 4] {
-    static D: OnceLock<[[i64; 5]; 4]> = OnceLock::new();
-    D.get_or_init(|| [0usize, 1, 2, 3].map(|s| { let d = diet_of(&ALL[s]); [0, 1, 2, 3, 4].map(|k| d[k] as i64) }))
+/// Diet weights of the patch foods (`NFK`, carrion's slot 0) by species.
+fn diets_patch() -> &'static [[i64; NFK]; 4] {
+    static D: OnceLock<[[i64; NFK]; 4]> = OnceLock::new();
+    D.get_or_init(|| [0usize, 1, 2, 3].map(|s| { let d = diet_of(&ALL[s]); std::array::from_fn(|k| if k == CARRION_FK { 0 } else { d[k] as i64 }) }))
 }
 
 impl Bounds {
     fn set(&mut self, p: &Patches, sim: &Sim, i: usize, exact_cache: bool) {
-        let mut ub = [-1i64; 5];
+        let mut ub = [-1i64; NFK];
         for (fk, u) in ub.iter_mut().enumerate() {
             let (ti, mg) = p.best[i][fk];
             if mg > 0 { *u = if exact_cache { mg } else { live_of(&sim.valley.tiles[ti as usize], fk) }; }
         }
         let mut w = [-1i64; 4];
-        for (s, d) in diets5().iter().enumerate() {
-            for fk in 0..5 { if d[fk] != 0 && ub[fk] >= 0 { w[s] = w[s].max(if self.fr { worth_fr(s as u8, fk, ub[fk], d[fk]) } else { ub[fk] * d[fk] }); } }
+        for (s, d) in diets_patch().iter().enumerate() {
+            for fk in 0..NFK { if d[fk] != 0 && ub[fk] >= 0 { w[s] = w[s].max(if self.fr { worth_fr(s as u8, fk, ub[fk], d[fk]) } else { ub[fk] * d[fk] }); } }
             self.gmax[s] = self.gmax[s].max(w[s]);
         }
         self.ub[i] = ub; self.wub[i] = w;
@@ -445,7 +466,7 @@ impl Bounds {
         let n = p.best.len();
         self.day = day;
         self.fr = sim.sw.patch_foraging;
-        self.ub.clear(); self.ub.resize(n, [-1; 5]);
+        self.ub.clear(); self.ub.resize(n, [-1; NFK]);
         self.wub.clear(); self.wub.resize(n, [-1; 4]);
         self.gmax = [-1; 4];
         for i in 0..n { self.set(p, sim, i, false); }
@@ -683,10 +704,10 @@ impl MindBrain {
                 } else {
                     // As the full sense judges it: the patch's best tile (cached) and what is on it.
                     let p = self.patches.as_ref().unwrap();
-                    let (pi, fk) = (((e.id - PATCH_BASE) / 8) as usize, ((e.id - PATCH_BASE) % 8) as usize);
+                    let (pi, fk) = (((e.id - PATCH_BASE) / PATCH_STRIDE) as usize, ((e.id - PATCH_BASE) % PATCH_STRIDE) as usize);
                     let (ti, mg) = p.best[pi][fk];
                     let t = &sim.valley.tiles[ti as usize];
-                    let live = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk];
+                    let live = live_now(t, fk, fk != 7 || worms_out_now(sim));
                     // (With patch foraging: what it finds there, `world::Searched`.)
                     let live = if sim.sw.patch_foraging { found_in_patch(sim, p, a, pi, fk) } else { live };
                     // (With patch foraging: and still worth the remembered average, `quit_by_mvt`.)
@@ -722,9 +743,10 @@ impl MindBrain {
         // so the best four are found early. A patch whose bound (`Bounds`) can't beat the fourth
         // best is skipped unread, and the scan stops at the ring where the valley's greatest bound
         // can't: `floor(w / dv) < t` exactly when `w < t · dv`.)
-        let mut fks = [0usize; 5];
+        let mut fks = [0usize; NFK];
         let mut n_fk = 0;
-        for fk in 0..5 { if diet[fk] != 0 { fks[n_fk] = fk; n_fk += 1; } }
+        for fk in 0..NFK { if diet[fk] != 0 && fk != CARRION_FK { fks[n_fk] = fk; n_fk += 1; } }
+        let worms_out = diet[7] != 0 && worms_out_now(sim);
         let fks = &fks[..n_fk];
         let tiles = &sim.valley.tiles;
         let b = &self.bounds;
@@ -733,28 +755,25 @@ impl MindBrain {
         let fr = sim.sw.patch_foraging;
         let consider = |top: &mut [(i64, Seen); 4], n_top: &mut usize, px: i32, py: i32, dpx: i32| {
             let pi = (py * p.pw + px) as usize;
-            let here = dpx == 0;
             let w = b.wub[pi][spi];
             if w < 0 { return; }
-            if !here && *n_top == 4 && w < top[3].0.saturating_mul(1 + dpx as i64) { return; }
+            if *n_top == 4 && w < top[3].0.saturating_mul(1 + dpx as i64) { return; }
             let best = &p.best[pi];
             for &fk in fks {
                 let (ti, mg) = best[fk];
                 if mg <= 0 { continue; }
                 // Live amount on the best tile (the cache may be stale by up to a day).
-                let live = live_of(&tiles[ti as usize], fk);
-                // (With intake by density: worth by intake rate, and the foods underfoot best first,
-                // so the meal in reach is the best one, not the first food kind.)
-                let score = match (here, fr) {
-                    (true, false) => i64::MAX - fk as i64,
-                    (true, true) => i64::MAX / 2 + worth_fr(a.sp, fk, live, diet[fk] as i64),
-                    (false, false) => div_small(live * diet[fk] as i64, 1 + dpx),
-                    (false, true) => div_small(worth_fr(a.sp, fk, live, diet[fk] as i64), 1 + dpx),
-                };
-                let id = PATCH_BASE + (pi as u32) * 8 + fk as u32;
+                let live = live_now(&tiles[ti as usize], fk, worms_out);
+                let available = live > gud_kind(sp, fk) * fear / 1000;
+                // A patch below the giving-up density is worth little: ranked after any worth eating
+                // (else thin fruit, weighted by its bulk, filled a fox's view and hid the voles).
+                // (With intake by density: worth by intake rate.)
+                let score = if fr { div_small(worth_fr(a.sp, fk, live, diet[fk] as i64), 1 + dpx) } else { div_small(live * diet[fk] as i64, 1 + dpx) };
+                let score = score / if available { 1 } else { 16 };
+                let id = PATCH_BASE + (pi as u32) * PATCH_STRIDE + fk as u32;
                 // Best first: score down, then id up.
                 if *n_top == 4 && !(score > top[3].0 || (score == top[3].0 && id < top[3].1.id)) { continue; }
-                let c = (score, Seen { id, kind: kind::GRASS + fk as u8, x: px, y: py, approaching: false, available: live > gud_kind(sp, fk) * fear / 1000 });
+                let c = (score, Seen { id, kind: kind_of_fk(fk), x: px, y: py, approaching: false, available });
                 let better = |a: &(i64, Seen), b: &(i64, Seen)| a.0 > b.0 || (a.0 == b.0 && a.1.id < b.1.id);
                 let mut j = (*n_top).min(3);
                 while j > 0 && better(&c, &top[j - 1]) { top[j] = top[j - 1]; j -= 1; }
@@ -763,10 +782,26 @@ impl MindBrain {
             }
         };
         let dark = dark_for(sim, a);
-        if !dark { consider(&mut top, &mut n_top, pcx, pcy, 0); }
+        // The patch underfoot: each food it has (cached), always, before the best four elsewhere
+        // (as one top-four list, a fox seeing voles, insects, fruit and worms underfoot saw nothing
+        // else, and stayed on a bare patch). With patch foraging, the foods underfoot best first
+        // by worth, so the meal in reach is the best one.
         let hi = (pcy * p.pw + pcx) as usize;
+        let mut here = [(0i64, Seen { id: u32::MAX, kind: 0, x: 0, y: 0, approaching: false, available: false }); NFK];
+        let mut n_here = 0usize;
+        for &fk in fks {
+            if dark { break; }
+            let (ti, mg) = p.best[hi][fk];
+            if mg <= 0 { continue; }
+            let live = live_now(&tiles[ti as usize], fk, worms_out);
+            let worth = if fr { worth_fr(a.sp, fk, live, diet[fk] as i64) } else { 0 };
+            here[n_here] = (worth, Seen { id: PATCH_BASE + (hi as u32) * PATCH_STRIDE + fk as u32, kind: kind_of_fk(fk), x: pcx, y: pcy, approaching: false, available: live > gud_kind(sp, fk) * fear / 1000 });
+            n_here += 1;
+        }
+        // (Stable: by food kind when not by worth.)
+        here[..n_here].sort_by(|x, y| y.0.cmp(&x.0));
         if p.water[hi] {
-            seen.push(Seen { id: PATCH_BASE + (hi as u32) * 8 + 7, kind: kind::WATER, x: pcx, y: pcy, approaching: false, available: false });
+            seen.push(Seen { id: PATCH_BASE + (hi as u32) * PATCH_STRIDE + WATER_SLOT, kind: kind::WATER, x: pcx, y: pcy, approaching: false, available: false });
         }
         for d in 1..=if dark { 0 } else { r } {
             if n_top == 4 && gmax < top[3].0.saturating_mul(1 + d as i64) { break; }
@@ -778,7 +813,12 @@ impl MindBrain {
             if x0 >= 0 { for py in cy0..=cy1 { consider(&mut top, &mut n_top, x0, py, d); } }
             if x1 < p.pw { for py in cy0..=cy1 { consider(&mut top, &mut n_top, x1, py, d); } }
         }
-        if fr { quit_by_mvt(sim, p, a, quit_bar(self.minds[k].rate_avg, s.body.hunger), &mut top[..n_top], pcx, pcy); }
+        if fr {
+            let bar = quit_bar(self.minds[k].rate_avg, s.body.hunger);
+            quit_by_mvt(sim, p, a, bar, &mut here[..n_here], pcx, pcy);
+            quit_by_mvt(sim, p, a, bar, &mut top[..n_top], pcx, pcy);
+        }
+        for (_, e) in &here[..n_here] { seen.push(*e); }
         for (_, s) in &top[..n_top] { seen.push(*s); }
         // Cover: the nearest patch with cover ≥ 600 in sight (by distance, then patch index); with
         // none within `r`, the nearest within `LANDMARK_CM`, a wood or thicket standing out far
@@ -791,7 +831,7 @@ impl MindBrain {
                     let pi = (py * p.pw + px) as usize;
                     let dpx = (px - pcx).abs().max((py - pcy).abs());
                     if p.cover[pi] >= 600 && cover_best.as_ref().is_none_or(|(d, _)| dpx < *d) {
-                        cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * 8 + 6, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
+                        cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * PATCH_STRIDE + COVER_SLOT, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
                     }
                 }
             }
@@ -799,7 +839,7 @@ impl MindBrain {
         if cover_best.is_none() {
             if let Some(ci) = p.far_cover[hi] {
                 let (px, py) = (ci as i32 % p.pw, ci as i32 / p.pw);
-                cover_best = Some((0, Seen { id: PATCH_BASE + ci * 8 + 6, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
+                cover_best = Some((0, Seen { id: PATCH_BASE + ci * PATCH_STRIDE + COVER_SLOT, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
             }
         }
         if let Some((_, s)) = cover_best { seen.push(s); }
@@ -830,11 +870,11 @@ fn quit_by_mvt(sim: &Sim, p: &Patches, a: &crate::body::Animal, bar: i64, top: &
     let walk = sp.walk_cm.max(1) as i64;
     for (_, e) in top.iter_mut() {
         if !e.available { continue; }
-        let fk = (e.kind - kind::GRASS) as usize;
+        let fk = ((e.id - PATCH_BASE) % PATCH_STRIDE) as usize;
         let d = (e.x - pcx).abs().max((e.y - pcy).abs());
         // (In reach, what it finds there, `found_in_patch`; further off, what it sees standing on
         // the patch's cached best tile, read live.)
-        let pi = ((e.id - PATCH_BASE) / 8) as usize;
+        let pi = ((e.id - PATCH_BASE) / PATCH_STRIDE) as usize;
         let live = if d <= 1 { found_in_patch(sim, p, a, pi, fk) } else { live_of(&sim.valley.tiles[p.best[pi][fk].0 as usize], fk) };
         // (In reach, the patch underfoot or next to it: no walk.)
         let walk_t = if d <= 1 { 0 } else { (d as i64 - 1) * p_cm / walk };
@@ -869,7 +909,8 @@ fn found_in_patch(sim: &Sim, p: &Patches, a: &crate::body::Animal, pi: usize, fk
 fn felt_rate(sim: &Sim, a: &crate::body::Animal, hungry: bool) -> Option<i64> {
     let t = sim.valley.tile_at(a.x, a.y);
     let (fk, d) = match a.intent {
-        Intent::Forage { food: Food::Tissue(k), .. } => ([0usize, 1, 1, 1, 2][k as usize], t.veg[k as usize]),
+        Intent::Forage { food: Food::Tissue(k), .. } => ([0usize, 1, 1, 1, 2, 6][k as usize], t.veg[k as usize]),
+        Intent::Forage { food: Food::Worms, .. } => (7, if worms_out_now(sim) { Valley::worms_up(t) } else { 0 }),
         Intent::Forage { food: Food::Voles, .. } => (3, t.voles),
         Intent::Forage { food: Food::Insects, .. } => (4, t.insects),
         Intent::Walk { .. } if hungry => return Some(0),
@@ -1149,8 +1190,8 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                 };
             }
             if entity >= PATCH_BASE {
-                let pi = ((entity - PATCH_BASE) / 8) as i32;
-                let fk = ((entity - PATCH_BASE) % 8) as usize;
+                let pi = ((entity - PATCH_BASE) / PATCH_STRIDE) as i32;
+                let fk = ((entity - PATCH_BASE) % PATCH_STRIDE) as usize;
                 let pw = (sim.valley.w + PATCH - 1) / PATCH;
                 let (px, py) = (pi % pw, pi / pw);
                 let d = a.species().diet;
@@ -1168,6 +1209,8 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                             }
                             2 => (t.veg[4], Food::Tissue(4)),
                             3 => (t.voles, Food::Voles),
+                            6 => (t.veg[5], Food::Tissue(5)),
+                            7 => (Valley::worms_up(t), Food::Worms),
                             _ => (t.insects, Food::Insects),
                         };
                         // (With patch foraging: by what it can find there, `world::Searched`.)
@@ -1187,7 +1230,7 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                     if tx / PATCH == px && ty / PATCH == py {
                         let food = best.3;
                         let found = |x: i32, y: i32| { let (tx, ty) = sim.valley.tile_of(x, y); let ti = sim.valley.idx(tx, ty); let t = &sim.valley.tiles[ti];
-                            let d = match food { Food::Tissue(k) => t.veg[k as usize], Food::Voles => t.voles, Food::Insects => t.insects, Food::Carcass(_) => 0 };
+                            let d = match food { Food::Tissue(k) => t.veg[k as usize], Food::Voles => t.voles, Food::Insects => t.insects, Food::Worms => Valley::worms_up(t), Food::Carcass(_) => 0 };
                             species::findable(d, sim.valley.searched_at(ti, fk, sim.tick)) };
                         let (here_amt, best_amt) = (found(a.x, a.y), found(best.1, best.2));
                         if species::intake_pm(a.sp, fk, here_amt) * 1000 >= species::intake_pm(a.sp, fk, best_amt) * TILE_STAY_PM {

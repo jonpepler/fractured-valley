@@ -51,6 +51,13 @@ pub struct Switches {
     pub patch_foraging: bool,
 }
 
+/// What was eaten and carried (mg dry, by eater's species): a measure for diagnosis, never hashed or
+/// saved (it starts at zero on loading). Foods: 0 plants other than fruit, 1 fruit, 2 voles,
+/// 3 insects, 4 worms, 5–8 carcasses of roe, hare, fox, tit. Carried: 0 to own or the den's
+/// young, 1 to a vixen (the dog fox).
+#[derive(Clone, Debug, Default)]
+pub struct Diag { pub eaten: [[i64; 9]; 4], pub carried: [[i64; 2]; 4] }
+
 pub struct Sim {
     pub seed: u64,
     pub tick: u32,
@@ -59,6 +66,7 @@ pub struct Sim {
     pub next_id: u32,
     pub stats: Stats,
     pub sw: Switches,
+    pub diag: Diag,
 }
 
 /// Den-raising species (`species::dens`): for this many days a mother suckles her young from up
@@ -66,6 +74,11 @@ pub struct Sim {
 /// the weaning age she brings them food (`provision_target`).
 pub const DEN_D: u32 = 28;
 pub const DEN_CM: i64 = 20_000;
+
+/// The most earthworm a forager takes in a tick (mg dry): about one worm a minute, each about
+/// 0.65 g dry (an adult *Lumbricus terrestris* is 3–5 g fresh at about 16 % dry matter) [U: foxes
+/// stand, listen and snap up worms one by one (Macdonald 1980 [S]); no capture rate read].
+pub const WORM_MG_TICK: i64 = 160;
 
 /// Species that sleep lightly enough to bolt as from rest: roe, hare.
 pub const LIGHT_SLEEPER: [bool; 4] = [true, true, false, false];
@@ -112,7 +125,7 @@ pub fn edge_arrivals_milli(e: &Edge, w: i32, h: i32) -> i64 {
 impl Sim {
     pub fn new(seed: u64, w: i32, h: i32) -> Sim {
         let valley = Valley::new(seed, w, h);
-        let mut s = Sim { seed, tick: EPOCH, valley, animals: vec![], next_id: 0, stats: Stats::default(), sw: Switches::default() };
+        let mut s = Sim { seed, tick: EPOCH, valley, animals: vec![], next_id: 0, stats: Stats::default(), sw: Switches::default(), diag: Diag::default() };
         s.close_books();
         s
     }
@@ -147,7 +160,7 @@ impl Sim {
     pub fn first_impossible(&self) -> Option<String> {
         if self.valley.air < 0 { return Some("air".into()); }
         for (i, t) in self.valley.tiles.iter().enumerate() {
-            if t.veg.iter().any(|&v| v < 0) || t.reserve < 0 || t.voles < 0 || t.insects < 0 || t.dung.any_negative() || t.litter.any_negative() {
+            if t.veg.iter().any(|&v| v < 0) || t.reserve < 0 || t.voles < 0 || t.insects < 0 || t.worms < 0 || t.worms_taken < 0 || t.dung.any_negative() || t.litter.any_negative() {
                 return Some(format!("tile {i}"));
             }
         }
@@ -285,7 +298,9 @@ impl Sim {
         // searching the tile leaves less to find.)
         let bite = if !self.sw.patch_foraging { bite } else {
             let t = self.valley.tile_at(x, y);
-            let (fk, d) = match food { Food::Tissue(k) => ([0, 1, 1, 1, 2][k as usize], t.veg[k as usize]), Food::Voles => (3, t.voles), Food::Insects => (4, t.insects), Food::Carcass(_) => (9, 0) };
+            // (Fruit and worms have no search depletion or functional response: they are taken as
+            // found, worms one at a time, `WORM_MG_TICK`.)
+            let (fk, d) = match food { Food::Tissue(5) | Food::Worms | Food::Carcass(_) => (9, 0), Food::Tissue(k) => ([0, 1, 1, 1, 2][k as usize], t.veg[k as usize]), Food::Voles => (3, t.voles), Food::Insects => (4, t.insects) };
             if fk == 9 { bite } else {
                 let (tx, ty) = self.valley.tile_of(x, y);
                 let ti = self.valley.idx(tx, ty);
@@ -295,13 +310,26 @@ impl Sim {
                 (bite * crate::species::intake_pm(sp_i, fk, d) / 1000).max(1)
             }
         };
+        let mut cls = match food { Food::Tissue(5) => 1, Food::Tissue(_) => 0, Food::Voles => 2, Food::Insects => 3, Food::Worms => 4, Food::Carcass(_) => 5 };
         let got = match food {
             Food::Tissue(k) => Mass::of(Sub::Plant, self.valley.take_tissue(x, y, TISSUES[k as usize], bite)),
             Food::Voles => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.voles); t.voles -= e; t.vole_taken += e; Mass::of(Sub::Lean, e) }
             Food::Insects => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.insects); t.insects -= e; Mass::of(Sub::Lean, e) }
+            Food::Worms => {
+                // Only on a night they are up, one at a time (`WORM_MG_TICK`), from tonight's surface
+                // share of the tile.
+                let hour = (self.tick - EPOCH) % DAY * 24 / DAY;
+                if !self.valley.worms_out(self.day(), hour) { Mass::ZERO } else {
+                    let t = self.valley.tile_at_mut(x, y);
+                    let e = bite.min(WORM_MG_TICK).min(Valley::worms_up(t));
+                    t.worms -= e; t.worms_taken += e;
+                    Mass::of(Sub::Lean, e)
+                }
+            }
             Food::Carcass(cid) => {
                 let mut got = Mass::ZERO;
                 if let Some(c) = self.valley.carcasses.iter_mut().find(|c| c.id == cid) {
+                    cls = 5 + c.species as usize;
                     if dist(c.x, c.y, x, y) <= 200 {
                         let mut left = bite;
                         for sub in [Sub::Fat, Sub::Lean] {
@@ -314,8 +342,14 @@ impl Sim {
         };
         // A bird with nestlings carries what it catches to the hungriest of them (labelled: the
         // nest is wherever the young are, and a carry within `PROVISION_CM` is taken as made).
+        let sp = self.animals[i].sp as usize;
+        self.diag.eaten[sp][cls] += got.total();
         match self.provision_target(i) {
-            Some(j) => self.animals[j].gut.add(got),
+            Some(j) => {
+                let b = &self.animals[j];
+                self.diag.carried[sp][if b.age_d(self.tick) < b.species().wean_d * 2 { 0 } else { 1 }] += got.total();
+                self.animals[j].gut.add(got)
+            }
             None => self.animals[i].gut.add(got),
         }
     }
@@ -378,18 +412,34 @@ impl Sim {
     /// A parent bird feeding young: the unweaned young of animal `i` within `PROVISION_CM` in the
     /// worst condition (then the emptiest gut, then id), while the parent itself is in fair condition [U: great tit
     /// parents make several hundred feeding visits a day, mostly caterpillars].
+    ///
+    /// **The dog fox (a stand-in for the pair bond).** A mature male of a den-raising species
+    /// provisions too: the vixen while she is suckling cubs in their den days, and from then the
+    /// cubs, any of his kind's within `PROVISION_CM` (there is no sire to track: the male whose
+    /// range holds the den stands in for the father, and a second male for a helper) [S: dog foxes
+    /// bring food to the vixen at the earth and later to the cubs; Macdonald 1979, *Nature* 282:
+    /// 69–71, saw two males of one group both bring food to the dominant pair's cubs; U: how much].
     fn provision_target(&self, i: usize) -> Option<usize> {
         const PROVISION_CM: i64 = 20_000;
         let a = &self.animals[i];
         let den = crate::species::dens(a.species());
         // A den-raiser carries food home only while in good condition [U: 500‰]: a bird while fair.
         if !(a.species().plan == crate::species::Plan::Bird || den) || a.condition() < if den { 500 } else { 250 } { return None; }
+        let sire = den && !a.female && a.mature(self.tick);
         // A den-raiser brings solids from the end of the den days to twice the weaning age.
         let (from_d, to_d) = if den { (DEN_D, a.species().wean_d * 2) } else { (0, a.species().wean_d) };
         let mut best: Option<(i64, u32, usize)> = None;
         for (j, b) in self.animals.iter().enumerate() {
-            if b.mother != Some(a.id) || b.age_d(self.tick) < from_d || b.age_d(self.tick) >= to_d { continue; }
-            if dist(a.x, a.y, b.x, b.y) > PROVISION_CM { continue; }
+            // The dog fox: a vixen with cubs in their den days (she has a young under `DEN_D` days).
+            let j = if sire && b.sp == a.sp && b.mother.is_some() && b.age_d(self.tick) < DEN_D {
+                match b.mother.and_then(|m| self.index_of(m)) { Some(m) => m, None => continue }
+            } else {
+                let theirs = if sire { b.sp == a.sp && b.mother.is_some() } else { b.mother == Some(a.id) };
+                if !theirs || b.age_d(self.tick) < from_d || b.age_d(self.tick) >= to_d { continue; }
+                j
+            };
+            let b = &self.animals[j];
+            if j == i || dist(a.x, a.y, b.x, b.y) > PROVISION_CM { continue; }
             let cap = (b.species().gut_mg * b.lean / b.species().lean_mg.max(1)).max(1);
             let fill = b.gut.total() * 1000 / cap;
             if fill >= 900 { continue; }
@@ -643,9 +693,9 @@ impl Sim {
 /// Which plant tissue a species most wants on this tile now (for drivers and the mind's guess).
 pub fn best_tissue(s: &Species, v: &Valley, x: i32, y: i32) -> Option<Tissue> {
     let t = v.tile_at(x, y);
-    let w = [s.diet.grass, s.diet.browse, s.diet.shoot, s.diet.bark, s.diet.seed];
+    let w = [s.diet.grass, s.diet.browse, s.diet.shoot, s.diet.bark, s.diet.seed, s.diet.fruit];
     let mut best = None; let mut bv = 0i64;
-    for k in 0..5 { let v = t.veg[k] * w[k] as i64; if v > bv { bv = v; best = Some(TISSUES[k]); } }
+    for k in 0..crate::world::NT { let v = t.veg[k] * w[k] as i64; if v > bv { bv = v; best = Some(TISSUES[k]); } }
     best
 }
 

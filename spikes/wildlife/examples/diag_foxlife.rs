@@ -93,7 +93,7 @@ fn main() {
             t.cond += f.condition(); t.n += 1;
             if let Intent::Forage { food, .. } = f.intent {
                 let key: &'static str = match food {
-                    Food::Voles => "voles", Food::Insects => "insects", Food::Tissue(_) => "plant",
+                    Food::Voles => "voles", Food::Insects => "insects", Food::Worms => "worms", Food::Tissue(5) => "fruit", Food::Tissue(_) => "plant",
                     Food::Carcass(cid) => match origin.get(&cid).map(|s| s.as_str()) {
                         Some(o) if o.starts_with("kill brown") => "kill hare", Some(o) if o.starts_with("kill great") => "kill tit", Some(o) if o.starts_with("kill roe") => "kill roe",
                         Some(o) if o.starts_with("kill") => "kill other", Some(o) if o.contains("fox") => "fox carrion", Some(_) => "carrion", None => "carcass?" },

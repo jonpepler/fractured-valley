@@ -786,7 +786,7 @@ mod minds {
         0.22 + 0.78 * up
     }
 
-    const TISSUE: [&str; 5] = ["grass", "browse", "shoots", "bark", "seed and mast"];
+    const TISSUE: [&str; 6] = ["grass", "browse", "shoots", "bark", "seed and mast", "fruit"];
 
     fn who(sim: &Sim, id: u32) -> String {
         match sim.index_of(id) {
@@ -809,7 +809,7 @@ mod minds {
             Intent::Alert => "Alert".into(),
             Intent::Walk { x, y } => format!("Walk (to a point {:.0} m away)", m(x, y)),
             Intent::Forage { x, y, food } => {
-                let f = match food { Food::Tissue(k) => TISSUE.get(k as usize).copied().unwrap_or("plants").to_string(), Food::Voles => "voles".into(), Food::Insects => "insects".into(), Food::Carcass(c) => format!("carcass {c}") };
+                let f = match food { Food::Tissue(k) => TISSUE.get(k as usize).copied().unwrap_or("plants").to_string(), Food::Voles => "voles".into(), Food::Insects => "insects".into(), Food::Worms => "worms".into(), Food::Carcass(c) => format!("carcass {c}") };
                 let d = m(x, y);
                 if d < 1.0 { format!("Forage {f} (here)") } else { format!("Forage {f} (going to a patch {d:.0} m away)") }
             }

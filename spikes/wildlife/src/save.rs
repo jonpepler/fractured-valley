@@ -22,7 +22,8 @@
 //!
 //! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; bit 1: patch foraging; other bits refused).
 //! - `VALY`: valley seed `u64`, w `i32`, h `i32`; then `w × h` tiles in row order, each: habitat
-//!   `u8`, z `i32`, veg `5 × i64`, reserve, voles, insects, voles taken today (version 3) `i64`, dung `4 × i64`, litter
+//!   `u8`, z `i32`, veg `6 × i64` (fruit, version 5), reserve, voles, insects, worms, worms
+//!   taken tonight (both version 5), voles taken today (version 3) `i64`, dung `4 × i64`, litter
 //!   `4 × i64` (a `Mass` is its four substances in `Sub` order); carcass count `u32` and each
 //!   carcass: id `u32`, x, y `i32`, species `u8`, died `u32`, body `4 × i64`; next carcass id
 //!   `u32`; air `i64`; books: sun in, heat out `i64`, edge in, edge out `4 × i64` each, mass0,
@@ -37,7 +38,7 @@
 //!
 //! An intent is a tag `u8` and its fields: 0 rest; 1 sleep; 2 walk x, y `i32`; 3 forage x, y `i32`
 //! and food; 4 flee from x, y `i32`; 5 chase target `u32`; 6 alert. A food is a tag `u8` and a
-//! `u32`: 0 tissue (index), 1 voles (0), 2 insects (0), 3 carcass (id).
+//! `u32`: 0 tissue (index), 1 voles (0), 2 insects (0), 3 carcass (id), 4 worms (0, version 5).
 //!
 //! ## Adding sections (minds, M1)
 //!
@@ -55,7 +56,7 @@ use crate::units::{Mass, SUBS};
 use crate::world::{Books, Carcass, Habitat, Searched, Tile, Valley, HABITATS, NT};
 
 pub const MAGIC: &[u8; 8] = b"FVWILDK1";
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// A section beyond the world's own: a four-byte tag and its payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,7 +165,7 @@ pub fn load_with(bytes: &[u8]) -> Result<(Sim, Vec<Section>), String> {
     let stats = read_stats(&mut s)?;
     s.end("STAT")?;
 
-    let sim = Sim { seed, tick, valley, animals, next_id, stats, sw };
+    let sim = Sim { seed, tick, valley, animals, next_id, stats, sw, diag: Default::default() };
     if sim.state_hash() != hash { return Err("state hash mismatch after loading".into()); }
     Ok((sim, extra))
 }
@@ -199,10 +200,10 @@ fn valley_part(w: &mut Vec<u8>, v: &Valley) {
     let Valley { seed, w: vw, h, tiles, carcasses, next_carcass, air, books, searched } = v;
     put_u64(w, *seed); put_i32(w, *vw); put_i32(w, *h);
     for t in tiles {
-        let Tile { hab, z, veg, reserve, voles, insects, vole_taken, dung, litter } = t;
+        let Tile { hab, z, veg, reserve, voles, insects, worms, worms_taken, vole_taken, dung, litter } = t;
         put_u8(w, *hab as u8); put_i32(w, *z);
         for k in veg { put_i64(w, *k); }
-        put_i64(w, *reserve); put_i64(w, *voles); put_i64(w, *insects); put_i64(w, *vole_taken);
+        put_i64(w, *reserve); put_i64(w, *voles); put_i64(w, *insects); put_i64(w, *worms); put_i64(w, *worms_taken); put_i64(w, *vole_taken);
         put_mass(w, dung); put_mass(w, litter);
     }
     put_u32(w, carcasses.len() as u32);
@@ -219,7 +220,7 @@ fn valley_part(w: &mut Vec<u8>, v: &Valley) {
 }
 
 fn food(w: &mut Vec<u8>, f: Food) {
-    let (t, v) = match f { Food::Tissue(k) => (0, k as u32), Food::Voles => (1, 0), Food::Insects => (2, 0), Food::Carcass(id) => (3, id) };
+    let (t, v) = match f { Food::Tissue(k) => (0, k as u32), Food::Voles => (1, 0), Food::Insects => (2, 0), Food::Carcass(id) => (3, id), Food::Worms => (4, 0) };
     put_u8(w, t); put_u32(w, v);
 }
 
@@ -277,7 +278,7 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
     let seed = r.u64()?;
     let (w, h) = (r.i32()?, r.i32()?);
     if w <= 0 || h <= 0 { return Err("bad valley size".into()); }
-    const TILE_BYTES: usize = 1 + 4 + 8 * NT + 8 * 4 + 8 * SUBS * 2;
+    const TILE_BYTES: usize = 1 + 4 + 8 * NT + 8 * 6 + 8 * SUBS * 2;
     let n = (w as u64) * (h as u64);
     if n > (r.left() / TILE_BYTES) as u64 { return Err("tiles run past the section".into()); }
     let mut tiles = Vec::with_capacity(n as usize);
@@ -286,9 +287,9 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
         let z = r.i32()?;
         let mut veg = [0i64; NT];
         for k in veg.iter_mut() { *k = r.i64()?; }
-        let (reserve, voles, insects, vole_taken) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?);
+        let (reserve, voles, insects, worms, worms_taken, vole_taken) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?);
         let (dung, litter) = (r.mass()?, r.mass()?);
-        tiles.push(Tile { hab, z, veg, reserve, voles, insects, vole_taken, dung, litter });
+        tiles.push(Tile { hab, z, veg, reserve, voles, insects, worms, worms_taken, vole_taken, dung, litter });
     }
     let nc = r.u32()?;
     if nc as usize > r.left() / 49 { return Err("carcasses run past the section".into()); }
@@ -321,6 +322,7 @@ fn read_food(r: &mut Reader) -> Result<Food, String> {
         1 if v == 0 => Food::Voles,
         2 if v == 0 => Food::Insects,
         3 => Food::Carcass(v),
+        4 if v == 0 => Food::Worms,
         _ => return Err(format!("bad food {t}/{v}")),
     })
 }
@@ -367,10 +369,10 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 // code (`fv_mind_lab::long::ck`, zig-zag varints, the same `Ck` description that saves and loads
 // the mind lab's village minds). The payload, in order:
 //
-// - format `1`;
+// - format `BRAIN_FORMAT` (4: eight food kinds in the patch cache);
 // - the patch cache (`Patches`: a derived cache, but a stale one, refreshed a slice per tick, so
 //   what it holds now changes what minds see): present `0/1`, then pw, ph, per patch the best tile
-//   and amount of each of 5 foods, cover, water, far cover, and the round-robin cursor `next`;
+//   and amount of each of 8 food kinds (format 4; 5 before), cover, water, far cover, and the round-robin cursor `next`;
 // - the measures thinks, idles, nights, and the obituaries (id, cause, last reason);
 // - the minds, in id order, each: id, species, temperament (reactivity, aggression), `who`; the
 //   `Mind` read into place (`Ck for Mind`: overlay, fast weights, state, places, expectations,
@@ -393,7 +395,7 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 3;
+pub const BRAIN_FORMAT: i64 = 4;
 
 const CAUSES: [Cause; 4] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left];
 

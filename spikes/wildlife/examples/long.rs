@@ -105,6 +105,8 @@ fn main() -> std::io::Result<()> {
         None => { eprintln!("fresh start: seed {seed}, {size}×{size} tiles"); founders(seed, size) }
     };
     let end = (years * YEAR_D as f64).round() as u32;
+    let mut eaten0 = s.diag.eaten[FOX_I as usize];
+    let mut carried0 = s.diag.carried[FOX_I as usize];
     while s.day() < end {
         let t = Instant::now();
         let to = (s.day() / MONTH_D + 1) * MONTH_D;
@@ -118,6 +120,22 @@ fn main() -> std::io::Result<()> {
         status(&dir, &s, &b, seed, size, years, wall, before + wall, s.day() >= end)?;
         let counts: Vec<String> = (0..4u8).map(|sp| format!("{} {}", &ALL[sp as usize].name, s.count(sp))).collect();
         eprintln!("day {:5}: {} | minds {} | {:.1}s stepping, checkpoint {} kB in {:.2}s", s.day(), counts.join(", "), b.minds.len(), step_s, bytes.len() / 1000, t.elapsed().as_secs_f64());
+        // Foxes this month (a measure; the diet counters start at zero on a resume): adults and
+        // young, what foxes ate by food (g dry), what they carried to young and to a vixen, the
+        // fields, and the year's cubs still alive.
+        let fx = FOX_I as usize;
+        let e = s.diag.eaten[fx]; let c = s.diag.carried[fx];
+        let d: Vec<i64> = (0..9).map(|k| (e[k] - eaten0[k]) / 1000).collect();
+        let foxes: Vec<_> = s.animals.iter().filter(|a| a.sp == FOX_I).collect();
+        let adults = foxes.iter().filter(|a| a.mature(s.tick)).count();
+        let year_start = fv_wildlife::sim::EPOCH + s.year() * YEAR;
+        let cubs = foxes.iter().filter(|a| a.mother.is_some() && a.born >= year_start).count();
+        let kg = |f: &dyn Fn(&fv_wildlife::world::Tile) -> i64| s.valley.tiles.iter().map(f).sum::<i64>() / 1_000_000;
+        eprintln!("  fox: adults {adults} young {} cubs-this-year alive {cubs} | ate g: plant {} fruit {} voles {} insects {} worms {} carc roe {} hare {} fox {} tit {} | carried to young {} to vixen {} | births {} deaths hunger {} age {} killed {} left {} arrived {} | kg voles {} worms {} fruit {}",
+            foxes.len() - adults, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], (c[0] - carried0[0]) / 1000, (c[1] - carried0[1]) / 1000,
+            s.stats.births[fx], s.stats.deaths[fx][0], s.stats.deaths[fx][1], s.stats.deaths[fx][2], s.stats.left[fx], s.stats.arrived[fx],
+            kg(&|t| t.voles), kg(&|t| t.worms), kg(&|t| t.veg[5]));
+        eaten0 = e; carried0 = c;
     }
     let wall = t0.elapsed().as_secs_f64();
     status(&dir, &s, &b, seed, size, years, wall, before + wall, true)?;
