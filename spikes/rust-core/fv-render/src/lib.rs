@@ -29,6 +29,7 @@
 //! Everything here is view only; nothing flows back into the simulation.
 
 pub mod globe;
+mod figures;
 pub mod layers;
 pub mod overlay;
 
@@ -234,6 +235,9 @@ struct Frame {
     top_light: Vec<f32>,
     /// The sky open water mirrors.
     sky: [f32; 3],
+    /// The mean light on the seen surfaces (lights falling pieces and
+    /// figures far from any surface).
+    mean_light: [f32; 3],
 }
 
 /// Counts from the last frame, for logging.
@@ -244,6 +248,11 @@ pub struct Stats {
     pub smoke: usize,
     pub flames: usize,
     pub exposure: f32,
+    /// Living figures drawn, their bones (and ground shadows), and the CPU
+    /// time spent making them, µs (0 on the web).
+    pub figures: usize,
+    pub bones: usize,
+    pub figure_cpu_us: f32,
 }
 
 pub struct Renderer {
@@ -289,6 +298,8 @@ pub struct Renderer {
     /// Seconds of simulated time past the view's tick, for frames drawn
     /// between ticks (0 … 0.05): foliage keeps swaying smoothly. View only.
     pub time_offset_s: f32,
+    /// The pipelines that draw the living figures.
+    figures: figures::Figures,
 }
 
 struct Native {
@@ -404,11 +415,12 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let figures = figures::Figures::new(&device, &globals);
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe,
             native: None, instances: None, block_cache: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
-            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0,
+            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures,
         }
     }
 
@@ -520,7 +532,7 @@ impl Renderer {
         let cached = if view.blocks_version != 0 { self.block_cache.as_ref().map(|c| (c.buf.clone(), c.solid, c.tufts)) } else { None };
         let (exposure, day) = self.choose_exposure(&frame, view.tick, view.blocks_version != 0);
         let kept = self.block_cache.as_ref().filter(|_| view.blocks_version != 0).map_or((0, 0), |c| (c.solid as usize, c.tufts as usize));
-        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure };
+        self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure, ..Stats::default() };
 
         let native_size = [self.width.div_ceil(scale), self.height.div_ceil(scale)];
         self.ensure_native(native_size);
@@ -577,6 +589,13 @@ impl Renderer {
         let (buf, _) = self.instances.as_ref().unwrap();
         if !bytes.is_empty() { self.queue.write_buffer(buf, 0, bytes) }
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let clock = std::time::Instant::now();
+        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, frame.mean_light);
+        self.stats.figures = self.living.figures.len();
+        self.stats.bones = bones.len();
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.stats.figure_cpu_us = clock.elapsed().as_secs_f32() * 1e6; }
         let native = self.native.as_ref().unwrap();
         let bg = srgb_to_linear(BACKDROP).map(|c| (c * day) as f64);
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -601,6 +620,21 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.sprite_group, &[]);
             for (k, (pipe, range)) in [&self.block_pipe, &self.tuft_pipe, &self.smoke_pipe].into_iter().zip(ranges.clone()).enumerate() {
+                // Living figures between the tufts and the smoke, in their own
+                // passes (empty: nothing changes).
+                if k == 2 && !bones.is_empty() {
+                    drop(pass);
+                    self.figures.encode(&self.device, &self.queue, &mut enc, native_size, &native.colour, &native.depth, &bones, shadows);
+                    pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("smoke"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &native.colour, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &native.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_bind_group(0, &self.sprite_group, &[]);
+                }
                 if !range.is_empty() {
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.set_pipeline(pipe);
@@ -801,7 +835,7 @@ impl Renderer {
         // into visible bands as fv-core's skylight is (red 15 %, green 17 %,
         // blue 23 % of it), else the scene's average light as a stand-in.
         let sky = match self.sky_light_w_m2 { Some(w) => [0.15 * w, 0.17 * w, 0.23 * w], None => mean_light };
-        let mut f = Frame { sky, ..Frame::default() };
+        let mut f = Frame { sky, mean_light, ..Frame::default() };
         // A whole box (no blocks, not offset): its far edges are cuts through
         // the ground, drawn as such.
         let at = view.at;

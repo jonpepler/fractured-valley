@@ -1,0 +1,331 @@
+//! Drawing living figures (WO28): people and animals from
+//! [`fv_draw::Figure`] poses.
+//!
+//! Each bone is one instance: the fragment shader (`figures.wgsl`) ray-casts
+//! a round cone (or a ball) in the orthographic iso projection at the native
+//! resolution, so a body lands on the same pixel grid as the cells. It
+//! writes depth on the cells' key (x + y + z), continuous over the body, so
+//! cells and bodies hide each other. It is lit with the light on the
+//! surfaces around the figure, through the same exposure, tone curve and
+//! light steps as the cells, shaded in a few flat steps, and outlined in a
+//! second pass from a mask of which figure covers each pixel.
+//!
+//! Figures sent without joints are posed here with
+//! [`fv_draw::standin::pose`]. View only: nothing flows back.
+
+use bytemuck::{Pod, Zeroable};
+use fv_core::view::{View, AIR};
+use fv_draw::{Figure, Part, Plan};
+
+/// One bone as the GPU sees it (see `figures.wgsl`, `Bone`).
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable, Debug)]
+pub(crate) struct Bone {
+    a: [f32; 4],
+    b: [f32; 4],
+    /// Linear colour; w = flags.
+    albedo: [f32; 4],
+    /// Second colour (hair, shoes); w = the figure's number + 1.
+    alt: [f32; 4],
+    light: [f32; 4],
+    /// Facing xy, then the figure's left xy.
+    facing: [f32; 4],
+}
+
+const EYES: u32 = 1;
+const HAIR: u32 = 2;
+const SHOES: u32 = 4;
+const SIDE_EYE: u32 = 8;
+const LOWER: u32 = 16;
+
+const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// The figure pipelines and their per-frame buffers.
+pub(crate) struct Figures {
+    pipe: wgpu::RenderPipeline,
+    shadow_pipe: wgpu::RenderPipeline,
+    outline_pipe: wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
+    outline_layout: wgpu::BindGroupLayout,
+    globals: wgpu::Buffer,
+    /// Which figure covers each native pixel, and its depth there.
+    mask: Option<([u32; 2], wgpu::TextureView, wgpu::BindGroup)>,
+    instances: Option<(wgpu::Buffer, u64)>,
+}
+
+impl Figures {
+    pub(crate) fn new(device: &wgpu::Device, globals: &wgpu::Buffer) -> Figures {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("figures"), source: wgpu::ShaderSource::Wgsl(include_str!("figures.wgsl").into()) });
+        let uniform_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("figures"), entries: &[uniform_entry] });
+        let outline_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("figure outlines"),
+            entries: &[uniform_entry, wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            }],
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("figures"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }] });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let opl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&outline_layout)], immediate_size: 0 });
+        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
+        let depth = Some(wgpu::DepthStencilState {
+            format: super::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        });
+        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("figures"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_bone"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Bone>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs })],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: depth.clone(),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_bone"),
+                compilation_options: Default::default(),
+                targets: &[
+                    Some(wgpu::ColorTargetState { format: super::NATIVE_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+                    Some(wgpu::ColorTargetState { format: MASK_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+                ],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Shadows: multiplied into the colour, depth tested, nothing else written.
+        let shadow_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("figure shadows"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_bone"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Bone>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs })],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: super::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_shadow"),
+                compilation_options: Default::default(),
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: super::NATIVE_FORMAT,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add },
+                            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState { format: MASK_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+                ],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let outline_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("figure outlines"),
+            layout: Some(&opl),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: depth,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_outline"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: super::NATIVE_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Figures { pipe, shadow_pipe, outline_pipe, group, outline_layout, globals: globals.clone(), mask: None, instances: None }
+    }
+
+    /// Draw `bones` into the native colour and depth (after the blocks and
+    /// tufts, before smoke): the first `shadows` are ground shadows, drawn
+    /// first; then the bones and their outlines.
+    pub(crate) fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, size: [u32; 2], colour: &wgpu::TextureView, depth: &wgpu::TextureView, bones: &[Bone], shadows: usize) {
+        if bones.is_empty() { return }
+        if self.mask.as_ref().is_none_or(|m| m.0 != size) {
+            let view = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("figure mask"),
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: MASK_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            }).create_view(&Default::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("figure outlines"),
+                layout: &self.outline_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                ],
+            });
+            self.mask = Some((size, view, group));
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(bones);
+        let need = bytes.len() as u64;
+        if self.instances.as_ref().is_none_or(|(_, cap)| *cap < need) {
+            let cap = need.next_power_of_two().max(256);
+            self.instances = Some((device.create_buffer(&wgpu::BufferDescriptor { label: Some("bones"), size: cap, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }), cap));
+        }
+        let (buf, _) = self.instances.as_ref().unwrap();
+        queue.write_buffer(buf, 0, bytes);
+        let (_, mask, outline_group) = self.mask.as_ref().unwrap();
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("figures"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment { view: colour, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } }),
+                    Some(wgpu::RenderPassColorAttachment { view: mask, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.group, &[]);
+            pass.set_vertex_buffer(0, buf.slice(..));
+            if shadows > 0 {
+                pass.set_pipeline(&self.shadow_pipe);
+                pass.draw(0..6, 0..shadows as u32);
+            }
+            pass.set_pipeline(&self.pipe);
+            pass.draw(0..6, shadows as u32..bones.len() as u32);
+        }
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("figure outlines"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: colour, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, outline_group, &[]);
+            pass.set_pipeline(&self.outline_pipe);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+/// The light around a figure (W/m² per band): the mean light of the
+/// surfaces at the top of the columns within a couple of cells of where it
+/// stands, if it stands near any; else the scene's mean (a bird high up).
+fn light_near(view: &View, f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [f32; 3] {
+    let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
+    // The lowest joint: the feet, or the body of a fish or a bird.
+    let low = joints.iter().fold([f.at[0], f.at[1], f32::MAX], |m, p| if p[2] < m[2] { *p } else { m });
+    let low = if low[2] == f32::MAX { f.at } else { low };
+    let c = [low[0].floor() as i32 - view.at[0], low[1].floor() as i32 - view.at[1], low[2].floor() as i32 - view.at[2]];
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+    for dy in -2..=2 { for dx in -2..=2 {
+        let (x, y) = (c[0] + dx, c[1] + dy);
+        if x < 0 || y < 0 || x >= nx || y >= ny { continue }
+        // Down from a little above the feet to the first thing that isn't air.
+        for z in (c[2] - 4..=c[2] + 1).rev() {
+            if z < 0 || z >= nz { continue }
+            let cell = &view.cells[((z * ny + y) * nx + x) as usize];
+            if cell.kind != AIR {
+                for k in 0..3 { sum[k] += cell.light[k] }
+                n += 1.0;
+                break;
+            }
+        }
+    }}
+    if n == 0.0 { mean } else { sum.map(|v| v / n) }
+}
+
+/// This frame's bones: every figure's, posed if it came without joints,
+/// coloured by part (graded like the substances), lit from around it; and
+/// before them a shadow on the ground under each figure that stands on it.
+/// Returns the bones and how many shadows lead them.
+pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_light: [f32; 3]) -> (Vec<Bone>, usize) {
+    let mut out = Vec::new();
+    let mut shadows = Vec::new();
+    for (n, f) in figures.iter().enumerate() {
+        let posed;
+        let joints: &[[f32; 3]] = if f.joints.len() == f.plan.joints() { &f.joints } else if f.joints.is_empty() { posed = fv_draw::standin::pose(f); &posed } else { continue };
+        if f.size <= 0.0 || joints.iter().any(|p| p.iter().any(|v| !v.is_finite())) { continue }
+        let light = light_near(view, f, joints, mean_light);
+        // Long dead: pallor, toward a grey-green.
+        let pale = f.dead as f32 / 255.0 * 0.7;
+        let colour = |part: Part| {
+            let c = super::srgb_to_linear(grade.apply(f.colours[part as usize]));
+            let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            let grey = [l * 0.95 + 0.02, l * 1.02 + 0.025, l * 0.9 + 0.02];
+            std::array::from_fn::<f32, 3, _>(|k| c[k] + (grey[k] - c[k]) * pale)
+        };
+        let fl = { let l = (f.facing[0] * f.facing[0] + f.facing[1] * f.facing[1]).sqrt(); if l > 1e-6 { [f.facing[0] / l, f.facing[1] / l] } else { [1.0, 0.0] } };
+        let facing = [fl[0], fl[1], -fl[1], fl[0]];
+        let id = (n % 2000) as f32 + 1.0;
+        // A shadow under what stands on the ground (not a flying bird, not a fish).
+        let size = f.size;
+        let foot = match f.plan {
+            Plan::Biped if f.hint == fv_draw::Hint::Rest => Some((0.24 * size, 0.16 * size)),
+            Plan::Biped => Some((0.15 * size, 0.13 * size)),
+            Plan::Quadruped => Some((0.45 * size, 0.15 * size)),
+            Plan::Bird if !matches!(f.hint, fv_draw::Hint::Fly | fv_draw::Hint::Glide | fv_draw::Hint::Flee) => Some((0.3 * size, 0.22 * size)),
+            _ => None,
+        };
+        if let Some((along, across)) = foot {
+            let r = along.max(across);
+            shadows.push(Bone { a: [f.at[0], f.at[1], f.at[2], along], b: [f.at[0], f.at[1], f.at[2], across.min(r)], albedo: [0.0; 4], alt: [0.0; 4], light: [0.0; 4], facing });
+        }
+        for (i, &(a, b, ra, rb, part)) in f.plan.bones().iter().enumerate() {
+            let mut flags = 0;
+            let mut alt = colour(part);
+            match (f.plan, i) {
+                // A person's head: a face toward `facing`, hair over the rest.
+                (Plan::Biped, 2) => { flags |= EYES | HAIR; alt = colour(Part::Hair) }
+                // Shins end in shoes.
+                (Plan::Biped, 7 | 9) => flags |= LOWER,
+                (Plan::Biped, 8 | 10) => { flags |= SHOES | LOWER; alt = colour(Part::Horn) }
+                // A quadruped's eyes on the sides of its head.
+                (Plan::Quadruped, 4) => flags |= SIDE_EYE,
+                _ => {}
+            }
+            let c = colour(part);
+            let (pa, pb) = (joints[a], joints[b]);
+            out.push(Bone {
+                a: [pa[0], pa[1], pa[2], ra * f.size],
+                b: [pb[0], pb[1], pb[2], rb * f.size],
+                albedo: [c[0], c[1], c[2], flags as f32],
+                alt: [alt[0], alt[1], alt[2], id],
+                light: [light[0], light[1], light[2], 0.0],
+                facing,
+            });
+        }
+    }
+    let n = shadows.len();
+    shadows.extend(out);
+    (shadows, n)
+}

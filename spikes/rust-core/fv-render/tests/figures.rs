@@ -1,0 +1,140 @@
+//! Living figures (WO28): they show, cells hide them, an empty list changes
+//! nothing, and drawing never changes the simulation. Needs a GPU adapter;
+//! without one: VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+
+use fv_core::cell::Cell;
+use fv_core::rad::Sky;
+use fv_core::sim::{Command, Scheduled, Sim};
+use fv_core::substance::{SOIL, STONE};
+use fv_core::view::Viewer;
+use fv_draw::standin::{self, DEER};
+use fv_draw::{Hint, Living};
+use fv_render::{Camera, Renderer};
+
+fn fnv(px: &[u8]) -> u64 {
+    let mut h: u64 = 1469598103934665603;
+    for b in px { h = (h ^ *b as u64).wrapping_mul(1099511628211) }
+    h
+}
+
+/// The campfire frame of `examples/frame_hash.rs`, with `living` set.
+fn campfire_pixels(living: Living) -> (Vec<u8>, String) {
+    let f = fv_core::scene::campfire(24, 16);
+    let mut sim = Sim::new(f.world, Sky::afternoon());
+    for t in 0..40 { for (i, p) in f.torch.iter().enumerate() { sim.schedule(Scheduled { tick: t, peer: 0, seq: i as u32, command: Command::Heat { x: p.0 as u16, y: p.1 as u16, z: p.2 as u16, energy: fv_core::units::joules(250) } }) } }
+    for _ in 0..40 { sim.step() }
+    let mut viewer = Viewer::new();
+    let v = viewer.view_sim(&sim);
+    let mut r = Renderer::new_headless(320, 200).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.set_living(living);
+    let name = r.device().adapter_info().name;
+    (r.render(&v, &Camera { centre: [12, 12, 4], scale: 2 }), name)
+}
+
+#[test]
+fn no_figures_draws_the_campfire_as_before() {
+    let (px, gpu) = campfire_pixels(Living::default());
+    // The reference hash was taken on Mesa's software rasteriser; other
+    // GPUs round differently.
+    if gpu.contains("llvmpipe") {
+        assert_eq!(format!("{:016x}", fnv(&px)), "9fb9ec0c120fc053");
+    } else {
+        eprintln!("skipping the pixel hash on {gpu}");
+    }
+}
+
+/// A 24×24 field of soil with a stone wall 2 m tall across it at y 12–13.
+fn field() -> fv_core::world::World {
+    let t = fv_core::units::celsius(15);
+    let mut w = fv_core::world::World::new(24, 24, 28, 3, t);
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 150, t, &subs);
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    for y in 0..24 { for x in 0..24 { for z in 0..4 { w.set(x, y, z, soil) } } }
+    for y in 12..14 { for x in 0..24 { for z in 4..24 { w.set(x, y, z, stone) } } }
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    w
+}
+
+#[test]
+fn figures_show_in_front_and_hide_behind_a_wall() {
+    let mut sim = Sim::new(field(), Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..3 { sim.step(); viewer.view_sim(&sim); }
+    let view = viewer.view_sim(&sim);
+    // A fresh renderer per picture: the camera's eye adapts from frame to
+    // frame, which would change the pictures on its own.
+    let draw = |living: Living| {
+        let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
+        r.exposure.fixed = Some(300.0);
+        r.set_living(living);
+        r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 })
+    };
+    let bare = draw(Living::default());
+    let c = standin::person_colours(4);
+    // In front of the wall (larger y, toward the camera).
+    let front = draw(Living { figures: vec![standin::walker(1, [8.0, 18.0, 4.0], 0.0, 0.6, c)], ..Living::default() });
+    let changed = bare.chunks(4).zip(front.chunks(4)).filter(|(a, b)| a != b).count();
+    assert!(changed > 200, "a person in front shows ({changed} pixels changed)");
+    // Just behind it: the wall is 2 m tall, so the 1.7 m person (and its
+    // shadow) is hidden; well behind, a head would show over it (the camera
+    // looks down).
+    let behind = draw(Living { figures: vec![standin::walker(1, [8.0, 9.5, 4.0], 0.0, 0.6, c), standin::quadruped(2, [-4.0, 8.5, 4.0], 0.0, 1.0, Hint::Walk, DEER)], ..Living::default() });
+    if let Ok(dir) = std::env::var("FV_TEST_PNG") {
+        for (name, px) in [("bare", &bare), ("front", &front), ("behind", &behind)] {
+            let file = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/{name}.png")).unwrap());
+            let mut enc = png::Encoder::new(file, 240, 200);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().and_then(|mut w| w.write_image_data(px)).unwrap();
+        }
+    }
+    let diff: Vec<(usize, usize)> = bare.chunks(4).zip(behind.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| (i % 240, i / 240)).collect();
+    assert!(diff.is_empty(), "figures behind the wall show through it at {:?}", &diff[..diff.len().min(40)]);
+}
+
+#[test]
+fn a_figure_without_joints_is_posed_by_the_renderer() {
+    let mut sim = Sim::new(field(), Sky::afternoon());
+    let mut viewer = Viewer::new();
+    sim.step();
+    let view = viewer.view_sim(&sim);
+    let draw = |living: Living| {
+        let mut r = Renderer::new_headless(200, 160).expect("a GPU adapter (try lavapipe, see the file header)");
+        r.exposure.fixed = Some(300.0);
+        r.set_living(living);
+        r.render(&view, &Camera { centre: [12, 18, 6], scale: 2 })
+    };
+    let posed = standin::quadruped(1, [8.0, 18.0, 4.0], 0.0, 0.7, Hint::Run, DEER);
+    let bare = fv_draw::Figure { joints: vec![], ..posed.clone() };
+    let explicit = fv_draw::Figure { joints: standin::pose(&bare), ..bare.clone() };
+    let a = draw(Living { figures: vec![bare], ..Living::default() });
+    let b = draw(Living { figures: vec![explicit], ..Living::default() });
+    assert!(a == b);
+    assert!(draw(Living::default()) != a, "the posed deer shows");
+}
+
+#[test]
+fn drawing_figures_never_changes_the_simulation() {
+    let run = |draw: bool| {
+        let mut sim = Sim::new(field(), Sky::afternoon());
+        let mut viewer = Viewer::new();
+        let mut r = Renderer::new_headless(160, 120).expect("a GPU adapter (try lavapipe, see the file header)");
+        let cam = Camera { centre: [12, 12, 8], scale: 1 };
+        for tick in 0..12 {
+            sim.step();
+            if draw {
+                let t = tick as f32 * 0.05;
+                r.set_living(Living { tick, figures: vec![
+                    standin::walker(1, [2.0, 18.0, 4.0], 0.0, t, standin::person_colours(1)),
+                    standin::quadruped(2, [4.0, 20.0, 4.0], 0.2, t, Hint::Run, DEER),
+                    standin::bird_flying(3, [12.0, 12.0, 30.0], 6.0, 40.0, t, 4.0, standin::CROW),
+                ], ..Living::default() });
+                let view = viewer.view_sim(&sim);
+                r.render(&view, &cam);
+            }
+        }
+        sim.hash()
+    };
+    assert_eq!(run(true), run(false));
+}
