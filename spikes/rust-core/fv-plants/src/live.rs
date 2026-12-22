@@ -46,14 +46,14 @@ pub struct LiveTally {
 
 /// One pulse for every grass column, if `sim.world.tick` is a pulse tick.
 /// Call between ticks.
-pub fn pulse(sim: &mut Sim, columns: &[Column], every: u64, tally: &mut LiveTally) {
+pub fn pulse(sim: &mut Sim, columns: &mut [Column], every: u64, tally: &mut LiveTally) {
     if sim.world.tick % every != 0 { return }
     sim.sync();
     tally.pulses += 1;
     let subs = sim.world.subs.clone();
     let ab = crate::light::absorptance_permille(&subs[GRASS as usize]);
     let full = subs[GRASS as usize].full_mass.0;
-    for col in columns {
+    for col in columns.iter_mut() {
         if col.soil == 0 || !col.has_grass(&sim.world) { continue }
         let g = col.grass_at();
         let top = col.soil_at(0);
@@ -65,10 +65,14 @@ pub fn pulse(sim: &mut Sim, columns: &[Column], every: u64, tally: &mut LiveTall
         tally.absorbed_j += absorbed_uj / 1_000_000;
         let mc = (cell.gas_temperature().0 - 273_150) as i64;
         let ft = grass::f_temp(mc);
-        let live = grass::live_mass(&cell);
         let shoot = cell.solid_mass().0;
+        let live = col.live.min(shoot).max(0);
+        // Wilting: stomata close as the live tissue's water falls below half
+        // of what it holds when turgid; growth scales down to nothing.
+        let turgid = grass::water_for(shoot, live).max(1);
+        let status = (cell.water.0 * 2_000 / turgid).clamp(0, 1_000);
         // µg = J × (µg/J): LUE 2.5 g/MJ.
-        let mut npp = (absorbed_uj / 1_000_000) as i64 * grass::LUE_X10 / 10 * ft / 1_000 * live / shoot.max(1);
+        let mut npp = (absorbed_uj / 1_000_000) as i64 * grass::LUE_X10 / 10 * ft / 1_000 * live / shoot.max(1) * status / 1_000;
         let room_live = (full - live).max(0);
         let room_total = (grass::MAX_STANDING * full - shoot).max(0);
         npp = npp.min(room_live.min(room_total) * 1_000 / (1_000 - grass::ROOT_PERMILLE));
@@ -82,8 +86,9 @@ pub fn pulse(sim: &mut Sim, columns: &[Column], every: u64, tally: &mut LiveTall
         npp = npp.min(max_by_co2);
         let cells: Vec<[usize; 3]> = { let mut v: Vec<[usize; 3]> = (0..col.soil as usize).map(|k| col.soil_at(k)).collect(); v.push(g); v };
         let payer = cells.len() - 1;
-        let col = *col;
+        let c0 = *col;
         let mut fixed = 0i64;
+        let mut root_added = 0i64;
         let mut sap = 0i64;
         let r = live_edit(sim, &cells, payer, |w| {
             if npp > 0 {
@@ -91,6 +96,7 @@ pub fn pulse(sim: &mut Sim, columns: &[Column], every: u64, tally: &mut LiveTall
                 let sh = npp - root;
                 for (at, m) in [(g, sh), (top, root)] {
                     if let Some(fl) = add_tissue(w, at, GRASS, m, top, top) {
+                        if at == top { root_added += m }
                         // The air side of fixation happens in the grass cell.
                         let got = take_gas(w, g, Gas::CarbonDioxide, fl.co2_in);
                         assert_eq!(got, fl.co2_in, "CO₂ was checked");
@@ -101,16 +107,16 @@ pub fn pulse(sim: &mut Sim, columns: &[Column], every: u64, tally: &mut LiveTall
             }
             // Sap flow: keep live tissue wet (the engine evaporates it).
             let c = *w.get(g[0], g[1], g[2]);
-            let want = grass::water_for(c.solid_mass().0, grass::live_mass(&c).max(live + fixed - fixed * grass::ROOT_PERMILLE / 1_000)) - c.water.0;
+            let want = grass::water_for(c.solid_mass().0, live + fixed - fixed * grass::ROOT_PERMILLE / 1_000) - c.water.0;
             if want > 0 {
-                let got = grass::take_water_pub(w, &col, grass::ROOT_CELLS, want);
+                let got = grass::take_water_pub(w, &c0, grass::ROOT_CELLS, want);
                 w.get_mut(g[0], g[1], g[2]).water.0 += got;
                 sap = got;
             }
             Flows::default()
         });
         match r {
-            Ok(_) => { tally.fixed += fixed as i128; tally.sap += sap as i128 }
+            Ok(_) => { tally.fixed += fixed as i128; tally.sap += sap as i128; col.roots += root_added; col.live = (live + fixed - fixed * grass::ROOT_PERMILLE / 1_000).min(sim.world.get(g[0], g[1], g[2]).solid_mass().0) }
             Err(_) => tally.undone += 1,
         }
     }

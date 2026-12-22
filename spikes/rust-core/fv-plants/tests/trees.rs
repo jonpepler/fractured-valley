@@ -106,26 +106,28 @@ fn open_tree(species: u8, years: u32, plant_doy: u32) -> (Sim, Flora, f64) {
     (sim, flora, secs)
 }
 
+/// Open-grown oak at 20 years, gated against real growth:
+/// - stem: Forestry Commission Information Note 12 (White 1998, "Estimating
+///   the age of large and veteran trees in Britain"), Table 1a: common and
+///   sessile oak in core development (to ~70–100 years) lay rings of 4 mm a
+///   year open-grown on a good sheltered site (5 mm ideal, 3.5 mm average
+///   parkland), i.e. 7–10 mm of diameter a year (girth ≈ 2.5 cm/yr): dbh
+///   100–200 mm at 20 years, allowing a few years of establishment.
+/// - height: 7–13 m at 20 years (the lead's band, 8–12 m, ± a cell row).
 #[test]
 #[ignore]
-fn an_open_grown_oak_for_40_years() {
-    let (mut sim, mut flora, secs20) = open_tree(OAK, 20, START);
+fn an_open_grown_oak_for_20_years() {
+    let (sim, flora, secs) = open_tree(OAK, 20, START);
     let t = &flora.trees[0];
-    let (h20, d20, ram20, enc20) = (t.height_cells(&sim.world), t.stem_diameter_mm(&sim.world, 13), t.memory_bytes(), encoded(t));
+    let (h, d, ram, enc) = (t.height_cells(&sim.world), t.stem_diameter_mm(&sim.world, 13), t.memory_bytes(), encoded(t));
     let base = grass_only(48, 128, 20);
-    eprintln!("open oak: trees alone {:.3} ms per tree-day over 20 years (run {:.1} s, grass alone {:.1} s); undone {}", (secs20 - base) * 1e3 / (20.0 * 365.0), secs20, base, flora.tally.undone);
+    eprintln!("open oak: {:.1} s for 20 years ({:.1} s of it grass alone): trees {:.2} ms per tree-day; undone {}", secs, base, (secs - base) * 1e3 / (20.0 * 365.0), flora.tally.undone);
+    eprintln!("GATE open oak at 20: dbh {d} mm (FC IN 12: 100–200), height {h} cells (70–130), {ram} B RAM, {enc} B encoded");
     assert_eq!(flora.tally.undone, 0);
-    let s = Instant::now();
-    for y in 20..40 { flora.grow_days(&mut sim, 365); exact(&sim, &format!("oak {y}")) }
-    eprintln!("open oak years 20–40: {:.1} s with grass", s.elapsed().as_secs_f64());
-    eprintln!("open oak y40: {}", describe(&flora.trees[0], &sim, &flora));
-    let t40 = &flora.trees[0];
-    eprintln!("PLAUSIBILITY open oak at 20: height {} cells (literature 50–120), thickest stem at 1.3 m {d20} mm (literature 100–200); memory {ram20} B RAM, {enc20} B encoded; at 40: {} B RAM, {} B encoded", h20, t40.memory_bytes(), encoded(t40));
-    assert!(t40.alive);
-    assert!((50..=130).contains(&h20), "height at 20: {h20} cells (literature 5–12 m)");
-    assert!(d20 >= 30, "1.3 m diameter at 20: {d20} mm");
-    assert!(ram20 <= 24 * 1024 && enc20 <= 24 * 1024, "memory at 20: {ram20} B in RAM, {enc20} B encoded");
-    assert!(t40.memory_bytes() <= 24 * 1024 && encoded(t40) <= 24 * 1024);
+    assert!(t.alive);
+    assert!((100..=200).contains(&d), "dbh at 20 years: {d} mm (FC IN 12 open-grown oak: 100–200 mm)");
+    assert!((70..=130).contains(&h), "height at 20 years: {h} cells (7–13 m)");
+    assert!(ram <= 20 * 1024 && enc <= 20 * 1024, "memory: {ram} B in RAM, {enc} B encoded");
 }
 
 #[test]

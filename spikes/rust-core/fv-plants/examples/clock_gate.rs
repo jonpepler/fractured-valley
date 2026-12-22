@@ -4,11 +4,17 @@
 //!
 //!   cargo run --release -p fv-plants --example clock_gate -- [--days 30] [--every 200] [--size 8] [--path live|fast|both] [--out DIR]
 //!
-//! The live path saves a checkpoint (`fv_core::checkpoint::export`) at the end
-//! of every sim-day in DIR and resumes from the newest one it finds: grass
+//! The live path saves a checkpoint (`fv_core::checkpoint::export`) every
+//! 3 sim-hours in DIR and resumes from the newest one it finds: grass
 //! state is all in the cells, so the world's checkpoint is the plants'.
-//! Both paths: engine sky `Sky::afternoon()` all day (the engine has no day
-//! cycle), no rain. The fast path takes its daily light and temperature from
+//! Both paths: day and night, 12 h each: the engine sky `Sky::afternoon()`
+//! from 06:00 to 18:00 and `Sky::NIGHT` otherwise (the engine has no day
+//! cycle of its own, so the live path switches `sim.sky` every 3 h chunk); no rain.
+//!
+//! Tolerances, fixed before any result (lead's ruling, 22 Dec 09:00): the
+//! daily rates of dry matter fixed (carbon) and of biomass change within
+//! ±5 %, soil water use within ±10 % (transpiration is the engine's own
+//! evaporation on the live path and a transpiration ratio on the fast path). The fast path takes its daily light and temperature from
 //! the engine itself: 400 ticks on a throwaway copy, re-measured weekly.
 
 use fv_core::cell::Cell;
@@ -45,7 +51,7 @@ fn snap(sim: &Sim, cols: &[Column]) -> Snap {
     let w = &sim.world;
     let mut s = Snap::default();
     for c in cols {
-        if c.has_grass(w) { let g = c.grass_at(); let cell = w.get(g[0], g[1], g[2]); s.shoot += cell.solid_mass().0; s.live += grass::live_mass(cell) }
+        if c.has_grass(w) { let g = c.grass_at(); let cell = w.get(g[0], g[1], g[2]); s.shoot += cell.solid_mass().0; s.live += c.live }
         for k in 0..c.soil as usize { let p = c.soil_at(k); let cell = w.get(p[0], p[1], p[2]); s.soil_water += cell.water.0; if k == 0 { s.roots += grass::root_mass(cell, &w.subs) } }
     }
     s
@@ -77,6 +83,8 @@ fn measure(sim: &Sim, cols: &[Column], ticks: u64) -> (Vec<i64>, i64) {
 }
 
 fn main() {
+    // A tiny world: the thread pool costs more than it saves (and the box is shared).
+    if std::env::var("FV_THREADS").map_or(true, |v| v == "1") { fv_core::world::THREADS.store(1, core::sync::atomic::Ordering::Relaxed) }
     let args: Vec<String> = std::env::args().collect();
     let get = |k: &str, d: &str| -> String { args.iter().position(|a| a == k).map(|i| args[i + 1].clone()).unwrap_or(d.to_string()) };
     let days: u64 = get("--days", "30").parse().unwrap();
@@ -93,8 +101,13 @@ fn main() {
         let t0 = std::time::Instant::now();
         for d in 0..days {
             if d % 7 == 0 {
-                let (par, mc) = measure(&sim, &flora.columns, 400);
-                for (c, p) in flora.columns.iter_mut().zip(par) { c.par_j = p }
+                let (par, mc_day) = measure(&sim, &flora.columns, 400);
+                let mut night = Sim::new(sim.world.clone(), Sky::NIGHT);
+                night.world.tick = sim.world.tick;
+                let (_, mc_night) = measure(&night, &flora.columns, 400);
+                let mc = (mc_day + mc_night) / 2;
+                // Light for 12 of the 24 hours.
+                for (c, p) in flora.columns.iter_mut().zip(par) { c.par_j = p / 2 }
                 flora.climate = Climate::Constant(Day { air_mc: mc, rain_um: 0 });
                 eprintln!("fast: day {d}: grass air {} m°C, PAR {} J/cell/day", mc, flora.columns[0].par_j);
             }
@@ -108,27 +121,37 @@ fn main() {
     }
 
     if path == "live" || path == "both" {
-        // Resume from the newest daily checkpoint.
-        let mut start = 0u64;
-        let mut sim = None;
-        for d in (1..=days).rev() {
-            let p = format!("{out}/live-day{d}.fvck");
-            if let Ok(b) = std::fs::read(&p) { sim = Some(checkpoint::import(&b)); start = d; eprintln!("live: resumed from {p}"); break }
-        }
-        let mut sim = sim.unwrap_or_else(|| Sim::new(world(n), Sky::afternoon()));
-        let cols = grass::columns(&sim.world);
+        // Resume from the newest checkpoint (one every 3 sim-hours).
+        const CHUNK: u64 = TICKS_PER_DAY / 8;
+        let mut best: Option<(u64, String)> = None;
+        if let Ok(rd) = std::fs::read_dir(&out) { for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if let Some(t) = n.strip_prefix("live-t").and_then(|r| r.strip_suffix(".fvck")).and_then(|t| t.parse::<u64>().ok()) {
+                if best.as_ref().map_or(true, |b| t > b.0) { best = Some((t, e.path().to_string_lossy().to_string())) }
+            }
+        }}
+        let mut sim = match &best {
+            Some((t, p)) => { eprintln!("live: resumed from {p} (tick {t})"); checkpoint::import(&std::fs::read(p).unwrap()) }
+            None => Sim::new(world(n), Sky::afternoon()),
+        };
+        let mut cols = grass::columns(&sim.world);
         let mut tally = LiveTally::default();
-        let t0 = std::time::Instant::now();
-        for d in start..days {
-            for _ in 0..TICKS_PER_DAY {
-                live::pulse(&mut sim, &cols, every, &mut tally);
+        let end = days * TICKS_PER_DAY;
+        while sim.world.tick < end {
+            let t0 = std::time::Instant::now();
+            let stop = ((sim.world.tick / CHUNK) + 1) * CHUNK;
+            let hour = (sim.world.tick / (TICKS_PER_DAY / 24)) % 24;
+            sim.sky = if (6..18).contains(&hour) { Sky::afternoon() } else { Sky::NIGHT };
+            while sim.world.tick < stop {
+                live::pulse(&mut sim, &mut cols, every, &mut tally);
                 sim.step();
             }
             let s = snap(&sim, &cols);
-            println!("live day {:3} shoot {} live {} roots {} soil_water {} fixed_ug {} sap_ug {} undone {} gaps {} {}", d + 1, s.shoot, s.live, s.roots, s.soil_water, tally.fixed, tally.sap, tally.undone, sim.energy_gap(), sim.mass_gap());
-            assert!(sim.first_impossible().is_none(), "impossible store on day {}", d + 1);
-            std::fs::write(format!("{out}/live-day{}.fvck", d + 1), checkpoint::export(&sim)).unwrap();
-            eprintln!("live: day {} done, {:.0} s so far", d + 1, t0.elapsed().as_secs_f64());
+            let hours = sim.world.tick / (TICKS_PER_DAY / 24);
+            println!("live hour {:4} shoot {} live {} roots {} soil_water {} gaps {} {}", hours, s.shoot, s.live, s.roots, s.soil_water, sim.energy_gap(), sim.mass_gap());
+            assert!(sim.first_impossible().is_none(), "impossible store at hour {hours}");
+            std::fs::write(format!("{out}/live-t{}.fvck", sim.world.tick), checkpoint::export(&sim)).unwrap();
+            eprintln!("live: hour {hours} done; {:.0} µs/tick", t0.elapsed().as_secs_f64() * 1e6 / CHUNK as f64);
         }
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);

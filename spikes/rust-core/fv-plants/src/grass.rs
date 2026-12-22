@@ -73,6 +73,15 @@ pub struct Column {
     pub soil: u8,
     /// PAR the grass cell absorbs per day, J (a cache refreshed by the light pass).
     pub par_j: i64,
+    /// Live shoot mass in the grass cell, µg. Plant state, not matter (the
+    /// matter is the cell's): it can't be read from the cell's water, because
+    /// a ticking world dries live grass in the sun and wets dead grass with
+    /// dew. Saved with the flora (Sim::ext).
+    pub live: i64,
+    /// Live grass roots (and their reserves) in the top soil cell, µg: plant
+    /// state like `live`, capped by the cell's organic matter. Not read from
+    /// the excess over the soil's base share, which rot can take below zero.
+    pub roots: i64,
 }
 
 /// How much of a grass cell's dry mass is alive, µg, read from its water:
@@ -85,6 +94,9 @@ pub fn live_mass(c: &Cell) -> i64 {
 }
 /// The water a grass cell holds when `live` µg of its `dry` µg are alive.
 pub fn water_for(dry: i64, live: i64) -> i64 { dry * DEAD_MOISTURE / 1_000 + live * (LIVE_MOISTURE - DEAD_MOISTURE) / 1_000 }
+
+/// All organic matter (volatile + char) in a cell, µg.
+pub fn organic(c: &Cell) -> i64 { c.solid[VOLATILE].0 + c.solid[CHAR].0 }
 
 /// Root mass in a soil cell: its organic matter above the soil's own share
 /// (which follows its mineral part).
@@ -107,7 +119,7 @@ impl Column {
         if !self.has_grass(w) { return 0 }
         let g = self.grass_at();
         let c = w.get(g[0], g[1], g[2]);
-        live_mass(c) * 1_000 / c.solid_mass().0.max(1)
+        (self.live * 1_000 / c.solid_mass().0.max(1)).min(1_000)
     }
     pub fn has_grass(&self, w: &World) -> bool {
         let g = self.grass_at();
@@ -137,7 +149,10 @@ pub fn columns(w: &World) -> Vec<Column> {
         let top = z - 1;
         let mut soil = 0;
         while soil < ROOT_CELLS && top >= soil && w.get(x, y, top - soil).substance == SOIL { soil += 1 }
-        out.push(Column { x: x as u16, y: y as u16, top: top as u16, soil: soil as u8, par_j: 0 });
+        // A fresh flora reads the grass's live share once from its water.
+        let live = if top + 1 < w.nz && w.get(x, y, top + 1).substance == GRASS { live_mass(w.get(x, y, top + 1)) } else { 0 };
+        let roots = if live > 0 && soil > 0 { live.min(organic(w.get(x, y, top))) } else { 0 };
+        out.push(Column { x: x as u16, y: y as u16, top: top as u16, soil: soil as u8, par_j: 0, live, roots });
     }}
     out
 }
@@ -190,7 +205,9 @@ pub fn rain(w: &mut World, col: &Column, um: i64) -> Flows {
 }
 
 /// One plant-step of `days` days for a column on day of year `doy`.
-pub fn step_column(w: &mut World, col: &Column, day: calendar::Day, days: i64) -> Flows {
+/// `stand_ins`: run the labelled decay stand-ins (litter and root decay);
+/// off when WO22's rot runs, which then owns all decay.
+pub fn step_column(w: &mut World, col: &mut Column, day: calendar::Day, days: i64, stand_ins: bool) -> Flows {
     let mut f = Flows::default();
     if col.soil == 0 { return f }
     let subs = w.subs.clone();
@@ -205,32 +222,38 @@ pub fn step_column(w: &mut World, col: &Column, day: calendar::Day, days: i64) -
     let top = col.soil_at(0);
     // Ground-layer leaf litter (from trees) decays: stand-in for WO22.
     let gl = col.grass_at();
-    if gl[2] < w.nz && w.get(gl[0], gl[1], gl[2]).substance == LEAVES {
+    if stand_ins && gl[2] < w.nz && w.get(gl[0], gl[1], gl[2]).substance == LEAVES {
         let m = w.get(gl[0], gl[1], gl[2]).solid_mass().0;
         let (fl, _) = respire_tissue(w, gl, m * LITTER_DECAY_PER_100K * days / 100_000, top);
         f.add(fl);
         dry_out(w, gl, 0, &mut f);
         empty_to_air(w, gl);
     }
-    // Roots turn over (~1/yr) and decay in the soil: stand-in for WO22.
-    let roots = root_mass(w.get(top[0], top[1], top[2]), &subs);
-    let turn = roots * ROOT_TURNOVER_PER_100K * days / 100_000;
-    if turn > 0 { let (fl, _) = respire_as(w, top, GRASS, turn, top); f.add(fl) }
+    // Roots turn over (~1/yr): dead roots become soil litter.
+    col.roots = col.roots.min(organic(w.get(top[0], top[1], top[2])));
+    let turn = col.roots * ROOT_TURNOVER_PER_100K * days / 100_000;
+    col.roots -= turn;
+    if stand_ins {
+        // Litter in the soil (dead roots, thatch, the soil's own surplus)
+        // decays: stand-in for WO22, at Olson k ≈ 1/yr.
+        let litter = (root_mass(w.get(top[0], top[1], top[2]), &subs) - col.roots).max(0);
+        let decay = litter * LITTER_DECAY_PER_100K * days / 100_000;
+        if decay > 0 { let (fl, _) = respire_as(w, top, GRASS, decay, top); f.add(fl) }
+    }
 
-    if !col.has_grass(w) { return f }
+    if !col.has_grass(w) { col.live = 0; return f }
     let g = col.grass_at();
     let full = subs[GRASS as usize].full_mass.0;
     let cell = *w.get(g[0], g[1], g[2]);
-    let mut live = live_mass(&cell);
+    let mut live = col.live.min(cell.solid_mass().0).max(0);
 
     if mc < 5_000 {
         // Senescence in the cold: live tissue dies back (~2 % a day).
         live -= live * 20 * days / 1_000;
     } else if live < full / 4 {
         // Spring: roots send reserves up into new shoots.
-        let roots = root_mass(w.get(top[0], top[1], top[2]), &subs);
-        let want = (REGROW_UG_PER_DAY * days).min(roots / 3);
-        if want > 0 && move_tissue(w, top, g, GRASS, want) { live += want }
+        let want = (REGROW_UG_PER_DAY * days).min(col.roots / 3);
+        if want > 0 && move_tissue(w, top, g, GRASS, want) { live += want; col.roots -= want }
     }
 
     // Growth from light, water and temperature, by live tissue only.
@@ -248,7 +271,7 @@ pub fn step_column(w: &mut World, col: &Column, day: calendar::Day, days: i64) -
         if let Some(fl) = add_tissue(w, g, GRASS, sh, top, top) {
             f.add(fl);
             live += sh;
-            if let Some(fl) = add_tissue(w, top, GRASS, root, top, top) { f.add(fl) }
+            if let Some(fl) = add_tissue(w, top, GRASS, root, top, top) { f.add(fl); col.roots += root }
         }
         // Transpiration: the water need leaves as vapour.
         f.vapour_out += take_water(w, col, ROOT_CELLS, npp * TRANSPIRATION_RATIO);
@@ -279,6 +302,7 @@ pub fn step_column(w: &mut World, col: &Column, day: calendar::Day, days: i64) -
         w.get_mut(g[0], g[1], g[2]).water.0 += got;
     }
     empty_to_air(w, g);
+    col.live = live.min(w.get(g[0], g[1], g[2]).solid_mass().0).max(0);
     f
 }
 

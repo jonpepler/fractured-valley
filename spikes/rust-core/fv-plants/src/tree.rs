@@ -70,12 +70,14 @@ pub const LAST_BUILD_DOY: u32 = 270;
 pub const CHECK_DOY: u32 = 196;
 /// Seed set, once a year after this day.
 pub const SEED_DOY: u32 = 260;
-/// Gross assimilate per unit of the species' (net) LUE: 2 for NPP/GPP ≈ 0.5
-/// (Waring 1998), × 2 **light-catch stand-in**: the engine's LEAVES optics
-/// (σ 6000/m at 0.3 % solid ⇒ ~0.009 m² one-sided leaf area per 3 g, an
-/// LMA of ~330 g/m² against ~70 for oak) absorb ~1/5 of real foliage's light
-/// per gram. Set `LIGHT_CATCH_X` to 1 once the LEAVES row is fixed.
-pub const LIGHT_CATCH_X: i64 = 2;
+/// Gross assimilate per unit of the species' (net) LUE: `NPP_X` (2) for
+/// NPP/GPP ≈ 0.5 (Waring 1998), × `LIGHT_CATCH_X`, a **labelled stand-in**
+/// for the engine's LEAVES optics: σ 6000/m at 0.3 % solid gives ~0.009 m²
+/// of one-sided leaf area per 3 g, an LMA of ~330 g/m² against ~70 for oak
+/// (Wright et al. 2004), so a gram of engine leaf catches ~1/4.7 of the
+/// light a gram of real oak leaf does. 4 is that ratio rounded down. Set it
+/// to 1 once the LEAVES row carries a real LMA.
+pub const LIGHT_CATCH_X: i64 = 4;
 /// The part of the gross factor that is NPP/GPP (water use is per unit of NPP).
 pub const NPP_X: i64 = 2;
 pub const GROSS_X: i64 = NPP_X * LIGHT_CATCH_X;
@@ -221,6 +223,11 @@ pub const F_LATERAL: u8 = 4;
 /// A lateral that outgrows a stalled tip this many times over takes over
 /// the axis (reiteration).
 pub const TAKEOVER: i64 = 4;
+/// Apical control of a young excurrent stem, /256.
+pub const EXCURRENT_LAMBDA: i128 = 200;
+/// Longest segment a merge of straight old chains makes, cells.
+pub const MERGE_MAX: u8 = 10;
+pub const F_MERGED: u8 = 8;
 
 /// One segment of the branch graph: 1–5 cells along one of 26 directions.
 /// Its cells are derived: it starts `1 + hops` cells from its parent's last
@@ -753,6 +760,8 @@ struct Plan {
     drops: Vec<([i64; 3], u8, Vec<[usize; 3]>)>,
     /// Tissue to build: cell, kind, dry µg (in order of priority).
     adds: Vec<([i64; 3], u8, i64)>,
+    /// Wood already planned per cell (so two allocations can't overfill it).
+    planned: HashMap<usize, i64>,
     /// Reserves turned into roots, µg.
     root_add: i64,
     /// Tissue cells whose water follows their mass.
@@ -895,6 +904,43 @@ fn new_year(t: &mut Tree) {
     if t.stress_years >= sp.starve_years && (h >> 32) % 1_000_000 < 370_000 { t.alive = false; t.death = Some(Death::Starvation) }
 }
 
+/// Coarsens the old skeleton: a node whose only child continues it in the
+/// same direction, with no gap, both past their leafy years and with no
+/// leaf claims, the same ring claims, and the child not a tip, absorbs the
+/// child (up to [`MERGE_MAX`] cells). Every derived cell stays the same
+/// tree's: the merged axis and rings are the union of the two.
+fn merge_chains(t: &mut Tree) {
+    let sp = t.species();
+    let n = t.nodes.len();
+    let kids = t.children();
+    let mut merged_into: Vec<usize> = (0..n).collect();
+    let old = |nd: &Node, year: u16| year.saturating_sub(nd.born) >= sp.leafy_years;
+    let mut any = false;
+    for c in 1..n {
+        let nd = t.nodes[c];
+        if nd.dead() || nd.flags & (F_LATERAL | F_MERGED) != 0 || nd.hops != 0 || kids[c].is_empty() { continue }
+        let p = merged_into[nd.parent as usize];
+        let pd = t.nodes[p];
+        let p_kids = kids[nd.parent as usize].len();
+        if p_kids != 1 || pd.dir != nd.dir || pd.len + nd.len > MERGE_MAX { continue }
+        if !old(&pd, t.year) || !old(&nd, t.year) || pd.leaf_n != 0 || nd.leaf_n != 0 { continue }
+        if pd.rings != nd.rings || pd.ring_skip != nd.ring_skip { continue }
+        let q = &mut t.nodes[p];
+        q.len += nd.len;
+        q.flags = (q.flags & F_LATERAL) | (nd.flags & F_TIP_DEAD);
+        q.q = nd.q;
+        t.nodes[c].flags |= F_MERGED;
+        merged_into[c] = p;
+        any = true;
+    }
+    if !any { return }
+    let mut remap = vec![NIL; n];
+    let mut out = Vec::with_capacity(n);
+    for (i, nd) in t.nodes.iter().enumerate() { if nd.flags & F_MERGED == 0 { remap[i] = out.len() as u16; out.push(*nd) } }
+    for nd in out.iter_mut() { if nd.parent != NIL { nd.parent = remap[merged_into[nd.parent as usize]] } }
+    t.nodes = out;
+}
+
 /// After a successful step: drop shed nodes (whole subtrees, so the
 /// survivors' derived cells don't move).
 fn tidy(t: &mut Tree) {
@@ -926,6 +972,7 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
         k += 1;
     }
     let any = flush || fall || check || build;
+    if flush { merge_chains(t) }
     let mut starts = t.starts();
     let mut own = if any { t.own_map(w, &starts) } else { Own::new() };
     let lf = w.subs[LEAVES as usize].full_mass.0;
@@ -956,6 +1003,10 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
         let spend = spare.max(0) * FLUSH_PERMILLE / 1_000;
         let deficit = leaf_deficit(t, &l, sp.deciduous);
         let cost_exist = deficit * 4 / 3;
+        // An under-built stem is thickened before any new extension.
+        let stem = stem_deficits(w, t, &starts, &wd);
+        let stem_wood = stem_plan(w, t, &mut own, &starts, &mut plan, &stem, (spend - cost_exist).max(0) * 3 / 4);
+        let spend = spend - stem_wood * 4 / 3;
         let (cells, scale) = if spend <= cost_exist {
             (0, if deficit > 0 { spend * 3 / 4 * 1_000 / deficit } else { 1_000 })
         } else {
@@ -974,8 +1025,16 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
         let (leaf, wood): (i64, i64) = (l.iter().sum(), wd.iter().sum());
         // Keep winter upkeep, next spring's leaves, and the leaf share of this
         // season's production (capped at the leaf mass) for next spring's shoots.
-        let buffer = Tree::rm_day(leaf, wood, t.roots) * 30 + if sp.deciduous { leaf * 4 / 3 } else { leaf / 3 } + (t.npp_year * sp.alloc[0] / 256).min(leaf);
-        let spend = (reserve_in(w, &plan.roots, t.roots) - buffer).max(0) / 2;
+        let upkeep = Tree::rm_day(leaf, wood, t.roots) * 30;
+        let reserve = reserve_in(w, &plan.roots, t.roots);
+        // Fine roots are upkeep, not investment (functional balance, Brouwer
+        // 1963): they are kept up to ROOT_PER_LEAF × the leaf mass from
+        // reserves above winter upkeep, before next spring's leaves are set
+        // aside — without them the water zone shrinks and the tree declines.
+        let root_first = ((leaf * ROOT_PER_LEAF / 1_000 - t.roots).max(0) * 4 / 3).min((reserve - upkeep).max(0) / 2);
+        plan.root_add = root_first;
+        let buffer = upkeep + if sp.deciduous { leaf * 4 / 3 } else { leaf / 3 } + (t.npp_year * sp.alloc[0] / 256).min(leaf);
+        let spend = (reserve - root_first - buffer).max(0) / 2;
         if spend > 0 {
             let deficit = leaf_deficit(t, &l, false);
             let leaf_budget = (spend * sp.alloc[0] / 256).min(deficit * 4 / 3);
@@ -985,12 +1044,16 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
             }
             let mut rest = spend - leaf_budget;
             // Functional balance (Brouwer 1963): roots first, up to ROOT_PER_LEAF
-            // × the leaf mass they supply; then wood and roots by allocation.
-            let root_need = ((leaf * ROOT_PER_LEAF / 1_000 - t.roots).max(0) * 4 / 3).min(rest);
+            // × the leaf mass they supply (without them the water zone shrinks
+            // and the tree declines); then the stem's mechanical minimum; then
+            // wood (pipe model) and roots by allocation.
+            let root_need = ((leaf * ROOT_PER_LEAF / 1_000 - t.roots).max(0) * 4 / 3 - root_first).max(0).min(rest);
             rest -= root_need;
+            let stem = stem_deficits(w, t, &starts, &wd);
+            rest -= stem_plan(w, t, &mut own, &starts, &mut plan, &stem, rest * 3 / 4) * 4 / 3;
             let wood_add = rest * sp.alloc[1] / (sp.alloc[1] + sp.alloc[2]) * 3 / 4;
             if wood_add > 0 { wood_plan(w, t, &mut own, &starts, &mut plan, &l, wood_add) }
-            plan.root_add = root_need + rest - wood_add * 4 / 3;
+            plan.root_add = root_first + root_need + rest - wood_add * 4 / 3;
         }
     }
     if flush || build { for &(c, k) in &tissue_before { plan.moisten.push((c, k)) } for &(c, k, _) in &plan.adds { plan.moisten.push((c, k)) } }
@@ -1089,11 +1152,15 @@ fn extend_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &mut Vec<[i64; 3]
     let mut v = vec![0i64; n];
     v[0] = cells;
     let mut grows: Vec<(usize, bool, i64)> = Vec::new();
-    let lam = sp.lambda as i128;
+    // Excurrent youth: until the tree reaches the species' excurrent height
+    // the stem's apical control is strong (λ ≥ EXCURRENT_LAMBDA) and no
+    // lateral takes over a living leader.
+    let young = graph_height(t, starts) < sp.excurrent_cells;
     for i in 0..n {
         if t.nodes[i].dead() || v[i] <= 0 { continue }
+        let lam = if young && t.nodes[i].order == 0 { (sp.lambda as i128).max(EXCURRENT_LAMBDA) } else { sp.lambda as i128 };
         let mut main = kids[i].iter().copied().find(|&c| t.nodes[c].flags & F_LATERAL == 0);
-        if main.is_none() {
+        if main.is_none() && !(young && t.nodes[i].order == 0 && t.nodes[i].flags & F_TIP_DEAD == 0) {
             // Reiteration: a lateral far stronger than a stalled (or dead) tip becomes the axis.
             let best = kids[i].iter().copied().max_by_key(|&c| (qs[c], std::cmp::Reverse(c)));
             if let Some(b) = best {
@@ -1130,6 +1197,10 @@ fn extend_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &mut Vec<[i64; 3]
     }
     // Orders follow the (possibly re-iterated) axes.
     for i in 1..t.nodes.len() { let p = t.nodes[i].parent as usize; t.nodes[i].order = t.nodes[p].order + (t.nodes[i].flags & F_LATERAL != 0) as u8 }
+    // Apical priority: the stem's buds grow first, then by branch order, so
+    // a full node budget never starves the leader.
+    let mut grows = grows;
+    grows.sort_by_key(|&(i, terminal, _)| (t.nodes[i].order + (!terminal) as u8, i));
     for (i, terminal, c) in grows {
         if t.live_nodes() >= MAX_NODES { break }
         shoot_plan(w, t, own, starts, plan, i, terminal, c.min(sp.shoot_max as i64));
@@ -1242,7 +1313,6 @@ fn shoot_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &mut Vec<[i64; 3]>
 /// axis cells and then outward in rings.
 fn wood_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &mut Plan, l: &[i64], wood: i64) {
     let n = t.nodes.len();
-    let full = w.subs[WOOD as usize].full_mass.0;
     let mut lsub = l.to_vec();
     for i in (1..n).rev() { if !t.nodes[i].dead() && t.nodes[i].parent != NIL { let p = t.nodes[i].parent as usize; lsub[p] += lsub[i] } }
     let weights: Vec<i128> = (0..n).map(|i| if t.nodes[i].dead() { 0 } else { lsub[i] as i128 * t.nodes[i].len as i128 }).collect();
@@ -1252,48 +1322,119 @@ fn wood_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: 
     let mut left = wood;
     for i in 0..n {
         if weights[i] == 0 { continue }
-        let mut a = if i == last { left } else { (wood as i128 * weights[i] / total) as i64 };
+        let a = if i == last { left } else { (wood as i128 * weights[i] / total) as i64 };
         left -= a;
         if a <= 0 { continue }
-        let len = t.nodes[i].len as usize;
-        let axis: Vec<[i64; 3]> = (0..len).map(|k| t.axis(starts, i, k)).collect();
-        // Axis cells first, evenly, up to full.
-        let per = a / len as i64;
-        for &c in &axis {
-            if !w.inside(c[0], c[1], c[2]) { continue }
-            let x = per.min((full - mass_as(w, c, WOOD)).max(0));
-            if x > 0 { plan.adds.push((c, WOOD, x)); a -= x }
+        thicken(w, t, own, starts, plan, i, a);
+    }
+}
+
+/// Lays up to `a` µg of new wood on node `i`: along its axis cells evenly up
+/// to full, then outward ring by ring (claiming ring positions where their
+/// cells are free or hold its own leaves). Returns what it placed.
+fn thicken(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &mut Plan, i: usize, mut a: i64) -> i64 {
+    let full = w.subs[WOOD as usize].full_mass.0;
+    let a0 = a;
+    let len = t.nodes[i].len as usize;
+    let axis: Vec<[i64; 3]> = (0..len).map(|k| t.axis(starts, i, k)).collect();
+    let put = |plan: &mut Plan, c: [i64; 3], want: i64| -> i64 {
+        let key = w.idx(c[0] as usize, c[1] as usize, c[2] as usize);
+        let room = (full - mass_as(w, c, WOOD) - plan.planned.get(&key).copied().unwrap_or(0)).max(0);
+        let x = room.min(want);
+        if x > 0 { plan.adds.push((c, WOOD, x)); *plan.planned.entry(key).or_insert(0) += x }
+        x
+    };
+    // Axis cells first, evenly, up to full.
+    let per = a / len as i64;
+    for &c in &axis { if w.inside(c[0], c[1], c[2]) { a -= put(plan, c, per) } }
+    // Then rings round the axis: claimed positions first, then new ones.
+    let rg = ring(main_axis(DIRS[t.nodes[i].dir as usize]));
+    let mut r = 0usize;
+    while a > 0 && r < RING_MAX as usize {
+        if r >= t.nodes[i].rings as usize {
+            // Claim position r where its cells are free (or own leaves);
+            // skip it only if none is.
+            let free: Vec<bool> = axis.iter().map(|&c| matches!(t.probe(w, own, add3(c, rg[r])), Probe::Free | Probe::Own(_, LEAVES, _))).collect();
+            t.nodes[i].rings = r as u8 + 1;
+            if !free.iter().any(|f| *f) { t.nodes[i].ring_skip |= 1 << r; r += 1; continue }
+            for (k, &c) in axis.iter().enumerate() {
+                if !free[k] { continue }
+                let p = add3(c, rg[r]);
+                displace(w, t, own, starts, plan, p);
+                own.insert(w.idx(p[0] as usize, p[1] as usize, p[2] as usize), (i as u16, WOOD, r as u8));
+            }
         }
-        // Then rings round the axis: claimed positions first, then new ones.
-        let rg = ring(main_axis(DIRS[t.nodes[i].dir as usize]));
-        let mut r = 0usize;
-        while a > 0 && r < RING_MAX as usize {
-            if r >= t.nodes[i].rings as usize {
-                // Claim position r where its cells are free (or own leaves);
-                // skip it only if none is.
-                let free: Vec<bool> = axis.iter().map(|&c| matches!(t.probe(w, own, add3(c, rg[r])), Probe::Free | Probe::Own(_, LEAVES, _))).collect();
-                t.nodes[i].rings = r as u8 + 1;
-                if !free.iter().any(|f| *f) { t.nodes[i].ring_skip |= 1 << r; r += 1; continue }
-                for (k, &c) in axis.iter().enumerate() {
-                    if !free[k] { continue }
-                    let p = add3(c, rg[r]);
-                    displace(w, t, own, starts, plan, p);
-                    own.insert(w.idx(p[0] as usize, p[1] as usize, p[2] as usize), (i as u16, WOOD, r as u8));
-                }
+        if t.nodes[i].ring_skip >> r & 1 == 0 {
+            // Spread evenly over the position's cells that are this node's.
+            let mine: Vec<[i64; 3]> = axis.iter().map(|&c| add3(c, rg[r])).filter(|p| w.inside(p[0], p[1], p[2]) && own.get(&w.idx(p[0] as usize, p[1] as usize, p[2] as usize)).map_or(false, |o| o.0 as usize == i && o.1 == WOOD)).collect();
+            if !mine.is_empty() {
+                let per = (a / mine.len() as i64).max(1);
+                for &p in &mine { if a > 0 { a -= put(plan, p, per.min(a)) } }
             }
-            if t.nodes[i].ring_skip >> r & 1 == 0 {
-                for &c in &axis {
-                    if a <= 0 { break }
-                    let p = add3(c, rg[r]);
-                    // Only the ring cells that are this node's.
-                    if !w.inside(p[0], p[1], p[2]) || own.get(&w.idx(p[0] as usize, p[1] as usize, p[2] as usize)).map_or(true, |o| o.0 as usize != i || o.1 != WOOD) { continue }
-                    let x = (full - mass_as(w, p, WOOD)).max(0).min(a);
-                    if x > 0 { plan.adds.push((p, WOOD, x)); a -= x }
-                }
-            }
-            r += 1;
+        }
+        r += 1;
+    }
+    a0 - a
+}
+
+/// The main stem: node 0 and its axis continuations upward.
+fn stem_chain(t: &Tree) -> Vec<usize> {
+    let mut out = vec![0usize];
+    let mut i = 0usize;
+    loop {
+        match (i + 1..t.nodes.len()).find(|&c| t.nodes[c].parent as usize == i && t.nodes[c].flags & F_LATERAL == 0 && !t.nodes[c].dead()) {
+            Some(c) => { out.push(c); i = c }
+            None => return out,
         }
     }
+}
+
+/// Height of the tree's highest axis cell above the soil top, cells (from
+/// the graph alone).
+fn graph_height(t: &Tree, starts: &[[i64; 3]]) -> i64 {
+    (0..t.nodes.len()).filter(|&i| !t.nodes[i].dead()).map(|i| t.end(starts, i)[2].max(starts[i][2]) - t.base[2] as i64).max().unwrap_or(0)
+}
+
+/// Mechanical stability (elastic similarity, McMahon 1973 Science
+/// 179:1201): a column of green wood buckles at H = 0.79 (E/ρ)^⅓ D^⅔ ≈
+/// 170 m^⅓ · D^⅔ (E ≈ 10 GPa, ρ ≈ 1000 kg/m³ green); trees keep a safety
+/// factor of ~4, so a stem carrying `h_mm` of tree above it needs at least
+/// D = (h / 42.5 m)^1.5. Returns that diameter, mm.
+pub fn stem_min_diameter_mm(h_mm: i64) -> i64 {
+    let r_e6 = h_mm.max(0) * 1_000_000 / 42_500; // (h / 42.5 m) × 10⁶
+    r_e6 * calendar::isqrt(r_e6) / 1_000_000
+}
+
+/// Wood the main stem lacks for the load above each of its cells (µg):
+/// the elastic-similarity minimum cross-section against what each stem
+/// segment holds per cell of length.
+fn stem_deficits(w: &World, t: &Tree, starts: &[[i64; 3]], wd: &[i64]) -> Vec<(usize, i64)> {
+    let full = w.subs[WOOD as usize].full_mass.0;
+    let top = graph_height(t, starts);
+    let mut out = Vec::new();
+    for i in stem_chain(t) {
+        let n = t.nodes[i].len as i64;
+        let mut need = 0i64;
+        for k in 0..n as usize {
+            let h = t.axis(starts, i, k)[2] - t.base[2] as i64;
+            let d = stem_min_diameter_mm((top - h) * CELL_MM);
+            // Disc area (mm²) as wood per cell of length: area / face × full.
+            need += d * d * 3_142 / 4_000 * full / (CELL_MM * CELL_MM);
+        }
+        let lack = need - wd[i];
+        if lack > 0 { out.push((i, lack)) }
+    }
+    out
+}
+
+/// Lays up to `budget` µg of wood on the under-built stem, base first.
+fn stem_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &mut Plan, deficits: &[(usize, i64)], budget: i64) -> i64 {
+    let mut left = budget;
+    for &(i, lack) in deficits {
+        if left <= 0 { break }
+        left -= thicken(w, t, own, starts, plan, i, lack.min(left));
+    }
+    budget - left
 }
 
 /// Takenaka shedding at midsummer: a lateral branch whose light can't pay
