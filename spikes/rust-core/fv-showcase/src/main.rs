@@ -193,15 +193,15 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     let mut ground: Vec<usize> = raw.iter().map(|&v| base + ((v - lo) / span * a.relief as f32).round() as usize).collect();
     // Level the camp (hut and hearth) a little: the ground there takes the camp's mean.
     let hut = [n * 3 / 10, n * 6 / 10];
-    let hearth = [hut[0] + 32, hut[1] - 14];
+    let hearth = [hut[0] + 48, hut[1] - 14];
     let carcass = [n * 7 / 10, n * 3 / 10];
-    let camp: Vec<usize> = (0..n * n).filter(|i| { let (x, y) = (i % n, i / n); x.abs_diff(hut[0] + 15) < 30 && y.abs_diff(hut[1]) < 30 }).collect();
+    let camp: Vec<usize> = (0..n * n).filter(|i| { let (x, y) = (i % n, i / n); x.abs_diff(hut[0] + 25) < 38 && y.abs_diff(hut[1]) < 30 }).collect();
     let mean = camp.iter().map(|&i| ground[i]).sum::<usize>() / camp.len().max(1);
     // Level the camp, easing back to the natural ground over 20 cells round it
     // (no step at its edge).
     for i in 0..n * n {
         let (x, y) = ((i % n) as f32, (i / n) as f32);
-        let (dx, dy) = ((x - (hut[0] + 15) as f32).abs() - 30.0, (y - hut[1] as f32).abs() - 30.0);
+        let (dx, dy) = ((x - (hut[0] + 25) as f32).abs() - 38.0, (y - hut[1] as f32).abs() - 30.0);
         let d = dx.max(dy);
         let k = if d <= 0.0 { 1.0 } else { (1.0 - d / 20.0).max(0.0) };
         if k > 0.0 { ground[i] = (ground[i] as f32 * (1.0 - k) + mean as f32 * k).round() as usize }
@@ -235,10 +235,10 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
         for z in 0..=top { w.set(x, y, z, if z + 3 <= top { stone } else { soil }) }
         if in_pond(x, y) { for z in top + 1..=pond_top { w.set(x, y, z, Cell::puddle(100, t, &subs)) } continue }
         // The camp's trodden floor, ragged at its edge, and a path from the door down the meadow.
-        let (cdx, cdy) = (x as f32 - (hut[0] + 15) as f32, y as f32 - (hut[1] as f32 - 4.0));
+        let (cdx, cdy) = (x as f32 - (hut[0] + 26) as f32, y as f32 - (hut[1] as f32 - 4.0));
         let ragged = 3.0 * noise(x, y, 0x7d, 5.0);
-        let trodden = cdx.abs() < 19.0 + ragged && cdy.abs() < 15.0 + ragged;
-        let path = { let (px, py) = (x as f32 - (hut[0] + 30) as f32, y as f32 - (hut[1] as f32 - 10.0)); px > 0.0 && py < 0.0 && (px + py * 0.6).abs() < 2.5 + 1.5 * noise(x, y, 0x9a, 3.0) && px < 110.0 };
+        let trodden = cdx.abs() < 31.0 + ragged && cdy.abs() < 16.0 + ragged;
+        let path = { let (px, py) = (x as f32 - (hut[0] + 50) as f32, y as f32 - (hut[1] as f32 - 10.0)); px > 0.0 && py < 0.0 && (px + py * 0.6).abs() < 2.5 + 1.5 * noise(x, y, 0x9a, 3.0) && px < 110.0 };
         if top + 1 >= a.nz { continue }
         if trodden || path { continue }
         // Stones: a few low boulders and scattered cobbles on the meadow.

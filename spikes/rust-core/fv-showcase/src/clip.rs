@@ -81,18 +81,20 @@ pub fn run(w: &World, s: Spec) {
         }
     }
     // The hearth: a flame held to the kindling (~2 kW over its cells) for the first 6 s.
-    let lit_ticks = 120u64;
+    let lit_ticks = 200u64;
     let t_start = sim.world.tick;
     for c in &s.light {
         let (x, y) = (c[0] - s.corner[0], c[1] - s.corner[1]);
         for k in 0..lit_ticks {
-            sim.schedule(Scheduled { tick: t_start + k, peer: 0, seq: ((x as u32) << 8) | y as u32, command: Command::Heat { x: x as u16, y: y as u16, z: c[2] as u16, energy: joules(100) } });
+            sim.schedule(Scheduled { tick: t_start + k, peer: 0, seq: ((x as u32) << 8) | y as u32, command: Command::Heat { x: x as u16, y: y as u16, z: c[2] as u16, energy: joules(300) } });
         }
     }
     sim.flames = Some(vec![]);
     let t = Instant::now();
     for _ in 0..s.preroll { step(&mut sim, &mut bodies) }
     let preroll_s = t.elapsed().as_secs_f64();
+    let burning = |w: &World| { let mut n = 0; for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { if w.get(x, y, z).lit { n += 1 } } } } n };
+    println!("clip: {} kindling cells heated; {} cells burning after the preroll", s.light.len(), burning(&sim.world));
     // Film.
     let band = 24 * s.scale;
     let (width, height) = ((s.view[0] as u32 * s.scale).next_multiple_of(2), (s.view[1] as u32 * s.scale).next_multiple_of(2));
