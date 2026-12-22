@@ -106,7 +106,7 @@ fn pond(t: f32) -> Vec<Figure> {
         let ring = standin::circle(c, r, id as f32, id % 2 == 0);
         v.push(standin::along_on(id, Plan::Fish, &ring, t, 3.0, Hint::Swim, Shape::default(), standin::TROUT, z));
     }
-    let ring = standin::circle([32.0, 32.0], 12.0, 0.0, false);
+    let ring = standin::circle([32.0, 32.0], 8.0, 0.0, false);
     let mut deer = standin::along_on(4, Plan::Quadruped, &ring, t, 15.0, Hint::Swim, standin::DEER_SHAPE, DEER, &surface);
     deer.marks = standin::DEER_MARKS.to_vec();
     v.push(deer);

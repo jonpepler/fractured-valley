@@ -645,8 +645,10 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
     let hoof = 0.02 * l;
     let half = 0.25 * l;
     let swim = hint == Hint::Swim;
-    // Swimming: the body floats at the surface `at[2]`, nothing touches ground.
-    let gz = |p: V3| if swim { at[2] - 0.05 * l } else { ground(p[0], p[1]) };
+    // Swimming: the body floats just under the surface `at[2]`, only the
+    // line of the back breaking it, the neck and head held up clear of the
+    // water; nothing touches ground.
+    let gz = |p: V3| if swim { at[2] - 0.22 * l } else { ground(p[0], p[1]) };
     let mut j = vec![[0.0f32; 3]; quadruped::COUNT];
     let lying = matches!(hint, Hint::Rest | Hint::Sleep);
     let bounding = matches!(hint, Hint::Flee | Hint::Hop);
@@ -693,7 +695,8 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
             Hint::Eat => (0.0, 1.0 - 0.1 * (0.5 + 0.5 * (TAU * phase * 5.0).sin())),
             Hint::Alert => (1.0, 0.0),
             Hint::Flee | Hint::Hop => (0.4, 0.0),
-            Hint::Rest | Hint::Swim => (0.2, 0.0),
+            Hint::Rest => (0.2, 0.0),
+            Hint::Swim => (0.5, 0.0),
             _ => (0.3, 0.0),
         };
         // Eating reaches further ahead (at the food), grazing crops near the forefeet.
