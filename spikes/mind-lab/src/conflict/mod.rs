@@ -2,7 +2,8 @@
 //! slow to it). The species-agnostic core. Design: the store's
 //! `research/aggression-2026-12-22/design.md`.
 //!
-//! A contest is a ladder: display, then threat, then contact, then a fight. Each round, a mind
+//! A contest is a ladder: display, then threat, then contact, then a fight, then (for a species
+//! that has them) a fight with weapons. Each round, a mind
 //! weighs **its own estimate** of winning against what is at stake and what the next rung would
 //! cost it, and escalates one rung, holds, or yields:
 //!
@@ -32,9 +33,12 @@ pub const DISPLAY: u8 = 0;
 pub const THREAT: u8 = 1;
 pub const CONTACT: u8 = 2;
 pub const FIGHT: u8 = 3;
-pub const RUNGS: usize = 4;
+/// A fight with weapons (clubs, spears): the last rung, as in the Yanomamö duels that climb from
+/// chest-pounding to side-slapping to club fights and only then to arrows (Chagnon 1968).
+pub const ARMED: u8 = 4;
+pub const RUNGS: usize = 5;
 /// Rung names, for reports.
-pub const RUNG_NAMES: [&str; RUNGS] = ["display", "threat", "contact", "fight"];
+pub const RUNG_NAMES: [&str; RUNGS] = ["display", "threat", "contact", "fight", "armed"];
 
 /// What a species brings to a contest (all per mille unless stated).
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -80,8 +84,8 @@ impl ContestParams {
     /// People: they can do every rung; a fight risks most of what they could want; a shove a fifth
     /// of that. Calibrated in the WO23 runs (design note §5).
     pub const PEOPLE: ContestParams = ContestParams {
-        rungs: 0b1111,
-        cost: [0, 60, 220, 420],
+        rungs: 0b11111,
+        cost: [0, 60, 220, 420, 800],
         per_round: 40,
         margin: 30,
         noise: 120,
@@ -313,7 +317,7 @@ mod tests {
                 if rung[0].max(rung[1]) == level { rounds += 1; } else { rounds = 0; }
             }
             if loser == 1 { kept += 1; }
-            if rung.iter().any(|r| *r == Some(FIGHT)) { fights += 1; }
+            if rung.iter().any(|r| r.is_some_and(|x| x >= FIGHT)) { fights += 1; }
         }
         assert!(kept >= 200, "{kept}");
         assert!(fights <= 45, "{fights}");
