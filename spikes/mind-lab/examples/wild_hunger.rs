@@ -1,0 +1,132 @@
+//! A measure only: replays a wild run tick by tick and, for every hunger death, prints the dead
+//! person's last 30 days (reserves, what they ate and burnt, illness, wounds, how far from home,
+//! what they spent the day doing, their job) and their village's food on the death day and 30 days
+//! before (larder, ripe plants and meat near the hut), and how their village-mates were faring.
+//! It changes nothing in the run: the same mode and seed give the same world as `long_run`.
+//! `cargo run --release --example wild_hunger -- MODE SEED [DAYS]`
+use fv_mind_lab::wild::fixed::dist;
+use fv_mind_lab::wild::sense::Act;
+use fv_mind_lab::wild::sim::{expand_mode, Sim, Spec};
+use fv_mind_lab::wild::world::{winter_season, Cause, What, DAY_S, TICK};
+use std::collections::VecDeque;
+
+/// One person's day, as measured.
+#[derive(Clone, Default)]
+struct Day { day: u32, doy: i32, fat_kj: i64, fed_kj: i64, ate_kj: i64, burnt_kj: i64, sick: u8, wounds: u8, pain: i32,
+    home_m: i64, far_m: i64, eat: u32, walk: u32, stay: u32, sleep: u32, other: u32, job: u8 }
+
+/// A village's food near its hut (within `NEAR_MM`).
+#[derive(Clone, Copy, Default)]
+struct Food { larder_kj: i64, plant_mouthfuls: i64, plants_ripe: i64, meat_kj: i64 }
+
+const NEAR_MM: i64 = 3_000_000;
+const KEEP: usize = 30;
+
+fn village_food(s: &Sim, v: usize) -> Food {
+    let w = &s.w;
+    let Some(&(hut, _)) = w.huts.get(v) else { return Food::default() };
+    let (hx, hy) = (w.places[hut].x as i64, w.places[hut].y as i64);
+    let mut f = Food::default();
+    for p in &w.places {
+        if !p.on { continue; }
+        match p.what {
+            What::Larder(u) if u as usize == v => f.larder_kj += p.amount as i64,
+            What::Plant(_) | What::Carcass if dist(p.x as i64 - hx, p.y as i64 - hy) <= NEAR_MM => {
+                if matches!(p.what, What::Carcass) { f.meat_kj += p.amount as i64 } else if p.amount > 0 { f.plant_mouthfuls += p.amount as i64; f.plants_ripe += 1; }
+            }
+            _ => {}
+        }
+    }
+    f
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let (mode, seed) = (a[1].clone(), a[2].parse::<u64>().expect("seed"));
+    let days: u32 = a.get(3).map_or(730, |d| d.parse().expect("days"));
+    let mut s = Sim::build(&Spec::new(&expand_mode(&mode), seed, 1));
+    let n0 = s.folk.len();
+    let mut ring: Vec<VecDeque<Day>> = vec![VecDeque::new(); n0];
+    let mut cur: Vec<Day> = vec![Day::default(); n0];
+    let mut eaten0: Vec<i64> = s.w.bodies.iter().map(|b| b.eaten).collect();
+    let mut burnt0: Vec<i64> = s.w.bodies.iter().map(|b| b.burnt_j).collect();
+    let mut food_hist: Vec<VecDeque<Food>> = vec![VecDeque::new(); s.w.huts.len()];
+    let mut dead_seen: Vec<bool> = s.w.bodies.iter().map(|b| b.died.is_some()).collect();
+    let ticks_day = DAY_S / TICK;
+    println!("# wild_hunger {mode} seed {seed} days {days}");
+    for _ in 0..days {
+        for _ in 0..ticks_day {
+            let order: Vec<usize> = (0..s.folk.len()).collect();
+            s.step(1, &order);
+            let n = s.w.bodies.len();
+            if ring.len() < n { ring.resize(n, VecDeque::new()); cur.resize(n, Day::default()); eaten0.resize(n, 0); burnt0.resize(n, 0); dead_seen.resize(n, false);
+                for i in 0..n { if eaten0[i] == 0 && burnt0[i] == 0 { eaten0[i] = s.w.bodies[i].eaten; burnt0[i] = s.w.bodies[i].burnt_j; } } }
+            for i in 0..n {
+                let b = &s.w.bodies[i];
+                if !b.alive && b.died.is_none() { continue; }
+                let c = &mut cur[i];
+                if b.asleep { c.sleep += 1 } else { match b.act { Act::Eat(_) => c.eat += 1, Act::Walk { .. } | Act::WalkTo(_) => c.walk += 1, Act::Stay => c.stay += 1, _ => c.other += 1 } }
+                if let Some(&(hut, _)) = s.w.huts.get(b.village as usize) {
+                    let m = dist(b.x as i64 - s.w.places[hut].x as i64, b.y as i64 - s.w.places[hut].y as i64) / 1000;
+                    c.far_m = c.far_m.max(m); c.home_m = m;
+                }
+            }
+        }
+        let n = s.w.bodies.len();
+        let day = s.w.day() as u32;
+        for v in 0..food_hist.len() { let f = village_food(&s, v); let h = &mut food_hist[v]; h.push_back(f); if h.len() > KEEP + 1 { h.pop_front(); } }
+        for i in 0..n {
+            let b = &s.w.bodies[i];
+            if !b.alive && (b.died.is_none() || dead_seen[i]) { continue; }
+            let mut c = std::mem::take(&mut cur[i]);
+            c.day = day; c.doy = s.w.doy(); c.fat_kj = b.fat / 1000; c.fed_kj = b.fed / 1000;
+            c.ate_kj = (b.eaten - eaten0[i]) / 1000; c.burnt_kj = (b.burnt_j - burnt0[i]) / 1000; eaten0[i] = b.eaten; burnt0[i] = b.burnt_j;
+            c.sick = s.w.d24.ill.sick.get(i).copied().unwrap_or(0); c.wounds = b.wounds; c.pain = b.pain;
+            c.job = s.folk.get(i).map_or(0, |v| v.mental.ext.job);
+            let r = &mut ring[i]; r.push_back(c); if r.len() > KEEP { r.pop_front(); }
+            if let Some((dd, cause)) = b.died { if !dead_seen[i] {
+                dead_seen[i] = true;
+                if cause == Cause::Hunger { report(&s, i, dd, &ring[i], &food_hist); }
+            } }
+        }
+    }
+}
+
+fn report(s: &Sim, i: usize, dd: u32, r: &VecDeque<Day>, food: &[VecDeque<Food>]) {
+    let w = &s.w;
+    let b = &w.bodies[i];
+    let v = b.village as usize;
+    let age_y = w.age(i) as f64 / 365.0;
+    let sex = if w.ext3.female.get(i).copied().unwrap_or(false) { "F" } else { "M" };
+    let mother = w.ext3.mother.get(i).copied().unwrap_or(u32::MAX);
+    let mother_alive = w.ext3.uid.iter().position(|&u| u == mother).map(|m| w.bodies[m].alive);
+    let doy = w.doy();
+    println!("\n## hunger death: day {dd} (doy {doy}, {}), uid {}, slot {i}, {sex}, age {age_y:.1}, village {v}{}, mother alive {:?}, job {}",
+        if winter_season(doy) { "winter" } else { "not winter" }, w.ext3.uid.get(i).copied().unwrap_or(0), if b.wanderer { " (wanderer)" } else { "" }, mother_alive,
+        s.folk.get(i).map_or(0, |x| x.mental.ext.job));
+    println!("  day doy fat_kJ fed_kJ ate_kJ burnt_kJ sick wounds pain home_m far_m | ticks eat walk stay sleep other | job");
+    for d in r { println!("  {:4} {:3} {:6} {:6} {:6} {:8} {:4} {:6} {:4} {:6} {:5} | {:4} {:4} {:4} {:4} {:4} | {}",
+        d.day, d.doy, d.fat_kj, d.fed_kj, d.ate_kj, d.burnt_kj, d.sick, d.wounds, d.pain, d.home_m, d.far_m, d.eat, d.walk, d.stay, d.sleep, d.other, d.job); }
+    let deficit = r.iter().filter(|d| d.ate_kj < d.burnt_kj).count();
+    let zero = r.iter().filter(|d| d.ate_kj == 0).count();
+    let ate: i64 = r.iter().map(|d| d.ate_kj).sum();
+    let burnt: i64 = r.iter().map(|d| d.burnt_kj).sum();
+    let ill_days = r.iter().filter(|d| d.sick != 0).count();
+    let first_sick = r.iter().position(|d| d.sick != 0);
+    println!("  last {} days: deficit days {deficit}, days eating nothing {zero}, ate {ate} kJ, burnt {burnt} kJ, days ill {ill_days} (first at row {:?}), wounded on last day {}",
+        r.len(), first_sick, r.back().map_or(0, |d| d.wounds));
+    if let Some(h) = food.get(v) {
+        let (now, then) = (h.back().copied().unwrap_or_default(), h.front().copied().unwrap_or_default());
+        println!("  village {v} food within {} km of hut: now larder {} kJ, ripe plants {} ({} mouthfuls), meat {} kJ; {} days before: larder {} kJ, ripe plants {} ({} mouthfuls), meat {} kJ",
+            NEAR_MM / 1_000_000, now.larder_kj, now.plants_ripe, now.plant_mouthfuls, now.meat_kj, h.len() - 1, then.larder_kj, then.plants_ripe, then.plant_mouthfuls, then.meat_kj);
+    }
+    let mut mates: Vec<(i64, usize)> = (0..w.bodies.len()).filter(|&j| j != i && w.bodies[j].alive && w.bodies[j].village as usize == v).map(|j| (w.bodies[j].fat / 1000, j)).collect();
+    mates.sort();
+    let adults: Vec<i64> = mates.iter().filter(|&&(_, j)| w.age(j) >= 15 * 365).map(|&(f, _)| f).collect();
+    let q = |xs: &[i64], p: usize| if xs.is_empty() { 0 } else { xs[(xs.len() - 1) * p / 100] };
+    println!("  village-mates alive {}: fat kJ min {} p25 {} median {} p75 {} max {}; adults {} (median {}); mates under 5,000 kJ {}",
+        mates.len(), q(&mates.iter().map(|m| m.0).collect::<Vec<_>>(), 0), q(&mates.iter().map(|m| m.0).collect::<Vec<_>>(), 25), q(&mates.iter().map(|m| m.0).collect::<Vec<_>>(), 50),
+        q(&mates.iter().map(|m| m.0).collect::<Vec<_>>(), 75), q(&mates.iter().map(|m| m.0).collect::<Vec<_>>(), 100), adults.len(), q(&adults, 50), mates.iter().filter(|m| m.0 < 5_000).count());
+    let hungry_near = w.ext3.deaths.iter().filter(|d| d.cause as usize == Cause::Hunger.ix() && (d.day as i64 - dd as i64).abs() <= 30).count();
+    println!("  hunger deaths in the whole world within 30 days: {hungry_near}");
+}
