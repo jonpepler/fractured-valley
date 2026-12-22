@@ -402,6 +402,19 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_
         }
         let girth = f.shape.girth.max(20) as f32 / 100.0;
         let bushy = f.shape.bushy_tail && f.plan == Plan::Quadruped;
+        // A four-legged body's build from its shape: longer legs and neck
+        // are slimmer ones (a deer's), and the body and head of a leggy
+        // animal narrower; a crouching body (a hare's) keeps its plump body,
+        // round head and strong hind legs, and its short tail is a puffed
+        // scut.
+        let quad = f.plan == Plan::Quadruped;
+        let crouch = if quad { fv_draw::standin::crouch(&f.shape) } else { 0.0 };
+        let (kl, kn) = (f.shape.legs.max(20) as f32 / 100.0, f.shape.neck.max(20) as f32 / 100.0);
+        let lean = |k: f32| k + (1.0 - k) * crouch;
+        let slim_body = lean(0.88 / kl.sqrt());
+        let slim_neck = lean(0.72 / kn.sqrt());
+        let slim_leg = lean(0.8 / kl.powf(0.7)).max(0.85 * crouch);
+        let scut = crouch > 0.0 && f.shape.tail <= 80 && !bushy;
         let fwd = [fl[0], fl[1], 0.0];
         let push = |out: &mut Vec<Bone>, pa: [f32; 3], pb: [f32; 3], ra: f32, rb: f32, c: [f32; 3], alt: [f32; 3], flags: u32, patch: [f32; 4], dir: [f32; 3]| {
             out.push(Bone {
@@ -424,6 +437,19 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_
             if trunk(f.plan, i) { ra *= girth; rb *= girth }
             // A brush: the tail drawn thick and full.
             if bushy && (i == 5 || i == 6) { ra *= if i == 5 { 2.4 } else { 3.4 }; rb *= if i == 5 { 3.4 } else { 2.6 } }
+            if quad {
+                let (ka, kb) = match i {
+                    0 | 1 => (slim_body, slim_body),
+                    2 => (slim_neck, slim_neck),
+                    3 => (lean(0.8), lean(0.62)),
+                    4 => (lean(0.68), lean(0.55)),
+                    5 | 6 if scut => (2.2, 2.2),
+                    7..=18 => (slim_leg, slim_leg),
+                    _ => (1.0, 1.0),
+                };
+                ra *= ka;
+                rb *= kb;
+            }
             radii.push((ra, rb));
             match (f.plan, i) {
                 // A person's head: a face toward `facing`, hair over the rest.
@@ -435,7 +461,13 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_
                 (Plan::Quadruped, 4) => flags |= SIDE_EYE,
                 _ => {}
             }
-            push(&mut out, joints[a], joints[b], ra, rb, colour(part), alt, flags, [0.0; 4], [0.0; 3]);
+            // A scut shows white: the belly's pale colour, unless the
+            // figure marks its tail itself.
+            let c = match f.marks.iter().find(|m| m.0 == Mark::Belly) {
+                Some(&(_, pale)) if scut && (i == 5 || i == 6) && !f.marks.iter().any(|m| m.0 == Mark::TailTip) => tone(pale),
+                _ => colour(part),
+            };
+            push(&mut out, joints[a], joints[b], ra, rb, c, alt, flags, [0.0; 4], [0.0; 3]);
         }
         // Ears, and antlers, from the head (four-legged animals).
         if f.plan == Plan::Quadruped {
@@ -451,23 +483,28 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_
             if ears > 0.0 {
                 // Laid back when fleeing or asleep, pricked when alert.
                 let up = match f.hint { Hint::Flee | Hint::Sleep | Hint::Swim => 0.35, Hint::Alert => 1.3, _ => 1.0 };
-                let len = 0.07 * size * ears;
+                // Long ears (a hare's) stand up straighter and closer
+                // together, and are broader to the tip, so they still show
+                // on a body a few pixels long.
+                let long = ((ears - 1.6) / 0.6).clamp(0.0, 1.0);
+                let len = 0.07 * size * ears * (1.0 + 0.2 * long);
+                let (back, spread, wide) = (0.6 - 0.35 * long, 0.4 - 0.22 * long, 0.024 + 0.008 * long);
                 for side in [1.0f32, -1.0] {
                     let base = at(h, 0.6 * rh, 0.3 * rh, side * 0.55 * rh);
-                    let e = dir(up, 0.6, side * 0.4);
+                    let e = dir(up, back, side * spread);
                     let tip = [base[0] + e[0] * len, base[1] + e[1] * len, base[2] + e[2] * len];
-                    push(&mut out, base, tip, 0.024 * size * ears.sqrt(), 0.01 * size * ears.sqrt(), fur, fur, 0, [0.0; 4], [0.0; 3]);
+                    push(&mut out, base, tip, wide * size * ears.sqrt(), (0.01 + 0.008 * long) * size * ears.sqrt(), fur, fur, 0, [0.0; 4], [0.0; 3]);
                 }
             }
             let ant = f.shape.antlers as f32 / 100.0;
             if ant > 0.0 {
                 let horn = colour(Part::Horn);
-                let len = 0.16 * size * ant;
+                let len = 0.2 * size * ant;
                 for side in [1.0f32, -1.0] {
                     let base = at(h, 0.8 * rh, 0.15 * rh, side * 0.3 * rh);
                     let e = dir(1.0, 0.35, side * 0.45);
                     let tip = [base[0] + e[0] * len, base[1] + e[1] * len, base[2] + e[2] * len];
-                    push(&mut out, base, tip, 0.016 * size, 0.008 * size, horn, horn, 0, [0.0; 4], [0.0; 3]);
+                    push(&mut out, base, tip, 0.018 * size, 0.01 * size, horn, horn, 0, [0.0; 4], [0.0; 3]);
                     // One forward tine from partway up.
                     let mid = std::array::from_fn::<f32, 3, _>(|i| base[i] + (tip[i] - base[i]) * 0.5);
                     let t = dir(0.6, -0.7, side * 0.1);

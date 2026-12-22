@@ -103,8 +103,23 @@ pub fn person_colours(seed: u64) -> Colours {
     [SKIN[h(1) % 5], CLOTH[h(2) % 7], HAIR[h(3) % 5], [0; 3], [0; 3], [0; 3], [0x2a, 0x22, 0x1c]]
 }
 
-/// A red deer's colours (fur red-brown; horn for the hooves).
-pub const DEER: Colours = [[0; 3], [0; 3], [0; 3], [0x9a, 0x62, 0x38], [0; 3], [0; 3], [0x2a, 0x22, 0x1e]];
+/// A red deer's colours (fur a greyish brown, warmer than winter grey but
+/// well clear of a fox's orange; horn for the hooves).
+pub const DEER: Colours = [[0; 3], [0; 3], [0; 3], [0x7c, 0x60, 0x48], [0; 3], [0; 3], [0x2a, 0x22, 0x1e]];
+/// A red deer's markings: the pale buff rump patch and a dark muzzle.
+pub const DEER_MARKS: [(crate::Mark, [u8; 3]); 2] = [(crate::Mark::Rump, [0xd8, 0xcc, 0xb0]), (crate::Mark::Face, [0x3a, 0x30, 0x2a])];
+/// A red deer's proportions: a long neck, a short tail, large ears.
+pub const DEER_SHAPE: Shape = Shape { legs: 100, neck: 110, tail: 35, ears: 110, antlers: 0, girth: 95, bushy_tail: false };
+
+/// How much a body sits crouched like a hare or rabbit, 0 … 1, from its
+/// [`Shape`]: long ears (over about twice the usual) go with long hind
+/// legs folded under a hunched body and a short scut. Standing, grazing
+/// or resting, such a body sits on its long hind feet rather than
+/// standing square on four legs.
+pub fn crouch(shape: &Shape) -> f32 {
+    if shape.bushy_tail { return 0.0 }
+    ((shape.ears as f32 - 180.0) / 40.0).clamp(0.0, 1.0)
+}
 /// A crow's (feather near black, horn for beak and feet).
 pub const CROW: Colours = [[0; 3], [0; 3], [0; 3], [0; 3], [0x2a, 0x28, 0x32], [0; 3], [0x1a, 0x18, 0x16]];
 /// A gull's (feather pale grey, beak and feet yellow).
@@ -540,6 +555,12 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
     let hint = match hint { Hint::Fly | Hint::Glide => Hint::Stand, h => h };
     let g = gait_params(Plan::Quadruped, l, hint, shape);
     let (kl, kn, kt) = (shape.legs.max(20) as f32 / 100.0, shape.neck.max(20) as f32 / 100.0, shape.tail as f32 / 100.0);
+    let crouch = crouch(shape);
+    if crouch >= 0.5 && matches!(hint, Hint::Stand | Hint::Graze | Hint::Rest | Hint::Alert | Hint::Eat) {
+        return crouched_pose(at, heading, l, hint, phase, shape, ground);
+    }
+    // A croucher's hind legs are long and its forelegs short.
+    let (kf, kh) = (kl * (1.0 - 0.12 * crouch), kl * (1.0 + 0.3 * crouch));
     let hoof = 0.02 * l;
     let half = 0.25 * l;
     let swim = hint == Hint::Swim;
@@ -643,16 +664,84 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
             // Paddling under the body: each foot circles in the water.
             let a = TAU * (phase + offs[k]);
             let foot = fr.at(top, 0.14 * l * kl * a.sin(), 0.0, -0.32 * l * kl + 0.08 * l * kl * a.cos());
-            quad_leg(top, foot, fore, l, kl, &fr, 0.6 * (0.5 + 0.5 * a.cos()))
+            quad_leg(top, foot, fore, l, if fore { kf } else { kh }, &fr, 0.6 * (0.5 + 0.5 * a.cos()))
         } else if g.speed == 0.0 {
             let q = fr.at(at, f.along + if fore { 0.01 * l } else { -0.02 * l }, f.side, 0.0);
-            quad_leg(top, [q[0], q[1], gz(q) + hoof], fore, l, kl, &fr, 0.0)
+            quad_leg(top, [q[0], q[1], gz(q) + hoof], fore, l, if fore { kf } else { kh }, &fr, 0.0)
         } else {
             let (foot, q) = foot_at(phase, &g, &f, at, &fr, ground, hoof, &|p, _| p);
             let fold = (PI * q).sin();
-            quad_leg(top, foot, fore, l, kl, &fr, fold * if fore { 1.4 } else { 0.7 })
+            quad_leg(top, foot, fore, l, if fore { kf } else { kh }, &fr, fold * if fore { 1.4 } else { 0.7 })
         };
         for (i, &id) in ids.iter().enumerate() { j[id] = leg[i] }
+    }
+    j
+}
+
+/// A hare's or rabbit's ([`crouch`]) still poses: sitting hunched on the
+/// long hind feet, which lie flat along the ground, the forelegs straight
+/// down in front, the back arched, the short scut up. Grazing, the head
+/// drops to the grass; alert, it sits up taller; resting, it presses down
+/// into its form with the forefeet tucked.
+fn crouched_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
+    let fr = frame(heading);
+    let (kn, kt) = (shape.neck.max(20) as f32 / 100.0, shape.tail as f32 / 100.0);
+    let gz = |p: V3| ground(p[0], p[1]);
+    let on = |p: V3, h: f32| [p[0], p[1], gz(p) + h];
+    let mut j = vec![[0.0f32; 3]; quadruped::COUNT];
+    let breath = 0.006 * l * (TAU * phase * 1.5).sin();
+    let rest = hint == Hint::Rest;
+    let alert = hint == Hint::Alert;
+    let low = matches!(hint, Hint::Graze | Hint::Eat);
+    // Hips low over the folded hind legs; the shoulders higher (sitting up
+    // when alert), and closer together than standing square: hunched.
+    let (hip_z, sh_z, sh_at) = if rest { (0.17, 0.2, 0.11) } else if alert { (0.22, 0.5, 0.07) } else if low { (0.22, 0.26, 0.16) } else { (0.22, 0.36, 0.13) };
+    let hips = on(fr.at(at, -0.14 * l, 0.0, 0.0), hip_z * l);
+    let shoulders = on(fr.at(at, sh_at * l, 0.0, 0.0), sh_z * l + breath);
+    let arch = if rest { 0.05 } else { 0.08 };
+    let mid = add(mix(hips, shoulders, 0.45), [0.0, 0.0, arch * l + breath]);
+    j[quadruped::HIPS] = hips;
+    j[quadruped::MID] = mid;
+    j[quadruped::SHOULDERS] = shoulders;
+    // Head: forward and up on a short neck; down at the grass grazing.
+    let nibble = if low { 0.02 * l * (TAU * phase * 4.0).sin().max(0.0) } else { 0.0 };
+    let (neck, head) = if low {
+        let neck = fr.at(shoulders, 0.08 * l * kn, 0.0, -0.02 * l * kn);
+        let head = fr.at(neck, 0.08 * l, 0.0, 0.0);
+        (neck, [head[0], head[1], gz(head) + 0.08 * l + nibble])
+    } else {
+        let up = if alert { 0.1 } else if rest { 0.03 } else { 0.07 };
+        let neck = fr.at(shoulders, 0.06 * l * kn, 0.0, up * l * kn);
+        (neck, fr.at(neck, 0.06 * l, 0.0, 0.04 * l))
+    };
+    j[quadruped::NECK] = neck;
+    j[quadruped::HEAD] = head;
+    let snout_dir = norm([fr.fwd[0], fr.fwd[1], if low { -1.4 } else { -0.45 }]);
+    j[quadruped::SNOUT] = add(head, mul(snout_dir, 0.1 * l));
+    // The scut: short, cocked up from the rump.
+    let tr = fr.at(hips, -0.1 * l, 0.0, 0.03 * l);
+    j[quadruped::TAIL_ROOT] = tr;
+    j[quadruped::TAIL_MID] = fr.at(tr, -0.04 * l * kt, 0.0, 0.05 * l * kt);
+    j[quadruped::TAIL_TIP] = fr.at(j[quadruped::TAIL_MID], -0.02 * l * kt, 0.0, 0.05 * l * kt);
+    for side in [1.0f32, -1.0] {
+        // Hind: the hip joint beside the rump, the stifle forward and up by
+        // the flank, the hock on the ground behind, the long foot flat
+        // forward under the belly.
+        let top = fr.at(hips, 0.0, side * 0.07 * l, -0.04 * l);
+        let knee = on(fr.at(hips, 0.12 * l, side * 0.1 * l, 0.0), if rest { 0.09 * l } else { 0.12 * l });
+        let hock = on(fr.at(hips, -0.06 * l, side * 0.08 * l, 0.0), 0.03 * l);
+        let foot = on(fr.at(hips, 0.2 * l, side * 0.075 * l, 0.0), 0.015 * l);
+        let ids = if side > 0.0 { quadruped::BL } else { quadruped::BR };
+        for (id, p) in ids.iter().zip([top, knee, hock, foot]) { j[*id] = p }
+        // Fore: straight down in front of the chest; tucked when resting.
+        let top = fr.at(shoulders, 0.0, side * 0.05 * l, -0.05 * l);
+        let reach = if rest { 0.12 } else if low { 0.08 } else { 0.04 };
+        let foot = on(fr.at(shoulders, reach * l, side * 0.05 * l, 0.0), 0.015 * l);
+        let (knee, hock) = if rest {
+            (on(fr.at(shoulders, 0.04 * l, side * 0.05 * l, 0.0), 0.05 * l), on(fr.at(shoulders, 0.09 * l, side * 0.05 * l, 0.0), 0.03 * l))
+        } else { (mix(top, foot, 0.45), mix(top, foot, 0.8)) };
+        let ids = if side > 0.0 { quadruped::FL } else { quadruped::FR };
+        for (id, p) in ids.iter().zip([top, knee, hock, foot]) { j[*id] = p }
     }
     j
 }
@@ -822,7 +911,9 @@ pub fn stand(id: u64, at: V3, heading: f32, t: f32, colours: Colours) -> Figure 
 /// at its gait's speed, `t` seconds in, on flat ground at `start[2]`.
 pub fn quadruped(id: u64, start: V3, heading: f32, t: f32, hint: Hint, colours: Colours) -> Figure {
     let z = start[2];
-    moving_on(id, Plan::Quadruped, start, heading, t, 15.0, hint, colours, &move |_, _| z)
+    let mut f = moving_shaped_on(id, Plan::Quadruped, start, heading, t, 15.0, hint, DEER_SHAPE, colours, &move |_, _| z);
+    f.marks = DEER_MARKS.to_vec();
+    f
 }
 
 /// A bird `size` cells long (4 for a crow) flying anticlockwise round a

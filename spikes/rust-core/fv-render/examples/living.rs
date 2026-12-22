@@ -116,36 +116,42 @@ fn cast(t: f32) -> Vec<Figure> {
 /// with their shapes and markings, every way they can be drawn.
 fn wildlife(t: f32) -> Vec<Figure> {
     let flat = |_: f32, _: f32| GROUND;
-    const ROE: Colours = [[0; 3], [0; 3], [0xf0, 0xec, 0xe4], [0x9a, 0x4b, 0x24], [0; 3], [0; 3], [0x2a, 0x24, 0x20]];
-    const HARE: Colours = [[0; 3], [0; 3], [0xf2, 0xee, 0xe6], [0x8c, 0x6a, 0x46], [0; 3], [0; 3], [0x3a, 0x30, 0x2a]];
-    const FOX: Colours = [[0; 3], [0; 3], [0xf4, 0xf2, 0xee], [0xc8, 0x62, 0x1e], [0; 3], [0; 3], [0x22, 0x1c, 0x1a]];
+    // Shapes and markings as the wildlife simulation sends them (WO26's
+    // `draw.rs`); the roe's coat in the greyer brown suggested to it, so it
+    // reads apart from the foxes. No black head mark on the hares (WO26
+    // sends one for the ear tips, but it darkens the whole head).
+    const ROE: Colours = [[0; 3], [0; 3], [0; 3], [0x80, 0x5e, 0x44], [0; 3], [0; 3], [0x2a, 0x24, 0x20]];
+    const HARE: Colours = [[0; 3], [0; 3], [0; 3], [0x8c, 0x6a, 0x46], [0; 3], [0; 3], [0x3a, 0x30, 0x2a]];
+    const FOX: Colours = [[0; 3], [0; 3], [0; 3], [0xc8, 0x62, 0x1e], [0; 3], [0; 3], [0x22, 0x1c, 0x1a]];
     const TIT: Colours = [[0; 3], [0; 3], [0; 3], [0; 3], [0xe4, 0xd0, 0x3c], [0; 3], [0x5c, 0x66, 0x74]];
-    let roe_shape = Shape { tail: 40, antlers: 100, ..Shape::default() };
-    let doe_shape = Shape { tail: 40, ..Shape::default() };
-    let hare_shape = Shape { ears: 250, legs: 115, tail: 50, ..Shape::default() };
-    let fox_shape = Shape { tail: 160, bushy_tail: true, legs: 85, ears: 130, ..Shape::default() };
-    let roe_marks = vec![(Mark::Rump, [0xf0, 0xec, 0xe4]), (Mark::Face, [0x4a, 0x3a, 0x30])];
-    let fox_marks = vec![(Mark::TailTip, [0xf4, 0xf2, 0xee]), (Mark::Legs, [0x22, 0x1c, 0x1a]), (Mark::Throat, [0xf0, 0xe8, 0xdc])];
+    let doe_shape = Shape { legs: 116, neck: 120, tail: 8, ears: 150, antlers: 0, girth: 90, bushy_tail: false };
+    let roe_shape = Shape { antlers: 100, ..doe_shape };
+    let hare_shape = Shape { legs: 100, neck: 70, tail: 50, ears: 230, antlers: 0, girth: 95, bushy_tail: false };
+    let fox_shape = Shape { legs: 90, neck: 90, tail: 190, ears: 160, antlers: 0, girth: 85, bushy_tail: true };
+    let roe_marks = vec![(Mark::Rump, [0xf2, 0xf0, 0xea]), (Mark::Face, [0x18, 0x16, 0x16])];
+    let hare_marks = vec![(Mark::Belly, [0xee, 0xe8, 0xdc])];
+    let fox_marks = vec![(Mark::TailTip, [0xf2, 0xf0, 0xea]), (Mark::Throat, [0xf2, 0xf0, 0xea]), (Mark::Belly, [0xec, 0xe6, 0xdc]), (Mark::Legs, [0x26, 0x1e, 0x1a])];
     let tit_marks = vec![(Mark::Head, [0x14, 0x14, 0x18]), (Mark::Back, [0x7a, 0x8c, 0x3c]), (Mark::Wings, [0x5a, 0x6a, 0x78])];
     let mk = |id: u64, start: [f32; 2], heading: f32, t: f32, size: f32, hint: Hint, shape: Shape, colours: Colours, marks: &Vec<(Mark, [u8; 3])>| {
         let mut f = standin::moving_shaped_on(id, Plan::Quadruped, [start[0], start[1], GROUND], heading, t, size, hint, shape, colours, &flat);
         f.marks = marks.clone();
         f
     };
-    let none = vec![];
     let mut v = vec![
         // A roe buck walks across, a doe grazes, another stands alert.
         mk(1, [4.0, 40.0], -0.1, t, 11.0, Hint::Walk, roe_shape, ROE, &roe_marks),
         mk(2, [40.0, 50.0], 2.8, t, 11.0, Hint::Graze, doe_shape, ROE, &roe_marks),
         mk(3, [48.0, 30.0], 2.2, t, 11.0, Hint::Alert, doe_shape, ROE, &roe_marks),
-        // Hares: one hops along, one sits (rest), one bolts.
-        mk(4, [10.0, 20.0], 0.3, t % 5.0, 6.0, Hint::Hop, hare_shape, HARE, &none),
-        mk(5, [26.0, 30.0], 1.0, t, 6.0, Hint::Rest, hare_shape, HARE, &none),
-        mk(6, [2.0, 56.0], -0.2, t % 2.0, 6.0, Hint::Flee, hare_shape, HARE, &none),
-        // Foxes: one trots, one eats, one sleeps curled.
+        // Hares: one hops along, one rests, one grazes, one bolts.
+        mk(4, [10.0, 20.0], 0.3, t % 5.0, 6.0, Hint::Hop, hare_shape, HARE, &hare_marks),
+        mk(5, [26.0, 30.0], 1.0, t, 6.0, Hint::Rest, hare_shape, HARE, &hare_marks),
+        mk(13, [24.0, 46.0], 2.4, t, 6.0, Hint::Graze, hare_shape, HARE, &hare_marks),
+        mk(6, [2.0, 56.0], -0.2, t % 2.0, 6.0, Hint::Flee, hare_shape, HARE, &hare_marks),
+        // Foxes: one trots, one eats, one sleeps curled (clear of the
+        // bolting hare's path, so the two don't merge into one shape).
         mk(7, [6.0, 10.0], 0.6, t % 3.0, 7.0, Hint::Run, fox_shape, FOX, &fox_marks),
         mk(8, [34.0, 18.0], 2.0, t, 7.0, Hint::Eat, fox_shape, FOX, &fox_marks),
-        mk(9, [20.0, 46.0], 0.5, t, 7.0, Hint::Sleep, fox_shape, FOX, &fox_marks),
+        mk(9, [14.0, 34.0], 0.5, t, 7.0, Hint::Sleep, fox_shape, FOX, &fox_marks),
     ];
     // Great tits: two hop and peck on the ground, one flies over.
     for (id, at, hint) in [(10, [30.0, 40.0], Hint::Hop), (11, [33.0, 42.0], Hint::Eat)] {
