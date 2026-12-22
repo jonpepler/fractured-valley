@@ -98,6 +98,7 @@ const SECTION_Y: i32 = 64;
 const WET: i32 = 128;       // open water lies on the top face (see `mirror`)
 const WET_RIM_X: i32 = 16777216;  // 1 << 24: dry ground behind it on −x (the far shore)
 const WET_RIM_Y: i32 = 33554432;  // 1 << 25: … on −y
+const WATER: i32 = 67108864;      // 1 << 26: a cell of standing water (see `water_px`)
 
 // Which face each pixel of the 4×4 sprite belongs to: -1 none, 0 top, 1 left, 2 right.
 const FACE = array<i32, 16>(
@@ -466,6 +467,7 @@ fn fs_block(v: VOut) -> @location(0) vec4<f32> {
         let s = SECTION * (0.9 + 0.2 * unit(h)) * max(g.day, 0.15);
         return vec4<f32>(s, 1.0);
     }
+    if flag(v, WATER) { return vec4<f32>(water_px(v, p, q, face, h), 1.0); }
     var shade = FACE_SHADE[face] * pattern_shade(v, p, face, h);
     if face == 0 && flag(v, TOP_AO) { shade *= 0.88; }
     if face == 0 && !flag(v, TOP_AO) && flag(v, LEDGE) && p.y == 0 { shade *= 1.08; }
@@ -516,6 +518,48 @@ fn fs_block(v: VOut) -> @location(0) vec4<f32> {
     let crack = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, 5));
     col += shown_glow(v.glow.rgb * (0.25 + 2.25 * crack * crack));
     return vec4<f32>(col, 1.0);
+}
+
+// Standing water (a pond): the surface at the water's level, and its sides
+// where the box cuts it. Flat tones and dither, view only (lib.rs
+// `water_column` gives the colours):
+// - the bed shows through as a dither of its own (darkened, tinted)
+//   colour among the water's, as many pixels as light gets back up from it
+//   (glow.w), so the shallows show their floor and deep water doesn't;
+// - the surface mirrors the sky or the bank (mirror) at Fresnel's
+//   reflectance, gathered by ripples into glints and short bright streaks
+//   that drift with time;
+// - the far shore gets the puddle's pale meniscus line;
+// - a side darkens a step per cell below the surface, with a pale line
+//   where the surface meets it.
+fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32> {
+    let lit = shown(v.light.rgb);
+    if face == 0 {
+        if !flag(v, OPEN_Z) { discard; }
+        let bed = bayer(q) < v.glow.w;
+        var col = select(v.albedo.rgb, v.glow.rgb * RAMP[h & 7u], bed) * lit;
+        let sky = shown(v.mirror.rgb);
+        let ripple = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, i32(g.tick / 20u)));
+        col += v.mirror.w * select(1.0, 3.0, ripple < 1.0 / 12.0) * sky;
+        // Streaks: two pixels of a row catching the sky together, a few per
+        // cell's worth of surface, drifting about once a second.
+        let streak = unit(hash4(q.x >> 1u, q.y, 77, i32(g.tick / 20u) + (q.x >> 3u)));
+        if streak < 0.03 { col = col + 0.3 * sky + 0.05 * lit; }
+        let rim_x = flag(v, WET_RIM_X) && ((p.y == 0 && p.x == 1) || (p.y == 1 && p.x == 0));
+        let rim_y = flag(v, WET_RIM_Y) && ((p.y == 0 && p.x == 2) || (p.y == 1 && p.x == 3));
+        if rim_x || rim_y { col = col + 0.3 * sky + 0.22 * lit * vec3<f32>(0.85, 0.92, 1.0); }
+        return col;
+    }
+    if (face == 2 && !flag(v, OPEN_X)) || (face == 1 && !flag(v, OPEN_Y)) { discard; }
+    let below = (v.cell.w >> 27) & 7;
+    // (Seen from the side, light scattered in the water comes back through
+    // all of it, not only from below the surface: lighter than the top.)
+    var col = 1.8 * v.albedo.rgb * lit * FACE_SHADE[face] * pow(0.85, f32(below));
+    // Each cell's bottom row half dithered toward the next step down, so
+    // the darkening reads as layers.
+    if p.y == 3 && bayer(q) < 0.5 { col *= 0.85; }
+    if below == 0 && p.y == 2 { col = col + 0.25 * shown(v.mirror.rgb) + 0.12 * lit; }
+    return col;
 }
 
 // Grass and leaves: a sparse tuft of blades, so what's under it shows through.

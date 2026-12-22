@@ -162,6 +162,11 @@ const WET: i32 = 128;
 /// bits 16–23 hold a block's size).
 const WET_RIM_X: i32 = 1 << 24;
 const WET_RIM_Y: i32 = 1 << 25;
+/// A cell of standing water (a pond's surface, or its side where the box
+/// cuts it): glow.rgb = the bed seen through it, glow.w = how much of the
+/// bed shows; bits 27–29 = how many cells below the surface it is.
+const WATER: i32 = 1 << 26;
+const WATER_DEPTH_SHIFT: i32 = 27;
 
 /// Water's refractive index for visible light.
 const WATER_N: f32 = 1.333;
@@ -170,6 +175,17 @@ const WATER_N: f32 = 1.333;
 const VIEW_INCIDENCE: f32 = 1.107; // 63.4°
 /// A film this thin (mm) or thicker shows fully wet; thinner fades out.
 const WET_FILM_MM: f32 = 0.02;
+/// How much brighter the sky is low down, where a pond seen from the
+/// camera mirrors it, than on average over the dome (view only).
+const HORIZON_SKY: f32 = 2.0;
+/// Pond water isn't pure: silt and plankton scatter and absorb, so the bed
+/// fades out within a few tens of cm (a Secchi depth of about 0.5 m, a
+/// still lowland pond). Per metre of path, on top of the water's own.
+const POND_TURBIDITY_PER_M: f32 = 4.0;
+/// What deep pond water itself sends back (linear albedo, view only): a dark
+/// green-teal, and the lighter tone it has over a shallow bed.
+const POND_DEEP: [f32; 3] = [0.014, 0.045, 0.052];
+const POND_SHALLOW: [f32; 3] = [0.045, 0.095, 0.085];
 
 /// One sprite as the GPU sees it.
 #[repr(C)]
@@ -183,6 +199,8 @@ struct Sprite {
     /// Light arriving, W/m² per band.
     light: [f32; 4],
     /// Light given off as W/m² of surface per band; w = total glow in W.
+    /// (Standing water, which doesn't glow: the bed seen through it, see
+    /// `WATER`.)
     glow: [f32; 4],
     /// Open water on the top face: the light its surface mirrors toward the
     /// camera (W/m² per band, as if it were light arriving); w = the
@@ -872,6 +890,12 @@ impl Renderer {
             // Open water lying on this top face (all of it in the column above).
             let water_mm = if open[2] && c.kind == SOLID { (z + 1..nz).map(|k| view.cells[idx(x, y, k)].water_mm).take_while(|&d| d > 0.0).sum::<f32>() } else { 0.0 };
             let (mut flags, mut reflect, mut mirror) = (flags, 0.0, [0.0f32; 3]);
+            // Deeper than half a cell, the water stands in the cells above
+            // the bed: its surface is drawn there (below).
+            let rise = (water_mm / fv_core::substance::CELL_MM as f32).round() as usize;
+            // Its surface is open to the sky, lit at least as well as the scene
+            // on average, however shaded the bed is.
+            if rise >= 1 { water_column(view, &colours, [x, y, z], rise, water_mm, albedo, std::array::from_fn(|k| light[k].max(mean_light[k])), sky, whole, &mut f.blocks) }
             if water_mm > 0.0 {
                 let (wet, r) = wet_surface(albedo, water_mm);
                 albedo = wet;
@@ -1213,6 +1237,62 @@ fn mirrored(view: &View, colours: &[[f32; 3]], at: [usize; 3], sky: [f32; 3]) ->
         }
     }
     sky
+}
+
+/// Sprites for standing water `water_mm` deep over the bed cell `bed`
+/// (whose dry colour is `bed_albedo`, lit by `light`), `rise` ≥ 1 cells
+/// deep as drawn: the surface's top face at the water's level, and the
+/// water's sides where nothing stands in front of them (the box's cut
+/// edge). View only.
+#[allow(clippy::too_many_arguments)]
+fn water_column(view: &View, colours: &[[f32; 3]], bed: [usize; 3], rise: usize, water_mm: f32, bed_albedo: [f32; 3], light: [f32; 3], sky: [f32; 3], whole: bool, out: &mut Vec<Sprite>) {
+    let (nx, ny, nz) = (view.nx, view.ny, view.nz);
+    let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+    let [x, y, zb] = bed;
+    let top = (zb + rise).min(nz - 1);
+    // The bed as seen through the water: darkened and tinted by the water
+    // (`wet_surface`), and how much of it shows through the murk.
+    let (seen, _) = wet_surface(bed_albedo, water_mm);
+    let cos_t = (1.0 - (VIEW_INCIDENCE.sin() / WATER_N).powi(2)).sqrt();
+    let path_m = water_mm / 1_000.0 * (1.0 / cos_t + 2.0);
+    let shows = (-POND_TURBIDITY_PER_M * path_m).exp();
+    let body: [f32; 3] = std::array::from_fn(|k| POND_DEEP[k] + (POND_SHALLOW[k] - POND_DEEP[k]) * shows.sqrt());
+    // Is this neighbour of a water cell open, so the water's side shows?
+    // Only at the cut edge of a whole box, or beside air with no water.
+    let open_side = |a: usize, b: usize, z: usize| {
+        if a >= nx || b >= ny { return whole }
+        let c = &view.cells[idx(a, b, z)];
+        c.kind != SOLID && c.water_mm <= 0.0
+    };
+    let at = view.at;
+    for z in zb + 1..=top {
+        let surface = z == top;
+        let sides = [open_side(x + 1, y, z), open_side(x, y + 1, z)];
+        if !surface && sides == [false; 2] { continue }
+        let mut flags = WATER | ((top - z).min(7) as i32) << WATER_DEPTH_SHIFT;
+        if sides[0] { flags |= OPEN_X }
+        if sides[1] { flags |= OPEN_Y }
+        let mut mirror = [0.0f32; 4];
+        if surface {
+            flags |= OPEN_Z | WET;
+            // The far shore: the bank rising behind the water (−x, −y).
+            let bank = |a: usize, b: usize| { let c = &view.cells[idx(a, b, z)]; c.kind == SOLID || c.water_mm <= 0.0 };
+            if x > 0 && bank(x - 1, y) { flags |= WET_RIM_X }
+            if y > 0 && bank(x, y - 1) { flags |= WET_RIM_Y }
+            // What it mirrors: the sky low down (atan ½ up, brighter than
+            // the dome's average that `sky` is), or a bank in the way.
+            let m = mirrored(view, colours, [x, y, z], sky.map(|v| v * HORIZON_SKY));
+            mirror = [m[0], m[1], m[2], fresnel(VIEW_INCIDENCE)];
+        }
+        out.push(Sprite {
+            cell: [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2], flags],
+            albedo: [body[0], body[1], body[2], 1.0],
+            light: [light[0], light[1], light[2], 0.0],
+            glow: [seen[0], seen[1], seen[2], if surface { shows } else { 0.0 }],
+            mirror,
+            living: [0; 4],
+        });
+    }
 }
 
 /// Fresnel reflectance of a water surface for unpolarised light arriving

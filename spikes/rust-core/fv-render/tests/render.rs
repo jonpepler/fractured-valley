@@ -67,6 +67,49 @@ fn a_puddle_darkens_the_stone_it_lies_on() {
 }
 
 #[test]
+fn a_pond_shows_water_at_its_level_not_a_dark_floor() {
+    // Water standing 23 cm deep in a hollow 30 cm deep cut in stone: drawn
+    // as a surface at the water's level, blue as water, not as the hollow's
+    // floor darkened (which looked like an empty hole). Without the water
+    // the hollow shows its grey floor and walls; with it, a blue surface
+    // over all of it, darker than sunlit stone but far from black.
+    use fv_core::cell::Cell;
+    use fv_core::substance::STONE;
+    use fv_core::units::celsius;
+    use fv_core::world::World;
+    let t = celsius(15);
+    let mut w = World::new(16, 16, 8, 1, t);
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    for z in 0..6 { for y in 0..16 { for x in 0..16 {
+        let hollow = (3..13).contains(&x) && (3..13).contains(&y) && z >= 3;
+        w.set(x, y, z, if !hollow { stone } else if z < 5 { Cell::puddle_um(100_000, t, &subs) } else { Cell::puddle_um(30_000, t, &subs) });
+    }}}
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..12 { sim.step(); viewer.view(&sim.world, &sim.light); }
+    let wet_view = viewer.view(&sim.world, &sim.light);
+    let mut dry_view = viewer.view(&sim.world, &sim.light);
+    dry_view.cells = wet_view.cells.clone();
+    for c in &mut dry_view.cells { c.water_mm = 0.0 }
+    let mut r = Renderer::new_headless(96, 72).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(300.0);
+    r.sky_light_w_m2 = Some(90.0);
+    let camera = Camera { centre: [8, 8, 3], scale: 1 };
+    let (dry, wet) = (r.render(&dry_view, &camera), r.render(&wet_view, &camera));
+    let changed: Vec<(&[u8], &[u8])> = dry.chunks(4).zip(wet.chunks(4)).filter(|(a, b)| a != b).collect();
+    // The surface: 100 cells (a 40 × 20 pixel diamond) at the
+    // water's level (1 cell below the brim, the near edge hidden by the
+    // brim), hiding the floor and the lower walls of the hollow.
+    assert!((200..=500).contains(&changed.len()), "the water's surface covers the hollow: {} pixels", changed.len());
+    let bluish = changed.iter().filter(|(_, w)| w[2] as i32 > w[0] as i32 + 8).count();
+    assert!(bluish * 10 > changed.len() * 8, "and looks like water: {bluish} of {} bluish", changed.len());
+    let lum = |p: &[u8]| p[0] as f64 * 0.2126 + p[1] as f64 * 0.7152 + p[2] as f64 * 0.0722;
+    let (d, w): (f64, f64) = changed.iter().fold((0.0, 0.0), |(d, w), (a, b)| (d + lum(a), w + lum(b)));
+    assert!(w > d * 0.5, "and not a black hole: {:.0} against {:.0} empty", w / changed.len() as f64, d / changed.len() as f64);
+}
+
+#[test]
 fn kept_blocks_draw_what_fresh_blocks_draw() {
     // Coarse blocks drawn afresh each frame (version 0) and kept on the GPU
     // between frames (a version) give the same picture, frame after frame,
