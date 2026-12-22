@@ -30,6 +30,16 @@ pub mod bounds {
     /// 10 kg of solid in a 1-litre (10 cm) cell: denser than iron
     /// (7.87 kg/L); the valley's densest matter is rock (~2.7–3 kg/L).
     pub const SOLID_MAX_UG: i64 = 10_000_000_000;
+    /// Liquid water: 273.15 K (it freezes; the engine has no ice yet, so
+    /// colder liquid water is a model gap, reported as its own kind) to
+    /// 647.1 K (water's critical point: above it there is no liquid at any
+    /// pressure; IAPWS-95). Lead's ruling R3, 22 Dec.
+    pub const WATER_MIN_MK: i64 = 273_150;
+    pub const WATER_MAX_MK: i64 = 647_100;
+    /// Gas density: 10 kg/m³ (10 µg per ml), ~8× air at sea level. CO2,
+    /// the densest gas here, is 1.98 kg/m³ at 0 °C and 1 atm; the valley is
+    /// open to the air, so nothing compresses gas far above that.
+    pub const GAS_MAX_UG_PER_ML: i64 = 10_000;
 }
 
 // ---------------------------------------------------------------- rng
@@ -364,6 +374,18 @@ pub fn check(s: &Sandbox, opts: &Opts) -> Option<(String, String)> {
                 }
             }
             if solid > bounds::SOLID_MAX_UG { return Some(("solid_mass".into(), format!("{solid} µg solid at {at:?}, {c:?}"))) }
+            if c.water.0 > 0 {
+                // The water shares the solid's (or a puddle's own) store.
+                let t = c.solid_temperature(subs).0;
+                if t > bounds::WATER_MAX_MK { return Some(("water_range".into(), format!("liquid water at {:.1} °C (above the critical point) at {at:?}, substance {} ({}), {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name))) }
+                if t < bounds::WATER_MIN_MK { return Some(("water_unfrozen".into(), format!("liquid water at {:.1} °C (below freezing; the engine has no ice) at {at:?}, substance {} ({}), {c:?}", (t - 273_150) as f64 / 1e3, c.substance, subs[c.substance as usize].name))) }
+            }
+            if gas > 0 {
+                let ml = c.gas_volume_ml(subs);
+                if ml <= 0 || gas / ml.max(1) > bounds::GAS_MAX_UG_PER_ML {
+                    return Some(("gas_density".into(), format!("{gas} µg of gas in {ml} ml at {at:?}, substance {} ({}), {c:?}", c.substance, subs[c.substance as usize].name)));
+                }
+            }
         }
     }
     // The plain view (`Viewer::view_sim`) is for dense boxes; the generated
