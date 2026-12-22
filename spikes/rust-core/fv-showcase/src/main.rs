@@ -107,7 +107,7 @@ fn args() -> Args {
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
         mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::Pixel, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
