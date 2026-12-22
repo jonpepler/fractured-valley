@@ -482,15 +482,17 @@ fn foliage(flora: &Flora, sim: &Sim) -> Vec<fv_draw::Leafy> {
         let g = col.grass_at();
         if g[2] >= w.nz || w.get(g[0], g[1], g[2]).substance != GRASS { continue }
         let live = col.live(w).clamp(0, 1000);
-        // 0 fresh green … 128 autumn … 255 dead brown: dead grass reads as straw near 200.
-        let hue = (200 - live * 200 / 1000) as u8;
+        // WO28's scale (0–48 green, 48–128 to straw, 128–255 bleached straw) and
+        // its suggested mapping from the dead share: a half-dead meadow ~150.
+        let dead = 1000 - live;
+        let hue = (48 + 207 * dead / 1000).min(255) as u8;
         v.push(fv_draw::Leafy { at: [g[0] as i32, g[1] as i32, g[2] as i32], hue, stress: 0, fill: 255 });
     }
     for y in 0..w.ny { for x in 0..w.nx {
         // Leaves lying on the ground (the cell below holds solid that isn't a plant).
         for z in 1..w.nz.min(40) {
             if w.get(x, y, z).substance == LEAVES && !matches!(w.get(x, y, z - 1).substance, NONE | LEAVES | WOOD) {
-                v.push(fv_draw::Leafy { at: [x as i32, y as i32, z as i32], hue: 230, stress: 120, fill: 200 });
+                v.push(fv_draw::Leafy { at: [x as i32, y as i32, z as i32], hue: 240, stress: 0, fill: 200 });
             }
         }
     }}
