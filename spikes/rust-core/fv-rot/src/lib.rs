@@ -232,6 +232,7 @@ impl Patch {
         }
     }
     pub fn store(w: &Work) -> Patch {
+        debug_assert_eq!(w.n[LIVE], 0, "live tissue's N is the plant layer's, not a label here");
         Patch {
             kind: w.kind, pool: w.pool.map(u), n: [u(w.n[0]), u(w.n[1]), u(w.n[2]), u(w.n[3])], nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
             n_short: u(w.n_short), live_target: u(w.live_target), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16, mould: w.mould.clamp(0, i16::MAX as i32) as i16,
@@ -722,6 +723,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         // Litter that has become humus turns into soil where it lies.
         if p.kind == Kind::Litter {
             let org = p.organic();
+            let org = org - p.pool[LIVE];
             if org > 0 && p.pool[LIT_S] * 1_000 < org * prm.humified_below {
                 if book::convert(w, books, at, SOIL, clock) {
                     p.kind = Kind::Soil;
@@ -768,12 +770,27 @@ impl Rot {
     /// figure falls, live tissue whose matter has left the cell (reserves
     /// moved up) leaves the pool, and the rest has died and becomes root
     /// litter. Takes effect at the next rot step.
-    pub fn set_live(&mut self, at: [usize; 3], live_ug: i64) {
-        if let Some(stored) = self.patches.get_mut(&at) {
-            let mut p = stored.work();
-            p.live_target = live_ug.max(0);
-            *stored = Patch::store(&p);
+    pub fn set_live(&mut self, at: [usize; 3], live_ug: i64, sim: &Sim) {
+        // A cell not yet tracked is adopted here, and the live tissue already
+        // in it is labelled live at once (out of what adoption filed as humus
+        // and microbes), so roots that grew before rot came along don't rot.
+        let fresh = !self.patches.contains_key(&at);
+        if fresh && !self.adopt(sim, at) { return }
+        let Some(stored) = self.patches.get_mut(&at) else { return };
+        let mut p = stored.work();
+        p.live_target = live_ug.max(0);
+        if fresh {
+            for k in [SOM, LIT_S, LIT_M, MIC] {
+                let want = (p.live_target - p.pool[LIVE]).max(0);
+                let m = want.min(p.pool[k]);
+                if m == 0 { continue }
+                let n = if p.pool[k] > 0 { (p.n[k] as i128 * m as i128 / p.pool[k] as i128) as i64 } else { 0 };
+                p.pool[k] -= m;
+                p.n[k] -= n;
+                p.pool[LIVE] += m;
+            }
         }
+        *stored = Patch::store(&p);
     }
 
     pub fn soil_n(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| p.nh4 as i64 + p.no3 as i64) }
@@ -797,7 +814,7 @@ impl Rot {
     pub fn decomposer_activity(&self, at: [usize; 3]) -> u8 {
         let Some(p) = self.patches.get(&at) else { return 0 };
         let p = p.work();
-        let org = p.organic().max(1);
+        let org = (p.organic() - p.pool[LIVE]).max(1);
         (p.pool[MIC] as i128 * 255 * 1_000 / (org as i128 * 20)).min(255) as u8
     }
 
@@ -805,7 +822,7 @@ impl Rot {
     /// scavenger sees; WO21: a spoiled store).
     pub fn rot_state(&self, at: [usize; 3]) -> Option<RotState> {
         let p = self.patches.get(&at)?.work();
-        let remaining = p.organic();
+        let remaining = p.organic() - p.pool[LIVE];
         let left_pm = if p.start > 0 { (remaining as i128 * 1_000 / p.start as i128) as i64 } else { 0 };
         let stage = if p.kind == Kind::Flesh || p.kind == Kind::Food {
             spoil::stage(spoil::guild(p.kind), p.load, left_pm)
@@ -1019,11 +1036,15 @@ fn reconcile(p: &mut Work, c: &Cell, prm: &Params) {
         let _ = prm;
         return;
     }
-    // Less matter than labelled: take it from every pool in proportion.
+    // Less matter than labelled (a fire, an eater, a plant taking matter
+    // back): take it from the dead pools in proportion; live tissue only
+    // loses what the plant layer says it lost (above), or, last, whatever
+    // the dead pools couldn't give.
     let take = org - vol;
+    let dead = org - p.pool[LIVE];
     let mut taken = 0i64;
-    for k in 0..POOLS {
-        let t = if k == POOLS - 1 { take - taken } else { (take as i128 * p.pool[k] as i128 / org.max(1) as i128) as i64 };
+    for k in 0..LIVE {
+        let t = if k == LIVE - 1 { (take - taken).min(p.pool[k]) } else { (take as i128 * p.pool[k] as i128 / dead.max(1) as i128) as i64 };
         let t = t.min(p.pool[k]);
         let nt = if p.pool[k] > 0 { (p.n[k] as i128 * t as i128 / p.pool[k] as i128) as i64 } else { 0 };
         p.pool[k] -= t;

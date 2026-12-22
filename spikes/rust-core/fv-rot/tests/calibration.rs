@@ -103,7 +103,7 @@ fn live_roots_in_soil_never_rot_but_dead_ones_do() {
     };
     // 3 g of roots grow and the plant layer says so; 1 g of thatch falls.
     let roots = 3_000_000;
-    rot.set_live([1, 1, 1], roots);
+    rot.set_live([1, 1, 1], roots, &sim);
     grow(&mut sim, roots + 1_000_000);
     rot.advance(&mut sim, 365 * DAY_MS);
     rot.check(&sim).unwrap();
@@ -111,7 +111,7 @@ fn live_roots_in_soil_never_rot_but_dead_ones_do() {
     eprintln!("after a year: live {} µg (of {roots}), litter {} µg", p.pool[fv_rot::LIVE], p.pool[fv_rot::LIT_M] + p.pool[fv_rot::LIT_S]);
     assert_eq!(p.pool[fv_rot::LIVE], roots, "live roots don't rot");
     // The roots die: they become litter and start to rot.
-    rot.set_live([1, 1, 1], 0);
+    rot.set_live([1, 1, 1], 0, &sim);
     rot.advance(&mut sim, 365 * DAY_MS);
     rot.check(&sim).unwrap();
     assert_eq!(sim.energy_gap(), 0);
@@ -119,4 +119,28 @@ fn live_roots_in_soil_never_rot_but_dead_ones_do() {
     let p = rot.patches[&[1, 1, 1]].work();
     assert_eq!(p.pool[fv_rot::LIVE], 0);
     assert!(sim.world.get(1, 1, 1).solid[VOLATILE].0 < 56_000_000 + roots, "dead roots rot");
+}
+
+#[test]
+fn roots_that_grew_before_rot_was_on_are_kept_live() {
+    use fv_core::cell::VOLATILE;
+    let t = celsius(15);
+    let mut w = World::new(4, 4, 4, 1, t);
+    let mut soil = Cell::solid_of(SOIL, 1000, 250, t, &w.subs);
+    soil.solid[VOLATILE].0 += 3_000_000; // 3 g of live roots already there
+    w.set(1, 1, 1, soil);
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    // Not adopted yet: set_live adopts it and labels the roots live at once.
+    rot.set_live([1, 1, 1], 3_000_000, &sim);
+    rot.advance(&mut sim, 365 * DAY_MS);
+    rot.check(&sim).unwrap();
+    assert_eq!(rot.patches[&[1, 1, 1]].work().pool[fv_rot::LIVE], 3_000_000);
+    // And a fire taking some matter doesn't take it from the live roots.
+    sim.world.get_mut(1, 1, 1).solid[VOLATILE].0 -= 1_000_000;
+    sim.books.commands_mass -= 1_000_000;
+    sim.books.commands -= (Mass(1_000_000) * sim.world.subs[SOIL as usize].volatile_chemical).0 as i128;
+    rot.advance(&mut sim, DAY_MS);
+    rot.check(&sim).unwrap();
+    assert_eq!(rot.patches[&[1, 1, 1]].work().pool[fv_rot::LIVE], 3_000_000);
 }
