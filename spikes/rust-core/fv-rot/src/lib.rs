@@ -133,6 +133,17 @@ pub struct Params {
     /// large share of the soft tissue into a cadaver decomposition island,
     /// Carter et al. 2007].
     pub k_purge: PerYear,
+    /// Ammonia escaping from ammonium at the surface, at 25 °C and pH 8.6
+    /// (scaled by [`kin::f_nh3`] for others) and moist: from a carcass's
+    /// own tissue, and from soil (under a carcass, where ammonium and pH
+    /// run high). Calibrated so a carcass loses 10–30 % of its N as
+    /// ammonia within four weeks at 20 °C (urine-patch and aerobic-manure
+    /// analogues: Laubach et al. 2013, Kirchmann & Witter 1989; no direct
+    /// carcass measurement exists): 0.1 a day from tissue, 0.25 from soil
+    /// give 25 % at 20 °C and 6 % at 10 °C, with the soil under it peaking
+    /// near 2 200 mg NH₄-N/kg (Keenan et al. 2019: ~2 500 in 0–5 cm).
+    pub k_nh3_flesh: PerYear,
+    pub k_nh3_soil: PerYear,
     /// A flesh cell whose solid falls below this share of a full cell, per
     /// mille, settles into the flesh cell below (the carcass slumps). The
     /// body deflates and collapses as soon as active decay begins, its
@@ -149,6 +160,12 @@ pub struct Params {
     pub lazy_on_slow_clock: bool,
     /// Carcasses dry in the air on the slow clock ([`dry`]).
     pub carcass_drying: bool,
+    /// Food left open to the air dries too on the slow clock ([`dry`], no
+    /// skin). Off by default: a store's food is wrapped or covered, and a
+    /// loaf's crust slows drying far more than this bare-surface model
+    /// allows (on, a 10 cm loaf dries too fast to mould at all, against
+    /// Legan's ~5 days at 22 °C).
+    pub food_drying: bool,
     /// Share of last step's unmet N demand fungi draw up from the soil below
     /// in a step, per mille (fungal translocation; Frey et al. 2000) [approx].
     pub draw_up: i64,
@@ -183,10 +200,13 @@ impl Default for Params {
             anaerobic: ONE * 3 / 10,
             k_leach: per_year_milli(36_500),
             k_purge: per_year_milli(6_000),
+            k_nh3_flesh: per_year_milli(36_500),
+            k_nh3_soil: per_year_milli(91_250),
             slump_below: 850,
             lazy_max: 32,
             lazy_on_slow_clock: false,
             carcass_drying: true,
+            food_drying: false,
             draw_up: 1_000,
             every: 1_200,
             max_share: ONE / 5,
@@ -349,6 +369,8 @@ pub struct Rot {
     pub fermented: [i64; KINDS],
     /// Water dried off carcasses on the slow clock (µg).
     pub dried: i64,
+    /// N gone to the air as ammonia (µg N).
+    pub volatilised: i64,
     /// Time (ms) since rot started at the end of each of the last 256
     /// steps (indexed by step modulo 256): what a patch stepped less often
     /// is owed when its turn comes.
@@ -582,6 +604,7 @@ impl Rot {
         self.humified += tally.humified;
         for k in 0..KINDS { self.respired[k] += tally.respired[k]; self.fermented[k] += tally.fermented[k] }
         self.dried += tally.dried;
+        self.volatilised += tally.volatilised;
         self.steps += 1;
     }
 }
@@ -695,16 +718,16 @@ fn move_n(p: &mut Work, d: i64) {
 }
 
 #[derive(Default)]
-struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [i64; KINDS], dried: i64 }
+struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [i64; KINDS], dried: i64, volatilised: i64 }
 
 /// Every rate over one step, worked out once (see [`kin::Rate`]).
 #[derive(Copy, Clone)]
-struct Rates { lit_m: Rate, lit_s: Rate, wood: Rate, som: Rate, death: Rate, death_bloom: Rate, flesh: Rate, food: Rate, nitrify: Rate, leach: Rate }
+struct Rates { lit_m: Rate, lit_s: Rate, wood: Rate, som: Rate, death: Rate, death_bloom: Rate, flesh: Rate, food: Rate, nitrify: Rate, leach: Rate, nh3_flesh: Rate, nh3_soil: Rate }
 
 impl Rates {
     fn new(p: &Params, dt: i64) -> Rates {
         let r = |k| Rate::of(k, dt);
-        Rates { lit_m: r(p.k_lit_m), lit_s: r(p.k_lit_s), wood: r(p.k_wood), som: r(p.k_som), death: r(p.k_death), death_bloom: r(p.k_death_bloom), flesh: r(p.k_flesh), food: r(p.k_food), nitrify: r(p.k_nitrify), leach: r(p.k_leach) }
+        Rates { lit_m: r(p.k_lit_m), lit_s: r(p.k_lit_s), wood: r(p.k_wood), som: r(p.k_som), death: r(p.k_death), death_bloom: r(p.k_death_bloom), flesh: r(p.k_flesh), food: r(p.k_food), nitrify: r(p.k_nitrify), leach: r(p.k_leach), nh3_flesh: r(p.k_nh3_flesh), nh3_soil: r(p.k_nh3_soil) }
     }
 }
 
@@ -726,10 +749,11 @@ fn lazy_every(p: &Params, dt: i64) -> u64 {
 #[allow(clippy::too_many_arguments)]
 fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, per: i64, clock: Clock, step: u64) -> bool {
     {
-        // A carcass dries on the slow clock (the engine dries it on the fast).
-        if p.kind == Kind::Flesh && clock == Clock::Climate && prm.carcass_drying {
+        // A carcass or food dries on the slow clock (the engine dries it on the fast).
+        let drying = match p.kind { Kind::Flesh => prm.carcass_drying, Kind::Food => prm.food_drying, _ => false };
+        if drying && clock == Clock::Climate {
             let c = *w.get(at[0], at[1], at[2]);
-            let skin_intact = p.load < spoil::FLESH.spoiled;
+            let skin_intact = p.kind == Kind::Flesh && p.load < spoil::FLESH.spoiled;
             let dm = dry::water_lost(w, at, &c, skin_intact, dt, prm.max_share);
             if dm > 0 && book::dry_off(w, books, at, dm) { tally.dried += dm }
         }
@@ -866,10 +890,41 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         p.n_short = fluxes.short;
         tally.fermented[p.kind as usize] += fluxes.respired - aer;
 
-        // Nitrification: a label move within the mineral part.
-        let nit = decay_at(p.nh4, rt.nitrify, mul(ft, fw), dither(dk, step, 4));
+        // pH: soil rises with the ammonium a carcass sends into it, from
+        // 6.5 by 2 units per 1 500 mg N/kg (Keenan et al. 2019: 6.8 → 8.6–8.8 at
+        // ~2 500 mg/kg under beavers), at most 9; a carcass's tissue goes
+        // alkaline once it is rotting (ammonification), 6.8 → 8.6.
+        let ph = match p.kind {
+            Kind::Soil => {
+                let mg_per_kg = (p.nh4 as i128 * 1_000_000 / c.solid_mass().0.max(1) as i128) as i64;
+                (650 + 200 * mg_per_kg / 1_500).min(900)
+            }
+            Kind::Flesh => if p.load >= spoil::FLESH.spoiled { 860 } else { 680 },
+            _ => 650,
+        };
+        // Nitrification: a label move within the mineral part, held back in
+        // strongly alkaline, ammonia-rich ground (free NH₃ stops the
+        // nitrifiers; nitrate under a carcass peaks only once the pH has
+        // fallen, Keenan et al. 2019): full below pH 7.8, none above 8.8.
+        let inhibit = ((880 - ph).clamp(0, 100) * ONE / 100).min(ONE);
+        let nit = decay_at(p.nh4, rt.nitrify, mul(mul(ft, fw), inhibit), dither(dk, step, 4));
         p.nh4 -= nit;
         p.no3 += nit;
+
+        // Ammonia: from a carcass and the soil, by the free-NH₃ share at
+        // this pH and temperature, moist (`fw`: dry ground strands it).
+        // The exact first-order share, 1 − e^(−k·f·dt), so neither a minute
+        // step nor a day step skews it.
+        let k_v = match p.kind { Kind::Flesh => Some(rt.nh3_flesh), Kind::Soil => Some(rt.nh3_soil), _ => None };
+        if let (Some(k_v), true) = (k_v, p.nh4 > 0) {
+            {
+                let dn = kin::take(p.nh4, k_v, mul(kin::f_nh3(t, ph), fw), dither(dk, step, 35));
+                if dn > 0 && book::volatilise(w, books, at, dn, clock) {
+                    p.nh4 -= dn;
+                    tally.volatilised += dn;
+                }
+            }
+        }
 
         // Litter that has become humus turns into soil where it lies.
         if p.kind == Kind::Litter {

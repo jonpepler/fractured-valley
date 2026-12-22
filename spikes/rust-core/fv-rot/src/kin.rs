@@ -90,19 +90,35 @@ pub fn step_share(k: PerYear, f: i64, dt_ms: i64) -> i64 {
 struct Tables {
     /// Decomposer temperature response by whole kelvin from 200 K, Q16.
     t_soil: Vec<i64>,
+    /// Ammonia's volatility by whole kelvin from 200 K and pH in hundredths
+    /// from 5.00 (`PH_N` steps of 0.05), Q16 (see [`f_nh3`]).
+    nh3: Vec<i64>,
+    /// 1 − e^(−x) for x from 0 to 16 in steps of 1/256, Q32 (see [`take`]).
+    expm: Vec<u64>,
 }
+const PH0: i64 = 500;
+const PH_STEP: i64 = 5;
+const PH_N: usize = 101;
 const T0: i64 = 200;
 const TN: usize = 200;
 
 fn tables() -> &'static Tables {
     static T: OnceLock<Tables> = OnceLock::new();
     T.get_or_init(|| {
+        let mut nh3 = vec![0; TN * PH_N];
+        for k in 0..TN {
+            let tk = (T0 + k as i64) as f64;
+            for j in 0..PH_N {
+                let ph = (PH0 + PH_STEP * j as i64) as f64 / 100.0;
+                nh3[k * PH_N + j] = (nh3_volatility(tk, ph) * ONE as f64).round() as i64;
+            }
+        }
         let mut t_soil = vec![0; TN];
         for (i, v) in t_soil.iter_mut().enumerate() {
             let c = (T0 + i as i64) as f64 - 273.15;
             *v = (soil_temperature_response(c) * ONE as f64).round() as i64;
         }
-        Tables { t_soil }
+        Tables { t_soil, nh3, expm: (0..=EXPM_N).map(|i| ((1.0 - libm::exp(-(i as f64) / 256.0)) * 4_294_967_296.0).round() as u64).collect() }
     })
 }
 
@@ -121,6 +137,49 @@ pub fn soil_temperature_response(c: f64) -> f64 {
     let fade_in = ((c + 5.0) / 5.0).min(1.0);
     let fade_out = if c <= 40.0 { 1.0 } else { ((55.0 - c) / 15.0).max(0.0) };
     q * fade_in * fade_out
+}
+
+/// How readily ammonium in a moist surface escapes as ammonia, relative to
+/// the same ammonium at 25 °C and pH 8.6 (the soil under an actively
+/// decaying carcass, Keenan et al. 2019): the free-NH₃ share
+/// 1/(1 + 10^(pKa − pH)), pKa(T) = 0.09018 + 2729.92/T (Emerson et al.
+/// 1975), times Henry's-law volatility exp(−4100·(1/T − 1/298)).
+fn nh3_volatility(tk: f64, ph: f64) -> f64 {
+    if tk < 273.15 { return 0.0 }
+    let free = |tk: f64, ph: f64| 1.0 / (1.0 + libm::pow(10.0, 0.09018 + 2729.92 / tk - ph));
+    let henry = |tk: f64| libm::exp(-4100.0 * (1.0 / tk - 1.0 / 298.15));
+    free(tk, ph) * henry(tk) / (free(298.15, 8.6) * henry(298.15))
+}
+
+/// [`nh3_volatility`] at `t` and `ph_centi` (pH × 100), Q16, from a table
+/// built once (whole kelvin, pH to the nearest 0.05).
+pub fn f_nh3(t: Temperature, ph_centi: i64) -> i64 {
+    let k = (t.whole_kelvin() - T0).clamp(0, TN as i64 - 1) as usize;
+    let j = ((ph_centi - PH0 + PH_STEP / 2) / PH_STEP).clamp(0, PH_N as i64 - 1) as usize;
+    tables().nh3[k * PH_N + j]
+}
+
+const EXPM_N: usize = 16 * 256;
+
+/// What a first-order loss at rate `r` (a [`Rate`] over the step) times
+/// `f` (Q16, any size) takes from `pool` over the step, exactly
+/// 1 − e^(−r·f) of it however long the step (so a fast loss on a long
+/// slow-clock step is right, not capped), rounded by the coin. The share
+/// is read from a table built once (Q32, linear between points 1/256
+/// apart), so the step stays integer.
+pub fn take(pool: i64, r: Rate, f: i64, dither: u32) -> i64 {
+    if pool <= 0 || f <= 0 || r.0 <= 0 { return 0 }
+    // x = r·f in Q32 (r is Q48, f Q16).
+    let x = ((r.0 * f as i128) >> 32).min((16i128 << 32) - 1) as u64;
+    let i = (x >> 24) as usize; // whole 1/256ths
+    let frac = x & 0xFF_FFFF;
+    let t = &tables().expm;
+    let (a, b) = (t[i], t[(i + 1).min(EXPM_N)]);
+    let share = a + (((b - a) as u128 * frac as u128) >> 24) as u64;
+    let q = pool as u128 * share as u128;
+    let whole = (q >> 32) as i64;
+    let rest = (q & 0xFFFF_FFFF) as u32;
+    (whole + (rest > dither) as i64).min(pool)
 }
 
 /// [`soil_temperature_response`] at temperature `t`, Q16.

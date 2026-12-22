@@ -209,6 +209,40 @@ pub fn dry_off(w: &mut World, books: &mut Books, at: [usize; 3], dm: i64) -> boo
     true
 }
 
+/// Ammonium (`dn` µg of N, part of the cell's `solid[MINERAL]`) escaping
+/// to the air as ammonia. The engine has no ammonia gas, so the N joins
+/// the gas as nitrogen: its mass and its sensible heat are exact, and it
+/// is as unreactive there as ammonia, quickly diluted in open air, is to
+/// everything the engine models. On the fast clock it joins the cell's
+/// gas; on the slow clock, the air at large. Returns whether it was booked.
+pub fn volatilise(w: &mut World, books: &mut Books, at: [usize; 3], dn: i64, clock: Clock) -> bool {
+    let subs = &w.subs;
+    let before = *w.get(at[0], at[1], at[2]);
+    if dn <= 0 || dn > before.solid[MINERAL].0 { return false }
+    let s = &subs[before.substance as usize];
+    // On the slow clock the cell keeps its temperature: the N's own
+    // sensible heat goes with it. On the fast clock the gas takes the N at
+    // the solid's temperature at a gas's specific heat; the rest of the
+    // N's heat stays in the solid.
+    let sh = if clock == Clock::Local { fv_core::substance::GAS_SPECIFIC_HEAT[Gas::Nitrogen as usize].0 } else { s.specific_heat.0 };
+    let sens = Energy(sensible(&before, subs, dn, sh));
+    let mut c = before;
+    c.solid[MINERAL].0 -= dn;
+    shift_solid_heat(&mut c, -(sens.0 as i128));
+    if clock == Clock::Local {
+        c.gas[Gas::Nitrogen as usize].0 += dn;
+        c.energy.0 += sens.0;
+    }
+    keep_surface(&before, &mut c, subs);
+    if fv_core::world::impossible(&c, subs) { return false }
+    if clock == Clock::Climate {
+        books.climate_gas[Gas::Nitrogen as usize] += dn as i128;
+        books.climate_thermal += sens.0 as i128;
+    }
+    w.set(at[0], at[1], at[2], c);
+    true
+}
+
 /// A cell whose solid crosses the engine's 5 % line changes how its
 /// surface layer is sized (an opaque solid's outer tenth against a porous
 /// one's Rothermel share): left alone, the surface heat it held would sit in

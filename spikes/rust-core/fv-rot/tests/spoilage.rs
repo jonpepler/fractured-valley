@@ -22,6 +22,7 @@ fn held(flesh: bool, moisture: i64, t_c: i64) -> (Sim, Rot) {
     // smaller), and the curves these test are for tissue that stays moist
     // (wrapped meat; insect-excluded decay before it dries).
     rot.params.carcass_drying = false;
+    rot.params.food_drying = false;
     assert!(rot.adopt(&sim, [1, 1, 1]));
     (sim, rot)
 }
@@ -300,4 +301,53 @@ fn a_carcass_dries_on_the_slow_clock_faster_in_warm_dry_air() {
     assert!((200..=800).contains(&(1_000 - warm[1])), "by day 14: {} ‰ gone", 1_000 - warm[1]);
     assert!((200..=800).contains(&(1_000 - warm[2])), "by day 21: {} ‰ gone", 1_000 - warm[2]);
     assert!(cool[2] > warm[2] + 100, "cool damp air dries it far less");
+}
+
+/// Share of a pig-sized carcass's N (‰) gone to the air as ammonia after
+/// `days` at `t` (less what the same bare soil gives off on its own), and
+/// the soil under it: peak ammonium (mg N/kg). `minutes`: step by the
+/// minute on the slow clock's booking instead of by the day.
+fn ammonia(t: Temperature, days: i64, minutes: bool) -> (i64, i64) {
+    use fv_core::substance::SOIL;
+    let run = |carcass: bool| {
+        let mut w = World::new(10, 9, 6, 1, t);
+        let (flesh, _) = subs::add_local(&mut w.subs);
+        for y in 0..w.ny { for x in 0..w.nx { w.set(x, y, 0, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) } }
+        if carcass { for x in 3..7 { for y in 3..6 { for z in 1..3 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)) } } } }
+        let mut sim = Sim::new(w, Sky::NIGHT);
+        let mut rot = Rot::new();
+        rot.adopt_all(&sim);
+        let n0: i64 = rot.patches.values().filter(|p| p.kind == Kind::Flesh).map(|p| { let q = p.work(); q.n.iter().sum::<i64>() + q.nh4 + q.no3 }).sum();
+        let mut peak = 0;
+        for _ in 0..days {
+            if minutes { for _ in 0..24 * 60 { rot.step(&mut sim, 60_000, fv_rot::book::Clock::Climate) } } else { rot.advance(&mut sim, DAY_MS) }
+            for x in 3..7 { for y in 3..6 {
+                let c = sim.world.get(x, y, 0);
+                peak = peak.max((rot.patches[&[x, y, 0]].nh4 as i128 * 1_000_000 / c.solid_mass().0 as i128) as i64);
+            }}
+        }
+        assert_eq!(sim.energy_gap(), 0);
+        assert_eq!(sim.mass_gap(), 0);
+        rot.check(&sim).unwrap();
+        (rot.volatilised, n0, peak)
+    };
+    let (with, n0, peak) = run(true);
+    let (bare, _, _) = run(false);
+    let share = ((with - bare) as i128 * 1_000 / n0 as i128) as i64;
+    eprintln!("{:.0} °C, {days} d{}: {share} ‰ of the carcass's N ({} g) gone as ammonia (bare soil alone {} mg); soil under it peaked at {peak} mg NH4-N/kg",
+        t.celsius_f64(), if minutes { " by the minute" } else { "" }, n0 / 1_000_000, bare / 1_000);
+    (share, peak)
+}
+
+#[test]
+fn a_carcass_loses_some_of_its_nitrogen_as_ammonia() {
+    let (warm, peak) = ammonia(celsius(20), 28, false);
+    let (cool, _) = ammonia(celsius(10), 28, false);
+    // Urine-patch and aerobic-manure analogues: 10–30 % within weeks.
+    assert!((100..=300).contains(&warm), "20 °C: {warm} ‰");
+    // Colder, much less (the analogues: about half or less; here ≤ 70 %).
+    assert!(cool * 10 <= warm * 7, "10 °C: {cool} ‰ against {warm} ‰ at 20 °C");
+    // The soil under it gets an ammonium pulse (Keenan et al. 2019: ~10 →
+    // ~2 500 mg N/kg in the top 5 cm; this cell is 10 cm deep): ≥ 1 000.
+    assert!(peak >= 1_000, "soil peak {peak} mg/kg");
 }
