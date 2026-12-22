@@ -394,6 +394,11 @@ pub struct Config {
     /// would give a source (`floor_target`), whose source is within the walking time left
     /// (`knows_way_in`).
     pub harm2: bool,
+    /// WO29 (for WO26): at most this many learnt places; past it the least-used own place goes
+    /// dormant before a new one is added (`Mind::make_room_for_place`). 0: no cap (the default).
+    /// Not saved in checkpoints (like `desperate`): whoever turns it on sets it again from the
+    /// run's spec when a run is loaded.
+    pub place_cap: u16,
 }
 // Hashed field by field, as the derive did; stage 4's setting only when on (so minds that don't
 // use it keep their pinned hashes).
@@ -428,12 +433,13 @@ impl std::hash::Hash for Config {
         // The thirst fix's, only when on.
         if self.harm1 { 0x94u8.hash(h); }
         if self.harm2 { 0x95u8.hash(h); }
+        if self.place_cap != 0 { 0xa2u8.hash(h); self.place_cap.hash(h); }
     }
 }
 /// Round 2 (9.6): the village's bug fix (`expect_at_edge`) is the default, and its model fixes
 /// (`food_contingent`, `felt_without_sources`, `habituate`) are the default provisionally.
 impl Default for Config { fn default() -> Self { Config { sleep_keep: 8, overlay_steps_of_4: false, stochastic_learning: true, own_fade: [0; lt::COUNT], comfort_gate: true, walk_cost: WALK_COST, hold_goal: true, focus: true, flee_from_all: false, prune_places: false, expect_at_edge: true, food_contingent: true, felt_without_sources: true, habituate: true,
-    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false } } }
+    needs_in_choice: false, courage_spread: true, novelty_keep: true, dormancy: true, protect_social: true, think_v2: think_v2_default(), integrate_window: true, sight_options: false, desperate: false, desperate_rest: false, empty_memory: false, judge_by_sight: false, dark_no_evidence: false, exhausted_sleeps: false, lethal_wakes: false, absence_by_sight: false, search_near: false, search_wanted: false, harm1: false, harm2: false, place_cap: 0 } } }
 impl Config {
     /// Round 1's rules (stage 5's village settings off, choice-time gating, stage 3's courage, the
     /// fixed sleep share, no dormancy, feelings consolidated): an ablation for comparisons.
@@ -670,6 +676,13 @@ pub struct Episode { pub tick: u32, pub place: Option<u32>, pub ws: Vec<(u32, i3
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub struct Consol { pub last_units: i64, pub total_units: i64, pub idle_ticks: u32, pub replays: u32, pub moved: i64, pub lost: i64, pub forced: i64 }
 
+/// (Cost only) episodes' link counts for `Mind::backlog`, valid for one store stamp
+/// (`Store::topo_stamp`). Not part of a mind's state: never hashed or saved.
+#[derive(Clone, Debug, Default)]
+pub struct EpMemo(pub std::cell::RefCell<(Option<(u64, u64)>, Vec<EpLinks>)>);
+#[derive(Clone, Debug)]
+pub struct EpLinks { tick: u32, place: Option<u32>, ws: Vec<u32>, links: i64 }
+
 /// An unresolved prediction error: an expected thing missing from a place.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct Puzzle { pub place: usize, pub kind: u8, pub strength: i32, pub since: u32 }
@@ -871,6 +884,8 @@ pub struct Mind<S: Store = Runtime> {
     /// Long-sims note 17 (`Fast`): disgust and guilt, set by the layer that feeds the mind just
     /// before it thinks and read back after. Transient: not hashed or saved.
     pub fast: Fast,
+    /// (Cost only) `backlog`'s memo; not state.
+    pub ep_memo: EpMemo,
 }
 
 /// `Seeing::covers`: half a cell's diagonal, in thousandths of a cell.
@@ -1111,7 +1126,7 @@ impl<S: Store> Mind<S> {
             trace: false, last: Report::default(), learn: true, pin_arousal: None, pin_mood: None, skip_sleep: false, temperament,
             idle_consolidation: true, consol: Consol::default(), puzzle: None, search_wp: None, search_n: 0, napping: false, volatility: vec![0; nk],
             feelings: sp.feelings.clone(), young_from: 0, nights: 0, held: Held::default(), charges: false, plan: PlanState::default(), food2: vec![], familiar: vec![0; nk], spent: vec![], place_seen: vec![], pruned: (0, 0),
-            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(),
+            every: 1, phase: 0, last_think: None, buffered: vec![], cont: None, dt: 1, day_novelty: 0, social: vec![], rel_to: vec![], cold: vec![], dormancy: (0, 0), named: vec![], stored_nodes: vec![], glance_body: vec![], depth_cut: 0, small: None, full_when_engaged: false, procs: ProcState::default(), charged: 0, found_empty: vec![], seeing: Seeing::default(), life_h: u16::MAX, fast: Fast::default(), ep_memo: EpMemo::default(),
         };
         m.young_from = m.store.len() as u32;
         m.store.set_near(Some(sp.near_weight));
@@ -1140,7 +1155,7 @@ impl<S: Store> Mind<S> {
             prev_pain: self.prev_pain, trace: self.trace, last: self.last.clone(), learn: self.learn, pin_arousal: self.pin_arousal, pin_mood: self.pin_mood, skip_sleep: self.skip_sleep,
             temperament: self.temperament, idle_consolidation: self.idle_consolidation, consol: self.consol, puzzle: self.puzzle, search_wp: self.search_wp, search_n: self.search_n,
             napping: self.napping, volatility: self.volatility.clone(), feelings: self.feelings.clone(), young_from: self.young_from, nights: self.nights, held: self.held.clone(), charges: self.charges, plan: self.plan.clone(), food2: self.food2.clone(), familiar: self.familiar.clone(), spent: self.spent.clone(), place_seen: self.place_seen.clone(), pruned: self.pruned,
-            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast }
+            every: self.every, phase: self.phase, last_think: self.last_think, buffered: self.buffered.clone(), cont: self.cont, dt: self.dt, day_novelty: self.day_novelty, social: self.social.clone(), rel_to: self.rel_to.clone(), cold: self.cold.clone(), dormancy: self.dormancy, named: self.named.clone(), stored_nodes: self.stored_nodes.clone(), glance_body: self.glance_body.clone(), depth_cut: self.depth_cut, small: self.small.clone(), full_when_engaged: self.full_when_engaged, procs: self.procs.clone(), charged: self.charged, found_empty: self.found_empty.clone(), seeing: self.seeing.clone(), life_h: self.life_h, fast: self.fast, ep_memo: EpMemo::default() }
     }
 
     /// A hash of everything the mind holds (form-independent).
@@ -1425,6 +1440,7 @@ impl<S: Store> Mind<S> {
         // Round 2 (9.8): a dormant place here comes back instead (being told of it, reading of it,
         // planning around it, or seeing a landmark there is a cue to it).
         if let Some(pi) = self.revive_place_at(x, y) { return pi; }
+        if self.cfg.place_cap > 0 { self.make_room_for_place(x, y); }
         let pn = self.store.add_node(name, 0, tag::PLACE, Some(Anchor::Place { x: x as i16, y: y as i16 }), self.who);
         for c in self.feelings.clone() { self.store.add_link(pn, c, lt::FEELS, 0, 0); self.store.add_link(c, pn, lt::FEELS, 0, 0); }
         let pi = self.place_nodes.len();
@@ -1433,6 +1449,37 @@ impl<S: Store> Mind<S> {
         self.expect.push(Row::zeros(self.kinds.len() * 2));
         for qi in others { self.link_near(pi, qi); }
         pi
+    }
+    /// `Config::place_cap` (WO29, for WO26's bounded animals): with as many learnt places of the
+    /// mind's own as the cap (founding places don't count), the own place that matters least goes
+    /// dormant before a new one is added (`freeze`: out of the running graph, kept in cold
+    /// storage, revived if the mind comes back to it). "Matters least" is `learn_place`'s rule for
+    /// spare slots: the smallest sum of its links' weights, ties to the lower index. Never the
+    /// place at `(x, y)`'s radius, the intent held, the goal, the puzzle's place, a place a plan
+    /// expects something at, a landmark's place (an expectation of `IGNORE_BELOW` or more), or a
+    /// place on the mind or seen on the last tick. The cap is soft: a dormant place revived by a
+    /// cue comes back over it, and the next new place makes room again. Unlike slots, nothing is
+    /// preallocated, so a small mind stays small. Does nothing with no cap set.
+    pub fn make_room_for_place(&mut self, x: i32, y: i32) {
+        let cap = self.cfg.place_cap as usize;
+        if cap == 0 { return; }
+        let learnt: Vec<usize> = (0..self.place_nodes.len()).filter(|&pi| self.place_nodes[pi] >= self.young_from && self.place_learnt(pi)).collect();
+        if learnt.len() < cap { return; }
+        let here = self.place_index_at(x, y);
+        let mut over = learnt.len() + 1 - cap;
+        while over > 0 {
+            let weight = |pi: usize| -> i64 { self.store.links_vec(self.place_nodes[pi]).iter().map(|l| l.slow as i64 + l.fast as i64).sum() };
+            let Some(pi) = learnt.iter().copied().filter(|&pi| {
+                let pn = self.place_nodes[pi];
+                Some(pi) != here && pn >= self.young_from && self.place_learnt(pi) && self.held.intent != Some(pn) && !self.last.ws.contains(&pn) && !self.last.percepts.iter().any(|p| p.place == Some(pi))
+                    && !self.is_social(pn) && self.named.binary_search(&pn).is_err() && self.stored_nodes.binary_search(&pn).is_err()
+                    && self.goal != Some(pn) && self.puzzle.is_none_or(|pz| pz.place != pi)
+                    && !self.plan.expects.iter().any(|e| e.node == pn || e.intent == pn)
+                    && !self.expect.get(pi).is_some_and(|r| r.iter().any(|&e| e as i32 >= IGNORE_BELOW))
+            }).min_by_key(|&pi| (weight(pi), pi)) else { return };
+            self.freeze(self.place_nodes[pi]);
+            over -= 1;
+        }
     }
     /// Link two learnt places by their real distance (both ways), or reweigh the link if it exists.
     pub fn link_near(&mut self, pi: usize, qi: usize) {
@@ -1558,11 +1605,26 @@ impl<S: Store> Mind<S> {
         if let Some(p) = ep.place { if !nodes.iter().any(|x| x.0 == p) { nodes.push((p, top)) } }
         nodes
     }
-    pub fn episode_weight(&self, ep: &Episode) -> i64 {
+    pub fn episode_weight(&self, ep: &Episode) -> i64 { self.episode_links(ep) * ep.arousal as i64 / 6 }
+    /// The links among an episode's nodes. (Cost only: remembered per episode while the store's
+    /// nodes and links stay the same, `EpMemo`; the count reads no weight.)
+    fn episode_links(&self, ep: &Episode) -> i64 {
+        let stamp = self.store.topo_stamp();
+        let same = |e: &EpLinks| e.tick == ep.tick && e.place == ep.place && e.ws.len() == ep.ws.len() && e.ws.iter().zip(&ep.ws).all(|(a, b)| *a == b.0);
+        if let Some(st) = stamp {
+            let m = self.ep_memo.0.borrow();
+            if m.0 == Some(st) { if let Some(e) = m.1.iter().find(|e| same(e)) { return e.links; } }
+        }
         let nodes = self.episode_nodes(ep);
         let mut links = 0i64;
         for &(u, _) in &nodes { self.store.targets(u, &mut |to| if nodes.iter().any(|x| x.0 == to) { links += 1; }); }
-        links * ep.arousal as i64 / 6
+        if let Some(st) = stamp {
+            let mut m = self.ep_memo.0.borrow_mut();
+            if m.0 != Some(st) { m.0 = Some(st); m.1.clear(); }
+            if m.1.len() >= 64 { m.1.remove(0); }
+            m.1.push(EpLinks { tick: ep.tick, place: ep.place, ws: ep.ws.iter().map(|x| x.0).collect(), links });
+        }
+        links
     }
     /// Sleep pressure: fatigue (0..1000) read from the backlog.
     pub fn pressure(&self) -> i32 { (self.backlog() * 1000 / BACKLOG_CAP).clamp(0, 1000) as i32 }

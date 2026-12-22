@@ -86,6 +86,8 @@ pub trait Store: Form + Clone + Send + Sync {
     /// The target of every link of `u` (zero-weight slots included), in key order: `links`
     /// without the weights (cost only).
     fn targets(&self, u: u32, f: &mut dyn FnMut(u32)) { for l in self.links_vec(u) { f(l.to); } }
+    /// Equal stamps mean the same nodes and links (weights aside); `None`: no such stamp.
+    fn topo_stamp(&self) -> Option<(u64, u64)> { None }
     /// The first link u → v of a type.
     fn find(&self, u: u32, v: u32, ty: u8) -> Option<LinkKey> { self.links_vec(u).into_iter().find(|l| l.to == v && l.ty == ty).map(|l| l.key) }
     fn id(&self, name: &str) -> u32 { (0..self.len() as u32).find(|&n| self.name(n) == name).unwrap_or_else(|| panic!("no node {name}")) }
@@ -748,6 +750,7 @@ impl Store for Runtime {
         for i in r { if a.to.get(i) == v && a.ty[i] & !EXPLICIT == ty { return Some(link_key(u, deg)); } deg += 1; }
         None
     }
+    fn topo_stamp(&self) -> Option<(u64, u64)> { self.cache.topo_stamp() }
     fn targets(&self, u: u32, f: &mut dyn FnMut(u32)) {
         if (u as usize) < self.base.len() { self.base.decode(u, |_, b| f(b.to)); }
         let (r, a) = (self.ov.added.range(u), &self.ov.added);
@@ -794,7 +797,7 @@ impl Store for Runtime {
     fn add_tags(&mut self, n: u32, tags: u8) { let b = self.base.len(); assert!(n as usize >= b, "a base node's tags are the species'"); self.ov.new_tags[n as usize - b] |= tags; }
     fn add_node(&mut self, name: &str, val: i32, tags: u8, anchor: Option<Anchor>, origin: u64) -> u32 {
         let id = self.len() as u32;
-        self.cache.bump();
+        self.cache.bump(); self.cache.topo_bump();
         self.ov.val.push(val.clamp(-1000, 1000) as i16);
         self.ov.new_tags.push(tags | if anchor.is_some() { tag::ANCHORED } else { 0 });
         self.ov.new_keys.push(node_key(origin, id as u64));
@@ -805,7 +808,7 @@ impl Store for Runtime {
     fn add_link(&mut self, u: u32, v: u32, ty: u8, w: i32, lval: i32) -> LinkKey {
         let k = self.base.degree(u) + self.ov.own_degree(u);
         assert!(k < 1 << LINK_BITS);
-        self.cache.touch(u);
+        self.cache.touch(u); self.cache.topo_bump();
         self.ov.push_own(Added { src: u, to: v, ty, w: w.clamp(0, 1000) as i16, lval: lval.clamp(-1000, 1000) as i16 });
         link_key(u, k)
     }
@@ -816,7 +819,7 @@ impl Store for Runtime {
     fn remove_link(&mut self, key: LinkKey) {
         let (u, k) = (link_src(key), link_pos(key));
         let j = self.added_index(u, k);
-        self.cache.touch(u);
+        self.cache.touch(u); self.cache.topo_bump();
         self.ov.remove_own(u, j);
         let (s, e) = (self.fast.start(u), self.fast.start(u + 1));
         let mut moved = Sparse::default();

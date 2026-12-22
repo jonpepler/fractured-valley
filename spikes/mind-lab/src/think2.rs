@@ -154,6 +154,9 @@ pub struct Inner {
     pub uid: u64,
     /// Bumped by every change that can alter a think (links, node valence, added nodes).
     pub version: u64,
+    /// Bumped when a node or link is added or removed (not when a weight changes): with `uid`,
+    /// a stamp for caches of what links to what (`Mind::backlog`'s episode links).
+    pub topo: u64,
     pub patch_of: Vec<u32>,
     pub patches: Vec<Patch>,
     pub free: Vec<u32>,
@@ -197,6 +200,11 @@ impl Compiled {
     }
     /// Something else a think reads changed (a node's valence, a new node).
     #[inline] pub fn bump(&mut self) { self.0.get_mut().unwrap().version += 1; }
+    /// A node or link was added or removed.
+    #[inline] pub fn topo_bump(&mut self) { self.0.get_mut().unwrap().topo += 1; }
+    /// Who links to what, as a stamp: equal stamps, the same nodes and links (`None` for a cache
+    /// made without `new`, which has no identity of its own).
+    pub fn topo_stamp(&self) -> Option<(u64, u64)> { let c = self.0.lock().unwrap(); (c.uid != 0).then_some((c.uid, c.topo)) }
 }
 
 /// What a think reads links through: the shared sorted base and the mind's patches.
