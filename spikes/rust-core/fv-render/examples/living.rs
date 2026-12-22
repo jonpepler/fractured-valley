@@ -92,6 +92,10 @@ fn cast(t: f32) -> Vec<Figure> {
         standin::quadruped(6, [2.0, 8.0, GROUND], 0.15, t, Hint::Walk, DEER),
         standin::quadruped(7, [50.0, 54.0, GROUND], 2.6, t, Hint::Graze, DEER),
         standin::quadruped(8, [-12.0, 60.0, GROUND], 0.0, t % 4.0, Hint::Run, DEER),
+        // One lies in the grass, one stands alert, one bounds away.
+        standin::quadruped(12, [54.0, 12.0, GROUND], 2.0, t, Hint::Rest, DEER),
+        standin::quadruped(13, [58.0, 22.0, GROUND], 2.4, t, Hint::Alert, DEER),
+        standin::quadruped(14, [36.0, -10.0, GROUND], PI / 2.0, t % 3.0, Hint::Flee, DEER),
         // A crow circles; another pecks on the wall.
         standin::bird_flying(9, [32.0, 32.0, GROUND + 26.0], 18.0, 40.0, t, 4.5, CROW),
         standin::bird_perched(10, [30.0, 25.0, 7.0], 1.2 + (t * 0.3).floor() * 0.8, t, 4.5, Hint::Graze, CROW),
@@ -100,6 +104,8 @@ fn cast(t: f32) -> Vec<Figure> {
     let (speed, period) = standin::gait(Plan::Quadruped, 15.0, Hint::Walk);
     let x = 60.0 - speed * t;
     v.push(Figure { id: 11, plan: Plan::Quadruped, at: [x, 2.0, GROUND], joints: vec![], hint: Hint::Walk, phase: ((t / period).fract() * 256.0) as u8, size: 15.0, colours: DEER, facing: [-1.0, 0.0], dead: 0 });
+    // Off the edge of the field there's no ground to stand on: leave those out.
+    v.retain(|f| (0.0..N as f32).contains(&f.at[0]) && (0.0..N as f32).contains(&f.at[1]));
     v
 }
 
