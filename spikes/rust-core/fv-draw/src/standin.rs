@@ -220,6 +220,11 @@ fn gait_base(plan: Plan, s: f32, hint: Hint) -> Gait {
         (Plan::Biped, Hint::Walk) => Gait { speed: 0.82 * s, period: 0.88 * s / (0.82 * s), duty: 0.62, lift: 0.03 * s, lead: -0.09 * s },
         // Running ~3.4 m/s, ~1.35 strides/s, with a flight phase.
         (Plan::Biped, Hint::Run | Hint::Flee | Hint::Hop) => Gait { speed: 2.0 * s, period: 1.5 * s / (2.0 * s), duty: 0.36, lift: 0.13 * s, lead: -0.06 * s },
+        // Squaring up: a slow swell; a threat's menacing pump; a shove or
+        // swing a little faster than once a second.
+        (Plan::Biped, Hint::Display) => Gait::idle(3.0),
+        (Plan::Biped, Hint::Threat) => Gait::idle(1.6),
+        (Plan::Biped, Hint::Strike) => Gait::idle(0.9),
         (Plan::Biped, _) => Gait::idle(4.0),
         // A deer: walking ~1 m/s, a body length a stride.
         (Plan::Quadruped, Hint::Walk) => Gait { speed: 0.7 * s, period: 1.0, duty: 0.66, lift: 0.07 * s, lead: 0.02 * s },
@@ -316,6 +321,7 @@ fn biped_pose(at: V3, heading: f32, h: f32, hint: Hint, phase: f32, shape: &Shap
             Hint::Sleep => biped_lie(at, &fr, h, phase, ground),
             Hint::Swim => biped_swim(at, &fr, h, phase),
             Hint::Graze => biped_stoop(at, &fr, h, phase, ground),
+            Hint::Display | Hint::Threat | Hint::Strike => biped_contest(at, &fr, h, hint, phase, ground),
             _ => biped_stand(at, &fr, h, hint, phase, ground),
         };
     }
@@ -421,6 +427,78 @@ fn biped_stand(at: V3, fr: &Frame, h: f32, hint: Hint, phase: f32, ground: Groun
     upper_body(&mut j, pelvis, fr, fr, h, 0.25, 0.01 + 0.006 * breath, 0.0, 0.15);
     for k in [biped::CHEST, biped::NECK, biped::HEAD, biped::L_SHOULDER, biped::R_SHOULDER, biped::L_ELBOW, biped::R_ELBOW, biped::L_HAND, biped::R_HAND] {
         j[k][2] += 0.004 * h * breath;
+    }
+    j
+}
+
+/// Squaring up to a rival ahead (the way `fr` faces): [`Hint::Display`]
+/// standing tall, chest out and arms held out from the body;
+/// [`Hint::Threat`] leaning in on wide-planted feet, the right arm raised
+/// to strike and the left out in front; [`Hint::Strike`] a two-handed
+/// shove with a step in, arms full out at mid-cycle.
+fn biped_contest(at: V3, fr: &Frame, h: f32, hint: Hint, phase: f32, ground: Ground) -> Vec<V3> {
+    let (thigh, shin, ankle) = (0.245 * h, 0.245 * h, 0.035 * h);
+    let (upper, fore) = (0.17 * h, 0.17 * h);
+    let leg = thigh + shin;
+    let base = ground(at[0], at[1]);
+    let p = TAU * phase;
+    // The shove: 0 drawn back … 1 arms out at mid-cycle, quick out, slower back.
+    let push = if hint == Hint::Strike { let c = 0.5 - 0.5 * p.cos(); c * c * (3.0 - 2.0 * c) } else { 0.0 };
+    // Pelvis forward and height (share of the leg), torso lean (radians,
+    // forward +), feet (forward, side) left and right.
+    let (pf, ph, lean, feet) = match hint {
+        Hint::Display => (0.04, 0.99 + 0.006 * p.sin(), -0.24 - 0.03 * p.sin(), [(0.02, 0.09), (-0.02, -0.09)]),
+        Hint::Threat => (0.03, 0.9 + 0.01 * p.sin(), 0.42 + 0.04 * p.sin(), [(0.16, 0.12), (-0.12, -0.12)]),
+        _ => (0.02 + 0.1 * push, 0.93 - 0.03 * push, 0.12 + 0.36 * push, [(0.06 + 0.16 * push, 0.08), (-0.12, -0.08)]),
+    };
+    let pp = fr.at(at, pf * h, 0.0, 0.0);
+    let pelvis = [pp[0], pp[1], base + ankle + ph * leg];
+    let mut j = vec![[0.0f32; 3]; biped::COUNT];
+    for ((side, hi, k, f), (ff, fs)) in [(1.0, biped::L_HIP, biped::L_KNEE, biped::L_FOOT), (-1.0, biped::R_HIP, biped::R_KNEE, biped::R_FOOT)].into_iter().zip(feet) {
+        let hp = fr.at(pelvis, 0.0, side * 0.06 * h, 0.0);
+        let q = fr.at(at, ff * h, fs * h, 0.0);
+        let foot = [q[0], q[1], ground(q[0], q[1]) + ankle];
+        // Knees forward and a little out over wide feet.
+        let (kn, ft) = two_bone(hp, foot, thigh, shin, add(fr.fwd, mul(fr.side, side * 0.4)));
+        j[hi] = hp; j[k] = kn; j[f] = ft;
+    }
+    j[biped::PELVIS] = pelvis;
+    let (ls, lc) = lean.sin_cos();
+    let chest = fr.at(pelvis, 0.19 * h * ls, 0.0, 0.19 * h * lc);
+    let neck = fr.at(chest, 0.14 * h * ls, 0.0, 0.14 * h * lc);
+    // Display: the head held high and back; otherwise up off the lean,
+    // eyes on the rival.
+    let head = match hint {
+        Hint::Display => fr.at(neck, -0.012 * h, 0.0, 0.075 * h),
+        _ => fr.at(neck, 0.07 * h * (lean * 0.4).sin() + 0.015 * h, 0.0, 0.068 * h),
+    };
+    j[biped::CHEST] = chest;
+    j[biped::NECK] = neck;
+    j[biped::HEAD] = head;
+    // Shoulders: wider and back when displaying.
+    let wide = if hint == Hint::Display { 0.13 } else { 0.115 };
+    let up = fr.at([0.0; 3], 0.0, 0.0, 1.0);
+    for (side, s, e, hd) in [(1.0, biped::L_SHOULDER, biped::L_ELBOW, biped::L_HAND), (-1.0, biped::R_SHOULDER, biped::R_ELBOW, biped::R_HAND)] {
+        let shoulder = fr.at(chest, 0.09 * h * ls, side * wide * h, 0.09 * h * lc);
+        let out = mul(fr.side, side);
+        // Where the hand goes (from the shoulder: forward, out, up) and
+        // which way the elbow points.
+        let (hand, pole) = match hint {
+            // Arms held out from the sides, elbows out and back, fists in
+            // front of the hips.
+            Hint::Display => ((0.13, 0.19 + 0.015 * p.sin(), -0.2), add(out, mul(fr.fwd, -0.7))),
+            // Right arm cocked above the head, elbow out and back; left
+            // forward, fending.
+            Hint::Threat if side < 0.0 => ((-0.05 + 0.02 * p.sin(), 0.06, 0.24 + 0.02 * p.sin()), add(add(out, mul(fr.fwd, 0.4)), mul(up, -0.6))),
+            Hint::Threat => ((0.24, -0.01, -0.02), add(out, mul(up, -1.0))),
+            // Both hands from the chest out to arm's length ahead.
+            _ => ((0.04 + 0.28 * push, -0.03, -0.06 + 0.04 * push), add(add(out, mul(up, -0.8)), mul(fr.fwd, -0.3))),
+        };
+        let target = fr.at(shoulder, hand.0 * h, side * hand.1 * h, hand.2 * h);
+        let (el, hand_at) = two_bone(shoulder, target, upper, fore, pole);
+        j[s] = shoulder;
+        j[e] = el;
+        j[hd] = hand_at;
     }
     j
 }
@@ -555,7 +633,7 @@ fn quad_leg(top: V3, foot: V3, fore: bool, l: f32, kl: f32, fr: &Frame, trail: f
 
 fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
     let fr = frame(heading);
-    let hint = match hint { Hint::Fly | Hint::Glide => Hint::Stand, h => h };
+    let hint = match hint { Hint::Fly | Hint::Glide => Hint::Stand, Hint::Display | Hint::Threat | Hint::Strike => Hint::Alert, h => h };
     let g = gait_params(Plan::Quadruped, l, hint, shape);
     let (kl, kn, kt) = (shape.legs.max(20) as f32 / 100.0, shape.neck.max(20) as f32 / 100.0, shape.tail as f32 / 100.0);
     let crouch = crouch(shape);
@@ -753,6 +831,7 @@ fn crouched_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &S
 // Birds.
 
 fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
+    let hint = match hint { Hint::Display | Hint::Threat | Hint::Strike => Hint::Alert, h => h };
     let fr = frame(heading);
     let kl = shape.legs.max(20) as f32 / 100.0;
     let kn = shape.neck.max(20) as f32 / 100.0;
@@ -1050,7 +1129,7 @@ mod tests {
         }
     }
 
-    const HINTS: [Hint; 13] = [Hint::Stand, Hint::Walk, Hint::Run, Hint::Graze, Hint::Alert, Hint::Rest, Hint::Flee, Hint::Fly, Hint::Glide, Hint::Hop, Hint::Eat, Hint::Sleep, Hint::Swim];
+    const HINTS: &[Hint] = <Hint as crate::Code>::ALL;
     const PLANS: [(Plan, f32); 4] = [(Plan::Biped, 17.0), (Plan::Quadruped, 15.0), (Plan::Bird, 4.0), (Plan::Fish, 3.0)];
 
     fn dist(a: V3, b: V3) -> f32 { len(sub(a, b)) }
@@ -1058,7 +1137,7 @@ mod tests {
     #[test]
     fn every_plan_and_hint_poses_all_joints() {
         for (plan, size) in PLANS {
-            for hint in HINTS {
+            for &hint in HINTS {
                 for ph in [0u8, 40, 128, 200, 255] {
                     let shapes = [Shape::default(), Shape { legs: 160, neck: 60, tail: 160, ears: 250, antlers: 120, girth: 130, bushy_tail: true }];
                     for shape in shapes {
@@ -1071,6 +1150,31 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn contest_poses_read_apart() {
+        let at = [10.0, 10.0, 5.0];
+        let pose_of = |hint: Hint, ph: u8| pose(&Figure { at, hint, phase: ph, ..Figure::default() });
+        let fwd = |p: V3| p[0] - at[0];
+        // Display: stands taller than standing, hands out wider than the hips.
+        let (d, s) = (pose_of(Hint::Display, 0), pose_of(Hint::Stand, 0));
+        assert!(d[biped::HEAD][2] > s[biped::HEAD][2]);
+        assert!((d[biped::L_HAND][1] - d[biped::R_HAND][1]).abs() > (s[biped::L_HAND][1] - s[biped::R_HAND][1]).abs() + 0.5);
+        // Threat: the right hand above the head, the chest forward of the pelvis.
+        let t = pose_of(Hint::Threat, 0);
+        assert!(t[biped::R_HAND][2] > t[biped::HEAD][2]);
+        assert!(fwd(t[biped::CHEST]) - fwd(t[biped::PELVIS]) > 0.05 * 17.0);
+        // Strike: both hands well ahead at contact (mid-cycle), drawn in at the start.
+        let (c, w) = (pose_of(Hint::Strike, 128), pose_of(Hint::Strike, 0));
+        for hd in [biped::L_HAND, biped::R_HAND] {
+            assert!(fwd(c[hd]) > 0.4 * 17.0, "{}", fwd(c[hd]));
+            assert!(fwd(c[hd]) > fwd(w[hd]) + 0.15 * 17.0);
+        }
+        // None of them travels.
+        for hint in [Hint::Display, Hint::Threat, Hint::Strike] {
+            assert_eq!(gait(Plan::Biped, 17.0, hint).0, 0.0);
         }
     }
 

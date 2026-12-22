@@ -229,6 +229,30 @@ pub struct Figure {
     pub shape: Shape,
     /// Patches of another colour (a fox's white tail tip, a roe's rump).
     pub marks: Vec<(Mark, [u8; 3])>,
+    /// What the hands carry: left, right (drawn for [`Plan::Biped`] only,
+    /// at [`biped::L_HAND`] and [`biped::R_HAND`]).
+    pub held: [Option<Held>; 2],
+}
+
+/// Something carried in a hand.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Held {
+    /// Its longest extent, cells.
+    pub size: f32,
+    /// sRGB.
+    pub colour: [u8; 3],
+    pub shape: HeldShape,
+}
+
+/// How a [`Held`] thing is drawn.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum HeldShape {
+    /// A ball in the hand (food, a stone).
+    Lump,
+    /// A rod along the forearm, past the hand (a stick, a club, a spear).
+    Stick,
+    /// A large bundle slung under the arm (a carcass, a child, a sack).
+    Body,
 }
 
 impl Default for Figure {
@@ -246,6 +270,7 @@ impl Default for Figure {
             dead: 0,
             shape: Shape::default(),
             marks: Vec::new(),
+            held: [None, None],
         }
     }
 }
@@ -302,6 +327,15 @@ pub enum Hint {
     Sleep,
     /// Swimming (fish always; others in water).
     Swim,
+    /// Standing tall at a rival: chest out, head up, arms a little out
+    /// from the body. Still. (Animals other than people: as [`Hint::Alert`].)
+    Display,
+    /// A menacing lean toward the rival (the way it faces): torso forward,
+    /// one arm raised as if to strike, feet planted wide. Still.
+    Threat,
+    /// A shove or swing toward the way it faces, once per `phase` cycle,
+    /// with a short step in place: contact at mid-cycle (phase 128).
+    Strike,
 }
 
 /// How a grass or leaf cell looks as a plant.
@@ -369,7 +403,9 @@ impl Figure {
         let f = [0, 1].map(|k| self.facing[k] + (next.facing[k] - self.facing[k]) * t);
         let n = (f[0] * f[0] + f[1] * f[1]).sqrt().max(1e-6);
         let at = [0, 1, 2].map(|k| self.at[k] + (next.at[k] - self.at[k]) * t);
-        Figure { at, joints, facing: [f[0] / n, f[1] / n], size: self.size + (next.size - self.size) * t, ..self.clone() }
+        // What's in the hands doesn't blend: the nearer tick's.
+        let held = if t < 0.5 { self.held } else { next.held };
+        Figure { at, joints, facing: [f[0] / n, f[1] / n], size: self.size + (next.size - self.size) * t, held, ..self.clone() }
     }
 }
 
@@ -395,6 +431,16 @@ mod tests {
         assert_eq!(m.joints[3], [1.0, 2.0, 3.0]);
         assert!((m.facing[0] - m.facing[1]).abs() < 1e-6);
     }
+
+    #[test]
+    fn nothing_is_held_by_default_and_lerp_takes_the_nearer() {
+        assert_eq!(Figure::default().held, [None, None]);
+        let stick = Held { size: 8.0, colour: [120, 90, 50], shape: HeldShape::Stick };
+        let a = Figure { id: 1, joints: vec![[0.0; 3]; biped::COUNT], ..Figure::default() };
+        let b = Figure { held: [None, Some(stick)], ..a.clone() };
+        assert_eq!(a.lerp(&b, 0.3).held, [None, None]);
+        assert_eq!(a.lerp(&b, 0.7).held, [None, Some(stick)]);
+    }
 }
 
 /// One-byte codes for the enums, for wires and files (the WO19 sandbox's
@@ -416,11 +462,12 @@ macro_rules! codes {
 }
 
 codes!(Plan { Biped = 0, Quadruped = 1, Bird = 2, Fish = 3 });
-codes!(Hint { Stand = 0, Walk = 1, Run = 2, Graze = 3, Alert = 4, Rest = 5, Flee = 6, Fly = 7, Glide = 8, Hop = 9, Eat = 10, Sleep = 11, Swim = 12 });
+codes!(Hint { Stand = 0, Walk = 1, Run = 2, Graze = 3, Alert = 4, Rest = 5, Flee = 6, Fly = 7, Glide = 8, Hop = 9, Eat = 10, Sleep = 11, Swim = 12, Display = 13, Threat = 14, Strike = 15 });
 codes!(Part { Skin = 0, Cloth = 1, Hair = 2, Fur = 3, Feather = 4, Scale = 5, Horn = 6 });
 codes!(Face { Top = 0, Bottom = 1, PlusX = 2, MinusX = 3, PlusY = 4, MinusY = 5 });
 codes!(Growth { Moss = 0, Lichen = 1, Mould = 2, Algae = 3 });
 codes!(Mark { Head = 0, Face = 1, Throat = 2, Breast = 3, Belly = 4, Back = 5, Rump = 6, TailTip = 7, Legs = 8, Wings = 9 });
+codes!(HeldShape { Lump = 0, Stick = 1, Body = 2 });
 
 #[cfg(test)]
 mod code_tests {
@@ -437,6 +484,15 @@ mod code_tests {
 
     #[test]
     fn every_code_round_trips_and_is_unique() {
-        round::<Plan>(); round::<Hint>(); round::<Part>(); round::<Face>(); round::<Growth>(); round::<Mark>();
+        round::<Plan>(); round::<Hint>(); round::<Part>(); round::<Face>(); round::<Growth>(); round::<Mark>(); round::<HeldShape>();
+    }
+
+    #[test]
+    fn codes_already_given_keep_their_meaning() {
+        let hints: Vec<u8> = Hint::ALL.iter().map(|h| h.code()).collect();
+        assert_eq!(hints, (0..16).collect::<Vec<u8>>());
+        assert_eq!(&Hint::ALL[..13], &[Hint::Stand, Hint::Walk, Hint::Run, Hint::Graze, Hint::Alert, Hint::Rest, Hint::Flee, Hint::Fly, Hint::Glide, Hint::Hop, Hint::Eat, Hint::Sleep, Hint::Swim]);
+        assert_eq!([Hint::Display.code(), Hint::Threat.code(), Hint::Strike.code()], [13, 14, 15]);
+        assert_eq!([HeldShape::Lump.code(), HeldShape::Stick.code(), HeldShape::Body.code()], [0, 1, 2]);
     }
 }

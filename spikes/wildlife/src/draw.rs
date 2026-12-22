@@ -229,6 +229,7 @@ pub fn animal_figure(sim: &Sim, a: &Animal) -> Figure {
         dead: 0,
         shape: animal_shape(sim, a),
         marks: marks(a.sp, sim.doy()),
+        held: [None, None],
     }
 }
 
@@ -252,6 +253,7 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
         // A carcass doesn't record its sex or age, so a dead buck is drawn without antlers.
         shape: shape(c.species),
         marks: marks(c.species, sim.doy()),
+        held: [None, None],
     }
 }
 

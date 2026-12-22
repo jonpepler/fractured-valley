@@ -8,13 +8,19 @@
 //!   --scene S         walkers (people, deer, crows; default) or wildlife
 //!                     (roe, hares, foxes and great tits, with their shapes
 //!                     and markings, every way they move or rest) or pond
-//!                     (trout, a deer, a person and a gull swimming)
+//!                     (trout, a deer, a person and a gull swimming) or
+//!                     contest (two people square up, threaten, shove, and
+//!                     one runs off; onlookers alert; people carrying a
+//!                     stick, food and a bundle) or lineup (the same
+//!                     person standing, alert, displaying, threatening and
+//!                     striking, in a row, seen side on and from in front)
 //!   --sky day|night|moon  afternoon sun, a clear moonless night, or a clear
 //!                     night under a full moon (default day)
 //!   --ticks N         ticks to simulate and draw (50 ms each), default 240
 //!   --scale N         screen pixels per sprite pixel for the video, default 3
 //!   --fps N           video frame rate, default 20
 //!   --stills N        close-up PNG stills (scale 4) spread over the run, default 6
+//!   --still-at A,B,… close-up stills at these ticks instead
 //!   --focus X,Y,Z     the close-ups' centre cell, default 30,34,8
 //!   --close-scale N   the close-ups' scale, default 4
 //!   --strip           also save the first 24 close-up frames (for checking a gait)
@@ -32,7 +38,7 @@ use fv_core::sim::Sim;
 use fv_core::substance::*;
 use fv_core::view::Viewer;
 use fv_draw::standin::{self, Colours, DEER, CROW};
-use fv_draw::{Figure, Hint, Living, Mark, Plan, Shape};
+use fv_draw::{Figure, Held, HeldShape, Hint, Living, Mark, Plan, Shape};
 use fv_render::{Camera, Renderer};
 use std::f32::consts::PI;
 use std::io::Write;
@@ -262,10 +268,79 @@ fn wildlife(t: f32) -> Vec<Figure> {
     v
 }
 
-struct Args { scene: String, sky: String, ticks: u64, scale: u32, fps: u32, stills: u64, bench: bool, out: String, focus: [i32; 3], close_scale: u32, strip: bool, strip_at: u64 }
+/// The contest scene's beats (seconds): squaring up, threatening, shoving
+/// (each shoving on its own beat, half a cycle apart), then one runs.
+const THREAT_AT: f32 = 3.0;
+const STRIKE_AT: f32 = 6.0;
+const FLEE_AT: f32 = 9.6;
+
+/// Two people face off on the bare patch, a couple look on, and others go
+/// by carrying things.
+fn contest(t: f32) -> Vec<Figure> {
+    let flat = |_: f32, _: f32| GROUND;
+    let still = |id: u64, at: [f32; 2], heading: f32, hint: Hint, t: f32, c: Colours| standin::moving_on(id, Plan::Biped, [at[0], at[1], GROUND], heading, t, 17.0, hint, c, &flat);
+    let strike_period = standin::gait(Plan::Biped, 17.0, Hint::Strike).1;
+    // One rival: what they do at `t` and when they began it, eased from
+    // what they did before.
+    let rival = |id: u64, at: [f32; 2], heading: f32, offset: f32, flees: bool, c: Colours| {
+        let beats = [(0.0, Hint::Display), (THREAT_AT, Hint::Threat), (STRIKE_AT, Hint::Strike), (FLEE_AT, if flees { Hint::Flee } else { Hint::Display })];
+        let k = beats.iter().rposition(|b| t >= b.0).unwrap_or(0);
+        // The strike cycle starts at its own beat, `offset` cycles in.
+        let pose = |hint: Hint| {
+            let tt = if hint == Hint::Strike { t - STRIKE_AT + offset * strike_period } else { t };
+            if hint == Hint::Flee {
+                // Turns and runs off, away from the other.
+                standin::moving_on(id, Plan::Biped, [at[0], at[1], GROUND], heading + PI * 0.8, t - FLEE_AT, 17.0, Hint::Flee, c, &flat)
+            } else {
+                still(id, at, heading, hint, tt, c)
+            }
+        };
+        let now = pose(beats[k].1);
+        if k == 0 { now } else { standin::changing(&pose(beats[k - 1].1), &now, t - beats[k].0) }
+    };
+    let mut v = vec![
+        // Facing along the screen, so their leans show side on.
+        rival(1, [24.0, 44.0], -PI / 4.0, 0.0, false, dress(0xd9a076, 0x3f5f8a, 0x3a2618)),
+        rival(2, [32.5, 35.5], 0.75 * PI, 0.5, true, dress(0x8a583a, 0x9a342c, 0x1e1612)),
+        // Onlookers either side, alert, facing the fight.
+        still(3, [10.0, 52.0], -0.45, Hint::Alert, t, dress(0xf1c29b, 0x6a5480, 0x9a948e)),
+        still(4, [46.0, 30.0], 2.7, Hint::Alert, t, dress(0xb07852, 0x56783c, 0x1e1612)),
+    ];
+    // Passers-by: one with a stick in the left hand, one with food in
+    // each hand, one with a bundle under the right arm.
+    let carry = |mut f: Figure, left: Option<Held>, right: Option<Held>| { f.held = [left, right]; f };
+    let stick = Held { size: 9.0, colour: [0x7a, 0x58, 0x34], shape: HeldShape::Stick };
+    let food = Held { size: 2.6, colour: [0xc8, 0x8a, 0x3a], shape: HeldShape::Lump };
+    let bundle = Held { size: 7.0, colour: [0x7c, 0x60, 0x48], shape: HeldShape::Body };
+    v.push(carry(walk_then_stand(5, [2.0, 66.0], [12.0, 58.0], 0.0, t, dress(0xe8b896, 0xc8b88e, 0x6a4424)), Some(stick), None));
+    v.push(carry(walk_then_stand(6, [63.0, 32.0], [52.0, 40.0], 0.5, t, dress(0x5e3b26, 0x3f5f8a, 0x1e1612)), Some(food), Some(food)));
+    v.push(carry(walk_then_stand(7, [63.0, 62.0], [50.0, 56.0], 1.0, t, dress(0xf1c29b, 0x56783c, 0xc09858)), None, Some(bundle)));
+    v.retain(|f| (0.0..N as f32).contains(&f.at[0]) && (0.0..N as f32).contains(&f.at[1]));
+    v
+}
+
+/// Side by side for comparing: standing, alert, displaying, threatening,
+/// and striking drawn back and at contact (the strike's phase held), in
+/// a row facing along the screen and a row facing the viewer.
+fn lineup(t: f32) -> Vec<Figure> {
+    let flat = |_: f32, _: f32| GROUND;
+    let strike = standin::gait(Plan::Biped, 17.0, Hint::Strike).1;
+    let poses = [(Hint::Stand, t), (Hint::Alert, t), (Hint::Display, t), (Hint::Threat, t), (Hint::Strike, 0.0), (Hint::Strike, 0.5 * strike)];
+    let mut v = Vec::new();
+    for (row, heading) in [(0.0f32, -PI / 4.0), (1.0, PI / 4.0)] {
+        for (k, &(hint, tt)) in poses.iter().enumerate() {
+            let s = k as f32 * 8.0 - 20.0;
+            let at = [32.0 + s * 0.7071 + row * 14.0 + 2.0, 32.0 - s * 0.7071 + row * 14.0 + 2.0, GROUND];
+            v.push(standin::moving_on(10 * row as u64 + k as u64, Plan::Biped, at, heading, tt, 17.0, hint, standin::person_colours(3 + row as u64), &flat));
+        }
+    }
+    v
+}
+
+struct Args { scene: String, sky: String, ticks: u64, scale: u32, fps: u32, stills: u64, bench: bool, out: String, focus: [i32; 3], close_scale: u32, strip: bool, strip_at: u64, still_at: Vec<u64> }
 
 fn args() -> Args {
-    let mut a = Args { scene: "walkers".into(), sky: "day".into(), ticks: 240, scale: 3, fps: 20, stills: 6, bench: false, out: "render".into(), focus: [30, 34, 8], close_scale: 4, strip: false, strip_at: 0 };
+    let mut a = Args { scene: "walkers".into(), sky: "day".into(), ticks: 240, scale: 3, fps: 20, stills: 6, bench: false, out: "render".into(), focus: [30, 34, 8], close_scale: 4, strip: false, strip_at: 0, still_at: Vec::new() };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < raw.len() {
@@ -282,6 +357,7 @@ fn args() -> Args {
             "--bench" => { a.bench = true; i += 1; continue }
             "--strip" => { a.strip = true; i += 1; continue }
             "--strip-at" => { a.strip = true; a.strip_at = num() }
+            "--still-at" => a.still_at = value.split(',').map(|x| x.parse().expect("--still-at a,b,…")).collect(),
             "--close-scale" => a.close_scale = num().max(1) as u32,
             "--focus" => { let v: Vec<i32> = value.split(',').map(|x| x.parse().expect("--focus x,y,z")).collect(); a.focus = [v[0], v[1], v[2]] }
             k => panic!("unknown option {k}"),
@@ -297,7 +373,7 @@ fn main() {
     std::fs::create_dir_all(&a.out).expect("make output directory");
     if a.bench { return bench(sky) }
     let tag = format!("living_{}-{}", a.scene, a.sky);
-    let cast: fn(f32) -> Vec<Figure> = match a.scene.as_str() { "wildlife" => wildlife, "walkers" => cast, "pond" => pond, s => panic!("--scene is walkers, wildlife or pond, not {s:?}") };
+    let cast: fn(f32) -> Vec<Figure> = match a.scene.as_str() { "wildlife" => wildlife, "walkers" => cast, "pond" => pond, "contest" => contest, "lineup" => lineup, s => panic!("--scene is walkers, wildlife, pond, contest or lineup, not {s:?}") };
     let world = if a.scene == "pond" { pond_world } else { world };
     let mut sim = Sim::new(world(), sky);
     let mut viewer = Viewer::new();
@@ -340,7 +416,7 @@ fn main() {
             let cpx = close.render(&view, &close_cam);
             write_png(&format!("{}/{tag}-strip{k:02}.png", a.out), cw, ch, &cpx);
         }
-        if k % still_every == still_every / 2 {
+        if if a.still_at.is_empty() { k % still_every == still_every / 2 } else { a.still_at.contains(&k) } {
             close.set_living(living);
             let cpx = close.render(&view, &close_cam);
             write_png(&format!("{}/{tag}-t{k:04}.png", a.out), cw, ch, &cpx);

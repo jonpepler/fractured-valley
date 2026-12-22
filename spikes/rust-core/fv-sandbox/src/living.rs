@@ -68,7 +68,7 @@ pub fn decode_living(b: &[u8]) -> Result<LivingFrame, String> {
                 joints.push([0, 1, 2].map(|a| at[a] + q[a] as f32 / JOINT_STEPS));
             }
         }
-        figures.push(Figure { id, plan, at, joints, hint, phase, size, colours, facing, dead, shape, marks });
+        figures.push(Figure { id, plan, at, joints, hint, phase, size, colours, facing, dead, shape, marks, held: [None, None] });
     }
     let covers = match r.u8()? {
         0 => None,
@@ -162,7 +162,7 @@ mod tests {
 
     fn walker(id: u64, x: f32) -> Figure {
         let joints = (0..Plan::Biped.joints()).map(|k| [x + k as f32 * 0.25, 3.0 - k as f32 * 0.125, 10.0 + k as f32]).collect();
-        Figure { id, plan: Plan::Biped, at: [x, 3.0, 10.0], joints, hint: Hint::Walk, phase: 40, size: 17.0, colours: [[200, 150, 120], [60, 80, 120], [40, 30, 20], [0; 3], [0; 3], [0; 3], [0; 3]], facing: [0.6, 0.8], dead: 0, shape: Shape { ears: 250, bushy_tail: true, ..Shape::default() }, marks: vec![(Mark::Throat, [250, 250, 240])] }
+        Figure { id, plan: Plan::Biped, at: [x, 3.0, 10.0], joints, hint: Hint::Walk, phase: 40, size: 17.0, colours: [[200, 150, 120], [60, 80, 120], [40, 30, 20], [0; 3], [0; 3], [0; 3], [0; 3]], facing: [0.6, 0.8], dead: 0, shape: Shape { ears: 250, bushy_tail: true, ..Shape::default() }, marks: vec![(Mark::Throat, [250, 250, 240])], held: [None, None] }
     }
 
     #[test]
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn every_hint_survives_the_wire() {
         let figures: Vec<Figure> = Hint::ALL.iter().enumerate().map(|(k, &hint)| Figure { id: k as u64, hint, ..Default::default() }).collect();
-        assert_eq!(figures.len(), 13);
+        assert_eq!(figures.len(), Hint::ALL.len());
         let l = Living { tick: 3, figures, ..Default::default() };
         let back = decode_living(&fv_wasm::living::encode(&l, false, false)).unwrap();
         let hints: Vec<Hint> = back.figures.iter().map(|f| f.hint).collect();

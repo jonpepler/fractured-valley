@@ -505,6 +505,42 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 push(&mut out, heel, toe, 0.027 * size, 0.02 * size, shoe, shoe, 0, [0.0; 4], [0.0; 3]);
             }
         }
+        // What the hands hold, lit and outlined like the body: a lump in
+        // the fist, a stick along the forearm and on past the hand, a
+        // bundle slung under the arm against the hip.
+        if f.plan == Plan::Biped {
+            use fv_draw::biped::{L_ELBOW, L_HAND, R_ELBOW, R_HAND};
+            let unit = |v: [f32; 3]| { let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(); if l > 1e-6 { v.map(|x| x / l) } else { [0.0, 0.0, -1.0] } };
+            let along = |p: [f32; 3], d: [f32; 3], k: f32| [p[0] + d[0] * k, p[1] + d[1] * k, p[2] + d[2] * k];
+            for (held, side, elbow, hand) in [(&f.held[0], 1.0f32, L_ELBOW, L_HAND), (&f.held[1], -1.0, R_ELBOW, R_HAND)] {
+                let Some(held) = held else { continue };
+                let len = held.size * k;
+                if !(len.is_finite() && len > 0.0) { continue }
+                let c = tone(held.colour);
+                let (e, hp) = (joints[elbow], joints[hand]);
+                let arm = unit([hp[0] - e[0], hp[1] - e[1], hp[2] - e[2]]);
+                let outward = [facing[2] * side, facing[3] * side, 0.0];
+                match held.shape {
+                    fv_draw::HeldShape::Lump => {
+                        let r = 0.5 * len;
+                        let at = along(hp, arm, 0.6 * r);
+                        push(&mut out, at, at, r, r, c, c, 0, [0.0; 4], [0.0; 3]);
+                    }
+                    fv_draw::HeldShape::Stick => {
+                        // A hanging arm carries it tipped forward, not dragged.
+                        let d = unit([arm[0] + fwd[0] * (-arm[2] - 0.5).max(0.0) * 1.5, arm[1] + fwd[1] * (-arm[2] - 0.5).max(0.0) * 1.5, arm[2]]);
+                        let r = (0.05 * len).max(0.15).min(0.3);
+                        push(&mut out, along(hp, d, -0.2 * len), along(hp, d, 0.8 * len), r, r * 0.85, c, c, 0, [0.0; 4], [0.0; 3]);
+                    }
+                    fv_draw::HeldShape::Body => {
+                        // Along the facing, under the forearm, out from the hip.
+                        let r = 0.3 * len;
+                        let mid = [hp[0] + outward[0] * 0.5 * r, hp[1] + outward[1] * 0.5 * r, hp[2] - 0.4 * r];
+                        push(&mut out, along(mid, fwd, -0.4 * len), along(mid, fwd, 0.3 * len), r, 0.8 * r, c, c, 0, [0.0; 4], [0.0; 3]);
+                    }
+                }
+            }
+        }
         // Ears, and antlers, from the head (four-legged animals).
         if f.plan == Plan::Quadruped {
             use fv_draw::quadruped::{HEAD, SNOUT};

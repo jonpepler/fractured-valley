@@ -150,14 +150,42 @@ fn odd_figures_are_skipped_not_fatal() {
     let mut r = Renderer::new_headless(120, 100).expect("a GPU adapter (try lavapipe, see the file header)");
     let mut figures = Vec::new();
     for plan in [Plan::Biped, Plan::Quadruped, Plan::Bird, Plan::Fish] {
-        for hint in [Hint::Stand, Hint::Run, Hint::Fly, Hint::Sleep, Hint::Swim] {
+        for &hint in <Hint as fv_draw::Code>::ALL {
             for (size, at) in [(f32::INFINITY, [8.0, 8.0, 4.0]), (f32::NAN, [8.0, 8.0, 4.0]), (1e-10, [8.0, 8.0, 4.0]), (0.05, [8.0, 8.0, 4.0]), (1.0, [f32::NAN, 8.0, 4.0]), (1.0, [1e30, 8.0, 4.0])] {
                 let mut shape = fv_draw::Shape::default();
                 shape.girth = 0;
-                figures.push(Figure { plan, hint, size, at, shape, ..Figure::default() });
+                let odd = fv_draw::Held { size, colour: [200, 0, 0], shape: fv_draw::HeldShape::Stick };
+                figures.push(Figure { plan, hint, size, at, shape, held: [Some(odd), Some(fv_draw::Held { shape: fv_draw::HeldShape::Body, ..odd })], ..Figure::default() });
             }
         }
     }
     r.set_living(Living { figures, ..Living::default() });
     r.render(&view, &Camera { centre: [12, 12, 4], scale: 1 });
+}
+
+#[test]
+fn held_things_are_drawn_in_a_persons_hands_only() {
+    use fv_draw::{Figure, Held, HeldShape};
+    let mut sim = Sim::new(field(), Sky::afternoon());
+    let mut viewer = Viewer::new();
+    sim.step();
+    let view = viewer.view_sim(&sim);
+    let mut r = Renderer::new_headless(200, 160).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(300.0);
+    let cam = Camera { centre: [12, 18, 6], scale: 2 };
+    let mut draw = |f: Figure| { r.set_living(Living { figures: vec![f], ..Living::default() }); let px = r.render(&view, &cam); (px, r.stats.bones) };
+    let person = standin::stand(1, [8.0, 18.0, 4.0], 0.3, 0.5, standin::person_colours(2));
+    let (bare, n) = draw(person.clone());
+    for shape in [HeldShape::Lump, HeldShape::Stick, HeldShape::Body] {
+        let thing = Held { size: if shape == HeldShape::Lump { 2.5 } else { 8.0 }, colour: [230, 40, 40], shape };
+        let (px, m) = draw(Figure { held: [Some(thing), Some(thing)], ..person.clone() });
+        assert_eq!(m, n + 2, "{shape:?}: one more bone a hand");
+        assert!(px != bare, "{shape:?} shows");
+    }
+    // Ignored on an animal, and when there's nothing to draw.
+    let deer = standin::quadruped(2, [8.0, 18.0, 4.0], 0.0, 0.7, Hint::Stand, DEER);
+    let lump = Held { size: 3.0, colour: [230, 40, 40], shape: HeldShape::Lump };
+    assert_eq!(draw(Figure { held: [Some(lump), None], ..deer.clone() }), draw(deer));
+    let nothing = Held { size: 0.0, ..lump };
+    assert_eq!(draw(Figure { held: [Some(nothing), None], ..person.clone() }).1, n);
 }
