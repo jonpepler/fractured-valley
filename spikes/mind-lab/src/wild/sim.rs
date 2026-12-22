@@ -294,6 +294,11 @@ impl Setup {
                 "harm1" => { s.sw.harm1 = true; s.bridge.harm1 = true; }
                 "harm2" => { s.sw.harm2 = true; s.bridge.harm2 = true; }
                 "harm3" => { s.sw.harm3 = true; s.bridge.harm3 = true; }
+                // (Decision 24, `wild::vital`.)
+                "birth24" => s.sw.d24 |= super::vital::BIRTH24,
+                "ill24" => s.sw.d24 |= super::vital::ILL24,
+                "accid24" => s.sw.d24 |= super::vital::ACCID24,
+                "emig24" => s.sw.d24 |= super::vital::EMIG24,
                 _ if part.strip_prefix("fastfrom").is_some_and(|x| x.parse::<u16>().is_ok_and(|d| d < 365)) => s.fast_from = part[8..].parse().unwrap(),
                 _ if part.strip_prefix("cap").is_some_and(|x| x.parse::<usize>().is_ok()) => s.cap = part[3..].parse().unwrap(),
                 "lakes" => s.sw.lakes = true,
@@ -320,6 +325,9 @@ impl Setup {
         if !s.sw.harm1 { s.sw.harm2 = false; s.bridge.harm2 = false; }
         // (`harm3` holds `harm2`'s search: without both, it does nothing and isn't hashed.)
         if !s.sw.harm2 { s.sw.harm3 = false; s.bridge.harm3 = false; }
+        // (Decision 24's parts act on births and ages: without them, they do nothing and aren't hashed.)
+        // (`ill24` reads ages and slots: likewise.)
+        if !s.sw.births { s.sw.d24 = 0; }
         s.bridge.jobs = s.know.jobs;
         s.bridge.seeing = s.judge || s.dark || s.seen2;
         s
@@ -813,7 +821,7 @@ pub const FOLLOW1: &str = "wander2+nuttell+herdtell+teach+found2";
 /// (R3 on the coarse tick); the rest is added as parts.
 pub fn expand_mode(label: &str) -> String {
     let (head, rest) = label.split_once('+').unwrap_or((label, ""));
-    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), "R10" => r10(), "R10C" => r10_coarse(), "R10B" => r10b(), "R10BC" => r10b_coarse(), "R11" => r11(), "R11C" => r11_coarse(), "R12" => r12(), "R12C" => r12_coarse(), t => match trial(t).or_else(|| trial2(t)).or_else(|| trial3(t)) { Some(m) => m, None => return label.to_string() } };
+    let base = match head { "R" => R.to_string(), "R2" => format!("{R}+{FIXES4}"), "R2A" => format!("{R}+{FIXES4}+arousal2"), "R3" => r3(), "R3C" => r3_coarse(), "R4" => r4(), "R4C" => r4_coarse(), "R5" => r5(), "R5C" => r5_coarse(), "R6" => r6(), "R6C" => r6_coarse(), "R7" => r7(), "R7C" => r7_coarse(), "R7B" => r7b(), "R7BC" => r7b_coarse(), "R7D" => r7d(), "R7DC" => r7d_coarse(), "R8" => r8(), "R8C" => r8_coarse(), "R8B" => r8b(), "R8BC" => r8b_coarse(), "R9" => r9(), "R9C" => r9_coarse(), "R9B" => r9b(), "R9BC" => r9b_coarse(), "R10" => r10(), "R10C" => r10_coarse(), "R10B" => r10b(), "R10BC" => r10b_coarse(), "R11" => r11(), "R11C" => r11_coarse(), "R12" => r12(), "R12C" => r12_coarse(), t => match trial(t).or_else(|| trial2(t)).or_else(|| trial3(t)).or_else(|| super::vital::arm(t)) { Some(m) => m, None => return label.to_string() } };
     if rest.is_empty() { base } else { format!("{base}+{rest}") }
 }
 
@@ -1192,6 +1200,8 @@ impl Sim {
             let age = d as i32 - self.w.ext3.born[i];
             let r = world::DeathRec { day: d, uid: self.w.ext3.uid[i], slot: i as u32, cause: c.ix() as u8, age, village: if b.wanderer { u8::MAX } else { b.village } };
             self.w.ext3.deaths.push(r); self.w.ext3.logged[i] = true;
+            // (`birth24`: an infant's death ends its mother's birth gap sooner.)
+            self.w.infant_died(self.w.ext3.mother[i], d, age);
             // (`wstats`: where and how.)
             if self.w.sw.wstats {
                 let b = &self.w.bodies[i];

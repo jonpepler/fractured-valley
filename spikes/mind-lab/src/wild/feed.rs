@@ -112,6 +112,8 @@ pub fn build(w: &World, i: usize) -> (Feed, Vec<(Handle, Felt, Look)>, [u16; 4])
         // Other bodies.
         for (j, o) in w.bodies.iter().enumerate() {
             if j == i || !sees(o.x, o.y, range(SEE_BODY), 2) { continue; }
+            // (`emig24`: one who left, or a slot not yet born into, isn't there to see.)
+            if !o.alive && o.died.is_none() && w.emig24() { continue; }
             let d = dist((o.x - b.x) as i64, (o.y - b.y) as i64);
             let odour = if d <= 40 { (o.dirt as i64 * (40 - d + 10) / 50).min(1000) as u16 } else { 0 };
             let l = Look { stuff: Stuff::Skin, size: 2, posture: o.posture, face: o.face, legs: 2, carrying: o.carry > 0, odour, ..Look::default() };

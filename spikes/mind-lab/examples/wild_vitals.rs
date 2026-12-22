@@ -51,6 +51,8 @@ fn expose(py: &mut [f64], edges: &[i32], born: i64, b: i64, e: i64) {
 /// Counts that add over runs.
 #[derive(Clone, Default)]
 struct Acc {
+    /// `emig24`: people who left in the window (not deaths).
+    left: u64,
     runs: usize,
     py: f64, births: u64, deaths: u64, blocked: i64, blocked_exact: bool, alive_end: u64,
     /// Infants and under-5s: (births followed, deaths under the age).
@@ -76,7 +78,7 @@ impl Acc {
         for k in 0..CB.len() { self.cb_py[k] += o.cb_py[k]; for c in 0..NC { self.cb_d[k][c] += o.cb_d[k][c]; } }
         for j in 0..3 { for c in 0..NC { self.by_cause[j][c] += o.by_cause[j][c]; } }
         for k in 0..FB { self.w_py[k] += o.w_py[k]; self.w_b[k] += o.w_b[k]; }
-        self.b_outside += o.b_outside; self.sex_mismatch += o.sex_mismatch; self.unlogged += o.unlogged; self.wanderers_end += o.wanderers_end;
+        self.b_outside += o.b_outside; self.sex_mismatch += o.sex_mismatch; self.unlogged += o.unlogged; self.wanderers_end += o.wanderers_end; self.left += o.left;
     }
 }
 
@@ -120,9 +122,11 @@ fn read_run(dir: &str, from: u32, to: u32) -> Result<(u32, u32, u64, Acc), Strin
         if let Some(p) = people.get(&r.uid) { if p.born != r.day as i64 { eprintln!("{dir}: uid {} born day {} in births, {} from its record", r.uid, r.day, p.born); } }
         else { eprintln!("{dir}: uid {} born day {} is neither alive nor dead (left? not counted)", r.uid, r.day); }
     }
-    // TODO(left log): emigrants are not yet logged. When the "left" log lands, a person who left
-    // ends at the day they left (person-years stop there, no death), and must be read here, before
-    // the exposure loop, as a `Person` with `end` = the day left and `cause: None`.
+    // (`emig24`: one who left ends at the day they left: person-years stop there, with no death.)
+    for r in &w.d24.left {
+        people.insert(r.uid, Person { born: r.day as i64 - r.age as i64, end: r.day as i64, cause: None, female: female_of(r.uid) });
+        if (r.day as i64) >= w0 && (r.day as i64) <= w1 { a.left += 1; }
+    }
 
     for p in people.values() {
         let (b, e) = (p.born.max(w0), p.end.min(w1));
@@ -236,6 +240,7 @@ fn report(label: &str, a: &Acc) {
     let h = headline(a); let g = |k: &str| h.iter().find(|x| x.0 == k).unwrap().1.clone();
     println!("1. person-years {}  births {}  deaths {}  CBR {} /1000  CDR {} /1000  natural growth {} %/yr  births blocked {}  alive at end {}",
         g("py"), g("births"), g("deaths"), g("cbr"), g("cdr"), g("growth_pct"), g("blocked"), g("alive_end"));
+    if a.left > 0 || a.runs > 0 { println!("   left (emig24, not deaths) {}  growth with them {:.2} %/yr", a.left, if a.py > 0.0 { (a.births as f64 - a.deaths as f64 - a.left as f64) / a.py * 100.0 } else { 0.0 }); }
     if !a.blocked_exact { println!("   (* blocked: the end's cumulative count; no checkpoint at the window's start, or the window ends before the checkpoint)"); }
     if a.wanderers_end > 0 { println!("   (alive at end includes {} wanderer{}; wanderers are counted in the person-years too)", a.wanderers_end, if a.wanderers_end == 1 { "" } else { "s" }); }
     if a.unlogged > 0 { println!("   ({} dead not yet in the death log, counted from their slots)", a.unlogged); }

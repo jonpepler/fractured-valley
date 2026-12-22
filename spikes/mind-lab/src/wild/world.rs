@@ -433,8 +433,11 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     /// The search held (`research/mind-lab/thirst-time-to-harm.md`, the harm3 addendum): `harm3`:
     /// the world reads nothing of it; it is here to be hashed with the run (`bridge::BridgeCfg::harm3`
     /// does the work). Only with `harm1` and `harm2` (`sim::Setup::of` turns it off without).
-    pub harm3: bool }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false } } }
+    pub harm3: bool,
+    /// Decision 24 (`wild::vital`): its parts, one bit each (`vital::BIRTH24`, …); hashed under a
+    /// two-byte tag only when any is on.
+    pub d24: u8 }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, d24: 0 } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -453,6 +456,7 @@ impl Hash for Switches {
         if self.bfast { 0x26u8.hash(h); }
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
             (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f), (self.handover, 0x50), (self.senesce, 0x51), (self.fecund, 0x52), (self.unshield, 0x53), (self.harm1, 0x54), (self.harm2, 0x55), (self.harm3, 0x56)] { if on { tag.hash(h); } }
+        if self.d24 != 0 { (0xd24u16, self.d24).hash(h); }
     }
 }
 
@@ -897,6 +901,8 @@ pub struct World {
     pub x11: Ext11,
     /// Note 12's added state (`Ext12`; empty, and hashing nothing, unless a mode uses it).
     pub x12: Ext12,
+    /// Decision 24's state (`wild::vital`), empty unless a part is on.
+    pub d24: super::vital::ExtD24,
     /// `range9`, within a tick only (never saved or hashed): children brought to food this tick,
     /// whose turn-back holds the run then clears (`sim::Sim::step`).
     pub fetched_now: Vec<bool>,
@@ -1002,7 +1008,7 @@ impl World {
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), fetched_now: vec![], at_shore: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), fetched_now: vec![], at_shore: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -1054,6 +1060,7 @@ impl World {
             x.last_birth.push(-(roll(self.seed, u, 0, 0xb1c, 1278) as i32)); x.carer.push(NOBODY); x.mother.push(NOBODY); x.logged.push(false);
             x.next_uid = x.next_uid.max(i as u32 + 1);
         }
+        self.d24_add_slot();
         self.reindex();
         i
     }
@@ -1127,11 +1134,14 @@ impl World {
         self.bodies[slot] = Body { x: mx, y: my, alive: true, died: None, pace, village: v, face: face(self.seed, 0xface, u), wanderer: false, fed: NEWBORN_FED, fat: NEWBORN_FAT, dry: 0, core: 37_000, wet: 0, dirt: 0, pain: 0, wounds: 0, burn: 0,
             asleep: false, slept_at: 0, carry: 0, act: Act::Stay, moved: (0, 0), posture: super::sense::Posture::Lying, skin_w: 0, danger: Danger::default(), peak: Danger::default(), outcomes: vec![], seen: vec![], smelt: [0; 4], fed_at: self.t,
             eaten: 0, burnt_j: 0, drunk: 0, lost: 0, got_g: 0, fed_g: 0, e0: give, w0: 0 };
+        let gap_d = day as i32 - self.ext3.last_birth[mother];
         let x = &mut self.ext3;
         x.uid[slot] = uid; x.female[slot] = hash(self.seed, u, 0, 0x5e8) % 2 == 0; x.born[slot] = day as i32; x.life[slot] = if self.sw.senesce { senesce_life(self.seed, u, 0) } else { lifespan(self.seed, u) };
         x.last_birth[slot] = day as i32; x.carer[slot] = mother as u32; x.mother[slot] = x.uid[mother]; x.logged[slot] = false;
         x.last_birth[mother] = day as i32;
         x.births.push(BirthRec { day, uid, slot: slot as u32, mother: x.uid[mother], mother_slot: mother as u32, village: v, gap_links: 0, gap_places: 0 });
+        // (Decision 24: the newborn's slot starts clean; `birth24`: the birth's own risks.)
+        self.d24_born(mother, slot, gap_d);
         self.reindex();
         uid
     }
@@ -1145,7 +1155,9 @@ impl World {
         let fit = |j: usize| j != i && self.bodies[j].alive && !self.bodies[j].wanderer && self.bodies[j].village == v && self.adult(j) && near(j);
         let d = |j: usize| dist((self.bodies[j].x - x) as i64, (self.bodies[j].y - y) as i64);
         // (`orphans`: the nearest adult of the village, at any distance.)
-        let best = if self.sw.orphans { (0..self.bodies.len()).filter(|&j| fit(j)).min_by_key(|&j| (d(j), j)) } else { (0..self.bodies.len()).filter(|&j| fit(j)).min_by_key(|&j| (!self.ext3.female[j], d(j), j)) };
+        // (`birth24`: a child under a year goes first to a woman who nurses.)
+        let milk = |j: usize| !(self.birth24() && self.age(i) < super::vital::MILK_D && self.nursing(j));
+        let best = if self.sw.orphans { (0..self.bodies.len()).filter(|&j| fit(j)).min_by_key(|&j| (milk(j), d(j), j)) } else { (0..self.bodies.len()).filter(|&j| fit(j)).min_by_key(|&j| (milk(j), !self.ext3.female[j], d(j), j)) };
         let c = best.map_or(NOBODY, |j| j as u32);
         self.ext3.carer[i] = c;
         // (`orphans`: one not already by the child goes to fetch it.)
@@ -1171,7 +1183,9 @@ impl World {
             }
             let (cx, cy, asleep, slept_at, ccore) = (self.bodies[c].x, self.bodies[c].y, self.bodies[c].asleep, self.bodies[c].slept_at, self.bodies[c].core);
             let size = self.size(i);
-            let room = (FED_CAP / 2 - self.bodies[i].fed).max(0).min(NURSE_J * size / 1000);
+            // (`birth24`: under a year, milk only from a nursing carer.)
+            let milk = self.milk_share(i, c);
+            let room = (FED_CAP / 2 - self.bodies[i].fed).max(0).min(NURSE_J * size / 1000) * milk / 1000;
             let cf = &self.bodies[c];
             let j = if cf.fed + cf.fat > CARER_FLOOR { room.min(cf.fed + cf.fat - CARER_FLOOR) } else { 0 };
             let ml = self.bodies[i].dry.clamp(0, NURSE_ML);
@@ -1191,7 +1205,7 @@ impl World {
             // (`kin2`: once its short-term store is half full, a child is fed into its reserves too,
             // more slowly, towards a store for its size, while its carer keeps `KID_FEED_FLOOR`.)
             if self.sw.kin2 && self.bodies[i].fed >= FED_CAP / 2 {
-                let want = (KID_FAT_FULL * size / 1000 - self.bodies[i].fat).max(0).min(NURSE_J / 4 * size / 1000);
+                let want = (KID_FAT_FULL * size / 1000 - self.bodies[i].fat).max(0).min(NURSE_J / 4 * size / 1000) * milk / 1000;
                 let cb = &self.bodies[c];
                 let k = want.min((cb.fed + cb.fat - KID_FEED_FLOOR).max(0));
                 if k > 0 {
@@ -1986,6 +2000,8 @@ impl World {
         if let Some(mut log) = self.walk_log.take() { self.log_walks(&mut log, &walked); self.walk_log = Some(log); }
         // Acts that use something, at the tick's end.
         for i in 0..self.bodies.len() { if self.bodies[i].alive { self.use_act(i); } }
+        // (`accid24`: the tick's accident exposure, by what each body is doing.)
+        self.accid_tick();
         // (`unshield`: heat through held children's skin; `handover`: what each body spends.)
         if self.sw.unshield && self.sw.births { self.held_heat(); }
         if self.sw.handover { self.spent_now.clear(); self.spent_now.resize(self.bodies.len(), (0, 0)); }
@@ -2377,6 +2393,8 @@ impl World {
                 if b.fed > FED_CAP { b.fat += b.fed - FED_CAP; b.fed = FED_CAP; }
                 b.dirt = (b.dirt + 5).min(1000);
                 b.outcomes.push(Outcome::Ate { h, kj });
+                // (`ill24`: what was eaten may carry illness.)
+                self.ill_eat(i, p);
             }
             (1, Target::Place(p)) if matches!(self.places[p].what, What::Store(_)) && self.places[p].amount > 0 => {
                 // From the store at the hut: water carried there.
@@ -2385,6 +2403,8 @@ impl World {
                 b.dry -= ml; b.drunk += ml as i64;
                 b.outcomes.push(Outcome::Drank { h, ml });
                 self.places[p].amount -= ml; self.ext.store_drunk += ml as i64;
+                // (`ill24`: so may what was drunk.)
+                self.ill_drink(i, p);
             }
             (1, Target::Place(p)) if self.places[p].what.water() && self.places[p].amount > 0 => {
                 let b = &mut self.bodies[i];
@@ -2393,6 +2413,7 @@ impl World {
                 b.outcomes.push(Outcome::Drank { h, ml });
                 let pl = &mut self.places[p];
                 if !pl.what.lasting() { pl.amount = (pl.amount - ml / 400).max(0); }
+                self.ill_drink(i, p);
             }
             (2, Target::Place(p)) if self.places[p].what.water() && !matches!(self.places[p].what, What::Store(_)) && self.places[p].amount > 0 => {
                 let b = &mut self.bodies[i];
@@ -2675,6 +2696,8 @@ impl World {
                 if self.bodies[i].alive && self.age(i) >= self.ext3.life[i] { let b = &mut self.bodies[i]; b.alive = false; b.died = Some((day, Cause::Old)); }
             }
         }
+        // (Decision 24: deaths its parts decided, on their day.)
+        self.d24_daily();
     }
     /// Note 07 (`wstats`, measures): the hour's weather at the region and at each hut's patch (in
     /// the open), and which hearths burn.
@@ -2803,6 +2826,8 @@ impl World {
                         let b = &mut self.bodies[i];
                         if kill { b.alive = false; b.died = Some(((self.t / DAY_S) as u32, Cause::Predator)); }
                         else { b.pain = (b.pain + 450).min(1000); b.wounds += 1; b.asleep = false; b.slept_at = 0; }
+                        // (`ill24`: a wound may go bad.)
+                        if !kill { self.ill_wound(i, super::vital::WS_PREDATOR); }
                         self.packs[k].hunger -= 300; self.packs[k].calm_until = self.t + 2 * HOUR; self.packs[k].attacks += 1; self.stats.attacks += 1;
                         said.push(Sound { x: px, y: py, db10: 950, voice: self.packs[k].face, words: None, to: 0, by: 0 });
                     }
@@ -2868,7 +2893,7 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); }
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); } self.d24.hash(h);
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }

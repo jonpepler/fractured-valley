@@ -28,4 +28,5 @@ pub mod sense;
 pub mod sim;
 pub mod terrain;
 pub mod walks;
+pub mod vital;
 pub mod world;

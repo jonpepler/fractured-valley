@@ -1,0 +1,256 @@
+//! Decision 24 (work order WO21): how villagers die (`wild::vital`). Design: store
+//! `research/mind-lab/deaths-2026-12-22/design.md`.
+
+use fv_mind_lab::wild::fixed::roll;
+use fv_mind_lab::wild::sim::{expand_mode, Setup, Sim, Spec, FIXES10B, FIXES15, FIXES4, FIXES5, FIXES6, FIXES7, FIXES8, FIXES9D, R_PARTS};
+use fv_mind_lab::wild::vital::{self, birth_risk_ppm, mother_day, newborn_day, BIRTH24};
+use fv_mind_lab::wild::world::{Cause, FAT_SET, LEAN_H, TICK};
+
+const MODE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
+/// R12 in the small world, the arousal schedule: 24 slots, births every other day.
+fn r12() -> String { format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES15}+cap24+bfast") }
+
+/// Pinned hashes of decision 24's runs (`hashes::wild_runs`, found by their description).
+const PIN_R12_BIRTH24: u64 = 0x527a8befc3f02c85;
+const PIN_T3_D24_BIRTH: u64 = 0xc48ca5b1e919f28e;
+const PIN_R12_ILL24: u64 = 0xa3517b37003e7bef;
+const PIN_R12_ACCID24: u64 = 0x28af13130aeebd8d;
+const PIN_R12_EMIG24: u64 = 0x25af5e03c05ad1bb;
+const PIN_T3_D24: u64 = 0xa1093c95971588b5;
+
+fn pin(prefix: &str) -> u64 {
+    let runs = fv_mind_lab::hashes::wild_runs();
+    let hits: Vec<_> = runs.iter().filter(|(d, _)| d.starts_with(prefix)).collect();
+    assert_eq!(hits.len(), 1, "one pinned run starts {prefix:?}");
+    hits[0].1
+}
+
+#[test]
+fn decision24_parts_are_pinned_and_named() {
+    // The arms are T3-base13 plus parts, and the parts are off unless named.
+    let b13 = expand_mode("T3-base13");
+    assert_eq!(expand_mode("T3-d24-birth"), format!("{b13}+birth24"));
+    assert_eq!(Setup::of(&b13).sw.d24, 0, "off by default");
+    assert_eq!(Setup::of(&expand_mode("T3-d24-birth")).sw.d24, BIRTH24);
+    // (`birth24` without births does nothing and isn't hashed.)
+    assert_eq!(Setup::of(&format!("{MODE}+birth24")).sw.d24, 0);
+    let (a, b) = (pin("stand-in world, decision 24: R12 with birth24"), pin("stand-in world, decision 24: trial arm T3-d24-birth"));
+    println!("R12+birth24 {a:#018x}; T3-d24-birth {b:#018x}");
+    assert_eq!((a, b), (PIN_R12_BIRTH24, PIN_T3_D24_BIRTH));
+    let more = [pin("stand-in world, decision 24: R12 with ill24"), pin("stand-in world, decision 24: R12 with accid24"), pin("stand-in world, decision 24: R12 with emig24"), pin("stand-in world, decision 24: trial arm T3-d24 (")];
+    assert_eq!(more, [PIN_R12_ILL24, PIN_R12_ACCID24, PIN_R12_EMIG24, PIN_T3_D24]);
+    assert_eq!(expand_mode("T3-d24"), format!("{b13}+birth24+ill24+accid24+emig24"));
+    // Every part is hashed when on, and apart from the others.
+    let all = [a, more[0], more[1], more[2]];
+    for x in 0..4 { for y in x + 1..4 { assert_ne!(all[x], all[y]); } }
+    // Hashed when on: the same run without the part differs.
+    let run = |m: &str| { let mut s = Sim::build(&Spec::new(m, 3, 1)); s.run_days(1, 1); s.state_hash() };
+    assert_ne!(run(&r12()), a, "birth24 is hashed when on");
+}
+
+#[test]
+fn birth_risks_match_their_sources() {
+    // (a) The centre: about 1 % a birth for the mother, 7 % for the newborn, at 20–29, fed, with
+    //     the usual gap; the factors by age, gap and condition as cited.
+    let (y, gap) = (365, 3 * 365);
+    assert_eq!(birth_risk_ppm(25 * y, gap, FAT_SET), (10_000, 70_000));
+    assert_eq!(birth_risk_ppm(17 * y, gap, FAT_SET), (12_800, 89_600));
+    assert_eq!(birth_risk_ppm(42 * y, gap, FAT_SET), (42_400, 296_800));
+    assert_eq!(birth_risk_ppm(25 * y, 400, FAT_SET), (25_400, 128_100));
+    let lean = 95 * LEAN_H * 3600;
+    assert_eq!(birth_risk_ppm(25 * y, gap, lean), (20_000, 126_000));
+    // (b) The draws give those rates: over 200,000 births, the mother's within 0.1 point.
+    let n = 200_000u64;
+    let hits = (0..n).filter(|&u| (roll(7, u, 0, 0xd241, 1_000_000) as i64) < 10_000).count() as i64;
+    assert!((hits * 1_000_000 / n as i64 - 10_000).abs() < 1_000, "mother: {hits} of {n}");
+    // (c) When the deaths fall: mothers 40 % on the day, none past 42; newborns 40 % by day 1,
+    //     75 % by day 7, none past 28.
+    let md: Vec<i32> = (0..1000).map(mother_day).collect();
+    let nd: Vec<i32> = (0..1000).map(newborn_day).collect();
+    assert_eq!(md.iter().filter(|&&d| d == 0).count(), 400);
+    assert!(md.iter().all(|&d| (0..=42).contains(&d)) && nd.iter().all(|&d| (0..=28).contains(&d)));
+    assert_eq!(nd.iter().filter(|&&d| d <= 1).count(), 400);
+    assert_eq!(nd.iter().filter(|&&d| d <= 7).count(), 750);
+    assert!(md.windows(2).all(|w| w[0] <= w[1]) && nd.windows(2).all(|w| w[0] <= w[1]));
+}
+
+#[test]
+fn birth24_kills_by_birth_feeds_infants_only_from_nursing_women_and_keeps_the_books() {
+    // R12 + `birth24` in the small world, births every other day, 60 days.
+    let mut s = Sim::build(&Spec::new(&format!("{}+birth24", r12()), 3, 2));
+    let order: Vec<usize> = (0..s.people()).collect();
+    let mut checked = 0;
+    for _ in 0..60 * 86_400 / TICK as usize {
+        s.step(2, &order);
+        // A carer who doesn't nurse gives a child under 6 months nothing; its nursing mother all.
+        let w = &mut s.w;
+        for i in 0..w.bodies.len() {
+            if !w.bodies[i].alive || w.age(i) >= vital::WEANING_START_D { continue; }
+            let Some(m) = (0..w.bodies.len()).find(|&m| w.bodies[m].alive && w.ext3.uid[m] == w.ext3.mother[i]) else { continue };
+            assert!(w.nursing(m), "a mother of a living infant nurses");
+            if let Some(o) = (0..w.bodies.len()).find(|&o| w.bodies[o].alive && w.adult(o) && !w.nursing(o)) {
+                let before = w.d24.unmilked;
+                assert_eq!((w.milk_share(i, m), w.milk_share(i, o)), (1000, 0));
+                w.d24.unmilked = before;
+                checked += 1;
+            }
+        }
+    }
+    let x = &s.w.ext3;
+    let d = &s.w.d24;
+    let by = |c: Cause| x.deaths.iter().filter(|r| r.cause as usize == c.ix()).count() as u32;
+    println!("birth24, 60 days: births {}, mothers doomed {} (died of birth {}), newborns doomed {} (died {}), unmilked child-ticks {}, gaps cut {}, checked {checked}",
+        x.births.len(), d.mothers_doomed, by(Cause::Birth), d.newborns_doomed, by(Cause::Newborn), d.unmilked, d.gaps_cut);
+    assert!(x.births.len() >= 3, "births happen");
+    assert!(checked > 0);
+    // A newborn's death falls within 28 days of its birth, a mother's within 42 of a birth of hers.
+    for r in x.deaths.iter().filter(|r| r.cause as usize == Cause::Newborn.ix()) { assert!((0..=28).contains(&r.age), "newborn died at {} days", r.age); }
+    for r in x.deaths.iter().filter(|r| r.cause as usize == Cause::Birth.ix()) {
+        assert!(x.births.iter().any(|b| b.mother == r.uid && r.day >= b.day && r.day <= b.day + 42), "a mother dies within 42 days of a birth");
+    }
+    assert!(by(Cause::Birth) <= d.mothers_doomed && by(Cause::Newborn) <= d.newborns_doomed);
+    // The books stay exact.
+    assert_eq!(s.w.birth_gap(), (0, 0), "what carers gave, children got");
+    for (i, b) in s.w.bodies.iter().enumerate() { assert_eq!(b.energy_gap(), 0, "body {i}: energy books"); }
+    // A death birth's risks decided falls on its day, with its cause, and is logged.
+    let i = (0..s.w.bodies.len()).find(|&i| s.w.bodies[i].alive && !s.w.bodies[i].wanderer && s.w.adult(i)).unwrap();
+    let uid = s.w.ext3.uid[i];
+    let today = s.w.day() as i32;
+    s.w.d24.doom_day[i] = today + 1; s.w.d24.doom_cause[i] = Cause::Birth.ix() as u8;
+    while s.w.day() as i32 <= today { assert!(s.w.bodies[i].alive, "not before its day"); s.step(2, &order); }
+    for _ in 0..86_400 / TICK as usize { s.step(2, &order); }
+    let r = s.w.ext3.deaths.iter().find(|r| r.uid == uid).expect("died and logged");
+    assert_eq!((r.cause as usize, r.day as i32), (Cause::Birth.ix(), today + 1));
+}
+
+#[test]
+fn birth24_resumes_exactly() {
+    // A run saved and resumed equals the unbroken run.
+    let mode = format!("{}+birth24", r12());
+    let mut a = Sim::build(&Spec::new(&mode, 3, 4));
+    a.run_days(2, 1);
+    let bytes = fv_mind_lab::wild::save::save(&mut a, &[]);
+    let mut b = fv_mind_lab::wild::save::load(&bytes).expect("loads").sim;
+    a.run_days(2, 1); b.run_days(2, 1);
+    assert_eq!(a.state_hash(), b.state_hash());
+    assert!(a.w.d24 != Default::default(), "the part's state is kept");
+}
+
+#[test]
+fn ill24_follows_its_routes_courses_and_books() {
+    use fv_mind_lab::wild::vital::{bg_ppm_day, ill_age_factor, ill_cond_factor, Loads, CONTACT, LOADS, SHED_D};
+    // (a) The background is 30 % of the forager illness hazard: infants about 52 per 1,000 a year.
+    assert_eq!(bg_ppm_day(0), 266 * 653 * 300 / 365 / 1000);
+    assert!(bg_ppm_day(30 * 365) < bg_ppm_day(2 * 365) && bg_ppm_day(2 * 365) < bg_ppm_day(100));
+    assert_eq!((ill_age_factor(100), ill_age_factor(30 * 365), ill_age_factor(70 * 365)), (8000, 1000, 2500));
+    assert_eq!(ill_cond_factor(FAT_SET, 1000), 1000);
+    assert_eq!(ill_cond_factor(95 * LEAN_H * 3600, 1000), 3000);
+    // (b) In a run (R12 + `ill24`): a contact case sheds to those near it, burns its fever through
+    //     the books, and recovers with immunity; the water stand-in ranks springs cleanest.
+    let mut s = Sim::build(&Spec::new(&format!("{}+ill24", r12()), 3, 2));
+    let order: Vec<usize> = (0..s.people()).collect();
+    for _ in 0..86_400 / TICK as usize { s.step(2, &order); }
+    let w = &s.w;
+    let load = |pred: &dyn Fn(&fv_mind_lab::wild::world::What) -> bool| (0..w.places.len()).filter(|&p| pred(&w.places[p].what)).map(|p| LOADS.water(w, p)).min();
+    use fv_mind_lab::wild::world::What;
+    if let (Some(a), Some(b)) = (load(&|q| matches!(q, What::Spring)), load(&|q| matches!(q, What::Lake(n) if *n < 6))) { assert!(a < b, "a spring is cleaner than a pond: {a} against {b}"); }
+    let i = (0..s.w.bodies.len()).find(|&i| s.w.bodies[i].alive && !s.w.bodies[i].wanderer && s.w.adult(i)).unwrap();
+    let today = s.w.day() as i32;
+    { let x = &mut s.w.d24.ill; x.sick[i] = CONTACT as u8 + 1; x.since[i] = today; x.until[i] = today + 3; }
+    let (burnt0, exp0) = (s.w.bodies[i].burnt_j, s.w.d24.ill.exposures[CONTACT]);
+    for _ in 0..5 * 86_400 / TICK as usize { s.step(2, &order); }
+    let x = &s.w.d24.ill;
+    println!("ill24: contact exposures {} -> {}, cases {:?}, exposures {:?}", exp0, x.exposures[CONTACT], x.cases, x.exposures);
+    assert!(x.exposures[CONTACT] > exp0, "those near a contact case are exposed");
+    assert!(SHED_D > 3);
+    if s.w.bodies[i].alive {
+        assert!(s.w.bodies[i].burnt_j > burnt0);
+        assert_eq!(x.sick[i], 0, "recovered after its course");
+        assert!(x.immune[4 * i + CONTACT] > today + 3, "with immunity");
+    }
+    assert!(x.exposures[0] > 0 && x.exposures[1] > 0, "drinks and meals are exposures");
+    for (k, b) in s.w.bodies.iter().enumerate() { assert_eq!(b.energy_gap(), 0, "body {k}: energy books"); assert_eq!(b.water_gap(), 0, "body {k}: water books"); }
+    assert_eq!(s.w.birth_gap(), (0, 0));
+}
+
+#[test]
+fn ill24_counts_wounds_gone_bad_by_their_source() {
+    use fv_mind_lab::wild::vital::{WOUND, WS_OTHER, WS_PREDATOR, WS_VIOLENCE};
+    let mut s = Sim::build(&Spec::new(&format!("{}+ill24", r12()), 3, 2));
+    let order: Vec<usize> = (0..s.people()).collect();
+    let before = s.w.d24.ill.clone();
+    // Fight wounds (as the aggression work calls it) on everyone, filthy, each tick until some go bad.
+    let mut n = 0;
+    while s.w.d24.ill.wound_cases[WS_VIOLENCE as usize] == before.wound_cases[WS_VIOLENCE as usize] && n < 2000 {
+        for i in 0..s.w.bodies.len() { if s.w.bodies[i].alive { s.w.bodies[i].dirt = 1000; s.w.ill_wound(i, WS_VIOLENCE); } }
+        s.step(2, &order);
+        n += 1;
+    }
+    let x = &s.w.d24.ill;
+    println!("ill24 wounds: {n} ticks; cases by source {:?}, wound cases {}", x.wound_cases, x.cases[WOUND]);
+    assert!(x.wound_cases[WS_VIOLENCE as usize] > before.wound_cases[WS_VIOLENCE as usize], "fight wounds go bad");
+    // Every wound case is counted under its source, and no wound death outruns its cases.
+    assert_eq!(x.wound_cases.iter().sum::<u32>(), x.cases[WOUND]);
+    for k in 0..4 { assert!(x.wound_deaths[k] <= x.wound_cases[k]); }
+    assert!(x.wound_src.iter().all(|&w| w <= WS_OTHER));
+    let _ = WS_PREDATOR;
+    // Off, the hook does nothing.
+    let mut s = Sim::build(&Spec::new(&r12(), 3, 2));
+    s.w.ill_wound(0, WS_VIOLENCE);
+    assert_eq!(s.w.d24.ill, Default::default());
+}
+
+#[test]
+fn accid24_exposure_follows_acts_and_kills_by_accident() {
+    use fv_mind_lab::wild::vital::{acc_age_factor, ACC_PPB_H, ACC_FAR, ACC_NEAR};
+    assert!(ACC_PPB_H[ACC_FAR] > ACC_PPB_H[ACC_NEAR]);
+    assert_eq!((acc_age_factor(5 * 365), acc_age_factor(30 * 365)), (2000, 1000));
+    let mut s = Sim::build(&Spec::new(&format!("{}+accid24", r12()), 3, 2));
+    let order: Vec<usize> = (0..s.people()).collect();
+    for _ in 0..86_400 / TICK as usize { s.step(2, &order); }
+    let walked = s.w.d24.accid.ticks[ACC_NEAR] + s.w.d24.accid.ticks[ACC_FAR];
+    println!("accid24: exposure ticks by kind {:?}", s.w.d24.accid.ticks);
+    assert!(walked > 0, "walking is exposure");
+    // A day's exposure of certainty kills, by accident, at the day's reckoning.
+    let i = (0..s.w.bodies.len()).find(|&i| s.w.bodies[i].alive && !s.w.bodies[i].wanderer && s.w.adult(i)).unwrap();
+    let uid = s.w.ext3.uid[i];
+    s.w.d24.accid.risk_ppb[i] = 2_000_000_000;
+    for _ in 0..86_400 / TICK as usize { s.step(2, &order); }
+    let r = s.w.ext3.deaths.iter().find(|r| r.uid == uid).expect("died and logged");
+    assert_eq!(r.cause as usize, Cause::Accident.ix());
+}
+
+#[test]
+fn emig24_frees_slots_and_logs_leavers_apart_from_deaths() {
+    use fv_mind_lab::wild::vital::{EMIG_FROM, EMIG_TO};
+    use fv_mind_lab::wild::world::DAY_S;
+    // A world full from the start (17 slots, 17 founders): the young may go. The leaving rule is
+    // run alone over 3,000 days, as the daily rules would.
+    let mut s = Sim::build(&Spec::new(&format!("{}+emig24+cap17", r12()), 3, 2));
+    assert!(s.w.free_slot().is_none(), "full");
+    for _ in 0..3000 { s.w.t += DAY_S; s.w.emig_daily(); }
+    let left = s.w.d24.left.clone();
+    println!("emig24: left {:?}", left.iter().map(|r| (r.day, r.age / 365, r.village)).collect::<Vec<_>>());
+    assert!(!left.is_empty(), "some leave a full world");
+    for r in &left {
+        assert!((EMIG_FROM..EMIG_TO).contains(&r.age));
+        assert!(!s.w.ext3.deaths.iter().any(|d| d.uid == r.uid), "left is not a death");
+        let b = &s.w.bodies[r.slot as usize];
+        assert!(!b.alive && b.died.is_none(), "gone, and its slot free");
+    }
+    assert_eq!(s.w.free_slot(), Some(left.iter().map(|r| r.slot as usize).min().unwrap()));
+}
+
+#[test]
+fn decision24_all_parts_resume_exactly_on_any_threads() {
+    let mode = format!("{}+birth24+ill24+accid24+emig24", r12());
+    let mut a = Sim::build(&Spec::new(&mode, 3, 4));
+    a.run_days(3, 1);
+    let bytes = fv_mind_lab::wild::save::save(&mut a, &[]);
+    let mut b = fv_mind_lab::wild::save::load(&bytes).expect("loads").sim;
+    a.run_days(3, 1); b.run_days(3, 4);
+    assert_eq!(a.state_hash(), b.state_hash(), "resumed on 4 threads equals unbroken on 1");
+    let mut c = Sim::build(&Spec::new(&mode, 3, 6));
+    c.run_days(6, 2);
+    assert_eq!(a.state_hash(), c.state_hash(), "unbroken on 2 threads equals the same");
+}

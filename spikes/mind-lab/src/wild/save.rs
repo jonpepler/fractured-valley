@@ -21,6 +21,7 @@
 use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, HarmSearch, NutNews, Patch, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Ext8, ExtF, Measures, Sim, Spec};
+use super::vital::{Accid, ExtD24, Ill, LeftRec};
 use super::world::{DeathAt, Ext4, Follow, BirthRec, Body, Burn, Cause, DeathRec, Ext, Ext2, Ext3, Ext9, Ext11, Ext12, Ext13, Herd, Pack, Place, Sound, Weather, What, World, WorldStats};
 use crate::long::ck::{fresh, inplace, units, Ck, Cx};
 use crate::rng::mix;
@@ -104,9 +105,17 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, fetched_now, at_shore, walk_log, spent_now, held_w });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, fetched_now, at_shore, walk_log, spent_now, held_w });
 fresh!(BirthRec { day, uid, slot, mother, mother_slot, village, gap_links, gap_places });
 fresh!(DeathRec { day, uid, slot, cause, age, village });
+/// `birth24`'s part of decision 24's state (`ill24`'s is `Ill`, saved apart).
+impl Ck for ExtD24 {
+    fn ck(&mut self, c: &mut Cx) { self.doom_day.ck(c); self.doom_cause.ck(c); self.mothers_doomed.ck(c); self.newborns_doomed.ck(c); self.unmilked.ck(c); self.gaps_cut.ck(c); self.prev_birth.ck(c); }
+    fn blank() -> Option<Self> { Some(ExtD24::default()) }
+}
+fresh!(Accid { risk_ppb, ticks });
+fresh!(LeftRec { day, uid, slot, age, village });
+fresh!(Ill { sick, until, since, immune, noticed, foul, last_water, drinks_now, drinks_last, exposures, cases, wound_src, wound_cases, wound_deaths });
 fresh!(Ext3 { uid, female, born, life, last_birth, carer, mother, logged, next_uid, day_done, births, deaths, blocked, given_j, given_ml, got_j, got_ml, nuts, nuts_taken, nuts_put, nuts_dropped, dried, dried_spoilt });
 fresh!(super::sim::Gen { retired });
 fresh!(DeathAt { dist_m, wet, asleep, fat_mj });
@@ -198,6 +207,11 @@ impl Ck for Sim {
         if self.setup.bridge.made1 { self.xm1.ck(c); for v in self.folk.iter_mut() { v.ext15.ck(c); } }
         // `harm2`'s added state, only for a mode that uses it.
         if self.setup.bridge.harm2 { for v in self.folk.iter_mut() { v.ext16.ck(c); } }
+        // Decision 24's added state (`wild::vital`), only for a mode that uses it.
+        if self.setup.sw.d24 & super::vital::BIRTH24 != 0 { self.w.d24.ck(c); }
+        if self.setup.sw.d24 & super::vital::ILL24 != 0 { self.w.d24.ill.ck(c); }
+        if self.setup.sw.d24 & super::vital::ACCID24 != 0 { self.w.d24.accid.ck(c); }
+        if self.setup.sw.d24 & super::vital::EMIG24 != 0 { self.w.d24.left.ck(c); }
     }
     fn blank() -> Option<Self> { None }
 }
