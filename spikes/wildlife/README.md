@@ -5,9 +5,12 @@ Wild animals as individuals with bodies (booked matter and energy), minds (the m
 ```bash
 cargo test --release                          # books exact every tick, determinism
 cargo run --release --example probe           # three years with the test driver (not behaviour)
+cargo run --release --example perf -- 30 125 1 4 [bounded|foraging]   # cost per animal, state hash
+cargo run --release --example long -- SEED SIZE YEARS OUTDIR           # long run with minds, monthly checkpoints, resumes
+cargo run --release --example record -- --minds ...                   # CPU clip; GPU clips: render/ (own workspace)
 ```
 
-Status: M0 (world, species tables, bodies and books). Minds come in M1. Off by default: nothing in the engine or the mind lab uses this crate.
+Status: bodies, books, minds (mind lab), predation, the open edge, saves, measures and drawing are in. Switches `open_edge`, `patch_foraging` and bounded minds (`WILD_BOUNDED=1`) are off by default; population gates (8 seeds × 20 years) are running. Off by default: nothing in the engine or the mind lab uses this crate.
 
 | Module | What |
 |---|---|
@@ -16,4 +19,8 @@ Status: M0 (world, species tables, bodies and books). Minds come in M1. Off by d
 | `world` | The valley: habitats, plant tissue with seasonal regrowth from a reserve, vole and insect fields, dung, litter, carcasses, decay |
 | `body` | Pools (gut, fat, lean, pregnancy), digestion, growth, burn, starvation |
 | `sim` | Stepping, births, nursing, conception (stand-in), deaths, the open edge (switch), books and the state hash |
+| `brain` | Minds per animal: founding graphs per species, senses (sight, smell, looming), instincts (R3), hunger and fear, mapping decisions to intents; bounded minds (ruling C) |
+| `save` | Sectioned save format with brains (`BRN1`); exact resume |
+| `measure` | Census, home ranges (MCP, kernel), CV, trends, density dependence, gate reports, seed sweeps |
+| `draw` | Animals as `fv_draw` figures (shapes, coat marks, gait hints) for the CPU recorder and the GPU `render/` crate |
 | `drivers` | A test driver that sees world truth. Not behaviour, never in a gate |
