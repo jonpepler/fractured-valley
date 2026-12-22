@@ -102,8 +102,10 @@ pub const WS_OTHER: u8 = 3;
 pub const MOTHER_PPM: i64 = 10_000;
 /// The risk a birth kills the newborn in its first 28 days of birth's own causes, per million: the
 /// Hiwi's congenital deaths, about 82 a 1,000 births (Hill et al. 2007), less the share neonatal
-/// infection takes, which is illness's (`ill24`).
-pub const NEWBORN_PPM: i64 = 70_000;
+/// infection takes, which is illness's (`ill24`). Fitted (round 1, 8 seeds × 2 years): at 70,000
+/// the newborns' deaths ran 120 a 1,000 births, since lean and older mothers raise it ×1.7 on
+/// average.
+pub const NEWBORN_PPM: i64 = 40_000;
 /// By the mother's age, per mille against 20–29 (maternal and perinatal risk by age: 15–19 1.28,
 /// 30–34 1.65, 35–39 2.32, 40+ 4.24; research.md §1c).
 pub fn age_factor(age_d: i32) -> i64 {
@@ -273,6 +275,25 @@ pub const LOADS: StandIn = StandIn;
 /// routes' shares of illness deaths (research.md §2a: contact about 40 %, water and food about
 /// 25 %, wounds 5–10 %).
 pub const INFECT_PPM: [i64; 4] = [1_500, 400, 150_000, 6_000];
+/// The same as a dose-response rate: P(infected) = 1 − exp(−r · dose), with the dose in reference
+/// doses and r in millionths, so that one reference dose gives `INFECT_PPM` (a generic, labelled
+/// curve, decision 24.1 and WO22; r = −ln(1 − INFECT_PPM / 10⁶)).
+pub const INFECT_R_MICRO: [i64; 4] = [1501, 400, 162519, 6018];
+/// 1 − exp(−x) in millionths, for x in millionths (integer only: x is split as k · ln 2 + rest,
+/// exp(−rest) is a Taylor series in 10⁻¹² units, then halved k times).
+pub fn one_minus_exp_ppm(x: i64) -> i64 {
+    if x <= 0 { return 0; }
+    const LN2: i128 = 693_147;
+    const ONE: i128 = 1_000_000_000_000;
+    let x = x as i128;
+    let k = x / LN2;
+    if k >= 40 { return 1_000_000; }
+    let rest = x - k * LN2;
+    let (mut term, mut sum) = (ONE, ONE);
+    for n in 1..=14i128 { term = term * rest / (1_000_000 * n); if n % 2 == 1 { sum -= term } else { sum += term } }
+    let e = (sum >> k) / 1_000_000;
+    (1_000_000 - e as i64).clamp(0, 1_000_000)
+}
 /// The days a sickness lasts: from, and the span drawn over (research.md §2b: diarrhoea 3–10 days,
 /// wound infection 5–20, respiratory 5–14).
 pub const COURSE_D: [(i32, i32); 4] = [(3, 8), (3, 8), (5, 16), (5, 10)];
@@ -284,8 +305,9 @@ pub const IMMUNE_D: [(i32, i32); 4] = [(60, 120), (60, 120), (0, 1), (120, 245)]
 /// `INFECT_PPM`; research.md §2b: untreated case fatality about 1–5 % in adults for dysentery,
 /// far less for watery diarrhoea, 18–30 % for pre-antibiotic pneumonia, mostly in the old).
 pub const FATAL_PPM: [i64; 4] = [600, 600, 3_000, 1_200];
-/// By age, per mille: infants are most at risk, then small children and the old.
-pub fn ill_age_factor(age_d: i32) -> i64 { match age_d / 365 { 0 => 8000, 1..=2 => 4000, 3..=7 => 1500, 8..=59 => 1000, _ => 2500 } }
+/// By age, per mille: infants are most at risk, then small children and the old. Fitted (round 1):
+/// children of 3–14 died of illness at several times the forager rate and adults at under half.
+pub fn ill_age_factor(age_d: i32) -> i64 { match age_d / 365 { 0 => 8000, 1..=2 => 4000, 3..=7 => 1000, 8..=14 => 700, 15..=59 => 1500, _ => 3000 } }
 /// By condition, per mille: ×3 at or below lean, ×1 at the set point (malnutrition raises
 /// diarrhoeal case fatality many times over: research.md §1c).
 pub fn ill_cond_factor(fat: i64, size: i64) -> i64 { 3000 - 2 * fecund_energy(fat * 1000 / size.max(1)) }
@@ -341,7 +363,9 @@ impl World {
         let x = &self.d24.ill;
         if x.sick[i] != 0 || x.immune[4 * i + route] > day || !self.bodies[i].alive { return; }
         let left = if x.noticed[i] & (1 << route) != 0 { AVOID_LEFT[route] } else { 1000 };
-        let p = INFECT_PPM[route] * load / 1000 * scale / 1000 * left / 1000;
+        // The dose (millionths of a reference dose), then the dose-response curve.
+        let dose = load * scale / 1000 * left;
+        let p = one_minus_exp_ppm(INFECT_R_MICRO[route] * dose / 1_000_000);
         self.d24.ill.exposures[route] += 1;
         if (roll(self.seed, self.ext3.uid[i] as u64, self.t, 0xd250 + salt, 1_000_000) as i64) < p { self.ill_begin(i, route); }
     }
@@ -470,9 +494,12 @@ impl World {
 
 // ------------------------------------------------------------------ accid24 (24.3)
 
-/// `accid24`: per slot, the day's accident exposure so far (per billion), and exposure ticks by kind.
+/// `accid24`: per slot, the day's accident exposure so far (per billion), and exposure ticks by kind;
+/// accident deaths of carried infants (under a year) and of others, the infants' summed daily risk
+/// at those deaths (per billion: `ACC_INFANT_PPB_D` each if nothing else adds to it), and infant
+/// exposure-days (for the expected count).
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
-pub struct Accid { pub risk_ppb: Vec<i64>, pub ticks: [u64; 6] }
+pub struct Accid { pub risk_ppb: Vec<i64>, pub ticks: [u64; 6], pub infant_deaths: u32, pub other_deaths: u32, pub infant_r_sum: i64, pub infant_days: u64 }
 /// Kinds of exposure: travel near home, travel far (over `FAR_M`), fleeing, striking (hunting and
 /// fights), work at fire and wood, at water, a small child by a burning hearth, a carried infant.
 pub const ACC_NEAR: usize = 0;
@@ -486,7 +513,9 @@ pub const FAR_M: i64 = 1_000;
 /// the forager accident share by age: 8.1 % of deaths under 15, 12.9 % at 15–59, 10.3 % after;
 /// Gurven and Kaplan 2007, Table 5; Hiwi rates per 1,000 a year: infants 13–37, children 2–7,
 /// adults 0–4, men about twice women; Hill et al. 2007). Fleeing counts as far travel ×3.
-pub const ACC_PPB_H: [i64; 6] = [100, 600, 15_000, 300, 1_500, 3_000];
+/// Round 1: children by a lit hearth all night died at about 40 a 1,000 a year; now awake only, at
+/// a seventh of the rate. Far travel raised by half (adults' accidents ran low).
+pub const ACC_PPB_H: [i64; 6] = [100, 900, 15_000, 300, 1_500, 400];
 /// A carried infant (under a year): drops, burns and smothering while held, per billion a day.
 pub const ACC_INFANT_PPB_D: i64 = 40_000;
 /// Children of 1–11 are more exposed for the same act (inexperience), per mille.
@@ -515,9 +544,10 @@ impl World {
                 _ => None,
             };
             let mut ppb = kind.map_or(0, |k| ACC_PPB_H[k] * if matches!(b.act, Act::Flee { .. }) { 3 } else { 1 });
-            // A child of 3–5 (younger ones are carried) out of its carer's arms, by a burning hearth (within 3 m).
+            // A child of 3–5 (younger ones are carried) awake and out of its carer's arms, by a
+            // burning hearth (within 3 m).
             let a = self.age(i);
-            if a < 6 * 365 && hearths.iter().any(|&(x, y)| dist((b.x - x) as i64, (b.y - y) as i64) <= 3_000) { ppb += ACC_PPB_H[ACC_CHILD]; self.d24.accid.ticks[ACC_CHILD] += 1; }
+            if a < 6 * 365 && !b.asleep && hearths.iter().any(|&(x, y)| dist((b.x - x) as i64, (b.y - y) as i64) <= 3_000) { ppb += ACC_PPB_H[ACC_CHILD]; self.d24.accid.ticks[ACC_CHILD] += 1; }
             if let Some(k) = kind { self.d24.accid.ticks[k] += 1; }
             self.d24.accid.risk_ppb[i] += ppb * acc_age_factor(a) / 1000 * super::world::TICK as i64 / 3600;
         }
@@ -530,8 +560,10 @@ impl World {
         for i in 0..self.bodies.len() {
             let mut r = std::mem::take(&mut self.d24.accid.risk_ppb[i]);
             if !self.bodies[i].alive { continue; }
-            if self.carried(i) && self.age(i) < MILK_D { r += ACC_INFANT_PPB_D; }
+            let infant = self.carried(i) && self.age(i) < MILK_D;
+            if infant { r += ACC_INFANT_PPB_D; self.d24.accid.infant_days += 1; }
             if r > 0 && (roll(self.seed, self.ext3.uid[i] as u64, day as u64, 0xd260, 1_000_000_000) as i64) < r {
+                if infant { self.d24.accid.infant_deaths += 1; self.d24.accid.infant_r_sum += r; } else { self.d24.accid.other_deaths += 1; }
                 let b = &mut self.bodies[i]; b.alive = false; b.died = Some((day, Cause::Accident));
             }
         }

@@ -1,9 +1,10 @@
 //! Decision 24 (`wild::vital`): what its parts did in a run, from each directory's latest
 //! checkpoint: births' own risks, milk, illness by route (exposures, cases, deaths, who has noticed
-//! each route, who is sick now). `cargo run --release --example wild_d24 -- DIR [DIR...]`
+//! each route, who is sick now, wound cases by source), accidents (exposure, and carried infants'
+//! deaths against those expected), leavers. `cargo run --release --example wild_d24 -- DIR [DIR...]`
 use fv_mind_lab::long::harness::checkpoints;
 use fv_mind_lab::wild::save::load_owned;
-use fv_mind_lab::wild::vital::{BIRTH24, ILL24};
+use fv_mind_lab::wild::vital::{ACCID24, ACC_INFANT_PPB_D, BIRTH24, EMIG24, ILL24, WS_OTHER};
 use fv_mind_lab::wild::world::Cause;
 
 fn main() {
@@ -30,6 +31,18 @@ fn main() {
             }
             let foul = alive.iter().filter(|&&i| x.foul[i] != u32::MAX).count();
             println!("  ill24 background (ill_other, labelled): deaths {}; alive holding a water believed foul {foul}", deaths(Cause::IllOther));
+            println!("  ill24 wounds gone bad by source (predator, violence, accident, other): cases {:?}, deaths {:?}", &x.wound_cases[..=WS_OTHER as usize], &x.wound_deaths[..=WS_OTHER as usize]);
+        }
+        if w.sw.d24 & ACCID24 != 0 {
+            let a = &d.accid;
+            let expect = a.infant_days as f64 * ACC_INFANT_PPB_D as f64 / 1e9;
+            let mean = if a.infant_deaths > 0 { a.infant_r_sum / a.infant_deaths as i64 } else { 0 };
+            println!("  accid24: exposure ticks (near, far, strike, fire, water, child by hearth) {:?}", a.ticks);
+            println!("  accid24: deaths {} ({} carried infants, {} others); infants expected {expect:.2} from {} infant-days; infants' mean risk at death {mean} ppb (flat {})",
+                deaths(Cause::Accident), a.infant_deaths, a.other_deaths, a.infant_days, ACC_INFANT_PPB_D);
+        }
+        if w.sw.d24 & EMIG24 != 0 {
+            println!("  emig24: left {} (not deaths)", d.left.len());
         }
     }
 }

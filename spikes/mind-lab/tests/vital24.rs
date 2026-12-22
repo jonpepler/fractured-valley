@@ -11,12 +11,12 @@ const MODE: &str = "once+sight+rh0+cons+free+grow+chores+small+v2+p8+w1";
 fn r12() -> String { format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES6}+{FIXES7}+{FIXES8}+{FIXES9D}+{FIXES10B}+{FIXES15}+cap24+bfast") }
 
 /// Pinned hashes of decision 24's runs (`hashes::wild_runs`, found by their description).
-const PIN_R12_BIRTH24: u64 = 0x527a8befc3f02c85;
+const PIN_R12_BIRTH24: u64 = 0x3f86ea4978d712be;
 const PIN_T3_D24_BIRTH: u64 = 0xc48ca5b1e919f28e;
 const PIN_R12_ILL24: u64 = 0xa3517b37003e7bef;
-const PIN_R12_ACCID24: u64 = 0x28af13130aeebd8d;
+const PIN_R12_ACCID24: u64 = 0xf95a417c10d54fa5;
 const PIN_R12_EMIG24: u64 = 0x25af5e03c05ad1bb;
-const PIN_T3_D24: u64 = 0xa1093c95971588b5;
+const PIN_T3_D24: u64 = 0xf90d668fb7a85512;
 
 fn pin(prefix: &str) -> u64 {
     let runs = fv_mind_lab::hashes::wild_runs();
@@ -50,15 +50,15 @@ fn decision24_parts_are_pinned_and_named() {
 
 #[test]
 fn birth_risks_match_their_sources() {
-    // (a) The centre: about 1 % a birth for the mother, 7 % for the newborn, at 20–29, fed, with
+    // (a) The centre: about 1 % a birth for the mother, 4 % for the newborn, at 20–29, fed, with
     //     the usual gap; the factors by age, gap and condition as cited.
     let (y, gap) = (365, 3 * 365);
-    assert_eq!(birth_risk_ppm(25 * y, gap, FAT_SET), (10_000, 70_000));
-    assert_eq!(birth_risk_ppm(17 * y, gap, FAT_SET), (12_800, 89_600));
-    assert_eq!(birth_risk_ppm(42 * y, gap, FAT_SET), (42_400, 296_800));
-    assert_eq!(birth_risk_ppm(25 * y, 400, FAT_SET), (25_400, 128_100));
+    assert_eq!(birth_risk_ppm(25 * y, gap, FAT_SET), (10_000, 40_000));
+    assert_eq!(birth_risk_ppm(17 * y, gap, FAT_SET), (12_800, 51_200));
+    assert_eq!(birth_risk_ppm(42 * y, gap, FAT_SET), (42_400, 169_600));
+    assert_eq!(birth_risk_ppm(25 * y, 400, FAT_SET), (25_400, 73_200));
     let lean = 95 * LEAN_H * 3600;
-    assert_eq!(birth_risk_ppm(25 * y, gap, lean), (20_000, 126_000));
+    assert_eq!(birth_risk_ppm(25 * y, gap, lean), (20_000, 72_000));
     // (b) The draws give those rates: over 200,000 births, the mother's within 0.1 point.
     let n = 200_000u64;
     let hits = (0..n).filter(|&u| (roll(7, u, 0, 0xd241, 1_000_000) as i64) < 10_000).count() as i64;
@@ -142,7 +142,7 @@ fn ill24_follows_its_routes_courses_and_books() {
     // (a) The background is 30 % of the forager illness hazard: infants about 52 per 1,000 a year.
     assert_eq!(bg_ppm_day(0), 266 * 653 * 300 / 365 / 1000);
     assert!(bg_ppm_day(30 * 365) < bg_ppm_day(2 * 365) && bg_ppm_day(2 * 365) < bg_ppm_day(100));
-    assert_eq!((ill_age_factor(100), ill_age_factor(30 * 365), ill_age_factor(70 * 365)), (8000, 1000, 2500));
+    assert_eq!((ill_age_factor(100), ill_age_factor(30 * 365), ill_age_factor(70 * 365)), (8000, 1500, 3000));
     assert_eq!(ill_cond_factor(FAT_SET, 1000), 1000);
     assert_eq!(ill_cond_factor(95 * LEAN_H * 3600, 1000), 3000);
     // (b) In a run (R12 + `ill24`): a contact case sheds to those near it, burns its fever through
@@ -171,6 +171,20 @@ fn ill24_follows_its_routes_courses_and_books() {
     assert!(x.exposures[0] > 0 && x.exposures[1] > 0, "drinks and meals are exposures");
     for (k, b) in s.w.bodies.iter().enumerate() { assert_eq!(b.energy_gap(), 0, "body {k}: energy books"); assert_eq!(b.water_gap(), 0, "body {k}: water books"); }
     assert_eq!(s.w.birth_gap(), (0, 0));
+}
+
+#[test]
+fn ill24_dose_response_is_one_minus_exp_in_integers() {
+    use fv_mind_lab::wild::vital::{one_minus_exp_ppm, INFECT_PPM, INFECT_R_MICRO};
+    // One reference dose gives each route's per-dose chance.
+    for k in 0..4 { assert!((one_minus_exp_ppm(INFECT_R_MICRO[k]) - INFECT_PPM[k]).abs() <= 1, "route {k}"); }
+    // 1 − e⁻¹, 1 − e⁻⁰·⁵, 1 − e⁻⁵, and the ends.
+    assert!((one_minus_exp_ppm(1_000_000) - 632_121).abs() <= 1);
+    assert!((one_minus_exp_ppm(500_000) - 393_469).abs() <= 1);
+    assert!((one_minus_exp_ppm(5_000_000) - 993_262).abs() <= 1);
+    assert_eq!((one_minus_exp_ppm(0), one_minus_exp_ppm(-5), one_minus_exp_ppm(100_000_000)), (0, 0, 1_000_000));
+    let mut last = 0;
+    for x in (0..20_000_000).step_by(997) { let y = one_minus_exp_ppm(x); assert!(y >= last, "rises at {x}"); last = y; }
 }
 
 #[test]
@@ -218,6 +232,11 @@ fn accid24_exposure_follows_acts_and_kills_by_accident() {
     for _ in 0..86_400 / TICK as usize { s.step(2, &order); }
     let r = s.w.ext3.deaths.iter().find(|r| r.uid == uid).expect("died and logged");
     assert_eq!(r.cause as usize, Cause::Accident.ix());
+    // Every accident death is counted as a carried infant's or another's.
+    let a = &s.w.d24.accid;
+    let n = s.w.ext3.deaths.iter().filter(|r| r.cause as usize == Cause::Accident.ix()).count() as u32;
+    assert_eq!(a.infant_deaths + a.other_deaths, n);
+    assert!(a.other_deaths >= 1);
 }
 
 #[test]

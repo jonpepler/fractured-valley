@@ -113,7 +113,7 @@ impl Ck for ExtD24 {
     fn ck(&mut self, c: &mut Cx) { self.doom_day.ck(c); self.doom_cause.ck(c); self.mothers_doomed.ck(c); self.newborns_doomed.ck(c); self.unmilked.ck(c); self.gaps_cut.ck(c); self.prev_birth.ck(c); }
     fn blank() -> Option<Self> { Some(ExtD24::default()) }
 }
-fresh!(Accid { risk_ppb, ticks });
+fresh!(Accid { risk_ppb, ticks, infant_deaths, other_deaths, infant_r_sum, infant_days });
 fresh!(LeftRec { day, uid, slot, age, village });
 fresh!(Ill { sick, until, since, immune, noticed, foul, last_water, drinks_now, drinks_last, exposures, cases, wound_src, wound_cases, wound_deaths });
 fresh!(Ext3 { uid, female, born, life, last_birth, carer, mother, logged, next_uid, day_done, births, deaths, blocked, given_j, given_ml, got_j, got_ml, nuts, nuts_taken, nuts_put, nuts_dropped, dried, dried_spoilt });
