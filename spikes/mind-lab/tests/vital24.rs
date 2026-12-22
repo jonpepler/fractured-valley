@@ -138,13 +138,17 @@ fn birth24_resumes_exactly() {
 
 #[test]
 fn ill24_follows_its_routes_courses_and_books() {
-    use fv_mind_lab::wild::vital::{bg_ppm_day, ill_age_factor, ill_cond_factor, Loads, CONTACT, LOADS, SHED_D};
+    use fv_mind_lab::wild::vital::{bg_cond_factor, bg_ppm_day, ill_age_factor, ill_cond_factor, Loads, CONTACT, LOADS, SHED_D};
     // (a) The background is 30 % of the forager illness hazard: infants about 52 per 1,000 a year.
     assert_eq!(bg_ppm_day(0), 266 * 653 * 300 / 365 / 1000);
     assert!(bg_ppm_day(30 * 365) < bg_ppm_day(2 * 365) && bg_ppm_day(2 * 365) < bg_ppm_day(100));
-    assert_eq!((ill_age_factor(100), ill_age_factor(30 * 365), ill_age_factor(70 * 365)), (8000, 1500, 3500));
+    assert_eq!((ill_age_factor(100), ill_age_factor(30 * 365), ill_age_factor(70 * 365)), (16_000, 1500, 5000));
     assert_eq!(ill_cond_factor(FAT_SET, 1000), 1000);
     assert_eq!(ill_cond_factor(95 * LEAN_H * 3600, 1000), 3000);
+    // The background counts only thinness beyond the foragers' usual: ×1 from halfway between lean
+    // and the set point up, ×3 at lean.
+    let (lean, set) = (95 * LEAN_H * 3600, FAT_SET);
+    assert_eq!((bg_cond_factor(set, 1000), bg_cond_factor((lean + set) / 2, 1000), bg_cond_factor(lean, 1000)), (1000, 1000, 3000));
     // (b) In a run (R12 + `ill24`): a contact case sheds to those near it, burns its fever through
     //     the books, and recovers with immunity; the water stand-in ranks springs cleanest.
     let mut s = Sim::build(&Spec::new(&format!("{}+ill24", r12()), 3, 2));

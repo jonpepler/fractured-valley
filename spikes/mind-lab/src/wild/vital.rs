@@ -308,11 +308,20 @@ pub const IMMUNE_D: [(i32, i32); 4] = [(60, 120), (60, 120), (0, 1), (120, 245)]
 pub const FATAL_PPM: [i64; 4] = [600, 600, 3_000, 1_200];
 /// By age, per mille: infants are most at risk, then small children and the old. Fitted (round 1):
 /// children of 3–14 died of illness at several times the forager rate and adults at under half.
-/// Round 2: under 45 on target, 45–69 at about 60 % of it, so raised there.
-pub fn ill_age_factor(age_d: i32) -> i64 { match age_d / 365 { 0 => 8000, 1..=2 => 4000, 3..=7 => 1000, 8..=14 => 700, 15..=44 => 1500, 45..=59 => 2500, _ => 3500 } }
+/// Round 2: under 45 on target, 45–69 at about 60 % of it, so raised there. Round 7 (8 seeds, 2
+/// years, 51 illness deaths, against the forager illness hazard by age): the illness routes killed
+/// infants at about a quarter of their share and children of 3–14 at about 1.7 times it, so those
+/// are refitted in full; 45–59 (1.4×) and 60+ (0.55×, 2 deaths) take half steps.
+pub fn ill_age_factor(age_d: i32) -> i64 { match age_d / 365 { 0 => 16_000, 1..=2 => 4000, 3..=7 => 600, 8..=14 => 450, 15..=44 => 1500, 45..=59 => 2000, _ => 5000 } }
 /// By condition, per mille: ×3 at or below lean, ×1 at the set point (malnutrition raises
 /// diarrhoeal case fatality many times over: research.md §1c).
 pub fn ill_cond_factor(fat: i64, size: i64) -> i64 { 3000 - 2 * fecund_energy(fat * 1000 / size.max(1)) }
+/// The background's condition factor, per mille. Its hazard is the foragers' own, so it already
+/// holds their usual thinness: forager children commonly sit about halfway between lean and the
+/// set point, as the village's children do. Only thinner than that raises it: ×1 from halfway
+/// up, ×3 at lean. (Round 7: with `ill_cond_factor` here the background killed children of 1–4 at
+/// about 4 times its share, 9 deaths against about 2.4, those children about halfway.)
+pub fn bg_cond_factor(fat: i64, size: i64) -> i64 { 1000 + 4 * (500 - fecund_energy(fat * 1000 / size.max(1))).max(0) }
 /// A carried child shares its carer's water and food; breast milk protects it: under 6 months
 /// ×0.3, to a year ×0.7, then as an adult.
 pub fn carried_factor(age_d: i32) -> i64 { if age_d < WEANING_START_D { 300 } else if age_d < MILK_D { 700 } else { 1000 } }
@@ -493,7 +502,7 @@ impl World {
                 }
             }
             // The background, labelled.
-            if (roll(self.seed, uid, day as u64, 0xd25f, 1_000_000) as i64) < bg_ppm_day(self.age(i)) * ill_cond_factor(self.bodies[i].fat, self.size(i)) / 1000 {
+            if (roll(self.seed, uid, day as u64, 0xd25f, 1_000_000) as i64) < bg_ppm_day(self.age(i)) * bg_cond_factor(self.bodies[i].fat, self.size(i)) / 1000 {
                 let b = &mut self.bodies[i]; b.alive = false; b.died = Some((day as u32, Cause::IllOther));
             }
         }
