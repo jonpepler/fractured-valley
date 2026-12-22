@@ -62,3 +62,34 @@ fn groups_draw_what_one_versioned_list_draws() {
 fn clone(v: &View) -> View {
     View { nx: v.nx, ny: v.ny, nz: v.nz, cells: v.cells.clone(), colours: v.colours.clone(), tick: v.tick, bodies: v.bodies.clone(), at: v.at, blocks: v.blocks.clone(), blocks_version: v.blocks_version, tint: v.tint, haze: v.haze.clone() }
 }
+
+/// Groups outside a whole box's view (`at` [0, 0, 0], no `View::blocks`):
+/// the view is still part of a larger world, and the groups' depth keys
+/// widen the range, as the same blocks in `View::blocks` do.
+#[test]
+fn groups_beyond_a_box_draw_what_the_list_draws() {
+    let (base, blocks) = blocky();
+    assert_eq!(base.at, [0; 3]);
+    // The blocks moved beside the (now empty of solids) box and above it,
+    // so their depth keys run past its own.
+    let shift = [base.nx as i32, 2, 3];
+    let moved: Vec<Block> = blocks.iter().map(|b| Block { at: [b.at[0] + shift[0], b.at[1] + shift[1], b.at[2] + shift[2]], ..*b }).collect();
+    // The box keeps a little ground of its own, so it has light to smooth.
+    let mut own = clone(&base);
+    for b in blocks.iter().filter(|b| b.at[2] <= 1) {
+        let a = own.at;
+        let k = (((b.at[2] - a[2]) as usize * own.ny + (b.at[1] - a[1]) as usize) * own.nx) + (b.at[0] - a[0]) as usize;
+        own.cells[k] = b.cell;
+    }
+    let cam = Camera { centre: [base.nx as i32, 12, 8], scale: 1 };
+    let (mut a, mut b) = (Renderer::new_headless(200, 140).expect("a GPU adapter"), Renderer::new_headless(200, 140).expect("a GPU adapter"));
+    for (g, chunk) in moved.chunks(53).enumerate() { b.set_block_group(g as u32, chunk.to_vec()) }
+    let va = View { blocks: moved.clone(), blocks_version: 1, ..clone(&own) };
+    let vb = View { blocks: Vec::new(), blocks_version: 0, ..clone(&own) };
+    for k in 0..2 {
+        let (pa, pb) = (a.render(&va, &cam), b.render(&vb, &cam));
+        assert_eq!((a.stats.blocks, a.stats.tufts), (b.stats.blocks, b.stats.tufts), "frame {k}");
+        let differ = pa.chunks(4).zip(pb.chunks(4)).filter(|(x, y)| x != y).count();
+        assert_eq!(differ, 0, "frame {k}: {differ} pixels differ");
+    }
+}

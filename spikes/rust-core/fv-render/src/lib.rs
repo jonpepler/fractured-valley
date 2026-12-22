@@ -538,14 +538,24 @@ impl Renderer {
     /// they are drawn instead of `View::blocks`; [`Renderer::drop_block_groups`]
     /// goes back.
     pub fn set_block_group(&mut self, group: u32, blocks: Vec<Block>) {
-        self.block_groups.get_or_insert_with(BlockGroups::default).staged.insert(group, blocks);
+        let was = self.kept_blocks();
+        let g = self.block_groups.get_or_insert_with(BlockGroups::default);
+        match block_extent(&blocks) { Some(e) => { g.extent.insert(group, e); } None => { g.extent.remove(&group); } }
+        g.staged.insert(group, blocks);
+        // Whether the view is part of a larger world goes into its sprites.
+        if self.kept_blocks() != was { self.forget_frame() }
     }
 
+    /// Whether kept groups hold any blocks (as set, drawn from the next
+    /// frame): the view is then part of a larger world, as with
+    /// `View::blocks`.
+    fn kept_blocks(&self) -> bool { self.block_groups.as_ref().is_some_and(|g| !g.extent.is_empty()) }
+
     /// Forget every kept group (the next frame draws none until set again).
-    pub fn clear_block_groups(&mut self) { self.block_groups = Some(BlockGroups::default()) }
+    pub fn clear_block_groups(&mut self) { if self.kept_blocks() { self.forget_frame() } self.block_groups = Some(BlockGroups::default()) }
 
     /// Stop keeping groups: `View::blocks` is drawn again.
-    pub fn drop_block_groups(&mut self) { self.block_groups = None }
+    pub fn drop_block_groups(&mut self) { if self.kept_blocks() { self.forget_frame() } self.block_groups = None }
 
     /// The living things being drawn.
     pub fn living(&self) -> &fv_draw::Living { &self.living }
@@ -655,6 +665,8 @@ impl Renderer {
             let a = view.at;
             let (mut lo, mut hi) = (a[0] + a[1] + a[2], a[0] + a[1] + a[2] + (view.nx + view.ny + view.nz) as i32);
             for b in &view.blocks { let k = b.at[0] + b.at[1] + b.at[2]; lo = lo.min(k); hi = hi.max(k + 3 * b.size as i32) }
+            // Kept groups count as blocks do.
+            for &(l, h) in self.block_groups.iter().flat_map(|g| g.extent.values()) { lo = lo.min(l); hi = hi.max(h) }
             (lo as f32, (hi - lo + 4) as f32)
         };
         let globals = Globals {
@@ -932,7 +944,7 @@ impl Renderer {
         // Part of a larger world (drawn beside land lit cell by cell, not
         // smoothed): smooth only among cells of the same kind, so tufts
         // aren't darkened by the soil under them. A whole box as always.
-        let part = !view.blocks.is_empty() || view.blocks_version != 0 || view.at != [0; 3];
+        let part = !view.blocks.is_empty() || view.blocks_version != 0 || view.at != [0; 3] || self.kept_blocks();
         let raw = despeckle(view, &surface_cells, raw, floor, part);
         let surface_light = smooth_colour(view, &surface_cells, raw, part);
         let surface_glow = glow_split(view, &surface_cells);
@@ -965,7 +977,7 @@ impl Renderer {
         // A whole box (no blocks, not offset): its far edges are cuts through
         // the ground, drawn as such.
         let at = view.at;
-        let whole = view.blocks.is_empty() && at == [0; 3];
+        let whole = view.blocks.is_empty() && at == [0; 3] && !self.kept_blocks();
         // Living things (WO28): how far each tuft stands from its support,
         // only when there's wind to sway it, and the covers by cell.
         let sway = (self.wind_speed() > 0.0).then(|| sway_heights(view));
@@ -1224,9 +1236,18 @@ struct BlockGroups {
     chunks: std::collections::BTreeMap<u32, ChunkBuf>,
     lit: Vec<f32>,
     top: Vec<f32>,
+    /// Each group's depth keys, lowest and highest (x + y + z, as
+    /// `View::blocks` are counted), set as soon as it's set.
+    extent: std::collections::BTreeMap<u32, (i32, i32)>,
 }
 
 struct ChunkBuf { buf: wgpu::Buffer, solid: u32, tufts: u32 }
+
+/// The lowest and highest depth keys of `blocks` (None for none), as
+/// `Renderer::draw` counts `View::blocks`.
+fn block_extent(blocks: &[Block]) -> Option<(i32, i32)> {
+    blocks.iter().map(|b| { let k = b.at[0] + b.at[1] + b.at[2]; (k, k + 3 * b.size as i32) }).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
 
 impl BlockGroups {
     fn apply(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3]) {
