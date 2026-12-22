@@ -6,7 +6,10 @@
 //! engine or the mind lab; it is off unless a caller builds it.
 
 pub mod body;
+pub mod brain;
 pub mod drivers;
+pub mod measure;
+pub mod save;
 pub mod sim;
 pub mod species;
 pub mod units;

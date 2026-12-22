@@ -1,0 +1,36 @@
+# The wildlife spike (WO26): its tests (books exact every tick, determinism, checkpoints resume
+# exactly), then the pinned hashes built natively and for wasm32-wasip1 (run under node's WASI)
+# must be identical. Linux only: it is cheap and the wasm check covers the browser's arithmetic.
+name: wildlife
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['spikes/wildlife/**', 'spikes/mind-lab/src/**', 'spikes/mind-lab/Cargo.*', '.github/workflows/wildlife.yml']
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable + wasm32-wasip1)
+        run: rustup toolchain install stable --profile minimal --target wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/wildlife
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tests
+        working-directory: spikes/wildlife
+        run: cargo test --release
+      - name: Determinism (native vs wasm32 hashes)
+        working-directory: spikes/wildlife
+        run: bash tools/wasm-hashes.sh | tee -a "$GITHUB_STEP_SUMMARY"

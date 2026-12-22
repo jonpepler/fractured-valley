@@ -1,0 +1,349 @@
+//! **Checkpoints (save and load).** A [`Sim`] written as integers and read back exactly, so a run
+//! saved at a tick and resumed ends in the same state hash as the run that never stopped.
+//!
+//! ## Format (version 1)
+//!
+//! All integers are little-endian and fixed width (`u8`, `u16`, `u32`, `i32`, `u64`, `i64`; never
+//! `usize`). Booleans are one byte, 0 or 1.
+//!
+//! ```text
+//! magic     8 bytes   b"FVWILDK1"
+//! version   u32       1
+//! sections  u32       how many sections follow
+//! section × n:
+//!   tag     4 bytes   e.g. b"WRLD"
+//!   length  u64       bytes of payload that follow
+//!   payload
+//! hash      u64       Sim::state_hash() of the saved state (checked again after loading)
+//! check     u64       FNV-1a 64 over every byte before it
+//! ```
+//!
+//! Version 1 writes four sections, in this order, and needs all four:
+//!
+//! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; other bits refused).
+//! - `VALY`: valley seed `u64`, w `i32`, h `i32`; then `w × h` tiles in row order, each: habitat
+//!   `u8`, z `i32`, veg `5 × i64`, reserve, voles, insects `i64`, dung `4 × i64`, litter
+//!   `4 × i64` (a `Mass` is its four substances in `Sub` order); carcass count `u32` and each
+//!   carcass: id `u32`, x, y `i32`, species `u8`, died `u32`, body `4 × i64`; next carcass id
+//!   `u32`; air `i64`; books: sun in, heat out `i64`, edge in, edge out `4 × i64` each, mass0,
+//!   energy0 `i64`.
+//! - `ANIM`: count `u32`, then each animal in id order: id `u32`, species `u8`, female `bool`,
+//!   born `u32`, x, y `i32`, gut `4 × i64`, fat, lean, lean peak, owed `i64`, pregnancy
+//!   `4 × i64`, young `u8`, due `u32`, broods `u8`, brood year `u32`, mother (`bool` then `u32`,
+//!   0 when none), intent (below), moved `i32`, phase `u16`, heading `i32`, wounds `u8`; then the
+//!   next animal id `u32`.
+//! - `STAT`: births `4 × u32`, deaths `4 × 4 × u32` (species-major), arrived, left, kills `4 × u32`.
+//!
+//! An intent is a tag `u8` and its fields: 0 rest; 1 sleep; 2 walk x, y `i32`; 3 forage x, y `i32`
+//! and food; 4 flee from x, y `i32`; 5 chase target `u32`; 6 alert. A food is a tag `u8` and a
+//! `u32`: 0 tissue (index), 1 voles (0), 2 insects (0), 3 carcass (id).
+//!
+//! ## Adding sections (minds, M1)
+//!
+//! Per-animal minds live in the [`crate::sim::Brain`], not in `Sim`, so they are saved as extra
+//! sections after the four above: [`save_with`] appends the caller's sections and [`load_with`]
+//! hands back every section it does not know, in file order, for the brain layer to read (the
+//! plan: a `BRN1` section holding each animal's mind by id). The state hash covers world truth
+//! only; the check word covers every byte, extra sections included. Changing what a version-1
+//! section holds needs a new version number, and a loader refuses any version it does not know.
+
+use crate::body::{Animal, Food, Intent};
+use crate::sim::{Sim, Stats, Switches};
+use crate::units::{Mass, SUBS};
+use crate::world::{Books, Carcass, Habitat, Tile, Valley, HABITATS, NT};
+
+pub const MAGIC: &[u8; 8] = b"FVWILDK1";
+pub const VERSION: u32 = 1;
+
+/// A section beyond the world's own: a four-byte tag and its payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section { pub tag: [u8; 4], pub data: Vec<u8> }
+
+const KNOWN: [&[u8; 4]; 4] = [b"WRLD", b"VALY", b"ANIM", b"STAT"];
+
+/// FNV-1a over bytes, 64 bits: the file's check word.
+pub fn check_word(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes { h ^= b as u64; h = h.wrapping_mul(0x0000_0100_0000_01b3); }
+    h
+}
+
+/// Save a sim with no extra sections.
+pub fn save(sim: &Sim) -> Vec<u8> { save_with(sim, &[]) }
+
+/// Save a sim, then the caller's extra sections (tags must not be one of the four world tags).
+pub fn save_with(sim: &Sim, extra: &[Section]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(MAGIC);
+    put_u32(&mut out, VERSION);
+    put_u32(&mut out, (KNOWN.len() + extra.len()) as u32);
+    section(&mut out, b"WRLD", |w| world_part(w, sim));
+    section(&mut out, b"VALY", |w| valley_part(w, &sim.valley));
+    section(&mut out, b"ANIM", |w| {
+        put_u32(w, sim.animals.len() as u32);
+        for a in &sim.animals { animal(w, a); }
+        put_u32(w, sim.next_id);
+    });
+    section(&mut out, b"STAT", |w| stats(w, &sim.stats));
+    for s in extra {
+        assert!(!KNOWN.contains(&&s.tag), "extra section uses a world tag");
+        section(&mut out, &s.tag, |w| w.extend_from_slice(&s.data));
+    }
+    put_u64(&mut out, sim.state_hash());
+    let c = check_word(&out);
+    put_u64(&mut out, c);
+    out
+}
+
+/// Load a sim saved by [`save`]. Extra sections are refused here; use [`load_with`] to get them.
+pub fn load(bytes: &[u8]) -> Result<Sim, String> {
+    let (sim, extra) = load_with(bytes)?;
+    if let Some(s) = extra.first() { return Err(format!("unread section {:?}", String::from_utf8_lossy(&s.tag))); }
+    Ok(sim)
+}
+
+/// Load a sim and hand back the sections it does not know, in file order.
+pub fn load_with(bytes: &[u8]) -> Result<(Sim, Vec<Section>), String> {
+    if bytes.len() < 8 + 4 + 4 + 16 { return Err("too short to be a checkpoint".into()); }
+    if &bytes[..8] != MAGIC { return Err("not a wildlife checkpoint (wrong magic)".into()); }
+    let (body, tail) = bytes.split_at(bytes.len() - 8);
+    let want = u64::from_le_bytes(tail.try_into().unwrap());
+    if check_word(body) != want { return Err("check word mismatch (damaged or truncated)".into()); }
+    let mut r = Reader { b: body, at: 8 };
+    let version = r.u32()?;
+    if version != VERSION { return Err(format!("unknown version {version}")); }
+    let n = r.u32()?;
+    if (n as usize) < KNOWN.len() { return Err("missing sections".into()); }
+    let mut parts: Vec<(&[u8; 4], &[u8])> = Vec::new();
+    let mut extra = Vec::new();
+    for k in 0..n as usize {
+        let tag: [u8; 4] = r.take(4)?.try_into().unwrap();
+        let len = r.u64()?;
+        if len > (r.b.len() - r.at) as u64 { return Err("section runs past the end".into()); }
+        let data = r.take(len as usize)?;
+        if k < KNOWN.len() {
+            if &tag != KNOWN[k] { return Err(format!("section {k} is {:?}, wanted {:?}", String::from_utf8_lossy(&tag), String::from_utf8_lossy(KNOWN[k]))); }
+            parts.push((KNOWN[k], data));
+        } else {
+            if KNOWN.contains(&&tag) { return Err("world section repeated".into()); }
+            extra.push(Section { tag, data: data.to_vec() });
+        }
+    }
+    let hash = r.u64()?;
+    if r.at != r.b.len() { return Err("trailing bytes".into()); }
+
+    let mut w = Reader { b: parts[0].1, at: 0 };
+    let seed = w.u64()?;
+    let tick = w.u32()?;
+    let bits = w.u32()?;
+    if bits & !1 != 0 { return Err(format!("unknown switches {bits:#x}")); }
+    let sw = Switches { open_edge: bits & 1 != 0 };
+    w.end("WRLD")?;
+
+    let mut v = Reader { b: parts[1].1, at: 0 };
+    let valley = read_valley(&mut v)?;
+    v.end("VALY")?;
+
+    let mut a = Reader { b: parts[2].1, at: 0 };
+    let na = a.u32()?;
+    // Each animal is at least 100 bytes: a count past that is a damaged file, not an allocation.
+    if na as usize > a.left() / 100 { return Err("animal count runs past the section".into()); }
+    let mut animals = Vec::with_capacity(na as usize);
+    for _ in 0..na {
+        let an = read_animal(&mut a)?;
+        if let Some(p) = animals.last() { let p: &Animal = p; if p.id >= an.id { return Err("animals out of id order".into()); } }
+        animals.push(an);
+    }
+    let next_id = a.u32()?;
+    a.end("ANIM")?;
+    if animals.last().is_some_and(|l| l.id >= next_id) { return Err("next id not past the last animal".into()); }
+
+    let mut s = Reader { b: parts[3].1, at: 0 };
+    let stats = read_stats(&mut s)?;
+    s.end("STAT")?;
+
+    let sim = Sim { seed, tick, valley, animals, next_id, stats, sw };
+    if sim.state_hash() != hash { return Err("state hash mismatch after loading".into()); }
+    Ok((sim, extra))
+}
+
+// ---- writing ----
+
+fn put_u8(w: &mut Vec<u8>, v: u8) { w.push(v); }
+fn put_u16(w: &mut Vec<u8>, v: u16) { w.extend_from_slice(&v.to_le_bytes()); }
+fn put_u32(w: &mut Vec<u8>, v: u32) { w.extend_from_slice(&v.to_le_bytes()); }
+fn put_i32(w: &mut Vec<u8>, v: i32) { w.extend_from_slice(&v.to_le_bytes()); }
+fn put_u64(w: &mut Vec<u8>, v: u64) { w.extend_from_slice(&v.to_le_bytes()); }
+fn put_i64(w: &mut Vec<u8>, v: i64) { w.extend_from_slice(&v.to_le_bytes()); }
+fn put_mass(w: &mut Vec<u8>, m: &Mass) { for v in m.0 { put_i64(w, v); } }
+
+fn section(out: &mut Vec<u8>, tag: &[u8; 4], f: impl FnOnce(&mut Vec<u8>)) {
+    let mut p = Vec::new();
+    f(&mut p);
+    out.extend_from_slice(tag);
+    put_u64(out, p.len() as u64);
+    out.extend_from_slice(&p);
+}
+
+fn world_part(w: &mut Vec<u8>, sim: &Sim) {
+    let Switches { open_edge } = sim.sw;
+    put_u64(w, sim.seed);
+    put_u32(w, sim.tick);
+    put_u32(w, open_edge as u32);
+}
+
+fn valley_part(w: &mut Vec<u8>, v: &Valley) {
+    // Destructured so a new field fails to compile here until the format holds it.
+    let Valley { seed, w: vw, h, tiles, carcasses, next_carcass, air, books } = v;
+    put_u64(w, *seed); put_i32(w, *vw); put_i32(w, *h);
+    for t in tiles {
+        let Tile { hab, z, veg, reserve, voles, insects, dung, litter } = t;
+        put_u8(w, *hab as u8); put_i32(w, *z);
+        for k in veg { put_i64(w, *k); }
+        put_i64(w, *reserve); put_i64(w, *voles); put_i64(w, *insects);
+        put_mass(w, dung); put_mass(w, litter);
+    }
+    put_u32(w, carcasses.len() as u32);
+    for c in carcasses {
+        let Carcass { id, x, y, species, died, body } = c;
+        put_u32(w, *id); put_i32(w, *x); put_i32(w, *y); put_u8(w, *species); put_u32(w, *died); put_mass(w, body);
+    }
+    put_u32(w, *next_carcass);
+    put_i64(w, *air);
+    let Books { sun_in, heat_out, edge_in, edge_out, mass0, energy0 } = books;
+    put_i64(w, *sun_in); put_i64(w, *heat_out); put_mass(w, edge_in); put_mass(w, edge_out); put_i64(w, *mass0); put_i64(w, *energy0);
+}
+
+fn food(w: &mut Vec<u8>, f: Food) {
+    let (t, v) = match f { Food::Tissue(k) => (0, k as u32), Food::Voles => (1, 0), Food::Insects => (2, 0), Food::Carcass(id) => (3, id) };
+    put_u8(w, t); put_u32(w, v);
+}
+
+fn intent(w: &mut Vec<u8>, i: Intent) {
+    match i {
+        Intent::Rest => put_u8(w, 0),
+        Intent::Sleep => put_u8(w, 1),
+        Intent::Walk { x, y } => { put_u8(w, 2); put_i32(w, x); put_i32(w, y); }
+        Intent::Forage { x, y, food: f } => { put_u8(w, 3); put_i32(w, x); put_i32(w, y); food(w, f); }
+        Intent::Flee { from_x, from_y } => { put_u8(w, 4); put_i32(w, from_x); put_i32(w, from_y); }
+        Intent::Chase { target } => { put_u8(w, 5); put_u32(w, target); }
+        Intent::Alert => put_u8(w, 6),
+    }
+}
+
+fn animal(w: &mut Vec<u8>, a: &Animal) {
+    let Animal { id, sp, female, born, x, y, gut, fat, lean, lean_peak, owed_mj, preg, preg_n, preg_due, broods, brood_year, mother, intent: it, moved, phase, heading, wounds } = a;
+    put_u32(w, *id); put_u8(w, *sp); put_u8(w, *female as u8); put_u32(w, *born); put_i32(w, *x); put_i32(w, *y);
+    put_mass(w, gut); put_i64(w, *fat); put_i64(w, *lean); put_i64(w, *lean_peak); put_i64(w, *owed_mj);
+    put_mass(w, preg); put_u8(w, *preg_n); put_u32(w, *preg_due); put_u8(w, *broods); put_u32(w, *brood_year);
+    put_u8(w, mother.is_some() as u8); put_u32(w, mother.unwrap_or(0));
+    intent(w, *it);
+    put_i32(w, *moved); put_u16(w, *phase); put_i32(w, *heading); put_u8(w, *wounds);
+}
+
+fn stats(w: &mut Vec<u8>, s: &Stats) {
+    let Stats { births, deaths, arrived, left, kills } = s;
+    for v in births { put_u32(w, *v); }
+    for row in deaths { for v in row { put_u32(w, *v); } }
+    for v in arrived.iter().chain(left).chain(kills) { put_u32(w, *v); }
+}
+
+// ---- reading ----
+
+struct Reader<'a> { b: &'a [u8], at: usize }
+impl<'a> Reader<'a> {
+    fn left(&self) -> usize { self.b.len() - self.at }
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        if n > self.left() { return Err("truncated".into()); }
+        let s = &self.b[self.at..self.at + n]; self.at += n; Ok(s)
+    }
+    fn u8(&mut self) -> Result<u8, String> { Ok(self.take(1)?[0]) }
+    fn u16(&mut self) -> Result<u16, String> { Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap())) }
+    fn u32(&mut self) -> Result<u32, String> { Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
+    fn i32(&mut self) -> Result<i32, String> { Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
+    fn u64(&mut self) -> Result<u64, String> { Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap())) }
+    fn i64(&mut self) -> Result<i64, String> { Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap())) }
+    fn bool(&mut self) -> Result<bool, String> { match self.u8()? { 0 => Ok(false), 1 => Ok(true), v => Err(format!("bad bool {v}")) } }
+    fn mass(&mut self) -> Result<Mass, String> { let mut m = Mass::ZERO; for k in 0..SUBS { m.0[k] = self.i64()?; } Ok(m) }
+    fn species(&mut self) -> Result<u8, String> { let s = self.u8()?; if s as usize >= crate::species::ALL.len() { return Err(format!("bad species {s}")); } Ok(s) }
+    fn end(&self, what: &str) -> Result<(), String> { if self.at != self.b.len() { return Err(format!("{what}: bytes left over")); } Ok(()) }
+}
+
+fn read_valley(r: &mut Reader) -> Result<Valley, String> {
+    let seed = r.u64()?;
+    let (w, h) = (r.i32()?, r.i32()?);
+    if w <= 0 || h <= 0 { return Err("bad valley size".into()); }
+    const TILE_BYTES: usize = 1 + 4 + 8 * NT + 8 * 3 + 8 * SUBS * 2;
+    let n = (w as u64) * (h as u64);
+    if n > (r.left() / TILE_BYTES) as u64 { return Err("tiles run past the section".into()); }
+    let mut tiles = Vec::with_capacity(n as usize);
+    for _ in 0..n {
+        let hab: Habitat = *HABITATS.get(r.u8()? as usize).ok_or("bad habitat")?;
+        let z = r.i32()?;
+        let mut veg = [0i64; NT];
+        for k in veg.iter_mut() { *k = r.i64()?; }
+        let (reserve, voles, insects) = (r.i64()?, r.i64()?, r.i64()?);
+        let (dung, litter) = (r.mass()?, r.mass()?);
+        tiles.push(Tile { hab, z, veg, reserve, voles, insects, dung, litter });
+    }
+    let nc = r.u32()?;
+    if nc as usize > r.left() / 49 { return Err("carcasses run past the section".into()); }
+    let mut carcasses = Vec::with_capacity(nc as usize);
+    for _ in 0..nc {
+        let (id, x, y) = (r.u32()?, r.i32()?, r.i32()?);
+        let species = r.species()?;
+        let died = r.u32()?;
+        let body = r.mass()?;
+        carcasses.push(Carcass { id, x, y, species, died, body });
+    }
+    let next_carcass = r.u32()?;
+    let air = r.i64()?;
+    let books = Books { sun_in: r.i64()?, heat_out: r.i64()?, edge_in: r.mass()?, edge_out: r.mass()?, mass0: r.i64()?, energy0: r.i64()? };
+    Ok(Valley { seed, w, h, tiles, carcasses, next_carcass, air, books })
+}
+
+fn read_food(r: &mut Reader) -> Result<Food, String> {
+    let t = r.u8()?; let v = r.u32()?;
+    Ok(match t {
+        0 if (v as usize) < NT => Food::Tissue(v as u8),
+        1 if v == 0 => Food::Voles,
+        2 if v == 0 => Food::Insects,
+        3 => Food::Carcass(v),
+        _ => return Err(format!("bad food {t}/{v}")),
+    })
+}
+
+fn read_intent(r: &mut Reader) -> Result<Intent, String> {
+    Ok(match r.u8()? {
+        0 => Intent::Rest,
+        1 => Intent::Sleep,
+        2 => Intent::Walk { x: r.i32()?, y: r.i32()? },
+        3 => Intent::Forage { x: r.i32()?, y: r.i32()?, food: read_food(r)? },
+        4 => Intent::Flee { from_x: r.i32()?, from_y: r.i32()? },
+        5 => Intent::Chase { target: r.u32()? },
+        6 => Intent::Alert,
+        t => return Err(format!("bad intent {t}")),
+    })
+}
+
+fn read_animal(r: &mut Reader) -> Result<Animal, String> {
+    let id = r.u32()?; let sp = r.species()?; let female = r.bool()?; let born = r.u32()?;
+    let (x, y) = (r.i32()?, r.i32()?);
+    let gut = r.mass()?;
+    let (fat, lean, lean_peak, owed_mj) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?);
+    let preg = r.mass()?; let preg_n = r.u8()?; let preg_due = r.u32()?; let broods = r.u8()?; let brood_year = r.u32()?;
+    let has_mother = r.bool()?; let m = r.u32()?;
+    if !has_mother && m != 0 { return Err("mother id without a mother".into()); }
+    let mother = has_mother.then_some(m);
+    let intent = read_intent(r)?;
+    let moved = r.i32()?; let phase = r.u16()?; let heading = r.i32()?; let wounds = r.u8()?;
+    Ok(Animal { id, sp, female, born, x, y, gut, fat, lean, lean_peak, owed_mj, preg, preg_n, preg_due, broods, brood_year, mother, intent, moved, phase, heading, wounds })
+}
+
+fn read_stats(r: &mut Reader) -> Result<Stats, String> {
+    let mut s = Stats::default();
+    for v in s.births.iter_mut() { *v = r.u32()?; }
+    for row in s.deaths.iter_mut() { for v in row.iter_mut() { *v = r.u32()?; } }
+    for v in s.arrived.iter_mut().chain(s.left.iter_mut()).chain(s.kills.iter_mut()) { *v = r.u32()?; }
+    Ok(s)
+}

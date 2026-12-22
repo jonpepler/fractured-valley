@@ -1,0 +1,501 @@
+//! **Minds for animals (design note §5).** Every animal has its own `Mind<Runtime>` from the mind
+//! lab's one mind model, on a founding graph shared by its species, built by one parameterised
+//! builder (generalising the mind lab's deer, boar and village fox).
+//!
+//! **What a mind is given (22.3, 22.11).** Each tick its senses report, from world truth, only
+//! what it could perceive: animals in sight (less in cover), and the food patches and cover it
+//! can see, as seen things of a kind. It is never told where food is: it learns places by seeing
+//! them (food patches are landmarks), remembers what it found there, and finds them empty. A young
+//! animal follows its mother, so what it learns first is what she showed it. Recognition is a
+//! fixed per-species table from what is seen to a kind (ruling R3; a labelled stand-in for learnt
+//! kinds).
+//!
+//! **Patch leaving (Charnov 1976).** A food patch is "available" to a mind while its food is above
+//! the species' giving-up density, which rises with the mind's own fear (Brown 1988): when it
+//! falls below, the meal ends and the mind thinks again.
+//!
+//! **Cost (§5.4).** A mind thinks on its species' cadence (`EVERY`) and whenever the mind lab's
+//! reflexes fire (a creature in sight, pain, something approaching, a walk or meal ended); on
+//! other ticks it only does upkeep and the body carries on.
+
+use crate::body::{Food, Intent};
+use crate::sim::{Brain, Cause, Sim};
+use crate::species::{self, ALL, FOX_I, HARE_I, ROE_I, TIT_I};
+use crate::units::*;
+use crate::world::{Habitat, COVER, NT};
+use fv_mind_lab::graph::{lt, tag, Builder};
+use fv_mind_lab::mind::{self as ml, Action, Body, Geometry, KindInfo, Mind, Responses, Roles, Seen, Sense, Temperament};
+use fv_mind_lab::rng::hash;
+use fv_mind_lab::store::{Base, Runtime};
+use std::sync::{Arc, OnceLock};
+
+/// The kinds of thing any animal's senses can tell apart (an index into every species' table).
+pub mod kind {
+    pub const ROE: u8 = 0;
+    pub const HARE: u8 = 1;
+    pub const FOX: u8 = 2;
+    pub const TIT: u8 = 3;
+    pub const GRASS: u8 = 4;
+    pub const BROWSE: u8 = 5;
+    pub const SEED: u8 = 6;
+    pub const VOLES: u8 = 7;
+    pub const INSECTS: u8 = 8;
+    pub const CARCASS: u8 = 9;
+    pub const COVER: u8 = 10;
+    pub const WATER: u8 = 11;
+    pub const COUNT: usize = 12;
+    pub const NAMES: [&str; COUNT] = ["roe deer", "hare", "fox", "tit", "grass", "browse", "seed", "vole runs", "insects", "carcass", "thicket", "stream"];
+}
+
+/// A patch is 4 × 4 tiles (32 m): the grain at which food is seen and remembered.
+pub const PATCH: i32 = 4;
+/// Entity ids: animals keep their own; patches and carcasses are offset.
+pub const PATCH_BASE: u32 = 1 << 30;
+pub const CARCASS_BASE: u32 = 3 << 29;
+
+/// Ticks between thinks per species when nothing happens (15 s ticks): roe 1 min, hare 1 min,
+/// fox 30 s, tit 2 min.
+pub const EVERY: [u32; 4] = [4, 4, 2, 8];
+/// Base temperament per species (individuals vary ±150 around it).
+pub const TEMPER: [Temperament; 4] = [
+    Temperament { reactivity: 800, aggression: 150 },
+    Temperament { reactivity: 850, aggression: 200 },
+    Temperament { reactivity: 600, aggression: 400 },
+    Temperament { reactivity: 700, aggression: 250 },
+];
+/// How strongly each species fears each other species' kind from birth (instinct; per mille on
+/// the kind → danger link). Learnt fear adds to it.
+pub const INNATE_FEAR: [[i32; 4]; 4] = [
+    [0, 0, 300, 0],    // roe fear foxes a little (they take kids)
+    [0, 0, 700, 0],    // hares fear foxes
+    [0, 0, 0, 0],      // foxes fear none of these
+    [0, 0, 500, 0],    // tits fear foxes (stand-in for all predators of tits)
+];
+/// Giving-up density (mg of the species' preferred food per tile) at no fear [U: tuned to bite
+/// size: a patch is left when a tile holds less than this many bites].
+pub fn gud_mg(sp: &species::Species) -> i64 { sp.bite_mg * 40 }
+
+/// Node ids of a wild species' founding graph.
+#[derive(Clone, Copy, Debug)]
+pub struct Ids {
+    pub hunger: u32, pub fatigue: u32, pub pain: u32, pub food: u32, pub danger: u32, pub rest: u32, pub anger: u32, pub loss: u32, pub comfort: u32,
+    pub flee: u32, pub fight: u32, pub freeze: u32, pub hold: u32, pub kin: u32, pub hunter: u32, pub prey: u32, pub thing: u32, pub cover: u32,
+    /// Food-type concepts, by kind GRASS..CARCASS (u32::MAX where the species doesn't eat it).
+    pub foods: [u32; 6],
+}
+
+pub struct WildSpecies { pub sp: u8, pub species: ml::Species, pub ids: Ids }
+
+/// Diet weight of each food kind (GRASS..CARCASS) for a species, per mille.
+fn diet_of(s: &species::Species) -> [u16; 6] {
+    let d = s.diet;
+    [d.grass, d.browse.max(d.shoot).max(d.bark), d.seed, d.voles, d.insects, d.carrion]
+}
+
+/// The founding graph for wild species `sp` (built once).
+pub fn wild_species(sp: u8) -> Arc<WildSpecies> {
+    static S: OnceLock<[Arc<WildSpecies>; 4]> = OnceLock::new();
+    S.get_or_init(|| [0, 1, 2, 3].map(|k| Arc::new(build(k))))[sp as usize].clone()
+}
+
+fn build(spi: u8) -> WildSpecies {
+    let s = &ALL[spi as usize];
+    let mut b = Builder::new(0x3d1d_0000 + spi as u64);
+    let hunger = b.node("hunger", -200, tag::BODY, None);
+    let fatigue = b.node("fatigue", -100, tag::BODY, None);
+    let pain = b.node("pain", -600, tag::BODY, None);
+    let food = b.node("food", 300, tag::FOOD, None);
+    let danger = b.node("danger", -700, tag::DANGER, None);
+    let rest = b.node("rest", 300, tag::REST, None);
+    let anger = b.node("anger", -200, tag::ANGER, None);
+    let loss = b.node("loss", -500, 0, None);
+    let comfort = b.node("comfort", 500, 0, None);
+    let kin = b.node("my kind", 300, 0, None);
+    let hunter = b.node("a hunter", -300, tag::DANGER | tag::CREATURE, None);
+    let prey = b.node("prey", 300, tag::FOOD | tag::CREATURE, None);
+    let thing = b.node("a thing", 0, 0, None);
+    let cover = b.node("thick cover", 200, tag::REST, None);
+    let flee = b.node("run", -100, 0, None);
+    let fight = b.node("fight", -100, tag::ANGER, None);
+    let freeze = b.node("keep still", -200, 0, None);
+    let hold = b.node("stand", 100, 0, None);
+    let names = ["grass", "browse", "seed and mast", "voles", "insects", "carrion"];
+    let diet = diet_of(s);
+    let mut foods = [u32::MAX; 6];
+    for k in 0..6 { if diet[k] > 0 { foods[k] = b.node(names[k], 300, tag::FOOD, None); } }
+    let roles0 = Roles { hunger, fatigue, pain, food, danger, rest, anger, loss, comfort, resp: None, hunger2: u32::MAX, food2: u32::MAX };
+    let t = Temperament::MEDIUM;
+    for (u, v, ty, w) in fv_mind_lab::fox::found::temperament_links(&roles0, &t) {
+        if ty == lt::ASSOC && u == danger { b.both(danger, anger, lt::ASSOC, w, 300); } else { b.link(u, v, ty, w); }
+    }
+    b.link(hunger, food, lt::WANTS, 800);
+    for k in 0..6 { if foods[k] != u32::MAX { b.link(foods[k], food, lt::KIND, 700); b.link(food, foods[k], lt::ASSOC, diet[k] as i32 * 8 / 10); } }
+    if s.diet.prey.iter().any(|&p| p > 0) { b.link(prey, food, lt::KIND, 600); b.link(food, prey, lt::ASSOC, 500); }
+    b.link(fatigue, rest, lt::WANTS, 800);
+    b.link(pain, danger, lt::WANTS, 700);
+    b.both(rest, comfort, lt::ASSOC, 500, 400);
+    b.both(cover, rest, lt::ASSOC, 500, 400);
+    // Cover is safety: danger runs to it for prey animals.
+    b.link(danger, cover, lt::ASSOC, if spi == FOX_I { 100 } else { 400 });
+    let fear = INNATE_FEAR[spi as usize].iter().copied().max().unwrap_or(0);
+    b.link(hunter, danger, lt::KIND, fear.max(50));
+    b.link(danger, flee, lt::WANTS, 600);
+    b.link(anger, fight, lt::WANTS, 300);
+    b.link(danger, freeze, lt::ASSOC, 250);
+    b.link(danger, hold, lt::ASSOC, 50);
+    b.link(kin, comfort, lt::ASSOC, 300);
+    b.canonical();
+    let ids = Ids { hunger, fatigue, pain, food, danger, rest, anger, loss, comfort, flee, fight, freeze, hold, kin, hunter, prey, thing, cover, foods };
+    let resp = Responses { flee, fight, call: u32::MAX, freeze, hold, aid: u32::MAX, ally: u32::MAX, cry: u32::MAX };
+    let roles = Roles { resp: Some(resp), ..roles0 };
+    // The kinds table: what this species makes of each kind.
+    let mut kinds = Vec::with_capacity(kind::COUNT);
+    for k in 0..kind::COUNT as u8 {
+        let name = kind::NAMES[k as usize];
+        let ki = if k < 4 {
+            let other = k;
+            let is_prey = ALL[spi as usize].diet.prey[other as usize] > 0;
+            let is_hunter = INNATE_FEAR[spi as usize][other as usize] > 0;
+            let concept = if other == spi { kin } else if is_hunter { hunter } else if is_prey { prey } else { thing };
+            KindInfo { name, concept, landmark: false, edible: is_prey, shelter: false, creature: is_hunter || is_prey, tracked: other == spi }
+        } else if (kind::GRASS..=kind::CARCASS).contains(&k) {
+            let fk = (k - kind::GRASS) as usize;
+            let c = foods[fk];
+            KindInfo { name, concept: if c == u32::MAX { thing } else { c }, landmark: k != kind::CARCASS, edible: c != u32::MAX, shelter: false, creature: false, tracked: false }
+        } else if k == kind::COVER {
+            KindInfo { name, concept: cover, landmark: true, edible: false, shelter: true, creature: false, tracked: false }
+        } else {
+            KindInfo { name, concept: thing, landmark: true, edible: false, shelter: false, creature: false, tracked: false }
+        };
+        kinds.push(ki);
+    }
+    let species = ml::Species {
+        base: Arc::new(Base::compile(b)), roles, kinds: Arc::new(kinds), place_nodes: vec![], spare_places: 0, unlearnt: -999,
+        near_weight: near_weight, entity_nodes: vec![], entity_kinds: vec![], expect: vec![],
+        geo: Geometry { sight: (s.sight_cm / TILE_CM).max(2), place_radius: PATCH, grid_w: 4096, grid_h: 4096 },
+        temperament: fv_mind_lab::fox::found::temperament_links,
+        feelings: vec![food, danger, pain, loss, comfort, rest],
+    };
+    WildSpecies { sp: spi, species, ids }
+}
+
+/// Near-link weight between places `d` tiles apart: 1000 adjacent, falling to 0 at 64 tiles (512 m).
+fn near_weight(d: i32) -> i32 { (1000 - d * 1000 / 64).max(0) }
+
+/// A cached summary of food per patch (a derived cache, never truth; 22.8 (3)): per patch, per
+/// food kind, the best tile and its amount. Rebuilt a slice of patches per tick.
+#[derive(Clone, Default)]
+pub struct Patches {
+    pub pw: i32,
+    pub ph: i32,
+    /// Per patch: [(best tile index, mg)] for GRASS, BROWSE, SEED, VOLES, INSECTS; cover per mille.
+    pub best: Vec<[(u32, i64); 5]>,
+    pub cover: Vec<i32>,
+    pub water: Vec<bool>,
+    pub next: usize,
+}
+
+impl Patches {
+    fn new(sim: &Sim) -> Patches {
+        let (pw, ph) = ((sim.valley.w + PATCH - 1) / PATCH, (sim.valley.h + PATCH - 1) / PATCH);
+        let n = (pw * ph) as usize;
+        let mut p = Patches { pw, ph, best: vec![[(0, 0); 5]; n], cover: vec![0; n], water: vec![false; n], next: 0 };
+        for i in 0..n { p.refresh(sim, i); }
+        p
+    }
+    fn refresh(&mut self, sim: &Sim, i: usize) {
+        let (px, py) = ((i as i32) % self.pw, (i as i32) / self.pw);
+        let mut best = [(0u32, 0i64); 5];
+        let (mut cov, mut n, mut water) = (0i32, 0i32, false);
+        for ty in py * PATCH..((py + 1) * PATCH).min(sim.valley.h) {
+            for tx in px * PATCH..((px + 1) * PATCH).min(sim.valley.w) {
+                let ti = sim.valley.idx(tx, ty);
+                let t = &sim.valley.tiles[ti];
+                let amounts = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects];
+                for k in 0..5 { if amounts[k] > best[k].1 { best[k] = (ti as u32, amounts[k]); } }
+                cov += COVER[t.hab as usize]; n += 1;
+                water |= t.hab == Habitat::Water;
+            }
+        }
+        self.best[i] = best; self.cover[i] = cov / n.max(1); self.water[i] = water;
+    }
+    /// Refresh `k` patches (round robin): the whole valley over about a day.
+    fn tick(&mut self, sim: &Sim, k: usize) {
+        let n = self.best.len();
+        for _ in 0..k.min(n) { let i = self.next; self.refresh(sim, i); self.next = (i + 1) % n; }
+    }
+    fn of_tile(&self, tx: i32, ty: i32) -> usize { ((ty / PATCH) * self.pw + tx / PATCH) as usize }
+}
+
+/// One animal's mind and what its layer keeps between ticks.
+pub struct Wild {
+    pub id: u32,
+    pub mind: Mind<Runtime>,
+    /// Distances last tick to each creature it saw (for "approaching").
+    pub last_seen: Vec<(u32, i32)>,
+}
+
+/// The brain that runs every animal through its own mind.
+pub struct MindBrain {
+    pub minds: Vec<Wild>,
+    pub patches: Option<Patches>,
+    /// A spatial index of animals by 64 m cell, rebuilt each tick: (cell, index into sim.animals).
+    grid: Vec<(u32, u32)>,
+    grid_tick: u32,
+    /// Thinks taken (a measure).
+    pub thinks: u64,
+    pub idles: u64,
+}
+
+const GRID_CM: i32 = 6_400;
+
+impl Default for MindBrain { fn default() -> Self { Self::new() } }
+
+impl MindBrain {
+    pub fn new() -> MindBrain { MindBrain { minds: vec![], patches: None, grid: vec![], grid_tick: u32::MAX, thinks: 0, idles: 0 } }
+
+    /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
+    /// valley; they find it, 22.11).
+    pub fn adopt(&mut self, sim: &Sim) { for a in &sim.animals { self.add(sim, a.id); } }
+
+    fn add(&mut self, sim: &Sim, id: u32) {
+        let Some(i) = sim.index_of(id) else { return };
+        let a = &sim.animals[i];
+        let ws = wild_species(a.sp);
+        let base = TEMPER[a.sp as usize];
+        let r = hash(sim.seed, id as u64, 0, 0x7e3e);
+        let t = Temperament {
+            reactivity: (base.reactivity + (r % 301) as i32 - 150).clamp(0, 1000),
+            aggression: (base.aggression + ((r >> 16) % 301) as i32 - 150).clamp(0, 1000),
+        };
+        let mut m = Mind::new(&ws.species, t, hash(sim.seed, id as u64, a.sp as u64, 0x3d1d));
+        m.every = EVERY[a.sp as usize];
+        m.phase = (r >> 32) as u32 % m.every;
+        let pos = self.minds.partition_point(|w| w.id < id);
+        self.minds.insert(pos, Wild { id, mind: m, last_seen: vec![] });
+    }
+
+    fn mind_mut(&mut self, id: u32) -> Option<&mut Wild> {
+        let i = self.minds.binary_search_by_key(&id, |w| w.id).ok()?;
+        Some(&mut self.minds[i])
+    }
+
+    fn index(&mut self, sim: &Sim) {
+        if self.grid_tick == sim.tick { return; }
+        self.grid_tick = sim.tick;
+        let gw = (sim.valley.width_cm() / GRID_CM + 1) as u32;
+        self.grid.clear();
+        for (i, a) in sim.animals.iter().enumerate() {
+            let (cx, cy) = ((a.x.max(0) / GRID_CM) as u32, (a.y.max(0) / GRID_CM) as u32);
+            self.grid.push((cy * gw + cx, i as u32));
+        }
+        self.grid.sort_unstable();
+        match &mut self.patches {
+            None => self.patches = Some(Patches::new(sim)),
+            Some(p) => { let n = p.best.len(); let k = n / (DAY as usize / 4) + 1; p.tick(sim, k); }
+        }
+    }
+
+    /// Animals within `r` cm of (x, y) (indices into `sim.animals`), in index order.
+    fn near(&self, sim: &Sim, x: i32, y: i32, r: i32) -> Vec<usize> {
+        let gw = (sim.valley.width_cm() / GRID_CM + 1) as i32;
+        let gh = (sim.valley.height_cm() / GRID_CM + 1) as i32;
+        let (c0x, c1x) = (((x - r).max(0)) / GRID_CM, ((x + r).max(0) / GRID_CM).min(gw - 1));
+        let (c0y, c1y) = (((y - r).max(0)) / GRID_CM, ((y + r).max(0) / GRID_CM).min(gh - 1));
+        let mut out = vec![];
+        for cy in c0y..=c1y {
+            let lo = (cy * gw + c0x) as u32; let hi = (cy * gw + c1x) as u32;
+            let s = self.grid.partition_point(|e| e.0 < lo);
+            for e in &self.grid[s..] { if e.0 > hi { break; } out.push(e.1 as usize); }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// What animal `i` senses this tick: its body, the creatures in sight, and (when `full`) the
+    /// food patches, cover and water in sight. Positions in tiles.
+    fn sense(&mut self, sim: &Sim, i: usize, full: bool) -> Sense {
+        let a = &sim.animals[i];
+        let sp = a.species();
+        let (tx, ty) = sim.valley.tile_of(a.x, a.y);
+        let hour = ((sim.tick - crate::sim::EPOCH) % DAY) * 24 / DAY;
+        let drowsy = DROWSY[a.sp as usize][hour as usize] as i32;
+        // Hunger: how empty the fat store is (the time left before starving, as a share of a full
+        // store's), damped by a full gut (food still to come in).
+        let gut = (a.gut.total() * 1000 / (sp.gut_mg * a.lean / sp.lean_mg.max(1)).max(1)).min(1000);
+        let empty = 1000 - a.condition().clamp(0, 1000);
+        let hunger = (empty.max(200) * (1000 - gut * 8 / 10) / 1000).clamp(0, 1000) as i32;
+        let body = Body { x: tx, y: ty, hunger, pain: a.wounds as i32 * 333, asleep: matches!(a.intent, Intent::Sleep), drowsy, hunger2: 0, rh: [0; 3] };
+        let mut seen = vec![];
+        // Creatures: in sight unless hidden by cover (cover at the other's tile cuts sight by up to
+        // 80 %); a sleeping body sees nothing but what's within a few metres.
+        let sight = if body.asleep { 400 } else { sp.sight_cm };
+        let mut dists = vec![];
+        let prev = self.minds.binary_search_by_key(&a.id, |w| w.id).ok().map(|k| self.minds[k].last_seen.clone()).unwrap_or_default();
+        for j in self.near(sim, a.x, a.y, sight) {
+            if j == i { continue; }
+            let b = &sim.animals[j];
+            let d = dist(a.x, a.y, b.x, b.y) as i32;
+            let cov = COVER[sim.valley.tile_at(b.x, b.y).hab as usize];
+            let moving = b.moved > 0;
+            let reach = sight as i64 * (1000 - cov as i64 * if moving { 4 } else { 8 } / 10) / 1000;
+            if d as i64 > reach { continue; }
+            let approaching = prev.iter().any(|&(id, pd)| id == b.id && d + 50 < pd);
+            let (bx, by) = sim.valley.tile_of(b.x, b.y);
+            let edible_now = ALL[a.sp as usize].diet.prey[b.sp as usize] > 0;
+            seen.push(Seen { id: b.id, kind: b.sp, x: bx, y: by, approaching, available: edible_now });
+            dists.push((b.id, d));
+        }
+        if full {
+            let p = self.patches.as_ref().unwrap();
+            let r = (sight / TILE_CM / PATCH).max(1);
+            let (pcx, pcy) = (tx / PATCH, ty / PATCH);
+            let diet = diet_of(sp);
+            let gud = gud_mg(sp) * (1000 + self.fear(a.id)) / 1000;
+            // The best few food patches in sight by what this species wants of them, plus the patch
+            // underfoot; nearest cover; water.
+            let mut cands: Vec<(i64, Seen)> = vec![];
+            let mut cover_best: Option<(i32, Seen)> = None;
+            for py in (pcy - r).max(0)..=(pcy + r).min(p.ph - 1) {
+                for px in (pcx - r).max(0)..=(pcx + r).min(p.pw - 1) {
+                    let pi = (py * p.pw + px) as usize;
+                    let dpx = (px - pcx).abs().max((py - pcy).abs());
+                    let here = dpx == 0;
+                    for fk in 0..5 {
+                        if diet[fk] == 0 { continue; }
+                        let (mut ti, mg) = p.best[pi][fk];
+                        if mg <= 0 && !here { continue; }
+                        // In its own patch an animal sees the food underfoot first.
+                        if here {
+                            let own = sim.valley.idx(tx, ty);
+                            let t = &sim.valley.tiles[own];
+                            let amt = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk];
+                            if amt > gud { ti = own as u32; } else if mg <= 0 { continue; }
+                        }
+                        let (fx, fy) = ((ti as i32) % sim.valley.w, (ti as i32) / sim.valley.w);
+                        // Live amount on the best tile (the cache may be stale by up to a day).
+                        let t = &sim.valley.tiles[ti as usize];
+                        let live = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk];
+                        let score = live * diet[fk] as i64 / (1 + dpx as i64);
+                        let kindk = kind::GRASS + fk as u8;
+                        cands.push((if here { i64::MAX - fk as i64 } else { score }, Seen { id: PATCH_BASE + (pi as u32) * 8 + fk as u32, kind: kindk, x: fx, y: fy, approaching: false, available: live > gud }));
+                    }
+                    let c = p.cover[pi];
+                    if c >= 600 && cover_best.as_ref().is_none_or(|(d, _)| dpx < *d) {
+                        let (cx, cy) = (px * PATCH + PATCH / 2, py * PATCH + PATCH / 2);
+                        cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * 8 + 6, kind: kind::COVER, x: cx.min(sim.valley.w - 1), y: cy.min(sim.valley.h - 1), approaching: false, available: false }));
+                    }
+                    if here && p.water[pi] {
+                        seen.push(Seen { id: PATCH_BASE + (pi as u32) * 8 + 7, kind: kind::WATER, x: tx, y: ty, approaching: false, available: false });
+                    }
+                }
+            }
+            cands.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+            for (_, s) in cands.into_iter().take(4) { seen.push(s); }
+            if let Some((_, s)) = cover_best { seen.push(s); }
+            // Carcasses in sight (for scavengers), up to two.
+            if sp.diet.carrion > 0 {
+                let mut cs: Vec<_> = sim.valley.carcasses.iter().map(|c| (dist(a.x, a.y, c.x, c.y), c)).filter(|(d, _)| *d <= sight as i64).collect();
+                cs.sort_by_key(|(d, c)| (*d, c.id));
+                for (_, c) in cs.into_iter().take(2) {
+                    let (cx, cy) = sim.valley.tile_of(c.x, c.y);
+                    seen.push(Seen { id: CARCASS_BASE + c.id, kind: kind::CARCASS, x: cx, y: cy, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > gud_mg(sp) });
+                }
+            }
+        }
+        if let Some(w) = self.mind_mut(a.id) { w.last_seen = dists; }
+        Sense { tick: sim.tick, seed: sim.seed, body, seen, cues: vec![], alarms: vec![], smell: vec![] }
+    }
+
+    /// The mind's present fear (per mille) from its danger node's activation.
+    fn fear(&self, id: u32) -> i64 {
+        let Ok(k) = self.minds.binary_search_by_key(&id, |w| w.id) else { return 0 };
+        let m = &self.minds[k].mind;
+        let ws = wild_species(0); // the danger node's id is the same position in every species' base
+        let _ = ws;
+        m.mods.stress.clamp(0, 1000) as i64
+    }
+}
+
+/// Drowsiness by hour (per mille): roe crepuscular, hare and fox nocturnal, tit diurnal [U].
+const DROWSY: [[u16; 24]; 4] = [
+    [600, 700, 700, 600, 300, 100, 100, 300, 500, 600, 700, 700, 700, 700, 600, 500, 300, 100, 100, 200, 300, 400, 500, 600],
+    [300, 200, 200, 200, 300, 500, 700, 800, 800, 800, 800, 800, 800, 800, 800, 800, 700, 500, 300, 200, 200, 200, 200, 300],
+    [200, 200, 200, 200, 300, 500, 700, 800, 800, 800, 800, 800, 800, 800, 800, 800, 700, 500, 300, 200, 200, 200, 200, 200],
+    [900, 900, 900, 900, 800, 400, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 200, 500, 800, 900, 900, 900, 900],
+];
+
+impl Brain for MindBrain {
+    fn decide(&mut self, sim: &Sim, i: usize) -> Intent {
+        self.index(sim);
+        let a = &sim.animals[i];
+        let id = a.id;
+        if self.minds.binary_search_by_key(&id, |w| w.id).is_err() { self.add(sim, id); }
+        // A cheap sense first (creatures only); the full sense only if a think is due.
+        let cheap = self.sense(sim, i, false);
+        let due = { let w = self.mind_mut(id).unwrap(); w.mind.due(&cheap) };
+        let s = if due { self.sense(sim, i, true) } else { cheap };
+        let w = self.mind_mut(id).unwrap();
+        let act = w.mind.live(&s);
+        if due { self.thinks += 1; } else { self.idles += 1; }
+        let mut intent = to_intent(sim, a, act, &s);
+        // A young animal not yet weaned keeps close to its mother unless fleeing or eating: it is
+        // shown the places she uses (22.11.2).
+        if let Some(mid) = a.mother {
+            if a.age_d(sim.tick) < a.species().wean_d * 2 {
+                if let Some(mi) = sim.index_of(mid) {
+                    let m = &sim.animals[mi];
+                    let far = dist(a.x, a.y, m.x, m.y) > 1_500;
+                    if far && !matches!(intent, Intent::Flee { .. }) { intent = Intent::Walk { x: m.x, y: m.y }; }
+                }
+            }
+        }
+        intent
+    }
+    fn born(&mut self, sim: &Sim, id: u32) { self.add(sim, id); }
+    fn died(&mut self, id: u32, _cause: Cause) {
+        if let Ok(k) = self.minds.binary_search_by_key(&id, |w| w.id) { self.minds.remove(k); }
+    }
+}
+
+/// Turn a mind's action into a body intent (positions from tiles to cm, tile centres).
+fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, s: &Sense) -> Intent {
+    let c = |t: i32| t * TILE_CM + TILE_CM / 2;
+    // Where the thing to be eaten was seen (tiles), to eat from that tile.
+    let at = |e: u32| s.seen.iter().find(|q| q.id == e).map(|q| (c(q.x), c(q.y))).unwrap_or((a.x, a.y));
+    match act {
+        Action::Stay => Intent::Rest,
+        Action::Sleep => Intent::Sleep,
+        Action::WalkTo { x, y } => Intent::Walk { x: c(x), y: c(y) },
+        Action::Flee { from_x, from_y, .. } => Intent::Flee { from_x: c(from_x), from_y: c(from_y) },
+        Action::Freeze | Action::Hold { .. } | Action::Call | Action::Snap { .. } => Intent::Alert,
+        Action::Charge { entity, .. } => if sim.index_of(entity).is_some() { Intent::Chase { target: entity } } else { Intent::Alert },
+        Action::Eat { entity } => {
+            let (ex, ey) = at(entity);
+            if entity >= CARCASS_BASE { return Intent::Forage { x: ex, y: ey, food: Food::Carcass(entity - CARCASS_BASE) }; }
+            if entity >= PATCH_BASE {
+                let fk = (entity - PATCH_BASE) % 8;
+                let food = match fk {
+                    0 => Food::Tissue(0),
+                    1 => {
+                        // Browse, shoot or bark: whichever the tile holds most of by preference.
+                        let t = sim.valley.tile_at(ex, ey);
+                        let d = a.species().diet;
+                        let w = [(1u8, d.browse), (2, d.shoot), (3, d.bark)];
+                        let best = w.iter().max_by_key(|(k, p)| (t.veg[*k as usize] * *p as i64, *k)).unwrap().0;
+                        Food::Tissue(best)
+                    }
+                    2 => Food::Tissue(4),
+                    3 => Food::Voles,
+                    _ => Food::Insects,
+                };
+                return Intent::Forage { x: ex, y: ey, food };
+            }
+            // A creature: a hunt.
+            Intent::Chase { target: entity }
+        }
+    }
+}
+
+#[allow(dead_code)]
+const _USE: (u8, u8, u8, u8, usize) = (ROE_I, HARE_I, FOX_I, TIT_I, NT);

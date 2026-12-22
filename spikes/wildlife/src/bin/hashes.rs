@@ -1,0 +1,34 @@
+//! Prints the pinned determinism hashes. Built natively and for wasm32 (run under node), the
+//! output must be identical: `tools/wasm-hashes.sh`. Each line: the state hash after the run, then
+//! the hash of the checkpoint bytes (so the save format is pinned too), then the run's name.
+use fv_wildlife::drivers::Grazer;
+use fv_wildlife::save;
+use fv_wildlife::sim::Sim;
+use fv_wildlife::species::*;
+use fv_wildlife::units::*;
+
+fn run(seed: u64, days: u32, open_edge: bool) -> Sim {
+    let mut s = Sim::new(seed, 120, 120);
+    s.sw.open_edge = open_edge;
+    let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
+    let mut k = 0u32;
+    for (sp, n) in [(ROE_I, 12u32), (HARE_I, 20), (FOX_I, 4), (TIT_I, 20)] {
+        for j in 0..n {
+            k += 1;
+            let x = (k as i64 * 7919 % w as i64) as i32; let y = (k as i64 * 104_729 % h as i64) as i32;
+            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+        }
+    }
+    s.close_books();
+    let mut b = Grazer;
+    for _ in 0..days * DAY { s.step(&mut b); }
+    s
+}
+
+fn main() {
+    for (seed, edge) in [(1u64, false), (2, true)] {
+        let s = run(seed, 30, edge);
+        let bytes = save::save(&s);
+        println!("{:#018x}  {:#018x}  grazer 120x120 seed {seed} open_edge {edge} 30 days", s.state_hash(), save::check_word(&bytes));
+    }
+}

@@ -172,6 +172,12 @@ impl Sim {
         }
         self.valley.air += air;
         self.valley.books.heat_out += heat;
+        // Hunts: a chaser within reach of its target may catch it (in id order).
+        for i in 0..n {
+            if let Intent::Chase { target } = self.animals[i].intent {
+                if let Some(id) = self.catch(i, target) { if !dead.iter().any(|d| d.0 == id) { dead.push((id, Cause::Killed)); } }
+            }
+        }
         for (i, k) in births { self.give_birth(i, k, brain); }
         for (id, cause) in dead { self.kill(id, cause, brain); }
         self.tick += 1;
@@ -338,6 +344,22 @@ impl Sim {
         if a.brood_year != year { a.brood_year = year; a.broods = 0; }
         a.broods += 1; a.preg_n = n; a.preg_due = tick + sp.gestation_d * DAY;
         true
+    }
+
+    /// A chaser `i` within `REACH_CM` of its target: the catch succeeds with a chance that depends
+    /// on what the target is doing (asleep or unaware is easy, fleeing is hard) [U: fox success on
+    /// hares is low overall; Červený et al. 2011 give 18–73 % for mousing pounces]. Only prey up to
+    /// twice the chaser's live mass can be killed. Returns the killed id.
+    fn catch(&mut self, i: usize, target: u32) -> Option<u32> {
+        const REACH_CM: i64 = 200;
+        let j = self.index_of(target)?;
+        let (a, b) = (&self.animals[i], &self.animals[j]);
+        if ALL[a.sp as usize].diet.prey[b.sp as usize] == 0 { return None; }
+        if dist(a.x, a.y, b.x, b.y) > REACH_CM { return None; }
+        if b.live_g() > a.live_g() * 2 { return None; }
+        let p = match b.intent { Intent::Sleep => 700, Intent::Rest => 450, Intent::Forage { .. } => 300, Intent::Alert => 120, Intent::Flee { .. } => 60, _ => 200 };
+        let r = hash(self.seed, self.tick as u64, a.id as u64 ^ ((b.id as u64) << 32), 0xca7c) % 1000;
+        if (r as i64) < p { self.stats.kills[a.sp as usize] += 1; Some(target) } else { None }
     }
 
     /// Death: the body becomes a carcass where it lies.
