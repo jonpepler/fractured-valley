@@ -105,9 +105,10 @@ pub struct Params {
     pub mic_seed: i64,
     /// Dead microbes split: per mille to humus (the rest to metabolic litter).
     pub death_to_som: i64,
-    /// A litter patch whose litter (metabolic + structural) falls below this
-    /// share of its organic matter, per mille, has become humus: its cell
-    /// turns into soil.
+    /// A litter patch whose structural litter (the leaf's frame; metabolic
+    /// litter is refilled by dead microbes all along) falls below this share
+    /// of its organic matter, per mille, has become humus: its cell turns
+    /// into soil.
     pub humified_below: i64,
     /// Decay without oxygen, as a share of the aerobic rate, Q16 (~0.3:
     /// soil note §5.2, Linn & Doran 1984's saturated end).
@@ -511,7 +512,7 @@ fn step_patch(prm: &Params, tally: &mut Tally, sim: &mut Sim, at: [usize; 3], p:
         // Litter that has become humus turns into soil where it lies.
         if p.kind == Kind::Litter {
             let org = p.organic();
-            if org > 0 && p.litter() * 1_000 < org * prm.humified_below {
+            if org > 0 && p.pool[LIT_S] * 1_000 < org * prm.humified_below {
                 if book::convert(sim, at, SOIL, clock) {
                     p.kind = Kind::Soil;
                     p.pool[SOM] += p.pool[LIT_S];
