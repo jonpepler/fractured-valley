@@ -63,48 +63,50 @@ pub mod biped {
     pub const COUNT: usize = 16;
 }
 
-/// Quadruped joint order (front = head end).
+/// Quadruped joint order (front = head end). Each leg runs from its top
+/// (the hip or shoulder joint, beside the spine) through the knee (elbow on
+/// the forelegs) and the hock (wrist on the forelegs) to the foot.
 pub mod quadruped {
     pub const HIPS: usize = 0;
-    pub const SHOULDERS: usize = 1;
-    pub const NECK: usize = 2;
-    pub const HEAD: usize = 3;
-    pub const SNOUT: usize = 4;
-    pub const TAIL: usize = 5;
-    pub const FL_KNEE: usize = 6;
-    pub const FL_FOOT: usize = 7;
-    pub const FR_KNEE: usize = 8;
-    pub const FR_FOOT: usize = 9;
-    pub const BL_KNEE: usize = 10;
-    pub const BL_FOOT: usize = 11;
-    pub const BR_KNEE: usize = 12;
-    pub const BR_FOOT: usize = 13;
-    pub const COUNT: usize = 14;
+    pub const MID: usize = 1;
+    pub const SHOULDERS: usize = 2;
+    pub const NECK: usize = 3;
+    pub const HEAD: usize = 4;
+    pub const SNOUT: usize = 5;
+    pub const TAIL_ROOT: usize = 6;
+    pub const TAIL_MID: usize = 7;
+    pub const TAIL_TIP: usize = 8;
+    /// Front left leg: top, knee (elbow), hock (wrist), foot.
+    pub const FL: [usize; 4] = [9, 10, 11, 12];
+    pub const FR: [usize; 4] = [13, 14, 15, 16];
+    /// Back left leg: top (hip joint), knee (stifle), hock, foot.
+    pub const BL: [usize; 4] = [17, 18, 19, 20];
+    pub const BR: [usize; 4] = [21, 22, 23, 24];
+    pub const COUNT: usize = 25;
 }
 
-/// Bird joint order.
+/// Bird joint order. Each wing runs shoulder, wrist, tip (the primaries);
+/// each leg knee to foot.
 pub mod bird {
     pub const BODY: usize = 0;
     pub const NECK: usize = 1;
     pub const HEAD: usize = 2;
     pub const BEAK: usize = 3;
     pub const TAIL: usize = 4;
-    pub const L_WING_ROOT: usize = 5;
-    pub const L_WING_TIP: usize = 6;
-    pub const R_WING_ROOT: usize = 7;
-    pub const R_WING_TIP: usize = 8;
-    pub const L_FOOT: usize = 9;
-    pub const R_FOOT: usize = 10;
-    pub const COUNT: usize = 11;
+    pub const L_WING: [usize; 3] = [5, 6, 7];
+    pub const R_WING: [usize; 3] = [8, 9, 10];
+    pub const L_LEG: [usize; 2] = [11, 12];
+    pub const R_LEG: [usize; 2] = [13, 14];
+    pub const COUNT: usize = 15;
 }
 
-/// Fish joint order.
+/// Fish joint order: a spine chain from the snout back.
 pub mod fish {
     pub const HEAD: usize = 0;
-    pub const BODY: usize = 1;
-    pub const TAIL_ROOT: usize = 2;
-    pub const TAIL_TIP: usize = 3;
-    pub const COUNT: usize = 4;
+    pub const SPINE: [usize; 3] = [1, 2, 3];
+    pub const TAIL_ROOT: usize = 4;
+    pub const TAIL_TIP: usize = 5;
+    pub const COUNT: usize = 6;
 }
 
 /// What a bone is drawn as.
@@ -141,43 +143,46 @@ impl Plan {
             }
             Plan::Quadruped => {
                 use quadruped::*;
-                &[
-                    (HIPS, SHOULDERS, 0.16, 0.17, Fur),
+                const B: &[(usize, usize, f32, f32, Part)] = &[
+                    (HIPS, MID, 0.15, 0.16, Fur),
+                    (MID, SHOULDERS, 0.16, 0.16, Fur),
                     (SHOULDERS, NECK, 0.11, 0.08, Fur),
                     (NECK, HEAD, 0.07, 0.08, Fur),
                     (HEAD, SNOUT, 0.07, 0.04, Fur),
-                    (HIPS, TAIL, 0.04, 0.015, Fur),
-                    (SHOULDERS, FL_KNEE, 0.05, 0.035, Fur),
-                    (FL_KNEE, FL_FOOT, 0.03, 0.022, Fur),
-                    (SHOULDERS, FR_KNEE, 0.05, 0.035, Fur),
-                    (FR_KNEE, FR_FOOT, 0.03, 0.022, Fur),
-                    (HIPS, BL_KNEE, 0.06, 0.04, Fur),
-                    (BL_KNEE, BL_FOOT, 0.03, 0.022, Fur),
-                    (HIPS, BR_KNEE, 0.06, 0.04, Fur),
-                    (BR_KNEE, BR_FOOT, 0.03, 0.022, Fur),
-                ]
+                    (TAIL_ROOT, TAIL_MID, 0.035, 0.025, Fur),
+                    (TAIL_MID, TAIL_TIP, 0.025, 0.015, Fur),
+                    (FL[0], FL[1], 0.05, 0.035, Fur), (FL[1], FL[2], 0.03, 0.022, Fur), (FL[2], FL[3], 0.02, 0.018, Horn),
+                    (FR[0], FR[1], 0.05, 0.035, Fur), (FR[1], FR[2], 0.03, 0.022, Fur), (FR[2], FR[3], 0.02, 0.018, Horn),
+                    (BL[0], BL[1], 0.07, 0.045, Fur), (BL[1], BL[2], 0.035, 0.025, Fur), (BL[2], BL[3], 0.02, 0.018, Horn),
+                    (BR[0], BR[1], 0.07, 0.045, Fur), (BR[1], BR[2], 0.035, 0.025, Fur), (BR[2], BR[3], 0.02, 0.018, Horn),
+                ];
+                B
             }
             Plan::Bird => {
                 use bird::*;
-                &[
+                const B: &[(usize, usize, f32, f32, Part)] = &[
                     (BODY, BODY, 0.22, 0.22, Feather),
                     (BODY, NECK, 0.15, 0.09, Feather),
                     (NECK, HEAD, 0.09, 0.11, Feather),
                     (HEAD, BEAK, 0.05, 0.015, Horn),
                     (BODY, TAIL, 0.12, 0.05, Feather),
-                    (L_WING_ROOT, L_WING_TIP, 0.08, 0.03, Feather),
-                    (R_WING_ROOT, R_WING_TIP, 0.08, 0.03, Feather),
-                    (BODY, L_FOOT, 0.03, 0.02, Horn),
-                    (BODY, R_FOOT, 0.03, 0.02, Horn),
-                ]
+                    (L_WING[0], L_WING[1], 0.08, 0.07, Feather), (L_WING[1], L_WING[2], 0.07, 0.03, Feather),
+                    (R_WING[0], R_WING[1], 0.08, 0.07, Feather), (R_WING[1], R_WING[2], 0.07, 0.03, Feather),
+                    (BODY, L_LEG[0], 0.04, 0.025, Feather), (L_LEG[0], L_LEG[1], 0.02, 0.015, Horn),
+                    (BODY, R_LEG[0], 0.04, 0.025, Feather), (R_LEG[0], R_LEG[1], 0.02, 0.015, Horn),
+                ];
+                B
             }
             Plan::Fish => {
                 use fish::*;
-                &[
-                    (HEAD, BODY, 0.12, 0.16, Scale),
-                    (BODY, TAIL_ROOT, 0.16, 0.06, Scale),
+                const B: &[(usize, usize, f32, f32, Part)] = &[
+                    (HEAD, SPINE[0], 0.10, 0.14, Scale),
+                    (SPINE[0], SPINE[1], 0.14, 0.15, Scale),
+                    (SPINE[1], SPINE[2], 0.15, 0.11, Scale),
+                    (SPINE[2], TAIL_ROOT, 0.11, 0.05, Scale),
                     (TAIL_ROOT, TAIL_TIP, 0.03, 0.10, Scale),
-                ]
+                ];
+                B
             }
         }
     }
@@ -189,8 +194,17 @@ pub struct Figure {
     /// Stable while the body exists, for blending between ticks only.
     pub id: u64,
     pub plan: Plan,
-    /// Joint positions, world cells, in [`Plan::joints`] order.
+    /// Where the body is (world cells): the ground under its middle.
+    pub at: [f32; 3],
+    /// Joint positions, world cells, in [`Plan::joints`] order. Empty: the
+    /// renderer poses the body itself from `hint` at `at` (far animals, or
+    /// a producer with no rig yet).
     pub joints: Vec<[f32; 3]>,
+    /// What the body is doing, for drawing it without joints, and as a hint
+    /// with them (e.g. ears back when fleeing).
+    pub hint: Hint,
+    /// How far through its gait or wingbeat cycle, 0 … 255 (with `hint`).
+    pub phase: u8,
     /// The body's length scale in cells (a person: height, ~17 for 1.7 m;
     /// a quadruped: nose-to-rump length; a bird or fish: length). Bone
     /// radii are shares of it.
@@ -202,6 +216,27 @@ pub struct Figure {
     pub facing: [f32; 2],
     /// 0 alive … 255 long dead (pallor, then the body's cells take over).
     pub dead: u8,
+}
+
+/// What a body is doing, for drawing it from a tiny state.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Hint {
+    #[default]
+    Stand,
+    Walk,
+    Run,
+    /// Head down, eating or drinking.
+    Graze,
+    /// Head up, still, watching.
+    Alert,
+    /// Lying or sitting down.
+    Rest,
+    /// Running away (a quadruped's bounding gait, a bird taking off).
+    Flee,
+    /// Wings beating (birds), or swimming (fish).
+    Fly,
+    /// Wings held out (birds).
+    Glide,
 }
 
 /// Which face of a cell a [`Cover`] grows on.
@@ -249,10 +284,13 @@ impl Figure {
     /// frames between ticks. Different bodies or plans give `self`.
     pub fn lerp(&self, next: &Figure, t: f32) -> Figure {
         if self.id != next.id || self.plan != next.plan || self.joints.len() != next.joints.len() { return self.clone() }
+        // The phase isn't blended: a cycle wraps, so a caller with a sub-tick
+        // phase sets it itself.
         let joints = self.joints.iter().zip(&next.joints).map(|(a, b)| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t)).collect();
         let f = [0, 1].map(|k| self.facing[k] + (next.facing[k] - self.facing[k]) * t);
         let n = (f[0] * f[0] + f[1] * f[1]).sqrt().max(1e-6);
-        Figure { joints, facing: [f[0] / n, f[1] / n], size: self.size + (next.size - self.size) * t, ..self.clone() }
+        let at = [0, 1, 2].map(|k| self.at[k] + (next.at[k] - self.at[k]) * t);
+        Figure { at, joints, facing: [f[0] / n, f[1] / n], size: self.size + (next.size - self.size) * t, ..self.clone() }
     }
 }
 
@@ -272,8 +310,8 @@ mod tests {
 
     #[test]
     fn lerp_halfway() {
-        let a = Figure { id: 1, plan: Plan::Fish, joints: vec![[0.0; 3]; 4], size: 4.0, colours: [[0; 3]; 7], facing: [1.0, 0.0], dead: 0 };
-        let b = Figure { joints: vec![[2.0, 4.0, 6.0]; 4], facing: [0.0, 1.0], ..a.clone() };
+        let a = Figure { id: 1, plan: Plan::Fish, at: [0.0; 3], joints: vec![[0.0; 3]; 6], hint: Hint::Fly, phase: 0, size: 4.0, colours: [[0; 3]; 7], facing: [1.0, 0.0], dead: 0 };
+        let b = Figure { joints: vec![[2.0, 4.0, 6.0]; 6], facing: [0.0, 1.0], ..a.clone() };
         let m = a.lerp(&b, 0.5);
         assert_eq!(m.joints[3], [1.0, 2.0, 3.0]);
         assert!((m.facing[0] - m.facing[1]).abs() < 1e-6);
