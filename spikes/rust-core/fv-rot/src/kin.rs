@@ -58,6 +58,13 @@ pub fn decay_at(pool: i64, r: Rate, f: i64, dither: u32) -> i64 {
 /// which flow: [`dither`]). Unbiased, so a small pool or a slow rate still
 /// decays on average at exactly its rate, and it needs no stored remainder.
 pub fn round(total: i128, den: i128, dither: u32) -> i128 {
+    // The usual case (µg amounts, a denominator under 2³¹) in 64-bit
+    // hardware divides: the same result, several times faster.
+    if (0..1 << 62).contains(&total) && (1..1 << 31).contains(&den) {
+        let (t, d) = (total as u64, den as u64);
+        let frac = ((t % d) << 32) / d;
+        return (t / d + (frac > dither as u64) as u64) as i128;
+    }
     let q = total / den;
     let frac = (((total % den) << 32) / den) as u64;
     q + (frac > dither as u64) as i128

@@ -55,3 +55,54 @@ fn the_slow_clock_matches_minute_steps_over_a_season_and_a_year() {
         close(cf as i64, cs as i64, &format!("{days} d: CO₂ given off"));
     }
 }
+
+#[test]
+fn step_size_doesnt_change_how_fast_litter_rots() {
+    // Fixed steps of 4 and 32 minutes and a day give the same year within
+    // 0.5 %: no split may be floored (a floored N split once cost +1.9 %
+    // at 32-minute steps, in the N-limited months).
+    let year = |minutes: i64| {
+        let mut sim = floor(celsius(15));
+        let mut rot = Rot::new();
+        rot.params.lazy_max = 1;
+        rot.adopt_all(&sim);
+        for _ in 0..365 * 24 * 60 / minutes { rot.step(&mut sim, 60_000 * minutes, Clock::Climate) }
+        assert_eq!(sim.energy_gap(), 0);
+        assert_eq!(sim.mass_gap(), 0);
+        let s = floor(celsius(15));
+        s.world.get(1, 1, 1).solid[0].0 - sim.world.get(1, 1, 1).solid[0].0
+    };
+    let day = year(1_440);
+    for m in [4, 32] {
+        let r = year(m) as f64 / day as f64;
+        eprintln!("{m}-minute steps: litter lost {:.4} of the daily steps'", r);
+        assert!((r - 1.0).abs() < 0.005, "{m}-minute steps");
+    }
+}
+
+#[test]
+fn quiet_patches_stepping_every_32_minutes_rot_as_if_every_minute() {
+    // Lazy stepping (quiet patches take turns, each catching up the time it
+    // is owed) against every patch every minute, over a year: 0.5 %.
+    let year = |lazy_max: u64| {
+        let mut sim = floor(celsius(15));
+        let mut rot = Rot::new();
+        rot.params.lazy_max = lazy_max;
+        rot.params.lazy_on_slow_clock = true;
+        rot.adopt_all(&sim);
+        for _ in 0..365 * 24 * 60 { rot.step(&mut sim, 60_000, Clock::Climate) }
+        rot.catch_up(&mut sim.world, &mut sim.books, Clock::Climate);
+        assert_eq!(sim.energy_gap(), 0);
+        assert_eq!(sim.mass_gap(), 0);
+        rot.check(&sim).unwrap();
+        let s = floor(celsius(15));
+        let lost = |z| s.world.get(1, 1, z).solid[0].0 - sim.world.get(1, 1, z).solid[0].0;
+        (lost(1), lost(0))
+    };
+    let (every, lazy) = (year(1), year(32));
+    for (what, a, b) in [("litter", every.0, lazy.0), ("soil", every.1, lazy.1)] {
+        let r = b as f64 / a as f64;
+        eprintln!("{what} lost: every minute {a}, lazily {b} (ratio {r:.4})");
+        assert!((r - 1.0).abs() < 0.005, "{what}");
+    }
+}

@@ -139,6 +139,13 @@ pub struct Params {
     /// al. 2008): 85 % makes a two-cell-high carcass one cell high by about
     /// half its mass lost.
     pub slump_below: i64,
+    /// Quiet patches (soil, litter, wood) step at most every this many
+    /// fast-clock steps (a power of two; 1 steps every patch every step).
+    pub lazy_max: u64,
+    /// Lets quiet patches step lazily on the slow clock too (off: a slow
+    /// step brings every cell up to date; on only to test that lazy
+    /// stepping is exact, free of the fast clock's O₂ and gas exchange).
+    pub lazy_on_slow_clock: bool,
     /// Share of last step's unmet N demand fungi draw up from the soil below
     /// in a step, per mille (fungal translocation; Frey et al. 2000) [approx].
     pub draw_up: i64,
@@ -174,6 +181,8 @@ impl Default for Params {
             k_leach: per_year_milli(36_500),
             k_purge: per_year_milli(6_000),
             slump_below: 850,
+            lazy_max: 32,
+            lazy_on_slow_clock: false,
             draw_up: 1_000,
             every: 1_200,
             max_share: ONE / 5,
@@ -208,9 +217,19 @@ pub struct Patch {
     pub load: i16,
     /// Wood and litter: the VTT mould index × 256 (see [`mould`]).
     pub mould: i16,
+    /// The step this patch was last stepped at, modulo 256 (quiet patches
+    /// step every few steps on the fast clock and catch up the time since;
+    /// see [`Rot::step_in`]).
+    pub last: u8,
+    /// Short of O₂ at its last step: stepped every step until it isn't, so
+    /// the O₂ it uses is never taken in one large gulp.
+    pub eager: bool,
 }
 
 /// A patch's labels in 64-bit, for a step's arithmetic.
+// A patch is 64 bytes (the budget, design note §11).
+const _: () = assert!(std::mem::size_of::<Patch>() == 64);
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Work {
     pub kind: Kind,
@@ -223,6 +242,8 @@ pub struct Work {
     pub live_target: i64,
     pub load: i32,
     pub mould: i32,
+    pub last: u8,
+    pub eager: bool,
 }
 
 fn u(v: i64) -> u32 { debug_assert!((0..=u32::MAX as i64).contains(&v), "a label out of 32-bit range: {v}"); v.clamp(0, u32::MAX as i64) as u32 }
@@ -232,7 +253,7 @@ impl Patch {
         Work {
             kind: self.kind, pool: self.pool.map(|v| v as i64), n: [self.n[0] as i64, self.n[1] as i64, self.n[2] as i64, self.n[3] as i64, 0],
             nh4: self.nh4 as i64, no3: self.no3 as i64, start: self.start as i64, n_short: self.n_short as i64, live_target: self.live_target as i64,
-            load: self.load as i32, mould: self.mould as i32,
+            load: self.load as i32, mould: self.mould as i32, last: self.last, eager: self.eager,
         }
     }
     pub fn store(w: &Work) -> Patch {
@@ -240,6 +261,7 @@ impl Patch {
         Patch {
             kind: w.kind, pool: w.pool.map(u), n: [u(w.n[0]), u(w.n[1]), u(w.n[2]), u(w.n[3])], nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
             n_short: u(w.n_short), live_target: u(w.live_target), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16, mould: w.mould.clamp(0, i16::MAX as i32) as i16,
+            last: w.last, eager: w.eager,
         }
     }
     pub fn organic(&self) -> i64 { self.pool.iter().map(|&v| v as i64).sum() }
@@ -321,6 +343,14 @@ pub struct Rot {
     /// the part of it fermented without O₂ (µg).
     pub respired: [i64; KINDS],
     pub fermented: [i64; KINDS],
+    /// Time (ms) since rot started at the end of each of the last 256
+    /// steps (indexed by step modulo 256): what a patch stepped less often
+    /// is owed when its turn comes.
+    pub ends: Vec<i64>,
+    /// The clock of the last step (see [`Rot::step_in`]).
+    pub last_clock: Option<Clock>,
+    /// The length of the last step that let time pass (ms).
+    pub last_dt: i64,
 }
 
 impl Rot {
@@ -387,7 +417,10 @@ impl Rot {
                 no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
             }
         }
-        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start: vol, load, n_short: 0, live_target: 0, mould: 0 }));
+        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start: vol, load, n_short: 0, live_target: 0, mould: 0,
+            // A new patch owes no time yet (counted from the end of the last
+            // step); one already tracked keeps what it is owed.
+            last: self.patches.get(&at).map_or(self.steps.wrapping_sub(1) as u8, |p| p.last), eager: false }));
         true
     }
 
@@ -487,18 +520,57 @@ impl Rot {
 
     /// [`Rot::step`] on a world and its books directly (what fv-core's
     /// CPU phase slot hands a phase).
-    pub fn step_in(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock) {
+    pub fn step_in(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock) { self.step_all(w, books, dt, clock, false) }
+
+    /// Brings every quiet patch up to now on `clock`: each takes the time
+    /// it is owed, with no further time passing (for a report, a save, or
+    /// before reading every cell's labels).
+    pub fn catch_up(&mut self, w: &mut World, books: &mut Books, clock: Clock) { self.step_all(w, books, 0, clock, true) }
+
+    fn step_all(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock, all: bool) {
         let prm = &self.params;
         let mut tally = Tally::default();
         let step = self.steps;
-        let rt = Rates::new(prm, dt);
+        if self.ends.len() != 256 { self.ends = vec![0; 256] }
+        let prev_end = self.ends[step.wrapping_sub(1) as u8 as usize];
+        let now = prev_end + dt;
+        self.ends[step as u8 as usize] = now;
+        self.last_clock = Some(clock);
+        if dt > 0 { self.last_dt = dt }
+        let per = self.last_dt.max(1);
+        let ends = &self.ends;
+        // Quiet patches (soil, litter, wood) step every `lazy`-th step on
+        // the fast clock, each on its own turn (spread by where it is), and
+        // take the whole time since they last stepped: as long a step as the
+        // slow clock's own accuracy allows (no pool moving more than
+        // `max_share` at 35 °C). Flesh and food, and anything short of O₂,
+        // step every step. The time each patch is owed is exact, whatever
+        // the schedule did, so the books and the rates don't depend on it.
+        // Only on the fast clock, and not on the first step after the clock
+        // changed (every patch catches up then, so owed time never crosses
+        // from one clock's booking to the other's).
+        let same_clock = self.last_clock == Some(clock);
+        let lazy = if (clock == Clock::Local || prm.lazy_on_slow_clock) && same_clock && !all { lazy_every(prm, dt) } else { 1 };
+        let mut rates: Vec<(i64, Rates)> = Vec::with_capacity(4);
+        // Patches above the soil stepped this step, with the time they
+        // took: they exchange N, fluids with the soil under them below.
+        let mut due: Vec<([usize; 3], i64)> = Vec::new();
         self.patches.retain(|&at, p| {
+            let quiet = !p.eager && !matches!(p.kind, Kind::Flesh | Kind::Food);
+            if quiet && lazy > 1 && (step.wrapping_add(dither(key(at), 0, 50) as u64) % lazy) != 0 { return true }
+            let owed = (now - ends[p.last as usize]).max(0);
+            let rt = match rates.iter().find(|(d, _)| *d == owed) {
+                Some((_, r)) => *r,
+                None => { let r = Rates::new(prm, owed); rates.push((owed, r)); r }
+            };
             let mut q = p.work();
-            let keep = step_patch(prm, &rt, &mut tally, w, books, at, &mut q, dt, clock, step);
+            let keep = step_patch(prm, &rt, &mut tally, w, books, at, &mut q, owed, per, clock, step);
+            q.last = step as u8;
             *p = Patch::store(&q);
+            if keep && q.kind != Kind::Soil { due.push((at, owed)) }
             keep
         });
-        self.exchange(w, books, dt, clock, &mut tally);
+        self.exchange(w, books, &due, clock, &mut tally);
         self.slump(w, books, clock);
         self.refused += tally.refused;
         self.humified += tally.humified;
@@ -559,12 +631,11 @@ impl Rot {
         }
     }
 
-    fn exchange(&mut self, w: &mut World, books: &mut Books, dt: i64, clock: Clock, tally: &mut Tally) {
+    fn exchange(&mut self, w: &mut World, books: &mut Books, due: &[([usize; 3], i64)], clock: Clock, tally: &mut Tally) {
         let prm = &self.params;
-        let leach = Rate::of(prm.k_leach, dt);
-        let purge_rate = Rate::of(prm.k_purge, dt);
-        let keys: Vec<[usize; 3]> = self.patches.iter().filter(|(_, p)| p.kind != Kind::Soil).map(|(k, _)| *k).collect();
-        for at in keys {
+        for &(at, dt) in due {
+            let leach = Rate::of(prm.k_leach, dt);
+            let purge_rate = Rate::of(prm.k_purge, dt);
             if at[2] == 0 { continue }
             let below = [at[0], at[1], at[2] - 1];
             let Some(soil) = self.patches.get(&below) else { continue };
@@ -620,6 +691,7 @@ fn move_n(p: &mut Work, d: i64) {
 struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [i64; KINDS] }
 
 /// Every rate over one step, worked out once (see [`kin::Rate`]).
+#[derive(Copy, Clone)]
 struct Rates { lit_m: Rate, lit_s: Rate, wood: Rate, som: Rate, death: Rate, death_bloom: Rate, flesh: Rate, food: Rate, nitrify: Rate, leach: Rate }
 
 impl Rates {
@@ -629,9 +701,23 @@ impl Rates {
     }
 }
 
-/// Steps one patch. Returns whether it is still worth tracking.
+/// How many fast-clock steps a quiet patch may let pass between its own
+/// steps: a power of two up to `lazy_max` (at most 128, so the 256-step
+/// ring of step end times always reaches back far enough), with the owed time no longer than the
+/// slow clock's own sub-step for the quiet kinds (no pool moving more than
+/// `max_share` at 35 °C).
+fn lazy_every(p: &Params, dt: i64) -> u64 {
+    let fastest = [p.k_lit_m, p.k_lit_s, p.k_wood, p.k_som, p.k_nitrify, p.k_leach, p.k_death].iter().map(|k| k.0).max().unwrap_or(1).max(1);
+    let cap = (p.max_share as i128 * YEAR_MS / (fastest as i128 * 2)).max(1) as i64;
+    let mut m = 1u64;
+    while m < p.lazy_max.min(128) && (m as i64 * 2) * dt.max(1) <= cap { m *= 2 }
+    m
+}
+
+/// Steps one patch over `dt` (the time it is owed; `per` is this step's own
+/// length). Returns whether it is still worth tracking.
 #[allow(clippy::too_many_arguments)]
-fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, clock: Clock, step: u64) -> bool {
+fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, per: i64, clock: Clock, step: u64) -> bool {
     {
         let c = *w.get(at[0], at[1], at[2]);
         if c.solid[VOLATILE].0 <= 0 && p.nh4 + p.no3 <= 0 { return false }
@@ -672,7 +758,7 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let an = if clock == Clock::Local { mul(prm.anaerobic, ONE - fo) } else { 0 };
         let env = mul(mul(ft, fw), fo + an);
         let aer_share = if fo + an > 0 { fo * ONE / (fo + an) } else { 0 };
-        if env <= 0 { return true }
+        if env <= 0 { p.eager = false; return true }
         // Colonisation (humus in soil is always colonised).
         let lit = p.litter().max(1);
         // Biomass-saturated decay, D = k·S·B/(B + K_B) with K_B a share of
@@ -714,9 +800,14 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let mut fluxes = Fluxes::new(&d, death, &prm, avail, n_of, coin);
         // O₂ limitation on the fast clock: never respire more than the cell's O₂ feeds.
         let aerobic = |r: i64| mul(r, aer_share);
+        p.eager = false;
         if clock == Clock::Local {
-            let can = book::respirable(c.gas[Gas::Oxygen as usize].0);
+            // The O₂ here now, as if topped up each step over the time owed
+            // (it seeps in from the air between steps): a quiet patch's
+            // catch-up isn't starved for lack of what would have reached it.
+            let can = (book::respirable(c.gas[Gas::Oxygen as usize].0) as i128 * dt as i128 / per.max(1) as i128) as i64;
             if aerobic(fluxes.respired) > can {
+                p.eager = true;
                 let r = aerobic(fluxes.respired).max(1);
                 for k in [LIT_M, LIT_S, SOM] { d[k] = (d[k] as i128 * can as i128 / r as i128) as i64 }
                 fluxes = Fluxes::new(&d, death, &prm, avail, n_of, coin);
@@ -739,7 +830,11 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
         let to_som = kin::round((death * share) as i128, 1_000, dither(dk, step, 33)) as i64;
         // The N follows the mass split actually made (N ≤ mass on both sides,
         // since the dead microbes' N is no more than their mass).
-        let n_to_lit = if death > 0 { (fluxes.n_death as i128 * (death - to_som) as i128 / death as i128) as i64 } else { 0 };
+        // Coin-rounded like every other split: a floor here sent each step's
+        // leftover µg of N to the slow humus, starving the litter's microbes
+        // of recycled N at step sizes of minutes to hours (+1.9 % mass lost
+        // a year at 32-minute steps).
+        let n_to_lit = if death > 0 { kin::round(fluxes.n_death as i128 * (death - to_som) as i128, death as i128, dither(dk, step, 34)) as i64 } else { 0 };
         let n_to_som = fluxes.n_death - n_to_lit;
         p.pool[SOM] += to_som;
         p.n[SOM] += n_to_som;
@@ -785,7 +880,10 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
 impl Rot {
     /// Checks every patch's labels against its cell: the pools partition
     /// the cell's organic matter exactly, mineral N fits in its mineral part,
-    /// and nothing is negative. Returns the first mismatch.
+    /// and nothing is negative. Returns the first mismatch. On the fast
+    /// clock a quiet patch catches up with edits made to its cell by others
+    /// only at its own next turn (up to `lazy_max` steps on), so check after
+    /// a slow-clock step, or when nothing else has edited the cells.
     pub fn check(&self, sim: &Sim) -> Result<(), String> {
         for (at, p) in &self.patches {
             let p = p.work();

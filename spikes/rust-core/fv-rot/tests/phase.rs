@@ -94,3 +94,28 @@ fn the_slot_is_off_until_rot_is_installed() {
     for _ in 0..300 { sim.step() }
     assert_eq!(sim.world.get(3, 3, 3).solid[fv_core::cell::VOLATILE], e0[fv_core::cell::VOLATILE], "nothing rots without rot");
 }
+
+#[test]
+fn quiet_patches_stepping_less_often_rot_the_same() {
+    // Rot inside the engine's tick, every patch every step against quiet
+    // patches only every few steps: books exact, and the same decay within
+    // the coins' noise (a few mg over a few minutes: ~5 % is two sigma; the
+    // year-long test in equivalence.rs holds it to 0.5 %).
+    let run = |lazy_max: u64| {
+        let (mut sim, mut rot) = fresh(celsius(22));
+        rot.params.lazy_max = lazy_max;
+        let rot: Shared = Arc::new(Mutex::new(rot));
+        Rot::install(&mut sim, rot.clone());
+        for _ in 0..4_050 { sim.step() }
+        let mut r = rot.lock().unwrap();
+        // Quiet patches still owe up to 31 steps: bring them up to now.
+        r.catch_up(&mut sim.world, &mut sim.books, fv_rot::book::Clock::Local);
+        exact(&sim, &r, &format!("lazy_max {lazy_max}"));
+        let quiet: i64 = [Kind::Litter, Kind::Soil, Kind::Wood].iter().map(|&k| r.respired[k as usize]).sum();
+        quiet
+    };
+    let (every, lazy) = (run(1), run(32));
+    eprintln!("quiet patches respired: every step {every} µg, lazily {lazy} µg");
+    assert!(every > 0);
+    assert!((lazy - every).abs() * 100 <= every * 6, "within the coins' noise");
+}

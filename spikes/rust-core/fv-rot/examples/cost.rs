@@ -16,7 +16,7 @@ fn main() {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     let cells = rot.adopt_all(&sim);
-    let steps = 20;
+    let steps = 64;
     let t0 = Instant::now();
     for _ in 0..steps { rot.step(&mut sim, 60_000, Clock::Local) }
     let fast = t0.elapsed().as_nanos() as f64 / (steps * cells) as f64;
