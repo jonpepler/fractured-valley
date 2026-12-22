@@ -249,14 +249,17 @@ const FAR: f32 = 1.0e8;
 
 /// The light around a figure (W/m² per band): the mean light of the
 /// surfaces at the top of the columns within a couple of cells of where it
-/// stands, if it stands near any; else the scene's mean (a bird high up).
-/// Each surface's light is taken smoothed (`surface`, by cell index, as the
-/// cells are drawn), else the cell's own.
+/// stands (floats, for a swimmer), if it stands near any; else the
+/// scene's mean (a bird high up). Each surface's light is taken smoothed
+/// (`surface`, by cell index, as the cells are drawn), else the cell's own.
 fn light_near(view: &View, surface: &[(usize, [f32; 3])], f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [f32; 3] {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
-    // The lowest joint: the feet, or the body of a fish or a bird.
+    // The lowest joint: the feet, or the body of a bird. A swimmer's legs
+    // hang down in the water: from where it floats instead (a fish's
+    // middle, a swimmer's at the surface).
     let low = joints.iter().fold([f.at[0], f.at[1], f32::MAX], |m, p| if p[2] < m[2] { *p } else { m });
-    let low = if low[2] == f32::MAX { f.at } else { low };
+    let swims = f.hint == fv_draw::Hint::Swim || f.plan == Plan::Fish;
+    let low = if low[2] == f32::MAX || swims { f.at } else { low };
     let c = [low[0].floor() as i32 - view.at[0], low[1].floor() as i32 - view.at[1], low[2].floor() as i32 - view.at[2]];
     let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
     for dy in -2..=2 { for dx in -2..=2 {
