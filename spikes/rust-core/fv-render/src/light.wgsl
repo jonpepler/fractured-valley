@@ -39,7 +39,8 @@ struct Look {
     // below which it sets in.
     night: vec4<f32>,
     // x = how much it is night (0 … 1, from the sky), y = the
-    // dark-adapted lift (0 … 2, none when the exposure is a night's).
+    // dark-adapted lift (0 … 2, none when the exposure is a night's),
+    // z = how much colour night vision takes out of a surface.
     nightp: vec4<f32>,
 };
 
@@ -122,13 +123,19 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     let dev = max((l3.r - l3.b) / sum - mix(T_SKY, T_SUN, k), -0.1);
     var c = mix(lk.amb.rgb, lk.key.rgb, k) * warmth(lk.key.w * k * dev);
     c = c / dot(c, LUMA);
-    // Night: dim light loses its colour (`hazed` takes it out of the
-    // surface too, as rod vision does, leaving the eye's blue), and is
-    // lifted (the firelit middle keeps its exposure).
+    // Night: dim light turns cool, and `hazed` takes part of the colour
+    // out of the surface too, as rod vision does (about half its hue
+    // kept, so moonlit grass stays a dark green-blue, not frost). An eye
+    // adapted to a fire lifts the dim surroundings (the firelit middle
+    // keeps its exposure); one adapted to the moon sees them a little
+    // dimmer than daylight's grade would.
     let m = lk.nightp.x * clamp((lk.night.w - log2(sum) * 0.30103) / 1.3, 0.0, 1.0);
     night_seen = m;
-    c = mix(c, vec3<f32>(1.0), m);
-    return snapped * c * (1.0 + lk.nightp.y * m);
+    let lift = lk.nightp.y;
+    let fire = 0.5 * lift;
+    c = mix(c, mix(lk.night.rgb, vec3<f32>(1.0), fire), m * mix(0.3, 1.0, fire));
+    c = c / dot(c, LUMA);
+    return snapped * c * (1.0 + lift * m - 0.35 * m * (1.0 - 0.5 * lift));
 }
 
 // The last touches to a lit surface at depth key `key` and height `z`
@@ -137,11 +144,20 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
 // mist lying on low ground.
 fn hazed(col_in: vec3<f32>, key: f32, z: f32) -> vec3<f32> {
     let lk = g.look;
-    let col = mix(col_in, dot(col_in, LUMA) * lk.night.rgb, 0.6 * night_seen);
+    let col = mix(col_in, dot(col_in, LUMA) * lk.night.rgb, lk.nightp.z * night_seen);
     let far = 1.0 - exp(-max(lk.hazep.x - key, 0.0) * lk.hazep.y);
     let low = lk.glow.w * exp(-max(z - lk.hazep.z, 0.0) / lk.hazep.w);
     let f = min(lk.haze.w * far + low * (1.0 - far), 0.6);
     let fq = round(f * 16.0) / 16.0;
     if fq <= 0.0 { return col; }
     return mix(col, lk.haze.rgb, fq);
+}
+
+// Light a surface mirrors (water's sky or bank), as it shows: as `shown`,
+// but the surface's night blue stays the one from the light on it.
+fn shown_mirror(light: vec3<f32>) -> vec3<f32> {
+    let m = night_seen;
+    let c = shown(light);
+    night_seen = m;
+    return c;
 }

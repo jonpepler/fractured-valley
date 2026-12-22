@@ -50,7 +50,9 @@ const KEYS: [Key; 6] = [
 
 /// The eye's night blue (Purkinje), and the light (log10 W/m², summed
 /// bands) below which it sets in.
-const NIGHT: u32 = 0x5a6aa8;
+const NIGHT: u32 = 0x4a6e9a;
+/// The blue the dim surroundings of a fire take, to an eye adapted to it.
+const NIGHT_BY_FIRE: u32 = 0x5a6aa8;
 const NIGHT_LOG10: f32 = -1.6;
 /// The exposure (log10 W/m²) above which the dark-adapted lift sets in.
 const LIFT_FROM_LOG10: f32 = -2.5;
@@ -149,8 +151,10 @@ pub(crate) fn look(sky: &Sky, centre: [i32; 3], floor_z: Option<i32>, exposure: 
         haze: v4(haze, s(a.haze_k, b.haze_k)),
         // The mist lies on the lowest ground, half a metre thick.
         hazep: [key_depth, per_key, floor_z.unwrap_or(centre[2]) as f32, 0.5 / CELL_M],
-        night: v4(unit(lin(NIGHT)), NIGHT_LOG10),
-        nightp: [nightness, lift, 0.0, 0.0],
+        // Under the moon alone the grass stays a dark green-blue (about
+        // half its hue kept); round a fire, the far dark goes bluer.
+        night: v4(unit(mix(lin(NIGHT), lin(NIGHT_BY_FIRE), 0.5 * lift)), NIGHT_LOG10),
+        nightp: [nightness, lift, 0.3 + 0.15 * lift, 0.0],
     }
 }
 

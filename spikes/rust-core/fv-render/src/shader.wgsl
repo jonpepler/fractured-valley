@@ -567,14 +567,14 @@ fn block_colour(v: VOut) -> vec4<f32> {
         col = albedo * shown(v.light.rgb) * mix(1.0, shade, 0.3) * vec3<f32>(0.76, 0.83, 0.94);
         let ripple = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, i32(g.tick / 20u)));
         let glint = select(0.7, 2.5, ripple < 1.0 / 6.0);
-        col += v.mirror.w * glint * shown(v.mirror.rgb);
+        col += v.mirror.w * glint * shown_mirror(v.mirror.rgb);
         // The far shore: the meniscus along the water's back edge catches
         // the sky at a grazing angle, a pale line that outlines the puddle
         // (view only).
         let rim_x = flag(v, WET_RIM_X) && ((p.y == 0 && p.x == 1) || (p.y == 1 && p.x == 0));
         let rim_y = flag(v, WET_RIM_Y) && ((p.y == 0 && p.x == 2) || (p.y == 1 && p.x == 3));
         if rim_x || rim_y {
-            col = col + 0.4 * shown(v.mirror.rgb) + 0.18 * shown(v.light.rgb) * vec3<f32>(0.85, 0.92, 1.0);
+            col = col + 0.4 * shown_mirror(v.mirror.rgb) + 0.18 * shown(v.light.rgb) * vec3<f32>(0.85, 0.92, 1.0);
         }
     }
     // Glowing embers: brighter in the cracks (a fixed pattern, averaging 1).
@@ -603,7 +603,7 @@ fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32>
         if !flag(v, OPEN_Z) { discard; }
         let bed = bayer(q) < v.glow.w;
         var col = select(v.albedo.rgb, v.glow.rgb * RAMP[h & 7u], bed) * lit;
-        let sky = shown(v.mirror.rgb);
+        let sky = shown_mirror(v.mirror.rgb);
         let ripple = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, i32(g.tick / 20u)));
         col += v.mirror.w * select(1.0, 3.0, ripple < 1.0 / 12.0) * sky;
         // Streaks: two pixels of a row catching the sky together, a few per
@@ -623,7 +623,7 @@ fn water_px(v: VOut, p: vec2<i32>, q: vec2<i32>, face: i32, h: u32) -> vec3<f32>
     // Each cell's bottom row half dithered toward the next step down, so
     // the darkening reads as layers.
     if p.y == 3 && bayer(q) < 0.5 { col *= 0.85; }
-    if below == 0 && p.y == 2 { col = col + 0.25 * shown(v.mirror.rgb) + 0.12 * lit; }
+    if below == 0 && p.y == 2 { col = col + 0.25 * shown_mirror(v.mirror.rgb) + 0.12 * lit; }
     return col;
 }
 
@@ -911,6 +911,15 @@ fn bloom_weight() -> f32 {
     return weight;
 }
 
+// What spreads as bloom: the scene, less the sky behind the world (its
+// dawn and dusk glow is bright enough to pass BLOOM_FROM and would bleed
+// over the world's edges); flames in front of the sky still bloom.
+fn bloom_source(q: vec2<i32>) -> vec3<f32> {
+    let c = textureLoad(native, q, 0);
+    let f = max(textureLoad(flames, q, 0).rgb, vec3<f32>(0.0));
+    return select(vec3<f32>(0.0), max(c.rgb, vec3<f32>(0.0)), c.a >= 0.5) + pow(f, vec3<f32>(g.light_curve));
+}
+
 @fragment
 fn fs_bloom_across(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(floor(pos.xy));
@@ -919,7 +928,7 @@ fn fs_bloom_across(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> 
     for (var dx = -BLOOM_RADIUS; dx <= BLOOM_RADIUS; dx += 1) {
         let q = p + vec2<i32>(dx, 0);
         if q.x < 0 || q.x >= s.x { continue; }
-        sum += bloom_w(dx) * max(scene_at(q) - vec3<f32>(BLOOM_FROM), vec3<f32>(0.0));
+        sum += bloom_w(dx) * max(bloom_source(q) - vec3<f32>(BLOOM_FROM), vec3<f32>(0.0));
     }
     // Normalised here, so the image between the passes stays small.
     return vec4<f32>(sum / bloom_weight(), 0.0);
