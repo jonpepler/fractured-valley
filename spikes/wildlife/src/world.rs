@@ -138,10 +138,13 @@ impl Valley {
         v
     }
 
+    #[inline]
     pub fn idx(&self, tx: i32, ty: i32) -> usize { (ty * self.w + tx) as usize }
+    #[inline]
     pub fn tile_of(&self, x: i32, y: i32) -> (i32, i32) {
         ((x / TILE_CM).clamp(0, self.w - 1), (y / TILE_CM).clamp(0, self.h - 1))
     }
+    #[inline]
     pub fn tile_at(&self, x: i32, y: i32) -> &Tile { let (tx, ty) = self.tile_of(x, y); &self.tiles[self.idx(tx, ty)] }
     pub fn tile_at_mut(&mut self, x: i32, y: i32) -> &mut Tile { let (tx, ty) = self.tile_of(x, y); let i = self.idx(tx, ty); &mut self.tiles[i] }
     pub fn width_cm(&self) -> i32 { self.w * TILE_CM }

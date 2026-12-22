@@ -293,6 +293,62 @@ impl Patches {
     fn of_tile(&self, tx: i32, ty: i32) -> usize { ((ty / PATCH) * self.pw + tx / PATCH) as usize }
 }
 
+/// The live amount of patch food `fk` (GRASS..INSECTS as 0..4) on a tile.
+#[inline]
+fn live_of(t: &crate::world::Tile, fk: usize) -> i64 {
+    match fk { 0 => t.veg[0], 1 => t.veg[1] + t.veg[2] + t.veg[3], 2 => t.veg[4], 3 => t.voles, _ => t.insects }
+}
+
+/// **Upper bounds for the full sense's patch scan (perf; a derived cache, never truth, never
+/// saved).** Per patch, per food, a bound on the live amount on the patch's cached best tile:
+/// exact when built (on the day's first tick, after `Valley::day`'s regrowth, the only place food
+/// grows; and when the patch cache refreshes a patch), and a bound after, since between those
+/// only bites take food. From it, per patch and per species, a bound on the diet-weighted amount
+/// (the score before the distance divide), and the valley's greatest. The scan skips a patch, or
+/// stops, when no score it could give beats the fourth best already held; what it keeps is the
+/// same as scanning everything.
+#[derive(Clone, Default)]
+struct Bounds {
+    /// The day (ticks since `EPOCH` / `DAY`) the bounds were built for; `u32::MAX` when unbuilt.
+    day: u32,
+    /// Per patch, per food: the bound on the best tile's live amount; −1 where the cache holds none.
+    ub: Vec<[i64; 5]>,
+    /// Per patch, per species: the bound on the best diet-weighted amount; −1 for nothing it eats.
+    wub: Vec<[i64; 4]>,
+    /// Per species: the greatest `wub` over the valley.
+    gmax: [i64; 4],
+}
+
+/// Diet weights of the five patch foods (GRASS..INSECTS) by species.
+fn diets5() -> &'static [[i64; 5]; 4] {
+    static D: OnceLock<[[i64; 5]; 4]> = OnceLock::new();
+    D.get_or_init(|| [0usize, 1, 2, 3].map(|s| { let d = diet_of(&ALL[s]); [0, 1, 2, 3, 4].map(|k| d[k] as i64) }))
+}
+
+impl Bounds {
+    fn set(&mut self, p: &Patches, sim: &Sim, i: usize, exact_cache: bool) {
+        let mut ub = [-1i64; 5];
+        for (fk, u) in ub.iter_mut().enumerate() {
+            let (ti, mg) = p.best[i][fk];
+            if mg > 0 { *u = if exact_cache { mg } else { live_of(&sim.valley.tiles[ti as usize], fk) }; }
+        }
+        let mut w = [-1i64; 4];
+        for (s, d) in diets5().iter().enumerate() {
+            for fk in 0..5 { if d[fk] != 0 && ub[fk] >= 0 { w[s] = w[s].max(ub[fk] * d[fk]); } }
+            self.gmax[s] = self.gmax[s].max(w[s]);
+        }
+        self.ub[i] = ub; self.wub[i] = w;
+    }
+    fn rebuild(&mut self, p: &Patches, sim: &Sim, day: u32) {
+        let n = p.best.len();
+        self.day = day;
+        self.ub.clear(); self.ub.resize(n, [-1; 5]);
+        self.wub.clear(); self.wub.resize(n, [-1; 4]);
+        self.gmax = [-1; 4];
+        for i in 0..n { self.set(p, sim, i, false); }
+    }
+}
+
 /// One animal's mind and what its layer keeps between ticks.
 pub struct Wild {
     pub id: u32,
@@ -345,6 +401,10 @@ pub struct MindBrain {
     pub obits: Vec<(u32, Cause, String)>,
     /// Switch: minds with a bounded home range (`wild_species_v` 4..8). Off by default.
     pub bounded: bool,
+    /// Bounds for pruning the full sense's patch scan (perf; never saved, rebuilt when missing).
+    bounds: Bounds,
+    /// The felt hours `sense` worked out for the animal deciding now (used again by `decide`).
+    felt_h: i64,
 }
 
 const GRID_CM: i32 = 6_400;
@@ -355,7 +415,7 @@ impl Default for MindBrain { fn default() -> Self { Self::new() } }
 
 impl MindBrain {
     pub fn new() -> MindBrain {
-        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![], bounded: false }
+        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![], bounded: false, bounds: Bounds { day: u32::MAX, ..Default::default() }, felt_h: 0 }
     }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
@@ -407,10 +467,16 @@ impl MindBrain {
         fill.extend(self.cells.iter().map(|&c| c as usize));
         for (i, a) in sim.animals.iter().enumerate() { let c = cell(a); self.items[fill[c]] = i as u32; fill[c] += 1; }
         self.near_buf = fill;
+        let mut fresh: (usize, usize) = (0, 0);
         match &mut self.patches {
             None => self.patches = Some(Patches::new(sim)),
-            Some(p) => { let n = p.best.len(); let k = n / (DAY as usize / 4) + 1; p.tick(sim, k); }
+            Some(p) => { let n = p.best.len(); let k = n / (DAY as usize / 4) + 1; fresh = (p.next, k.min(n)); p.tick(sim, k); }
         }
+        let p = self.patches.as_ref().unwrap();
+        let day = (sim.tick - crate::sim::EPOCH) / DAY;
+        let b = &mut self.bounds;
+        if b.day != day || b.ub.len() != p.best.len() { b.rebuild(p, sim, day); }
+        else { let n = p.best.len(); for j in 0..fresh.1 { b.set(p, sim, (fresh.0 + j) % n, true); } }
     }
 
     /// Animals other than `i` within `r` cm of it (indices into `sim.animals`), in index order.
@@ -452,6 +518,7 @@ impl MindBrain {
         // Past the old cap (`harm1`): the time left before starving at rest, on the mind lab's one
         // scale (1000 at `HARM_H` hours left, 2000 at none).
         let hours = felt_hours(a);
+        self.felt_h = hours;
         if hours < HARM_H { hunger = (1000 + (HARM_H - hours.max(0)) * 1000 / HARM_H) as i32; }
         let body = Body { x: pcx, y: pcy, hunger, pain: a.wounds as i32 * 333, asleep: false, drowsy, hunger2: 0, rh: [0; 3] };
         let mut seen = std::mem::take(&mut self.seen_buf);
@@ -527,54 +594,79 @@ impl MindBrain {
         // The best few food patches in sight by what this species wants of them, plus the patch
         // underfoot; nearest cover; water.
         // (Kept as the best 4 so far, best first: the same as sorting every candidate by score
-        // down, then id up, and taking 4.)
+        // down, then id up, and taking 4, in whatever order the candidates come.)
         let mut top: [(i64, Seen); 4] = [(i64::MIN, Seen { id: u32::MAX, kind: 0, x: 0, y: 0, approaching: false, available: false }); 4];
         let mut n_top = 0usize;
-        let mut cover_best: Option<(i32, Seen)> = None;
-        // (Perf: the foods this species eats, once; a candidate's score is compared with the
-        // fourth best's before its record is built, and divided by a constant per ring.)
+        // (Perf: the foods this species eats, once; the patch underfoot first, then rings outward,
+        // so the best four are found early. A patch whose bound (`Bounds`) can't beat the fourth
+        // best is skipped unread, and the scan stops at the ring where the valley's greatest bound
+        // can't: `floor(w / dv) < t` exactly when `w < t · dv`.)
         let mut fks = [0usize; 5];
         let mut n_fk = 0;
         for fk in 0..5 { if diet[fk] != 0 { fks[n_fk] = fk; n_fk += 1; } }
         let fks = &fks[..n_fk];
         let tiles = &sim.valley.tiles;
-        for py in (pcy - r).max(0)..=(pcy + r).min(p.ph - 1) {
-            for px in (pcx - r).max(0)..=(pcx + r).min(p.pw - 1) {
-                let pi = (py * p.pw + px) as usize;
-                let dpx = (px - pcx).abs().max((py - pcy).abs());
-                let here = dpx == 0;
-                let best = &p.best[pi];
-                for &fk in fks {
-                    let (ti, mg) = best[fk];
-                    if mg <= 0 { continue; }
-                    // Live amount on the best tile (the cache may be stale by up to a day).
-                    let t = &tiles[ti as usize];
-                    let live = match fk { 0 => t.veg[0], 1 => t.veg[1] + t.veg[2] + t.veg[3], 2 => t.veg[4], 3 => t.voles, _ => t.insects };
-                    let score = if here { i64::MAX - fk as i64 } else { div_small(live * diet[fk] as i64, 1 + dpx) };
-                    let id = PATCH_BASE + (pi as u32) * 8 + fk as u32;
-                    // Best first: score down, then id up.
-                    if n_top == 4 && !(score > top[3].0 || (score == top[3].0 && id < top[3].1.id)) { continue; }
-                    let c = (score, Seen { id, kind: kind::GRASS + fk as u8, x: px, y: py, approaching: false, available: live > gud_kind(sp, fk) * fear / 1000 });
-                    let better = |a: &(i64, Seen), b: &(i64, Seen)| a.0 > b.0 || (a.0 == b.0 && a.1.id < b.1.id);
-                    let mut j = n_top.min(3);
-                    while j > 0 && better(&c, &top[j - 1]) { top[j] = top[j - 1]; j -= 1; }
-                    top[j] = c;
-                    n_top = (n_top + 1).min(4);
-                }
-                let c = p.cover[pi];
-                if c >= 600 && cover_best.as_ref().is_none_or(|(d, _)| dpx < *d) {
-                    cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * 8 + 6, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
-                }
-                if here && p.water[pi] {
-                    seen.push(Seen { id: PATCH_BASE + (pi as u32) * 8 + 7, kind: kind::WATER, x: px, y: py, approaching: false, available: false });
+        let b = &self.bounds;
+        let spi = a.sp as usize;
+        let gmax = b.gmax[spi];
+        let consider = |top: &mut [(i64, Seen); 4], n_top: &mut usize, px: i32, py: i32, dpx: i32| {
+            let pi = (py * p.pw + px) as usize;
+            let here = dpx == 0;
+            let w = b.wub[pi][spi];
+            if w < 0 { return; }
+            if !here && *n_top == 4 && w < top[3].0.saturating_mul(1 + dpx as i64) { return; }
+            let best = &p.best[pi];
+            for &fk in fks {
+                let (ti, mg) = best[fk];
+                if mg <= 0 { continue; }
+                // Live amount on the best tile (the cache may be stale by up to a day).
+                let live = live_of(&tiles[ti as usize], fk);
+                let score = if here { i64::MAX - fk as i64 } else { div_small(live * diet[fk] as i64, 1 + dpx) };
+                let id = PATCH_BASE + (pi as u32) * 8 + fk as u32;
+                // Best first: score down, then id up.
+                if *n_top == 4 && !(score > top[3].0 || (score == top[3].0 && id < top[3].1.id)) { continue; }
+                let c = (score, Seen { id, kind: kind::GRASS + fk as u8, x: px, y: py, approaching: false, available: live > gud_kind(sp, fk) * fear / 1000 });
+                let better = |a: &(i64, Seen), b: &(i64, Seen)| a.0 > b.0 || (a.0 == b.0 && a.1.id < b.1.id);
+                let mut j = (*n_top).min(3);
+                while j > 0 && better(&c, &top[j - 1]) { top[j] = top[j - 1]; j -= 1; }
+                top[j] = c;
+                *n_top = (*n_top + 1).min(4);
+            }
+        };
+        consider(&mut top, &mut n_top, pcx, pcy, 0);
+        let hi = (pcy * p.pw + pcx) as usize;
+        if p.water[hi] {
+            seen.push(Seen { id: PATCH_BASE + (hi as u32) * 8 + 7, kind: kind::WATER, x: pcx, y: pcy, approaching: false, available: false });
+        }
+        for d in 1..=r {
+            if n_top == 4 && gmax < top[3].0.saturating_mul(1 + d as i64) { break; }
+            let (x0, x1, y0, y1) = (pcx - d, pcx + d, pcy - d, pcy + d);
+            let (cx0, cx1) = (x0.max(0), x1.min(p.pw - 1));
+            if y0 >= 0 { for px in cx0..=cx1 { consider(&mut top, &mut n_top, px, y0, d); } }
+            if y1 < p.ph { for px in cx0..=cx1 { consider(&mut top, &mut n_top, px, y1, d); } }
+            let (cy0, cy1) = ((y0 + 1).max(0), (y1 - 1).min(p.ph - 1));
+            if x0 >= 0 { for py in cy0..=cy1 { consider(&mut top, &mut n_top, x0, py, d); } }
+            if x1 < p.pw { for py in cy0..=cy1 { consider(&mut top, &mut n_top, x1, py, d); } }
+        }
+        for (_, s) in &top[..n_top] { seen.push(*s); }
+        // Cover: the nearest patch with cover ≥ 600 in sight (by distance, then patch index); with
+        // none within `r`, the nearest within `LANDMARK_CM`, a wood or thicket standing out far
+        // beyond the sight that finds food or spots an animal. While `r` is within `LANDMARK_CM`
+        // both are the precomputed nearest within `LANDMARK_CM` (`far_cover`, the same order).
+        let mut cover_best: Option<(i32, Seen)> = None;
+        if r > LANDMARK_CM / (TILE_CM * PATCH) {
+            for py in (pcy - r).max(0)..=(pcy + r).min(p.ph - 1) {
+                for px in (pcx - r).max(0)..=(pcx + r).min(p.pw - 1) {
+                    let pi = (py * p.pw + px) as usize;
+                    let dpx = (px - pcx).abs().max((py - pcy).abs());
+                    if p.cover[pi] >= 600 && cover_best.as_ref().is_none_or(|(d, _)| dpx < *d) {
+                        cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * 8 + 6, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
+                    }
                 }
             }
         }
-        for (_, s) in &top[..n_top] { seen.push(*s); }
-        // A wood or thicket stands out far beyond the sight that finds food or spots an animal:
-        // with none within `r`, the nearest within `LANDMARK_CM` is seen (precomputed per patch).
         if cover_best.is_none() {
-            if let Some(ci) = p.far_cover[(pcy * p.pw + pcx) as usize] {
+            if let Some(ci) = p.far_cover[hi] {
                 let (px, py) = (ci as i32 % p.pw, ci as i32 / p.pw);
                 cover_best = Some((0, Seen { id: PATCH_BASE + ci * 8 + 6, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
             }
@@ -651,7 +743,9 @@ pub fn full_hours(sp: &species::Species) -> i64 {
 /// fasting endurance: a great tit (29 h full) feels harm below about 10 h, not below 48 h (which
 /// it never has, so it was always past the cap, always eating and never sleeping).
 pub fn felt_hours(a: &crate::body::Animal) -> i64 {
-    let horizon = (full_hours(a.species()) / 3).clamp(1, HARM_H);
+    // (Perf: the horizon is a constant of the species, worked out once.)
+    static H: OnceLock<[i64; 4]> = OnceLock::new();
+    let horizon = H.get_or_init(|| [0usize, 1, 2, 3].map(|s| (full_hours(&ALL[s]) / 3).clamp(1, HARM_H)))[a.sp as usize];
     hours_left(a) * HARM_H / horizon
 }
 
@@ -710,7 +804,7 @@ impl Brain for MindBrain {
             (false, Some(t)) => { self.minds[k].slept_from = None; night = sim.tick - t >= NIGHT_MIN_TICKS; }
             (false, None) => {}
         }
-        self.minds[k].mind.life_h = felt_hours(a).clamp(0, u16::MAX as i64) as u16;
+        self.minds[k].mind.life_h = self.felt_h.clamp(0, u16::MAX as i64) as u16;
         let woken = night || (matches!(a.intent, Intent::Sleep) && self.minds[k].slept_from.is_none());
         let due = woken || self.minds[k].mind.due(&s);
         if due { self.full_sense(sim, i, k, &mut s); }
