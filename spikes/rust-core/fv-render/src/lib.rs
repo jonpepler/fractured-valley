@@ -44,6 +44,7 @@
 
 pub mod globe;
 mod figures;
+pub use figures::FigureLook;
 pub mod layers;
 pub mod overlay;
 pub mod weather;
@@ -370,6 +371,11 @@ pub struct Renderer {
     /// scaled up to it about where they stand, so a small bird in a wide
     /// view still shows (0: true size).
     pub min_figure_px: f32,
+    /// How figures are drawn ([`Renderer::set_figure_look`]).
+    figure_look: FigureLook,
+    /// Bone radii by figure id ([`Renderer::set_figure_radii`]); empty
+    /// costs nothing.
+    figure_radii: std::collections::HashMap<u64, Vec<(f32, f32)>>,
     /// The caller's key for the view drawn (see [`Renderer::set_frame_key`]),
     /// the last frame's sprites made under it, and the key of the sprites
     /// now in the instance buffer.
@@ -551,7 +557,7 @@ impl Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
             native: None, instances: None, block_cache: None, block_groups: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
-            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, frame_key: None, frame_cache: None, uploaded: None,
+            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::Current, figure_radii: Default::default(), frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), sky_pipe,
         }
     }
@@ -590,6 +596,27 @@ impl Renderer {
 
     /// Which GPU this renderer runs on.
     pub fn device(&self) -> &wgpu::Device { &self.device }
+
+    /// Draw figures in this look from the next frame (WO30): the current
+    /// look or one of the pixel-art looks. The default is the current look.
+    pub fn set_figure_look(&mut self, look: FigureLook) { self.figure_look = look }
+
+    /// The look figures are drawn in.
+    pub fn figure_look(&self) -> FigureLook { self.figure_look }
+
+    /// Give the figure with this id its own bone radii (cells, one pair per
+    /// bone of its plan, in `Plan::bones` order) in place of the plan's
+    /// shares, until changed; `None` gives it the shares again. For bodies
+    /// drawn with real measurements (WO30). Kept from frame to frame.
+    pub fn set_figure_radii(&mut self, id: u64, radii: Option<Vec<(f32, f32)>>) {
+        // Only usable radii are kept: from the first NaN, infinite, zero or
+        // negative one on, the figure's bones fall back to their plan.
+        let r = radii.map(|mut r| { r.truncate(r.iter().position(|&(a, b)| !(a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0)).unwrap_or(r.len())); r });
+        match r { Some(r) if !r.is_empty() => { self.figure_radii.insert(id, r); } _ => { self.figure_radii.remove(&id); } }
+    }
+
+    /// Forget every figure's own radii.
+    pub fn clear_figure_radii(&mut self) { self.figure_radii.clear() }
 
     /// Living things (bodies, animals, moss and mould, the wind for
     /// foliage) to draw from the next frame on, until set again.
@@ -822,7 +849,7 @@ impl Renderer {
 
         #[cfg(not(target_arch = "wasm32"))]
         let clock = std::time::Instant::now();
-        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, &frame.surface_light, frame.mean_light, self.min_figure_px);
+        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, &frame.surface_light, frame.mean_light, self.min_figure_px, self.figure_look, &self.figure_radii);
         self.stats.figures = self.living.figures.len();
         self.stats.bones = bones.len();
         #[cfg(not(target_arch = "wasm32"))]

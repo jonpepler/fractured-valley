@@ -42,6 +42,42 @@ const SHOES: u32 = 4;
 const SIDE_EYE: u32 = 8;
 const LOWER: u32 = 16;
 const PATCH: u32 = 32;
+const LOOK_PIXEL: u32 = 64;
+const LOOK_NOLINE: u32 = 128;
+const LOOK_MIN: u32 = 256;
+const LOOK_BIG: u32 = 512;
+
+/// How figures are drawn (WO30). Proportions are the caller's (joints and
+/// [`crate::Renderer::set_figure_radii`]); this is only the drawing.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FigureLook {
+    /// Ray-cast round cones shaded in flat steps, a 1 px dark outline.
+    #[default]
+    Current,
+    /// B, a chunky sprite: art pixels of 2 × 2 screen pixels, three
+    /// hue-shifted tones a colour, a dark outline one art pixel wide.
+    Pixel,
+    /// B2: as B with no outline, set off by value and a lit edge.
+    PixelBare,
+    /// B3: B2 with two tones a colour, featureless heads (no eyes) and
+    /// limbs and heads 15 % slimmer: fewer pixels a figure.
+    PixelMin,
+    /// B3+: B3 in art pixels of 3 × 3.
+    PixelMinBig,
+}
+
+impl FigureLook {
+    fn flags(self) -> u32 {
+        match self {
+            FigureLook::Current => 0,
+            FigureLook::Pixel => LOOK_PIXEL,
+            FigureLook::PixelBare => LOOK_PIXEL | LOOK_NOLINE,
+            FigureLook::PixelMin => LOOK_PIXEL | LOOK_NOLINE | LOOK_MIN,
+            FigureLook::PixelMinBig => LOOK_PIXEL | LOOK_NOLINE | LOOK_MIN | LOOK_BIG,
+        }
+    }
+    fn minimal(self) -> bool { matches!(self, FigureLook::PixelMin | FigureLook::PixelMinBig) }
+}
 
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// A shadow multiplies what's drawn there (colour) and leaves alpha.
@@ -391,7 +427,8 @@ const PX_PER_CELL: f32 = 2.83;
 /// bird in flight). Figures smaller than `min_px` native pixels are drawn
 /// scaled up about their `at` to that size. Returns the bones and how many
 /// shadows lead them.
-pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], min_px: f32) -> (Vec<Bone>, usize) {
+pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
+    let look_flags = look.flags();
     use fv_draw::Hint;
     let mut out = Vec::new();
     let mut shadows = Vec::new();
@@ -464,11 +501,16 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
         let slim_leg = lean(0.8 / kl.powf(0.7)).max(0.85 * crouch);
         let scut = crouch > 0.0 && f.shape.tail <= 80 && !bushy;
         let fwd = [fl[0], fl[1], 0.0];
+        // 3 × 3 art pixels: nothing thinner than about one of them, or thin
+        // legs, tails, ears and shoes break into specks.
+        let floor = if look == FigureLook::PixelMinBig { 0.45 } else { 0.0 };
+        let own = if radii_by_id.is_empty() { None } else { radii_by_id.get(&f.id) };
         let push = |out: &mut Vec<Bone>, pa: [f32; 3], pb: [f32; 3], ra: f32, rb: f32, c: [f32; 3], alt: [f32; 3], flags: u32, patch: [f32; 4], dir: [f32; 3]| {
+            let (ra, rb) = (ra.max(floor), rb.max(floor));
             out.push(Bone {
                 a: [pa[0], pa[1], pa[2], ra],
                 b: [pb[0], pb[1], pb[2], rb],
-                albedo: [c[0], c[1], c[2], flags as f32],
+                albedo: [c[0], c[1], c[2], (flags | look_flags) as f32],
                 alt: [alt[0], alt[1], alt[2], id],
                 light: [light[0], light[1], light[2], 0.0],
                 facing,
@@ -498,15 +540,20 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 ra *= ka;
                 rb *= kb;
             }
-            radii.push((ra, rb));
+            // The caller's own radii for this figure (cells, as drawn).
+            if let Some(&(a, b)) = own.and_then(|r| r.get(i)) { ra = a * k; rb = b * k }
+            // The minimal looks draw limbs and head a little slimmer (also
+            // a caller's own radii: part of the look, not the proportions).
+            if look.minimal() && !trunk(f.plan, i) { ra *= 0.85; rb *= 0.85 }
+            radii.push((ra.max(floor), rb.max(floor)));
             match (f.plan, i) {
                 // A person's head: a face toward `facing`, hair over the rest.
-                (Plan::Biped, 2) => { flags |= EYES | HAIR; alt = colour(Part::Hair) }
+                (Plan::Biped, 2) => { flags |= if look.minimal() { HAIR } else { EYES | HAIR }; alt = colour(Part::Hair) }
                 // Shins end in shoes.
                 (Plan::Biped, 7 | 9) => flags |= LOWER,
                 (Plan::Biped, 8 | 10) => { flags |= SHOES | LOWER; alt = colour(Part::Horn) }
                 // A quadruped's eyes on the sides of its head.
-                (Plan::Quadruped, 4) => flags |= SIDE_EYE,
+                (Plan::Quadruped, 4) if !look.minimal() => flags |= SIDE_EYE,
                 _ => {}
             }
             // A scut shows white: the belly's pale colour, unless the
@@ -656,7 +703,7 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                     Toward::FwdDown => [fwd[0] * 0.6, fwd[1] * 0.6, -0.8],
                 };
                 // Along the bone from `a`; for a ball, everywhere.
-                push(&mut out, joints[a], joints[b], ra, rb, c, c, PATCH | if i == 4 && f.plan == Plan::Quadruped { SIDE_EYE } else { 0 } | if f.plan == Plan::Biped && i == 2 { EYES } else { 0 }, [lo, hi, thr, 1.0], dir);
+                push(&mut out, joints[a], joints[b], ra, rb, c, c, PATCH | if i == 4 && f.plan == Plan::Quadruped && !look.minimal() { SIDE_EYE } else { 0 } | if f.plan == Plan::Biped && i == 2 && !look.minimal() { EYES } else { 0 }, [lo, hi, thr, 1.0], dir);
             }
         }
     }

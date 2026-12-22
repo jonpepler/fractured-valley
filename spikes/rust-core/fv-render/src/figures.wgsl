@@ -67,6 +67,11 @@ const SHOES: u32 = 4u;    // the last stretch toward `b` is a shoe (alt colour)
 const SIDE_EYE: u32 = 8u; // an animal's eye on each side near `a`
 const LOWER: u32 = 16u;   // trousers: the cloth drawn darker than the shirt
 const PATCH: u32 = 32u;   // a mark: only the mark_span is drawn, in `albedo`
+// Figure looks (figures.rs `FigureLook`; 0 of these: the current look).
+const LOOK_PIXEL: u32 = 64u;   // art pixels of 2 × 2, three hue-shifted tones, 2 px outline
+const LOOK_NOLINE: u32 = 128u; // no outline; the edge facing the light lit instead
+const LOOK_MIN: u32 = 256u;    // two tones a colour
+const LOOK_BIG: u32 = 512u;    // art pixels of 3 × 3
 
 // World point to native pixel (continuous).
 fn project(w: vec3<f32>) -> vec2<f32> {
@@ -81,8 +86,10 @@ fn vs_bone(@builtin(vertex_index) vi: u32, bone: Bone) -> VOut {
     // ellipse 2√2·r wide and √6·r tall (half-axes), plus a pixel.
     let pa = project(bone.a.xyz);
     let pb = project(bone.b.xyz);
-    let ra = vec2<f32>(2.8285 * bone.a.w, 2.4495 * bone.a.w) + vec2<f32>(1.0);
-    let rb = vec2<f32>(2.8285 * bone.b.w, 2.4495 * bone.b.w) + vec2<f32>(1.0);
+    // (Two pixels more in the art-pixel looks, whose blocks reach past it.)
+    let margin = select(1.0, 3.0, (u32(bone.albedo.w + 0.5) & LOOK_PIXEL) != 0u);
+    let ra = vec2<f32>(2.8285 * bone.a.w, 2.4495 * bone.a.w) + vec2<f32>(margin);
+    let rb = vec2<f32>(2.8285 * bone.b.w, 2.4495 * bone.b.w) + vec2<f32>(margin);
     let lo = floor(min(pa - ra, pb - rb));
     let hi = ceil(max(pa + ra, pb + rb));
     let px = mix(lo, hi, c);
@@ -158,8 +165,16 @@ const KEY = vec3<f32>(0.205, 0.504, 0.840);
 
 @fragment
 fn fs_bone(v: VOut) -> FOut {
+    let flags = u32(v.albedo.w + 0.5);
+    // The pixel looks draw in art pixels of 2 × 2 (or 3 × 3): every pixel
+    // of a block sees what the block's centre sees. Blocks sit on the
+    // camera's origin, so they move with the world as the view pans.
+    var at = v.pos.xy;
+    let o = vec2<f32>(g.origin);
+    if (flags & LOOK_BIG) != 0u { at = floor((at - o) / 3.0) * 3.0 + o + vec2<f32>(1.5); }
+    else if (flags & LOOK_PIXEL) != 0u { at = floor((at - o) * 0.5) * 2.0 + o + vec2<f32>(1.0); }
     // This pixel's centre, relative to the camera, as a world line.
-    let s = v.pos.xy - vec2<f32>(g.origin) - vec2<f32>(2.0);
+    let s = at - vec2<f32>(g.origin) - vec2<f32>(2.0);
     let w0 = vec3<f32>((s.x * 0.5 + s.y) * 0.5, (s.y - s.x * 0.5) * 0.5, 0.0);
     // Start the ray in front of the bone (larger key) and cast it away from
     // the camera.
@@ -173,7 +188,6 @@ fn fs_bone(v: VOut) -> FOut {
     let key = dot(p, vec3<f32>(1.0));
     let depth = clamp((key - g.depth_off) / g.depth_div, 0.0, 1.0);
     if behind_surface(v.pos, depth) { discard; }
-    let flags = u32(v.albedo.w + 0.5);
 
     if (flags & PATCH) != 0u {
         let ba = v.b.xyz - v.a.xyz;
@@ -202,6 +216,21 @@ fn fs_bone(v: VOut) -> FOut {
     // Lit as a cell's face turned the same way is (top 1, sides about half).
     sky_seen = 0.5 + 0.5 * max(n.z, 0.0);
     var col = albedo * shown(v.light.rgb) * shade;
+    if (flags & LOOK_PIXEL) != 0u {
+        // Three tones a colour (two in the minimal look), hue-shifted: lit
+        // warmer, shade cooler; no gradient.
+        let l = dot(n, KEY);
+        let lit = albedo * shown(v.light.rgb);
+        let warm = vec3<f32>(1.06, 1.0, 0.9);
+        let cool = vec3<f32>(0.88, 0.95, 1.12);
+        if (flags & LOOK_MIN) != 0u {
+            col = select(lit * 0.6 * cool, lit * warm, l > 0.35);
+        } else if l > 0.6 { col = lit * 1.08 * warm; }
+        else if l > 0.2 { col = lit * 0.8; }
+        else { col = lit * 0.55 * cool; }
+        // No outline: the edge that faces the light catches it.
+        if (flags & LOOK_NOLINE) != 0u && l > 0.86 { col = lit * 1.3 * warm; }
+    }
     if (flags & EYES) != 0u {
         let toward = dot(n, f3);
         let across = abs(dot(n, left));
@@ -214,7 +243,12 @@ fn fs_bone(v: VOut) -> FOut {
     }
     var out: FOut;
     out.colour = vec4<f32>(hazed(col, key, p.z), 1.0);
-    out.mask = vec4<f32>(v.alt.w, depth, 0.0, 1.0);
+    // Outline style (b): 0 the current 1 px line, 1 an art pixel's (2 px),
+    // 2 none.
+    var style = 0.0;
+    if (flags & LOOK_PIXEL) != 0u { style = 1.0; }
+    if (flags & LOOK_NOLINE) != 0u { style = 2.0; }
+    out.mask = vec4<f32>(v.alt.w, depth, style, 1.0);
     out.depth = depth;
     return out;
 }
@@ -287,7 +321,12 @@ fn fs_outline(@builtin(position) pos: vec4<f32>) -> OOut {
         if k == 2 { d = vec2<i32>(0, 1); }
         if k == 3 { d = vec2<i32>(0, -1); }
         let m = mask_at(p + d);
-        if m.r <= 0.0 { continue; }
+        // A figure drawn in an art-pixel look takes its line an art pixel
+        // wide, outside it only: one pixel farther out too.
+        let m2 = mask_at(p + 2 * d);
+        if here.r <= 0.0 && m.r <= 0.0 && m2.r > 0.0 && m2.b > 0.5 && m2.b < 1.5 { best = max(best, m2.g); }
+        // Looks drawn without a line take none.
+        if m.r <= 0.0 || m.b > 1.5 { continue; }
         // Outside a figure, or on a farther part of one (another figure,
         // or its own body behind a limb).
         if here.r <= 0.0 || m.g > here.g + step { best = max(best, m.g); }
