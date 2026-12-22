@@ -697,7 +697,30 @@ pub fn decode_seeds(b: &[u8]) -> Option<(Vec<Seed>, usize)> {
 fn mass_as(w: &World, c: [i64; 3], kind: u8) -> i64 {
     if !w.inside(c[0], c[1], c[2]) { return 0 }
     let cell = w.get(c[0] as usize, c[1] as usize, c[2] as usize);
-    if cell.substance == kind { cell.solid_mass().0.max(0) } else { 0 }
+    if is_kind(cell.substance, kind) { cell.solid_mass().0.max(0) } else { 0 }
+}
+
+/// Whether a cell's substance is a tree tissue of `kind`: a tree's wood is
+/// WOOD or, while thin, KINDLING (see [`wood_substance`]).
+fn is_kind(substance: u8, kind: u8) -> bool { substance == kind || (kind == WOOD && substance == KINDLING) }
+
+/// The substance a cell of tree wood holding `dry` µg is: WOOD once a WOOD
+/// cell that full would be opaque (≥ 5 % solid, ~62 g in a 10 cm cell),
+/// KINDLING below that.
+///
+/// Why: a thin WOOD cell is permeable "fine fuel" to the engine, and the
+/// engine gives fine fuel a skin of Rothermel's heating share of its heat
+/// capacity, exp(−138/σ) with σ in 1/ft. WOOD's σ is 60/m (a log seen at
+/// 10 cm), so a 1 g twig in a WOOD cell gets a skin of ~0.05 % of its heat
+/// capacity (~1.5 mJ/K): sunlight on it heated it hundreds of kelvin a
+/// tick, it ignited, and pyrolysis drove its skin negative. KINDLING (σ
+/// 700/m, twigs) has WOOD's composition, specific heat and chemical energy,
+/// so relabelling between them changes no book; it gives a twig a skin of
+/// about half its heat capacity, as a real twig has.
+pub fn wood_substance(subs: &[Substance], dry: i64) -> u8 {
+    let mut c = Cell { substance: WOOD, ..Cell::default() };
+    c.solid = tissue_parts(subs, WOOD, dry.max(0)).map(Mass);
+    if c.opaque(subs) { WOOD } else { KINDLING }
 }
 
 /// The soil column under (x, y), if any.
@@ -749,7 +772,7 @@ fn lands(w: &World, at: [usize; 3], parts: [i64; 3], kind: u8) -> bool {
     let mut c = *w.get(at[0], at[1], at[2]);
     match c.substance {
         GRASS | LEAVES | SOIL => {}
-        NONE if c.solid_mass().0 == 0 => c.substance = kind,
+        NONE if c.solid_mass().0 == 0 => c.substance = if kind == WOOD { wood_substance(&w.subs, parts[0] + parts[1] + parts[2]) } else { kind },
         _ => return false,
     }
     for k in 0..3 { c.solid[k].0 += parts[k] }
@@ -864,7 +887,7 @@ pub fn plant_through(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y
             let b = w.get_mut(base[0], base[1], base[2]);
             for k in 0..3 { b.solid[k].0 += parts[k].0 }
         }
-        w.get_mut(stem[0], stem[1], stem[2]).substance = WOOD;
+        w.get_mut(stem[0], stem[1], stem[2]).substance = wood_substance(&w.subs, twig);
         if !move_tissue(w, base, stem, WOOD, twig) { w.get_mut(stem[0], stem[1], stem[2]).substance = NONE; return f }
         for &(c, m) in &leaf_cells {
             w.get_mut(c[0], c[1], c[2]).substance = LEAVES;
@@ -1666,7 +1689,7 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: b
     for (c, kind, land) in &plan.drops {
         let p = us(*c);
         let cell = *w.get(p[0], p[1], p[2]);
-        if cell.substance != *kind { continue }
+        if !is_kind(cell.substance, *kind) { continue }
         let parts = [cell.solid[0].0, cell.solid[1].0, cell.solid[2].0];
         let Some(&to) = land.iter().find(|&&q| lands(w, q, parts, *kind)) else { continue };
         {
@@ -1676,8 +1699,9 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: b
             c.water.0 = 0;
             c.substance = NONE;
         }
+        let as_sub = if *kind == WOOD { wood_substance(&w.subs, parts[0] + parts[1] + parts[2]) } else { *kind };
         let tc = w.get_mut(to[0], to[1], to[2]);
-        if tc.substance == NONE { tc.substance = *kind }
+        if tc.substance == NONE { tc.substance = as_sub }
         for k in 0..3 { tc.solid[k].0 += parts[k] }
         t.stats.litter += parts[0] + parts[1] + parts[2];
     }
@@ -1686,14 +1710,17 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: b
         let total = t.reserve;
         let p = us(c);
         let cell = *w.get(p[0], p[1], p[2]);
-        if !(cell.substance == kind || (cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0)) { continue }
+        if !(is_kind(cell.substance, kind) || (cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0)) { continue }
         let d = d.min(total * 3 / 4);
         if d <= 0 { break }
         if kind == WOOD {
-            w.get_mut(p[0], p[1], p[2]).substance = WOOD;
+            if w.get(p[0], p[1], p[2]).substance == NONE { w.get_mut(p[0], p[1], p[2]).substance = KINDLING }
             let moved = draw_reserves(w, &rc, &mut t.reserve, p, d);
             let gr = respire_reserves(w, &rc, &mut t.reserve, moved / 3, &mut f);
             t.stats.growth_resp += gr;
+            // Thin wood is kindling, thick wood is WOOD (see `wood_substance`).
+            let m = w.get(p[0], p[1], p[2]).solid_mass().0;
+            if m > 0 { let sub = wood_substance(&w.subs, m); w.get_mut(p[0], p[1], p[2]).substance = sub }
         } else {
             let parts = tissue_parts(&w.subs, LEAVES, d);
             let water = fixation_water(parts[VOLATILE] + parts[CHAR]);
@@ -1729,7 +1756,7 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: b
             let p = us(c);
             if !seen.insert(p) { want.push(0); continue }
             let cell = w.get(p[0], p[1], p[2]);
-            if cell.substance != kind { want.push(0); continue }
+            if !is_kind(cell.substance, kind) { want.push(0); continue }
             let target = (cell.solid_mass().0 * w.subs[kind as usize].typical_moisture / 1_000).min(cell.water_capacity(&w.subs).0);
             let have = cell.water.0;
             if have > target {

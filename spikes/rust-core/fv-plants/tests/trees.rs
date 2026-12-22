@@ -164,7 +164,7 @@ fn hazels_seed_and_seedlings_come_up() {
     let (back, used) = tree::decode_seeds(&b).unwrap();
     assert_eq!((back, used), (flora.seeds.clone(), b.len()));
     let dead = flora.dead_wood_cells(&sim);
-    assert!(dead.iter().all(|c| sim.world.get(c[0], c[1], c[2]).substance == WOOD));
+    assert!(dead.iter().all(|c| matches!(sim.world.get(c[0], c[1], c[2]).substance, WOOD | KINDLING)));
     if flora.trees.iter().any(|t| !t.alive && t.wood_mass(&sim.world) > 0) { assert!(!dead.is_empty()) }
     eprintln!("seeds: {} dead-wood cells offered to the rotters", dead.len());
 }
@@ -228,7 +228,7 @@ fn parents_seed_a_new_generation() {
     // Wood nobody living owns is offered to the rotters.
     let dead = flora.dead_wood_cells(&sim);
     eprintln!("regeneration: {} dead-wood cells for the rotters", dead.len());
-    assert!(dead.iter().all(|c| sim.world.get(c[0], c[1], c[2]).substance == WOOD));
+    assert!(dead.iter().all(|c| matches!(sim.world.get(c[0], c[1], c[2]).substance, WOOD | KINDLING)));
     if flora.trees.iter().any(|t| !t.alive && t.wood_mass(&sim.world) > 0) { assert!(!dead.is_empty()) }
     let mut b = Vec::new();
     tree::encode_seeds(&flora.seeds, &mut b);

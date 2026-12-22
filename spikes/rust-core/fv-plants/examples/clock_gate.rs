@@ -45,14 +45,15 @@ fn world(n: usize) -> World {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-struct Snap { shoot: i64, live: i64, roots: i64, soil_water: i64 }
+struct Snap { shoot: i64, live: i64, roots: i64, soil_excess: i64, soil_water: i64 }
 
 fn snap(sim: &Sim, cols: &[Column]) -> Snap {
     let w = &sim.world;
     let mut s = Snap::default();
     for c in cols {
         if c.has_grass(w) { let g = c.grass_at(); let cell = w.get(g[0], g[1], g[2]); s.shoot += cell.solid_mass().0; s.live += c.live }
-        for k in 0..c.soil as usize { let p = c.soil_at(k); let cell = w.get(p[0], p[1], p[2]); s.soil_water += cell.water.0; if k == 0 { s.roots += grass::root_mass(cell, &w.subs) } }
+        for k in 0..c.soil as usize { let p = c.soil_at(k); let cell = w.get(p[0], p[1], p[2]); s.soil_water += cell.water.0; if k == 0 { s.soil_excess += grass::root_mass(cell, &w.subs) } }
+        s.roots += c.roots;
     }
     s
 }
@@ -113,7 +114,7 @@ fn main() {
             }
             flora.grow_days(&mut sim, 1);
             let s = snap(&sim, &flora.columns);
-            println!("fast day {:3} shoot {} live {} roots {} soil_water {} stored_kJ {}", d + 1, s.shoot, s.live, s.roots, s.soil_water, flora.tally.stored / 1_000_000_000);
+            println!("fast day {:3} shoot {} live {} roots {} soil_excess {} soil_water {} stored_kJ {}", d + 1, s.shoot, s.live, s.roots, s.soil_excess, s.soil_water, flora.tally.stored / 1_000_000_000);
         }
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
@@ -135,6 +136,17 @@ fn main() {
             None => Sim::new(world(n), Sky::afternoon()),
         };
         let mut cols = grass::columns(&sim.world);
+        // The grass's plant state (live shoot, roots) isn't in the world's
+        // checkpoint until the Sim::ext slot lands: keep it beside it.
+        if let Some((t, _)) = &best {
+            let txt = std::fs::read_to_string(format!("{out}/cols-t{t}.txt")).expect("columns saved with the checkpoint");
+            for (c, line) in cols.iter_mut().zip(txt.lines()) {
+                let v: Vec<i64> = line.split_whitespace().map(|x| x.parse().unwrap()).collect();
+                assert_eq!((v[0], v[1]), (c.x as i64, c.y as i64));
+                c.live = v[2];
+                c.roots = v[3];
+            }
+        }
         let mut tally = LiveTally::default();
         let end = days * TICKS_PER_DAY;
         while sim.world.tick < end {
@@ -148,8 +160,10 @@ fn main() {
             }
             let s = snap(&sim, &cols);
             let hours = sim.world.tick / (TICKS_PER_DAY / 24);
-            println!("live hour {:4} shoot {} live {} roots {} soil_water {} gaps {} {}", hours, s.shoot, s.live, s.roots, s.soil_water, sim.energy_gap(), sim.mass_gap());
+            println!("live hour {:4} shoot {} live {} roots {} soil_excess {} soil_water {} gaps {} {}", hours, s.shoot, s.live, s.roots, s.soil_excess, s.soil_water, sim.energy_gap(), sim.mass_gap());
             assert!(sim.first_impossible().is_none(), "impossible store at hour {hours}");
+            let txt: String = cols.iter().map(|c| format!("{} {} {} {}\n", c.x, c.y, c.live, c.roots)).collect();
+            std::fs::write(format!("{out}/cols-t{}.txt", sim.world.tick), txt).unwrap();
             std::fs::write(format!("{out}/live-t{}.fvck", sim.world.tick), checkpoint::export(&sim)).unwrap();
             eprintln!("live: hour {hours} done; {:.0} µs/tick", t0.elapsed().as_secs_f64() * 1e6 / CHUNK as f64);
         }

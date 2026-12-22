@@ -115,7 +115,16 @@ impl Flora {
             let cap = col.par_j as i128 * days as i128 * 1_000_000;
             match clock_edit(sim, &cells, cap, |w| grass::step_column(w, &mut col, climate.day(doy), days as i64, stand_ins)) {
                 Ok(b) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128; self.columns[i] = col }
-                Err(_) => self.tally.undone += 1,
+                Err(e) => {
+                    self.tally.undone += 1;
+                    // The step was undone, but the plant state must still
+                    // follow what the cells hold (rot, fire, grazing).
+                    let c = &mut self.columns[i];
+                    let g = c.grass_at();
+                    if g[2] < sim.world.nz { c.live = c.live.min(grass::tissue_room(sim.world.get(g[0], g[1], g[2]), &sim.world.subs, fv_core::substance::GRASS)) }
+                    if c.soil > 0 { let t = c.soil_at(0); c.roots = c.roots.min(grass::tissue_room(sim.world.get(t[0], t[1], t[2]), &sim.world.subs, fv_core::substance::GRASS)) }
+                    if self.tally.undone <= 3 { eprintln!("fv-plants: grass step undone at {:?}: {e:?}", g) }
+                }
             }
         }
         self.spread(sim, days);
@@ -231,7 +240,7 @@ impl Flora {
             if !col.has_grass(w) || col.soil == 0 { continue }
             let g = col.grass_at();
             let _ = g;
-            let shoot_live = col.roots;
+            let shoot_live = col.roots.min(grass::tissue_room(w.get(col.soil_at(0)[0], col.soil_at(0)[1], col.soil_at(0)[2]), &w.subs, fv_core::substance::GRASS));
             let top = col.soil_at(0);
             *live.entry(top).or_insert(0) += shoot_live;
         }
@@ -250,7 +259,38 @@ impl Flora {
         if i == u32::MAX { return None }
         let c = &self.columns[i as usize];
         if c.grass_at() != at || !c.has_grass(&sim.world) { return None }
-        Some(c.live)
+        // Never more than the cell holds: rot, fire or grazing may have taken
+        // matter since the last growth step.
+        Some(c.live.min(grass::tissue_room(sim.world.get(at[0], at[1], at[2]), &sim.world.subs, fv_core::substance::GRASS)))
+    }
+
+    /// Every grass cell the flora tracks, with its live shoot mass (µg),
+    /// for rot to adopt (rot rots only dry mass less this).
+    pub fn grass_cells(&self, sim: &Sim) -> Vec<([usize; 3], i64)> {
+        self.columns.iter().filter(|c| c.has_grass(&sim.world)).map(|c| { let g = c.grass_at(); (g, c.live.min(grass::tissue_room(sim.world.get(g[0], g[1], g[2]), &sim.world.subs, fv_core::substance::GRASS))) }).collect()
+    }
+
+    /// Re-finds the soil columns after the world was edited (a mound
+    /// raised, a hole dug). A column whose top and soil depth are unchanged
+    /// keeps its live shoot, roots and light; any other column starts
+    /// afresh (its grass, if any, is read once from its water).
+    pub fn refresh_columns(&mut self, sim: &Sim) {
+        let fresh = grass::columns(&sim.world);
+        let nx = sim.world.nx;
+        let mut col_at = vec![u32::MAX; nx * sim.world.ny];
+        let mut out = Vec::with_capacity(fresh.len());
+        for mut c in fresh {
+            let old = self.col_at.get(c.y as usize * nx + c.x as usize).copied().unwrap_or(u32::MAX);
+            if old != u32::MAX {
+                let o = self.columns[old as usize];
+                if o.top == c.top && o.soil == c.soil { c.live = o.live; c.roots = o.roots; c.par_j = o.par_j }
+            }
+            if !c.has_grass(&sim.world) { c.live = 0 }
+            col_at[c.y as usize * nx + c.x as usize] = out.len() as u32;
+            out.push(c);
+        }
+        self.columns = out;
+        self.col_at = col_at;
     }
 
     /// [`Flora::live_soil_cells`] for one cell.
@@ -258,7 +298,7 @@ impl Flora {
         self.live_soil_cells(sim).into_iter().find(|&(c, _)| c == at).map_or(0, |(_, m)| m)
     }
 
-    /// WOOD cells nobody living owns, for the rotters (WO22) to adopt: the
+    /// WOOD (and thin KINDLING) cells nobody living owns, for the rotters (WO22) to adopt: the
     /// wood of trees that died, and shed branches lying in the ground layer.
     /// Derived from the cells and the graphs; nothing is stored.
     pub fn dead_wood_cells(&self, sim: &Sim) -> Vec<[usize; 3]> {
@@ -271,7 +311,7 @@ impl Flora {
         }
         for c in &self.columns {
             let g = c.grass_at();
-            if g[2] < w.nz && w.get(g[0], g[1], g[2]).substance == WOOD && !live.contains(&w.idx(g[0], g[1], g[2])) { out.push(g) }
+            if g[2] < w.nz && matches!(w.get(g[0], g[1], g[2]).substance, WOOD | KINDLING) && !live.contains(&w.idx(g[0], g[1], g[2])) { out.push(g) }
         }
         out.sort_unstable_by_key(|c| w.idx(c[0], c[1], c[2]));
         out.dedup();

@@ -98,6 +98,16 @@ pub fn water_for(dry: i64, live: i64) -> i64 { dry * DEAD_MOISTURE / 1_000 + liv
 /// All organic matter (volatile + char) in a cell, µg.
 pub fn organic(c: &Cell) -> i64 { c.solid[VOLATILE].0 + c.solid[CHAR].0 }
 
+/// The most tissue of `sub`'s composition a cell could hold, µg dry: its
+/// scarcer organic part scaled up by that part's share. Rot eats the
+/// volatile part first, so this is what caps live tissue after rot.
+pub fn tissue_room(c: &Cell, subs: &[Substance], sub: u8) -> i64 {
+    let comp = subs[sub as usize].composition;
+    let v = c.solid[VOLATILE].0.max(0) * 1_000 / comp[VOLATILE].max(1);
+    let ch = c.solid[CHAR].0.max(0) * 1_000 / comp[CHAR].max(1);
+    v.min(ch)
+}
+
 /// Root mass in a soil cell: its organic matter above the soil's own share
 /// (which follows its mineral part).
 pub fn root_mass(c: &Cell, subs: &[Substance]) -> i64 {
@@ -133,7 +143,7 @@ impl Column {
     }
 }
 
-pub fn is_plant(s: u8) -> bool { s == GRASS || s == LEAVES || s == WOOD }
+pub fn is_plant(s: u8) -> bool { s == GRASS || s == LEAVES || s == WOOD || s == KINDLING }
 
 /// Finds the soil columns of a world.
 pub fn columns(w: &World) -> Vec<Column> {
@@ -230,7 +240,7 @@ pub fn step_column(w: &mut World, col: &mut Column, day: calendar::Day, days: i6
         empty_to_air(w, gl);
     }
     // Roots turn over (~1/yr): dead roots become soil litter.
-    col.roots = col.roots.min(organic(w.get(top[0], top[1], top[2])));
+    col.roots = col.roots.min(tissue_room(w.get(top[0], top[1], top[2]), &subs, GRASS));
     let turn = col.roots * ROOT_TURNOVER_PER_100K * days / 100_000;
     col.roots -= turn;
     if stand_ins {
@@ -245,7 +255,7 @@ pub fn step_column(w: &mut World, col: &mut Column, day: calendar::Day, days: i6
     let g = col.grass_at();
     let full = subs[GRASS as usize].full_mass.0;
     let cell = *w.get(g[0], g[1], g[2]);
-    let mut live = col.live.min(cell.solid_mass().0).max(0);
+    let mut live = col.live.min(tissue_room(&cell, &subs, GRASS)).max(0);
 
     if mc < 5_000 {
         // Senescence in the cold: live tissue dies back (~2 % a day).
