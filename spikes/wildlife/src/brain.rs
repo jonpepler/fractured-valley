@@ -891,15 +891,18 @@ fn found_in_patch(sim: &Sim, p: &Patches, a: &crate::body::Animal, pi: usize, fk
     let v = &sim.valley;
     let (tx, ty) = v.tile_of(a.x, a.y);
     let (px, py) = (pi as i32 % p.pw, pi as i32 / p.pw);
+    // (Worms only while they are up, `live_now`: with tonight's surface share whatever the hour, a
+    // fox went on "eating" worms through the day and got nothing.)
+    let out = fk != 7 || worms_out_now(sim);
     if tx / PATCH != px || ty / PATCH != py {
         let ti = p.best[pi][fk].0 as usize;
-        return species::findable(live_of(&v.tiles[ti], fk), v.searched_at(ti, species::search_slot(a.sp, fk), sim.tick));
+        return species::findable(live_now(&v.tiles[ti], fk, out), v.searched_at(ti, species::search_slot(a.sp, fk), sim.tick));
     }
     let mut best = 0;
     for y in py * PATCH..((py + 1) * PATCH).min(v.h) {
         for x in px * PATCH..((px + 1) * PATCH).min(v.w) {
             let ti = v.idx(x, y);
-            best = best.max(species::findable(live_of(&v.tiles[ti], fk), v.searched_at(ti, species::search_slot(a.sp, fk), sim.tick)));
+            best = best.max(species::findable(live_now(&v.tiles[ti], fk, out), v.searched_at(ti, species::search_slot(a.sp, fk), sim.tick)));
         }
     }
     best

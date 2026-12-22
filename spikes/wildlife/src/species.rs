@@ -193,7 +193,16 @@ pub const HALF_MG: [[i64; 5]; 4] = [
 /// The functional response's share (per mille) of a full bite at `d` mg of patch food `fk`.
 #[inline]
 pub fn intake_pm(sp: u8, fk: usize, d: i64) -> i64 {
-    // (Fruit and worms, food kinds past the five here, are taken as found.)
+    // (Fruit and worms, food kinds past the five here, are taken as found: a bite gets what is on
+    // the tile up to a full bite, worms one at a time (`sim::WORM_MG_TICK`), so a bare tile gives
+    // nothing. As a flat 1000 whatever the amount, a fox's remembered average rose to the full
+    // worth of fruit while it stood on picked-over fruit or on worms that were not up, every vole
+    // patch fell below it, and both founding foxes starved within weeks.)
+    if fk >= 5 {
+        let full = ALL[sp as usize].bite_mg.max(1);
+        let cap = if fk == 7 { full.min(crate::sim::WORM_MG_TICK) } else { full };
+        return d.clamp(0, cap) * 1000 / full;
+    }
     let h = HALF_MG[sp as usize].get(fk).copied().unwrap_or(0);
     if h <= 0 { return 1000; }
     let d = d.max(0);
