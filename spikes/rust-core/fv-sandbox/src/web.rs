@@ -43,6 +43,9 @@ pub struct Screen {
 /// Open a screen on a canvas: WebGPU when the browser can, else WebGL2.
 #[wasm_bindgen]
 pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -> Result<Screen, JsError> {
+    // A panic here shows in the browser only as "unreachable": log its
+    // message first, so a crash says what went wrong.
+    std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&format!("screen panicked: {p}").into())));
     let (w, h) = (canvas.width().max(1), canvas.height().max(1));
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = if webgl_only { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL };

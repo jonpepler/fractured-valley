@@ -67,6 +67,10 @@ const until = async (what, f, timeout = 300_000) => {
   for (;;) {
     const { s, err } = await look()
     if (err) throw new Error(`${what}: page error: ${err}`)
+    // A crash on the page (a panic in the screen's WebAssembly shows as
+    // "unreachable") is a failure, not a slow start: say so at once rather
+    // than waiting out the timeout.
+    if (errors.length) throw new Error(`${what}: the page crashed: ${errors[0]}`)
     if (s && f(s)) return s
     if (Date.now() - t0 > timeout) throw new Error(`${what}: timed out (last stats ${JSON.stringify(s)})`)
     await page.waitForTimeout(100)
@@ -107,6 +111,16 @@ try {
     s = await until('person walking', s => s.tick >= t0 + 40, 60_000)
     check(await page.evaluate(() => window.sandbox.figures) === 1, 'person: still drawn after 40 ticks of walking')
     await page.click('button[data-tool="place"]')
+  }
+
+  // Skip a season (when this build has rot or growth): the soil and litter
+  // move on 91 days in one go; the gaps below still have to be 0.
+  if (await page.locator('#skipSeason').isVisible()) {
+    const skipped = s.edits
+    const t0 = Date.now()
+    await page.click('#skipSeason')
+    s = await until('season skipped', s => s.edits > skipped, 60_000)
+    check(s.edits > skipped, `skip a season (${Date.now() - t0} ms)`)
   }
 
   // Ignite: hold a flame to it for 2 s.
