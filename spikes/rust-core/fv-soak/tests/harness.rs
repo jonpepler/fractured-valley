@@ -39,3 +39,14 @@ fn every_known_failure_names_a_repro_test() {
         assert!(!k.contains.is_empty() && k.contains.iter().all(|c| !c.is_empty()), "{}: empty match", k.test);
     }
 }
+
+#[test]
+fn known_failure_patterns_need_all_pieces_and_honour_not() {
+    let k = Known { test: "t".into(), kind: "temp_range".into(), contains: vec!["surface ".into(), "!surface -".into(), "lit: true".into()], owner: "o".into(), repro: "r".into() };
+    let list = vec![k];
+    let f = |kind: &str, detail: &str| Failure { action: 0, tick: 0, kind: kind.into(), detail: detail.into() };
+    assert!(known_match(&f("temp_range", "surface 3289.0 °C, lit: true"), &list).is_some());
+    assert!(known_match(&f("temp_range", "surface -50.0 °C, lit: true"), &list).is_none());
+    assert!(known_match(&f("temp_range", "surface 3289.0 °C, lit: false"), &list).is_none());
+    assert!(known_match(&f("energy_gap", "surface 3289.0 °C, lit: true"), &list).is_none());
+}

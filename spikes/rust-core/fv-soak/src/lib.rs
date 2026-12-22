@@ -627,5 +627,5 @@ pub fn known() -> Vec<Known> {
 
 /// The filed bug a failure is, if any.
 pub fn known_match<'a>(f: &Failure, list: &'a [Known]) -> Option<&'a Known> {
-    list.iter().find(|k| k.kind == f.kind && k.contains.iter().all(|c| f.detail.contains(c.as_str())))
+    list.iter().find(|k| k.kind == f.kind && k.contains.iter().all(|c| match c.strip_prefix('!') { Some(no) => !f.detail.contains(no), None => f.detail.contains(c.as_str()) }))
 }

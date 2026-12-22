@@ -50,3 +50,17 @@ fn valley_standing_person_energy_gap_after_edits() {
 fn grow_on_burning_grass_overheats() {
     play("scene ground 8 8 8 1\ngrow 1\nheat lo3 lo3 0 400 200\ngrow 7\nstep 1\n");
 }
+
+/// WO25 (bug 4's family): a day's growth skipped after grass burns out
+/// leaves its char-only cell's surface at −131 °C. Guard soak at c3696e6.
+#[test]
+fn grow_on_burnt_grass_cold_surface() {
+    play("scene ground 8 24 8 51077\nheat hi2 hi10 0 500 50\nstep 199\ngrow 1\nstep 3\n");
+}
+
+/// Ruling pending (lead): the ignite tool's fixed joules a tick heat a
+/// seedling's 0.16 g leaf cell to 3 289 °C, past any flame. Guard soak.
+#[test]
+fn ignite_tool_overheats_a_leaf() {
+    play("scene ground 8 8 8 1\nplant lo1 lo8 birch\nheat hi15 lo16 0 400 15\n");
+}

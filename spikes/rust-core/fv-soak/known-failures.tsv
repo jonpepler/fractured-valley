@@ -3,6 +3,8 @@
 # commit that fixes its bug; never add one to get green without a filed,
 # owned bug and a repro test (the check itself is never loosened).
 # A soak failure matches when its kind is equal and its detail contains every
-# '|'-separated piece.
+# '|'-separated piece (a piece starting with '!' must NOT be in it).
 # test	kind	detail contains	owner	repro (store research/soak-2026-12-22/)
 grow_on_burning_grass_overheats	temp_range	solid |(grass)|lit: true	WO25 plants	repros/2026-12-22-grow-on-burning-grass-3500C
+grow_on_burnt_grass_cold_surface	temp_range	surface -|(grass)|solid: [Mass(0),	WO25 plants	repros/2026-12-22-grow-on-burnt-grass-cold-surface
+ignite_tool_overheats_a_leaf	temp_range	surface |!surface -|lit: true|front: 65535	ruling (lead), then engine or WO19	repros/2026-12-22-ignite-tool-overheats-tiny-cells
