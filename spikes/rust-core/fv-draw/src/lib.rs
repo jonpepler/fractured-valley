@@ -395,3 +395,47 @@ mod tests {
         assert!((m.facing[0] - m.facing[1]).abs() < 1e-6);
     }
 }
+
+/// One-byte codes for the enums, for wires and files (the WO19 sandbox's
+/// frames). Fixed: a code, once given, keeps its meaning; new variants take
+/// new codes. `from_code` is `None` for a code this build doesn't know.
+pub trait Code: Sized + Copy + 'static {
+    const ALL: &'static [Self];
+    fn code(self) -> u8;
+    fn from_code(c: u8) -> Option<Self> { Self::ALL.iter().copied().find(|v| v.code() == c) }
+}
+
+macro_rules! codes {
+    ($t:ty { $($v:ident = $c:literal),* $(,)? }) => {
+        impl Code for $t {
+            const ALL: &'static [Self] = &[$(<$t>::$v),*];
+            fn code(self) -> u8 { match self { $(<$t>::$v => $c),* } }
+        }
+    };
+}
+
+codes!(Plan { Biped = 0, Quadruped = 1, Bird = 2, Fish = 3 });
+codes!(Hint { Stand = 0, Walk = 1, Run = 2, Graze = 3, Alert = 4, Rest = 5, Flee = 6, Fly = 7, Glide = 8, Hop = 9, Eat = 10, Sleep = 11, Swim = 12 });
+codes!(Part { Skin = 0, Cloth = 1, Hair = 2, Fur = 3, Feather = 4, Scale = 5, Horn = 6 });
+codes!(Face { Top = 0, Bottom = 1, PlusX = 2, MinusX = 3, PlusY = 4, MinusY = 5 });
+codes!(Growth { Moss = 0, Lichen = 1, Mould = 2, Algae = 3 });
+codes!(Mark { Head = 0, Face = 1, Throat = 2, Breast = 3, Belly = 4, Back = 5, Rump = 6, TailTip = 7, Legs = 8, Wings = 9 });
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
+
+    fn round<T: Code + PartialEq + std::fmt::Debug>() {
+        let mut seen = std::collections::BTreeSet::new();
+        for &v in T::ALL {
+            assert!(seen.insert(v.code()), "{v:?}: code used twice");
+            assert_eq!(T::from_code(v.code()), Some(v));
+        }
+        assert_eq!(T::from_code(255), None);
+    }
+
+    #[test]
+    fn every_code_round_trips_and_is_unique() {
+        round::<Plan>(); round::<Hint>(); round::<Part>(); round::<Face>(); round::<Growth>(); round::<Mark>();
+    }
+}
