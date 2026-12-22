@@ -113,3 +113,18 @@ fn hot_stone_traps_its_flashed_vapour() {
 fn water_below_freezing_stays_liquid() {
     play("scene ground 8 8 8 1\nput lo3 lo3 1 1x1x1 solid:3 -20\nstep 1\n");
 }
+
+/// Engine (falling pieces): a bonded 2×2×3 iron block placed in the air
+/// falls; where it lands, a cell with no pore space keeps 1.2 g of air
+/// (a whole cell's). Stone too; one cell or brick doesn't. At 795d825.
+#[test]
+fn landed_block_keeps_air_in_no_pore_space() {
+    play("scene ground 8 8 16 1\nput lo1 hi1 3 2x2x3 solid:8 40\nstep 30\n");
+}
+
+/// Engine (evaporation, the flash family): wet leaves buried at 99 °C
+/// have their gas at −102 °C 67 ticks later; at 40 °C they don't. At 795d825.
+#[test]
+fn wet_leaves_near_boiling_freeze_their_gas() {
+    play("scene ground 8 16 8 1\nput lo1 lo8 -2 3x4x1 solid:4 99\nstep 67\n");
+}
