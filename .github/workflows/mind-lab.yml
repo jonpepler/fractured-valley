@@ -1,0 +1,65 @@
+# The mind lab (spikes/mind-lab): its release test suites, which hold the pinned hashes of every
+# arm (wild, vital24, germs22, …), determinism across thread counts and resumes, and the books.
+# Linux only. Split into three parallel shards so each stays well under 15 minutes on a 4-core
+# runner: the slowest file alone, the next two together, and every other test file (found from
+# tests/ at run time, so a new file is picked up without editing this). A landing in mind-lab
+# counts once this workflow's run for its commit is green.
+name: mind-lab
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['spikes/mind-lab/**', '.github/workflows/mind-lab.yml']
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: tests (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: wild
+            tests: wild
+          - shard: determinism + vital24
+            tests: determinism vital24
+          - shard: the rest
+            tests: REST
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/mind-lab
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/mind-lab
+          shared-key: mind-lab-release
+      - name: Tests
+        run: |
+          set -euo pipefail
+          picked="${{ matrix.tests }}"
+          args=()
+          if [ "$picked" = REST ]; then
+            # Every test file not in another shard, plus the library's own unit tests.
+            others=" wild determinism vital24 "
+            for f in tests/*.rs; do
+              t=$(basename "$f" .rs)
+              case "$others" in *" $t "*) continue ;; esac
+              args+=(--test "$t")
+            done
+            args+=(--lib)
+          else
+            for t in $picked; do args+=(--test "$t"); done
+          fi
+          echo "cargo test --release --no-fail-fast ${args[*]}"
+          start=$(date +%s)
+          cargo test --release --no-fail-fast "${args[@]}"
+          echo "shard '${{ matrix.shard }}': $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
