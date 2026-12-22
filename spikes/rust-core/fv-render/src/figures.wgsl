@@ -248,7 +248,8 @@ fn fs_shadow(v: VOut) -> FOut {
     let k = select(v.albedo.x, v.albedo.y, r2 > 0.45);
     var out: FOut;
     out.colour = vec4<f32>(k, k, k, 1.0);
-    out.mask = vec4<f32>(0.0);
+    // Multiplied in like the colour: 1 leaves the figure mask as it was.
+    out.mask = vec4<f32>(1.0);
     // A little above the ground, so the grass blades it lies among darken too.
     out.depth = clamp((dot(p, vec3<f32>(1.0)) + 1.2 - g.depth_off) / g.depth_div, 0.0, 1.0);
     return out;

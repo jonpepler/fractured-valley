@@ -44,6 +44,11 @@ const LOWER: u32 = 16;
 const PATCH: u32 = 32;
 
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// A shadow multiplies what's drawn there (colour) and leaves alpha.
+const SHADOW_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add },
+    alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+};
 
 /// The figure pipelines and their per-frame buffers.
 pub(crate) struct Figures {
@@ -136,15 +141,11 @@ impl Figures {
                 entry_point: Some("fs_shadow"),
                 compilation_options: Default::default(),
                 targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: super::NATIVE_FORMAT,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add },
-                            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    Some(wgpu::ColorTargetState { format: MASK_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+                    Some(wgpu::ColorTargetState { format: super::NATIVE_FORMAT, blend: Some(SHADOW_BLEND), write_mask: wgpu::ColorWrites::ALL }),
+                    // The same blend on the mask, which `fs_shadow` multiplies
+                    // by 1 (unchanged): WebGL2 can't blend targets differently
+                    // (no INDEPENDENT_BLEND), and the page would fail to start.
+                    Some(wgpu::ColorTargetState { format: MASK_FORMAT, blend: Some(SHADOW_BLEND), write_mask: wgpu::ColorWrites::ALL }),
                 ],
             }),
             multiview_mask: None,
