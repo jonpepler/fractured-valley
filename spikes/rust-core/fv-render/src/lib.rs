@@ -34,6 +34,7 @@ pub mod globe;
 mod figures;
 pub mod layers;
 pub mod overlay;
+pub mod weather;
 
 use bytemuck::{Pod, Zeroable};
 use fv_core::view::{Block, View, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
