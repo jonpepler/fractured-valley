@@ -189,6 +189,39 @@ impl Flora {
         for (k, at, n, m) in metas { self.trees[k].apply_light(&m, &got[at..at + n], doy) }
     }
 
+    /// Live plant matter in each soil cell that holds any (µg), for the
+    /// rotters (WO22, `Rot::set_live`): live tree roots and their reserves,
+    /// live grass roots (estimated at root:shoot 1 against the live shoot,
+    /// capped by the cell's organic surplus) and seeds in the seed bank.
+    /// Everything else above the soil's base share is litter. Derived from
+    /// the cells, the graphs and the seed bank; nothing is stored.
+    pub fn live_soil_cells(&self, sim: &Sim) -> Vec<([usize; 3], i64)> {
+        let w = &sim.world;
+        let mut live: std::collections::BTreeMap<[usize; 3], i64> = Default::default();
+        for t in self.trees.iter().filter(|t| t.alive) {
+            for c in t.root_cells(w, &self.columns, &self.col_at) {
+                live.insert(c, crate::tree::excess_organic(w, c));
+            }
+        }
+        for s in &self.seeds {
+            let c = [s.cell[0] as usize, s.cell[1] as usize, s.cell[2] as usize];
+            *live.entry(c).or_insert(0) += s.mass as i64;
+        }
+        for col in &self.columns {
+            if !col.has_grass(w) || col.soil == 0 { continue }
+            let g = col.grass_at();
+            let shoot_live = grass::live_mass(w.get(g[0], g[1], g[2]));
+            let top = col.soil_at(0);
+            *live.entry(top).or_insert(0) += shoot_live;
+        }
+        live.into_iter().map(|(c, m)| (c, m.min(crate::tree::excess_organic(w, c)).max(0))).filter(|&(_, m)| m > 0).collect()
+    }
+
+    /// [`Flora::live_soil_cells`] for one cell.
+    pub fn live_soil_organic(&self, sim: &Sim, at: [usize; 3]) -> i64 {
+        self.live_soil_cells(sim).into_iter().find(|&(c, _)| c == at).map_or(0, |(_, m)| m)
+    }
+
     /// WOOD cells nobody living owns, for the rotters (WO22) to adopt: the
     /// wood of trees that died, and shed branches lying in the ground layer.
     /// Derived from the cells and the graphs; nothing is stored.

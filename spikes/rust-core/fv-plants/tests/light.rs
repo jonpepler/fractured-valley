@@ -88,3 +88,25 @@ fn the_sweep_is_deterministic_and_lights_only_matter() {
     let low = ps.iter().filter(|p| p[2] <= 19).map(|&p| a.at(p)).sum::<i64>() / ps.iter().filter(|p| p[2] <= 19).count().max(1) as i64;
     assert!(top > 3 * low, "top {top} low {low}");
 }
+
+#[test]
+fn plan_a_fast_path_gives_the_same_bits_as_the_reference() {
+    // `engine_absorbed` measures in a cheaper copy of the world (clear-air
+    // bricks dropped, the surroundings' and sky's heat off); the visible
+    // light every cell absorbs must not change at all.
+    let all = calendar::beams(172);
+    let beams: Vec<Beam> = [0, all.len() / 2, all.len() - 1].iter().map(|&k| all[k]).collect();
+    let scenes: [(&str, World, u8); 3] = [
+        ("lone crown", scenes::lone_crown(24, 40, 300), LEAVES),
+        ("grass under a crown", scenes::grass_under_crown(24, 40, 300), GRASS),
+        ("north wall", scenes::north_wall(24, 24, 8), GRASS),
+    ];
+    for (name, w, sub) in scenes {
+        let ps = cells_of(&w, sub);
+        let sim = fv_core::sim::Sim::new(w, fv_core::rad::Sky::afternoon());
+        let a = light::engine_absorbed_reference(&sim, &ps, &beams, 2);
+        let b = light::engine_absorbed(&sim, &ps, &beams, 2);
+        assert!(a.iter().any(|&v| v > 0), "{name}: lit");
+        assert_eq!(a, b, "{name}");
+    }
+}

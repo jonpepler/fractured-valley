@@ -360,7 +360,155 @@ pub const MEASURE_SUN_W_M2: i64 = 1_000;
 /// are seeded by both). Its sun beams start at column centres, so a single
 /// direction aliases per cell (±30 % in dense crowns); the day's spread of
 /// beam directions averages much of that out.
+///
+/// It measures in a cheaper copy than the world itself ([`measuring_world`]:
+/// clear-air bricks dropped, the surroundings' and sky's heat off), copied
+/// once, and runs a few beams at once; every cell's answer is the same, bit
+/// for bit, as measuring in a full copy per beam
+/// ([`engine_absorbed_reference`], `tests/light.rs`). Its cost is about
+/// (4 + `ticks_per_beam`) ticks of radiation per beam over the bricks that
+/// hold matter.
 pub fn engine_absorbed(sim: &fv_core::sim::Sim, cells: &[[usize; 3]], beams: &[Beam], ticks_per_beam: u32) -> Vec<i64> {
+    use fv_core::rad::{self, Light, Sky};
+    let bands = fv_core::tables::tables().bands[fv_core::rad::SUN_K as usize];
+    let vis = (bands[1] + bands[2] + bands[3]) as i128;
+    let per_m2_tick_uj = MEASURE_SUN_W_M2 as i128 * vis * (fv_core::world::TICK.0 as i128 * 1_000) / Fraction::ONE.0 as i128;
+    let ticks = ticks_per_beam.max(1) as u64;
+    let base = measuring_world(&sim.world, cells, sim.radiation);
+    let ix: Vec<usize> = cells.iter().map(|p| base.idx(p[0], p[1], p[2])).collect();
+    let ab: Vec<i64> = cells.iter().map(|p| absorptance_sun_permille(&base.subs[base.get(p[0], p[1], p[2]).substance as usize])).collect();
+    let start = sim.world.tick;
+    let mode = sim.radiation;
+    // One beam: what each cell absorbed of it, scaled to the beam's J.
+    let one = |b: &Beam| -> Vec<i64> {
+        let mut out = vec![0i64; cells.len()];
+        let n = crate::calendar::isqrt(b.dir[0] * b.dir[0] + b.dir[1] * b.dir[1] + b.dir[2] * b.dir[2]);
+        if n == 0 || b.j_per_m2 <= 0 { return out }
+        let travel = b.dir.map(|v| -v * ONE / n);
+        let sky = Sky { sun_w_m2: MEASURE_SUN_W_M2, sun_dir: travel, sky_w_m2: 0, ..Sky::NIGHT };
+        let mut w = base.clone();
+        let mut light = Light::new(w.cells.len());
+        light.record_bands = true;
+        let mut sum = vec![0i64; cells.len()];
+        let warm = rad::STEADY_EVERY;
+        for t in 0..warm + ticks {
+            w.tick = start + t;
+            rad::radiate_by(mode, &mut w, &sky, &mut light);
+            if t < warm { continue }
+            for (k, &i) in ix.iter().enumerate() {
+                sum[k] += match light.absorbed.get(i) {
+                    Some(a) => a[1],
+                    None => (light.incident[i][0] + light.incident[i][1] + light.incident[i][2]) * ab[k] / 1_000,
+                };
+            }
+        }
+        for k in 0..cells.len() {
+            out[k] = (sum[k] as i128 * b.j_per_m2 as i128 / (ticks as i128 * per_m2_tick_uj).max(1)) as i64;
+        }
+        out
+    };
+    // The beams are independent (each its own copy, its own steady cache).
+    beam_lanes(beams, cells.len(), one)
+}
+
+/// The sum over `beams` of `one(beam)` (each `len` long), a few beams at
+/// once: radiation has serial parts, and these keep the cores busy through
+/// them. Integer sums, so the order beams finish in doesn't matter.
+fn beam_lanes(beams: &[Beam], len: usize, one: impl Fn(&Beam) -> Vec<i64> + Sync) -> Vec<i64> {
+    let lanes = if fv_core::world::parallel() { std::thread::available_parallelism().map_or(1, |n| n.get()).min(BEAM_LANES).min(beams.len()).max(1) } else { 1 };
+    let mut out = vec![0i64; len];
+    if lanes <= 1 {
+        for b in beams { for (o, v) in out.iter_mut().zip(one(b)) { *o += v } }
+        return out;
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let parts: Vec<Vec<i64>> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..lanes).map(|_| s.spawn(|| {
+            let mut acc = vec![0i64; len];
+            loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(b) = beams.get(k) else { break };
+                for (o, v) in acc.iter_mut().zip(one(b)) { *o += v }
+            }
+            acc
+        })).collect();
+        hs.into_iter().map(|h| h.join().expect("a beam's radiation")).collect()
+    });
+    for p in parts { for (o, v) in out.iter_mut().zip(p) { *o += v } }
+    out
+}
+
+/// Beams run at once by [`engine_absorbed`] (each holds a copy of the
+/// measuring world).
+const BEAM_LANES: usize = 4;
+
+/// A cell in which light that isn't ionising meets nothing and which emits
+/// nothing (conservatively: no substance, solid, water, soot, drops, flame
+/// or nuclear store).
+fn clear_air(c: &Cell, subs: &[Substance]) -> bool {
+    c.substance == NONE && !c.has_solid() && c.water.0 == 0 && c.nuclear.0 == 0 && c.flame.0 == 0
+        && c.gas[Gas::Soot as usize].0 == 0 && c.gas[Gas::Droplets as usize].0 == 0 && !c.opaque(subs)
+}
+
+/// The world [`engine_absorbed`] measures in: a copy that gives every
+/// cell exactly the visible light the world itself would (so the same
+/// answer, bit for bit), at less cost:
+///
+/// - every brick awake (as before);
+/// - the surroundings and the sky at 0 K: their heat radiation is
+///   infrared only and its packets draw from their own random streams, so
+///   no visible deposit changes; it was most of the packets traced;
+/// - (packet method, a dense box without nuclear stores) only the bricks
+///   that hold something besides clear air, and those of the cells asked
+///   for: radiation treats a brick the world doesn't hold as clear air,
+///   crossed in one step as a clear held brick is, seeds every stream by
+///   the full box's index, and still lets the sun in at the box's top and
+///   sides there, so what it does in the held bricks is unchanged, while
+///   its per-cell work shrinks to them;
+/// - solids too cool to glow at 0 K: they emitted infrared only, on their
+///   own streams, and now emit nothing (light-path optics read mass, never
+///   heat);
+/// - no second cell buffer (radiation settles in place).
+///
+/// The cells' heat drifts in the copy as before; that changes only the
+/// infrared they emit.
+fn measuring_world(w0: &World, cells: &[[usize; 3]], mode: fv_core::rad::Radiation) -> World {
+    use fv_core::world::BRICK_CELLS;
+    let mut w = w0.clone();
+    w.wake_all();
+    if mode != fv_core::rad::Radiation::Packets { return w }
+    w.ambient = fv_core::units::Temperature(0);
+    let sparse = w.index.full && w.kept.is_empty() && w.gen.is_none() && !w.cells.iter().any(|c| c.nuclear.0 > 0);
+    if sparse {
+        let subs = &w.subs;
+        let mut keep: Vec<bool> = w.cells.chunks(BRICK_CELLS).map(|b| b.iter().any(|c| !clear_air(c, subs))).collect();
+        for p in cells { keep[w.idx(p[0], p[1], p[2]) / BRICK_CELLS] = true }
+        if keep.iter().any(|&k| !k) {
+            let keys: Vec<[i32; 3]> = (0..w.bricks()).filter(|&b| keep[b]).map(|b| w.index.keys[b]).collect();
+            w.repool(keys, |_, _| unreachable!("every brick kept is held"));
+        }
+    }
+    // Solids too cool to glow (no visible share at their temperature, with
+    // a wide margin for what the measuring light warms them by) emit only
+    // infrared, on their own random streams: at 0 K they emit nothing.
+    let glow_k = (0..fv_core::tables::MAX_K).find(|&k| fv_core::tables::tables().bands[k][1..4].iter().any(|&v| v > 0)).unwrap_or(fv_core::tables::MAX_K) as i64;
+    let cool_mk = (glow_k - 300).max(0) * 1_000;
+    let subs = w.subs.clone();
+    for c in w.cells.iter_mut() {
+        if c.surface_temperature(&subs).0 < cool_mk && c.solid_temperature(&subs).0 < cool_mk {
+            c.skin = fv_core::units::Energy(0);
+            c.solid_energy = fv_core::units::Energy(0);
+        }
+    }
+    w.next = Vec::new();
+    w
+}
+
+/// [`engine_absorbed`] as first written (a full copy of the world per
+/// beam, every source of light traced): the reference the fast path is
+/// tested against (`tests/light.rs`, `examples/engine_light_speed.rs`).
+#[doc(hidden)]
+pub fn engine_absorbed_reference(sim: &fv_core::sim::Sim, cells: &[[usize; 3]], beams: &[Beam], ticks_per_beam: u32) -> Vec<i64> {
     use fv_core::rad::{self, Light, Sky};
     let bands = fv_core::tables::tables().bands[fv_core::rad::SUN_K as usize];
     // Visible energy per tick on a m² facing the sun, µJ: W/m² × visible
