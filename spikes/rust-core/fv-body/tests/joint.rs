@@ -1,0 +1,156 @@
+//! Two people hug; one carries another across flat ground and sets them
+//! down; carrying costs more than walking alone. Books exact every tick.
+
+use fv_body::body::*;
+use fv_body::joint::{self, Role};
+use fv_body::units::*;
+use fv_body::*;
+use fv_core::cell::Cell;
+use fv_core::rad::Sky;
+use fv_core::scene::{bond_all, natural_bonds};
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::*;
+use fv_core::world::World;
+
+const KG: i64 = 1_000_000_000;
+const STORE: i64 = 50_000_000_000;
+
+fn scene() -> World {
+    let mut w = World::new(32, 12, 24, 7, celsius(15));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+    for z in 0..4 { for y in 0..12 { for x in 0..32 { w.set(x, y, z, stone) } } }
+    bond_all(&mut w, natural_bonds);
+    w
+}
+
+fn check(sim: &Sim, bodies: &Bodies, tick: u64) {
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "world books at tick {tick}");
+    assert!(sim.first_impossible().is_none(), "impossible at tick {tick}");
+    for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "body {} books at tick {tick}", b.id) }
+}
+
+fn at(x10: i64) -> [i64; 3] { [x10 * CELL / 10, 6 * CELL + 50_000, 4 * CELL] }
+
+fn weight(kg: i64) -> i64 { (kg as i128 * KG as i128 * 980_665 / 100_000_000) as i64 }
+
+#[test]
+fn two_people_hug_face_each_other_and_stand_on_their_own_feet() {
+    let mut sim = Sim::new(scene(), Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, at(75), STORE));
+    bodies.add(Body::new(2, Build::PERSON, 60 * KG, at(115), STORE));
+    bodies.add(Body::new(3, Build::PERSON, 60 * KG, at(250), STORE));
+    let mut hugged = Vec::new();
+    for tick in 0..120u64 {
+        sim.step();
+        if tick == 3 {
+            assert_eq!(bodies.act(1, Act::Hug { partner: 3 }, &mut sim), Some(Outcome::Refused), "too far");
+            assert_eq!(bodies.act(1, Act::Hug { partner: 2 }, &mut sim), None);
+            assert_eq!(bodies.act(2, Act::WalkTo { goal: [0, 0], speed: 1000 }, &mut sim), Some(Outcome::Refused), "busy hugging");
+            let (a, b) = (&bodies.list[0], &bodies.list[1]);
+            assert_eq!((a.facing, b.facing), ([1000, 0], [-1000, 0]));
+            let (Mode::Joint(ja), Mode::Joint(jb)) = (&a.mode, &b.mode) else { panic!() };
+            assert_eq!((ja.partner, jb.partner, ja.role, ja.start), (2, 1, Role::Hug, jb.start));
+            assert_eq!(ja.anchor, jb.anchor);
+            assert_eq!(ja.anchor[0], 95 * CELL / 10);
+            assert!(ja.anchor[2] > 4 * CELL + 1_100_000 && ja.anchor[2] < 4 * CELL + 1_400_000, "chest height");
+        }
+        for (id, o) in bodies.step(&mut sim) { if o == Outcome::Hugged { hugged.push((tick, id)) } }
+        if (4..60).contains(&tick) {
+            // Each on its own feet: the cells feel the two weights apart.
+            let total: i64 = bodies.loads.iter().map(|l| l.1).sum();
+            assert_eq!(total, weight(70) + weight(60) * 2);
+        }
+        check(&sim, &bodies, tick);
+    }
+    assert_eq!(hugged.len(), 2, "{hugged:?}");
+    assert_eq!(hugged[0].0, hugged[1].0, "both at once");
+    assert_eq!(hugged[0].0 + 1 - 3, joint::HUG_TICKS as u64);
+    assert!(bodies.list.iter().all(|b| b.mode == Mode::Stand));
+}
+
+/// One person (70 kg) picks up another (60 kg), walks 1.6 m, sets them
+/// down. Returns the carrier's store spent while walking, and the ticks.
+fn carry_run(carry: bool) -> (i128, u64) {
+    let mut sim = Sim::new(scene(), Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, at(55), STORE));
+    bodies.add(Body::new(2, Build::PERSON, 60 * KG, at(60), STORE));
+    let goal = [215 * CELL / 10, 6 * CELL + 50_000];
+    let (mut took, mut arrived, mut up) = (None, None, None);
+    let mut store0 = 0;
+    let mut spent = (0, 0);
+    for tick in 0..200u64 {
+        sim.step();
+        if tick == 2 {
+            if carry { assert_eq!(bodies.act(1, Act::Carry { partner: 2 }, &mut sim), None) } else { took = Some(tick) }
+        }
+        let out = bodies.step(&mut sim);
+        for (id, o) in out {
+            match o {
+                Outcome::Lifted { mass } => { assert_eq!((id, mass), (1, 60 * KG)); took = Some(tick) }
+                Outcome::Arrived => { arrived = Some(tick); spent = (store0 - bodies.list[0].store, tick - took.unwrap()) }
+                Outcome::Up => { assert_eq!(id, 2); up = Some(tick) }
+                o => panic!("{o:?}"),
+            }
+        }
+        if took == Some(tick) {
+            store0 = bodies.list[0].store;
+            assert_eq!(bodies.act(1, Act::WalkTo { goal, speed: mm_s(1_400) }, &mut sim), None);
+            if carry {
+                // The carried body is off the ground, over the shoulder; the
+                // carrier's feet bear both.
+                let (a, b) = (&bodies.list[0], &bodies.list[1]);
+                assert_eq!(b.pos[2], a.pos[2] + joint::CARRY_RISE);
+                assert!(b.feet.iter().all(|f| f.is_none()));
+                assert_eq!(bodies.act(2, Act::Stand, &mut sim), Some(Outcome::Refused), "carried");
+            }
+        }
+        if carry && took.is_some() && arrived.is_none() {
+            let total: i64 = bodies.loads.iter().map(|l| l.1).sum();
+            assert_eq!(total, weight(70) + weight(60), "tick {tick}");
+            assert!(bodies.loads.iter().all(|l| l.0[0] >= 4), "all of it under the carrier: {:?}", bodies.loads);
+            let (a, b) = (&bodies.list[0], &bodies.list[1]);
+            assert_eq!([a.pos[0], a.pos[1], a.vel[0]], [b.pos[0], b.pos[1], b.vel[0]]);
+            if tick > took.unwrap() + 2 { assert_eq!(a.vel[0], joint::CARRY_SPEED, "slowed to 1 m/s") }
+        }
+        if arrived == Some(tick) && carry { assert_eq!(bodies.act(1, Act::Stand, &mut sim), None) }
+        check(&sim, &bodies, tick);
+        if up.is_some() || (!carry && arrived.is_some()) { break }
+    }
+    assert!(arrived.is_some(), "arrived");
+    if carry {
+        let up = up.expect("set down");
+        assert_eq!(up - arrived.unwrap(), joint::LIFT_TICKS as u64);
+        let (a, b) = (&bodies.list[0], &bodies.list[1]);
+        assert_eq!((a.mode.clone(), b.mode.clone()), (Mode::Stand, Mode::Stand));
+        assert_eq!(b.pos[2], 4 * CELL, "back on the ground");
+        assert_eq!(b.pos[0] - a.pos[0], 400_000, "just in front");
+        assert!(b.feet.iter().all(|f| f.is_some()));
+        // Both back on their own feet.
+        let total: i64 = bodies.loads.iter().map(|l| l.1).sum();
+        assert_eq!(total, weight(70) + weight(60));
+    }
+    spent
+}
+
+#[test]
+fn one_carries_another_across_flat_ground_and_sets_them_down() {
+    let (q, ticks) = carry_run(true);
+    eprintln!("carrying 60 kg: {:.0} J over {ticks} ticks = {:.0} W", fv_body::units::joules(q), fv_body::units::joules(q) / (ticks as f64 * 0.05));
+}
+
+#[test]
+fn carrying_sixty_kilograms_costs_more_than_walking_alone() {
+    let (loaded, lt) = carry_run(true);
+    let (alone, at) = carry_run(false);
+    let (pl, pa) = (fv_body::units::joules(loaded) / (lt as f64 * 0.05), fv_body::units::joules(alone) / (at as f64 * 0.05));
+    let (jl, ja) = (fv_body::units::joules(loaded) / 1.6, fv_body::units::joules(alone) / 1.6);
+    eprintln!("carrying 60 kg: {pl:.0} W, {jl:.0} J/m; alone (1.4 m/s): {pa:.0} W, {ja:.0} J/m");
+    assert!(jl > 1.8 * ja, "per metre: {jl} vs {ja}");
+    // Pandolf's 70 kg + 60 kg at 1 m/s on the level: ≈ 490 W (prior-art §9);
+    // this model (Minetti × LCDA load factor + 80 W basal) ≈ 500 W.
+    assert!((430.0..570.0).contains(&pl), "{pl} W");
+}

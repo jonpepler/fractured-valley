@@ -8,3 +8,10 @@ description = "Spike (WO24): bodies that walk, climb, hug, fall and eat, booked 
 [dependencies]
 fv-core = { path = "../fv-core", default-features = false }
 fv-draw = { path = "../fv-draw" }
+
+[dev-dependencies]
+# For examples/record_body.rs: the renderer, PNG stills, and fv-core with
+# its thread pool.
+fv-core = { path = "../fv-core" }
+fv-render = { path = "../fv-render" }
+png = "0.17"

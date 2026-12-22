@@ -1,15 +1,866 @@
-//! Climbing (WO24): four contacts, holds found in cells, an exact friction
-//! check. Being built; see the design note.
+//! Climbing (WO24): four contacts on holds found in cells, an exact integer
+//! friction check, grip fatigue, slips and falls, topping out.
+//!
+//! Integer only, deterministic order. Nothing in the world is labelled
+//! climbable: a body looks at the cells in its reach and decides.
+//!
+//! ## Holds (R9 Q3)
+//!
+//! Every exposed face of a solid cell is a possible hold. Its sub-cell
+//! quality is a one-byte **descriptor** (depth class, angle class, feature)
+//! drawn from `fv_core::rng::hash(world seed, cell, face)` and the cell's
+//! material through R9's per-material weight tables; nothing is stored. A
+//! top face with open air over it is a real 10 cm ledge (depth class 7). The
+//! descriptor sets the hold's tilted normal (R9's Pythagorean triples:
+//! incut, flat, −20°, −40°), a hand's capacity (R9's untrained depth table
+//! × the angle table × H_max) and whether a foot can use it. Friction is
+//! R9's table per material for a bare hand and a bare foot, dry and wet,
+//! blended by the face's water film (from the cell's water above its
+//! typical moisture, or open water outside the face). Smooth and smear
+//! faces of rock use R9's "smooth rock" row, so wet smooth faces are bad.
+//!
+//! Only two face kinds are used: the wall's faces toward the climber and
+//! top faces (no underclings, no faces round a corner; no pinches, cracks
+//! or chimneys: pockets, pinch-ribs and cracks count as edges of their
+//! drawn depth).
+//!
+//! ## Statics
+//!
+//! Each tick the current contacts (a hand is a point; a foot is a patch of
+//! two points, heel and toe across a top face or 8 cm wide across an edge)
+//! go to `fv_core::statics::held` with the friction of each, the body's
+//! weight (µN) and its centre of mass: the exact integer friction-pyramid
+//! check. `held` takes no per-contact capacities, so hand capacity is a
+//! second, simpler check (see [`split`]): a two-level sagittal model gives
+//! the hands' outward pull `H = W·d/Δz` (moments about the feet, `d` the
+//! centre of mass out from the hands, `Δz` hands over feet) and the
+//! vertical share the feet can't take (their footholds' depth, or friction
+//! on smears), plus the vertical load a non-incut hand needs to make `H` by
+//! friction. Each hand's load `|(H, V_h)| / n_hands` must stay under its
+//! capacity. This is conservative where the LP would find a cleverer split,
+//! and it is what the loads on hold cells and the fatigue are read from.
+//!
+//! ## Moving
+//!
+//! A stance is up to four holds (LH, RH, LF, RF). Greedy, one limb at a
+//! time: for each limb in turn (empty limbs first, then the lowest relative
+//! to where it belongs) the best K holds in its reach box, scored by height
+//! gained, quality and staying on its side, are tried; a move is taken if
+//! the three-contact stance without the limb holds with the centre of mass
+//! shifted over it, at both the start and the end height, the four-contact
+//! stance after it holds its hand loads, and every limb still reaches.
+//! A move takes [`MOVE_TICKS`]: [`SHIFT_TICKS`] of weight shift with all
+//! contacts on, then the limb is off while the body rises to its new
+//! height (both ends checked, so every height between holds too: the
+//! feasible centres of mass of a stance form a convex set).
+//!
+//! ## Books
+//!
+//! Height changes go through `Body::lift` (the store pays the potential
+//! energy exactly). Metabolic cost (R9 Q4, Kozma & Pontzer): ΔPE ÷ 0.245
+//! going up, so a further ΔPE × 151/49 is burnt to heat; |ΔPE| × 5/6 going
+//! down; plus the on-wall cost 5.98 W/kg × min(1, hand share ÷ 0.45) every
+//! tick, all store → heat via `Body::burn`. Remainders are carried.
+//!
+//! ## Fatigue
+//!
+//! R9's three-compartment model per hand, Q30, grip constants. Target load
+//! = hand load ÷ its full capacity (halved on a jug: the hand wraps it);
+//! capacity now = full × (M_A + M_R). A hand off its hold rests (R × 2).
+//!
+//! ## Slips
+//!
+//! A hold crumbles when its load passes R9's cantilever strength
+//! `σ_t·w·t²/(6d)` (thickness from a fourth hash byte); a hand lets go
+//! when its load passes its capacity now; the whole stance goes when the
+//! friction check fails. The failing contact is dropped; if three remain
+//! and hold, the climber is caught (`Slipped { caught: true }`), else it
+//! falls (`Mode::Fall`, `Slipped { caught: false }`).
 
 use crate::body::*;
+use crate::ground;
+use crate::units::*;
+use fv_core::rng::hash;
+use fv_core::statics::held;
+use fv_core::substance::*;
+use fv_core::support::Contact;
 use fv_core::world::World;
+
+/// Limb indices.
+pub const LH: usize = 0;
+pub const RH: usize = 1;
+pub const LF: usize = 2;
+pub const RF: usize = 3;
+
+/// Ticks per move (0.5 s), of which the first are the weight shift.
+pub const MOVE_TICKS: u32 = 10;
+pub const SHIFT_TICKS: u32 = 3;
+/// Ticks to mantle onto the top.
+pub const MANTLE_TICKS: u32 = 20;
+/// Holds tried per limb.
+pub const K: usize = 6;
+
+/// The centre of mass sits this far out from the hands' plane (or over the
+/// feet if they are further out), µm.
+const COM_OFF: i64 = 150_000;
+/// Hanging from the hands alone: this far out.
+const HANG_OFF: i64 = 100_000;
+/// Half the shoulder and hip widths, µm.
+const SHOULDER_W: i64 = 200_000;
+const HIP_W: i64 = 100_000;
+/// A hand's maximum vertical force on a good edge, ‰ of body weight
+/// (R9 Q2: untrained adult 0.40–0.60 BW; ESTIMATE).
+pub const H_MAX_PERMILLE: i64 = 500;
+/// The on-wall cost, q per µg per tick: 5.98 W/kg × 0.05 s / 2e-19 J × 1e-9 kg/µg.
+const ON_WALL_Q_PER_UG: i128 = 1_495_000_000;
+/// The hands' share of the load at which the full on-wall cost is paid
+/// (R9 h_ref 0.4–0.5).
+const H_REF_PERMILLE: i64 = 450;
+
+/// A hold in use: the cell, the face (0..6: +x −x +y −y +z −z), the point
+/// the hand or foot is on (µm) and the hold's descriptor.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Hold { pub cell: [i64; 3], pub face: u8, pub at: [i64; 3], pub desc: u8 }
+
+impl Hold {
+    pub fn depth(&self) -> u8 { self.desc & 7 }
+    pub fn angle(&self) -> u8 { (self.desc >> 3) & 3 }
+    pub fn feature(&self) -> u8 { self.desc >> 5 }
+    /// Smooth or smear: friction only.
+    pub fn smooth(&self) -> bool { self.face != 4 && self.polished() }
+    /// A smooth surface (on a top face too): smooth-rock friction.
+    pub fn polished(&self) -> bool { matches!(self.feature(), 0 | 7) }
+    /// A jug: the whole hand wraps it (R9 Q2).
+    pub fn jug(&self) -> bool { self.depth() >= 6 || self.feature() == 6 }
+}
+
+/// Three-compartment grip state, Q30 fractions (resting = 1 − ma − mf).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Grip { pub ma: i64, pub mf: i64 }
+
+/// What the climber is doing between plans.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Holding still; plans when `wait` is 0.
+    Idle { wait: u32 },
+    /// Moving `limb` from `from` to `to`; `t` ticks in. The body goes from
+    /// `start` to `mid` (x, y) during the shift, then to height `z1`.
+    Move { limb: usize, from: Option<Hold>, to: Hold, t: u32, start: [i64; 3], mid: [i64; 2], z1: i64 },
+    /// Pulling up and over onto the top, from `start` to `end` (soles).
+    Mantle { t: u32, start: [i64; 3], end: [i64; 3] },
+}
 
 /// A climb in progress.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Climbing {
-    /// Where the climber wants to get to, µm.
+    /// Where the climber wants to get to, µm (its soles, on top).
     pub goal: [i64; 3],
+    /// The horizontal axis toward the wall (a unit axis).
+    pub into: [i64; 2],
+    /// LH, RH, LF, RF: the hold each is on (the renderer places limbs on
+    /// `Hold::at`; see [`points`] for a limb in the air).
+    pub limbs: [Option<Hold>; 4],
+    pub phase: Phase,
+    pub grip: [Grip; 2],
+    /// Downward force on each limb's hold cell this tick, µN (sums to the
+    /// body's weight while on the wall).
+    pub load: [i64; 4],
+    /// Each hand's load (|pull|, µN) this tick.
+    pub hand_force: [i64; 2],
+    /// The soles' height when the climb began, µm.
+    pub floor_z: i64,
+    /// Reported Blocked for the current stance already.
+    pub stuck: bool,
+    /// Holds that crumbled under this climber (cell, face), in order.
+    pub broken: Vec<([i64; 3], u8)>,
+    /// Carried remainders of the metabolic divisions, q.
+    pub rem_up: i128,
+    pub rem_down: i128,
+    /// The highest the soles have been on this climb, µm.
+    pub best_z: i64,
+    /// Holds let go of to get unstuck since the last gain in height (not
+    /// to be taken again until then), and how many such moves.
+    pub tabu: Vec<([i64; 3], u8)>,
+}
+
+/// Moves that don't gain height, to get out of a dead end, before the
+/// climber gives up (Refused on the ground, Blocked on the wall).
+pub const MAX_REPOSITION: usize = 12;
+
+// ── Frames ────────────────────────────────────────────────────────────────
+
+/// The climber's frame: `out` (away from the wall), `left`, up.
+#[derive(Copy, Clone)]
+struct Frame { out: [i64; 3], left: [i64; 3] }
+impl Frame {
+    fn new(into: [i64; 2]) -> Frame { Frame { out: [-into[0], -into[1], 0], left: [-into[1], into[0], 0] } }
+    fn o(&self, p: [i64; 3]) -> i64 { p[0] * self.out[0] + p[1] * self.out[1] }
+    fn s(&self, p: [i64; 3]) -> i64 { p[0] * self.left[0] + p[1] * self.left[1] }
+    fn xy(&self, o: i64, s: i64) -> [i64; 2] { [self.out[0] * o + self.left[0] * s, self.out[1] * o + self.left[1] * s] }
+    fn out_face(&self) -> u8 { face_of(self.out) }
+}
+
+const FACE_N: [[i64; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+fn face_of(n: [i64; 3]) -> u8 { FACE_N.iter().position(|&f| f == n).unwrap_or(4) as u8 }
+fn add(a: [i64; 3], b: [i64; 3]) -> [i64; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+fn scale(a: [i64; 3], k: i64) -> [i64; 3] { [a[0] * k, a[1] * k, a[2] * k] }
+fn dist2(a: [i64; 3], b: [i64; 3]) -> i128 { (0..3).map(|i| { let d = (a[i] - b[i]) as i128; d * d }).sum() }
+fn lerp(a: i64, b: i64, k: i64, n: i64) -> i64 { a + ((b - a) as i128 * k as i128 / n as i128) as i64 }
+fn in_box(w: &World, c: [i64; 3]) -> bool { c.iter().all(|&v| v >= 0) && c[0] < w.nx as i64 && c[1] < w.ny as i64 && c[2] < w.nz as i64 }
+
+/// ⌊√n⌋, integer Newton.
+pub fn isqrt(n: i128) -> i128 {
+    if n <= 0 { return 0 }
+    let mut x: i128 = 1 << ((128 - n.leading_zeros()) / 2 + 1);
+    loop { let y = (x + n / x) / 2; if y >= x { break } x = y }
+    while x * x > n { x -= 1 }
+    while (x + 1) * (x + 1) <= n { x += 1 }
+    x
+}
+
+// ── Hold descriptor (R9 Q3) ───────────────────────────────────────────────
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Class { Granite, Sandstone, Soil, Wood, Sheer, Grass }
+
+fn class_of(sub: u8) -> Class {
+    match sub {
+        STONE | ORE => Class::Granite,
+        BRICK | MORTAR => Class::Sandstone,
+        SOIL => Class::Soil,
+        WOOD | KINDLING => Class::Wood,
+        IRON => Class::Sheer,
+        _ => Class::Grass,
+    }
+}
+
+/// Feature weights (Q8) on side faces: smooth, edge, sloper, pocket,
+/// pinch-rib, crack, horn/jug, smear (R9; ESTIMATE). Iron: all smooth.
+const FEATURE: [[u32; 8]; 6] = [
+    [120, 26, 64, 2, 8, 10, 2, 24],
+    [50, 90, 40, 30, 10, 16, 8, 12],
+    [180, 30, 30, 0, 0, 0, 0, 16],
+    [70, 60, 40, 10, 30, 16, 20, 10],
+    [256, 0, 0, 0, 0, 0, 0, 0],
+    [180, 30, 30, 0, 0, 0, 0, 16],
+];
+/// Depth weights (Q8) for classes 1..=6 (4, 8, 12, 20, 30, 50 mm).
+const DEPTH: [[u32; 6]; 6] = [
+    [90, 70, 45, 30, 15, 6],
+    [40, 50, 55, 55, 36, 20],
+    [60, 80, 60, 40, 16, 0],
+    [40, 60, 60, 50, 30, 16],
+    [90, 70, 45, 30, 15, 6],
+    [60, 80, 60, 40, 16, 0],
+];
+const ANGLE_EDGE: [u32; 4] = [50, 130, 56, 20];
+const ANGLE_SLOPER: [u32; 4] = [0, 0, 128, 128];
+/// Hold depth per class, mm.
+pub const DEPTH_MM: [i64; 8] = [0, 4, 8, 12, 20, 30, 50, 100];
+/// R9 D_untrained per depth class, Q8.
+pub const D_UNTRAINED: [i64; 8] = [0, 38, 102, 141, 166, 205, 256, 256];
+
+fn pick(weights: &[u32], byte: u32) -> u8 {
+    let mut cum = 0;
+    for (i, &w) in weights.iter().enumerate() { cum += w; if byte < cum { return i as u8 } }
+    (weights.len() - 1) as u8
+}
+
+fn cell_key(c: [i64; 3]) -> u64 { (c[0] as u64 & 0x1f_ffff) | ((c[1] as u64 & 0x1f_ffff) << 21) | ((c[2] as u64 & 0x1f_ffff) << 42) }
+const SALT: u64 = 0x686f_6c64; // "hold"
+
+fn hold_hash(w: &World, cell: [i64; 3], face: u8) -> u64 { hash(w.seed, cell_key(cell), face as u64, SALT) }
+
+/// The one-byte hold descriptor of `face` of `cell`: bits 0..2 depth class,
+/// 3..4 angle class (incut, flat, −20°, −40°), 5..7 feature. A top face is
+/// a full ledge, flat, its surface drawn smooth (polished: the smooth-rock
+/// friction row) as often as a side face is smooth or a smear, else rough.
+pub fn descriptor(w: &World, cell: [i64; 3], face: u8) -> u8 {
+    let sub = if in_box(w, cell) { w.get(cell[0] as usize, cell[1] as usize, cell[2] as usize).substance } else { STONE };
+    let k = class_of(sub) as usize;
+    let h = hold_hash(w, cell, face);
+    let feat = pick(&FEATURE[k], (h & 0xff) as u32);
+    if face == 4 { return 7 | (1 << 3) | (if matches!(feat, 0 | 7) { 0 } else { 1 << 5 }) }
+    let depth = match feat { 0 | 7 => 0, 6 => 6, _ => 1 + pick(&DEPTH[k], ((h >> 8) & 0xff) as u32) };
+    let angle = match feat { 0 | 7 => 1, 2 => pick(&ANGLE_SLOPER, ((h >> 16) & 0xff) as u32), _ => pick(&ANGLE_EDGE, ((h >> 16) & 0xff) as u32) };
+    depth | (angle << 3) | (feat << 5)
+}
+
+/// A hold's flake thickness, mm, from a fourth hash byte (R9: granite
+/// 10–60, sandstone 5–40, wood 5–30; ESTIMATE).
+fn thickness_mm(w: &World, cell: [i64; 3], face: u8, class: Class) -> i64 {
+    let b = ((hold_hash(w, cell, face) >> 24) & 0xff) as i64;
+    let (lo, hi) = match class { Class::Granite => (10, 60), Class::Sandstone => (5, 40), _ => (5, 30) };
+    lo + b * (hi - lo) / 255
+}
+
+/// The force a hold breaks at, µN (R9 Q3): a side-face flake is a
+/// cantilever, breaking at σ·w·t²/(6·arm), w 80 mm. The load sits at half
+/// the hold's depth (arm d/2), and the bending strength is taken as 1.5 ×
+/// the direct tensile strength (R9: tensile is conservative by 1.5–2×).
+/// Soil shears at c_u × 80×30 mm. Top faces (whole cells) don't crumble
+/// here.
+fn break_force(w: &World, h: &Hold) -> i64 {
+    if h.face == 4 || h.smooth() || h.depth() == 0 { return i64::MAX }
+    let c = w.get(h.cell[0] as usize, h.cell[1] as usize, h.cell[2] as usize);
+    let class = class_of(c.substance);
+    let sigma = w.subs[c.substance as usize].strength.tensile_kpa as i128;
+    if class == Class::Soil || class == Class::Grass { return (sigma * 2_400_000).min(i64::MAX as i128) as i64 }
+    let t = thickness_mm(w, h.cell, h.face, class) as i128;
+    let d = DEPTH_MM[h.depth() as usize] as i128;
+    // σ·1.5 · w · t² / (6 · d/2) = σ · w · t² / (2d).
+    (sigma * 1000 * 80 * t * t / (2 * d)).min(i64::MAX as i128) as i64
+}
+
+/// A face's water film, 0..=255: open water outside it, or the cell's
+/// water above its material's typical moisture, as a share of the room
+/// left in its pores.
+pub fn film(w: &World, cell: [i64; 3], face: u8) -> u8 {
+    let outside = add(cell, FACE_N[face as usize]);
+    if in_box(w, outside) {
+        let oc = w.get(outside[0] as usize, outside[1] as usize, outside[2] as usize);
+        if oc.substance == NONE && oc.water.0 > 0 { return 255 }
+    }
+    let c = w.get(cell[0] as usize, cell[1] as usize, cell[2] as usize);
+    let typical = c.solid_mass().0 as i128 * w.subs[c.substance as usize].typical_moisture as i128 / 1000;
+    let cap = c.water_capacity(&w.subs).0 as i128;
+    let wet = c.water.0 as i128 - typical;
+    if wet <= 0 { return 0 }
+    if cap <= typical { return 255 }
+    (wet * 255 / (cap - typical)).min(255) as u8
+}
+
+/// Friction, Q6 (μ × 64): R9's table, bare hand or bare foot, dry and wet,
+/// blended by the film. Rock faces drawn smooth use the smooth-rock row.
+pub fn mu_q6(w: &World, h: &Hold, foot: bool) -> i64 {
+    let sub = w.get(h.cell[0] as usize, h.cell[1] as usize, h.cell[2] as usize).substance;
+    let class = class_of(sub);
+    let smooth = h.polished();
+    // (hand dry, hand wet, foot dry, foot wet)
+    let row: [i64; 4] = match (class, smooth) {
+        (Class::Granite, false) => [45, 32, 42, 38],
+        (Class::Sandstone, false) => [45, 45, 42, 38],
+        (Class::Granite | Class::Sandstone, true) => [35, 16, 35, 10],
+        (Class::Soil, _) => [38, 16, 38, 16],
+        (Class::Wood, _) => [42, 45, 35, 29],
+        (Class::Sheer, _) => [35, 10, 35, 8],
+        (Class::Grass, _) => [26, 16, 22, 13],
+    };
+    let (dry, wet) = if foot { (row[2], row[3]) } else { (row[0], row[1]) };
+    let f = film(w, h.cell, h.face) as i64;
+    (dry * (255 - f) + wet * f + 127) / 255
+}
+
+/// R9's angle factor, Q8.
+fn angle_factor(angle: u8, depth: u8) -> i64 {
+    match angle { 0 | 1 => 256, 2 => if depth <= 3 { 220 } else { 256 }, _ => if depth <= 3 { 128 } else if depth <= 5 { 179 } else { 205 } }
+}
+
+/// How good a hold is for a hand (Q16: D × A), 0 for smooth.
+fn hand_quality(h: &Hold) -> i64 { if h.smooth() { 0 } else { D_UNTRAINED[h.depth() as usize] * angle_factor(h.angle(), h.depth()) } }
+
+/// The hold's normal (pushing on the climber), R9's tilted triples.
+fn normal(h: &Hold, fr: &Frame) -> [i128; 3] {
+    if h.face == 4 { return [0, 0, 1] }
+    if h.smooth() { return fr.out.map(|v| v as i128) }
+    let (a, b) = match h.angle() { 0 => (63, -16), 1 => (1, 0), 2 => (35, 12), _ => (55, 48) };
+    [(b * fr.out[0]) as i128, (b * fr.out[1]) as i128, a as i128]
+}
+
+// ── Geometry of a stance ──────────────────────────────────────────────────
+
+fn com_h(b: &Body) -> i64 { b.build.height * CELL * 55 / 100 }
+fn shoulder_h(b: &Body) -> i64 { b.build.height * CELL * 80 / 100 }
+
+/// Where the body is (soles reference: x, y under the centre of mass; z the
+/// lower foot) for a stance.
+fn body_pos(b: &Body, fr: &Frame, limbs: &[Option<Hold>; 4]) -> Option<[i64; 3]> {
+    let hands: Vec<[i64; 3]> = limbs[..2].iter().flatten().map(|h| h.at).collect();
+    let feet: Vec<[i64; 3]> = limbs[2..].iter().flatten().map(|h| h.at).collect();
+    let n = (hands.len() + feet.len()) as i64;
+    if n == 0 { return None }
+    let s = hands.iter().chain(feet.iter()).map(|&p| fr.s(p)).sum::<i64>().div_euclid(n);
+    let mean_o = |v: &Vec<[i64; 3]>| v.iter().map(|&p| fr.o(p)).sum::<i64>().div_euclid(v.len() as i64);
+    let o = if feet.is_empty() { mean_o(&hands) + HANG_OFF } else if hands.is_empty() { mean_o(&feet) } else { mean_o(&feet).max(mean_o(&hands) + COM_OFF) };
+    let z = if feet.is_empty() {
+        hands.iter().map(|p| p[2]).sum::<i64>().div_euclid(hands.len() as i64) - shoulder_h(b) - b.build.arm
+    } else { feet.iter().map(|p| p[2]).min().unwrap() };
+    let xy = fr.xy(o, s);
+    Some([xy[0], xy[1], z])
+}
+
+/// The point a limb reaches from (shoulder or hip) with the body at `pos`.
+fn root(b: &Body, fr: &Frame, limb: usize, pos: [i64; 3]) -> [i64; 3] {
+    let (h, wdt) = if limb < 2 { (shoulder_h(b), SHOULDER_W) } else { (b.build.leg, HIP_W) };
+    let side = if limb % 2 == 0 { wdt } else { -wdt };
+    add(add(pos, [0, 0, h]), scale(fr.left, side))
+}
+
+fn reach(b: &Body, limb: usize) -> i64 { if limb < 2 { b.build.arm + 50_000 } else { b.build.leg + 100_000 } }
+
+fn reaches(b: &Body, fr: &Frame, limb: usize, pos: [i64; 3], at: [i64; 3]) -> bool {
+    let r = reach(b, limb) as i128;
+    dist2(root(b, fr, limb, pos), at) <= r * r
+}
+
+/// The hold a hand or foot would take on `face` of `cell`: where it goes.
+fn make_hold(w: &World, fr: &Frame, cell: [i64; 3], face: u8, foot: bool) -> Hold {
+    let centre = [cell[0] * CELL + CELL / 2, cell[1] * CELL + CELL / 2, cell[2] * CELL + CELL / 2];
+    let at = if face == 4 {
+        let lip = ground::open(w, add(cell, fr.out));
+        let off = if lip && !foot { CELL / 2 - 20_000 } else { 0 };
+        let p = add(centre, scale(fr.out, off));
+        [p[0], p[1], (cell[2] + 1) * CELL]
+    } else {
+        let p = add(centre, scale(fr.out, CELL / 2));
+        [p[0], p[1], (cell[2] + 1) * CELL - 10_000]
+    };
+    Hold { cell, face, at, desc: descriptor(w, cell, face) }
+}
+
+/// The contacts a stance puts on the climber, with their friction.
+fn contacts(w: &World, fr: &Frame, limbs: &[Option<Hold>; 4]) -> Vec<(Contact, (i64, i64))> {
+    let mut v = Vec::new();
+    for (l, h) in limbs.iter().enumerate() {
+        let Some(h) = h else { continue };
+        let n = normal(h, fr);
+        let mu = (mu_q6(w, h, l >= 2), 64);
+        if l < 2 {
+            v.push((Contact { at: h.at, normal: n }, mu));
+        } else {
+            // Heel and toe across a top face, or the foot's width across an edge.
+            let d = if h.face == 4 { scale(fr.out, 40_000) } else { scale(fr.left, 40_000) };
+            v.push((Contact { at: add(h.at, d), normal: n }, mu));
+            v.push((Contact { at: add(h.at, scale(d, -1)), normal: n }, mu));
+        }
+    }
+    v
+}
+
+// ── The statics check ─────────────────────────────────────────────────────
+
+/// What a stance does with the weight.
+#[derive(Clone, Debug, Default)]
+pub struct Split {
+    pub ok: bool,
+    /// The limb that gives way first, if not ok.
+    pub fail: Option<usize>,
+    /// Whether the failure is a hold crumbling.
+    pub crumbled: bool,
+    /// Downward load per limb, µN (sums to the weight).
+    pub vert: [i64; 4],
+    /// Each hand's load, µN.
+    pub hand: [i64; 2],
+    /// Each hand's target load for fatigue, Q30.
+    pub tl: [i64; 2],
+    /// The hands' share of the weight, ‰ (for the on-wall cost).
+    pub share: i64,
+}
+
+const ONE: i64 = 1 << 30;
+
+/// A hand's full capacity (no fatigue), µN.
+fn hand_cap(weight: i64, h: &Hold) -> i64 { (weight as i128 * H_MAX_PERMILLE as i128 / 1000 * hand_quality(h) as i128 / 65_536) as i64 }
+
+/// The load split and the checks for a stance with the body at `pos`.
+/// `exec`: this is the tick's real check (crumbling too); otherwise a plan.
+/// `lp`: run the exact friction check (a plan skips it where a subset of
+/// the contacts already passed: more contacts never hold less).
+pub fn split(b: &Body, c: &Climbing, w: &World, limbs: &[Option<Hold>; 4], pos: [i64; 3], exec: bool, lp: bool) -> Split {
+    let fr = Frame::new(c.into);
+    let wt = b.weight_un();
+    let wt_i = wt as i128;
+    let mut out = Split::default();
+    let hands: Vec<usize> = (0..2).filter(|&l| limbs[l].is_some()).collect();
+    let feet: Vec<usize> = (2..4).filter(|&l| limbs[l].is_some()).collect();
+    if hands.is_empty() && feet.is_empty() { return out }
+    let com = add(pos, [0, 0, com_h(b)]);
+    let at = |l: usize| limbs[l].unwrap().at;
+    // The hands' outward pull, from moments about the feet.
+    let mut pull: i128 = 0;
+    if !hands.is_empty() && !feet.is_empty() {
+        let n_h = hands.len() as i64;
+        let n_f = feet.len() as i64;
+        let ho = hands.iter().map(|&l| fr.o(at(l))).sum::<i64>().div_euclid(n_h);
+        let hz = hands.iter().map(|&l| at(l)[2]).sum::<i64>().div_euclid(n_h);
+        let fz = feet.iter().map(|&l| at(l)[2]).sum::<i64>().div_euclid(n_f);
+        let d = (fr.o(com) - ho).max(0) as i128;
+        let dz = (hz - fz).max(200_000) as i128;
+        pull = wt_i * d / dz;
+    }
+    // What the feet can carry down.
+    let mut cap_f: Vec<i128> = Vec::new();
+    for &l in &feet {
+        let h = limbs[l].unwrap();
+        let cap = if h.face == 4 { wt_i } else if h.smooth() || h.depth() < 2 {
+            mu_q6(w, &h, true) as i128 * pull / (64 * feet.len() as i128)
+        } else {
+            wt_i * (2 * D_UNTRAINED[h.depth() as usize]).min(256) as i128 * angle_factor(h.angle(), h.depth()) as i128 / 65_536
+        };
+        cap_f.push(cap);
+    }
+    let sum_f: i128 = cap_f.iter().sum();
+    if hands.is_empty() && sum_f < wt_i {
+        // The feet can't take it all and there are no hands.
+        out.fail = (0..feet.len()).min_by_key(|&k| (cap_f[k], feet[k])).map(|k| feet[k]);
+        return out;
+    }
+    let mut v_h = if hands.is_empty() { 0 } else if feet.is_empty() { wt_i } else { wt_i - sum_f.min(wt_i) };
+    // A hand that isn't incut makes its pull by friction: it needs that
+    // much load down on it.
+    let flat: Vec<usize> = hands.iter().copied().filter(|&l| { let h = limbs[l].unwrap(); h.face == 4 || h.angle() != 0 || h.smooth() }).collect();
+    if !flat.is_empty() && pull > 0 {
+        let mu = flat.iter().map(|&l| mu_q6(w, &limbs[l].unwrap(), false)).min().unwrap().max(1) as i128;
+        let need = pull * 64 * flat.len() as i128 / (mu * hands.len() as i128);
+        v_h = v_h.max(need.min(wt_i));
+    }
+    let v_f = wt_i - v_h;
+    // Downward loads, split evenly (the first limb takes the remainder).
+    for (group, total) in [(&hands, v_h), (&feet, v_f)] {
+        if group.is_empty() { continue }
+        let n = group.len() as i128;
+        for (k, &l) in group.iter().enumerate() { out.vert[l] = (total / n + if k == 0 { total % n } else { 0 }) as i64 }
+    }
+    if !hands.is_empty() {
+        let each = (isqrt(pull * pull + v_h * v_h) / hands.len() as i128) as i64;
+        out.share = ((each as i128 * hands.len() as i128 * 1000 / wt_i) as i64).min(1000);
+        for &l in &hands { out.hand[l] = each }
+    }
+    // Crumbling (the world decides: the body can't see a flake's thickness).
+    if exec {
+        for l in 0..4 {
+            let Some(h) = limbs[l] else { continue };
+            let load = if l < 2 { out.hand[l] } else { out.vert[l] };
+            if load > break_force(w, &h) { out.fail = Some(l); out.crumbled = true; return out }
+        }
+    }
+    // Hand capacity, with fatigue.
+    let mut worst: Option<(i128, usize)> = None;
+    for &l in &hands {
+        let h = limbs[l].unwrap();
+        let full = hand_cap(wt, &h);
+        let now = if b.store <= 0 { 0 } else { (full as i128 * (ONE - c.grip[l].mf) as i128 / ONE as i128) as i64 };
+        let tl = if full > 0 { (out.hand[l] as i128 * ONE as i128 / full as i128).min(ONE as i128) as i64 } else { ONE };
+        out.tl[l] = if h.jug() { tl / 2 } else { tl };
+        if out.hand[l] > now {
+            let strain = out.hand[l] as i128 * 1000 / (now as i128).max(1);
+            if worst.map_or(true, |(s, _)| strain > s) { worst = Some((strain, l)) }
+        }
+    }
+    if let Some((_, l)) = worst { out.fail = Some(l); return out }
+    // The exact friction check.
+    if lp && !held(&contacts(w, &fr, limbs), com, wt_i, &[]) {
+        out.fail = (0..4).filter(|&l| limbs[l].is_some()).min_by_key(|&l| (mu_q6(w, &limbs[l].unwrap(), l >= 2), l));
+        return out;
+    }
+    out.ok = true;
+    out
+}
+
+// ── Starting ──────────────────────────────────────────────────────────────
+
+/// Begin a climb toward `goal` (µm, where the soles should end up). Refused
+/// if the goal isn't up, or no wall stands within a few cells ahead.
+pub fn start(b: &mut Body, w: &World, goal: [i64; 3]) -> Option<Outcome> {
+    if let Mode::Climb(c) = &mut b.mode { c.goal = goal; return None }
+    let d = [goal[0] - b.pos[0], goal[1] - b.pos[1]];
+    if goal[2] <= b.pos[2] || d == [0, 0] { return Some(Outcome::Refused) }
+    let into = if d[0].abs() >= d[1].abs() { [d[0].signum(), 0] } else { [0, d[1].signum()] };
+    let fc = b.feet_cell();
+    let wall = (1..=4).any(|k| (0..20).any(|z| ground::solid(w, [fc[0] + into[0] * k, fc[1] + into[1] * k, fc[2] + z])));
+    if !wall { return Some(Outcome::Refused) }
+    if b.feet.iter().any(|f| f.is_none()) { crate::walk::stand_feet(b, w) }
+    b.set_velocity_muscle([0; 3]);
+    b.facing = [into[0] * 1000, into[1] * 1000];
+    let mut limbs = [None; 4];
+    for k in 0..2 {
+        let p = b.feet[k].unwrap();
+        limbs[2 + k] = Some(Hold { cell: p.cell, face: 4, at: p.at, desc: descriptor(w, p.cell, 4) });
+    }
+    b.mode = Mode::Climb(Climbing {
+        goal, into, limbs, phase: Phase::Idle { wait: 0 }, grip: [Grip::default(); 2], load: [0; 4], hand_force: [0; 2],
+        floor_z: b.pos[2], stuck: false, broken: Vec::new(), rem_up: 0, rem_down: 0, best_z: b.pos[2], tabu: Vec::new(),
+    });
+    None
+}
+
+// ── Planning ──────────────────────────────────────────────────────────────
+
+/// The best holds for `limb` in its reach from `pos`, best first (at most K).
+fn candidates(b: &Body, c: &Climbing, w: &World, fr: &Frame, limb: usize, pos: [i64; 3], min_gain: i64) -> Vec<Hold> {
+    let foot = limb >= 2;
+    let r0 = root(b, fr, limb, pos);
+    let rc = reach(b, limb) / CELL + 1;
+    let rcell = cell_of(r0);
+    let cur = c.limbs[limb];
+    let base = match cur { Some(h) => h.at[2], None => if foot { pos[2] } else { pos[2] + shoulder_h(b) - 3 * CELL } };
+    let side = if limb % 2 == 0 { 1 } else { -1 };
+    let body_s = fr.s(pos);
+    let goal_bias = (fr.s(c.goal) - body_s).clamp(-100_000, 100_000);
+    let ideal_s = body_s + side * if foot { 120_000 } else { 200_000 } + goal_bias;
+    let partner = c.limbs[limb ^ 1];
+    let out_face = fr.out_face();
+    let mut found: Vec<(i64, Hold)> = Vec::new();
+    for z in (rcell[2] - rc).max(0)..=(rcell[2] + rc).min(w.nz as i64 - 1) {
+        for y in (rcell[1] - rc).max(0)..=(rcell[1] + rc).min(w.ny as i64 - 1) {
+            for x in (rcell[0] - rc).max(0)..=(rcell[0] + rc).min(w.nx as i64 - 1) {
+                let cell = [x, y, z];
+                if !ground::solid(w, cell) { continue }
+                for face in [out_face, 4] {
+                    if !ground::open(w, add(cell, FACE_N[face as usize])) { continue }
+                    if face == 4 && !ground::open(w, add(cell, [0, 0, 2])) { continue }
+                    let h = make_hold(w, fr, cell, face, foot);
+                    if h.at[2] < base + min_gain { continue }
+                    if cur.map_or(false, |o| o.cell == cell && o.face == face) { continue }
+                    if foot {
+                        if face != 4 && !h.smooth() && h.depth() < 2 { continue }
+                        if h.at[2] > pos[2] + b.build.leg - 200_000 { continue }
+                    } else {
+                        if hand_quality(&h) == 0 { continue }
+                        if h.at[2] < pos[2] + b.build.leg { continue }
+                    }
+                    if !reaches(b, fr, limb, pos, h.at) { continue }
+                    if c.limbs.iter().flatten().any(|o| o.cell == cell && o.face == face) { continue }
+                    if c.broken.contains(&(cell, face)) || c.tabu.contains(&(cell, face)) { continue }
+                    // Keep left limbs left of right ones.
+                    if let Some(p) = partner { if side * (fr.s(h.at) - fr.s(p.at)) < -50_000 { continue } }
+                    let gain = (h.at[2] - base) / 1000;
+                    let quality = if foot {
+                        if face == 4 { 150 } else if h.smooth() { 0 } else { (2 * D_UNTRAINED[h.depth() as usize]).min(256) * 100 / 256 }
+                    } else { hand_quality(&h) * 150 / 65_536 };
+                    let top = if face == 4 && !foot && ground::top_um(z) >= c.goal[2] - CELL { 500 } else { 0 };
+                    let score = gain + quality + top - (fr.s(h.at) - ideal_s).abs() / 2000;
+                    found.push((score, h));
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cell.cmp(&b.1.cell)).then(a.1.face.cmp(&b.1.face)));
+    found.truncate(K);
+    found.into_iter().map(|(_, h)| h).collect()
+}
+
+/// The next move, if any limb has one.
+fn plan(b: &Body, c: &Climbing, w: &World) -> Option<Phase> {
+    let fr = Frame::new(c.into);
+    let pos = b.pos;
+    // Empty limbs first, then the lowest relative to where each belongs.
+    let mut order: Vec<(i64, usize)> = (0..4).map(|l| match c.limbs[l] {
+        None => (i64::MIN, l),
+        Some(h) => (h.at[2] - pos[2] - if l < 2 { shoulder_h(b) } else { 0 }, l),
+    }).collect();
+    order.sort();
+    // Up by two cells or more, else one; else (a dead end) any other hold
+    // not let go of already, a few times before giving up (R2 Q8: greedy
+    // depth-1 search can dead-end; this is its cheap escape).
+    let mut gains = vec![2 * CELL, CELL];
+    if c.tabu.len() < MAX_REPOSITION { gains.push(-100 * CELL) }
+    for min_gain in gains {
+        for &(_, limb) in &order {
+            let mut s3 = c.limbs;
+            s3[limb] = None;
+            let Some(p3) = body_pos(b, &fr, &s3) else { continue };
+            let mid = [p3[0], p3[1]];
+            let at_z0 = [mid[0], mid[1], pos[2]];
+            if !(0..4).all(|l| s3[l].map_or(true, |h| reaches(b, &fr, l, at_z0, h.at))) { continue }
+            if !split(b, c, w, &s3, at_z0, false, true).ok { continue }
+            for h in candidates(b, c, w, &fr, limb, at_z0, min_gain) {
+                let mut s4 = s3;
+                s4[limb] = Some(h);
+                let Some(p4) = body_pos(b, &fr, &s4) else { continue };
+                let z1 = p4[2];
+                let at_z1 = [mid[0], mid[1], z1];
+                if !(0..4).all(|l| s4[l].map_or(true, |h| reaches(b, &fr, l, at_z1, h.at))) { continue }
+                if z1 != pos[2] && !split(b, c, w, &s3, at_z1, false, true).ok { continue }
+                if !split(b, c, w, &s4, at_z1, false, false).ok { continue }
+                return Some(Phase::Move { limb, from: c.limbs[limb], to: h, t: 0, start: pos, mid, z1 });
+            }
+        }
+    }
+    None
+}
+
+/// Whether both hands are on a top the climber wants and can stand on,
+/// low enough to pull over: the mantle, if so.
+fn mantle(b: &Body, c: &Climbing, w: &World) -> Option<Phase> {
+    let (Some(l), Some(r)) = (c.limbs[LH], c.limbs[RH]) else { return None };
+    if l.face != 4 || r.face != 4 || l.cell[2] != r.cell[2] { return None }
+    let z = l.cell[2];
+    let top = ground::top_um(z);
+    if top < c.goal[2] - CELL || top > b.pos[2] + shoulder_h(b) + 300_000 { return None }
+    let into = [c.into[0], c.into[1], 0];
+    for cell in [add(l.cell, into), l.cell, add(r.cell, into), r.cell] {
+        if ground::solid(w, cell) && ground::clear(w, cell[0], cell[1], z, b.build.height) {
+            let end = [cell[0] * CELL + CELL / 2, cell[1] * CELL + CELL / 2, top];
+            return Some(Phase::Mantle { t: 0, start: b.pos, end });
+        }
+    }
+    None
+}
+
+// ── Each tick ─────────────────────────────────────────────────────────────
+
+/// Move the body to `to`: horizontally as is (slow, quasi-static), up or
+/// down through `lift`, with the metabolic cost of climbing on top.
+fn move_to(b: &mut Body, c: &mut Climbing, to: [i64; 3]) {
+    b.pos[0] = to[0];
+    b.pos[1] = to[1];
+    let dz = to[2] - b.pos[2];
+    if dz == 0 { return }
+    let pe = potential(b.mass(), dz);
+    b.lift(dz);
+    if dz > 0 {
+        // ΔPE ÷ 0.245 in all: the rest (ΔPE × 151/49) to heat.
+        c.rem_up += pe * 151;
+        b.burn(c.rem_up / 49);
+        c.rem_up %= 49;
+    } else {
+        // |ΔPE| ÷ 1.2 (the eccentric rule).
+        c.rem_down += -pe * 5;
+        b.burn(c.rem_down / 6);
+        c.rem_down %= 6;
+    }
+}
+
+fn grip_step(g: &mut Grip, tl: i64, rest: bool) {
+    // R9 Q5, hand/grip constants at Δt = 0.05 s; rest doubles recovery (ESTIMATE r).
+    const F_DT: i64 = 526_133;
+    const R_DT: i64 = 34_360;
+    const L_DT: i64 = 1 << 29;
+    let mr = ONE - g.ma - g.mf;
+    let need = tl - g.ma;
+    let ctl = if need > 0 { (L_DT * need.min(mr)) >> 30 } else { (L_DT * need) >> 30 };
+    let fat = (F_DT * g.ma) >> 30;
+    let r = if rest { R_DT * 2 } else { R_DT };
+    let rec = (r * g.mf) >> 30;
+    g.ma = (g.ma + ctl - fat).clamp(0, ONE);
+    g.mf = (g.mf + fat - rec).clamp(0, ONE - g.ma);
 }
 
 /// One tick of climbing.
-pub fn step(_b: &mut Body, _w: &World, _c: &Climbing) -> Option<Outcome> { Some(Outcome::Refused) }
+pub fn step(b: &mut Body, w: &World) -> Option<Outcome> {
+    let Mode::Climb(mut c) = std::mem::replace(&mut b.mode, Mode::Stand) else { return None };
+    let mut out = None;
+    if let Phase::Idle { wait } = c.phase {
+        if wait > 0 {
+            c.phase = Phase::Idle { wait: wait - 1 };
+        } else if let Some(m) = mantle(b, &c, w) {
+            c.phase = m;
+        } else if let Some(m) = plan(b, &c, w) {
+            if let Phase::Move { from: Some(f), to, .. } = &m {
+                if to.at[2] < f.at[2] + CELL { c.tabu.push((f.cell, f.face)) }
+            }
+            c.phase = m;
+            c.stuck = false;
+        } else if b.pos[2] <= c.floor_z {
+            // Never left the ground: the wall can't be climbed from here.
+            b.mode = Mode::Stand;
+            crate::walk::stand_feet(b, w);
+            return Some(Outcome::Refused);
+        } else {
+            if !c.stuck { c.stuck = true; out = Some(Outcome::Blocked) }
+            c.phase = Phase::Idle { wait: MOVE_TICKS };
+        }
+    }
+    // Motion.
+    let mut done = false;
+    match c.phase.clone() {
+        Phase::Move { limb, from, to, t, start, mid, z1 } => {
+            let target = if t < SHIFT_TICKS {
+                let k = (t + 1) as i64;
+                [lerp(start[0], mid[0], k, SHIFT_TICKS as i64), lerp(start[1], mid[1], k, SHIFT_TICKS as i64), start[2]]
+            } else {
+                if t == SHIFT_TICKS { c.limbs[limb] = None; if limb >= 2 { b.feet[limb - 2] = None } }
+                let n = (MOVE_TICKS - SHIFT_TICKS) as i64;
+                [mid[0], mid[1], lerp(start[2], z1, (t - SHIFT_TICKS + 1) as i64, n)]
+            };
+            move_to(b, &mut c, target);
+            if t + 1 == MOVE_TICKS {
+                c.limbs[limb] = Some(to);
+                if limb >= 2 { b.feet[limb - 2] = Some(Plant { cell: to.cell, at: to.at }) }
+                c.phase = Phase::Idle { wait: 0 };
+            } else {
+                c.phase = Phase::Move { limb, from, to, t: t + 1, start, mid, z1 };
+            }
+        }
+        Phase::Mantle { t, start, end } => {
+            let k = (t + 1) as i64;
+            let n = MANTLE_TICKS as i64;
+            move_to(b, &mut c, [lerp(start[0], end[0], k, n), lerp(start[1], end[1], k, n), lerp(start[2], end[2], k, n)]);
+            if t + 1 == MANTLE_TICKS { done = true } else { c.phase = Phase::Mantle { t: t + 1, start, end } }
+        }
+        Phase::Idle { .. } => {}
+    }
+    if b.pos[2] > c.best_z { c.best_z = b.pos[2]; c.tabu.clear() }
+    if done {
+        b.mode = Mode::Stand;
+        crate::walk::stand_feet(b, w);
+        return Some(Outcome::Climbed);
+    }
+    // The world decides: the real check on the contacts as they are.
+    let mut e = if matches!(c.phase, Phase::Mantle { .. }) {
+        // Over the lip: the hands' jugs take the weight (scripted; no LP).
+        let mut s = split(b, &c, w, &[c.limbs[0], c.limbs[1], None, None], b.pos, false, false);
+        s.ok = true;
+        s
+    } else {
+        split(b, &c, w, &c.limbs.clone(), b.pos, true, true)
+    };
+    if !e.ok {
+        let l = e.fail.unwrap_or(0);
+        if let Some(h) = c.limbs[l] { if e.crumbled { c.broken.push((h.cell, h.face)) } }
+        c.limbs[l] = None;
+        if l >= 2 { b.feet[l - 2] = None }
+        // A move under way is abandoned (its limb stays off).
+        if matches!(c.phase, Phase::Move { .. }) { c.phase = Phase::Idle { wait: 0 } }
+        let left = c.limbs.iter().flatten().count();
+        let caught = if left >= 3 { split(b, &c, w, &c.limbs.clone(), b.pos, true, true) } else { Split::default() };
+        if caught.ok {
+            e = caught;
+            out = Some(Outcome::Slipped { caught: true });
+        } else {
+            b.feet = [None, None];
+            b.mode = Mode::Fall { from_z: b.pos[2] };
+            return Some(Outcome::Slipped { caught: false });
+        }
+    }
+    // Fatigue, loads, the cost of being on the wall.
+    for k in 0..2 {
+        let on = c.limbs[k].is_some();
+        grip_step(&mut c.grip[k], if on { e.tl[k] } else { 0 }, !on || e.tl[k] == 0);
+    }
+    c.load = e.vert;
+    c.hand_force = e.hand;
+    if e.share > 0 {
+        let f = (e.share * 1000 / H_REF_PERMILLE).min(1000) as i128;
+        b.burn(b.mass() as i128 * ON_WALL_Q_PER_UG * f / 1000);
+    }
+    b.mode = Mode::Climb(c);
+    out
+}
+
+// ── For the world and the renderer ────────────────────────────────────────
+
+/// The force a climbing body puts on its hold cells this tick: (cell, µN
+/// downward), in limb order (vertical only; the wall's sideways share isn't
+/// passed on).
+pub fn loads(c: &Climbing) -> Vec<([i64; 3], i64)> {
+    (0..4).filter_map(|l| c.limbs[l].filter(|_| c.load[l] > 0).map(|h| (h.cell, c.load[l]))).collect()
+}
+
+/// Where each limb's end is, µm: on its hold, or for the limb in the air
+/// partway from its old hold to its new one. For the renderer only.
+pub fn points(c: &Climbing) -> [Option<[i64; 3]>; 4] {
+    let mut p = c.limbs.map(|h| h.map(|h| h.at));
+    if let Phase::Move { limb, from, to, t, .. } = c.phase {
+        if t > SHIFT_TICKS {
+            let k = (t - SHIFT_TICKS) as i64;
+            let n = (MOVE_TICKS - SHIFT_TICKS) as i64;
+            let a = from.map_or(to.at, |h| h.at);
+            // An arc: out from the wall at mid-swing.
+            let lift = CELL * k * (n - k) * 4 / (n * n);
+            p[limb] = Some([lerp(a[0], to.at[0], k, n), lerp(a[1], to.at[1], k, n), lerp(a[2], to.at[2], k, n) + lift]);
+        }
+    }
+    p
+}

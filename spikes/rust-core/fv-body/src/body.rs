@@ -82,6 +82,8 @@ pub enum Outcome {
     /// Ate `mass` µg holding `energy` µJ of food energy.
     Ate { mass: i64, energy: i64 },
     Took { mass: i64 },
+    /// Lifted another body (`mass` µg) and holds it, ready to carry.
+    Lifted { mass: i64 },
     Refused,
 }
 

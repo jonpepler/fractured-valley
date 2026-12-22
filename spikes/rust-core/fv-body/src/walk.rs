@@ -18,6 +18,30 @@ use crate::ground;
 use crate::units::*;
 use fv_core::world::World;
 
+/// `a / b` (rounding toward zero, as `/` does), in 64-bit arithmetic when
+/// both fit (every walking tick's numbers do): the same answer as 128-bit
+/// division, a fraction of the cost, most of all in wasm.
+#[inline]
+fn div(a: i128, b: i128) -> i128 {
+    if let (Ok(x), Ok(y)) = (i64::try_from(a), i64::try_from(b)) {
+        if y != 0 && !(x == i64::MIN && y == -1) { return (x / y) as i128 }
+    }
+    a / b
+}
+
+/// ⌊√n⌋, exactly [`isqrt`], in 64-bit arithmetic when `n` < 2⁶².
+#[inline]
+fn sqrt_floor(n: i128) -> i128 {
+    if n > 0 && n < 1 << 62 {
+        let n = n as u64;
+        let mut x = (n as f64).sqrt() as u64;
+        while x * x > n { x -= 1 }
+        while (x + 1) * (x + 1) <= n { x += 1 }
+        return x as i128;
+    }
+    isqrt(n)
+}
+
 /// Minetti's walking cost at gradient `g_permille` (‰), mJ/kg/m, from the
 /// polynomial in integers (‰ powers scaled down step by step).
 pub fn minetti_walk(g_permille: i64) -> i64 {
@@ -39,7 +63,7 @@ pub fn minetti_run(g_permille: i64) -> i64 {
 /// Above this speed a person runs (Froude number v²/(g·leg) ≈ 0.5).
 pub fn run_speed(leg_um: i64) -> i64 {
     // v = √(0.5·g·leg), in µm/tick: g·leg = G·leg (µm²/tick²).
-    isqrt(G as i128 * leg_um as i128 / 2) as i64
+    sqrt_floor(div(G as i128 * leg_um as i128, 2)) as i64
 }
 
 /// Stride (two steps) at speed `v` µm/tick for hip height `leg` µm, µm:
@@ -51,17 +75,17 @@ pub fn stride(v: i64, leg: i64) -> i64 {
         407, 501, 566, 617, 660, 697, 730, 760, 787, 812, 836, 858, 879, 899, 917, 935, 952, 969, 985, 1000,
         1015, 1029, 1043, 1056, 1069, 1082, 1094, 1106, 1118, 1129, 1141, 1151, 1162, 1173, 1183, 1193, 1203, 1212, 1222, 1231,
     ];
-    let fr_x20 = (v as i128 * v as i128 * 20 / (G as i128 * leg as i128)) as usize; // Fr × 20
+    let fr_x20 = div(v as i128 * v as i128 * 20, G as i128 * leg as i128) as usize; // Fr × 20
     let p = POW03[fr_x20.clamp(1, 40) - 1];
-    (23 * leg as i128 * p as i128 / 10_000) as i64
+    div(23 * leg as i128 * p as i128, 10_000) as i64
 }
 
 /// The integer direction from `a` to `b`, scaled to `len`, and the distance.
 pub fn toward(a: [i64; 2], b: [i64; 2], len: i64) -> ([i64; 2], i64) {
     let d = [b[0] - a[0], b[1] - a[1]];
-    let dist = isqrt(d[0] as i128 * d[0] as i128 + d[1] as i128 * d[1] as i128) as i64;
+    let dist = sqrt_floor(d[0] as i128 * d[0] as i128 + d[1] as i128 * d[1] as i128) as i64;
     if dist == 0 { return ([0, 0], 0) }
-    ([(d[0] as i128 * len as i128 / dist as i128) as i64, (d[1] as i128 * len as i128 / dist as i128) as i64], dist)
+    ([div(d[0] as i128 * len as i128, dist as i128) as i64, div(d[1] as i128 * len as i128, dist as i128) as i64], dist)
 }
 
 /// Plant both feet under a standing body, side by side across its heading.
@@ -103,9 +127,9 @@ pub fn step(b: &mut Body, w: &World, goal: [i64; 2], speed: i64) -> Option<Outco
         Some(z) if ground::clear(w, col[0], col[1], z, b.build.height) => {
             b.set_velocity_muscle([v[0], v[1], 0]);
             let dz = ground::top_um(z) - b.pos[2];
-            let d = isqrt(v[0] as i128 * v[0] as i128 + v[1] as i128 * v[1] as i128) as i64;
+            let d = sqrt_floor(v[0] as i128 * v[0] as i128 + v[1] as i128 * v[1] as i128) as i64;
             // The gradient over this tick's way, ‰.
-            let grade = if d > 0 { (dz as i128 * 1000 / d as i128) as i64 } else { 0 };
+            let grade = if d > 0 { div(dz as i128 * 1000, d as i128) as i64 } else { 0 };
             let cost_mj = if speed >= run_speed(b.build.leg) { minetti_run(grade) } else { minetti_walk(grade) };
             // q = mJ/kg/m × kg × m: mJ·µg·µm × 1e-3·1e-9·1e-6 J / 2e-19 = ×5.
             let met = (cost_mj.max(0) as i128) * b.mass() as i128 * d as i128 * 5;

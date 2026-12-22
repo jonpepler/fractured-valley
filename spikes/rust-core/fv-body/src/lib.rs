@@ -62,11 +62,18 @@ impl Bodies {
     pub fn act(&mut self, id: u64, act: Act, sim: &mut Sim) -> Option<Outcome> {
         let b = self.get_mut(id)?;
         if matches!(b.mode, Mode::Fall { .. } | Mode::Lie { .. }) { return Some(Outcome::Refused) }
+        // A body in a hug or a carry answers through the joint act.
+        if matches!(b.mode, Mode::Joint(_)) { return joint::act(&mut self.list, id, &act) }
+        // A climber finishes (tops out, slips or gives up) before anything else.
+        if matches!(b.mode, Mode::Climb(_)) && !matches!(act, Act::ClimbTo { .. }) { return Some(Outcome::Refused) }
         match act {
             Act::Stand => { b.set_velocity_muscle([0; 3]); walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; None }
             Act::WalkTo { goal, speed } => { b.mode = Mode::Walk { goal, speed }; None }
-            Act::ClimbTo { goal } => { b.mode = Mode::Climb(climb::Climbing { goal }); None }
-            Act::Hug { .. } | Act::Carry { .. } | Act::Eat { .. } | Act::Take { .. } => Some(Outcome::Refused),
+            Act::ClimbTo { goal } => climb::start(b, &sim.world, goal),
+            Act::Take { cell, hand } => Some(eat::take(b, cell, hand, sim)),
+            Act::Eat { hand } => eat::start(b, hand, &sim.world.subs),
+            Act::Hug { partner } => joint::hug(&mut self.list, id, partner, sim.world.tick),
+            Act::Carry { partner } => joint::carry(&mut self.list, id, partner, sim.world.tick),
         }
     }
 
@@ -78,6 +85,7 @@ impl Bodies {
         for b in self.list.iter_mut() {
             // Basal metabolism: the store warms the body.
             if b.store >= BASAL_Q { b.burn(BASAL_Q) }
+            eat::digest(b);
             let o = match b.mode.clone() {
                 Mode::Stand => { if b.feet.iter().any(|f| f.is_none()) { walk::stand_feet(b, &sim.world) } support_check(b, &sim.world) }
                 Mode::Walk { goal, speed } => walk::step(b, &sim.world, goal, speed),
@@ -85,12 +93,16 @@ impl Bodies {
                 Mode::Lie { ticks } => {
                     if ticks == 0 { walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; Some(Outcome::Up) } else { b.mode = Mode::Lie { ticks: ticks - 1 }; None }
                 }
-                Mode::Climb(c) => climb::step(b, &sim.world, &c),
-                Mode::Joint(_) | Mode::Eat(_) => None,
+                Mode::Climb(_) => climb::step(b, &sim.world),
+                Mode::Eat(e) => eat::step(b, e, &sim.world.subs),
+                // Joint acts run below, a pair at a time.
+                Mode::Joint(_) => None,
             };
             if let Some(o) = o { out.push((b.id, o)) }
             if tick % HEAT_EVERY == 0 { give_heat(b, sim) }
         }
+        out.extend(joint::step_all(&mut self.list, &sim.world));
+        out.sort_by_key(|o| o.0);
         self.loads = loads(&self.list);
         out
     }
@@ -115,9 +127,11 @@ fn give_heat(b: &mut Body, sim: &mut Sim) {
     let c = cell_of([b.pos[0], b.pos[1], b.pos[2] + 13 * CELL]);
     let w = &mut sim.world;
     if c.iter().any(|&v| v < 0) || c[0] >= w.nx as i64 || c[1] >= w.ny as i64 || c[2] >= w.nz as i64 { return }
-    let subs = w.subs.clone();
-    let cell = w.get_mut(c[0] as usize, c[1] as usize, c[2] as usize);
-    *cell.surface_store(&subs) += fv_core::units::Energy(uj);
+    // As `World::get_mut` does (wake the brick), without cloning the
+    // substance table: the cell and the table are separate fields.
+    let i = w.idx(c[0] as usize, c[1] as usize, c[2] as usize);
+    w.sleep.touch(i / fv_core::world::BRICK_CELLS);
+    *w.cells[i].surface_store(&w.subs) += fv_core::units::Energy(uj);
     sim.books.commands += uj as i128;
     b.heat -= q_of_uj(uj);
     b.given += q_of_uj(uj);
@@ -128,8 +142,10 @@ fn give_heat(b: &mut Body, sim: &mut Sim) {
 pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
     let mut v: Vec<([i64; 3], i64)> = Vec::new();
     for b in list {
-        if matches!(b.mode, Mode::Fall { .. }) { continue }
-        let w = b.weight_un();
+        if matches!(b.mode, Mode::Fall { .. }) || joint::carried(b) { continue }
+        // A climber's weight is on its holds (climb::loads).
+        if let Mode::Climb(c) = &b.mode { v.extend(climb::loads(c)); continue }
+        let w = b.weight_un() + joint::borne(list, b);
         let feet: Vec<[i64; 3]> = b.feet.iter().flatten().map(|f| f.cell).collect();
         if feet.is_empty() {
             let c = b.feet_cell();
