@@ -16,6 +16,7 @@ pub mod body;
 pub mod climb;
 pub mod eat;
 pub mod fall;
+pub mod fly;
 pub mod ground;
 pub mod joint;
 pub mod pose;
@@ -70,6 +71,11 @@ pub enum Act {
     /// top), forefeet first (`wild`): `Pounced` on landing. People:
     /// `Refused`.
     Pounce { target: [i64; 3] },
+    /// A bird takes off (a crouch, a leg push), flies by flap-bounding to
+    /// `goal` (µm) and lands on the top face there (`fly`): `Landed` on
+    /// touch-down; into a wall, the fall's `Fell`. In the air, a new
+    /// `FlyTo` re-aims it; anything else is `Refused`. Others: `Refused`.
+    FlyTo { goal: [i64; 3] },
 }
 
 /// Every body, in id order (the order they act in: deterministic).
@@ -116,12 +122,16 @@ impl Bodies {
     /// already holds the matter), reported by the next step.
     pub fn act(&mut self, id: u64, act: Act, sim: &mut Sim) -> Option<Outcome> {
         if let Act::WalkTo { speed, .. } = act { if speed <= 0 { return Some(Outcome::Refused) } }
-        // Four feet don't climb, hug or carry (yet).
+        // Four feet (and birds) don't climb, hug or carry (yet).
         let quad = |id: u64| self.list.iter().any(|b| b.id == id && b.build.plan != Plan::Biped);
+        let four = |id: u64| self.list.iter().any(|b| b.id == id && b.build.quad().is_some());
+        let bird = |id: u64| self.list.iter().any(|b| b.id == id && b.build.wing().is_some());
         match act {
             Act::ClimbTo { .. } if quad(id) => return Some(Outcome::Refused),
             Act::Hug { partner } | Act::Carry { partner } if quad(id) || quad(partner) => return Some(Outcome::Refused),
-            Act::Posture(_) | Act::Pounce { .. } if !quad(id) => return Some(Outcome::Refused),
+            Act::Posture(_) if !quad(id) => return Some(Outcome::Refused),
+            Act::Pounce { .. } if !four(id) => return Some(Outcome::Refused),
+            Act::FlyTo { .. } if !bird(id) => return Some(Outcome::Refused),
             _ => {}
         }
         let pending = &mut self.pending;
@@ -129,6 +139,15 @@ impl Bodies {
         if matches!(b.mode, Mode::Fall { .. } | Mode::Lie { .. }) { return Some(Outcome::Refused) }
         // In the air, or landing, a pounce runs its course.
         if matches!(&b.mode, Mode::Pounce(p) if p.stage != wild::Stage::Crouch) { return Some(Outcome::Refused) }
+        // Pushing off or in the air, a bird can only re-aim.
+        if let Mode::Fly(f) = &mut b.mode {
+            if matches!(f.stage, fly::Stage::Push | fly::Stage::Air) {
+                return match act {
+                    Act::FlyTo { goal } if ground::inside_xy(&sim.world, goal[0].div_euclid(CELL), goal[1].div_euclid(CELL)) => { f.goal = goal; None }
+                    _ => Some(Outcome::Refused),
+                };
+            }
+        }
         // A body in a hug or a carry answers through the joint act.
         if matches!(b.mode, Mode::Joint(_)) { return joint::act(&mut self.list, id, &act, &sim.world, &mut self.pending) }
         // A climber can only re-aim, step off or let go.
@@ -170,6 +189,11 @@ impl Bodies {
         // A posture or a crouch the new act replaces (a lying body gets up).
         if matches!(b.mode, Mode::Posture(_)) { if let Some(o) = wild::leave(b) { pending.push((id, o)) } }
         if matches!(b.mode, Mode::Pounce(_)) { pending.push((id, Outcome::Interrupted)); b.mode = Mode::Stand }
+        // A crouch before take-off is cut short; a landing is already over.
+        if let Mode::Fly(f) = &b.mode {
+            if f.stage == fly::Stage::Crouch { pending.push((id, Outcome::Interrupted)) }
+            b.mode = Mode::Stand;
+        }
         let r = match act {
             Act::Stand => { b.set_velocity_muscle([0; 3]); walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; Some(Outcome::Stopped) }
             Act::WalkTo { goal, speed } => { b.mode = Mode::Walk { goal, speed }; None }
@@ -181,8 +205,9 @@ impl Bodies {
             Act::Carry { partner } => joint::carry(&mut self.list, id, partner, sim.world.tick),
             Act::Posture(p) => wild::start(b, &sim.world, p),
             Act::Pounce { target } => wild::pounce(b, &sim.world, target),
+            Act::FlyTo { goal } => fly::start(b, &sim.world, goal),
         };
-        if was_walk && r != Some(Outcome::Refused) && matches!(act, Act::Stand | Act::WalkTo { .. } | Act::ClimbTo { .. } | Act::Posture(_) | Act::Pounce { .. }) {
+        if was_walk && r != Some(Outcome::Refused) && matches!(act, Act::Stand | Act::WalkTo { .. } | Act::ClimbTo { .. } | Act::Posture(_) | Act::Pounce { .. } | Act::FlyTo { .. }) {
             self.pending.push((id, Outcome::Interrupted));
         }
         r
@@ -255,6 +280,7 @@ impl Bodies {
                 Mode::Joint(_) => None,
                 Mode::Posture(_) => wild::step(b, &sim.world),
                 Mode::Pounce(_) => wild::pounce_step(b, &sim.world),
+                Mode::Fly(_) => fly::step(b, &sim.world),
             };
             let o = match snap {
                 Some(s) if b.store < 0 => {
@@ -272,7 +298,7 @@ impl Bodies {
                 }
                 _ => o,
             };
-            if matches!(o, Some(Outcome::Fell { .. } | Outcome::Pounced { .. })) { give_impact(b, sim, b.heat - heat0) }
+            if matches!(o, Some(Outcome::Fell { .. } | Outcome::Pounced { .. } | Outcome::Landed { .. })) { give_impact(b, sim, b.heat - heat0) }
             if let Some(o) = o { out.push((b.id, o)) }
             // A falling body has no foot down (a quadruped's fore pair too).
             if matches!(b.mode, Mode::Fall { .. }) { b.fore = [None, None] }
@@ -438,6 +464,15 @@ pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
         if let Mode::Climb(c) = &b.mode { v.extend(climb::loads(c)); continue }
         let w = b.weight_un() + joint::borne(list, b);
         let under = { let c = b.feet_cell(); [c[0], c[1], c[2] - 1] };
+        // A bird's take-off push: the weight and the push on its feet.
+        if matches!(&b.mode, Mode::Fly(f) if f.stage == fly::Stage::Push) {
+            let f = fly::push_force(b) + joint::borne(list, b);
+            let feet: Vec<Plant> = b.plants().copied().collect();
+            if feet.is_empty() { v.push((under, f)); continue }
+            let n = feet.len() as i64;
+            for (k, p) in feet.iter().enumerate() { v.push((p.cell, f / n + if (k as i64) < f % n { 1 } else { 0 })) }
+            continue;
+        }
         let moving = b.vel[0] != 0 || b.vel[1] != 0;
         // Lying settled: the weight on the ground under the body (`wild`).
         if let Mode::Posture(p) = &b.mode { if p.posture.lying() && p.settled() { wild::lying_loads(p, w, under, &mut v); continue } }

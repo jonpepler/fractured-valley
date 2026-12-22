@@ -273,6 +273,7 @@ pub fn toward(a: [i64; 2], b: [i64; 2], len: i64) -> ([i64; 2], i64) {
 /// planted: the other carries the weight.
 pub fn stand_feet(b: &mut Body, w: &World) {
     if let Plan::Quadruped(q) = b.build.plan { return stand_quad(b, w, &q) }
+    if let Plan::Bird(_) = b.build.plan { return crate::fly::stand_feet(b, w) }
     let c = b.feet_cell();
     let side = [-b.facing[1], b.facing[0]];
     for (k, s) in [(0usize, 1i64), (1, -1)] {
@@ -346,7 +347,10 @@ fn cost_quad(b: &Body, d: i64, dz: i64, grade: i64) -> i128 {
     let m = b.mass();
     let (c0, ci) = if b.gait.kind.walking() { (minetti_walk(0), minetti_walk(grade)) } else { (minetti_run(0), minetti_run(grade)) };
     let met = cot_mj_per_kg_m(m) as i128 * ci.max(0) as i128 * m as i128 * d as i128 * 5 / c0.max(1) as i128;
-    let postural = per_kg_tick_q(intercept_mw_per_kg(m) - kleiber_mw_per_kg(b.frame), m);
+    // The resting rate it already pays (`Body::basal_q`): Kleiber's for a
+    // quadruped, a bird its own passerine rate.
+    let rest = match b.build.plan { Plan::Bird(w) => w.bmr_mw * 1_000_000_000 / b.build.mass.max(1), _ => kleiber_mw_per_kg(b.frame) };
+    let postural = per_kg_tick_q(intercept_mw_per_kg(m) - rest, m);
     (met + postural).max(potential(m, dz))
 }
 
@@ -387,6 +391,7 @@ fn advance(b: &mut Body, w: &World, to: [i64; 2], z: i64, speed: i64) {
     b.lift(dz); // store pays the vertical work (or heat takes it going down)
     b.burn((met - up.max(0)).max(0));
     if let Plan::Quadruped(q) = b.build.plan { return gait_quad(b, w, &q, d, z, speed) }
+    if let Plan::Bird(wing) = b.build.plan { return crate::fly::hops(b, w, &wing, d, z) }
     biped_steps(b, w, to, z, d, stride(speed, b.build.leg) / 2)
 }
 
@@ -497,6 +502,16 @@ pub fn contacts(b: &Body) -> Contacts {
                 plants: [b.foot(LH), b.foot(LF), b.foot(RH), b.foot(RF)],
                 u: std::array::from_fn(|k| foot_phase(g, k).0),
                 share: [hind, fore, hind, fore],
+                duty: g.duty, step: g.step,
+            }
+        }
+        // A bird hops: both feet together, half the weight each.
+        Plan::Bird(_) => {
+            let g = &b.gait;
+            Contacts {
+                plants: [b.feet[0], None, b.feet[1], None],
+                u: std::array::from_fn(|k| foot_phase(g, k).0),
+                share: [500, 0, 500, 0],
                 duty: g.duty, step: g.step,
             }
         }

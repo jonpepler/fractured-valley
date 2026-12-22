@@ -280,6 +280,7 @@ pub fn figure(b: &Body, tick: u64, frac: f32) -> Figure { figure_in(b, None, Non
 /// for two-body acts, at the partner.
 pub fn figure_in(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64, frac: f32) -> Figure {
     if let crate::body::Plan::Quadruped(q) = b.build.plan { return quad_figure(b, w, &q, tick, frac) }
+    if let crate::body::Plan::Bird(g) = b.build.plan { return bird_figure(b, w, &g, tick, frac) }
     let r = Rig::of(&b.build);
     let fr = frame_of(b.facing);
     let t = tick as f32 + frac;
@@ -301,7 +302,7 @@ pub fn figure_in(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64,
         Mode::Eat(e) => (eat(b, &r, fr, t, frac, e), Hint::Graze, 0),
         Mode::Take(k) => (take(b, &r, t, frac, k), Hint::Stand, 0),
         // Quadrupeds only (`Bodies::act` refuses them for people).
-        Mode::Posture(_) | Mode::Pounce(_) => (stand(b, &r, fr, t), Hint::Stand, 0),
+        Mode::Posture(_) | Mode::Pounce(_) | Mode::Fly(_) => (stand(b, &r, fr, t), Hint::Stand, 0),
         Mode::Joint(j) => joint(b, w, &r, fr, t, frac, j, partner.filter(|p| p.id == j.partner)),
     };
     let moving = matches!(b.mode, Mode::Walk { .. } | Mode::Fall { .. } | Mode::Joint(_));
@@ -1371,7 +1372,7 @@ pub struct Smoother {
 struct Track { id: u64, kind: u8, last: Vec<V>, offset: Vec<V>, since: f32, over: f32 }
 
 fn kind(m: &Mode) -> u8 {
-    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9 }
+    match m { Mode::Stand => 0, Mode::Walk { .. } => 1, Mode::Fall { .. } => 2, Mode::Lie { .. } => 3, Mode::Climb(_) => 4, Mode::Joint(_) => 5, Mode::Eat(_) => 6, Mode::Take(_) => 7, Mode::Posture(_) => 8, Mode::Pounce(_) => 9, Mode::Fly(_) => 10 }
 }
 
 /// How long a blend from one mode kind to another takes, ticks.
@@ -1686,5 +1687,223 @@ mod tests {
                 bones_keep_length(&f, &r);
             }
         }
+    }
+}
+
+// ── Birds ─────────────────────────────────────────────────────────────────
+
+/// A bird's figure: `fv_draw::Plan::Bird`, 15 joints (`fly` for the sim).
+/// Proportions as fv-draw's stand-in bird, `size` its length (a tit 1.4
+/// cells).
+/// - **Standing, perched**: the feet on their plants, the body over them,
+///   head up and turning now and then (`Hint::Stand`).
+/// - **Hopping** (`Hint::Hop`): through each hop's stance the feet stay on
+///   their plants; in its flight phase the body rises on an arc and the
+///   feet are tucked, moving on to the next touch-down.
+/// - **Postures**: Alert (head high), Graze (pecking at the ground),
+///   Bedded and Crouch (sitting low on the feet, `Hint::Rest`), Curled
+///   (head tucked back, `Hint::Sleep`).
+/// - **Take-off**: crouched low with the wings lifting, then legs straight
+///   on the push (`Hint::Flee`, as through the first climbing wingbeats).
+/// - **Flapping** (`Hint::Fly`): the wings beat at `Wing::flap_mhz`, spread
+///   on the down-stroke, the wrist folded on the up; legs tucked, the body
+///   pitched along the climb or descent. **Bounding**: wings folded tight
+///   to the body.
+/// - **Landing**: the wings held up and spread, then folding, over
+///   `fly::LAND_TICKS`.
+/// - Falling: wings flailing; lying (after a fall): low on its side.
+pub fn bird_figure(b: &Body, w: Option<&World>, g: &crate::body::Wing, tick: u64, frac: f32) -> Figure {
+    use crate::fly::Stage as FS;
+    use fv_draw::bird as J;
+    let s = g.length as f32 / CELL as f32;
+    let fr = frame_of(b.facing);
+    let t = tick as f32 + frac;
+    let airborne = crate::fly::airborne(b);
+    let falling = matches!(b.mode, Mode::Fall { .. });
+    let moving = matches!(b.mode, Mode::Walk { .. }) || airborne || falling;
+    let bounding = matches!(&b.mode, Mode::Fly(f) if f.stage == FS::Air && f.bound);
+    // Between ticks: on along its velocity (and its arc, ballistic), but
+    // never past a solid the next tick would meet.
+    let mut ahead = if moving { b.vel.map(|v| (v as f32 * frac) as i64) } else { [0; 3] };
+    if falling || bounding { ahead[2] -= (0.5 * crate::units::G as f32 * frac * frac) as i64 }
+    let mut to = [b.pos[0] + ahead[0], b.pos[1] + ahead[1], b.pos[2] + ahead[2]];
+    if let (Some(w), true) = (w, moving) { if let Some(h) = crate::fly::first_solid(w, b.pos, to) { to = h.at } }
+    let g0 = cells(to);
+    let mut j = vec![[0.0f32; 3]; J::COUNT];
+    // The wings for a flap at phase `p` (radians), spread `open` (0 folded
+    // … 1 beating), from fv-draw's stand-in.
+    // Wing lengths scaled so the spread wings span `Wing::span` (the
+    // stand-in's reach out from the midline is 1.16 lengths).
+    let ws = g.span as f32 / (2.32 * g.length as f32);
+    let wings = |j: &mut Vec<V>, body: V, p: f32, open: f32, up: f32| {
+        let (flap, fold) = (0.2 + 0.85 * p.sin() + up, p.cos().max(0.0));
+        for (side, ids) in [(1.0f32, J::L_WING), (-1.0, J::R_WING)] {
+            let sh = comb(&[(body, 1.0), (fr.f, 0.06 * s), (fr.l, side * 0.12 * s * ws), (UP, 0.05 * s)]);
+            let arm = 0.42 * s * ws * (1.0 - 0.35 * fold);
+            let (sa, ca) = flap.sin_cos();
+            let wrist = comb(&[(sh, 1.0), (fr.f, -0.05 * s), (fr.l, side * arm * ca), (UP, arm * sa)]);
+            let a2 = flap * 1.25 - 0.5 * fold;
+            let hand = 0.62 * s * ws * (1.0 - 0.3 * fold);
+            let tip = comb(&[(wrist, 1.0), (fr.f, -0.15 * s - 0.3 * s * fold), (fr.l, side * hand * a2.cos()), (UP, hand * a2.sin())]);
+            // Folded: along the body, tips over the tail.
+            let f_sh = comb(&[(body, 1.0), (fr.f, 0.08 * s), (fr.l, side * 0.12 * s), (UP, 0.06 * s)]);
+            let f_wr = comb(&[(body, 1.0), (fr.l, side * 0.14 * s)]);
+            let f_tip = comb(&[(body, 1.0), (fr.f, -0.42 * s), (fr.l, side * 0.08 * s)]);
+            j[ids[0]] = lerp(f_sh, sh, open);
+            j[ids[1]] = lerp(f_wr, wrist, open);
+            j[ids[2]] = lerp(f_tip, tip, open);
+        }
+    };
+    let beat = |t: f32| TAU * t * 0.05 * g.flap_mhz as f32 / 1000.0;
+    let mut hint = Hint::Stand;
+    let mut phase = 0u8;
+    // In the air (flying, falling, the push): the body over the feet' point.
+    let air = match &b.mode {
+        Mode::Fly(f) if f.stage == FS::Air => Some((if f.bound { 0.0 } else { 1.0 }, f.t < crate::fly::CLIMB_TICKS + 2)),
+        Mode::Fall { .. } => Some((0.7, false)),
+        _ => None,
+    };
+    if let Some((open, leaving)) = air {
+        let v = b.vel;
+        let hs = ((v[0] as f32).powi(2) + (v[1] as f32).powi(2)).sqrt();
+        let pitch = (v[2] as f32).atan2(hs.max(1.0)).clamp(-0.5, 0.6) * 0.5;
+        let body = add(g0, mul(UP, 0.12 * s));
+        let along = add(mul(fr.f, pitch.cos()), mul(UP, pitch.sin()));
+        let p = if falling { t * 1.7 } else { beat(t) };
+        let bob = if open > 0.5 && !falling { -0.04 * s * p.sin() } else { 0.0 };
+        let body = add(body, mul(UP, bob));
+        j[J::BODY] = body;
+        j[J::NECK] = comb(&[(body, 1.0), (along, 0.24 * s), (UP, 0.04 * s)]);
+        j[J::HEAD] = comb(&[(body, 1.0), (along, 0.38 * s), (UP, 0.06 * s)]);
+        j[J::BEAK] = comb(&[(body, 1.0), (along, 0.53 * s), (UP, 0.04 * s)]);
+        j[J::TAIL] = comb(&[(body, 1.0), (along, -0.5 * s)]);
+        wings(&mut j, body, p, open, 0.0);
+        for (side, ids) in [(1.0f32, J::L_LEG), (-1.0, J::R_LEG)] {
+            j[ids[0]] = comb(&[(body, 1.0), (along, -0.1 * s), (fr.l, side * 0.05 * s), (UP, -0.1 * s)]);
+            j[ids[1]] = comb(&[(body, 1.0), (along, -0.26 * s), (fr.l, side * 0.04 * s), (UP, -0.12 * s)]);
+        }
+        hint = if falling { Hint::Alert } else if leaving { Hint::Flee } else { Hint::Fly };
+        phase = ((p / TAU).rem_euclid(1.0) * 255.0) as u8;
+    } else {
+        // On its feet (or crouching to leave, or landing).
+        let planted = |k: usize| b.feet[k].map(|p| cells(p.at)).unwrap_or_else(|| comb(&[(g0, 1.0), (fr.l, side(k) * 0.07 * s)]));
+        let mut feet = [planted(0), planted(1)];
+        let (mut lift, mut peck, mut low, mut tall, mut sleep, mut open, mut up) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, false, 0.0f32, 0.0f32);
+        let mut p = 0.0f32;
+        match &b.mode {
+            Mode::Walk { .. } => {
+                hint = Hint::Hop;
+                let gt = &b.gait;
+                let pf = crate::walk::GAIT_P as f32;
+                let cyc = (gt.cycle as f32 + gt.step as f32 * frac) / pf;
+                let duty = (gt.duty as f32 / pf).clamp(0.05, 0.95);
+                let u = cyc.rem_euclid(1.0);
+                if u >= duty {
+                    let q = (u - duty) / (1.0 - duty);
+                    let hop = g.hop as f32 / CELL as f32;
+                    lift = 0.25 * s * (PI * q).sin();
+                    for (k, f) in feet.iter_mut().enumerate() {
+                        let mut next = comb(&[(g0, 1.0), (fr.f, (duty * 0.5 + (1.0 - q) * (1.0 - duty)) * hop), (fr.l, side(k) * 0.07 * s)]);
+                        next[2] = ground_z(w, b, next);
+                        *f = add(lerp(*f, next, smooth(q)), mul(UP, lift * 0.8));
+                    }
+                }
+                phase = (u * 255.0) as u8;
+            }
+            Mode::Posture(ps) => {
+                use crate::wild::Posture as P;
+                let k = settle(ps.t, ps.posture.settle_ticks(), frac);
+                match ps.posture {
+                    P::Alert => { hint = Hint::Alert; tall = k }
+                    P::Graze => { hint = Hint::Graze; let c = (t / 12.0).fract(); peck = k * if c < 0.3 { (c / 0.3 * PI).sin() } else { 0.0 } }
+                    P::Bedded | P::Crouch => { hint = Hint::Rest; low = k }
+                    P::Curled => { hint = Hint::Sleep; low = k; sleep = k > 0.5 }
+                }
+            }
+            Mode::Lie { .. } => { hint = Hint::Rest; low = 1.2 }
+            Mode::Fly(f) => match f.stage {
+                FS::Crouch => { hint = Hint::Flee; low = 0.5 * settle(f.t, crate::fly::CROUCH_TICKS, frac); open = 0.3; up = 0.6 }
+                FS::Push => { hint = Hint::Flee; lift = 0.06 * s * frac; tall = 1.0; open = 0.8; up = 0.5; p = beat(t) }
+                _ => {
+                    // Landing: wings up and spread, folding.
+                    let k = settle(f.t, crate::fly::LAND_TICKS, frac);
+                    open = 1.0 - k;
+                    up = 0.6 * (1.0 - k);
+                    p = PI * 0.5;
+                }
+            },
+            _ => {}
+        }
+        let mid = lerp(feet[0], feet[1], 0.5);
+        let body = comb(&[(mid, 1.0), (fr.f, -0.02 * s), (UP, (0.32 - 0.14 * low + 0.04 * tall) * s - 0.06 * s * peck + lift)]);
+        j[J::BODY] = body;
+        let look = if hint == Hint::Alert || hint == Hint::Stand { ((t / 30.0).floor() * 2.39996).sin() * 0.8 } else { 0.0 };
+        let face = yaw(fr.f, look);
+        if sleep {
+            j[J::NECK] = comb(&[(body, 1.0), (fr.f, 0.1 * s), (fr.l, 0.03 * s), (UP, 0.12 * s)]);
+            j[J::HEAD] = comb(&[(body, 1.0), (fr.f, 0.02 * s), (fr.l, 0.07 * s), (UP, 0.17 * s)]);
+            j[J::BEAK] = comb(&[(body, 1.0), (fr.f, -0.1 * s), (fr.l, 0.1 * s), (UP, 0.14 * s)]);
+        } else {
+            let neck = comb(&[(body, 1.0), (fr.f, (0.16 - 0.06 * low) * s + 0.1 * s * peck), (UP, (0.16 - 0.08 * low + 0.06 * tall) * s - 0.25 * s * peck)]);
+            j[J::NECK] = neck;
+            j[J::HEAD] = comb(&[(neck, 1.0), (face, 0.08 * s + 0.06 * s * peck), (UP, (0.08 + 0.03 * tall) * s - 0.18 * s * peck)]);
+            let bd = norm(add(face, mul(UP, -0.15 - 2.5 * peck)));
+            j[J::BEAK] = add(j[J::HEAD], mul(bd, 0.16 * s));
+        }
+        j[J::TAIL] = comb(&[(body, 1.0), (fr.f, -0.45 * s), (UP, (-0.06 + 0.12 * peck) * s)]);
+        wings(&mut j, body, p, open, up);
+        let leg = 0.13 * s;
+        for (k, ids) in [(0usize, J::L_LEG), (1, J::R_LEG)] {
+            let hip = comb(&[(body, 1.0), (fr.l, side(k) * 0.06 * s), (UP, -0.12 * s)]);
+            let (knee, foot) = two_bone(hip, feet[k], leg, leg, mul(fr.f, -1.0));
+            j[ids[0]] = knee;
+            j[ids[1]] = foot;
+        }
+    }
+    if let Some(w) = w { clear_of_cells(&mut j, Plan::Bird, w); bird_clear(&mut j, g0, w) }
+    // A great tit: yellow below, black cap, olive back, blue-grey wings
+    // (fv-render's living example's TIT).
+    let colours = [[0; 3], [0; 3], [0; 3], [0; 3], [0xe4, 0xd0, 0x3c], [0; 3], [0x5c, 0x66, 0x74]];
+    Figure {
+        id: b.id,
+        plan: Plan::Bird,
+        at: g0,
+        joints: j,
+        hint,
+        phase,
+        size: s,
+        colours,
+        facing: [fr.f[0], fr.f[1]],
+        dead: if b.harm >= 1000 { 1 } else { 0 },
+        shape: fv_draw::Shape::default(),
+        marks: vec![(fv_draw::Mark::Head, [0x14, 0x14, 0x18]), (fv_draw::Mark::Back, [0x7a, 0x8c, 0x3c]), (fv_draw::Mark::Wings, [0x5a, 0x6a, 0x78])],
+        held: [None, None],
+    }
+}
+
+/// The last word on a bird's figure (render side): every bone, from the
+/// body out, sampled at 41 points (each 1/40 of it); one that passes
+/// through a solid cell is shortened toward its root until none of its
+/// points does. The body itself, if in a solid, is pulled toward the
+/// feet's point `g0` (open: the sim keeps it so); the wing roots, which
+/// hang off the body without a bone, likewise toward the body.
+fn bird_clear(j: &mut [V], g0: V, w: &World) {
+    use fv_draw::bird as J;
+    let solid = |p: V| crate::ground::solid(w, [p[0].floor() as i64, p[1].floor() as i64, p[2].floor() as i64]);
+    let clear = |a: V, c: V| (0..=40).all(|i| !solid(lerp(a, c, i as f32 / 40.0)));
+    // Shorten a → c until clear (the root `a` is clear).
+    let fix = |a: V, c: V| -> V {
+        let mut c = c;
+        for _ in 0..40 {
+            if clear(a, c) { return c }
+            let k = (0..=40).find(|&i| solid(lerp(a, c, i as f32 / 40.0))).unwrap_or(40);
+            c = lerp(a, c, ((k as f32 - 1.0) / 40.0).max(0.0) * 0.95);
+        }
+        a
+    };
+    if solid(j[J::BODY]) { j[J::BODY] = fix(g0, j[J::BODY]) }
+    for root in [J::L_WING[0], J::R_WING[0]] { j[root] = fix(j[J::BODY], j[root]) }
+    for &(a, c, _, _, _) in Plan::Bird.bones() {
+        if a != c { j[c] = fix(j[a], j[c]) }
     }
 }

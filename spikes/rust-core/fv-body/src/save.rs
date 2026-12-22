@@ -6,14 +6,16 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 4: v3 with a body's day mean of activity,
+//! ## Layout (version 5: v4 with birds (WO26): a build's plan tag 2,
+//! `Plan::Bird` and its `Wing`; mode tag 10, `Mode::Fly`; outcome tag 17,
+//! `Landed`. Version 4 was v3 with a body's day mean of activity,
 //! `active_sum`, and `asleep`, after `gait` (`tee`). Version 3 was v2 with a quadruped's gait ladder and stride
 //! frequency cap in place of its two gait switches, the hare's hop (gait
 //! tag 8), postures and pounces (mode tags 8, 9; outcomes 15, 16). Version
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVB4"                       magic: "FVB" + version byte b'4'
+//! "FVB5"                       magic: "FVB" + version byte b'5'
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -32,12 +34,13 @@
 use crate::body::*;
 use crate::climb::{Climbing, Grip, Hold, Phase};
 use crate::eat::{Eating, Taking};
+use crate::fly::{Flying, Stage as FStage};
 use crate::joint::{Joint, Role, Stage};
 use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVB4";
+pub const MAGIC: &[u8; 4] = b"FVB5";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -188,7 +191,25 @@ fn put_build(w: &mut W, b: &Build) {
             w.i64(*fore_share);
             w.i64(*max_hz);
         }
+        Plan::Bird(g) => {
+            let Wing { length, span, hop, hop_duty, cruise, flap_mhz, flap_ticks, bound_ticks, bmr_mw, flight_x } = g;
+            w.u8(2);
+            for v in [length, span, hop, hop_duty, cruise, flap_mhz] { w.i64(*v) }
+            w.u32(*flap_ticks);
+            w.u32(*bound_ticks);
+            w.i64(*bmr_mw);
+            w.i64(*flight_x);
+        }
     }
+}
+
+fn put_flying(w: &mut W, f: &Flying) {
+    let Flying { goal, stage, t, bound, from_z } = f;
+    w.i64s(goal);
+    w.u8(match stage { FStage::Crouch => 0, FStage::Push => 1, FStage::Air => 2, FStage::Land => 3 });
+    w.u32(*t);
+    w.bool(*bound);
+    w.i64(*from_z);
 }
 
 fn put_plant(w: &mut W, p: &Plant) {
@@ -217,6 +238,7 @@ fn put_mode(w: &mut W, m: &Mode) {
         Mode::Take(t) => { w.u8(7); put_taking(w, t) }
         Mode::Posture(p) => { w.u8(8); put_posing(w, p) }
         Mode::Pounce(p) => { w.u8(9); put_pouncing(w, p) }
+        Mode::Fly(f) => { w.u8(10); put_flying(w, f) }
     }
 }
 
@@ -332,6 +354,7 @@ fn put_outcome(w: &mut W, o: &Outcome) {
         Outcome::Refused => w.u8(14),
         Outcome::Posed(p) => { w.u8(15); w.u8(posture_tag(*p)) }
         Outcome::Pounced { hit, miss } => { w.u8(16); w.bool(*hit); w.i64(*miss) }
+        Outcome::Landed { miss } => { w.u8(17); w.i64(*miss) }
     }
 }
 
@@ -409,8 +432,12 @@ fn get_body(r: &mut R) -> Result<Body, String> {
 
 fn get_build(r: &mut R) -> Result<Build, String> {
     let (height, leg, arm, step_up, step_down, mass) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?);
-    let plan = match r.tag("plan", 1)? {
+    let plan = match r.tag("plan", 2)? {
         0 => Plan::Biped,
+        2 => Plan::Bird(Wing {
+            length: r.i64()?, span: r.i64()?, hop: r.i64()?, hop_duty: r.i64()?, cruise: r.i64()?, flap_mhz: r.i64()?,
+            flap_ticks: r.u32()?, bound_ticks: r.u32()?, bmr_mw: r.i64()?, flight_x: r.i64()?,
+        }),
         _ => {
             let (body, half_width) = (r.i64()?, r.i64()?);
             let n = r.u8()?;
@@ -430,7 +457,7 @@ fn get_held(r: &mut R) -> Result<Held, String> {
 }
 
 fn get_mode(r: &mut R) -> Result<Mode, String> {
-    Ok(match r.tag("mode", 9)? {
+    Ok(match r.tag("mode", 10)? {
         0 => Mode::Stand,
         1 => Mode::Walk { goal: r.i64s()?, speed: r.i64()? },
         2 => Mode::Fall { from_z: r.i64()? },
@@ -440,6 +467,11 @@ fn get_mode(r: &mut R) -> Result<Mode, String> {
         6 => Mode::Eat(get_eating(r)?),
         7 => Mode::Take(get_taking(r)?),
         8 => Mode::Posture(Posing { posture: get_posture(r)?, t: r.u32()?, under: [r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?, r.opt(|r| r.i64s())?] }),
+        10 => Mode::Fly(Flying {
+            goal: r.i64s()?,
+            stage: match r.tag("flight stage", 3)? { 0 => FStage::Crouch, 1 => FStage::Push, 2 => FStage::Air, _ => FStage::Land },
+            t: r.u32()?, bound: r.bool()?, from_z: r.i64()?,
+        }),
         _ => Mode::Pounce(Pouncing {
             target: r.i64s()?,
             stage: match r.tag("pounce stage", 2)? { 0 => PStage::Crouch, 1 => PStage::Flight, _ => PStage::Land },
@@ -541,7 +573,7 @@ fn get_taking(r: &mut R) -> Result<Taking, String> {
 }
 
 fn get_outcome(r: &mut R) -> Result<Outcome, String> {
-    Ok(match r.tag("outcome", 16)? {
+    Ok(match r.tag("outcome", 17)? {
         0 => Outcome::Arrived,
         1 => Outcome::Stopped,
         2 => Outcome::Interrupted,
@@ -558,6 +590,7 @@ fn get_outcome(r: &mut R) -> Result<Outcome, String> {
         13 => Outcome::Lifted { mass: r.i64()? },
         14 => Outcome::Refused,
         15 => Outcome::Posed(get_posture(r)?),
-        _ => Outcome::Pounced { hit: r.bool()?, miss: r.i64()? },
+        16 => Outcome::Pounced { hit: r.bool()?, miss: r.i64()? },
+        _ => Outcome::Landed { miss: r.i64()? },
     })
 }

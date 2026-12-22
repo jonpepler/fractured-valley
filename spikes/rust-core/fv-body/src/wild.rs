@@ -289,5 +289,6 @@ pub fn pounce_step(b: &mut Body, w: &World) -> Option<Outcome> {
     }
 }
 
-/// Whether the body is in the air in a pounce.
-pub fn flying(b: &Body) -> bool { matches!(&b.mode, Mode::Pounce(p) if p.stage == Stage::Flight) }
+/// Whether the body is in the air in a pounce, or a bird's flight
+/// (`fly::airborne`).
+pub fn flying(b: &Body) -> bool { matches!(&b.mode, Mode::Pounce(p) if p.stage == Stage::Flight) || crate::fly::airborne(b) }

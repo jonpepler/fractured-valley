@@ -65,6 +65,13 @@
 //! stands alert, crouches and pounces on a spot 1.5 m ahead (`Act::Pounce`:
 //! a ~1 m high arc, forefeet first), then curls up to sleep.
 //!
+//! **bird** (40 × 40 × 24, a soil meadow; WO26): a great tit hops along
+//! the ground (0.2 m/s, both feet together), pecks (`Posture(Graze)`),
+//! looks up (`Alert`), takes off (a crouch and a leg push), flap-bounds
+//! 2.5 m to the top of a wooden post 1.2 m high and lands on it
+//! (`Act::FlyTo`), sits alert there, and flies back down to the ground.
+//! A tit is 1.4 cells long: run it with `--scale 8` or so.
+//!
 //! People in the new scenes move across the screen (along x − y) so their
 //! limbs are seen from the side.
 //!
@@ -462,6 +469,41 @@ fn animals_setup() -> Setup {
     }
 }
 
+fn bird_setup() -> Setup {
+    use fv_body::wild::Posture;
+    let mut world = World::new(40, 40, 24, 7, celsius(15));
+    ground(&mut world, 4);
+    // A wooden post, its top 1.6 m up (1.2 m over the ground).
+    let subs = world.subs.clone();
+    let wood = Cell::solid_of(WOOD, 1000, 120, celsius(15), &subs);
+    for z in 4..16 { world.set(27, 13, z, wood) }
+    bond_all(&mut world, natural_bonds);
+    let z = um(4.0);
+    let mut tit = Body::new(1, Build::GREAT_TIT, Build::GREAT_TIT.mass, [um(10.5), um(30.5), z], 39_000_000);
+    tit.facing = [707, -707];
+    let posture = |p: Posture| Step::Do(Act::Posture(p));
+    let fly = |x: f64, y: f64, z: f64| Step::Do(Act::FlyTo { goal: [um(x), um(y), um(z)] });
+    let people = vec![person(1, vec![
+        Step::Wait(8), walk_to(13.5, 27.5, 200), posture(Posture::Graze), Step::Wait(30), posture(Posture::Alert), Step::Wait(12),
+        fly(27.5, 13.5, 16.0), Step::Wait(4), posture(Posture::Alert), Step::Wait(30), fly(6.5, 34.5, 4.0),
+    ])];
+    let fly_at = |s: fv_body::fly::Stage, t: u32, bound: Option<bool>| move |bs: &Bodies| matches!(&bs.list[0].mode, Mode::Fly(f) if f.stage == s && f.t == t && bound.is_none_or(|b| f.bound == b));
+    use fv_body::fly::Stage as S;
+    Setup {
+        world, bodies: vec![tit], people, ticks: 260, centre: [20, 20, 7], native: (100, 70), legacy: false, sky: sky_behind_camera(),
+        stills: vec![
+            ("hop", Box::new(|bs: &Bodies| matches!(bs.list[0].mode, Mode::Walk { .. }) && bs.list[0].pos[0] > um(12.0))),
+            ("peck", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Posture(p) if p.posture == Posture::Graze && p.t == 9))),
+            ("crouch", Box::new(fly_at(S::Crouch, 1, None))),
+            ("push", Box::new(fly_at(S::Push, 0, None))),
+            ("flap", Box::new(fly_at(S::Air, 3, Some(false)))),
+            ("bound", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Fly(f) if f.stage == S::Air && f.bound))),
+            ("land", Box::new(fly_at(S::Land, 1, None))),
+            ("perched", Box::new(|bs: &Bodies| matches!(&bs.list[0].mode, Mode::Posture(p) if p.posture == Posture::Alert && p.settled()) && bs.list[0].pos[2] > um(10.0))),
+        ],
+    }
+}
+
 fn walk_fall_setup() -> Setup {
     let (bodies, people) = people();
     Setup {
@@ -737,6 +779,7 @@ fn mode_name(m: &Mode) -> String {
         Mode::Climb(_) => "climb".into(), Mode::Eat(_) => "eat".into(), Mode::Take(_) => "take".into(), Mode::Joint(j) => format!("{:?}", j.role).to_lowercase(),
         Mode::Posture(p) => format!("{:?}", p.posture).to_lowercase(),
         Mode::Pounce(p) => format!("pounce-{:?}", p.stage).to_lowercase(),
+        Mode::Fly(f) => if f.stage == fv_body::fly::Stage::Air && f.bound { "fly-bound".into() } else { format!("fly-{:?}", f.stage).to_lowercase() },
     }
 }
 
@@ -749,6 +792,7 @@ fn main() {
         "hug" => hug_setup(),
         "carry" => carry_setup(),
         "animals" => animals_setup(),
+        "bird" => bird_setup(),
         s => panic!("unknown scene {s:?} (walk-fall, climb, eat, hug, carry, animals)"),
     };
     let Setup { world, bodies: list, people: mut ps, ticks, centre, native, stills, legacy, sky } = setup;

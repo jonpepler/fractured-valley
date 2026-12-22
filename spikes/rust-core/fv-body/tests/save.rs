@@ -119,7 +119,7 @@ impl Seen {
                 Mode::Take(t) => if t.took > 0 { self.take_mid = true },
                 Mode::Joint(j) => match j.role { Role::Hug => self.hug = true, Role::Carrier => self.carrier = true, Role::Carried => self.carried = true },
                 // Quadrupeds' (tests/wildlife.rs runs them through a save).
-                Mode::Posture(_) | Mode::Pounce(_) => {}
+                Mode::Posture(_) | Mode::Pounce(_) | Mode::Fly(_) => {}
             }
             if b.hands.iter().any(|h| h.is_some()) { self.held = true }
         }
@@ -228,6 +228,10 @@ fn every_variant_round_trips_exactly() {
     for (k, stage) in [fv_body::wild::Stage::Crouch, fv_body::wild::Stage::Flight, fv_body::wild::Stage::Land].into_iter().enumerate() {
         modes.push(Mode::Pounce(fv_body::wild::Pouncing { target: [1, -2, i64::MAX], stage, t: k as u32, n: u32::MAX, from_z: -9 }));
     }
+    // Flights (birds, WO26).
+    for (k, stage) in [fv_body::fly::Stage::Crouch, fv_body::fly::Stage::Push, fv_body::fly::Stage::Air, fv_body::fly::Stage::Land].into_iter().enumerate() {
+        modes.push(Mode::Fly(fv_body::fly::Flying { goal: [i64::MIN, 2, -3], stage, t: u32::MAX - k as u32, bound: k % 2 == 1, from_z: -(k as i64) }));
+    }
     let c = climbing();
     for phase in [Phase::Idle { wait: 3 }, c.phase.clone(), Phase::Move { limb: 0, from: None, to: hold(6), t: 0, dur: [0; 3], start: [0; 3], mid: [0; 2], z1: 0 },
                   Phase::Mantle { t: 5, start: [1, 2, 3], end: [4, 5, 6] }] {
@@ -262,6 +266,11 @@ fn every_variant_round_trips_exactly() {
         b.gait = Gait { kind: gaits[8 - k], cycle: k as i64 * 1000, step: -1, offsets: [1, 2, 3, i64::MIN], duty: 600_000 };
         bs.add(b);
     }
+    // A bird, with odd wings.
+    let mut b = Body::new(300, Build::GREAT_TIT, 18 * KG / 1000, [1, 2, 3], STORE);
+    if let Plan::Bird(w) = &mut b.build.plan { w.flap_ticks = u32::MAX; w.bound_ticks = 0; w.flight_x = i64::MIN }
+    b.gait = Gait { kind: GaitKind::Hop, cycle: 7, step: 8, offsets: [0; 4], duty: 400_000 };
+    bs.add(b);
     bs.loads = vec![([1, 2, 3], 4), ([-5, 6, 7], i64::MAX)];
     bs.pending = vec![
         (1, Outcome::Arrived), (2, Outcome::Stopped), (3, Outcome::Interrupted), (4, Outcome::Exhausted), (5, Outcome::SetDown),
@@ -270,6 +279,7 @@ fn every_variant_round_trips_exactly() {
         (13, Outcome::Ate { mass: i64::MIN, energy: 5 }), (14, Outcome::Took { mass: 6 }), (15, Outcome::Lifted { mass: 7 }), (u64::MAX, Outcome::Refused),
         (16, Outcome::Posed(fv_body::wild::Posture::Curled)), (17, Outcome::Posed(fv_body::wild::Posture::Alert)),
         (18, Outcome::Pounced { hit: true, miss: 0 }), (19, Outcome::Pounced { hit: false, miss: i64::MIN }),
+        (20, Outcome::Landed { miss: i64::MAX }),
     ];
     let bytes = encode(&bs);
     let back = decode(&bytes).unwrap();
@@ -303,7 +313,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVB4");
+    assert_eq!(&bytes[..4], b"FVB5");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -312,7 +322,7 @@ fn bad_input_is_refused() {
     assert!(decode(&long).unwrap_err().contains("trailing"));
     // A future version, and not a save at all.
     let mut v2 = bytes.clone();
-    v2[3] = b'5';
+    v2[3] = b'6';
     assert!(decode(&v2).unwrap_err().contains("unknown version"));
     assert!(decode(b"FVR8....").is_err());
     // Every single byte flipped: refused or decoded, never a panic; and a
@@ -327,7 +337,7 @@ fn bad_input_is_refused() {
     let mode_at = 4 + 4 + 8 + 6 * 8 + 1 + 8 + 3 * 8 * 2 + 2 * 8;
     let mut x = bytes.clone();
     assert_eq!(x[mode_at], 4, "the first body's mode tag (climb)");
-    x[mode_at] = 10;
+    x[mode_at] = 11;
     assert!(decode(&x).unwrap_err().contains("bad mode tag"));
     // A taking hand out of range: a save of one taking body.
     let mut one = Bodies::default();

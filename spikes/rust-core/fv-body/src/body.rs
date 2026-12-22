@@ -51,6 +51,9 @@ pub enum Mode {
     Posture(crate::wild::Posing),
     /// A quadruped's pounce: crouch, leap, land (see `wild`).
     Pounce(crate::wild::Pouncing),
+    /// A bird's flight: crouch, leg push, flap-bounding flight, landing
+    /// (see `fly`).
+    Fly(crate::fly::Flying),
 }
 
 /// Where a foot is planted: the support cell and the point on its top face,
@@ -112,6 +115,9 @@ pub enum Outcome {
     /// A pounce has landed: the forefeet came down `miss` µm from the
     /// target (3D); `hit` if within `wild::HIT_RADIUS`.
     Pounced { hit: bool, miss: i64 },
+    /// A bird's flight (`Act::FlyTo`) has come down on a top face, `miss`
+    /// µm (3D) from the goal (see `fly`).
+    Landed { miss: i64 },
 }
 
 /// The body's size and strength.
@@ -182,9 +188,24 @@ impl Build {
         }),
     };
 
+    /// A great tit (*Parus major*), WO26's small bird (see `fly` for the
+    /// sources): 18 g (BTO BirdFacts: 18 g, length 14 cm, wingspan
+    /// 22.5–25.5 cm); one cell tall standing (~7 cm [U]); hip height ~3 cm
+    /// (tarsus ~2 cm, the tibiotarsus folded above it [U]); no hands; hops
+    /// up one cell (10 cm) and down three [U].
+    pub const GREAT_TIT: Build = Build {
+        height: 1, leg: 30_000, arm: 0, step_up: 1, step_down: 3, mass: 18_000_000,
+        plan: Plan::Bird(Wing {
+            length: 140_000, span: 240_000, hop: 60_000, hop_duty: 400,
+            cruise: crate::units::mm_s(6_000), flap_mhz: 22_000, flap_ticks: 4, bound_ticks: 2,
+            bmr_mw: 340, flight_x: 10,
+        }),
+    };
+
     /// How many feet: 2 or 4.
-    pub fn feet(&self) -> usize { match self.plan { Plan::Biped => 2, Plan::Quadruped(_) => 4 } }
-    pub fn quad(&self) -> Option<&Quad> { match &self.plan { Plan::Quadruped(q) => Some(q), Plan::Biped => None } }
+    pub fn feet(&self) -> usize { match self.plan { Plan::Biped | Plan::Bird(_) => 2, Plan::Quadruped(_) => 4 } }
+    pub fn quad(&self) -> Option<&Quad> { match &self.plan { Plan::Quadruped(q) => Some(q), _ => None } }
+    pub fn wing(&self) -> Option<&Wing> { match &self.plan { Plan::Bird(w) => Some(w), _ => None } }
 }
 
 /// Prints as the derived `Debug` would, except that a biped leaves out
@@ -208,6 +229,33 @@ pub enum Plan {
     /// Four feet: `Body::feet` are the hind pair (left, right), `Body::fore`
     /// the fore pair. In gait tables they go [`LH`], [`LF`], [`RH`], [`RF`].
     Quadruped(Quad),
+    /// Two feet that hop together, two wings (`fly`): `Body::feet` left and
+    /// right, no hands.
+    Bird(Wing),
+}
+
+/// A bird's size, ground gait and flight (`fly` has the sources).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Wing {
+    /// Bill tip to tail tip, µm (the drawn figure's size).
+    pub length: i64,
+    /// Wingspan, µm.
+    pub span: i64,
+    /// One hop's length on the ground, µm (both feet together).
+    pub hop: i64,
+    /// The share of a hop the feet are down, ‰.
+    pub hop_duty: i64,
+    /// Cruising airspeed, µm/tick.
+    pub cruise: i64,
+    /// Wingbeat frequency, mHz (drawn only).
+    pub flap_mhz: i64,
+    /// Flap-bounding: ticks flapping, then ticks bounding (wings folded).
+    pub flap_ticks: u32,
+    pub bound_ticks: u32,
+    /// Basal metabolic rate at `Build::mass`, mW (scaled by frame mass).
+    pub bmr_mw: i64,
+    /// Flight's aerobic power as a multiple of BMR, over a flap-bound cycle.
+    pub flight_x: i64,
 }
 
 /// A quadruped's proportions and gait switches.
@@ -504,10 +552,16 @@ impl Body {
     /// quadruped by Kleiber's law, 3.39 W·kg^−0.75 × M^0.75 (Kleiber 1932;
     /// 70 kcal/day·kg^0.75), on its frame mass: a 25 kg deer 38 W, a 6 kg
     /// fox 13 W. Taken as the standing resting rate: a quadruped lying in a
-    /// settled `Posture` pays [`crate::wild::LYING_PERMILLE`] of it.
+    /// settled `Posture` pays [`crate::wild::LYING_PERMILLE`] of it. A bird
+    /// pays its species' passerine BMR (`Wing::bmr_mw`, Lasiewski & Dawson
+    /// 1967), in proportion to its frame mass.
     pub fn basal_q(&self) -> i128 {
         match self.build.plan {
             Plan::Biped => crate::tee::henry_q(self.frame),
+            Plan::Bird(w) => {
+                let k = per_kg_tick_q(w.bmr_mw * 1_000_000_000 / self.build.mass.max(1), self.frame);
+                if crate::wild::lying_settled(self) { k * crate::wild::LYING_PERMILLE / 1000 } else { k }
+            }
             Plan::Quadruped(_) => {
                 let k = per_kg_tick_q(crate::walk::kleiber_mw_per_kg(self.frame), self.frame);
                 // Lying (settled) costs less than standing (`wild`).
