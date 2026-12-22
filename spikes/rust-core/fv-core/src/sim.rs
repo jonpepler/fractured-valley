@@ -161,6 +161,25 @@ pub struct Sim {
     /// The coarse level, when the world runs on two levels (see
     /// [`crate::levels`]); `None`: every brick at 10 cm, as always.
     pub levels: Option<Box<crate::levels::Levels>>,
+    /// A CPU-only phase that runs once a tick after bodies and before the
+    /// tick's tallies are booked, with every cell current (`Need::Cells`).
+    /// `None` by default: nothing runs, so no hash or golden moves.
+    ///
+    /// It changes cells only through `World::get_mut`/`set` (which wake
+    /// their bricks and mark them for the GPU's upload) and books through
+    /// the `Books` it is given. It returns whether solid matter appeared or
+    /// vanished in any cell, so Rapier's ground is rebuilt before the next
+    /// body step (only then: rebuilding every tick would be costly). It must
+    /// run single-threaded in a fixed order, so it is deterministic across
+    /// thread counts and brick orders.
+    ///
+    /// Refused with levels on (the coarse level has its own books and
+    /// sub-steps): `enable_levels*` and every two-level tick assert it is
+    /// `None`. It costs a GPU sync each tick it is `Some` (WO27). Its time
+    /// counts in phase-timing slot 5 ("structure+bodies"): the slot list is
+    /// a fixed-size array read by fv-gpu's bench and fv-wasm's sandbox.
+    /// Used by fv-rot (WO22).
+    pub cpu_phase: Option<Box<dyn FnMut(&mut World, &mut Books) -> bool + Send>>,
     /// The sparse pool's other windows' light (the first window's is `light`).
     pub lights: Vec<Light>,
     /// The sparse pool's window boxes, kept between ticks (derived).
@@ -219,7 +238,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, lights: Vec::new(), window_boxes: Vec::new() };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -260,6 +279,7 @@ impl Sim {
     /// Bricks don't sleep while there are levels (the coarse level is
     /// where quiet regions save their cost).
     pub fn enable_levels(&mut self, p: crate::levels::Params, coarse: &[bool]) {
+        assert!(self.cpu_phase.is_none(), "a CPU phase doesn't run with levels yet");
         assert!(self.diffuse_hook.is_none() && self.advect_hook.is_none() && self.react_hook.is_none() && self.flow_hook.is_none() && self.tick_hook.is_none() && self.radiate_hook.is_none() && self.tick_all_hook.is_none() && self.cells_hook.is_none(), "levels run on the CPU's own phases");
         self.world.sleep.enabled = false;
         self.world.wake_all();
@@ -275,6 +295,7 @@ impl Sim {
     /// with no brick resident yet): see `levels`, "Generated world". `fine`
     /// are the bricks refined at the start; the books open here.
     pub fn enable_levels_gen(&mut self, p: crate::levels::Params, fine: &[[i32; 3]]) {
+        assert!(self.cpu_phase.is_none(), "a CPU phase doesn't run with levels yet");
         self.world.sleep.enabled = false;
         let mut lv = Box::new(crate::levels::Levels::new_gen(&self.world, p));
         if !fine.is_empty() { lv.refine_keys(&mut self.world, &mut self.books, fine) }
@@ -408,6 +429,10 @@ impl Sim {
             // Pieces in flight read the cells; sleeping ones exchange heat and gas with them.
             if !self.bodies.pieces.is_empty() { if let Some(h) = self.cells_hook.as_mut() { h(w, &mut self.light, Need::Cells) } }
             self.bodies.step(w, &mut self.books);
+            if let Some(f) = self.cpu_phase.as_mut() {
+                if let Some(h) = self.cells_hook.as_mut() { h(w, &mut self.light, Need::Cells) }
+                if f(w, &mut self.books) { self.bodies.dirty = true }
+            }
         });
         for t in &w.tallies { self.books.record(t) }
         // Which bricks may sleep through the next tick.
@@ -419,6 +444,7 @@ impl Sim {
     /// One tick on two levels: the same phases in the same order, with the
     /// coarse level's step around every fourth (see [`crate::levels`]).
     fn step_levels(&mut self) {
+        assert!(self.cpu_phase.is_none(), "a CPU phase doesn't run with levels yet");
         let mut lv = self.levels.take().expect("levels");
         let w = &mut self.world;
         let sparse = lv.p.sparse;
