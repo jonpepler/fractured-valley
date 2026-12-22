@@ -42,8 +42,11 @@ fn main() {
                 println!("  cell [{x},{y},{z}] held {} sub {} gas {} µg energy {} µJ T {} mK room {} mL kept? coarse key {}", sim.world.try_idx(x, y, z).is_some(), c.substance, c.gas_mass().0, c.energy.0, c.gas_temperature().0, c.gas_volume_ml(&sim.world.subs), lv.is_coarse_key([(x / 8) as i32, (y / 8) as i32, (z / 8) as i32]));
             } } }
         }
-        // The coarse cell over the onset spot (gases…, energy), with its register and dc.
-        { let p: Vec<usize> = std::env::var("REPLAY_AT").unwrap_or("140,368,160".into()).split(',').map(|v| v.parse().unwrap()).collect(); let cc = lv.coarse_of(p[0], p[1], p[2]); println!("  coarse cell {cc} at {p:?}: fields {:?} register {:?} dc {:?} coarse brick? {}", lv.coarse[cc], lv.register[cc], lv.dc[cc], lv.is_coarse_key([(p[0] / 8) as i32, (p[1] / 8) as i32, (p[2] / 8) as i32])); }
+        // The coarse cell over the onset spot (gases…, energy), with its register and dc
+        // (none when the levels hold no coarse cell there, as for the default spot in a small scene).
+        { let p: Vec<usize> = std::env::var("REPLAY_AT").unwrap_or("140,368,160".into()).split(',').map(|v| v.parse().unwrap()).collect();
+          let r = fv_core::levels::R;
+          match lv.cidx_opt(p[0] / r, p[1] / r, p[2] / r) { None => println!("  coarse cell at {p:?}: no coarse cell there (set REPLAY_AT)"), Some(cc) => println!("  coarse cell {cc} at {p:?}: fields {:?} register {:?} dc {:?} coarse brick? {}", lv.coarse[cc], lv.register[cc], lv.dc[cc], lv.is_coarse_key([(p[0] / 8) as i32, (p[1] / 8) as i32, (p[2] / 8) as i32])) } }
         println!("  first impossible: {:?}", sim.first_impossible().map(|i| format!("{i:?}").chars().take(160).collect::<String>()));
         // Cells whose gas is colder than absolute zero (energy short of the vapour's latent heat), and the emptiest gas.
         {
