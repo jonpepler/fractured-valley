@@ -17,6 +17,7 @@
 
 pub mod book;
 pub mod kin;
+pub mod mould;
 pub mod spoil;
 pub mod subs;
 
@@ -170,6 +171,9 @@ pub struct Patch {
     /// 1/256 units (see [`spoil`]). Zero for litter and soil.
     pub load: i32,
     load_acc: i128,
+    /// Wood and litter: the VTT mould index × 256 (see [`mould`]).
+    pub mould: i32,
+    mould_acc: i128,
 }
 
 impl Patch {
@@ -275,7 +279,7 @@ impl Rot {
                 no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
             }
         }
-        self.patches.insert(at, Patch { kind, pool, n, nh4, no3, acc: [0; 6], respired: 0, fermented: 0, start: vol, load, load_acc: 0 });
+        self.patches.insert(at, Patch { kind, pool, n, nh4, no3, acc: [0; 6], respired: 0, fermented: 0, start: vol, load, load_acc: 0, mould: 0, mould_acc: 0 });
         true
     }
 
@@ -345,6 +349,11 @@ impl Rot {
             Kind::Soil => f_wet(wfps(&c, subs)),
             Kind::Flesh | Kind::Food => spoil::f_water(spoil::guild(p.kind), &c),
         };
+        // Visible mould on wood and litter (VTT index): from the surface's
+        // own temperature and wetness, whatever the decay is doing.
+        if matches!(p.kind, Kind::Wood | Kind::Litter) {
+            p.mould = mould::step(p.mould, c.surface_temperature(subs), mould::moisture(&c), dt, &mut p.mould_acc);
+        }
         // Flesh and food: the spoilage organisms grow first (their count is
         // a label, not mass), and the matter rots as they bloom.
         let mut gate = ONE;
@@ -531,6 +540,42 @@ impl Rot {
         let got = book::take_matter(sim, at, want);
         if let Some(p) = self.patches.get_mut(&at) { let c = *sim.world.get(at[0], at[1], at[2]); reconcile(p, &c, &self.params) }
         got
+    }
+
+    /// Visible colonies, one per exposed face (a face whose neighbour holds
+    /// no solid), for drawing (WO28's fv-draw, WO19's sandbox, WO25's
+    /// time-lapse): mould on wood and litter from the VTT index, on food
+    /// from its spoilage count. Coordinates are the world's cells.
+    pub fn covers(&self, sim: &Sim) -> Vec<fv_draw::Cover> {
+        use fv_draw::{Cover, Face, Growth};
+        let w = &sim.world;
+        let mut out = Vec::new();
+        for (at, p) in &self.patches {
+            let (amount, depth) = match p.kind {
+                Kind::Wood | Kind::Litter => (mould::coverage(p.mould), (p.mould * 40 / mould::M_UNIT).min(255) as u8),
+                Kind::Food => {
+                    let g = spoil::FOOD;
+                    if p.load < g.spoiled { (0, 0) } else {
+                        let x = ((p.load - g.spoiled) as i64 * 230 / (g.max - g.spoiled).max(1) as i64) as u8;
+                        (20u8.saturating_add(x), 40u8.saturating_add(x / 2))
+                    }
+                }
+                _ => (0, 0),
+            };
+            if amount == 0 { continue }
+            let c = w.get(at[0], at[1], at[2]);
+            let wet = (mould::moisture(c) * 255 / 1_500).clamp(0, 255) as u8;
+            let faces = [(Face::Top, [0i64, 0, 1]), (Face::Bottom, [0, 0, -1]), (Face::PlusX, [1, 0, 0]), (Face::MinusX, [-1, 0, 0]), (Face::PlusY, [0, 1, 0]), (Face::MinusY, [0, -1, 0])];
+            for (face, d) in faces {
+                let n = [at[0] as i64 + d[0], at[1] as i64 + d[1], at[2] as i64 + d[2]];
+                let inside = n[0] >= 0 && n[1] >= 0 && n[2] >= 0 && (n[0] as usize) < w.nx && (n[1] as usize) < w.ny && (n[2] as usize) < w.nz;
+                let open = !inside || { let nc = w.get(n[0] as usize, n[1] as usize, n[2] as usize); nc.substance == NONE || nc.solid_mass().0 == 0 };
+                if open {
+                    out.push(Cover { at: [at[0] as i32, at[1] as i32, at[2] as i32], face, growth: Growth::Mould, amount, depth, wet });
+                }
+            }
+        }
+        out
     }
 
     /// Totals over every patch, for reports.

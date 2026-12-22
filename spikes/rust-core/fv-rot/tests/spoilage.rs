@@ -89,3 +89,51 @@ fn a_carcass_rots_slowly_without_insects() {
     // "Almost no change" (< 60 ADD): under 5 % of the soft tissue gone, no active decay yet.
     assert!(st.left_permille >= 950 && st.stage <= Stage::Bloat, "{st:?}");
 }
+
+/// Days until a wet surface shows visible mould (M ≥ 3), held at `t_c`.
+fn days_to_visible_mould(sub: u8, moisture: i64, t_c: i64) -> Option<f64> {
+    let mut w = World::new(4, 4, 4, 1, celsius(t_c));
+    w.set(1, 1, 1, Cell::solid_of(sub, 1000, moisture, celsius(t_c), &w.subs));
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt(&sim, [1, 1, 1]);
+    for h in 0..120 * 24 {
+        rot.advance(&mut sim, DAY_MS / 24);
+        if rot.patches[&[1, 1, 1]].mould >= 3 * fv_rot::mould::M_UNIT { return Some((h + 1) as f64 / 24.0) }
+    }
+    None
+}
+
+#[test]
+fn wet_wood_grows_visible_mould_on_the_vtt_clock_and_dry_wood_does_not() {
+    use fv_core::substance::WOOD;
+    // Ojanen et al. 2010 (derived in the note): pine at 22 °C, saturated
+    // surface: M = 3 in ~19 days; about 2.7× slower at 5 °C.
+    let warm = days_to_visible_mould(WOOD, 600, 22).expect("moulds");
+    let cold = days_to_visible_mould(WOOD, 600, 5).expect("moulds in the cold, slowly");
+    eprintln!("wet wood: visible mould after {warm:.1} d at 22 °C, {cold:.1} d at 5 °C");
+    assert!((12.0..=28.0).contains(&warm), "{warm}");
+    assert!(cold > 2.0 * warm);
+    assert_eq!(days_to_visible_mould(WOOD, 120, 22), None, "dry wood (12 %) stays clean");
+}
+
+#[test]
+fn covers_show_mould_on_open_faces_only() {
+    use fv_core::substance::WOOD;
+    let t = celsius(22);
+    let mut w = World::new(6, 6, 6, 1, t);
+    // A wet log of two cells lying on stone: the shared face isn't drawn.
+    w.set(2, 2, 1, Cell::solid_of(WOOD, 1000, 600, t, &w.subs));
+    w.set(3, 2, 1, Cell::solid_of(WOOD, 1000, 600, t, &w.subs));
+    for x in 0..6 { for y in 0..6 { w.set(x, y, 0, Cell::solid_of(fv_core::substance::STONE, 1000, 2, t, &w.subs)) } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    assert!(rot.covers(&sim).is_empty(), "nothing visible on fresh wood");
+    rot.advance(&mut sim, 40 * DAY_MS);
+    let covers = rot.covers(&sim);
+    eprintln!("{} covers, e.g. {:?}", covers.len(), covers.first());
+    // Each cell: top, ±y and its free x end = 4 faces (bottom on stone, shared face hidden).
+    assert_eq!(covers.len(), 8);
+    assert!(covers.iter().all(|c| c.amount > 0 && c.growth == fv_draw::Growth::Mould));
+}
