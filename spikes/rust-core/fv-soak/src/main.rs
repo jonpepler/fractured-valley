@@ -7,6 +7,7 @@
 //!       DIR/log.tsv gets one line per scenario. Resumes from DIR/checkpoint.
 //!       --interior-plants: trees 3+ cells from the edges (while the edge-stem
 //!       bug is open; logged in the profile).
+//!       --valleys N: N per mille of scenarios in the generated valley.
 //!   fv-soak run FILE        Play one scenario file; exit 1 if it fails.
 //!   fv-soak hashes FILE     The hash after each action (native vs wasm32).
 //!   fv-soak seed-hashes A B [short]  Per-seed hash lists (ci/soak/wasm-hashes.mjs compares wasm32).
@@ -84,6 +85,7 @@ fn soak(args: &[String], opts: Opts) {
     let minutes: f64 = arg(args, "--minutes").and_then(|s| s.parse().ok()).unwrap_or(5.0);
     let mut prof = if arg(args, "--profile").as_deref() == Some("short") { Profile::SHORT } else { Profile::SOAK };
     prof.interior_plants = args.iter().any(|a| a == "--interior-plants");
+    if let Some(v) = arg(args, "--valleys").and_then(|s| s.parse().ok()) { prof.valley_per_mille = v }
     let threads = !args.iter().any(|a| a == "--no-threads");
     let shrink_runs: usize = arg(args, "--shrink-runs").and_then(|s| s.parse().ok()).unwrap_or(300);
     let commit = commit();

@@ -43,3 +43,10 @@ fn edge_stem_surface_far_below_any_weather() {
 fn valley_standing_person_energy_gap_after_edits() {
     play("scene valley 8 610563\nput hi39 hi1 3 1x1x1 water:20000 15\nstep 8\nbody hi1 hi14\nput hi25 hi32 -1 4x3x1 solid:9 15\nstep 12\n");
 }
+
+/// WO25 (with fire): a week's growth skipped while grass burns leaves the
+/// grass at ~3 500 °C one tick later. Found by the guard soak at d9d6626.
+#[test]
+fn grow_on_burning_grass_overheats() {
+    play("scene ground 8 8 8 1\ngrow 1\nheat lo3 lo3 0 400 200\ngrow 7\nstep 1\n");
+}
