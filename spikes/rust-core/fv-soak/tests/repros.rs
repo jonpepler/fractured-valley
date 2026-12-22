@@ -36,3 +36,10 @@ fn edge_stem_surface_far_below_any_weather() {
     play("scene ground 8 8 8 1\nstep 1\nplant hi40 lo5 oak\ngrow 91\nstep 2\n");
 }
 
+
+/// WO24 again (same family): a person standing in the generated valley and
+/// two edits elsewhere; 77 J short. Found by the guard soak at 90e7629.
+#[test]
+fn valley_standing_person_energy_gap_after_edits() {
+    play("scene valley 8 610563\nput hi39 hi1 3 1x1x1 water:20000 15\nstep 8\nbody hi1 hi14\nput hi25 hi32 -1 4x3x1 solid:9 15\nstep 12\n");
+}
