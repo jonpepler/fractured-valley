@@ -750,6 +750,9 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
         let nod = match hint { Hint::Walk => 0.03 * l * (TAU * 2.0 * phase).sin(), Hint::Run => 0.012 * l * (TAU * 2.0 * phase).sin(), _ => 0.0 };
         // Grazing: the muzzle reaches the ground whatever the neck's length.
         let (kf, ku) = q.map_or((1.0, 1.0), |q| (q.neck_fwd, q.neck_up));
+        // Bedded down, the neck is drawn in and the head held low over the
+        // shoulders (seen from behind, a tall neck reads as a sliver).
+        let (kf, ku) = if lying && q.is_some() { (kf * 0.55, ku * 0.55) } else { (kf, ku) };
         // Grazing reaches the ground whatever the carriage: blend toward 1.
         let (kf, ku) = (kf + (1.0 - kf) * lower, ku + (1.0 - ku) * lower);
         let neck = bfr.at(shoulders, (0.1 + 0.07 * lower - 0.03 * raise) * nl * kf + reach * 0.5, 0.0, ((0.2 + 0.06 * raise) * (1.0 - lower) * ku - 0.06 * lower) * nl);

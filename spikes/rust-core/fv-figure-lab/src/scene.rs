@@ -120,3 +120,28 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
     write_png(&path, w, h, &img);
     println!("{path}");
 }
+
+/// `still <creature> <hint> <heading°>`: one creature, look B2, close up,
+/// for checking a pose from a given angle. Writes figure_lab-still-….png.
+pub fn still(name: &str, hint: &str, heading_deg: f32, out: &str) {
+    let hint = match hint { "rest" => Hint::Rest, "sleep" => Hint::Sleep, "stand" => Hint::Stand, "graze" => Hint::Graze, "alert" => Hint::Alert, h => panic!("hint {h}?") };
+    let mut sim = Sim::new(world(false), sky_of("clear"));
+    for _ in 0..10 { sim.step() }
+    let view = Viewer::new().view_sim(&sim);
+    let scale = 6;
+    let (pw, ph) = (60 * scale, 44 * scale);
+    let mut r = Renderer::new_headless(pw, ph).expect("GPU");
+    r.min_figure_px = 0.0;
+    r.look = fv_render_lab::Look::PixelBare;
+    let k = kind(name, false);
+    let wo26 = Figure { id: 1, plan: k.plan, at: [44.0, 42.0, GROUND], size: match name { "roe" => 11.0, "fox" => 7.0, "hare" => 6.0, _ => k.size }, hint, facing: [heading_deg.to_radians().cos(), heading_deg.to_radians().sin()], colours: k.colours, marks: k.marks.clone(), ..Figure::default() };
+    let f = fv_figure_lab::species::repose(&wo26, name, &|_, _| GROUND);
+    if let Some(rad) = fv_figure_lab::species::radii(name, &wo26) { r.radii.insert(1, rad); }
+    r.set_living(fv_draw::Living { tick: 0, figures: vec![f], ..Default::default() });
+    let cam = Camera { centre: [44, 42, 6], scale };
+    let mut px = r.render(&view, &cam);
+    for _ in 0..5 { px = r.render(&view, &cam); }
+    let path = format!("{out}/figure_lab-still-{name}-{}-{heading_deg}.png", format!("{hint:?}").to_lowercase());
+    write_png(&path, pw, ph, &px);
+    println!("{path}");
+}

@@ -464,6 +464,10 @@ fn main() {
         let get = |k: &str, d: &str| args.iter().position(|a| a == k).map_or(d.to_string(), |i| args[i + 1].clone());
         return scene::run(&get("--out", "."), &get("--sky", "clear"), get("--scale", "4").parse().unwrap());
     }
+    if args.len() >= 5 && args[1] == "still" {
+        let out = args.iter().position(|a| a == "--out").map_or(".".to_string(), |i| args[i + 1].clone());
+        return scene::still(&args[2], &args[3], args[4].parse().unwrap(), &out);
+    }
     if args.len() >= 3 && args[1] == "dbg" {
         let r = Reel::new(&args[2], false);
         for i in 0..80 { r.at(i as f32 * 0.3); }
