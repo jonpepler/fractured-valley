@@ -96,7 +96,7 @@ pub fn lichen_on_open_tops(lo: [i32; 3], hi: [i32; 3], solid: impl Fn([i32; 3]) 
 /// log, algae round a puddle): `on(at)` true for the cells to cover.
 pub fn on_cells(lo: [i32; 3], hi: [i32; 3], solid: impl Fn([i32; 3]) -> bool, on: impl Fn([i32; 3]) -> bool, growth: Growth, amount: u8, depth: u8, wet: u8) -> Vec<Cover> {
     let faces: Vec<_> = open_faces(lo, hi, &solid).into_iter().filter(|&(at, face)| face != Face::Bottom && on(at)).collect();
-    cover_faces(&faces, growth, amount, depth, wet, 3 + growth as u32)
+    cover_faces(&faces, growth, amount, depth, wet, 3 + crate::Code::code(growth) as u32)
 }
 
 #[cfg(test)]

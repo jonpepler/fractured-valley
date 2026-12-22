@@ -233,12 +233,13 @@ struct CoverPx {
 
 fn srgb(c: vec3<f32>) -> vec3<f32> { return pow(c / 255.0, vec3<f32>(2.2)); }
 
-// `cv` the packed cover (lib.rs `pack_cover`), `face` 0 top / 1 / 2 sides,
+// `cv` the packed cover (lib.rs `pack_cover`), `coat` a fur coat's colour
+// (lib.rs `CellCovers`: sRGB in bits 8–31), `face` 0 top / 1 / 2 sides,
 // `p` the pixel in its sprite, `q` the native pixel (world-anchored, so
 // clumps run on from cell to cell), `under` the surface's own albedo.
 // Coverage: a clumpy noise below a threshold that rises with `amount`, so
 // colonies grow out of patches rather than as salt and pepper.
-fn cover_px(cv: u32, face: i32, p: vec2<i32>, q: vec2<i32>, under: vec3<f32>, edge: bool, joint: bool, cell_r: f32) -> CoverPx {
+fn cover_px(cv: u32, coat: u32, face: i32, p: vec2<i32>, q: vec2<i32>, under: vec3<f32>, edge: bool, joint: bool, cell_r: f32) -> CoverPx {
     var out = CoverPx(false, under, 1.0);
     let kind = cv >> 24u;
     let amount = f32(cv & 0xffu) / 255.0;
@@ -323,6 +324,45 @@ fn cover_px(cv: u32, face: i32, p: vec2<i32>, q: vec2<i32>, under: vec3<f32>, ed
         if wet > 0.4 && glint < 0.12 * wet { out.shade = 1.6; }
         return out;
     }
+    if kind == 5u {
+        // Fur: a carcass's coat. Whole, it hides the flesh; as it goes
+        // (`amount` falling, and sooner at the body's edges: lib.rs
+        // `cover_map`) bare flesh shows through in ragged patches until
+        // only tufts are left, a torn, darker fringe round each bald spot.
+        let n = value_noise(sp / 2.6, 111) * 0.6 + value_noise(sp / 1.3, 112) * 0.25 + unit(px_hash) * 0.15;
+        // (The noise sits mostly in 0.3 … 0.75: the share covered follows
+        // `amount`, and a whole coat, 255, covers everything.)
+        var t = 0.36 + 0.45 * amount + 0.6 * pow(amount, 6.0) + (cell_r - 0.5) * 0.06;
+        // The underside and lower flanks wear first.
+        if face > 0 && p.y == 3 { t -= 0.05; }
+        if n > t { return out; }
+        let inner = t - n;
+        let c = srgb(vec3<f32>(f32((coat >> 8u) & 0xffu), f32((coat >> 16u) & 0xffu), f32(coat >> 24u)));
+        // Hair grain: streaks of hair, longer the longer the pile, running
+        // down a flank and along the back on top (the screen's 2:1 line):
+        // dark under-fur between them, pale guard-hair tips.
+        let len = 1.0 + 3.0 * depth;
+        var strand = vec2<i32>(q.x, i32(floor(f32(q.y) / len)));
+        if face == 0 { strand = vec2<i32>(2 * q.y - q.x, i32(floor(f32(q.x) / (2.0 * len)))); }
+        let gh = unit(hash4(strand.x, strand.y, 113, 0));
+        let contrast = 0.5 + 0.5 * depth;
+        var tone = 1.0;
+        if gh < 0.3 { tone = 1.0 - 0.3 * contrast; }
+        if gh > 0.78 { tone = 1.0 + 0.22 * contrast; }
+        // Wet: the coat darkens and mats into clumps, dark partings
+        // between them, the odd clump top shining.
+        let parting = value_noise(sp / 1.8, 114);
+        if parting < 0.32 * wet { tone *= 0.62; }
+        out.hit = true;
+        out.albedo = c * tone * (1.0 - 0.42 * wet);
+        // Guard hairs catch the light more on a dry coat (tips paler, a
+        // little warmer).
+        if gh > 0.78 && wet < 0.5 { out.albedo = mix(out.albedo, out.albedo * vec3<f32>(1.08, 1.04, 0.96), 0.6); }
+        if wet > 0.5 && parting > 0.7 && unit(px_hash >> 16u) < 0.25 * wet { out.shade = 1.22; }
+        // A torn fringe at a bald patch's edge: short broken hair over the skin.
+        if inner < 0.05 && amount < 0.98 { out.albedo = mix(out.albedo * 0.72, under, 0.35); }
+        return out;
+    }
     return out;
 }
 
@@ -332,15 +372,17 @@ fn cover_bump(v: VOut, p: vec2<i32>, q: vec2<i32>) -> CoverPx {
     var out = CoverPx(false, vec3<f32>(0.0), 1.0);
     let cv = v.living.y;
     let kind = cv >> 24u;
-    if !flag(v, OPEN_Z) || !(kind == 1u || kind == 3u) { return out; }
+    if !flag(v, OPEN_Z) || !(kind == 1u || kind == 3u || kind == 5u) { return out; }
     let depth = f32((cv >> 8u) & 0xffu) / 255.0;
     let wet = f32((cv >> 16u) & 0xffu) / 255.0;
-    // Only plump moss (deep and wet) or deep mould stands up.
-    let proud = select(depth, depth * (0.3 + 0.7 * wet), kind == 1u);
+    // Only plump moss (deep and wet) or deep mould stands up; a long dry
+    // coat (a winter fox's) shows a ragged rim of hair, matted fur lies flat.
+    var proud = select(depth, depth * (0.3 + 0.7 * wet), kind == 1u);
+    if kind == 5u { proud = 0.2 + 0.6 * depth * (1.0 - 0.75 * wet); }
     if proud < 0.35 { return out; }
     // Stand on a covered pixel of the top face just below.
     let below = q + vec2<i32>(0, 1);
-    let c = cover_px(cv, 0, vec2<i32>(p.x, p.y + 1), below, vec3<f32>(0.0), true, false, unit(hash4(v.cell.x, v.cell.y, v.cell.z, 57)));
+    let c = cover_px(cv, v.living.x, 0, vec2<i32>(p.x, p.y + 1), below, vec3<f32>(0.0), true, false, unit(hash4(v.cell.x, v.cell.y, v.cell.z, 57)));
     if !c.hit { return out; }
     let r = unit(hash4(q.x, q.y, 91, 0));
     if r > (proud - 0.35) * 1.6 { return out; }
@@ -537,7 +579,7 @@ fn block_colour(v: VOut) -> vec4<f32> {
     }
     if face == 0 && flag(v, TOP_AO) { shade *= 0.88; }
     if face == 0 && !flag(v, TOP_AO) && flag(v, LEDGE) && p.y == 0 { shade *= 1.08; }
-    // A cover (moss, lichen, mould, algae) swaps the surface's colour for
+    // A cover (moss, lichen, mould, algae, fur) swaps the surface's colour for
     // its own, lit by the same light; the stone's joints and grain are
     // grown over (only the face's own shading is kept).
     let cv = select(select(v.living.w, v.living.z, face == 1), v.living.y, face == 0);
@@ -548,7 +590,7 @@ fn block_colour(v: VOut) -> vec4<f32> {
         // Mortar joints and cracks (dark pixels of the stone pattern) hold
         // water and grit: moss starts there.
         let joint = pattern(v) == STONE && face > 0 && pattern_shade(v, p, face, h) < 0.75;
-        let c = cover_px(cv, face, p, q, albedo, edge, joint, unit(hash4(v.cell.x, v.cell.y, v.cell.z, 57)));
+        let c = cover_px(cv, v.living.x, face, p, q, albedo, edge, joint, unit(hash4(v.cell.x, v.cell.y, v.cell.z, 57)));
         if c.hit {
             albedo = c.albedo;
             shade = FACE_SHADE[face] * c.shade * mix(1.0, RAMP[h & 7u], 0.4);

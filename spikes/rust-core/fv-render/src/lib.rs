@@ -240,6 +240,7 @@ struct Sprite {
     /// covers, which draws exactly what was drawn before):
     /// x = sway: how far the tuft stands from solid support, in cells
     /// through porous cells (1 = on the ground, up to `SWAY_CAP`), 0 = still;
+    /// on a solid cell with fur, the coat's colour (`CellCovers`);
     /// y, z, w = a cover on the top, +y and +x face (the faces the shader
     /// calls 0, 1, 2), packed by `pack_cover`, 0 = bare.
     living: [u32; 4],
@@ -1157,12 +1158,12 @@ impl Renderer {
         // Living things (WO28): how far each tuft stands from its support,
         // only when there's wind to sway it, and the covers by cell.
         let sway = (self.wind_speed() > 0.0).then(|| sway_heights(view));
-        let covers = cover_map(&self.living.covers);
+        let covers = cover_map(&self.living.covers, &self.grade);
         let leafy = leafy_map(&self.living.foliage);
         for ((&(i, open), light), own_glow) in surfaces.iter().zip(&surface_light).zip(&surface_glow) {
             let c = &view.cells[i];
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
-            let cover = if c.kind == SOLID { covers.get(&[x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]]).copied().unwrap_or([0; 3]) } else { [0; 3] };
+            let cover = if c.kind == SOLID { covers.get(&[x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]]).copied().unwrap_or_default() } else { CellCovers::default() };
             // Shading hints for the top face.
             let behind_above = (x > 0 && solid(x - 1, y, z + 1)) || (y > 0 && solid(x, y - 1, z + 1));
             let front_open = open[0] || open[1];
@@ -1211,7 +1212,7 @@ impl Renderer {
                 light: [light[0], light[1], light[2], 0.0],
                 glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
                 mirror: [mirror[0], mirror[1], mirror[2], reflect],
-                living: [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { 0 }, plant.map_or(cover[0], |l| pack_leafy(&l)), cover[1], cover[2]],
+                living: [if c.kind == POROUS { sway.as_ref().map_or(0, |d| d[i] as u32) } else { cover.coat }, plant.map_or(cover.faces[0], |l| pack_leafy(&l)), cover.faces[1], cover.faces[2]],
             };
             let lsum: f32 = light.iter().sum();
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
@@ -1336,22 +1337,51 @@ fn leafy_colour(base: [f32; 3], substance: u8, l: &fv_draw::Leafy, grade: &Grade
 }
 
 /// A cover packed for the shader: amount (bits 0–7), depth (8–15), wet
-/// (16–23), growth + 1 (24–31: 1 moss, 2 lichen, 3 mould, 4 algae).
+/// (16–23), growth + 1 (24–31: 1 moss, 2 lichen, 3 mould, 4 algae, 5 fur).
 fn pack_cover(c: &fv_draw::Cover) -> u32 {
-    let g = match c.growth { fv_draw::Growth::Moss => 1, fv_draw::Growth::Lichen => 2, fv_draw::Growth::Mould => 3, fv_draw::Growth::Algae => 4 };
+    use fv_draw::Growth::*;
+    let g = match c.growth { Moss => 1, Lichen => 2, Mould => 3, Algae => 4, Fur { .. } => 5 };
     c.amount as u32 | (c.depth as u32) << 8 | (c.wet as u32) << 16 | g << 24
 }
+
+/// The covers on one cell, as the shader gets them: the top, +y and +x
+/// faces (`living.y`, `.z`, `.w`), and a fur coat's colour for `living.x`
+/// (sRGB, graded, in bits 8–31; 0 for none). A solid cell's `living.x` is
+/// otherwise 0 (its low byte is a tuft's sway, and only a coarse block
+/// keeps plant fill above that), so the coat's three bytes fit there
+/// whole: one coat a cell, as one animal's flesh is.
+#[derive(Copy, Clone, Default)]
+struct CellCovers { faces: [u32; 3], coat: u32, coat_amount: u8 }
 
 /// The covers by world cell, on the faces this camera sees (top, +y, +x,
 /// in the shader's face order); bottom, −x and −y faces never show. Two on
 /// one face: the one covering more.
-fn cover_map(covers: &[fv_draw::Cover]) -> std::collections::HashMap<[i32; 3], [u32; 3]> {
-    let mut m: std::collections::HashMap<[i32; 3], [u32; 3]> = std::collections::HashMap::new();
+///
+/// Fur goes first at the body's edges: a fur cell with fewer furred cells
+/// beside it (of its four sides) is drawn with less coat left, the more so
+/// the less there is (none at all when the coat is whole).
+fn cover_map(covers: &[fv_draw::Cover], grade: &Grade) -> std::collections::HashMap<[i32; 3], CellCovers> {
+    let furred: std::collections::HashSet<[i32; 3]> = covers.iter().filter(|c| matches!(c.growth, fv_draw::Growth::Fur { .. }) && c.amount > 0).map(|c| c.at).collect();
+    let mut m: std::collections::HashMap<[i32; 3], CellCovers> = std::collections::HashMap::new();
     for c in covers {
         let slot = match c.face { fv_draw::Face::Top => 0, fv_draw::Face::PlusY => 1, fv_draw::Face::PlusX => 2, _ => continue };
         if c.amount == 0 { continue }
+        let mut c = *c;
+        if let fv_draw::Growth::Fur { .. } = c.growth {
+            let [x, y, z] = c.at;
+            let bare = [[x.wrapping_add(1), y, z], [x.wrapping_sub(1), y, z], [x, y.wrapping_add(1), z], [x, y.wrapping_sub(1), z]].iter().filter(|n| !furred.contains(*n)).count() as f32 / 4.0;
+            let a = c.amount as f32 / 255.0;
+            c.amount = ((a * (1.0 - 0.5 * (1.0 - a) * bare)) * 255.0).round().clamp(1.0, 255.0) as u8;
+        }
         let e = m.entry(c.at).or_default();
-        if e[slot] & 0xff < c.amount as u32 { e[slot] = pack_cover(c) }
+        if e.faces[slot] & 0xff < c.amount as u32 { e.faces[slot] = pack_cover(&c) }
+        if let fv_draw::Growth::Fur { coat } = c.growth {
+            if c.amount >= e.coat_amount {
+                let [r, g, b] = grade.apply(coat);
+                e.coat = (r as u32) << 8 | (g as u32) << 16 | (b as u32) << 24;
+                e.coat_amount = c.amount;
+            }
+        }
     }
     m
 }

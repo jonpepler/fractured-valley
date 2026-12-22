@@ -228,13 +228,76 @@ fn drawing_never_changes_the_sim() {
     let (mut a, mut va) = garden();
     let (mut b, _) = garden();
     let mut r = Renderer::new_headless(64, 48).expect("a GPU adapter (try lavapipe, see the file header)");
-    r.set_living(Living { wind: Wind { xy: [4.0, -2.0], gust: 0.8 }, covers: vec![Cover { at: [2, 2, 3], face: Face::PlusX, growth: Growth::Lichen, amount: 200, depth: 10, wet: 10 }], ..Living::default() });
+    r.set_living(Living { wind: Wind { xy: [4.0, -2.0], gust: 0.8 }, covers: vec![Cover { at: [2, 2, 3], face: Face::PlusX, growth: Growth::Lichen, amount: 200, depth: 10, wet: 10 }, Cover { at: [5, 5, 3], face: Face::Top, growth: Growth::Fur { coat: Growth::COAT }, amount: 150, depth: 80, wet: 200 }], ..Living::default() });
     for _ in 0..5 {
         a.step();
         b.step();
         r.render(&va.view_sim(&a), &Camera { centre: [8, 8, 4], scale: 1 });
     }
     assert_eq!(a.hash(), b.hash(), "drawing changed the world");
+}
+
+/// A fresh carcass's fur: a 4×4×2 block of flesh on stone, fur on every
+/// face the camera sees. A whole coat turns it toward the coat's colour; a
+/// coat down to tufts (40) leaves mostly the flesh showing; a soaked coat
+/// is darker; odd covers don't panic.
+#[test]
+fn fur_covers_a_carcass_and_wears_away() {
+    use fv_core::substance::{table, STONE};
+    use fv_core::view::{View, ViewCell, AIR, SOLID};
+    use fv_draw::{Cover, Face, Growth, Living};
+    let (n, nz) = (8, 5);
+    let lit = [60.0, 58.0, 52.0];
+    let mut colours: Vec<[u8; 3]> = table().iter().map(|s| s.colour).collect();
+    let flesh = colours.len() as u8;
+    colours.push([150, 62, 58]);
+    let mut cells = vec![ViewCell { kind: AIR, light: lit, ..ViewCell::default() }; n * n * nz];
+    let at = |x: usize, y: usize, z: usize| (z * n + y) * n + x;
+    for y in 0..n { for x in 0..n { cells[at(x, y, 0)] = ViewCell { kind: SOLID, substance: STONE, left: 255, light: lit, ..ViewCell::default() } } }
+    let body: Vec<[i32; 3]> = (2..6).flat_map(|x| (2..6).flat_map(move |y| (1..3).map(move |z| [x, y, z]))).collect();
+    for b in &body { cells[at(b[0] as usize, b[1] as usize, b[2] as usize)] = ViewCell { kind: SOLID, substance: flesh, left: 255, light: lit, ..ViewCell::default() } }
+    let view = View { nx: n, ny: n, nz, cells, colours, tick: 0, bodies: Vec::new(), at: [0; 3], blocks: Vec::new(), blocks_version: 0, tint: None, haze: Vec::new() };
+    let coat = Growth::COAT;
+    let fur = |amount: u8, wet: u8| -> Vec<Cover> {
+        body.iter().flat_map(|&a| [Face::Top, Face::PlusX, Face::PlusY].map(move |face| Cover { at: a, face, growth: Growth::Fur { coat }, amount, depth: 60, wet })).collect()
+    };
+    let mut r = Renderer::new_headless(48, 40).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(60.0);
+    let camera = Camera { centre: [4, 4, 1], scale: 1 };
+    let mut draw = |covers: Vec<Cover>| { r.set_living(Living { covers, ..Living::default() }); r.render(&view, &camera) };
+    let bare = draw(vec![]);
+    let whole = draw(fur(255, 0));
+    let tufts = draw(fur(40, 0));
+    let soaked = draw(fur(255, 255));
+    let px = |img: &[u8], i: usize| [img[4 * i] as f32, img[4 * i + 1] as f32, img[4 * i + 2] as f32];
+    // The carcass: the pixels a whole coat changes.
+    let region: Vec<usize> = (0..bare.len() / 4).filter(|&i| px(&bare, i) != px(&whole, i)).collect();
+    assert!(region.len() > 60, "a whole coat changed only {} pixels", region.len());
+    let mean = |img: &[u8]| { let s = region.iter().fold([0.0f32; 3], |a, &i| { let p = px(img, i); [a[0] + p[0], a[1] + p[1], a[2] + p[2]] }); s.map(|v| v / region.len() as f32) };
+    let (mb, mw, ms) = (mean(&bare), mean(&whole), mean(&soaked));
+    // Toward the coat: flesh is red, the coat a tan with as much green as
+    // red in proportion (152, 118, 80): green over red rises.
+    let gr = |m: [f32; 3]| m[1] / m[0].max(1.0);
+    assert!(gr(mw) > gr(mb) + 0.15, "a whole coat isn't toward its colour: bare {mb:?}, fur {mw:?}");
+    // Tufts: most of the carcass still shows its flesh.
+    let tufted = region.iter().filter(|&&i| px(&tufts, i) != px(&bare, i)).count();
+    assert!(tufted * 10 < region.len() * 4, "a coat down to tufts hides too much: {tufted} of {}", region.len());
+    assert!(tufted > 0, "a coat down to tufts shows no tufts");
+    // Soaked: darker.
+    let luma = |m: [f32; 3]| 0.3 * m[0] + 0.59 * m[1] + 0.11 * m[2];
+    assert!(luma(ms) < luma(mw) * 0.85, "a soaked coat isn't darker: dry {mw:?}, wet {ms:?}");
+    // Odd covers: on hidden faces, on air, far off, zero and full values,
+    // black and white coats, two on one face. Nothing panics.
+    let mut odd = fur(255, 0);
+    for (k, &a) in body.iter().enumerate() {
+        let v = (k * 37 % 256) as u8;
+        odd.push(Cover { at: a, face: [Face::Top, Face::Bottom, Face::PlusX, Face::MinusX, Face::PlusY, Face::MinusY][k % 6], growth: Growth::Fur { coat: [v, 255 - v, if k % 2 == 0 { 0 } else { 255 }] }, amount: v, depth: 255 - v, wet: v });
+    }
+    odd.push(Cover { at: [4, 4, 4], face: Face::Top, growth: Growth::Fur { coat: [255; 3] }, amount: 255, depth: 255, wet: 255 });
+    odd.push(Cover { at: [i32::MAX, i32::MIN, 0], face: Face::Top, growth: Growth::Fur { coat: [0; 3] }, amount: 1, depth: 0, wet: 0 });
+    odd.push(Cover { at: [3, 3, 2], face: Face::Top, growth: Growth::Mould, amount: 254, depth: 0, wet: 0 });
+    for amount in [0u8, 1, 128, 255] { odd.push(Cover { at: [2, 2, 2], face: Face::PlusY, growth: Growth::Fur { coat }, amount, depth: amount, wet: 255 - amount }) }
+    assert_eq!(draw(odd).len(), bare.len());
 }
 
 /// A solid partly gone (eaten or burnt away) draws smaller the less is

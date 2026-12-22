@@ -9,7 +9,8 @@
 //! a mark u8 and 3 colour bytes), then with the flag the plan's count of
 //! joints as 3 i16 each, in 1/64 cell from `at`), then the covers: u8 0
 //! (unchanged since the last bytes sent) or 1 and a u32 count, each cover:
-//! at 3 i32, face u8, growth u8, amount, depth and wet u8; then the
+//! at 3 i32, face u8, growth u8, amount, depth and wet u8 (fur, growth 4:
+//! then its coat, 3 sRGB bytes; no other growth has more); then the
 //! foliage the same way (u8 0, or 1, a u32 count, each: at 3 i32, hue,
 //! stress, fill u8).
 //!
@@ -92,4 +93,5 @@ fn figure(o: &mut Vec<u8>, f: &Figure) {
 fn cover(o: &mut Vec<u8>, c: &Cover) {
     for v in c.at { o.extend_from_slice(&v.to_le_bytes()) }
     o.extend_from_slice(&[c.face.code(), c.growth.code(), c.amount, c.depth, c.wet]);
+    if let fv_draw::Growth::Fur { coat } = c.growth { o.extend_from_slice(&coat) }
 }

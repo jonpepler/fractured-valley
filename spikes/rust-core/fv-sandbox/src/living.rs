@@ -81,8 +81,11 @@ pub fn decode_living(b: &[u8]) -> Result<LivingFrame, String> {
             for _ in 0..n {
                 let at = [r.i32()?, r.i32()?, r.i32()?];
                 let face = Face::from_code(r.u8()?).ok_or("unknown face")?;
-                let growth = Growth::from_code(r.u8()?).ok_or("unknown growth")?;
-                v.push(Cover { at, face, growth, amount: r.u8()?, depth: r.u8()?, wet: r.u8()? });
+                let mut growth = Growth::from_code(r.u8()?).ok_or("unknown growth")?;
+                let (amount, depth, wet) = (r.u8()?, r.u8()?, r.u8()?);
+                // Fur: its coat follows (fv-wasm `living.rs`).
+                if let Growth::Fur { coat } = &mut growth { let c = r.take(3)?; *coat = [c[0], c[1], c[2]] }
+                v.push(Cover { at, face, growth, amount, depth, wet });
             }
             Some(v)
         }
@@ -194,7 +197,7 @@ mod tests {
     #[test]
     fn the_workers_bytes_come_back_to_within_a_64th_of_a_cell() {
         let far = Figure { id: 11, plan: Plan::Quadruped, joints: Vec::new(), hint: Hint::Graze, ..walker(11, 40.0) };
-        let l = Living { tick: 42, figures: vec![walker(7, 3.0), walker(9, 100.0), far], covers: vec![Cover { at: [5, -2, 9], face: Face::MinusY, growth: Growth::Mould, amount: 200, depth: 30, wet: 255 }], foliage: vec![Leafy { at: [1, 2, 3], hue: 128, stress: 9, fill: 200 }], wind: Wind { xy: [0.5, -0.12], gust: 0.25 } };
+        let l = Living { tick: 42, figures: vec![walker(7, 3.0), walker(9, 100.0), far], covers: vec![Cover { at: [5, -2, 9], face: Face::MinusY, growth: Growth::Mould, amount: 200, depth: 30, wet: 255 }, Cover { at: [6, -2, 9], face: Face::Top, growth: Growth::Fur { coat: [201, 7, 99] }, amount: 150, depth: 60, wet: 3 }], foliage: vec![Leafy { at: [1, 2, 3], hue: 128, stress: 9, fill: 200 }], wind: Wind { xy: [0.5, -0.12], gust: 0.25 } };
         let f = decode_living(&fv_wasm::living::encode(&l, true, true)).unwrap();
         assert_eq!((f.tick, f.wind, f.covers.as_ref(), f.foliage.as_ref()), (42, l.wind, Some(&l.covers), Some(&l.foliage)));
         for (a, b) in f.figures.iter().zip(&l.figures) {

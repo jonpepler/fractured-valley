@@ -24,7 +24,7 @@ pub struct Living {
     /// The simulation tick this was copied at (for blending between ticks).
     pub tick: u64,
     pub figures: Vec<Figure>,
-    /// Moss, lichen, mould, algae on cell faces (sparse).
+    /// Moss, lichen, mould, algae and a carcass's fur on cell faces (sparse).
     pub covers: Vec<Cover>,
     /// How grass and leaf cells look as plants (sparse): live or dead,
     /// autumn colour, drought, how full a crown is. Cells not listed draw
@@ -367,6 +367,17 @@ pub enum Growth {
     Mould,
     /// A green film on wet stone and in still water.
     Algae,
+    /// A fresh carcass's coat, `coat` its colour (sRGB). On a fur cover
+    /// `amount` is how much coat is left (255 fresh, about 40 a few
+    /// tufts), `depth` the pile (40 a short deer coat, about 120 a winter
+    /// fox) and `wet` how matted it is (255 soaked, 0 dry).
+    Fur { coat: [u8; 3] },
+}
+
+impl Growth {
+    /// The coat a fur cover gets when nothing says otherwise (and a fur
+    /// cover read from a one-byte code).
+    pub const COAT: [u8; 3] = [152, 118, 80];
 }
 
 /// A colony on one face of one cell.
@@ -465,7 +476,12 @@ codes!(Plan { Biped = 0, Quadruped = 1, Bird = 2, Fish = 3 });
 codes!(Hint { Stand = 0, Walk = 1, Run = 2, Graze = 3, Alert = 4, Rest = 5, Flee = 6, Fly = 7, Glide = 8, Hop = 9, Eat = 10, Sleep = 11, Swim = 12, Display = 13, Threat = 14, Strike = 15 });
 codes!(Part { Skin = 0, Cloth = 1, Hair = 2, Fur = 3, Feather = 4, Scale = 5, Horn = 6 });
 codes!(Face { Top = 0, Bottom = 1, PlusX = 2, MinusX = 3, PlusY = 4, MinusY = 5 });
-codes!(Growth { Moss = 0, Lichen = 1, Mould = 2, Algae = 3 });
+// Growth by hand: `Fur` carries its coat, which the code leaves out
+// (`from_code(4)` gives the default coat; wires send the coat after it).
+impl Code for Growth {
+    const ALL: &'static [Self] = &[Growth::Moss, Growth::Lichen, Growth::Mould, Growth::Algae, Growth::Fur { coat: Growth::COAT }];
+    fn code(self) -> u8 { match self { Growth::Moss => 0, Growth::Lichen => 1, Growth::Mould => 2, Growth::Algae => 3, Growth::Fur { .. } => 4 } }
+}
 codes!(Mark { Head = 0, Face = 1, Throat = 2, Breast = 3, Belly = 4, Back = 5, Rump = 6, TailTip = 7, Legs = 8, Wings = 9 });
 codes!(HeldShape { Lump = 0, Stick = 1, Body = 2 });
 
