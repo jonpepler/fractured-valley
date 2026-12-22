@@ -41,7 +41,7 @@ use fv_core::world::World;
 use fv_body::wild::Posture;
 use fv_draw::{Figure, Hint, Living};
 use fv_plants::flora::Flora;
-use fv_render_lab::{Camera, Look, Renderer};
+use fv_render::{Camera, FigureLook as Look, Renderer};
 use fv_rot::Rot;
 use fv_wildlife::sim::{Sim as WildSim, EPOCH};
 use fv_wildlife::species::{FOX_I, HARE_I, ROE_I};
@@ -123,7 +123,7 @@ fn args() -> Args {
             "--wild-edge" => a.wild_edge = on(),
             "--wild-burn" => a.wild_burn = v.parse().unwrap(),
             "--body-ticks" => a.body_ticks = v.parse().unwrap(),
-            "--look" => a.look = match v { "A" => Look::Current, "B" => Look::Pixel, "B1" => Look::PixelSoft, "B2" => Look::PixelBare, "B3" => Look::PixelMin, _ => panic!("--look is A, B, B1, B2 or B3") },
+            "--look" => a.look = match v { "A" => Look::Current, "B" => Look::Pixel, "B2" => Look::PixelBare, "B3" => Look::PixelMin, "B3+" => Look::PixelMinBig, _ => panic!("--look is A, B, B2, B3 or B3+") },
             "--plants" => a.plants = on(),
             "--rot" => a.rot = on(),
             "--wildlife" => a.wildlife = on(),
@@ -401,7 +401,7 @@ fn village_actors(camp: &camp::Camp, lay: &Layout, seed: u64) -> (Vec<bodies::Ac
 /// drawn with WO30's bone radii for the style only. Carcasses and birds are
 /// left out (no fv-body carcass; a bird would need its flight driven).
 /// Returns (actors, left out).
-fn wild_actors(wild: &WildSim, lay: &Layout, radii: &mut std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<bodies::Actor>, usize) {
+fn wild_actors(wild: &WildSim, lay: &Layout, radii: &mut Vec<(u64, Vec<(f32, f32)>)>) -> (Vec<bodies::Actor>, usize) {
     use fv_body::body::Build;
     let n = lay.n as f32;
     let (ox, oy) = (lay.off_cm[0] / 10.0, lay.off_cm[1] / 10.0);
@@ -421,7 +421,7 @@ fn wild_actors(wild: &WildSim, lay: &Layout, radii: &mut std::collections::HashM
             Hint::Rest => bodies::Want::Pose(lying),
             _ => bodies::Want::Stand,
         };
-        if let Some(name) = fv_figure_lab::species::wo26_name(sp) { if let Some(r) = fv_figure_lab::species::radii(name, &f) { radii.insert(f.id, r); } }
+        if let Some(name) = fv_figure_lab::species::wo26_name(sp) { if let Some(r) = fv_figure_lab::species::radii(name, &f) { radii.push((f.id, r)); } }
         let heading = if f.facing == [0.0, 0.0] { 0.0 } else { f.facing[1].atan2(f.facing[0]) };
         v.push(bodies::Actor { key: f.id, build, at: [x, y], heading, want, colours: Some(f.colours), marks: f.marks.clone() });
     }
@@ -438,38 +438,6 @@ fn clipped(figs: &[Figure], w: &World) -> usize {
         let (z0, z1) = (f.at[2].floor() as usize, (f.at[2] + f.size * 0.6).ceil() as usize);
         (z0..z1.min(w.nz)).any(|z| { let s = w.get(x, y, z).substance; s != NONE && s != GRASS && s != LEAVES })
     }).count()
-}
-
-/// Wildlife figures on this world: the lab's positions (cm) in cells, on
-/// the engine's ground; those off the patch are left out.
-///
-/// Deer, foxes and hares are re-posed with WO30's real proportions
-/// (`fv_figure_lab::species`), legs on the engine's ground, and their bone
-/// radii handed to the renderer.
-fn animals(wild: &WildSim, lay: &Layout, radii: &mut std::collections::HashMap<u64, Vec<(f32, f32)>>) -> Vec<Figure> {
-    let n = lay.n as f32;
-    let (ox, oy) = (lay.off_cm[0] / 10.0, lay.off_cm[1] / 10.0);
-    // Species per figure: animals first, then carcasses (draw::figures' order).
-    let species: Vec<u8> = wild.animals.iter().map(|a| a.sp).chain(wild.valley.carcasses.iter().map(|c| c.species)).collect();
-    let ground = |x: f32, y: f32| lay.surface(x, y);
-    fv_wildlife::draw::figures(wild).into_iter().zip(species).filter_map(|(mut f, sp)| {
-        let lab_ground = fv_wildlife::draw::ground_cm(&wild.valley, f.at[0] * 10.0, f.at[1] * 10.0) / 10.0;
-        let above = (f.at[2] - lab_ground).max(0.0);
-        // Lab cells to patch cells.
-        f.at[0] -= ox; f.at[1] -= oy;
-        for j in &mut f.joints { j[0] -= ox; j[1] -= oy }
-        if f.at[0] < 0.0 || f.at[1] < 0.0 || f.at[0] >= n || f.at[1] >= n { return None }
-        let z = lay.surface(f.at[0], f.at[1]) + above;
-        // Joints (a carcass's lying pose) move with it.
-        let dz = z - f.at[2];
-        for j in &mut f.joints { j[2] += dz }
-        f.at[2] = z;
-        if let Some(name) = fv_figure_lab::species::wo26_name(sp) {
-            if let Some(r) = fv_figure_lab::species::radii(name, &f) { radii.insert(f.id, r); }
-            f = fv_figure_lab::species::repose(&f, name, &ground);
-        }
-        Some(f)
-    }).collect()
 }
 
 fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize; 3], i64>) {
@@ -573,10 +541,10 @@ fn main() {
         None => Camera { centre: [nx as i32 / 2, ny as i32 / 2, lay.g(nx / 2, ny / 2) as i32 / 2], scale: a.scale },
     };
     let mut renderer = Renderer::new_headless(width, height).expect("GPU");
-    renderer.look = a.look;
+    renderer.set_figure_look(a.look);
     renderer.min_figure_px = 0.0;
     let info = renderer.device().adapter_info();
-    let look_name = match a.look { Look::Pixel => "B", Look::PixelSoft => "B1", Look::PixelBare => "B2", Look::PixelMin => "B3", _ => "A" };
+    let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
     let tag = format!("showcase_year_s{}_f{}_look{look_name}{}{}", a.size, a.frames, a.centre.map_or(String::new(), |c| format!("_at{}-{}", c[0], c[1])), if a.render == [0, u32::MAX] { String::new() } else { format!("_r{}-{}", a.render[0], a.render[1].min(a.frames)) });
     let path = format!("{}/{tag}.mp4", a.out);
     println!("{nx}×{ny}×{nz} cells ({:.1} m), wildlife {tiles}×{tiles} tiles, {} animals; image {width}×{height}+{band}; GPU {} ({:?}); → {path}",
@@ -672,8 +640,10 @@ fn main() {
         let mut actors = Vec::new();
         let mut wild_left = 0;
         if a.wildlife {
-            renderer.radii.clear();
-            let (v, left) = wild_actors(&wild, &lay, &mut renderer.radii);
+            renderer.clear_figure_radii();
+            let mut radii = Vec::new();
+            let (v, left) = wild_actors(&wild, &lay, &mut radii);
+            for (id, r) in radii { renderer.set_figure_radii(id, Some(r)) }
             wild_left = left;
             actors.extend(v);
         }
@@ -690,6 +660,7 @@ fn main() {
         let clip = clipped(&figures, &sim.world);
         if clip > 0 { clips += clip; println!("frame {f}: {clip} figure(s) clipping solid matter") }
         let covers = if a.rot { rot.covers(&sim) } else { Vec::new() };
+        renderer.set_sky(&sky);
         renderer.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
         renderer.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
         // WO25's own view of the plants: grass by live share, autumn leaves, litter.
@@ -711,7 +682,7 @@ fn main() {
         img[..px.len()].copy_from_slice(&px);
         for p in img[px.len()..].chunks_mut(4) { p.copy_from_slice(&[14, 14, 18, 255]) }
         let k = a.scale.max(1) as i32;
-        let mut c = fv_render_lab::layers::Canvas { w: width, h: height + band, px: img };
+        let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
         let dom = doy - MONTH_START[month(doy)] + 1;
         let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s", wx.cloud / 10, wx.wind as f32 / 10.0) };
         let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 { format!("  (lit at {:02}:00, held for the day)", a.hour as u32) } else { String::new() });
