@@ -470,6 +470,34 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_
             };
             push(&mut out, joints[a], joints[b], ra, rb, c, alt, flags, [0.0; 4], [0.0; 3]);
         }
+        // A person's feet: the plan ends each leg at the ankle, so a shoe
+        // runs from just behind it forward. Mostly level along the heading,
+        // tipped with the shin (toes up at heel strike, down at push-off);
+        // pointed back along the shin when swimming, toes up lying down.
+        if f.plan == Plan::Biped {
+            use fv_draw::biped::{L_FOOT, L_KNEE, R_FOOT, R_KNEE};
+            let shoe = colour(Part::Horn);
+            for (knee, ankle) in [(L_KNEE, L_FOOT), (R_KNEE, R_FOOT)] {
+                let (k, a) = (joints[knee], joints[ankle]);
+                let s = { let v = [a[0] - k[0], a[1] - k[1], a[2] - k[2]]; let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(); if l > 1e-6 { v.map(|x| x / l) } else { [0.0, 0.0, -1.0] } };
+                let along = fwd[0] * s[0] + fwd[1] * s[1];
+                let perp = [fwd[0] - along * s[0], fwd[1] - along * s[1], -along * s[2]];
+                let d = if f.hint == Hint::Swim {
+                    [s[0] * 0.8 + fwd[0] * 0.1, s[1] * 0.8 + fwd[1] * 0.1, s[2] * 0.8 - 0.3]
+                } else if s[2] > -0.5 {
+                    // The shin lies along the ground (sitting, lying): toes
+                    // up from it.
+                    let pl = (perp[0] * perp[0] + perp[1] * perp[1] + perp[2] * perp[2]).sqrt();
+                    if pl > 0.3 { [perp[0] + 0.0, perp[1], perp[2] + 0.6] } else { [0.0, 0.0, 1.0] }
+                } else {
+                    [0.5 * perp[0] + 0.5 * fwd[0], 0.5 * perp[1] + 0.5 * fwd[1], 0.5 * perp[2]]
+                };
+                let d = { let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6); d.map(|x| x / l) };
+                let heel = [a[0] - d[0] * 0.025 * size, a[1] - d[1] * 0.025 * size, a[2] - d[2] * 0.025 * size - 0.008 * size];
+                let toe = [a[0] + d[0] * 0.105 * size, a[1] + d[1] * 0.105 * size, a[2] + d[2] * 0.105 * size - 0.012 * size];
+                push(&mut out, heel, toe, 0.027 * size, 0.02 * size, shoe, shoe, 0, [0.0; 4], [0.0; 3]);
+            }
+        }
         // Ears, and antlers, from the head (four-legged animals).
         if f.plan == Plan::Quadruped {
             use fv_draw::quadruped::{HEAD, SNOUT};

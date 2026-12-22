@@ -79,8 +79,8 @@ fn figures_show_in_front_and_hide_behind_a_wall() {
     assert!(changed > 200, "a person in front shows ({changed} pixels changed)");
     // Just behind it: the wall is 2 m tall, so the 1.7 m person (and its
     // shadow) is hidden; well behind, a head would show over it (the camera
-    // looks down).
-    let behind = draw(Living { figures: vec![standin::walker(1, [8.0, 9.5, 4.0], 0.0, 0.6, c), standin::quadruped(2, [-4.0, 9.8, 4.0], 0.0, 1.0, Hint::Walk, DEER)], ..Living::default() });
+    // looks down). Clear of the wall's end, where a foot would show past it.
+    let behind = draw(Living { figures: vec![standin::walker(1, [6.0, 9.5, 4.0], 0.0, 0.6, c), standin::quadruped(2, [-4.0, 9.8, 4.0], 0.0, 1.0, Hint::Walk, DEER)], ..Living::default() });
     if let Ok(dir) = std::env::var("FV_TEST_PNG") {
         for (name, px) in [("bare", &bare), ("front", &front), ("behind", &behind)] {
             let file = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/{name}.png")).unwrap());
