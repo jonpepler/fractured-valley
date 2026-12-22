@@ -14,7 +14,7 @@ fn r12() -> String { format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES
 const PIN_R12_BIRTH24: u64 = 0x3f86ea4978d712be;
 const PIN_T3_D24_BIRTH: u64 = 0xc48ca5b1e919f28e;
 const PIN_R12_ILL24: u64 = 0xa3517b37003e7bef;
-const PIN_R12_ACCID24: u64 = 0xf95a417c10d54fa5;
+const PIN_R12_ACCID24: u64 = 0x8e8506eb77587d08;
 const PIN_R12_EMIG24: u64 = 0x25af5e03c05ad1bb;
 const PIN_T3_D24: u64 = 0xf90d668fb7a85512;
 
@@ -142,7 +142,7 @@ fn ill24_follows_its_routes_courses_and_books() {
     // (a) The background is 30 % of the forager illness hazard: infants about 52 per 1,000 a year.
     assert_eq!(bg_ppm_day(0), 266 * 653 * 300 / 365 / 1000);
     assert!(bg_ppm_day(30 * 365) < bg_ppm_day(2 * 365) && bg_ppm_day(2 * 365) < bg_ppm_day(100));
-    assert_eq!((ill_age_factor(100), ill_age_factor(30 * 365), ill_age_factor(70 * 365)), (8000, 1500, 3000));
+    assert_eq!((ill_age_factor(100), ill_age_factor(30 * 365), ill_age_factor(70 * 365)), (8000, 1500, 3500));
     assert_eq!(ill_cond_factor(FAT_SET, 1000), 1000);
     assert_eq!(ill_cond_factor(95 * LEAN_H * 3600, 1000), 3000);
     // (b) In a run (R12 + `ill24`): a contact case sheds to those near it, burns its fever through

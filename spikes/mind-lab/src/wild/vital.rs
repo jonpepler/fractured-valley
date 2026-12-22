@@ -307,7 +307,8 @@ pub const IMMUNE_D: [(i32, i32); 4] = [(60, 120), (60, 120), (0, 1), (120, 245)]
 pub const FATAL_PPM: [i64; 4] = [600, 600, 3_000, 1_200];
 /// By age, per mille: infants are most at risk, then small children and the old. Fitted (round 1):
 /// children of 3–14 died of illness at several times the forager rate and adults at under half.
-pub fn ill_age_factor(age_d: i32) -> i64 { match age_d / 365 { 0 => 8000, 1..=2 => 4000, 3..=7 => 1000, 8..=14 => 700, 15..=59 => 1500, _ => 3000 } }
+/// Round 2: under 45 on target, 45–69 at about 60 % of it, so raised there.
+pub fn ill_age_factor(age_d: i32) -> i64 { match age_d / 365 { 0 => 8000, 1..=2 => 4000, 3..=7 => 1000, 8..=14 => 700, 15..=44 => 1500, 45..=59 => 2500, _ => 3500 } }
 /// By condition, per mille: ×3 at or below lean, ×1 at the set point (malnutrition raises
 /// diarrhoeal case fatality many times over: research.md §1c).
 pub fn ill_cond_factor(fat: i64, size: i64) -> i64 { 3000 - 2 * fecund_energy(fat * 1000 / size.max(1)) }
@@ -514,8 +515,10 @@ pub const FAR_M: i64 = 1_000;
 /// Gurven and Kaplan 2007, Table 5; Hiwi rates per 1,000 a year: infants 13–37, children 2–7,
 /// adults 0–4, men about twice women; Hill et al. 2007). Fleeing counts as far travel ×3.
 /// Round 1: children by a lit hearth all night died at about 40 a 1,000 a year; now awake only, at
-/// a seventh of the rate. Far travel raised by half (adults' accidents ran low).
-pub const ACC_PPB_H: [i64; 6] = [100, 900, 15_000, 300, 1_500, 400];
+/// a seventh of the rate. Far travel raised by half (adults' accidents ran low). Round 2: adults'
+/// accidents still ran at about 1 a 1,000 a year against 2–3, so far travel, striking and water
+/// about doubled (children's are mostly near home and unchanged).
+pub const ACC_PPB_H: [i64; 6] = [100, 2_000, 30_000, 300, 3_000, 400];
 /// A carried infant (under a year): drops, burns and smothering while held, per billion a day.
 pub const ACC_INFANT_PPB_D: i64 = 40_000;
 /// Children of 1–11 are more exposed for the same act (inexperience), per mille.
