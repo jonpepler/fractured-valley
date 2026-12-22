@@ -3,7 +3,7 @@
 //! side-on silhouette (new in colour over the current one in grey, with the
 //! reference heights as lines). Writes figure_lab-measure-<creature>.png.
 
-use crate::pose;
+use fv_figure_lab::pose;
 use fv_draw::{quadruped as q, Figure, Hint, Plan};
 
 /// The reference (cm): withers, chest bottom, trunk, head-body length,
@@ -60,7 +60,7 @@ pub fn run(name: &str, out: &str) {
     let mut rows = Vec::new();
     let mut shapes = Vec::new();
     for old in [true, false] {
-        let k = crate::kind(name, old);
+        let k = fv_figure_lab::species::kind(name, old);
         assert!(k.plan == Plan::Quadruped, "measure: four-legged creatures only (roe, hare, fox)");
         pose::set_build(k.build);
         // Standing four-square (a walk's stance would bend the legs).

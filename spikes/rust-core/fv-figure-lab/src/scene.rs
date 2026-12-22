@@ -2,7 +2,8 @@
 //! hut, for scale, once per look (a 2 × 2 still). Writes
 //! figure_lab-scene[-<sky>].png.
 
-use crate::{kind, sky_of, text, write_png, pose, LOOKS, GROUND};
+use crate::{sky_of, text, write_png, LOOKS, GROUND};
+use fv_figure_lab::{pose, species::kind};
 use fv_core::cell::Cell;
 use fv_core::sim::Sim;
 use fv_core::substance::*;
