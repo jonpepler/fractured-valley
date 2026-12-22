@@ -21,6 +21,10 @@ fv-rot = { path = "../fv-rot" }
 fv-render-lab = { path = "../fv-figure-lab/render-fork" }
 # WO30: deer, foxes and hares re-posed with real proportions.
 fv-figure-lab = { path = "../fv-figure-lab" }
+# WO24: every person and animal is a simulated body.
+fv-body = { path = "../fv-body" }
+# WO28: the falling-weather overlay (rain, snow) on finished frames.
+fv-render = { path = "../fv-render" }
 # WO26's wildlife lab (its own 2D valley; positions are mapped onto this world).
 fv-wildlife = { path = "../../wildlife" }
 # mind-lab: the weather rule's constants and hash.
