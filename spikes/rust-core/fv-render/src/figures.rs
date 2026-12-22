@@ -15,7 +15,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use fv_core::view::{View, AIR};
-use fv_draw::{Figure, Part, Plan};
+use fv_draw::{Figure, Mark, Part, Plan};
 
 /// One bone as the GPU sees it (see `figures.wgsl`, `Bone`).
 #[repr(C)]
@@ -30,6 +30,10 @@ pub(crate) struct Bone {
     light: [f32; 4],
     /// Facing xy, then the figure's left xy.
     facing: [f32; 4],
+    /// A mark's patch (with PATCH): share along the bone from, to, and how
+    /// much the surface must face `patch_dir` (w 1 = on).
+    patch: [f32; 4],
+    patch_dir: [f32; 4],
 }
 
 const EYES: u32 = 1;
@@ -37,6 +41,7 @@ const HAIR: u32 = 2;
 const SHOES: u32 = 4;
 const SIDE_EYE: u32 = 8;
 const LOWER: u32 = 16;
+const PATCH: u32 = 32;
 
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -75,7 +80,7 @@ impl Figures {
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("figures"), layout: &layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }] });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let opl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&outline_layout)], immediate_size: 0 });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
+        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
         let depth = Some(wgpu::DepthStencilState {
             format: super::DEPTH_FORMAT,
             depth_write_enabled: Some(true),
@@ -264,45 +269,150 @@ fn light_near(view: &View, f: &Figure, joints: &[[f32; 3]], mean: [f32; 3]) -> [
     if n == 0.0 { mean } else { sum.map(|v| v / n) }
 }
 
+/// The top of the first thing below `p` that isn't air (z, world cells),
+/// within `depth` cells, if the view holds it.
+fn ground_below(view: &View, p: [f32; 3], depth: i32) -> Option<f32> {
+    let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
+    let (x, y) = (p[0].floor() as i32 - view.at[0], p[1].floor() as i32 - view.at[1]);
+    if x < 0 || y < 0 || x >= nx || y >= ny { return None }
+    let top = (p[2].floor() as i32 - view.at[2]).min(nz - 1);
+    (top - depth..=top).rev().filter(|&z| z >= 0).find(|&z| view.cells[((z * ny + y) * nx + x) as usize].kind != AIR).map(|z| (z + 1 + view.at[2]) as f32)
+}
+
+/// Which way a patch faces, as seen from the body.
+#[derive(Copy, Clone)]
+enum Toward { Any, Up, Down, Fwd, Back, FwdDown }
+
+/// Where a [`Mark`] goes on a plan: (bone index into [`Plan::bones`],
+/// share along the bone from, to, facing which way, at least how much).
+fn mark_patches(plan: Plan, mark: Mark) -> &'static [(usize, f32, f32, Toward, f32)] {
+    use Toward::*;
+    match plan {
+        Plan::Quadruped => match mark {
+            Mark::Head => &[(3, 0.5, 1.0, Any, 0.0), (4, 0.0, 1.0, Any, 0.0)],
+            Mark::Face => &[(4, 0.35, 1.0, Any, 0.0)],
+            Mark::Throat => &[(2, 0.3, 1.0, Down, 0.15), (3, 0.0, 0.6, Down, 0.15)],
+            Mark::Breast => &[(1, 0.6, 1.0, FwdDown, 0.1), (2, 0.0, 0.5, FwdDown, 0.1)],
+            Mark::Belly => &[(0, 0.0, 1.0, Down, 0.35), (1, 0.0, 1.0, Down, 0.35)],
+            Mark::Back => &[(0, 0.0, 1.0, Up, 0.4), (1, 0.0, 1.0, Up, 0.4)],
+            Mark::Rump => &[(0, -1.0, 0.2, Back, 0.25), (5, 0.0, 1.0, Any, 0.0)],
+            Mark::TailTip => &[(6, 0.4, 1.0, Any, 0.0)],
+            Mark::Legs => &[(7, 0.3, 1.0, Any, 0.0), (8, 0.0, 1.0, Any, 0.0), (10, 0.3, 1.0, Any, 0.0), (11, 0.0, 1.0, Any, 0.0), (13, 0.3, 1.0, Any, 0.0), (14, 0.0, 1.0, Any, 0.0), (16, 0.3, 1.0, Any, 0.0), (17, 0.0, 1.0, Any, 0.0)],
+            Mark::Wings => &[],
+        },
+        Plan::Bird => match mark {
+            Mark::Head => &[(2, 0.4, 1.0, Any, 0.0)],
+            Mark::Face => &[(2, 0.5, 1.0, Fwd, 0.2)],
+            Mark::Throat => &[(1, 0.0, 1.0, Down, 0.2), (2, 0.0, 0.6, Down, 0.3)],
+            Mark::Breast => &[(0, 0.0, 1.0, FwdDown, 0.05), (1, 0.0, 0.6, FwdDown, 0.0)],
+            Mark::Belly => &[(0, 0.0, 1.0, Down, 0.4)],
+            Mark::Back => &[(0, 0.0, 1.0, Up, 0.35), (4, 0.0, 0.5, Up, 0.2)],
+            Mark::Rump => &[(4, 0.0, 0.35, Up, 0.0)],
+            Mark::TailTip => &[(4, 0.6, 1.0, Any, 0.0)],
+            Mark::Legs => &[(9, 0.5, 1.0, Any, 0.0), (10, 0.0, 1.0, Any, 0.0), (11, 0.5, 1.0, Any, 0.0), (12, 0.0, 1.0, Any, 0.0)],
+            Mark::Wings => &[(5, 0.0, 1.0, Any, 0.0), (6, 0.0, 1.0, Any, 0.0), (7, 0.0, 1.0, Any, 0.0), (8, 0.0, 1.0, Any, 0.0)],
+        },
+        Plan::Biped => match mark {
+            Mark::Head => &[(2, 0.0, 1.0, Any, 0.0)],
+            Mark::Face => &[(2, 0.0, 1.0, Fwd, 0.3)],
+            Mark::Breast | Mark::Belly => &[(0, 0.0, 1.0, Fwd, 0.2)],
+            Mark::Back => &[(0, 0.0, 1.0, Back, 0.2)],
+            Mark::Legs => &[(7, 0.0, 1.0, Any, 0.0), (8, 0.0, 1.0, Any, 0.0), (9, 0.0, 1.0, Any, 0.0), (10, 0.0, 1.0, Any, 0.0)],
+            _ => &[],
+        },
+        Plan::Fish => match mark {
+            Mark::Head => &[(0, 0.0, 0.6, Any, 0.0)],
+            Mark::Back => &[(0, 0.0, 1.0, Up, 0.3), (1, 0.0, 1.0, Up, 0.3), (2, 0.0, 1.0, Up, 0.3), (3, 0.0, 1.0, Up, 0.3)],
+            Mark::Belly => &[(0, 0.0, 1.0, Down, 0.3), (1, 0.0, 1.0, Down, 0.3), (2, 0.0, 1.0, Down, 0.3), (3, 0.0, 1.0, Down, 0.3)],
+            Mark::TailTip => &[(4, 0.3, 1.0, Any, 0.0)],
+            _ => &[],
+        },
+    }
+}
+
+/// Bones that the girth widens (the body's own).
+fn trunk(plan: Plan, i: usize) -> bool {
+    match plan { Plan::Biped => i <= 1, Plan::Quadruped => i <= 2, Plan::Bird => i == 0 || i == 1 || i == 4, Plan::Fish => i <= 3 }
+}
+
+/// Native pixels across a figure of this size (a cell spans 2√2 px).
+const PX_PER_CELL: f32 = 2.83;
+
 /// This frame's bones: every figure's, posed if it came without joints,
-/// coloured by part (graded like the substances), lit from around it; and
-/// before them a shadow on the ground under each figure that stands on it.
-/// Returns the bones and how many shadows lead them.
-pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_light: [f32; 3]) -> (Vec<Bone>, usize) {
+/// coloured by part (graded like the substances) and marks, with the ears,
+/// antlers and tail its shape asks for, lit from around it; and before
+/// them a shadow on the ground under each figure (small and faint under a
+/// bird in flight). Figures smaller than `min_px` native pixels are drawn
+/// scaled up about their `at` to that size. Returns the bones and how many
+/// shadows lead them.
+pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_light: [f32; 3], min_px: f32) -> (Vec<Bone>, usize) {
+    use fv_draw::Hint;
     let mut out = Vec::new();
     let mut shadows = Vec::new();
     for (n, f) in figures.iter().enumerate() {
         let posed;
         let joints: &[[f32; 3]] = if f.joints.len() == f.plan.joints() { &f.joints } else if f.joints.is_empty() { posed = fv_draw::standin::pose(f); &posed } else { continue };
         if f.size <= 0.0 || joints.iter().any(|p| p.iter().any(|v| !v.is_finite())) { continue }
+        // Too small to read: blow it up about where it is.
+        let k = (min_px / (f.size * PX_PER_CELL)).max(1.0);
+        let scaled: Vec<[f32; 3]>;
+        let joints: &[[f32; 3]] = if k > 1.0 { scaled = joints.iter().map(|p| std::array::from_fn(|i| f.at[i] + (p[i] - f.at[i]) * k)).collect(); &scaled } else { joints };
+        let size = f.size * k;
         let light = light_near(view, f, joints, mean_light);
         // Long dead: pallor, toward a grey-green.
         let pale = f.dead as f32 / 255.0 * 0.7;
-        let colour = |part: Part| {
-            let c = super::srgb_to_linear(grade.apply(f.colours[part as usize]));
+        let tone = |rgb: [u8; 3]| {
+            let c = super::srgb_to_linear(grade.apply(rgb));
             let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
             let grey = [l * 0.95 + 0.02, l * 1.02 + 0.025, l * 0.9 + 0.02];
             std::array::from_fn::<f32, 3, _>(|k| c[k] + (grey[k] - c[k]) * pale)
         };
+        let colour = |part: Part| tone(f.colours[part as usize]);
         let fl = { let l = (f.facing[0] * f.facing[0] + f.facing[1] * f.facing[1]).sqrt(); if l > 1e-6 { [f.facing[0] / l, f.facing[1] / l] } else { [1.0, 0.0] } };
         let facing = [fl[0], fl[1], -fl[1], fl[0]];
         let id = (n % 2000) as f32 + 1.0;
-        // A shadow under what stands on the ground (not a flying bird, not a fish).
-        let size = f.size;
+        let flying = f.plan == Plan::Bird && matches!(f.hint, Hint::Fly | Hint::Glide | Hint::Flee);
+        // A shadow under what stands on the ground; a faint one under a
+        // bird in flight; none for a fish or a swimmer.
         let foot = match f.plan {
-            Plan::Biped if f.hint == fv_draw::Hint::Rest => Some((0.24 * size, 0.16 * size)),
+            _ if f.hint == Hint::Swim => None,
+            Plan::Biped if matches!(f.hint, Hint::Rest | Hint::Sleep) => Some((0.3 * size, 0.16 * size)),
             Plan::Biped => Some((0.15 * size, 0.13 * size)),
-            Plan::Quadruped => Some((0.45 * size, 0.15 * size)),
-            Plan::Bird if !matches!(f.hint, fv_draw::Hint::Fly | fv_draw::Hint::Glide | fv_draw::Hint::Flee) => Some((0.3 * size, 0.22 * size)),
-            _ => None,
+            Plan::Quadruped => Some((0.45 * size, 0.15 * size * f.shape.girth as f32 / 100.0)),
+            Plan::Bird => Some((0.3 * size, 0.22 * size)),
+            Plan::Fish => None,
         };
-        if let Some((along, across)) = foot {
+        let ground = if flying { ground_below(view, f.at, 200) } else { Some(f.at[2]) };
+        if let (Some((along, across)), Some(gz)) = (foot, ground) {
             let r = along.max(across);
-            shadows.push(Bone { a: [f.at[0], f.at[1], f.at[2], along], b: [f.at[0], f.at[1], f.at[2], across.min(r)], albedo: [0.0; 4], alt: [0.0; 4], light: [0.0; 4], facing });
+            let (core, edge) = if flying { (0.72, 0.86) } else { (0.5, 0.72) };
+            shadows.push(Bone { a: [f.at[0], f.at[1], gz, along], b: [f.at[0], f.at[1], gz, across.min(r)], albedo: [core, edge, 0.0, 0.0], alt: [0.0; 4], light: [0.0; 4], facing, patch: [0.0; 4], patch_dir: [0.0; 4] });
         }
-        for (i, &(a, b, ra, rb, part)) in f.plan.bones().iter().enumerate() {
+        let girth = f.shape.girth.max(20) as f32 / 100.0;
+        let bushy = f.shape.bushy_tail && f.plan == Plan::Quadruped;
+        let fwd = [fl[0], fl[1], 0.0];
+        let push = |out: &mut Vec<Bone>, pa: [f32; 3], pb: [f32; 3], ra: f32, rb: f32, c: [f32; 3], alt: [f32; 3], flags: u32, patch: [f32; 4], dir: [f32; 3]| {
+            out.push(Bone {
+                a: [pa[0], pa[1], pa[2], ra],
+                b: [pb[0], pb[1], pb[2], rb],
+                albedo: [c[0], c[1], c[2], flags as f32],
+                alt: [alt[0], alt[1], alt[2], id],
+                light: [light[0], light[1], light[2], 0.0],
+                facing,
+                patch,
+                patch_dir: [dir[0], dir[1], dir[2], 0.0],
+            });
+        };
+        let bones = f.plan.bones();
+        let mut radii: Vec<(f32, f32)> = Vec::with_capacity(bones.len());
+        for (i, &(a, b, ra, rb, part)) in bones.iter().enumerate() {
             let mut flags = 0;
             let mut alt = colour(part);
+            let (mut ra, mut rb) = (ra * size, rb * size);
+            if trunk(f.plan, i) { ra *= girth; rb *= girth }
+            // A brush: the tail drawn thick and full.
+            if bushy && (i == 5 || i == 6) { ra *= if i == 5 { 2.4 } else { 3.4 }; rb *= if i == 5 { 3.4 } else { 2.6 } }
+            radii.push((ra, rb));
             match (f.plan, i) {
                 // A person's head: a face toward `facing`, hair over the rest.
                 (Plan::Biped, 2) => { flags |= EYES | HAIR; alt = colour(Part::Hair) }
@@ -313,16 +423,65 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_
                 (Plan::Quadruped, 4) => flags |= SIDE_EYE,
                 _ => {}
             }
-            let c = colour(part);
-            let (pa, pb) = (joints[a], joints[b]);
-            out.push(Bone {
-                a: [pa[0], pa[1], pa[2], ra * f.size],
-                b: [pb[0], pb[1], pb[2], rb * f.size],
-                albedo: [c[0], c[1], c[2], flags as f32],
-                alt: [alt[0], alt[1], alt[2], id],
-                light: [light[0], light[1], light[2], 0.0],
-                facing,
-            });
+            push(&mut out, joints[a], joints[b], ra, rb, colour(part), alt, flags, [0.0; 4], [0.0; 3]);
+        }
+        // Ears, and antlers, from the head (four-legged animals).
+        if f.plan == Plan::Quadruped {
+            use fv_draw::quadruped::{HEAD, SNOUT};
+            let (h, s) = (joints[HEAD], joints[SNOUT]);
+            let d = { let v = [s[0] - h[0], s[1] - h[1], s[2] - h[2]]; let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6); v.map(|x| x / l) };
+            let left = [facing[2], facing[3], 0.0];
+            let rh = 0.075 * size;
+            let at = |p: [f32; 3], u: f32, back: f32, side: f32| [p[0] + left[0] * side - d[0] * back, p[1] + left[1] * side - d[1] * back, p[2] + u - d[2] * back];
+            let dir = |u: f32, back: f32, side: f32| { let v = [left[0] * side - d[0] * back, left[1] * side - d[1] * back, u - d[2] * back]; let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6); v.map(|x| x / l) };
+            let fur = colour(Part::Fur);
+            let ears = f.shape.ears as f32 / 100.0;
+            if ears > 0.0 {
+                // Laid back when fleeing or asleep, pricked when alert.
+                let up = match f.hint { Hint::Flee | Hint::Sleep | Hint::Swim => 0.35, Hint::Alert => 1.3, _ => 1.0 };
+                let len = 0.07 * size * ears;
+                for side in [1.0f32, -1.0] {
+                    let base = at(h, 0.6 * rh, 0.3 * rh, side * 0.55 * rh);
+                    let e = dir(up, 0.6, side * 0.4);
+                    let tip = [base[0] + e[0] * len, base[1] + e[1] * len, base[2] + e[2] * len];
+                    push(&mut out, base, tip, 0.024 * size * ears.sqrt(), 0.01 * size * ears.sqrt(), fur, fur, 0, [0.0; 4], [0.0; 3]);
+                }
+            }
+            let ant = f.shape.antlers as f32 / 100.0;
+            if ant > 0.0 {
+                let horn = colour(Part::Horn);
+                let len = 0.16 * size * ant;
+                for side in [1.0f32, -1.0] {
+                    let base = at(h, 0.8 * rh, 0.15 * rh, side * 0.3 * rh);
+                    let e = dir(1.0, 0.35, side * 0.45);
+                    let tip = [base[0] + e[0] * len, base[1] + e[1] * len, base[2] + e[2] * len];
+                    push(&mut out, base, tip, 0.016 * size, 0.008 * size, horn, horn, 0, [0.0; 4], [0.0; 3]);
+                    // One forward tine from partway up.
+                    let mid = std::array::from_fn::<f32, 3, _>(|i| base[i] + (tip[i] - base[i]) * 0.5);
+                    let t = dir(0.6, -0.7, side * 0.1);
+                    let tine = [mid[0] + t[0] * len * 0.4, mid[1] + t[1] * len * 0.4, mid[2] + t[2] * len * 0.4];
+                    push(&mut out, mid, tine, 0.011 * size, 0.007 * size, horn, horn, 0, [0.0; 4], [0.0; 3]);
+                }
+            }
+        }
+        // Marks: each a copy of the bones it lies on, drawing only its
+        // patch, over the bone (same depth, drawn later, so it wins).
+        for &(mark, rgb) in &f.marks {
+            let c = tone(rgb);
+            for &(i, lo, hi, toward, thr) in mark_patches(f.plan, mark) {
+                let Some(&(a, b, _, _, _)) = bones.get(i) else { continue };
+                let (ra, rb) = radii[i];
+                let dir = match toward {
+                    Toward::Any => [0.0; 3],
+                    Toward::Up => [0.0, 0.0, 1.0],
+                    Toward::Down => [0.0, 0.0, -1.0],
+                    Toward::Fwd => fwd,
+                    Toward::Back => [-fwd[0], -fwd[1], 0.0],
+                    Toward::FwdDown => [fwd[0] * 0.6, fwd[1] * 0.6, -0.8],
+                };
+                // Along the bone from `a`; for a ball, everywhere.
+                push(&mut out, joints[a], joints[b], ra, rb, c, c, PATCH | if i == 4 && f.plan == Plan::Quadruped { SIDE_EYE } else { 0 } | if f.plan == Plan::Biped && i == 2 { EYES } else { 0 }, [lo, hi, thr, 1.0], dir);
+            }
         }
     }
     let n = shadows.len();

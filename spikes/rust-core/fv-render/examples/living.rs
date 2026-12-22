@@ -5,6 +5,9 @@
 //!   cargo run --release -p fv-render --example living -- --sky day --out DIR
 //!
 //! Options (all optional):
+//!   --scene S         walkers (people, deer, crows; default) or wildlife
+//!                     (roe, hares, foxes and great tits, with their shapes
+//!                     and markings, every way they move or rest)
 //!   --sky day|night   afternoon sun or a clear moonless night (default day)
 //!   --ticks N         ticks to simulate and draw (50 ms each), default 240
 //!   --scale N         screen pixels per sprite pixel for the video, default 3
@@ -15,8 +18,8 @@
 //!   --strip           also save the first 24 close-up frames (for checking a gait)
 //!   --bench           instead: time frames with 0, 10 and 100 figures
 //!   --out DIR         output directory
-//! Writes DIR/living_walkers-<sky>.mp4, DIR/living_walkers-<sky>-tNNNN.png
-//! (close-ups) and DIR/living_walkers-<sky>-wide-tNNNN.png. Runs the
+//! Writes DIR/living_<scene>-<sky>.mp4, DIR/living_<scene>-<sky>-tNNNN.png
+//! (close-ups) and DIR/living_<scene>-<sky>-wide-tNNNN.png. Runs the
 //! simulation twice, with figures drawn and with nothing drawn, and checks
 //! the world's hash is the same (drawing never changes the simulation).
 
@@ -26,7 +29,7 @@ use fv_core::sim::Sim;
 use fv_core::substance::*;
 use fv_core::view::Viewer;
 use fv_draw::standin::{self, Colours, DEER, CROW};
-use fv_draw::{Figure, Hint, Living, Plan};
+use fv_draw::{Figure, Hint, Living, Mark, Plan, Shape};
 use fv_render::{Camera, Renderer};
 use std::f32::consts::PI;
 use std::io::Write;
@@ -103,16 +106,64 @@ fn cast(t: f32) -> Vec<Figure> {
     // A far deer sent without joints: the renderer poses it from its hint.
     let (speed, period) = standin::gait(Plan::Quadruped, 15.0, Hint::Walk);
     let x = 60.0 - speed * t;
-    v.push(Figure { id: 11, plan: Plan::Quadruped, at: [x, 2.0, GROUND], joints: vec![], hint: Hint::Walk, phase: ((t / period).fract() * 256.0) as u8, size: 15.0, colours: DEER, facing: [-1.0, 0.0], dead: 0 });
+    v.push(Figure { id: 11, plan: Plan::Quadruped, at: [x, 2.0, GROUND], joints: vec![], hint: Hint::Walk, phase: ((t / period).fract() * 256.0) as u8, size: 15.0, colours: DEER, facing: [-1.0, 0.0], ..Figure::default() });
     // Off the edge of the field there's no ground to stand on: leave those out.
     v.retain(|f| (0.0..N as f32).contains(&f.at[0]) && (0.0..N as f32).contains(&f.at[1]));
     v
 }
 
-struct Args { sky: String, ticks: u64, scale: u32, fps: u32, stills: u64, bench: bool, out: String, focus: [i32; 3], close_scale: u32, strip: bool }
+/// The meadow animals of the wildlife work (roe, hare, fox, great tit),
+/// with their shapes and markings, every way they can be drawn.
+fn wildlife(t: f32) -> Vec<Figure> {
+    let flat = |_: f32, _: f32| GROUND;
+    const ROE: Colours = [[0; 3], [0; 3], [0xf0, 0xec, 0xe4], [0x9a, 0x4b, 0x24], [0; 3], [0; 3], [0x2a, 0x24, 0x20]];
+    const HARE: Colours = [[0; 3], [0; 3], [0xf2, 0xee, 0xe6], [0x8c, 0x6a, 0x46], [0; 3], [0; 3], [0x3a, 0x30, 0x2a]];
+    const FOX: Colours = [[0; 3], [0; 3], [0xf4, 0xf2, 0xee], [0xc8, 0x62, 0x1e], [0; 3], [0; 3], [0x22, 0x1c, 0x1a]];
+    const TIT: Colours = [[0; 3], [0; 3], [0; 3], [0; 3], [0xe4, 0xd0, 0x3c], [0; 3], [0x5c, 0x66, 0x74]];
+    let roe_shape = Shape { tail: 40, antlers: 100, ..Shape::default() };
+    let doe_shape = Shape { tail: 40, ..Shape::default() };
+    let hare_shape = Shape { ears: 250, legs: 115, tail: 50, ..Shape::default() };
+    let fox_shape = Shape { tail: 160, bushy_tail: true, legs: 85, ears: 130, ..Shape::default() };
+    let roe_marks = vec![(Mark::Rump, [0xf0, 0xec, 0xe4]), (Mark::Face, [0x4a, 0x3a, 0x30])];
+    let fox_marks = vec![(Mark::TailTip, [0xf4, 0xf2, 0xee]), (Mark::Legs, [0x22, 0x1c, 0x1a]), (Mark::Throat, [0xf0, 0xe8, 0xdc])];
+    let tit_marks = vec![(Mark::Head, [0x14, 0x14, 0x18]), (Mark::Back, [0x7a, 0x8c, 0x3c]), (Mark::Wings, [0x5a, 0x6a, 0x78])];
+    let mk = |id: u64, start: [f32; 2], heading: f32, t: f32, size: f32, hint: Hint, shape: Shape, colours: Colours, marks: &Vec<(Mark, [u8; 3])>| {
+        let mut f = standin::moving_shaped_on(id, Plan::Quadruped, [start[0], start[1], GROUND], heading, t, size, hint, shape, colours, &flat);
+        f.marks = marks.clone();
+        f
+    };
+    let none = vec![];
+    let mut v = vec![
+        // A roe buck walks across, a doe grazes, another stands alert.
+        mk(1, [4.0, 40.0], -0.1, t, 11.0, Hint::Walk, roe_shape, ROE, &roe_marks),
+        mk(2, [40.0, 50.0], 2.8, t, 11.0, Hint::Graze, doe_shape, ROE, &roe_marks),
+        mk(3, [48.0, 30.0], 2.2, t, 11.0, Hint::Alert, doe_shape, ROE, &roe_marks),
+        // Hares: one hops along, one sits (rest), one bolts.
+        mk(4, [10.0, 20.0], 0.3, t % 5.0, 6.0, Hint::Hop, hare_shape, HARE, &none),
+        mk(5, [26.0, 30.0], 1.0, t, 6.0, Hint::Rest, hare_shape, HARE, &none),
+        mk(6, [2.0, 56.0], -0.2, t % 2.0, 6.0, Hint::Flee, hare_shape, HARE, &none),
+        // Foxes: one trots, one eats, one sleeps curled.
+        mk(7, [6.0, 10.0], 0.6, t % 3.0, 7.0, Hint::Run, fox_shape, FOX, &fox_marks),
+        mk(8, [34.0, 18.0], 2.0, t, 7.0, Hint::Eat, fox_shape, FOX, &fox_marks),
+        mk(9, [20.0, 46.0], 0.5, t, 7.0, Hint::Sleep, fox_shape, FOX, &fox_marks),
+    ];
+    // Great tits: two hop and peck on the ground, one flies over.
+    for (id, at, hint) in [(10, [30.0, 40.0], Hint::Hop), (11, [33.0, 42.0], Hint::Eat)] {
+        let mut f = standin::moving_shaped_on(id, Plan::Bird, [at[0], at[1], GROUND], 0.4 + id as f32, t % 4.0, 1.4, hint, Shape::default(), TIT, &flat);
+        f.marks = tit_marks.clone();
+        v.push(f);
+    }
+    let mut f = standin::bird_flying(12, [32.0, 32.0, GROUND + 14.0], 14.0, 30.0, t, 1.4, TIT);
+    f.marks = tit_marks.clone();
+    v.push(f);
+    v.retain(|f| (0.0..N as f32).contains(&f.at[0]) && (0.0..N as f32).contains(&f.at[1]));
+    v
+}
+
+struct Args { scene: String, sky: String, ticks: u64, scale: u32, fps: u32, stills: u64, bench: bool, out: String, focus: [i32; 3], close_scale: u32, strip: bool }
 
 fn args() -> Args {
-    let mut a = Args { sky: "day".into(), ticks: 240, scale: 3, fps: 20, stills: 6, bench: false, out: "render".into(), focus: [30, 34, 8], close_scale: 4, strip: false };
+    let mut a = Args { scene: "walkers".into(), sky: "day".into(), ticks: 240, scale: 3, fps: 20, stills: 6, bench: false, out: "render".into(), focus: [30, 34, 8], close_scale: 4, strip: false };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < raw.len() {
@@ -120,6 +171,7 @@ fn args() -> Args {
         let num = || value.parse::<u64>().unwrap_or_else(|_| panic!("{} needs a number", raw[i]));
         match raw[i].as_str() {
             "--sky" => a.sky = value.clone(),
+            "--scene" => a.scene = value.clone(),
             "--ticks" => a.ticks = num(),
             "--scale" => a.scale = num().max(1) as u32,
             "--fps" => a.fps = num() as u32,
@@ -141,7 +193,8 @@ fn main() {
     let sky = if a.sky == "night" { Sky::NIGHT } else { Sky::afternoon() };
     std::fs::create_dir_all(&a.out).expect("make output directory");
     if a.bench { return bench(sky) }
-    let tag = format!("living_walkers-{}", a.sky);
+    let tag = format!("living_{}-{}", a.scene, a.sky);
+    let cast: fn(f32) -> Vec<Figure> = match a.scene.as_str() { "wildlife" => wildlife, "walkers" => cast, s => panic!("--scene is walkers or wildlife, not {s:?}") };
     let mut sim = Sim::new(world(), sky);
     let mut viewer = Viewer::new();
     viewer.blend = 0.1;

@@ -58,6 +58,10 @@ struct Bone {
     @location(4) light: vec4<f32>,
     // Facing (xy), and the figure's left (zw).
     @location(5) facing: vec4<f32>,
+    // A mark's mark_span: share along the bone from (x) to (y), and how much the
+    // surface must face `mark_dir` (z).
+    @location(6) mark_span: vec4<f32>,
+    @location(7) mark_dir: vec4<f32>,
 };
 
 struct VOut {
@@ -68,6 +72,8 @@ struct VOut {
     @location(3) @interpolate(flat) alt: vec4<f32>,
     @location(4) @interpolate(flat) light: vec4<f32>,
     @location(5) @interpolate(flat) facing: vec4<f32>,
+    @location(6) @interpolate(flat) mark_span: vec4<f32>,
+    @location(7) @interpolate(flat) mark_dir: vec4<f32>,
 };
 
 const EYES: u32 = 1u;     // a face with eyes toward `facing` (a person's head)
@@ -75,6 +81,7 @@ const HAIR: u32 = 2u;     // hair over the crown and back of the head (alt colou
 const SHOES: u32 = 4u;    // the last stretch toward `b` is a shoe (alt colour)
 const SIDE_EYE: u32 = 8u; // an animal's eye on each side near `a`
 const LOWER: u32 = 16u;   // trousers: the cloth drawn darker than the shirt
+const PATCH: u32 = 32u;   // a mark: only the mark_span is drawn, in `albedo`
 
 // World point to native pixel (continuous).
 fn project(w: vec3<f32>) -> vec2<f32> {
@@ -103,6 +110,8 @@ fn vs_bone(@builtin(vertex_index) vi: u32, bone: Bone) -> VOut {
     out.alt = bone.alt;
     out.light = bone.light;
     out.facing = bone.facing;
+    out.mark_span = bone.mark_span;
+    out.mark_dir = bone.mark_dir;
     return out;
 }
 
@@ -179,6 +188,13 @@ fn fs_bone(v: VOut) -> FOut {
     let key = dot(p, vec3<f32>(1.0));
     let flags = u32(v.albedo.w + 0.5);
 
+    if (flags & PATCH) != 0u {
+        let ba = v.b.xyz - v.a.xyz;
+        let along = select(0.5, dot(p - v.a.xyz, ba) / max(dot(ba, ba), 1e-6), dot(ba, ba) > 1e-6);
+        let d = v.mark_dir.xyz;
+        if along < v.mark_span.x || along > v.mark_span.y { discard; }
+        if dot(d, d) > 0.0 && dot(n, d) < v.mark_span.z { discard; }
+    }
     var albedo = v.albedo.rgb;
     let f3 = vec3<f32>(v.facing.xy, 0.0);
     let left = vec3<f32>(v.facing.zw, 0.0);
@@ -229,7 +245,7 @@ fn fs_shadow(v: VOut) -> FOut {
     let w = dot(d, v.facing.zw) / v.b.w;
     let r2 = u * u + w * w;
     if r2 > 1.0 { discard; }
-    let k = select(0.5, 0.72, r2 > 0.45);
+    let k = select(v.albedo.x, v.albedo.y, r2 > 0.45);
     var out: FOut;
     out.colour = vec4<f32>(k, k, k, 1.0);
     out.mask = vec4<f32>(0.0);

@@ -300,6 +300,10 @@ pub struct Renderer {
     pub time_offset_s: f32,
     /// The pipelines that draw the living figures.
     figures: figures::Figures,
+    /// Figures smaller than this many native pixels across are drawn
+    /// scaled up to it about where they stand, so a small bird in a wide
+    /// view still shows (0: true size).
+    pub min_figure_px: f32,
 }
 
 struct Native {
@@ -420,7 +424,7 @@ impl Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe,
             native: None, instances: None, block_cache: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
-            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures,
+            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0,
         }
     }
 
@@ -591,7 +595,7 @@ impl Renderer {
 
         #[cfg(not(target_arch = "wasm32"))]
         let clock = std::time::Instant::now();
-        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, frame.mean_light);
+        let (bones, shadows) = figures::bones(view, &self.living.figures, &self.grade, frame.mean_light, self.min_figure_px);
         self.stats.figures = self.living.figures.len();
         self.stats.bones = bones.len();
         #[cfg(not(target_arch = "wasm32"))]

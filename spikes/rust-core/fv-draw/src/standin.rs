@@ -41,7 +41,7 @@
 //! middle, except for a flying bird and a fish, where it is the body's
 //! middle itself.
 
-use crate::{biped, bird, fish, quadruped, Figure, Hint, Plan};
+use crate::{biped, bird, fish, quadruped, Figure, Hint, Plan, Shape};
 use std::f32::consts::{PI, TAU};
 
 type V3 = [f32; 3];
@@ -117,8 +117,46 @@ pub const TROUT: Colours = [[0; 3], [0; 3], [0; 3], [0; 3], [0; 3], [0x6a, 0x6a,
 /// speed 0; their period paces idle motion (breathing, grazing, looking
 /// about), or a wingbeat or tail beat.
 pub fn gait(plan: Plan, size: f32, hint: Hint) -> (f32, f32) {
-    let g = gait_params(plan, size, hint);
+    gait_shaped(plan, size, hint, &Shape::default())
+}
+
+/// [`gait`] for a body of this [`Shape`]: longer legs take longer strides.
+pub fn gait_shaped(plan: Plan, size: f32, hint: Hint, shape: &Shape) -> (f32, f32) {
+    let g = gait_params(plan, size, hint, shape);
     (g.speed, g.period)
+}
+
+/// The gait phase (0 … 255) of a body drawn `t` (0 … 1) of the way from
+/// `prev` to `next` (the same body at two ticks). A simulation's own phase
+/// may be coarse (it can wrap several cycles between ticks), so the cycle
+/// is counted from the distance moved: one cycle per stride, starting from
+/// `prev`'s phase. A body that doesn't travel in its gait runs its idle
+/// cycle forward from `prev`'s phase toward `next`'s.
+pub fn gait_phase(prev: &Figure, next: &Figure, t: f32) -> u8 {
+    let p0 = prev.phase as f32 / 256.0;
+    let (speed, period) = gait_shaped(next.plan, next.size.max(0.1), next.hint, &next.shape);
+    let stride = speed * period;
+    let cycles = if stride > 0.0 {
+        let d = ((next.at[0] - prev.at[0]).powi(2) + (next.at[1] - prev.at[1]).powi(2)).sqrt();
+        d / stride
+    } else {
+        // Forward to next's phase (wrapping), never backward.
+        (next.phase as f32 / 256.0 - p0).rem_euclid(1.0)
+    };
+    ((p0 + cycles * t.clamp(0.0, 1.0)).fract() * 256.0) as u8 
+}
+
+/// The same body `t` (0 … 1) of the way from `prev` to `next`: positions
+/// blended ([`Figure::lerp`]) and the gait phase from the distance moved
+/// ([`gait_phase`]), so a body sent without joints walks smoothly between
+/// ticks.
+pub fn between(prev: &Figure, next: &Figure, t: f32) -> Figure {
+    let mut f = prev.lerp(next, t);
+    if f.id == next.id && f.plan == next.plan {
+        f.phase = gait_phase(prev, next, t);
+        f.hint = if t < 0.5 { prev.hint } else { next.hint };
+    }
+    f
 }
 
 /// One foot of a gait.
@@ -147,12 +185,22 @@ impl Gait {
     fn idle(period: f32) -> Gait { Gait { speed: 0.0, period, duty: 1.0, lift: 0.0, lead: 0.0 } }
 }
 
-fn gait_params(plan: Plan, s: f32, hint: Hint) -> Gait {
+fn gait_params(plan: Plan, s: f32, hint: Hint, shape: &Shape) -> Gait {
+    // Longer legs: longer strides at the same rhythm, higher steps.
+    let kl = shape.legs.max(20) as f32 / 100.0;
+    let mut g = gait_base(plan, s, hint);
+    g.speed *= kl;
+    g.lift *= kl;
+    g.lead *= kl;
+    g
+}
+
+fn gait_base(plan: Plan, s: f32, hint: Hint) -> Gait {
     match (plan, hint) {
         // A person: walking ~1.4 m/s at ~0.94 strides/s for 1.7 m.
         (Plan::Biped, Hint::Walk) => Gait { speed: 0.82 * s, period: 0.88 * s / (0.82 * s), duty: 0.62, lift: 0.03 * s, lead: -0.09 * s },
         // Running ~3.4 m/s, ~1.35 strides/s, with a flight phase.
-        (Plan::Biped, Hint::Run | Hint::Flee) => Gait { speed: 2.0 * s, period: 1.5 * s / (2.0 * s), duty: 0.36, lift: 0.13 * s, lead: -0.06 * s },
+        (Plan::Biped, Hint::Run | Hint::Flee | Hint::Hop) => Gait { speed: 2.0 * s, period: 1.5 * s / (2.0 * s), duty: 0.36, lift: 0.13 * s, lead: -0.06 * s },
         (Plan::Biped, _) => Gait::idle(4.0),
         // A deer: walking ~1 m/s, a body length a stride.
         (Plan::Quadruped, Hint::Walk) => Gait { speed: 0.7 * s, period: 1.0, duty: 0.66, lift: 0.07 * s, lead: 0.02 * s },
@@ -160,15 +208,22 @@ fn gait_params(plan: Plan, s: f32, hint: Hint) -> Gait {
         (Plan::Quadruped, Hint::Run) => Gait { speed: 2.0 * s, period: 0.56, duty: 0.42, lift: 0.1 * s, lead: 0.02 * s },
         // Bounding away ~4.5 m/s.
         (Plan::Quadruped, Hint::Flee) => Gait { speed: 3.0 * s, period: 0.55, duty: 0.24, lift: 0.14 * s, lead: 0.0 },
+        // Hopping (a hare's half-bound): hinds together, then fores.
+        (Plan::Quadruped, Hint::Hop) => Gait { speed: 1.6 * s, period: 0.5, duty: 0.3, lift: 0.12 * s, lead: 0.0 },
+        // Paddling: legs cycle under the body, nothing planted.
+        (Plan::Quadruped, Hint::Swim) => Gait { speed: 0.5 * s, period: 0.8, duty: 0.0, lift: 0.0, lead: 0.0 },
         (Plan::Quadruped, _) => Gait::idle(6.0),
         // A crow: ~4 wingbeats a second at ~4 m/s; gliding a little slower.
         (Plan::Bird, Hint::Fly | Hint::Flee) => Gait { speed: 10.0 * s, period: 0.25, duty: 1.0, lift: 0.0, lead: 0.0 },
         (Plan::Bird, Hint::Glide) => Gait { speed: 8.0 * s, period: 2.0, duty: 1.0, lift: 0.0, lead: 0.0 },
         // Walking on the ground, a short step each half second.
         (Plan::Bird, Hint::Walk | Hint::Run) => Gait { speed: 0.6 * s, period: 0.5, duty: 0.6, lift: 0.08 * s, lead: 0.0 },
+        // Hopping, both feet together, a hop every ~0.35 s.
+        (Plan::Bird, Hint::Hop) => Gait { speed: 1.2 * s, period: 0.35, duty: 0.45, lift: 0.25 * s, lead: 0.0 },
+        (Plan::Bird, Hint::Swim) => Gait { speed: 0.5 * s, period: 0.6, duty: 0.0, lift: 0.0, lead: 0.0 },
         (Plan::Bird, _) => Gait::idle(3.0),
         // A fish: a tail beat every ~0.4 s at about a body length a second.
-        (Plan::Fish, Hint::Fly | Hint::Walk | Hint::Run | Hint::Flee) => Gait { speed: if hint == Hint::Flee { 3.0 * s } else { 1.0 * s }, period: if hint == Hint::Flee { 0.2 } else { 0.4 }, duty: 1.0, lift: 0.0, lead: 0.0 },
+        (Plan::Fish, Hint::Swim | Hint::Fly | Hint::Walk | Hint::Run | Hint::Flee | Hint::Hop) => Gait { speed: if hint == Hint::Flee { 3.0 * s } else { 1.0 * s }, period: if hint == Hint::Flee { 0.2 } else { 0.4 }, duty: 1.0, lift: 0.0, lead: 0.0 },
         (Plan::Fish, _) => Gait::idle(1.2),
     }
 }
@@ -203,10 +258,16 @@ fn foot_at(phase: f32, g: &Gait, f: &Foot, at: V3, fr: &Frame, ground: Ground, h
 /// doing `hint`, `phase` cycles into its gait or idle cycle (any real; only
 /// its fraction matters), over `ground`.
 pub fn pose_on(plan: Plan, at: V3, heading: f32, size: f32, hint: Hint, phase: f32, ground: Ground) -> Vec<V3> {
+    pose_shaped(plan, at, heading, size, hint, phase, &Shape::default(), ground)
+}
+
+/// [`pose_on`] for a body of this [`Shape`] (legs, neck and tail lengths;
+/// ears, antlers, girth and a bushy tail are the renderer's to draw).
+pub fn pose_shaped(plan: Plan, at: V3, heading: f32, size: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
     match plan {
-        Plan::Biped => biped_pose(at, heading, size, hint, phase, ground),
-        Plan::Quadruped => quad_pose(at, heading, size, hint, phase, ground),
-        Plan::Bird => bird_pose(at, heading, size, hint, phase, ground),
+        Plan::Biped => biped_pose(at, heading, size, hint, phase, shape, ground),
+        Plan::Quadruped => quad_pose(at, heading, size, hint, phase, shape, ground),
+        Plan::Bird => bird_pose(at, heading, size, hint, phase, shape, ground),
         Plan::Fish => fish_pose(at, heading, size, hint, phase),
     }
 }
@@ -217,21 +278,24 @@ pub fn pose_on(plan: Plan, at: V3, heading: f32, size: f32, hint: Hint, phase: f
 pub fn pose(f: &Figure) -> Vec<[f32; 3]> {
     let z = f.at[2];
     let heading = if f.facing == [0.0, 0.0] { 0.0 } else { f.facing[1].atan2(f.facing[0]) };
-    pose_on(f.plan, f.at, heading, f.size.max(0.1), f.hint, f.phase as f32 / 256.0, &move |_, _| z)
+    pose_shaped(f.plan, f.at, heading, f.size.max(0.1), f.hint, f.phase as f32 / 256.0, &f.shape, &move |_, _| z)
 }
 
 // ---------------------------------------------------------------------------
 // People.
 
-fn biped_pose(at: V3, heading: f32, h: f32, hint: Hint, phase: f32, ground: Ground) -> Vec<V3> {
+fn biped_pose(at: V3, heading: f32, h: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
     let fr = frame(heading);
-    let g = gait_params(Plan::Biped, h, hint);
+    let hint = match hint { Hint::Eat => Hint::Graze, Hint::Fly | Hint::Glide => Hint::Stand, h => h };
+    let g = gait_params(Plan::Biped, h, hint, &Shape { legs: 100, ..*shape });
     let (thigh, shin, ankle) = (0.245 * h, 0.245 * h, 0.035 * h);
     let leg = thigh + shin;
     let mut j = vec![[0.0f32; 3]; biped::COUNT];
     if g.speed == 0.0 {
         return match hint {
             Hint::Rest => biped_sit(at, &fr, h, phase, ground),
+            Hint::Sleep => biped_lie(at, &fr, h, phase, ground),
+            Hint::Swim => biped_swim(at, &fr, h, phase),
             Hint::Graze => biped_stoop(at, &fr, h, phase, ground),
             _ => biped_stand(at, &fr, h, hint, phase, ground),
         };
@@ -395,6 +459,53 @@ fn biped_sit(at: V3, fr: &Frame, h: f32, phase: f32, ground: Ground) -> Vec<V3> 
     j
 }
 
+/// Asleep on the ground, on the back, knees a little up, arms by the side.
+fn biped_lie(at: V3, fr: &Frame, h: f32, phase: f32, ground: Ground) -> Vec<V3> {
+    let gz = |p: V3| [p[0], p[1], ground(p[0], p[1])];
+    let breath = 0.004 * h * (TAU * phase).sin();
+    let r = 0.09 * h;
+    let mut j = vec![[0.0f32; 3]; biped::COUNT];
+    let on = |f: f32, s: f32, u: f32| { let p = gz(fr.at(at, f, s, 0.0)); [p[0], p[1], p[2] + u] };
+    // Lying along the heading: head forward, feet back.
+    j[biped::PELVIS] = on(-0.05 * h, 0.0, r);
+    j[biped::CHEST] = on(0.14 * h, 0.0, r + breath);
+    j[biped::NECK] = on(0.27 * h, 0.0, 0.06 * h);
+    j[biped::HEAD] = on(0.34 * h, 0.0, 0.07 * h);
+    for (side, sh, el, hd, hp, kn, ft) in [(1.0, biped::L_SHOULDER, biped::L_ELBOW, biped::L_HAND, biped::L_HIP, biped::L_KNEE, biped::L_FOOT), (-1.0, biped::R_SHOULDER, biped::R_ELBOW, biped::R_HAND, biped::R_HIP, biped::R_KNEE, biped::R_FOOT)] {
+        j[sh] = on(0.2 * h, side * 0.11 * h, 0.06 * h);
+        j[el] = on(0.04 * h, side * 0.14 * h, 0.04 * h);
+        j[hd] = on(-0.1 * h, side * 0.12 * h, 0.04 * h);
+        j[hp] = on(-0.05 * h, side * 0.06 * h, 0.06 * h);
+        j[kn] = on(-0.28 * h, side * 0.08 * h, 0.08 * h + if side > 0.0 { 0.06 * h } else { 0.0 });
+        j[ft] = on(-0.5 * h, side * 0.08 * h, 0.04 * h);
+    }
+    j
+}
+
+/// Swimming breaststroke at the surface `at[2]`: the body nearly level,
+/// head above the water, arms sweeping and legs kicking once a cycle.
+fn biped_swim(at: V3, fr: &Frame, h: f32, phase: f32) -> Vec<V3> {
+    let p = TAU * phase;
+    let mut j = vec![[0.0f32; 3]; biped::COUNT];
+    let w = at[2];
+    let on = |f: f32, s: f32, u: f32| fr.at([at[0], at[1], w], f, s, u);
+    j[biped::PELVIS] = on(-0.15 * h, 0.0, -0.12 * h);
+    j[biped::CHEST] = on(0.05 * h, 0.0, -0.05 * h);
+    j[biped::NECK] = on(0.16 * h, 0.0, 0.0);
+    j[biped::HEAD] = on(0.22 * h, 0.0, 0.05 * h);
+    let sweep = 0.5 + 0.5 * p.sin();
+    let kick = 0.5 + 0.5 * (p + 1.5).sin();
+    for (side, sh, el, hd, hp, kn, ft) in [(1.0, biped::L_SHOULDER, biped::L_ELBOW, biped::L_HAND, biped::L_HIP, biped::L_KNEE, biped::L_FOOT), (-1.0, biped::R_SHOULDER, biped::R_ELBOW, biped::R_HAND, biped::R_HIP, biped::R_KNEE, biped::R_FOOT)] {
+        j[sh] = on(0.12 * h, side * 0.11 * h, -0.03 * h);
+        j[el] = on(0.2 * h + 0.06 * h * (1.0 - sweep), side * (0.16 + 0.08 * sweep) * h, -0.04 * h);
+        j[hd] = on(0.32 * h * (1.0 - 0.5 * sweep), side * (0.08 + 0.14 * sweep) * h, -0.02 * h);
+        j[hp] = on(-0.15 * h, side * 0.06 * h, -0.12 * h);
+        j[kn] = on(-0.33 * h + 0.1 * h * kick, side * (0.08 + 0.06 * kick) * h, -0.16 * h);
+        j[ft] = on(-0.52 * h + 0.12 * h * kick, side * (0.06 + 0.1 * kick) * h, -0.15 * h);
+    }
+    j
+}
+
 // ---------------------------------------------------------------------------
 // Four-legged animals.
 
@@ -406,9 +517,9 @@ const HIND: [f32; 3] = [0.21, 0.24, 0.21];
 /// A leg from `top` to a hoof at `foot`: the cannon set first (upright in
 /// stance, trailing by `trail` radians in swing), then the upper two bones
 /// by IK, elbows back on the forelegs and stifles forward on the hind.
-fn quad_leg(top: V3, foot: V3, fore: bool, l: f32, fr: &Frame, trail: f32) -> [V3; 4] {
+fn quad_leg(top: V3, foot: V3, fore: bool, l: f32, kl: f32, fr: &Frame, trail: f32) -> [V3; 4] {
     let b = if fore { FORE } else { HIND };
-    let (l1, l2, l3) = (b[0] * l, b[1] * l, b[2] * l);
+    let (l1, l2, l3) = (b[0] * l * kl, b[1] * l * kl, b[2] * l * kl);
     let lean = if fore { 0.06 } else { -0.12 };
     // The cannon leans partway toward the top joint, as the fetlock gives
     // when the hoof is far ahead or behind.
@@ -423,56 +534,84 @@ fn quad_leg(top: V3, foot: V3, fore: bool, l: f32, fr: &Frame, trail: f32) -> [V
     [top, knee, hock2, foot]
 }
 
-fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, ground: Ground) -> Vec<V3> {
+fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
     let fr = frame(heading);
-    let g = gait_params(Plan::Quadruped, l, hint);
+    let hint = match hint { Hint::Fly | Hint::Glide => Hint::Stand, h => h };
+    let g = gait_params(Plan::Quadruped, l, hint, shape);
+    let (kl, kn, kt) = (shape.legs.max(20) as f32 / 100.0, shape.neck.max(20) as f32 / 100.0, shape.tail as f32 / 100.0);
     let hoof = 0.02 * l;
     let half = 0.25 * l;
-    let gz = |p: V3| ground(p[0], p[1]);
+    let swim = hint == Hint::Swim;
+    // Swimming: the body floats at the surface `at[2]`, nothing touches ground.
+    let gz = |p: V3| if swim { at[2] - 0.05 * l } else { ground(p[0], p[1]) };
     let mut j = vec![[0.0f32; 3]; quadruped::COUNT];
-    let lying = hint == Hint::Rest;
+    let lying = matches!(hint, Hint::Rest | Hint::Sleep);
+    let bounding = matches!(hint, Hint::Flee | Hint::Hop);
     // Body height, its bob and pitch with the gait.
     let (bob, pitch) = match hint {
         Hint::Walk => (-0.008 * l * (TAU * 2.0 * phase).cos(), 0.0),
         Hint::Run => (-0.02 * l * (TAU * 2.0 * (phase - 0.21)).cos(), 0.0),
         // Bounding: the body rocks, rump up as the hinds push off.
-        Hint::Flee => (-0.04 * l + 0.015 * l * (TAU * (phase - 0.1)).sin(), 0.03 * l * (TAU * (phase + 0.1)).sin()),
+        Hint::Flee | Hint::Hop => (-0.04 * l * kl + 0.015 * l * (TAU * (phase - 0.1)).sin(), 0.03 * l * (TAU * (phase + 0.1)).sin()),
+        // Eating: the forequarters lowered toward the food.
+        Hint::Eat => (-0.02 * l, 0.03 * l),
         _ => (0.0, 0.0),
     };
-    let body_z = if lying { 0.2 * l } else { 0.56 * l } + bob;
+    let stand_z = (0.16 + 0.40 * kl) * l;
+    let body_z = if lying { 0.2 * l } else if swim { 0.05 * l } else { stand_z } + bob;
     let back = fr.at(at, -half, 0.0, 0.0);
     let front = fr.at(at, half, 0.0, 0.0);
     let hips = [back[0], back[1], gz(back) + body_z + pitch];
     let shoulders = [front[0], front[1], gz(front) + body_z + 0.03 * l - pitch];
     let breath = if g.speed == 0.0 { 0.004 * l * (TAU * phase * 1.5).sin() } else { 0.0 };
-    let mid = add(mix(hips, shoulders, 0.5), [0.0, 0.0, -0.01 * l + breath + if hint == Hint::Flee { 0.02 * l * (TAU * phase).cos() } else { 0.0 }]);
+    let mid = add(mix(hips, shoulders, 0.5), [0.0, 0.0, -0.01 * l + breath + if bounding { 0.02 * l * (TAU * phase).cos() } else { 0.0 }]);
     j[quadruped::HIPS] = hips;
     j[quadruped::MID] = mid;
     j[quadruped::SHOULDERS] = shoulders;
     let body = norm(sub(shoulders, hips));
     let bfr = Frame { fwd: body, side: fr.side };
-    // Head: grazing low, alert high, nodding as it walks.
-    let (raise, lower) = match hint {
-        Hint::Graze => (0.0, 1.0 - 0.15 * (0.5 + 0.5 * (TAU * phase * 3.0).sin())),
-        Hint::Alert => (1.0, 0.0),
-        Hint::Flee => (0.4, 0.0),
-        Hint::Rest => (0.2, 0.0),
-        _ => (0.3, 0.0),
-    };
-    let nod = match hint { Hint::Walk => 0.03 * l * (TAU * 2.0 * phase).sin(), Hint::Run => 0.012 * l * (TAU * 2.0 * phase).sin(), _ => 0.0 };
-    let neck = bfr.at(shoulders, 0.1 * l + 0.07 * l * lower - 0.03 * l * raise, 0.0, (0.2 + 0.06 * raise) * l * (1.0 - lower) - 0.06 * l * lower);
-    let head = fr.at(neck, 0.05 * l + 0.05 * l * lower, 0.0, (0.12 + 0.04 * raise) * l * (1.0 - lower) - 0.3 * l * lower + nod);
-    let head = if lower > 0.0 { [head[0], head[1], head[2].max(gz(head) + 0.1 * l)] } else { head };
-    let snout_dir = norm([fr.fwd[0], fr.fwd[1], -0.75 - 2.0 * lower + 0.25 * raise]);
-    j[quadruped::NECK] = neck;
-    j[quadruped::HEAD] = head;
-    j[quadruped::SNOUT] = add(head, mul(snout_dir, 0.13 * l));
-    // A short tail, flicking now and then (white-tailed: up when fleeing).
-    let flick = if hint == Hint::Flee { 0.6 } else { 0.15 * ((TAU * phase * 2.0).sin()).max(0.0) };
-    let tr = bfr.at(hips, -0.15 * l, 0.0, 0.03 * l);
-    j[quadruped::TAIL_ROOT] = tr;
-    j[quadruped::TAIL_MID] = bfr.at(tr, -0.05 * l, 0.0, -0.04 * l + 0.08 * l * flick);
-    j[quadruped::TAIL_TIP] = bfr.at(j[quadruped::TAIL_MID], -0.03 * l, 0.0, -0.04 * l + 0.07 * l * flick);
+    if hint == Hint::Sleep {
+        // Curled: the neck bends round to the side, the head rests on the
+        // flank pointing back, the tail wraps the other way.
+        let neck = bfr.at(shoulders, 0.06 * l, 0.12 * l, 0.02 * l);
+        let head = fr.at(neck, -0.1 * l, 0.12 * l, -0.03 * l);
+        let head = [head[0], head[1], head[2].max(gz(head) + 0.07 * l)];
+        j[quadruped::NECK] = neck;
+        j[quadruped::HEAD] = head;
+        j[quadruped::SNOUT] = fr.at(head, -0.13 * l, 0.02 * l, -0.02 * l);
+        let tr = bfr.at(hips, -0.15 * l, 0.0, 0.0);
+        j[quadruped::TAIL_ROOT] = tr;
+        j[quadruped::TAIL_MID] = fr.at(tr, -0.03 * l * kt, -0.07 * l * kt, -0.04 * l);
+        j[quadruped::TAIL_TIP] = fr.at(j[quadruped::TAIL_MID], 0.06 * l * kt, -0.06 * l * kt, -0.02 * l);
+    } else {
+        // Head: grazing or eating low, alert high, nodding as it walks.
+        let (raise, lower) = match hint {
+            Hint::Graze => (0.0, 1.0 - 0.15 * (0.5 + 0.5 * (TAU * phase * 3.0).sin())),
+            Hint::Eat => (0.0, 1.0 - 0.1 * (0.5 + 0.5 * (TAU * phase * 5.0).sin())),
+            Hint::Alert => (1.0, 0.0),
+            Hint::Flee | Hint::Hop => (0.4, 0.0),
+            Hint::Rest | Hint::Swim => (0.2, 0.0),
+            _ => (0.3, 0.0),
+        };
+        // Eating reaches further ahead (at the food), grazing crops near the forefeet.
+        let reach = if hint == Hint::Eat { 0.08 * l } else { 0.0 };
+        let nod = match hint { Hint::Walk => 0.03 * l * (TAU * 2.0 * phase).sin(), Hint::Run => 0.012 * l * (TAU * 2.0 * phase).sin(), _ => 0.0 };
+        let neck = bfr.at(shoulders, (0.1 * l + 0.07 * l * lower - 0.03 * l * raise) * kn + reach * 0.5, 0.0, ((0.2 + 0.06 * raise) * l * (1.0 - lower) - 0.06 * l * lower) * kn);
+        let head = fr.at(neck, (0.05 * l + 0.05 * l * lower) * kn + reach, 0.0, ((0.12 + 0.04 * raise) * l * (1.0 - lower) - 0.3 * l * lower) * kn + nod);
+        let head = if lower > 0.0 { [head[0], head[1], head[2].max(gz(head) + 0.1 * l)] } else { head };
+        let snout_dir = norm([fr.fwd[0], fr.fwd[1], -0.75 - 2.0 * lower + 0.25 * raise]);
+        j[quadruped::NECK] = neck;
+        j[quadruped::HEAD] = head;
+        j[quadruped::SNOUT] = add(head, mul(snout_dir, 0.13 * l));
+        // The tail, flicking now and then (up when fleeing), streaming
+        // behind when running.
+        let flick = if bounding { 0.6 } else { 0.15 * ((TAU * phase * 2.0).sin()).max(0.0) };
+        let droop = if matches!(hint, Hint::Run | Hint::Flee) { 0.3 } else { 1.0 };
+        let tr = bfr.at(hips, -0.15 * l, 0.0, 0.03 * l);
+        j[quadruped::TAIL_ROOT] = tr;
+        j[quadruped::TAIL_MID] = bfr.at(tr, -0.05 * l * kt, 0.0, (-0.04 * droop + 0.08 * flick) * l * kt);
+        j[quadruped::TAIL_TIP] = bfr.at(j[quadruped::TAIL_MID], -0.04 * l * kt, 0.0, (-0.04 * droop + 0.07 * flick) * l * kt);
+    }
     let offs = match hint {
         // Lateral sequence: LH, LF, RH, RF a quarter apart.
         Hint::Walk => [0.25, 0.75, 0.0, 0.5],
@@ -480,6 +619,10 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, ground: Groun
         Hint::Run => [0.0, 0.5, 0.5, 0.0],
         // Bound: both hinds, then both fores.
         Hint::Flee => [0.5, 0.57, 0.0, 0.06],
+        // Hop: hinds together, fores together, close behind.
+        Hint::Hop => [0.4, 0.45, 0.0, 0.02],
+        // Paddle: diagonal pairs.
+        Hint::Swim => [0.0, 0.5, 0.5, 0.0],
         _ => [0.0; 4],
     };
     let legs = [(quadruped::FL, true, 1.0), (quadruped::FR, true, -1.0), (quadruped::BL, false, 1.0), (quadruped::BR, false, -1.0)];
@@ -489,19 +632,24 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, ground: Groun
         let f = Foot { off: offs[k], along: if fore { half } else { -half }, side: side * 0.075 * l };
         let leg = if lying {
             // Folded: knees beside the body, hooves tucked under it.
-            let knee = fr.at(top, if fore { 0.12 * l } else { 0.1 * l }, side * 0.05 * l, 0.0);
+            let knee = fr.at(top, if fore { 0.12 * l } else { 0.1 * l } * kl, side * 0.05 * l, 0.0);
             let knee = [knee[0], knee[1], gz(knee) + 0.05 * l];
-            let foot = fr.at(knee, if fore { -0.12 * l } else { -0.17 * l }, side * 0.02 * l, 0.0);
+            let foot = fr.at(knee, if fore { -0.12 * l } else { -0.17 * l } * kl, side * 0.02 * l, 0.0);
             let foot = [foot[0], foot[1], gz(foot) + hoof];
             let hock = mix(knee, foot, 0.6);
             [top, knee, add(hock, [0.0, 0.0, 0.02 * l]), foot]
+        } else if swim {
+            // Paddling under the body: each foot circles in the water.
+            let a = TAU * (phase + offs[k]);
+            let foot = fr.at(top, 0.14 * l * kl * a.sin(), 0.0, -0.32 * l * kl + 0.08 * l * kl * a.cos());
+            quad_leg(top, foot, fore, l, kl, &fr, 0.6 * (0.5 + 0.5 * a.cos()))
         } else if g.speed == 0.0 {
             let q = fr.at(at, f.along + if fore { 0.01 * l } else { -0.02 * l }, f.side, 0.0);
-            quad_leg(top, [q[0], q[1], gz(q) + hoof], fore, l, &fr, 0.0)
+            quad_leg(top, [q[0], q[1], gz(q) + hoof], fore, l, kl, &fr, 0.0)
         } else {
             let (foot, q) = foot_at(phase, &g, &f, at, &fr, ground, hoof, &|p, _| p);
             let fold = (PI * q).sin();
-            quad_leg(top, foot, fore, l, &fr, fold * if fore { 1.4 } else { 0.7 })
+            quad_leg(top, foot, fore, l, kl, &fr, fold * if fore { 1.4 } else { 0.7 })
         };
         for (i, &id) in ids.iter().enumerate() { j[id] = leg[i] }
     }
@@ -511,8 +659,11 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, ground: Groun
 // ---------------------------------------------------------------------------
 // Birds.
 
-fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, ground: Ground) -> Vec<V3> {
+fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
     let fr = frame(heading);
+    let kl = shape.legs.max(20) as f32 / 100.0;
+    let kn = shape.neck.max(20) as f32 / 100.0;
+    let kt = shape.tail as f32 / 100.0;
     let mut j = vec![[0.0f32; 3]; bird::COUNT];
     let flying = matches!(hint, Hint::Fly | Hint::Glide | Hint::Flee);
     if flying {
@@ -522,10 +673,10 @@ fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, ground: Groun
         let (flap, fold) = if hint == Hint::Glide { (0.12 + 0.04 * p.sin(), 0.0) } else { (0.2 + 0.85 * p.sin(), p.cos().max(0.0)) };
         let body = add(at, [0.0, 0.0, if hint == Hint::Glide { 0.0 } else { -0.05 * s * p.sin() }]);
         j[bird::BODY] = body;
-        j[bird::NECK] = fr.at(body, 0.26 * s, 0.0, 0.03 * s);
-        j[bird::HEAD] = fr.at(body, 0.4 * s, 0.0, 0.05 * s);
-        j[bird::BEAK] = fr.at(body, 0.56 * s, 0.0, 0.03 * s);
-        j[bird::TAIL] = fr.at(body, -0.5 * s, 0.0, 0.0);
+        j[bird::NECK] = fr.at(body, 0.26 * s * kn, 0.0, 0.03 * s);
+        j[bird::HEAD] = fr.at(body, 0.4 * s * kn, 0.0, 0.05 * s);
+        j[bird::BEAK] = fr.at(body, 0.4 * s * kn + 0.16 * s, 0.0, 0.03 * s);
+        j[bird::TAIL] = fr.at(body, -0.5 * s * kt, 0.0, 0.0);
         for (side, ids) in [(1.0, bird::L_WING), (-1.0, bird::R_WING)] {
             let sh = fr.at(body, 0.06 * s, side * 0.12 * s, 0.05 * s);
             let arm = 0.42 * s * (1.0 - 0.35 * fold);
@@ -540,48 +691,66 @@ fn bird_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32, ground: Groun
         }
         for (side, ids) in [(1.0, bird::L_LEG), (-1.0, bird::R_LEG)] {
             j[ids[0]] = fr.at(body, -0.12 * s, side * 0.05 * s, -0.12 * s);
-            j[ids[1]] = fr.at(body, -0.3 * s, side * 0.04 * s, -0.12 * s);
+            j[ids[1]] = fr.at(body, -0.12 * s - 0.18 * s * kl, side * 0.04 * s, -0.12 * s);
         }
         return j;
     }
-    // On the ground (or a branch): feet at `at`.
-    let gz = |p: V3| ground(p[0], p[1]);
-    let g = gait_params(Plan::Bird, s, hint);
+    let swim = hint == Hint::Swim;
+    // On the ground (or a branch): feet at `at`; swimming, the body floats
+    // at the surface `at[2]`.
+    let gz = |p: V3| if swim { at[2] } else { ground(p[0], p[1]) };
+    let g = gait_params(Plan::Bird, s, hint, shape);
     let (mut lf, mut rf) = (fr.at(at, 0.0, 0.07 * s, 0.0), fr.at(at, 0.0, -0.07 * s, 0.0));
     lf[2] = gz(lf);
     rf[2] = gz(rf);
-    let mut bob = 0.0;
-    if g.speed > 0.0 {
-        let feet = [Foot { off: 0.0, along: 0.0, side: 0.07 * s }, Foot { off: 0.5, along: 0.0, side: -0.07 * s }];
-        lf = foot_at(phase, &g, &feet[0], at, &fr, ground, 0.0, &|p, _| p).0;
+    let (mut bob, mut lift) = (0.0, 0.0);
+    if swim {
+        // Paddling under the body.
+        let a = TAU * phase;
+        lf = fr.at(at, -0.1 * s + 0.08 * s * a.sin(), 0.06 * s, -0.12 * s);
+        rf = fr.at(at, -0.1 * s - 0.08 * s * a.sin(), -0.06 * s, -0.12 * s);
+    } else if g.speed > 0.0 {
+        let hop = hint == Hint::Hop;
+        let off = if hop { 0.0 } else { 0.5 };
+        let feet = [Foot { off: 0.0, along: 0.0, side: 0.07 * s }, Foot { off, along: 0.0, side: -0.07 * s }];
+        let (a, q) = foot_at(phase, &g, &feet[0], at, &fr, ground, 0.0, &|p, _| p);
+        lf = a;
         rf = foot_at(phase, &g, &feet[1], at, &fr, ground, 0.0, &|p, _| p).0;
-        bob = (TAU * 2.0 * phase).sin();
+        if hop { lift = g.lift * (PI * q).sin() } else { bob = (TAU * 2.0 * phase).sin() }
     }
-    // Pecking (grazing) every cycle; head held high when alert; settled
-    // low with the head pulled in at rest.
-    let peck = if hint == Hint::Graze { let c = phase.fract(); if c < 0.15 { (c / 0.15 * PI).sin() } else { 0.0 } } else { 0.0 };
-    let (low, tall) = match hint { Hint::Rest => (1.0, 0.0), Hint::Alert => (0.0, 1.0), _ => (0.0, 0.0) };
-    // Look about in jerks: hold an angle, snap to the next.
+    // Pecking (grazing, eating) every cycle; head high when alert; settled
+    // low with the head pulled in at rest; tucked under a wing asleep.
+    let peck = if matches!(hint, Hint::Graze | Hint::Eat) { let c = (phase * if hint == Hint::Eat { 2.0 } else { 1.0 }).fract(); if c < 0.15 { (c / 0.15 * PI).sin() } else { 0.0 } } else { 0.0 };
+    let (low, tall) = match hint { Hint::Rest | Hint::Sleep => (1.0, 0.0), Hint::Alert => (0.0, 1.0), Hint::Swim => (0.6, 0.0), _ => (0.0, 0.0) };
     let look = if hint == Hint::Alert || hint == Hint::Stand { ((phase * 2.0).floor() * 2.39996).sin() * 0.8 } else { 0.0 };
     let face = fr.turned(look);
     let ground_mid = gz(at);
-    let body = fr.at([at[0], at[1], ground_mid], -0.02 * s, 0.0, (0.32 - 0.16 * low + 0.04 * tall) * s - 0.06 * s * peck);
+    let body = fr.at([at[0], at[1], ground_mid], -0.02 * s, 0.0, (0.32 * kl.sqrt() - 0.16 * low + 0.04 * tall) * s - 0.06 * s * peck + lift);
+    let body = if swim { fr.at([at[0], at[1], at[2]], 0.0, 0.0, 0.05 * s) } else { body };
     j[bird::BODY] = body;
-    let neck = fr.at(body, (0.16 - 0.06 * low) * s + 0.1 * s * peck + 0.02 * s * bob, 0.0, (0.16 - 0.08 * low + 0.06 * tall) * s - 0.25 * s * peck);
-    j[bird::NECK] = neck;
-    j[bird::HEAD] = face.at(neck, 0.08 * s + 0.06 * s * peck, 0.0, (0.08 + 0.03 * tall) * s - 0.18 * s * peck);
-    let beak_dir = norm([face.fwd[0], face.fwd[1], -0.15 - 2.5 * peck]);
-    j[bird::BEAK] = add(j[bird::HEAD], mul(beak_dir, 0.16 * s));
-    j[bird::TAIL] = fr.at(body, -0.45 * s, 0.0, -0.06 * s + 0.12 * s * peck);
+    if hint == Hint::Sleep {
+        // The head turned back and tucked into the shoulder feathers.
+        j[bird::NECK] = fr.at(body, 0.1 * s, 0.03 * s, 0.12 * s);
+        j[bird::HEAD] = fr.at(body, 0.02 * s, 0.07 * s, 0.17 * s);
+        j[bird::BEAK] = fr.at(body, -0.1 * s, 0.1 * s, 0.14 * s);
+    } else {
+        let neck = fr.at(body, ((0.16 - 0.06 * low) * s + 0.1 * s * peck + 0.02 * s * bob) * kn, 0.0, ((0.16 - 0.08 * low + 0.06 * tall) * s - 0.25 * s * peck) * kn);
+        j[bird::NECK] = neck;
+        j[bird::HEAD] = face.at(neck, (0.08 * s + 0.06 * s * peck) * kn, 0.0, ((0.08 + 0.03 * tall) * s - 0.18 * s * peck) * kn);
+        let beak_dir = norm([face.fwd[0], face.fwd[1], -0.15 - 2.5 * peck]);
+        j[bird::BEAK] = add(j[bird::HEAD], mul(beak_dir, 0.16 * s));
+    }
+    j[bird::TAIL] = fr.at(body, -0.45 * s * kt, 0.0, (-0.06 + 0.12 * peck + if swim { 0.08 } else { 0.0 }) * s);
     for (side, ids) in [(1.0, bird::L_WING), (-1.0, bird::R_WING)] {
         // Folded along the body: shoulder, wrist forward-low, tips over the tail.
         j[ids[0]] = fr.at(body, 0.08 * s, side * 0.12 * s, 0.06 * s);
         j[ids[1]] = fr.at(body, 0.0, side * 0.14 * s, 0.0);
         j[ids[2]] = fr.at(body, -0.42 * s, side * 0.08 * s, 0.0);
     }
+    let leg = 0.13 * s * kl;
     for (side, ids, foot) in [(1.0, bird::L_LEG, lf), (-1.0, bird::R_LEG, rf)] {
         let hip = fr.at(body, 0.0, side * 0.06 * s, -0.12 * s);
-        let (knee, foot) = two_bone(hip, foot, 0.13 * s, 0.13 * s, mul(fr.fwd, -1.0));
+        let (knee, foot) = two_bone(hip, foot, leg, leg, mul(fr.fwd, -1.0));
         j[ids[0]] = knee;
         j[ids[1]] = foot;
     }
@@ -612,14 +781,20 @@ fn fish_pose(at: V3, heading: f32, s: f32, hint: Hint, phase: f32) -> Vec<V3> {
 /// A figure of `plan` doing `hint`, heading `heading` from `start` at its
 /// gait's speed (along a straight line), `t` seconds in, over `ground`.
 pub fn moving_on(id: u64, plan: Plan, start: V3, heading: f32, t: f32, size: f32, hint: Hint, colours: Colours, ground: Ground) -> Figure {
-    let (speed, period) = gait(plan, size, hint);
+    moving_shaped_on(id, plan, start, heading, t, size, hint, Shape::default(), colours, ground)
+}
+
+/// [`moving_on`] for a body of this [`Shape`].
+pub fn moving_shaped_on(id: u64, plan: Plan, start: V3, heading: f32, t: f32, size: f32, hint: Hint, shape: Shape, colours: Colours, ground: Ground) -> Figure {
+    let (speed, period) = gait_shaped(plan, size, hint, &shape);
     let fr = frame(heading);
     let mut at = fr.at(start, speed * t, 0.0, 0.0);
-    let airborne = (plan == Plan::Bird && matches!(hint, Hint::Fly | Hint::Glide | Hint::Flee)) || plan == Plan::Fish;
-    if !airborne { at[2] = ground(at[0], at[1]) }
+    // Flying and swimming bodies keep their own height; the rest stand on the ground.
+    let afloat = (plan == Plan::Bird && matches!(hint, Hint::Fly | Hint::Glide | Hint::Flee)) || plan == Plan::Fish || hint == Hint::Swim;
+    if !afloat { at[2] = ground(at[0], at[1]) }
     let phase = t / period;
-    let joints = pose_on(plan, at, heading, size, hint, phase, ground);
-    Figure { id, plan, at, joints, hint, phase: (phase.fract() * 256.0) as u8, size, colours, facing: [fr.fwd[0], fr.fwd[1]], dead: 0 }
+    let joints = pose_shaped(plan, at, heading, size, hint, phase, &shape, ground);
+    Figure { id, plan, at, joints, hint, phase: (phase.fract() * 256.0) as u8, size, colours, facing: [fr.fwd[0], fr.fwd[1]], shape, ..Figure::default() }
 }
 
 /// A person 1.7 m tall walking at 1.4 m/s from `start` (the ground under
@@ -661,7 +836,7 @@ pub fn bird_flying(id: u64, centre: V3, radius: f32, speed: f32, t: f32, size: f
     let (hint, phase) = if glide { (Hint::Glide, t / 2.0) } else { (Hint::Fly, t * 4.0) };
     let joints = pose_on(Plan::Bird, at, heading, size, hint, phase, &|_, _| 0.0);
     let fr = frame(heading);
-    Figure { id, plan: Plan::Bird, at, joints, hint, phase: (phase.fract() * 256.0) as u8, size, colours, facing: [fr.fwd[0], fr.fwd[1]], dead: 0 }
+    Figure { id, plan: Plan::Bird, at, joints, hint, phase: (phase.fract() * 256.0) as u8, size, colours, facing: [fr.fwd[0], fr.fwd[1]], ..Figure::default() }
 }
 
 /// A bird `size` cells long on the ground at `at`, facing `heading`, `t`
@@ -674,14 +849,14 @@ pub fn bird_perched(id: u64, at: V3, heading: f32, t: f32, size: f32, hint: Hint
 /// A fish `size` cells long swimming from `start` (its middle) along
 /// `heading`, `t` seconds in.
 pub fn fish_swimming(id: u64, start: V3, heading: f32, t: f32, size: f32, colours: Colours) -> Figure {
-    moving_on(id, Plan::Fish, start, heading, t, size, Hint::Fly, colours, &|_, _| 0.0)
+    moving_on(id, Plan::Fish, start, heading, t, size, Hint::Swim, colours, &|_, _| 0.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const HINTS: [Hint; 9] = [Hint::Stand, Hint::Walk, Hint::Run, Hint::Graze, Hint::Alert, Hint::Rest, Hint::Flee, Hint::Fly, Hint::Glide];
+    const HINTS: [Hint; 13] = [Hint::Stand, Hint::Walk, Hint::Run, Hint::Graze, Hint::Alert, Hint::Rest, Hint::Flee, Hint::Fly, Hint::Glide, Hint::Hop, Hint::Eat, Hint::Sleep, Hint::Swim];
     const PLANS: [(Plan, f32); 4] = [(Plan::Biped, 17.0), (Plan::Quadruped, 15.0), (Plan::Bird, 4.0), (Plan::Fish, 3.0)];
 
     fn dist(a: V3, b: V3) -> f32 { len(sub(a, b)) }
@@ -691,12 +866,15 @@ mod tests {
         for (plan, size) in PLANS {
             for hint in HINTS {
                 for ph in [0u8, 40, 128, 200, 255] {
-                    let f = Figure { id: 1, plan, at: [10.0, 10.0, 5.0], joints: vec![], hint, phase: ph, size, colours: [[0; 3]; 7], facing: [0.6, 0.8], dead: 0 };
+                    let shapes = [Shape::default(), Shape { legs: 160, neck: 60, tail: 160, ears: 250, antlers: 120, girth: 130, bushy_tail: true }];
+                    for shape in shapes {
+                    let f = Figure { id: 1, plan, at: [10.0, 10.0, 5.0], joints: vec![], hint, phase: ph, size, facing: [0.6, 0.8], shape, ..Figure::default() };
                     let j = pose(&f);
                     assert_eq!(j.len(), plan.joints(), "{plan:?} {hint:?}");
                     assert!(j.iter().all(|p| p.iter().all(|v| v.is_finite())), "{plan:?} {hint:?}");
                     // Near where it is.
                     assert!(j.iter().all(|p| dist(*p, [10.0, 10.0, 5.0]) < 2.0 * size), "{plan:?} {hint:?} {j:?}");
+                    }
                 }
             }
         }
@@ -751,7 +929,7 @@ mod tests {
                 let f = |t: f32| moving_on(1, Plan::Biped, [0.0, 0.0, 5.0], 0.4, t, 17.0, hint, c, &|_, _| 5.0).joints[k];
                 let n = check_no_slide(f, 5.0 + 0.035 * 17.0, 3.0);
                 // Flat on the ground for most of the stance (the rest is the heel roll).
-                let duty = gait_params(Plan::Biped, 17.0, hint).duty;
+                let duty = gait_params(Plan::Biped, 17.0, hint, &Shape::default()).duty;
                 assert!(n as f32 > 0.5 * duty * 600.0, "{hint:?}: a foot was flat for {n} of {} samples", (duty * 600.0) as i32);
             }
         }
@@ -762,7 +940,7 @@ mod tests {
         for hint in [Hint::Walk, Hint::Run, Hint::Flee] {
             for k in [quadruped::FL[3], quadruped::BR[3]] {
                 let n = check_no_slide(|t| quadruped(1, [0.0, 0.0, 5.0], 1.0, t, hint, DEER).joints[k], 5.0 + 0.02 * 15.0, 3.0);
-                let duty = gait_params(Plan::Quadruped, 15.0, hint).duty;
+                let duty = gait_params(Plan::Quadruped, 15.0, hint, &Shape::default()).duty;
                 assert!(n as f32 > 0.9 * duty * 600.0, "{hint:?}: a hoof was down for {n} of {} samples", (duty * 600.0) as i32);
             }
         }
@@ -779,5 +957,21 @@ mod tests {
                 assert!(p[2] >= slope(p[0], p[1]) - 0.2, "foot below a slope at {p:?}");
             }
         }
+    }
+
+    #[test]
+    fn gait_phase_counts_strides_moved() {
+        let (speed, period) = gait(Plan::Quadruped, 15.0, Hint::Walk);
+        let stride = speed * period;
+        let a = Figure { plan: Plan::Quadruped, size: 15.0, hint: Hint::Walk, at: [0.0; 3], phase: 0, ..Figure::default() };
+        // Two and a half strides on; the sim's own phase says something else.
+        let b = Figure { at: [2.5 * stride, 0.0, 0.0], phase: 77, ..a.clone() };
+        assert_eq!(gait_phase(&a, &b, 0.0), 0);
+        assert_eq!(gait_phase(&a, &b, 0.2), 128);
+        assert_eq!(between(&a, &b, 0.2).at[0], 0.5 * stride);
+        // Standing still: the idle cycle runs forward to the next phase.
+        let c = Figure { hint: Hint::Stand, ..a.clone() };
+        let d = Figure { hint: Hint::Stand, phase: 64, ..a.clone() };
+        assert_eq!(gait_phase(&c, &d, 0.5), 32);
     }
 }
