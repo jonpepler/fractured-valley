@@ -15,23 +15,13 @@
 //!
 //! Joints more than 512 cells from `at` are clamped (no body is). A figure
 //! without joints is posed by the renderer from its hint and phase.
-use fv_draw::{Cover, Face, Figure, Growth, Hint, Living, Mark, Plan};
+use fv_draw::{Code, Cover, Figure, Living};
 
 pub const MAGIC: &[u8; 4] = b"FVL1";
 
 /// Joint offsets are stored in this many steps a cell.
 pub const JOINT_STEPS: f32 = 64.0;
 
-pub fn plan_code(p: Plan) -> u8 { match p { Plan::Biped => 0, Plan::Quadruped => 1, Plan::Bird => 2, Plan::Fish => 3 } }
-pub fn plan_of(c: u8) -> Option<Plan> { [Plan::Biped, Plan::Quadruped, Plan::Bird, Plan::Fish].get(c as usize).copied() }
-pub const HINTS: [Hint; 13] = [Hint::Stand, Hint::Walk, Hint::Run, Hint::Graze, Hint::Alert, Hint::Rest, Hint::Flee, Hint::Fly, Hint::Glide, Hint::Hop, Hint::Eat, Hint::Sleep, Hint::Swim];
-pub fn hint_code(h: Hint) -> u8 { match h { Hint::Stand => 0, Hint::Walk => 1, Hint::Run => 2, Hint::Graze => 3, Hint::Alert => 4, Hint::Rest => 5, Hint::Flee => 6, Hint::Fly => 7, Hint::Glide => 8, Hint::Hop => 9, Hint::Eat => 10, Hint::Sleep => 11, Hint::Swim => 12 } }
-pub fn hint_of(c: u8) -> Option<Hint> { HINTS.get(c as usize).copied() }
-pub fn mark_code(m: Mark) -> u8 { match m { Mark::Head => 0, Mark::Face => 1, Mark::Throat => 2, Mark::Breast => 3, Mark::Belly => 4, Mark::Back => 5, Mark::Rump => 6, Mark::TailTip => 7, Mark::Legs => 8, Mark::Wings => 9 } }
-pub fn face_code(f: Face) -> u8 { match f { Face::Top => 0, Face::Bottom => 1, Face::PlusX => 2, Face::MinusX => 3, Face::PlusY => 4, Face::MinusY => 5 } }
-pub fn face_of(c: u8) -> Option<Face> { [Face::Top, Face::Bottom, Face::PlusX, Face::MinusX, Face::PlusY, Face::MinusY].get(c as usize).copied() }
-pub fn growth_code(g: Growth) -> u8 { match g { Growth::Moss => 0, Growth::Lichen => 1, Growth::Mould => 2, Growth::Algae => 3 } }
-pub fn growth_of(c: u8) -> Option<Growth> { [Growth::Moss, Growth::Lichen, Growth::Mould, Growth::Algae].get(c as usize).copied() }
 
 /// Bytes for `l`; its covers and foliage only when `covers` and `foliage`
 /// (else marked unchanged).
@@ -66,7 +56,7 @@ fn figure(o: &mut Vec<u8>, f: &Figure) {
     let n = f.plan.joints();
     let posed = !f.joints.is_empty();
     o.extend_from_slice(&f.id.to_le_bytes());
-    o.extend_from_slice(&[plan_code(f.plan), posed as u8, f.dead, hint_code(f.hint), f.phase]);
+    o.extend_from_slice(&[f.plan.code(), posed as u8, f.dead, f.hint.code(), f.phase]);
     o.extend_from_slice(&f.size.to_le_bytes());
     for v in f.facing { o.push(((v.clamp(-1.0, 1.0) * 127.0).round() as i8) as u8) }
     for c in f.colours { o.extend_from_slice(&c) }
@@ -75,7 +65,7 @@ fn figure(o: &mut Vec<u8>, f: &Figure) {
     o.extend_from_slice(&[sh.legs, sh.neck, sh.tail, sh.ears, sh.antlers, sh.girth, sh.bushy_tail as u8]);
     let marks = &f.marks[..f.marks.len().min(255)];
     o.push(marks.len() as u8);
-    for (m, c) in marks { o.push(mark_code(*m)); o.extend_from_slice(c) }
+    for (m, c) in marks { o.push(m.code()); o.extend_from_slice(c) }
     if !posed { return }
     for k in 0..n {
         let j = f.joints.get(k).copied().unwrap_or(f.at);
@@ -88,5 +78,5 @@ fn figure(o: &mut Vec<u8>, f: &Figure) {
 
 fn cover(o: &mut Vec<u8>, c: &Cover) {
     for v in c.at { o.extend_from_slice(&v.to_le_bytes()) }
-    o.extend_from_slice(&[face_code(c.face), growth_code(c.growth), c.amount, c.depth, c.wet]);
+    o.extend_from_slice(&[c.face.code(), c.growth.code(), c.amount, c.depth, c.wet]);
 }

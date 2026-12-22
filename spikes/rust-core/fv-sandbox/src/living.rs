@@ -1,7 +1,7 @@
 //! Living things from the worker (`fv_wasm::living`'s bytes) back into
 //! fv-draw's [`Living`], blended between ticks and turned with the camera.
 //! View only.
-use fv_draw::{Cover, Face, Figure, Growth, Hint, Leafy, Living, Mark, Plan, Shape, Wind};
+use fv_draw::{Code, Cover, Face, Figure, Growth, Hint, Leafy, Living, Mark, Plan, Shape, Wind};
 
 /// What the worker sent: the figures and wind, and the covers if they
 /// changed (`None`: keep the last ones).
@@ -17,11 +17,6 @@ pub struct LivingFrame {
 
 const JOINT_STEPS: f32 = 64.0;
 
-fn plan_of(c: u8) -> Option<Plan> { [Plan::Biped, Plan::Quadruped, Plan::Bird, Plan::Fish].get(c as usize).copied() }
-fn hint_of(c: u8) -> Option<Hint> { [Hint::Stand, Hint::Walk, Hint::Run, Hint::Graze, Hint::Alert, Hint::Rest, Hint::Flee, Hint::Fly, Hint::Glide, Hint::Hop, Hint::Eat, Hint::Sleep, Hint::Swim].get(c as usize).copied() }
-fn mark_of(c: u8) -> Option<Mark> { [Mark::Head, Mark::Face, Mark::Throat, Mark::Breast, Mark::Belly, Mark::Back, Mark::Rump, Mark::TailTip, Mark::Legs, Mark::Wings].get(c as usize).copied() }
-fn face_of(c: u8) -> Option<Face> { [Face::Top, Face::Bottom, Face::PlusX, Face::MinusX, Face::PlusY, Face::MinusY].get(c as usize).copied() }
-fn growth_of(c: u8) -> Option<Growth> { [Growth::Moss, Growth::Lichen, Growth::Mould, Growth::Algae].get(c as usize).copied() }
 
 struct R<'a> { b: &'a [u8], at: usize }
 impl R<'_> {
@@ -50,10 +45,10 @@ pub fn decode_living(b: &[u8]) -> Result<LivingFrame, String> {
     let mut figures = Vec::with_capacity(n);
     for _ in 0..n {
         let id = r.u64()?;
-        let plan = plan_of(r.u8()?).ok_or("unknown body plan")?;
+        let plan = Plan::from_code(r.u8()?).ok_or("unknown body plan")?;
         let posed = match r.u8()? { 0 => false, 1 => true, _ => return Err("bad figure flags".into()) };
         let dead = r.u8()?;
-        let hint = hint_of(r.u8()?).ok_or("unknown hint")?;
+        let hint = Hint::from_code(r.u8()?).ok_or("unknown hint")?;
         let phase = r.u8()?;
         let size = r.f32()?;
         let facing = [r.u8()? as i8 as f32 / 127.0, r.u8()? as i8 as f32 / 127.0];
@@ -64,7 +59,7 @@ pub fn decode_living(b: &[u8]) -> Result<LivingFrame, String> {
         let shape = Shape { legs: h[0], neck: h[1], tail: h[2], ears: h[3], antlers: h[4], girth: h[5], bushy_tail: h[6] != 0 };
         let nm = r.u8()? as usize;
         let mut marks = Vec::with_capacity(nm);
-        for _ in 0..nm { let m = mark_of(r.u8()?).ok_or("unknown mark")?; let c = r.take(3)?; marks.push((m, [c[0], c[1], c[2]])) }
+        for _ in 0..nm { let m = Mark::from_code(r.u8()?).ok_or("unknown mark")?; let c = r.take(3)?; marks.push((m, [c[0], c[1], c[2]])) }
         let mut joints = Vec::new();
         if posed {
             joints.reserve(plan.joints());
@@ -83,8 +78,8 @@ pub fn decode_living(b: &[u8]) -> Result<LivingFrame, String> {
             let mut v = Vec::with_capacity(n);
             for _ in 0..n {
                 let at = [r.i32()?, r.i32()?, r.i32()?];
-                let face = face_of(r.u8()?).ok_or("unknown face")?;
-                let growth = growth_of(r.u8()?).ok_or("unknown growth")?;
+                let face = Face::from_code(r.u8()?).ok_or("unknown face")?;
+                let growth = Growth::from_code(r.u8()?).ok_or("unknown growth")?;
                 v.push(Cover { at, face, growth, amount: r.u8()?, depth: r.u8()?, wet: r.u8()? });
             }
             Some(v)
@@ -207,10 +202,12 @@ mod tests {
 
     #[test]
     fn every_hint_survives_the_wire() {
-        for (k, &h) in fv_wasm::living::HINTS.iter().enumerate() {
-            assert_eq!(fv_wasm::living::hint_code(h) as usize, k);
-            assert_eq!(hint_of(k as u8), Some(h));
-        }
+        let figures: Vec<Figure> = Hint::ALL.iter().enumerate().map(|(k, &hint)| Figure { id: k as u64, hint, ..Default::default() }).collect();
+        assert_eq!(figures.len(), 13);
+        let l = Living { tick: 3, figures, ..Default::default() };
+        let back = decode_living(&fv_wasm::living::encode(&l, false, false)).unwrap();
+        let hints: Vec<Hint> = back.figures.iter().map(|f| f.hint).collect();
+        assert_eq!(hints, Hint::ALL);
     }
 
     #[test]
