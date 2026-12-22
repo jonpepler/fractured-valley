@@ -20,9 +20,21 @@ export async function serve(port) {
   return { url: `http://127.0.0.1:${port}/`, stop: () => p.kill() }
 }
 
-/** Wait for a page to publish `window.result` (or `window.error`). */
-export async function result(page, timeout = 300_000) {
-  await page.waitForFunction(() => window.result || window.error, null, { timeout, polling: 100 })
+/** Wait for a page to publish `window.result` (or `window.error`), up to
+ * `timeout` in all. A page that publishes `window.stage` must move on from
+ * each stage within `stall` (else it's stuck, not slow): the error then
+ * says where it stopped. */
+export async function result(page, timeout = 300_000, stall = 240_000) {
+  const t0 = Date.now()
+  let stage, since = Date.now()
+  for (;;) {
+    const s = await page.evaluate(() => ({ done: !!(window.result || window.error), stage: window.stage ?? null, iso: crossOriginIsolated, sw: !!navigator.serviceWorker?.controller, text: document.body?.innerText?.slice(0, 300) })).catch(() => null)
+    if (s?.done) break
+    if (s && s.stage !== stage) { stage = s.stage; since = Date.now() }
+    const now = Date.now()
+    if (now - t0 > timeout || (stage != null && now - since > stall)) throw new Error(`no result after ${((now - t0) / 1000).toFixed(0)} s; stuck ${((now - since) / 1000).toFixed(0)} s at stage ${JSON.stringify(stage)}; page ${JSON.stringify(s)}`)
+    await new Promise(r => setTimeout(r, 250))
+  }
   const { result, error } = await page.evaluate(() => ({ result: window.result, error: window.error }))
   if (error) throw new Error(error)
   return result
