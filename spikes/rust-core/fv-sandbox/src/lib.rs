@@ -193,6 +193,10 @@ pub struct Blocks {
     detail: u8,
     by_brick: std::collections::HashMap<u32, (u8, Vec<PatchItem>)>,
     pub version: u64,
+    /// Bricks changed since [`Blocks::take_changed`] last ran, and whether
+    /// everything went (a reset).
+    changed: std::collections::BTreeSet<u32>,
+    reset: bool,
 }
 
 /// The world direction (±x or ±y) of a turned view's +x and +y after `r`
@@ -203,14 +207,28 @@ fn turned_bits(r: u8) -> [(u16, u16); 2] {
 }
 
 impl Blocks {
-    pub fn clear(&mut self) { self.by_brick.clear(); self.version += 1 }
+    pub fn clear(&mut self) { self.by_brick.clear(); self.version += 1; self.reset = true; self.changed.clear() }
 
     pub fn apply(&mut self, bricks: [usize; 3], p: Patch) {
-        if bricks != self.bricks || p.reset { self.by_brick.clear(); self.bricks = bricks }
+        if bricks != self.bricks || p.reset { self.by_brick.clear(); self.bricks = bricks; self.reset = true; self.changed.clear() }
         self.detail = p.detail;
-        for (id, level, ds) in p.bricks { if ds.is_empty() { self.by_brick.remove(&id); } else { self.by_brick.insert(id, (level, ds)); } }
+        for (id, level, ds) in p.bricks {
+            if ds.is_empty() { self.by_brick.remove(&id); } else { self.by_brick.insert(id, (level, ds)); }
+            self.changed.insert(id);
+        }
         self.version += 1;
     }
+
+    /// The bricks changed since the last call, and whether everything was
+    /// dropped first (then every brick held counts as changed).
+    pub fn take_changed(&mut self) -> (bool, Vec<u32>) {
+        let reset = std::mem::take(&mut self.reset);
+        let changed = std::mem::take(&mut self.changed);
+        if reset { let mut all: Vec<u32> = self.by_brick.keys().copied().collect(); all.sort_unstable(); (true, all) } else { (false, changed.into_iter().collect()) }
+    }
+
+    /// Every brick held, in order.
+    pub fn ids(&self) -> Vec<u32> { let mut v: Vec<u32> = self.by_brick.keys().copied().collect(); v.sort_unstable(); v }
 
     /// How many cells or blocks it holds.
     pub fn len(&self) -> usize { self.by_brick.values().map(|v| v.1.len()).sum() }
@@ -223,15 +241,19 @@ impl Blocks {
     /// toward the viewer open), placed and faced in the turned view of a
     /// `world`-sized world, tinted by level when `tint`; in brick order.
     pub fn turned(&self, world: [usize; 3], tint: bool, r: u8) -> Vec<Block> {
+        let mut out = Vec::with_capacity(self.len());
+        for id in self.ids() { self.turned_brick(id, world, tint, r, &mut out) }
+        out
+    }
+
+    /// [`Blocks::turned`] for one brick (nothing if it isn't held), onto `out`.
+    pub fn turned_brick(&self, id: u32, world: [usize; 3], tint: bool, r: u8, out: &mut Vec<Block>) {
         let [nx, ny, _] = self.bricks;
         let [(ox, ax), (oy, ay)] = turned_bits(r);
-        let mut ids: Vec<&u32> = self.by_brick.keys().collect();
-        ids.sort_unstable();
-        let mut out = Vec::with_capacity(self.len());
-        for id in ids {
-            let b = *id as usize;
+        {
+            let Some((level, ds)) = self.by_brick.get(&id) else { return };
+            let b = id as usize;
             let k = [(b % nx) as i32 * 8, (b / nx % ny) as i32 * 8, (b / (nx * ny)) as i32 * 8];
-            let (level, ds) = &self.by_brick[id];
             let s = if level & DRAWN_40CM != 0 { 4 } else { 1 };
             let t = if tint { level_tint(level & !DRAWN_40CM) } else { [1.0; 3] };
             for d in ds {
@@ -250,7 +272,6 @@ impl Blocks {
                 out.push(Block { at: [x, y, at[2]], size: s as u8, faces, cell, tint: t });
             }
         }
-        out
     }
 }
 

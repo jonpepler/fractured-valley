@@ -34,7 +34,7 @@ pub mod layers;
 pub mod overlay;
 
 use bytemuck::{Pod, Zeroable};
-use fv_core::view::{View, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
+use fv_core::view::{Block, View, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
 
 /// What the camera looks at: the cell at the centre of the image, and how
 /// many screen pixels each sprite pixel becomes.
@@ -307,6 +307,8 @@ pub struct Renderer {
     instances: Option<(wgpu::Buffer, u64)>,
     /// The last versioned view's coarse blocks, as sprites on the GPU.
     block_cache: Option<BlockCache>,
+    /// Coarse blocks kept by group instead ([`Renderer::set_block_group`]).
+    block_groups: Option<BlockGroups>,
     /// Headless only: the image we draw into and read back.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     target: Option<wgpu::Texture>,
@@ -456,7 +458,7 @@ impl Renderer {
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe,
-            native: None, instances: None, block_cache: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
+            native: None, instances: None, block_cache: None, block_groups: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0,
         }
     }
@@ -499,6 +501,22 @@ impl Renderer {
     /// Living things (bodies, animals, moss and mould, the wind for
     /// foliage) to draw from the next frame on, until set again.
     pub fn set_living(&mut self, living: fv_draw::Living) { self.living = living }
+
+    /// Keep coarse blocks by group (a valley's bricks) instead of as one
+    /// versioned list: `blocks` replaces the group's (empty removes it).
+    /// Only the groups set since the last frame are made into sprites and
+    /// only their chunks go to the GPU again. While any groups are kept,
+    /// they are drawn instead of `View::blocks`; [`Renderer::drop_block_groups`]
+    /// goes back.
+    pub fn set_block_group(&mut self, group: u32, blocks: Vec<Block>) {
+        self.block_groups.get_or_insert_with(BlockGroups::default).staged.insert(group, blocks);
+    }
+
+    /// Forget every kept group (the next frame draws none until set again).
+    pub fn clear_block_groups(&mut self) { self.block_groups = Some(BlockGroups::default()) }
+
+    /// Stop keeping groups: `View::blocks` is drawn again.
+    pub fn drop_block_groups(&mut self) { self.block_groups = None }
 
     /// The living things being drawn.
     pub fn living(&self) -> &fv_draw::Living { &self.living }
@@ -553,7 +571,7 @@ impl Renderer {
         if view.blocks_version != 0 {
             if self.block_cache.as_ref().is_none_or(|c| c.version != view.blocks_version) {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
-                let b = block_sprites(view, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky);
+                let b = block_sprites(&view.blocks, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky);
                 let all: Vec<Sprite> = b.solid.iter().chain(&b.tufts).copied().collect();
                 let bytes: &[u8] = bytemuck::cast_slice(&all);
                 let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("blocks"), size: (bytes.len() as u64).max(64), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -566,9 +584,21 @@ impl Renderer {
                 self.block_cache = Some(BlockCache { version: view.blocks_version, buf, solid: b.solid.len() as u32, tufts: b.tufts.len() as u32, lit, top });
             }
         }
-        let cached = if view.blocks_version != 0 { self.block_cache.as_ref().map(|c| (c.buf.clone(), c.solid, c.tufts)) } else { None };
-        let (exposure, day) = self.choose_exposure(&frame, view.tick, view.blocks_version != 0);
-        let kept = self.block_cache.as_ref().filter(|_| view.blocks_version != 0).map_or((0, 0), |c| (c.solid as usize, c.tufts as usize));
+        // Kept groups: sprite the groups set since the last frame, and send
+        // only their chunks again.
+        if let Some(g) = self.block_groups.as_mut() {
+            if !g.staged.is_empty() {
+                let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
+                g.apply(&self.device, &self.queue, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky);
+            }
+        }
+        let groups = self.block_groups.is_some();
+        let chunks: Vec<(wgpu::Buffer, u32, u32)> = match self.block_groups.as_ref() {
+            Some(g) => g.chunks.values().filter(|c| c.solid + c.tufts > 0).map(|c| (c.buf.clone(), c.solid, c.tufts)).collect(),
+            None => if view.blocks_version != 0 { self.block_cache.iter().map(|c| (c.buf.clone(), c.solid, c.tufts)).collect() } else { Vec::new() },
+        };
+        let (exposure, day) = self.choose_exposure(&frame, view.tick, groups || view.blocks_version != 0);
+        let kept = chunks.iter().fold((0, 0), |a, c| (a.0 + c.1 as usize, a.1 + c.2 as usize));
         self.stats = Stats { blocks: frame.blocks.len() + kept.0, tufts: frame.tufts.len() + kept.1, smoke: frame.smoke.len(), flames: frame.flames.len(), exposure, ..Stats::default() };
 
         let native_size = [self.width.div_ceil(scale), self.height.div_ceil(scale)];
@@ -679,12 +709,14 @@ impl Renderer {
                 }
                 // The kept coarse blocks, after this frame's own blocks and
                 // tufts, with the same pipelines.
-                if let (Some((cb, solid, tufts)), true) = (&cached, k < 2) {
-                    let r = if k == 0 { 0..*solid } else { *solid..*solid + *tufts };
-                    if !r.is_empty() {
-                        pass.set_vertex_buffer(0, cb.slice(..));
-                        pass.set_pipeline(pipe);
-                        pass.draw(0..6, r);
+                if k < 2 {
+                    for (cb, solid, tufts) in &chunks {
+                        let r = if k == 0 { 0..*solid } else { *solid..*solid + *tufts };
+                        if !r.is_empty() {
+                            pass.set_vertex_buffer(0, cb.slice(..));
+                            pass.set_pipeline(pipe);
+                            pass.draw(0..6, r);
+                        }
                     }
                 }
             }
@@ -783,7 +815,11 @@ impl Renderer {
         let e = self.exposure;
         // With kept blocks, their (sorted) light counts too: the same
         // percentiles as over all of it, without walking it each frame.
-        let (lit, top): (&[f32], &[f32]) = match self.block_cache.as_ref().filter(|_| kept) { Some(c) => (&c.lit, &c.top), None => (&[], &[]) };
+        let (lit, top): (&[f32], &[f32]) = match (self.block_groups.as_ref(), self.block_cache.as_ref().filter(|_| kept)) {
+            (Some(g), _) => (&g.lit, &g.top),
+            (None, Some(c)) => (&c.lit, &c.top),
+            (None, None) => (&[], &[]),
+        };
         let key = percentile_with(&frame.lit_light, lit, e.percentile);
         let middle = percentile_with(&frame.top_light, top, 0.5);
         let guess = if key > 0.0 { ((middle / key - 0.05) / 0.25).clamp(0.0, 1.0) } else { 0.0 };
@@ -970,7 +1006,7 @@ impl Renderer {
         // Coarser parts of the world, one sprite a block, unless the caller
         // versions them: then `draw` keeps them between frames.
         if view.blocks_version == 0 {
-            let b = block_sprites(view, &colours, char_lin, ash_lin, sky);
+            let b = block_sprites(&view.blocks, &colours, char_lin, ash_lin, sky);
             f.blocks.extend(b.solid);
             f.tufts.extend(b.tufts);
             f.lit_light.extend(b.lit);
@@ -1087,9 +1123,9 @@ fn cover_map(covers: &[fv_draw::Cover]) -> std::collections::HashMap<[i32; 3], [
 /// the exposure.
 struct BlockSprites { solid: Vec<Sprite>, tufts: Vec<Sprite>, lit: Vec<f32>, top: Vec<f32> }
 
-fn block_sprites(view: &View, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3]) -> BlockSprites {
-    let mut out = BlockSprites { solid: Vec::new(), tufts: Vec::new(), lit: Vec::new(), top: Vec::new() };
-    for b in &view.blocks {
+fn block_sprites(blocks: &[Block], colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3]) -> BlockSprites {
+    let mut out = BlockSprites { solid: Vec::with_capacity(blocks.len()), tufts: Vec::new(), lit: Vec::with_capacity(blocks.len()), top: Vec::with_capacity(blocks.len()) };
+    for b in blocks {
         let c = &b.cell;
         let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
         let a = surface_colour(colours[c.substance as usize], c, char_lin, ash_lin);
@@ -1122,6 +1158,80 @@ fn block_sprites(view: &View, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin:
         if lsum > LIT_MIN { out.lit.push(lsum) }
         if open[2] { out.top.push(lsum) }
         if c.kind == POROUS { out.tufts.push(sprite) } else { out.solid.push(sprite) }
+    }
+    out
+}
+
+/// Groups to a chunk: each chunk is one GPU buffer, sent again whole when
+/// any of its groups changes.
+const BLOCK_CHUNK: u32 = 64;
+
+/// Coarse blocks kept by group ([`Renderer::set_block_group`]): each
+/// group's sprites, its chunk's buffer, and every kept block's light
+/// sorted (for the exposure), kept exact as groups come and go.
+#[derive(Default)]
+struct BlockGroups {
+    staged: std::collections::BTreeMap<u32, Vec<Block>>,
+    groups: std::collections::BTreeMap<u32, BlockSprites>,
+    chunks: std::collections::BTreeMap<u32, ChunkBuf>,
+    lit: Vec<f32>,
+    top: Vec<f32>,
+}
+
+struct ChunkBuf { buf: wgpu::Buffer, solid: u32, tufts: u32 }
+
+impl BlockGroups {
+    fn apply(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3]) {
+        let (mut gone_lit, mut gone_top, mut new_lit, mut new_top) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut dirty = std::collections::BTreeSet::new();
+        for (g, blocks) in std::mem::take(&mut self.staged) {
+            if let Some(old) = self.groups.remove(&g) { gone_lit.extend(old.lit); gone_top.extend(old.top) }
+            if !blocks.is_empty() {
+                let b = block_sprites(&blocks, colours, char_lin, ash_lin, sky);
+                new_lit.extend_from_slice(&b.lit);
+                new_top.extend_from_slice(&b.top);
+                self.groups.insert(g, b);
+            }
+            dirty.insert(g / BLOCK_CHUNK);
+        }
+        for v in [&mut gone_lit, &mut gone_top, &mut new_lit, &mut new_top] { v.sort_unstable_by(|a, b| a.total_cmp(b)) }
+        self.lit = merge_sorted(&remove_sorted(&self.lit, &gone_lit), &new_lit);
+        self.top = merge_sorted(&remove_sorted(&self.top, &gone_top), &new_top);
+        for c in dirty {
+            let range = c * BLOCK_CHUNK..(c + 1) * BLOCK_CHUNK;
+            let members: Vec<&BlockSprites> = self.groups.range(range).map(|(_, b)| b).collect();
+            let (solid, tufts): (usize, usize) = members.iter().fold((0, 0), |a, b| (a.0 + b.solid.len(), a.1 + b.tufts.len()));
+            if solid + tufts == 0 { self.chunks.remove(&c); continue }
+            let mut all: Vec<Sprite> = Vec::with_capacity(solid + tufts);
+            for b in &members { all.extend_from_slice(&b.solid) }
+            for b in &members { all.extend_from_slice(&b.tufts) }
+            let bytes: &[u8] = bytemuck::cast_slice(&all);
+            // Reuse the chunk's buffer when it's big enough.
+            let reuse = self.chunks.get(&c).filter(|k| k.buf.size() >= bytes.len() as u64).map(|k| k.buf.clone());
+            let buf = reuse.unwrap_or_else(|| device.create_buffer(&wgpu::BufferDescriptor { label: Some("block chunk"), size: (bytes.len() as u64).next_power_of_two().max(64), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
+            queue.write_buffer(&buf, 0, bytes);
+            self.chunks.insert(c, ChunkBuf { buf, solid: solid as u32, tufts: tufts as u32 });
+        }
+    }
+}
+
+/// Two sorted lists as one (by `total_cmp`).
+fn merge_sorted(a: &[f32], b: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() { if b[j].total_cmp(&a[i]).is_lt() { out.push(b[j]); j += 1 } else { out.push(a[i]); i += 1 } }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
+
+/// Sorted `a` without one copy of each value of sorted `gone` (bit for bit).
+fn remove_sorted(a: &[f32], gone: &[f32]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(a.len());
+    let mut j = 0;
+    for &v in a {
+        while j < gone.len() && gone[j].total_cmp(&v).is_lt() { j += 1 }
+        if j < gone.len() && gone[j].to_bits() == v.to_bits() { j += 1 } else { out.push(v) }
     }
     out
 }
@@ -1435,6 +1545,16 @@ fn percentile(samples: &[f32], q: f32) -> f32 {
 #[cfg(test)]
 mod percentile_tests {
     use super::*;
+    #[test]
+    fn kept_light_stays_the_sorted_light_of_what_is_kept() {
+        let s = |mut v: Vec<f32>| { v.sort_unstable_by(|a, b| a.total_cmp(b)); v };
+        let a = s(vec![3.0, 1.0, 2.0, 2.0, 9.0, 0.5]);
+        assert_eq!(merge_sorted(&a, &s(vec![2.0, 10.0, 0.1])), s(vec![3.0, 1.0, 2.0, 2.0, 9.0, 0.5, 2.0, 10.0, 0.1]));
+        // One copy each goes; values not there are ignored.
+        assert_eq!(remove_sorted(&a, &s(vec![2.0, 9.0, 7.0])), s(vec![3.0, 1.0, 2.0, 0.5]));
+        assert_eq!(remove_sorted(&a, &a), Vec::<f32>::new());
+    }
+
     #[test]
     fn percentile_with_sorted_equals_percentile_of_all() {
         let mut seed = 7u64;

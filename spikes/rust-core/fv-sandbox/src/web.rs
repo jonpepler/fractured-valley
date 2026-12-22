@@ -29,9 +29,8 @@ pub struct Screen {
     /// frame's turned blocks were made.
     world: [usize; 3],
     blocks: Blocks,
-    turned_for: Option<(u64, u8, bool)>,
-    /// When the turned blocks were last made (ms).
-    turned_at: f64,
+    /// The turns and tint the renderer's kept bricks were turned for.
+    blocks_drawn: Option<(u8, bool)>,
     /// Tint everything by its level.
     tint: bool,
     /// What was last drawn (turned), and where, for picking.
@@ -67,7 +66,7 @@ pub async fn open_screen(canvas: web_sys::HtmlCanvasElement, webgl_only: bool) -
     if !caps.alpha_modes.contains(&config.alpha_mode) { config.alpha_mode = caps.alpha_modes[0] }
     surface.configure(&device, &config);
     let renderer = Renderer::new(device.clone(), queue.clone(), w, h, config.format);
-    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), turned_for: None, turned_at: 0.0, tint: false, last: None, living_prev: None, living_next: None })
+    Ok(Screen { surface, config, device, queue, renderer, backend, prev: None, next: None, world: [1; 3], blocks: Blocks::default(), blocks_drawn: None, tint: false, last: None, living_prev: None, living_next: None })
 }
 
 #[wasm_bindgen]
@@ -119,11 +118,13 @@ impl Screen {
         self.living_next = None;
         self.last = None;
         self.blocks.clear();
-        self.turned_for = None;
+        self.blocks_drawn = None;
         self.rebuild();
     }
 
     fn rebuild(&mut self) {
+        // A new renderer keeps no bricks: send them all again next frame.
+        self.blocks_drawn = None;
         let (exposure, grade, curve) = (self.renderer.exposure, self.renderer.grade, self.renderer.light_curve);
         self.renderer = Renderer::new(self.device.clone(), self.queue.clone(), self.config.width, self.config.height, self.config.format);
         self.renderer.exposure = exposure;
@@ -140,23 +141,20 @@ impl Screen {
         // worked out yet, and the eye (fv-render's exposure) would adapt
         // to that dark and take seconds to come back. Wait for a tick.
         if next.tick == 0 { return Ok(()) }
-        let mut v = compose_world(self.prev.as_ref(), next, self.world, &[], &[], self.tint, t, turns);
-        // The coarse blocks, turned: the last frame's unless they, the turn
-        // or the tint changed (a valley holds tens of thousands).
-        // While a valley is filling in, patches come every frame: remake
-        // them at most twice a second then (a turn or the tint at once).
-        let mut key = (self.blocks.version, turns, self.tint);
-        let now = date_now();
-        if let Some(old) = self.turned_for {
-            if old.0 != key.0 && old.1 == key.1 && old.2 == key.2 && now - self.turned_at < 500.0 && self.last.is_some() { key = old }
+        let v = compose_world(self.prev.as_ref(), next, self.world, &[], &[], self.tint, t, turns);
+        // The coarse blocks, kept by the renderer brick by brick: only the
+        // bricks a patch changed are turned and sent again; a turn or the
+        // tint sends them all.
+        if self.blocks_drawn != Some((turns, self.tint)) {
+            self.renderer.clear_block_groups();
+            let _ = self.blocks.take_changed();
+            for id in self.blocks.ids() { let mut b = Vec::new(); self.blocks.turned_brick(id, self.world, self.tint, turns, &mut b); self.renderer.set_block_group(id, b) }
+            self.blocks_drawn = Some((turns, self.tint));
+        } else {
+            let (reset, ids) = self.blocks.take_changed();
+            if reset { self.renderer.clear_block_groups() }
+            for id in ids { let mut b = Vec::new(); self.blocks.turned_brick(id, self.world, self.tint, turns, &mut b); self.renderer.set_block_group(id, b) }
         }
-        v.blocks = match self.last.as_mut() {
-            Some(last) if self.turned_for == Some(key) => std::mem::take(&mut last.0.blocks),
-            _ => { self.turned_at = now; self.blocks.turned(self.world, self.tint, turns) }
-        };
-        self.turned_for = Some(key);
-        // The renderer keeps the block sprites while this stays the same.
-        v.blocks_version = (key.0 << 3 | (key.1 as u64) << 1 | key.2 as u64) + 1;
         let (nx, ny) = (self.world[0] as i32, self.world[1] as i32);
         let (tx, ty, _, _) = turn_xy(cx.clamp(0, nx - 1) as usize, cy.clamp(0, ny - 1) as usize, nx as usize, ny as usize, turns);
         let centre = [tx as i32, ty as i32, cz];
@@ -185,6 +183,13 @@ impl Screen {
     pub fn pick(&self, px: f64, py: f64) -> Vec<i32> {
         let Some((v, native, centre, scale, turns)) = self.last.as_ref() else { return vec![] };
         let p = [(px / *scale as f64).floor() as i32, (py / *scale as f64).floor() as i32];
+        // The coarse blocks are kept in the renderer, not in the view drawn:
+        // put them in for picking (only on a click).
+        let with_blocks;
+        let v = if v.blocks.is_empty() && !self.blocks.is_empty() {
+            with_blocks = View { nx: v.nx, ny: v.ny, nz: v.nz, cells: v.cells.clone(), colours: v.colours.clone(), tick: v.tick, bodies: v.bodies.clone(), at: v.at, blocks: self.blocks.turned(self.world, self.tint, *turns), blocks_version: 0, tint: v.tint, haze: Vec::new() };
+            &with_blocks
+        } else { v };
         let Some((c, face)) = pick(v, *native, *centre, p) else { return vec![] };
         // The view is turned: undo that in the world's frame.
         if c[0] < 0 || c[1] < 0 { return vec![] }
