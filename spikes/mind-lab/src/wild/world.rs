@@ -436,8 +436,13 @@ pub struct Switches { pub fire: bool, pub predators: bool, pub snaps: bool,
     pub harm3: bool,
     /// Decision 24 (`wild::vital`): its parts, one bit each (`vital::BIRTH24`, …); hashed under a
     /// two-byte tag only when any is on.
-    pub d24: u8 }
-impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, d24: 0 } } }
+    pub d24: u8,
+    /// WO23 (`aggr`, `aggrnull`, `aggrnorm0`; `wild::conflict`): contests between people. The
+    /// world's side: the contest acts (display, threat with a shout, shove) and their postures, a
+    /// strike at a person that can wound and kill (`Cause::Violence`), and people seen at their
+    /// size (a child looks smaller).
+    pub aggr: bool }
+impl Default for Switches { fn default() -> Self { Switches { fire: true, predators: true, snaps: true, lakes: false, fire2: false, food2: false, wells: 0, larder: false, hunt2: false, fire3: false, larder2: false, hunters: false, births: false, winter: false, lethal: false, bfast: false, wind2: false, snow: false, soak2: false, hearth2: false, store2: false, kin2: false, lethal2: false, wstats: false, lakes2: false, digest: false, ages: false, store3: false, hunters3: false, lakes3: false, pace2: false, range: false, orphans: false, range2: false, shore3: false, range3: false, range4: false, floor2: false, range5: false, range6: false, shore4: false, range7: false, range8: false, heal2: false, store4: false, range9: false, open4: false, floor4: false, store5: false, yield5: false, range10: false, sight5: false, floor5: false, hstats: false, carry2: false, shore5: false, blocked2: false, handover: false, senesce: false, fecund: false, unshield: false, harm1: false, harm2: false, harm3: false, d24: 0, aggr: false } } }
 impl Hash for Switches {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.fire.hash(h); self.predators.hash(h); self.snaps.hash(h);
@@ -457,6 +462,8 @@ impl Hash for Switches {
         for (on, tag) in [(self.wind2, 0x27u8), (self.snow, 0x28), (self.soak2, 0x29), (self.hearth2, 0x2a), (self.store2, 0x2b), (self.kin2, 0x2c), (self.lethal2, 0x2d), (self.wstats, 0x2e), (self.lakes2, 0x2f), (self.digest, 0x30), (self.ages, 0x31), (self.store3, 0x32), (self.hunters3, 0x33),
             (self.lakes3, 0x34), (self.pace2, 0x35), (self.range, 0x36), (self.orphans, 0x37), (self.range2, 0x38), (self.shore3, 0x39), (self.range3, 0x3a), (self.range4, 0x3b), (self.floor2, 0x3c), (self.range5, 0x3d), (self.range6, 0x3e), (self.shore4, 0x3f), (self.range7, 0x40), (self.range8, 0x41), (self.heal2, 0x42), (self.store4, 0x43), (self.range9, 0x44), (self.open4, 0x45), (self.floor4, 0x46), (self.store5, 0x47), (self.yield5, 0x48), (self.range10, 0x49), (self.sight5, 0x4a), (self.floor5, 0x4b), (self.hstats, 0x4c), (self.carry2, 0x4d), (self.shore5, 0x4e), (self.blocked2, 0x4f), (self.handover, 0x50), (self.senesce, 0x51), (self.fecund, 0x52), (self.unshield, 0x53), (self.harm1, 0x54), (self.harm2, 0x55), (self.harm3, 0x56)] { if on { tag.hash(h); } }
         if self.d24 != 0 { (0xd24u16, self.d24).hash(h); }
+        // (WO23's tags are 0x70–0x7F, agreed with the brains worker.)
+        if self.aggr { 0x70u8.hash(h); }
     }
 }
 
@@ -769,6 +776,10 @@ pub struct Ext11 { pub turned: u64, pub brought: u64, pub shore: u64, pub shore_
 /// `open4`: found-empty notes on villagers' own larders cleared at winter's start (`opened`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Ext12 { pub larder: u64, pub plant: u64, pub none: u64, pub opened: u64 }
+/// WO23 (`aggr`; empty, hashing nothing and saved only when on): blows landed between people,
+/// the wounds they gave, and the deaths.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ExtAggr { pub blows: u64, pub wounds: u64, pub kills: u64, pub shoves: u64, pub armed: u64 }
 /// Note 14 (`hstats`, a measure; empty, hashing nothing and saved only when on): per village (and
 /// a last entry for wanderers), person-ticks with felt hunger (the mind's) at or over
 /// `HUNGER_EXPOSED` and `HUNGER_SEVERE`, and with the body's energy (short-term store and
@@ -905,6 +916,8 @@ pub struct World {
     pub d24: super::vital::ExtD24,
     /// `germs22`'s state (`wild::germs`), empty unless the part is on.
     pub g22: super::germs::ExtG22,
+    /// WO23's counts (`aggr`).
+    pub x_aggr: ExtAggr,
     /// `range9`, within a tick only (never saved or hashed): children brought to food this tick,
     /// whose turn-back holds the run then clears (`sim::Sim::step`).
     pub fetched_now: Vec<bool>,
@@ -1010,7 +1023,7 @@ impl World {
         World { seed, sw, t: START, terrain: std::sync::Arc::new(terrain), places, made0, buckets: std::sync::Arc::new(buckets), bw, bodies: vec![], herds, packs, fuel, burning: vec![],
             weather, smell: [vec![0; sb], vec![0; sb], vec![0; sb], vec![0; sb]], sounds: vec![], heard_now: vec![], huts, stats: WorldStats::default(), index: vec![], ext: Ext::default(), ext2, ext3: Ext3 { dried: if sw.winter { vec![0; nv] } else { vec![] }, ..Ext3::default() },
             ext4: if sw.wstats { Ext4 { wind_hist: vec![0; 31], lit_h: vec![0; nv], ..Ext4::default() } } else { Ext4::default() }, found_age: None,
-            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), g22: Default::default(), fetched_now: vec![], at_shore: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
+            land: std::sync::Arc::new(land), lakes_lab: std::sync::Arc::new(lakes_lab), hut_water, x9: Ext9::default(), refused_now: vec![], pace_cap: vec![], x11: Ext11::default(), x12: Ext12::default(), d24: Default::default(), g22: Default::default(), x_aggr: ExtAggr::default(), fetched_now: vec![], at_shore: vec![], walk_log: None, spent_now: vec![], held_w: vec![] }
     }
     /// Rebuild the handle index (after bodies or places are added, or a load).
     pub fn reindex(&mut self) {
@@ -1968,6 +1981,8 @@ impl World {
                 if let (true, Some(sp)) = (b.alive, d.say) { said.push(Sound { x: b.x, y: b.y, db10: sp.loud as i32 * 10, voice: b.face, words: Some(sp.words), to: sp.to, by: i as u32 + 1 }); }
                 continue;
             }
+            // (WO23, `aggr`: a threat is a wordless shout at the rival.)
+            if self.sw.aggr { if let Act::Threaten(h) = d.act { if let Some(Target::Body(j)) = self.resolve(h) { let (b, to) = (&self.bodies[i], self.bodies[j].face); if b.alive { said.push(Sound { x: b.x, y: b.y, db10: THREAT_DB10, voice: b.face, words: None, to, by: i as u32 + 1 }); } } } }
             let b = &mut self.bodies[i];
             if !b.alive { continue; }
             if let Some(sp) = d.say {
@@ -2059,8 +2074,9 @@ impl World {
         let (bx, by) = (b.x, b.y);
         let (goal, run): (Option<(i32, i32)>, bool) = match b.act {
             Act::Walk { bearing: br, secs } => { if secs == 0 { (None, false) } else { let (dx, dy) = fixed::along(br as i32, 10_000); (Some((bx + dx as i32, by + dy as i32)), false) } }
-            Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) => {
-                let near = if matches!(b.act, Act::WalkTo(_)) { ARRIVE } else { REACH - 5 };
+            Act::WalkTo(h) | Act::Eat(h) | Act::Drink(h) | Act::Wash(h) | Act::PickUp(h) | Act::LightFire(h) | Act::Tend(h) | Act::Strike(h) | Act::Shove(h) | Act::Attack(h) => {
+                // (WO23, `aggr`: a shove or blow at a person walks in to arm's reach, or weapon's.)
+                let near = if matches!(b.act, Act::WalkTo(_)) { ARRIVE } else if self.sw.aggr && matches!(b.act, Act::Strike(_) | Act::Shove(_) | Act::Attack(_)) && matches!(self.resolve(h), Some(Target::Body(_))) { if matches!(b.act, Act::Attack(_)) { WEAPON_REACH } else { ARM_REACH } } else { REACH - 5 };
                 match self.resolve(h) { Some(t) if self.can_walk_to(i, h, t) => { let (tx, ty) = self.target_xy(t); if dist((tx - bx) as i64, (ty - by) as i64) <= near as i64 { (None, false) } else { (Some((tx, ty)), false) } } _ => (None, false) }
             }
             Act::Flee { from, run } => { let (dx, dy) = fixed::along(from as i32 + 2048, 10_000); (Some((bx + dx as i32, by + dy as i32)), run) }
@@ -2077,7 +2093,9 @@ impl World {
         let mut step = pace * SUB as i64 / 1000 * if carrying { 85 } else { 100 } / 100;
         let (dx, dy) = ((gx - bx) as i64, (gy - by) as i64);
         let d = dist(dx, dy).max(1);
-        let near = if side.is_some() { SHORE5_M } else { match b.act { Act::WalkTo(_) => ARRIVE as i64, Act::Walk { .. } | Act::Flee { .. } => 0, _ => (REACH - 5) as i64 } };
+        // (WO23, `aggr`: a shove or blow at a person stops at arm's or weapon's reach, as above.)
+        let at_person = self.sw.aggr && matches!(b.act, Act::Strike(h) | Act::Shove(h) | Act::Attack(h) if matches!(self.resolve(h), Some(Target::Body(_))));
+        let near = if side.is_some() { SHORE5_M } else { match b.act { Act::WalkTo(_) => ARRIVE as i64, Act::Walk { .. } | Act::Flee { .. } => 0, Act::Attack(_) if at_person => WEAPON_REACH as i64, Act::Strike(_) | Act::Shove(_) if at_person => ARM_REACH as i64, _ => (REACH - 5) as i64 } };
         // Uphill is slower.
         let p0 = tr.patch_of(bx, by);
         let (ax, ay) = (bx as i64 + dx * step / d, by as i64 + dy * step / d);
@@ -2326,6 +2344,9 @@ impl World {
         let act = b.act;
         let (h, kind) = match act {
             Act::Eat(h) => (h, 0), Act::Drink(h) => (h, 1), Act::Wash(h) => (h, 2), Act::PickUp(h) => (h, 3), Act::LightFire(h) => (h, 4), Act::Tend(h) => (h, 5), Act::Strike(h) => (h, 6),
+            // (WO23, `aggr`: a shove at a person.)
+            Act::Shove(h) if self.sw.aggr => (h, 7),
+            Act::Attack(h) if self.sw.aggr => (h, 8),
             Act::WalkTo(h) => {
                 // (`shore4`: by the nearest place of the lake I was sent to, the walk arrives.)
                 let shore = self.sw.shore4 && std::mem::take(&mut self.at_shore[i]);
@@ -2374,7 +2395,9 @@ impl World {
             _ => return,
         };
         let Some(t) = self.resolve(h) else { self.bodies[i].outcomes.push(Outcome::Failed(h)); self.bodies[i].act = Act::Stay; return };
-        let reach = if kind == 6 { 40 } else { REACH };
+        // (WO23, `aggr`: a shove or a blow at a person needs arm's reach; a weapon a little more.)
+        let at_person = self.sw.aggr && matches!(self.resolve(h), Some(Target::Body(_)));
+        let reach = if at_person { if kind == 8 { WEAPON_REACH } else { ARM_REACH } } else if kind == 6 || kind == 8 { 40 } else { REACH };
         // (`shore4`: by the nearest place of the lake I was sent to, I drink or wash from the lake there.)
         let shore = self.sw.shore4 && matches!(kind, 1 | 2) && std::mem::take(&mut self.at_shore[i]);
         if !shore && !self.within(i, t, reach) { return; }
@@ -2490,10 +2513,42 @@ impl World {
                 self.bodies[i].outcomes.push(Outcome::Struck { h, hit });
             }
             (6, Target::Pack(k)) => { self.packs[k].calm_until = self.t + 4 * HOUR; self.bodies[i].outcomes.push(Outcome::Struck { h, hit: true }); }
+            // (WO23, `aggr`: a blow or shove is one act, not one a tick: the mind chooses each.)
+            (8, Target::Body(j)) => { let hit = self.bodies[j].alive && self.blow(i, j, true); self.bodies[i].outcomes.push(Outcome::Struck { h, hit }); self.bodies[i].act = Act::Stay; }
+            (6, Target::Body(j)) if self.sw.aggr => { let hit = self.bodies[j].alive && self.blow(i, j, false); self.bodies[i].outcomes.push(Outcome::Struck { h, hit }); self.bodies[i].act = Act::Stay; }
+            (7, Target::Body(j)) if !self.bodies[j].alive => fail(self),
+            (7, Target::Body(j)) => { self.bodies[i].act = Act::Stay; let b = &mut self.bodies[j]; b.pain = (b.pain + SHOVE_PAIN).min(1000); b.asleep = false; b.slept_at = 0; self.x_aggr.shoves += 1; let by = self.handle_of_body(i); self.bodies[j].outcomes.push(Outcome::Hit { by, blow: false }); self.bodies[i].outcomes.push(Outcome::Struck { h, hit: true }); }
             (6, Target::Body(j)) => { self.bodies[j].pain = (self.bodies[j].pain + 150).min(1000); self.bodies[i].outcomes.push(Outcome::Struck { h, hit: true }); }
             _ => fail(self),
         }
         let _ = day;
+    }
+    /// WO23 (`aggr`): fighting strength (size, sex, condition), per mille of a fit grown man's.
+    fn strength(&self, i: usize) -> i64 {
+        let b = &self.bodies[i];
+        let sex = if self.ext3.female.get(i).copied().unwrap_or(false) { FEMALE_STRENGTH } else { 1000 };
+        let cond = (1000 - b.pain as i64 / 2 - b.wounds as i64 * 200).clamp(150, 1000);
+        self.size(i) * sex / 1000 * cond / 1000
+    }
+    /// WO23 (`aggr`): a blow from `i` at `j`. It lands by their strengths (an even match half the
+    /// time, 0.15–0.85), hurts, and may wound; a body wounded past what its size can take dies by
+    /// violence. Returns whether it landed.
+    fn blow(&mut self, i: usize, j: usize, armed: bool) -> bool {
+        let (si, sj) = (self.strength(i).max(1), self.strength(j).max(1));
+        let odds = (150 + 700 * si / (si + sj)) as i32;
+        let hit = (roll(self.seed, self.t, i as u64, 0xa661, 1000) as i32) < odds;
+        if !hit { return false; }
+        let wound = (roll(self.seed, self.t, (i as u64) << 32 | j as u64, 0xa662, 1000) as i64) < if armed { ARMED_WOUND as i64 } else { BLOW_WOUND as i64 * si / 1000 };
+        let kill = wound && self.bodies[j].wounds + 1 >= strikes_to_kill(self.size(j));
+        let day = (self.t / DAY_S) as u32;
+        let b = &mut self.bodies[j];
+        b.pain = (b.pain + if armed { ARMED_PAIN } else { BLOW_PAIN }).min(1000); b.asleep = false; b.slept_at = 0;
+        if kill { b.alive = false; b.died = Some((day, Cause::Violence)); b.posture = super::sense::Posture::Lying; } else if wound { b.wounds += 1; }
+        // (Decision 24.1, `ill24`: a fight's wound may go bad, counted by its source.)
+        if wound && !kill { self.ill_wound(j, super::vital::WS_VIOLENCE); }
+        let by = self.handle_of_body(i); self.bodies[j].outcomes.push(Outcome::Hit { by, blow: true });
+        self.x_aggr.blows += 1; if armed { self.x_aggr.armed += 1; } if wound { self.x_aggr.wounds += 1; } if kill { self.x_aggr.kills += 1; }
+        true
     }
     fn add_carcass(&mut self, x: i32, y: i32, day: u32) {
         let n = self.places.len();
@@ -2535,6 +2590,10 @@ impl World {
         }
     }
     fn body_tick(&mut self, i: usize, walked: i64) {
+        // (WO23, `aggr`: is this body shoving or striking at a person?)
+        // (Only within arm's reach of a living person: a body walking after someone, or unable to
+        // reach them, isn't seen to strike.)
+        let at_body = self.sw.aggr && match self.bodies[i].act { Act::Shove(h) | Act::Strike(h) | Act::Attack(h) => matches!(self.resolve(h), Some(Target::Body(j)) if self.bodies[j].alive && self.within(i, Target::Body(j), if matches!(self.bodies[i].act, Act::Attack(_)) { WEAPON_REACH } else { ARM_REACH })), _ => false };
         // (`births`: a child burns and loses water by its size; its water limit is by its size too.)
         let size = self.size(i);
         let sw = size.max(250);
@@ -2596,6 +2655,12 @@ impl World {
         b.dirt = (b.dirt + (4 * walked / PATCH as i64) as i32 - if rain > 300 { 2 } else { 0 }).clamp(0, 1000);
         b.pain = b.pain * 9 / 10;
         b.posture = if b.asleep || b.down() { super::sense::Posture::Lying } else if running { super::sense::Posture::Running } else if walked > 0 { super::sense::Posture::Walking } else { super::sense::Posture::Still };
+        // (WO23, `aggr`: a contest's acts show in the body: standing tall, menacing, or shoving and
+        // striking at someone in reach.)
+        if self.sw.aggr && b.posture != super::sense::Posture::Lying {
+            match b.act { Act::Display(_) => b.posture = super::sense::Posture::Display, Act::Threaten(_) => b.posture = super::sense::Posture::Threat,
+                Act::Shove(_) | Act::Strike(_) | Act::Attack(_) if walked == 0 && at_body => b.posture = super::sense::Posture::Striking, _ => {} }
+        }
         let day = (self.t / DAY_S) as u32;
         let cause = if b.core < DEAD_COLD { Some(Cause::Cold) } else if b.fat <= 0 { Some(Cause::Hunger) } else if b.dry as i64 >= DEAD_DRY as i64 * sw / 1000 { Some(Cause::Thirst) } else { None };
         if let Some(c) = cause { b.alive = false; b.died = Some((day, c)); }
@@ -2764,7 +2829,8 @@ impl World {
             if h.n <= 0 { continue; }
             let (hx, hy) = (h.x, h.y);
             // (`hunt2`: how near before the herd notices someone depends on how they move.)
-            let notice = |b: &Body| -> i64 { if !hunt2 { 450 } else { match b.posture { super::sense::Posture::Running => 450, super::sense::Posture::Walking => NOTICE_WALK, super::sense::Posture::Still => NOTICE_STILL, super::sense::Posture::Lying => 0 } } };
+            let notice = |b: &Body| -> i64 { if !hunt2 { 450 } else { match b.posture { super::sense::Posture::Running => 450, super::sense::Posture::Walking => NOTICE_WALK, super::sense::Posture::Still => NOTICE_STILL, super::sense::Posture::Lying => 0,
+                super::sense::Posture::Display | super::sense::Posture::Threat | super::sense::Posture::Striking => NOTICE_WALK } } };
             let near = self.bodies.iter().filter(|b| b.alive && !b.asleep && b.posture != super::sense::Posture::Lying).map(|b| ((b.x - hx) as i64, (b.y - hy) as i64, notice(b))).filter(|&(dx, dy, r)| dx.abs() < 500 && dy.abs() < 500 && dist(dx, dy) < r).map(|(dx, dy, _)| (dx, dy)).min_by_key(|&(dx, dy)| (dist(dx, dy), dx, dy));
             // (`hunt2`: a herd bolts at full speed for a few ticks, then tires.)
             let run = if hunt2 {
@@ -2895,7 +2961,7 @@ impl World {
     pub fn hash_into(&self, h: &mut StateHasher) {
         self.seed.hash(h); self.sw.hash(h); self.t.hash(h);
         self.places.hash(h); self.made0.hash(h); self.bodies.hash(h); self.herds.hash(h); self.packs.hash(h);
-        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); } self.d24.hash(h); self.g22.hash(h);
+        self.fuel.hash(h); self.burning.hash(h); self.weather.hash(h); self.smell.hash(h); self.sounds.hash(h); self.heard_now.hash(h); self.stats.hash(h); self.ext.hash(h); self.ext2.hash(h); self.ext3.hash(h); self.ext4.hash(h); self.x9.hash(h); if self.x11 != Ext11::default() { 0xb1u8.hash(h); self.x11.hash(h); } if self.x12 != Ext12::default() { 0xb2u8.hash(h); self.x12.hash(h); } self.d24.hash(h); self.g22.hash(h); if self.x_aggr != ExtAggr::default() { 0x71u8.hash(h); self.x_aggr.hash(h); }
         for &(a, b) in &self.huts { (a as u64, b as u64).hash(h); }
     }
     pub fn state_hash(&self) -> u64 { let mut h = StateHasher::new(self.seed); self.hash_into(&mut h); h.finish() }
@@ -2938,6 +3004,27 @@ pub const PLANT_GROW: [i32; 4] = [14, 20, 18, 6];
 pub const PLANT_SEASON: [(i32, i32); 4] = [(10, 95), (95, 185), (175, 265), (0, 365)];
 /// What a 4-minute tick of gathering and eating at a patch yields (kJ).
 pub const BITE_KJ: [i32; 4] = [1_000, 2_000, 3_000, 1_500];
+
+/// WO23 (`aggr`): a threat's shout (dB at 1 m × 10: a loud, angry voice), a shove's pain, a landed
+/// blow's pain, and the chance a landed blow wounds (per mille). Labelled stand-ins until WO24's
+/// bodies take blows physically.
+pub const THREAT_DB10: i32 = 850;
+pub const SHOVE_PAIN: i32 = 60;
+/// Reach (metres, the world's unit) for a contest's touch: a shove or a fist blow at arm's length
+/// (1 m, the nearest whole metre to 0.7–0.8 m), and a blow with a club or a spear thrust (2 m). The
+/// body walks in to exactly that distance before acting.
+pub const ARM_REACH: i32 = 1;
+pub const WEAPON_REACH: i32 = 2;
+pub const BLOW_PAIN: i32 = 220;
+pub const BLOW_WOUND: i32 = 300;
+/// A blow with a weapon to hand (a club or spear; WO23's armed rung): a predator's strike's pain,
+/// and most such blows that land wound.
+pub const ARMED_PAIN: i32 = 450;
+pub const ARMED_WOUND: i32 = 700;
+/// The strength of a sex in a fight, per mille of a man's (a labelled stand-in): men have about
+/// 60% more upper-body muscle than women (Lassek & Gaulin, "Costs and benefits of fat-free muscle
+/// mass in men", *Evolution and Human Behavior* 30, 2009), so a woman's blow lands and hurts less.
+pub const FEMALE_STRENGTH: i64 = 650;
 
 /// `food2` (note 03): what a 4-minute tick of gathering yields (kJ), at post-encounter return
 /// rates from Simms 1985 (J. Calif. Great Basin Anthrop. 7(1), tables 3 and 4): roots ~1,240

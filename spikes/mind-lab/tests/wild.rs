@@ -100,6 +100,9 @@ fn harm3_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+harm1+h
 /// `forage2`, `wood3`, both); `forage3` (with `forage1`), and T3-base13t and T3-base13tw (T3-base13
 /// with `forage3`, and with `wood3` too).
 fn walkfix_modes() -> [String; 8] { let b = &r12_modes()[0]; let t = &harm3_modes()[1]; [format!("{b}+forage1+forage2"), format!("{b}+wood3"), format!("{t}+forage2"), format!("{t}+wood3"), format!("{t}+forage2+wood3"), format!("{b}+forage1+forage3"), format!("{t}+forage3"), format!("{t}+forage3+wood3")] }
+/// WO23's contests, on R12 in the small world: `aggr`, its null arm `aggrnull`, and the arm without
+/// norm learning; and T3-aggr (T3-base13 with `aggr`).
+fn aggr_modes() -> [String; 4] { let b = &r12_modes()[0]; [format!("{b}+aggr"), format!("{b}+aggrnull"), format!("{b}+aggrnorm0"), format!("{}+aggr", harm3_modes()[1])] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -239,6 +242,8 @@ fn named_modes_never_change() {
     // The search held: T3-base13 is T3-base12 with `harm3`; without `harm1` and `harm2` the part is off.
     assert_eq!(x("T3-base13"), format!("{}+harm3", x("T3-base12")));
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base13")); assert!(s.sw.harm3 && s.bridge.harm3 && s.sw.harm2 && s.bridge.harm2 && s.sw.harm1); }
+    for (arm, part) in [("T3-aggr", "aggr"), ("T3-aggrnull", "aggrnull"), ("T3-aggrnorm0", "aggrnorm0")] { assert_eq!(x(arm), format!("{}+{part}", x("T3-base13"))); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-aggr")); assert!(s.sw.aggr && s.bridge.aggr == fv_mind_lab::wild::conflict::AGGR_ON); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base12")); assert!(!s.sw.harm3 && !s.bridge.harm3); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+harm3", x("T3-base11"))); assert!(!s.sw.harm3 && !s.bridge.harm3, "harm3 needs harm2"); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+harm2+harm3", x("T3-base10"))); assert!(!s.sw.harm3 && !s.bridge.harm3, "harm3 needs harm1"); }
@@ -451,6 +456,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(harm2_modes());
     ms.extend(harm3_modes());
     ms.extend(walkfix_modes());
+    ms.extend(aggr_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -497,6 +503,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(harm2_modes());
     modes.extend(harm3_modes());
     modes.extend(walkfix_modes());
+    modes.extend(aggr_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -555,7 +562,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()).chain(harm2_modes()).chain(harm3_modes()).chain(walkfix_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()).chain(harm2_modes()).chain(harm3_modes()).chain(walkfix_modes()).chain(aggr_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -979,6 +986,10 @@ fn pinned() {
     }
     for k in [wf + 6, wf + 7] { assert_ne!(p[k].1, p[97].1, "{} is not T3-base13", p[k].0); assert_ne!(p[k].1, p[wf + 2].1, "{} is not T3-base13n", p[k].0); }
     assert_ne!(p[wf + 7].1, p[wf + 6].1, "T3-base13tw is not T3-base13t");
+    // WO23's contests (on R12): each part is hashed when on, and the three differ.
+    let hs: Vec<u64> = ["aggr", "aggrnull", "aggrnorm0"].iter().map(|x| run(&format!("{r12}+{x}"))).collect();
+    for (h, x) in hs.iter().zip(["aggr", "aggrnull", "aggrnorm0"]) { assert_ne!(*h, run(&r12), "{x} is hashed when on"); }
+    assert_ne!(hs[0], hs[1]); assert_ne!(hs[0], hs[2]); assert_ne!(hs[1], hs[2]);
 }
 const PIN_W_FORAGE3: u64 = 0xc5cc0cba88ec6937;
 const PIN_T3_BASE13T: u64 = 0xed5230b30130ffcf;

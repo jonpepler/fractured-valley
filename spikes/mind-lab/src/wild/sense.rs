@@ -39,7 +39,10 @@ pub struct Felt { pub secs: u32, pub bearing: u16 }
 pub enum Stuff { #[default] Earth, Water, Stone, Wood, Leaf, Ash, Fur, Skin, Flame, Built, Meat }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Default)]
-pub enum Posture { #[default] Still, Walking, Running, Lying }
+pub enum Posture { #[default] Still, Walking, Running, Lying,
+    /// WO23 (`aggr`): a contest's postures as others see them: standing tall at someone, a
+    /// menacing stance with a shout, and shoving or striking.
+    Display, Threat, Striking }
 
 /// What is sensed of a thing, a body or an animal.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Default)]
@@ -169,6 +172,14 @@ pub enum Act {
     Strike(Handle),
     Sleep,
     Brace,
+    /// WO23 (`aggr`): a contest's rungs at someone: stand tall at them (display), menace them with
+    /// a wordless shout (threat), and shove them (contact). A fight is `Strike`.
+    Display(Handle),
+    Threaten(Handle),
+    Shove(Handle),
+    /// WO23 (`aggr`): a blow with a weapon to hand (a club or spear: a labelled stand-in until
+    /// bodies carry things).
+    Attack(Handle),
 }
 
 /// Something said: the words, how loud at the mouth (dB at 1 m), and to whom (a face, 0 anyone).
@@ -196,6 +207,9 @@ pub enum Outcome {
     /// as long as a walk round water may take): the thing walked to, or `Handle(0)` for a walk on
     /// a bearing.
     Refused(Handle),
+    /// WO23 (`aggr`): I was shoved (`blow` false) or struck by a blow that landed (true), by the
+    /// body with this handle (felt by touch, and seen at arm's length).
+    Hit { by: Handle, blow: bool },
 }
 
 /// Everything delivered to a mind at one perception update.

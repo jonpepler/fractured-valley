@@ -40,7 +40,7 @@ impl Ck for Handle {
 }
 fresh!(Felt { secs, bearing });
 units!(Stuff [Earth, Water, Stone, Wood, Leaf, Ash, Fur, Skin, Flame, Built, Meat]);
-units!(Posture [Still, Walking, Running, Lying]);
+units!(Posture [Still, Walking, Running, Lying, Display, Threat, Striking]);
 fresh!(Look { stuff, size, posture, face, legs, fangs, fruit, water, cracked, glow, smoke, carrying, odour, roof });
 fresh!(Danger { heat, heat_ahead, smoke, from, growing, chill });
 units!(Cause [Cold, Hunger, Thirst, Fire, Predator, Old, Birth, Newborn, IllWater, IllFood, IllWound, IllContact, IllOther, Accident, Violence]);
@@ -52,6 +52,7 @@ impl Ck for Act {
             Act::Stay => (0, 0, 0, 0), Act::Walk { bearing, secs } => (1, 0, bearing as i64, secs as i64), Act::WalkTo(h) => (2, h.0, 0, 0), Act::Flee { from, run } => (3, 0, from as i64, run as i64),
             Act::Eat(h) => (4, h.0, 0, 0), Act::Drink(h) => (5, h.0, 0, 0), Act::Wash(h) => (6, h.0, 0, 0), Act::PickUp(h) => (7, h.0, 0, 0), Act::PutDown => (8, 0, 0, 0),
             Act::LightFire(h) => (9, h.0, 0, 0), Act::Tend(h) => (10, h.0, 0, 0), Act::Strike(h) => (11, h.0, 0, 0), Act::Sleep => (12, 0, 0, 0), Act::Brace => (13, 0, 0, 0),
+            Act::Display(h) => (14, h.0, 0, 0), Act::Threaten(h) => (15, h.0, 0, 0), Act::Shove(h) => (16, h.0, 0, 0), Act::Attack(h) => (17, h.0, 0, 0),
         };
         let tag = c.v(tag); h.ck(c); a.ck(c); b.ck(c);
         if !c.reading || c.bad() { return; }
@@ -59,7 +60,7 @@ impl Ck for Act {
         let (a16, b32) = (u16::try_from(a).unwrap_or(0), u32::try_from(b).unwrap_or(0));
         *self = match tag {
             0 => Act::Stay, 1 => Act::Walk { bearing: a16, secs: b32 }, 2 => Act::WalkTo(hh), 3 => Act::Flee { from: a16, run: b != 0 }, 4 => Act::Eat(hh), 5 => Act::Drink(hh), 6 => Act::Wash(hh), 7 => Act::PickUp(hh),
-            8 => Act::PutDown, 9 => Act::LightFire(hh), 10 => Act::Tend(hh), 11 => Act::Strike(hh), 12 => Act::Sleep, 13 => Act::Brace, _ => { c.fail("an unknown act"); Act::Stay }
+            8 => Act::PutDown, 9 => Act::LightFire(hh), 10 => Act::Tend(hh), 11 => Act::Strike(hh), 12 => Act::Sleep, 13 => Act::Brace, 14 => Act::Display(hh), 15 => Act::Threaten(hh), 16 => Act::Shove(hh), 17 => Act::Attack(hh), _ => { c.fail("an unknown act"); Act::Stay }
         };
     }
     fn blank() -> Option<Self> { Some(Act::Stay) }
@@ -68,14 +69,14 @@ impl Ck for Outcome {
     fn ck(&mut self, c: &mut Cx) {
         let (tag, mut h, mut a): (i64, u64, i64) = match *self {
             Outcome::Arrived(h) => (0, h.0, 0), Outcome::Ate { h, kj } => (1, h.0, kj as i64), Outcome::Drank { h, ml } => (2, h.0, ml as i64), Outcome::Washed(h) => (3, h.0, 0),
-            Outcome::Got { h, g } => (4, h.0, g as i64), Outcome::Fed { h, g } => (5, h.0, g as i64), Outcome::Lit { h, caught } => (6, h.0, caught as i64), Outcome::Struck { h, hit } => (7, h.0, hit as i64), Outcome::Failed(h) => (8, h.0, 0), Outcome::Refused(h) => (9, h.0, 0),
+            Outcome::Got { h, g } => (4, h.0, g as i64), Outcome::Fed { h, g } => (5, h.0, g as i64), Outcome::Lit { h, caught } => (6, h.0, caught as i64), Outcome::Struck { h, hit } => (7, h.0, hit as i64), Outcome::Failed(h) => (8, h.0, 0), Outcome::Refused(h) => (9, h.0, 0), Outcome::Hit { by, blow } => (10, by.0, blow as i64),
         };
         let tag = c.v(tag); h.ck(c); a.ck(c);
         if !c.reading || c.bad() { return; }
         let (h, a32) = (Handle(h), i32::try_from(a).unwrap_or(0));
         *self = match tag {
             0 => Outcome::Arrived(h), 1 => Outcome::Ate { h, kj: a32 }, 2 => Outcome::Drank { h, ml: a32 }, 3 => Outcome::Washed(h), 4 => Outcome::Got { h, g: a32 }, 5 => Outcome::Fed { h, g: a32 },
-            6 => Outcome::Lit { h, caught: a != 0 }, 7 => Outcome::Struck { h, hit: a != 0 }, 8 => Outcome::Failed(h), 9 => Outcome::Refused(h), _ => { c.fail("an unknown outcome"); Outcome::Failed(h) }
+            6 => Outcome::Lit { h, caught: a != 0 }, 7 => Outcome::Struck { h, hit: a != 0 }, 8 => Outcome::Failed(h), 9 => Outcome::Refused(h), 10 => Outcome::Hit { by: h, blow: a != 0 }, _ => { c.fail("an unknown outcome"); Outcome::Failed(h) }
         };
     }
     fn blank() -> Option<Self> { Some(Outcome::Failed(Handle(0))) }
@@ -105,7 +106,7 @@ fresh!(Weather { block, wet, rain, wind_from, wind, cloud, snap, dry, ground });
 fresh!(Sound { x, y, db10, voice, words, to, by });
 fresh!(WorldStats { fires_started, lightning, escaped_hearths, spotting, patches_burnt, attacks, kills_game, hunts_hit, lit_ok, lit_failed, snaps, wood_burnt_g, heat_kj });
 fresh!(Ext { detour, front, skin, water, filled, poured, spilt, store_drunk, larder0, larder_eaten });
-inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, fetched_now, at_shore, walk_log, spent_now, held_w });
+inplace!(World { t, places, bodies, herds, packs, fuel, burning, weather, smell, sounds, heard_now, stats, ext } skip { seed, sw, terrain, made0, buckets, bw, huts, index, ext2, ext3, ext4, d24, found_age, land, lakes_lab, hut_water, x9, refused_now, pace_cap, x11, x12, g22, x_aggr, fetched_now, at_shore, walk_log, spent_now, held_w });
 fresh!(BirthRec { day, uid, slot, mother, mother_slot, village, gap_links, gap_places });
 fresh!(DeathRec { day, uid, slot, cause, age, village });
 /// `birth24`'s part of decision 24's state (`ill24`'s is `Ill`, saved apart).
@@ -129,7 +130,7 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, pm });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, pm, ext_aggr });
 fresh!(MentalExt5 { refused, going, mind_going, held });
 fresh!(Ext11 { turned, brought, shore, shore_failed, floor, older });
 fresh!(Ext12 { larder, plant, none, opened });
@@ -156,6 +157,11 @@ fresh!(super::sim::ExtM1 { n });
 fresh!(MentalExt16 { search, going, tried });
 fresh!(MentalExt17 { seen, own_g, brought, ev });
 fresh!(super::sim::ExtWd3 { n });
+fresh!(super::conflict::Contest { j, h, kind, stake, mine, theirs, rounds, all, top, gone, since });
+fresh!(super::conflict::Seen { j, tick, down, top, ran });
+fresh!(super::conflict::MentalExtAggr { conf, day, c, on, record, away, away_from, pain0, seen, ev });
+fresh!(super::sim::ExtA { n });
+fresh!(super::world::ExtAggr { blows, wounds, kills, shoves, armed });
 fresh!(HarmSearch { need, x, y, since, n, wp });
 fresh!(ExtF { n });
 fresh!(Ext9 { shore, refused, held, run, run_max, back, back_ticks, fetch, fetches, fetched });
@@ -217,6 +223,8 @@ impl Ck for Sim {
         if self.setup.sw.d24 & super::germs::GERMS22 != 0 { self.w.g22.ck(c); }
         // `wood3`'s added state, only for a mode that uses it.
         if self.setup.bridge.wood3 { self.xwd3.ck(c); for v in self.folk.iter_mut() { v.ext17.ck(c); } }
+        // (WO23: contests, only with `aggr`.)
+        if self.setup.uses_aggr() { self.xa.ck(c); self.w.x_aggr.ck(c); for v in self.folk.iter_mut() { v.ext_aggr.ck(c); } }
     }
     fn blank() -> Option<Self> { None }
 }

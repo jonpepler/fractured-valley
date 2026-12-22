@@ -12,11 +12,14 @@
 //! - `sim`: building a world and its people, stepping both, measures, the state hash.
 //! - `save`, `harness`: checkpoints of a stand-in run, resumed exactly (damaged files refused),
 //!   and `long_run --world wild`.
+//! - `conflict`: WO23's contests between people (`aggr`): what starts one, its rounds, and what
+//!   minds learn from them.
 //! - `walks`: distance walked per person-day and walks to water (a measure held by the run).
 //!
 //! Nothing here is used by any earlier stage; every earlier pin is untouched.
 
 pub mod bridge;
+pub mod conflict;
 pub mod feed;
 pub mod forage;
 pub mod germs;

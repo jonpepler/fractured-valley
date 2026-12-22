@@ -361,7 +361,11 @@ pub struct BridgeCfg { pub sched: Sched, pub chores: bool,
     /// dedicated wood run only while the stack it last saw is low (under `HEARTH_GOAL`, as
     /// before) and nobody else has brought wood today, as far as it saw: the stack seen higher
     /// than when it last saw it, by more than it fed itself (`MentalExt17`).
-    pub wood3: bool }
+    pub wood3: bool,
+    /// WO23 (`aggr` 1, `aggrnull` 2, `aggrnorm0` 3; `wild::conflict`): contests between people,
+    /// from what minds want, weighed by the contest core (`crate::conflict`), learnt from as fear,
+    /// grudges, confidence and norms. 0 off.
+    pub aggr: u8 }
 /// `huntcap`: an idle hunter's walk out to a herd ground and home again is at most this long (felt
 /// seconds: 3 hours, about 11–13 km).
 pub const HUNT_ROUND_S: i64 = 3 * 3600;
@@ -842,7 +846,9 @@ pub struct Villager { pub p: Person, pub scene: Scene, pub mental: Mental,
     /// `walks::Walks`): `PM_STARTS` searches begun, `PM_SEARCH` thinks given a search walk,
     /// `PM_HELD` of them (`harm3`) in place of an act `harm2` would have let stand (a moving walk,
     /// a practice's act), `PM_ATE` thinks a held search let a drink or meal in reach go first.
-    pub pm: [u32; 4] }
+    pub pm: [u32; 4],
+    /// WO23's added state (`aggr`: `wild::conflict::MentalExtAggr`).
+    pub ext_aggr: super::conflict::MentalExtAggr }
 /// `Villager::pm`'s counts.
 pub const PM_STARTS: usize = 0;
 pub const PM_SEARCH: usize = 1;
@@ -1323,6 +1329,8 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
     if cfg.made1 { note_made(v, f); }
     if cfg.refused || cfg.onway { note_refused(v, f, cfg); }
     if cfg.floor3 { note_floor(v, f); }
+    // (WO23, `aggr`: a blow felt and whom it is blamed on; fights seen.)
+    if cfg.aggr != 0 { let hunger = needs(v)[1]; super::conflict::sense(v, f, cfg.aggr, hunger); }
     // (`forage1`: what this feed tells the forage layer.)
     if cfg.forage1 { super::forage::sense(v, f, social); }
     // (The follow-ups to 22.11: what this feed tells `wild::teach`.)
@@ -1358,6 +1366,8 @@ pub fn step_with(v: &mut Villager, f: &Feed, cfg: &BridgeCfg, social: &[u8]) -> 
             if cfg.fast2 { let l = fast2_links(&v.p); v.p.m.fade_links(&l); }
             // (Note 18: belief-fast3's night.)
             if cfg.fast3 { fast3_night(v); }
+            // (WO23, `aggr`: the norms fade with disuse, as seeded beliefs do.)
+            if cfg.aggr != 0 { let l = super::conflict::norm_links(v); v.p.m.fade_links(&l); }
             SENSED_LIGHT.with(|c| c.set(None));
             v.mental.stats.nights += 1;
         }
@@ -1613,6 +1623,8 @@ fn translate(v: &mut Villager, d: pw::Deed, f: &Feed, cfg: &BridgeCfg, floor: Op
     // (`harm2`: so, by the body, whether or not the mind knows a way.)
     let walk_spared = (matches!(act, Act::WalkTo(_)) && !(cfg.night2 && m.clock >= m.dark_since + NIGHT_WALK_MAX)) || ((harm || raw) && matches!(act, Act::Walk { .. } | Act::WalkTo(_)));
     if !cfg.no_night && m.dark_since > 0 && m.clock >= m.dark_since + NIGHT_AFTER && !walk_spared && !matches!(act, Act::Flee { .. } | Act::Eat(_) | Act::Drink(_) | Act::Strike(_)) { act = Act::Sleep; }
+    // (WO23, `aggr`: the last word: a contest under way, or one a want starts.)
+    let (act, say) = if cfg.aggr != 0 { let hunger = needs(v)[1]; let seed = v.p.m.who as u64; super::conflict::act(v, f, cfg.aggr, act, say, hunger, seed) } else { (act, say) };
     Do { act, say }
 }
 
@@ -2511,6 +2523,7 @@ impl Villager {
         self.ext15.hash(&mut h);
         self.ext16.hash(&mut h);
         self.ext17.hash(&mut h);
+        self.ext_aggr.hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
 }
