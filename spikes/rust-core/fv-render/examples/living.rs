@@ -7,8 +7,10 @@
 //! Options (all optional):
 //!   --scene S         walkers (people, deer, crows; default) or wildlife
 //!                     (roe, hares, foxes and great tits, with their shapes
-//!                     and markings, every way they move or rest)
-//!   --sky day|night   afternoon sun or a clear moonless night (default day)
+//!                     and markings, every way they move or rest) or pond
+//!                     (trout, a deer, a person and a gull swimming)
+//!   --sky day|night|moon  afternoon sun, a clear moonless night, or a clear
+//!                     night under a full moon (default day)
 //!   --ticks N         ticks to simulate and draw (50 ms each), default 240
 //!   --scale N         screen pixels per sprite pixel for the video, default 3
 //!   --fps N           video frame rate, default 20
@@ -16,6 +18,7 @@
 //!   --focus X,Y,Z     the close-ups' centre cell, default 30,34,8
 //!   --close-scale N   the close-ups' scale, default 4
 //!   --strip           also save the first 24 close-up frames (for checking a gait)
+//!   --strip-at N      the same, 24 frames from tick N
 //!   --bench           instead: time frames with 0, 10 and 100 figures
 //!   --out DIR         output directory
 //! Writes DIR/living_<scene>-<sky>.mp4, DIR/living_<scene>-<sky>-tNNNN.png
@@ -50,6 +53,9 @@ fn world() -> fv_core::world::World {
     let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
     let wood = Cell::solid_of(WOOD, 1000, 120, t, &subs);
     for y in 0..N { for x in 0..N { for z in 0..4 { w.set(x, y, z, soil) } w.set(x, y, 4, grass) } }
+    // A trodden patch of bare earth in the middle, where feet show.
+    let air = Cell::air(t, &subs);
+    for y in 30..46 { for x in 20..40 { if (x as i32 - 30).pow(2) * 16 / 25 + (y as i32 - 38).pow(2) < 64 { w.set(x, y, 4, air) } } }
     // A low dry-stone wall (30 cm) a person walks behind, and a post.
     for x in 10..46 { for y in 24..26 { for z in 4..7 { w.set(x, y, z, stone) } } }
     for x in 44..46 { for y in 26..34 { for z in 4..7 { w.set(x, y, z, stone) } } }
@@ -58,20 +64,102 @@ fn world() -> fv_core::world::World {
     w
 }
 
-/// Walk from `from` toward `to` starting at `t0`, then stand facing on.
+/// The pond scene's ground: soil to z 12 (grass on top), the pond's
+/// surface half a cell below the brim.
+const BANK: usize = 12;
+const SURFACE: f32 = 11.5;
+
+/// A field with a pond up to 1 m deep in the middle, as in the pond
+/// example (a bowl of soil, open water most of the way up).
+fn pond_world() -> fv_core::world::World {
+    let t = fv_core::units::celsius(15);
+    let mut w = fv_core::world::World::new(N, N, NZ, 7, t);
+    let subs = w.subs.clone();
+    let soil = Cell::solid_of(SOIL, 1000, 300, t, &subs);
+    let grass = Cell::solid_of(GRASS, 1000, 400, t, &subs);
+    let (rx, ry, deep) = (20.0f32, 14.0f32, 10.0f32);
+    for y in 0..N { for x in 0..N {
+        let r2 = ((x as f32 + 0.5 - 32.0) / rx).powi(2) + ((y as f32 + 0.5 - 32.0) / ry).powi(2);
+        let depth = if r2 < 1.0 { (deep * (1.0 - r2)).round() as usize } else { 0 };
+        let top = BANK - depth;
+        for z in 0..top { w.set(x, y, z, soil) }
+        if depth == 0 { w.set(x, y, BANK, grass); continue }
+        for z in top..BANK { w.set(x, y, z, Cell::puddle_um(if z + 1 == BANK { 50_000 } else { 100_000 }, t, &subs)) }
+    }}
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    w
+}
+
+/// Swimmers in and on the pond: trout below the surface and one just under
+/// it, a deer and a person swimming, a gull riding the water.
+fn pond(t: f32) -> Vec<Figure> {
+    let at = |z: f32| move |_: f32, _: f32| z;
+    let (surface, below, near) = (at(SURFACE), at(SURFACE - 2.5), at(SURFACE - 0.6));
+    let mut v = Vec::new();
+    for (id, c, r, z) in [(1u64, [26.0, 30.0], 5.0, &below as standin::Ground), (2, [38.0, 34.0], 4.0, &below), (3, [32.0, 26.0], 6.0, &near)] {
+        let ring = standin::circle(c, r, id as f32, id % 2 == 0);
+        v.push(standin::along_on(id, Plan::Fish, &ring, t, 3.0, Hint::Swim, Shape::default(), standin::TROUT, z));
+    }
+    let ring = standin::circle([32.0, 32.0], 12.0, 0.0, false);
+    let mut deer = standin::along_on(4, Plan::Quadruped, &ring, t, 15.0, Hint::Swim, standin::DEER_SHAPE, DEER, &surface);
+    deer.marks = standin::DEER_MARKS.to_vec();
+    v.push(deer);
+    v.push(standin::moving_on(5, Plan::Biped, [42.0, 28.0, SURFACE], 2.4, t, 17.0, Hint::Swim, dress(0xe8b896, 0x3f5f8a, 0x3a2618), &surface));
+    let ring = standin::circle([24.0, 36.0], 3.0, 0.0, true);
+    v.push(standin::along_on(6, Plan::Bird, &ring, t, 4.5, Hint::Swim, Shape::default(), standin::GULL, &surface));
+    // One on the bank for comparison: a deer standing at the water's edge.
+    v.push(standin::quadruped(7, [8.0, 40.0, BANK as f32], 0.3, t, Hint::Graze, DEER));
+    v
+}
+
+/// Walk from `from` toward `to` starting at `t0`, then stand facing on,
+/// easing between standing and walking at each end.
 fn walk_then_stand(id: u64, from: [f32; 2], to: [f32; 2], t0: f32, t: f32, c: Colours) -> Figure {
     let d = [to[0] - from[0], to[1] - from[1]];
     let heading = d[1].atan2(d[0]);
     let length = (d[0] * d[0] + d[1] * d[1]).sqrt();
     let (speed, _) = standin::gait(Plan::Biped, 17.0, Hint::Walk);
-    let walking = (t - t0).clamp(0.0, length / speed);
+    let arrive = t0 + length / speed;
     let start = [from[0], from[1], GROUND];
-    if t >= t0 && walking < length / speed {
-        standin::walker(id, start, heading, walking, c)
+    let end = [to[0], to[1], GROUND];
+    if t < t0 {
+        standin::stand(id, start, heading, t, c)
+    } else if t < arrive {
+        let walking = standin::walker(id, start, heading, t - t0, c);
+        standin::changing(&standin::stand(id, start, heading, t, c), &walking, t - t0)
     } else {
-        let at = if t < t0 { start } else { [to[0], to[1], GROUND] };
-        standin::stand(id, at, heading, t, c)
+        // Still in step for a moment as it stops: the walk carried on from
+        // where it ends.
+        let (u, v) = (d[0] / length, d[1] / length);
+        let back = speed * (t - t0);
+        let walking = standin::walker(id, [to[0] - u * back, to[1] - v * back, GROUND], heading, t - t0, c);
+        standin::changing(&walking, &standin::stand(id, end, heading, t, c), t - arrive)
     }
+}
+
+/// A person along `path` in legs of (what they do, seconds): walking,
+/// running or standing, each at its gait's speed, easing from one to the
+/// next; after the last leg they stand where it ended.
+fn legs_along(id: u64, path: standin::Path, legs: &[(Hint, f32)], t: f32, c: Colours) -> Figure {
+    let flat = |_: f32, _: f32| GROUND;
+    let speed = |h: Hint| standin::gait(Plan::Biped, 17.0, h).0;
+    // The body doing `h` with `d` cells travelled at time `t`.
+    let posed = |h: Hint, d: f32| {
+        let shift = d - speed(h) * t;
+        standin::along_on(id, Plan::Biped, &|s: f32| path(s + shift), t, 17.0, h, Shape::default(), c, &flat)
+    };
+    let (mut d, mut t0, mut prev) = (0.0, 0.0, None);
+    for &(h, dur) in legs.iter().chain([(Hint::Stand, f32::INFINITY)].iter()) {
+        if t < t0 + dur {
+            let here = d + speed(h) * (t - t0);
+            let now = posed(h, here);
+            return match prev { Some(p) => standin::changing(&posed(p, here), &now, t - t0), None => now };
+        }
+        d += speed(h) * dur;
+        t0 += dur;
+        prev = Some(h);
+    }
+    unreachable!()
 }
 
 /// A person's colours: skin, clothes, hair (sRGB); dark shoes.
@@ -87,14 +175,22 @@ fn cast(t: f32) -> Vec<Figure> {
         // Two walk across the field, one behind the wall.
         walk_then_stand(1, [6.0, 44.0], [58.0, 40.0], 0.3, t, dress(0xe8b896, 0x3f5f8a, 0x3a2618)),
         walk_then_stand(2, [40.0, 62.0], [36.0, 30.0], 1.0, t, dress(0x8a583a, 0x9a342c, 0x1e1612)),
-        walk_then_stand(3, [4.0, 18.0], [56.0, 20.0], 0.0, t, dress(0xd9a076, 0xc8b88e, 0xc09858)),
+        // One follows a long curve below the wall: walks, breaks into a run,
+        // walks again and stops.
+        legs_along(3, &standin::circle([32.0, 70.0], 54.0, -PI / 2.0 - 0.47, false), &[(Hint::Stand, 0.4), (Hint::Walk, 1.6), (Hint::Run, 0.4), (Hint::Walk, 0.4)], t, dress(0xd9a076, 0xc8b88e, 0xc09858)),
         // One sits by the post, one stands and looks about.
-        standin::moving_on(4, Plan::Biped, [22.0, 52.0, GROUND], -PI / 4.0, t, 17.0, Hint::Rest, dress(0xb07852, 0x56783c, 0x1e1612), &flat),
+        standin::moving_on(4, Plan::Biped, [22.0, 52.0, GROUND], 0.75 * PI, t, 17.0, Hint::Rest, dress(0xb07852, 0x56783c, 0x1e1612), &flat),
         standin::stand(5, [28.0, 36.0, GROUND], 0.3, t, dress(0xf1c29b, 0x6a5480, 0x9a948e)),
-        // A deer walks, another grazes, a third trots past.
-        standin::quadruped(6, [2.0, 8.0, GROUND], 0.15, t, Hint::Walk, DEER),
-        standin::quadruped(7, [50.0, 54.0, GROUND], 2.6, t, Hint::Graze, DEER),
-        standin::quadruped(8, [-12.0, 60.0, GROUND], 0.0, t % 4.0, Hint::Run, DEER),
+        // A deer walks in a ring, another grazes, a third trots past.
+        {
+            // This one walks round and round, clockwise.
+            let round = standin::circle([40.0, 50.0], 13.0, PI, true);
+            let mut f = standin::along_on(6, Plan::Quadruped, &round, t, 15.0, Hint::Walk, standin::DEER_SHAPE, DEER, &flat);
+            f.marks = standin::DEER_MARKS.to_vec();
+            f
+        },
+        standin::quadruped(7, [60.0, 58.0, GROUND], 2.6, t, Hint::Graze, DEER),
+        standin::quadruped(8, [-12.0, 6.0, GROUND], 0.0, t % 4.0, Hint::Run, DEER),
         // One lies in the grass, one stands alert, one bounds away.
         standin::quadruped(12, [54.0, 12.0, GROUND], 2.0, t, Hint::Rest, DEER),
         standin::quadruped(13, [58.0, 22.0, GROUND], 2.4, t, Hint::Alert, DEER),
@@ -166,10 +262,10 @@ fn wildlife(t: f32) -> Vec<Figure> {
     v
 }
 
-struct Args { scene: String, sky: String, ticks: u64, scale: u32, fps: u32, stills: u64, bench: bool, out: String, focus: [i32; 3], close_scale: u32, strip: bool }
+struct Args { scene: String, sky: String, ticks: u64, scale: u32, fps: u32, stills: u64, bench: bool, out: String, focus: [i32; 3], close_scale: u32, strip: bool, strip_at: u64 }
 
 fn args() -> Args {
-    let mut a = Args { scene: "walkers".into(), sky: "day".into(), ticks: 240, scale: 3, fps: 20, stills: 6, bench: false, out: "render".into(), focus: [30, 34, 8], close_scale: 4, strip: false };
+    let mut a = Args { scene: "walkers".into(), sky: "day".into(), ticks: 240, scale: 3, fps: 20, stills: 6, bench: false, out: "render".into(), focus: [30, 34, 8], close_scale: 4, strip: false, strip_at: 0 };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < raw.len() {
@@ -185,6 +281,7 @@ fn args() -> Args {
             "--out" => a.out = value.clone(),
             "--bench" => { a.bench = true; i += 1; continue }
             "--strip" => { a.strip = true; i += 1; continue }
+            "--strip-at" => { a.strip = true; a.strip_at = num() }
             "--close-scale" => a.close_scale = num().max(1) as u32,
             "--focus" => { let v: Vec<i32> = value.split(',').map(|x| x.parse().expect("--focus x,y,z")).collect(); a.focus = [v[0], v[1], v[2]] }
             k => panic!("unknown option {k}"),
@@ -196,11 +293,12 @@ fn args() -> Args {
 
 fn main() {
     let a = args();
-    let sky = if a.sky == "night" { Sky::NIGHT } else { Sky::afternoon() };
+    let sky = match a.sky.as_str() { "night" => Sky::NIGHT, "moon" => Sky::moon(), "day" => Sky::afternoon(), s => panic!("--sky is day, night or moon, not {s:?}") };
     std::fs::create_dir_all(&a.out).expect("make output directory");
     if a.bench { return bench(sky) }
     let tag = format!("living_{}-{}", a.scene, a.sky);
-    let cast: fn(f32) -> Vec<Figure> = match a.scene.as_str() { "wildlife" => wildlife, "walkers" => cast, s => panic!("--scene is walkers or wildlife, not {s:?}") };
+    let cast: fn(f32) -> Vec<Figure> = match a.scene.as_str() { "wildlife" => wildlife, "walkers" => cast, "pond" => pond, s => panic!("--scene is walkers, wildlife or pond, not {s:?}") };
+    let world = if a.scene == "pond" { pond_world } else { world };
     let mut sim = Sim::new(world(), sky);
     let mut viewer = Viewer::new();
     viewer.blend = 0.1;
@@ -237,7 +335,7 @@ fn main() {
         frames += 1;
         video.stdin.as_mut().unwrap().write_all(&px).expect("write to ffmpeg");
         let k = tick - WARM;
-        if a.strip && k < 24 {
+        if a.strip && (a.strip_at..a.strip_at + 24).contains(&k) {
             close.set_living(living.clone());
             let cpx = close.render(&view, &close_cam);
             write_png(&format!("{}/{tag}-strip{k:02}.png", a.out), cw, ch, &cpx);
