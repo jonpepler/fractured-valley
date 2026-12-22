@@ -276,3 +276,44 @@ fn a_person_in_the_air_casts_a_shadow_on_the_ground_below() {
     assert!(gaps(&standing) <= 1, "a standing person's shadow is at their feet");
     assert!(gaps(&aloft) >= 8, "a person 80 cm up has their shadow on the ground below, apart (largest gap {} rows)", gaps(&aloft));
 }
+
+/// A hare resting (or frozen in its form) lays its long ears flat along its
+/// back, so they add little to its height; standing, they stand up. A
+/// deer's shorter ears stay up when it rests.
+#[test]
+fn a_resting_hare_lays_its_ears_flat() {
+    let mut sim = Sim::new(field(), Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..3 { sim.step(); viewer.view_sim(&sim); }
+    let view = viewer.view_sim(&sim);
+    let bare = {
+        let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
+        r.exposure.fixed = Some(300.0);
+        r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 })
+    };
+    // The topmost pixel row the animal changes. It faces away from the
+    // camera, so ears laid back point toward it, not up the screen.
+    let top = |hint: Hint, ears: u8| {
+        let mut f = standin::quadruped(1, [10.0, 18.0, 4.0], -2.36, 0.0, hint, DEER);
+        f.shape.ears = ears;
+        f.shape.legs = 60;
+        let mut r = Renderer::new_headless(240, 200).expect("a GPU adapter (try lavapipe, see the file header)");
+        r.exposure.fixed = Some(300.0);
+        r.set_living(Living { figures: vec![f], ..Living::default() });
+        let px = r.render(&view, &Camera { centre: [12, 12, 10], scale: 2 });
+        if let Ok(dir) = std::env::var("FV_TEST_PNG") {
+            let file = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/hare-{hint:?}-{ears}.png")).unwrap());
+            let mut enc = png::Encoder::new(file, 240, 200);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().and_then(|mut w| w.write_image_data(&px)).unwrap();
+        }
+        bare.chunks(4).zip(px.chunks(4)).position(|(a, b)| a != b).map(|i| i / 240).expect("the animal shows")
+    };
+    let standing = top(Hint::Stand, 0) - top(Hint::Stand, 250);
+    let resting = top(Hint::Rest, 0) - top(Hint::Rest, 250);
+    assert!(standing >= 4, "a standing hare's ears stand up ({standing} rows)");
+    assert!(resting * 2 <= standing, "a resting hare's ears lie flat ({resting} rows, standing {standing})");
+    let deer = top(Hint::Rest, 0) - top(Hint::Rest, 110);
+    assert!(deer >= 1, "a resting deer's ears stay up ({deer} rows)");
+}

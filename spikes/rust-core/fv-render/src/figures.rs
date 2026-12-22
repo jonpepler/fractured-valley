@@ -599,14 +599,23 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
             let fur = colour(Part::Fur);
             let ears = f.shape.ears as f32 / 100.0;
             if ears > 0.0 {
-                // Laid back when fleeing or asleep, pricked when alert.
-                let up = match f.hint { Hint::Flee | Hint::Sleep | Hint::Swim => 0.35, Hint::Alert | Hint::Display | Hint::Threat | Hint::Strike => 1.3, _ => 1.0 };
                 // Long ears (a hare's) stand up straighter and closer
                 // together, and are broader to the tip, so they still show
                 // on a body a few pixels long.
                 let long = ((ears - 1.6) / 0.6).clamp(0.0, 1.0);
+                // Laid back when fleeing or asleep, pricked when alert. A
+                // hare resting or frozen in its form lays its long ears flat
+                // along its back; shorter ears (a deer's) stay up at rest.
+                let up = match f.hint {
+                    Hint::Flee | Hint::Sleep | Hint::Swim => 0.35,
+                    Hint::Rest => 1.0 - 1.45 * long,
+                    Hint::Alert | Hint::Display | Hint::Threat | Hint::Strike => 1.3,
+                    _ => 1.0,
+                };
                 let len = 0.07 * size * ears * (1.0 + 0.2 * long);
-                let (back, spread, wide) = (0.6 - 0.35 * long, 0.4 - 0.22 * long, 0.024 + 0.008 * long);
+                // Laid flat, they lie close together along the back.
+                let lay = if f.hint == Hint::Rest { long } else { 0.0 };
+                let (back, spread, wide) = (0.6 - 0.35 * long + 0.5 * lay, (0.4 - 0.22 * long) * (1.0 - 0.75 * lay), 0.024 + 0.008 * long);
                 for side in [1.0f32, -1.0] {
                     let base = at(h, 0.6 * rh, 0.3 * rh, side * 0.55 * rh);
                     let e = dir(up, back, side * spread);
