@@ -957,26 +957,28 @@ fn pinned() {
         assert_eq!(p[96 + k].1, pin, "the search held's {what} pin");
     }
     assert_ne!(p[97].1, p[95].1, "T3-base13 is not T3-base12");
+    // (Found by name: other workers' entries may come before them in the list.)
+    let wf = p.iter().position(|x| x.0.starts_with("stand-in world, the walking fixes")).unwrap();
     // The walking fixes, hashed when on: `forage2` alone does nothing (it reweighs `forage1`'s
     // choice), nor `wood3` without `hearth2`; R12 with each, and the three arms, pinned.
     assert_eq!(run(&format!("{r12}+forage2")), run(&r12), "forage2 without forage1 does nothing");
     assert_ne!(run(&format!("{r12}+forage1+forage2")), run(&format!("{r12}+forage1")), "forage2 is hashed when on");
     assert_ne!(run(&format!("{r12}+wood3")), run(&r12), "wood3 is hashed when on");
     for (k, (pin, what)) in [(PIN_W_FORAGE2, "R12+forage1+forage2"), (PIN_W_WOOD3, "R12+wood3"), (PIN_T3_BASE13N, "T3-base13n"), (PIN_T3_BASE13W, "T3-base13w"), (PIN_T3_BASE13NW, "T3-base13nw")].into_iter().enumerate() {
-        assert_ne!(p[98 + k].1, p[40].1, "{what} is hashed when on");
-        assert_eq!(p[98 + k].1, pin, "the walking fixes' {what} pin");
+        assert_ne!(p[wf + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[wf + k].1, pin, "the walking fixes' {what} pin");
     }
-    for k in 100..103 { assert_ne!(p[k].1, p[97].1, "{} is not T3-base13", p[k].0); }
-    assert_ne!(p[100].1, p[101].1); assert_ne!(p[102].1, p[100].1); assert_ne!(p[102].1, p[101].1);
+    for k in wf + 2..wf + 5 { assert_ne!(p[k].1, p[97].1, "{} is not T3-base13", p[k].0); }
+    assert_ne!(p[wf + 2].1, p[wf + 3].1); assert_ne!(p[wf + 4].1, p[wf + 2].1); assert_ne!(p[wf + 4].1, p[wf + 3].1);
     // `forage3`: as `forage2`, the walk back to where the mind stands; alone it does nothing.
     assert_eq!(run(&format!("{r12}+forage3")), run(&r12), "forage3 without forage1 does nothing");
     assert_ne!(run(&format!("{r12}+forage1+forage3")), run(&format!("{r12}+forage1+forage2")), "forage3 is not forage2");
     for (k, (pin, what)) in [(PIN_W_FORAGE3, "R12+forage1+forage3"), (PIN_T3_BASE13T, "T3-base13t"), (PIN_T3_BASE13TW, "T3-base13tw")].into_iter().enumerate() {
-        assert_ne!(p[103 + k].1, p[40].1, "{what} is hashed when on");
-        assert_eq!(p[103 + k].1, pin, "the walking fixes' {what} pin");
+        assert_ne!(p[wf + 5 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[wf + 5 + k].1, pin, "the walking fixes' {what} pin");
     }
-    for k in [104, 105] { assert_ne!(p[k].1, p[97].1, "{} is not T3-base13", p[k].0); assert_ne!(p[k].1, p[100].1, "{} is not T3-base13n", p[k].0); }
-    assert_ne!(p[105].1, p[104].1, "T3-base13tw is not T3-base13t");
+    for k in [wf + 6, wf + 7] { assert_ne!(p[k].1, p[97].1, "{} is not T3-base13", p[k].0); assert_ne!(p[k].1, p[wf + 2].1, "{} is not T3-base13n", p[k].0); }
+    assert_ne!(p[wf + 7].1, p[wf + 6].1, "T3-base13tw is not T3-base13t");
 }
 const PIN_W_FORAGE3: u64 = 0xc5cc0cba88ec6937;
 const PIN_T3_BASE13T: u64 = 0xed5230b30130ffcf;
