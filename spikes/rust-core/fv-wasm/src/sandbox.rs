@@ -198,6 +198,10 @@ pub struct Sandbox {
     /// Plants (WO25), from the first tree planted or day grown.
     #[cfg(feature = "plants")]
     flora: Option<fv_plants::flora::Flora>,
+    /// The live soil matter last handed to rot (roots, reserves, seeds),
+    /// by cell: rot leaves it alone.
+    #[cfg(all(feature = "plants", feature = "rot"))]
+    live_last: std::collections::BTreeMap<[usize; 3], i64>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -225,7 +229,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None, #[cfg(feature = "plants")] flora: None }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None, #[cfg(feature = "plants")] flora: None, #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
@@ -474,8 +478,11 @@ impl Sandbox {
         #[cfg(feature = "rot")]
         { flora.rot_on = self.rot.is_some(); }
         flora.grow_days(&mut self.sim, days);
+        // Straight after the plants move matter (before rot's next step):
+        // tell rot which soil matter is alive, and hand it the dead wood.
         #[cfg(feature = "rot")]
         if let Some((r, _)) = self.rot.as_mut() {
+            hand_over_live(flora, r, &self.sim, &mut self.live_last);
             for at in flora.dead_wood_cells(&self.sim) { if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); } }
         }
         self.edits += 1;
@@ -530,6 +537,9 @@ impl Sandbox {
         let edits = self.edits;
         let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
         if *seen != edits { adopt_new(r, &self.sim); *seen = edits }
+        // The plants' live soil matter is never rotted.
+        #[cfg(feature = "plants")]
+        if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
         r.advance(&mut self.sim, (seconds * 1000.0) as i64);
         self.edits += 1;
         true
@@ -636,3 +646,14 @@ fn adopt_new(r: &mut fv_rot::Rot, sim: &Sim) {
 /// The sandbox's flora: seeded from the world, starting in spring (day 100).
 #[cfg(feature = "plants")]
 fn new_flora(sim: &Sim) -> fv_plants::flora::Flora { fv_plants::flora::Flora::new(sim, sim.world.seed, 100) }
+
+/// Tells rot the plants' live soil matter (`Rot::set_live`): each live
+/// cell's figure, and 0 for cells live last time and not now (their roots
+/// died and become litter). As fv-rot's own plants test hands it over.
+#[cfg(all(feature = "plants", feature = "rot"))]
+fn hand_over_live(flora: &fv_plants::flora::Flora, rot: &mut fv_rot::Rot, sim: &Sim, last: &mut std::collections::BTreeMap<[usize; 3], i64>) {
+    let now: std::collections::BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
+    for c in last.keys() { if !now.contains_key(c) { rot.set_live(*c, 0, sim) } }
+    for (&c, &m) in &now { rot.set_live(c, m, sim) }
+    *last = now;
+}

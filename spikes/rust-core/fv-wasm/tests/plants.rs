@@ -54,3 +54,30 @@ fn the_same_plantings_give_the_same_world() {
     };
     assert_eq!(run(), run());
 }
+
+/// Rot never takes the plants' live soil matter (roots, reserves, seeds):
+/// after skips of rot and growth, every live soil cell still holds at least
+/// its live figure, and rot labels it live.
+#[cfg(feature = "rot")]
+#[test]
+fn rot_leaves_live_roots_alone() {
+    let mut s = Sandbox::new("ground", 16, 16, 20, 4).unwrap();
+    s.step(2);
+    assert!(s.plant(8, 8, 5, "oak") > 0);
+    for k in 0..3 {
+        assert!(s.advance_rot(60.0 * 86_400.0));
+        assert!(s.grow_days(60));
+        check(&s, "skips");
+        let live = s.flora().unwrap().live_soil_cells(s.sim());
+        assert!(!live.is_empty(), "the grass and the oak have roots");
+        // Rot again, before the plants move anything: nothing live goes.
+        assert!(s.advance_rot(30.0 * 86_400.0));
+        let rot = s.rot().unwrap();
+        for &(at, m) in &live {
+            let held = s.sim().world.get(at[0], at[1], at[2]).solid[fv_core::cell::VOLATILE].0;
+            assert!(held >= m, "skip {k}: cell {at:?} holds {held} µg organic, under its live {m}");
+            assert_eq!(rot.patches.get(&at).map(|p| p.work().pool[fv_rot::LIVE]), Some(m), "skip {k}: {at:?} labelled live");
+        }
+        check(&s, "after rot");
+    }
+}
