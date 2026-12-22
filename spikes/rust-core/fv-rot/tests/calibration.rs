@@ -50,3 +50,14 @@ fn wood_rots_slowly_and_only_when_wet() {
 fn frozen_litter_does_not_rot() {
     assert!(bag(LEAVES, 1500, -10, 1) < 1e-4);
 }
+
+#[test]
+fn live_grass_does_not_rot() {
+    // WO25's rule: live grass holds 1 200 ‰ of its dry mass as water.
+    let live = bag(GRASS, 1_200, 20, 1);
+    eprintln!("live grass at 20 °C: k {live:.4}/yr");
+    assert!(live < 0.01, "live grass stays");
+    // Known gap (raised with WO25): dead grass read from water alone is
+    // either air-dry (too dry to rot) or wet (and then reads as live), so
+    // standing dead grass never rots until dead mass is held explicitly.
+}

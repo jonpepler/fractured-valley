@@ -207,6 +207,17 @@ pub fn quality(substance: u8) -> (i64, i64) {
 /// N in `dry` µg of organic matter of C:N `cn` (by mass).
 pub fn n_of_dry(dry: i64, cn: i64) -> i64 { (dry as i128 * C_PERMILLE as i128 / (1_000 * cn.max(1) as i128)) as i64 }
 
+/// The dead share of a GRASS cell, Q16, from its water (WO25's rule,
+/// `fv_plants::grass::live_mass`, copied to avoid a dependency): live
+/// tissue holds 1 200 ‰ of its dry mass as water, dead air-dry 150 ‰, so
+/// live = (water − dry·150‰)·1000/(1200 − 150), clamped to [0, dry].
+pub fn dead_share(c: &Cell) -> i64 {
+    let dry = c.solid_mass().0;
+    if dry <= 0 { return 0 }
+    let live = ((c.water.0 as i128 - dry as i128 * 150 / 1_000) * 1_000 / (1_200 - 150)).clamp(0, dry as i128) as i64;
+    ((dry - live) as i128 * kin::ONE as i128 / dry as i128) as i64
+}
+
 /// CENTURY's metabolic share of fresh litter, Fm = 0.85 − 0.018·(L/N) with
 /// L and N in % of dry mass, per mille, at least 0 (Parton et al. 1987).
 pub fn metabolic_share(lignin_pm: i64, cn: i64) -> i64 {
@@ -445,6 +456,8 @@ fn step_patch(prm: &Params, tally: &mut Tally, w: &mut World, books: &mut Books,
         let f_lit = match p.kind {
             Kind::Soil => env,
             Kind::Flesh | Kind::Food => mul(env, gate),
+            // Grass stands live and dead in one cell: only the dead part rots.
+            Kind::Litter if c.substance == GRASS => mul(mul(env, sat), dead_share(&c)),
             _ => mul(env, sat),
         };
 
