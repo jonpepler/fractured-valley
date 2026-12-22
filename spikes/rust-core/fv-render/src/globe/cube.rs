@@ -4,11 +4,13 @@
 //! Orientation (R10 §2.1): the poles sit at two face centres, so the 8 cube
 //! corners lie at latitude ±35.26°, longitudes 45° + 90°·k.
 //! - Faces 0–3 are the equatorial faces centred on longitudes 0°, 90°, 180°
-//!   and 270° (+x, +y, −x, −y). Their i runs east and j runs north.
+//!   and 270° (+x, +y, −x, −y). Their j runs north; i runs east on 0 and
+//!   3, west on 1 and 2 (the planet spike's axes, see `FRAMES`).
 //! - Face 4 is the north polar face (+z), face 5 the south (−z).
 //!
-//! Each face has a right-handed frame (normal n, axis u along i, axis v along
-//! j, with u × v = n). A cell (f, i, j) covers the angles
+//! Each face has a frame (normal n, axis u along i, axis v along j), u and v
+//! each along a +axis as in the planet spike; not all are right-handed,
+//! which the equiangular map doesn't mind. A cell (f, i, j) covers the angles
 //! α ∈ [−π/4 + i·δ, −π/4 + (i+1)·δ) and β likewise for j, δ = (π/2)/N; its
 //! point on the face plane is n + tan α·u + tan β·v.
 //!
@@ -21,14 +23,18 @@ pub type V3 = [f64; 3];
 
 pub const FACES: usize = 6;
 
-/// Each face's (normal, u, v).
+/// Each face's (normal, u, v): the planet spike's convention (spikes/planet
+/// src/cube.rs), so its files need no flipping. Cell (i, j) has i along u and
+/// j along v, both toward +axis: x faces i +y, j +z; y faces i +x, j +z; z
+/// faces i +x, j +y. On faces 0 and 3 that's i east, j north; on 1 and 2 i
+/// runs west.
 pub const FRAMES: [(V3, V3, V3); FACES] = [
     ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
-    ([0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
-    ([-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+    ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+    ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
     ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
-    ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]),
-    ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+    ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
 ];
 
 pub fn dot(a: V3, b: V3) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }

@@ -37,15 +37,25 @@ fn lat_lon_and_corners() {
         assert!((la.to_degrees().abs() - 35.264).abs() < 0.01);
         assert!(((lo.to_degrees() - 45.0).rem_euclid(90.0)).abs() < 1e-9);
     }
-    // On the equatorial faces j runs north and i runs east.
+    // On the equatorial faces j runs north; i runs east on faces 0 and 3 and
+    // west on 1 and 2 (the planet spike's axes: i along +x or +y).
     let g = Grid::new(32);
     for f in 0..4u8 {
+        let east_sign = if f == 1 || f == 2 { -1.0 } else { 1.0 };
         let a = g.centre(Cell { face: f, i: 10, j: 10 });
         let north = g.centre(Cell { face: f, i: 10, j: 11 });
         let east = g.centre(Cell { face: f, i: 11, j: 10 });
         assert!(lat_lon(north).0 > lat_lon(a).0);
-        let d = (lat_lon(east).1 - lat_lon(a).1).rem_euclid(std::f64::consts::TAU);
-        assert!(d > 0.0 && d < 0.5);
+        let d = ((lat_lon(east).1 - lat_lon(a).1) * east_sign).rem_euclid(std::f64::consts::TAU);
+        assert!(d > 0.0 && d < 0.5, "face {f}");
+    }
+    // Every face's i and j point along +axes, as the planet spike's do.
+    for f in 0..6u8 {
+        let a = g.centre(Cell { face: f, i: 10, j: 10 });
+        let di = g.centre(Cell { face: f, i: 11, j: 10 });
+        let dj = g.centre(Cell { face: f, i: 10, j: 11 });
+        let (u, v) = match f { 0 | 2 => (1, 2), 1 | 3 => (0, 2), _ => (0, 1) };
+        assert!(di[u] > a[u] && dj[v] > a[v], "face {f}");
     }
 }
 

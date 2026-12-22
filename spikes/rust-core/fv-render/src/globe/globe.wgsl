@@ -49,17 +49,13 @@ fn face_n(f: i32) -> vec3<f32> {
 }
 fn face_u(f: i32) -> vec3<f32> {
     switch f {
-        case 0: { return vec3(0., 1., 0.); }
-        case 1: { return vec3(-1., 0., 0.); }
-        case 2: { return vec3(0., -1., 0.); }
-        case 3: { return vec3(1., 0., 0.); }
-        default: { return vec3(0., 1., 0.); }
+        case 0, 2: { return vec3(0., 1., 0.); }
+        default: { return vec3(1., 0., 0.); }
     }
 }
 fn face_v(f: i32) -> vec3<f32> {
     switch f {
-        case 4: { return vec3(-1., 0., 0.); }
-        case 5: { return vec3(1., 0., 0.); }
+        case 4, 5: { return vec3(0., 1., 0.); }
         default: { return vec3(0., 0., 1.); }
     }
 }
