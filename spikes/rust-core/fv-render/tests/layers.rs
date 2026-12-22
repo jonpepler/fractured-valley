@@ -26,6 +26,7 @@ fn lit_campfire(radiation: Radiation) -> Sim {
 fn recording_every_layer_does_not_change_the_hash() {
     let (w, h) = (240, 180);
     let mut r = Renderer::new_headless(w, h).expect("a GPU adapter (try lavapipe, see render.rs)");
+    r.set_sky(&Sky::NIGHT);
     for radiation in [Radiation::Packets, Radiation::Field] {
         let (mut plain, mut recorded) = (lit_campfire(radiation), lit_campfire(radiation));
         recorded.light.record_bands = true;

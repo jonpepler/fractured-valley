@@ -12,26 +12,9 @@
 // x + y + z of the hit point: the same key as the cells' depth, continuous
 // across the body, so cells and bodies hide each other.
 
-// Keep in step with shader.wgsl's Globals.
-struct Globals {
-    origin: vec2<i32>,
-    native_size: vec2<u32>,
-    out_size: vec2<u32>,
-    scale: u32,
-    tick: u32,
-    inv_exposure: f32,
-    day: f32,
-    depth_div: f32,
-    encode_srgb: u32,
-    outline: vec4<f32>,
-    light_curve: f32,
-    depth_off: f32,
-    _pad1: f32,
-    _pad2: f32,
-    wind: vec4<f32>,
-};
+// The globals (struct Globals, binding 0) and `shown`, shared with
+// shader.wgsl, are in light.wgsl, which lib.rs puts in front of this file.
 
-@group(0) @binding(0) var<uniform> g: Globals;
 // The depth of the block or tuft surface each native pixel shows
 // (shader.wgsl `fs_block`), 0 where none. The depth buffer holds one key
 // per sprite, up to 2 cells behind the face a pixel shows (3s for a
@@ -46,19 +29,6 @@ fn behind_surface(p: vec4<f32>, d: f32) -> bool {
     let b = vec3<u32>(round(textureLoad(surface, vec2<i32>(floor(p.xy)), 0).rgb * 255.0));
     let s = f32(b.x | (b.y << 8u) | (b.z << 16u)) / 16777215.0;
     return s > d + 0.001 / g.depth_div;
-}
-
-// Brightness steps per stop of light (as shader.wgsl's).
-const LIGHT_STEPS: f32 = 3.0;
-
-// Light as it shows (as shader.wgsl's `shown`): divided by the exposure,
-// through the tone curve, snapped to steps of 1/LIGHT_STEPS of a stop.
-fn shown(light: vec3<f32>) -> vec3<f32> {
-    let s = pow(max(light * g.inv_exposure, vec3<f32>(0.0)), vec3<f32>(g.light_curve));
-    let l = dot(s, vec3<f32>(0.2126, 0.7152, 0.0722));
-    if l <= 0.0 { return s; }
-    let snapped = exp2(round(log2(l) * LIGHT_STEPS) / LIGHT_STEPS);
-    return s * (snapped / l);
 }
 
 // One bone. `a`, `b`: its ends (world cells) and radii (w).
@@ -229,6 +199,8 @@ fn fs_bone(v: VOut) -> FOut {
     var shade = 0.55 + 0.536 * dot(n, KEY);
     // Pixel art: shade in a few flat steps.
     shade = max(0.45, round(shade * 4.0) / 4.0);
+    // Lit as a cell's face turned the same way is (top 1, sides about half).
+    sky_seen = 0.5 + 0.5 * max(n.z, 0.0);
     var col = albedo * shown(v.light.rgb) * shade;
     if (flags & EYES) != 0u {
         let toward = dot(n, f3);
@@ -241,7 +213,7 @@ fn fs_bone(v: VOut) -> FOut {
         if along < 0.3 && abs(dot(n, left)) > 0.7 && n.z > 0.0 { col = col * 0.25; }
     }
     var out: FOut;
-    out.colour = vec4<f32>(col, 1.0);
+    out.colour = vec4<f32>(hazed(col, key, p.z), 1.0);
     out.mask = vec4<f32>(v.alt.w, depth, 0.0, 1.0);
     out.depth = depth;
     return out;

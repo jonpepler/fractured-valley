@@ -21,36 +21,8 @@
 // Flames are added up linearly in their own image and the last pass puts
 // the sum through the curve.
 
-struct Globals {
-    // Camera offset added to every sprite anchor, in native pixels.
-    origin: vec2<i32>,
-    // Size of the native image.
-    native_size: vec2<u32>,
-    // Size of the output image and the pixel scale between the two.
-    out_size: vec2<u32>,
-    scale: u32,
-    tick: u32,
-    // 1 / exposure (W/m² that shows as "full brightness").
-    inv_exposure: f32,
-    // 0 at night … 1 in daylight: how bright the backdrop is.
-    day: f32,
-    // Divides the depth key into 0..1.
-    depth_div: f32,
-    // 1 = the output is a plain unorm texture, so encode sRGB here.
-    encode_srgb: u32,
-    outline: vec4<f32>,
-    // Tone curve on light: shows (light / exposure) ^ curve. Below 1 it lifts
-    // shadows and tames highlights, like a photographer's grade.
-    light_curve: f32,
-    // Subtracted from the depth key first (a view whose blocks reach
-    // below the dense cells' corner).
-    depth_off: f32,
-    _pad1: f32,
-    _pad2: f32,
-    // Wind for swaying foliage (WO28): x, y in m/s, gust 0..1, and the time
-    // in seconds its waves run on. All 0: nothing sways.
-    wind: vec4<f32>,
-};
+// The globals (struct Globals, binding 0) and `shown` are in light.wgsl,
+// which lib.rs puts in front of this file.
 
 // A sprite's size in cells (bits 16–23 of `cell.w`): 1 for a cell, more
 // for a block drawn as one (a coarse part of the world).
@@ -62,7 +34,6 @@ fn sprite_px(a: vec2<i32>, s: i32) -> vec2<i32> {
     return vec2<i32>(select(a.x / s, (a.x - s + 1) / s, a.x < 0), select(a.y / s, (a.y - s + 1) / s, a.y < 0));
 }
 
-@group(0) @binding(0) var<uniform> g: Globals;
 
 // One sprite. `cell.w` holds packed flags (see lib.rs, `flags`).
 struct Inst {
@@ -416,27 +387,11 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     return out;
 }
 
-// Brightness steps per stop (doubling) of light.
-const LIGHT_STEPS: f32 = 3.0;
 
 // Light given off as it shows: divided by the exposure, through the same
 // curve as reflected light (no pixel-art steps: its flicker is the sim's).
 fn shown_glow(glow: vec3<f32>) -> vec3<f32> {
     return pow(max(glow * g.inv_exposure, vec3<f32>(0.0)), vec3<f32>(g.light_curve));
-}
-
-// Light as it shows: divided by the exposure, through the tone curve.
-fn shown(light: vec3<f32>) -> vec3<f32> {
-    // Day and night alike: an eye adapted to firelight still sees the dim
-    // ground a few metres off, compressed the way vision compresses
-    // brightness (a power law, Stevens), not black.
-    let s = pow(max(light * g.inv_exposure, vec3<f32>(0.0)), vec3<f32>(g.light_curve));
-    // Pixel art shades in steps, not smooth ramps: snap the brightness to
-    // steps of 1/LIGHT_STEPS of a stop (colour kept).
-    let l = dot(s, vec3<f32>(0.2126, 0.7152, 0.0722));
-    if l <= 0.0 { return s; }
-    let snapped = exp2(round(log2(l) * LIGHT_STEPS) / LIGHT_STEPS);
-    return s * (snapped / l);
 }
 
 fn flag(v: VOut, bit: i32) -> bool { return (v.cell.w & bit) != 0; }
@@ -556,6 +511,7 @@ fn block_colour(v: VOut) -> vec4<f32> {
         if face > 0 { p = px; }
     }
     if face < 0 { discard; }
+    sky_seen = select(0.5, 1.0, face == 0);
     let h = hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, 11);
     // Almost burnt away: only a few grey flecks of ash remain.
     let left = v.albedo.w;
@@ -814,7 +770,9 @@ fn surface_key(v: VOut) -> f32 {
 fn fs_block(v: VOut) -> SpriteOut {
     var out: SpriteOut;
     out.colour = block_colour(v);
-    out.surface = pack_depth((surface_key(v) - g.depth_off) / g.depth_div);
+    let key = surface_key(v);
+    out.colour = vec4<f32>(hazed(out.colour.rgb, key, f32(v.cell.z + size_of(v.cell.w))), out.colour.a);
+    out.surface = pack_depth((key - g.depth_off) / g.depth_div);
     return out;
 }
 
@@ -823,6 +781,8 @@ fn fs_block(v: VOut) -> SpriteOut {
 fn fs_tuft(v: VOut) -> SpriteOut {
     var out: SpriteOut;
     out.colour = tuft_colour(v);
+    let c = vec3<f32>(v.cell.xyz) + vec3<f32>(0.5 * f32(size_of(v.cell.w)));
+    out.colour = vec4<f32>(hazed(out.colour.rgb, c.x + c.y + c.z, c.z), out.colour.a);
     out.surface = pack_depth(v.pos.z);
     return out;
 }
@@ -866,6 +826,35 @@ fn fs_flame(v: VOut) -> @location(0) vec4<f32> {
     if f < 0.05 { discard; }
     let w = clamp(f * 2.2, 0.0, 1.6);
     return vec4<f32>(v.glow.rgb * g.inv_exposure * w, 0.0);
+}
+
+// The sky behind the world, drawn first into the native image (alpha 0:
+// nothing of the world here): zenith to horizon down the screen in a few
+// dithered bands, the sun's glow low on its side, and below the horizon
+// the haze. Screen space, from the sun's height (lib.rs `Look`).
+@fragment
+fn fs_sky(@builtin(position) pos: vec4<f32>) -> SpriteOut {
+    let p = vec2<i32>(floor(pos.xy));
+    let lk = g.look;
+    let n = vec2<f32>(g.native_size);
+    let v = clamp((f32(p.y) + 0.5) / n.y, 0.0, 1.0);
+    let u = (f32(p.x) + 0.5) / n.x * 2.0 - 1.0;
+    let b = bayer(p);
+    // The horizon sits 60 % of the way down.
+    let h = clamp(v / 0.6, 0.0, 1.0);
+    let hq = clamp(floor(h * 7.0 + 0.5 + (b - 0.5) * 0.5) / 7.0, 0.0, 1.0);
+    var col = mix(lk.sky_top.rgb, lk.sky_low.rgb, pow(hq, 1.3));
+    if v > 0.6 {
+        col = mix(lk.sky_low.rgb, lk.haze.rgb, clamp(floor((v - 0.6) * 12.0 + b) / 4.0, 0.0, 1.0));
+    } else {
+        let d = u - lk.sky_top.w;
+        let gl = lk.sky_low.w * exp(-d * d * 2.5) * hq * hq;
+        col += lk.glow.rgb * (floor(gl * 4.0 + 0.5 + (b - 0.5) * 0.5) / 4.0);
+    }
+    var out: SpriteOut;
+    out.colour = vec4<f32>(col, 0.0);
+    out.surface = vec4<f32>(0.0);
+    return out;
 }
 
 // ---------------------------------------------------------------------------

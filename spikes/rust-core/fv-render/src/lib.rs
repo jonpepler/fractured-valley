@@ -29,14 +29,28 @@
 //! Light is physical: a surface shows as its colour × the light the simulation
 //! says reached it, plus any light it gives off, divided by the exposure.
 //! Everything here is view only; nothing flows back into the simulation.
+//!
+//! The light pass (WO28, [`Renderer::set_sky`], light.wgsl, `look.rs`): the
+//! sim's sky, read each frame, sets the picture's colour by the sun's
+//! height, never its brightness. The sun's share of a face's light takes a
+//! warm colour when the sun is low, the shade a cool one; firelight keeps
+//! its warmth; the noisy green–magenta tint of the sim's light is dropped
+//! (it was the purple-green mottling on shaded stone). By night dim light
+//! turns to the dark-adapted eye's blue and is lifted, while the firelit
+//! middle keeps its exposure. Behind the world a sky is drawn (zenith to
+//! horizon, the sun's glow on its side); haze thickens with distance in
+//! metres and a thin mist lies on low ground about sunrise and sunset.
+//! Without a sky set, a clear afternoon's is used.
 
 pub mod globe;
 mod figures;
 pub mod layers;
 pub mod overlay;
 pub mod weather;
+mod look;
 
 use bytemuck::{Pod, Zeroable};
+use fv_core::rad::Sky;
 use fv_core::view::{Block, View, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
 
 /// What the camera looks at: the cell at the centre of the image, and how
@@ -106,9 +120,6 @@ impl Default for Grade {
     fn default() -> Self { Grade { desaturate: 0.15, haze: 0.08, haze_colour: [0x9a as f32, 0x94 as f32, 0x80 as f32] } }
 }
 
-/// The sky behind the world in daylight (sRGB); it darkens with the light.
-const BACKDROP: [u8; 3] = [0x58, 0x7a, 0x82];
-const OUTLINE: [u8; 3] = [0x1b, 0x15, 0x20];
 /// Charred wood and grass (sRGB).
 const CHAR: [u8; 3] = [0x26, 0x1d, 0x1a];
 /// Ash (sRGB).
@@ -252,6 +263,8 @@ struct Globals {
     /// The wind for swaying foliage: x, y (m/s), gust (0 … 1), and the time
     /// in seconds (wrapping hourly) its waves run on.
     wind: [f32; 4],
+    /// The light pass: colours from the sun's height (light.wgsl `Look`).
+    look: look::Look,
 }
 
 /// The sprites of one frame, sorted into the passes that draw them.
@@ -278,6 +291,9 @@ struct Frame {
     /// for lighting figures: a single cell's own light is a few random
     /// packets, often none at all under moonlight.
     surface_light: Vec<(usize, [f32; 3])>,
+    /// The lowest open top of solid ground seen (world z of the face,
+    /// cells), where a low mist lies; None if no such face was drawn.
+    floor_z: Option<i32>,
 }
 
 /// Counts from the last frame, for logging.
@@ -360,6 +376,10 @@ pub struct Renderer {
     frame_key: Option<u64>,
     frame_cache: Option<(u64, Frame)>,
     uploaded: Option<u64>,
+    /// The sim's sky, which the picture's colours follow ([`Renderer::set_sky`]).
+    sky: Sky,
+    /// Draws the sky behind the world.
+    sky_pipe: wgpu::RenderPipeline,
 }
 
 struct Native {
@@ -396,7 +416,7 @@ impl Renderer {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, width: u32, height: u32, out_format: wgpu::TextureFormat) -> Renderer {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fv-render"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("light.wgsl"), include_str!("shader.wgsl")).into()),
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -502,6 +522,27 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        // The sky, drawn first in the sprites' pass under everything: no
+        // depth, and no surface for the figures.
+        let sky_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fs_sky"),
+            layout: Some(&sprite_pl),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_sky"),
+                compilation_options: Default::default(),
+                targets: &[
+                    Some(wgpu::ColorTargetState { format: NATIVE_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+                    Some(wgpu::ColorTargetState { format: SURFACE_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+                ],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let composite_pipe = full_pipe("fs_composite", out_format);
         let bloom_across_pipe = full_pipe("fs_bloom_across", NATIVE_FORMAT);
         let bloom_down_pipe = full_pipe("fs_bloom_down", NATIVE_FORMAT);
@@ -511,6 +552,7 @@ impl Renderer {
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
             native: None, instances: None, block_cache: None, block_groups: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, frame_key: None, frame_cache: None, uploaded: None,
+            sky: Sky::afternoon(), sky_pipe,
         }
     }
 
@@ -599,6 +641,16 @@ impl Renderer {
 
     /// The living things being drawn.
     pub fn living(&self) -> &fv_draw::Living { &self.living }
+
+    /// The sim's sky this frame (read only): the sun's height sets the
+    /// picture's colours (a warm low sun and cool shade at dawn and dusk,
+    /// the night's blue, the sky behind the world, the haze). Brightness is
+    /// still the sim's light through the exposure. Never set: a clear
+    /// afternoon ([`Sky::afternoon`]).
+    pub fn set_sky(&mut self, sky: &Sky) { self.sky = *sky }
+
+    /// The sky the colours follow (see [`Renderer::set_sky`]).
+    pub fn sky(&self) -> &Sky { &self.sky }
 
     /// The wind's speed near the ground, m/s (0 = foliage stands still).
     fn wind_speed(&self) -> f32 { let w = self.living.wind.xy; (w[0] * w[0] + w[1] * w[1]).sqrt() }
@@ -711,7 +763,7 @@ impl Renderer {
         let [cx, cy, cz] = camera.centre;
         let origin = [native_size[0] as i32 / 2 - 2 * (cx - cy) - 2, native_size[1] as i32 / 2 - (cx + cy - 2 * cz) - 2];
         let encode_srgb = !self.out_format.has_srgb_suffix();
-        let outline = srgb_to_linear(OUTLINE);
+        let look = look::look(&self.sky, camera.centre, frame.floor_z, exposure);
         // The depth key (x + y + z of a sprite's nearest cell) spans the
         // dense cells and any blocks: a whole box gives 0 … nx + ny + nz.
         let (depth_off, depth_div) = {
@@ -732,9 +784,10 @@ impl Renderer {
             day,
             depth_div,
             encode_srgb: encode_srgb as u32,
-            // The outline darkens with the backdrop, so it never shows as a
-            // pale line against a night sky.
-            outline: [outline[0] * day, outline[1] * day, outline[2] * day, 1.0],
+            // The outline: a darker shade of the sky behind it, so it never
+            // shows as a pale line against a night sky.
+            outline: { let t = look.sky_top(); [t[0] * 0.25, t[1] * 0.25, t[2] * 0.25, 1.0] },
+            look,
             light_curve: self.light_curve,
             depth_off,
             _pad: [0.0; 2],
@@ -775,7 +828,6 @@ impl Renderer {
         #[cfg(not(target_arch = "wasm32"))]
         { self.stats.figure_cpu_us = clock.elapsed().as_secs_f32() * 1e6; }
         let native = self.native.as_ref().unwrap();
-        let bg = srgb_to_linear(BACKDROP).map(|c| (c * day) as f64);
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -785,8 +837,9 @@ impl Renderer {
                         view: &native.colour,
                         depth_slice: None,
                         resolve_target: None,
-                        // Alpha 0 marks "nothing drawn here" for the outline.
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: bg[0], g: bg[1], b: bg[2], a: 0.0 }), store: wgpu::StoreOp::Store },
+                        // Alpha 0 marks "nothing drawn here" for the outline
+                        // (the sky, drawn first, keeps it).
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                     }),
                     // No surface: as far as the depth goes (the figures show).
                     // Kept only for figures to read.
@@ -802,6 +855,8 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.sprite_group, &[]);
+            pass.set_pipeline(&self.sky_pipe);
+            pass.draw(0..3, 0..1);
             for (k, (pipe, range)) in [&self.block_pipe, &self.tuft_pipe, &self.smoke_pipe].into_iter().zip(ranges.clone()).enumerate() {
                 // Living figures between the tufts and the smoke, in their own
                 // passes (none: nothing changes); the smoke in a pass of its
@@ -1135,6 +1190,7 @@ impl Renderer {
             let self_lit = c.glow.iter().sum::<f32>() > SELF_LIT_W;
             if !self_lit && lsum > LIT_MIN { f.lit_light.push(lsum) }
             if !self_lit && open[2] { f.top_light.push(lsum) }
+            if open[2] && c.kind == SOLID { let top = z as i32 + at[2] + 1; f.floor_z = Some(f.floor_z.map_or(top, |b| b.min(top))) }
             let list = if c.kind == POROUS { &mut f.tufts } else { &mut f.blocks };
             list.push(sprite);
         }

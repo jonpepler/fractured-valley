@@ -21,11 +21,12 @@ fn fnv(px: &[u8]) -> u64 {
 fn campfire_pixels(living: Living) -> (Vec<u8>, String) {
     let f = fv_core::scene::campfire(24, 16);
     let mut sim = Sim::new(f.world, Sky::afternoon());
-    for t in 0..40 { for (i, p) in f.torch.iter().enumerate() { sim.schedule(Scheduled { tick: t, peer: 0, seq: i as u32, command: Command::Heat { x: p.0 as u16, y: p.1 as u16, z: p.2 as u16, energy: fv_core::units::joules(250) } }) } }
+    for t in 0..40 { for (i, p) in f.torch.iter().enumerate() { sim.schedule(Scheduled { tick: t, peer: 0, seq: i as u32, command: Command::Heat { x: p.0 as u16, y: p.1 as u16, z: p.2 as u16, energy: fv_core::units::joules(1500) } }) } }
     for _ in 0..40 { sim.step() }
     let mut viewer = Viewer::new();
     let v = viewer.view_sim(&sim);
     let mut r = Renderer::new_headless(320, 200).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.set_sky(&sim.sky);
     r.set_living(living);
     let name = r.device().adapter_info().name;
     (r.render(&v, &Camera { centre: [12, 12, 4], scale: 2 }), name)
@@ -34,11 +35,13 @@ fn campfire_pixels(living: Living) -> (Vec<u8>, String) {
 #[test]
 fn no_figures_draws_the_campfire_as_before() {
     let (px, gpu) = campfire_pixels(Living::default());
-    // The grass texture (WO28 foliage) moved it from 9fb9ec0c120fc053.
+    // The grass texture (WO28 foliage) moved it from 9fb9ec0c120fc053; the
+    // light pass (WO28), which changes every pixel, and the fire made to
+    // burn (1500 J a tick: 250 J never lit it), from df489b9f97497f43.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "df489b9f97497f43");
+        assert_eq!(format!("{:016x}", fnv(&px)), "b75d7cb18ddeb1f3");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

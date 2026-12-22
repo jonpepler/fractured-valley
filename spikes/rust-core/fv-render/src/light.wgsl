@@ -1,0 +1,147 @@
+// Shared by shader.wgsl and figures.wgsl (lib.rs puts this file in front of
+// each): the globals, and light as it shows, so the cells and the living
+// figures are lit and coloured by one definition.
+//
+// The light pass (view only; lib.rs `Look`, from the sim's `Sky`):
+// - brightness is the sim's light through the exposure, the tone curve and
+//   the pixel-art steps, exactly as without it;
+// - colour comes from one warm–cool axis: the share of the light that is
+//   the sun's (above what the sky alone gives a face) takes the sun's
+//   colour for its height, the rest the sky's; what the sim's light holds
+//   beyond that (firelight's warmth) is kept. Its green–magenta tint is
+//   dropped: in dim, sky-lit cells it is the Monte Carlo noise of a few
+//   one-band packets (the purple-green mottling on shaded stone);
+// - by night, dim light slides toward the eye's blue and is lifted (a
+//   dark-adapted eye), while the firelit middle keeps its exposure;
+// - haze grows with distance behind the camera's centre, in metres, and a
+//   low mist lies on the ground about sunrise and sunset.
+
+struct Look {
+    // The sun's colour (luminance 1); w = share of the sim's own
+    // warm/cool kept (firelight).
+    key: vec4<f32>,
+    // The shade's (skylight's) colour; w = the visible skylight on a top
+    // face, W/m² summed over the bands (the sun share's yardstick).
+    amb: vec4<f32>,
+    // The sky behind the world, pre-tonemap linear: zenith (w = the sun's
+    // place across the screen, -1 … 1) and horizon (w = its glow's strength).
+    sky_top: vec4<f32>,
+    sky_low: vec4<f32>,
+    // The sun's glow colour; w = the low mist's strength (0 … 1).
+    glow: vec4<f32>,
+    // Haze colour (pre-tonemap linear); w = the most haze there can be.
+    haze: vec4<f32>,
+    // x = the camera centre's depth key (x + y + z, cells), y = haze
+    // optical depth per cell of key behind it, z = the ground's height
+    // the mist lies on (cells), w = the mist's thickness (cells).
+    hazep: vec4<f32>,
+    // The eye's night blue (luminance 1); w = log10 of the light (W/m²)
+    // below which it sets in.
+    night: vec4<f32>,
+    // x = how much it is night (0 … 1, from the sky), y = the
+    // dark-adapted lift (0 … 2, none when the exposure is a night's).
+    nightp: vec4<f32>,
+};
+
+struct Globals {
+    // Camera offset added to every sprite anchor, in native pixels.
+    origin: vec2<i32>,
+    // Size of the native image.
+    native_size: vec2<u32>,
+    // Size of the output image and the pixel scale between the two.
+    out_size: vec2<u32>,
+    scale: u32,
+    tick: u32,
+    // 1 / exposure (W/m² that shows as "full brightness").
+    inv_exposure: f32,
+    // 0 at night … 1 in daylight.
+    day: f32,
+    // Divides the depth key into 0..1.
+    depth_div: f32,
+    // 1 = the output is a plain unorm texture, so encode sRGB here.
+    encode_srgb: u32,
+    outline: vec4<f32>,
+    // Tone curve on light: shows (light / exposure) ^ curve. Below 1 it lifts
+    // shadows and tames highlights, like a photographer's grade.
+    light_curve: f32,
+    // Subtracted from the depth key first (a view whose blocks reach
+    // below the dense cells' corner).
+    depth_off: f32,
+    _pad1: f32,
+    _pad2: f32,
+    // Wind for swaying foliage (WO28): x, y in m/s, gust 0..1, and the time
+    // in seconds its waves run on. All 0: nothing sways.
+    wind: vec4<f32>,
+    look: Look,
+};
+
+@group(0) @binding(0) var<uniform> g: Globals;
+
+// Brightness steps per stop (doubling) of light.
+const LIGHT_STEPS: f32 = 3.0;
+const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
+// The warm–cool of fv-core's skylight (red 15, green 17, blue 23 of 55)
+// and of its 5778 K sunlight, as (red − blue) / sum.
+const T_SKY: f32 = -0.145;
+const T_SUN: f32 = -0.02;
+
+// How much of the open sky the face being drawn sees: 1 for a top face,
+// about half for a side (set by the caller before `shown`).
+var<private> sky_seen: f32 = 1.0;
+// How far toward night vision the light `shown` last gave is (0 … 1),
+// for `hazed` to take the colour out of what it lit.
+var<private> night_seen: f32 = 0.0;
+
+// A colour of luminance 1 along the warm (t > 0) – cool (t < 0) axis.
+fn warmth(t: f32) -> vec3<f32> {
+    let c = exp(vec3<f32>(1.1, 0.25, -1.1) * t);
+    return c / dot(c, LUMA);
+}
+
+// Light as it shows: divided by the exposure, through the tone curve,
+// snapped to steps of 1/LIGHT_STEPS of a stop, coloured by the light pass.
+fn shown(light: vec3<f32>) -> vec3<f32> {
+    let l3 = max(light, vec3<f32>(0.0));
+    let sum = l3.r + l3.g + l3.b;
+    if sum <= 0.0 { return vec3<f32>(0.0); }
+    // Day and night alike: an eye adapted to firelight still sees the dim
+    // ground a few metres off, compressed the way vision compresses
+    // brightness (a power law, Stevens), not black.
+    let s = pow(l3 * g.inv_exposure, vec3<f32>(g.light_curve));
+    let l = dot(s, LUMA);
+    if l <= 0.0 { return s; }
+    // Pixel art shades in steps, not smooth ramps.
+    let snapped = exp2(round(log2(l) * LIGHT_STEPS) / LIGHT_STEPS);
+    let lk = g.look;
+    // The sun's share: light above what the sky alone gives this face.
+    let a = lk.amb.w * sky_seen;
+    let k = select(1.0, smoothstep(1.15, 1.7, sum / a), a > 0.0);
+    // What's left of the sim's warmth past the sun's or sky's own, kept
+    // only in light beyond the sky's (firelight, the sun): in a face lit
+    // by the sky alone, it is the noise of a few packets too.
+    let dev = max((l3.r - l3.b) / sum - mix(T_SKY, T_SUN, k), -0.1);
+    var c = mix(lk.amb.rgb, lk.key.rgb, k) * warmth(lk.key.w * k * dev);
+    c = c / dot(c, LUMA);
+    // Night: dim light loses its colour (`hazed` takes it out of the
+    // surface too, as rod vision does, leaving the eye's blue), and is
+    // lifted (the firelit middle keeps its exposure).
+    let m = lk.nightp.x * clamp((lk.night.w - log2(sum) * 0.30103) / 1.3, 0.0, 1.0);
+    night_seen = m;
+    c = mix(c, vec3<f32>(1.0), m);
+    return snapped * c * (1.0 + lk.nightp.y * m);
+}
+
+// The last touches to a lit surface at depth key `key` and height `z`
+// (cells): night vision's blue on what dim light lit, then haze in flat
+// bands (pixel art), from the distance behind the camera's centre and the
+// mist lying on low ground.
+fn hazed(col_in: vec3<f32>, key: f32, z: f32) -> vec3<f32> {
+    let lk = g.look;
+    let col = mix(col_in, dot(col_in, LUMA) * lk.night.rgb, 0.6 * night_seen);
+    let far = 1.0 - exp(-max(lk.hazep.x - key, 0.0) * lk.hazep.y);
+    let low = lk.glow.w * exp(-max(z - lk.hazep.z, 0.0) / lk.hazep.w);
+    let f = min(lk.haze.w * far + low * (1.0 - far), 0.6);
+    let fq = round(f * 16.0) / 16.0;
+    if fq <= 0.0 { return col; }
+    return mix(col, lk.haze.rgb, fq);
+}

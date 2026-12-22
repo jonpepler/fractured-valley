@@ -45,3 +45,26 @@ fn a_kept_frame_draws_what_a_fresh_one_draws() {
     for k in 0..2 { check(&mut fresh, &mut kept, &vs[1], 2, k > 0, &format!("moss, frame {k}")) }
     assert_eq!(frames, 9);
 }
+
+/// The sky's colours aren't baked into the kept sprites: under the same
+/// key, a new sky (`Renderer::set_sky`) changes the picture at once, and
+/// the old sky again draws the old picture exactly.
+#[test]
+fn a_new_sky_under_the_same_key_changes_the_picture() {
+    let vs = views(1, 1);
+    let cam = Camera { centre: [12, 12, 4], scale: 2 };
+    let mut r = Renderer::new_headless(200, 140).expect("a GPU adapter");
+    r.exposure.fixed = Some(60.0);
+    r.set_frame_key(Some(1));
+    let afternoon = r.render(&vs[0], &cam);
+    // A low evening sun from the west.
+    let dusk = Sky { sun_w_m2: 250, sun_dir: [62_000, -18_000, -5_700], sky_w_m2: 25, ..Sky::NIGHT };
+    r.set_sky(&dusk);
+    let evening = r.render(&vs[0], &cam);
+    assert!(r.stats.kept_sprites, "the sprites are kept");
+    let changed = (0..evening.len() / 4).filter(|&i| evening[4 * i..4 * i + 3] != afternoon[4 * i..4 * i + 3]).count();
+    assert!(changed > evening.len() / 4 / 2, "the picture follows the sky: only {changed} pixels changed");
+    r.set_sky(&Sky::afternoon());
+    assert!(r.render(&vs[0], &cam) == afternoon, "the afternoon again draws the afternoon's picture");
+    assert!(r.stats.kept_sprites);
+}

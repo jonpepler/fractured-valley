@@ -83,6 +83,8 @@ fn main() {
     let (width, height) = (native.0 * scale, native.1 * scale);
     let mut r = Renderer::new_headless(width, height).expect("GPU");
     if fire.is_none() { r.exposure.fixed = Some(60.0) }
+    // Both scenes run under the afternoon sky.
+    r.set_sky(&fv_core::rad::Sky::afternoon());
     let px = r.render(&view, &camera);
     std::fs::create_dir_all(&out).expect("out dir");
     let path = format!("{out}/{name}.png");

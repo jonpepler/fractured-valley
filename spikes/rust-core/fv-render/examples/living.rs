@@ -388,6 +388,7 @@ fn main() {
     for r in [&mut wide, &mut close] {
         r.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
         r.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
+        r.set_sky(&sim.sky);
     }
     let path = format!("{}/{tag}.mp4", a.out);
     let mut video = Process::new("ffmpeg")
@@ -445,6 +446,7 @@ fn bench(sky: Sky) {
     let native = (2 * (N * 2) + 16, N * 2 + 40);
     let (w, h) = (native.0 as u32 * 3, native.1 as u32 * 3);
     let mut r = Renderer::new_headless(w, h).expect("GPU");
+    r.set_sky(&sky);
     let cam = Camera { centre: [N as i32 / 2, N as i32 / 2, 8], scale: 3 };
     let crowd = |n: usize, t: f32| -> Vec<Figure> {
         (0..n).map(|i| {

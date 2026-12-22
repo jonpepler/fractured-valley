@@ -74,7 +74,7 @@ struct Targets {
 
 impl Figures {
     pub(crate) fn new(device: &wgpu::Device, globals: &wgpu::Buffer) -> Figures {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("figures"), source: wgpu::ShaderSource::Wgsl(include_str!("figures.wgsl").into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("figures"), source: wgpu::ShaderSource::Wgsl(concat!(include_str!("light.wgsl"), include_str!("figures.wgsl")).into()) });
         let uniform_entry = wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,

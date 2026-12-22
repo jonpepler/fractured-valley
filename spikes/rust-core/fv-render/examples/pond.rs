@@ -96,6 +96,7 @@ fn main() {
     let mut r = Renderer::new_headless(width, height).expect("GPU");
     r.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
     r.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
+    r.set_sky(&sim.sky);
     let camera = Camera { centre: [16, 16, 6], scale };
     let t = std::time::Instant::now();
     let mut px = r.render(&view, &camera);

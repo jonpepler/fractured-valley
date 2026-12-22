@@ -219,6 +219,7 @@ fn main() {
     let mut r = Renderer::new_headless(width, height).expect("GPU");
     r.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
     r.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
+    r.set_sky(&sim.sky);
     let sky_tag = &a.sky;
     let start = view.tick;
     let frames = (a.seconds * a.fps as f32) as u64;
