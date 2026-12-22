@@ -24,7 +24,7 @@ fn main() {
         let zhang = 0.0376 * t as f64 + 0.0819;
         let (kw, _) = bag(WOOD, 600, t, 3);
         let (kg, _) = bag(GRASS, 1500, t, 1);
-        let (_, r) = bag(LEAVES, 1500, t, 1); eprintln!("refused {} patches {:?}", r.refused, r.patches.values().next().map(|p| (p.kind, p.pool, p.respired)));
+        let (_, r) = bag(LEAVES, 1500, t, 1); eprintln!("refused {} patches {:?}", r.refused, r.patches.values().next().map(|p| (p.kind, p.pool)));
     println!("{t:>3} °C  leaves k {k:.3}/yr (Zhang {zhang:.3}, ratio {:.2})  grass k {kg:.3}  wood k {kw:.4}/yr", k / zhang);
     }
 }

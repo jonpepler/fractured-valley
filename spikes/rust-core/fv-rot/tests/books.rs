@@ -85,7 +85,7 @@ fn a_spoiled_carcass_ferments_inside_and_books_every_step() {
     rot.params.every = 100;
     rot.adopt_all(&sim);
     // Skip the days before the bloom: spoilage organisms at their peak.
-    for p in rot.patches.values_mut() { if p.kind == Kind::Flesh { p.load = fv_rot::spoil::FLESH.max } }
+    for p in rot.patches.values_mut() { if p.kind == Kind::Flesh { p.load = fv_rot::spoil::FLESH.max as i16 } }
     let fuel0: i64 = (3..5).flat_map(|x| (3..5).map(move |y| (x, y))).map(|(x, y)| sim.world.get(x, y, 2).gas[Gas::Fuel as usize].0).sum();
     for tick in 0..6_000 {
         sim.step();
@@ -93,8 +93,8 @@ fn a_spoiled_carcass_ferments_inside_and_books_every_step() {
         if tick % 100 == 99 { exact(&sim, &rot, &format!("tick {tick}")) }
     }
     assert_eq!(rot.refused, 0);
-    let fermented: i64 = rot.patches.values().filter(|p| p.kind == Kind::Flesh).map(|p| p.fermented).sum();
-    let respired: i64 = rot.patches.values().filter(|p| p.kind == Kind::Flesh).map(|p| p.respired).sum();
+    let fermented = rot.fermented[Kind::Flesh as usize];
+    let respired = rot.respired[Kind::Flesh as usize];
     eprintln!("carcass, 5 sim-minutes: respired {respired} µg, of which fermented {fermented} µg (fuel gas in cells at start {fuel0})");
     assert!(fermented > 0, "a carcass short of O₂ ferments");
 }

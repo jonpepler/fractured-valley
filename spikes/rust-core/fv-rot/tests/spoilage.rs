@@ -99,7 +99,7 @@ fn days_to_visible_mould(sub: u8, moisture: i64, t_c: i64) -> Option<f64> {
     rot.adopt(&sim, [1, 1, 1]);
     for h in 0..120 * 24 {
         rot.advance(&mut sim, DAY_MS / 24);
-        if rot.patches[&[1, 1, 1]].mould >= 3 * fv_rot::mould::M_UNIT { return Some((h + 1) as f64 / 24.0) }
+        if rot.patches[&[1, 1, 1]].mould as i32 >= 3 * fv_rot::mould::M_UNIT { return Some((h + 1) as f64 / 24.0) }
     }
     None
 }
@@ -179,7 +179,7 @@ fn leaf_litter_on_soil_draws_nitrogen_up_from_it() {
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
         rot.check(&sim).unwrap();
-        (rot.rot_state([1, 1, 1]).unwrap().left_permille, rot.soil_n([1, 1, 0]), rot.patches[&[1, 1, 1]].n.iter().sum::<i64>())
+        (rot.rot_state([1, 1, 1]).unwrap().left_permille, rot.soil_n([1, 1, 0]), rot.patches[&[1, 1, 1]].n.iter().map(|&v| v as i64).sum::<i64>())
     };
     let (on_soil, soil_n_after, litter_n) = run(true);
     let (alone, _, litter_n_alone) = run(false);

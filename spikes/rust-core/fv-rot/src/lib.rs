@@ -53,6 +53,9 @@ pub enum Kind {
     Food,
 }
 
+/// How many kinds of patch there are.
+pub const KINDS: usize = 5;
+
 /// Carbon share of the engine's organic matter (CH₁.₆O₀.₇: 12 / 24.8).
 pub const C_PERMILLE: i64 = 484;
 
@@ -159,35 +162,67 @@ impl Default for Params {
     }
 }
 
-/// One active cell's labels. Holds no mass of its own: `pool` partitions
-/// the cell's `solid[VOLATILE]`, and `nh4 + no3` is part of its
-/// `solid[MINERAL]` (checked by [`Rot::check`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One active cell's labels, as stored: 32-bit masses (no adoptable cell
+/// holds 4.29 kg of organic matter or mineral N) and 16-bit counters, 56
+/// bytes. Holds no mass of its own: `pool` partitions the cell's
+/// `solid[VOLATILE]`, and `nh4 + no3` is part of its `solid[MINERAL]`
+/// (checked by [`Rot::check`]). Steps work on a 64-bit [`Work`] copy.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Patch {
     pub kind: Kind,
     /// Dry mass per pool (µg).
-    pub pool: [i64; POOLS],
+    pub pool: [u32; POOLS],
     /// Organic N per pool (µg N), inside `pool`.
+    pub n: [u32; POOLS],
+    pub nh4: u32,
+    pub no3: u32,
+    /// Organic matter when first adopted (µg): how far rot has gone.
+    pub start: u32,
+    /// N the microbes wanted last step and couldn't get (µg): what fungi
+    /// would draw up from the soil below.
+    pub n_short: u32,
+    /// Flesh and food: the spoilage organisms' count, ln(cells per g) in
+    /// 1/256 units (see [`spoil`]). Zero for litter and soil.
+    pub load: i16,
+    /// Wood and litter: the VTT mould index × 256 (see [`mould`]).
+    pub mould: i16,
+}
+
+/// A patch's labels in 64-bit, for a step's arithmetic.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub kind: Kind,
+    pub pool: [i64; POOLS],
     pub n: [i64; POOLS],
     pub nh4: i64,
     pub no3: i64,
-    /// Rot that has happened here: dry mass gone to gas (µg), and the part
-    /// of it fermented without O₂.
-    pub respired: i64,
-    pub fermented: i64,
-    /// Organic matter when first adopted (µg): how far rot has gone.
     pub start: i64,
-    /// Flesh and food: the spoilage organisms' count, ln(cells per g) in
-    /// 1/256 units (see [`spoil`]). Zero for litter and soil.
-    pub load: i32,
-    /// N the microbes wanted last step and couldn't get (µg): what fungi
-    /// would draw up from the soil below.
     pub n_short: i64,
-    /// Wood and litter: the VTT mould index × 256 (see [`mould`]).
+    pub load: i32,
     pub mould: i32,
 }
 
+fn u(v: i64) -> u32 { debug_assert!((0..=u32::MAX as i64).contains(&v), "a label out of 32-bit range: {v}"); v.clamp(0, u32::MAX as i64) as u32 }
+
 impl Patch {
+    pub fn work(&self) -> Work {
+        Work {
+            kind: self.kind, pool: self.pool.map(|v| v as i64), n: self.n.map(|v| v as i64),
+            nh4: self.nh4 as i64, no3: self.no3 as i64, start: self.start as i64, n_short: self.n_short as i64,
+            load: self.load as i32, mould: self.mould as i32,
+        }
+    }
+    pub fn store(w: &Work) -> Patch {
+        Patch {
+            kind: w.kind, pool: w.pool.map(u), n: w.n.map(u), nh4: u(w.nh4), no3: u(w.no3), start: u(w.start),
+            n_short: u(w.n_short), load: w.load.clamp(i16::MIN as i32, i16::MAX as i32) as i16, mould: w.mould.clamp(0, i16::MAX as i32) as i16,
+        }
+    }
+    pub fn organic(&self) -> i64 { self.pool.iter().map(|&v| v as i64).sum() }
+    pub fn litter(&self) -> i64 { self.pool[LIT_M] as i64 + self.pool[LIT_S] as i64 }
+}
+
+impl Work {
     pub fn organic(&self) -> i64 { self.pool.iter().sum() }
     pub fn litter(&self) -> i64 { self.pool[LIT_M] + self.pool[LIT_S] }
 }
@@ -249,6 +284,10 @@ pub struct Rot {
     pub humified: u64,
     /// Steps taken (both clocks): the "when" of the rounding coin.
     pub steps: u64,
+    /// Dry organic matter gone to gas, by kind ([`Kind`] as index), and
+    /// the part of it fermented without O₂ (µg).
+    pub respired: [i64; KINDS],
+    pub fermented: [i64; KINDS],
 }
 
 impl Rot {
@@ -315,7 +354,7 @@ impl Rot {
                 no3 = (soil_kg_milli * 10).min(c.solid[MINERAL].0 / 4);
             }
         }
-        self.patches.insert(at, Patch { kind, pool, n, nh4, no3, respired: 0, fermented: 0, start: vol, load, n_short: 0, mould: 0 });
+        self.patches.insert(at, Patch::store(&Work { kind, pool, n, nh4, no3, start: vol, load, n_short: 0, mould: 0 }));
         true
     }
 
@@ -389,10 +428,16 @@ impl Rot {
         let mut tally = Tally::default();
         let step = self.steps;
         let rt = Rates::new(prm, dt);
-        self.patches.retain(|&at, p| step_patch(prm, &rt, &mut tally, w, books, at, p, dt, clock, step));
+        self.patches.retain(|&at, p| {
+            let mut q = p.work();
+            let keep = step_patch(prm, &rt, &mut tally, w, books, at, &mut q, dt, clock, step);
+            *p = Patch::store(&q);
+            keep
+        });
         self.exchange(w, books, dt, clock, &mut tally);
         self.refused += tally.refused;
         self.humified += tally.humified;
+        for k in 0..KINDS { self.respired[k] += tally.respired[k]; self.fermented[k] += tally.fermented[k] }
         self.steps += 1;
     }
 }
@@ -411,8 +456,8 @@ impl Rot {
             let below = [at[0], at[1], at[2] - 1];
             let Some(soil) = self.patches.get(&below) else { continue };
             if soil.kind != Kind::Soil { continue }
-            let soil_n = soil.nh4 + soil.no3;
-            let p = self.patches.get_mut(&at).unwrap();
+            let soil_n = soil.nh4 as i64 + soil.no3 as i64;
+            let mut p = self.patches[&at].work();
             let c = *w.get(at[0], at[1], at[2]);
             let wet = match p.kind { Kind::Wood => kin::f_wood_moisture(&c), Kind::Litter => kin::f_litter_moisture(&c), _ => ONE };
             let down = decay_at(p.nh4 + p.no3, leach, wet, dither(key(at), self.steps, 5));
@@ -422,17 +467,19 @@ impl Rot {
             if !book::move_mineral(w, books, at, below, net, clock) { tally.refused += 1; continue }
             // Labels: down takes nitrate first (it moves with water), up
             // arrives as ammonium.
-            move_n(p, -net);
-            let s = self.patches.get_mut(&below).unwrap();
-            move_n(s, net);
-            if up > 0 { self.patches.get_mut(&at).unwrap().n_short = 0 }
+            move_n(&mut p, -net);
+            if up > 0 { p.n_short = 0 }
+            self.patches.insert(at, Patch::store(&p));
+            let mut s = self.patches[&below].work();
+            move_n(&mut s, net);
+            self.patches.insert(below, Patch::store(&s));
         }
     }
 }
 
 /// Adds (positive) or removes (negative) mineral N labels: removals take
 /// nitrate first, additions arrive as ammonium.
-fn move_n(p: &mut Patch, d: i64) {
+fn move_n(p: &mut Work, d: i64) {
     if d >= 0 { p.nh4 += d; return }
     let take = -d;
     let a = take.min(p.no3);
@@ -441,7 +488,7 @@ fn move_n(p: &mut Patch, d: i64) {
 }
 
 #[derive(Default)]
-struct Tally { refused: u64, humified: u64 }
+struct Tally { refused: u64, humified: u64, respired: [i64; KINDS], fermented: [i64; KINDS] }
 
 /// Every rate over one step, worked out once (see [`kin::Rate`]).
 struct Rates { lit_m: Rate, lit_s: Rate, wood: Rate, som: Rate, death: Rate, death_bloom: Rate, flesh: Rate, food: Rate, nitrify: Rate, leach: Rate }
@@ -455,7 +502,7 @@ impl Rates {
 
 /// Steps one patch. Returns whether it is still worth tracking.
 #[allow(clippy::too_many_arguments)]
-fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Patch, dt: i64, clock: Clock, step: u64) -> bool {
+fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books: &mut Books, at: [usize; 3], p: &mut Work, dt: i64, clock: Clock, step: u64) -> bool {
     {
         let c = *w.get(at[0], at[1], at[2]);
         if c.solid[VOLATILE].0 <= 0 && p.nh4 + p.no3 <= 0 { return false }
@@ -564,9 +611,9 @@ fn step_patch(prm: &Params, rt: &Rates, tally: &mut Tally, w: &mut World, books:
             p.nh4 -= from_nh4;
             p.no3 -= need - from_nh4;
         }
-        p.respired += fluxes.respired;
+        tally.respired[p.kind as usize] += fluxes.respired;
         p.n_short = fluxes.short;
-        p.fermented += fluxes.respired - aer;
+        tally.fermented[p.kind as usize] += fluxes.respired - aer;
 
         // Nitrification: a label move within the mineral part.
         let nit = decay_at(p.nh4, rt.nitrify, mul(ft, fw), dither(dk, step, 4));
@@ -598,6 +645,7 @@ impl Rot {
     /// and nothing is negative. Returns the first mismatch.
     pub fn check(&self, sim: &Sim) -> Result<(), String> {
         for (at, p) in &self.patches {
+            let p = p.work();
             let c = sim.world.get(at[0], at[1], at[2]);
             if p.organic() != c.solid[VOLATILE].0 {
                 return Err(format!("{at:?}: pools {} ≠ volatile {}", p.organic(), c.solid[VOLATILE].0));
@@ -614,24 +662,27 @@ impl Rot {
     // ---- Interfaces for other workers (design note §5) ----
 
     /// Plant-available mineral N in a soil cell (µg N).
-    pub fn soil_n(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| p.nh4 + p.no3) }
+    pub fn soil_n(&self, at: [usize; 3]) -> i64 { self.patches.get(&at).map_or(0, |p| p.nh4 as i64 + p.no3 as i64) }
 
     /// Takes up to `want` µg of mineral N out of the patch's labels (ammonium
     /// first). The caller moves the same mass out of the cell's
     /// `solid[MINERAL]` into its tissue in the same step (WO25), so the
     /// books stay exact. Returns what it took.
     pub fn soil_take_n(&mut self, at: [usize; 3], want: i64) -> i64 {
-        let Some(p) = self.patches.get_mut(&at) else { return 0 };
+        let Some(stored) = self.patches.get_mut(&at) else { return 0 };
+        let mut p = stored.work();
         let a = want.max(0).min(p.nh4);
         p.nh4 -= a;
         let b = (want.max(0) - a).min(p.no3);
         p.no3 -= b;
+        *stored = Patch::store(&p);
         a + b
     }
 
     /// How busy the decomposers in a cell are, 0–255 (for mould and drawing).
     pub fn decomposer_activity(&self, at: [usize; 3]) -> u8 {
         let Some(p) = self.patches.get(&at) else { return 0 };
+        let p = p.work();
         let org = p.organic().max(1);
         (p.pool[MIC] as i128 * 255 * 1_000 / (org as i128 * 20)).min(255) as u8
     }
@@ -639,7 +690,7 @@ impl Rot {
     /// What a carcass or food store looks and smells like now (WO26: what a
     /// scavenger sees; WO21: a spoiled store).
     pub fn rot_state(&self, at: [usize; 3]) -> Option<RotState> {
-        let p = self.patches.get(&at)?;
+        let p = self.patches.get(&at)?.work();
         let remaining = p.organic();
         let left_pm = if p.start > 0 { (remaining as i128 * 1_000 / p.start as i128) as i64 } else { 0 };
         let stage = if p.kind == Kind::Flesh || p.kind == Kind::Food {
@@ -663,10 +714,10 @@ impl Rot {
     /// returned amount; see `take_matter`).
     pub fn rot_take(&mut self, sim: &mut Sim, at: [usize; 3], want: i64) -> i64 {
         let Some(p) = self.patches.get(&at) else { return 0 };
-        let want = want.max(0).min(p.pool[LIT_M] + p.pool[MIC]);
+        let want = want.max(0).min(p.pool[LIT_M] as i64 + p.pool[MIC] as i64);
         if want == 0 { return 0 }
         let got = book::take_matter(&mut sim.world, &mut sim.books, at, want);
-        if let Some(p) = self.patches.get_mut(&at) { let c = *sim.world.get(at[0], at[1], at[2]); reconcile(p, &c, &self.params) }
+        if let Some(p) = self.patches.get_mut(&at) { let c = *sim.world.get(at[0], at[1], at[2]); let mut q = p.work(); reconcile(&mut q, &c, &self.params); *p = Patch::store(&q) }
         got
     }
 
@@ -679,6 +730,7 @@ impl Rot {
         let w = &sim.world;
         let mut out = Vec::new();
         for (at, p) in &self.patches {
+            let p = p.work();
             let (amount, depth) = match p.kind {
                 Kind::Wood | Kind::Litter => (mould::coverage(p.mould), (p.mould * 40 / mould::M_UNIT).min(255) as u8),
                 Kind::Food => {
@@ -709,11 +761,12 @@ impl Rot {
     /// Totals over every patch, for reports.
     pub fn sums(&self) -> Sums {
         let mut s = Sums::default();
+        s.respired = self.respired.iter().map(|&v| v as i128).sum();
         for p in self.patches.values() {
+            let p = p.work();
             for k in 0..POOLS { s.pool[k] += p.pool[k] as i128; s.n[k] += p.n[k] as i128 }
             s.nh4 += p.nh4 as i128;
             s.no3 += p.no3 as i128;
-            s.respired += p.respired as i128;
         }
         s
     }
@@ -784,7 +837,7 @@ impl Fluxes {
 /// changed its organic matter (fire, a plant growing, a scavenger): the
 /// difference is shared over the pools in proportion, the last taking the
 /// remainder; new matter of the cell's own kind joins the litter.
-fn reconcile(p: &mut Patch, c: &Cell, prm: &Params) {
+fn reconcile(p: &mut Work, c: &Cell, prm: &Params) {
     clamp_mineral_n(p, c);
     let vol = c.solid[VOLATILE].0;
     let org = p.organic();
@@ -832,7 +885,7 @@ fn reconcile(p: &mut Patch, c: &Cell, prm: &Params) {
 /// Mineral N can't exceed the cell's mineral part (a plant or a scavenger
 /// may take mineral matter without telling us): the excess label goes,
 /// nitrate first.
-fn clamp_mineral_n(p: &mut Patch, c: &Cell) {
+fn clamp_mineral_n(p: &mut Work, c: &Cell) {
     let min = c.solid[MINERAL].0;
     if p.nh4 + p.no3 > min {
         let over = p.nh4 + p.no3 - min;
