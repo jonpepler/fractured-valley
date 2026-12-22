@@ -86,12 +86,14 @@
 //! **Energy.** Small passerines in steady flight run at about 10× BMR or
 //! more: Nudds & Bryant (2000, J Exp Biol 203:1561–1572) measured short
 //! flights (with take-offs and landings) at 27.8× BMR in zebra finches,
-//! ~3× what aerodynamic models give for steady flight [S]; WO26's brief
-//! asked for ~10–12× BMR. Here [`Wing::flight_x`] = 10: over a flap-bound
-//! cycle the bird spends 10× its BMR, all of it while flapping (bounding
-//! costs only BMR, which `basal` already pays): each flapping tick burns
-//! `BMR·(10·(f+b) − (f+b))/f` on top. For a tit that is ~3.4 W (~190 W/kg)
-//! averaged. Climbing and speeding up are paid on top at 25 % efficiency.
+//! ~3× what aerodynamic models give for steady flight [S]. A great tit's
+//! flights are almost all short hops between perches and feeding spots,
+//! so (WO26, 22 Dec) [`Wing::flight_x`] = 28, the measured short-flight
+//! figure: over a flap-bound cycle the bird spends 28× its BMR, all of it
+//! while flapping (bounding costs only BMR, which `basal` already pays):
+//! each flapping tick burns `BMR·(28·(f+b) − (f+b))/f` on top. For a tit
+//! that is ~9.5 W averaged. (No measured cruise figure for long flights
+//! yet; when one is found it can apply past a flight length.) Climbing and speeding up are paid on top at 25 % efficiency.
 //! Store → heat throughout; the heat leaves to the air cells around it
 //! (none to the ground while it flies).
 //!

@@ -95,9 +95,10 @@ fn the_great_tits_numbers() {
     let body = Body::new(1, b, b.mass, [0; 3], STORE);
     // BMR 0.34 W, 17 mJ a tick.
     assert_eq!(body.basal_q() / Q_PER_UJ, 16_999);
-    // Flapping ticks burn 13.5 × BMR on top, so over a 4 + 2 cycle the
-    // bird spends 10 × BMR: (4·(1 + 13.5) + 2) / 6 = 10.
-    assert_eq!(fly::flap_q(&body, g) * 2, body.basal_q() * 27);
+    // Flapping ticks burn 40.5 × BMR on top, so over a 4 + 2 cycle the
+    // bird spends 28 × BMR (Nudds & Bryant 2000, short flights):
+    // (4·(1 + 40.5) + 2) / 6 = 28.
+    assert_eq!(fly::flap_q(&body, g) * 2, body.basal_q() * 81);
     // People and quadrupeds: refused.
     let mut sim = Sim::new(ground(20, 20, 20), Sky::NIGHT);
     let mut bodies = Bodies::default();
@@ -224,9 +225,10 @@ fn a_tit_flies_to_a_perch_5_m_away_and_lands_on_it() {
     assert!((25..=60).contains(&r.air), "{} ticks", r.air);
     // Over the post: never higher than the hump allows.
     assert!(r.top <= goal[2] + fly::LAND_ABOVE + fly::HUMP + 50_000);
-    // The flight's cost: ~10 × BMR (3.4 W) over ~2 s, plus the climb.
+    // The flight's cost: ~28 × BMR (9.5 W) over ~1.5 s of flapping, plus
+    // the climb and the crouch and push: ~15–30 J (measured ~23 J).
     let spent = joules(store0 - bodies.list[0].store);
-    assert!(spent > 4.0 && spent < 20.0, "{spent} J");
+    assert!(spent > 12.0 && spent < 35.0, "{spent} J");
     // Perched: an alert posture.
     let mut t = r.t + 1;
     assert_eq!(bodies.act(1, Act::Posture(wild::Posture::Alert), &mut sim), None);

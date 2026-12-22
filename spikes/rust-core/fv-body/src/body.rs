@@ -198,7 +198,7 @@ impl Build {
         plan: Plan::Bird(Wing {
             length: 140_000, span: 240_000, hop: 60_000, hop_duty: 400,
             cruise: crate::units::mm_s(6_000), flap_mhz: 22_000, flap_ticks: 4, bound_ticks: 2,
-            bmr_mw: 340, flight_x: 10,
+            bmr_mw: 340, flight_x: 28,
         }),
     };
 
