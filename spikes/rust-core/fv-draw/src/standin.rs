@@ -74,7 +74,8 @@ impl Frame {
 /// end pulled in if it's out of reach.
 fn two_bone(root: V3, end: V3, l1: f32, l2: f32, pole: V3) -> (V3, V3) {
     let to = sub(end, root);
-    let d = len(to).clamp((l1 - l2).abs() + 1e-3, (l1 + l2) * 0.999);
+    // min/max, not clamp: a NaN bound (an infinite bone) mustn't panic.
+    let d = len(to).min((l1 + l2) * 0.999).max((l1 - l2).abs() + 1e-3);
     let dir = if len(to) < 1e-5 { [0.0, 0.0, -1.0] } else { norm(to) };
     let end = add(root, mul(dir, d));
     let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
@@ -855,6 +856,16 @@ pub fn fish_swimming(id: u64, start: V3, heading: f32, t: f32, size: f32, colour
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_infinite_size_does_not_panic() {
+        for plan in [Plan::Biped, Plan::Quadruped, Plan::Bird, Plan::Fish] {
+            for hint in [Hint::Stand, Hint::Walk, Hint::Run, Hint::Fly, Hint::Hop, Hint::Swim] {
+                let f = Figure { plan, hint, size: f32::INFINITY, ..Figure::default() };
+                let _ = pose(&f);
+            }
+        }
+    }
 
     const HINTS: [Hint; 13] = [Hint::Stand, Hint::Walk, Hint::Run, Hint::Graze, Hint::Alert, Hint::Rest, Hint::Flee, Hint::Fly, Hint::Glide, Hint::Hop, Hint::Eat, Hint::Sleep, Hint::Swim];
     const PLANS: [(Plan, f32); 4] = [(Plan::Biped, 17.0), (Plan::Quadruped, 15.0), (Plan::Bird, 4.0), (Plan::Fish, 3.0)];

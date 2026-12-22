@@ -562,7 +562,7 @@ fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
     // fill (less when drought curls it), thinned in clumps that run on from
     // cell to cell (world-anchored), so a sparse crown shows the sky
     // through gaps and sparse grass shows the soil.
-    if (v.living.y >> 24u) == 1u {
+    if (v.living.y >> 24u) == 0xffu {
         let fill = f32(v.living.y & 0xffu) / 255.0 * (1.0 - 0.3 * f32((v.living.y >> 8u) & 0xffu) / 255.0);
         let q = vec2<f32>(vec2<i32>(floor(v.pos.xy)) - g.origin);
         let n = value_noise(q / 2.5, 95) * 0.7 + unit(h >> 16u) * 0.3;

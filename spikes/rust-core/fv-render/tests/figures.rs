@@ -34,10 +34,11 @@ fn campfire_pixels(living: Living) -> (Vec<u8>, String) {
 #[test]
 fn no_figures_draws_the_campfire_as_before() {
     let (px, gpu) = campfire_pixels(Living::default());
+    // The grass texture (WO28 foliage) moved it from 9fb9ec0c120fc053.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "9fb9ec0c120fc053");
+        assert_eq!(format!("{:016x}", fnv(&px)), "df489b9f97497f43");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }
@@ -137,4 +138,26 @@ fn drawing_figures_never_changes_the_simulation() {
         sim.hash()
     };
     assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn odd_figures_are_skipped_not_fatal() {
+    use fv_draw::{Figure, Plan};
+    let mut sim = Sim::new(field(), Sky::afternoon());
+    let mut viewer = Viewer::new();
+    sim.step();
+    let view = viewer.view_sim(&sim);
+    let mut r = Renderer::new_headless(120, 100).expect("a GPU adapter (try lavapipe, see the file header)");
+    let mut figures = Vec::new();
+    for plan in [Plan::Biped, Plan::Quadruped, Plan::Bird, Plan::Fish] {
+        for hint in [Hint::Stand, Hint::Run, Hint::Fly, Hint::Sleep, Hint::Swim] {
+            for (size, at) in [(f32::INFINITY, [8.0, 8.0, 4.0]), (f32::NAN, [8.0, 8.0, 4.0]), (1e-10, [8.0, 8.0, 4.0]), (0.05, [8.0, 8.0, 4.0]), (1.0, [f32::NAN, 8.0, 4.0]), (1.0, [1e30, 8.0, 4.0])] {
+                let mut shape = fv_draw::Shape::default();
+                shape.girth = 0;
+                figures.push(Figure { plan, hint, size, at, shape, ..Figure::default() });
+            }
+        }
+    }
+    r.set_living(Living { figures, ..Living::default() });
+    r.render(&view, &Camera { centre: [12, 12, 4], scale: 1 });
 }

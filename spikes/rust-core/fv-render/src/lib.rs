@@ -866,15 +866,7 @@ impl Renderer {
             let plant = if c.kind == POROUS { leafy.get(&world_at).copied() } else { None };
             let mut albedo = match plant {
                 None => surface_colour(colours[c.substance as usize], c, char_lin, ash_lin),
-                Some(l) => {
-                    // Workaround until fv-core's `view_cell` is fixed: it
-                    // reads a partly filled grass or leaf cell's missing
-                    // volatile mass as charring, so a plant cell that isn't
-                    // hot or glowing is drawn uncharred.
-                    let burning = c.temp_c > LEAFY_CHAR_C || c.glow.iter().sum::<f32>() > FLAME_MIN_W;
-                    let shown = if burning { *c } else { ViewCell { char: 0, ..*c } };
-                    surface_colour(leafy_colour(colours[c.substance as usize], c.substance, &l, &self.grade), &shown, char_lin, ash_lin)
-                }
+                Some(l) => surface_colour(leafy_colour(colours[c.substance as usize], c.substance, &l, &self.grade), c, char_lin, ash_lin),
             };
             if let Some(t) = view.tint { albedo = [albedo[0] * t[0], albedo[1] * t[1], albedo[2] * t[2]] }
             // Open water lying on this top face (all of it in the column above).
@@ -988,14 +980,10 @@ fn sway_heights(view: &View) -> Vec<u8> {
     d
 }
 
-/// A grass or leaf cell hotter than this (°C) keeps the charring the view
-/// reports, even with a [`fv_draw::Leafy`] entry (see `build`).
-const LEAFY_CHAR_C: f32 = 120.0;
-
 /// A plant cell packed for the shader (tufts only, in `living.y`, where a
 /// solid's top-face cover goes): fill (bits 0–7), drought stress (8–15),
-/// and bit 24 set to say it's there. Hue is applied on the CPU (`leafy_colour`).
-fn pack_leafy(l: &fv_draw::Leafy) -> u32 { l.fill as u32 | (l.stress as u32) << 8 | 1 << 24 }
+/// and bits 24–31 all set to say it's there (a cover's growth code there is 1–4). Hue is applied on the CPU (`leafy_colour`).
+fn pack_leafy(l: &fv_draw::Leafy) -> u32 { l.fill as u32 | (l.stress as u32) << 8 | 0xff << 24 }
 
 /// A grass or leaf cell's colour (linear) as a plant: `base` (the
 /// substance's own, graded) is its summer green.

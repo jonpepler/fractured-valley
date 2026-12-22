@@ -242,6 +242,10 @@ impl Figures {
     }
 }
 
+/// Joints this far out (cells) aren't drawn: well inside i32 for the cell
+/// arithmetic below.
+const FAR: f32 = 1.0e8;
+
 /// The light around a figure (W/m² per band): the mean light of the
 /// surfaces at the top of the columns within a couple of cells of where it
 /// stands, if it stands near any; else the scene's mean (a bird high up).
@@ -350,14 +354,22 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_
     let mut out = Vec::new();
     let mut shadows = Vec::new();
     for (n, f) in figures.iter().enumerate() {
+        // Skip what can't be drawn: a size or place that isn't a finite
+        // number, or joints so far off that cell arithmetic would overflow.
+        let sane = |p: &[f32; 3]| p.iter().all(|v| v.is_finite() && v.abs() < FAR);
+        if !(f.size.is_finite() && f.size > 0.0) || !sane(&f.at) { continue }
         let posed;
         let joints: &[[f32; 3]] = if f.joints.len() == f.plan.joints() { &f.joints } else if f.joints.is_empty() { posed = fv_draw::standin::pose(f); &posed } else { continue };
-        if f.size <= 0.0 || joints.iter().any(|p| p.iter().any(|v| !v.is_finite())) { continue }
+        if !joints.iter().all(sane) { continue }
+        // A posed stand-in is laid out at least 0.1 cells big; size its
+        // bones to match.
+        let base = if f.joints.is_empty() { f.size.max(0.1) } else { f.size };
         // Too small to read: blow it up about where it is.
-        let k = (min_px / (f.size * PX_PER_CELL)).max(1.0);
+        let k = (min_px / (base * PX_PER_CELL)).max(1.0);
         let scaled: Vec<[f32; 3]>;
         let joints: &[[f32; 3]] = if k > 1.0 { scaled = joints.iter().map(|p| std::array::from_fn(|i| f.at[i] + (p[i] - f.at[i]) * k)).collect(); &scaled } else { joints };
-        let size = f.size * k;
+        if !joints.iter().all(sane) { continue }
+        let size = base * k;
         let light = light_near(view, f, joints, mean_light);
         // Long dead: pallor, toward a grey-green.
         let pale = f.dead as f32 / 255.0 * 0.7;
@@ -378,7 +390,7 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, mean_
             _ if f.hint == Hint::Swim => None,
             Plan::Biped if matches!(f.hint, Hint::Rest | Hint::Sleep) => Some((0.3 * size, 0.16 * size)),
             Plan::Biped => Some((0.15 * size, 0.13 * size)),
-            Plan::Quadruped => Some((0.45 * size, 0.15 * size * f.shape.girth as f32 / 100.0)),
+            Plan::Quadruped => Some((0.45 * size, 0.15 * size * f.shape.girth.max(20) as f32 / 100.0)),
             Plan::Bird => Some((0.3 * size, 0.22 * size)),
             Plan::Fish => None,
         };
