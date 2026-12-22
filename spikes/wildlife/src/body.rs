@@ -27,7 +27,13 @@ pub enum Intent {
 
 /// Something an animal can eat (the body's side of a mind's food concepts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Food { Tissue(u8), Voles, Insects, Carcass(u32), Worms }
+pub enum Food {
+    Tissue(u8), Voles, Insects, Carcass(u32), Worms,
+    /// Hunting rabbits on the field (`world::RABBIT_*`): a catch now and then, not a bite a tick.
+    Rabbits,
+    /// A food cache (`world::Cache`), by id.
+    Cache(u32),
+}
 
 #[derive(Clone, Debug, Hash)]
 pub struct Animal {

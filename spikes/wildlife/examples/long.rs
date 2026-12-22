@@ -126,6 +126,8 @@ fn main() -> std::io::Result<()> {
     let mut rec = Rec::open(&dir, &s)?;
     let mut eaten0 = s.diag.eaten[FOX_I as usize];
     let mut carried0 = s.diag.carried[FOX_I as usize];
+    let mut cached0 = s.diag.cached[FOX_I as usize];
+    let mut fc0 = s.diag.from_cache[FOX_I as usize];
     while s.day() < end {
         let t = Instant::now();
         let to = (s.day() / MONTH_D + 1) * MONTH_D;
@@ -147,17 +149,22 @@ fn main() -> std::io::Result<()> {
         // fields, and the year's cubs still alive.
         let fx = FOX_I as usize;
         let e = s.diag.eaten[fx]; let c = s.diag.carried[fx];
-        let d: Vec<i64> = (0..9).map(|k| (e[k] - eaten0[k]) / 1000).collect();
+        let d: Vec<i64> = (0..fv_wildlife::sim::NDIAG).map(|k| (e[k] - eaten0[k]) / 1000).collect();
+        let ca = s.diag.cached[fx];
+        let cached: i64 = (0..fv_wildlife::sim::NDIAG).map(|k| ca[k] - cached0[k]).sum::<i64>() / 1000;
         let foxes: Vec<_> = s.animals.iter().filter(|a| a.sp == FOX_I).collect();
         let adults = foxes.iter().filter(|a| a.mature(s.tick)).count();
         let year_start = fv_wildlife::sim::EPOCH + s.year() * YEAR;
         let cubs = foxes.iter().filter(|a| a.mother.is_some() && a.born >= year_start).count();
         let kg = |f: &dyn Fn(&fv_wildlife::world::Tile) -> i64| s.valley.tiles.iter().map(f).sum::<i64>() / 1_000_000;
-        eprintln!("  fox: adults {adults} young {} cubs-this-year alive {cubs} | ate g: plant {} fruit {} voles {} insects {} worms {} carc roe {} hare {} fox {} tit {} | carried to young {} to vixen {} | births {} deaths hunger {} age {} killed {} left {} arrived {} | kg voles {} worms {} fruit {}",
-            foxes.len() - adults, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], (c[0] - carried0[0]) / 1000, (c[1] - carried0[1]) / 1000,
+        eprintln!("  fox: adults {adults} young {} cubs-this-year alive {cubs} | ate g: plant {} fruit {} voles {} insects {} worms {} carc roe {} hare {} fox {} tit {} rabbits {} | carried to young {} to vixen {} | cached {} eaten from caches own {} others' {} (caches now {}, carcasses {}) | births {} deaths hunger {} age {} killed {} left {} arrived {} | kg voles {} worms {} fruit {} rabbits {}",
+            foxes.len() - adults, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], (c[0] - carried0[0]) / 1000, (c[1] - carried0[1]) / 1000,
+            cached, (s.diag.from_cache[fx][0] - fc0[0]) / 1000, (s.diag.from_cache[fx][1] - fc0[1]) / 1000, s.valley.caches.len(), s.valley.carcasses.len(),
             s.stats.births[fx], s.stats.deaths[fx][0], s.stats.deaths[fx][1], s.stats.deaths[fx][2], s.stats.left[fx], s.stats.arrived[fx],
-            kg(&|t| t.voles), kg(&|t| t.worms), kg(&|t| t.veg[5]));
-        eaten0 = e; carried0 = c;
+            kg(&|t| t.voles), kg(&|t| t.worms), kg(&|t| t.veg[5]), kg(&|t| t.rabbits));
+        let hi = HARE_I as usize;
+        eprintln!("  hare: {} | births {} deaths hunger {} age {} killed {} left {} arrived {} (totals)", s.count(HARE_I), s.stats.births[hi], s.stats.deaths[hi][0], s.stats.deaths[hi][1], s.stats.deaths[hi][2], s.stats.left[hi], s.stats.arrived[hi]);
+        eaten0 = e; carried0 = c; cached0 = ca; fc0 = s.diag.from_cache[fx];
     }
     let wall = t0.elapsed().as_secs_f64();
     status(&dir, &s, &b, seed, size, years, wall, before + wall, s.day() >= goal)?;

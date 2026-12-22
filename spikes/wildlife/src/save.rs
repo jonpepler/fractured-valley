@@ -23,10 +23,13 @@
 //! - `WRLD`: seed `u64`, tick `u32`, switches `u32` (bit 0: open edge; bit 1: patch foraging; other bits refused).
 //! - `VALY`: valley seed `u64`, w `i32`, h `i32`; then `w × h` tiles in row order, each: habitat
 //!   `u8`, z `i32`, veg `6 × i64` (fruit, version 5), reserve, voles, insects, worms, worms
-//!   taken tonight (both version 5), voles taken today (version 3) `i64`, dung `4 × i64`, litter
+//!   taken tonight (both version 5), voles taken today (version 3), rabbits, rabbits taken today
+//!   (both version 7) `i64`, dung `4 × i64`, litter
 //!   `4 × i64` (a `Mass` is its four substances in `Sub` order); carcass count `u32` and each
-//!   carcass: id `u32`, x, y `i32`, species `u8`, died `u32`, body `4 × i64`; next carcass id
-//!   `u32`; air `i64`; books: sun in, heat out `i64`, edge in, edge out `4 × i64` each, mass0,
+//!   carcass: id `u32`, x, y `i32`, species `u8`, died `u32`, body `4 × i64`, soft tissue at death
+//!   `i64` (version 7); next carcass id
+//!   `u32`; (version 7) cache count `u32` and each cache: id `u32`, x, y `i32`, owner `u32`, food
+//!   class `u8`, made `u32`, body `4 × i64`; next cache id `u32`; air `i64`; books: sun in, heat out `i64`, edge in, edge out `4 × i64` each, mass0,
 //!   energy0 `i64`; (version 4) searched count `u32` (0, or one per tile) and each: shares
 //!   `5 × u16` (version 6: `7 × u16`, ground mast and roe forbs added), as of tick `u32` (`world::Searched`).
 //! - `ANIM`: count `u32`, then each animal in id order: id `u32`, species `u8`, female `bool`,
@@ -38,7 +41,8 @@
 //!
 //! An intent is a tag `u8` and its fields: 0 rest; 1 sleep; 2 walk x, y `i32`; 3 forage x, y `i32`
 //! and food; 4 flee from x, y `i32`; 5 chase target `u32`; 6 alert. A food is a tag `u8` and a
-//! `u32`: 0 tissue (index), 1 voles (0), 2 insects (0), 3 carcass (id), 4 worms (0, version 5).
+//! `u32`: 0 tissue (index), 1 voles (0), 2 insects (0), 3 carcass (id), 4 worms (0, version 5),
+//! 5 rabbits (0), 6 cache (id) (both version 7).
 //!
 //! ## Adding sections (minds, M1)
 //!
@@ -53,10 +57,10 @@
 use crate::body::{Animal, Food, Intent};
 use crate::sim::{Sim, Stats, Switches};
 use crate::units::{Mass, SUBS};
-use crate::world::{Books, Carcass, Habitat, Searched, Tile, Valley, HABITATS, NT};
+use crate::world::{Books, Cache, Carcass, Habitat, Searched, Tile, Valley, HABITATS, NT};
 
 pub const MAGIC: &[u8; 8] = b"FVWILDK1";
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// A section beyond the world's own: a four-byte tag and its payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,21 +201,28 @@ fn world_part(w: &mut Vec<u8>, sim: &Sim) {
 
 fn valley_part(w: &mut Vec<u8>, v: &Valley) {
     // Destructured so a new field fails to compile here until the format holds it.
-    let Valley { seed, w: vw, h, tiles, carcasses, next_carcass, air, books, searched } = v;
+    let Valley { seed, w: vw, h, tiles, carcasses, next_carcass, caches, next_cache, air, books, searched, rabbit_k: _ } = v;
     put_u64(w, *seed); put_i32(w, *vw); put_i32(w, *h);
     for t in tiles {
-        let Tile { hab, z, veg, reserve, voles, insects, worms, worms_taken, vole_taken, dung, litter } = t;
+        let Tile { hab, z, veg, reserve, voles, insects, worms, worms_taken, vole_taken, rabbits, rabbit_taken, dung, litter } = t;
         put_u8(w, *hab as u8); put_i32(w, *z);
         for k in veg { put_i64(w, *k); }
         put_i64(w, *reserve); put_i64(w, *voles); put_i64(w, *insects); put_i64(w, *worms); put_i64(w, *worms_taken); put_i64(w, *vole_taken);
+        put_i64(w, *rabbits); put_i64(w, *rabbit_taken);
         put_mass(w, dung); put_mass(w, litter);
     }
     put_u32(w, carcasses.len() as u32);
     for c in carcasses {
-        let Carcass { id, x, y, species, died, body } = c;
-        put_u32(w, *id); put_i32(w, *x); put_i32(w, *y); put_u8(w, *species); put_u32(w, *died); put_mass(w, body);
+        let Carcass { id, x, y, species, died, body, start } = c;
+        put_u32(w, *id); put_i32(w, *x); put_i32(w, *y); put_u8(w, *species); put_u32(w, *died); put_mass(w, body); put_i64(w, *start);
     }
     put_u32(w, *next_carcass);
+    put_u32(w, caches.len() as u32);
+    for c in caches {
+        let Cache { id, x, y, owner, cls, made, body } = c;
+        put_u32(w, *id); put_i32(w, *x); put_i32(w, *y); put_u32(w, *owner); put_u8(w, *cls); put_u32(w, *made); put_mass(w, body);
+    }
+    put_u32(w, *next_cache);
     put_i64(w, *air);
     let Books { sun_in, heat_out, edge_in, edge_out, mass0, energy0 } = books;
     put_i64(w, *sun_in); put_i64(w, *heat_out); put_mass(w, edge_in); put_mass(w, edge_out); put_i64(w, *mass0); put_i64(w, *energy0);
@@ -220,7 +231,7 @@ fn valley_part(w: &mut Vec<u8>, v: &Valley) {
 }
 
 fn food(w: &mut Vec<u8>, f: Food) {
-    let (t, v) = match f { Food::Tissue(k) => (0, k as u32), Food::Voles => (1, 0), Food::Insects => (2, 0), Food::Carcass(id) => (3, id), Food::Worms => (4, 0) };
+    let (t, v) = match f { Food::Tissue(k) => (0, k as u32), Food::Voles => (1, 0), Food::Insects => (2, 0), Food::Carcass(id) => (3, id), Food::Worms => (4, 0), Food::Rabbits => (5, 0), Food::Cache(id) => (6, id) };
     put_u8(w, t); put_u32(w, v);
 }
 
@@ -278,7 +289,7 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
     let seed = r.u64()?;
     let (w, h) = (r.i32()?, r.i32()?);
     if w <= 0 || h <= 0 { return Err("bad valley size".into()); }
-    const TILE_BYTES: usize = 1 + 4 + 8 * NT + 8 * 6 + 8 * SUBS * 2;
+    const TILE_BYTES: usize = 1 + 4 + 8 * NT + 8 * 8 + 8 * SUBS * 2;
     let n = (w as u64) * (h as u64);
     if n > (r.left() / TILE_BYTES) as u64 { return Err("tiles run past the section".into()); }
     let mut tiles = Vec::with_capacity(n as usize);
@@ -288,20 +299,34 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
         let mut veg = [0i64; NT];
         for k in veg.iter_mut() { *k = r.i64()?; }
         let (reserve, voles, insects, worms, worms_taken, vole_taken) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?);
+        let (rabbits, rabbit_taken) = (r.i64()?, r.i64()?);
         let (dung, litter) = (r.mass()?, r.mass()?);
-        tiles.push(Tile { hab, z, veg, reserve, voles, insects, worms, worms_taken, vole_taken, dung, litter });
+        tiles.push(Tile { hab, z, veg, reserve, voles, insects, worms, worms_taken, vole_taken, rabbits, rabbit_taken, dung, litter });
     }
     let nc = r.u32()?;
-    if nc as usize > r.left() / 49 { return Err("carcasses run past the section".into()); }
+    if nc as usize > r.left() / 57 { return Err("carcasses run past the section".into()); }
     let mut carcasses = Vec::with_capacity(nc as usize);
     for _ in 0..nc {
         let (id, x, y) = (r.u32()?, r.i32()?, r.i32()?);
         let species = r.species()?;
         let died = r.u32()?;
         let body = r.mass()?;
-        carcasses.push(Carcass { id, x, y, species, died, body });
+        let start = r.i64()?;
+        carcasses.push(Carcass { id, x, y, species, died, body, start });
     }
     let next_carcass = r.u32()?;
+    let ncache = r.u32()?;
+    if ncache as usize > r.left() / 53 { return Err("caches run past the section".into()); }
+    let mut caches = Vec::with_capacity(ncache as usize);
+    for _ in 0..ncache {
+        let (id, x, y, owner) = (r.u32()?, r.i32()?, r.i32()?, r.u32()?);
+        let cls = r.u8()?;
+        if cls as usize >= crate::sim::NDIAG { return Err(format!("bad cache food {cls}")); }
+        let made = r.u32()?;
+        let body = r.mass()?;
+        caches.push(Cache { id, x, y, owner, cls, made, body });
+    }
+    let next_cache = r.u32()?;
     let air = r.i64()?;
     let books = Books { sun_in: r.i64()?, heat_out: r.i64()?, edge_in: r.mass()?, edge_out: r.mass()?, mass0: r.i64()?, energy0: r.i64()? };
     let ns = r.u32()? as usize;
@@ -312,7 +337,8 @@ fn read_valley(r: &mut Reader) -> Result<Valley, String> {
         for k in s.iter_mut() { *k = r.u16()?; if *k > 1000 { return Err("searched share past 1000".into()); } }
         searched.push(Searched { s, at: r.u32()? });
     }
-    Ok(Valley { seed, w, h, tiles, carcasses, next_carcass, air, books, searched })
+    let rabbit_k = crate::world::rabbit_k(&tiles, w, h);
+    Ok(Valley { seed, w, h, tiles, carcasses, next_carcass, caches, next_cache, air, books, searched, rabbit_k })
 }
 
 fn read_food(r: &mut Reader) -> Result<Food, String> {
@@ -323,6 +349,8 @@ fn read_food(r: &mut Reader) -> Result<Food, String> {
         2 if v == 0 => Food::Insects,
         3 => Food::Carcass(v),
         4 if v == 0 => Food::Worms,
+        5 if v == 0 => Food::Rabbits,
+        6 => Food::Cache(v),
         _ => return Err(format!("bad food {t}/{v}")),
     })
 }
@@ -369,17 +397,19 @@ fn read_stats(r: &mut Reader) -> Result<Stats, String> {
 // code (`fv_mind_lab::long::ck`, zig-zag varints, the same `Ck` description that saves and loads
 // the mind lab's village minds). The payload, in order:
 //
-// - format `BRAIN_FORMAT` (4: eight food kinds in the patch cache);
+// - format `BRAIN_FORMAT` (5: nine food kinds in the patch cache, remembered caches, and this
+//   length), then the length in bytes of everything after it;
 // - the patch cache (`Patches`: a derived cache, but a stale one, refreshed a slice per tick, so
 //   what it holds now changes what minds see): present `0/1`, then pw, ph, per patch the best tile
-//   and amount of each of 8 food kinds (format 4; 5 before), cover, water, far cover, and the round-robin cursor `next`;
+//   and amount of each of 9 food kinds (format 5; 8 in format 4, 5 before), cover, water, far cover, and the round-robin cursor `next`;
 // - the measures thinks, idles, nights, and the obituaries (id, cause, last reason);
 // - the minds, in id order, each: id, species, temperament (reactivity, aggression), `who`; the
 //   `Mind` read into place (`Ck for Mind`: overlay, fast weights, state, places, expectations,
 //   episodes, plan, buffered senses, `every`/`phase`/`cont`/`last_think` and the rest); then the
 //   fields that `Ck` skips because the mind lab's village runs rebuild them from their spec: the
 //   12 `Config` switches the wild layer turns on, `found_empty`, `life_h`, `seeing`, `fast`; then
-//   the wild layer's own: `last_seen`, `eating`, `sated`, `slept_from`.
+//   the wild layer's own: `last_seen`, `eating`, `sated`, `slept_from`, `rate_avg`, `fed`,
+//   `quest`, and (format 5) `caches`.
 //
 // Not saved: the spatial index, its tick and the scratch buffers (rebuilt on the first decide of
 // the next tick: a save is always between ticks, so the index is always stale then), the species'
@@ -395,7 +425,7 @@ use fv_mind_lab::store::Runtime;
 /// The tag of the brain's section.
 pub const BRAIN_TAG: [u8; 4] = *b"BRN1";
 /// The `BRN1` payload's own format number.
-pub const BRAIN_FORMAT: i64 = 4;
+pub const BRAIN_FORMAT: i64 = 5;
 
 const CAUSES: [Cause; 4] = [Cause::Hunger, Cause::Age, Cause::Killed, Cause::Left];
 
@@ -423,8 +453,8 @@ pub fn minds_hash(brain: &MindBrain) -> u64 {
         h.write_u32(w.id);
         h.write_u64(w.mind.state_hash());
         let mut c = Cx::writer();
-        let (mut ls, mut e, mut sa, mut sf, mut ra, mut fd, mut q) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.rate_avg, w.fed.clone(), w.quest);
-        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); ra.ck(&mut c); fd.ck(&mut c); q.ck(&mut c);
+        let (mut ls, mut e, mut sa, mut sf, mut ra, mut fd, mut q, mut ca) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.rate_avg, w.fed.clone(), w.quest, w.caches.clone());
+        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); ra.ck(&mut c); fd.ck(&mut c); q.ck(&mut c); ca.ck(&mut c);
         h.write(&c.buf);
     }
     h.finish()
@@ -433,7 +463,6 @@ pub fn minds_hash(brain: &MindBrain) -> u64 {
 /// The `BRN1` payload of a brain.
 pub fn brain_bytes(brain: &MindBrain) -> Vec<u8> {
     let mut c = Cx::writer();
-    c.v(BRAIN_FORMAT);
     let mut bounded = brain.bounded; bounded.ck(&mut c);
     let mut p = brain.patches.clone();
     p.is_some().ck(&mut c);
@@ -456,10 +485,16 @@ pub fn brain_bytes(brain: &MindBrain) -> Vec<u8> {
         let mut who = w.mind.who; who.ck(&mut c);
         let mut m = w.mind.map_store(w.mind.store.clone());
         mind_ck(&mut m, &mut c);
-        let (mut ls, mut e, mut sa, mut sf, mut ra, mut fd, mut q) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.rate_avg, w.fed.clone(), w.quest);
-        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); ra.ck(&mut c); fd.ck(&mut c); q.ck(&mut c);
+        let (mut ls, mut e, mut sa, mut sf, mut ra, mut fd, mut q, mut ca) = (w.last_seen.clone(), w.eating, w.sated, w.slept_from, w.rate_avg, w.fed.clone(), w.quest, w.caches.clone());
+        ls.ck(&mut c); e.ck(&mut c); sa.ck(&mut c); sf.ck(&mut c); ra.ck(&mut c); fd.ck(&mut c); q.ck(&mut c); ca.ck(&mut c);
     }
-    c.buf
+    // (Format 5: the format, then the length of what follows, so a cut or lengthened section is
+    // refused before any mind is read: the mind lab's reader can panic on a mind cut short.)
+    let mut h = Cx::writer();
+    h.v(BRAIN_FORMAT);
+    h.v(c.buf.len() as i64);
+    h.buf.extend_from_slice(&c.buf);
+    h.buf
 }
 
 fn patches_ck(p: &mut Patches, c: &mut Cx) {
@@ -485,6 +520,9 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
     let mut c = Cx::reader(data.to_vec());
     let bad = |c: &Cx| -> Result<(), String> { match c.error() { Some(e) => Err(format!("brain section: {e}")), None => Ok(()) } };
     if c.v(0) != BRAIN_FORMAT { bad(&c)?; return Err("brain section: unknown format".into()); }
+    let n = c.v(0);
+    bad(&c)?;
+    if n < 0 || n as usize != data.len() - c.pos { return Err("brain section: length doesn't match".into()); }
     let mut b = MindBrain::new();
     b.bounded.ck(&mut c);
     let mut has = false; has.ck(&mut c);
@@ -532,8 +570,8 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
         let mut m = Mind::new(&ws.species, t, who);
         mind_ck(&mut m, &mut c);
         m.cfg.place_cap = crate::brain::place_cap(b.bounded);
-        let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, rate_avg: 0, fed: vec![], quest: None };
-        w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c); w.rate_avg.ck(&mut c); w.fed.ck(&mut c); w.quest.ck(&mut c);
+        let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, rate_avg: 0, fed: vec![], quest: None, caches: vec![] };
+        w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c); w.rate_avg.ck(&mut c); w.fed.ck(&mut c); w.quest.ck(&mut c); w.caches.ck(&mut c);
         bad(&c)?;
         if w.mind.temperament != t || w.mind.who != who { return Err(format!("brain section: mind {id} disagrees with its header")); }
         b.minds.push(w);

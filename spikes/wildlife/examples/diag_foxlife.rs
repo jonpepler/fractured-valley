@@ -97,6 +97,7 @@ fn main() {
                     Food::Carcass(cid) => match origin.get(&cid).map(|s| s.as_str()) {
                         Some(o) if o.starts_with("kill brown") => "kill hare", Some(o) if o.starts_with("kill great") => "kill tit", Some(o) if o.starts_with("kill roe") => "kill roe",
                         Some(o) if o.starts_with("kill") => "kill other", Some(o) if o.contains("fox") => "fox carrion", Some(_) => "carrion", None => "carcass?" },
+                    Food::Rabbits => "rabbits", Food::Cache(_) => "cache",
                 };
                 *t.ticks.entry(key).or_default() += 1;
                 // Eaten ≈ gut after − gut before + what passed (estimated on the gut after).

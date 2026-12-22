@@ -20,8 +20,8 @@ pub enum Plan { Quadruped, Bird }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Diet {
     pub grass: u16, pub browse: u16, pub shoot: u16, pub bark: u16, pub seed: u16,
-    /// Small prey fields (stand-ins, ruling R1), earthworms among them.
-    pub voles: u16, pub insects: u16, pub worms: u16,
+    /// Small prey fields (stand-ins, ruling R1), earthworms and rabbits among them.
+    pub voles: u16, pub insects: u16, pub worms: u16, pub rabbits: u16,
     /// Fleshy fruit (`Tissue::Fruit`).
     pub fruit: u16,
     /// Carcasses, and live prey animals (by species index).
@@ -110,7 +110,7 @@ pub const ROE: Species = Species {
     lean_mg: 6_250_000, fat_min_mg: 500_000, fat_max_mg: 3_000_000, starve_lean: 750,
     fmr_j_day: 8_150_000, cot_mj_cm: 960, assim_plant: 600, assim_meat: 0,
     gut_mg: 1_200_000, bite_mg: 800, gut_half_ticks: 2_400,
-    diet: Diet { grass: 300, browse: 700, shoot: 800, bark: 100, seed: 600, voles: 0, insects: 0, worms: 0, fruit: 200, carrion: 0, prey: [0; 4] },
+    diet: Diet { grass: 300, browse: 700, shoot: 800, bark: 100, seed: 600, voles: 0, insects: 0, worms: 0, rabbits: 0, fruit: 200, carrion: 0, prey: [0; 4] },
     walk_cm: 1_500, forage_cm: 300, run_cm: 22_500, sight_cm: 30_000, hear_cm: 30_000,
     mature_d: 425, max_age_d: 15 * 365, litter: (1, 3), broods: 1, gestation_d: 290, birth_from_d: 130, birth_to_d: 175,
     born_lean_mg: 375_000, born_fat_mg: 30_000, wean_d: 90, breed_fat: 400, territorial: false, social: false,
@@ -124,7 +124,7 @@ pub const HARE: Species = Species {
     lean_mg: 950_000, fat_min_mg: 40_000, fat_max_mg: 380_000, starve_lean: 750,
     fmr_j_day: 2_050_000, cot_mj_cm: 270, assim_plant: 550, assim_meat: 0,
     gut_mg: 150_000, bite_mg: 200, gut_half_ticks: 600,
-    diet: Diet { grass: 900, browse: 100, shoot: 400, bark: 300, seed: 500, voles: 0, insects: 0, worms: 0, fruit: 0, carrion: 0, prey: [0; 4] },
+    diet: Diet { grass: 900, browse: 100, shoot: 400, bark: 300, seed: 500, voles: 0, insects: 0, worms: 0, rabbits: 0, fruit: 0, carrion: 0, prey: [0; 4] },
     walk_cm: 1_500, forage_cm: 200, run_cm: 27_000, sight_cm: 20_000, hear_cm: 30_000,
     mature_d: 225, max_age_d: 12 * 365, litter: (2, 4), broods: 4, gestation_d: 42, birth_from_d: 40, birth_to_d: 260,
     born_lean_mg: 30_000, born_fat_mg: 3_000, wean_d: 30, breed_fat: 300, territorial: false, social: false,
@@ -141,12 +141,17 @@ pub const HARE: Species = Species {
 /// and invertebrates were each 10 % or less (Reynolds & Tapper 1995, *Wildl. Biol.* 1 [S
 /// abstract]). Foxes digest fruit far worse than meat, about 51 % against 89 % for mice (Jaslow
 /// 1987 [S]): `assim_plant` 500. Diet weights worms 700, fruit 500 [U].
+///
+/// Rabbits (`world::RABBIT_*`): in lowland Britain the main prey, with hares: medium mammals were
+/// 50–75 % of winter prey mass (Webbon et al. 2006, *Mammal Rev.* 36: 85–97 [V abstract]) and 74 %
+/// of the year's on a southern English farm, mainly rabbits (Baker et al. 2006 [V]); weight 900,
+/// as voles [U].
 pub const FOX: Species = Species {
     name: "red fox", plan: Plan::Quadruped, mass_g: 6_000,
     lean_mg: 1_500_000, fat_min_mg: 60_000, fat_max_mg: 900_000, starve_lean: 750,
     fmr_j_day: 2_860_000, cot_mj_cm: 360, assim_plant: 500, assim_meat: 850,
     gut_mg: 300_000, bite_mg: 1_000, gut_half_ticks: 1_000,
-    diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 0, voles: 900, insects: 300, worms: 700, fruit: 500, carrion: 800, prey: [400, 600, 0, 50] },
+    diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 0, voles: 900, insects: 300, worms: 700, rabbits: 900, fruit: 500, carrion: 800, prey: [400, 600, 0, 50] },
     walk_cm: 1_800, forage_cm: 600, run_cm: 19_500, sight_cm: 15_000, hear_cm: 20_000,
     mature_d: 300, max_age_d: 10 * 365, litter: (3, 6), broods: 1, gestation_d: 52, birth_from_d: 75, birth_to_d: 110,
     born_lean_mg: 25_000, born_fat_mg: 2_000, wean_d: 60, breed_fat: 300, territorial: true, social: false,
@@ -160,7 +165,7 @@ pub const TIT: Species = Species {
     lean_mg: 4_500, fat_min_mg: 200, fat_max_mg: 2_000, starve_lean: 800,
     fmr_j_day: 75_000, cot_mj_cm: 0, assim_plant: 700, assim_meat: 800,
     gut_mg: 1_500, bite_mg: 20, gut_half_ticks: 120,
-    diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 700, voles: 0, insects: 900, worms: 0, fruit: 0, carrion: 0, prey: [0; 4] },
+    diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 700, voles: 0, insects: 900, worms: 0, rabbits: 0, fruit: 0, carrion: 0, prey: [0; 4] },
     walk_cm: 13_500, forage_cm: 300, run_cm: 13_500, sight_cm: 5_000, hear_cm: 10_000,
     mature_d: 300, max_age_d: 9 * 365, litter: (6, 12), broods: 1, gestation_d: 14, birth_from_d: 120, birth_to_d: 150,
     born_lean_mg: 400, born_fat_mg: 20, wean_d: 35, breed_fat: 300, territorial: true, social: false,

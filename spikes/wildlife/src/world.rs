@@ -76,6 +76,118 @@ pub const WORM_UP_PM: i64 = 5;
 pub const DAMP_NIGHT_PM: [u64; 12] = [200, 250, 400, 450, 400, 300, 250, 300, 450, 550, 500, 250];
 /// Worms are on the surface from the first hours after dark to before dawn [U]: hours 20–05.
 pub fn worm_hour(hour: u32) -> bool { !(6..20).contains(&hour) }
+/// **Rabbits (ruling R1: animals too small and numerous for minds become booked fields with
+/// sourced rates).** The European rabbit, *Oryctolagus cuniculus*: the main prey of lowland British
+/// foxes (medium mammals, mainly lagomorphs, were 50–75 % of the winter prey mass ingested in
+/// arable and pastoral Britain, Webbon, Baker, Cole & Harris 2006, *Mammal Rev.* 36: 85–97 [V
+/// abstract]; rabbits were most of the 74 % medium mammals on a southern English farm, Baker et al.
+/// 2006, *Wildl. Biol.* 12: 39–50 [V]).
+///
+/// An adult is 1.2–1.5 kg [U, wildlifeonline]: 1.4 kg, lean dry 350 g (a quarter, as every species
+/// here). Capacity (mg dry per tile) by where warrens are: rabbits dig in banks and scrub and feed
+/// on short grass within some tens of metres of cover (home range 0.3–0.7 ha [U, wildlifeonline],
+/// a radius of 30–47 m), so grass and scrub within `RABBIT_EDGE_TILES` of scrub or wood hold
+/// 15 rabbits/ha at the autumn peak [U: British farmland densities run from under 1 to some tens
+/// per ha (Trout, Langton, Smith, Haines & Bell 2000, *J. Zool.* 252: 227–238 [U]: abundance by
+/// habitat and region)], open grass away from cover 2/ha [U], wood 1/ha [U]. 15/ha is 0.096 of a
+/// rabbit per 64 m² tile, 33.6 g dry.
+pub const RABBIT_MG: i64 = 350_000;
+pub const RABBIT_K_EDGE: i64 = 33_600;
+pub const RABBIT_K_OPEN: i64 = 4_480;
+pub const RABBIT_K_WOOD: i64 = 2_240;
+pub const RABBIT_EDGE_TILES: i32 = 4;
+/// Births (per mille of the stock's mass a day, scaled by room under the capacity) from February
+/// to August (days 32–243): most kittens are born February–August, litters of about 5 after 28–33
+/// days, and few does raise more than 10 young a year [U, wildlifeonline]; 5 young per rabbit a
+/// year over 212 days, each counted at about a third of adult mass when it leaves the stop [U],
+/// is 8 ‰ a day of mass at weaning; young grow to adult size over the summer, so the field's
+/// production is about half as much again (12 ‰), and the logistic room halves it near capacity,
+/// so 25 at low density [D; at 15 the field did not grow in spring].
+pub const RABBIT_BIRTH_PM: i64 = 25;
+pub const RABBIT_BREED: (u32, u32) = (32, 244);
+/// Deaths (per mille a day, all causes but those predators in the valley take, which stand in for
+/// a day's deaths as for voles): 6 in the breeding season, 4 in winter, so about 15 % of a year's
+/// mass survives the year [D], as up to 90 % of young die by winter (Natural England note [U]) and
+/// adults live 3–4 years [U]. Disease is in it: myxomatosis killed 12–19 % of field rabbits a
+/// year by the 1970s (Ross & Sanders 1984, *J. Hyg.* 92: 255–261 [U, search summary]); rabbit
+/// haemorrhagic disease since 1992 [U: no British rate read].
+pub const RABBIT_DEATH_PM: (i64, i64) = (6, 4);
+/// Upkeep: a rabbit eats about 5 % of its live mass a day in dry grass and herbs [U], 200 ‰ of its
+/// own lean dry mass, respired; new rabbit costs ten times its mass in food, as voles.
+pub const RABBIT_UPKEEP_PM: i64 = 200;
+
+/// The rabbit capacity of every tile (`RABBIT_K_*`), from the habitats.
+pub fn rabbit_k(tiles: &[Tile], w: i32, h: i32) -> Vec<i64> {
+    let r = RABBIT_EDGE_TILES;
+    let mut cover = vec![false; tiles.len()];
+    for (i, t) in tiles.iter().enumerate() { cover[i] = matches!(t.hab, Habitat::Scrub | Habitat::Wood); }
+    // (A tile is near cover when any tile within r tiles, by rows then columns, is scrub or wood.)
+    let mut near_row = vec![false; tiles.len()];
+    for y in 0..h { for x in 0..w {
+        near_row[(y * w + x) as usize] = ((x - r).max(0)..=(x + r).min(w - 1)).any(|xx| cover[(y * w + xx) as usize]);
+    } }
+    let mut k = vec![0i64; tiles.len()];
+    for y in 0..h { for x in 0..w {
+        let i = (y * w + x) as usize;
+        let near = ((y - r).max(0)..=(y + r).min(h - 1)).any(|yy| near_row[(yy * w + x) as usize]);
+        k[i] = match tiles[i].hab {
+            Habitat::Water => 0,
+            Habitat::Wood => RABBIT_K_WOOD,
+            Habitat::Scrub => RABBIT_K_EDGE,
+            Habitat::Meadow | Habitat::Open => if near { RABBIT_K_EDGE } else { RABBIT_K_OPEN },
+        };
+    } }
+    k
+}
+
+/// **Seasonal rot (`Valley::day`), mirroring the engine's rot model (WO22, `fv-rot`) in integer
+/// day steps.** Air temperature by month in lowland England (°C ×10) [U: Met Office climate
+/// averages, roughly]. A carcass's soft tissue (fat and lean) is lost two ways:
+/// - **microbes**, every day: `fv-rot`'s `k_flesh`, 20 a year at 25 °C (fitted so insect-excluded
+///   carcasses keep at least half at 300 ADD; Payne 1965, Simmons et al. 2010 [S, via fv-rot]),
+///   scaled by Lloyd & Taylor 1994's soil-respiration response to temperature (1 at 25 °C), worked
+///   out offline per month: `MICROBE_PPM` (per million a day) [D];
+/// - **blowfly larvae** (`fv-rot`'s stand-in): eggs are laid on the first day after death the air is
+///   10 °C or more; the cohort's clock runs in degree-days above 9 °C (Grassberger & Reiter 2001
+///   [S, via fv-rot]); they hatch at 10, feed fully from 30 to 90 and leave at 120 (~240 ADD above
+///   0 °C; Woolf, Simmons & Singh 2016: 237–267 ADD [S, via fv-rot]); at full feed they eat
+///   `LARVAE_RATE_PM` (125 ‰) of the carcass's soft tissue at death a day at 25 °C, scaled by
+///   (T − 9)/16. A third of what they eat leaves as larvae, the rest is respired: here all of it
+///   goes to the air (the larvae are not booked in this valley) [U]. So half a carcass goes in a
+///   week of a warm summer, and in winter (no month here reaches 10 °C from November to April) a
+///   carcass loses only about 1 % a day to microbes and persists for weeks.
+/// A carcass goes to litter (dry remains and bone) after `CARCASS_ADD` degree-days above 0 °C:
+/// 700, the end of advanced decay in Megyesi, Nawrocki & Haskell 2005 [S, as placed in fv-rot's
+/// spoilage stages], or once under a gram of soft tissue is left.
+pub const TEMP_10: [i64; 12] = [45, 47, 67, 88, 120, 150, 170, 168, 145, 110, 75, 50];
+pub const MICROBE_PPM: [i64; 12] = [9_399, 9_628, 12_127, 15_175, 20_700, 26_885, 31_565, 31_077, 25_785, 18_856, 13_236, 9_979];
+pub const LARVAE_RATE_PM: i64 = 125;
+pub const CARCASS_ADD: i64 = 700;
+/// Caches rot by microbes alone (buried, out of the flies' reach [U]) and are gone after twice the
+/// degree-days [U; petrels a fox cached under a rock in July were well preserved four months later
+/// (Sklepkovych 1994 [U, via wildlifeonline])].
+pub const CACHE_ADD: i64 = 2 * CARCASS_ADD;
+/// Degree-days (°C, above 0) from day `d0` to day `d1` (days since the run's start, `d1` excluded).
+pub fn degree_days(d0: u32, d1: u32) -> i64 {
+    let mut s = 0i64;
+    for d in d0..d1 { s += TEMP_10[month_of(d % YEAR_D)]; }
+    s / 10
+}
+/// The blowfly larvae's feeding on day `today` of a carcass that died on day `died` (days since the
+/// run's start), as a share (per million) of its soft tissue at death: the hump at the cohort's
+/// clock (degree-days above 9 °C since the eggs, ×10) at the middle of the day, × the rate.
+pub fn larvae_ppm(died: u32, today: u32) -> i64 {
+    let warm = |d: u32| TEMP_10[month_of(d % YEAR_D)];
+    let Some(eggs) = (died..=today).find(|&d| warm(d) >= 100) else { return 0 };
+    let mut clock = 0i64;
+    for d in eggs..today { clock += (warm(d) - 90).max(0); }
+    let t = (warm(today) - 90).max(0);
+    let mid = clock + t / 2;
+    // The hump (per mille), clock ×10: 0 to 100, up to 1000 at 300, flat to 900, down to 0 at 1200.
+    let hump = if mid <= 100 { 0 } else if mid < 300 { (mid - 100) * 1000 / 200 } else if mid <= 900 { 1000 } else if mid < 1200 { (1200 - mid) * 1000 / 300 } else { 0 };
+    LARVAE_RATE_PM * hump * t / 160
+}
+
 /// Fruit crop varies from year to year (per mille of the peak, seeded per year) [U: 500–1500].
 /// It sets from 1 August to 30 September (days 213–273) and is lost at 20 ‰ a day (half in about
 /// 35 days: blackberries rot within weeks, haws and hips hang on into winter, and thrushes,
@@ -106,13 +218,34 @@ pub struct Tile {
     /// Voles taken by predators on this tile since the last day (mg): set against the field's own
     /// deaths that day (`Valley::day`), since the measured vole mortality already includes predation.
     pub vole_taken: i64,
+    /// **Rabbits** (mg, `Sub::Lean`; ruling R1, `RABBIT_K`), and what predators took of them since
+    /// the last day (mg; set against the field's own deaths, as for voles).
+    pub rabbits: i64,
+    pub rabbit_taken: i64,
     /// Dead matter: dung and plant litter (any substance).
     pub dung: Mass,
     pub litter: Mass,
 }
 
 #[derive(Clone, Debug, Hash)]
-pub struct Carcass { pub id: u32, pub x: i32, pub y: i32, pub species: u8, pub died: u32, pub body: Mass }
+pub struct Carcass {
+    pub id: u32, pub x: i32, pub y: i32, pub species: u8, pub died: u32, pub body: Mass,
+    /// Soft tissue (fat and lean, mg) at death: what the blowfly larvae's rate is a share of.
+    pub start: i64,
+}
+
+/// **A food cache** (a scatter hoard): meat a fox has buried at a spot, booked matter like a
+/// carcass. `cls` is the food it came from, as `sim::Diag` counts foods (2 voles, 5–8 carcasses of
+/// roe, hare, fox, tit, 9 rabbits), so what is eaten from it is counted as that food.
+///
+/// Red foxes cache surplus food in scattered holes, one item each, and find their own caches
+/// again by memory (Macdonald 1976, *Z. Tierpsychol.* 42: 170–185 [V abstract: "the fox's ability
+/// to rediscover its caches"]); of 45 scatter hoards of petrels made by two foxes, 28 % were
+/// recovered within a day, 53 % within a week and at least 62 % within two weeks (Sklepkovych &
+/// Montevecchi 1996, *Arctic* 49: 228–234 [U, via wildlifeonline]); other foxes and other
+/// scavengers raid some (Henry 1986 [U]).
+#[derive(Clone, Debug, Hash)]
+pub struct Cache { pub id: u32, pub x: i32, pub y: i32, pub owner: u32, pub cls: u8, pub made: u32, pub body: Mass }
 
 /// The world's books: everything that came in or left, so `mass_gap` and `energy_gap` close.
 #[derive(Clone, Debug, Default, Hash)]
@@ -137,12 +270,17 @@ pub struct Valley {
     pub tiles: Vec<Tile>,
     pub carcasses: Vec<Carcass>,
     pub next_carcass: u32,
+    /// Food caches (`Cache`), and the next cache id.
+    pub caches: Vec<Cache>,
+    pub next_cache: u32,
     /// The air and the soil's minerals: where plants build from and respiration returns to (mg).
     pub air: i64,
     pub books: Books,
     /// Per tile, how much of each patch food has been searched out (`Searched`); empty unless
     /// `Switches::patch_foraging` (allocated at its first search).
     pub searched: Vec<Searched>,
+    /// Rabbit capacity per tile (mg; `rabbit_k`): derived from the habitats, never saved.
+    pub rabbit_k: Vec<i64>,
 }
 
 /// **Search depletion (resource depression; Charnov, Orians & Hyatt 1976 [S]), with
@@ -232,7 +370,7 @@ impl Valley {
                         let woodiness = n1 + (d as i64 * 400 / w as i64);
                         if woodiness > 640 { Habitat::Wood } else if woodiness > 560 { Habitat::Scrub } else { Habitat::Open }
                     };
-                let mut t = Tile { hab, z, veg: [0; NT], reserve: 0, voles: 0, insects: 0, worms: 0, worms_taken: 0, vole_taken: 0, dung: Mass::ZERO, litter: Mass::ZERO };
+                let mut t = Tile { hab, z, veg: [0; NT], reserve: 0, voles: 0, insects: 0, worms: 0, worms_taken: 0, vole_taken: 0, rabbits: 0, rabbit_taken: 0, dung: Mass::ZERO, litter: Mass::ZERO };
                 let hi = hab as usize;
                 // Start in early January: winter standing stock (a third of peak grass, half of
                 // browse and bark, no shoots, some mast and a twentieth of the fruit left), reserve equal
@@ -247,7 +385,10 @@ impl Valley {
                 tiles.push(t);
             }
         }
-        let mut v = Valley { seed, w, h, tiles, carcasses: vec![], next_carcass: 0, air: 1_000_000_000_000_000, books: Books::default(), searched: vec![] };
+        // Rabbits start at half the capacity, as voles (early January, before breeding).
+        let rk = rabbit_k(&tiles, w, h);
+        for (t, k) in tiles.iter_mut().zip(&rk) { t.rabbits = k / 2; }
+        let mut v = Valley { seed, w, h, tiles, carcasses: vec![], next_carcass: 0, caches: vec![], next_cache: 0, air: 1_000_000_000_000_000, books: Books::default(), searched: vec![], rabbit_k: rk };
         v.books.mass0 = 0; v.books.energy0 = 0;
         v
     }
@@ -269,10 +410,11 @@ impl Valley {
         let mut m = Mass::ZERO;
         for t in &self.tiles {
             m.0[Sub::Plant as usize] += t.veg.iter().sum::<i64>() + t.reserve;
-            m.0[Sub::Lean as usize] += t.voles + t.insects + t.worms;
+            m.0[Sub::Lean as usize] += t.voles + t.insects + t.worms + t.rabbits;
             m.add(t.dung); m.add(t.litter);
         }
         for c in &self.carcasses { m.add(c.body); }
+        for c in &self.caches { m.add(c.body); }
         m.0[Sub::Inert as usize] += self.air;
         m
     }
@@ -295,6 +437,7 @@ impl Valley {
         // Midnight's tick, for the searched-out shares (`Searched`, kept only with patch foraging).
         let tick = crate::sim::EPOCH + (year * YEAR_D + doy) * DAY;
         let searched = &mut self.searched;
+        let rabbit_k = std::mem::take(&mut self.rabbit_k);
         for (ti, t) in self.tiles.iter_mut().enumerate() {
             let hi = t.hab as usize;
             if hi == 0 { continue; }
@@ -387,6 +530,30 @@ impl Valley {
                 let d = (natural + starve).min(t.voles);
                 t.voles -= d; t.litter.0[Sub::Lean as usize] += d;
             }
+            // **Rabbits (R1; `RABBIT_*`).** As voles: logistic births in the breeding season from
+            // the stock plus a refuge seeding of 1 % of capacity, upkeep and births paid from grass
+            // (then seed), a shortfall's share starving, and natural deaths less what predators took.
+            let rk = rabbit_k[ti];
+            if rk > 0 {
+                let breeding = (RABBIT_BREED.0..RABBIT_BREED.1).contains(&doy);
+                let born = if breeding { dither((t.rabbits + rk / 100) as i128 * RABBIT_BIRTH_PM as i128 * (rk - t.rabbits).max(0) as i128, 1000 * rk as i128, ti, 0x7ab1) } else { 0 };
+                let upkeep = dither(t.rabbits as i128 * RABBIT_UPKEEP_PM as i128, 1000, ti, 0x7ab2);
+                let need = upkeep + born * 10;
+                let have = t.veg[0] + t.veg[4];
+                let got = need.min(have);
+                let mut left = got;
+                for k in [0usize, 4] { let e = left.min(t.veg[k]); t.veg[k] -= e; left -= e; }
+                let made = if got >= need { born } else { (got - upkeep.min(got)) / 10 };
+                t.rabbits += made;
+                air += got - made;
+                heat += got * Sub::Plant.energy() - made * Sub::Lean.energy();
+                let starve = if got < upkeep && upkeep > 0 { t.rabbits * (upkeep - got) / upkeep / 10 } else { 0 };
+                let natural = dither(t.rabbits as i128 * if breeding { RABBIT_DEATH_PM.0 } else { RABBIT_DEATH_PM.1 } as i128, 1000, ti, 0x7ab3);
+                let natural = (natural - t.rabbit_taken).max(0);
+                t.rabbit_taken = 0;
+                let d = (natural + starve).min(t.rabbits);
+                t.rabbits -= d; t.litter.0[Sub::Lean as usize] += d;
+            }
             // **Earthworms (R1).** Logistic net regrowth toward the habitat's stock, paid for from
             // dead plant matter at ten times the mass made, the rest respired; tonight's surface share
             // starts afresh.
@@ -430,19 +597,38 @@ impl Valley {
                 }
             }
         }
-        // Carcasses rot: 2 % a day (WO22 stand-in); bones and scraps go to litter after 60 days.
+        self.rabbit_k = rabbit_k;
+        // Carcasses and caches rot (`MICROBE_PPM`, `larvae_ppm`); remains go to litter after
+        // `CARCASS_ADD` (caches `CACHE_ADD`) degree-days.
+        let today = year * YEAR_D + doy;
+        let microbe = MICROBE_PPM[month_of(doy)];
+        let day_of = |t: u32| t.saturating_sub(crate::sim::EPOCH) / DAY;
         let mut keep = Vec::with_capacity(self.carcasses.len());
         for mut c in std::mem::take(&mut self.carcasses) {
+            let died = day_of(c.died);
+            let mut larvae = c.start * larvae_ppm(died, today) / 1_000_000;
             for sub in FOOD_SUBS {
-                let d = c.body.get(sub) * 20 / 1000;
+                let mut d = c.body.get(sub) * microbe / 1_000_000;
+                if sub != Sub::Plant { let e = larvae.min(c.body.get(sub) - d); d += e; larvae -= e; }
                 c.body.0[sub as usize] -= d; air += d; heat += d * sub.energy();
             }
-            let age_d = (year * YEAR_D + doy).saturating_sub(c.died.saturating_sub(crate::sim::EPOCH) / DAY);
-            if age_d > 60 || c.body.total() < 1000 {
+            if degree_days(died, today) > CARCASS_ADD || c.body.get(Sub::Fat) + c.body.get(Sub::Lean) < 1000 {
                 let (tx, ty) = self.tile_of(c.x, c.y); let i = self.idx(tx, ty);
                 self.tiles[i].litter.add(c.body);
             } else { keep.push(c); }
         }
+        let mut keep_c = Vec::with_capacity(self.caches.len());
+        for mut c in std::mem::take(&mut self.caches) {
+            for sub in FOOD_SUBS {
+                let d = c.body.get(sub) * microbe / 1_000_000;
+                c.body.0[sub as usize] -= d; air += d; heat += d * sub.energy();
+            }
+            if degree_days(day_of(c.made), today) > CACHE_ADD || c.body.get(Sub::Fat) + c.body.get(Sub::Lean) < 1000 {
+                let (tx, ty) = self.tile_of(c.x, c.y); let i = self.idx(tx, ty);
+                self.tiles[i].litter.add(c.body);
+            } else { keep_c.push(c); }
+        }
+        self.caches = keep_c;
         self.carcasses = keep;
         self.air = air;
         self.books.sun_in += sun;
@@ -494,9 +680,17 @@ impl Valley {
         (t.worms * WORM_UP_PM / 1000 - t.worms_taken).max(0)
     }
 
+    /// Bury `body` at a spot as `owner`'s cache of food class `cls` (`Cache`). Returns its id.
+    pub fn add_cache(&mut self, x: i32, y: i32, owner: u32, cls: u8, made: u32, body: Mass) -> u32 {
+        let id = self.next_cache; self.next_cache += 1;
+        self.caches.push(Cache { id, x, y, owner, cls, made, body });
+        id
+    }
+
     pub fn add_carcass(&mut self, x: i32, y: i32, species: u8, died: u32, body: Mass) -> u32 {
         let id = self.next_carcass; self.next_carcass += 1;
-        self.carcasses.push(Carcass { id, x, y, species, died, body });
+        let start = body.get(Sub::Fat) + body.get(Sub::Lean);
+        self.carcasses.push(Carcass { id, x, y, species, died, body, start });
         id
     }
 }

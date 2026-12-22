@@ -16,7 +16,7 @@ Status: bodies, books, minds (mind lab), predation, the open edge, saves, measur
 |---|---|
 | `units` | Ticks (15 s), tiles (8 m), substances and their energy per mg, `Mass` bags |
 | `species` | Roe deer, brown hare, red fox, great tit by parameters, with sources |
-| `world` | The valley: habitats, plant tissue (fleshy fruit among it) with seasonal regrowth from a reserve, vole, insect and earthworm fields (worms up on damp nights), dung, litter, carcasses, decay |
+| `world` | The valley: habitats, plant tissue (fleshy fruit among it) with seasonal regrowth from a reserve, vole, insect, earthworm and rabbit fields (worms up on damp nights; rabbits near cover), dung, litter, carcasses and foxes' food caches, decay by the month's warmth (microbes, and blowfly larvae in summer) |
 | `body` | Pools (gut, fat, lean, pregnancy), digestion, growth, burn, starvation |
 | `sim` | Stepping, births, nursing, conception (stand-in), deaths, the open edge (switch), books and the state hash |
 | `brain` | Minds per animal: founding graphs per species, senses (sight, smell, looming), instincts (R3), hunger and fear, mapping decisions to intents; bounded minds (ruling C) |

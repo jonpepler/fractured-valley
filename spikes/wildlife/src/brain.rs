@@ -45,17 +45,18 @@ pub mod kind {
     pub const WATER: u8 = 11;
     pub const FRUIT: u8 = 12;
     pub const WORMS: u8 = 13;
-    pub const COUNT: usize = 14;
-    pub const NAMES: [&str; COUNT] = ["roe deer", "hare", "fox", "tit", "grass", "browse", "seed", "vole runs", "insects", "carcass", "thicket", "stream", "fruit", "worms"];
+    pub const RABBITS: u8 = 14;
+    pub const COUNT: usize = 15;
+    pub const NAMES: [&str; COUNT] = ["roe deer", "hare", "fox", "tit", "grass", "browse", "seed", "vole runs", "insects", "carcass", "thicket", "stream", "fruit", "worms", "rabbits"];
 }
 
 /// Food kinds, as a mind's food concepts and the patch cache index them (`fk`): 0 grass, 1 browse
 /// (browse, shoots and bark), 2 seed and mast, 3 voles, 4 insects, 5 carrion (carcasses, never a
-/// patch food), 6 fruit, 7 earthworms.
-pub const NFK: usize = 8;
+/// patch food), 6 fruit, 7 earthworms, 8 rabbits.
+pub const NFK: usize = 9;
 const CARRION_FK: usize = 5;
 /// The seen kind of food kind `fk`.
-pub fn kind_of_fk(fk: usize) -> u8 { match fk { 6 => kind::FRUIT, 7 => kind::WORMS, _ => kind::GRASS + fk as u8 } }
+pub fn kind_of_fk(fk: usize) -> u8 { match fk { 6 => kind::FRUIT, 7 => kind::WORMS, 8 => kind::RABBITS, _ => kind::GRASS + fk as u8 } }
 /// Patch entity ids: `PATCH_BASE + patch × PATCH_STRIDE + slot`, the slot a food kind, or cover or
 /// water.
 pub const PATCH_STRIDE: u32 = 16;
@@ -67,6 +68,25 @@ pub const PATCH: i32 = 4;
 /// Entity ids: animals keep their own; patches and carcasses are offset.
 pub const PATCH_BASE: u32 = 1 << 30;
 pub const CARCASS_BASE: u32 = 3 << 29;
+/// Food caches (`world::Cache`) as entities: above every carcass id.
+pub const CACHE_BASE: u32 = 7 << 28;
+
+/// **Carrion by smell.** A scavenger smells a carcass from further than it sees one, in the dark
+/// as in daylight, and through cover: mammalian scavengers find carcasses mainly by odour, and
+/// find them in thicker cover than birds do, which search by sight (Hill et al., bush
+/// encroachment and carcass detection, Pretoria [U, search summary]; DeVault & Rhodes 2002 [U]).
+/// No detection distance for red foxes was found; `CARRION_SMELL_CM` 300 m [U] is set against
+/// detection times: red foxes were among the first finders of carcasses in a temperate forest,
+/// a median of about 30 h after placing (Biologija 2026 camera-trap study [U, search summary]), and
+/// coyotes found carcasses within the first day in Montana [U]. A cache, buried, is smelt by
+/// another animal only within `CACHE_SMELL_CM` 15 m, and each animal finds a given cache or not
+/// (a seeded draw, `CACHE_FIND_PM` 300 ‰) [U: other foxes and scavengers raid some caches (Henry
+/// 1986 [U]); no rate read].
+pub const CARRION_SMELL_CM: i64 = 30_000;
+pub const CACHE_SMELL_CM: i64 = 1_500;
+pub const CACHE_FIND_PM: u64 = 300;
+/// Caches an animal remembers (`Wild::caches`) [U].
+pub const CACHES_KNOWN: usize = 16;
 
 /// Ticks between thinks per species when nothing happens (15 s ticks): roe 1 min, hare 1 min,
 /// fox 30 s, tit 2 min.
@@ -102,7 +122,17 @@ pub fn gud_mg(sp: &species::Species) -> i64 { sp.bite_mg * 40 }
 /// The giving-up density for food kind `fk` (`NFK`): plants and fruit are left at 40 bites a
 /// tile; voles, insects and worms are thin on every tile (a vole is about 7.5 g dry, a tile holds
 /// a tenth of one), so a forager works through tiles and leaves one below a quarter bite.
-pub fn gud_kind(sp: &species::Species, fk: usize) -> i64 { if matches!(fk, 3 | 4 | 7) { sp.bite_mg / 4 } else { gud_mg(sp) } }
+///
+/// Voles (default foraging, intake by density in the body, `sim::VOLE_*`): a whole bite a tile
+/// (a fox then eats about a third of a full bite, `Sim::eat`) [U]. Rabbits: half the catch
+/// response's half-saturation (`sim::RABBIT_HALF_MG`), where a fox makes a kill in about four
+/// hours' hunting [U]: below it a fox stood on a hunted-out tile for a day, catching nothing.
+pub fn gud_kind(sp: &species::Species, fk: usize) -> i64 {
+    match fk { 3 => sp.bite_mg, 8 => crate::sim::RABBIT_HALF_MG / 2, 4 | 7 => sp.bite_mg / 4, _ => gud_mg(sp) }
+}
+/// A carcass or cache is worth eating at while it holds two bites of meat [U]: at 40 bites, foxes
+/// left a 17 g piece of carcass, and forgot 40 g caches when they came back to them.
+pub fn carrion_gud(sp: &species::Species) -> i64 { sp.bite_mg * 2 }
 
 /// **Patch leaving by the marginal value theorem (Charnov 1976; Brown 1988), with
 /// `Switches::patch_foraging`.** What a food patch is worth to a forager is the rate it would eat
@@ -216,7 +246,7 @@ pub struct WildSpecies { pub sp: u8, pub species: ml::Species, pub ids: Ids }
 /// Diet weight of each food kind (`NFK`) for a species, per mille.
 fn diet_of(s: &species::Species) -> [u16; NFK] {
     let d = s.diet;
-    [d.grass, d.browse.max(d.shoot).max(d.bark), d.seed, d.voles, d.insects, d.carrion, d.fruit, d.worms]
+    [d.grass, d.browse.max(d.shoot).max(d.bark), d.seed, d.voles, d.insects, d.carrion, d.fruit, d.worms, d.rabbits]
 }
 
 /// The founding graph for wild species `sp` (built once).
@@ -270,7 +300,7 @@ fn build(spi: u8, bounded: bool) -> WildSpecies {
     let fight = b.node("fight", -100, tag::ANGER, None);
     let freeze = b.node("keep still", -200, 0, None);
     let hold = b.node("stand", 100, 0, None);
-    let names = ["grass", "browse", "seed and mast", "voles", "insects", "carrion", "fruit", "earthworms"];
+    let names = ["grass", "browse", "seed and mast", "voles", "insects", "carrion", "fruit", "earthworms", "rabbits"];
     let diet = diet_of(s);
     let mut foods = [u32::MAX; NFK];
     for k in 0..NFK { if diet[k] > 0 { foods[k] = b.node(names[k], 300, tag::FOOD, None); } }
@@ -309,8 +339,8 @@ fn build(spi: u8, bounded: bool) -> WildSpecies {
             let is_hunter = INNATE_FEAR[spi as usize][other as usize] > 0;
             let concept = if other == spi { kin } else if is_hunter { hunter } else if is_prey { prey } else { thing };
             KindInfo { name, concept, landmark: false, edible: is_prey, shelter: false, creature: is_hunter || is_prey, tracked: other == spi }
-        } else if (kind::GRASS..=kind::CARCASS).contains(&k) || k == kind::FRUIT || k == kind::WORMS {
-            let fk = match k { kind::FRUIT => 6, kind::WORMS => 7, _ => (k - kind::GRASS) as usize };
+        } else if (kind::GRASS..=kind::CARCASS).contains(&k) || k == kind::FRUIT || k == kind::WORMS || k == kind::RABBITS {
+            let fk = match k { kind::FRUIT => 6, kind::WORMS => 7, kind::RABBITS => 8, _ => (k - kind::GRASS) as usize };
             let c = foods[fk];
             KindInfo { name, concept: if c == u32::MAX { thing } else { c }, landmark: k != kind::CARCASS, edible: c != u32::MAX, shelter: false, creature: false, tracked: false }
         } else if k == kind::COVER {
@@ -414,7 +444,7 @@ impl Patches {
 /// whether or not they are up now (`live_now` gates it), so it only falls between midnights.
 #[inline]
 fn live_of(t: &crate::world::Tile, fk: usize) -> i64 {
-    match fk { 0 => t.veg[0], 1 => t.veg[1] + t.veg[2] + t.veg[3], 2 => t.veg[4], 3 => t.voles, 4 => t.insects, 6 => t.veg[5], 7 => Valley::worms_up(t), _ => 0 }
+    match fk { 0 => t.veg[0], 1 => t.veg[1] + t.veg[2] + t.veg[3], 2 => t.veg[4], 3 => (t.voles - crate::sim::vole_refuge(t)).max(0), 4 => t.insects, 6 => t.veg[5], 7 => Valley::worms_up(t), 8 => t.rabbits, _ => 0 }
 }
 /// What a forager finds of food `fk` on a tile now: worms only while they are out (`worms_out`).
 #[inline]
@@ -502,6 +532,10 @@ pub struct Wild {
     /// A search under way (`Switches::patch_foraging`): the point (cm) it is walking to, to a
     /// remembered feeding ground or quartering new ground, because nothing in sight is worth eating.
     pub quest: Option<(i32, i32)>,
+    /// Caches it made and remembers (`world::Cache`): id and spot (cm). It forgets one when it
+    /// smells the spot and finds it empty or gone (raided, eaten, rotted), or when it knows
+    /// `CACHES_KNOWN` newer ones.
+    pub caches: Vec<(u32, i32, i32)>,
     // (A field added here must also go in the `BRN1` save section, `save::brain_bytes` and
     // `read_brain`, or a resumed run diverges from one that never stopped.)
 }
@@ -583,7 +617,7 @@ impl MindBrain {
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);
-        self.minds.insert(pos, Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, rate_avg: 0, fed: vec![], quest: None });
+        self.minds.insert(pos, Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, rate_avg: 0, fed: vec![], quest: None, caches: vec![] });
     }
 
     fn grid_dims(sim: &Sim) -> (i32, i32) { (sim.valley.width_cm() / GRID_CM + 1, sim.valley.height_cm() / GRID_CM + 1) }
@@ -701,8 +735,10 @@ impl MindBrain {
         if let (Some(Action::Eat { entity }), Some(mut e)) = (w.mind.cont, w.eating) {
             if e.id == entity {
                 let fear = 1000 + self.fear(k);
-                e.available = if dark_for(sim, a) { false } else if e.id >= CARCASS_BASE {
-                    sim.valley.carcasses.iter().find(|c| c.id == e.id - CARCASS_BASE).is_some_and(|c| c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > gud_mg(sp))
+                e.available = if dark_for(sim, a) { false } else if e.id >= CACHE_BASE {
+                    sim.valley.caches.iter().find(|c| c.id == e.id - CACHE_BASE).is_some_and(|c| c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(sp))
+                } else if e.id >= CARCASS_BASE {
+                    sim.valley.carcasses.iter().find(|c| c.id == e.id - CARCASS_BASE).is_some_and(|c| c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(sp))
                 } else {
                     // As the full sense judges it: the patch's best tile (cached) and what is on it.
                     let p = self.patches.as_ref().unwrap();
@@ -845,13 +881,29 @@ impl MindBrain {
             }
         }
         if let Some((_, s)) = cover_best { seen.push(s); }
-        // Carcasses in sight (for scavengers), up to two.
+        // Carcasses in sight or by smell (for scavengers, `CARRION_SMELL_CM`), up to two; caches it
+        // remembers, the nearest two; others' caches it smells (`CACHE_SMELL_CM`).
         if sp.diet.carrion > 0 {
-            let mut cs: Vec<_> = sim.valley.carcasses.iter().map(|c| (dist(a.x, a.y, c.x, c.y), c)).filter(|(d, _)| *d <= sight as i64).collect();
+            let reach = (sight as i64).max(CARRION_SMELL_CM);
+            let mut cs: Vec<_> = sim.valley.carcasses.iter().map(|c| (dist(a.x, a.y, c.x, c.y), c)).filter(|(d, _)| *d <= reach).collect();
             cs.sort_by_key(|(d, c)| (*d, c.id));
             for (_, c) in cs.into_iter().take(2) {
                 let (cx, cy) = sim.valley.tile_of(c.x, c.y);
-                seen.push(Seen { id: CARCASS_BASE + c.id, kind: kind::CARCASS, x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > gud_mg(sp) });
+                seen.push(Seen { id: CARCASS_BASE + c.id, kind: kind::CARCASS, x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(sp) });
+            }
+            let w = &self.minds[k];
+            let mut mine: Vec<(i64, u32, i32, i32)> = w.caches.iter().map(|&(cid, x, y)| (dist(a.x, a.y, x, y), cid, x, y)).collect();
+            mine.sort_unstable();
+            for &(_, cid, x, y) in mine.iter().take(2) {
+                let (cx, cy) = sim.valley.tile_of(x, y);
+                seen.push(Seen { id: CACHE_BASE + cid, kind: kind::CARCASS, x: cx / PATCH, y: cy / PATCH, approaching: false, available: true });
+            }
+            for c in &sim.valley.caches {
+                if c.owner == a.id || dist(a.x, a.y, c.x, c.y) > CACHE_SMELL_CM { continue; }
+                if hash(sim.seed, c.id as u64, a.id as u64, 0xcac5) % 1000 >= CACHE_FIND_PM { continue; }
+                let (cx, cy) = sim.valley.tile_of(c.x, c.y);
+                seen.push(Seen { id: CACHE_BASE + c.id, kind: kind::CARCASS, x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(sp) });
+                break;
             }
         }
     }
@@ -918,6 +970,7 @@ fn felt_rate(sim: &Sim, a: &crate::body::Animal, hungry: bool) -> Option<i64> {
         Intent::Forage { food: Food::Worms, .. } => (7, if worms_out_now(sim) { Valley::worms_up(t) } else { 0 }),
         Intent::Forage { food: Food::Voles, .. } => (3, t.voles),
         Intent::Forage { food: Food::Insects, .. } => (4, t.insects),
+        Intent::Forage { food: Food::Rabbits, .. } => (8, t.rabbits),
         Intent::Walk { .. } if hungry => return Some(0),
         _ => return None,
     };
@@ -1037,6 +1090,18 @@ impl Brain for MindBrain {
                     note_fed(w, ((ty / PATCH) * pw + tx / PATCH) as u32, x);
                 }
             }
+        }
+        // Caches: it remembers those it made last tick, and forgets one it smells empty or gone.
+        if crate::sim::caches(a.species()) {
+            let w = &mut self.minds[k];
+            for c in &sim.valley.caches {
+                if c.owner == id && c.made + 1 == sim.tick && !w.caches.iter().any(|e| e.0 == c.id) {
+                    if w.caches.len() >= CACHES_KNOWN { w.caches.remove(0); }
+                    w.caches.push((c.id, c.x, c.y));
+                }
+            }
+            w.caches.retain(|&(cid, x, y)| dist(a.x, a.y, x, y) > CACHE_SMELL_CM
+                || sim.valley.caches.iter().find(|c| c.id == cid).is_some_and(|c| c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > carrion_gud(a.species())));
         }
         // A cheap sense first (creatures, and the food being eaten); the full sense only if a think
         // is due.
@@ -1193,6 +1258,14 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
             _ => Intent::Alert,
         },
         Action::Eat { entity } => {
+            if entity >= CACHE_BASE {
+                let cid = entity - CACHE_BASE;
+                return match sim.valley.caches.iter().find(|c| c.id == cid) {
+                    Some(k) => Intent::Forage { x: k.x, y: k.y, food: Food::Cache(cid) },
+                    // (Remembered but gone: it goes to the spot to find out.)
+                    None => match _s.seen.iter().find(|e| e.id == entity) { Some(e) => { let pc = PATCH * TILE_CM; Intent::Walk { x: e.x * pc + pc / 2, y: e.y * pc + pc / 2 } } None => Intent::Rest },
+                };
+            }
             if entity >= CARCASS_BASE {
                 let cid = entity - CARCASS_BASE;
                 return match sim.valley.carcasses.iter().find(|c| c.id == cid) {
@@ -1222,6 +1295,7 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                             3 => (t.voles, Food::Voles),
                             6 => (t.veg[5], Food::Tissue(5)),
                             7 => (Valley::worms_up(t), Food::Worms),
+                            8 => (t.rabbits, Food::Rabbits),
                             _ => (t.insects, Food::Insects),
                         };
                         // (With patch foraging: by what it can find there, `world::Searched`.)
@@ -1241,7 +1315,7 @@ fn to_intent(sim: &Sim, a: &crate::body::Animal, act: Action, _s: &Sense) -> Int
                     if tx / PATCH == px && ty / PATCH == py {
                         let food = best.3;
                         let found = |x: i32, y: i32| { let (tx, ty) = sim.valley.tile_of(x, y); let ti = sim.valley.idx(tx, ty); let t = &sim.valley.tiles[ti];
-                            let d = match food { Food::Tissue(k) => t.veg[k as usize], Food::Voles => t.voles, Food::Insects => t.insects, Food::Worms => Valley::worms_up(t), Food::Carcass(_) => 0 };
+                            let d = match food { Food::Tissue(k) => t.veg[k as usize], Food::Voles => t.voles, Food::Insects => t.insects, Food::Worms => Valley::worms_up(t), Food::Rabbits => t.rabbits, Food::Carcass(_) | Food::Cache(_) => 0 };
                             species::findable(d, sim.valley.searched_at(ti, species::search_slot(a.sp, fk), sim.tick)) };
                         let (here_amt, best_amt) = (found(a.x, a.y), found(best.1, best.2));
                         if species::intake_pm(a.sp, fk, here_amt) * 1000 >= species::intake_pm(a.sp, fk, best_amt) * TILE_STAY_PM {

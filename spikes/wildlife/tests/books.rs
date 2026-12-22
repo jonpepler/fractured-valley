@@ -85,3 +85,46 @@ fn dog_fox_provisions_the_vixen() {
     assert_eq!(s.energy_gap(), 0);
     assert_eq!(s.first_impossible(), None);
 }
+
+/// Rabbits and caches: a fox hunting a rabbit-rich tile makes kills, eats what its gut holds and
+/// caches the rest; a fed fox at a carcass caches loads of it; the caches rot; the books stay exact.
+#[test]
+fn rabbit_kills_and_caches_keep_the_books() {
+    struct Hunt;
+    impl Brain for Hunt {
+        fn decide(&mut self, sim: &Sim, i: usize) -> Intent {
+            let a = &sim.animals[i];
+            match sim.valley.carcasses.first() {
+                Some(c) if a.sp == FOX_I && a.id == 1 => Intent::Forage { x: c.x, y: c.y, food: Food::Carcass(c.id) },
+                _ if a.sp == FOX_I => Intent::Forage { x: a.x, y: a.y, food: Food::Rabbits },
+                _ => Intent::Rest,
+            }
+        }
+    }
+    let mut s = Sim::new(9, 40, 40);
+    let (x, y) = (20 * 800 + 400, 20 * 800 + 400);
+    s.place(FOX_I, true, 700, x, y);
+    s.place(FOX_I, false, 700, x + 8_000, y);
+    s.place(HARE_I, false, 700, x + 8_000, y);
+    for dy in -1..=1 { for dx in -1..=1 { s.valley.tile_at_mut(x + dx * 800, y + dy * 800).rabbits = 400_000; } }
+    s.animals[1].fat = FOX.fat_max_mg * 8 / 10;
+    s.close_books();
+    let mut b = Hunt;
+    // The hare dies where the dog fox stands, as a carcass for him to feed on.
+    s.kill(2, fv_wildlife::sim::Cause::Age, &mut b);
+    for t in 0..3 * DAY {
+        s.step(&mut b);
+        if t % 50 == 0 {
+            assert_eq!(s.mass_gap(), 0, "mass gap at {t}");
+            assert_eq!(s.energy_gap(), 0, "energy gap at {t}");
+            assert_eq!(s.first_impossible(), None);
+        }
+    }
+    let fx = FOX_I as usize;
+    assert!(s.diag.eaten[fx][9] > 0, "rabbits eaten: {:?}", s.diag.eaten[fx]);
+    assert!(s.diag.cached[fx][9] > 0, "rabbit cached: {:?}", s.diag.cached[fx]);
+    assert!(s.diag.cached[fx][6] > 0, "hare carcass cached: {:?}", s.diag.cached[fx]);
+    assert!(s.valley.caches.iter().any(|c| c.owner == 1), "the dog fox's caches");
+    assert_eq!(s.mass_gap(), 0);
+    assert_eq!(s.energy_gap(), 0);
+}

@@ -52,11 +52,16 @@ pub struct Switches {
 }
 
 /// What was eaten and carried (mg dry, by eater's species): a measure for diagnosis, never hashed or
-/// saved (it starts at zero on loading). Foods: 0 plants other than fruit, 1 fruit, 2 voles,
-/// 3 insects, 4 worms, 5–8 carcasses of roe, hare, fox, tit. Carried: 0 to own or the den's
-/// young, 1 to a vixen (the dog fox).
+/// saved (it starts at zero on loading). Foods (`NDIAG`): 0 plants other than fruit, 1 fruit,
+/// 2 voles, 3 insects, 4 worms, 5–8 carcasses of roe, hare, fox, tit, 9 rabbits; food eaten from a
+/// cache counts as the food it was. Carried: 0 to own or the den's young, 1 to a vixen (the dog
+/// fox). Cached: what was buried, by food; from caches: what was eaten from caches, by its owner
+/// (0) and by others (1).
 #[derive(Clone, Debug, Default)]
-pub struct Diag { pub eaten: [[i64; 9]; 4], pub carried: [[i64; 2]; 4] }
+pub struct Diag { pub eaten: [[i64; NDIAG]; 4], pub carried: [[i64; 2]; 4], pub cached: [[i64; NDIAG]; 4], pub from_cache: [[i64; 2]; 4] }
+pub const NDIAG: usize = 10;
+/// The `Diag` food class of rabbits.
+pub const RABBIT_CLS: u8 = 9;
 
 pub struct Sim {
     pub seed: u64,
@@ -75,10 +80,66 @@ pub struct Sim {
 pub const DEN_D: u32 = 28;
 pub const DEN_CM: i64 = 20_000;
 
-/// The most earthworm a forager takes in a tick (mg dry): about one worm a minute, each about
-/// 0.65 g dry (an adult *Lumbricus terrestris* is 3–5 g fresh at about 16 % dry matter) [U: foxes
-/// stand, listen and snap up worms one by one (Macdonald 1980 [S]); no capture rate read].
-pub const WORM_MG_TICK: i64 = 160;
+/// The most earthworm a forager takes in a tick (mg dry): an experienced fox on a good worming night
+/// caught 4 worms a minute, a cub learning 1 (Macdonald 1980, *Z. Tierpsychol.* 52: 171–200 [U, via
+/// wildlifeonline]); a worm is about 2.5 kcal, 10.5 kJ (the same summary [U]), about 0.6 g dry at
+/// 17 kJ/g, which matches an adult *Lumbricus terrestris* of 3–5 g fresh at about 16 % dry matter
+/// [U]. 4 × 0.6 g a minute is 600 mg a 15 s tick [D] (a young body's bite is smaller, `Sim::eat`).
+pub const WORM_MG_TICK: i64 = 600;
+
+/// **Rabbit hunting (`Food::Rabbits`).** A fox hunting on the rabbit field makes a kill each tick
+/// with a chance by the rabbits on its tile, a Holling type II response: `RABBIT_CATCH_PPM` (per
+/// million a tick) × D / (D + `RABBIT_HALF_MG`), scaled by the hunter's lean share. At the edge
+/// capacity (15 rabbits/ha) that is a kill in about two hours' hunting [U: no British rate read;
+/// foxes stalk and rush rabbits feeding near cover, and most kills are of young rabbits in summer
+/// (Macdonald 1987 [S, qualitative])]. A kill is one rabbit's mass (`world::RABBIT_MG`, or what the
+/// tiles within `RABBIT_KILL_R` hold) taken from the field: 9 × 9 tiles, 0.52 ha, a rabbit's home
+/// range (0.3–0.7 ha [U, wildlifeonline]), since the field spreads each rabbit over its range.
+pub const RABBIT_CATCH_PPM: u64 = 3_125;
+pub const RABBIT_HALF_MG: i64 = crate::world::RABBIT_K_EDGE / 2;
+pub const RABBIT_KILL_R: i32 = 4;
+
+/// **Caching (`world::Cache`).** A fox with more food than its gut holds buries the rest: what is
+/// left of a rabbit kill after it and any young it feeds have eaten, and, while it feeds at a
+/// carcass with its gut full (or, in good condition, `CACHE_FULL_PM` full), a load of
+/// `CACHE_LOAD_MG` every `CACHE_EVERY` ticks, each in its own hole `CACHE_NEAR_CM` to four times that
+/// from the food, up to `CACHE_MAX` caches of its own at once (Macdonald 1976, *Z. Tierpsychol.* 42:
+/// 170–185 [V abstract]: red foxes cache surplus kills and carcass pieces singly, scattered, and
+/// find them again; the load, interval, spacing and limit are [U]). Less than `CACHE_MIN_MG` is
+/// left as scraps.
+pub const CACHE_LOAD_MG: i64 = 100_000;
+pub const CACHE_MIN_MG: i64 = 20_000;
+pub const CACHE_EVERY: u32 = 20;
+pub const CACHE_FULL_PM: i64 = 300;
+pub const CACHE_NEAR_CM: i64 = 1_000;
+pub const CACHE_MAX: usize = 12;
+/// Whether a species caches food: the den-raising carrion eaters (red fox).
+pub fn caches(sp: &Species) -> bool { sp.diet.carrion > 0 && crate::species::dens(sp) }
+
+/// Up to `n` mg of meat (fat first, then lean) out of `body`.
+pub fn take_meat(body: &mut Mass, n: i64) -> Mass {
+    let mut got = Mass::ZERO;
+    let mut left = n.max(0);
+    for sub in [Sub::Fat, Sub::Lean] {
+        let e = left.min(body.get(sub)); body.0[sub as usize] -= e; got.0[sub as usize] += e; left -= e;
+    }
+    got
+}
+
+/// **Fox predation on the vole field is partly compensatory (default foraging).** Two things keep a
+/// fox from mowing a tile's voles down at a full bite a tick, which took the field from 18 kg to
+/// 1 kg in 90 days in the gate runs:
+/// - intake by density, Holling's type II (vole-hunting predators' responses, Holling 1959 [S]):
+///   a bite is `bite × D / (D + D½)`, D½ the fox's `species::HALF_MG` for voles (6.4 g a tile, about
+///   0.1 g/m²), as `Switches::patch_foraging` already does;
+/// - a refuge: `VOLE_REFUGE_PM` of the habitat's capacity (`world::VOLE_K`) is out of reach (voles in
+///   burrows, tussocks and dense cover) [U: 100 ‰]. In southern Sweden predators ate about the whole
+///   autumn-to-spring decline of a non-cyclic vole population (Erlinge et al. 1983 [V]), and
+///   removing weasels raised adult survival by 25–27 % but lowered juveniles' and did not change the
+///   trajectory (Graham & Lambin 2002 [V]): a predator takes a share of the voles, not all of them.
+pub const VOLE_REFUGE_PM: i64 = 100;
+/// The voles on a tile out of a predator's reach (`VOLE_REFUGE_PM`).
+pub fn vole_refuge(t: &crate::world::Tile) -> i64 { crate::world::VOLE_K[t.hab as usize] * VOLE_REFUGE_PM / 1000 }
 
 /// Species that sleep lightly enough to bolt as from rest: roe, hare.
 pub const LIGHT_SLEEPER: [bool; 4] = [true, true, false, false];
@@ -160,11 +221,12 @@ impl Sim {
     pub fn first_impossible(&self) -> Option<String> {
         if self.valley.air < 0 { return Some("air".into()); }
         for (i, t) in self.valley.tiles.iter().enumerate() {
-            if t.veg.iter().any(|&v| v < 0) || t.reserve < 0 || t.voles < 0 || t.insects < 0 || t.worms < 0 || t.worms_taken < 0 || t.dung.any_negative() || t.litter.any_negative() {
+            if t.veg.iter().any(|&v| v < 0) || t.reserve < 0 || t.voles < 0 || t.insects < 0 || t.worms < 0 || t.worms_taken < 0 || t.rabbits < 0 || t.rabbit_taken < 0 || t.dung.any_negative() || t.litter.any_negative() {
                 return Some(format!("tile {i}"));
             }
         }
         for c in &self.valley.carcasses { if c.body.any_negative() { return Some(format!("carcass {}", c.id)); } }
+        for c in &self.valley.caches { if c.body.any_negative() { return Some(format!("cache {}", c.id)); } }
         for a in &self.animals {
             if a.fat < 0 || a.lean < 0 || a.gut.any_negative() || a.preg.any_negative() { return Some(format!("animal {}", a.id)); }
         }
@@ -289,17 +351,29 @@ impl Sim {
         let sp = a.species();
         let room = (sp.gut_mg - a.gut.total()).max(0);
         // A body eats in proportion to its size (young eat less).
-        let bite = (sp.bite_mg * a.lean / sp.lean_mg.max(1)).max(1).min(room);
-        if bite == 0 { return; }
+        let full_bite = (sp.bite_mg * a.lean / sp.lean_mg.max(1)).max(1);
         let (x, y) = (a.x, a.y);
+        // A fox feeding at a carcass with its gut full, or in good condition and fed, buries a load
+        // of it (`CACHE_*`).
+        if let Food::Carcass(cid) = food {
+            let cap = (sp.gut_mg * a.lean / sp.lean_mg.max(1)).max(1);
+            let fed = room < full_bite || (a.condition() >= 600 && a.gut.total() * 1000 >= cap * CACHE_FULL_PM);
+            if caches(sp) && fed { self.cache_from_carcass(i, cid); }
+        }
+        if let Food::Rabbits = food { self.hunt_rabbits(i); return; }
+        let a = &self.animals[i];
+        let worm_mg = WORM_MG_TICK * a.lean / sp.lean_mg.max(1);
+        let patch = self.sw.patch_foraging;
+        let bite = full_bite.min(room);
+        if bite == 0 { return; }
         // (Intake by density: the share of a full bite this tile's food gives, at least 1 mg.)
         // (And search depletion, `world::Searched`: a bite finds what isn't searched out yet, and
         // searching the tile leaves less to find.)
         let bite = if !self.sw.patch_foraging { bite } else {
             let t = self.valley.tile_at(x, y);
-            // (Fruit and worms have no search depletion or functional response: they are taken as
-            // found, worms one at a time, `WORM_MG_TICK`.)
-            let (fk, d) = match food { Food::Tissue(5) | Food::Worms | Food::Carcass(_) => (9, 0), Food::Tissue(k) => ([0, 1, 1, 1, 2][k as usize], t.veg[k as usize]), Food::Voles => (3, t.voles), Food::Insects => (4, t.insects) };
+            // (Fruit, worms, carcasses and caches have no search depletion or functional response:
+            // they are taken as found, worms one at a time, `WORM_MG_TICK`.)
+            let (fk, d) = match food { Food::Tissue(5) | Food::Worms | Food::Carcass(_) | Food::Cache(_) | Food::Rabbits => (9, 0), Food::Tissue(k) => ([0, 1, 1, 1, 2][k as usize], t.veg[k as usize]), Food::Voles => (3, t.voles), Food::Insects => (4, t.insects) };
             if fk == 9 { bite } else {
                 let (tx, ty) = self.valley.tile_of(x, y);
                 let ti = self.valley.idx(tx, ty);
@@ -310,10 +384,17 @@ impl Sim {
                 (bite * crate::species::intake_pm(sp_i, fk, d) / 1000).max(1)
             }
         };
-        let mut cls = match food { Food::Tissue(5) => 1, Food::Tissue(_) => 0, Food::Voles => 2, Food::Insects => 3, Food::Worms => 4, Food::Carcass(_) => 5 };
+        let mut cls = match food { Food::Tissue(5) => 1, Food::Tissue(_) => 0, Food::Voles => 2, Food::Insects => 3, Food::Worms => 4, Food::Carcass(_) | Food::Cache(_) => 5, Food::Rabbits => RABBIT_CLS as usize };
         let got = match food {
             Food::Tissue(k) => Mass::of(Sub::Plant, self.valley.take_tissue(x, y, TISSUES[k as usize], bite)),
-            Food::Voles => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.voles); t.voles -= e; t.vole_taken += e; Mass::of(Sub::Lean, e) }
+            Food::Voles => {
+                let sp_i = a.sp;
+                let t = self.valley.tile_at_mut(x, y);
+                let reach = (t.voles - vole_refuge(t)).max(0);
+                // (Intake by density, `VOLE_REFUGE_PM`; with patch foraging the bite has it already.)
+                let bite = if patch { bite } else { (bite * crate::species::intake_pm(sp_i, 3, reach) / 1000).max(1) };
+                let e = bite.min(reach); t.voles -= e; t.vole_taken += e; Mass::of(Sub::Lean, e)
+            }
             Food::Insects => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.insects); t.insects -= e; Mass::of(Sub::Lean, e) }
             Food::Worms => {
                 // Only on a night they are up, one at a time (`WORM_MG_TICK`), from tonight's surface
@@ -321,7 +402,8 @@ impl Sim {
                 let hour = (self.tick - EPOCH) % DAY * 24 / DAY;
                 if !self.valley.worms_out(self.day(), hour) { Mass::ZERO } else {
                     let t = self.valley.tile_at_mut(x, y);
-                    let e = bite.min(WORM_MG_TICK).min(Valley::worms_up(t));
+                    // (A young body takes fewer: a learning cub caught a quarter as many, Macdonald 1980.)
+                    let e = bite.min(worm_mg.max(1)).min(Valley::worms_up(t));
                     t.worms -= e; t.worms_taken += e;
                     Mass::of(Sub::Lean, e)
                 }
@@ -330,15 +412,21 @@ impl Sim {
                 let mut got = Mass::ZERO;
                 if let Some(c) = self.valley.carcasses.iter_mut().find(|c| c.id == cid) {
                     cls = 5 + c.species as usize;
-                    if dist(c.x, c.y, x, y) <= 200 {
-                        let mut left = bite;
-                        for sub in [Sub::Fat, Sub::Lean] {
-                            let e = left.min(c.body.get(sub)); c.body.0[sub as usize] -= e; got.0[sub as usize] += e; left -= e;
-                        }
-                    }
+                    if dist(c.x, c.y, x, y) <= 200 { got = take_meat(&mut c.body, bite); }
                 }
                 got
             }
+            Food::Cache(cid) => {
+                let mut got = Mass::ZERO;
+                let me = self.animals[i].id;
+                if let Some(c) = self.valley.caches.iter_mut().find(|c| c.id == cid) {
+                    cls = c.cls as usize;
+                    if dist(c.x, c.y, x, y) <= 200 { got = take_meat(&mut c.body, bite); }
+                    self.diag.from_cache[self.animals[i].sp as usize][(c.owner != me) as usize] += got.total();
+                }
+                got
+            }
+            Food::Rabbits => Mass::ZERO,
         };
         // A bird with nestlings carries what it catches to the hungriest of them (labelled: the
         // nest is wherever the young are, and a carry within `PROVISION_CM` is taken as made).
@@ -352,6 +440,91 @@ impl Sim {
             }
             None => self.animals[i].gut.add(got),
         }
+    }
+
+    /// A tick of hunting rabbits (`RABBIT_CATCH_PPM`): on a kill, the rabbit goes to any young the
+    /// hunter feeds and to its own gut as far as they hold, and the rest is cached (`CACHE_*`).
+    fn hunt_rabbits(&mut self, i: usize) {
+        let a = &self.animals[i];
+        let sp = a.species();
+        let (tx, ty) = self.valley.tile_of(a.x, a.y);
+        let d = self.valley.tiles[self.valley.idx(tx, ty)].rabbits;
+        if d <= 0 { return; }
+        let ppm = RABBIT_CATCH_PPM as i64 * d / (d + RABBIT_HALF_MG) * a.lean.min(sp.lean_mg) / sp.lean_mg.max(1);
+        if (hash(self.seed, self.tick as u64, a.id as u64, 0x7ab4) % 1_000_000) as i64 >= ppm { return; }
+        // The kill: one rabbit's mass from the tiles around (the tile itself first, then row order).
+        let mut left = crate::world::RABBIT_MG;
+        let (w, h, r) = (self.valley.w, self.valley.h, RABBIT_KILL_R);
+        let here = self.valley.idx(tx, ty);
+        let e = left.min(self.valley.tiles[here].rabbits);
+        { let t = &mut self.valley.tiles[here]; t.rabbits -= e; t.rabbit_taken += e; left -= e; }
+        for yy in (ty - r).max(0)..=(ty + r).min(h - 1) {
+            for xx in (tx - r).max(0)..=(tx + r).min(w - 1) {
+                let k = self.valley.idx(xx, yy);
+                let t = &mut self.valley.tiles[k];
+                let e = left.min(t.rabbits);
+                t.rabbits -= e; t.rabbit_taken += e; left -= e;
+            }
+        }
+        let got = crate::world::RABBIT_MG - left;
+        self.share_kill(i, Mass::of(Sub::Lean, got), RABBIT_CLS);
+    }
+
+    /// Food in hand (a kill): to the young the animal feeds, then itself, as far as their guts hold;
+    /// a caching species buries the rest, else it is left as scraps (litter).
+    fn share_kill(&mut self, i: usize, mut food: Mass, cls: u8) {
+        let sp = self.animals[i].sp as usize;
+        let room = |b: &Animal| { let s = b.species(); (s.gut_mg * b.lean / s.lean_mg.max(1) - b.gut.total()).max(0) };
+        if let Some(j) = self.provision_target(i) {
+            let g = take_meat(&mut food, room(&self.animals[j]));
+            let b = &self.animals[j];
+            self.diag.carried[sp][if b.age_d(self.tick) < b.species().wean_d * 2 { 0 } else { 1 }] += g.total();
+            self.diag.eaten[sp][cls as usize] += g.total();
+            self.animals[j].gut.add(g);
+        }
+        let g = take_meat(&mut food, room(&self.animals[i]));
+        self.diag.eaten[sp][cls as usize] += g.total();
+        self.animals[i].gut.add(g);
+        let (x, y) = (self.animals[i].x, self.animals[i].y);
+        if food.total() >= CACHE_MIN_MG && caches(self.animals[i].species()) {
+            self.bury(i, food, cls);
+        } else if food.total() > 0 {
+            self.valley.tile_at_mut(x, y).litter.add(food);
+        }
+    }
+
+    /// Bury `food` as animal `i`'s cache, in a hole of its own a seeded `CACHE_NEAR_CM` to four times
+    /// that away (within the valley). Over `CACHE_MAX` caches of its own, the food is left as scraps.
+    fn bury(&mut self, i: usize, food: Mass, cls: u8) {
+        let a = &self.animals[i];
+        let (id, x, y, sp) = (a.id, a.x, a.y, a.sp as usize);
+        if self.valley.caches.iter().filter(|c| c.owner == id).count() >= CACHE_MAX {
+            self.valley.tile_at_mut(x, y).litter.add(food);
+            return;
+        }
+        const DIRS: [(i64, i64); 8] = [(1000, 0), (707, 707), (0, 1000), (-707, 707), (-1000, 0), (-707, -707), (0, -1000), (707, -707)];
+        let r = hash(self.seed, self.tick as u64, id as u64, 0xcac4);
+        let (dx, dy) = DIRS[(r % 8) as usize];
+        let far = CACHE_NEAR_CM + ((r >> 8) % (3 * CACHE_NEAR_CM as u64)) as i64;
+        let (wcm, hcm) = (self.valley.width_cm(), self.valley.height_cm());
+        let cx = (x as i64 + dx * far / 1000).clamp(0, wcm as i64 - 1) as i32;
+        let cy = (y as i64 + dy * far / 1000).clamp(0, hcm as i64 - 1) as i32;
+        self.diag.cached[sp][cls as usize] += food.total();
+        let t = self.tick;
+        self.valley.add_cache(cx, cy, id, cls, t, food);
+    }
+
+    /// A load from carcass `cid` (in reach) buried as animal `i`'s cache, at most one every
+    /// `CACHE_EVERY` ticks.
+    fn cache_from_carcass(&mut self, i: usize, cid: u32) {
+        let (id, x, y) = { let a = &self.animals[i]; (a.id, a.x, a.y) };
+        let tick = self.tick;
+        if self.valley.caches.iter().any(|c| c.owner == id && c.made + CACHE_EVERY > tick) { return; }
+        let Some(c) = self.valley.carcasses.iter_mut().find(|c| c.id == cid) else { return };
+        if dist(c.x, c.y, x, y) > 200 || c.body.get(Sub::Fat) + c.body.get(Sub::Lean) < CACHE_MIN_MG { return; }
+        let cls = 5 + c.species;
+        let load = take_meat(&mut c.body, CACHE_LOAD_MG);
+        self.bury(i, load, cls);
     }
 
     /// Build the young from the mother's fat while pregnant; note births that are due.
@@ -675,6 +848,9 @@ impl Sim {
         for t in &self.valley.tiles { t.hash(&mut h); }
         self.valley.carcasses.len().hash(&mut h);
         for c in &self.valley.carcasses { c.hash(&mut h); }
+        self.valley.caches.len().hash(&mut h);
+        for c in &self.valley.caches { c.hash(&mut h); }
+        self.valley.next_cache.hash(&mut h);
         self.valley.air.hash(&mut h);
         self.valley.books.hash(&mut h);
         self.animals.len().hash(&mut h);
