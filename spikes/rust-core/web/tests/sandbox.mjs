@@ -91,6 +91,24 @@ try {
   s = await until('placed', s => s.edits > before, 20_000)
   check(s.edits > before, `place: ${s.edits - before} edit(s) from a click`)
 
+  // A person (when this build has them): placed by a click beside the
+  // block, drawn, sent walking, and the books still exact.
+  if (await page.locator('button[data-tool="body"]').isVisible()) {
+    const side = { x: mid.x - box.width / 6, y: mid.y }
+    const placed = s.edits
+    await page.click('button[data-tool="body"]')
+    await page.mouse.click(side.x, side.y)
+    s = await until('person placed', s => s.edits > placed, 20_000)
+    const seen = await page.waitForFunction(() => (window.sandbox.figures ?? 0) >= 1, null, { timeout: 20_000 }).then(() => true, () => false)
+    check(seen, `person: placed and drawn (${await page.evaluate(() => window.sandbox.figures ?? 0)} figure)`)
+    await page.click('button[data-tool="walk"]')
+    await page.mouse.click(side.x + box.width / 4, side.y + box.height / 8)
+    const t0 = s.tick
+    s = await until('person walking', s => s.tick >= t0 + 40, 60_000)
+    check(await page.evaluate(() => window.sandbox.figures) === 1, 'person: still drawn after 40 ticks of walking')
+    await page.click('button[data-tool="place"]')
+  }
+
   // Ignite: hold a flame to it for 2 s.
   await page.click('button[data-tool="ignite"]')
   const lit = s.edits

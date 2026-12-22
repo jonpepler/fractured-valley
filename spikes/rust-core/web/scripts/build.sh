@@ -27,7 +27,7 @@ if [ "${1:-all}" != js ]; then
   (cd "$CORE" && CARGO_TARGET_DIR=$TARGET cargo run --quiet --release -p fv-wasm --example native_hashes -- tree) > dist/native-tree.json
 
   echo "== single-threaded wasm (stable)"
-  (cd "$CORE" && CARGO_TARGET_DIR=$TARGET cargo build --release -p fv-wasm --features phase-timing --target wasm32-unknown-unknown)
+  (cd "$CORE" && CARGO_TARGET_DIR=$TARGET cargo build --release -p fv-wasm --features phase-timing,bodies --target wasm32-unknown-unknown)
   wasm-bindgen --target web --out-dir dist/pkg-st "$TARGET/wasm32-unknown-unknown/release/fv_wasm.wasm"
 
   echo "== the sandbox's screen (fv-render on a canvas; stable)"
@@ -46,7 +46,7 @@ if [ "${1:-all}" != js ]; then
     # Browsers reserve address space for it, not memory.
     (cd "$CORE" && CARGO_TARGET_DIR=$TARGET/threads \
       RUSTFLAGS='-C target-feature=+atomics,+bulk-memory,+mutable-globals -C link-arg=--shared-memory -C link-arg=--max-memory=4294967296 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base' \
-      cargo +"${FV_NIGHTLY:-nightly}" build --release -p fv-wasm --features threads,phase-timing --target wasm32-unknown-unknown -Z build-std=panic_abort,std)
+      cargo +"${FV_NIGHTLY:-nightly}" build --release -p fv-wasm --features threads,phase-timing,bodies --target wasm32-unknown-unknown -Z build-std=panic_abort,std)
     wasm-bindgen --target web --out-dir dist/pkg-mt "$TARGET/threads/wasm32-unknown-unknown/release/fv_wasm.wasm"
   fi
 fi

@@ -182,7 +182,12 @@ function startWorker() {
         break
       case 'tick':
         screen?.push_view(new Uint8Array(data.view))
-        if (data.living) screen?.push_living(new Uint8Array(data.living))
+        if (data.living) {
+          screen?.push_living(new Uint8Array(data.living))
+          // How many people and animals there are (FVL1: their count follows
+          // the tick and the wind), for tests.
+          if (data.living.byteLength >= 28) api.figures = new DataView(data.living).getUint32(24, true)
+        }
         stats = JSON.parse(data.stats)
         if (data.ticks > 0) {
           msPerTick = data.msPerTick
@@ -317,6 +322,7 @@ function useTool(e: MouseEvent, first: boolean) {
     // A bonded 3×3×3 block of the substance, 1.2 m above the surface.
     // A person, an animal or a plant of the chosen kind, on the face clicked.
     case 'body': case 'animal': case 'plant': if (first) send({ type: 'living', what: tool, at: out, kind: $<HTMLSelectElement>('kind').value }); break
+    case 'walk': if (first) send({ type: 'walk', at: out, run: e.shiftKey }); break
     case 'drop': if (first) { const c: [number, number, number] = [out[0], out[1], Math.min(size[2] - 3, out[2] + 12)]; send({ type: 'put', box: [c[0] - 1, c[1] - 1, c[2], c[0] + 1, c[1] + 1, c[2] + 2], kind: 'solid', substance: sub, bonded: true, um: 0, tempC: 15 }) } break
   }
 }
@@ -326,7 +332,7 @@ function useTool(e: MouseEvent, first: boolean) {
 let livingKinds: Record<string, string[]> = {}
 function showLiving(c: LivingCaps) {
   try { livingKinds = JSON.parse(c.kinds || '{}') } catch { livingKinds = {} }
-  const show = { body: c.body, animal: c.animal, plant: c.plant }
+  const show = { body: c.body, walk: c.walk, animal: c.animal, plant: c.plant }
   for (const b of $('tools').querySelectorAll<HTMLButtonElement>('button[data-tool]')) {
     const t = b.dataset.tool as keyof typeof show
     if (t in show) b.hidden = !show[t]

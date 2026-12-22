@@ -21,6 +21,8 @@ export type ToWorker =
   // Living things (WO24 bodies, WO26 animals, WO25 plants): only once the
   // Sandbox has the function (see `livingCaps`).
   | { type: 'living'; what: 'body' | 'animal' | 'plant'; at: [number, number, number]; kind: string }
+  // Send the person placed last walking (WO24's Sandbox::walk_to).
+  | { type: 'walk'; at: [number, number, number]; run: boolean }
   | { type: 'grow'; days: number }
   | { type: 'step' }
   | { type: 'put'; box: [number, number, number, number, number, number]; kind: 'solid' | 'air' | 'water'; substance: number; bonded: boolean; um: number; tempC: number }
@@ -116,11 +118,11 @@ function applyHold() {
 /** Which living things this build of the sim can place or grow, and their
  * kinds (WO24/25/26 add these to the Sandbox behind their switches; until
  * then the page hides the tools). */
-export type LivingCaps = { body: boolean; animal: boolean; plant: boolean; grow: boolean; kinds: string }
+export type LivingCaps = { body: boolean; walk: boolean; animal: boolean; plant: boolean; grow: boolean; kinds: string }
 function livingCaps(s: Sandbox): LivingCaps {
   const has = (k: string) => typeof (s as unknown as Record<string, unknown>)[k] === 'function'
   const kinds = has('living_kinds') ? String((s as unknown as { living_kinds(): string }).living_kinds()) : '{}'
-  return { body: has('place_body'), animal: has('place_animal'), plant: has('plant'), grow: has('grow_days') || has('step_ecology') || has('advance_rot'), kinds }
+  return { body: has('place_body'), walk: has('walk_to'), animal: has('place_animal'), plant: has('plant'), grow: has('grow_days') || has('step_ecology') || has('advance_rot'), kinds }
 }
 
 /** Run whatever ticks are due, then come back. */
@@ -204,6 +206,11 @@ self.onmessage = async ({ data }: MessageEvent<ToWorker>) => {
       case 'living': {
         const f = sim && (sim as unknown as Record<string, unknown>)[{ body: 'place_body', animal: 'place_animal', plant: 'plant' }[data.what]]
         if (typeof f === 'function') { f.call(sim, data.at[0], data.at[1], data.at[2], data.kind); booksDirty = true }
+        break
+      }
+      case 'walk': {
+        const f = sim && (sim as unknown as Record<string, unknown>).walk_to
+        if (typeof f === 'function') f.call(sim, data.at[0], data.at[1], data.run)
         break
       }
       case 'grow': {

@@ -401,6 +401,7 @@ dependencies = [
 name = "fv-wasm"
 version = "0.0.0"
 dependencies = [
+ "fv-body",
  "fv-core",
  "fv-draw",
  "wasm-bindgen",

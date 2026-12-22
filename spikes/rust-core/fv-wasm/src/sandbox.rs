@@ -160,6 +160,12 @@ pub struct Sandbox {
     foliage_sent: Option<Vec<fv_draw::Leafy>>,
     /// The last costly part of [`Sandbox::stats_every`] (JSON fields).
     books_cache: Option<String>,
+    /// People (WO24), once one is placed; stepped after every tick.
+    #[cfg(feature = "bodies")]
+    bodies: Option<fv_body::Bodies>,
+    /// The person placed last: the one "walk here" sends.
+    #[cfg(feature = "bodies")]
+    last_body: Option<u64>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -187,7 +193,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// The living things to draw now (see [`Sandbox::living`]). Nothing makes
@@ -195,7 +201,21 @@ impl Sandbox {
     /// WO26 and WO22/25); the wind is the sim's mean wind.
     pub fn living_now(&self) -> fv_draw::Living {
         let w = self.sim.flow.wind_mean;
-        fv_draw::Living { tick: self.sim.world.tick, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
+        #[allow(unused_mut)]
+        let mut figures = Vec::new();
+        #[cfg(feature = "bodies")]
+        if let Some(b) = self.bodies.as_ref() { figures = b.figures(Some(&self.sim.world), self.sim.world.tick, 0.0) }
+        fv_draw::Living { tick: self.sim.world.tick, figures, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
+    }
+
+    /// One tick of the world, and of the people in it (their loads on the
+    /// ground before it, their own step after it).
+    fn tick_once(&mut self) {
+        #[cfg(feature = "bodies")]
+        if let Some(b) = self.bodies.as_ref() { b.write_loads(&mut self.sim.world) }
+        self.sim.step();
+        #[cfg(feature = "bodies")]
+        if let Some(b) = self.bodies.as_mut() { b.step(&mut self.sim); }
     }
     /// Forget which covers the screen has (a new screen).
     pub fn resend_covers(&mut self) { self.covers_sent = None; self.foliage_sent = None }
@@ -368,6 +388,33 @@ impl Sandbox {
     /// ramp to it as `fv_core::flow::Flow`'s; 500, 120 by default).
     pub fn set_wind(&mut self, x: i32, y: i32) { self.sim.flow.wind_mean = [x as i64, y as i64] }
 
+    /// What can be placed, by kind (JSON lists): `{"bodies": [...]}`.
+    #[cfg(feature = "bodies")]
+    pub fn living_kinds(&self) -> String { "{\"bodies\":[\"person\"]}".into() }
+
+    /// A person (WO24's fv-body) standing on the ground under cell
+    /// (x, y, z). Returns its id. Between ticks, from a click: deterministic
+    /// for one player (a queued command for peers later).
+    #[cfg(feature = "bodies")]
+    pub fn place_body(&mut self, x: i32, y: i32, z: i32, _plan: &str) -> u32 {
+        self.sim.sync();
+        let b = self.bodies.get_or_insert_with(fv_body::Bodies::default);
+        let id = b.place(x as i64, y as i64, z as i64, fv_body::body::Build::PERSON, &self.sim.world);
+        self.last_body = Some(id);
+        self.edits += 1;
+        id as u32
+    }
+
+    /// Send the person placed last walking (`run`: at a run) to cell (x, y).
+    /// False if there's no one, or they can't now (lying, falling).
+    #[cfg(feature = "bodies")]
+    pub fn walk_to(&mut self, x: i32, y: i32, run: bool) -> bool {
+        let (Some(id), Some(b)) = (self.last_body, self.bodies.as_mut()) else { return false };
+        let goal = [x as i64 * 100_000 + 50_000, y as i64 * 100_000 + 50_000];
+        let speed = fv_body::units::mm_s(if run { 3_000 } else { 1_400 });
+        !matches!(b.act(id, fv_body::Act::WalkTo { goal, speed }, &mut self.sim), Some(fv_body::body::Outcome::Refused))
+    }
+
     /// The living things to draw now, as bytes for the screen
     /// (`crate::living`): bodies and animals as poses, colonies on faces,
     /// the wind near the ground. Covers go only when they changed since
@@ -386,7 +433,7 @@ impl Sandbox {
         #[cfg(feature = "phase-timing")]
         let before = self.sim.clock.ns;
         let t0 = now_ms();
-        for _ in 0..n { self.release(); self.sim.step() }
+        for _ in 0..n { self.release(); self.tick_once() }
         let ms = (now_ms() - t0) / n.max(1) as f64;
         #[cfg(feature = "phase-timing")]
         for k in 0..PHASES { self.phase_ms[k] = (self.sim.clock.ns[k] - before[k]) as f64 / 1e6 / n.max(1) as f64 }
