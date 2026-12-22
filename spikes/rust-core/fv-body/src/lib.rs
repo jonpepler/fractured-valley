@@ -55,6 +55,29 @@ pub struct Bodies {
 impl Bodies {
     pub fn add(&mut self, b: Body) { self.list.push(b); self.list.sort_by_key(|b| b.id) }
 
+    /// Place a new person (70 kg, 50 MJ of food energy in store) standing on
+    /// the top of the solid under cell (x, y, z), or in the air there if
+    /// there's none (then it falls). Returns its id: one past the largest.
+    pub fn place(&mut self, x: i64, y: i64, z: i64, build: Build, w: &fv_core::world::World) -> u64 {
+        let id = self.list.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        let sz = ground::support(w, x, y, z - 1, 0, z.max(0)).map(|s| s + 1).unwrap_or(z);
+        let mut b = Body::new(id, build, 70_000_000_000, [x * CELL + CELL / 2, y * CELL + CELL / 2, sz * CELL], 50_000_000_000);
+        if ground::solid(w, [x, y, sz - 1]) { walk::stand_feet(&mut b, w) } else { b.mode = Mode::Fall { from_z: b.pos[2] } }
+        self.add(b);
+        id
+    }
+
+    /// Every body as the renderer draws it this frame (`frac` of the way to
+    /// the next tick). View only: nothing here flows back.
+    pub fn figures(&self, w: Option<&fv_core::world::World>, tick: u64, frac: f32) -> Vec<fv_draw::Figure> {
+        pose::figures(&self.list, w, tick, frac)
+    }
+
+    /// Write this tick's body loads into the world for the structure check
+    /// (`World::body_loads`), before `Sim::step`. Cells outside the box are
+    /// skipped. (Until fv-core has `body_loads`, a no-op.)
+    pub fn write_loads(&self, _w: &mut fv_core::world::World) {}
+
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Body> { self.list.iter_mut().find(|b| b.id == id) }
 
     /// Start an act. Returns `Refused` at once if the body can't (lying

@@ -86,3 +86,22 @@ fn a_long_fall_conserves_energy_exactly_and_harms() {
     // √(2·9.807·30) = 24.3 m/s.
     assert!((speed - mm_s(24_260)).abs() < mm_s(100), "impact {speed}");
 }
+
+#[test]
+fn a_placed_person_stands_on_the_ground_and_one_placed_in_the_air_falls_to_it() {
+    let mut w = World::new(16, 16, 32, 7, celsius(15));
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
+    for z in 0..4 { for y in 0..16 { for x in 0..16 { w.set(x, y, z, stone) } } }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut bodies = Bodies::default();
+    let a = bodies.place(4, 4, 10, Build::PERSON, &sim.world);
+    let b = bodies.place(8, 8, 4, Build::PERSON, &sim.world);
+    assert_eq!((a, b), (1, 2));
+    assert_eq!(bodies.list[0].pos[2], 4 * CELL, "set on the ground under the click");
+    assert_eq!(bodies.list[1].mode, Mode::Stand);
+    let figs = bodies.figures(Some(&sim.world), 0, 0.0);
+    assert_eq!(figs.len(), 2);
+    assert_eq!(figs[0].joints.len(), fv_draw::biped::COUNT);
+    for tick in 0..10 { sim.step(); bodies.step(&mut sim); check(&sim, &bodies, tick) }
+}
