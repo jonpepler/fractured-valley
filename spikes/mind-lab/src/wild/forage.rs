@@ -29,6 +29,13 @@
 //! only with nothing to go to does it stand. Searches for what truly moves (water drying up, game)
 //! stand.
 //!
+//! **`forage2`** (net-return foraging, `research/mind-lab/walking-fixes.md`): the same places and
+//! beliefs, weighed instead by expected net return per second of the trip there and home
+//! (`net_value`): the food expected less the body's walking burn over the walk, over the walk's
+//! time and `OVERHEAD_S`; a place whose food doesn't pay for the walk isn't gone to.
+//! **`forage3`**: the same, with the walk back to where the mind stands, not on home: the trip
+//! there and back (Charnov's travel time), not a central place's.
+//!
 //! **The season band** is the mind's own: from the length of its days (the light it senses, light
 //! to dark) and whether they are getting longer: long and lengthening, long and shortening, short
 //! and shortening, short and lengthening (`next_band`, kept from day to day).
@@ -83,6 +90,11 @@ pub const TELL_MIN: i32 = 500;
 pub const REF_CELLS: i32 = 25;
 /// A plant is "by water" if water I know is within this many felt seconds of it.
 pub const WET_S: i64 = 2 * CELL;
+
+/// `forage2`, `forage3`: what a second of walking costs the body (W), as the mind takes it: a
+/// belief, hand-copied from the body model's adult walking burn (`world::WALK_BURN_W`; a test
+/// checks they agree), as `bridge::SIGHT_DAY` is of seeing. The mind side reads nothing of the world.
+pub const WALK_COST_W: i64 = 280;
 
 /// Routes (`Patch` evidence, trips): remembered, told, seen, guessed.
 pub const R_OWN: u8 = 1;
@@ -463,8 +475,28 @@ fn class_means(v: &Villager, s: usize, wet: &[(i64, i64)]) -> [Option<i32>; 5] {
 /// A candidate: (value, handle, route, where).
 type Cand = (i64, u64, u8, (i64, i64));
 
-/// The best place to go for food now, if any: most expected food per felt second of walking.
-fn best(v: &Villager, guesses: bool) -> Option<Cand> {
+/// `forage2`: a place's worth by net return (Charnov 1976's rate, for a central place: Orians and
+/// Pearson 1979): the food expected there (`e`, kJ) less what the walk costs the body, over the
+/// trip's time, for a trip `out` felt seconds there and `back` from there home. The cost is the
+/// body's walking burn as the mind takes it (`WALK_COST_W`, an adult's) over the walk; the time
+/// is that walk and `OVERHEAD_S` (looking about, picking). Scaled as `forage1`'s value (×1024, in
+/// J a second); `None` when the food doesn't pay for the walk.
+pub fn net_value(e: i32, out: i64, back: i64) -> Option<i64> {
+    let walk = out.max(0) + back.max(0);
+    let net = e as i64 * 1000 - WALK_COST_W * walk;
+    if net <= 0 { None } else { Some(net * 1024 / (walk + OVERHEAD_S)) }
+}
+
+/// How `best` weighs a place: `forage1`'s gross food per second of the walk there (`NET_OFF`); net
+/// return over the walk there and on home (`NET_HOME`, `forage2`); net return over the walk there
+/// and back to where I stand (`NET_BACK`, `forage3`).
+pub const NET_OFF: u8 = 0;
+pub const NET_HOME: u8 = 1;
+pub const NET_BACK: u8 = 2;
+
+/// The best place to go for food now, if any: most expected food per felt second of walking
+/// (`net`: by net return, `net_value`, with the walk back home or to where I stand).
+fn best(v: &Villager, guesses: bool, net: u8) -> Option<Cand> {
     let x = &v.ext10;
     let (s, day, me) = (season(x), today(v), v.mental.me);
     let bite = if x.bite > 0 { x.bite } else { BITE0 };
@@ -476,7 +508,11 @@ fn best(v: &Villager, guesses: bool) -> Option<Cand> {
         if e <= 0 { return; }
         let d = dist(at.0 - me.0, at.1 - me.1);
         if d <= CELL / 2 || d > reach { return; }
-        let val = e as i64 * 1024 / (d + OVERHEAD_S);
+        let val = if net != NET_OFF {
+            // (Home is where my map begins.)
+            let back = if net == NET_BACK { d } else { dist(at.0 - ORIGIN * CELL, at.1 - ORIGIN * CELL) };
+            match net_value(e, d, back) { Some(x) => x, None => return }
+        } else { e as i64 * 1024 / (d + OVERHEAD_S) };
         if top.is_none_or(|t| (val, std::cmp::Reverse(h)) > (t.0, std::cmp::Reverse(t.1))) { *top = Some((val, h, r, at)); }
     };
     // Plants I know (in my map).
@@ -521,7 +557,7 @@ fn free(v: &Villager, act: Act) -> bool {
 
 /// Answer an ask (the place I expect most of now, from what I know myself or was told, described by
 /// its name and the landmarks I know near it), if I can.
-fn answer(v: &mut Villager) -> Option<Speech> {
+fn answer(v: &mut Villager, net: u8) -> Option<Speech> {
     let clock = v.mental.clock;
     v.ext10.asks.retain(|a| clock < a.1 + ANSWER_S);
     if v.ext10.asks.is_empty() { return None; }
@@ -529,7 +565,7 @@ fn answer(v: &mut Villager) -> Option<Speech> {
     // (Only someone in sight and near: the one who asked.)
     let near = v.mental.known.iter().any(|k| k.view && k.look.stuff == Stuff::Skin && k.look.face == face && k.secs <= TALK_S * 2);
     if !near { return None; }
-    let (_, h, r, at) = best(v, false)?;
+    let (_, h, r, at) = best(v, false, net)?;
     let s = season(&v.ext10);
     let (s_day, bite) = (today(v), if v.ext10.bite > 0 { v.ext10.bite } else { BITE0 });
     let p = find_patch(&v.ext10, h).map(|i| &v.ext10.patches[i]);
@@ -548,10 +584,11 @@ fn answer(v: &mut Villager) -> Option<Speech> {
 }
 
 /// After the mind's think: answer an ask, and forage if hungry and free. Returns the act and
-/// anything to say (`say`: what the mind already says, which goes first).
-pub fn act(v: &mut Villager, act: Act, f: &Feed, say: Option<Speech>) -> (Act, Option<Speech>) {
+/// anything to say (`say`: what the mind already says, which goes first). `net` (`NET_*`:
+/// `forage2`, `forage3`): places are weighed by net return (`net_value`).
+pub fn act(v: &mut Villager, act: Act, f: &Feed, say: Option<Speech>, net: u8) -> (Act, Option<Speech>) {
     let mut say = say;
-    if say.is_none() { say = answer(v); }
+    if say.is_none() { say = answer(v, net); }
     let m = &v.mental;
     let hunger = m.needs[1];
     let hungry = hunger >= FORAGE_AT && (m.needs[0] < HUNT_THIRST || hunger >= m.needs[0]);
@@ -575,8 +612,8 @@ pub fn act(v: &mut Villager, act: Act, f: &Feed, say: Option<Speech>) -> (Act, O
         if let Some(at) = at { return (walk_to(v, g, at), say); }
         v.ext10.going = 0; v.ext10.route = 0;
     }
-    let real = best(v, false);
-    let pick = real.or_else(|| best(v, true));
+    let real = best(v, false, net);
+    let pick = real.or_else(|| best(v, true, net));
     // With nothing I know of myself or from others, ask someone near (one ask in `ASK_GAP_S`).
     if real.is_none() && say.is_none() && (v.ext10.asked == 0 || v.mental.clock >= v.ext10.asked + ASK_GAP_S) {
         let me_face = v.mental.faces.iter().find(|x| x.1 as usize == v.p.i).map_or(0, |x| x.0);

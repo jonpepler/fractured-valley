@@ -18,7 +18,7 @@
 //! are fixed by the seed), reads every changing field into place, and refuses the file unless the
 //! rebuilt run gives the stored hash.
 
-use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, HarmSearch, NutNews, Patch, Round, Villager};
+use super::bridge::{Known, MStats, Mental, MentalExt, MentalExt2, MentalExt3, MentalExt4, MentalExt5, MentalExt6, MentalExt7, MentalExt8, MentalExt9, MentalExt10, MentalExt11, MentalExt12, MentalExt13, MentalExt14, MentalExt15, MentalExt16, MentalExt17, HarmSearch, NutNews, Patch, Round, Villager};
 use super::sense::{Act, Danger, Felt, Handle, Look, Outcome, Posture, Stuff};
 use super::sim::{Ext8, ExtF, Measures, Sim, Spec};
 use super::vital::{Accid, ExtD24, Ill, LeftRec};
@@ -129,7 +129,7 @@ fresh!(Round { camps, next, leave_day, going });
 fresh!(MStats { thinks, skipped, reflexes, nights, chores, woken_by });
 fresh!(MentalExt { job, trips, by_sit, time_sit, last_act });
 fresh!(Mental { me, known, next_id, faces, deer_slots, boar_slots, clock, last_think, needs, tod, asleep_since, cold, lonely, wake, round, stats, dead, dark_since, ext });
-inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, pm });
+inplace!(Villager { p, scene, mental } skip { ext2, ext3, ext4, ext5, ext6, ext7, ext8, ext9, ext10, ext11, ext12, ext13, ext14, ext15, ext16, ext17, pm });
 fresh!(MentalExt5 { refused, going, mind_going, held });
 fresh!(Ext11 { turned, brought, shore, shore_failed, floor, older });
 fresh!(Ext12 { larder, plant, none, opened });
@@ -154,6 +154,8 @@ fresh!(super::sim::ExtS7 { n });
 fresh!(MentalExt15 { stores, ticks, ev });
 fresh!(super::sim::ExtM1 { n });
 fresh!(MentalExt16 { search, going, tried });
+fresh!(MentalExt17 { seen, own_g, brought, ev });
+fresh!(super::sim::ExtWd3 { n });
 fresh!(HarmSearch { need, x, y, since, n, wp });
 fresh!(ExtF { n });
 fresh!(Ext9 { shore, refused, held, run, run_max, back, back_ticks, fetch, fetches, fetched });
@@ -213,6 +215,8 @@ impl Ck for Sim {
         if self.setup.sw.d24 & super::vital::ACCID24 != 0 { self.w.d24.accid.ck(c); }
         if self.setup.sw.d24 & super::vital::EMIG24 != 0 { self.w.d24.left.ck(c); }
         if self.setup.sw.d24 & super::germs::GERMS22 != 0 { self.w.g22.ck(c); }
+        // `wood3`'s added state, only for a mode that uses it.
+        if self.setup.bridge.wood3 { self.xwd3.ck(c); for v in self.folk.iter_mut() { v.ext17.ck(c); } }
     }
     fn blank() -> Option<Self> { None }
 }

@@ -5,7 +5,7 @@
 //! Started again with just `--dir`, it resumes from the latest good checkpoint. It prints the
 //! final day and hash; `status.json` in the directory says how it is going meanwhile.
 //!
-//! The stand-in world (`fv_mind_lab::wild`): `long_run --world wild --dir runs/wild-1 --mode once+sight+rh0+cons+free+grow+chores --seed 1 --days 90 [--threads 4]`
+//! The stand-in world (`fv_mind_lab::wild`): `long_run --world wild --dir runs/wild-1 --mode once+sight+rh0+cons+free+grow+chores --seed 1 --days 90 [--threads 4] [--days-log]`
 //! (no `--people`: the world's seed sets its villages; a named mode such as `R6` is expanded). Resumed with just `--dir`.
 use fv_mind_lab::long::checkpoint::RunSpec;
 use fv_mind_lab::long::harness::{run, Opts};
@@ -22,6 +22,7 @@ fn main() {
         if let Some(e) = num("--every") { o.every = e.max(1) as u32; }
         if let Some(k) = num("--keep") { o.keep = k.max(1) as usize; }
         o.stop_at = num("--stop-at").map(|d| d as u32);
+        o.days_log = a.iter().any(|x| x == "--days-log");
         match fv_mind_lab::wild::harness::run(&o) {
             Ok(out) => {
                 for (d, why) in &out.refused { eprintln!("refused the checkpoint of day {d}: {why}"); }

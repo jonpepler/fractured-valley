@@ -95,6 +95,11 @@ fn harm2_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+harm1+h
 /// The search held, on R12 in the small world: `harm1`, `harm2` and `harm3`, and T3-base13
 /// (T3-base12 with `harm3`).
 fn harm3_modes() -> [String; 2] { let b = &r12_modes()[0]; [format!("{b}+harm1+harm2+harm3"), format!("{}+harm3", harm2_modes()[1])] }
+/// The walking fixes, on R12 in the small world: `forage2` (with `forage1`, whose choice it
+/// reweighs) and `wood3` alone, and T3-base13n, T3-base13w and T3-base13nw (T3-base13 with
+/// `forage2`, `wood3`, both); `forage3` (with `forage1`), and T3-base13t and T3-base13tw (T3-base13
+/// with `forage3`, and with `wood3` too).
+fn walkfix_modes() -> [String; 8] { let b = &r12_modes()[0]; let t = &harm3_modes()[1]; [format!("{b}+forage1+forage2"), format!("{b}+wood3"), format!("{t}+forage2"), format!("{t}+wood3"), format!("{t}+forage2+wood3"), format!("{b}+forage1+forage3"), format!("{t}+forage3"), format!("{t}+forage3+wood3")] }
 /// Note 13's trial arms and nulls on R10B in the small world (the arousal schedule): T-think,
 /// T-grownull, T-shadow (T-base is R10B).
 fn trial_modes() -> [String; 3] { let b = &r10b_modes()[0]; [format!("{b}+clear"), format!("{b}+grownull"), format!("{b}+nopush+nocue")] }
@@ -237,6 +242,18 @@ fn named_modes_never_change() {
     { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base12")); assert!(!s.sw.harm3 && !s.bridge.harm3); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+harm3", x("T3-base11"))); assert!(!s.sw.harm3 && !s.bridge.harm3, "harm3 needs harm2"); }
     { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+harm2+harm3", x("T3-base10"))); assert!(!s.sw.harm3 && !s.bridge.harm3, "harm3 needs harm1"); }
+    // The walking fixes: T3-base13n, T3-base13w and T3-base13nw are T3-base13 with `forage2`,
+    // `wood3` and both; `forage2` needs `forage1`, `wood3` needs `hearth2`.
+    assert_eq!(x("T3-base13n"), format!("{}+forage2", x("T3-base13")));
+    assert_eq!(x("T3-base13w"), format!("{}+wood3", x("T3-base13")));
+    assert_eq!(x("T3-base13nw"), format!("{}+forage2+wood3", x("T3-base13")));
+    assert_eq!(x("T3-base13t"), format!("{}+forage3", x("T3-base13")));
+    assert_eq!(x("T3-base13tw"), format!("{}+forage3+wood3", x("T3-base13")));
+    { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+forage3", x("T3-base2"))); assert!(!s.bridge.forage3, "forage3 needs forage1"); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base13nw")); assert!(s.bridge.forage2 && s.bridge.wood3); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&x("T3-base13")); assert!(!s.bridge.forage2 && !s.bridge.wood3); }
+    { let s = fv_mind_lab::wild::sim::Setup::of(&format!("{}+forage2", x("T3-base2"))); assert!(!s.bridge.forage2, "forage2 needs forage1"); }
+    { let s = fv_mind_lab::wild::sim::Setup::of("once+wood3"); assert!(!s.bridge.wood3, "wood3 needs hearth2"); }
     assert_eq!(x("T2-base"), format!("{}+yield5+range10+sight5+floor5+hstats+cap242", x("R10B")), "T2 keeps R11");
     // (`R9C` is R9 on the coarse tick, never note 12's mode.)
     assert_eq!(x("R9C"), fv_mind_lab::wild::sim::r9_coarse());
@@ -433,6 +450,7 @@ fn the_same_on_any_threads_and_orders() {
     ms.extend(harm_modes());
     ms.extend(harm2_modes());
     ms.extend(harm3_modes());
+    ms.extend(walkfix_modes());
     for m in ms {
         let run_n = |threads: usize, order: &[usize]| { let mut s = small(&m); ticks(&mut s, 150, threads, order); s.state_hash() };
         let hn = run_n(1, &id);
@@ -478,6 +496,7 @@ fn resumed_equals_unbroken_and_damage_is_refused() {
     modes.extend(harm_modes());
     modes.extend(harm2_modes());
     modes.extend(harm3_modes());
+    modes.extend(walkfix_modes());
     for mode in modes {
         let mut a = small(&mode);
         ticks(&mut a, 400, 1, &id);
@@ -536,7 +555,7 @@ fn books_balance_and_the_world_moves() {
         assert_eq!(s.w.meat_gap(), 0, "{m}: carried meat");
     }
     // Note 06's R4: those, the nuts carried and what carers gave.
-    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()).chain(harm2_modes()).chain(harm3_modes()) {
+    for m in r4_modes().into_iter().chain(r5_modes()).chain(r6_modes()).chain(r7_modes()).chain(r7b_modes()).chain(r7d_modes()).chain(r8_modes()).chain(r8b_modes()).chain(r9_modes()).chain(r9b_modes()).chain(r10_modes()).chain(r10b_modes()).chain(trial_modes()).chain(r11_modes()).chain(trial2_modes()).chain(r12_modes()).chain(trial3_modes()).chain(trial16_modes()).chain(trial17_modes()).chain(trial18_modes()).chain(trial19_modes()).chain(walk2_modes()).chain(forage_modes()).chain(follow_modes()).chain(wood_modes()).chain(words_modes()).chain(fix_modes()).chain(recruit_modes()).chain(made_modes()).chain(vital_modes()).chain(harm_modes()).chain(harm2_modes()).chain(harm3_modes()).chain(walkfix_modes()) {
         let mut s = small(&m);
         s.run_days(2, 2);
         assert!(!s.w.ext3.births.is_empty(), "{m}: births");
@@ -938,7 +957,35 @@ fn pinned() {
         assert_eq!(p[96 + k].1, pin, "the search held's {what} pin");
     }
     assert_ne!(p[97].1, p[95].1, "T3-base13 is not T3-base12");
+    // The walking fixes, hashed when on: `forage2` alone does nothing (it reweighs `forage1`'s
+    // choice), nor `wood3` without `hearth2`; R12 with each, and the three arms, pinned.
+    assert_eq!(run(&format!("{r12}+forage2")), run(&r12), "forage2 without forage1 does nothing");
+    assert_ne!(run(&format!("{r12}+forage1+forage2")), run(&format!("{r12}+forage1")), "forage2 is hashed when on");
+    assert_ne!(run(&format!("{r12}+wood3")), run(&r12), "wood3 is hashed when on");
+    for (k, (pin, what)) in [(PIN_W_FORAGE2, "R12+forage1+forage2"), (PIN_W_WOOD3, "R12+wood3"), (PIN_T3_BASE13N, "T3-base13n"), (PIN_T3_BASE13W, "T3-base13w"), (PIN_T3_BASE13NW, "T3-base13nw")].into_iter().enumerate() {
+        assert_ne!(p[98 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[98 + k].1, pin, "the walking fixes' {what} pin");
+    }
+    for k in 100..103 { assert_ne!(p[k].1, p[97].1, "{} is not T3-base13", p[k].0); }
+    assert_ne!(p[100].1, p[101].1); assert_ne!(p[102].1, p[100].1); assert_ne!(p[102].1, p[101].1);
+    // `forage3`: as `forage2`, the walk back to where the mind stands; alone it does nothing.
+    assert_eq!(run(&format!("{r12}+forage3")), run(&r12), "forage3 without forage1 does nothing");
+    assert_ne!(run(&format!("{r12}+forage1+forage3")), run(&format!("{r12}+forage1+forage2")), "forage3 is not forage2");
+    for (k, (pin, what)) in [(PIN_W_FORAGE3, "R12+forage1+forage3"), (PIN_T3_BASE13T, "T3-base13t"), (PIN_T3_BASE13TW, "T3-base13tw")].into_iter().enumerate() {
+        assert_ne!(p[103 + k].1, p[40].1, "{what} is hashed when on");
+        assert_eq!(p[103 + k].1, pin, "the walking fixes' {what} pin");
+    }
+    for k in [104, 105] { assert_ne!(p[k].1, p[97].1, "{} is not T3-base13", p[k].0); assert_ne!(p[k].1, p[100].1, "{} is not T3-base13n", p[k].0); }
+    assert_ne!(p[105].1, p[104].1, "T3-base13tw is not T3-base13t");
 }
+const PIN_W_FORAGE3: u64 = 0xc5cc0cba88ec6937;
+const PIN_T3_BASE13T: u64 = 0xed5230b30130ffcf;
+const PIN_T3_BASE13TW: u64 = 0xc43b0fb38a1c0b37;
+const PIN_W_FORAGE2: u64 = 0x11ac8123f3d5e2a1;
+const PIN_W_WOOD3: u64 = 0x40c31df45112eb7e;
+const PIN_T3_BASE13N: u64 = 0x9070f9a9dcff080e;
+const PIN_T3_BASE13W: u64 = 0x8eeedaa6548a3a2d;
+const PIN_T3_BASE13NW: u64 = 0xe701011474ad7de5;
 const PIN_H_HARM3: u64 = 0x16b28172786fcb8a;
 const PIN_T3_BASE13: u64 = 0x744e7e43ef8f1aca;
 const PIN_H_HARM2: u64 = 0xe5957696d2a10c0c;
@@ -3165,4 +3212,72 @@ fn a_held_search_finds_water_or_dies_walking_it() {
     }
     assert!(paced[0] > 0, "the measure sees T3-base12's pacing");
     assert!(found_n[1] > found_n[0], "held, the search finds the spring more often: {found_n:?}");
+}
+
+#[test]
+fn forage2_net_return_pays_for_the_walk_there_and_home() {
+    // Net-return foraging (`forage2`): a place's worth is the food expected less the body's walking
+    // burn over the walk there and home, over the trip's time (Charnov's rate, central place).
+    use fv_mind_lab::wild::forage::{net_value, OVERHEAD_S, WALK_COST_W};
+    use fv_mind_lab::wild::world::WALK_BURN_W;
+    // (The mind's belief about its walking cost is the body model's adult walking burn.)
+    assert_eq!(WALK_COST_W, WALK_BURN_W);
+    // (Integers only: 2000 kJ, 1000 s there and 1000 s home.)
+    assert_eq!(net_value(2_000, 1_000, 1_000), Some((2_000_000 - WALK_BURN_W * 2_000) * 1024 / (2_000 + OVERHEAD_S)));
+    // Food that doesn't pay for the walk isn't worth going to.
+    let walk = (600_000 + WALK_BURN_W - 1) / WALK_BURN_W;
+    assert_eq!(net_value(600, walk / 2, walk - walk / 2), None);
+    assert!(net_value(600, walk / 2 - 10, walk / 2 - 10).is_some());
+    // The same food is worth less the farther the place is from home, though as near where I stand.
+    assert!(net_value(3_000, 900, 300).unwrap() > net_value(3_000, 900, 2_400).unwrap());
+    // Under `forage1` a far place with much more food could beat a near one; by net return a place
+    // must pay for the walk: 6000 kJ two hours out and home again against 1500 kJ ten minutes off.
+    let far = net_value(6_000, 7_200, 7_200).unwrap_or(0);
+    let near = net_value(1_500, 600, 600).unwrap();
+    assert!(near > far, "near {near} far {far}");
+    assert!(6_000 * 1024 / (7_200 + OVERHEAD_S) > 1_500 * 1024 / (600 + OVERHEAD_S) / 2, "forage1's value is gross");
+}
+
+#[test]
+fn wood3_wood_brought_by_passers_and_runs_wait_for_it() {
+    // Wood brought home by anyone passing it (`wood3`), in T3-base13w against T3-base13 over 4 days
+    // of the small world: (a) adults other than tenders and gatherers pick up dead wood and feed
+    // it to the hearth only under `wood3`, some with something else in hand; (b) a fire-tender's
+    // practice begins a walk to a wood stand, with nothing in hand, only while nobody else has
+    // brought wood today as far as it saw; (c) the measures add up.
+    use fv_mind_lab::wild::bridge::{JOB_FIRE, JOB_WOOD, W3_FED, W3_HELD, W3_PASSED};
+    use fv_mind_lab::wild::sense::{Act, Outcome, Stuff};
+    let modes = walkfix_modes();
+    let t3b13 = harm3_modes()[1].clone();
+    for (mode, on) in [(&t3b13, false), (&modes[3], true)] {
+        let mut s = small(mode);
+        let n = s.folk.len(); let order: Vec<usize> = (0..n).collect();
+        let mut prev: Vec<Act> = s.w.bodies.iter().map(|b| b.act).collect();
+        let (mut got, mut got_g, mut fed, mut runs, mut runs_brought) = (0, 0i64, 0, 0, 0);
+        for _ in 0..4 * 86_400 / TICK {
+            s.step(1, &order);
+            for i in 0..n {
+                let (b, v) = (&s.w.bodies[i], &s.folk[i]);
+                if !b.alive { continue; }
+                let job = v.mental.ext.job;
+                let wood = |h| v.mental.known.iter().any(|k| k.h == h && k.look.stuff == Stuff::Wood);
+                for o in &b.outcomes { match *o {
+                    Outcome::Got { h, g } if g > 0 && job != JOB_FIRE && job != JOB_WOOD && wood(h) => { got += 1; got_g += g as i64; }
+                    Outcome::Fed { h, .. } if job != JOB_FIRE && job != JOB_WOOD && v.mental.known.iter().any(|k| k.h == h && k.look.stuff == Stuff::Stone) => fed += 1,
+                    _ => {} } }
+                if job == JOB_FIRE && b.carry == 0 && v.ext2.rule_act {
+                    let today = (v.mental.clock / 86_400) as u16 + 1;
+                    if let Act::WalkTo(h) = b.act { if prev[i] != b.act && wood(h) { runs += 1; if v.ext17.brought == today { runs_brought += 1; } } }
+                }
+                prev[i] = b.act;
+            }
+        }
+        if on {
+            assert!(got > 0 && fed > 0, "wood picked up ({got}) and fed ({fed}) by passers");
+            assert_eq!(runs_brought, 0, "tenders' wood runs ({runs}) only while nobody brought wood today");
+            let x = &s.xwd3.n;
+            assert_eq!(x[W3_PASSED] as i64, got_g, "passers' wood measured");
+            assert!(x[W3_FED..W3_FED + 6].iter().sum::<u64>() > 0 && x[W3_HELD] < u64::MAX);
+        } else { assert_eq!((got, fed), (0, 0), "T3-base13: no wood on the way home"); assert_eq!(s.xwd3, Default::default()); }
+    }
 }

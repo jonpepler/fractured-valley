@@ -15,8 +15,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
-pub struct Opts { pub dir: PathBuf, pub spec: Option<Spec>, pub threads: usize, pub every: u32, pub keep: usize, pub stop_at: Option<u32> }
-impl Opts { pub fn new(dir: impl Into<PathBuf>) -> Opts { Opts { dir: dir.into(), spec: None, threads: 1, every: MONTH, keep: 3, stop_at: None } } }
+pub struct Opts { pub dir: PathBuf, pub spec: Option<Spec>, pub threads: usize, pub every: u32, pub keep: usize, pub stop_at: Option<u32>,
+    /// Write each closed person-day to `days.csv` (`walks::DayRow`; a measure, off by default).
+    pub days_log: bool }
+impl Opts { pub fn new(dir: impl Into<PathBuf>) -> Opts { Opts { dir: dir.into(), spec: None, threads: 1, every: MONTH, keep: 3, stop_at: None, days_log: false } } }
 
 /// The live numbers the status file shows (cumulative).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -71,6 +73,7 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
     let (mut day, mut s, extra) = start.unwrap_or_else(|| (0, Sim::build(&spec), vec![]));
     // (`walks`: the stand-stills under way at the checkpoint go on, after the caller's three numbers.)
     if let Some(w) = s.walks.as_mut() { w.resume(extra.get(3..).unwrap_or(&[])); }
+    if let Some(w) = s.walks.as_mut() { w.log_days = o.days_log; }
     let mut month0 = if extra.len() >= 3 { (extra[0] as u64, extra[1] as u64, extra[2] as u32) } else { let l = live(&s); (l.meals, l.drinks, day) };
     let end = o.stop_at.map_or(spec.days, |x| x.min(spec.days));
     let t0 = std::time::Instant::now();
@@ -125,6 +128,13 @@ pub fn run(o: &Opts) -> Result<Outcome, String> {
                 let head = if path.exists() { String::new() } else { format!("{}\n", super::walks::LongDay::CSV_HEAD) };
                 let lines: String = w.long_days().iter().map(|x| format!("{}\n", x.csv())).collect();
                 if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) { let _ = f.write_all(format!("{head}{lines}").as_bytes()); }
+                // (`days.csv`: each closed person-day, when asked for.)
+                if w.log_days {
+                    let path = o.dir.join("days.csv");
+                    let head = if path.exists() { String::new() } else { format!("{}\n", super::walks::DayRow::CSV_HEAD) };
+                    let lines: String = w.day_rows().iter().map(|x| format!("{}\n", x.csv())).collect();
+                    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) { let _ = f.write_all(format!("{head}{lines}").as_bytes()); }
+                }
                 let path = o.dir.join("walks.csv");
                 let cols = fs::read_to_string(&path).ok().and_then(|t| t.lines().next().map(|h| h.split(',').count()));
                 let head = if cols.is_some() { String::new() } else { format!("day,from_day,{}\n", super::walks::WalkSum::CSV_HEAD) };

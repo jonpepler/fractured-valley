@@ -455,6 +455,22 @@ lost traveller (an adult 2 km from a spring it never saw, every water it knows s
 short; 7 adults, the spring on either side): under T3-base13 none paces, each finds the spring or
 dies walking the search.
 
+**The walking fixes** (`research/mind-lab/walking-fixes.md` in the store). Two mode parts, each off
+by default and hashed only when on (`bridge::BridgeCfg`; tags `0x0101`, `0x0102`):
+
+| Part | Where | What |
+|---|---|---|
+| `forage2` | `forage::best`, `forage::net_value` (only with `forage1`, else turned off) | the forage layer weighs a place by its expected net return per second of the trip (Charnov 1976; a central place, Orians and Pearson 1979): the food it expects there (its own belief, by the same routes as `forage1`), less the body's walking burn as the mind takes it (`forage::WALK_COST_W`, a belief copied from `world::WALK_BURN_W`) over the walk there from where it stands and from there home, over that walk's time plus `OVERHEAD_S`; a place whose food doesn't pay for the walk isn't gone to. Under `forage1` a place's worth was its gross food per second of the walk there. No state |
+| `wood3` | `bridge::wood_home`, `tend_home`, `judge_sightings` (with `hearth2`) | any adult villager (fire-tenders too, after their own practice) walking home by day with a hand free or room in its load (wood under `WOOD_LOAD_G`; water, meat or nuts in hand don't stop it) picks up dead wood at a stand it knows that adds at most `WOOD2_DETOUR` to its way and feeds the home hearth, while the stack it last saw is under `WOOD2_FULL_KG` (wood held with another load for home goes to the hearth first: the practices that take water, meat and nuts home wait for free hands); a fire-tender makes a dedicated wood run only while the stack it last saw is under `HEARTH_GOAL` (as before) and it hasn't seen today that others brought wood (the stack higher than its own feeding explains, by `W3_MARGIN_G`). Its view and measures (`MentalExt17`, `sim::ExtWd3`: wood fed by job, passers' wood, runs, runs held back) are saved and hashed only with it |
+
+**T3-base13n**, **T3-base13w** and **T3-base13nw** are T3-base13 + `forage2`, + `wood3`, + both.
+R12+`forage1`+`forage2`, R12+`wood3` and the three arms are pinned and in the threads, resume and
+books tests; `tests/wild.rs::forage2_net_return_pays_for_the_walk_there_and_home` and
+`wood3_wood_brought_by_passers_and_runs_wait_for_it` check the rules. The walking counter also
+counts adults' metres on a forage trip (`walks.csv`'s last two columns, `adult_km` and
+`adult_forage_km`), and `long_run --days-log` writes every closed person-day to `days.csv` (who,
+group, job, metres, forage metres): measures only.
+
 **Note 06 (births, a lean winter, lethal needs before sleep, 12.43).** More mode parts, each off by
 default and hashed only when on; `wild::sim::FIXES6` is them together, and **R4** (`wild::sim::r4()`:
 R3 + `FIXES6` + `cap220`, the arousal schedule) and `r4_coarse()` expand from the labels `R4` and
