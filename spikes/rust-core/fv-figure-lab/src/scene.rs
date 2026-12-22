@@ -2,7 +2,7 @@
 //! hut, for scale, once per look (a 2 × 2 still). Writes
 //! figure_lab-scene[-<sky>].png.
 
-use crate::{sky_of, text, write_png, LOOKS, GROUND};
+use crate::{caption, sky_of, text, write_png, CAPTION_H, CAPTION_STILL, LOOKS, GROUND};
 use fv_figure_lab::{pose, species::kind};
 use fv_core::cell::Cell;
 use fv_core::sim::Sim;
@@ -99,7 +99,9 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
     }
     let _ = Plan::Biped;
     let (strip, title) = (20, 30);
-    let (w, h) = (pw * 2, title + 2 * (ph + strip));
+    let cols = LOOKS.len().min(3) as u32;
+    let rows = (LOOKS.len() as u32).div_ceil(cols);
+    let (w, h) = (pw * cols, title + rows * (ph + strip) + CAPTION_H);
     let mut img = vec![0u8; (w * h * 4) as usize];
     for p in img.chunks_mut(4) { p.copy_from_slice(&[0x16, 0x14, 0x1a, 255]) }
     text(&mut img, w, 8, 7, &format!("For scale: person 1.75 m, child 1.22 m, roe, fox, hare, great tit; hut walls 2 m ({sky_name} light)"), 2, [0xf0, 0xe8, 0xd8]);
@@ -109,10 +111,11 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
         if r.exposure.fixed.is_none() { for _ in 0..20 { r.render(&view, &cam); } }
         r.set_living(fv_draw::Living { tick: 0, figures: figs.iter().map(|f: &Figure| f.clone()).collect(), ..Default::default() });
         let px = r.render(&view, &cam);
-        let (x0, y0) = ((q % 2) as u32 * pw, title + (q / 2) as u32 * (ph + strip));
+        let (x0, y0) = ((q as u32 % cols) * pw, title + (q as u32 / cols) * (ph + strip));
         text(&mut img, w, x0 + 6, y0 + 6, lname, 1, [0xe0, 0xe0, 0xe0]);
         crate::blit(&mut img, w, &px, pw, ph, x0, y0 + strip);
     }
+    caption(&mut img, w, h, &CAPTION_STILL);
     let path = format!("{out}/figure_lab-scene{}.png", if sky_name == "clear" { String::new() } else { format!("-{sky_name}") });
     write_png(&path, w, h, &img);
     println!("{path}");

@@ -43,7 +43,7 @@ pub(crate) const GROUND: f32 = 4.0;
 /// toward the camera and the afternoon light (+y) this many cells ahead
 /// (−y) of where the climb move starts, so the climber's back is seen.
 const WALL_AHEAD: f32 = 14.0;
-const WALL_TOP: usize = 4 + 26;
+const WALL_TOP: usize = 4 + 36;
 
 fn hash(x: usize, y: usize, k: u64) -> u64 {
     let mut h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ k.wrapping_mul(0x1656_67B1_9E37_79F9);
@@ -101,7 +101,7 @@ fn moves(name: &str) -> Vec<Seg> {
         "human" | "child" => vec![
             s("walk", Go(Hint::Walk), 3.5), s("turn", Go(Hint::Walk), 3.0), s("run", Go(Hint::Run), 2.5), s("walk", Go(Hint::Walk), 1.0),
             s("idle", Still(Hint::Stand), 2.5), s("eat", EatHand, 3.0), s("fall", Fall, 1.0), s("lie", Lie, 1.0), s("get up", GetUp, 2.0),
-            s("climb", Climb, 6.0),
+            s("climb, mantle (scripted)", Climb, 7.2),
         ],
         "hare" => vec![
             s("walk (lope)", Go(Hint::Hop), 3.5), s("turn", Go(Hint::Hop), 2.5), s("run", Go(Hint::Flee), 2.5), s("stumble & fall", Fall, 1.1), s("lie", Lie, 1.0),
@@ -355,10 +355,29 @@ impl Reel {
             return f;
         }
         let ct = dt - t_walk;
-        let rise = 0.3 * k.size * (ct / 1.2);
-        let joints = pose::biped_climb(wall, -PI / 2.0, k.size, rise, ct / 1.2);
-        let at = [joints[0][0], joints[0][1], GROUND + rise];
-        Figure { id: 1, plan: k.plan, at, joints, hint: Hint::Stand, size: k.size, colours: k.colours, facing: [0.0, -1.0], ..Figure::default() }
+        // Up until the hands reach the top (0.3 h every 1.2 s), then over:
+        // a mantle onto the top (a crouch there, then standing).
+        let height = (WALL_TOP as f32) - GROUND;
+        let rise_speed = 0.3 * k.size / 1.2;
+        let rise_max = (height - 1.12 * k.size).max(0.0);
+        let t_climb = rise_max / rise_speed;
+        let hanging = |ct: f32| {
+            let rise = (rise_speed * ct).min(rise_max);
+            let joints = pose::biped_climb(wall, -PI / 2.0, k.size, rise, ct.min(t_climb) / 1.2);
+            let at = [joints[0][0], joints[0][1], GROUND + rise];
+            Figure { id: 1, plan: k.plan, at, joints, hint: Hint::Stand, size: k.size, colours: k.colours, facing: [0.0, -1.0], ..Figure::default() }
+        };
+        if ct < t_climb { return hanging(ct) }
+        let top = [xy[0], face_y - 3.5, WALL_TOP as f32];
+        let on_top = |h: Hint| {
+            let flat = |_: f32, _: f32| WALL_TOP as f32;
+            let mut f = pose::moving_shaped_on(1, k.plan, top, -PI / 2.0, dt, k.size, h, k.shape, k.colours, &flat);
+            f.marks = k.marks.clone();
+            f
+        };
+        let u = (ct - t_climb) / 1.4;
+        let (end, crouch, stand) = (hanging(t_climb), on_top(Hint::Graze), on_top(Hint::Stand));
+        if u < 0.5 { end.lerp(&crouch, ease(u / 0.5)) } else { crouch.lerp(&stand, ease((u - 0.5) / 0.5)) }
     }
 }
 
@@ -367,7 +386,27 @@ impl Reel {
 
 /// Round 3 (the owner picked B): B as in round 2, then three variants.
 /// Round 2 was A current, B chunky sprite, C 10 cm voxels, D silhouette.
-pub(crate) const LOOKS: [(Look, &str); 4] = [(Look::Pixel, "B  chunky sprite (round 2)"), (Look::PixelSoft, "B1 soft outline"), (Look::PixelBare, "B2 no outline, lit rim"), (Look::PixelMin, "B3 minimal")];
+pub(crate) const LOOKS: &[(Look, &str)] = &[(Look::PixelBare, "B2 no outline, lit rim"), (Look::PixelMin, "B3 minimal"), (Look::PixelMinBig, "B3+ minimal, 3x3 pixels")];
+
+/// What every frame says it shows (the owner's rule: say on screen what is
+/// simulated, what is scripted, what is composited).
+pub(crate) const CAPTION_REEL: [&str; 2] = [
+    "SHOWN: scripted poses for a style test, NOT simulated. Gaits: fv-draw stand-in; fall, eat, climb: poses made in this lab.",
+    "Ground: a still fv-core world drawn by the renderer. Each look rendered separately, panels tiled side by side; text overlaid.",
+];
+pub(crate) const CAPTION_STILL: [&str; 2] = [
+    "SHOWN: scripted standing poses for a style test, NOT simulated. Scene: a still fv-core world drawn by the renderer.",
+    "Each look rendered separately, panels tiled side by side; text overlaid.",
+];
+/// Height of the caption bar under every frame.
+pub(crate) const CAPTION_H: u32 = 30;
+
+/// The caption bar at the bottom of an image.
+pub(crate) fn caption(img: &mut [u8], w: u32, h: u32, lines: &[&str]) {
+    let y0 = h - CAPTION_H;
+    for y in y0..h { for x in 0..w { let i = ((y * w + x) * 4) as usize; img[i..i + 4].copy_from_slice(&[0x10, 0x0e, 0x14, 255]) } }
+    for (n, l) in lines.iter().enumerate() { text(img, w, 6, y0 + 4 + 12 * n as u32, l, 1, [0xf0, 0xd0, 0x80]) }
+}
 
 /// Text into an RGBA image (8×8 font, scaled by `k`).
 pub(crate) fn text(img: &mut [u8], w: u32, x: u32, y: u32, s: &str, k: u32, c: [u8; 3]) {
@@ -448,7 +487,7 @@ fn main() {
             "--old" => old = true,
             "--voxel" => { voxel = args[i + 1].parse().unwrap(); i += 1 }
             "--sky" => { sky_name = args[i + 1].clone(); i += 1 }
-            "--only" => { only = Some("ABCD".find(args[i + 1].as_str()).expect("--only A, B, C or D")); i += 1 }
+            "--only" => { only = Some(args[i + 1].parse::<usize>().expect("--only N: the look's place in LOOKS, from 0")); i += 1 }
             a => panic!("unknown option {a}"),
         }
         i += 1;
@@ -468,19 +507,19 @@ fn main() {
     // A bird is drawn at the valley's scale, then each pixel doubled (labelled).
     let zoom = if k.plan == Plan::Bird { 2 } else { 1 };
     let looks: Vec<(Look, &str)> = match only { Some(n) => vec![LOOKS[n]], None => LOOKS.to_vec() };
-    let cols = if looks.len() == 1 { 1 } else { 2 };
+    let cols = looks.len().min(3);
     let rows = looks.len().div_ceil(cols) as u32;
     let (lw, lh) = (pw * zoom, ph * zoom);
     let (strip, title) = (20, 30);
     let w = (lw * cols as u32).max(480).next_multiple_of(2);
-    let h = (title + rows * (lh + strip)).next_multiple_of(2);
+    let h = (title + rows * (lh + strip) + CAPTION_H).next_multiple_of(2);
     let mut renderer = Renderer::new_headless(pw, ph).expect("GPU");
     renderer.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
     renderer.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
     renderer.min_figure_px = 0.0;
     renderer.voxel = voxel;
     if let Some(r) = &k.radii { renderer.radii.insert(1, r.clone()); }
-    let tag = format!("figure_lab-reel-{name}{}{}{}", if old { "-old" } else { "" }, if sky_name == "clear" { String::new() } else { format!("-{sky_name}") }, match only { Some(n) => format!("-{}", &"ABCD"[n..n + 1]), None => String::new() });
+    let tag = format!("figure_lab-reel-{name}{}{}{}", if old { "-old" } else { "" }, if sky_name == "clear" { String::new() } else { format!("-{sky_name}") }, match only { Some(n) => format!("-{}", LOOKS[n].1.split_whitespace().next().unwrap_or("")), None => String::new() });
     let path = format!("{out}/{tag}.mp4");
     let mut ff = Command::new("ffmpeg")
         .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-",
@@ -514,7 +553,7 @@ fn main() {
         text(&mut img, w, w.saturating_sub(8 + tl.len() as u32 * 16), 7, &tl, 2, [0xf0, 0xc8, 0x70]);
         for (q, &(look, lname)) in looks.iter().enumerate() {
             renderer.look = look;
-            let f = if matches!(look, Look::Pixel | Look::PixelSoft | Look::PixelBare | Look::PixelMin) { held_fig.clone() } else { fig.clone() };
+            let f = if matches!(look, Look::Pixel | Look::PixelSoft | Look::PixelBare | Look::PixelMin | Look::PixelMinBig) { held_fig.clone() } else { fig.clone() };
             renderer.set_living(fv_draw::Living { tick: n as u64, figures: vec![f], ..Default::default() });
             let px = renderer.render(&view, &cam);
             let px = if zoom == 1 { px } else {
@@ -546,6 +585,7 @@ fn main() {
                 if q + 1 == looks.len() { sheet_rows += 1 }
             }
         }
+        caption(&mut img, w, h, &CAPTION_REEL);
         ff.stdin.as_mut().unwrap().write_all(&img).expect("ffmpeg write");
     }
     drop(ff.stdin.take());

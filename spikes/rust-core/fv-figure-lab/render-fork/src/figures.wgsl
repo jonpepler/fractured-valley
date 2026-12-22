@@ -89,6 +89,7 @@ const LOOK_FLAT: u32 = 256u;
 const LOOK_SOFT: u32 = 512u;   // B1: soft outline in the figure's own darker shade
 const LOOK_NOLINE: u32 = 1024u; // B2, B3: no outline, a lit rim
 const LOOK_MIN: u32 = 2048u;    // B3: two tones a colour
+const LOOK_BIG: u32 = 4096u;    // B3+: art pixels of 3 × 3
 
 // World point to native pixel (continuous).
 fn project(w: vec3<f32>) -> vec2<f32> {
@@ -269,7 +270,8 @@ fn fs_bone(v: VOut) -> FOut {
     // The pixel look draws in art pixels of 2 × 2: every pixel of a block
     // sees what the block's centre sees.
     var px = v.pos.xy;
-    if (flags & LOOK_PIXEL) != 0u { px = floor(px * 0.5) * 2.0 + vec2<f32>(1.0); }
+    if (flags & LOOK_BIG) != 0u { px = floor(px / 3.0) * 3.0 + vec2<f32>(1.5); }
+    else if (flags & LOOK_PIXEL) != 0u { px = floor(px * 0.5) * 2.0 + vec2<f32>(1.0); }
     // This pixel's centre, relative to the camera, as a world line.
     let s = px - vec2<f32>(g.origin) - vec2<f32>(2.0);
     let w0 = vec3<f32>((s.x * 0.5 + s.y) * 0.5, (s.y - s.x * 0.5) * 0.5, 0.0);

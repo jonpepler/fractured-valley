@@ -48,6 +48,7 @@ const LOOK_FLAT: u32 = 256;
 const LOOK_SOFT: u32 = 512;
 const LOOK_NOLINE: u32 = 1024;
 const LOOK_MIN: u32 = 2048;
+const LOOK_BIG: u32 = 4096;
 
 
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -379,7 +380,7 @@ const PX_PER_CELL: f32 = 2.83;
 /// scaled up about their `at` to that size. Returns the bones and how many
 /// shadows lead them.
 pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], min_px: f32, look: super::Look, voxel: f32, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
-    let look_flag = match look { super::Look::Current => 0, super::Look::Pixel => LOOK_PIXEL, super::Look::PixelSoft => LOOK_PIXEL | LOOK_SOFT, super::Look::PixelBare => LOOK_PIXEL | LOOK_NOLINE, super::Look::PixelMin => LOOK_PIXEL | LOOK_NOLINE | LOOK_MIN, super::Look::Voxel => LOOK_VOXEL, super::Look::Flat => LOOK_FLAT };
+    let look_flag = match look { super::Look::Current => 0, super::Look::Pixel => LOOK_PIXEL, super::Look::PixelSoft => LOOK_PIXEL | LOOK_SOFT, super::Look::PixelBare => LOOK_PIXEL | LOOK_NOLINE, super::Look::PixelMin => LOOK_PIXEL | LOOK_NOLINE | LOOK_MIN, super::Look::PixelMinBig => LOOK_PIXEL | LOOK_NOLINE | LOOK_MIN | LOOK_BIG, super::Look::Voxel => LOOK_VOXEL, super::Look::Flat => LOOK_FLAT };
     use fv_draw::Hint;
     let mut out = Vec::new();
     let mut shadows = Vec::new();
@@ -491,16 +492,19 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
             }
             if let Some(&(a, b)) = radii_by_id.get(&f.id).and_then(|r| r.get(i)) { ra = a * k; rb = b * k }
             // The minimal look: limbs and head a little slimmer (fewer pixels).
-            if look == super::Look::PixelMin && !trunk(f.plan, i) { ra *= 0.85; rb *= 0.85 }
+            if matches!(look, super::Look::PixelMin | super::Look::PixelMinBig) && !trunk(f.plan, i) { ra *= 0.85; rb *= 0.85 }
+            // 3 × 3 art pixels: nothing thinner than about one of them, or
+            // thin legs and tails break into floating specks.
+            if look == super::Look::PixelMinBig { ra = ra.max(0.45); rb = rb.max(0.45) }
             radii.push((ra, rb));
             match (f.plan, i) {
                 // A person's head: a face toward `facing`, hair over the rest.
-                (Plan::Biped, 2) => { flags |= if look == super::Look::PixelMin { HAIR } else { EYES | HAIR }; alt = colour(Part::Hair) }
+                (Plan::Biped, 2) => { flags |= if matches!(look, super::Look::PixelMin | super::Look::PixelMinBig) { HAIR } else { EYES | HAIR }; alt = colour(Part::Hair) }
                 // Shins end in shoes.
                 (Plan::Biped, 7 | 9) => flags |= LOWER,
                 (Plan::Biped, 8 | 10) => { flags |= SHOES | LOWER; alt = colour(Part::Horn) }
                 // A quadruped's eyes on the sides of its head.
-                (Plan::Quadruped, 4) if look != super::Look::PixelMin => flags |= SIDE_EYE,
+                (Plan::Quadruped, 4) if !matches!(look, super::Look::PixelMin | super::Look::PixelMinBig) => flags |= SIDE_EYE,
                 _ => {}
             }
             // A scut shows white: the belly's pale colour, unless the

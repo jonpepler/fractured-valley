@@ -56,6 +56,8 @@ pub enum Look {
     PixelBare,
     /// B3: B2 with two tones a colour, featureless heads, slimmer limbs.
     PixelMin,
+    /// B3+: B3 in art pixels of 3 × 3: fewer, bigger pixels per figure.
+    PixelMinBig,
     /// C: built of voxels on the world's axes (`Renderer::voxel`; 10 cm
     /// is the world's cell), each face shaded as the cells' faces are.
     Voxel,
