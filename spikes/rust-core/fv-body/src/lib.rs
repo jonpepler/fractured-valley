@@ -347,14 +347,31 @@ fn support_check(b: &mut Body, w: &fv_core::world::World) -> Option<Outcome> {
 /// Add `uj` µJ to resident cell (x, y, z) (to its surface store: an air
 /// cell's gas, a solid's skin), waking its brick, and book it as command
 /// input. Not resident: false, nothing done.
+///
+/// A cell of a coarse brick (the generated valley's levels: its air is
+/// held at 40 cm, and its fine cells' gas is a copy the books don't count)
+/// takes it as a player's flame does: a `Command::Heat` for the next tick,
+/// which the levels put in its coarse cell and book in the step's command
+/// phase. Not now, between ticks: the coarse register is cleared when the
+/// next coarse step starts.
 fn heat_cell(sim: &mut Sim, c: [i64; 3], uj: i64) {
+    let Some(i) = sim.world.try_idx(c[0] as usize, c[1] as usize, c[2] as usize) else { return };
+    let b = fv_core::world::B as i64;
+    if sim.levels.as_ref().is_some_and(|l| l.is_coarse_key([(c[0] / b) as i32, (c[1] / b) as i32, (c[2] / b) as i32])) {
+        let command = fv_core::sim::Command::Heat { x: c[0] as u16, y: c[1] as u16, z: c[2] as u16, energy: fv_core::units::Energy(uj) };
+        sim.schedule(fv_core::sim::Scheduled { tick: sim.world.tick, peer: BODY_PEER, seq: 0, command });
+        return
+    }
     let w = &mut sim.world;
-    let Some(i) = w.try_idx(c[0] as usize, c[1] as usize, c[2] as usize) else { return };
     w.sleep.touch(i / fv_core::world::BRICK_CELLS);
     // As `World::get_mut` does, without cloning the substance table.
     *w.cells[i].surface_store(&w.subs) += fv_core::units::Energy(uj);
     sim.books.commands += uj as i128;
 }
+
+/// The peer the bodies' scheduled heat goes under: after every player's
+/// commands of the tick, in the order the bodies gave it.
+const BODY_PEER: u16 = u16::MAX;
 
 fn resident(w: &fv_core::world::World, c: [i64; 3]) -> bool {
     w.inside(c[0], c[1], c[2]) && w.try_idx(c[0] as usize, c[1] as usize, c[2] as usize).is_some()
