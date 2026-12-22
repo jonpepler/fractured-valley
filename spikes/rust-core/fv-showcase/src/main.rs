@@ -190,7 +190,11 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     let (lo, hi) = raw.iter().fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
     let span = (hi - lo).max(1.0);
     let base = 8usize;
-    let mut ground: Vec<usize> = raw.iter().map(|&v| base + ((v - lo) / span * a.relief as f32).round() as usize).collect();
+    // The lab's tiles are bilinear planes, so their 10 cm contour steps run as
+    // straight parallel lines across the patch. Two octaves of smooth noise
+    // (1.5 m and 5 m across, ±25 cm) break them into natural, wandering edges.
+    let micro = |x: usize, y: usize| (value_noise(a.seed, x, y, 0xa11, 15.0) - 0.5) * 2.5 + (value_noise(a.seed, x, y, 0xa12, 50.0) - 0.5) * 2.5;
+    let mut ground: Vec<usize> = raw.iter().enumerate().map(|(i, &v)| (base as f32 + (v - lo) / span * a.relief as f32 + micro(i % n, i / n)).round().max(4.0) as usize).collect();
     // Level the camp (hut and hearth) a little: the ground there takes the camp's mean.
     let hut = [n * 3 / 10, n * 6 / 10];
     let hearth = [hut[0] + 48, hut[1] - 14];
@@ -460,6 +464,18 @@ fn clipped(figs: &[Figure], w: &World) -> usize {
         let (z0, z1) = (f.at[2].floor() as usize, (f.at[2] + f.size * 0.6).ceil() as usize);
         (z0..z1.min(w.nz)).any(|z| { let s = w.get(x, y, z).substance; s != NONE && s != GRASS && s != LEAVES })
     }).count()
+}
+
+/// Smooth value noise in [0, 1] from hashed lattice points `scale` cells apart.
+fn value_noise(seed: u64, x: usize, y: usize, salt: u64, scale: f32) -> f32 {
+    let (fx, fy) = (x as f32 / scale, y as f32 / scale);
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let v = |i: f32, j: f32| (fv_core::rng::hash(seed, i as u64, j as u64, salt) % 1000) as f32 / 1000.0;
+    let (tx, ty) = (fx - x0, fy - y0);
+    let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
+    let top = v(x0, y0) * (1.0 - sx) + v(x0 + 1.0, y0) * sx;
+    let bot = v(x0, y0 + 1.0) * (1.0 - sx) + v(x0 + 1.0, y0 + 1.0) * sx;
+    top * (1.0 - sy) + bot * sy
 }
 
 fn hand_over(flora: &Flora, rot: &mut Rot, sim: &Sim, last: &mut BTreeMap<[usize; 3], i64>) {
