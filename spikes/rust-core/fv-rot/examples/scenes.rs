@@ -6,20 +6,26 @@
 //!
 //! Scenes (`--scene`):
 //!   carcass  a 4×3×2 carcass of flesh on soil at 20 °C for 60 days; flesh
-//!            drawn from fresh red through dark brown to grey as its organic
-//!            matter falls (a view-only colour edit), caption in degree-days
+//!            drawn from fresh red to dark leathery brown as its organic
+//!            matter falls, pale bone where its mineral share has risen, and
+//!            the soil stained dark by the purge fluid and mineral N drained
+//!            into it (spread a little sideways); caption in degree-days
 //!   food     two food stores (moisture 600 ‰) on a stone shelf split by a
 //!            low wall, the left held at 4 °C and the right at 25 °C, for 14
-//!            days; mould from `Rot::covers` (drawn by the renderer)
-//!   litter   a forest floor (soil, a layer of leaf litter, a wet log) at
-//!            12 °C for 5 years: litter thins and turns to soil, mould on the log
+//!            days; mould from `Rot::covers` as 2–4 growing round colonies
+//!            per face, white fuzz → green → blue-green → black centres
+//!   litter   a forest floor (soil, a layer of leaf litter, a 20 cm log) at
+//!            12 °C for 5 years: litter thins and turns to soil; the log
+//!            darkens, with patchy cream mould (crusts on old wood)
 //!   pond     a still pool with leaf litter on its bank and in the water, at
 //!            15 °C for 3 years (organic loading only: algae and O₂ drawdown
 //!            are later work)
 //!
 //! Each frame advances the slow clock, then lights a throwaway copy of the
 //! world for a few ticks and draws the copy (as fv-plants' timelapse does).
-//! Covers go to the renderer through `set_living`. Writes
+//! Mould on leaf litter goes to the renderer through `set_living`; the
+//! remains, the stain and mould on wood and food are an overlay painted on
+//! the renderer's image finer than its pixels (see `overlay`). Writes
 //! `<out>/<command>.mp4` and `<out>/<command>.png` (a contact sheet), where
 //! `<command>` is the cargo command line as a file name. Options: `--out DIR`
 //! (default /home/user/fractured-valley-store/videos/rot), `--scale N`,
@@ -91,7 +97,7 @@ fn carcass() -> Scene {
     for x in 5..9 { for y in 4..7 { for z in 2..4 { w.set(x, y, z, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)); cells.push([x, y, z]) } } }
     let sim = Sim::new(w, Sky::NIGHT);
     let g = group(&sim, cells);
-    Scene { sim, title: "carcass", days: 60.0, per_frame: 0.5, groups: vec![g], temps: vec![20], centre: [7, 5, 2], scale: 12 }
+    Scene { sim, title: "carcass", days: 60.0, per_frame: 0.5, groups: vec![g], temps: vec![20], centre: [7, 5, 2], scale: 15 }
 }
 
 fn food() -> Scene {
@@ -113,7 +119,7 @@ fn food() -> Scene {
     }}
     let sim = Sim::new(w, Sky::NIGHT);
     let groups = vec![group(&sim, left), group(&sim, right)];
-    Scene { sim, title: "food stores", days: 14.0, per_frame: 0.125, groups, temps: vec![4, 25], centre: [8, 5, 1], scale: 12 }
+    Scene { sim, title: "food stores", days: 14.0, per_frame: 0.125, groups, temps: vec![4, 25], centre: [8, 5, 1], scale: 14 }
 }
 
 fn litter() -> Scene {
@@ -129,10 +135,11 @@ fn litter() -> Scene {
         w.set(x, y, 3, Cell::solid_of(LEAVES, 1000, wet, t, &w.subs));
         leaf.push([x, y, 3]);
     }}
-    for x in 3..13 { w.set(x, 6, 4, wood); log.push([x, 6, 4]) }
+    // A log two cells (20 cm) thick.
+    for x in 3..13 { for y in 5..7 { for z in 4..6 { w.set(x, y, z, wood); log.push([x, y, z]) } } }
     let sim = Sim::new(w, Sky::NIGHT);
     let groups = vec![group(&sim, leaf), group(&sim, log)];
-    Scene { sim, title: "forest floor", days: 5.0 * 365.0, per_frame: 7.0, groups, temps: vec![12], centre: [8, 7, 3], scale: 10 }
+    Scene { sim, title: "forest floor", days: 5.0 * 365.0, per_frame: 7.0, groups, temps: vec![12], centre: [8, 6, 4], scale: 12 }
 }
 
 fn pond() -> Scene {
@@ -165,14 +172,36 @@ fn pond() -> Scene {
     Scene { sim, title: "pond (organic loading only; algae and O2 drawdown to come)", days: 3.0 * 365.0, per_frame: 5.0, groups, temps: vec![15], centre: [12, 8, 3], scale: 8 }
 }
 
-/// Flesh colours, fresh red → dark brown → grey, by organic matter lost.
-const FLESH_RAMP: &[(f32, [u8; 3])] = &[(0.0, [176, 52, 48]), (0.3, [158, 96, 52]), (0.6, [136, 128, 100]), (1.0, [168, 164, 154])];
+/// Flesh as it rots to leathery remains: fresh red → brown → brown-black,
+/// by organic matter lost.
+const FLESH_RAMP: &[(f32, [u8; 3])] = &[(0.0, [170, 50, 46]), (0.25, [146, 72, 46]), (0.55, [104, 64, 44]), (1.0, [72, 50, 37])];
+/// Bone (the mineral left as the organic matter goes).
+const BONE: [u8; 3] = [230, 220, 194];
+const BONE_RIM: [u8; 3] = [186, 172, 142];
+/// Dead wood, fresh brown → dark brown-black, by organic matter lost (the
+/// surface darkens well before the log loses much mass: full at 15 % lost).
+const WOOD_RAMP: &[(f32, [u8; 3])] = &[(0.0, [146, 100, 60]), (0.5, [96, 64, 42]), (1.0, [48, 37, 30])];
 /// Leaf litter, fresh tan-brown → dark rotted brown, by organic matter lost
 /// (up to 75 %).
 const LITTER_RAMP: &[(f32, [u8; 3])] = &[(0.0, [176, 124, 58]), (0.5, [128, 86, 46]), (1.0, [78, 56, 38])];
 /// Litter turned to soil (`Rot::humified`): dark humus.
 const HUMUS: [u8; 3] = [52, 38, 30];
+/// Soil soaked with purge fluid.
+const STAIN: [u8; 3] = [26, 20, 17];
+/// Mould colonies on food by age: white fuzz → green → blue-green → near black.
+const MOULD_RAMP: &[(f32, [u8; 3])] = &[(0.0, [238, 238, 228]), (0.25, [204, 218, 186]), (0.5, [112, 156, 90]), (0.72, [58, 118, 112]), (0.9, [36, 50, 44]), (1.0, [20, 24, 22])];
+/// Mould on wood: cream cushions, and crusts/brackets on old wood.
+const CREAM: [u8; 3] = [248, 238, 204];
+const CREAM_EDGE: [u8; 3] = [208, 200, 174];
+const CRUST: [u8; 3] = [110, 82, 54];
+const CRUST_RIM: [u8; 3] = [198, 178, 140];
+/// Flesh is drawn by the renderer in this flat grey, which only carries the
+/// light: the overlay paints the remains over it.
+const REF: [u8; 3] = [128, 128, 128];
 const LEVELS: usize = 16;
+/// Organic matter gained (µg) and mineral N (µg) that make a soil column's stain full.
+const STAIN_FULL_UG: f32 = 9.0e7;
+const STAIN_FULL_N_UG: f32 = 3.0e7;
 
 fn ramp(stops: &[(f32, [u8; 3])], f: f32) -> [u8; 3] {
     let f = f.clamp(0.0, 1.0);
@@ -191,39 +220,246 @@ fn level(f: f32) -> u8 { ((f.clamp(0.0, 1.0) * (LEVELS - 1) as f32).round() as u
 /// The view-only edit (colour slots appended to the view's palette, as
 /// fv-plants' timelapse does for grass): rotting cells are drawn uncharred
 /// and not ashen (fv-core's view reads "char" and "left" from organic
-/// matter short of a full cell, so rot would look burnt); flesh and leaf
-/// litter take a colour by how much is left; litter turned to soil is drawn
-/// as dark humus, a full cell.
-fn tint(view: &mut View, sim: &Sim, rot: &Rot) {
-    let flesh_base = view.colours.len() as u8;
-    for k in 0..LEVELS { view.colours.push(ramp(FLESH_RAMP, k as f32 / (LEVELS - 1) as f32)) }
+/// matter short of a full cell, so rot would look burnt); leaf litter and
+/// wood take a colour by how much is left; litter turned to soil is drawn
+/// as dark humus, a full cell; flesh is drawn flat grey for the overlay.
+fn tint(view: &mut View, rot: &Rot) {
     let litter_base = view.colours.len() as u8;
     for k in 0..LEVELS { view.colours.push(ramp(LITTER_RAMP, k as f32 / (LEVELS - 1) as f32)) }
+    let wood_base = view.colours.len() as u8;
+    for k in 0..LEVELS { view.colours.push(ramp(WOOD_RAMP, k as f32 / (LEVELS - 1) as f32)) }
     let humus = view.colours.len() as u8;
     view.colours.push(HUMUS);
+    let grey = view.colours.len() as u8;
+    view.colours.push(REF);
     let (nx, ny) = (view.nx, view.ny);
     for (at, p) in &rot.patches {
         let c = &mut view.cells[(at[2] * ny + at[1]) * nx + at[0]];
         if c.kind == fv_core::view::AIR { continue }
-        let left = rot.rot_state(*at).map_or(1000, |s| s.left_permille);
+        let lost = 1.0 - rot.rot_state(*at).map_or(1000, |s| s.left_permille) as f32 / 1000.0;
         match p.kind {
             // Humified litter: a soil cell holding far less than a full one.
             Kind::Soil => if c.left < 128 { c.substance = humus; c.char = 0; c.left = 255 },
-            Kind::Litter => { c.substance = litter_base + level((1.0 - left as f32 / 1000.0) / 0.75); c.char = 0; c.left = 255 }
-            Kind::Wood | Kind::Food => c.char = 0,
-            Kind::Flesh => {
-                c.char = 0;
-                // Most colour change over the first 70 % lost.
-                c.substance = flesh_base + level((1.0 - left as f32 / 1000.0) / 0.7);
-                // The carcass slumps: cells with no flesh above them drop out
-                // of the drawing one by one (in a fixed scattered order) as
-                // the carcass's organic matter falls from 90 % to 45 %; the
-                // cells under them stay. View only: the cells keep their matter.
-                let above = at[2] + 1 < sim.world.nz && subs::is_flesh(&sim.world.subs, sim.world.get(at[0], at[1], at[2] + 1).substance);
-                let gone = ((900 - left) as f32 / 450.0).clamp(0.0, 1.0);
-                let rank = (fv_core::rng::hash(7, at[0] as u64, at[1] as u64, at[2] as u64) % 1000) as f32 / 1000.0;
-                if !above && rank < gone { *c = fv_core::view::ViewCell { light: c.light, ..Default::default() } }
+            Kind::Litter => { c.substance = litter_base + level(lost / 0.75); c.char = 0; c.left = 255 }
+            Kind::Wood => { c.substance = wood_base + level(lost / 0.15); c.char = 0; c.left = 255 }
+            Kind::Food => { c.char = 0; c.left = 255 }
+            Kind::Flesh => { c.substance = grey; c.char = 0; c.left = 255 }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The overlay: detail finer than a sprite pixel, painted over the renderer's
+// image (view only). Each output pixel is traced back to the cells whose
+// sprites cover it (the renderer's own 4×4 sprite layout and depth order)
+// and to a point on that cell's face; a scene's look then keeps the
+// renderer's pixel, paints its own colour lit like the renderer's pixel, or
+// (where the renderer drew no flesh) looks through to what lies behind.
+
+/// Which face each pixel of a 4×4 sprite is: -1 none, 0 top, 1 the +y face, 2 the +x face.
+const SPRITE: [i8; 16] = [-1, 0, 0, -1, 0, 0, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2];
+const FACE_SHADE: [f32; 3] = [1.0, 0.82, 0.66];
+
+/// Per native pixel, the solid cells drawn there, nearest first: (cell index, face).
+struct Stack { w: i32, h: i32, origin: [i32; 2], layers: Vec<Vec<(u32, u8)>> }
+
+fn stack(view: &View, centre: [i32; 3], scale: u32, rw: u32, rh: u32) -> Stack {
+    let (w, h) = (rw.div_ceil(scale) as i32, rh.div_ceil(scale) as i32);
+    let [cx, cy, cz] = centre;
+    let origin = [w / 2 - 2 * (cx - cy) - 2, h / 2 - (cx + cy - 2 * cz) - 2];
+    let mut keyed: Vec<Vec<(u64, u32, u8)>> = vec![Vec::new(); (w * h) as usize];
+    let (nx, ny, nz) = (view.nx, view.ny, view.nz);
+    for z in 0..nz { for y in 0..ny { for x in 0..nx {
+        let i = (z * ny + y) * nx + x;
+        if view.cells[i].kind != fv_core::view::SOLID { continue }
+        let (xi, yi, zi) = (x as i32, y as i32, z as i32);
+        let a = [2 * (xi - yi) + origin[0], xi + yi - 2 * zi + origin[1]];
+        let key = ((x + y + z) * 4096 + z) as u64;
+        for py in 0..4 { for px in 0..4 {
+            let f = SPRITE[(py * 4 + px) as usize];
+            let (sx, sy) = (a[0] + px, a[1] + py);
+            if f < 0 || sx < 0 || sy < 0 || sx >= w || sy >= h { continue }
+            keyed[(sy * w + sx) as usize].push((key, i as u32, f as u8));
+        }}
+    }}}
+    let layers = keyed.into_iter().map(|mut v| { v.sort_unstable_by(|a, b| b.0.cmp(&a.0)); v.into_iter().map(|(_, i, f)| (i, f)).collect() }).collect();
+    Stack { w, h, origin, layers }
+}
+
+/// The world point on a cell's face under sprite position `a` (native
+/// pixels from the sprite's corner), and its place on the face (0–1 each way).
+fn surface(at: [usize; 3], face: u8, a: [f32; 2]) -> ([f32; 3], [f32; 2]) {
+    let (x, y, z) = (at[0] as f32, at[1] as f32, at[2] as f32);
+    let c = |v: f32| v.clamp(0.0, 0.999);
+    match face {
+        0 => { let d = (a[0] - 2.0) / 2.0; let (u, v) = (c((a[1] + d) / 2.0), c((a[1] - d) / 2.0)); ([x + u, y + v, z + 1.0], [u, v]) }
+        1 => { let (u, v) = (c(a[0] / 2.0), c(1.0 - (a[1] - 2.0) / 2.0)); ([x + u, y + 1.0, z + v], [u, v]) }
+        _ => { let (u, v) = (c((4.0 - a[0]) / 2.0), c(1.0 - (a[1] - 2.0) / 2.0)); ([x + 1.0, y + u, z + v], [u, v]) }
+    }
+}
+
+fn unit_hash(seed: u64, a: i64, b: i64, c: i64) -> f32 { (fv_core::rng::hash(seed, a as u64, b as u64, c as u64) >> 40) as f32 / (1u64 << 24) as f32 }
+
+/// Smooth value noise in 3-D, 0–1, at `freq` cells⁻¹.
+fn noise3(p: [f32; 3], freq: f32, seed: u64) -> f32 {
+    let q = p.map(|v| v * freq);
+    let i = q.map(|v| v.floor() as i64);
+    let f = std::array::from_fn::<f32, 3, _>(|k| { let t = q[k] - i[k] as f32; t * t * (3.0 - 2.0 * t) });
+    let mut acc = 0.0;
+    for dz in 0..2 { for dy in 0..2 { for dx in 0..2 {
+        let w = (if dx == 1 { f[0] } else { 1.0 - f[0] }) * (if dy == 1 { f[1] } else { 1.0 - f[1] }) * (if dz == 1 { f[2] } else { 1.0 - f[2] });
+        acc += w * unit_hash(seed, i[0] + dx, i[1] + dy, i[2] + dz);
+    }}}
+    acc
+}
+
+fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [f32; 3] { std::array::from_fn(|k| a[k] as f32 + (b[k] as f32 - a[k] as f32) * t.clamp(0.0, 1.0)) }
+fn rgb(c: [u8; 3]) -> [f32; 3] { c.map(|v| v as f32) }
+fn luma(c: [f32; 3]) -> f32 { 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] }
+
+enum Look { Base, Paint([f32; 3]) }
+
+/// What each cell held at the start (world cell order).
+struct Start { vol: Vec<i64>, mineral_share: f32 }
+
+struct Ctx<'a> {
+    sim: &'a Sim,
+    rot: &'a Rot,
+    start: &'a Start,
+    view: &'a View,
+    /// Mould from `Rot::covers` that the overlay draws: (cell, face 0/1/2) → (amount, depth).
+    covers: std::collections::HashMap<([usize; 3], u8), (u8, u8)>,
+    /// The purge stain per soil column (x, y), 0 – 1, spread a little sideways.
+    stain: Vec<f32>,
+}
+
+impl Ctx<'_> {
+    fn stain_at(&self, x: f32, y: f32) -> f32 {
+        let (nx, ny) = (self.sim.world.nx, self.sim.world.ny);
+        let (fx, fy) = ((x - 0.5).clamp(0.0, (nx - 1) as f32), (y - 0.5).clamp(0.0, (ny - 1) as f32));
+        let (x0, y0) = (fx as usize, fy as usize);
+        let (x1, y1) = ((x0 + 1).min(nx - 1), (y0 + 1).min(ny - 1));
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let s = |x: usize, y: usize| self.stain[y * nx + x];
+        (s(x0, y0) * (1.0 - tx) + s(x1, y0) * tx) * (1.0 - ty) + (s(x0, y1) * (1.0 - tx) + s(x1, y1) * tx) * ty
+    }
+
+    /// A cell's look at world point `p` (face place `uv`); `q` the output
+    /// pixel's coarse grid square, for speckle.
+    fn look(&self, i: usize, face: u8, p: [f32; 3], uv: [f32; 2], q: [i64; 2]) -> Look {
+        let w = &self.sim.world;
+        let at = [i % w.nx, (i / w.nx) % w.ny, i / (w.nx * w.ny)];
+        let c = w.get(at[0], at[1], at[2]);
+        let speck = unit_hash(41, q[0], q[1], 0);
+        if subs::is_flesh(&w.subs, c.substance) {
+            // Bone shows where the mineral share has risen.
+            let solid = c.solid_mass().0.max(1) as f32;
+            let m = c.solid[fv_core::cell::MINERAL].0 as f32 / solid;
+            let b = ((m - self.start.mineral_share) / (0.30 - self.start.mineral_share)).clamp(0.0, 1.0);
+            let nb = noise3(p, 2.4, 2) * 0.9 + speck * 0.1;
+            let thr = -0.05 + 0.6 * b;
+            if nb < thr { return Look::Paint(rgb(if nb > thr - 0.05 { BONE_RIM } else { BONE })) }
+            let lost = 1.0 - self.rot.rot_state(at).map_or(1000, |s| s.left_permille) as f32 / 1000.0;
+            let base = rgb(ramp(FLESH_RAMP, lost / 0.6));
+            let mottle = 0.82 + 0.3 * noise3(p, 6.0, 3) + 0.08 * speck;
+            return Look::Paint(base.map(|v| v * mottle));
+        }
+        if c.substance == SOIL && face == 0 && !self.stain.is_empty() {
+            let s = self.stain_at(p[0], p[1]) + (noise3(p, 3.0, 4) - 0.5) * 0.45;
+            if s > 0.08 {
+                let base = self.view.colours[self.view.cells[i].substance as usize];
+                return Look::Paint(mix(base, STAIN, ((s - 0.08) * 1.2).min(0.8)).map(|v| v * (0.94 + 0.12 * speck)));
             }
+            return Look::Base;
+        }
+        let Some(&(amount, depth)) = self.covers.get(&(at, face)) else { return Look::Base };
+        let frac = amount as f32 / 255.0;
+        if subs::is_food(&w.subs, c.substance) {
+            // 2–4 colonies per face, seeded; their total area is `amount`.
+            let key = (at[0] * 131 + at[1] * 17 + at[2]) as i64 * 4 + face as i64;
+            let spots = 2 + (fv_core::rng::hash(7, key as u64, 0, 0) % 3) as usize;
+            let r = (frac / (spots as f32 * std::f32::consts::PI)).sqrt();
+            let maturity = (depth as f32 / 160.0).clamp(0.0, 1.0);
+            let mut best: Option<(f32, f32)> = None;
+            for k in 0..spots {
+                let ctr = [0.12 + 0.76 * unit_hash(8, key, k as i64, 0), 0.12 + 0.76 * unit_hash(8, key, k as i64, 1)];
+                let rk = r * (0.75 + 0.5 * unit_hash(8, key, k as i64, 2));
+                let edge = rk * (1.0 + 0.35 * (noise3(p, 9.0, 5) - 0.5)) + 0.04 * (speck - 0.5);
+                let d = ((uv[0] - ctr[0]).powi(2) + (uv[1] - ctr[1]).powi(2)).sqrt();
+                if d < edge { let inner = (edge - d, 1.0 - d / edge.max(1e-4)); best = Some(best.map_or(inner, |b: (f32, f32)| if inner.0 > b.0 { inner } else { b })) }
+            }
+            let Some((from_edge, inner)) = best else { return Look::Base };
+            // The growing rim stays white fuzz; inside, older toward the centre.
+            let age = if from_edge < 0.045 { 0.05 * maturity } else { maturity * (0.45 + 0.6 * inner) };
+            let fuzz = 0.92 + 0.14 * speck;
+            return Look::Paint(rgb(ramp(MOULD_RAMP, age)).map(|v| v * fuzz));
+        }
+        if c.substance == WOOD {
+            // Cushions and spots: clumpy noise under a threshold set by `amount`.
+            let n = 0.75 * noise3(p, 3.5, 6) + 0.25 * unit_hash(9, (p[0] * 5.0).floor() as i64, (p[1] * 5.0).floor() as i64, (p[2] * 5.0).floor() as i64);
+            let thr = 0.08 + 0.85 * frac;
+            if n >= thr { return Look::Base }
+            let lost = 1.0 - self.rot.rot_state(at).map_or(1000, |s| s.left_permille) as f32 / 1000.0;
+            let old = ((lost - 0.04) / 0.08).clamp(0.0, 1.0) * (depth as f32 / 160.0).clamp(0.0, 1.0);
+            let blob = unit_hash(10, (p[0] * 2.5).floor() as i64, (p[1] * 2.5).floor() as i64, (p[2] * 2.5).floor() as i64);
+            let rim = thr - n < 0.05;
+            if blob < 0.45 * old { return Look::Paint(rgb(if rim { CRUST_RIM } else { CRUST }).map(|v| v * (0.9 + 0.2 * speck))) }
+            return Look::Paint(rgb(if rim { CREAM_EDGE } else { CREAM }).map(|v| v * (0.93 + 0.1 * speck)));
+        }
+        Look::Base
+    }
+}
+
+/// Paints the overlay into `a` (the renderer's image), with `b` the image
+/// with flesh taken out (what a hole shows), if any.
+fn overlay(a: &mut [u8], b: Option<&[u8]>, st: &Stack, ctx: &Ctx, scale: u32, rw: u32, rh: u32) {
+    let m = (scale / 4).max(1);
+    let micro = (scale / m).max(1);
+    let view = ctx.view;
+    let (nx, ny) = (view.nx, view.ny);
+    // Flesh was drawn flat grey (the second image may have taken it out of the view since).
+    let base = |i: u32| { let iu = i as usize; let w = &ctx.sim.world; let c = w.get(iu % nx, (iu / nx) % ny, iu / (nx * ny));
+        if subs::is_flesh(&w.subs, c.substance) { rgb(REF) } else { rgb(view.colours[view.cells[iu].substance as usize]) } };
+    let px = |img: &[u8], o: usize| [img[o] as f32, img[o + 1] as f32, img[o + 2] as f32];
+    let lit = |c: [f32; 3], seen: [f32; 3], under: [f32; 3], k: f32| { let r = (luma(seen) / luma(under).max(8.0) * k).clamp(0.0, 2.5); c.map(|v| v * r) };
+    for oy in 0..rh {
+        let (ny_, sy) = ((oy / scale) as i32, ((oy % scale) / m).min(micro - 1));
+        if ny_ >= st.h { continue }
+        for ox in 0..rw {
+            let (nx_, sx) = ((ox / scale) as i32, ((ox % scale) / m).min(micro - 1));
+            if nx_ >= st.w { continue }
+            let layers = &st.layers[(ny_ * st.w + nx_) as usize];
+            if layers.is_empty() { continue }
+            let o = ((oy * rw + ox) * 4) as usize;
+            let q = [(ox / m) as i64, (oy / m) as i64];
+            let (mut out, mut done) = (None, false);
+            for (k, &(i, face)) in layers.iter().enumerate() {
+                let iu = i as usize;
+                let at = [iu % nx, (iu / nx) % ny, iu / (nx * ny)];
+                let (xi, yi, zi) = (at[0] as i32, at[1] as i32, at[2] as i32);
+                let anchor = [2 * (xi - yi) + st.origin[0], xi + yi - 2 * zi + st.origin[1]];
+                let pos = [(nx_ - anchor[0]) as f32 + (sx as f32 + 0.5) / micro as f32, (ny_ - anchor[1]) as f32 + (sy as f32 + 0.5) / micro as f32];
+                let (p, uv) = surface(at, face, pos);
+                let flesh = subs::is_flesh(&ctx.sim.world.subs, ctx.sim.world.get(at[0], at[1], at[2]).substance);
+                // The renderer draws a partly emptied cell smaller: where it
+                // drew no flesh (the image is the same with flesh taken out),
+                // look behind.
+                if flesh && b.is_some_and(|b| b[o..o + 3] == a[o..o + 3]) { continue }
+                match ctx.look(iu, face, p, uv, q) {
+                    Look::Base => { if k > 0 { out = Some(b.map_or(px(a, o), |b| px(b, o))) } done = true; break }
+                    Look::Paint(c) => {
+                        let (f0, i0) = (layers[0].1, layers[0].0);
+                        out = Some(if k == 0 { lit(c, px(a, o), base(i), 1.0) }
+                            else if flesh { lit(c, px(a, o), base(i0), FACE_SHADE[face as usize] / FACE_SHADE[f0 as usize]) }
+                            else { let bb = b.unwrap_or(a); lit(c, px(bb, o), base(i), 1.0) });
+                        done = true;
+                        break
+                    }
+                }
+            }
+            // Every layer a hole: what lies behind.
+            let out = if done { out } else { b.map(|b| px(b, o)) };
+            if let Some(c) = out { for k in 0..3 { a[o + k] = c[k].round().clamp(0.0, 255.0) as u8 } }
         }
     }
 }
@@ -255,6 +491,14 @@ fn main() {
         if s.sim.world.get(x, y, z).substance == WOOD && rot.adopt(&s.sim, [x, y, z]) { adopted += 1 }
     }}}
     let (nx, ny, nz) = (s.sim.world.nx, s.sim.world.ny, s.sim.world.nz);
+    // What each cell held at the start, for the view's shrinking and stain.
+    let start = {
+        let cells = &s.sim.world;
+        let all: Vec<&Cell> = (0..nz).flat_map(|z| (0..ny).flat_map(move |y| (0..nx).map(move |x| (x, y, z)))).map(|(x, y, z)| cells.get(x, y, z)).collect();
+        let flesh: Vec<&&Cell> = all.iter().filter(|c| subs::is_flesh(&cells.subs, c.substance)).collect();
+        let (mn, so) = flesh.iter().fold((0i64, 0i64), |(m, t), c| (m + c.solid[fv_core::cell::MINERAL].0, t + c.solid_mass().0));
+        Start { vol: all.iter().map(|c| c.solid[VOLATILE].0).collect(), mineral_share: if so > 0 { mn as f32 / so as f32 } else { 0.0 } }
+    };
 
     let scale = if a.scale > 0 { a.scale } else { s.scale };
     let (rw, rh) = (720u32, 480u32);
@@ -275,7 +519,7 @@ fn main() {
     let size = format!("{width}x{height}");
     let fps = a.fps.to_string();
     let mut video = encoder(&["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &fps, "-i", "-",
-                              "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-preset", "veryfast", &path]);
+                              "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "24", "-preset", "veryfast", &path]);
 
     let frames = (s.days / s.per_frame).round() as u64;
     let step_ms = (s.per_frame * DAY_MS as f64).round() as i64;
@@ -293,9 +537,50 @@ fn main() {
         let mut view = None;
         for _ in 0..4 { lit.step(); view = Some(viewer.view_sim(&lit)) }
         let mut view = view.unwrap();
-        tint(&mut view, &s.sim, &rot);
-        renderer.set_living(fv_draw::Living { covers: rot.covers(&s.sim), ..Default::default() });
-        let px = renderer.render(&view, &camera);
+        tint(&mut view, &rot);
+        // Mould on leaf litter is the renderer's; on wood and food the overlay draws it.
+        let (mut mine, mut theirs) = (std::collections::HashMap::new(), Vec::new());
+        for cv in rot.covers(&s.sim) {
+            let at = [cv.at[0] as usize, cv.at[1] as usize, cv.at[2] as usize];
+            let sub = s.sim.world.get(at[0], at[1], at[2]).substance;
+            if sub == WOOD || subs::is_food(&s.sim.world.subs, sub) {
+                let face = match cv.face { fv_draw::Face::Top => 0, fv_draw::Face::PlusY => 1, fv_draw::Face::PlusX => 2, _ => continue };
+                mine.insert((at, face), (cv.amount, cv.depth));
+            } else { theirs.push(cv) }
+        }
+        renderer.set_living(fv_draw::Living { covers: theirs, ..Default::default() });
+        let st = stack(&view, camera.centre, scale, rw, rh);
+        let mut px = renderer.render(&view, &camera);
+        // The purge stain: organic matter gained over the start, and mineral N, per soil column.
+        let mut stain = Vec::new();
+        if a.scene == "carcass" {
+            let mut raw = vec![0f32; nx * ny];
+            for y in 0..ny { for x in 0..nx { for z in 0..nz {
+                let c = s.sim.world.get(x, y, z);
+                if c.substance != SOIL { continue }
+                let i = (z * ny + y) * nx + x;
+                let gain = (c.solid[VOLATILE].0 - start.vol[i]).max(0) as f32;
+                raw[y * nx + x] += gain / STAIN_FULL_UG + rot.soil_n([x, y, z]) as f32 / STAIN_FULL_N_UG;
+            }}}
+            stain = (0..nx * ny).map(|j| {
+                let (x, y) = ((j % nx) as i32, (j / nx) as i32);
+                let mut best = 0f32;
+                for dy in -3..=3 { for dx in -3..=3 {
+                    let (u, v) = (x + dx, y + dy);
+                    if u < 0 || v < 0 || u >= nx as i32 || v >= ny as i32 { continue }
+                    let d = ((dx * dx + dy * dy) as f32).sqrt();
+                    best = best.max(raw[(v as usize) * nx + u as usize] * (1.0 - d / 2.8).max(0.0));
+                }}
+                best.min(1.0)
+            }).collect();
+        }
+        // With flesh in the scene, a second image with it taken out: what shows through holes.
+        let behind = if a.scene == "carcass" {
+            for (at, p) in &rot.patches { if p.kind == Kind::Flesh { let c = &mut view.cells[(at[2] * ny + at[1]) * nx + at[0]]; *c = fv_core::view::ViewCell { light: c.light, ..Default::default() } } }
+            Some(renderer.render(&view, &camera))
+        } else { None };
+        let ctx = Ctx { sim: &s.sim, rot: &rot, start: &start, view: &view, covers: mine, stain };
+        overlay(&mut px, behind.as_deref(), &st, &ctx, scale, rw, rh);
 
         let mut c = Canvas::new(width, height, [14, 14, 18]);
         c.blit(&px, rw, rh, ((width - rw) / 2) as i32, band as i32);
