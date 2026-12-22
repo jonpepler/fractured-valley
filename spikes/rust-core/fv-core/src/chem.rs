@@ -419,6 +419,16 @@ fn boil_from_core(c: &mut Cell, subs: &[Substance], dm: Mass, t: Temperature) {
 /// solid's store and go into the gas's. The water's own extra heat capacity
 /// stays with the solid.
 fn evaporate(c: &mut Cell, subs: &[Substance], dm: Mass, ts: Temperature) {
+    // No more than the surface's store can pay for: each µg takes its
+    // vapour's heat c_v·ts and the latent L₀ from it (here rounded up, so
+    // the store never goes below zero), and `water_moves` only adds to it.
+    // Without this, one explicit step could take off all the water a tiny
+    // wet tuft's surface holds (its rate is set by the room in the cell's
+    // air, not by the tuft's size), and that costs about twice the heat the
+    // surface holds above 0 K: ~3.7 J a gram of water against ~1.8 J.
+    let store = if c.skin_capacity(subs).0 > 0 { c.skin } else if c.has_solid() { c.solid_energy } else { c.energy };
+    let pay = LATENT_HEAT_VAPOUR.0 + (GAS_SPECIFIC_HEAT[Gas::Vapour as usize].0 * ts.0.max(0) + 999_999) / 1_000_000;
+    let dm = dm.min(Mass(store.0.max(0) / pay));
     if dm.0 <= 0 { return }
     water_moves(c, subs, dm, true);
     let e = (dm * GAS_SPECIFIC_HEAT[Gas::Vapour as usize]) * ts + dm * LATENT_HEAT_VAPOUR;

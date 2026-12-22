@@ -242,7 +242,14 @@ fn boil_from_core(x: ptr<function, C>, s: S, dm: I, t: I) {
     (*x).solid_energy = sub((*x).solid_energy, e);
     (*x).energy = add((*x).energy, e);
 }
-fn evaporate(x: ptr<function, C>, s: S, dm: I, ts: I) {
+fn evaporate(x: ptr<function, C>, s: S, dm_in: I, ts: I) {
+    // chem.rs's evaporate: no more than the surface's store can pay for,
+    // c_v·ts (rounded up) and L₀ a µg.
+    let w = surface_store(*x, s);
+    var store = (*x).energy;
+    if (w == 0u) { store = (*x).skin; } else if (w == 1u) { store = (*x).solid_energy; }
+    let pay = add(i_(C_LATENT), div(add(muli(mx(ts, I(0u, 0u)), C_GAS_SH[VAP]), i_(999999)), i_(1000000)));
+    let dm = mn(dm_in, div(mx(store, I(0u, 0u)), pay));
     if (!gt0(dm)) { return; }
     water_moves(x, s, dm, true);
     let e = add(cap_t(muli(dm, C_GAS_SH[VAP]), ts), muli(dm, C_LATENT));
