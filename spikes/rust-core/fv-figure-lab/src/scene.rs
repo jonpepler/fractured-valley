@@ -9,7 +9,7 @@ use fv_core::sim::Sim;
 use fv_core::substance::*;
 use fv_core::view::Viewer;
 use fv_draw::{Figure, Hint, Plan};
-use fv_render_lab::{Camera, Renderer};
+use fv_render::{Camera, FigureLook, Renderer};
 
 const N: usize = 72;
 
@@ -70,6 +70,7 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
         let mut sim = Sim::new(world(false), sky_of("clear"));
         for _ in 0..10 { sim.step() }
         let view = Viewer::new().view_sim(&sim);
+        r.set_sky(&sim.sky);
         r.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
         for _ in 0..30 { r.render(&view, &cam); }
         r.stats.exposure
@@ -78,6 +79,7 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
     let mut sim = Sim::new(world(forest), sky);
     for _ in 0..10 { sim.step() }
     let view = Viewer::new().view_sim(&sim);
+    r.set_sky(&sim.sky);
     r.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
     r.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
     // Dusk at a third of the day's exposure, the wood's edge at a seventh: moody, not black.
@@ -94,7 +96,7 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
         let mut f = pose::moving_shaped_on(id, k.plan, [x, y, GROUND], heading, 1.3, k.size, hint, k.shape, k.colours, &flat);
         pose::set_build(None);
         f.marks = k.marks.clone();
-        if let Some(rad) = &k.radii { r.radii.insert(id, rad.clone()); }
+        r.set_figure_radii(id, k.radii.clone());
         figs.push(f);
     }
     let _ = Plan::Biped;
@@ -106,8 +108,7 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
     for p in img.chunks_mut(4) { p.copy_from_slice(&[0x16, 0x14, 0x1a, 255]) }
     text(&mut img, w, 8, 7, &format!("For scale: person 1.75 m, child 1.22 m, roe, fox, hare, great tit; hut walls 2 m ({sky_name} light)"), 2, [0xf0, 0xe8, 0xd8]);
     for (q, &(look, lname)) in LOOKS.iter().enumerate() {
-        r.look = look;
-        r.voxel = 1.0;
+        r.set_figure_look(look);
         if r.exposure.fixed.is_none() { for _ in 0..20 { r.render(&view, &cam); } }
         r.set_living(fv_draw::Living { tick: 0, figures: figs.iter().map(|f: &Figure| f.clone()).collect(), ..Default::default() });
         let px = r.render(&view, &cam);
@@ -132,11 +133,11 @@ pub fn still(name: &str, hint: &str, heading_deg: f32, out: &str) {
     let (pw, ph) = (60 * scale, 44 * scale);
     let mut r = Renderer::new_headless(pw, ph).expect("GPU");
     r.min_figure_px = 0.0;
-    r.look = fv_render_lab::Look::PixelBare;
+    r.set_figure_look(FigureLook::PixelBare);
     let k = kind(name, false);
     let wo26 = Figure { id: 1, plan: k.plan, at: [44.0, 42.0, GROUND], size: match name { "roe" => 11.0, "fox" => 7.0, "hare" => 6.0, _ => k.size }, hint, facing: [heading_deg.to_radians().cos(), heading_deg.to_radians().sin()], colours: k.colours, marks: k.marks.clone(), ..Figure::default() };
     let f = fv_figure_lab::species::repose(&wo26, name, &|_, _| GROUND);
-    if let Some(rad) = fv_figure_lab::species::radii(name, &wo26) { r.radii.insert(1, rad); }
+    r.set_figure_radii(1, fv_figure_lab::species::radii(name, &wo26));
     r.set_living(fv_draw::Living { tick: 0, figures: vec![f], ..Default::default() });
     let cam = Camera { centre: [44, 42, 6], scale };
     let mut px = r.render(&view, &cam);

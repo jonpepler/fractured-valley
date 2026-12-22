@@ -30,7 +30,7 @@ use fv_core::sim::Sim;
 use fv_core::substance::*;
 use fv_core::view::Viewer;
 use fv_draw::{Figure, Held, HeldShape, Hint, Plan};
-use fv_render_lab::{Camera, Look, Renderer};
+use fv_render::{Camera, FigureLook as Look, Renderer};
 use std::f32::consts::PI;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -518,11 +518,12 @@ fn main() {
     let w = (lw * cols as u32).max(480).next_multiple_of(2);
     let h = (title + rows * (lh + strip) + CAPTION_H).next_multiple_of(2);
     let mut renderer = Renderer::new_headless(pw, ph).expect("GPU");
+    renderer.set_sky(&sim.sky);
     renderer.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
     renderer.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
     renderer.min_figure_px = 0.0;
-    renderer.voxel = voxel;
-    if let Some(r) = &k.radii { renderer.radii.insert(1, r.clone()); }
+    let _ = voxel;
+    renderer.set_figure_radii(1, k.radii.clone());
     let tag = format!("figure_lab-reel-{name}{}{}{}", if old { "-old" } else { "" }, if sky_name == "clear" { String::new() } else { format!("-{sky_name}") }, match only { Some(n) => format!("-{}", LOOKS[n].1.split_whitespace().next().unwrap_or("")), None => String::new() });
     let path = format!("{out}/{tag}.mp4");
     let mut ff = Command::new("ffmpeg")
@@ -556,8 +557,8 @@ fn main() {
         let tl = format!("{label} {t:4.1}s");
         text(&mut img, w, w.saturating_sub(8 + tl.len() as u32 * 16), 7, &tl, 2, [0xf0, 0xc8, 0x70]);
         for (q, &(look, lname)) in looks.iter().enumerate() {
-            renderer.look = look;
-            let f = if matches!(look, Look::Pixel | Look::PixelSoft | Look::PixelBare | Look::PixelMin | Look::PixelMinBig) { held_fig.clone() } else { fig.clone() };
+            renderer.set_figure_look(look);
+            let f = if look != Look::Current { held_fig.clone() } else { fig.clone() };
             renderer.set_living(fv_draw::Living { tick: n as u64, figures: vec![f], ..Default::default() });
             let px = renderer.render(&view, &cam);
             let px = if zoom == 1 { px } else {

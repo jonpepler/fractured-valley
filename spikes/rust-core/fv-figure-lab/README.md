@@ -1,12 +1,15 @@
 # fv-figure-lab (WO30, figure looks)
 
-A lab for how people and animals are drawn. It doesn't change fv-render,
-fv-draw, fv-body or fv-core: it carries its own copies of what it changes,
-so a chosen look can go into fv-render later as one reviewed diff (WO28).
+A lab for how people and animals are drawn. The looks it tried (rounds 1–4)
+landed in fv-render as `FigureLook` (WO28, a6b5990), set with
+`Renderer::set_figure_look`, with per-figure bone radii from
+`set_figure_radii`. The lab draws through fv-render itself now.
 
-- `render-fork/`: a copy of `fv-render` with a `Look` switch on the figure
-  pass (A current; B pixel sprite; C voxels; D flat cel), a voxel size, and
-  per-figure bone radii in cells. Diff it against `../fv-render` to see the change.
+- `render-fork/`: the old copy of fv-render, with the voxel, silhouette and
+  soft-outline trials of rounds 1–3. Nothing here uses it. It stays only until
+  WO32's showcase has moved off it, then goes.
+- `src/species.rs` (library): real measurements per creature, and
+  `repose` / `radii` to draw WO26's animals with them.
 - `src/pose.rs`: a copy of `fv-draw::standin` where a four-legged body can
   be given its real measurements (`QuadBuild`). It also has a person eating
   from the hand and climbing.

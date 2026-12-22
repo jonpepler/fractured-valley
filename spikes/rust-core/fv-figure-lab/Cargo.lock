@@ -328,8 +328,20 @@ dependencies = [
  "font8x8",
  "fv-core",
  "fv-draw",
- "fv-render-lab",
+ "fv-render",
  "png",
+]
+
+[[package]]
+name = "fv-render"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "font8x8",
+ "fv-core",
+ "fv-draw",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]

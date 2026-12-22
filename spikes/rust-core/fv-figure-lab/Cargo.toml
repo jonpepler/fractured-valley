@@ -24,6 +24,6 @@ description = "WO30 lab: animation reels of people and animals drawn in several 
 [dependencies]
 fv-core = { path = "../fv-core" }
 fv-draw = { path = "../fv-draw" }
-fv-render-lab = { path = "render-fork" }
+fv-render = { path = "../fv-render" }
 png = "0.17"
 font8x8 = { version = "0.3", default-features = false }
