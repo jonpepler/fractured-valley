@@ -8,7 +8,10 @@
 //! for figures sent without joints (far animals). The time-driven helpers
 //! ([`walker`], [`quadruped`], [`bird_flying`], …) move a body along a path
 //! at its gait's speed and advance its phase to match, so a sequence of
-//! frames shows feet that plant and stay planted.
+//! frames shows feet that plant and stay planted. [`along_on`] does the
+//! same along a curving path ([`circle`], [`figure_eight`]), and
+//! [`changing`] eases a body from one gait or stance into the next, given
+//! what it did before and how long ago it changed.
 //!
 //! Everything is a pure function of its arguments: no state, no stepping.
 //! Nothing here is simulation; it only has to look plausible.
@@ -944,6 +947,95 @@ pub fn fish_swimming(id: u64, start: V3, heading: f32, t: f32, size: f32, colour
     moving_on(id, Plan::Fish, start, heading, t, size, Hint::Swim, colours, &|_, _| 0.0)
 }
 
+/// How long a body takes to change from one gait or stance to the next
+/// (seconds), in [`changing`].
+pub const CHANGE_S: f32 = 0.3;
+
+/// A body changing what it does without snapping: `old` and `new` are the
+/// same body at the same moment, posed with the hint before the change and
+/// the one after (figures without joints are posed here), and `since` is
+/// how long ago the change was (seconds). For [`CHANGE_S`] after it, the
+/// joints ease from the old pose to the new; from then on this is `new`.
+/// Stateless: the producer says what the body did before and when it
+/// stopped, and nothing is kept between frames. The result keeps `new`'s
+/// hint, phase and everything else.
+pub fn changing(old: &Figure, new: &Figure, since: f32) -> Figure {
+    let w = ease(since / CHANGE_S);
+    if w >= 1.0 || !since.is_finite() || old.id != new.id || old.plan != new.plan { return new.clone() }
+    let posed = |f: &Figure| if f.joints.is_empty() { Figure { joints: pose(f), ..f.clone() } } else { f.clone() };
+    posed(new).lerp(&posed(old), 1.0 - w)
+}
+
+/// A path over the ground for [`along_on`]: where a body is (xy) and which
+/// way it heads after travelling `s` cells along it.
+pub type Path<'a> = &'a dyn Fn(f32) -> ([f32; 2], f32);
+
+/// A circle of `radius` cells about `centre`, starting at angle `start`
+/// (radians, from +x toward +y) and going anticlockwise, or clockwise when
+/// `clockwise`: as a [`Path`], heading along the tangent.
+pub fn circle(centre: [f32; 2], radius: f32, start: f32, clockwise: bool) -> impl Fn(f32) -> ([f32; 2], f32) {
+    let r = radius.max(1e-3);
+    let sign = if clockwise { -1.0 } else { 1.0 };
+    move |s: f32| {
+        let a = start + sign * s / r;
+        ([centre[0] + r * a.cos(), centre[1] + r * a.sin()], a + sign * PI / 2.0)
+    }
+}
+
+/// A figure of eight through `centre`, its two loops each of `radius`
+/// cells, side by side along `axis` (radians): first round one loop
+/// anticlockwise, then the other clockwise, crossing at `centre`. As a
+/// [`Path`], heading along the tangent.
+pub fn figure_eight(centre: [f32; 2], radius: f32, axis: f32) -> impl Fn(f32) -> ([f32; 2], f32) {
+    let r = radius.max(1e-3);
+    let (ca, sa) = (axis.cos(), axis.sin());
+    move |s: f32| {
+        let s = s.rem_euclid(2.0 * TAU * r);
+        // In the eight's own frame: loops centred at -r and +r on x.
+        let (p, h) = if s < TAU * r {
+            let a = s / r;
+            ([-r + r * a.cos(), r * a.sin()], a + PI / 2.0)
+        } else {
+            let a = PI - (s - TAU * r) / r;
+            ([r + r * a.cos(), r * a.sin()], a - PI / 2.0)
+        };
+        ([centre[0] + ca * p[0] - sa * p[1], centre[1] + sa * p[0] + ca * p[1]], h + axis)
+    }
+}
+
+/// [`moving_shaped_on`] along a curving `path` instead of a straight line:
+/// the body travels it at its gait's speed, heading along it. The body is
+/// posed as if on a straight line along its heading, then bent onto the
+/// path (each joint carried to the point as far along the path, as far to
+/// the side), so its spine follows the curve and planted feet stay put.
+/// Keep the curve gentle next to the body's length. The body stands on
+/// `ground`; a flier or swimmer is at `ground`'s height.
+pub fn along_on(id: u64, plan: Plan, path: Path, t: f32, size: f32, hint: Hint, shape: Shape, colours: Colours, ground: Ground) -> Figure {
+    let (speed, period) = gait_shaped(plan, size, hint, &shape);
+    let s = speed * t;
+    let (xy, heading) = path(s);
+    let fr = frame(heading);
+    let at = [xy[0], xy[1], ground(xy[0], xy[1])];
+    let phase = t / period;
+    // Straight along the heading, the ground as on the path ahead.
+    let straight = |x: f32, y: f32| {
+        let u = (x - at[0]) * fr.fwd[0] + (y - at[1]) * fr.fwd[1];
+        let v = (x - at[0]) * fr.side[0] + (y - at[1]) * fr.side[1];
+        let (q, h) = path(s + u);
+        ground(q[0] - h.sin() * v, q[1] + h.cos() * v)
+    };
+    let joints = pose_shaped(plan, at, heading, size, hint, phase, &shape, &straight)
+        .into_iter()
+        .map(|p| {
+            let d = sub(p, at);
+            let (u, v) = (dot(d, fr.fwd), dot(d, fr.side));
+            let (q, h) = path(s + u);
+            [q[0] - h.sin() * v, q[1] + h.cos() * v, p[2]]
+        })
+        .collect();
+    Figure { id, plan, at, joints, hint, phase: (phase.fract() * 256.0) as u8, size, colours, facing: [fr.fwd[0], fr.fwd[1]], shape, ..Figure::default() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1075,5 +1167,67 @@ mod tests {
         let c = Figure { hint: Hint::Stand, ..a.clone() };
         let d = Figure { hint: Hint::Stand, phase: 64, ..a.clone() };
         assert_eq!(gait_phase(&c, &d, 0.5), 32);
+    }
+
+    #[test]
+    fn a_change_of_gait_eases_from_the_old_pose_to_the_new() {
+        let c = person_colours(2);
+        let walk = walker(1, [0.0, 0.0, 5.0], 0.0, 1.3, c);
+        let stood = stand(1, walk.at, 0.0, 1.3, c);
+        assert_eq!(changing(&walk, &stood, 0.0).joints, walk.joints);
+        assert_eq!(changing(&walk, &stood, CHANGE_S), stood);
+        let mid = changing(&walk, &stood, CHANGE_S * 0.5);
+        assert_eq!(mid.hint, Hint::Stand);
+        let k = biped::L_FOOT;
+        let between = |a: f32, b: f32, x: f32| x >= a.min(b) - 1e-4 && x <= a.max(b) + 1e-4;
+        assert!((0..3).all(|i| between(walk.joints[k][i], stood.joints[k][i], mid.joints[k][i])));
+        // A body posed by the renderer (no joints) is posed here to blend.
+        let far = Figure { joints: vec![], ..walk.clone() };
+        assert_eq!(changing(&far, &stood, 0.0).joints.len(), biped::COUNT);
+        // Another body: no blending.
+        let other = Figure { id: 2, ..walk.clone() };
+        assert_eq!(changing(&other, &stood, 0.0), stood);
+    }
+
+    #[test]
+    fn curving_paths_are_continuous_and_head_along_themselves() {
+        for path in [&figure_eight([30.0, 30.0], 12.0, 0.4) as Path, &circle([5.0, 6.0], 9.0, 1.0, true) as Path] {
+            let mut last = path(0.0);
+            for i in 1..2000 {
+                let s = i as f32 * 0.1;
+                let now = path(s);
+                let d = [now.0[0] - last.0[0], now.0[1] - last.0[1]];
+                assert!((d[0].hypot(d[1]) - 0.1).abs() < 0.01, "a jump at {s}");
+                // The heading points the way it moves.
+                let h = (last.1.cos() * d[0] + last.1.sin() * d[1]) / 0.1;
+                assert!(h > 0.98, "heading off the path at {s}: {h}");
+                last = now;
+            }
+        }
+        let z = |_: f32, _: f32| 4.0;
+        let eight = figure_eight([30.0, 30.0], 12.0, 0.0);
+        let f = along_on(1, Plan::Biped, &eight, 1.0, 17.0, Hint::Walk, Shape::default(), person_colours(3), &z);
+        assert_eq!(f.joints.len(), biped::COUNT);
+        assert_eq!(f.at[2], 4.0);
+    }
+
+    #[test]
+    fn planted_feet_stay_put_on_a_curve() {
+        // How far a planted hoof moves during its stance, walking.
+        let slip = |path: Path| {
+            let z = |_: f32, _: f32| 0.0;
+            let (mut worst, mut planted): (f32, Option<V3>) = (0.0, None);
+            for i in 0..800 {
+                let f = along_on(1, Plan::Quadruped, path, i as f32 * 0.005, 15.0, Hint::Walk, DEER_SHAPE, DEER, &z);
+                let p = f.joints[quadruped::FL[3]];
+                if p[2] < 0.35 { if let Some(q) = planted { worst = worst.max(dist([p[0], p[1], 0.0], [q[0], q[1], 0.0])) } else { planted = Some(p) } } else { planted = None }
+            }
+            worst
+        };
+        let line = |s: f32| ([s, 0.0], 0.0);
+        let straight = slip(&line);
+        let ring = circle([0.0, 13.0], 13.0, -PI / 2.0, false);
+        let curved = slip(&ring);
+        assert!(curved < straight + 0.05, "a hoof slips {curved} cells on a curve, {straight} on a line");
     }
 }
