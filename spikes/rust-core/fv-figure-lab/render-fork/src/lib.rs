@@ -49,6 +49,13 @@ pub enum Look {
     /// hue-shifted tones per colour, a 2 px outline (the caller also holds
     /// poses for a few frames each).
     Pixel,
+    /// B1: B with a soft outline: one art pixel in a darker shade of the
+    /// figure's own colour, left off on the lit (top) side.
+    PixelSoft,
+    /// B2: B with no outline, set off by value and a lit rim.
+    PixelBare,
+    /// B3: B2 with two tones a colour, featureless heads, slimmer limbs.
+    PixelMin,
     /// C: built of voxels on the world's axes (`Renderer::voxel`; 10 cm
     /// is the world's cell), each face shaded as the cells' faces are.
     Voxel,

@@ -86,6 +86,9 @@ const PATCH: u32 = 32u;   // a mark: only the mark_span is drawn, in `albedo`
 const LOOK_PIXEL: u32 = 64u;
 const LOOK_VOXEL: u32 = 128u;
 const LOOK_FLAT: u32 = 256u;
+const LOOK_SOFT: u32 = 512u;   // B1: soft outline in the figure's own darker shade
+const LOOK_NOLINE: u32 = 1024u; // B2, B3: no outline, a lit rim
+const LOOK_MIN: u32 = 2048u;    // B3: two tones a colour
 
 // World point to native pixel (continuous).
 fn project(w: vec3<f32>) -> vec2<f32> {
@@ -251,6 +254,8 @@ struct FOut {
     @location(0) colour: vec4<f32>,
     // Which figure (r, its number + 1) and its depth here (g), for outlines.
     @location(1) mask: vec4<f32>,
+    // The colour of a soft outline drawn beside this pixel (WO30 lab).
+    @location(2) edge: vec4<f32>,
     @builtin(frag_depth) depth: f32,
 };
 
@@ -357,12 +362,19 @@ fn fs_bone(v: VOut) -> FOut {
         let tone = select(select(0.66, 0.82, face.y > 0.5), 1.0, face.z > 0.5);
         col = albedo * shown(v.light.rgb) * tone * (0.97 + 0.06 * grain);
     } else if (flags & LOOK_PIXEL) != 0u {
-        // Three tones, hue-shifted: lit warmer, shade cooler; no gradient.
+        // Three tones (two in the minimal look), hue-shifted: lit warmer,
+        // shade cooler; no gradient.
         let l = dot(n, KEY);
         let lit = shown(v.light.rgb);
-        if l > 0.6 { col = albedo * lit * 1.08 * vec3<f32>(1.06, 1.0, 0.9); }
+        let warm = vec3<f32>(1.06, 1.0, 0.9);
+        let cool = vec3<f32>(0.88, 0.95, 1.12);
+        if (flags & LOOK_MIN) != 0u {
+            col = select(albedo * lit * 0.6 * cool, albedo * lit * 1.0 * warm, l > 0.35);
+        } else if l > 0.6 { col = albedo * lit * 1.08 * warm; }
         else if l > 0.2 { col = albedo * lit * 0.8; }
-        else { col = albedo * lit * 0.55 * vec3<f32>(0.88, 0.95, 1.12); }
+        else { col = albedo * lit * 0.55 * cool; }
+        // No outline: the edge that faces the light catches it.
+        if (flags & LOOK_NOLINE) != 0u && l > 0.86 { col = albedo * lit * 1.3 * warm; }
     } else if (flags & LOOK_FLAT) != 0u {
         // One tone, and a lit rim toward the light.
         // A silhouette: near black in the body's hue, its colour only on
@@ -388,7 +400,15 @@ fn fs_bone(v: VOut) -> FOut {
     var out: FOut;
     let depth = clamp((key - g.depth_off) / g.depth_div, 0.0, 1.0);
     out.colour = vec4<f32>(col, 1.0);
-    out.mask = vec4<f32>(v.alt.w, depth, select(0.0, 1.0, (flags & LOOK_PIXEL) != 0u), 1.0);
+    // Outline style for this pixel's figure: 0 thin dark, 1 two-pixel
+    // dark, 2 soft (in `edge`), 3 none.
+    var style = 0.0;
+    if (flags & LOOK_PIXEL) != 0u { style = 1.0; }
+    if (flags & LOOK_SOFT) != 0u { style = 2.0; }
+    if (flags & LOOK_NOLINE) != 0u { style = 3.0; }
+    out.mask = vec4<f32>(v.alt.w, depth, style, 1.0);
+    // A soft outline: the figure's mid colour, darker and cooler.
+    out.edge = vec4<f32>(albedo * shown(v.light.rgb) * 0.42 * vec3<f32>(0.9, 0.95, 1.1), 1.0);
     out.depth = depth;
     return out;
 }
@@ -412,6 +432,7 @@ fn fs_shadow(v: VOut) -> FOut {
     out.colour = vec4<f32>(k, k, k, 1.0);
     // Multiplied in like the colour: 1 leaves the figure mask as it was.
     out.mask = vec4<f32>(1.0);
+    out.edge = vec4<f32>(1.0);
     // A little above the ground, so the grass blades it lies among darken too.
     out.depth = clamp((dot(p, vec3<f32>(1.0)) + 1.2 - g.depth_off) / g.depth_div, 0.0, 1.0);
     return out;
@@ -423,6 +444,7 @@ fn fs_shadow(v: VOut) -> FOut {
 // limb passes well in front of its body.
 
 @group(0) @binding(1) var mask: texture_2d<f32>;
+@group(0) @binding(2) var edge_colour: texture_2d<f32>;
 
 @vertex
 fn vs_full(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -450,27 +472,43 @@ fn fs_outline(@builtin(position) pos: vec4<f32>) -> OOut {
     let p = vec2<i32>(floor(pos.xy));
     let here = mask_at(p);
     var best = -1.0;
+    var colour = g.outline.rgb;
+    var soft = false;
     let step = LIMB_STEP / g.depth_div;
     for (var k = 0; k < 4; k += 1) {
         var d = vec2<i32>(1, 0);
         if k == 1 { d = vec2<i32>(-1, 0); }
         if k == 2 { d = vec2<i32>(0, 1); }
         if k == 3 { d = vec2<i32>(0, -1); }
-        let m = mask_at(p + d);
-        if m.r > 0.0 {
-            // Outside a figure, or on a farther part of one (another figure,
-            // or its own body behind a limb).
-            if here.r <= 0.0 || m.g > here.g + step { best = max(best, m.g); }
+        for (var r = 1; r <= 2; r += 1) {
+            let q = p + r * d;
+            let m = mask_at(q);
+            if m.r <= 0.0 { continue; }
+            let style = i32(m.b + 0.5);
+            if style == 3 { continue; }
+            if style == 0 {
+                // Outside a figure, or on a farther part of one (another
+                // figure, or its own body behind a limb).
+                if r == 1 && (here.r <= 0.0 || m.g > here.g + step) { best = max(best, m.g); }
+                continue;
+            }
+            // Art-pixel outlines (2 px), outside the figure only.
+            if here.r > 0.0 { continue; }
+            if style == 2 {
+                // Soft: none on the lit (top) side, i.e. above the figure.
+                if k == 2 { continue; }
+                if m.g > best { colour = textureLoad(edge_colour, q, 0).rgb; soft = true; }
+            }
+            best = max(best, m.g);
         }
-        // The pixel look's outline is an art pixel (2 px) wide, outside it.
-        let m2 = mask_at(p + 2 * d);
-        if here.r <= 0.0 && m2.r > 0.0 && m2.b > 0.5 { best = max(best, m2.g); }
     }
     if best < 0.0 { discard; }
     var out: OOut;
     // Alpha 0: the final pass then keeps this as outline and draws no
     // second line beside it against the sky.
-    out.colour = vec4<f32>(g.outline.rgb, 0.0);
+    // Alpha 0: the final pass keeps a dark outline as outline. A soft one
+    // is solid colour (alpha 1), or that pass would paint it dark.
+    out.colour = vec4<f32>(colour, select(0.0, 1.0, soft));
     out.depth = best;
     return out;
 }

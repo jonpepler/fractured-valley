@@ -12,7 +12,7 @@ use fv_render_lab::{Camera, Renderer};
 
 const N: usize = 72;
 
-fn world() -> fv_core::world::World {
+fn world(forest: bool) -> fv_core::world::World {
     let t = fv_core::units::celsius(15);
     let mut w = fv_core::world::World::new(N, N, 60, 7, t);
     let subs = w.subs.clone();
@@ -42,20 +42,45 @@ fn world() -> fv_core::world::World {
         let (dx, dy, dz) = (x as f32 - tx as f32 - 0.5, y as f32 - ty as f32 - 0.5, (z as f32 - 34.0) * 1.2);
         if dx * dx + dy * dy + dz * dz < 100.0 && (x * 31 + y * 17 + z * 7) % 4 != 0 { w.set(x, y, z, leaves) }
     } } }
+    if forest {
+        // Woodland: trunks along the far side of the row and a canopy over it.
+        // A wood's edge behind the row: trunks and a canopy over the hut's
+        // side of the clearing, the row itself under open overcast sky.
+        for &(tx, ty) in &[(14usize, 30usize), (26, 33), (40, 31), (52, 33), (62, 30), (34, 22), (20, 18)] {
+            for z in 4..34 { for x in tx..tx + 2 { for y in ty..ty + 2 { w.set(x, y, z, wood) } } }
+        }
+        for x in 6..70 { for y in 4..36 { for z in 30..37 {
+            if (x * 13 + y * 7 + z * 3) % 5 != 0 && !((x + y) % 11 == 0 && z < 33) { w.set(x, y, z, leaves) }
+        } } }
+    }
     fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
     w
 }
 
 pub fn run(out: &str, sky_name: &str, scale: u32) {
-    let sky = sky_of(sky_name);
-    let mut sim = Sim::new(world(), sky);
-    for _ in 0..10 { sim.step() }
-    let view = Viewer::new().view_sim(&sim);
+    let forest = sky_name == "shade";
     let (pw, ph) = (220 * scale, 150 * scale);
     let mut r = Renderer::new_headless(pw, ph).expect("GPU");
+    r.min_figure_px = 0.0;
+    let cam = Camera { centre: [36, 36, 14], scale };
+    // The eye's exposure in clear daylight: dusk and shade are shown at it,
+    // dimmer, rather than adapted back up to daylight brightness.
+    let day_exposure = {
+        let mut sim = Sim::new(world(false), sky_of("clear"));
+        for _ in 0..10 { sim.step() }
+        let view = Viewer::new().view_sim(&sim);
+        r.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
+        for _ in 0..30 { r.render(&view, &cam); }
+        r.stats.exposure
+    };
+    let sky = sky_of(sky_name);
+    let mut sim = Sim::new(world(forest), sky);
+    for _ in 0..10 { sim.step() }
+    let view = Viewer::new().view_sim(&sim);
     r.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
     r.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
-    r.min_figure_px = 0.0;
+    // Dusk at a third of the day's exposure, the wood's edge at a seventh: moody, not black.
+    r.exposure.fixed = match sky_name { "dusk" => Some(day_exposure * 0.33), "shade" => Some(day_exposure * 0.15), _ => None };
     // In a row in front of the hut, facing across the screen.
     let cast = [("human", Hint::Stand, 22.0, 42.0), ("child", Hint::Stand, 27.0, 44.0), ("roe", Hint::Alert, 34.0, 41.0), ("fox", Hint::Stand, 43.0, 44.0), ("hare", Hint::Alert, 50.0, 45.0), ("tit", Hint::Stand, 55.0, 46.0)];
     let heading = -std::f32::consts::PI / 4.0;
@@ -72,7 +97,6 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
         figs.push(f);
     }
     let _ = Plan::Biped;
-    let cam = Camera { centre: [36, 36, 14], scale };
     let (strip, title) = (20, 30);
     let (w, h) = (pw * 2, title + 2 * (ph + strip));
     let mut img = vec![0u8; (w * h * 4) as usize];
@@ -81,6 +105,7 @@ pub fn run(out: &str, sky_name: &str, scale: u32) {
     for (q, &(look, lname)) in LOOKS.iter().enumerate() {
         r.look = look;
         r.voxel = 1.0;
+        if r.exposure.fixed.is_none() { for _ in 0..20 { r.render(&view, &cam); } }
         r.set_living(fv_draw::Living { tick: 0, figures: figs.iter().map(|f: &Figure| f.clone()).collect(), ..Default::default() });
         let px = r.render(&view, &cam);
         let (x0, y0) = ((q % 2) as u32 * pw, title + (q / 2) as u32 * (ph + strip));

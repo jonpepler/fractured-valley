@@ -45,6 +45,9 @@ const PATCH: u32 = 32;
 const LOOK_PIXEL: u32 = 64;
 const LOOK_VOXEL: u32 = 128;
 const LOOK_FLAT: u32 = 256;
+const LOOK_SOFT: u32 = 512;
+const LOOK_NOLINE: u32 = 1024;
+const LOOK_MIN: u32 = 2048;
 
 
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -63,7 +66,7 @@ pub(crate) struct Figures {
     outline_layout: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
     /// Which figure covers each native pixel, and its depth there.
-    mask: Option<([u32; 2], wgpu::TextureView, wgpu::BindGroup)>,
+    mask: Option<([u32; 2], wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
     instances: Option<(wgpu::Buffer, u64)>,
 }
 
@@ -81,6 +84,11 @@ impl Figures {
             label: Some("figure outlines"),
             entries: &[uniform_entry, wgpu::BindGroupLayoutEntry {
                 binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            }, wgpu::BindGroupLayoutEntry {
+                binding: 2,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
                 count: None,
@@ -116,6 +124,8 @@ impl Figures {
                 targets: &[
                     Some(wgpu::ColorTargetState { format: super::NATIVE_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
                     Some(wgpu::ColorTargetState { format: MASK_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+                    // The colour a soft outline beside this pixel takes (WO30 lab).
+                    Some(wgpu::ColorTargetState { format: MASK_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
                 ],
             }),
             multiview_mask: None,
@@ -150,6 +160,7 @@ impl Figures {
                     // by 1 (unchanged): WebGL2 can't blend targets differently
                     // (no INDEPENDENT_BLEND), and the page would fail to start.
                     Some(wgpu::ColorTargetState { format: MASK_FORMAT, blend: Some(SHADOW_BLEND), write_mask: wgpu::ColorWrites::ALL }),
+                    Some(wgpu::ColorTargetState { format: MASK_FORMAT, blend: Some(SHADOW_BLEND), write_mask: wgpu::ColorWrites::ALL }),
                 ],
             }),
             multiview_mask: None,
@@ -180,7 +191,7 @@ impl Figures {
     pub(crate) fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, size: [u32; 2], colour: &wgpu::TextureView, depth: &wgpu::TextureView, bones: &[Bone], shadows: usize) {
         if bones.is_empty() { return }
         if self.mask.as_ref().is_none_or(|m| m.0 != size) {
-            let view = device.create_texture(&wgpu::TextureDescriptor {
+            let make = || device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("figure mask"),
                 size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
                 mip_level_count: 1,
@@ -191,15 +202,17 @@ impl Figures {
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             }).create_view(&Default::default());
+            let (view, edge) = (make(), make());
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("figure outlines"),
                 layout: &self.outline_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&edge) },
                 ],
             });
-            self.mask = Some((size, view, group));
+            self.mask = Some((size, view, edge, group));
         }
         let bytes: &[u8] = bytemuck::cast_slice(bones);
         let need = bytes.len() as u64;
@@ -209,13 +222,14 @@ impl Figures {
         }
         let (buf, _) = self.instances.as_ref().unwrap();
         queue.write_buffer(buf, 0, bytes);
-        let (_, mask, outline_group) = self.mask.as_ref().unwrap();
+        let (_, mask, edge, outline_group) = self.mask.as_ref().unwrap();
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("figures"),
                 color_attachments: &[
                     Some(wgpu::RenderPassColorAttachment { view: colour, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } }),
                     Some(wgpu::RenderPassColorAttachment { view: mask, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
+                    Some(wgpu::RenderPassColorAttachment { view: edge, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
                 timestamp_writes: None,
@@ -365,7 +379,7 @@ const PX_PER_CELL: f32 = 2.83;
 /// scaled up about their `at` to that size. Returns the bones and how many
 /// shadows lead them.
 pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], min_px: f32, look: super::Look, voxel: f32, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
-    let look_flag = match look { super::Look::Current => 0, super::Look::Pixel => LOOK_PIXEL, super::Look::Voxel => LOOK_VOXEL, super::Look::Flat => LOOK_FLAT };
+    let look_flag = match look { super::Look::Current => 0, super::Look::Pixel => LOOK_PIXEL, super::Look::PixelSoft => LOOK_PIXEL | LOOK_SOFT, super::Look::PixelBare => LOOK_PIXEL | LOOK_NOLINE, super::Look::PixelMin => LOOK_PIXEL | LOOK_NOLINE | LOOK_MIN, super::Look::Voxel => LOOK_VOXEL, super::Look::Flat => LOOK_FLAT };
     use fv_draw::Hint;
     let mut out = Vec::new();
     let mut shadows = Vec::new();
@@ -476,15 +490,17 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 rb *= kb;
             }
             if let Some(&(a, b)) = radii_by_id.get(&f.id).and_then(|r| r.get(i)) { ra = a * k; rb = b * k }
+            // The minimal look: limbs and head a little slimmer (fewer pixels).
+            if look == super::Look::PixelMin && !trunk(f.plan, i) { ra *= 0.85; rb *= 0.85 }
             radii.push((ra, rb));
             match (f.plan, i) {
                 // A person's head: a face toward `facing`, hair over the rest.
-                (Plan::Biped, 2) => { flags |= EYES | HAIR; alt = colour(Part::Hair) }
+                (Plan::Biped, 2) => { flags |= if look == super::Look::PixelMin { HAIR } else { EYES | HAIR }; alt = colour(Part::Hair) }
                 // Shins end in shoes.
                 (Plan::Biped, 7 | 9) => flags |= LOWER,
                 (Plan::Biped, 8 | 10) => { flags |= SHOES | LOWER; alt = colour(Part::Horn) }
                 // A quadruped's eyes on the sides of its head.
-                (Plan::Quadruped, 4) => flags |= SIDE_EYE,
+                (Plan::Quadruped, 4) if look != super::Look::PixelMin => flags |= SIDE_EYE,
                 _ => {}
             }
             // A scut shows white: the belly's pale colour, unless the

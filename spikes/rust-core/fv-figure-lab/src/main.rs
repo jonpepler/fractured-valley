@@ -490,7 +490,9 @@ impl Reel {
 // ---------------------------------------------------------------------------
 // Drawing the reel.
 
-pub(crate) const LOOKS: [(Look, &str); 4] = [(Look::Current, "A  current"), (Look::Pixel, "B  chunky sprite (2x2 px, 6 fps)"), (Look::Voxel, "C  10 cm voxels"), (Look::Flat, "D  silhouette")];
+/// Round 3 (the owner picked B): B as in round 2, then three variants.
+/// Round 2 was A current, B chunky sprite, C 10 cm voxels, D silhouette.
+pub(crate) const LOOKS: [(Look, &str); 4] = [(Look::Pixel, "B  chunky sprite (round 2)"), (Look::PixelSoft, "B1 soft outline"), (Look::PixelBare, "B2 no outline, lit rim"), (Look::PixelMin, "B3 minimal")];
 
 /// Text into an RGBA image (8×8 font, scaled by `k`).
 pub(crate) fn text(img: &mut [u8], w: u32, x: u32, y: u32, s: &str, k: u32, c: [u8; 3]) {
@@ -526,7 +528,9 @@ pub(crate) fn sky_of(name: &str) -> Sky {
         "clear" => Sky { sun_w_m2: 750, sun_dir: unit([-0.5, -0.45, -0.74]), sky_w_m2: 100, ..Sky::NIGHT },
         "afternoon" => Sky::afternoon(),
         "dusk" => Sky { sun_w_m2: 220, sun_dir: unit([0.35, -0.95, -0.15]), sky_w_m2: 25, ..Sky::NIGHT },
-        s => panic!("--sky is clear, afternoon or dusk, not {s}"),
+        // Overcast under trees: no direct sun, dim sky light.
+        "shade" => Sky { sun_w_m2: 0, sky_w_m2: 60, clear: false, ..Sky::NIGHT },
+        s => panic!("--sky is clear, afternoon, dusk or shade, not {s}"),
     }
 }
 
@@ -635,7 +639,7 @@ fn main() {
         text(&mut img, w, w.saturating_sub(8 + tl.len() as u32 * 16), 7, &tl, 2, [0xf0, 0xc8, 0x70]);
         for (q, &(look, lname)) in looks.iter().enumerate() {
             renderer.look = look;
-            let f = if look == Look::Pixel { held_fig.clone() } else { fig.clone() };
+            let f = if matches!(look, Look::Pixel | Look::PixelSoft | Look::PixelBare | Look::PixelMin) { held_fig.clone() } else { fig.clone() };
             renderer.set_living(fv_draw::Living { tick: n as u64, figures: vec![f], ..Default::default() });
             let px = renderer.render(&view, &cam);
             let px = if zoom == 1 { px } else {
