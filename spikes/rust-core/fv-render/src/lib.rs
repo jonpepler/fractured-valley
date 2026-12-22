@@ -28,6 +28,7 @@
 //! says reached it, plus any light it gives off, divided by the exposure.
 //! Everything here is view only; nothing flows back into the simulation.
 
+pub mod globe;
 pub mod layers;
 pub mod overlay;
 
