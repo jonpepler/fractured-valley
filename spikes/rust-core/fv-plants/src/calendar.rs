@@ -114,3 +114,25 @@ pub fn beams(doy: u32) -> Vec<Beam> {
     for d in sky { out.push(Beam { dir: d, j_per_m2: diffuse * ONE / up_sum }) }
     out
 }
+
+/// The weather of one day, as plants feel it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Day { pub air_mc: i64, pub rain_um: i64 }
+
+/// Where a flora's weather comes from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Climate {
+    /// The labelled ~50° N stand-in (ruling R3).
+    Temperate,
+    /// The same day every day: for comparing the clocks in fixed weather.
+    Constant(Day),
+}
+
+impl Climate {
+    pub fn day(&self, doy: u32) -> Day {
+        match *self {
+            Climate::Temperate => Day { air_mc: air_mc(doy), rain_um: RAIN_UM_PER_DAY },
+            Climate::Constant(d) => d,
+        }
+    }
+}

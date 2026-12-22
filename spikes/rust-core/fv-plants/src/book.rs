@@ -229,3 +229,57 @@ pub fn move_tissue(w: &mut World, from: [usize; 3], to: [usize; 3], as_sub: u8, 
     for k in 0..3 { t.solid[k].0 += parts[k] }
     true
 }
+
+/// Runs `step` in a ticking world (the live clock): the cells at `at` may
+/// exchange matter only among themselves (the step's flows must be zero).
+/// Each cell is put back at its temperatures, and the energy that took (the
+/// chemical energy new tissue stores, the sensible heat of moved matter) is
+/// paid from the thermal stores of cell `at[payer]`, which absorbed the
+/// light (design note §3.1; engine worker, 22 Dec: never book it as
+/// radiation again). Undone if the payer can't pay or a store goes impossible.
+pub fn live_edit(sim: &mut Sim, at: &[[usize; 3]], payer: usize, step: impl FnOnce(&mut World) -> Flows) -> Result<Booked, Undone> {
+    let idx: Vec<usize> = at.iter().map(|p| sim.world.idx(p[0], p[1], p[2])).collect();
+    let subs = sim.world.subs.clone();
+    let ambient = sim.world.ambient;
+    let saved: Vec<Cell> = idx.iter().map(|&i| sim.world.cells[i]).collect();
+    let before = totals(&saved, &subs);
+    let flows = step(&mut sim.world);
+    assert_eq!(flows, Flows::default(), "a live-clock step must not exchange with the climate");
+    for (k, &i) in idx.iter().enumerate() {
+        let t = temps_of(&saved[k], &subs, ambient);
+        set_temps(&mut sim.world.cells[i], &subs, t);
+    }
+    let now: Vec<Cell> = idx.iter().map(|&i| sim.world.cells[i]).collect();
+    let after = totals(&now, &subs);
+    assert_eq!(after.mass(), before.mass(), "a live-clock step moved mass in or out");
+    let undo = |sim: &mut Sim| for (k, &i) in idx.iter().enumerate() { sim.world.cells[i] = saved[k] };
+    // Pay the difference from the payer: solid core, then skin, then gas sensible heat.
+    let mut owe = after.energy() - before.energy();
+    let p = idx[payer];
+    {
+        let c = &mut sim.world.cells[p];
+        let latent = c.latent().0 as i128;
+        let stores: [&mut Energy; 3] = [&mut c.solid_energy, &mut c.skin, &mut c.energy];
+        let floors = [0i128, 0, latent];
+        for (s, fl) in stores.into_iter().zip(floors) {
+            if owe == 0 { break }
+            let avail = s.0 as i128 - fl;
+            let take = if owe > 0 { owe.min(avail.max(0)) } else { owe };
+            s.0 -= take as i64;
+            owe -= take;
+        }
+    }
+    if owe != 0 || fv_core::world::impossible(&sim.world.cells[p], &subs) || now.iter().any(|c| fv_core::world::impossible(c, &subs)) { undo(sim); return Err(Undone::Impossible) }
+    let stored = (after.chemical - before.chemical).max(0);
+    Ok(Booked { flows, stored, to_climate: 0 })
+}
+
+/// Takes up to `m` µg of a gas out of a cell's air (never more than it has).
+pub fn take_gas(w: &mut World, at: [usize; 3], gas: Gas, m: i64) -> i64 {
+    let c = w.get_mut(at[0], at[1], at[2]);
+    let t = m.min(c.gas[gas as usize].0).max(0);
+    c.gas[gas as usize].0 -= t;
+    t
+}
+/// Puts `m` µg of a gas into a cell's air.
+pub fn put_gas(w: &mut World, at: [usize; 3], gas: Gas, m: i64) { w.get_mut(at[0], at[1], at[2]).gas[gas as usize].0 += m }

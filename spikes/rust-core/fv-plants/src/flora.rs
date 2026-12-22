@@ -33,11 +33,20 @@ pub struct Flora {
     /// Refresh plant light every this many days.
     pub light_every: u32,
     pub tally: Tally,
+    /// Trees and shrubs (their matter is in cells; see [`crate::tree`]).
+    pub trees: Vec<crate::tree::Tree>,
+    /// Index of the column at (x, y) (`y·nx + x`), u32::MAX where none.
+    pub col_at: Vec<u32>,
+    /// Where the weather comes from (the labelled stand-in by default).
+    pub climate: calendar::Climate,
 }
 
 impl Flora {
     pub fn new(sim: &Sim, seed: u64, start_doy: u32) -> Flora {
-        Flora { seed, day: 0, start_doy, columns: grass::columns(&sim.world), step_days: 1, light_every: 7, tally: Tally::default() }
+        let columns = grass::columns(&sim.world);
+        let mut col_at = vec![u32::MAX; sim.world.nx * sim.world.ny];
+        for (i, c) in columns.iter().enumerate() { col_at[c.y as usize * sim.world.nx + c.x as usize] = i as u32 }
+        Flora { seed, day: 0, start_doy, columns, step_days: 1, light_every: 7, tally: Tally::default(), trees: Vec::new(), col_at, climate: calendar::Climate::Temperate }
     }
 
     pub fn doy(&self) -> u32 { ((self.start_doy as u64 + self.day) % calendar::DAYS_PER_YEAR as u64) as u32 }
@@ -59,7 +68,7 @@ impl Flora {
         let mut left = days;
         while left > 0 {
             let d = self.step_days.min(left);
-            if self.day % self.light_every as u64 == 0 { self.refresh_light(sim) }
+            if self.light_every > 0 && self.day % self.light_every as u64 == 0 { self.refresh_light(sim) }
             self.step(sim, d);
             self.day += d as u64;
             left -= d;
@@ -68,18 +77,25 @@ impl Flora {
 
     fn step(&mut self, sim: &mut Sim, days: u32) {
         let doy = self.doy();
-        let (seed, day) = (self.seed, self.day);
+        let climate = self.climate;
         for i in 0..self.columns.len() {
-            let mut col = self.columns[i];
+            let col = self.columns[i];
             let cells = col.cells(&sim.world);
             // Light cap: what the grass absorbed (J → µJ).
             let cap = col.par_j as i128 * days as i128 * 1_000_000;
-            match clock_edit(sim, &cells, cap, |w| grass::step_column(w, &mut col, doy, days as i64, seed, day)) {
-                Ok(b) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128; self.columns[i] = col }
+            match clock_edit(sim, &cells, cap, |w| grass::step_column(w, &col, climate.day(doy), days as i64)) {
+                Ok(b) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128 }
                 Err(_) => self.tally.undone += 1,
             }
         }
         self.spread(sim, days);
+        for t in self.trees.iter_mut() {
+            match crate::tree::step(sim, t, &mut self.columns, &self.col_at, doy, days) {
+                Some(Ok(b)) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128 }
+                Some(Err(_)) => self.tally.undone += 1,
+                None => {}
+            }
+        }
         self.tally.days += days as u64;
     }
 
@@ -94,7 +110,7 @@ impl Flora {
         let full = sim.world.subs[GRASS as usize].full_mass.0;
         for i in 0..self.columns.len() {
             let c = self.columns[i];
-            if c.live < 600 || !c.has_grass(&sim.world) { continue }
+            if c.live(&sim.world) < 600 { continue }
             let g = c.grass_at();
             if sim.world.get(g[0], g[1], g[2]).solid_mass().0 < full * 4 / 10 { continue }
             // About once in 8 days per full column: a runner to a neighbour,
@@ -116,11 +132,21 @@ impl Flora {
             // Only onto ground no more than one cell higher or lower.
             if (t.top as i64 - c.top as i64).abs() > 2 { continue }
             let m = full / 25;
-            if clock_edit(sim, &[g, tg], 0, |w| grass::spread(w, g, tg, m)).is_ok() {
-                self.columns[j].live = 1_000;
-            }
+            let _ = clock_edit(sim, &[g, tg], 0, |w| grass::spread(w, g, tg, m));
         }
         let _: Flows = Flows::default();
+    }
+
+    /// Starts a seedling of `species` on the soil column at (x, y) (see
+    /// [`crate::tree::plant`]). Returns its index in `trees`.
+    pub fn plant_tree(&mut self, sim: &mut Sim, x: usize, y: usize, species: u8) -> Option<usize> {
+        sim.sync();
+        let id = self.trees.len() as u32;
+        let seed = hash(self.seed, id as u64, x as u64, y as u64);
+        let doy = self.doy();
+        let t = crate::tree::plant(sim, &mut self.columns, &self.col_at, x, y, species, id, seed, doy)?;
+        self.trees.push(t);
+        Some(self.trees.len() - 1)
     }
 
     /// Dry mass of grass shoots in the world, µg.
@@ -129,6 +155,6 @@ impl Flora {
     }
     /// Live grass mass, µg.
     pub fn live_grass_mass(&self, sim: &Sim) -> i64 {
-        self.columns.iter().filter(|c| c.has_grass(&sim.world)).map(|c| { let g = c.grass_at(); sim.world.get(g[0], g[1], g[2]).solid_mass().0 * c.live as i64 / 1_000 }).sum()
+        self.columns.iter().filter(|c| c.has_grass(&sim.world)).map(|c| { let g = c.grass_at(); grass::live_mass(sim.world.get(g[0], g[1], g[2])) }).sum()
     }
 }

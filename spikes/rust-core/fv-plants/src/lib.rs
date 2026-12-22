@@ -18,3 +18,6 @@ pub mod calendar;
 pub mod flora;
 pub mod grass;
 pub mod light;
+pub mod live;
+pub mod species;
+pub mod tree;

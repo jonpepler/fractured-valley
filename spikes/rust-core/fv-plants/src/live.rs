@@ -1,0 +1,117 @@
+//! The live clock: plants in a ticking world (design note §3.2).
+//!
+//! Every `every` ticks (keyed on `world.tick`, so every peer pulses on the
+//! same ticks), each grass column:
+//! - reads the visible light the engine's radiation brought to its grass cell
+//!   this tick (`Light::incident`) as the sample for the whole interval;
+//! - grows from it by the same LUE, temperature and water rules as the growth
+//!   clock, taking CO₂ from the grass cell's own air and giving O₂ back to it,
+//!   water and minerals from the soil, the energy from the grass cell's heat
+//!   (the light it absorbed), all inside the world ([`crate::book::live_edit`]);
+//! - keeps its live tissue wet from the soil (sap flow). The engine's own
+//!   evaporation from that wet grass is the transpiration, with its latent heat.
+//!
+//! Known gaps for now: seasons (senescence, spring regrowth) and the litter
+//! stand-in run only on the growth clock; this is what the R1 gate compares
+//! over a constant-weather span.
+
+use crate::book::*;
+use crate::grass::{self, Column};
+use fv_core::cell::{CHAR, VOLATILE};
+use fv_core::rad::absorb_table;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::Fraction;
+
+/// Per-mille of a permeable cell's incident light its blades intercept, from κ.
+pub fn intercept_permille(c: &fv_core::cell::Cell, subs: &[Substance]) -> i64 {
+    let k = crate::light::kappa(c, subs); // Q16 per metre
+    let tau_q16 = k * CELL_MM / 1_000; // across one cell
+    let i = (tau_q16 >> 8).clamp(0, 4095) as usize;
+    (absorb_table()[i] as u128 * 1_000 / Fraction::ONE.0 as u128) as i64
+}
+
+/// Tallies for comparison with the growth clock.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveTally {
+    pub pulses: u64,
+    /// PAR absorbed by grass, J (as sampled).
+    pub absorbed_j: i128,
+    /// Dry matter fixed, µg.
+    pub fixed: i128,
+    /// Water moved from soil into grass cells (sap flow), µg.
+    pub sap: i128,
+    pub undone: u64,
+}
+
+/// One pulse for every grass column, if `sim.world.tick` is a pulse tick.
+/// Call between ticks.
+pub fn pulse(sim: &mut Sim, columns: &[Column], every: u64, tally: &mut LiveTally) {
+    if sim.world.tick % every != 0 { return }
+    sim.sync();
+    tally.pulses += 1;
+    let subs = sim.world.subs.clone();
+    let ab = crate::light::absorptance_permille(&subs[GRASS as usize]);
+    let full = subs[GRASS as usize].full_mass.0;
+    for col in columns {
+        if col.soil == 0 || !col.has_grass(&sim.world) { continue }
+        let g = col.grass_at();
+        let top = col.soil_at(0);
+        let gi = sim.world.idx(g[0], g[1], g[2]);
+        let cell = sim.world.cells[gi];
+        // Visible light arriving this tick (µJ), intercepted and absorbed, × the interval.
+        let inc: i64 = sim.light.incident[gi].iter().sum();
+        let absorbed_uj = inc as i128 * intercept_permille(&cell, &subs) as i128 / 1_000 * ab as i128 / 1_000 * every as i128;
+        tally.absorbed_j += absorbed_uj / 1_000_000;
+        let mc = (cell.gas_temperature().0 - 273_150) as i64;
+        let ft = grass::f_temp(mc);
+        let live = grass::live_mass(&cell);
+        let shoot = cell.solid_mass().0;
+        // µg = J × (µg/J): LUE 2.5 g/MJ.
+        let mut npp = (absorbed_uj / 1_000_000) as i64 * grass::LUE_X10 / 10 * ft / 1_000 * live / shoot.max(1);
+        let room_live = (full - live).max(0);
+        let room_total = (grass::MAX_STANDING * full - shoot).max(0);
+        npp = npp.min(room_live.min(room_total) * 1_000 / (1_000 - grass::ROOT_PERMILLE));
+        let avail = grass::available_water(&sim.world, col, grass::ROOT_CELLS);
+        if npp * grass::TRANSPIRATION_RATIO > avail { npp = avail / grass::TRANSPIRATION_RATIO }
+        // CO₂ from the grass cell's own air, at most 3/4 of it.
+        let co2_have = cell.gas[Gas::CarbonDioxide as usize].0 * 3 / 4;
+        let co2_per = fixation(1_000).co2_in; // per mg of organic
+        let organic_share = { let c = subs[GRASS as usize].composition; c[VOLATILE] + c[CHAR] };
+        let max_by_co2 = co2_have * 1_000 / co2_per.max(1) * 1_000 / organic_share;
+        npp = npp.min(max_by_co2);
+        let cells: Vec<[usize; 3]> = { let mut v: Vec<[usize; 3]> = (0..col.soil as usize).map(|k| col.soil_at(k)).collect(); v.push(g); v };
+        let payer = cells.len() - 1;
+        let col = *col;
+        let mut fixed = 0i64;
+        let mut sap = 0i64;
+        let r = live_edit(sim, &cells, payer, |w| {
+            if npp > 0 {
+                let root = npp * grass::ROOT_PERMILLE / 1_000;
+                let sh = npp - root;
+                for (at, m) in [(g, sh), (top, root)] {
+                    if let Some(fl) = add_tissue(w, at, GRASS, m, top, top) {
+                        // The air side of fixation happens in the grass cell.
+                        let got = take_gas(w, g, Gas::CarbonDioxide, fl.co2_in);
+                        assert_eq!(got, fl.co2_in, "CO₂ was checked");
+                        put_gas(w, g, Gas::Oxygen, fl.o2_out);
+                        fixed += m;
+                    }
+                }
+            }
+            // Sap flow: keep live tissue wet (the engine evaporates it).
+            let c = *w.get(g[0], g[1], g[2]);
+            let want = grass::water_for(c.solid_mass().0, grass::live_mass(&c).max(live + fixed - fixed * grass::ROOT_PERMILLE / 1_000)) - c.water.0;
+            if want > 0 {
+                let got = grass::take_water_pub(w, &col, grass::ROOT_CELLS, want);
+                w.get_mut(g[0], g[1], g[2]).water.0 += got;
+                sap = got;
+            }
+            Flows::default()
+        });
+        match r {
+            Ok(_) => { tally.fixed += fixed as i128; tally.sap += sap as i128 }
+            Err(_) => tally.undone += 1,
+        }
+    }
+}

@@ -1,0 +1,108 @@
+//! Tree and shrub species as integer parameters.
+//!
+//! Sources: tree-architecture.md §3 (Pałubicki 2009 / Stava 2014 groups:
+//! apical control, branch angle, tropisms, orders) and ecophysiology.md
+//! "Implications" (LUE, transpiration ratio, allocation out of 256, leaf
+//! life, maximum age, shade tolerance).
+//!
+//! Wood density: every species builds the engine's `WOOD` substance
+//! (500 g per full 10 cm cell, i.e. 0.5 g/cm³, between spruce 0.38 and oak
+//! 0.56): timber and tree are the same matter (design note, owner 26 Nov).
+//! The `density_permille` field records the real species' value against
+//! WOOD for when the engine has wood kinds; it does not change any mass.
+
+/// µg per gram.
+pub const UG: i64 = 1_000_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Species {
+    pub name: &'static str,
+    /// Apical control λ out of 256 (extended Borchert–Honda): above 128 the
+    /// main axis wins, below it laterals do.
+    pub lambda: i64,
+    /// Lateral branch angle: 0 = ~45° off the parent, 1 = ~90°.
+    pub angle: u8,
+    /// Lateral buds a node can break (phyllotaxis: 1 spiral, 2 decussate or whorl).
+    pub buds: u8,
+    /// Gravitropism on the main stem and on laterals, /16 (negative droops).
+    pub grav_trunk: i64,
+    pub grav_lateral: i64,
+    /// Phototropism (towards the brightest free neighbour), /16.
+    pub photo: i64,
+    /// Highest branch order (0 = trunk).
+    pub max_order: u8,
+    /// Cells per segment (one graph node).
+    pub seg_len: u8,
+    /// Most cells a bud extends in one season.
+    pub shoot_max: u8,
+    pub deciduous: bool,
+    /// Shoots carry leaves while younger than this many seasons (needle
+    /// lifespan for evergreens).
+    pub leafy_years: u16,
+    /// Light use efficiency, g dry matter per MJ absorbed PAR, ×10.
+    pub lue_x10: i64,
+    /// Grams of water transpired per gram of dry matter.
+    pub transpiration: i64,
+    /// Allocation to leaf, wood and root, out of 256.
+    pub alloc: [i64; 3],
+    /// Leaf dry mass carried per cell of young shoot, µg (it stands for the
+    /// twigs and leaves a 10 cm segment of crown carries).
+    pub leaf_per_cell: i64,
+    /// Fill of a leaf cell, per mille of a full LEAVES cell (3 g): real
+    /// crowns hold 0.1–1 kg/m³ = 33–333 ‰.
+    pub clump_permille: i64,
+    /// Wood a new shoot cell starts with, µg.
+    pub twig_per_cell: i64,
+    /// Years a branch may run a carbon deficit before it is shed (Takenaka):
+    /// shade-intolerant species shed fast.
+    pub shade_years: u8,
+    /// Years of carbon starvation before starvation mortality applies.
+    pub starve_years: u8,
+    /// Maximum age, years (background mortality 4.6 / max_age a year).
+    pub max_age: i64,
+    /// Seed (seedling) dry mass, µg.
+    pub seed: i64,
+    /// Real wood basic density against WOOD's 0.5 g/cm³, per mille (record only).
+    pub density_permille: i64,
+}
+
+pub const OAK: u8 = 0;
+pub const BIRCH: u8 = 1;
+pub const SPRUCE: u8 = 2;
+pub const HAZEL: u8 = 3;
+
+pub static SPECIES: [Species; 4] = [
+    Species {
+        // Oak / beech: sympodial-ish, broad crown, mid–high shade tolerance.
+        name: "oak", lambda: 125, angle: 0, buds: 1, grav_trunk: 8, grav_lateral: 2, photo: 6,
+        max_order: 4, seg_len: 2, shoot_max: 6, deciduous: true, leafy_years: 5,
+        lue_x10: 14, transpiration: 400, alloc: [77, 102, 77],
+        leaf_per_cell: 1_500_000, clump_permille: 300, twig_per_cell: 1_000_000,
+        shade_years: 3, starve_years: 4, max_age: 350, seed: 4 * UG, density_permille: 1_120,
+    },
+    Species {
+        // Birch: pioneer, fast leader, light crown, sheds shaded branches quickly.
+        name: "birch", lambda: 140, angle: 0, buds: 1, grav_trunk: 10, grav_lateral: 1, photo: 7,
+        max_order: 4, seg_len: 2, shoot_max: 8, deciduous: true, leafy_years: 4,
+        lue_x10: 16, transpiration: 400, alloc: [90, 90, 76],
+        leaf_per_cell: 1_200_000, clump_permille: 200, twig_per_cell: 800_000,
+        shade_years: 1, starve_years: 2, max_age: 100, seed: 2 * UG, density_permille: 1_020,
+    },
+    Species {
+        // Spruce: monopodial, strong leader, near-horizontal whorled laterals
+        // that droop, needles kept 5 years.
+        name: "spruce", lambda: 155, angle: 1, buds: 2, grav_trunk: 14, grav_lateral: -1, photo: 3,
+        max_order: 3, seg_len: 2, shoot_max: 6, deciduous: false, leafy_years: 6,
+        lue_x10: 11, transpiration: 450, alloc: [64, 115, 77],
+        leaf_per_cell: 2_500_000, clump_permille: 400, twig_per_cell: 1_000_000,
+        shade_years: 4, starve_years: 4, max_age: 400, seed: 2 * UG, density_permille: 760,
+    },
+    Species {
+        // Hazel: shrub, weak apical control, many short decussate shoots.
+        name: "hazel", lambda: 110, angle: 0, buds: 2, grav_trunk: 4, grav_lateral: 1, photo: 7,
+        max_order: 3, seg_len: 1, shoot_max: 4, deciduous: true, leafy_years: 3,
+        lue_x10: 12, transpiration: 450, alloc: [90, 70, 96],
+        leaf_per_cell: 1_200_000, clump_permille: 300, twig_per_cell: 600_000,
+        shade_years: 2, starve_years: 3, max_age: 50, seed: 3 * UG, density_permille: 1_100,
+    },
+];

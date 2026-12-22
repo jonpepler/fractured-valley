@@ -142,7 +142,7 @@ fn tint_grass(view: &mut View, flora: &Flora) {
         if g[2] >= view.nz { continue }
         let c = &mut view.cells[(g[2] * ny + g[1]) * nx + g[0]];
         if c.substance != GRASS { continue }
-        let level = (col.live as usize * (LEVELS - 1) + 500) / 1_000;
+        let level = (col.live(&sim.world) as usize * (LEVELS - 1) + 500) / 1_000;
         c.substance = base + level.min(LEVELS - 1) as u8;
         c.char = 0;
     }
