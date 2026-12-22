@@ -223,6 +223,10 @@ pub const MAX_PLACES: usize = 24;
 /// Whether the bounded variant also caps places with fixed slots (measured: the slots' links make
 /// small minds dearer; off, the range alone bounds the links).
 const SLOTS: bool = false;
+/// The mind lab's place cap (`Config::place_cap`, WO29) for a mind: `MAX_PLACES` learnt places,
+/// forgetting the least used, when bounded without slots; 0 (no cap) otherwise. Not saved by the
+/// mind lab's checkpoints, so loading sets it again from the brain's `bounded` flag.
+pub fn place_cap(bounded: bool) -> u16 { if bounded && !SLOTS { MAX_PLACES as u16 } else { 0 } }
 fn near_bounded_roe(d: i32) -> i32 { (1000 - d * 1000 / RANGE_PATCHES[0]).max(0) }
 fn near_bounded_hare(d: i32) -> i32 { (1000 - d * 1000 / RANGE_PATCHES[1]).max(0) }
 fn near_bounded_fox(d: i32) -> i32 { (1000 - d * 1000 / RANGE_PATCHES[2]).max(0) }
@@ -552,6 +556,7 @@ impl MindBrain {
         c.desperate = true; c.desperate_rest = true; c.empty_memory = true; c.judge_by_sight = true; c.dark_no_evidence = true;
         c.exhausted_sleeps = true; c.lethal_wakes = true; c.absence_by_sight = true; c.search_near = true; c.search_wanted = true;
         c.harm1 = true; c.harm2 = true; c.integrate_window = true; c.sight_options = true;
+        c.place_cap = place_cap(self.bounded);
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);

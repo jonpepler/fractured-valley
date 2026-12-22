@@ -529,6 +529,7 @@ fn read_brain(sim: &Sim, data: &[u8]) -> Result<MindBrain, String> {
         let ws = wild_species_v(sp);
         let mut m = Mind::new(&ws.species, t, who);
         mind_ck(&mut m, &mut c);
+        m.cfg.place_cap = crate::brain::place_cap(b.bounded);
         let mut w = Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None, rate_avg: 0, fed: vec![], quest: None };
         w.last_seen.ck(&mut c); w.eating.ck(&mut c); w.sated.ck(&mut c); w.slept_from.ck(&mut c); w.rate_avg.ck(&mut c); w.fed.ck(&mut c); w.quest.ck(&mut c);
         bad(&c)?;
