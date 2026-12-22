@@ -74,6 +74,10 @@ pub const INNATE_FEAR: [[i32; 4]; 4] = [
 /// Giving-up density (mg of the species' preferred food per tile) at no fear [U: tuned to bite
 /// size: a patch is left when a tile holds less than this many bites].
 pub fn gud_mg(sp: &species::Species) -> i64 { sp.bite_mg * 40 }
+/// The giving-up density for food kind `fk` (GRASS..INSECTS as 0..4): plants are left at 40
+/// bites a tile; voles and insects are thin on every tile (a vole is about 7.5 g dry, a tile holds
+/// a tenth of one), so a forager works through tiles and leaves one below a quarter bite.
+pub fn gud_kind(sp: &species::Species, fk: usize) -> i64 { if fk >= 3 { sp.bite_mg / 4 } else { gud_mg(sp) } }
 
 /// Node ids of a wild species' founding graph.
 #[derive(Clone, Copy, Debug)]
@@ -233,28 +237,62 @@ pub struct Wild {
     pub mind: Mind<Runtime>,
     /// Distances last tick to each creature it saw (for "approaching").
     pub last_seen: Vec<(u32, i32)>,
+    /// The food it chose to eat at its last think, as then seen (a patch, or a carcass), so the
+    /// cheap sense between thinks can still report it with what is on it now: the body's
+    /// precondition for going on eating (`Mind::can_eat`) needs it in sight. Without it every
+    /// eating tick ended the meal and forced a think.
+    pub eating: Option<Seen>,
+    /// Sated after a meal: hunger is felt as if the gut held `SATED_BAND` more, until it has
+    /// emptied by that much (meals come in bouts; without it a full animal took one bite every few
+    /// ticks at the edge of `EAT_AT`, and thought twice for each).
+    pub sated: bool,
+    /// The tick its body lay down to sleep, while asleep (for the night's consolidation).
+    pub slept_from: Option<u32>,
+    // TODO(BRN1): the mind save section must hold `last_seen`, `eating`, `sated` and `slept_from`
+    // with each mind, or a resumed run diverges from one that never stopped.
 }
+
+/// How much fuller (per mille of the gut) a sated animal feels than its gut is [U].
+pub const SATED_BAND: i64 = 100;
+/// A sleep at least this long is a night: on waking, the mind consolidates the day
+/// (`Mind::night`), as the mind lab's stand-in world does after 3 hours asleep (`wild::bridge`).
+pub const NIGHT_MIN_TICKS: u32 = 3 * 3600 / TICK_S as u32;
+/// The body wakes a sleeping mind after a night once its drowsiness is below this (its waking
+/// hours), or after this long asleep whatever the hour [U].
+pub const WAKE_DROWSY: i32 = 300;
+pub const SLEEP_MAX_TICKS: u32 = 12 * 3600 / TICK_S as u32;
 
 /// The brain that runs every animal through its own mind.
 pub struct MindBrain {
     pub minds: Vec<Wild>,
     pub patches: Option<Patches>,
-    /// A spatial index of animals by 64 m cell, rebuilt each tick: (cell, index into sim.animals).
-    grid: Vec<(u32, u32)>,
+    /// A spatial index of animals by 64 m cell, rebuilt each tick: `cells[c]..cells[c + 1]` of
+    /// `items` are the indices into `sim.animals` in cell `c`, in index order.
+    cells: Vec<u32>,
+    items: Vec<u32>,
     grid_tick: u32,
-    /// Thinks taken (a measure).
+    /// Reused buffers (no allocation per tick): animals near, last tick's sightings, seen things.
+    near_buf: Vec<usize>,
+    dists_buf: Vec<(u32, i32)>,
+    seen_buf: Vec<Seen>,
+    /// Thinks taken, ticks idle, nights slept (measures).
     pub thinks: u64,
     pub idles: u64,
+    pub nights: u64,
     /// The last reason each dead animal's mind gave (a measure, for diagnosis).
     pub obits: Vec<(u32, Cause, String)>,
 }
 
 const GRID_CM: i32 = 6_400;
+/// How far a sleeping animal sees.
+const SLEEP_SIGHT_CM: i32 = 1_500;
 
 impl Default for MindBrain { fn default() -> Self { Self::new() } }
 
 impl MindBrain {
-    pub fn new() -> MindBrain { MindBrain { minds: vec![], patches: None, grid: vec![], grid_tick: u32::MAX, thinks: 0, idles: 0, obits: vec![] } }
+    pub fn new() -> MindBrain {
+        MindBrain { minds: vec![], patches: None, cells: vec![], items: vec![], grid_tick: u32::MAX, near_buf: vec![], dists_buf: vec![], seen_buf: vec![], thinks: 0, idles: 0, nights: 0, obits: vec![] }
+    }
 
     /// Give every animal already in `sim` a mind (founders: they start knowing nothing of the
     /// valley; they find it, 22.11).
@@ -282,49 +320,51 @@ impl MindBrain {
         m.every = EVERY[a.sp as usize];
         m.phase = (r >> 32) as u32 % m.every;
         let pos = self.minds.partition_point(|w| w.id < id);
-        self.minds.insert(pos, Wild { id, mind: m, last_seen: vec![] });
+        self.minds.insert(pos, Wild { id, mind: m, last_seen: vec![], eating: None, sated: false, slept_from: None });
     }
 
-    fn mind_mut(&mut self, id: u32) -> Option<&mut Wild> {
-        let i = self.minds.binary_search_by_key(&id, |w| w.id).ok()?;
-        Some(&mut self.minds[i])
-    }
+    fn grid_dims(sim: &Sim) -> (i32, i32) { (sim.valley.width_cm() / GRID_CM + 1, sim.valley.height_cm() / GRID_CM + 1) }
 
     fn index(&mut self, sim: &Sim) {
         if self.grid_tick == sim.tick { return; }
         self.grid_tick = sim.tick;
-        let gw = (sim.valley.width_cm() / GRID_CM + 1) as u32;
-        self.grid.clear();
-        for (i, a) in sim.animals.iter().enumerate() {
-            let (cx, cy) = ((a.x.max(0) / GRID_CM) as u32, (a.y.max(0) / GRID_CM) as u32);
-            self.grid.push((cy * gw + cx, i as u32));
-        }
-        self.grid.sort_unstable();
+        // A counting sort by cell (an animal past the far edge, with the open edge on, goes in the
+        // last cell of its row or column, where `near` clamps its search).
+        let (gw, gh) = Self::grid_dims(sim);
+        let cell = |a: &crate::body::Animal| ((a.y.max(0) / GRID_CM).min(gh - 1) * gw + (a.x.max(0) / GRID_CM).min(gw - 1)) as usize;
+        self.cells.clear();
+        self.cells.resize((gw * gh) as usize + 1, 0);
+        for a in &sim.animals { self.cells[cell(a) + 1] += 1; }
+        for c in 1..self.cells.len() { self.cells[c] += self.cells[c - 1]; }
+        self.items.clear();
+        self.items.resize(sim.animals.len(), 0);
+        let mut fill = std::mem::take(&mut self.near_buf);
+        fill.clear();
+        fill.extend(self.cells.iter().map(|&c| c as usize));
+        for (i, a) in sim.animals.iter().enumerate() { let c = cell(a); self.items[fill[c]] = i as u32; fill[c] += 1; }
+        self.near_buf = fill;
         match &mut self.patches {
             None => self.patches = Some(Patches::new(sim)),
             Some(p) => { let n = p.best.len(); let k = n / (DAY as usize / 4) + 1; p.tick(sim, k); }
         }
     }
 
-    /// Animals within `r` cm of (x, y) (indices into `sim.animals`), in index order.
-    fn near(&self, sim: &Sim, x: i32, y: i32, r: i32) -> Vec<usize> {
-        let gw = (sim.valley.width_cm() / GRID_CM + 1) as i32;
-        let gh = (sim.valley.height_cm() / GRID_CM + 1) as i32;
-        let (c0x, c1x) = (((x - r).max(0)) / GRID_CM, ((x + r).max(0) / GRID_CM).min(gw - 1));
-        let (c0y, c1y) = (((y - r).max(0)) / GRID_CM, ((y + r).max(0) / GRID_CM).min(gh - 1));
-        let mut out = vec![];
+    /// Animals within `r` cm of (x, y) (indices into `sim.animals`), in index order, into `out`.
+    fn near(&self, sim: &Sim, x: i32, y: i32, r: i32, out: &mut Vec<usize>) {
+        let (gw, gh) = Self::grid_dims(sim);
+        let (c0x, c1x) = ((((x - r).max(0)) / GRID_CM).min(gw - 1), ((x + r).max(0) / GRID_CM).min(gw - 1));
+        let (c0y, c1y) = ((((y - r).max(0)) / GRID_CM).min(gh - 1), ((y + r).max(0) / GRID_CM).min(gh - 1));
+        out.clear();
         for cy in c0y..=c1y {
-            let lo = (cy * gw + c0x) as u32; let hi = (cy * gw + c1x) as u32;
-            let s = self.grid.partition_point(|e| e.0 < lo);
-            for e in &self.grid[s..] { if e.0 > hi { break; } out.push(e.1 as usize); }
+            let (lo, hi) = (self.cells[(cy * gw + c0x) as usize] as usize, self.cells[(cy * gw + c1x) as usize + 1] as usize);
+            out.extend(self.items[lo..hi].iter().map(|&j| j as usize));
         }
         out.sort_unstable();
-        out
     }
 
-    /// What animal `i` senses this tick: its body, the creatures in sight, and (when `full`) the
-    /// food patches, cover and water in sight. Positions in tiles.
-    fn sense(&mut self, sim: &Sim, i: usize, full: bool) -> Sense {
+    /// What animal `i` (mind `k`) senses this tick between thinks: its body, the creatures in
+    /// sight, and the food it is eating. Positions in patches. `full_sense` adds the rest.
+    fn sense(&mut self, sim: &Sim, i: usize, k: usize) -> Sense {
         let a = &sim.animals[i];
         let sp = a.species();
         let (tx, ty) = sim.valley.tile_of(a.x, a.y);
@@ -335,22 +375,29 @@ impl MindBrain {
         // store's), damped by a full gut (food still to come in).
         let gut = (a.gut.total() * 1000 / (sp.gut_mg * a.lean / sp.lean_mg.max(1)).max(1)).min(1000);
         let empty = 1000 - a.condition().clamp(0, 1000);
-        let mut hunger = (empty.max(200) * (1000 - gut * 8 / 10) / 1000).clamp(0, 1000) as i32;
+        let mut hunger = hunger_of(empty, gut + if self.minds[k].sated { SATED_BAND } else { 0 });
         // Past the old cap (`harm1`): the time left before starving at rest, on the mind lab's one
         // scale (1000 at `HARM_H` hours left, 2000 at none).
         let hours = hours_left(a);
         if hours < HARM_H { hunger = (1000 + (HARM_H - hours.max(0)) * 1000 / HARM_H) as i32; }
-        let body = Body { x: pcx, y: pcy, hunger, pain: a.wounds as i32 * 333, asleep: matches!(a.intent, Intent::Sleep), drowsy, hunger2: 0, rh: [0; 3] };
-        let mut seen = vec![];
+        let body = Body { x: pcx, y: pcy, hunger, pain: a.wounds as i32 * 333, asleep: false, drowsy, hunger2: 0, rh: [0; 3] };
+        let mut seen = std::mem::take(&mut self.seen_buf);
+        seen.clear();
+        // Sleep is the mind's own (a nap, which its own rules end: a surprise, pain, a pressing
+        // need), so the body is never reported asleep. A sleeping animal sees little.
         // Creatures: in sight unless hidden by cover (cover at the other's tile cuts sight by up to
-        // 80 %); a sleeping body sees nothing but what's within a few metres.
-        let sight = if body.asleep { 400 } else { sp.sight_cm };
-        let mut dists = vec![];
-        let prev = self.minds.binary_search_by_key(&a.id, |w| w.id).ok().map(|k| self.minds[k].last_seen.clone()).unwrap_or_default();
-        for j in self.near(sim, a.x, a.y, sight) {
+        // 80 %).
+        let sight = if matches!(a.intent, Intent::Sleep) { SLEEP_SIGHT_CM } else { sp.sight_cm };
+        let prev = std::mem::take(&mut self.minds[k].last_seen);
+        let mut dists = std::mem::take(&mut self.dists_buf);
+        dists.clear();
+        let mut near = std::mem::take(&mut self.near_buf);
+        self.near(sim, a.x, a.y, sight, &mut near);
+        for &j in &near {
             if j == i { continue; }
             let b = &sim.animals[j];
             let d = dist(a.x, a.y, b.x, b.y) as i32;
+            if d > sight { continue; }
             let cov = COVER[sim.valley.tile_at(b.x, b.y).hab as usize];
             let moving = b.moved > 0;
             let reach = sight as i64 * (1000 - cov as i64 * if moving { 4 } else { 8 } / 10) / 1000;
@@ -362,66 +409,106 @@ impl MindBrain {
             seen.push(Seen { id: b.id, kind: b.sp, x: bx, y: by, approaching, available: edible_now });
             dists.push((b.id, d));
         }
-        if full {
-            let p = self.patches.as_ref().unwrap();
-            let r = (sight / TILE_CM / PATCH).max(1);
-            let diet = diet_of(sp);
-            let gud = gud_mg(sp) * (1000 + self.fear(a.id)) / 1000;
-            // The best few food patches in sight by what this species wants of them, plus the patch
-            // underfoot; nearest cover; water.
-            let mut cands: Vec<(i64, Seen)> = vec![];
-            let mut cover_best: Option<(i32, Seen)> = None;
-            for py in (pcy - r).max(0)..=(pcy + r).min(p.ph - 1) {
-                for px in (pcx - r).max(0)..=(pcx + r).min(p.pw - 1) {
-                    let pi = (py * p.pw + px) as usize;
-                    let dpx = (px - pcx).abs().max((py - pcy).abs());
-                    let here = dpx == 0;
-                    for fk in 0..5 {
-                        if diet[fk] == 0 { continue; }
-                        let (ti, mg) = p.best[pi][fk];
-                        if mg <= 0 { continue; }
-                        // Live amount on the best tile (the cache may be stale by up to a day).
-                        let t = &sim.valley.tiles[ti as usize];
-                        let live = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk];
-                        let score = live * diet[fk] as i64 / (1 + dpx as i64);
-                        let kindk = kind::GRASS + fk as u8;
-                        cands.push((if here { i64::MAX - fk as i64 } else { score }, Seen { id: PATCH_BASE + (pi as u32) * 8 + fk as u32, kind: kindk, x: px, y: py, approaching: false, available: live > gud }));
-                    }
-                    let c = p.cover[pi];
-                    if c >= 600 && cover_best.as_ref().is_none_or(|(d, _)| dpx < *d) {
-                        cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * 8 + 6, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
-                    }
-                    if here && p.water[pi] {
-                        seen.push(Seen { id: PATCH_BASE + (pi as u32) * 8 + 7, kind: kind::WATER, x: px, y: py, approaching: false, available: false });
-                    }
-                }
-            }
-            cands.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
-            for (_, s) in cands.into_iter().take(4) { seen.push(s); }
-            if let Some((_, s)) = cover_best { seen.push(s); }
-            // Carcasses in sight (for scavengers), up to two.
-            if sp.diet.carrion > 0 {
-                let mut cs: Vec<_> = sim.valley.carcasses.iter().map(|c| (dist(a.x, a.y, c.x, c.y), c)).filter(|(d, _)| *d <= sight as i64).collect();
-                cs.sort_by_key(|(d, c)| (*d, c.id));
-                for (_, c) in cs.into_iter().take(2) {
-                    let (cx, cy) = sim.valley.tile_of(c.x, c.y);
-                    seen.push(Seen { id: CARCASS_BASE + c.id, kind: kind::CARCASS, x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > gud_mg(sp) });
-                }
+        self.near_buf = near;
+        self.dists_buf = prev;
+        self.minds[k].last_seen = dists;
+        // Between thinks: the food being eaten, still in sight, with what is on it now.
+        let w = &self.minds[k];
+        if let (Some(Action::Eat { entity }), Some(mut e)) = (w.mind.cont, w.eating) {
+            if e.id == entity {
+                let fear = 1000 + self.fear(k);
+                e.available = if e.id >= CARCASS_BASE {
+                    sim.valley.carcasses.iter().find(|c| c.id == e.id - CARCASS_BASE).is_some_and(|c| c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > gud_mg(sp))
+                } else {
+                    // As the full sense judges it: the patch's best tile (cached) and what is on it.
+                    let p = self.patches.as_ref().unwrap();
+                    let (pi, fk) = (((e.id - PATCH_BASE) / 8) as usize, ((e.id - PATCH_BASE) % 8) as usize);
+                    let (ti, mg) = p.best[pi][fk];
+                    let t = &sim.valley.tiles[ti as usize];
+                    mg > 0 && [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk] > gud_kind(sp, fk) * fear / 1000
+                };
+                seen.push(e);
             }
         }
-        if let Some(w) = self.mind_mut(a.id) { w.last_seen = dists; }
         Sense { tick: sim.tick, seed: sim.seed, body, seen, cues: vec![], alarms: vec![], smell: vec![] }
     }
 
+    /// The sense for a think: the creatures of `s` (the same sighting, so "approaching" holds),
+    /// and the food patches, cover, water and carcasses in sight in place of the food being eaten.
+    fn full_sense(&self, sim: &Sim, i: usize, k: usize, s: &mut Sense) {
+        let a = &sim.animals[i];
+        let sp = a.species();
+        let (pcx, pcy) = (s.body.x, s.body.y);
+        let seen = &mut s.seen;
+        if seen.last().is_some_and(|e| e.id >= PATCH_BASE) { seen.pop(); }
+        let sight = if matches!(a.intent, Intent::Sleep) { SLEEP_SIGHT_CM } else { sp.sight_cm };
+        let p = self.patches.as_ref().unwrap();
+        let r = (sight / TILE_CM / PATCH).max(1);
+        let diet = diet_of(sp);
+        let fear = 1000 + self.fear(k);
+        // The best few food patches in sight by what this species wants of them, plus the patch
+        // underfoot; nearest cover; water.
+        // (Kept as the best 4 so far, best first: the same as sorting every candidate by score
+        // down, then id up, and taking 4.)
+        let mut top: [(i64, Seen); 4] = [(i64::MIN, Seen { id: u32::MAX, kind: 0, x: 0, y: 0, approaching: false, available: false }); 4];
+        let mut n_top = 0usize;
+        let mut cover_best: Option<(i32, Seen)> = None;
+        for py in (pcy - r).max(0)..=(pcy + r).min(p.ph - 1) {
+            for px in (pcx - r).max(0)..=(pcx + r).min(p.pw - 1) {
+                let pi = (py * p.pw + px) as usize;
+                let dpx = (px - pcx).abs().max((py - pcy).abs());
+                let here = dpx == 0;
+                for fk in 0..5 {
+                    if diet[fk] == 0 { continue; }
+                    let (ti, mg) = p.best[pi][fk];
+                    if mg <= 0 { continue; }
+                    // Live amount on the best tile (the cache may be stale by up to a day).
+                    let t = &sim.valley.tiles[ti as usize];
+                    let live = [t.veg[0], t.veg[1] + t.veg[2] + t.veg[3], t.veg[4], t.voles, t.insects][fk];
+                    let score = live * diet[fk] as i64 / (1 + dpx as i64);
+                    let kindk = kind::GRASS + fk as u8;
+                    let c = (if here { i64::MAX - fk as i64 } else { score }, Seen { id: PATCH_BASE + (pi as u32) * 8 + fk as u32, kind: kindk, x: px, y: py, approaching: false, available: live > gud_kind(sp, fk) * fear / 1000 });
+                    let better = |a: &(i64, Seen), b: &(i64, Seen)| a.0 > b.0 || (a.0 == b.0 && a.1.id < b.1.id);
+                    if n_top < 4 || better(&c, &top[3]) {
+                        let mut j = n_top.min(3);
+                        while j > 0 && better(&c, &top[j - 1]) { top[j] = top[j - 1]; j -= 1; }
+                        top[j] = c;
+                        n_top = (n_top + 1).min(4);
+                    }
+                }
+                let c = p.cover[pi];
+                if c >= 600 && cover_best.as_ref().is_none_or(|(d, _)| dpx < *d) {
+                    cover_best = Some((dpx, Seen { id: PATCH_BASE + (pi as u32) * 8 + 6, kind: kind::COVER, x: px, y: py, approaching: false, available: false }));
+                }
+                if here && p.water[pi] {
+                    seen.push(Seen { id: PATCH_BASE + (pi as u32) * 8 + 7, kind: kind::WATER, x: px, y: py, approaching: false, available: false });
+                }
+            }
+        }
+        for (_, s) in &top[..n_top] { seen.push(*s); }
+        if let Some((_, s)) = cover_best { seen.push(s); }
+        // Carcasses in sight (for scavengers), up to two.
+        if sp.diet.carrion > 0 {
+            let mut cs: Vec<_> = sim.valley.carcasses.iter().map(|c| (dist(a.x, a.y, c.x, c.y), c)).filter(|(d, _)| *d <= sight as i64).collect();
+            cs.sort_by_key(|(d, c)| (*d, c.id));
+            for (_, c) in cs.into_iter().take(2) {
+                let (cx, cy) = sim.valley.tile_of(c.x, c.y);
+                seen.push(Seen { id: CARCASS_BASE + c.id, kind: kind::CARCASS, x: cx / PATCH, y: cy / PATCH, approaching: false, available: c.body.get(Sub::Fat) + c.body.get(Sub::Lean) > gud_mg(sp) });
+            }
+        }
+    }
+
     /// The mind's present fear (per mille) from its danger node's activation.
-    fn fear(&self, id: u32) -> i64 {
-        let Ok(k) = self.minds.binary_search_by_key(&id, |w| w.id) else { return 0 };
+    fn fear(&self, k: usize) -> i64 {
         let m = &self.minds[k].mind;
         let ws = wild_species(0); // the danger node's id is the same position in every species' base
         let _ = ws;
         m.mods.stress.clamp(0, 1000) as i64
     }
 }
+
+/// Hunger (per mille) from how empty the fat store is and how full the gut (both per mille).
+fn hunger_of(empty: i64, gut: i64) -> i32 { (empty.max(200) * (1000 - gut.min(1000) * 8 / 10) / 1000).clamp(0, 1000) as i32 }
 
 /// Hunger's horizon (hours left before starving, at rest) past which it is felt beyond the cap.
 pub const HARM_H: i64 = 48;
@@ -448,16 +535,49 @@ impl Brain for MindBrain {
         self.index(sim);
         let a = &sim.animals[i];
         let id = a.id;
-        if self.minds.binary_search_by_key(&id, |w| w.id).is_err() { self.add(sim, id); }
-        // A cheap sense first (creatures only); the full sense only if a think is due.
-        let cheap = self.sense(sim, i, false);
-        let due = { let w = self.mind_mut(id).unwrap(); w.mind.due(&cheap) };
-        let s = if due { self.sense(sim, i, true) } else { cheap };
-        let w = self.mind_mut(id).unwrap();
-        w.mind.life_h = hours_left(a).clamp(0, u16::MAX as i64) as u16;
+        let k = match self.minds.binary_search_by_key(&id, |w| w.id) { Ok(k) => k, Err(_) => { self.add(sim, id); self.minds.binary_search_by_key(&id, |w| w.id).unwrap() } };
+        // A cheap sense first (creatures, and the food being eaten); the full sense only if a think
+        // is due.
+        let mut s = self.sense(sim, i, k);
+        // Sleep. The mind naps by its own rules (it wakes when surprised, hurt or pressed by a need),
+        // but its rule for waking rested (fatigue below `WAKE_AT`) can't be met while its species'
+        // drowsiness never falls that low, so the body wakes it as the mind lab's stand-in world
+        // does (`wild::bridge`): after a night's sleep once its waking hours have come, or after
+        // `SLEEP_MAX_TICKS` whatever the hour. A sleep of `NIGHT_MIN_TICKS` or more is a night: on
+        // waking, the mind consolidates the day (`Mind::night`) before it thinks.
+        let mut night = false;
+        match (matches!(a.intent, Intent::Sleep), self.minds[k].slept_from) {
+            (true, None) => self.minds[k].slept_from = Some(sim.tick),
+            (true, Some(t)) => {
+                let slept = sim.tick - t;
+                if (slept >= NIGHT_MIN_TICKS && s.body.drowsy < WAKE_DROWSY) || slept >= SLEEP_MAX_TICKS {
+                    self.minds[k].slept_from = None;
+                    self.minds[k].mind.napping = false;
+                    night = slept >= NIGHT_MIN_TICKS;
+                }
+            }
+            (false, Some(t)) => { self.minds[k].slept_from = None; night = sim.tick - t >= NIGHT_MIN_TICKS; }
+            (false, None) => {}
+        }
+        self.minds[k].mind.life_h = hours_left(a).clamp(0, u16::MAX as i64) as u16;
+        let woken = night || (matches!(a.intent, Intent::Sleep) && self.minds[k].slept_from.is_none());
+        let due = woken || self.minds[k].mind.due(&s);
+        if due { self.full_sense(sim, i, k, &mut s); }
+        if night { self.minds[k].mind.night(&s); self.nights += 1; }
+        // (A woken mind thinks now: `live` thinks only when `due`, and nothing else may be due.)
+        if woken && !self.minds[k].mind.due(&s) { self.minds[k].mind.procs.wake = true; }
+        let w = &mut self.minds[k];
         let act = w.mind.live(&s);
+        // Between thinks, a sense holding only the food being eaten is the body's check that it
+        // can go on eating, not a sight for the next think to take in again.
+        if !due && s.seen.len() == 1 && w.eating.is_some_and(|e| e.id == s.seen[0].id) && w.mind.buffered.last().is_some_and(|b| b.tick == s.tick) { w.mind.buffered.pop(); }
+        // Sated once hunger falls below what makes it eat; hungry again once the gut has emptied by
+        // the band (`s` reports the banded hunger while sated).
+        w.sated = s.body.hunger < ml::EAT_AT;
+        if due { w.eating = match act { Action::Eat { entity } if entity >= PATCH_BASE => s.seen.iter().find(|e| e.id == entity).copied(), _ => None }; }
         if due { self.thinks += 1; } else { self.idles += 1; }
         let mut intent = to_intent(sim, a, act, &s);
+        self.seen_buf = std::mem::take(&mut s.seen);
         // A young animal not yet weaned keeps close to its mother unless fleeing or eating: it is
         // shown the places she uses (22.11.2).
         if let Some(mid) = a.mother {
