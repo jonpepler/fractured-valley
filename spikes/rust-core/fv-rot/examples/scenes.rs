@@ -249,7 +249,11 @@ fn main() {
     std::fs::create_dir_all(&a.out).expect("make output directory");
     let mut s = match a.scene.as_str() { "food" => food(), "litter" => litter(), "pond" => pond(), _ => carcass() };
     let mut rot = Rot::new();
-    let adopted = rot.adopt_all(&s.sim);
+    let mut adopted = rot.adopt_all(&s.sim);
+    // The scenes' logs are dead wood (adopt_all never takes wood itself).
+    for z in 0..s.sim.world.nz { for y in 0..s.sim.world.ny { for x in 0..s.sim.world.nx {
+        if s.sim.world.get(x, y, z).substance == WOOD && rot.adopt(&s.sim, [x, y, z]) { adopted += 1 }
+    }}}
     let (nx, ny, nz) = (s.sim.world.nx, s.sim.world.ny, s.sim.world.nz);
 
     let scale = if a.scale > 0 { a.scale } else { s.scale };

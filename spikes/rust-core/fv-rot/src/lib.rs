@@ -308,14 +308,35 @@ impl Rot {
         true
     }
 
-    /// Adopts every cell in the world that decomposers can live on.
+    /// Adopts every cell in the world that is surely dead matter
+    /// ([`Rot::dead_for_sure`]).
     pub fn adopt_all(&mut self, sim: &Sim) -> usize {
         let w = &sim.world;
         let mut n = 0;
         for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
-            if self.adopt(sim, [x, y, z]) { n += 1 }
+            if Self::dead_for_sure(sim, [x, y, z]) && self.adopt(sim, [x, y, z]) { n += 1 }
         }}}
         n
+    }
+
+    /// Whether a cell is surely dead matter, by the rules agreed with WO25
+    /// (plants): soil, flesh and food, and LEAVES lying on the ground (the
+    /// cell below holds solid that isn't plant). Never WOOD or GRASS, which
+    /// may be live trees and meadows: adopt dead wood and dead grass one
+    /// by one with [`Rot::adopt`] when the plant layer says they're dead.
+    pub fn dead_for_sure(sim: &Sim, at: [usize; 3]) -> bool {
+        let w = &sim.world;
+        let c = w.get(at[0], at[1], at[2]);
+        match c.substance {
+            SOIL => true,
+            LEAVES => {
+                if at[2] == 0 { return true }
+                let below = w.get(at[0], at[1], at[2] - 1);
+                below.solid_mass().0 > 0 && !matches!(below.substance, NONE | LEAVES | GRASS | WOOD | KINDLING)
+            }
+            WOOD | KINDLING | GRASS => false,
+            s => subs::is_flesh(&w.subs, s) || subs::is_food(&w.subs, s),
+        }
     }
 
     /// Call after every `Sim::step`: steps the fast clock every

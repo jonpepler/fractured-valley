@@ -39,6 +39,7 @@ fn the_fast_clock_is_booked_exactly_every_step() {
     let mut rot = Rot::new();
     rot.params.every = 100;
     let n = rot.adopt_all(&sim);
+    for x in 2..6 { assert!(rot.adopt(&sim, [x, 4, 4]), "the log is dead wood") }
     assert!(n > 200, "adopted {n}");
     exact(&sim, &rot, "start");
     for tick in 0..3_000 {
@@ -55,6 +56,7 @@ fn years_on_the_slow_clock_are_booked_exactly() {
     let mut sim = forest_floor(celsius(20));
     let mut rot = Rot::new();
     rot.adopt_all(&sim);
+    for x in 2..6 { rot.adopt(&sim, [x, 4, 4]); }
     let litter0: i128 = rot.patches.values().filter(|p| p.kind == Kind::Litter).map(|p| p.organic() as i128).sum();
     for month in 0..36 {
         rot.advance(&mut sim, 30 * DAY_MS);

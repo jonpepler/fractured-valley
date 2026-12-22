@@ -129,6 +129,9 @@ fn covers_show_mould_on_open_faces_only() {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut rot = Rot::new();
     rot.adopt_all(&sim);
+    assert!(rot.patches.is_empty(), "wood is never adopted unless the plant layer says it's dead");
+    rot.adopt(&sim, [2, 2, 1]);
+    rot.adopt(&sim, [3, 2, 1]);
     assert!(rot.covers(&sim).is_empty(), "nothing visible on fresh wood");
     rot.advance(&mut sim, 40 * DAY_MS);
     let covers = rot.covers(&sim);
@@ -171,6 +174,7 @@ fn leaf_litter_on_soil_draws_nitrogen_up_from_it() {
         let mut sim = Sim::new(w, Sky::NIGHT);
         let mut rot = Rot::new();
         rot.adopt_all(&sim);
+        rot.adopt(&sim, [1, 1, 1]); // alone, it has no ground under it: adopt it by hand
         rot.advance(&mut sim, 365 * DAY_MS);
         assert_eq!(sim.energy_gap(), 0);
         assert_eq!(sim.mass_gap(), 0);
