@@ -20,6 +20,7 @@ pub mod ground;
 pub mod joint;
 pub mod pose;
 pub mod save;
+pub mod tee;
 pub mod units;
 pub mod walk;
 pub mod wild;
@@ -210,9 +211,13 @@ impl Bodies {
     pub fn step(&mut self, sim: &mut Sim) -> Vec<(u64, Outcome)> {
         let mut out = std::mem::take(&mut self.pending);
         let tick = sim.world.tick;
+        // Each body's store after `basal`: what it falls by over the rest
+        // of the tick (joint acts included) is the tick's activity A (`tee`).
+        let mut marks = Vec::with_capacity(self.list.len());
         for b in self.list.iter_mut() {
             eat::digest(b);
             basal(b);
+            marks.push(b.store);
             // Walking and climbing are paid tick by tick: a tick the store
             // can't pay for doesn't happen (see below).
             let snap = matches!(b.mode, Mode::Walk { .. } | Mode::Climb(_)).then(|| b.clone());
@@ -274,18 +279,19 @@ impl Bodies {
             if tick % HEAT_EVERY == 0 { give_heat(b, sim) }
         }
         out.extend(joint::step_all(&mut self.list, &sim.world));
+        for (b, s0) in self.list.iter_mut().zip(marks) { tee::fold(b, s0 - b.store) }
         out.sort_by_key(|o| o.0);
         self.loads = loads(&self.list);
         out
     }
 }
 
-/// Basal metabolism: the store warms the body, [`Body::basal_q`] a tick
-/// ([`BASAL_Q`] for a person). An
+/// Resting metabolism: the store warms the body by `tee::resting_q` a
+/// tick (BMR, [`Body::basal_q`], plus N' and protected costs, `tee`). An
 /// empty store draws on the stomach directly; with both empty what's left
 /// is burnt and the tick is counted as starving.
 fn basal(b: &mut Body) {
-    let basal = b.basal_q();
+    let basal = tee::resting_q(b);
     if b.store < basal {
         let d = (basal - b.store.max(0)).min(b.stomach).max(0);
         b.stomach -= d;

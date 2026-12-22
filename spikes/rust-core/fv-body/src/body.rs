@@ -392,6 +392,12 @@ pub struct Body {
     pub fore: [Option<Plant>; 2],
     /// A quadruped's stride (see [`Gait`]).
     pub gait: Gait,
+    /// Ā, the day's exponential mean of activity, kept exactly as
+    /// `TEE_TICKS`·ā, q (see `tee`).
+    pub active_sum: i128,
+    /// Asleep: N is not paid (`tee::awake`). The sleep hook: nothing in
+    /// fv-body sets it; a caller (a mind, a test) does.
+    pub asleep: bool,
 }
 
 /// Prints as the derived `Debug` would, except that a biped leaves out
@@ -409,6 +415,7 @@ impl std::fmt::Debug for Body {
         if self.build.plan != Plan::Biped || self.fore != [None, None] || self.gait != Gait::default() {
             d.field("fore", &self.fore).field("gait", &self.gait);
         }
+        d.field("active_sum", &self.active_sum).field("asleep", &self.asleep);
         d.finish()
     }
 }
@@ -421,7 +428,7 @@ impl Body {
             id, build, frame, pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
             hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
-            fore: [None, None], gait: Gait::default(),
+            fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
         };
         b.start_energy = b.energy();
         b.start_mass = b.mass();
@@ -491,14 +498,16 @@ impl Body {
     /// Every foot off the ground.
     pub fn lift_feet(&mut self) { self.feet = [None, None]; self.fore = [None, None] }
 
-    /// Basal metabolic heat, q per tick: [`BASAL_Q`] (80 W) for a person; a
+    /// Basal metabolic heat (BMR), q per tick: for a person Henry's (2005)
+    /// equation on its frame mass, 76.9 W at 70 kg (`tee::henry_q`; the
+    /// body also pays N', `tee`); a
     /// quadruped by Kleiber's law, 3.39 W·kg^−0.75 × M^0.75 (Kleiber 1932;
     /// 70 kcal/day·kg^0.75), on its frame mass: a 25 kg deer 38 W, a 6 kg
     /// fox 13 W. Taken as the standing resting rate: a quadruped lying in a
     /// settled `Posture` pays [`crate::wild::LYING_PERMILLE`] of it.
     pub fn basal_q(&self) -> i128 {
         match self.build.plan {
-            Plan::Biped => BASAL_Q,
+            Plan::Biped => crate::tee::henry_q(self.frame),
             Plan::Quadruped(_) => {
                 let k = per_kg_tick_q(crate::walk::kleiber_mw_per_kg(self.frame), self.frame);
                 // Lying (settled) costs less than standing (`wild`).
@@ -510,9 +519,6 @@ impl Body {
     /// The soles' cell row (the cell the feet stand in).
     pub fn feet_cell(&self) -> [i64; 3] { cell_of(self.pos) }
 }
-
-/// Basal metabolic heat, q per tick: 80 W × 50 ms = 4 J.
-pub const BASAL_Q: i128 = 4 * 1_000_000 * Q_PER_UJ;
 
 /// A power of `mw_per_kg` mW per kg on `mass` µg, over one tick (50 ms),
 /// in q: mW·kg⁻¹ × µg × 10⁻¹² W·kg/(mW·µg) × 0.05 s = J × 10⁶ µJ × Q_PER_UJ.

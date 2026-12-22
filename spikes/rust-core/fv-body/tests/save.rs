@@ -300,8 +300,10 @@ fn bad_input_is_refused() {
     bs.add(b);
     bs.loads = vec![([1, 2, 3], 4)];
     bs.pending = vec![(2, Outcome::Interrupted), (2, Outcome::Ate { mass: 4, energy: 5 }), (4, Outcome::Posed(fv_body::wild::Posture::Crouch)), (5, Outcome::Pounced { hit: false, miss: 7 })];
+    bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
+    bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVB3");
+    assert_eq!(&bytes[..4], b"FVB4");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -310,7 +312,7 @@ fn bad_input_is_refused() {
     assert!(decode(&long).unwrap_err().contains("trailing"));
     // A future version, and not a save at all.
     let mut v2 = bytes.clone();
-    v2[3] = b'4';
+    v2[3] = b'5';
     assert!(decode(&v2).unwrap_err().contains("unknown version"));
     assert!(decode(b"FVR8....").is_err());
     // Every single byte flipped: refused or decoded, never a panic; and a

@@ -92,8 +92,11 @@ fn climb(w: World, max_ticks: u64) -> Run {
         if outcomes.iter().any(|(_, o)| *o == Outcome::Blocked) { break }
     }
     let b = &bodies.list[0];
-    // Net of basal metabolism (80 W, paid every tick by the store).
-    let used = store0 - b.store - BASAL_Q * ticks as i128;
+    // Net of resting metabolism (BMR + N', 134.6 W, paid every tick by the
+    // store; a climb this short leaves the day's mean activity far under
+    // A0, so N is never cut and the rate is the same every tick).
+    assert_eq!(fv_body::tee::n_factor_permille(b), 1000);
+    let used = store0 - b.store - fv_body::tee::resting_q(b) * ticks as i128;
     Run { outcomes, moves, ticks, store_used: used, rise: b.pos[2] - z0, mass: b.mass(), final_z: b.pos[2] }
 }
 

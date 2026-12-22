@@ -188,8 +188,10 @@ fn carrying_sixty_kilograms_costs_more_than_walking_alone() {
     eprintln!("carrying 60 kg: {pl:.0} W, {jl:.0} J/m; alone (1.4 m/s): {pa:.0} W, {ja:.0} J/m");
     assert!(jl > 1.8 * ja, "per metre: {jl} vs {ja}");
     // Pandolf's 70 kg + 60 kg at 1 m/s on the level: ≈ 490 W (prior-art §9);
-    // this model (Minetti × LCDA load factor + 80 W basal) ≈ 530 W, plus
-    // getting both bodies up to speed (130 kg at 1 m/s, 65 J) over this
-    // 4 s walk, ≈ 16 W more: ≈ 546 W (it books 550 W).
-    assert!((430.0..600.0).contains(&pl), "{pl} W");
+    // this model (Minetti × LCDA load factor + resting BMR 76.9 W + N'
+    // 57.7 W, `tee`) ≈ 585 W, plus getting both bodies up to speed (130 kg
+    // at 1 m/s, 65 J) over this 4 s walk, ≈ 16 W more: ≈ 601 W (it books
+    // 604 W; 550 W with the old flat 80 W basal). Pandolf's own resting
+    // term, 1.5 W/kg × 70 kg = 105 W, sits between the two resting rates.
+    assert!((430.0..660.0).contains(&pl), "{pl} W");
 }

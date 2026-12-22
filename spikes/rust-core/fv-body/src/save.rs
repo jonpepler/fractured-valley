@@ -6,13 +6,14 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 3: v2 with a quadruped's gait ladder and stride
+//! ## Layout (version 4: v3 with a body's day mean of activity,
+//! `active_sum`, and `asleep`, after `gait` (`tee`). Version 3 was v2 with a quadruped's gait ladder and stride
 //! frequency cap in place of its two gait switches, the hare's hop (gait
 //! tag 8), postures and pounces (mode tags 8, 9; outcomes 15, 16). Version
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVB3"                       magic: "FVB" + version byte b'3'
+//! "FVB4"                       magic: "FVB" + version byte b'4'
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
@@ -36,7 +37,7 @@ use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVB3";
+pub const MAGIC: &[u8; 4] = b"FVB4";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
@@ -94,6 +95,7 @@ fn put_body(w: &mut W, b: &Body) {
     let Body {
         id, build, frame, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
+        active_sum, asleep,
     } = b;
     w.u64(*id);
     put_build(w, build);
@@ -121,6 +123,8 @@ fn put_body(w: &mut W, b: &Body) {
     w.u64(*starving);
     for f in fore { w.opt(f, put_plant) }
     put_gait(w, gait);
+    w.i128(*active_sum);
+    w.bool(*asleep);
 }
 
 fn put_gait(w: &mut W, g: &Gait) {
@@ -398,6 +402,8 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         starving: r.u64()?,
         fore: [r.opt(get_plant)?, r.opt(get_plant)?],
         gait: Gait { kind: GAITS[r.tag("gait", 8)? as usize], cycle: r.i64()?, step: r.i64()?, offsets: r.i64s()?, duty: r.i64()? },
+        active_sum: r.i128()?,
+        asleep: r.bool()?,
     })
 }
 
