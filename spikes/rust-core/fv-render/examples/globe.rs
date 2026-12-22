@@ -22,6 +22,9 @@
 //!   --scale S     upscale, default 4
 //!   --seed S      stand-in planet seed, default 7
 //!   --frames F    frames in a turn, default 240 (30 fps)
+//!   --load FILE   draw a planet from an .fvcube snapshot (see cube::file)
+//!                 instead of the stand-in (its clouds stay as saved)
+//!   --save FILE   write the stand-in planet as an .fvcube snapshot
 //!   --out DIR     output directory, default target/globe
 
 use fv_render::globe::cube::{self, Grid};
@@ -73,7 +76,17 @@ fn main() {
 
     let t0 = Instant::now();
     let gen = StandIn { seed, ..Default::default() };
-    let mut planet = gen.build(n);
+    let loaded = has("--load");
+    let mut planet = if loaded {
+        let path = opt("--load", "");
+        cube::file::read(&std::fs::read(&path).expect("read --load file")).expect("an .fvcube file").0
+    } else { gen.build(n) };
+    let n = planet.grid.n;
+    if has("--save") {
+        std::fs::write(opt("--save", ""), cube::file::write(&planet, 0.0)).expect("write --save file");
+    }
+    let saved_cloud = planet.cloud.clone();
+    let cloud_at = |grid: &Grid, day: f64, season: f64| if loaded { saved_cloud.clone() } else { clouds(grid, seed, day, season) };
     let grid = Grid::new(n);
     {
         // Area share of each surface among land and among all.
@@ -107,7 +120,7 @@ fn main() {
                     let turn = k as f64 / frames as f64;
                     let view = GlobeView { lon: base.lon - 360.0 * turn, sun_lon: base.sun_lon - 360.0 * turn, ..base };
                     let t = Instant::now();
-                    planet.cloud = clouds(&grid, seed, turn, 0.6);
+                    planet.cloud = cloud_at(&grid, turn, 0.6);
                     r.set_clouds(&planet.cloud);
                     cloud_ms += t.elapsed().as_secs_f64() * 1e3;
                     let px = r.render(&view);
@@ -118,7 +131,7 @@ fn main() {
                 println!("clouds on the CPU: {:.1} ms per frame", cloud_ms / frames as f64);
             }
             "--faces" => {
-                planet.cloud = clouds(&grid, seed, 0.0, 0.6);
+                planet.cloud = cloud_at(&grid, 0.0, 0.6);
                 r.set_clouds(&planet.cloud);
                 let f = GlobeView { debug_faces: true, roll: 0.0, ..base };
                 write_png(&file("globe_faces.png"), w, h, &r.render(&GlobeView { lon: 45.0, lat: 35.26, sun_lon: 0.0, sun_lat: 30.0, ..f }));
@@ -135,7 +148,7 @@ fn main() {
                 v.finish();
             }
             "--close" => {
-                planet.cloud = clouds(&grid, seed, 0.0, 0.6);
+                planet.cloud = cloud_at(&grid, 0.0, 0.6);
                 r.set_clouds(&planet.cloud);
                 // Find a coast near a face edge to look at: the cell nearest
                 // the edge point at longitude 45° with land beside sea.
@@ -154,7 +167,7 @@ fn main() {
                 for d in 0..days {
                     let dec = declination(d as f64, 23.4);
                     let season = dec / 23.4;
-                    planet.cloud = clouds(&grid, seed, d as f64 * 0.25, season);
+                    planet.cloud = cloud_at(&grid, d as f64 * 0.25, season);
                     r.set_clouds(&planet.cloud);
                     let view = GlobeView { sun_lat: dec, ..base };
                     let px = r.render(&view);

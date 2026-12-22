@@ -3,6 +3,7 @@
 //! VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json).
 
 use fv_render::globe::cube::*;
+use fv_render::globe::cube::file;
 use fv_render::globe::standin::StandIn;
 use fv_render::globe::{GlobeRenderer, GlobeView};
 
@@ -122,4 +123,21 @@ fn draws_a_ball() {
     let at = |x: usize, y: usize| { let i = (y * 128 + x) * 4; px[i] as u32 + px[i + 1] as u32 + px[i + 2] as u32 };
     assert!(at(64, 64) > 60, "centre {}", at(64, 64));
     assert!(at(1, 1) < 60 || at(1, 1) > 600, "corner {}", at(1, 1));
+}
+
+#[test]
+fn fvcube_file_round_trip() {
+    let p = StandIn::default().build(16);
+    let bytes = file::write(&p, 12.5);
+    assert_eq!(bytes.len(), 16 + 6 * 256 * 8);
+    let (q, day) = file::read(&bytes).unwrap();
+    assert_eq!(day, 12.5);
+    assert_eq!(q.grid, p.grid);
+    assert_eq!(q.surface, p.surface);
+    for i in 0..p.grid.cells() {
+        assert!((q.height[i] - p.height[i]).abs() <= 0.5);
+        assert!((q.cloud[i] - p.cloud[i]).abs() <= 0.5 / 255.0 + 1e-6);
+        assert!((q.temperature[i] - p.temperature[i]).abs() <= 0.5 + 1e-4);
+    }
+    assert!(file::read(&bytes[..100]).is_err());
 }

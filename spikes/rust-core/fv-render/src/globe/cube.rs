@@ -218,3 +218,75 @@ impl CubePlanet {
         CubePlanet { grid, height: vec![0.0; k], surface: vec![Surface::Ocean; k], temperature: vec![0.0; k], cloud: vec![0.0; k], precip: None, lights: vec![0.0; k] }
     }
 }
+
+/// The `.fvcube` snapshot file: what the cube planet spike (WO18c) can write
+/// so the globe draws its real fields. Little-endian:
+///
+/// | bytes | what |
+/// |---|---|
+/// | 4 | magic `FVCB` |
+/// | 2 | version (1) |
+/// | 2 | N, cells per face edge |
+/// | 4 | day (f32, days since the start; the sun's place comes from it) |
+/// | 4 | flags: bit 0 = precipitation present, bit 1 = lights present |
+/// | 6N² × 2 | height, i16 metres above sea level |
+/// | 6N² × 1 | surface, u8 ([`Surface`] code) |
+/// | 6N² × 1 | temperature, i8 °C (clamped to −128..127) |
+/// | 6N² × 1 | cloud, u8 (cover × 255) |
+/// | 6N² × 2 | precipitation, u16 (0.01 mm/day), if flagged |
+/// | 6N² × 1 | lights, u8 (× 255), if flagged |
+///
+/// Every array is in [`Grid::index`] order: face 0–5, then j (rows, along
+/// v), then i (along u). A run writes one file per saved day; the static
+/// fields repeat (5 bytes a cell, ~0.5 MB a day at N = 128), which keeps
+/// each file whole on its own.
+pub mod file {
+    use super::*;
+
+    pub fn write(p: &CubePlanet, day: f32) -> Vec<u8> {
+        let k = p.grid.cells();
+        let mut b = Vec::with_capacity(16 + k * 8);
+        b.extend_from_slice(b"FVCB");
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&(p.grid.n as u16).to_le_bytes());
+        b.extend_from_slice(&day.to_le_bytes());
+        b.extend_from_slice(&((p.precip.is_some() as u32) | 2).to_le_bytes());
+        for h in &p.height { b.extend_from_slice(&(h.round().clamp(-32768.0, 32767.0) as i16).to_le_bytes()) }
+        b.extend(p.surface.iter().map(|s| *s as u8));
+        b.extend(p.temperature.iter().map(|t| t.round().clamp(-128.0, 127.0) as i8 as u8));
+        b.extend(p.cloud.iter().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+        if let Some(pr) = &p.precip { for x in pr { b.extend_from_slice(&((x * 100.0).round().clamp(0.0, 65535.0) as u16).to_le_bytes()) } }
+        b.extend(p.lights.iter().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+        b
+    }
+
+    /// Read a snapshot: the planet and its day.
+    pub fn read(b: &[u8]) -> Result<(CubePlanet, f32), String> {
+        if b.len() < 16 || &b[0..4] != b"FVCB" { return Err("not an .fvcube file".into()) }
+        let version = u16::from_le_bytes([b[4], b[5]]);
+        if version != 1 { return Err(format!("version {version} unknown")) }
+        let n = u16::from_le_bytes([b[6], b[7]]) as u32;
+        let day = f32::from_le_bytes(b[8..12].try_into().unwrap());
+        let flags = u32::from_le_bytes(b[12..16].try_into().unwrap());
+        let grid = Grid::new(n);
+        let k = grid.cells();
+        let want = 16 + k * 5 + if flags & 1 != 0 { 2 * k } else { 0 } + if flags & 2 != 0 { k } else { 0 };
+        if b.len() != want { return Err(format!("{} bytes, expected {want} for N = {n}", b.len())) }
+        let mut p = CubePlanet::new(grid);
+        let mut at = 16;
+        p.height = (0..k).map(|i| i16::from_le_bytes([b[at + 2 * i], b[at + 2 * i + 1]]) as f32).collect();
+        at += 2 * k;
+        p.surface = b[at..at + k].iter().map(|x| Surface::from_u8(*x)).collect();
+        at += k;
+        p.temperature = b[at..at + k].iter().map(|x| *x as i8 as f32).collect();
+        at += k;
+        p.cloud = b[at..at + k].iter().map(|x| *x as f32 / 255.0).collect();
+        at += k;
+        if flags & 1 != 0 {
+            p.precip = Some((0..k).map(|i| u16::from_le_bytes([b[at + 2 * i], b[at + 2 * i + 1]]) as f32 / 100.0).collect());
+            at += 2 * k;
+        }
+        if flags & 2 != 0 { p.lights = b[at..at + k].iter().map(|x| *x as f32 / 255.0).collect() }
+        Ok((p, day))
+    }
+}

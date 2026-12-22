@@ -214,15 +214,30 @@ pub fn clouds(grid: &Grid, seed: u64, day: f64, season: f64) -> Vec<f32> {
         let g = |c: f64, w: f64, x: f64| (-((x - c) / w).powi(2)).exp();
         let band = 0.30 + 0.45 * g(itcz, 6.0, ld) - 0.22 * g(22.0, 8.0, a) + 0.38 * g(55.0, 13.0, a) - 0.05 * g(88.0, 8.0, a);
         // Move the pattern with the wind: sample the noise where this air
-        // was at day 0.
-        let lon0 = lon - zonal_drift(ld) * day;
-        let q = from_lat_lon(lat, lon0);
-        // Stretch east–west (clouds streak along the wind), and let the
-        // pattern evolve slowly.
-        let t = day * 0.08;
-        let w = warp.fbm([q[0] * 2.0 + t, q[1] * 2.0, q[2] * 2.0], 3, 0.5);
-        let s = [q[0] * 3.0 + 0.8 * w, q[1] * 3.0 - 0.8 * w, q[2] * 6.0 + t];
-        let c = big.fbm(s, 5, 0.55) * 0.9 + 0.35 * fine.fbm([q[0] * 14.0, q[1] * 14.0, q[2] * 22.0 - t], 3, 0.5);
+        // was some time ago. Shear would stretch any one pattern into thin
+        // streaks within weeks, so two layers of limited age (at most
+        // CYCLE days) cross-fade, each starting afresh from new noise when
+        // its weight is zero (flow noise).
+        const CYCLE: f64 = 3.0;
+        let mut c = 0.0;
+        let mut w2 = 0.0;
+        for layer in 0..2 {
+            let phase = day / CYCLE + 0.5 * layer as f64;
+            let cycle = phase.floor();
+            let f = phase - cycle;
+            let wgt = 1.0 - (2.0 * f - 1.0).abs();
+            if wgt <= 0.0 { continue }
+            let age = f * CYCLE;
+            let q = from_lat_lon(lat, lon - zonal_drift(ld) * age);
+            let o = 13.7 * cycle + 5.1 * layer as f64;
+            // Stretched east–west (clouds streak along the wind).
+            let w = warp.fbm([q[0] * 2.0 + o, q[1] * 2.0, q[2] * 2.0], 3, 0.5);
+            let s = [q[0] * 3.0 + 0.8 * w + o, q[1] * 3.0 - 0.8 * w, q[2] * 6.0 - o];
+            let v = big.fbm(s, 5, 0.55) * 0.9 + 0.35 * fine.fbm([q[0] * 14.0 + o, q[1] * 14.0, q[2] * 22.0], 2, 0.5);
+            c += wgt * v;
+            w2 += wgt * wgt;
+        }
+        let c = c / w2.sqrt().max(1e-9);
         (((c + band - 0.45) * 2.6).clamp(0.0, 1.0)) as f32
     }).collect()
 }
