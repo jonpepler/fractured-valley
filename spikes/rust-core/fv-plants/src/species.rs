@@ -31,7 +31,8 @@ pub struct Species {
     pub photo: i64,
     /// Highest branch order (0 = trunk).
     pub max_order: u8,
-    /// Cells per segment (one graph node).
+    /// Cells per segment (one graph node) in a young tree; segments grow
+    /// to 5 cells as the graph grows (coarsening, see `tree::seg_len`).
     pub seg_len: u8,
     /// Most cells a bud extends in one season.
     pub shoot_max: u8,
@@ -60,10 +61,22 @@ pub struct Species {
     pub starve_years: u8,
     /// Maximum age, years (background mortality 4.6 / max_age a year).
     pub max_age: i64,
-    /// Seed (seedling) dry mass, µg.
+    /// Seedling start mass, µg: one dispersal unit (for small-seeded species
+    /// it stands for the many seeds that make one 10 cm seedling).
     pub seed: i64,
     /// Real wood basic density against WOOD's 0.5 g/cm³, per mille (record only).
     pub density_permille: i64,
+    /// Years before a tree sets seed.
+    pub repro_age: u16,
+    /// Clark 2Dt dispersal scale u, in cells² (10 cm cells: 25 m² = 2 500).
+    pub dispersal_u: i64,
+    /// Animals cache some seed far away (5 % jump anywhere in the world).
+    pub animal: bool,
+    /// Ground light a seed needs to germinate, per mille of open sky
+    /// (pioneers ~200, shade-tolerant ~20).
+    pub germ_light: i64,
+    /// Seed in the soil bank dying a year, per mille.
+    pub seed_death: i64,
 }
 
 pub const OAK: u8 = 0;
@@ -79,6 +92,7 @@ pub static SPECIES: [Species; 4] = [
         lue_x10: 14, transpiration: 400, alloc: [77, 102, 77],
         leaf_per_cell: 1_500_000, clump_permille: 300, twig_per_cell: 1_000_000,
         shade_years: 3, starve_years: 4, max_age: 350, seed: 4 * UG, density_permille: 1_120,
+        repro_age: 15, dispersal_u: 2_500, animal: true, germ_light: 50, seed_death: 500,
     },
     Species {
         // Birch: pioneer, fast leader, light crown, sheds shaded branches quickly.
@@ -87,6 +101,7 @@ pub static SPECIES: [Species; 4] = [
         lue_x10: 16, transpiration: 400, alloc: [90, 90, 76],
         leaf_per_cell: 1_200_000, clump_permille: 200, twig_per_cell: 800_000,
         shade_years: 1, starve_years: 2, max_age: 100, seed: 2 * UG, density_permille: 1_020,
+        repro_age: 8, dispersal_u: 40_000, animal: false, germ_light: 200, seed_death: 400,
     },
     Species {
         // Spruce: monopodial, strong leader, near-horizontal whorled laterals
@@ -96,6 +111,7 @@ pub static SPECIES: [Species; 4] = [
         lue_x10: 11, transpiration: 450, alloc: [64, 115, 77],
         leaf_per_cell: 2_500_000, clump_permille: 400, twig_per_cell: 1_000_000,
         shade_years: 4, starve_years: 4, max_age: 400, seed: 2 * UG, density_permille: 760,
+        repro_age: 20, dispersal_u: 40_000, animal: false, germ_light: 20, seed_death: 300,
     },
     Species {
         // Hazel: shrub, weak apical control, many short decussate shoots.
@@ -104,5 +120,6 @@ pub static SPECIES: [Species; 4] = [
         lue_x10: 12, transpiration: 450, alloc: [90, 70, 96],
         leaf_per_cell: 1_200_000, clump_permille: 300, twig_per_cell: 600_000,
         shade_years: 2, starve_years: 3, max_age: 50, seed: 3 * UG, density_permille: 1_100,
+        repro_age: 7, dispersal_u: 2_500, animal: true, germ_light: 50, seed_death: 500,
     },
 ];

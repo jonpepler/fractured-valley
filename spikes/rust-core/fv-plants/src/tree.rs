@@ -1,19 +1,22 @@
 //! Trees and shrubs: a self-organising branch graph whose matter is cells.
 //!
 //! Design note §2.1–2.2, tree-architecture.md §4 (Pałubicki et al. 2009 with
-//! LIGNUM-style booking), ecophysiology.md "Implications".
+//! LIGNUM-style booking), ecophysiology.md "Implications" and §6 (seeds).
 //!
-//! - A [`Tree`] holds **no conserved quantity**. Its wood is WOOD cells (a
-//!   thin branch is a WOOD cell at a low fill share: share = cross-section /
-//!   cell face), its leaves are LEAVES cells at partial fill around young
-//!   shoot tips, its roots and its reserves (starch) are organic mass of
-//!   WOOD's composition inside SOIL cells. The tree keeps *mirrors* — what
-//!   it put in which cell — and reads the cells back each step, so fire,
-//!   browsing or cutting show up as lost tissue.
+//! - A [`Tree`] holds **no conserved quantity and no cell lists**. Its wood
+//!   is WOOD cells (a thin branch is a WOOD cell at a low fill share), its
+//!   leaves LEAVES cells around young shoots, its roots and reserves organic
+//!   mass of WOOD's composition in SOIL cells. Which cells are whose is
+//!   *re-derived* by rasterising the graph: a node's footprint is its axis
+//!   cells, the ring positions it has claimed round them, and the leaf-clump
+//!   positions it has claimed round its tip (a count and a skip mask each).
+//!   Masses are read from those cells, so fire, browsing or cutting show up
+//!   as lost tissue. Root cells are the first `next_root` of a fixed offset
+//!   list round the base, less a skip mask.
 //! - Every change to cells goes through [`crate::book::clock_edit`]; all
 //!   arithmetic is integer; randomness is [`fv_core::rng::hash`].
-//! - A cell holds one tree's tissue of one kind: a bud refuses any cell that
-//!   isn't empty air or this tree's own leaves (which it then drops).
+//! - A cell holds one tree's tissue of one kind: a bud or a ring refuses any
+//!   cell that isn't empty air or this tree's own leaves (which it drops).
 //!
 //! The yearly cycle (temperate calendar, [`crate::calendar`]):
 //! - **Leaf-out** (air ≥ 8 °C in spring): buds extend by an extended
@@ -23,12 +26,13 @@
 //!   water in the root zone, goes into reserves (organic mass in root soil
 //!   cells); transpiration leaves as vapour; maintenance respiration (leaves,
 //!   fine roots, live sapwood, Q10 = 2) is paid from reserves.
-//! - **Summer builds**: reserves above a buffer go to leaves, wood (pipe
-//!   model: each segment's new ring ∝ the leaf mass it supports × its
-//!   length) and roots, with 25 % growth respiration.
-//! - **Midsummer**: Takenaka shedding — a branch whose light can't pay its
-//!   upkeep for `shade_years` running falls as litter.
-//! - **Autumn** (air < 7 °C): deciduous leaves fall as litter.
+//! - **Summer builds**: reserves above a buffer go to leaves, fine roots
+//!   (functional balance), wood (pipe model) and more roots, with 25 %
+//!   growth respiration.
+//! - **Midsummer**: Takenaka shedding; above the node budget the weakest
+//!   branches go too.
+//! - **Autumn**: deciduous leaves fall as litter; mature trees set seed
+//!   (see [`disperse`]).
 //! - **New year**: mortality (background 4.6/max_age, carbon starvation).
 
 use crate::book::*;
@@ -48,8 +52,10 @@ use std::sync::OnceLock;
 pub const NIL: u16 = u16::MAX;
 /// A tree steps when this many days have built up (or an event is due).
 pub const TREE_EVERY: u32 = 5;
-/// Days between refreshes of the leaves' light while leaves are out.
-pub const LIGHT_EVERY: u32 = 15;
+/// Days between measurements of the leaves' light while leaves are out, by
+/// default (see `Flora::tree_light_every`): the engine's own radiation is
+/// costly, and between measurements the light follows the calendar's PAR.
+pub const LIGHT_EVERY: u32 = 30;
 /// Days between summer builds.
 pub const BUILD_EVERY: u32 = 15;
 /// Leaf-out when the air reaches this (milli-°C), in spring.
@@ -62,15 +68,17 @@ pub const GROWTH_MC: i64 = 5_000;
 pub const LAST_BUILD_DOY: u32 = 270;
 /// The Takenaka shedding check, once a year after this day.
 pub const CHECK_DOY: u32 = 196;
+/// Seed set, once a year after this day.
+pub const SEED_DOY: u32 = 260;
 /// Gross assimilate per unit of the species' (net) LUE: 2 for NPP/GPP ≈ 0.5
 /// (Waring 1998), × 2 **light-catch stand-in**: the engine's LEAVES optics
 /// (σ 6000/m at 0.3 % solid ⇒ ~0.009 m² one-sided leaf area per 3 g, an
 /// LMA of ~330 g/m² against ~70 for oak) absorb ~1/5 of real foliage's light
-/// per gram. Calibrated so an open-grown oak reaches the literature's
-/// 5–12 m and 10–20 cm at 20 years; goes when the LEAVES row is decided.
-pub const GROSS_X: i64 = 4;
-/// The part of GROSS_X that is NPP/GPP (water use is per unit of NPP).
+/// per gram. Set `LIGHT_CATCH_X` to 1 once the LEAVES row is fixed.
+pub const LIGHT_CATCH_X: i64 = 2;
+/// The part of the gross factor that is NPP/GPP (water use is per unit of NPP).
 pub const NPP_X: i64 = 2;
+pub const GROSS_X: i64 = NPP_X * LIGHT_CATCH_X;
 /// Maintenance respiration at 20 °C, per 100 000 of the mass a day (Ryan
 /// 1991: 0.218 g C/g N/day; leaves ~2 % N, fine roots ~1 % N, about a third
 /// of root mass fine; sapwood ~1/8 of wood N 0.15 %).
@@ -81,16 +89,26 @@ pub const WOOD_RM: i64 = 12;
 /// roots, turning over ~1/yr). Respired at once: **stand-in for WO22's
 /// decomposers**.
 pub const ROOT_TURN: i64 = 90;
-/// Most organic mass (roots + reserves) a tree puts in one soil cell, µg.
+/// Most organic surplus (roots + reserves) a tree keeps in one soil cell, µg.
 pub const SPOT_CAP: i64 = 100 * UG;
 /// A branch whose light per gram of leaf is below this share of the tree's
 /// mean (per mille) counts a bad season, as one that can't pay its upkeep.
-pub const SHED_REL_PERMILLE: i64 = 250;
+pub const SHED_REL_PERMILLE: i64 = 500;
 /// Root mass kept per unit of leaf mass, per mille (functional balance).
 pub const ROOT_PER_LEAF: i64 = 1_500;
 /// Share of spare reserves spent at leaf-out, per mille.
 pub const FLUSH_PERMILLE: i64 = 850;
-pub const MAX_NODES: usize = 20_000;
+/// The node budget: above 9/10 of it the weakest branches are shed at
+/// midsummer, and buds stop adding nodes at it.
+pub const MAX_NODES: usize = 800;
+/// Leaf-clump positions a node can claim (of [`clump`]'s order).
+pub const CLUMP_MAX: u8 = 32;
+/// Ring positions round a segment's axis (of [`ring`]'s order).
+pub const RING_MAX: u8 = 24;
+/// Seed set: share of the season's assimilate, per mille (ecophysiology §6: 2 %).
+pub const SEED_PERMILLE: i64 = 20;
+/// Most seed cohorts one tree spreads in a year.
+pub const SEED_COHORTS: i64 = 32;
 
 /// The 26 neighbour directions.
 const fn make_dirs() -> [[i64; 3]; 26] {
@@ -120,14 +138,15 @@ fn nrm(d: [i64; 3]) -> i64 { [0, 1_000, 1_414, 1_732][d.iter().filter(|v| **v !=
 fn unit16(d: [i64; 3]) -> [i64; 3] { let n = nrm(d).max(1); [d[0] * 16_000 / n, d[1] * 16_000 / n, d[2] * 16_000 / n] }
 fn dot(a: [i64; 3], b: [i64; 3]) -> i64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
 fn add3(a: [i64; 3], b: [i64; 3]) -> [i64; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+fn scale3(a: [i64; 3], k: i64) -> [i64; 3] { [a[0] * k, a[1] * k, a[2] * k] }
 fn p3(p: [u16; 3]) -> [i64; 3] { [p[0] as i64, p[1] as i64, p[2] as i64] }
-fn u3(p: [i64; 3]) -> [u16; 3] { [p[0] as u16, p[1] as u16, p[2] as u16] }
-fn us3(p: [u16; 3]) -> [usize; 3] { [p[0] as usize, p[1] as usize, p[2] as usize] }
+fn us(p: [i64; 3]) -> [usize; 3] { [p[0] as usize, p[1] as usize, p[2] as usize] }
 /// The axis a direction runs mostly along (z first on ties).
 fn main_axis(d: [i64; 3]) -> usize { if d[2] != 0 { 2 } else if d[0] != 0 { 0 } else { 1 } }
 
 /// Soil cells for roots, nearest first: (dx, dy, depth). Depth 0, the top
-/// soil cell, is the grass's (its roots and litter): trees root below it.
+/// soil cell, is the grass's (its roots and litter) and the seed bed's:
+/// trees root below it.
 fn root_offsets() -> &'static [[i64; 3]] {
     static O: OnceLock<Vec<[i64; 3]>> = OnceLock::new();
     O.get_or_init(|| {
@@ -156,6 +175,7 @@ fn clump(dir: u8) -> &'static [[i64; 3]] {
             let mut v = Vec::new();
             for z in -2..=2i64 { for y in -2..=2i64 { for x in -2..=2i64 { if x != 0 || y != 0 || z != 0 { v.push([x, y, z]) } } } }
             v.sort_by_key(|o| { let e = [2 * o[0] - d[0], 2 * o[1] - d[1], 2 * o[2] - d[2]]; dot(e, e) });
+            v.truncate(CLUMP_MAX as usize);
             v
         }).collect()
     })[dir as usize]
@@ -174,8 +194,14 @@ fn ring(axis: usize) -> &'static [[i64; 3]] {
     })[axis]
 }
 /// The diffuse sky as 7 directions (zenith and 6 at 35°), Q16: brightness
-/// for steering buds.
+/// for steering buds, and ground light for germination.
 const SKY: [[i64; 3]; 7] = [[0, 0, 65_536], [53_687, 0, 37_591], [26_843, 46_495, 37_591], [-26_843, 46_495, 37_591], [-53_687, 0, 37_591], [-26_843, -46_495, 37_591], [26_843, -46_495, 37_591]];
+
+/// The share of open sky light reaching cell `p`, per mille (the 7 sky beams).
+pub fn sky_permille(w: &World, p: [usize; 3]) -> i64 {
+    let s: u128 = SKY.iter().map(|d| light::reach(w, p, *d) as u128).sum();
+    (s * 1_000 / (7u128 << 32)) as i64
+}
 
 /// Maintenance respiration's temperature factor, per mille of its 20 °C
 /// rate: Q10 = 2 (linear between the powers of two).
@@ -196,62 +222,44 @@ pub const F_LATERAL: u8 = 4;
 /// the axis (reiteration).
 pub const TAKEOVER: i64 = 4;
 
-/// One segment of the branch graph: 1–3 cells along one of 26 directions.
+/// One segment of the branch graph: 1–5 cells along one of 26 directions.
+/// Its cells are derived: it starts `1 + hops` cells from its parent's last
+/// axis cell (the tree's base for the first node) along `dir`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     pub parent: u16,
-    /// Its first axis cell.
-    pub start: [u16; 3],
+    pub born: u16,
+    /// Own wood stepped over before its first cell (a thick parent's rings).
+    pub hops: u8,
     pub dir: u8,
     pub len: u8,
-    /// Branch order (0: the stem).
+    /// Branch order (0: the stem); follows from `F_LATERAL` along the graph.
     pub order: u8,
     pub flags: u8,
-    /// The tree's season it grew in.
-    pub born: u16,
     /// Seasons running its branch couldn't pay its upkeep (Takenaka).
     pub low: u8,
-    /// PAR its leaves absorb a day, J (light cache).
-    pub light: u32,
-    /// The last non-zero `light` (remembered through a leafless winter).
-    pub q_last: u32,
+    /// Ring positions claimed round its axis, and which of them it skipped.
+    pub rings: u8,
+    /// Leaf-clump positions claimed round its tip, and which it skipped.
+    pub leaf_n: u8,
+    pub ring_skip: u32,
+    pub leaf_skip: u32,
+    /// PAR its leaves absorbed a day at the last refresh with leaves on, J
+    /// (kept through a leafless winter: it steers next spring's growth).
+    pub q: u32,
 }
 
 impl Node {
-    pub fn axis(&self, k: usize) -> [i64; 3] { let d = DIRS[self.dir as usize]; add3(p3(self.start), [d[0] * k as i64, d[1] * k as i64, d[2] * k as i64]) }
-    pub fn end(&self) -> [i64; 3] { self.axis(self.len as usize - 1) }
     pub fn dead(&self) -> bool { self.flags & F_DEAD != 0 }
 }
 
-/// A cell holding this tree's wood or leaves, and how much it put there (µg dry).
+/// Seed lying in the soil bank: organic mass in the top soil cell `cell`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Spot { pub cell: [u16; 3], pub node: u16, pub kind: u8, pub mass: u32 }
-
-/// A soil cell holding this tree's roots (µg dry, WOOD's composition).
-/// Its reserves are not mirrored: they are whatever organic mass the cell
-/// holds above the soil's own composition, less the roots ([`spot_reserve`]).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct RootSpot { pub cell: [u16; 3], pub roots: u32 }
+pub struct Seed { pub cell: [u16; 3], pub species: u8, pub age: u8, pub mass: u32 }
 
 /// Running totals, µg (reporting only: not saved, nothing depends on them).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct TreeStats { pub gross: i64, pub maint: i64, pub growth_resp: i64, pub transpired: i64, pub litter: i64, pub shed_branches: u32, pub npp_last: i64 }
-
-/// Organic mass (volatile + char) a soil cell holds above its own base
-/// composition (the share its mineral would carry as plain soil), µg.
-pub fn excess_organic(w: &World, p: [usize; 3]) -> i64 {
-    let c = w.get(p[0], p[1], p[2]);
-    let comp = w.subs[SOIL as usize].composition;
-    let base = c.solid[MINERAL].0 * (comp[VOLATILE] + comp[CHAR]) / comp[MINERAL].max(1);
-    (c.solid[VOLATILE].0 + c.solid[CHAR].0 - base).max(0)
-}
-/// Dry tissue of WOOD's composition a soil cell's excess organic stands for, µg.
-fn excess_dry(w: &World, p: [usize; 3]) -> i64 {
-    let c = w.subs[WOOD as usize].composition;
-    excess_organic(w, p) * 1_000 / (c[VOLATILE] + c[CHAR]).max(1)
-}
-/// A root cell's reserves: its excess organic less the roots, µg dry.
-pub fn spot_reserve(w: &World, r: &RootSpot) -> i64 { (excess_dry(w, us3(r.cell)) - r.roots as i64).max(0) }
+pub struct TreeStats { pub gross: i64, pub maint: i64, pub growth_resp: i64, pub transpired: i64, pub litter: i64, pub shed_branches: u32, pub npp_last: i64, pub seed_set: i64, pub pruned: u32 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Death { Background, Starvation }
@@ -269,176 +277,182 @@ pub struct Tree {
     /// Seasons since planting (advances on 1 January).
     pub year: u16,
     pub nodes: Vec<Node>,
-    pub spots: Vec<Spot>,
-    pub roots: Vec<RootSpot>,
-    /// Next of [`root_offsets`] to try for a new root cell.
+    /// Root mass, µg (spread evenly over the root cells; the rest of their
+    /// organic surplus is reserves).
+    pub roots: i64,
+    /// Root cells: the first `next_root` of [`root_offsets`] that have soil,
+    /// less those in `root_skip` (already someone's when reached).
     pub next_root: u32,
+    pub root_skip: Vec<u64>,
     pub pending: u32,
     pub light_age: u32,
     pub last_doy: u32,
     pub leaves_on: bool,
-    /// `year + 1` of the last leaf-out, shedding check, summer build day.
+    /// `year + 1` of the last leaf-out, shedding check, seed set.
     pub flushed: u16,
     pub checked: u16,
+    pub seeded: u16,
     pub last_build: u32,
-    /// PAR the leaves absorb a day, J (Σ node light; derived, not saved).
-    pub apar_j: i64,
     /// Assimilate made this season, µg (sets next spring's shoot budget).
     pub npp_year: i64,
     pub stress_days: u32,
     pub stress_years: u8,
+    /// Day of year the nodes' light was measured on (their `q` is scaled by
+    /// the day's PAR against that day's until the next measurement).
+    pub q_doy: u16,
+    /// PAR the leaves absorb a day, J (Σ node light × the day's PAR ratio;
+    /// derived, not saved).
+    pub apar_j: i64,
     pub stats: TreeStats,
 }
 
-/// What lies in a cell, for a growing tree.
+/// What lies in a cell, for a growing tree: free air, this tree's own
+/// tissue (node, kind, position: 255 for an axis cell), or anything else.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Probe { Free, OwnLeaf(usize), OwnWood(usize), Blocked }
+enum Probe { Free, Own(u16, u8, u8), Blocked }
+
+/// The cells each node occupies (derived from the graph).
+type Own = HashMap<usize, (u16, u8, u8)>;
+
+/// Cells a segment grows in once the graph has this many nodes: 2–5
+/// (coarser as the tree grows, so a mature tree stays within the budget).
+pub fn seg_len(sp: &Species, nodes: usize) -> i64 { (sp.seg_len as i64 + nodes as i64 / 150).min(5) }
+
+/// Leaf mass node `i` carries when fully leafed, µg: its length × the
+/// species' leaf per shoot cell, × the coarsening factor (as segments grow
+/// coarser each node stands for proportionally more twigs and leaves).
+fn leaf_target(t: &Tree, i: usize) -> i64 {
+    let sp = t.species();
+    t.nodes[i].len as i64 * sp.leaf_per_cell * seg_len(sp, t.nodes.len()) / sp.seg_len.max(1) as i64
+}
 
 impl Tree {
     pub fn species(&self) -> &'static Species { &SPECIES[self.species as usize] }
-    pub fn leaf_mass(&self) -> i64 { self.spots.iter().filter(|s| s.kind == LEAVES).map(|s| s.mass as i64).sum() }
-    pub fn wood_mass(&self) -> i64 { self.spots.iter().filter(|s| s.kind == WOOD).map(|s| s.mass as i64).sum() }
-    pub fn root_mass(&self) -> i64 { self.roots.iter().map(|r| r.roots as i64).sum() }
-    /// Reserves: organic mass in its root cells beyond soil and roots, µg.
-    pub fn reserve(&self, w: &World) -> i64 { self.roots.iter().map(|r| spot_reserve(w, r)).sum() }
-    pub fn live_nodes(&self) -> usize { self.nodes.iter().filter(|n| !n.dead()).count() }
-    /// Height of the highest cell it holds above the soil top, cells.
-    pub fn height_cells(&self) -> i64 { self.spots.iter().map(|s| s.cell[2] as i64 - self.base[2] as i64).max().unwrap_or(0) }
-    /// Height of the lowest leaf cell above the soil top, cells.
-    pub fn crown_base_cells(&self) -> i64 { self.spots.iter().filter(|s| s.kind == LEAVES).map(|s| s.cell[2] as i64 - self.base[2] as i64).min().unwrap_or(0) }
-    /// Stem diameter, mm, at `h` cells above the soil top: this tree's wood
-    /// in that horizontal layer within 3 cells of the base, as one disc.
-    pub fn stem_diameter_mm(&self, h: i64) -> i64 {
-        let z = self.base[2] as i64 + h;
-        let full = 500 * UG; // WOOD's full cell
-        let m: i64 = self.spots.iter().filter(|s| s.kind == WOOD && s.cell[2] as i64 == z
-            && (s.cell[0] as i64 - self.base[0] as i64).abs() <= 3 && (s.cell[1] as i64 - self.base[1] as i64).abs() <= 3).map(|s| s.mass as i64).sum();
-        let area_mm2 = m * (CELL_MM * CELL_MM) / full;
-        calendar::isqrt(area_mm2 * 4_000 / 3_142)
-    }
-    /// Heap and struct bytes this tree takes.
-    pub fn memory_bytes(&self) -> usize {
-        std::mem::size_of::<Tree>() + self.nodes.capacity() * std::mem::size_of::<Node>() + self.spots.capacity() * std::mem::size_of::<Spot>() + self.roots.capacity() * std::mem::size_of::<RootSpot>()
-    }
+    pub fn live_nodes(&self) -> usize { self.nodes.iter().filter(|n| !n.dead()).count()  }
 
-    /// A deterministic byte encoding for checkpoints and hashing. Leaves
-    /// out what is re-derived from cells: tissue masses (read back by
-    /// [`Tree::sync_mirrors`] at the next step), reserves (the root cells'
-    /// organic surplus), `apar_j` (Σ node light) and the report-only stats.
-    pub fn encode(&self, out: &mut Vec<u8>) {
-        let u8_ = |o: &mut Vec<u8>, v: u8| o.push(v);
-        let u16_ = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_le_bytes());
-        let u32_ = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
-        u8_(out, 1); // format version
-        u8_(out, self.species);
-        u32_(out, self.id);
-        out.extend_from_slice(&self.seed.to_le_bytes());
-        for v in self.base { u16_(out, v) }
-        u8_(out, self.alive as u8);
-        u8_(out, match self.death { None => 0, Some(Death::Background) => 1, Some(Death::Starvation) => 2 });
-        u32_(out, self.age_days);
-        u16_(out, self.year);
-        u32_(out, self.next_root);
-        u32_(out, self.pending);
-        u32_(out, self.light_age);
-        u16_(out, self.last_doy as u16);
-        u8_(out, self.leaves_on as u8);
-        u16_(out, self.flushed);
-        u16_(out, self.checked);
-        u32_(out, self.last_build);
-        out.extend_from_slice(&self.npp_year.to_le_bytes());
-        u32_(out, self.stress_days);
-        u8_(out, self.stress_years);
-        u32_(out, self.nodes.len() as u32);
+    /// First axis cell of each node.
+    pub fn starts(&self) -> Vec<[i64; 3]> {
+        let mut s = Vec::with_capacity(self.nodes.len());
         for n in &self.nodes {
-            u16_(out, n.parent);
-            for v in n.start { u16_(out, v) }
-            for v in [n.dir, n.len, n.order, n.flags] { u8_(out, v) }
-            u16_(out, n.born);
-            u8_(out, n.low);
-            u32_(out, n.light);
-            u32_(out, n.q_last);
+            let from = if n.parent == NIL { p3(self.base) } else { let p = &self.nodes[n.parent as usize]; add3(s[n.parent as usize], scale3(DIRS[p.dir as usize], p.len as i64 - 1)) };
+            s.push(add3(from, scale3(DIRS[n.dir as usize], 1 + n.hops as i64)));
         }
-        u32_(out, self.spots.len() as u32);
-        for sp in &self.spots { for v in sp.cell { u16_(out, v) } u16_(out, sp.node); u8_(out, sp.kind) }
-        u32_(out, self.roots.len() as u32);
-        for r in &self.roots { for v in r.cell { u16_(out, v) } u32_(out, r.roots) }
+        s
     }
+    fn axis(&self, starts: &[[i64; 3]], i: usize, k: usize) -> [i64; 3] { add3(starts[i], scale3(DIRS[self.nodes[i].dir as usize], k as i64)) }
+    fn end(&self, starts: &[[i64; 3]], i: usize) -> [i64; 3] { self.axis(starts, i, self.nodes[i].len as usize - 1) }
 
-    /// Reads a tree written by [`Tree::encode`]; returns it and the bytes
-    /// used. Masses are zero until the next [`Tree::sync_mirrors`].
-    pub fn decode(b: &[u8]) -> Option<(Tree, usize)> {
-        let mut at = 0usize;
-        macro_rules! take { ($n:expr) => {{ let s = b.get(at..at + $n)?; at += $n; s }} }
-        let u8_ = |s: &[u8]| s[0];
-        let u16_ = |s: &[u8]| u16::from_le_bytes([s[0], s[1]]);
-        let u32_ = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
-        if u8_(take!(1)) != 1 { return None }
-        let species = u8_(take!(1));
-        if species as usize >= SPECIES.len() { return None }
-        let id = u32_(take!(4));
-        let seed = u64::from_le_bytes(take!(8).try_into().ok()?);
-        let base = [u16_(take!(2)), u16_(take!(2)), u16_(take!(2))];
-        let alive = u8_(take!(1)) != 0;
-        let death = match u8_(take!(1)) { 0 => None, 1 => Some(Death::Background), _ => Some(Death::Starvation) };
-        let age_days = u32_(take!(4));
-        let year = u16_(take!(2));
-        let next_root = u32_(take!(4));
-        let pending = u32_(take!(4));
-        let light_age = u32_(take!(4));
-        let last_doy = u16_(take!(2)) as u32;
-        let leaves_on = u8_(take!(1)) != 0;
-        let flushed = u16_(take!(2));
-        let checked = u16_(take!(2));
-        let last_build = u32_(take!(4));
-        let npp_year = i64::from_le_bytes(take!(8).try_into().ok()?);
-        let stress_days = u32_(take!(4));
-        let stress_years = u8_(take!(1));
-        let n = u32_(take!(4)) as usize;
-        let mut nodes = Vec::with_capacity(n.min(MAX_NODES));
-        for _ in 0..n {
-            let parent = u16_(take!(2));
-            let start = [u16_(take!(2)), u16_(take!(2)), u16_(take!(2))];
-            let f = take!(4);
-            let (dir, len, order, flags) = (f[0], f[1], f[2], f[3]);
-            if dir >= 26 || len == 0 { return None }
-            let born = u16_(take!(2));
-            let low = u8_(take!(1));
-            let light = u32_(take!(4));
-            let q_last = u32_(take!(4));
-            nodes.push(Node { parent, start, dir, len, order, flags, born, low, light, q_last });
+    /// Node `i`'s wood cells: axis (position 255), then claimed rings.
+    fn wood_cells(&self, starts: &[[i64; 3]], i: usize, out: &mut Vec<([i64; 3], u8)>) {
+        let n = &self.nodes[i];
+        for k in 0..n.len as usize { out.push((self.axis(starts, i, k), 255)) }
+        let rg = ring(main_axis(DIRS[n.dir as usize]));
+        for r in 0..n.rings as usize {
+            if n.ring_skip >> r & 1 != 0 { continue }
+            for k in 0..n.len as usize { out.push((add3(self.axis(starts, i, k), rg[r]), r as u8)) }
         }
-        let n = u32_(take!(4)) as usize;
-        let mut spots = Vec::with_capacity(n.min(1 << 20));
-        for _ in 0..n {
-            let cell = [u16_(take!(2)), u16_(take!(2)), u16_(take!(2))];
-            let node = u16_(take!(2));
-            let kind = u8_(take!(1));
-            if node as usize >= nodes.len() { return None }
-            spots.push(Spot { cell, node, kind, mass: 0 });
+    }
+    /// Node `i`'s claimed leaf cells.
+    fn leaf_cells(&self, starts: &[[i64; 3]], i: usize, out: &mut Vec<([i64; 3], u8)>) {
+        let n = &self.nodes[i];
+        let e = self.end(starts, i);
+        let cl = clump(n.dir);
+        for p in 0..n.leaf_n as usize { if n.leaf_skip >> p & 1 == 0 { out.push((add3(e, cl[p]), p as u8)) } }
+    }
+    /// Every cell the tree occupies, by owner, derived from the graph in a
+    /// fixed order: all axis cells first, then claimed ring positions in
+    /// node order, then claimed leaf positions; a cell already taken is
+    /// skipped (so a lateral's axis beside a thick parent stays the
+    /// lateral's). Returns the map and each node's cells.
+    fn footprint(&self, w: &World, starts: &[[i64; 3]]) -> (Own, Vec<Vec<([i64; 3], u8)>>) {
+        let mut m = Own::new();
+        let mut per: Vec<Vec<([i64; 3], u8)>> = vec![Vec::new(); self.nodes.len()];
+        let put = |m: &mut Own, per: &mut Vec<Vec<([i64; 3], u8)>>, i: usize, c: [i64; 3], kind: u8, pos: u8| {
+            if !w.inside(c[0], c[1], c[2]) { return }
+            let k = w.idx(c[0] as usize, c[1] as usize, c[2] as usize);
+            if m.contains_key(&k) { return }
+            m.insert(k, (i as u16, kind, pos));
+            per[i].push((c, kind));
+        };
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].dead() { continue }
+            for k in 0..self.nodes[i].len as usize { put(&mut m, &mut per, i, self.axis(starts, i, k), WOOD, 255) }
         }
-        let n = u32_(take!(4)) as usize;
-        let mut roots = Vec::with_capacity(n.min(1 << 16));
-        for _ in 0..n { let cell = [u16_(take!(2)), u16_(take!(2)), u16_(take!(2))]; roots.push(RootSpot { cell, roots: u32_(take!(4)) }) }
-        let apar_j = nodes.iter().map(|n| n.light as i64).sum();
-        Some((Tree { species, id, seed, base, alive, death, age_days, year, nodes, spots, roots, next_root, pending, light_age, last_doy, leaves_on, flushed, checked, last_build, apar_j, npp_year, stress_days, stress_years, stats: TreeStats::default() }, at))
+        let mut v = Vec::new();
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].dead() { continue }
+            v.clear();
+            self.wood_cells(starts, i, &mut v);
+            for &(c, pos) in &v { if pos != 255 { put(&mut m, &mut per, i, c, WOOD, pos) } }
+        }
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].dead() { continue }
+            v.clear();
+            self.leaf_cells(starts, i, &mut v);
+            for &(c, pos) in &v { put(&mut m, &mut per, i, c, LEAVES, pos) }
+        }
+        (m, per)
     }
-
-    fn own_map(&self, w: &World) -> HashMap<usize, usize> {
-        self.spots.iter().enumerate().map(|(i, s)| (w.idx(s.cell[0] as usize, s.cell[1] as usize, s.cell[2] as usize), i)).collect()
+    fn own_map(&self, w: &World, starts: &[[i64; 3]]) -> Own { self.footprint(w, starts).0 }
+    /// Leaf and wood mass of each node, read from its cells (µg).
+    pub fn node_masses(&self, w: &World, starts: &[[i64; 3]]) -> (Vec<i64>, Vec<i64>) {
+        let (_, per) = self.footprint(w, starts);
+        let mut l = vec![0; self.nodes.len()];
+        let mut wd = vec![0; self.nodes.len()];
+        for (i, cells) in per.iter().enumerate() {
+            for &(c, k) in cells { if k == LEAVES { l[i] += mass_as(w, c, LEAVES) } else { wd[i] += mass_as(w, c, WOOD) } }
+        }
+        (l, wd)
     }
-
-    /// Spots of each node, by kind (CSR-free: a Vec per node).
-    fn spots_by_node(&self, kind: u8) -> Vec<Vec<usize>> {
-        let mut v = vec![Vec::new(); self.nodes.len()];
-        for (i, s) in self.spots.iter().enumerate() { if s.kind == kind && (s.node as usize) < v.len() { v[s.node as usize].push(i) } }
+    pub fn leaf_mass(&self, w: &World) -> i64 { self.node_masses(w, &self.starts()).0.iter().sum() }
+    pub fn wood_mass(&self, w: &World) -> i64 { self.node_masses(w, &self.starts()).1.iter().sum() }
+    /// Every tissue cell it holds, with its kind (cells holding it now).
+    fn tissue(&self, w: &World, starts: &[[i64; 3]]) -> Vec<([i64; 3], u8)> {
+        let (_, per) = self.footprint(w, starts);
+        per.into_iter().flatten().filter(|&(c, k)| mass_as(w, c, k) > 0).collect()
+    }
+    /// Height of the highest cell it holds above the soil top, cells.
+    pub fn height_cells(&self, w: &World) -> i64 { self.tissue(w, &self.starts()).iter().map(|(c, _)| c[2] - self.base[2] as i64).max().unwrap_or(0) }
+    /// Crown base above the soil top, cells: the height below which 5 % of
+    /// its leaf mass lies.
+    pub fn crown_base_cells(&self, w: &World) -> i64 {
+        let mut v: Vec<(i64, i64)> = self.tissue(w, &self.starts()).iter().filter(|(_, k)| *k == LEAVES).map(|(c, _)| (c[2] - self.base[2] as i64, mass_as(w, *c, LEAVES))).collect();
+        v.sort_unstable();
+        let total: i64 = v.iter().map(|x| x.1).sum();
+        let mut acc = 0;
+        for (h, m) in v { acc += m; if acc * 20 >= total { return h } }
+        0
+    }
+    /// Stem diameter, mm, at `h` cells above the soil top: the thickest
+    /// single segment crossing that layer (its wood there as one disc).
+    /// A tree forked below `h` reports its thickest stem.
+    pub fn stem_diameter_mm(&self, w: &World, h: i64) -> i64 {
+        let z = self.base[2] as i64 + h;
+        let full = w.subs[WOOD as usize].full_mass.0;
+        let (_, per) = self.footprint(w, &self.starts());
+        let m = per.iter().map(|cells| cells.iter().filter(|(c, k)| *k == WOOD && c[2] == z).map(|(c, _)| mass_as(w, *c, WOOD)).sum::<i64>()).max().unwrap_or(0);
+        calendar::isqrt(m * (CELL_MM * CELL_MM) / full * 4_000 / 3_142)
+    }
+    /// Its root cells, nearest first.
+    pub fn root_cells(&self, w: &World, cols: &[Column], col_at: &[u32]) -> Vec<[usize; 3]> {
+        let offs = root_offsets();
+        let mut v = Vec::new();
+        for k in 0..(self.next_root as usize).min(offs.len()) {
+            if self.root_skip.get(k / 64).map_or(false, |b| b >> (k % 64) & 1 != 0) { continue }
+            if let Some(c) = root_cell(w, cols, col_at, self.base, offs[k]) { v.push(c) }
+        }
         v
     }
-    fn children(&self) -> Vec<Vec<usize>> {
-        let mut v = vec![Vec::new(); self.nodes.len()];
-        for (i, n) in self.nodes.iter().enumerate() { if n.parent != NIL && !n.dead() { v[n.parent as usize].push(i) } }
-        v
+    /// Its reserves: the organic surplus of its root cells beyond the roots, µg.
+    pub fn reserve(&self, w: &World, cols: &[Column], col_at: &[u32]) -> i64 {
+        let rc = self.root_cells(w, cols, col_at);
+        reserve_in(w, &rc, self.roots)
     }
+    /// Bytes this tree takes in memory (struct and heap).
+    pub fn memory_bytes(&self) -> usize {
+        std::mem::size_of::<Tree>() + self.nodes.capacity() * std::mem::size_of::<Node>() + self.root_skip.capacity() * 8
+    }
+
     /// Which nodes carry leaves: shoots younger than the species' leafy
     /// years, and every shoot tip (a bud always leafs out).
     fn leafy_set(&self) -> Vec<bool> {
@@ -446,64 +460,218 @@ impl Tree {
         for n in &self.nodes { if n.parent != NIL && !n.dead() { tip[n.parent as usize] = false } }
         self.nodes.iter().enumerate().map(|(i, n)| !n.dead() && (tip[i] || self.year.saturating_sub(n.born) < self.species().leafy_years)).collect()
     }
-
+    fn children(&self) -> Vec<Vec<usize>> {
+        let mut v = vec![Vec::new(); self.nodes.len()];
+        for (i, n) in self.nodes.iter().enumerate() { if n.parent != NIL && !n.dead() { v[n.parent as usize].push(i) } }
+        v
+    }
     /// Maintenance respiration a day at 20 °C, µg.
-    fn rm_day(&self) -> i64 {
-        ((self.leaf_mass() as i128 * LEAF_RM as i128 + self.root_mass() as i128 * ROOT_RM as i128 + self.wood_mass() as i128 * WOOD_RM as i128) / 100_000) as i64
+    fn rm_day(leaf: i64, wood: i64, roots: i64) -> i64 {
+        ((leaf as i128 * LEAF_RM as i128 + roots as i128 * ROOT_RM as i128 + wood as i128 * WOOD_RM as i128) / 100_000) as i64
     }
 
-    /// Reads its cells back: tissue that is gone (burnt, eaten, cut) is
-    /// forgotten. Changes no matter.
-    pub fn sync_mirrors(&mut self, w: &World) {
-        // A cell holds one tree's tissue of one kind, so its mass is read
-        // from the cell (the spot's `mass` is only a cache of that).
-        for s in self.spots.iter_mut() {
-            let c = w.get(s.cell[0] as usize, s.cell[1] as usize, s.cell[2] as usize);
-            s.mass = if c.substance != s.kind { 0 } else { c.solid_mass().0.clamp(0, u32::MAX as i64) as u32 };
+    /// Reads its cells back: claimed leaf or ring cells that no longer hold
+    /// its tissue are given up; roots can't exceed what the soil holds.
+    /// Changes no matter.
+    pub fn sync(&mut self, w: &World, rc: &[[usize; 3]]) {
+        let starts = self.starts();
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].dead() { continue }
+            let mut v = Vec::new();
+            self.leaf_cells(&starts, i, &mut v);
+            for (c, p) in v { if mass_as(w, c, LEAVES) == 0 { self.nodes[i].leaf_skip |= 1 << p } }
         }
-        self.spots.retain(|s| s.mass > 0);
-        for r in self.roots.iter_mut() { r.roots = r.roots.min(excess_dry(w, us3(r.cell)) as u32) }
-        self.apar_j = self.nodes.iter().map(|n| n.light as i64).sum();
+        let have: i64 = rc.iter().map(|p| excess_dry(w, *p)).sum();
+        self.roots = self.roots.min(have);
+        self.apar_j = if self.leaves_on { self.nodes.iter().filter(|n| !n.dead()).map(|n| n.q as i64).sum() } else { 0 };
     }
 
-    /// Refreshes each node's daily absorbed PAR from its leaf cells (up to
-    /// four sampled per node, scaled to its cell count).
-    pub fn refresh_light(&mut self, w: &World, doy: u32) {
-        let beams = calendar::beams(doy);
-        let by = self.spots_by_node(LEAVES);
+    /// Absorbed PAR on day `doy`: the measured light × the day's PAR against
+    /// the measurement day's (the crown's geometry changes slowly; the
+    /// calendar's light doesn't).
+    fn apar_on(&self, doy: u32) -> i64 {
+        let then = calendar::par_j(self.q_doy as u32).max(1);
+        (self.apar_j as i128 * calendar::par_j(doy) as i128 / then as i128) as i64
+    }
+
+    /// Whether its leaf light wants refreshing on day `doy` (leaves out, and
+    /// `every` days old (new leaves come due at once) or the midsummer
+    /// shedding check is due).
+    pub fn light_due(&self, doy: u32, every: u32) -> bool {
+        self.alive && self.leaves_on && (self.light_age >= every || (doy >= CHECK_DOY && self.checked != self.year + 1 && self.flushed == self.year + 1))
+    }
+    /// The leaf cells a light refresh measures (up to four per node, evenly
+    /// spaced through its clump), and per node (node, its leaf cells, samples).
+    pub fn light_samples(&self, w: &World) -> (Vec<[usize; 3]>, Vec<(u16, u32, u32)>) {
+        let starts = self.starts();
+        let (_, per) = self.footprint(w, &starts);
+        let mut cells = Vec::new();
+        let mut meta = Vec::new();
+        for (i, list) in per.iter().enumerate() {
+            let v: Vec<[i64; 3]> = list.iter().filter(|(c, k)| *k == LEAVES && mass_as(w, *c, LEAVES) > 0).map(|(c, _)| *c).collect();
+            if v.is_empty() { continue }
+            let n = v.len();
+            let samples = n.min(4);
+            for k in 0..samples { cells.push(us(v[k * n / samples])) }
+            meta.push((i as u16, n as u32, samples as u32));
+        }
+        (cells, meta)
+    }
+    /// Takes the measured daily PAR of the cells [`Tree::light_samples`]
+    /// gave (J/day each, from the engine's own radiation: ruling R2, plan A)
+    /// as each node's light, scaled to its cell count. Nodes without leaves
+    /// keep their last light.
+    pub fn apply_light(&mut self, meta: &[(u16, u32, u32)], got: &[i64], doy: u32) {
+        self.q_doy = doy as u16;
+        let mut at = 0;
         let mut total = 0i64;
-        for (i, list) in by.iter().enumerate() {
-            let mut l = 0i64;
-            if !list.is_empty() {
-                let n = list.len();
-                let samples = n.min(4);
-                let mut sum = 0i64;
-                for k in 0..samples { let s = &self.spots[list[k * n / samples]]; sum += light::absorbed_j(w, us3(s.cell), &beams) }
-                l = sum * n as i64 / samples as i64;
-            }
-            let nd = &mut self.nodes[i];
-            nd.light = l.clamp(0, u32::MAX as i64) as u32;
-            if l > 0 { nd.q_last = nd.light }
+        for &(i, n, samples) in meta {
+            let sum: i64 = got[at..at + samples as usize].iter().sum();
+            at += samples as usize;
+            let l = (sum * n as i64 / samples.max(1) as i64).clamp(0, u32::MAX as i64);
+            self.nodes[i as usize].q = l as u32;
             total += l;
         }
         self.apar_j = total;
         self.light_age = 0;
     }
+    /// Its WOOD cells holding wood now.
+    pub fn wood_cells_now(&self, w: &World) -> Vec<[usize; 3]> {
+        self.tissue(w, &self.starts()).into_iter().filter(|(_, k)| *k == WOOD).map(|(c, _)| us(c)).collect()
+    }
 
-    fn probe(&self, w: &World, own: &HashMap<usize, usize>, p: [i64; 3]) -> Probe {
+    fn probe(&self, w: &World, own: &Own, p: [i64; 3]) -> Probe {
         if !w.inside(p[0], p[1], p[2]) { return Probe::Blocked }
         let i = w.idx(p[0] as usize, p[1] as usize, p[2] as usize);
-        if let Some(&s) = own.get(&i) { return if self.spots[s].kind == LEAVES { Probe::OwnLeaf(s) } else { Probe::OwnWood(s) } }
+        if let Some(&(n, k, pos)) = own.get(&i) { return Probe::Own(n, k, pos) }
         let c = w.get(p[0] as usize, p[1] as usize, p[2] as usize);
         if c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0 { Probe::Free } else { Probe::Blocked }
     }
 
-    fn new_spot(&mut self, w: &World, own: &mut HashMap<usize, usize>, p: [i64; 3], node: usize, kind: u8) -> usize {
-        let s = self.spots.len();
-        self.spots.push(Spot { cell: u3(p), node: node as u16, kind, mass: 0 });
-        own.insert(w.idx(p[0] as usize, p[1] as usize, p[2] as usize), s);
-        s
+    /// A deterministic byte encoding for checkpoints and hashing. Leaves
+    /// out what is re-derived from cells (all masses, reserves, `apar_j`)
+    /// and the report-only stats.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        let u16_ = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_le_bytes());
+        let u32_ = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
+        out.push(3); // format version
+        out.push(self.species);
+        u32_(out, self.id);
+        out.extend_from_slice(&self.seed.to_le_bytes());
+        for v in self.base { u16_(out, v) }
+        out.push(self.alive as u8);
+        out.push(match self.death { None => 0, Some(Death::Background) => 1, Some(Death::Starvation) => 2 });
+        u32_(out, self.age_days);
+        u16_(out, self.year);
+        out.extend_from_slice(&self.roots.to_le_bytes());
+        u32_(out, self.next_root);
+        out.push(self.root_skip.len() as u8);
+        for b in &self.root_skip { out.extend_from_slice(&b.to_le_bytes()) }
+        u32_(out, self.pending);
+        u32_(out, self.light_age);
+        u16_(out, self.q_doy);
+        u16_(out, self.last_doy as u16);
+        out.push(self.leaves_on as u8);
+        u16_(out, self.flushed);
+        u16_(out, self.checked);
+        u16_(out, self.seeded);
+        u32_(out, self.last_build);
+        out.extend_from_slice(&self.npp_year.to_le_bytes());
+        u32_(out, self.stress_days);
+        out.push(self.stress_years);
+        u16_(out, self.nodes.len() as u16);
+        for n in &self.nodes {
+            u16_(out, n.parent);
+            u16_(out, n.born);
+            out.extend_from_slice(&[n.hops, n.dir, n.len, n.order, n.flags, n.low, n.rings, n.leaf_n]);
+            u32_(out, n.ring_skip);
+            u32_(out, n.leaf_skip);
+            u32_(out, n.q);
+        }
     }
+
+    /// Reads a tree written by [`Tree::encode`]; returns it and the bytes used.
+    pub fn decode(b: &[u8]) -> Option<(Tree, usize)> {
+        let mut at = 0usize;
+        macro_rules! take { ($n:expr) => {{ let s = b.get(at..at + $n)?; at += $n; s }} }
+        let u16_ = |s: &[u8]| u16::from_le_bytes([s[0], s[1]]);
+        let u32_ = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+        let i64_ = |s: &[u8]| i64::from_le_bytes(s.try_into().unwrap());
+        if take!(1)[0] != 3 { return None }
+        let species = take!(1)[0];
+        if species as usize >= SPECIES.len() { return None }
+        let id = u32_(take!(4));
+        let seed = u64::from_le_bytes(take!(8).try_into().ok()?);
+        let base = [u16_(take!(2)), u16_(take!(2)), u16_(take!(2))];
+        let alive = take!(1)[0] != 0;
+        let death = match take!(1)[0] { 0 => None, 1 => Some(Death::Background), _ => Some(Death::Starvation) };
+        let age_days = u32_(take!(4));
+        let year = u16_(take!(2));
+        let roots = i64_(take!(8));
+        let next_root = u32_(take!(4));
+        let nskip = take!(1)[0] as usize;
+        let mut root_skip = Vec::with_capacity(nskip);
+        for _ in 0..nskip { root_skip.push(u64::from_le_bytes(take!(8).try_into().ok()?)) }
+        let pending = u32_(take!(4));
+        let light_age = u32_(take!(4));
+        let q_doy = u16_(take!(2));
+        let last_doy = u16_(take!(2)) as u32;
+        let leaves_on = take!(1)[0] != 0;
+        let flushed = u16_(take!(2));
+        let checked = u16_(take!(2));
+        let seeded = u16_(take!(2));
+        let last_build = u32_(take!(4));
+        let npp_year = i64_(take!(8));
+        let stress_days = u32_(take!(4));
+        let stress_years = take!(1)[0];
+        let n = u16_(take!(2)) as usize;
+        let mut nodes = Vec::with_capacity(n);
+        for i in 0..n {
+            let parent = u16_(take!(2));
+            let born = u16_(take!(2));
+            let f = take!(8);
+            let (hops, dir, len, order, flags, low, rings, leaf_n) = (f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
+            if dir >= 26 || len == 0 || rings > RING_MAX || leaf_n > CLUMP_MAX || (parent != NIL && parent as usize >= i) { return None }
+            let ring_skip = u32_(take!(4));
+            let leaf_skip = u32_(take!(4));
+            let q = u32_(take!(4));
+            nodes.push(Node { parent, born, hops, dir, len, order, flags, low, rings, leaf_n, ring_skip, leaf_skip, q });
+        }
+        let apar_j = if leaves_on { nodes.iter().filter(|n| !n.dead()).map(|n| n.q as i64).sum() } else { 0 };
+        Some((Tree { species, id, seed, base, alive, death, age_days, year, nodes, roots, next_root, root_skip, pending, light_age, last_doy, leaves_on, flushed, checked, seeded, last_build, npp_year, stress_days, stress_years, q_doy, apar_j, stats: TreeStats::default() }, at))
+    }
+}
+
+/// Encodes a seed bank (count, then cell, species, age, mass each).
+pub fn encode_seeds(seeds: &[Seed], out: &mut Vec<u8>) {
+    out.extend_from_slice(&(seeds.len() as u32).to_le_bytes());
+    for s in seeds {
+        for v in s.cell { out.extend_from_slice(&v.to_le_bytes()) }
+        out.push(s.species);
+        out.push(s.age);
+        out.extend_from_slice(&s.mass.to_le_bytes());
+    }
+}
+/// Reads a seed bank written by [`encode_seeds`]; returns it and the bytes used.
+pub fn decode_seeds(b: &[u8]) -> Option<(Vec<Seed>, usize)> {
+    let n = u32::from_le_bytes(b.get(0..4)?.try_into().ok()?) as usize;
+    let mut out = Vec::with_capacity(n.min(1 << 16));
+    let mut at = 4;
+    for _ in 0..n {
+        let s = b.get(at..at + 12)?;
+        let cell = [u16::from_le_bytes([s[0], s[1]]), u16::from_le_bytes([s[2], s[3]]), u16::from_le_bytes([s[4], s[5]])];
+        if s[6] as usize >= SPECIES.len() { return None }
+        out.push(Seed { cell, species: s[6], age: s[7], mass: u32::from_le_bytes([s[8], s[9], s[10], s[11]]) });
+        at += 12;
+    }
+    Some((out, at))
+}
+
+/// Dry mass of `kind` tissue in cell `c` (0 if the cell holds something else).
+fn mass_as(w: &World, c: [i64; 3], kind: u8) -> i64 {
+    if !w.inside(c[0], c[1], c[2]) { return 0 }
+    let cell = w.get(c[0] as usize, c[1] as usize, c[2] as usize);
+    if cell.substance == kind { cell.solid_mass().0.max(0) } else { 0 }
 }
 
 /// The soil column under (x, y), if any.
@@ -512,7 +680,35 @@ fn column_at<'a>(cols: &'a [Column], col_at: &[u32], nx: usize, x: i64, y: i64) 
     let k = y as usize * nx + x as usize;
     match col_at.get(k) { Some(&c) if c != u32::MAX => Some((c as usize, &cols[c as usize])), _ => None }
 }
+fn root_cell(w: &World, cols: &[Column], col_at: &[u32], base: [u16; 3], o: [i64; 3]) -> Option<[usize; 3]> {
+    let (_, c) = column_at(cols, col_at, w.nx, base[0] as i64 + o[0], base[1] as i64 + o[1])?;
+    if (o[2] as usize) < c.soil as usize { Some(c.soil_at(o[2] as usize)) } else { None }
+}
 
+/// Organic mass (volatile + char) a soil cell holds above its own base
+/// composition (the share its mineral would carry as plain soil), µg.
+pub fn excess_organic(w: &World, p: [usize; 3]) -> i64 {
+    let c = w.get(p[0], p[1], p[2]);
+    let comp = w.subs[SOIL as usize].composition;
+    let base = c.solid[MINERAL].0 * (comp[VOLATILE] + comp[CHAR]) / comp[MINERAL].max(1);
+    (c.solid[VOLATILE].0 + c.solid[CHAR].0 - base).max(0)
+}
+/// Dry tissue of WOOD's composition a soil cell's organic surplus stands for, µg.
+fn excess_dry(w: &World, p: [usize; 3]) -> i64 {
+    let c = w.subs[WOOD as usize].composition;
+    excess_organic(w, p) * 1_000 / (c[VOLATILE] + c[CHAR]).max(1)
+}
+/// The root share of each of `n` root cells (remainder to the first).
+fn root_share(roots: i64, n: usize, k: usize) -> i64 { if n == 0 { 0 } else { roots / n as i64 + if k == 0 { roots % n as i64 } else { 0 } } }
+fn cell_reserve(w: &World, rc: &[[usize; 3]], roots: i64, k: usize) -> i64 { (excess_dry(w, rc[k]) - root_share(roots, rc.len(), k)).max(0) }
+fn reserve_in(w: &World, rc: &[[usize; 3]], roots: i64) -> i64 { (0..rc.len()).map(|k| cell_reserve(w, rc, roots, k)).sum() }
+
+/// Whether adding `parts` to a soil cell keeps its water within its pores.
+fn fits(w: &World, at: [usize; 3], parts: [i64; 3]) -> bool {
+    let mut c = *w.get(at[0], at[1], at[2]);
+    for k in 0..3 { c.solid[k].0 += parts[k] }
+    c.water.0 <= c.water_capacity(&w.subs).0
+}
 /// Whether litter of `kind` can land in cell `at`: grass or leaf litter
 /// there, open air, or soil (the fallback), with its water still in its pores.
 fn lands(w: &World, at: [usize; 3], parts: [i64; 3], kind: u8) -> bool {
@@ -526,19 +722,10 @@ fn lands(w: &World, at: [usize; 3], parts: [i64; 3], kind: u8) -> bool {
     c.water.0 <= c.water_capacity(&w.subs).0
 }
 
-/// Whether adding `parts` to a soil cell keeps its water within its pores.
-fn fits(w: &World, at: [usize; 3], parts: [i64; 3]) -> bool {
-    let mut c = *w.get(at[0], at[1], at[2]);
-    for k in 0..3 { c.solid[k].0 += parts[k] }
-    c.water.0 <= c.water_capacity(&w.subs).0
-}
-
 fn wilt_room(c: &Cell, subs: &[Substance]) -> i64 { c.water_capacity(subs).0 * grass::WILT_PERMILLE / 1_000 }
-
 fn zone_available(w: &World, zone: &[[usize; 3]]) -> i64 {
     zone.iter().map(|p| { let c = w.get(p[0], p[1], p[2]); (c.water.0 - wilt_room(c, &w.subs)).max(0) }).sum()
 }
-
 /// Takes up to `m` µg of water from the zone, nearest first, never below wilting.
 fn take_zone(w: &mut World, zone: &[[usize; 3]], mut m: i64) -> i64 {
     let mut got = 0;
@@ -558,26 +745,28 @@ struct Plan {
     cells: Vec<[usize; 3]>,
     /// Soil cells of the root zone, nearest first.
     zone: Vec<[usize; 3]>,
-    /// Soil cells new root spots may take, in order, with their offset index.
+    /// Root cells, and soil cells new ones may take (with their offset index).
+    roots: Vec<[usize; 3]>,
     new_roots: Vec<([usize; 3], u32)>,
-    /// Spots whose matter falls as litter, with the cells it may land in
+    /// Cells whose tissue falls as litter, with the cells it may land in
     /// (the ground layer above the soil, else the top soil cell).
-    drops: Vec<usize>,
-    landing: HashMap<usize, Vec<[usize; 3]>>,
-    /// Tissue to build: spot, dry µg (in order of priority).
-    adds: Vec<(usize, i64)>,
+    drops: Vec<([i64; 3], u8, Vec<[usize; 3]>)>,
+    /// Tissue to build: cell, kind, dry µg (in order of priority).
+    adds: Vec<([i64; 3], u8, i64)>,
     /// Reserves turned into roots, µg.
     root_add: i64,
-    moisten: bool,
+    /// Tissue cells whose water follows their mass.
+    moisten: Vec<([i64; 3], u8)>,
 }
 
 /// Plants a seedling on the soil column at (x, y). Its first mass is the
-/// column's own soil organic matter (the seed lying there): a twig and its
-/// first leaves moved out of the top soil cell.
-/// Grass in the way becomes litter. Returns None if there is no room.
-pub fn plant(sim: &mut Sim, cols: &mut [Column], col_at: &[u32], x: usize, y: usize, species: u8, id: u32, seed: u64, doy: u32) -> Option<Tree> {
+/// column's own soil organic matter (a seed lying there): a twig and its
+/// first leaves moved out of the top soil cell. Grass in the way goes into
+/// the soil. Returns None if there is no room.
+#[allow(clippy::too_many_arguments)]
+pub fn plant(sim: &mut Sim, cols: &[Column], col_at: &[u32], x: usize, y: usize, species: u8, id: u32, seed: u64, doy: u32) -> Option<Tree> {
     let nx = sim.world.nx;
-    let (ci, col) = column_at(cols, col_at, nx, x as i64, y as i64)?;
+    let (_, col) = column_at(cols, col_at, nx, x as i64, y as i64)?;
     let col = *col;
     if col.soil < 2 || col.top as usize + 3 >= sim.world.nz { return None }
     let sp = &SPECIES[species as usize];
@@ -586,77 +775,80 @@ pub fn plant(sim: &mut Sim, cols: &mut [Column], col_at: &[u32], x: usize, y: us
     {
         let c = sim.world.get(stem[0], stem[1], stem[2]);
         if !(c.substance == GRASS || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0)) { return None }
+        let b = sim.world.get(base[0], base[1], base[2]);
+        let parts = tissue_parts(&sim.world.subs, WOOD, sp.seed);
+        if (0..3).any(|k| b.solid[k].0 < parts[k] * 2) { return None }
     }
     let mut t = Tree {
         species, id, seed, base: [base[0] as u16, base[1] as u16, base[2] as u16], alive: true, death: None, age_days: 0, year: 0,
-        nodes: vec![Node { parent: NIL, start: [stem[0] as u16, stem[1] as u16, stem[2] as u16], dir: UP, len: 1, order: 0, flags: 0, born: 0, low: 0, light: 0, q_last: 0 }],
-        spots: Vec::new(), roots: vec![RootSpot { cell: { let r = col.soil_at(1); [r[0] as u16, r[1] as u16, r[2] as u16] }, roots: 0 }], next_root: 1,
-        pending: 0, light_age: LIGHT_EVERY, last_doy: doy, leaves_on: (60..250).contains(&doy), flushed: 1, checked: 0, last_build: 0,
-        apar_j: 0, npp_year: 0, stress_days: 0, stress_years: 0, stats: TreeStats::default(),
+        nodes: vec![Node { parent: NIL, born: 0, hops: 0, dir: UP, len: 1, order: 0, flags: 0, low: 0, rings: 0, leaf_n: 0, ring_skip: 0, leaf_skip: 0, q: 0 }],
+        roots: 0, next_root: 0, root_skip: Vec::new(),
+        pending: 0, light_age: u32::MAX / 2, last_doy: doy, leaves_on: (60..250).contains(&doy), flushed: 1, checked: 0, seeded: 0, last_build: 0,
+        npp_year: 0, stress_days: 0, stress_years: 0, q_doy: doy as u16, apar_j: 0, stats: TreeStats::default(),
     };
-    let mut own = HashMap::new();
-    let ws = t.new_spot(&sim.world, &mut own, p3(t.nodes[0].start), 0, WOOD);
-    // Leaf cells: the first free cells of the tip's clump.
     let twig = sp.seed / 4;
     let leaf = if t.leaves_on { sp.seed - twig } else { 0 };
     let cap = sim.world.subs[LEAVES as usize].full_mass.0 * sp.clump_permille / 1_000;
+    let starts = t.starts();
+    let own = t.own_map(&sim.world, &starts);
     let mut leaf_cells = Vec::new();
     let mut left = leaf;
-    for off in clump(UP) {
+    let cl = clump(UP);
+    for p in 0..CLUMP_MAX as usize {
         if left <= 0 { break }
-        let p = add3(p3(t.nodes[0].start), *off);
-        if p[2] <= base[2] as i64 { continue }
-        if t.probe(&sim.world, &own, p) == Probe::Free {
-            let s = t.new_spot(&sim.world, &mut own, p, 0, LEAVES);
+        let c = add3(starts[0], cl[p]);
+        t.nodes[0].leaf_n = p as u8 + 1;
+        if c[2] > base[2] as i64 && t.probe(&sim.world, &own, c) == Probe::Free {
             let m = left.min(cap);
-            leaf_cells.push((s, m));
+            leaf_cells.push((us(c), m));
             left -= m;
-        }
+        } else { t.nodes[0].leaf_skip |= 1 << p }
     }
     let mut cells = vec![base, stem];
-    for &(s, _) in &leaf_cells { cells.push(us3(t.spots[s].cell)) }
+    for &(c, _) in &leaf_cells { cells.push(c) }
+    let mut ok = false;
     let r = clock_edit(sim, &cells, 0, |w| {
         let mut f = Flows::default();
-        let g = w.get(stem[0], stem[1], stem[2]).substance == GRASS;
-        if g {
+        if w.get(stem[0], stem[1], stem[2]).substance == GRASS {
             // The grass under the seedling: its tissue into the soil, its water dries off.
             let parts = w.get(stem[0], stem[1], stem[2]).solid;
-            let water = w.get(stem[0], stem[1], stem[2]).water.0;
             let c = w.get_mut(stem[0], stem[1], stem[2]);
             c.solid = [Mass(0); 3];
+            f.vapour_out += c.water.0;
             c.water.0 = 0;
             c.substance = NONE;
             let b = w.get_mut(base[0], base[1], base[2]);
             for k in 0..3 { b.solid[k].0 += parts[k].0 }
-            f.vapour_out += water; // the cut grass's water dries off
         }
         w.get_mut(stem[0], stem[1], stem[2]).substance = WOOD;
         if !move_tissue(w, base, stem, WOOD, twig) { w.get_mut(stem[0], stem[1], stem[2]).substance = NONE; return f }
-        for &(s, m) in &leaf_cells {
-            let p = us3(t.spots[s].cell);
-            w.get_mut(p[0], p[1], p[2]).substance = LEAVES;
-            if move_tissue(w, base, p, LEAVES, m) { t.spots[s].mass = m as u32 } else { w.get_mut(p[0], p[1], p[2]).substance = NONE }
+        for &(c, m) in &leaf_cells {
+            w.get_mut(c[0], c[1], c[2]).substance = LEAVES;
+            if !move_tissue(w, base, c, LEAVES, m) { w.get_mut(c[0], c[1], c[2]).substance = NONE }
         }
-        t.spots[ws].mass = twig as u32;
+        ok = true;
         f
     });
-    if r.is_err() || t.spots[ws].mass == 0 { return None }
-    t.spots.retain(|s| s.mass > 0);
-    let _ = ci;
+    if r.is_err() || !ok { return None }
     Some(t)
 }
 
+/// What a tree-step asks of the flora afterwards.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct After { pub seed_mass: i64 }
+
 /// One tree-step for `days` days ending on day of year `doy`. Returns what
-/// the booked edit did, or None if the tree didn't step (dead, or its days
-/// are still building up).
-pub fn step(sim: &mut Sim, t: &mut Tree, cols: &mut [Column], col_at: &[u32], doy: u32, days: u32) -> Option<Result<Booked, Undone>> {
-    if !t.alive { return None }
+/// the booked edit did (None if the tree didn't step: dead, or its days are
+/// still building up) and any seed to spread.
+pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32) -> (Option<Result<Booked, Undone>>, After) {
+    let mut after = After::default();
+    if !t.alive { return (None, after) }
     t.age_days += days;
     t.pending += days;
-    t.light_age += days;
+    t.light_age = t.light_age.saturating_add(days);
     if doy < t.last_doy { new_year(t) }
     t.last_doy = doy;
-    if !t.alive { return None }
+    if !t.alive { return (None, after) }
     let sp = t.species();
     let mc = calendar::air_mc(doy);
     let yr = t.year + 1;
@@ -664,20 +856,29 @@ pub fn step(sim: &mut Sim, t: &mut Tree, cols: &mut [Column], col_at: &[u32], do
     let fall = sp.deciduous && t.leaves_on && doy >= 182 && mc < FALL_MC;
     let check = !flush && t.checked != yr && doy >= CHECK_DOY && t.leaves_on && t.flushed == yr;
     let build = !flush && !check && t.leaves_on && t.flushed == yr && mc >= GROWTH_MC && doy <= LAST_BUILD_DOY && t.age_days >= t.last_build + BUILD_EVERY;
-    if t.pending < TREE_EVERY && !(flush || fall || check) { return None }
+    if t.pending < TREE_EVERY && !(flush || fall || check) { return (None, after) }
     let d = t.pending as i64;
     t.pending = 0;
-    t.sync_mirrors(&sim.world);
-    if t.leaves_on && (t.light_age >= LIGHT_EVERY || check) { t.refresh_light(&sim.world, doy) }
+    let rc = t.root_cells(&sim.world, cols, col_at);
+    // Leaf light comes from the flora's batched engine measurement
+    // ([`crate::flora::Flora`] refreshes due trees before stepping them).
+    t.sync(&sim.world, &rc);
     let backup = t.clone();
-    let plan = make_plan(&sim.world, t, cols, col_at, doy, flush, fall, check, build);
-    let cap = t.apar_j as i128 * d as i128 * 1_000_000;
+    let plan = make_plan(&sim.world, t, cols, col_at, rc, doy, flush, fall, check, build);
+    let cap = t.apar_on(doy) as i128 * d as i128 * 1_000_000;
     let r = clock_edit(sim, &plan.cells, cap, |w| exec(w, t, &plan, doy, d));
     match r {
-        Ok(_) => tidy(t),
+        Ok(_) => {
+            tidy(t);
+            if t.nodes.capacity() > t.nodes.len() + 32 { t.nodes.shrink_to_fit() }
+            if t.seeded != yr && doy >= SEED_DOY && t.year >= sp.repro_age {
+                t.seeded = yr;
+                after.seed_mass = t.npp_year * SEED_PERMILLE / 1_000;
+            }
+        }
         Err(_) => *t = backup,
     }
-    Some(r)
+    (Some(r), after)
 }
 
 /// 1 January: last season's tallies, then mortality (no matter changes:
@@ -694,133 +895,128 @@ fn new_year(t: &mut Tree) {
     if t.stress_years >= sp.starve_years && (h >> 32) % 1_000_000 < 370_000 { t.alive = false; t.death = Some(Death::Starvation) }
 }
 
-/// After a successful step: forget empty spots and drop shed nodes.
+/// After a successful step: drop shed nodes (whole subtrees, so the
+/// survivors' derived cells don't move).
 fn tidy(t: &mut Tree) {
-    t.spots.retain(|s| s.mass > 0);
     if !t.nodes.iter().any(|n| n.dead()) { return }
     let mut remap = vec![NIL; t.nodes.len()];
     let mut out = Vec::with_capacity(t.nodes.len());
     for (i, n) in t.nodes.iter().enumerate() { if !n.dead() { remap[i] = out.len() as u16; out.push(*n) } }
     for n in out.iter_mut() { if n.parent != NIL { n.parent = remap[n.parent as usize] } }
     t.nodes = out;
-    // A spot of a shed node that couldn't fall stays as dead matter, forgotten.
-    t.spots.retain(|s| remap[s.node as usize] != NIL);
-    for s in t.spots.iter_mut() { s.node = remap[s.node as usize] }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u32, flush: bool, fall: bool, check: bool, build: bool) -> Plan {
+fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[usize; 3]>, doy: u32, flush: bool, fall: bool, check: bool, build: bool) -> Plan {
     let sp = t.species();
     let nx = w.nx;
-    let mut plan = Plan::default();
+    let mut plan = Plan { roots: rc, ..Plan::default() };
     let (bx, by) = (t.base[0] as i64, t.base[1] as i64);
     // The water zone: grows with the root mass.
-    let roots_g = t.root_mass() / UG;
-    let r = (2 + calendar::isqrt(roots_g / 10)).min(16);
+    let r = (2 + calendar::isqrt(t.roots / UG / 10)).min(16);
     for o in disc() {
         if o[0] * o[0] + o[1] * o[1] > r * r { break }
         if let Some((_, c)) = column_at(cols, col_at, nx, bx + o[0], by + o[1]) { for k in 0..c.soil as usize { plan.zone.push(c.soil_at(k)) } }
     }
-    // Where new root spots may go.
+    // Where new root cells may go.
     let offs = root_offsets();
     let mut k = t.next_root as usize;
     while plan.new_roots.len() < 6 && k < offs.len() {
-        let o = offs[k];
-        if let Some((_, c)) = column_at(cols, col_at, nx, bx + o[0], by + o[1]) {
-            if (o[2] as usize) < c.soil as usize { plan.new_roots.push((c.soil_at(o[2] as usize), k as u32 + 1)) }
-        }
+        if let Some(c) = root_cell(w, cols, col_at, t.base, offs[k]) { plan.new_roots.push((c, k as u32)) }
         k += 1;
     }
-    let mut own = t.own_map(w);
-    let year = t.year;
+    let any = flush || fall || check || build;
+    let mut starts = t.starts();
+    let mut own = if any { t.own_map(w, &starts) } else { Own::new() };
     let lf = w.subs[LEAVES as usize].full_mass.0;
     let cap_leaf = lf * sp.clump_permille / 1_000;
+    let tissue_before = if any { t.tissue(w, &starts) } else { Vec::new() };
 
     if fall {
-        for (i, s) in t.spots.iter().enumerate() { if s.kind == LEAVES { plan.drops.push(i) } }
+        for i in 0..t.nodes.len() { drop_leaves(w, t, &starts, i, &mut plan) }
         t.leaves_on = false;
         t.apar_j = 0;
-        for n in t.nodes.iter_mut() { n.light = 0 }
     }
     if check {
-        t.checked = year + 1;
-        shed_plan(t, &mut plan, doy);
+        t.checked = t.year + 1;
+        shed_plan(w, t, &starts, &mut plan, doy);
     }
     if flush {
-        t.flushed = year + 1;
+        t.flushed = t.year + 1;
         t.leaves_on = true;
-        t.light_age = LIGHT_EVERY; // light the new leaves at the next step
+        t.light_age = u32::MAX / 2; // light the new leaves at the next step
         if !sp.deciduous {
             // Needles older than their lifespan fall.
             let leafy = t.leafy_set();
-            for (i, s) in t.spots.iter().enumerate() {
-                if s.kind == LEAVES && !leafy[s.node as usize] { plan.drops.push(i) }
-            }
+            for i in 0..t.nodes.len() { if !leafy[i] { drop_leaves(w, t, &starts, i, &mut plan) } }
         }
-        let spare = t.reserve(w) - t.rm_day() * 20;
+        let (l, wd) = t.node_masses(w, &starts);
+        let (leaf, wood): (i64, i64) = (l.iter().sum(), wd.iter().sum());
+        let spare = reserve_in(w, &plan.roots, t.roots) - Tree::rm_day(leaf, wood, t.roots) * 20;
         let spend = spare.max(0) * FLUSH_PERMILLE / 1_000;
-        let deficit = leaf_deficit(t, cap_leaf);
+        let deficit = leaf_deficit(t, &l, sp.deciduous);
         let cost_exist = deficit * 4 / 3;
         let (cells, scale) = if spend <= cost_exist {
             (0, if deficit > 0 { spend * 3 / 4 * 1_000 / deficit } else { 1_000 })
         } else {
-            { let c1 = (sp.leaf_per_cell + sp.twig_per_cell) * 4 / 3; (((spend - cost_exist + c1 / 2) / c1).min(4 * MAX_NODES as i64), 1_000) }
+            let c1 = (sp.leaf_per_cell + sp.twig_per_cell) * 4 / 3;
+            (((spend - cost_exist + c1 / 2) / c1).min(10_000), 1_000)
         };
-        if cells > 0 { extend_plan(w, t, &mut own, &mut plan, cells, doy) }
-        leaves_plan(w, t, &mut own, &mut plan, scale, cap_leaf);
-        plan.moisten = true;
+        if cells > 0 && t.live_nodes() < MAX_NODES {
+            extend_plan(w, t, &mut own, &mut starts, &mut plan, cells);
+        }
+        let (l, _) = t.node_masses(w, &starts);
+        leaves_plan(w, t, &mut own, &starts, &mut plan, &l, scale, cap_leaf, sp.deciduous);
     }
     if build {
         t.last_build = t.age_days;
-        // Keep enough for winter upkeep and next spring's leaves and shoots.
-        // Keep winter upkeep, next spring's leaves, and the leaf share of
-        // this season's production for next spring's shoots (vigour ∝ production).
-        let buffer = t.rm_day() * 30 + if sp.deciduous { t.leaf_mass() * 4 / 3 } else { t.leaf_mass() / 3 } + t.npp_year * sp.alloc[0] / 256;
-        let spend = (t.reserve(w) - buffer).max(0) / 2;
+        let (l, wd) = t.node_masses(w, &starts);
+        let (leaf, wood): (i64, i64) = (l.iter().sum(), wd.iter().sum());
+        // Keep winter upkeep, next spring's leaves, and the leaf share of this
+        // season's production (capped at the leaf mass) for next spring's shoots.
+        let buffer = Tree::rm_day(leaf, wood, t.roots) * 30 + if sp.deciduous { leaf * 4 / 3 } else { leaf / 3 } + (t.npp_year * sp.alloc[0] / 256).min(leaf);
+        let spend = (reserve_in(w, &plan.roots, t.roots) - buffer).max(0) / 2;
         if spend > 0 {
-            let deficit = leaf_deficit(t, cap_leaf);
+            let deficit = leaf_deficit(t, &l, false);
             let leaf_budget = (spend * sp.alloc[0] / 256).min(deficit * 4 / 3);
             if deficit > 0 && leaf_budget > 0 {
                 let scale = (leaf_budget * 3 / 4 * 1_000 / deficit).min(1_000);
-                leaves_plan(w, t, &mut own, &mut plan, scale, cap_leaf);
+                leaves_plan(w, t, &mut own, &starts, &mut plan, &l, scale, cap_leaf, false);
             }
             let mut rest = spend - leaf_budget;
             // Functional balance (Brouwer 1963): roots first, up to ROOT_PER_LEAF
             // × the leaf mass they supply; then wood and roots by allocation.
-            let root_need = ((t.leaf_mass() * ROOT_PER_LEAF / 1_000 - t.root_mass()).max(0) * 4 / 3).min(rest);
+            let root_need = ((leaf * ROOT_PER_LEAF / 1_000 - t.roots).max(0) * 4 / 3).min(rest);
             rest -= root_need;
-            let wood = rest * sp.alloc[1] / (sp.alloc[1] + sp.alloc[2]) * 3 / 4;
-            if wood > 0 { wood_plan(w, t, &mut own, &mut plan, wood) }
-            plan.root_add = root_need + rest - wood * 4 / 3;
+            let wood_add = rest * sp.alloc[1] / (sp.alloc[1] + sp.alloc[2]) * 3 / 4;
+            if wood_add > 0 { wood_plan(w, t, &mut own, &starts, &mut plan, &l, wood_add) }
+            plan.root_add = root_need + rest - wood_add * 4 / 3;
         }
-        plan.moisten = true;
     }
+    if flush || build { for &(c, k) in &tissue_before { plan.moisten.push((c, k)) } for &(c, k, _) in &plan.adds { plan.moisten.push((c, k)) } }
 
-    // Landing cells for litter: the ground layer under each falling spot
+    // Landing cells for litter: the ground layer under each falling cell
     // (the cell above the top soil cell), else that soil cell.
-    plan.drops.sort_unstable();
-    plan.drops.dedup();
     let base_col = column_at(cols, col_at, nx, bx, by).map(|(i, _)| i);
-    for &s in &plan.drops {
-        let c = t.spots[s].cell;
-        let hit = column_at(cols, col_at, nx, c[0] as i64, c[1] as i64).filter(|(_, col)| col.soil > 0).map(|(i, _)| i).or(base_col);
+    for d in plan.drops.iter_mut() {
+        let c = d.0;
+        let hit = column_at(cols, col_at, nx, c[0], c[1]).filter(|(_, col)| col.soil > 0).map(|(i, _)| i).or(base_col);
         if let Some(ci) = hit {
             let col = &cols[ci];
-            let mut cells = Vec::new();
             let g = col.grass_at();
-            if g[2] < w.nz && !own.contains_key(&w.idx(g[0], g[1], g[2])) { cells.push(g) }
-            cells.push(col.soil_at(0));
-            plan.landing.insert(s, cells);
+            if g[2] < w.nz && !own.contains_key(&w.idx(g[0], g[1], g[2])) { d.2.push(g) }
+            d.2.push(col.soil_at(0));
         }
     }
 
     // Every cell the step may touch.
     let mut cells: Vec<[usize; 3]> = Vec::new();
     cells.extend(plan.zone.iter().copied());
-    cells.extend(t.roots.iter().map(|r| us3(r.cell)));
+    cells.extend(plan.roots.iter().copied());
     cells.extend(plan.new_roots.iter().map(|r| r.0));
-    if flush || fall || check || build { cells.extend(t.spots.iter().map(|s| us3(s.cell))) }
-    for l in plan.landing.values() { cells.extend(l.iter().copied()) }
+    for &(c, _) in &tissue_before { cells.push(us(c)) }
+    for (c, _, l) in &plan.drops { cells.push(us(*c)); cells.extend(l.iter().copied()) }
+    for (c, _, _) in &plan.adds { cells.push(us(*c)) }
     let mut keyed: Vec<(usize, [usize; 3])> = cells.into_iter().map(|p| (w.idx(p[0], p[1], p[2]), p)).collect();
     keyed.sort_unstable_by_key(|k| k.0);
     keyed.dedup_by_key(|k| k.0);
@@ -828,50 +1024,54 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u32,
     plan
 }
 
-/// Leaf mass the leafy nodes lack against their targets.
-fn leaf_deficit(t: &Tree, cap_leaf: i64) -> i64 {
-    let _ = cap_leaf;
+/// All of node `i`'s leaf cells fall; its clump is given up.
+fn drop_leaves(w: &World, t: &mut Tree, starts: &[[i64; 3]], i: usize, plan: &mut Plan) {
+    let mut v = Vec::new();
+    t.leaf_cells(starts, i, &mut v);
+    for (c, _) in v { if mass_as(w, c, LEAVES) > 0 { plan.drops.push((c, LEAVES, Vec::new())) } }
+    t.nodes[i].leaf_n = 0;
+    t.nodes[i].leaf_skip = 0;
+}
+
+/// Leaf mass the leafy nodes lack against their targets (all of it, for a
+/// deciduous tree re-leafing in spring).
+fn leaf_deficit(t: &Tree, l: &[i64], all: bool) -> i64 {
     let sp = t.species();
-    let by = t.spots_by_node(LEAVES);
     let leafy = t.leafy_set();
-    let mut d = 0;
-    for (i, n) in t.nodes.iter().enumerate() {
-        if !leafy[i] { continue }
-        let have: i64 = by[i].iter().map(|&s| t.spots[s].mass as i64).sum();
-        d += (n.len as i64 * sp.leaf_per_cell - have).max(0);
-    }
-    d
+    let _ = sp;
+    (0..t.nodes.len()).filter(|&i| leafy[i]).map(|i| (leaf_target(t, i) - if all { 0 } else { l[i] }).max(0)).sum()
 }
 
 /// Plans leaves for every leafy node: `scale` per mille of each deficit,
-/// first topping up its own leaf cells, then free cells around its tip.
-fn leaves_plan(w: &World, t: &mut Tree, own: &mut HashMap<usize, usize>, plan: &mut Plan, scale: i64, cap: i64) {
+/// first topping up its own leaf cells, then claiming clump positions.
+#[allow(clippy::too_many_arguments)]
+fn leaves_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &mut Plan, l: &[i64], scale: i64, cap: i64, _all: bool) {
     let sp = t.species();
-    let by = t.spots_by_node(LEAVES);
-    let dropping: std::collections::HashSet<usize> = plan.drops.iter().copied().collect();
     let leafy = t.leafy_set();
     for i in 0..t.nodes.len() {
-        let n = t.nodes[i];
         if !leafy[i] { continue }
-        let list: Vec<usize> = by.get(i).cloned().unwrap_or_default().into_iter().filter(|s| !dropping.contains(s)).collect();
-        let have: i64 = list.iter().map(|&s| t.spots[s].mass as i64).sum();
-        let mut need = (n.len as i64 * sp.leaf_per_cell - have).max(0) * scale / 1_000;
-        for &s in &list {
+        let n = t.nodes[i];
+        let _ = sp;
+        let mut need = (leaf_target(t, i) - l[i]).max(0) * scale / 1_000;
+        let mut v = Vec::new();
+        t.leaf_cells(starts, i, &mut v);
+        for (c, _) in v {
             if need <= 0 { break }
-            let a = (cap - t.spots[s].mass as i64).max(0).min(need);
-            if a > 0 { plan.adds.push((s, a)); need -= a }
+            let a = (cap - mass_as(w, c, LEAVES)).max(0).min(need);
+            if a > 0 { plan.adds.push((c, LEAVES, a)); need -= a }
         }
-        let end = n.end();
-        for off in clump(n.dir) {
-            if need <= 0 { break }
-            let p = add3(end, *off);
-            if p[2] <= t.base[2] as i64 { continue }
-            if t.probe(w, own, p) == Probe::Free {
-                let s = t.new_spot(w, own, p, i, LEAVES);
+        let e = t.end(starts, i);
+        let cl = clump(n.dir);
+        while need > 0 && t.nodes[i].leaf_n < CLUMP_MAX {
+            let p = t.nodes[i].leaf_n as usize;
+            let c = add3(e, cl[p]);
+            t.nodes[i].leaf_n += 1;
+            if c[2] > t.base[2] as i64 && t.probe(w, own, c) == Probe::Free {
+                own.insert(w.idx(c[0] as usize, c[1] as usize, c[2] as usize), (i as u16, LEAVES, p as u8));
                 let a = cap.min(need);
-                plan.adds.push((s, a));
+                plan.adds.push((c, LEAVES, a));
                 need -= a;
-            }
+            } else { t.nodes[i].leaf_skip |= 1 << p }
         }
     }
 }
@@ -879,11 +1079,11 @@ fn leaves_plan(w: &World, t: &mut Tree, own: &mut HashMap<usize, usize>, plan: &
 /// Extended Borchert–Honda: `cells` of extension split from the base
 /// acropetally by light (λ for the main axis), integer split with the
 /// remainder to the laterals; each bud that gets cells grows segments.
-fn extend_plan(w: &World, t: &mut Tree, own: &mut HashMap<usize, usize>, plan: &mut Plan, cells: i64, doy: u32) {
+fn extend_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &mut Vec<[i64; 3]>, plan: &mut Plan, cells: i64) {
     let sp = t.species();
     let n = t.nodes.len();
     let kids = t.children();
-    let q: Vec<i64> = t.nodes.iter().map(|nd| nd.light.max(nd.q_last) as i64 + 1).collect();
+    let q: Vec<i64> = t.nodes.iter().map(|nd| nd.q as i64 + 1).collect();
     let mut qs = q.clone();
     for i in (0..n).rev() { if t.nodes[i].dead() { qs[i] = 0; continue } for &c in &kids[i] { qs[i] += qs[c] } }
     let mut v = vec![0i64; n];
@@ -891,14 +1091,13 @@ fn extend_plan(w: &World, t: &mut Tree, own: &mut HashMap<usize, usize>, plan: &
     let mut grows: Vec<(usize, bool, i64)> = Vec::new();
     let lam = sp.lambda as i128;
     for i in 0..n {
-        let nd = t.nodes[i];
-        if nd.dead() || v[i] <= 0 { continue }
+        if t.nodes[i].dead() || v[i] <= 0 { continue }
         let mut main = kids[i].iter().copied().find(|&c| t.nodes[c].flags & F_LATERAL == 0);
         if main.is_none() {
             // Reiteration: a lateral far stronger than a stalled (or dead) tip becomes the axis.
             let best = kids[i].iter().copied().max_by_key(|&c| (qs[c], std::cmp::Reverse(c)));
             if let Some(b) = best {
-                if nd.flags & F_TIP_DEAD != 0 || qs[b] > q[i] * TAKEOVER {
+                if t.nodes[i].flags & F_TIP_DEAD != 0 || qs[b] > q[i] * TAKEOVER {
                     t.nodes[b].flags &= !F_LATERAL;
                     t.nodes[i].flags |= F_TIP_DEAD;
                     main = Some(b);
@@ -932,19 +1131,19 @@ fn extend_plan(w: &World, t: &mut Tree, own: &mut HashMap<usize, usize>, plan: &
     // Orders follow the (possibly re-iterated) axes.
     for i in 1..t.nodes.len() { let p = t.nodes[i].parent as usize; t.nodes[i].order = t.nodes[p].order + (t.nodes[i].flags & F_LATERAL != 0) as u8 }
     for (i, terminal, c) in grows {
-        if t.nodes.len() >= MAX_NODES { break }
-        shoot_plan(w, t, own, plan, i, terminal, c.min(sp.shoot_max as i64), doy);
+        if t.live_nodes() >= MAX_NODES { break }
+        shoot_plan(w, t, own, starts, plan, i, terminal, c.min(sp.shoot_max as i64));
     }
 }
 
 /// The direction light comes from most, around `from` (length ~16).
-fn brightness(w: &World, t: &Tree, own: &HashMap<usize, usize>, from: [i64; 3]) -> [i64; 3] {
+fn brightness(w: &World, t: &Tree, own: &Own, from: [i64; 3]) -> [i64; 3] {
     let mut b = [0i64; 3];
     for d in DIRS {
         let c = add3(from, d);
         match t.probe(w, own, c) {
-            Probe::Free | Probe::OwnLeaf(_) => {
-                let l: i64 = SKY.iter().map(|s| (light::reach(w, [c[0] as usize, c[1] as usize, c[2] as usize], *s) >> 24) as i64).sum();
+            Probe::Free | Probe::Own(_, LEAVES, _) => {
+                let l: i64 = SKY.iter().map(|s| (light::reach(w, us(c), *s) >> 24) as i64).sum();
                 let u = unit16(d);
                 for k in 0..3 { b[k] += u[k] * l }
             }
@@ -956,10 +1155,21 @@ fn brightness(w: &World, t: &Tree, own: &HashMap<usize, usize>, from: [i64; 3]) 
     [b[0] * 16 / len, b[1] * 16 / len, b[2] * 16 / len]
 }
 
+/// Takes cell `p` (own leaves there fall first) for node `i`.
+fn displace(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &mut Plan, p: [i64; 3]) {
+    let key = w.idx(p[0] as usize, p[1] as usize, p[2] as usize);
+    if let Some(&(j, LEAVES, pos)) = own.get(&key) {
+        if mass_as(w, p, LEAVES) > 0 { plan.drops.push((p, LEAVES, Vec::new())) }
+        t.nodes[j as usize].leaf_skip |= 1 << pos;
+        own.remove(&key);
+        let _ = starts;
+    }
+}
+
 /// A bud at node `i` (its terminal bud, or a new lateral) grows `cells`
 /// cells of shoot in segments, steered by its own direction, tropism and light.
 #[allow(clippy::too_many_arguments)]
-fn shoot_plan(w: &World, t: &mut Tree, own: &mut HashMap<usize, usize>, plan: &mut Plan, i: usize, terminal: bool, cells: i64, _doy: u32) {
+fn shoot_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &mut Vec<[i64; 3]>, plan: &mut Plan, i: usize, terminal: bool, cells: i64) {
     let sp = t.species();
     let p = t.nodes[i];
     let pd = DIRS[p.dir as usize];
@@ -973,156 +1183,144 @@ fn shoot_plan(w: &World, t: &mut Tree, own: &mut HashMap<usize, usize>, plan: &m
         if sp.angle == 0 { let s = add3(unit16(pd), side); let n = calendar::isqrt(dot(s, s)).max(1); [s[0] * 16 / n, s[1] * 16 / n, s[2] * 16 / n] } else { side }
     };
     let grav = if order == 0 { sp.grav_trunk } else { sp.grav_lateral };
-    let mut from = p.end();
+    let mut from = t.end(starts, i);
     let b16 = brightness(w, t, own, from);
     let mut prev = i;
     let mut left = cells;
     let mut seg = 0u64;
-    while left > 0 && t.nodes.len() < MAX_NODES {
+    let slen = seg_len(sp, t.nodes.len());
+    while left > 0 && t.live_nodes() < MAX_NODES {
         let h = hash(t.seed, i as u64, t.year as u64, seg);
         let noise = [(h % 5) as i64 - 2, ((h >> 8) % 5) as i64 - 2, ((h >> 16) % 5) as i64 - 2];
         // Own direction (weight 8), gravitropism and phototropism (/16 each, × 16 = unit).
-        let pref = [base[0] * 8 + b16[0] * sp.photo + noise[0],
-                    base[1] * 8 + b16[1] * sp.photo + noise[1],
-                    base[2] * 8 + grav * 16 + b16[2] * sp.photo + noise[2]];
+        let pref = [base[0] * 8 + b16[0] * sp.photo + noise[0], base[1] * 8 + b16[1] * sp.photo + noise[1], base[2] * 8 + grav * 16 + b16[2] * sp.photo + noise[2]];
         // Best free direction within 90° of the bud's own.
-        let mut best: Option<(i64, usize, [i64; 3])> = None;
+        let mut best: Option<(i64, usize, [i64; 3], u8)> = None;
         for (k, d) in DIRS.iter().enumerate() {
             let u = unit16(*d);
             if dot(u, base) <= 0 { continue }
             // Step over this tree's own wood (a thick parent's rings).
             let mut s = add3(from, *d);
-            let mut hops = 0;
-            while hops < 3 { if let Probe::OwnWood(_) = t.probe(w, own, s) { s = add3(s, *d); hops += 1 } else { break } }
-            match t.probe(w, own, s) { Probe::Free | Probe::OwnLeaf(_) => {} _ => continue }
+            let mut hops = 0u8;
+            while hops < 3 { if let Probe::Own(_, WOOD, _) = t.probe(w, own, s) { s = add3(s, *d); hops += 1 } else { break } }
+            match t.probe(w, own, s) { Probe::Free | Probe::Own(_, LEAVES, _) => {} _ => continue }
             let score = dot(u, pref);
-            if best.map_or(true, |b| score > b.0) { best = Some((score, k, s)) }
+            if best.map_or(true, |b| score > b.0) { best = Some((score, k, s, hops)) }
         }
-        let Some((_, k, s)) = best else {
+        let Some((_, k, s, hops)) = best else {
             if terminal && seg == 0 { t.nodes[i].flags |= F_TIP_DEAD }
             break;
         };
         let d = DIRS[k];
-        let mut len = 0;
-        let mut at = s;
-        let want = left.min(sp.seg_len as i64);
+        let want = left.min(slen);
         let mut axis = Vec::new();
-        while len < want {
-            match t.probe(w, own, at) {
-                Probe::Free => axis.push((at, None)),
-                Probe::OwnLeaf(ls) => axis.push((at, Some(ls))),
-                _ => break,
-            }
-            len += 1;
+        let mut at = s;
+        while (axis.len() as i64) < want {
+            match t.probe(w, own, at) { Probe::Free | Probe::Own(_, LEAVES, _) => axis.push(at), _ => break }
             at = add3(at, d);
         }
-        if len == 0 { break }
+        if axis.is_empty() { break }
         let ni = t.nodes.len();
         let flags = if !terminal && seg == 0 { F_LATERAL } else { 0 };
-        t.nodes.push(Node { parent: prev as u16, start: u3(s), dir: k as u8, len: len as u8, order, flags, born: t.year, low: 0, light: 0, q_last: t.nodes[prev].q_last });
-        for (cell, leaf) in axis {
-            if let Some(ls) = leaf { plan.drops.push(ls); own.remove(&w.idx(cell[0] as usize, cell[1] as usize, cell[2] as usize)); }
-            let ws = t.new_spot(w, own, cell, ni, WOOD);
-            plan.adds.push((ws, sp.twig_per_cell));
+        t.nodes.push(Node { parent: prev as u16, born: t.year, hops, dir: k as u8, len: axis.len() as u8, order, flags, low: 0, rings: 0, leaf_n: 0, ring_skip: 0, leaf_skip: 0, q: t.nodes[prev].q });
+        starts.push(s);
+        for &c in &axis {
+            displace(w, t, own, starts, plan, c);
+            own.insert(w.idx(c[0] as usize, c[1] as usize, c[2] as usize), (ni as u16, WOOD, 255));
+            plan.adds.push((c, WOOD, sp.twig_per_cell));
         }
         prev = ni;
-        from = t.nodes[ni].end();
+        from = *axis.last().unwrap();
         base = unit16(d);
-        left -= len;
+        left -= axis.len() as i64;
         seg += 1;
     }
 }
 
 /// Pipe model: `wood` µg of new wood shared over the segments by the leaf
-/// mass each supports × its length (remainder to the last), rasterised as
-/// fill along its axis cells and then outward in rings.
-fn wood_plan(w: &World, t: &mut Tree, own: &mut HashMap<usize, usize>, plan: &mut Plan, wood: i64) {
+/// mass each supports × its length (remainder to the last), laid along its
+/// axis cells and then outward in rings.
+fn wood_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &mut Plan, l: &[i64], wood: i64) {
     let n = t.nodes.len();
     let full = w.subs[WOOD as usize].full_mass.0;
-    let by = t.spots_by_node(LEAVES);
-    let mut lsub: Vec<i64> = (0..n).map(|i| by[i].iter().map(|&s| t.spots[s].mass as i64).sum()).collect();
+    let mut lsub = l.to_vec();
     for i in (1..n).rev() { if !t.nodes[i].dead() && t.nodes[i].parent != NIL { let p = t.nodes[i].parent as usize; lsub[p] += lsub[i] } }
     let weights: Vec<i128> = (0..n).map(|i| if t.nodes[i].dead() { 0 } else { lsub[i] as i128 * t.nodes[i].len as i128 }).collect();
     let total: i128 = weights.iter().sum();
     if total == 0 { return }
     let last = (0..n).rev().find(|&i| weights[i] > 0).unwrap();
     let mut left = wood;
-    let woods = t.spots_by_node(WOOD);
     for i in 0..n {
         if weights[i] == 0 { continue }
         let mut a = if i == last { left } else { (wood as i128 * weights[i] / total) as i64 };
         left -= a;
         if a <= 0 { continue }
-        let nd = t.nodes[i];
-        let mine: HashMap<[u16; 3], usize> = woods[i].iter().map(|&s| (t.spots[s].cell, s)).collect();
-        let len = nd.len as usize;
+        let len = t.nodes[i].len as usize;
+        let axis: Vec<[i64; 3]> = (0..len).map(|k| t.axis(starts, i, k)).collect();
         // Axis cells first, evenly, up to full.
-        let mut axis_spots = Vec::new();
-        for k in 0..len {
-            let p = nd.axis(k);
-            let s = match mine.get(&u3(p)) { Some(&s) => Some(s), None => claim_wood(w, t, own, plan, p, i) };
-            if let Some(s) = s { axis_spots.push(s) }
+        let per = a / len as i64;
+        for &c in &axis {
+            if !w.inside(c[0], c[1], c[2]) { continue }
+            let x = per.min((full - mass_as(w, c, WOOD)).max(0));
+            if x > 0 { plan.adds.push((c, WOOD, x)); a -= x }
         }
-        let per = if axis_spots.is_empty() { 0 } else { a / axis_spots.len() as i64 };
-        for &s in &axis_spots {
-            let x = per.min((full - t.spots[s].mass as i64).max(0));
-            if x > 0 { plan.adds.push((s, x)); a -= x }
-        }
-        // Then rings round the axis.
-        if a > 0 {
-            let ax = main_axis(DIRS[nd.dir as usize]);
-            'rings: for off in ring(ax) {
-                for k in 0..len {
-                    if a <= 0 { break 'rings }
-                    let p = add3(nd.axis(k), *off);
-                    let s = match mine.get(&u3(p)) { Some(&s) => Some(s), None => claim_wood(w, t, own, plan, p, i) };
-                    if let Some(s) = s {
-                        let room = (full - t.spots[s].mass as i64).max(0);
-                        let x = room.min(a);
-                        if x > 0 { plan.adds.push((s, x)); a -= x }
-                    }
+        // Then rings round the axis: claimed positions first, then new ones.
+        let rg = ring(main_axis(DIRS[t.nodes[i].dir as usize]));
+        let mut r = 0usize;
+        while a > 0 && r < RING_MAX as usize {
+            if r >= t.nodes[i].rings as usize {
+                // Claim position r where its cells are free (or own leaves);
+                // skip it only if none is.
+                let free: Vec<bool> = axis.iter().map(|&c| matches!(t.probe(w, own, add3(c, rg[r])), Probe::Free | Probe::Own(_, LEAVES, _))).collect();
+                t.nodes[i].rings = r as u8 + 1;
+                if !free.iter().any(|f| *f) { t.nodes[i].ring_skip |= 1 << r; r += 1; continue }
+                for (k, &c) in axis.iter().enumerate() {
+                    if !free[k] { continue }
+                    let p = add3(c, rg[r]);
+                    displace(w, t, own, starts, plan, p);
+                    own.insert(w.idx(p[0] as usize, p[1] as usize, p[2] as usize), (i as u16, WOOD, r as u8));
                 }
             }
+            if t.nodes[i].ring_skip >> r & 1 == 0 {
+                for &c in &axis {
+                    if a <= 0 { break }
+                    let p = add3(c, rg[r]);
+                    // Only the ring cells that are this node's.
+                    if !w.inside(p[0], p[1], p[2]) || own.get(&w.idx(p[0] as usize, p[1] as usize, p[2] as usize)).map_or(true, |o| o.0 as usize != i || o.1 != WOOD) { continue }
+                    let x = (full - mass_as(w, p, WOOD)).max(0).min(a);
+                    if x > 0 { plan.adds.push((p, WOOD, x)); a -= x }
+                }
+            }
+            r += 1;
         }
-    }
-}
-
-/// A cell for node `i`'s wood: free air, or this tree's own leaves (which
-/// fall as litter first: a thickening stem pushes its foliage out).
-fn claim_wood(w: &World, t: &mut Tree, own: &mut HashMap<usize, usize>, plan: &mut Plan, p: [i64; 3], i: usize) -> Option<usize> {
-    match t.probe(w, own, p) {
-        Probe::Free => Some(t.new_spot(w, own, p, i, WOOD)),
-        Probe::OwnLeaf(ls) => {
-            plan.drops.push(ls);
-            own.remove(&w.idx(p[0] as usize, p[1] as usize, p[2] as usize));
-            Some(t.new_spot(w, own, p, i, WOOD))
-        }
-        _ => None,
     }
 }
 
 /// Takenaka shedding at midsummer: a lateral branch whose light can't pay
-/// the upkeep of its leaves and wood counts a bad season; after
-/// `shade_years` running it is shed (all its matter falls as litter).
-fn shed_plan(t: &mut Tree, plan: &mut Plan, doy: u32) {
+/// the upkeep of its leaves and wood, or is far below the tree's mean per
+/// gram of leaf, counts a bad season; after `shade_years` running it is
+/// shed (all its matter falls as litter). Above 9/10 of the node budget the
+/// darkest branches go as well, until it is back under 4/5.
+fn shed_plan(w: &World, t: &mut Tree, starts: &[[i64; 3]], plan: &mut Plan, doy: u32) {
     let sp = t.species();
     let n = t.nodes.len();
     let mc = calendar::air_mc(doy);
     let ft = grass::f_temp(mc);
     let q10 = q10_permille(mc);
-    let mut lsub = vec![0i64; n];
-    let mut wsub = vec![0i64; n];
-    let mut qsub: Vec<i64> = t.nodes.iter().map(|x| x.light as i64).collect();
-    for s in &t.spots { if (s.node as usize) < n { if s.kind == LEAVES { lsub[s.node as usize] += s.mass as i64 } else { wsub[s.node as usize] += s.mass as i64 } } }
+    let (mut lsub, mut wsub) = t.node_masses(w, starts);
+    let mut qsub: Vec<i64> = t.nodes.iter().map(|x| x.q as i64).collect();
+    let mut size = vec![1i64; n];
     for i in (1..n).rev() {
         let p = t.nodes[i].parent;
         if p == NIL || t.nodes[i].dead() { continue }
         let p = p as usize;
-        lsub[p] += lsub[i]; wsub[p] += wsub[i]; qsub[p] += qsub[i];
+        lsub[p] += lsub[i]; wsub[p] += wsub[i]; qsub[p] += qsub[i]; size[p] += size[i];
     }
-    // The tree's mean light per gram of leaf (relative shading, Pałubicki 2009).
     let mean_q = if lsub[0] > 0 { qsub[0] as i128 * 1_000_000 / lsub[0] as i128 } else { 0 };
+    let rel = |i: usize| if lsub[i] > 0 { qsub[i] as i128 * 1_000_000 / lsub[i] as i128 } else { 0 };
+    let rebuild_days = if sp.deciduous { 150 } else { 150 * sp.leafy_years as i64 };
     let mut shed = vec![false; n];
+    let mut bases = Vec::new();
     for i in 1..n {
         let nd = t.nodes[i];
         if nd.dead() { continue }
@@ -1130,46 +1328,64 @@ fn shed_plan(t: &mut Tree, plan: &mut Plan, doy: u32) {
         if shed[p] { shed[i] = true; continue }
         // Only the base of a branch is judged; and not a shoot born this season.
         if nd.order == 0 || nd.flags & F_LATERAL == 0 || nd.born >= t.year { continue }
+        bases.push(i);
         let gross = qsub[i] * sp.lue_x10 * GROSS_X / 10 * ft / 1_000;
         // Upkeep: maintenance plus rebuilding its leaves (4/3 of their mass
         // over a ~150-day season, or over their lifespan for evergreens).
-        let rebuild_days = if sp.deciduous { 150 } else { 150 * sp.leafy_years as i64 };
         let upkeep = (lsub[i] * LEAF_RM + wsub[i] * WOOD_RM) / 100_000 * q10 / 1_000 + lsub[i] * 4 / 3 / rebuild_days;
-        let rel_dark = lsub[i] == 0 || (qsub[i] as i128 * 1_000_000 / lsub[i] as i128) * 1_000 < mean_q * SHED_REL_PERMILLE as i128;
+        let rel_dark = lsub[i] == 0 || rel(i) * 1_000 < mean_q * SHED_REL_PERMILLE as i128;
         if gross < upkeep || rel_dark { t.nodes[i].low = t.nodes[i].low.saturating_add(1) } else { t.nodes[i].low = 0 }
         if t.nodes[i].low >= sp.shade_years { shed[i] = true; t.stats.shed_branches += 1 }
     }
-    for i in 0..n { if shed[i] { t.nodes[i].flags |= F_DEAD } }
-    for (k, s) in t.spots.iter().enumerate() { if (s.node as usize) < n && shed[s.node as usize] { plan.drops.push(k) } }
+    // The node budget: shed the darkest branches (per gram of leaf).
+    let mut live = (0..n).filter(|&i| !t.nodes[i].dead() && !shed[i]).count() as i64;
+    if live > MAX_NODES as i64 * 9 / 10 {
+        bases.sort_by_key(|&i| (rel(i), i));
+        for &i in &bases {
+            if live <= MAX_NODES as i64 * 4 / 5 { break }
+            let p = t.nodes[i].parent as usize;
+            if shed[i] || shed[p] { continue }
+            shed[i] = true;
+            live -= size[i];
+            t.stats.pruned += 1;
+        }
+        // Mark the subtrees of newly shed bases.
+        for i in 1..n { if !shed[i] && shed[t.nodes[i].parent as usize] { shed[i] = true } }
+    }
+    let (_, per) = t.footprint(w, starts);
+    for i in 0..n {
+        if !shed[i] { continue }
+        for &(c, k) in &per[i] { if k == WOOD && mass_as(w, c, WOOD) > 0 { plan.drops.push((c, WOOD, Vec::new())) } }
+        drop_leaves(w, t, starts, i, plan);
+        t.nodes[i].flags |= F_DEAD;
+    }
 }
 
 /// Respires up to `m` µg of reserves (nearest root cells first).
-fn respire_reserves(w: &mut World, t: &mut Tree, m: i64, f: &mut Flows) -> i64 {
+fn respire_reserves(w: &mut World, rc: &[[usize; 3]], roots: i64, m: i64, f: &mut Flows) -> i64 {
     let mut left = m;
     let mut got = 0;
-    for r in t.roots.iter_mut() {
+    for k in 0..rc.len() {
         if left <= 0 { break }
-        let c = left.min(spot_reserve(w, r));
+        let c = left.min(cell_reserve(w, rc, roots, k));
         if c <= 0 { continue }
-        let p = us3(r.cell);
-        let (fl, gone) = respire_as(w, p, WOOD, c, p);
+        let (fl, gone) = respire_as(w, rc[k], WOOD, c, rc[k]);
         f.add(fl);
-        if gone == 0 { continue }
         left -= gone;
         got += gone;
     }
     got
 }
 
-/// Moves up to `m` µg of reserves into cell `to` as wood.
-fn draw_reserves(w: &mut World, t: &mut Tree, to: [usize; 3], m: i64) -> i64 {
+/// Moves up to `m` µg of reserves into cell `to` as wood (or seed).
+fn draw_reserves(w: &mut World, rc: &[[usize; 3]], roots: i64, to: [usize; 3], m: i64) -> i64 {
     let mut left = m;
     let mut got = 0;
-    for r in t.roots.iter_mut() {
+    for k in 0..rc.len() {
         if left <= 0 { break }
-        let c = left.min(spot_reserve(w, r));
+        let c = left.min(cell_reserve(w, rc, roots, k));
         if c <= 0 { continue }
-        if move_tissue(w, us3(r.cell), to, WOOD, c) { left -= c; got += c }
+        if move_tissue(w, rc[k], to, WOOD, c) { left -= c; got += c }
     }
     got
 }
@@ -1185,38 +1401,37 @@ fn pick(w: &World, zone: &[[usize; 3]], from: &mut usize, ok: impl Fn(&Cell) -> 
 }
 
 /// Puts `m` µg of new assimilate into reserves: organic mass of WOOD's
-/// composition made from CO₂ and soil water in the root cells.
-fn deposit(w: &mut World, t: &mut Tree, plan: &Plan, m: i64, rot: &mut usize, f: &mut Flows) -> i64 {
+/// composition made from CO₂ and soil water in the root cells, taking new
+/// root cells (ones nobody's surplus is in yet) as it needs.
+fn deposit(w: &mut World, t: &mut Tree, rc: &mut Vec<[usize; 3]>, plan: &Plan, m: i64, rot: &mut usize, f: &mut Flows) -> i64 {
     let mut left = m;
     let mut got = 0;
     let mut k = 0;
     let mut cand = 0;
     while left > 0 {
-        if k == t.roots.len() {
-            // A new root cell.
-            let Some(&(cell, next)) = plan.new_roots.get(cand) else { break };
+        if k == rc.len() {
+            let Some(&(cell, idx)) = plan.new_roots.get(cand) else { break };
             cand += 1;
-            if t.roots.iter().any(|r| us3(r.cell) == cell) { continue }
-            t.next_root = next;
-            // A cell already holding someone's organic surplus isn't free.
-            if excess_dry(w, cell) > UG { continue }
-            t.roots.push(RootSpot { cell: [cell[0] as u16, cell[1] as u16, cell[2] as u16], roots: 0 });
+            if idx < t.next_root { continue }
+            t.next_root = idx + 1;
+            if excess_dry(w, cell) > UG {
+                let (b, bit) = (idx as usize / 64, idx as usize % 64);
+                if t.root_skip.len() <= b { t.root_skip.resize(b + 1, 0) }
+                t.root_skip[b] |= 1 << bit;
+                continue;
+            }
+            rc.push(cell);
         }
-        let r = t.roots[k];
+        let p = rc[k];
         k += 1;
-        let room = SPOT_CAP - excess_dry(w, us3(r.cell)).max(r.roots as i64);
+        let room = SPOT_CAP - excess_dry(w, p);
         if room <= 0 { continue }
         let c = left.min(room);
-        let p = us3(r.cell);
         let parts = tissue_parts(&w.subs, WOOD, c);
         if !fits(w, p, parts) { continue }
         let water = fixation_water(parts[VOLATILE] + parts[CHAR]);
         let Some(src) = pick(w, &plan.zone, rot, |cell| cell.water.0 >= water) else { break };
-        if let Some(fl) = add_tissue(w, p, WOOD, c, p, src) {
-            f.add(fl);
-            left -= c;
-            got += c;
-        }
+        if let Some(fl) = add_tissue(w, p, WOOD, c, p, src) { f.add(fl); left -= c; got += c }
     }
     got
 }
@@ -1229,30 +1444,38 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
     let q10 = q10_permille(mc);
     let ft = grass::f_temp(mc);
     let mut rot = 0usize;
+    let mut rc = plan.roots.clone();
 
     // Maintenance respiration from reserves.
-    let leaf = if t.leaves_on { t.leaf_mass() } else { 0 };
-    let rm = ((leaf as i128 * LEAF_RM as i128 + t.root_mass() as i128 * ROOT_RM as i128 + t.wood_mass() as i128 * WOOD_RM as i128) * q10 as i128 * days as i128 / 100_000_000) as i64;
-    let got = respire_reserves(w, t, rm, &mut f);
+    let starts = t.starts();
+    let (l, wd) = t.node_masses(w, &starts);
+    let leaf: i64 = if t.leaves_on { l.iter().sum() } else { 0 };
+    let wood: i64 = wd.iter().sum();
+    let rm = ((leaf as i128 * LEAF_RM as i128 + t.roots as i128 * ROOT_RM as i128 + wood as i128 * WOOD_RM as i128) * q10 as i128 * days as i128 / 100_000_000) as i64;
+    let got = respire_reserves(w, &rc, t.roots, rm, &mut f);
     t.stats.maint += got;
     if got < rm { t.stress_days += days as u32 }
-    // Fine roots die (respired: stand-in for decomposers).
-    for k in 0..t.roots.len() {
-        let r = t.roots[k];
-        let d = r.roots as i64 * ROOT_TURN * days / 100_000;
-        if d <= 0 { continue }
-        let p = us3(r.cell);
-        let (fl, gone) = respire_as(w, p, WOOD, d, p);
-        f.add(fl);
-        t.roots[k].roots -= gone as u32;
+    // Fine roots die (respired: stand-in for decomposers), evenly over the root cells.
+    let turn = t.roots * ROOT_TURN * days / 100_000;
+    if turn > 0 && !rc.is_empty() {
+        let mut gone_all = 0;
+        for k in 0..rc.len() {
+            let d = root_share(turn, rc.len(), k).min(excess_dry(w, rc[k]));
+            if d <= 0 { continue }
+            let (fl, gone) = respire_as(w, rc[k], WOOD, d, rc[k]);
+            f.add(fl);
+            gone_all += gone;
+        }
+        t.roots -= gone_all.min(t.roots);
     }
     // Assimilation, limited by soil water; transpiration.
-    if t.leaves_on && t.apar_j > 0 && ft > 0 {
-        let mut gross = t.apar_j * days * sp.lue_x10 * GROSS_X / 10 * ft / 1_000;
+    let apar = t.apar_on(doy);
+    if t.leaves_on && apar > 0 && ft > 0 {
+        let mut gross = apar * days * sp.lue_x10 * GROSS_X / 10 * ft / 1_000;
         let avail = zone_available(w, &plan.zone);
         let need = gross * sp.transpiration / NPP_X;
         if need > avail { gross = avail * NPP_X / sp.transpiration }
-        let dep = deposit(w, t, plan, gross, &mut rot, &mut f);
+        let dep = deposit(w, t, &mut rc, plan, gross, &mut rot, &mut f);
         let tr = take_zone(w, &plan.zone, dep * sp.transpiration / NPP_X);
         f.vapour_out += tr;
         t.stats.transpired += tr;
@@ -1262,15 +1485,12 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
     // Litter: whole cells of falling tissue go to the ground layer below
     // (into grass or leaf litter there; air becomes a litter cell of the
     // tissue's kind), else into the top soil cell.
-    for &s in &plan.drops {
-        let sp_ = t.spots[s];
-        let p = us3(sp_.cell);
+    for (c, kind, land) in &plan.drops {
+        let p = us(*c);
         let cell = *w.get(p[0], p[1], p[2]);
-        t.spots[s].mass = 0;
-        if cell.substance != sp_.kind { continue }
+        if cell.substance != *kind { continue }
         let parts = [cell.solid[0].0, cell.solid[1].0, cell.solid[2].0];
-        let Some(land) = plan.landing.get(&s) else { continue };
-        let Some(&to) = land.iter().find(|&&q| lands(w, q, parts, sp_.kind)) else { continue };
+        let Some(&to) = land.iter().find(|&&q| lands(w, q, parts, *kind)) else { continue };
         {
             let c = w.get_mut(p[0], p[1], p[2]);
             c.solid = [Mass(0); 3];
@@ -1279,25 +1499,23 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
             c.substance = NONE;
         }
         let tc = w.get_mut(to[0], to[1], to[2]);
-        if tc.substance == NONE { tc.substance = sp_.kind }
+        if tc.substance == NONE { tc.substance = *kind }
         for k in 0..3 { tc.solid[k].0 += parts[k] }
         t.stats.litter += parts[0] + parts[1] + parts[2];
     }
     // Building: twigs and leaves, then wood.
-    for &(s, d) in &plan.adds {
-        let total = t.reserve(w);
-        let sp_ = t.spots[s];
-        let p = us3(sp_.cell);
-        let c = *w.get(p[0], p[1], p[2]);
-        if !(c.substance == sp_.kind || (c.substance == NONE && c.solid_mass().0 == 0 && c.water.0 == 0)) { continue }
+    for &(c, kind, d) in &plan.adds {
+        let total = reserve_in(w, &rc, t.roots);
+        let p = us(c);
+        let cell = *w.get(p[0], p[1], p[2]);
+        if !(cell.substance == kind || (cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0)) { continue }
         let d = d.min(total * 3 / 4);
         if d <= 0 { break }
-        if sp_.kind == WOOD {
+        if kind == WOOD {
             w.get_mut(p[0], p[1], p[2]).substance = WOOD;
-            let moved = draw_reserves(w, t, p, d);
-            let gr = respire_reserves(w, t, moved / 3, &mut f);
+            let moved = draw_reserves(w, &rc, t.roots, p, d);
+            let gr = respire_reserves(w, &rc, t.roots, moved / 3, &mut f);
             t.stats.growth_resp += gr;
-            t.spots[s].mass += moved as u32;
         } else {
             let parts = tissue_parts(&w.subs, LEAVES, d);
             let water = fixation_water(parts[VOLATILE] + parts[CHAR]);
@@ -1306,9 +1524,8 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
             w.get_mut(p[0], p[1], p[2]).substance = LEAVES;
             if let Some(fl) = add_tissue(w, p, LEAVES, d, msrc, wsrc) {
                 f.add(fl);
-                let gr = respire_reserves(w, t, d * 4 / 3, &mut f);
+                let gr = respire_reserves(w, &rc, t.roots, d * 4 / 3, &mut f);
                 t.stats.growth_resp += (gr - d).max(0);
-                t.spots[s].mass += d as u32;
             }
         }
         // Nothing built: the cell stays air.
@@ -1316,30 +1533,24 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
         if c.solid_mass().0 == 0 && c.water.0 == 0 { c.substance = NONE }
     }
     // Roots grow from reserves in place (25 % respired).
-    let mut left = plan.root_add;
-    for k in 0..t.roots.len() {
-        if left <= 0 { break }
-        let r = t.roots[k];
-        let c = left.min(spot_reserve(w, &r));
-        if c <= 0 { continue }
-        let p = us3(r.cell);
-        let (fl, gone) = respire_as(w, p, WOOD, c / 4, p);
-        f.add(fl);
+    let want = plan.root_add.min(reserve_in(w, &rc, t.roots));
+    if want > 0 {
+        let gone = respire_reserves(w, &rc, t.roots, want / 4, &mut f);
         t.stats.growth_resp += gone;
-        t.roots[k].roots += (c - c / 4) as u32;
-        left -= c;
+        t.roots += want - want / 4;
     }
     // Live tissue holds water from the soil (moisture of its substance).
-    if plan.moisten {
-        let mut want = Vec::with_capacity(t.spots.len());
+    if !plan.moisten.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        let mut want = Vec::with_capacity(plan.moisten.len());
         let mut need = 0i64;
-        for s in &t.spots {
-            if s.mass == 0 { want.push(0); continue }
-            let p = us3(s.cell);
-            let c = w.get(p[0], p[1], p[2]);
-            if c.substance != s.kind { want.push(0); continue }
-            let target = (s.mass as i64 * w.subs[s.kind as usize].typical_moisture / 1_000).min(c.water_capacity(&w.subs).0);
-            let have = c.water.0;
+        for &(c, kind) in &plan.moisten {
+            let p = us(c);
+            if !seen.insert(p) { want.push(0); continue }
+            let cell = w.get(p[0], p[1], p[2]);
+            if cell.substance != kind { want.push(0); continue }
+            let target = (cell.solid_mass().0 * w.subs[kind as usize].typical_moisture / 1_000).min(cell.water_capacity(&w.subs).0);
+            let have = cell.water.0;
             if have > target {
                 f.vapour_out += have - target;
                 w.get_mut(p[0], p[1], p[2]).water.0 = target;
@@ -1347,11 +1558,102 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64) -> Flows 
             } else { want.push(target - have); need += target - have }
         }
         let mut got = take_zone(w, &plan.zone, need);
-        for (k, s) in t.spots.iter().enumerate() {
+        for (k, &(c, _)) in plan.moisten.iter().enumerate() {
             if got <= 0 { break }
             let x = want[k].min(got);
-            if x > 0 { let p = us3(s.cell); w.get_mut(p[0], p[1], p[2]).water.0 += x; got -= x }
+            if x > 0 { let p = us(c); w.get_mut(p[0], p[1], p[2]).water.0 += x; got -= x }
         }
     }
     f
+}
+
+/// Clark 2Dt dispersal distances (p = 1), cells, at 64 quantiles:
+/// F(r) = r²/(u + r²) ⇒ r = √(u·F/(1 − F)). Capped at 40 m.
+fn ring_table(u: i64) -> [i64; 64] {
+    let mut t = [0i64; 64];
+    for (k, r) in t.iter_mut().enumerate() {
+        let f2 = 2 * k as i64 + 1; // F = f2 / 128
+        *r = calendar::isqrt(u * f2 / (128 - f2)).min(400);
+    }
+    t
+}
+
+/// Autumn seed set: `mass` µg of the tree's reserves leaves as seed, in up
+/// to [`SEED_COHORTS`] cohorts of whole seedling units, each landing on a
+/// top soil cell by the species' 2Dt kernel (5 % cached far off by animals
+/// for oak and hazel). The seed is organic mass of WOOD's composition moved
+/// from the root cells into the soil it lands on, and recorded in `bank`.
+#[allow(clippy::too_many_arguments)]
+pub fn disperse(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], bank: &mut Vec<Seed>, mass: i64, salt: u64) -> i64 {
+    let sp = t.species();
+    let w = &sim.world;
+    let rc = t.root_cells(w, cols, col_at);
+    let mass = mass.min(reserve_in(w, &rc, t.roots) / 2);
+    let units = mass / sp.seed.max(1);
+    if units <= 0 { return 0 }
+    let cohorts = units.min(SEED_COHORTS);
+    let table = ring_table(sp.dispersal_u);
+    let (cos, sin) = fv_core::rad::trig_q16();
+    let mut lands: Vec<([usize; 3], i64)> = Vec::new();
+    for c in 0..cohorts {
+        let u = units / cohorts + if c < units % cohorts { 1 } else { 0 };
+        let h = hash(t.seed ^ salt, t.year as u64, c as u64, 0x5eed);
+        let (x, y) = if sp.animal && h % 20 == 0 {
+            (((h >> 8) % w.nx as u64) as i64, ((h >> 24) % w.ny as u64) as i64)
+        } else {
+            let r = table[((h >> 8) % 64) as usize];
+            let a = ((h >> 16) % 1024) as usize;
+            (t.base[0] as i64 + r * cos[a] / 65_536, t.base[1] as i64 + r * sin[a] / 65_536)
+        };
+        let Some((_, col)) = column_at(cols, col_at, w.nx, x, y) else { continue };
+        if col.soil == 0 { continue }
+        let cell = col.soil_at(0);
+        match lands.iter_mut().find(|l| l.0 == cell) { Some(l) => l.1 += u * sp.seed, None => lands.push((cell, u * sp.seed)) }
+    }
+    if lands.is_empty() { return 0 }
+    let mut cells: Vec<[usize; 3]> = rc.clone();
+    for l in &lands { cells.push(l.0) }
+    let mut keyed: Vec<(usize, [usize; 3])> = cells.iter().map(|p| (w.idx(p[0], p[1], p[2]), *p)).collect();
+    keyed.sort_unstable_by_key(|k| k.0);
+    keyed.dedup_by_key(|k| k.0);
+    let cells: Vec<[usize; 3]> = keyed.into_iter().map(|k| k.1).collect();
+    let roots = t.roots;
+    let mut moved: Vec<i64> = vec![0; lands.len()];
+    let r = clock_edit(sim, &cells, 0, |w| {
+        for (k, l) in lands.iter().enumerate() {
+            if !fits(w, l.0, tissue_parts(&w.subs, WOOD, l.1)) { continue }
+            moved[k] = draw_reserves(w, &rc, roots, l.0, l.1);
+        }
+        Flows::default()
+    });
+    if r.is_err() { return 0 }
+    let mut total = 0;
+    for (k, l) in lands.iter().enumerate() {
+        if moved[k] <= 0 { continue }
+        total += moved[k];
+        let cell = [l.0[0] as u16, l.0[1] as u16, l.0[2] as u16];
+        match bank.iter_mut().find(|s| s.cell == cell && s.species == t.species && s.age == 0) {
+            Some(s) => s.mass = (s.mass as i64 + moved[k]).min(u32::MAX as i64) as u32,
+            None => bank.push(Seed { cell, species: t.species, age: 0, mass: moved[k].min(u32::MAX as i64) as u32 }),
+        }
+    }
+    t.stats.seed_set += total;
+    total
+}
+
+/// Degree-days above 5 °C from 1 January to `doy` (the calendar's air).
+pub fn degree_days(doy: u32) -> i64 { (0..doy).map(|d| (calendar::air_mc(d) - 5_000).max(0)).sum::<i64>() / 1_000 }
+
+/// Whether a seed of `sp` in top soil cell `cell` can germinate now: the
+/// ground cell above is free, the soil holds at least half its field
+/// water, and the ground gets at least the species' share of open sky.
+pub fn can_germinate(w: &World, cell: [usize; 3], sp: &Species) -> bool {
+    let g = [cell[0], cell[1], cell[2] + 1];
+    if g[2] + 3 >= w.nz { return false }
+    let gc = w.get(g[0], g[1], g[2]);
+    if !(gc.substance == GRASS || (gc.substance == NONE && gc.solid_mass().0 == 0 && gc.water.0 == 0)) { return false }
+    let s = w.get(cell[0], cell[1], cell[2]);
+    let field = s.water_capacity(&w.subs).0 * grass::FIELD_PERMILLE / 1_000;
+    if s.water.0 * 2 < field { return false }
+    sky_permille(w, g) >= sp.germ_light
 }

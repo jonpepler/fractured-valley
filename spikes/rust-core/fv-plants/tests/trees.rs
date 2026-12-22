@@ -1,5 +1,11 @@
-//! Trees grown on the growth clock keep the engine's books exact, and grow
-//! into plausible shapes.
+//! Trees grown on the growth clock keep the engine's books exact, grow into
+//! plausible shapes, compete, and seed new ones.
+//!
+//! Leaf light is the engine's own radiation (ruling R2, plan A), measured
+//! on a copy of the world: ~3.5 s a call on a 24×24×64 world, scaling with
+//! the world. The default tests are small; the decades-long plausibility
+//! runs are `#[ignore]`d: `cargo test --release -p fv-plants --test trees
+//! -- --ignored --nocapture` (tens of minutes each).
 
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
@@ -9,7 +15,7 @@ use fv_core::units::celsius;
 use fv_core::world::World;
 use fv_plants::flora::Flora;
 use fv_plants::species::*;
-use fv_plants::tree::Tree;
+use fv_plants::tree::{self, Tree};
 use std::time::Instant;
 
 fn exact(sim: &Sim, what: &str) {
@@ -31,21 +37,32 @@ fn flat(n: usize, nz: usize) -> Sim {
     Sim::new(w, Sky::afternoon())
 }
 
-fn describe(t: &Tree, w: &World) -> String {
-    format!("{} age {}y: height {:.1} m, crown base {:.1} m, stem Ø {} mm at 1.3 m ({} mm at base), leaves {:.2} kg, wood {:.2} kg, roots {:.2} kg, reserve {:.2} kg, nodes {}, spots {}, root cells {}, memory {} KB, shed {}, alive {}",
-        t.species().name, t.year, t.height_cells() as f64 / 10.0, t.crown_base_cells() as f64 / 10.0,
-        t.stem_diameter_mm(13), t.stem_diameter_mm(1),
-        t.leaf_mass() as f64 / 1e9, t.wood_mass() as f64 / 1e9, t.root_mass() as f64 / 1e9, t.reserve(w) as f64 / 1e9,
-        t.live_nodes(), t.spots.len(), t.roots.len(), t.memory_bytes() / 1024, t.stats.shed_branches, t.alive)
+fn encoded(t: &Tree) -> usize { let mut b = Vec::new(); t.encode(&mut b); b.len() }
+
+fn describe(t: &Tree, sim: &Sim, f: &Flora) -> String {
+    let w = &sim.world;
+    format!("{} age {}y: height {:.1} m, crown base {:.1} m, stem Ø {} mm at 1.3 m ({} mm at base), leaves {:.2} kg, wood {:.2} kg, roots {:.2} kg, reserve {:.2} kg, nodes {}, shed {}+{} pruned, RAM {} B, encoded {} B, alive {} {:?} (stress years {})",
+        t.species().name, t.year, t.height_cells(w) as f64 / 10.0, t.crown_base_cells(w) as f64 / 10.0,
+        t.stem_diameter_mm(w, 13), t.stem_diameter_mm(w, 1),
+        t.leaf_mass(w) as f64 / 1e9, t.wood_mass(w) as f64 / 1e9, t.roots as f64 / 1e9, t.reserve(w, &f.columns, &f.col_at) as f64 / 1e9,
+        t.live_nodes(), t.stats.shed_branches, t.stats.pruned, t.memory_bytes(), encoded(t), t.alive, t.death, t.stress_years)
 }
 
-fn grow(sim: &mut Sim, flora: &mut Flora, years: u32, what: &str) -> f64 {
+/// Light measured every 60 days with 4 ticks a beam (between measurements
+/// it follows the calendar's PAR): keeps engine-light tests affordable.
+fn affordable(f: &mut Flora) { f.tree_light_every = 60; f.light_ticks = 4; f.step_days = 5 }
+
+/// Planted in spring (day 100); grows first to midsummer, so each yearly
+/// report sees leaves on.
+const START: u32 = 100;
+
+fn grow(sim: &mut Sim, flora: &mut Flora, years: u32, what: &str, every: u32) -> f64 {
     let start = Instant::now();
     flora.grow_days(sim, 100);
     for y in 0..years {
         flora.grow_days(sim, 365);
         exact(sim, &format!("{what} year {y}"));
-        if y % 5 == 4 || y + 1 == years { for t in &flora.trees { eprintln!("{what} y{}: {}", y + 1, describe(t, &sim.world)) } }
+        if (y + 1) % every == 0 || y + 1 == years { for t in flora.trees.iter().take(3) { eprintln!("{what} y{}: {}", y + 1, describe(t, sim, flora)) } }
     }
     start.elapsed().as_secs_f64()
 }
@@ -55,100 +72,195 @@ fn grow(sim: &mut Sim, flora: &mut Flora, years: u32, what: &str) -> f64 {
 fn grass_only(n: usize, nz: usize, years: u32) -> f64 {
     let mut sim = flat(n, nz);
     let mut flora = Flora::new(&sim, 5, START);
-    flora.step_days = 5;
+    affordable(&mut flora);
     let start = Instant::now();
-    flora.grow_days(&mut sim, 100);
-    for _ in 0..years { flora.grow_days(&mut sim, 365) }
+    flora.grow_days(&mut sim, 100 + 365 * years);
     start.elapsed().as_secs_f64()
 }
 
-/// Planted in spring (day 100); [`grow`] first runs to midsummer so every
-/// yearly report sees leaves on.
-const START: u32 = 100;
+/// A flora seed whose background-mortality draws (4.6/max_age a year)
+/// spare a lone tree at (24, 24) for `years`: the open-tree tests measure
+/// growth, not the lottery.
+fn spared_seed(species: u8, years: u64) -> u64 {
+    let max_age = SPECIES[species as usize].max_age as u64;
+    (5..).find(|&fs| {
+        let ts = fv_core::rng::hash(fs, 0, 24, 24);
+        (1..=years).all(|y| fv_core::rng::hash(ts, 0, y, 0xdead) % 1_000_000 >= 4_600_000 / max_age)
+    }).unwrap()
+}
 
-fn open_oak(years: u32) -> (Sim, Flora, f64) {
+fn open_tree(species: u8, years: u32, plant_doy: u32) -> (Sim, Flora, f64) {
     let mut sim = flat(48, 128);
-    exact(&sim, "start");
-    let mut flora = Flora::new(&sim, 5, START);
-    flora.step_days = 5;
-    flora.plant_tree(&mut sim, 24, 24, OAK).expect("planted");
+    let mut flora = Flora::new(&sim, spared_seed(species, 45), plant_doy);
+    affordable(&mut flora);
+    flora.plant_tree(&mut sim, 24, 24, species).expect("planted");
     exact(&sim, "planted");
-    let secs = grow(&mut sim, &mut flora, years, "open oak");
+    let what = format!("open {}", SPECIES[species as usize].name);
+    let secs = if plant_doy == START { grow(&mut sim, &mut flora, years, &what, 10) } else {
+        let s = Instant::now();
+        for y in 0..years { flora.grow_days(&mut sim, 365); exact(&sim, &format!("{what} {y}")) }
+        // Then on to midsummer for the report.
+        flora.grow_days(&mut sim, (365 + 200 - plant_doy) % 365);
+        s.elapsed().as_secs_f64()
+    };
     (sim, flora, secs)
 }
 
 #[test]
-fn an_open_grown_oak_for_20_years() {
-    let (sim, flora, secs) = open_oak(20);
-    let base = grass_only(48, 128, 20);
-    eprintln!("open oak: trees alone {:.3} ms per tree-day (run {:.1} s, grass alone {:.1} s)", (secs - base) * 1e3 / (20.0 * 365.0), secs, base);
+#[ignore]
+fn an_open_grown_oak_for_40_years() {
+    let (mut sim, mut flora, secs20) = open_tree(OAK, 20, START);
     let t = &flora.trees[0];
-    let mut bytes = Vec::new();
-    t.encode(&mut bytes);
-    eprintln!("open oak: encoded {} bytes", bytes.len());
-    eprintln!("open oak: undone {}; {}", flora.tally.undone, describe(t, &sim.world));
+    let (h20, d20, ram20, enc20) = (t.height_cells(&sim.world), t.stem_diameter_mm(&sim.world, 13), t.memory_bytes(), encoded(t));
+    let base = grass_only(48, 128, 20);
+    eprintln!("open oak: trees alone {:.3} ms per tree-day over 20 years (run {:.1} s, grass alone {:.1} s); undone {}", (secs20 - base) * 1e3 / (20.0 * 365.0), secs20, base, flora.tally.undone);
     assert_eq!(flora.tally.undone, 0);
-    assert!(t.alive);
-    let h = t.height_cells();
-    assert!((40..=120).contains(&h), "height {h} cells (literature: 5–10 m)");
-    // Literature: 10–20 cm. With the engine's LEAVES optics (≈1/5 of real
-    // broadleaf light interception per gram) the stem stays thinner; this
-    // checks the pipe model thickens the stem at all.
-    let d = t.stem_diameter_mm(13);
-    assert!(d >= 25, "diameter {d} mm");
+    let s = Instant::now();
+    for y in 20..40 { flora.grow_days(&mut sim, 365); exact(&sim, &format!("oak {y}")) }
+    eprintln!("open oak years 20–40: {:.1} s with grass", s.elapsed().as_secs_f64());
+    eprintln!("open oak y40: {}", describe(&flora.trees[0], &sim, &flora));
+    let t40 = &flora.trees[0];
+    eprintln!("PLAUSIBILITY open oak at 20: height {} cells (literature 50–120), thickest stem at 1.3 m {d20} mm (literature 100–200); memory {ram20} B RAM, {enc20} B encoded; at 40: {} B RAM, {} B encoded", h20, t40.memory_bytes(), encoded(t40));
+    assert!(t40.alive);
+    assert!((50..=130).contains(&h20), "height at 20: {h20} cells (literature 5–12 m)");
+    assert!(d20 >= 30, "1.3 m diameter at 20: {d20} mm");
+    assert!(ram20 <= 24 * 1024 && enc20 <= 24 * 1024, "memory at 20: {ram20} B in RAM, {enc20} B encoded");
+    assert!(t40.memory_bytes() <= 24 * 1024 && encoded(t40) <= 24 * 1024);
 }
 
 #[test]
-fn a_stand_of_nine_grows_exactly_and_competes() {
+fn a_midsummer_seedling_still_grows() {
+    let mut sim = flat(24, 64);
+    let mut flora = Flora::new(&sim, spared_seed(OAK, 10), 200);
+    affordable(&mut flora);
+    flora.plant_tree(&mut sim, 12, 12, OAK).expect("planted");
+    let s = Instant::now();
+    for y in 0..7 { flora.grow_days(&mut sim, 365); exact(&sim, &format!("midsummer {y}")) }
+    flora.grow_days(&mut sim, 365);
+    exact(&sim, "midsummer 8");
+    let t = &flora.trees[0];
+    eprintln!("midsummer oak after 8 years ({:.1} s): {}", s.elapsed().as_secs_f64(), describe(t, &sim, &flora));
+    assert!(t.height_cells(&sim.world) >= 10 && t.live_nodes() >= 20, "a seedling planted at midsummer is still a dwarf");
+}
+
+#[test]
+fn hazels_seed_and_seedlings_come_up() {
+    // Two hazels (seed from 7 years) and an oak on a small plot, 10 years.
+    let mut sim = flat(32, 64);
+    let mut flora = Flora::new(&sim, 31, START);
+    affordable(&mut flora);
+    for &(x, y, s) in &[(8, 8, HAZEL), (24, 24, HAZEL), (8, 24, OAK)] { flora.plant_tree(&mut sim, x, y, s).expect("planted"); }
+    let s = Instant::now();
+    for y in 0..10 { flora.grow_days(&mut sim, 365); exact(&sim, &format!("seeds {y}")) }
+    let set: i64 = flora.trees.iter().map(|t| t.stats.seed_set).sum();
+    let alive = flora.trees.iter().filter(|t| t.alive).count();
+    eprintln!("seeds ({:.1} s): set {:.1} g, bank {} cohorts, recruits {}, trees {} alive of {}", s.elapsed().as_secs_f64(), set as f64 / 1e6, flora.seeds.len(), flora.recruits, alive, flora.trees.len());
+    for t in flora.trees.iter().take(3) { eprintln!("seeds: {}", describe(t, &sim, &flora)) }
+    assert!(set > 0, "mature trees set seed");
+    let mut b = Vec::new();
+    tree::encode_seeds(&flora.seeds, &mut b);
+    let (back, used) = tree::decode_seeds(&b).unwrap();
+    assert_eq!((back, used), (flora.seeds.clone(), b.len()));
+    let dead = flora.dead_wood_cells(&sim);
+    assert!(dead.iter().all(|c| sim.world.get(c[0], c[1], c[2]).substance == WOOD));
+    if flora.trees.iter().any(|t| !t.alive && t.wood_mass(&sim.world) > 0) { assert!(!dead.is_empty()) }
+    eprintln!("seeds: {} dead-wood cells offered to the rotters", dead.len());
+}
+
+#[test]
+#[ignore]
+fn a_birch_stand_lifts_its_crowns() {
+    // 5 × 5 birches 1 m apart, 20 years, against an open-grown birch.
     let mut sim = flat(48, 128);
     let mut flora = Flora::new(&sim, 9, START);
-    flora.step_days = 5;
-    for j in 0..3 { for i in 0..3 { flora.plant_tree(&mut sim, 9 + 15 * i, 9 + 15 * j, OAK).expect("planted"); } }
-    let secs = grow(&mut sim, &mut flora, 15, "stand");
-    let base = grass_only(48, 128, 15);
-    let alive = flora.trees.iter().filter(|t| t.alive).count();
-    eprintln!("stand: trees alone {:.3} ms per tree-day; alive {alive}/9; undone {}", (secs - base) * 1e3 / (9.0 * 15.0 * 365.0), flora.tally.undone);
+    affordable(&mut flora);
+    for j in 0..5 { for i in 0..5 { flora.plant_tree(&mut sim, 4 + 10 * i, 4 + 10 * j, BIRCH).expect("planted"); } }
+    let secs = grow(&mut sim, &mut flora, 20, "stand", 5);
+    let base = grass_only(48, 128, 20);
+    let alive = flora.trees.iter().filter(|t| t.alive && t.id < 25).count();
+    eprintln!("stand: trees alone {:.3} ms per tree-day; alive {}/25; undone {}; recruits {}", (secs - base) * 1e3 / (25.0 * 20.0 * 365.0), alive, flora.tally.undone, flora.recruits);
     assert_eq!(flora.tally.undone, 0);
-    let centre = &flora.trees[4];
-    eprintln!("centre tree: {}", describe(centre, &sim.world));
-    let (osim, oflora, _) = open_oak(15);
-    let open = &oflora.trees[0];
-    eprintln!("open tree at 15: {}", describe(open, &osim.world));
+    let inner: Vec<&Tree> = flora.trees.iter().filter(|t| t.alive && t.id < 25 && { let (i, j) = (t.id % 5, t.id / 5); (1..4).contains(&i) && (1..4).contains(&j) }).collect();
+    let cb: Vec<i64> = inner.iter().map(|t| t.crown_base_cells(&sim.world)).collect();
     let shed: u32 = flora.trees.iter().map(|t| t.stats.shed_branches).sum();
-    let cb: Vec<i64> = flora.trees.iter().filter(|t| t.alive).map(|t| t.crown_base_cells()).collect();
-    eprintln!("stand crown bases (cells) {cb:?}, open {}; branches shed: stand {shed}, open {}", open.crown_base_cells(), open.stats.shed_branches);
-    assert!(alive >= 5);
+    eprintln!("centre birch: {}", describe(&flora.trees[12], &sim, &flora));
+    let (osim, oflora, _) = open_tree(BIRCH, 20, START);
+    let open = &oflora.trees[0];
+    eprintln!("open birch: {}", describe(open, &osim, &oflora));
+    let mean = if cb.is_empty() { 0 } else { cb.iter().sum::<i64>() / cb.len() as i64 };
+    eprintln!("inner stand crown bases (cells) {cb:?}, mean {mean}; open {}; branches shed: stand {shed}, open {}", open.crown_base_cells(&osim.world), open.stats.shed_branches);
+    eprintln!("PLAUSIBILITY stand crown base mean {mean} cells vs open {} (literature: clear boles in stands)", open.crown_base_cells(&osim.world));
+    assert!(alive >= 10);
+    // Shading in the stand sheds far more branches than in the open.
+    assert!(shed > 4 * open.stats.shed_branches.max(1), "stand sheds {shed}, open {}", open.stats.shed_branches);
 }
 
 #[test]
-fn growth_is_deterministic() {
+#[ignore]
+fn parents_seed_a_new_generation() {
+    let mut sim = flat(48, 128);
+    let mut flora = Flora::new(&sim, 21, START);
+    affordable(&mut flora);
+    for &(x, y, s) in &[(12, 12, HAZEL), (36, 36, HAZEL), (12, 36, OAK), (36, 12, BIRCH), (24, 24, HAZEL)] { flora.plant_tree(&mut sim, x, y, s).expect("planted"); }
+    let start = Instant::now();
+    flora.grow_days(&mut sim, 100);
+    for y in 0..30 {
+        flora.grow_days(&mut sim, 365);
+        exact(&sim, &format!("regeneration year {y}"));
+        if (y + 1) % 5 == 0 {
+            let alive = flora.trees.iter().filter(|t| t.alive).count();
+            let bank: i64 = flora.seeds.iter().map(|s| s.mass as i64).sum();
+            eprintln!("regeneration y{}: trees {} alive of {}, recruits {}, seed bank {} cohorts {:.1} g", y + 1, alive, flora.trees.len(), flora.recruits, flora.seeds.len(), bank as f64 / 1e6);
+        }
+    }
+    let secs = start.elapsed().as_secs_f64();
+    let tree_days: f64 = flora.trees.iter().map(|t| t.age_days as f64).sum();
+    eprintln!("regeneration: {:.1} s for {:.0} tree-days ({:.3} ms per tree-day incl. grass); seed set {:.1} g", secs, tree_days, secs * 1e3 / tree_days, flora.trees.iter().map(|t| t.stats.seed_set).sum::<i64>() as f64 / 1e6);
+    for t in flora.trees.iter().take(4) { eprintln!("parent: {}", describe(t, &sim, &flora)) }
+    assert!(flora.recruits >= 3, "seedlings appear");
+    // Wood nobody living owns is offered to the rotters.
+    let dead = flora.dead_wood_cells(&sim);
+    eprintln!("regeneration: {} dead-wood cells for the rotters", dead.len());
+    assert!(dead.iter().all(|c| sim.world.get(c[0], c[1], c[2]).substance == WOOD));
+    if flora.trees.iter().any(|t| !t.alive && t.wood_mass(&sim.world) > 0) { assert!(!dead.is_empty()) }
+    let mut b = Vec::new();
+    tree::encode_seeds(&flora.seeds, &mut b);
+    let (back, used) = tree::decode_seeds(&b).unwrap();
+    assert_eq!((back, used), (flora.seeds.clone(), b.len()));
+}
+
+#[test]
+fn growth_is_deterministic_and_saves() {
     let run = || {
         let mut sim = flat(24, 64);
         let mut flora = Flora::new(&sim, 3, START);
-        flora.step_days = 5;
+        affordable(&mut flora);
         flora.plant_tree(&mut sim, 12, 12, BIRCH).unwrap();
         flora.plant_tree(&mut sim, 6, 6, SPRUCE).unwrap();
         flora.plant_tree(&mut sim, 18, 6, HAZEL).unwrap();
         for _ in 0..4 { flora.grow_days(&mut sim, 365); exact(&sim, "det") }
-        for t in &flora.trees { eprintln!("det: {}", describe(t, &sim.world)) }
+        for t in &flora.trees { eprintln!("det: {}", describe(t, &sim, &flora)) }
+        // What one batched engine-light measurement costs here.
+        let mut cells = Vec::new();
+        for t in &flora.trees { cells.extend(t.light_samples(&sim.world).0) }
+        let s0 = Instant::now();
+        let got = fv_plants::light::engine_absorbed(&sim, &cells, &fv_plants::calendar::beams(180), flora.light_ticks);
+        eprintln!("det: one engine light call, {} cells, {} ticks/beam, {}×{}×{} world: {:.2} s (sum {} J/day)", cells.len(), flora.light_ticks, sim.world.nx, sim.world.ny, sim.world.nz, s0.elapsed().as_secs_f64(), got.iter().sum::<i64>());
         // Saved and read back, a tree is the same tree.
         let mut bytes = Vec::new();
         for t in &flora.trees { t.encode(&mut bytes) }
         let mut at = 0;
         for t in &flora.trees {
-            let (mut back, used) = Tree::decode(&bytes[at..]).expect("decodes");
+            let (back, used) = Tree::decode(&bytes[at..]).expect("decodes");
             at += used;
-            back.sync_mirrors(&sim.world);
-            let mut t = t.clone();
-            t.sync_mirrors(&sim.world);
-            let mut a = Vec::new(); let mut b = Vec::new();
-            t.encode(&mut a); back.encode(&mut b);
+            let mut b = Vec::new();
+            back.encode(&mut b);
+            let mut a = Vec::new();
+            t.encode(&mut a);
             assert_eq!(a, b);
-            assert_eq!(back.leaf_mass(), t.leaf_mass());
+            assert_eq!(back.leaf_mass(&sim.world), t.leaf_mass(&sim.world));
         }
-        eprintln!("det: {} bytes encoded for {} trees", bytes.len(), flora.trees.len());
         (sim.world.hash(), bytes)
     };
     assert_eq!(run(), run());
 }
-

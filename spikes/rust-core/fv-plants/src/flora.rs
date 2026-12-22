@@ -7,6 +7,13 @@ use fv_core::rng::hash;
 use fv_core::sim::Sim;
 use fv_core::substance::*;
 
+/// Degree-days above 5 °C a spring needs before seed germinates.
+pub const GERM_DEGREE_DAYS: i64 = 100;
+/// Chance a live seed cohort sends up a seedling in a spring, per mille.
+pub const GERM_PERMILLE: u64 = 200;
+/// Seasons seed stays viable in the soil.
+pub const SEED_YEARS: u32 = 5;
+
 /// Running totals for checks against the literature (µg, µJ).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tally {
@@ -30,13 +37,25 @@ pub struct Flora {
     pub columns: Vec<Column>,
     /// Days a plant-step covers on the growth clock.
     pub step_days: u32,
-    /// Refresh plant light every this many days.
+    /// Refresh plant light every this many days (0: never).
     pub light_every: u32,
+    /// Engine ticks per beam when measuring light (plan A).
+    pub light_ticks: u32,
+    /// Days between measurements of the trees' leaf light (engine radiation,
+    /// batched over all trees); between them it follows the calendar's PAR.
+    pub tree_light_every: u32,
     pub tally: Tally,
     /// Trees and shrubs (their matter is in cells; see [`crate::tree`]).
     pub trees: Vec<crate::tree::Tree>,
     /// Index of the column at (x, y) (`y·nx + x`), u32::MAX where none.
     pub col_at: Vec<u32>,
+    /// The soil seed bank (seed is organic mass in the top soil cells listed).
+    pub seeds: Vec<crate::tree::Seed>,
+    /// The next tree id, and `year + 1` of the last germination.
+    pub next_id: u32,
+    pub germ_year: u32,
+    /// Seedlings recruited from the seed bank.
+    pub recruits: u32,
     /// Where the weather comes from (the labelled stand-in by default).
     pub climate: calendar::Climate,
 }
@@ -46,7 +65,7 @@ impl Flora {
         let columns = grass::columns(&sim.world);
         let mut col_at = vec![u32::MAX; sim.world.nx * sim.world.ny];
         for (i, c) in columns.iter().enumerate() { col_at[c.y as usize * sim.world.nx + c.x as usize] = i as u32 }
-        Flora { seed, day: 0, start_doy, columns, step_days: 1, light_every: 7, tally: Tally::default(), trees: Vec::new(), col_at, climate: calendar::Climate::Temperate }
+        Flora { seed, day: 0, start_doy, columns, step_days: 1, light_every: 7, light_ticks: 8, tree_light_every: crate::tree::LIGHT_EVERY, tally: Tally::default(), trees: Vec::new(), col_at, seeds: Vec::new(), next_id: 0, germ_year: 0, recruits: 0, climate: calendar::Climate::Temperate }
     }
 
     pub fn doy(&self) -> u32 { ((self.start_doy as u64 + self.day) % calendar::DAYS_PER_YEAR as u64) as u32 }
@@ -55,10 +74,12 @@ impl Flora {
     pub fn refresh_light(&mut self, sim: &mut Sim) {
         sim.sync();
         let beams = calendar::beams(self.doy());
-        let w = &sim.world;
-        for col in self.columns.iter_mut() {
-            col.par_j = if col.has_grass(w) { crate::light::absorbed_j(w, col.grass_at(), &beams) } else { 0 };
-        }
+        // Plan A (ruling R2): the engine's own radiation, measured on a copy.
+        let at: Vec<usize> = (0..self.columns.len()).filter(|&i| self.columns[i].has_grass(&sim.world)).collect();
+        let cells: Vec<[usize; 3]> = at.iter().map(|&i| self.columns[i].grass_at()).collect();
+        let got = if cells.is_empty() { Vec::new() } else { crate::light::engine_absorbed(sim, &cells, &beams, self.light_ticks) };
+        for c in self.columns.iter_mut() { c.par_j = 0 }
+        for (k, &i) in at.iter().enumerate() { self.columns[i].par_j = got[k] }
     }
 
     /// Runs `days` plant-days on the growth clock (fine physics held):
@@ -89,12 +110,24 @@ impl Flora {
             }
         }
         self.spread(sim, days);
-        for t in self.trees.iter_mut() {
-            match crate::tree::step(sim, t, &mut self.columns, &self.col_at, doy, days) {
+        let year = ((self.start_doy as u64 + self.day) / calendar::DAYS_PER_YEAR as u64) as u32;
+        self.refresh_tree_light(sim, doy);
+        let mut seeding = Vec::new();
+        for (k, t) in self.trees.iter_mut().enumerate() {
+            let (r, after) = crate::tree::step(sim, t, &self.columns, &self.col_at, doy, days);
+            match r {
                 Some(Ok(b)) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128 }
                 Some(Err(_)) => self.tally.undone += 1,
                 None => {}
             }
+            if after.seed_mass > 0 { seeding.push((k, after.seed_mass)) }
+        }
+        for (k, m) in seeding {
+            crate::tree::disperse(sim, &mut self.trees[k], &self.columns, &self.col_at, &mut self.seeds, m, self.seed ^ year as u64);
+        }
+        if self.germ_year != year + 1 && doy < 180 && crate::tree::degree_days(doy) >= GERM_DEGREE_DAYS {
+            self.germ_year = year + 1;
+            self.germinate(sim, doy, year);
         }
         self.tally.days += days as u64;
     }
@@ -137,14 +170,86 @@ impl Flora {
         let _: Flows = Flows::default();
     }
 
+    /// Trees' leaf light (ruling R2, plan A): when any tree is due, every
+    /// tree with leaves out is measured in **one** call of the engine's own
+    /// radiation ([`crate::light::engine_absorbed`]) on their sampled leaf
+    /// cells. (Buds still steer by the cheap per-cell sky `reach`.)
+    fn refresh_tree_light(&mut self, sim: &mut Sim, doy: u32) {
+        let every = self.tree_light_every;
+        if !self.trees.iter().any(|t| t.light_due(doy, every)) { return }
+        let mut cells = Vec::new();
+        let mut metas = Vec::new();
+        for (k, t) in self.trees.iter().enumerate() {
+            if !(t.alive && t.leaves_on) { continue }
+            let (c, m) = t.light_samples(&sim.world);
+            metas.push((k, cells.len(), c.len(), m));
+            cells.extend(c);
+        }
+        let got = if cells.is_empty() { Vec::new() } else { crate::light::engine_absorbed(sim, &cells, &calendar::beams(doy), self.light_ticks) };
+        for (k, at, n, m) in metas { self.trees[k].apply_light(&m, &got[at..at + n], doy) }
+    }
+
+    /// WOOD cells nobody living owns, for the rotters (WO22) to adopt: the
+    /// wood of trees that died, and shed branches lying in the ground layer.
+    /// Derived from the cells and the graphs; nothing is stored.
+    pub fn dead_wood_cells(&self, sim: &Sim) -> Vec<[usize; 3]> {
+        let w = &sim.world;
+        let mut live = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for t in &self.trees {
+            let cells = t.wood_cells_now(w);
+            if t.alive { live.extend(cells.iter().map(|c| w.idx(c[0], c[1], c[2]))) } else { out.extend(cells) }
+        }
+        for c in &self.columns {
+            let g = c.grass_at();
+            if g[2] < w.nz && w.get(g[0], g[1], g[2]).substance == WOOD && !live.contains(&w.idx(g[0], g[1], g[2])) { out.push(g) }
+        }
+        out.sort_unstable_by_key(|c| w.idx(c[0], c[1], c[2]));
+        out.dedup();
+        out
+    }
+
+    /// Spring in the seed bank (ecophysiology.md §6): each cohort loses its
+    /// species' yearly death share (the dead seed stays in the soil as plain
+    /// organic matter); a live one may germinate one seedling where the
+    /// ground is free, moist and light enough (see [`crate::tree::can_germinate`]);
+    /// seed older than [`SEED_YEARS`] is spent.
+    fn germinate(&mut self, sim: &mut Sim, doy: u32, year: u32) {
+        let seeds = std::mem::take(&mut self.seeds);
+        let mut keep = Vec::with_capacity(seeds.len());
+        for (k, mut s) in seeds.into_iter().enumerate() {
+            let sp = &crate::species::SPECIES[s.species as usize];
+            let units = s.mass as i64 / sp.seed.max(1);
+            let h = hash(self.seed, year as u64, k as u64, 0x9e4);
+            let dying = units * sp.seed_death;
+            let mut units = units - dying / 1_000 - ((h % 1_000) < (dying % 1_000) as u64) as i64;
+            let cell = [s.cell[0] as usize, s.cell[1] as usize, s.cell[2] as usize];
+            if units > 0 && (h >> 16) % 1_000 < GERM_PERMILLE && crate::tree::can_germinate(&sim.world, cell, sp) {
+                let id = self.next_id;
+                let tseed = hash(self.seed, id as u64, cell[0] as u64, cell[1] as u64);
+                if let Some(t) = crate::tree::plant(sim, &self.columns, &self.col_at, cell[0], cell[1], s.species, id, tseed, doy) {
+                    self.next_id += 1;
+                    self.trees.push(t);
+                    self.recruits += 1;
+                    units -= 1;
+                }
+            }
+            s.age += 1;
+            s.mass = (units * sp.seed).clamp(0, u32::MAX as i64) as u32;
+            if units > 0 && (s.age as u32) < SEED_YEARS { keep.push(s) }
+        }
+        self.seeds = keep;
+    }
+
     /// Starts a seedling of `species` on the soil column at (x, y) (see
     /// [`crate::tree::plant`]). Returns its index in `trees`.
     pub fn plant_tree(&mut self, sim: &mut Sim, x: usize, y: usize, species: u8) -> Option<usize> {
         sim.sync();
-        let id = self.trees.len() as u32;
+        let id = self.next_id;
         let seed = hash(self.seed, id as u64, x as u64, y as u64);
         let doy = self.doy();
-        let t = crate::tree::plant(sim, &mut self.columns, &self.col_at, x, y, species, id, seed, doy)?;
+        let t = crate::tree::plant(sim, &self.columns, &self.col_at, x, y, species, id, seed, doy)?;
+        self.next_id += 1;
         self.trees.push(t);
         Some(self.trees.len() - 1)
     }
