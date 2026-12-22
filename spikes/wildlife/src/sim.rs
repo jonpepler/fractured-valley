@@ -1,0 +1,417 @@
+//! **Stepping the valley.** One world tick: minds decide (through a [`Brain`]), bodies move, eat,
+//! digest, grow, burn and die; pregnancies build and birth; mothers feed their young; once a day
+//! plants and fields grow and dead matter decays; the valley edge lets animals in and out
+//! (ruling R2). Animals step in id order; chance comes only from `hash(seed, tick, id, salt)`.
+//!
+//! Books: [`Sim::mass_gap`] and [`Sim::energy_gap`] are 0 after every tick, and
+//! [`Sim::first_impossible`] is `None` (nothing negative), the same rules as fv-core.
+
+use crate::body::{self, Animal, Flows, Food, Intent};
+use crate::species::{Species, ALL};
+use crate::units::*;
+use crate::world::{Tissue, Valley, TISSUES};
+use fv_mind_lab::rng::{hash, StateHasher};
+use std::hash::{Hash, Hasher};
+
+/// Decides what each animal does. The mind layer implements it (`crate::brain`); tests use simple
+/// drivers. `decide` sees the world through `Sim` but a mind-backed brain only passes a mind
+/// what its senses deliver (22.11).
+pub trait Brain {
+    /// Called once per tick for each living animal, in id order, before bodies act.
+    fn decide(&mut self, sim: &Sim, i: usize) -> Intent;
+    /// An animal was born, arrived or died (`alive` false): keep per-animal state in step.
+    fn born(&mut self, _sim: &Sim, _id: u32) {}
+    fn died(&mut self, _id: u32, _cause: Cause) {}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cause { Hunger, Age, Killed, Left }
+
+/// Counts for measures and tests.
+#[derive(Clone, Debug, Default, Hash)]
+pub struct Stats {
+    pub births: [u32; 4],
+    pub deaths: [[u32; 4]; 4],
+    pub arrived: [u32; 4],
+    pub left: [u32; 4],
+    pub kills: [u32; 4],
+}
+
+/// Switches (all off by default; each is hashed only when on).
+#[derive(Clone, Copy, Debug, Default, Hash)]
+pub struct Switches {
+    /// Ruling R2: animals come in across the valley edge at a fixed, logged rate per species,
+    /// and leave if they walk off it.
+    pub open_edge: bool,
+}
+
+pub struct Sim {
+    pub seed: u64,
+    pub tick: u32,
+    pub valley: Valley,
+    pub animals: Vec<Animal>,
+    pub next_id: u32,
+    pub stats: Stats,
+    pub sw: Switches,
+}
+
+/// Immigration per species, animals per year into the whole valley edge [U: a labelled boundary
+/// condition sized to a few per cent of the expected population; ruling R2].
+/// The first tick of a run. Ticks count from here so founders can be born before the run starts
+/// (their `born` tick is earlier); `Sim::day` counts from it.
+pub const EPOCH: u32 = 20 * YEAR;
+
+pub const EDGE_IN_PER_YEAR: [u32; 4] = [4, 6, 2, 20];
+
+impl Sim {
+    pub fn new(seed: u64, w: i32, h: i32) -> Sim {
+        let valley = Valley::new(seed, w, h);
+        let mut s = Sim { seed, tick: EPOCH, valley, animals: vec![], next_id: 0, stats: Stats::default(), sw: Switches::default() };
+        s.close_books();
+        s
+    }
+
+    /// Record the start totals; call after placing the first animals.
+    pub fn close_books(&mut self) {
+        let m = self.total();
+        // Founders placed before this are part of the start, not arrivals.
+        self.valley.books.edge_in = Mass::ZERO;
+        self.valley.books.edge_out = Mass::ZERO;
+        self.valley.books.sun_in = 0;
+        self.valley.books.heat_out = 0;
+        self.valley.books.mass0 = m.total();
+        self.valley.books.energy0 = m.energy();
+    }
+
+    /// All matter: valley plus animals.
+    pub fn total(&self) -> Mass {
+        let mut m = self.valley.held();
+        for a in &self.animals { m.add(a.mass()); }
+        m
+    }
+    pub fn mass_gap(&self) -> i64 {
+        let b = &self.valley.books;
+        self.total().total() + b.edge_out.total() - b.edge_in.total() - b.mass0
+    }
+    pub fn energy_gap(&self) -> i64 {
+        let b = &self.valley.books;
+        self.total().energy() + b.heat_out - b.sun_in + b.edge_out.energy() - b.edge_in.energy() - b.energy0
+    }
+    /// The first pool found negative, if any.
+    pub fn first_impossible(&self) -> Option<String> {
+        if self.valley.air < 0 { return Some("air".into()); }
+        for (i, t) in self.valley.tiles.iter().enumerate() {
+            if t.veg.iter().any(|&v| v < 0) || t.reserve < 0 || t.voles < 0 || t.insects < 0 || t.dung.any_negative() || t.litter.any_negative() {
+                return Some(format!("tile {i}"));
+            }
+        }
+        for c in &self.valley.carcasses { if c.body.any_negative() { return Some(format!("carcass {}", c.id)); } }
+        for a in &self.animals {
+            if a.fat < 0 || a.lean < 0 || a.gut.any_negative() || a.preg.any_negative() { return Some(format!("animal {}", a.id)); }
+        }
+        None
+    }
+
+    pub fn day(&self) -> u32 { (self.tick - EPOCH) / DAY }
+    pub fn year(&self) -> u32 { self.day() / YEAR_D }
+    pub fn doy(&self) -> u32 { self.day() % YEAR_D }
+    pub fn index_of(&self, id: u32) -> Option<usize> { self.animals.binary_search_by_key(&id, |a| a.id).ok() }
+
+    /// Place an animal (a founder or an arrival), its matter taken from outside: booked as
+    /// `edge_in`. Returns its id.
+    pub fn place(&mut self, sp: u8, female: bool, age_d: u32, x: i32, y: i32) -> u32 {
+        let s = &ALL[sp as usize];
+        let share = (age_d as i64 * 1000 / s.mature_d.max(1) as i64).min(1000);
+        let lean = s.born_lean_mg + (s.lean_mg - s.born_lean_mg) * share / 1000;
+        let fat = s.fat_max_mg / 2 * lean / s.lean_mg;
+        let id = self.next_id; self.next_id += 1;
+        let born = self.tick.saturating_sub(age_d * DAY);
+        let mut a = body::newborn(id, sp, female, born, x, y, u32::MAX, lean, fat);
+        a.mother = None;
+        self.valley.books.edge_in.add(a.mass());
+        self.animals.push(a);
+        id
+    }
+
+    /// One tick.
+    pub fn step(&mut self, brain: &mut dyn Brain) {
+        if (self.tick - EPOCH) % DAY == 0 {
+            let (y, d) = (self.year(), self.doy());
+            self.valley.day(y, d);
+            if self.sw.open_edge { self.edge_day(brain); }
+            // Conception (a labelled stand-in until mate-finding is a mind act): each day, each
+            // female that can conceive and has met a male does.
+            for i in 0..self.animals.len() { self.try_conceive(i); }
+        }
+        // Minds decide, in id order, from the state at the start of the tick.
+        let n = self.animals.len();
+        let mut intents = Vec::with_capacity(n);
+        for i in 0..n { intents.push(brain.decide(self, i)); }
+        let mut dead: Vec<(u32, Cause)> = vec![];
+        let mut births: Vec<(usize, u8)> = vec![];
+        let (mut air, mut heat) = (0i64, 0i64);
+        for i in 0..n {
+            let mut f = Flows::default();
+            let intent = intents[i];
+            self.animals[i].intent = intent;
+            let moved = self.move_body(i, intent);
+            self.eat(i, intent);
+            let a = &mut self.animals[i];
+            body::digest(a, &mut f);
+            body::grow(a, self.tick, &mut f);
+            body::metabolise(a, moved, &mut f);
+            // Dung falls where the animal is.
+            let (x, y) = (a.x, a.y);
+            self.valley.tile_at_mut(x, y).dung.add(f.dung);
+            air += f.air; heat += f.heat;
+            self.pregnancy(i, &mut births, &mut air, &mut heat);
+            self.nurse(i, &mut air, &mut heat);
+            let a = &self.animals[i];
+            if body::starved(a) { dead.push((a.id, Cause::Hunger)); }
+            else if a.age_d(self.tick) > a.species().max_age_d { dead.push((a.id, Cause::Age)); }
+        }
+        self.valley.air += air;
+        self.valley.books.heat_out += heat;
+        for (i, k) in births { self.give_birth(i, k, brain); }
+        for (id, cause) in dead { self.kill(id, cause, brain); }
+        self.tick += 1;
+    }
+
+    /// Move toward the intent's point; returns cm moved.
+    fn move_body(&mut self, i: usize, intent: Intent) -> i64 {
+        let (wcm, hcm) = (self.valley.width_cm(), self.valley.height_cm());
+        let sp = self.animals[i].species();
+        let (tx, ty, speed) = match intent {
+            Intent::Walk { x, y } => (x, y, sp.walk_cm),
+            Intent::Forage { x, y, .. } => (x, y, sp.forage_cm),
+            Intent::Flee { from_x, from_y } => {
+                let a = &self.animals[i];
+                let (dx, dy) = ((a.x - from_x) as i64, (a.y - from_y) as i64);
+                let d = isqrt(dx * dx + dy * dy).max(1);
+                (a.x + (dx * sp.run_cm as i64 / d) as i32, a.y + (dy * sp.run_cm as i64 / d) as i32, sp.run_cm)
+            }
+            Intent::Chase { target } => match self.index_of(target) {
+                Some(j) => (self.animals[j].x, self.animals[j].y, sp.run_cm),
+                None => return 0,
+            },
+            _ => { self.animals[i].moved = 0; return 0; }
+        };
+        let a = &mut self.animals[i];
+        let (dx, dy) = ((tx - a.x) as i64, (ty - a.y) as i64);
+        let d = isqrt(dx * dx + dy * dy);
+        let step = d.min(speed as i64);
+        if d > 0 {
+            a.x += (dx * step / d) as i32; a.y += (dy * step / d) as i32;
+        }
+        // The edge: with the open edge on, walking off it leaves the valley (handled daily by
+        // `edge_day`); otherwise the edge is a wall.
+        if !self.sw.open_edge { a.x = a.x.clamp(0, wcm - 1); a.y = a.y.clamp(0, hcm - 1); }
+        a.moved = step as i32;
+        // Stride phase advances by distance over stride length; stride ~ 2.3·Fr^0.3·h (movement
+        // note): here a fixed 1.2 m stride at walk for tier 1 (phase only feeds the renderer).
+        a.phase = a.phase.wrapping_add((step * 65_536 / 120).min(65_535) as u16);
+        step
+    }
+
+    /// Take one tick's bites of the intended food into the gut.
+    fn eat(&mut self, i: usize, intent: Intent) {
+        let Intent::Forage { food, .. } = intent else { return };
+        let a = &self.animals[i];
+        let sp = a.species();
+        let room = (sp.gut_mg - a.gut.total()).max(0);
+        // A body eats in proportion to its size (young eat less).
+        let bite = (sp.bite_mg * a.lean / sp.lean_mg.max(1)).max(1).min(room);
+        if bite == 0 { return; }
+        let (x, y) = (a.x, a.y);
+        let got = match food {
+            Food::Tissue(k) => Mass::of(Sub::Plant, self.valley.take_tissue(x, y, TISSUES[k as usize], bite)),
+            Food::Voles => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.voles); t.voles -= e; Mass::of(Sub::Lean, e) }
+            Food::Insects => { let t = self.valley.tile_at_mut(x, y); let e = bite.min(t.insects); t.insects -= e; Mass::of(Sub::Lean, e) }
+            Food::Carcass(cid) => {
+                let mut got = Mass::ZERO;
+                if let Some(c) = self.valley.carcasses.iter_mut().find(|c| c.id == cid) {
+                    if dist(c.x, c.y, x, y) <= 200 {
+                        let mut left = bite;
+                        for sub in [Sub::Fat, Sub::Lean] {
+                            let e = left.min(c.body.get(sub)); c.body.0[sub as usize] -= e; got.0[sub as usize] += e; left -= e;
+                        }
+                    }
+                }
+                got
+            }
+        };
+        self.animals[i].gut.add(got);
+    }
+
+    /// Build the young from the mother's fat while pregnant; note births that are due.
+    fn pregnancy(&mut self, i: usize, births: &mut Vec<(usize, u8)>, air: &mut i64, heat: &mut i64) {
+        let tick = self.tick;
+        let a = &mut self.animals[i];
+        if a.preg_n == 0 { return; }
+        let sp = a.species();
+        let want_lean = sp.born_lean_mg * a.preg_n as i64;
+        let want_fat = sp.born_fat_mg * a.preg_n as i64;
+        let left = (a.preg_due.saturating_sub(tick)).max(1) as i64;
+        // Spread what's still needed over the ticks left; fat is paid at 75 % efficiency for lean.
+        let need_l = ((want_lean - a.preg.get(Sub::Lean)) / left).max(0);
+        let need_f = ((want_fat - a.preg.get(Sub::Fat)) / left).max(0);
+        let cost = (need_l * Sub::Lean.energy() * 1000 / 750 + Sub::Fat.energy() - 1) / Sub::Fat.energy() + need_f;
+        if cost <= a.fat {
+            a.fat -= cost;
+            a.preg.0[Sub::Lean as usize] += need_l; a.preg.0[Sub::Fat as usize] += need_f;
+            *air += cost - need_l - need_f;
+            *heat += cost * Sub::Fat.energy() - need_l * Sub::Lean.energy() - need_f * Sub::Fat.energy();
+        } else if a.fat == 0 {
+            // Too thin to carry: the pregnancy is lost (resorbed: its matter becomes the mother's fat
+            // worth, the rest respired).
+            let p = a.preg.take_all();
+            let e = p.energy();
+            let fat = e / Sub::Fat.energy();
+            a.fat += fat; a.preg_n = 0;
+            *air += p.total() - fat; *heat += e - fat * Sub::Fat.energy();
+            return;
+        }
+        if tick >= a.preg_due { births.push((i, a.preg_n)); }
+    }
+
+    fn give_birth(&mut self, i: usize, n: u8, brain: &mut dyn Brain) {
+        let tick = self.tick;
+        let (mid, sp, x, y) = { let a = &self.animals[i]; (a.id, a.sp, a.x, a.y) };
+        let mut p = self.animals[i].preg.take_all();
+        self.animals[i].preg_n = 0;
+        let (lean_each, fat_each) = (p.get(Sub::Lean) / n as i64, p.get(Sub::Fat) / n as i64);
+        for k in 0..n {
+            let id = self.next_id; self.next_id += 1;
+            let female = hash(self.seed, tick as u64, id as u64, 0x5e7) % 2 == 0;
+            let young = body::newborn(id, sp, female, tick, x, y, mid, lean_each, fat_each);
+            p.0[Sub::Lean as usize] -= lean_each; p.0[Sub::Fat as usize] -= fat_each;
+            self.animals.push(young);
+            self.stats.births[sp as usize] += 1;
+            let _ = k;
+            brain.born(self, id);
+        }
+        // Rounding scraps go to the mother's fat as their energy allows; the rest is respired.
+        let e = p.energy(); let fat = e / Sub::Fat.energy();
+        self.animals[i].fat += fat;
+        self.valley.air += p.total() - fat;
+        self.valley.books.heat_out += e - fat * Sub::Fat.energy();
+    }
+
+    /// A mother feeds each unweaned young of hers milk from her fat (as gut fat for the young).
+    fn nurse(&mut self, i: usize, _air: &mut i64, _heat: &mut i64) {
+        let a = &self.animals[i];
+        let Some(mid) = a.mother else { return };
+        if a.age_d(self.tick) >= a.species().wean_d { return; }
+        let Some(m) = self.index_of(mid) else { return };
+        let sp = a.species();
+        // Milk to cover twice the young's resting burn, if it has room and the mother has fat.
+        let want = (sp.burn_mj_tick(a.lean) * 2 / Sub::Fat.energy()).max(1);
+        let room = (sp.gut_mg * a.lean / sp.lean_mg - a.gut.total()).max(0);
+        let near = dist(a.x, a.y, self.animals[m].x, self.animals[m].y) <= 2_000;
+        if !near { return; }
+        let give = want.min(room).min(self.animals[m].fat);
+        self.animals[m].fat -= give;
+        self.animals[i].gut.0[Sub::Fat as usize] += give;
+    }
+
+    /// Conception: a mature female in condition, in season, meets a mature male of her kind
+    /// within `MATE_CM` (a labelled stand-in until mate-finding is in the mind layer).
+    pub fn try_conceive(&mut self, i: usize) -> bool {
+        const MATE_CM: i64 = 50_000;
+        let tick = self.tick; let doy = self.doy(); let year = self.year();
+        let a = &self.animals[i];
+        let sp: &Species = a.species();
+        if !a.female || a.preg_n > 0 || !a.mature(tick) { return false; }
+        if a.brood_year == year && a.broods >= sp.broods { return false; }
+        // The window: births fall between birth_from and birth_to, so conception gestation earlier.
+        let due = doy + sp.gestation_d;
+        let due_doy = due % YEAR_D;
+        if !(sp.birth_from_d..=sp.birth_to_d).contains(&due_doy) { return false; }
+        if a.fat * 1000 < sp.fat_max_mg * sp.breed_fat { return false; }
+        let (x, y, s) = (a.x, a.y, a.sp);
+        let male = self.animals.iter().any(|b| b.sp == s && !b.female && b.mature(tick) && dist(b.x, b.y, x, y) <= MATE_CM);
+        if !male { return false; }
+        let (lo, hi) = sp.litter;
+        let id = a.id;
+        let n = lo + (hash(self.seed, tick as u64, id as u64, 0x11e7) % (hi - lo + 1) as u64) as u8;
+        let a = &mut self.animals[i];
+        if a.brood_year != year { a.brood_year = year; a.broods = 0; }
+        a.broods += 1; a.preg_n = n; a.preg_due = tick + sp.gestation_d * DAY;
+        true
+    }
+
+    /// Death: the body becomes a carcass where it lies.
+    pub fn kill(&mut self, id: u32, cause: Cause, brain: &mut dyn Brain) {
+        let Some(i) = self.index_of(id) else { return };
+        let a = self.animals.remove(i);
+        let mut m = a.mass();
+        // Energy owed but not yet taken stays unbooked (it was never moved): nothing to do.
+        if cause == Cause::Left {
+            self.valley.books.edge_out.add(m);
+        } else {
+            let t = self.tick;
+            let body = m.take_all();
+            self.valley.add_carcass(a.x, a.y, a.sp, t, body);
+        }
+        let by = match cause { Cause::Hunger => 0, Cause::Age => 1, Cause::Killed => 2, Cause::Left => 3 };
+        if cause == Cause::Left { self.stats.left[a.sp as usize] += 1; } else { self.stats.deaths[a.sp as usize][by] += 1; }
+        brain.died(id, cause);
+    }
+
+    /// Once a day with the open edge on: arrivals at seeded edge points, and animals past the edge
+    /// leave.
+    fn edge_day(&mut self, brain: &mut dyn Brain) {
+        let (wcm, hcm) = (self.valley.width_cm(), self.valley.height_cm());
+        let gone: Vec<u32> = self.animals.iter().filter(|a| a.x < 0 || a.y < 0 || a.x >= wcm || a.y >= hcm).map(|a| a.id).collect();
+        for id in gone { self.kill(id, Cause::Left, brain); }
+        let day = self.day();
+        for sp in 0..4u8 {
+            let rate = EDGE_IN_PER_YEAR[sp as usize] as u64;
+            // A daily chance of rate/365 (in parts per 365,000).
+            if hash(self.seed, day as u64, sp as u64, 0xed9e) % 365_000 >= rate * 1000 { continue; }
+            let r = hash(self.seed, day as u64, sp as u64, 0xed9f);
+            let along = (r % 1000) as i64;
+            let (x, y) = match (r >> 10) % 4 {
+                0 => ((wcm as i64 * along / 1000) as i32, 0),
+                1 => ((wcm as i64 * along / 1000) as i32, hcm - 1),
+                2 => (0, (hcm as i64 * along / 1000) as i32),
+                _ => (wcm - 1, (hcm as i64 * along / 1000) as i32),
+            };
+            let female = (r >> 20) % 2 == 0;
+            // Arrivals are young adults (dispersers).
+            let age = ALL[sp as usize].mature_d;
+            let id = self.place(sp, female, age, x, y);
+            self.stats.arrived[sp as usize] += 1;
+            brain.born(self, id);
+        }
+    }
+
+    /// The state hash: every integer of world truth, in a fixed order.
+    pub fn state_hash(&self) -> u64 {
+        let mut h = StateHasher::new(self.seed);
+        self.tick.hash(&mut h);
+        for t in &self.valley.tiles { t.hash(&mut h); }
+        self.valley.carcasses.len().hash(&mut h);
+        for c in &self.valley.carcasses { c.hash(&mut h); }
+        self.valley.air.hash(&mut h);
+        self.valley.books.hash(&mut h);
+        self.animals.len().hash(&mut h);
+        for a in &self.animals { a.hash(&mut h); }
+        self.next_id.hash(&mut h);
+        self.stats.hash(&mut h);
+        if self.sw.open_edge { self.sw.hash(&mut h); }
+        h.finish()
+    }
+
+    /// Living animals of a species.
+    pub fn count(&self, sp: u8) -> usize { self.animals.iter().filter(|a| a.sp == sp).count() }
+}
+
+/// Which plant tissue a species most wants on this tile now (for drivers and the mind's guess).
+pub fn best_tissue(s: &Species, v: &Valley, x: i32, y: i32) -> Option<Tissue> {
+    let t = v.tile_at(x, y);
+    let w = [s.diet.grass, s.diet.browse, s.diet.shoot, s.diet.bark, s.diet.seed];
+    let mut best = None; let mut bv = 0i64;
+    for k in 0..5 { let v = t.veg[k] * w[k] as i64; if v > bv { bv = v; best = Some(TISSUES[k]); } }
+    best
+}

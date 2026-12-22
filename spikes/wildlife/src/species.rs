@@ -1,0 +1,167 @@
+//! Species defined by parameters (WO26 deliverable 1).
+//!
+//! Every number is a literature value or derived from one, with the source named in
+//! `research/wildlife-2026-12-22/allometry-and-life-history.md` (store). Values derived from body
+//! mass by an allometric law are computed offline and written here as integers with the formula
+//! in the comment, so no power function runs in the sim. Tags: [V] read in the primary source,
+//! [S] through a secondary source, [U] handbook value still to check, [D] derived here.
+//!
+//! Body composition is booked as dry matter: lean dry mass is taken as 25 % of live mass [U], and
+//! fat as a share of live mass that ranges between `fat_min` (dead of starvation once fat is
+//! gone and lean has fallen below `starve_lean` of the adult's) and `fat_max`.
+
+use crate::units::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Plan { Quadruped, Bird }
+
+/// What a species can eat, and how much it wants each (per mille). The mind's preferences start
+/// from these; outcomes change them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Diet {
+    pub grass: u16, pub browse: u16, pub shoot: u16, pub bark: u16, pub seed: u16,
+    /// Small prey fields (stand-ins, ruling R1).
+    pub voles: u16, pub insects: u16,
+    /// Carcasses, and live prey animals (by species index).
+    pub carrion: u16, pub prey: [u16; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Species {
+    pub name: &'static str,
+    pub plan: Plan,
+    /// Adult live mass (g).
+    pub mass_g: i64,
+    /// Adult lean dry mass (mg).
+    pub lean_mg: i64,
+    /// Fat (mg): the least a living adult in poor condition has, and the most it can carry.
+    pub fat_min_mg: i64,
+    pub fat_max_mg: i64,
+    /// Below this share (per mille) of its full lean a body with no fat left dies of hunger.
+    pub starve_lean: i64,
+    /// Field metabolic rate at adult size (J/day): Nagy 1999 / 2005. Juveniles burn in
+    /// proportion to lean^0.75, approximated per mille of adult by [`Species::burn_share`].
+    pub fmr_j_day: i64,
+    /// Net cost of transport walking (mJ per cm): Taylor, Heglund & Maloiy 1982,
+    /// 10.7·M^−0.316 J/(kg·m) × M [U intercept].
+    pub cot_mj_cm: i64,
+    /// Share of eaten energy kept (per mille): plant, meat.
+    pub assim_plant: i64,
+    pub assim_meat: i64,
+    /// The most the gut holds (mg) and the most eaten per tick while feeding (mg).
+    pub gut_mg: i64,
+    pub bite_mg: i64,
+    /// Ticks for the gut to pass half of what it holds (digestion rate).
+    pub gut_half_ticks: i64,
+    pub diet: Diet,
+    /// Speeds (cm per tick): walking, foraging, running flat out.
+    pub walk_cm: i32,
+    pub forage_cm: i32,
+    pub run_cm: i32,
+    /// Senses (cm): sight in the open, hearing.
+    pub sight_cm: i32,
+    pub hear_cm: i32,
+    /// Life history.
+    pub mature_d: u32,
+    pub max_age_d: u32,
+    /// Young per birth (min, max), births per season (max), gestation (days), first day of the
+    /// year a birth can happen, last day.
+    pub litter: (u8, u8),
+    pub broods: u8,
+    pub gestation_d: u32,
+    pub birth_from_d: u32,
+    pub birth_to_d: u32,
+    /// Newborn lean and fat (mg); days to weaning (fed by the mother until then).
+    pub born_lean_mg: i64,
+    pub born_fat_mg: i64,
+    pub wean_d: u32,
+    /// A mother must hold at least this share of `fat_max` (per mille) to conceive.
+    pub breed_fat: i64,
+    /// Territorial (defends a core against its own kind) and social (moves with others).
+    pub territorial: bool,
+    pub social: bool,
+}
+
+impl Species {
+    /// Burn per tick (mJ) of a body with `lean` mg of lean, resting: FMR × (lean/adult)^0.75,
+    /// with the power from a fixed table (no float in the tick).
+    pub fn burn_mj_tick(&self, lean: i64) -> i64 {
+        let share = Self::burn_share(lean * 1000 / self.lean_mg.max(1));
+        self.fmr_j_day * 1000 / DAY as i64 * share / 1000
+    }
+    /// (x/1000)^0.75 × 1000 for x in per mille, by a 21-point table and linear interpolation.
+    pub fn burn_share(x: i64) -> i64 {
+        const T: [i64; 21] = [0, 106, 178, 241, 299, 354, 405, 455, 503, 549, 595, 639, 682, 724, 765, 806, 846, 885, 924, 962, 1000];
+        let x = x.clamp(0, 1000);
+        let i = (x / 50) as usize;
+        if i >= 20 { return 1000; }
+        T[i] + (T[i + 1] - T[i]) * (x - i as i64 * 50) / 50
+    }
+}
+
+/// Roe deer, *Capreolus capreolus*. 25 kg [U]; FMR 4.82·M(g)^0.734 = 8150 kJ/d [D, Nagy 1999 S];
+/// COT 10.7·25^−0.316 = 3.84 J/(kg·m) → 96 J/m [D]; a concentrate-selector browser; one litter of
+/// 1–3 (usually 2) in mid-May to June after delayed implantation [U]; mature at 14 months [U];
+/// lives to about 15 years [U]; top speed 60 km/h [V, Hirt 2017].
+pub const ROE: Species = Species {
+    name: "roe deer", plan: Plan::Quadruped, mass_g: 25_000,
+    lean_mg: 6_250_000, fat_min_mg: 500_000, fat_max_mg: 3_000_000, starve_lean: 750,
+    fmr_j_day: 8_150_000, cot_mj_cm: 960, assim_plant: 600, assim_meat: 0,
+    gut_mg: 1_200_000, bite_mg: 800, gut_half_ticks: 2_400,
+    diet: Diet { grass: 300, browse: 700, shoot: 800, bark: 100, seed: 600, voles: 0, insects: 0, carrion: 0, prey: [0; 4] },
+    walk_cm: 1_500, forage_cm: 300, run_cm: 22_500, sight_cm: 30_000, hear_cm: 30_000,
+    mature_d: 425, max_age_d: 15 * 365, litter: (1, 3), broods: 1, gestation_d: 290, birth_from_d: 130, birth_to_d: 175,
+    born_lean_mg: 375_000, born_fat_mg: 30_000, wean_d: 90, breed_fat: 400, territorial: false, social: false,
+};
+
+/// Brown hare, *Lepus europaeus*. 3.8 kg [U]; FMR 2050 kJ/d [D]; COT 7.1 J/(kg·m) → 27 J/m [D];
+/// a grazer; 2–4 leverets per litter, up to 4 litters from February to September, 42 days'
+/// gestation [U]; mature at 7–8 months [U]; top speed 70 km/h [V, Hirt 2017].
+pub const HARE: Species = Species {
+    name: "brown hare", plan: Plan::Quadruped, mass_g: 3_800,
+    lean_mg: 950_000, fat_min_mg: 40_000, fat_max_mg: 380_000, starve_lean: 750,
+    fmr_j_day: 2_050_000, cot_mj_cm: 270, assim_plant: 550, assim_meat: 0,
+    gut_mg: 150_000, bite_mg: 200, gut_half_ticks: 600,
+    diet: Diet { grass: 900, browse: 100, shoot: 400, bark: 300, seed: 500, voles: 0, insects: 0, carrion: 0, prey: [0; 4] },
+    walk_cm: 1_500, forage_cm: 200, run_cm: 27_000, sight_cm: 20_000, hear_cm: 30_000,
+    mature_d: 225, max_age_d: 12 * 365, litter: (2, 4), broods: 4, gestation_d: 42, birth_from_d: 40, birth_to_d: 260,
+    born_lean_mg: 30_000, born_fat_mg: 3_000, wean_d: 30, breed_fat: 300, territorial: false, social: false,
+};
+
+/// Red fox, *Vulpes vulpes*. 6 kg [U]; FMR 2860 kJ/d [D]; COT 6.0 J/(kg·m) → 36 J/m [D]; a
+/// small-mammal, lagomorph and carrion generalist that also eats fruit; 4–5 cubs born late March
+/// after 52 days [U]; mature at 10 months [U]; top speed 48–72 km/h [V, Hirt 2017]. Territorial.
+pub const FOX: Species = Species {
+    name: "red fox", plan: Plan::Quadruped, mass_g: 6_000,
+    lean_mg: 1_500_000, fat_min_mg: 60_000, fat_max_mg: 900_000, starve_lean: 750,
+    fmr_j_day: 2_860_000, cot_mj_cm: 360, assim_plant: 500, assim_meat: 850,
+    gut_mg: 300_000, bite_mg: 1_000, gut_half_ticks: 1_000,
+    diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 300, voles: 900, insects: 300, carrion: 800, prey: [400, 600, 0, 300] },
+    walk_cm: 1_800, forage_cm: 600, run_cm: 19_500, sight_cm: 15_000, hear_cm: 20_000,
+    mature_d: 300, max_age_d: 10 * 365, litter: (3, 6), broods: 1, gestation_d: 52, birth_from_d: 75, birth_to_d: 110,
+    born_lean_mg: 25_000, born_fat_mg: 2_000, wean_d: 60, breed_fat: 300, territorial: true, social: false,
+};
+
+/// Great tit, *Parus major*. 18 g [U]; FMR 75 kJ/d [D, Nagy bird equation, coefficient U];
+/// insects in the breeding season, seeds and mast in winter; one clutch of 6–12 laid late April,
+/// 14 days' incubation folded into `gestation_d` [U]; breeds at one year; territory 0.3–2.3 ha.
+pub const TIT: Species = Species {
+    name: "great tit", plan: Plan::Bird, mass_g: 18,
+    lean_mg: 4_500, fat_min_mg: 200, fat_max_mg: 2_000, starve_lean: 800,
+    fmr_j_day: 75_000, cot_mj_cm: 0, assim_plant: 700, assim_meat: 800,
+    gut_mg: 1_500, bite_mg: 20, gut_half_ticks: 120,
+    diet: Diet { grass: 0, browse: 0, shoot: 0, bark: 0, seed: 700, voles: 0, insects: 900, carrion: 0, prey: [0; 4] },
+    walk_cm: 13_500, forage_cm: 300, run_cm: 13_500, sight_cm: 5_000, hear_cm: 10_000,
+    mature_d: 300, max_age_d: 9 * 365, litter: (6, 12), broods: 1, gestation_d: 14, birth_from_d: 120, birth_to_d: 150,
+    born_lean_mg: 400, born_fat_mg: 20, wean_d: 35, breed_fat: 300, territorial: true, social: false,
+};
+
+/// Species by index: the order `Diet::prey` uses.
+pub const ALL: [Species; 4] = [ROE, HARE, FOX, TIT];
+pub const ROE_I: u8 = 0;
+pub const HARE_I: u8 = 1;
+pub const FOX_I: u8 = 2;
+pub const TIT_I: u8 = 3;
+
+/// Live-mass check: lean dry is 25 % of live mass in every species.
+pub fn lean_is_quarter(s: &Species) -> bool { s.lean_mg == s.mass_g * MG / 4 }

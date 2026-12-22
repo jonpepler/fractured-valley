@@ -1,0 +1,169 @@
+//! **Bodies and their books (22.2, design note §4).** An animal is a point body (cost tier 1)
+//! with booked pools: gut contents, fat, lean, and a pregnancy. Every flow moves matter between
+//! pools, tiles, carcasses and the air; nothing is created. Energy is the pools' chemical energy
+//! by composition; what leaves as respiration is counted as heat.
+
+use crate::species::{Species, ALL};
+use crate::units::*;
+
+/// What the body is doing this tick: set by the animal's mind layer (`crate::brain`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Intent {
+    /// Lie up (resting burn only).
+    Rest,
+    /// Asleep: resting burn, senses dulled.
+    Sleep,
+    /// Walk to a point at walking pace.
+    Walk { x: i32, y: i32 },
+    /// Move slowly to a point while eating `food` on the way and where it ends up.
+    Forage { x: i32, y: i32, food: Food },
+    /// Run flat out away from a point.
+    Flee { from_x: i32, from_y: i32 },
+    /// Run flat out at an animal (a chase); `crate::sim` resolves the catch.
+    Chase { target: u32 },
+    /// Stand still, alert.
+    Alert,
+}
+
+/// Something an animal can eat (the body's side of a mind's food concepts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Food { Tissue(u8), Voles, Insects, Carcass(u32) }
+
+#[derive(Clone, Debug, Hash)]
+pub struct Animal {
+    pub id: u32,
+    pub sp: u8,
+    pub female: bool,
+    pub born: u32,
+    pub x: i32,
+    pub y: i32,
+    /// Matter in the gut, not yet digested.
+    pub gut: Mass,
+    pub fat: i64,
+    pub lean: i64,
+    /// The most lean this body has had (starvation is judged against it).
+    pub lean_peak: i64,
+    /// Energy burnt but not yet taken from a pool (mJ, always below one mg of fat's worth).
+    pub owed_mj: i64,
+    /// A pregnancy: the young's matter as it builds, how many, and when they're due.
+    pub preg: Mass,
+    pub preg_n: u8,
+    pub preg_due: u32,
+    /// Broods this year, and the year counted.
+    pub broods: u8,
+    pub brood_year: u32,
+    pub mother: Option<u32>,
+    pub intent: Intent,
+    /// Distance moved last tick (cm), and stride phase (a wrapping u16 per the movement note).
+    pub moved: i32,
+    pub phase: u16,
+    pub heading: i32,
+    /// Wounds from attacks (0 = whole); a body with 3 is down.
+    pub wounds: u8,
+}
+
+impl Animal {
+    pub fn species(&self) -> &'static Species { &ALL[self.sp as usize] }
+    pub fn age_d(&self, tick: u32) -> u32 { tick.saturating_sub(self.born) / crate::units::DAY }
+    pub fn mature(&self, tick: u32) -> bool { self.age_d(tick) >= self.species().mature_d }
+    /// All matter in this body.
+    pub fn mass(&self) -> Mass {
+        let mut m = self.gut;
+        m.0[Sub::Fat as usize] += self.fat;
+        m.0[Sub::Lean as usize] += self.lean;
+        m.add(self.preg);
+        m
+    }
+    /// Condition: fat as a share of the species' most (per mille).
+    pub fn condition(&self) -> i64 { self.fat * 1000 / self.species().fat_max_mg.max(1) }
+    /// Live mass (g), for prey size and the renderer: dry matter × 4 as a rough guide.
+    pub fn live_g(&self) -> i64 { (self.fat + self.lean) * 4 / MG }
+}
+
+/// What the body tick hands back to the world for booking.
+#[derive(Default, Debug)]
+pub struct Flows {
+    /// To the air (respired) and heat out.
+    pub air: i64,
+    pub heat: i64,
+    /// To the tile under the animal.
+    pub dung: Mass,
+}
+
+/// Move `owed` energy out of the body's pools: fat first, then lean. Returns flows.
+fn burn(a: &mut Animal, f: &mut Flows) {
+    let ef = Sub::Fat.energy();
+    let take = (a.owed_mj / ef).min(a.fat);
+    a.fat -= take; a.owed_mj -= take * ef; f.air += take; f.heat += take * ef;
+    if a.fat == 0 && a.owed_mj >= Sub::Lean.energy() {
+        let el = Sub::Lean.energy();
+        let take = (a.owed_mj / el).min(a.lean);
+        a.lean -= take; a.owed_mj -= take * el; f.air += take; f.heat += take * el;
+    }
+}
+
+/// Digest one tick's share of the gut: assimilated plant and meat energy is laid down as fat;
+/// the rest leaves as dung; the cost of conversion is respired.
+pub fn digest(a: &mut Animal, f: &mut Flows) {
+    let sp = a.species();
+    let ef = Sub::Fat.energy();
+    for sub in FOOD_SUBS {
+        let g = a.gut.get(sub);
+        if g == 0 { continue; }
+        // Half of the gut passes in `gut_half_ticks`: 693/1000 of g per half-life, at least 1 mg.
+        let passed = (g * 693 / 1000 / sp.gut_half_ticks).max(1).min(g);
+        a.gut.0[sub as usize] -= passed;
+        // Fat (milk, and the fat of meat) is digested almost whole by any mammal or bird [U: 95 %].
+        let assim = match sub { Sub::Plant => sp.assim_plant, Sub::Fat => 950, _ => sp.assim_meat };
+        let e = sub.energy();
+        let dung = passed * (1000 - assim) / 1000;
+        let kept_e = passed * e * assim / 1000;
+        let fat = kept_e / ef;
+        a.fat += fat;
+        f.dung.0[sub as usize] += dung;
+        f.air += passed - dung - fat;
+        f.heat += passed * e - dung * e - fat * ef;
+    }
+    // Fat above the species' most is respired (a body can't store more).
+    if a.fat > sp.fat_max_mg { let x = a.fat - sp.fat_max_mg; a.fat -= x; f.air += x; f.heat += x * ef; }
+}
+
+/// Growth of the young: fat becomes lean at 75 % energy efficiency, at a pace that reaches adult
+/// lean at maturity, while condition allows.
+pub fn grow(a: &mut Animal, tick: u32, f: &mut Flows) {
+    let sp = a.species();
+    if a.lean >= sp.lean_mg || a.condition() < 150 { return; }
+    let per_tick = ((sp.lean_mg - sp.born_lean_mg) * 2 / (sp.mature_d as i64 * DAY as i64)).max(1);
+    let lean_add = per_tick.min(sp.lean_mg - a.lean);
+    let fat_need = (lean_add * Sub::Lean.energy() * 1000 / 750 + Sub::Fat.energy() - 1) / Sub::Fat.energy();
+    if fat_need > a.fat { return; }
+    a.fat -= fat_need; a.lean += lean_add;
+    f.air += fat_need - lean_add;
+    f.heat += fat_need * Sub::Fat.energy() - lean_add * Sub::Lean.energy();
+    if a.lean > a.lean_peak { a.lean_peak = a.lean; }
+    let _ = tick;
+}
+
+/// The resting and moving burn for one tick, then take it from the pools.
+pub fn metabolise(a: &mut Animal, moved_cm: i64, f: &mut Flows) {
+    let sp = a.species();
+    let rest = sp.burn_mj_tick(a.lean);
+    let asleep = matches!(a.intent, Intent::Sleep);
+    // Sleeping saves about a fifth of the field rate [U]; locomotion is paid per cm moved, scaled
+    // to the body's size.
+    let base = if asleep { rest * 800 / 1000 } else { rest };
+    let moving = sp.cot_mj_cm * moved_cm * a.lean / sp.lean_mg.max(1);
+    a.owed_mj += base + moving;
+    burn(a, f);
+}
+
+/// Starved: no fat, and lean fallen below the species' share of the most it had.
+pub fn starved(a: &Animal) -> bool {
+    a.fat == 0 && a.lean * 1000 < a.lean_peak * a.species().starve_lean
+}
+
+/// A newborn's body, built from matter taken out of the mother's pregnancy pool.
+pub fn newborn(id: u32, sp: u8, female: bool, tick: u32, x: i32, y: i32, mother: u32, lean: i64, fat: i64) -> Animal {
+    Animal { id, sp, female, born: tick, x, y, gut: Mass::ZERO, fat, lean, lean_peak: lean, owed_mj: 0, preg: Mass::ZERO, preg_n: 0, preg_due: 0,
+        broods: 0, brood_year: 0, mother: Some(mother), intent: Intent::Rest, moved: 0, phase: 0, heading: 0, wounds: 0 }
+}

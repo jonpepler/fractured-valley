@@ -1,0 +1,12 @@
+[package]
+name = "fv-wildlife"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Spike (WO26): wild animals with bodies, minds and ecology in a stand-in valley"
+
+[dependencies]
+fv-mind-lab = { path = "../mind-lab" }
+
+[profile.release]
+debug = false
