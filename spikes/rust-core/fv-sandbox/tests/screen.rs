@@ -5,6 +5,18 @@ use fv_core::view::{View, Viewer, AIR};
 use fv_sandbox::*;
 use fv_wasm::sandbox::{view_wire, Sandbox};
 
+/// The wire keeps light to 0.04 % (log steps of 2^(1/2048)) and the rest
+/// as half floats (to 1 part in 2048, or 6e-8 near zero).
+fn close(a: &fv_core::view::ViewCell, b: &fv_core::view::ViewCell) {
+    assert_eq!((a.kind, a.substance, a.char, a.left), (b.kind, b.substance, b.char, b.left));
+    let near = |x: f32, y: f32, rel: f32| (x - y).abs() <= (y.abs() * rel).max(6.0e-8) || (y < 1.0 / 1024.0 && x == 0.0);
+    for k in 0..3 {
+        assert!(near(a.light[k], b.light[k], 4e-4), "light {:?} vs {:?}", a.light, b.light);
+        assert!(near(a.glow[k], b.glow[k], 4e-4), "glow {:?} vs {:?}", a.glow, b.glow);
+    }
+    for (x, y) in [(a.soot, b.soot), (a.mist, b.mist), (a.temp_c, b.temp_c), (a.water_mm, b.water_mm)] { assert!(near(x, y, 1.0 / 2048.0), "{x} vs {y}") }
+}
+
 #[test]
 fn compact_view_round_trips_the_seen_cells() {
     let mut s = Sandbox::new("campfire", 32, 32, 16, 1).unwrap();
@@ -20,7 +32,7 @@ fn compact_view_round_trips_the_seen_cells() {
     for z in 0..v.nz { for y in 0..v.ny { for x in 0..v.nx {
         let i = (z * v.ny + y) * v.nx + x;
         assert_eq!((v.cells[i].kind, v.cells[i].substance), (full.cells[i].kind, full.cells[i].substance));
-        if view_wire::seen(&full, x, y, z) { assert_eq!(v.cells[i], full.cells[i]); seen += 1 }
+        if view_wire::seen(&full, x, y, z) { close(&v.cells[i], &full.cells[i]); seen += 1 }
     }}}
     assert!(seen > 32 * 32, "{seen} seen cells");
 }

@@ -29,6 +29,7 @@ pub use wasm_bindgen_rayon::init_thread_pool;
 pub mod bench;
 pub mod living;
 pub mod probe;
+pub mod quant;
 pub mod sandbox;
 pub mod valley;
 

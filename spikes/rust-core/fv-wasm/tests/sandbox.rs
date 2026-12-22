@@ -95,9 +95,16 @@ fn the_view_wire_carries_every_seen_cell() {
     let b = s.view();
     assert_eq!(&b[..4], view_wire::MAGIC);
     let n = 32 * 32 * 16;
-    assert!(b.len() > n * 2, "dense part present");
-    // Far fewer seen cells than cells (the ground's inside isn't sent).
-    assert!(b.len() < n * 2 + n / 2 * 48, "{} bytes", b.len());
+    // Kind and substance go in runs, and only the cells a camera could see
+    // carry numbers (22 bytes or so each): under half what the first form
+    // took (2 bytes every cell, 52 each seen one).
+    let v = fv_core::view::Viewer::new().view_sim(s.sim());
+    let mut seen = 0;
+    for z in 0..v.nz { for y in 0..v.ny { for x in 0..v.nx { if view_wire::seen(&v, x, y, z) { seen += 1 } } } }
+    assert!(seen > 32 * 32, "{seen} seen");
+    let first_form = n * 2 + seen * 52;
+    assert!(b.len() * 2 < first_form, "{} bytes, against {first_form} before", b.len());
+    assert!(b.len() < seen * 24 + n / 8, "{} bytes for {seen} seen of {n} cells", b.len());
 }
 
 /// The world after the tool session, as a fixed hash. CI runs this with

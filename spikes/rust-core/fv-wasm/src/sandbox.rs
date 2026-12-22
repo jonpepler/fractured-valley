@@ -74,13 +74,17 @@ pub fn fill_of(kind: &str, substance: u8, bonds: u8, um: u32) -> Result<Fill, St
 /// The compact view a worker sends the page each tick (little-endian):
 ///
 /// ```text
-/// "FVV1", nx, ny, nz (u32), tick (u64)
+/// "FVV2", nx, ny, nz (u32), tick (u64)
 /// colours: count (u32), then rgb bytes
-/// every cell, x fastest: kind (u8), substance (u8)
-/// seen cells: count (u32), then index (u32), char (u8), left (u8), 2 zero
-///   bytes, light[3], glow[3], soot, mist, temp_c, water_mm (f32)
+/// every cell, x fastest, in runs: count of runs (u32), then per run kind
+///   (u8), substance (u8), length (LEB128)
+/// seen cells: count (u32), then per cell the gap from the last one's index
+///   (LEB128; the first counts from −1), char (u8), left (u8), and the
+///   ten numbers below
 /// pieces: count (u32), then position[3] (f32), kind, substance, char,
-///   left (u8), and the same ten f32s
+///   left (u8), and the ten numbers
+/// the ten numbers: light[3], glow[3] (W/m², u16 on a log scale, see
+///   `quant::light_q`), soot, mist, temp_c, water_mm (IEEE half floats)
 /// ```
 ///
 /// A cell is "seen" if a camera turned any way could see it: it isn't air
@@ -89,10 +93,15 @@ pub fn fill_of(kind: &str, substance: u8, bonds: u8, um: u32) -> Result<Fill, St
 pub mod view_wire {
     use super::*;
 
-    pub const MAGIC: &[u8; 4] = b"FVV1";
+    pub const MAGIC: &[u8; 4] = b"FVV2";
 
     fn floats(o: &mut Vec<u8>, c: &fv_core::view::ViewCell) {
-        for v in c.light.iter().chain(&c.glow).chain(&[c.soot, c.mist, c.temp_c, c.water_mm]) { o.extend_from_slice(&v.to_le_bytes()) }
+        for &v in c.light.iter().chain(&c.glow) { o.extend_from_slice(&crate::quant::light_q(v).to_le_bytes()) }
+        for v in [c.soot, c.mist, c.temp_c, c.water_mm] { o.extend_from_slice(&crate::quant::half(v).to_le_bytes()) }
+    }
+
+    fn leb(o: &mut Vec<u8>, mut v: u32) {
+        loop { let b = (v & 0x7f) as u8; v >>= 7; if v == 0 { o.push(b); break } o.push(b | 0x80) }
     }
 
     pub fn seen(v: &View, x: usize, y: usize, z: usize) -> bool {
@@ -107,22 +116,38 @@ pub mod view_wire {
     pub fn encode(v: &View) -> Vec<u8> {
         let n = v.nx * v.ny * v.nz;
         // A power of two: see `valley::Valley::view`.
-        let mut o = Vec::with_capacity((64 + n * 2 + n / 4 * 48).next_power_of_two());
+        let mut o = Vec::with_capacity((64 + n / 8 + n / 4 * 22).next_power_of_two());
         o.extend_from_slice(MAGIC);
         for d in [v.nx, v.ny, v.nz] { o.extend_from_slice(&(d as u32).to_le_bytes()) }
         o.extend_from_slice(&v.tick.to_le_bytes());
         o.extend_from_slice(&(v.colours.len() as u32).to_le_bytes());
         for c in &v.colours { o.extend_from_slice(c) }
-        for c in &v.cells { o.push(c.kind); o.push(c.substance) }
+        // Kind and substance in runs (most of a box is air or buried).
+        let runs_at = o.len();
+        o.extend_from_slice(&0u32.to_le_bytes());
+        let mut runs = 0u32;
+        let mut k = 0;
+        while k < v.cells.len() {
+            let (kind, sub) = (v.cells[k].kind, v.cells[k].substance);
+            let mut e = k + 1;
+            while e < v.cells.len() && v.cells[e].kind == kind && v.cells[e].substance == sub { e += 1 }
+            o.extend_from_slice(&[kind, sub]);
+            leb(&mut o, (e - k) as u32);
+            runs += 1;
+            k = e;
+        }
+        o[runs_at..runs_at + 4].copy_from_slice(&runs.to_le_bytes());
         let at = o.len();
         o.extend_from_slice(&0u32.to_le_bytes());
         let mut count = 0u32;
+        let mut last: i64 = -1;
         for z in 0..v.nz { for y in 0..v.ny { for x in 0..v.nx {
             if !seen(v, x, y, z) { continue }
             let i = (z * v.ny + y) * v.nx + x;
             let c = &v.cells[i];
-            o.extend_from_slice(&(i as u32).to_le_bytes());
-            o.extend_from_slice(&[c.char, c.left, 0, 0]);
+            leb(&mut o, (i as i64 - last - 1) as u32);
+            last = i as i64;
+            o.extend_from_slice(&[c.char, c.left]);
             floats(&mut o, c);
             count += 1;
         }}}

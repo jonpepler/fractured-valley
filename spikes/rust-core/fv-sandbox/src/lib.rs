@@ -15,7 +15,7 @@ pub mod living;
 
 use fv_core::view::{Block, View, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS, SOLID};
 
-pub const MAGIC: &[u8; 4] = b"FVV1";
+pub const MAGIC: &[u8; 4] = b"FVV2";
 
 struct Reader<'a> { b: &'a [u8], at: usize }
 impl Reader<'_> {
@@ -27,13 +27,26 @@ impl Reader<'_> {
     fn u32(&mut self) -> Result<u32, String> { Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
     fn u64(&mut self) -> Result<u64, String> { Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap())) }
     fn f32(&mut self) -> Result<f32, String> { Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
+    fn u16(&mut self) -> Result<u16, String> { Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap())) }
+    /// A LEB128 number (at most 5 bytes).
+    fn leb(&mut self) -> Result<u32, String> {
+        let mut v = 0u32;
+        for k in 0..5 {
+            let b = self.take(1)?[0];
+            v |= ((b & 0x7f) as u32) << (7 * k);
+            if b & 0x80 == 0 { return Ok(v) }
+        }
+        Err("bad number in view".into())
+    }
+    /// The ten numbers of a seen cell: light and glow on the log scale,
+    /// the rest as half floats.
     fn floats(&mut self, c: &mut ViewCell) -> Result<(), String> {
-        for k in 0..3 { c.light[k] = self.f32()? }
-        for k in 0..3 { c.glow[k] = self.f32()? }
-        c.soot = self.f32()?;
-        c.mist = self.f32()?;
-        c.temp_c = self.f32()?;
-        c.water_mm = self.f32()?;
+        for k in 0..3 { c.light[k] = light_of(self.u16()?) }
+        for k in 0..3 { c.glow[k] = light_of(self.u16()?) }
+        c.soot = of_half(self.u16()?);
+        c.mist = of_half(self.u16()?);
+        c.temp_c = of_half(self.u16()?);
+        c.water_mm = of_half(self.u16()?);
         Ok(())
     }
 }
@@ -59,12 +72,22 @@ fn body(r: &mut Reader, parts: bool) -> Result<View, String> {
     let mut colours = Vec::with_capacity(nc);
     for _ in 0..nc { let c = r.take(3)?; colours.push([c[0], c[1], c[2]]) }
     let n = nx * ny * nz;
-    let dense = r.take(n * 2)?;
-    let mut cells: Vec<ViewCell> = dense.chunks_exact(2).map(|d| ViewCell { kind: d[0], substance: d[1], ..ViewCell::default() }).collect();
+    let mut cells: Vec<ViewCell> = Vec::with_capacity(n);
     for _ in 0..r.u32()? {
-        let i = r.u32()? as usize;
-        if i >= n { return Err("seen cell out of range".into()) }
-        let h = r.take(4)?;
+        let h = r.take(2)?;
+        let (kind, substance) = (h[0], h[1]);
+        let len = r.leb()? as usize;
+        if cells.len() + len > n { return Err("view runs too long".into()) }
+        cells.resize(cells.len() + len, ViewCell { kind, substance, ..ViewCell::default() });
+    }
+    if cells.len() != n { return Err("view runs too short".into()) }
+    let mut last: i64 = -1;
+    for _ in 0..r.u32()? {
+        let i = last + 1 + r.leb()? as i64;
+        if i as usize >= n { return Err("seen cell out of range".into()) }
+        last = i;
+        let i = i as usize;
+        let h = r.take(2)?;
         let (ch, left) = (h[0], h[1]);
         let c = &mut cells[i];
         c.char = ch;
@@ -127,7 +150,21 @@ pub const DRAWN_40CM: u8 = 0x80;
 /// Light from 16 bits (fv-wasm's `valley::light_q`).
 pub fn light_of(q: u16) -> f32 { if q == 0 { 0.0 } else { (q as f32 / 2048.0 - 10.0).exp2() } }
 
-/// A frame from either form: `"FVV1"` (a whole box) or `"FVV4"` (a valley:
+/// An IEEE half float's bits as an f32 (as `fv_wasm::quant::of_half`).
+pub fn of_half(h: u16) -> f32 {
+    let sign = ((h & 0x8000) as u32) << 16;
+    let exp = ((h >> 10) & 0x1f) as u32;
+    let man = (h & 0x3ff) as u32;
+    let bits = match (exp, man) {
+        (0, 0) => sign,
+        (0, m) => { let f = m as f32 / 1024.0 * (2.0f32).powi(-14); return if sign != 0 { -f } else { f } }
+        (0x1f, m) => sign | 0x7f80_0000 | (m << 13),
+        (e, m) => sign | ((e + 127 - 15) << 23) | (m << 13),
+    };
+    f32::from_bits(bits)
+}
+
+/// A frame from either form: `"FVV2"` (a whole box) or `"FVV4"` (a valley:
 /// world size in cells and bricks, the 10 cm part's corner and body, what
 /// changed of its drawing).
 pub fn decode_frame(b: &[u8]) -> Result<Frame, String> {
