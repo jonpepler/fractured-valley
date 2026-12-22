@@ -1,0 +1,146 @@
+//! Bodies that walk, climb, hug, fall and eat, acting physically on the
+//! world (WO24; decisions 22.1, 22.2, 22.4).
+//!
+//! Off by default: nothing in fv-core calls this crate. A caller that wants
+//! bodies holds a [`Bodies`] and calls [`Bodies::step`] after each
+//! `Sim::step`. Everything a body gives to or takes from the world (heat to
+//! the air, matter picked up or eaten) is written to cells and booked as
+//! command input (`Books::commands`, `Books::commands_mass`), exactly as a
+//! test or a player's edit is, so the world's books stay exact; the body's
+//! own books hold the other side (see [`body`]).
+//!
+//! The sim never reads a pose: [`pose`] draws one from the body state, for
+//! the renderer only (`fv_draw::Figure`).
+
+pub mod body;
+pub mod climb;
+pub mod eat;
+pub mod fall;
+pub mod ground;
+pub mod joint;
+pub mod pose;
+pub mod units;
+pub mod walk;
+
+use body::*;
+use fv_core::sim::Sim;
+use units::*;
+
+/// Heat leaves a body for the air every this many ticks (1 s): fewer cell
+/// writes, the same heat.
+pub const HEAT_EVERY: u64 = 20;
+
+/// What a mind (or a test) asks a body to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    Stand,
+    WalkTo { goal: [i64; 2], speed: i64 },
+    ClimbTo { goal: [i64; 3] },
+    Hug { partner: u64 },
+    Carry { partner: u64 },
+    Eat { hand: usize },
+    /// Take matter from the cell at `cell` into `hand`.
+    Take { cell: [i64; 3], hand: usize },
+}
+
+/// Every body, in id order (the order they act in: deterministic).
+#[derive(Clone, Debug, Default)]
+pub struct Bodies {
+    pub list: Vec<Body>,
+    /// The force each body puts on the cells it stands on, this tick:
+    /// (cell, µN downward), sorted by cell. For the structure check.
+    pub loads: Vec<([i64; 3], i64)>,
+}
+
+impl Bodies {
+    pub fn add(&mut self, b: Body) { self.list.push(b); self.list.sort_by_key(|b| b.id) }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Body> { self.list.iter_mut().find(|b| b.id == id) }
+
+    /// Start an act. Returns `Refused` at once if the body can't (lying
+    /// down, or in the air).
+    pub fn act(&mut self, id: u64, act: Act, sim: &mut Sim) -> Option<Outcome> {
+        let b = self.get_mut(id)?;
+        if matches!(b.mode, Mode::Fall { .. } | Mode::Lie { .. }) { return Some(Outcome::Refused) }
+        match act {
+            Act::Stand => { b.set_velocity_muscle([0; 3]); walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; None }
+            Act::WalkTo { goal, speed } => { b.mode = Mode::Walk { goal, speed }; None }
+            Act::ClimbTo { goal } => { b.mode = Mode::Climb(climb::Climbing { goal }); None }
+            Act::Hug { .. } | Act::Carry { .. } | Act::Eat { .. } | Act::Take { .. } => Some(Outcome::Refused),
+        }
+    }
+
+    /// One tick for every body, after the world's tick. Returns what came of
+    /// what each body was doing, in body order.
+    pub fn step(&mut self, sim: &mut Sim) -> Vec<(u64, Outcome)> {
+        let mut out = Vec::new();
+        let tick = sim.world.tick;
+        for b in self.list.iter_mut() {
+            // Basal metabolism: the store warms the body.
+            if b.store >= BASAL_Q { b.burn(BASAL_Q) }
+            let o = match b.mode.clone() {
+                Mode::Stand => { if b.feet.iter().any(|f| f.is_none()) { walk::stand_feet(b, &sim.world) } support_check(b, &sim.world) }
+                Mode::Walk { goal, speed } => walk::step(b, &sim.world, goal, speed),
+                Mode::Fall { from_z } => fall::step(b, &sim.world, from_z),
+                Mode::Lie { ticks } => {
+                    if ticks == 0 { walk::stand_feet(b, &sim.world); b.mode = Mode::Stand; Some(Outcome::Up) } else { b.mode = Mode::Lie { ticks: ticks - 1 }; None }
+                }
+                Mode::Climb(c) => climb::step(b, &sim.world, &c),
+                Mode::Joint(_) | Mode::Eat(_) => None,
+            };
+            if let Some(o) = o { out.push((b.id, o)) }
+            if tick % HEAT_EVERY == 0 { give_heat(b, sim) }
+        }
+        self.loads = loads(&self.list);
+        out
+    }
+}
+
+/// A standing body whose footing has gone (burnt, broken, fallen away)
+/// falls.
+fn support_check(b: &mut Body, w: &fv_core::world::World) -> Option<Outcome> {
+    let c = b.feet_cell();
+    if ground::solid(w, [c[0], c[1], c[2] - 1]) { return None }
+    if b.feet.iter().flatten().any(|f| ground::solid(w, f.cell)) { return None }
+    b.feet = [None, None];
+    b.mode = Mode::Fall { from_z: b.pos[2] };
+    None
+}
+
+/// Give the body's heat (whole µJ) to the air at its chest, booked on both
+/// sides. A body outside the box, or in solid, keeps it for now.
+fn give_heat(b: &mut Body, sim: &mut Sim) {
+    let uj = (b.heat / Q_PER_UJ) as i64;
+    if uj <= 0 { return }
+    let c = cell_of([b.pos[0], b.pos[1], b.pos[2] + 13 * CELL]);
+    let w = &mut sim.world;
+    if c.iter().any(|&v| v < 0) || c[0] >= w.nx as i64 || c[1] >= w.ny as i64 || c[2] >= w.nz as i64 { return }
+    let subs = w.subs.clone();
+    let cell = w.get_mut(c[0] as usize, c[1] as usize, c[2] as usize);
+    *cell.surface_store(&subs) += fv_core::units::Energy(uj);
+    sim.books.commands += uj as i128;
+    b.heat -= q_of_uj(uj);
+    b.given += q_of_uj(uj);
+}
+
+/// Each body's weight on the cells under its feet: split between planted
+/// feet (the stance foot takes it all mid-stride), summed per cell.
+pub fn loads(list: &[Body]) -> Vec<([i64; 3], i64)> {
+    let mut v: Vec<([i64; 3], i64)> = Vec::new();
+    for b in list {
+        if matches!(b.mode, Mode::Fall { .. }) { continue }
+        let w = b.weight_un();
+        let feet: Vec<[i64; 3]> = b.feet.iter().flatten().map(|f| f.cell).collect();
+        if feet.is_empty() {
+            let c = b.feet_cell();
+            v.push(([c[0], c[1], c[2] - 1], w));
+        } else {
+            let n = feet.len() as i64;
+            for (k, c) in feet.iter().enumerate() { v.push((*c, w / n + if (k as i64) < w % n { 1 } else { 0 })) }
+        }
+    }
+    v.sort();
+    let mut out: Vec<([i64; 3], i64)> = Vec::new();
+    for (c, f) in v { match out.last_mut() { Some(l) if l.0 == c => l.1 += f, _ => out.push((c, f)) } }
+    out
+}

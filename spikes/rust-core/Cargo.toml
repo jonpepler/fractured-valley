@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["fv-core", "fv-draw", "fv-render", "fv-wasm", "fv-gpu", "fvm", "phys", "fv-sandbox"]
+members = ["fv-core", "fv-draw", "fv-render", "fv-wasm", "fv-gpu", "fvm", "phys", "fv-sandbox", "fv-body"]
 
 [workspace.package]
 edition = "2021"

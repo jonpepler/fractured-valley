@@ -1,0 +1,10 @@
+[package]
+name = "fv-body"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+description = "Spike (WO24): bodies that walk, climb, hug, fall and eat, booked exactly on the world; off unless a caller steps them"
+
+[dependencies]
+fv-core = { path = "../fv-core", default-features = false }
+fv-draw = { path = "../fv-draw" }
