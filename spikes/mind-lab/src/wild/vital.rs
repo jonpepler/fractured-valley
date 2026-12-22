@@ -531,8 +531,16 @@ pub const HEARTH_NEAR_M: Metres = Metres(3);
 /// striking, 127 h at fire and 63 h at water (2 years × 4 seeds), which gave under 1 accident a
 /// 1,000 a year in all. Set from those hours instead: about 2.5 a 1,000 a year for adults (near
 /// 1.1, far 0.4, striking 0.3, water 0.4, fire 0.2) and, at ×2, about 4–5 for children of 3–11
-/// (Hiwi 2–7).
-pub const ACC_PPB_H: [i64; 6] = [1_500, 20_000, 50_000, 1_500, 6_000, 400];
+/// (Hiwi 2–7). But those hours were measured under a unit bug (distances read as mm on metre
+/// positions, fixed at 3185374): only wanderers ever counted as far, so the 22 h "far" were
+/// wanderers' and the far rate was fitted to them. With distances in metres (round 7, 4 seeds × 2
+/// years) the same ~750 walking hours a person-year split 137 h near and 613 h far, and the far
+/// rate gave 18 accidents outside infancy where foragers would have ~3.4. Round 8: far 2,200 a
+/// billion an hour (near 1,500, the rest unchanged) gives adults about 2.4 a 1,000 a year (near
+/// 0.2, far 1.35, striking 0.3, fire 0.2, water 0.4) and children of 3–11 about 4.9. A small
+/// child awake within 3 m of a burning hearth is now rare (about 2 h a child-year), so its rate is
+/// raised to 100,000 an hour: about 0.4 a 1,000 a year at 3–5, a stand-in for burns.
+pub const ACC_PPB_H: [i64; 6] = [1_500, 2_200, 50_000, 1_500, 6_000, 100_000];
 /// A carried infant (under a year): drops, burns and smothering while held, per billion a day.
 pub const ACC_INFANT_PPB_D: i64 = 40_000;
 /// Children of 1–11 are more exposed for the same act (inexperience), per mille.

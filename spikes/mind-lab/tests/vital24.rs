@@ -14,7 +14,7 @@ fn r12() -> String { format!("{MODE}+{R_PARTS}+{FIXES4}+{FIXES5}+arousal2+{FIXES
 const PIN_R12_BIRTH24: u64 = 0x3f86ea4978d712be;
 const PIN_T3_D24_BIRTH: u64 = 0xc48ca5b1e919f28e;
 const PIN_R12_ILL24: u64 = 0xa3517b37003e7bef;
-const PIN_R12_ACCID24: u64 = 0x5ec7942eff2cd1eb;
+const PIN_R12_ACCID24: u64 = 0x54d95b02d1807c6b;
 const PIN_R12_EMIG24: u64 = 0x25af5e03c05ad1bb;
 const PIN_T3_D24: u64 = 0xc8524d172fa7afda;
 
