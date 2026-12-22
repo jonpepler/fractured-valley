@@ -274,3 +274,42 @@ fn a_partly_gone_solid_draws_smaller() {
     let (both, _) = drawn(&mut r, &[255, 255]);
     assert!(top < both, "{top} pixels, full {both}");
 }
+
+#[test]
+fn far_grass_and_leaves_take_the_season() {
+    // Coarse blocks of grass and leaves take the plant looks of the cells
+    // they stand for, also when kept between frames under one version.
+    use fv_core::view::{Block, ViewCell, POROUS, SOLID};
+    use fv_core::substance::{GRASS, LEAVES};
+    use fv_draw::{Leafy, Living};
+    let v = valley(3, 24, 32, 120);
+    let mut sim = Sim::new(v.world, Sky::afternoon());
+    sim.step();
+    let mut viewer = Viewer::new();
+    let mut view = viewer.view(&sim.world, &sim.light);
+    view.at = [8, 8, 0];
+    let mut dead = Vec::new();
+    for i in 0..12 { for j in 0..12 {
+        if (2..9).contains(&i) && (2..9).contains(&j) { continue }
+        let (kind, substance) = if (i + j) % 3 == 0 { (POROUS, LEAVES) } else { (SOLID, GRASS) };
+        let at = [i * 4, j * 4, 8];
+        view.blocks.push(Block { at, size: 4, faces: fv_core::view::ALL_FACES, cell: ViewCell { kind, substance, left: 255, light: [40.0, 42.0, 45.0], ..ViewCell::default() }, tint: [1.0; 3] });
+        // Its top layer of plants, dead and thin.
+        for x in 0..4 { for y in 0..4 { dead.push(Leafy { at: [at[0] + x, at[1] + y, at[2] + 3], hue: 255, stress: 200, fill: 120 }) } }
+    }}
+    let cam = Camera { centre: [24, 24, 10], scale: 1 };
+    let mut kept = Renderer::new_headless(200, 150).unwrap();
+    let mut fresh = Renderer::new_headless(200, 150).unwrap();
+    let mut k = dup(&view);
+    k.blocks_version = 3;
+    let green = kept.render(&k, &cam);
+    fresh.render(&view, &cam);
+    let living = Living { foliage: dead, ..Living::default() };
+    kept.set_living(living.clone());
+    fresh.set_living(living);
+    let (a, b) = (fresh.render(&view, &cam), kept.render(&k, &cam));
+    assert!(a == b, "kept blocks missed the new plant looks");
+    // Dead grass and leaves: warmer (more red than green) than live ones.
+    let warmth = |px: &[u8]| px.chunks(4).map(|p| p[0] as i64 - p[1] as i64).sum::<i64>();
+    assert!(warmth(&b) > warmth(&green) + 10_000, "far plants didn't turn ({} vs {})", warmth(&b), warmth(&green));
+}

@@ -59,6 +59,50 @@ fn groups_draw_what_one_versioned_list_draws() {
     assert!(pa == pb, "frame after a change differs");
 }
 
+#[test]
+fn kept_groups_take_new_plant_looks() {
+    // Groups of grass and leaf blocks are made again when the plant looks
+    // change (a season passes), and draw what the same blocks drawn fresh
+    // each frame do: before, after, and after the looks go again.
+    use fv_core::substance::{GRASS, LEAVES};
+    use fv_core::view::{ViewCell, ALL_FACES, POROUS, SOLID};
+    use fv_draw::{Leafy, Living};
+    let v = valley(3, 24, 32, 120);
+    let mut sim = Sim::new(v.world, Sky::afternoon());
+    sim.step();
+    let mut view = Viewer::new().view(&sim.world, &sim.light);
+    // (Offset, and blocks inside the view's box: kept groups neither make
+    // the view a part of a larger world nor widen its depth range, as the
+    // view's own blocks do.)
+    view.at = [1, 1, 0];
+    let (mut rows, mut dead) = (vec![Vec::new(); 6], Vec::new());
+    for i in 0..6 { for j in 0..6 {
+        let (kind, substance) = if (i + j) % 3 == 0 { (POROUS, LEAVES) } else { (SOLID, GRASS) };
+        let at = [i * 4, j * 4, 8];
+        let b = Block { at, size: 4, faces: ALL_FACES, cell: ViewCell { kind, substance, left: 255, light: [40.0 + i as f32, 42.0, 45.0 + j as f32], ..ViewCell::default() }, tint: [1.0; 3] };
+        view.blocks.push(b);
+        rows[j as usize].push(b);
+        for x in 0..4 { for y in 0..4 { dead.push(Leafy { at: [at[0] + x, at[1] + y, at[2] + 3], hue: 255, stress: 200, fill: 120 }) } }
+    }}
+    let cam = Camera { centre: [12, 12, 10], scale: 1 };
+    let (mut kept, mut fresh) = (Renderer::new_headless(200, 150).expect("a GPU adapter"), Renderer::new_headless(200, 150).expect("a GPU adapter"));
+    // One group a row, spread over several chunks.
+    for (j, row) in rows.into_iter().enumerate() { kept.set_block_group(j as u32 * 40, row) }
+    let bare = View { blocks: Vec::new(), ..clone(&view) };
+    let green = kept.render(&bare, &cam);
+    let f0 = fresh.render(&view, &cam);
+    assert!(green == f0, "first frame differs");
+    for living in [Living { foliage: dead, ..Living::default() }, Living::default()] {
+        kept.set_living(living.clone());
+        fresh.set_living(living);
+        let (k, f) = (kept.render(&bare, &cam), fresh.render(&view, &cam));
+        assert_eq!(kept.stats.blocks + kept.stats.tufts, fresh.stats.blocks + fresh.stats.tufts);
+        assert!(k == f, "kept groups missed the new plant looks");
+    }
+    let dead_frame = { kept.set_living(Living { foliage: vec![Leafy { at: [0, 0, 11], hue: 255, stress: 255, fill: 40 }], ..Living::default() }); kept.render(&bare, &cam) };
+    assert!(dead_frame != green, "a group's plant look didn't show");
+}
+
 fn clone(v: &View) -> View {
     View { nx: v.nx, ny: v.ny, nz: v.nz, cells: v.cells.clone(), colours: v.colours.clone(), tick: v.tick, bodies: v.bodies.clone(), at: v.at, blocks: v.blocks.clone(), blocks_version: v.blocks_version, tint: v.tint, haze: v.haze.clone() }
 }

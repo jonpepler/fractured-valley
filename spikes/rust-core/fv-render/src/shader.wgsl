@@ -394,7 +394,8 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, inst: Inst) -> VOut {
     var px = vec2<f32>(anchor) + vec2<f32>(c.x * 4.0 * fs, (-8.0 + c.y * 12.0) * fs);
     // A swaying tuft may be drawn up to SWAY_MAX pixels off its place: a
     // wider quad (only then, so still frames are drawn exactly as before).
-    if inst.living.x != 0u {
+    // (Its low byte: a coarse plant block's `living.x` holds its fill above.)
+    if (inst.living.x & 0xffu) != 0u {
         let m = SWAY_MAX * fs;
         px += vec2<f32>((2.0 * c.x - 1.0) * m, (2.0 * c.y - 1.0) * m);
     }
@@ -474,6 +475,47 @@ fn pattern_shade(v: VOut, p: vec2<i32>, face: i32, h: u32) -> f32 {
     return k * RAMP[h & 7u];
 }
 
+// A block of grass (or leaves) standing for many cells, seen from afar:
+// drawn at the screen's own pixels, as turf, not as one cell's pixels
+// blown up.
+fn coarse_plant(v: VOut) -> bool {
+    return size_of(v.cell.w) > 1 && (pattern(v) == GRASS || pattern(v) == LEAVES);
+}
+
+// Is native pixel `a` (from the sprite's anchor) on a block's top face?
+fn on_top(a: vec2<i32>, s: i32) -> bool {
+    let p = sprite_px(a, s);
+    return p.x >= 0 && p.x <= 3 && p.y >= 0 && p.y <= 3 && FACE[p.y * 4 + p.x] == 0;
+}
+
+// A coarse plant block's top, pixel `q` (native, from the origin): clumps
+// in three tones and a few shadowed gaps (as the near turf), and its
+// colour and shade.
+fn turf_px(v: VOut, q: vec2<i32>) -> vec4<f32> {
+    let qs = vec2<f32>(q);
+    let hn = hash4(q.x, q.y, 23, 1);
+    var albedo = v.albedo.rgb;
+    let leaves = pattern(v) == LEAVES;
+    let blob = value_noise(qs / select(3.0, 2.0, leaves), 101);
+    var tone = 1.0;
+    if blob < 0.4 { tone = 0.86; albedo *= vec3<f32>(0.94, 0.98, 1.06); }
+    if blob > 0.62 { tone = 1.12; albedo *= vec3<f32>(1.06, 1.03, 0.9); }
+    // Each clump lit on its upper side, shaded below.
+    let e = value_noise((qs + vec2<f32>(0.0, 1.0)) / 3.0, 101) - value_noise((qs - vec2<f32>(0.0, 1.0)) / 3.0, 101);
+    var shade = tone * (1.0 + clamp(e * 1.8, -0.14, 0.14)) * mix(1.0, RAMP[hn & 7u], 0.3);
+    // Gaps between clumps, in shadow; a sparse or drought-curled sward
+    // (lib.rs: its plants' mean fill and stress in `living.x`, bits 8–23,
+    // marked by bits 24–31) shows more of the dark ground, as near by.
+    let gap = value_noise(qs / 2.0, 103) * 0.6 + unit(hn >> 8u) * 0.4;
+    var keep = select(0.8, 0.84, leaves);
+    if (v.living.x >> 24u) == 0xffu {
+        let fill = f32((v.living.x >> 8u) & 0xffu) / 255.0 * (1.0 - 0.3 * f32((v.living.x >> 16u) & 0xffu) / 255.0);
+        keep = min(keep, 0.12 + 0.76 * fill);
+    }
+    if gap > keep { shade *= select(0.62, 0.4, gap > 0.84); }
+    return vec4<f32>(albedo, shade);
+}
+
 @fragment
 fn fs_block(v: VOut) -> @location(0) vec4<f32> {
     let px = sprite_px(vec2<i32>(floor(v.pos.xy)) - v.anchor, size_of(v.cell.w));
@@ -490,6 +532,22 @@ fn fs_block(v: VOut) -> @location(0) vec4<f32> {
         let b = cover_bump(v, p, q);
         if !b.hit { discard; }
         return vec4<f32>(b.albedo * shown(v.light.rgb) * b.shade, 1.0);
+    }
+    // A coarse plant block: blade tips stand a pixel or two above its top
+    // edge, as the near tufts' do.
+    let plant = coarse_plant(v) && !shrunk && v.living.y == 0u;
+    if plant {
+        let s = size_of(v.cell.w);
+        let a = vec2<i32>(floor(v.pos.xy)) - v.anchor;
+        if !on_top(a, s) && (px.y < 0 || FACE[clamp(px.y, 0, 3) * 4 + clamp(px.x, 0, 3)] < 0) {
+            let hn = hash4(q.x, q.y, 29, 1);
+            let one = on_top(a + vec2<i32>(0, 1), s);
+            let two = !one && on_top(a + vec2<i32>(0, 2), s);
+            let keep = select(select(0.0, 0.16, two), 0.42, one);
+            if unit(hn) >= keep { discard; }
+            let t = turf_px(v, q);
+            return vec4<f32>(t.rgb * shown(v.light.rgb) * t.a * select(1.18, 1.1, two), 1.0);
+        }
     }
     if px.y < 0 || px.y > 3 || px.x < 0 || px.x > 3 { discard; }
     var face = FACE[px.y * 4 + px.x];
@@ -511,12 +569,22 @@ fn fs_block(v: VOut) -> @location(0) vec4<f32> {
     }
     if flag(v, WATER) { return vec4<f32>(water_px(v, p, q, face, h), 1.0); }
     var shade = FACE_SHADE[face] * pattern_shade(v, p, face, h);
+    var albedo = v.albedo.rgb;
+    if plant {
+        if face == 0 {
+            let t = turf_px(v, q);
+            albedo = t.rgb;
+            shade = FACE_SHADE[0] * t.a;
+        } else {
+            // Its sides: the same texture at the screen's pixels.
+            shade = FACE_SHADE[face] * RAMP[hash4(q.x, q.y, 31, 1) & 7u];
+        }
+    }
     if face == 0 && flag(v, TOP_AO) { shade *= 0.88; }
     if face == 0 && !flag(v, TOP_AO) && flag(v, LEDGE) && p.y == 0 { shade *= 1.08; }
     // A cover (moss, lichen, mould, algae) swaps the surface's colour for
     // its own, lit by the same light; the stone's joints and grain are
     // grown over (only the face's own shading is kept).
-    var albedo = v.albedo.rgb;
     let cv = select(select(v.living.w, v.living.z, face == 1), v.living.y, face == 0);
     if cv != 0u {
         // The top row of a side face, or a top face's front edge: where
@@ -617,7 +685,13 @@ fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
         if pattern(v) == GRASS { sheen = 1.0 + 0.16 * clamp(sway(v, -1).x / 2.5, 0.0, 1.0); }
     }
     if p.x < 0 || p.x > 3 || p.y < -1 || p.y > 3 { discard; }
-    let h = hash4(v.cell.x * 32 + p.x + (p.y + 1) * 4, v.cell.y, v.cell.z, 23);
+    // A tuft block standing for many cells (a crown or tall grass seen
+    // from afar): its blades and gaps at the screen's own pixels, its
+    // shading running smoothly down it, not one tuft's pixels blown up.
+    let s = size_of(v.cell.w);
+    let qn = vec2<i32>(floor(v.pos.xy)) - g.origin;
+    var h = hash4(v.cell.x * 32 + p.x + (p.y + 1) * 4, v.cell.y, v.cell.z, 23);
+    if s > 1 { h = hash4(qn.x, qn.y, 23, 2); }
     let r = unit(h >> 8u);
     let leaves = pattern(v) == LEAVES;
     // How much of each row the tuft fills: blade tips above, dense on top, sparse at the sides.
@@ -635,7 +709,8 @@ fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
     // pixel on its own. Its gaps follow a smooth noise anchored to the
     // world (so they gather into a few holes), with a little per-pixel
     // raggedness.
-    let qs = vec2<f32>(v.anchor - g.origin + p);
+    var qs = vec2<f32>(v.anchor - g.origin + p);
+    if s > 1 { qs = vec2<f32>(qn); }
     var gap = r;
     if !leaves {
         var turf = array<f32, 5>(0.30, 0.86, 0.88, 0.45, 0.25);
@@ -656,7 +731,14 @@ fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
     }
     // Tips catch the light; lower blades sit in the tuft's shade.
     var row_shade = array<f32, 5>(1.18, 1.06, 0.96, 0.80, 0.72);
-    var shade = row_shade[p.y + 1] * RAMP[h & 7u] * sheen;
+    var row = row_shade[p.y + 1];
+    if s > 1 {
+        // Down the block a native row at a time.
+        let a = vec2<i32>(floor(v.pos.xy)) - v.anchor;
+        let f = f32(a.y - p.y * s) / f32(s);
+        row = mix(row, row_shade[min(p.y + 2, 4)], f);
+    }
+    var shade = row * RAMP[h & 7u] * sheen;
     var albedo = v.albedo.rgb;
     if !leaves {
         // Turf: three greens in blobs of 2–4 pixels (the light ones a
@@ -668,7 +750,7 @@ fn fs_tuft(v: VOut) -> @location(0) vec4<f32> {
         if blob < 0.4 { tone = 0.86; albedo *= vec3<f32>(0.94, 0.98, 1.06); }
         if blob > 0.62 { tone = 1.12; albedo *= vec3<f32>(1.06, 1.03, 0.9); }
         let e = value_noise((qs + vec2<f32>(0.0, 1.0)) / 3.0, 101) - value_noise((qs - vec2<f32>(0.0, 1.0)) / 3.0, 101);
-        shade = row_shade[p.y + 1] * tone * (1.0 + clamp(e * 1.8, -0.14, 0.14)) * mix(1.0, RAMP[h & 7u], 0.3) * sheen;
+        shade = row * tone * (1.0 + clamp(e * 1.8, -0.14, 0.14)) * mix(1.0, RAMP[h & 7u], 0.3) * sheen;
     }
     var col = albedo * shown(v.light.rgb) * shade;
     // Glowing blades: a fixed pattern averaging 1, brightness from the sim.

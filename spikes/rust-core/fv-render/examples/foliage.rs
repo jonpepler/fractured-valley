@@ -16,6 +16,10 @@
 //!                 grass from lush through drought to dead straw, in a light
 //!                 breeze, without the grass-tree's campfire crib: video
 //!                 and stills)
+//!                 coarse (the seasons' tree and grass with the far half of
+//!                 the world drawn as 40 cm blocks, as a distant part of a
+//!                 valley is, beside the near half in cells: stills through
+//!                 the seasons, to check the two halves match)
 //!   --sky day|moon
 //!   --wind M      wind speed, m/s (default 4)
 //!   --gust G      0 steady … 1 very gusty (default 0.7)
@@ -191,9 +195,9 @@ fn main() {
     std::fs::create_dir_all(&a.out).unwrap();
     let sky = match a.sky.as_str() { "moon" => Sky::moon(), _ => Sky::afternoon() };
     let (world, centre, native, covers_scene) = match a.scene.as_str() {
-        "grass-tree" | "seasons" => {
+        "grass-tree" | "seasons" | "coarse" => {
             let (mut w, _) = fv_core::scene::crib_and_tree(7, 48, 48, false);
-            if a.scene == "seasons" { clear_crib(&mut w, 48) }
+            if a.scene != "grass-tree" { clear_crib(&mut w, 48) }
             (w, [24, 24, 16], (2 * 96 + 16, 96 + 48 + 24), None)
         }
         "grass-field" => (grass_field(32, 16), [16, 16, 4], (2 * 64 + 16, 64 + 24), None),
@@ -229,22 +233,7 @@ fn main() {
             let (nx, ny) = (view.nx, view.ny);
             let plants: Vec<([i32; 3], u8)> = view.cells.iter().enumerate().filter(|(_, c)| c.kind == fv_core::view::POROUS)
                 .map(|(i, c)| ([(i % nx) as i32, (i / nx % ny) as i32, (i / (nx * ny)) as i32], c.substance)).collect();
-            let season = |t: f32| -> Vec<Leafy> {
-                plants.iter().map(|&(at, sub)| {
-                    let k = |a: f32, b: f32, x: f32| a + (b - a) * x.clamp(0.0, 1.0);
-                    if sub == LEAVES {
-                        let hue = k(0.0, 255.0, t) as u8;
-                        let fill = if t < 0.45 { 255.0 } else { k(255.0, 8.0, (t - 0.45) / 0.5) } as u8;
-                        Leafy { at, hue, stress: 0, fill }
-                    } else {
-                        // Lush, then drought (dull, curling, thinner), then dead.
-                        let stress = k(0.0, 255.0, (t - 0.25) / 0.35) as u8;
-                        let hue = if t < 0.6 { k(20.0, 70.0, t / 0.6) } else { k(70.0, 255.0, (t - 0.6) / 0.3) } as u8;
-                        let fill = k(255.0, 150.0, (t - 0.3) / 0.6) as u8;
-                        Leafy { at, hue, stress, fill }
-                    }
-                }).collect()
-            };
+            let season = |t: f32| season_looks(&plants, t);
             let tag = format!("foliage_seasons-{sky_tag}");
             let wind = Wind { xy: [2.0, 0.8], gust: 0.4 };
             let path = format!("{}/{tag}.mp4", a.out);
@@ -268,6 +257,23 @@ fn main() {
             video.wait().unwrap();
             println!("{path}");
             println!("frames {:.0} ms on average ({} plant cells)", render_ms.iter().sum::<f64>() / render_ms.len().max(1) as f64, plants.len());
+        }
+        None if a.scene == "coarse" => {
+            // The plant cells as the near half has them, then the far half
+            // (x ≥ 24) swapped for 40 cm blocks.
+            let (nx, ny) = (view.nx, view.ny);
+            let plants: Vec<([i32; 3], u8)> = view.cells.iter().enumerate().filter(|(_, c)| c.kind == fv_core::view::POROUS)
+                .map(|(i, c)| ([(i % nx) as i32, (i / nx % ny) as i32, (i / (nx * ny)) as i32], c.substance)).collect();
+            coarsen(&mut view, 24);
+            let tag = format!("foliage_coarse-{sky_tag}");
+            r.set_living(Living::default());
+            r.render(&view, &camera);
+            write_png(&format!("{}/{tag}-plain.png", a.out), width, height, &r.render(&view, &camera));
+            for t in [0.0f32, 0.3, 0.62, 0.75, 0.9] {
+                r.set_living(Living { foliage: season_looks(&plants, t), ..Living::default() });
+                r.render(&view, &camera);
+                write_png(&format!("{}/{tag}-t{:03}.png", a.out, (t * 100.0) as u32), width, height, &r.render(&view, &camera));
+            }
         }
         None => {
             // Wind from the west-southwest, a little toward the camera.
@@ -346,4 +352,72 @@ fn main() {
     }
     println!("world hash {:016x} before drawing, {:016x} after", hash_before, sim.hash());
     assert_eq!(hash_before, sim.hash(), "drawing changed the world");
+}
+
+/// Every grass and leaf cell (at, substance) as a plant at season `t` (0
+/// spring … 1 dead): the crown turns from fresh green through summer to
+/// autumn colour and dead brown, thinning from early autumn; the grass
+/// dries out through a drought and dies to straw.
+fn season_looks(plants: &[([i32; 3], u8)], t: f32) -> Vec<Leafy> {
+    plants.iter().map(|&(at, sub)| {
+        let k = |a: f32, b: f32, x: f32| a + (b - a) * x.clamp(0.0, 1.0);
+        if sub == LEAVES {
+            let hue = k(0.0, 255.0, t) as u8;
+            let fill = if t < 0.45 { 255.0 } else { k(255.0, 8.0, (t - 0.45) / 0.5) } as u8;
+            Leafy { at, hue, stress: 0, fill }
+        } else {
+            // Lush, then drought (dull, curling, thinner), then dead.
+            let stress = k(0.0, 255.0, (t - 0.25) / 0.35) as u8;
+            let hue = if t < 0.6 { k(20.0, 70.0, t / 0.6) } else { k(70.0, 255.0, (t - 0.6) / 0.3) } as u8;
+            let fill = k(255.0, 150.0, (t - 0.3) / 0.6) as u8;
+            Leafy { at, hue, stress, fill }
+        }
+    }).collect()
+}
+
+/// Draw the view's cells from x = `x0` on as 40 cm blocks (4 cells on a
+/// side), summarised as a valley's distant bricks are (fv-wasm
+/// `valley::summarise`): solid if half the block is (or it holds a trunk),
+/// a tuft if a quarter of it is porous; coloured by the top layer of what
+/// fills it (grass over soil looks like grass); lit by its surface cells.
+fn coarsen(view: &mut View, x0: usize) {
+    use fv_core::view::{Block, ViewCell, AIR, FACE_TOP_SHADED, FACE_X, FACE_Y, FACE_Z, POROUS};
+    let (nx, ny, nz) = (view.nx, view.ny, view.nz);
+    let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+    let (bx, by, bz) = ((nx - x0) / 4, ny / 4, nz / 4);
+    let mut looks = vec![None; bx * by * bz];
+    for k in 0..bz { for j in 0..by { for i in 0..bx {
+        let (mut solid, mut porous, mut wood) = (0, 0, 0);
+        let mut layers = [[0u16; 32]; 4];
+        let (mut light, mut lit) = ([0.0f32; 3], 0);
+        for z in 0..4 { for y in 0..4 { for x in 0..4 {
+            let (cx, cy, cz) = (x0 + i * 4 + x, j * 4 + y, k * 4 + z);
+            let c = &view.cells[idx(cx, cy, cz)];
+            if c.kind == AIR { continue }
+            if c.kind == SOLID { solid += 1 } else { porous += 1 }
+            if c.substance == WOOD { wood += 1 }
+            layers[z][(c.substance as usize).min(31)] += 1;
+            let open = cz + 1 >= nz || view.cells[idx(cx, cy, cz + 1)].kind == AIR;
+            if open && c.light.iter().sum::<f32>() > 0.0 { for b in 0..3 { light[b] += c.light[b] } lit += 1 }
+        }}}
+        let top = layers.iter().rev().find(|l| l.iter().sum::<u16>() >= 4);
+        let most = top.and_then(|l| l.iter().enumerate().max_by_key(|(i, n)| (**n, usize::MAX - *i)).map(|(i, _)| i as u8)).unwrap_or(0);
+        let most = if solid < 32 && wood >= 4 { WOOD } else { most };
+        let kind = if solid >= 32 || wood >= 4 { SOLID } else if porous >= 16 || (porous >= 8 && solid < 16) { POROUS } else { continue };
+        let light = light.map(|v| v / lit.max(1) as f32);
+        looks[(k * by + j) * bx + i] = Some(ViewCell { kind, substance: most, left: 255, light, ..ViewCell::default() });
+    }}}
+    let look = |i: usize, j: usize, k: usize| (i < bx && j < by && k < bz).then(|| looks[(k * by + j) * bx + i]).flatten();
+    for k in 0..bz { for j in 0..by { for i in 0..bx {
+        let Some(cell) = look(i, j, k) else { continue };
+        let solid = |l: Option<ViewCell>| l.is_some_and(|c| c.kind == SOLID);
+        let mut faces = 0;
+        if !solid(look(i + 1, j, k)) { faces |= FACE_X }
+        if !solid(look(i, j + 1, k)) { faces |= FACE_Y }
+        if !solid(look(i, j, k + 1)) { faces |= FACE_Z }
+        if faces == 0 { continue }
+        if faces & FACE_Z != 0 && ((i > 0 && look(i - 1, j, k + 1).is_some()) || (j > 0 && look(i, j - 1, k + 1).is_some())) { faces |= FACE_TOP_SHADED }
+        view.blocks.push(Block { at: [(x0 + i * 4) as i32, (j * 4) as i32, (k * 4) as i32], size: 4, faces, cell, tint: [1.0; 3] });
+    }}}
+    for z in 0..nz { for y in 0..ny { for x in x0..nx { view.cells[idx(x, y, z)] = ViewCell { kind: AIR, ..view.cells[idx(x, y, z)] } } } }
 }

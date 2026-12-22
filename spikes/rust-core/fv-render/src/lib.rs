@@ -644,9 +644,14 @@ impl Renderer {
         // Versioned coarse blocks: made into sprites and uploaded only when
         // their version changes.
         if view.blocks_version != 0 {
-            if self.block_cache.as_ref().is_none_or(|c| c.version != view.blocks_version) {
+            // (Plant looks change with the seasons, not with the blocks'
+            // version: a change in them remakes the blocks too.)
+            let foliage = foliage_print(&self.living.foliage);
+            if self.block_cache.as_ref().is_none_or(|c| c.version != view.blocks_version || c.foliage != foliage) {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
-                let b = block_sprites(&view.blocks, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky);
+                let leafy = leafy_map(&self.living.foliage);
+                let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade };
+                let b = block_sprites(&view.blocks, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks);
                 let all: Vec<Sprite> = b.solid.iter().chain(&b.tufts).copied().collect();
                 let bytes: &[u8] = bytemuck::cast_slice(&all);
                 let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("blocks"), size: (bytes.len() as u64).max(64), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -656,15 +661,23 @@ impl Renderer {
                 let (mut lit, mut top) = (b.lit, b.top);
                 lit.sort_unstable_by(|a, b| a.total_cmp(b));
                 top.sort_unstable_by(|a, b| a.total_cmp(b));
-                self.block_cache = Some(BlockCache { version: view.blocks_version, buf, solid: b.solid.len() as u32, tufts: b.tufts.len() as u32, lit, top });
+                self.block_cache = Some(BlockCache { version: view.blocks_version, foliage, buf, solid: b.solid.len() as u32, tufts: b.tufts.len() as u32, lit, top });
             }
         }
         // Kept groups: sprite the groups set since the last frame, and send
-        // only their chunks again.
+        // only their chunks again. When the plant looks change, every group
+        // holding grass or leaves is made again too.
         if let Some(g) = self.block_groups.as_mut() {
+            let foliage = foliage_print(&self.living.foliage);
+            if foliage != g.foliage {
+                g.restage_plants();
+                g.foliage = foliage;
+            }
             if !g.staged.is_empty() {
                 let colours: Vec<[f32; 3]> = view.colours.iter().map(|&c| srgb_to_linear(self.grade.apply(c))).collect();
-                g.apply(&self.device, &self.queue, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky);
+                let leafy = leafy_map(&self.living.foliage);
+                let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade };
+                g.apply(&self.device, &self.queue, &colours, srgb_to_linear(CHAR), srgb_to_linear(ASH), frame.sky, &looks);
             }
         }
         let groups = self.block_groups.is_some();
@@ -1038,7 +1051,7 @@ impl Renderer {
         // only when there's wind to sway it, and the covers by cell.
         let sway = (self.wind_speed() > 0.0).then(|| sway_heights(view));
         let covers = cover_map(&self.living.covers);
-        let leafy: std::collections::HashMap<[i32; 3], fv_draw::Leafy> = self.living.foliage.iter().map(|l| (l.at, *l)).collect();
+        let leafy = leafy_map(&self.living.foliage);
         for ((&(i, open), light), own_glow) in surfaces.iter().zip(&surface_light).zip(&surface_glow) {
             let c = &view.cells[i];
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
@@ -1122,7 +1135,8 @@ impl Renderer {
         // Coarser parts of the world, one sprite a block, unless the caller
         // versions them: then `draw` keeps them between frames.
         if view.blocks_version == 0 {
-            let b = block_sprites(&view.blocks, &colours, char_lin, ash_lin, sky);
+            let looks = PlantLooks { foliage: &self.living.foliage, leafy: &leafy, grade: &self.grade };
+            let b = block_sprites(&view.blocks, &colours, char_lin, ash_lin, sky, &looks);
             f.blocks.extend(b.solid);
             f.tufts.extend(b.tufts);
             f.lit_light.extend(b.lit);
@@ -1239,12 +1253,22 @@ fn cover_map(covers: &[fv_draw::Cover]) -> std::collections::HashMap<[i32; 3], [
 /// the exposure.
 struct BlockSprites { solid: Vec<Sprite>, tufts: Vec<Sprite>, lit: Vec<f32>, top: Vec<f32> }
 
-fn block_sprites(blocks: &[Block], colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3]) -> BlockSprites {
+/// The plant looks blocks are drawn with: the list, by cell, and the
+/// grade their colours go through.
+struct PlantLooks<'a> { foliage: &'a [fv_draw::Leafy], leafy: &'a LeafyMap, grade: &'a Grade }
+
+fn block_sprites(blocks: &[Block], colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks) -> BlockSprites {
     let mut out = BlockSprites { solid: Vec::with_capacity(blocks.len()), tufts: Vec::new(), lit: Vec::with_capacity(blocks.len()), top: Vec::with_capacity(blocks.len()) };
-    for b in blocks {
+    let plants = block_plants(blocks, looks.foliage, looks.leafy);
+    for (b, plant) in blocks.iter().zip(plants) {
         let c = &b.cell;
         let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
-        let a = surface_colour(colours[c.substance as usize], c, char_lin, ash_lin);
+        // Grass or leaves with plant looks inside the block: their mean
+        // colour (season, drought), as the cells draw near by.
+        // (A single solid cell takes no plant look, as near by.)
+        let plant = plant.filter(|_| c.kind == POROUS || b.size > 1);
+        let base = plant.as_ref().map_or(colours[c.substance as usize], |p| p.colour(colours[c.substance as usize], c.substance, looks.grade));
+        let a = surface_colour(base, c, char_lin, ash_lin);
         let mut albedo = [a[0] * b.tint[0], a[1] * b.tint[1], a[2] * b.tint[2]];
         let open = [b.faces & FACE_X != 0, b.faces & FACE_Y != 0, b.faces & FACE_Z != 0];
         let mut flags = [(open[0], OPEN_X), (open[1], OPEN_Y), (open[2], OPEN_Z), (open[2] && b.faces & FACE_TOP_SHADED != 0, TOP_AO), (open[2] && (open[0] || open[1]), LEDGE)]
@@ -1268,13 +1292,116 @@ fn block_sprites(blocks: &[Block], colours: &[[f32; 3]], char_lin: [f32; 3], ash
             light: [c.light[0], c.light[1], c.light[2], 0.0],
             glow: [glow[0], glow[1], glow[2], c.glow.iter().sum()],
             mirror: [mirror[0], mirror[1], mirror[2], reflect],
-            living: [0; 4],
+            // A tuft block is as full as its plants on average (a solid's
+            // `living.y` is its top's cover, so solids get colour only).
+            living: match (&plant, c.kind == POROUS) {
+                (Some(p), true) => [0, pack_leafy(&p.mean()), 0, 0],
+                // A solid's fill goes in `living.x` above its low byte
+                // (the sway's, which a solid never has).
+                (Some(p), false) => { let m = p.mean(); [(m.fill as u32) << 8 | (m.stress as u32) << 16 | 0xff << 24, 0, 0, 0] }
+                _ => [0; 4],
+            },
         };
         let lsum: f32 = c.light.iter().sum();
         if lsum > LIT_MIN { out.lit.push(lsum) }
         if open[2] { out.top.push(lsum) }
         if c.kind == POROUS { out.tufts.push(sprite) } else { out.solid.push(sprite) }
     }
+    out
+}
+
+/// Plant looks by world cell.
+type LeafyMap = std::collections::HashMap<[i32; 3], fv_draw::Leafy>;
+
+fn leafy_map(foliage: &[fv_draw::Leafy]) -> LeafyMap { foliage.iter().map(|l| (l.at, *l)).collect() }
+
+/// A cheap print of the plant looks (has any changed?); 0 for none.
+fn foliage_print(foliage: &[fv_draw::Leafy]) -> u64 {
+    if foliage.is_empty() { return 0 }
+    foliage.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, l| {
+        let w = (l.at[0] as u32 as u64) ^ (l.at[1] as u32 as u64) << 21 ^ (l.at[2] as u32 as u64) << 42;
+        let v = l.hue as u64 | (l.stress as u64) << 8 | (l.fill as u64) << 16;
+        ((h ^ w).wrapping_mul(0x100_0000_01b3) ^ v).wrapping_mul(0x100_0000_01b3)
+    }) | 1
+}
+
+/// A block that can take plant looks: grass or leaves.
+fn plant_block(b: &Block) -> bool {
+    use fv_core::substance::{GRASS, LEAVES};
+    matches!(b.cell.substance, GRASS | LEAVES)
+}
+
+/// The plant cells inside one block: their looks summed.
+#[derive(Default)]
+struct BlockPlant { n: u32, hue: u32, stress: u32, fill: u32, cells: Vec<fv_draw::Leafy> }
+
+/// Enough cells to average a block's colour over (each cell's own autumn
+/// colour differs); more add nothing that shows.
+const BLOCK_PLANT_CELLS: usize = 64;
+
+impl BlockPlant {
+    fn add(&mut self, l: &fv_draw::Leafy) {
+        self.n += 1; self.hue += l.hue as u32; self.stress += l.stress as u32; self.fill += l.fill as u32;
+        self.cells.push(*l);
+    }
+    /// Put its cells in world order and keep an even spread of at most
+    /// `BLOCK_PLANT_CELLS`: the same plants give the same colour however
+    /// they were found (a whole view's blocks or one kept group's).
+    fn finish(&mut self) {
+        self.cells.sort_unstable_by_key(|l| l.at);
+        let n = self.cells.len();
+        if n > BLOCK_PLANT_CELLS { self.cells = (0..BLOCK_PLANT_CELLS).map(|i| self.cells[i * n / BLOCK_PLANT_CELLS]).collect() }
+    }
+    fn mean(&self) -> fv_draw::Leafy {
+        let m = |v: u32| (v as f32 / self.n as f32).round() as u8;
+        fv_draw::Leafy { at: self.cells[0].at, hue: m(self.hue), stress: m(self.stress), fill: m(self.fill) }
+    }
+    /// The mean of its cells' plant colours.
+    fn colour(&self, base: [f32; 3], substance: u8, grade: &Grade) -> [f32; 3] {
+        let sum = self.cells.iter().fold([0.0f32; 3], |a, l| { let c = leafy_colour(base, substance, l, grade); [a[0] + c[0], a[1] + c[1], a[2] + c[2]] });
+        sum.map(|v| v / self.cells.len() as f32)
+    }
+}
+
+/// For each block of grass or leaves, the plant looks of the cells it
+/// stands for (none listed: `None`, drawn from its substance). (One look
+/// a cell, as `leafy` has them.)
+fn block_plants(blocks: &[Block], foliage: &[fv_draw::Leafy], leafy: &LeafyMap) -> Vec<Option<BlockPlant>> {
+    let mut out: Vec<Option<BlockPlant>> = blocks.iter().map(|_| None).collect();
+    if leafy.is_empty() { return out }
+    // Blocks usually sit on a grid of their size: find each plant cell's
+    // block by rounding down to it. Any that don't are walked cell by cell,
+    // and so are all of them when that's fewer lookups (a kept group's few
+    // blocks against a whole valley's plants).
+    let mut grid: std::collections::HashMap<(u8, [i32; 3]), usize> = std::collections::HashMap::new();
+    let mut lattice: Vec<(u8, [i32; 3])> = Vec::new();
+    let mut walk = Vec::new();
+    let mut volume = 0usize;
+    for (i, b) in blocks.iter().enumerate() {
+        if !plant_block(b) { continue }
+        let s = b.size.max(1);
+        volume += (s as usize).pow(3);
+        let off = b.at.map(|v| v.rem_euclid(s as i32));
+        let o = match lattice.iter().find(|(k, _)| *k == s) { Some(&(_, o)) => o, None => { lattice.push((s, off)); off } };
+        if off == o { grid.insert((s, b.at), i); } else { walk.push(i) }
+    }
+    if volume <= foliage.len() * lattice.len() {
+        walk.extend(grid.drain().map(|(_, i)| i));
+    } else {
+        for l in foliage {
+            for &(s, o) in &lattice {
+                let at: [i32; 3] = std::array::from_fn(|k| l.at[k] - (l.at[k] - o[k]).rem_euclid(s as i32));
+                if let Some(&i) = grid.get(&(s, at)) { out[i].get_or_insert_with(BlockPlant::default).add(l) }
+            }
+        }
+    }
+    for i in walk {
+        let (b, s) = (&blocks[i], blocks[i].size.max(1) as i32);
+        for z in 0..s { for y in 0..s { for x in 0..s {
+            if let Some(l) = leafy.get(&[b.at[0] + x, b.at[1] + y, b.at[2] + z]) { out[i].get_or_insert_with(BlockPlant::default).add(l) }
+        }}}
+    }
+    for p in out.iter_mut().flatten() { p.finish() }
     out
 }
 
@@ -1289,6 +1416,11 @@ const BLOCK_CHUNK: u32 = 64;
 struct BlockGroups {
     staged: std::collections::BTreeMap<u32, Vec<Block>>,
     groups: std::collections::BTreeMap<u32, BlockSprites>,
+    /// The blocks of the kept groups that hold grass or leaves, to make
+    /// again when the plant looks change.
+    plants: std::collections::BTreeMap<u32, Vec<Block>>,
+    /// The plant looks they were made with ([`foliage_print`]).
+    foliage: u64,
     chunks: std::collections::BTreeMap<u32, ChunkBuf>,
     lit: Vec<f32>,
     top: Vec<f32>,
@@ -1306,17 +1438,25 @@ fn block_extent(blocks: &[Block]) -> Option<(i32, i32)> {
 }
 
 impl BlockGroups {
-    fn apply(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3]) {
+    /// Stage again every kept group holding grass or leaves (unless a newer
+    /// list for it is staged already): the plant looks changed. At most
+    /// once a tick, as the looks change; groups without plants stay.
+    fn restage_plants(&mut self) {
+        for (g, blocks) in std::mem::take(&mut self.plants) { self.staged.entry(g).or_insert(blocks); }
+    }
+
+    fn apply(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, colours: &[[f32; 3]], char_lin: [f32; 3], ash_lin: [f32; 3], sky: [f32; 3], looks: &PlantLooks) {
         let (mut gone_lit, mut gone_top, mut new_lit, mut new_top) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut dirty = std::collections::BTreeSet::new();
         for (g, blocks) in std::mem::take(&mut self.staged) {
             if let Some(old) = self.groups.remove(&g) { gone_lit.extend(old.lit); gone_top.extend(old.top) }
             if !blocks.is_empty() {
-                let b = block_sprites(&blocks, colours, char_lin, ash_lin, sky);
+                let b = block_sprites(&blocks, colours, char_lin, ash_lin, sky, looks);
                 new_lit.extend_from_slice(&b.lit);
                 new_top.extend_from_slice(&b.top);
                 self.groups.insert(g, b);
             }
+            if blocks.iter().any(plant_block) { self.plants.insert(g, blocks); } else { self.plants.remove(&g); }
             dirty.insert(g / BLOCK_CHUNK);
         }
         for v in [&mut gone_lit, &mut gone_top, &mut new_lit, &mut new_top] { v.sort_unstable_by(|a, b| a.total_cmp(b)) }
@@ -1362,7 +1502,7 @@ fn remove_sorted(a: &[f32], gone: &[f32]) -> Vec<f32> {
 }
 
 /// A view's coarse blocks kept on the GPU between frames ([`View::blocks_version`]).
-struct BlockCache { version: u64, buf: wgpu::Buffer, solid: u32, tufts: u32, lit: Vec<f32>, top: Vec<f32> }
+struct BlockCache { version: u64, foliage: u64, buf: wgpu::Buffer, solid: u32, tufts: u32, lit: Vec<f32>, top: Vec<f32> }
 
 /// Clamp each listed cell's light to `SPECKLE_RATIO` × the mean of its listed
 /// neighbours, but never below `floor` (W/m²).
