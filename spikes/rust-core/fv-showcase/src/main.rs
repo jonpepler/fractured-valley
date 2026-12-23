@@ -78,6 +78,8 @@ struct Args {
     villagers: String,
     weather: bool,
     stills: u32,
+    /// Light the world once every this many simulated days, and hold it.
+    light_every: u32,
     /// WO25's pre-grown trees: the folder of .fvgrown files, and their age in years.
     trees: Option<String>,
     tree_years: u32,
@@ -110,7 +112,7 @@ fn args() -> Args {
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
         mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, trees: None, tree_years: 10, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, light_every: 1, trees: None, tree_years: 10, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
@@ -132,6 +134,7 @@ fn args() -> Args {
             "--stills" => a.stills = v.parse().unwrap(),
             "--clip" => a.clip = Some(v.into()),
             "--trees" => a.trees = Some(v.into()),
+            "--light-every" => a.light_every = v.parse().unwrap(),
             "--tree-years" => a.tree_years = v.parse().unwrap(),
             "--clip-frame" => a.clip_frame = v.parse().unwrap(),
             "--clip-seconds" => a.clip_seconds = v.parse().unwrap(),
@@ -627,6 +630,7 @@ fn main() {
     let mut clips = 0usize;
     let mut t_bodies = 0.0f64;
     let mut held: Option<(u64, fv_core::view::View, Sky)> = None;
+    let mut held_light: Option<(u64, Sim, Sky)> = None;
     let mut lit_days = 0u32;
     let mut done_days = 0.0f64;
     let still_every = (a.frames / a.stills.max(1)).max(1);
@@ -718,10 +722,12 @@ fn main() {
             }
             continue;
         }
-        // Light a copy for a few ticks and draw it (the run stays on the slow
-        // clocks). Lit once a simulated day, at --hour, and held for that day's frames.
+        // Light a copy for a few ticks (the run stays on the slow clocks): once
+        // every --light-every days, at --hour. Each day's picture is the run's
+        // own world under that held light, so the plants show every day's growth.
         let t = Instant::now();
-        if held.as_ref().is_none_or(|h: &(u64, fv_core::view::View, Sky)| h.0 != day) {
+        let period = day / a.light_every.max(1) as u64;
+        if held_light.as_ref().is_none_or(|h: &(u64, Sim, Sky)| h.0 != period) {
             let sky = if a.weather { weather::sky_at(doy, a.hour, &wx) } else { Sky::afternoon() };
             sim.sync();
             let mut lit = Sim::new(sim.world.clone(), sky);
@@ -729,12 +735,15 @@ fn main() {
             // A low sun takes more ticks to settle (the lead's ruling, 21:37).
             let low = -sky.sun_dir[2] < 22_400 && sky.sun_w_m2 > 0;
             let ticks = if low { a.light_ticks.max(6) } else { a.light_ticks };
-            let mut viewer = Viewer::new();
-            viewer.blend = 1.0 / ticks as f32;
-            let mut view = None;
-            for _ in 0..ticks { lit.step(); view = Some(viewer.view_sim(&lit)) }
-            held = Some((day, view.unwrap(), sky));
+            for _ in 0..ticks { lit.step() }
+            held_light = Some((period, lit, sky));
             lit_days += 1;
+        }
+        if held.as_ref().is_none_or(|h: &(u64, fv_core::view::View, Sky)| h.0 != day) {
+            sim.sync();
+            let hl = held_light.as_ref().unwrap();
+            let mut viewer = Viewer::new();
+            held = Some((day, viewer.view(&sim.world, &hl.1.light), hl.2));
         }
         let h = held.as_ref().unwrap();
         let (view, sky) = (&h.1, h.2);
@@ -790,7 +799,7 @@ fn main() {
         let mut c = fv_render::layers::Canvas { w: width, h: height + band, px: img };
         let dom = doy - MONTH_START[month(doy)] + 1;
         let wtxt = if !a.weather { "weather off".to_string() } else if wx.wet { format!("{} {}%  wind {:.1} m/s", if snow { "snow*" } else { "rain*" }, wx.rain / 10, wx.wind as f32 / 10.0) } else { format!("cloud {}%  wind {:.1} m/s", wx.cloud / 10, wx.wind as f32 / 10.0) };
-        let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 { format!("  (lit at {:02}:00, held for the day)", a.hour as u32) } else { String::new() });
+        let cap = format!("{} {}  {:02}:{:02}  {:+.0}C  {wtxt}{}", dom, MONTHS[month(doy)], hour as u32, ((hour.fract()) * 60.0) as u32, air as f32 / 1000.0, if a.days_per_frame < 1.0 || a.light_every > 1 { format!("  (lit at {:02}:00{})", a.hour as u32, if a.light_every > 1 { format!(", light held {} days", a.light_every) } else { ", held for the day".into() }) } else { String::new() });
         c.text(4 * k, height as i32 + 3 * k, &cap, [235, 235, 235], k);
 // The caption rule: what is simulated, scripted, composited or overlaid.
         let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
