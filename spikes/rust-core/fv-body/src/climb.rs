@@ -10,8 +10,14 @@
 //! quality is a one-byte **descriptor** (depth class, angle class, feature)
 //! drawn from `fv_core::rng::hash(world seed, cell, face)` and the cell's
 //! material through R9's per-material weight tables; nothing is stored. A
-//! top face with open air over it is a real 10 cm ledge (depth class 7). The
-//! descriptor sets the hold's tilted normal (R9's Pythagorean triples:
+//! top face with open air over it is a real ledge, as deep as the flat top
+//! is across its narrower way, to 10 cm (depth class 7; a 5 cm cell's top
+//! alone is class 6, 50 mm: [`top_depth`]). R9's tables are per 10 cm
+//! face, so a smaller side face has a feature only as often as its share
+//! of one (a quarter at 5 cm), else it is smooth: as many holds to the
+//! square metre whatever a cell is. Two holds on the same kind of face
+//! less than 10 cm apart are one place to a hand or foot ([`same_place`]).
+//! The descriptor sets the hold's tilted normal (R9's Pythagorean triples:
 //! incut, flat, −20°, −40°), a hand's capacity (R9's untrained depth table
 //! × the angle table × H_max) and whether a foot can use it. Friction is
 //! R9's table per material for a bare hand and a bare foot, dry and wet,
@@ -107,7 +113,8 @@
 //! - **shift**: the weight moves at [`SHIFT_V`], at least [`SHIFT_MIN`];
 //! - **reach**: the longer of the body's rise at [`RISE_V`] and the limb's
 //!   placement by Fitts' law (Fitts 1954), `MT = a + b·log2(2D/W)`, D the
-//!   limb's travel, W the hold's depth (a top face a cell deep, a smear 20),
+//!   limb's travel, W the hold's depth (a top face as deep as its flat top,
+//!   to 100 mm; a smear 20),
 //!   a = [`FITTS_A`], b = [`FITTS_B`] (ESTIMATE, calibrated so a person on
 //!   an easy stone wall with ledges climbs at about 0.13–0.16 m/s);
 //! - all three × (1 + the hold's water film) — wet holds are placed and
@@ -232,6 +239,14 @@ const ANY_GAIN: i64 = -10_000_000;
 const TOP_SLACK: i64 = 100_000;
 /// A move up by less than this from a hold makes that hold tabu, µm.
 const TABU_GAIN: i64 = 100_000;
+/// How much of a face a hand or foot covers, µm: two holds on the same
+/// kind of face closer than this (their cells' centres, along each axis)
+/// are one place to a limb ([`same_place`]). At 10 cm cells that is the
+/// same cell; at 5 cm, a cell and its neighbours.
+const HOLD_SPAN: i64 = 100_000;
+/// A mantle's two hand holds are at most this far apart in height, µm (a
+/// coping and the top behind it).
+const MANTLE_DZ: i64 = 100_000;
 /// Stepping off the wall: a support this far above the soles at most, µm.
 const STEP_OFF_UP: i64 = 100_000;
 /// An arm's or leg's swing out from the wall at mid-reach (drawn), µm.
@@ -337,6 +352,15 @@ fn feel(c: &mut Climbing, h: &Hold) {
     if c.felt.len() > FELT { c.felt.remove(0); }
 }
 
+/// Whether holds `a` and `b` (cell, face) are one place to a hand or foot:
+/// the same kind of face and their cells less than [`HOLD_SPAN`] apart
+/// along every axis. A limb doesn't take a hold where another limb already
+/// is, or one where it is already, and a hold let go of to get unstuck
+/// makes the place tabu, not just its cell.
+pub fn same_place(a: ([i64; 3], u8), b: ([i64; 3], u8)) -> bool {
+    a.1 == b.1 && (0..3).all(|k| (a.0[k] - b.0[k]).abs() * CELL < HOLD_SPAN)
+}
+
 /// Moves that don't gain height, to get out of a dead end, before the
 /// climber gives up (Refused on the ground, Blocked on the wall).
 pub const MAX_REPOSITION: usize = 12;
@@ -404,6 +428,8 @@ const DEPTH: [[u32; 6]; 6] = [
 ];
 const ANGLE_EDGE: [u32; 4] = [50, 130, 56, 20];
 const ANGLE_SLOPER: [u32; 4] = [0, 0, 128, 128];
+/// The face R9's feature tables are drawn for, mm²: 10 cm by 10 cm.
+pub const HOLD_FACE_MM2: i64 = 100 * 100;
 /// Hold depth per class, mm.
 pub const DEPTH_MM: [i64; 8] = [0, 4, 8, 12, 20, 30, 50, 100];
 /// R9 D_untrained per depth class, Q8.
@@ -428,11 +454,40 @@ pub fn descriptor(w: &World, cell: [i64; 3], face: u8) -> u8 {
     let sub = if in_box(w, cell) { w.get(cell[0] as usize, cell[1] as usize, cell[2] as usize).substance } else { STONE };
     let k = class_of(sub) as usize;
     let h = hold_hash(w, cell, face);
-    let feat = pick(&FEATURE[k], (h & 0xff) as u32);
-    if face == 4 { return 7 | (1 << 3) | (if matches!(feat, 0 | 7) { 0 } else { 1 << 5 }) }
+    let mut feat = pick(&FEATURE[k], (h & 0xff) as u32);
+    // R9's tables are per 10 cm face: a smaller face has a feature on it
+    // only as often as its share of one (a quarter at 5 cm), else it is
+    // smooth, so the rock has as many holds to the square metre whatever a
+    // cell is ([`HOLD_FACE_MM2`]).
+    if face != 4 && FACE_MM2 < HOLD_FACE_MM2 && ((h >> 32) & 0xffff) as i64 * HOLD_FACE_MM2 >= 65_536 * FACE_MM2 { feat = 0 }
+    if face == 4 { return top_depth(w, cell) | (1 << 3) | (if matches!(feat, 0 | 7) { 0 } else { 1 << 5 }) }
     let depth = match feat { 0 | 7 => 0, 6 => 6, _ => 1 + pick(&DEPTH[k], ((h >> 8) & 0xff) as u32) };
     let angle = match feat { 0 | 7 => 1, 2 => pick(&ANGLE_SLOPER, ((h >> 16) & 0xff) as u32), _ => pick(&ANGLE_EDGE, ((h >> 16) & 0xff) as u32) };
     depth | (angle << 3) | (feat << 5)
+}
+
+/// A top face's depth class: the flat top it is part of (solid cells with
+/// open air over them, in a line through `cell`) measured along x and
+/// along y, the narrower of the two, up to 100 mm; the deepest class no
+/// deeper than that. A cell's own top is a cell's edge deep, so at 10 cm
+/// every top face is class 7 (100 mm); at 5 cm a lone cell's top is class
+/// 6 (50 mm) and a ledge two cells deep class 7.
+fn top_depth(w: &World, cell: [i64; 3]) -> u8 {
+    let full = cells_ceil(DEPTH_MM[7] * 1000);
+    let flat = |c: [i64; 3]| ground::solid(w, c) && ground::open(w, add(c, [0, 0, 1]));
+    let mut n = full;
+    if full > 1 {
+        for axis in 0..2 {
+            let mut run = 1;
+            for dir in [1i64, -1] {
+                let mut k = 1;
+                while run < full && { let mut c = cell; c[axis] += dir * k; flat(c) } { run += 1; k += 1 }
+            }
+            n = n.min(run);
+        }
+    }
+    let mm = (n * CELL / 1000).min(DEPTH_MM[7]);
+    (0..8).rev().find(|&k| DEPTH_MM[k] <= mm).unwrap_or(0) as u8
 }
 
 /// A hold's flake thickness, mm, from a fourth hash byte (R9: granite
@@ -811,7 +866,7 @@ fn candidates(b: &Body, c: &Climbing, w: &World, fr: &Frame, limb: usize, pos: [
                     if face == 4 && !(2..=ground::FOOT_ROWS).all(|k| ground::open(w, add(cell, [0, 0, k]))) { continue }
                     let h = make_hold(w, fr, cell, face, foot);
                     if h.at[2] < base + min_gain { continue }
-                    if cur.map_or(false, |o| o.cell == cell && o.face == face) { continue }
+                    if cur.map_or(false, |o| same_place((o.cell, o.face), (cell, face))) { continue }
                     if foot {
                         if face != 4 && !h.smooth() && h.depth() < 2 { continue }
                         if h.at[2] > pos[2] + b.build.leg - 200_000 { continue }
@@ -820,8 +875,8 @@ fn candidates(b: &Body, c: &Climbing, w: &World, fr: &Frame, limb: usize, pos: [
                         if h.at[2] < pos[2] + b.build.leg { continue }
                     }
                     if !reaches(b, fr, limb, pos, h.at) { continue }
-                    if c.limbs.iter().flatten().any(|o| o.cell == cell && o.face == face) { continue }
-                    if c.broken.contains(&(cell, face)) || c.tabu.contains(&(cell, face)) { continue }
+                    if c.limbs.iter().flatten().any(|o| same_place((o.cell, o.face), (cell, face))) { continue }
+                    if c.broken.contains(&(cell, face)) || c.tabu.iter().any(|&t| same_place(t, (cell, face))) { continue }
                     // Keep left limbs left of right ones.
                     if let Some(p) = partner { if side * (fr.s(h.at) - fr.s(p.at)) < -50_000 { continue } }
                     let gain = (h.at[2] - base) / 1000;
@@ -928,8 +983,8 @@ pub fn durations_of(to: &Hold, foot: bool, travel: i64, shift: i64, rise: i64, f
     let comfort = 1024 - (strain.clamp(0, ONE * 3 / 4) >> 20);
     let look = (LOOK_TICKS as i64 * 256 + TEST_TICKS as i64 * (256 - tq)) * k / (256 * 1024) * comfort / 1024;
     let sh = ((shift.abs() + SHIFT_V - 1) / SHIFT_V).max(SHIFT_MIN as i64) * fat / 1024;
-    // Fitts: W the hold's depth (a top face a cell deep, a smear 20 mm).
-    let w_um = if to.face == 4 { CELL } else if to.smooth() { 20_000 } else { DEPTH_MM[to.depth() as usize].max(4) * 1000 };
+    // Fitts: W the hold's depth (a top face its flat top's, a smear 20 mm).
+    let w_um = if to.face == 4 { DEPTH_MM[to.depth() as usize] * 1000 } else if to.smooth() { 20_000 } else { DEPTH_MM[to.depth() as usize].max(4) * 1000 };
     let bits = (log2_q8(2 * travel as i128 * 256 / w_um as i128) - 8 * 256).max(0);
     let mt = (FITTS_A * 65_536 + FITTS_B_Q8 * bits) * k / (65_536 * 1024);
     let up = (rise.abs() + RISE_V - 1) / RISE_V * fat / 1024;
@@ -975,9 +1030,9 @@ fn durations_raw(b: &Body, c: &Climbing, w: &World, fr: &Frame, limb: usize, fro
 /// low enough to pull over: the mantle, if so.
 fn mantle(b: &Body, c: &Climbing, w: &World) -> Option<Phase> {
     let (Some(l), Some(r)) = (c.limbs[LH], c.limbs[RH]) else { return None };
-    // Both on tops, at most a cell apart in height (a coping and the top
+    // Both on tops, at most 10 cm apart in height (a coping and the top
     // behind it); the body stands up on one of them.
-    if l.face != 4 || r.face != 4 || (l.cell[2] - r.cell[2]).abs() > 1 { return None }
+    if l.face != 4 || r.face != 4 || (l.cell[2] - r.cell[2]).abs() * CELL > MANTLE_DZ { return None }
     let into = [c.into[0], c.into[1], 0];
     for cell in [add(l.cell, into), l.cell, add(r.cell, into), r.cell] {
         let z = cell[2];

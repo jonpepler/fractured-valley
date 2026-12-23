@@ -3,6 +3,8 @@
 //! climbing, eating, hugging, carrying, falling) and restored with its
 //! bodies steps tick for tick the same as the original.
 
+mod common;
+use common::DM;
 use fv_body::body::*;
 use fv_body::climb::{Climbing, Grip, Hold, Phase};
 use fv_body::eat::{Eating, Taking};
@@ -20,8 +22,9 @@ use fv_core::world::World;
 
 const KG: i64 = 1_000_000_000;
 const STORE: i64 = 50_000_000_000;
-/// The climbing wall: x ≥ WALL, y < 6, ground top z 4 to TOP, a ledge
-/// every 6 rows.
+/// Laid out in decimetres (`common`), the same size in metres whatever a
+/// cell is. The climbing wall: x ≥ WALL, y < 6, ground top z 4 to TOP, a
+/// 10 cm ledge every 60 cm.
 const WALL: usize = 18;
 const TOP: usize = 34;
 const FOOD: [usize; 3] = [10, 10, 4];
@@ -29,18 +32,25 @@ const FOOD: [usize; 3] = [10, 10, 4];
 /// Stone ground; a rough stone wall at one end; a piece of wood to eat.
 fn scene() -> World {
     let (nx, ny, nz) = (24, 16, 53);
-    let mut w = World::new(nx, ny, nz, 7, celsius(15));
+    let mut w = common::world(nx, ny, nz, 7, celsius(15));
+    let set = common::set;
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
-    for z in 0..4 { for y in 0..ny { for x in 0..nx { w.set(x, y, z, stone) } } }
-    for z in 4..TOP { for y in 0..6 { for x in WALL..nx { w.set(x, y, z, stone) } } }
-    for z in (10..TOP - 4).step_by(6) { for y in 0..6 { w.set(WALL - 1, y, z, stone) } }
-    w.set(FOOD[0], FOOD[1], FOOD[2], Cell::solid_of(WOOD, 100, 120, celsius(15), &subs));
+    for z in 0..4 { for y in 0..ny { for x in 0..nx { set(&mut w, x, y, z, stone) } } }
+    for z in 4..TOP { for y in 0..6 { for x in WALL..nx { set(&mut w, x, y, z, stone) } } }
+    for z in (10..TOP - 4).step_by(6) { for y in 0..6 { set(&mut w, WALL - 1, y, z, stone) } }
+    // The food: one cell (a 10 cm piece at 10 cm cells, 5 cm at 5 cm), at
+    // the low corner of its decimetre.
+    let f = food();
+    w.set(f[0] as usize, f[1] as usize, f[2] as usize, Cell::solid_of(WOOD, 100, 120, celsius(15), &subs));
     bond_all(&mut w, natural_bonds);
     w
 }
 
-fn um(x10: i64) -> i64 { x10 * CELL / 10 + 5_000 }
+/// The food's cell.
+fn food() -> [i64; 3] { common::cell_of_dm(FOOD.map(|v| v as i64)) }
+
+fn um(x10: i64) -> i64 { x10 * DM / 10 + 5_000 }
 
 // Body ids.
 const WALKER: u64 = 1;
@@ -53,19 +63,19 @@ const CARRIED: u64 = 7;
 const FALLER: u64 = 8;
 
 fn walk_goal(back: bool) -> [i64; 2] { [if back { um(25) } else { um(160) }, um(75)] }
-const CARRY_GOAL: [i64; 2] = [215 * CELL / 10, 13 * CELL + 50_000];
+const CARRY_GOAL: [i64; 2] = [215 * DM / 10, 13 * DM + 50_000];
 
 fn bodies() -> Bodies {
     let mut b = Bodies::default();
     let p = |id, frame, pos| Body::new(id, Build::PERSON, frame, pos, STORE);
-    b.add(p(WALKER, 70 * KG, [um(20), um(75), 4 * CELL]));
-    b.add(p(HUG_A, 70 * KG, [um(30), um(40), 4 * CELL]));
-    b.add(p(HUG_B, 60 * KG, [um(34), um(40), 4 * CELL]));
-    b.add(p(CLIMBER, 70 * KG, [WALL as i64 * CELL - 250_000, 3 * CELL, 4 * CELL]));
-    b.add(p(EATER, 70 * KG, [9 * CELL + 50_000, 10 * CELL + 50_000, 4 * CELL]));
-    b.add(p(CARRIER, 70 * KG, [55 * CELL / 10, 13 * CELL + 50_000, 4 * CELL]));
-    b.add(p(CARRIED, 60 * KG, [60 * CELL / 10, 13 * CELL + 50_000, 4 * CELL]));
-    let mut f = p(FALLER, 65 * KG, [um(120), um(20), 20 * CELL]);
+    b.add(p(WALKER, 70 * KG, [um(20), um(75), 4 * DM]));
+    b.add(p(HUG_A, 70 * KG, [um(30), um(40), 4 * DM]));
+    b.add(p(HUG_B, 60 * KG, [um(34), um(40), 4 * DM]));
+    b.add(p(CLIMBER, 70 * KG, [WALL as i64 * DM - 250_000, 3 * DM, 4 * DM]));
+    b.add(p(EATER, 70 * KG, [9 * DM + 50_000, 10 * DM + 50_000, 4 * DM]));
+    b.add(p(CARRIER, 70 * KG, [55 * DM / 10, 13 * DM + 50_000, 4 * DM]));
+    b.add(p(CARRIED, 60 * KG, [60 * DM / 10, 13 * DM + 50_000, 4 * DM]));
+    let mut f = p(FALLER, 65 * KG, [um(120), um(20), 20 * DM]);
     f.mode = Mode::Fall { from_z: f.pos[2] };
     b.add(f);
     b
@@ -77,10 +87,10 @@ fn drive(tick: u64, sim: &mut Sim, b: &mut Bodies, last: &[(u64, Outcome)]) {
     let walk = |b: &mut Bodies, sim: &mut Sim, back| { b.act(WALKER, Act::WalkTo { goal: walk_goal(back), speed: mm_s(1_400) }, sim); };
     match tick {
         0 => walk(b, sim, false),
-        1 => { b.act(CLIMBER, Act::ClimbTo { goal: [(WALL as i64 + 2) * CELL + 50_000, 3 * CELL, TOP as i64 * CELL] }, sim); }
+        1 => { b.act(CLIMBER, Act::ClimbTo { goal: [(WALL as i64 + 2) * DM + 50_000, 3 * DM, TOP as i64 * DM] }, sim); }
         2 => { assert_eq!(b.act(CARRIER, Act::Carry { partner: CARRIED }, sim), None) }
         3 => { assert_eq!(b.act(HUG_A, Act::Hug { partner: HUG_B }, sim), None) }
-        5 => assert_eq!(b.act(EATER, Act::Take { cell: FOOD.map(|v| v as i64), hand: 0 }, sim), None),
+        5 => assert_eq!(b.act(EATER, Act::Take { cell: food(), hand: 0 }, sim), None),
         _ => {}
     }
     for (id, o) in last {

@@ -3,9 +3,10 @@
 //! cost per metre is in R9's range. The world's and the body's books stay
 //! exact every tick.
 
+mod common;
+use common::{cells, DM};
 use fv_body::body::*;
 use fv_body::climb;
-use fv_body::units::*;
 use fv_body::*;
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
@@ -16,32 +17,38 @@ use fv_core::units::*;
 use fv_core::world::World;
 
 const KG: i64 = 1_000_000_000;
-/// The wall's face toward the climber is at x = WALL cells; the ground's
-/// top at z = 4 cells; the wall's top at z = TOP cells (3 m up).
+/// The scene is laid out in decimetres (`common`): the wall's face toward
+/// the climber is at x = WALL dm; the ground's top at z = 4 dm (40 cm);
+/// the wall's top at z = TOP dm (3 m up).
 const WALL: usize = 6;
 const TOP: usize = 34;
+/// The ground's top, µm.
+const FLOOR: i64 = 4 * DM;
 
-/// Ground 4 cells deep, a wall of `sub` from x = WALL, 3 m high, with
-/// one-cell ledges sticking out every `ledge` rows (0: none). `moisture` ‰.
+/// Ground 40 cm deep, a wall of `sub` from x = WALL, 3 m high, with
+/// 10 cm ledges sticking out every `ledge` dm (0: none). `moisture` ‰.
 fn scene(sub: u8, moisture: i64, ledge: usize, seed: u64) -> World {
     let (nx, ny, nz) = (9, 6, 53);
-    let mut w = World::new(nx, ny, nz, seed, celsius(15));
+    let mut w = common::world(nx, ny, nz, seed, celsius(15));
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
     let wall = Cell::solid_of(sub, 1000, moisture, celsius(15), &subs);
-    for z in 0..4 { for y in 0..ny { for x in 0..nx { w.set(x, y, z, stone) } } }
-    for z in 4..TOP { for y in 0..ny { for x in WALL..nx { w.set(x, y, z, wall) } } }
+    for z in 0..4 { for y in 0..ny { for x in 0..nx { common::set(&mut w, x, y, z, stone) } } }
+    for z in 4..TOP { for y in 0..ny { for x in WALL..nx { common::set(&mut w, x, y, z, wall) } } }
     if ledge > 0 {
-        for z in (4 + ledge..TOP - 4).step_by(ledge) { for y in 0..ny { w.set(WALL - 1, y, z, wall) } }
+        for z in (4 + ledge..TOP - 4).step_by(ledge) { for y in 0..ny { common::set(&mut w, WALL - 1, y, z, wall) } }
     }
     bond_all(&mut w, natural_bonds);
     w
 }
 
+/// A decimetre count as a cell index (a `usize` for loops over cells).
+fn c(dm: usize) -> usize { cells(dm as i64) as usize }
+
 /// Every wall cell's pores full of water (a soaked wall).
 fn soak(mut w: World) -> World {
     let subs = w.subs.clone();
-    for z in 4..TOP { for y in 0..w.ny { for x in WALL - 1..w.nx {
+    for z in c(4)..c(TOP) { for y in 0..w.ny { for x in c(WALL - 1)..w.nx {
         let c = w.get_mut(x, y, z);
         if c.substance != NONE { c.water = c.water_capacity(&subs) }
     } } }
@@ -67,13 +74,13 @@ struct Run { outcomes: Vec<(u64, Outcome)>, moves: u32, ticks: u64, store_used: 
 fn climb(w: World, max_ticks: u64) -> Run {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    let start = [WALL as i64 * CELL - 250_000, 3 * CELL, 4 * CELL];
+    let start = [WALL as i64 * DM - 250_000, 3 * DM, FLOOR];
     bodies.add(Body::new(1, Build::PERSON, 70 * KG, start, 50_000_000_000));
     sim.step();
     bodies.step(&mut sim); // plants the feet
     let store0 = bodies.list[0].store;
     let z0 = bodies.list[0].pos[2];
-    let goal = [(WALL as i64 + 2) * CELL + 50_000, 3 * CELL, TOP as i64 * CELL];
+    let goal = [(WALL as i64 + 2) * DM + 50_000, 3 * DM, TOP as i64 * DM];
     let mut outcomes = Vec::new();
     if let Some(o) = bodies.act(1, Act::ClimbTo { goal }, &mut sim) { outcomes.push((0, o)) }
     let mut ticks = 0;
@@ -105,7 +112,7 @@ fn a_person_climbs_a_rough_stone_wall_with_ledges_and_tops_out() {
     let r = climb(scene(STONE, 2, 6, 7), 3000);
     eprintln!("{:?} in {} ticks", r.outcomes, r.ticks);
     assert!(r.outcomes.iter().any(|(_, o)| *o == Outcome::Climbed), "{:?}", r.outcomes);
-    assert_eq!(r.final_z, TOP as i64 * CELL, "standing on top");
+    assert_eq!(r.final_z, TOP as i64 * DM, "standing on top");
     assert!(!r.outcomes.iter().any(|(_, o)| matches!(o, Outcome::Slipped { caught: false })), "{:?}", r.outcomes);
 }
 
@@ -117,7 +124,7 @@ fn a_sheer_iron_wall_is_refused() {
     let r = climb(scene(IRON, 0, 0, 7), 2000);
     eprintln!("{:?} in {} ticks", r.outcomes, r.ticks);
     assert_eq!(r.outcomes.iter().map(|o| o.1.clone()).collect::<Vec<_>>(), vec![Outcome::Refused], "{:?}", r.outcomes);
-    assert_eq!(r.final_z, 4 * CELL);
+    assert_eq!(r.final_z, FLOOR);
 }
 
 /// A person on a stone wall partway up: drive it tick by tick with `f`
@@ -125,10 +132,10 @@ fn a_sheer_iron_wall_is_refused() {
 fn on_wall(w: World, ticks: u64, mut f: impl FnMut(u64, &mut Sim, &mut Bodies, &[(u64, Outcome)])) -> (Vec<(u64, Outcome)>, Bodies) {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * CELL - 250_000, 3 * CELL, 4 * CELL], 50_000_000_000));
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * DM - 250_000, 3 * DM, FLOOR], 50_000_000_000));
     sim.step();
     bodies.step(&mut sim);
-    let goal = [(WALL as i64 + 2) * CELL + 50_000, 3 * CELL, TOP as i64 * CELL];
+    let goal = [(WALL as i64 + 2) * DM + 50_000, 3 * DM, TOP as i64 * DM];
     assert_eq!(bodies.act(1, Act::ClimbTo { goal }, &mut sim), None);
     let mut outcomes = Vec::new();
     for tick in 1..ticks {
@@ -155,7 +162,7 @@ fn a_climber_whose_hold_is_taken_slips() {
     let (out, _) = on_wall(scene(STONE, 2, 6, 7), 600, |tick, sim, bodies, _| {
         let b = &bodies.list[0];
         let Mode::Climb(c) = &b.mode else { return };
-        if dug.is_none() && b.pos[2] > 4 * CELL + 800_000 && matches!(c.phase, climb::Phase::Idle { .. }) {
+        if dug.is_none() && b.pos[2] > FLOOR + 800_000 && matches!(c.phase, climb::Phase::Idle { .. }) {
             if let Some(h) = c.limbs[0] { dig(sim, h.cell); dug = Some((tick, h.cell)) }
         }
     });
@@ -173,17 +180,17 @@ fn a_climber_can_step_off_low_or_let_go_high() {
     let mut asked = (None, None, None);
     let (out, bodies) = on_wall(scene(STONE, 2, 6, 7), 40, |_, sim, bodies, _| {
         let b = &bodies.list[0];
-        if asked.0.is_none() && matches!(&b.mode, Mode::Climb(c) if c.limbs[0].is_some() && b.pos[2] < 4 * CELL + 300_000) {
+        if asked.0.is_none() && matches!(&b.mode, Mode::Climb(c) if c.limbs[0].is_some() && b.pos[2] < FLOOR + 300_000) {
             asked.0 = Some(bodies.act(1, Act::Stand, sim));
         }
     });
     eprintln!("{asked:?} {out:?}");
     assert_eq!(asked.0, Some(Some(Outcome::Stopped)));
     assert!(out.iter().any(|o| o.1 == Outcome::Interrupted));
-    assert_eq!((bodies.list[0].mode.clone(), bodies.list[0].pos[2]), (Mode::Stand, 4 * CELL));
+    assert_eq!((bodies.list[0].mode.clone(), bodies.list[0].pos[2]), (Mode::Stand, FLOOR));
     let (out, bodies) = on_wall(scene(STONE, 2, 6, 7), 900, |_, sim, bodies, _| {
         let b = &bodies.list[0];
-        if asked.1.is_none() && matches!(&b.mode, Mode::Climb(c) if matches!(c.phase, climb::Phase::Idle { .. })) && b.pos[2] > 4 * CELL + 1_000_000 {
+        if asked.1.is_none() && matches!(&b.mode, Mode::Climb(c) if matches!(c.phase, climb::Phase::Idle { .. })) && b.pos[2] > FLOOR + 1_000_000 {
             asked.1 = Some(bodies.act(1, Act::Stand, sim));
             asked.2 = Some(bodies.act(1, Act::LetGo, sim));
         }
@@ -191,19 +198,24 @@ fn a_climber_can_step_off_low_or_let_go_high() {
     eprintln!("{asked:?} {out:?}");
     assert_eq!((asked.1, asked.2), (Some(Some(Outcome::Refused)), Some(None)));
     assert!(out.iter().any(|o| matches!(o.1, Outcome::Fell { .. })), "{out:?}");
-    assert_eq!(bodies.list[0].pos[2], 4 * CELL);
+    assert_eq!(bodies.list[0].pos[2], FLOOR);
 }
 
-/// Stone with ledges for 1.5 m, then sheer iron: the climber gets up the
-/// stone and is stuck. It says `Blocked` each time it re-plans and fails,
-/// no more often than every 20 ticks.
+/// Stone with ledges for 2 m, then a sheer iron wall bonded onto it (no
+/// ledges: the stone's ledges above 2 m are cut off): the climber gets up
+/// the stone and is stuck. It says `Blocked` each time it re-plans and
+/// fails, no more often than every 20 ticks. (The iron is bonded to the
+/// stone so that it stays put: unbonded, the engine dropped the whole iron
+/// block as a falling piece at 10 cm cells on its first structure tick,
+/// and kept it at 5 cm.)
 #[test]
 fn a_stuck_climber_says_blocked_again_and_again() {
     let mut w = scene(STONE, 2, 6, 7);
     let subs = w.subs.clone();
     let iron = Cell::solid_of(IRON, 1000, 0, celsius(15), &subs);
-    for z in 18..TOP { for y in 0..w.ny { for x in WALL - 1..w.nx { if x >= WALL || w.get(x, y, z).substance != NONE { w.set(x, y, z, iron) } } } }
-    bond_all(&mut w, natural_bonds);
+    let air = Cell::air(celsius(15), &subs);
+    for z in c(24)..c(TOP) { for y in 0..w.ny { for x in c(WALL - 1)..w.nx { if x >= c(WALL) { w.set(x, y, z, iron) } else { w.set(x, y, z, air) } } } }
+    bond_all(&mut w, |a, b| natural_bonds(a, b) || (a, b) == (IRON, STONE) || (a, b) == (STONE, IRON));
     let (out, _) = on_wall(w, 1500, |_, _, _, _| {});
     let blocked: Vec<u64> = out.iter().filter(|o| o.1 == Outcome::Blocked).map(|o| o.0).collect();
     eprintln!("{out:?}");
@@ -331,15 +343,15 @@ fn solid_in_box(sim: &Sim) -> i128 {
 fn a_soil_walls_holds_break_off_and_fall() {
     let mut sim = Sim::new(scene(SOIL, 200, 0, 3), Sky::NIGHT);
     let mut bodies = Bodies::default();
-    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * CELL - 250_000, 3 * CELL, 4 * CELL], 50_000_000_000));
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * DM - 250_000, 3 * DM, FLOOR], 50_000_000_000));
     sim.step();
     bodies.step(&mut sim);
-    let goal = [(WALL as i64 + 2) * CELL + 50_000, 3 * CELL, TOP as i64 * CELL];
+    let goal = [(WALL as i64 + 2) * DM + 50_000, 3 * DM, TOP as i64 * DM];
     bodies.act(1, Act::ClimbTo { goal }, &mut sim);
     let wall = |sim: &Sim| -> i128 {
         let w = &sim.world;
         let mut m = 0i128;
-        for z in 4..TOP { for y in 0..w.ny { for x in WALL..w.nx { m += w.get(x, y, z).solid_mass().0 as i128 } } }
+        for z in c(4)..c(TOP) { for y in 0..w.ny { for x in c(WALL)..w.nx { m += w.get(x, y, z).solid_mass().0 as i128 } } }
         m
     };
     let (box0, wall0) = (solid_in_box(&sim), wall(&sim));
@@ -375,7 +387,7 @@ fn a_soil_walls_holds_break_off_and_fall() {
 /// twice is the same; another tick's differs for some hold.
 #[test]
 fn people_misjudge_wet_holds_each_their_own_way() {
-    let w = World::new(4, 4, 4, 11, celsius(15));
+    let w = common::world(4, 4, 4, 11, celsius(15));
     let h = climb::Hold { cell: [1, 1, 1], face: 1, at: [0; 3], desc: 0 };
     let v: Vec<i64> = (0..200u64).map(|id| climb::film_seen_q8(&w, id, &h)).collect();
     let mean = v.iter().sum::<i64>() / v.len() as i64;
@@ -385,7 +397,7 @@ fn people_misjudge_wet_holds_each_their_own_way() {
     assert!((112..=144).contains(&mean), "{mean}");
     assert!(lo >= 5 && hi >= 5, "{lo} {hi}");
     assert_eq!(climb::film_seen_q8(&w, 3, &h), climb::film_seen_q8(&w, 3, &h));
-    let mut w2 = World::new(4, 4, 4, 11, celsius(15));
+    let mut w2 = common::world(4, 4, 4, 11, celsius(15));
     w2.tick = 1;
     assert!((0..20u64).any(|id| climb::film_seen_q8(&w, id, &h) != climb::film_seen_q8(&w2, id, &h)));
 }
@@ -414,7 +426,7 @@ fn a_touched_hold_is_planned_with_its_true_friction() {
             checked += 1;
         }
         // A wet face nobody has touched, beside the wall's foot: seen, not true.
-        let cell = [WALL as i64, 0, 5];
+        let cell = [cells(WALL as i64), 0, cells(5)];
         if !c.felt.contains(&(cell, 1)) {
             let h = climb::Hold { cell, face: 1, at: [0; 3], desc: climb::descriptor(w, cell, 1) };
             assert_eq!(climb::mu_planned(w, b.id, c, &h, false), climb::mu_seen(w, b.id, &h, false));
@@ -430,10 +442,10 @@ fn a_touched_hold_is_planned_with_its_true_friction() {
 fn rejections(w: World, ticks: u64, mut f: impl FnMut(u64, &Sim, &Bodies)) -> (Vec<(u64, climb::Hold, bool)>, Vec<(u64, Outcome)>) {
     let mut sim = Sim::new(w, Sky::NIGHT);
     let mut bodies = Bodies::default();
-    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * CELL - 250_000, 3 * CELL, 4 * CELL], 50_000_000_000));
+    bodies.add(Body::new(1, Build::PERSON, 70 * KG, [WALL as i64 * DM - 250_000, 3 * DM, FLOOR], 50_000_000_000));
     sim.step();
     bodies.step(&mut sim);
-    let goal = [(WALL as i64 + 2) * CELL + 50_000, 3 * CELL, TOP as i64 * CELL];
+    let goal = [(WALL as i64 + 2) * DM + 50_000, 3 * DM, TOP as i64 * DM];
     assert_eq!(bodies.act(1, Act::ClimbTo { goal }, &mut sim), None);
     let (mut rejected, mut outcomes) = (Vec::new(), Vec::new());
     for tick in 1..ticks {
@@ -487,8 +499,10 @@ fn a_climber_tests_holds_and_rejects_slick_or_loose_ones() {
 #[test]
 fn a_mantle_ends_with_the_feet_on_the_top() {
     use fv_draw::biped::{L_FOOT, R_FOOT};
-    let top = TOP as f32;
-    let sole = fv_body::pose::SOLE;
+    // Figures are drawn in cells: `pose::K` cells to the 10 cm unit.
+    let k = fv_body::pose::K;
+    let top = TOP as f32 * k;
+    let sole = fv_body::pose::SOLE * k;
     let (mut mantled, mut stood) = (0, false);
     let (_, outcomes) = rejections(scene(STONE, 2, 6, 7), 3000, |tick, sim, bodies| {
         let b = &bodies.list[0];
@@ -498,14 +512,14 @@ fn a_mantle_ends_with_the_feet_on_the_top() {
             match &b.mode {
                 Mode::Climb(c) => if let climb::Phase::Mantle { t, .. } = c.phase {
                     mantled += 1;
-                    for p in feet { assert!(p[2] <= top + 2.0, "tick {tick}: a foot at {p:?} rises past the top"); }
+                    for p in feet { assert!(p[2] <= top + 2.0 * k, "tick {tick}: a foot at {p:?} rises past the top"); }
                     if t + 1 == climb::MANTLE_TICKS && frac > 0.9 {
-                        for p in feet { assert!((p[2] - (top + sole)).abs() < 0.05, "tick {tick}: last mantle frame, foot at {p:?}, top {top}") }
+                        for p in feet { assert!((p[2] - (top + sole)).abs() < 0.05 * k, "tick {tick}: last mantle frame, foot at {p:?}, top {top}") }
                     }
                 },
-                Mode::Stand if b.pos[2] == TOP as i64 * CELL && !stood => {
+                Mode::Stand if b.pos[2] == TOP as i64 * DM && !stood => {
                     stood = true;
-                    for p in feet { assert!((p[2] - (top + sole)).abs() < 0.05, "tick {tick}: standing, foot at {p:?}") }
+                    for p in feet { assert!((p[2] - (top + sole)).abs() < 0.05 * k, "tick {tick}: standing, foot at {p:?}") }
                 }
                 _ => {}
             }

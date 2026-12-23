@@ -3,6 +3,8 @@
 //! crosses and it holds; a crowd stands on it and it breaks, and they fall.
 //! Books exact throughout.
 
+mod common;
+use common::DM;
 use fv_body::body::*;
 use fv_body::units::*;
 use fv_body::*;
@@ -15,31 +17,38 @@ use fv_core::units::*;
 use fv_core::world::World;
 
 const KG: i64 = 1_000_000_000;
-/// The banks: x < 12 and x ≥ 28, stone up to z 20 (top face at z 20).
-/// The gap: 16 cells (1.6 m) with a floor at z 4. The plank: wood, one
-/// cell thick at z 19, 3 cells wide (y 4..7), from x 10 to 29, resting on
-/// the banks by 2 cells each side, bonded along its length.
-/// The same with the plank's wood decayed: `sound` ‰ of its volatile
+/// A decimetre count as a cell index (the scene is laid out in decimetres,
+/// `common`, so it is the same size in metres whatever a cell is).
+fn c(dm: usize) -> usize { common::cells(dm as i64) as usize }
+/// The banks: x < 12 dm and x ≥ 28 dm, stone up to 2 m (top face at z
+/// 20 dm). The gap: 1.6 m with a floor at z 4 dm. The plank: wood, `thick`
+/// dm thick under z 20 dm (10 cm for 1), 30 cm wide (y 4..7 dm), from x 10
+/// to 30 dm, resting on the banks by 20 cm each side, bonded along its
+/// length. The plank's wood decayed: `sound` ‰ of its volatile
 /// (structural) matter left, the rest gone (rot eats it; char would stay).
 fn scene_rot(thick: usize, sound: i64) -> World { scene_rot_at(0, 40, 12, thick, sound) }
 
-/// [`scene_rot`] with the bridge `dx` cells along x in a box `nx` by `ny`
+/// [`scene_rot`] with the bridge `dx` dm along x in a box `nx` by `ny` dm
 /// (the banks reaching the box's ends).
 fn scene_rot_at(dx: usize, nx: usize, ny: usize, thick: usize, sound: i64) -> World {
-    let mut w = World::new(nx, ny, 32, 11, celsius(15));
+    let mut w = common::world(nx, ny, 32, 11, celsius(15));
     let subs = w.subs.clone();
     let stone = Cell::solid_of(STONE, 1000, 2, celsius(15), &subs);
     let mut wood = Cell::solid_of(WOOD, 1000, 120, celsius(15), &subs);
     wood.solid[fv_core::cell::VOLATILE].0 = wood.solid[fv_core::cell::VOLATILE].0 * sound / 1000;
     wood.set_temperature(celsius(15), &subs);
-    for z in 0..4 { for y in 0..ny { for x in 0..nx { w.set(x, y, z, stone) } } }
-    for z in 4..(20 - thick) { for y in 0..ny { for x in (0..dx + 12).chain(dx + 28..nx) { w.set(x, y, z, stone) } } }
+    let set = common::set;
+    for z in 0..4 { for y in 0..ny { for x in 0..nx { set(&mut w, x, y, z, stone) } } }
+    for z in 4..(20 - thick) { for y in 0..ny { for x in (0..dx + 12).chain(dx + 28..nx) { set(&mut w, x, y, z, stone) } } }
     // Bank tops level with the plank's top beyond it.
-    for z in (20 - thick)..20 { for y in 0..ny { for x in (0..dx + 10).chain(dx + 30..nx) { w.set(x, y, z, stone) } } }
-    for z in (20 - thick)..20 { for y in 4..7 { for x in dx + 10..dx + 30 { w.set(x, y, z, wood) } } }
+    for z in (20 - thick)..20 { for y in 0..ny { for x in (0..dx + 10).chain(dx + 30..nx) { set(&mut w, x, y, z, stone) } } }
+    for z in (20 - thick)..20 { for y in 4..7 { for x in dx + 10..dx + 30 { set(&mut w, x, y, z, wood) } } }
     bond_all(&mut w, natural_bonds);
-    // Wood bonds to wood only along the plank (x), so it is one beam.
-    for z in (20 - thick)..20 { for y in 4..7 { for x in dx + 10..dx + 30 { let c = w.get_mut(x, y, z); c.bonds &= BOND_X | if z + 1 < 20 { fv_core::cell::BOND_Z } else { 0 } | if y < 6 { fv_core::cell::BOND_Y } else { 0 }; } } }
+    // Wood bonds to wood only within the plank, so it is one beam.
+    for z in c(20 - thick)..c(20) { for y in c(4)..c(7) { for x in c(dx + 10)..c(dx + 30) {
+        let k = w.get_mut(x, y, z);
+        k.bonds &= BOND_X | if z + 1 < c(20) { fv_core::cell::BOND_Z } else { 0 } | if y + 1 < c(7) { fv_core::cell::BOND_Y } else { 0 };
+    } } }
     w
 }
 
@@ -51,12 +60,12 @@ fn check(sim: &Sim, bodies: &Bodies, tick: u64) {
 
 fn plank_cells(sim: &Sim, thick: usize) -> usize {
     let mut n = 0;
-    for z in (20 - thick)..20 { for y in 4..7 { for x in 12..28 { if sim.world.get(x, y, z).substance == WOOD { n += 1 } } } }
+    for z in c(20 - thick)..c(20) { for y in c(4)..c(7) { for x in c(12)..c(28) { if sim.world.get(x, y, z).substance == WOOD { n += 1 } } } }
     n
 }
 
 /// The scene with `people` standing in the middle of the span (or walking
-/// across if `cross`), the plank `thick` cells and rotten: 1 ‰ of its wood
+/// across if `cross`), the plank `thick` dm and rotten: 1 ‰ of its wood
 /// sound. (The structure solve carries a one-cell beam on shear alone, so
 /// sound wood would hold ~1 MN here; see the note to the engine worker on
 /// bending.)
@@ -64,9 +73,9 @@ fn setup(thick: usize, people: u64, cross: bool) -> (Sim, Bodies) {
     let mut sim = Sim::new(scene_rot(thick, 1), Sky::NIGHT);
     let mut bodies = Bodies::default();
     for k in 0..people {
-        let (x, goal) = if cross { (3 * CELL + k as i64 * 60_000, 36 * CELL) } else { (18 * CELL + (k as i64 % 4) * 100_000 + 50_000, 0) };
-        let y = 4 * CELL + 50_000 + (k as i64 / 4 % 3) * CELL;
-        let mut b = Body::new(k + 1, Build::PERSON, 70 * KG, [x, y, 20 * CELL], 50_000_000_000);
+        let (x, goal) = if cross { (3 * DM + k as i64 * 60_000, 36 * DM) } else { (18 * DM + (k as i64 % 4) * 100_000 + 50_000, 0) };
+        let y = 4 * DM + 50_000 + (k as i64 / 4 % 3) * DM;
+        let mut b = Body::new(k + 1, Build::PERSON, 70 * KG, [x, y, 20 * DM], 50_000_000_000);
         b.facing = [1000, 0];
         bodies.add(b);
         if cross { bodies.act(k + 1, Act::WalkTo { goal: [goal, y], speed: mm_s(1_300) }, &mut sim); }
@@ -117,8 +126,7 @@ fn probe_breaking_load() {
         for kn in [1i64, 2, 3, 4, 6, 8, 12, 16] {
             let mut sim = Sim::new(scene_rot(thick, sound), Sky::NIGHT);
             let full = plank_cells(&sim, thick);
-            let mut loads = std::collections::BTreeMap::new();
-            for y in 4..7 { for x in 19..21 { loads.insert([x, y, 19], kn * 1_000_000_000 / 6); } }
+            let loads = mid_loads(kn, 0);
             // Written before every step: the step clears it.
             for _ in 0..30 { sim.world.body_loads = loads.clone(); sim.step() }
             eprintln!("thick {thick} sound {sound} load {kn} kN: broke {}", plank_cells(&sim, thick) < full);
@@ -148,7 +156,7 @@ fn books_exact_through_a_break_under_load() {
 fn walk_onto_plank(sim: &mut Sim, bodies: &mut Bodies) {
     for _ in 0..400 {
         tick(sim, bodies);
-        let on = bodies.list.iter().any(|b| { let c = b.feet_cell(); (12..28).contains(&c[0]) && !matches!(b.mode, Mode::Fall { .. }) });
+        let on = bodies.list.iter().any(|b| { let f = b.feet_cell(); (c(12) as i64..c(28) as i64).contains(&f[0]) && !matches!(b.mode, Mode::Fall { .. }) });
         if on && !sim.bodies.in_flight() && sim.world.tick % sim.structure_every != 0 { return }
     }
     panic!("nobody reached the plank");
@@ -225,26 +233,32 @@ fn on_two_levels_the_crowd_breaks_the_plank() {
     assert!(falls > 0, "they fell with it");
 }
 
-/// The plank's cells (relative to the bridge's start `dx`) that are wood.
+/// The plank's cells (relative to the bridge's start `dx`, dm) that are wood.
 fn plank_wood(sim: &Sim, dx: usize) -> Vec<[usize; 3]> {
     let mut v = Vec::new();
-    for z in 0..32 { for y in 4..7 { for x in 10..30 { if sim.world.get(dx + x, y, z).substance == WOOD { v.push([x, y, z]) } } } }
+    for z in 0..c(32) { for y in c(4)..c(7) { for x in c(10)..c(30) { if sim.world.get(c(dx) + x, y, z).substance == WOOD { v.push([x, y, z]) } } } }
     v
 }
 
-/// `kn` kN on the plank's middle six cells (relative to the bridge's start).
+/// The plank's top row of cells (under z 20 dm).
+fn top_row() -> usize { c(20) - 1 }
+
+/// `kn` kN on the top of the plank's middle 20 cm by 30 cm (relative to the
+/// bridge's start, dm), shared evenly over its cells (six at 10 cm).
 fn mid_loads(kn: i64, dx: usize) -> std::collections::BTreeMap<[usize; 3], i64> {
     let mut loads = std::collections::BTreeMap::new();
-    for y in 4..7 { for x in 19..21 { loads.insert([dx + x, y, 19], kn * 1_000_000_000 / 6); } }
+    let n = ((c(21) - c(19)) * (c(7) - c(4))) as i64;
+    for y in c(4)..c(7) { for x in c(dx + 19)..c(dx + 21) { loads.insert([x, y, top_row()], kn * 1_000_000_000 / n); } }
     loads
 }
 
-/// The sparse pool's bridge: 4 bricks along, in a box 12 bricks long whose
-/// first two and last two bricks start coarse.
+/// The sparse pool's bridge: 3.2 m along (4 bricks at 10 cm), in a box
+/// 9.6 m long whose first 1.6 m and last 1.6 m start coarse.
 const SDX: usize = 32;
 fn sparse_sim() -> Sim {
     let mut sim = Sim::new(scene_rot_at(SDX, 96, 16, 1, 1), Sky::NIGHT);
-    let start: Vec<bool> = sim.world.index.keys.iter().map(|k| k[0] < 2 || k[0] > 9).collect();
+    // A brick is 8 cells: coarse where it starts under 16 dm or at 80 dm on.
+    let start: Vec<bool> = sim.world.index.keys.iter().map(|k| (k[0] as usize * 8) < c(16) || (k[0] as usize * 8) >= c(80)).collect();
     sim.enable_levels(fv_core::levels::Params { sparse: true, ..Default::default() }, &start);
     sim
 }
@@ -301,18 +315,18 @@ fn plain_and_sparse(kn: i64, from: u64, ticks: u64, twin_at: Option<u64>) -> Opt
             assert_eq!((c.energy_gap(), c.mass_gap()), (0, 0), "the copy's books at tick {t}");
             assert!(c.first_impossible().is_none(), "the copy impossible at tick {t}");
         }
-        // What the structure left on the bridge (z 19), and every cell of
+        // What the structure left on the bridge (its top row), and every cell of
         // wood until a broken piece lands: where pieces land differs with
         // levels by design (fv-core `tests/falls.rs`: they tumble through
         // air carried at 40 cm).
-        let landed = |s: &Sim, dx: usize| plank_wood(s, dx).iter().any(|p| p[2] < 19);
+        let landed = |s: &Sim, dx: usize| plank_wood(s, dx).iter().any(|p| p[2] < top_row());
         if landed(&a, 0) || landed(&b, SDX) {
-            let top = |s: &Sim, dx: usize| plank_wood(s, dx).into_iter().filter(|p| p[2] == 19).collect::<Vec<_>>();
+            let top = |s: &Sim, dx: usize| plank_wood(s, dx).into_iter().filter(|p| p[2] == top_row()).collect::<Vec<_>>();
             assert_eq!(top(&b, SDX), top(&a, 0), "the plank on the bridge at tick {t}");
         } else {
             assert_eq!(plank_wood(&b, SDX), plank_wood(&a, 0), "the plank at tick {t}");
         }
-        let ub: std::collections::BTreeSet<[usize; 3]> = b.bodies.unheld.iter().map(|p| [p[0] - SDX, p[1], p[2]]).collect();
+        let ub: std::collections::BTreeSet<[usize; 3]> = b.bodies.unheld.iter().map(|p| [p[0] - c(SDX), p[1], p[2]]).collect();
         assert_eq!(ub, a.bodies.unheld, "unheld at tick {t}");
         if broke.is_none() && plank_wood(&a, 0) != full { broke = Some(t) }
     }
