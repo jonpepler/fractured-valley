@@ -554,3 +554,29 @@ step 61
 fn covered_grass_loses_its_air() {
     play("scene valley 8 206854\nput lo24 lo35 0 6x6x1 solid:1 30\nstep 110\n");
 }
+
+/// Bug 17, still open after afd313f: a wood cell and a twig cell holding only
+/// 1 µg of ash fall as one piece, and in a tick or two the speck's core is
+/// below no heat at all. WO25 wrote this down on 22 Dec as an
+/// ignored test (fv-plants stand.rs); found by the CI audit.
+#[test]
+fn falling_speck_goes_below_no_heat() {
+    use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
+    let t = celsius(12);
+    let mut w = World::new(8, 8, 12, 1, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 { w.set(x, y, 0, Cell::solid_of(STONE, 1_000, 2, t, &subs)) } }
+    let mut wood = Cell::solid_of(WOOD, 1_000, 120, t, &subs);
+    wood.bonds = fv_core::cell::BOND_X;
+    let mut speck = Cell::air(t, &subs);
+    speck.substance = KINDLING;
+    speck.solid = [Mass(0), Mass(0), Mass(1)];
+    speck.set_temperature(t, &subs);
+    w.set(3, 4, 8, wood);
+    w.set(4, 4, 8, speck);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    for tick in 1..=60 {
+        sim.step();
+        assert!(sim.first_impossible().is_none(), "tick {tick}: {:?}", sim.first_impossible());
+    }
+}
