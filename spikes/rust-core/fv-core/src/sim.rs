@@ -197,6 +197,12 @@ pub struct Sim {
     pub lights: Vec<Light>,
     /// The sparse pool's window boxes, kept between ticks (derived).
     pub window_boxes: Vec<Option<crate::levels::WindowBox>>,
+    /// The extension slot: state of crates outside fv-core (plants, bodies,
+    /// animals), by tag (see [`crate::ext_tags`], where every tag is listed
+    /// with its owner). fv-core never reads or changes the bytes: it saves
+    /// them in checkpoints (section `EXT1`) and folds them into
+    /// [`Sim::hash`]. Empty: checkpoints and the hash as they always were.
+    pub ext: std::collections::BTreeMap<u32, Vec<u8>>,
 }
 
 /// Wall-clock nanoseconds per phase, summed over the ticks stepped: commands,
@@ -251,7 +257,7 @@ impl Sim {
         let books = Books::open(&world);
         let light = Light::new(world.cells.len());
         #[allow(unused_mut)]
-        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false };
+        let mut sim = Sim { world, flow, books, light, sky, queue: Vec::new(), advect_steps: crate::flow::ADVECT_STEPS, diffuse_hook: None, advect_hook: None, react_hook: None, level_hook: None, flow_hook: None, tick_hook: None, radiate_hook: None, tick_all_hook: None, cells_hook: None, bodies: Bodies::new(), structure_every: 10, radiation: Radiation::default(), flames: None, #[cfg(feature = "phase-timing")] clock: PhaseClock::default(), levels: None, cpu_phase: None, lights: Vec::new(), window_boxes: Vec::new(), writes_seen: 0, edited: false, ext: Default::default() };
         // Experiment: two-resolution wind, when the run asks for it.
         #[cfg(feature = "wind-two-res")]
         if let Some(r) = crate::wind2::requested() { crate::wind2::install(&mut sim, r) }
@@ -714,6 +720,16 @@ impl Sim {
         // The coarse level, while any brick is on it (a world with none
         // keeps the hash it always had).
         if let Some(l) = self.levels.as_deref() { if l.any_coarse() { h.u64(l.hash()) } }
+        // The extension slot, opaque here: each entry's tag, length and
+        // bytes (in 8-byte little-endian words, the last zero-padded). An
+        // empty slot keeps the hash as it always was. Keep this last: any
+        // term added to the hash goes above it, so a hash with ext entries
+        // is the hash without them followed by the entries.
+        for (tag, bytes) in &self.ext {
+            h.u64(*tag as u64);
+            h.u64(bytes.len() as u64);
+            for c in bytes.chunks(8) { let mut a = [0u8; 8]; a[..c.len()].copy_from_slice(c); h.u64(u64::from_le_bytes(a)) }
+        }
         h.finish()
     }
 }

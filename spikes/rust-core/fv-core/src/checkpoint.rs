@@ -358,6 +358,18 @@ fn export_now(sim: &Sim) -> Vec<u8> {
         w.u64(new.len() as u64);
         for q in &new { for v in q { w.u64(*v as u64) } }
     }
+    // The extension slot (`Sim::ext`), if anything is in it: each entry's
+    // tag, length and bytes, as they are. Before the levels: `LVL1` must be
+    // last (`Levels::import` reads to the end).
+    if !sim.ext.is_empty() {
+        w.0.extend_from_slice(b"EXT1");
+        w.u64(sim.ext.len() as u64);
+        for (tag, bytes) in &sim.ext {
+            w.u64(*tag as u64);
+            w.u64(bytes.len() as u64);
+            w.0.extend_from_slice(bytes);
+        }
+    }
     // The coarse level, if the world has one (after everything else, so a
     // checkpoint without levels is as it always was).
     if let Some(l) = sim.levels.as_deref() {
@@ -581,6 +593,17 @@ pub fn import(bytes: &[u8]) -> Sim {
     // Rapier's world is built again from what was read before the first
     // step, sleeping pieces or not.
     sim.bodies.dirty = true;
+    // The extension slot, kept as it is, tags this build doesn't know too.
+    if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"EXT1" {
+        r.1 += 4;
+        let n = r.u64() as usize;
+        for _ in 0..n {
+            let tag = u32::try_from(r.u64()).expect("an EXT1 tag fits in 32 bits");
+            let len = r.u64() as usize;
+            sim.ext.insert(tag, bytes[r.1..r.1 + len].to_vec());
+            r.1 += len;
+        }
+    }
     let mut flow_key = None;
     if r.1 + 4 <= bytes.len() && &bytes[r.1..r.1 + 4] == b"CFK1" {
         let n = u64::from_le_bytes(bytes[r.1 + 4..r.1 + 12].try_into().unwrap()) as usize;
