@@ -70,3 +70,17 @@ fn every_known_gap_names_an_ignored_test() {
 fn a_mirrored_fire_burns_the_same() {
     for seed in [0, 1] { meta::check_mirror_fire(seed).unwrap(); }
 }
+
+/// The soak plays a player building on a windy afternoon: some of its seeds,
+/// never the short profile's, each with things placed, no fire, and a wind.
+#[test]
+fn some_soak_seeds_build_then_change_the_wind() {
+    let build = |s: &Scenario| matches!(s.scene, Scene::Valley { .. })
+        && s.actions.iter().filter(|a| matches!(a, Action::Put { .. })).count() >= 3
+        && matches!(s.actions[0], Action::Put { .. })
+        && s.actions.iter().all(|a| matches!(a, Action::Put { .. } | Action::Step(_) | Action::Wind(..)))
+        && matches!(s.actions[s.actions.len() - 2], Action::Wind(..));
+    let n = (0..1000).filter(|&k| build(&generate(k, Profile::SOAK))).count();
+    assert!((50..=110).contains(&n), "{n} of 1000 seeds build");
+    assert_eq!((0..200).filter(|&k| build(&generate(k, Profile::SHORT))).count(), 0);
+}

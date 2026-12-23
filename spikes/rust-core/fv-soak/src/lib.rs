@@ -225,8 +225,41 @@ pub fn side_cells(s: Scene) -> (u16, u16) {
     match s { Scene::Ground { nx, ny, .. } => (up(nx), up(ny)), Scene::Campfire { n, .. } => (up(n), up(n)), Scene::Valley { metres, .. } => (up(metres * 10), up(metres * 10)) }
 }
 
+/// How many of the long soak's scenarios are a player building ([`generate_build`]).
+pub const BUILDS_PER_MILLE: u64 = 80;
+
+/// A player building on a sunny afternoon (lead, 23 Dec, after bug 19): slabs,
+/// walls and posts laid on the ground of a generated valley with no fire, time
+/// for the sun to warm the grass round them, then the wind changes a few times.
+fn generate_build(r: &mut Rng) -> Scenario {
+    let scene = Scene::Valley { metres: 8, seed: r.range(1, 1 << 20) as u32 };
+    let mut actions = Vec::new();
+    for _ in 0..r.range(3, 9) {
+        let size = match r.range(0, 3) {
+            0 | 1 => [r.range(2, 6) as u8, r.range(2, 6) as u8, 1],
+            2 => if r.chance(500) { [r.range(3, 6) as u8, 1, r.range(2, 6) as u8] } else { [1, r.range(3, 6) as u8, r.range(2, 6) as u8] },
+            _ => [1, 1, r.range(2, 8) as u8],
+        };
+        // Stone, soil, wood, brick.
+        let fill = Fill::Solid(r.pick(&[1, 1, 2, 5, 6]));
+        actions.push(Action::Put { x: Pos { hi: false, off: r.range(2, 72) as u16 }, y: Pos { hi: false, off: r.range(2, 72) as u16 }, dz: 0, size, fill, temp_c: r.pick(&[15, 15, 15, 30]) });
+        if r.chance(500) { actions.push(Action::Step(r.range(1, 10) as u32)) }
+    }
+    actions.push(Action::Step(r.pick(&[20, 60, 60, 120])));
+    for _ in 0..r.range(1, 3) {
+        // Calm to a strong breeze (6 m/s), any direction.
+        let top = r.pick(&[1_000, 2_500, 4_000, 6_000]);
+        actions.push(Action::Wind(r.range(-top, top) as i32, r.range(-top, top) as i32));
+        actions.push(Action::Step(r.range(40, 80) as u32));
+    }
+    Scenario { scene, actions }
+}
+
 /// A random scenario from `seed`.
 pub fn generate(seed: u64, prof: Profile) -> Scenario {
+    // Its own stream, so the other seeds' scenarios are as they always were.
+    let mut b = Rng::new(seed ^ 0xb01d_0000);
+    if prof.valley_per_mille > 0 && b.chance(BUILDS_PER_MILLE) { return generate_build(&mut b) }
     let mut r = Rng::new(seed);
     let sides: Vec<u16> = [8u16, 16, 24, 32, 48].into_iter().filter(|&s| s <= prof.max_side).collect();
     let scene = if r.chance(prof.valley_per_mille) {

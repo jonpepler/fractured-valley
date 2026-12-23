@@ -2,7 +2,8 @@
 //! brick is fine (the real store) or only a copy under the coarse levels.
 //! STOP=1: stop when real cells first run thin. SUM=1: only a summary: the
 //! most thin cells and coarse cells at once, and how much of the valley was
-//! fine. SUN=W: a noon sun of W W/m² straight down.
+//! fine. SUN=W: a sun of W W/m² straight down (0: off);
+//! unset, the sandbox's afternoon sun, 700 W/m².
 use fv_soak::*;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
