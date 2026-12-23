@@ -11,9 +11,9 @@ hot_stone_traps_its_flashed_vapour	gas_density	(stone)	engine (flash of superhea
 water_below_freezing_stays_liquid	water_unfrozen	below freezing|!(grass)	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice
 lit_tiny_leaf_cell_overshoots	temp_range	surface -|(leaves)|lit: true	engine (exchange overshoot on tiny lit cells)	repros/2026-12-23-lit-leaf-cold
 glowing_char_keeps_liquid_water	water_range	above the critical point|(grass)|solid: [Mass(0),	engine (evaporation, with bug 13)	repros/2026-12-23-water-in-glowing-char
-tiny_wet_leaf_freezes_itself	temp_range	surface -|(leaves)|lit: false	engine (bug 14: evaporation on tiny cells)	runs/host-p2/repros/2026-12-23-temp-range-surface-seed5000159
 valley_air_vanishes_when_wind_rises_on_a_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
 valley_air_vanishes_when_wind_rises_with_no_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
 small_tufts_have_no_surface	native-only	(matches no soak failure)	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface
 burning_stem_freezes_itself	temp_range	surface -|(kindling)|lit: true	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold
 burning_tuft_core_freezes	water_unfrozen	below freezing|(grass)|lit: true	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface
+thick_landed_block_keeps_air_inside	gas_density	µg of gas in 0 ml|(iron)	engine (bug 12: a landed block's shut-in cells)	repros/2026-12-22-landed-block-air

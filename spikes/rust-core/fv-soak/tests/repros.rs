@@ -427,3 +427,11 @@ fn burning_tuft_core_freezes() {
     let (surface, core) = coldest_while_burning(fv_core::substance::GRASS, [660_000, 217_000, 43_000], 0, 65_535);
     assert!(surface >= 0.0 && core >= 0.0, "burning grass: surface down to {surface:.1} °C, core to {core:.1} °C");
 }
+
+/// Bug 12 again (guard seed 1000720 at 146e3e8): a falling iron block three
+/// cells thick lands and its centre cell, iron on every side, keeps a whole
+/// cell's air (1.2 g in 0 ml). Blocks two cells thick are right since 676baff.
+#[test]
+fn thick_landed_block_keeps_air_inside() {
+    play("scene ground 16 16 16 1\nput lo6 lo6 2 3x3x3 solid:8 5\nstep 20\n");
+}
