@@ -144,8 +144,9 @@ fn children_sit_walk_step_up_take_and_die() {
         // A step up from x = 3 m as high as whole cells let them take.
         let up = build.up_rows();
         for z in 0..up as usize { for y in 0..w.ny { for x in common::cells(30) as usize..w.nx { w.set(x, y, common::cells(4) as usize + z, stone) } } }
-        // A pebble to take, at the feet at the end of the walk.
-        let at_end = [common::cells(41), common::cells(6), common::cells(4) + up];
+        // A pebble to take, at the feet at the end of the walk (15 cm ahead: a
+        // toddler's arm is 33 cm).
+        let at_end = [common::cells(40), common::cells(6), common::cells(4) + up];
         w.set(at_end[0] as usize, at_end[1] as usize, at_end[2] as usize, Cell::solid_of(STONE, 60, 2, celsius(15), &w.subs.clone()));
         bond_all(&mut w, natural_bonds);
         let mut sim = Sim::new(w, Sky::NIGHT);

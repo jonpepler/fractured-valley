@@ -676,9 +676,9 @@ impl Bodies {
         let mut coats = Vec::with_capacity(n);
         for (p, q) in parts.iter().zip(quotas(&parts, sound as i64)) {
             let laid = plan.part(sim, p, q, &along);
-            // (An arm of a few cells may not reach a hand's quarter: its last
-            // cell is the hand.)
-            let end = laid.iter().map(|x| x.1).max().unwrap_or(0).min(750);
+            // (A hand is the last quarter of the arm as it was laid: its cells
+            // may run out before the end of its line.)
+            let end = laid.iter().map(|x| x.1).max().unwrap_or(0) * 3 / 4;
             for &(c, t) in &laid {
                 let top = !laid.iter().any(|o| o.0 == [c[0], c[1], c[2] + 1]);
                 coats.push(match p.wears {
