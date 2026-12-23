@@ -1053,3 +1053,29 @@ fn split_windows_never_cut_through_a_beam() {
         assert!(!at(&sim), "a bond of substance {s} across the plane, not ground standing on the floor");
     }
 }
+
+/// An edit between ticks that needs 10 cm cells on untouched coarse ground
+/// (planting): `Levels::refine_at_boundary` refines its brick at a coarse
+/// step's boundary and declines mid-step, keeping the books exact.
+#[test]
+fn an_edit_on_coarse_ground_refines_its_brick_at_the_next_boundary() {
+    let (mut sim, p) = valley_with(16, true, Params::default(), |_, _| Edits::new());
+    sim.step();
+    let b = fv_core::world::B;
+    // A ground brick of the box well away from the fire, still coarse.
+    let k = [((p[0] / b) as i32 + 5).min(15), ((p[1] / b) as i32 + 5).min(15), (p[2] / b) as i32 - 1];
+    assert!(sim.levels.as_ref().unwrap().is_coarse_key(k), "the brick starts coarse");
+    let mut asks = 0;
+    loop {
+        asks += 1;
+        let (lv, w, books) = (sim.levels.as_mut().unwrap(), &mut sim.world, &mut sim.books);
+        if lv.refine_at_boundary(w, books, &[k]) { break }
+        assert!(asks < 64, "a boundary within a coarse step");
+        sim.step();
+    }
+    assert!(asks > 1, "declined mid-step at least once");
+    assert!(!sim.levels.as_ref().unwrap().is_coarse_key(k), "refined at the boundary");
+    for _ in 0..10 { sim.step() }
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0), "books");
+    assert_eq!(sim.first_impossible().map(|i| format!("{i:?}")), None);
+}

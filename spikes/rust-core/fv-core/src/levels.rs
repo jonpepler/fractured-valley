@@ -4205,6 +4205,20 @@ impl Levels {
         self.edges.clear();
     }
 
+    /// For an edit between ticks that needs 10 cm cells (planting, a body,
+    /// rot on coarse ground): refines `keys` ([`Levels::refine_keys`]) and
+    /// says `true` if the levels are at a coarse step's boundary, else does
+    /// nothing and says `false`: keep the edit and ask again after the next
+    /// tick (a boundary comes within one coarse step). No state is kept
+    /// here, so a save between asks carries on identically. Bricks no
+    /// tracked slot covers are covered first, so untouched ground refines
+    /// too (`refine_soon` passes them over).
+    pub fn refine_at_boundary(&mut self, w: &mut World, books: &mut Books, keys: &[[i32; 3]]) -> bool {
+        if self.sub != 0 { return false }
+        self.refine_keys(w, books, keys);
+        true
+    }
+
     /// Refines the bricks `keys` of a generated world (between coarse
     /// steps): covers them and the margin around them, then refines them.
     pub fn refine_keys(&mut self, w: &mut World, books: &mut Books, keys: &[[i32; 3]]) {
