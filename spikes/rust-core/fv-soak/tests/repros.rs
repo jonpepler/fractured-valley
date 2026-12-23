@@ -301,3 +301,29 @@ fn valley_air_vanishes_when_wind_rises_on_a_fire() {
 fn valley_air_vanishes_when_wind_rises_with_no_fire() {
     play("scene valley 8 47791\nput lo8 lo8 0 4x4x1 solid:1 15\nput lo20 lo12 0 4x4x1 solid:1 15\nput lo30 lo30 0 4x4x1 solid:1 15\nstep 60\nwind -375 -2512\nstep 55\n");
 }
+
+/// Bug 14 again, straight on the engine, so no change to the plants can hide
+/// it (9369e1f moved the test above off the fault): a 66 mg wet grass tuft
+/// in a one-cell 49 °C air pocket has its surface far below any weather one
+/// tick later. WO25's repro; the bound is the soak's own.
+#[test]
+fn wet_tuft_in_a_hot_pocket_freezes_itself() {
+    use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::*, units::*, world::World};
+    let t = celsius(15);
+    let mut w = World::new(8, 8, 8, 1, t);
+    let subs = w.subs.clone();
+    for y in 0..8 { for x in 0..8 { for z in 0..4 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 150, t, &subs)) } } }
+    // The pocket: one air cell inside the soil, at 49 °C, holding the tuft.
+    let hot = Temperature(celsius(49).0 + 100);
+    let mut c = Cell::air(hot, &subs);
+    c.substance = GRASS;
+    c.solid = [Mass(50142), Mass(13191), Mass(2652)];
+    c.water = Mass(27892);
+    c.set_temperature(hot, &subs);
+    w.set(3, 3, 3, c);
+    let mut sim = Sim::new(w, Sky::afternoon());
+    sim.step();
+    let after = *sim.world.get(3, 3, 3);
+    let ts = after.surface_temperature(&subs);
+    assert!(ts.0 >= fv_soak::bounds::T_MIN_MK, "surface {:.1} °C one tick after a 49 °C start: {after:?}", ts.celsius_f64());
+}

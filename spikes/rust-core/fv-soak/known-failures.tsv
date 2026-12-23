@@ -17,5 +17,6 @@ lit_tiny_leaf_cell_overshoots	temp_range	surface -|(leaves)|lit: true	engine (ex
 falling_air_cell_keeps_a_negative_remainder	impossible	Piece {|substance: 0,|solid_energy: Energy(-	engine (falling pieces)	repros/2026-12-23-falling-air-cell-negative
 glowing_char_keeps_liquid_water	water_range	above the critical point|(grass)|solid: [Mass(0),	engine (evaporation, with bug 13)	repros/2026-12-23-water-in-glowing-char
 tiny_wet_leaf_freezes_itself	temp_range	surface -|(leaves)|lit: false	engine (bug 14: evaporation on tiny cells)	runs/host-p2/repros/2026-12-23-temp-range-surface-seed5000159
+wet_tuft_in_a_hot_pocket_freezes_itself	native-only	(matches no soak failure)	engine (bug 14: evaporation on tiny cells)	repros/2026-12-23-grow-over-hot-pocket
 valley_air_vanishes_when_wind_rises_on_a_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
 valley_air_vanishes_when_wind_rises_with_no_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
