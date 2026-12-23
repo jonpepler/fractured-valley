@@ -45,9 +45,9 @@ fn plants_and_rot_skip_a_season_together() {
     let grass: Vec<_> = f.columns.iter().map(|c| c.grass_at()).filter(|&at| f.grass_live_at(s.sim(), at).is_some()).collect();
     assert!(!grass.is_empty());
     let off: Vec<_> = grass.iter().filter_map(|at| { let got = r.patches.get(at).map(|p| p.work().pool[fv_rot::LIVE]); let organic = s.sim().world.get(at[0], at[1], at[2]).solid[fv_core::cell::VOLATILE].0;
-        // Rot labels live the tissue's volatile part (the plants report dry
-        // tissue, grass's make-up: ×760/1000), at most what the cell holds.
-        let want = f.grass_live_at(s.sim(), *at).map(|l| (l * 760 / 1_000).min(organic)); (got != want).then(|| (*at, got, want, organic)) }).take(5).collect();
+        // Rot labels live the plants' own volatile figure for the grass, at
+        // most what the cell holds.
+        let want = f.grass_volatile_at(s.sim(), *at).map(|v| v.min(organic)); (got != want).then(|| (*at, got, want, organic)) }).take(5).collect();
     assert!(off.is_empty(), "grass cells whose live label differs (at, rot, plants, organic): {off:?} of {}", grass.len());
     for _ in 0..5 { s.step(1); check(&s, "after"); }
 }
@@ -79,15 +79,14 @@ fn rot_leaves_live_roots_alone() {
         assert!(s.advance_rot(60.0 * 86_400.0));
         assert!(s.grow_days(60));
         check(&s, "skips");
-        let live = s.flora().unwrap().live_soil_cells(s.sim());
+        let live = s.flora().unwrap().live_soil_volatile(s.sim());
         assert!(!live.is_empty(), "the grass and the oak have roots");
         // Rot again, before the plants move anything: nothing live goes.
         assert!(s.advance_rot(30.0 * 86_400.0));
         let rot = s.rot().unwrap();
-        for &(at, tissue) in &live {
-            // Rot's live label is the tissue's volatile part (set_live
-            // converts the plants' dry tissue figure, grass's make-up).
-            let m = tissue * 760 / 1_000;
+        for &(at, m) in &live {
+            // Rot's live label is the plants' exact volatile figure for the
+            // tissue (roots, reserves, seed), whatever it's made of.
             let held = s.sim().world.get(at[0], at[1], at[2]).solid[fv_core::cell::VOLATILE].0;
             assert!(held >= m, "skip {k}: cell {at:?} holds {held} µg organic, under its live {m}");
             assert_eq!(rot.patches.get(&at).map(|p| p.work().pool[fv_rot::LIVE]), Some(m), "skip {k}: {at:?} labelled live");

@@ -687,11 +687,13 @@ fn new_flora(sim: &Sim) -> fv_plants::flora::Flora {
 /// fv-rot's own plants test hands it over.
 #[cfg(all(feature = "plants", feature = "rot"))]
 fn hand_over_live(flora: &fv_plants::flora::Flora, rot: &mut fv_rot::Rot, sim: &Sim, last: &mut std::collections::BTreeMap<[usize; 3], i64>) {
-    let mut now: std::collections::BTreeMap<_, _> = flora.live_soil_cells(sim).into_iter().collect();
+    // The live tissue's volatile part, exact for each tissue (WO25's
+    // figures, b356f5c), which is what rot holds as live.
+    let mut now: std::collections::BTreeMap<_, _> = flora.live_soil_volatile(sim).into_iter().collect();
     // Standing grass too (WO22, e73e637): rot keeps its live share and
     // rots the dead rest; a grass cell no longer live gets 0 (all dead).
-    for (at, live) in flora.grass_cells(sim) { now.insert(at, live); }
-    for c in last.keys() { if !now.contains_key(c) { rot.set_live(*c, 0, sim) } }
-    for (&c, &m) in &now { rot.set_live(c, m, sim) }
+    for (at, _) in flora.grass_cells(sim) { if let Some(v) = flora.grass_volatile_at(sim, at) { now.insert(at, v); } }
+    for c in last.keys() { if !now.contains_key(c) { rot.set_live_volatile(*c, 0, sim) } }
+    for (&c, &v) in &now { rot.set_live_volatile(c, v, sim) }
     *last = now;
 }
