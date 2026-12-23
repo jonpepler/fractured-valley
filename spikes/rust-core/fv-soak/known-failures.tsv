@@ -16,3 +16,4 @@ landed_block_keeps_air_in_no_pore_space	gas_density	µg of gas in 0 ml	engine (f
 wet_leaves_near_boiling_freeze_their_gas	temp_range	gas -|(leaves)	engine (evaporation)	repros/2026-12-22-wet-leaves-gas-cold
 landed_block_keeps_air_in_no_pore_space	gas_density	of gas in 10 ml|(radioactive ore)	engine (falling pieces)	repros/2026-12-22-landed-block-air
 year_of_growth_over_a_hot_pocket_freezes_grass	temp_range	surface -|(grass)|[1, 6, 3]	WO25 plants	repros/2026-12-23-grow-over-hot-pocket
+lit_edge_seedling_stem_goes_far_below_freezing	temp_range	surface -|(kindling)	engine (small fuel, after 8be3006)	repros/2026-12-23-lit-edge-stem-cold

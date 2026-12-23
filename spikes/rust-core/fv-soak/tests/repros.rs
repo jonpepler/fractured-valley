@@ -136,3 +136,11 @@ fn wet_leaves_near_boiling_freeze_their_gas() {
 fn year_of_growth_over_a_hot_pocket_freezes_grass() {
     play("scene ground 8 8 8 1\nput lo1 hi1 -1 1x1x1 air 99\nheat lo2 lo38 2 250 20\ngrow 365\nstep 1\n");
 }
+
+/// Engine (after 8be3006's small-fuel cap), WO25 copied: a birch seedling at
+/// the x = 0 edge, lit 5 ticks by the ignite tool (250 J): 14 ticks later its
+/// stem's surface is at −101 °C. Mid-box it's fine. Guard seed 1000183.
+#[test]
+fn lit_edge_seedling_stem_goes_far_below_freezing() {
+    play("scene ground 8 8 8 1\ngrow 91\ngrow 91\nplant hi30 hi1 birch\nheat lo0 hi1 0 250 5\nstep 14\n");
+}
