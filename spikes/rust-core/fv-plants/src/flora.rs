@@ -109,6 +109,18 @@ impl Flora {
             self.day += d as u64;
             left -= d;
         }
+        self.bond_trees(sim);
+    }
+
+    /// Records every tree (living or standing dead) as a bonded structure
+    /// anchored on its roots ([`crate::tree::bond_structure`]), so the
+    /// engine's structure pass leaves it standing; empty cells keep no bonds.
+    /// Done after each [`Flora::grow_days`] and planting. Changes no matter.
+    pub fn bond_trees(&self, sim: &mut Sim) {
+        sim.sync();
+        // Cells a tree gave up (shed, fallen, burnt away) keep no bonds.
+        for c in sim.world.cells.iter_mut() { if c.bonds != 0 && c.substance == NONE && c.solid_mass().0 == 0 { c.bonds = 0 } }
+        for t in &self.trees { crate::tree::bond_structure(&mut sim.world, t, &self.columns, &self.col_at) }
     }
 
     fn step(&mut self, sim: &mut Sim, days: u32) {
@@ -407,6 +419,7 @@ impl Flora {
         let seed = hash(self.seed, id as u64, x as u64, y as u64);
         let doy = self.doy();
         let t = crate::tree::plant(sim, &self.columns, &self.col_at, x, y, species, id, seed, doy)?;
+        crate::tree::bond_structure(&mut sim.world, &t, &self.columns, &self.col_at);
         self.next_id += 1;
         self.trees.push(t);
         Some(self.trees.len() - 1)

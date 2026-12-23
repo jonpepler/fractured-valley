@@ -424,6 +424,8 @@ impl Flora {
         tree.light_age = u32::MAX / 2;
         tree.stats = Default::default();
         tree.sync(&sim.world, &want);
+        // It stands: bonded and anchored on its roots, as it grew.
+        crate::tree::bond_structure(&mut sim.world, &tree, &self.columns, &self.col_at);
         self.trees.push(tree);
         Ok(id)
     }

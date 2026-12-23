@@ -363,6 +363,28 @@ impl Tree {
             for k in 0..n.len as usize { out.push((add3(self.axis(starts, i, k), rg[r]), r as u8)) }
         }
     }
+    /// Node `i`'s joints: the cells it stepped over from its parent's last
+    /// axis cell to its first (`hops`), and, where it runs diagonally (so
+    /// consecutive axis cells share only an edge or a corner, and the
+    /// engine's bonds join faces only), a cell on the face path between
+    /// each two (stepping x, then y, then z). Wood there makes the branch
+    /// one bonded piece with its parent (see [`bond_structure`]).
+    fn joint_cells(&self, starts: &[[i64; 3]], i: usize, out: &mut Vec<[i64; 3]>) {
+        let n = &self.nodes[i];
+        let d = DIRS[n.dir as usize];
+        let nz = d.iter().filter(|v| **v != 0).count();
+        let mut a = add3(starts[i], scale3(d, -(1 + n.hops as i64)));
+        // The cells it stepped over to start (a thick parent's wood, which
+        // may since have gone) join it to its parent too.
+        for k in 1..=n.hops as i64 { out.push(add3(a, scale3(d, k))) }
+        if nz < 2 { return }
+        for _ in 0..(n.hops as usize + n.len as usize) {
+            let mut c = a;
+            let mut k = 0;
+            for ax in 0..3 { if d[ax] != 0 { c[ax] += d[ax]; k += 1; if k < nz { out.push(c) } } }
+            a = add3(a, d);
+        }
+    }
     /// Node `i`'s claimed leaf cells.
     fn leaf_cells(&self, starts: &[[i64; 3]], i: usize, out: &mut Vec<([i64; 3], u8)>) {
         let n = &self.nodes[i];
@@ -388,6 +410,19 @@ impl Tree {
         for i in 0..self.nodes.len() {
             if self.nodes[i].dead() { continue }
             for k in 0..self.nodes[i].len as usize { put(&mut m, &mut per, i, self.axis(starts, i, k), WOOD, 255) }
+        }
+        // Joints (position 254), where they are free or hold wood.
+        let mut jv = Vec::new();
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].dead() { continue }
+            jv.clear();
+            self.joint_cells(starts, i, &mut jv);
+            for &c in &jv {
+                if !w.inside(c[0], c[1], c[2]) { continue }
+                let cell = w.get(c[0] as usize, c[1] as usize, c[2] as usize);
+                let free = cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0;
+                if free || is_kind(cell.substance, WOOD) { put(&mut m, &mut per, i, c, WOOD, 254) }
+            }
         }
         let mut v = Vec::new();
         for i in 0..self.nodes.len() {
@@ -962,14 +997,6 @@ pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u
     (Some(r), after)
 }
 
-/// Background mortality, drawn once a year (on 1 January, as the tree's
-/// `year` turns to `year`): a chance of 4.6 / `max_age` (so 1 % of trees
-/// reach their maximum age), from the tree's seed, id and year alone.
-pub fn background_death(seed: u64, id: u32, year: u16, sp: &Species) -> bool {
-    let h = hash(seed, id as u64, year as u64, 0xdead);
-    (h % 1_000_000) < (4_600_000 / sp.max_age.max(1)) as u64
-}
-
 /// 1 January: last season's tallies, then mortality (no matter changes:
 /// a dead tree's cells simply stay as standing dead wood).
 fn new_year(t: &mut Tree) {
@@ -980,7 +1007,7 @@ fn new_year(t: &mut Tree) {
     if t.stress_days > 60 { t.stress_years = t.stress_years.saturating_add(1) } else { t.stress_years = 0 }
     t.stress_days = 0;
     let h = hash(t.seed, t.id as u64, t.year as u64, 0xdead);
-    if background_death(t.seed, t.id, t.year, sp) { t.alive = false; t.death = Some(Death::Background); return }
+    if (h % 1_000_000) < (4_600_000 / sp.max_age.max(1)) as u64 { t.alive = false; t.death = Some(Death::Background); return }
     if t.stress_years >= sp.starve_years && (h >> 32) % 1_000_000 < 370_000 { t.alive = false; t.death = Some(Death::Starvation) }
 }
 
@@ -1137,6 +1164,9 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
         }
     }
     if flush || build { for &(c, k) in &tissue_before { plan.moisten.push((c, k)) } for &(c, k, _) in &plan.adds { plan.moisten.push((c, k)) } }
+    // Leaves no longer joined face to face to the stem (the twig they grew
+    // on is gone) hang on nothing: they fall as litter.
+    if any && !fall { drop_unjoined_leaves(w, t, &tissue_before, &mut plan) }
 
     // Landing cells for litter: the ground layer under each falling cell
     // (the cell above the top soil cell), else that soil cell.
@@ -1167,6 +1197,40 @@ fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[
     plan
 }
 
+/// Leaf cells holding leaves that no chain of face-joined tissue (now, or
+/// built this step) links to the stem drop as litter; their clump
+/// positions are given up.
+fn drop_unjoined_leaves(w: &World, t: &mut Tree, tissue: &[([i64; 3], u8)], plan: &mut Plan) {
+    let mut set: std::collections::HashSet<[i64; 3]> = tissue.iter().map(|x| x.0).collect();
+    for a in &plan.adds { set.insert(a.0); }
+    for d in &plan.drops { set.remove(&d.0); }
+    let stem = [t.base[0] as i64, t.base[1] as i64, t.base[2] as i64 + 1];
+    let mut joined = std::collections::HashSet::new();
+    if set.contains(&stem) {
+        let mut stack = vec![stem];
+        joined.insert(stem);
+        while let Some(c) = stack.pop() {
+            for d in [[1i64, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] {
+                let q = add3(c, d);
+                if set.contains(&q) && joined.insert(q) { stack.push(q) }
+            }
+        }
+    }
+    let leafy: std::collections::HashSet<[i64; 3]> = tissue.iter().filter(|x| x.1 == LEAVES).map(|x| x.0).collect();
+    let starts = t.starts();
+    let mut v = Vec::new();
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].dead() { continue }
+        v.clear();
+        t.leaf_cells(&starts, i, &mut v);
+        for &(c, pos) in &v {
+            if joined.contains(&c) || !leafy.contains(&c) || mass_as(w, c, LEAVES) == 0 { continue }
+            plan.drops.push((c, LEAVES, Vec::new()));
+            t.nodes[i].leaf_skip |= 1 << pos;
+        }
+    }
+}
+
 /// All of node `i`'s leaf cells fall; its clump is given up.
 fn drop_leaves(w: &World, t: &mut Tree, starts: &[[i64; 3]], i: usize, plan: &mut Plan) {
     let mut v = Vec::new();
@@ -1191,6 +1255,9 @@ fn leaf_deficit(t: &Tree, l: &[i64], all: bool) -> i64 {
 fn leaves_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &mut Plan, l: &[i64], scale: i64, cap: i64, _all: bool) {
     let sp = t.species();
     let leafy = t.leafy_set();
+    // Cells holding its tissue now or getting some this step.
+    let mut solid: std::collections::HashSet<usize> = plan.adds.iter().map(|a| w.idx(a.0[0] as usize, a.0[1] as usize, a.0[2] as usize)).collect();
+    for &k in own.keys() { let c = &w.cells[k]; if matches!(c.substance, WOOD | KINDLING | LEAVES) && c.solid_mass().0 > 0 { solid.insert(k); } }
     for i in 0..t.nodes.len() {
         if !leafy[i] { continue }
         let n = t.nodes[i];
@@ -1209,8 +1276,16 @@ fn leaves_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan
             let p = t.nodes[i].leaf_n as usize;
             let c = add3(e, cl[p]);
             t.nodes[i].leaf_n += 1;
-            if c[2] > t.base[2] as i64 && t.probe(w, own, c) == Probe::Free {
+            // Only where it touches the tree face to face: the engine bonds
+            // faces only, and a clump cell joined by an edge or a corner
+            // would hang on nothing (see `bond_structure`).
+            let touches = [[1i64, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].iter().any(|d| {
+                let q = add3(c, *d);
+                w.inside(q[0], q[1], q[2]) && solid.contains(&w.idx(q[0] as usize, q[1] as usize, q[2] as usize))
+            });
+            if c[2] > t.base[2] as i64 && touches && t.probe(w, own, c) == Probe::Free {
                 own.insert(w.idx(c[0] as usize, c[1] as usize, c[2] as usize), (i as u16, LEAVES, p as u8));
+                solid.insert(w.idx(c[0] as usize, c[1] as usize, c[2] as usize));
                 let a = cap.min(need);
                 plan.adds.push((c, LEAVES, a));
                 need -= a;
@@ -1380,6 +1455,21 @@ fn shoot_plan(w: &World, t: &mut Tree, own: &mut Own, starts: &mut Vec<[i64; 3]>
             own.insert(w.idx(c[0] as usize, c[1] as usize, c[2] as usize), (ni as u16, WOOD, 255));
             plan.adds.push((c, WOOD, sp.twig_per_cell));
         }
+        // Joints of a diagonal shoot, where free (see `Tree::joint_cells`).
+        let mut joints = Vec::new();
+        t.joint_cells(starts, ni, &mut joints);
+        for c in joints {
+            match t.probe(w, own, c) {
+                Probe::Free | Probe::Own(_, LEAVES, _) => {}
+                // Its own wood position, empty (a ring claimed but never
+                // filled, or wood gone): a twig there too.
+                Probe::Own(_, WOOD, _) if mass_as(w, c, WOOD) == 0 && !plan.adds.iter().any(|a| a.0 == c) => { plan.adds.push((c, WOOD, sp.twig_per_cell)); continue }
+                _ => continue,
+            }
+            displace(w, t, own, starts, plan, c);
+            own.insert(w.idx(c[0] as usize, c[1] as usize, c[2] as usize), (ni as u16, WOOD, 254));
+            plan.adds.push((c, WOOD, sp.twig_per_cell));
+        }
         prev = ni;
         from = *axis.last().unwrap();
         base = unit16(d);
@@ -1417,6 +1507,10 @@ fn thicken(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &m
     let a0 = a;
     let len = t.nodes[i].len as usize;
     let axis: Vec<[i64; 3]> = (0..len).map(|k| t.axis(starts, i, k)).collect();
+    // Its joints that are its own take wood with the axis.
+    let mut joints = Vec::new();
+    t.joint_cells(starts, i, &mut joints);
+    joints.retain(|c| w.inside(c[0], c[1], c[2]) && own.get(&w.idx(c[0] as usize, c[1] as usize, c[2] as usize)) == Some(&(i as u16, WOOD, 254)));
     let put = |plan: &mut Plan, c: [i64; 3], want: i64| -> i64 {
         let key = w.idx(c[0] as usize, c[1] as usize, c[2] as usize);
         let room = (full - mass_as(w, c, WOOD) - plan.planned.get(&key).copied().unwrap_or(0)).max(0);
@@ -1425,8 +1519,18 @@ fn thicken(w: &World, t: &mut Tree, own: &mut Own, starts: &[[i64; 3]], plan: &m
         x
     };
     // Axis cells first, evenly, up to full.
-    let per = a / len as i64;
-    for &c in &axis { if w.inside(c[0], c[1], c[2]) { a -= put(plan, c, per) } }
+    // A cell thinner than a new twig first (a speck holds no bond: see
+    // `bond_structure`), then all of them evenly.
+    let twig = t.species().twig_per_cell;
+    for &c in axis.iter().chain(joints.iter()) {
+        if a <= 0 { break }
+        if !w.inside(c[0], c[1], c[2]) { continue }
+        let key = w.idx(c[0] as usize, c[1] as usize, c[2] as usize);
+        let have = mass_as(w, c, WOOD) + plan.planned.get(&key).copied().unwrap_or(0);
+        if have < twig { a -= put(plan, c, (twig - have).min(a)) }
+    }
+    let per = a / (len + joints.len()) as i64;
+    for &c in axis.iter().chain(joints.iter()) { if w.inside(c[0], c[1], c[2]) { a -= put(plan, c, per) } }
     // Then rings round the axis: claimed positions first, then new ones.
     let rg = ring(main_axis(DIRS[t.nodes[i].dir as usize]));
     let mut r = 0usize;
@@ -1735,6 +1839,14 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: b
         if !(is_kind(cell.substance, kind) || (cell.substance == NONE && cell.solid_mass().0 == 0 && cell.water.0 == 0)) { continue }
         let d = d.min(total * 3 / 4);
         if d <= 0 { break }
+        // Too little to hold any organic matter (a few µg, all of it
+        // mineral by rounding): a speck the engine can't carry. Skip it.
+        let parts = tissue_parts(&w.subs, kind, d);
+        if parts[VOLATILE] == 0 || parts[CHAR] == 0 { continue }
+        // Nor a new cell too thin to hold together (under 2 ‰ of a full
+        // cell of twigs or leaves: the engine reads it as burnt away).
+        let thin = if kind == WOOD { KINDLING } else { kind };
+        if cell.solid_mass().0 == 0 && d < w.subs[thin as usize].full_mass.0 / 500 { continue }
         if kind == WOOD {
             if w.get(p[0], p[1], p[2]).substance == NONE { w.get_mut(p[0], p[1], p[2]).substance = KINDLING }
             let moved = draw_reserves(w, &rc, &mut t.reserve, p, d);
@@ -1899,3 +2011,59 @@ pub fn can_germinate(w: &World, cell: [usize; 3], sp: &Species, owned: &std::col
 /// Why a seed did or didn't come up.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Germ { Yes, Blocked, Dry, Dark }
+
+/// Records a tree as one standing structure in the engine's bonds (the
+/// structure pass, `fv_core::structure`, drops whatever nothing holds):
+/// every face between two of its tissue cells is bonded (wood, twigs and
+/// leaves; diagonal shoots join through their joints, see
+/// `Tree::joint_cells`), its stem is bonded to the soil cell under it, and
+/// that soil cell to its root cells and they to each other, so the crown
+/// hangs on the stem and the stem stands on its roots. Faces between its
+/// cells and cells that are now empty lose their bond. Bonds hold no
+/// matter or energy: the books don't change.
+pub fn bond_structure(w: &mut World, t: &Tree, cols: &[Column], col_at: &[u32]) {
+    let starts = t.starts();
+    let (_, per) = t.footprint(w, &starts);
+    let mut tissue: std::collections::HashSet<[i64; 3]> = std::collections::HashSet::new();
+    // Any of its claimed cells holding plant tissue (a ring or joint
+    // position may hold its own leaves until wood displaces them).
+    for &(c, _) in per.iter().flatten() {
+        let cell = w.get(c[0] as usize, c[1] as usize, c[2] as usize);
+        if matches!(cell.substance, WOOD | KINDLING | LEAVES) && cell.integrity_permille(&w.subs) > 0 { tissue.insert(c); }
+    }
+    let bits = [BOND_X, BOND_Y, BOND_Z];
+    let empty = |w: &World, q: [i64; 3]| { let c = w.get(q[0] as usize, q[1] as usize, q[2] as usize); c.substance == NONE && c.solid_mass().0 == 0 };
+    let mut cells: Vec<[i64; 3]> = tissue.iter().copied().collect();
+    cells.sort_unstable();
+    for c in cells {
+        for ax in 0..3 {
+            let mut q = c;
+            q[ax] += 1;
+            if !w.inside(q[0], q[1], q[2]) { continue }
+            let joined = tissue.contains(&q);
+            let gone = empty(w, q);
+            let b = &mut w.get_mut(c[0] as usize, c[1] as usize, c[2] as usize).bonds;
+            if joined { *b |= bits[ax] } else if gone { *b &= !bits[ax] }
+            // The face below or behind, from an empty cell: no bond.
+            let mut r = c;
+            r[ax] -= 1;
+            if w.inside(r[0], r[1], r[2]) && empty(w, r) { w.get_mut(r[0] as usize, r[1] as usize, r[2] as usize).bonds &= !bits[ax] }
+        }
+    }
+    // Anchored: stem to the soil under it, that soil to the root cells.
+    let base = [t.base[0] as usize, t.base[1] as usize, t.base[2] as usize];
+    if base[2] + 1 >= w.nz || w.get(base[0], base[1], base[2]).substance != SOIL { return }
+    if tissue.contains(&[base[0] as i64, base[1] as i64, base[2] as i64 + 1]) { w.get_mut(base[0], base[1], base[2]).bonds |= BOND_Z }
+    let mut roots: std::collections::HashSet<[usize; 3]> = t.root_cells(w, cols, col_at).into_iter().collect();
+    roots.insert(base);
+    let mut rs: Vec<[usize; 3]> = roots.iter().copied().collect();
+    rs.sort_unstable();
+    for r in rs {
+        if w.get(r[0], r[1], r[2]).substance != SOIL { continue }
+        for ax in 0..3 {
+            let mut q = r;
+            q[ax] += 1;
+            if roots.contains(&q) && w.get(q[0], q[1], q[2]).substance == SOIL { w.get_mut(r[0], r[1], r[2]).bonds |= bits[ax] }
+        }
+    }
+}
