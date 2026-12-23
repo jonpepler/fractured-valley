@@ -372,3 +372,33 @@ fn young_animals_hold_together() {
     }
     assert!(worst.iter().all(|w| w.2 == 0), "came apart (of how many): {worst:?}");
 }
+
+/// A moment is drawn the same jumped to as played to, held poses, wingbeats
+/// and all: the browser scrubs, and the showcase seeks.
+#[test]
+fn a_moment_looks_the_same_jumped_to_as_played_to() {
+    let (mut r, mut v, _) = renderer();
+    let start = v.tick;
+    let hare_s = fv_draw::Shape { tail: 50, ears: 230, neck: 70, ..Default::default() };
+    let fox_s = fv_draw::Shape { tail: 190, ears: 190, bushy_tail: true, ..Default::default() };
+    let fox_m = vec![(Mark::Legs, [30, 26, 26]), (Mark::TailTip, [240, 238, 230])];
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    let mut draw_at = |r: &mut Renderer, n: u64| {
+        let t = n as f32 * 0.05;
+        let run = |id, y: f32, speed: f32, hint, size, shape: fv_draw::Shape, marks: &Vec<_>| {
+            let at = [6.0 + speed * t * k, y - speed * t * k, 5.0];
+            let (g, p) = standin::gait_shaped(Plan::Quadruped, size, hint, &shape);
+            let phase = (speed * t / (g * p)).fract();
+            let joints = standin::pose_shaped(Plan::Quadruped, at, -std::f32::consts::FRAC_PI_4, size, hint, phase, &shape, &|_, _| 5.0);
+            Figure { id, plan: Plan::Quadruped, at, joints, hint, phase: (phase * 256.0) as u8, size, colours: [[150, 100, 60]; 7], facing: [k, -k], shape, marks: marks.clone(), ..Figure::default() }
+        };
+        let bird = Figure { id: 5, plan: Plan::Bird, at: [8.0 + 4.0 * t, 12.0, 11.0], hint: Hint::Fly, size: 1.4, colours: [[120, 140, 60]; 7], facing: [k, -k], ..Figure::default() };
+        v.tick = start + n;
+        draw(r, &v, vec![run(1, 16.0, 9.0, Hint::Flee, 5.8, hare_s, &vec![]), run(2, 20.0, 6.0, Hint::Run, 6.8, fox_s, &fox_m), bird])
+    };
+    let played: Vec<Vec<u8>> = (0..14).map(|n| draw_at(&mut r, n)).collect();
+    assert!((1..14).any(|n| played[n] != played[0]));
+    for n in [13, 4, 9, 0] {
+        assert!(draw_at(&mut r, n) == played[n as usize], "tick {n}, jumped to");
+    }
+}

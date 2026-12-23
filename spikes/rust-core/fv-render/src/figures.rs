@@ -80,6 +80,8 @@ impl FigureLook {
             FigureLook::PixelMinBig => LOOK_PIXEL | LOOK_NOLINE | LOOK_MIN | LOOK_BIG,
         }
     }
+    /// How many native pixels across an art pixel is.
+    pub(crate) fn art(self) -> f32 { match self { FigureLook::Current => 1.0, FigureLook::PixelMinBig => 3.0, _ => 2.0 } }
     fn minimal(self) -> bool { matches!(self, FigureLook::PixelMin | FigureLook::PixelMinBig) }
 }
 
@@ -315,7 +317,7 @@ impl Figures {
 /// The longest thing a figure holds, in its own heights.
 const HELD_MAX: f32 = 3.0;
 
-const FAR: f32 = 1.0e8;
+pub(crate) const FAR: f32 = 1.0e8;
 
 /// The light around a figure (W/m² per band): the mean light of the
 /// surfaces at the top of the columns within a couple of cells of where it
@@ -444,11 +446,11 @@ pub(crate) fn dusk_glow(elev: f32) -> f32 {
 
 /// How far above the ground (cells) a figure counts as in the air, its
 /// shadow then on the ground below it.
-const AIRBORNE_CELLS: f32 = 1.5;
+pub(crate) const AIRBORNE_CELLS: f32 = 1.5;
 
 /// The top of the first thing below `p` that isn't air (z, world cells),
 /// within `depth` cells, if the view holds it.
-fn ground_below(view: &View, p: [f32; 3], depth: i32) -> Option<f32> {
+pub(crate) fn ground_below(view: &View, p: [f32; 3], depth: i32) -> Option<f32> {
     let (nx, ny, nz) = (view.nx as i32, view.ny as i32, view.nz as i32);
     let (x, y) = (p[0].floor() as i32 - view.at[0], p[1].floor() as i32 - view.at[1]);
     if x < 0 || y < 0 || x >= nx || y >= ny { return None }
@@ -553,6 +555,24 @@ const SMALL_BIRD: f32 = 4.0;
 /// width: covers its own art pixel's middle and no other's.
 const PERCHED_DOT: f32 = 0.25;
 
+/// One art pixel of a figure drawn as a picture (see [`crate::held`]): columns right of its `at` on the
+/// screen, rows up from its feet (0 the lowest), and its colour.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct FigureDot { pub col: i32, pub row: i32, pub rgb: [u8; 3] }
+
+/// Where such a figure's dots stand (see [`perched`] for the grid).
+fn dots_at(at: [f32; 3], art: f32, dots: &[FigureDot]) -> impl Iterator<Item = ([f32; 3], [u8; 3])> + '_ {
+    let grid = move |v: f32| ((v + 2.0) / art - 0.5).round() * art + 0.5 * art - 2.0;
+    let (sx, sy) = (grid(2.0 * (at[0] - at[1])), grid(at[0] + at[1] - 2.0 * at[2] - 0.5 * art));
+    dots.iter().map(move |d| {
+        let (wx, wy) = (sx + d.col as f32 * art, sy - d.row as f32 * art);
+        let ex = (wx - 2.0 * (at[0] - at[1])) * 0.25;
+        // Upright at the feet: its height from the row, then onto the pixel.
+        let z = (at[0] + at[1] - wy) * 0.5;
+        ([at[0] + ex, at[1] - ex, z], d.rgb)
+    })
+}
+
 /// Whether a bird's wings are held out from its body (taking off, landing).
 fn wings_open(joints: &[[f32; 3]], fl: [f32; 2], size: f32) -> bool {
     use fv_draw::bird::{BODY, L_WING, R_WING};
@@ -617,7 +637,7 @@ fn eyed(look: FigureLook, r: f32) -> bool { look == FigureLook::Current || r >= 
 fn luma(c: [f32; 3]) -> f32 { 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] }
 
 /// Native pixels across a figure of this size (a cell spans 2√2 px).
-const PX_PER_CELL: f32 = 2.83;
+pub(crate) const PX_PER_CELL: f32 = 2.83;
 
 /// This frame's bones: every figure's, posed if it came without joints,
 /// coloured by part (graded like the substances) and marks, with the ears,
@@ -626,18 +646,19 @@ const PX_PER_CELL: f32 = 2.83;
 /// bird in flight). Figures smaller than `min_px` native pixels are drawn
 /// scaled up about their `at` to that size. Returns the bones and how many
 /// shadows lead them.
-pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], dusk: f32, cover: &[&Cover], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
+pub(crate) fn bones(view: &View, figures: &[crate::held::Drawn], grade: &super::Grade, surface: &[(usize, [f32; 3])], mean_light: [f32; 3], dusk: f32, cover: &[&Cover], min_px: f32, look: FigureLook, radii_by_id: &std::collections::HashMap<u64, Vec<(f32, f32)>>) -> (Vec<Bone>, usize) {
     let look_flags = look.flags();
     // In the art-pixel looks a body under 4 art pixels across is a speck (a
     // great tit is about 5 px at true size): such figures are drawn scaled
     // up to that, about where they stand. A caller who asked for true size
     // (`min_figure_px` 0) gets true size.
-    let art = match look { FigureLook::Current => 1.0, FigureLook::PixelMinBig => 3.0, _ => 2.0 };
+    let art = look.art();
     let min_px = if min_px > 0.0 && look != FigureLook::Current { min_px.max(4.0 * art) } else { min_px };
     use fv_draw::Hint;
     let mut out = Vec::new();
     let mut shadows = Vec::new();
-    for (n, f) in figures.iter().enumerate() {
+    for (n, drawn) in figures.iter().enumerate() {
+        let f: &Figure = &drawn.figure;
         // Skip what can't be drawn: a size or place that isn't a finite
         // number, or joints so far off that cell arithmetic would overflow.
         let sane = |p: &[f32; 3]| p.iter().all(|v| v.is_finite() && v.abs() < FAR);
@@ -725,6 +746,10 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                 patch_dir: [dir[0], dir[1], dir[2], 0.0],
             });
         };
+        if let Some(dots) = &drawn.dots {
+            for (at, rgb) in dots_at(f.at, art, dots) { let c = tone(rgb); push(&mut out, at, at, PERCHED_DOT * art, PERCHED_DOT * art, c, c, 0, [0.0; 4], [0.0; 3]) }
+            continue;
+        }
         // (The same threshold as fv-draw's pose: from crouch 0.5 a hare is posed so.)
         let gathered = quad && crouch >= 0.5 && matches!(f.hint, Hint::Walk | Hint::Hop | Hint::Run | Hint::Flee);
         let hunched = quad && crouch >= 0.5 && matches!(f.hint, Hint::Stand | Hint::Graze | Hint::Rest | Hint::Alert | Hint::Eat);
@@ -950,11 +975,16 @@ pub(crate) fn bones(view: &View, figures: &[Figure], grade: &super::Grade, surfa
                     // A hare's long ears no thinner than an art pixel shows.
                     if look != FigureLook::Current && long > 0.5 && len >= 0.7 { thick = thick.max(MIN_EAR); thin = thin.max(MIN_EAR) }
                     match ear_tips {
-                        // The last quarter in the tips' colour.
+                        // The last quarter in the tips' colour; of a small held
+                        // hare's, nearly half, so one always shows.
                         Some(c) => {
-                            let part: [f32; 3] = std::array::from_fn(|k| base[k] + (tip[k] - base[k]) * 0.75);
-                            let r = thick + (thin - thick) * 0.75;
-                            push(&mut out, base, part, thick, r, fur, fur, 0, [0.0; 4], [0.0; 3]);
+                            let from = if crouch >= 0.5 && drawn.small { 0.55 } else { 0.75 };
+                            let part: [f32; 3] = std::array::from_fn(|k| base[k] + (tip[k] - base[k]) * from);
+                            let r = thick + (thin - thick) * from;
+                            // A hare's ears are pale at the edge and inside, drawn, or they
+                            // are lost against dark ground.
+                            let edge = match f.marks.iter().find(|m| m.0 == Mark::Belly) { Some(&(_, pale)) if crouch >= 0.5 && drawn.small => { let p = tone(pale); std::array::from_fn(|k| fur[k] + (p[k] * [1.0, 0.78, 0.55][k] - fur[k]) * 0.6) } _ => fur };
+                            push(&mut out, base, part, thick, r, edge, edge, 0, [0.0; 4], [0.0; 3]);
                             push(&mut out, part, tip, r, thin, c, c, 0, [0.0; 4], [0.0; 3]);
                         }
                         None => push(&mut out, base, tip, thick, thin, fur, fur, 0, [0.0; 4], [0.0; 3]),

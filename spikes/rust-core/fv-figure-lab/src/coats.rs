@@ -94,7 +94,7 @@ pub fn run(name: &str, out: &str) {
         "SHOWN: coat, size and shape read from the wildlife sim's state (day of year, age, lean mass). NOT a filmed life: each animal",
         "is placed in the sim at that day and age. Pose and facing are scripted. Same midday light all year; ground is a still world.",
         "Dates and patterns are sourced (store: research/figure-looks-2026-12-22/coats.md); exact colours are",
-        if sp == HARE_I { "measured fur (6 captive hares), except the young's and the summer rump, which are estimates." } else { "estimates from the sources' words: no measurements were found." },
+        if sp == HARE_I { "as light as measured fur (6 captive hares) but about twice as tawny, by eye; the young's and the summer rump are estimates." } else { "estimates from the sources' words: no measurements were found." },
         "Figures under 8 screen pixels are enlarged to 8 (the game's rule). Tiles rendered separately; text overlaid.",
     ].iter().enumerate() { text(&mut img, wide, 6, high - foot + 5 + 12 * n as u32, l, 1, [0xf0, 0xd0, 0x80]) }
     let path = format!("{out}/figure_lab-coats-{name}.png");

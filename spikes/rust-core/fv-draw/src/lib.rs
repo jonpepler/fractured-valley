@@ -334,9 +334,12 @@ pub enum Hint {
     Display,
     /// A menacing lean toward the rival (the way it faces): torso forward,
     /// one arm raised as if to strike, feet planted wide. Still.
+    /// (A four-legged animal: gathered to spring.)
     Threat,
     /// A shove or swing toward the way it faces, once per `phase` cycle,
     /// with a short step in place: contact at mid-cycle (phase 128).
+    /// (A four-legged animal's pounce, once: in the air until phase 128, then
+    /// landed, nose down.)
     Strike,
     /// In the air with the wings folded to the body, between bursts of
     /// flapping (small birds' bounding flight, [`standin::flap_bound`]).

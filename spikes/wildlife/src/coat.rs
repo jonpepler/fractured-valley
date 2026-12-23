@@ -127,12 +127,15 @@ fn roe(doy: u32, age_d: u32, id: u32) -> (Rgb, Rgb, Vec<(Mark, Rgb)>) {
 /// - Tail black above, white below (GBIF [S]): from above it is the black that shows. Black patches
 ///   on the backs of the ear tips (GBIF [S]).
 /// - Not drawn: the white star on the forehead that about one hare in ten has (Borowski [S]).
+/// - **Drawn about twice as tawny as measured,** by eye: as light, but with a* and b* some 1.8 to
+///   2.5 times the readings above (the owner: looking right matters more than being right). At this
+///   size, in shade and on brown earth, the measured fur read as a grey rabbit's.
 fn hare(doy: u32, age_d: u32, id: u32) -> (Rgb, Rgb, Vec<(Mark, Rgb)>) {
-    const BACK: Rgb = [0x7e, 0x6b, 0x61];
-    const KNEE: Rgb = [0x9f, 0x8e, 0x7f];
-    const FIRST: Rgb = [0x90, 0x7c, 0x6e]; // [U]
-    const RUMP_WINTER: Rgb = [0x8f, 0x82, 0x77];
-    const RUMP_SUMMER: Rgb = [0x7a, 0x72, 0x6b]; // [U]
+    const BACK: Rgb = [0x8c, 0x67, 0x4a];
+    const KNEE: Rgb = [0xae, 0x8a, 0x67];
+    const FIRST: Rgb = [0x9c, 0x7b, 0x5f]; // [U]
+    const RUMP_WINTER: Rgb = [0x96, 0x81, 0x6e];
+    const RUMP_SUMMER: Rgb = [0x87, 0x6d, 0x57]; // [U]
     let w = winter(doy, id, (45.0, 165.0), (245.0, 330.0));
     let grown = ramp(age_d as f32, 45.0, 75.0);
     let back = mix(FIRST, BACK, grown);

@@ -1,0 +1,573 @@
+//! Small animals held in one pose at a time (WO30): what a figure under a
+//! dozen art pixels long is drawn as. The looks themselves are data, in
+//! [`crate::small_looks`].
+//!
+//! Each beat of a stride has one pose, set on the art pixels' grid. So a
+//! stride has a set number of outlines, the same wherever it is. Drawing only:
+//! the simulation, and the figures a caller hands over, are untouched.
+//!
+//! **Nothing is remembered between frames.** A beat's pose and place are worked
+//! out from the figure as it is now: its phase says how far into the beat it
+//! is, and its gait how far it has come since the beat began. So a moment
+//! looks the same played to or jumped to. It relies on a caller advancing the
+//! phase by the distance gone ([`fv_draw::standin::gait_phase`]); one that
+//! doesn't sees the held body slide a little within a beat.
+//!
+//! A hare and a fox run, sit up and pounce in drawn key poses, and otherwise
+//! move on their measured bodies ([`HARE_BUILD`], [`FOX_BUILD`]), posed here at
+//! the beat, as a fawn always does from the side; toward and away from us they are pictures, as songbirds are in
+//! the air and hopping. All but flight and the pounce are for the ground: a
+//! hare falling off a ledge is drawn as its body falls. At rest a body is as
+//! it came. Other small animals that come with joints are only set on the grid:
+//! their pose at the beat can't be known here.
+
+use crate::figures::{ground_below, FigureDot, FigureLook, AIRBORNE_CELLS, PX_PER_CELL};
+use crate::small_looks::*;
+use fv_core::view::{View, AIR, POROUS};
+use fv_draw::{quadruped as Q, standin, Figure, Hint, Mark, Part, Plan};
+use std::borrow::Cow;
+
+/// A figure as drawn: held, or as it came; its art pixels, where it is a
+/// picture and not a body; whether it is dressed in a small animal's look.
+pub(crate) struct Drawn<'a> { pub figure: Cow<'a, Figure>, pub dots: Option<Vec<FigureDot>>, pub small: bool }
+impl<'a> Drawn<'a> {
+    pub fn as_is(f: &'a Figure) -> Drawn<'a> { Drawn { figure: Cow::Borrowed(f), dots: None, small: false } }
+}
+
+/// Which way the camera sees it.
+#[derive(Copy, Clone, PartialEq, Debug)]
+enum Seen { Side, Toward, Away }
+
+/// What is drawn.
+#[derive(Copy, Clone, PartialEq, Debug)]
+enum Shows {
+    /// The body, some art pixels up.
+    Body(i32),
+    SitUp,
+    Run(usize),
+    Crouch,
+    Pounce(usize),
+    /// An end-on picture: a hare's, a fox's or a fawn's.
+    Stride(usize),
+    /// A songbird's wings (up, down, folded), some art pixels up.
+    Flight(usize, i32),
+    /// A songbird's hop, side-on: crouched or not, some art pixels up.
+    Hop(bool, i32),
+}
+
+#[derive(Copy, Clone, PartialEq)]
+enum Kin { Hare, Fox, Fawn, Songbird, Other }
+impl Kin {
+    /// Its measured body, and the length that is for.
+    fn build(self) -> Option<(standin::QuadBuild, f32)> {
+        match self { Kin::Hare => Some((HARE_BUILD, HARE)), Kin::Fox => Some((FOX_BUILD, FOX)), Kin::Fawn => Some((ROE_BUILD, ROE)), _ => None }
+    }
+}
+
+/// Moved over the ground onto the art pixels' grid, so a body's own pixels
+/// don't change with where it stands.
+fn snapped(p: [f32; 3], art: f32) -> [f32; 3] {
+    let (u, v) = (2.0 * (p[0] - p[1]), p[0] + p[1] - 2.0 * p[2]);
+    let (du, dv) = ((u / art).round() * art - u, (v / art).round() * art - v);
+    [p[0] + du * 0.25 + dv * 0.5, p[1] - du * 0.25 + dv * 0.5, p[2]]
+}
+
+fn add(p: [f32; 3], d: [f32; 3]) -> [f32; 3] { std::array::from_fn(|k| p[k] + d[k]) }
+fn sub(p: [f32; 3], d: [f32; 3]) -> [f32; 3] { std::array::from_fn(|k| p[k] - d[k]) }
+
+impl Key {
+    /// Its joints, `k` times the size, stood at `at` and heading along `dir`.
+    fn joints(&self, k: f32, at: [f32; 3], dir: [f32; 2]) -> Vec<[f32; 3]> {
+        let put = |p: [f32; 2], side: f32| [at[0] + (dir[0] * p[0] - dir[1] * side) * k, at[1] + (dir[1] * p[0] + dir[0] * side) * k, at[2] + p[1] * k];
+        let mut j = vec![[0.0; 3]; Q::COUNT];
+        for (i, p) in [Q::HIPS, Q::MID, Q::SHOULDERS, Q::NECK, Q::HEAD, Q::SNOUT].into_iter().zip(self.spine) { j[i] = put(p, 0.0) }
+        for (i, p) in [Q::TAIL_ROOT, Q::TAIL_MID, Q::TAIL_TIP].into_iter().zip(self.tail) { j[i] = put(p, 0.0) }
+        for (leg, side, top) in [(Q::FL, 1.0, self.fore), (Q::FR, -1.0, self.fore), (Q::BL, 1.0, self.hind), (Q::BR, -1.0, self.hind)] {
+            for (n, (i, p)) in leg.into_iter().zip(top).enumerate() { j[i] = put([p[0] + side * 0.5 * self.gap * n as f32 / 3.0, p[1]], side * self.wide) }
+        }
+        j
+    }
+}
+
+/// The ground round a figure standing at `base`, which is taken to be on it.
+struct Ground<'a> { view: &'a View, base: [f32; 3], /** The view's own height there. */ under: Option<f32> }
+impl<'a> Ground<'a> {
+    fn new(view: &'a View, base: [f32; 3]) -> Ground<'a> {
+        let mut g = Ground { view, base, under: None };
+        g.under = g.smooth(base[0], base[1]);
+        g
+    }
+
+    /// The top of a column, going up from the figure's own height while it is
+    /// solid (a step, a log lying there), else down to it: what hangs clear
+    /// overhead is not ground. Standing water is, grass and leaves aren't.
+    /// None out of [`REACH`]: a wall, or a drop.
+    fn top(&self, x: i32, y: i32) -> Option<f32> {
+        let v = self.view;
+        let (x, y) = (x - v.at[0], y - v.at[1]);
+        if x < 0 || y < 0 || x >= v.nx as i32 || y >= v.ny as i32 { return None }
+        let solid = |z: i32| {
+            if z < 0 || z >= v.nz as i32 { return false }
+            let c = &v.cells[((z * v.ny as i32 + y) * v.nx as i32 + x) as usize];
+            !matches!(c.kind, AIR | POROUS) || c.water_mm >= WADE_MM
+        };
+        let z = self.base[2].floor() as i32 - v.at[2];
+        let top = if solid(z) { (z + 1..z + REACH).find(|&z| !solid(z)) } else { (z - REACH..z).rev().find(|&z| solid(z)).map(|z| z + 1) };
+        top.map(|z| (z + v.at[2]) as f32)
+    }
+
+    /// The mean of three by three columns' tops, weighted by nearness, so a
+    /// slope of single steps is a slope.
+    fn smooth(&self, px: f32, py: f32) -> Option<f32> {
+        let (x, y) = (px.floor() as i32, py.floor() as i32);
+        self.top(x, y)?;
+        let (mut sum, mut all) = (0.0, 0.0);
+        for (cx, cy) in (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy))) {
+            let Some(z) = self.top(cx, cy) else { continue };
+            let w = |c: i32, q: f32| (1.5 - (c as f32 + 0.5 - q).abs()).max(0.0);
+            let w = w(cx, px) * w(cy, py);
+            sum += w * z;
+            all += w;
+        }
+        Some(sum / all)
+    }
+
+    /// How high the ground is at an xy; as high as `base` where that can't
+    /// be told, or where it would be a wall or a drop from there.
+    fn at(&self, x: f32, y: f32) -> f32 {
+        let most = STEP + STEEP * (x - self.base[0]).hypot(y - self.base[1]);
+        match (self.under, self.smooth(x, y)) { (Some(a), Some(b)) if (b - a).abs() <= most => self.base[2] + b - a, _ => self.base[2] }
+    }
+}
+
+/// Less than half an art pixel off is not worth a change of outline.
+fn kept(d: f32) -> f32 { if d.abs() < SLACK { 0.0 } else { d } }
+
+/// A key pose stood at `at` set on the ground (its height at an xy): the body
+/// tilted by the line between the ground a little ahead and behind (not one
+/// `upright`), each foot as far off the ground under it as off the level, and
+/// the leg between them shared out, its head clear of the ground.
+fn settle(j: &mut [[f32; 3]], ground: &dyn Fn(f32, f32) -> f32, at: [f32; 3], dir: [f32; 2], upright: bool) {
+    let along = |p: [f32; 3]| (p[0] - at[0]) * dir[0] + (p[1] - at[1]) * dir[1];
+    let ahead = |x: f32| ground(at[0] + dir[0] * x, at[1] + dir[1] * x) - at[2];
+    let (back, front) = (ahead(-FEEL), ahead(FEEL));
+    let tilt = if upright { 0.0 } else { ((front - back) / (2.0 * FEEL)).clamp(-TILT, TILT) };
+    for p in j.iter_mut() { p[2] += tilt * along(*p) }
+    for leg in [Q::FL, Q::FR, Q::BL, Q::BR] {
+        let foot = j[leg[3]];
+        let own = kept(ground(foot[0], foot[1]) - at[2] - tilt * along(foot));
+        for (n, i) in leg.into_iter().enumerate() { j[i][2] += own * n as f32 / 3.0 }
+    }
+    // A nose to the ground is on it, not in it (felt a little ahead, where a
+    // slope is higher).
+    for i in [Q::HEAD, Q::SNOUT] { j[i][2] = j[i][2].max(ground(j[i][0] + dir[0], j[i][1] + dir[1]) + NOSE) }
+}
+
+fn kin(f: &Figure, across: f32) -> Kin {
+    let own = |m: Mark| f.marks.iter().find(|x| x.0 == m).map(|x| x.1);
+    let sum = |c: [u8; 3]| c.iter().map(|&v| v as u32).sum::<u32>();
+    match f.plan {
+        Plan::Quadruped if fv_draw::standin::crouch(&f.shape) >= 0.5 => Kin::Hare,
+        // A brush and dark stockings.
+        Plan::Quadruped if f.shape.bushy_tail && own(Mark::Legs).is_some_and(|c| 2 * sum(c) < sum(f.colours[Part::Fur as usize])) => Kin::Fox,
+        // A pale rump, no brush.
+        Plan::Quadruped if !f.shape.bushy_tail && own(Mark::Rump).is_some() => Kin::Fawn,
+        Plan::Bird if (3.5..=4.5).contains(&across) => Kin::Songbird,
+        _ => Kin::Other,
+    }
+}
+
+fn seen(facing: [f32; 2]) -> Seen {
+    let to = (facing[0] + facing[1]) * std::f32::consts::FRAC_1_SQRT_2;
+    if to > END_ON { Seen::Toward } else if -to > END_ON { Seen::Away } else { Seen::Side }
+}
+
+/// What to draw, and the phase at which its beat began (cycles).
+fn shows(f: &Figure, kin: Kin, seen: Seen, grounded: bool, clock: f32) -> (Shows, f32) {
+    use Hint::*;
+    let phase = f.phase as f32 / 256.0;
+    let (speed, period) = standin::gait_shaped(f.plan, f.size, f.hint, &f.shape);
+    // The beat of `n` equal ones it is in.
+    let beat = |n: usize| { let n = n.max(1); let i = ((phase * n as f32) as usize).min(n - 1); (i, i as f32 / n as f32) };
+    match (kin, f.hint) {
+        (Kin::Songbird, Fly | Flee | Bound | Glide) => {
+            // Each bird keeps its own time.
+            let b = ((clock * BEAT + 1e-3).floor() as i64 as u64).wrapping_add(f.id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40);
+            let (pic, up) = if f.hint == Glide { (1, 0) } else { BIRD_BURST[(b % BIRD_BURST.len() as u64) as usize] };
+            (Shows::Flight(pic, up), phase)
+        }
+        (Kin::Songbird, Hop) if grounded => {
+            let i = BIRD_HOP.iter().position(|h| phase < h.0).unwrap_or(BIRD_HOP.len() - 1);
+            let (_, crouched, up) = BIRD_HOP[i];
+            (if seen == Seen::Side { Shows::Hop(crouched, up) } else { Shows::Body(up) }, if i == 0 { 0.0 } else { BIRD_HOP[i - 1].0 })
+        }
+        (Kin::Fox, Strike) => (Shows::Pounce(FOX_POUNCE.iter().position(|p| phase < p.0).unwrap_or(FOX_POUNCE.len() - 1)), phase),
+        _ if !grounded => (Shows::Body(0), phase),
+        (Kin::Hare | Kin::Fox | Kin::Fawn, Walk | Hop | Run | Flee) if seen != Seen::Side && match kin { Kin::Hare => HARE_END_ON, Kin::Fox => FOX_END_ON, _ => FAWN_END_ON }.contains(&f.size) => { let (i, p) = beat(2); (Shows::Stride(i), p) }
+        (Kin::Hare, Alert) => (Shows::SitUp, phase),
+        (Kin::Hare, Run | Flee) => { let (i, p) = beat(HARE_RUN.len()); (Shows::Run(i), p) }
+        (Kin::Fox, Threat) => (Shows::Crouch, phase),
+        // Its pose at the beat is known for a measured body, or one posed by
+        // the renderer. A whole number of them to a stride, near enough BEAT
+        // a second.
+        _ if speed > 0.0 && (f.joints.is_empty() || kin.build().is_some()) => (Shows::Body(0), beat((period * BEAT).round().clamp(4.0, BEAT) as usize).1),
+        _ if f.joints.is_empty() => (Shows::Body(0), beat((period * BEAT).round().max(1.0) as usize).1),
+        _ => (Shows::Body(0), phase),
+    }
+}
+
+fn dots(pic: Pic, up: i32, left: bool, f: &Figure) -> Vec<FigureDot> {
+    let own = |m: Mark| f.marks.iter().find(|x| x.0 == m).map(|x| x.1);
+    let bird = f.plan == Plan::Bird;
+    let fur = f.colours[if bird { Part::Feather } else { Part::Fur } as usize];
+    let shade = |k: f32| fur.map(|v| (v as f32 * k) as u8);
+    let (cap, back) = (own(Mark::Head).unwrap_or(fur), own(Mark::Back).unwrap_or(fur));
+    let wide = pic.iter().map(|r| r.len()).max().unwrap_or(0) as i32;
+    let mut out = Vec::new();
+    for (r, row) in pic.iter().enumerate() { for (c, letter) in row.bytes().enumerate() {
+        let rgb = match letter {
+            b'K' if bird => cap,
+            b'W' if bird => own(Mark::Face).unwrap_or(cap),
+            b'Y' => own(Mark::Breast).or(own(Mark::Belly)).unwrap_or(fur),
+            b'G' => back,
+            b'b' => own(Mark::Wings).unwrap_or(back),
+            b'K' => own(if f.shape.bushy_tail { Mark::Legs } else { Mark::EarTips }).unwrap_or(BLACK),
+            b'W' => own(Mark::Breast).or(own(Mark::Belly)).unwrap_or(WHITE),
+            b'L' => fur,
+            b'R' => own(Mark::Rump).unwrap_or(WHITE),
+            b'B' => shade(0.7),
+            b'D' => shade(0.45),
+            b'e' => own(Mark::Legs).unwrap_or(fur),
+            _ => continue,
+        };
+        let col = c as i32 - wide / 2;
+        out.push(FigureDot { col: if left { -col } else { col }, row: up + (pic.len() - 1 - r) as i32, rgb });
+    } }
+    out
+}
+
+/// The figures as they are drawn: small animals held, the rest as they came.
+/// `clock` (s) paces wingbeats; `min_px` as in [`crate::figures::bones`].
+pub(crate) fn frame<'a>(view: &View, figures: &'a [Figure], look: FigureLook, min_px: f32, clock: f32) -> Vec<Drawn<'a>> {
+    figures.iter().map(|f| hold(view, f, look, min_px, clock).unwrap_or_else(|| Drawn::as_is(f))).collect()
+}
+
+/// This figure held, if it is one that is.
+fn hold(view: &View, f: &Figure, look: FigureLook, min_px: f32, clock: f32) -> Option<Drawn<'static>> {
+    if look == FigureLook::Current || !matches!(f.plan, Plan::Quadruped | Plan::Bird) || f.dead > 0 { return None }
+    let art = look.art();
+    // (As `bones` draws the smallest up to four art pixels.)
+    let least = if min_px > 0.0 { 4.0 } else { 0.0 };
+    let true_across = f.size * PX_PER_CELL / art;
+    let across = true_across.max(least);
+    let fine = |p: &[f32; 3]| p.iter().all(|v| v.is_finite() && v.abs() < crate::figures::FAR);
+    if !(f.size > 0.0 && across < SMALL) || !fine(&f.at) || !f.joints.iter().all(fine) || !(f.joints.is_empty() || f.joints.len() == f.plan.joints()) { return None }
+    let l = f.facing[0].hypot(f.facing[1]);
+    let way = if l > 1e-6 { [f.facing[0] / l, f.facing[1] / l] } else { [1.0, 0.0] };
+    // Turning, in steps.
+    let turn = std::f32::consts::TAU / TURNS;
+    let a = (way[1].atan2(way[0]) / turn).round() * turn;
+    let facing = [a.cos(), a.sin()];
+
+    let kin = kin(f, across);
+    let below = ground_below(view, f.at, 200);
+    let grounded = below.is_none_or(|g| f.at[2] - g <= AIRBORNE_CELLS);
+    let seen = seen(facing);
+    let (shows, began) = shows(f, kin, seen, grounded, clock);
+    let (speed, period) = standin::gait_shaped(f.plan, f.size, f.hint, &f.shape);
+
+    // Where it was when the beat began, and there on the grid. The ground is
+    // as high under it as `at` says, and from there as the view's is.
+    let since = speed * period * (f.phase as f32 / 256.0 - began);
+    let base = [f.at[0], f.at[1], if let Shows::Pounce(_) = shows { below.unwrap_or(f.at[2]) } else { f.at[2] }];
+    let flat = matches!(shows, Shows::Flight(..)) || !grounded && !matches!(shows, Shows::Pounce(_));
+    let under = (!flat).then(|| Ground::new(view, base));
+    let ground = |x: f32, y: f32| under.as_ref().map_or(base[2], |g| g.at(x, y));
+    let on = |p: [f32; 3]| [p[0], p[1], base[2] + kept(ground(p[0], p[1]) - base[2])];
+    let at = snapped(on([base[0] - way[0] * since, base[1] - way[1] * since, base[2]]), art);
+    // (Again, as the grid may have moved it up or down the slope.)
+    let at = snapped(on(at), art);
+
+    let grown = f.size / kin.build().map_or(f.size, |b| b.1);
+    let key = |k: &Key, times: f32, up: f32, settled: Option<bool>| {
+        let mut j = k.joints(grown * times, add(at, [0.0, 0.0, up * grown]), facing);
+        if let Some(upright) = settled { settle(&mut j, &ground, at, facing, upright) }
+        j
+    };
+    let mut g = f.clone();
+    (g.at, g.facing) = (at, facing);
+    g.phase = (began * 256.0).round() as u8;
+    g.joints = match shows {
+        Shows::SitUp => key(&HARE_SIT_UP, 1.0, 0.0, Some(true)),
+        Shows::Run(i) => key(&HARE_RUN[i], 1.0, 0.0, Some(false)),
+        Shows::Crouch => key(&FOX_CROUCH, 1.0, 0.0, Some(false)),
+        Shows::Pounce(i) => { let (end, k, times, up) = FOX_POUNCE[i]; key(k, times, up, (end > 0.5).then_some(false)) }
+        Shows::Body(_) if f.joints.is_empty() => Vec::new(),
+        Shows::Body(_) if grounded && speed > 0.0 && kin.build().is_some() => {
+            let build = kin.build().map(|b| b.0.scaled(grown));
+            standin::pose_built(f.plan, at, a, f.size, f.hint, began, &f.shape, &build.unwrap(), &ground)
+        }
+        Shows::Body(_) => { g.facing = way; f.joints.iter().map(|j| add(*j, sub(at, f.at))).collect() }
+        _ => Vec::new(),
+    };
+    dress(&mut g, kin, shows);
+    let left = facing[0] < facing[1];
+    let dots = match shows {
+        Shows::Stride(i) => {
+            let pics = match (kin, seen) { (Kin::Hare, Seen::Toward) => HARE_TOWARD, (Kin::Hare, _) => HARE_AWAY, (Kin::Fox, Seen::Toward) => FOX_TOWARD, (Kin::Fox, _) => FOX_AWAY, (_, Seen::Toward) => FAWN_TOWARD, _ => FAWN_AWAY };
+            Some(dots(pics[i], if kin == Kin::Hare { HARE_BOB[i] } else { 0 }, false, &g))
+        }
+        Shows::Flight(i, up) => Some(dots(BIRD_FLIGHT[seen as usize][i], up, left && seen == Seen::Side, &g)),
+        Shows::Hop(crouched, up) => Some(dots(if crouched { BIRD_CROUCH } else { BIRD_STAND }, up, left, &g)),
+        Shows::Body(up) if up != 0 => {
+            // Its joints, not its `at`: its shadow stays under it. (`bones`
+            // scales them up about `at`.)
+            if g.joints.is_empty() { g.joints = standin::pose(&g) }
+            let z = up as f32 * art * 0.5 * (true_across / across);
+            for j in &mut g.joints { j[2] += z }
+            None
+        }
+        _ => None,
+    };
+    Some(Drawn { figure: Cow::Owned(g), dots, small: true })
+}
+
+/// What is exaggerated or added on a hare and a fox this small.
+fn dress(g: &mut Figure, kin: Kin, shows: Shows) {
+    match kin {
+        Kin::Hare => {
+            g.shape.ears = (g.shape.ears as f32 * HARE_EARS).min(255.0) as u8;
+            // (Its ears up, and no hunch.)
+            if shows == Shows::SitUp { g.hint = Hint::Display }
+        }
+        Kin::Fox => {
+            g.shape.ears = g.shape.ears.max(FOX_EARS);
+            let mut lack = |m: Mark, c: [u8; 3]| if !g.marks.iter().any(|x| x.0 == m) { g.marks.push((m, c)) };
+            // Black backs to the ears, not seen from in front; a white bib.
+            if g.facing[0] + g.facing[1] < 0.7 { lack(Mark::EarTips, FOX_EAR_BACKS) }
+            lack(Mark::Breast, FOX_BIB);
+            for m in &mut g.marks { if m.0 == Mark::TailTip && m.1[1] > 200 { m.1 = FOX_TAIL_TIP } }
+            // Ears pricked till the dive.
+            g.hint = match shows { Shows::Crouch => Hint::Alert, Shows::Pounce(i) if i < 3 => Hint::Display, Shows::Pounce(3) => Hint::Flee, Shows::Pounce(_) => Hint::Graze, _ => g.hint };
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fv_draw::{standin, Shape};
+    use std::collections::HashSet;
+
+    /// Bare ground, its top at height 5.
+    fn field() -> View {
+        use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::SOIL, view::Viewer, world::World};
+        let t = fv_core::units::celsius(15);
+        let mut w = World::new(48, 48, 24, 3, t);
+        let soil = Cell::solid_of(SOIL, 1000, 150, t, &w.subs.clone());
+        for y in 0..48 { for x in 0..48 { for z in 0..5 { w.set(x, y, z, soil) } } }
+        Viewer::new().view_sim(&Sim::new(w, Sky::afternoon()))
+    }
+    /// The same rising one in three along +x, 8 high in the middle.
+    fn hill() -> (View, impl Fn(f32) -> f32) {
+        use fv_core::{cell::Cell, rad::Sky, sim::Sim, substance::SOIL, view::Viewer, world::World};
+        let t = fv_core::units::celsius(15);
+        let mut w = World::new(48, 48, 24, 3, t);
+        let soil = Cell::solid_of(SOIL, 1000, 150, t, &w.subs.clone());
+        let h = |x: f32| 8.0 + (x - 24.0) / 3.0;
+        for y in 0..48 { for x in 0..48 { for z in 0..(h(x as f32 + 0.5).round() as usize).max(1) { w.set(x, y, z, soil) } } }
+        (Viewer::new().view_sim(&Sim::new(w, Sky::afternoon())), h)
+    }
+    #[test]
+    fn ground_is_what_can_be_stood_on() {
+        let mut v = field();
+        let base = [20.5, 20.5, 5.0];
+        let put = |v: &mut View, xs: std::ops::Range<usize>, z: usize, c: fn(&mut fv_core::view::ViewCell)| for y in 0..v.ny { for x in xs.clone() { let i = (z * v.ny + y) * v.nx + x; c(&mut v.cells[i]) } };
+        let wood = |c: &mut fv_core::view::ViewCell| c.kind = fv_core::view::SOLID;
+        // West a branch clear overhead, then a step up; east a wall; far off a pond, then a dry hole.
+        put(&mut v, 15..18, 7, wood);
+        put(&mut v, 8..12, 5, wood);
+        for z in 5..8 { put(&mut v, 23..27, z, wood) }
+        put(&mut v, 36..40, 4, |c| { c.kind = AIR; c.water_mm = 90.0 });
+        put(&mut v, 40..44, 4, |c| c.kind = AIR);
+        let g = Ground::new(&v, base);
+        assert_eq!([16.5, 9.9, 24.5, 38.5, 42.5].map(|x| g.at(x, 20.5)), [5.0, 6.0, 5.0, 5.0, 4.0]);
+    }
+
+    fn hare(at: [f32; 3], hint: Hint, phase: f32) -> Figure {
+        let marks = vec![(Mark::Belly, [224, 223, 219]), (Mark::Legs, [156, 123, 95]), (Mark::EarTips, [20, 20, 20])];
+        posed(Figure { id: 7, plan: Plan::Quadruped, at, hint, size: HARE, colours: [[140, 103, 74]; 7], facing: [0.7071, -0.7071], shape: Shape { ears: 230, tail: 50, neck: 70, ..Shape::default() }, marks, ..Figure::default() }, phase)
+    }
+    fn fox(at: [f32; 3], hint: Hint, phase: f32) -> Figure {
+        let marks = vec![(Mark::Legs, [30, 26, 26]), (Mark::TailTip, [240, 238, 230])];
+        posed(Figure { id: 8, plan: Plan::Quadruped, at, hint, size: FOX, colours: [[190, 100, 40]; 7], facing: [0.7071, -0.7071], shape: Shape { ears: 190, tail: 190, bushy_tail: true, ..Shape::default() }, marks, ..Figure::default() }, phase)
+    }
+    fn fawn(at: [f32; 3], hint: Hint, phase: f32) -> Figure {
+        let marks = vec![(Mark::Rump, [235, 230, 220])];
+        posed(Figure { id: 6, plan: Plan::Quadruped, at, hint, size: 6.0, colours: [[150, 96, 50]; 7], facing: [0.7071, -0.7071], shape: Shape { ears: 160, tail: 8, ..Shape::default() }, marks, ..Figure::default() }, phase)
+    }
+    fn tit(at: [f32; 3], hint: Hint, phase: f32) -> Figure {
+        let marks = vec![(Mark::Head, [20, 20, 24]), (Mark::Face, [240, 240, 236]), (Mark::Breast, [228, 208, 60])];
+        Figure { id: 9, plan: Plan::Bird, at, hint, phase: (phase.fract() * 256.0) as u8, size: 1.4, colours: [[122, 140, 60]; 7], facing: [0.7071, -0.7071], marks, ..Figure::default() }
+    }
+    /// With joints, as the wildlife sim hands them over.
+    fn posed(mut f: Figure, phase: f32) -> Figure {
+        f.phase = (phase.fract() * 256.0) as u8;
+        f.joints = standin::pose_shaped(f.plan, f.at, f.facing[1].atan2(f.facing[0]), f.size, f.hint, phase.fract(), &f.shape, &|_, _| f.at[2]);
+        f
+    }
+    fn frame(v: &View, f: &Figure, clock: f32) -> (Figure, Option<Vec<FigureDot>>) {
+        let d = super::frame(v, std::slice::from_ref(f), FigureLook::PixelBare, 3.0, clock).pop().unwrap();
+        (d.figure.into_owned(), d.dots)
+    }
+    /// Its joints from where it stands (hundredths of a cell), which with the
+    /// place on the grid are its outline.
+    fn pose_of(f: &Figure) -> Vec<[i32; 3]> { f.joints.iter().map(|j| std::array::from_fn(|k| ((j[k] - f.at[k]) * 100.0).round() as i32)).collect() }
+    fn on_grid(f: &Figure) -> bool { [2.0 * (f.at[0] - f.at[1]), f.at[0] + f.at[1] - 2.0 * f.at[2]].iter().all(|v| (v / 2.0 - (v / 2.0).round()).abs() < 1e-3) }
+
+    #[test]
+    fn a_stride_has_a_set_number_of_poses_held_in_place() {
+        let v = field();
+        for (make, hint, most) in [(hare as fn([f32; 3], Hint, f32) -> Figure, Hint::Flee, 6), (hare, Hint::Walk, 12), (fox, Hint::Run, 7), (fawn, Hint::Walk, 12), (fawn, Hint::Flee, 7)] {
+            let base = make([8.0, 40.0, 5.0], hint, 0.0);
+            let (speed, period) = standin::gait_shaped(base.plan, base.size, hint, &base.shape);
+            let (mut poses, mut places, mut lag) = (HashSet::new(), HashSet::new(), 0.0f32);
+            // (Not a whole number of frames to a stride.)
+            let (strides, frames) = (2.0, 143);
+            for n in 0..frames {
+                let k = strides * n as f32 / frames as f32;
+                let d = speed * period * k * 0.7071;
+                let f = make([8.0 + d, 40.0 - d, 5.0], hint, k);
+                let (g, _) = frame(&v, &f, 0.0);
+                assert!(on_grid(&g), "{:?}", g.at);
+                lag = lag.max((sub(f.at, g.at)[0] * 1.414).abs());
+                poses.insert(pose_of(&g));
+                places.insert(((g.at[0] - g.at[1]) * 10.0).round() as i32);
+            }
+            assert!(poses.len() <= most && poses.len() >= 4, "{hint:?}: {} poses", poses.len());
+            // A place or two a beat (the phase is in 256ths), not one a frame.
+            assert!(places.len() <= 2 * 2 * most, "{hint:?}: {} places", places.len());
+            assert!(lag < speed * period / poses.len() as f32 + 0.8, "{hint:?}: {lag} cells behind");
+        }
+    }
+
+    #[test]
+    fn a_changed_hint_or_a_turn_shows_at_once() {
+        let v = field();
+        let still = pose_of(&frame(&v, &hare([20.0, 20.0, 5.0], Hint::Graze, 0.0), 0.0).0);
+        let up = frame(&v, &hare([20.0, 20.0, 5.0], Hint::Alert, 0.0), 1.4).0;
+        assert_ne!(pose_of(&up), still);
+        let ran = frame(&v, &hare([20.0, 20.0, 5.0], Hint::Flee, 0.0), 1.41).0;
+        assert_ne!(pose_of(&ran), pose_of(&up));
+        // Turned round, it is drawn turned.
+        let mut f = hare([20.0, 20.0, 5.0], Hint::Flee, 0.0);
+        f.facing = [-0.7071, 0.7071];
+        assert!(frame(&v, &f, 1.42).0.facing[0] < 0.0);
+    }
+
+    #[test]
+    fn a_falling_or_resting_body_is_drawn_as_it_is() {
+        let v = field();
+        // Falling (fv-body calls it alert), it doesn't sit up in the air.
+        let f = hare([20.0, 20.0, 12.0], Hint::Alert, 0.0);
+        assert_eq!(pose_of(&frame(&v, &f, 0.0).0), pose_of(&f));
+        let f = hare([20.0, 20.0, 5.0], Hint::Rest, 0.0);
+        assert_eq!(pose_of(&frame(&v, &f, 0.0).0), pose_of(&f));
+    }
+
+    #[test]
+    fn feet_follow_the_ground_and_the_body_tilts_with_it() {
+        let (v, h) = hill();
+        let flat = field();
+        for turn in 0..8 { for i in 0..6 {
+            let a = turn as f32 * std::f32::consts::FRAC_PI_4 + 0.2;
+            let (x, dir) = (20.0 + 1.37 * i as f32, [a.cos(), a.sin()]);
+            let make = |z: f32| { let mut f = hare([x, 24.0, z], Hint::Flee, (i as f32 + 0.5) / 6.0); f.facing = dir; f };
+            let (level, sloped) = (frame(&flat, &make(5.0), 0.0), frame(&v, &make(h(x)), 0.0));
+            // (End on it is a picture.)
+            if level.1.is_some() { continue }
+            let (level, sloped) = (level.0, sloped.0);
+            for foot in [Q::FL[3], Q::FR[3], Q::BL[3], Q::BR[3]] {
+                let (over, off) = (level.joints[foot][2] - 5.0, sloped.joints[foot][2] - h(sloped.joints[foot][0]));
+                assert!((over - off).abs() < SLACK + 0.3, "turn {turn} pose {i}: a foot {off} over the slope, {over} over the level");
+            }
+            let pitch = |g: &Figure| { let (p, q) = (g.joints[Q::HIPS], g.joints[Q::SHOULDERS]); (q[2] - p[2]) / (q[0] - p[0]).hypot(q[1] - p[1]) };
+            let tilt = pitch(&sloped) - pitch(&level);
+            assert!((tilt - dir[0] / 3.0).abs() < 0.1, "turn {turn} pose {i}: tilted {tilt} on a slope of {}", dir[0] / 3.0);
+        } }
+        // Nosing in the grass uphill, its nose isn't buried.
+        for x in [16.0, 17.1, 18.3, 19.4, 20.2] {
+            let mut f = fox([x, 24.0, h(x)], Hint::Strike, 0.6);
+            f.facing = [0.95, 0.312];
+            let nose = frame(&v, &f, 0.0).0.joints[Q::SNOUT];
+            assert!(nose[2] > h(nose[0]) - 0.35, "at {x}: {} on ground {}", nose[2], h(nose[0]));
+        }
+        // Beside a wall or a drop, level.
+        let level = frame(&flat, &hare([20.0, 24.0, 5.0], Hint::Flee, 0.0), 0.0).0;
+        assert_eq!(Ground::new(&flat, level.at).at(60.0, 24.0), 5.0);
+    }
+
+    #[test]
+    fn end_on_pictures_are_for_nearly_straight_toward_and_away() {
+        let v = field();
+        let picture = |deg: f32| {
+            let a = std::f32::consts::FRAC_PI_4 + deg.to_radians();
+            let mut f = hare([20.0, 20.0, 5.0], Hint::Walk, 0.1);
+            f.facing = [a.cos(), a.sin()];
+            frame(&v, &f, 0.0).1.is_some()
+        };
+        assert_eq!([0.0, 20.0, -20.0, 40.0, 90.0, 165.0, 180.0].map(picture), [true, true, true, false, false, true, true]);
+    }
+
+    #[test]
+    fn a_fox_pounces_from_the_ground_and_ends_nose_down() {
+        let v = field();
+        let top = |g: &Figure| g.joints[Q::SHOULDERS][2];
+        let tops: Vec<f32> = [0.02, 0.15, 0.3, 0.45, 0.6].iter().enumerate().map(|(n, &k)| {
+            // (fv-body's leap lifts `at` along its path: not twice over.)
+            let g = frame(&v, &fox([20.0, 20.0, 5.0 + 3.0 * (n % 3) as f32], Hint::Strike, k), n as f32 * 0.1).0;
+            assert_eq!(g.at[2], 5.0);
+            top(&g)
+        }).collect();
+        assert!(tops[2] > tops[0] && tops[3] < tops[2] && tops[4] < tops[3], "{tops:?}");
+    }
+
+    #[test]
+    fn a_tit_beats_folds_and_hops_in_its_own_colours() {
+        let v = field();
+        let mut pics = HashSet::new();
+        for n in 0..60 {
+            let t = n as f32 / 30.0;
+            let (_, dots) = frame(&v, &tit([20.0 + t, 20.0 - t, 12.0], Hint::Fly, t * 22.0), t);
+            let dots = dots.expect("a picture");
+            assert!(dots.iter().any(|d| d.rgb == [20, 20, 24]) && dots.iter().any(|d| d.rgb == [240, 240, 236]));
+            let low = dots.iter().map(|d| d.row).min().unwrap();
+            let mut on: Vec<_> = dots.iter().map(|d| (d.col, d.row - low)).collect();
+            on.sort();
+            pics.insert(on);
+        }
+        assert_eq!(pics.len(), 3);
+        let lift = |k: f32| frame(&v, &tit([20.0, 20.0, 5.0], Hint::Hop, k), 3.0).1.unwrap().iter().map(|d| d.row).min().unwrap();
+        assert_eq!([0.1, 0.4, 0.6].map(|k| lift(k)), [0, 2, 0]);
+        // Hopping toward us it is a body: up in the air, its `at` on the ground for its shadow.
+        let mut f = tit([20.0, 20.0, 5.0], Hint::Hop, 0.4);
+        f.facing = [0.7071, 0.7071];
+        let g = frame(&v, &f, 3.0).0;
+        assert!(g.at[2] == 5.0 && g.joints.iter().all(|j| j[2] > 5.4), "{:?}", g.joints);
+        // Perched, the renderer's own way with it.
+        assert!(frame(&v, &tit([20.0, 20.0, 5.0], Hint::Stand, 0.0), 4.0).1.is_none());
+    }
+
+    #[test]
+    fn people_grown_deer_the_dead_and_the_smooth_look_are_left_alone() {
+        let v = field();
+        let deer = Figure { size: 11.5, ..fawn([20.3, 20.1, 5.0], Hint::Walk, 0.3) };
+        let person = Figure { plan: Plan::Biped, joints: vec![], ..hare([20.3, 20.1, 5.0], Hint::Walk, 0.3) };
+        let dead = Figure { dead: 1, ..hare([20.3, 20.1, 5.0], Hint::Rest, 0.0) };
+        for f in [deer, person, dead] { assert_eq!(frame(&v, &f, 0.0).0, f) }
+        let f = hare([20.3, 20.1, 5.0], Hint::Flee, 0.3);
+        let d = super::frame(&v, std::slice::from_ref(&f), FigureLook::Current, 3.0, 0.0);
+        assert!(*d[0].figure == f && !d[0].small);
+    }
+}
