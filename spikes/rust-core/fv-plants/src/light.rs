@@ -374,7 +374,7 @@ pub fn engine_absorbed(sim: &fv_core::sim::Sim, cells: &[[usize; 3]], beams: &[B
     let vis = (bands[1] + bands[2] + bands[3]) as i128;
     let per_m2_tick_uj = MEASURE_SUN_W_M2 as i128 * vis * (fv_core::world::TICK.0 as i128 * 1_000) / Fraction::ONE.0 as i128;
     let ticks = ticks_per_beam.max(1) as u64;
-    let base = measuring_world(&sim.world, cells, sim.radiation);
+    let base = measuring_world_of(sim, cells);
     let ix: Vec<usize> = cells.iter().map(|p| base.idx(p[0], p[1], p[2])).collect();
     let ab: Vec<i64> = cells.iter().map(|p| absorptance_sun_permille(&base.subs[base.get(p[0], p[1], p[2]).substance as usize])).collect();
     let start = sim.world.tick;
@@ -472,9 +472,79 @@ fn clear_air(c: &Cell, subs: &[Substance]) -> bool {
 ///
 /// The cells' heat drifts in the copy as before; that changes only the
 /// infrared they emit.
-fn measuring_world(w0: &World, cells: &[[usize; 3]], mode: fv_core::rad::Radiation) -> World {
-    use fv_core::world::BRICK_CELLS;
+///
+/// A world that doesn't hold all its bricks itself (a generated world or a
+/// sparse pool of the levels: bricks the generator still has, coarse
+/// bricks with only kept solids) is first made a plain box the way the
+/// engine lights its windows ([`fv_core::levels::Levels::window_world`]):
+/// the bricks it holds, and for every other brick its kept solids with the
+/// coarse level's gas spread over them (`Levels::ghost_brick`), held only
+/// if light meets something there (every brick, for the field method).
+fn measuring_world_of(sim: &fv_core::sim::Sim, cells: &[[usize; 3]]) -> World {
+    let w0 = &sim.world;
+    let whole = w0.gen.is_none() && w0.kept.is_empty() && w0.index.full;
+    if whole { return measuring_world(w0.clone(), cells, sim.radiation) }
+    measuring_world(lit_box(w0, sim.levels.as_deref(), cells, sim.radiation), cells, sim.radiation)
+}
+
+/// `w0` as a box of its own: every brick it holds, those of `cells`, and
+/// every other brick light meets something in, from its kept solids and the
+/// coarse level's gas; no generator and no kept bricks behind it. Bricks
+/// light can't reach are left out too (treated as clear air): a brick of
+/// opaque cells only, walled in by such bricks or the box's floor and sides
+/// (the light that would enter there from the side meets only buried faces
+/// and leaves again: no cell asked for is changed). The field method keeps
+/// every brick.
+fn lit_box(w0: &World, lv: Option<&fv_core::levels::Levels>, cells: &[[usize; 3]], mode: fv_core::rad::Radiation) -> World {
+    use fv_core::world::{B, BRICK_CELLS};
+    let subs = &w0.subs;
+    let nb = [w0.bx, w0.by, w0.bz];
+    let ghost = |k: [i32; 3], buf: &mut [Cell]| match lv {
+        Some(lv) => lv.ghost_brick(w0, k, buf),
+        None => { let r = w0.brick_ref(k[0] as usize, k[1] as usize, k[2] as usize); for (l, o) in buf.iter_mut().enumerate() { *o = *r.cell(l) } }
+    };
+    // Per brick: 0 clear air, 1 opaque throughout, 2 anything else.
+    const CLEAR: u8 = 0;
+    const SOLID: u8 = 1;
+    let mut class = vec![2u8; nb[0] * nb[1] * nb[2]];
+    let at = |k: [usize; 3]| (k[2] * nb[1] + k[1]) * nb[0] + k[0];
+    let mut buf = vec![w0.outside_air; BRICK_CELLS];
+    for z in 0..nb[2] { for y in 0..nb[1] { for x in 0..nb[0] {
+        let k = [x as i32, y as i32, z as i32];
+        let b: &[Cell] = match w0.index.slot(k) {
+            Some(s) => &w0.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS],
+            None => { ghost(k, &mut buf); &buf }
+        };
+        class[at([x, y, z])] = if b.iter().all(|c| clear_air(c, subs)) { CLEAR } else if b.iter().all(|c| c.opaque(subs)) { SOLID } else { 2 };
+    }}}
+    let mut need = std::collections::BTreeSet::new();
+    for p in cells { need.insert([p[0] / B, p[1] / B, p[2] / B]); }
+    let all = mode != fv_core::rad::Radiation::Packets;
+    let buried = |k: [usize; 3]| class[at(k)] == SOLID && (0..3).all(|a| [-1i64, 1].iter().all(|&d| {
+        let q = k[a] as i64 + d;
+        if q < 0 || q >= nb[a] as i64 { return !(a == 2 && d > 0) }
+        let mut n = k;
+        n[a] = q as usize;
+        class[at(n)] == SOLID
+    }));
+    let mut keys = Vec::new();
+    let mut fill: std::collections::BTreeMap<[i32; 3], Vec<Cell>> = Default::default();
+    for z in 0..nb[2] { for y in 0..nb[1] { for x in 0..nb[0] {
+        let (k, ku) = ([x as i32, y as i32, z as i32], [x, y, z]);
+        let held = w0.index.slot(k).is_some();
+        if !(all || held || need.contains(&ku) || (class[at(ku)] != CLEAR && !buried(ku))) { continue }
+        keys.push(k);
+        if !held { ghost(k, &mut buf); fill.insert(k, buf.clone()); }
+    }}}
     let mut w = w0.clone();
+    w.gen = None;
+    w.kept.clear();
+    w.repool(keys, |_, k| fill.remove(&k).expect("a brick gathered"));
+    w
+}
+
+fn measuring_world(mut w: World, cells: &[[usize; 3]], mode: fv_core::rad::Radiation) -> World {
+    use fv_core::world::BRICK_CELLS;
     w.wake_all();
     if mode != fv_core::rad::Radiation::Packets { return w }
     w.ambient = fv_core::units::Temperature(0);

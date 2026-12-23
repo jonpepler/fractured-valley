@@ -110,6 +110,19 @@ pub enum Undone {
     /// don't grow, regrow or draw water through a burning cell (tissue dies
     /// above ~55 °C), and skipping time must not change a fire's fuel.
     Hot,
+    /// A cell it would touch has no 10 cm cells of its own: its brick is the
+    /// generator's or held on the coarse level, where nothing changes its
+    /// solids until the engine refines it (fv-core `levels`). Plants there
+    /// wait, like the rest of that brick.
+    Coarse,
+}
+
+/// Can the growth clock change cell `p`? Only a cell of a brick the world
+/// holds at 10 cm (every cell of a box without levels).
+pub fn editable(sim: &Sim, p: [usize; 3]) -> bool {
+    use fv_core::world::B;
+    if sim.world.try_idx(p[0], p[1], p[2]).is_none() { return false }
+    sim.levels.as_deref().is_none_or(|l| !l.is_coarse_key([(p[0] / B) as i32, (p[1] / B) as i32, (p[2] / B) as i32]))
 }
 
 /// Living tissue dies above this (m°C on the engine's kelvin scale: 60 °C).
@@ -130,6 +143,7 @@ pub fn too_hot(c: &Cell, subs: &[Substance], ambient: Temperature) -> bool {
 /// Panics if the cells' mass change differs from the declared flows: that is
 /// a bug in the step, never a condition to recover from.
 pub fn clock_edit(sim: &mut Sim, at: &[[usize; 3]], light_cap: i128, step: impl FnOnce(&mut World) -> Flows) -> Result<Booked, Undone> {
+    if at.iter().any(|&p| !editable(sim, p)) { return Err(Undone::Coarse) }
     let idx: Vec<usize> = at.iter().map(|p| sim.world.idx(p[0], p[1], p[2])).collect();
     if idx.iter().any(|&i| too_hot(&sim.world.cells[i], &sim.world.subs, sim.world.ambient)) { return Err(Undone::Hot) }
     debug_assert!({ let mut s = idx.clone(); s.sort_unstable(); s.windows(2).all(|w| w[0] != w[1]) }, "cells must be distinct");
@@ -253,6 +267,7 @@ pub fn move_tissue(w: &mut World, from: [usize; 3], to: [usize; 3], as_sub: u8, 
 /// light (design note §3.1; engine worker, 22 Dec: never book it as
 /// radiation again). Undone if the payer can't pay or a store goes impossible.
 pub fn live_edit(sim: &mut Sim, at: &[[usize; 3]], payer: usize, step: impl FnOnce(&mut World) -> Flows) -> Result<Booked, Undone> {
+    if at.iter().any(|&p| !editable(sim, p)) { return Err(Undone::Coarse) }
     let idx: Vec<usize> = at.iter().map(|p| sim.world.idx(p[0], p[1], p[2])).collect();
     if idx.iter().any(|&i| too_hot(&sim.world.cells[i], &sim.world.subs, sim.world.ambient)) { return Err(Undone::Hot) }
     let subs = sim.world.subs.clone();

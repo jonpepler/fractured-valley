@@ -86,7 +86,8 @@ impl Flora {
         sim.sync();
         let beams = self.climate.beams_of(self.year(), self.doy());
         // Plan A (ruling R2): the engine's own radiation, measured on a copy.
-        let at: Vec<usize> = (0..self.columns.len()).filter(|&i| self.columns[i].has_grass(&sim.world)).collect();
+        // Only grass the clock can grow: in a generated valley, the 10 cm bricks.
+        let at: Vec<usize> = (0..self.columns.len()).filter(|&i| self.columns[i].has_grass(&sim.world) && crate::book::editable(sim, self.columns[i].grass_at())).collect();
         let cells: Vec<[usize; 3]> = at.iter().map(|&i| self.columns[i].grass_at()).collect();
         let got = if cells.is_empty() { Vec::new() } else { crate::light::engine_absorbed(sim, &cells, &beams, self.light_ticks) };
         for c in self.columns.iter_mut() { c.par_j = 0 }
@@ -135,6 +136,9 @@ impl Flora {
             let cap = col.par_j as i128 * days as i128 * 1_000_000;
             match clock_edit(sim, &cells, cap, |w| grass::step_column_on(w, &mut col, weather, Some(doy as u32), days as i64, stand_ins)) {
                 Ok(b) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128; self.columns[i] = col }
+                // Its bricks have no 10 cm cells (a generated valley's coarse
+                // ground): the plants there wait with them.
+                Err(crate::book::Undone::Coarse) => {}
                 Err(e) => {
                     self.tally.undone += 1;
                     // The step was undone, but the plant state must still
