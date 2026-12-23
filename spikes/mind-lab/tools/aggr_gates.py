@@ -283,6 +283,11 @@ def ladder_section(runs, out):
         for k, v in r.get("by_kind", {}).items():
             kinds[k] = kinds.get(k, 0) + v
     out.append(f"- contests started by kind: {', '.join(f'{k} {v}' for k, v in kinds.items())}")
+    # (Lead, 23 Dec: report sanctions; if they stay near 0 after the feud fixes, say so, untuned.)
+    per = ", ".join(f"s{r['seed']} {r.get('by_kind', {}).get('sanction', 0)}" for r in runs)
+    tot = sum(r.get("by_kind", {}).get("sanction", 0) for r in runs)
+    out.append(f"- **sanctions** (third parties standing against a striker): {tot} pooled ({per}){' — near zero: nobody steps in' if tot < len(runs) else ''}")
+    out.append("- known gap: a feud has no exit (nobody leaves); one party leaving comes with kin1's resettlement after base16")
     out.append("")
 
 

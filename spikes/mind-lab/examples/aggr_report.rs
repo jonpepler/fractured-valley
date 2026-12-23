@@ -22,8 +22,8 @@ fn main() {
         let ended: u64 = n[c::EV_TOP..c::EV_TOP + fv_mind_lab::conflict::RUNGS].iter().sum::<u64>().max(1);
         println!("highest rung reached: {}", (0..fv_mind_lab::conflict::RUNGS).map(|r| format!("{} {} ({:.1}%)", fv_mind_lab::conflict::RUNG_NAMES[r], n[c::EV_TOP + r], 100.0 * n[c::EV_TOP + r] as f64 / ended as f64)).collect::<Vec<_>>().join(", "));
         println!("ended by yielding {} / by the rival leaving or going down {}; mean rounds {:.1}", n[c::EV_YIELD], n[c::EV_WON], n[c::EV_ROUNDS] as f64 / ended as f64);
-        println!("acts chosen (landed or not): threats {} shoves {} fist blows {} armed blows {}; of the blows, at a rival already down or asleep {}; blows felt {} (from someone known {}); contests seen {}; norm learning harm {} gain {}; kin seen struck {} ambushes {}; anger snaps at a person (each at most a contest's opening) {}",
-            n[c::EV_THREATS], n[c::EV_SHOVES], n[c::EV_BLOWS], n[c::EV_ARMED], n[c::EV_ON_DOWN], n[c::EV_FELT], n[c::EV_BLAMED], n[c::EV_SEEN], n[c::EV_HARM], n[c::EV_GAIN], n[c::EV_KIN], n[c::EV_AMBUSH], n[c::EV_SNAP]);
+        println!("acts chosen (landed or not): threats {} shoves {} fist blows {} armed blows {}; of the blows, at a rival already down or asleep {}; blows felt {} (from someone known {}); contests seen {}; norm learning harm {} gain {}; kin seen struck {} ambushes {}; anger snaps at a person (each at most a contest's opening) {}; grudges eased by revenge taken {}",
+            n[c::EV_THREATS], n[c::EV_SHOVES], n[c::EV_BLOWS], n[c::EV_ARMED], n[c::EV_ON_DOWN], n[c::EV_FELT], n[c::EV_BLAMED], n[c::EV_SEEN], n[c::EV_HARM], n[c::EV_GAIN], n[c::EV_KIN], n[c::EV_AMBUSH], n[c::EV_SNAP], n[c::EV_SATED]);
         println!("world (landed): shoves {} blows {} (armed {}) wounds {} killed {}", s.w.x_aggr.shoves, s.w.x_aggr.blows, s.w.x_aggr.armed, s.w.x_aggr.wounds, s.w.x_aggr.kills);
         // Deaths by cause, all and adults (15+), from the run's death log.
         let off = s.w.day() - day;

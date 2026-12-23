@@ -45,7 +45,7 @@ pub const KINDS: usize = 4;
 pub const KIND_NAMES: [&str; KINDS] = ["food", "revenge", "defence", "sanction"];
 
 /// Measures, drained by the run each tick (`EV_*` indexes).
-pub const NEV: usize = 25;
+pub const NEV: usize = 26;
 /// Contests started, by kind (4).
 pub const EV_START: usize = 0;
 /// Contests ended, by the highest rung reached (5).
@@ -75,6 +75,8 @@ pub const EV_KIN: usize = 22;
 pub const EV_AMBUSH: usize = 23;
 /// The mind's own anger snaps at a person (`mind::choose`), each at most a contest's opening.
 pub const EV_SNAP: usize = 24;
+/// Revenge taken: a grudge eased by an armed blow that landed.
+pub const EV_SATED: usize = 25;
 
 /// Who is in reach for a contest: face to face, a minute's walk (a quarter of a cell, about 80 m).
 const NEAR: FeltSecs = FeltSecs(super::bridge::CELL / 4);
@@ -85,7 +87,7 @@ const HUNGRY: i32 = 600;
 const GRUDGE_AT: i32 = 250;
 const ANGRY_AT: i32 = 250;
 /// A norm (fight → danger less fight → food) from which a seen striker is stood against.
-const SANCTION_AT: i32 = 350;
+const SANCTION_AT: i32 = 250;
 /// Provocation: anger roused per rung the rival has shown, and at full pain (per mille, scaled by
 /// the mind's temperament).
 const PROVOKE_RUNG: i32 = 250;
@@ -102,6 +104,8 @@ const RATE_KIN_GRUDGE: i32 = 200;
 /// 1991): a grudge from which a mind weighs an armed attack on its enemy when it finds it alone or
 /// asleep, skipping the ladder; the attack must still look worth its cost to this mind.
 const AMBUSH_GRUDGE: i32 = 600;
+/// Thinks a contest may stay on a rival lying down (asleep or felled) before it ends.
+const ON_DOWN_THINKS: u8 = 8;
 /// Thinks a rival may be out of reach before the contest is over (it left: I won).
 const GONE_THINKS: u8 = 2;
 /// Thinks spent walking away after yielding.
@@ -138,6 +142,10 @@ pub struct Contest {
     pub gone: u8,
     /// Felt tick it began.
     pub since: u32,
+    /// Thinks in a row the rival has lain on the ground (asleep or felled).
+    pub down: u8,
+    /// My last act in it was an armed blow (so a blow felt landing now was that one).
+    pub armed_out: bool,
 }
 pub const NONE_R: u8 = 255;
 
@@ -208,6 +216,15 @@ pub fn norm(v: &Villager) -> i32 {
     let ids = &v.p.ids;
     weight(&v.p.m, ids.fight, ids.danger, lt::ASSOC) - weight(&v.p.m, ids.fight, ids.food, lt::ASSOC)
 }
+/// The grudge this mind holds against person `j` (its link to anger, 0 .. 1000; a measure, and for tests).
+pub fn grudge(v: &Villager, j: usize) -> i32 { match v.p.pnode.get(j) { Some(&n) if n != u32::MAX => weight(&v.p.m, n, v.p.ids.anger, lt::ASSOC), _ => 0 } }
+/// Set the grudge against `j` (tests and tools only: a mind learns its grudges).
+pub fn set_grudge(v: &mut Villager, j: usize, w: i32) {
+    let Some(&n) = v.p.pnode.get(j) else { return };
+    if n == u32::MAX { return; }
+    let a = v.p.ids.anger;
+    match v.p.m.store.find(n, a, lt::ASSOC) { Some(k) => v.p.m.store.set_slow(k, w.clamp(0, 1000) as i16), None if w > 0 => strengthen(&mut v.p.m, n, a, lt::ASSOC, w.clamp(0, 1000), None), None => {} }
+}
 /// Its two parts: what fighting brings (harm, gain), each 0 .. 1000.
 pub fn norm_parts(v: &Villager) -> (i32, i32) { let ids = &v.p.ids; (weight(&v.p.m, ids.fight, ids.danger, lt::ASSOC), weight(&v.p.m, ids.fight, ids.food, lt::ASSOC)) }
 /// Its two links, for fading and inheriting (source, target, type).
@@ -230,6 +247,15 @@ pub fn sense(v: &mut Villager, f: &Feed, mode: u8, hunger: i32) {
     let os = others(v);
     // A shove or blow felt, from the body that gave it (touch tells who, at arm's length).
     let hits: Vec<(Handle, bool)> = f.outcomes.iter().filter_map(|x| match x { Outcome::Hit { by, blow } => Some((*by, *blow)), _ => None }).collect();
+    // Revenge taken: an armed blow of mine that landed on the one I hold a grudge against answers
+    // the wrong, and the grudge eases by half (Boehm 1984; vengeance is satisfied, not renewed).
+    if v.ext_aggr.on && v.ext_aggr.c.kind == K_REVENGE && v.ext_aggr.c.armed_out
+        && f.outcomes.iter().any(|x| matches!(x, Outcome::Struck { h, hit: true } if *h == v.ext_aggr.c.h)) {
+        let j = v.ext_aggr.c.j as usize;
+        let g = grudge(v, j);
+        set_grudge(v, j, g / 2);
+        v.ext_aggr.ev[EV_SATED] += 1;
+    }
     if let Some(&(by, blow)) = hits.iter().max_by_key(|x| (x.1, x.0)) {
         v.ext_aggr.ev[EV_FELT] += 1;
         let who = v.mental.known.iter().find(|k| k.h == by && k.look.stuff == Stuff::Skin && k.look.face != 0)
@@ -267,6 +293,7 @@ pub fn sense(v: &mut Villager, f: &Feed, mode: u8, hunger: i32) {
     // a while to see how it goes for them.
     let mine = if v.ext_aggr.on { Some(v.ext_aggr.c.j) } else { None };
     let ids_anger = v.p.ids.anger;
+    let fight_harm = (v.p.ids.fight, v.p.ids.danger);
     for o in os.iter().filter(|o| rung_seen(o.posture).is_some() && Some(o.j as u32) != mine && !hits.iter().any(|x| x.0 == o.h)) {
         let r = rung_seen(o.posture).unwrap_or(0);
         if let Some(s) = v.ext_aggr.seen.iter_mut().find(|s| s.j == o.j as u32) { s.top = s.top.max(r); continue; }
@@ -283,6 +310,8 @@ pub fn sense(v: &mut Villager, f: &Feed, mode: u8, hunger: i32) {
                 if node != u32::MAX { strengthen(&mut v.p.m, node, ids_anger, lt::ASSOC, rate.min(1000), None); }
                 v.p.feel_evidence(o.j, 0, 0, 0, EV_STRUCK / 2);
                 v.ext_aggr.ev[EV_KIN] += 1;
+                // (Harm seen done to one of mine teaches that fighting brings harm.)
+                if mode != AGGR_NORM0 { strengthen(&mut v.p.m, fight_harm.0, fight_harm.1, lt::ASSOC, RATE_SEEN[core::FIGHT as usize] * 2, None); v.ext_aggr.ev[EV_HARM] += 1; }
             }
         }
         // Thinking less of someone seen striking, in proportion to how bad I've learnt fighting is.
@@ -311,14 +340,16 @@ pub fn sense(v: &mut Villager, f: &Feed, mode: u8, hunger: i32) {
             if learn {
                 let rate = RATE_SEEN[(s.top as usize).min(core::RUNGS - 1)];
                 if s.down || s.ran { strengthen(&mut v.p.m, ids.fight, ids.danger, lt::ASSOC, rate, None); v.ext_aggr.ev[EV_HARM] += 1; }
-                else { strengthen(&mut v.p.m, ids.fight, ids.food, lt::ASSOC, rate, None); v.ext_aggr.ev[EV_GAIN] += 1; }
+                // (A display that fizzled shows nothing either way: only a contest pressed past
+                // display, and still standing, shows fighting paying.)
+                else if s.top > core::DISPLAY { strengthen(&mut v.p.m, ids.fight, ids.food, lt::ASSOC, rate, None); v.ext_aggr.ev[EV_GAIN] += 1; }
             }
         } else { k += 1; }
     }
 }
 
 fn start(v: &mut Villager, j: u32, h: Handle, kind: u8, stake: i32, tick: u32) {
-    v.ext_aggr.c = Contest { j, h, kind, stake: stake.clamp(0, 1000), mine: NONE_R, theirs: NONE_R, rounds: 0, all: 0, top: 0, gone: 0, since: tick };
+    v.ext_aggr.c = Contest { j, h, kind, stake: stake.clamp(0, 1000), mine: NONE_R, theirs: NONE_R, rounds: 0, all: 0, top: 0, gone: 0, since: tick, down: 0, armed_out: false };
     v.ext_aggr.on = true;
     v.ext_aggr.ev[EV_START + kind as usize] += 1;
 }
@@ -381,6 +412,7 @@ pub fn act(v: &mut Villager, f: &Feed, mode: u8, act0: Act, say: Option<Speech>,
     // Under `aggr` only a contest's round strikes a person: the mind's own anger reflex (a snap at
     // someone, `mind::choose`) is at most a contest's opening (below), never a blow of its own, in
     // every path out of here (a child's, an unseen target's, a contest just ended).
+    v.ext_aggr.c.armed_out = false;
     let snap = at_person(v, act0);
     if snap { v.ext_aggr.ev[EV_SNAP] += 1; }
     let act = if snap { Act::Stay } else { act0 };
@@ -416,7 +448,8 @@ pub fn act(v: &mut Villager, f: &Feed, mode: u8, act0: Act, say: Option<Speech>,
                 let asleep = o.posture == Posture::Lying;
                 let theirs = os.iter().filter(|a| a.j != o.j && FeltSecs((a.dx - o.dx).abs().max((a.dy - o.dy).abs())) <= NEAR.mul_div(2, 1) && v.p.warmth(a.j) < 300).count() as i32;
                 let alone = os.iter().filter(|a| a.j != o.j && FeltSecs((a.dx - o.dx).abs().max((a.dy - o.dy).abs())) <= NEAR.mul_div(2, 1)).count() == theirs as usize && theirs == 0;
-                if !asleep && !alone { continue; }
+                // (A sleeper too only when alone: one asleep among their household is not caught alone.)
+                if !alone { continue; }
                 let mine_allies = os.iter().filter(|a| a.j != o.j && reach(a) <= NEAR && v.p.warmth(a.j) >= 300).count() as i32;
                 let own = Ability { size: 1000, condition: (1000 - f.body.pain as i32 / 2).clamp(0, 1000), allies: mine_allies, confidence: v.ext_aggr.conf };
                 let rival = Rival { seen: Ability { size: size_of(o.size), condition: if asleep { 0 } else { 1000 }, allies: theirs, confidence: 0 }, record: record(&v.ext_aggr, o.j as u32), told: 0, matched: 0 };
@@ -428,6 +461,7 @@ pub fn act(v: &mut Villager, f: &Feed, mode: u8, act0: Act, say: Option<Speech>,
                     start(v, o.j as u32, o.h, K_REVENGE, grudge, tick);
                     v.ext_aggr.c.mine = core::ARMED; v.ext_aggr.c.top = core::ARMED;
                     v.ext_aggr.ev[EV_AMBUSH] += 1; v.ext_aggr.ev[EV_ARMED] += 1;
+                    v.ext_aggr.c.armed_out = true;
                     return (Act::Attack(o.h), say);
                 }
             }
@@ -464,14 +498,24 @@ pub fn act(v: &mut Villager, f: &Feed, mode: u8, act0: Act, say: Option<Speech>,
     // The rival runs off: it has given way.
     if o.posture == Posture::Running && c.mine != NONE_R { end(v, true, mode); return (act, say); }
     if o.posture == Posture::Lying {
+        // (Going on at one lying down is a few blows' choice, not a vigil: after `ON_DOWN_THINKS`
+        // thinks at a rival on the ground the contest ends, landed or not, and the mind lets the
+        // grudge go by half for now, so it doesn't open the same attack again at once.)
+        v.ext_aggr.c.down = v.ext_aggr.c.down.saturating_add(1);
+        if v.ext_aggr.c.down > ON_DOWN_THINKS {
+            if c.kind == K_REVENGE { set_grudge(v, c.j as usize, grudge / 2); }
+            end(v, true, mode);
+            return (act, say);
+        }
         // Down: the contest is won. Going on at a downed rival is a separate, rare choice: only
         // with a strong grudge and in a rage (and never in the null arm).
         if mode != AGGR_NULL && grudge >= 800 && anger >= 900 { v.ext_aggr.ev[EV_ON_DOWN] += 1; v.ext_aggr.ev[EV_BLOWS] += 1; return (Act::Strike(o.h), say); }
         // An armed attack out of a strong grudge (proactive) means to finish what it began.
-        if mode != AGGR_NULL && c.kind == K_REVENGE && c.top == core::ARMED && grudge >= AMBUSH_GRUDGE { v.ext_aggr.ev[EV_ON_DOWN] += 1; v.ext_aggr.ev[EV_ARMED] += 1; return (Act::Attack(o.h), say); }
+        if mode != AGGR_NULL && c.kind == K_REVENGE && c.top == core::ARMED && grudge >= AMBUSH_GRUDGE { v.ext_aggr.ev[EV_ON_DOWN] += 1; v.ext_aggr.ev[EV_ARMED] += 1; v.ext_aggr.c.armed_out = true; return (Act::Attack(o.h), say); }
         end(v, true, mode);
         return (act, say);
     }
+    v.ext_aggr.c.down = 0;
     let theirs = rung_seen(o.posture).map_or(c.theirs, |r| if c.theirs == NONE_R { r } else { r.max(c.theirs) });
     let fed = f.body.fed as i32;
     let condition = (1000 - f.body.pain as i32 / 2 - f.body.wounds as i32 * 250).clamp(0, 1000) * (500 + fed.min(1000) / 2) / 1000;
@@ -514,6 +558,7 @@ pub fn act(v: &mut Villager, f: &Feed, mode: u8, act0: Act, say: Option<Speech>,
     x.c.top = x.c.top.max(r);
     if level(x.c.mine, x.c.theirs) == before { x.c.rounds = x.c.rounds.saturating_add(1); } else { x.c.rounds = 0; }
     match r { core::ARMED => x.ev[EV_ARMED] += 1, core::FIGHT => x.ev[EV_BLOWS] += 1, core::CONTACT => x.ev[EV_SHOVES] += 1, core::THREAT => x.ev[EV_THREATS] += 1, _ => {} }
+    x.c.armed_out = r == core::ARMED;
     (rung_act(r, o.h), say)
 }
 

@@ -3537,3 +3537,183 @@ fn maphold_pinned() {
     assert_eq!(b14, PIN_T3_BASE14, "the T3-base14 pin");
 }
 const PIN_T3_BASE14: u64 = 0xd6364643305fcf77;
+
+/// WO23's feud fixes (lead's ruling, 23 Dec), each on a staged scene: a villager from a short
+/// run, with what it sees set by hand. `target` lies (asleep) at its feet; `bystander`, if any,
+/// stands 10 felt seconds off; nobody else is in view.
+mod feud {
+    use super::*;
+    use fv_mind_lab::conflict::{ARMED, DISPLAY, THREAT};
+    use fv_mind_lab::wild::bridge::Villager;
+    use fv_mind_lab::wild::conflict::{act, grudge, sense, set_grudge, Contest, Seen, AGGR_ON, EV_AMBUSH, EV_GAIN, EV_SATED, K_REVENGE, NONE_R};
+    use fv_mind_lab::wild::sense::{Act, Feed, Handle, Outcome, Posture, Stuff};
+
+    fn folk() -> Vec<Villager> {
+        let mut s = Sim::build(&Spec::new(&format!("{}+aggr", r12_modes()[0]), 3, 3));
+        s.run_days(2, 2);
+        s.folk.iter().filter(|v| v.mental.ext.job != fv_mind_lab::wild::bridge::JOB_CHILD).cloned().collect()
+    }
+    /// The people this villager knows by face (index into `known`, person, handle).
+    fn people(v: &Villager) -> Vec<(usize, usize, Handle)> {
+        v.mental.known.iter().enumerate().filter(|(_, k)| k.look.stuff == Stuff::Skin && k.look.face != 0)
+            .filter_map(|(q, k)| { let f = v.mental.faces.binary_search_by_key(&k.look.face, |f| f.0).ok()?; let j = v.mental.faces[f].1 as usize; (j != v.p.i).then_some((q, j, k.h)) })
+            .collect()
+    }
+    fn stage(v: &mut Villager, target: usize, posture: Posture, bystander: Option<usize>) {
+        let me = v.mental.me;
+        for (q, k) in v.mental.known.iter_mut().enumerate() {
+            if k.look.stuff != Stuff::Skin { continue; }
+            k.view = q == target || Some(q) == bystander;
+            if q == target { k.x = me.0; k.y = me.1; k.look.posture = posture; k.look.size = 2; }
+            if Some(q) == bystander { k.x = me.0 + 10; k.y = me.1; k.look.posture = Posture::Still; k.look.size = 2; }
+        }
+        v.ext_aggr.on = false; v.ext_aggr.away = 0; v.ext_aggr.ev = Default::default();
+        v.p.m.temperament.aggression = 1000;
+    }
+
+    /// (b) A sleeper is ambushed only when alone: with someone of theirs in reach, never.
+    #[test]
+    fn a_sleeper_among_others_is_not_ambushed() {
+        let (mut alone_hits, mut tried) = (0, 0);
+        for v0 in folk().iter().take(30) {
+            let ps = people(v0);
+            if ps.len() < 2 { continue; }
+            let ((qa, ja, ha), (qb, _, _)) = (ps[0], ps[1]);
+            for near in [false, true] {
+                let mut v = v0.clone();
+                stage(&mut v, qa, Posture::Lying, near.then_some(qb));
+                set_grudge(&mut v, ja, 1000);
+                let (out, _) = act(&mut v, &Feed::default(), AGGR_ON, Act::Stay, None, 0, 11);
+                let ambush = v.ext_aggr.ev[EV_AMBUSH] > 0;
+                if near { tried += 1; assert!(!ambush && out != Act::Attack(ha), "a sleeper with someone in reach was ambushed ({out:?})"); }
+                else if ambush { alone_hits += 1; }
+            }
+        }
+        assert!(tried >= 10 && alone_hits > 0, "the scene is live: {alone_hits} ambushes of a lone sleeper over {tried} villagers");
+    }
+
+    /// (e) Going on at a rival lying down stops after 8 thinks, landed or not.
+    #[test]
+    fn a_contest_over_a_rival_lying_down_ends_after_eight_thinks() {
+        let mut checked = 0;
+        for v0 in folk().iter().take(10) {
+            let ps = people(v0);
+            let Some(&(qa, ja, ha)) = ps.first() else { continue };
+            let mut v = v0.clone();
+            stage(&mut v, qa, Posture::Lying, None);
+            set_grudge(&mut v, ja, 1000);
+            v.ext_aggr.on = true;
+            v.ext_aggr.c = Contest { j: ja as u32, h: ha, kind: K_REVENGE, stake: 1000, mine: ARMED, theirs: NONE_R, rounds: 0, all: 0, top: ARMED, gone: 0, since: 0, ..Default::default() };
+            let mut blows = 0;
+            for _ in 0..20 { let (out, _) = act(&mut v, &Feed::default(), AGGR_ON, Act::Stay, None, 0, 5); if out == Act::Attack(ha) { blows += 1; } }
+            assert_eq!(blows, 8, "blows chosen at a rival lying down");
+            assert!(!v.ext_aggr.on || v.ext_aggr.c.j != ja as u32, "the contest is still on after 20 thinks");
+            checked += 1;
+        }
+        assert!(checked >= 5);
+    }
+
+    /// (e) The cap counts thinks at a rival on the ground, not the contest's length: a long food
+    /// contest whose rival goes down ends as won, as before, with no grudge eased.
+    #[test]
+    fn a_long_contest_won_by_a_fall_is_not_cut_short() {
+        use fv_mind_lab::wild::conflict::K_FOOD;
+        let mut checked = 0;
+        for v0 in folk().iter().take(10) {
+            let ps = people(v0);
+            let Some(&(qa, ja, ha)) = ps.first() else { continue };
+            let mut v = v0.clone();
+            stage(&mut v, qa, Posture::Lying, None);
+            set_grudge(&mut v, ja, 300);
+            v.ext_aggr.on = true;
+            v.ext_aggr.c = Contest { j: ja as u32, h: ha, kind: K_FOOD, stake: 500, mine: fv_mind_lab::conflict::CONTACT, theirs: fv_mind_lab::conflict::CONTACT, rounds: 3, all: 20, top: fv_mind_lab::conflict::CONTACT, gone: 0, since: 0, ..Default::default() };
+            let (out, _) = act(&mut v, &Feed::default(), AGGR_ON, Act::Stay, None, 0, 5);
+            assert!(!v.ext_aggr.on && out != Act::Attack(ha), "the fall ends it as won ({out:?})");
+            assert_eq!(grudge(&v, ja), 300, "no grudge eased by a food contest's end");
+            checked += 1;
+        }
+        assert!(checked >= 5);
+    }
+
+    /// (a) Revenge taken: an armed blow that lands halves the grudge; a miss leaves it.
+    #[test]
+    fn a_landed_armed_blow_eases_the_grudge_by_half() {
+        let mut checked = 0;
+        for v0 in folk().iter().take(10) {
+            let ps = people(v0);
+            let Some(&(qa, ja, ha)) = ps.first() else { continue };
+            for hit in [true, false] {
+                let mut v = v0.clone();
+                stage(&mut v, qa, Posture::Still, None);
+                set_grudge(&mut v, ja, 800);
+                v.ext_aggr.on = true;
+                v.ext_aggr.c = Contest { j: ja as u32, h: ha, kind: K_REVENGE, stake: 800, mine: ARMED, theirs: NONE_R, rounds: 0, all: 1, top: ARMED, gone: 0, since: 0, armed_out: true, ..Default::default() };
+                let mut f = Feed::default();
+                f.outcomes.push(Outcome::Struck { h: ha, hit });
+                sense(&mut v, &f, AGGR_ON, 0);
+                if hit { assert_eq!((grudge(&v, ja), v.ext_aggr.ev[EV_SATED]), (400, 1), "a landed armed blow halves the grudge"); }
+                // (A fist blow landing, my last act not armed, answers nothing.)
+                if hit {
+                    let mut w = v0.clone();
+                    stage(&mut w, qa, Posture::Still, None);
+                    set_grudge(&mut w, ja, 800);
+                    w.ext_aggr.on = true;
+                    w.ext_aggr.c = Contest { j: ja as u32, h: ha, kind: K_REVENGE, stake: 800, mine: ARMED, top: ARMED, theirs: NONE_R, armed_out: false, ..Default::default() };
+                    let mut f = Feed::default();
+                    f.outcomes.push(Outcome::Struck { h: ha, hit: true });
+                    sense(&mut w, &f, AGGR_ON, 0);
+                    assert_eq!(grudge(&w, ja), 800, "only an armed blow landing is revenge taken");
+                }
+                else { assert_eq!((grudge(&v, ja), v.ext_aggr.ev[EV_SATED]), (800, 0), "a miss leaves the grudge"); }
+            }
+            checked += 1;
+        }
+        assert!(checked >= 5);
+    }
+
+    /// (c) One of mine seen struck teaches that fighting brings harm.
+    #[test]
+    fn kin_seen_struck_teaches_harm() {
+        let mut checked = 0;
+        for v0 in folk().iter() {
+            let ps = people(v0);
+            let Some(&(qk, _, _)) = ps.iter().find(|p| v0.p.warmth(p.1) >= 500) else { continue };
+            let Some(&(qs, _, _)) = ps.iter().find(|p| p.0 != qk && v0.p.warmth(p.1) < 500) else { continue };
+            let mut v = v0.clone();
+            stage(&mut v, qs, Posture::Striking, Some(qk));
+            let me = v.mental.me;
+            v.mental.known[qs].x = me.0 + 20; v.mental.known[qs].y = me.1;
+            v.mental.known[qk].x = me.0 + 22; v.mental.known[qk].y = me.1;
+            v.ext_aggr.seen.clear();
+            let before = fv_mind_lab::wild::conflict::norm_parts(&v).0;
+            sense(&mut v, &Feed::default(), AGGR_ON, 0);
+            assert!(fv_mind_lab::wild::conflict::norm_parts(&v).0 > before, "harm to kin seen taught nothing");
+            checked += 1;
+            if checked >= 5 { break; }
+        }
+        assert!(checked >= 1, "no villager knows kin by sight in this run");
+    }
+
+    /// (c) A display seen to fizzle teaches nothing; a contest pressed to a threat and still
+    /// standing teaches that fighting pays.
+    #[test]
+    fn a_fizzled_display_seen_teaches_nothing() {
+        let mut checked = 0;
+        for v0 in folk().iter().take(10) {
+            let ps = people(v0);
+            let Some(&(qa, ja, _)) = ps.first() else { continue };
+            for (top, gains) in [(DISPLAY, false), (THREAT, true)] {
+                let mut v = v0.clone();
+                stage(&mut v, qa, Posture::Still, None);
+                let now = v.mental.tick();
+                v.ext_aggr.seen = vec![Seen { j: ja as u32, tick: now.saturating_sub(1_000), down: false, top, ran: false }];
+                let before = fv_mind_lab::wild::conflict::norm_parts(&v).1;
+                sense(&mut v, &Feed::default(), AGGR_ON, 0);
+                let after = fv_mind_lab::wild::conflict::norm_parts(&v).1;
+                assert_eq!((v.ext_aggr.ev[EV_GAIN] > 0, after > before), (gains, gains), "seen at rung {top}");
+            }
+            checked += 1;
+        }
+        assert!(checked >= 5);
+    }
+}

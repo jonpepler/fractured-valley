@@ -157,7 +157,7 @@ fresh!(super::sim::ExtM1 { n });
 fresh!(MentalExt16 { search, going, tried });
 fresh!(MentalExt17 { seen, own_g, brought, ev });
 fresh!(super::sim::ExtWd3 { n });
-fresh!(super::conflict::Contest { j, h, kind, stake, mine, theirs, rounds, all, top, gone, since });
+fresh!(super::conflict::Contest { j, h, kind, stake, mine, theirs, rounds, all, top, gone, since, down, armed_out });
 fresh!(super::conflict::Seen { j, tick, down, top, ran });
 fresh!(super::conflict::MentalExtAggr { conf, day, c, on, record, away, away_from, pain0, seen, ev });
 fresh!(super::sim::ExtA { n });
