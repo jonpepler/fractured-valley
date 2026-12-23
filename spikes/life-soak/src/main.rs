@@ -77,15 +77,18 @@ fn generate(seed: u64) -> Sc {
         acts.push(a);
         if r.range(0, 1) == 0 { acts.push(Act::Step(r.pick(&[1, 5, 60]))) }
     }
-    // One in twenty: a crowd of grown animals in the same valley for 16 days
-    // from 1 January, enough of each kind for the sleep check ([`Sleep`]).
+    // One in twenty: grown animals for 16 days from 1 January, enough of each
+    // kind for the sleep check ([`Sleep`]). By turns crowded (0.1 km², where
+    // most tits starve within ten days) and at about natural numbers (0.41
+    // km²: 29 roe, 49 hares and 44 tits a km²), where all kinds last.
     if seed % 20 == 9 {
         acts.clear();
-        for (sp, n) in [(ROE_I, 14), (HARE_I, 20), (TIT_I, 16)] {
+        let (side, n) = if seed % 40 == 9 { (40, [14, 20, 16]) } else { (80, [12, 20, 18]) };
+        for (sp, n) in [ROE_I, HARE_I, TIT_I].into_iter().zip(n) {
             for k in 0..n { let (x, y) = (r.range(0, 1000) as u16, r.range(0, 1000) as u16); acts.push(Act::Place(sp, k % 2 == 0, ALL[sp as usize].mature_d + 100, x, y)) }
         }
         acts.push(Act::Step(16 * DAY));
-        return Sc { w: 40, h: 40, seed: r.range(1, 1 << 20), open_edge: false, foraging: r.range(0, 1) == 0, acts }
+        return Sc { w: side, h: side, seed: r.range(1, 1 << 20), open_edge: false, foraging: r.range(0, 1) == 0, acts }
     }
     // One in twenty: 0.1 km² with grown founders of both sexes, hares most of
     // all, from 1 January to mid-April: long enough for hares to breed (from
