@@ -521,13 +521,29 @@ fn main() {
     let rows = looks.len().div_ceil(cols) as u32;
     let (lw, lh) = (pw * zoom, ph * zoom);
     let (strip, title) = (20, 30);
-    let w = (lw * cols as u32).max(480).next_multiple_of(2);
+    // Wide enough for the caption's lines (8 px a character).
+    let w = (lw * cols as u32).max(1010).next_multiple_of(2);
     let h = (title + rows * (lh + strip) + CAPTION_H).next_multiple_of(2);
     let mut renderer = Renderer::new_headless(pw, ph).expect("GPU");
     renderer.set_sky(&sim.sky);
     renderer.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
     renderer.sky_light_w_m2 = Some(sim.sky.sky_w_m2 as f32);
     renderer.min_figure_px = 0.0;
+    // Dusk is shown at a third of the clear day's exposure (as the scene
+    // still is), not adapted back up to daylight brightness.
+    if sky_name == "dusk" {
+        let mut day = Sim::new(world(climbs.then(|| reel.wall_at())), sky_of("clear"));
+        for _ in 0..10 { day.step() }
+        let day_view = Viewer::new().view_sim(&day);
+        renderer.set_sky(&day.sky);
+        renderer.exposure.sky_w_m2 = Some((day.sky.sun_w_m2 + day.sky.sky_w_m2) as f32);
+        let cam = Camera { centre: [reel.at(0.0).0.at[0] as i32, reel.at(0.0).0.at[1] as i32, GROUND as i32], scale };
+        for _ in 0..30 { renderer.render(&day_view, &cam); }
+        let day_exposure = renderer.stats.exposure;
+        renderer.set_sky(&sim.sky);
+        renderer.exposure.sky_w_m2 = Some((sim.sky.sun_w_m2 + sim.sky.sky_w_m2) as f32);
+        renderer.exposure.fixed = Some(day_exposure * 0.33);
+    }
     let _ = voxel;
     renderer.set_figure_radii(1, k.radii.clone());
     let tag = format!("figure_lab-reel-{name}{}{}{}", if old { "-old" } else { "" }, if sky_name == "clear" { String::new() } else { format!("-{sky_name}") }, match only { Some(n) => format!("-{}", LOOKS[n].1.split_whitespace().next().unwrap_or("")), None => String::new() });
@@ -559,7 +575,7 @@ fn main() {
         let cam = Camera { centre: [cam_at[0].round() as i32, cam_at[1].round() as i32, GROUND as i32 + k.cam_z / 2 + lift], scale };
         let mut img = vec![0u8; (w * h * 4) as usize];
         for p in img.chunks_mut(4) { p.copy_from_slice(&[0x16, 0x14, 0x1a, 255]) }
-        text(&mut img, w, 8, 7, &format!("{}{}", k.name, if old { " (now)" } else { "" }), 2, [0xf0, 0xe8, 0xd8]);
+        text(&mut img, w, 8, 7, &format!("{}{}{}", k.name, if old { " (now)" } else { "" }, if sky_name == "clear" { String::new() } else { format!(", {sky_name} light") }), 2, [0xf0, 0xe8, 0xd8]);
         let tl = format!("{label} {t:4.1}s");
         text(&mut img, w, w.saturating_sub(8 + tl.len() as u32 * 16), 7, &tl, 2, [0xf0, 0xc8, 0x70]);
         for (q, &(look, lname)) in looks.iter().enumerate() {
