@@ -59,23 +59,10 @@ fn temp_of(s: &Sandbox, at: [u16; 3]) -> i64 {
 /// Run both ways. Err(detail) when they disagree.
 pub fn check_placement(p: &Placement) -> Result<(), String> {
     let n = p.n as usize;
-    let t = Temperature(288_150);
     let base = fv_wasm::sandbox::flat(n, n, 16, p.seed as u64);
     let subs = base.subs.clone();
     let [x, y, z] = [p.at[0] as usize, p.at[1] as usize, p.at[2] as usize];
-    // The piece: what Command::Put makes (a full cell), or a dry piece of
-    // `mg` (each solid part scaled), at 15 °C.
-    let piece = {
-        let mut c = Cell::solid_of(p.substance, 1000, if p.mg == 0 { moisture(p.substance) } else { 0 }, t, &subs);
-        if p.mg > 0 {
-            let total = c.solid_mass().0.max(1) as i128;
-            let want = p.mg as i128 * 1_000;
-            for m in c.solid.iter_mut() { m.0 = (m.0 as i128 * want / total) as i64 }
-            c.water.0 = 0;
-            c.set_temperature(t, &subs);
-        }
-        c
-    };
+    let piece = piece_of(p.substance, p.mg, &subs);
     // A: present from Sim::new.
     let mut wa = base.clone();
     wa.set(x, y, z, piece);
@@ -115,4 +102,58 @@ pub fn check_placement(p: &Placement) -> Result<(), String> {
             p.text(), p.k, subs[p.substance as usize].name, worst.1, (worst.2 - 273_150) as f64 / 1e3, (worst.3 - 273_150) as f64 / 1e3, ra as f64 / 1e3, rb as f64 / 1e3, tol as f64 / 1e3));
     }
     Ok(())
+}
+
+/// The piece: what Command::Put makes (a full cell, `mg` 0), or a dry piece
+/// of `mg` (each solid part scaled), at 15 °C.
+fn piece_of(substance: u8, mg: u32, subs: &[Substance]) -> Cell {
+    let t = Temperature(288_150);
+    let mut c = Cell::solid_of(substance, 1000, if mg == 0 { moisture(substance) } else { 0 }, t, subs);
+    if mg > 0 {
+        let total = c.solid_mass().0.max(1) as i128;
+        let want = mg as i128 * 1_000;
+        for m in c.solid.iter_mut() { m.0 = (m.0 as i128 * want / total) as i64 }
+        c.water.0 = 0;
+        c.set_temperature(t, subs);
+    }
+    c
+}
+
+/// How the second arm of a spatial check differs from the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Twin {
+    /// Control: the same place, another world seed (the noise floor).
+    Seed,
+    /// Moved one whole brick (8 cells) along x, both far from the edges.
+    Shift,
+    /// Mirrored in x: the place, the sun and the wind together.
+    Mirror,
+}
+
+/// A piece on open ground, seen twice ([`Twin`]). Returns the mean surface
+/// temperature (mK) of each arm over the ticks, or the invariant one broke.
+pub fn twin_means(n: u16, seed: u32, at: [u16; 3], substance: u8, mg: u32, twin: Twin, ticks: u16) -> Result<(i64, i64), String> {
+    let arm = |second: bool| -> Result<i64, String> {
+        let world_seed = if second && twin == Twin::Seed { seed as u64 ^ 0x5eed } else { seed as u64 };
+        let mut w = fv_wasm::sandbox::flat(n as usize, n as usize, 16, world_seed);
+        let mut at = at;
+        let mut sky = Sky::afternoon();
+        let flip = second && twin == Twin::Mirror;
+        if second && twin == Twin::Shift { at[0] += 8 }
+        if flip { at[0] = w.nx as u16 - 1 - at[0]; sky.sun_dir[0] = -sky.sun_dir[0]; sky.moon_dir[0] = -sky.moon_dir[0] }
+        let piece = piece_of(substance, mg, &w.subs.clone());
+        w.set(at[0] as usize, at[1] as usize, at[2] as usize, piece);
+        let mut sim = Sim::new(w, sky);
+        if flip { sim.flow.wind_mean[0] = -sim.flow.wind_mean[0] }
+        let mut s = Sandbox::from_sim(sim);
+        let mut sum = 0i64;
+        for i in 1..=ticks {
+            s.step(1);
+            let o = crate::Opts { every_tick: true, floats: false, threads: 0 };
+            if let Some((k, d)) = crate::check(&s, &o) { return Err(format!("{} arm broke {k} at tick {i}: {}", if second { "second" } else { "first" }, d.chars().take(300).collect::<String>())) }
+            sum += temp_of(&s, at);
+        }
+        Ok(sum / ticks as i64)
+    };
+    Ok((arm(false)?, arm(true)?))
 }

@@ -12,6 +12,7 @@
 //!   fv-soak hashes FILE     The hash after each action (native vs wasm32).
 //!   fv-soak seed-hashes A B [short]  Per-seed hash lists (ci/soak/wasm-hashes.mjs compares wasm32).
 //!   fv-soak meta FROM [TO] | 'meta-place …'  Placement metamorphic check (tick 0 vs later).
+//!   fv-soak twins A B [edge]  Shift, mirror and seed-control temperatures (a measurement, not a gate).
 //!   fv-soak shrink FILE     Shrink a failing scenario file; print the result.
 //!   fv-soak gen SEED [short|soak]  Print the scenario a seed makes.
 
@@ -49,6 +50,27 @@ fn main() {
             match r {
                 Ok(o) => println!("ok: {} actions, {} ticks, final hash {:016x}, {:.1} s", sc.actions.len(), o.ticks, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64()),
                 Err(f) => { println!("FAIL {f:#?}"); std::process::exit(1) }
+            }
+        }
+        "twins" => {
+            // fv-soak twins FROM TO [edge]: each case's mean temperatures, for the
+            // seed control, the shift and the mirror.
+            let f: u64 = args[2].parse().unwrap(); let t: u64 = args[3].parse().unwrap();
+            for seed in f..t {
+                let mut r = Rng::new(seed ^ 0x7419);
+                // `edge`: a 16-cell box, the piece on or next to the x edge
+                // (seed control and mirror only: a shift would leave it).
+                let edge = args.get(4).map(String::as_str) == Some("edge");
+                let n = if edge { 16u16 } else { 32 };
+                let at = if edge { [r.range(0, 1) as u16, r.range(0, 15) as u16, r.pick(&[4u16, 5])] } else { [r.range(10, 13) as u16, r.range(10, 21) as u16, r.pick(&[4u16, 5])] };
+                let (sub, mg) = (r.pick(&[1u8, 2, 3, 4, 5, 10]), r.pick(&[0u32, 100, 1_000, 10_000]));
+                for tw in [meta::Twin::Seed, meta::Twin::Shift, meta::Twin::Mirror] {
+                    if edge && tw == meta::Twin::Shift { continue }
+                    match meta::twin_means(n, seed as u32 + 1, at, sub, mg, tw, 40) {
+                        Ok((a, b)) => println!("{tw:?}\t{seed}\t{at:?}\t{sub}\t{mg}\t{:.2}\t{:.2}\t{:.2}", (a - 273_150) as f64 / 1e3, (b - 273_150) as f64 / 1e3, (b - a) as f64 / 1e3),
+                        Err(e) => println!("{tw:?}\t{seed}\t{at:?}\t{sub}\t{mg}\tFAIL {e}"),
+                    }
+                }
             }
         }
         "seed-hashes" => {
