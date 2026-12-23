@@ -42,18 +42,33 @@ const workspaceOf = dir => {
   return dir
 }
 
+/** The folders a command runs in: the step's own, one it changes to on its line
+ *  (`cd x && cargo test`, `for d in a b; do (cd "$d" && cargo test`), or a matrix's. */
+const foldersOf = (line, body, dir, job) => {
+  const key = /matrix\.(\w+)/.exec(dir)?.[1]
+  if (key) {
+    const inline = new RegExp(`\\b${key}:\\s*\\[([^\\]]*)\\]`).exec(job)?.[1].split(',') ?? []
+    const items = [...job.matchAll(new RegExp(`^\\s+(?:- )?${key}:\\s*([\\w./-]+)\\s*$`, 'gm'))].map(m => m[1])
+    return [...inline, ...items].map(v => normalize(dir.replace(/\$\{\{[^}]*\}\}/, v.trim().replace(/^['"]|['"]$/g, ''))))
+  }
+  const to = /\bcd\s+"?([^\s"&;)]+)"?\s*&&/.exec(line)?.[1]
+  if (!to) return [dir]
+  const loop = to.startsWith('$') ? new RegExp(`for ${to.replace(/[${}]/g, '')} in ([^;]+);`).exec(body)?.[1].trim().split(/\s+/) : [to]
+  return (loop ?? []).map(d => normalize(join(dir, d)))
+}
+
 /** Every `cargo test` command in a workflow, with the folder it runs in. */
 const commands = files.filter(f => /^\.github\/workflows\/.*\.ya?ml$/.test(f)).flatMap(file => {
   const text = code(read(file))
   const jobs = text.slice(text.search(/^jobs:/m)).split(/^ {2}(?=[\w-]+:\s*$)/m).slice(1)
   return jobs.flatMap(job => {
     const [head, ...steps] = job.split(/^\s{6}- /m)
-    const jobDir = /working-directory:\s*(\S+)/.exec(head)?.[1] ?? '.'
+    const jobDir = /working-directory:\s*(\S.*\S)/.exec(head)?.[1] ?? '.'
     return steps.flatMap(step => {
-      const dir = /working-directory:\s*(\S+)/.exec(step)?.[1] ?? jobDir
+      const dir = /working-directory:\s*(\S.*\S)/.exec(step)?.[1] ?? jobDir
       const scripts = [...step.matchAll(/(?:\.\.?\/)*ci\/[\w/.-]+\.sh/g)].map(m => normalize(join(dir, m[0]))).filter(existsSync)
       const from = (where, body, d) => body.split('\n').filter(l => /\bcargo test\b/.test(l) && !/^\s*echo\b/.test(l))
-        .map(line => ({ where: `${basename(file)} ${job.split(':')[0]}${where}`, line, body, dir: d, file: text }))
+        .flatMap(line => foldersOf(line, body, d, job).map(folder => ({ where: `${basename(file)} ${job.split(':')[0]}${where}`, line, body, dir: folder, file: text })))
       return [...from('', step, dir), ...scripts.flatMap(s => from(` (${s})`, code(read(s)), /cd "\$\(dirname "\$0"\)\/([^"]+)"/.test(read(s)) ? normalize(join(dirname(s), /cd "\$\(dirname "\$0"\)\/([^"]+)"/.exec(read(s))[1])) : dir))]
     })
   })
@@ -87,9 +102,14 @@ const inTargets = (c, test) => {
   if (/--tests\b/.test(c.line)) return true
   return test ? named.includes(test.name) : /--lib\b/.test(c.line)
 }
+/** The test names a command narrows itself to (`cargo test -p x slow::`): it runs only those. */
+const narrowed = c => {
+  const words = c.line.slice(c.line.indexOf('cargo test') + 'cargo test'.length).split(/\s--(?:\s|$)|[;|&)]/)[0].trim().split(/\s+/)
+  return words.filter((w, i) => w && !/^[-"'$]/.test(w) && !/[{}$]/.test(w) && !/^(?:-p|--package|--test|--features|--target|--example|--bin)$/.test(words[i - 1] ?? '') && !/^matrix\./.test(w))
+}
 /** Does `c` run `crate`'s unit tests (`test` undefined) or its test file? */
 const covers = (c, crate, test) => {
-  if (!inPackages(c, crate) || !gateOpen(c, test)) return false
+  if (!inPackages(c, crate) || !gateOpen(c, test) || narrowed(c).length > 0) return false
   const loop = c.line.includes('args[@]') && /tests\/\*\.rs/.test(c.body)
   return loop ? inLoop(c, test) : inTargets(c, test)
 }
@@ -106,6 +126,11 @@ for (const crate of crates) {
 }
 for (const f of files.filter(f => f.endsWith('.rs') && !f.startsWith('ci/'))) {
   for (const m of read(f).matchAll(/^\s*#\[ignore[^\n]*\n(?:\s*#\[[^\n]*\n|\s*\/\/[^\n]*\n)*\s*(?:pub )?fn (\w+)/gm)) found.set(`${f} ${m[1]}`, 'an ignored test')
+}
+// What one job skips by name, another must run by that name.
+const packageOf = c => /(?:-p|--package)\s+([\w-]+)/.exec(c.line)?.[1] ?? c.dir
+for (const c of commands) for (const [, name] of c.line.matchAll(/--skip[ =](\S+)/g)) {
+  if (!commands.some(o => packageOf(o) === packageOf(c) && narrowed(o).includes(name))) found.set(`${packageOf(c)} ${name}`, `tests ${c.where} skips by name, run by no job`)
 }
 const flows = files.filter(f => /^\.github\/workflows\//.test(f)).map(read).join('\n')
 for (const f of files.filter(f => /^spikes\/rust-core\/web\/tests\/.*\.mjs$/.test(f) && basename(f) !== 'lib.mjs')) if (!code(flows).includes(`tests/${basename(f)}`)) found.set(f, 'a browser test, run by no job')
