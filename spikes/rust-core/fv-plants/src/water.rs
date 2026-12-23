@@ -4,10 +4,12 @@
 //! [`crate::grass::ROOT_CELLS`], trees through their whole water zone).
 //! Before a growth step the flora asks each user how much water it wants
 //! from each cell ([`spread`]), and [`share`] gives each an allowance per
-//! cell. Where a cell holds less water above wilting than its users want
-//! together, each gets the same share of its want. A user then takes at
-//! most its allowance from each cell ([`Allot::take`]), so what anyone gets
-//! doesn't depend on the order columns and trees are stepped.
+//! cell: the cell's water above wilting, split in proportion to the
+//! wants. Where the cell is short, each gets the same share of its want;
+//! where it holds plenty, each may take more than it asked for (the wants
+//! are estimates made before the step). A user takes only what it needs and
+//! at most its allowance from each cell ([`Allot::take`]), so what anyone
+//! gets doesn't depend on the order columns and trees are stepped.
 
 use fv_core::world::World;
 use std::collections::HashMap;
@@ -20,8 +22,30 @@ pub fn above_wilting(w: &World, p: [usize; 3]) -> i64 {
 
 /// One user's allowance for a step: µg it may still take from each cell
 /// (by world index). Cells it has no allowance for give nothing.
-#[derive(Clone, Debug, Default)]
-pub struct Allot { pub cap: HashMap<usize, i64> }
+#[derive(Clone, Debug)]
+pub struct Allot {
+    pub cap: HashMap<usize, i64>,
+    /// Trees: the relative extractable water of its root zone before anyone
+    /// drew on it, per mille ([`extractable_permille`]).
+    pub rew: i64,
+}
+
+impl Default for Allot { fn default() -> Allot { Allot { cap: HashMap::new(), rew: 1_000 } } }
+
+/// Relative extractable water of `zone`, per mille: what it holds above
+/// wilting against what it would hold at field capacity (Granier et al.
+/// 1999, *Ecol. Model.* 116:269–283). 0 only if all of it is at wilting.
+pub fn extractable_permille(w: &World, zone: &[[usize; 3]]) -> i64 {
+    let (mut have, mut full) = (0i64, 0i64);
+    for &p in zone {
+        have += above_wilting(w, p);
+        let cap = w.get(p[0], p[1], p[2]).water_capacity(&w.subs).0;
+        full += cap * (crate::grass::FIELD_PERMILLE - crate::grass::WILT_PERMILLE) / 1_000;
+    }
+    if full <= 0 { return 0 }
+    // 0 only where every cell is at wilting.
+    (have as i128 * 1_000 / full as i128).clamp((have > 0) as i128, 1_000) as i64
+}
 
 impl Allot {
     /// What it could take from `p` now: its allowance, but never below wilting.
@@ -51,10 +75,9 @@ pub fn spread(w: &World, cells: &[[usize; 3]], demand: i64) -> Vec<([usize; 3], 
     cells.iter().zip(&have).filter(|(_, &h)| h > 0).map(|(&p, &h)| (p, (d * h as i128 / total as i128) as i64)).collect()
 }
 
-/// Allowances for every user from their wants (cell, µg): in a cell whose
-/// water above wilting is short of the users' wants together, each gets
-/// that cell's water × its want ÷ all the wants (rounded down, so the
-/// allowances never add up to more than the cell holds).
+/// Allowances for every user from their wants (cell, µg): each gets the
+/// cell's water above wilting × its want ÷ all the wants there (rounded
+/// down, so the allowances never add up to more than the cell holds).
 pub fn share(w: &World, wants: &[Vec<([usize; 3], i64)>]) -> Vec<Allot> {
     let mut asked: HashMap<usize, (i64, [usize; 3])> = HashMap::new();
     for user in wants { for &(p, d) in user { asked.entry(w.idx(p[0], p[1], p[2])).or_insert((0, p)).0 += d } }
@@ -64,7 +87,7 @@ pub fn share(w: &World, wants: &[Vec<([usize; 3], i64)>]) -> Vec<Allot> {
         for &(p, d) in user {
             let i = w.idx(p[0], p[1], p[2]);
             let (all, h) = (asked[&i].0, have[&i]);
-            let got = if all <= h { d } else { (d as i128 * h as i128 / all.max(1) as i128) as i64 };
+            let got = (d as i128 * h as i128 / all.max(1) as i128) as i64;
             *a.cap.entry(i).or_insert(0) += got;
         }
         a

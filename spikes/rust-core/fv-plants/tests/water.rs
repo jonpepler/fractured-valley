@@ -12,6 +12,7 @@ use fv_core::substance::*;
 use fv_core::units::celsius;
 use fv_core::world::World;
 use fv_plants::flora::Flora;
+use fv_plants::grass;
 use fv_plants::species::*;
 use fv_plants::tree::background_death;
 use fv_plants::water::{self, Allot};
@@ -57,9 +58,58 @@ fn shares_follow_demand_and_not_order() {
     assert_eq!(cap(&ab[1]), cap(&ba[0]));
     assert!(cap(&ab[0]) + cap(&ab[1]) <= have, "never more than the cell holds");
     assert!((cap(&ab[0]) - have * 6 / 10).abs() <= 1 && (cap(&ab[1]) - have * 4 / 10).abs() <= 1, "in proportion to demand: {} {} of {have}", cap(&ab[0]), cap(&ab[1]));
-    // Plenty: each gets what it wants.
-    let small = water::share(w, &[vec![(p, have / 4)], vec![(p, have / 4)]]);
-    assert_eq!(cap(&small[0]), have / 4);
+    // Plenty: nothing is left that nobody may take; each may take what it
+    // wants and its part of the rest.
+    let small = water::share(w, &[vec![(p, have / 4)], vec![(p, have / 8)]]);
+    assert!(cap(&small[0]) >= have / 4 && cap(&small[1]) >= have / 8);
+    assert!((have - cap(&small[0]) - cap(&small[1])).abs() <= 2, "all of it is on offer");
+}
+
+#[test]
+fn grass_alone_is_never_short_of_water_the_soil_holds() {
+    // A sward with no trees, shared or not, spring to autumn: the same
+    // grass, since nobody else asks for its water.
+    let (mut a, mut b) = (field(3, 16, 4, true), field(3, 16, 4, true));
+    let mut ca = Flora::new(&a, 1, 60).columns[4];
+    let mut cb = ca;
+    for step in 0..60u32 {
+        let doy = 60 + step * 3;
+        let day = fv_plants::calendar::Climate::Temperate.day(doy);
+        ca.par_j = fv_plants::calendar::par_j(doy) / 100 / 2;
+        cb.par_j = ca.par_j;
+        let want = grass::water_demand(&a.world, &ca, day, Some(doy), 3);
+        let mut share = water::share(&a.world, &[want]).remove(0);
+        grass::step_column_shared(&mut a.world, &mut ca, day, Some(doy), 3, true, &mut share);
+        grass::step_column_on(&mut b.world, &mut cb, day, Some(doy), 3, true);
+    }
+    let g = ca.grass_at();
+    let (ma, mb) = (a.world.get(g[0], g[1], g[2]).solid_mass().0, b.world.get(g[0], g[1], g[2]).solid_mass().0);
+    eprintln!("grass by September: shared {ma}, free {mb} µg; live {} and {}", ca.live, cb.live);
+    assert!(ca.live > 1_000_000, "it grew");
+    assert!((ma - mb).abs() * 100 <= mb && (ca.live - cb.live).abs() * 100 <= cb.live, "within 1 %");
+}
+
+#[test]
+fn daily_steps_bring_no_false_drought() {
+    // The yearly check steps a tree off its five-day rhythm: it must still
+    // get its water. Moist deep soil, one summer, stepped daily and by 5.
+    let run = |step_days: u32| {
+        let mut sim = field(16, 40, 12, false);
+        let mut f = Flora::new(&sim, spared(OAK, 8, 8, 3), 100);
+        f.tree_light_every = 60; f.light_ticks = 4; f.step_days = step_days;
+        f.plant_tree(&mut sim, 8, 8, OAK).expect("planted");
+        // A fresh seedling has no reserves for its first upkeep.
+        f.grow_days(&mut sim, 20);
+        let start = f.trees[0].stress_days;
+        f.grow_days(&mut sim, 140);
+        exact(&sim, "summer");
+        let t = &f.trees[0];
+        (t.stress_days - start, t.npp_year, t.stats.transpired)
+    };
+    let (daily, fives) = (run(1), run(5));
+    eprintln!("stress days, growth, water: daily {daily:?}, by five {fives:?}");
+    assert_eq!((daily.0, fives.0), (0, 0), "no drought in moist soil");
+    assert!((daily.1 - fives.1).abs() * 10 <= fives.1, "and the same growth within a tenth");
 }
 
 /// A flora seed whose first tree, planted at (x, y), survives `years` of
@@ -132,6 +182,11 @@ fn an_oak_in_grass_on_shallow_soil_grows_less_but_not_to_a_stick() {
     // Gate (fixed in advance): on 4 cells of soil, in grass, at 20 years:
     // shorter than on deep soil in grass, and at least half the height of
     // the same oak on the same soil without grass.
+    // At 20 years the stem is 39 % as thick in grass as without. Oaks in
+    // two British trials stood at 38 % (Davies 1987, Arboriculture Research
+    // Note 67/87 and Forestry Commission Handbook 2, table 5). Known gap:
+    // 20-year grass suppression on thin soil is extrapolated from those
+    // 3-year trials.
     let (bare, grassy, deep) = std::thread::scope(|s| {
         let (a, b, c) = (s.spawn(|| oak_20(4, false)), s.spawn(|| oak_20(4, true)), s.spawn(|| oak_20(12, true)));
         (a.join().unwrap(), b.join().unwrap(), c.join().unwrap())

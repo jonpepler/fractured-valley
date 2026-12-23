@@ -140,12 +140,16 @@ impl Flora {
         // state, so what each gets doesn't depend on who steps first.
         let mut shares = {
             let w = &sim.world;
-            let mut wants: Vec<Vec<([usize; 3], i64)>> = self.columns.iter().map(|c| grass::water_demand(w, c, weather, days as i64)).collect();
+            let mut wants: Vec<Vec<([usize; 3], i64)>> = self.columns.iter().map(|c| grass::water_demand(w, c, weather, Some(doy as u32), days as i64)).collect();
+            let mut rew = Vec::with_capacity(self.trees.len());
             for t in &self.trees {
-                let d = crate::tree::water_demand(t, doy, days);
-                wants.push(if d > 0 { crate::water::spread(w, &crate::tree::water_zone(w, t, &self.columns, &self.col_at), d) } else { Vec::new() });
+                let (want, r) = crate::tree::water_wants(w, t, &self.columns, &self.col_at, doy, days);
+                wants.push(want);
+                rew.push(r);
             }
-            crate::water::share(w, &wants)
+            let mut shares = crate::water::share(w, &wants);
+            for (a, r) in shares[self.columns.len()..].iter_mut().zip(rew) { a.rew = r }
+            shares
         };
         let n_cols = self.columns.len();
         for i in 0..self.columns.len() {
@@ -174,8 +178,10 @@ impl Flora {
         self.spread(sim, days);
         let year = ((self.start_doy as u64 + self.day) / calendar::DAYS_PER_YEAR as u64) as u32;
         let mut seeding = Vec::new();
-        for (k, t) in self.trees.iter_mut().enumerate() {
-            let (r, after) = crate::tree::step(sim, t, &self.columns, &self.col_at, doy, days, self.rot_on, Some(&mut shares[n_cols + k]));
+        for k in 0..self.trees.len() {
+            let held = if self.trees.len() > 1 && crate::tree::builds(&self.trees[k], doy, days) { crate::tree::ground_held(&sim.world, &self.trees, k, &self.columns, &self.col_at) } else { Vec::new() };
+            let t = &mut self.trees[k];
+            let (r, after) = crate::tree::step(sim, t, &self.columns, &self.col_at, doy, days, self.rot_on, Some(&mut shares[n_cols + k]), &held);
             match r {
                 Some(Ok(b)) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128 }
                 Some(Err(_)) => self.tally.undone += 1,

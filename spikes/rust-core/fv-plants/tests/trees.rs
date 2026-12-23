@@ -106,6 +106,29 @@ fn open_tree(species: u8, years: u32, plant_doy: u32) -> (Sim, Flora, f64) {
     (sim, flora, secs)
 }
 
+/// Wood in the 5 × 5 cells round the stem `up` cells above the soil, µg.
+fn stem_wood(sim: &Sim, t: &Tree, up: usize) -> i64 {
+    let b = t.base.map(|v| v as usize);
+    let mut m = 0;
+    for y in b[1] - 2..=b[1] + 2 { for x in b[0] - 2..=b[0] + 2 {
+        let c = sim.world.get(x, y, b[2] + up);
+        if c.substance == WOOD || c.substance == KINDLING { m += c.solid_mass().0 }
+    } }
+    m
+}
+
+/// A trunk thickens at its foot too, taking the ground from the grass and
+/// fallen leaves there, and has no thin neck where a side twig once grew
+/// across its way: up to breast height it never thins to under 7/10 of the
+/// wood it holds there.
+fn trunk_has_no_neck(sim: &Sim, t: &Tree) {
+    let by_height: Vec<i64> = (1..=13).map(|u| stem_wood(sim, t, u)).collect();
+    eprintln!("stem wood by height, g: {:?}", by_height.iter().map(|m| m / 1_000_000).collect::<Vec<_>>());
+    for (k, &m) in by_height.iter().enumerate() {
+        assert!(m * 10 >= by_height[12] * 7, "the trunk holds {m} µg {} cm up and {} at 1.3 m", k * 10, by_height[12]);
+    }
+}
+
 /// Open-grown oak at 20 years, gated against real growth:
 /// - stem: Forestry Commission Information Note 12 (White 1998, "Estimating
 ///   the age of large and veteran trees in Britain"), Table 1a: common and
@@ -127,6 +150,7 @@ fn an_open_grown_oak_for_20_years() {
     assert!(t.alive);
     assert!((100..=200).contains(&d), "dbh at 20 years: {d} mm (FC IN 12 open-grown oak: 100–200 mm)");
     assert!((70..=130).contains(&h), "height at 20 years: {h} cells (7–13 m)");
+    trunk_has_no_neck(&sim, t);
     assert!(ram <= 20 * 1024 && enc <= 20 * 1024, "memory: {ram} B in RAM, {enc} B encoded");
 }
 
@@ -167,6 +191,34 @@ fn hazels_seed_and_seedlings_come_up() {
     assert!(dead.iter().all(|c| matches!(sim.world.get(c[0], c[1], c[2]).substance, WOOD | KINDLING)));
     if flora.trees.iter().any(|t| !t.alive && t.wood_mass(&sim.world) > 0) { assert!(!dead.is_empty()) }
     eprintln!("seeds: {} dead-wood cells offered to the rotters", dead.len());
+}
+
+/// Wood gets its share of what a tree makes as it makes it: a birch with a
+/// good income thickens every year. (It once saved for all of next spring's
+/// leaves first and stood still some years, which the slow-growth rule took
+/// for starving.) Known gap: young trees still store about four times what
+/// real ones do at the end of winter, because shoots here lengthen in spring
+/// only, out of the store.
+#[test]
+fn a_healthy_birch_thickens_every_year() {
+    let mut sim = flat(48, 90);
+    let mut flora = Flora::new(&sim, spared_seed(BIRCH, 12), START);
+    affordable(&mut flora);
+    flora.plant_tree(&mut sim, 24, 24, BIRCH).expect("planted");
+    let mut last = 0;
+    for y in 1..=9 {
+        flora.grow_days(&mut sim, 365);
+        exact(&sim, &format!("year {y}"));
+        let (t, w) = (&flora.trees[0], &sim.world);
+        assert!(t.alive);
+        let (d, leaf, wood, store) = (t.stem_diameter_um(w, 2), t.leaf_mass(w), t.wood_mass(w), t.reserve(w, &flora.columns, &flora.col_at));
+        // Mean stored sugar and starch, mg per g: leaves 144, roots 106,
+        // stems 70 (Martínez-Vilalta et al. 2016, Ecol. Monogr. 86:495–516).
+        let usual = (leaf * 144 + t.roots * 106 + wood * 70) / 1_000;
+        eprintln!("year {y}: stem {:.1} mm (+{:.1}), wood {} g, leaves {} g, store {} g, {:.1} × usual", d as f64 / 1e3, (d - last) as f64 / 1e3, wood / 1_000_000, leaf / 1_000_000, store / 1_000_000, store as f64 / usual as f64);
+        if y >= 3 { assert!(d - last >= 1_000, "year {y}: the stem grew {} µm", d - last) }
+        last = d;
+    }
 }
 
 /// 5 × 5 birches 1 m apart (10 000/ha) after 20 years, from flora seed
@@ -233,6 +285,8 @@ fn a_birch_stand_lifts_its_crowns() {
     // 2 733/ha at 17 (Aosaar, Mander, Varik et al. 2016, Silva Fennica
     // 50(4), article 1628, table 3), so about 7 of these 25.
     assert!((5.0..=10.0).contains(&alive) && starved > 0.0, "self-thinning: {alive:.1} of 25 alive, {starved:.1} starved");
+    // Known gap: this passes by 0.1 cell (23 Dec 2026: 12.3 vs 12.2), which
+    // isn't evidence that crowding lifts the crowns.
     assert!(stand > open, "stand crown base {stand:.1} cells vs open {open:.1}");
     // Shading in the stand sheds far more branches than in the open.
     assert!(shed > 4.0 * open_shed.max(1.0), "stand sheds {shed:.0}, open {open_shed:.1}");

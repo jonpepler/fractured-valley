@@ -326,8 +326,9 @@ pub fn step_column_shared(w: &mut World, col: &mut Column, day: calendar::Day, d
 /// The water a column wants from each of its root cells for the step
 /// [`step_column_on`] would run (µg): bare-soil evaporation from the top
 /// cell, transpiration for the growth its light allows, and water for its
-/// live blades, each spread over the cells by the water they hold.
-pub fn water_demand(w: &World, col: &Column, day: calendar::Day, days: i64) -> Vec<([usize; 3], i64)> {
+/// live blades (with the shoots its roots send up in spring), each spread
+/// over the cells by the water they hold.
+pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32>, days: i64) -> Vec<([usize; 3], i64)> {
     if col.soil == 0 { return Vec::new() }
     let subs = &w.subs;
     let mc = day.air_mc;
@@ -339,13 +340,22 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, days: i64) -> V
     let g = col.grass_at();
     let full = subs[GRASS as usize].full_mass.0;
     let shoot = w.get(g[0], g[1], g[2]).solid_mass().0;
-    let live = col.live.clamp(0, shoot.max(0));
+    let mut live = col.live.clamp(0, shoot.max(0));
+    let up = regrowth(col, live, full, mc, doy, days);
+    live += up;
+    let shoot = shoot + up;
     let par = col.par_j * days * live / shoot.max(1);
     let npp = (par * LUE_X10 / 10 * ft / 1_000).min((full - live).max(0).min((MAX_STANDING * full - shoot).max(0)) * 1_000 / (1_000 - ROOT_PERMILLE)).max(0);
     let blades = (water_for(shoot + npp, live + npp) - w.get(g[0], g[1], g[2]).water.0).max(0);
     let cells: Vec<[usize; 3]> = (0..(col.soil as usize).min(ROOT_CELLS)).map(|k| col.soil_at(k)).collect();
     out.extend(crate::water::spread(w, &cells, npp * TRANSPIRATION_RATIO + blades));
     out
+}
+
+/// Tissue the roots send up into new shoots this step, in spring (µg).
+fn regrowth(col: &Column, live: i64, full: i64, mc: i64, doy: Option<u32>, days: i64) -> i64 {
+    let autumn = doy.map_or(false, |d| d > 172 && day_minutes(d) < SENESCE_DAY_MIN);
+    if mc >= 5_000 && live < full / 4 && !autumn { (REGROW_UG_PER_DAY * days).min(col.roots / 3).max(0) } else { 0 }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -391,20 +401,20 @@ fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u
 
     // Live tissue dies into standing dead (straw): leaf turnover, the cold,
     // shortening autumn days, drought.
-    let avail0 = available_water(w, col, ROOT_CELLS);
+    // Drought is the soil's own state (at wilting for every root in it);
+    // the growth that replaces old leaves gets only this column's share.
+    let dry_roots = available_water(w, col, ROOT_CELLS) <= 0;
     let new_shoot = {
         let shoot = w.get(gl[0], gl[1], gl[2]).solid_mass().0;
-        let pot = (col.par_j * days * live / shoot.max(1) * LUE_X10 / 10 * ft / 1_000).min(avail0.max(0) / TRANSPIRATION_RATIO);
+        let pot = (col.par_j * days * live / shoot.max(1) * LUE_X10 / 10 * ft / 1_000).min(avail_in(w, col, ROOT_CELLS, &water).max(0) / TRANSPIRATION_RATIO);
         // A sward still filling out (young tillers) loses few leaves; a full
         // one replaces old leaves as fast as new ones come.
         (pot - pot * ROOT_PERMILLE / 1_000) * live.min(full) / full.max(1)
     };
-    live -= dying(live, mc, doy, avail0 <= 0, days, new_shoot);
-    if mc >= 5_000 && live < full / 4 && !doy.map_or(false, |d| d > 172 && day_minutes(d) < SENESCE_DAY_MIN) {
-        // Spring: roots send reserves up into new shoots.
-        let want = (REGROW_UG_PER_DAY * days).min(col.roots / 3);
-        if want > 0 && move_tissue(w, top, g, GRASS, want) { live += want; col.roots -= want }
-    }
+    live -= dying(live, mc, doy, dry_roots, days, new_shoot);
+    // Spring: roots send reserves up into new shoots.
+    let up = regrowth(col, live, full, mc, doy, days);
+    if up > 0 && move_tissue(w, top, g, GRASS, up) { live += up; col.roots -= up }
 
     // Growth from light, water and temperature, by live tissue only.
     let shoot_now = w.get(g[0], g[1], g[2]).solid_mass().0;

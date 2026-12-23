@@ -59,6 +59,9 @@ pub struct Species {
     pub shade_years: u8,
     /// Years of carbon starvation before starvation mortality applies.
     pub starve_years: u8,
+    /// The most its stem's diameter grows in a year, µm: under a tenth of it
+    /// is a stress year (see `tree::SLOW_GROWTH_UM`).
+    pub ring_max_um: u32,
     /// Maximum age, years (background mortality 4.6 / max_age a year).
     pub max_age: i64,
     /// Seedling start mass, µg: one dispersal unit (for small-seeded species
@@ -99,6 +102,8 @@ pub static SPECIES: [Species; 4] = [
         lue_x10: 14, transpiration: 400, alloc: [77, 102, 77],
         leaf_per_cell: 1_500_000, clump_permille: 300, twig_per_cell: 1_000_000,
         shade_years: 3, starve_years: 4, max_age: 350, seed: 4 * UG, density_permille: 1_120,
+        // FC Information Note 12 (White 1998): 7–10 mm a year open-grown.
+        ring_max_um: 10_000,
         repro_age: 15, dispersal_u: 2_500, animal: true, germ_light: 50, seed_death: 500,
         excurrent_cells: 90,
         mast_every: 4, mast_x: 4,
@@ -110,6 +115,8 @@ pub static SPECIES: [Species; 4] = [
         lue_x10: 16, transpiration: 400, alloc: [90, 90, 76],
         leaf_per_cell: 1_200_000, clump_permille: 200, twig_per_cell: 800_000,
         shade_years: 1, starve_years: 2, max_age: 100, seed: 2 * UG, density_permille: 1_020,
+        // 3–4 mm a year, up to 2.5 × that at 15–40 years (Kikal & Adamec 2020, J. For. Sci. 66:471–481).
+        ring_max_um: 10_000,
         repro_age: 8, dispersal_u: 40_000, animal: false, germ_light: 200, seed_death: 400,
         excurrent_cells: 60,
         mast_every: 2, mast_x: 2,
@@ -122,6 +129,8 @@ pub static SPECIES: [Species; 4] = [
         lue_x10: 11, transpiration: 450, alloc: [64, 115, 77],
         leaf_per_cell: 2_500_000, clump_permille: 400, twig_per_cell: 1_000_000,
         shade_years: 4, starve_years: 4, max_age: 400, seed: 2 * UG, density_permille: 760,
+        // [U] unsourced: taken as oak's and birch's.
+        ring_max_um: 10_000,
         repro_age: 20, dispersal_u: 40_000, animal: false, germ_light: 20, seed_death: 300,
         excurrent_cells: 10000,
         mast_every: 4, mast_x: 4,
@@ -133,6 +142,8 @@ pub static SPECIES: [Species; 4] = [
         lue_x10: 12, transpiration: 450, alloc: [90, 70, 96],
         leaf_per_cell: 1_200_000, clump_permille: 300, twig_per_cell: 600_000,
         shade_years: 2, starve_years: 3, max_age: 50, seed: 3 * UG, density_permille: 1_100,
+        // [U] unsourced: half a tree's, for its many thin stems.
+        ring_max_um: 5_000,
         repro_age: 7, dispersal_u: 2_500, animal: true, germ_light: 50, seed_death: 500,
         excurrent_cells: 0,
         mast_every: 2, mast_x: 3,
