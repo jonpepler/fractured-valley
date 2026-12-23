@@ -9,7 +9,9 @@
 //! typical of central Germany (DWD climate normals 1991–2020, e.g. Kassel,
 //! ~51° N: 2.4–18 MJ/m²/day, 0.5–18 °C); rain is spread evenly, ~800 mm/yr.
 
+use crate::planet;
 use fv_core::rad::trig_q16;
+use std::sync::Arc;
 
 pub const DAYS_PER_YEAR: u32 = 365;
 /// Q16 one.
@@ -89,14 +91,18 @@ pub const HOUR_STEP: usize = 85;
 /// The day's light as beams: the direct sun at hourly-ish samples (weighted
 /// by the sine of its elevation), and the diffuse sky as 6 directions at
 /// 35° elevation plus the zenith (a cosine-weighted sky).
-pub fn beams(doy: u32) -> Vec<Beam> {
-    let par = par_j(doy);
-    let direct = par * (1_000 - DIFFUSE_PERMILLE) / 1_000;
+pub fn beams(doy: u32) -> Vec<Beam> { beams_from(par_j(doy), DIFFUSE_PERMILLE, |h| sun_dir(doy, h)) }
+
+/// [`beams`] for any day's PAR (J/m² on the horizontal), diffuse share
+/// (per mille) and sun (`sun(h)`: Q16 direction at hour angle `h`, 1024ths
+/// of a turn, 0 = solar noon).
+pub fn beams_from(par: i64, diffuse_permille: i64, sun: impl Fn(usize) -> [i64; 3]) -> Vec<Beam> {
+    let direct = par * (1_000 - diffuse_permille) / 1_000;
     let diffuse = par - direct;
     let mut out = Vec::new();
     // Direct: energy on the horizontal shared by sin(elevation); per m²
     // facing the beam that is E·w / sin(h).
-    let suns: Vec<[i64; 3]> = (0..12).map(|k| sun_dir(doy, (k * HOUR_STEP + 1024 - 6 * HOUR_STEP) % 1024)).filter(|d| d[2] > ONE / 20).collect();
+    let suns: Vec<[i64; 3]> = (0..12).map(|k| sun((k * HOUR_STEP + 1024 - 6 * HOUR_STEP) % 1024)).filter(|d| d[2] > ONE / 20).collect();
     let total_up: i64 = suns.iter().map(|d| d[2]).sum();
     if total_up > 0 {
         for d in &suns {
@@ -119,20 +125,108 @@ pub fn beams(doy: u32) -> Vec<Beam> {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Day { pub air_mc: i64, pub rain_um: i64 }
 
+/// The stand-in's place on the planet: 50° N, 0° E (micro-degrees).
+pub const LAT_UDEG: i64 = 50_000_000;
+pub const LON_UDEG: i64 = 0;
+/// The stand-in's surface relative humidity, per mille (central Europe,
+/// annual mean ~80 %). Labelled stand-in: nothing in fv-plants reads it yet.
+pub const RH_PERMILLE: i64 = 800;
+
+/// What grass and trees take from a planet day: the mean air temperature,
+/// and all the water that falls (rain and snow alike: fv-plants has no
+/// snowpack yet, so snow counts as water on the day it falls).
+impl From<planet::Day> for Day {
+    fn from(d: planet::Day) -> Day { Day { air_mc: d.air_mc, rain_um: d.rain_um + d.snow_um } }
+}
+
+/// A climate from the planet ([`planet::Climate`]), read at one place.
+#[derive(Clone)]
+pub struct PlanetSite {
+    pub source: Arc<dyn planet::Climate + Send + Sync>,
+    pub lat_udeg: i64,
+    pub lon_udeg: i64,
+}
+
+impl std::fmt::Debug for PlanetSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanetSite").field("lat_udeg", &self.lat_udeg).field("lon_udeg", &self.lon_udeg).finish_non_exhaustive()
+    }
+}
+
+/// The same source (the same allocation) at the same place.
+impl PartialEq for PlanetSite {
+    fn eq(&self, o: &PlanetSite) -> bool {
+        Arc::as_ptr(&self.source) as *const u8 == Arc::as_ptr(&o.source) as *const u8 && self.lat_udeg == o.lat_udeg && self.lon_udeg == o.lon_udeg
+    }
+}
+impl Eq for PlanetSite {}
+
 /// Where a flora's weather comes from.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Climate {
     /// The labelled ~50° N stand-in (ruling R3).
     Temperate,
     /// The same day every day: for comparing the clocks in fixed weather.
     Constant(Day),
+    /// The planet's climate ([`planet::Climate`]) at a place.
+    Planet(PlanetSite),
 }
 
 impl Climate {
-    pub fn day(&self, doy: u32) -> Day {
-        match *self {
+    /// Weather from the planet's climate interface at a place (micro-degrees).
+    pub fn planet(source: Box<dyn planet::Climate + Send + Sync>, lat_udeg: i64, lon_udeg: i64) -> Climate {
+        Climate::Planet(PlanetSite { source: Arc::from(source), lat_udeg, lon_udeg })
+    }
+
+    /// The day's weather as plants feel it (year 0 of a planet climate).
+    pub fn day(&self, doy: u32) -> Day { self.day_of(0, doy) }
+
+    /// The weather of day `doy` of `year` as plants feel it. The stand-ins
+    /// have no years.
+    pub fn day_of(&self, year: u32, doy: u32) -> Day {
+        match self {
             Climate::Temperate => Day { air_mc: air_mc(doy), rain_um: RAIN_UM_PER_DAY },
-            Climate::Constant(d) => d,
+            Climate::Constant(d) => *d,
+            Climate::Planet(p) => p.source.day(year, (doy % DAYS_PER_YEAR) as u16, p.lat_udeg, p.lon_udeg).into(),
+        }
+    }
+
+    /// The day's light as beams ([`beams`]): the stand-ins use the
+    /// calendar's own light and sun; a planet climate its global radiation,
+    /// diffuse share and sun.
+    pub fn beams_of(&self, year: u32, doy: u32) -> Vec<Beam> {
+        match self {
+            Climate::Temperate | Climate::Constant(_) => beams(doy),
+            Climate::Planet(p) => {
+                let d = (doy % DAYS_PER_YEAR) as u16;
+                let day = p.source.day(year, d, p.lat_udeg, p.lon_udeg);
+                beams_from(day.global_j * PAR_PERMILLE / 1_000, day.diffuse_permille, |h| p.source.sun_dir(d, (h as i64 + 512) % 1024, p.lat_udeg))
+            }
+        }
+    }
+}
+
+/// The calendar as the planet's interface. The stand-ins know one place
+/// only (~50° N, ruling R3): they ignore `year`, `lat` and `lon`, and keep
+/// the calendar's own sun ([`sun_dir`], which differs slightly from the
+/// planet's: see `tests/climate.rs`). Fields the calendar has no data for
+/// are labelled stand-ins: min = max = mean air temperature, no snow,
+/// [`RH_PERMILLE`].
+impl planet::Climate for Climate {
+    fn day(&self, year: u32, doy: u16, lat_udeg: i64, lon_udeg: i64) -> planet::Day {
+        let doy32 = doy as u32 % DAYS_PER_YEAR;
+        let (air, rain, global, diffuse) = match self {
+            Climate::Temperate => (air_mc(doy32), RAIN_UM_PER_DAY, global_j(doy32), DIFFUSE_PERMILLE),
+            Climate::Constant(d) => (d.air_mc, d.rain_um, global_j(doy32), DIFFUSE_PERMILLE),
+            Climate::Planet(p) => return p.source.day(year, doy, lat_udeg, lon_udeg),
+        };
+        planet::Day { air_mc: air, min_mc: air, max_mc: air, global_j: global, diffuse_permille: diffuse, rain_um: rain, snow_um: 0, rel_humidity_permille: RH_PERMILLE }
+    }
+
+    fn sun_dir(&self, doy: u16, hour_1024: i64, lat_udeg: i64) -> [i64; 3] {
+        match self {
+            Climate::Planet(p) => p.source.sun_dir(doy, hour_1024, lat_udeg),
+            _ => sun_dir(doy as u32 % DAYS_PER_YEAR, (hour_1024 - 512).rem_euclid(1024) as usize),
         }
     }
 }
