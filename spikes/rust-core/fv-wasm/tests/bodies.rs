@@ -66,19 +66,57 @@ fn a_person_who_dies_lies_as_flesh_and_rots() {
     check(&s, "three days on");
 }
 
-/// In the generated valley, rot is on, but a body lies only on ground
-/// held at 10 cm: on ground still at 40 cm the death is refused for now,
-/// with nothing changed (the person stands on, the books exact).
+/// In the generated valley a body lies only on ground held at 10 cm: the
+/// death on 40 cm ground asks the engine to refine the bricks round it
+/// (at a coarse step's boundary), then comes; rot takes the flesh, and the
+/// books stay exact throughout.
 #[cfg(feature = "rot")]
 #[test]
-fn a_death_on_coarse_valley_ground_is_refused_with_nothing_changed() {
+fn a_person_dies_in_the_valley_once_the_ground_is_refined() {
     let mut s = Sandbox::generated(16, 7).unwrap();
     s.step(2);
     let (x, y) = (s.sim().world.nx as i32 / 2, s.sim().world.ny as i32 / 2);
     s.place_body(x, y, s.sim().world.nz as i32 - 1, "person");
     for _ in 0..10 { s.step(1); check(&s, "standing") }
-    let before = (s.hash(), s.living_now().figures.len());
-    assert!(!s.body_dies(), "refused on 40 cm ground");
-    assert_eq!((s.hash(), s.living_now().figures.len()), before, "nothing changed");
-    for _ in 0..5 { s.step(1); check(&s, "after") }
+    assert!(s.body_dies(), "the death in the valley is under way");
+    check(&s, "asked");
+    let mut ticks = 0;
+    while !s.living_now().figures.is_empty() {
+        s.step(1); ticks += 1;
+        check(&s, "waiting for the ground");
+        assert!(ticks < 64, "the death came within a few coarse steps");
+    }
+    let flesh = s.sim().world.subs.iter().position(|x| x.name == "flesh").unwrap() as u8;
+    let n = s.rot().expect("rot started").patches.keys().filter(|at| s.sim().world.get(at[0], at[1], at[2]).substance == flesh).count();
+    assert!(n > 10, "rot has the body: {n} flesh cells, after {ticks} ticks");
+    for _ in 0..5 { s.step(1); check(&s, "rotting") }
+    assert!(s.advance_rot(7.0 * 86_400.0));
+    check(&s, "a week on");
+}
+
+/// Two people in the valley die one after the other before the ground is
+/// ready: both deaths come (neither is lost), each lies in layers rather
+/// than one flattened sheet, and the books stay exact.
+#[cfg(feature = "rot")]
+#[test]
+fn two_deaths_in_the_valley_both_come_in_the_shape_of_a_body() {
+    let mut s = Sandbox::generated(16, 7).unwrap();
+    s.step(2);
+    let (nx, ny, nz) = (s.sim().world.nx as i32, s.sim().world.ny as i32, s.sim().world.nz as i32);
+    s.place_body(nx / 3, ny / 3, nz - 1, "person");
+    s.place_body(2 * nx / 3, 2 * ny / 3, nz - 1, "person");
+    for _ in 0..10 { s.step(1); check(&s, "standing") }
+    assert!(s.body_dies(), "the second placed dies (or waits)");
+    // `body_dies` takes the person placed last; after them, the other.
+    let mut ticks = 0;
+    while s.living_now().figures.len() > 1 { s.step(1); ticks += 1; check(&s, "first death"); assert!(ticks < 64) }
+    assert!(s.body_dies(), "then the first placed");
+    while !s.living_now().figures.is_empty() { s.step(1); ticks += 1; check(&s, "second death"); assert!(ticks < 128) }
+    let flesh = s.sim().world.subs.iter().position(|x| x.name == "flesh").unwrap() as u8;
+    let cells: Vec<[usize; 3]> = s.rot().unwrap().patches.keys().copied().filter(|at| s.sim().world.get(at[0], at[1], at[2]).substance == flesh).collect();
+    for half in [cells.iter().filter(|c| (c[0] as i32) < nx / 2).collect::<Vec<_>>(), cells.iter().filter(|c| (c[0] as i32) >= nx / 2).collect()] {
+        assert!(half.len() > 10, "each body is there: {} flesh cells", half.len());
+        let (lo, hi) = (half.iter().map(|c| c[2]).min().unwrap(), half.iter().map(|c| c[2]).max().unwrap());
+        assert!(hi > lo, "lies in layers, not one sheet: rows {lo}..={hi}");
+    }
 }

@@ -191,6 +191,10 @@ pub struct Sandbox {
     /// The person placed last: the one "walk here" sends.
     #[cfg(feature = "bodies")]
     last_body: Option<u64>,
+    /// In the valley, people whose deaths wait for the ground under them
+    /// to be refined to 10 cm (`body_dies`), and the ticks each has waited.
+    #[cfg(all(feature = "bodies", feature = "rot"))]
+    dying: Vec<(u64, u32)>,
     /// Rot and mould (WO22), from the first skip ahead; stepped after every
     /// tick. With the edit count it last took in new dead matter at.
     #[cfg(feature = "rot")]
@@ -242,7 +246,7 @@ impl Sandbox {
         #[cfg(all(target_arch = "wasm32", feature = "phase-timing"))]
         { let _ = fv_core::sim::CLOCK.set(browser_clock); }
         let seq_tick = sim.world.tick;
-        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
+        Sandbox { sim, viewer: Viewer::new(), seq: 0, seq_tick, phase_ms: [0.0; PHASES], edits: 0, valley: None, covers_sent: None, foliage_sent: None, books_cache: None, #[cfg(feature = "bodies")] bodies: None, #[cfg(feature = "bodies")] last_body: None, #[cfg(all(feature = "bodies", feature = "rot"))] dying: Vec::new(), #[cfg(feature = "rot")] rot: None, #[cfg(feature = "rot")] rot_edits: Vec::new(), #[cfg(feature = "plants")] flora: None, #[cfg(feature = "plants")] flora_edits: 0, #[cfg(feature = "plants")] leafy: Vec::new(), #[cfg(all(feature = "plants", feature = "rot"))] live_last: Default::default() }
     }
     pub fn sim(&self) -> &Sim { &self.sim }
     /// Rot and mould, once started (see [`Sandbox::advance_rot`]).
@@ -313,6 +317,8 @@ impl Sandbox {
             }
             r.after_tick(&mut self.sim);
         }
+        #[cfg(all(feature = "bodies", feature = "rot"))]
+        if !self.dying.is_empty() { self.finish_dying() }
         self.sim.writes_are_physics();
     }
     /// Forget which covers the screen has (a new screen).
@@ -579,16 +585,68 @@ impl Sandbox {
     /// takes it from there, on the ticks and on the skip-ahead button.
     /// Rot's local substances (`flesh`, `food`) join the end of the
     /// world's substance table on the first try; nothing else moves.
-    /// In the valley the body lies only on ground held at 10 cm: on ground
-    /// still at 40 cm the death is refused for now (no room), until a way
-    /// to refine the bricks under it lands (as planting waits for, WO25).
-    /// False if there's no one, or if the death is refused, with the world
-    /// and the person as they were. Between ticks, from a button.
+    /// In the valley the body lies only on ground held at 10 cm: where
+    /// that is still at 40 cm, the bricks round them are refined first
+    /// (the engine's `Levels::refine_at_boundary`), at once if the levels
+    /// are between coarse steps, else after a tick or two; the death comes
+    /// then (several can wait at once), and this says true meanwhile. False
+    /// if there's no one, or if the death is refused for good (no room even
+    /// at 10 cm), with the world and the person as they were. Between
+    /// ticks, from a button.
     #[cfg(all(feature = "bodies", feature = "rot"))]
     pub fn body_dies(&mut self) -> bool {
         let Some(id) = self.last_body else { return false };
+        if self.dying.iter().any(|&(d, _)| d == id) { return true }
         self.sim.sync();
-        self.die_now(id).is_ok()
+        match self.die_now(id) {
+            Ok(()) => true,
+            Err(fv_body::die::Refused::NoRoom) if self.valley.is_some() => match self.refine_for(id) {
+                // Refined now: the death comes now, or not at all.
+                Some(true) => self.die_now(id).is_ok(),
+                // The ground round them is already at 10 cm: no room there.
+                Some(false) => false,
+                // Mid-step: after a tick or two.
+                None => { self.dying.push((id, 0)); true }
+            },
+            Err(_) => false,
+        }
+    }
+
+    /// Asks the engine to refine the coarse bricks round body `id` (its
+    /// soles' brick, the one under and the one above, two bricks either
+    /// side; `Levels::refine_at_boundary`). `Some(true)`: refined now;
+    /// `Some(false)`: nothing there to refine (or no such body); `None`: not
+    /// at a coarse step's boundary, ask again after a tick.
+    #[cfg(all(feature = "bodies", feature = "rot"))]
+    fn refine_for(&mut self, id: u64) -> Option<bool> {
+        let Some(pos) = self.bodies.as_ref().and_then(|b| b.list.iter().find(|b| b.id == id)).map(|b| b.pos) else { return Some(false) };
+        let bb = 100_000 * fv_core::world::B as i64;
+        let k = pos.map(|c| c.div_euclid(bb) as i32);
+        let w = &self.sim.world;
+        let nb = [w.nx / fv_core::world::B, w.ny / fv_core::world::B, w.nz / fv_core::world::B].map(|n| n as i32);
+        let fv_core::sim::Sim { levels, world, books, .. } = &mut self.sim;
+        let lv = levels.as_mut()?;
+        let mut keys = Vec::new();
+        for dz in -1..=1 { for dy in -2..=2 { for dx in -2..=2 {
+            let key = [k[0] + dx, k[1] + dy, k[2] + dz];
+            if (0..3).all(|i| (0..nb[i]).contains(&key[i])) && lv.is_coarse_key(key) { keys.push(key) }
+        }}}
+        if keys.is_empty() { return Some(false) }
+        if lv.refine_at_boundary(world, books, &keys) { Some(true) } else { None }
+    }
+
+    /// Valley deaths waiting for their ground: after each tick, ask again;
+    /// once refined, the death comes (or is refused for good); given up
+    /// after 64 ticks with no boundary.
+    #[cfg(all(feature = "bodies", feature = "rot"))]
+    fn finish_dying(&mut self) {
+        for (id, waited) in core::mem::take(&mut self.dying) {
+            match self.refine_for(id) {
+                Some(_) => { let _ = self.die_now(id); }
+                None if waited < 64 => self.dying.push((id, waited + 1)),
+                None => {}
+            }
+        }
     }
 
     /// Body `id` dies now (see `body_dies`), or the reason it can't.
