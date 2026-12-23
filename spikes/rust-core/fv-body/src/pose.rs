@@ -32,8 +32,10 @@
 //! - **Stand**: feet on their plants, a slow breath in the chest.
 //! - **Fall**: arms flung up and flailing, legs bent and kicking.
 //! - **Lie**: flat on the ground along the facing; over the last
-//!   [`GET_UP`] ticks of lying it gets up through a kneel (minimum-jerk
-//!   keys), ending exactly on the standing pose.
+//!   [`GET_UP`] ticks of lying it pushes up onto the hands and knees,
+//!   brings the feet in under the hips, hands still down, and stands (minimum-jerk keys,
+//!   blended keeping the limbs' lengths), ending exactly on the standing
+//!   pose.
 //! - **Eat**: the food hand rests in front of the chest; each bite it
 //!   rises to the mouth on `eat::hand_at_mouth`'s minimum-jerk curve,
 //!   elbow up and forward, the head dipping to meet it; the head nods with
@@ -53,7 +55,12 @@
 //!   lie on the back along the heading, legs forward, head behind
 //!   (`Hint::Sleep`). Getting down blends from standing (or the posture
 //!   it came from) on a minimum-jerk curve over the sim's ticks; getting
-//!   up from a kneel, a sit or lying goes through a one-knee kneel. A take
+//!   up from a kneel goes through a one-knee kneel; from lying on the
+//!   back it sits up onto the hands with the knees drawn up (`propped`),
+//!   rocks forward into a squat with the hands on the ground in front
+//!   (`squat`) and stands, and from a sit it goes the same way from the
+//!   hands; every stretch a length-keeping blend (`Pose::blend_rigid`)
+//!   on its own minimum-jerk curve. A take
 //!   from the kneel reaches out from the kneeling shoulder as `take` does.
 //! - **Climb**: facing the wall, hands and feet on their holds
 //!   (`climb::points`), the pelvis out from the wall over the contacts.
@@ -119,8 +126,9 @@ const UP: V = [0.0, 0.0, 1.0];
 const TAU: f32 = std::f32::consts::TAU;
 const PI: f32 = std::f32::consts::PI;
 
-/// Ticks a lying body takes to get up (the last of its `Lie` ticks).
-pub const GET_UP: f32 = 10.0;
+/// Ticks a lying body takes to get up (the last of its `Lie` ticks; a
+/// fall lies at least 20, `fall`): 1 s.
+pub const GET_UP: f32 = 20.0;
 /// One breath, ticks (4 s).
 const BREATH: f32 = 80.0;
 /// The foot joint sits this far above the sole (ankle and shoe), units.
@@ -276,6 +284,52 @@ impl Pose {
         for i in 0..COUNT { p.0[i] = lerp(self.0[i], o.0[i], t) }
         p
     }
+
+    /// Each arm and leg solved again from its root to its hand or foot, the
+    /// elbow or knee toward where it is now: the limbs back to their
+    /// lengths after the joints were moved one by one ([`out_of_solids`]).
+    fn fix_limbs(&mut self, r: &Rig) {
+        for k in 0..2 {
+            let (sh, el, h) = if k == 0 { (L_SHOULDER, L_ELBOW, L_HAND) } else { (R_SHOULDER, R_ELBOW, R_HAND) };
+            let pole = sub(self.0[el], self.0[sh]);
+            self.arm(r, k, self.0[h], pole);
+            let (hp, kn, f) = if k == 0 { (L_HIP, L_KNEE, L_FOOT) } else { (R_HIP, R_KNEE, R_FOOT) };
+            let pole = sub(self.0[kn], self.0[hp]);
+            self.leg(r, k, self.0[f], pole);
+        }
+    }
+
+    /// A blend that keeps the body's lengths: the joints blended as in
+    /// [`Pose::blend`], then each bone set back to its length (the spine,
+    /// neck, head, shoulders and hips to the blend of the two poses'
+    /// lengths, each from the joint before it along its blended
+    /// direction), and each arm and leg solved again from its new root to
+    /// its blended hand or foot, elbow or knee toward where the blend put
+    /// it. At `t` 0 and 1 it is the pose itself.
+    fn blend_rigid(&self, o: &Pose, t: f32, r: &Rig) -> Pose {
+        let q = self.blend(o, t);
+        let mut p = q.clone();
+        let l = |a: &Pose, i: usize, j: usize| len(sub(a.0[j], a.0[i]));
+        // Bone (i → j): from p's i along q's direction, at the blended length.
+        let bone = |p: &mut Pose, i: usize, j: usize| {
+            let d = sub(q.0[j], q.0[i]);
+            let n = l(self, i, j) + (l(o, i, j) - l(self, i, j)) * t;
+            p.0[j] = if len(d) < 1e-6 { add(p.0[i], sub(q.0[j], q.0[i])) } else { add(p.0[i], mul(norm(d), n)) };
+        };
+        for (i, j) in [(PELVIS, CHEST), (CHEST, NECK), (NECK, HEAD), (NECK, L_SHOULDER), (NECK, R_SHOULDER), (PELVIS, L_HIP), (PELVIS, R_HIP)] { bone(&mut p, i, j) }
+        // The way each elbow or knee points (out from the middle of its
+        // limb's line), blended between the two poses: a pole that turns
+        // smoothly, so the joint never flips across the limb.
+        let bend = |x: &Pose, i: usize, m: usize, e: usize| norm(sub(x.0[m], lerp(x.0[i], x.0[e], 0.5)));
+        let pole = |i: usize, m: usize, e: usize| lerp(bend(self, i, m, e), bend(o, i, m, e), t);
+        for k in 0..2 {
+            let (sh, el, h) = if k == 0 { (L_SHOULDER, L_ELBOW, L_HAND) } else { (R_SHOULDER, R_ELBOW, R_HAND) };
+            p.arm(r, k, q.0[h], pole(sh, el, h));
+            let (hp, kn, f) = if k == 0 { (L_HIP, L_KNEE, L_FOOT) } else { (R_HIP, R_KNEE, R_FOOT) };
+            p.leg(r, k, q.0[f], pole(hp, kn, f));
+        }
+        p
+    }
 }
 
 /// Where the ground is under a point, for the swing foot's next plant:
@@ -338,7 +392,7 @@ fn biped_figure(b: &Body, w: Option<&World>, partner: Option<&Body>, tick: u64, 
             let mut bl = b.clone();
             for k in 0..2 { bl.pos[k] += ((lf.f[k] * sh[0] + lf.l[k] * sh[1]) * UNIT as f32) as i64 }
             let mut p = if up <= 0.0 { lie(&bl, &r, lf, t) } else { get_up(&bl, b, &r, lf, fr, t, up) };
-            if let Some(w) = w { out_of_solids(&mut p, w, r.height) }
+            if let Some(w) = w { out_of_solids(&mut p, w, r.height); p.fix_limbs(&r) }
             (p, Hint::Rest, 0)
         }
         Mode::Climb(c) => (climb(b, w, &r, fr, t, c), Hint::Stand, 0),
@@ -584,23 +638,40 @@ fn lie(b: &Body, r: &Rig, fr: Frame, t: f32) -> Pose {
     pose.0[CHEST][2] += breath;
     pose.0[HEAD][2] = g[2] + 1.1;
     pose.hips(r, fr, 0.0);
-    // Legs straight back, a little apart, one knee drawn up a bit.
-    for k in 0..2 {
-        let s = side(k);
-        let mut foot = comb(&[(pose.hip(k), 1.0), (fr.f, -r.leg_reach() * if k == 0 { 0.97 } else { 0.85 }), (fr.l, s * 0.8)]);
-        foot[2] = g[2] + 0.6;
-        pose.leg(r, k, foot, comb(&[(UP, -1.0), (fr.l, s * 0.6)]));
-    }
+    // Legs back along the ground, a little apart.
+    ground_legs(&mut pose, r, fr, g, 0.5);
     // Arms on the ground: the left bent up by the head, the elbow out to
-    // the side; the right lying along the body. Elbows stay low.
+    // the side; the right hand flat by the chest (where it pushes up from
+    // when getting up). Elbows stay low.
     for k in 0..2 {
         let s = side(k);
-        let (ahead, out) = if k == 0 { (1.6, 1.4) } else { (-r.arm_reach() * 0.9, 0.9) };
+        let (ahead, out) = if k == 0 { (1.6, 1.4) } else { (0.2, 1.2) };
         let mut hand = comb(&[(pose.shoulder(k), 1.0), (fr.f, ahead), (fr.l, s * out)]);
         hand[2] = g[2] + 0.5;
         pose.arm(r, k, hand, comb(&[(fr.l, s), (fr.f, -0.2), (UP, 0.1)]));
     }
     pose
+}
+
+/// Both legs kneeling on the ground behind the hips (lying face down, and
+/// pushing up onto the hands and knees): each knee on the ground (its
+/// joint half a unit up) behind its hip and `spread` units out to its
+/// side, as far behind as the thigh's length allows, the shin flat on the
+/// ground behind it. Lengths exact whatever the hips' height (up to a
+/// thigh over the ground).
+fn ground_legs(p: &mut Pose, r: &Rig, fr: Frame, g: V, spread: f32) {
+    for k in 0..2 {
+        let s = side(k);
+        let hip = p.hip(k);
+        let kz = g[2] + 0.5;
+        let dz = (hip[2] - kz).clamp(0.0, r.thigh);
+        let back = (r.thigh * r.thigh - dz * dz - spread * spread).max(0.0).sqrt();
+        let knee = comb(&[([hip[0], hip[1], kz], 1.0), (fr.f, -back), (fr.l, s * spread), (UP, hip[2] - kz - dz)]);
+        let foot = comb(&[(knee, 1.0), (fr.f, -r.shin)]);
+        let (kn, f) = if k == 0 { (L_KNEE, L_FOOT) } else { (R_KNEE, R_FOOT) };
+        p.0[kn] = knee;
+        p.0[f] = foot;
+    }
 }
 
 /// Kneeling on the left knee, right foot planted ahead, hands on the
@@ -625,13 +696,119 @@ fn kneel(b: &Body, r: &Rig, fr: Frame) -> Pose {
     pose
 }
 
-/// Getting up: lie → kneel → stand as `up` goes 0 … 1, each half on a
-/// minimum-jerk curve.
+/// Sitting up off the back onto the hands (getting up from lying on the
+/// back): the pelvis where it lay, the trunk leaning back, the hands on
+/// the ground behind the hips (a hand that holds something carries it),
+/// the knees drawn up, the feet flat on the ground in front.
+fn propped(b: &Body, r: &Rig, fr: Frame) -> Pose {
+    let g = units(b.pos);
+    let mut p = Pose::new();
+    let pelvis = comb(&[(g, 1.0), (fr.f, -1.5), (UP, 0.95)]);
+    let lean = 0.7f32;
+    let torso = norm(comb(&[(UP, lean.cos()), (fr.f, -lean.sin())]));
+    p.upper(r, pelvis, torso, fr, 0.0, 0.0, norm(add(UP, mul(fr.f, 0.4))));
+    p.hips(r, fr, 0.0);
+    for k in 0..2 {
+        let s = side(k);
+        let foot = comb(&[(g, 1.0), (fr.f, 1.3), (fr.l, s * 0.8), (UP, SOLE)]);
+        p.leg(r, k, foot, comb(&[(UP, 1.0), (fr.f, 0.5), (fr.l, s * 0.2)]));
+    }
+    for k in 0..2 {
+        let s = side(k);
+        if b.hands[k].is_some() { p.arm(r, k, carry_hand(&p, r, fr, k), carry_pole(fr, k)); continue }
+        let mut h = comb(&[(p.hip(k), 1.0), (fr.f, -1.4), (fr.l, s * 1.2)]);
+        h[2] = g[2] + 0.4;
+        p.arm(r, k, h, comb(&[(fr.f, -1.0), (fr.l, s * 0.5), (UP, 0.3)]));
+    }
+    p
+}
+
+/// A deep squat over the feet (beside the soles' point), the trunk
+/// leaning forward, the hands on the ground in front of the feet (a hand
+/// that holds something carries it): the middle of getting up off the
+/// back.
+fn squat(b: &Body, r: &Rig, fr: Frame) -> Pose {
+    let g = units(b.pos);
+    let mut p = Pose::new();
+    let pelvis = comb(&[(g, 1.0), (fr.f, -0.9), (UP, 2.4)]);
+    let lean = 0.85f32;
+    let torso = norm(comb(&[(UP, lean.cos()), (fr.f, lean.sin())]));
+    p.upper(r, pelvis, torso, fr, 0.0, 0.0, norm(add(fr.f, mul(UP, 0.6))));
+    p.hips(r, fr, 0.0);
+    for k in 0..2 {
+        let s = side(k);
+        let foot = comb(&[(g, 1.0), (fr.l, s * 0.9), (UP, SOLE)]);
+        p.leg(r, k, foot, comb(&[(fr.f, 1.0), (UP, 0.6), (fr.l, s * 0.4)]));
+    }
+    for k in 0..2 {
+        let s = side(k);
+        if b.hands[k].is_some() { p.arm(r, k, carry_hand(&p, r, fr, k), carry_pole(fr, k)); continue }
+        let mut h = comb(&[(g, 1.0), (fr.f, 1.6), (fr.l, s * 0.8)]);
+        h[2] = g[2] + 0.4;
+        p.arm(r, k, h, comb(&[(fr.f, -0.6), (fr.l, s * 1.0)]));
+    }
+    p
+}
+
+/// Getting up: lie → hands and knees → feet in under the hips → stand as `up` goes
+/// 0 … 1, each stretch a length-keeping blend on a minimum-jerk curve.
 /// It lies and kneels as `bl` along `lf` (see [`lie_frame`]) and ends
 /// standing as `b` along its facing `fr`.
 fn get_up(bl: &Body, b: &Body, r: &Rig, lf: Frame, fr: Frame, t: f32, up: f32) -> Pose {
     let up = up.clamp(0.0, 1.0);
-    if up < 0.5 { lie(bl, r, lf, t).blend(&kneel(bl, r, lf), min_jerk(up * 2.0)) } else { kneel(bl, r, lf).blend(&stand(b, r, fr, t), min_jerk(up * 2.0 - 1.0)) }
+    let (a, k, u) = if up < 0.35 { (lie(bl, r, lf, t), all_fours(bl, r, lf), up / 0.35) }
+        else if up < 0.6 { (all_fours(bl, r, lf), tuck(bl, r, lf), (up - 0.35) / 0.25) }
+        else { (tuck(bl, r, lf), stand(b, r, fr, t), (up - 0.6) / 0.4) };
+    let mut p = a.blend_rigid(&k, min_jerk(u), r);
+    // Pushing up, the knees stay on the ground and slide in under the hips.
+    if up < 0.35 { ground_legs(&mut p, r, lf, units(bl.pos), 0.5 * (1.0 - min_jerk(u))) }
+    p
+}
+
+/// On the hands and feet, the feet drawn in under the hips (kept high),
+/// the knees bent forward off the ground: from the hands and knees to
+/// standing.
+fn tuck(b: &Body, r: &Rig, fr: Frame) -> Pose {
+    let g = units(b.pos);
+    let mut p = Pose::new();
+    let pelvis = comb(&[(g, 1.0), (fr.f, -0.6), (UP, r.thigh * 0.97 + 0.5)]);
+    let lean = 1.25f32;
+    let torso = norm(comb(&[(UP, lean.cos()), (fr.f, lean.sin())]));
+    p.upper(r, pelvis, torso, fr, 0.0, 0.0, norm(add(fr.f, mul(UP, -0.3))));
+    p.hips(r, fr, 0.0);
+    for k in 0..2 {
+        let s = side(k);
+        p.leg(r, k, comb(&[(g, 1.0), (fr.l, s * 0.9), (UP, SOLE)]), comb(&[(fr.f, 1.0), (fr.l, s * 0.3)]));
+    }
+    for k in 0..2 {
+        let s = side(k);
+        let mut h = add(p.shoulder(k), mul(fr.l, s * 0.2));
+        h[2] = g[2] + 0.4;
+        p.arm(r, k, h, comb(&[(fr.f, -1.0), (fr.l, s * 0.3)]));
+    }
+    p
+}
+
+/// Pushed up off the front onto the hands and knees (the first key of
+/// getting up from lying face down): the knees under the hips, the shins
+/// flat behind, the hands under the shoulders, the back level.
+fn all_fours(b: &Body, r: &Rig, fr: Frame) -> Pose {
+    let g = units(b.pos);
+    let mut p = Pose::new();
+    // The knee on the ground under the hip, the shin flat behind it.
+    let pelvis = comb(&[(g, 1.0), (fr.f, -0.5), (UP, r.thigh * 0.97 + 0.5)]);
+    let lean = 1.3f32;
+    let torso = norm(comb(&[(UP, lean.cos()), (fr.f, lean.sin())]));
+    p.upper(r, pelvis, torso, fr, 0.0, 0.0, norm(add(fr.f, mul(UP, -0.3))));
+    p.hips(r, fr, 0.0);
+    ground_legs(&mut p, r, fr, g, 0.0);
+    for k in 0..2 {
+        let s = side(k);
+        let mut h = add(p.shoulder(k), mul(fr.l, s * 0.2));
+        h[2] = g[2] + 0.4;
+        p.arm(r, k, h, comb(&[(fr.f, -1.0), (fr.l, s * 0.3)]));
+    }
+    p
 }
 
 /// The drawn hint for a person's posture (`fv_draw`'s stand-ins: graze is
@@ -660,7 +837,7 @@ fn rest(b: &Body, r: &Rig, fr: Frame, t: f32, frac: f32, rs: &crate::rest::Resti
     use crate::wild::Posture as P;
     let u = ((rs.t as f32 + frac) / rs.n.max(1) as f32).clamp(0.0, 1.0);
     match rs.stage {
-        Stage::Settle => rest_full(b, r, fr, t, rs.from).blend(&rest_full(b, r, fr, t, Some(rs.posture)), min_jerk(u)),
+        Stage::Settle => rest_full(b, r, fr, t, rs.from).blend_rigid(&rest_full(b, r, fr, t, Some(rs.posture)), min_jerk(u), r),
         Stage::Hold => {
             match rs.take.as_ref().filter(|tk| tk.tick < tk.total()) {
                 // Leaning down from the kneel as the hand goes out.
@@ -670,9 +847,25 @@ fn rest(b: &Body, r: &Rig, fr: Frame, t: f32, frac: f32, rs: &crate::rest::Resti
         }
         Stage::Rise => {
             let from = rest_full(b, r, fr, t, Some(rs.posture));
-            if matches!(rs.posture, P::Stoop) { return from.blend(&stand(b, r, fr, t), min_jerk(u)) }
-            let mid = kneel(b, r, fr);
-            if u < 0.5 { from.blend(&mid, min_jerk(u * 2.0)) } else { mid.blend(&stand(b, r, fr, t), min_jerk(u * 2.0 - 1.0)) }
+            // The keys after the posture itself, and where each is reached
+            // (`u`); each stretch on its own minimum-jerk curve.
+            let keys: Vec<(f32, Pose)> = match rs.posture {
+                P::Stoop => vec![(1.0, stand(b, r, fr, t))],
+                // Off the back: sit up onto the hands, the feet drawn in;
+                // rock forward into a squat over the feet, the hands on the
+                // ground in front; stand up.
+                P::Lie => vec![(0.35, propped(b, r, fr)), (0.65, squat(b, r, fr)), (1.0, stand(b, r, fr, t))],
+                // From sitting (already on the hands behind): the feet
+                // drawn in, then the squat, then up.
+                P::Sit => vec![(0.25, propped(b, r, fr)), (0.6, squat(b, r, fr)), (1.0, stand(b, r, fr, t))],
+                _ => vec![(0.5, kneel(b, r, fr)), (1.0, stand(b, r, fr, t))],
+            };
+            let mut a = (0.0, from);
+            for (at, k) in keys {
+                if u <= at { return a.1.blend_rigid(&k, min_jerk((u - a.0) / (at - a.0)), r) }
+                a = (at, k);
+            }
+            a.1
         }
     }
 }
