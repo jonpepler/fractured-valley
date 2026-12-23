@@ -123,19 +123,19 @@ fn shown(light: vec3<f32>) -> vec3<f32> {
     let dev = max((l3.r - l3.b) / sum - mix(T_SKY, T_SUN, k), -0.1);
     var c = mix(lk.amb.rgb, lk.key.rgb, k) * warmth(lk.key.w * k * dev);
     c = c / dot(c, LUMA);
-    // Night: dim light turns cool, and `hazed` takes part of the colour
-    // out of the surface too, as rod vision does (about half its hue
-    // kept, so moonlit grass stays a dark green-blue, not frost). An eye
-    // adapted to a fire lifts the dim surroundings (the firelit middle
-    // keeps its exposure); one adapted to the moon sees them a little
-    // dimmer than daylight's grade would.
+    // Night: dim light turns cool, and `hazed` takes most of the colour
+    // out of the surface too, as rod vision does. An eye adapted to the
+    // moon sees the moonlit world dark and nearly colourless (a quarter
+    // of its hue, a faint blue-grey cast), shapes still read; one adapted
+    // to a fire lifts the dim surroundings and sees them bluer (the
+    // firelit middle keeps its exposure).
     let m = lk.nightp.x * clamp((lk.night.w - log2(sum) * 0.30103) / 1.3, 0.0, 1.0);
     night_seen = m;
     let lift = lk.nightp.y;
     let fire = 0.5 * lift;
-    c = mix(c, mix(lk.night.rgb, vec3<f32>(1.0), fire), m * mix(0.3, 1.0, fire));
+    c = mix(c, mix(lk.night.rgb, vec3<f32>(1.0), fire), m * mix(0.5, 1.0, fire));
     c = c / dot(c, LUMA);
-    return snapped * c * (1.0 + lift * m - 0.35 * m * (1.0 - 0.5 * lift));
+    return snapped * c * (1.0 + lift * m - 0.62 * m * (1.0 - 0.5 * lift));
 }
 
 // The last touches to a lit surface at depth key `key` and height `z`
