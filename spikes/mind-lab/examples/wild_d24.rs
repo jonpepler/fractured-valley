@@ -27,7 +27,8 @@ fn main() {
             for r in 0..4 {
                 let noticed = alive.iter().filter(|&&i| x.noticed[i] & (1 << r) != 0).count();
                 let sick = alive.iter().filter(|&&i| x.sick[i] as usize == r + 1).count();
-                println!("  ill24 {:7}: exposures {:9}, cases {:5}, deaths {:4}, sick now {:3}, alive who have noticed it {noticed}/{}", ROUTES[r], x.exposures[r], x.cases[r], deaths(cause[r]), sick, alive.len());
+                println!("  ill24 {:7}: exposures {:9}, cases {:5}, deaths {:4} (expected from who fell sick {:.2}), sick now {:3}, alive who have noticed it {noticed}/{}",
+                    ROUTES[r], x.exposures[r], x.cases[r], deaths(cause[r]), x.expect_ppm[r] as f64 / 1e6, sick, alive.len());
             }
             let foul = alive.iter().filter(|&&i| x.foul[i] != u32::MAX).count();
             println!("  ill24 background (ill_other, labelled): deaths {}; alive holding a water believed foul {foul}", deaths(Cause::IllOther));

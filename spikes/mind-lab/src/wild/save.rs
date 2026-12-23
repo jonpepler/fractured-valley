@@ -116,7 +116,7 @@ impl Ck for ExtD24 {
 }
 fresh!(Accid { risk_ppb, ticks, infant_deaths, other_deaths, infant_r_sum, infant_days });
 fresh!(LeftRec { day, uid, slot, age, village });
-fresh!(Ill { sick, until, since, immune, noticed, foul, last_water, drinks_now, drinks_last, exposures, cases, wound_src, wound_cases, wound_deaths });
+fresh!(Ill { sick, until, since, immune, noticed, foul, last_water, drinks_now, drinks_last, exposures, cases, wound_src, wound_cases, wound_deaths, expect_ppm });
 fresh!(Ext3 { uid, female, born, life, last_birth, carer, mother, logged, next_uid, day_done, births, deaths, blocked, given_j, given_ml, got_j, got_ml, nuts, nuts_taken, nuts_put, nuts_dropped, dried, dried_spoilt });
 fresh!(super::sim::Gen { retired });
 fresh!(DeathAt { dist_m, wet, asleep, fat_mj });

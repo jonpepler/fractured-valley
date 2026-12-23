@@ -87,6 +87,10 @@ pub struct Ill {
     pub exposures: [u64; 4], pub cases: [u32; 4],
     /// Per slot: what made its last wound (`WS_*`); wounds gone bad and their deaths, by that.
     pub wound_src: Vec<u8>, pub wound_cases: [u32; 4], pub wound_deaths: [u32; 4],
+    /// By route: the sum over sick days of that day's chance of dying (per million: `FATAL_PPM` ×
+    /// age × condition), so the deaths expected from who fell sick, set against those seen. A
+    /// count only; it changes no one's fate.
+    pub expect_ppm: [u64; 4],
 }
 /// What made a wound (`World::ill_wound`): a predator, violence (WO23's fights), an accident, other.
 pub const WS_PREDATOR: u8 = 0;
@@ -490,6 +494,7 @@ impl World {
                 let route = r as usize - 1;
                 let size = self.size(i);
                 let p = FATAL_PPM[route] * ill_age_factor(self.age(i)) / 1000 * ill_cond_factor(self.bodies[i].fat, size) / 1000;
+                self.d24.ill.expect_ppm[route] += p.clamp(0, 1_000_000) as u64;
                 if (roll(self.seed, uid, day as u64, 0xd25d, 1_000_000) as i64) < p {
                     if route == WOUND { self.d24.ill.wound_deaths[self.d24.ill.wound_src[i] as usize] += 1; }
                     let b = &mut self.bodies[i]; b.alive = false; b.died = Some((day as u32, ILL_CAUSE[route])); continue;
