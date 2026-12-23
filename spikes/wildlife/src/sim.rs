@@ -87,6 +87,12 @@ pub struct Sim {
 /// to `DEN_CM` away (a labelled stand-in for her trips back to the earth) [U]; from then to twice
 /// the weaning age she brings them food (`provision_target`).
 pub const DEN_D: u32 = 28;
+/// A den-raising parent carries food to its young down to this condition (per mille of its most
+/// fat), and suckles down to `DEN_MILK_FLOOR_PM`; the dog fox feeds a vixen for her last
+/// `LATE_PREG_D` days of pregnancy (`Sim::provision_target`) [D/U there].
+pub const DEN_PROVISION_PM: i64 = 150;
+pub const DEN_MILK_FLOOR_PM: i64 = 100;
+pub const LATE_PREG_D: u32 = 14;
 pub const DEN_CM: i64 = 20_000;
 
 /// The most earthworm a forager takes in a tick (mg dry): an experienced fox on a good worming night
@@ -614,17 +620,37 @@ impl Sim {
     /// range holds the den stands in for the father, and a second male for a helper) [S: dog foxes
     /// bring food to the vixen at the earth and later to the cubs; Macdonald 1979, *Nature* 282:
     /// 69–71, saw two males of one group both bring food to the dominant pair's cubs; U: how much].
+    /// He also feeds a vixen of his kind in the last `LATE_PREG_D` days of her pregnancy, when she
+    /// keeps to the earth [U: dog foxes bring food to the vixen around the birth (Macdonald 1987;
+    /// Harris & Baker 2001), the days before it unread].
+    ///
+    /// **Condition limits.** A den-raising parent keeps carrying food until its own store is down to
+    /// `DEN_PROVISION_PM` of the most it can carry: rearing cubs runs fox fat down from a peak of
+    /// 13–16 % of body mass to 3–4 % by weaning (Winstanley, Saunders & Buttemer 1999 [U, via
+    /// wildlifeonline]), about 230–270 ‰ of the peak here, so parents feed cubs well below the 500 ‰
+    /// this was (unsourced, which stopped provisioning in seed 3 and starved four cubs at 62–66 days,
+    /// just after weaning, before cubs forage much for themselves at about 10–12 weeks [U]).
     fn provision_target(&self, i: usize) -> Option<usize> {
         const PROVISION_CM: i64 = 20_000;
         let a = &self.animals[i];
         let den = crate::species::dens(a.species());
-        // A den-raiser carries food home only while in good condition [U: 500‰]: a bird while fair.
-        if !(a.species().plan == crate::species::Plan::Bird || den) || a.condition() < if den { 500 } else { 250 } { return None; }
+        // A den-raiser carries food home down to `DEN_PROVISION_PM`; a bird while fair [U: 250‰].
+        if !(a.species().plan == crate::species::Plan::Bird || den) || a.condition() < if den { DEN_PROVISION_PM } else { 250 } { return None; }
         let sire = den && !a.female && a.mature(self.tick);
         // A den-raiser brings solids from the end of the den days to twice the weaning age.
         let (from_d, to_d) = if den { (DEN_D, a.species().wean_d * 2) } else { (0, a.species().wean_d) };
         let mut best: Option<(i64, u32, usize)> = None;
         for (j, b) in self.animals.iter().enumerate() {
+            // The dog fox: a vixen near her time (`LATE_PREG_D`).
+            if sire && b.sp == a.sp && b.female && b.preg_n > 0 && b.preg_due <= self.tick + LATE_PREG_D * DAY {
+                if dist(a.x, a.y, b.x, b.y) > PROVISION_CM { continue; }
+                let cap = (b.species().gut_mg * b.lean / b.species().lean_mg.max(1)).max(1);
+                let fill = b.gut.total() * 1000 / cap;
+                if fill >= 900 { continue; }
+                let need = b.condition() * 1000 + fill;
+                if best.is_none_or(|x| (need, b.id) < (x.0, x.1)) { best = Some((need, b.id, j)); }
+                continue;
+            }
             // The dog fox: a vixen with cubs in their den days (she has a young under `DEN_D` days).
             let j = if sire && b.sp == a.sp && b.mother.is_some() && b.age_d(self.tick) < DEN_D {
                 match b.mother.and_then(|m| self.index_of(m)) { Some(m) => m, None => continue }
@@ -676,8 +702,11 @@ impl Sim {
         let near = dist(a.x, a.y, self.animals[m].x, self.animals[m].y) <= reach;
         if !near { return; }
         // A mother in poor condition lets her milk fail rather than starve herself (the young
-        // die first, as a thin mother's pregnancy is resorbed) [U: 200‰].
-        if self.animals[m].condition() < 200 { return; }
+        // die first, as a thin mother's pregnancy is resorbed) [U: 200‰]; a den-raiser only
+        // below `DEN_MILK_FLOOR_PM`, since a vixen suckles her fat down to about 250 ‰ by weaning
+        // (`provision_target`).
+        let floor = if crate::species::dens(self.animals[m].species()) { DEN_MILK_FLOOR_PM } else { 200 };
+        if self.animals[m].condition() < floor { return; }
         let give = want.min(room).min(self.animals[m].fat);
         self.animals[m].fat -= give;
         self.animals[i].gut.0[Sub::Fat as usize] += give;

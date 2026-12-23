@@ -77,10 +77,12 @@ fn dog_fox_provisions_the_vixen() {
     let di = s.index_of(dog).unwrap();
     let g0 = s.animals[vi].gut.get(Sub::Lean);
     let d0 = s.animals[di].gut.get(Sub::Lean);
+    // (He fed her in the last days of her pregnancy too, `sim::LATE_PREG_D`.)
+    assert!(g0 > 0, "vixen fed before the birth");
     for _ in 0..40 { s.step(&mut b); }
     assert!(s.animals[vi].gut.get(Sub::Lean) > g0 + 20_000, "vixen fed: {} → {}", g0, s.animals[vi].gut.get(Sub::Lean));
-    // (He fed himself before the cubs were born; since then his gut has only emptied.)
-    assert!(s.animals[di].gut.get(Sub::Lean) < d0, "the dog gave it all away");
+    // (He gives it all away: his gut has only emptied.)
+    assert!(s.animals[di].gut.get(Sub::Lean) <= d0, "the dog gave it all away");
     assert_eq!(s.mass_gap(), 0);
     assert_eq!(s.energy_gap(), 0);
     assert_eq!(s.first_impossible(), None);
