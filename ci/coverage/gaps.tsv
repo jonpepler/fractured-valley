@@ -12,7 +12,6 @@ spikes/planet/tests/ice.rs	WO18 planet	2026-12-23	pending planet landing: the jo
 spikes/planet/tests/nesting.rs	WO18 planet	2026-12-23	pending planet landing: the job comes in the push that replaces this package (lead, 23 Dec)
 spikes/planet/tests/rest.rs	WO18 planet	2026-12-23	pending planet landing: the job comes in the push that replaces this package (lead, 23 Dec)
 spikes/planet/tests/threads.rs	WO18 planet	2026-12-23	pending planet landing: the job comes in the push that replaces this package (lead, 23 Dec)
-spikes/rust-core/fv-body/tests/bridge.rs probe_breaking_load	WO24 bodies	2026-12-23	a tool, not a test: move it to examples/
 spikes/rust-core/fv-core/tests/gen_world.rs a_refined_patch_in_the_default_breeze	engine	2026-12-23	fails (window coupling): make it an expected failure
 spikes/rust-core/fv-core/tests/levels.rs explore_strip	engine	2026-12-23	a tool, not a test: move it to examples/
 spikes/rust-core/fv-core/tests/levels.rs row4_at_scale_long_strip	engine	2026-12-23	slow: a nightly job

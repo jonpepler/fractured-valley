@@ -117,21 +117,31 @@ fn a_crowd_on_the_plank_breaks_it_and_falls() {
     assert!(falls > 0, "they fell with it");
 }
 
-/// Probe: the central load (µN, spread over the plank's middle cells) at
-/// which the plank first breaks.
+/// Whether the rotten one-cell plank breaks under `kn` kN on its middle.
+fn breaks_under(kn: i64) -> bool {
+    let mut sim = Sim::new(scene_rot(1, 1), Sky::NIGHT);
+    let full = plank_cells(&sim, 1);
+    let loads = mid_loads(kn, 0);
+    // Written before every step: the step clears it.
+    for _ in 0..30 { sim.world.body_loads = loads.clone(); sim.step() }
+    plank_cells(&sim, 1) < full
+}
+
+/// The load that breaks it is between six and eight kN: nine to twelve people.
 #[test]
-#[ignore]
-fn probe_breaking_load() {
-    for (thick, sound) in [(1usize, 1i64)] {
-        for kn in [1i64, 2, 3, 4, 6, 8, 12, 16] {
-            let mut sim = Sim::new(scene_rot(thick, sound), Sky::NIGHT);
-            let full = plank_cells(&sim, thick);
-            let loads = mid_loads(kn, 0);
-            // Written before every step: the step clears it.
-            for _ in 0..30 { sim.world.body_loads = loads.clone(); sim.step() }
-            eprintln!("thick {thick} sound {sound} load {kn} kN: broke {}", plank_cells(&sim, thick) < full);
-        }
-    }
+fn the_plank_breaks_between_six_and_eight_kilonewtons() {
+    assert!(!breaks_under(2) && !breaks_under(6), "it holds eight people");
+    assert!(breaks_under(8) && breaks_under(12), "and breaks under twelve");
+}
+
+/// Known gap (23 Dec 2026, owner the engine worker): from 16 kN up it doesn't
+/// break at all. fv-core's structure check (`structure::solve_piece`) takes a
+/// piece that sags over 1 cm for a loose mechanism and breaks nothing in it;
+/// 14 kN sags just less than that, 16 kN more.
+#[test]
+#[should_panic(expected = "holds under a load that is more than enough")]
+fn a_load_more_than_enough_breaks_the_plank_too() {
+    for kn in [16, 40] { assert!(breaks_under(kn), "holds under a load that is more than enough: {kn} kN") }
 }
 
 /// Engine condition 5: the books stay exact through a break under load,
