@@ -205,6 +205,9 @@ impl Flora {
             if t.soil == 0 || t.has_grass(&sim.world) { continue }
             let tg = t.grass_at();
             if tg[2] >= sim.world.nz || sim.world.get(tg[0], tg[1], tg[2]).substance != NONE { continue }
+            // Only into the open: not into a dark, sealed pocket under
+            // something (a dug hollow under a floating tuft, a cave).
+            if tg[2] + 1 < sim.world.nz && sim.world.get(tg[0], tg[1], tg[2] + 1).substance != NONE { continue }
             // Only onto ground no more than one cell higher or lower.
             if (t.top as i64 - c.top as i64).abs() > 2 { continue }
             let m = full / 25;

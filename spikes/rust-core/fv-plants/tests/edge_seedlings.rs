@@ -83,3 +83,25 @@ fn a_fresh_seedling_survives_its_first_minutes_in_sun() {
         }
     }
 }
+
+/// Grass doesn't spread into a sealed pocket under a floating tuft (WO31 bug 14's setup).
+#[test]
+fn grass_does_not_spread_into_a_sealed_pocket() {
+    let v = fv_core::scene::valley(5, 12, 12, 1_200);
+    let mut world = v.world;
+    // Dig the top soil cell under a grass tuft (before the books start): the
+    // tuft floats over an air pocket.
+    let probe = Sim::new(world.clone(), Sky::afternoon());
+    let c = Flora::new(&probe, 5, 150).columns.into_iter().find(|c| c.has_grass(&probe.world) && c.soil >= 3).expect("a grassed column");
+    let top = c.soil_at(0);
+    let t = world.get(top[0], top[1], top[2]).gas_temperature();
+    let subs = world.subs.clone();
+    world.set(top[0], top[1], top[2], Cell::air(t, &subs));
+    let mut sim = Sim::new(world, Sky::afternoon());
+    let mut flora = Flora::new(&sim, 5, 150);
+    flora.grow_days(&mut sim, 200);
+    assert_eq!(sim.world.get(top[0], top[1], top[2]).substance, NONE, "grass grew into the sealed pocket");
+    assert_eq!(sim.energy_gap(), 0);
+    assert_eq!(sim.mass_gap(), 0);
+    assert!(sim.first_impossible().is_none());
+}
