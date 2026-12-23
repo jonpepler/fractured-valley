@@ -44,6 +44,28 @@ pub struct Spec<'a> {
     pub caption2: &'a str,
 }
 
+/// Visible light arriving at the top of the ground on rings round (hx, hy):
+/// the sum of the bands, µJ in a tick on a 10 cm cell, and how many cells.
+fn rings(sim: &Sim, hx: f32, hy: f32, radii: &[f32]) -> Vec<(i64, i64)> {
+    let w = &sim.world;
+    radii.iter().map(|&r| {
+        let (mut sum, mut k) = (0i64, 0i64);
+        for a in 0..32 {
+            let th = a as f32 / 32.0 * std::f32::consts::TAU;
+            let (x, y) = ((hx + r * th.cos()).round() as isize, (hy + r * th.sin()).round() as isize);
+            if x < 0 || y < 0 || x as usize >= w.nx || y as usize >= w.ny { continue }
+            let (x, y) = (x as usize, y as usize);
+            let Some(z) = (0..w.nz).rev().find(|&z| w.get(x, y, z).substance != fv_core::substance::NONE) else { continue };
+            // The light arriving at the ground's top face is counted in the air cell above it.
+            for zz in [z, (z + 1).min(w.nz - 1)] {
+                if let Some(l) = sim.light.incident.get(w.idx(x, y, zz)) { sum += l[0] + l[1] + l[2]; }
+            }
+            k += 1;
+        }
+        (sum, k)
+    }).collect()
+}
+
 pub fn run(w: &World, s: Spec) {
     let t0 = Instant::now();
     let side = s.side;
@@ -100,6 +122,7 @@ pub fn run(w: &World, s: Spec) {
     let preroll_s = t.elapsed().as_secs_f64();
     let burning = |w: &World| { let mut n = 0; for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { if w.get(x, y, z).lit { n += 1 } } } } n };
     println!("clip: 3 of {} kindling cells heated; {} cells burning after the preroll", s.light.len(), burning(&sim.world));
+
     // Film.
     // The caption: a first line at full size, the rule's sentence smaller and wrapped.
     let (k, k2) = (s.scale as i32, (s.scale as i32 * 2 / 3).max(1));
@@ -122,10 +145,16 @@ pub fn run(w: &World, s: Spec) {
     let mut viewer = Viewer::new();
     let frames = s.seconds * 20;
     let (mut t_sim, mut t_draw) = (0.0, 0.0);
+    // How far the hearth's light reaches, averaged over the filmed ticks.
+    const RADII: [f32; 6] = [3.0, 5.0, 10.0, 20.0, 30.0, 50.0];
+    let nl = s.light.len().max(1) as f32;
+    let (hx, hy) = (s.light.iter().map(|c| c[0] as f32).sum::<f32>() / nl - s.corner[0] as f32, s.light.iter().map(|c| c[1] as f32).sum::<f32>() / nl - s.corner[1] as f32);
+    let mut acc = vec![(0i64, 0i64); RADII.len()];
     for f in 0..frames {
         let t = Instant::now();
         step(&mut sim, &mut bodies);
         let view = viewer.view_sim(&sim);
+        if !s.light.is_empty() { for (a, r) in acc.iter_mut().zip(rings(&sim, hx, hy, &RADII)) { a.0 += r.0; a.1 += r.1 } }
         t_sim += t.elapsed().as_secs_f64();
         let t = Instant::now();
         let mut figs = bodies.figures(Some(&sim.world), sim.world.tick, 0.0);
@@ -153,6 +182,10 @@ pub fn run(w: &World, s: Spec) {
     assert_eq!(sim.mass_gap(), 0, "clip: mass gap");
     assert!(sim.first_impossible().is_none(), "clip: impossible {:?}", sim.first_impossible());
     for b in &bodies.list { assert_eq!(b.gap(), (0, 0), "clip: body {} books", b.id) }
+    if !s.light.is_empty() {
+        let txt: Vec<String> = RADII.iter().zip(&acc).map(|(r, a)| { let m = if a.1 > 0 { a.0 as f64 / a.1 as f64 } else { 0.0 }; format!("{:.1} m: {:.1} µJ/tick ({:.4} W/m²)", r / 10.0, m, m * 2e-3) }).collect();
+        println!("clip: hearth light on the ground, mean over the film: {}", txt.join("; "));
+    }
     println!("{path}");
     println!("clip: {} bodies, {}×{}×{} window, preroll {} ticks {:.0} s; {} frames: sim {:.2} s, draw {:.2} s a frame; books exact (window and bodies); wall {:.0} s",
              ids.len(), side, side, nz, s.preroll, preroll_s, frames, t_sim / frames as f64, t_draw / frames as f64, t0.elapsed().as_secs_f64());
