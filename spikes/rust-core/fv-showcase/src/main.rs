@@ -412,9 +412,8 @@ fn mind_villagers(camp: &camp::Camp, lay: &Layout, t_s: f32, seed: u64) -> (Vec<
 
 /// The village's people as fv-body actors: where the mind says each is and
 /// what it is doing. Walkers and runners walk; anyone standing stands;
-/// gatherers stand too (fv-body has no stoop to gather yet). Sitters and
-/// sleepers outside the hut are left out (no such posture for people yet).
-/// Returns (actors, in the hut, out of frame, left out).
+/// gatherers stoop, sitters sit and sleepers in the open lie down (WO24's
+/// postures). Returns (actors, in the hut, out of frame, left out: now none).
 fn village_actors(camp: &camp::Camp, lay: &Layout, seed: u64) -> (Vec<bodies::Actor>, usize, usize, usize) {
     use camp::Doing;
     let door = [lay.hut[0] as f32 + 25.0, lay.hut[1] as f32 + 10.0];
@@ -427,8 +426,12 @@ fn village_actors(camp: &camp::Camp, lay: &Layout, seed: u64) -> (Vec<bodies::Ac
         let want = match p.doing {
             Doing::Walk => bodies::Want::Move(1_300),
             Doing::Run => bodies::Want::Move(3_500),
-            Doing::Stand | Doing::Gather => bodies::Want::Stand,
-            Doing::Sit | Doing::Sleep => { left += 1; continue }
+            Doing::Stand => bodies::Want::Stand,
+            // WO24's people's postures (cb8b336): gathering stoops, sitting sits,
+            // sleeping out in the open lies down.
+            Doing::Gather => bodies::Want::Pose(Posture::Stoop),
+            Doing::Sit => bodies::Want::Pose(Posture::Sit),
+            Doing::Sleep => bodies::Want::Pose(Posture::Lie),
         };
         v.push(bodies::Actor { key: 1_000 + p.idx as u64, build: fv_body::body::Build::PERSON, at: [x, y], heading: p.heading, want, colours: Some(earthy(seed ^ (p.idx as u64 * 7919))), marks: Vec::new() });
     }
@@ -594,7 +597,7 @@ fn main() {
             match flora.transplant_why(&mut sim, g, (a.size as f64 * fx) as usize, (a.size as f64 * fy) as usize) { Ok(_) => placed += 1, Err(e) => println!("transplant at ({fx}, {fy}) refused: {e:?}") }
         }
         match flora.transplant_why(&mut sim, &birch, lay.hut[0].saturating_sub(24), lay.hut[1].saturating_sub(10)) { Ok(_) => placed += 1, Err(e) => println!("transplant by the hut refused: {e:?}") }
-        grown_note = format!("; trees pre-grown {} years (provisional)", a.tree_years);
+        grown_note = format!(" (trees pre-grown {} years, provisional)", a.tree_years);
         println!("{placed} grown trees transplanted");
     } else if a.plants {
     // Saplings: two oaks and three birches, and a birch by the hut.
@@ -619,7 +622,7 @@ fn main() {
     // The caption rule's sentence, fixed for the run, wrapped to the frame;
     // the band under the picture holds the date line and all of it.
     let who = match a.villagers.as_str() { "mind" => "village (mind-lab)", "script" => "SCRIPTED villagers", _ => "" };
-    let line = format!("sim: ground, light, plants (provisional grass phenology{grown_note}), rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; some deaths a labelled stand-in for unmodelled predators) | *overlay", if who.is_empty() { "" } else { ", " });
+    let line = format!("sim: ground, light, plants{grown_note}, rot, bodies (fv-body) | composited: {who}{}wildlife (WO26 lab; some deaths a labelled stand-in for unmodelled predators) | *overlay", if who.is_empty() { "" } else { ", " });
     let (kk, kk2) = (a.scale.max(1) as i32, (a.scale.max(1) as i32 * 2 / 3).max(1));
     let rule = wrap(&line, width as i32 - 8 * kk, kk2);
     let band = (14 * kk + 10 * kk2 * rule.len() as i32) as u32;
@@ -787,7 +790,7 @@ fn main() {
             actors.extend(v);
         }
         match (a.villagers.as_str(), camp.as_ref()) {
-            ("mind", Some(c)) => { let (v, inside, away, left) = village_actors(c, &lay, a.seed); camp_note = format!("village: {} drawn, {inside} in the hut, {away} out of frame, {left} sitting or asleep (not drawn)", v.len()); actors.extend(v) }
+            ("mind", Some(c)) => { let (v, inside, away, left) = village_actors(c, &lay, a.seed); let _ = left; camp_note = format!("village: {} drawn, {inside} in the hut, {away} out of frame", v.len()); actors.extend(v) }
             ("script", _) => figures.extend(villagers(&lay, day, hour, a.seed)),
             _ => {}
         }

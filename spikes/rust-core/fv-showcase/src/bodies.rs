@@ -11,9 +11,8 @@
 //! body stands at the end. The window is thrown away: nothing flows back to
 //! the engine world, the minds or the lab (a seam, listed in the design note).
 //!
-//! What fv-body can't do yet is left out, not faked: people sitting, lying
-//! asleep or stooping to gather (fv-body has no such posture for people);
-//! dead animals (no carcass body). Those are counted, not drawn.
+//! What fv-body can't do yet is left out, not faked: dead animals (no
+//! carcass body yet). Those are counted, not drawn.
 
 use fv_body::wild::Posture;
 use fv_body::{Act, Bodies};
@@ -95,7 +94,9 @@ fn one(w: &World, sky: Sky, a: &Actor, ticks: u32, tick0: u64) -> Option<Figure>
         }
         Want::Pose(p) => { bodies.act(id, Act::Posture(p), &mut sim); }
     }
-    for _ in 0..ticks { bodies.write_loads(&mut sim.world); sim.step(); bodies.step(&mut sim); }
+    // Settling into a posture takes up to 60 ticks (lying down), so posed bodies get longer.
+    let n = if matches!(a.want, Want::Pose(_)) { ticks.max(60) } else { ticks };
+    for _ in 0..n { bodies.write_loads(&mut sim.world); sim.step(); bodies.step(&mut sim); }
     let mut f = bodies.figures(Some(&sim.world), sim.world.tick, 0.0).into_iter().next()?;
     let off = [x0 as f32, y0 as f32, z0 as f32];
     for k in 0..3 { f.at[k] += off[k] }
