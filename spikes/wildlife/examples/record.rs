@@ -683,6 +683,8 @@ fn main() {
         let mut f = f.clone();
         let gcm = ground_cm(&sim.valley, f.at[0] * CELL_CM, f.at[1] * CELL_CM);
         f.at[2] = (gcm - base) * a.relief / CELL_CM + (f.at[2] - gcm / CELL_CM);
+        // This CPU stand-in poses every figure itself (on the relief-scaled ground, per frame).
+        f.joints.clear();
         f
     };
     let snapshot = |sim: &Sim, prev: &[Figure]| { let mut v = draw::figures(sim); draw::carry_facing(sim, prev, &mut v); v.iter().map(|f| scaled(sim, f)).collect::<Vec<_>>() };
@@ -887,6 +889,8 @@ mod minds {
             let mut f = f.clone();
             let gcm = ground_cm(&sim.valley, f.at[0] * CELL_CM, f.at[1] * CELL_CM);
             f.at[2] = (gcm - base) * a.relief / CELL_CM + (f.at[2] - gcm / CELL_CM);
+            // This CPU stand-in poses every figure itself (on the relief-scaled ground, per frame).
+            f.joints.clear();
             f
         };
         let snapshot = |sim: &Sim, prev: &[Figure]| { let mut v = draw::figures(sim); draw::carry_facing(sim, prev, &mut v); v.iter().map(|f| scaled(sim, f)).collect::<Vec<_>>() };

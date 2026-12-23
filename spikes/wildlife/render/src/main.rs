@@ -31,6 +31,15 @@
 //! other animal of a chase. A yellow marker is over the followed animal, red over the other.
 //! Written to `…/videos/wildlife/wildlife-render_minds_<--scene>.mp4` unless `--out`.
 //! View only: nothing flows back into either simulation.
+//!
+//! **Bodies:** roe, hare and fox are posed every frame on their measured builds
+//! (`fv_wildlife::draw::joints`, fv-draw's `pose_built`) on the flat ground, with their own limb
+//! thickness (`draw::radii`, given to `Renderer::set_figure_radii`); the great tit is posed by the
+//! renderer.
+//!
+//! **`--lineup`:** no run is loaded. A still of an adult roe doe, vixen and hare side by side on
+//! a stand-in meadow, standing (back row) and mid-stride walking (front row), labelled with the
+//! withers height measured off each posed body, written to `--out` (PNG).
 
 use fv_core::cell::Cell;
 use fv_core::rad::Sky;
@@ -61,12 +70,12 @@ const WARM: usize = 10;
 
 struct Args {
     minds: String, at: u32, follow: u32, scene: String, seconds: u32, fps: u32, fpt: u32, scale: u32,
-    size: (u32, u32), title: String, out: Option<String>, wind: f32, cmd: String,
+    size: (u32, u32), title: String, out: Option<String>, wind: f32, cmd: String, lineup: bool,
 }
 
 fn args() -> Args {
     let mut a = Args { minds: String::new(), at: 0, follow: u32::MAX, scene: "scene".into(), seconds: 12, fps: 10, fpt: 6, scale: 3,
-        size: (960, 540), title: String::new(), out: None, wind: 1.5, cmd: String::new() };
+        size: (960, 540), title: String::new(), out: None, wind: 1.5, cmd: String::new(), lineup: false };
     let raw: Vec<String> = std::env::args().skip(1).collect();
     a.cmd = format!("cargo run --release --bin render_minds -- {}", raw.iter().map(|s| if s.contains(' ') { format!("'{s}'") } else { s.clone() }).collect::<Vec<_>>().join(" "));
     let mut i = 0;
@@ -85,11 +94,12 @@ fn args() -> Args {
             "--title" => a.title = v,
             "--out" => a.out = Some(v),
             "--wind" => a.wind = v.parse().expect("--wind M/S"),
+            "--lineup" => { a.lineup = true; i += 1; continue }
             k => panic!("unknown option {k}"),
         }
         i += 2;
     }
-    assert!(!a.minds.is_empty(), "--minds RUN.bin is needed");
+    assert!(a.lineup || !a.minds.is_empty(), "--minds RUN.bin is needed");
     a
 }
 
@@ -316,8 +326,98 @@ fn marker(px: &mut [u8], w: u32, h: u32, x: f32, y: f32, c: [u8; 3]) {
 
 // ---------------------------------------------------------------- main
 
+/// Pose the four-legged figures (in the ground window's frame, on the flat ground) on their
+/// measured builds and give the renderer their limb thickness; `species` maps figure ids to
+/// species.
+fn pose_bodies(r: &mut Renderer, figs: &mut [Figure], species: &HashMap<u64, u8>) {
+    for f in figs.iter_mut() {
+        let Some(&sp) = species.get(&f.id) else { continue };
+        f.joints = draw::joints(sp, f, &|_, _| GROUND);
+        r.set_figure_radii(f.id, draw::radii(sp, draw::growth(sp, f)));
+    }
+}
+
+/// `--lineup`: an adult roe doe, vixen and hare side by side, standing and walking, one PNG.
+fn lineup(a: &Args) {
+    let mut sim = Sim::new(3, 10, 8);
+    for t in sim.valley.tiles.iter_mut() { t.hab = Habitat::Meadow }
+    sim.tick = EPOCH + 170 * DAY + 14 * 3600 / TICK_S as u32;
+    // Side-on to the camera: facing and spacing along (1, −1), screen right; rows along (1, 1).
+    let (cx, cy) = (4_000, 3_000);
+    let mut placed = vec![];
+    for (row, walk) in [(-1, false), (1, true)] {
+        for (k, sp) in [(-1, ROE_I), (0, FOX_I), (1, HARE_I)] {
+            let along = k * 170;
+            let (x, y) = (cx + along + row * 90, cy - along + row * 90);
+            let id = sim.place(sp, true, 1_200, x, y);
+            let i = sim.index_of(id).unwrap();
+            sim.animals[i].intent = Intent::Walk { x: x + 5_000, y: y - 5_000 };
+            sim.animals[i].moved = if walk { 100 } else { 0 };
+            sim.animals[i].phase = if walk { 0x4000 } else { 0 };
+            placed.push((id, sp, walk));
+        }
+    }
+    let sky = Sky::afternoon();
+    let (vw, vh) = a.size;
+    let mut r = Renderer::new_headless(vw, vh).expect("GPU (set VK_ICD_FILENAMES to lavapipe's icd)");
+    r.exposure.sky_w_m2 = Some((sky.sun_w_m2 + sky.sky_w_m2) as f32);
+    r.sky_light_w_m2 = Some(sky.sky_w_m2 as f32);
+    r.set_sky(&sky);
+    let centre = [cx as f32 / CELL_CM, cy as f32 / CELL_CM];
+    let g = build_ground(&sim, centre, sky);
+    let species: HashMap<u64, u8> = placed.iter().map(|&(id, sp, _)| (id as u64, sp)).collect();
+    let mut figs: Vec<Figure> = draw::figures(&sim).into_iter().map(|mut f| {
+        let gz = ground_cm(&sim.valley, f.at[0] * CELL_CM, f.at[1] * CELL_CM) / CELL_CM;
+        f.at = [f.at[0] - g.x0 as f32, f.at[1] - g.y0 as f32, GROUND + (f.at[2] - gz)];
+        f
+    }).collect();
+    pose_bodies(&mut r, &mut figs, &species);
+    let cam = Camera { centre: [(centre[0] - g.x0 as f32).round() as i32, (centre[1] - g.y0 as f32).round() as i32, 5], scale: a.scale };
+    r.set_living(Living { tick: g.view.tick, figures: figs.clone(), ..Living::default() });
+    let px = r.render(&g.view, &cam);
+    // Labels under each body, measured off its posed joints: the withers are the spine's
+    // shoulder joint plus the back's radius there.
+    let (nw, nh) = (vw.div_ceil(a.scale) as f32, vh.div_ceil(a.scale) as f32);
+    let origin = [(nw / 2.0).floor() - 2.0 * (cam.centre[0] - cam.centre[1]) as f32 - 2.0, (nh / 2.0).floor() - (cam.centre[0] + cam.centre[1] - 2 * cam.centre[2]) as f32 - 2.0];
+    let mut labels = String::new();
+    for &(id, sp, walk) in &placed {
+        let f = figs.iter().find(|f| f.id == id as u64).unwrap();
+        let rad = draw::radii(sp, draw::growth(sp, f)).unwrap();
+        let sh = f.joints[fv_draw::quadruped::SHOULDERS];
+        let withers = (sh[2] + rad[1].1 - GROUND) * CELL_CM;
+        let top = f.joints.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+        let name = ALL[sp as usize].name;
+        let what = format!("{name}, {:?}: withers {withers:.0} cm, highest joint {:.0} cm, length {:.0} cm", f.hint, (top - GROUND) * CELL_CM, f.size * CELL_CM);
+        println!("{what}{}", if walk { " (mid-stride)" } else { "" });
+        let x = (origin[0] + 2.0 * (f.at[0] - f.at[1]) + 2.0) * a.scale as f32;
+        let y = (origin[1] + f.at[0] + f.at[1] - 2.0 * f.at[2] + 2.0) * a.scale as f32 + 10.0;
+        labels += &format!("Dialogue: 0,0:00:00.00,0:00:01.00,Lab,,0,0,0,,{{\\pos({x:.0},{y:.0})}}{}\n", ass_esc(&format!("{name}\n{:?}, withers {withers:.0} cm", f.hint)));
+    }
+    let out = a.out.clone().unwrap_or_else(|| "lineup.png".into());
+    std::fs::create_dir_all(std::path::Path::new(&out).parent().unwrap_or(std::path::Path::new("."))).unwrap();
+    let (raw, ass) = (format!("{out}.rgba"), format!("{out}.ass"));
+    std::fs::write(&raw, &px).unwrap();
+    let mut s = format!("[Script Info]\nScriptType: v4.00+\nPlayResX: {vw}\nPlayResY: {vh}\nWrapStyle: 0\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
+    s += "Style: Top,DejaVu Sans,16,&H00FFFFFF,&H000000FF,&H70000000,&H70000000,0,0,0,0,100,100,0,0,3,3,0,7,10,10,8,1\n";
+    s += "Style: Lab,DejaVu Sans,13,&H00FFFFFF,&H000000FF,&H90000000,&H90000000,0,0,0,0,100,100,0,0,3,2,0,8,0,0,0,1\n";
+    s += "Style: Cmd,DejaVu Sans Mono,11,&H00E0E0E0,&H000000FF,&H70000000,&H70000000,0,0,0,0,100,100,0,0,3,2,0,1,10,10,8,1\n";
+    s += "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    let title = if a.title.is_empty() { "Roe, fox and hare at their measured proportions".to_string() } else { a.title.clone() };
+    let top = format!("{{\\b1}}{}{{\\b0}}\\N{}", ass_esc(&title), ass_esc("Back row standing (the hare sits at rest), front row mid-stride walking. Targets: roe 69-70 cm, fox 37 cm at the withers; hare sitting, shoulder ~20 cm, head ~30. The grass (one 10 cm cell) hides the lowest part of the legs."));
+    s += &format!("Dialogue: 0,0:00:00.00,0:00:01.00,Top,,0,0,0,,{top}\n");
+    s += &labels;
+    s += &format!("Dialogue: 0,0:00:00.00,0:00:01.00,Cmd,,0,0,0,,{}\n", ass_esc(&format!("{} (spikes/wildlife/render)\nSimulated: nothing. Scripted: the three adults, their places, facing and hints (stand, walk) are set by hand in a throwaway valley, not by the sim or the minds.\nDrawn by fv-render (WO28): bodies posed by fv_wildlife::draw (fv-draw pose_built on measured builds, radii from the same figure-lab values); flat stand-in meadow ground; labels composited.", a.cmd)));
+    std::fs::write(&ass, s).unwrap();
+    let st = Command::new("ffmpeg").args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{vw}x{vh}"), "-i", &raw, "-vf", &format!("ass={ass}"), "-frames:v", "1", &out]).status().expect("ffmpeg");
+    assert!(st.success(), "ffmpeg failed");
+    let _ = std::fs::remove_file(&raw);
+    let _ = std::fs::remove_file(&ass);
+    println!("→ {out}");
+}
+
 fn main() {
     let a = args();
+    if a.lineup { return lineup(&a) }
     let t0 = Instant::now();
     let (mut sim, mut brain) = load_run(&std::fs::read(&a.minds).expect("read the run")).expect("load the run");
     assert!(a.at >= sim.tick, "--at {} is before the run's tick {}", a.at, sim.tick);
@@ -344,10 +444,15 @@ fn main() {
         let mut f = f.clone();
         let gz = ground_cm(&sim.valley, f.at[0] * CELL_CM, f.at[1] * CELL_CM) / CELL_CM;
         f.at[2] = GROUND + (f.at[2] - gz);
+        // Posed again each frame on the flat ground (`pose_bodies`).
+        f.joints.clear();
         f
     };
+    let mut species: HashMap<u64, u8> = HashMap::new();
+    let know = |sim: &Sim, figs: &[Figure], species: &mut HashMap<u64, u8>| for f in figs { if let Some(sp) = draw::species_of(sim, f.id) { species.insert(f.id, sp); } };
     let snapshot = |sim: &Sim, prev: &[Figure]| { let mut v = draw::figures(sim); draw::carry_facing(sim, prev, &mut v); v.iter().map(|f| flat(sim, f)).collect::<Vec<_>>() };
     let mut cur = snapshot(&sim, &[]);
+    know(&sim, &cur, &mut species);
     let start = cur.iter().find(|f| f.id == follow as u64).unwrap().at;
     let mut centre = [start[0], start[1]];
     let tb = Instant::now();
@@ -378,6 +483,7 @@ fn main() {
         let tick0 = sim.tick;
         sim.step(&mut brain);
         let next = snapshot(&sim, &cur);
+        know(&sim, &next, &mut species);
         let oth = other(&sim, follow);
         let secs = (tick0 - EPOCH) % DAY * TICK_S as u32;
         let mut lines = vec![];
@@ -436,12 +542,13 @@ fn main() {
                 builds += 1;
             }
             // Into the window's frame; only figures over its ground.
-            let local: Vec<Figure> = figs.iter().filter_map(|f| {
+            let mut local: Vec<Figure> = figs.iter().filter_map(|f| {
                 let mut f = f.clone();
                 f.at[0] -= g.x0 as f32;
                 f.at[1] -= g.y0 as f32;
                 (f.at[0] >= 1.0 && f.at[1] >= 1.0 && f.at[0] < WIN as f32 - 1.0 && f.at[1] < WIN as f32 - 1.0).then_some(f)
             }).collect();
+            pose_bodies(&mut r, &mut local, &species);
             figs_drawn += local.len();
             let cam = Camera { centre: [(centre[0] - g.x0 as f32).round() as i32, (centre[1] - g.y0 as f32).round() as i32, 5], scale: a.scale };
             let dir = (frame as f32 * 0.002).sin() * 0.4 + 0.6;

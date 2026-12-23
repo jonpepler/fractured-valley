@@ -1,9 +1,13 @@
 //! **What the animals look like this tick, for the renderer (WO28's `fv-draw`).** View only:
 //! everything here copies out of the sim and nothing flows back.
 //!
-//! Each animal becomes one [`fv_draw::Figure`] with no joints: the renderer poses it from where it
-//! stands, which way it faces, its size, a [`Hint`] of what it is doing and its gait phase.
-//! Carcasses become dead figures.
+//! Each animal becomes one [`fv_draw::Figure`]. Roe, hare and fox come posed: their joints are
+//! fv-draw's gaits on each species' measured body ([`BUILD`], `standin::pose_built`), so they
+//! stand at their real heights; give the renderer their limb thickness with [`radii`]. A caller
+//! that moves a figure or changes its phase between ticks poses it again with [`joints`]. The
+//! great tit comes without joints: the renderer poses it from where it stands, which way it
+//! faces, its size, a [`Hint`] of what it is doing and its gait phase. Carcasses become dead
+//! figures, lying.
 //!
 //! Frames: the sim's positions are centimetres on a flat 2D valley with a height per 8 m tile
 //! (`Tile::z`, cm above the valley floor). Figures are in world cells (10 cm), z up, with the
@@ -15,6 +19,7 @@ use crate::sim::Sim;
 use crate::species::{Plan, ALL, FOX_I, HARE_I, ROE_I, TIT_I};
 use crate::units::*;
 use crate::world::{Carcass, Valley};
+use fv_draw::standin::{pose_built, Ground, QuadBuild};
 use fv_draw::{Figure, Hint, Mark, Shape};
 
 /// Centimetres per world cell.
@@ -29,9 +34,72 @@ pub const BIRD_FLY_CM: i32 = 3_000;
 /// so it holds a steady height from tick to tick: great tits fly low between bushes and trees.
 pub const FLY_CM: std::ops::RangeInclusive<u32> = 150..=600;
 
-/// Adult nose-to-rump length (cm), the figure's `size`: roe 1.1 m, hare 0.6 m, fox 0.7 m (its
-/// tail, another 0.4 m, isn't counted: see the module notes), great tit 0.14 m beak to tail [U].
-pub const LENGTH_CM: [f32; 4] = [110.0, 60.0, 70.0, 14.0];
+/// Adult nose-to-rump length (cm), the figure's `size`: the lengths the [`BUILD`]s were measured
+/// for (roe 1.15 m, hare 0.58 m, fox 0.68 m, its 0.4 m brush not counted), great tit 0.14 m beak
+/// to tail [U].
+pub const LENGTH_CM: [f32; 4] = [115.0, 58.0, 68.0, 14.0];
+
+/// Each four-legged species' measured body (world cells, 10 cm), for `fv_draw::standin::pose_built`,
+/// for an adult of [`LENGTH_CM`]; `None` for the great tit (fv-draw's bird is posed as it is).
+/// Typical adults, copied from WO30's figure lab (`spikes/rust-core/fv-figure-lab/src/species.rs`,
+/// `kind`), whose sources are in the store's `research/figure-looks-2026-12-22/proportions.md`:
+/// - Roe: 69–70 cm at the withers (the spine's joint 5.55 cells plus the back's radius), the
+///   croup a little higher (74), chest 29 deep, trunk 65, neck 25, head 20, thin cannons, the
+///   tail all but hidden.
+/// - Hare: 26 cm at the shoulder standing, 32 at the hip, long hind legs and feet (15 cm); at rest
+///   it sits on its haunches (fv-draw's crouch, from its long ears in [`shape`]), shoulder ~20,
+///   rump ~24, head ~30.
+/// - Fox: 37 cm at the shoulder, chest 18 (with fur), trunk 43, slim legs ~half the shoulder
+///   height below the chest, head 16.5, brush 40.
+pub const BUILD: [Option<QuadBuild>; 4] = [
+    Some(QuadBuild { shoulder_z: 5.55, hip_z: 5.75, half: 2.05, fore: [1.45, 1.85, 1.7], hind: [1.9, 2.2, 1.9], top_drop: 0.5, top_side: 0.5, neck: 11.0, neck_fwd: 2.3, neck_up: 0.95, head: 1.9, tail: 0.25, lie_z: 1.45 }),
+    Some(QuadBuild { shoulder_z: 1.95, hip_z: 2.35, half: 1.35, fore: [0.6, 0.75, 0.45], hind: [0.95, 1.15, 1.2], top_drop: 0.3, top_side: 0.32, neck: 2.2, neck_fwd: 2.4, neck_up: 0.9, head: 1.0, tail: 0.55, lie_z: 0.65 }),
+    Some(QuadBuild { shoulder_z: 2.8, hip_z: 2.8, half: 1.3, fore: [0.95, 1.0, 0.72], hind: [1.05, 1.1, 0.78], top_drop: 0.35, top_side: 0.34, neck: 5.5, neck_fwd: 2.8, neck_up: 0.85, head: 1.3, tail: 3.9, lie_z: 0.8 }),
+    None,
+];
+
+/// Four-legged bone radii (cells, each bone's (top, bottom), in `fv_draw::Plan::Quadruped`'s bone
+/// order): body (hips→mid, mid→shoulders), neck (base, upper), head→snout, tail (root, tip), fore
+/// leg (upper, lower, cannon) twice, hind leg (thigh, shank, cannon) twice.
+fn quad_radii(body: [(f32, f32); 2], neck: [(f32, f32); 2], head: (f32, f32), tail: [(f32, f32); 2], fore: [(f32, f32); 3], hind: [(f32, f32); 3]) -> Vec<(f32, f32)> {
+    let mut v = vec![body[0], body[1], neck[0], neck[1], head, tail[0], tail[1]];
+    for _ in 0..2 { v.extend(fore) }
+    for _ in 0..2 { v.extend(hind) }
+    v
+}
+
+/// The limb and body thickness (cells) for a figure of species `sp` posed with [`BUILD`] at
+/// growth `k` (1 = adult, see [`growth`]), for the renderer's `set_figure_radii` under the
+/// figure's id; `None` (the great tit): fv-draw's shares. From the same figure-lab values and
+/// sources as [`BUILD`].
+pub fn radii(sp: u8, k: f32) -> Option<Vec<(f32, f32)>> {
+    let r = match sp {
+        ROE_I => quad_radii([(1.2, 1.4), (1.4, 1.35)], [(0.75, 0.45), (0.42, 0.48)], (0.5, 0.26), [(0.18, 0.12), (0.12, 0.08)],
+            [(0.5, 0.28), (0.24, 0.15), (0.13, 0.12)], [(0.72, 0.36), (0.3, 0.16), (0.14, 0.12)]),
+        HARE_I => quad_radii([(0.78, 0.72), (0.72, 0.62)], [(0.48, 0.38), (0.36, 0.4)], (0.4, 0.24), [(0.32, 0.32), (0.32, 0.26)],
+            [(0.17, 0.12), (0.1, 0.08), (0.08, 0.07)], [(0.4, 0.2), (0.16, 0.1), (0.1, 0.08)]),
+        FOX_I => quad_radii([(0.8, 0.9), (0.9, 0.88)], [(0.55, 0.38), (0.36, 0.42)], (0.42, 0.16), [(0.38, 0.56), (0.56, 0.26)],
+            [(0.3, 0.17), (0.13, 0.1), (0.1, 0.09)], [(0.45, 0.22), (0.16, 0.11), (0.1, 0.09)]),
+        _ => return None,
+    };
+    Some(r.into_iter().map(|(a, b)| (a * k, b * k)).collect())
+}
+
+/// How grown a figure of species `sp` is: its `size` over an adult's (1 = adult; a young animal or
+/// a part-eaten carcass is smaller), the share every length of its [`BUILD`] is scaled by.
+pub fn growth(sp: u8, f: &Figure) -> f32 {
+    (f.size / (LENGTH_CM[sp as usize] / CELL_CM)).clamp(0.05, 1.5)
+}
+
+/// A figure's joints as species `sp`: fv-draw's pose for its hint and phase on the species'
+/// measured body ([`BUILD`], scaled by [`growth`]), at its `at` and facing, feet on `ground(x, y)`
+/// (cells). Empty for a species with no build (the renderer poses it itself).
+pub fn joints(sp: u8, f: &Figure, ground: Ground) -> Vec<[f32; 3]> {
+    let Some(b) = BUILD.get(sp as usize).copied().flatten() else { return Vec::new() };
+    if f.plan != fv_draw::Plan::Quadruped { return Vec::new() }
+    let heading = if f.facing == [0.0, 0.0] { 0.0 } else { f.facing[1].atan2(f.facing[0]) };
+    pose_built(f.plan, f.at, heading, f.size, f.hint, f.phase as f32 / 256.0, &f.shape, &b.scaled(growth(sp, f)), ground)
+}
 
 /// The ground height (cm) at any point: tile heights at tile centres, bilinear between them.
 pub fn ground_cm(v: &Valley, x: f32, y: f32) -> f32 {
@@ -102,23 +170,22 @@ pub fn marks(sp: u8, doy: u32) -> Vec<(Mark, [u8; 3])> {
     }
 }
 
-/// Proportions per species as shares of fv-draw's usual body of the plan (100). The usual
-/// quadruped, as `examples/record.rs` poses it, stands 0.55 of its nose-to-rump length at the
-/// shoulder, has a tail 0.3 of it, a neck 0.2 of it and ears 0.08 of it; antlers 100 span 0.2 of
-/// it. Lengths [U, handbook values]:
-/// - Roe: 0.7 m at the withers over 1.1 m → 0.64 → legs 116; tail 2–3 cm (all but hidden) → 8;
-///   ears ~13 cm → 0.12 → 150; a long neck, a slender body.
-/// - Hare: long hind legs but crouched, back about 0.3 m up over 0.6 m → 100 (the long hind feet
-///   show when it sits); ears ~11 cm from the notch → 0.18 → 230; tail (the scut) 7–11 cm → 50;
-///   a short neck.
-/// - Fox: 0.35–0.4 m at the shoulder over 0.7 m → 90 (short-legged next to the roe); the brush
-///   ~0.4 m → 0.57 → 190, bushy; pointed ears ~9 cm → 160; slim.
-/// - Great tit: short legs, no neck to speak of, a round body, tail ~6 cm of 14 cm (usual).
+/// What the measured [`BUILD`] leaves to fv-draw, as shares of its usual body of the plan (100):
+/// ears (0.08 of the length usual), antlers (100 span 0.2 of it), the tail's curl and bush, and
+/// the hare's crouch (fv-draw sits a long-eared, plain-tailed body on its haunches at rest). Leg,
+/// neck and tail lengths are the build's, so `legs` and `neck` stay 100 for the four-legged
+/// (`legs` no longer stretches a built body). As WO30's figure lab draws them (see [`BUILD`]):
+/// - Roe: ears ~13 cm → 160; the tail all but hidden → 8.
+/// - Hare: ears ~10 cm from the notch → 230 (it sits at rest); the scut 7–11 cm → 50; a short
+///   neck when sitting → 70.
+/// - Fox: pointed ears ~9 cm → 190; the brush ~0.4 m, bushy → 190.
+/// - Great tit (no build): short legs, no neck to speak of, a round body, tail ~6 cm of 14 cm.
+/// Girth is 100: the renderer takes body thickness from [`radii`].
 pub fn shape(sp: u8) -> Shape {
     match sp {
-        ROE_I => Shape { legs: 116, neck: 120, tail: 8, ears: 150, antlers: 0, girth: 90, bushy_tail: false },
-        HARE_I => Shape { legs: 100, neck: 70, tail: 50, ears: 230, antlers: 0, girth: 95, bushy_tail: false },
-        FOX_I => Shape { legs: 90, neck: 90, tail: 190, ears: 160, antlers: 0, girth: 85, bushy_tail: true },
+        ROE_I => Shape { legs: 100, neck: 100, tail: 8, ears: 160, antlers: 0, girth: 100, bushy_tail: false },
+        HARE_I => Shape { legs: 100, neck: 70, tail: 50, ears: 230, antlers: 0, girth: 100, bushy_tail: false },
+        FOX_I => Shape { legs: 100, neck: 100, tail: 190, ears: 190, antlers: 0, girth: 100, bushy_tail: true },
         TIT_I => Shape { legs: 80, neck: 60, tail: 100, ears: 0, antlers: 0, girth: 115, bushy_tail: false },
         _ => Shape::default(),
     }
@@ -212,12 +279,17 @@ pub fn animal_shape(sim: &Sim, a: &Animal) -> Shape {
     s
 }
 
+/// The valley's ground in world cells, for [`joints`]: [`ground_cm`] at a point in cells.
+pub fn ground_cells(v: &Valley) -> impl Fn(f32, f32) -> f32 + '_ {
+    move |x, y| ground_cm(v, x * CELL_CM, y * CELL_CM) / CELL_CM
+}
+
 /// One figure for a living animal.
 pub fn animal_figure(sim: &Sim, a: &Animal) -> Figure {
     let hint = hint(a);
     let mut at = at_cells(&sim.valley, a.x, a.y);
     if hint == Hint::Fly { at[2] += fly_cm(a.id) / CELL_CM; }
-    Figure {
+    let mut f = Figure {
         id: a.id as u64,
         plan: plan(a.sp),
         at,
@@ -231,7 +303,9 @@ pub fn animal_figure(sim: &Sim, a: &Animal) -> Figure {
         shape: animal_shape(sim, a),
         marks: marks(a.sp, sim.doy()),
         held: [None, None],
-    }
+    };
+    f.joints = joints(a.sp, &f, &ground_cells(&sim.valley));
+    f
 }
 
 /// One dead figure for a carcass: lying down, its size from the lean left in it (shrinking as it
@@ -240,7 +314,7 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
     let age = sim.tick.saturating_sub(c.died);
     let dead = 1 + (254 * age.min(DECAY_DAYS * DAY) as u64 / (DECAY_DAYS * DAY) as u64) as u8;
     let r = (c.id.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 * std::f32::consts::TAU;
-    Figure {
+    let mut f = Figure {
         id: CARCASS_ID | c.id as u64,
         plan: plan(c.species),
         at: at_cells(&sim.valley, c.x, c.y),
@@ -255,7 +329,9 @@ pub fn carcass_figure(sim: &Sim, c: &Carcass) -> Figure {
         shape: shape(c.species),
         marks: marks(c.species, sim.doy()),
         held: [None, None],
-    }
+    };
+    f.joints = joints(c.species, &f, &ground_cells(&sim.valley));
+    f
 }
 
 /// Every animal, then every carcass, as figures for this tick.
@@ -263,6 +339,17 @@ pub fn figures(sim: &Sim) -> Vec<Figure> {
     let mut v: Vec<Figure> = sim.animals.iter().map(|a| animal_figure(sim, a)).collect();
     v.extend(sim.valley.carcasses.iter().map(|c| carcass_figure(sim, c)));
     v
+}
+
+/// The species of the figure with this id in [`figures`] (an animal's or a carcass's), for
+/// [`joints`] and [`radii`]; `None` if neither is in the valley now.
+pub fn species_of(sim: &Sim, id: u64) -> Option<u8> {
+    if id & CARCASS_ID != 0 {
+        let cid = (id & !CARCASS_ID) as u32;
+        sim.valley.carcasses.iter().find(|c| c.id == cid).map(|c| c.species)
+    } else {
+        sim.index_of(id as u32).map(|i| sim.animals[i].sp)
+    }
 }
 
 /// Keep last tick's facing for bodies that have no direction this tick (resting, alert, arrived),
@@ -293,13 +380,18 @@ mod tests {
         assert!(leveret.size < LENGTH_CM[1] as f32 / CELL_CM * 0.5, "a 10-day leveret is small: {}", leveret.size);
         let roe = &f[2];
         assert!(roe.dead > 0 && roe.id & CARCASS_ID != 0);
-        assert!((roe.size - 11.0).abs() < 0.5, "{}", roe.size);
+        assert!((roe.size - 11.5).abs() < 0.5, "{}", roe.size);
         for g in &f { assert!((g.facing[0].hypot(g.facing[1]) - 1.0).abs() < 1e-4); }
         // On the ground: z is the interpolated tile height.
         assert!((f[1].at[2] * CELL_CM - ground_cm(&s.valley, 4_400.0, 3_000.0)).abs() < 1e-3);
         // Markings and shape travel with the figure, the carcass's too.
         assert!(f[1].marks.iter().any(|m| m.0 == Mark::Breast) && f[1].shape.ears == 0);
-        assert!(roe.marks.iter().any(|m| m.0 == Mark::Rump) && roe.shape.legs > 100);
+        assert!(roe.marks.iter().any(|m| m.0 == Mark::Rump) && roe.shape.ears > 100);
+        // Four-legged figures come posed (the carcass too, lying); the tit doesn't.
+        assert_eq!(roe.joints.len(), fv_draw::Plan::Quadruped.joints());
+        assert_eq!(leveret.joints.len(), fv_draw::Plan::Quadruped.joints());
+        assert!(f[1].joints.is_empty());
+        assert_eq!((species_of(&s, roe.id), species_of(&s, f[1].id)), (Some(ROE_I), Some(TIT_I)));
         assert!(f[0].shape.ears > 200);
     }
 
@@ -334,6 +426,45 @@ mod tests {
         assert_eq!(hint(&s.animals[fi]), Hint::Eat);
         let f = animal_figure(&s, &s.animals[fi]);
         assert!(f.shape.bushy_tail && f.marks.iter().any(|m| m.0 == Mark::TailTip));
+    }
+
+    /// The withers (the spine's joint plus the back's radius) over the ground, cm, of an adult
+    /// standing square.
+    fn withers_cm(sp: u8) -> f32 {
+        use fv_draw::quadruped as q;
+        let mut s = Sim::new(3, 10, 8);
+        let id = s.place(sp, true, 1_500, 4_000, 3_000);
+        let i = s.index_of(id).unwrap();
+        s.animals[i].intent = Intent::Walk { x: 5_000, y: 3_000 };
+        s.animals[i].moved = 0;
+        let f = animal_figure(&s, &s.animals[i]);
+        assert_eq!(f.hint, Hint::Stand);
+        // The valley's tiles are steep: the ground under the shoulders, not under `at`.
+        let sh = f.joints[q::SHOULDERS];
+        let g = ground_cells(&s.valley)(sh[0], sh[1]);
+        (sh[2] + radii(sp, growth(sp, &f)).unwrap()[1].1 - g) * CELL_CM
+    }
+
+    #[test]
+    fn real_heights_at_the_withers() {
+        // Roe 69–70 cm, fox 37 cm (proportions.md); the hare sits at rest, shoulder ~20 cm.
+        let (roe, fox, hare) = (withers_cm(ROE_I), withers_cm(FOX_I), withers_cm(HARE_I));
+        assert!((66.0..74.0).contains(&roe), "roe {roe} cm");
+        assert!((34.0..40.0).contains(&fox), "fox {fox} cm");
+        assert!((15.0..30.0).contains(&hare), "hare {hare} cm");
+        // A half-length kid is posed half as tall.
+        let mut s = Sim::new(3, 10, 8);
+        let kid = s.place(ROE_I, true, 60, 4_000, 3_000);
+        let f = animal_figure(&s, &s.animals[s.index_of(kid).unwrap()]);
+        let k = growth(ROE_I, &f);
+        assert!(k < 0.8, "{k}");
+        let adult = BUILD[ROE_I as usize].unwrap();
+        let mut a = f.clone();
+        a.hint = Hint::Stand;
+        let j = joints(ROE_I, &a, &ground_cells(&s.valley));
+        let hips = j[fv_draw::quadruped::HIPS];
+        let g = ground_cells(&s.valley)(hips[0], hips[1]);
+        assert!((hips[2] - g - adult.hip_z * k).abs() < 0.05);
     }
 
     #[test]
