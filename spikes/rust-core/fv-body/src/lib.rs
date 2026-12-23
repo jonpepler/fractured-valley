@@ -99,12 +99,12 @@ pub struct Bodies {
     pub died: Died,
 }
 
-/// The running total of deaths (`die`): how many, and the sum of their
-/// `die_unplaced` lines, what the bodies' books held that the world's
+/// The running total of deaths (`die`): how many, the fat's food energy the
+/// flesh doesn't hold (`die_fat`), and the sum of their `die_unplaced` lines, what else the bodies' books held that the world's
 /// didn't take (q, µg; either sign). Saved, so the books show where it
 /// went after a restore too.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct Died { pub deaths: u64, pub unplaced_q: i128, pub unplaced_mass: i128 }
+pub struct Died { pub deaths: u64, pub fat_q: i128, pub unplaced_q: i128, pub unplaced_mass: i128 }
 
 /// Bring the CPU's cells up to date when a GPU keeps them between ticks
 /// (`Sim::cells_hook`; nothing to do otherwise). Everything here that reads
@@ -121,15 +121,15 @@ impl Bodies {
         self.list.sort_by_key(|b| b.id);
     }
 
-    /// Place a new body of `build` (its `Build::mass`: a person 70 kg; 50 MJ
-    /// of food energy in store) standing on
+    /// Place a new body of `build` (its `Build::mass`, and
+    /// its fat's food energy in store: [`Build::store_uj`]) standing on
     /// the top of the solid under cell (x, y, z), or in the air there if
     /// there's none (then it falls). Returns its id: one past the largest
     /// ever used. (With the state kept on a GPU, `Sim::sync` first.)
     pub fn place(&mut self, x: i64, y: i64, z: i64, build: Build, w: &fv_core::world::World) -> u64 {
         let id = self.next_id.max(1).max(self.list.iter().map(|b| b.id + 1).max().unwrap_or(1));
         let sz = ground::support(w, x, y, z - 1, 0, z.max(0)).map(|s| s + 1).unwrap_or(z);
-        let mut b = Body::new(id, build, build.mass, [x * CELL + CELL / 2, y * CELL + CELL / 2, sz * CELL], 50_000_000_000);
+        let mut b = Body::new(id, build, build.mass, [x * CELL + CELL / 2, y * CELL + CELL / 2, sz * CELL], build.store_uj());
         if ground::solid(w, [x, y, sz - 1]) { walk::stand_feet(&mut b, w) } else { b.mode = Mode::Fall { from_z: b.pos[2] } }
         self.add(b);
         id

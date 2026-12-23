@@ -142,6 +142,10 @@ fn a_person_takes_food_from_a_cell_and_eats_it_all_with_exact_books() {
     assert_eq!(o, Outcome::Ate { mass: food_mass, energy: food_uj });
     let b = &bodies.list[0];
     assert_eq!(b.stomach_mass, food_mass);
+    // Its warmth at 37 °C is in the gut's own line (wood's ~2 kJ/kg·K and its
+    // water's, from absolute zero), not given to the air as the body's heat.
+    let per_g = fv_body::units::joules(b.gut_heat) / (food_mass as f64 / 1e6);
+    assert!((500.0..900.0).contains(&per_g), "{per_g} J/g");
     assert!(b.hands[0].is_none());
     // 7 bites of 8 g (the last a little less; an eighth crumb if the piece
     // took up a little dew while the hand was on its way), each a reach (0.7 s) and

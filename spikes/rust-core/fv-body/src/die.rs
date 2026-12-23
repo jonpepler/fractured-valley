@@ -17,13 +17,13 @@
 //! without `flesh` in its table can't take a carcass, and the death is
 //! refused ([`Refused::NoFlesh`]).
 //!
-//! `flesh` (0 … 255) is the share of the body's tissue (its frame, and what
-//! is in its stomach and mouth) that becomes flesh: 255 all of it (a death
-//! where the body lies whole), less for a body partly taken (eaten, or
-//! carried off). What isn't written is reported as [`Death::kept_mass`]
-//! (part of the body's `die_unplaced` line); the world's books never held
-//! it. What a hand holds is dropped as its own matter whatever
-//! `flesh` is.
+//! All of the body becomes flesh. One eaten bit by bit is eaten as a carcass
+//! after. What a hand holds is dropped as its own matter.
+//!
+//! What is in the stomach and mouth goes in too, with the food energy it
+//! still has ([`gut_parts`]): as much volatile matter as holds that energy,
+//! the rest of its mass water and mineral as flesh has them. It shares the
+//! part cell if there is room, else it takes a cell or more of its own.
 //!
 //! The carcass's coat colour, for fv-rot's fur cover, is the figure's
 //! ([`Death::coat`]); the caller hands it to `Rot::set_coat` for each cell
@@ -58,22 +58,29 @@
 //! mass(after) − mass(before)`. Flesh cells and dropped held matter alike.
 //! So `energy_gap()` and `mass_gap()` stay zero.
 //!
-//! **The body** books out everything it holds, in two lines (in
+//! **The body** books out everything it holds, in three lines (in
 //! [`Death`]; the body itself is gone):
 //!
 //! - what it handed to the world: exactly the world's change above
-//!   ([`Death::handed_q`], [`Death::handed_mass`]);
-//! - the rest, a named line, **`die_unplaced`** ([`Death::die_unplaced_q`],
-//!   [`Death::die_unplaced_mass`]): its store, stomach, mouth, heat, motion
-//!   and fall, less the tissue's chemical energy and 37 °C warmth (which
-//!   its books never held for its frame: so mostly negative), plus the air
-//!   the cells displaced (which leaves the world) and, for `flesh` < 255,
-//!   the tissue not written. Never hidden, never put into cells as heat.
+//!   ([`Death::handed_q`], [`Death::handed_mass`]). Its tissue's chemical
+//!   energy and warmth ([`Body::tissue_q`]) and its gut's are counted alive
+//!   as the flesh is counted dead, so they go over whole;
+//! - **`die_fat`** ([`Death::die_fat_q`]), a named line: the food energy left
+//!   in its store beyond what its fat's mass holds as flesh. Fat is 39 MJ/kg
+//!   and flesh 4.3: until there is a fat substance that burns at a true rate,
+//!   the world has nowhere to put the difference. (Below zero for a body that
+//!   starved: the frame doesn't get lighter as its fat burns, so that mass is
+//!   written as flesh with energy the body no longer had.)
+//! - **`die_unplaced`** ([`Death::die_unplaced_q`],
+//!   [`Death::die_unplaced_mass`]), the small rest: the metabolic heat it
+//!   hadn't yet given to the air, its motion and fall as heat, less the air
+//!   the cells displaced (which leaves the world), and rounding. Never
+//!   hidden, never put into cells as heat.
 //!
-//! `handed + die_unplaced` is everything the body held (`Death::given`),
-//! so its books close exactly when it is removed. The running total of
-//! every death's `die_unplaced` stays in the bodies' state, and its saves
-//! ([`Bodies::died`]).
+//! `handed + die_fat + die_unplaced` is everything the body held
+//! (`Death::given`), so its books close exactly when it is removed. The
+//! running totals of both named lines stay in the bodies' state, and its
+//! saves ([`Bodies::died`]).
 //!
 //! Before booking out: a body above its ground (falling, climbing,
 //! carried) falls the rest of the way (gravity's work on it booked on the
@@ -97,8 +104,8 @@ use crate::{eat, ground, heat_route, walk, Bodies, Route};
 use fv_core::cell::{Cell, CHAR, MINERAL, VOLATILE};
 use fv_core::ledger::Totals;
 use fv_core::sim::Sim;
-use fv_core::substance::{Substance, CELL_VOLUME_ML, FRESH_AIR, GASES, NONE};
-use fv_core::units::{Energy, Mass, Temperature};
+use fv_core::substance::{Substance, CELL_VOLUME_ML, CHAR_CHEMICAL, CHAR_SPECIFIC_HEAT, FRESH_AIR, GASES, NONE, WATER_SPECIFIC_HEAT};
+use fv_core::units::{j_per_kg_k, kj_per_kg, Energy, Mass, SpecificEnergy, SpecificHeat, Temperature};
 use std::collections::BTreeSet;
 
 /// fv-rot's carcass substance, by name (`fv_rot::subs::FLESH_NAME`).
@@ -107,8 +114,54 @@ pub const FLESH_NAME: &str = "flesh";
 pub const FLESH_MOISTURE: i64 = 2_300;
 /// A dead body's tissue starts at a living core's 37 °C.
 pub const BODY_T: Temperature = fv_core::units::celsius(37);
-/// `flesh` meaning all of the body.
-pub const ALL: u8 = 255;
+/// Flesh as fv-rot has it (`fv_rot::subs::flesh`; tests/die.rs holds the two
+/// equal): its dry parts, ‰, their heating value and heat capacity. A living
+/// body counts its tissue by these, in any world.
+pub const FLESH_PARTS: [i64; 3] = [785, 60, 155];
+pub const FLESH_CHEMICAL: SpecificEnergy = kj_per_kg(15_600);
+pub const FLESH_HEAT: SpecificHeat = j_per_kg_k(2_000);
+
+/// `wet` µg of flesh as its solid parts and water, µg (the rounding in the
+/// mineral).
+pub fn flesh_parts(wet: i64) -> ([i64; 3], i64) {
+    let dry = (wet as i128 * 1000 / (1000 + FLESH_MOISTURE) as i128) as i64;
+    let v = (dry as i128 * FLESH_PARTS[VOLATILE] as i128 / 1000) as i64;
+    let c = (dry as i128 * FLESH_PARTS[CHAR] as i128 / 1000) as i64;
+    ([v, c, dry - v - c], wet - dry)
+}
+
+/// The chemical energy of `wet` µg of lean tissue, µJ: 4.31 MJ/kg.
+pub fn tissue_chemical_uj(wet: i64) -> i64 {
+    let ([v, c, _], _) = flesh_parts(wet);
+    (Mass(v) * FLESH_CHEMICAL).0 + (Mass(c) * CHAR_CHEMICAL).0
+}
+
+/// The warmth of `wet` µg of tissue at [`BODY_T`], µJ, from absolute zero as
+/// fv-core counts it.
+pub fn tissue_warmth_uj(wet: i64) -> i64 { let (s, w) = flesh_parts(wet); warmth_uj(s, w, FLESH_HEAT) }
+
+/// The warmth at [`BODY_T`] of matter with these parts, µJ.
+pub fn warmth_uj(solid: [i64; 3], water: i64, heat: SpecificHeat) -> i64 {
+    let c = (Mass(solid[VOLATILE]) + Mass(solid[MINERAL])) * heat + Mass(solid[CHAR]) * CHAR_SPECIFIC_HEAT + Mass(water) * WATER_SPECIFIC_HEAT;
+    (c * BODY_T).0
+}
+
+/// What `mass` µg of gut contents with `uj` µJ of food energy left becomes:
+/// solid parts and water, µg. Volatile matter to hold the energy (char for
+/// what is richer than that), and of the rest 1000 parts of mineral to
+/// [`FLESH_MOISTURE`] of water.
+pub fn gut_parts(mass: i64, uj: i64) -> ([i64; 3], i64) {
+    let (hv, hc) = (FLESH_CHEMICAL.0 as i128, CHAR_CHEMICAL.0 as i128);
+    let uj = uj.max(0) as i128;
+    let all_v = mass as i128 * hv;
+    let (v, c) = if uj <= all_v { ((uj / hv) as i64, 0) } else {
+        let c = (((uj - all_v) / (hc - hv)) as i64).min(mass);
+        (mass - c, c)
+    };
+    let rest = mass - v - c;
+    let water = (rest as i128 * FLESH_MOISTURE as i128 / (1000 + FLESH_MOISTURE) as i128) as i64;
+    ([v, c, rest - water], water)
+}
 
 /// Why a death was refused (nothing changed).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,8 +178,7 @@ pub enum Refused {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Death {
     pub id: u64,
-    /// The cells written as flesh, in the order written (the last may be
-    /// a part cell). For fv-rot: `rot.adopt(&sim, at)` on each, then
+    /// The cells written as flesh, in the order written (full ones first). For fv-rot: `rot.adopt(&sim, at)` on each, then
     /// `rot.set_coat(at, coat)`.
     pub flesh: Vec<[i64; 3]>,
     /// The coat colour (sRGB) its figure was drawn in (`pose::coat`): a
@@ -137,15 +189,11 @@ pub struct Death {
     pub coat: [u8; 3],
     /// The cells the hands' matter was dropped into.
     pub dropped: Vec<[i64; 3]>,
-    /// The body's tissue, µg: frame, stomach and mouth (not what it held).
+    /// What became flesh, µg: frame, stomach and mouth (not what it held).
     pub mass: i64,
-    /// Of that, µg written as flesh (solid and water), and µg not written
-    /// (`flesh` < 255).
-    pub flesh_mass: i64,
-    pub kept_mass: i64,
     /// µg of the held matter dropped.
     pub held_mass: i64,
-    /// Everything the body's books gave out, q: `handed_q + die_unplaced_q`.
+    /// Everything the body's books gave out, q: `handed_q + die_fat_q + die_unplaced_q`.
     pub given: i128,
     /// What the world's books took (`commands`, `commands_mass`): the
     /// change in every cell written, µJ and µg.
@@ -154,9 +202,10 @@ pub struct Death {
     /// Of `world_uj`: the flesh's chemical energy (fv-core's count).
     pub chemical_uj: i128,
     /// The body's ledger at death (module docs): what it handed to the
-    /// world (the world's change, q and µg), and the named rest.
+    /// world (the world's change, q and µg), and the named rests.
     pub handed_q: i128,
     pub handed_mass: i64,
+    pub die_fat_q: i128,
     pub die_unplaced_q: i128,
     pub die_unplaced_mass: i64,
 }
@@ -214,25 +263,34 @@ pub fn full_flesh_mass(id: u8, subs: &[Substance]) -> i64 {
     c.solid_mass().0 + c.water.0
 }
 
-/// A flesh cell holding `wet` µg (solid and water) at `t`: fv-rot's full
-/// cell for a full cell's mass, else a part cell of the same form.
-pub fn flesh_cell(id: u8, wet: i64, t: Temperature, subs: &[Substance]) -> Cell {
+/// A flesh cell of these parts at `t`, its pores fresh air: for the parts of
+/// a full cell ([`flesh_parts`] of [`full_flesh_mass`]), fv-rot's.
+pub fn flesh_cell(id: u8, solid: [i64; 3], water: i64, t: Temperature, subs: &[Substance]) -> Cell {
+    let mut c = Cell { substance: id, solid: solid.map(Mass), water: Mass(water), ..Cell::default() };
     let full = Cell::solid_of(id, 1000, FLESH_MOISTURE, t, subs);
-    if wet == full.solid_mass().0 + full.water.0 { return full }
-    let s = &subs[id as usize];
-    let dry = (wet as i128 * 1000 / (1000 + FLESH_MOISTURE) as i128) as i64;
-    let mut c = Cell { substance: id, ..Cell::default() };
-    let v = dry * s.composition[VOLATILE] / 1000;
-    let ch = dry * s.composition[CHAR] / 1000;
-    c.solid[VOLATILE] = Mass(v);
-    c.solid[CHAR] = Mass(ch);
-    c.solid[MINERAL] = Mass(dry - v - ch);
-    c.water = Mass(wet - dry);
+    if (c.solid, c.water) == (full.solid, full.water) { return full }
     let vol = c.gas_volume_ml(subs);
     for k in 0..GASES { c.gas[k] = Mass(FRESH_AIR[k].0 * vol / CELL_VOLUME_ML) }
-    c.nuclear = Mass(dry) * s.nuclear;
+    c.nuclear = c.solid_mass() * subs[id as usize].nuclear;
     c.set_temperature(t, subs);
     c
+}
+
+/// The cells `mass` µg of tissue and a gut make, parts and water each: full
+/// cells of tissue, then what's left with the gut's contents, in one cell or
+/// as many as they fill, evenly.
+fn carcass(id: u8, tissue: i64, gut: ([i64; 3], i64), subs: &[Substance]) -> Vec<([i64; 3], i64)> {
+    let cell = Cell::solid_of(id, 1000, FLESH_MOISTURE, BODY_T, subs);
+    let (dry, wet) = (cell.solid_mass().0, cell.solid_mass().0 + cell.water.0);
+    let mut v = vec![(cell.solid.map(|m| m.0), cell.water.0); (tissue / wet) as usize];
+    let (mut s, mut w) = flesh_parts(tissue % wet);
+    for k in 0..3 { s[k] += gut.0[k] }
+    w += gut.1;
+    let solid: i64 = s.iter().sum();
+    let n = ((solid + dry - 1) / dry).max((w + cell.water.0 - 1) / cell.water.0);
+    let share = |v: i64, k: i64| v / n + (k < v % n) as i64;
+    for k in 0..n { v.push((s.map(|p| share(p, k)), share(w, k))) }
+    v
 }
 
 /// A cell holding what a hand held, and the energy of it (q) left over
@@ -361,15 +419,14 @@ impl Fill {
 
 impl Bodies {
     /// Body `id` dies (module docs): its tissue becomes flesh cells
-    /// (`flesh` of 255 of it) at 37 °C, its hands' matter drops, its books
-    /// close (handed to the world plus the named `die_unplaced` line), its
-    /// joint act ends (the partner gets `Interrupted`), and it leaves the
+    /// at 37 °C, its hands' matter drops, its books close (handed to the
+    /// world plus the named `die_fat` and `die_unplaced` lines), its joint act ends (the partner gets `Interrupted`), and it leaves the
     /// list. Both books stay exact. Then, for each flesh cell, the caller
     /// calls `rot.adopt(&sim, at)` first and `rot.set_coat(at, coat)`
     /// second (module docs, "For rot"). Refused with nothing
     /// changed if there is no such body, no `flesh` in the world's table,
     /// or no room for the cells.
-    pub fn die(&mut self, id: u64, sim: &mut Sim, flesh: u8) -> Result<Death, Refused> {
+    pub fn die(&mut self, id: u64, sim: &mut Sim) -> Result<Death, Refused> {
         let i = self.list.iter().position(|b| b.id == id).ok_or(Refused::NoBody)?;
         let fid = sim.world.subs.iter().position(|s| s.name == FLESH_NAME).ok_or(Refused::NoFlesh)? as u8;
         crate::fresh_cells(sim);
@@ -377,12 +434,10 @@ impl Bodies {
         let b = &self.list[i];
         let mouth = b.mouth();
         let mass = b.frame + b.stomach_mass + mouth.0;
-        let flesh_mass = (mass as i128 * flesh as i128 / ALL as i128) as i64;
-        let full = full_flesh_mass(fid, &subs);
-        let whole = flesh_mass / full;
-        let part = flesh_mass % full;
+        let gut = gut_parts(b.stomach_mass + mouth.0, ((b.stomach + mouth.1) / Q_PER_UJ) as i64);
+        let flesh = carcass(fid, b.frame, gut, &subs);
         let held: Vec<Held> = b.hands.iter().flatten().copied().collect();
-        let n = whole as usize + (part > 0) as usize + held.len();
+        let n = flesh.len() + held.len();
 
         // The plan: every cell found before any is written.
         let c0 = b.feet_cell();
@@ -415,8 +470,7 @@ impl Bodies {
         };
         // Whether each cell to come can be rested on, in the order written.
         let bears = |s: u8, solid: i64| solid * 5 >= subs[s as usize].full_mass.0;
-        let mut order = vec![true; whole as usize];
-        if part > 0 { order.push(bears(fid, flesh_cell(fid, part, BODY_T, &subs).solid_mass().0)) }
+        let mut order: Vec<bool> = flesh.iter().map(|f| bears(fid, f.0.iter().sum())).collect();
         order.extend(held.iter().map(|h| bears(h.substance, h.solid.iter().sum())));
         let mut cells = Vec::with_capacity(n);
         for b in order { cells.push(plan.next(sim, b).ok_or(Refused::NoRoom)?) }
@@ -452,7 +506,7 @@ impl Bodies {
         let e0 = b.energy();
         let m0 = b.mass();
         let (world_uj0, world_mass0) = (sim.books.commands, sim.books.commands_mass);
-        let mut d = Death { id, mass, flesh_mass, kept_mass: mass - flesh_mass, given: e0, coat: crate::pose::coat(&b), ..Death::default() };
+        let mut d = Death { id, mass, given: e0, coat: crate::pose::coat(&b), ..Death::default() };
 
         // Write a planned cell, booked as a `Put` is.
         let put = |sim: &mut Sim, c: [i64; 3], new: Cell| {
@@ -466,9 +520,9 @@ impl Bodies {
             sim.books.commands_mass += after.mass() - before.mass();
         };
         let mut next = cells.into_iter();
-        for k in 0..whole + (part > 0) as i64 {
+        for (solid, water) in flesh {
             let c = next.next().unwrap();
-            let cell = flesh_cell(fid, if k < whole { full } else { part }, BODY_T, &subs);
+            let cell = flesh_cell(fid, solid, water, BODY_T, &subs);
             d.chemical_uj += cell.chemical(&subs).0 as i128;
             put(sim, c, cell);
             d.flesh.push(c);
@@ -486,26 +540,30 @@ impl Bodies {
 
         d.world_uj = sim.books.commands - world_uj0;
         d.world_mass = sim.books.commands_mass - world_mass0;
-        // The body's books close: what it handed to the world, and the
-        // named rest (`die_unplaced`).
+        // The body's books close: what it handed to the world, its fat's
+        // energy beyond what flesh holds, and the rest.
         d.handed_q = d.world_uj * Q_PER_UJ;
         d.handed_mass = d.world_mass as i64;
-        d.die_unplaced_q = e0 - d.handed_q;
+        d.die_fat_q = b.store - q_of_uj(tissue_chemical_uj(b.frame) - tissue_chemical_uj(b.lean));
+        d.die_unplaced_q = e0 - d.handed_q - d.die_fat_q;
         d.die_unplaced_mass = m0 - d.handed_mass;
         b.store = 0;
         b.heat = 0;
         b.stomach = 0;
         b.stomach_mass = 0;
+        b.gut_heat = 0;
         b.frame = 0;
+        b.lean = 0;
         b.mode = Mode::Stand;
         debug_assert_eq!((b.energy(), b.mass()), (0, 0));
         b.given += d.handed_q;
         b.given_mass += d.handed_mass;
-        debug_assert_eq!(b.gap(), (-d.die_unplaced_q, -d.die_unplaced_mass), "all but the named line handed over");
-        b.given += d.die_unplaced_q;
+        debug_assert_eq!(b.gap(), (-d.die_fat_q - d.die_unplaced_q, -d.die_unplaced_mass), "all but the named lines handed over");
+        b.given += d.die_fat_q + d.die_unplaced_q;
         b.given_mass += d.die_unplaced_mass;
         debug_assert_eq!(b.gap(), (0, 0), "a dead body's books close");
         self.died.deaths += 1;
+        self.died.fat_q += d.die_fat_q;
         self.died.unplaced_q += d.die_unplaced_q;
         self.died.unplaced_mass += d.die_unplaced_mass as i128;
         self.loads = crate::loads(&self.list);

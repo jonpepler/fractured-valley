@@ -39,7 +39,7 @@ fn act(t: u64, sim: &mut Sim, b: &mut Bodies) {
     match t {
         2 => { assert_eq!(b.act(1, Act::WalkTo { goal: [18 * DM + DM / 2, 7 * DM + DM / 2], speed: fv_body::units::mm_s(1_400) }, sim), None) }
         45 => { b.act(1, Act::Take { cell: common::cell_of_dm([21, 7, 4]), hand: 0 }, sim); }
-        93 => { let d = b.die(1, sim, die::ALL).expect("dies"); assert!(!d.flesh.is_empty()) }
+        93 => { let d = b.die(1, sim).expect("dies"); assert!(!d.flesh.is_empty()) }
         _ => {}
     }
 }

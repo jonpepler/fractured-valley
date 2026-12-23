@@ -427,8 +427,8 @@ pub fn stop(b: &mut Body) -> Option<Outcome> {
     Some(Outcome::Ate { mass: e.mass, energy: e.energy })
 }
 
-/// One bite: hand → mouth (mass and food energy) and → body heat (the
-/// piece's warmth). Exact, inside the body.
+/// One bite: hand → mouth (mass, food energy, and its warmth brought to
+/// 37 °C with the body's heat). Exact, inside the body.
 fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance]) {
     let Some(mut h) = b.hands[e.hand] else { return };
     let s = &subs[h.substance as usize];
@@ -448,7 +448,11 @@ fn bite(b: &mut Body, e: &mut Eating, subs: &[Substance]) {
     h.energy -= q_of_uj(chem) + heat;
     e.mouth_mass += mass;
     e.mouth += q_of_uj(chem);
-    b.heat += heat;
+    // The bite goes to 37 °C: its own warmth, and what that lacks from the
+    // body's heat (a cold meal chills; what's over warms it).
+    let warm = q_of_uj(crate::die::warmth_uj(parts, water, s.specific_heat));
+    b.gut_heat += warm;
+    b.heat += heat - warm;
     b.hands[e.hand] = if h.mass() == 0 { debug_assert_eq!(h.energy, 0); None } else { Some(h) };
     e.bites += 1;
     e.mass += mass;

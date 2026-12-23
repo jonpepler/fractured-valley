@@ -6,7 +6,10 @@
 //! back the same state to the bit, so a run restored from a checkpoint
 //! steps exactly as the original would have.
 //!
-//! ## Layout (version 9: v8 with the next id and the deaths' total at the
+//! ## Layout (version 11, the byte 'B': v10 with a build's `fat` after its
+//! mass, a body's `lean` after its frame and `gut_heat` after its stomach,
+//! and the deaths' fat before their unplaced total. Version 10, 'A', was v9
+//! with a climber's search, climb phase tag 3. Version 9 was v8 with the next id and the deaths' total at the
 //! end. Version 8 was v7 with `who` in a build, after its mass: whose
 //! basal rate a person pays (tag 0–2, then an age in years for 1 and 2).
 //! Version 7 was v6 with a person's postures (WO24, `rest`):
@@ -22,11 +25,11 @@
 //! 2 was v1 plus a build's mass and plan, and a body's fore feet and gait)
 //!
 //! ```text
-//! "FVBA"                       magic: "FVB" + version byte b'A' (ten)
+//! "FVBB"                       magic: "FVB" + version byte b'B' (eleven)
 //! u32 n, then n × Body          in list order
 //! u32 m, then m × ([i64;3] cell, i64 µN)   Bodies::loads, as is
 //! u32 k, then k × (u64 id, Outcome)        Bodies::pending, in order
-//! u64 next id, u64 deaths, i128 q, i128 µg  Bodies::next_id, Bodies::died
+//! u64 next id, u64 deaths, i128 q, i128 q, i128 µg  Bodies::next_id, Bodies::died
 //! ```
 //!
 //! A body is its fields in declaration order (see [`put_body`]). Integers
@@ -49,12 +52,12 @@ use crate::wild::{Posing, Posture, Pouncing, Stage as PStage};
 use crate::Bodies;
 
 /// The format's magic: "FVB" and the version.
-pub const MAGIC: &[u8; 4] = b"FVBA";
+pub const MAGIC: &[u8; 4] = b"FVBB";
 
 /// Every body and the loads, as bytes.
 pub fn encode(b: &Bodies) -> Vec<u8> {
     let Bodies { list, loads, pending, next_id, died } = b;
-    let crate::Died { deaths, unplaced_q, unplaced_mass } = died;
+    let crate::Died { deaths, fat_q, unplaced_q, unplaced_mass } = died;
     let mut w = W(Vec::with_capacity(16 + list.len() * 400));
     w.0.extend_from_slice(MAGIC);
     w.len(list.len());
@@ -65,7 +68,7 @@ pub fn encode(b: &Bodies) -> Vec<u8> {
     for (id, o) in pending { w.u64(*id); put_outcome(&mut w, o) }
     w.u64(*next_id);
     w.u64(*deaths);
-    for v in [unplaced_q, unplaced_mass] { w.i128(*v) }
+    for v in [fat_q, unplaced_q, unplaced_mass] { w.i128(*v) }
     w.0
 }
 
@@ -86,7 +89,7 @@ pub fn decode(bytes: &[u8]) -> Result<Bodies, String> {
     let mut pending = Vec::with_capacity(k.min(1 << 16));
     for _ in 0..k { pending.push((r.u64()?, get_outcome(&mut r)?)) }
     let next_id = r.u64()?;
-    let died = crate::Died { deaths: r.u64()?, unplaced_q: r.i128()?, unplaced_mass: r.i128()? };
+    let died = crate::Died { deaths: r.u64()?, fat_q: r.i128()?, unplaced_q: r.i128()?, unplaced_mass: r.i128()? };
     if r.at != bytes.len() { return Err(format!("fv-body save: {} trailing bytes", bytes.len() - r.at)) }
     Ok(Bodies { list, loads, pending, next_id, died })
 }
@@ -111,13 +114,14 @@ impl W {
 
 fn put_body(w: &mut W, b: &Body) {
     let Body {
-        id, build, frame, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, harm,
+        id, build, frame, lean, pos, vel, facing, mode, feet, phase, swing, hands, store, heat, stomach_mass, stomach, gut_heat, harm,
         start_energy, start_mass, taken, given, taken_mass, given_mass, gravity_work, starving, fore, gait,
         active_sum, asleep,
     } = b;
     w.u64(*id);
     put_build(w, build);
     w.i64(*frame);
+    w.i64(*lean);
     w.i64s(pos);
     w.i64s(vel);
     w.i64s(facing);
@@ -130,6 +134,7 @@ fn put_body(w: &mut W, b: &Body) {
     w.i128(*heat);
     w.i64(*stomach_mass);
     w.i128(*stomach);
+    w.i128(*gut_heat);
     w.u32(*harm);
     w.i128(*start_energy);
     w.i64(*start_mass);
@@ -212,8 +217,8 @@ fn put_pouncing(w: &mut W, p: &Pouncing) {
 }
 
 fn put_build(w: &mut W, b: &Build) {
-    let Build { height, leg, arm, step_up, step_down, mass, plan, who } = b;
-    for v in [height, leg, arm, step_up, step_down, mass] { w.i64(*v) }
+    let Build { height, leg, arm, step_up, step_down, mass, fat, plan, who } = b;
+    for v in [height, leg, arm, step_up, step_down, mass, fat] { w.i64(*v) }
     match who { Who::Reference => w.u8(0), Who::Woman { age } => { w.u8(1); w.u8(*age) } Who::Man { age } => { w.u8(2); w.u8(*age) } }
     match plan {
         Plan::Biped => w.u8(0),
@@ -463,6 +468,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         id: r.u64()?,
         build: get_build(r)?,
         frame: r.i64()?,
+        lean: r.i64()?,
         pos: r.i64s()?,
         vel: r.i64s()?,
         facing: r.i64s()?,
@@ -475,6 +481,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
         heat: r.i128()?,
         stomach_mass: r.i64()?,
         stomach: r.i128()?,
+        gut_heat: r.i128()?,
         harm: r.u32()?,
         start_energy: r.i128()?,
         start_mass: r.i64()?,
@@ -492,7 +499,7 @@ fn get_body(r: &mut R) -> Result<Body, String> {
 }
 
 fn get_build(r: &mut R) -> Result<Build, String> {
-    let (height, leg, arm, step_up, step_down, mass) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?);
+    let (height, leg, arm, step_up, step_down, mass, fat) = (r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?, r.i64()?);
     let who = match r.tag("who", 2)? { 0 => Who::Reference, 1 => Who::Woman { age: r.u8()? }, _ => Who::Man { age: r.u8()? } };
     let plan = match r.tag("plan", 2)? {
         0 => Plan::Biped,
@@ -509,7 +516,7 @@ fn get_build(r: &mut R) -> Result<Build, String> {
             Plan::Quadruped(Quad { body, half_width, ladder: Ladder { n, rungs }, fore_share: r.i64()?, max_hz: r.i64()? })
         }
     };
-    Ok(Build { height, leg, arm, step_up, step_down, mass, plan, who })
+    Ok(Build { height, leg, arm, step_up, step_down, mass, fat, plan, who })
 }
 
 fn get_plant(r: &mut R) -> Result<Plant, String> { Ok(Plant { cell: r.i64s()?, at: r.i64s()? }) }

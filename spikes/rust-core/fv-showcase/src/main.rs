@@ -665,7 +665,7 @@ fn main() {
         let (x, y) = (lay.carcass[0] + 7, lay.carcass[1] + 3);
         let gz = lay.ground[y * lay.n + x];
         let id = deer.place(x as i64, y as i64, gz as i64 + 1, fv_body::body::Build::DEER, &sim.world);
-        let d = deer.die(id, &mut sim, fv_body::die::ALL).expect("the roe's death was refused");
+        let d = deer.die(id, &mut sim).expect("the roe's death was refused");
         let mut adopted = 0;
         for c in &d.flesh {
             let at = [c[0] as usize, c[1] as usize, c[2] as usize];

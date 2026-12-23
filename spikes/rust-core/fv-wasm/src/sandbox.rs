@@ -655,7 +655,7 @@ impl Sandbox {
         let Some(b) = self.bodies.as_mut() else { return Err(fv_body::die::Refused::NoBody) };
         // (The valley has them from the start: see `valley::build_in`.)
         fv_rot::subs::add_to_world(&mut self.sim.world);
-        let d = b.die(id, &mut self.sim, 255)?;
+        let d = b.die(id, &mut self.sim)?;
         if self.last_body == Some(id) { self.last_body = b.list.last().map(|b| b.id) }
         let edits = self.edits;
         let valley = self.valley.is_some();

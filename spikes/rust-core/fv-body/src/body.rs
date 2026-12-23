@@ -10,10 +10,23 @@
 //! A body's energy, in q (`units`), is
 //!
 //! ```text
-//! store + heat + stomach + held + kinetic
+//! store + tissue + heat + stomach + gut warmth + held + kinetic
 //! ```
 //!
-//! and changes only by what crosses its edge:
+//! The **tissue** is the frame's own energy ([`Body::tissue_q`]): what its
+//! lean part would give if burnt or rotted, and the warmth of all of it at
+//! 37 °C, counted as fv-core counts the flesh it becomes when it dies
+//! (`die`). The **store** is the fat (and glycogen): its mass is part of
+//! the frame, and [`FAT_UJ_PER_UG`] times that mass is what
+//! [`crate::Bodies::place`] gives a body to start with. The gut's warmth is
+//! what brings food to 37 °C as it is eaten, from the food's own warmth and
+//! the body's heat.
+//!
+//! Known gap: the frame doesn't get lighter as its fat is burnt (there is
+//! no breath to carry the mass away yet), so a starved body still weighs,
+//! and dies as, its full mass.
+//!
+//! The energy changes only by what crosses the body's edge:
 //!
 //! ```text
 //! now = start + taken from the world − given to the world + gravity's work
@@ -123,6 +136,12 @@ pub enum Outcome {
     Landed { miss: i64 },
 }
 
+/// Fat's food energy, µJ/µg: 39 MJ/kg.
+pub const FAT_UJ_PER_UG: i64 = 39_000;
+/// Fat in a person's mass, ‰ ([`Build::fat`]).
+const MAN_FAT: i64 = 135;
+const WOMAN_FAT: i64 = 209;
+
 /// The body's size and strength.
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct Build {
@@ -141,6 +160,11 @@ pub struct Build {
     /// A typical body mass (the frame), µg: what [`crate::Bodies::place`]
     /// gives a new body of this build.
     pub mass: i64,
+    /// How much of `mass` is fat, µg: the food energy
+    /// [`crate::Bodies::place`] gives it ([`Build::store_uj`]). A person:
+    /// 13.5 % of a man, 20.9 % of a woman (the Hadza's means, Pontzer et
+    /// al. 2012, PLoS ONE 7:e40503, Table 1).
+    pub fat: i64,
     /// Two feet or four, and how the four move.
     pub plan: Plan,
     /// Which of Henry's basal-rate equations a person pays by (`tee`).
@@ -150,7 +174,7 @@ pub struct Build {
 impl Build {
     /// The reference man, 70 kg and 1.70 m: for tests and the bench. A
     /// villager is [`Build::villager`].
-    pub const PERSON: Build = Build { height: 1_700_000, leg: 900_000, arm: 700_000, step_up: 400_000, step_down: 600_000, mass: 70_000_000_000, plan: Plan::Biped, who: Who::Reference };
+    pub const PERSON: Build = Build { height: 1_700_000, leg: 900_000, arm: 700_000, step_up: 400_000, step_down: 600_000, mass: 70_000_000_000, fat: 70_000_000_000 / 1000 * MAN_FAT, plan: Plan::Biped, who: Who::Reference };
 
     /// The valley's adults, the default villager. PROVISIONAL, derived and
     /// not measured: the mass for height and the women's share of the men's
@@ -181,14 +205,18 @@ impl Build {
     /// A person of `height` µm and `mass` µg with `PERSON`'s proportions.
     const fn person_of(height: i64, mass: i64, who: Who) -> Build {
         let p = Build::PERSON;
-        Build { height, leg: height * p.leg / p.height, arm: height * p.arm / p.height, mass, who, ..p }
+        Build { height, leg: height * p.leg / p.height, arm: height * p.arm / p.height, mass, fat: mass / 1000 * if matches!(who, Who::Woman { .. }) { WOMAN_FAT } else { MAN_FAT }, who, ..p }
     }
+
+    /// The food energy in this build's fat, µJ.
+    pub const fn store_uj(&self) -> i64 { self.fat * FAT_UJ_PER_UG }
     /// A roe deer (*Capreolus capreolus*): ~25 kg, 0.65–0.75 m at the
     /// shoulder, so a hip height of ~0.55 m; head and body ~1.1 m, hip to
     /// shoulder ~0.6 m. Walk → trot at Fr 0.4, trot → transverse gallop at
-    /// Fr 2.5 (locomotion-body-plans.md §1.2–1.3).
+    /// Fr 2.5 (locomotion-body-plans.md §1.2–1.3). Fat 1.5 kg, half of the
+    /// most WO26 gives it [U] (so for the fox, hare and tit below).
     pub const DEER: Build = Build {
-        height: 1_000_000, leg: 550_000, arm: 0, step_up: 500_000, step_down: 800_000, mass: 25_000_000_000,
+        height: 1_000_000, leg: 550_000, arm: 0, step_up: 500_000, step_down: 800_000, mass: 25_000_000_000, fat: 1_500_000_000,
         plan: Plan::Quadruped(Quad { body: 600_000, half_width: 80_000, ladder: Ladder::three(GaitKind::Walk, 400, GaitKind::Transverse, 2_500), fore_share: 300, max_hz: 0 }),
         who: Who::Reference,
     };
@@ -196,7 +224,7 @@ impl Build {
     /// height ~0.3 m), head and body ~0.65 m, hip to shoulder ~0.35 m. Walk
     /// → trot at Fr 0.35 (its cruising gait), trot → rotary gallop at 2.5.
     pub const FOX: Build = Build {
-        height: 500_000, leg: 300_000, arm: 0, step_up: 300_000, step_down: 600_000, mass: 6_000_000_000,
+        height: 500_000, leg: 300_000, arm: 0, step_up: 300_000, step_down: 600_000, mass: 6_000_000_000, fat: 450_000_000,
         plan: Plan::Quadruped(Quad { body: 350_000, half_width: 50_000, ladder: Ladder::three(GaitKind::Walk, 350, GaitKind::Rotary, 2_500), fore_share: 300, max_hz: 0 }),
         who: Who::Reference,
     };
@@ -219,7 +247,7 @@ impl Build {
     /// McMahon 1974), and gallop frequency barely rises with speed (Heglund
     /// & Taylor 1988), so speed comes from longer strides.
     pub const HARE: Build = Build {
-        height: 500_000, leg: 240_000, arm: 0, step_up: 300_000, step_down: 600_000, mass: 3_500_000_000,
+        height: 500_000, leg: 240_000, arm: 0, step_up: 300_000, step_down: 600_000, mass: 3_500_000_000, fat: 190_000_000,
         plan: Plan::Quadruped(Quad {
             body: 300_000, half_width: 45_000,
             ladder: Ladder { n: 3, rungs: [
@@ -239,7 +267,7 @@ impl Build {
     /// height ~3 cm (tarsus ~2 cm, the tibiotarsus folded above it [U]); no
     /// hands; hops up 10 cm and down 30 cm [U].
     pub const GREAT_TIT: Build = Build {
-        height: 100_000, leg: 30_000, arm: 0, step_up: 100_000, step_down: 300_000, mass: 18_000_000,
+        height: 100_000, leg: 30_000, arm: 0, step_up: 100_000, step_down: 300_000, mass: 18_000_000, fat: 1_000_000,
         plan: Plan::Bird(Wing {
             length: 140_000, span: 240_000, hop: 60_000, hop_duty: 400,
             cruise: crate::units::mm_s(6_000), flap_mhz: 22_000, flap_ticks: 4, bound_ticks: 2,
@@ -473,6 +501,9 @@ pub struct Body {
     pub build: Build,
     /// The body's own mass (without its stomach or what it holds), µg.
     pub frame: i64,
+    /// Of `frame`, what isn't fat, µg: the frame less the fat its store
+    /// was at the start. (The store's energy is counted in `store`.)
+    pub lean: i64,
     /// Between the feet, at the soles, µm.
     pub pos: [i64; 3],
     /// µm/tick.
@@ -495,6 +526,8 @@ pub struct Body {
     /// What's in the stomach: mass, µg, and its food (chemical) energy, q.
     pub stomach_mass: i64,
     pub stomach: i128,
+    /// The warmth of what's in the stomach and mouth, at 37 °C, q.
+    pub gut_heat: i128,
     /// Accumulated harm, per mille of what kills.
     pub harm: u32,
     /// The books (see the module docs).
@@ -536,18 +569,19 @@ impl std::fmt::Debug for Body {
         if self.build.plan != Plan::Biped || self.fore != [None, None] || self.gait != Gait::default() {
             d.field("fore", &self.fore).field("gait", &self.gait);
         }
-        d.field("active_sum", &self.active_sum).field("asleep", &self.asleep);
+        d.field("active_sum", &self.active_sum).field("asleep", &self.asleep).field("lean", &self.lean).field("gut_heat", &self.gut_heat);
         d.finish()
     }
 }
 
 impl Body {
     /// A body standing at `pos` (µm, soles), facing +x, with `store` µJ of
-    /// food energy to draw on.
+    /// food energy to draw on: that much of its frame is fat (at
+    /// [`FAT_UJ_PER_UG`]), the rest lean.
     pub fn new(id: u64, build: Build, frame: i64, pos: [i64; 3], store_uj: i64) -> Body {
         let mut b = Body {
-            id, build, frame, pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
-            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, harm: 0,
+            id, build, frame, lean: frame - (store_uj / FAT_UJ_PER_UG).clamp(0, frame), pos, vel: [0; 3], facing: [1000, 0], mode: Mode::Stand, feet: [None, None], phase: 0, swing: 0,
+            hands: [None, None], store: q_of_uj(store_uj), heat: 0, stomach_mass: 0, stomach: 0, gut_heat: 0, harm: 0,
             start_energy: 0, start_mass: 0, taken: 0, given: 0, taken_mass: 0, given_mass: 0, gravity_work: 0, starving: 0,
             fore: [None, None], gait: Gait::default(), active_sum: 0, asleep: false,
         };
@@ -568,7 +602,14 @@ impl Body {
 
     /// Every store of energy, q.
     pub fn energy(&self) -> i128 {
-        self.store + self.heat + self.stomach + self.mouth().1 + self.hands.iter().flatten().map(|h| h.energy).sum::<i128>() + kinetic(self.mass(), self.vel)
+        self.store + self.tissue_q() + self.heat + self.stomach + self.gut_heat + self.mouth().1 + self.hands.iter().flatten().map(|h| h.energy).sum::<i128>() + kinetic(self.mass(), self.vel)
+    }
+
+    /// The frame's own energy, q: its lean tissue's chemical energy, and
+    /// the warmth of all of it at 37 °C (`die::tissue_chemical_uj`,
+    /// `die::tissue_warmth_uj`). It stays as it is while the body lives.
+    pub fn tissue_q(&self) -> i128 {
+        q_of_uj(crate::die::tissue_chemical_uj(self.lean)) + q_of_uj(crate::die::tissue_warmth_uj(self.frame))
     }
 
     /// (energy gap q, mass gap µg): both zero, always.

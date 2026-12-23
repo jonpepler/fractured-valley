@@ -239,3 +239,23 @@ fn six_hours_walking_with_15_kg_cuts_n() {
     let x = d.tee() as f64 / d.bmr as f64;
     assert!((1.9..2.5).contains(&x), "{x}× BMR");
 }
+
+/// A man as `Bodies::place` makes him walks six hours of a day and eats
+/// nothing: he lives on his fat, 342 MJ of it at the start, enough for
+/// about a month, and every tick's books are exact.
+#[test]
+fn a_placed_man_lives_a_day_unfed_on_his_fat() {
+    let mut sim = world();
+    let mut bodies = Bodies::default();
+    bodies.place(2, 4, 2, Build::MAN, &sim.world);
+    let b0 = bodies.list[0].clone();
+    assert!((mj(b0.store) - 342.2).abs() < 0.1, "{} MJ", mj(b0.store));
+    let d = run(&mut sim, &mut bodies, 1, 8, 6, |_, _, _| {})[0];
+    report("a placed man, 6 h walk, unfed", &d);
+    let b = &bodies.list[0];
+    assert_eq!(b0.store - b.store, d.tee(), "all of the day's spending came from his fat");
+    assert_eq!((b.frame, b.lean, b.tissue_q()), (b0.frame, b0.lean, b0.tissue_q()));
+    let days = mj(b.store) / mj(d.tee());
+    eprintln!("{:.0} MJ left: {days:.0} days more", mj(b.store));
+    assert!((20.0..40.0).contains(&days), "{days} days");
+}

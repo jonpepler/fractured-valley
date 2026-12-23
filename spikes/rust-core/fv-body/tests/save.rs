@@ -230,7 +230,7 @@ fn joint() -> Joint {
 /// (a mantle, a lowering carry, extreme values), round-trips exactly.
 #[test]
 fn every_variant_round_trips_exactly() {
-    let base = Body::new(9, Build { height: 1, leg: 2, arm: 3, step_up: 4, step_down: 5, mass: 6, plan: Plan::Biped, who: Who::Man { age: 255 } }, 70 * KG, [-1, -2, -3], STORE);
+    let base = Body::new(9, Build { height: 1, leg: 2, arm: 3, step_up: 4, step_down: 5, mass: 6, fat: 7, plan: Plan::Biped, who: Who::Man { age: 255 } }, 70 * KG, [-1, -2, -3], STORE);
     let mut modes = vec![
         Mode::Stand, Mode::Walk { goal: [-5, 6], speed: 7 }, Mode::Fall { from_z: -8 }, Mode::Lie { ticks: u32::MAX },
         Mode::Eat(Eating { hand: 1, tick: 9, bites: 10, mass: 11, energy: 12, mouth_mass: i64::MAX, mouth: i128::MIN, chew: u32::MAX }),
@@ -343,7 +343,7 @@ fn bad_input_is_refused() {
     bs.list[0].active_sum = 0x0123_4567_89ab_cdef_0123;
     bs.list[1].asleep = true;
     let bytes = encode(&bs);
-    assert_eq!(&bytes[..4], b"FVBA");
+    assert_eq!(&bytes[..4], b"FVBB");
     // Every truncation.
     for n in 0..bytes.len() { assert!(decode(&bytes[..n]).is_err(), "{n} bytes") }
     // A trailing byte.
@@ -363,8 +363,8 @@ fn bad_input_is_refused() {
         if let Ok(d) = decode(&x) { assert_eq!(encode(&d), x, "byte {i}") }
     }
     // A bad mode tag; an eating hand out of range.
-    // magic, count, id, build (6 × i64, a who tag and a plan tag), frame, pos, vel, facing.
-    let mode_at = 4 + 4 + 8 + 6 * 8 + 2 + 8 + 3 * 8 * 2 + 2 * 8;
+    // magic, count, id, build (7 × i64, a who tag and a plan tag), frame, lean, pos, vel, facing.
+    let mode_at = 4 + 4 + 8 + 7 * 8 + 2 + 2 * 8 + 3 * 8 * 2 + 2 * 8;
     let mut x = bytes.clone();
     assert_eq!(x[mode_at], 4, "the first body's mode tag (climb)");
     x[mode_at] = 12;
@@ -382,7 +382,7 @@ fn bad_input_is_refused() {
     assert_eq!(x[mode_at], 7, "the take's mode tag");
     // Who a person is: three tags (0 to 2), no fourth.
     let mut y = x.clone();
-    let who_at = 4 + 4 + 8 + 6 * 8;
+    let who_at = 4 + 4 + 8 + 7 * 8;
     assert_eq!(y[who_at], 0, "the reference person's tag");
     y[who_at] = 3;
     assert!(decode(&y).unwrap_err().contains("bad who tag"));
