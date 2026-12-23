@@ -52,6 +52,9 @@ impl Rng {
     fn pick<T: Copy>(&mut self, xs: &[T]) -> T { xs[(self.u64() % xs.len() as u64) as usize] }
 }
 
+/// A 40 × 40 tile valley with no wood and 20 tiles of scrub.
+const TREELESS: u64 = 963_582;
+
 fn generate(seed: u64) -> Sc {
     let mut r = Rng(seed ^ 0x11fe_50a6);
     let side = [1, 2, 3, 8, 8, 20, 20, 40];
@@ -88,7 +91,10 @@ fn generate(seed: u64) -> Sc {
             for k in 0..n { let (x, y) = (r.range(0, 1000) as u16, r.range(0, 1000) as u16); acts.push(Act::Place(sp, k % 2 == 0, ALL[sp as usize].mature_d + 100, x, y)) }
         }
         acts.push(Act::Step(16 * DAY));
-        return Sc { w: side, h: side, seed: r.range(1, 1 << 20), open_edge: false, foraging: r.range(0, 1) == 0, acts }
+        // Every third crowd: a valley with no wood and hardly any scrub, where
+        // an animal that only sleeps in cover never sleeps (WO26, 23 Dec).
+        let valley = if seed % 120 == 49 { TREELESS } else { r.range(1, 1 << 20) };
+        return Sc { w: side, h: side, seed: valley, open_edge: false, foraging: r.range(0, 1) == 0, acts }
     }
     // One in twenty: 0.1 km² with grown founders of both sexes, hares most of
     // all, from 1 January to mid-April: long enough for hares to breed (from
