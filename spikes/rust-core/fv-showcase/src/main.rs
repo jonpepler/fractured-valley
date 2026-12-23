@@ -783,12 +783,21 @@ fn main() {
             let w8 = (a.weather && wx.wet).then(|| fv_render::weather::Weather { kind: if snow { fv_render::weather::Kind::Snow } else { fv_render::weather::Kind::Rain }, rate_mm_h: 0.5 + wx.rain as f32 / 1000.0 * 8.0, wind_mm_s: [m[0] as f32, m[1] as f32], cloud_permille: wx.cloud.clamp(0, 1000) as u16, flash: None });
             let dom = doy - MONTH_START[month(doy)] + 1;
             let look_name = match a.look { Look::Pixel => "B", Look::PixelBare => "B2", Look::PixelMin => "B3", Look::PixelMinBig => "B3plus", _ => "A" };
-            let cap2 = format!("real time, a {:.1} m window of the year's world | sim: ground, light, air, fire, bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab) | view: at night the fire's simulated light is pooled by distance round it (fv-render, energy kept) | *overlay", a.clip_side.min(a.size) as f32 / 10.0);
+            let night_note = if hour < 6.0 || hour >= 19.0 { " | view: at night the fire's simulated light is pooled by distance round it (fv-render, energy kept)" } else { "" };
+            let cap2 = format!("real time, a {:.1} m window of the year's world | sim: ground, light, air, fire, plants (as the year left them; not grown in the clip), bodies (fv-body) | composited: village (mind-lab), wildlife (WO26 lab){night_note} | *overlay", a.clip_side.min(a.size) as f32 / 10.0);
+            // WO25's look for the plants in the window (grass by live share,
+            // the season's leaves), moved into window cells.
+            let foliage: Vec<fv_draw::Leafy> = if a.plants { fv_plants::foliage::leafy(&flora, &sim).into_iter().filter_map(|mut l| {
+                let (x, y) = (l.at[0] - corner[0] as i32, l.at[1] - corner[1] as i32);
+                if x < 0 || y < 0 || x >= side as i32 || y >= side as i32 { return None }
+                l.at = [x, y, l.at[2]]; Some(l)
+            }).collect() } else { Vec::new() };
             clip::run(&sim.world, clip::Spec {
                 name: format!("showcase_clip_{name}_d{day}_h{:02}_look{look_name}", hour as u32), out: a.out.clone(), corner, side, sky, wind_mm_s: m, weather: w8,
                 light: if fire { light } else { Vec::new() }, preroll: a.clip_preroll, seconds: a.clip_seconds, scale: a.scale, view: a.view, centre, look: a.look, radii, actors,
                 caption: format!("{} {}  {:02}:{:02}  {:+.0}C", dom, MONTHS[month(doy)], hour as u32, (hour.fract() * 60.0) as u32, air as f32 / 1000.0),
                 caption2: &cap2,
+                foliage,
             });
             println!("command: {}", a.cmd);
             return;

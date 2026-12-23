@@ -42,6 +42,8 @@ pub struct Spec<'a> {
     pub actors: Vec<Actor>,
     pub caption: String,
     pub caption2: &'a str,
+    /// WO25's plant look for the window's grass and leaves (window cells).
+    pub foliage: Vec<fv_draw::Leafy>,
 }
 
 /// Visible light arriving at the top of the ground on rings round (hx, hy):
@@ -186,7 +188,7 @@ pub fn run(w: &World, s: Spec) {
         if f + 1 == frames && std::env::var("FV_SHOW_ANIMALS").is_ok() {
             for g in &figs { println!("clip: figure {} {:?} {:?} at window ({:.0}, {:.0}, {:.0})", g.id, g.plan, g.hint, g.at[0], g.at[1], g.at[2]) }
         }
-        r.set_living(fv_draw::Living { tick: sim.world.tick, figures: figs, ..Default::default() });
+        r.set_living(fv_draw::Living { tick: sim.world.tick, figures: figs, foliage: s.foliage.clone(), ..Default::default() });
         let mut px = r.render(&view, &cam);
         if let Some(wx) = &s.weather { fv_render::weather::overlay(&mut px, width, height, &cam, wx, f as f64 / 20.0) }
         let mut img = vec![0u8; (width * (height + band) * 4) as usize];
