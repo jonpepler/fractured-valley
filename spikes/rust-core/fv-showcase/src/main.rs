@@ -276,7 +276,8 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     for dy in -4i64..=4 { for dx in -4i64..=4 {
         let r2 = dx * dx + dy * dy;
         let (x, y) = ((cx + dx) as usize, (cy + dy) as usize);
-        if (10..=20).contains(&r2) { w.set(x, y, cz, stone) }
+        // (FV_NO_RING=1 leaves the ring stones out: the engine worker's test of whether they shade the flames.)
+        if (10..=20).contains(&r2) { if std::env::var("FV_NO_RING").is_err() { w.set(x, y, cz, stone) } }
         else if r2 <= 4 { w.set(x, y, cz, Cell::solid_of(WOOD, 1000, 100, t, &subs)) }
     }}
     for dx in -2i64..=2 { w.set((cx + dx) as usize, cy as usize, cz + 1, dry) }

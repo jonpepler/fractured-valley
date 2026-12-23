@@ -122,6 +122,16 @@ pub fn run(w: &World, s: Spec) {
     let preroll_s = t.elapsed().as_secs_f64();
     let burning = |w: &World| { let mut n = 0; for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx { if w.get(x, y, z).lit { n += 1 } } } } n };
     println!("clip: 3 of {} kindling cells heated; {} cells burning after the preroll", s.light.len(), burning(&sim.world));
+    {
+        // Soot in the burning cells (the flame's light comes from soot): the engine worker's ask.
+        let w = &sim.world;
+        let (mut soot, mut fuel, mut n, mut hot) = (0i64, 0i64, 0usize, 0i64);
+        for z in 0..w.nz { for y in 0..w.ny { for x in 0..w.nx {
+            let c = w.get(x, y, z);
+            if c.lit { soot += c.gas[fv_core::substance::Gas::Soot as usize].0; fuel += c.gas[fv_core::substance::Gas::Fuel as usize].0; n += 1; hot = hot.max(c.gas_temperature().0) }
+        }}}
+        println!("clip: in the {n} burning cells: soot {soot} µg, wood gas {fuel} µg, hottest gas {:.0} °C", (hot - 273_150) as f64 / 1000.0);
+    }
 
     // Film.
     // The caption: a first line at full size, the rule's sentence smaller and wrapped.
