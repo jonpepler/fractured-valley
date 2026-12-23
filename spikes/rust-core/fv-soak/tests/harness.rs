@@ -64,3 +64,9 @@ fn every_known_gap_names_an_ignored_test() {
         assert!(attrs.contains("#[ignore"), "{} is no longer ignored: remove its line from known-gaps.tsv", c[0]);
     }
 }
+
+/// A mirrored fire burns the same both ways (and burns at all).
+#[test]
+fn a_mirrored_fire_burns_the_same() {
+    for seed in [0, 1] { meta::check_mirror_fire(seed).unwrap(); }
+}

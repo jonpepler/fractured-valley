@@ -128,6 +128,8 @@ pub enum Twin {
     Shift,
     /// Mirrored in x: the place, the sun and the wind together.
     Mirror,
+    /// The same, in y (fires only).
+    MirrorY,
 }
 
 /// A piece on open ground, seen twice ([`Twin`]). Returns the mean surface
@@ -156,4 +158,55 @@ pub fn twin_means(n: u16, seed: u32, at: [u16; 3], substance: u8, mg: u32, twin:
         Ok(sum / ticks as i64)
     };
     Ok((arm(false)?, arm(true)?))
+}
+
+/// A 7 × 7 bed of dry kindling on open ground, lit at one cell by a held
+/// 500 J flame, seen twice ([`Twin`], but not Shift). Returns the kindling
+/// burnt (mg of volatile matter gone from the box) in each arm. The signal
+/// is grams, so unlike [`twin_means`] one arm's bias stands well clear.
+pub fn twin_fire(n: u16, seed: u32, corner: [u16; 2], light: [u16; 2], hold: u16, ticks: u16, twin: Twin) -> Result<(i64, i64), String> {
+    let arm = |second: bool| -> Result<i64, String> {
+        let world_seed = if second && twin == Twin::Seed { seed as u64 ^ 0x5eed } else { seed as u64 };
+        let mut w = fv_wasm::sandbox::flat(n as usize, n as usize, 16, world_seed);
+        let subs = w.subs.clone();
+        let (nx, ny) = (w.nx, w.ny);
+        let (fx, fy) = (second && twin == Twin::Mirror, second && twin == Twin::MirrorY);
+        let place = |x: u16, y: u16| (if fx { nx - 1 - x as usize } else { x as usize }, if fy { ny - 1 - y as usize } else { y as usize });
+        for j in 0..7 { for i in 0..7 { let (x, y) = place(corner[0] + i, corner[1] + j); w.set(x, y, 5, piece_of(KINDLING, 0, &subs)); } }
+        let fuel = |w: &fv_core::world::World| -> i64 { w.cells.iter().map(|c| c.solid[0].0).sum::<i64>() / 1_000 };
+        let start = fuel(&w);
+        let mut sky = Sky::afternoon();
+        if fx { sky.sun_dir[0] = -sky.sun_dir[0] }
+        if fy { sky.sun_dir[1] = -sky.sun_dir[1] }
+        let mut sim = Sim::new(w, sky);
+        if fx { sim.flow.wind_mean[0] = -sim.flow.wind_mean[0] }
+        if fy { sim.flow.wind_mean[1] = -sim.flow.wind_mean[1] }
+        let mut s = Sandbox::from_sim(sim);
+        let (lx, ly) = place(corner[0] + light[0], corner[1] + light[1]);
+        for i in 0..ticks {
+            if i < hold { s.heat(lx as i32, ly as i32, 5, 500); }
+            s.step(1);
+        }
+        s.sim_mut().sync();
+        Ok(start - fuel(&s.sim().world))
+    };
+    Ok((arm(false)?, arm(true)?))
+}
+
+/// Mirrored fires must burn the same: 5 %, about four times the largest
+/// seed-to-seed difference measured (1.3 % over 20 beds at 120 ticks).
+pub const FIRE_TOL_PER_MILLE: i64 = 50;
+
+/// One mirrored fire from a seed (x or y in turn): Err when the two arms
+/// burn differently.
+pub fn check_mirror_fire(seed: u64) -> Result<(), String> {
+    let mut r = Rng::new(seed ^ 0xf12e);
+    let c = [r.pick(&[0u16, 0, 4, 9]), r.pick(&[0u16, 4, 9, 9])];
+    let l = [r.range(0, 6) as u16, r.range(0, 6) as u16];
+    let tw = if seed % 2 == 0 { Twin::Mirror } else { Twin::MirrorY };
+    let (a, b) = twin_fire(16, seed as u32 + 1, c, l, 40, 120, tw)?;
+    if (a - b).abs() * 1_000 > a.max(b).max(1) * FIRE_TOL_PER_MILLE || a.min(b) <= 0 {
+        return Err(format!("mirror fire {tw:?} seed {seed}: bed at {c:?} lit at {l:?} burnt {a} mg, its mirror {b} mg"));
+    }
+    Ok(())
 }

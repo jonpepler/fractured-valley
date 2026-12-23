@@ -14,3 +14,4 @@ wet_leaves_near_boiling_freeze_their_gas	temp_range	gas -|(leaves)	engine (evapo
 landed_block_keeps_air_in_no_pore_space	gas_density	of gas in 10 ml|(radioactive ore)	engine (falling pieces)	repros/2026-12-22-landed-block-air
 lit_edge_seedling_stem_goes_far_below_freezing	temp_range	surface -|(kindling)	engine (small fuel, after 8be3006)	repros/2026-12-23-lit-edge-stem-cold
 lit_tiny_leaf_cell_overshoots	temp_range	surface -|(leaves)|lit: true	engine (exchange overshoot on tiny lit cells)	repros/2026-12-23-lit-leaf-cold
+falling_air_cell_keeps_a_negative_remainder	impossible	Piece {|substance: 0,|solid_energy: Energy(-	engine (falling pieces)	repros/2026-12-23-falling-air-cell-negative

@@ -223,3 +223,27 @@ step 5
 heat hi0 hi0 0 400 20
 "#);
 }
+
+/// Engine (falling pieces): a leaf block placed in the air by a campfire
+/// falls carrying an air cell whose solid store is −72 µJ (it should be 0).
+/// Guard seed 1000280 at dc2fe0a; shrunk to 13 actions, 22 ticks.
+#[test]
+fn falling_air_cell_keeps_a_negative_remainder() {
+    play(r#"
+fv-soak 1
+scene campfire 16 16 556689
+wind -784 791
+step 4
+plant lo0 lo0 oak
+step 2
+plant lo38 lo27 birch
+rot 3600
+plant lo20 lo0 hazel
+step 3
+step 1
+put hi3 hi40 -1 1x4x1 air 15
+step 1
+put hi0 hi17 3 3x3x1 solid:4 15
+step 13
+"#);
+}

@@ -13,6 +13,7 @@
 //!   fv-soak seed-hashes A B [short]  Per-seed hash lists (ci/soak/wasm-hashes.mjs compares wasm32).
 //!   fv-soak meta FROM [TO] | 'meta-place …'  Placement metamorphic check (tick 0 vs later).
 //!   fv-soak twins A B [edge]  Shift, mirror and seed-control temperatures (a measurement, not a gate).
+//!   fv-soak twin-fires A B [ticks]  Mirrored kindling fires: mg burnt in each arm.
 //!   fv-soak shrink FILE     Shrink a failing scenario file; print the result.
 //!   fv-soak gen SEED [short|soak]  Print the scenario a seed makes.
 
@@ -50,6 +51,23 @@ fn main() {
             match r {
                 Ok(o) => println!("ok: {} actions, {} ticks, final hash {:016x}, {:.1} s", sc.actions.len(), o.ticks, o.hashes.last().copied().unwrap_or(0), t.elapsed().as_secs_f64()),
                 Err(f) => { println!("FAIL {f:#?}"); std::process::exit(1) }
+            }
+        }
+        "twin-fires" => {
+            // fv-soak twin-fires FROM TO [ticks]: kindling burnt (mg) in each arm.
+            let f: u64 = args[2].parse().unwrap(); let t: u64 = args[3].parse().unwrap();
+            let ticks: u16 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(120);
+            for seed in f..t {
+                let mut r = Rng::new(seed ^ 0xf12e);
+                // The bed anywhere in a 16-cell box, against an edge half the time.
+                let c = [r.pick(&[0u16, 0, 4, 9]), r.pick(&[0u16, 4, 9, 9])];
+                let l = [r.range(0, 6) as u16, r.range(0, 6) as u16];
+                for tw in [meta::Twin::Seed, meta::Twin::Mirror, meta::Twin::MirrorY] {
+                    match meta::twin_fire(16, seed as u32 + 1, c, l, 40, ticks, tw) {
+                        Ok((a, b)) => println!("{tw:?}\t{seed}\t{c:?}\t{l:?}\t{a}\t{b}\t{:.3}", (b - a) as f64 / a.max(b).max(1) as f64),
+                        Err(e) => println!("{tw:?}\t{seed}\tFAIL {e}"),
+                    }
+                }
             }
         }
         "twins" => {
@@ -142,6 +160,8 @@ fn soak(args: &[String], opts: Opts) {
             Ok(()) => Ok(o),
             Err(e) => Err(Failure { action: usize::MAX, tick: 0, kind: if e.contains(": arm ") { "meta_arm".into() } else { "meta_place".into() }, detail: e }),
         });
+        // A mirrored fire on this seed too.
+        let r = r.and_then(|o| meta::check_mirror_fire(seed).map(|_| o).map_err(|e| Failure { action: usize::MAX, tick: 0, kind: "meta_mirror".into(), detail: e }));
         let secs = t.elapsed().as_secs_f64();
         match r {
             Ok(o) => { writeln!(log, "{commit}\t{seed}\tok\t{}\t{}\t{secs:.2}", sc.actions.len(), o.ticks).unwrap(); }
