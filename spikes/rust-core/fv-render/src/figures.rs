@@ -51,13 +51,15 @@ const LOOK_BIG: u32 = 512;
 /// [`crate::Renderer::set_figure_radii`]); this is only the drawing.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FigureLook {
-    /// Ray-cast round cones shaded in flat steps, a 1 px dark outline.
-    #[default]
+    /// Ray-cast round cones shaded in flat steps, a 1 px dark outline (the
+    /// look before WO30).
     Current,
     /// B, a chunky sprite: art pixels of 2 × 2 screen pixels, three
     /// hue-shifted tones a colour, a dark outline one art pixel wide.
     Pixel,
-    /// B2: as B with no outline, set off by value and a lit edge.
+    /// B2, the owner's pick (22 Dec) and the default: as B with no outline,
+    /// set off from the ground by value and a lit edge.
+    #[default]
     PixelBare,
     /// B3: B2 with two tones a colour, featureless heads (no eyes) and
     /// limbs and heads 15 % slimmer: fewer pixels a figure.

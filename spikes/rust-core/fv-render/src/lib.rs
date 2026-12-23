@@ -575,7 +575,7 @@ impl Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
             native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
-            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::Current, figure_radii: Default::default(), frame_key: None, frame_cache: None, uploaded: None,
+            exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::default(), figure_radii: Default::default(), frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), sky_pipe,
         }
     }

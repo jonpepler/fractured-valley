@@ -51,10 +51,11 @@ fn draw(r: &mut Renderer, v: &fv_core::view::View, figures: Vec<Figure>) -> Vec<
 #[test]
 fn the_current_look_draws_figures_as_before() {
     let (mut r, v, gpu) = renderer();
-    let default = draw(&mut r, &v, cast());
+    // B2 is the default (the owner's pick); the look before it is kept.
+    assert_eq!(r.figure_look(), FigureLook::PixelBare);
+    assert_eq!(FigureLook::default(), FigureLook::PixelBare);
     r.set_figure_look(FigureLook::Current);
-    let explicit = draw(&mut r, &v, cast());
-    assert_eq!(default, explicit);
+    let default = draw(&mut r, &v, cast());
     // Taken before the looks existed (fv-render at 4f3b52d + 3 commits,
     // cfb45ca), on Mesa's software rasteriser; other GPUs round differently.
     // The box's cut sides drawn as a section, not dark purple, moved it
