@@ -186,6 +186,19 @@ const WATER_DEPTH_SHIFT: i32 = 27;
 /// it: drawn smaller, as much smaller as `albedo.w` (what's left) says (see
 /// `fs_block`). Only below `SHRINK_BELOW` left; a full cell draws as ever.
 const SHRINK: i32 = 1 << 30;
+/// A gentle step in natural ground (see `gentle_step`): the +x / +y face is
+/// a riser one cell high, drawn close to the ground's top colour (in
+/// `mirror.rgb`), not as a dark edge; on a tuft, the step is under it and
+/// its base fills in over that side. Bits 27, 28: only on dry cells that
+/// aren't water, where those bits are a water cell's depth.
+const SOFT_X: i32 = 1 << 27;
+const SOFT_Y: i32 = 1 << 28;
+/// Loose, natural ground whose one-cell steps are drawn soft: soil, turf,
+/// leaf litter. Rock, wood and anything built keep hard edges.
+fn natural(substance: u8) -> bool {
+    use fv_core::substance::{GRASS, LEAVES, SOIL};
+    matches!(substance, SOIL | GRASS | LEAVES)
+}
 /// Cells with less than this left (of 255) are drawn smaller: 7/8 full,
 /// the shader's first step down.
 const SHRINK_BELOW: u8 = 224;
@@ -1172,27 +1185,56 @@ impl Renderer {
         let sway = (self.wind_speed() > 0.0).then(|| sway_heights(view));
         let covers = cover_map(&self.living.covers, &self.grade);
         let leafy = leafy_map(&self.living.foliage);
-        for ((&(i, open), light), own_glow) in surfaces.iter().zip(&surface_light).zip(&surface_glow) {
-            let c = &view.cells[i];
-            let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
-            let cover = if c.kind == SOLID { covers.get(&[x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]]).copied().unwrap_or_default() } else { CellCovers::default() };
-            // Shading hints for the top face.
-            let behind_above = (x > 0 && solid(x - 1, y, z + 1)) || (y > 0 && solid(x, y - 1, z + 1));
-            let front_open = open[0] || open[1];
-            let flags = [
-                (open[0], OPEN_X), (open[1], OPEN_Y), (open[2], OPEN_Z),
-                (open[2] && behind_above, TOP_AO), (open[2] && front_open, LEDGE),
-                (whole && x + 1 == nx, SECTION_X), (whole && y + 1 == ny, SECTION_Y),
-            ].iter().filter(|(on, _)| *on).fold(0, |acc, (_, bit)| acc | bit);
-            let flags = if shrunk(x, y, z) { flags | SHRINK } else { flags };
-            let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
-            let world_at = [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]];
+        // A cell's own colour (a plant's as it grows, charred, tinted).
+        let albedo_of = |j: usize| {
+            let c = &view.cells[j];
+            let world_at = [(j % nx) as i32 + at[0], (j / nx % ny) as i32 + at[1], (j / (nx * ny)) as i32 + at[2]];
             let plant = if c.kind == POROUS { leafy.get(&world_at).copied() } else { None };
             let mut albedo = match plant {
                 None => surface_colour(colours[c.substance as usize], c, char_lin, ash_lin),
                 Some(l) => surface_colour(leafy_colour(colours[c.substance as usize], c.substance, &l, &self.grade), c, char_lin, ash_lin),
             };
             if let Some(t) = view.tint { albedo = [albedo[0] * t[0], albedo[1] * t[1], albedo[2] * t[2]] }
+            albedo
+        };
+        let natural_at = |x: usize, y: usize, z: usize| natural(view.cells[idx(x, y, z)].substance);
+        // A gentle step (view only): natural ground at (x, y, z), the top
+        // of its column, whose neighbour `d` (+x or +y) is natural ground
+        // the top of its own column one cell lower. Its riser is drawn
+        // close to the colour on top (see `SOFT_X`), so a gentle slope of
+        // 10 cm steps reads as smooth ground, not a contour map; rock,
+        // walls and drops of two cells or more keep their hard edges.
+        let gentle_step = |x: usize, y: usize, z: usize, d: [usize; 2]| {
+            let (fx, fy) = (x + d[0], y + d[1]);
+            z > 0 && fx < nx && fy < ny && !solid(x, y, z + 1) && natural_at(x, y, z)
+                && !solid(fx, fy, z) && solid(fx, fy, z - 1) && natural_at(fx, fy, z - 1)
+        };
+        // Light by surface cell, to light a gentle riser as the turf on it.
+        let light_at = |j: usize| surface_cells.binary_search(&j).ok().map(|k| surface_light[k]);
+        for ((&(i, open), light), own_glow) in surfaces.iter().zip(&surface_light).zip(&surface_glow) {
+            let c = &view.cells[i];
+            let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
+            let cover = if c.kind == SOLID { covers.get(&[x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]]).copied().unwrap_or_default() } else { CellCovers::default() };
+            // Shading hints for the top face. (Not at the foot of a gentle step.)
+            let behind_above = (x > 0 && solid(x - 1, y, z + 1) && !gentle_step(x - 1, y, z + 1, [1, 0]))
+                || (y > 0 && solid(x, y - 1, z + 1) && !gentle_step(x, y - 1, z + 1, [0, 1]));
+            let front_open = open[0] || open[1];
+            let soft = c.kind == SOLID && !(whole && (x + 1 == nx || y + 1 == ny));
+            // Turf or litter on a gentle step's top: its base fills in over the
+            // riser (see `tuft_colour`).
+            let on_step = |d: [usize; 2]| c.kind == POROUS && natural(c.substance) && z > 0 && solid(x, y, z - 1) && gentle_step(x, y, z - 1, d);
+            let flags = [
+                (open[0], OPEN_X), (open[1], OPEN_Y), (open[2], OPEN_Z),
+                (open[2] && behind_above, TOP_AO), (open[2] && front_open, LEDGE),
+                (whole && x + 1 == nx, SECTION_X), (whole && y + 1 == ny, SECTION_Y),
+                (soft && open[0] && gentle_step(x, y, z, [1, 0]) || on_step([1, 0]), SOFT_X),
+                (soft && open[1] && gentle_step(x, y, z, [0, 1]) || on_step([0, 1]), SOFT_Y),
+            ].iter().filter(|(on, _)| *on).fold(0, |acc, (_, bit)| acc | bit);
+            let flags = if shrunk(x, y, z) { flags | SHRINK } else { flags };
+            let pattern = PATTERN.get(c.substance as usize).copied().unwrap_or(0) as i32;
+            let world_at = [x as i32 + at[0], y as i32 + at[1], z as i32 + at[2]];
+            let plant = if c.kind == POROUS { leafy.get(&world_at).copied() } else { None };
+            let mut albedo = albedo_of(i);
             // Open water lying on this top face (all of it in the column above).
             let water_mm = if open[2] && c.kind == SOLID { (z + 1..nz).map(|k| view.cells[idx(x, y, k)].water_mm).take_while(|&d| d > 0.0).sum::<f32>() } else { 0.0 };
             let (mut flags, mut reflect, mut mirror, mut open_sky) = (flags, 0.0, [0.0f32; 3], 0.0);
@@ -1214,6 +1256,22 @@ impl Renderer {
                 let dry = |a: usize, b: usize| view.cells[idx(a, b, z)].kind == SOLID && z + 1 < nz && view.cells[idx(a, b, z + 1)].kind != SOLID && view.cells[idx(a, b, z + 1)].water_mm <= 0.0;
                 if x > 0 && dry(x - 1, y) { flags |= WET_RIM_X }
                 if y > 0 && dry(x, y - 1) { flags |= WET_RIM_Y }
+            }
+            // A gentle riser shows the colour on top of its step: the turf or
+            // litter on it if any, lit as that is (`light_curve` brings the
+            // ratio of their light into the albedo), else its own.
+            if flags & (SOFT_X | SOFT_Y) != 0 {
+                let above = idx(x, y, z + 1);
+                let on_top = z + 1 < nz && view.cells[above].kind == POROUS && natural(view.cells[above].substance);
+                if water_mm > 0.0 {
+                    flags &= !(SOFT_X | SOFT_Y);
+                } else if on_top {
+                    let (a, l) = (albedo_of(above), light_at(above).unwrap_or(*light));
+                    let ratio = (l.iter().sum::<f32>() / light.iter().sum::<f32>().max(1e-9)).clamp(0.5, 2.0).powf(self.light_curve);
+                    mirror = a.map(|v| v * ratio);
+                } else {
+                    mirror = albedo;
+                }
             }
             // A glowing solid shines from its open faces (0.01 m² each).
             let faces = open.iter().filter(|o| **o).count() as f32;

@@ -593,3 +593,55 @@ fn the_night_sheen_needs_the_moon_and_an_open_sky() {
     eprintln!("moonless pond {:.1}, grass {:.1}", mean_lum(&pond), mean_lum(&field));
     assert!(mean_lum(&pond) <= mean_lum(&field), "a moonless pond no brighter than its grass: {:.1} against {:.1}", mean_lum(&pond), mean_lum(&field));
 }
+
+/// How dark a one-cell step down toward the camera draws, against the
+/// ground on either side: 1 − (darkest row near the step) ÷ (median row),
+/// from rows of pixels across the middle of a patch whose ground is `top`
+/// (with a tuft of `tuft` on it, if any) and drops one cell along x + y = 16.
+fn step_contrast(top: u8, tuft: Option<u8>) -> f64 {
+    use fv_core::cell::Cell;
+    use fv_core::substance::SOIL;
+    use fv_core::units::celsius;
+    use fv_core::world::World;
+    let t = celsius(15);
+    let mut w = World::new(16, 16, 10, 3, t);
+    let subs = w.subs.clone();
+    let (soil, ground) = (Cell::solid_of(SOIL, 1000, 150, t, &subs), Cell::solid_of(top, 1000, 2, t, &subs));
+    for y in 0..16 { for x in 0..16 {
+        let h = if x + y < 16 { 4 } else { 3 };
+        for z in 0..h { w.set(x, y, z, soil) }
+        w.set(x, y, h, ground);
+        if let Some(s) = tuft { w.set(x, y, h + 1, Cell::solid_of(s, 1000, 400, t, &subs)) }
+    } }
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..10 { sim.step(); viewer.view(&sim.world, &sim.light); }
+    let mut view = viewer.view(&sim.world, &sim.light);
+    // The same light everywhere: only the drawing of the step shows.
+    for c in &mut view.cells { c.light = [100.0; 3] }
+    let (w, h) = (64u32, 48u32);
+    let mut r = Renderer::new_headless(w, h).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.exposure.fixed = Some(300.0);
+    let px = r.render(&view, &Camera { centre: [8, 8, 4], scale: 1 });
+    let lum = |x: u32, y: u32| { let p = &px[((y * w + x) * 4) as usize..]; p[0] as f64 * 0.2126 + p[1] as f64 * 0.7152 + p[2] as f64 * 0.0722 };
+    // Rows across the middle 16 columns, well inside the patch.
+    let rows: Vec<f64> = (h / 2 - 10..h / 2 + 10).map(|y| (w / 2 - 8..w / 2 + 8).map(|x| lum(x, y)).sum::<f64>() / 16.0).collect();
+    let mut sorted = rows.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let median = sorted[sorted.len() / 2];
+    1.0 - sorted[0] / median
+}
+
+#[test]
+fn a_gentle_grass_step_draws_soft_and_a_stone_step_stays_crisp() {
+    // Natural ground in 10 cm steps reads as a slope, not a contour map;
+    // rock keeps its hard edge (view only).
+    use fv_core::substance::{GRASS, SOIL, STONE};
+    let (grass, soil, stone) = (step_contrast(SOIL, Some(GRASS)), step_contrast(SOIL, None), step_contrast(STONE, None));
+    // (Drawn as a hard edge, as stone still is: grass 0.38, soil 0.22,
+    // stone 0.40. The turf's own clumps alone give rows about 0.15.)
+    eprintln!("step contrast: grass {grass:.3}, bare soil {soil:.3}, stone {stone:.3}");
+    assert!(grass < 0.2, "a grass step draws soft: {grass:.3}");
+    assert!(soil < 0.12, "a bare soil step draws soft: {soil:.3}");
+    assert!(stone > 0.3, "a stone step keeps its edge: {stone:.3}");
+}

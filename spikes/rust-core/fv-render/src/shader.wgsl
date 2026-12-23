@@ -71,6 +71,8 @@ const WET_RIM_X: i32 = 16777216;  // 1 << 24: dry ground behind it on −x (the 
 const WET_RIM_Y: i32 = 33554432;  // 1 << 25: … on −y
 const WATER: i32 = 67108864;      // 1 << 26: a cell of standing water (see `water_px`)
 const SHRINK: i32 = 1073741824;   // 1 << 30: partly gone, drawn smaller (see `SHRUNK`)
+const SOFT_X: i32 = 134217728;    // 1 << 27: the +x face is a gentle step's riser (not on water)
+const SOFT_Y: i32 = 268435456;    // 1 << 28: … the +y face
 
 // Which face each pixel of the 4×4 sprite belongs to: -1 none, 0 top, 1 left, 2 right.
 const FACE = array<i32, 16>(
@@ -110,6 +112,10 @@ fn shrink_step(left: f32) -> i32 {
 
 // Per-face shading, kept small: the physical light already makes tops brighter.
 const FACE_SHADE = array<f32, 3>(1.0, 0.82, 0.66);
+// A gentle step's riser (one cell high, natural ground on both sides): this
+// share of a side face's darkening, so a slope of 10 cm steps shades
+// softly by its facing instead of drawing a dark contour at every step.
+const SOFT_DARK: f32 = 0.3;
 // Texture: brightness steps picked per pixel, dark → light.
 const RAMP = array<f32, 8>(0.80, 0.87, 0.93, 0.97, 1.0, 1.03, 1.08, 1.14);
 // Ground cut by the edge of the world: its own colour at this share of a
@@ -579,6 +585,16 @@ fn block_colour(v: VOut) -> vec4<f32> {
             shade = FACE_SHADE[face] * RAMP[hash4(q.x, q.y, 31, 1) & 7u];
         }
     }
+    // A gentle step in natural ground (lib.rs `gentle_step`): its riser in
+    // the colour on top (`mirror.rgb`: the turf or litter on it, or its
+    // own), in the turf's tones, only a little darker than the top. (A cut
+    // side of the world stays a cut.)
+    if face > 0 && !cut && flag(v, select(SOFT_X, SOFT_Y, face == 1)) {
+        albedo = v.mirror.rgb;
+        let blob = value_noise(vec2<f32>(q) / 3.0, 101);
+        let tone = select(select(1.0, 1.12, blob > 0.62), 0.86, blob < 0.4);
+        shade = (1.0 - SOFT_DARK * (1.0 - FACE_SHADE[face])) * tone * mix(1.0, RAMP[h & 7u], 0.3);
+    }
     if face == 0 && flag(v, TOP_AO) { shade *= 0.88; }
     if face == 0 && !flag(v, TOP_AO) && flag(v, LEDGE) && p.y == 0 { shade *= 1.08; }
     // A cover (moss, lichen, mould, algae, fur) swaps the surface's colour for
@@ -747,6 +763,12 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
         if p.y == 0 && (p.x == 0 || p.x == 3) { keep = 0.62; }
         gap = value_noise(qs / 2.0, 103) * 0.6 + r * 0.4;
     }
+    // On a gentle step's top (lib.rs `SOFT_X`/`SOFT_Y`): the ground drops a
+    // cell under this side, where the next tuft down stands two rows lower,
+    // so the base fills in (as the tufts in front would on level ground)
+    // and is only a little darker, rather than showing a line of soil.
+    let soft = p.y >= 2 && flag(v, select(SOFT_Y, SOFT_X, p.x >= 2));
+    if soft { keep = max(keep, select(cover[2], 0.88, !leaves) * min(1.0, v.albedo.w * 2.0)); }
     if gap > keep { discard; }
     // A plant cell (lib.rs `pack_leafy`, living.y): only as full as its
     // fill (less when drought curls it), thinned in clumps that run on from
@@ -761,6 +783,7 @@ fn tuft_colour(v: VOut) -> vec4<f32> {
     // Tips catch the light; lower blades sit in the tuft's shade.
     var row_shade = array<f32, 5>(1.18, 1.06, 0.96, 0.80, 0.72);
     var row = row_shade[p.y + 1];
+    if soft { row = row_shade[2] * (1.0 - SOFT_DARK * (1.0 - FACE_SHADE[select(1, 2, p.x >= 2)])); }
     if s > 1 {
         // Down the block a native row at a time.
         let a = vec2<i32>(floor(v.pos.xy)) - v.anchor;
