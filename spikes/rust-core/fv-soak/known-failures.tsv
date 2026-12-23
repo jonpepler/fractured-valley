@@ -20,3 +20,4 @@ thick_landed_block_keeps_air_inside	gas_density	µg of gas in 0 ml|(iron)	engine
 block_landed_on_grass_keeps_air_inside	gas_density	of gas in 10 ml|(radioactive ore)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air
 block_landed_on_grass_keeps_air_inside	gas_density	of gas in 250 ml|(brick)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air
 burning_tuft_core_freezes	water_unfrozen	below freezing|(leaves)|lit: true	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface
+falling_tree_air_cell_loses_heat_it_never_had	impossible	Piece {|substance: 0,|solid_energy: Energy(-	engine (bug 17: air cells in falling pieces store solid heat)	repros/2026-12-23-falling-air-cell-negative

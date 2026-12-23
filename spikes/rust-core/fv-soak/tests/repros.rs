@@ -443,3 +443,37 @@ fn thick_landed_block_keeps_air_inside() {
 fn block_landed_on_grass_keeps_air_inside() {
     play("scene ground 8 8 16 1\nput hi1 lo1 3 4x3x2 solid:9 900\nstep 15\n");
 }
+
+/// Bug 17 again (guard seed 1000772 at da2ca79): a falling tree carries air
+/// cells that store heat as if they had a solid. One gains 0.02 J a tick,
+/// then goes to -0.28 J. The scene above stopped reaching this at 146e3e8,
+/// which didn't change how pieces hold heat.
+#[test]
+fn falling_tree_air_cell_loses_heat_it_never_had() {
+    play(r#"
+fv-soak 1
+scene campfire 16 16 543866
+rot 7862400
+grow 91
+rot 7862400
+plant lo34 hi7 spruce
+plant lo1 hi25 birch
+step 4
+rot 604800
+grow 91
+step 4
+plant lo2 lo0 spruce
+step 2
+step 2
+put hi0 lo1 1 1x2x2 air 5
+step 3
+grow 91
+grow 1
+grow 30
+plant hi37 hi0 spruce
+step 2
+grow 91
+step 4
+step 2
+"#);
+}
