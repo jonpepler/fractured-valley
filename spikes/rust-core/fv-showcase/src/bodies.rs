@@ -92,7 +92,14 @@ fn one(w: &World, sky: Sky, a: &Actor, ticks: u32, tick0: u64) -> Option<Figure>
             let goal = [((sx + hx * (HALF as f32 - 2.0)).clamp(1.0, side as f32 - 2.0) * um) as i64, ((sy + hy * (HALF as f32 - 2.0)).clamp(1.0, side as f32 - 2.0) * um) as i64];
             bodies.act(id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v) }, &mut sim);
         }
-        Want::Pose(p) => { bodies.act(id, Act::Posture(p), &mut sim); }
+        Want::Pose(p) => {
+                // Sitting and lying need open ground along the heading: a mind's
+                // heading means nothing to a sleeper, so try the four quarters.
+                for q in 0..4 {
+                    if q > 0 { if let Some(body) = bodies.get_mut(id) { let f = body.facing; body.facing = [-f[1], f[0]] } }
+                    if bodies.act(id, Act::Posture(p), &mut sim) != Some(fv_body::body::Outcome::Refused) { break }
+                }
+            }
     }
     // Settling into a posture takes up to 60 ticks (lying down), so posed bodies get longer.
     let n = if matches!(a.want, Want::Pose(_)) { ticks.max(60) } else { ticks };

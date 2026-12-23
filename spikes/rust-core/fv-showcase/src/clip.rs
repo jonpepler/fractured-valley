@@ -99,7 +99,14 @@ pub fn run(w: &World, s: Spec) {
                 let goal = [((x + a.heading.cos() * 60.0).clamp(2.0, side as f32 - 3.0) * um) as i64, ((y + a.heading.sin() * 60.0).clamp(2.0, side as f32 - 3.0) * um) as i64];
                 bodies.act(*id, Act::WalkTo { goal, speed: fv_body::units::mm_s(v) }, &mut sim);
             }
-            Want::Pose(p) => { bodies.act(*id, Act::Posture(p), &mut sim); }
+            Want::Pose(p) => {
+                // Sitting and lying need open ground along the heading: a mind's
+                // heading means nothing to a sleeper, so try the four quarters.
+                for q in 0..4 {
+                    if q > 0 { if let Some(body) = bodies.get_mut(*id) { let f = body.facing; body.facing = [-f[1], f[0]] } }
+                    if bodies.act(*id, Act::Posture(p), &mut sim) != Some(fv_body::body::Outcome::Refused) { break }
+                }
+            }
         }
     }
     // The hearth: lit as fv-core's campfire probe lights one (probe_campfire.rs):

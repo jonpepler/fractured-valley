@@ -91,6 +91,8 @@ struct Args {
     clip_seconds: u32,
     clip_preroll: u32,
     clip_side: usize,
+    /// The clip window's middle (cells); default between the hearth and the hut door.
+    clip_centre: Option<[usize; 2]>,
     /// Only frames FROM..TO are lit, drawn and encoded.
     render: [u32; 2],
     /// The wildlife lab's valley, tiles of 8 m a side (the patch sits in its middle), and its open edge.
@@ -112,7 +114,7 @@ fn args() -> Args {
     let cmd = std::iter::once("fv-showcase".to_string()).chain(raw.iter().skip(1).cloned()).collect::<Vec<_>>().join(" ");
     let mut a = Args {
         mode: raw.get(1).cloned().unwrap_or_else(|| "year".into()), size: 256, nz: 64, seed: 7, frames: 100, days_per_frame: 3.65, start_doy: 79, hour: 12.0,
-        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, light_every: 1, trees: None, tree_years: 10, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
+        scale: 1, fps: 10, light_ticks: 4, relief: 30, look: Look::PixelBare, plants: true, rot: true, wildlife: true, villagers: "mind".into(), weather: true, stills: 4, light_every: 1, trees: None, tree_years: 10, clip: None, clip_frame: 0, clip_seconds: 10, clip_preroll: 200, clip_side: 128, clip_centre: None, render: [0, u32::MAX], wild_tiles: 63, wild_edge: true, wild_burn: 0, body_ticks: 24, centre: None, view: [320, 180],
         out: "render".into(), cmd,
     };
     let rest: Vec<String> = raw.iter().skip(2).cloned().collect();
@@ -140,6 +142,7 @@ fn args() -> Args {
             "--clip-seconds" => a.clip_seconds = v.parse().unwrap(),
             "--clip-preroll" => a.clip_preroll = v.parse().unwrap(),
             "--clip-side" => a.clip_side = v.parse().unwrap(),
+            "--clip-centre" => { let p: Vec<usize> = v.split(',').map(|t| t.parse().unwrap()).collect(); a.clip_centre = Some([p[0], p[1]]) }
             "--render" => { let p: Vec<u32> = v.split(',').map(|t| t.parse().unwrap()).collect(); a.render = [p[0], p[1]] }
             "--wild-tiles" => a.wild_tiles = v.parse().unwrap(),
             "--wild-edge" => a.wild_edge = on(),
@@ -418,8 +421,14 @@ fn village_actors(camp: &camp::Camp, lay: &Layout, seed: u64) -> (Vec<bodies::Ac
     use camp::Doing;
     let door = [lay.hut[0] as f32 + 25.0, lay.hut[1] as f32 + 10.0];
     let (mut v, mut inside, mut away, mut left) = (Vec::new(), 0, 0, 0);
+    // Mind-lab keeps positions in whole metres, so people together (asleep
+    // side by side) share one. Within that metre, the k-th of them is set
+    // 0.8 m round its middle so bodies don't stand inside each other.
+    let mut seen: std::collections::HashMap<(i32, i32), u32> = std::collections::HashMap::new();
     for p in camp.people() {
-        let (x, y) = (door[0] + p.x_m * 10.0, door[1] + p.y_m * 10.0);
+        let k = { let e = seen.entry((p.x_m as i32, p.y_m as i32)).or_insert(0); *e += 1; *e - 1 };
+        let (ox, oy) = if k == 0 { (0.0, 0.0) } else { let a = k as f32 * 2.1; (8.0 * a.cos(), 8.0 * a.sin()) };
+        let (x, y) = (door[0] + p.x_m * 10.0 + ox, door[1] + p.y_m * 10.0 + oy);
         let in_hut = (lay.hut[0] as f32 - 1.0..lay.hut[0] as f32 + 25.0).contains(&x) && (lay.hut[1] as f32 - 1.0..lay.hut[1] as f32 + 21.0).contains(&y);
         if in_hut || (p.doing == Doing::Sleep && p.x_m.hypot(p.y_m) < 4.0) { inside += 1; continue }
         if x < 3.0 || y < 3.0 || x >= lay.n as f32 - 3.0 || y >= lay.n as f32 - 3.0 { away += 1; continue }
@@ -712,7 +721,7 @@ fn main() {
             if let Some(c) = camp.as_ref() { actors.extend(village_actors(c, &lay, a.seed).0) }
             let side = a.clip_side.min(a.size);
             // Between the hearth and the hut door, so both are in the fire's light.
-            let centre = [lay.hearth[0] - 30, lay.hearth[1]];
+            let centre = a.clip_centre.unwrap_or([lay.hearth[0] - 30, lay.hearth[1]]);
             let corner = [centre[0].saturating_sub(side / 2).min(a.size - side), centre[1].saturating_sub(side / 2).min(a.size - side)];
             // The hearth's kindling and logs: dead wood within 3 cells of its middle.
             let mut light = Vec::new();
