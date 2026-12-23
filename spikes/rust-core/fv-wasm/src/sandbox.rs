@@ -269,10 +269,10 @@ impl Sandbox {
         if let Some((r, _)) = self.rot.as_ref() { covers = r.covers(&self.sim) }
         // The grass and leaves as the plants see them (WO25): live share,
         // wilting, autumn colour, litter. Sent only when they change.
-        #[allow(unused_mut)]
-        let mut foliage = Vec::new();
         #[cfg(feature = "plants")]
-        { foliage = self.leafy.clone() }
+        let foliage = self.leafy.clone();
+        #[cfg(not(feature = "plants"))]
+        let foliage = Vec::new();
         fv_draw::Living { tick: self.sim.world.tick, figures, covers, foliage, wind: fv_draw::Wind { xy: [w[0] as f32 / 1000.0, w[1] as f32 / 1000.0], gust: 0.0 }, ..Default::default() }
     }
 
@@ -550,6 +550,46 @@ impl Sandbox {
         let goal = [x as i64 * 100_000 + 50_000, y as i64 * 100_000 + 50_000];
         let speed = fv_body::units::mm_s(if run { 3_000 } else { 1_400 });
         !matches!(b.act(id, fv_body::Act::WalkTo { goal, speed }, &mut self.sim), Some(fv_body::body::Outcome::Refused))
+    }
+
+    /// The person placed last dies (WO24's `Bodies::die`): their body lies
+    /// as flesh where they stood, its coat their clothes, and rot (WO22)
+    /// takes it from there, on the ticks and on the skip-ahead button.
+    /// Rot's local substances (`flesh`, `food`) join the end of the
+    /// world's substance table on the first try; nothing else moves.
+    /// False if there's no one, in the valley (rot isn't there yet), or if
+    /// the death is refused (no room), with the world and the person as
+    /// they were. Between ticks, from a button.
+    #[cfg(all(feature = "bodies", feature = "rot"))]
+    pub fn body_dies(&mut self) -> bool {
+        if self.valley.is_some() { return false }
+        let (Some(id), Some(b)) = (self.last_body, self.bodies.as_mut()) else { return false };
+        self.sim.sync();
+        fv_rot::subs::add_local(&mut self.sim.world.subs);
+        let Ok(d) = b.die(id, &mut self.sim, 255) else { return false };
+        self.last_body = b.list.last().map(|b| b.id);
+        let edits = self.edits;
+        let (r, seen) = self.rot.get_or_insert_with(|| (fv_rot::Rot::new(), u64::MAX));
+        if *seen != edits { adopt_new(r, &self.sim) }
+        // The plants' live soil matter is never rotted (as in advance_rot).
+        #[cfg(feature = "plants")]
+        if let Some(f) = self.flora.as_ref() { hand_over_live(f, r, &self.sim, &mut self.live_last) }
+        let cell = |a: &[i64; 3]| [a[0] as usize, a[1] as usize, a[2] as usize];
+        for a in &d.flesh {
+            let at = cell(a);
+            r.adopt(&self.sim, at);
+            r.set_coat(at, d.coat);
+        }
+        // What their hands held, if it rots (adopt refuses what doesn't).
+        for a in &d.dropped {
+            let at = cell(a);
+            if !r.patches.contains_key(&at) { r.adopt(&self.sim, at); }
+        }
+        self.edits += 1;
+        // The count from before this edit, as advance_rot keeps it, so the
+        // next tick looks once more for dead matter commands left there.
+        *seen = edits;
+        true
     }
 
     /// The living things to draw now, as bytes for the screen

@@ -113,3 +113,27 @@ fn a_tree_grows_on_a_mound_built_after_the_plants_began() {
     check(&s, "grown");
     assert_eq!(s.flora().unwrap().trees.len(), 2);
 }
+
+/// A death can be what starts rot (WO24's bodies): even then rot labels the
+/// plants' live soil matter live from the first tick, and takes none of it.
+#[cfg(all(feature = "rot", feature = "bodies"))]
+#[test]
+fn rot_started_by_a_death_leaves_live_roots_alone() {
+    let mut s = Sandbox::new("ground", 16, 16, 20, 4).unwrap();
+    s.step(2);
+    assert!(s.plant(8, 8, 5, "oak") > 0);
+    assert!(s.grow_days(60));
+    assert!(s.rot().is_none(), "rot not started yet");
+    s.place_body(3, 3, 19, "person");
+    s.step(5);
+    assert!(s.body_dies());
+    let live = s.flora().unwrap().live_soil_volatile(s.sim());
+    assert!(!live.is_empty(), "the grass and the oak have roots");
+    for _ in 0..20 { s.step(1); check(&s, "ticks after the death") }
+    let rot = s.rot().unwrap();
+    for &(at, m) in &live {
+        let held = s.sim().world.get(at[0], at[1], at[2]).solid[fv_core::cell::VOLATILE].0;
+        assert!(held >= m, "cell {at:?} holds {held} µg organic, under its live {m}");
+        assert_eq!(rot.patches.get(&at).map(|p| p.work().pool[fv_rot::LIVE]), Some(m), "{at:?} labelled live");
+    }
+}

@@ -358,6 +358,7 @@ function showLiving(c: LivingCaps) {
     if (t in show) b.hidden = !show[t]
   }
   $('skipSeason').hidden = $('skipYear').hidden = !c.grow
+  $('dies').hidden = !c.die
   fillKinds()
 }
 function fillKinds() {
@@ -421,6 +422,7 @@ $('pause').onclick = () => setPaused(!paused)
 $('step').onclick = () => { if (!paused) setPaused(true); send({ type: 'step' }) }
 $('skipSeason').onclick = () => send({ type: 'grow', days: 91 })
 $('skipYear').onclick = () => send({ type: 'grow', days: 365 })
+$('dies').onclick = () => send({ type: 'die' })
 $<HTMLSelectElement>('speed').value = String(speed)
 $<HTMLSelectElement>('speed').onchange = e => { speed = +(e.target as HTMLSelectElement).value; tickPeriod = periodFor(speed); realRate = 0; rateAt = 0; send({ type: 'run', paused, speed }) }
 tickPeriod = periodFor(speed)

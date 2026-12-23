@@ -40,3 +40,28 @@ fn the_same_clicks_give_the_same_walk() {
     };
     assert_eq!(run(), run());
 }
+
+/// A person who dies lies as flesh, and rot takes it from there, with the
+/// books exact all the way.
+#[cfg(feature = "rot")]
+#[test]
+fn a_person_who_dies_lies_as_flesh_and_rots() {
+    let mut s = Sandbox::new("ground", 24, 24, 24, 3).unwrap();
+    assert!(!s.body_dies(), "no one to die yet");
+    s.step(2);
+    s.place_body(12, 12, 23, "person");
+    for _ in 0..20 { s.step(1); check(&s, "standing") }
+    assert!(s.body_dies());
+    check(&s, "the death");
+    assert!(s.living_now().figures.is_empty(), "no longer drawn standing");
+    assert!(!s.body_dies(), "no one left to die");
+    let subs = &s.sim().world.subs;
+    let flesh = subs.iter().position(|x| x.name == "flesh").expect("flesh joined the table") as u8;
+    let n = s.sim().world.cells.iter().filter(|c| c.substance == flesh).count();
+    assert!(n > 10, "a body's worth of flesh cells: {n}");
+    let tracked = s.rot().expect("rot started").patches.len();
+    assert!(tracked >= n, "rot tracks every flesh cell: {tracked} of {n}");
+    for _ in 0..10 { s.step(1); check(&s, "rotting ticks") }
+    assert!(s.advance_rot(86_400.0 * 3.0));
+    check(&s, "three days on");
+}
