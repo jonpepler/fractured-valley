@@ -37,11 +37,13 @@ fn no_figures_draws_the_campfire_as_before() {
     let (px, gpu) = campfire_pixels(Living::default());
     // The grass texture (WO28 foliage) moved it from 9fb9ec0c120fc053; the
     // light pass (WO28), which changes every pixel, and the fire made to
-    // burn (1500 J a tick: 250 J never lit it), from df489b9f97497f43.
+    // burn (1500 J a tick: 250 J never lit it), from df489b9f97497f43; the
+    // box's cut sides drawn as a section in the ground's own colours (not
+    // dark purple), from b75d7cb18ddeb1f3.
     // The reference hash was taken on Mesa's software rasteriser; other
     // GPUs round differently.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&px)), "b75d7cb18ddeb1f3");
+        assert_eq!(format!("{:016x}", fnv(&px)), "251fe85074c54993");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

@@ -261,7 +261,9 @@ struct Globals {
     outline: [f32; 4],
     light_curve: f32,
     depth_off: f32,
-    _pad: [f32; 2],
+    /// The world's far x and y edges in the drawn view's cells (0: none),
+    /// where its sides are cut through the ground.
+    section: [i32; 2],
     /// The wind for swaying foliage: x, y (m/s), gust (0 … 1), and the time
     /// in seconds (wrapping hourly) its waves run on.
     wind: [f32; 4],
@@ -342,6 +344,8 @@ pub struct Renderer {
     block_cache: Option<BlockCache>,
     /// Coarse blocks kept by group instead ([`Renderer::set_block_group`]).
     block_groups: Option<BlockGroups>,
+    /// The world's far x and y edges, as drawn ([`Renderer::set_world_box`]).
+    world_box: Option<[i32; 2]>,
     /// Headless only: the image we draw into and read back.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     target: Option<wgpu::Texture>,
@@ -557,7 +561,7 @@ impl Renderer {
         Renderer {
             device, queue, width, height, out_format, globals, sprite_group, composite_layout,
             block_pipe, tuft_pipe, smoke_pipe, flame_pipe, composite_pipe, bloom_across_pipe, bloom_down_pipe,
-            native: None, instances: None, block_cache: None, block_groups: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
+            native: None, instances: None, block_cache: None, block_groups: None, world_box: None, target: None, current_exposure: None, current_day: 1.0, last_tick: 0,
             exposure: Exposure::default(), grade: Grade::default(), light_curve: 0.6, sky_light_w_m2: None, stats: Stats::default(), living: fv_draw::Living::default(), time_offset_s: 0.0, figures, min_figure_px: 3.0, figure_look: FigureLook::Current, figure_radii: Default::default(), frame_key: None, frame_cache: None, uploaded: None,
             sky: Sky::afternoon(), sky_pipe,
         }
@@ -663,6 +667,14 @@ impl Renderer {
 
     /// Forget every kept group (the next frame draws none until set again).
     pub fn clear_block_groups(&mut self) { if self.kept_blocks() { self.forget_frame() } self.block_groups = Some(BlockGroups::default()) }
+
+    /// The world's far x and y edges in the drawn view's cells (after any
+    /// turn), for a view drawn from parts (dense cells and blocks): the
+    /// faces on those planes, facing out, are cuts through the ground and
+    /// are drawn as a section (their own colours in a dim daylight) where
+    /// the sim's light leaves them darker. A whole box needs none (its
+    /// edges are known). Kept until set again; view only.
+    pub fn set_world_box(&mut self, far: Option<[i32; 2]>) { self.world_box = far }
 
     /// Stop keeping groups: `View::blocks` is drawn again.
     pub fn drop_block_groups(&mut self) { if self.kept_blocks() { self.forget_frame() } self.block_groups = None }
@@ -818,7 +830,7 @@ impl Renderer {
             look,
             light_curve: self.light_curve,
             depth_off,
-            _pad: [0.0; 2],
+            section: self.world_box.map_or([0; 2], |b| [b[0].max(0), b[1].max(0)]),
             wind: {
                 let w = self.living.wind;
                 let t = (view.tick % 72_000) as f32 * TICK_SECONDS + self.time_offset_s;

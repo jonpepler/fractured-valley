@@ -191,7 +191,9 @@ impl Screen {
             for id in ids { let mut b = Vec::new(); self.blocks.turned_brick(id, self.world, self.tint, turns, &mut b); self.renderer.set_block_group(id, b) }
         }
         let (nx, ny) = (self.world[0] as i32, self.world[1] as i32);
-        let (tx, ty, _, _) = turn_xy(cx.clamp(0, nx - 1) as usize, cy.clamp(0, ny - 1) as usize, nx as usize, ny as usize, turns);
+        let (tx, ty, tnx, tny) = turn_xy(cx.clamp(0, nx - 1) as usize, cy.clamp(0, ny - 1) as usize, nx as usize, ny as usize, turns);
+        // The world's far edges as turned: its cut sides show as a section.
+        self.renderer.set_world_box(Some([tnx as i32, tny as i32]));
         let centre = [tx as i32, ty as i32, cz];
         let scale = scale.max(1);
         let frame = match self.surface.get_current_texture() {

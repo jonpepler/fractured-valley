@@ -68,8 +68,9 @@ struct Globals {
     // Subtracted from the depth key first (a view whose blocks reach
     // below the dense cells' corner).
     depth_off: f32,
-    _pad1: f32,
-    _pad2: f32,
+    // The world's far x and y edges in the drawn view's cells (0: none):
+    // a face on either plane, facing out, is a cut through the ground.
+    section: vec2<i32>,
     // Wind for swaying foliage (WO28): x, y in m/s, gust 0..1, and the time
     // in seconds its waves run on. All 0: nothing sways.
     wind: vec4<f32>,

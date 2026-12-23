@@ -57,8 +57,10 @@ fn the_current_look_draws_figures_as_before() {
     assert_eq!(default, explicit);
     // Taken before the looks existed (fv-render at 4f3b52d + 3 commits,
     // cfb45ca), on Mesa's software rasteriser; other GPUs round differently.
+    // The box's cut sides drawn as a section, not dark purple, moved it
+    // from f0558d645112ef2b.
     if gpu.contains("llvmpipe") {
-        assert_eq!(format!("{:016x}", fnv(&default)), "f0558d645112ef2b");
+        assert_eq!(format!("{:016x}", fnv(&default)), "5c8d30b4045c157b");
     } else {
         eprintln!("skipping the pixel hash on {gpu}");
     }

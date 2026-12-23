@@ -112,8 +112,9 @@ fn shrink_step(left: f32) -> i32 {
 const FACE_SHADE = array<f32, 3>(1.0, 0.82, 0.66);
 // Texture: brightness steps picked per pixel, dark → light.
 const RAMP = array<f32, 8>(0.80, 0.87, 0.93, 0.97, 1.0, 1.03, 1.08, 1.14);
-// Ground cut by the edge of the box, dark purple (linear).
-const SECTION = vec3<f32>(0.040, 0.026, 0.044);
+// Ground cut by the edge of the world: its own colour at this share of a
+// neutral daylight (linear).
+const SECTION_FILL: f32 = 0.25;
 
 // Surface patterns (bits 8..15 of the flags), chosen per substance in lib.rs.
 const PLAIN: i32 = 0;
@@ -559,11 +560,12 @@ fn block_colour(v: VOut) -> vec4<f32> {
     let left = v.albedo.w;
     if left < 0.25 && unit(h >> 8u) > left * 4.0 { discard; }
 
-    // The cut through the ground at the edge of the box.
-    if (face == 2 && flag(v, SECTION_X)) || (face == 1 && flag(v, SECTION_Y)) {
-        let s = SECTION * (0.9 + 0.2 * unit(h)) * max(g.day, 0.15);
-        return vec4<f32>(s, 1.0);
-    }
+    // The cut through the ground at the edge of the world: a face on its
+    // far x or y plane, facing out (a whole box's flags, or the caller's
+    // world box, `g.section`, for a view drawn from parts).
+    let s = size_of(v.cell.w);
+    let cut = (face == 2 && (flag(v, SECTION_X) || (g.section.x > 0 && v.cell.x + s == g.section.x)))
+        || (face == 1 && (flag(v, SECTION_Y) || (g.section.y > 0 && v.cell.y + s == g.section.y)));
     if flag(v, WATER) { return vec4<f32>(water_px(v, p, q, face, h), 1.0); }
     var shade = FACE_SHADE[face] * pattern_shade(v, p, face, h);
     var albedo = v.albedo.rgb;
@@ -624,6 +626,19 @@ fn block_colour(v: VOut) -> vec4<f32> {
     // glow is what this cell emitted this tick.
     let crack = unit(hash4(v.cell.x * 16 + p.x + p.y * 4, v.cell.y, v.cell.z, 5));
     col += shown_glow(v.glow.rgb * (0.25 + 2.25 * crack * crack));
+    // The sim's light never reaches inside the earth, so a cut would be a
+    // black slab: show it as a geological section instead (view only), the
+    // layers in their own colours at a dim, neutral daylight, a step darker
+    // each 1.6 m below the lowest ground seen, dimmer at night. Only lifts:
+    // a cut the sim lights brighter keeps its light.
+    if cut {
+        let below = max(g.look.hazep.z - f32(v.cell.z + s), 0.0);
+        let deep = max(pow(0.9, floor(below / 16.0)), 0.6);
+        // (Night from the sky, when known, too: under an even moonlight the
+        // day-ness `g.day` guesses from the light reads as day.)
+        let day = max(min(g.day, 1.0 - g.look.nightp.x), 0.15);
+        col = max(col, albedo * shade * SECTION_FILL * deep * day);
+    }
     return vec4<f32>(col, 1.0);
 }
 

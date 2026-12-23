@@ -376,3 +376,126 @@ fn far_grass_and_leaves_take_the_season() {
     let warmth = |px: &[u8]| px.chunks(4).map(|p| p[0] as i64 - p[1] as i64).sum::<i64>();
     assert!(warmth(&b) > warmth(&green) + 10_000, "far plants didn't turn ({} vs {})", warmth(&b), warmth(&green));
 }
+
+#[test]
+fn the_worlds_cut_sides_show_their_layers_not_black() {
+    // The sim's light never reaches inside the earth, so the faces where
+    // the world's box slices the ground were near-black. They are drawn as a
+    // section (view only): a cut face's pixels are lifted to a dim fill in
+    // the ground's own colours; every other pixel, an unlit face in a pit
+    // inside the world included, is drawn exactly as before.
+    use fv_core::cell::Cell;
+    use fv_core::substance::{SOIL, STONE};
+    use fv_core::units::celsius;
+    use fv_core::world::World;
+    // (A whole number of bricks, so the view is the world's own size.)
+    let n = 16;
+    let t = celsius(15);
+    let mut w = World::new(n, n, 16, 1, t);
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
+    let soil = Cell::solid_of(SOIL, 600, 150, t, &subs);
+    for z in 0..6 { for y in 0..n { for x in 0..n { w.set(x, y, z, if z < 3 { stone } else { soil }) } } }
+    // A pit in the middle: its sides are inside the world, not cuts.
+    for z in 2..6 { for y in 6..10 { for x in 6..10 { w.set(x, y, z, Cell::default()) } } }
+    let mut sim = Sim::new(w, Sky::afternoon());
+    let mut viewer = Viewer::new();
+    for _ in 0..12 { sim.step(); viewer.view(&sim.world, &sim.light); }
+    let whole = viewer.view(&sim.world, &sim.light);
+    // The same cells as part of a larger world (offset): the renderer knows
+    // its edges only from `set_world_box`.
+    let mut part = dup(&whole);
+    part.at = [2, 3, 0];
+    let (wd, ht) = (112i32, 96i32);
+    let camera = |at: [i32; 3]| Camera { centre: [at[0] + 8, at[1] + 8, 4], scale: 1 };
+    // The pixels of the cut faces: the +x faces of the far x column and the
+    // +y faces of the far y row (FACE in shader.wgsl), up to the ground.
+    let cut = |at: [i32; 3], zs: std::ops::Range<i32>| {
+        let c = camera(at).centre;
+        let origin = [wd / 2 - 2 * (c[0] - c[1]) - 2, ht / 2 - (c[0] + c[1] - 2 * c[2]) - 2];
+        let mut m = vec![false; (wd * ht) as usize];
+        for z in zs.clone() { for k in 0..n as i32 {
+            for (x, y, cols) in [(n as i32 - 1, k, [2, 3]), (k, n as i32 - 1, [0, 1])] {
+                let (x, y, z) = (x + at[0], y + at[1], z + at[2]);
+                let a = [2 * (x - y) + origin[0], x + y - 2 * z + origin[1]];
+                for row in 2..4 { for col in cols { m[((a[1] + row) * wd + a[0] + col) as usize] = true } }
+            }
+        }}
+        m
+    };
+    let lum = |p: &[u8]| p[0] as f64 * 0.2126 + p[1] as f64 * 0.7152 + p[2] as f64 * 0.0722;
+    let mean = |px: &[u8], m: &[bool]| { let v: Vec<f64> = px.chunks(4).zip(m).filter(|(_, &i)| i).map(|(p, _)| lum(p)).collect(); v.iter().sum::<f64>() / v.len() as f64 };
+    // FV_CUT_OUT=DIR: also save the pictures there, for looking at.
+    let save = |path: &str, px: &[u8]| {
+        let f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+        let mut e = png::Encoder::new(f, wd as u32, ht as u32);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().and_then(|mut w| w.write_image_data(px)).unwrap();
+    };
+    let mut r = Renderer::new_headless(wd as u32, ht as u32).expect("a GPU adapter (try lavapipe, see the file header)");
+    r.set_sky(&sim.sky);
+
+    // Part of a world, edges unknown: the cut is near-black (the sim's light).
+    let mask = cut(part.at, 0..6);
+    // (The deep stone: the top soil's cut catches a little of the sim's light.)
+    let deep = cut(part.at, 0..3);
+    let dark = r.render(&part, &camera(part.at));
+    // Edges given: lifted.
+    r.set_world_box(Some([part.at[0] + n as i32, part.at[1] + n as i32]));
+    let lifted = r.render(&part, &camera(part.at));
+    let (before, after) = (mean(&dark, &deep), mean(&lifted, &deep));
+    if let Ok(d) = std::env::var("FV_CUT_OUT") {
+        save(&format!("{d}/cut-test-dark.png"), &dark);
+        save(&format!("{d}/cut-test-lifted.png"), &lifted);
+        eprintln!("cut before {before:.1} after {after:.1}");
+    }
+    assert!(before < 8.0, "without the world's edges the cut is the sim's dark: {before:.1}");
+    assert!(after > 25.0 && after < 120.0, "the cut is a dim fill, not black or bright: {after:.1}");
+    let mut changed = 0;
+    for (i, (a, b)) in dark.chunks(4).zip(lifted.chunks(4)).enumerate() {
+        if a != b {
+            assert!(mask[i], "only cut faces change: pixel {} {}", i as i32 % wd, i as i32 / wd);
+            assert!(lum(b) >= lum(a), "and they only get lighter");
+            changed += 1;
+        }
+    }
+    assert!(changed > 50, "the cut faces change: {changed}");
+    // Faces inside the world that the sim leaves dark are still drawn as
+    // the sim lights them: the pit's shaded walls and floor, darker than
+    // the fill, keep their pixels.
+    let c = camera(part.at).centre;
+    let origin = [wd / 2 - 2 * (c[0] - c[1]) - 2, ht / 2 - (c[0] + c[1] - 2 * c[2]) - 2];
+    let mut pit = 0;
+    for z in 1..6 { for y in 5..10 { for x in 5..10 {
+        let (x, y) = (x + part.at[0], y + part.at[1]);
+        let a = [2 * (x - y) + origin[0], x + y - 2 * z + origin[1]];
+        for row in 0..4 { for col in 0..4 {
+            let i = ((a[1] + row) * wd + a[0] + col) as usize;
+            if !mask[i] && lum(&dark[i * 4..i * 4 + 4]) < 20.0 { assert_eq!(dark[i * 4..i * 4 + 4], lifted[i * 4..i * 4 + 4]); pit += 1 }
+        }}
+    }}}
+    assert!(pit > 4, "the pit has dark faces, drawn as before: {pit}");
+
+    // A whole box (no offset, no world box): its far edges are known, and
+    // drawn the same way.
+    r.set_world_box(None);
+    let px = r.render(&whole, &camera([0; 3]));
+    let m = cut([0; 3], 0..6);
+    let w = mean(&px, &m);
+    if let Ok(d) = std::env::var("FV_CUT_OUT") { eprintln!("whole {w:.1} part-all {:.1}", mean(&lifted, &mask)); save(&format!("{d}/cut-test-whole.png"), &px) }
+    assert!(w > 25.0 && w < 120.0, "a whole box's cut is the same dim fill: {w:.1}");
+
+    // At night the cut stays dim.
+    let mut night = Sim::new(sim.world.clone(), Sky::moon());
+    let mut nv = Viewer::new();
+    for _ in 0..12 { night.step(); nv.view(&night.world, &night.light); }
+    let nview = nv.view(&night.world, &night.light);
+    // (A fresh eye: one adapted to the day takes a while to see night.)
+    let mut r = Renderer::new_headless(wd as u32, ht as u32).unwrap();
+    r.set_sky(&night.sky);
+    let px = r.render(&nview, &camera([0; 3]));
+    if let Ok(d) = std::env::var("FV_CUT_OUT") { eprintln!("night {:.1}", mean(&px, &m)); save(&format!("{d}/cut-test-night.png"), &px) }
+    let nw = mean(&px, &m);
+    assert!(nw < w * 0.6, "at night the cut is dimmer than by day: {nw:.1} against {w:.1}");
+}
