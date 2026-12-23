@@ -169,37 +169,73 @@ fn hazels_seed_and_seedlings_come_up() {
     eprintln!("seeds: {} dead-wood cells offered to the rotters", dead.len());
 }
 
+/// 5 × 5 birches 1 m apart (10 000/ha) after 20 years, from flora seed
+/// `seed`: of the 25, how many live and how many starved; the inner trees'
+/// crown bases (cells); branches shed.
+fn birch_stand(seed: u64) -> (usize, usize, Vec<i64>, u32) {
+    let mut sim = flat(48, 128);
+    let mut flora = Flora::new(&sim, seed, START);
+    affordable(&mut flora);
+    for j in 0..5 { for i in 0..5 { flora.plant_tree(&mut sim, 4 + 10 * i, 4 + 10 * j, BIRCH).expect("planted"); } }
+    grow(&mut sim, &mut flora, 20, &format!("stand {seed}"), 20);
+    assert_eq!(flora.tally.undone, 0);
+    let first = || flora.trees.iter().filter(|t| t.id < 25);
+    let inner = first().filter(|t| t.alive && (1..4).contains(&(t.id % 5)) && (1..4).contains(&(t.id / 5)));
+    (first().filter(|t| t.alive).count(), first().filter(|t| t.death == Some(tree::Death::Starvation)).count(),
+        inner.map(|t| t.crown_base_cells(&sim.world)).collect(), flora.trees.iter().map(|t| t.stats.shed_branches).sum())
+}
+
+/// An open-grown birch after 20 years, from a flora seed at or after `from`
+/// whose tree outlives them: its crown base (cells) and branches shed.
+fn open_birch(from: u64) -> (i64, u32) {
+    let max_age = SPECIES[BIRCH as usize].max_age as u64;
+    let seed = (from..).find(|&fs| {
+        let ts = fv_core::rng::hash(fs, 0, 24, 24);
+        (1..=45).all(|y| fv_core::rng::hash(ts, 0, y, 0xdead) % 1_000_000 >= 4_600_000 / max_age)
+    }).unwrap();
+    let mut sim = flat(48, 128);
+    let mut flora = Flora::new(&sim, seed, START);
+    affordable(&mut flora);
+    flora.plant_tree(&mut sim, 24, 24, BIRCH).expect("planted");
+    grow(&mut sim, &mut flora, 20, &format!("open birch {seed}"), 20);
+    let t = &flora.trees[0];
+    assert!(t.alive);
+    (t.crown_base_cells(&sim.world), t.stats.shed_branches)
+}
+
+/// Crowded birches thin themselves and carry their crowns higher than open
+/// ones. Averages over 8 seeds: a single plot of 25 with a few survivors
+/// passes or fails by luck (on 8 seeds one by one, 4 passed, 23 Dec 2026).
 #[test]
 #[ignore]
 fn a_birch_stand_lifts_its_crowns() {
-    // 5 × 5 birches 1 m apart, 20 years, against an open-grown birch.
-    let mut sim = flat(48, 128);
-    let mut flora = Flora::new(&sim, 9, START);
-    affordable(&mut flora);
-    for j in 0..5 { for i in 0..5 { flora.plant_tree(&mut sim, 4 + 10 * i, 4 + 10 * j, BIRCH).expect("planted"); } }
-    let secs = grow(&mut sim, &mut flora, 20, "stand", 5);
-    let base = grass_only(48, 128, 20);
-    let alive = flora.trees.iter().filter(|t| t.alive && t.id < 25).count();
-    eprintln!("stand: trees alone {:.3} ms per tree-day; alive {}/25; undone {}; recruits {}", (secs - base) * 1e3 / (25.0 * 20.0 * 365.0), alive, flora.tally.undone, flora.recruits);
-    assert_eq!(flora.tally.undone, 0);
-    let inner: Vec<&Tree> = flora.trees.iter().filter(|t| t.alive && t.id < 25 && { let (i, j) = (t.id % 5, t.id / 5); (1..4).contains(&i) && (1..4).contains(&j) }).collect();
-    let cb: Vec<i64> = inner.iter().map(|t| t.crown_base_cells(&sim.world)).collect();
-    let shed: u32 = flora.trees.iter().map(|t| t.stats.shed_branches).sum();
-    eprintln!("centre birch: {}", describe(&flora.trees[12], &sim, &flora));
-    let (osim, oflora, _) = open_tree(BIRCH, 20, START);
-    let open = &oflora.trees[0];
-    eprintln!("open birch: {}", describe(open, &osim, &oflora));
-    let mean = if cb.is_empty() { 0 } else { cb.iter().sum::<i64>() / cb.len() as i64 };
-    eprintln!("inner stand crown bases (cells) {cb:?}, mean {mean}; open {}; branches shed: stand {shed}, open {}", open.crown_base_cells(&osim.world), open.stats.shed_branches);
-    eprintln!("PLAUSIBILITY stand crown base mean {mean} cells vs open {} (literature: clear boles in stands)", open.crown_base_cells(&osim.world));
-    // Self-thinning: at 1 m spacing (10 000 stems/ha) suppressed birches
-    // starve; some, not all, survive to 20 years.
-    let starved = flora.trees.iter().filter(|t| t.id < 25 && t.death == Some(fv_plants::tree::Death::Starvation)).count();
-    eprintln!("stand: {alive}/25 alive, {starved} starved");
-    assert!((3..=15).contains(&alive) && starved > 0, "self-thinning: {alive}/25 alive, {starved} starved");
-    assert!(mean > open.crown_base_cells(&osim.world), "stand crown base {mean} cells vs open {}", open.crown_base_cells(&osim.world));
+    const SEEDS: [u64; 8] = [9, 1, 2, 3, 4, 5, 6, 7];
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
+        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(&seed) = SEEDS.get(k) else { break };
+        let r = (seed, birch_stand(seed), open_birch(seed * 1_000));
+        eprintln!("seed {}: alive {} starved {} inner crown bases {:?} shed {}; open crown base {} shed {}", r.0, r.1.0, r.1.1, r.1.2, r.1.3, r.2.0, r.2.1);
+        done.lock().unwrap().push(r);
+    }); });
+    let r = done.into_inner().unwrap();
+    let n = r.len() as f64;
+    let mean = |f: &dyn Fn(&(u64, (usize, usize, Vec<i64>, u32), (i64, u32))) -> f64| r.iter().map(f).sum::<f64>() / n;
+    let (alive, starved) = (mean(&|x| x.1.0 as f64), mean(&|x| x.1.1 as f64));
+    let bases: Vec<i64> = r.iter().flat_map(|x| x.1.2.iter().copied()).collect();
+    let stand = bases.iter().sum::<i64>() as f64 / bases.len().max(1) as f64;
+    let open = mean(&|x| x.2.0 as f64);
+    let (shed, open_shed) = (mean(&|x| x.1.3 as f64), mean(&|x| x.2.1 as f64));
+    eprintln!("GATE birch stand, means of 8: alive {alive:.1} of 25 (5–10), starved {starved:.1}; crown base {stand:.1} cells vs open {open:.1}; branches shed {shed:.0} vs {open_shed:.1}");
+    // Self-thinning: 2 000–4 000 stems/ha at 20 years. A natural silver
+    // birch stand on former farmland went from 11 600/ha at 8 years to
+    // 2 733/ha at 17 (Aosaar, Mander, Varik et al. 2016, Silva Fennica
+    // 50(4), article 1628, table 3), so about 7 of these 25.
+    assert!((5.0..=10.0).contains(&alive) && starved > 0.0, "self-thinning: {alive:.1} of 25 alive, {starved:.1} starved");
+    assert!(stand > open, "stand crown base {stand:.1} cells vs open {open:.1}");
     // Shading in the stand sheds far more branches than in the open.
-    assert!(shed > 4 * open.stats.shed_branches.max(1), "stand sheds {shed}, open {}", open.stats.shed_branches);
+    assert!(shed > 4.0 * open_shed.max(1.0), "stand sheds {shed:.0}, open {open_shed:.1}");
 }
 
 #[test]
