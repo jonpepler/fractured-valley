@@ -1,0 +1,90 @@
+//! Every adult sleeps some of every day. A mind can hold on to a walk to the spot its body stands
+//! on; when that counted as walking, about half the adult roe, hares and tits never slept.
+use fv_wildlife::body::Intent;
+use fv_wildlife::brain::MindBrain;
+use fv_wildlife::sim::Sim;
+use fv_wildlife::species::*;
+use fv_wildlife::units::*;
+use std::collections::BTreeMap;
+
+#[test]
+fn adults_sleep_every_day() { all_sleep(3, 64, &[(ROE_I, 6), (HARE_I, 12), (TIT_I, 20)], false); }
+
+/// Crowded in January with patch foraging on (the soak's bugs 21 and 22): hungry roe grazed round the
+/// clock for days, and hares walked a step to cover and a step back all night.
+#[test]
+fn crowded_and_hungry_animals_still_sleep() { all_sleep(979_719, 40, &[(ROE_I, 14), (HARE_I, 20)], true); }
+
+/// In a valley with no wood in sight nobody slept: a drowsy animal waited for cover to walk to (the
+/// soak's bug 23).
+#[test]
+fn animals_sleep_where_there_is_no_cover() {
+    let bare = |s: &mut Sim| for t in &mut s.valley.tiles { t.hab = fv_wildlife::world::Habitat::Open; t.veg[2] = 0; };
+    all_sleep_in(5, 40, &[(ROE_I, 4), (HARE_I, 8), (TIT_I, 10)], false, bare);
+}
+
+/// Great tits find food by sight. With patch foraging off they fed in the dark, and in January some
+/// never slept (the soak's bug 23).
+#[test]
+fn great_tits_do_not_feed_in_the_dark() {
+    let mut s = Sim::new(149, 40, 40);
+    for j in 0..16 { s.place(TIT_I, j % 2 == 0, 400, 4_000 + j as i32 * 1_500, 16_000); }
+    s.close_books();
+    let mut b = MindBrain::new();
+    b.adopt(&s);
+    let (mut dark, mut fed, mut asleep, mut by_day) = (0u32, 0u32, 0u32, 0u32);
+    for _ in 0..3 * DAY {
+        s.step(&mut b);
+        let night = fv_wildlife::brain::day_drowsy(s.doy(), ((s.tick - fv_wildlife::sim::EPOCH) % DAY) as i64) > 830;
+        for x in &s.animals {
+            let eats = matches!(x.intent, Intent::Forage { .. });
+            if night { dark += 1; fed += eats as u32; asleep += matches!(x.intent, Intent::Sleep) as u32; } else { by_day += eats as u32; }
+        }
+    }
+    println!("{dark} bird-ticks in the dark: {fed} feeding, {asleep} asleep; {by_day} feeding by day");
+    assert!(dark > 10_000 && by_day > 1_000);
+    assert_eq!(fed, 0, "fed in the dark");
+    assert!(asleep * 10 > dark * 8, "asleep {asleep} of {dark} in the dark");
+}
+
+fn all_sleep(seed: u64, size: i32, who: &[(u8, u32)], patch: bool) { all_sleep_in(seed, size, who, patch, |_| ()) }
+
+fn all_sleep_in(seed: u64, size: i32, who: &[(u8, u32)], patch: bool, change: impl Fn(&mut Sim)) {
+    let mut s = Sim::new(seed, size, size);
+    s.sw.patch_foraging = patch;
+    change(&mut s);
+    let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
+    let mut k = 0u64;
+    for &(sp, n) in who {
+        for j in 0..n {
+            k += 1;
+            let x = (fv_mind_lab::rng::hash(seed, k, 1, 0xf0) % w as u64) as i32;
+            let y = (fv_mind_lab::rng::hash(seed, k, 2, 0xf0) % h as u64) as i32;
+            s.place(sp, j % 2 == 0, ALL[sp as usize].mature_d + 100, x, y);
+        }
+    }
+    s.close_books();
+    let mut b = MindBrain::new();
+    b.adopt(&s);
+    // The first days are spent finding a place to keep; the fault showed once they had one.
+    let (settle, watch) = (10, 3);
+    for day in 0..settle + watch {
+        let mut m: BTreeMap<u32, (u8, u32, u32)> = BTreeMap::new();
+        for _ in 0..DAY {
+            s.step(&mut b);
+            for x in &s.animals {
+                let r = m.entry(x.id).or_insert((x.sp, 0, 0));
+                r.1 += 1;
+                if matches!(x.intent, Intent::Sleep) { r.2 += 1; }
+            }
+        }
+        if day < settle { continue; }
+        for &(sp, _) in who {
+            let v: Vec<u32> = m.values().filter(|r| r.0 == sp && r.1 == DAY as u32).map(|r| r.2).collect();
+            assert!(!v.is_empty(), "no {} left to watch", ALL[sp as usize].name);
+            let awake = v.iter().filter(|&&t| t == 0).count();
+            println!("day {day} {}: {} watched, {awake} never slept, mean {} h", ALL[sp as usize].name, v.len(), v.iter().sum::<u32>() * 24 / DAY as u32 / v.len() as u32);
+            assert!(awake == 0, "day {day}: {awake} of {} {} never slept", v.len(), ALL[sp as usize].name);
+        }
+    }
+}

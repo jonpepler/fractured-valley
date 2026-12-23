@@ -51,6 +51,7 @@ const KEEP: usize = 3;
 fn founders(seed: u64, size: i32) -> (Sim, MindBrain) {
     let mut s = Sim::new(seed, size, size);
     s.sw.open_edge = true;
+    if std::env::var("WILD_WINTER").is_ok_and(|v| v == "lyneham") { s.sw.winter = fv_wildlife::climate::Winter::Lyneham; }
     let (w, h) = (s.valley.width_cm(), s.valley.height_cm());
     let km2 = (size as i64 * 8).pow(2) / 1_000_000;
     let mut k = 0u64;

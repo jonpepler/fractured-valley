@@ -2,7 +2,3 @@
 # each is reported every run, only a failure not here fails CI, and the
 # line goes in the commit that fixes its bug.
 # kind	detail contains	owner	bug (store research/soak-2026-12-22/bugs.md)	filed
-sleepless	grown roe deer never slept	WO26 wildlife	21	2026-12-23
-sleepless	grown brown hare never slept	WO26 wildlife	22	2026-12-23
-sleepless	grown great tit never slept	WO26 wildlife	23	2026-12-23
-sleepless	not one of	WO26 wildlife	23	2026-12-23

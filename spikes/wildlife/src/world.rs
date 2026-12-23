@@ -234,6 +234,8 @@ pub struct Carcass {
     pub start: i64,
     /// When it was born (tick) and whether it was female, so a dead kid or buck looks its age and sex.
     pub born: u32, pub female: bool,
+    /// The animal it was (`Animal::id`; `id` above counts carcasses), so its own markings stay with it.
+    pub animal: u32,
 }
 
 /// **A food cache** (a scatter hoard): meat a fox has buried at a spot, booked matter like a
@@ -283,6 +285,8 @@ pub struct Valley {
     pub searched: Vec<Searched>,
     /// Rabbit capacity per tile (mg; `rabbit_k`): derived from the habitats, never saved.
     pub rabbit_k: Vec<i64>,
+    /// The snow lying today (`climate::snow_on`): set by the simulation each day and on loading, never saved.
+    pub snow: crate::climate::Snow,
 }
 
 /// **Search depletion (resource depression; Charnov, Orians & Hyatt 1976 [S]), with
@@ -390,7 +394,7 @@ impl Valley {
         // Rabbits start at half the capacity, as voles (early January, before breeding).
         let rk = rabbit_k(&tiles, w, h);
         for (t, k) in tiles.iter_mut().zip(&rk) { t.rabbits = k / 2; }
-        let mut v = Valley { seed, w, h, tiles, carcasses: vec![], next_carcass: 0, caches: vec![], next_cache: 0, air: 1_000_000_000_000_000, books: Books::default(), searched: vec![], rabbit_k: rk };
+        let mut v = Valley { seed, w, h, tiles, carcasses: vec![], next_carcass: 0, caches: vec![], next_cache: 0, air: 1_000_000_000_000_000, books: Books::default(), searched: vec![], rabbit_k: rk, snow: Default::default() };
         v.books.mass0 = 0; v.books.energy0 = 0;
         v
     }
@@ -669,7 +673,8 @@ impl Valley {
     /// start): a damp night, by a seeded draw per night by month (`DAMP_NIGHT_PM`). The night that
     /// begins on the evening of day `d` runs to the morning of `d + 1`.
     pub fn worms_out(&self, day: u32, hour: u32) -> bool {
-        if !worm_hour(hour) { return false; }
+        // (None through lying snow, over cold ground [U: no count of worms under snow read].)
+        if !worm_hour(hour) || self.snow.cm > 0 { return false; }
         let night = if hour < 6 { day.wrapping_sub(1) } else { day };
         let m = month_of(night % YEAR_D);
         hash(self.seed, night as u64, 0, 0xda3b) % 1000 < DAMP_NIGHT_PM[m]
@@ -689,10 +694,10 @@ impl Valley {
         id
     }
 
-    pub fn add_carcass(&mut self, x: i32, y: i32, species: u8, born: u32, female: bool, died: u32, body: Mass) -> u32 {
+    pub fn add_carcass(&mut self, x: i32, y: i32, species: u8, animal: u32, born: u32, female: bool, died: u32, body: Mass) -> u32 {
         let id = self.next_carcass; self.next_carcass += 1;
         let start = body.get(Sub::Fat) + body.get(Sub::Lean);
-        self.carcasses.push(Carcass { id, x, y, species, died, body, start, born, female });
+        self.carcasses.push(Carcass { id, x, y, species, died, body, start, born, female, animal });
         id
     }
 }

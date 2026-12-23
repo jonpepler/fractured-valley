@@ -53,6 +53,8 @@ pub struct Switches {
     /// one underfoot stops reading as worth eating at when a better one is in sight
     /// (`brain::LEAVE_PM`); a diurnal bird sees no food in the dark (`brain::dark_for`).
     pub patch_foraging: bool,
+    /// Where the winters' snow comes from (`climate`).
+    pub winter: crate::climate::Winter,
 }
 
 /// What was eaten and carried (mg dry, by eater's species): a measure for diagnosis, never hashed or
@@ -62,7 +64,7 @@ pub struct Switches {
 /// fox). Cached: what was buried, by food; from caches: what was eaten from caches, by its owner
 /// (0) and by others (1).
 #[derive(Clone, Debug, Default)]
-pub struct Diag { pub eaten: [[i64; NDIAG]; 4], pub carried: [[i64; 2]; 4], pub cached: [[i64; NDIAG]; 4], pub from_cache: [[i64; 2]; 4], pub life: Vec<LifeEvent> }
+pub struct Diag { pub eaten: [[i64; NDIAG]; 4], pub carried: [[i64; 2]; 4], pub cached: [[i64; NDIAG]; 4], pub from_cache: [[i64; 2]; 4], pub life: Vec<LifeEvent>, pub driven_off: u32, pub voles_now: Vec<(u32, i64)> }
 pub const NDIAG: usize = 10;
 /// The `Diag` food class of rabbits.
 pub const RABBIT_CLS: u8 = 9;
@@ -271,10 +273,14 @@ impl Sim {
         id
     }
 
+    /// Today's snow, for the valley to hold.
+    pub fn set_snow(&mut self) { self.valley.snow = crate::climate::snow_on(self.sw.winter, self.day()); }
+
     /// One tick.
     pub fn step(&mut self, brain: &mut dyn Brain) {
         if (self.tick - EPOCH) % DAY == 0 {
             let (y, d) = (self.year(), self.doy());
+            self.set_snow();
             self.valley.day(y, d);
             if self.sw.open_edge { self.edge_day(brain); }
             // Conception (a labelled stand-in until mate-finding is a mind act): each day, each
@@ -284,6 +290,7 @@ impl Sim {
             // Wounds heal: one every five days [U].
             if self.doy() % 5 == 0 { for a in self.animals.iter_mut() { a.wounds = a.wounds.saturating_sub(1); } }
         }
+        self.diag.voles_now.clear();
         // Minds decide, in id order, from the state at the start of the tick.
         let n = self.animals.len();
         let mut intents = Vec::with_capacity(n);
@@ -304,7 +311,8 @@ impl Sim {
             let a = &mut self.animals[i];
             body::digest(a, &mut f);
             body::grow(a, self.tick, &mut f);
-            body::metabolise(a, moved, &mut f);
+            // (Snow makes each step dearer.)
+            body::metabolise(a, moved * crate::climate::walk_pm(a.sp, self.valley.snow) / 1000, &mut f);
             // Dung falls where the animal is.
             let (x, y) = (a.x, a.y);
             self.valley.tile_at_mut(x, y).dung.add(f.dung);
@@ -382,6 +390,9 @@ impl Sim {
         let a = &self.animals[i];
         let worm_mg = WORM_MG_TICK * a.lean / sp.lean_mg.max(1);
         let patch = self.sw.patch_foraging;
+        // What the snow leaves within reach (`climate::reach_pm`).
+        let (snow_sp, snow) = (a.sp, self.valley.snow);
+        let snowed = |fk: usize| crate::climate::reach_pm(snow_sp, fk, snow);
         let bite = full_bite.min(room);
         if bite == 0 { return; }
         // (Intake by density: the share of a full bite this tile's food gives, at least 1 mg.)
@@ -392,6 +403,7 @@ impl Sim {
             // (Fruit, worms, carcasses and caches have no search depletion or functional response:
             // they are taken as found, worms one at a time, `WORM_MG_TICK`.)
             let (fk, d) = match food { Food::Tissue(5) | Food::Worms | Food::Carcass(_) | Food::Cache(_) | Food::Rabbits => (9, 0), Food::Tissue(k) => ([0, 1, 1, 1, 2][k as usize], t.veg[k as usize]), Food::Voles => (3, t.voles), Food::Insects => (4, t.insects) };
+            let d = if fk < 9 { d * snowed(fk) / 1000 } else { d };
             if fk == 9 { bite } else {
                 let (tx, ty) = self.valley.tile_of(x, y);
                 let ti = self.valley.idx(tx, ty);
@@ -404,14 +416,18 @@ impl Sim {
         };
         let mut cls = match food { Food::Tissue(5) => 1, Food::Tissue(_) => 0, Food::Voles => 2, Food::Insects => 3, Food::Worms => 4, Food::Carcass(_) | Food::Cache(_) => 5, Food::Rabbits => RABBIT_CLS as usize };
         let got = match food {
-            Food::Tissue(k) => Mass::of(Sub::Plant, self.valley.take_tissue(x, y, TISSUES[k as usize], bite)),
+            // (With patch foraging the bite has the snow in it already, by the density within reach.)
+            Food::Tissue(k) => { let fk = [0, 1, 1, 1, 2, 6][k as usize]; let share = if patch { if snowed(fk) > 0 { 1000 } else { 0 } } else { snowed(fk) }; Mass::of(Sub::Plant, self.valley.take_tissue(x, y, TISSUES[k as usize], bite * share / 1000)) }
             Food::Voles => {
                 let sp_i = a.sp;
                 let t = self.valley.tile_at_mut(x, y);
-                let reach = (t.voles - vole_refuge(t)).max(0);
+                let reach = (t.voles - vole_refuge(t)).max(0) * snowed(3) / 1000;
                 // (Intake by density, `VOLE_REFUGE_PM`; with patch foraging the bite has it already.)
                 let bite = if patch { bite } else { (bite * crate::species::intake_pm(sp_i, 3, reach) / 1000).max(1) };
-                let e = bite.min(reach); t.voles -= e; t.vole_taken += e; Mass::of(Sub::Lean, e)
+                let e = bite.min(reach); t.voles -= e; t.vole_taken += e;
+                // (For drawing a fox's pounces: who ate how much vole this tick.)
+                if e > 0 { self.diag.voles_now.push((self.animals[i].id, e)); }
+                Mass::of(Sub::Lean, e)
             }
             Food::Insects => {
                 // (A ground forager reaches insects on grassland only, `brain::reaches`.)
@@ -838,7 +854,7 @@ impl Sim {
         let d = dist(from.0, from.1, a.x, a.y);
         a.moved = d as i32;
         let sp = a.species();
-        a.owed_mj += sp.cot_mj_cm * d * a.lean / sp.lean_mg.max(1);
+        a.owed_mj += sp.cot_mj_cm * d * crate::climate::walk_pm(a.sp, self.valley.snow) / 1000 * a.lean / sp.lean_mg.max(1);
     }
 
     /// Death: the body becomes a carcass where it lies.
@@ -852,7 +868,7 @@ impl Sim {
         } else {
             let t = self.tick;
             let body = m.take_all();
-            self.valley.add_carcass(a.x, a.y, a.sp, a.born, a.female, t, body);
+            self.valley.add_carcass(a.x, a.y, a.sp, a.id, a.born, a.female, t, body);
         }
         let by = match cause { Cause::Hunger => 0, Cause::Age => 1, Cause::Killed => 2, Cause::Left | Cause::Other => 3 };
         if cause != Cause::Left { self.diag.life.push(LifeEvent { day: self.day(), id, sp: a.sp, age_d: a.age_d(self.tick), cause: Some(cause) }); }
@@ -937,6 +953,7 @@ impl Sim {
         self.next_id.hash(&mut h);
         self.stats.hash(&mut h);
         if self.sw.open_edge { self.sw.open_edge.hash(&mut h); }
+        if self.sw.winter != crate::climate::Winter::None { 0x5203_u32.hash(&mut h); self.sw.winter.hash(&mut h); }
         if self.sw.patch_foraging { 0x1d5e_u32.hash(&mut h); self.valley.searched.hash(&mut h); }
         h.finish()
     }

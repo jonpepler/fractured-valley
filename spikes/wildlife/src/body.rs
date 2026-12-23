@@ -55,6 +55,8 @@ pub struct Animal {
     pub lean_peak: i64,
     /// Energy burnt but not yet taken from a pool (mJ, always below one mg of fat's worth).
     pub owed_mj: i64,
+    /// Food in its mouth, on the way home to its family (`Sim::provision_target`; foxes).
+    pub load: Mass,
     /// A pregnancy: the young's matter as it builds, how many, and when they're due.
     pub preg: Mass,
     pub preg_n: u8,
@@ -83,6 +85,7 @@ impl Animal {
         m.0[Sub::Fat as usize] += self.fat;
         m.0[Sub::Lean as usize] += self.lean;
         m.add(self.preg);
+        m.add(self.load);
         m
     }
     /// Condition: fat as a share of the species' most (per mille).
@@ -195,6 +198,6 @@ pub fn starved(a: &Animal) -> bool {
 
 /// A newborn's body, built from matter taken out of the mother's pregnancy pool.
 pub fn newborn(id: u32, sp: u8, female: bool, tick: u32, x: i32, y: i32, mother: u32, lean: i64, fat: i64) -> Animal {
-    Animal { id, sp, female, born: tick, x, y, gut: Mass::ZERO, absorbed: Mass::ZERO, fat, lean, lean_peak: lean, owed_mj: 0, preg: Mass::ZERO, preg_n: 0, preg_due: 0,
+    Animal { id, sp, female, born: tick, x, y, gut: Mass::ZERO, absorbed: Mass::ZERO, fat, lean, lean_peak: lean, owed_mj: 0, load: Mass::ZERO, preg: Mass::ZERO, preg_n: 0, preg_due: 0,
         broods: 0, brood_year: 0, mother: Some(mother), intent: Intent::Rest, moved: 0, phase: 0, heading: 0, wounds: 0 }
 }
