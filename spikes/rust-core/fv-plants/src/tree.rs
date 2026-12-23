@@ -158,12 +158,21 @@ fn root_offsets() -> &'static [[i64; 3]] {
         v
     })
 }
+/// Lateral root spread against crown radius: tree roots typically reach
+/// 1.5–3 × the crown's radius (Stone & Kalisz 1991, *For. Ecol. Manage.*
+/// 46:59–102; Gilman 1988, *J. Arboric.* 14:85–89); we take 2 ×.
+pub const ROOT_SPREAD_X: i64 = 2;
+/// The widest water zone, cells (3 m): a cost bound, reached by a crown
+/// 1.5 m in radius. Past it a tree's
+/// rain catch stops growing.
+pub const ROOT_SPREAD_MAX: i64 = 30;
 /// Columns of the water zone, nearest first.
 fn disc() -> &'static [[i64; 2]] {
     static O: OnceLock<Vec<[i64; 2]>> = OnceLock::new();
     O.get_or_init(|| {
+        let m = ROOT_SPREAD_MAX;
         let mut v = Vec::new();
-        for dy in -16..=16i64 { for dx in -16..=16i64 { if dx * dx + dy * dy <= 256 { v.push([dx, dy]) } } }
+        for dy in -m..=m { for dx in -m..=m { if dx * dx + dy * dy <= m * m { v.push([dx, dy]) } } }
         v.sort_by_key(|o| o[0] * o[0] + o[1] * o[1]);
         v
     })
@@ -457,6 +466,26 @@ impl Tree {
         let (_, per) = self.footprint(w, starts);
         per.into_iter().flatten().filter(|&(c, k)| mass_as(w, c, k) > 0).collect()
     }
+    /// The ground its crown covers, cells (its crown projection): the
+    /// columns under its live shoots and leaf clumps (from the graph
+    /// alone, no cells read). At least the stem's own.
+    pub fn crown_area_cells(&self) -> i64 {
+        let starts = self.starts();
+        let mut under: Vec<[i64; 2]> = Vec::new();
+        let mut v = Vec::new();
+        for i in 0..self.nodes.len() {
+            if self.nodes[i].dead() { continue }
+            for k in 0..self.nodes[i].len as usize { let c = self.axis(&starts, i, k); under.push([c[0], c[1]]) }
+            v.clear();
+            self.leaf_cells(&starts, i, &mut v);
+            for (c, _) in &v { under.push([c[0], c[1]]) }
+        }
+        under.sort_unstable();
+        under.dedup();
+        under.len().max(1) as i64
+    }
+    /// Radius, cells, of a disc of its crown's area (rounded up).
+    pub fn crown_radius_cells(&self) -> i64 { calendar::isqrt(self.crown_area_cells() * 1_000 / 3_142 - 1) + 1 }
     /// Height of the highest cell it holds above the soil top, cells.
     pub fn height_cells(&self, w: &World) -> i64 { self.tissue(w, &self.starts()).iter().map(|(c, _)| c[2] - self.base[2] as i64).max().unwrap_or(0) }
     /// Crown base above the soil top, cells: the height below which 5 % of
@@ -956,7 +985,11 @@ pub struct After { pub seed_mass: i64 }
 /// One tree-step for `days` days ending on day of year `doy`. Returns what
 /// the booked edit did (None if the tree didn't step: dead, or its days are
 /// still building up) and any seed to spread.
-pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32, rot_on: bool) -> (Option<Result<Booked, Undone>>, After) {
+///
+/// `water`: this step's allowance of soil water (see [`crate::water`]),
+/// shared by demand with the grass and other trees; None draws freely.
+#[allow(clippy::too_many_arguments)]
+pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u32, days: u32, rot_on: bool, water: Option<&mut crate::water::Allot>) -> (Option<Result<Booked, Undone>>, After) {
     let mut after = After::default();
     if !t.alive { return (None, after) }
     t.age_days += days;
@@ -982,7 +1015,7 @@ pub fn step(sim: &mut Sim, t: &mut Tree, cols: &[Column], col_at: &[u32], doy: u
     let backup = t.clone();
     let plan = make_plan(&sim.world, t, cols, col_at, rc, doy, flush, fall, check, build);
     let cap = t.apar_on(doy) as i128 * d as i128 * 1_000_000;
-    let r = clock_edit(sim, &plan.cells, cap, |w| exec(w, t, &plan, doy, d, rot_on));
+    let r = clock_edit(sim, &plan.cells, cap, |w| exec(w, t, &plan, doy, d, rot_on, water));
     match r {
         Ok(_) => {
             tidy(t);
@@ -1067,18 +1100,60 @@ fn tidy(t: &mut Tree) {
     t.nodes = out;
 }
 
+/// The soil cells a tree draws water from, nearest first: every soil cell
+/// down to [`grass::DEEP_CELLS`] (tree roots go far deeper than grass's)
+/// under the columns within its lateral root spread: [`ROOT_SPREAD_X`] ×
+/// its crown radius, while its root mass reaches that far
+/// (2 + √(roots / 10 g) cells), at least 2 and at most [`ROOT_SPREAD_MAX`].
+pub fn water_zone(w: &World, t: &Tree, cols: &[Column], col_at: &[u32]) -> Vec<[usize; 3]> {
+    let (bx, by) = (t.base[0] as i64, t.base[1] as i64);
+    let by_roots = 2 + calendar::isqrt(t.roots / UG / 10);
+    let r = (ROOT_SPREAD_X * t.crown_radius_cells()).min(by_roots).clamp(2, ROOT_SPREAD_MAX);
+    let mut zone = Vec::new();
+    for o in disc() {
+        if o[0] * o[0] + o[1] * o[1] > r * r { break }
+        if let Some((_, c)) = column_at(cols, col_at, w.nx, bx + o[0], by + o[1]) {
+            for k in 0..grass::soil_depth(w, c) { zone.push(c.soil_at(k)) }
+        }
+    }
+    zone
+}
+
+/// Drought stress starts where the soil gives under 1/[`DROUGHT_X`] of the
+/// weather's draw: stomata nearly shut, little left for the tree's upkeep.
+pub const DROUGHT_X: i64 = 4;
+
+/// The most water the day's weather can draw from the ground a tree's crown
+/// covers, µg a day: Makkink's reference evapotranspiration, 0.65 ·
+/// Δ/(Δ + γ) · R_s / λ (de Bruin 1987), with Δ/(Δ + γ) taken as 0.65
+/// (its value near 17 °C) and λ = 2.45 MJ/kg. The light alone would ask for
+/// several times this, while `LIGHT_CATCH_X` stands in for the leaves'
+/// optics.
+pub fn potential_transpiration(t: &Tree, doy: u32) -> i64 {
+    // µg a day per cell face (1/100 m²): J/m² ÷ 100 ÷ 2.45 J/mg × 1 000 µg/mg.
+    calendar::global_j(doy) / 100 * 1_000 / 245 * 100 * 65 / 100 * 65 / 100 * t.crown_area_cells()
+}
+
+/// The water a tree wants for the step [`step`] would take with `days`
+/// more days (µg): transpiration for the gross growth its light allows,
+/// and never more than the weather can draw ([`potential_transpiration`]).
+/// Zero when it won't step, or has no leaves out.
+pub fn water_demand(t: &Tree, doy: u32, days: u32) -> i64 {
+    if !t.alive || !t.leaves_on || t.pending + days < TREE_EVERY { return 0 }
+    let sp = t.species();
+    let d = (t.pending + days) as i64;
+    let ft = grass::f_temp(calendar::air_mc(doy));
+    let gross = t.apar_on(doy) * d * sp.lue_x10 * GROSS_X / 10 * ft / 1_000;
+    (gross * sp.transpiration / NPP_X).min(potential_transpiration(t, doy) * d)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn make_plan(w: &World, t: &mut Tree, cols: &[Column], col_at: &[u32], rc: Vec<[usize; 3]>, doy: u32, flush: bool, fall: bool, check: bool, build: bool) -> Plan {
     let sp = t.species();
     let nx = w.nx;
     let mut plan = Plan { roots: rc, ..Plan::default() };
     let (bx, by) = (t.base[0] as i64, t.base[1] as i64);
-    // The water zone: grows with the root mass.
-    let r = (2 + calendar::isqrt(t.roots / UG / 10)).min(16);
-    for o in disc() {
-        if o[0] * o[0] + o[1] * o[1] > r * r { break }
-        if let Some((_, c)) = column_at(cols, col_at, nx, bx + o[0], by + o[1]) { for k in 0..c.soil as usize { plan.zone.push(c.soil_at(k)) } }
-    }
+    plan.zone = water_zone(w, t, cols, col_at);
     // Where new root cells may go.
     let offs = root_offsets();
     let mut k = t.next_root as usize;
@@ -1770,7 +1845,7 @@ fn deposit(w: &mut World, t: &mut Tree, rc: &mut Vec<[usize; 3]>, plan: &Plan, m
 }
 
 /// The step itself, inside the booked edit.
-fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: bool) -> Flows {
+fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: bool, mut water: Option<&mut crate::water::Allot>) -> Flows {
     let sp = t.species();
     let mut f = Flows::default();
     let mc = calendar::air_mc(doy);
@@ -1807,11 +1882,24 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: b
     let apar = t.apar_on(doy);
     if t.leaves_on && apar > 0 && ft > 0 {
         let mut gross = apar * days * sp.lue_x10 * GROSS_X / 10 * ft / 1_000;
-        let avail = zone_available(w, &plan.zone);
-        let need = gross * sp.transpiration / NPP_X;
-        if need > avail { gross = avail * NPP_X / sp.transpiration }
+        let avail = match water.as_deref() { Some(a) => plan.zone.iter().map(|&p| a.room(w, p)).sum(), None => zone_available(w, &plan.zone) };
+        // No more than the weather can draw through its crown: growth is
+        // paid for in water, and the sun and air limit that too.
+        let need = (gross * sp.transpiration / NPP_X).min(potential_transpiration(t, doy) * days);
+        gross = gross.min(need * NPP_X / sp.transpiration);
+        if need > avail {
+            gross = avail * NPP_X / sp.transpiration;
+            // Drought: days when the soil can't meet even a quarter of that
+            // count towards starvation, as a carbon deficit does. A tree
+            // that is merely water-limited still grows.
+            if avail * DROUGHT_X < need { t.stress_days += days as u32 }
+        }
         let dep = deposit(w, t, &mut rc, plan, gross, &mut rot, &mut f);
-        let tr = take_zone(w, &plan.zone, dep * sp.transpiration / NPP_X);
+        let want = dep * sp.transpiration / NPP_X;
+        let tr = match water.as_deref_mut() {
+            Some(a) => { let mut got = 0; for &p in &plan.zone { if got >= want { break } got += a.take(w, p, want - got) } got }
+            None => take_zone(w, &plan.zone, want),
+        };
         f.vapour_out += tr;
         t.stats.transpired += tr;
         t.stats.gross += dep;
@@ -1851,10 +1939,14 @@ fn exec(w: &mut World, t: &mut Tree, plan: &Plan, doy: u32, days: i64, rot_on: b
         // mineral by rounding): a speck the engine can't carry. Skip it.
         let parts = tissue_parts(&w.subs, kind, d);
         if parts[VOLATILE] == 0 || parts[CHAR] == 0 { continue }
-        // Nor a new cell too thin to hold together (under 2 ‰ of a full
-        // cell of twigs or leaves: the engine reads it as burnt away).
-        let thin = if kind == WOOD { KINDLING } else { kind };
-        if cell.solid_mass().0 == 0 && d < w.subs[thin as usize].full_mass.0 / 500 { continue }
+        // Nor a new cell too thin to hold on: the engine reads a bond under
+        // 1 N as burnt away. A cell's bond is its fill × its strength ×
+        // 0.01 m², so at the weakest living strengths asked for (twigs
+        // 20 kPa, leaves 10 kPa: `tests/stand.rs`) it takes 5 ‰ of a full
+        // twig cell and 10 ‰ of a full leaf cell; a quarter to a third more
+        // for margin.
+        let (thin, least) = if kind == WOOD { (KINDLING, 150) } else { (kind, 80) };
+        if cell.solid_mass().0 == 0 && d < w.subs[thin as usize].full_mass.0 / least { continue }
         if kind == WOOD {
             if w.get(p[0], p[1], p[2]).substance == NONE { w.get_mut(p[0], p[1], p[2]).substance = KINDLING }
             let moved = draw_reserves(w, &rc, &mut t.reserve, p, d);

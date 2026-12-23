@@ -1,0 +1,142 @@
+//! Soil water is shared by demand between grass and trees, and trees reach
+//! the deep soil grass can't.
+//!
+//! Tolerances are fixed in advance. The 20-year gates are `#[ignore]`d
+//! (tens of minutes each): `cargo test --release -p fv-plants --test water
+//! -- --ignored --nocapture`.
+
+use fv_core::cell::Cell;
+use fv_core::rad::Sky;
+use fv_core::sim::Sim;
+use fv_core::substance::*;
+use fv_core::units::celsius;
+use fv_core::world::World;
+use fv_plants::flora::Flora;
+use fv_plants::species::*;
+use fv_plants::tree::background_death;
+use fv_plants::water::{self, Allot};
+
+fn exact(sim: &Sim, what: &str) {
+    assert_eq!(sim.energy_gap(), 0, "{what}: energy gap");
+    assert_eq!(sim.mass_gap(), 0, "{what}: mass gap");
+    assert!(sim.first_impossible().is_none(), "{what}: impossible store {:?}", sim.first_impossible());
+}
+
+/// A flat world `n`×`n`: 2 cells of stone, `soil` of moist soil, a full
+/// cell of grass on every column if `grass`, air above.
+fn field(n: usize, nz: usize, soil: usize, grass: bool) -> Sim {
+    let t = celsius(12);
+    let mut w = World::new(n, n, nz, 11, t);
+    let subs = w.subs.clone();
+    let stone = Cell::solid_of(STONE, 1_000, 2, t, &subs);
+    let earth = Cell::solid_of(SOIL, 1_000, 150, t, &subs);
+    let g = Cell::solid_of(GRASS, 1_000, 1_200, t, &subs);
+    for y in 0..n { for x in 0..n {
+        for z in 0..2 { w.set(x, y, z, stone) }
+        for z in 2..2 + soil { w.set(x, y, z, earth) }
+        if grass { w.set(x, y, 2 + soil, g) }
+    }}
+    fv_core::scene::bond_all(&mut w, fv_core::scene::natural_bonds);
+    Sim::new(w, Sky::afternoon())
+}
+
+#[test]
+fn shares_follow_demand_and_not_order() {
+    let sim = field(4, 16, 4, false);
+    let w = &sim.world;
+    let p = [1, 1, 5];
+    let have = water::above_wilting(w, p);
+    assert!(have > 0);
+    // Two users want 3/4 and 1/2 of the cell: short, so 60 % and 40 %.
+    let a = vec![(p, have * 3 / 4)];
+    let b = vec![(p, have / 2)];
+    let ab = water::share(w, &[a.clone(), b.clone()]);
+    let ba = water::share(w, &[b, a]);
+    let cap = |s: &Allot| s.cap[&w.idx(p[0], p[1], p[2])];
+    assert_eq!(cap(&ab[0]), cap(&ba[1]), "the same share whichever asks first");
+    assert_eq!(cap(&ab[1]), cap(&ba[0]));
+    assert!(cap(&ab[0]) + cap(&ab[1]) <= have, "never more than the cell holds");
+    assert!((cap(&ab[0]) - have * 6 / 10).abs() <= 1 && (cap(&ab[1]) - have * 4 / 10).abs() <= 1, "in proportion to demand: {} {} of {have}", cap(&ab[0]), cap(&ab[1]));
+    // Plenty: each gets what it wants.
+    let small = water::share(w, &[vec![(p, have / 4)], vec![(p, have / 4)]]);
+    assert_eq!(cap(&small[0]), have / 4);
+}
+
+/// A flora seed whose first tree, planted at (x, y), survives `years` of
+/// background mortality.
+fn spared(sp: u8, x: u64, y: u64, years: u16) -> u64 {
+    (1..).find(|&s| { let ts = fv_core::rng::hash(s, 0, x, y); (1..=years).all(|yr| !background_death(ts, 0, yr, &SPECIES[sp as usize])) }).unwrap()
+}
+
+#[test]
+fn a_tree_in_grass_on_deep_soil_keeps_the_books_and_drinks_deep() {
+    // Two years, an oak in a grass sward on 12 cells of soil: books exact,
+    // and the soil below the grass's root cells holds less water than under
+    // the same sward without the tree. (Rain soaks down there too, so the
+    // change over time alone can't tell who drank.)
+    let deep = |sim: &Sim| -> i64 {
+        let mut m = 0;
+        for y in 6..=10 { for x in 6..=10 { for z in 2..2 + 12 - 4 { m += sim.world.get(x, y, z).water.0 } } }
+        m
+    };
+    let run = |tree: bool| -> i64 {
+        let mut sim = field(16, 48, 12, true);
+        let mut flora = Flora::new(&sim, spared(OAK, 8, 8, 3), 100);
+        flora.step_days = 5; flora.tree_light_every = 60; flora.light_ticks = 4;
+        if tree { flora.plant_tree(&mut sim, 8, 8, OAK).expect("planted"); }
+        flora.grow_days(&mut sim, 2 * 365 + 100);
+        exact(&sim, "two years");
+        assert!(flora.trees.iter().all(|t| t.alive));
+        deep(&sim)
+    };
+    let (with, without) = std::thread::scope(|s| {
+        let (a, b) = (s.spawn(|| run(true)), s.spawn(|| run(false)));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    eprintln!("deep soil water, 50 cm square, late summer: with an oak {:.2} kg, without {:.2} kg", with as f64 / 1e9, without as f64 / 1e9);
+    assert!(with < without, "the tree draws on the soil below the grass");
+}
+
+/// An open-grown oak for 20 years at (16, 16) of a 32×32 field; its height
+/// each year (cells).
+fn oak_20(soil: usize, grass: bool) -> Vec<i64> {
+    let mut sim = field(32, 128, soil, grass);
+    let mut flora = Flora::new(&sim, spared(OAK, 16, 16, 20), 100);
+    flora.step_days = 5; flora.tree_light_every = 60; flora.light_ticks = 4;
+    flora.plant_tree(&mut sim, 16, 16, OAK).expect("planted");
+    let mut h = Vec::new();
+    for y in 0..20 {
+        flora.grow_days(&mut sim, 365);
+        exact(&sim, &format!("soil {soil} grass {grass} year {y}"));
+        let t = &flora.trees[0];
+        h.push(t.height_cells(&sim.world));
+        eprintln!("oak soil {soil} cells, grass {grass}: year {:2} height {:.1} m, dbh {} mm, npp {:.2} kg, stress years {}, alive {}",
+                  y + 1, h[y] as f64 / 10.0, t.stem_diameter_mm(&sim.world, 13), t.stats.npp_last as f64 / 1e9, t.stress_years, t.alive);
+    }
+    assert!(flora.trees[0].alive);
+    h
+}
+
+#[test]
+#[ignore]
+fn an_oak_in_grass_on_deep_soil_reaches_the_gated_height() {
+    // Gate (fixed in advance): 7–13 m at 20 years, as the open-grown oak
+    // without grass (tests/trees.rs).
+    let h = oak_20(12, true);
+    assert!((70..=130).contains(&h[19]), "oak in grass on deep soil at 20 years: {} cells (7–13 m)", h[19]);
+}
+
+#[test]
+#[ignore]
+fn an_oak_in_grass_on_shallow_soil_grows_less_but_not_to_a_stick() {
+    // Gate (fixed in advance): on 4 cells of soil, in grass, at 20 years:
+    // shorter than on deep soil in grass, and at least half the height of
+    // the same oak on the same soil without grass.
+    let (bare, grassy, deep) = std::thread::scope(|s| {
+        let (a, b, c) = (s.spawn(|| oak_20(4, false)), s.spawn(|| oak_20(4, true)), s.spawn(|| oak_20(12, true)));
+        (a.join().unwrap(), b.join().unwrap(), c.join().unwrap())
+    });
+    eprintln!("at 20 years: shallow bare {} cells, shallow in grass {}, deep in grass {}", bare[19], grassy[19], deep[19]);
+    assert!(grassy[19] < deep[19], "shallow soil grows less: {} vs {} cells", grassy[19], deep[19]);
+    assert!(grassy[19] * 2 >= bare[19], "within 50 % of the no-grass height: {} vs {} cells", grassy[19], bare[19]);
+}

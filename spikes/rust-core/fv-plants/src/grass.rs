@@ -13,6 +13,7 @@
 
 use crate::book::*;
 use crate::calendar;
+use crate::water::Allot;
 use fv_core::cell::*;
 use fv_core::substance::*;
 use fv_core::world::World;
@@ -20,6 +21,11 @@ use fv_core::world::World;
 
 /// Soil cells under a column that roots and water reach.
 pub const ROOT_CELLS: usize = 4;
+/// Soil cells under a column that rain soaks and tree roots reach (1.5 m:
+/// oak and birch root 1–3 m deep, mostly below the grass's 0.3–0.5 m;
+/// Canadell et al. 1996, *Oecologia* 108:583–595: temperate deciduous
+/// forest maximum rooting depth 2.9 ± 0.2 m).
+pub const DEEP_CELLS: usize = 15;
 /// Water retained against drainage, out of 1000 of a cell's pore room (field capacity).
 pub const FIELD_PERMILLE: i64 = 700;
 /// Water plants can't pull out, out of 1000 of pore room (wilting point).
@@ -193,10 +199,21 @@ impl Column {
     }
     /// The cells a day's step touches: the grass cell (if inside) and the soil.
     pub fn cells(&self, w: &World) -> Vec<[usize; 3]> {
-        let mut v: Vec<[usize; 3]> = (0..self.soil as usize).map(|k| self.soil_at(k)).collect();
+        // The soil down to [`soil_depth`]: rain soaks it all.
+        let mut v: Vec<[usize; 3]> = (0..soil_depth(w, self)).map(|k| self.soil_at(k)).collect();
         if self.grass_at()[2] < w.nz { v.push(self.grass_at()) }
         v
     }
+}
+
+/// SOIL cells from a column's top down, up to [`DEEP_CELLS`]: what rain
+/// soaks and tree roots reach (grass reaches the top `col.soil` of them).
+pub fn soil_depth(w: &World, col: &Column) -> usize {
+    if col.soil == 0 { return 0 }
+    let top = col.top as usize;
+    let mut k = col.soil as usize;
+    while k < DEEP_CELLS && top >= k && w.get(col.x as usize, col.y as usize, top - k).substance == SOIL { k += 1 }
+    k
 }
 
 pub fn is_plant(s: u8) -> bool { s == GRASS || s == LEAVES || s == WOOD || s == KINDLING }
@@ -225,6 +242,22 @@ pub fn columns(w: &World) -> Vec<Column> {
 
 fn room(c: &Cell, subs: &[Substance], permille: i64) -> i64 { c.water_capacity(subs).0 * permille / 1_000 }
 
+/// [`available_water`], or with a share of the water (see [`crate::water`])
+/// what the share lets the column take.
+fn avail_in(w: &World, col: &Column, cells: usize, water: &Option<&mut Allot>) -> i64 {
+    match water {
+        Some(a) => (0..(col.soil as usize).min(cells)).map(|k| a.room(w, col.soil_at(k))).sum(),
+        None => available_water(w, col, cells),
+    }
+}
+/// [`take_water`], or within a share of the water.
+fn take_in(w: &mut World, col: &Column, cells: usize, m: i64, water: &mut Option<&mut Allot>) -> i64 {
+    match water {
+        Some(a) => { let mut got = 0; for k in 0..(col.soil as usize).min(cells) { if got >= m { break } got += a.take(w, col.soil_at(k), m - got) } got }
+        None => take_water(w, col, cells, m),
+    }
+}
+
 /// Plant-available water in a column's root cells, µg.
 pub fn available_water(w: &World, col: &Column, cells: usize) -> i64 {
     let subs = &w.subs;
@@ -251,7 +284,7 @@ fn take_water(w: &mut World, col: &Column, cells: usize, mut m: i64) -> i64 {
 }
 
 /// Rain on a column: fills cells to field capacity from the top down; what
-/// passes the last root cell drains away. Returns the flows (rain in,
+/// passes the deepest soil cell ([`soil_depth`]) drains away. Returns the flows (rain in,
 /// drainage out, both to the climate store).
 pub fn rain(w: &mut World, col: &Column, um: i64) -> Flows {
     // 1 µm on a 10 cm column is 10 mg.
@@ -259,7 +292,7 @@ pub fn rain(w: &mut World, col: &Column, um: i64) -> Flows {
     let mut left = um * face_mm2; // µg (1 µm × 1 mm² = 1 µg of water)
     let fell = left;
     let subs = w.subs.clone();
-    for k in 0..col.soil as usize {
+    for k in 0..soil_depth(w, col) {
         if left <= 0 { break }
         let p = col.soil_at(k);
         let c = w.get_mut(p[0], p[1], p[2]);
@@ -280,6 +313,43 @@ pub fn step_column(w: &mut World, col: &mut Column, day: calendar::Day, days: i6
 /// [`step_column`] on day of year `doy` (`None`: no day-length senescence,
 /// for constant-weather spans).
 pub fn step_column_on(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u32>, days: i64, stand_ins: bool) -> Flows {
+    step_inner(w, col, day, doy, days, stand_ins, None)
+}
+
+/// [`step_column_on`] taking soil water only within `water`, its share for
+/// the step (see [`crate::water`]): evaporation, transpiration and the
+/// live blades' water all come out of it.
+pub fn step_column_shared(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u32>, days: i64, stand_ins: bool, water: &mut Allot) -> Flows {
+    step_inner(w, col, day, doy, days, stand_ins, Some(water))
+}
+
+/// The water a column wants from each of its root cells for the step
+/// [`step_column_on`] would run (µg): bare-soil evaporation from the top
+/// cell, transpiration for the growth its light allows, and water for its
+/// live blades, each spread over the cells by the water they hold.
+pub fn water_demand(w: &World, col: &Column, day: calendar::Day, days: i64) -> Vec<([usize; 3], i64)> {
+    if col.soil == 0 { return Vec::new() }
+    let subs = &w.subs;
+    let mc = day.air_mc;
+    let ft = f_temp(mc);
+    let evap_um = if mc > 10_000 { SOIL_EVAP_UM } else { SOIL_EVAP_UM * mc.max(0) / 10_000 };
+    let shade = if col.has_grass(w) { 2 } else { 1 };
+    let mut out = crate::water::spread(w, &[col.soil_at(0)], evap_um * CELL_MM * CELL_MM * days / shade);
+    if !col.has_grass(w) { return out }
+    let g = col.grass_at();
+    let full = subs[GRASS as usize].full_mass.0;
+    let shoot = w.get(g[0], g[1], g[2]).solid_mass().0;
+    let live = col.live.clamp(0, shoot.max(0));
+    let par = col.par_j * days * live / shoot.max(1);
+    let npp = (par * LUE_X10 / 10 * ft / 1_000).min((full - live).max(0).min((MAX_STANDING * full - shoot).max(0)) * 1_000 / (1_000 - ROOT_PERMILLE)).max(0);
+    let blades = (water_for(shoot + npp, live + npp) - w.get(g[0], g[1], g[2]).water.0).max(0);
+    let cells: Vec<[usize; 3]> = (0..(col.soil as usize).min(ROOT_CELLS)).map(|k| col.soil_at(k)).collect();
+    out.extend(crate::water::spread(w, &cells, npp * TRANSPIRATION_RATIO + blades));
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_inner(w: &mut World, col: &mut Column, day: calendar::Day, doy: Option<u32>, days: i64, stand_ins: bool, mut water: Option<&mut Allot>) -> Flows {
     let mut f = Flows::default();
     if col.soil == 0 { return f }
     let subs = w.subs.clone();
@@ -289,7 +359,7 @@ pub fn step_column_on(w: &mut World, col: &mut Column, day: calendar::Day, doy: 
     // Bare-soil evaporation from the top cell, halved under grass.
     let evap_um = if mc > 10_000 { SOIL_EVAP_UM } else { SOIL_EVAP_UM * mc.max(0) / 10_000 };
     let shade = if col.has_grass(w) { 2 } else { 1 };
-    f.vapour_out += take_water(w, col, 1, evap_um * CELL_MM * CELL_MM * days / shade);
+    f.vapour_out += take_in(w, col, 1, evap_um * CELL_MM * CELL_MM * days / shade, &mut water);
 
     let top = col.soil_at(0);
     // Ground-layer leaf litter (from trees) decays: stand-in for WO22.
@@ -343,7 +413,7 @@ pub fn step_column_on(w: &mut World, col: &mut Column, day: calendar::Day, doy: 
     let room_live = (full - live).max(0);
     let room_total = (MAX_STANDING * full - shoot_now).max(0);
     npp = npp.min(room_live.min(room_total) * 1_000 / (1_000 - ROOT_PERMILLE));
-    let avail = available_water(w, col, ROOT_CELLS);
+    let avail = avail_in(w, col, ROOT_CELLS, &water);
     if npp * TRANSPIRATION_RATIO > avail { npp = avail / TRANSPIRATION_RATIO }
     if npp > 0 {
         let root = npp * ROOT_PERMILLE / 1_000;
@@ -354,7 +424,7 @@ pub fn step_column_on(w: &mut World, col: &mut Column, day: calendar::Day, doy: 
             if let Some(fl) = add_tissue(w, top, GRASS, root, top, top) { f.add(fl); col.roots += root }
         }
         // Transpiration: the water need leaves as vapour.
-        f.vapour_out += take_water(w, col, ROOT_CELLS, npp * TRANSPIRATION_RATIO);
+        f.vapour_out += take_in(w, col, ROOT_CELLS, npp * TRANSPIRATION_RATIO, &mut water);
     }
 
     // Standing dead grass falls into the top soil cell as thatch (~1.5 % a
@@ -379,7 +449,7 @@ pub fn step_column_on(w: &mut World, col: &mut Column, day: calendar::Day, doy: 
     dry_out(w, g, live.min(w.get(g[0], g[1], g[2]).solid_mass().0), &mut f);
     let want = water_for(w.get(g[0], g[1], g[2]).solid_mass().0, live) - w.get(g[0], g[1], g[2]).water.0;
     if want > 0 {
-        let got = take_water(w, col, ROOT_CELLS, want);
+        let got = take_in(w, col, ROOT_CELLS, want, &mut water);
         w.get_mut(g[0], g[1], g[2]).water.0 += got;
     }
     empty_to_air(w, g);

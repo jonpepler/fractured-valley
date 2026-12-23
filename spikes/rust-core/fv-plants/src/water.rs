@@ -1,0 +1,72 @@
+//! Sharing soil water between plants by demand, not by who steps first.
+//!
+//! Grass columns and trees draw on the same soil cells (grass in its top
+//! [`crate::grass::ROOT_CELLS`], trees through their whole water zone).
+//! Before a growth step the flora asks each user how much water it wants
+//! from each cell ([`spread`]), and [`share`] gives each an allowance per
+//! cell. Where a cell holds less water above wilting than its users want
+//! together, each gets the same share of its want. A user then takes at
+//! most its allowance from each cell ([`Allot::take`]), so what anyone gets
+//! doesn't depend on the order columns and trees are stepped.
+
+use fv_core::world::World;
+use std::collections::HashMap;
+
+/// Water a cell holds above the wilting point, µg.
+pub fn above_wilting(w: &World, p: [usize; 3]) -> i64 {
+    let c = w.get(p[0], p[1], p[2]);
+    (c.water.0 - c.water_capacity(&w.subs).0 * crate::grass::WILT_PERMILLE / 1_000).max(0)
+}
+
+/// One user's allowance for a step: µg it may still take from each cell
+/// (by world index). Cells it has no allowance for give nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Allot { pub cap: HashMap<usize, i64> }
+
+impl Allot {
+    /// What it could take from `p` now: its allowance, but never below wilting.
+    pub fn room(&self, w: &World, p: [usize; 3]) -> i64 {
+        let left = self.cap.get(&w.idx(p[0], p[1], p[2])).copied().unwrap_or(0);
+        left.min(above_wilting(w, p))
+    }
+    /// Takes up to `m` µg from `p` within its allowance; returns what it got.
+    pub fn take(&mut self, w: &mut World, p: [usize; 3], m: i64) -> i64 {
+        let t = self.room(w, p).min(m).max(0);
+        if t > 0 {
+            w.get_mut(p[0], p[1], p[2]).water.0 -= t;
+            if let Some(c) = self.cap.get_mut(&w.idx(p[0], p[1], p[2])) { *c -= t }
+        }
+        t
+    }
+}
+
+/// A user's want of `demand` µg spread over `cells` in proportion to the
+/// water each holds above wilting (none where there is none).
+pub fn spread(w: &World, cells: &[[usize; 3]], demand: i64) -> Vec<([usize; 3], i64)> {
+    if demand <= 0 { return Vec::new() }
+    let have: Vec<i64> = cells.iter().map(|&p| above_wilting(w, p)).collect();
+    let total: i64 = have.iter().sum();
+    if total <= 0 { return Vec::new() }
+    let d = demand.min(total) as i128;
+    cells.iter().zip(&have).filter(|(_, &h)| h > 0).map(|(&p, &h)| (p, (d * h as i128 / total as i128) as i64)).collect()
+}
+
+/// Allowances for every user from their wants (cell, µg): in a cell whose
+/// water above wilting is short of the users' wants together, each gets
+/// that cell's water × its want ÷ all the wants (rounded down, so the
+/// allowances never add up to more than the cell holds).
+pub fn share(w: &World, wants: &[Vec<([usize; 3], i64)>]) -> Vec<Allot> {
+    let mut asked: HashMap<usize, (i64, [usize; 3])> = HashMap::new();
+    for user in wants { for &(p, d) in user { asked.entry(w.idx(p[0], p[1], p[2])).or_insert((0, p)).0 += d } }
+    let have: HashMap<usize, i64> = asked.iter().map(|(&i, &(_, p))| (i, above_wilting(w, p))).collect();
+    wants.iter().map(|user| {
+        let mut a = Allot::default();
+        for &(p, d) in user {
+            let i = w.idx(p[0], p[1], p[2]);
+            let (all, h) = (asked[&i].0, have[&i]);
+            let got = if all <= h { d } else { (d as i128 * h as i128 / all.max(1) as i128) as i64 };
+            *a.cap.entry(i).or_insert(0) += got;
+        }
+        a
+    }).collect()
+}

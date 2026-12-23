@@ -129,12 +129,28 @@ impl Flora {
         let year_now = self.year();
         let weather = self.climate.day_of(year_now, doy);
         let stand_ins = !self.rot_on;
+        // Trees' leaf light first: their water wants follow from it.
+        self.refresh_tree_light(sim, doy);
+        // Soil water shared by demand (see `crate::water`): every grass
+        // column and tree says what it wants from which cells, from the same
+        // state, so what each gets doesn't depend on who steps first.
+        let mut shares = {
+            let w = &sim.world;
+            let mut wants: Vec<Vec<([usize; 3], i64)>> = self.columns.iter().map(|c| grass::water_demand(w, c, weather, days as i64)).collect();
+            for t in &self.trees {
+                let d = crate::tree::water_demand(t, doy, days);
+                wants.push(if d > 0 { crate::water::spread(w, &crate::tree::water_zone(w, t, &self.columns, &self.col_at), d) } else { Vec::new() });
+            }
+            crate::water::share(w, &wants)
+        };
+        let n_cols = self.columns.len();
         for i in 0..self.columns.len() {
             let mut col = self.columns[i];
+            let share = &mut shares[i];
             let cells = col.cells(&sim.world);
             // Light cap: what the grass absorbed (J → µJ).
             let cap = col.par_j as i128 * days as i128 * 1_000_000;
-            match clock_edit(sim, &cells, cap, |w| grass::step_column_on(w, &mut col, weather, Some(doy as u32), days as i64, stand_ins)) {
+            match clock_edit(sim, &cells, cap, |w| grass::step_column_shared(w, &mut col, weather, Some(doy as u32), days as i64, stand_ins, share)) {
                 Ok(b) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128; self.columns[i] = col }
                 // Its bricks have no 10 cm cells (a generated valley's coarse
                 // ground): the plants there wait with them.
@@ -153,10 +169,9 @@ impl Flora {
         }
         self.spread(sim, days);
         let year = ((self.start_doy as u64 + self.day) / calendar::DAYS_PER_YEAR as u64) as u32;
-        self.refresh_tree_light(sim, doy);
         let mut seeding = Vec::new();
         for (k, t) in self.trees.iter_mut().enumerate() {
-            let (r, after) = crate::tree::step(sim, t, &self.columns, &self.col_at, doy, days, self.rot_on);
+            let (r, after) = crate::tree::step(sim, t, &self.columns, &self.col_at, doy, days, self.rot_on, Some(&mut shares[n_cols + k]));
             match r {
                 Some(Ok(b)) => { self.tally.stored += b.stored; self.tally.co2_in += b.flows.co2_in as i128; self.tally.vapour_out += b.flows.vapour_out as i128 }
                 Some(Err(_)) => self.tally.undone += 1,
