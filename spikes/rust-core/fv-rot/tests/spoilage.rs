@@ -453,3 +453,34 @@ fn a_lone_exposed_piece_dries_and_cools_alike_by_the_minute_or_by_the_day() {
     for (a, b) in td.iter().zip(&tm) { assert!((a - b).abs() <= 300, "temperature within 0.3 K: {a} vs {b}") }
     assert!(tm[6] < celsius(20).0 - 500, "a wet piece runs cooler than the air");
 }
+
+#[test]
+fn a_fresh_carcass_shows_its_coat_and_loses_it_as_it_rots() {
+    use fv_core::substance::SOIL;
+    use fv_draw::{Face, Growth};
+    let t = celsius(20);
+    let mut w = World::new(6, 6, 6, 1, t);
+    let (flesh, _) = subs::add_local(&mut w.subs);
+    for x in 0..6 { for y in 0..6 { for z in 0..2 { w.set(x, y, z, Cell::solid_of(SOIL, 1000, 250, t, &w.subs)) } } }
+    for x in 2..4 { w.set(x, 2, 2, Cell::solid_of(flesh, 1000, 2_300, t, &w.subs)) }
+    let mut sim = Sim::new(w, Sky::NIGHT);
+    let mut rot = Rot::new();
+    rot.adopt_all(&sim);
+    let fur = |rot: &Rot, sim: &Sim| rot.covers(sim).into_iter().filter(|c| matches!(c.growth, Growth::Fur { .. })).collect::<Vec<_>>();
+    // Fresh: a full coat on every exposed face, none on the shared one or
+    // the one resting on the soil.
+    let f0 = fur(&rot, &sim);
+    assert_eq!(f0.len(), 2 * 4, "top and three open sides of each of the two cells");
+    assert!(f0.iter().all(|c| c.amount == 255 && c.face != Face::Bottom && c.growth == Growth::Fur { coat: Growth::COAT }));
+    assert!(f0.iter().all(|c| c.wet > 200), "fresh tissue mats the coat");
+    // The animal's own coat colour.
+    rot.set_coat([2, 2, 2], [90, 70, 50]);
+    assert!(fur(&rot, &sim).iter().any(|c| c.at == [2, 2, 2] && c.growth == Growth::Fur { coat: [90, 70, 50] }));
+    // A fortnight at 20 °C with insects: the coat has slipped to patches.
+    for _ in 0..14 { rot.advance(&mut sim, DAY_MS) }
+    assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+    let f1 = fur(&rot, &sim);
+    let mean = f1.iter().map(|c| c.amount as i64).sum::<i64>() / f1.len().max(1) as i64;
+    eprintln!("coat after 14 days at 20 °C: {} faces, mean amount {mean}", f1.len());
+    assert!(mean < 200, "the coat has slipped as the carcass rotted ({mean})");
+}

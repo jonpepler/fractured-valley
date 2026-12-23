@@ -442,10 +442,17 @@ pub struct Rot {
     pub last_clock: Option<Clock>,
     /// The length of the last step that let time pass (ms).
     pub last_dt: i64,
+    /// Carcass coat colours (sRGB) by cell, for the fur cover
+    /// ([`Rot::set_coat`]); the default is a roe-like grey-brown.
+    pub coats: BTreeMap<[usize; 3], [u8; 3]>,
 }
 
 impl Rot {
     pub fn new() -> Rot { Rot { params: Params::default(), ..Rot::default() } }
+
+    /// The coat colour (sRGB) of the carcass cell at `at`, for its fur cover
+    /// (WO24's bodies pass the animal's own when it dies).
+    pub fn set_coat(&mut self, at: [usize; 3], coat: [u8; 3]) { self.coats.insert(at, coat); }
 
     /// Starts tracking the cell at `at` from what it holds now. Returns
     /// whether it holds anything decomposers can live on.
@@ -678,6 +685,8 @@ impl Rot {
             if keep && q.kind != Kind::Soil { due.push((at, owed, q.gate, q.n_mid)) }
             keep
         });
+        // Coats of carcass cells that are gone.
+        if !self.coats.is_empty() { let patches = &self.patches; self.coats.retain(|at, _| patches.contains_key(at)) }
         self.exchange(w, books, &due, clock, &mut tally);
         self.slump(w, books, clock);
         self.refused += tally.refused;
@@ -733,8 +742,11 @@ impl Rot {
             reconcile(&mut q, w.get(below[0], below[1], below[2]), &self.params);
             reconcile(&mut p, w.get(at[0], at[1], at[2]), &self.params);
             self.patches.insert(below, Patch::store(&q));
+            // The coat goes down with the remains, where the cell below has none.
+            if let Some(&coat) = self.coats.get(&at) { self.coats.entry(below).or_insert(coat); }
             if w.get(at[0], at[1], at[2]).substance == NONE {
                 self.patches.remove(&at);
+                self.coats.remove(&at);
                 self.solid_changed = true;
             } else {
                 self.patches.insert(at, Patch::store(&p));
@@ -817,6 +829,9 @@ impl Rot {
         }
     }
 }
+
+/// The pile of a carcass's coat on the fur cover (a short deer-like coat).
+const COAT_PILE: u8 = 40;
 
 /// Each side cell under a carcass takes 1/8 of what drains from it.
 const SPREAD_DEN: i128 = 8;
@@ -1430,8 +1445,35 @@ impl Rot {
         use fv_draw::{Cover, Face, Growth};
         let w = &sim.world;
         let mut out = Vec::new();
+        let faces = [(Face::Top, [0i64, 0, 1]), (Face::Bottom, [0, 0, -1]), (Face::PlusX, [1, 0, 0]), (Face::MinusX, [-1, 0, 0]), (Face::PlusY, [0, 1, 0]), (Face::MinusY, [0, -1, 0])];
+        let open = |at: &[usize; 3], d: [i64; 3]| {
+            let n = [at[0] as i64 + d[0], at[1] as i64 + d[1], at[2] as i64 + d[2]];
+            let inside = n[0] >= 0 && n[1] >= 0 && n[2] >= 0 && (n[0] as usize) < w.nx && (n[1] as usize) < w.ny && (n[2] as usize) < w.nz;
+            !inside || { let nc = w.get(n[0] as usize, n[1] as usize, n[2] as usize); nc.substance == NONE || nc.solid_mass().0 == 0 }
+        };
         for (at, p) in &self.patches {
             let p = p.work();
+            // A carcass's coat (WO28's fur cover) on each exposed face: how
+            // much is left (`spoil::fur`; hide that dried early keeps its
+            // hair), its colour, and how matted it is by the flesh's water.
+            if p.kind == Kind::Flesh {
+                let c = w.get(at[0], at[1], at[2]);
+                let dry = c.solid_mass().0.max(1) as i128;
+                let mc = (c.water.0.max(0) as i128 * 1_000 / dry) as i64; // ‰ of dry mass
+                if p.start <= 0 { continue }
+                let left = ((p.organic() - p.pool[LIVE]) as i128 * 1_000 / p.start as i128) as i64;
+                // Hide that dries (2.3 g/g fresh → 0.3 g/g leathery) keeps its
+                // hair as it mummifies: up to half its coat, by how dry.
+                let kept = (2_300 - mc).clamp(0, 2_000) / 4;
+                let amount = (spoil::fur(left) as i64).max(kept * 255 / 1_000).clamp(0, 255) as u8;
+                if amount == 0 { continue }
+                let wet = ((mc - 300).clamp(0, 2_000) * 255 / 2_000) as u8;
+                let coat = self.coats.get(at).copied().unwrap_or(Growth::COAT);
+                for (face, d) in faces {
+                    if open(at, d) { out.push(Cover { at: [at[0] as i32, at[1] as i32, at[2] as i32], face, growth: Growth::Fur { coat }, amount, depth: COAT_PILE, wet }) }
+                }
+                continue;
+            }
             let (amount, depth) = match p.kind {
                 Kind::Wood | Kind::Litter => (mould::coverage(p.mould), (p.mould * 40 / mould::M_UNIT).min(255) as u8),
                 Kind::Food => {
@@ -1450,12 +1492,8 @@ impl Rot {
             if amount == 0 { continue }
             let c = w.get(at[0], at[1], at[2]);
             let wet = (mould::moisture(&dead_view(c, p.pool[LIVE], &w.subs)) * 255 / 1_500).clamp(0, 255) as u8;
-            let faces = [(Face::Top, [0i64, 0, 1]), (Face::Bottom, [0, 0, -1]), (Face::PlusX, [1, 0, 0]), (Face::MinusX, [-1, 0, 0]), (Face::PlusY, [0, 1, 0]), (Face::MinusY, [0, -1, 0])];
             for (face, d) in faces {
-                let n = [at[0] as i64 + d[0], at[1] as i64 + d[1], at[2] as i64 + d[2]];
-                let inside = n[0] >= 0 && n[1] >= 0 && n[2] >= 0 && (n[0] as usize) < w.nx && (n[1] as usize) < w.ny && (n[2] as usize) < w.nz;
-                let open = !inside || { let nc = w.get(n[0] as usize, n[1] as usize, n[2] as usize); nc.substance == NONE || nc.solid_mass().0 == 0 };
-                if open {
+                if open(at, d) {
                     // Wood and litter: the shaded, wet underside grows most,
                     // the sides half, the sunlit top that dries between rains
                     // little (a labelled rule of thumb until surface wetness

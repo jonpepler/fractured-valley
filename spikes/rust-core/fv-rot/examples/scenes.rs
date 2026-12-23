@@ -46,11 +46,11 @@ use std::io::Write;
 use std::process::{Command as Process, Stdio};
 use std::time::Instant;
 
-struct Args { scene: String, out: String, scale: u32, fps: u32, raw: Vec<String> }
+struct Args { scene: String, out: String, scale: u32, fps: u32, plain: bool, raw: Vec<String> }
 
 fn args() -> Args {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let mut a = Args { scene: "carcass".into(), out: "/home/user/fractured-valley-store/videos/rot".into(), scale: 0, fps: 15, raw: raw.clone() };
+    let mut a = Args { scene: "carcass".into(), out: "/home/user/fractured-valley-store/videos/rot".into(), scale: 0, fps: 15, plain: false, raw: raw.clone() };
     for pair in raw.chunks(2) {
         let (key, value) = (pair[0].as_str(), pair.get(1).map(String::as_str).unwrap_or(""));
         let num = || value.parse::<u32>().unwrap_or_else(|_| panic!("{key} needs a number, got {value:?}"));
@@ -59,6 +59,9 @@ fn args() -> Args {
             "--out" => a.out = value.into(),
             "--scale" => a.scale = num().max(1),
             "--fps" => a.fps = num().max(1),
+            // The renderer's own picture, with no overlay: what a game scene
+            // that hands rot's covers to the renderer shows (fur included).
+            "--plain" => { assert!(value == "0" || value == "1", "--plain is 0 or 1"); a.plain = value == "1" }
             _ => panic!("unknown option {key}"),
         }
     }
@@ -381,7 +384,7 @@ impl Ctx<'_> {
             let mc = c.water.0 as f32 / solid;
             // Hide and hair over the outside: whole while fresh, slipping
             // off in patches as it rots; hide that dried early keeps it.
-            let fur = (state.map_or(0, |s| s.fur) as f32 / 255.0).max(((2.3 - mc) / 2.0).clamp(0.0, 1.0) * 0.7 * (1.0 - lost));
+            let fur = (state.map_or(0, |s| s.fur) as f32 / 255.0).max(((2.3 - mc) / 2.0).clamp(0.0, 1.0) * 0.5);
             if noise3(p, 1.6, 7) * 0.85 + speck * 0.15 < fur * 1.15 - 0.08 {
                 let hair = 0.86 + 0.22 * noise3(p, 14.0, 8) + 0.1 * speck;
                 return Look::Paint(rgb(ramp(FUR_RAMP, (1.0 - fur).clamp(0.0, 1.0))).map(|v| v * hair));
@@ -523,7 +526,15 @@ fn day_label(d: f64) -> String {
 
 /// The on-screen caption: what each scene simulates, what it scripts, and
 /// what is painted over the renderer's image.
-fn caption(scene: &str) -> Vec<&'static str> {
+fn caption(scene: &str, plain: bool) -> Vec<&'static str> {
+    if plain && scene == "carcass" {
+        return vec![
+            "SIMULATED (fv-rot, books exact): decay, spoilage organisms, drying,",
+            "  evaporative cooling, ammonia, blowfly-larvae stand-in, slumping.",
+            "SCRIPTED: the scene's set-up, air held at 20C, fixed camera.",
+            "DRAWN by the renderer alone, no overlay: the coat is rot's fur cover.",
+        ];
+    }
     match scene {
         "carcass" => vec![
             "SIMULATED (fv-rot, books exact): decay, spoilage organisms, drying,",
@@ -578,7 +589,7 @@ fn main() {
     let k = 2;
     let band = (3 * 12 * k + 8) as u32;
     // A caption under the picture: what's simulated, scripted and overlaid.
-    let caption = caption(&a.scene);
+    let caption = caption(&a.scene, a.plain);
     // (+14: the contact sheet writes the day in the bottom corner.)
     let foot = (12 * caption.len() + 6 + 14) as u32;
     let (width, height) = (rw.max(720).next_multiple_of(2), (rh + band + foot).next_multiple_of(2));
@@ -620,13 +631,16 @@ fn main() {
         let mut view = None;
         for _ in 0..4 { lit.step(); view = Some(viewer.view_sim(&lit)) }
         let mut view = view.unwrap();
-        tint(&mut view, &rot, &s.sim.world);
+        if !a.plain { tint(&mut view, &rot, &s.sim.world) }
         // Mould on leaf litter is the renderer's; on wood and food the overlay draws it.
         let (mut mine, mut theirs) = (std::collections::HashMap::new(), Vec::new());
         for cv in rot.covers(&s.sim) {
             let at = [cv.at[0] as usize, cv.at[1] as usize, cv.at[2] as usize];
             let sub = s.sim.world.get(at[0], at[1], at[2]).substance;
-            if sub == WOOD || subs::is_food(&s.sim.world.subs, sub) {
+            // The overlay paints the coat itself; only the plain picture
+            // hands the fur covers to the renderer.
+            if !a.plain && matches!(cv.growth, fv_draw::Growth::Fur { .. }) { continue }
+            if !a.plain && (sub == WOOD || subs::is_food(&s.sim.world.subs, sub)) {
                 let face = match cv.face { fv_draw::Face::Top => 0, fv_draw::Face::PlusY => 1, fv_draw::Face::PlusX => 2, _ => continue };
                 mine.insert((at, face), (cv.amount, cv.depth));
             } else { theirs.push(cv) }
@@ -658,7 +672,7 @@ fn main() {
             }).collect();
         }
         // With flesh in the scene, a second image with it taken out: what shows through holes.
-        let behind = if a.scene == "carcass" {
+        let behind = if a.scene == "carcass" && !a.plain {
             for i in 0..view.cells.len() {
                 let at = [i % nx, (i / nx) % ny, i / (nx * ny)];
                 if subs::is_flesh(&s.sim.world.subs, s.sim.world.get(at[0], at[1], at[2]).substance) { let c = &mut view.cells[i]; *c = fv_core::view::ViewCell { light: c.light, ..Default::default() } }
@@ -666,7 +680,7 @@ fn main() {
             Some(renderer.render(&view, &camera))
         } else { None };
         let ctx = Ctx { sim: &s.sim, rot: &rot, start: &start, view: &view, covers: mine, stain };
-        overlay(&mut px, behind.as_deref(), &st, &ctx, scale, rw, rh);
+        if !a.plain { overlay(&mut px, behind.as_deref(), &st, &ctx, scale, rw, rh) }
 
         let mut c = Canvas::new(width, height, [14, 14, 18]);
         c.blit(&px, rw, rh, ((width - rw) / 2) as i32, band as i32);
