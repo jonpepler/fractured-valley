@@ -42,11 +42,14 @@ pub const LIVE_MOISTURE: i64 = 1_200;
 pub const DEAD_MOISTURE: i64 = 150;
 /// Bare soil evaporation, µm of water per day at 10 °C and up.
 pub const SOIL_EVAP_UM: i64 = 700;
-/// Standing dead grass falling to the soil as thatch, per 100 000 a day.
-pub const THATCH_FALL_PER_100K: i64 = 1_500;
+/// Standing dead grass falling to the soil as thatch in the cold (5 °C and
+/// under), per 100 000 a day: 15 % a month, as the CENTURY model has it for
+/// its grasses (`FALLRT`, CENTURY User's Manual v4, appendix 5).
+pub const THATCH_FALL_PER_100K: i64 = 500;
 /// Standing dead grass falling to the soil in warm weather (10 °C and up),
 /// per 100 000 a day: dead blades break and fall within weeks in summer
-/// (residence ~20 days), slowly in winter ([`THATCH_FALL_PER_100K`]).
+/// (residence ~20 days: [U] ours, no source; CENTURY has 15 % a month all year),
+/// slowly in winter ([`THATCH_FALL_PER_100K`]).
 pub const THATCH_FALL_WARM_PER_100K: i64 = 5_000;
 /// Live leaf tissue dying in the growing season, per 100 000 a day: grass
 /// leaves live ~60 days (leaf lifespan 500–1 000 °C·d; Lemaire & Chapman
@@ -56,11 +59,24 @@ pub const THATCH_FALL_WARM_PER_100K: i64 = 5_000;
 /// and water allow ([`dying`]'s `new_shoot`), and a slow-growing sward
 /// keeps its leaves longer.
 pub const LEAF_TURNOVER_PER_100K: i64 = 1_667;
+/// The warmth a leaf's 60 days stand for: 15 °C, so 900 °C·d, inside the
+/// 500–1 000 above. In the cold (under 5 °C) leaves age by it, and outlive
+/// the winter: perennial grass keeps green tillers through a temperate one,
+/// its leaves dying about as fast as new ones lengthen (4.5 against 4.6 mm a
+/// tiller a day, perennial ryegrass closed in early October, Ireland, 2021
+/// study of autumn closing dates, abstract read).
+pub const LEAF_LIFE_MC: i64 = 15_000;
 /// Autumn senescence: extra live tissue dying per 100 000 a day for each
-/// hour the day is shorter than [`SENESCE_DAY_MIN`] after midsummer.
-pub const SENESCE_PER_HOUR_PER_100K: i64 = 1_000;
-/// Day length (minutes) below which autumn senescence begins.
-pub const SENESCE_DAY_MIN: i64 = 12 * 60;
+/// hour the day is shorter than [`SENESCE_DAY_MIN`] after midsummer, until
+/// the year's end. Set so that a meadow comes through to 30 March with about
+/// a fifth of its summer peak alive, as chalk grassland at Beacon Hill did
+/// (68 of 355 g/m²; Williamson & Pitman 2014, ORNL DAAC 204). [U]: fitted
+/// to that one site. Known gap (WO25, 23 Dec 2026): no killing frost, which
+/// real station weather will need.
+pub const SENESCE_PER_HOUR_PER_100K: i64 = 400;
+/// Day length (minutes) below which autumn senescence begins (early
+/// September at 50° N: ours, so that meadows have browned by late October).
+pub const SENESCE_DAY_MIN: i64 = 13 * 60;
 /// Drought dieback: live tissue dying per 100 000 a day while the root zone
 /// is at the wilting point.
 pub const DROUGHT_DIEBACK_PER_100K: i64 = 3_000;
@@ -91,7 +107,7 @@ pub fn dying(live: i64, mc: i64, doy: Option<u32>, dry_roots: bool, days: i64, n
     let of = |per_100k: i64| (live as i128 * per_100k.min(100_000) as i128 * days as i128 / 100_000) as i64;
     let mut gone = 0;
     let mut per_100k = 0;
-    if mc < 5_000 { per_100k += 2_000 } else { gone += of(LEAF_TURNOVER_PER_100K).min(new_shoot.max(0)) }
+    if mc < 5_000 { per_100k += LEAF_TURNOVER_PER_100K * mc.max(0) / LEAF_LIFE_MC } else { gone += of(LEAF_TURNOVER_PER_100K).min(new_shoot.max(0)) }
     if let Some(doy) = doy {
         let short = SENESCE_DAY_MIN - day_minutes(doy);
         if doy > 172 && short > 0 { per_100k += short * SENESCE_PER_HOUR_PER_100K / 60 }
@@ -109,8 +125,10 @@ pub const ROOT_TURNOVER_PER_100K: i64 = 274;
 /// **Labelled stand-in for WO22's decomposers**: until rot exists, litter
 /// is respired at this rate so it doesn't pile up for ever.
 pub const LITTER_DECAY_PER_100K: i64 = 274;
-/// Root reserve moved up to start regrowth in spring, µg per day.
-pub const REGROW_UG_PER_DAY: i64 = 150_000;
+/// Root reserve moved up into new shoots at full warmth ([`f_temp`]), µg a
+/// day: 10 g/m², the fastest temperate pasture grows in spring (5–10 g/m² a
+/// day, under 1 in winter: ecophysiology.md §8).
+pub const REGROW_UG_PER_DAY: i64 = 100_000;
 /// A grass cell holding less than this, all dead, falls entirely to litter
 /// and becomes air (no wisps of a few milligrams left standing).
 pub const MIN_SHOOT_UG: i64 = 50_000;
@@ -355,7 +373,7 @@ pub fn water_demand(w: &World, col: &Column, day: calendar::Day, doy: Option<u32
 /// Tissue the roots send up into new shoots this step, in spring (µg).
 fn regrowth(col: &Column, live: i64, full: i64, mc: i64, doy: Option<u32>, days: i64) -> i64 {
     let autumn = doy.map_or(false, |d| d > 172 && day_minutes(d) < SENESCE_DAY_MIN);
-    if mc >= 5_000 && live < full / 4 && !autumn { (REGROW_UG_PER_DAY * days).min(col.roots / 3).max(0) } else { 0 }
+    if mc >= 5_000 && live < full / 4 && !autumn { (REGROW_UG_PER_DAY * days * f_temp(mc) / 1_000).min(col.roots / 3).max(0) } else { 0 }
 }
 
 #[allow(clippy::too_many_arguments)]

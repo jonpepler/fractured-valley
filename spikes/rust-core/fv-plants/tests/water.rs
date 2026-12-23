@@ -114,8 +114,10 @@ fn daily_steps_bring_no_false_drought() {
 
 /// A flora seed whose first tree, planted at (x, y), survives `years` of
 /// background mortality.
-fn spared(sp: u8, x: u64, y: u64, years: u16) -> u64 {
-    (1..).find(|&s| { let ts = fv_core::rng::hash(s, 0, x, y); (1..=years).all(|yr| !background_death(ts, 0, yr, &SPECIES[sp as usize])) }).unwrap()
+fn spared(sp: u8, x: u64, y: u64, years: u16) -> u64 { spared_k(sp, x, y, years, 0) }
+/// The `k`-th such seed.
+fn spared_k(sp: u8, x: u64, y: u64, years: u16, k: usize) -> u64 {
+    (1..).filter(|&s| { let ts = fv_core::rng::hash(s, 0, x, y); (1..=years).all(|yr| !background_death(ts, 0, yr, &SPECIES[sp as usize])) }).nth(k).unwrap()
 }
 
 #[test]
@@ -149,9 +151,12 @@ fn a_tree_in_grass_on_deep_soil_keeps_the_books_and_drinks_deep() {
 
 /// An open-grown oak for 20 years at (16, 16) of a 32×32 field; its height
 /// each year (cells).
-fn oak_20(soil: usize, grass: bool) -> Vec<i64> {
+fn oak_20(soil: usize, grass: bool) -> Vec<i64> { oak_20_of(soil, grass, 0) }
+
+/// [`oak_20`] for the `k`-th flora seed that background mortality spares.
+fn oak_20_of(soil: usize, grass: bool, k: u64) -> Vec<i64> {
     let mut sim = field(32, 128, soil, grass);
-    let mut flora = Flora::new(&sim, spared(OAK, 16, 16, 20), 100);
+    let mut flora = Flora::new(&sim, spared_k(OAK, 16, 16, 20, k as usize), 100);
     flora.step_days = 5; flora.tree_light_every = 60; flora.light_ticks = 4;
     flora.plant_tree(&mut sim, 16, 16, OAK).expect("planted");
     let mut h = Vec::new();
@@ -187,12 +192,25 @@ fn an_oak_in_grass_on_shallow_soil_grows_less_but_not_to_a_stick() {
     // Note 67/87 and Forestry Commission Handbook 2, table 5). Known gap:
     // 20-year grass suppression on thin soil is extrapolated from those
     // 3-year trials.
-    // It also passes narrowly: 54 cells in grass against 51 (half of 102 bare).
-    let (bare, grassy, deep) = std::thread::scope(|s| {
-        let (a, b, c) = (s.spawn(|| oak_20(4, false)), s.spawn(|| oak_20(4, true)), s.spawn(|| oak_20(12, true)));
-        (a.join().unwrap(), b.join().unwrap(), c.join().unwrap())
-    });
-    eprintln!("at 20 years: shallow bare {} cells, shallow in grass {}, deep in grass {}", bare[19], grassy[19], deep[19]);
-    assert!(grassy[19] < deep[19], "shallow soil grows less: {} vs {} cells", grassy[19], deep[19]);
-    assert!(grassy[19] * 2 >= bare[19], "within 50 % of the no-grass height: {} vs {} cells", grassy[19], bare[19]);
+    // Means of 8 trees: heights come in top shoots of 8 cells, so one tree
+    // is decided by luck (46 to 64 cells in grass, 23 Dec 2026; means 54.8
+    // against 100.0 bare).
+    let next = std::sync::atomic::AtomicU64::new(0);
+    let done = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
+        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if k >= 16 { break }
+        let h = oak_20_of(4, k % 2 == 1, k / 2)[19];
+        done.lock().unwrap().push((k % 2 == 1, h));
+    }); });
+    let done = done.into_inner().unwrap();
+    let mean = |g: bool| done.iter().filter(|d| d.0 == g).map(|d| d.1).sum::<i64>() as f64 / 8.0;
+    for g in [false, true] {
+        let h = done.iter().filter(|d| d.0 == g).map(|d| d.1);
+        eprintln!("shallow, grass {g}: {} to {} cells", h.clone().min().unwrap(), h.max().unwrap());
+    }
+    let (bare, grassy, deep) = (mean(false), mean(true), oak_20(12, true)[19] as f64);
+    eprintln!("at 20 years: shallow bare {bare:.1} cells, shallow in grass {grassy:.1} (means of 8), deep in grass {deep}");
+    assert!(grassy < deep, "shallow soil grows less: {grassy:.1} vs {deep} cells");
+    assert!(grassy * 2.0 >= bare, "within 50 % of the no-grass height: {grassy:.1} vs {bare:.1} cells");
 }

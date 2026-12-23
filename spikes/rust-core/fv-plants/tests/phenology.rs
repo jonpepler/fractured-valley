@@ -51,6 +51,41 @@ fn meadow_year() -> std::collections::BTreeMap<u32, i64> {
     at
 }
 
+/// A meadow's grass and live grass (g/m² of ground) every 10 days for two years.
+fn two_years() -> Vec<(u32, i64, i64)> {
+    let v = valley(7, 24, 24, 1_200);
+    let mut sim = Sim::new(v.world, Sky::afternoon());
+    let mut flora = Flora::new(&sim, 7, 79);
+    flora.step_days = 5;
+    let area = flora.columns.iter().filter(|c| c.has_grass(&sim.world)).count() as i64;
+    let mut out = Vec::new();
+    for k in 1..=75u32 {
+        flora.grow_days(&mut sim, 10);
+        let g = |m: i64| m / 1_000_000 * 100 / area;
+        out.push((79 + 10 * k, g(flora.grass_mass(&sim)), g(flora.live_grass_mass(&sim))));
+        assert_eq!((sim.energy_gap(), sim.mass_gap()), (0, 0));
+    }
+    assert!(sim.first_impossible().is_none());
+    out
+}
+/// Perennial grass comes through a temperate winter: on 30 March about a
+/// fifth of the summer's peak is alive (68 of 355 g/m² at Beacon Hill, chalk
+/// grassland at 51° N; Williamson & Pitman 2014, ORNL DAAC 204), among
+/// standing straw, winter after winter. (WO32, 23 Dec 2026: a year's film
+/// ended on bare soil, 3 % of the grass alive.) The gate: 13–27 % of the
+/// peak, and more straw than green grass.
+#[test]
+fn a_meadow_comes_through_the_winter() {
+    let at = two_years();
+    for y in 0..2u32 {
+        let peak = at.iter().filter(|a| a.0 / 365 == y).map(|a| a.2).max().unwrap();
+        let &(d, grass, live) = at.iter().rev().find(|a| a.0 <= 365 * (y + 1) + 89).unwrap();
+        eprintln!("winter {}: peak {peak} g/m2 alive; day {}: {live} alive of {grass}", y + 1, d % 365);
+        assert!((130..=270).contains(&(live * 1_000 / peak)), "{live} g/m2 alive at winter's end after a peak of {peak}");
+        assert!(grass - live > live, "straw stands through the winter: {grass} g/m2, {live} alive");
+    }
+}
+
 fn near(at: &std::collections::BTreeMap<u32, i64>, d: u32) -> i64 { *at.range(d..).next().unwrap().1 }
 
 #[test]
