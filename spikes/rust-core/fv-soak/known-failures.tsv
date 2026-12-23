@@ -4,20 +4,22 @@
 # owned bug and a repro test (the check itself is never loosened).
 # A soak failure matches when its kind is equal and its detail contains every
 # '|'-separated piece (a piece starting with '!' must NOT be in it).
-# test	kind	detail contains	owner	repro (store research/soak-2026-12-22/)
-ignite_tool_overheats_a_leaf	temp_range	surface |!surface -|lit: true|front: 65535	engine (ruled 22:06: Heat as a ~1 500 K flame source)	repros/2026-12-22-ignite-tool-overheats-tiny-cells
-wet_wood_above_boiling_freezes_its_gas	temp_range	gas -273.	engine (flash of superheated pore water)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow
-hot_stone_traps_its_flashed_vapour	gas_density	(stone)	engine (flash of superheated pore water)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow
-water_below_freezing_stays_liquid	water_unfrozen	below freezing|!(grass)|!lit: true	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice
-lit_tiny_leaf_cell_overshoots	temp_range	surface -|(leaves)|lit: true	engine (exchange overshoot on tiny lit cells)	repros/2026-12-23-lit-leaf-cold
-glowing_char_keeps_liquid_water	water_range	above the critical point|(grass)|solid: [Mass(0),	engine (evaporation, with bug 13)	repros/2026-12-23-water-in-glowing-char
-valley_air_vanishes_when_wind_rises_on_a_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
-valley_air_vanishes_when_wind_rises_with_no_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes
-small_tufts_have_no_surface	native-only	(matches no soak failure)	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface
-burning_stem_freezes_itself	temp_range	surface -|(kindling)|lit: true	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold
-burning_tuft_core_freezes	water_unfrozen	below freezing|(grass)|lit: true	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface
-thick_landed_block_keeps_air_inside	gas_density	µg of gas in 0 ml|(iron)	engine (bug 12: a landed block's shut-in cells)	repros/2026-12-22-landed-block-air
-block_landed_on_grass_keeps_air_inside	gas_density	of gas in 10 ml|(radioactive ore)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air
-block_landed_on_grass_keeps_air_inside	gas_density	of gas in 250 ml|(brick)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air
-burning_tuft_core_freezes	water_unfrozen	below freezing|(leaves)|lit: true	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface
-falling_tree_air_cell_loses_heat_it_never_had	impossible	Piece {|substance: 0,|solid_energy: Energy(-	engine (bug 17: air cells in falling pieces store solid heat)	repros/2026-12-23-falling-air-cell-negative
+# Every line has an owner, its bug's number and the date it was filed (lead,
+# 23 Dec): this list is not where bugs live. ci/soak/repros.sh prints the ages.
+# test	kind	detail contains	owner	repro (store research/soak-2026-12-22/)	bug (bugs.md)	filed
+ignite_tool_overheats_a_leaf	temp_range	surface |!surface -|lit: true|front: 65535	engine (ruled 22:06: Heat as a ~1 500 K flame source)	repros/2026-12-22-ignite-tool-overheats-tiny-cells	6	2026-12-22
+wet_wood_above_boiling_freezes_its_gas	temp_range	gas -273.	engine (flash of superheated pore water)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow	3	2026-12-22
+hot_stone_traps_its_flashed_vapour	gas_density	(stone)	engine (flash of superheated pore water)	repros/2026-12-22-edge-hot-box-gas-near-0K-after-grow	10	2026-12-22
+water_below_freezing_stays_liquid	water_unfrozen	below freezing|!(grass)|!lit: true	engine (ruled 22:28: add freezing)	repros/2026-12-22-no-ice	11	2026-12-22
+lit_tiny_leaf_cell_overshoots	temp_range	surface -|(leaves)|lit: true	engine (exchange overshoot on tiny lit cells)	repros/2026-12-23-lit-leaf-cold	16	2026-12-23
+dew_on_a_blade_with_a_hot_core	water_range	above the critical point|(grass)|solid: [Mass(0),	engine (bug 20's cause: the core can't cool)	repros/2026-12-23-water-in-glowing-char	18	2026-12-23
+valley_air_vanishes_when_wind_rises_on_a_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
+valley_air_vanishes_when_wind_rises_with_no_fire	gas_thin	open air at 0.0	engine (valley airflow, levels)	repros/2026-12-23-valley-air-vanishes	19	2026-12-23
+small_tufts_have_no_surface	native-only	(matches no soak failure)	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
+burning_stem_freezes_itself	temp_range	surface -|(kindling)|lit: true	engine (bug 15: a burning cell pays out more heat than it holds)	repros/2026-12-23-lit-edge-stem-cold	15	2026-12-23
+burning_tuft_core_freezes	water_unfrozen	below freezing|(grass)|lit: true	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
+thick_landed_block_keeps_air_inside	gas_density	µg of gas in 0 ml|(iron)	engine (bug 12: a landed block's shut-in cells)	repros/2026-12-22-landed-block-air	12	2026-12-22
+block_landed_on_grass_keeps_air_inside	gas_density	of gas in 10 ml|(radioactive ore)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
+block_landed_on_grass_keeps_air_inside	gas_density	of gas in 250 ml|(brick)	engine (bug 12: air left in landed blocks)	repros/2026-12-22-landed-block-air	12	2026-12-22
+burning_tuft_core_freezes	water_unfrozen	below freezing|(leaves)|lit: true	engine (bug 20: surface area rounded down to 0)	repros/2026-12-23-small-cells-have-no-surface	20	2026-12-23
+falling_tree_air_cell_loses_heat_it_never_had	impossible	Piece {|substance: 0,|solid_energy: Energy(-	engine (bug 17: air cells in falling pieces store solid heat)	repros/2026-12-23-falling-air-cell-negative	17	2026-12-23

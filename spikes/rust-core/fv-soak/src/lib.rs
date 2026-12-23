@@ -713,13 +713,13 @@ pub fn wasm_seed_hashes(from: u32, to: u32, short: bool) -> String { seed_hashes
 
 /// A filed bug the soak still hits (`known-failures.tsv`).
 #[derive(Clone, Debug)]
-pub struct Known { pub test: String, pub kind: String, pub contains: Vec<String>, pub owner: String, pub repro: String }
+pub struct Known { pub test: String, pub kind: String, pub contains: Vec<String>, pub owner: String, pub repro: String, pub bug: String, pub filed: String }
 
 /// The known-failure list, compiled in.
 pub fn known() -> Vec<Known> {
     include_str!("../known-failures.tsv").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).filter_map(|l| {
         let c: Vec<&str> = l.split('\t').collect();
-        (c.len() >= 5).then(|| Known { test: c[0].into(), kind: c[1].into(), contains: c[2].split('|').map(String::from).collect(), owner: c[3].into(), repro: c[4].into() })
+        (c.len() >= 7).then(|| Known { test: c[0].into(), kind: c[1].into(), contains: c[2].split('|').map(String::from).collect(), owner: c[3].into(), repro: c[4].into(), bug: c[5].into(), filed: c[6].into() })
     }).collect()
 }
 

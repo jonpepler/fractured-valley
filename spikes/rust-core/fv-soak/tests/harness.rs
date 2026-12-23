@@ -34,15 +34,20 @@ fn bad_float_words_are_found() {
 fn every_known_failure_names_a_repro_test() {
     let tests = include_str!("repros.rs");
     let list = known();
+    let lines = include_str!("../known-failures.tsv").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).count();
+    assert_eq!(list.len(), lines, "a line of known-failures.tsv is short of its seven columns");
     for k in &list {
         assert!(tests.contains(&format!("fn {}()", k.test)), "known-failures.tsv names {} but tests/repros.rs has no such test", k.test);
         assert!(!k.contains.is_empty() && k.contains.iter().all(|c| !c.is_empty()), "{}: empty match", k.test);
+        assert!(!k.owner.trim().is_empty(), "{}: no owner", k.test);
+        assert!(k.bug.parse::<u32>().is_ok(), "{}: no bug number", k.test);
+        assert!(k.filed.len() == 10 && k.filed.split('-').count() == 3 && k.filed.split('-').all(|n| n.parse::<u32>().is_ok()), "{}: filed on {:?}, not a date", k.test, k.filed);
     }
 }
 
 #[test]
 fn known_failure_patterns_need_all_pieces_and_honour_not() {
-    let k = Known { test: "t".into(), kind: "temp_range".into(), contains: vec!["surface ".into(), "!surface -".into(), "lit: true".into()], owner: "o".into(), repro: "r".into() };
+    let k = Known { test: "t".into(), kind: "temp_range".into(), contains: vec!["surface ".into(), "!surface -".into(), "lit: true".into()], owner: "o".into(), repro: "r".into(), bug: "1".into(), filed: "2026-12-23".into() };
     let list = vec![k];
     let f = |kind: &str, detail: &str| Failure { action: 0, tick: 0, kind: kind.into(), detail: detail.into() };
     assert!(known_match(&f("temp_range", "surface 3289.0 °C, lit: true"), &list).is_some());

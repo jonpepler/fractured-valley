@@ -477,3 +477,43 @@ step 4
 step 2
 "#);
 }
+
+/// Bug 18 again (guard seed 1000511), now that the scene above has stopped
+/// reaching it: dew lands on a burnt blade whose surface is at 8 °C and whose
+/// core is stuck at 375 °C (bug 20: no surface area, so no heat passes).
+#[test]
+fn dew_on_a_blade_with_a_hot_core() {
+    play(r#"
+fv-soak 1
+scene ground 8 8 8 920559
+step 1
+grow 91
+grow 1
+heat lo35 lo14 1 500 15
+step 1
+grow 1
+step 3
+grow 1
+step 1
+wind 215 -2068
+step 5
+grow 91
+grow 91
+step 4
+grow 30
+heat lo21 lo20 2 500 20
+grow 1
+step 20
+step 3
+grow 91
+grow 91
+step 4
+step 1
+step 20
+step 3
+grow 91
+step 60
+heat lo10 hi0 0 400 20
+heat hi1 hi20 0 400 60
+"#);
+}
