@@ -76,6 +76,14 @@ jobs:
           cargo test --release -p fv-wasm --features phase-timing --test sandbox golden
           # People, rot and plants (the browser builds have them on): booked, repeatable.
           cargo test --release -p fv-wasm --features bodies,rot,plants --test bodies --test rot --test plants --test sandbox
+          # The valley and split-tick tests with them on too, as the browser
+          # runs them (named: --all-features would turn on the nightly threads build).
+          cargo test --release -p fv-wasm --features bodies,rot,plants --lib --test valley --test split
+      - name: fvm tests (the integer maths, native and the software 128-bit fallback)
+        working-directory: spikes/rust-core
+        run: |
+          cargo test --release -p fvm
+          cargo test --release -p fvm --features soft
       - name: Build the WebAssembly and the pages
         working-directory: spikes/rust-core/web
         run: |
