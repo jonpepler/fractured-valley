@@ -182,7 +182,10 @@ impl Sleep {
         self.adults = s.animals.iter().filter(|a| a.age_d(s.tick) >= a.species().mature_d).map(|a| (a.id, (a.sp, false))).collect();
         if day <= SLEEP_SKIP_DAYS { return }
         for (sp, (n, never)) in by.iter().enumerate() {
-            if *n >= SLEEP_GROUP && never * 10 > *n { self.found.entry(sp).or_insert_with(|| format!("day {day}: {never} of {n} grown {} never slept", ALL[sp].name)); }
+            if *n >= SLEEP_GROUP && never * 10 > *n { self.found.entry(sp).or_insert_with(|| {
+                // Nobody at all is told apart, so a line for a few can't hide it.
+                if never == n { format!("day {day}: not one of {n} grown {} slept", ALL[sp].name) } else { format!("day {day}: {never} of {n} grown {} never slept", ALL[sp].name) }
+            }); }
         }
     }
     fn fault(&self) -> Option<(&'static str, String)> { (!self.found.is_empty()).then(|| ("sleepless", self.found.values().cloned().collect::<Vec<_>>().join("; "))) }
@@ -389,6 +392,7 @@ mod tests {
         let f = |d: &str| Fail { kind: "sleepless".into(), act: 0, tick: 0, detail: d.into() };
         let list = [["sleepless", "grown roe deer never slept", "o", "1", "2026-12-23"]];
         assert!(known_match(&f("day 11: 4 of 14 grown roe deer never slept"), &list).is_some());
+        assert!(known_match(&f("day 11: not one of 14 grown roe deer slept"), &list).is_none());
         assert!(known_match(&f("day 11: 4 of 14 grown roe deer never slept; day 12: 9 of 20 grown brown hare never slept"), &list).is_none());
     }
 
