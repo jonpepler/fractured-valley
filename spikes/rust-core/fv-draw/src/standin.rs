@@ -288,9 +288,72 @@ pub fn pose_on(plan: Plan, at: V3, heading: f32, size: f32, hint: Hint, phase: f
 /// [`pose_on`] for a body of this [`Shape`] (legs, neck and tail lengths;
 /// ears, antlers, girth and a bushy tail are the renderer's to draw).
 pub fn pose_shaped(plan: Plan, at: V3, heading: f32, size: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
+    pose_any(plan, at, heading, size, hint, phase, shape, None, ground)
+}
+
+/// A four-legged body's real measurements, in cells (10 cm), standing, for
+/// [`pose_built`] (WO30). The species values belong to the producer (e.g.
+/// WO26's wildlife), not here: this is matter, not kinds.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct QuadBuild {
+    /// Height of the spine's joints over the ground at the shoulders and at
+    /// the hips (the withers stand a body radius higher).
+    pub shoulder_z: f32,
+    pub hip_z: f32,
+    /// Half the distance between the hip and shoulder joints.
+    pub half: f32,
+    /// Leg bones, top to foot: fore (upper arm, forearm, cannon) and hind
+    /// (thigh, shank, cannon).
+    pub fore: [f32; 3],
+    pub hind: [f32; 3],
+    /// How far below and beside the spine each leg hangs from.
+    pub top_drop: f32,
+    pub top_side: f32,
+    /// The neck's scale (the stand-in's length × neck share) and the head's
+    /// length to the nose.
+    pub neck: f32,
+    pub head: f32,
+    /// How far the neck and head reach forward and up, as shares of the
+    /// stand-in's carriage (1, 1: the same).
+    pub neck_fwd: f32,
+    pub neck_up: f32,
+    /// The tail's length.
+    pub tail: f32,
+    /// The spine's height lying down.
+    pub lie_z: f32,
+}
+
+impl QuadBuild {
+    /// Every length × `k` (a young animal).
+    pub fn scaled(self, k: f32) -> QuadBuild {
+        QuadBuild {
+            shoulder_z: self.shoulder_z * k, hip_z: self.hip_z * k, half: self.half * k,
+            fore: self.fore.map(|v| v * k), hind: self.hind.map(|v| v * k),
+            top_drop: self.top_drop * k, top_side: self.top_side * k,
+            neck: self.neck * k, head: self.head * k, tail: self.tail * k, lie_z: self.lie_z * k,
+            ..self
+        }
+    }
+}
+
+/// [`pose_shaped`] with a four-legged body's real measurements (WO30): the
+/// same gaits and stances, on the body `build` describes. Other plans pose
+/// as [`pose_shaped`] does; so does a hare's or rabbit's sitting crouch.
+///
+/// The build's lengths are taken as measured: `shape.legs` does not stretch
+/// them. `size` still sets the gait's stride, bob and hoof, so pass the
+/// same body length the build was measured for (scale both together with
+/// [`QuadBuild::scaled`] for a young animal).
+#[allow(clippy::too_many_arguments)]
+pub fn pose_built(plan: Plan, at: V3, heading: f32, size: f32, hint: Hint, phase: f32, shape: &Shape, build: &QuadBuild, ground: Ground) -> Vec<V3> {
+    pose_any(plan, at, heading, size, hint, phase, shape, Some(build), ground)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pose_any(plan: Plan, at: V3, heading: f32, size: f32, hint: Hint, phase: f32, shape: &Shape, build: Option<&QuadBuild>, ground: Ground) -> Vec<V3> {
     match plan {
         Plan::Biped => biped_pose(at, heading, size, hint, phase, shape, ground),
-        Plan::Quadruped => quad_pose(at, heading, size, hint, phase, shape, ground),
+        Plan::Quadruped => quad_pose(at, heading, size, hint, phase, shape, build, ground),
         Plan::Bird => bird_pose(at, heading, size, hint, phase, shape, ground),
         Plan::Fish => fish_pose(at, heading, size, hint, phase),
     }
@@ -614,9 +677,12 @@ const HIND: [f32; 3] = [0.21, 0.24, 0.21];
 /// A leg from `top` to a hoof at `foot`: the cannon set first (upright in
 /// stance, trailing by `trail` radians in swing), then the upper two bones
 /// by IK, elbows back on the forelegs and stifles forward on the hind.
-fn quad_leg(top: V3, foot: V3, fore: bool, l: f32, kl: f32, fr: &Frame, trail: f32) -> [V3; 4] {
+fn quad_leg(top: V3, foot: V3, fore: bool, l: f32, kl: f32, fr: &Frame, trail: f32, qb: Option<&QuadBuild>) -> [V3; 4] {
     let b = if fore { FORE } else { HIND };
-    let (l1, l2, l3) = (b[0] * l * kl, b[1] * l * kl, b[2] * l * kl);
+    let (l1, l2, l3) = match qb {
+        Some(qb) => { let b = if fore { qb.fore } else { qb.hind }; (b[0] * kl, b[1] * kl, b[2] * kl) }
+        None => (b[0] * l * kl, b[1] * l * kl, b[2] * l * kl),
+    };
     let lean = if fore { 0.06 } else { -0.12 };
     // The cannon leans partway toward the top joint, as the fetlock gives
     // when the hoof is far ahead or behind.
@@ -631,11 +697,14 @@ fn quad_leg(top: V3, foot: V3, fore: bool, l: f32, kl: f32, fr: &Frame, trail: f
     [top, knee, hock2, foot]
 }
 
-fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape, ground: Ground) -> Vec<V3> {
+fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape, qb: Option<&QuadBuild>, ground: Ground) -> Vec<V3> {
     let fr = frame(heading);
     let hint = match hint { Hint::Fly | Hint::Glide => Hint::Stand, Hint::Display | Hint::Threat | Hint::Strike => Hint::Alert, h => h };
     let g = gait_params(Plan::Quadruped, l, hint, shape);
-    let (kl, kn, kt) = (shape.legs.max(20) as f32 / 100.0, shape.neck.max(20) as f32 / 100.0, shape.tail as f32 / 100.0);
+    // A build's legs are measured, so `shape.legs` does not stretch them
+    // again (it would lift the hips off the measured height).
+    let kl = if qb.is_some() { 1.0 } else { shape.legs.max(20) as f32 / 100.0 };
+    let (kn, kt) = (shape.neck.max(20) as f32 / 100.0, shape.tail as f32 / 100.0);
     let crouch = crouch(shape);
     if crouch >= 0.5 && matches!(hint, Hint::Stand | Hint::Graze | Hint::Rest | Hint::Alert | Hint::Eat) {
         return crouched_pose(at, heading, l, hint, phase, shape, ground);
@@ -662,12 +731,17 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
         Hint::Eat => (-0.02 * l, 0.03 * l),
         _ => (0.0, 0.0),
     };
-    let stand_z = (0.16 + 0.40 * kl) * l;
-    let body_z = if lying { 0.2 * l } else if swim { 0.05 * l } else { stand_z } + bob;
+    let half = qb.map_or(half, |q| q.half);
+    let stand_z = qb.map_or((0.16 + 0.40 * kl) * l, |q| q.hip_z * kl);
+    // The shoulders' height over the hips'.
+    let rise = qb.map_or(0.03 * l, |q| q.shoulder_z - q.hip_z);
+    let body_z = if lying { qb.map_or(0.2 * l, |q| q.lie_z) } else if swim { 0.05 * l } else { stand_z } + bob;
     let back = fr.at(at, -half, 0.0, 0.0);
     let front = fr.at(at, half, 0.0, 0.0);
     let hips = [back[0], back[1], gz(back) + body_z + pitch];
-    let shoulders = [front[0], front[1], gz(front) + body_z + 0.03 * l - pitch];
+    let shoulders = [front[0], front[1], gz(front) + body_z + if lying { 0.03 * l } else { rise } - pitch];
+    // The neck's and head's scale.
+    let (nl, hl) = qb.map_or((l * kn, 0.13 * l), |q| (q.neck, q.head));
     let breath = if g.speed == 0.0 { 0.004 * l * (TAU * phase * 1.5).sin() } else { 0.0 };
     let mid = add(mix(hips, shoulders, 0.5), [0.0, 0.0, -0.01 * l + breath + if bounding { 0.02 * l * (TAU * phase).cos() } else { 0.0 }]);
     j[quadruped::HIPS] = hips;
@@ -702,18 +776,32 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
         // Eating reaches further ahead (at the food), grazing crops near the forefeet.
         let reach = if hint == Hint::Eat { 0.08 * l } else { 0.0 };
         let nod = match hint { Hint::Walk => 0.03 * l * (TAU * 2.0 * phase).sin(), Hint::Run => 0.012 * l * (TAU * 2.0 * phase).sin(), _ => 0.0 };
-        let neck = bfr.at(shoulders, (0.1 * l + 0.07 * l * lower - 0.03 * l * raise) * kn + reach * 0.5, 0.0, ((0.2 + 0.06 * raise) * l * (1.0 - lower) - 0.06 * l * lower) * kn);
-        let head = fr.at(neck, (0.05 * l + 0.05 * l * lower) * kn + reach, 0.0, ((0.12 + 0.04 * raise) * l * (1.0 - lower) - 0.3 * l * lower) * kn + nod);
+        let (neck, head) = match qb {
+            None => {
+                let neck = bfr.at(shoulders, (0.1 * l + 0.07 * l * lower - 0.03 * l * raise) * kn + reach * 0.5, 0.0, ((0.2 + 0.06 * raise) * l * (1.0 - lower) - 0.06 * l * lower) * kn);
+                (neck, fr.at(neck, (0.05 * l + 0.05 * l * lower) * kn + reach, 0.0, ((0.12 + 0.04 * raise) * l * (1.0 - lower) - 0.3 * l * lower) * kn + nod))
+            }
+            Some(q) => {
+                // Bedded down, the neck is drawn in and the head held low
+                // over the shoulders (from behind, a tall neck reads as a
+                // sliver); grazing reaches the ground whatever the carriage.
+                let (kf, ku) = if lying { (q.neck_fwd * 0.55, q.neck_up * 0.55) } else { (q.neck_fwd, q.neck_up) };
+                let (kf, ku) = (kf + (1.0 - kf) * lower, ku + (1.0 - ku) * lower);
+                let neck = bfr.at(shoulders, (0.1 + 0.07 * lower - 0.03 * raise) * nl * kf + reach * 0.5, 0.0, ((0.2 + 0.06 * raise) * (1.0 - lower) * ku - 0.06 * lower) * nl);
+                (neck, fr.at(neck, (0.05 + 0.05 * lower) * nl * kf + reach, 0.0, ((0.12 + 0.04 * raise) * (1.0 - lower) * ku - 0.3 * lower) * nl + nod))
+            }
+        };
         let head = if lower > 0.0 { [head[0], head[1], head[2].max(gz(head) + 0.1 * l)] } else { head };
         let snout_dir = norm([fr.fwd[0], fr.fwd[1], -0.75 - 2.0 * lower + 0.25 * raise]);
         j[quadruped::NECK] = neck;
         j[quadruped::HEAD] = head;
-        j[quadruped::SNOUT] = add(head, mul(snout_dir, 0.13 * l));
+        j[quadruped::SNOUT] = add(head, mul(snout_dir, hl));
         // The tail, flicking now and then (up when fleeing), streaming
         // behind when running.
         let flick = if bounding { 0.6 } else { 0.15 * ((TAU * phase * 2.0).sin()).max(0.0) };
-        let droop = if matches!(hint, Hint::Run | Hint::Flee) { 0.3 } else { 1.0 };
+        let droop = if matches!(hint, Hint::Run | Hint::Flee) { 0.3 } else { 1.0 } * if qb.is_some() { 0.5 } else { 1.0 };
         let tr = bfr.at(hips, -0.15 * l, 0.0, 0.03 * l);
+        let (tr, kt) = match qb { Some(q) => (bfr.at(hips, -0.6 * q.half, 0.0, 0.1 * q.half), if l > 0.0 { q.tail / (0.12 * l) } else { 0.0 }), None => (tr, kt) };
         j[quadruped::TAIL_ROOT] = tr;
         j[quadruped::TAIL_MID] = bfr.at(tr, -0.05 * l * kt, 0.0, (-0.04 * droop + 0.08 * flick) * l * kt);
         j[quadruped::TAIL_TIP] = bfr.at(j[quadruped::TAIL_MID], -0.04 * l * kt, 0.0, (-0.04 * droop + 0.07 * flick) * l * kt);
@@ -734,8 +822,9 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
     let legs = [(quadruped::FL, true, 1.0), (quadruped::FR, true, -1.0), (quadruped::BL, false, 1.0), (quadruped::BR, false, -1.0)];
     for (k, &(ids, fore, side)) in legs.iter().enumerate() {
         let hang = if fore { shoulders } else { hips };
-        let top = fr.at(hang, 0.0, side * 0.07 * l, -0.07 * l);
-        let f = Foot { off: offs[k], along: if fore { half } else { -half }, side: side * 0.075 * l };
+        let (drop, wide) = qb.map_or((0.07 * l, 0.07 * l), |q| (q.top_drop, q.top_side));
+        let top = fr.at(hang, 0.0, side * wide, -drop);
+        let f = Foot { off: offs[k], along: if fore { half } else { -half }, side: side * qb.map_or(0.075 * l, |q| q.top_side + 0.005 * l) };
         let leg = if lying {
             // Folded: knees beside the body, hooves tucked under it.
             let knee = fr.at(top, if fore { 0.12 * l } else { 0.1 * l } * kl, side * 0.05 * l, 0.0);
@@ -748,14 +837,14 @@ fn quad_pose(at: V3, heading: f32, l: f32, hint: Hint, phase: f32, shape: &Shape
             // Paddling under the body: each foot circles in the water.
             let a = TAU * (phase + offs[k]);
             let foot = fr.at(top, 0.14 * l * kl * a.sin(), 0.0, -0.32 * l * kl + 0.08 * l * kl * a.cos());
-            quad_leg(top, foot, fore, l, if fore { kf } else { kh }, &fr, 0.6 * (0.5 + 0.5 * a.cos()))
+            quad_leg(top, foot, fore, l, if fore { kf } else { kh }, &fr, 0.6 * (0.5 + 0.5 * a.cos()), qb)
         } else if g.speed == 0.0 {
             let q = fr.at(at, f.along + if fore { 0.01 * l } else { -0.02 * l }, f.side, 0.0);
-            quad_leg(top, [q[0], q[1], gz(q) + hoof], fore, l, if fore { kf } else { kh }, &fr, 0.0)
+            quad_leg(top, [q[0], q[1], gz(q) + hoof], fore, l, if fore { kf } else { kh }, &fr, 0.0, qb)
         } else {
             let (foot, q) = foot_at(phase, &g, &f, at, &fr, ground, hoof, &|p, _| p);
             let fold = (PI * q).sin();
-            quad_leg(top, foot, fore, l, if fore { kf } else { kh }, &fr, fold * if fore { 1.4 } else { 0.7 })
+            quad_leg(top, foot, fore, l, if fore { kf } else { kh }, &fr, fold * if fore { 1.4 } else { 0.7 }, qb)
         };
         for (i, &id) in ids.iter().enumerate() { j[id] = leg[i] }
     }
@@ -1336,5 +1425,58 @@ mod tests {
         let ring = circle([0.0, 13.0], 13.0, -PI / 2.0, false);
         let curved = slip(&ring);
         assert!(curved < straight + 0.05, "a hoof slips {curved} cells on a curve, {straight} on a line");
+    }
+}
+
+#[cfg(test)]
+mod built_tests {
+    use super::*;
+
+    /// Every quadruped joint of every hint at a few phases and shapes, as bits.
+    fn joints_hash(f: &dyn Fn(Hint, f32, &Shape) -> Vec<V3>) -> u64 {
+        let mut h: u64 = 1469598103934665603;
+        let shapes = [Shape::default(), DEER_SHAPE, Shape { legs: 116, neck: 120, tail: 8, ears: 150, girth: 90, ..Shape::default() }, Shape { ears: 230, tail: 50, neck: 70, ..Shape::default() }, Shape { legs: 90, tail: 190, ears: 160, bushy_tail: true, ..Shape::default() }];
+        for shape in &shapes {
+            for &hint in <Hint as crate::Code>::ALL {
+                for k in 0..7 {
+                    for p in f(hint, k as f32 / 7.0, shape) { for v in p { for b in v.to_bits().to_le_bytes() { h = (h ^ b as u64).wrapping_mul(1099511628211) } } }
+                }
+            }
+        }
+        h
+    }
+
+    #[test]
+    fn pose_shaped_is_unchanged() {
+        let flat = |_: f32, _: f32| 2.0;
+        let h = joints_hash(&|hint, ph, shape| pose_shaped(Plan::Quadruped, [10.0, 12.0, 2.0], 0.7, 11.0, hint, ph, shape, &flat));
+        assert_eq!(format!("{h:016x}"), "ddd9ab53c59acec3");
+    }
+
+    /// A roe's measurements (WO30, from research/figure-looks-2026-12-22).
+    const ROE: QuadBuild = QuadBuild { shoulder_z: 5.55, hip_z: 5.75, half: 2.05, fore: [1.45, 1.85, 1.7], hind: [1.9, 2.2, 1.9], top_drop: 0.5, top_side: 0.5, neck: 11.0, neck_fwd: 2.3, neck_up: 0.95, head: 1.9, tail: 0.25, lie_z: 1.45 };
+
+    #[test]
+    fn a_built_body_stands_at_its_measured_height_and_follows_the_ground() {
+        let flat = |_: f32, _: f32| 2.0;
+        let j = pose_built(Plan::Quadruped, [10.0, 12.0, 2.0], 0.0, 11.5, Hint::Stand, 0.0, &Shape::default(), &ROE, &flat);
+        assert!((j[quadruped::SHOULDERS][2] - 2.0 - ROE.shoulder_z).abs() < 0.01, "{:?}", j[quadruped::SHOULDERS]);
+        assert!((j[quadruped::HIPS][2] - 2.0 - ROE.hip_z).abs() < 0.01);
+        // Feet on the ground, legs bent no further than they reach.
+        for leg in [quadruped::FL, quadruped::FR, quadruped::BL, quadruped::BR] { assert!((j[leg[3]][2] - 2.0).abs() < 0.3, "{:?}", j[leg[3]]) }
+        // Shorter than the stand-in of the same length with WO26's leggy shape.
+        let old = pose_shaped(Plan::Quadruped, [10.0, 12.0, 2.0], 0.0, 11.0, Hint::Stand, 0.0, &Shape { legs: 116, neck: 120, ..Shape::default() }, &flat);
+        assert!(old[quadruped::SHOULDERS][2] > j[quadruped::SHOULDERS][2] + 1.0);
+        // On a slope the feet follow it; every gait gives finite joints.
+        let slope = |x: f32, _: f32| x * 0.2;
+        let s = pose_built(Plan::Quadruped, [10.0, 12.0, 2.0], 0.0, 11.5, Hint::Stand, 0.0, &Shape::default(), &ROE, &slope);
+        let f = s[quadruped::FL[3]];
+        assert!((f[2] - f[0] * 0.2).abs() < 0.3, "{f:?}");
+        for &hint in <Hint as crate::Code>::ALL {
+            for k in 0..8 { assert!(pose_built(Plan::Quadruped, [0.0; 3], 1.0, 11.5, hint, k as f32 / 8.0, &Shape::default(), &ROE, &flat).iter().all(|p| p.iter().all(|v| v.is_finite())), "{hint:?}") }
+        }
+        // Half grown: every length halved.
+        let y = pose_built(Plan::Quadruped, [10.0, 12.0, 2.0], 0.0, 5.75, Hint::Stand, 0.0, &Shape::default(), &ROE.scaled(0.5), &flat);
+        assert!((y[quadruped::SHOULDERS][2] - 2.0 - ROE.shoulder_z * 0.5).abs() < 0.01);
     }
 }
