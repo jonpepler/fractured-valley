@@ -232,7 +232,11 @@ fn build(a: &Args, wild: &WildSim) -> (World, Layout) {
     }
     let stone = Cell::solid_of(STONE, 1000, 2, t, &subs);
     let soil = Cell::solid_of(SOIL, 1000, 200, t, &subs);
-    let grass = Cell::solid_of(GRASS, 1000, 1_200, t, &subs);
+    // The sward as it stands on the start date. Nov to mid-Apr: overwintered,
+    // 68 g/m² alive among 150 g/m² standing dead (WO25, from a chalk meadow
+    // measured on 30 Mar, Williamson & Pitman 2014; the dead share is WO25's
+    // estimate). Otherwise a full summer sward, 500 g/m², all alive.
+    let grass = if a.start_doy < 105 || a.start_doy >= 305 { Cell::solid_of(GRASS, 436, 477, t, &subs) } else { Cell::solid_of(GRASS, 1000, 1_200, t, &subs) };
     let litter = Cell::solid_of(LEAVES, 1000, 400, t, &subs);
     let h = |x: usize, y: usize, salt: u64| fv_core::rng::hash(a.seed, x as u64, y as u64, salt);
     let noise = |x: usize, y: usize, salt: u64, scale: f32| {
